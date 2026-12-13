@@ -68,9 +68,6 @@ func NewRecorder(dir string, maxConcurrent, maxTasks int, defaultSnaplen uint32,
 	if defaultMaxBytes == 0 || defaultMaxBytes > MaxRecordingBytes {
 		defaultMaxBytes = MaxRecordingBytes
 	}
-	if err := os.MkdirAll(dir, 0o750); err != nil {
-		return nil, fmt.Errorf("create recording directory: %w", err)
-	}
 	return &Recorder{
 		dir:             dir,
 		maxConcurrent:   maxConcurrent,
@@ -108,6 +105,11 @@ func (m *Recorder) Start(id string, limits Limits, compiled *filter.Compiled) (S
 		return Snapshot{}, ErrConcurrencyLimit
 	}
 
+	// The directory is created on first use so a read-only or not-yet-provisioned
+	// path fails at trigger time with a clear error instead of blocking startup.
+	if err := os.MkdirAll(m.dir, 0o750); err != nil {
+		return Snapshot{}, fmt.Errorf("create recording directory: %w", err)
+	}
 	now := m.now()
 	machine, err := New(id, limits, now)
 	if err != nil {

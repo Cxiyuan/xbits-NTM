@@ -628,11 +628,11 @@ func TestDataPlaneFilterDropsEveryFrameWhenNothingMatches(t *testing.T) {
 		t.Fatalf("n_ingested = %d, want 0 with a match-nothing filter", got)
 	}
 	for _, item := range status.Feeds {
-		if item.Snapshot.FeedID == config.EngineRecorder {
+		if item.FeedID == config.EngineRecorder {
 			continue
 		}
-		if item.Snapshot.NReceived != 0 {
-			t.Fatalf("feed %s n_received = %d, want 0 with a match-nothing filter", item.Snapshot.FeedID, item.Snapshot.NReceived)
+		if item.NReceived != 0 {
+			t.Fatalf("feed %s n_received = %d, want 0 with a match-nothing filter", item.FeedID, item.NReceived)
 		}
 	}
 	if !metrics.Capture.FilteredOut.IsKnown() || metrics.Capture.FilteredOut.Value() != 3*128 {
@@ -671,11 +671,11 @@ func TestDataPlaneFilterForwardsOnlyMatchingFrames(t *testing.T) {
 		t.Fatalf("source-side n_received = %d, want %d", got, 3*128)
 	}
 	for _, item := range status.Feeds {
-		if item.Snapshot.FeedID == config.EngineRecorder {
+		if item.FeedID == config.EngineRecorder {
 			continue
 		}
-		if item.Snapshot.NReceived != 128 {
-			t.Fatalf("feed %s n_received = %d, want 128 with a matching filter", item.Snapshot.FeedID, item.Snapshot.NReceived)
+		if item.NReceived != 128 {
+			t.Fatalf("feed %s n_received = %d, want 128 with a matching filter", item.FeedID, item.NReceived)
 		}
 	}
 	if metrics.Capture.FilteredOut.IsKnown() && metrics.Capture.FilteredOut.Value() != 0 {
