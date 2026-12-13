@@ -40,6 +40,10 @@ type Snapshot struct {
 	QueueDepth    int        `json:"queue_depth"`
 	QueueCapacity int        `json:"queue_capacity"`
 	Drops         uint64     `json:"drops"`
+	NReceived     uint64     `json:"n_received"`
+	NIngested     uint64     `json:"n_ingested"`
+	RingDrops     uint64     `json:"ring_drops"`
+	Epoch         uint64     `json:"epoch"`
 	LastPacketAt  *time.Time `json:"last_packet_at"`
 	RestartCount  uint64     `json:"restart_count"`
 	GapCount      uint64     `json:"gap_count"`
@@ -58,6 +62,10 @@ type Feed struct {
 	lastPacketOK bool
 	restartCount uint64
 	gapCount     uint64
+	nReceived    uint64
+	nIngested    uint64
+	ringDrops    uint64
+	epoch        uint64
 	lastError    string
 }
 
@@ -73,6 +81,7 @@ func New(id string, capacity int) (*Feed, error) {
 		capacity: capacity,
 		queue:    make(chan Frame, capacity),
 		state:    StateConfigured,
+		epoch:    1,
 	}, nil
 }
 
@@ -167,6 +176,28 @@ func (f *Feed) RecordRestart() {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.restartCount++
+	f.epoch++
+}
+
+func (f *Feed) RecordReceived() {
+	f.mu.Lock()
+	f.nReceived++
+	f.mu.Unlock()
+}
+
+func (f *Feed) RecordIngested() {
+	f.mu.Lock()
+	f.nIngested++
+	f.mu.Unlock()
+}
+
+func (f *Feed) RecordRingDrops(delta uint64) {
+	if delta == 0 {
+		return
+	}
+	f.mu.Lock()
+	f.ringDrops += delta
+	f.mu.Unlock()
 }
 
 func (f *Feed) RecordGap() {
@@ -184,6 +215,10 @@ func (f *Feed) Snapshot() Snapshot {
 		QueueDepth:    len(f.queue),
 		QueueCapacity: f.capacity,
 		Drops:         f.drops,
+		NReceived:     f.nReceived,
+		NIngested:     f.nIngested,
+		RingDrops:     f.ringDrops,
+		Epoch:         f.epoch,
 		RestartCount:  f.restartCount,
 		GapCount:      f.gapCount,
 		LastError:     f.lastError,

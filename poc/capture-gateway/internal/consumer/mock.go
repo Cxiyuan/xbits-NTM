@@ -129,6 +129,7 @@ func (c *MockConsumer) record(frame feed.Frame) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.stats.Ingested++
+	c.item.RecordIngested()
 	if c.haveSeq {
 		switch {
 		case frame.Sequence > c.expected:

@@ -316,6 +316,15 @@ func TestPCAPReplayDrivesThreeMockConsumers(t *testing.T) {
 	if got := metrics.Capture.NSent.Value(); got != 128 {
 		t.Fatalf("n_sent = %d, want 128 (one capture-level offered population)", got)
 	}
+	if got := metrics.Capture.NReceived.Value(); got != metrics.Capture.NSent.Value()*3 {
+		t.Fatalf("n_received = %d, want n_sent*3 = %d (three feed copies)", got, metrics.Capture.NSent.Value()*3)
+	}
+	if metrics.Capture.Reconciliation == nil || metrics.Capture.Reconciliation.State != "ok" {
+		t.Fatalf("capture reconciliation = %+v, want ok; capture=%+v feeds=%+v", metrics.Capture.Reconciliation, metrics.Capture, metrics.Feeds)
+	}
+	if metrics.Capture.OfferedSource != "pcap_file" {
+		t.Fatalf("offered_source = %q, want pcap_file", metrics.Capture.OfferedSource)
+	}
 	if got := metrics.Capture.MissingSeq.Value(); got != 0 {
 		t.Fatalf("missing_seq = %d, want 0", got)
 	}
@@ -334,6 +343,22 @@ func TestPCAPReplayDrivesThreeMockConsumers(t *testing.T) {
 		}
 		if item.Drops != 0 || item.GapCount != 0 {
 			t.Fatalf("feed %s drops/gaps = %d/%d, want 0/0", item.FeedID, item.Drops, item.GapCount)
+		}
+		var found bool
+		for _, feedMetrics := range metrics.Feeds {
+			if feedMetrics.FeedID != item.FeedID {
+				continue
+			}
+			found = true
+			if feedMetrics.NReceived != 128 || feedMetrics.NIngested != 128 || feedMetrics.RingDrops != 0 {
+				t.Fatalf("feed %s metrics = %+v, want received/ingested/ring 128/128/0", item.FeedID, feedMetrics)
+			}
+			if feedMetrics.Reconciliation == nil || feedMetrics.Reconciliation.State != "ok" {
+				t.Fatalf("feed %s reconciliation = %+v, want ok", item.FeedID, feedMetrics.Reconciliation)
+			}
+		}
+		if !found {
+			t.Fatalf("feed %s missing from metrics", item.FeedID)
 		}
 	}
 }

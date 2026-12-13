@@ -36,17 +36,26 @@ func (c *Counter) Add(delta uint64) {
 }
 
 type Capture struct {
-	NSent           Counter `json:"n_sent"`
-	NReceived       Counter `json:"n_received"`
-	NIngested       Counter `json:"n_ingested"`
-	NWritten        Counter `json:"n_written"`
-	RingDrops       Counter `json:"ring_drops"`
-	FeedQueueDrops  Counter `json:"feed_queue_drops"`
-	RecorderDrops   Counter `json:"recorder_drops"`
-	MissingSeq      Counter `json:"missing_seq"`
-	DupSeq          Counter `json:"dup_seq"`
-	TruncatedFrames Counter `json:"truncated_frames"`
-	Malformed       Counter `json:"malformed_packets"`
+	NSent             Counter         `json:"n_sent"`
+	NReceived         Counter         `json:"n_received"`
+	NIngested         Counter         `json:"n_ingested"`
+	NWritten          Counter         `json:"n_written"`
+	RingDrops         Counter         `json:"ring_drops"`
+	FeedQueueDrops    Counter         `json:"feed_queue_drops"`
+	RecorderDrops     Counter         `json:"recorder_drops"`
+	MissingSeq        Counter         `json:"missing_seq"`
+	DupSeq            Counter         `json:"dup_seq"`
+	TruncatedFrames   Counter         `json:"truncated_frames"`
+	Malformed         Counter         `json:"malformed_packets"`
+	Reconciliation    *Reconciliation `json:"reconciliation,omitempty"`
+	RunState          string          `json:"run_state,omitempty"`
+	SourceTotalFrames *uint64         `json:"source_total_frames,omitempty"`
+	OfferedSource     string          `json:"offered_source,omitempty"`
+}
+
+type Reconciliation struct {
+	State       string  `json:"state"`
+	Unexplained *uint64 `json:"unexplained"`
 }
 
 type Snapshot struct {

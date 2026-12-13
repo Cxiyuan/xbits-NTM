@@ -76,9 +76,12 @@ type Gateway struct {
 	registry        *fanout.Registry
 	wg              sync.WaitGroup
 
-	statsMu      sync.Mutex
-	statsStreams map[string]source.StatsStream
-	statsLast    map[string]source.StreamStats
+	statsMu           sync.Mutex
+	statsStreams      map[string]source.StatsStream
+	statsLast         map[string]source.StreamStats
+	runState          string
+	offeredSource     string
+	sourceTotalFrames *uint64
 
 	filtersMu      sync.RWMutex
 	filters        map[string]FilterStatus
@@ -195,13 +198,18 @@ type MetricsView struct {
 }
 
 type FeedMetrics struct {
-	FeedID        string     `json:"feed_id"`
-	QueueDepth    int        `json:"queue_depth"`
-	QueueCapacity int        `json:"queue_capacity"`
-	Drops         uint64     `json:"drops"`
-	LastPacketAt  *time.Time `json:"last_packet_at"`
-	RestartCount  uint64     `json:"restart_count"`
-	GapCount      uint64     `json:"gap_count"`
+	FeedID         string                  `json:"feed_id"`
+	QueueDepth     int                     `json:"queue_depth"`
+	QueueCapacity  int                     `json:"queue_capacity"`
+	Drops          uint64                  `json:"drops"`
+	NReceived      uint64                  `json:"n_received"`
+	NIngested      uint64                  `json:"n_ingested"`
+	RingDrops      uint64                  `json:"ring_drops"`
+	Epoch          uint64                  `json:"epoch"`
+	LastPacketAt   *time.Time              `json:"last_packet_at"`
+	RestartCount   uint64                  `json:"restart_count"`
+	GapCount       uint64                  `json:"gap_count"`
+	Reconciliation *metrics.Reconciliation `json:"reconciliation,omitempty"`
 }
 
 func New(options Options) (*Gateway, error) {
@@ -302,6 +310,8 @@ func New(options Options) (*Gateway, error) {
 		registry:        registry,
 		statsStreams:    make(map[string]source.StatsStream),
 		statsLast:       make(map[string]source.StreamStats),
+		runState:        runStateForMode(mode),
+		offeredSource:   offeredSourceForMode(mode),
 	}
 	for _, resolution := range resolutions {
 		item, err := feed.New(resolution.FeedID, queueCapacityFor(cfg, resolution.FeedID))
@@ -314,6 +324,24 @@ func New(options Options) (*Gateway, error) {
 	}
 	sort.Strings(gateway.feedOrder)
 	return gateway, nil
+}
+
+func runStateForMode(mode string) string {
+	if mode == config.SourceMock {
+		return "partial"
+	}
+	return "complete"
+}
+
+func offeredSourceForMode(mode string) string {
+	switch mode {
+	case config.SourcePCAP:
+		return "pcap_file"
+	case config.SourceMock:
+		return "mock"
+	default:
+		return "none"
+	}
 }
 
 func sourceForMode(mode string, cfg config.Config, mockPPS, mockFrameSize int) (source.Source, error) {
@@ -472,6 +500,7 @@ func (g *Gateway) runStream(ctx context.Context, item *feed.Feed, stream source.
 			item.Fail(fmt.Errorf("source stream: %w", err))
 			return
 		}
+		item.RecordReceived()
 		// n_sent comes from source-side offered counters only.  If a source
 		// cannot expose offered frames, n_sent stays null/UNKNOWN; it is never
 		// synthesized from n_received.
@@ -552,6 +581,9 @@ func (g *Gateway) recordStreamStats(feedID string, stats source.StreamStats) {
 			}
 			capture.RingDrops.Add(stats.Drops)
 		})
+		if item := g.feeds[feedID]; item != nil {
+			item.RecordRingDrops(stats.Drops)
+		}
 	} else {
 		if stats.DeliveredKnown && last.DeliveredKnown && stats.Delivered >= last.Delivered {
 			if delta := stats.Delivered - last.Delivered; delta > 0 {
@@ -565,6 +597,9 @@ func (g *Gateway) recordStreamStats(feedID string, stats source.StreamStats) {
 				g.recordCapture(func(capture *metrics.Capture) {
 					capture.RingDrops.Add(delta)
 				})
+				if item := g.feeds[feedID]; item != nil {
+					item.RecordRingDrops(delta)
+				}
 			}
 		}
 	}
@@ -772,12 +807,28 @@ func (g *Gateway) Capabilities() Capabilities {
 	}
 }
 
+func reconcileFeed(offered uint64, snapshot feed.Snapshot) metrics.Reconciliation {
+	delivery := int64(offered) - int64(snapshot.NReceived) - int64(snapshot.RingDrops)
+	queue := int64(snapshot.NReceived) - int64(snapshot.NIngested) - int64(snapshot.Drops)
+	if delivery < 0 || queue < 0 {
+		return metrics.Reconciliation{State: "mismatch"}
+	}
+	unexplained := uint64(delivery + queue)
+	if unexplained == 0 {
+		return metrics.Reconciliation{State: "ok", Unexplained: &unexplained}
+	}
+	return metrics.Reconciliation{State: "mismatch", Unexplained: &unexplained}
+}
+
 func (g *Gateway) Metrics() MetricsView {
 	g.refreshStreamStats()
 	capture := g.metrics.Capture()
 	g.mu.RLock()
 	desiredRevision := g.cfg.Revision
 	appliedRevision := g.applied.ConfigRevision
+	runState := g.runState
+	offeredSource := g.offeredSource
+	sourceTotalFrames := g.sourceTotalFrames
 
 	var missing, duplicate uint64
 	haveConsumers := false
@@ -820,17 +871,69 @@ func (g *Gateway) Metrics() MetricsView {
 		}
 	}
 	feeds := make([]FeedMetrics, 0, len(g.feedOrder))
+	var captureReconciliation *metrics.Reconciliation
+	var offeredForFeeds *uint64
+	if capture.NSent.IsKnown() {
+		offered := capture.NSent.Value()
+		offeredForFeeds = &offered
+		var unexplained uint64
+		state := "ok"
+		captureFeedCount := 0
+		for _, feedID := range g.feedOrder {
+			snapshot := g.feeds[feedID].Snapshot()
+			if snapshot.FeedID == config.EngineRecorder {
+				continue
+			}
+			captureFeedCount++
+			rec := reconcileFeed(offered, snapshot)
+			if rec.State == "mismatch" {
+				state = "mismatch"
+			} else if rec.State == "unknown" && state == "ok" {
+				state = "unknown"
+			}
+			if rec.Unexplained != nil {
+				unexplained += *rec.Unexplained
+			}
+		}
+		if captureFeedCount == 0 {
+			state = "unknown"
+		}
+		if state == "mismatch" || unexplained > 0 {
+			value := unexplained
+			captureReconciliation = &metrics.Reconciliation{State: "mismatch", Unexplained: &value}
+		} else if state == "unknown" {
+			captureReconciliation = &metrics.Reconciliation{State: "unknown"}
+		} else {
+			value := uint64(0)
+			captureReconciliation = &metrics.Reconciliation{State: "ok", Unexplained: &value}
+		}
+	}
 	for _, feedID := range g.feedOrder {
 		snapshot := g.feeds[feedID].Snapshot()
+		var feedRec *metrics.Reconciliation
+		if snapshot.FeedID != config.EngineRecorder && offeredForFeeds != nil {
+			rec := reconcileFeed(*offeredForFeeds, snapshot)
+			feedRec = &rec
+		} else if snapshot.FeedID != config.EngineRecorder {
+			feedRec = &metrics.Reconciliation{State: "unknown"}
+		}
 		feeds = append(feeds, FeedMetrics{
-			FeedID:        feedID,
-			QueueDepth:    snapshot.QueueDepth,
-			QueueCapacity: snapshot.QueueCapacity,
-			Drops:         snapshot.Drops,
-			LastPacketAt:  cloneTime(snapshot.LastPacketAt),
-			RestartCount:  snapshot.RestartCount,
-			GapCount:      snapshot.GapCount,
+			FeedID:         feedID,
+			QueueDepth:     snapshot.QueueDepth,
+			QueueCapacity:  snapshot.QueueCapacity,
+			Drops:          snapshot.Drops,
+			NReceived:      snapshot.NReceived,
+			NIngested:      snapshot.NIngested,
+			RingDrops:      snapshot.RingDrops,
+			Epoch:          snapshot.Epoch,
+			LastPacketAt:   cloneTime(snapshot.LastPacketAt),
+			RestartCount:   snapshot.RestartCount,
+			GapCount:       snapshot.GapCount,
+			Reconciliation: feedRec,
 		})
+	}
+	if captureReconciliation != nil {
+		capture.Reconciliation = captureReconciliation
 	}
 	g.mu.RUnlock()
 
@@ -848,6 +951,10 @@ func (g *Gateway) Metrics() MetricsView {
 		SampledAt: &now,
 		Source:    "go-runtime.MemStats.Alloc",
 	}}
+
+	capture.RunState = runState
+	capture.OfferedSource = offeredSource
+	capture.SourceTotalFrames = sourceTotalFrames
 
 	return MetricsView{
 		Snapshot: metrics.Snapshot{
