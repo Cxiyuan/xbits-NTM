@@ -112,12 +112,19 @@ func (s *mockStream) Stats() StreamStats {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return StreamStats{
-		Offered:        s.offered,
-		Delivered:      s.delivered,
-		Known:          true,
-		OfferedKnown:   true,
-		DeliveredKnown: true,
-		OfferedSource:  "mock",
-		SampledAt:      time.Now().UTC(),
+		Offered:          s.offered,
+		Delivered:        s.delivered,
+		Known:            true,
+		OfferedKnown:     true,
+		DeliveredKnown:   true,
+		OfferedSource:    "mock",
+		SampledAt:        time.Now().UTC(),
+		ObservationKnown: true,
+		Interface:        "mock",
+		FilterHash:       "none",
+		Direction:        "forward",
+		WindowStart:      s.startedAt,
+		WindowEnd:        time.Now().UTC(),
+		SamplingInterval: time.Millisecond,
 	}
 }

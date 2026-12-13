@@ -401,6 +401,9 @@ func TestPCAPReplayDrivesThreeMockConsumers(t *testing.T) {
 			if feedMetrics.Reconciliation == nil || feedMetrics.Reconciliation.State != "ok" {
 				t.Fatalf("feed %s reconciliation = %+v, want ok", item.FeedID, feedMetrics.Reconciliation)
 			}
+			if feedMetrics.Reconciliation.Scope == nil || feedMetrics.Reconciliation.Scope.Diverged {
+				t.Fatalf("feed %s scope = %+v, want converged", item.FeedID, feedMetrics.Reconciliation.Scope)
+			}
 			if feedMetrics.Reconciliation.SentSampledAt == nil || feedMetrics.Reconciliation.IngestedSampledAt == nil || feedMetrics.Reconciliation.SampleIntervalMS == nil || feedMetrics.Reconciliation.TickSendRateFPS == nil {
 				t.Fatalf("feed %s required sampling fields are null: %+v", item.FeedID, feedMetrics.Reconciliation)
 			}
@@ -409,6 +412,47 @@ func TestPCAPReplayDrivesThreeMockConsumers(t *testing.T) {
 			t.Fatalf("feed %s missing from metrics", item.FeedID)
 		}
 	}
+}
+
+func TestMetricsScopeMismatchUsesAppliedConfig(t *testing.T) {
+	cfg := config.Default()
+	cfg.Capture.Backend = config.SourcePCAP
+	cfg.Capture.Profile = config.ProfileMock
+	cfg.Capture.ReplayPath = filepath.Join("..", "..", "testdata", "fixed-64b.pcap")
+	service, err := New(Options{Config: cfg, SourceMode: config.SourcePCAP})
+	if err != nil {
+		t.Fatalf("new gateway: %v", err)
+	}
+	if err := service.Start(context.Background()); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	defer service.Stop()
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		if service.Metrics().Capture.NIngested.IsKnown() {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("pcap replay did not ingest")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	service.applied.Feeds[0].Interface = "eth-mismatch"
+	metrics := service.Metrics()
+	for _, item := range metrics.Feeds {
+		if item.FeedID != "suricata" {
+			continue
+		}
+		if item.Reconciliation == nil || item.Reconciliation.State != "unknown" || item.Reconciliation.ScopeError != "invalid_scope" {
+			t.Fatalf("suricata reconciliation = %+v, want unknown/invalid_scope", item.Reconciliation)
+		}
+		scope := item.Reconciliation.Scope
+		if scope == nil || !scope.Diverged || !containsString(scope.DifferingFields, "interface") {
+			t.Fatalf("scope = %+v, want diverged with interface", scope)
+		}
+		return
+	}
+	t.Fatal("suricata feed metrics missing")
 }
 
 func TestStoppedMockConsumerOnlyDropsThatFeed(t *testing.T) {
@@ -505,16 +549,14 @@ func TestCapabilitiesAdvertiseP1Sources(t *testing.T) {
 }
 
 func TestObservationScopesAreConstructedIndependently(t *testing.T) {
-	cfg := config.Default()
-	cfg.Capture.Interface = "eth0"
 	start := time.Unix(100, 0).UTC()
 	end := start.Add(time.Second)
-	source := sourceObservationScope(cfg, "suricata", start, end, time.Millisecond)
-	gatewayCfg := cfg
-	gatewayCfg.Capture.Interface = "eth1"
-	gateway := gatewayObservationScope(gatewayCfg, "suricata", start, end, time.Millisecond)
-	if source.Equal(gateway) {
-		t.Fatalf("source and gateway scopes unexpectedly equal: %+v", source)
+	stat := source.StreamStats{ObservationKnown: true, Interface: "eth0", FilterHash: "none", Direction: "forward"}
+	sourceScope := sourceObservationScope(stat, start, end, time.Millisecond)
+	applied := config.AppliedConfig{Feeds: []config.AppliedFeed{{FeedID: "suricata", Interface: "eth1"}}}
+	gatewayScope := gatewayObservationScope(applied, "suricata", config.SourceAFPacket, "none", start, end, time.Millisecond)
+	if sourceScope.Equal(gatewayScope) {
+		t.Fatalf("source and gateway scopes unexpectedly equal: %+v", sourceScope)
 	}
 }
 
@@ -540,4 +582,13 @@ func TestFeedReconciliationRequiredSamplingNullIsUnknown(t *testing.T) {
 	if rec.State != "unknown" || rec.Unexplained != nil {
 		t.Fatalf("reconciliation = %+v, want unknown with null unexplained", rec)
 	}
+}
+
+func containsString(values []string, target string) bool {
+	for _, value := range values {
+		if value == target {
+			return true
+		}
+	}
+	return false
 }

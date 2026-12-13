@@ -229,5 +229,12 @@ func (s *pcapStream) Stats() StreamStats {
 		SourceTotalKnown:  true,
 		OfferedSource:     "pcap_file",
 		SampledAt:         time.Now().UTC(),
+		ObservationKnown:  true,
+		Interface:         "pcap",
+		FilterHash:        "none",
+		Direction:         "forward",
+		WindowStart:       s.startedAt,
+		WindowEnd:         time.Now().UTC(),
+		SamplingInterval:  time.Millisecond,
 	}
 }

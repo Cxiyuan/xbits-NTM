@@ -64,6 +64,8 @@ type afPacketStream struct {
 	totalDrops   uint64
 	delivered    uint64
 	statsKnown   bool
+	ifaceName    string
+	observedAt   time.Time
 }
 
 func openAFPacket(ctx context.Context, request OpenRequest, ringMiB int, retire time.Duration) (Stream, error) {
@@ -115,11 +117,13 @@ func openAFPacket(ctx context.Context, request OpenRequest, ringMiB int, retire 
 		return nil, fmt.Errorf("af_packet mmap ring: %w", err)
 	}
 	stream := &afPacketStream{
-		fd:        fd,
-		ring:      ring,
-		blockSize: int(req.BlockSize),
-		blockNr:   int(req.BlockNr),
-		feedID:    request.FeedID,
+		fd:         fd,
+		ring:       ring,
+		blockSize:  int(req.BlockSize),
+		blockNr:    int(req.BlockNr),
+		feedID:     request.FeedID,
+		ifaceName:  iface.Name,
+		observedAt: time.Now().UTC(),
 	}
 	stream.refreshStats()
 	return stream, nil
@@ -176,13 +180,20 @@ func (s *afPacketStream) Stats() StreamStats {
 	return StreamStats{
 		// tp_packets/tp_drops are source-observed ring counters, not upstream
 		// offered. Live capture must expose n_sent as null.
-		Delivered:      s.delivered,
-		Drops:          s.totalDrops,
-		Known:          true,
-		OfferedKnown:   false,
-		DeliveredKnown: true,
-		OfferedSource:  "unavailable",
-		SampledAt:      time.Now().UTC(),
+		Delivered:        s.delivered,
+		Drops:            s.totalDrops,
+		Known:            true,
+		OfferedKnown:     false,
+		DeliveredKnown:   true,
+		OfferedSource:    "unavailable",
+		SampledAt:        time.Now().UTC(),
+		ObservationKnown: true,
+		Interface:        s.ifaceName,
+		FilterHash:       "none",
+		Direction:        "forward",
+		WindowStart:      s.observedAt,
+		WindowEnd:        time.Now().UTC(),
+		SamplingInterval: time.Millisecond,
 	}
 }
 

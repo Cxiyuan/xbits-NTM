@@ -550,10 +550,14 @@ func BuildApplied(cfg Config, resolutions []FanoutResolution, appliedAt time.Tim
 	}
 	for _, resolution := range resolutions {
 		feed := feedsByID[resolution.FeedID]
+		effectiveInterface := feed.Interface
+		if effectiveInterface == "" {
+			effectiveInterface = cfg.Capture.Interface
+		}
 		applied.Feeds = append(applied.Feeds, AppliedFeed{
 			FeedID:             resolution.FeedID,
 			Engine:             resolution.Engine,
-			Interface:          feed.Interface,
+			Interface:          effectiveInterface,
 			QueueCapacity:      feed.QueueCapacity,
 			ConfiguredFanoutID: cloneInt(resolution.ConfiguredFanoutID),
 			FanoutID:           cloneInt(resolution.FrozenFanoutID),

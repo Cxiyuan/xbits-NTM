@@ -65,20 +65,37 @@ type CaptureReconciliation struct {
 }
 
 type FeedReconciliation struct {
-	State             string     `json:"state"`
-	Unexplained       *int64     `json:"unexplained"`
-	CounterReset      bool       `json:"counter_reset"`
-	SentSampledAt     *time.Time `json:"sent_sampled_at"`
-	IngestedSampledAt *time.Time `json:"ingested_sampled_at"`
-	SampleIntervalMS  *uint64    `json:"sample_interval_ms"`
-	TickSendRateFPS   *float64   `json:"tick_send_rate_fps"`
-	Interface         string     `json:"interface,omitempty"`
-	FilterHash        string     `json:"filter_hash,omitempty"`
-	Direction         string     `json:"direction,omitempty"`
-	WindowStart       *time.Time `json:"window_start,omitempty"`
-	WindowEnd         *time.Time `json:"window_end,omitempty"`
-	SamplingInterval  *uint64    `json:"sampling_interval,omitempty"`
-	ScopeError        string     `json:"scope_error,omitempty"`
+	State             string           `json:"state"`
+	Unexplained       *int64           `json:"unexplained"`
+	CounterReset      bool             `json:"counter_reset"`
+	SentSampledAt     *time.Time       `json:"sent_sampled_at"`
+	IngestedSampledAt *time.Time       `json:"ingested_sampled_at"`
+	SampleIntervalMS  *uint64          `json:"sample_interval_ms"`
+	TickSendRateFPS   *float64         `json:"tick_send_rate_fps"`
+	Interface         string           `json:"interface,omitempty"`
+	FilterHash        string           `json:"filter_hash,omitempty"`
+	Direction         string           `json:"direction,omitempty"`
+	WindowStart       *time.Time       `json:"window_start,omitempty"`
+	WindowEnd         *time.Time       `json:"window_end,omitempty"`
+	SamplingInterval  *uint64          `json:"sampling_interval,omitempty"`
+	ScopeError        string           `json:"scope_error,omitempty"`
+	Scope             *ScopeComparison `json:"scope,omitempty"`
+}
+
+type ScopeView struct {
+	Interface        string     `json:"interface"`
+	FilterHash       string     `json:"filter_hash"`
+	Direction        string     `json:"direction"`
+	WindowStart      *time.Time `json:"window_start"`
+	WindowEnd        *time.Time `json:"window_end"`
+	SamplingInterval *uint64    `json:"sampling_interval"`
+}
+
+type ScopeComparison struct {
+	Source          ScopeView `json:"source"`
+	Gateway         ScopeView `json:"gateway"`
+	Diverged        bool      `json:"diverged"`
+	DifferingFields []string  `json:"differing_fields"`
 }
 
 type Snapshot struct {

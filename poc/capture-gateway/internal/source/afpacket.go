@@ -24,6 +24,14 @@ type StreamStats struct {
 	SourceTotalKnown  bool
 	OfferedSource     string
 	SampledAt         time.Time
+	// Observation is the source-side boundary actually used by this stream.
+	ObservationKnown bool
+	Interface        string
+	FilterHash       string
+	Direction        string
+	WindowStart      time.Time
+	WindowEnd        time.Time
+	SamplingInterval time.Duration
 }
 
 type StatsStream interface {

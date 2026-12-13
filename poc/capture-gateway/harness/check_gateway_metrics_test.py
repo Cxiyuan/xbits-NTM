@@ -11,7 +11,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from check_gateway_metrics import evaluate, main  # noqa: E402
+from check_gateway_metrics import evaluate, main, update_sha256sums  # noqa: E402
 
 
 def metrics(*, epoch=1, run_state="complete", n_sent=0, received=0, ingested=0, drops=0, ring=0, tick=10000.0):
@@ -102,6 +102,16 @@ class CheckerFixtures(unittest.TestCase):
         offered = received + ring
         start = metrics(n_sent=offered, received=received, ingested=ingested, ring=ring, drops=queue)
         self.run_case("identity C ring only", *pair(start), "ok", tx=offered)
+
+    def test_unexplained_loss_before_delivery_is_mismatch(self):
+        start = metrics(n_sent=100000, received=99900, ingested=99900, ring=50, drops=0)
+        result = self.run_case("unexplained before delivery", *pair(start), "mismatch", tx=100000)
+        self.assertIn("unexplained_loss_before_delivery", result["reason"])
+
+    def test_ring_drops_contradiction_is_incomplete(self):
+        start = metrics(n_sent=100000, received=99900, ingested=99900, ring=200, drops=0)
+        result = self.run_case("ring contradiction", *pair(start), "incomplete", tx=100000)
+        self.assertIn("accounting_identity_broken", result["reason"])
 
     def test_accounting_identity_broken_is_incomplete(self):
         start = metrics(n_sent=100000, received=100000, ingested=99900, ring=0, drops=60)
@@ -416,6 +426,29 @@ class CheckerFixtures(unittest.TestCase):
             covered = {line.split("  ", 1)[1] for line in sums}
             self.assertIn("acceptance-boundary-evidence.json", covered)
             self.assertIn("boundary-by-feed.json", covered)
+
+    def test_sha256sums_updates_own_entries_in_place(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            evidence = root / "acceptance-boundary-evidence.json"
+            sidecar = root / "boundary-by-feed.json"
+            sums = root / "SHA256SUMS"
+            evidence.write_text("new-evidence\n")
+            sidecar.write_text("new-sidecar\n")
+            old = "0" * 64
+            sums.write_text(
+                f"garbage line\n{old}  acceptance-boundary-evidence.json\n"
+                f"{old}  other.json\n{old}  boundary-by-feed.json\n"
+            )
+            update_sha256sums(sums, [evidence, sidecar])
+            lines = sums.read_text().splitlines()
+            self.assertEqual(len(lines), 4)
+            self.assertEqual(lines[0], "garbage line")
+            self.assertEqual(lines[2], f"{old}  other.json")
+            self.assertNotEqual(lines[1], f"{old}  acceptance-boundary-evidence.json")
+            self.assertNotEqual(lines[3], f"{old}  boundary-by-feed.json")
+            self.assertTrue(lines[1].endswith("  acceptance-boundary-evidence.json"))
+            self.assertTrue(lines[3].endswith("  boundary-by-feed.json"))
 
     def test_sha256sums_only_appends_missing_entries(self):
         start = metrics(n_sent=1000, received=1000, ingested=1000)

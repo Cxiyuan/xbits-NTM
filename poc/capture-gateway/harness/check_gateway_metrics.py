@@ -196,6 +196,7 @@ def _evaluate(
 
     feed_results: list[dict[str, Any]] = []
     state = "ok"
+    unexplained_before_delivery = 0
     for feed_id in capture_feeds:
         feed = end_feeds[feed_id]
         rec = feed.get("reconciliation") or {}
@@ -210,9 +211,17 @@ def _evaluate(
         n_ingested = int(feed.get("n_ingested", 0))
         ring_drops = int(feed.get("ring_drops", 0))
         queue_drops = int(feed.get("feed_queue_drops", 0))
-        if int(offered) >= n_received and int(offered) - n_received != ring_drops:
-            details["reason"] = f"feed {feed_id}: accounting_identity_broken"
-            return details
+        unexplained_before = 0
+        if int(offered) >= n_received:
+            before = int(offered) - n_received - ring_drops
+            if before > 0:
+                unexplained_before = before
+            elif before < 0:
+                details["reason"] = (
+                    f"feed {feed_id}: accounting_identity_broken "
+                    f"(offered-n_received={int(offered) - n_received}, ring_drops={ring_drops})"
+                )
+                return details
         allowance = int(float(tick) * (SURPLUS_TOL_MS / 1000.0))
         unexplained = int(offered) - n_ingested - ring_drops - queue_drops
         deficit = max(0, int(offered) - n_ingested)
@@ -230,6 +239,9 @@ def _evaluate(
         residual_ok = not (unexplained > 0) and not (unexplained < 0 and -unexplained > allowance)
         if not deficit_ok or not residual_ok:
             feed_state = "mismatch"
+        if unexplained_before > 0:
+            feed_state = "mismatch"
+            unexplained_before_delivery += unexplained_before
         feed_results.append(
             {
                 "feed_id": feed_id,
@@ -305,7 +317,10 @@ def _evaluate(
         details["reason"] = "boundary_anomaly: rx greater than tx"
     elif state == "mismatch":
         details["state"] = "mismatch"
-        details["reason"] = "deficit/surplus acceptance failed"
+        if unexplained_before_delivery > 0:
+            details["reason"] = f"unexplained_loss_before_delivery: {unexplained_before_delivery}"
+        else:
+            details["reason"] = "deficit/surplus acceptance failed"
     else:
         # Required observations are present and all feed gates passed.
         details["state"] = "ok"
@@ -359,11 +374,7 @@ def evaluate(
 
 def update_sha256sums(sums_path: Path, files: list[Path]) -> None:
     existing = sums_path.read_text(encoding="utf-8") if sums_path.exists() else ""
-    covered: set[str] = set()
-    for line in existing.splitlines():
-        parts = line.split("  ", 1)
-        if len(parts) == 2 and len(parts[0]) == 64:
-            covered.add(parts[1])
+    lines = existing.splitlines(keepends=True)
     additions: list[str] = []
     for file_path in files:
         if not file_path.is_file():
@@ -372,15 +383,23 @@ def update_sha256sums(sums_path: Path, files: list[Path]) -> None:
             name = str(file_path.resolve().relative_to(sums_path.parent.resolve()))
         except ValueError:
             name = str(file_path)
-        if name in covered:
-            continue
-        additions.append(f"{hashlib.sha256(file_path.read_bytes()).hexdigest()}  {name}\n")
-    if not additions:
-        return
-    prefix = existing
-    if prefix and not prefix.endswith("\n"):
-        prefix += "\n"
-    sums_path.write_text(prefix + "".join(additions), encoding="utf-8")
+        digest = hashlib.sha256(file_path.read_bytes()).hexdigest()
+        replacement = f"{digest}  {name}\n"
+        updated = False
+        for index, line in enumerate(lines):
+            parts = line.rstrip("\n").split("  ", 1)
+            if len(parts) == 2 and len(parts[0]) == 64 and parts[1] == name:
+                lines[index] = replacement
+                updated = True
+                break
+        if not updated:
+            additions.append(replacement)
+    text = "".join(lines)
+    if additions:
+        if text and not text.endswith("\n"):
+            text += "\n"
+        text += "".join(additions)
+    sums_path.write_text(text, encoding="utf-8")
 
 
 def main(argv: list[str] | None = None) -> int:
