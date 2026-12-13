@@ -479,7 +479,7 @@ def evaluate(
             "drops": ethtool if ethtool_known else None,
             "overlap_warning": ethtool_value,
         },
-        "overlap_note": "rx_fifo/rx_errs/rx_missed_errors/ethtool counters can overlap rx_drop; they are compared by max, never summed",
+        "overlap_note": "rx_fifo/rx_missed_errors/ethtool counters can overlap rx_drop and are compared by max; rx_errs is alert-only and is not in the drop max",
     }
 
     return Evaluation(
