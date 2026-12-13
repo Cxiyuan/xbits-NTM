@@ -107,6 +107,11 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="allow missing tc qdisc counters (for example no qdisc is installed)",
     )
+    parser.add_argument(
+        "--allow-missing-ethtool",
+        action="store_true",
+        help="allow missing ethtool drop/error counters",
+    )
     parser.add_argument("--allow-sender-failures", type=int, default=0, help="allowed tcpreplay failed/truncated/retried packets (default 0)")
     parser.add_argument("--no-preload", action="store_true", help="do not pass tcpreplay -K")
     parser.add_argument("--stats-interval", type=int, default=1, help="tcpreplay --stats seconds (default 1)")
@@ -275,6 +280,7 @@ class Evaluation:
     allow_missing_interface_drops: bool
     allow_missing_softnet: bool
     allow_missing_tc: bool
+    allow_missing_ethtool: bool
     missing_sources: list[str]
     drop_sources: dict[str, dict[str, Any]]
     overall: str
@@ -309,6 +315,7 @@ def evaluate(
     allow_missing_interface_drops: bool,
     allow_missing_softnet: bool,
     allow_missing_tc: bool,
+    allow_missing_ethtool: bool,
     allow_sender_failures: int,
     exit_code: int,
     timed_out: bool,
@@ -344,9 +351,19 @@ def evaluate(
     interface_known = dev_known or ip_known
     interface_value = 0
     if dev_known:
-        interface_value = max(interface_value, int(dev.get("rx_drop", 0)))
+        # rx_fifo/overrun and rx_errs can overlap rx_drop; use max, never sum.
+        interface_value = max(
+            interface_value,
+            int(dev.get("rx_drop", 0)),
+            int(dev.get("rx_fifo", 0)),
+            int(dev.get("rx_errs", 0)),
+        )
     if ip_known:
-        interface_value = max(interface_value, int(ip_stats.get("rx_dropped", 0)))
+        interface_value = max(
+            interface_value,
+            int(ip_stats.get("rx_dropped", 0)),
+            int(ip_stats.get("rx_missed_errors", 0)),
+        )
 
     softnet_ignored = bool(ignore_softnet)
     softnet_known = softnet_ignored or bool(softnet.get("known", False))
@@ -356,6 +373,13 @@ def evaluate(
     tc_known = bool(tc.get("known", tc.get("available", False)))
     tc_value = int(tc.get("dropped", 0)) if tc_known else 0
     ethtool_known = bool(diff.get("ethtool_known", False))
+    ethtool_value = 0
+    if ethtool_known:
+        # ethtool drop/error counters can overlap interface rx_dropped; take
+        # the maximum as a warning signal, never add them to the primary sum.
+        for value in ethtool.values():
+            ethtool_value = max(ethtool_value, int(value))
+        interface_value = max(interface_value, ethtool_value)
 
     missing_sources: list[str] = []
     if not interface_known and not allow_missing_interface_drops:
@@ -366,6 +390,8 @@ def evaluate(
         missing_sources.append("socket_drops")
     if not tc_known and not allow_missing_tc:
         missing_sources.append("tc_drops")
+    if not ethtool_known and not allow_missing_ethtool:
+        missing_sources.append("ethtool")
 
     observed_drops = interface_value + softnet_value + socket_value + tc_value
     expected_packets = pps * window
@@ -429,7 +455,12 @@ def evaluate(
         "softnet": {"known": softnet_known, "value": softnet_value, "ignored": softnet_ignored},
         "socket": {"known": socket_known, "value": socket_value},
         "tc": {"known": tc_known, "value": tc_value},
-        "ethtool": {"known": ethtool_known, "drops": ethtool if ethtool_known else None},
+        "ethtool": {
+            "known": ethtool_known,
+            "drops": ethtool if ethtool_known else None,
+            "overlap_warning": ethtool_value,
+        },
+        "overlap_note": "rx_fifo/rx_errs/rx_missed_errors/ethtool counters can overlap rx_drop; they are compared by max, never summed",
     }
 
     return Evaluation(
@@ -449,6 +480,7 @@ def evaluate(
         allow_missing_interface_drops=allow_missing_interface_drops,
         allow_missing_softnet=allow_missing_softnet,
         allow_missing_tc=allow_missing_tc,
+        allow_missing_ethtool=allow_missing_ethtool,
         missing_sources=missing_sources,
         drop_sources=drop_sources,
         overall=overall,
@@ -597,6 +629,7 @@ def main(argv: list[str] | None = None) -> int:
         allow_missing_interface_drops=args.allow_missing_interface_drops,
         allow_missing_softnet=args.allow_missing_softnet,
         allow_missing_tc=args.allow_missing_tc,
+        allow_missing_ethtool=args.allow_missing_ethtool,
         allow_sender_failures=args.allow_sender_failures,
         exit_code=result.exit_code,
         timed_out=result.timed_out,
@@ -756,6 +789,9 @@ def main(argv: list[str] | None = None) -> int:
             "allow_missing_interface_drops": args.allow_missing_interface_drops,
             "allow_missing_softnet": args.allow_missing_softnet,
             "allow_missing_tc": args.allow_missing_tc,
+            "allow_missing_ethtool": args.allow_missing_ethtool,
+            "ignore_softnet": args.ignore_softnet,
+            "allow_sender_failures": args.allow_sender_failures,
         },
         "interfaces": {"rx": args.iface, "rx_namespace": args.rx_namespace, "tx": tx_iface, "tx_namespace": tx_ns},
         "window": {
@@ -805,6 +841,7 @@ def main(argv: list[str] | None = None) -> int:
                 ("allow_missing_interface_drops", evaluation.allow_missing_interface_drops and not evaluation.interface_drops_known),
                 ("allow_missing_softnet", evaluation.allow_missing_softnet and not evaluation.softnet_known),
                 ("allow_missing_tc", evaluation.allow_missing_tc and not evaluation.tc_known),
+                ("allow_missing_ethtool", evaluation.allow_missing_ethtool and not evaluation.ethtool_known),
                 ("ignore_softnet", evaluation.softnet_ignored),
             )
             if active

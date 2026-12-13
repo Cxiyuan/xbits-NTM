@@ -99,7 +99,11 @@ def is_known_bundle_entry(relative: str) -> bool:
     if len(parts) == 1:
         return parts[0] in KNOWN_BUNDLE_FILES or parts[0] in KNOWN_BUNDLE_DIRS
     if len(parts) == 2 and parts[0] in KNOWN_BUNDLE_DIRS:
-        return parts[1] in KNOWN_BUNDLE_DIRS[parts[0]]
+        if parts[1] in KNOWN_BUNDLE_DIRS[parts[0]]:
+            return True
+        if parts[0] == "stats" and parts[1].startswith("arrival-") and parts[1].endswith(".json"):
+            return True
+        return False
     return False
 
 
@@ -711,6 +715,8 @@ def load_arrival_evidence(directory: Path) -> tuple[dict[str, tuple[str, dict[st
 
 
 def validate_arrival_evidence(check_id: str, data: dict[str, Any]) -> list[str]:
+    from tools.traffic.arrival_check import evaluate
+
     errors: list[str] = []
     if data.get("kind") != "arrival-check":
         errors.append("kind must be arrival-check")
@@ -720,15 +726,36 @@ def validate_arrival_evidence(check_id: str, data: dict[str, Any]) -> list[str]:
     if verdict not in {"pass", "fail", "incomplete"}:
         errors.append(f"invalid verdict {verdict!r}")
     measured = data.get("measured")
+    target = data.get("target")
+    delta = data.get("delta")
+    parsed = data.get("parsed")
     if not isinstance(measured, dict):
         errors.append("measured must be an object")
         measured = {}
+    if not isinstance(target, dict):
+        errors.append("target must be an object")
+        target = {}
+    if not isinstance(delta, dict):
+        errors.append("delta must be an object")
+        delta = {}
+    if not isinstance(parsed, dict):
+        errors.append("parsed must be an object")
+        parsed = {}
     for key in ("rx_pps", "target_pps", "rx_pcap_bps", "target_pcap_bps", "observed_drops", "window_s"):
         value = measured.get(key)
         if not isinstance(value, (int, float)) or isinstance(value, bool) or value < 0:
             errors.append(f"measured.{key} must be a non-negative number")
-    if measured.get("verdict") != verdict:
-        errors.append("measured.verdict must match verdict")
+    for key in (
+        "pps", "pcap_bps", "tolerance_pct", "byte_tolerance_pct", "allow_drop_pct",
+        "allow_missing_socket_drops", "allow_missing_interface_drops",
+        "allow_missing_softnet", "allow_missing_tc", "allow_missing_ethtool",
+        "ignore_softnet", "allow_sender_failures",
+    ):
+        if key not in target:
+            errors.append(f"target.{key} is required")
+    for key in ("exit_code", "timed_out"):
+        if key not in data:
+            errors.append(f"{key} is required")
     if not isinstance(data.get("measured_text"), str) or not data["measured_text"]:
         errors.append("measured_text must be a non-empty string")
     checks = data.get("checks")
@@ -739,15 +766,64 @@ def validate_arrival_evidence(check_id: str, data: dict[str, Any]) -> list[str]:
     for key in required:
         if not isinstance(checks.get(key), bool):
             errors.append(f"checks.{key} must be a boolean")
-    if not errors:
-        if not (checks["sender_ok"] and checks["pps_ok"] and checks["bytes_ok"] and checks["drops_ok"] and checks["exit_ok"]):
-            expected = "fail"
-        elif not checks["socket_drops_ok"]:
-            expected = "incomplete"
-        else:
-            expected = "pass"
-        if verdict != expected:
-            errors.append(f"verdict {verdict!r} does not match checks (expected {expected!r})")
+    if errors:
+        return errors
+
+    try:
+        computed = evaluate(
+            parsed,
+            delta,
+            pps=float(target["pps"]),
+            pcap_bps=float(target["pcap_bps"]),
+            tolerance_pct=float(target["tolerance_pct"]),
+            byte_tolerance_pct=float(target["byte_tolerance_pct"]),
+            allow_drop_pct=float(target["allow_drop_pct"]),
+            ignore_softnet=bool(target["ignore_softnet"]),
+            allow_missing_socket_drops=bool(target["allow_missing_socket_drops"]),
+            allow_missing_interface_drops=bool(target["allow_missing_interface_drops"]),
+            allow_missing_softnet=bool(target["allow_missing_softnet"]),
+            allow_missing_tc=bool(target["allow_missing_tc"]),
+            allow_missing_ethtool=bool(target["allow_missing_ethtool"]),
+            allow_sender_failures=int(target["allow_sender_failures"]),
+            exit_code=int(data["exit_code"]),
+            timed_out=bool(data["timed_out"]),
+        )
+    except (TypeError, ValueError, KeyError) as exc:
+        errors.append(f"cannot recompute arrival verdict: {exc}")
+        return errors
+
+    if computed.overall != verdict:
+        errors.append(f"recomputed verdict {computed.overall!r} != recorded {verdict!r}")
+    expected_checks = {
+        "sender_ok": computed.sender_ok,
+        "pps_ok": computed.pps_ok,
+        "bytes_ok": computed.bytes_ok,
+        "drops_ok": computed.drops_ok,
+        "exit_ok": computed.exit_ok,
+        "socket_drops_ok": computed.socket_drops_ok,
+    }
+    for key, expected in expected_checks.items():
+        if checks.get(key) != expected:
+            errors.append(f"checks.{key} does not match recomputation")
+    expected_measured = {
+        "rx_pps": float(delta.get("proc_net_dev", {}).get("rx_pps", 0)),
+        "target_pps": float(target["pps"]),
+        "rx_pcap_bps": float(delta.get("proc_net_dev", {}).get("rx_pcap_bps", 0)),
+        "target_pcap_bps": float(target["pcap_bps"]),
+        "observed_drops": computed.observed_drops,
+        "window_s": computed.window,
+        "verdict": computed.overall,
+    }
+    for key, expected in expected_measured.items():
+        recorded = measured.get(key)
+        if isinstance(expected, (int, float)) and not isinstance(expected, bool):
+            if not isinstance(recorded, (int, float)) or isinstance(recorded, bool) or abs(float(recorded) - float(expected)) > 1e-6:
+                errors.append(f"measured.{key} does not match recomputation")
+        elif recorded != expected:
+            errors.append(f"measured.{key} does not match recomputation")
+    expected_exit = {"pass": 0, "fail": 1, "incomplete": 2}.get(computed.overall)
+    if expected_exit is not None and int(data["exit_code"]) != expected_exit:
+        errors.append(f"exit_code {data['exit_code']} conflicts with verdict {computed.overall}")
     return errors
 
 

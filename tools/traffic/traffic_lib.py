@@ -434,7 +434,7 @@ def diff_snapshot(
             "rx_packets",
             "rx_errs",
             "rx_drop",
-            "rx_missed",
+            "rx_fifo",
             "tx_bytes",
             "tx_packets",
             "tx_errs",
@@ -476,6 +476,7 @@ def diff_snapshot(
 
     ss = {
         "available": bool(a_ss.get("available", False)),
+        "known": bool(b_ss.get("available", False)) and bool(a_ss.get("available", False)),
         "drop_sum_delta": _delta(b_ss, a_ss, "drop_sum"),
         "entries_after": a_ss.get("entries", []),
     }

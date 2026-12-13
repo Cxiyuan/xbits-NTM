@@ -180,7 +180,7 @@ class EvaluationTests(unittest.TestCase):
             "ss": {"available": True, "drop_sum_delta": 0},
             "tc": {"available": True, "known": True, "dropped": 0},
             "ethtool_drops": {},
-            "ethtool_known": False,
+            "ethtool_known": True,
         }
         value.update(overrides)
         return value
@@ -197,6 +197,7 @@ class EvaluationTests(unittest.TestCase):
             "allow_missing_interface_drops": False,
             "allow_missing_softnet": False,
             "allow_missing_tc": False,
+            "allow_missing_ethtool": False,
             "allow_sender_failures": 0,
             "exit_code": 0,
             "timed_out": False,
@@ -290,6 +291,29 @@ class EvaluationTests(unittest.TestCase):
         self.assertIn("interface_drops", result.missing_sources)
         self.assertEqual(result.overall, "incomplete")
 
+    def test_ethtool_unknown_is_incomplete(self):
+        diff = self.diff()
+        diff["ethtool_known"] = False
+        result = self.run_eval(diff=diff)
+        self.assertIn("ethtool", result.missing_sources)
+        self.assertEqual(result.overall, "incomplete")
+
+    def test_ethtool_unknown_can_be_explicitly_allowed(self):
+        diff = self.diff()
+        diff["ethtool_known"] = False
+        result = self.run_eval(diff=diff, allow_missing_ethtool=True)
+        self.assertEqual(result.overall, "pass")
+
+    def test_overlapping_drop_sources_use_max_not_sum(self):
+        diff = self.diff()
+        diff["proc_net_dev"]["rx_drop"] = 0
+        diff["proc_net_dev"]["rx_fifo"] = 5
+        diff["ethtool_known"] = True
+        diff["ethtool_drops"] = {"rx_missed_errors": 5}
+        result = self.run_eval(diff=diff, allow_drop_pct=0.1)
+        self.assertEqual(result.interface_drops, 5)
+        self.assertEqual(result.observed_drops, 5)
+
     def test_missing_socket_drops_can_be_explicitly_allowed(self):
         diff = self.diff()
         diff["ss"] = {"available": False, "drop_sum_delta": 0}
@@ -368,36 +392,104 @@ Statistics for network device: poc-tx0
 
 
 def write_arrival_evidence(bundle: Path, check_id: str, verdict: str = "pass") -> None:
-    checks = {
-        "sender_ok": True,
-        "pps_ok": True,
-        "bytes_ok": True,
-        "drops_ok": True,
-        "exit_ok": True,
-        "socket_drops_ok": True,
+    delta = {
+        "window_s": 10.0,
+        "proc_net_dev": {
+            "rx_pps": 1000.0,
+            "rx_pcap_bps": 600000.0,
+            "rx_packets": 10000,
+            "rx_drop": 0,
+            "rx_fifo": 0,
+            "rx_errs": 0,
+            "known": True,
+        },
+        "ip_stats": {
+            "rx_pps": 1000.0,
+            "rx_pcap_bps": 600000.0,
+            "rx_packets": 10000,
+            "rx_dropped": 0,
+            "rx_missed_errors": 0,
+            "known": True,
+        },
+        "softnet": {"dropped": 0, "known": True},
+        "ss": {"available": True, "known": True, "drop_sum_delta": 0},
+        "tc": {"available": True, "known": True, "dropped": 0},
+        "ethtool_drops": {},
+        "ethtool_known": True,
+    }
+    parsed = {
+        "actual_pps": 1000.0,
+        "actual_bps": 600000.0,
+        "failed_packets": 0,
+        "truncated_packets": 0,
+        "retried_enobufs": 0,
+    }
+    target = {
+        "pps": 1000.0,
+        "pcap_bps": 600000.0,
+        "tolerance_pct": 1.0,
+        "byte_tolerance_pct": 2.0,
+        "allow_drop_pct": 0.0,
+        "allow_missing_socket_drops": False,
+        "allow_missing_interface_drops": False,
+        "allow_missing_softnet": False,
+        "allow_missing_tc": False,
+        "allow_missing_ethtool": False,
+        "ignore_softnet": False,
+        "allow_sender_failures": 0,
     }
     if verdict == "fail":
-        checks["pps_ok"] = False
+        parsed["failed_packets"] = 1
     elif verdict == "incomplete":
-        checks["socket_drops_ok"] = False
+        delta["ss"]["available"] = False
+    evaluation = evaluate(
+        parsed,
+        delta,
+        pps=target["pps"],
+        pcap_bps=target["pcap_bps"],
+        tolerance_pct=target["tolerance_pct"],
+        byte_tolerance_pct=target["byte_tolerance_pct"],
+        allow_drop_pct=target["allow_drop_pct"],
+        ignore_softnet=target["ignore_softnet"],
+        allow_missing_socket_drops=target["allow_missing_socket_drops"],
+        allow_missing_interface_drops=target["allow_missing_interface_drops"],
+        allow_missing_softnet=target["allow_missing_softnet"],
+        allow_missing_tc=target["allow_missing_tc"],
+        allow_missing_ethtool=target["allow_missing_ethtool"],
+        allow_sender_failures=target["allow_sender_failures"],
+        exit_code={"pass": 0, "fail": 1, "incomplete": 2}[verdict],
+        timed_out=False,
+    )
     measured = {
-        "rx_pps": 1000.0,
-        "target_pps": 1000.0,
-        "rx_pcap_bps": 600000.0,
-        "target_pcap_bps": 600000.0,
-        "observed_drops": 0,
-        "window_s": 10.0,
-        "verdict": verdict,
+        "rx_pps": delta["proc_net_dev"]["rx_pps"],
+        "target_pps": target["pps"],
+        "rx_pcap_bps": delta["proc_net_dev"]["rx_pcap_bps"],
+        "target_pcap_bps": target["pcap_bps"],
+        "observed_drops": evaluation.observed_drops,
+        "window_s": evaluation.window,
+        "verdict": evaluation.overall,
     }
-    measured_text = "rx_pps=1000.000;target_pps=1000.000;rx_pcap_bps=600000.000;target_pcap_bps=600000.000;observed_drops=0;window_s=10.000;verdict=" + verdict
+    measured_text = "rx_pps=1000.000;target_pps=1000.000;rx_pcap_bps=600000.000;target_pcap_bps=600000.000;observed_drops=0;window_s=10.000;verdict=" + evaluation.overall
     payload = {
         "schema_version": 1,
         "kind": "arrival-check",
         "check_id": check_id,
-        "verdict": verdict,
+        "target": target,
+        "delta": delta,
+        "parsed": parsed,
+        "exit_code": {"pass": 0, "fail": 1, "incomplete": 2}[evaluation.overall],
+        "timed_out": False,
+        "verdict": evaluation.overall,
         "measured": measured,
         "measured_text": measured_text,
-        "checks": checks,
+        "checks": {
+            "sender_ok": evaluation.sender_ok,
+            "pps_ok": evaluation.pps_ok,
+            "bytes_ok": evaluation.bytes_ok,
+            "drops_ok": evaluation.drops_ok,
+            "exit_ok": evaluation.exit_ok,
+            "socket_drops_ok": evaluation.socket_drops_ok,
+        },
     }
     path = bundle / "stats" / f"arrival-{check_id}.json"
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -555,6 +647,38 @@ class EvidenceTests(unittest.TestCase):
             verify = run_tool("tools/evidence/evidence.py", "verify", "--dir", str(bundle))
             self.assertNotEqual(verify.returncode, 0)
             self.assertIn("inventory_sha256", verify.stdout)
+
+    def test_arrival_recompute_rejects_measured_mismatch(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            bundle = Path(tmp) / "run-measured-mismatch"
+            write_arrival_evidence(bundle, "traffic-imix-arrival")
+            path = bundle / "stats" / "arrival-traffic-imix-arrival.json"
+            payload = json.loads(path.read_text())
+            payload["measured"]["rx_pps"] = 999.0
+            errors = evidence_module.validate_arrival_evidence("traffic-imix-arrival", payload)
+            self.assertTrue(any("measured.rx_pps" in error for error in errors))
+
+    def test_arrival_recompute_rejects_exit_code_verdict_conflict(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            bundle = Path(tmp) / "run-exit-conflict"
+            write_arrival_evidence(bundle, "traffic-imix-arrival")
+            path = bundle / "stats" / "arrival-traffic-imix-arrival.json"
+            payload = json.loads(path.read_text())
+            payload["exit_code"] = 2
+            errors = evidence_module.validate_arrival_evidence("traffic-imix-arrival", payload)
+            self.assertTrue(any("exit_code" in error for error in errors))
+
+    def test_handwritten_arrival_without_recompute_fails(self) -> None:
+        payload = {
+            "kind": "arrival-check",
+            "check_id": "traffic-imix-arrival",
+            "verdict": "pass",
+            "measured": {"verdict": "pass"},
+            "measured_text": "handwritten pass",
+            "checks": {"sender_ok": True, "pps_ok": True, "bytes_ok": True, "drops_ok": True, "exit_ok": True, "socket_drops_ok": True},
+        }
+        errors = evidence_module.validate_arrival_evidence("traffic-imix-arrival", payload)
+        self.assertTrue(any("target" in error or "delta" in error or "parsed" in error for error in errors))
 
     def test_seal_downgrades_traffic_pass_without_arrival(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
