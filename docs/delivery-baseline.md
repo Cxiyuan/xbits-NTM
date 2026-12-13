@@ -11,10 +11,10 @@
 | 交付物 | 目标资源 | 部署形态 | ISO artifact |
 | --- | --- | --- | --- |
 | Platform ISO | 24 vCPU / 48 GiB RAM / 1 TiB disk | 物理机和虚拟机 | `xbits-ntm-platform-<version>-x64.iso` |
-| Probe ISO | 8 vCPU / 16 GiB RAM / 200 GiB disk | 物理机和虚拟机 | `xbits-ntm-probe-<version>-x64.iso` |
+| Probe ISO | 16 vCPU / 32 GiB RAM / 200 GiB disk | 物理机和虚拟机 | `xbits-ntm-probe-<version>-x64.iso` |
 
-- Platform ISO 面向平台/全量部署，资源基线为 24 vCPU / 48 GiB RAM / 1 TiB disk。
-- Probe ISO 面向探测/轻量部署，资源基线为 8 vCPU / 16 GiB RAM / 200 GiB disk。
+- Platform ISO 面向平台/全量部署，资源基线保持为 24 vCPU / 48 GiB RAM / 1 TiB disk 不变。
+- Probe ISO 面向探测部署，资源基线为 16 vCPU / 32 GiB RAM / 200 GiB disk；Probe 不保留长期数据，并上传 pcap 输出。
 - 两个 ISO 都基于最小化 Ubuntu 24.04 x64，都支持物理机和虚拟机（KVM、VMware ESXi 等）安装。
 - 两个 ISO 都必须附带同名 `.sha256` 校验和文件：
   - `xbits-ntm-platform-<version>-x64.iso.sha256`
@@ -61,7 +61,7 @@
 1. 产品负载：应用入口、语言/运行时版本、依赖锁文件、二进制构建脚本、服务单元、配置模板、默认配置、许可证清单。
 2. 共享镜像/安装器工具链：最小化 Ubuntu 24.04 x64 的包清单、base image/live-build 定义、kernel 和 initramfs 配置、autoinstall/Subiquity 或所选安装器配置、精确工具版本，以及可重复的 ISO 构建入口（例如 Make target 或脚本）。
 3. Platform ISO 专属输入：面向 24 vCPU / 48 GiB RAM / 1 TiB disk 的包集合、服务默认值、资源检测/调优参数、虚拟机和物理机安装矩阵。
-4. Probe ISO 专属输入：面向 8 vCPU / 16 GiB RAM / 200 GiB disk 的最小包集合、探测配置、资源约束和安装矩阵。
+4. Probe ISO 专属输入：面向 16 vCPU / 32 GiB RAM / 200 GiB disk 的最小包集合、探测配置、资源约束和安装矩阵；Probe 不保留长期数据，并上传 pcap 输出，配置和验证需覆盖 pcap 上传路径。
 5. 版本与发布元数据：`vX.Y.Z` 版本方案、变更记录、构建时间/可重复构建输入、release notes。
 6. 校验与来源：SHA-256 生成和校验规则、SBOM 格式和生成器、provenance/attestation 格式、签名策略、OCI 镜像 digest 记录方式。
 7. 验证环境：x64 物理机、KVM、VMware ESXi 环境；BIOS/UEFI 启动矩阵；两个 profile 各自的最低资源配置；部署验证服务器只能消费 Release artifact。
@@ -89,7 +89,8 @@
 - 安装：两个 ISO 都能在空白磁盘完成安装；重启后预期服务启动。
 - 平台：两个 ISO 都至少覆盖 KVM；物理机和 VMware ESXi 由可用的验证环境执行。CI 不执行部署。
 - Platform 资源：在 24 vCPU / 48 GiB RAM / 1 TiB disk 配置下验证安装和基本运行。
-- Probe 资源：在 8 vCPU / 16 GiB RAM / 200 GiB disk 配置下验证安装和基本运行。
+- Probe 资源：在 16 vCPU / 32 GiB RAM / 200 GiB disk 配置下验证安装和基本运行。
+- Probe 数据行为：验证 Probe 不保留长期数据，并验证 pcap 输出上传路径；200 GiB disk 仅用于运行和缓冲，不作为长期数据盘。
 - 版本：两个 ISO、二进制包和可选镜像使用同一个 `vX.Y.Z`，来自同一个提交和同一个 GitHub Release。
 - 来源：所有 release asset 都由 GitHub Actions 生成；本地主机和部署验证服务器不得生成、上传或发布 artifact。
 - 容器镜像：如构建容器镜像，只能以 `xbits-ntm-image-<version>-x64.oci.tar` 形式作为 GitHub Release asset 发布，不得推送到 GHCR 或其他 registry。
