@@ -255,7 +255,7 @@ jobs:
       - name: Set up Node.js
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: "24.24.0"
+          node-version: "22.24.0"
           check-latest: false
           cache: npm
           cache-dependency-path: poc/capture-gateway/ui/package-lock.json
@@ -291,11 +291,17 @@ jobs:
         working-directory: poc/capture-gateway/ui
         run: npm run build
 
+      - name: Verify the build under the production CSP
+        working-directory: poc/capture-gateway/ui
+        env:
+          CHROME_BIN: /usr/bin/google-chrome
+        run: npm run test:csp
+
       - name: Check compressed size budget
         working-directory: poc/capture-gateway/ui
         run: npm run check:size
 
-      - name: Scan build output for external references
+      - name: Scan build output for external references and inline styles
         working-directory: poc/capture-gateway/ui
         run: npm run check:scan
 
@@ -311,7 +317,8 @@ jobs:
         working-directory: poc/capture-gateway/ui
         env:
           RUN_ID: ${{ github.run_id }}
-          NODE_VERSION: "24.24.0"
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+          NODE_VERSION: "22.24.0"
         run: |
           set -euo pipefail
           artifact_name="xbits-ntm-ui-linux-x64-${BUILD_SHA}"
@@ -335,9 +342,12 @@ jobs:
           tar --zstd -cf "dist/${archive}" -C dist/ui-artifact .
           archive_sha256="$(sha256sum "dist/${archive}" | awk '{print $1}')"
           sbom_sha256="$(sha256sum dist/ui-sbom.cdx.json | awk '{print $1}')"
+          lockfile_sha256="$(sha256sum package-lock.json | awk '{print $1}')"
           (cd dist && sha256sum "${archive}" ui-sbom.cdx.json ui-size-report.json > SHA256SUMS)
           export ARCHIVE_SHA256="$archive_sha256"
           export SBOM_SHA256="$sbom_sha256"
+          export LOCKFILE_SHA256="$lockfile_sha256"
+          export NPM_VERSION="$(npm --version)"
           python3 - "$artifact_name" <<'PY'
           import json
           import os
@@ -351,13 +361,18 @@ jobs:
               "head_sha": os.environ["BUILD_SHA"],
               "github_event_sha": os.environ["GITHUB_SHA"],
               "run_id": os.environ["RUN_ID"],
+              "run_attempt": os.environ["RUN_ATTEMPT"],
               "version": os.environ["VERSION"],
               "node_version": os.environ["NODE_VERSION"],
+              "npm_version": os.environ["NPM_VERSION"],
               "package_manager": "npm",
+              "lockfile_sha256": os.environ["LOCKFILE_SHA256"],
               "entry": "index.html",
               "archive": "xbits-ntm-ui-%s-linux-x64.tar.zst" % os.environ["VERSION"],
               "archive_sha256": os.environ["ARCHIVE_SHA256"],
-              "asset_total_compressed_bytes": report["total_compressed_bytes"],
+              "artifact_digest_payload": "sha256:%s" % os.environ["ARCHIVE_SHA256"],
+              "compressed_stream_bytes": report["compressed_stream_bytes"],
+              "asset_total_compressed_bytes": report["compressed_stream_bytes"],
               "size_limit_bytes": report["limit_bytes"],
               "size_method": report["method"],
               "sbom": "ui-sbom.cdx.json",
@@ -384,18 +399,22 @@ jobs:
               json.dumps(manifest, indent=2) + "\n", encoding="utf-8"
           )
           PY
-          asset_total_compressed_bytes="$(python3 -c 'import json; print(json.load(open("dist/ui-size-report.json"))["total_compressed_bytes"])')"
+          compressed_stream_bytes="$(python3 -c 'import json; print(json.load(open("dist/ui-size-report.json"))["compressed_stream_bytes"])')"
           size_limit_bytes="$(python3 -c 'import json; print(json.load(open("dist/ui-size-report.json"))["limit_bytes"])')"
+          size_method="$(python3 -c 'import json; print(json.load(open("dist/ui-size-report.json"))["method"])')"
+          payload_digest="$(python3 -c 'import json; print(json.load(open("dist/manifest.json"))["artifact_digest_payload"])')"
           {
             echo "## Frontend UI build artifact"
             echo ""
             echo "- artifact: \`${artifact_name}\`"
-            echo "- commit: \`${BUILD_SHA}\`"
-            echo "- compressed assets: ${asset_total_compressed_bytes} / ${size_limit_bytes} bytes (gzip -9)"
+            echo "- commit: \`${BUILD_SHA}\` (run ${RUN_ID} attempt ${RUN_ATTEMPT})"
+            echo "- compressed stream: ${compressed_stream_bytes} / ${size_limit_bytes} bytes (${size_method})"
+            echo "- artifact_digest_payload: \`${payload_digest}\`"
             echo "- sbom: \`poc/capture-gateway/ui/dist/ui-sbom.cdx.json\`"
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload frontend build artifact
+        id: upload-ui
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: xbits-ntm-ui-linux-x64-${{ github.event.pull_request.head.sha || github.sha }}
@@ -407,6 +426,22 @@ jobs:
             poc/capture-gateway/ui/dist/ui-size-report.json
           if-no-files-found: error
           retention-days: 30
+
+      - name: Record upload artifact digest
+        working-directory: poc/capture-gateway/ui
+        env:
+          ARTIFACT_DIGEST_GITHUB: ${{ steps.upload-ui.outputs.artifact-digest }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${ARTIFACT_DIGEST_GITHUB}" ]]; then
+            echo "::error::upload-artifact did not report artifact-digest"
+            exit 1
+          fi
+          payload_digest="$(python3 -c 'import json; print(json.load(open("dist/manifest.json"))["artifact_digest_payload"])')"
+          {
+            echo "- artifact_digest_github: \`${ARTIFACT_DIGEST_GITHUB}\`"
+            echo "- digest relation: payload = sha256 of the tar.zst bytes; github = platform upload digest"
+          } >> "$GITHUB_STEP_SUMMARY"
 
   ci-gate:
     name: CI gate

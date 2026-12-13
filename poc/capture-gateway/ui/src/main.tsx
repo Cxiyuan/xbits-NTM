@@ -1,8 +1,9 @@
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { ConfigProvider } from 'antd';
 import { BrowserRouter } from 'react-router';
-import 'antd/dist/reset.css';
+import 'antd/dist/antd.css';
 import './styles.css';
 import { App } from './App';
 import { ROUTER_BASENAME } from './config';
@@ -23,10 +24,12 @@ if (container === null) {
 
 createRoot(container).render(
   <StrictMode>
-    <QueryClientProvider client={queryClient}>
-      <BrowserRouter basename={ROUTER_BASENAME}>
-        <App />
-      </BrowserRouter>
-    </QueryClientProvider>
+    <ConfigProvider theme={{ zeroRuntime: true }}>
+      <QueryClientProvider client={queryClient}>
+        <BrowserRouter basename={ROUTER_BASENAME}>
+          <App />
+        </BrowserRouter>
+      </QueryClientProvider>
+    </ConfigProvider>
   </StrictMode>,
 );

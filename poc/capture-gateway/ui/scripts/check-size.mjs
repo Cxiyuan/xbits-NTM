@@ -2,12 +2,22 @@
 /**
  * Enforce the compressed asset budget for the UI bundle.
  *
- * Every non-sourcemap file under dist/ is gzip-compressed with `gzip -9` and
- * the total compressed size must stay at or below 3 MiB. The per-file report is
- * written to dist/ui-size-report.json so the CI artifact can carry it.
+ * The build output is packed into a deterministic tar (stable sort, epoch
+ * mtime, root-owned, explicit format) and that archive stream is compressed
+ * with `gzip -9`; the compressed stream size must stay at or below 3 MiB.
+ * A per-file raw inventory plus the measured stream sizes are written to
+ * dist/ui-size-report.json so the CI artifact can carry them.
  */
 import { execFileSync } from 'node:child_process';
-import { readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import {
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 import process from 'node:process';
 
@@ -15,7 +25,9 @@ const UI_ROOT = path.resolve(import.meta.dirname, '..');
 const DIST_DIR = path.join(UI_ROOT, 'dist');
 const REPORT_PATH = path.join(DIST_DIR, 'ui-size-report.json');
 const LIMIT_BYTES = 3_145_728;
-const METHOD = 'gzip -9';
+const ARCHIVE_FORMAT = 'gnu';
+const ARCHIVE_MTIME = '@0';
+const METHOD = `stable tar (--sort=name, --mtime=${ARCHIVE_MTIME}, owner/group 0) + gzip -9`;
 
 // Packaging outputs and the reports themselves are not delivered assets.
 const SKIP_DIRECTORIES = new Set(['ui-artifact']);
@@ -55,12 +67,6 @@ function collectFiles(directory, prefix = '') {
   return collected;
 }
 
-function gzipSize(absolutePath) {
-  return execFileSync('gzip', ['-9', '-c', absolutePath], {
-    maxBuffer: 256 * 1024 * 1024,
-  }).length;
-}
-
 if (!statSync(DIST_DIR, { throwIfNoEntry: false })?.isDirectory()) {
   fail('dist/ is missing; run `npm run build` first');
 }
@@ -70,43 +76,72 @@ if (files.length === 0) {
   fail('dist/ does not contain any build output');
 }
 
-const entries = files.map((relativePath) => {
-  const absolutePath = path.join(DIST_DIR, relativePath);
-  return {
-    path: relativePath,
-    raw_bytes: statSync(absolutePath).size,
-    gzip_bytes: gzipSize(absolutePath),
-  };
-});
+const fileEntries = files.map((relativePath) => ({
+  path: relativePath,
+  raw_bytes: statSync(path.join(DIST_DIR, relativePath)).size,
+}));
+const totalRawBytes = fileEntries.reduce((sum, entry) => sum + entry.raw_bytes, 0);
 
-const totalRawBytes = entries.reduce((sum, entry) => sum + entry.raw_bytes, 0);
-const totalCompressedBytes = entries.reduce((sum, entry) => sum + entry.gzip_bytes, 0);
+const workDir = mkdtempSync(path.join(tmpdir(), 'xbits-ui-size-'));
+const tarPath = path.join(workDir, 'dist.tar');
+let tarBytes;
+let compressedStreamBytes;
+try {
+  execFileSync('tar', [
+    '--create',
+    '--file',
+    tarPath,
+    '--directory',
+    DIST_DIR,
+    '--sort=name',
+    `--mtime=${ARCHIVE_MTIME}`,
+    '--owner=0',
+    '--group=0',
+    '--numeric-owner',
+    `--format=${ARCHIVE_FORMAT}`,
+    '--no-recursion',
+    ...files,
+  ]);
+  tarBytes = readFileSync(tarPath);
+  compressedStreamBytes = execFileSync('gzip', ['-9', '-c'], {
+    input: tarBytes,
+    maxBuffer: 512 * 1024 * 1024,
+  }).length;
+} finally {
+  rmSync(workDir, { recursive: true, force: true });
+}
 
 const report = {
   method: METHOD,
+  archive_format: ARCHIVE_FORMAT,
+  archive_sort: 'name',
+  archive_mtime: ARCHIVE_MTIME,
+  archive_owner: '0:0',
+  compression: 'gzip -9',
   limit_bytes: LIMIT_BYTES,
+  compressed_stream_bytes: compressedStreamBytes,
+  tar_stream_bytes: tarBytes.length,
   total_raw_bytes: totalRawBytes,
-  total_compressed_bytes: totalCompressedBytes,
-  budget_used_ratio: Number((totalCompressedBytes / LIMIT_BYTES).toFixed(4)),
-  files: entries,
+  budget_used_ratio: Number((compressedStreamBytes / LIMIT_BYTES).toFixed(4)),
+  files: fileEntries,
   excluded: ['*.map', ...SKIP_FILES, '*.tar.zst', ...SKIP_DIRECTORIES],
 };
 
 writeFileSync(REPORT_PATH, `${JSON.stringify(report, null, 2)}\n`, 'utf8');
 
-const percent = ((totalCompressedBytes / LIMIT_BYTES) * 100).toFixed(2);
-for (const entry of entries) {
-  console.log(
-    `  ${entry.path}: ${entry.raw_bytes} raw / ${entry.gzip_bytes} gzip`,
-  );
+const percent = ((compressedStreamBytes / LIMIT_BYTES) * 100).toFixed(2);
+for (const entry of fileEntries) {
+  console.log(`  ${entry.path}: ${entry.raw_bytes} raw bytes`);
 }
 console.log(
-  `check:size: ${totalCompressedBytes} compressed bytes (${percent}% of ${LIMIT_BYTES}) across ${entries.length} file(s)`,
+  `check:size: ${compressedStreamBytes} compressed stream bytes (${percent}% of ${LIMIT_BYTES}) ` +
+    `from ${tarBytes.length} tar bytes across ${fileEntries.length} file(s) using ${METHOD}`,
 );
 
-if (totalCompressedBytes > LIMIT_BYTES) {
+if (compressedStreamBytes > LIMIT_BYTES) {
   fail(
-    `compressed assets exceed the budget: ${totalCompressedBytes} > ${LIMIT_BYTES} bytes`,
+    `compressed stream exceeds the budget: ${compressedStreamBytes} > ${LIMIT_BYTES} bytes ` +
+      `(${percent}% of the limit, method: ${METHOD})`,
   );
 }
 

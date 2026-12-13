@@ -1,5 +1,6 @@
 import { render } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { ConfigProvider } from 'antd';
 import { RouterProvider, createMemoryRouter } from 'react-router';
 import { appRoutes } from '../routes';
 import type { UiSessionPayload } from '../auth/sessionStore';
@@ -21,9 +22,11 @@ export function renderApp(initialEntry: string) {
     },
   });
   const view = render(
-    <QueryClientProvider client={queryClient}>
-      <RouterProvider router={router} />
-    </QueryClientProvider>,
+    <ConfigProvider theme={{ zeroRuntime: true }}>
+      <QueryClientProvider client={queryClient}>
+        <RouterProvider router={router} />
+      </QueryClientProvider>
+    </ConfigProvider>,
   );
   return { router, queryClient, ...view };
 }

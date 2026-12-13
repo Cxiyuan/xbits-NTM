@@ -53,8 +53,8 @@ HEALTH_JOB = "repository-health"
 GATE_JOB = "ci-gate"
 CAPTURE_JOB = "capture-gateway-p0"
 CAPTURE_LINT_JOB = "capture-gateway-lint"
-FRONTEND_JOB = "frontend-ui"
-FRONTEND_NODE_VERSION = "24.24.0"
+FRONTEND_UI_JOB = "frontend-ui"
+FRONTEND_NODE_VERSION = "22.24.0"
 PINNED_ACTION = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+@[0-9a-f]{40}$")
 
 DEV_DOC_IGNORE_PATTERNS = (
@@ -72,7 +72,7 @@ PLACEHOLDER_SUFFIXES = (
     ".tar.zst",
 )
 BASELINE_JOBS = frozenset(
-    {POLICY_JOB, HEALTH_JOB, GATE_JOB, CAPTURE_JOB, CAPTURE_LINT_JOB, FRONTEND_JOB}
+    {POLICY_JOB, HEALTH_JOB, GATE_JOB, CAPTURE_JOB, CAPTURE_LINT_JOB, FRONTEND_UI_JOB}
 )
 FORBIDDEN_WORKFLOW_TOKENS = (
     "xorriso",
@@ -513,7 +513,7 @@ def check_gate(workflow: dict[str, Any]) -> str:
         HEALTH_JOB,
         CAPTURE_JOB,
         CAPTURE_LINT_JOB,
-        FRONTEND_JOB,
+        FRONTEND_UI_JOB,
     }:
         raise AssertionError(
             "ci-gate must need policy, health, capture, capture-lint, and frontend jobs"
@@ -666,13 +666,13 @@ def check_capture_jobs(workflow: dict[str, Any]) -> str:
     return "capture test/vet/build and pinned lint jobs strengthen the CI gate"
 
 
-def check_frontend_job(workflow: dict[str, Any]) -> str:
+def check_frontend_ui_job(workflow: dict[str, Any]) -> str:
     jobs = workflow.get("jobs", {})
     if not isinstance(jobs, dict):
         raise AssertionError("workflow jobs must be a mapping")
-    job = jobs.get(FRONTEND_JOB)
+    job = jobs.get(FRONTEND_UI_JOB)
     if not isinstance(job, dict):
-        raise AssertionError(f"missing job: {FRONTEND_JOB}")
+        raise AssertionError(f"missing job: {FRONTEND_UI_JOB}")
     if job.get("name") != "Frontend UI":
         raise AssertionError("frontend-ui must be named 'Frontend UI'")
     if job.get("runs-on") != EXPECTED_RUNNER:
@@ -726,6 +726,8 @@ def check_frontend_job(workflow: dict[str, Any]) -> str:
         raise AssertionError(
             f"frontend-ui setup-node must pin node-version {FRONTEND_NODE_VERSION}"
         )
+    if node_with.get("check-latest") != "false":
+        raise AssertionError("frontend-ui setup-node must set check-latest: false")
     if node_with.get("cache") != "npm":
         raise AssertionError("frontend-ui setup-node must cache npm")
     if "package-lock.json" not in str(node_with.get("cache-dependency-path", "")):
@@ -741,6 +743,7 @@ def check_frontend_job(workflow: dict[str, Any]) -> str:
         "npm run gen:api",
         "git diff --exit-code",
         "npm run build",
+        "npm run test:csp",
         "npm run check:size",
         "npm run check:scan",
         "npm run sbom",
@@ -750,6 +753,12 @@ def check_frontend_job(workflow: dict[str, Any]) -> str:
         "manifest.json",
         "ui-size-report.json",
         "ui-sbom.cdx.json",
+        "artifact_digest_payload",
+        "artifact-digest",
+        "run_attempt",
+        "lockfile_sha256",
+        "npm_version",
+        "compressed_stream_bytes",
         FRONTEND_ARTIFACT_PREFIX,
     ):
         if required not in serialized:
@@ -788,6 +797,7 @@ def check_frontend_job(workflow: dict[str, Any]) -> str:
         "scripts/check-size.mjs",
         "scripts/check-scan.mjs",
         "scripts/check-licenses.mjs",
+        "scripts/test-csp.mjs",
     ):
         if not (ui_root / relative_path).is_file():
             raise AssertionError(f"frontend UI file is missing: {relative_path}")
@@ -816,6 +826,7 @@ def check_frontend_job(workflow: dict[str, Any]) -> str:
         "check:scan",
         "check:licenses",
         "sbom",
+        "test:csp",
     ):
         if not isinstance(scripts.get(script_name), str):
             raise AssertionError(f"ui/package.json is missing script {script_name!r}")
@@ -835,8 +846,52 @@ def check_frontend_job(workflow: dict[str, Any]) -> str:
     if lock_file.get("lockfileVersion") is None:
         raise AssertionError("ui/package-lock.json is not a usable npm lockfile")
 
+    size_script = (ui_root / "scripts" / "check-size.mjs").read_text(encoding="utf-8")
+    for required in (
+        "--sort=name",
+        "--owner=0",
+        "--group=0",
+        "--numeric-owner",
+        "gzip",
+        "compressed_stream_bytes",
+        "stable tar",
+    ):
+        if required not in size_script:
+            raise AssertionError(f"check-size.mjs is missing {required!r}")
+    if "ARCHIVE_MTIME = '@0'" not in size_script:
+        raise AssertionError("check-size.mjs must pack with --mtime=@0")
+    if "['-9', '-c']" not in size_script:
+        raise AssertionError("check-size.mjs must compress the tar stream with gzip -9")
+
+    scan_script = (ui_root / "scripts" / "check-scan.mjs").read_text(encoding="utf-8")
+    for required in ("http://www.w3.org/", "http://localhost", ".cssText", 'setAttribute'):
+        if required not in scan_script:
+            raise AssertionError(f"check-scan.mjs is missing {required!r}")
+
+    upload_steps = [
+        step
+        for step in steps
+        if isinstance(step, dict)
+        and str(step.get("uses", "")).startswith("actions/upload-artifact@")
+    ]
+    if len(upload_steps) != 1 or not upload_steps[0].get("id"):
+        raise AssertionError("frontend-ui upload-artifact must have a step id")
+    upload_id = str(upload_steps[0]["id"])
+    digest_steps = [
+        step
+        for step in steps
+        if isinstance(step, dict)
+        and f"steps.{upload_id}.outputs.artifact-digest" in json.dumps(step)
+    ]
+    if len(digest_steps) != 1:
+        raise AssertionError(
+            "frontend-ui must record the upload-artifact digest after upload"
+        )
+    if "artifact_digest_github" not in json.dumps(digest_steps[0]):
+        raise AssertionError("frontend-ui step summary must use artifact_digest_github")
+
     gate_text = json.dumps(jobs.get(GATE_JOB, {}), sort_keys=True)
-    for required in ("FRONTEND_RESULT", FRONTEND_JOB):
+    for required in ("FRONTEND_RESULT", FRONTEND_UI_JOB):
         if required not in gate_text:
             raise AssertionError(f"ci-gate does not enforce {required}")
     return (
@@ -913,7 +968,7 @@ def main() -> int:
         ("artifact-reuse", check_artifact_flow),
         ("ci-gate-job", check_gate),
         ("capture-jobs", check_capture_jobs),
-        ("frontend-ui-job", check_frontend_job),
+        ("frontend-ui-job", check_frontend_ui_job),
     )
     if workflow is None:
         record("ci-workflow-policy", _fail_unparsed_workflow)

@@ -4,14 +4,22 @@
  * hosts, protocol-relative URLs, external stylesheets/fonts/icons, or a
  * sourceMappingURL pointing off-origin.
  *
- * Allowed absolute addresses:
- *  - `http://www.w3.org/...` — XML/XLink namespaces emitted by React.
- *  - `http://localhost` — loopback base used by the router to resolve paths,
- *    never an external host.
+ * Allowed absolute addresses (the only two exceptions, both documented):
+ *  - `http://www.w3.org/...` — XML/SVG/XLink namespaces. React DOM emits these
+ *    namespace identifiers for SVG/MathML elements; they are not fetched.
+ *  - `http://localhost` — react-router's internal base used to resolve
+ *    relative URLs when no document location is available. It is a loopback
+ *    identifier, never a remote host.
  *
- * Third-party documentation links (react.dev, reactrouter.com, …) are stripped
- * at build time by the `xbits-strip-external-documentation-origins` plugin, so
- * any new external address fails CI here.
+ * Every other absolute address is reported with its file, byte offset and the
+ * line snippet. Third-party documentation links (react.dev, reactrouter.com,
+ * github.com, …) are not stripped from the bundle: if one appears, CI fails
+ * and the owning dependency must be reported for a decision.
+ *
+ * The same pass reports runtime inline-style writes in dist/*.js
+ * (`setAttribute("style")`, `setAttribute('style')`, `.cssText`). Under
+ * `style-src-attr 'none'` those calls are CSP violations, so they fail here as
+ * well and name the chunk that contains them.
  */
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
@@ -28,7 +36,15 @@ const PROTOCOL_RELATIVE_ATTRIBUTE =
 const CSS_EXTERNAL_REFERENCE = /(?:@import\s+|url\(\s*)["']?(?:https?:)?\/\//gi;
 const EXTERNAL_SOURCE_MAP = /\/\/[#@]\s*sourceMappingURL\s*=\s*(?:https?:)?\/\//gi;
 
+const INLINE_STYLE_PATTERNS = [
+  { label: 'setAttribute("style"', pattern: /setAttribute\("style"/g },
+  { label: "setAttribute('style'", pattern: /setAttribute\('style'/g },
+  { label: '.cssText', pattern: /\.cssText/g },
+];
+
 const violations = [];
+const cspStringViolations = [];
+const cspStringCounts = new Map();
 
 function fail(message) {
   console.error(`check:scan: ${message}`);
@@ -47,7 +63,9 @@ function scanFile(relativePath) {
   const record = (message, offset) => {
     const lineNumber = text.slice(0, offset).split('\n').length;
     const snippet = (lines[lineNumber - 1] ?? '').trim().slice(0, 160);
-    violations.push(`${relativePath}:${lineNumber}: ${message} :: ${snippet}`);
+    violations.push(
+      `${relativePath}:${lineNumber} (byte ${offset}): ${message} :: ${snippet}`,
+    );
   };
 
   for (const match of text.matchAll(ABSOLUTE_URL)) {
@@ -68,6 +86,19 @@ function scanFile(relativePath) {
     for (const match of text.matchAll(pattern)) {
       record(`external reference ${match[0].trim()}`, match.index ?? 0);
     }
+  }
+
+  if (!relativePath.endsWith('.js')) {
+    return;
+  }
+  for (const { label, pattern } of INLINE_STYLE_PATTERNS) {
+    const count = [...text.matchAll(pattern)].length;
+    if (count === 0) {
+      continue;
+    }
+    const key = `${relativePath} :: ${label}`;
+    cspStringCounts.set(key, count);
+    cspStringViolations.push(`${relativePath}: ${count} occurrence(s) of ${label}`);
   }
 }
 
@@ -96,11 +127,26 @@ for (const file of files) {
   scanFile(file);
 }
 
-if (violations.length > 0) {
+if (cspStringCounts.size > 0) {
+  console.error('check:scan: runtime inline-style write report (CSP style-src-attr \'none\')');
+  for (const [key, count] of [...cspStringCounts.entries()].sort()) {
+    console.error(`check:scan:   ${key}: ${count}`);
+  }
+}
+
+if (violations.length > 0 || cspStringViolations.length > 0) {
   for (const violation of violations) {
     console.error(`check:scan: ${violation}`);
   }
-  fail(`${violations.length} external reference(s) found in dist/`);
+  for (const violation of cspStringViolations) {
+    console.error(`check:scan: ${violation}`);
+  }
+  fail(
+    `${violations.length} external reference(s) and ${cspStringViolations.length} ` +
+      `inline-style write(s) found across ${files.length} scanned file(s) in dist/`,
+  );
 }
 
-console.log(`check:scan: ${files.length} file(s), no external references`);
+console.log(
+  `check:scan: ${files.length} file(s), no external references and no inline-style writes`,
+);
