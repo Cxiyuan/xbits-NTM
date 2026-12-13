@@ -551,8 +551,8 @@ def check_capture_contract() -> str:
             "no-automatic-attribution-to-ring_drops-or-any-other-single-loss-bucket"
         ),
         "unexplained_difference": "reconciliation-mismatch-requires-investigation",
-        "null_reconciliation_result": "incomplete",
-        "null_reconciliation_verdict": "no-pass-or-fail",
+        "product_verdict_fields": "prohibited",
+        "product_unknown_evaluation": "incomplete-computed-by-p1-harness-only",
     }
     for key, expected in expected_counter_policy.items():
         if counter_policy.get(key) != expected:
@@ -564,6 +564,150 @@ def check_capture_contract() -> str:
         raise AssertionError("NullableCount must allow integer or null")
     if nullable_count.get("minimum") != 0:
         raise AssertionError("NullableCount minimum must be zero")
+    source_policy = counter_policy.get("source_offered_provenance", {})
+    if source_policy.get("pcap_replay") != "pcap_file":
+        raise AssertionError("pcap offered-source provenance must be pcap_file")
+    if source_policy.get("mock") != "mock":
+        raise AssertionError("mock offered-source provenance must be mock")
+    if source_policy.get("af_packet_live") != "unavailable":
+        raise AssertionError("AF_PACKET live offered count must remain unavailable")
+    if source_policy.get("af_packet_tp_packets_as_offered") != "prohibited":
+        raise AssertionError("tp_packets must not be substituted for offered")
+    if source_policy.get("af_packet_live_harness_offer_override") != "--offered":
+        raise AssertionError("AF_PACKET acceptance must use the --offered harness input")
+    if (
+        counter_policy.get("observations", {})
+        .get("n_sent", {})
+        .get("pcap_multi_feed_value")
+        != "one-file-population-never-summed-per-feed"
+    ):
+        raise AssertionError("pcap offered count must be one file population")
+    feed_policy = counter_policy.get("per_feed", {})
+    if set(feed_policy.get("required_independent_counts", [])) != {
+        "n_received",
+        "n_ingested",
+        "ring_drops",
+        "feed_queue_drops",
+    }:
+        raise AssertionError("per-feed reconciliation counts are incomplete")
+    if feed_policy.get("offered_denominator") != "capture.n_sent":
+        raise AssertionError("per-feed reconciliation must use capture.n_sent")
+    if "capture.n_sent-minus-feed.n_ingested" not in feed_policy.get(
+        "unexplained_formula", ""
+    ):
+        raise AssertionError("per-feed unexplained formula is missing")
+    if feed_policy.get("negative_residual") != "mismatch-with-sampling-evidence":
+        raise AssertionError("negative residuals must retain mismatch evidence")
+    if set(feed_policy.get("sample_evidence_fields", [])) != {
+        "sent_sampled_at",
+        "ingested_sampled_at",
+        "sample_interval_ms",
+        "tick_send_rate_fps",
+    }:
+        raise AssertionError("sampling evidence fields are incomplete")
+    rollup = counter_policy.get("capture_rollup", {})
+    if rollup.get("eligible_feed") != "role-capture":
+        raise AssertionError("capture rollup must include role=capture only")
+    if rollup.get("nonrunning_capture_feed_state") != "unknown":
+        raise AssertionError("non-running capture feeds must aggregate unknown")
+    if rollup.get("running_feed_states") != ["READY", "DEGRADED"]:
+        raise AssertionError("capture running-state mapping is incomplete")
+    if rollup.get("zero_running_capture_feeds_state") != "unknown":
+        raise AssertionError("zero running capture feeds must aggregate unknown")
+    if rollup.get("excluded_reconciliation_state") != "not_applicable":
+        raise AssertionError("non-capture feeds must be not_applicable")
+    harness = counter_policy.get("p1_harness_window", {})
+    if harness.get("alignment") != "run_marker-and-counter-epoch":
+        raise AssertionError("harness window must align run marker and epochs")
+    if harness.get("window_alignment_tolerance_ms") != 100:
+        raise AssertionError("harness window tolerance must be the explicit 100 ms")
+    if harness.get("authoritative_clock") != "monotonic_ns":
+        raise AssertionError("harness must use monotonic_ns for window ordering")
+    if set(harness.get("incomplete_when", [])) != {
+        "window-over-tolerance",
+        "restart",
+        "counter_reset",
+        "run_state-partial",
+        "required-count-null",
+    }:
+        raise AssertionError("harness incomplete conditions are incomplete")
+    schemas = openapi.get("components", {}).get("schemas", {})
+    metrics = schemas.get("Metrics", {})
+    if metrics.get("properties", {}).get("schema_version", {}).get("const") != 2:
+        raise AssertionError("metrics schema_version must be 2")
+    metrics_required = set(metrics.get("required", []))
+    for field in ("monotonic_ns", "snapshot_seq"):
+        if field not in metrics_required:
+            raise AssertionError(f"metrics schema is missing {field}")
+    capture_required = set(
+        metrics.get("properties", {}).get("capture", {}).get("required", [])
+    )
+    for field in (
+        "run_marker",
+        "offered_source",
+        "counter_epoch",
+        "window_started_at",
+        "source_total_frames",
+        "n_sent",
+        "n_received",
+        "n_ingested",
+        "ring_drops",
+        "feed_queue_drops",
+        "truncated_by_snaplen",
+        "malformed_decode",
+        "reconciliation",
+    ):
+        if field not in capture_required:
+            raise AssertionError(f"metrics capture is missing {field}")
+    feed_schema = (
+        metrics.get("properties", {})
+        .get("feeds", {})
+        .get("items", {})
+    )
+    feed_required = set(feed_schema.get("required", []))
+    for field in (
+        "role",
+        "state",
+        "counter_epoch",
+        "n_received",
+        "n_ingested",
+        "ring_drops",
+        "feed_queue_drops",
+        "reconciliation",
+    ):
+        if field not in feed_required:
+            raise AssertionError(f"metrics feed is missing {field}")
+    if schemas.get("OfferedSource", {}).get("enum") != [
+        "pcap_file",
+        "mock",
+        "unavailable",
+    ]:
+        raise AssertionError("offered_source enum is incomplete")
+    if schemas.get("CounterRunState", {}).get("enum") != [
+        "complete",
+        "partial",
+        "failed",
+    ]:
+        raise AssertionError("run_state enum is incomplete")
+    feed_reconciliation = schemas.get("FeedReconciliation", {})
+    if set(feed_reconciliation.get("required", [])) != {
+        "state",
+        "unexplained",
+        "counter_reset",
+        "sent_sampled_at",
+        "ingested_sampled_at",
+        "sample_interval_ms",
+        "tick_send_rate_fps",
+    }:
+        raise AssertionError("feed reconciliation evidence fields are incomplete")
+    capture_reconciliation = schemas.get("CaptureReconciliation", {})
+    if set(capture_reconciliation.get("required", [])) != {
+        "state",
+        "unexplained",
+        "run_state",
+        "counter_reset",
+    }:
+        raise AssertionError("capture reconciliation fields are incomplete")
     fixture_policy = openapi.get("x-ui-fixture-policy", {})
     if fixture_policy.get("consumer") != "tester-only":
         raise AssertionError("UI contract fixtures must be tester-owned outputs")
@@ -576,6 +720,22 @@ def check_capture_contract() -> str:
         raise AssertionError("v0.3 UI TLS must terminate at capture-gateway")
     if tls_policy.get("non_loopback_plain_http") != "forbidden":
         raise AssertionError("non-loopback plaintext UI must be forbidden")
+    ui_runtime = openapi.get("x-ui-runtime-policy", {})
+    csp = ui_runtime.get("content_security_policy", "")
+    for directive in (
+        "default-src 'none'",
+        "script-src 'self'",
+        "style-src 'self'",
+        "style-src-attr 'none'",
+        "connect-src 'self'",
+        "frame-ancestors 'none'",
+    ):
+        if directive not in csp:
+            raise AssertionError(f"UI CSP is missing {directive}")
+    if "unsafe-inline" in csp or "unsafe-eval" in csp:
+        raise AssertionError("UI CSP must not allow unsafe-inline or unsafe-eval")
+    if ui_runtime.get("unsafe_inline_styles") != "forbidden":
+        raise AssertionError("inline UI styles must be forbidden")
 
     for relative_path in (
         "harness/manifests/imix.json",

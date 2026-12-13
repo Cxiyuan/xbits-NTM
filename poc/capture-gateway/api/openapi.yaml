@@ -3,13 +3,13 @@ info:
   title: Unified Capture Gateway Management API
   version: 0.3.1
   description: |
-    Capture gateway contract v0.3.1. This patch is clarification-only and does
-    not change any v0.3 schema type or endpoint. Raw BPF is not accepted. All
-    timestamps are UTC RFC3339. Unknown counters are null and are not fabricated
-    as zero; unknown states are UNKNOWN. v0.3 adds additive probe-UI,
-    desired/applied, upload-status, resource, clock, bounded-log, and
-    local-artifact retrieval contracts. v0.3.1 makes counter reconciliation
-    observation and null-result behavior explicit.
+    Capture gateway contract v0.3.1. Raw BPF is not accepted. All timestamps are
+    UTC RFC3339. Unknown counters are null and are not fabricated as zero;
+    unknown states are UNKNOWN. v0.3 adds additive probe-UI, desired/applied,
+    upload-status, resource, clock, bounded-log, and local-artifact retrieval
+    contracts. v0.3.1 adds compatibility fields for per-feed counter
+    reconciliation, source offered-count provenance, partial replay handling,
+    ring/queue observation semantics, and a strict snaplen/malformed split.
 servers:
   - url: http://127.0.0.1:8081
 x-deployment-profiles:
@@ -65,6 +65,15 @@ x-ui-runtime-policy:
   server_rss_increment_max_mib: 32
   server_cpu_average_max_vcpu: 0.1
   server_cpu_burst_max_vcpu: 0.25
+  content_security_policy: >-
+    default-src 'none'; script-src 'self'; style-src 'self';
+    style-src-attr 'none'; img-src 'self' data:; font-src 'self';
+    connect-src 'self'; manifest-src 'self'; worker-src 'none';
+    base-uri 'none'; object-src 'none'; frame-ancestors 'none';
+    form-action 'self'
+  unsafe_inline_styles: forbidden
+  unsafe_eval: forbidden
+  external_static_origins: forbidden
   session_cookie:
     http_only: true
     same_site: Strict
@@ -95,22 +104,97 @@ x-counter-reconciliation-policy:
   companion_unknown_status_fields: prohibited
   observations:
     n_sent:
-      definition: frames independently counted as offered by the source population
+      definition: frames actually injected or offered within the current counter epoch and comparison window
       observation_point: source
+      pcap_file_offer_source: pcap_file
+      mock_offer_source: mock
+      pcap_source_total_field: source_total_frames
+      pcap_multi_feed_value: one-file-population-never-summed-per-feed
     n_received:
-      definition: frames independently counted as delivered from the source to the gateway
-      observation_point: gateway-ingress
+      definition: per-feed frame copies delivered by the source to that feed
+      global_capture_value: sum-of-current-feed-copies
+    n_ingested:
+      definition: per-feed frame copies consumed by the feed consumer
+      global_capture_value: sum-of-current-feed-copies
   equality_rule: forbidden-to-substitute-n_received-for-n_sent
+  source_offered_provenance:
+    field: capture.offered_source
+    pcap_replay: pcap_file
+    mock: mock
+    af_packet_live: unavailable
+    af_packet_live_harness_offer_override: --offered
+    af_packet_tp_packets_as_offered: prohibited
   comparability_requirements:
     - same-interface
-    - same-filter-and-direction-population
-    - same-time-window
+    - same-filter-revision-and-direction-population
+    - same-counter-epoch-and-time-window
     - same-snapshot-or-sample-boundary
+  per_feed:
+    reconciliation_authority: per-feed-independent-counts
+    required_independent_counts: [n_received, n_ingested, ring_drops, feed_queue_drops]
+    offered_denominator: capture.n_sent
+    unexplained_formula: capture.n_sent-minus-feed.n_ingested-minus-feed.ring_drops-minus-feed.feed_queue_drops
+    negative_residual: mismatch-with-sampling-evidence
+    sample_evidence_fields: [sent_sampled_at, ingested_sampled_at, sample_interval_ms, tick_send_rate_fps]
+    reset_rule: counter-decrease-discards-delta-sets-counter_reset-and-forces-unknown
+    restart_rule: epoch-starts-at-1-restart-increments-epoch-and-restart_count-and-forces-window-unknown
+  capture_rollup:
+    basis: feed-reconciliation-rollup
+    eligible_feed: role-capture
+    running_feed_states: [READY, DEGRADED]
+    nonrunning_capture_feed_state: unknown
+    excluded_reconciliation_state: not_applicable
+    mismatch_precedence: any-feed-mismatch
+    unknown_precedence: no-mismatch-and-any-feed-unknown
+    ok_condition: every-feed-ok
+    zero_running_capture_feeds_state: unknown
   difference_definition: aggregate-frames-not-delivered-to-gateway-in-the-same-population
   difference_attribution: no-automatic-attribution-to-ring_drops-or-any-other-single-loss-bucket
   unexplained_difference: reconciliation-mismatch-requires-investigation
-  null_reconciliation_result: incomplete
-  null_reconciliation_verdict: no-pass-or-fail
+  partial_replay:
+    field: capture.reconciliation.run_state
+    value: partial
+    state: unknown
+    mismatch: forbidden
+  run_state:
+    field: capture.reconciliation.run_state
+    pcap_eof: complete
+    early_stop: partial
+    af_packet_normal_stop: complete
+    crash: failed
+    unknown_state_for: [partial, failed]
+  product_verdict_fields: prohibited
+  product_unknown_evaluation: incomplete-computed-by-p1-harness-only
+  p1_harness_window:
+    evidence: start-and-end-metrics-api-snapshots
+    alignment: run_marker-and-counter-epoch
+    offered_override: --offered-for-external-generator-only
+    window_alignment_tolerance_ms: 100
+    tolerance_rationale: one-bounded-control-plane-sample-ack-round-trip-and-start-stop-ordering
+    authoritative_clock: monotonic_ns
+    sequence_clock: snapshot_seq
+    incomplete_when: [window-over-tolerance, restart, counter_reset, run_state-partial, required-count-null]
+  ring_drops_sampling:
+    source: PACKET_STATISTICS
+    read_at: [periodic-metrics-snapshot, final-stop]
+    accumulate_monotonic_deltas: true
+    unknown_until_successful_read: true
+    capture_level_role: display-only-not-used-in-feed-residual
+    residual_ring_drops_source: per-feed-ring_drops
+  feed_queue_drops_sampling:
+    source: gateway-software-counter
+    known_zero_allowed_when: instrumentation-active-for-entire-counter-epoch
+  block_header_decode_accounting:
+    unexplained_header_frames: reconciliation-unexplained
+    malformed_decode_when_reason_known: malformed_decode
+    snaplen_truncation_explains_decode_deficit: false
+  snaplen_truncation:
+    expected_design_condition: true
+    counts_as_loss: false
+    counts_as_malformed: false
+  compatibility_aliases:
+    truncated_frames: truncated_by_snaplen
+    malformed_packets: malformed_decode
 x-ui-fixture-policy:
   owner: capture-gateway-maintainer
   source_path: poc/capture-gateway/harness/ui
@@ -760,12 +844,95 @@ components:
         therefore outputs null rather than copying a delivered count. Per-field
         null is authoritative and companion *_known or counter_status fields
         must not be added.
+    OfferedSource:
+      type: string
+      enum: [pcap_file, mock, unavailable]
+      description: >-
+        Provenance of n_sent. pcap_file and mock counts are known when the source
+        actually counted injections. AF_PACKET live metrics use unavailable; an
+        acceptance harness may supply an external generator offered count.
+    FeedRole:
+      type: string
+      enum: [capture, recorder, non_capture]
+    ReconciliationState:
+      type: string
+      enum: [ok, mismatch, unknown, not_applicable]
+      description: not_applicable is valid only for nonparticipating feed objects.
+    CounterRunState:
+      type: string
+      enum: [complete, partial, failed]
+    NullableSignedDelta:
+      type: [integer, "null"]
+      description: >-
+        Signed reconciliation residual. Null means the calculation is unknown;
+        a negative value is inconsistent and maps to state=mismatch.
+    FeedReconciliation:
+      type: object
+      required: [state, unexplained, counter_reset, sent_sampled_at, ingested_sampled_at, sample_interval_ms, tick_send_rate_fps]
+      properties:
+        state:
+          $ref: "#/components/schemas/ReconciliationState"
+          description: >-
+            ok only when the feed residual is exactly zero. A positive or
+            negative residual is mismatch. A required null count is unknown.
+        unexplained:
+          $ref: "#/components/schemas/NullableSignedDelta"
+          description: >-
+            capture.n_sent minus feed.n_ingested, feed.ring_drops, and
+            feed.feed_queue_drops in the same epoch and window. Null when any
+            required observation is unknown.
+        counter_reset:
+          type: boolean
+          description: >-
+            True when a decrease was observed inside an unchanged epoch, the
+            non-monotonic delta was discarded, and reconciliation is unknown.
+        sent_sampled_at:
+          oneOf: [{$ref: "#/components/schemas/Timestamp"}, {type: "null"}]
+          description: Timestamp of the capture.n_sent observation used in the residual.
+        ingested_sampled_at:
+          oneOf: [{$ref: "#/components/schemas/Timestamp"}, {type: "null"}]
+          description: Timestamp of this feed's n_ingested observation used in the residual.
+        sample_interval_ms:
+          $ref: "#/components/schemas/NullableCount"
+          description: Non-negative difference between the two observations in milliseconds.
+        tick_send_rate_fps:
+          type: [number, "null"]
+          minimum: 0
+          description: Source injection rate represented by this sampling tick, in frames per second.
+    CaptureReconciliation:
+      type: object
+      required: [state, unexplained, run_state, counter_reset]
+      properties:
+        state:
+          type: string
+          enum: [ok, mismatch, unknown]
+          description: >-
+            Feed rollup: any mismatch wins, otherwise any unknown wins, otherwise
+            ok. Product state only; unknown maps to harness incomplete and the
+            product does not emit PASS or FAIL. Only role=capture feeds participate;
+            any capture state other than READY or DEGRADED counts as unknown; zero
+            running capture feeds also produces unknown.
+        unexplained:
+          $ref: "#/components/schemas/NullableSignedDelta"
+          description: >-
+            Sum of residuals for role=capture feeds only when every residual is
+            known and run_state is complete; otherwise null.
+        run_state:
+          $ref: "#/components/schemas/CounterRunState"
+          description: >-
+            pcap EOF and normal live stop are complete; early stop is partial;
+            crash is failed. partial and failed force state=unknown and
+            unexplained=null.
+        counter_reset:
+          type: boolean
+          description: True when any feed observed an in-epoch counter decrease.
     CaptureStatus:
       type: object
-      required: [source, state, ring_mib, fanout_profile, requested_profile, effective_profile, started_at]
+      required: [source, state, offered_source, ring_mib, fanout_profile, requested_profile, effective_profile, started_at]
       properties:
         source: {type: string, enum: [disabled, mock, af_packet, pcap]}
         state: {$ref: "#/components/schemas/ServiceState"}
+        offered_source: {$ref: "#/components/schemas/OfferedSource"}
         interface: {type: string}
         ring_mib: {type: integer, minimum: 128, maximum: 512}
         fanout_profile: {type: string, enum: [real, mock]}
@@ -1088,35 +1255,100 @@ components:
             byte_range: {type: boolean, const: true}
     Metrics:
       type: object
-      required: [schema_version, generated_at, sample_kind, capture, component_drops, rule_revision, config_revision, desired_config_revision, applied_config_revision, capture_continuity, resources, clock, feeds]
+      required: [schema_version, generated_at, monotonic_ns, snapshot_seq, sample_kind, capture, component_drops, rule_revision, config_revision, desired_config_revision, applied_config_revision, capture_continuity, resources, clock, feeds]
       properties:
-        schema_version: {type: integer, const: 1}
+        schema_version: {type: integer, const: 2}
         generated_at: {$ref: "#/components/schemas/Timestamp"}
+        monotonic_ns:
+          type: integer
+          minimum: 0
+          description: Host monotonic clock value for ordering snapshots and window evidence.
+        snapshot_seq:
+          type: integer
+          minimum: 0
+          description: Strictly increasing per-process snapshot sequence.
         sample_kind: {type: string, const: snapshot}
         capture:
           type: object
-          required: [n_sent, n_received, n_ingested, n_written, ring_drops, feed_queue_drops, recorder_drops, missing_seq, dup_seq, truncated_frames, malformed_packets]
+          required: [run_marker, offered_source, counter_epoch, window_started_at, source_total_frames, n_sent, n_received, n_ingested, n_written, ring_drops, feed_queue_drops, recorder_drops, missing_seq, dup_seq, truncated_by_snaplen, malformed_decode, truncated_frames, malformed_packets, reconciliation]
           properties:
+            run_marker:
+              type: string
+              minLength: 1
+              maxLength: 128
+              pattern: "^[A-Za-z0-9._:-]{1,128}$"
+              description: Stable identifier shared by every snapshot and external --offered input in one acceptance run.
+            offered_source: {$ref: "#/components/schemas/OfferedSource"}
+            counter_epoch:
+              type: integer
+              minimum: 1
+              description: >-
+                Capture counter epoch. It starts at 1 and changes on a source or
+                participating-feed reset. A window never mixes epochs.
+            window_started_at: {$ref: "#/components/schemas/Timestamp"}
+            source_total_frames:
+              $ref: "#/components/schemas/NullableCount"
+              description: >-
+                Total source population available when the run starts. For pcap
+                replay this is the file packet-record count in one file, never a
+                per-feed sum. Null for af_packet and mock sources.
             n_sent:
               $ref: "#/components/schemas/NullableCount"
               description: >-
-                Frames independently counted as offered by the source. Null when
-                source-offered frames cannot be measured; never copy n_received.
+                Frames actually injected or offered in the current epoch and
+                window, before feed replication. pcap increments this once per
+                file injection and uses offered_source=pcap_file. A mock source
+                that counts injections uses offered_source=mock. AF_PACKET live
+                metrics use offered_source=unavailable and null here; external
+                generator offered values are supplied to the harness via
+                --offered and are never derived from tp_packets.
             n_received:
               $ref: "#/components/schemas/NullableCount"
               description: >-
-                Frames independently counted as delivered from the source to the
-                gateway. Null when that gateway-ingress observation is not
-                defensible.
-            n_ingested: {$ref: "#/components/schemas/NullableCount"}
+                Sum of the current per-feed source-to-gateway delivered copies.
+                This global value is not the direct denominator for global
+                n_sent because feeds may replicate one source frame.
+            n_ingested:
+              $ref: "#/components/schemas/NullableCount"
+              description: Sum of per-feed consumer-ingested copies.
             n_written: {$ref: "#/components/schemas/NullableCount"}
-            ring_drops: {$ref: "#/components/schemas/NullableCount"}
-            feed_queue_drops: {$ref: "#/components/schemas/NullableCount"}
+            ring_drops:
+              $ref: "#/components/schemas/NullableCount"
+              description: >-
+                Sum of per-feed ring drops sampled from PACKET_STATISTICS at
+                metrics boundaries and final stop. Capture-level value is for
+                display only and never enters a feed residual.
+            feed_queue_drops:
+              $ref: "#/components/schemas/NullableCount"
+              description: >-
+                Sum of per-feed bounded-queue drops. Known zero is valid once the
+                software instrumentation covers the entire current epoch.
             recorder_drops: {$ref: "#/components/schemas/NullableCount"}
             missing_seq: {$ref: "#/components/schemas/NullableCount"}
             dup_seq: {$ref: "#/components/schemas/NullableCount"}
-            truncated_frames: {$ref: "#/components/schemas/NullableCount"}
-            malformed_packets: {$ref: "#/components/schemas/NullableCount"}
+            truncated_by_snaplen:
+              $ref: "#/components/schemas/NullableCount"
+              description: >-
+                Frames intentionally shortened by capture snaplen. This is not
+                packet loss and is not malformed_decode.
+            malformed_decode:
+              $ref: "#/components/schemas/NullableCount"
+              description: >-
+                Frames rejected because capture metadata or frame decoding was
+                structurally invalid. It remains distinct from snaplen loss.
+            truncated_frames:
+              $ref: "#/components/schemas/NullableCount"
+              deprecated: true
+              description: >-
+                Compatibility alias. Value and knownness must equal
+                truncated_by_snaplen.
+            malformed_packets:
+              $ref: "#/components/schemas/NullableCount"
+              deprecated: true
+              description: >-
+                Compatibility alias. Value and knownness must equal
+                malformed_decode.
+            reconciliation: {$ref: "#/components/schemas/CaptureReconciliation"}
         component_drops:
           type: object
           properties:
@@ -1137,12 +1369,40 @@ components:
           type: array
           items:
             type: object
-            required: [feed_id, queue_depth, queue_capacity, drops, restart_count, gap_count]
+            required: [feed_id, role, state, counter_epoch, n_received, n_ingested, ring_drops, feed_queue_drops, queue_depth, queue_capacity, restart_count, gap_count, reconciliation]
             properties:
               feed_id: {type: string}
+              role: {$ref: "#/components/schemas/FeedRole"}
+              state: {$ref: "#/components/schemas/FeedState"}
+              counter_epoch:
+                type: integer
+                minimum: 1
+                description: >-
+                  Per-feed counter epoch starts at 1. Restart increments
+                  restart_count and this epoch, and never carries old values.
+              n_received:
+                $ref: "#/components/schemas/NullableCount"
+                description: Frames delivered from this feed's source to the gateway.
+              n_ingested:
+                $ref: "#/components/schemas/NullableCount"
+                description: Frames consumed by this feed's consumer.
+              ring_drops:
+                $ref: "#/components/schemas/NullableCount"
+                description: This feed's captured-ring drop observation.
+              feed_queue_drops:
+                $ref: "#/components/schemas/NullableCount"
+                description: >-
+                  This feed's bounded-queue drop count. Known zero requires
+                  instrumentation for the complete epoch.
+              reconciliation: {$ref: "#/components/schemas/FeedReconciliation"}
               queue_depth: {type: integer, minimum: 0}
               queue_capacity: {type: integer, minimum: 1}
-              drops: {type: integer, minimum: 0}
+              drops:
+                $ref: "#/components/schemas/NullableCount"
+                deprecated: true
+                description: >-
+                  Compatibility alias. Value and knownness must equal
+                  feed_queue_drops.
               last_packet_at: {oneOf: [{$ref: "#/components/schemas/Timestamp"}, {type: "null"}]}
               restart_count: {type: integer, minimum: 0}
               gap_count: {type: integer, minimum: 0}
