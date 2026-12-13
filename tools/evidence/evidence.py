@@ -17,6 +17,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import math
 import os
 import platform
 import re
@@ -741,21 +742,46 @@ def validate_arrival_evidence(check_id: str, data: dict[str, Any]) -> list[str]:
     if not isinstance(parsed, dict):
         errors.append("parsed must be an object")
         parsed = {}
+    def strict_number(value: Any, field: str, *, positive: bool = False) -> None:
+        if not isinstance(value, (int, float)) or isinstance(value, bool) or not math.isfinite(float(value)):
+            errors.append(f"{field} must be a finite number")
+            return
+        if positive and value <= 0:
+            errors.append(f"{field} must be positive")
+        elif value < 0:
+            errors.append(f"{field} must be non-negative")
+
     for key in ("rx_pps", "target_pps", "rx_pcap_bps", "target_pcap_bps", "observed_drops", "window_s"):
-        value = measured.get(key)
-        if not isinstance(value, (int, float)) or isinstance(value, bool) or value < 0:
-            errors.append(f"measured.{key} must be a non-negative number")
+        strict_number(measured.get(key), f"measured.{key}")
     for key in (
-        "pps", "pcap_bps", "tolerance_pct", "byte_tolerance_pct", "allow_drop_pct",
         "allow_missing_socket_drops", "allow_missing_interface_drops",
         "allow_missing_softnet", "allow_missing_tc", "allow_missing_ethtool",
-        "ignore_softnet", "criterion", "allow_sender_failures",
+        "ignore_softnet",
     ):
-        if key not in target:
-            errors.append(f"target.{key} is required")
-    for key in ("exit_code", "timed_out"):
-        if key not in data:
-            errors.append(f"{key} is required")
+        if not isinstance(target.get(key), bool):
+            errors.append(f"target.{key} must be a real boolean")
+    if target.get("criterion") not in {"zero_loss", "loss_0.1pct"}:
+        errors.append(f"target.criterion must be zero_loss or loss_0.1pct, got {target.get('criterion')!r}")
+    for key in ("pps", "pcap_bps"):
+        strict_number(target.get(key), f"target.{key}", positive=True)
+    for key in ("tolerance_pct", "byte_tolerance_pct", "allow_drop_pct"):
+        strict_number(target.get(key), f"target.{key}")
+    if not isinstance(target.get("allow_sender_failures"), int) or isinstance(target.get("allow_sender_failures"), bool) or target["allow_sender_failures"] < 0:
+        errors.append("target.allow_sender_failures must be a non-negative integer")
+    if not isinstance(data.get("exit_code"), int) or isinstance(data.get("exit_code"), bool):
+        errors.append("exit_code must be a real integer")
+    if not isinstance(data.get("timed_out"), bool):
+        errors.append("timed_out must be a real boolean")
+    if not isinstance(data.get("window"), dict):
+        errors.append("window must be an object")
+    else:
+        strict_number(data["window"].get("seconds"), "window.seconds")
+    delta_dev = delta.get("proc_net_dev")
+    if not isinstance(delta_dev, dict):
+        errors.append("delta.proc_net_dev must be an object")
+    else:
+        strict_number(delta_dev.get("rx_pps"), "delta.proc_net_dev.rx_pps")
+        strict_number(delta_dev.get("rx_pcap_bps"), "delta.proc_net_dev.rx_pcap_bps")
     if not isinstance(data.get("measured_text"), str) or not data["measured_text"]:
         errors.append("measured_text must be a non-empty string")
     checks = data.get("checks")
@@ -778,16 +804,16 @@ def validate_arrival_evidence(check_id: str, data: dict[str, Any]) -> list[str]:
             tolerance_pct=float(target["tolerance_pct"]),
             byte_tolerance_pct=float(target["byte_tolerance_pct"]),
             allow_drop_pct=float(target["allow_drop_pct"]),
-            ignore_softnet=bool(target["ignore_softnet"]),
-            allow_missing_socket_drops=bool(target["allow_missing_socket_drops"]),
-            allow_missing_interface_drops=bool(target["allow_missing_interface_drops"]),
-            allow_missing_softnet=bool(target["allow_missing_softnet"]),
-            allow_missing_tc=bool(target["allow_missing_tc"]),
-            allow_missing_ethtool=bool(target["allow_missing_ethtool"]),
-            criterion=str(target["criterion"]),
-            allow_sender_failures=int(target["allow_sender_failures"]),
-            exit_code=int(data["exit_code"]),
-            timed_out=bool(data["timed_out"]),
+            ignore_softnet=target["ignore_softnet"],
+            allow_missing_socket_drops=target["allow_missing_socket_drops"],
+            allow_missing_interface_drops=target["allow_missing_interface_drops"],
+            allow_missing_softnet=target["allow_missing_softnet"],
+            allow_missing_tc=target["allow_missing_tc"],
+            allow_missing_ethtool=target["allow_missing_ethtool"],
+            criterion=target["criterion"],
+            allow_sender_failures=target["allow_sender_failures"],
+            exit_code=data["exit_code"],
+            timed_out=data["timed_out"],
         )
     except (TypeError, ValueError, KeyError) as exc:
         errors.append(f"cannot recompute arrival verdict: {exc}")
@@ -822,8 +848,21 @@ def validate_arrival_evidence(check_id: str, data: dict[str, Any]) -> list[str]:
                 errors.append(f"measured.{key} does not match recomputation")
         elif recorded != expected:
             errors.append(f"measured.{key} does not match recomputation")
+    expected_text = (
+        f"rx_pps={float(delta.get('proc_net_dev', {}).get('rx_pps', 0)):.3f};"
+        f"target_pps={float(target['pps']):.3f};"
+        f"rx_pcap_bps={float(delta.get('proc_net_dev', {}).get('rx_pcap_bps', 0)):.3f};"
+        f"target_pcap_bps={float(target['pcap_bps']):.3f};"
+        f"observed_drops={computed.observed_drops};window_s={computed.window:.3f};"
+        f"verdict={computed.overall}"
+    )
+    if data["measured_text"] != expected_text:
+        errors.append("measured_text does not match recomputed values")
+    if isinstance(data.get("window"), dict) and isinstance(data["window"].get("seconds"), (int, float)) and not isinstance(data["window"].get("seconds"), bool):
+        if abs(float(data["window"]["seconds"]) - computed.window) > 1e-6:
+            errors.append("window.seconds does not match recomputed window")
     expected_exit = {"pass": 0, "fail": 1, "incomplete": 2}.get(computed.overall)
-    if expected_exit is not None and int(data["exit_code"]) != expected_exit:
+    if expected_exit is not None and data["exit_code"] != expected_exit:
         errors.append(f"exit_code {data['exit_code']} conflicts with verdict {computed.overall}")
     return errors
 

@@ -357,13 +357,14 @@ def evaluate(
 
     dev_known = bool(dev.get("known", False))
     ip_known = bool(ip_stats.get("known", False))
-    interface_known = dev_known or ip_known
+    interface_known = dev_known and ip_known
     interface_sources = {
         "rx_drop": int(dev.get("rx_drop", 0)) if dev_known else 0,
         "rx_fifo": int(dev.get("rx_fifo", 0)) if dev_known else 0,
         "rx_missed_errors": int(ip_stats.get("rx_missed_errors", 0)) if ip_known else 0,
         "rx_dropped_ip": int(ip_stats.get("rx_dropped", 0)) if ip_known else 0,
         "rx_errs": int(dev.get("rx_errs", 0)) if dev_known else 0,
+        "ip_rx_errors": int(ip_stats.get("rx_errors", 0)) if ip_known else 0,
     }
     # rx_errs is a receive-error count, not a drop counter; keep it out of the
     # overlapping drop max and expose it separately for investigation.
@@ -391,8 +392,12 @@ def evaluate(
         interface_value = max(interface_value, ethtool_value)
 
     missing_sources: list[str] = []
-    if not interface_known and not allow_missing_interface_drops:
-        missing_sources.append("interface_drops")
+    if not dev_known:
+        if criterion == "zero_loss" or not allow_missing_interface_drops:
+            missing_sources.append("proc_net_dev")
+    if not ip_known:
+        if criterion == "zero_loss" or not allow_missing_interface_drops:
+            missing_sources.append("ip_stats")
     if not softnet_known and not allow_missing_softnet:
         missing_sources.append("softnet")
     if not socket_known and not allow_missing_socket_drops:
@@ -468,8 +473,10 @@ def evaluate(
             "known": interface_known,
             "value": interface_value,
             "rx_errors": interface_sources["rx_errs"],
+            "ip_rx_errors": interface_sources["ip_rx_errors"],
             "raw": interface_sources,
-            "sources": [name for name, known in (("proc_net_dev", dev_known), ("ip_stats", ip_known)) if known],
+            "proc_net_dev_known": dev_known,
+            "ip_stats_known": ip_known,
         },
         "softnet": {"known": softnet_known, "value": softnet_value, "ignored": softnet_ignored},
         "socket": {"known": socket_known, "value": socket_value},

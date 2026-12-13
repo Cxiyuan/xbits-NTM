@@ -308,7 +308,24 @@ class EvaluationTests(unittest.TestCase):
         diff["proc_net_dev"]["known"] = False
         diff["ip_stats"]["known"] = False
         result = self.run_eval(diff=diff)
-        self.assertIn("interface_drops", result.missing_sources)
+        self.assertIn("proc_net_dev", result.missing_sources)
+        self.assertIn("ip_stats", result.missing_sources)
+        self.assertEqual(result.overall, "incomplete")
+
+    def test_proc_net_dev_unknown_alone_is_incomplete(self):
+        diff = self.diff()
+        diff["proc_net_dev"]["known"] = False
+        result = self.run_eval(diff=diff)
+        self.assertIn("proc_net_dev", result.missing_sources)
+        self.assertNotIn("ip_stats", result.missing_sources)
+        self.assertEqual(result.overall, "incomplete")
+
+    def test_ip_stats_unknown_alone_is_incomplete(self):
+        diff = self.diff()
+        diff["ip_stats"]["known"] = False
+        result = self.run_eval(diff=diff)
+        self.assertIn("ip_stats", result.missing_sources)
+        self.assertNotIn("proc_net_dev", result.missing_sources)
         self.assertEqual(result.overall, "incomplete")
 
     def test_ethtool_unknown_is_incomplete(self):
@@ -501,6 +518,7 @@ def write_arrival_evidence(bundle: Path, check_id: str, verdict: str = "pass") -
         "parsed": parsed,
         "exit_code": {"pass": 0, "fail": 1, "incomplete": 2}[evaluation.overall],
         "timed_out": False,
+        "window": {"seconds": evaluation.window},
         "verdict": evaluation.overall,
         "measured": measured,
         "measured_text": measured_text,
@@ -669,6 +687,38 @@ class EvidenceTests(unittest.TestCase):
             verify = run_tool("tools/evidence/evidence.py", "verify", "--dir", str(bundle))
             self.assertNotEqual(verify.returncode, 0)
             self.assertIn("inventory_sha256", verify.stdout)
+
+    def test_target_rejects_pseudo_booleans_and_criterion_case(self) -> None:
+        bad_values = ["false", 1, [False], None]
+        for bad in bad_values:
+            with tempfile.TemporaryDirectory() as tmp:
+                bundle = Path(tmp) / "run-bool"
+                write_arrival_evidence(bundle, "traffic-imix-arrival")
+                path = bundle / "stats" / "arrival-traffic-imix-arrival.json"
+                payload = json.loads(path.read_text())
+                payload["target"]["allow_missing_socket_drops"] = bad
+                errors = evidence_module.validate_arrival_evidence("traffic-imix-arrival", payload)
+                self.assertTrue(any("allow_missing_socket_drops" in error for error in errors), bad)
+        with tempfile.TemporaryDirectory() as tmp:
+            bundle = Path(tmp) / "run-criterion"
+            write_arrival_evidence(bundle, "traffic-imix-arrival")
+            path = bundle / "stats" / "arrival-traffic-imix-arrival.json"
+            payload = json.loads(path.read_text())
+            payload["target"]["criterion"] = "ZERO_LOSS"
+            errors = evidence_module.validate_arrival_evidence("traffic-imix-arrival", payload)
+            self.assertTrue(any("criterion" in error for error in errors))
+
+    def test_target_rejects_bool_as_number(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            bundle = Path(tmp) / "run-number-bool"
+            write_arrival_evidence(bundle, "traffic-imix-arrival")
+            path = bundle / "stats" / "arrival-traffic-imix-arrival.json"
+            payload = json.loads(path.read_text())
+            payload["target"]["pps"] = True
+            payload["measured"]["rx_pps"] = True
+            errors = evidence_module.validate_arrival_evidence("traffic-imix-arrival", payload)
+            self.assertTrue(any("target.pps" in error for error in errors))
+            self.assertTrue(any("measured.rx_pps" in error for error in errors))
 
     def test_arrival_recompute_rejects_measured_mismatch(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

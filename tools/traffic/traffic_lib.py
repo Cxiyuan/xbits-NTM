@@ -476,7 +476,6 @@ def diff_snapshot(
 
     ss = {
         "available": bool(a_ss.get("available", False)),
-        "known": bool(b_ss.get("available", False)) and bool(a_ss.get("available", False)),
         "drop_sum_delta": _delta(b_ss, a_ss, "drop_sum"),
         "entries_after": a_ss.get("entries", []),
     }
