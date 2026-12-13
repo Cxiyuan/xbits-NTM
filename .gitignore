@@ -1,0 +1,3 @@
+ci-artifacts/
+__pycache__/
+*.pyc
