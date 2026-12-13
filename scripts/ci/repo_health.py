@@ -521,13 +521,14 @@ def check_capture_contract() -> str:
     )
     if not isinstance(openapi, dict) or openapi.get("openapi") != "3.1.0":
         raise AssertionError("capture gateway OpenAPI must be 3.1.0")
-    if openapi.get("info", {}).get("version") != "0.3.3":
-        raise AssertionError("capture gateway OpenAPI must be 0.3.3")
+    if openapi.get("info", {}).get("version") != "0.3.4":
+        raise AssertionError("capture gateway OpenAPI must be 0.3.4")
     paths = openapi.get("paths", {})
     for required_path in (
         "/v1/capture",
         "/v1/capture/capabilities",
         "/v1/config/desired",
+        "/v1/config/desired/deployment-profile",
         "/v1/config/applied",
         "/v1/feeds",
         "/v1/filters/{filter_id}",
@@ -561,9 +562,112 @@ def check_capture_contract() -> str:
         raise AssertionError("UI session must define renewal")
     history_policy = openapi.get("x-metrics-history-policy", {})
     if history_policy.get("probe_server_time_series") != "none":
-        raise AssertionError("capture gateway v0.3.3 must not advertise a server time series")
+        raise AssertionError("capture gateway v0.3.4 must not advertise a server time series")
     if "/v1/metrics/series" in paths:
-        raise AssertionError("capture gateway v0.3.3 must not expose a time-series endpoint")
+        raise AssertionError("capture gateway v0.3.4 must not expose a time-series endpoint")
+    profile_write_path = paths["/v1/config/desired/deployment-profile"]
+    profile_write = profile_write_path.get("put", {})
+    if not profile_write:
+        raise AssertionError("deployment-profile write must define PUT")
+    write_parameters = {
+        item.get("$ref")
+        for item in profile_write.get("parameters", [])
+        if isinstance(item, dict)
+    }
+    for parameter in (
+        "#/components/parameters/IdempotencyKey",
+        "#/components/parameters/IfMatch",
+    ):
+        if parameter not in write_parameters:
+            raise AssertionError(f"deployment-profile write is missing {parameter}")
+    write_request_schema = (
+        profile_write.get("requestBody", {})
+        .get("content", {})
+        .get("application/json", {})
+        .get("schema", {})
+    )
+    if write_request_schema.get("$ref") != (
+        "#/components/schemas/DeploymentProfileMutation"
+    ):
+        raise AssertionError("deployment-profile request schema is invalid")
+    write_responses = profile_write.get("responses", {})
+    for status in ("200", "202", "400", "401", "403", "409", "412", "422", "503"):
+        if status not in write_responses:
+            raise AssertionError(
+                f"deployment-profile write is missing HTTP {status}"
+            )
+    for status in ("200", "202"):
+        response_schema = (
+            write_responses[status]
+            .get("content", {})
+            .get("application/json", {})
+            .get("schema", {})
+        )
+        if response_schema.get("$ref") != (
+            "#/components/schemas/DeploymentProfileWriteResult"
+        ):
+            raise AssertionError(
+                f"deployment-profile HTTP {status} schema is invalid"
+            )
+    for status, expected_schema in (
+        ("409", "IdempotencyConflictError"),
+        ("412", "PreconditionFailedError"),
+        ("422", "UnsupportedProfileError"),
+    ):
+        response_schema = (
+            write_responses[status]
+            .get("content", {})
+            .get("application/json", {})
+            .get("schema", {})
+        )
+        if response_schema.get("$ref") != (
+            f"#/components/schemas/{expected_schema}"
+        ):
+            raise AssertionError(
+                f"deployment-profile HTTP {status} error schema is invalid"
+            )
+    profile_write_policy = openapi.get("x-profile-write-policy", {})
+    expected_profile_write_policy = {
+        "endpoint": "PUT /v1/config/desired/deployment-profile",
+        "scope": "desired-startup-config-only",
+        "hot_apply": False,
+        "if_match_source": "GET /v1/config/desired response desired_revision",
+        "if_match_format": "unprefixed-decimal",
+        "etag_required": False,
+        "if_match_mismatch_response": "http-412-precondition_failed",
+        "changed_response": "http-202-pending-restart-required",
+        "noop_response": "http-200-current-result-with-changed-false",
+        "apply_trigger": "process-restart",
+        "write_endpoint_emits_applying": False,
+        "pending_automatic_polling": False,
+        "post_restart_polling": "existing-config-and-revision-interval",
+    }
+    for key, expected in expected_profile_write_policy.items():
+        if profile_write_policy.get(key) != expected:
+            raise AssertionError(f"profile-write policy has invalid {key}")
+    idempotency_policy = profile_write_policy.get("idempotency", {})
+    expected_idempotency_policy = {
+        "retention_seconds": 86400,
+        "persistence": "across-gateway-restarts",
+        "replay": "exact-original-status-and-body",
+        "replay_header": "Idempotent-Replayed",
+        "conflict_response": "http-409-idempotency_conflict",
+        "evaluation_order": "idempotency-before-if-match",
+        "cache_transient_503": False,
+    }
+    for key, expected in expected_idempotency_policy.items():
+        if idempotency_policy.get(key) != expected:
+            raise AssertionError(f"profile-write idempotency has invalid {key}")
+    if set(idempotency_policy.get("fingerprint_fields", [])) != {
+        "method",
+        "path",
+        "request_body",
+        "if_match",
+    }:
+        raise AssertionError("profile-write idempotency fingerprint is incomplete")
+    ui_runtime = openapi.get("x-ui-runtime-policy", {})
+    if ui_runtime.get("profile_write_pending_autopoll") is not False:
+        raise AssertionError("pending profile writes must not auto-poll")
     counter_policy = openapi.get("x-counter-reconciliation-policy", {})
     expected_counter_policy = {
         "unknown_representation": "null",
@@ -824,6 +928,109 @@ def check_capture_contract() -> str:
     ):
         raise AssertionError("acceptance profiles must not use the 100 ms control bound")
     schemas = openapi.get("components", {}).get("schemas", {})
+    desired_config = schemas.get("DesiredConfig", {})
+    if "requested_profile" not in set(desired_config.get("required", [])):
+        raise AssertionError(
+            "GET desired config must require the requested_profile precondition"
+        )
+    requested_profile = desired_config.get("properties", {}).get(
+        "requested_profile", {}
+    )
+    if requested_profile.get("enum") != ["16p", "8p"]:
+        raise AssertionError("desired requested_profile read enum is invalid")
+
+    mutation = schemas.get("DeploymentProfileMutation", {})
+    if mutation.get("additionalProperties") is not False:
+        raise AssertionError("deployment-profile mutation must reject unknown fields")
+    mutation_profile = mutation.get("properties", {}).get("requested_profile", {})
+    if mutation_profile.get("const") != "16p":
+        raise AssertionError("deployment-profile mutation must accept only 16p")
+    if set(mutation.get("x-runtime-rejected-values", [])) != {"8p", "auto"}:
+        raise AssertionError("deployment-profile rejected mutation values are incomplete")
+
+    write_result = schemas.get("DeploymentProfileWriteResult", {})
+    if write_result.get("additionalProperties") is not False:
+        raise AssertionError("deployment-profile result must reject unknown fields")
+    if set(write_result.get("required", [])) != {
+        "schema_version",
+        "desired_revision",
+        "applied_revision",
+        "desired_hash",
+        "applied_hash",
+        "revision_state",
+        "requested_profile",
+        "applied_effective_profile",
+        "changed",
+        "restart_required",
+        "apply_trigger",
+        "updated_at",
+    }:
+        raise AssertionError("deployment-profile write result fields are incomplete")
+    write_properties = write_result.get("properties", {})
+    if write_properties.get("revision_state", {}).get("enum") != [
+        "PENDING",
+        "APPLIED",
+    ]:
+        raise AssertionError("profile write may emit only PENDING or APPLIED")
+    if write_properties.get("requested_profile", {}).get("const") != "16p":
+        raise AssertionError("profile write result must request 16p")
+    if write_properties.get("apply_trigger", {}).get("enum") != [
+        "process_restart",
+        "none",
+    ]:
+        raise AssertionError("profile write apply triggers are invalid")
+    write_invariants = write_result.get("x-write-result-invariants", {})
+    noop_invariant = write_invariants.get("http-200", {})
+    changed_invariant = write_invariants.get("http-202", {})
+    if noop_invariant.get("changed") is not False:
+        raise AssertionError("HTTP 200 profile write must be a no-op")
+    if changed_invariant.get("changed") is not True:
+        raise AssertionError("HTTP 202 profile write must report changed=true")
+    if changed_invariant.get("revision_state") != "PENDING":
+        raise AssertionError("HTTP 202 profile write must be PENDING")
+    if changed_invariant.get("restart_required") is not True:
+        raise AssertionError("HTTP 202 profile write must require a restart")
+    if changed_invariant.get("apply_trigger") != "process_restart":
+        raise AssertionError("HTTP 202 profile apply trigger is invalid")
+
+    precondition_error = schemas.get("PreconditionFailedError", {})
+    if (
+        precondition_error.get("properties", {})
+        .get("error", {})
+        .get("properties", {})
+        .get("code", {})
+        .get("const")
+        != "precondition_failed"
+    ):
+        raise AssertionError("precondition failure error code is invalid")
+    idempotency_error = schemas.get("IdempotencyConflictError", {})
+    if (
+        idempotency_error.get("properties", {})
+        .get("error", {})
+        .get("properties", {})
+        .get("code", {})
+        .get("const")
+        != "idempotency_conflict"
+    ):
+        raise AssertionError("idempotency conflict error code is invalid")
+    unsupported_error = schemas.get("UnsupportedProfileError", {})
+    unsupported_error_body = unsupported_error.get("properties", {}).get("error", {})
+    if (
+        unsupported_error_body.get("properties", {})
+        .get("code", {})
+        .get("const")
+        != "unsupported_profile"
+    ):
+        raise AssertionError("unsupported profile error code is invalid")
+    if "details" not in set(unsupported_error_body.get("required", [])):
+        raise AssertionError("unsupported profile error must include details")
+    unsupported_details = schemas.get("UnsupportedProfileDetails", {})
+    if set(unsupported_details.get("required", [])) != {
+        "field",
+        "rejected_value",
+        "allowed_values",
+    }:
+        raise AssertionError("unsupported profile details are incomplete")
     metrics = schemas.get("Metrics", {})
     if metrics.get("properties", {}).get("schema_version", {}).get("const") != 2:
         raise AssertionError("metrics schema_version must be 2")
