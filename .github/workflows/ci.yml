@@ -71,9 +71,173 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+  capture-gateway-p0:
+    name: Capture gateway P0
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    env:
+      CGO_ENABLED: "0"
+      GOOS: linux
+      GOARCH: amd64
+      BUILD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+      VERSION: p0-${{ github.event.pull_request.head.sha || github.sha }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: "1.27.5"
+          check-latest: false
+          cache: false
+
+      - name: Run capture gateway tests
+        working-directory: poc/capture-gateway
+        run: go test -count=1 ./...
+
+      - name: Run capture gateway vet
+        working-directory: poc/capture-gateway
+        run: go vet ./...
+
+      - name: Build capture gateway
+        working-directory: poc/capture-gateway
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          go build -trimpath -buildvcs=true \
+            -ldflags "-s -w -X main.version=${VERSION} -X main.commit=${BUILD_SHA}" \
+            -o dist/capture-gateway ./cmd/capture-gateway
+          ./dist/capture-gateway --version
+
+      - name: Package capture gateway build artifact
+        working-directory: poc/capture-gateway
+        env:
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          artifact_name="capture-gateway-linux-amd64-${BUILD_SHA}"
+          mkdir -p dist/artifact
+          cp dist/capture-gateway dist/artifact/capture-gateway
+          tar -czf dist/capture-gateway-linux-amd64.tar.gz \
+            -C dist/artifact capture-gateway
+          binary_sha256="$(sha256sum dist/artifact/capture-gateway | awk '{print $1}')"
+          archive_sha256="$(sha256sum dist/capture-gateway-linux-amd64.tar.gz | awk '{print $1}')"
+          printf '%s  %s\n' "$binary_sha256" capture-gateway > dist/capture-gateway.sha256
+          printf '%s  %s\n' "$archive_sha256" capture-gateway-linux-amd64.tar.gz > dist/capture-gateway-linux-amd64.tar.gz.sha256
+          printf '%s\n' \
+            '{' \
+            "  \"artifact_name\": \"${artifact_name}\"," \
+            "  \"commit\": \"${BUILD_SHA}\"," \
+            "  \"head_sha\": \"${BUILD_SHA}\"," \
+            "  \"github_event_sha\": \"${GITHUB_SHA}\"," \
+            "  \"run_id\": \"${RUN_ID}\"," \
+            "  \"version\": \"${VERSION}\"," \
+            '  "go_version": "1.27.5",' \
+            '  "goos": "linux",' \
+            '  "goarch": "amd64",' \
+            '  "cgo_enabled": "0",' \
+            '  "binary": "capture-gateway",' \
+            "  \"binary_sha256\": \"${binary_sha256}\"," \
+            '  "archive": "capture-gateway-linux-amd64.tar.gz",' \
+            "  \"archive_sha256\": \"${archive_sha256}\"" \
+            '}' > dist/build-manifest.json
+          {
+            echo "## Capture gateway build artifact"
+            echo ""
+            echo "- artifact: \`${artifact_name}\`"
+            echo "- commit: \`${BUILD_SHA}\`"
+            echo "- head_sha: \`${BUILD_SHA}\`"
+            echo "- github_event_sha: \`${GITHUB_SHA}\` (event ref only; not a tested-merge claim)"
+            echo "- run_id: \`${RUN_ID}\`"
+            echo "- version: \`${VERSION}\`"
+            echo "- binary_sha256: \`${binary_sha256}\`"
+            echo "- archive_sha256: \`${archive_sha256}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload capture gateway build artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: capture-gateway-linux-amd64-${{ github.event.pull_request.head.sha || github.sha }}
+          path: |
+            poc/capture-gateway/dist/capture-gateway
+            poc/capture-gateway/dist/capture-gateway.sha256
+            poc/capture-gateway/dist/capture-gateway-linux-amd64.tar.gz
+            poc/capture-gateway/dist/capture-gateway-linux-amd64.tar.gz.sha256
+            poc/capture-gateway/dist/build-manifest.json
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Smoke-test disabled startup and management API
+        working-directory: poc/capture-gateway
+        run: |
+          set -euo pipefail
+          ./dist/capture-gateway --listen 127.0.0.1:18081 --source=disabled > gateway-smoke.log 2>&1 &
+          gateway_pid=$!
+          trap 'kill "$gateway_pid" 2>/dev/null || true; wait "$gateway_pid" 2>/dev/null || true' EXIT
+          for attempt in $(seq 1 30); do
+            if curl --fail --silent http://127.0.0.1:18081/healthz >/dev/null; then
+              break
+            fi
+            if ! kill -0 "$gateway_pid" 2>/dev/null; then
+              cat gateway-smoke.log
+              exit 1
+            fi
+            sleep 1
+          done
+          curl --fail --silent http://127.0.0.1:18081/readyz >/dev/null
+          curl --fail --silent http://127.0.0.1:18081/v1/capture | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["service"]["state"] == "DISABLED"'
+          curl --fail --silent http://127.0.0.1:18081/v1/capture/capabilities | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["fanout"]["cross_engine_fanout"] is False'
+          curl --fail --silent http://127.0.0.1:18081/v1/metrics | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["capture"]["n_written"] is None'
+
+      - name: Validate harness fixture
+        working-directory: poc/capture-gateway
+        run: >-
+          python3 harness/scripts/check-result.py harness/testdata/result.pass.json
+          --manifest harness/manifests/64b.json
+          --schema harness/schemas/result.v1.schema.json
+
+      - name: Validate upload acceptance fixture
+        working-directory: poc/capture-gateway
+        run: >-
+          python3 harness/scripts/check-upload-result.py harness/testdata/upload-result.pass.json
+          --schema harness/schemas/upload-result.v1.schema.json
+
+  capture-gateway-lint:
+    name: Capture gateway lint
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: "1.27.5"
+          check-latest: false
+          cache: false
+
+      - name: Run pinned golangci-lint
+        uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
+        with:
+          version: v2.16.0
+          working-directory: poc/capture-gateway
+
   ci-gate:
     name: CI gate
-    needs: [pr-author-policy, repository-health]
+    needs: [pr-author-policy, repository-health, capture-gateway-p0, capture-gateway-lint]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 3
@@ -86,13 +250,25 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
           POLICY_RESULT: ${{ needs.pr-author-policy.result }}
           HEALTH_RESULT: ${{ needs.repository-health.result }}
+          CAPTURE_RESULT: ${{ needs.capture-gateway-p0.result }}
+          LINT_RESULT: ${{ needs.capture-gateway-lint.result }}
         run: |
           set -euo pipefail
           echo "event=$EVENT_NAME"
           echo "pr-author-policy=$POLICY_RESULT"
           echo "repository-health=$HEALTH_RESULT"
+          echo "capture-gateway-p0=$CAPTURE_RESULT"
+          echo "capture-gateway-lint=$LINT_RESULT"
           if [[ "$HEALTH_RESULT" != "success" ]]; then
             echo "::error::repository-health must succeed."
+            exit 1
+          fi
+          if [[ "$CAPTURE_RESULT" != "success" ]]; then
+            echo "::error::capture-gateway-p0 must succeed."
+            exit 1
+          fi
+          if [[ "$LINT_RESULT" != "success" ]]; then
+            echo "::error::capture-gateway-lint must succeed."
             exit 1
           fi
           if [[ "$EVENT_NAME" == "pull_request" ]]; then
@@ -146,6 +322,8 @@ jobs:
               "no-fake-build-release",
               "artifact-reuse",
               "ci-gate-job",
+              "capture-contract",
+              "capture-jobs",
           }
           passed_checks = {
               item.get("name")

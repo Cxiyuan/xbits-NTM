@@ -1,0 +1,45 @@
+{
+  "schema_version": 1,
+  "run_id": "p0-fixture-upload",
+  "task": "item-31",
+  "commit": "726a518991a7ef369be615a4fe0a9bb422b90070",
+  "scenario": "pcap-upload-candidate",
+  "acceptance_scope": "loopback_poc",
+  "recording": {
+    "mode": "triggered",
+    "duration_seconds": 600,
+    "effective_byte_cap": 2147483648,
+    "concurrency": 2
+  },
+  "rates": {
+    "production_mib_per_second": 72.5,
+    "stable_upload_mib_per_second": 80.0,
+    "review_window_seconds": 600
+  },
+  "backlog": {
+    "start_bytes": 10737418240,
+    "end_bytes": 9663676416,
+    "peak_bytes": 11811160064,
+    "slope_bytes_per_second": -1800000,
+    "projected_peak_bytes": 12884901888
+  },
+  "evidence": {
+    "result": "ci-artifacts/capture-gateway/p0-fixture-upload/result.json",
+    "resources": "ci-artifacts/capture-gateway/p0-fixture-upload/resources.jsonl",
+    "external_egress_capacity": null,
+    "loopback_sink": "ci-artifacts/capture-gateway/p0-fixture-upload/loopback-sink.json"
+  },
+  "cleanup": {
+    "upload_confirmed": true,
+    "writer_closed": true,
+    "manifest_persisted": true,
+    "active_deleted": false,
+    "unuploaded_deleted": false
+  },
+  "checks": [
+    {"name": "u-gte-r", "status": "PASS", "detail": "80 MiB/s >= 72.5 MiB/s"},
+    {"name": "backlog-slope", "status": "PASS", "detail": "backlog decreases over review window"},
+    {"name": "cleanup-preconditions", "status": "PASS", "detail": "only confirmed and persisted artifacts are eligible"}
+  ],
+  "status": "PASS_POC"
+}

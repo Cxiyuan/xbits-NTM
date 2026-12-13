@@ -1,0 +1,128 @@
+{
+  "schema_version": 1,
+  "run_id": "p0-fixture-64b",
+  "task": "item-31",
+  "fanout_profile": "mock",
+  "commit": "726a518991a7ef369be615a4fe0a9bb422b90070",
+  "scenario": {
+    "name": "64b",
+    "kind": "fixed",
+    "duration_seconds": 60,
+    "target_pps": 1488095,
+    "frame_size": 64
+  },
+  "network_policy": {
+    "mode": "isolated_veth",
+    "requires_ens192": false,
+    "live_host_interface": false
+  },
+  "started_at": "2026-12-13T00:00:00Z",
+  "ended_at": "2026-12-13T00:00:02Z",
+  "producer": {
+    "name": "producer",
+    "sequence": {
+      "first": 0,
+      "last": 89285699,
+      "received": 89285700,
+      "missing": 0,
+      "duplicate": 0,
+      "truncated": 0,
+      "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    }
+  },
+  "ingress": {
+    "name": "ingress",
+    "sequence": {
+      "first": 0,
+      "last": 89285699,
+      "received": 89285700,
+      "missing": 0,
+      "duplicate": 0,
+      "truncated": 0,
+      "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    }
+  },
+  "receivers": [
+    {
+      "name": "suricata",
+      "feed_id": "suricata",
+      "fanout_id": 199,
+      "sequence": {
+        "first": 0,
+        "last": 89285699,
+        "received": 89285700,
+        "missing": 0,
+        "duplicate": 0,
+        "truncated": 0,
+        "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      }
+    },
+    {
+      "name": "zeek",
+      "feed_id": "zeek",
+      "fanout_id": 123,
+      "sequence": {
+        "first": 0,
+        "last": 89285699,
+        "received": 89285700,
+        "missing": 0,
+        "duplicate": 0,
+        "truncated": 0,
+        "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      }
+    },
+    {
+      "name": "ndpi",
+      "feed_id": "ndpi",
+      "fanout_id": 124,
+      "sequence": {
+        "first": 0,
+        "last": 89285699,
+        "received": 89285700,
+        "missing": 0,
+        "duplicate": 0,
+        "truncated": 0,
+        "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      }
+    },
+    {
+      "name": "recorder",
+      "feed_id": "recorder",
+      "fanout_id": 125,
+      "sequence": {
+        "first": 0,
+        "last": 89285699,
+        "received": 89285700,
+        "missing": 0,
+        "duplicate": 0,
+        "truncated": 0,
+        "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      }
+    }
+  ],
+  "resources": {
+    "samples": [
+      {
+        "timestamp": "2026-12-13T00:00:01Z",
+        "cpu_percent": 42.5,
+        "rss_bytes": 104857600,
+        "open_fds": 128,
+        "read_bytes": 1000000000,
+        "write_bytes": 2000000000
+      }
+    ]
+  },
+  "evidence": {
+    "producer_capture": "ci-artifacts/capture-gateway/p0-fixture-64b/producer.pcapng",
+    "result": "ci-artifacts/capture-gateway/p0-fixture-64b/result.json",
+    "resources": "ci-artifacts/capture-gateway/p0-fixture-64b/resources.jsonl",
+    "gateway_log": "ci-artifacts/capture-gateway/p0-fixture-64b/gateway.log"
+  },
+  "checks": [
+    {"name": "producer-sequence", "status": "PASS", "detail": "producer sequence complete"},
+    {"name": "ingress-sequence", "status": "PASS", "detail": "ingress sequence complete"},
+    {"name": "receiver-sequences", "status": "PASS", "detail": "all feeds independently matched ingress"},
+    {"name": "resource-samples", "status": "PASS", "detail": "resource samples present"}
+  ],
+  "status": "PASS"
+}

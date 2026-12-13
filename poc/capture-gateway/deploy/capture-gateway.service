@@ -1,0 +1,27 @@
+[Unit]
+Description=Unified capture gateway (P0 control plane)
+Documentation=file:/opt/xbits-ntm/capture-gateway/README.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=ntm-capture
+Group=ntm-capture
+ExecStart=/opt/xbits-ntm/capture-gateway/bin/capture-gateway --config /etc/xbits-ntm/capture-gateway/config.json --state-dir /var/lib/xbits-ntm/capture-gateway
+EnvironmentFile=-/etc/xbits-ntm/capture-gateway/capture-gateway.env
+AmbientCapabilities=CAP_NET_RAW CAP_NET_ADMIN
+CapabilityBoundingSet=CAP_NET_RAW CAP_NET_ADMIN
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+RuntimeDirectory=xbits-ntm/capture-gateway
+StateDirectory=xbits-ntm/capture-gateway
+ReadWritePaths=/var/lib/xbits-ntm/capture-gateway /run/xbits-ntm/capture-gateway
+Restart=on-failure
+RestartSec=2s
+TimeoutStopSec=15s
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,101 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/Cxiyuan/xbits-NTM/poc/capture-gateway/harness/schemas/upload-result.v1.schema.json",
+  "title": "Capture Gateway Upload Acceptance Result v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "run_id",
+    "task",
+    "commit",
+    "scenario",
+    "acceptance_scope",
+    "recording",
+    "rates",
+    "backlog",
+    "evidence",
+    "cleanup",
+    "checks",
+    "status"
+  ],
+  "properties": {
+    "schema_version": {"type": "integer", "const": 1},
+    "run_id": {"type": "string", "minLength": 1},
+    "task": {"type": "string", "const": "item-31"},
+    "commit": {"type": "string", "pattern": "^[0-9a-f]{40}$"},
+    "scenario": {"type": "string", "const": "pcap-upload-candidate"},
+    "acceptance_scope": {"type": "string", "enum": ["external_network", "loopback_poc"]},
+    "recording": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["mode", "duration_seconds", "effective_byte_cap", "concurrency"],
+      "properties": {
+        "mode": {"type": "string", "const": "triggered"},
+        "duration_seconds": {"type": "integer", "minimum": 1, "maximum": 600},
+        "effective_byte_cap": {"type": "integer", "minimum": 1, "maximum": 2147483648},
+        "concurrency": {"type": "integer", "minimum": 1, "maximum": 2}
+      }
+    },
+    "rates": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["production_mib_per_second", "stable_upload_mib_per_second", "review_window_seconds"],
+      "properties": {
+        "production_mib_per_second": {"type": "number", "minimum": 0},
+        "stable_upload_mib_per_second": {"type": "number", "minimum": 0},
+        "review_window_seconds": {"type": "integer", "minimum": 1}
+      }
+    },
+    "backlog": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["start_bytes", "end_bytes", "peak_bytes", "slope_bytes_per_second", "projected_peak_bytes"],
+      "properties": {
+        "start_bytes": {"type": "integer", "minimum": 0},
+        "end_bytes": {"type": "integer", "minimum": 0},
+        "peak_bytes": {"type": "integer", "minimum": 0},
+        "slope_bytes_per_second": {"type": "number"},
+        "projected_peak_bytes": {"type": "integer", "minimum": 0}
+      }
+    },
+    "evidence": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["result", "resources", "external_egress_capacity", "loopback_sink"],
+      "properties": {
+        "result": {"type": "string", "minLength": 1},
+        "resources": {"type": "string", "minLength": 1},
+        "external_egress_capacity": {"type": ["string", "null"]},
+        "loopback_sink": {"type": ["string", "null"]}
+      }
+    },
+    "cleanup": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["upload_confirmed", "writer_closed", "manifest_persisted", "active_deleted", "unuploaded_deleted"],
+      "properties": {
+        "upload_confirmed": {"type": "boolean"},
+        "writer_closed": {"type": "boolean"},
+        "manifest_persisted": {"type": "boolean"},
+        "active_deleted": {"type": "boolean"},
+        "unuploaded_deleted": {"type": "boolean"}
+      }
+    },
+    "checks": {
+      "type": "array",
+      "minItems": 3,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name", "status", "detail"],
+        "properties": {
+          "name": {"type": "string"},
+          "status": {"type": "string", "enum": ["PASS", "FAIL", "UNKNOWN"]},
+          "detail": {"type": "string"}
+        }
+      }
+    },
+    "status": {"type": "string", "enum": ["PASS", "PASS_POC", "FAIL", "UNKNOWN"]}
+  }
+}

@@ -1,0 +1,98 @@
+{
+  "schema_version": 1,
+  "scenario": "pcap-upload-candidate",
+  "status": "contract-only",
+  "deployment_profile_selection": {
+    "baseline": "8p",
+    "production_candidate": "16p",
+    "automatic_nproc_formula": false,
+    "selection_inputs": ["effective_cgroup_quota", "memory", "disk", "nic_allowlist"],
+    "partial_or_unknown": "fail-or-disabled"
+  },
+  "deployment_profiles": {
+    "8p": {
+      "status": "baseline",
+      "cpu_vcpu": 8,
+      "memory_gib": 16,
+      "disk_gib": 200
+    },
+    "16p": {
+      "status": "production-candidate",
+      "cpu_vcpu": 16,
+      "memory_gib": 32,
+      "disk_gib": 200,
+      "cpu_candidate": {
+        "ingress": 2,
+        "suricata": 5,
+        "zeek": 3,
+        "ndpi": 2,
+        "recording_upload_finalize": 2,
+        "system_management_hot_spare": 2
+      },
+      "memory_candidate_gib": {
+        "ingress_four_rings_and_feed_queues": 2,
+        "suricata": 8,
+        "zeek": 8,
+        "ndpi": 4,
+        "recording_upload": 4,
+        "os_page_cache_reserve": 6
+      },
+      "ring_default_mib_per_feed": 256,
+      "ring_hard_bounds_mib": [128, 512]
+    }
+  },
+  "recording_policy": {
+    "mode": "triggered-only",
+    "continuous_recording": "not_supported",
+    "max_concurrency": 2,
+    "end_condition": "exactly-one-of-duration_seconds-or-ends_at",
+    "max_effective_duration_seconds": 600,
+    "requested_byte_cap": 2147483648,
+    "effective_byte_cap": "min(requested, 2GiB)",
+    "additional_hard_stops": ["max_packets", "ttl_seconds"]
+  },
+  "upload": {
+    "backend_kinds": ["external_s3", "loopback_poc"],
+    "max_segment_bytes": 2147483648,
+    "max_segment_seconds": 600,
+    "staging_unconfirmed_backlog_bytes": 53687091200,
+    "concurrency": 2,
+    "admission": "token-bucket",
+    "integrity": ["client-sha256", "server-checksum"],
+    "object_identity": ["etag", "version_id-evidence-only"],
+    "idempotency_keys": ["probe_id", "recording_id", "segment_seq"],
+    "watermarks_percent": [90, 95]
+  },
+  "acceptance_gate": {
+    "u_gte_r": true,
+    "review_window_seconds": 600,
+    "backlog_slope_max_bytes_per_second": 0,
+    "projected_backlog_below_bytes": 53687091200,
+    "projected_backlog_below_watermark_percent": 90,
+    "design_approximation_min_mib_per_second": 125,
+    "low_rate_rule": "U >= R is sufficient even if U < 125MiB/s",
+    "theoretical_drain_seconds_200gib_at_125mib_s": 1638
+  },
+  "evidence_columns": {
+    "external_s3": {
+      "requires_independent_egress_capacity": true,
+      "acceptance": "production"
+    },
+    "loopback_poc": {
+      "requires_independent_egress_capacity": false,
+      "acceptance": "poc-sink-only"
+    }
+  },
+  "cleanup": {
+    "preconditions": ["upload-confirmed", "writer-closed", "manifest-persisted"],
+    "retain_after_preconditions_seconds": 3600,
+    "active_delete": "forbidden",
+    "unuploaded_delete": "forbidden",
+    "unconfirmed_delete": "forbidden"
+  },
+  "credential_boundary": {
+    "logs": false,
+    "metrics": false,
+    "manifest": false
+  }
+}

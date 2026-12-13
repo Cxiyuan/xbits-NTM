@@ -1,0 +1,196 @@
+// Package feed implements per-consumer bounded delivery. A feed never blocks
+// the capture path: a full queue is counted and the frame is dropped for that
+// consumer only.
+package feed
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"sync"
+	"time"
+)
+
+var (
+	ErrQueueFull = errors.New("feed queue is full")
+	ErrClosed    = errors.New("feed is not accepting frames")
+)
+
+type State string
+
+const (
+	StateConfigured State = "CONFIGURED"
+	StateStarting   State = "STARTING"
+	StateReady      State = "READY"
+	StateDegraded   State = "DEGRADED"
+	StateFailed     State = "FAILED"
+	StateStopped    State = "STOPPED"
+)
+
+type Frame struct {
+	Data      []byte
+	Timestamp time.Time
+	Sequence  uint64
+	Source    string
+}
+
+type Snapshot struct {
+	FeedID        string     `json:"feed_id"`
+	State         State      `json:"state"`
+	QueueDepth    int        `json:"queue_depth"`
+	QueueCapacity int        `json:"queue_capacity"`
+	Drops         uint64     `json:"drops"`
+	LastPacketAt  *time.Time `json:"last_packet_at"`
+	RestartCount  uint64     `json:"restart_count"`
+	GapCount      uint64     `json:"gap_count"`
+	LastError     string     `json:"last_error,omitempty"`
+}
+
+type Feed struct {
+	id       string
+	capacity int
+	queue    chan Frame
+
+	mu           sync.RWMutex
+	state        State
+	drops        uint64
+	lastPacketAt time.Time
+	lastPacketOK bool
+	restartCount uint64
+	gapCount     uint64
+	lastError    string
+}
+
+func New(id string, capacity int) (*Feed, error) {
+	if id == "" {
+		return nil, errors.New("feed id is required")
+	}
+	if capacity < 1 {
+		return nil, errors.New("feed queue capacity must be >= 1")
+	}
+	return &Feed{
+		id:       id,
+		capacity: capacity,
+		queue:    make(chan Frame, capacity),
+		state:    StateConfigured,
+	}, nil
+}
+
+func (f *Feed) ID() string { return f.id }
+
+func (f *Feed) Start() error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	switch f.state {
+	case StateConfigured, StateStopped, StateFailed:
+		f.state = StateStarting
+		return nil
+	default:
+		return fmt.Errorf("cannot start feed %s from state %s", f.id, f.state)
+	}
+}
+
+func (f *Feed) Ready() error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.state != StateStarting && f.state != StateDegraded {
+		return fmt.Errorf("cannot mark feed %s ready from state %s", f.id, f.state)
+	}
+	f.state = StateReady
+	return nil
+}
+
+func (f *Feed) Degrade(reason error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.state == StateFailed || f.state == StateStopped {
+		return
+	}
+	f.state = StateDegraded
+	if reason != nil {
+		f.lastError = reason.Error()
+	}
+}
+
+func (f *Feed) Fail(reason error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.state == StateStopped {
+		return
+	}
+	f.state = StateFailed
+	if reason != nil {
+		f.lastError = reason.Error()
+	}
+}
+
+func (f *Feed) Stop() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.state = StateStopped
+}
+
+// Offer copies delivery ownership into the bounded queue without waiting. The
+// caller may reuse Frame.Data only after Offer returns.
+func (f *Feed) Offer(frame Frame) error {
+	f.mu.RLock()
+	state := f.state
+	f.mu.RUnlock()
+	if state == StateFailed || state == StateStopped || state == StateConfigured {
+		return ErrClosed
+	}
+	select {
+	case f.queue <- frame:
+		f.mu.Lock()
+		f.lastPacketAt = frame.Timestamp.UTC()
+		f.lastPacketOK = true
+		f.mu.Unlock()
+		return nil
+	default:
+		f.mu.Lock()
+		f.drops++
+		f.mu.Unlock()
+		return ErrQueueFull
+	}
+}
+
+func (f *Feed) Next(ctx context.Context) (Frame, error) {
+	select {
+	case <-ctx.Done():
+		return Frame{}, ctx.Err()
+	case frame := <-f.queue:
+		return frame, nil
+	}
+}
+
+func (f *Feed) RecordRestart() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.restartCount++
+}
+
+func (f *Feed) RecordGap() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.gapCount++
+}
+
+func (f *Feed) Snapshot() Snapshot {
+	f.mu.RLock()
+	defer f.mu.RUnlock()
+	snapshot := Snapshot{
+		FeedID:        f.id,
+		State:         f.state,
+		QueueDepth:    len(f.queue),
+		QueueCapacity: f.capacity,
+		Drops:         f.drops,
+		RestartCount:  f.restartCount,
+		GapCount:      f.gapCount,
+		LastError:     f.lastError,
+	}
+	if f.lastPacketOK {
+		last := f.lastPacketAt
+		snapshot.LastPacketAt = &last
+	}
+	return snapshot
+}

@@ -1,0 +1,50 @@
+{
+  "schema_version": 1,
+  "scenario": "64b",
+  "fanout_profile": "mock",
+  "description": "Fixed 64-byte frames at approximately 1.488 Mpps for capture-gateway feed isolation and sequence continuity",
+  "network_policy": {
+    "mode": "isolated_veth",
+    "requires_ens192": false,
+    "live_host_interface": false
+  },
+  "deployment_profile_selection": {
+    "baseline": "8p",
+    "production_candidate": "16p",
+    "automatic_nproc_formula": false
+  },
+  "producer": {
+    "source": "pcapng_replay",
+    "target_pps": 1488095,
+    "warmup_seconds": 10,
+    "duration_seconds": 60,
+    "cooldown_seconds": 5,
+    "sequence_field": "uint64_be_first_8_bytes",
+    "frame_size": 64,
+    "frame_mix": [
+      {"bytes": 64, "weight": 1.0}
+    ]
+  },
+  "ingress": {
+    "source": "af_packet_tpacket_v3",
+    "ring_mib": 128,
+    "replay_clock": "monotonic"
+  },
+  "receivers": [
+    {"feed_id": "suricata", "fanout_id": 199, "workers": 2},
+    {"feed_id": "zeek", "fanout_id": 123, "workers": 2},
+    {"feed_id": "ndpi", "fanout_id": 124, "workers": 2},
+    {"feed_id": "recorder", "fanout_id": 125, "workers": 1}
+  ],
+  "resource_sampling": {
+    "interval_seconds": 1,
+    "metrics": ["cpu_percent", "rss_bytes", "open_fds", "read_bytes", "write_bytes"]
+  },
+  "evidence": {
+    "directory": "ci-artifacts/capture-gateway/${RUN_ID}",
+    "producer_capture": "producer.pcapng",
+    "result": "result.json",
+    "resources": "resources.jsonl",
+    "gateway_log": "gateway.log"
+  }
+}
