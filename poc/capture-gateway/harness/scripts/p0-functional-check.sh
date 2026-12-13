@@ -14,12 +14,21 @@
 set -euo pipefail
 
 BINARY="${1:-}"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# With no pcap argument the script replays the sample that ships beside it, so a
+# tester never has to guess or craft traffic.
 PCAP="${2:-}"
+if [[ -z "$PCAP" ]]; then
+  for candidate in "$SCRIPT_DIR/sample-64b.pcap" "$SCRIPT_DIR/../../testdata/fixed-64b.pcap"; do
+    if [[ -f "$candidate" ]]; then PCAP="$candidate"; break; fi
+  done
+fi
+PCAP="${PCAP:-$SCRIPT_DIR/sample-64b.pcap}"
 WORKDIR="${3:-/var/tmp/p0-functional-check}"
 PORT="${P0_CHECK_PORT:-18081}"
 
-if [[ -z "$BINARY" || -z "$PCAP" ]]; then
-  echo "usage: $0 <capture-gateway-binary> <pcap-to-replay> [workdir]" >&2
+if [[ -z "$BINARY" ]]; then
+  echo "usage: $0 <capture-gateway-binary> [pcap-to-replay] [workdir]" >&2
   exit 2
 fi
 [[ -x "$BINARY" ]] || { echo "binary is not executable: $BINARY" >&2; exit 2; }
@@ -53,6 +62,14 @@ cleanup() {
 trap cleanup EXIT
 
 fail() { echo "FAIL: $*" >&2; exit 1; }
+# Print the resolved expections up front: the tester must be able to compare the
+# tool output with the numbers stated here without reading the script.
+echo "acceptance: match-nothing -> every engine feed delta=0; match-some -> delta=$EXPECTED; recording packets=$EXPECTED"
+
+echo "binary=$BINARY"
+echo "pcap=$PCAP (expected packets=$EXPECTED)"
+echo "capture interface=<private veth, created and removed by this script>"
+echo "recordings=$WORKDIR/recordings  management=http://127.0.0.1:$PORT"
 
 mkdir -p "$WORKDIR/state" "$WORKDIR/recordings"
 ip link add "$TX_IF" type veth peer name "$RX_IF"
