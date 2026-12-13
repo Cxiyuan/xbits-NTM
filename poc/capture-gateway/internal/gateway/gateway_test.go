@@ -430,10 +430,22 @@ func TestMetricsScopeMismatchUsesAppliedConfig(t *testing.T) {
 		t.Fatalf("start: %v", err)
 	}
 	defer service.Stop()
+	// Wait for both comparison samples, otherwise the reconciliation result
+	// short-circuits on missing timestamps and the scope check never runs.
 	deadline := time.Now().Add(2 * time.Second)
-	for !service.Metrics().Capture.NIngested.IsKnown() {
+	for {
+		ready := false
+		for _, item := range service.Metrics().Feeds {
+			if item.FeedID != "suricata" || item.Reconciliation == nil {
+				continue
+			}
+			ready = item.Reconciliation.SentSampledAt != nil && item.Reconciliation.IngestedSampledAt != nil
+		}
+		if ready {
+			break
+		}
 		if time.Now().After(deadline) {
-			t.Fatalf("pcap replay did not ingest")
+			t.Fatalf("reconciliation samples never became available")
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
