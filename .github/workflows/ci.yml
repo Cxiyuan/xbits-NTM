@@ -291,6 +291,10 @@ jobs:
         working-directory: poc/capture-gateway/ui
         run: npm run build
 
+      - name: Check CSP-sensitive runtime style writes
+        working-directory: poc/capture-gateway/ui
+        run: npm run check:csp-strings
+
       - name: Verify the build under the production CSP
         id: csp
         continue-on-error: true
@@ -350,7 +354,7 @@ jobs:
           set -euo pipefail
           artifact_name="xbits-ntm-ui-linux-x64-${BUILD_SHA}"
           archive="xbits-ntm-ui-${VERSION}-linux-x64.tar.zst"
-          contract_sha256="25ba9a41606bcab13fb848356349643ca826ead5b6456238fa5444ce0c16d025"
+          contract_sha256="7e43002e893b4225b58e03443225289324cf39aaa3a771782623528320c828b4"
           openapi_sha256="$(sha256sum ../api/openapi.yaml | awk '{print $1}')"
           if [[ "$openapi_sha256" != "$contract_sha256" ]]; then
             echo "::error::openapi.yaml drifted from the frozen v0.3 contract"
@@ -418,8 +422,8 @@ jobs:
               },
               "contract": {
                   "name": "capture-gateway-interface",
-                  "version": "0.3.0",
-                  "openapi_sha256": "25ba9a41606bcab13fb848356349643ca826ead5b6456238fa5444ce0c16d025",
+                  "version": "0.3.3",
+                  "openapi_sha256": "7e43002e893b4225b58e03443225289324cf39aaa3a771782623528320c828b4",
               },
           }
           pathlib.Path("dist/manifest.json").write_text(

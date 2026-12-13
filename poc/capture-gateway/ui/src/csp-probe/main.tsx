@@ -1,9 +1,10 @@
-import { StrictMode } from 'react';
+import { StrictMode, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { StyleProvider } from '@ant-design/cssinjs';
-import { Button, ConfigProvider, Dropdown, Modal, Select, Tooltip } from 'antd';
+import { Button, ConfigProvider, DatePicker, Dropdown, Modal, Select, Tooltip } from 'antd';
 import 'antd/dist/antd.css';
 import '../styles.css';
+import './probe.css';
 import { ANTD_CSS_VAR_KEY } from '../config';
 
 // Same provider stack as the production entry: zeroRuntime consumes the
@@ -22,23 +23,50 @@ const dropdownItems = [
 ];
 
 /**
- * Opens every overlay class in one page so the strict-CSP test can prove that
- * Modal/Select/Dropdown/Tooltip do not inject <style> or inline styles at the
- * moment they mount. No inline `style` props are used here: the probe itself
- * must not introduce style-attribute violations.
+ * Opens the three overlay classes the contract cares about — Modal, Select,
+ * DatePicker — plus Dropdown/Tooltip for regression coverage. Each one is
+ * opened by the strict-CSP test, which then measures its real rectangle,
+ * re-checks the `<style>` count and checks for CSP violations.
+ *
+ * The probe deliberately avoids the three upstream call sites that write the
+ * `style` attribute as a string (`Input.TextArea` with autoSize/showCount/
+ * allowClear, `Watermark`, `Upload`); see `scripts/check-csp-strings.mjs`.
+ *
+ * No inline `style` props are used here: the probe itself must not introduce
+ * style-attribute writes.
  */
 function OverlayProbe() {
+  const [modalOpen, setModalOpen] = useState(false);
+  const [dropdownOpen, setDropdownOpen] = useState(false);
+  const [tooltipOpen, setTooltipOpen] = useState(false);
+
   return (
     <div className="csp-probe">
       <Button type="primary" className="csp-probe__primary">
         Primary action
       </Button>
-      <Select className="csp-probe__select" open defaultValue="alpha" options={selectOptions} />
-      <Dropdown open menu={{ items: dropdownItems }}>
-        <Button className="csp-probe__dropdown">Dropdown</Button>
+      <Select className="csp-probe__select" defaultValue="alpha" options={selectOptions} />
+      <DatePicker className="csp-probe__datepicker" />
+      <Button className="csp-probe__open-modal" onClick={() => setModalOpen(true)}>
+        Open modal
+      </Button>
+      <Button className="csp-probe__open-dropdown" onClick={() => setDropdownOpen(true)}>
+        Open dropdown
+      </Button>
+      <Dropdown
+        open={dropdownOpen}
+        onOpenChange={setDropdownOpen}
+        menu={{ items: dropdownItems }}
+      >
+        <Button className="csp-probe__dropdown-anchor">Dropdown anchor</Button>
       </Dropdown>
-      <Tooltip open title="Tooltip content">
-        <Button className="csp-probe__tooltip">Tooltip</Button>
+      <Tooltip open={tooltipOpen} onOpenChange={setTooltipOpen} title="Tooltip content">
+        <Button
+          className="csp-probe__open-tooltip"
+          onClick={() => setTooltipOpen(true)}
+        >
+          Open tooltip
+        </Button>
       </Tooltip>
       {/*
         AntD's default `scrollLock` appends an inline <style> that sets
@@ -46,7 +74,14 @@ function OverlayProbe() {
         logs a violation. The baseline therefore disables the runtime lock and
         keeps the behavior in the static stylesheet (`src/styles.css`).
       */}
-      <Modal open title="CSP modal" footer={null} closable={false} scrollLock={false}>
+      <Modal
+        open={modalOpen}
+        onCancel={() => setModalOpen(false)}
+        title="CSP modal"
+        footer={null}
+        closable={false}
+        scrollLock={false}
+      >
         <p>Modal body</p>
       </Modal>
     </div>

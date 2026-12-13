@@ -14,7 +14,11 @@
  *   - zero CSP violations (securitypolicyviolation + console CSP errors),
  *   - zero <style> elements (all styles come from <link rel=stylesheet>),
  *   - Ant Design button styles are actually applied (computed values, not
- *     browser defaults).
+ *     browser defaults),
+ *   - Modal/Select/DatePicker open with real, in-viewport, trigger-anchored
+ *     geometry and stay style-free,
+ *   - CSSOM style writes are allowed while string style-attribute writes are
+ *     blocked by `style-src-attr 'none'` (positive and negative directions).
  */
 import { createServer } from 'node:http';
 import { execFileSync } from 'node:child_process';
@@ -29,6 +33,9 @@ const PROBE_DIST_DIR = path.join(UI_ROOT, 'dist-csp');
 const PROBE_CONFIG = path.join(UI_ROOT, 'vite.csp-probe.config.ts');
 const CHROME_BIN = process.env.CHROME_BIN ?? '/usr/bin/google-chrome';
 const SIZE_LIMIT_BYTES = 3_145_728;
+const VIEWPORT_WIDTH = 1280;
+const VIEWPORT_HEIGHT = 800;
+const RECT_TOLERANCE = 8;
 const CSP = [
   "default-src 'none'",
   "script-src 'self'",
@@ -37,6 +44,12 @@ const CSP = [
   "img-src 'self' data:",
   "font-src 'self'",
   "connect-src 'self'",
+  "manifest-src 'self'",
+  "worker-src 'none'",
+  "base-uri 'none'",
+  "object-src 'none'",
+  "frame-ancestors 'none'",
+  "form-action 'self'",
 ].join('; ');
 
 const CONTENT_TYPES = new Map([
@@ -188,27 +201,6 @@ async function readCspState(page) {
               color: computed.color,
             };
           })();
-    const overlayStyles = {};
-    for (const [name, selector] of Object.entries({
-      modal: '.ant-modal-container',
-      select: '.ant-select-dropdown',
-      dropdown: '.ant-dropdown-menu',
-      tooltip: '.ant-tooltip-container',
-    })) {
-      const element = document.querySelector(selector);
-      if (element === null) {
-        overlayStyles[name] = null;
-        continue;
-      }
-      const computed = getComputedStyle(element);
-      overlayStyles[name] = {
-        selector,
-        backgroundColor: computed.backgroundColor,
-        borderTopLeftRadius: computed.borderTopLeftRadius,
-        borderTopWidth: computed.borderTopWidth,
-        display: computed.display,
-      };
-    }
     return {
       violations,
       styleElements,
@@ -217,9 +209,152 @@ async function readCspState(page) {
       bodyOverflowY: getComputedStyle(document.body).overflowY,
       buttonClass: button?.className ?? null,
       buttonStyle,
-      overlayStyles,
     };
   });
+}
+
+function sleep(milliseconds) {
+  return new Promise((resolve) => setTimeout(resolve, milliseconds));
+}
+
+function rectSummary(rect) {
+  return (
+    `left=${rect.left.toFixed(1)}, top=${rect.top.toFixed(1)}, ` +
+    `right=${rect.right.toFixed(1)}, bottom=${rect.bottom.toFixed(1)}, ` +
+    `width=${rect.width.toFixed(1)}, height=${rect.height.toFixed(1)}`
+  );
+}
+
+function describeOverlay(name, info) {
+  if (info === null) {
+    return `${name}: not mounted`;
+  }
+  return (
+    `${name}: rect(${rectSummary(info.rect)}), position=${info.position}, ` +
+    `display=${info.display}, visibility=${info.visibility}, opacity=${info.opacity}`
+  );
+}
+
+function overlayIsVisible(info) {
+  return (
+    info !== null &&
+    info.rect.width > 0 &&
+    info.rect.height > 0 &&
+    info.display !== 'none' &&
+    info.visibility !== 'hidden' &&
+    Number(info.opacity) > 0
+  );
+}
+
+function assertOverlayVisible(name, info) {
+  if (!overlayIsVisible(info)) {
+    fail(`${describeOverlay(name, info)} — expected a visible, nonzero box`);
+    return false;
+  }
+  pass(`${name} is visible: ${describeOverlay(name, info)}`);
+  return true;
+}
+
+function assertOverlayInViewport(name, info) {
+  const { rect } = info;
+  const overflow = {
+    left: -RECT_TOLERANCE - rect.left,
+    top: -RECT_TOLERANCE - rect.top,
+    right: rect.right - (VIEWPORT_WIDTH + RECT_TOLERANCE),
+    bottom: rect.bottom - (VIEWPORT_HEIGHT + RECT_TOLERANCE),
+  };
+  const outside = Object.entries(overflow).filter(([, amount]) => amount > 0);
+  if (outside.length > 0) {
+    fail(
+      `${name} leaves the ${VIEWPORT_WIDTH}x${VIEWPORT_HEIGHT} viewport ` +
+        `(tolerance ${RECT_TOLERANCE}px): ` +
+        outside.map(([edge, amount]) => `${edge} by ${amount.toFixed(1)}px`).join(', ') +
+        `; ${describeOverlay(name, info)}`,
+    );
+  } else {
+    pass(
+      `${name} is fully inside the ${VIEWPORT_WIDTH}x${VIEWPORT_HEIGHT} viewport ` +
+        `(tolerance ${RECT_TOLERANCE}px)`,
+    );
+  }
+}
+
+function assertOverlayNearTrigger(name, info, triggerInfo) {
+  const drop = info.rect;
+  const trigger = triggerInfo.rect;
+  const gap = Math.min(
+    Math.abs(drop.top - trigger.bottom),
+    Math.abs(trigger.top - drop.bottom),
+  );
+  if (gap > RECT_TOLERANCE) {
+    fail(
+      `${name} is not anchored to its trigger: gap=${gap.toFixed(1)}px > ` +
+        `${RECT_TOLERANCE}px; ${describeOverlay(name, info)}; ` +
+        `trigger rect(${rectSummary(trigger)})`,
+    );
+  } else {
+    pass(`${name} is anchored to its trigger: gap=${gap.toFixed(1)}px`);
+  }
+}
+
+function assertOverlayPosition(name, info, allowed) {
+  if (!allowed.includes(info.position)) {
+    fail(
+      `${name} computed position is ${info.position}, expected one of ` +
+        `${allowed.join('/')}; ${describeOverlay(name, info)}`,
+    );
+  } else {
+    pass(`${name} computed position is ${info.position}`);
+  }
+}
+
+async function readOverlay(page, selector) {
+  return page.evaluate((target) => {
+    const element = document.querySelector(target);
+    if (element === null) {
+      return null;
+    }
+    const rect = element.getBoundingClientRect();
+    const computed = getComputedStyle(element);
+    return {
+      rect: {
+        left: rect.left,
+        top: rect.top,
+        right: rect.right,
+        bottom: rect.bottom,
+        width: rect.width,
+        height: rect.height,
+      },
+      position: computed.position,
+      display: computed.display,
+      visibility: computed.visibility,
+      opacity: computed.opacity,
+    };
+  }, selector);
+}
+
+async function assertNoRuntimeStyles(page, label) {
+  const state = await readCspState(page);
+  if (state.styleElements.length !== 0) {
+    const attributed = state.styleElements.map(
+      (styleElement) => `${describeRuntimeStyle(styleElement)} :: ${styleElement}`,
+    );
+    fail(
+      `${label}: ${state.styleElements.length} <style> element(s): ` +
+        JSON.stringify(attributed, null, 2),
+    );
+  } else {
+    pass(`${label}: zero <style> elements`);
+  }
+  if (state.violations.length !== 0) {
+    fail(
+      `${label}: ${state.violations.length} CSP violation(s): ` +
+        JSON.stringify(state.violations, null, 2),
+    );
+  } else {
+    pass(`${label}: zero CSP violations`);
+  }
+  return state;
 }
 
 function buildOverlayProbe() {
@@ -231,36 +366,127 @@ function buildOverlayProbe() {
   });
 }
 
-async function installCspRecorder(page, consoleErrors, label) {
-  page.on('console', (message) => {
-    const text = message.text();
-    if (process.env.CSP_DEBUG === '1') {
-      console.log(`test:csp: [${label}] console[${message.type()}] ${text}`);
-    }
-    if (
-      message.type() === 'error' &&
-      (/content security policy/i.test(text) || /refused to/i.test(text))
-    ) {
-      consoleErrors.push(`[${label}] ${text}`);
-    }
-  });
-  page.on('pageerror', (error) => {
-    consoleErrors.push(`[${label}] pageerror: ${error.message}`);
-    if (process.env.CSP_DEBUG === '1') {
-      console.log(`test:csp: [${label}] pageerror ${error.message}`);
-    }
-  });
+async function installCspRecorder(page, consoleErrors, label = null) {
+  if (label !== null) {
+    page.on('console', (message) => {
+      const text = message.text();
+      if (process.env.CSP_DEBUG === '1') {
+        console.log(`test:csp: [${label}] console[${message.type()}] ${text}`);
+      }
+      if (
+        message.type() === 'error' &&
+        (/content security policy/i.test(text) || /refused to/i.test(text))
+      ) {
+        consoleErrors.push(`[${label}] ${text}`);
+      }
+    });
+    page.on('pageerror', (error) => {
+      consoleErrors.push(`[${label}] pageerror: ${error.message}`);
+      if (process.env.CSP_DEBUG === '1') {
+        console.log(`test:csp: [${label}] pageerror ${error.message}`);
+      }
+    });
+  }
   await page.evaluateOnNewDocument(() => {
     window.__cspViolations = [];
     document.addEventListener('securitypolicyviolation', (event) => {
       window.__cspViolations.push({
         directive: event.violatedDirective,
+        effectiveDirective: event.effectiveDirective,
         blockedURI: event.blockedURI,
         sourceFile: event.sourceFile,
         lineNumber: event.lineNumber,
       });
     });
   });
+}
+
+/**
+ * Empirically prove both halves of `style-src-attr 'none'` on a real page:
+ *  - CSSOM property writes are allowed and raise no violation,
+ *  - writing the whole `style` attribute raises a style-src-attr violation and
+ *    does not take effect.
+ * If the negative direction does not violate, the header is not being enforced
+ * and every "zero violations" assertion in this run is meaningless.
+ */
+async function runStyleAttrProbe(browser, origin) {
+  const page = await browser.newPage();
+  try {
+    await page.setViewport({ width: VIEWPORT_WIDTH, height: VIEWPORT_HEIGHT });
+    await installCspRecorder(page, [], null);
+    await page.goto(`${origin}/ui/login`, { waitUntil: 'networkidle0' });
+    await page.waitForSelector('.login-page', { timeout: 15_000 });
+
+    const positive = await page.evaluate(() => {
+      const element = document.createElement('div');
+      element.id = 'csp-style-attr-probe';
+      document.body.appendChild(element);
+      element.style.position = 'absolute';
+      element.style.left = '13px';
+      return {
+        computedLeft: getComputedStyle(element).left,
+        inlineStyle: element.getAttribute('style'),
+      };
+    });
+    await sleep(200);
+    const positiveViolations = await page.evaluate(() => window.__cspViolations.slice());
+    if (positive.computedLeft !== '13px') {
+      fail(
+        `style-src-attr positive probe: CSSOM write did not apply ` +
+          `(computed left=${positive.computedLeft})`,
+      );
+    } else if (positiveViolations.length !== 0) {
+      fail(
+        `style-src-attr positive probe: CSSOM write raised ` +
+          `${positiveViolations.length} violation(s): ` +
+          JSON.stringify(positiveViolations, null, 2),
+      );
+    } else {
+      pass(
+        'style-src-attr positive probe: element.style.left=13px applied with zero violations',
+      );
+    }
+
+    const negative = await page.evaluate(() => {
+      const element = document.getElementById('csp-style-attr-probe');
+      element.setAttribute('style', 'left: 17px');
+      return {
+        inlineStyle: element.getAttribute('style'),
+        computedLeft: getComputedStyle(element).left,
+      };
+    });
+    await page
+      .waitForFunction(
+        () => window.__cspViolations.some((violation) => /style-src-attr/.test(violation.directive)),
+        { timeout: 5_000 },
+      )
+      .catch(() => null);
+    const negativeViolations = await page.evaluate(() =>
+      window.__cspViolations.filter((violation) => /style-src-attr/.test(violation.directive)),
+    );
+    if (negativeViolations.length === 0) {
+      fail(
+        `style-src-attr negative probe: setAttribute('style') raised no ` +
+          `style-src-attr violation (attribute=${JSON.stringify(negative.inlineStyle)}, ` +
+          `computed left=${negative.computedLeft}); the CSP header is not enforced, ` +
+          'so this run is invalid',
+      );
+    } else if (negative.computedLeft !== '13px') {
+      fail(
+        `style-src-attr negative probe: setAttribute('style') changed computed ` +
+          `left to ${negative.computedLeft} despite ` +
+          `${negativeViolations.length} style-src-attr violation(s)`,
+      );
+    } else {
+      pass(
+        'style-src-attr negative probe: setAttribute(\'style\') blocked with ' +
+          `${negativeViolations.length} style-src-attr violation(s); ` +
+          'computed left stays 13px',
+      );
+    }
+  } finally {
+    await page.close().catch(() => undefined);
+  }
 }
 
 async function main() {
@@ -427,9 +653,9 @@ async function main() {
       }
     }
 
-    // 3. Mount every overlay class in an isolated probe bundle. Overlays often
-    //    inject styles only when opened, so this must be checked in the open
-    //    state rather than inferred from the shell pages.
+    // 3. Mount the overlay probe in an isolated bundle. Overlays often inject
+    //    styles or position themselves only when opened, so every assertion is
+    //    made in the open state, in order, with the real geometry measured.
     let probeState = null;
     buildOverlayProbe();
     const probeIndex = await stat(path.join(PROBE_DIST_DIR, 'index.html')).catch(() => null);
@@ -440,33 +666,110 @@ async function main() {
       let probePage;
       try {
         probePage = await browser.newPage();
-        await probePage.setViewport({ width: 1280, height: 800 });
+        await probePage.setViewport({ width: VIEWPORT_WIDTH, height: VIEWPORT_HEIGHT });
         await installCspRecorder(probePage, consoleCspErrors, 'overlay-probe');
         await probePage.goto(`${probe.origin}/ui/`, { waitUntil: 'networkidle0' });
         await probePage.waitForSelector('.csp-probe', { timeout: 15_000 });
-        for (const selector of [
-          '.ant-modal-container',
-          '.ant-select-dropdown',
-          '.ant-dropdown-menu',
-          '.ant-tooltip-container',
-        ]) {
-          await probePage.waitForSelector(selector, { timeout: 15_000 });
-        }
-        await new Promise((resolve) => setTimeout(resolve, 250));
-        probeState = await readCspState(probePage);
+        probeState = await assertNoRuntimeStyles(probePage, 'overlay probe initial load');
 
-        if (probeState.styleElements.length !== 0) {
-          const attributed = probeState.styleElements.map(
-            (styleElement) => `${describeRuntimeStyle(styleElement)} :: ${styleElement}`,
-          );
+        // 3a. Select: open it by clicking the real trigger and prove the popup
+        //     is positioned next to that trigger instead of collapsing to 0x0
+        //     or (0, 0) when the positioning stylesheet is missing.
+        const selectTrigger = await readOverlay(probePage, '.csp-probe__select');
+        if (selectTrigger === null) {
+          fail('overlay probe did not render the Select trigger');
+        }
+        await probePage.click('.csp-probe__select');
+        await probePage.waitForSelector('.ant-select-dropdown', {
+          visible: true,
+          timeout: 15_000,
+        });
+        await sleep(350);
+        const selectInfo = await readOverlay(probePage, '.ant-select-dropdown');
+        if (assertOverlayVisible('Select dropdown', selectInfo)) {
+          assertOverlayInViewport('Select dropdown', selectInfo);
+          if (selectTrigger !== null) {
+            assertOverlayNearTrigger('Select dropdown', selectInfo, selectTrigger);
+          }
+          assertOverlayPosition('Select dropdown', selectInfo, ['absolute', 'fixed']);
+        }
+        probeState = await assertNoRuntimeStyles(probePage, 'Select dropdown open');
+
+        await probePage.keyboard.press('Escape');
+        await probePage.waitForFunction(
+          () => {
+            const element = document.querySelector('.ant-select-dropdown');
+            if (element === null) {
+              return true;
+            }
+            return (
+              getComputedStyle(element).display === 'none' ||
+              element.classList.contains('ant-select-dropdown-hidden')
+            );
+          },
+          { timeout: 15_000 },
+        );
+
+        // 3b. DatePicker: same geometry contract as Select, plus a non-static
+        //     computed position on the popup itself.
+        const dateTrigger = await readOverlay(probePage, '.csp-probe__datepicker');
+        if (dateTrigger === null) {
+          fail('overlay probe did not render the DatePicker trigger');
+        }
+        await probePage.click('.csp-probe__datepicker input');
+        await probePage.waitForSelector('.ant-picker-dropdown', {
+          visible: true,
+          timeout: 15_000,
+        });
+        await sleep(350);
+        const pickerInfo = await readOverlay(probePage, '.ant-picker-dropdown');
+        if (assertOverlayVisible('DatePicker dropdown', pickerInfo)) {
+          assertOverlayInViewport('DatePicker dropdown', pickerInfo);
+          if (dateTrigger !== null) {
+            assertOverlayNearTrigger('DatePicker dropdown', pickerInfo, dateTrigger);
+          }
+          assertOverlayPosition('DatePicker dropdown', pickerInfo, ['absolute', 'fixed']);
+        }
+        probeState = await assertNoRuntimeStyles(probePage, 'DatePicker dropdown open');
+
+        await probePage.keyboard.press('Escape');
+        await probePage.waitForFunction(
+          () => {
+            const element = document.querySelector('.ant-picker-dropdown');
+            if (element === null) {
+              return true;
+            }
+            return (
+              getComputedStyle(element).display === 'none' ||
+              element.classList.contains('ant-picker-dropdown-hidden')
+            );
+          },
+          { timeout: 15_000 },
+        );
+
+        // 3c. Modal: the dialog must have a real box, stay inside the viewport,
+        //     be positioned by the dialog layer (fixed/absolute) and render a
+        //     visible mask.
+        await probePage.click('.csp-probe__open-modal');
+        await probePage.waitForSelector('.ant-modal', { visible: true, timeout: 15_000 });
+        await probePage.waitForSelector('.ant-modal-mask', { visible: true, timeout: 15_000 });
+        await sleep(400);
+        const modalInfo = await readOverlay(probePage, '.ant-modal');
+        if (assertOverlayVisible('Modal', modalInfo)) {
+          assertOverlayInViewport('Modal', modalInfo);
+          assertOverlayPosition('Modal', modalInfo, ['fixed', 'absolute']);
+        }
+        const maskInfo = await readOverlay(probePage, '.ant-modal-mask');
+        if (maskInfo === null) {
+          fail('Modal mask (.ant-modal-mask) did not mount');
+        } else if (maskInfo.display === 'none' || Number(maskInfo.opacity) <= 0) {
           fail(
-            `overlay probe page /ui/ (dist-csp) contains ` +
-              `${probeState.styleElements.length} <style> element(s): ` +
-              JSON.stringify(attributed, null, 2),
+            `Modal mask is not visible: ${describeOverlay('Modal mask', maskInfo)}`,
           );
         } else {
-          pass('overlay probe has zero <style> elements with Modal/Select/Dropdown/Tooltip open');
+          pass(`Modal mask is visible: ${describeOverlay('Modal mask', maskInfo)}`);
         }
+        probeState = await assertNoRuntimeStyles(probePage, 'Modal open');
 
         // The runtime scroll lock is disabled, so the static stylesheet rule
         // must still keep the document from scrolling behind the open modal.
@@ -475,27 +778,31 @@ async function main() {
         } else {
           pass('static stylesheet applies the modal scroll lock (body overflow-y=hidden)');
         }
+        await probePage.keyboard.press('Escape');
+        await probePage.waitForSelector('.ant-modal', { hidden: true, timeout: 15_000 });
 
-        for (const [name, style] of Object.entries(probeState.overlayStyles)) {
-          if (style === null) {
-            fail(`overlay probe did not mount ${name}`);
-          } else if (
-            style.backgroundColor === 'rgba(0, 0, 0, 0)' ||
-            style.backgroundColor === 'transparent' ||
-            style.display === 'none'
-          ) {
-            fail(
-              `overlay ${name} is unstyled: background=${style.backgroundColor}, ` +
-                `display=${style.display}`,
-            );
-          } else {
-            pass(
-              `overlay ${name} styles applied: background=${style.backgroundColor}, ` +
-                `radius=${style.borderTopLeftRadius}`,
-            );
-          }
+        // 3d. Tooltip: open state must also stay style-free.
+        await probePage.click('.csp-probe__open-tooltip');
+        await probePage.waitForSelector('.ant-tooltip', { visible: true, timeout: 15_000 });
+        await sleep(300);
+        const tooltipInfo = await readOverlay(probePage, '.ant-tooltip');
+        assertOverlayVisible('Tooltip', tooltipInfo);
+        probeState = await assertNoRuntimeStyles(probePage, 'Tooltip open');
+        await probePage.mouse.move(5, 5);
+        await sleep(300);
+
+        // 3e. Dropdown: same open-state check.
+        await probePage.click('.csp-probe__open-dropdown');
+        await probePage.waitForSelector('.ant-dropdown', { visible: true, timeout: 15_000 });
+        await sleep(300);
+        const dropdownInfo = await readOverlay(probePage, '.ant-dropdown');
+        if (assertOverlayVisible('Dropdown', dropdownInfo)) {
+          assertOverlayInViewport('Dropdown', dropdownInfo);
         }
+        probeState = await assertNoRuntimeStyles(probePage, 'Dropdown open');
 
+        // 3f. The probe's primary button must keep its AntD styling while all
+        //     of the above overlays are exercised.
         if (probeState.buttonStyle === null) {
           fail('overlay probe has no Ant Design button to measure');
         } else {
@@ -521,6 +828,11 @@ async function main() {
         await new Promise((resolve) => probe.server.close(resolve));
       }
     }
+
+    // 4. Prove the `style-src-attr 'none'` semantics directly in the browser:
+    //    CSSOM writes must work and string style-attribute writes must be
+    //    blocked with a violation, otherwise the header is not enforced.
+    await runStyleAttrProbe(browser, origin);
 
     const violations = [
       ...loginState.violations,

@@ -1141,6 +1141,7 @@ def check_frontend_ui_job(workflow: dict[str, Any]) -> str:
         "npm run test:csp",
         "npm run check:size",
         "npm run check:scan",
+        "npm run check:csp-strings",
         "npm run sbom",
         "npm run check:licenses",
         "tar --zstd",
@@ -1191,10 +1192,12 @@ def check_frontend_ui_job(workflow: dict[str, Any]) -> str:
         "src/api/openapi.d.ts",
         "scripts/check-size.mjs",
         "scripts/check-scan.mjs",
+        "scripts/check-csp-strings.mjs",
         "scripts/check-licenses.mjs",
         "scripts/test-csp.mjs",
         "src/csp-probe/index.html",
         "src/csp-probe/main.tsx",
+        "src/csp-probe/probe.css",
         "vite.csp-probe.config.ts",
     ):
         if not (ui_root / relative_path).is_file():
