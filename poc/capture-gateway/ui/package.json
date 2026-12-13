@@ -1,0 +1,52 @@
+{
+  "name": "xbits-ntm-ui",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Probe console UI baseline for the capture gateway (static assets served under /ui/).",
+  "engines": {
+    "node": "22.24.0"
+  },
+  "scripts": {
+    "dev": "vite",
+    "lint": "eslint . --max-warnings 0",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "build": "vite build",
+    "gen:api": "openapi-typescript ../api/openapi.yaml -o src/api/openapi.d.ts",
+    "check:size": "node scripts/check-size.mjs",
+    "check:scan": "node scripts/check-scan.mjs",
+    "test:scan": "node --test tests/check-scan.test.mjs",
+    "check:csp-strings": "node scripts/check-csp-strings.mjs",
+    "check:licenses": "node scripts/check-licenses.mjs",
+    "sbom": "mkdir -p dist && npm sbom --omit=dev --sbom-format cyclonedx > dist/ui-sbom.cdx.json",
+    "test:csp": "node scripts/test-csp.mjs"
+  },
+  "dependencies": {
+    "@arco-design/web-react": "2.66.19",
+    "@tanstack/react-query": "5.108.7",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "react-router": "7.18.7"
+  },
+  "devDependencies": {
+    "@eslint/js": "10.0.1",
+    "@testing-library/dom": "10.4.2",
+    "@testing-library/jest-dom": "8.0.0",
+    "@testing-library/react": "16.3.3",
+    "@types/node": "22.20.8",
+    "@types/react": "19.3.3",
+    "@types/react-dom": "19.3.0",
+    "@vitejs/plugin-react": "6.3.1",
+    "eslint": "10.17.0",
+    "eslint-plugin-react-hooks": "7.1.1",
+    "globals": "^17.15.0",
+    "jsdom": "31.3.0",
+    "openapi-typescript": "7.13.0",
+    "puppeteer-core": "26.1.0",
+    "typescript": "5.9.3",
+    "typescript-eslint": "8.75.0",
+    "vite": "8.4.2",
+    "vitest": "5.1.2"
+  }
+}

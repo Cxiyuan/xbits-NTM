@@ -239,6 +239,369 @@ jobs:
           version: v2.16.0
           working-directory: poc/capture-gateway
 
+  frontend-ui:
+    name: Frontend UI
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    env:
+      BUILD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+      VERSION: p0-${{ github.event.pull_request.head.sha || github.sha }}
+      PUPPETEER_SKIP_DOWNLOAD: "1"
+    steps:
+      - name: Assert runner Chrome availability
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! command -v google-chrome >/dev/null 2>&1; then
+            echo "::error::google-chrome is not installed on this runner"
+            uname -a || true
+            lsb_release -a || true
+            exit 1
+          fi
+          if ! version="$(google-chrome --version 2>&1)"; then
+            echo "::error::google-chrome --version failed"
+            uname -a || true
+            lsb_release -a || true
+            exit 1
+          fi
+          echo "google-chrome: ${version}"
+          echo "- runner Chrome: \`${version}\`" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22.24.0"
+          check-latest: false
+          cache: npm
+          cache-dependency-path: poc/capture-gateway/ui/package-lock.json
+
+      - name: Install dependencies
+        working-directory: poc/capture-gateway/ui
+        run: npm ci
+
+      - name: Audit runtime dependencies
+        working-directory: poc/capture-gateway/ui
+        run: npm audit --omit=dev --audit-level=high
+
+      - name: Lint
+        working-directory: poc/capture-gateway/ui
+        run: npm run lint
+
+      - name: Typecheck
+        working-directory: poc/capture-gateway/ui
+        run: npm run typecheck
+
+      - name: Unit tests
+        working-directory: poc/capture-gateway/ui
+        run: npm run test
+
+      - name: Verify generated API types match the frozen contract
+        working-directory: poc/capture-gateway/ui
+        run: |
+          set -euo pipefail
+          npm run gen:api
+          git diff --exit-code
+
+      - name: Build
+        working-directory: poc/capture-gateway/ui
+        run: npm run build
+
+      - name: Check CSP-sensitive runtime style writes
+        working-directory: poc/capture-gateway/ui
+        run: npm run check:csp-strings
+
+      - name: Verify the build under the production CSP
+        id: csp
+        continue-on-error: true
+        working-directory: poc/capture-gateway/ui
+        env:
+          CHROME_BIN: /usr/bin/google-chrome
+        run: npm run test:csp
+      - name: Summarize CSP evidence
+        if: always()
+        working-directory: poc/capture-gateway/ui
+        run: |
+          python3 - <<'PY' >> "$GITHUB_STEP_SUMMARY"
+          import json
+          import pathlib
+
+          path = pathlib.Path("dist/ui-csp-report.json")
+          if not path.exists():
+              print("- CSP evidence: missing")
+          else:
+              report = json.loads(path.read_text(encoding="utf-8"))
+              print(f"- CSP violations: {len(report.get('violations', []))}")
+              for violation in report.get("violations", []):
+                  print(
+                      "  - violatedDirective="
+                      f"{violation.get('violatedDirective')}, "
+                      f"blockedURI={violation.get('blockedURI')}, "
+                      f"sourceFile={violation.get('sourceFile')}, "
+                      f"lineNumber={violation.get('lineNumber')}"
+                  )
+              print(
+                  "- CSP console errors: "
+                  f"{len(report.get('console_csp_errors', []))}"
+              )
+              for overlay in report.get("overlays", []):
+                  rect = overlay.get("rect")
+                  box = (
+                      "not mounted"
+                      if not rect
+                      else (
+                          f"x={rect['x']} y={rect['y']} "
+                          f"w={rect['width']} h={rect['height']}"
+                      )
+                  )
+                  print(
+                      f"- {overlay['component']}: {box}, "
+                      f"position={overlay.get('position')}, "
+                      f"gap={overlay.get('gap_px')}px "
+                      f"(anchor={overlay.get('anchor')}, "
+                      f"expected={overlay.get('expected_offset_px')}px), "
+                      f"<style>={overlay.get('style_count')}"
+                  )
+              probe = report.get("style_attr_probe") or {}
+              positive = probe.get("positive") or {}
+              negative = probe.get("negative") or {}
+              print(
+                  "- style-src-attr positive: "
+                  f"left={positive.get('computed_left')}, "
+                  f"violation={positive.get('violation_triggered')}"
+              )
+              print(
+                  "- style-src-attr negative: "
+                  f"left={negative.get('computed_left')}, "
+                  f"violation={negative.get('violation_triggered')}, "
+                  f"directive={negative.get('violated_directive')}"
+              )
+          PY
+
+
+      - name: Check compressed size budget
+        working-directory: poc/capture-gateway/ui
+        run: npm run check:size
+
+      - name: Summarize size report
+        if: always()
+        working-directory: poc/capture-gateway/ui
+        run: |
+          python3 - <<'PY' >> "$GITHUB_STEP_SUMMARY"
+          import json
+          import pathlib
+
+          path = pathlib.Path("dist/ui-size-report.json")
+          if not path.exists():
+              print("- size report: missing")
+          else:
+              report = json.loads(path.read_text(encoding="utf-8"))
+              chunk = report.get("main_chunk")
+              if chunk:
+                  status = "WARN" if chunk.get("warning") else "OK"
+                  print(
+                      f"- main chunk gzip -9: {status} "
+                      f"{chunk['gzip_bytes']} / {chunk['warn_limit_bytes']} bytes "
+                      f"({chunk['path']})"
+                  )
+              else:
+                  print("- main chunk gzip -9: WARN not identified")
+          PY
+
+      - name: Upload CSP evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ui-csp-evidence-${{ github.event.pull_request.head.sha || github.sha }}
+          path: |
+            poc/capture-gateway/ui/dist/ui-csp-report.json
+            poc/capture-gateway/ui/dist/ui-size-report.json
+          if-no-files-found: warn
+          retention-days: 30
+
+      - name: Generate SBOM
+        working-directory: poc/capture-gateway/ui
+        run: npm run sbom
+
+      - name: Check dependency licenses
+        working-directory: poc/capture-gateway/ui
+        run: npm run check:licenses
+
+      - name: Test the external-reference classifier
+        working-directory: poc/capture-gateway/ui
+        run: npm run test:scan
+
+      # Runs after every other gate so the strict-CSP and external-reference
+      # findings are both visible in one run; the final gate below fails the
+      # job if either step did.
+      - name: Scan build output for external references and inline styles
+        id: scan
+        continue-on-error: true
+        working-directory: poc/capture-gateway/ui
+        run: npm run check:scan
+
+      - name: Enforce strict-CSP and external-reference gates
+        if: always()
+        working-directory: poc/capture-gateway/ui
+        env:
+          CSP_OUTCOME: ${{ steps.csp.outcome }}
+          SCAN_OUTCOME: ${{ steps.scan.outcome }}
+        run: |
+          set -euo pipefail
+          failed=0
+          if [ "${CSP_OUTCOME}" != "success" ]; then
+            echo "::error::strict-CSP verification failed; inspect the CSP step log"
+            failed=1
+          fi
+          if [ "${SCAN_OUTCOME}" != "success" ]; then
+            echo "::error::external-reference/inline-style scan failed; inspect the scan step log"
+            failed=1
+          fi
+          exit "${failed}"
+
+      - name: Package frontend build artifact
+        if: steps.csp.outcome == 'success' && steps.scan.outcome == 'success'
+        working-directory: poc/capture-gateway/ui
+        env:
+          RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+          NODE_VERSION: "22.24.0"
+        run: |
+          set -euo pipefail
+          artifact_name="xbits-ntm-ui-linux-x64-${BUILD_SHA}"
+          archive="xbits-ntm-ui-${VERSION}-linux-x64.tar.zst"
+          contract_sha256="7e43002e893b4225b58e03443225289324cf39aaa3a771782623528320c828b4"
+          openapi_sha256="$(sha256sum ../api/openapi.yaml | awk '{print $1}')"
+          if [[ "$openapi_sha256" != "$contract_sha256" ]]; then
+            echo "::error::openapi.yaml drifted from the frozen v0.3 contract"
+            exit 1
+          fi
+          rm -rf dist/ui-artifact
+          mkdir -p dist/ui-artifact
+          find dist -mindepth 1 -maxdepth 1 \
+            ! -name ui-artifact \
+            ! -name ui-size-report.json \
+            ! -name ui-csp-report.json \
+            ! -name ui-sbom.cdx.json \
+            ! -name SHA256SUMS \
+            ! -name manifest.json \
+            ! -name '*.tar.zst' \
+            -exec cp -R {} dist/ui-artifact/ \;
+          tar --zstd -cf "dist/${archive}" -C dist/ui-artifact .
+          archive_sha256="$(sha256sum "dist/${archive}" | awk '{print $1}')"
+          sbom_sha256="$(sha256sum dist/ui-sbom.cdx.json | awk '{print $1}')"
+          lockfile_sha256="$(sha256sum package-lock.json | awk '{print $1}')"
+          (cd dist && sha256sum "${archive}" ui-sbom.cdx.json ui-size-report.json > SHA256SUMS)
+          export ARCHIVE_SHA256="$archive_sha256"
+          export SBOM_SHA256="$sbom_sha256"
+          export LOCKFILE_SHA256="$lockfile_sha256"
+          export NPM_VERSION="$(npm --version)"
+          python3 - "$artifact_name" <<'PY'
+          import json
+          import os
+          import pathlib
+          import sys
+
+          report = json.loads(pathlib.Path("dist/ui-size-report.json").read_text(encoding="utf-8"))
+          manifest = {
+              "artifact_name": sys.argv[1],
+              "commit": os.environ["BUILD_SHA"],
+              "head_sha": os.environ["BUILD_SHA"],
+              "github_event_sha": os.environ["GITHUB_SHA"],
+              "run_id": os.environ["RUN_ID"],
+              "run_attempt": os.environ["RUN_ATTEMPT"],
+              "version": os.environ["VERSION"],
+              "node_version": os.environ["NODE_VERSION"],
+              "npm_version": os.environ["NPM_VERSION"],
+              "package_manager": "npm",
+              "lockfile_sha256": os.environ["LOCKFILE_SHA256"],
+              "entry": "index.html",
+              "archive": "xbits-ntm-ui-%s-linux-x64.tar.zst" % os.environ["VERSION"],
+              "archive_sha256": os.environ["ARCHIVE_SHA256"],
+              "artifact_digest_payload": "sha256:%s" % os.environ["ARCHIVE_SHA256"],
+              "compressed_stream_bytes": report["compressed_stream_bytes"],
+              "asset_total_compressed_bytes": report["compressed_stream_bytes"],
+              "size_limit_bytes": report["limit_bytes"],
+              "size_method": report["method"],
+              "sbom": "ui-sbom.cdx.json",
+              "sbom_sha256": os.environ["SBOM_SHA256"],
+              "license_check": {
+                  "status": "pass",
+                  "allowlist": [
+                      "MIT",
+                      "Apache-2.0",
+                      "BSD-2-Clause",
+                      "BSD-3-Clause",
+                      "ISC",
+                      "0BSD",
+                      "CC0-1.0",
+                  ],
+              },
+              "contract": {
+                  "name": "capture-gateway-interface",
+                  "version": "0.3.3",
+                  "openapi_sha256": "7e43002e893b4225b58e03443225289324cf39aaa3a771782623528320c828b4",
+              },
+          }
+          pathlib.Path("dist/manifest.json").write_text(
+              json.dumps(manifest, indent=2) + "\n", encoding="utf-8"
+          )
+          PY
+          compressed_stream_bytes="$(python3 -c 'import json; print(json.load(open("dist/ui-size-report.json"))["compressed_stream_bytes"])')"
+          size_limit_bytes="$(python3 -c 'import json; print(json.load(open("dist/ui-size-report.json"))["limit_bytes"])')"
+          size_method="$(python3 -c 'import json; print(json.load(open("dist/ui-size-report.json"))["method"])')"
+          payload_digest="$(python3 -c 'import json; print(json.load(open("dist/manifest.json"))["artifact_digest_payload"])')"
+          {
+            echo "## Frontend UI build artifact"
+            echo ""
+            echo "- artifact: \`${artifact_name}\`"
+            echo "- commit: \`${BUILD_SHA}\` (run ${RUN_ID} attempt ${RUN_ATTEMPT})"
+            echo "- compressed stream: ${compressed_stream_bytes} / ${size_limit_bytes} bytes (${size_method})"
+            echo "- artifact_digest_payload: \`${payload_digest}\`"
+            echo "- sbom: \`poc/capture-gateway/ui/dist/ui-sbom.cdx.json\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload frontend build artifact
+        id: upload-ui
+        if: steps.csp.outcome == 'success' && steps.scan.outcome == 'success'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: xbits-ntm-ui-linux-x64-${{ github.event.pull_request.head.sha || github.sha }}
+          path: |
+            poc/capture-gateway/ui/dist/xbits-ntm-ui-*.tar.zst
+            poc/capture-gateway/ui/dist/SHA256SUMS
+            poc/capture-gateway/ui/dist/manifest.json
+            poc/capture-gateway/ui/dist/ui-sbom.cdx.json
+            poc/capture-gateway/ui/dist/ui-size-report.json
+            poc/capture-gateway/ui/dist/ui-csp-report.json
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Record upload artifact digest
+        if: steps.csp.outcome == 'success' && steps.scan.outcome == 'success'
+        working-directory: poc/capture-gateway/ui
+        env:
+          ARTIFACT_DIGEST_GITHUB: ${{ steps.upload-ui.outputs.artifact-digest }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${ARTIFACT_DIGEST_GITHUB}" ]]; then
+            echo "::error::upload-artifact did not report artifact-digest"
+            exit 1
+          fi
+          payload_digest="$(python3 -c 'import json; print(json.load(open("dist/manifest.json"))["artifact_digest_payload"])')"
+          {
+            echo "- artifact_digest_github: \`${ARTIFACT_DIGEST_GITHUB}\`"
+            echo "- digest relation: payload = sha256 of the tar.zst bytes; github = platform upload digest"
+          } >> "$GITHUB_STEP_SUMMARY"
+
   poc-tools:
     name: PoC tools
     runs-on: ubuntu-24.04
@@ -266,7 +629,7 @@ jobs:
 
   ci-gate:
     name: CI gate
-    needs: [pr-author-policy, repository-health, capture-gateway-p0, capture-gateway-lint, poc-tools]
+    needs: [pr-author-policy, repository-health, capture-gateway-p0, capture-gateway-lint, frontend-ui, poc-tools]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 3
@@ -281,6 +644,7 @@ jobs:
           HEALTH_RESULT: ${{ needs.repository-health.result }}
           CAPTURE_RESULT: ${{ needs.capture-gateway-p0.result }}
           LINT_RESULT: ${{ needs.capture-gateway-lint.result }}
+          FRONTEND_RESULT: ${{ needs.frontend-ui.result }}
           TOOLS_RESULT: ${{ needs.poc-tools.result }}
         run: |
           set -euo pipefail
@@ -289,6 +653,7 @@ jobs:
           echo "repository-health=$HEALTH_RESULT"
           echo "capture-gateway-p0=$CAPTURE_RESULT"
           echo "capture-gateway-lint=$LINT_RESULT"
+          echo "frontend-ui=$FRONTEND_RESULT"
           echo "poc-tools=$TOOLS_RESULT"
           if [[ "$HEALTH_RESULT" != "success" ]]; then
             echo "::error::repository-health must succeed."
@@ -300,6 +665,10 @@ jobs:
           fi
           if [[ "$LINT_RESULT" != "success" ]]; then
             echo "::error::capture-gateway-lint must succeed."
+            exit 1
+          fi
+          if [[ "$FRONTEND_RESULT" != "success" ]]; then
+            echo "::error::frontend-ui must succeed."
             exit 1
           fi
           if [[ "$TOOLS_RESULT" != "success" ]]; then
@@ -359,6 +728,7 @@ jobs:
               "ci-gate-job",
               "capture-contract",
               "capture-jobs",
+              "frontend-ui-job",
               "poc-tools-job",
           }
           passed_checks = {
