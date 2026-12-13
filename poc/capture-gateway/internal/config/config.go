@@ -326,11 +326,11 @@ func (c Config) EffectiveDeploymentProfile() (string, string) {
 	if c.Deployment.EffectiveProfile == Deployment16P {
 		return c.Deployment.EffectiveProfile, "installer-selection"
 	}
-	if c.Deployment.RequestedProfile == Deployment16P {
-		return c.Deployment.RequestedProfile, "explicit-config"
-	}
 	if c.Deployment.EffectiveProfile != "" {
 		return DeploymentDisabled, "unsupported-effective-profile"
+	}
+	if c.Deployment.RequestedProfile == Deployment16P {
+		return c.Deployment.RequestedProfile, "explicit-config"
 	}
 	return DeploymentDisabled, "unsupported-requested-profile"
 }
