@@ -2,8 +2,13 @@
 # Build xbits-suricata 8.0.8 from source on the probe host.
 #
 # Source: release tarball for 8.0.8 published by the Open Information Security
-#         Foundation. The tarball sha256 is pinned below and verified before any
-#         compiler runs; the tarball is what the official release page serves.
+#         Foundation: https://www.openinfosecfoundation.org/download/suricata-8.0.8.tar.gz
+#         sha256 = bb56bbaeb4da81b4c90e61148f93b789ea924412207388bc9cba0a7ac6a24a8f
+#         size   = 44606480 bytes, top-level directory suricata-8.0.8/
+#         The digest was obtained by downloading the official release on
+#         2026-12-13 and hashing it (recorded here so it can be re-checked
+#         later); every build re-verifies it before any compiler runs and fails
+#         closed on mismatch.
 #         SURICATA_SHA256 / SURICATA_TARBALL may be overridden only together with
 #         a deliberate pin update in this file.
 # Toolchain: gcc, make, pkg-config, bison, flex, libpcap-dev, libyaml-dev,
@@ -24,7 +29,8 @@ set -euo pipefail
 
 SURICATA_VERSION="8.0.8"
 SURICATA_TARBALL="${SURICATA_TARBALL:-https://www.openinfosecfoundation.org/download/suricata-${SURICATA_VERSION}.tar.gz}"
-SURICATA_SHA256="${SURICATA_SHA256:-0000000000000000000000000000000000000000000000000000000000000000}"
+SURICATA_SHA256="${SURICATA_SHA256:-bb56bbaeb4da81b4c90e61148f93b789ea924412207388bc9cba0a7ac6a24a8f}"
+SURICATA_SIZE="44606480"
 PREFIX="/opt/xbits"
 SRC_DIR="/var/tmp/xbits-build"
 LOG_DIR="/var/log/xbits/suricata"
@@ -77,10 +83,9 @@ if [[ ! -f "$tarball" ]]; then
   curl -fsSL --retry 3 -o "$tarball" "$SURICATA_TARBALL" || fail "download failed"
 fi
 actual_sha=$(sha256sum "$tarball" | awk '{print $1}')
-if [[ "$SURICATA_SHA256" == "0000000000000000000000000000000000000000000000000000000000000000" ]]; then
-  fail "SURICATA_SHA256 is not pinned. Verify the release tarball, set the value in this script, and rerun. Actual: $actual_sha"
-fi
+actual_size=$(stat -c%s "$tarball")
 [[ "$actual_sha" == "$SURICATA_SHA256" ]] || fail "sha256 mismatch: expected $SURICATA_SHA256 got $actual_sha"
+[[ "$actual_size" == "$SURICATA_SIZE" ]] || fail "size mismatch: expected $SURICATA_SIZE bytes got $actual_size"
 
 tar -xzf "$tarball" -C "$SRC_DIR"
 source_dir="$SRC_DIR/suricata-${SURICATA_VERSION}"

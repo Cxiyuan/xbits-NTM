@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
 # Build xbits-zeek 9.0.1 from source on the probe host.
 #
-# Source: Zeek 9.0.1 source tarball. Pin sha256 with ZEEK_SHA256; the default is a
-#         placeholder on purpose so an unpinned tarball can never be built.
-#         The git tag is checked too when the tarball is fetched from a git
-#         archive: ZEEK_COMMIT must appear in the extracted directory name or be
-#         passed explicitly.
+# Source: https://github.com/zeek/zeek/releases/download/v9.0.1/zeek-9.0.1.tar.gz
+#         sha256 = fbee2eb5ee6ebd64ef0db830fbb9fa1d702d58807643c719e8338a59329197f2
+#         size   = 101149818 bytes, top-level directory zeek-9.0.1/, and the
+#         tarball carries a VERSION file containing 9.0.1 (second assertion).
+#         The digest was obtained by downloading the official release on
+#         2026-12-13 and hashing it (recorded here so it can be re-checked
+#         later); every build re-verifies it and fails closed on mismatch.
 # Toolchain: gcc/g++, make, cmake (>=3.15), bison, flex, python3, swig,
 #         libpcap-dev, libssl-dev, zlib1g-dev, libmaxminddb-dev (optional).
 # Install: /opt/xbits/zeek (PREFIX), binary symlinked to /opt/xbits/bin/xbits-zeek
@@ -19,7 +21,8 @@ set -euo pipefail
 
 ZEEK_VERSION="9.0.1"
 ZEEK_TARBALL="${ZEEK_TARBALL:-https://github.com/zeek/zeek/releases/download/v${ZEEK_VERSION}/zeek-${ZEEK_VERSION}.tar.gz}"
-ZEEK_SHA256="${ZEEK_SHA256:-0000000000000000000000000000000000000000000000000000000000000000}"
+ZEEK_SHA256="${ZEEK_SHA256:-fbee2eb5ee6ebd64ef0db830fbb9fa1d702d58807643c719e8338a59329197f2}"
+ZEEK_SIZE="101149818"
 PREFIX="/opt/xbits"
 SRC_DIR="/var/tmp/xbits-build"
 LOG_DIR="/var/log/xbits/zeek"
@@ -68,14 +71,17 @@ if [[ ! -f "$tarball" ]]; then
   curl -fsSL --retry 3 -o "$tarball" "$ZEEK_TARBALL" || fail "download failed"
 fi
 actual_sha=$(sha256sum "$tarball" | awk '{print $1}')
-if [[ "$ZEEK_SHA256" == "0000000000000000000000000000000000000000000000000000000000000000" ]]; then
-  fail "ZEEK_SHA256 is not pinned. Verify the release tarball, set the value in this script, and rerun. Actual: $actual_sha"
-fi
+actual_size=$(stat -c%s "$tarball")
 [[ "$actual_sha" == "$ZEEK_SHA256" ]] || fail "sha256 mismatch: expected $ZEEK_SHA256 got $actual_sha"
+[[ "$actual_size" == "$ZEEK_SIZE" ]] || fail "size mismatch: expected $ZEEK_SIZE bytes got $actual_size"
 
 tar -xzf "$tarball" -C "$SRC_DIR"
 source_dir="$SRC_DIR/zeek-${ZEEK_VERSION}"
 [[ -d "$source_dir" ]] || fail "unexpected tarball layout: $source_dir is missing"
+# Second, independent assertion: the release tarball ships a VERSION file.
+[[ -f "$source_dir/VERSION" ]] || fail "$source_dir/VERSION is missing; cannot confirm the source version"
+source_version=$(tr -d '[:space:]' < "$source_dir/VERSION")
+[[ "$source_version" == "$ZEEK_VERSION" ]] || fail "VERSION file says ${source_version}, expected ${ZEEK_VERSION}"
 
 cd "$source_dir"
 CONFIGURE_ARGS=(
