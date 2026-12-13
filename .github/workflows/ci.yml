@@ -139,5 +139,24 @@ jobs:
               sys.exit("invalid health report: " + "; ".join(failures))
 
           checks = report.get("checks", [])
+          required_checks = {
+              "required-files",
+              "dual-iso-contract",
+              "no-placeholder-artifacts",
+              "no-fake-build-release",
+              "artifact-reuse",
+              "ci-gate-job",
+          }
+          passed_checks = {
+              item.get("name")
+              for item in checks
+              if isinstance(item, dict) and item.get("status") == "pass"
+          }
+          missing_checks = sorted(required_checks - passed_checks)
+          if missing_checks:
+              sys.exit(
+                  "health report is missing required passing checks: "
+                  + ", ".join(missing_checks)
+              )
           print(f"verified repo-health report for {report['commit']} ({len(checks)} checks)")
           PY
