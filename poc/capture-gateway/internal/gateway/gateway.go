@@ -76,15 +76,14 @@ type Gateway struct {
 	registry        *fanout.Registry
 	wg              sync.WaitGroup
 
-	statsMu           sync.Mutex
-	statsStreams      map[string]source.StatsStream
-	statsLast         map[string]source.StreamStats
-	runState          string
-	offeredSource     string
-	sourceTotalFrames *uint64
-	counterReset      bool
-	runMarker         string
-	snapshotSeq       uint64
+	statsMu       sync.Mutex
+	statsStreams  map[string]source.StatsStream
+	statsLast     map[string]source.StreamStats
+	runState      string
+	offeredSource string
+	counterReset  bool
+	runMarker     string
+	snapshotSeq   uint64
 
 	filtersMu      sync.RWMutex
 	filters        map[string]FilterStatus
@@ -952,10 +951,13 @@ func (g *Gateway) Metrics() MetricsView {
 			}
 			captureFeedCount++
 			rec := reconcileFeed(offered, runState, snapshot, nil, nil, nil, nil)
-			if rec.State == "mismatch" {
+			switch rec.State {
+			case "mismatch":
 				state = "mismatch"
-			} else if rec.State == "unknown" && state == "ok" {
-				state = "unknown"
+			case "unknown":
+				if state == "ok" {
+					state = "unknown"
+				}
 			}
 			if rec.Unexplained != nil {
 				unexplained += *rec.Unexplained
@@ -964,12 +966,13 @@ func (g *Gateway) Metrics() MetricsView {
 		if captureFeedCount == 0 {
 			state = "unknown"
 		}
-		if state == "mismatch" {
+		switch state {
+		case "mismatch":
 			value := unexplained
 			captureReconciliation = &metrics.CaptureReconciliation{State: "mismatch", Unexplained: &value, RunState: runState, CounterReset: g.counterReset}
-		} else if state == "unknown" {
+		case "unknown":
 			captureReconciliation = &metrics.CaptureReconciliation{State: "unknown", RunState: runState, CounterReset: g.counterReset}
-		} else {
+		default:
 			value := int64(0)
 			captureReconciliation = &metrics.CaptureReconciliation{State: "ok", Unexplained: &value, RunState: runState, CounterReset: g.counterReset}
 		}
