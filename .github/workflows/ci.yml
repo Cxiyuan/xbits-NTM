@@ -292,6 +292,8 @@ jobs:
         run: npm run build
 
       - name: Verify the build under the production CSP
+        id: csp
+        continue-on-error: true
         working-directory: poc/capture-gateway/ui
         env:
           CHROME_BIN: /usr/bin/google-chrome
@@ -309,13 +311,36 @@ jobs:
         working-directory: poc/capture-gateway/ui
         run: npm run check:licenses
 
-      # Runs last so every other gate reports before the documented third-party
-      # URL block stops the job; it must not be bypassed or stripped.
+      # Runs after every other gate so the strict-CSP and external-reference
+      # findings are both visible in one run; the final gate below fails the
+      # job if either step did.
       - name: Scan build output for external references and inline styles
+        id: scan
+        continue-on-error: true
         working-directory: poc/capture-gateway/ui
         run: npm run check:scan
 
+      - name: Enforce strict-CSP and external-reference gates
+        if: always()
+        working-directory: poc/capture-gateway/ui
+        env:
+          CSP_OUTCOME: ${{ steps.csp.outcome }}
+          SCAN_OUTCOME: ${{ steps.scan.outcome }}
+        run: |
+          set -euo pipefail
+          failed=0
+          if [ "${CSP_OUTCOME}" != "success" ]; then
+            echo "::error::strict-CSP verification failed; inspect the CSP step log"
+            failed=1
+          fi
+          if [ "${SCAN_OUTCOME}" != "success" ]; then
+            echo "::error::external-reference/inline-style scan failed; inspect the scan step log"
+            failed=1
+          fi
+          exit "${failed}"
+
       - name: Package frontend build artifact
+        if: steps.csp.outcome == 'success' && steps.scan.outcome == 'success'
         working-directory: poc/capture-gateway/ui
         env:
           RUN_ID: ${{ github.run_id }}
@@ -417,6 +442,7 @@ jobs:
 
       - name: Upload frontend build artifact
         id: upload-ui
+        if: steps.csp.outcome == 'success' && steps.scan.outcome == 'success'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: xbits-ntm-ui-linux-x64-${{ github.event.pull_request.head.sha || github.sha }}
@@ -430,6 +456,7 @@ jobs:
           retention-days: 30
 
       - name: Record upload artifact digest
+        if: steps.csp.outcome == 'success' && steps.scan.outcome == 'success'
         working-directory: poc/capture-gateway/ui
         env:
           ARTIFACT_DIGEST_GITHUB: ${{ steps.upload-ui.outputs.artifact-digest }}

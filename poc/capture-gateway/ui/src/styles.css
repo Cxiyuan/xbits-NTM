@@ -9,6 +9,16 @@ body,
   margin: 0;
 }
 
+/*
+ * Strict CSP replacement for AntD's runtime scroll lock. The default
+ * `scrollLock` on Modal injects an inline <style>, which `style-src 'self'`
+ * forbids, so Modals pass `scrollLock={false}` and this static rule keeps the
+ * body from scrolling while a modal root is mounted.
+ */
+body:has(.ant-modal-root) {
+  overflow-y: hidden;
+}
+
 .app-shell {
   min-height: 100vh;
 }

@@ -17,6 +17,7 @@
  *     browser defaults).
  */
 import { createServer } from 'node:http';
+import { execFileSync } from 'node:child_process';
 import { readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
 import process from 'node:process';
@@ -24,7 +25,10 @@ import puppeteer from 'puppeteer-core';
 
 const UI_ROOT = path.resolve(import.meta.dirname, '..');
 const DIST_DIR = path.join(UI_ROOT, 'dist');
+const PROBE_DIST_DIR = path.join(UI_ROOT, 'dist-csp');
+const PROBE_CONFIG = path.join(UI_ROOT, 'vite.csp-probe.config.ts');
 const CHROME_BIN = process.env.CHROME_BIN ?? '/usr/bin/google-chrome';
+const SIZE_LIMIT_BYTES = 3_145_728;
 const CSP = [
   "default-src 'none'",
   "script-src 'self'",
@@ -65,6 +69,18 @@ function pass(message) {
   console.log(`test:csp: PASS ${message}`);
 }
 
+/**
+ * Attribute a runtime <style> element to the AntD component that inserted it.
+ * The overlay probe is the only place these are expected; naming the owner
+ * keeps the failure actionable without changing AntD or the CSP.
+ */
+function describeRuntimeStyle(styleElement) {
+  if (/html\s+body\s*\{[^}]*overflow/.test(styleElement)) {
+    return 'AntD Modal scroll lock (html/body overflow)';
+  }
+  return 'unknown runtime stylesheet';
+}
+
 function send(response, status, body, contentType) {
   response.writeHead(status, {
     'Content-Type': contentType,
@@ -75,19 +91,19 @@ function send(response, status, body, contentType) {
   response.end(body);
 }
 
-function resolveDistPath(urlPath) {
+function resolveDistPath(distDir, urlPath) {
   if (urlPath === '/' || urlPath === '' || urlPath === '/ui/') {
-    return path.join(DIST_DIR, 'index.html');
+    return path.join(distDir, 'index.html');
   }
   const stripped = urlPath.startsWith('/ui/') ? urlPath.slice('/ui/'.length) : urlPath.slice(1);
-  const absolutePath = path.join(DIST_DIR, stripped);
-  if (!absolutePath.startsWith(`${DIST_DIR}${path.sep}`)) {
+  const absolutePath = path.join(distDir, stripped);
+  if (!absolutePath.startsWith(`${distDir}${path.sep}`)) {
     return null;
   }
   return absolutePath;
 }
 
-async function startServer() {
+async function startServer(distDir) {
   const server = createServer(async (request, response) => {
     const requestUrl = new URL(request.url ?? '/', 'http://127.0.0.1');
     if (process.env.CSP_DEBUG === '1') {
@@ -112,7 +128,7 @@ async function startServer() {
       return;
     }
 
-    let filePath = resolveDistPath(decodeURIComponent(requestUrl.pathname));
+    let filePath = resolveDistPath(distDir, decodeURIComponent(requestUrl.pathname));
     if (filePath === null) {
       send(response, 403, 'forbidden', 'text/plain; charset=utf-8');
       return;
@@ -121,7 +137,7 @@ async function startServer() {
     if (info === null || !info.isFile()) {
       // SPA fallback for client-side routes such as /ui/login and /ui/capture.
       if (path.extname(requestUrl.pathname) === '') {
-        filePath = path.join(DIST_DIR, 'index.html');
+        filePath = path.join(distDir, 'index.html');
       } else {
         send(response, 404, 'not found', 'text/plain; charset=utf-8');
         return;
@@ -147,9 +163,14 @@ async function startServer() {
 async function readCspState(page) {
   return page.evaluate(() => {
     const violations = Array.isArray(window.__cspViolations) ? window.__cspViolations : [];
-    const styleElements = [...document.querySelectorAll('style')].map((element) =>
-      (element.textContent ?? '').slice(0, 120),
-    );
+    // cssinjs style tags carry data-rc-order / data-css-hash / data-token-hash;
+    // include those attributes so a failure proves they were counted too.
+    const styleElements = [...document.querySelectorAll('style')].map((element) => {
+      const attributes = ['data-rc-order', 'data-css-hash', 'data-token-hash']
+        .map((name) => `${name}=${element.getAttribute(name) ?? ''}`)
+        .join(',');
+      return `${attributes} :: ${(element.textContent ?? '').slice(0, 100)}`;
+    });
     const stylesheetLinks = [...document.querySelectorAll('link[rel="stylesheet"]')].map(
       (element) => element.getAttribute('href'),
     );
@@ -163,17 +184,82 @@ async function readCspState(page) {
               backgroundColor: computed.backgroundColor,
               borderTopWidth: computed.borderTopWidth,
               borderTopStyle: computed.borderTopStyle,
+              borderTopLeftRadius: computed.borderTopLeftRadius,
               color: computed.color,
             };
           })();
+    const overlayStyles = {};
+    for (const [name, selector] of Object.entries({
+      modal: '.ant-modal-container',
+      select: '.ant-select-dropdown',
+      dropdown: '.ant-dropdown-menu',
+      tooltip: '.ant-tooltip-container',
+    })) {
+      const element = document.querySelector(selector);
+      if (element === null) {
+        overlayStyles[name] = null;
+        continue;
+      }
+      const computed = getComputedStyle(element);
+      overlayStyles[name] = {
+        selector,
+        backgroundColor: computed.backgroundColor,
+        borderTopLeftRadius: computed.borderTopLeftRadius,
+        borderTopWidth: computed.borderTopWidth,
+        display: computed.display,
+      };
+    }
     return {
       violations,
       styleElements,
       stylesheetLinks,
       styleSheetCount: document.styleSheets.length,
+      bodyOverflowY: getComputedStyle(document.body).overflowY,
       buttonClass: button?.className ?? null,
       buttonStyle,
+      overlayStyles,
     };
+  });
+}
+
+function buildOverlayProbe() {
+  const viteBin = path.join(UI_ROOT, 'node_modules', 'vite', 'bin', 'vite.js');
+  console.log('test:csp: building overlay probe into dist-csp/');
+  execFileSync(process.execPath, [viteBin, 'build', '--config', PROBE_CONFIG], {
+    cwd: UI_ROOT,
+    stdio: 'inherit',
+  });
+}
+
+async function installCspRecorder(page, consoleErrors, label) {
+  page.on('console', (message) => {
+    const text = message.text();
+    if (process.env.CSP_DEBUG === '1') {
+      console.log(`test:csp: [${label}] console[${message.type()}] ${text}`);
+    }
+    if (
+      message.type() === 'error' &&
+      (/content security policy/i.test(text) || /refused to/i.test(text))
+    ) {
+      consoleErrors.push(`[${label}] ${text}`);
+    }
+  });
+  page.on('pageerror', (error) => {
+    consoleErrors.push(`[${label}] pageerror: ${error.message}`);
+    if (process.env.CSP_DEBUG === '1') {
+      console.log(`test:csp: [${label}] pageerror ${error.message}`);
+    }
+  });
+  await page.evaluateOnNewDocument(() => {
+    window.__cspViolations = [];
+    document.addEventListener('securitypolicyviolation', (event) => {
+      window.__cspViolations.push({
+        directive: event.violatedDirective,
+        blockedURI: event.blockedURI,
+        sourceFile: event.sourceFile,
+        lineNumber: event.lineNumber,
+      });
+    });
   });
 }
 
@@ -184,7 +270,7 @@ async function main() {
     process.exit(1);
   }
 
-  const { server, origin } = await startServer();
+  const { server, origin } = await startServer(DIST_DIR);
   let browser;
   try {
     browser = await puppeteer.launch({
@@ -196,36 +282,7 @@ async function main() {
     await page.setViewport({ width: 1280, height: 800 });
 
     const consoleCspErrors = [];
-    page.on('console', (message) => {
-      const text = message.text();
-      if (process.env.CSP_DEBUG === '1') {
-        console.log(`test:csp: console[${message.type()}] ${text}`);
-      }
-      if (
-        message.type() === 'error' &&
-        (/content security policy/i.test(text) || /refused to/i.test(text))
-      ) {
-        consoleCspErrors.push(text);
-      }
-    });
-    page.on('pageerror', (error) => {
-      consoleCspErrors.push(`pageerror: ${error.message}`);
-      if (process.env.CSP_DEBUG === '1') {
-        console.log(`test:csp: pageerror ${error.message}`);
-      }
-    });
-
-    await page.evaluateOnNewDocument(() => {
-      window.__cspViolations = [];
-      document.addEventListener('securitypolicyviolation', (event) => {
-        window.__cspViolations.push({
-          directive: event.violatedDirective,
-          blockedURI: event.blockedURI,
-          sourceFile: event.sourceFile,
-          lineNumber: event.lineNumber,
-        });
-      });
-    });
+    await installCspRecorder(page, consoleCspErrors, 'app');
 
     // 1. Load the site root; an anonymous session must land on the login page.
     await page.goto(`${origin}/`, { waitUntil: 'networkidle0' });
@@ -254,10 +311,51 @@ async function main() {
           `file(s) and ${loginState.styleSheetCount} CSSStyleSheet(s)`,
       );
     }
+    const cssHref = loginState.stylesheetLinks.find((href) => href?.endsWith('.css'));
+    if (cssHref === undefined) {
+      fail('login page has no static CSS <link> to verify');
+    } else {
+      const cssResponse = await fetch(`${origin}${cssHref}`);
+      const cssBody = await cssResponse.arrayBuffer();
+      const contentType = cssResponse.headers.get('content-type') ?? '';
+      if (!cssResponse.ok) {
+        fail(`static CSS asset ${cssHref} returned HTTP ${cssResponse.status}`);
+      } else if (!contentType.includes('text/css')) {
+        fail(`static CSS asset ${cssHref} has content-type ${contentType}`);
+      } else if (cssBody.byteLength > SIZE_LIMIT_BYTES) {
+        fail(
+          `static CSS asset ${cssHref} is ${cssBody.byteLength} bytes ` +
+            `(> ${SIZE_LIMIT_BYTES})`,
+        );
+      } else {
+        pass(
+          `static CSS asset ${cssHref} is ${cssBody.byteLength} bytes, ` +
+            `${contentType} (<= ${SIZE_LIMIT_BYTES})`,
+        );
+      }
+      if (
+        cssResponse.ok &&
+        contentType.includes('text/css') &&
+        cssBody.byteLength <= SIZE_LIMIT_BYTES
+      ) {
+        const cssText = new TextDecoder().decode(cssBody);
+        const requiredTokens = ['.ant-btn', '--ant-color-primary', 'css-var-_R_0_'];
+        const missing = requiredTokens.filter((token) => !cssText.includes(token));
+        if (missing.length > 0) {
+          fail(
+            `static CSS asset is missing Ant Design token(s): ${missing.join(', ')} ` +
+              '(antd.css was not bundled or the cssVar key drifted)',
+          );
+        } else {
+          pass('static CSS asset carries the Ant Design rules and cssVar-_R_0_ tokens');
+        }
+      }
+    }
     if (loginState.buttonStyle === null) {
       fail('login page has no Ant Design button to measure');
     } else {
-      const { backgroundColor, borderTopWidth, borderTopStyle, color } = loginState.buttonStyle;
+      const { backgroundColor, borderTopWidth, borderTopStyle, borderTopLeftRadius, color } =
+        loginState.buttonStyle;
       if (
         backgroundColor === 'rgba(0, 0, 0, 0)' ||
         backgroundColor === 'transparent' ||
@@ -269,10 +367,13 @@ async function main() {
           `primary button border is a browser default ` +
             `(${borderTopWidth} ${borderTopStyle})`,
         );
+      } else if (borderTopLeftRadius === '0px' || borderTopLeftRadius === '') {
+        fail(`primary button border-radius is a browser default (${borderTopLeftRadius})`);
       } else {
         pass(
           `primary button styles applied: background=${backgroundColor}, ` +
-            `color=${color}, border=${borderTopWidth} ${borderTopStyle}`,
+            `color=${color}, border=${borderTopWidth} ${borderTopStyle}, ` +
+            `radius=${borderTopLeftRadius}`,
         );
       }
     }
@@ -311,24 +412,125 @@ async function main() {
     if (shellState.buttonStyle === null) {
       fail('authenticated page has no Ant Design button to measure');
     } else {
-      const { backgroundColor, borderTopWidth } = shellState.buttonStyle;
+      const { backgroundColor, borderTopWidth, borderTopLeftRadius } = shellState.buttonStyle;
       if (backgroundColor === 'rgba(0, 0, 0, 0)' || backgroundColor === 'transparent') {
         fail(`authenticated button background is a browser default (${backgroundColor})`);
       } else if (borderTopWidth === '0px') {
         fail('authenticated button border is a browser default (0px)');
+      } else if (borderTopLeftRadius === '0px' || borderTopLeftRadius === '') {
+        fail(`authenticated button border-radius is a browser default (${borderTopLeftRadius})`);
       } else {
         pass(
           `authenticated button styles applied: background=${backgroundColor}, ` +
-            `border=${borderTopWidth}`,
+            `border=${borderTopWidth}, radius=${borderTopLeftRadius}`,
         );
       }
     }
 
-    const violations = [...loginState.violations, ...shellState.violations];
+    // 3. Mount every overlay class in an isolated probe bundle. Overlays often
+    //    inject styles only when opened, so this must be checked in the open
+    //    state rather than inferred from the shell pages.
+    let probeState = null;
+    buildOverlayProbe();
+    const probeIndex = await stat(path.join(PROBE_DIST_DIR, 'index.html')).catch(() => null);
+    if (probeIndex === null) {
+      fail('overlay probe build did not emit dist-csp/index.html');
+    } else {
+      const probe = await startServer(PROBE_DIST_DIR);
+      let probePage;
+      try {
+        probePage = await browser.newPage();
+        await probePage.setViewport({ width: 1280, height: 800 });
+        await installCspRecorder(probePage, consoleCspErrors, 'overlay-probe');
+        await probePage.goto(`${probe.origin}/ui/`, { waitUntil: 'networkidle0' });
+        await probePage.waitForSelector('.csp-probe', { timeout: 15_000 });
+        for (const selector of [
+          '.ant-modal-container',
+          '.ant-select-dropdown',
+          '.ant-dropdown-menu',
+          '.ant-tooltip-container',
+        ]) {
+          await probePage.waitForSelector(selector, { timeout: 15_000 });
+        }
+        await new Promise((resolve) => setTimeout(resolve, 250));
+        probeState = await readCspState(probePage);
+
+        if (probeState.styleElements.length !== 0) {
+          const attributed = probeState.styleElements.map(
+            (styleElement) => `${describeRuntimeStyle(styleElement)} :: ${styleElement}`,
+          );
+          fail(
+            `overlay probe page /ui/ (dist-csp) contains ` +
+              `${probeState.styleElements.length} <style> element(s): ` +
+              JSON.stringify(attributed, null, 2),
+          );
+        } else {
+          pass('overlay probe has zero <style> elements with Modal/Select/Dropdown/Tooltip open');
+        }
+
+        // The runtime scroll lock is disabled, so the static stylesheet rule
+        // must still keep the document from scrolling behind the open modal.
+        if (probeState.bodyOverflowY !== 'hidden') {
+          fail(`static scroll lock did not apply: body overflow-y=${probeState.bodyOverflowY}`);
+        } else {
+          pass('static stylesheet applies the modal scroll lock (body overflow-y=hidden)');
+        }
+
+        for (const [name, style] of Object.entries(probeState.overlayStyles)) {
+          if (style === null) {
+            fail(`overlay probe did not mount ${name}`);
+          } else if (
+            style.backgroundColor === 'rgba(0, 0, 0, 0)' ||
+            style.backgroundColor === 'transparent' ||
+            style.display === 'none'
+          ) {
+            fail(
+              `overlay ${name} is unstyled: background=${style.backgroundColor}, ` +
+                `display=${style.display}`,
+            );
+          } else {
+            pass(
+              `overlay ${name} styles applied: background=${style.backgroundColor}, ` +
+                `radius=${style.borderTopLeftRadius}`,
+            );
+          }
+        }
+
+        if (probeState.buttonStyle === null) {
+          fail('overlay probe has no Ant Design button to measure');
+        } else {
+          const { backgroundColor, borderTopLeftRadius } = probeState.buttonStyle;
+          if (
+            backgroundColor === 'rgba(0, 0, 0, 0)' ||
+            backgroundColor === 'transparent' ||
+            borderTopLeftRadius === '0px'
+          ) {
+            fail(
+              `overlay probe button is unstyled: background=${backgroundColor}, ` +
+                `radius=${borderTopLeftRadius}`,
+            );
+          } else {
+            pass(
+              `overlay probe button styles applied: background=${backgroundColor}, ` +
+                `radius=${borderTopLeftRadius}`,
+            );
+          }
+        }
+      } finally {
+        await probePage?.close().catch(() => undefined);
+        await new Promise((resolve) => probe.server.close(resolve));
+      }
+    }
+
+    const violations = [
+      ...loginState.violations,
+      ...shellState.violations,
+      ...(probeState?.violations ?? []),
+    ];
     if (violations.length > 0) {
       fail(`${violations.length} CSP violation(s): ${JSON.stringify(violations, null, 2)}`);
     } else {
-      pass('zero CSP violations across /, /ui/login and /ui/capture');
+      pass('zero CSP violations across /, /ui/login, /ui/capture and the overlay probe');
     }
     if (consoleCspErrors.length > 0) {
       fail(`console reported CSP errors: ${JSON.stringify(consoleCspErrors, null, 2)}`);

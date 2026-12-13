@@ -82,6 +82,26 @@ const fileEntries = files.map((relativePath) => ({
 }));
 const totalRawBytes = fileEntries.reduce((sum, entry) => sum + entry.raw_bytes, 0);
 
+const cssAssets = fileEntries.filter((entry) => entry.path.endsWith('.css'));
+if (cssAssets.length === 0) {
+  fail('dist/ does not contain a CSS asset; the AntD static stylesheet was not emitted');
+}
+const cssCompressedBytes = cssAssets.reduce((sum, entry) => {
+  const cssBuffer = readFileSync(path.join(DIST_DIR, entry.path));
+  const gzipBytes = execFileSync('gzip', ['-9', '-c'], {
+    input: cssBuffer,
+    maxBuffer: 32 * 1024 * 1024,
+  }).length;
+  entry.gzip_bytes = gzipBytes;
+  return sum + gzipBytes;
+}, 0);
+if (cssCompressedBytes > LIMIT_BYTES) {
+  fail(
+    `CSS assets exceed the budget on their own: ${cssCompressedBytes} > ${LIMIT_BYTES} bytes ` +
+      `(${cssAssets.map((entry) => entry.path).join(', ')})`,
+  );
+}
+
 const workDir = mkdtempSync(path.join(tmpdir(), 'xbits-ui-size-'));
 const tarPath = path.join(workDir, 'dist.tar');
 let tarBytes;
@@ -122,6 +142,8 @@ const report = {
   compressed_stream_bytes: compressedStreamBytes,
   tar_stream_bytes: tarBytes.length,
   total_raw_bytes: totalRawBytes,
+  css_assets: cssAssets,
+  css_compressed_bytes: cssCompressedBytes,
   budget_used_ratio: Number((compressedStreamBytes / LIMIT_BYTES).toFixed(4)),
   files: fileEntries,
   excluded: ['*.map', ...SKIP_FILES, '*.tar.zst', ...SKIP_DIRECTORIES],
@@ -132,6 +154,9 @@ writeFileSync(REPORT_PATH, `${JSON.stringify(report, null, 2)}\n`, 'utf8');
 const percent = ((compressedStreamBytes / LIMIT_BYTES) * 100).toFixed(2);
 for (const entry of fileEntries) {
   console.log(`  ${entry.path}: ${entry.raw_bytes} raw bytes`);
+}
+for (const entry of cssAssets) {
+  console.log(`  CSS ${entry.path}: ${entry.raw_bytes} raw / ${entry.gzip_bytes} gzip -9 bytes`);
 }
 console.log(
   `check:size: ${compressedStreamBytes} compressed stream bytes (${percent}% of ${LIMIT_BYTES}) ` +
