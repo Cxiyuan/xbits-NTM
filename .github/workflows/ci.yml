@@ -133,7 +133,7 @@ jobs:
           cp deploy/docker-compose.engines.yml dist/artifact/docker-compose.engines.yml
           cp deploy/images.json dist/artifact/images.json
           cp harness/scripts/p0-functional-check.sh dist/artifact/p0-functional-check.sh
-          cp deploy/known-deviations.md dist/artifact/known-deviations.md
+          cp deploy/known-deviations.txt dist/artifact/known-deviations.txt
           cp testdata/fixed-64b.pcap dist/artifact/sample-64b.pcap
           cp testdata/mixed-5tuple-be.pcap dist/artifact/sample-mixed-be.pcap
           chmod +x dist/artifact/p0-functional-check.sh
@@ -189,7 +189,7 @@ jobs:
             poc/capture-gateway/dist/artifact/docker-compose.engines.yml
             poc/capture-gateway/dist/artifact/config.example.json
             poc/capture-gateway/dist/artifact/p0-functional-check.sh
-            poc/capture-gateway/dist/artifact/known-deviations.md
+            poc/capture-gateway/dist/artifact/known-deviations.txt
             poc/capture-gateway/dist/artifact/sample-64b.pcap
             poc/capture-gateway/dist/artifact/sample-mixed-be.pcap
           if-no-files-found: error
@@ -258,7 +258,7 @@ jobs:
           implemented = {normalise(f"{method} {path}") for method, path in routes}
           # Exemptions come from the shipped deviations document, never from a
           # whitelist in this file.
-          deviations = pathlib.Path("deploy/known-deviations.md").read_text()
+          deviations = pathlib.Path("deploy/known-deviations.txt").read_text()
           block = deviations.split("<!-- pending-contract-operations", 1)[1].split("-->", 1)[0]
           pending_contract = {
               normalise(line.strip())
