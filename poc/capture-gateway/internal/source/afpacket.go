@@ -1,0 +1,41 @@
+package source
+
+import (
+	"context"
+	"errors"
+	"time"
+)
+
+// StreamStats is an optional interface implemented by sources that can expose
+// kernel-side capture counters. Unknown counters stay unknown rather than zero.
+type StreamStats struct {
+	Packets uint64
+	Drops   uint64
+	Known   bool
+}
+
+type StatsStream interface {
+	Stats() StreamStats
+}
+
+// AFPacketSource opens one PACKET_FANOUT/TPACKET_V3 socket per feed. The
+// configured fanout ID is never changed by this type.
+type AFPacketSource struct {
+	RingMiB       int
+	RetireTimeout time.Duration
+}
+
+func (AFPacketSource) Name() string { return "af_packet" }
+
+func (s AFPacketSource) OpenFeed(ctx context.Context, request OpenRequest) (Stream, error) {
+	if request.Interface == "" {
+		return nil, &UnsupportedError{Component: "af_packet source", Detail: "feed interface is required"}
+	}
+	if request.FanoutID < 1 || request.FanoutID > 65535 {
+		return nil, &UnsupportedError{Component: "af_packet source", Detail: "fanout_id must be between 1 and 65535"}
+	}
+	if s.RingMiB < 1 {
+		return nil, errors.New("af_packet ring size is required")
+	}
+	return openAFPacket(ctx, request, s.RingMiB, s.RetireTimeout)
+}

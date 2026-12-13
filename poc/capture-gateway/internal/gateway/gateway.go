@@ -6,12 +6,16 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"reflect"
 	"sort"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/Cxiyuan/xbits-NTM/poc/capture-gateway/internal/config"
+	"github.com/Cxiyuan/xbits-NTM/poc/capture-gateway/internal/consumer"
+	"github.com/Cxiyuan/xbits-NTM/poc/capture-gateway/internal/fanout"
 	"github.com/Cxiyuan/xbits-NTM/poc/capture-gateway/internal/feed"
 	"github.com/Cxiyuan/xbits-NTM/poc/capture-gateway/internal/filter"
 	"github.com/Cxiyuan/xbits-NTM/poc/capture-gateway/internal/metrics"
@@ -42,29 +46,36 @@ type Options struct {
 	Version         string
 	Commit          string
 	ManagedSockets  []config.ManagedSocket
+	DefaultConsumer consumer.Options
+	ConsumerOptions map[string]consumer.Options
 }
 
 type Gateway struct {
 	mu sync.RWMutex
 
-	cfg          config.Config
-	applied      config.AppliedConfig
-	sourceMode   string
-	source       source.Source
-	feeds        map[string]*feed.Feed
-	feedOrder    []string
-	resolutions  map[string]config.FanoutResolution
-	startedAt    time.Time
-	started      bool
-	state        State
-	lastError    string
-	version      string
-	commit       string
+	cfg         config.Config
+	applied     config.AppliedConfig
+	sourceMode  string
+	source      source.Source
+	feeds       map[string]*feed.Feed
+	feedOrder   []string
+	resolutions map[string]config.FanoutResolution
+	startedAt   time.Time
+	stateDir    string
+	started     bool
+	state       State
+	lastError   string
+	version     string
+	commit      string
 
-	metrics metrics.Store
+	metrics         metrics.Store
+	consumers       map[string]*consumer.MockConsumer
+	consumerOptions map[string]consumer.Options
+	registry        *fanout.Registry
+	wg              sync.WaitGroup
 
-	filtersMu     sync.RWMutex
-	filters       map[string]FilterStatus
+	filtersMu      sync.RWMutex
+	filters        map[string]FilterStatus
 	filterRevision int64
 
 	cancel context.CancelFunc
@@ -103,18 +114,18 @@ type FilterStatus struct {
 }
 
 type Status struct {
-	SchemaVersion    int                   `json:"schema_version"`
-	Version          string                `json:"version"`
-	Commit           string                `json:"commit"`
-	StartedAt        time.Time             `json:"started_at"`
-	State            State                 `json:"state"`
-	Ready            bool                  `json:"ready"`
-	ConfigRevision   int64                 `json:"config_revision"`
-	AppliedConfig    config.AppliedConfig  `json:"applied_config"`
-	Capture          CaptureStatus         `json:"capture"`
-	Feeds            []FeedStatus          `json:"feeds"`
-	Filters          []FilterStatus        `json:"filters"`
-	Recordings       []RecordingStatus     `json:"recordings"`
+	SchemaVersion  int                  `json:"schema_version"`
+	Version        string               `json:"version"`
+	Commit         string               `json:"commit"`
+	StartedAt      time.Time            `json:"started_at"`
+	State          State                `json:"state"`
+	Ready          bool                 `json:"ready"`
+	ConfigRevision int64                `json:"config_revision"`
+	AppliedConfig  config.AppliedConfig `json:"applied_config"`
+	Capture        CaptureStatus        `json:"capture"`
+	Feeds          []FeedStatus         `json:"feeds"`
+	Filters        []FilterStatus       `json:"filters"`
+	Recordings     []RecordingStatus    `json:"recordings"`
 }
 
 type RecordingStatus struct {
@@ -126,27 +137,27 @@ type RecordingStatus struct {
 }
 
 type SourceCapability struct {
-	Name        string `json:"name"`
-	Kind        string `json:"kind"`
-	Available   bool   `json:"available"`
-	Reason      string `json:"reason,omitempty"`
+	Name         string `json:"name"`
+	Kind         string `json:"kind"`
+	Available    bool   `json:"available"`
+	Reason       string `json:"reason,omitempty"`
 	PacketFormat string `json:"packet_format,omitempty"`
 }
 
 type Capabilities struct {
-	SchemaVersion int                `json:"schema_version"`
-	Sources       []SourceCapability `json:"sources"`
-	Fanout        FanoutCapability   `json:"fanout"`
-	Filter        FilterCapability   `json:"filter"`
+	SchemaVersion int                 `json:"schema_version"`
+	Sources       []SourceCapability  `json:"sources"`
+	Fanout        FanoutCapability    `json:"fanout"`
+	Filter        FilterCapability    `json:"filter"`
 	Recording     RecordingCapability `json:"recording"`
-	Metrics       MetricsCapability  `json:"metrics"`
-	Kafka         KafkaCapability    `json:"kafka"`
+	Metrics       MetricsCapability   `json:"metrics"`
+	Kafka         KafkaCapability     `json:"kafka"`
 }
 
 type FanoutCapability struct {
-	Mechanism       string `json:"mechanism"`
-	PerEngineSocket bool   `json:"per_engine_socket"`
-	CrossEngineFanout bool `json:"cross_engine_fanout"`
+	Mechanism         string `json:"mechanism"`
+	PerEngineSocket   bool   `json:"per_engine_socket"`
+	CrossEngineFanout bool   `json:"cross_engine_fanout"`
 }
 
 type FilterCapability struct {
@@ -157,9 +168,9 @@ type FilterCapability struct {
 }
 
 type RecordingCapability struct {
-	Format      string `json:"format"`
-	Available   bool   `json:"available"`
-	Reason      string `json:"reason,omitempty"`
+	Format    string `json:"format"`
+	Available bool   `json:"available"`
+	Reason    string `json:"reason,omitempty"`
 }
 
 type MetricsCapability struct {
@@ -168,8 +179,8 @@ type MetricsCapability struct {
 
 type KafkaCapability struct {
 	CaptureMetricsOnly bool `json:"capture_metrics_only"`
-	RawPackets          bool `json:"raw_packets"`
-	BusinessEvents      bool `json:"business_events"`
+	RawPackets         bool `json:"raw_packets"`
+	BusinessEvents     bool `json:"business_events"`
 }
 
 type MetricsView struct {
@@ -207,30 +218,82 @@ func New(options Options) (*Gateway, error) {
 	if mockFrameSize == 0 {
 		mockFrameSize = cfg.Capture.MockFrameSize
 	}
-	src, err := sourceForMode(mode, mockPPS, mockFrameSize)
+	if mode == config.SourceAFPacket && strings.TrimSpace(cfg.Capture.Interface) == "" {
+		for _, item := range cfg.Feeds {
+			if item.Engine != config.EngineRecorder && strings.TrimSpace(item.Interface) == "" {
+				return nil, errors.New("af_packet source requires capture.interface or a per-feed interface")
+			}
+		}
+	}
+	if mode == config.SourcePCAP && strings.TrimSpace(cfg.Capture.ReplayPath) == "" {
+		return nil, errors.New("pcap source requires capture.replay_path")
+	}
+	src, err := sourceForMode(mode, cfg, mockPPS, mockFrameSize)
 	if err != nil {
 		return nil, err
 	}
+
 	now := time.Now().UTC()
 	resolutions := config.ResolveFanout(cfg.Feeds, cfg.SelectedFanoutIDs(), options.ManagedSockets)
+	registry := fanout.New(options.ManagedSockets)
+	for index := range resolutions {
+		resolution := &resolutions[index]
+		if resolution.Status != config.FanoutFrozen || resolution.FrozenFanoutID == nil {
+			continue
+		}
+		if err := registry.Acquire(resolution.FeedID, *resolution.FrozenFanoutID); err != nil {
+			var conflict *fanout.ConflictError
+			owners := []string{"unknown"}
+			if errors.As(err, &conflict) {
+				owners = []string{conflict.Existing}
+			}
+			resolution.Status = config.FanoutInUse
+			resolution.FrozenFanoutID = nil
+			resolution.Error = &config.FanoutError{
+				Code:      "fanout_id_in_use",
+				Message:   err.Error(),
+				Conflicts: owners,
+			}
+		}
+	}
 	applied := config.BuildApplied(cfg, resolutions, now)
 	if err := config.WriteApplied(options.StateDir, applied); err != nil {
 		return nil, err
 	}
 
+	consumerOptions := make(map[string]consumer.Options, len(resolutions))
+	defaultConsumer := options.DefaultConsumer
+	if defaultConsumer.PPS == 0 {
+		defaultConsumer.PPS = cfg.Capture.ConsumerPPS
+	}
+	if !defaultConsumer.Stopped {
+		defaultConsumer.Stopped = cfg.Capture.ConsumerStopped
+	}
+	for _, resolution := range resolutions {
+		option, exists := options.ConsumerOptions[resolution.FeedID]
+		if !exists {
+			option = defaultConsumer
+		}
+		consumerOptions[resolution.FeedID] = option
+	}
+
 	gateway := &Gateway{
-		cfg:          cfg,
-		applied:      applied,
-		sourceMode:   mode,
-		source:       src,
-		feeds:        make(map[string]*feed.Feed, len(resolutions)),
-		feedOrder:    make([]string, 0, len(resolutions)),
-		resolutions:  make(map[string]config.FanoutResolution, len(resolutions)),
-		startedAt:    now,
-		state:        StateInitializing,
-		version:      options.Version,
-		commit:       options.Commit,
-		filters:      make(map[string]FilterStatus),
+		cfg:             cfg,
+		applied:         applied,
+		sourceMode:      mode,
+		source:          src,
+		feeds:           make(map[string]*feed.Feed, len(resolutions)),
+		feedOrder:       make([]string, 0, len(resolutions)),
+		resolutions:     make(map[string]config.FanoutResolution, len(resolutions)),
+		startedAt:       now,
+		stateDir:        options.StateDir,
+		state:           StateInitializing,
+		version:         options.Version,
+		commit:          options.Commit,
+		filters:         make(map[string]FilterStatus),
+		consumers:       make(map[string]*consumer.MockConsumer, len(resolutions)),
+		consumerOptions: consumerOptions,
+		registry:        registry,
 	}
 	for _, resolution := range resolutions {
 		item, err := feed.New(resolution.FeedID, queueCapacityFor(cfg, resolution.FeedID))
@@ -245,16 +308,16 @@ func New(options Options) (*Gateway, error) {
 	return gateway, nil
 }
 
-func sourceForMode(mode string, mockPPS, mockFrameSize int) (source.Source, error) {
+func sourceForMode(mode string, cfg config.Config, mockPPS, mockFrameSize int) (source.Source, error) {
 	switch mode {
 	case config.SourceDisabled:
 		return nil, nil
 	case config.SourceMock:
 		return source.MockSource{PPS: mockPPS, FrameSize: mockFrameSize}, nil
 	case config.SourceAFPacket:
-		return source.AFPacketSource{}, nil
+		return source.AFPacketSource{RingMiB: cfg.Limits.RingMiB, RetireTimeout: 10 * time.Millisecond}, nil
 	case config.SourcePCAP:
-		return source.PCAPReplaySource{}, nil
+		return source.PCAPSource{PPS: cfg.Capture.ReplayPPS, Path: cfg.Capture.ReplayPath}, nil
 	default:
 		return nil, fmt.Errorf("unsupported source mode %q", mode)
 	}
@@ -296,11 +359,20 @@ func (g *Gateway) Start(ctx context.Context) error {
 			failures++
 			continue
 		}
-		if g.sourceMode == config.SourceMock && resolution.Engine == config.EngineRecorder {
+		if resolution.Engine == config.EngineRecorder {
+			// Temporary recording is P2 scope. The recorder keeps its distinct
+			// frozen fanout ID but does not open a socket in P1.
 			continue
 		}
-
 		if err := item.Start(); err != nil {
+			item.Fail(err)
+			failures++
+			continue
+		}
+		consumerOptions := g.consumerOptions[feedID]
+		consumerOptions.OnFrame = func() { g.metrics.IncIngested(1) }
+		mockConsumer, err := consumer.New(item, consumerOptions)
+		if err != nil {
 			item.Fail(err)
 			failures++
 			continue
@@ -324,13 +396,24 @@ func (g *Gateway) Start(ctx context.Context) error {
 			failures++
 			continue
 		}
+		g.consumers[feedID] = mockConsumer
 		started++
-		go g.runStream(runContext, item, stream)
-		if g.sourceMode == config.SourceMock {
-			go g.runMockConsumer(runContext, item)
-		}
+		g.wg.Add(2)
+		go func(item *feed.Feed, stream source.Stream) {
+			defer g.wg.Done()
+			g.runStream(runContext, item, stream)
+		}(item, stream)
+		go func(mockConsumer *consumer.MockConsumer) {
+			defer g.wg.Done()
+			mockConsumer.Run(runContext)
+		}(mockConsumer)
 	}
 
+	g.metrics.Update(func(capture *metrics.Capture) {
+		if !capture.FeedQueueDrops.IsKnown() {
+			capture.FeedQueueDrops = metrics.Known(0)
+		}
+	})
 	if failures > 0 {
 		g.setState(StateDegraded, fmt.Errorf("%d feed(s) failed preparation", failures))
 		if started == 0 {
@@ -351,6 +434,8 @@ func initialState(mode string) State {
 
 func (g *Gateway) runStream(ctx context.Context, item *feed.Feed, stream source.Stream) {
 	defer func() { _ = stream.Close() }()
+	var frames uint64
+	var lastDrops uint64
 	for {
 		frame, err := stream.Next(ctx)
 		if err != nil {
@@ -358,13 +443,29 @@ func (g *Gateway) runStream(ctx context.Context, item *feed.Feed, stream source.
 				item.Stop()
 				return
 			}
+			if errors.Is(err, io.EOF) {
+				item.Stop()
+				return
+			}
 			item.Fail(fmt.Errorf("source stream: %w", err))
 			return
 		}
+		frames++
 		g.recordCapture(func(capture *metrics.Capture) {
 			capture.NSent.Add(1)
 			capture.NReceived.Add(1)
 		})
+		if provider, ok := stream.(source.StatsStream); ok && frames%1024 == 0 {
+			stats := provider.Stats()
+			if stats.Known && stats.Drops >= lastDrops {
+				if delta := stats.Drops - lastDrops; delta > 0 {
+					g.recordCapture(func(capture *metrics.Capture) {
+						capture.RingDrops.Add(delta)
+					})
+				}
+				lastDrops = stats.Drops
+			}
+		}
 		if err := item.Offer(frame); err != nil {
 			if errors.Is(err, feed.ErrQueueFull) {
 				g.recordCapture(func(capture *metrics.Capture) {
@@ -375,23 +476,14 @@ func (g *Gateway) runStream(ctx context.Context, item *feed.Feed, stream source.
 	}
 }
 
-func (g *Gateway) runMockConsumer(ctx context.Context, item *feed.Feed) {
-	var expected uint64
-	haveExpected := false
-	for {
-		frame, err := item.Next(ctx)
-		if err != nil {
-			return
-		}
-		if haveExpected && frame.Sequence != expected {
-			item.RecordGap()
-		}
-		expected = frame.Sequence + 1
-		haveExpected = true
-		g.recordCapture(func(capture *metrics.Capture) {
-			capture.NIngested.Add(1)
-		})
+func (g *Gateway) SetConsumerOptions(feedID string, options consumer.Options) error {
+	g.mu.RLock()
+	item := g.consumers[feedID]
+	g.mu.RUnlock()
+	if item == nil {
+		return fmt.Errorf("mock consumer %s is not running", feedID)
 	}
+	return item.SetOptions(options)
 }
 
 func (g *Gateway) recordCapture(update func(*metrics.Capture)) {
@@ -407,6 +499,34 @@ func (g *Gateway) setState(state State, err error) {
 	}
 }
 
+func (g *Gateway) Reload(ctx context.Context, next config.Config) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := next.Validate(); err != nil {
+		return fmt.Errorf("invalid reload config: %w", err)
+	}
+	g.mu.Lock()
+	current := g.cfg
+	g.mu.Unlock()
+	if next.Revision <= current.Revision {
+		return fmt.Errorf("reload revision %d must be greater than current %d", next.Revision, current.Revision)
+	}
+	comparable := next
+	comparable.Revision = current.Revision
+	comparable.Limits.MaxFilters = current.Limits.MaxFilters
+	comparable.Limits.MaxRecordings = current.Limits.MaxRecordings
+	if !reflect.DeepEqual(current, comparable) {
+		return errors.New("reload cannot change capture, feeds, fanout, deployment, management, or recording settings; restart required")
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.cfg = next
+	g.applied.ConfigRevision = next.Revision
+	g.applied.AppliedAt = time.Now().UTC()
+	return config.WriteApplied(g.stateDir, g.applied)
+}
+
 func (g *Gateway) Stop() {
 	g.mu.Lock()
 	cancel := g.cancel
@@ -415,8 +535,14 @@ func (g *Gateway) Stop() {
 	if cancel != nil {
 		cancel()
 	}
+	g.wg.Wait()
 	for _, item := range g.feeds {
 		item.Stop()
+	}
+	if g.registry != nil {
+		for feedID := range g.feeds {
+			g.registry.Release(feedID)
+		}
 	}
 	g.setState(StateStopped, nil)
 }
@@ -494,8 +620,8 @@ func (g *Gateway) Capabilities() Capabilities {
 		Sources: []SourceCapability{
 			{Name: config.SourceDisabled, Kind: "control_plane", Available: true},
 			{Name: config.SourceMock, Kind: "synthetic", Available: true, PacketFormat: "64-byte deterministic frames"},
-			{Name: config.SourceAFPacket, Kind: "live", Available: false, Reason: "TPACKET_V3 backend is P1 scope", PacketFormat: "PACKET_FANOUT/TPACKET_V3"},
-			{Name: config.SourcePCAP, Kind: "replay", Available: false, Reason: "PCAP/PCAPNG replay is P1 scope", PacketFormat: "PCAP/PCAPNG"},
+			{Name: config.SourceAFPacket, Kind: "live", Available: true, PacketFormat: "PACKET_FANOUT/TPACKET_V3"},
+			{Name: config.SourcePCAP, Kind: "replay", Available: true, PacketFormat: "PCAP (Ethernet link type)"},
 		},
 		Fanout: FanoutCapability{
 			Mechanism:         "Linux PACKET_FANOUT",
@@ -516,14 +642,32 @@ func (g *Gateway) Capabilities() Capabilities {
 		Metrics: MetricsCapability{UnknownRepresentation: "null or UNKNOWN"},
 		Kafka: KafkaCapability{
 			CaptureMetricsOnly: true,
-			RawPackets:          false,
-			BusinessEvents:      false,
+			RawPackets:         false,
+			BusinessEvents:     false,
 		},
 	}
 }
 
 func (g *Gateway) Metrics() MetricsView {
 	capture := g.metrics.Capture()
+
+	g.mu.RLock()
+	var missing, duplicate uint64
+	haveConsumers := false
+	for _, item := range g.consumers {
+		if item == nil {
+			continue
+		}
+		haveConsumers = true
+		stats := item.Snapshot()
+		missing += stats.Missing
+		duplicate += stats.Duplicate
+	}
+	g.mu.RUnlock()
+	if haveConsumers {
+		capture.MissingSeq = metrics.Known(missing)
+		capture.DupSeq = metrics.Known(duplicate)
+	}
 
 	g.filtersMu.RLock()
 	var revision *int64
@@ -535,8 +679,12 @@ func (g *Gateway) Metrics() MetricsView {
 
 	g.mu.RLock()
 	continuity := "UNKNOWN"
-	if g.sourceMode == config.SourceMock {
+	switch g.sourceMode {
+	case config.SourceMock, config.SourcePCAP, config.SourceAFPacket:
 		continuity = "CONTINUOUS"
+		if capture.RingDrops.IsKnown() && capture.RingDrops.Value() > 0 {
+			continuity = "GAPS_DETECTED"
+		}
 		for _, item := range g.feeds {
 			if item.Snapshot().GapCount > 0 {
 				continuity = "GAPS_DETECTED"

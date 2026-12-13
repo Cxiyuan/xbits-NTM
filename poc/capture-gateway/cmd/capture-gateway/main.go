@@ -33,14 +33,17 @@ func main() {
 
 func run() error {
 	var (
-		configPath   = flag.String("config", "", "path to JSON configuration; defaults to the built-in P0 table")
-		listen       = flag.String("listen", "", "management listen address override")
-		sourceMode   = flag.String("source", "", "source mode: disabled, mock, af_packet, or pcap")
+		configPath    = flag.String("config", "", "path to JSON configuration; defaults to the built-in P0 table")
+		listen        = flag.String("listen", "", "management listen address override")
+		sourceMode    = flag.String("source", "", "source mode: disabled, mock, af_packet, or pcap")
 		fanoutProfile = flag.String("profile", "", "fanout profile override: real or mock")
-		mockPPS      = flag.Int("mock-pps", 0, "mock source packets per second; 0 uses configuration")
+		mockPPS       = flag.Int("mock-pps", 0, "mock source packets per second; 0 uses configuration")
 		mockFrameSize = flag.Int("mock-frame-size", 0, "mock frame size; 0 uses configuration")
-		stateDir     = flag.String("state-dir", "", "directory for applied-config.json")
-		showVersion  = flag.Bool("version", false, "print version and exit")
+		replayPath    = flag.String("replay-path", "", "PCAP replay path override")
+		consumerPPS   = flag.Int("consumer-pps", -1, "mock consumer read limit in packets/sec; -1 uses configuration")
+		consumerStop  = flag.Bool("consumer-stop", false, "start mock consumers without reading (test isolation control)")
+		stateDir      = flag.String("state-dir", "", "directory for applied-config.json")
+		showVersion   = flag.Bool("version", false, "print version and exit")
 	)
 	flag.Parse()
 	if *showVersion {
@@ -70,6 +73,15 @@ func run() error {
 	}
 	if *mockFrameSize != 0 {
 		cfg.Capture.MockFrameSize = *mockFrameSize
+	}
+	if *replayPath != "" {
+		cfg.Capture.ReplayPath = *replayPath
+	}
+	if *consumerPPS >= 0 {
+		cfg.Capture.ConsumerPPS = *consumerPPS
+	}
+	if *consumerStop {
+		cfg.Capture.ConsumerStopped = true
 	}
 	if err := cfg.Validate(); err != nil {
 		return err
@@ -104,6 +116,33 @@ func run() error {
 		return err
 	}
 	defer service.Stop()
+
+	reloadSignals := make(chan os.Signal, 1)
+	signal.Notify(reloadSignals, syscall.SIGHUP)
+	defer signal.Stop(reloadSignals)
+	go func() {
+		for {
+			select {
+			case <-rootContext.Done():
+				return
+			case <-reloadSignals:
+				if *configPath == "" {
+					slog.Warn("SIGHUP ignored: no --config path to reload")
+					continue
+				}
+				loaded, err := config.Load(*configPath)
+				if err != nil {
+					slog.Error("config reload failed", "error", err)
+					continue
+				}
+				if err := service.Reload(rootContext, loaded); err != nil {
+					slog.Error("config reload rejected", "error", err)
+					continue
+				}
+				slog.Info("config reloaded", "revision", loaded.Revision)
+			}
+		}
+	}()
 
 	handler := api.New(service, token)
 	httpServer := &http.Server{

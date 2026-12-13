@@ -139,6 +139,31 @@ func TestUnsupportedRecordingsReturnExplicitError(t *testing.T) {
 	}
 }
 
+func TestMetricsEndpointKeepsUnknownCountersNull(t *testing.T) {
+	server, _ := testServer()
+	request := httptest.NewRequest(http.MethodGet, "/v1/metrics", nil)
+	request.Header.Set("Authorization", "Bearer test-token")
+	response := httptest.NewRecorder()
+	server.ServeHTTP(response, request)
+	if response.Code != http.StatusOK {
+		t.Fatalf("metrics status = %d body=%s", response.Code, response.Body.String())
+	}
+	var payload map[string]any
+	if err := json.Unmarshal(response.Body.Bytes(), &payload); err != nil {
+		t.Fatalf("decode metrics: %v", err)
+	}
+	capture, ok := payload["capture"].(map[string]any)
+	if !ok {
+		t.Fatalf("capture missing: %#v", payload)
+	}
+	if value, exists := capture["n_written"]; !exists || value != nil {
+		t.Fatalf("n_written = %#v, want null", value)
+	}
+	if payload["capture_continuity"] != "UNKNOWN" {
+		t.Fatalf("capture_continuity = %#v", payload["capture_continuity"])
+	}
+}
+
 func TestRequestIDIsReusedByHandlerAndErrorBody(t *testing.T) {
 	server, _ := testServer()
 	for _, provided := range []string{"trace-123", ""} {
@@ -172,8 +197,8 @@ func TestRequestIDIsReusedByHandlerAndErrorBody(t *testing.T) {
 func TestFeedListAndSingleUseFeedIDContract(t *testing.T) {
 	server, backend := testServer()
 	backend.status.Feeds = []gateway.FeedStatus{{
-		Snapshot: feed.Snapshot{FeedID: "suricata", State: feed.StateReady, QueueCapacity: 4096},
-		Engine:   "suricata",
+		Snapshot:     feed.Snapshot{FeedID: "suricata", State: feed.StateReady, QueueCapacity: 4096},
+		Engine:       "suricata",
 		FanoutStatus: "frozen",
 	}}
 	for _, path := range []string{"/v1/feeds", "/v1/feeds/suricata"} {
