@@ -22,7 +22,7 @@
 #include <linux/if_packet.h>
 
 #ifndef FIXTURE_VERSION
-#define FIXTURE_VERSION "dev"
+#define FIXTURE_VERSION "0.1.0"
 #endif
 #ifndef FIXTURE_COMMIT
 #define FIXTURE_COMMIT "unknown"
@@ -39,7 +39,7 @@
 #define FIXTURE_DEFAULT_BLOCK_SIZE (1024u * 1024u)
 #define FIXTURE_DEFAULT_BLOCK_NR 32u
 #define FIXTURE_DEFAULT_SNAPLEN 96u
-#define FIXTURE_DEFAULT_PCAP_FRAME_LEN 60u
+#define FIXTURE_DEFAULT_CAPTURED_FRAME_LEN 60u
 #define FIXTURE_DEFAULT_INTERVAL_MS 1000u
 #define FIXTURE_DEFAULT_BLOCK_TIMEOUT_MS 100u
 
@@ -54,8 +54,8 @@
 #define FIXTURE_MIN_BLOCK_TIMEOUT_MS 1u
 #define FIXTURE_MAX_BLOCK_TIMEOUT_MS 5000u
 
-#define FIXTURE_MIN_PCAP_FRAME_LEN 14u
-#define FIXTURE_MAX_PCAP_FRAME_LEN 9216u
+#define FIXTURE_MIN_CAPTURED_FRAME_LEN 14u
+#define FIXTURE_MAX_CAPTURED_FRAME_LEN 9216u
 #define FIXTURE_FCS_BYTES 4u
 /* 8 B preamble + SFD, 12 B inter-frame gap, 4 B FCS. */
 #define FIXTURE_WIRE_OVERHEAD_BYTES 24u
@@ -66,14 +66,21 @@
 #define FIXTURE_DOCUMENTED_CPU_BUDGET 8u
 #define FIXTURE_SATURATION_PERCENT 90u
 
+enum fixture_mode {
+    FIXTURE_MODE_UNSET = 0,
+    FIXTURE_MODE_RATE_LIMITED,
+    FIXTURE_MODE_TOPSPEED,
+};
+
 struct options {
     char iface[32];
+    enum fixture_mode mode;
     unsigned instances;
     unsigned frame_size;
     unsigned block_size;
     unsigned block_nr;
     unsigned snaplen;
-    unsigned pcap_frame_len;
+    unsigned captured_frame_len;
     unsigned interval_ms;
     unsigned block_timeout_ms;
     unsigned duration_sec;
@@ -156,11 +163,13 @@ enum fixture_verdict {
     FIXTURE_VERDICT_DROPS,
     FIXTURE_VERDICT_CPU_SATURATED,
     FIXTURE_VERDICT_CPU_BUDGET,
-    FIXTURE_VERDICT_ARRIVAL_LOW
+    FIXTURE_VERDICT_ARRIVAL_LOW,
+    FIXTURE_VERDICT_REFERENCE_ONLY
 };
 
 /* options.c */
 void options_defaults(struct options *opts);
+const char *options_mode_name(enum fixture_mode mode);
 int options_parse(int argc, char **argv, struct options *opts, char *err,
                   size_t errlen);
 void options_usage(FILE *out, const char *prog);
@@ -197,10 +206,11 @@ enum fixture_verdict report_verdict(const struct run_summary *run,
                                     unsigned count);
 const char *report_verdict_text(enum fixture_verdict verdict, char *buf,
                                 size_t len);
-double report_line_cost_bytes(unsigned pcap_frame_len);
-double report_wire_gbps(uint64_t packets_per_second, unsigned pcap_frame_len);
+double report_line_cost_bytes(unsigned captured_frame_len);
+double report_wire_gbps(uint64_t packets_per_second,
+                        unsigned captured_frame_len);
 double report_line_rate_fraction(uint64_t packets_per_second,
-                                 unsigned pcap_frame_len);
+                                 unsigned captured_frame_len);
 void report_render(FILE *out, const struct run_summary *run);
 
 /* platform.c */

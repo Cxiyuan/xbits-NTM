@@ -15,7 +15,9 @@ static void test_defaults(void)
     CHECK_EQ_U64(opts.block_size, FIXTURE_DEFAULT_BLOCK_SIZE);
     CHECK_EQ_U64(opts.block_nr, FIXTURE_DEFAULT_BLOCK_NR);
     CHECK_EQ_U64(opts.snaplen, FIXTURE_DEFAULT_SNAPLEN);
-    CHECK_EQ_U64(opts.pcap_frame_len, FIXTURE_DEFAULT_PCAP_FRAME_LEN);
+    CHECK_EQ_U64(opts.mode, FIXTURE_MODE_UNSET);
+    CHECK_EQ_U64(opts.captured_frame_len,
+                 FIXTURE_DEFAULT_CAPTURED_FRAME_LEN);
     CHECK_EQ_U64(opts.interval_ms, FIXTURE_DEFAULT_INTERVAL_MS);
     CHECK_EQ_U64(opts.block_timeout_ms, FIXTURE_DEFAULT_BLOCK_TIMEOUT_MS);
     CHECK_EQ_U64(opts.duration_sec, 0);
@@ -40,6 +42,8 @@ static void test_full_command_line(void)
         "fixture",
         "--iface",
         "eth7",
+        "--mode",
+        "rate-limited",
         "--instances",
         "4",
         "--frame-size",
@@ -50,7 +54,7 @@ static void test_full_command_line(void)
         "8",
         "--snaplen",
         "128",
-        "--pcap-frame-len",
+        "--captured-frame-len",
         "64",
         "--interval-ms",
         "500",
@@ -73,7 +77,8 @@ static void test_full_command_line(void)
     CHECK_EQ_U64(opts.block_size, 2097152);
     CHECK_EQ_U64(opts.block_nr, 8);
     CHECK_EQ_U64(opts.snaplen, 128);
-    CHECK_EQ_U64(opts.pcap_frame_len, 64);
+    CHECK_EQ_U64(opts.captured_frame_len, 64);
+    CHECK_EQ_U64(opts.mode, FIXTURE_MODE_RATE_LIMITED);
     CHECK_EQ_U64(opts.interval_ms, 500);
     CHECK_EQ_U64(opts.block_timeout_ms, 50);
     CHECK_EQ_U64(opts.duration_sec, 10);
@@ -85,21 +90,37 @@ static void test_full_command_line(void)
     CHECK_EQ_U64(options_fanout_id(3), 4);
 }
 
+static void test_topspeed_mode(void)
+{
+    char *argv[] = {"fixture", "--iface", "eth0", "--mode", "topspeed"};
+    struct options opts;
+    char error[256] = {0};
+    CHECK_EQ_U64(options_parse(ARGC(argv), argv, &opts, error, sizeof error), 0);
+    CHECK_EQ_U64(opts.mode, FIXTURE_MODE_TOPSPEED);
+    CHECK(strcmp(options_mode_name(opts.mode), "topspeed") == 0);
+    CHECK(strcmp(options_mode_name(FIXTURE_MODE_RATE_LIMITED),
+                 "rate-limited") == 0);
+
+    char *alias[] = {"fixture", "--iface", "eth0", "--rate-limit"};
+    CHECK_EQ_U64(options_parse(ARGC(alias), alias, &opts, error, sizeof error), 0);
+    CHECK_EQ_U64(opts.mode, FIXTURE_MODE_RATE_LIMITED);
+}
+
 static void test_equals_form(void)
 {
     char *argv[] = {"fixture", "--iface=eth0", "--instances=2",
-                    "--pcap-frame-len=60"};
+                    "--mode=rate-limited", "--captured-frame-len=60"};
     struct options opts;
     char error[256] = {0};
     CHECK_EQ_U64(options_parse(ARGC(argv), argv, &opts, error, sizeof error), 0);
     CHECK(strcmp(opts.iface, "eth0") == 0);
     CHECK_EQ_U64(opts.instances, 2);
-    CHECK_EQ_U64(opts.pcap_frame_len, 60);
+    CHECK_EQ_U64(opts.captured_frame_len, 60);
 }
 
 static void test_default_run_id_and_path(void)
 {
-    char *argv[] = {"fixture", "--iface", "eth0"};
+    char *argv[] = {"fixture", "--iface", "eth0", "--rate-limit"};
     struct options opts;
     char error[256] = {0};
     CHECK_EQ_U64(options_parse(ARGC(argv), argv, &opts, error, sizeof error), 0);
@@ -120,21 +141,25 @@ static void expect_rejected(char **argv, int argc, const char *needle)
 
 static void test_rejections(void)
 {
-    char *instances_zero[] = {"fixture", "--iface", "eth0", "--instances", "0"};
-    char *instances_five[] = {"fixture", "--iface", "eth0", "--instances", "5"};
-    char *bad_frame[] = {"fixture", "--iface", "eth0", "--frame-size", "3000"};
-    char *bad_block[] = {"fixture", "--iface", "eth0", "--block-size", "10000"};
-    char *small_block[] = {"fixture", "--iface", "eth0", "--block-size", "1024"};
-    char *zero_blocks[] = {"fixture", "--iface", "eth0", "--block-nr", "0"};
-    char *bad_interval[] = {"fixture", "--iface", "eth0", "--interval-ms", "20"};
-    char *bad_run[] = {"fixture", "--iface", "eth0", "--run-id", "a/b"};
-    char *dot_run[] = {"fixture", "--iface", "eth0", "--run-id", ".."};
+    char *instances_zero[] = {"fixture", "--iface", "eth0", "--rate-limit", "--instances", "0"};
+    char *instances_five[] = {"fixture", "--iface", "eth0", "--rate-limit", "--instances", "5"};
+    char *bad_frame[] = {"fixture", "--iface", "eth0", "--rate-limit", "--frame-size", "3000"};
+    char *bad_block[] = {"fixture", "--iface", "eth0", "--rate-limit", "--block-size", "10000"};
+    char *small_block[] = {"fixture", "--iface", "eth0", "--rate-limit", "--block-size", "1024"};
+    char *zero_blocks[] = {"fixture", "--iface", "eth0", "--rate-limit", "--block-nr", "0"};
+    char *bad_interval[] = {"fixture", "--iface", "eth0", "--rate-limit", "--interval-ms", "20"};
+    char *bad_run[] = {"fixture", "--iface", "eth0", "--rate-limit", "--run-id", "a/b"};
+    char *dot_run[] = {"fixture", "--iface", "eth0", "--rate-limit", "--run-id", ".."};
     char *long_iface[] = {"fixture", "--iface", "abcdefghijklmnop"};
-    char *bad_option[] = {"fixture", "--iface", "eth0", "--metrics-port", "9000"};
+    char *bad_option[] = {"fixture", "--iface", "eth0", "--rate-limit", "--metrics-port", "9000"};
     char *missing_value[] = {"fixture", "--iface"};
-    char *huge_snap[] = {"fixture", "--iface", "eth0", "--snaplen", "65535"};
-    char *bad_pcap[] = {"fixture", "--iface", "eth0", "--pcap-frame-len", "10000"};
-    char *positional[] = {"fixture", "--iface", "eth0", "extra"};
+    char *huge_snap[] = {"fixture", "--iface", "eth0", "--rate-limit", "--snaplen", "65535"};
+    char *bad_pcap[] = {"fixture", "--iface", "eth0", "--rate-limit", "--pcap-frame-len", "10000"};
+    char *positional[] = {"fixture", "--iface", "eth0", "--rate-limit", "extra"};
+    char *missing_mode[] = {"fixture", "--iface", "eth0"};
+    char *bad_mode[] = {"fixture", "--iface", "eth0", "--mode", "fast"};
+    char *conflicting_mode[] = {"fixture", "--iface", "eth0", "--mode",
+                                "topspeed", "--rate-limit"};
 
     expect_rejected(instances_zero, ARGC(instances_zero), "instances");
     expect_rejected(instances_five, ARGC(instances_five), "instances");
@@ -151,6 +176,9 @@ static void test_rejections(void)
     expect_rejected(huge_snap, ARGC(huge_snap), "frame-size");
     expect_rejected(bad_pcap, ARGC(bad_pcap), "pcap-frame-len");
     expect_rejected(positional, ARGC(positional), "positional");
+    expect_rejected(missing_mode, ARGC(missing_mode), "one of --rate-limit");
+    expect_rejected(bad_mode, ARGC(bad_mode), "must be 'rate-limited'");
+    expect_rejected(conflicting_mode, ARGC(conflicting_mode), "conflicts");
 }
 
 static void test_help_and_version(void)
@@ -176,6 +204,10 @@ static void test_help_and_version(void)
     CHECK_EQ_U64(strncmp(text, FIXTURE_BANNER, strlen(FIXTURE_BANNER)), 0);
     CHECK(text[strlen(FIXTURE_BANNER)] == '\n');
     CHECK_STR_CONTAINS(text, "--instances");
+    CHECK_STR_CONTAINS(text, "--mode");
+    CHECK_STR_CONTAINS(text, "rate-limited");
+    CHECK_STR_CONTAINS(text, "topspeed");
+    CHECK_STR_CONTAINS(text, "wire_frame_len");
     CHECK_STR_CONTAINS(text, "PACKET_FANOUT_HASH");
     CHECK_STR_CONTAINS(text, "no HTTP or metrics port");
     CHECK_STR_CONTAINS(text, "1,488,095");
@@ -189,6 +221,7 @@ void test_options(void)
     test_defaults();
     test_required_iface();
     test_full_command_line();
+    test_topspeed_mode();
     test_equals_form();
     test_default_run_id_and_path();
     test_rejections();

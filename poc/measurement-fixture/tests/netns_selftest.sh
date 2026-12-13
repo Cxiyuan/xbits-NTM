@@ -71,10 +71,12 @@ start_fixture() {
     local name="$1"
     local instances="$2"
     local duration="$3"
+    local mode="$4"
     mkdir -p "$WORK/$name"
-    echo "run $name: instances=$instances duration=${duration}s stats=$WORK/$name/fixture-stats.jsonl"
+    echo "run $name: mode=$mode instances=$instances duration=${duration}s stats=$WORK/$name/fixture-stats.jsonl"
     ip netns exec "$NS" taskset -c 0-7 "$BIN" \
         --iface "$NS_IF" \
+        --mode "$mode" \
         --instances "$instances" \
         --frame-size 2048 \
         --block-size 1048576 \
@@ -111,19 +113,24 @@ run_case() {
     local instances="$2"
     local duration="$3"
     local send_seconds="$4"
-    start_fixture "$name" "$instances" "$duration"
+    local mode="$5"
+    start_fixture "$name" "$instances" "$duration" "$mode"
     "$LOADGEN" --iface "$HOST_IF" --pps "$PPS" --seconds "$send_seconds" \
         --frame-len 60 | tee "$WORK/$name/loadgen.log"
     finish_fixture "$name"
 }
 
-run_case run-one 1 7 4
-run_case run-two 1 7 4
+run_case run-one 1 7 4 rate-limited
+run_case run-two 1 7 4 rate-limited
 python3 "$ROOT/tests/validate_selftest.py" "$WORK/run-one" \
-    --instances 1 --expected-pps "$PPS" --compare "$WORK/run-two"
-run_case run-four 4 6 3
+    --instances 1 --expected-pps "$PPS" --mode rate-limited \
+    --compare "$WORK/run-two"
+run_case run-four 4 6 3 rate-limited
 python3 "$ROOT/tests/validate_selftest.py" "$WORK/run-four" \
-    --instances 4 --expected-pps "$PPS"
+    --instances 4 --expected-pps "$PPS" --mode rate-limited
+run_case run-topspeed 1 4 3 topspeed
+python3 "$ROOT/tests/validate_selftest.py" "$WORK/run-topspeed" \
+    --instances 1 --expected-pps "$PPS" --mode topspeed
 
 echo
 echo "self-test evidence kept in $WORK"

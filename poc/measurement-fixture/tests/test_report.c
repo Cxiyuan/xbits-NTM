@@ -7,6 +7,7 @@
 static void fill_options(struct options *opts, unsigned instances)
 {
     options_defaults(opts);
+    opts->mode = FIXTURE_MODE_RATE_LIMITED;
     snprintf(opts->iface, sizeof opts->iface, "ens160");
     snprintf(opts->run_id, sizeof opts->run_id, "run-test");
     snprintf(opts->stats_path, sizeof opts->stats_path,
@@ -114,6 +115,12 @@ static void test_verdicts(void)
     fill_run(&run, &opts, &env, 1, 0, 0, 0, 10.0);
     CHECK_EQ_U64(report_verdict(&run, run.instances, 0),
                  FIXTURE_VERDICT_NOT_RUN);
+
+    fill_run(&run, &opts, &env, 1, 1488095ull * 10ull, 0, 0, 10.0);
+    opts.mode = FIXTURE_MODE_TOPSPEED;
+    CHECK_EQ_U64(report_verdict(&run, run.instances, 1),
+                 FIXTURE_VERDICT_REFERENCE_ONLY);
+    opts.mode = FIXTURE_MODE_RATE_LIMITED;
     CHECK_EQ_U64(report_verdict(&run, NULL, 1), FIXTURE_VERDICT_NOT_RUN);
 
     CHECK_STR_CONTAINS(report_verdict_text(FIXTURE_VERDICT_PASS, text,
@@ -128,6 +135,9 @@ static void test_verdicts(void)
     CHECK_STR_CONTAINS(report_verdict_text(FIXTURE_VERDICT_NOT_RUN, text,
                                            sizeof text),
                        "NOT RUN");
+    CHECK_STR_CONTAINS(report_verdict_text(FIXTURE_VERDICT_REFERENCE_ONLY,
+                                           text, sizeof text),
+                       "REFERENCE ONLY");
 }
 
 static void test_render_single(void)
@@ -143,17 +153,23 @@ static void test_render_single(void)
     CHECK_STR_CONTAINS(text, FIXTURE_BANNER);
     CHECK_STR_CONTAINS(text, "Scenario (a)");
     CHECK_STR_CONTAINS(text, "Scenario (b)");
-    CHECK_STR_CONTAINS(text, "verdict: PASS");
+    CHECK_STR_CONTAINS(text, "verdict (rate-limited): PASS");
     CHECK_STR_CONTAINS(text, "NOT RUN: this run used --instances 1");
-    CHECK_STR_CONTAINS(text, "capture frame length (pcap, FCS excluded): 60 B");
-    CHECK_STR_CONTAINS(text, "wire frame length (FCS included):           64 B");
+    CHECK_STR_CONTAINS(text, "captured_frame_len (pcap, FCS excluded): 60 B");
+    CHECK_STR_CONTAINS(text, "wire_frame_len (per-frame line cost");
     CHECK_STR_CONTAINS(text, "84 B");
+    CHECK_STR_CONTAINS(text, "line_rate_gbps at 84 B/frame");
+    CHECK_STR_CONTAINS(text, "mode: rate-limited");
     CHECK_STR_CONTAINS(text, "1.000 Gbps");
     CHECK_STR_CONTAINS(text, "1.048 Gbps");
     CHECK_STR_CONTAINS(text, "b64.pcap stress item");
     CHECK_STR_CONTAINS(text, "fixture CPU saturated:        no");
     CHECK_STR_CONTAINS(text, "CPU budget matches documented 8 cores: yes");
     CHECK_STR_CONTAINS(text, "no HTTP or metrics port");
+    CHECK_STR_CONTAINS(text, "attribution:");
+    CHECK_STR_CONTAINS(text, "cpu_saturated:        no");
+    CHECK_STR_CONTAINS(text, "ring_drop_detected:   no");
+    CHECK_STR_CONTAINS(text, "sender_underfill:     no");
     free(text);
 }
 
@@ -170,9 +186,9 @@ static void test_render_four(void)
     CHECK_STR_CONTAINS(text, "Scenario (a)");
     CHECK_STR_CONTAINS(text, "Scenario (b)");
     CHECK_STR_CONTAINS(text, "NOT RUN: this run used --instances 4");
-    CHECK_STR_CONTAINS(text, "verdict: PASS");
+    CHECK_STR_CONTAINS(text, "verdict (rate-limited): PASS");
     CHECK_STR_CONTAINS(text, "5,952,380");
-    CHECK_STR_CONTAINS(text, "4 x full stream");
+    CHECK_STR_CONTAINS(text, "aggregate avg line_rate_gbps at 84 B/frame: 4.000 Gbps");
     free(text);
 }
 
@@ -192,7 +208,7 @@ static void test_render_intermediate_and_failures(void)
 
     fill_run(&run, &opts, &env, 1, 1488095ull * 10ull, 5, 1, 10.0);
     text = render(&run);
-    CHECK_STR_CONTAINS(text, "verdict: FAIL");
+    CHECK_STR_CONTAINS(text, "verdict (rate-limited): FAIL");
     CHECK_STR_CONTAINS(text, "receive-path drops observed");
     free(text);
 
@@ -210,6 +226,15 @@ static void test_render_intermediate_and_failures(void)
     text = render(&run);
     CHECK_STR_CONTAINS(text, "INCONCLUSIVE");
     CHECK_STR_CONTAINS(text, "CPU budget matches documented 8 cores: no");
+    free(text);
+
+    fill_run(&run, &opts, &env, 1, 1488095ull * 10ull, 0, 0, 10.0);
+    opts.mode = FIXTURE_MODE_TOPSPEED;
+    text = render(&run);
+    CHECK_STR_CONTAINS(text, "mode: topspeed");
+    CHECK_STR_CONTAINS(text, "REFERENCE ONLY (topspeed; not the 1 Gbps "
+                             "criterion)");
+    CHECK_STR_CONTAINS(text, "verdict (topspeed)");
     free(text);
 }
 

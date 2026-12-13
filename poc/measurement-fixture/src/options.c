@@ -67,15 +67,29 @@ static void default_run_id(char *out, size_t len)
     }
 }
 
+const char *options_mode_name(enum fixture_mode mode)
+{
+    switch (mode) {
+    case FIXTURE_MODE_RATE_LIMITED:
+        return "rate-limited";
+    case FIXTURE_MODE_TOPSPEED:
+        return "topspeed";
+    case FIXTURE_MODE_UNSET:
+    default:
+        return "unset";
+    }
+}
+
 void options_defaults(struct options *opts)
 {
     memset(opts, 0, sizeof *opts);
+    opts->mode = FIXTURE_MODE_UNSET;
     opts->instances = 1;
     opts->frame_size = FIXTURE_DEFAULT_FRAME_SIZE;
     opts->block_size = FIXTURE_DEFAULT_BLOCK_SIZE;
     opts->block_nr = FIXTURE_DEFAULT_BLOCK_NR;
     opts->snaplen = FIXTURE_DEFAULT_SNAPLEN;
-    opts->pcap_frame_len = FIXTURE_DEFAULT_PCAP_FRAME_LEN;
+    opts->captured_frame_len = FIXTURE_DEFAULT_CAPTURED_FRAME_LEN;
     opts->interval_ms = FIXTURE_DEFAULT_INTERVAL_MS;
     opts->block_timeout_ms = FIXTURE_DEFAULT_BLOCK_TIMEOUT_MS;
     opts->duration_sec = 0;
@@ -170,7 +184,41 @@ int options_parse(int argc, char **argv, struct options *opts, char *err,
             inline_value = equals + 1;
         }
 
-        if (strcmp(name, "--iface") == 0 || strcmp(name, "-i") == 0) {
+        if (strcmp(name, "--mode") == 0) {
+            const char *value = NULL;
+            enum fixture_mode parsed_mode;
+            if (need_value(argc, argv, &index, name, inline_value, &value, err,
+                           errlen) != 0) {
+                return -1;
+            }
+            if (strcmp(value, "rate-limited") == 0) {
+                parsed_mode = FIXTURE_MODE_RATE_LIMITED;
+            } else if (strcmp(value, "topspeed") == 0) {
+                parsed_mode = FIXTURE_MODE_TOPSPEED;
+            } else {
+                set_error(err, errlen,
+                          "--mode must be 'rate-limited' or 'topspeed', got '%s'",
+                          value);
+                return -1;
+            }
+            if (opts->mode != FIXTURE_MODE_UNSET && opts->mode != parsed_mode) {
+                set_error(err, errlen,
+                          "--mode conflicts with an earlier mode selection");
+                return -1;
+            }
+            opts->mode = parsed_mode;
+        } else if (strcmp(name, "--rate-limit") == 0) {
+            if (inline_value != NULL) {
+                set_error(err, errlen, "--rate-limit does not take a value");
+                return -1;
+            }
+            if (opts->mode == FIXTURE_MODE_TOPSPEED) {
+                set_error(err, errlen,
+                          "--rate-limit conflicts with --mode topspeed");
+                return -1;
+            }
+            opts->mode = FIXTURE_MODE_RATE_LIMITED;
+        } else if (strcmp(name, "--iface") == 0 || strcmp(name, "-i") == 0) {
             const char *value = NULL;
             if (need_value(argc, argv, &index, name, inline_value, &value, err,
                            errlen) != 0) {
@@ -213,15 +261,16 @@ int options_parse(int argc, char **argv, struct options *opts, char *err,
             }
         } else if (strcmp(name, "--snaplen") == 0) {
             if (parse_unsigned_option(argc, argv, &index, name, inline_value,
-                                      &opts->snaplen, FIXTURE_MIN_PCAP_FRAME_LEN,
+                                      &opts->snaplen, FIXTURE_MIN_CAPTURED_FRAME_LEN,
                                       65535u, err, errlen) != 0) {
                 return -1;
             }
-        } else if (strcmp(name, "--pcap-frame-len") == 0) {
+        } else if (strcmp(name, "--captured-frame-len") == 0 ||
+                   strcmp(name, "--pcap-frame-len") == 0) {
             if (parse_unsigned_option(argc, argv, &index, name, inline_value,
-                                      &opts->pcap_frame_len,
-                                      FIXTURE_MIN_PCAP_FRAME_LEN,
-                                      FIXTURE_MAX_PCAP_FRAME_LEN, err,
+                                      &opts->captured_frame_len,
+                                      FIXTURE_MIN_CAPTURED_FRAME_LEN,
+                                      FIXTURE_MAX_CAPTURED_FRAME_LEN, err,
                                       errlen) != 0) {
                 return -1;
             }
@@ -286,6 +335,12 @@ int options_parse(int argc, char **argv, struct options *opts, char *err,
         set_error(err, errlen, "--iface is required");
         return -1;
     }
+    if (opts->mode == FIXTURE_MODE_UNSET) {
+        set_error(err, errlen,
+                  "one of --rate-limit or --mode rate-limited|topspeed is "
+                  "required so evidence can be separated by mode");
+        return -1;
+    }
     if (!run_id_seen) {
         default_run_id(opts->run_id, sizeof opts->run_id);
     }
@@ -324,10 +379,11 @@ int options_parse(int argc, char **argv, struct options *opts, char *err,
         set_error(err, errlen, "ring size must not exceed 1 GiB");
         return -1;
     }
-    if (opts->pcap_frame_len + FIXTURE_FCS_BYTES > opts->frame_size) {
+    if (opts->captured_frame_len + FIXTURE_WIRE_OVERHEAD_BYTES >
+        opts->frame_size) {
         set_error(err, errlen,
-                  "--pcap-frame-len %u does not fit --frame-size %u",
-                  opts->pcap_frame_len, opts->frame_size);
+                  "--captured-frame-len %u does not fit --frame-size %u",
+                  opts->captured_frame_len, opts->frame_size);
         return -1;
     }
     return 0;
@@ -362,6 +418,9 @@ void options_usage(FILE *out, const char *prog)
             "\n"
             "Options:\n"
             "  -i, --iface NAME           interface to receive on (required)\n"
+            "      --mode MODE            rate-limited (criterion run) or\n"
+            "                             topspeed (upper-bound reference only)\n"
+            "      --rate-limit           shorthand for --mode rate-limited\n"
             "      --instances N          independent sockets/fanout groups, 1..4\n"
             "                             (default 1; 1 and 4 are the conclusion cases)\n"
             "      --frame-size BYTES     TPACKET_V3 frame size (default 2048)\n"
@@ -369,8 +428,9 @@ void options_usage(FILE *out, const char *prog)
             "      --block-nr N           ring block count (default 32)\n"
             "      --block-timeout-ms N   block retire timeout (default 100)\n"
             "      --snaplen BYTES        captured bytes per frame (default 96)\n"
-            "      --pcap-frame-len BYTES capture frame length in the replay pcap,\n"
+            "      --captured-frame-len B captured frame length in the replay pcap,\n"
             "                             FCS excluded (default 60; 64 for b64.pcap)\n"
+            "                             (--pcap-frame-len is accepted as an alias)\n"
             "      --interval-ms N        per-second stats interval (default 1000)\n"
             "      --duration SEC         stop after SEC seconds, 0 = until signal\n"
             "      --run-id ID            evidence directory name (default UTC time)\n"
@@ -383,7 +443,9 @@ void options_usage(FILE *out, const char *prog)
             "  or inter-frame gap. pcap stores 60 B because FCS is not captured.\n"
             "  Per-frame wire cost is 8 B preamble+SFD + 12 B IFG + 4 B FCS = 24 B,\n"
             "  so 60 B in pcap costs 84 B of line time and 1e9/(84*8) = 1,488,095\n"
-            "  frames/s is 1 Gbps. Replaying b64.pcap (64 B captured) at the same\n"
+            "  frames/s is 1 Gbps. The reported wire_frame_len is this 84 B line\n"
+            "  cost; the FCS-included Ethernet frame itself is 64 B. Replaying\n"
+            "  b64.pcap (64 B captured) at the same\n"
             "  frame rate costs 88 B per frame, about 1.048 Gbps, and is reported\n"
             "  separately as extra stress rather than as the 1 Gbps criterion.\n"
             "\n"
@@ -391,7 +453,9 @@ void options_usage(FILE *out, const char *prog)
             "  Run under AllowedCPUs=0-7, MemoryMax=16G, CPUQuota=800%%. The fixture\n"
             "  never relaxes these limits. If the allowed CPU budget differs from\n"
             "  the documented 8 cores, or measured utilization reaches %u%% of the\n"
-            "  budget, the summary reports INCONCLUSIVE instead of blaming drops.\n",
+            "  budget, the summary reports INCONCLUSIVE instead of blaming drops.\n"
+            "  --mode is mandatory: rate-limited runs are criterion runs, topspeed\n"
+            "  runs are reference-only and are never judged against 1 Gbps.\n",
             name, (unsigned)FIXTURE_SATURATION_PERCENT);
 }
 
@@ -399,6 +463,11 @@ void options_print(FILE *out, const struct options *opts)
 {
     unsigned long long ring_bytes =
         (unsigned long long)opts->block_size * opts->block_nr;
+    fprintf(out, "mode:                 %s (%s)\n",
+            options_mode_name(opts->mode),
+            opts->mode == FIXTURE_MODE_TOPSPEED
+                ? "upper-bound reference, not the 1 Gbps criterion"
+                : "criterion run");
     fprintf(out, "interface:            %s\n", opts->iface);
     fprintf(out, "instances:            %u\n", opts->instances);
     fprintf(out, "frame_size:           %u B\n", opts->frame_size);
@@ -413,14 +482,18 @@ void options_print(FILE *out, const struct options *opts)
     fprintf(out, "\nfanout type:          PACKET_FANOUT_HASH\n");
     fprintf(out, "block timeout:        %u ms\n", opts->block_timeout_ms);
     fprintf(out, "stats interval:       %u ms\n", opts->interval_ms);
-    fprintf(out, "pcap frame length:    %u B (FCS excluded)\n",
-            opts->pcap_frame_len);
-    fprintf(out, "wire frame length:    %u B (FCS included)\n",
-            opts->pcap_frame_len + FIXTURE_FCS_BYTES);
-    fprintf(out, "per-frame wire cost:  %u B (64 B frame: 84 B line time)\n",
-            opts->pcap_frame_len + FIXTURE_WIRE_OVERHEAD_BYTES);
-    fprintf(out, "target rate:          %llu frames/s (1 Gbps at 84 B/frame)\n",
+    fprintf(out, "captured_frame_len:   %u B (pcap, FCS excluded)\n",
+            opts->captured_frame_len);
+    fprintf(out, "fcs frame length:     %u B (Ethernet frame with FCS, no "
+                 "preamble/IFG)\n",
+            opts->captured_frame_len + FIXTURE_FCS_BYTES);
+    fprintf(out, "wire_frame_len:       %u B (per-frame line cost, incl. 24 B "
+                 "preamble/IFG/FCS)\n",
+            opts->captured_frame_len + FIXTURE_WIRE_OVERHEAD_BYTES);
+    fprintf(out, "target pps:           %llu frames/s\n",
             (unsigned long long)FIXTURE_TARGET_PPS);
+    fprintf(out, "target_line_rate_gbps: %.3f Gbps\n",
+            report_wire_gbps(FIXTURE_TARGET_PPS, opts->captured_frame_len));
     fprintf(out, "duration:             %u s%s\n", opts->duration_sec,
             opts->duration_sec == 0 ? " (until signal)" : "");
     fprintf(out, "run id:               %s\n", opts->run_id);

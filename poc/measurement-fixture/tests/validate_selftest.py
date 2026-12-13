@@ -48,12 +48,15 @@ def load_jsonl(path: pathlib.Path) -> tuple[dict, list[dict]]:
     return header, samples
 
 
-def validate_run(run_dir: pathlib.Path, instances: int, expected_pps: float) -> dict:
+def validate_run(run_dir: pathlib.Path, instances: int, expected_pps: float,
+                 mode: str) -> dict:
     header, samples = load_jsonl(run_dir / "fixture-stats.jsonl")
     problems: list[str] = []
 
     if header.get("banner") != "PoC measurement fixture, not the entry":
         problems.append("header banner is not the fixture banner")
+    if header.get("mode") != mode:
+        problems.append(f"header mode={header.get('mode')!r} != {mode!r}")
     if header.get("instances") != instances:
         problems.append(f"header instances={header.get('instances')} != {instances}")
     expected_ids = list(range(1, instances + 1))
@@ -71,8 +74,16 @@ def validate_run(run_dir: pathlib.Path, instances: int, expected_pps: float) -> 
         problems.append("header block_nr is not 32")
     if header.get("snaplen") != 96:
         problems.append("header snaplen is not 96")
-    if header.get("pcap_frame_len") != 60 or header.get("wire_frame_len") != 64:
+    if (
+        header.get("captured_frame_len") != 60
+        or header.get("fcs_included_frame_len") != 64
+        or header.get("wire_frame_len") != 84
+    ):
         problems.append("header frame-length accounting is wrong")
+    if abs(header.get("line_rate_gbps", 0) - 1.0) > 0.0005:
+        problems.append("header line_rate_gbps is not 1.000")
+    if header.get("pps") != 1488095:
+        problems.append("header pps is not the 1,488,095 target baseline")
     if header.get("cpuset") != "0-7":
         problems.append(f"header cpuset={header.get('cpuset')} != 0-7")
     if not header.get("commit") or not header.get("version"):
@@ -87,15 +98,41 @@ def validate_run(run_dir: pathlib.Path, instances: int, expected_pps: float) -> 
             problems.append(f"sample has unexpected instance {instance}")
             continue
         for field in (
+            "mode",
             "rx_packets",
             "bytes",
             "tp_drops",
             "tp_freeze_q_cnt",
             "pps",
+            "line_rate_gbps",
+            "arrival_ratio",
+            "arrival_below_target",
+            "sender_underfill",
+            "ring_drop_detected",
+            "cpu_saturated",
             "totals",
         ):
             if field not in sample:
                 problems.append(f"sample instance {instance} is missing {field}")
+        if sample.get("mode") != mode:
+            problems.append(
+                f"sample instance {instance} mode={sample.get('mode')!r} != {mode!r}"
+            )
+        expected_line_rate = sample.get("pps", 0) * 84 * 8 / 1e9
+        if abs(sample.get("line_rate_gbps", 0) - expected_line_rate) > 0.002:
+            problems.append(
+                f"sample instance {instance} line_rate_gbps does not match pps"
+            )
+        if sample.get("sender_underfill") != sample.get("arrival_below_target"):
+            problems.append(
+                f"sample instance {instance} sender_underfill is inconsistent"
+            )
+        if sample.get("ring_drop_detected") != (
+            sample.get("tp_drops", 0) > 0 or sample.get("tp_freeze_q_cnt", 0) > 0
+        ):
+            problems.append(
+                f"sample instance {instance} ring_drop_detected is inconsistent"
+            )
         per_instance[instance].append(sample)
 
     steady_values: list[float] = []
@@ -122,7 +159,7 @@ def validate_run(run_dir: pathlib.Path, instances: int, expected_pps: float) -> 
         steady_values.append(steady_average)
 
         final_totals = records[-1]["totals"]
-        expected_bytes = final_totals["rx_packets"] * header["pcap_frame_len"]
+        expected_bytes = final_totals["rx_packets"] * header["captured_frame_len"]
         if expected_bytes > 0:
             delta = abs(final_totals["bytes"] - expected_bytes) / expected_bytes
             if delta > 0.01:
@@ -156,13 +193,30 @@ def validate_run(run_dir: pathlib.Path, instances: int, expected_pps: float) -> 
     if instances == 4:
         if "NOT RUN: this run used --instances 4" not in stdout_log:
             problems.append("scenario (a) is not marked NOT RUN for a 4-instance run")
-    if "INCONCLUSIVE (arrival below target" not in stdout_log:
-        problems.append(
-            "a 100 kpps self-test must be INCONCLUSIVE on arrival, not a "
-            "pass or a drop verdict"
-        )
-    if "verdict: PASS" in stdout_log or "verdict: FAIL" in stdout_log:
-        problems.append("a 100 kpps self-test claimed a conclusion")
+    if f"mode: {mode}" not in stdout_log:
+        problems.append(f"summary does not report mode {mode}")
+    if "attribution:" not in stdout_log:
+        problems.append("summary does not separate the three attributions")
+    for field in ("cpu_saturated:", "ring_drop_detected:", "sender_underfill:"):
+        if field not in stdout_log:
+            problems.append(f"summary is missing attribution field {field}")
+    if mode == "rate-limited":
+        if "INCONCLUSIVE (arrival below target" not in stdout_log:
+            problems.append(
+                "a 100 kpps rate-limited run must be INCONCLUSIVE on arrival, "
+                "not a pass or a drop verdict"
+            )
+        if "verdict (rate-limited): PASS" in stdout_log or (
+            "verdict (rate-limited): FAIL" in stdout_log
+        ):
+            problems.append("a 100 kpps self-test claimed a conclusion")
+    else:
+        if "REFERENCE ONLY (topspeed; not the 1 Gbps criterion)" not in stdout_log:
+            problems.append("topspeed run is not marked reference-only")
+        if "verdict (topspeed): PASS" in stdout_log or (
+            "verdict (topspeed): FAIL" in stdout_log
+        ):
+            problems.append("topspeed run claimed a 1 Gbps conclusion")
 
     if problems:
         for problem in problems:
@@ -172,6 +226,7 @@ def validate_run(run_dir: pathlib.Path, instances: int, expected_pps: float) -> 
     average = sum(steady_values) / len(steady_values) if steady_values else 0.0
     result = {
         "run_dir": str(run_dir),
+        "mode": mode,
         "instances": instances,
         "steady_pps_per_instance": round(average, 1),
         "samples": len(samples),
@@ -195,12 +250,16 @@ def main() -> int:
     parser.add_argument("run_dir", type=pathlib.Path)
     parser.add_argument("--instances", type=int, required=True)
     parser.add_argument("--expected-pps", type=float, required=True)
+    parser.add_argument("--mode", choices=("rate-limited", "topspeed"),
+                        default="rate-limited")
     parser.add_argument("--compare", type=pathlib.Path)
     args = parser.parse_args()
 
-    first = validate_run(args.run_dir, args.instances, args.expected_pps)
+    first = validate_run(args.run_dir, args.instances, args.expected_pps,
+                         args.mode)
     if args.compare is not None:
-        second = validate_run(args.compare, args.instances, args.expected_pps)
+        second = validate_run(args.compare, args.instances, args.expected_pps,
+                             args.mode)
         a = first["steady_pps_per_instance"]
         b = second["steady_pps_per_instance"]
         average = (a + b) / 2.0

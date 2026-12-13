@@ -1,5 +1,5 @@
 CC ?= cc
-VERSION ?= dev
+VERSION ?= 0.1.0
 COMMIT ?= $(shell git rev-parse --short=12 HEAD 2>/dev/null || echo unknown)
 BUILD_DIR ?= build
 
