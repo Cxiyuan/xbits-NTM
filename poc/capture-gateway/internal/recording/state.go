@@ -372,3 +372,10 @@ func (m *Manager) Active() int {
 	defer m.mu.Unlock()
 	return len(m.active)
 }
+
+// ID returns the recording identifier this machine was created with.
+func (m *Machine) ID() string {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.id
+}

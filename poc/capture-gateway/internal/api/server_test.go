@@ -14,12 +14,16 @@ import (
 	"github.com/Cxiyuan/xbits-NTM/poc/capture-gateway/internal/feed"
 	"github.com/Cxiyuan/xbits-NTM/poc/capture-gateway/internal/filter"
 	"github.com/Cxiyuan/xbits-NTM/poc/capture-gateway/internal/gateway"
+	"github.com/Cxiyuan/xbits-NTM/poc/capture-gateway/internal/logring"
 	"github.com/Cxiyuan/xbits-NTM/poc/capture-gateway/internal/metrics"
+	"github.com/Cxiyuan/xbits-NTM/poc/capture-gateway/internal/recording"
 )
 
 type fakeBackend struct {
-	status  gateway.Status
-	filters []gateway.FilterStatus
+	status     gateway.Status
+	filters    []gateway.FilterStatus
+	recordings []gateway.RecordingStatus
+	logs       []logring.Entry
 }
 
 func (f *fakeBackend) Status() gateway.Status { return f.status }
@@ -51,6 +55,76 @@ func (f *fakeBackend) ApplyFilter(_ context.Context, id string, spec filter.Spec
 }
 
 func (f *fakeBackend) ListFilters() []gateway.FilterStatus { return f.filters }
+
+func (f *fakeBackend) GetFilter(id string) (gateway.FilterStatus, bool) {
+	for _, item := range f.filters {
+		if item.ID == id {
+			return item, true
+		}
+	}
+	return gateway.FilterStatus{}, false
+}
+
+func (f *fakeBackend) ListRecordings() []gateway.RecordingStatus { return f.recordings }
+
+func (f *fakeBackend) StartRecording(_ context.Context, id string, _ *filter.Spec, limits recording.Limits) (gateway.RecordingStatus, error) {
+	if err := limits.Validate(); err != nil {
+		return gateway.RecordingStatus{}, err
+	}
+	now := time.Date(2026, 12, 14, 0, 0, 0, 0, time.UTC)
+	status := gateway.RecordingStatus{ID: id, State: string(recording.StateActive), Revision: 1, UpdatedAt: &now}
+	f.recordings = append(f.recordings, status)
+	return status, nil
+}
+
+func (f *fakeBackend) StopRecording(id string) (gateway.RecordingStatus, error) {
+	for index, item := range f.recordings {
+		if item.ID != id {
+			continue
+		}
+		updated := time.Date(2026, 12, 14, 0, 0, 30, 0, time.UTC)
+		f.recordings[index].State = string(recording.StateCompleted)
+		f.recordings[index].Revision = 2
+		f.recordings[index].UpdatedAt = &updated
+		f.recordings[index].Manifest = &recording.Manifest{
+			RecordingID: id,
+			Artifact:    id + ".pcapng",
+			Format:      "pcapng",
+			Bytes:       4096,
+			Packets:     128,
+			FirstPacket: time.Date(2026, 12, 14, 0, 0, 0, 0, time.UTC),
+			LastPacket:  time.Date(2026, 12, 14, 0, 0, 1, 0, time.UTC),
+			Checksum:    recording.Checksum{Algorithm: "sha256", Value: strings.Repeat("a", 64)},
+			Complete:    true,
+		}
+		return f.recordings[index], nil
+	}
+	return gateway.RecordingStatus{}, recording.ErrRecordingNotFound
+}
+
+func (f *fakeBackend) Logs(sinceSeq uint64, severity, component string, limit int) ([]logring.Entry, *uint64) {
+	items := make([]logring.Entry, 0, limit)
+	for _, entry := range f.logs {
+		if entry.Seq <= sinceSeq {
+			continue
+		}
+		if severity != "" && entry.Severity != severity {
+			continue
+		}
+		if component != "" && entry.Component != component {
+			continue
+		}
+		items = append(items, entry)
+		if len(items) == limit {
+			break
+		}
+	}
+	if len(items) == 0 {
+		return items, nil
+	}
+	next := items[len(items)-1].Seq
+	return items, &next
+}
 
 func testServer() (*Server, *fakeBackend) {
 	backend := &fakeBackend{status: gateway.Status{SchemaVersion: 1, State: gateway.StateDisabled, Ready: true}}
@@ -123,22 +197,123 @@ func TestFilterPutIdempotencyAndUnknownFieldRejection(t *testing.T) {
 	}
 }
 
-func TestUnsupportedRecordingsReturnExplicitError(t *testing.T) {
-	server, _ := testServer()
-	request := httptest.NewRequest(http.MethodPost, "/v1/recordings", strings.NewReader(`{"filter":{"rules":[{"protocols":["tcp"]}]},"limits":{}}`))
+func TestTriggeredRecordingStartAndStopSucceed(t *testing.T) {
+	server, backend := testServer()
+	startBody := `{"filter":{"rules":[{"protocols":["udp"]}]},"limits":{"mode":"triggered","trigger":"qa","duration_seconds":30,"ttl_seconds":60}}`
+	request := httptest.NewRequest(http.MethodPost, "/v1/recordings", strings.NewReader(startBody))
 	request.Header.Set("Authorization", "Bearer test-token")
 	request.Header.Set("Idempotency-Key", "record-1")
 	response := httptest.NewRecorder()
 	server.ServeHTTP(response, request)
-	if response.Code != http.StatusNotImplemented {
-		t.Fatalf("status = %d body=%s", response.Code, response.Body.String())
+	if response.Code != http.StatusAccepted {
+		t.Fatalf("start status = %d body=%s", response.Code, response.Body.String())
 	}
-	var envelope errorEnvelope
-	if err := json.Unmarshal(response.Body.Bytes(), &envelope); err != nil {
-		t.Fatalf("decode error envelope: %v", err)
+	var started gateway.RecordingStatus
+	if err := json.Unmarshal(response.Body.Bytes(), &started); err != nil {
+		t.Fatalf("decode recording status: %v", err)
 	}
-	if envelope.Error.Code != "recorder_unavailable" {
-		t.Fatalf("error code = %q", envelope.Error.Code)
+	if started.State != string(recording.StateActive) || started.ID == "" {
+		t.Fatalf("started = %+v", started)
+	}
+
+	stop := httptest.NewRequest(http.MethodPost, "/v1/recordings/"+started.ID+"/stop", nil)
+	stop.Header.Set("Authorization", "Bearer test-token")
+	stop.Header.Set("Idempotency-Key", "record-1-stop")
+	stopResponse := httptest.NewRecorder()
+	server.ServeHTTP(stopResponse, stop)
+	if stopResponse.Code != http.StatusOK {
+		t.Fatalf("stop status = %d body=%s", stopResponse.Code, stopResponse.Body.String())
+	}
+	var stopped gateway.RecordingStatus
+	if err := json.Unmarshal(stopResponse.Body.Bytes(), &stopped); err != nil {
+		t.Fatalf("decode stopped status: %v", err)
+	}
+	if stopped.State != string(recording.StateCompleted) || stopped.Manifest == nil || stopped.Manifest.Packets != 128 {
+		t.Fatalf("stopped = %+v", stopped)
+	}
+	if len(backend.recordings) != 1 {
+		t.Fatalf("backend recordings = %d, want 1", len(backend.recordings))
+	}
+
+	missing := httptest.NewRequest(http.MethodPost, "/v1/recordings/unknown/stop", nil)
+	missing.Header.Set("Authorization", "Bearer test-token")
+	missing.Header.Set("Idempotency-Key", "record-missing")
+	missingResponse := httptest.NewRecorder()
+	server.ServeHTTP(missingResponse, missing)
+	if missingResponse.Code != http.StatusNotFound {
+		t.Fatalf("missing stop status = %d", missingResponse.Code)
+	}
+}
+
+func TestContinuousRecordingIsRejected(t *testing.T) {
+	server, _ := testServer()
+	body := `{"filter":{"rules":[{"protocols":["udp"]}]},"limits":{"mode":"continuous","trigger":"qa","duration_seconds":30,"ttl_seconds":60}}`
+	request := httptest.NewRequest(http.MethodPost, "/v1/recordings", strings.NewReader(body))
+	request.Header.Set("Authorization", "Bearer test-token")
+	request.Header.Set("Idempotency-Key", "record-continuous")
+	response := httptest.NewRecorder()
+	server.ServeHTTP(response, request)
+	if response.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("continuous status = %d body=%s", response.Code, response.Body.String())
+	}
+	if !strings.Contains(response.Body.String(), "continuous_not_supported") {
+		t.Fatalf("continuous body = %s", response.Body.String())
+	}
+}
+
+func TestGetFilterReturns200Or404(t *testing.T) {
+	server, backend := testServer()
+	backend.filters = append(backend.filters, gateway.FilterStatus{ID: "f1", Revision: 1, Version: filter.Version, Hash: "sha256:" + strings.Repeat("b", 64), Rules: 1, UpdatedAt: time.Now().UTC()})
+
+	ok := httptest.NewRequest(http.MethodGet, "/v1/filters/f1", nil)
+	ok.Header.Set("Authorization", "Bearer test-token")
+	okResponse := httptest.NewRecorder()
+	server.ServeHTTP(okResponse, ok)
+	if okResponse.Code != http.StatusOK {
+		t.Fatalf("get filter status = %d body=%s", okResponse.Code, okResponse.Body.String())
+	}
+	if !strings.Contains(okResponse.Body.String(), "\"f1\"") {
+		t.Fatalf("get filter body = %s", okResponse.Body.String())
+	}
+
+	missing := httptest.NewRequest(http.MethodGet, "/v1/filters/nope", nil)
+	missing.Header.Set("Authorization", "Bearer test-token")
+	missingResponse := httptest.NewRecorder()
+	server.ServeHTTP(missingResponse, missing)
+	if missingResponse.Code != http.StatusNotFound {
+		t.Fatalf("missing filter status = %d body=%s", missingResponse.Code, missingResponse.Body.String())
+	}
+}
+
+func TestDiagnosticLogsPageAndValidation(t *testing.T) {
+	server, backend := testServer()
+	backend.logs = append(backend.logs, logring.Entry{Seq: 1, Component: "capture", Severity: "INFO", Code: "STOPPED", Message: "capture gateway stopped", Timestamp: time.Now().UTC()})
+
+	request := httptest.NewRequest(http.MethodGet, "/v1/logs?since_seq=0&limit=10", nil)
+	request.Header.Set("Authorization", "Bearer test-token")
+	response := httptest.NewRecorder()
+	server.ServeHTTP(response, request)
+	if response.Code != http.StatusOK {
+		t.Fatalf("logs status = %d body=%s", response.Code, response.Body.String())
+	}
+	if !strings.Contains(response.Body.String(), "capture gateway stopped") {
+		t.Fatalf("logs body = %s", response.Body.String())
+	}
+
+	bad := httptest.NewRequest(http.MethodGet, "/v1/logs?severity=LOUD", nil)
+	bad.Header.Set("Authorization", "Bearer test-token")
+	badResponse := httptest.NewRecorder()
+	server.ServeHTTP(badResponse, bad)
+	if badResponse.Code != http.StatusBadRequest {
+		t.Fatalf("bad severity status = %d", badResponse.Code)
+	}
+
+	badLimit := httptest.NewRequest(http.MethodGet, "/v1/logs?limit=0", nil)
+	badLimit.Header.Set("Authorization", "Bearer test-token")
+	badLimitResponse := httptest.NewRecorder()
+	server.ServeHTTP(badLimitResponse, badLimit)
+	if badLimitResponse.Code != http.StatusBadRequest {
+		t.Fatalf("bad limit status = %d", badLimitResponse.Code)
 	}
 }
 

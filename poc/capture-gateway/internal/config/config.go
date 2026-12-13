@@ -503,6 +503,19 @@ type AppliedConfig struct {
 	EffectiveProfileSource string          `json:"effective_profile_source"`
 	AppliedAt              time.Time       `json:"applied_at"`
 	Feeds                  []AppliedFeed   `json:"feeds"`
+	Filters                []AppliedFilter `json:"filters"`
+}
+
+// AppliedFilter is the persisted, data-plane-effective filter contract. The
+// capture path only honours filters listed here.
+type AppliedFilter struct {
+	ID        string    `json:"id"`
+	Revision  int64     `json:"revision"`
+	Version   string    `json:"version"`
+	Hash      string    `json:"hash"`
+	Interface string    `json:"interface,omitempty"`
+	Rules     int       `json:"rules"`
+	UpdatedAt time.Time `json:"updated_at"`
 }
 
 type DesiredConfig struct {
@@ -547,6 +560,7 @@ func BuildApplied(cfg Config, resolutions []FanoutResolution, appliedAt time.Tim
 		EffectiveProfileSource: effectiveSource,
 		AppliedAt:              appliedAt.UTC(),
 		Feeds:                  make([]AppliedFeed, 0, len(resolutions)),
+		Filters:                []AppliedFilter{},
 	}
 	for _, resolution := range resolutions {
 		feed := feedsByID[resolution.FeedID]

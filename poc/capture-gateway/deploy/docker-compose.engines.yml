@@ -1,0 +1,45 @@
+# Engine side of the unified capture entry: one container per engine, each with
+# its own AF_PACKET socket on the capture interface. They never join the
+# gateway's fanout groups (99/23/24), because a shared group would hash-split the
+# stream and leave each engine with ~1/N of the traffic.
+#
+# All three images must be pinned by digest. Set them from images.json:
+#   SURICATA_IMAGE=ghcr.io/<owner>/xbits-ntm/suricata@sha256:<digest>
+#   ZEEK_IMAGE=ghcr.io/<owner>/xbits-ntm/zeek@sha256:<digest>
+#   NDPI_IMAGE=ghcr.io/<owner>/xbits-ntm/ndpi@sha256:<digest>
+#
+# Suricata and nDPI digests are pending the owner/PM decision recorded in
+# deploy/images.json; the Zeek upstream digest is verified there. No floating
+# tags and no "latest" are allowed: an unset variable must fail the deployment.
+services:
+  suricata:
+    image: ${SURICATA_IMAGE:?SURICATA_IMAGE must be pinned by digest}
+    container_name: nsm-suricata
+    network_mode: host
+    cap_add: [NET_RAW, NET_ADMIN]
+    restart: unless-stopped
+    command: ["-i", "${CAPTURE_IFACE:-poc1}"]
+    volumes:
+      - /var/log/suricata:/var/log/suricata
+      - /etc/suricata:/etc/suricata:ro
+
+  zeek:
+    image: ${ZEEK_IMAGE:?ZEEK_IMAGE must be pinned by digest}
+    container_name: nsm-zeek
+    network_mode: host
+    cap_add: [NET_RAW]
+    restart: unless-stopped
+    command: ["-i", "${CAPTURE_IFACE:-poc1}", "local"]
+    volumes:
+      - /opt/zeek/logs:/opt/zeek/logs
+      - /opt/zeek/share/zeek/site:/opt/zeek/share/zeek/site:ro
+
+  ndpi:
+    image: ${NDPI_IMAGE:?NDPI_IMAGE must be pinned by digest}
+    container_name: nsm-ndpi
+    network_mode: host
+    cap_add: [NET_RAW]
+    restart: unless-stopped
+    command: ["-i", "${CAPTURE_IFACE:-poc1}", "-q", "-C", "/out/flows.csv"]
+    volumes:
+      - /var/log/ndpi:/out

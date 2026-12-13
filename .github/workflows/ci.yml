@@ -123,10 +123,18 @@ jobs:
         run: |
           set -euo pipefail
           artifact_name="capture-gateway-linux-amd64-${BUILD_SHA}"
+          built_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
           mkdir -p dist/artifact
           cp dist/capture-gateway dist/artifact/capture-gateway
+          # Operator assets travel with the binary so QA never needs a second
+          # download to reproduce the P0 matrix.
+          cp deploy/config.example.json dist/artifact/config.example.json
+          cp deploy/docker-compose.engines.yml dist/artifact/docker-compose.engines.yml
+          cp deploy/images.json dist/artifact/images.json
+          cp harness/scripts/p0-functional-check.sh dist/artifact/p0-functional-check.sh
+          chmod +x dist/artifact/p0-functional-check.sh
           tar -czf dist/capture-gateway-linux-amd64.tar.gz \
-            -C dist/artifact capture-gateway
+            -C dist/artifact .
           binary_sha256="$(sha256sum dist/artifact/capture-gateway | awk '{print $1}')"
           archive_sha256="$(sha256sum dist/capture-gateway-linux-amd64.tar.gz | awk '{print $1}')"
           printf '%s  %s\n' "$binary_sha256" capture-gateway > dist/capture-gateway.sha256
@@ -138,6 +146,7 @@ jobs:
             "  \"head_sha\": \"${BUILD_SHA}\"," \
             "  \"github_event_sha\": \"${GITHUB_SHA}\"," \
             "  \"run_id\": \"${RUN_ID}\"," \
+            "  \"built_at\": \"${built_at}\"," \
             "  \"version\": \"${VERSION}\"," \
             '  "go_version": "1.27.5",' \
             '  "goos": "linux",' \
@@ -156,6 +165,7 @@ jobs:
             echo "- head_sha: \`${BUILD_SHA}\`"
             echo "- github_event_sha: \`${GITHUB_SHA}\` (event ref only; not a tested-merge claim)"
             echo "- run_id: \`${RUN_ID}\`"
+            echo "- built_at: \`${built_at}\`"
             echo "- version: \`${VERSION}\`"
             echo "- binary_sha256: \`${binary_sha256}\`"
             echo "- archive_sha256: \`${archive_sha256}\`"
@@ -171,6 +181,10 @@ jobs:
             poc/capture-gateway/dist/capture-gateway-linux-amd64.tar.gz
             poc/capture-gateway/dist/capture-gateway-linux-amd64.tar.gz.sha256
             poc/capture-gateway/dist/build-manifest.json
+            poc/capture-gateway/dist/artifact/images.json
+            poc/capture-gateway/dist/artifact/docker-compose.engines.yml
+            poc/capture-gateway/dist/artifact/config.example.json
+            poc/capture-gateway/dist/artifact/p0-functional-check.sh
           if-no-files-found: error
           retention-days: 14
 
@@ -195,6 +209,15 @@ jobs:
           curl --fail --silent http://127.0.0.1:18081/v1/capture | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["service"]["state"] == "DISABLED"'
           curl --fail --silent http://127.0.0.1:18081/v1/capture/capabilities | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["fanout"]["cross_engine_fanout"] is False'
           curl --fail --silent http://127.0.0.1:18081/v1/metrics | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["capture"]["n_written"] is None'
+
+      - name: Run P0 functional matrix on an isolated veth
+        working-directory: poc/capture-gateway
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends tcpreplay tcpdump
+          sudo bash harness/scripts/p0-functional-check.sh \
+            ./dist/capture-gateway testdata/fixed-64b.pcap /var/tmp/p0-functional-check
 
       - name: Validate harness fixture
         working-directory: poc/capture-gateway

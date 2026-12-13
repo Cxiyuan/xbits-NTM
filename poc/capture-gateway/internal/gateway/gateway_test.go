@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"context"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -10,8 +11,10 @@ import (
 	"github.com/Cxiyuan/xbits-NTM/poc/capture-gateway/internal/config"
 	"github.com/Cxiyuan/xbits-NTM/poc/capture-gateway/internal/consumer"
 	"github.com/Cxiyuan/xbits-NTM/poc/capture-gateway/internal/feed"
+	"github.com/Cxiyuan/xbits-NTM/poc/capture-gateway/internal/filter"
 	"github.com/Cxiyuan/xbits-NTM/poc/capture-gateway/internal/metrics"
 	"github.com/Cxiyuan/xbits-NTM/poc/capture-gateway/internal/reconciliation"
+	"github.com/Cxiyuan/xbits-NTM/poc/capture-gateway/internal/recording"
 	"github.com/Cxiyuan/xbits-NTM/poc/capture-gateway/internal/source"
 )
 
@@ -588,4 +591,196 @@ func containsString(values []string, target string) bool {
 		}
 	}
 	return false
+}
+
+func newReplayGateway(t *testing.T) *Gateway {
+	t.Helper()
+	cfg := config.Default()
+	cfg.Capture.Backend = config.SourcePCAP
+	cfg.Capture.Profile = config.ProfileMock
+	cfg.Capture.ReplayPath = filepath.Join("..", "..", "testdata", "fixed-64b.pcap")
+	service, err := New(Options{Config: cfg, SourceMode: config.SourcePCAP})
+	if err != nil {
+		t.Fatalf("new gateway: %v", err)
+	}
+	return service
+}
+
+// TestDataPlaneFilterDropsEveryFrameWhenNothingMatches proves the filter runs on
+// the capture path: a filter that cannot match the replayed UDP flows leaves
+// every feed with zero frames while the filtered_out counter equals every copy
+// the sources delivered.
+func TestDataPlaneFilterDropsEveryFrameWhenNothingMatches(t *testing.T) {
+	service := newReplayGateway(t)
+	if _, err := service.ApplyFilter(context.Background(), "deny-all", filter.Spec{
+		Rules: []filter.Rule{{Protocols: []string{"tcp"}}},
+	}); err != nil {
+		t.Fatalf("apply filter: %v", err)
+	}
+	if err := service.Start(context.Background()); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	time.Sleep(500 * time.Millisecond)
+	metrics := service.Metrics()
+	status := service.Status()
+	service.Stop()
+	if got := metrics.Capture.NIngested.Value(); got != 0 {
+		t.Fatalf("n_ingested = %d, want 0 with a match-nothing filter", got)
+	}
+	for _, item := range status.Feeds {
+		if item.Snapshot.FeedID == config.EngineRecorder {
+			continue
+		}
+		if item.Snapshot.NReceived != 0 {
+			t.Fatalf("feed %s n_received = %d, want 0 with a match-nothing filter", item.Snapshot.FeedID, item.Snapshot.NReceived)
+		}
+	}
+	if !metrics.Capture.FilteredOut.IsKnown() || metrics.Capture.FilteredOut.Value() != 3*128 {
+		t.Fatalf("filtered_out = %+v, want %d (three feed copies filtered)", metrics.Capture.FilteredOut, 3*128)
+	}
+}
+
+// TestDataPlaneFilterForwardsOnlyMatchingFrames is the match-some counterpart:
+// a filter that matches the whole exported flow set forwards 100% of the copies
+// and filters nothing out.
+func TestDataPlaneFilterForwardsOnlyMatchingFrames(t *testing.T) {
+	service := newReplayGateway(t)
+	if _, err := service.ApplyFilter(context.Background(), "allow-udp-9000", filter.Spec{
+		Rules: []filter.Rule{{Protocols: []string{"udp"}, DstPorts: []string{"9000"}}},
+	}); err != nil {
+		t.Fatalf("apply filter: %v", err)
+	}
+	if err := service.Start(context.Background()); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		metrics := service.Metrics()
+		if metrics.Capture.NIngested.IsKnown() && metrics.Capture.NIngested.Value() >= 3*128 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("matching filter did not forward every frame: %+v", metrics.Capture)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	metrics := service.Metrics()
+	status := service.Status()
+	service.Stop()
+	if got := metrics.Capture.NReceived.Value(); got != 3*128 {
+		t.Fatalf("source-side n_received = %d, want %d", got, 3*128)
+	}
+	for _, item := range status.Feeds {
+		if item.Snapshot.FeedID == config.EngineRecorder {
+			continue
+		}
+		if item.Snapshot.NReceived != 128 {
+			t.Fatalf("feed %s n_received = %d, want 128 with a matching filter", item.Snapshot.FeedID, item.Snapshot.NReceived)
+		}
+	}
+	if metrics.Capture.FilteredOut.IsKnown() && metrics.Capture.FilteredOut.Value() != 0 {
+		t.Fatalf("filtered_out = %d, want 0", metrics.Capture.FilteredOut.Value())
+	}
+}
+
+// TestAppliedConfigCarriesFilters keeps the persisted contract honest: an
+// applied filter must be visible in applied-config.json, not only in memory.
+func TestAppliedConfigCarriesFilters(t *testing.T) {
+	dir := t.TempDir()
+	service := newReplayGateway(t)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	service.stateDir = dir
+	status, err := service.ApplyFilter(context.Background(), "f1", filter.Spec{
+		Rules: []filter.Rule{{SrcCIDRs: []string{"10.0.0.1/32"}}},
+	})
+	if err != nil {
+		t.Fatalf("apply filter: %v", err)
+	}
+	if status.Revision != 1 {
+		t.Fatalf("revision = %d, want 1", status.Revision)
+	}
+	applied := service.Status().AppliedConfig
+	if len(applied.Filters) != 1 || applied.Filters[0].ID != "f1" {
+		t.Fatalf("applied filters = %+v, want the f1 filter", applied.Filters)
+	}
+	payload, err := os.ReadFile(filepath.Join(dir, "applied-config.json"))
+	if err != nil {
+		t.Fatalf("read applied config: %v", err)
+	}
+	if !strings.Contains(string(payload), "\"filters\"") || !strings.Contains(string(payload), "\"f1\"") {
+		t.Fatalf("applied-config.json does not carry the filter: %s", payload)
+	}
+	if item, exists := service.GetFilter("f1"); !exists || item.Hash == "" {
+		t.Fatalf("GetFilter = %+v exists=%v", item, exists)
+	}
+	if _, exists := service.GetFilter("missing"); exists {
+		t.Fatal("GetFilter reported a filter that was never applied")
+	}
+}
+
+// TestRecordingTapsExactlyOneCopyPerFrame guards the recorder against writing
+// one copy per feed: three feeds share one post-filter stream, so the artifact
+// must hold one packet per captured frame.
+func TestRecordingTapsExactlyOneCopyPerFrame(t *testing.T) {
+	dir := t.TempDir()
+	cfg := config.Default()
+	cfg.Capture.Backend = config.SourcePCAP
+	cfg.Capture.Profile = config.ProfileMock
+	cfg.Capture.ReplayPath = filepath.Join("..", "..", "testdata", "fixed-64b.pcap")
+	cfg.Recording.Directory = filepath.Join(dir, "rec")
+	service, err := New(Options{Config: cfg, SourceMode: config.SourcePCAP})
+	if err != nil {
+		t.Fatalf("new gateway: %v", err)
+	}
+	if _, err := service.ApplyFilter(context.Background(), "allow-udp", filter.Spec{
+		Rules: []filter.Rule{{Protocols: []string{"udp"}}},
+	}); err != nil {
+		t.Fatalf("apply filter: %v", err)
+	}
+	duration := uint64(60)
+	ttl := uint64(300)
+	if _, err := service.StartRecording(context.Background(), "rec-tap", nil, recording.Limits{
+		Mode: recording.ModeTriggered, Trigger: "unit-test", DurationSeconds: &duration, TTLSeconds: ttl,
+	}); err != nil {
+		t.Fatalf("start recording: %v", err)
+	}
+	if err := service.Start(context.Background()); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		metrics := service.Metrics()
+		if metrics.Capture.NIngested.IsKnown() && metrics.Capture.NIngested.Value() >= 3*128 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("replay did not finish under a recording: %+v", metrics.Capture)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	time.Sleep(100 * time.Millisecond)
+	status, err := service.StopRecording("rec-tap")
+	if err != nil {
+		t.Fatalf("stop recording: %v", err)
+	}
+	service.Stop()
+	if status.Manifest == nil {
+		t.Fatalf("recording status = %+v, want a manifest", status)
+	}
+	if status.Manifest.Packets != 128 {
+		t.Fatalf("recorded packets = %d, want 128 (one copy per frame)", status.Manifest.Packets)
+	}
+	if status.Manifest.Format != "pcapng" || !status.Manifest.Complete {
+		t.Fatalf("manifest = %+v", status.Manifest)
+	}
+	artifact := filepath.Join(cfg.Recording.Directory, "rec-tap.pcapng")
+	payload, err := os.ReadFile(artifact)
+	if err != nil {
+		t.Fatalf("read artifact: %v", err)
+	}
+	if len(payload) < 64 || payload[0] != 0x0a || payload[1] != 0x0d || payload[2] != 0x0d || payload[3] != 0x0a {
+		t.Fatalf("artifact does not start with a pcapng section header")
+	}
 }

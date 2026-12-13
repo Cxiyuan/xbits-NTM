@@ -20,8 +20,10 @@ import (
 	"github.com/Cxiyuan/xbits-NTM/poc/capture-gateway/internal/fanout"
 	"github.com/Cxiyuan/xbits-NTM/poc/capture-gateway/internal/feed"
 	"github.com/Cxiyuan/xbits-NTM/poc/capture-gateway/internal/filter"
+	"github.com/Cxiyuan/xbits-NTM/poc/capture-gateway/internal/logring"
 	"github.com/Cxiyuan/xbits-NTM/poc/capture-gateway/internal/metrics"
 	"github.com/Cxiyuan/xbits-NTM/poc/capture-gateway/internal/reconciliation"
+	"github.com/Cxiyuan/xbits-NTM/poc/capture-gateway/internal/recording"
 	"github.com/Cxiyuan/xbits-NTM/poc/capture-gateway/internal/source"
 )
 
@@ -90,7 +92,76 @@ type Gateway struct {
 	filters        map[string]FilterStatus
 	filterRevision int64
 
+	compiledMu       sync.RWMutex
+	compiledFilters  []compiledFilter
+	compiledByID     map[string]*filter.Compiled
+	filterSetVersion uint64
+
+	logs          *logring.Ring
+	recorder      *recording.Recorder
+	recordTapFeed string
+
 	cancel context.CancelFunc
+}
+
+// compiledFilter binds one applied filter revision to its compiled matcher.
+// The capture path swaps the whole slice atomically so a PUT never races a
+// running feed.
+
+type compiledFilter struct {
+	id       string
+	compiled *filter.Compiled
+}
+
+func (g *Gateway) loadCompiledFilters() []compiledFilter {
+	g.compiledMu.RLock()
+	defer g.compiledMu.RUnlock()
+	if len(g.compiledFilters) == 0 {
+		return nil
+	}
+	copied := make([]compiledFilter, len(g.compiledFilters))
+	copy(copied, g.compiledFilters)
+	return copied
+}
+
+func (g *Gateway) storeCompiledFilters(items []compiledFilter) {
+	g.compiledMu.Lock()
+	g.compiledFilters = items
+	g.filterSetVersion++
+	g.compiledMu.Unlock()
+}
+
+// frameAllowed applies the data-plane filter. With no filters configured every
+// frame is forwarded so existing deployments keep their behaviour; as soon as
+// one filter exists, a frame must match at least one of them.
+func (g *Gateway) frameAllowed(iface string, data []byte) bool {
+	items := g.loadCompiledFilters()
+	if len(items) == 0 {
+		return true
+	}
+	tuple := filter.Decode(data)
+	tuple.Interface = iface
+	for _, item := range items {
+		if item.compiled != nil && item.compiled.Match(tuple) {
+			return true
+		}
+	}
+	return false
+}
+
+// LogEventRecords a diagnostic event into the bounded ring and the process log.
+func (g *Gateway) LogEvent(severity, component, code, message, requestID string, feedID, recordingID *string) {
+	if g.logs != nil {
+		g.logs.Add(severity, component, code, message, requestID, feedID, recordingID)
+	}
+	switch strings.ToUpper(severity) {
+	case "ERROR", "CRITICAL":
+		slog.Error(message, "component", component, "code", code, "request_id", requestID)
+	case "WARN":
+		slog.Warn(message, "component", component, "code", code, "request_id", requestID)
+	default:
+		slog.Info(message, "component", component, "code", code, "request_id", requestID)
+	}
 }
 
 type CaptureStatus struct {
@@ -142,11 +213,20 @@ type Status struct {
 }
 
 type RecordingStatus struct {
-	ID        string     `json:"id"`
-	State     string     `json:"state"`
-	Revision  int64      `json:"revision"`
-	UpdatedAt *time.Time `json:"updated_at"`
-	Error     string     `json:"error,omitempty"`
+	ID        string               `json:"id"`
+	State     string               `json:"state"`
+	Revision  int64                `json:"revision"`
+	UpdatedAt *time.Time           `json:"updated_at"`
+	Manifest  *recording.Manifest  `json:"manifest,omitempty"`
+	Artifact  *LocalArtifactStatus `json:"artifact,omitempty"`
+	Error     string               `json:"error,omitempty"`
+}
+
+// LocalArtifactStatus describes the on-disk pcapng produced by a recording.
+type LocalArtifactStatus struct {
+	Path    string `json:"path"`
+	Bytes   uint64 `json:"bytes"`
+	Packets uint64 `json:"packets"`
 }
 
 type SourceCapability struct {
@@ -312,6 +392,7 @@ func New(options Options) (*Gateway, error) {
 		version:         options.Version,
 		commit:          options.Commit,
 		filters:         make(map[string]FilterStatus),
+		logs:            logring.New(512),
 		consumers:       make(map[string]*consumer.MockConsumer, len(resolutions)),
 		consumerOptions: consumerOptions,
 		registry:        registry,
@@ -320,6 +401,19 @@ func New(options Options) (*Gateway, error) {
 		runState:        runStateForMode(mode),
 		offeredSource:   offeredSourceForMode(mode),
 		runMarker:       fmt.Sprintf("run-%d", now.UnixNano()),
+	}
+	if strings.TrimSpace(cfg.Recording.Directory) != "" {
+		recorder, err := recording.NewRecorder(
+			cfg.Recording.Directory,
+			cfg.Recording.MaxConcurrent,
+			cfg.Limits.MaxRecordings,
+			uint32(cfg.Recording.DefaultSnaplen),
+			uint64(cfg.Recording.MaxArtifactBytes),
+		)
+		if err != nil {
+			return nil, err
+		}
+		gateway.recorder = recorder
 	}
 	for _, resolution := range resolutions {
 		item, err := feed.New(resolution.FeedID, queueCapacityFor(cfg, resolution.FeedID))
@@ -331,6 +425,14 @@ func New(options Options) (*Gateway, error) {
 		gateway.resolutions[resolution.FeedID] = resolution
 	}
 	sort.Strings(gateway.feedOrder)
+	// Recording taps exactly one feed per capture interface; every feed receives
+	// the same post-filter stream, so tapping all of them would write 3x copies.
+	for _, feedID := range gateway.feedOrder {
+		if gateway.resolutions[feedID].Engine != config.EngineRecorder {
+			gateway.recordTapFeed = feedID
+			break
+		}
+	}
 	return gateway, nil
 }
 
@@ -390,7 +492,24 @@ func (g *Gateway) Start(ctx context.Context) error {
 
 	if g.sourceMode == config.SourceDisabled {
 		g.setState(StateDisabled, nil)
+		g.LogEvent("INFO", "capture", "DISABLED", "capture gateway started with capture disabled", "", nil, nil)
 		return nil
+	}
+	if g.recorder != nil {
+		g.wg.Add(1)
+		go func() {
+			defer g.wg.Done()
+			ticker := time.NewTicker(time.Second)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-runContext.Done():
+					return
+				case <-ticker.C:
+					g.recorder.Expire()
+				}
+			}
+		}()
 	}
 	slog.Info("stream stats sampling",
 		"interval_seconds", streamStatsInterval.Seconds(),
@@ -508,7 +627,24 @@ func (g *Gateway) runStream(ctx context.Context, item *feed.Feed, stream source.
 			item.Fail(fmt.Errorf("source stream: %w", err))
 			return
 		}
+		iface := interfaceFor(g.cfg, item.ID())
+		if !g.frameAllowed(iface, frame.Data) {
+			// Data-plane filter: the frame is counted as filtered out and never
+			// reaches any feed, feed counter, or recording.
+			g.recordCapture(func(capture *metrics.Capture) {
+				capture.FilteredOut.Add(1)
+			})
+			continue
+		}
+		// Counted only after the data-plane filter, so a per-feed n_received of
+		// zero is the machine-checkable proof that a match-nothing filter
+		// forwarded nothing.
 		item.RecordReceived()
+		if g.recorder != nil && item.ID() == g.recordTapFeed {
+			// Tap a single feed: all engine feeds share the same post-filter
+			// stream, so tapping each of them would triple every packet.
+			g.recorder.WriteFrame(iface, frame.Timestamp, frame.Data)
+		}
 		// n_sent comes from source-side offered counters only.  If a source
 		// cannot expose offered frames, n_sent stays null/UNKNOWN; it is never
 		// synthesized from n_received.
@@ -734,6 +870,7 @@ func (g *Gateway) Stop() {
 	cancel := g.cancel
 	g.state = StateStopping
 	g.mu.Unlock()
+	g.LogEvent("INFO", "capture", "STOPPING", "capture gateway stopping", "", nil, nil)
 	if cancel != nil {
 		cancel()
 	}
@@ -742,12 +879,26 @@ func (g *Gateway) Stop() {
 	for _, item := range g.feeds {
 		item.Stop()
 	}
+	if g.recorder != nil {
+		for _, item := range g.recorder.List() {
+			if item.State != recording.StateActive && item.State != recording.StateArming {
+				continue
+			}
+			recordingID := item.ID
+			if _, err := g.recorder.Stop(item.ID); err != nil {
+				g.LogEvent("ERROR", "recording", "RECORDING_STOP_FAILED", err.Error(), "", nil, &recordingID)
+				continue
+			}
+			g.LogEvent("INFO", "recording", "RECORDING_STOPPED", "recording finalized during shutdown", "", nil, &recordingID)
+		}
+	}
 	if g.registry != nil {
 		for feedID := range g.feeds {
 			g.registry.Release(feedID)
 		}
 	}
 	g.setState(StateStopped, nil)
+	g.LogEvent("INFO", "capture", "STOPPED", "capture gateway stopped", "", nil, nil)
 }
 
 func (g *Gateway) Ready() bool {
@@ -815,6 +966,34 @@ func (g *Gateway) Status() Status {
 	}
 	g.filtersMu.RUnlock()
 	sort.Slice(status.Filters, func(i, j int) bool { return status.Filters[i].ID < status.Filters[j].ID })
+	if g.recorder != nil {
+		for _, item := range g.recorder.List() {
+			status.Recordings = append(status.Recordings, recordingStatusFrom(item))
+		}
+	}
+	return status
+}
+
+func recordingStatusFrom(item recording.Snapshot) RecordingStatus {
+	updated := item.UpdatedAt
+	status := RecordingStatus{
+		ID:        item.ID,
+		State:     string(item.State),
+		Revision:  item.Revision,
+		UpdatedAt: &updated,
+		Error:     item.Error,
+	}
+	if item.Manifest != nil {
+		manifest := *item.Manifest
+		status.Manifest = &manifest
+	}
+	if item.Path != "" {
+		status.Artifact = &LocalArtifactStatus{
+			Path:    item.Path,
+			Bytes:   item.Bytes,
+			Packets: item.Packets,
+		}
+	}
 	return status
 }
 
@@ -1258,7 +1437,115 @@ func (g *Gateway) ApplyFilter(_ context.Context, id string, spec filter.Spec) (F
 		UpdatedAt: time.Now().UTC(),
 	}
 	g.filters[id] = status
+	compiledItems := make([]compiledFilter, 0, len(g.compiledByID)+1)
+	if g.compiledByID == nil {
+		g.compiledByID = make(map[string]*filter.Compiled, len(g.filters))
+	}
+	g.compiledByID[id] = compiled
+	for filterID, item := range g.compiledByID {
+		compiledItems = append(compiledItems, compiledFilter{id: filterID, compiled: item})
+	}
+	sort.Slice(compiledItems, func(i, j int) bool { return compiledItems[i].id < compiledItems[j].id })
+	g.storeCompiledFilters(compiledItems)
+
+	appliedFilters := make([]config.AppliedFilter, 0, len(g.filters))
+	for _, item := range g.filters {
+		appliedFilters = append(appliedFilters, config.AppliedFilter{
+			ID:        item.ID,
+			Revision:  item.Revision,
+			Version:   item.Version,
+			Hash:      item.Hash,
+			Interface: item.Interface,
+			Rules:     item.Rules,
+			UpdatedAt: item.UpdatedAt,
+		})
+	}
+	sort.Slice(appliedFilters, func(i, j int) bool { return appliedFilters[i].ID < appliedFilters[j].ID })
+	g.mu.Lock()
+	g.applied.Filters = appliedFilters
+	applied := g.applied
+	stateDir := g.stateDir
+	g.mu.Unlock()
+	if err := config.WriteApplied(stateDir, applied); err != nil {
+		slog.Error("persist applied filters", "error", err)
+	}
+	g.LogEvent("INFO", "filter", "FILTER_APPLIED", fmt.Sprintf("filter %s applied (revision %d, rules %d) to the capture path", id, status.Revision, status.Rules), "", nil, nil)
 	return status, nil
+}
+
+// GetFilter returns one applied filter by ID.
+func (g *Gateway) GetFilter(id string) (FilterStatus, bool) {
+	g.filtersMu.RLock()
+	defer g.filtersMu.RUnlock()
+	item, exists := g.filters[id]
+	return item, exists
+}
+
+// ListRecordings returns every recording task, including finished ones.
+func (g *Gateway) ListRecordings() []RecordingStatus {
+	if g.recorder == nil {
+		return []RecordingStatus{}
+	}
+	items := g.recorder.List()
+	statuses := make([]RecordingStatus, 0, len(items))
+	for _, item := range items {
+		statuses = append(statuses, recordingStatusFrom(item))
+	}
+	return statuses
+}
+
+// StartRecording opens a triggered temporary recording. The recording is a
+// data-plane tap after the configured filters, so it writes exactly the frames
+// the feeds receive.
+func (g *Gateway) StartRecording(_ context.Context, id string, spec *filter.Spec, limits recording.Limits) (RecordingStatus, error) {
+	if g.recorder == nil {
+		return RecordingStatus{}, errors.New("recording is not configured")
+	}
+	if strings.TrimSpace(id) == "" {
+		return RecordingStatus{}, errors.New("recording id is required")
+	}
+	var compiled *filter.Compiled
+	if spec != nil {
+		if len(spec.Rules) == 0 {
+			return RecordingStatus{}, errors.New("recording filter must contain at least one rule")
+		}
+		var err error
+		compiled, err = filter.Compile(*spec)
+		if err != nil {
+			return RecordingStatus{}, err
+		}
+	}
+	snapshot, err := g.recorder.Start(id, limits, compiled)
+	if err != nil {
+		return RecordingStatus{}, err
+	}
+	g.LogEvent("INFO", "recording", "RECORDING_STARTED", fmt.Sprintf("recording %s started on %s", id, snapshot.Path), "", nil, &id)
+	return recordingStatusFrom(snapshot), nil
+}
+
+// StopRecording finalizes one recording and returns its manifest.
+func (g *Gateway) StopRecording(id string) (RecordingStatus, error) {
+	if g.recorder == nil {
+		return RecordingStatus{}, recording.ErrRecordingNotFound
+	}
+	snapshot, err := g.recorder.Stop(id)
+	if err != nil {
+		if errors.Is(err, recording.ErrRecordingNotFound) {
+			return RecordingStatus{}, err
+		}
+		g.LogEvent("ERROR", "recording", "RECORDING_STOP_FAILED", err.Error(), "", nil, &id)
+		return recordingStatusFrom(snapshot), err
+	}
+	g.LogEvent("INFO", "recording", "RECORDING_STOPPED", fmt.Sprintf("recording %s finalized", id), "", nil, &id)
+	return recordingStatusFrom(snapshot), nil
+}
+
+// Logs pages the bounded diagnostic ring.
+func (g *Gateway) Logs(sinceSeq uint64, severity, component string, limit int) ([]logring.Entry, *uint64) {
+	if g.logs == nil {
+		return []logring.Entry{}, nil
+	}
+	return g.logs.Query(sinceSeq, severity, component, limit)
 }
 
 func (g *Gateway) ListFilters() []FilterStatus {

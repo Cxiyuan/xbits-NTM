@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -22,6 +23,8 @@ import (
 	"github.com/Cxiyuan/xbits-NTM/poc/capture-gateway/internal/config"
 	"github.com/Cxiyuan/xbits-NTM/poc/capture-gateway/internal/filter"
 	"github.com/Cxiyuan/xbits-NTM/poc/capture-gateway/internal/gateway"
+	"github.com/Cxiyuan/xbits-NTM/poc/capture-gateway/internal/logring"
+	"github.com/Cxiyuan/xbits-NTM/poc/capture-gateway/internal/recording"
 )
 
 const maxFilterBody = 1 << 20
@@ -32,7 +35,12 @@ type Backend interface {
 	DesiredConfig() config.DesiredConfig
 	Metrics() gateway.MetricsView
 	ApplyFilter(context.Context, string, filter.Spec) (gateway.FilterStatus, error)
+	GetFilter(string) (gateway.FilterStatus, bool)
 	ListFilters() []gateway.FilterStatus
+	ListRecordings() []gateway.RecordingStatus
+	StartRecording(context.Context, string, *filter.Spec, recording.Limits) (gateway.RecordingStatus, error)
+	StopRecording(string) (gateway.RecordingStatus, error)
+	Logs(sinceSeq uint64, severity, component string, limit int) ([]logring.Entry, *uint64)
 }
 
 type Server struct {
@@ -107,10 +115,13 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /v1/feeds/{id}", s.feed)
 	s.mux.HandleFunc("POST /v1/feeds/{id}/restart", s.restartFeed)
 	s.mux.HandleFunc("GET /v1/filters", s.filters)
+	s.mux.HandleFunc("GET /v1/filters/{id}", s.filter)
 	s.mux.HandleFunc("PUT /v1/filters/{id}", s.putFilter)
 	s.mux.HandleFunc("GET /v1/recordings", s.recordings)
 	s.mux.HandleFunc("POST /v1/recordings", s.startRecording)
 	s.mux.HandleFunc("GET /v1/recordings/{id}", s.recording)
+	s.mux.HandleFunc("POST /v1/recordings/{id}/stop", s.stopRecording)
+	s.mux.HandleFunc("GET /v1/logs", s.logs)
 	s.mux.HandleFunc("GET /v1/metrics", s.metrics)
 }
 
@@ -189,6 +200,16 @@ func (s *Server) filters(writer http.ResponseWriter, _ *http.Request) {
 	writeJSON(writer, http.StatusOK, itemsResponse[gateway.FilterStatus]{Items: s.backend.ListFilters()})
 }
 
+func (s *Server) filter(writer http.ResponseWriter, request *http.Request) {
+	id := request.PathValue("id")
+	item, exists := s.backend.GetFilter(id)
+	if !exists {
+		writeError(writer, request, request.Header.Get("X-Request-ID"), http.StatusNotFound, "filter_not_found", "filter does not exist")
+		return
+	}
+	writeJSON(writer, http.StatusOK, item)
+}
+
 func (s *Server) putFilter(writer http.ResponseWriter, request *http.Request) {
 	if !s.requireIdempotency(writer, request) {
 		return
@@ -235,18 +256,115 @@ func (s *Server) putFilter(writer http.ResponseWriter, request *http.Request) {
 }
 
 func (s *Server) recordings(writer http.ResponseWriter, _ *http.Request) {
-	writeJSON(writer, http.StatusOK, itemsResponse[gateway.RecordingStatus]{Items: s.backend.Status().Recordings})
+	writeJSON(writer, http.StatusOK, itemsResponse[gateway.RecordingStatus]{Items: s.backend.ListRecordings()})
+}
+
+// recordingRequest mirrors the frozen RecordingRequest contract: a structured
+// filter plus triggered-recording limits.
+type recordingRequest struct {
+	Filter *filter.Spec      `json:"filter"`
+	Limits *recording.Limits `json:"limits"`
 }
 
 func (s *Server) startRecording(writer http.ResponseWriter, request *http.Request) {
 	if !s.requireIdempotency(writer, request) {
 		return
 	}
-	writeError(writer, request, request.Header.Get("X-Request-ID"), http.StatusNotImplemented, "recorder_unavailable", "temporary recording is not implemented in P0")
+	body, err := io.ReadAll(http.MaxBytesReader(writer, request.Body, maxFilterBody))
+	if err != nil {
+		writeError(writer, request, request.Header.Get("X-Request-ID"), http.StatusBadRequest, "invalid_body", err.Error())
+		return
+	}
+	decoder := json.NewDecoder(bytes.NewReader(body))
+	decoder.DisallowUnknownFields()
+	var payload recordingRequest
+	if err := decoder.Decode(&payload); err != nil {
+		writeError(writer, request, request.Header.Get("X-Request-ID"), http.StatusBadRequest, "invalid_json", err.Error())
+		return
+	}
+	if err := ensureNoTrailingJSON(decoder); err != nil {
+		writeError(writer, request, request.Header.Get("X-Request-ID"), http.StatusBadRequest, "invalid_json", err.Error())
+		return
+	}
+	if payload.Limits == nil {
+		writeError(writer, request, request.Header.Get("X-Request-ID"), http.StatusBadRequest, "invalid_body", "limits is required")
+		return
+	}
+	if payload.Limits.Mode == recording.ModeContinuous {
+		writeError(writer, request, request.Header.Get("X-Request-ID"), http.StatusUnprocessableEntity, "continuous_not_supported", recording.ErrContinuousNotSupported.Error())
+		return
+	}
+	id := newRecordingID()
+	status, err := s.backend.StartRecording(request.Context(), id, payload.Filter, *payload.Limits)
+	if err != nil {
+		code := "invalid_recording"
+		if errors.Is(err, recording.ErrConcurrencyLimit) {
+			code = "recording_limit_reached"
+		}
+		writeError(writer, request, request.Header.Get("X-Request-ID"), http.StatusUnprocessableEntity, code, err.Error())
+		return
+	}
+	writeJSON(writer, http.StatusAccepted, status)
 }
 
 func (s *Server) recording(writer http.ResponseWriter, request *http.Request) {
+	id := request.PathValue("id")
+	for _, item := range s.backend.ListRecordings() {
+		if item.ID != id {
+			continue
+		}
+		writeJSON(writer, http.StatusOK, item)
+		return
+	}
 	writeError(writer, request, request.Header.Get("X-Request-ID"), http.StatusNotFound, "recording_not_found", "recording does not exist")
+}
+
+func (s *Server) stopRecording(writer http.ResponseWriter, request *http.Request) {
+	if !s.requireIdempotency(writer, request) {
+		return
+	}
+	id := request.PathValue("id")
+	status, err := s.backend.StopRecording(id)
+	if err != nil {
+		if errors.Is(err, recording.ErrRecordingNotFound) {
+			writeError(writer, request, request.Header.Get("X-Request-ID"), http.StatusNotFound, "recording_not_found", "recording does not exist")
+			return
+		}
+		writeError(writer, request, request.Header.Get("X-Request-ID"), http.StatusUnprocessableEntity, "recording_stop_failed", err.Error())
+		return
+	}
+	writeJSON(writer, http.StatusOK, status)
+}
+
+func (s *Server) logs(writer http.ResponseWriter, request *http.Request) {
+	query := request.URL.Query()
+	sinceSeq := uint64(0)
+	if raw := strings.TrimSpace(query.Get("since_seq")); raw != "" {
+		value, err := strconv.ParseUint(raw, 10, 64)
+		if err != nil {
+			writeError(writer, request, request.Header.Get("X-Request-ID"), http.StatusBadRequest, "invalid_since_seq", "since_seq must be an unsigned integer")
+			return
+		}
+		sinceSeq = value
+	}
+	limit := 200
+	if raw := strings.TrimSpace(query.Get("limit")); raw != "" {
+		value, err := strconv.Atoi(raw)
+		if err != nil || value < 1 || value > 500 {
+			writeError(writer, request, request.Header.Get("X-Request-ID"), http.StatusBadRequest, "invalid_limit", "limit must be between 1 and 500")
+			return
+		}
+		limit = value
+	}
+	severity := strings.ToUpper(strings.TrimSpace(query.Get("severity")))
+	switch severity {
+	case "", "DEBUG", "INFO", "WARN", "ERROR", "CRITICAL":
+	default:
+		writeError(writer, request, request.Header.Get("X-Request-ID"), http.StatusBadRequest, "invalid_severity", "severity must be DEBUG, INFO, WARN, ERROR or CRITICAL")
+		return
+	}
+	items, next := s.backend.Logs(sinceSeq, severity, query.Get("component"), limit)
+	writeJSON(writer, http.StatusOK, map[string]any{"items": items, "next_since_seq": next})
 }
 
 func (s *Server) metrics(writer http.ResponseWriter, _ *http.Request) {
@@ -338,4 +456,12 @@ func newRequestID() string {
 		return fmt.Sprintf("fallback-%d", time.Now().UnixNano())
 	}
 	return hex.EncodeToString(buffer)
+}
+
+func newRecordingID() string {
+	buffer := make([]byte, 6)
+	if _, err := rand.Read(buffer); err != nil {
+		return fmt.Sprintf("rec-%d", time.Now().UnixNano())
+	}
+	return "rec-" + hex.EncodeToString(buffer)
 }
