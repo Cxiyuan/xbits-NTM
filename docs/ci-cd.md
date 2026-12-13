@@ -45,7 +45,7 @@ pull_request / push to main
 
 - 两个 ISO 的 artifact 名称：`xbits-ntm-platform-<version>-x64.iso` 和 `xbits-ntm-probe-<version>-x64.iso`，以及各自的 `.sha256`。
 - 共享 `vX.Y.Z` 版本，两个 ISO 来自同一个提交和同一个 GitHub Release。
-- Platform ISO 的 24 vCPU / 48 GiB RAM / 1 TiB disk 资源基线保持不变，Probe ISO 的 16 vCPU / 32 GiB RAM / 200 GiB disk 资源基线；Probe 不保留长期数据，并上传 pcap 输出。
+- Platform ISO 的 32 vCPU / 64 GiB RAM / 1 TiB disk 单节点 all-in-one 资源基线，Platform 数据保留由用户通过平台 UI 配置，不硬编码到 ISO 中；应用保留设置前必须根据可用磁盘容量校验。Probe ISO 保持 16 vCPU / 32 GiB RAM / 200 GiB disk，Probe 不保留长期数据，并上传 pcap 输出。
 - SHA-256、SBOM、provenance 和 Actions run 证据的名称与记录要求。
 - 构建只在 GitHub Actions 中完成，发布只通过 GitHub Releases；本地主机和部署验证服务器不得构建或打包。
 - 容器镜像（如存在）只作为 GitHub Release asset 发布，不推送 GHCR 或其他容器 registry。
@@ -77,7 +77,7 @@ pull_request / push to main
 - 测试有真实断言和可重复数据，不使用空测试或占位测试充当门禁。
 - 构建产物可由一个任务生成并以提交 SHA 命名，测试和发布任务只消费该产物。
 - 发布物有版本号、校验和、SBOM/来源证明和不可变保留策略。
-- 存在真实的最小化 Ubuntu 24.04 x64 双 ISO 构建/打包工具链，可分别产出 Platform ISO（24 vCPU / 48 GiB RAM / 1 TiB disk，保持不变）和 Probe ISO（16 vCPU / 32 GiB RAM / 200 GiB disk，不保留长期数据并上传 pcap 输出）；在此之前不创建占位 ISO、假构建 job 或假 release。缺失输入、构建阶段、artifact 名称和验证门禁见 `docs/delivery-baseline.md`。
+- 存在真实的最小化 Ubuntu 24.04 x64 双 ISO 构建/打包工具链，可分别产出 Platform ISO（32 vCPU / 64 GiB RAM / 1 TiB disk，单节点 all-in-one）和 Probe ISO（16 vCPU / 32 GiB RAM / 200 GiB disk，保持不变，不保留长期数据并上传 pcap 输出）；Platform 数据保留由用户通过平台 UI 配置，不硬编码到 ISO 中，应用保留设置前必须根据可用磁盘容量校验。在此之前不创建占位 ISO、假构建 job 或假 release。缺失输入、构建阶段、artifact 名称和验证门禁见 `docs/delivery-baseline.md`。
 
 当前真实检查只有 `pr-author-policy` 和 `repository-health`；仓库内没有单元测试、集成测试、lint、类型检查或静态检查可运行，因此不创建空测试或空通过 job。上述检查一旦存在，必须在 PR 到 `main` 和 push 到 `main` 上运行，并纳入 `ci-gate` 的必需门禁。
 
@@ -100,7 +100,7 @@ pull_request / push to main
 - 不可变：已发布的版本、tag、镜像 digest 和 Release asset 不覆盖；版本已存在时发布失败，必须提升新版本。
 - 权限：默认最小权限；仅在需要上传 Release asset 时授予 `contents: write`，仅在需要 OIDC 时授予 `id-token: write`，不保存长期发布凭据。
 - 可回滚：保留历史不可变 artifact；回滚时从上一版本 artifact 重新发布一个带新版本号的 release，不覆盖或原地修改已发布文件。
-- 目标：x64 only，两个 ISO 都基于最小化 Ubuntu 24.04；Platform ISO 在 24 vCPU / 48 GiB RAM / 1 TiB disk 上验证，Probe ISO 在 16 vCPU / 32 GiB RAM / 200 GiB disk 上验证，且都覆盖物理机和虚拟机（KVM、VMware ESXi）；Probe 不保留长期数据，并上传 pcap 输出。
+- 目标：x64 only，两个 ISO 都基于最小化 Ubuntu 24.04；Platform ISO 以单节点 all-in-one 目标在 32 vCPU / 64 GiB RAM / 1 TiB disk 上验证，Probe ISO 在 16 vCPU / 32 GiB RAM / 200 GiB disk 上验证，且都覆盖物理机和虚拟机（KVM、VMware ESXi）；Platform 数据保留由用户通过平台 UI 配置，不硬编码到 ISO 中，应用保留设置前必须根据可用磁盘容量校验；Probe 不保留长期数据，并上传 pcap 输出。
 - 审批：发布环境使用 required reviewers；仓库设置和分支保护由 operations 配置，CI 不自行修改。
 
 ## 安全边界
