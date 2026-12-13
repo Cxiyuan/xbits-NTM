@@ -121,73 +121,115 @@
     }
   ],
   "tableProbe": {
-    "$comment": "Single source for the strict-CSP table probe: the explicit width of every data column, the explicit selection-column width, the page size and row count that make virtualization active, and the scroll extent derived from those widths. test-csp.mjs compares rendered geometry against these declarations; the probe page imports the same table.",
-    "rowCount": 420,
-    "pageSize": 200,
-    "scrollX": 1680,
-    "scrollY": 360,
+    "$comment": "Single source for the strict-CSP table PoC: deterministic row/page counts, the 960px table viewport with a 240px virtual scroll viewport, every explicit column width, the right-pinned column, the checkpoint offsets and the expected pages. The probe page and test-csp.mjs both read this object, so no width, offset or row window is duplicated.",
+    "rowCount": 250,
+    "pageSize": 50,
+    "rowIdPrefix": "R",
+    "tokenSeparator": "-",
+    "viewportWidth": 960,
+    "viewportHeight": 240,
+    "scrollX": 1520,
     "selectionColumnWidth": 60,
     "widthTolerancePx": 1,
-    "columns": [
+    "fixedRightColumnKey": "c12",
+    "horizontalOffsets": [
+      0,
+      "max/2",
+      "max"
+    ],
+    "verticalOffsets": [
+      0,
+      400,
+      1000,
+      1800,
+      "max"
+    ],
+    "expectedPages": [
       {
-        "key": "c0",
-        "title": "Column 0",
-        "width": 110
+        "page": 1,
+        "first": "R0001",
+        "last": "R0050"
       },
       {
-        "key": "c1",
-        "title": "Column 1",
+        "page": 2,
+        "first": "R0051",
+        "last": "R0100"
+      }
+    ],
+    "selectionTimeline": [
+      [],
+      [
+        "R0002"
+      ],
+      [],
+      [
+        "R0002"
+      ],
+      [],
+      [
+        "R0052"
+      ]
+    ],
+    "columns": [
+      {
+        "key": "c01",
+        "title": "C01",
+        "width": 80
+      },
+      {
+        "key": "c02",
+        "title": "C02",
         "width": 120
       },
       {
-        "key": "c2",
-        "title": "Column 2",
-        "width": 130
-      },
-      {
-        "key": "c3",
-        "title": "Column 3",
+        "key": "c03",
+        "title": "C03",
         "width": 140
       },
       {
-        "key": "c4",
-        "title": "Column 4",
-        "width": 150
+        "key": "c04",
+        "title": "C04",
+        "width": 120
       },
       {
-        "key": "c5",
-        "title": "Column 5",
+        "key": "c05",
+        "title": "C05",
+        "width": 100
+      },
+      {
+        "key": "c06",
+        "title": "C06",
+        "width": 100
+      },
+      {
+        "key": "c07",
+        "title": "C07",
         "width": 160
       },
       {
-        "key": "c6",
-        "title": "Column 6",
+        "key": "c08",
+        "title": "C08",
         "width": 120
       },
       {
-        "key": "c7",
-        "title": "Column 7",
-        "width": 130
-      },
-      {
-        "key": "c8",
-        "title": "Column 8",
+        "key": "c09",
+        "title": "C09",
         "width": 140
-      },
-      {
-        "key": "c9",
-        "title": "Column 9",
-        "width": 150
       },
       {
         "key": "c10",
-        "title": "Column 10",
-        "width": 160
+        "title": "C10",
+        "width": 100
       },
       {
         "key": "c11",
-        "title": "Column 11",
-        "width": 110
+        "title": "C11",
+        "width": 120
+      },
+      {
+        "key": "c12",
+        "title": "C12",
+        "width": 160
       }
     ]
   }

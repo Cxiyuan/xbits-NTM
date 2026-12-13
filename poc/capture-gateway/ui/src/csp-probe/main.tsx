@@ -16,10 +16,10 @@ import {
   Notification,
   Popconfirm,
   Select,
-  Table,
   Tooltip,
   type TableProps,
 } from '@arco-design/web-react';
+import { DataTable } from '../components/DataTable';
 import overlayContract from '../../overlay-contract.json';
 
 const selectOptions = [
@@ -30,9 +30,9 @@ const selectOptions = [
 /**
  * Opens every overlay class the contract covers — Modal, Select, DatePicker,
  * Tooltip, Dropdown, Popconfirm — plus the imperative Message/Notification
- * surfaces and a Form.List that adds and removes rows. Each overlay is opened
- * by the strict-CSP test, which measures the locating node's rectangle,
- * re-checks the `<style>` count and checks for CSP violations.
+ * surfaces and a Form.List that adds, edits, validates and removes rows. Each
+ * overlay is opened by the strict-CSP test, which measures the locating node's
+ * rectangle, re-checks the `<style>` count and checks for CSP violations.
  *
  * Triggers carry `data-testid` so the test locates them by test id, and the
  * overlay nodes themselves are found by ARIA role. The probe, the app, and
@@ -110,33 +110,7 @@ function OverlayProbe() {
       >
         Push notification
       </Button>
-      <Form className="csp-probe__form">
-        <Form.List field="rows">
-          {(fields, { add, remove }) => (
-            <>
-              {fields.map((item, index) => (
-                <Form.Item key={item.key} field={`${item.field}.name`} label={`Row ${index}`}>
-                  <Input />
-                </Form.Item>
-              ))}
-              <Button data-testid="add-row" onClick={() => add()}>
-                Add row
-              </Button>
-              <Button
-                data-testid="remove-row"
-                disabled={fields.length === 0}
-                onClick={() => {
-                  if (fields.length > 0) {
-                    remove(fields.length - 1);
-                  }
-                }}
-              >
-                Remove row
-              </Button>
-            </>
-          )}
-        </Form.List>
-      </Form>
+      <FormListProbe />
       <Modal
         visible={modalOpen}
         onCancel={() => setModalOpen(false)}
@@ -153,43 +127,104 @@ function OverlayProbe() {
   );
 }
 
+/**
+ * Form.List coverage: every added row owns a required field, its own remove
+ * button and a live view of the stored values. The test adds, edits,
+ * validates and removes rows at least three times and checks that a witness
+ * row keeps its value and error state.
+ */
+function FormListProbe() {
+  const [form] = Form.useForm();
+  return (
+    <Form className="csp-probe__form" form={form} data-testid="form-list-harness">
+      <Form.List field="rows">
+        {(fields, { add, remove }) => (
+          <>
+            {fields.map((item, index) => (
+              <div
+                key={item.key}
+                className="csp-probe__form-row"
+                data-testid={`form-list-row-${index}`}
+              >
+                <Form.Item
+                  field={`${item.field}.name`}
+                  label={`Row ${index}`}
+                  rules={[{ required: true, message: 'Row name is required' }]}
+                >
+                  <Input data-testid={`form-list-input-${index}`} />
+                </Form.Item>
+                <Button
+                  data-testid={`remove-form-list-row-${index}`}
+                  onClick={() => remove(index)}
+                >
+                  Remove row {index}
+                </Button>
+              </div>
+            ))}
+            <Button data-testid="add-row" onClick={() => add()}>
+              Add row
+            </Button>
+            <Button
+              data-testid="remove-row"
+              disabled={fields.length === 0}
+              onClick={() => {
+                if (fields.length > 0) {
+                  remove(fields.length - 1);
+                }
+              }}
+            >
+              Remove row
+            </Button>
+          </>
+        )}
+      </Form.List>
+      <Form.Item shouldUpdate noStyle>
+        {(values) => (
+          <div className="csp-probe__form-values" data-testid="form-list-values">
+            {JSON.stringify(values)}
+          </div>
+        )}
+      </Form.Item>
+    </Form>
+  );
+}
+
 const TABLE_PROBE = overlayContract.tableProbe;
-const TABLE_ROWS: Record<string, string>[] = Array.from(
+type TableRow = Record<string, string>;
+
+const TABLE_ROWS: TableRow[] = Array.from(
   { length: TABLE_PROBE.rowCount },
   (_, rowIndex) => {
-    const row: Record<string, string> = {
-      id: `row-${String(rowIndex + 1).padStart(4, '0')}`,
-    };
+    const rowId = `${TABLE_PROBE.rowIdPrefix}${String(rowIndex + 1).padStart(4, '0')}`;
+    const row: TableRow = { id: rowId };
     for (const column of TABLE_PROBE.columns) {
-      row[column.key] = `${column.title} row ${rowIndex + 1}`;
+      row[column.key] = `${rowId}${TABLE_PROBE.tokenSeparator}C${column.key.slice(1)}`;
     }
     return row;
   },
 );
 
-const TABLE_COLUMNS: TableProps<(typeof TABLE_ROWS)[number]>['columns'] =
-  TABLE_PROBE.columns.map((column, columnIndex) => ({
+const TABLE_COLUMNS: TableProps<TableRow>['columns'] = TABLE_PROBE.columns.map(
+  (column) => ({
     key: column.key,
     dataIndex: column.key,
     title: column.title,
     width: column.width,
-    fixed:
-      columnIndex === 0
-        ? 'left'
-        : columnIndex === TABLE_PROBE.columns.length - 1
-          ? 'right'
-          : undefined,
     // Test ids are attached here so the strict-CSP test can locate header
     // cells without relying on a component class name. Body cells are located
     // by their position inside the row, which is in column order.
     onHeaderCell: () => ({ 'data-testid': `table-header-${column.key}` }),
-  }));
+  }),
+);
 
 // The virtualized body is the scroll container; pass a test id through the
 // virtual-list props so the test can scroll it without a class selector.
 const TABLE_VIRTUAL_LIST_PROPS = {
   'data-testid': 'table-body-scroll',
-} as unknown as TableProps<(typeof TABLE_ROWS)[number]>['virtualListProps'];
+  // Arco's virtual list renders all items at or below 100 by default; the PoC
+  // page holds 50 rows per page and still requires a windowed body.
+  threshold: 1,
+} as unknown as TableProps<TableRow>['virtualListProps'];
 
 function TableHeaderScroll(props: { className?: string; children?: ReactNode }) {
   return (
@@ -200,39 +235,44 @@ function TableHeaderScroll(props: { className?: string; children?: ReactNode }) 
 }
 
 /**
- * Strict-CSP proof for the table layer: 12 explicitly sized columns with a
- * fixed left column, a fixed right column, selection, pagination and
- * virtualization all active on one table. The widths, row count and scroll
- * extent come from `overlay-contract.json`, which the test reads as well.
+ * Strict-CSP proof for the table layer: 250 deterministic rows, 12 explicitly
+ * sized columns, C12 pinned right, plus pagination, virtualization and
+ * controlled row selection. Widths, offsets and page windows live in
+ * `overlay-contract.json`, which the probe and the test both read.
  */
 function TableProbe() {
-  const [selectedRowKeys, setSelectedRowKeys] = useState<(string | number)[]>([]);
+  const [selectedRowKeys, setSelectedRowKeys] = useState<string[]>([]);
   const [currentPage, setCurrentPage] = useState(1);
 
   return (
     <section className="csp-probe__table-section" data-testid="table-section">
-      <div className="csp-probe__selection-count" data-testid="selected-count">
-        {selectedRowKeys.length}
+      <div className="csp-probe__table-status">
+        <span data-testid="selected-count">{selectedRowKeys.length}</span>
+        <span data-testid="selected-keys">{JSON.stringify(selectedRowKeys)}</span>
       </div>
       <div className="csp-probe__table" data-testid="table-probe">
-        <Table<Record<string, string>>
+        <DataTable<TableRow>
           rowKey="id"
           columns={TABLE_COLUMNS}
           data={TABLE_ROWS}
+          fixedColumns={{ right: [TABLE_PROBE.fixedRightColumnKey] }}
           virtualized
-          scroll={{ x: TABLE_PROBE.scrollX, y: TABLE_PROBE.scrollY }}
+          scroll={{ x: TABLE_PROBE.scrollX, y: TABLE_PROBE.viewportHeight }}
           rowSelection={{
             type: 'checkbox',
             fixed: true,
             columnWidth: TABLE_PROBE.selectionColumnWidth,
             selectedRowKeys,
-            onChange: (keys) => setSelectedRowKeys(keys),
+            onChange: (keys) => setSelectedRowKeys(keys.map(String)),
           }}
           pagination={{
             current: currentPage,
             pageSize: TABLE_PROBE.pageSize,
             total: TABLE_PROBE.rowCount,
-            onChange: (page) => setCurrentPage(page),
+            onChange: (page) => {
+              setCurrentPage(page);
+              setSelectedRowKeys([]);
+            },
           }}
           components={{ header: { wrapper: TableHeaderScroll } }}
           virtualListProps={TABLE_VIRTUAL_LIST_PROPS}
@@ -246,31 +286,61 @@ function TableProbe() {
   );
 }
 
+interface SubmitHarnessValues {
+  name?: string;
+}
+
 /**
- * Strict-CSP proof for the form layer: two required fields and a real submit
- * button. `Form` installs its own submit handler, so an empty submit reaches
- * the component's validation and renders both required-field messages.
+ * Strict-CSP proof for the form layer: one required `name` field and a local
+ * submit callback that never sends a request. The error message carries an id
+ * and the input points at it with `aria-describedby`, so the association is
+ * programmatic and the state is not conveyed by colour alone.
  */
-function RequiredFormProbe() {
+function SubmitHarness() {
+  const [callbackCount, setCallbackCount] = useState(0);
+  const [lastValue, setLastValue] = useState('');
+  const [error, setError] = useState<string | null>(null);
+
   return (
-    <Form className="csp-probe__required-form" onSubmit={() => undefined}>
+    <Form
+      className="csp-probe__submit-harness"
+      data-testid="submit-harness"
+      onSubmit={(values: SubmitHarnessValues) => {
+        setCallbackCount((count) => count + 1);
+        setLastValue(values.name ?? '');
+      }}
+      onSubmitFailed={() => setError('Name is required')}
+      onValuesChange={(changed: Partial<SubmitHarnessValues>) => {
+        if (typeof changed.name === 'string' && changed.name.trim() !== '') {
+          setError(null);
+        }
+      }}
+    >
       <Form.Item
         field="name"
         label="Name"
         rules={[{ required: true, message: 'Name is required' }]}
+        validateStatus={error === null ? undefined : 'error'}
+        help={
+          error === null ? undefined : (
+            <span id="submit-name-error" role="alert" data-testid="submit-name-error">
+              {error}
+            </span>
+          )
+        }
       >
-        <Input data-testid="required-name" />
+        <Input
+          data-testid="submit-name"
+          aria-describedby={error === null ? undefined : 'submit-name-error'}
+        />
       </Form.Item>
-      <Form.Item
-        field="email"
-        label="Email"
-        rules={[{ required: true, message: 'Email is required' }]}
-      >
-        <Input data-testid="required-email" />
-      </Form.Item>
-      <Button htmlType="submit" data-testid="submit-required-form">
-        Submit required form
+      <Button htmlType="submit" data-testid="submit-name-form">
+        Submit
       </Button>
+      <div className="csp-probe__submit-status">
+        <span data-testid="submit-callback-count">{callbackCount}</span>
+        <span data-testid="submit-callback-value">{lastValue}</span>
+      </div>
     </Form>
   );
 }
@@ -284,6 +354,6 @@ createRoot(container).render(
   <StrictMode>
     <OverlayProbe />
     <TableProbe />
-    <RequiredFormProbe />
+    <SubmitHarness />
   </StrictMode>,
 );
