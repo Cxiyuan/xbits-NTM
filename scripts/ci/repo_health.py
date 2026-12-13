@@ -497,8 +497,8 @@ def check_capture_contract() -> str:
     )
     if not isinstance(openapi, dict) or openapi.get("openapi") != "3.1.0":
         raise AssertionError("capture gateway OpenAPI must be 3.1.0")
-    if openapi.get("info", {}).get("version") != "0.3.1":
-        raise AssertionError("capture gateway OpenAPI must be 0.3.1")
+    if openapi.get("info", {}).get("version") != "0.3.2":
+        raise AssertionError("capture gateway OpenAPI must be 0.3.2")
     paths = openapi.get("paths", {})
     for required_path in (
         "/v1/capture",
@@ -537,9 +537,9 @@ def check_capture_contract() -> str:
         raise AssertionError("UI session must define renewal")
     history_policy = openapi.get("x-metrics-history-policy", {})
     if history_policy.get("probe_server_time_series") != "none":
-        raise AssertionError("capture gateway v0.3.1 must not advertise a server time series")
+        raise AssertionError("capture gateway v0.3.2 must not advertise a server time series")
     if "/v1/metrics/series" in paths:
-        raise AssertionError("capture gateway v0.3.1 must not expose a time-series endpoint")
+        raise AssertionError("capture gateway v0.3.2 must not expose a time-series endpoint")
     counter_policy = openapi.get("x-counter-reconciliation-policy", {})
     expected_counter_policy = {
         "unknown_representation": "null",
@@ -619,18 +619,73 @@ def check_capture_contract() -> str:
     harness = counter_policy.get("p1_harness_window", {})
     if harness.get("alignment") != "run_marker-and-counter-epoch":
         raise AssertionError("harness window must align run marker and epochs")
-    if harness.get("window_alignment_tolerance_ms") != 100:
-        raise AssertionError("harness window tolerance must be the explicit 100 ms")
     if harness.get("authoritative_clock") != "monotonic_ns":
         raise AssertionError("harness must use monotonic_ns for window ordering")
+    if harness.get("profile_specific_boundary_policy") != "x-acceptance-verdict-policy":
+        raise AssertionError("harness must use the acceptance profile boundary policy")
     if set(harness.get("incomplete_when", [])) != {
-        "window-over-tolerance",
+        "profile-boundary-budget-exceeded",
         "restart",
         "counter_reset",
-        "run_state-partial",
+        "run_state-not-complete-for-acceptance",
         "required-count-null",
     }:
         raise AssertionError("harness incomplete conditions are incomplete")
+
+    acceptance = openapi.get("x-acceptance-verdict-policy", {})
+    if acceptance.get("authority") != "p1-harness-only":
+        raise AssertionError("acceptance verdicts must be computed by the P1 harness")
+    if acceptance.get("product_metrics_verdict_fields") != "prohibited":
+        raise AssertionError("product metrics must not expose acceptance verdict fields")
+    if acceptance.get("participating_feed_role") != "capture":
+        raise AssertionError("acceptance must evaluate capture-role feeds")
+    if acceptance.get("participating_feed_states") != ["READY", "DEGRADED"]:
+        raise AssertionError("acceptance capture feed states are incomplete")
+    loss_definition = acceptance.get("loss_definition", {})
+    if loss_definition.get("numerator") != (
+        "per-feed-capture.n_sent-minus-feed.n_ingested"
+    ):
+        raise AssertionError("acceptance loss numerator is not per-feed delivery loss")
+    if loss_definition.get("known_drop_treatment") != (
+        "diagnostic-only-never-subtracted-from-acceptance-loss"
+    ):
+        raise AssertionError("known drops must not discount acceptance loss")
+    if loss_definition.get("aggregation") != "every-participating-feed-must-pass":
+        raise AssertionError("capture acceptance must not hide a failing feed")
+    profiles = acceptance.get("profiles", {})
+    bounded_loss = profiles.get("loss_0.1pct", {})
+    if bounded_loss.get("window_duration_min_ms") != 60000:
+        raise AssertionError("loss_0.1pct requires a window of at least 60 seconds")
+    if bounded_loss.get("pair_alignment_error_budget_ms") != 10:
+        raise AssertionError("loss_0.1pct must use a 10 ms alignment budget")
+    if bounded_loss.get("max_delivery_loss_ratio") != 0.001:
+        raise AssertionError("loss_0.1pct threshold must be 0.001")
+    if bounded_loss.get("max_delivery_loss_percent") != 0.1:
+        raise AssertionError("loss_0.1pct percent threshold must be 0.1")
+    zero_loss = profiles.get("zero_loss", {})
+    if zero_loss.get("boundary") != "drain-complete":
+        raise AssertionError("zero_loss must use a drain-complete boundary")
+    if zero_loss.get("pair_alignment_error_budget_ms") != 0:
+        raise AssertionError("zero_loss must use a zero alignment budget")
+    if zero_loss.get("max_delivery_loss_frames") != 0:
+        raise AssertionError("zero_loss must allow no delivery loss")
+    if set(zero_loss.get("drain_conditions", [])) != {
+        "source-quiescent",
+        "every-participating-feed-queue-depth-zero",
+        "final-packet-statistics-read",
+        "no-restart-or-counter-reset",
+    }:
+        raise AssertionError("zero_loss drain conditions are incomplete")
+    control_pairing = acceptance.get("control_plane_pairing", {})
+    if control_pairing.get("pair_alignment_error_budget_ms") != 100:
+        raise AssertionError("control-plane pairing must retain the 100 ms bound")
+    if control_pairing.get("acceptance_eligible") is not False:
+        raise AssertionError("100 ms control-plane pairing must not be acceptance-eligible")
+    if any(
+        profile.get("pair_alignment_error_budget_ms") == 100
+        for profile in profiles.values()
+    ):
+        raise AssertionError("acceptance profiles must not use the 100 ms control bound")
     schemas = openapi.get("components", {}).get("schemas", {})
     metrics = schemas.get("Metrics", {})
     if metrics.get("properties", {}).get("schema_version", {}).get("const") != 2:

@@ -1,15 +1,20 @@
 openapi: 3.1.0
 info:
   title: Unified Capture Gateway Management API
-  version: 0.3.1
+  version: 0.3.2
   description: |
-    Capture gateway contract v0.3.1. Raw BPF is not accepted. All timestamps are
+    Capture gateway contract v0.3.2. Raw BPF is not accepted. All timestamps are
     UTC RFC3339. Unknown counters are null and are not fabricated as zero;
     unknown states are UNKNOWN. v0.3 adds additive probe-UI, desired/applied,
     upload-status, resource, clock, bounded-log, and local-artifact retrieval
     contracts. v0.3.1 adds compatibility fields for per-feed counter
     reconciliation, source offered-count provenance, partial replay handling,
     ring/queue observation semantics, and a strict snaplen/malformed split.
+    v0.3.2 corrects acceptance boundaries: loss_0.1pct requires at least 60
+    seconds and a 10 ms total pair-alignment error budget, zero_loss requires
+    a drained source/queue boundary with zero boundary error, and 100 ms is
+    reserved for non-acceptance control-plane pairing. The metrics payload
+    remains schema version 2 because this patch changes verdict policy only.
 servers:
   - url: http://127.0.0.1:8081
 x-deployment-profiles:
@@ -169,11 +174,10 @@ x-counter-reconciliation-policy:
     evidence: start-and-end-metrics-api-snapshots
     alignment: run_marker-and-counter-epoch
     offered_override: --offered-for-external-generator-only
-    window_alignment_tolerance_ms: 100
-    tolerance_rationale: one-bounded-control-plane-sample-ack-round-trip-and-start-stop-ordering
     authoritative_clock: monotonic_ns
     sequence_clock: snapshot_seq
-    incomplete_when: [window-over-tolerance, restart, counter_reset, run_state-partial, required-count-null]
+    profile_specific_boundary_policy: x-acceptance-verdict-policy
+    incomplete_when: [profile-boundary-budget-exceeded, restart, counter_reset, run_state-not-complete-for-acceptance, required-count-null]
   ring_drops_sampling:
     source: PACKET_STATISTICS
     read_at: [periodic-metrics-snapshot, final-stop]
@@ -195,6 +199,52 @@ x-counter-reconciliation-policy:
   compatibility_aliases:
     truncated_frames: truncated_by_snaplen
     malformed_packets: malformed_decode
+x-acceptance-verdict-policy:
+  authority: p1-harness-only
+  product_metrics_verdict_fields: prohibited
+  participating_feed_role: capture
+  participating_feed_states: [READY, DEGRADED]
+  loss_definition:
+    numerator: per-feed-capture.n_sent-minus-feed.n_ingested
+    denominator: capture.n_sent-or-same-boundary-harness-offered-count
+    known_drop_treatment: diagnostic-only-never-subtracted-from-acceptance-loss
+    reconciliation_residual: separate-accounting-integrity-check
+    negative_delivery_loss: fail-inconsistent-evidence
+    aggregation: every-participating-feed-must-pass
+    capture_aggregate_use: reporting-only-never-masks-a-failing-feed
+  profiles:
+    loss_0.1pct:
+      run_state: complete
+      window_duration_min_ms: 60000
+      pair_alignment_error_budget_ms: 10
+      max_delivery_loss_ratio: 0.001
+      max_delivery_loss_percent: 0.1
+      required_known_counts: [offered, n_ingested, ring_drops, feed_queue_drops]
+      required_feed_reconciliation_states: [ok]
+      below_threshold_with_unknown_boundary: incomplete
+      threshold_or_reconciliation_mismatch: fail
+      rationale_at_1_488_mpps:
+        worst_alignment_frames: 14880
+        minimum_window_frames_at_60s: 89280000
+        worst_alignment_ratio_percent: 0.0167
+    zero_loss:
+      run_state: complete
+      boundary: drain-complete
+      pair_alignment_error_budget_ms: 0
+      max_delivery_loss_frames: 0
+      required_known_counts: [offered, n_ingested, ring_drops, feed_queue_drops]
+      required_feed_reconciliation_states: [ok]
+      source_end_condition: no-frames-after-final-offered-count
+      drain_conditions: [source-quiescent, every-participating-feed-queue-depth-zero, final-packet-statistics-read, no-restart-or-counter-reset]
+      end_snapshot: generated-after-drained-logical-boundary
+      time_clock_equality_required: false
+      logical_boundary_equality_required: true
+      unproven_drain_or_boundary: incomplete
+      positive_delivery_loss_or_reconciliation_mismatch: fail
+  control_plane_pairing:
+    pair_alignment_error_budget_ms: 100
+    acceptance_eligible: false
+    allowed_use: [display, metadata-correlation, diagnostic-correlation]
 x-ui-fixture-policy:
   owner: capture-gateway-maintainer
   source_path: poc/capture-gateway/harness/ui
