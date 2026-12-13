@@ -1,0 +1,139 @@
+/*
+ * Style discipline for this UI:
+ * - style with the Arco design tokens exposed as CSS variables and the
+ *   `className` prop;
+ * - never override component internals from application CSS;
+ * - no Tailwind or atomic utility classes;
+ * - our CSS targets only our own class names (layout and spacing).
+ */
+
+:root {
+  color-scheme: light;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+}
+
+/*
+ * Strict CSP keep-alive for the modal scroll lock. Arco writes the body
+ * overflow through CSSOM property assignment, which `style-src-attr` allows,
+ * but the static rule below keeps the behavior explicit and independent of the
+ * component's internals while a modal is mounted. No component class selector
+ * is involved: the modal wrapper carries our own class via `wrapClassName`.
+ */
+body:has(.ui-modal-scroll-lock) {
+  overflow-y: hidden;
+}
+
+.app-shell {
+  display: flex;
+  min-height: 100vh;
+}
+
+.app-shell__sider {
+  width: 216px;
+  flex: 0 0 216px;
+  border-right: 1px solid var(--color-border-2, #e5e6eb);
+}
+
+.app-shell__main {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  flex-direction: column;
+}
+
+.app-shell__brand {
+  padding: 16px 20px;
+  font-size: 16px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+
+.app-shell__header {
+  display: flex;
+  min-height: 60px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 0 20px;
+  background: var(--color-bg-2, #ffffff);
+  border-bottom: 1px solid var(--color-border-2, #e5e6eb);
+}
+
+.app-shell__identity {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  font-size: 13px;
+}
+
+.app-shell__role {
+  color: var(--color-text-3, #86909c);
+}
+
+.app-shell__content {
+  padding: 24px;
+}
+
+.page-placeholder {
+  max-width: 960px;
+}
+
+.unknown-value {
+  color: var(--color-text-3, #86909c);
+  font-style: italic;
+}
+
+.state-badge {
+  display: inline-block;
+  padding: 0 8px;
+  border-radius: 4px;
+  border: 1px solid transparent;
+  font-size: 12px;
+  line-height: 20px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+
+.state-badge--critical {
+  color: var(--danger-6, #f53f3f);
+  background: var(--color-danger-light-1, #ffece8);
+  border-color: var(--color-danger-light-3, #fbaca3);
+}
+
+.state-badge--normal {
+  color: var(--success-6, #00b42a);
+  background: var(--color-success-light-1, #e8ffea);
+  border-color: var(--color-success-light-3, #aff0b5);
+}
+
+.stale-banner {
+  margin-bottom: 16px;
+  padding: 8px 12px;
+  border-radius: 4px;
+  border: 1px solid var(--color-warning-light-3, #ffcf8b);
+  background: var(--color-warning-light-1, #fff7e8);
+  color: var(--warning-6, #d25f00);
+}
+
+.login-page {
+  display: flex;
+  min-height: 100vh;
+  align-items: center;
+  justify-content: center;
+  background: var(--color-fill-2, #f2f3f5);
+  padding: 24px;
+}
+
+.login-card {
+  width: min(420px, 100%);
+}
+
+.login-card__body {
+  width: 100%;
+}

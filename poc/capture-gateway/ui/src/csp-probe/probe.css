@@ -1,0 +1,12 @@
+/*
+ * Test-only layout for the strict-CSP overlay probe. Kept out of the packaged
+ * stylesheet: only `vite.csp-probe.config.ts` imports it.
+ */
+.csp-probe {
+  display: flex;
+  width: 360px;
+  padding: 32px;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 16px;
+}

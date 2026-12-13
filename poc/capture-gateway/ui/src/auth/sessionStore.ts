@@ -1,0 +1,81 @@
+export interface Principal {
+  readonly id: string;
+  readonly display_name: string;
+  readonly role: string;
+}
+
+/** Shape of `POST /v1/ui/session` and `POST /v1/ui/session/renew` (UiSession). */
+export interface UiSessionPayload {
+  readonly csrf_token: string;
+  readonly principal: Principal;
+  readonly idle_expires_at: string;
+  readonly absolute_expires_at: string;
+}
+
+export type SessionStatus = 'anonymous' | 'authenticated';
+
+export interface SessionSnapshot {
+  readonly status: SessionStatus;
+  readonly csrfToken: string | null;
+  readonly principal: Principal | null;
+  readonly idleExpiresAt: string | null;
+  readonly absoluteExpiresAt: string | null;
+}
+
+export const ANONYMOUS_SESSION: SessionSnapshot = Object.freeze({
+  status: 'anonymous',
+  csrfToken: null,
+  principal: null,
+  idleExpiresAt: null,
+  absoluteExpiresAt: null,
+});
+
+/**
+ * In-memory session holder. The CSRF token is deliberately never written to
+ * localStorage/sessionStorage; a reload requires a fresh login.
+ */
+export class SessionStore {
+  private snapshot: SessionSnapshot = ANONYMOUS_SESSION;
+
+  private readonly listeners = new Set<() => void>();
+
+  readonly getSnapshot = (): SessionSnapshot => this.snapshot;
+
+  readonly subscribe = (listener: () => void): (() => void) => {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  };
+
+  setSession(payload: UiSessionPayload): void {
+    if (typeof payload.csrf_token !== 'string' || payload.csrf_token.length === 0) {
+      throw new Error('session payload is missing csrf_token');
+    }
+    if (typeof payload.principal?.id !== 'string' || payload.principal.id.length === 0) {
+      throw new Error('session payload is missing principal.id');
+    }
+    this.snapshot = {
+      status: 'authenticated',
+      csrfToken: payload.csrf_token,
+      principal: payload.principal,
+      idleExpiresAt: payload.idle_expires_at,
+      absoluteExpiresAt: payload.absolute_expires_at,
+    };
+    this.emit();
+  }
+
+  clear(): void {
+    if (this.snapshot === ANONYMOUS_SESSION) {
+      return;
+    }
+    this.snapshot = ANONYMOUS_SESSION;
+    this.emit();
+  }
+
+  private emit(): void {
+    for (const listener of [...this.listeners]) {
+      listener();
+    }
+  }
+}

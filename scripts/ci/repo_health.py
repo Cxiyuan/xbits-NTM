@@ -10,6 +10,7 @@ ISO packaging, or releases.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import platform
@@ -48,12 +49,16 @@ EXPECTED_RUNNER = "ubuntu-24.04"
 EXPECTED_PERMISSIONS = {"contents": "read"}
 ARTIFACT_NAME = "repo-health-x64-${{ github.sha }}"
 CAPTURE_ARTIFACT_PREFIX = "capture-gateway-linux-amd64-"
+FRONTEND_ARTIFACT_PREFIX = "xbits-ntm-ui-linux-x64-"
 POLICY_JOB = "pr-author-policy"
 HEALTH_JOB = "repository-health"
 TOOL_JOB = "poc-tools"
 GATE_JOB = "ci-gate"
 CAPTURE_JOB = "capture-gateway-p0"
 CAPTURE_LINT_JOB = "capture-gateway-lint"
+FRONTEND_UI_JOB = "frontend-ui"
+FRONTEND_NODE_VERSION = "22.24.0"
+CSP_EVIDENCE_UPLOAD = "Upload CSP evidence"
 PINNED_ACTION = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+@[0-9a-f]{40}$")
 
 DEV_DOC_IGNORE_PATTERNS = (
@@ -71,7 +76,15 @@ PLACEHOLDER_SUFFIXES = (
     ".tar.zst",
 )
 BASELINE_JOBS = frozenset(
-    {POLICY_JOB, HEALTH_JOB, GATE_JOB, CAPTURE_JOB, CAPTURE_LINT_JOB, TOOL_JOB}
+    {
+        POLICY_JOB,
+        HEALTH_JOB,
+        GATE_JOB,
+        CAPTURE_JOB,
+        CAPTURE_LINT_JOB,
+        FRONTEND_UI_JOB,
+        TOOL_JOB,
+    }
 )
 FORBIDDEN_WORKFLOW_TOKENS = (
     "xorriso",
@@ -414,13 +427,23 @@ def check_no_secrets(workflow: dict[str, Any]) -> str:
 def check_artifact_flow(workflow: dict[str, Any]) -> str:
     uploads = _action_steps(workflow, "actions/upload-artifact@")
     downloads = _action_steps(workflow, "actions/download-artifact@")
-    if len(uploads) != 2:
-        raise AssertionError("expected health and capture build upload-artifact steps")
+    evidence_uploads = [
+        step for step in uploads if step.get("name") == CSP_EVIDENCE_UPLOAD
+    ]
+    payload_uploads = [step for step in uploads if step not in evidence_uploads]
+    if len(evidence_uploads) != 1:
+        raise AssertionError("expected one always() CSP evidence upload-artifact step")
+    if len(payload_uploads) != 3:
+        raise AssertionError(
+            "expected health, capture build, and frontend build upload-artifact steps"
+        )
     if len(downloads) != 1:
         raise AssertionError("expected exactly one download-artifact step")
 
     health_uploads = [
-        step for step in uploads if (step.get("with") or {}).get("name") == ARTIFACT_NAME
+        step
+        for step in payload_uploads
+        if (step.get("with") or {}).get("name") == ARTIFACT_NAME
     ]
     if len(health_uploads) != 1:
         raise AssertionError(
@@ -434,7 +457,7 @@ def check_artifact_flow(workflow: dict[str, Any]) -> str:
 
     capture_uploads = [
         step
-        for step in uploads
+        for step in payload_uploads
         if str((step.get("with") or {}).get("name", "")).startswith(
             CAPTURE_ARTIFACT_PREFIX
         )
@@ -461,10 +484,42 @@ def check_artifact_flow(workflow: dict[str, Any]) -> str:
         if required not in capture_path:
             raise AssertionError(f"capture build artifact is missing {required}")
 
+    frontend_uploads = [
+        step
+        for step in payload_uploads
+        if str((step.get("with") or {}).get("name", "")).startswith(
+            FRONTEND_ARTIFACT_PREFIX
+        )
+    ]
+    if len(frontend_uploads) != 1:
+        raise AssertionError("expected one frontend build artifact upload")
+    frontend_with = frontend_uploads[0].get("with") or {}
+    if "github.event.pull_request.head.sha || github.sha" not in str(
+        frontend_with.get("name", "")
+    ):
+        raise AssertionError("frontend build artifact name must use the PR head SHA")
+    if frontend_with.get("if-no-files-found") != "error":
+        raise AssertionError("frontend build artifact must fail when files are missing")
+    if str(frontend_with.get("retention-days")) != "30":
+        raise AssertionError("frontend build artifact retention-days must be 30")
+    frontend_path = str(frontend_with.get("path", ""))
+    for required in (
+        ".tar.zst",
+        "SHA256SUMS",
+        "manifest.json",
+        "ui-sbom.cdx.json",
+        "ui-size-report.json",
+    ):
+        if required not in frontend_path:
+            raise AssertionError(f"frontend build artifact is missing {required}")
+
     download_with = downloads[0].get("with") or {}
     if download_with.get("name") != ARTIFACT_NAME:
         raise AssertionError("gate must download the same artifact name")
-    return "health report and commit-named capture build artifacts are uploaded once and retained"
+    return (
+        "health report and commit-named capture/frontend build artifacts are "
+        "uploaded once and retained, plus always() CSP evidence"
+    )
 
 
 def check_gate(workflow: dict[str, Any]) -> str:
@@ -479,14 +534,15 @@ def check_gate(workflow: dict[str, Any]) -> str:
         HEALTH_JOB,
         CAPTURE_JOB,
         CAPTURE_LINT_JOB,
+        FRONTEND_UI_JOB,
         TOOL_JOB,
     }:
         raise AssertionError(
-            "ci-gate must need policy, health, capture, capture-lint and poc-tools jobs"
+            "ci-gate must need policy, health, capture, capture-lint, frontend and poc-tools jobs"
         )
     if gate.get("if") != "always()":
         raise AssertionError("ci-gate must use if: always() to report failures")
-    return "CI gate requires the policy, health, capture, capture-lint and Poc-tools jobs"
+    return "CI gate requires the policy, health, capture, capture-lint, frontend and poc-tools jobs"
 
 
 def check_poc_tools_job(workflow: dict[str, Any]) -> str:
@@ -1046,6 +1102,336 @@ def check_capture_jobs(workflow: dict[str, Any]) -> str:
     return "capture test/vet/build and pinned lint jobs strengthen the CI gate"
 
 
+def check_frontend_ui_job(workflow: dict[str, Any]) -> str:
+    jobs = workflow.get("jobs", {})
+    if not isinstance(jobs, dict):
+        raise AssertionError("workflow jobs must be a mapping")
+    job = jobs.get(FRONTEND_UI_JOB)
+    if not isinstance(job, dict):
+        raise AssertionError(f"missing job: {FRONTEND_UI_JOB}")
+    if job.get("name") != "Frontend UI":
+        raise AssertionError("frontend-ui must be named 'Frontend UI'")
+    if job.get("runs-on") != EXPECTED_RUNNER:
+        raise AssertionError(f"frontend-ui must use {EXPECTED_RUNNER}")
+    if job.get("permissions") != EXPECTED_PERMISSIONS:
+        raise AssertionError("frontend-ui must use contents: read")
+    if str(job.get("timeout-minutes")) != "25":
+        raise AssertionError("frontend-ui timeout-minutes must be 25")
+
+    env = job.get("env") or {}
+    if "github.event.pull_request.head.sha || github.sha" not in str(
+        env.get("BUILD_SHA", "")
+    ):
+        raise AssertionError("frontend-ui BUILD_SHA must use the PR head SHA")
+    expected_version = "p0-${{ github.event.pull_request.head.sha || github.sha }}"
+    if str(env.get("VERSION", "")) != expected_version:
+        raise AssertionError(f"frontend-ui VERSION must be {expected_version!r}")
+    if str(env.get("PUPPETEER_SKIP_DOWNLOAD", "")) != "1":
+        raise AssertionError("frontend-ui must set PUPPETEER_SKIP_DOWNLOAD=1")
+
+    steps = job.get("steps")
+    if not isinstance(steps, list) or not steps:
+        raise AssertionError("frontend-ui must define steps")
+    if steps[0].get("name") != "Assert runner Chrome availability":
+        raise AssertionError("frontend-ui must assert runner Chrome before checkout")
+    chrome_text = json.dumps(steps[0], sort_keys=True)
+    for required in (
+        "command -v google-chrome",
+        "google-chrome --version",
+        "uname -a",
+        "lsb_release -a",
+    ):
+        if required not in chrome_text:
+            raise AssertionError(f"Chrome availability step is missing {required!r}")
+
+    checkouts = [
+        step
+        for step in steps
+        if isinstance(step, dict)
+        and str(step.get("uses", "")).startswith("actions/checkout@")
+    ]
+    if len(checkouts) != 1:
+        raise AssertionError("frontend-ui must check out the repository once")
+    checkout_with = checkouts[0].get("with") or {}
+    if "github.event.pull_request.head.sha || github.sha" not in str(
+        checkout_with.get("ref", "")
+    ):
+        raise AssertionError("frontend-ui checkout must use the PR head SHA")
+    if checkout_with.get("persist-credentials") != "false":
+        raise AssertionError("frontend-ui checkout must disable persisted credentials")
+    if str(checkout_with.get("fetch-depth")) != "0":
+        raise AssertionError("frontend-ui checkout must use fetch-depth: 0")
+
+    node_steps = [
+        step
+        for step in steps
+        if isinstance(step, dict)
+        and str(step.get("uses", "")).startswith("actions/setup-node@")
+    ]
+    if len(node_steps) != 1:
+        raise AssertionError("frontend-ui must use actions/setup-node once")
+    node_with = node_steps[0].get("with") or {}
+    if str(node_with.get("node-version")) != FRONTEND_NODE_VERSION:
+        raise AssertionError(
+            f"frontend-ui setup-node must pin node-version {FRONTEND_NODE_VERSION}"
+        )
+    if node_with.get("check-latest") != "false":
+        raise AssertionError("frontend-ui setup-node must set check-latest: false")
+    if node_with.get("cache") != "npm":
+        raise AssertionError("frontend-ui setup-node must cache npm")
+    if "package-lock.json" not in str(node_with.get("cache-dependency-path", "")):
+        raise AssertionError("frontend-ui npm cache key must be package-lock.json")
+
+    serialized = json.dumps(job, sort_keys=True)
+    for required in (
+        "npm ci",
+        "npm audit --omit=dev --audit-level=high",
+        "npm run lint",
+        "npm run typecheck",
+        "npm run test",
+        "npm run gen:api",
+        "git diff --exit-code",
+        "npm run build",
+        "npm run test:csp",
+        "npm run check:size",
+        "npm run check:scan",
+        "npm run check:csp-strings",
+        "npm run sbom",
+        "npm run check:licenses",
+        "tar --zstd",
+        "SHA256SUMS",
+        "manifest.json",
+        "ui-size-report.json",
+        "ui-sbom.cdx.json",
+        "artifact_digest_payload",
+        "artifact-digest",
+        "run_attempt",
+        "lockfile_sha256",
+        "npm_version",
+        "compressed_stream_bytes",
+        FRONTEND_ARTIFACT_PREFIX,
+    ):
+        if required not in serialized:
+            raise AssertionError(f"frontend job is missing {required!r}")
+
+    drift_steps = [
+        step
+        for step in steps
+        if isinstance(step, dict)
+        and "npm run gen:api" in str(step.get("run", ""))
+        and "git diff --exit-code" in str(step.get("run", ""))
+    ]
+    if len(drift_steps) != 1:
+        raise AssertionError(
+            "frontend-ui must regenerate the API types and fail on a git diff"
+        )
+
+    openapi_sha256 = hashlib.sha256(
+        (ROOT / "poc" / "capture-gateway" / "api" / "openapi.yaml").read_bytes()
+    ).hexdigest()
+    if openapi_sha256 not in serialized:
+        raise AssertionError(
+            "frontend-ui manifest must pin the frozen OpenAPI sha256 "
+            f"{openapi_sha256}"
+        )
+
+    ui_root = ROOT / "poc" / "capture-gateway" / "ui"
+    for relative_path in (
+        "package.json",
+        "package-lock.json",
+        ".node-version",
+        "tsconfig.json",
+        "vite.config.ts",
+        "index.html",
+        "src/api/openapi.d.ts",
+        "scripts/check-size.mjs",
+        "scripts/check-scan.mjs",
+        "scripts/check-csp-strings.mjs",
+        "scripts/check-licenses.mjs",
+        "scripts/test-csp.mjs",
+        "src/csp-probe/index.html",
+        "src/csp-probe/main.tsx",
+        "src/csp-probe/probe.css",
+        "vite.csp-probe.config.ts",
+    ):
+        if not (ui_root / relative_path).is_file():
+            raise AssertionError(f"frontend UI file is missing: {relative_path}")
+
+    node_version_file = (ui_root / ".node-version").read_text(encoding="utf-8").strip()
+    if node_version_file != FRONTEND_NODE_VERSION:
+        raise AssertionError(
+            f"ui/.node-version must be {FRONTEND_NODE_VERSION}, got {node_version_file!r}"
+        )
+    package_json = json.loads((ui_root / "package.json").read_text(encoding="utf-8"))
+    engines_node = str(package_json.get("engines", {}).get("node", ""))
+    if engines_node != FRONTEND_NODE_VERSION:
+        raise AssertionError(
+            f"ui/package.json engines.node must be {FRONTEND_NODE_VERSION}, "
+            f"got {engines_node!r}"
+        )
+
+    scripts = package_json.get("scripts", {})
+    for script_name in (
+        "lint",
+        "typecheck",
+        "test",
+        "build",
+        "gen:api",
+        "check:size",
+        "check:scan",
+        "check:licenses",
+        "sbom",
+        "test:csp",
+    ):
+        if not isinstance(scripts.get(script_name), str):
+            raise AssertionError(f"ui/package.json is missing script {script_name!r}")
+    if "tsc --noEmit" not in str(scripts.get("typecheck")):
+        raise AssertionError("typecheck must run tsc --noEmit")
+    if "vitest run" not in str(scripts.get("test")):
+        raise AssertionError("test must run vitest run")
+    if "vite build" not in str(scripts.get("build")):
+        raise AssertionError("build must run vite build")
+    gen_api = str(scripts.get("gen:api"))
+    if "openapi-typescript" not in gen_api or "../api/openapi.yaml" not in gen_api:
+        raise AssertionError("gen:api must generate from ../api/openapi.yaml")
+    sbom_script = str(scripts.get("sbom"))
+    if "--omit=dev" not in sbom_script or "--sbom-format cyclonedx" not in sbom_script:
+        raise AssertionError("sbom must omit dev dependencies and emit CycloneDX")
+    lock_file = json.loads((ui_root / "package-lock.json").read_text(encoding="utf-8"))
+    if lock_file.get("lockfileVersion") is None:
+        raise AssertionError("ui/package-lock.json is not a usable npm lockfile")
+
+    size_script = (ui_root / "scripts" / "check-size.mjs").read_text(encoding="utf-8")
+    for required in (
+        "--sort=name",
+        "--owner=0",
+        "--group=0",
+        "--numeric-owner",
+        "gzip",
+        "compressed_stream_bytes",
+        "stable tar",
+    ):
+        if required not in size_script:
+            raise AssertionError(f"check-size.mjs is missing {required!r}")
+    if "ARCHIVE_MTIME = '@0'" not in size_script:
+        raise AssertionError("check-size.mjs must pack with --mtime=@0")
+    if "['-9', '-c']" not in size_script:
+        raise AssertionError("check-size.mjs must compress the tar stream with gzip -9")
+    if "ui-csp-report.json" not in size_script:
+        raise AssertionError("check-size.mjs must exclude the CSP evidence report")
+
+    test_csp_script = (ui_root / "scripts" / "test-csp.mjs").read_text(encoding="utf-8")
+    for required in (
+        "dist/ui-csp-report.json",
+        "violatedDirective",
+        "trigger_distance_px",
+        "style_attr_probe",
+        "style_count",
+    ):
+        if required not in test_csp_script:
+            raise AssertionError(f"test-csp.mjs is missing {required!r}")
+
+    scan_script = (ui_root / "scripts" / "check-scan.mjs").read_text(encoding="utf-8")
+    for required in (
+        "http://www.w3.org/",
+        "http://localhost",
+        ".cssText",
+        'setAttribute',
+        "https://react.dev/errors/",
+        "https://reactrouter.com/en/main/",
+        "https://github.com/ungap/url-search-params",
+        "Minified React error",
+        "Please change the parent <Route path=",
+        "importScripts",
+        "sourceMappingURL",
+        "LOADING_WINDOW",
+        "absolute address in a static asset",
+        "outside that dependency's chunk",
+        "classifyFile",
+        "allowlisted",
+    ):
+        if required not in scan_script:
+            raise AssertionError(f"check-scan.mjs is missing {required!r}")
+    if "ALLOWED_DIAGNOSTIC_URLS" not in scan_script:
+        raise AssertionError("check-scan.mjs must keep the diagnostics allowlist")
+
+    scan_test = ui_root / "tests" / "check-scan.test.mjs"
+    fixtures = ui_root / "tests" / "scan-fixtures"
+    if not scan_test.is_file():
+        raise AssertionError("ui/tests/check-scan.test.mjs is missing")
+    fixture_names = sorted(entry.name for entry in fixtures.iterdir())
+    for required in (
+        "negative-js-fetch.js",
+        "negative-js-xhr-open.js",
+        "negative-js-src-assign.js",
+        "negative-html-link.html",
+        "negative-css-url.css",
+        "negative-css-import.css",
+        "negative-js-sourcemap.js",
+        "positive-js-diagnostics.js",
+    ):
+        if required not in fixture_names:
+            raise AssertionError(f"scan fixtures are missing {required!r}")
+    scan_test_text = scan_test.read_text(encoding="utf-8")
+    for required in ("scanText", "scanInlineStyles", "must be rejected"):
+        if required not in scan_test_text:
+            raise AssertionError(f"check-scan.test.mjs is missing {required!r}")
+    scan_steps = [
+        step
+        for step in steps
+        if isinstance(step, dict)
+        and "npm run test:scan" in str((step.get("run") or ""))
+    ]
+    if len(scan_steps) != 1:
+        raise AssertionError("frontend-ui must run the scan classifier fixtures once")
+    if scan_steps[0].get("continue-on-error") is True:
+        raise AssertionError("scan classifier fixtures must fail the job")
+
+    upload_steps = [
+        step
+        for step in steps
+        if isinstance(step, dict)
+        and str(step.get("uses", "")).startswith("actions/upload-artifact@")
+    ]
+    main_uploads = [step for step in upload_steps if step.get("id") == "upload-ui"]
+    if len(main_uploads) != 1:
+        raise AssertionError("frontend-ui upload-artifact must have the upload-ui step id")
+    evidence_uploads = [
+        step for step in upload_steps if step.get("name") == "Upload CSP evidence"
+    ]
+    if len(evidence_uploads) != 1:
+        raise AssertionError("frontend-ui must upload CSP evidence once")
+    evidence_step = evidence_uploads[0]
+    if evidence_step.get("if") != "always()":
+        raise AssertionError("CSP evidence upload must run with if: always()")
+    evidence_text = json.dumps(evidence_step, sort_keys=True)
+    for required in ("ui-csp-report.json", "ui-size-report.json"):
+        if required not in evidence_text:
+            raise AssertionError(f"CSP evidence upload is missing {required!r}")
+    upload_id = str(main_uploads[0]["id"])
+    digest_steps = [
+        step
+        for step in steps
+        if isinstance(step, dict)
+        and f"steps.{upload_id}.outputs.artifact-digest" in json.dumps(step)
+    ]
+    if len(digest_steps) != 1:
+        raise AssertionError(
+            "frontend-ui must record the upload-artifact digest after upload"
+        )
+    if "artifact_digest_github" not in json.dumps(digest_steps[0]):
+        raise AssertionError("frontend-ui step summary must use artifact_digest_github")
+
+    gate_text = json.dumps(jobs.get(GATE_JOB, {}), sort_keys=True)
+    for required in ("FRONTEND_RESULT", FRONTEND_UI_JOB):
+        if required not in gate_text:
+            raise AssertionError(f"ci-gate does not enforce {required}")
+    return (
+        "frontend UI job pins Node, runs lint/typecheck/test/drift/build/size/scan/"
+        "SBOM/license gates, and feeds the CI gate"
+    )
+
+
 def check_diff_whitespace() -> str:
     base_sha = os.environ.get("BASE_SHA", "").strip()
     if not base_sha or set(base_sha) <= {"0"}:
@@ -1115,6 +1501,7 @@ def main() -> int:
         ("artifact-reuse", check_artifact_flow),
         ("ci-gate-job", check_gate),
         ("capture-jobs", check_capture_jobs),
+        ("frontend-ui-job", check_frontend_ui_job),
     )
     if workflow is None:
         record("ci-workflow-policy", _fail_unparsed_workflow)

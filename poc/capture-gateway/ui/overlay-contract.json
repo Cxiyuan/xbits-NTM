@@ -1,0 +1,123 @@
+{
+  "$comment": "Single source for the overlay geometry contract. test-csp.mjs reads this table; do not duplicate thresholds per overlay. `anchor` names what the locating node is measured against: `trigger` (the element that opens it) or a viewport edge for global notices. `expectedOffsetPx` is the allowed gap between the locating node and that anchor (default 0). `tolerancePx` is the shared tolerance for both the gap and the viewport containment check. `designOffset` is non-null only where the component's own default configuration produces a larger gap and the locating node has measured that gap consistently; the note records the measurement and the configuration that explains it. A `designOffset` without both halves of that proof does not belong here.",
+  "tolerancePx": 8,
+  "overlays": [
+    {
+      "component": "Select",
+      "triggerTestId": "open-select",
+      "strategy": "aria-ancestor",
+      "anchor": "trigger",
+      "locatingNode": "positioned ancestor of [role=\"listbox\"] (the Trigger layer that carries the popup geometry)",
+      "allowedPositions": [
+        "absolute",
+        "fixed"
+      ],
+      "expectedOffsetPx": 0,
+      "designOffset": null,
+      "designOffsetNote": "Measured gap 4.0px, inside the shared 8px tolerance; Arco Select adds no design offset of its own."
+    },
+    {
+      "component": "DatePicker",
+      "triggerTestId": "open-datepicker",
+      "strategy": "geometry",
+      "anchor": "trigger",
+      "locatingNode": "outermost newly inserted visible element within 8px of the trigger (area > 0); DatePicker exposes no visible panel role",
+      "allowedPositions": [
+        "absolute",
+        "fixed"
+      ],
+      "expectedOffsetPx": 0,
+      "designOffset": null,
+      "designOffsetNote": "Measured gap 4.0px, inside the shared 8px tolerance."
+    },
+    {
+      "component": "Modal",
+      "triggerTestId": "open-modal",
+      "strategy": "modal",
+      "anchor": "trigger",
+      "locatingNode": "the [role=\"dialog\"] parent (modal positioning wrapper); the dialog itself is only required to be non-static",
+      "allowedPositions": [
+        "fixed",
+        "absolute"
+      ],
+      "dialogPosition": "non-static",
+      "maskAllowedPositions": [
+        "fixed"
+      ],
+      "expectedOffsetPx": 0,
+      "designOffset": null,
+      "designOffsetNote": "The fixed wrapper covers the whole viewport, so its edge distance to the trigger is 0.0px; a centered dialog is not trigger-anchored by design."
+    },
+    {
+      "component": "Tooltip",
+      "triggerTestId": "open-tooltip",
+      "strategy": "aria",
+      "anchor": "trigger",
+      "locatingNode": "positioned ancestor of [role=\"tooltip\"] (the Trigger layer; the content node itself is static)",
+      "allowedPositions": [
+        "absolute",
+        "fixed"
+      ],
+      "expectedOffsetPx": 0,
+      "designOffset": 12,
+      "designOffsetNote": "Measured gap 12.0px. Arco 2.66.19 defines triggerPopupAlign = {left:12,right:12,top:12,bottom:12} in es/Tooltip/index.js and passes it as Trigger's popupAlign; Tooltip's own default configuration therefore produces the 12px gap, not a call-site override."
+    },
+    {
+      "component": "Dropdown",
+      "triggerTestId": "open-dropdown",
+      "strategy": "aria",
+      "anchor": "trigger",
+      "locatingNode": "[role=\"menu\"] (Arco dropdown menu; positioned relative inside the Trigger layer)",
+      "allowedPositions": [
+        "relative",
+        "absolute",
+        "fixed"
+      ],
+      "expectedOffsetPx": 0,
+      "designOffset": null,
+      "designOffsetNote": "Measured gap 4.0px on the located node, inside the shared 8px tolerance."
+    },
+    {
+      "component": "Popconfirm",
+      "triggerTestId": "open-popconfirm",
+      "strategy": "aria",
+      "anchor": "trigger",
+      "locatingNode": "positioned ancestor of [role=\"tooltip\"] (the Trigger layer)",
+      "allowedPositions": [
+        "absolute",
+        "fixed"
+      ],
+      "expectedOffsetPx": 0,
+      "designOffset": 12,
+      "designOffsetNote": "Measured gap 11.6px. Popconfirm renders through Tooltip, which defines triggerPopupAlign = {left:12,right:12,top:12,bottom:12} in es/Tooltip/index.js; 12px is the component default. The 0.4px difference is sub-pixel rounding from the enter transform, inside the shared tolerance."
+    },
+    {
+      "component": "Message",
+      "triggerTestId": "push-message",
+      "strategy": "fixed-ancestor",
+      "anchor": "viewport-top",
+      "expectsText": "Probe message",
+      "locatingNode": "fixed ancestor (wrapper) of the [role=\"alert\"] notice",
+      "allowedPositions": [
+        "fixed"
+      ],
+      "expectedOffsetPx": 0,
+      "designOffset": 40,
+      "designOffsetNote": "Measured gap 40.0px from the viewport top edge to the wrapper. Arco's own stylesheet positions the top message wrapper at top: 40px (its message-wrapper-top rule), so this is the component default for a viewport-anchored notice."
+    },
+    {
+      "component": "Notification",
+      "triggerTestId": "push-notification",
+      "strategy": "fixed-ancestor",
+      "anchor": "viewport-right",
+      "expectsText": "Probe notification",
+      "locatingNode": "fixed ancestor (wrapper) of the [role=\"alert\"] notice",
+      "allowedPositions": [
+        "fixed"
+      ],
+      "expectedOffsetPx": 0,
+      "designOffset": 20,
+      "designOffsetNote": "Measured gap 20.0px from the wrapper's right edge to the viewport right edge. Arco's own stylesheet positions the top-right notification wrapper at right: 20px and top: 20px, so this is the component default."
+    }
+  ]
+}

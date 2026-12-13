@@ -1,0 +1,39 @@
+import type { RouteObject } from 'react-router';
+import { LOGIN_ROUTE } from './auth/returnTo';
+import { AppShell } from './components/AppShell';
+import { RequireSession } from './components/RequireSession';
+import { LoginPage } from './pages/LoginPage';
+import {
+  CapturePage,
+  FeedsPage,
+  FiltersPage,
+  MetricsPage,
+  NotFoundPage,
+  OverviewPage,
+  RecordingsPage,
+} from './pages/PlaceholderPages';
+
+/**
+ * `/ui/` overview, `/ui/capture`, `/ui/filters`, `/ui/recordings`,
+ * `/ui/feeds`, `/ui/metrics`, `/ui/login`. The `/ui` prefix comes from the
+ * router basename, so these paths are router-relative.
+ */
+export const appRoutes: RouteObject[] = [
+  { path: LOGIN_ROUTE, element: <LoginPage /> },
+  {
+    element: (
+      <RequireSession>
+        <AppShell />
+      </RequireSession>
+    ),
+    children: [
+      { index: true, element: <OverviewPage /> },
+      { path: 'capture', element: <CapturePage /> },
+      { path: 'filters', element: <FiltersPage /> },
+      { path: 'recordings', element: <RecordingsPage /> },
+      { path: 'feeds', element: <FeedsPage /> },
+      { path: 'metrics', element: <MetricsPage /> },
+    ],
+  },
+  { path: '*', element: <NotFoundPage /> },
+];
