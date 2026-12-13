@@ -32,7 +32,9 @@ REQUIRED_FILES = (
     ".gitignore",
     ".github/workflows/ci.yml",
     "ci/requirements.txt",
+    "ci/requirements-poc.txt",
     "scripts/ci/repo_health.py",
+    "tools/tests/test_poc_tools.py",
     "poc/capture-gateway/go.mod",
     "poc/capture-gateway/.golangci.yml",
     "poc/capture-gateway/api/openapi.yaml",
@@ -48,6 +50,7 @@ ARTIFACT_NAME = "repo-health-x64-${{ github.sha }}"
 CAPTURE_ARTIFACT_PREFIX = "capture-gateway-linux-amd64-"
 POLICY_JOB = "pr-author-policy"
 HEALTH_JOB = "repository-health"
+TOOL_JOB = "poc-tools"
 GATE_JOB = "ci-gate"
 CAPTURE_JOB = "capture-gateway-p0"
 CAPTURE_LINT_JOB = "capture-gateway-lint"
@@ -68,7 +71,7 @@ PLACEHOLDER_SUFFIXES = (
     ".tar.zst",
 )
 BASELINE_JOBS = frozenset(
-    {POLICY_JOB, HEALTH_JOB, GATE_JOB, CAPTURE_JOB, CAPTURE_LINT_JOB}
+    {POLICY_JOB, HEALTH_JOB, GATE_JOB, CAPTURE_JOB, CAPTURE_LINT_JOB, TOOL_JOB}
 )
 FORBIDDEN_WORKFLOW_TOKENS = (
     "xorriso",
@@ -138,9 +141,8 @@ def check_required_files() -> str:
 
 
 def _is_dev_doc_path(path: str) -> bool:
-    if "/" not in path:
-        return path.lower().endswith(".md")
-    return path.startswith("docs/") or path.startswith("local-docs/")
+    # Development documentation is local-only everywhere in the tracked tree.
+    return path.lower().endswith(".md")
 
 
 def check_dev_docs_local_only() -> str:
@@ -475,13 +477,33 @@ def check_gate(workflow: dict[str, Any]) -> str:
         HEALTH_JOB,
         CAPTURE_JOB,
         CAPTURE_LINT_JOB,
+        TOOL_JOB,
     }:
         raise AssertionError(
-            "ci-gate must need policy, health, capture, and capture-lint jobs"
+            "ci-gate must need policy, health, capture, capture-lint and poc-tools jobs"
         )
     if gate.get("if") != "always()":
         raise AssertionError("ci-gate must use if: always() to report failures")
-    return "CI gate requires the policy, health, capture, and capture-lint jobs"
+    return "CI gate requires the policy, health, capture, capture-lint and Poc-tools jobs"
+
+
+def check_poc_tools_job(workflow: dict[str, Any]) -> str:
+    jobs = workflow.get("jobs", {})
+    job = jobs.get(TOOL_JOB)
+    if not isinstance(job, dict):
+        raise AssertionError(f"missing job: {TOOL_JOB}")
+    if job.get("name") != "PoC tools":
+        raise AssertionError("poc-tools must be named 'PoC tools'")
+    if job.get("permissions") != {"contents": "read"}:
+        raise AssertionError("poc-tools permissions must be exactly contents: read")
+    serialized = json.dumps(job, sort_keys=True)
+    if "python -m unittest discover -s tools/tests" not in serialized:
+        raise AssertionError("poc-tools must run the PyTools unit tests")
+    if "ci/requirements-poc.txt" not in serialized:
+        raise AssertionError("poc-tools must install ci/requirements-poc.txt")
+    if "secrets." in serialized:
+        raise AssertionError("poc-tools must not reference secrets")
+    return "poc-tools runs the pinned unit tests with no secrets"
 
 
 def check_capture_contract() -> str:
@@ -1016,7 +1038,7 @@ def check_capture_jobs(workflow: dict[str, Any]) -> str:
             raise AssertionError(f"capture lint job is missing {required!r}")
 
     gate_text = json.dumps(jobs.get(GATE_JOB, {}), sort_keys=True)
-    for required in ("CAPTURE_RESULT", "LINT_RESULT", CAPTURE_JOB, CAPTURE_LINT_JOB):
+    for required in ("CAPTURE_RESULT", "LINT_RESULT", "TOOLS_RESULT", CAPTURE_JOB, CAPTURE_LINT_JOB, TOOL_JOB):
         if required not in gate_text:
             raise AssertionError(f"ci-gate does not enforce {required}")
     return "capture test/vet/build and pinned lint jobs strengthen the CI gate"
@@ -1086,6 +1108,7 @@ def main() -> int:
         ("pinned-actions", check_pinned_actions),
         ("x64-only", check_x64_only),
         ("author-policy-job", check_author_policy),
+        ("poc-tools-job", check_poc_tools_job),
         ("no-secrets", check_no_secrets),
         ("artifact-reuse", check_artifact_flow),
         ("ci-gate-job", check_gate),
