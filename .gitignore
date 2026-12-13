@@ -7,6 +7,13 @@ __pycache__/
 /docs/
 /local-docs/
 /*.md
+
+# Frontend UI build output and dependencies
+poc/capture-gateway/ui/node_modules/
+poc/capture-gateway/ui/dist/
+poc/capture-gateway/ui/dist-csp/
+poc/capture-gateway/ui/ui-csp-report.json
+
 poc-artifacts/
 poc-evidence/
 *.pcap
