@@ -117,5 +117,6 @@ func (s *mockStream) Stats() StreamStats {
 		Known:          true,
 		OfferedKnown:   true,
 		DeliveredKnown: true,
+		OfferedSource:  "mock",
 	}
 }

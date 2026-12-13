@@ -227,6 +227,47 @@ func TestLiveOfferedUnknownKeepsNSentNull(t *testing.T) {
 	}
 }
 
+func TestCounterResetDiscardsNegativeDelta(t *testing.T) {
+	item, err := feed.New("suricata", 8)
+	if err != nil {
+		t.Fatalf("new feed: %v", err)
+	}
+	gateway := &Gateway{
+		statsLast: make(map[string]source.StreamStats),
+		feeds:     map[string]*feed.Feed{"suricata": item},
+	}
+	gateway.recordStreamStats("suricata", source.StreamStats{
+		Offered: 100, Delivered: 90, Drops: 5, Known: true, OfferedKnown: true, DeliveredKnown: true,
+	})
+	gateway.recordStreamStats("suricata", source.StreamStats{
+		Offered: 80, Delivered: 70, Drops: 4, Known: true, OfferedKnown: true, DeliveredKnown: true,
+	})
+	capture := gateway.metrics.Capture()
+	if !capture.CounterReset {
+		t.Fatal("counter_reset was not set")
+	}
+	if capture.NSent.Value() != 100 || capture.NReceived.Value() != 90 || capture.RingDrops.Value() != 5 {
+		t.Fatalf("counters regressed during reset: %+v", capture)
+	}
+	if item.Snapshot().CounterResets != 1 {
+		t.Fatalf("feed counter_resets = %d, want 1", item.Snapshot().CounterResets)
+	}
+}
+
+func TestFeedRestartIncrementsEpochAndResetsCounters(t *testing.T) {
+	item, err := feed.New("suricata", 8)
+	if err != nil {
+		t.Fatalf("new feed: %v", err)
+	}
+	item.RecordReceived()
+	item.RecordIngested()
+	item.RecordRestart()
+	snapshot := item.Snapshot()
+	if snapshot.Epoch != 2 || snapshot.RestartCount != 1 || snapshot.NReceived != 0 || snapshot.NIngested != 0 {
+		t.Fatalf("restart snapshot = %+v, want epoch 2, restart 1, counters 0", snapshot)
+	}
+}
+
 type oneFrameStream struct {
 	sent bool
 }
@@ -324,6 +365,9 @@ func TestPCAPReplayDrivesThreeMockConsumers(t *testing.T) {
 	}
 	if metrics.Capture.OfferedSource != "pcap_file" {
 		t.Fatalf("offered_source = %q, want pcap_file", metrics.Capture.OfferedSource)
+	}
+	if metrics.Capture.SourceTotalFrames == nil || *metrics.Capture.SourceTotalFrames != 128 {
+		t.Fatalf("source_total_frames = %v, want 128", metrics.Capture.SourceTotalFrames)
 	}
 	if got := metrics.Capture.MissingSeq.Value(); got != 0 {
 		t.Fatalf("missing_seq = %d, want 0", got)

@@ -51,6 +51,7 @@ type Capture struct {
 	RunState          string          `json:"run_state,omitempty"`
 	SourceTotalFrames *uint64         `json:"source_total_frames,omitempty"`
 	OfferedSource     string          `json:"offered_source,omitempty"`
+	CounterReset      bool            `json:"counter_reset,omitempty"`
 }
 
 type Reconciliation struct {

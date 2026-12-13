@@ -36,15 +36,20 @@ func (s PCAPSource) OpenFeed(_ context.Context, request OpenRequest) (Stream, er
 	if s.PPS < 0 {
 		return nil, errors.New("pcap replay pps must be >= 0")
 	}
+	totalFrames, err := countPcapFrames(path)
+	if err != nil {
+		return nil, err
+	}
 	file, err := os.Open(path)
 	if err != nil {
 		return nil, fmt.Errorf("open pcap: %w", err)
 	}
 	reader := &pcapStream{
-		file:      file,
-		feedID:    request.FeedID,
-		pps:       s.PPS,
-		startedAt: s.StartedAt.UTC(),
+		sourceTotal: totalFrames,
+		file:        file,
+		feedID:      request.FeedID,
+		pps:         s.PPS,
+		startedAt:   s.StartedAt.UTC(),
 	}
 	if err := reader.readHeader(); err != nil {
 		_ = file.Close()
@@ -53,19 +58,56 @@ func (s PCAPSource) OpenFeed(_ context.Context, request OpenRequest) (Stream, er
 	return reader, nil
 }
 
+func countPcapFrames(path string) (uint64, error) {
+	file, err := os.Open(path)
+	if err != nil {
+		return 0, fmt.Errorf("open pcap for count: %w", err)
+	}
+	defer func() { _ = file.Close() }()
+	var header [24]byte
+	if _, err := io.ReadFull(file, header[:]); err != nil {
+		return 0, fmt.Errorf("read pcap header for count: %w", err)
+	}
+	var endian binary.ByteOrder
+	switch [4]byte{header[0], header[1], header[2], header[3]} {
+	case [4]byte{0xd4, 0xc3, 0xb2, 0xa1}, [4]byte{0x4d, 0x3c, 0xb2, 0xa1}:
+		endian = binary.LittleEndian
+	case [4]byte{0xa1, 0xb2, 0xc3, 0xd4}, [4]byte{0xa1, 0xb2, 0x3c, 0x4d}:
+		endian = binary.BigEndian
+	default:
+		return 0, errors.New("countPcapFrames: unsupported pcap magic")
+	}
+	var count uint64
+	for {
+		var record [16]byte
+		if _, err := io.ReadFull(file, record[:]); err != nil {
+			if errors.Is(err, io.EOF) {
+				return count, nil
+			}
+			return 0, fmt.Errorf("read pcap record for count: %w", err)
+		}
+		captured := endian.Uint32(record[8:12])
+		if _, err := io.CopyN(io.Discard, file, int64(captured)); err != nil {
+			return 0, fmt.Errorf("skip pcap payload for count: %w", err)
+		}
+		count++
+	}
+}
+
 type pcapStream struct {
-	mu        sync.Mutex
-	file      *os.File
-	feedID    string
-	pps       int
-	startedAt time.Time
-	endian    binary.ByteOrder
-	nanos     bool
-	linkType  uint32
-	sequence  uint64
-	offered   uint64
-	delivered uint64
-	closed    bool
+	mu          sync.Mutex
+	file        *os.File
+	feedID      string
+	pps         int
+	startedAt   time.Time
+	endian      binary.ByteOrder
+	nanos       bool
+	linkType    uint32
+	sequence    uint64
+	offered     uint64
+	delivered   uint64
+	closed      bool
+	sourceTotal uint64
 }
 
 func (s *pcapStream) readHeader() error {
@@ -178,10 +220,13 @@ func (s *pcapStream) Stats() StreamStats {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return StreamStats{
-		Offered:        s.offered,
-		Delivered:      s.delivered,
-		Known:          true,
-		OfferedKnown:   true,
-		DeliveredKnown: true,
+		Offered:           s.offered,
+		Delivered:         s.delivered,
+		Known:             true,
+		OfferedKnown:      true,
+		DeliveredKnown:    true,
+		SourceTotalFrames: s.sourceTotal,
+		SourceTotalKnown:  true,
+		OfferedSource:     "pcap_file",
 	}
 }

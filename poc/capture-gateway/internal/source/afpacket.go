@@ -16,10 +16,13 @@ type StreamStats struct {
 	// source stream.
 	Delivered uint64
 	// Drops is the source-side drop counter (for AF_PACKET: tp_drops).
-	Drops          uint64
-	Known          bool
-	OfferedKnown   bool
-	DeliveredKnown bool
+	Drops             uint64
+	Known             bool
+	OfferedKnown      bool
+	DeliveredKnown    bool
+	SourceTotalFrames uint64
+	SourceTotalKnown  bool
+	OfferedSource     string
 }
 
 type StatsStream interface {

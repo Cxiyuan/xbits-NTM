@@ -199,12 +199,14 @@ type MetricsView struct {
 
 type FeedMetrics struct {
 	FeedID         string                  `json:"feed_id"`
+	Role           string                  `json:"role"`
 	QueueDepth     int                     `json:"queue_depth"`
 	QueueCapacity  int                     `json:"queue_capacity"`
 	Drops          uint64                  `json:"drops"`
 	NReceived      uint64                  `json:"n_received"`
 	NIngested      uint64                  `json:"n_ingested"`
 	RingDrops      uint64                  `json:"ring_drops"`
+	CounterResets  uint64                  `json:"counter_resets"`
 	Epoch          uint64                  `json:"epoch"`
 	LastPacketAt   *time.Time              `json:"last_packet_at"`
 	RestartCount   uint64                  `json:"restart_count"`
@@ -553,7 +555,43 @@ func (g *Gateway) recordStreamStats(feedID string, stats source.StreamStats) {
 	}
 	g.statsMu.Lock()
 	last := g.statsLast[feedID]
+	reset := false
+	if last.Known {
+		if stats.OfferedKnown && last.OfferedKnown && stats.Offered < last.Offered {
+			reset = true
+		}
+		if stats.DeliveredKnown && last.DeliveredKnown && stats.Delivered < last.Delivered {
+			reset = true
+		}
+		if stats.Drops < last.Drops {
+			reset = true
+		}
+	}
+	if reset {
+		if item := g.feeds[feedID]; item != nil {
+			item.RecordCounterReset()
+		}
+		g.recordCapture(func(capture *metrics.Capture) {
+			capture.CounterReset = true
+		})
+		g.statsLast[feedID] = stats
+		g.statsMu.Unlock()
+		return
+	}
 	g.statsLast[feedID] = stats
+	if stats.SourceTotalKnown {
+		g.recordCapture(func(capture *metrics.Capture) {
+			if capture.SourceTotalFrames == nil || stats.SourceTotalFrames > *capture.SourceTotalFrames {
+				value := stats.SourceTotalFrames
+				capture.SourceTotalFrames = &value
+			}
+		})
+	}
+	if stats.OfferedSource != "" {
+		g.recordCapture(func(capture *metrics.Capture) {
+			capture.OfferedSource = stats.OfferedSource
+		})
+	}
 	// n_received is the sum of per-feed copies delivered to the gateway.
 	// n_sent is a capture-level offered count, so it is not summed across
 	// feed copies; use the largest observed offered count (pcap/mock feeds see
@@ -827,8 +865,6 @@ func (g *Gateway) Metrics() MetricsView {
 	desiredRevision := g.cfg.Revision
 	appliedRevision := g.applied.ConfigRevision
 	runState := g.runState
-	offeredSource := g.offeredSource
-	sourceTotalFrames := g.sourceTotalFrames
 
 	var missing, duplicate uint64
 	haveConsumers := false
@@ -885,6 +921,12 @@ func (g *Gateway) Metrics() MetricsView {
 				continue
 			}
 			captureFeedCount++
+			if snapshot.RestartCount > 0 || snapshot.CounterResets > 0 {
+				if state == "ok" {
+					state = "unknown"
+				}
+				continue
+			}
 			rec := reconcileFeed(offered, snapshot)
 			if rec.State == "mismatch" {
 				state = "mismatch"
@@ -911,20 +953,28 @@ func (g *Gateway) Metrics() MetricsView {
 	for _, feedID := range g.feedOrder {
 		snapshot := g.feeds[feedID].Snapshot()
 		var feedRec *metrics.Reconciliation
-		if snapshot.FeedID != config.EngineRecorder && offeredForFeeds != nil {
-			rec := reconcileFeed(*offeredForFeeds, snapshot)
-			feedRec = &rec
-		} else if snapshot.FeedID != config.EngineRecorder {
-			feedRec = &metrics.Reconciliation{State: "unknown"}
+		if snapshot.FeedID != config.EngineRecorder {
+			if snapshot.RestartCount > 0 || snapshot.CounterResets > 0 || offeredForFeeds == nil {
+				feedRec = &metrics.Reconciliation{State: "unknown"}
+			} else {
+				rec := reconcileFeed(*offeredForFeeds, snapshot)
+				feedRec = &rec
+			}
+		}
+		role := "capture"
+		if feedID == config.EngineRecorder {
+			role = "recorder"
 		}
 		feeds = append(feeds, FeedMetrics{
 			FeedID:         feedID,
+			Role:           role,
 			QueueDepth:     snapshot.QueueDepth,
 			QueueCapacity:  snapshot.QueueCapacity,
 			Drops:          snapshot.Drops,
 			NReceived:      snapshot.NReceived,
 			NIngested:      snapshot.NIngested,
 			RingDrops:      snapshot.RingDrops,
+			CounterResets:  snapshot.CounterResets,
 			Epoch:          snapshot.Epoch,
 			LastPacketAt:   cloneTime(snapshot.LastPacketAt),
 			RestartCount:   snapshot.RestartCount,
@@ -953,8 +1003,6 @@ func (g *Gateway) Metrics() MetricsView {
 	}}
 
 	capture.RunState = runState
-	capture.OfferedSource = offeredSource
-	capture.SourceTotalFrames = sourceTotalFrames
 
 	return MetricsView{
 		Snapshot: metrics.Snapshot{
