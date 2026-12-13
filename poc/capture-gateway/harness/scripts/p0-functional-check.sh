@@ -427,9 +427,11 @@ def value(view, name):
     return 0 if raw is None else raw
 drops = value(after, "feed_queue_drops") - value(before, "feed_queue_drops")
 filtered = value(after, "filtered_out") - value(before, "filtered_out")
+missing = value(after, "missing_seq") - value(before, "missing_seq")
 peak = max((f["queue_depth"] for f in after["feeds"] if f["feed_id"] != "recorder"), default=0)
-print(f"experimental-group: feed_queue_drops_delta={drops} filtered_out_delta={filtered} continuity={after['capture_continuity']} queue_depth_peak={peak} injected={expected}")
+print(f"experimental-group: feed_queue_drops_delta={drops} missing_seq_delta={missing} filtered_out_delta={filtered} continuity={after['capture_continuity']} queue_depth_peak={peak} injected={expected}")
 assert drops > 0, "stopped consumers did not fill the feed queue"
+assert missing > 0, "queue drops did not surface as missing_seq (ordering regression)"
 assert filtered == 0, f"queue drops leaked into filtered_out: {filtered}"
 assert after["capture_continuity"] != "CONTINUOUS", "queue drops were reported as continuous"
 assert peak > 0, "queue depth never rose above zero"
