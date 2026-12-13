@@ -30,7 +30,7 @@ pull_request / push to main
         └── ci-gate (校验两个前置任务结果，下载并校验 artifact)
 ```
 
-`ci-gate` 是建议用于分支保护的统一状态检查。它在 PR 场景下要求 `pr-author-policy` 成功；在 push 场景下允许 policy 任务被跳过，但要求 `repository-health` 成功。它还会校验下载到的健康报告，确认报告存在、schema 版本正确、状态为 `pass`、提交 SHA 与当前运行一致。分支保护应要求 `CI gate`，并可同时要求 `PR author policy` 与 `Repository health` 两个底层检查。
+`ci-gate` 是建议用于分支保护的统一状态检查。它在 PR 场景下要求 `pr-author-policy` 成功；在 push 场景下允许 policy 任务被跳过，但要求 `repository-health` 成功。它还会校验下载到的健康报告，确认报告存在、schema 版本正确、状态为 `pass`、提交 SHA 与当前运行一致。分支保护应要求 `PR author policy`、`Repository health` 和 `CI gate` 三个检查。
 
 ## 避免重复构建与 artifact 传递
 
@@ -53,7 +53,7 @@ pull_request / push to main
 
 仓库策略要求 PR 作者必须是 GitHub 登录 `Cxiyuan`。`pr-author-policy` 对作者做大小写不敏感比较（GitHub 登录名不区分大小写），其他作者会导致任务失败，从而让 `ci-gate` 失败。
 
-该任务不能替代分支保护：操作侧仍需在 `main` 上要求 `CI gate`（建议同时要求 `PR author policy` 和 `Repository health`）状态检查通过，并限制 `.github/workflows/` 的修改权限或要求 owner review，否则 PR 修改工作流本身可能绕过检查。CI 不修改仓库设置或分支保护。
+该任务不能替代分支保护：操作侧仍需在 `main` 上要求 `PR author policy`、`Repository health` 和 `CI gate` 状态检查通过，并限制 `.github/workflows/` 的修改权限或要求 owner review，否则 PR 修改工作流本身可能绕过检查。CI 不修改仓库设置或分支保护。
 
 ## 尚缺的测试与发布条件
 
