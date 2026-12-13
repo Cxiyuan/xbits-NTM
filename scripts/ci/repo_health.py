@@ -497,8 +497,8 @@ def check_capture_contract() -> str:
     )
     if not isinstance(openapi, dict) or openapi.get("openapi") != "3.1.0":
         raise AssertionError("capture gateway OpenAPI must be 3.1.0")
-    if openapi.get("info", {}).get("version") != "0.3.0":
-        raise AssertionError("capture gateway OpenAPI must be 0.3.0")
+    if openapi.get("info", {}).get("version") != "0.3.1":
+        raise AssertionError("capture gateway OpenAPI must be 0.3.1")
     paths = openapi.get("paths", {})
     for required_path in (
         "/v1/capture",
@@ -537,9 +537,33 @@ def check_capture_contract() -> str:
         raise AssertionError("UI session must define renewal")
     history_policy = openapi.get("x-metrics-history-policy", {})
     if history_policy.get("probe_server_time_series") != "none":
-        raise AssertionError("capture gateway v0.3 must not advertise a server time series")
+        raise AssertionError("capture gateway v0.3.1 must not advertise a server time series")
     if "/v1/metrics/series" in paths:
-        raise AssertionError("capture gateway v0.3 must not expose a time-series endpoint")
+        raise AssertionError("capture gateway v0.3.1 must not expose a time-series endpoint")
+    counter_policy = openapi.get("x-counter-reconciliation-policy", {})
+    expected_counter_policy = {
+        "unknown_representation": "null",
+        "unknown_meaning": "not-observed-or-not-measurable",
+        "known_zero_representation": 0,
+        "companion_unknown_status_fields": "prohibited",
+        "equality_rule": "forbidden-to-substitute-n_received-for-n_sent",
+        "difference_attribution": (
+            "no-automatic-attribution-to-ring_drops-or-any-other-single-loss-bucket"
+        ),
+        "unexplained_difference": "reconciliation-mismatch-requires-investigation",
+        "null_reconciliation_result": "incomplete",
+        "null_reconciliation_verdict": "no-pass-or-fail",
+    }
+    for key, expected in expected_counter_policy.items():
+        if counter_policy.get(key) != expected:
+            raise AssertionError(f"counter reconciliation policy has invalid {key}")
+    nullable_count = openapi.get("components", {}).get("schemas", {}).get(
+        "NullableCount", {}
+    )
+    if nullable_count.get("type") != ["integer", "null"]:
+        raise AssertionError("NullableCount must allow integer or null")
+    if nullable_count.get("minimum") != 0:
+        raise AssertionError("NullableCount minimum must be zero")
     fixture_policy = openapi.get("x-ui-fixture-policy", {})
     if fixture_policy.get("consumer") != "tester-only":
         raise AssertionError("UI contract fixtures must be tester-owned outputs")
