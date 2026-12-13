@@ -4,12 +4,16 @@ Every entry states the symptom, the impact, the temporary mitigation and the
 plan with its acceptance criterion. CI reads the `pending-contract-operations`
 block below, so an endpoint can only be exempted by listing it here.
 
-## 1. `POST /v1/recordings/{id}/stop` is implemented but not declared in OpenAPI 0.3.3
+## 1. `POST /v1/recordings/{id}/stop` is implemented but not declared in OpenAPI 0.3.4
 
 - **Symptom**: the endpoint answers 200/404 at runtime, while `api/openapi.yaml`
-  (frozen at 0.3.3, sha256 `7e43002e…`) does not declare it.
+  (frozen at 0.3.4, sha256 `78d39d9d…`) does not declare it.
 - **Impact**: generated clients and the UI type set do not know the operation;
   the contract freeze value would change if it were added now.
+- **Correction (2026-12-13)**: this file previously cited `0.3.3` with
+  `7e43002e…`, which was the hash before the documentation-only wording change
+  for `capture.n_received`. That hash was already stale when written; the values
+  above now match the contract in the tree (`0.3.4`, `78d39d9d…`).
 - **Temporary mitigation**: the CI step "Check OpenAPI paths against the
   registered routes" prints the operation as a pending exception instead of
   failing, and reads that exception from this file.

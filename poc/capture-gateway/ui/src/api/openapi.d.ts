@@ -767,6 +767,12 @@ export interface components {
                 /** @description Sum of per-feed bounded-queue drops. Known zero is valid once the software instrumentation covers the entire current epoch. */
                 feed_queue_drops: components["schemas"]["NullableCount"];
                 recorder_drops: components["schemas"]["NullableCount"];
+                /** @description Sum over the capture feeds of frames dropped by an active data-plane filter, counted once per capture feed copy. Always present in the response; null means the counter was never observed, not zero. It is cumulative for the process, so compare begin and end values instead of treating one reading as a window value. See x-counter-reconciliation-policy.frame_conservation. */
+                filtered_out: components["schemas"]["NullableCount"];
+                /** @description Sum over the capture feeds of sequence positions the feed advanced past because the data-plane filter dropped those frames. Always present; null means not observed. It exists so that filtered frames are not reported as missing_seq, which stays a pure sequence-hole counter. */
+                expected_advanced_by_filter: components["schemas"]["NullableCount"];
+                /** @description Derived total of frames that never reached a consumer: missing_seq + feed_queue_drops + ring_drops. Always present; null means not observed. Read this (and the drop counters) to answer "did we lose frames"; missing_seq alone excludes active drops. */
+                missing_frames: components["schemas"]["NullableCount"];
                 missing_seq: components["schemas"]["NullableCount"];
                 dup_seq: components["schemas"]["NullableCount"];
                 /** @description Frames intentionally shortened by capture snaplen. This is not packet loss and is not malformed_decode. */
