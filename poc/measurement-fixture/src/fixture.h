@@ -197,7 +197,8 @@ void jsonl_sample(FILE *out, const struct options *opts, unsigned instance_index
                   int fanout_id, double elapsed_seconds,
                   const struct interval_sample *sample,
                   const struct instance_totals *totals);
-void jsonl_error(FILE *out, double elapsed_seconds, const char *component,
+void jsonl_error(FILE *out, const struct options *opts,
+                 double elapsed_seconds, const char *component,
                  const char *message);
 
 /* report.c */

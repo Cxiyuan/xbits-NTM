@@ -418,7 +418,8 @@ int main(int argc, char **argv)
                 char message[160];
                 snprintf(message, sizeof message,
                          "PACKET_STATISTICS read failed: %s", strerror(errno));
-                jsonl_error(stats_file, (double)(now - run_start_ns) / 1e9,
+                jsonl_error(stats_file, &opts,
+                            (double)(now - run_start_ns) / 1e9,
                             "kernel-stats", message);
                 fflush(stats_file);
                 fprintf(stderr, "%s: instance %u %s\n", FIXTURE_BANNER,
@@ -527,7 +528,8 @@ int main(int argc, char **argv)
 
             if (read_packet_stats(instance->fd, &kernel_stats) != 0) {
                 if (stats_file != NULL) {
-                    jsonl_error(stats_file, (double)(now - run_start_ns) / 1e9,
+                    jsonl_error(stats_file, &opts,
+                                (double)(now - run_start_ns) / 1e9,
                                 "kernel-stats",
                                 "final PACKET_STATISTICS read failed");
                     fflush(stats_file);

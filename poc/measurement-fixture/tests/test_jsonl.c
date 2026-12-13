@@ -165,14 +165,19 @@ static void test_sample(void)
 
 static void test_error_line(void)
 {
+    struct options opts;
     char *text = NULL;
     size_t length = 0;
     FILE *stream = open_memstream(&text, &length);
     CHECK(stream != NULL);
-    jsonl_error(stream, 2.25, "kernel-stats", "read failed: Invalid argument");
+    options_defaults(&opts);
+    opts.mode = FIXTURE_MODE_RATE_LIMITED;
+    jsonl_error(stream, &opts, 2.25, "kernel-stats",
+                "read failed: Invalid argument");
     fclose(stream);
     CHECK(text != NULL);
     CHECK_EQ_U64(strncmp(text, "{\"type\":\"error\"", 15), 0);
+    CHECK_STR_CONTAINS(text, "\"mode\":\"rate-limited\"");
     CHECK_STR_CONTAINS(text, "\"elapsed_s\":2.250");
     CHECK_STR_CONTAINS(text, "\"component\":\"kernel-stats\"");
     CHECK_STR_CONTAINS(text, "read failed: Invalid argument");

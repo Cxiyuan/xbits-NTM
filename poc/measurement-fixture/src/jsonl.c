@@ -124,11 +124,13 @@ void jsonl_sample(FILE *out, const struct options *opts, unsigned instance_index
     fprintf(out, "}\n");
 }
 
-void jsonl_error(FILE *out, double elapsed_seconds, const char *component,
+void jsonl_error(FILE *out, const struct options *opts,
+                 double elapsed_seconds, const char *component,
                  const char *message)
 {
-    fprintf(out, "{\"type\":\"error\",\"mode\":\"%s\",\"elapsed_s\":%.3f",
-            "rate-limited/topspeed-not-recorded", elapsed_seconds);
+    fprintf(out, "{\"type\":\"error\"");
+    write_string_field(out, "mode", options_mode_name(opts->mode));
+    fprintf(out, ",\"elapsed_s\":%.3f", elapsed_seconds);
     write_string_field(out, "component", component);
     write_string_field(out, "message", message);
     fprintf(out, "}\n");
