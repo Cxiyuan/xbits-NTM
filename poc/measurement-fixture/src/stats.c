@@ -43,14 +43,18 @@ void stats_make_sample(struct interval_sample *sample, uint64_t packets,
 {
     memset(sample, 0, sizeof *sample);
     sample->packets = packets;
+    sample->delivered_packets =
+        packets >= drops ? packets - drops : 0;
     sample->bytes = bytes;
     sample->drops = drops;
     sample->freeze = freeze;
     sample->frames_seen = frames_seen;
     sample->seconds = (double)window_ns / 1e9;
     sample->pps = (double)stats_pps(packets, window_ns);
-    sample->ring_overflow = drops > 0 && packets == 0;
+    sample->delivered_pps =
+        (double)stats_pps(sample->delivered_packets, window_ns);
     sample->cpu_utilization = 0.0;
+    sample->cpu_peak_utilization = 0.0;
     sample->cpu_saturated = false;
 }
 
@@ -58,6 +62,7 @@ void stats_totals_add(struct instance_totals *totals,
                       const struct interval_sample *sample)
 {
     totals->rx_packets += sample->packets;
+    totals->delivered_packets += sample->delivered_packets;
     totals->bytes += sample->bytes;
     totals->tp_drops += sample->drops;
     totals->freeze += sample->freeze;

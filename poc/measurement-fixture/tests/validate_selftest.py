@@ -84,6 +84,19 @@ def validate_run(run_dir: pathlib.Path, instances: int, expected_pps: float,
         problems.append("header line_rate_gbps is not 1.000")
     if header.get("pps") != 1488095:
         problems.append("header pps is not the 1,488,095 target baseline")
+    if header.get("cpu_peak_window_ms") != 100:
+        problems.append("header cpu_peak_window_ms is not 100")
+    for field in (
+        "rx_packets_semantics",
+        "pps_semantics",
+        "delivered_semantics",
+        "frames_seen_semantics",
+        "ring_drop_semantics",
+        "freeze_semantics",
+        "n_sent_semantics",
+    ):
+        if field not in header:
+            problems.append(f"header is missing {field}")
     if header.get("cpuset") != "0-7":
         problems.append(f"header cpuset={header.get('cpuset')} != 0-7")
     if not header.get("commit") or not header.get("version"):
@@ -100,15 +113,22 @@ def validate_run(run_dir: pathlib.Path, instances: int, expected_pps: float,
         for field in (
             "mode",
             "rx_packets",
+            "delivered_packets",
             "bytes",
             "tp_drops",
             "tp_freeze_q_cnt",
             "pps",
+            "delivered_pps",
             "line_rate_gbps",
             "arrival_ratio",
             "arrival_below_target",
             "sender_underfill",
             "ring_drop_detected",
+            "rx_packets_includes_drops",
+            "pps_includes_drops",
+            "cpu_peak_cores",
+            "cpu_peak_utilization",
+            "cpu_peak_window_ms",
             "cpu_saturated",
             "totals",
         ):
@@ -127,11 +147,23 @@ def validate_run(run_dir: pathlib.Path, instances: int, expected_pps: float,
             problems.append(
                 f"sample instance {instance} sender_underfill is inconsistent"
             )
-        if sample.get("ring_drop_detected") != (
-            sample.get("tp_drops", 0) > 0 or sample.get("tp_freeze_q_cnt", 0) > 0
+        if sample.get("ring_drop_detected") != (sample.get("tp_drops", 0) > 0):
+            problems.append(
+                f"sample instance {instance} ring_drop_detected must depend on "
+                "tp_drops only"
+            )
+        if sample.get("delivered_packets") != max(
+            0, sample.get("rx_packets", 0) - sample.get("tp_drops", 0)
         ):
             problems.append(
-                f"sample instance {instance} ring_drop_detected is inconsistent"
+                f"sample instance {instance} delivered_packets is inconsistent"
+            )
+        if not sample.get("rx_packets_includes_drops") or not sample.get(
+            "pps_includes_drops"
+        ):
+            problems.append(
+                f"sample instance {instance} does not label rx_packets/pps as "
+                "including drops"
             )
         per_instance[instance].append(sample)
 
@@ -197,7 +229,12 @@ def validate_run(run_dir: pathlib.Path, instances: int, expected_pps: float,
         problems.append(f"summary does not report mode {mode}")
     if "attribution:" not in stdout_log:
         problems.append("summary does not separate the three attributions")
-    for field in ("cpu_saturated:", "ring_drop_detected:", "sender_underfill:"):
+    for field in (
+        "cpu_saturated:",
+        "ring_drop_detected:",
+        "freeze_events:",
+        "sender_underfill:",
+    ):
         if field not in stdout_log:
             problems.append(f"summary is missing attribution field {field}")
     if mode == "rate-limited":
@@ -210,6 +247,10 @@ def validate_run(run_dir: pathlib.Path, instances: int, expected_pps: float,
             "verdict (rate-limited): FAIL" in stdout_log
         ):
             problems.append("a 100 kpps self-test claimed a conclusion")
+        if "observed tp_drops=" not in stdout_log:
+            problems.append(
+                "INCONCLUSIVE verdict does not show the observed drop count"
+            )
     else:
         if "REFERENCE ONLY (topspeed; not the 1 Gbps criterion)" not in stdout_log:
             problems.append("topspeed run is not marked reference-only")
@@ -217,6 +258,10 @@ def validate_run(run_dir: pathlib.Path, instances: int, expected_pps: float,
             "verdict (topspeed): FAIL" in stdout_log
         ):
             problems.append("topspeed run claimed a 1 Gbps conclusion")
+        if "observed tp_drops=" not in stdout_log:
+            problems.append(
+                "REFERENCE ONLY verdict does not show the observed drop count"
+            )
 
     if problems:
         for problem in problems:

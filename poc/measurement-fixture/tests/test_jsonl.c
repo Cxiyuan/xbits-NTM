@@ -50,6 +50,10 @@ static void test_header(void)
     CHECK_STR_CONTAINS(text, "\"captured_frame_len\":60");
     CHECK_STR_CONTAINS(text, "\"fcs_included_frame_len\":64");
     CHECK_STR_CONTAINS(text, "\"wire_frame_len\":84");
+    CHECK_STR_CONTAINS(text, "\"cpu_peak_window_ms\":100");
+    CHECK_STR_CONTAINS(text, "\"rx_packets_semantics\":\"PACKET_STATISTICS");
+    CHECK_STR_CONTAINS(text, "\"ring_drop_semantics\"");
+    CHECK_STR_CONTAINS(text, "\"freeze_semantics\"");
     CHECK_STR_CONTAINS(text, "\"pps\":1488095");
     CHECK_STR_CONTAINS(text, "\"line_rate_gbps\":1.000");
     CHECK_STR_CONTAINS(text, "\"rate_basis\":\"target baseline at "
@@ -104,6 +108,7 @@ static void test_sample(void)
     sample.cpu_saturated = true;
     memset(&totals, 0, sizeof totals);
     totals.rx_packets = 456;
+    totals.delivered_packets = 452;
     totals.bytes = 18000;
     totals.tp_drops = 4;
     totals.freeze = 2;
@@ -121,34 +126,44 @@ static void test_sample(void)
     CHECK_STR_CONTAINS(text, "\"instance\":2");
     CHECK_STR_CONTAINS(text, "\"fanout_id\":2");
     CHECK_STR_CONTAINS(text, "\"rx_packets\":1488095");
+    CHECK_STR_CONTAINS(text, "\"delivered_packets\":1488092");
     CHECK_STR_CONTAINS(text, "\"bytes\":89285700");
     CHECK_STR_CONTAINS(text, "\"tp_drops\":3");
     CHECK_STR_CONTAINS(text, "\"tp_freeze_q_cnt\":1");
     CHECK_STR_CONTAINS(text, "\"frames_seen\":1488095");
     CHECK_STR_CONTAINS(text, "\"pps\":1488095");
+    CHECK_STR_CONTAINS(text, "\"delivered_pps\":1488092");
     CHECK_STR_CONTAINS(text, "\"line_rate_gbps\":1.000");
     CHECK_STR_CONTAINS(text, "\"arrival_ratio\":1.0000");
     CHECK_STR_CONTAINS(text, "\"arrival_below_target\":false");
     CHECK_STR_CONTAINS(text, "\"sender_underfill\":false");
     CHECK_STR_CONTAINS(text, "\"ring_drop_detected\":true");
+    CHECK_STR_CONTAINS(text, "\"rx_packets_includes_drops\":true");
+    CHECK_STR_CONTAINS(text, "\"pps_includes_drops\":true");
+    CHECK_STR_CONTAINS(text, "\"cpu_peak_cores\":");
+    CHECK_STR_CONTAINS(text, "\"cpu_peak_window_ms\":100");
     CHECK_STR_CONTAINS(text, "\"cpu_saturated\":true");
-    CHECK_STR_CONTAINS(text, "\"ring_overflow\":false");
-    CHECK_STR_CONTAINS(text, "\"totals\":{\"rx_packets\":456,\"bytes\":18000,");
+    CHECK_STR_CONTAINS(text, "\"totals\":{\"rx_packets\":456,"
+                             "\"delivered_packets\":452,\"bytes\":18000,");
     CHECK(text[strlen(text) - 1] == '\n');
 
-    CHECK_ORDERED(text, "\"rx_packets\":1488095", "\"bytes\":89285700");
+    CHECK_ORDERED(text, "\"rx_packets\":1488095", "\"delivered_packets\":1488092");
+    CHECK_ORDERED(text, "\"delivered_packets\":1488092", "\"bytes\":89285700");
     CHECK_ORDERED(text, "\"bytes\":89285700", "\"tp_drops\":3");
     CHECK_ORDERED(text, "\"tp_drops\":3", "\"tp_freeze_q_cnt\":1");
     CHECK_ORDERED(text, "\"tp_freeze_q_cnt\":1", "\"frames_seen\":1488095");
     CHECK_ORDERED(text, "\"frames_seen\":1488095", "\"pps\":1488095");
-    CHECK_ORDERED(text, "\"pps\":1488095", "\"line_rate_gbps\"");
+    CHECK_ORDERED(text, "\"pps\":1488095", "\"delivered_pps\":1488092");
+    CHECK_ORDERED(text, "\"delivered_pps\":1488092", "\"line_rate_gbps\"");
     CHECK_ORDERED(text, "\"line_rate_gbps\"", "\"arrival_ratio\"");
     CHECK_ORDERED(text, "\"arrival_ratio\"", "\"arrival_below_target\"");
     CHECK_ORDERED(text, "\"arrival_below_target\"", "\"sender_underfill\"");
     CHECK_ORDERED(text, "\"sender_underfill\"", "\"ring_drop_detected\"");
-    CHECK_ORDERED(text, "\"ring_drop_detected\"", "\"cpu_seconds\"");
-    CHECK_ORDERED(text, "\"cpu_saturated\"", "\"ring_overflow\"");
-    CHECK_ORDERED(text, "\"ring_overflow\"", "\"totals\"");
+    CHECK_ORDERED(text, "\"ring_drop_detected\"", "\"rx_packets_includes_drops\"");
+    CHECK_ORDERED(text, "\"rx_packets_includes_drops\"", "\"pps_includes_drops\"");
+    CHECK_ORDERED(text, "\"pps_includes_drops\"", "\"cpu_seconds\"");
+    CHECK_ORDERED(text, "\"cpu_peak_cores\"", "\"cpu_saturated\"");
+    CHECK_ORDERED(text, "\"cpu_saturated\"", "\"totals\"");
     free(text);
 
     stats_make_sample(&sample, 0, 0, 9, 0, 0, 1000000000ull);
@@ -156,7 +171,7 @@ static void test_sample(void)
     CHECK(stream != NULL);
     jsonl_sample(stream, &opts, 1, 1, 1.0, &sample, &totals);
     fclose(stream);
-    CHECK_STR_CONTAINS(text, "\"ring_overflow\":true");
+    CHECK_STR_CONTAINS(text, "\"delivered_packets\":0");
     CHECK_STR_CONTAINS(text, "\"arrival_below_target\":true");
     CHECK_STR_CONTAINS(text, "\"sender_underfill\":true");
     CHECK_STR_CONTAINS(text, "\"ring_drop_detected\":true");

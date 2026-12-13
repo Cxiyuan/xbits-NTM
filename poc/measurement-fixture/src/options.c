@@ -92,6 +92,7 @@ void options_defaults(struct options *opts)
     opts->captured_frame_len = FIXTURE_DEFAULT_CAPTURED_FRAME_LEN;
     opts->interval_ms = FIXTURE_DEFAULT_INTERVAL_MS;
     opts->block_timeout_ms = FIXTURE_DEFAULT_BLOCK_TIMEOUT_MS;
+    opts->cpu_window_ms = FIXTURE_DEFAULT_CPU_WINDOW_MS;
     opts->duration_sec = 0;
 }
 
@@ -289,6 +290,14 @@ int options_parse(int argc, char **argv, struct options *opts, char *err,
                                       errlen) != 0) {
                 return -1;
             }
+        } else if (strcmp(name, "--cpu-window-ms") == 0) {
+            if (parse_unsigned_option(argc, argv, &index, name, inline_value,
+                                      &opts->cpu_window_ms,
+                                      FIXTURE_MIN_CPU_WINDOW_MS,
+                                      FIXTURE_MAX_CPU_WINDOW_MS, err,
+                                      errlen) != 0) {
+                return -1;
+            }
         } else if (strcmp(name, "--duration") == 0) {
             if (parse_unsigned_option(argc, argv, &index, name, inline_value,
                                       &opts->duration_sec, 0,
@@ -432,6 +441,7 @@ void options_usage(FILE *out, const char *prog)
             "                             FCS excluded (default 60; 64 for b64.pcap)\n"
             "                             (--pcap-frame-len is accepted as an alias)\n"
             "      --interval-ms N        per-second stats interval (default 1000)\n"
+            "      --cpu-window-ms N      instantaneous CPU peak window (default 100)\n"
             "      --duration SEC         stop after SEC seconds, 0 = until signal\n"
             "      --run-id ID            evidence directory name (default UTC time)\n"
             "      --stats-path PATH      JSONL output file (overrides default)\n"
@@ -482,6 +492,7 @@ void options_print(FILE *out, const struct options *opts)
     fprintf(out, "\nfanout type:          PACKET_FANOUT_HASH\n");
     fprintf(out, "block timeout:        %u ms\n", opts->block_timeout_ms);
     fprintf(out, "stats interval:       %u ms\n", opts->interval_ms);
+    fprintf(out, "CPU peak window:      %u ms\n", opts->cpu_window_ms);
     fprintf(out, "captured_frame_len:   %u B (pcap, FCS excluded)\n",
             opts->captured_frame_len);
     fprintf(out, "fcs frame length:     %u B (Ethernet frame with FCS, no "

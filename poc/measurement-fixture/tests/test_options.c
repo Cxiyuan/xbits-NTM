@@ -20,6 +20,7 @@ static void test_defaults(void)
                  FIXTURE_DEFAULT_CAPTURED_FRAME_LEN);
     CHECK_EQ_U64(opts.interval_ms, FIXTURE_DEFAULT_INTERVAL_MS);
     CHECK_EQ_U64(opts.block_timeout_ms, FIXTURE_DEFAULT_BLOCK_TIMEOUT_MS);
+    CHECK_EQ_U64(opts.cpu_window_ms, FIXTURE_DEFAULT_CPU_WINDOW_MS);
     CHECK_EQ_U64(opts.duration_sec, 0);
     CHECK(opts.iface[0] == '\0');
     CHECK(opts.run_id[0] == '\0');
@@ -60,6 +61,8 @@ static void test_full_command_line(void)
         "500",
         "--block-timeout-ms",
         "50",
+        "--cpu-window-ms",
+        "50",
         "--duration",
         "10",
         "--run-id",
@@ -81,6 +84,7 @@ static void test_full_command_line(void)
     CHECK_EQ_U64(opts.mode, FIXTURE_MODE_RATE_LIMITED);
     CHECK_EQ_U64(opts.interval_ms, 500);
     CHECK_EQ_U64(opts.block_timeout_ms, 50);
+    CHECK_EQ_U64(opts.cpu_window_ms, 50);
     CHECK_EQ_U64(opts.duration_sec, 10);
     CHECK(strcmp(opts.run_id, "nss-run-1") == 0);
     CHECK(strcmp(opts.stats_path, "/tmp/fixture/sample.jsonl") == 0);
@@ -148,6 +152,8 @@ static void test_rejections(void)
     char *small_block[] = {"fixture", "--iface", "eth0", "--rate-limit", "--block-size", "1024"};
     char *zero_blocks[] = {"fixture", "--iface", "eth0", "--rate-limit", "--block-nr", "0"};
     char *bad_interval[] = {"fixture", "--iface", "eth0", "--rate-limit", "--interval-ms", "20"};
+    char *bad_cpu_window[] = {"fixture", "--iface", "eth0", "--rate-limit",
+                              "--cpu-window-ms", "5"};
     char *bad_run[] = {"fixture", "--iface", "eth0", "--rate-limit", "--run-id", "a/b"};
     char *dot_run[] = {"fixture", "--iface", "eth0", "--rate-limit", "--run-id", ".."};
     char *long_iface[] = {"fixture", "--iface", "abcdefghijklmnop"};
@@ -168,6 +174,7 @@ static void test_rejections(void)
     expect_rejected(small_block, ARGC(small_block), "block-size");
     expect_rejected(zero_blocks, ARGC(zero_blocks), "block-nr");
     expect_rejected(bad_interval, ARGC(bad_interval), "interval-ms");
+    expect_rejected(bad_cpu_window, ARGC(bad_cpu_window), "cpu-window-ms");
     expect_rejected(bad_run, ARGC(bad_run), "run id");
     expect_rejected(dot_run, ARGC(dot_run), "run id");
     expect_rejected(long_iface, ARGC(long_iface), "interface name");

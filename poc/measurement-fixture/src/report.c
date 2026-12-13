@@ -48,9 +48,19 @@ static uint64_t list_drops(const struct instance_summary *list, unsigned count)
 {
     uint64_t drops = 0;
     for (unsigned i = 0; i < count; i++) {
-        drops += list[i].totals.tp_drops + list[i].totals.freeze;
+        drops += list[i].totals.tp_drops;
     }
     return drops;
+}
+
+static uint64_t list_freeze_events(const struct instance_summary *list,
+                                   unsigned count)
+{
+    uint64_t freeze = 0;
+    for (unsigned i = 0; i < count; i++) {
+        freeze += list[i].totals.freeze;
+    }
+    return freeze;
 }
 
 /*
@@ -138,6 +148,7 @@ static void print_instance_row(FILE *out, const struct instance_summary *summary
                                unsigned captured_frame_len)
 {
     char packets[32];
+    char delivered[32];
     char bytes[32];
     char drops[32];
     char freeze[32];
@@ -146,52 +157,62 @@ static void print_instance_row(FILE *out, const struct instance_summary *summary
     double average_pps_value = average_pps(summary, elapsed_seconds);
 
     util_format_u64(summary->totals.rx_packets, packets, sizeof packets);
+    util_format_u64(summary->totals.delivered_packets, delivered,
+                    sizeof delivered);
     util_format_u64(summary->totals.bytes, bytes, sizeof bytes);
     util_format_u64(summary->totals.tp_drops, drops, sizeof drops);
     util_format_u64(summary->totals.freeze, freeze, sizeof freeze);
     util_format_u64((uint64_t)average_pps_value, average, sizeof average);
     util_format_u64(summary->peak_pps, peak, sizeof peak);
     fprintf(out,
-            "  %8u  %6d  %15s  %17s  %10s  %8s  %12s  %12s  %8.3f  %3u  %3u\n",
-            summary->index, summary->fanout_id, packets, bytes, drops, freeze,
-            average, peak,
+            "  %8u  %6d  %15s  %15s  %17s  %10s  %8s  %12s  %12s  %8.3f  %3u\n",
+            summary->index, summary->fanout_id, packets, delivered, bytes,
+            drops, freeze, average, peak,
             report_wire_gbps((uint64_t)average_pps_value,
                              captured_frame_len),
-            summary->saturated_samples, summary->overflow_samples);
+            summary->saturated_samples);
 }
 
 static void render_attribution(FILE *out, const struct run_summary *run,
                                double aggregate_pps, double target_pps,
-                               uint64_t drops)
+                               uint64_t drops, uint64_t freeze_events)
 {
     bool sender_underfill = aggregate_pps < 0.99 * target_pps;
     fprintf(out, "  attribution:\n");
     fprintf(out, "    cpu_saturated:        %s\n",
             yes_no(run->cpu_saturated));
-    fprintf(out, "    ring_drop_detected:   %s (tp_drops+freeze=%llu)\n",
+    fprintf(out,
+            "    ring_drop_detected:   %s (tp_drops=%llu dropped packets; "
+            "already inside rx_packets)\n",
             yes_no(drops > 0), (unsigned long long)drops);
     fprintf(out,
+            "    freeze_events:        %llu (tp_freeze_q_cnt events; "
+            "frozen-queue packet/byte counts are not exposed by the kernel "
+            "and are not added to drops)\n",
+            (unsigned long long)freeze_events);
+    fprintf(out,
             "    sender_underfill:     %s (observed %.0f pps vs target %.0f; "
-            "arrival_ratio=%.4f)\n",
+            "arrival_ratio=%.4f; pps includes drops)\n",
             yes_no(sender_underfill), aggregate_pps, target_pps,
             target_pps > 0.0 ? aggregate_pps / target_pps : 0.0);
     fprintf(out,
             "    note: the fixture is receive-only. N_sent comes from the "
-            "sender log; here\n    sender under-fill is inferred from observed "
-            "arrival pps.\n");
+            "sender log; compare\n    N_sent with rx_packets, never with "
+            "rx_packets + tp_drops.\n");
 }
 
 static void render_scenario(FILE *out, const struct run_summary *run,
                             const char *label, unsigned required,
                             const char *description)
 {
-    char verdict_buffer[256];
+    char verdict_buffer[512];
     char value[32];
     double aggregate_pps;
     double target_pps;
     uint64_t drops;
+    uint64_t freeze_events;
     enum fixture_verdict verdict;
-    char verdict_copy[sizeof verdict_buffer];
+    char verdict_copy[768];
 
     fprintf(out, "\n%s\n", label);
     fprintf(out, "  %s\n", description);
@@ -205,9 +226,9 @@ static void render_scenario(FILE *out, const struct run_summary *run,
     }
 
     fprintf(out,
-            "  %8s  %6s  %15s  %17s  %10s  %8s  %12s  %12s  %8s  %3s  %3s\n",
-            "instance", "fanout", "rx_packets", "bytes", "tp_drops", "freeze",
-            "avg_pps", "peak_pps", "avg_Gbps", "sat", "ovf");
+            "  %8s  %6s  %15s  %15s  %17s  %10s  %8s  %12s  %12s  %8s  %3s\n",
+            "instance", "fanout", "rx_packets", "delivered", "bytes",
+            "tp_drops", "freeze_ev", "avg_pps", "peak_pps", "avg_Gbps", "sat");
     for (unsigned i = 0; i < required; i++) {
         print_instance_row(out, &run->instances[i], run->elapsed_seconds,
                            run->opts->captured_frame_len);
@@ -217,9 +238,20 @@ static void render_scenario(FILE *out, const struct run_summary *run,
     aggregate_pps = list_average_pps(run->instances, required,
                                      run->elapsed_seconds);
     drops = list_drops(run->instances, required);
+    freeze_events = list_freeze_events(run->instances, required);
     target_pps = (double)FIXTURE_TARGET_PPS * (double)required;
     report_verdict_text(verdict, verdict_buffer, sizeof verdict_buffer);
-    snprintf(verdict_copy, sizeof verdict_copy, "%s", verdict_buffer);
+    if (verdict == FIXTURE_VERDICT_ARRIVAL_LOW ||
+        verdict == FIXTURE_VERDICT_CPU_SATURATED ||
+        verdict == FIXTURE_VERDICT_CPU_BUDGET ||
+        verdict == FIXTURE_VERDICT_REFERENCE_ONLY) {
+        snprintf(verdict_copy, sizeof verdict_copy,
+                 "%s [observed tp_drops=%llu, tp_freeze_q_cnt=%llu]", verdict_buffer,
+                 (unsigned long long)drops,
+                 (unsigned long long)freeze_events);
+    } else {
+        snprintf(verdict_copy, sizeof verdict_copy, "%s", verdict_buffer);
+    }
 
     util_format_u64((uint64_t)aggregate_pps, value, sizeof value);
     fprintf(out,
@@ -237,7 +269,8 @@ static void render_scenario(FILE *out, const struct run_summary *run,
             "  target per instance: 1,488,095 pps at 84 B/frame "
             "(aggregate %s)\n",
             value);
-    render_attribution(out, run, aggregate_pps, target_pps, drops);
+    render_attribution(out, run, aggregate_pps, target_pps, drops,
+                       freeze_events);
     fprintf(out, "  verdict (%s): %s\n", options_mode_name(run->opts->mode),
             verdict_copy);
 }
@@ -308,9 +341,11 @@ static void render_resources(FILE *out, const struct run_summary *run)
                  "from the launcher\n", env->cpu_quota);
     fprintf(out, "  budget used for saturation:   %.2f cores\n",
             run->cpu_budget_cores);
-    fprintf(out, "  peak process CPU:             %.2f cores (%.1f%% of "
-                 "budget)\n",
-            run->peak_cpu_cores, run->peak_cpu_utilization * 100.0);
+    fprintf(out,
+            "  peak process CPU:             %.2f cores (%.1f%% of budget) "
+            "over %u ms windows\n",
+            run->peak_cpu_cores, run->peak_cpu_utilization * 100.0,
+            run->cpu_peak_window_ms);
     fprintf(out, "  CPU budget matches documented 8 cores: %s\n",
             run->cpu_budget_matches_documented ? "yes" : "no");
     fprintf(out, "  fixture CPU saturated:        %s\n",
@@ -383,8 +418,12 @@ void report_render(FILE *out, const struct run_summary *run)
             "  - mode is written to the JSONL header and every sample line. "
             "rate-limited\n    runs are the criterion; topspeed runs are "
             "reference-only.\n"
+            "  - rx_packets is tp_packets and includes tp_drops; "
+            "delivered_packets\n    is rx_packets - tp_drops; pps includes "
+            "drops while delivered_pps excludes them.\n"
             "  - Three attributions are separate fields: cpu_saturated, "
-            "ring_drop_detected\n    (tp_drops/tp_freeze_q_cnt growth), and "
+            "ring_drop_detected\n    (tp_drops only), freeze_events "
+            "(tp_freeze_q_cnt only), and "
             "sender_underfill (observed pps\n    below target; N_sent is in "
             "the sender log).\n"
             "  - tp_drops growth with no packet growth is how a ring overflow "

@@ -33,6 +33,7 @@ static void fill_run(struct run_summary *run, struct options *opts,
     run->elapsed_seconds = elapsed;
     run->sample_count = 5;
     run->cpu_budget_cores = 8.0;
+    run->cpu_peak_window_ms = opts->cpu_window_ms;
     run->cpu_budget_matches_documented = true;
     run->peak_cpu_cores = 1.0;
     run->peak_cpu_utilization = 0.125;
@@ -87,8 +88,9 @@ static void test_verdicts(void)
     fill_run(&run, &opts, &env, 1, 1488095ull * 10ull, 1, 0, 10.0);
     CHECK_EQ_U64(report_verdict(&run, run.instances, 1), FIXTURE_VERDICT_DROPS);
 
+    /* Freeze events are not dropped packets and must not fail the verdict. */
     fill_run(&run, &opts, &env, 1, 1488095ull * 10ull, 0, 2, 10.0);
-    CHECK_EQ_U64(report_verdict(&run, run.instances, 1), FIXTURE_VERDICT_DROPS);
+    CHECK_EQ_U64(report_verdict(&run, run.instances, 1), FIXTURE_VERDICT_PASS);
 
     fill_run(&run, &opts, &env, 1, 1488095ull * 10ull, 0, 0, 10.0);
     run.cpu_saturated = true;
@@ -170,6 +172,10 @@ static void test_render_single(void)
     CHECK_STR_CONTAINS(text, "cpu_saturated:        no");
     CHECK_STR_CONTAINS(text, "ring_drop_detected:   no");
     CHECK_STR_CONTAINS(text, "sender_underfill:     no");
+    CHECK_STR_CONTAINS(text, "freeze_events:        0");
+    CHECK_STR_CONTAINS(text, "over 100 ms windows");
+    CHECK_STR_CONTAINS(text, "delivered_packets");
+    CHECK_STR_CONTAINS(text, "rx_packets is tp_packets and includes tp_drops");
     free(text);
 }
 
@@ -210,6 +216,15 @@ static void test_render_intermediate_and_failures(void)
     text = render(&run);
     CHECK_STR_CONTAINS(text, "verdict (rate-limited): FAIL");
     CHECK_STR_CONTAINS(text, "receive-path drops observed");
+    CHECK_STR_CONTAINS(text, "freeze_events:        1");
+    free(text);
+
+    /* Arrival-low INCONCLUSIVE must still show the observed drop count. */
+    fill_run(&run, &opts, &env, 1, 1000000ull * 10ull, 7, 3, 10.0);
+    text = render(&run);
+    CHECK_STR_CONTAINS(text, "INCONCLUSIVE (arrival below target");
+    CHECK_STR_CONTAINS(text, "observed tp_drops=7");
+    CHECK_STR_CONTAINS(text, "tp_freeze_q_cnt=3");
     free(text);
 
     fill_run(&run, &opts, &env, 1, 1488095ull * 10ull, 0, 0, 10.0);

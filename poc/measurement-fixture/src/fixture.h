@@ -42,6 +42,9 @@
 #define FIXTURE_DEFAULT_CAPTURED_FRAME_LEN 60u
 #define FIXTURE_DEFAULT_INTERVAL_MS 1000u
 #define FIXTURE_DEFAULT_BLOCK_TIMEOUT_MS 100u
+#define FIXTURE_DEFAULT_CPU_WINDOW_MS 100u
+#define FIXTURE_MIN_CPU_WINDOW_MS 10u
+#define FIXTURE_MAX_CPU_WINDOW_MS 1000u
 
 #define FIXTURE_MIN_FRAME_SIZE 2048u
 #define FIXTURE_MAX_FRAME_SIZE (64u * 1024u)
@@ -83,6 +86,7 @@ struct options {
     unsigned captured_frame_len;
     unsigned interval_ms;
     unsigned block_timeout_ms;
+    unsigned cpu_window_ms;
     unsigned duration_sec;
     char run_id[64];
     char stats_path[512];
@@ -113,6 +117,7 @@ struct block_scan {
 
 struct instance_totals {
     uint64_t rx_packets;
+    uint64_t delivered_packets;
     uint64_t bytes;
     uint64_t tp_drops;
     uint64_t freeze;
@@ -120,16 +125,19 @@ struct instance_totals {
 
 struct interval_sample {
     uint64_t packets;
+    uint64_t delivered_packets;
     uint64_t bytes;
     uint64_t drops;
     uint64_t freeze;
     uint64_t frames_seen;
     double seconds;
     double pps;
-    bool ring_overflow;
+    double delivered_pps;
     double cpu_seconds;
     double cpu_cores;
     double cpu_utilization;
+    double cpu_peak_cores;
+    double cpu_peak_utilization;
     bool cpu_saturated;
 };
 
@@ -139,7 +147,6 @@ struct instance_summary {
     struct instance_totals totals;
     uint64_t peak_pps;
     unsigned saturated_samples;
-    unsigned overflow_samples;
 };
 
 struct run_summary {
@@ -154,6 +161,7 @@ struct run_summary {
     double cpu_budget_cores;
     double peak_cpu_cores;
     double peak_cpu_utilization;
+    unsigned cpu_peak_window_ms;
     const struct runtime_env *env;
 };
 

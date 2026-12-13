@@ -59,11 +59,13 @@ static void test_sample_and_totals(void)
     stats_make_sample(&sample, 100, 6000, 3, 1, 90, 1000000000ull);
     CHECK_NEAR(sample.seconds, 1.0, 1e-9);
     CHECK_NEAR(sample.pps, 100.0, 1e-9);
-    CHECK_EQ_U64(sample.ring_overflow, 0);
+    CHECK_EQ_U64(sample.delivered_packets, 97);
+    CHECK_NEAR(sample.delivered_pps, 97.0, 1e-9);
     CHECK_EQ_U64(sample.cpu_saturated, 0);
 
     stats_totals_add(&totals, &sample);
     CHECK_EQ_U64(totals.rx_packets, 100);
+    CHECK_EQ_U64(totals.delivered_packets, 97);
     CHECK_EQ_U64(totals.bytes, 6000);
     CHECK_EQ_U64(totals.tp_drops, 3);
     CHECK_EQ_U64(totals.freeze, 1);
@@ -72,18 +74,20 @@ static void test_sample_and_totals(void)
     stats_make_sample(&sample, 200, 12000, 0, 0, 200, 1000000000ull);
     stats_totals_add(&totals, &sample);
     CHECK_EQ_U64(totals.rx_packets, 300);
+    CHECK_EQ_U64(totals.delivered_packets, 297);
     CHECK_EQ_U64(totals.bytes, 18000);
     CHECK_EQ_U64(totals.tp_drops, 3);
     CHECK_EQ_U64(totals.freeze, 1);
 
     stats_make_sample(&sample, 0, 0, 7, 0, 0, 1000000000ull);
-    CHECK_EQ_U64(sample.ring_overflow, 1);
+    CHECK_EQ_U64(sample.delivered_packets, 0);
     stats_totals_add(&totals, &sample);
     CHECK_EQ_U64(totals.tp_drops, 10);
+    CHECK_EQ_U64(totals.delivered_packets, 297);
 
-    /* Drops alongside packets are also a drop interval, not an overflow one. */
+    /* Drops are a subset of tp_packets, not an extra bucket. */
     stats_make_sample(&sample, 5, 300, 9, 0, 5, 1000000000ull);
-    CHECK_EQ_U64(sample.ring_overflow, 0);
+    CHECK_EQ_U64(sample.delivered_packets, 0);
     CHECK_EQ_U64(sample.drops, 9);
 
     /* A partial window still yields a rate. */

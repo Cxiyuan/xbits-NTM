@@ -260,6 +260,12 @@ int main(int argc, char **argv)
     unsigned instance_count;
     unsigned interval_ns;
     unsigned saturated_ticks = 0;
+    uint64_t cpu_window_ns;
+    uint64_t last_micro_ns;
+    double last_micro_cpu = 0.0;
+    double tick_peak_cores = 0.0;
+    double tick_peak_utilization = 0.0;
+    bool tick_saturated = false;
     FILE *stats_file = NULL;
     uint64_t run_start_ns;
     uint64_t next_tick_ns;
@@ -356,10 +362,14 @@ int main(int argc, char **argv)
     }
 
     interval_ns = opts.interval_ms * 1000000u;
+    cpu_window_ns = opts.cpu_window_ms * 1000000u;
     run_start_ns = util_now_monotonic_ns();
     next_tick_ns = run_start_ns + interval_ns;
     last_cpu_seconds = util_process_cpu_seconds();
     last_cpu_ns = run_start_ns;
+    last_micro_ns = run_start_ns;
+    last_micro_cpu = last_cpu_seconds;
+    run.cpu_peak_window_ms = opts.cpu_window_ms;
 
     while (!g_stop) {
         uint64_t now = util_now_monotonic_ns();
@@ -371,12 +381,20 @@ int main(int argc, char **argv)
             run_elapsed >= (uint64_t)opts.duration_sec * 1000000000ull) {
             break;
         }
-        if (now >= next_tick_ns) {
-            timeout_ms = 0;
-        } else {
-            uint64_t until_tick_ns = next_tick_ns - now;
-            uint64_t until_tick_ms = (until_tick_ns + 999999ull) / 1000000ull;
-            timeout_ms = (int)(until_tick_ms > 1000 ? 1000 : until_tick_ms);
+        {
+            uint64_t next_wake_ns = next_tick_ns;
+            uint64_t next_micro_ns = last_micro_ns + cpu_window_ns;
+            if (next_micro_ns < next_wake_ns) {
+                next_wake_ns = next_micro_ns;
+            }
+            if (now >= next_wake_ns) {
+                timeout_ms = 0;
+            } else {
+                uint64_t until_wake_ns = next_wake_ns - now;
+                uint64_t until_wake_ms =
+                    (until_wake_ns + 999999ull) / 1000000ull;
+                timeout_ms = (int)(until_wake_ms > 1000 ? 1000 : until_wake_ms);
+            }
         }
 
         poll_result = poll(pollfds, instance_count, timeout_ms);
@@ -396,6 +414,30 @@ int main(int argc, char **argv)
         }
 
         now = util_now_monotonic_ns();
+        if (now - last_micro_ns >= cpu_window_ns) {
+            double micro_cpu = util_process_cpu_seconds();
+            double micro_seconds =
+                (double)(now - last_micro_ns) / 1e9;
+            double micro_cores =
+                micro_seconds > 0.0
+                    ? (micro_cpu - last_micro_cpu) / micro_seconds
+                    : 0.0;
+            double micro_utilization =
+                budget > 0.0 ? micro_cores / budget : 0.0;
+            if (micro_cores > tick_peak_cores) {
+                tick_peak_cores = micro_cores;
+            }
+            if (micro_utilization > tick_peak_utilization) {
+                tick_peak_utilization = micro_utilization;
+            }
+            if (budget > 0.0 &&
+                micro_utilization >=
+                    (double)FIXTURE_SATURATION_PERCENT / 100.0) {
+                tick_saturated = true;
+            }
+            last_micro_cpu = micro_cpu;
+            last_micro_ns = now;
+        }
         if (now < next_tick_ns) {
             continue;
         }
@@ -405,8 +447,14 @@ int main(int argc, char **argv)
         double cpu_delta = cpu_now - last_cpu_seconds;
         double cores = window_ns > 0 ? cpu_delta / ((double)window_ns / 1e9) : 0.0;
         double utilization = budget > 0.0 ? cores / budget : 0.0;
-        bool saturated = budget > 0.0 &&
-                         utilization >= (double)FIXTURE_SATURATION_PERCENT / 100.0;
+        double peak_cores = tick_peak_cores > 0.0 ? tick_peak_cores : cores;
+        double peak_utilization =
+            tick_peak_utilization > 0.0 ? tick_peak_utilization : utilization;
+        bool saturated = tick_saturated ||
+                         (tick_peak_cores == 0.0 &&
+                          budget > 0.0 &&
+                          utilization >=
+                              (double)FIXTURE_SATURATION_PERCENT / 100.0);
         uint64_t total_window_pps = 0;
 
         for (unsigned i = 0; i < instance_count; i++) {
@@ -435,11 +483,10 @@ int main(int argc, char **argv)
             sample.cpu_seconds = cpu_delta;
             sample.cpu_cores = cores;
             sample.cpu_utilization = utilization;
+            sample.cpu_peak_cores = peak_cores;
+            sample.cpu_peak_utilization = peak_utilization;
             sample.cpu_saturated = saturated;
 
-            if (sample.drops > 0 && sample.packets == 0) {
-                instance->summary.overflow_samples++;
-            }
             if (saturated) {
                 instance->summary.saturated_samples++;
             }
@@ -454,15 +501,18 @@ int main(int argc, char **argv)
                          instance->fanout_id,
                          (double)(now - run_start_ns) / 1e9, &sample,
                          &instance->summary.totals);
-            printf("t=%.3fs instance=%u fanout=%d rx_packets=%llu bytes=%llu "
-                   "tp_drops=%llu tp_freeze_q_cnt=%llu pps=%llu%s\n",
+            printf("t=%.3fs instance=%u fanout=%d rx_packets=%llu "
+                   "delivered_pps=%llu bytes=%llu tp_drops=%llu "
+                   "tp_freeze_q_cnt=%llu pps=%llu cpu_peak=%.2f%s\n",
                    (double)(now - run_start_ns) / 1e9,
                    instance->summary.index, instance->fanout_id,
                    (unsigned long long)sample.packets,
+                   (unsigned long long)sample.delivered_pps,
                    (unsigned long long)sample.bytes,
                    (unsigned long long)sample.drops,
                    (unsigned long long)sample.freeze,
                    (unsigned long long)sample.pps,
+                   peak_cores,
                    saturated ? " fixture-cpu-saturated" : "");
             instance->tick_frames = 0;
             instance->tick_bytes = 0;
@@ -487,14 +537,17 @@ int main(int argc, char **argv)
                        cores, budget);
             }
         }
-        if (cores > run.peak_cpu_cores) {
-            run.peak_cpu_cores = cores;
+        if (peak_cores > run.peak_cpu_cores) {
+            run.peak_cpu_cores = peak_cores;
         }
-        if (utilization > run.peak_cpu_utilization) {
-            run.peak_cpu_utilization = utilization;
+        if (peak_utilization > run.peak_cpu_utilization) {
+            run.peak_cpu_utilization = peak_utilization;
         }
         last_cpu_seconds = cpu_now;
         last_cpu_ns = now;
+        tick_peak_cores = 0.0;
+        tick_peak_utilization = 0.0;
+        tick_saturated = false;
 
         next_tick_ns += interval_ns;
         if (next_tick_ns <= now) {
@@ -512,13 +565,42 @@ int main(int argc, char **argv)
     }
     {
         uint64_t now = util_now_monotonic_ns();
+        if (now - last_micro_ns >= cpu_window_ns) {
+            double micro_cpu = util_process_cpu_seconds();
+            double micro_seconds = (double)(now - last_micro_ns) / 1e9;
+            double micro_cores =
+                micro_seconds > 0.0
+                    ? (micro_cpu - last_micro_cpu) / micro_seconds
+                    : 0.0;
+            double micro_utilization =
+                budget > 0.0 ? micro_cores / budget : 0.0;
+            if (micro_cores > tick_peak_cores) {
+                tick_peak_cores = micro_cores;
+            }
+            if (micro_utilization > tick_peak_utilization) {
+                tick_peak_utilization = micro_utilization;
+            }
+            if (budget > 0.0 &&
+                micro_utilization >=
+                    (double)FIXTURE_SATURATION_PERCENT / 100.0) {
+                tick_saturated = true;
+            }
+            last_micro_cpu = micro_cpu;
+            last_micro_ns = now;
+        }
         uint64_t window_ns = now - last_cpu_ns;
         double cpu_now = util_process_cpu_seconds();
         double cpu_delta = cpu_now - last_cpu_seconds;
         double cores = window_ns > 0 ? cpu_delta / ((double)window_ns / 1e9) : 0.0;
         double utilization = budget > 0.0 ? cores / budget : 0.0;
-        bool saturated = budget > 0.0 &&
-                         utilization >= (double)FIXTURE_SATURATION_PERCENT / 100.0;
+        double peak_cores = tick_peak_cores > 0.0 ? tick_peak_cores : cores;
+        double peak_utilization =
+            tick_peak_utilization > 0.0 ? tick_peak_utilization : utilization;
+        bool saturated = tick_saturated ||
+                         (tick_peak_cores == 0.0 &&
+                          budget > 0.0 &&
+                          utilization >=
+                              (double)FIXTURE_SATURATION_PERCENT / 100.0);
         uint64_t total_window_pps = 0;
 
         for (unsigned i = 0; i < instance_count; i++) {
@@ -544,6 +626,8 @@ int main(int argc, char **argv)
             sample.cpu_seconds = cpu_delta;
             sample.cpu_cores = cores;
             sample.cpu_utilization = utilization;
+            sample.cpu_peak_cores = peak_cores;
+            sample.cpu_peak_utilization = peak_utilization;
             sample.cpu_saturated = saturated;
             if (saturated) {
                 instance->summary.saturated_samples++;
@@ -560,26 +644,29 @@ int main(int argc, char **argv)
                              (double)(now - run_start_ns) / 1e9, &sample,
                              &instance->summary.totals);
             }
-            printf("t=%.3fs instance=%u fanout=%d rx_packets=%llu bytes=%llu "
-                   "tp_drops=%llu tp_freeze_q_cnt=%llu pps=%llu (final)\n",
+            printf("t=%.3fs instance=%u fanout=%d rx_packets=%llu "
+                   "delivered_pps=%llu bytes=%llu tp_drops=%llu "
+                   "tp_freeze_q_cnt=%llu pps=%llu cpu_peak=%.2f (final)\n",
                    (double)(now - run_start_ns) / 1e9,
                    instance->summary.index, instance->fanout_id,
                    (unsigned long long)sample.packets,
+                   (unsigned long long)sample.delivered_pps,
                    (unsigned long long)sample.bytes,
                    (unsigned long long)sample.drops,
                    (unsigned long long)sample.freeze,
-                   (unsigned long long)sample.pps);
+                   (unsigned long long)sample.pps,
+                   peak_cores);
             instance->tick_frames = 0;
             instance->tick_bytes = 0;
         }
         if (total_window_pps > run.peak_total_pps) {
             run.peak_total_pps = total_window_pps;
         }
-        if (cores > run.peak_cpu_cores) {
-            run.peak_cpu_cores = cores;
+        if (peak_cores > run.peak_cpu_cores) {
+            run.peak_cpu_cores = peak_cores;
         }
-        if (utilization > run.peak_cpu_utilization) {
-            run.peak_cpu_utilization = utilization;
+        if (peak_utilization > run.peak_cpu_utilization) {
+            run.peak_cpu_utilization = peak_utilization;
         }
         run.elapsed_seconds = (double)(now - run_start_ns) / 1e9;
         run.sample_count++;
