@@ -1,0 +1,32 @@
+import { StrictMode } from 'react';
+import { createRoot } from 'react-dom/client';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { BrowserRouter } from 'react-router';
+import 'antd/dist/reset.css';
+import './styles.css';
+import { App } from './App';
+import { ROUTER_BASENAME } from './config';
+
+const queryClient = new QueryClient({
+  defaultOptions: {
+    queries: {
+      staleTime: 0,
+      gcTime: 60_000,
+    },
+  },
+});
+
+const container = document.getElementById('root');
+if (container === null) {
+  throw new Error('root container is missing');
+}
+
+createRoot(container).render(
+  <StrictMode>
+    <QueryClientProvider client={queryClient}>
+      <BrowserRouter basename={ROUTER_BASENAME}>
+        <App />
+      </BrowserRouter>
+    </QueryClientProvider>
+  </StrictMode>,
+);

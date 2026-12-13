@@ -1,0 +1,107 @@
+:root {
+  color-scheme: light;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+}
+
+.app-shell {
+  min-height: 100vh;
+}
+
+.app-shell__sider {
+  border-right: 1px solid #f0f0f0;
+}
+
+.app-shell__brand {
+  padding: 16px 20px;
+  font-size: 16px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+
+.app-shell__header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  background: #ffffff;
+  border-bottom: 1px solid #f0f0f0;
+}
+
+.app-shell__identity {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  font-size: 13px;
+}
+
+.app-shell__role {
+  color: #8c8c8c;
+}
+
+.app-shell__content {
+  padding: 24px;
+}
+
+.page-placeholder {
+  max-width: 960px;
+}
+
+.unknown-value {
+  color: #8c8c8c;
+  font-style: italic;
+}
+
+.state-badge {
+  display: inline-block;
+  padding: 0 8px;
+  border-radius: 4px;
+  border: 1px solid transparent;
+  font-size: 12px;
+  line-height: 20px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+
+.state-badge--critical {
+  color: #cf1322;
+  background: #fff1f0;
+  border-color: #ffa39e;
+}
+
+.state-badge--normal {
+  color: #237804;
+  background: #f6ffed;
+  border-color: #b7eb8f;
+}
+
+.stale-banner {
+  margin-bottom: 16px;
+  padding: 8px 12px;
+  border-radius: 4px;
+  border: 1px solid #ffe58f;
+  background: #fffbe6;
+  color: #614700;
+}
+
+.login-page {
+  display: flex;
+  min-height: 100vh;
+  align-items: center;
+  justify-content: center;
+  background: #f5f5f5;
+  padding: 24px;
+}
+
+.login-card {
+  width: min(420px, 100%);
+}
+
+.login-card__body {
+  width: 100%;
+}
