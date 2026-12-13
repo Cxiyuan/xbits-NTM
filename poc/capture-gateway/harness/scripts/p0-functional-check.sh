@@ -26,7 +26,14 @@ if [[ -z "$PCAP" ]]; then
 fi
 PCAP="${PCAP:-$SCRIPT_DIR/sample-64b.pcap}"
 WORKDIR="${3:-/var/tmp/p0-functional-check}"
-PORT="${P0_CHECK_PORT:-18081}"
+# Port and fanout ids are derived from this shell's PID and probed, so two runs
+# never collide; P0_CHECK_PORT stays as an explicit override.
+if [[ -n "${P0_CHECK_PORT:-}" ]]; then
+  PORT="$P0_CHECK_PORT"
+else
+  PORT=$(( 20000 + ($$ % 20000) ))
+  while ss -lnt 2>/dev/null | grep -q ":$PORT "; do PORT=$((PORT+1)); done
+fi
 
 if [[ "$BINARY" == "--help" || "$BINARY" == "-h" ]]; then
   cat <<USAGE
@@ -180,7 +187,8 @@ def free(fanout_id):
         sock.close()
 
 chosen = []
-candidate = 20000 + (id(object()) % 4000)
+import os
+candidate = 30000 + (os.getppid() % 20000)
 while len(chosen) < 4:
     if free(candidate):
         chosen.append(candidate)
@@ -241,7 +249,27 @@ curl -fsS "$API/healthz" >/dev/null || fail "gateway never became healthy"
 feeds() { curl -fsS "$API/v1/feeds"; }
 metric() { curl -fsS "$API/v1/metrics"; }
 put_filter() { curl -fsS -X PUT "$API/v1/filters/$1" -H "Idempotency-Key: $2" -H 'Content-Type: application/json' -d "$3" >/dev/null; }
-replay() { tcpreplay -i "$TX_IF" --loop=1 "$PCAP" >/dev/null 2>&1 || fail "tcpreplay failed"; sleep 1; }
+gw_received() { curl -fsS "$API/v1/metrics" | python3 -c 'import json,sys; print(json.load(sys.stdin)["capture"]["n_received"])'; }
+rx_packets() { cat "/sys/class/net/$RX_IF/statistics/rx_packets"; }
+
+# replay <step> <expected-delivered-copies>
+# Measures rx and gateway counters before and after one replay and prints the
+# per-step delta. Ambient frames on the veth (neighbour discovery) are bounded;
+# anything outside the bound is a hard failure, not a number to interpret.
+AMBIENT_ALLOWANCE=30
+replay() {
+  local step="$1" copies="$2"
+  local rx_before gw_before rx_after gw_after rx_delta gw_delta
+  rx_before=$(rx_packets); gw_before=$(gw_received)
+  tcpreplay -i "$TX_IF" --loop=1 "$PCAP" >/dev/null 2>&1 || fail "tcpreplay failed"
+  sleep 1
+  rx_after=$(rx_packets); gw_after=$(gw_received)
+  rx_delta=$((rx_after-rx_before)); gw_delta=$((gw_after-gw_before))
+  echo "step=$step tcpreplay=$EXPECTED rx_delta=$rx_delta gw_n_received_delta=$gw_delta (expected copies=$copies)"
+  (( rx_delta >= EXPECTED )) || fail "step=$step rx_delta=$rx_delta < tcpreplay=$EXPECTED"
+  (( gw_delta >= copies )) || fail "step=$step gw delta=$gw_delta < expected copies=$copies"
+  (( gw_delta <= copies + 3 * AMBIENT_ALLOWANCE )) || fail "step=$step gw delta=$gw_delta exceeds expected copies=$copies plus ambient allowance"
+}
 
 echo "== 1. start / stop =="
 curl -fsS "$API/v1/capture" | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["capture"]["state"]=="RUNNING", d; print("capture state RUNNING")'
@@ -260,11 +288,8 @@ echo "== 2. filter match-nothing forwards 0 frames =="
 # A rule that no frame on any link can satisfy (TEST-NET-3 source, TEST-NET-2
 # destination, port 1), so "match-nothing" is true by construction.
 put_filter deny-all qa-deny '{"rules":[{"src_cidrs":["203.0.113.0/24"],"dst_cidrs":["198.51.100.9/32"],"dst_ports":["1"]}]}'
-# Baseline after the filter is applied: the veth pair emits a few ambient frames
-# (IPv6 neighbour discovery) before this point, and only deltas attribute traffic
-# to the replay.
 metric > "$WORKDIR/metrics-deny-before.json"
-replay
+replay deny $((3*EXPECTED))
 metric > "$WORKDIR/metrics-deny-after.json"
 python3 - "$WORKDIR/metrics-deny-before.json" "$WORKDIR/metrics-deny-after.json" "$EXPECTED" <<'PY'
 import json, sys
@@ -289,7 +314,7 @@ PY
 echo "== 3. filter match-some forwards exactly the matching frames =="
 put_filter deny-all qa-allow '{"rules":[{"protocols":["udp"],"dst_ports":["9000"]}]}'
 metric > "$WORKDIR/metrics-allow-before.json"
-replay
+replay allow $((3*EXPECTED))
 metric > "$WORKDIR/metrics-allow-after.json"
 python3 - "$WORKDIR/metrics-allow-before.json" "$WORKDIR/metrics-allow-after.json" "$EXPECTED" <<'PY'
 import json, sys
@@ -315,8 +340,7 @@ curl -fsS -X POST "$API/v1/recordings" -H 'Idempotency-Key: qa-rec' -H 'Content-
   -d '{"filter":{"rules":[{"protocols":["udp"]}]},"limits":{"mode":"triggered","trigger":"qa","duration_seconds":60,"ttl_seconds":300}}' \
   > "$WORKDIR/rec.json"
 RECORDING_ID=$(python3 -c 'import json,sys; print(json.load(open("'$WORKDIR'/rec.json"))["id"])')
-RX_START=$(cat "/sys/class/net/$RX_IF/statistics/rx_packets")
-replay
+replay recording $((3*EXPECTED))
 STOP=$(date -u +%s%3N)
 curl -fsS -X POST "$API/v1/recordings/$RECORDING_ID/stop" -H 'Idempotency-Key: qa-rec-stop' > "$WORKDIR/rec-stop.json"
 python3 - "$WORKDIR/rec-stop.json" "$EXPECTED" "$START" "$STOP" <<'PY'
@@ -352,10 +376,6 @@ for required in ("FILTER_APPLIED", "RECORDING_STARTED", "RECORDING_STOPPED"):
 print("log codes:", ", ".join(codes))
 PY
 
-echo "== 7. three-number reconciliation (drops=0 only means ring -> userspace) =="
-RX_END=$(cat "/sys/class/net/$RX_IF/statistics/rx_packets")
-N_RECEIVED=$(curl -fsS "$API/v1/metrics" | python3 -c 'import json,sys; print(json.load(sys.stdin)["capture"]["n_received"])')
-echo "tcpreplay_successful=$EXPECTED (last replay)  interface_rx_delta=$((RX_END-RX_START))  gateway_n_received=$N_RECEIVED"
-echo "relation: gateway n_received counts one copy per engine feed (three feeds), interface RX counts each frame once"
+echo "reconciliation: every step above is a begin/end delta; gw_delta == 3x frames because each of the three engine feeds receives one copy. drops=0 only proves ring -> userspace had no drops, not that the link had none."
 
 echo "PASS: P0 functional matrix"
