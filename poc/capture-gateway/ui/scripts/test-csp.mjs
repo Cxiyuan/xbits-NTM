@@ -362,6 +362,23 @@ function assertOverlayPosition(name, info, allowed) {
   }
 }
 
+/**
+ * The contract only requires the dialog itself to be positioned (non-static).
+ * The fixed positioning layer belongs to the wrapper (`.ant-modal-wrap` in
+ * AntD, `.arco-modal-wrapper` in Arco); asserting `fixed`/`absolute` on the
+ * dialog would fail a correct implementation and misjudge the component.
+ */
+function assertOverlayPositionNotStatic(name, info) {
+  if (info.position === 'static' || info.position === '') {
+    fail(
+      `${name} computed position is ${info.position || '(empty)'}, expected ` +
+        `non-static; ${describeOverlay(name, info)}`,
+    );
+  } else {
+    pass(`${name} computed position is ${info.position} (non-static)`);
+  }
+}
+
 async function readOverlay(page, selector) {
   return page.evaluate((target) => {
     const element = document.querySelector(target);
@@ -820,17 +837,24 @@ async function main() {
           { timeout: 15_000 },
         );
 
-        // 3c. Modal: the dialog must have a real box, stay inside the viewport,
-        //     be positioned by the dialog layer (fixed/absolute) and render a
-        //     visible mask.
+        // 3c. Modal: the dialog must have a real box, stay inside the viewport
+        //     and be positioned (non-static); the fixed positioning layer lives
+        //     on the wrapping layer, which must be fixed/absolute. The mask
+        //     proves the overlay actually covers the page.
         await probePage.click('.csp-probe__open-modal');
         await probePage.waitForSelector('.ant-modal', { visible: true, timeout: 15_000 });
         await probePage.waitForSelector('.ant-modal-mask', { visible: true, timeout: 15_000 });
+        await probePage.waitForSelector('.ant-modal-wrap', { visible: true, timeout: 15_000 });
         await sleep(400);
         const modalInfo = await readOverlay(probePage, '.ant-modal');
         if (assertOverlayVisible('Modal', modalInfo)) {
           assertOverlayInViewport('Modal', modalInfo);
-          assertOverlayPosition('Modal', modalInfo, ['fixed', 'absolute']);
+          assertOverlayPositionNotStatic('Modal', modalInfo);
+        }
+        const modalWrapInfo = await readOverlay(probePage, '.ant-modal-wrap');
+        if (assertOverlayVisible('Modal wrapper', modalWrapInfo)) {
+          assertOverlayInViewport('Modal wrapper', modalWrapInfo);
+          assertOverlayPosition('Modal wrapper', modalWrapInfo, ['fixed', 'absolute']);
         }
         const maskInfo = await readOverlay(probePage, '.ant-modal-mask');
         if (maskInfo === null) {
