@@ -1540,6 +1540,19 @@ func (g *Gateway) StopRecording(id string) (RecordingStatus, error) {
 	return recordingStatusFrom(snapshot), nil
 }
 
+// RecordingArtifact returns the on-disk pcapng for a recording together with
+// its manifest checksum, so the download endpoint never recomputes the hash.
+func (g *Gateway) RecordingArtifact(id string) (string, string, bool) {
+	if g.recorder == nil {
+		return "", "", false
+	}
+	snapshot, exists := g.recorder.Get(id)
+	if !exists || snapshot.Manifest == nil || snapshot.Path == "" {
+		return "", "", false
+	}
+	return snapshot.Path, snapshot.Manifest.Checksum.Value, true
+}
+
 // Logs pages the bounded diagnostic ring.
 func (g *Gateway) Logs(sinceSeq uint64, severity, component string, limit int) ([]logring.Entry, *uint64) {
 	if g.logs == nil {

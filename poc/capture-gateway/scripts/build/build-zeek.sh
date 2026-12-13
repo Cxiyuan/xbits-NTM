@@ -25,12 +25,14 @@ ZEEK_SHA256="${ZEEK_SHA256:-fbee2eb5ee6ebd64ef0db830fbb9fa1d702d58807643c719e833
 ZEEK_SIZE="101149818"
 PREFIX="/opt/xbits"
 SRC_DIR="/var/tmp/xbits-build"
+VERIFY_ONLY=0
 LOG_DIR="/var/log/xbits/zeek"
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --prefix) PREFIX="$2"; shift 2 ;;
     --src-dir) SRC_DIR="$2"; shift 2 ;;
+    --verify-source) VERIFY_ONLY=1; shift ;;
     *) echo "unknown argument: $1" >&2; exit 2 ;;
   esac
 done
@@ -41,6 +43,7 @@ BIN_DIR="$PREFIX/bin"
 fail() { echo "BUILD FAILED: $*" >&2; exit 1; }
 log() { echo "[build-zeek] $*"; }
 
+if [[ "$VERIFY_ONLY" -eq 0 ]]; then
 log "preflight"
 [[ "$(id -u)" -eq 0 ]] || fail "root is required to install into $PREFIX"
 missing=()
@@ -63,17 +66,38 @@ available_kb=$(df -Pk "$SRC_DIR" 2>/dev/null | awk 'NR==2 {print $4}' || echo 0)
 free_mb=$(awk '/MemAvailable/ {print int($2/1024)}' /proc/meminfo)
 [[ "$free_mb" -ge 1024 ]] || fail "need at least 1 GiB available memory (have ${free_mb} MiB)"
 log "preflight ok: gcc=$(gcc -dumpversion) cmake=$(cmake --version | head -1) free=${available_kb}KiB mem=${free_mb}MiB"
+else
+  log "verify-source mode: checking the pinned digest only"
+  command -v curl >/dev/null || fail "curl is required"
+  command -v sha256sum >/dev/null || fail "sha256sum is required"
+fi
 
 mkdir -p "$SRC_DIR" "$LOG_DIR" "$ENGINE_DIR" "$BIN_DIR"
 tarball="$SRC_DIR/zeek-${ZEEK_VERSION}.tar.gz"
 if [[ ! -f "$tarball" ]]; then
-  log "download $ZEEK_TARBALL"
-  curl -fsSL --retry 3 -o "$tarball" "$ZEEK_TARBALL" || fail "download failed"
+  if [[ -f "$ZEEK_TARBALL" ]]; then
+    # A pre-placed local tarball is supported for offline hosts; it goes
+    # through exactly the same sha256 and size checks as a download.
+    log "use local tarball $ZEEK_TARBALL"
+    cp "$ZEEK_TARBALL" "$tarball"
+  else
+    log "download $ZEEK_TARBALL"
+    curl -fsSL --retry 3 -o "$tarball" "$ZEEK_TARBALL" || fail "download failed"
+  fi
 fi
 actual_sha=$(sha256sum "$tarball" | awk '{print $1}')
 actual_size=$(stat -c%s "$tarball")
+# Fallback guard: an unpinned value (all zeros) must never build, even if
+# the caller clears the digest on purpose.
+if [[ "$ZEEK_SHA256" == "0000000000000000000000000000000000000000000000000000000000000000" ]]; then
+  fail "ZEEK_SHA256 is not pinned. Verify the release tarball, pin its sha256 in this script, and rerun. Actual: $actual_sha"
+fi
 [[ "$actual_sha" == "$ZEEK_SHA256" ]] || fail "sha256 mismatch: expected $ZEEK_SHA256 got $actual_sha"
 [[ "$actual_size" == "$ZEEK_SIZE" ]] || fail "size mismatch: expected $ZEEK_SIZE bytes got $actual_size"
+if [[ "$VERIFY_ONLY" -eq 1 ]]; then
+  log "source verified: ${ZEEK_SHA256} (sha256 and size match the pinned values)"
+  exit 0
+fi
 
 tar -xzf "$tarball" -C "$SRC_DIR"
 source_dir="$SRC_DIR/zeek-${ZEEK_VERSION}"

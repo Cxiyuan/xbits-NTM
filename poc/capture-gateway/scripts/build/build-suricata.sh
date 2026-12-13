@@ -33,12 +33,14 @@ SURICATA_SHA256="${SURICATA_SHA256:-bb56bbaeb4da81b4c90e61148f93b789ea9244122073
 SURICATA_SIZE="44606480"
 PREFIX="/opt/xbits"
 SRC_DIR="/var/tmp/xbits-build"
+VERIFY_ONLY=0
 LOG_DIR="/var/log/xbits/suricata"
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --prefix) PREFIX="$2"; shift 2 ;;
     --src-dir) SRC_DIR="$2"; shift 2 ;;
+    --verify-source) VERIFY_ONLY=1; shift ;;
     *) echo "unknown argument: $1" >&2; exit 2 ;;
   esac
 done
@@ -50,6 +52,7 @@ fail() { echo "BUILD FAILED: $*" >&2; exit 1; }
 log() { echo "[build-suricata] $*"; }
 
 # ---------------------------------------------------------------- preflight
+if [[ "$VERIFY_ONLY" -eq 0 ]]; then
 log "preflight"
 [[ "$(id -u)" -eq 0 ]] || fail "root is required to install into $PREFIX"
 missing=()
@@ -74,18 +77,39 @@ available_kb=$(df -Pk "$SRC_DIR" 2>/dev/null | awk 'NR==2 {print $4}' || echo 0)
 free_mb=$(awk '/MemAvailable/ {print int($2/1024)}' /proc/meminfo)
 [[ "$free_mb" -ge 1024 ]] || fail "need at least 1 GiB available memory (have ${free_mb} MiB)"
 log "preflight ok: gcc=$(gcc -dumpversion) rustc=$(rustc --version 2>/dev/null | awk '{print $2}') cargo=$(cargo --version 2>/dev/null | awk '{print $2}') free=${available_kb}KiB mem=${free_mb}MiB"
+else
+  log "verify-source mode: checking the pinned digest only"
+  command -v curl >/dev/null || fail "curl is required"
+  command -v sha256sum >/dev/null || fail "sha256sum is required"
+fi
 
 # ---------------------------------------------------------------- source
 mkdir -p "$SRC_DIR" "$LOG_DIR" "$ENGINE_DIR" "$BIN_DIR"
 tarball="$SRC_DIR/suricata-${SURICATA_VERSION}.tar.gz"
 if [[ ! -f "$tarball" ]]; then
-  log "download $SURICATA_TARBALL"
-  curl -fsSL --retry 3 -o "$tarball" "$SURICATA_TARBALL" || fail "download failed"
+  if [[ -f "$SURICATA_TARBALL" ]]; then
+    # A pre-placed local tarball is supported for offline hosts; it goes
+    # through exactly the same sha256 and size checks as a download.
+    log "use local tarball $SURICATA_TARBALL"
+    cp "$SURICATA_TARBALL" "$tarball"
+  else
+    log "download $SURICATA_TARBALL"
+    curl -fsSL --retry 3 -o "$tarball" "$SURICATA_TARBALL" || fail "download failed"
+  fi
 fi
 actual_sha=$(sha256sum "$tarball" | awk '{print $1}')
 actual_size=$(stat -c%s "$tarball")
+# Fallback guard: an unpinned value (all zeros) must never build, even if
+# the caller clears the digest on purpose.
+if [[ "$SURICATA_SHA256" == "0000000000000000000000000000000000000000000000000000000000000000" ]]; then
+  fail "SURICATA_SHA256 is not pinned. Verify the release tarball, pin its sha256 in this script, and rerun. Actual: $actual_sha"
+fi
 [[ "$actual_sha" == "$SURICATA_SHA256" ]] || fail "sha256 mismatch: expected $SURICATA_SHA256 got $actual_sha"
 [[ "$actual_size" == "$SURICATA_SIZE" ]] || fail "size mismatch: expected $SURICATA_SIZE bytes got $actual_size"
+if [[ "$VERIFY_ONLY" -eq 1 ]]; then
+  log "source verified: ${SURICATA_SHA256} (sha256 and size match the pinned values)"
+  exit 0
+fi
 
 tar -xzf "$tarball" -C "$SRC_DIR"
 source_dir="$SRC_DIR/suricata-${SURICATA_VERSION}"

@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Unified Capture Gateway Management API
-  version: 0.3.3
+  version: 0.3.4
   description: |
     Capture gateway contract v0.3.3. Raw BPF is not accepted. All timestamps are
     UTC RFC3339. Unknown counters are null and are not fabricated as zero;
@@ -648,6 +648,37 @@ paths:
           $ref: "#/components/responses/Unauthorized"
         "404":
           $ref: "#/components/responses/NotFound"
+  /v1/recordings/{recording_id}/stop:
+    parameters:
+      - $ref: "#/components/parameters/RecordingID"
+      - $ref: "#/components/parameters/IdempotencyKey"
+    post:
+      operationId: stopRecording
+      summary: Stop a triggered recording and finalize its artifact
+      description: Finalizes the pcapng, writes the manifest and returns the completed status.
+      security:
+        - bearerAuth: []
+        - cookieAuth: []
+          csrfHeader: []
+      responses:
+        "200":
+          description: Recording finalized
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/RecordingStatus"}
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "422":
+          description: Recording could not be finalized
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/ErrorEnvelope"}
   /v1/recordings/{recording_id}/download-ticket:
     parameters:
       - $ref: "#/components/parameters/RecordingID"

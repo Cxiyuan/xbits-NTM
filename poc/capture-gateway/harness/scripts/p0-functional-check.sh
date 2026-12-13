@@ -1,3 +1,4 @@
+#!/usr/bin/env bash
 # P0 functional check for the unified capture gateway.
 #
 # Runs the whole P0 matrix against one artifact binary on an isolated veth pair:
@@ -27,31 +28,110 @@ PCAP="${PCAP:-$SCRIPT_DIR/sample-64b.pcap}"
 WORKDIR="${3:-/var/tmp/p0-functional-check}"
 PORT="${P0_CHECK_PORT:-18081}"
 
+if [[ "$BINARY" == "--help" || "$BINARY" == "-h" ]]; then
+  cat <<USAGE
+usage: $0 <capture-gateway-binary> [pcap-to-replay] [workdir]
+
+Runs the P0 functional matrix on a private veth pair (created and deleted here).
+With no pcap argument it replays the sample that ships beside this script.
+Accepts classic pcap (little or big endian, microsecond or nanosecond magic) and
+pcapng input; the format and endianness are detected from the magic, never
+assumed.
+
+environment:
+  P0_CHECK_PORT   management API port (default 18081)
+
+modes:
+  --count-only    only detect the capture magic/endianness and count frames,
+                  then exit 0 (works without root; used to check big-endian corpora)
+USAGE
+  exit 0
+fi
 if [[ -z "$BINARY" ]]; then
   echo "usage: $0 <capture-gateway-binary> [pcap-to-replay] [workdir]" >&2
   exit 2
 fi
-[[ -x "$BINARY" ]] || { echo "binary is not executable: $BINARY" >&2; exit 2; }
+COUNT_ONLY=0
+if [[ "$BINARY" == "--count-only" ]]; then
+  COUNT_ONLY=1
+fi
+if [[ "$COUNT_ONLY" -eq 0 ]]; then
+  [[ -x "$BINARY" ]] || { echo "binary is not executable: $BINARY" >&2; exit 2; }
+fi
 [[ -f "$PCAP" ]] || { echo "pcap does not exist: $PCAP" >&2; exit 2; }
-command -v tcpreplay >/dev/null || { echo "tcpreplay is required to inject traffic" >&2; exit 2; }
-[[ "$(id -u)" -eq 0 ]] || { echo "root is required (AF_PACKET sockets and veth creation)" >&2; exit 2; }
+if [[ "$COUNT_ONLY" -eq 0 ]]; then
+  command -v tcpreplay >/dev/null || { echo "tcpreplay is required to inject traffic" >&2; exit 2; }
+  [[ "$(id -u)" -eq 0 ]] || { echo "root is required (AF_PACKET sockets and veth creation)" >&2; exit 2; }
+fi
 
 TX_IF="p0tx$$"
 RX_IF="p0rx$$"
 EXPECTED=$(python3 - "$PCAP" <<'PY'
-import struct, sys
-data = open(sys.argv[1], "rb").read()
-magic = struct.unpack("<I", data[:4])[0]
-assert magic in (0xA1B2C3D4, 0xA1B23C4D, 0xD4C3B2A1), "not a classic pcap"
+"""Count frames in a classic pcap (either endianness) or a pcapng file.
+
+The magic decides the layout; nothing assumes the host byte order, so a
+big-endian corpus counts exactly like a little-endian one.
+"""
+import struct
+import sys
+
+path = sys.argv[1]
+data = open(path, "rb").read()
+if len(data) < 4:
+    sys.exit("pcap is empty")
+magic = data[:4]
+
+CLASSIC = {
+    b"\xd4\xc3\xb2\xa1": ("<", "microsecond", "little-endian"),
+    b"\xa1\xb2\xc3\xd4": (">", "microsecond", "big-endian"),
+    b"\x4d\x3c\xb2\xa1": ("<", "nanosecond", "little-endian"),
+    b"\xa1\xb2\x3c\x4d": (">", "nanosecond", "big-endian"),
+}
+
+if magic == b"\x0a\x0d\x0d\x0a":
+    # pcapng: section header carries the byte-order magic at offset 8.
+    if len(data) < 32:
+        sys.exit("pcapng is truncated")
+    bom = data[8:12]
+    if bom == b"\x4d\x3c\x2b\x1a":
+        endian = "<"
+    elif bom == b"\x1a\x2b\x3c\x4d":
+        endian = ">"
+    else:
+        sys.exit("pcapng byte-order magic is invalid: %r" % bom)
+    count = 0
+    offset = 0
+    while offset + 12 <= len(data):
+        block_type, block_len = struct.unpack(endian + "II", data[offset:offset + 8])
+        if block_len < 12 or offset + block_len > len(data):
+            sys.exit("pcapng block at %d has an invalid length %d" % (offset, block_len))
+        if block_type in (3, 6):  # Simple Packet Block, Enhanced Packet Block
+            count += 1
+        offset += block_len
+    print("format=pcapng magic=0x0A0D0D0A endianness=%s packets=%d"
+          % ("little-endian" if endian == "<" else "big-endian", count))
+    print(count)
+    sys.exit(0)
+
+if magic not in CLASSIC:
+    sys.exit("unsupported capture magic: %s" % magic.hex())
+endian, resolution, endian_name = CLASSIC[magic]
 count = 0
 offset = 24
 while offset + 16 <= len(data):
-    _, _, incl, _ = struct.unpack("<IIII", data[offset:offset + 16])
-    offset += 16 + incl
+    ts_sec, ts_frac, incl_len, _orig_len = struct.unpack(endian + "IIII", data[offset:offset + 16])
+    offset += 16 + incl_len
     count += 1
+if offset != len(data):
+    sys.exit("pcap frame records do not line up: %d trailing bytes" % (len(data) - offset))
+print("format=pcap magic=0x%s endianness=%s resolution=%s packets=%d"
+      % (magic.hex().upper(), endian_name, resolution, count))
 print(count)
 PY
 )
+
+PCAP_DESCRIPTION="$(printf '%s\n' "$EXPECTED" | head -1)"
+EXPECTED="$(printf '%s\n' "$EXPECTED" | tail -1)"
 
 cleanup() {
   set +e
@@ -66,10 +146,51 @@ fail() { echo "FAIL: $*" >&2; exit 1; }
 # tool output with the numbers stated here without reading the script.
 echo "acceptance: match-nothing -> every engine feed delta=0; match-some -> delta=$EXPECTED; recording packets=$EXPECTED"
 
+if [[ "$COUNT_ONLY" -eq 1 ]]; then
+  echo "pcap=$PCAP"
+  echo "$PCAP_DESCRIPTION"
+  exit 0
+fi
+
 echo "binary=$BINARY"
-echo "pcap=$PCAP (expected packets=$EXPECTED)"
+echo "pcap=$PCAP ($PCAP_DESCRIPTION, expected packets=$EXPECTED)"
 echo "capture interface=<private veth, created and removed by this script>"
 echo "recordings=$WORKDIR/recordings  management=http://127.0.0.1:$PORT"
+
+# Fanout ids are per network namespace, not per interface: a group id already
+# used by another process on any interface makes PACKET_FANOUT fail with EINVAL.
+# Pick four ids that are free right now instead of hardcoding 99/23/24/25.
+read -r ID1 ID2 ID3 ID4 <<<"$(python3 - <<'PYFANOUT'
+import socket, struct, sys
+SOL_PACKET = 263
+PACKET_FANOUT = 18
+PACKET_VERSION = 10
+TPACKET_V3 = 2
+
+def free(fanout_id):
+    sock = socket.socket(socket.AF_PACKET, socket.SOCK_RAW, socket.htons(3))
+    try:
+        sock.setsockopt(SOL_PACKET, PACKET_VERSION, struct.pack("i", TPACKET_V3))
+        sock.bind(("lo", 3))
+        sock.setsockopt(SOL_PACKET, PACKET_FANOUT, struct.pack("i", fanout_id))
+        return True
+    except OSError:
+        return False
+    finally:
+        sock.close()
+
+chosen = []
+candidate = 20000 + (id(object()) % 4000)
+while len(chosen) < 4:
+    if free(candidate):
+        chosen.append(candidate)
+    candidate += 1
+    if candidate > 60000:
+        sys.exit("no free fanout ids")
+print(*chosen)
+PYFANOUT
+)"
+[[ -n "${ID4:-}" ]] || { echo "could not allocate free fanout ids" >&2; exit 2; }
 
 mkdir -p "$WORKDIR/state" "$WORKDIR/recordings"
 ip link add "$TX_IF" type veth peer name "$RX_IF"
@@ -81,7 +202,7 @@ cat > "$WORKDIR/config.json" <<JSON
 {
   "schema_version": 1,
   "revision": 1,
-  "capture": {"profile": "mock", "backend": "af_packet", "interface": "$RX_IF"},
+  "capture": {"profile": "real", "backend": "af_packet", "interface": "$RX_IF"},
   "feeds": [
     {"id": "suricata", "engine": "suricata", "queue_capacity": 4096},
     {"id": "zeek", "engine": "zeek", "queue_capacity": 4096},
@@ -89,8 +210,8 @@ cat > "$WORKDIR/config.json" <<JSON
     {"id": "recorder", "engine": "recorder", "queue_capacity": 8192}
   ],
   "fanout_profiles": {
-    "real": {"suricata": 99, "zeek": 23, "ndpi": 24, "recorder": 25},
-    "mock": {"suricata": 199, "zeek": 123, "ndpi": 124, "recorder": 125}
+    "real": {"suricata": $ID1, "zeek": $ID2, "ndpi": $ID3, "recorder": $ID4},
+    "mock": {"suricata": $ID1, "zeek": $ID2, "ndpi": $ID3, "recorder": $ID4}
   },
   "deployment": {"requested_profile": "16p"},
   "recording": {"directory": "$WORKDIR/recordings", "default_ttl": "1h", "max_ttl": "24h",
@@ -102,6 +223,12 @@ cat > "$WORKDIR/config.json" <<JSON
 JSON
 
 API="http://127.0.0.1:$PORT"
+# Never attach to a stranger: if the port already answers, the whole matrix would
+# measure somebody else's process.
+if curl -fsS "$API/healthz" >/dev/null 2>&1; then
+  echo "port $PORT is already served by another process; set P0_CHECK_PORT to a free port" >&2
+  exit 2
+fi
 "$BINARY" --config "$WORKDIR/config.json" --state-dir "$WORKDIR/state" > "$WORKDIR/gateway.log" 2>&1 &
 GATEWAY_PID=$!
 for _ in $(seq 1 40); do

@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -40,6 +41,7 @@ type Backend interface {
 	ListRecordings() []gateway.RecordingStatus
 	StartRecording(context.Context, string, *filter.Spec, recording.Limits) (gateway.RecordingStatus, error)
 	StopRecording(string) (gateway.RecordingStatus, error)
+	RecordingArtifact(string) (path string, sha256 string, ok bool)
 	Logs(sinceSeq uint64, severity, component string, limit int) ([]logring.Entry, *uint64)
 }
 
@@ -50,6 +52,17 @@ type Server struct {
 
 	idempotencyMu sync.Mutex
 	idempotency   map[string]idempotentResponse
+
+	ticketMu sync.Mutex
+	tickets  map[string]downloadTicket
+}
+
+// downloadTicket is a single-use, short-lived authorization to read one
+// recording artifact. It never appears in a URL or a log line.
+type downloadTicket struct {
+	recordingID string
+	expiresAt   time.Time
+	used        bool
 }
 
 type idempotentResponse struct {
@@ -79,6 +92,7 @@ func New(backend Backend, authToken string) *Server {
 		token:       []byte(authToken),
 		mux:         http.NewServeMux(),
 		idempotency: make(map[string]idempotentResponse),
+		tickets:     make(map[string]downloadTicket),
 	}
 	server.routes()
 	return server
@@ -93,7 +107,13 @@ func (s *Server) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
 	writer.Header().Set("X-Request-ID", requestID)
 	writer.Header().Set("Cache-Control", "no-store")
 
-	if strings.HasPrefix(request.URL.Path, "/v1/") && len(s.token) > 0 {
+	// The artifact endpoint is authorised by its single-use ticket, matching the
+	// frozen contract's artifactTicket security scheme; it must not also demand
+	// the management bearer token.
+	artifactDownload := request.Method == http.MethodGet &&
+		strings.HasSuffix(request.URL.Path, "/artifact") &&
+		request.Header.Get("Artifact-Ticket") != ""
+	if strings.HasPrefix(request.URL.Path, "/v1/") && len(s.token) > 0 && !artifactDownload {
 		header := request.Header.Get("Authorization")
 		provided := strings.TrimPrefix(header, "Bearer ")
 		if provided == header || subtle.ConstantTimeCompare([]byte(provided), s.token) != 1 {
@@ -121,6 +141,8 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /v1/recordings", s.startRecording)
 	s.mux.HandleFunc("GET /v1/recordings/{id}", s.recording)
 	s.mux.HandleFunc("POST /v1/recordings/{id}/stop", s.stopRecording)
+	s.mux.HandleFunc("POST /v1/recordings/{id}/download-ticket", s.downloadTicket)
+	s.mux.HandleFunc("GET /v1/recordings/{id}/artifact", s.downloadArtifact)
 	s.mux.HandleFunc("GET /v1/logs", s.logs)
 	s.mux.HandleFunc("GET /v1/metrics", s.metrics)
 }
@@ -336,6 +358,79 @@ func (s *Server) stopRecording(writer http.ResponseWriter, request *http.Request
 	writeJSON(writer, http.StatusOK, status)
 }
 
+func (s *Server) downloadTicket(writer http.ResponseWriter, request *http.Request) {
+	if !s.requireIdempotency(writer, request) {
+		return
+	}
+	id := request.PathValue("id")
+	path, _, ok := s.backend.RecordingArtifact(id)
+	if !ok || path == "" {
+		writeError(writer, request, request.Header.Get("X-Request-ID"), http.StatusNotFound, "recording_not_found", "recording has no completed artifact")
+		return
+	}
+	ticket := newTicketID()
+	expires := time.Now().UTC().Add(60 * time.Second)
+	s.ticketMu.Lock()
+	s.tickets[ticket] = downloadTicket{recordingID: id, expiresAt: expires}
+	s.ticketMu.Unlock()
+	writeJSON(writer, http.StatusCreated, map[string]any{
+		"ticket":     ticket,
+		"expires_at": expires.Format("2006-01-02T15:04:05.000000Z07:00"),
+		"single_use": true,
+		"max_ranges": 1,
+	})
+}
+
+func (s *Server) downloadArtifact(writer http.ResponseWriter, request *http.Request) {
+	id := request.PathValue("id")
+	ticket := strings.TrimSpace(request.Header.Get("Artifact-Ticket"))
+	if ticket == "" {
+		writeError(writer, request, request.Header.Get("X-Request-ID"), http.StatusForbidden, "artifact_ticket_required", "Artifact-Ticket header is required")
+		return
+	}
+	s.ticketMu.Lock()
+	entry, exists := s.tickets[ticket]
+	switch {
+	case !exists, entry.recordingID != id:
+		s.ticketMu.Unlock()
+		writeError(writer, request, request.Header.Get("X-Request-ID"), http.StatusForbidden, "artifact_ticket_invalid", "ticket is not valid for this recording")
+		return
+	case entry.used:
+		s.ticketMu.Unlock()
+		writeError(writer, request, request.Header.Get("X-Request-ID"), http.StatusGone, "artifact_ticket_used", "ticket was already used")
+		return
+	case time.Now().UTC().After(entry.expiresAt):
+		delete(s.tickets, ticket)
+		s.ticketMu.Unlock()
+		writeError(writer, request, request.Header.Get("X-Request-ID"), http.StatusGone, "artifact_ticket_expired", "ticket expired")
+		return
+	}
+	entry.used = true
+	s.tickets[ticket] = entry
+	s.ticketMu.Unlock()
+
+	path, sha, ok := s.backend.RecordingArtifact(id)
+	if !ok || path == "" {
+		writeError(writer, request, request.Header.Get("X-Request-ID"), http.StatusNotFound, "recording_not_found", "recording has no completed artifact")
+		return
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		writeError(writer, request, request.Header.Get("X-Request-ID"), http.StatusNotFound, "artifact_not_found", "artifact file is gone")
+		return
+	}
+	defer func() { _ = file.Close() }()
+	info, err := file.Stat()
+	if err != nil {
+		writeError(writer, request, request.Header.Get("X-Request-ID"), http.StatusInternalServerError, "internal_error", "artifact is unreadable")
+		return
+	}
+	writer.Header().Set("Accept-Ranges", "bytes")
+	writer.Header().Set("X-Artifact-SHA256", sha)
+	writer.Header().Set("Content-Type", "application/octet-stream")
+	http.ServeContent(writer, request, info.Name(), info.ModTime(), file)
+}
+
 func (s *Server) logs(writer http.ResponseWriter, request *http.Request) {
 	query := request.URL.Query()
 	sinceSeq := uint64(0)
@@ -454,6 +549,14 @@ func newRequestID() string {
 	buffer := make([]byte, 16)
 	if _, err := rand.Read(buffer); err != nil {
 		return fmt.Sprintf("fallback-%d", time.Now().UnixNano())
+	}
+	return hex.EncodeToString(buffer)
+}
+
+func newTicketID() string {
+	buffer := make([]byte, 24)
+	if _, err := rand.Read(buffer); err != nil {
+		return fmt.Sprintf("ticket-%d-%d", time.Now().UnixNano(), os.Getpid())
 	}
 	return hex.EncodeToString(buffer)
 }

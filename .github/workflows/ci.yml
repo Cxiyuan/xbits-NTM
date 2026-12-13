@@ -126,6 +126,7 @@ jobs:
           built_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
           mkdir -p dist/artifact
           cp dist/capture-gateway dist/artifact/capture-gateway
+          chmod 755 dist/capture-gateway dist/artifact/capture-gateway
           # Operator assets travel with the binary so QA never needs a second
           # download to reproduce the P0 matrix.
           cp deploy/config.example.json dist/artifact/config.example.json
@@ -133,6 +134,7 @@ jobs:
           cp deploy/images.json dist/artifact/images.json
           cp harness/scripts/p0-functional-check.sh dist/artifact/p0-functional-check.sh
           cp testdata/fixed-64b.pcap dist/artifact/sample-64b.pcap
+          cp testdata/mixed-5tuple-be.pcap dist/artifact/sample-mixed-be.pcap
           chmod +x dist/artifact/p0-functional-check.sh
           tar -czf dist/capture-gateway-linux-amd64.tar.gz \
             -C dist/artifact .
@@ -187,6 +189,7 @@ jobs:
             poc/capture-gateway/dist/artifact/config.example.json
             poc/capture-gateway/dist/artifact/p0-functional-check.sh
             poc/capture-gateway/dist/artifact/sample-64b.pcap
+            poc/capture-gateway/dist/artifact/sample-mixed-be.pcap
           if-no-files-found: error
           retention-days: 14
 
@@ -211,6 +214,62 @@ jobs:
           curl --fail --silent http://127.0.0.1:18081/v1/capture | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["service"]["state"] == "DISABLED"'
           curl --fail --silent http://127.0.0.1:18081/v1/capture/capabilities | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["fanout"]["cross_engine_fanout"] is False'
           curl --fail --silent http://127.0.0.1:18081/v1/metrics | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["capture"]["n_written"] is None'
+
+      - name: Verify the functional-check script and both capture endiannesses
+        working-directory: poc/capture-gateway
+        run: |
+          set -euo pipefail
+          head -1 harness/scripts/p0-functional-check.sh | grep -q '^#!/usr/bin/env bash$'
+          [[ -x harness/scripts/p0-functional-check.sh ]]
+          ./harness/scripts/p0-functional-check.sh --help >/dev/null
+          le=$(./harness/scripts/p0-functional-check.sh --count-only testdata/fixed-64b.pcap)
+          grep -q 'endianness=little-endian' <<<"$le"
+          grep -q 'packets=128' <<<"$le"
+          be=$(./harness/scripts/p0-functional-check.sh --count-only testdata/mixed-5tuple-be.pcap)
+          grep -q 'endianness=big-endian' <<<"$be"
+          grep -q 'packets=12' <<<"$be"
+
+      - name: Check OpenAPI paths against the registered routes
+        working-directory: poc/capture-gateway
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import pathlib, re, sys
+          import yaml
+
+          spec = yaml.safe_load(pathlib.Path("api/openapi.yaml").read_text())
+          operations = {
+              f"{method.upper()} {path}"
+              for path, item in spec["paths"].items()
+              for method in item
+              if method in ("get", "post", "put", "delete", "patch")
+          }
+          # The probe UI session endpoints are served by the UI overlay, not by
+          # this service; they stay in the contract but out of this diff.
+          operations = {op for op in operations if "/v1/ui/" not in op}
+          source = pathlib.Path("internal/api/server.go").read_text()
+          routes = set(re.findall(r'HandleFunc\("([A-Z]+) (/v1/[^"]*|/[a-z]+)"', source))
+
+          normalise = lambda value: re.sub(r"\{[^}]+\}", "{}", value)
+          declared = {normalise(op) for op in operations}
+          implemented = {normalise(f"{method} {path}") for method, path in routes}
+          missing = sorted(declared - implemented)
+          extra = sorted(implemented - declared)
+          if missing or extra:
+              print("declared in openapi but not implemented:", missing)
+              print("implemented but not declared:", extra)
+              sys.exit(1)
+          print(f"openapi and routes agree on {len(declared)} operations")
+          PY
+
+      - name: Check artifact permissions
+        working-directory: poc/capture-gateway
+        run: |
+          set -euo pipefail
+          chmod 755 dist/capture-gateway dist/artifact/p0-functional-check.sh
+          test -x dist/capture-gateway
+          test -x dist/artifact/p0-functional-check.sh
+          stat -c '%a %n' dist/capture-gateway dist/artifact/p0-functional-check.sh
 
       - name: Run P0 functional matrix on an isolated veth
         working-directory: poc/capture-gateway
@@ -503,10 +562,10 @@ jobs:
           set -euo pipefail
           artifact_name="xbits-ntm-ui-linux-x64-${BUILD_SHA}"
           archive="xbits-ntm-ui-${VERSION}-linux-x64.tar.zst"
-          contract_sha256="7e43002e893b4225b58e03443225289324cf39aaa3a771782623528320c828b4"
+          contract_sha256="40b6d51fc818cd0d19099eddb7bd59a96093a7506dd5d00cfd452390c68cc8b6"
           openapi_sha256="$(sha256sum ../api/openapi.yaml | awk '{print $1}')"
           if [[ "$openapi_sha256" != "$contract_sha256" ]]; then
-            echo "::error::openapi.yaml drifted from the frozen v0.3 contract"
+            echo "::error::openapi.yaml drifted from the frozen v0.3.4 contract"
             exit 1
           fi
           rm -rf dist/ui-artifact
@@ -572,8 +631,8 @@ jobs:
               },
               "contract": {
                   "name": "capture-gateway-interface",
-                  "version": "0.3.3",
-                  "openapi_sha256": "7e43002e893b4225b58e03443225289324cf39aaa3a771782623528320c828b4",
+                  "version": "0.3.4",
+                  "openapi_sha256": "40b6d51fc818cd0d19099eddb7bd59a96093a7506dd5d00cfd452390c68cc8b6",
               },
           }
           pathlib.Path("dist/manifest.json").write_text(

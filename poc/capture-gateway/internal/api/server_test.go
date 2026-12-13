@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -22,8 +24,9 @@ import (
 type fakeBackend struct {
 	status     gateway.Status
 	filters    []gateway.FilterStatus
-	recordings []gateway.RecordingStatus
-	logs       []logring.Entry
+	recordings   []gateway.RecordingStatus
+	logs         []logring.Entry
+	artifactPath string
 }
 
 func (f *fakeBackend) Status() gateway.Status { return f.status }
@@ -100,6 +103,16 @@ func (f *fakeBackend) StopRecording(id string) (gateway.RecordingStatus, error) 
 		return f.recordings[index], nil
 	}
 	return gateway.RecordingStatus{}, recording.ErrRecordingNotFound
+}
+
+func (f *fakeBackend) RecordingArtifact(id string) (string, string, bool) {
+	for _, item := range f.recordings {
+		if item.ID != id || item.Manifest == nil {
+			continue
+		}
+		return f.artifactPath, item.Manifest.Checksum.Value, true
+	}
+	return "", "", false
 }
 
 func (f *fakeBackend) Logs(sinceSeq uint64, severity, component string, limit int) ([]logring.Entry, *uint64) {
@@ -414,4 +427,104 @@ func filterRequest(body []byte, key string) *http.Request {
 	request.Header.Set("Idempotency-Key", key)
 	request.Header.Set("Content-Type", "application/json")
 	return request
+}
+
+func TestArtifactDownloadTicketIsSingleUseAndRangeAware(t *testing.T) {
+	dir := t.TempDir()
+	artifact := filepath.Join(dir, "rec-1.pcapng")
+	payload := []byte("0123456789abcdef")
+	if err := os.WriteFile(artifact, payload, 0o600); err != nil {
+		t.Fatalf("write artifact: %v", err)
+	}
+	server, backend := testServer()
+	backend.artifactPath = artifact
+	now := time.Now().UTC()
+	backend.recordings = append(backend.recordings, gateway.RecordingStatus{
+		ID: "rec-1", State: string(recording.StateCompleted), Revision: 2, UpdatedAt: &now,
+		Manifest: &recording.Manifest{RecordingID: "rec-1", Artifact: "rec-1.pcapng", Format: "pcapng",
+			Bytes: uint64(len(payload)), Packets: 1, FirstPacket: now, LastPacket: now,
+			Checksum: recording.Checksum{Algorithm: "sha256", Value: strings.Repeat("c", 64)}, Complete: true},
+	})
+
+	ticketRequest := httptest.NewRequest(http.MethodPost, "/v1/recordings/rec-1/download-ticket", nil)
+	ticketRequest.Header.Set("Authorization", "Bearer test-token")
+	ticketRequest.Header.Set("Idempotency-Key", "ticket-1")
+	ticketResponse := httptest.NewRecorder()
+	server.ServeHTTP(ticketResponse, ticketRequest)
+	if ticketResponse.Code != http.StatusCreated {
+		t.Fatalf("ticket status = %d body=%s", ticketResponse.Code, ticketResponse.Body.String())
+	}
+	var issued struct {
+		Ticket    string `json:"ticket"`
+		SingleUse bool   `json:"single_use"`
+		MaxRanges int    `json:"max_ranges"`
+	}
+	if err := json.Unmarshal(ticketResponse.Body.Bytes(), &issued); err != nil {
+		t.Fatalf("decode ticket: %v", err)
+	}
+	if len(issued.Ticket) < 32 || !issued.SingleUse || issued.MaxRanges != 1 {
+		t.Fatalf("issued ticket = %+v", issued)
+	}
+
+	download := func(rangeHeader string) *httptest.ResponseRecorder {
+		request := httptest.NewRequest(http.MethodGet, "/v1/recordings/rec-1/artifact", nil)
+		request.Header.Set("Artifact-Ticket", issued.Ticket)
+		if rangeHeader != "" {
+			request.Header.Set("Range", rangeHeader)
+		}
+		recorder := httptest.NewRecorder()
+		server.ServeHTTP(recorder, request)
+		return recorder
+	}
+	full := download("")
+	if full.Code != http.StatusOK {
+		t.Fatalf("download status = %d", full.Code)
+	}
+	if got := full.Header().Get("X-Artifact-SHA256"); got != strings.Repeat("c", 64) {
+		t.Fatalf("sha header = %q", got)
+	}
+	if got := full.Header().Get("Accept-Ranges"); got != "bytes" {
+		t.Fatalf("accept-ranges = %q", got)
+	}
+	if !bytes.Equal(full.Body.Bytes(), payload) {
+		t.Fatalf("artifact body = %q", full.Body.Bytes())
+	}
+
+	// Single use: the same ticket must be gone.
+	if reused := download(""); reused.Code != http.StatusGone {
+		t.Fatalf("reused ticket status = %d", reused.Code)
+	}
+
+	// A fresh ticket serves a byte range.
+	secondRequest := httptest.NewRequest(http.MethodPost, "/v1/recordings/rec-1/download-ticket", nil)
+	secondRequest.Header.Set("Authorization", "Bearer test-token")
+	secondRequest.Header.Set("Idempotency-Key", "ticket-2")
+	secondResponse := httptest.NewRecorder()
+	server.ServeHTTP(secondResponse, secondRequest)
+	var second struct {
+		Ticket string `json:"ticket"`
+	}
+	if err := json.Unmarshal(secondResponse.Body.Bytes(), &second); err != nil {
+		t.Fatalf("decode second ticket: %v", err)
+	}
+	rangeRequest := httptest.NewRequest(http.MethodGet, "/v1/recordings/rec-1/artifact", nil)
+	rangeRequest.Header.Set("Artifact-Ticket", second.Ticket)
+	rangeRequest.Header.Set("Range", "bytes=2-5")
+	rangeResponse := httptest.NewRecorder()
+	server.ServeHTTP(rangeResponse, rangeRequest)
+	if rangeResponse.Code != http.StatusPartialContent {
+		t.Fatalf("range status = %d", rangeResponse.Code)
+	}
+	if got := rangeResponse.Body.String(); got != "2345" {
+		t.Fatalf("range body = %q", got)
+	}
+
+	unknown := httptest.NewRequest(http.MethodPost, "/v1/recordings/nope/download-ticket", nil)
+	unknown.Header.Set("Authorization", "Bearer test-token")
+	unknown.Header.Set("Idempotency-Key", "ticket-3")
+	unknownResponse := httptest.NewRecorder()
+	server.ServeHTTP(unknownResponse, unknown)
+	if unknownResponse.Code != http.StatusNotFound {
+		t.Fatalf("unknown recording ticket status = %d", unknownResponse.Code)
+	}
 }
