@@ -7,3 +7,7 @@ __pycache__/
 /docs/
 /local-docs/
 /*.md
+poc-artifacts/
+poc-evidence/
+*.pcap
+*.pcapng
