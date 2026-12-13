@@ -198,20 +198,21 @@ type MetricsView struct {
 }
 
 type FeedMetrics struct {
-	FeedID         string                  `json:"feed_id"`
-	Role           string                  `json:"role"`
-	QueueDepth     int                     `json:"queue_depth"`
-	QueueCapacity  int                     `json:"queue_capacity"`
-	Drops          uint64                  `json:"drops"`
-	NReceived      uint64                  `json:"n_received"`
-	NIngested      uint64                  `json:"n_ingested"`
-	RingDrops      uint64                  `json:"ring_drops"`
-	CounterResets  uint64                  `json:"counter_resets"`
-	Epoch          uint64                  `json:"epoch"`
-	LastPacketAt   *time.Time              `json:"last_packet_at"`
-	RestartCount   uint64                  `json:"restart_count"`
-	GapCount       uint64                  `json:"gap_count"`
-	Reconciliation *metrics.Reconciliation `json:"reconciliation,omitempty"`
+	FeedID         string                      `json:"feed_id"`
+	Role           string                      `json:"role"`
+	State          string                      `json:"state"`
+	QueueDepth     int                         `json:"queue_depth"`
+	QueueCapacity  int                         `json:"queue_capacity"`
+	FeedQueueDrops uint64                      `json:"feed_queue_drops"`
+	NReceived      uint64                      `json:"n_received"`
+	NIngested      uint64                      `json:"n_ingested"`
+	RingDrops      uint64                      `json:"ring_drops"`
+	CounterResets  uint64                      `json:"counter_resets"`
+	CounterEpoch   uint64                      `json:"counter_epoch"`
+	LastPacketAt   *time.Time                  `json:"last_packet_at"`
+	RestartCount   uint64                      `json:"restart_count"`
+	GapCount       uint64                      `json:"gap_count"`
+	Reconciliation *metrics.FeedReconciliation `json:"reconciliation"`
 }
 
 func New(options Options) (*Gateway, error) {
@@ -845,17 +846,38 @@ func (g *Gateway) Capabilities() Capabilities {
 	}
 }
 
-func reconcileFeed(offered uint64, snapshot feed.Snapshot) metrics.Reconciliation {
-	delivery := int64(offered) - int64(snapshot.NReceived) - int64(snapshot.RingDrops)
-	queue := int64(snapshot.NReceived) - int64(snapshot.NIngested) - int64(snapshot.Drops)
-	if delivery < 0 || queue < 0 {
-		return metrics.Reconciliation{State: "mismatch"}
+func reconcileFeed(offered uint64, runState string, snapshot feed.Snapshot, sentAt, ingestedAt *time.Time, intervalMS *uint64, tickRate *float64) metrics.FeedReconciliation {
+	residual := int64(offered) - int64(snapshot.NIngested) - int64(snapshot.RingDrops) - int64(snapshot.Drops)
+	result := metrics.FeedReconciliation{
+		State:             "ok",
+		Unexplained:       &residual,
+		CounterReset:      snapshot.CounterResets > 0,
+		SentSampledAt:     sentAt,
+		IngestedSampledAt: ingestedAt,
+		SampleIntervalMS:  intervalMS,
+		TickSendRateFPS:   tickRate,
 	}
-	unexplained := uint64(delivery + queue)
-	if unexplained == 0 {
-		return metrics.Reconciliation{State: "ok", Unexplained: &unexplained}
+	if snapshot.CounterResets > 0 || snapshot.RestartCount > 0 || runState != "complete" {
+		result.State = "unknown"
+		result.Unexplained = nil
+		return result
 	}
-	return metrics.Reconciliation{State: "mismatch", Unexplained: &unexplained}
+	if residual > 0 {
+		result.State = "mismatch"
+		return result
+	}
+	if residual < 0 {
+		allowance := uint64(0)
+		if tickRate != nil && *tickRate > 0 {
+			allowance = uint64(*tickRate * 0.001)
+		}
+		if uint64(-residual) <= allowance {
+			result.State = "ok"
+		} else {
+			result.State = "mismatch"
+		}
+	}
+	return result
 }
 
 func (g *Gateway) Metrics() MetricsView {
@@ -907,12 +929,12 @@ func (g *Gateway) Metrics() MetricsView {
 		}
 	}
 	feeds := make([]FeedMetrics, 0, len(g.feedOrder))
-	var captureReconciliation *metrics.Reconciliation
+	var captureReconciliation *metrics.CaptureReconciliation
 	var offeredForFeeds *uint64
 	if capture.NSent.IsKnown() {
 		offered := capture.NSent.Value()
 		offeredForFeeds = &offered
-		var unexplained uint64
+		var unexplained int64
 		state := "ok"
 		captureFeedCount := 0
 		for _, feedID := range g.feedOrder {
@@ -921,13 +943,7 @@ func (g *Gateway) Metrics() MetricsView {
 				continue
 			}
 			captureFeedCount++
-			if snapshot.RestartCount > 0 || snapshot.CounterResets > 0 {
-				if state == "ok" {
-					state = "unknown"
-				}
-				continue
-			}
-			rec := reconcileFeed(offered, snapshot)
+			rec := reconcileFeed(offered, runState, snapshot, nil, nil, nil, nil)
 			if rec.State == "mismatch" {
 				state = "mismatch"
 			} else if rec.State == "unknown" && state == "ok" {
@@ -940,24 +956,24 @@ func (g *Gateway) Metrics() MetricsView {
 		if captureFeedCount == 0 {
 			state = "unknown"
 		}
-		if state == "mismatch" || unexplained > 0 {
+		if state == "mismatch" {
 			value := unexplained
-			captureReconciliation = &metrics.Reconciliation{State: "mismatch", Unexplained: &value}
+			captureReconciliation = &metrics.CaptureReconciliation{State: "mismatch", Unexplained: &value, RunState: runState, CounterReset: capture.CounterReset}
 		} else if state == "unknown" {
-			captureReconciliation = &metrics.Reconciliation{State: "unknown"}
+			captureReconciliation = &metrics.CaptureReconciliation{State: "unknown", RunState: runState, CounterReset: capture.CounterReset}
 		} else {
-			value := uint64(0)
-			captureReconciliation = &metrics.Reconciliation{State: "ok", Unexplained: &value}
+			value := int64(0)
+			captureReconciliation = &metrics.CaptureReconciliation{State: "ok", Unexplained: &value, RunState: runState, CounterReset: capture.CounterReset}
 		}
 	}
 	for _, feedID := range g.feedOrder {
 		snapshot := g.feeds[feedID].Snapshot()
-		var feedRec *metrics.Reconciliation
+		var feedRec *metrics.FeedReconciliation
 		if snapshot.FeedID != config.EngineRecorder {
-			if snapshot.RestartCount > 0 || snapshot.CounterResets > 0 || offeredForFeeds == nil {
-				feedRec = &metrics.Reconciliation{State: "unknown"}
+			if offeredForFeeds == nil {
+				feedRec = &metrics.FeedReconciliation{State: "unknown", CounterReset: snapshot.CounterResets > 0}
 			} else {
-				rec := reconcileFeed(*offeredForFeeds, snapshot)
+				rec := reconcileFeed(*offeredForFeeds, runState, snapshot, nil, nil, nil, nil)
 				feedRec = &rec
 			}
 		}
@@ -968,14 +984,15 @@ func (g *Gateway) Metrics() MetricsView {
 		feeds = append(feeds, FeedMetrics{
 			FeedID:         feedID,
 			Role:           role,
+			State:          string(snapshot.State),
 			QueueDepth:     snapshot.QueueDepth,
 			QueueCapacity:  snapshot.QueueCapacity,
-			Drops:          snapshot.Drops,
+			FeedQueueDrops: snapshot.Drops,
 			NReceived:      snapshot.NReceived,
 			NIngested:      snapshot.NIngested,
 			RingDrops:      snapshot.RingDrops,
 			CounterResets:  snapshot.CounterResets,
-			Epoch:          snapshot.Epoch,
+			CounterEpoch:   snapshot.Epoch,
 			LastPacketAt:   cloneTime(snapshot.LastPacketAt),
 			RestartCount:   snapshot.RestartCount,
 			GapCount:       snapshot.GapCount,
@@ -1001,8 +1018,6 @@ func (g *Gateway) Metrics() MetricsView {
 		SampledAt: &now,
 		Source:    "go-runtime.MemStats.Alloc",
 	}}
-
-	capture.RunState = runState
 
 	return MetricsView{
 		Snapshot: metrics.Snapshot{
