@@ -524,26 +524,35 @@ func (g *Gateway) recordStreamStats(feedID string, stats source.StreamStats) {
 	}
 	g.statsMu.Lock()
 	last := g.statsLast[feedID]
+	g.statsLast[feedID] = stats
+	// n_received is the sum of per-feed copies delivered to the gateway.
+	// n_sent is a capture-level offered count, so it is not summed across
+	// feed copies; use the largest observed offered count (pcap/mock feeds see
+	// the same source population).
+	var offeredMaximum uint64
+	offeredKnown := false
+	for _, item := range g.statsLast {
+		if item.OfferedKnown && (!offeredKnown || item.Offered > offeredMaximum) {
+			offeredKnown = true
+			offeredMaximum = item.Offered
+		}
+	}
 	if !last.Known {
-		// First source observation is a real zero when it is genuinely zero;
-		// do not leave it null just because no delta has accumulated yet.
+		if stats.DeliveredKnown {
+			g.recordCapture(func(capture *metrics.Capture) {
+				if !capture.NReceived.IsKnown() {
+					capture.NReceived = metrics.Known(0)
+				}
+				capture.NReceived.Add(stats.Delivered)
+			})
+		}
 		g.recordCapture(func(capture *metrics.Capture) {
-			if stats.OfferedKnown {
-				capture.NSent = metrics.Known(stats.Offered)
+			if !capture.RingDrops.IsKnown() {
+				capture.RingDrops = metrics.Known(0)
 			}
-			if stats.DeliveredKnown {
-				capture.NReceived = metrics.Known(stats.Delivered)
-			}
-			capture.RingDrops = metrics.Known(stats.Drops)
+			capture.RingDrops.Add(stats.Drops)
 		})
 	} else {
-		if stats.OfferedKnown && last.OfferedKnown && stats.Offered >= last.Offered {
-			if delta := stats.Offered - last.Offered; delta > 0 {
-				g.recordCapture(func(capture *metrics.Capture) {
-					capture.NSent.Add(delta)
-				})
-			}
-		}
 		if stats.DeliveredKnown && last.DeliveredKnown && stats.Delivered >= last.Delivered {
 			if delta := stats.Delivered - last.Delivered; delta > 0 {
 				g.recordCapture(func(capture *metrics.Capture) {
@@ -559,7 +568,13 @@ func (g *Gateway) recordStreamStats(feedID string, stats source.StreamStats) {
 			}
 		}
 	}
-	g.statsLast[feedID] = stats
+	g.recordCapture(func(capture *metrics.Capture) {
+		if offeredKnown {
+			capture.NSent = metrics.Known(offeredMaximum)
+		} else {
+			capture.NSent = metrics.Unknown()
+		}
+	})
 	g.statsMu.Unlock()
 }
 

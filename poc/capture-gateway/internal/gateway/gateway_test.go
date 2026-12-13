@@ -210,6 +210,23 @@ func TestRecordStreamStatsSeparatesOfferedDeliveredAndDropDelta(t *testing.T) {
 	}
 }
 
+func TestLiveOfferedUnknownKeepsNSentNull(t *testing.T) {
+	gateway := &Gateway{statsLast: make(map[string]source.StreamStats)}
+	gateway.recordStreamStats("suricata", source.StreamStats{
+		Delivered: 10, Drops: 2, Known: true, OfferedKnown: false, DeliveredKnown: true,
+	})
+	capture := gateway.metrics.Capture()
+	if capture.NSent.IsKnown() {
+		t.Fatalf("live n_sent = %+v, want null/unknown", capture.NSent)
+	}
+	if !capture.NReceived.IsKnown() || capture.NReceived.Value() != 10 {
+		t.Fatalf("n_received = %+v, want known 10", capture.NReceived)
+	}
+	if !capture.RingDrops.IsKnown() || capture.RingDrops.Value() != 2 {
+		t.Fatalf("ring_drops = %+v, want known 2", capture.RingDrops)
+	}
+}
+
 type oneFrameStream struct {
 	sent bool
 }
@@ -294,7 +311,10 @@ func TestPCAPReplayDrivesThreeMockConsumers(t *testing.T) {
 	}
 	metrics := service.Metrics()
 	if got := metrics.Capture.NReceived.Value(); got != 3*128 {
-		t.Fatalf("n_received = %d, want %d", got, 3*128)
+		t.Fatalf("n_received = %d, want %d (sum of three feed copies)", got, 3*128)
+	}
+	if got := metrics.Capture.NSent.Value(); got != 128 {
+		t.Fatalf("n_sent = %d, want 128 (one capture-level offered population)", got)
 	}
 	if got := metrics.Capture.MissingSeq.Value(); got != 0 {
 		t.Fatalf("missing_seq = %d, want 0", got)
