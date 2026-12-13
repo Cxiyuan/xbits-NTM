@@ -497,19 +497,61 @@ def check_capture_contract() -> str:
     )
     if not isinstance(openapi, dict) or openapi.get("openapi") != "3.1.0":
         raise AssertionError("capture gateway OpenAPI must be 3.1.0")
+    if openapi.get("info", {}).get("version") != "0.3.0":
+        raise AssertionError("capture gateway OpenAPI must be 0.3.0")
     paths = openapi.get("paths", {})
     for required_path in (
         "/v1/capture",
         "/v1/capture/capabilities",
+        "/v1/config/desired",
+        "/v1/config/applied",
         "/v1/feeds",
         "/v1/filters/{filter_id}",
         "/v1/recordings",
+        "/v1/recordings/{recording_id}/download-ticket",
+        "/v1/recordings/{recording_id}/artifact",
         "/v1/metrics",
+        "/v1/logs",
+        "/v1/ui/session",
+        "/v1/ui/session/renew",
+        "/v1/ui/overview",
         "/healthz",
         "/readyz",
     ):
         if required_path not in paths:
             raise AssertionError(f"OpenAPI is missing {required_path}")
+    filter_paths = paths["/v1/filters/{filter_id}"]
+    if "get" not in filter_paths or "put" not in filter_paths:
+        raise AssertionError("filter detail must support GET and PUT")
+    filter_schema = (
+        filter_paths["get"]["responses"]["200"]["content"]["application/json"][
+            "schema"
+        ]
+    )
+    if filter_schema.get("$ref") != "#/components/schemas/FilterDetail":
+        raise AssertionError("GET filter must return the full FilterDetail contract")
+    session_paths = paths["/v1/ui/session"]
+    if "post" not in session_paths or "delete" not in session_paths:
+        raise AssertionError("UI session must define login and logout")
+    if "post" not in paths["/v1/ui/session/renew"]:
+        raise AssertionError("UI session must define renewal")
+    history_policy = openapi.get("x-metrics-history-policy", {})
+    if history_policy.get("probe_server_time_series") != "none":
+        raise AssertionError("capture gateway v0.3 must not advertise a server time series")
+    if "/v1/metrics/series" in paths:
+        raise AssertionError("capture gateway v0.3 must not expose a time-series endpoint")
+    fixture_policy = openapi.get("x-ui-fixture-policy", {})
+    if fixture_policy.get("consumer") != "tester-only":
+        raise AssertionError("UI contract fixtures must be tester-owned outputs")
+    if fixture_policy.get("frontend_authored_mocks") != "forbidden":
+        raise AssertionError("frontend-authored contract mocks must be forbidden")
+    if len(fixture_policy.get("fixture_cases", [])) != 12:
+        raise AssertionError("UI contract fixture policy must declare all 12 cases")
+    tls_policy = openapi.get("x-ui-tls-policy", {})
+    if tls_policy.get("termination") != "capture-gateway":
+        raise AssertionError("v0.3 UI TLS must terminate at capture-gateway")
+    if tls_policy.get("non_loopback_plain_http") != "forbidden":
+        raise AssertionError("non-loopback plaintext UI must be forbidden")
 
     for relative_path in (
         "harness/manifests/imix.json",
