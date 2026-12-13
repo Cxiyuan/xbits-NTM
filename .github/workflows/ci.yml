@@ -141,10 +141,8 @@ jobs:
           checks = report.get("checks", [])
           required_checks = {
               "required-files",
-              "dual-iso-contract",
+              "dev-docs-local-only",
               "no-placeholder-artifacts",
-              "no-stale-platform-profile",
-              "no-stale-probe-profile",
               "no-fake-build-release",
               "artifact-reuse",
               "ci-gate-job",
