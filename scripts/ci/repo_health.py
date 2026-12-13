@@ -48,7 +48,9 @@ PINNED_ACTION = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+@[0-9a-f]{40}$")
 
 RELEASE_TAG = "vX.Y.Z"
 PLATFORM_RESOURCES = "24 vCPU / 48 GiB RAM / 1 TiB disk"
-PROBE_RESOURCES = "8 vCPU / 16 GiB RAM / 200 GiB disk"
+PROBE_RESOURCES = "16 vCPU / 32 GiB RAM / 200 GiB disk"
+PROBE_PRODUCTION_NOTE = "Probe 不保留长期数据，并上传 pcap 输出"
+STALE_PROBE_PROFILE = "8 " + "vCPU / 16 GiB"
 PROFILE_RESOURCE_MAPPINGS = (
     "Platform ISO | " + PLATFORM_RESOURCES,
     "Probe ISO | " + PROBE_RESOURCES,
@@ -94,6 +96,7 @@ CONTRACT_PHRASES = (
     "head SHA",
     "GitHub Release asset",
     "不向 GHCR 或其他容器 registry 推送",
+    PROBE_PRODUCTION_NOTE,
 )
 PLACEHOLDER_SUFFIXES = (
     ".iso",
@@ -220,6 +223,7 @@ def check_dual_iso_contract() -> str:
         "GitHub Releases",
         "不得构建或打包",
         "GitHub Release asset",
+        PROBE_PRODUCTION_NOTE,
     ):
         if token not in ci_text:
             missing.append(f"ci-cd.md:{token}")
@@ -252,6 +256,24 @@ def check_no_placeholder_artifacts() -> str:
             "tracked placeholder artifacts are not allowed: " + ", ".join(offenders)
         )
     return "no tracked ISO, disk image, or binary archive placeholders"
+
+
+def check_no_stale_probe_profile() -> str:
+    scanned_suffixes = {".md", ".py", ".yml", ".yaml", ".json", ".txt"}
+    offenders: list[str] = []
+    for relative in _git("ls-files").splitlines():
+        path = ROOT / relative
+        if path.suffix.lower() not in scanned_suffixes:
+            continue
+        text = path.read_text(encoding="utf-8", errors="ignore")
+        if STALE_PROBE_PROFILE in re.sub(r"\s+", " ", text):
+            offenders.append(relative)
+    if offenders:
+        raise AssertionError(
+            f"stale probe resource profile {STALE_PROBE_PROFILE!r} found in: "
+            + ", ".join(sorted(offenders))
+        )
+    return f"no stale {STALE_PROBE_PROFILE} probe profile references"
 
 
 def load_workflows() -> dict[Path, dict[str, Any]]:
@@ -536,6 +558,7 @@ def main() -> int:
     record("platform-baseline", check_platform_baseline)
     record("dual-iso-contract", check_dual_iso_contract)
     record("no-placeholder-artifacts", check_no_placeholder_artifacts)
+    record("no-stale-probe-profile", check_no_stale_probe_profile)
 
     workflow: dict[str, Any] | None = None
     workflows: dict[Path, dict[str, Any]] | None = None

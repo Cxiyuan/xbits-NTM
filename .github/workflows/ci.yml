@@ -143,6 +143,7 @@ jobs:
               "required-files",
               "dual-iso-contract",
               "no-placeholder-artifacts",
+              "no-stale-probe-profile",
               "no-fake-build-release",
               "artifact-reuse",
               "ci-gate-job",
