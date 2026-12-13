@@ -68,6 +68,14 @@ func (f *fakeBackend) GetFilter(id string) (gateway.FilterStatus, bool) {
 	return gateway.FilterStatus{}, false
 }
 
+func (f *fakeBackend) GetFilterDetail(id string) (gateway.FilterStatus, filter.Spec, bool) {
+	item, exists := f.GetFilter(id)
+	if !exists {
+		return gateway.FilterStatus{}, filter.Spec{}, false
+	}
+	return item, filter.Spec{Rules: []filter.Rule{{Protocols: []string{"udp"}}}}, true
+}
+
 func (f *fakeBackend) ListRecordings() []gateway.RecordingStatus { return f.recordings }
 
 func (f *fakeBackend) StartRecording(_ context.Context, id string, _ *filter.Spec, limits recording.Limits) (gateway.RecordingStatus, error) {

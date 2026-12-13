@@ -989,12 +989,74 @@ func TestQueueFullDropsAreNeverContinuous(t *testing.T) {
 	if metrics.CaptureContinuity == "CONTINUOUS" {
 		t.Fatalf("queue drops were reported as continuous: %+v", metrics.Capture)
 	}
-	if !metrics.Capture.MissingSeq.IsKnown() || metrics.Capture.MissingSeq.Value() == 0 {
-		// The ordering regression: if NoteDelivered ran before a failed Offer the
-		// expectation would advance and the drop would look gap-free.
-		t.Fatalf("queue drops did not surface as missing_seq: %+v", metrics.Capture.MissingSeq)
+	// missing_seq stays a pure sequence-hole counter; the loss is carried by the
+	// derived missing_frames field, which must equal the drop count here.
+	if !metrics.Capture.MissingFrames.IsKnown() || metrics.Capture.MissingFrames.Value() == 0 {
+		t.Fatalf("queue drops did not surface as missing_frames: %+v", metrics.Capture.MissingFrames)
+	}
+	if metrics.Capture.MissingSeq.IsKnown() && metrics.Capture.MissingSeq.Value() != 0 {
+		t.Fatalf("queue drops leaked into missing_seq: %d", metrics.Capture.MissingSeq.Value())
 	}
 	if metrics.Capture.FilteredOut.IsKnown() && metrics.Capture.FilteredOut.Value() != 0 {
 		t.Fatalf("queue drops leaked into filtered_out: %d", metrics.Capture.FilteredOut.Value())
+	}
+}
+
+// TestMissingFramesInvariants locks the derived counter's contract so a future
+// change to one field cannot silently break the relation.
+func TestMissingFramesInvariants(t *testing.T) {
+	cfg := config.Default()
+	cfg.Capture.Backend = config.SourcePCAP
+	cfg.Capture.Profile = config.ProfileMock
+	cfg.Capture.ReplayPath = filepath.Join("..", "..", "testdata", "fixed-64b.pcap")
+	cfg.Capture.ConsumerStopped = true
+	for index := range cfg.Feeds {
+		if cfg.Feeds[index].Engine != config.EngineRecorder {
+			cfg.Feeds[index].QueueCapacity = 4
+		}
+	}
+	service, err := New(Options{Config: cfg, SourceMode: config.SourcePCAP})
+	if err != nil {
+		t.Fatalf("new gateway: %v", err)
+	}
+	if err := service.Start(context.Background()); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		metrics := service.Metrics()
+		if metrics.Capture.FeedQueueDrops.IsKnown() && metrics.Capture.FeedQueueDrops.Value() > 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("feed queues never filled")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	metrics := service.Metrics()
+	service.Stop()
+	missingFrames := metrics.Capture.MissingFrames.Value()
+	drops := metrics.Capture.FeedQueueDrops.Value()
+	ring := captureInteger(metrics.Capture.RingDrops)
+	holes := captureInteger(metrics.Capture.MissingSeq)
+	if missingFrames < drops+ring {
+		t.Fatalf("missing_frames=%d < drops+ring=%d", missingFrames, drops+ring)
+	}
+	if missingFrames < holes {
+		t.Fatalf("missing_frames=%d < missing_seq=%d", missingFrames, holes)
+	}
+	if holes == 0 && missingFrames != drops {
+		t.Fatalf("with no holes, missing_frames=%d must equal feed_queue_drops=%d", missingFrames, drops)
+	}
+	if metrics.CaptureContinuity != "CONTINUOUS" && missingFrames == 0 {
+		t.Fatalf("continuity=%s with missing_frames=0", metrics.CaptureContinuity)
+	}
+	if missingFrames == 0 && metrics.CaptureContinuity != "CONTINUOUS" {
+		t.Fatalf("missing_frames=0 must imply CONTINUOUS, got %s", metrics.CaptureContinuity)
+	}
+	for _, feed := range metrics.Feeds {
+		if feed.MissingFrames < feed.MissingSeq {
+			t.Fatalf("feed %s missing_frames=%d < missing_seq=%d", feed.FeedID, feed.MissingFrames, feed.MissingSeq)
+		}
 	}
 }

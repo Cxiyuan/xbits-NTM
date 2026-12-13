@@ -54,6 +54,7 @@ type Snapshot struct {
 	DupSeq           uint64     `json:"dup_seq"`
 	FilteredSkip     uint64     `json:"expected_advanced_by_filter"`
 	MatchedDelivered uint64     `json:"delivered_by_filter"`
+	MissingFrames    uint64     `json:"missing_frames"`
 	LastError        string     `json:"last_error,omitempty"`
 }
 
@@ -278,23 +279,24 @@ func (f *Feed) NoteFiltered(sequence uint64) {
 	f.filteredSkip++
 }
 
-// NoteDropped records a frame that the source delivered but the feed queue
-// refused: it is lost data, so it counts as one missing sequence and one gap,
-// and the expectation advances past it. This is deliberately separate from
-// NoteDelivered (accepted) and NoteFiltered (intentionally excluded); a frame is
-// counted exactly once by exactly one of the three.
+// NoteDropped records a frame the feed queue refused. It is deliberately NOT a
+// sequence hole: missing_seq only reports gaps between delivered frames, while the
+// loss itself is counted by the drop counters and summed by MissingFrames. The
+// expectation still advances past the frame so a later delivery is not double
+// counted (exactly one of delivered / filtered / dropped owns each sequence).
 func (f *Feed) NoteDropped(sequence uint64) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if f.haveExpected && sequence > f.expected {
-		f.missingSeq += sequence - f.expected
-	}
-	if !f.haveExpected || sequence >= f.expected {
-		f.missingSeq++
-	}
-	f.gapCount++
 	f.expected = sequence + 1
 	f.haveExpected = true
+}
+
+// MissingFrames is the derived "frames that never reached the consumer" count:
+// sequence holes plus the frames the feed queue and the kernel ring dropped.
+func (f *Feed) MissingFrames() uint64 {
+	f.mu.RLock()
+	defer f.mu.RUnlock()
+	return f.missingSeq + f.drops + f.ringDrops
 }
 
 // NoteMatchedDelivery counts a delivered frame that satisfied an active
@@ -346,5 +348,6 @@ func (f *Feed) Snapshot() Snapshot {
 	snapshot.DupSeq = f.dupSeq
 	snapshot.FilteredSkip = f.filteredSkip
 	snapshot.MatchedDelivered = f.matchedDelivered
+	snapshot.MissingFrames = f.missingSeq + f.drops + f.ringDrops
 	return snapshot
 }

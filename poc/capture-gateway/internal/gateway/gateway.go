@@ -90,6 +90,7 @@ type Gateway struct {
 
 	filtersMu      sync.RWMutex
 	filters        map[string]FilterStatus
+	filterSpecs    map[string]filter.Spec
 	filterRevision int64
 
 	compiledMu       sync.RWMutex
@@ -318,6 +319,8 @@ type FeedMetrics struct {
 	LastPacketAt   *time.Time                  `json:"last_packet_at"`
 	RestartCount   uint64                      `json:"restart_count"`
 	GapCount       uint64                      `json:"gap_count"`
+	MissingSeq     uint64                      `json:"missing_seq"`
+	MissingFrames  uint64                      `json:"missing_frames"`
 	Reconciliation *metrics.FeedReconciliation `json:"reconciliation"`
 }
 
@@ -414,6 +417,7 @@ func New(options Options) (*Gateway, error) {
 		version:         options.Version,
 		commit:          options.Commit,
 		filters:         make(map[string]FilterStatus),
+		filterSpecs:     make(map[string]filter.Spec),
 		logs:            logring.New(512),
 		consumers:       make(map[string]*consumer.MockConsumer, len(resolutions)),
 		consumerOptions: consumerOptions,
@@ -1243,6 +1247,13 @@ func reconcileFeed(offered uint64, runState string, snapshot feed.Snapshot, sent
 	return result
 }
 
+func captureInteger(counter metrics.Counter) uint64 {
+	if !counter.IsKnown() {
+		return 0
+	}
+	return counter.Value()
+}
+
 func (g *Gateway) Metrics() MetricsView {
 	g.refreshStreamStats()
 	capture := g.metrics.Capture()
@@ -1270,6 +1281,9 @@ func (g *Gateway) Metrics() MetricsView {
 		capture.MissingSeq = metrics.Known(missing)
 		capture.DupSeq = metrics.Known(duplicate)
 		capture.FilteredSkip = metrics.Known(filteredSkip)
+		// missing_frames is derived, never an independent counter: sequence holes
+		// plus the frames dropped by feed queues and kernel rings.
+		capture.MissingFrames = metrics.Known(missing + captureInteger(capture.FeedQueueDrops) + captureInteger(capture.RingDrops))
 	}
 
 	g.filtersMu.RLock()
@@ -1389,7 +1403,9 @@ func (g *Gateway) Metrics() MetricsView {
 			RestartCount:   snapshot.RestartCount,
 			GapCount:       snapshot.GapCount,
 			Reconciliation: feedRec,
-		})
+					MissingSeq:     snapshot.MissingSeq,
+			MissingFrames:  snapshot.MissingFrames,
+})
 	}
 	if captureReconciliation != nil {
 		capture.Reconciliation = captureReconciliation
@@ -1487,6 +1503,7 @@ func (g *Gateway) ApplyFilter(_ context.Context, id string, spec filter.Spec) (F
 		UpdatedAt:       now,
 	}
 	g.filters[id] = status
+	g.filterSpecs[id] = spec
 	compiledItems := make([]compiledFilter, 0, len(g.compiledByID)+1)
 	if g.compiledByID == nil {
 		g.compiledByID = make(map[string]*filter.Compiled, len(g.filters))
@@ -1531,6 +1548,23 @@ func (g *Gateway) ApplyFilter(_ context.Context, id string, spec filter.Spec) (F
 	}
 	g.LogEvent("INFO", "filter", "FILTER_APPLIED", fmt.Sprintf("filter %s applied (revision %d, rules %d) to the capture path", id, status.Revision, status.Rules), "", nil, nil)
 	return status, nil
+}
+
+// GetFilterDetail returns the applied filter plus the structured spec it was
+// created from. The spec is kept out of FilterStatus so PUT and GET keep their
+// own contract shapes.
+func (g *Gateway) GetFilterDetail(id string) (FilterStatus, filter.Spec, bool) {
+	status, exists := g.GetFilter(id)
+	if !exists {
+		return FilterStatus{}, filter.Spec{}, false
+	}
+	g.filtersMu.RLock()
+	spec, haveSpec := g.filterSpecs[id]
+	g.filtersMu.RUnlock()
+	if !haveSpec {
+		return FilterStatus{}, filter.Spec{}, false
+	}
+	return status, spec, true
 }
 
 // GetFilter returns one applied filter by ID.

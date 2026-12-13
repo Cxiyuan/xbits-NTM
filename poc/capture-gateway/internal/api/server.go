@@ -37,6 +37,7 @@ type Backend interface {
 	Metrics() gateway.MetricsView
 	ApplyFilter(context.Context, string, filter.Spec) (gateway.FilterStatus, error)
 	GetFilter(string) (gateway.FilterStatus, bool)
+	GetFilterDetail(string) (gateway.FilterStatus, filter.Spec, bool)
 	ListFilters() []gateway.FilterStatus
 	ListRecordings() []gateway.RecordingStatus
 	StartRecording(context.Context, string, *filter.Spec, recording.Limits) (gateway.RecordingStatus, error)
@@ -222,14 +223,21 @@ func (s *Server) filters(writer http.ResponseWriter, _ *http.Request) {
 	writeJSON(writer, http.StatusOK, itemsResponse[gateway.FilterStatus]{Items: s.backend.ListFilters()})
 }
 
+// filterDetail is the GET shape: FilterStatus plus the structured spec, matching
+// the contract's FilterDetail. PUT keeps returning FilterStatus without spec.
+type filterDetail struct {
+	gateway.FilterStatus
+	Spec filter.Spec `json:"spec"`
+}
+
 func (s *Server) filter(writer http.ResponseWriter, request *http.Request) {
 	id := request.PathValue("id")
-	item, exists := s.backend.GetFilter(id)
+	item, spec, exists := s.backend.GetFilterDetail(id)
 	if !exists {
 		writeError(writer, request, request.Header.Get("X-Request-ID"), http.StatusNotFound, "filter_not_found", "filter does not exist")
 		return
 	}
-	writeJSON(writer, http.StatusOK, item)
+	writeJSON(writer, http.StatusOK, filterDetail{FilterStatus: item, Spec: spec})
 }
 
 func (s *Server) putFilter(writer http.ResponseWriter, request *http.Request) {

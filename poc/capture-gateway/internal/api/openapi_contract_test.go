@@ -92,12 +92,26 @@ func TestFilterResponsesCarryEveryContractField(t *testing.T) {
 	if err := json.Unmarshal(getResponse.Body.Bytes(), &getPayload); err != nil {
 		t.Fatalf("decode get: %v", err)
 	}
-	if len(getPayload) != len(putPayload) {
-		t.Fatalf("GET and PUT expose different field sets: %d vs %d", len(getPayload), len(putPayload))
+	// GET returns FilterDetail: FilterStatus plus the structured spec; PUT keeps
+	// the FilterStatus shape and must not carry spec.
+	if _, hasSpec := putPayload["spec"]; hasSpec {
+		t.Fatalf("PUT must not expose spec: %s", putResponse.Body.String())
 	}
-	for key, value := range putPayload {
-		if getPayload[key] != value {
-			t.Fatalf("GET %q = %v, PUT %q = %v", key, getPayload[key], key, value)
+	detailRequired := openapiRequiredFields(t, "FilterDetail")
+	if len(detailRequired) == 0 || detailRequired[0] != "spec" {
+		t.Fatalf("FilterDetail required = %v, want [spec]", detailRequired)
+	}
+	getSpec, hasSpec := getPayload["spec"]
+	if !hasSpec {
+		t.Fatalf("GET is missing the FilterDetail spec field: %s", getResponse.Body.String())
+	}
+	rules, ok := getSpec.(map[string]any)["rules"].([]any)
+	if !ok || len(rules) == 0 {
+		t.Fatalf("GET spec.rules is empty or malformed: %v", getSpec)
+	}
+	for _, field := range required {
+		if getPayload[field] != putPayload[field] {
+			t.Fatalf("GET %q = %v, PUT %q = %v", field, getPayload[field], field, putPayload[field])
 		}
 	}
 }

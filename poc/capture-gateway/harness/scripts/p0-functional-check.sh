@@ -427,13 +427,17 @@ def value(view, name):
     return 0 if raw is None else raw
 drops = value(after, "feed_queue_drops") - value(before, "feed_queue_drops")
 filtered = value(after, "filtered_out") - value(before, "filtered_out")
-missing = value(after, "missing_seq") - value(before, "missing_seq")
+holes = value(after, "missing_seq") - value(before, "missing_seq")
+missing_frames = value(after, "missing_frames") - value(before, "missing_frames")
 peak = max((f["queue_depth"] for f in after["feeds"] if f["feed_id"] != "recorder"), default=0)
-print(f"experimental-group: feed_queue_drops_delta={drops} missing_seq_delta={missing} filtered_out_delta={filtered} continuity={after['capture_continuity']} queue_depth_peak={peak} injected={expected}")
+print(f"experimental-group: feed_queue_drops_delta={drops} missing_seq_delta={holes} missing_frames_delta={missing_frames} filtered_out_delta={filtered} continuity={after['capture_continuity']} queue_depth_peak={peak} injected={expected}")
 assert drops > 0, "stopped consumers did not fill the feed queue"
-assert missing > 0, "queue drops did not surface as missing_seq (ordering regression)"
 assert filtered == 0, f"queue drops leaked into filtered_out: {filtered}"
 assert after["capture_continuity"] != "CONTINUOUS", "queue drops were reported as continuous"
+assert missing_frames >= drops, f"missing_frames={missing_frames} < feed_queue_drops={drops}"
+assert missing_frames >= holes, f"missing_frames={missing_frames} < missing_seq={holes}"
+if holes == 0:
+    assert missing_frames == drops, f"with no holes, missing_frames={missing_frames} must equal feed_queue_drops={drops}"
 assert peak > 0, "queue depth never rose above zero"
 PY
 kill -TERM "$GATEWAY_PID" 2>/dev/null; wait "$GATEWAY_PID" 2>/dev/null; GATEWAY_PID=""

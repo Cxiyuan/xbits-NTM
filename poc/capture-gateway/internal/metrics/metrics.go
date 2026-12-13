@@ -49,6 +49,7 @@ type Capture struct {
 	FeedQueueDrops     Counter                `json:"feed_queue_drops"`
 	FilteredOut        Counter                `json:"filtered_out"`
 	FilteredSkip       Counter                `json:"expected_advanced_by_filter"`
+	MissingFrames      Counter                `json:"missing_frames"`
 	RecorderDrops      Counter                `json:"recorder_drops"`
 	MissingSeq         Counter                `json:"missing_seq"`
 	DupSeq             Counter                `json:"dup_seq"`
