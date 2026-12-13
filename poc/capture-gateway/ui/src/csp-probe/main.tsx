@@ -81,6 +81,7 @@ function OverlayProbe() {
         footer={null}
         closable={false}
         scrollLock={false}
+        rootClassName="ui-modal-scroll-lock"
       >
         <p>Modal body</p>
       </Modal>

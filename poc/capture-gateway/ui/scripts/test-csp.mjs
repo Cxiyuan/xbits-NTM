@@ -18,8 +18,11 @@
  *   - zero <style> elements (all styles come from <link rel=stylesheet>),
  *   - Ant Design button styles are actually applied (computed values, not
  *     browser defaults),
- *   - Modal/Select/DatePicker open with real, in-viewport, trigger-anchored
- *     geometry and stay style-free,
+ *   - Modal/Select/DatePicker are located by ARIA role (`[role="dialog"]`,
+ *     `[role="listbox"]`) with a documented geometric fallback for DatePicker;
+ *     application code never depends on `.ant-*`, and the test does not either,
+ *   - those overlays open with real, in-viewport, trigger-anchored geometry
+ *     and stay style-free,
  *   - CSSOM style writes are allowed while string style-attribute writes are
  *     blocked by `style-src-attr 'none'` (positive and negative directions).
  */
@@ -241,7 +244,8 @@ async function readCspState(page) {
     const stylesheetLinks = [...document.querySelectorAll('link[rel="stylesheet"]')].map(
       (element) => element.getAttribute('href'),
     );
-    const button = document.querySelector('button.ant-btn-primary, button.ant-btn');
+    const button =
+      document.querySelector('button[type="submit"]') ?? document.querySelector('button');
     const buttonStyle =
       button === null
         ? null
@@ -364,8 +368,8 @@ function assertOverlayPosition(name, info, allowed) {
 
 /**
  * The contract only requires the dialog itself to be positioned (non-static).
- * The fixed positioning layer belongs to the wrapper (`.ant-modal-wrap` in
- * AntD, `.arco-modal-wrapper` in Arco); asserting `fixed`/`absolute` on the
+ * The fixed positioning layer belongs to the wrapper element (the dialog's
+ * parent, e.g. AntD's modal wrapper or Arco's modal wrapper); asserting `fixed`/`absolute` on the
  * dialog would fail a correct implementation and misjudge the component.
  */
 function assertOverlayPositionNotStatic(name, info) {
@@ -402,6 +406,217 @@ async function readOverlay(page, selector) {
       opacity: computed.opacity,
     };
   }, selector);
+}
+
+/**
+ * Locate the Select popup through its ARIA listbox, never through `.ant-*`.
+ * rc-select renders the accessible `[role="listbox"]` as a zero-sized mirror
+ * next to the visual list, so walk up to the first visible, positioned
+ * ancestor: that is the real dropdown panel whose geometry matters.
+ */
+async function readSelectPopup(page) {
+  return page.evaluate(() => {
+    const listbox = document.querySelector('[role="listbox"]');
+    if (listbox === null) {
+      return null;
+    }
+    const describe = (element) => {
+      const rect = element.getBoundingClientRect();
+      const computed = getComputedStyle(element);
+      return {
+        rect: {
+          left: rect.left,
+          top: rect.top,
+          right: rect.right,
+          bottom: rect.bottom,
+          width: rect.width,
+          height: rect.height,
+        },
+        position: computed.position,
+        display: computed.display,
+        visibility: computed.visibility,
+        opacity: computed.opacity,
+      };
+    };
+    let node = listbox;
+    while (node !== null && node !== document.body) {
+      const rect = node.getBoundingClientRect();
+      if (rect.width > 0 && rect.height > 0 && getComputedStyle(node).position !== 'static') {
+        window.__cspSelectPopup = node;
+        return {
+          ...describe(node),
+          strategy: 'aria: [role="listbox"] positioned ancestor',
+        };
+      }
+      node = node.parentElement;
+    }
+    const fallback = listbox.parentElement;
+    window.__cspSelectPopup = fallback;
+    return fallback === null
+      ? null
+      : { ...describe(fallback), strategy: 'aria: [role="listbox"] nearest ancestor' };
+  });
+}
+
+/**
+ * DatePicker has no visible ARIA dialog/panel role in antd 6.7.3, so fall back
+ * to the documented geometric locator: after the click, take the outermost
+ * newly inserted visible element that is within 8px of the input control and
+ * has a nonzero area. If a visible `[role="dialog"]` appears, prefer it.
+ */
+async function prepareDatePickerSearch(page) {
+  await page.evaluate(() => {
+    window.__cspPickerBaseline = new Set(document.querySelectorAll('body *'));
+  });
+}
+
+async function readDatePickerPanel(page, triggerSelector) {
+  return page.evaluate((selector) => {
+    const describe = (element) => {
+      const rect = element.getBoundingClientRect();
+      const computed = getComputedStyle(element);
+      return {
+        rect: {
+          left: rect.left,
+          top: rect.top,
+          right: rect.right,
+          bottom: rect.bottom,
+          width: rect.width,
+          height: rect.height,
+        },
+        position: computed.position,
+        display: computed.display,
+        visibility: computed.visibility,
+        opacity: computed.opacity,
+      };
+    };
+    const isVisible = (element) => {
+      const rect = element.getBoundingClientRect();
+      const computed = getComputedStyle(element);
+      return (
+        rect.width > 0 &&
+        rect.height > 0 &&
+        computed.display !== 'none' &&
+        computed.visibility !== 'hidden' &&
+        Number(computed.opacity) > 0
+      );
+    };
+
+    const visibleDialogs = [...document.querySelectorAll('[role="dialog"]')].filter(isVisible);
+    if (visibleDialogs.length > 0) {
+      window.__cspPickerPanel = visibleDialogs[0];
+      return {
+        ...describe(visibleDialogs[0]),
+        strategy: 'aria: visible [role="dialog"]',
+      };
+    }
+
+    const trigger = document.querySelector(selector);
+    if (trigger === null) {
+      return null;
+    }
+    const triggerRect = trigger.getBoundingClientRect();
+    const baseline = window.__cspPickerBaseline ?? new Set();
+    const candidates = [...document.querySelectorAll('body *')]
+      .filter((element) => !baseline.has(element))
+      .map((element) => {
+        let depth = 0;
+        let node = element;
+        while (node !== null) {
+          depth += 1;
+          node = node.parentElement;
+        }
+        return { element, depth, ...describe(element) };
+      })
+      .filter(({ rect }) => rect.width > 0 && rect.height > 0)
+      .map((candidate) => {
+        const { rect } = candidate;
+        const dx = Math.max(
+          0,
+          Math.max(rect.left - triggerRect.right, triggerRect.left - rect.right),
+        );
+        const dy = Math.max(
+          0,
+          Math.max(rect.top - triggerRect.bottom, triggerRect.top - rect.bottom),
+        );
+        return { ...candidate, distance: Math.hypot(dx, dy) };
+      })
+      .filter(
+        ({ display, visibility, opacity, distance }) =>
+          display !== 'none' &&
+          visibility !== 'hidden' &&
+          Number(opacity) > 0 &&
+          distance <= 8,
+      )
+      .sort((a, b) => a.depth - b.depth || b.rect.width * b.rect.height - a.rect.width * a.rect.height);
+    if (candidates.length === 0) {
+      return null;
+    }
+    window.__cspPickerPanel = candidates[0].element;
+    return {
+      rect: candidates[0].rect,
+      position: candidates[0].position,
+      display: candidates[0].display,
+      visibility: candidates[0].visibility,
+      opacity: candidates[0].opacity,
+      strategy: `geometry: new visible element ${candidates[0].distance.toFixed(1)}px from trigger`,
+    };
+  }, triggerSelector);
+}
+
+/**
+ * Modal: `[role="dialog"]` is the dialog element; its parent is the fixed
+ * positioning wrapper and the wrapper's sibling is the mask. No class names
+ * are needed for any of the three.
+ */
+async function readModalParts(page) {
+  return page.evaluate(() => {
+    const describe = (element) => {
+      if (element === null) {
+        return null;
+      }
+      const rect = element.getBoundingClientRect();
+      const computed = getComputedStyle(element);
+      return {
+        rect: {
+          left: rect.left,
+          top: rect.top,
+          right: rect.right,
+          bottom: rect.bottom,
+          width: rect.width,
+          height: rect.height,
+        },
+        position: computed.position,
+        display: computed.display,
+        visibility: computed.visibility,
+        opacity: computed.opacity,
+      };
+    };
+    const dialogs = [...document.querySelectorAll('[role="dialog"]')];
+    const dialog =
+      dialogs.find((element) => {
+        const rect = element.getBoundingClientRect();
+        return (
+          rect.width > 0 &&
+          rect.height > 0 &&
+          getComputedStyle(element).display !== 'none'
+        );
+      }) ??
+      dialogs[0] ??
+      null;
+    if (dialog === null) {
+      return null;
+    }
+    const wrapper = dialog.parentElement;
+    const root = wrapper?.parentElement ?? null;
+    const mask =
+      root === null ? null : [...root.children].find((element) => element !== wrapper) ?? null;
+    return {
+      dialog: describe(dialog),
+      wrapper: describe(wrapper),
+      mask: describe(mask),
+    };
+  });
 }
 
 function recordPageState(label, state) {
@@ -762,20 +977,17 @@ async function main() {
         await probePage.waitForSelector('.csp-probe', { timeout: 15_000 });
         probeState = await assertNoRuntimeStyles(probePage, 'overlay probe initial load');
 
-        // 3a. Select: open it by clicking the real trigger and prove the popup
-        //     is positioned next to that trigger instead of collapsing to 0x0
-        //     or (0, 0) when the positioning stylesheet is missing.
+        // 3a. Select: locate the popup through `[role="listbox"]`, open it by
+        //     clicking the real trigger, and prove the panel is positioned
+        //     next to that trigger instead of collapsing to 0x0 or (0, 0).
         const selectTrigger = await readOverlay(probePage, '.csp-probe__select');
         if (selectTrigger === null) {
           fail('overlay probe did not render the Select trigger');
         }
         await probePage.click('.csp-probe__select');
-        await probePage.waitForSelector('.ant-select-dropdown', {
-          visible: true,
-          timeout: 15_000,
-        });
+        await probePage.waitForSelector('[role="listbox"]', { timeout: 15_000 });
         await sleep(350);
-        const selectInfo = await readOverlay(probePage, '.ant-select-dropdown');
+        const selectInfo = await readSelectPopup(probePage);
         if (assertOverlayVisible('Select dropdown', selectInfo)) {
           assertOverlayInViewport('Select dropdown', selectInfo);
           if (selectTrigger !== null) {
@@ -788,31 +1000,51 @@ async function main() {
         await probePage.keyboard.press('Escape');
         await probePage.waitForFunction(
           () => {
-            const element = document.querySelector('.ant-select-dropdown');
-            if (element === null) {
+            const element = window.__cspSelectPopup;
+            if (!element || !document.body.contains(element)) {
               return true;
             }
+            const rect = element.getBoundingClientRect();
             return (
-              getComputedStyle(element).display === 'none' ||
-              element.classList.contains('ant-select-dropdown-hidden')
+              rect.width === 0 ||
+              rect.height === 0 ||
+              getComputedStyle(element).display === 'none'
             );
           },
           { timeout: 15_000 },
         );
 
-        // 3b. DatePicker: same geometry contract as Select, plus a non-static
-        //     computed position on the popup itself.
+        // 3b. DatePicker: there is no visible ARIA dialog/panel role, so use
+        //     the geometric fallback: after the click, take the outermost new
+        //     visible element within 8px of the input control.
         const dateTrigger = await readOverlay(probePage, '.csp-probe__datepicker');
         if (dateTrigger === null) {
           fail('overlay probe did not render the DatePicker trigger');
         }
+        await prepareDatePickerSearch(probePage);
         await probePage.click('.csp-probe__datepicker input');
-        await probePage.waitForSelector('.ant-picker-dropdown', {
-          visible: true,
-          timeout: 15_000,
-        });
+        await probePage.waitForFunction(
+          () => {
+            const baseline = window.__cspPickerBaseline;
+            if (!baseline) {
+              return false;
+            }
+            return [...document.querySelectorAll('body *')].some((element) => {
+              if (baseline.has(element)) {
+                return false;
+              }
+              const rect = element.getBoundingClientRect();
+              return (
+                rect.width > 0 &&
+                rect.height > 0 &&
+                getComputedStyle(element).display !== 'none'
+              );
+            });
+          },
+          { timeout: 15_000 },
+        );
         await sleep(350);
-        const pickerInfo = await readOverlay(probePage, '.ant-picker-dropdown');
+        const pickerInfo = await readDatePickerPanel(probePage, '.csp-probe__datepicker');
         if (assertOverlayVisible('DatePicker dropdown', pickerInfo)) {
           assertOverlayInViewport('DatePicker dropdown', pickerInfo);
           if (dateTrigger !== null) {
@@ -825,46 +1057,47 @@ async function main() {
         await probePage.keyboard.press('Escape');
         await probePage.waitForFunction(
           () => {
-            const element = document.querySelector('.ant-picker-dropdown');
-            if (element === null) {
+            const element = window.__cspPickerPanel;
+            if (!element || !document.body.contains(element)) {
               return true;
             }
+            const rect = element.getBoundingClientRect();
             return (
-              getComputedStyle(element).display === 'none' ||
-              element.classList.contains('ant-picker-dropdown-hidden')
+              rect.width === 0 ||
+              rect.height === 0 ||
+              getComputedStyle(element).display === 'none'
             );
           },
           { timeout: 15_000 },
         );
 
-        // 3c. Modal: the dialog must have a real box, stay inside the viewport
-        //     and be positioned (non-static); the fixed positioning layer lives
-        //     on the wrapping layer, which must be fixed/absolute. The mask
-        //     proves the overlay actually covers the page.
+        // 3c. Modal: `[role="dialog"]` is the dialog. Its parent is the fixed
+        //     positioning wrapper and the wrapper's sibling is the mask. The
+        //     dialog itself only has to be non-static; the wrapper carries the
+        //     fixed/absolute layer (contract §8.5 ③).
         await probePage.click('.csp-probe__open-modal');
-        await probePage.waitForSelector('.ant-modal', { visible: true, timeout: 15_000 });
-        await probePage.waitForSelector('.ant-modal-mask', { visible: true, timeout: 15_000 });
-        await probePage.waitForSelector('.ant-modal-wrap', { visible: true, timeout: 15_000 });
+        await probePage.waitForSelector('[role="dialog"]', { visible: true, timeout: 15_000 });
         await sleep(400);
-        const modalInfo = await readOverlay(probePage, '.ant-modal');
-        if (assertOverlayVisible('Modal', modalInfo)) {
-          assertOverlayInViewport('Modal', modalInfo);
-          assertOverlayPositionNotStatic('Modal', modalInfo);
-        }
-        const modalWrapInfo = await readOverlay(probePage, '.ant-modal-wrap');
-        if (assertOverlayVisible('Modal wrapper', modalWrapInfo)) {
-          assertOverlayInViewport('Modal wrapper', modalWrapInfo);
-          assertOverlayPosition('Modal wrapper', modalWrapInfo, ['fixed', 'absolute']);
-        }
-        const maskInfo = await readOverlay(probePage, '.ant-modal-mask');
-        if (maskInfo === null) {
-          fail('Modal mask (.ant-modal-mask) did not mount');
-        } else if (maskInfo.display === 'none' || Number(maskInfo.opacity) <= 0) {
-          fail(
-            `Modal mask is not visible: ${describeOverlay('Modal mask', maskInfo)}`,
-          );
+        const modal = await readModalParts(probePage);
+        if (modal === null) {
+          fail('Modal did not mount a [role="dialog"] element');
         } else {
-          pass(`Modal mask is visible: ${describeOverlay('Modal mask', maskInfo)}`);
+          if (assertOverlayVisible('Modal', modal.dialog)) {
+            assertOverlayInViewport('Modal', modal.dialog);
+            assertOverlayPositionNotStatic('Modal', modal.dialog);
+          }
+          if (assertOverlayVisible('Modal wrapper', modal.wrapper)) {
+            assertOverlayInViewport('Modal wrapper', modal.wrapper);
+            assertOverlayPosition('Modal wrapper', modal.wrapper, ['fixed', 'absolute']);
+          }
+          if (modal.mask === null) {
+            fail('Modal mask (the dialog wrapper sibling) did not mount');
+          } else if (modal.mask.display === 'none' || Number(modal.mask.opacity) <= 0) {
+            fail(`Modal mask is not visible: ${describeOverlay('Modal mask', modal.mask)}`);
+          } else {
+            pass(`Modal mask is visible: ${describeOverlay('Modal mask', modal.mask)}`);
+            assertOverlayPosition('Modal mask', modal.mask, ['fixed']);
+          }
         }
         probeState = await assertNoRuntimeStyles(probePage, 'Modal open');
 
@@ -876,23 +1109,23 @@ async function main() {
           pass('static stylesheet applies the modal scroll lock (body overflow-y=hidden)');
         }
         await probePage.keyboard.press('Escape');
-        await probePage.waitForSelector('.ant-modal', { hidden: true, timeout: 15_000 });
+        await probePage.waitForSelector('[role="dialog"]', { hidden: true, timeout: 15_000 });
 
         // 3d. Tooltip: open state must also stay style-free.
         await probePage.click('.csp-probe__open-tooltip');
-        await probePage.waitForSelector('.ant-tooltip', { visible: true, timeout: 15_000 });
+        await probePage.waitForSelector('[role="tooltip"]', { visible: true, timeout: 15_000 });
         await sleep(300);
-        const tooltipInfo = await readOverlay(probePage, '.ant-tooltip');
+        const tooltipInfo = await readOverlay(probePage, '[role="tooltip"]');
         assertOverlayVisible('Tooltip', tooltipInfo);
         probeState = await assertNoRuntimeStyles(probePage, 'Tooltip open');
         await probePage.mouse.move(5, 5);
         await sleep(300);
 
-        // 3e. Dropdown: same open-state check.
+        // 3e. Dropdown: same open-state check, located by `[role="menu"]`.
         await probePage.click('.csp-probe__open-dropdown');
-        await probePage.waitForSelector('.ant-dropdown', { visible: true, timeout: 15_000 });
+        await probePage.waitForSelector('[role="menu"]', { visible: true, timeout: 15_000 });
         await sleep(300);
-        const dropdownInfo = await readOverlay(probePage, '.ant-dropdown');
+        const dropdownInfo = await readOverlay(probePage, '[role="menu"]');
         if (assertOverlayVisible('Dropdown', dropdownInfo)) {
           assertOverlayInViewport('Dropdown', dropdownInfo);
         }

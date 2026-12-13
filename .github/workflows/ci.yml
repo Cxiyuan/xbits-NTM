@@ -307,6 +307,31 @@ jobs:
         working-directory: poc/capture-gateway/ui
         run: npm run check:size
 
+      - name: Summarize size report
+        if: always()
+        working-directory: poc/capture-gateway/ui
+        run: |
+          python3 - <<'PY' >> "$GITHUB_STEP_SUMMARY"
+          import json
+          import pathlib
+
+          path = pathlib.Path("dist/ui-size-report.json")
+          if not path.exists():
+              print("- size report: missing")
+          else:
+              report = json.loads(path.read_text(encoding="utf-8"))
+              chunk = report.get("main_chunk")
+              if chunk:
+                  status = "WARN" if chunk.get("warning") else "OK"
+                  print(
+                      f"- main chunk gzip -9: {status} "
+                      f"{chunk['gzip_bytes']} / {chunk['warn_limit_bytes']} bytes "
+                      f"({chunk['path']})"
+                  )
+              else:
+                  print("- main chunk gzip -9: WARN not identified")
+          PY
+
       - name: Generate SBOM
         working-directory: poc/capture-gateway/ui
         run: npm run sbom
