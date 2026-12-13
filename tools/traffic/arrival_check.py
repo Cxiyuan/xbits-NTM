@@ -21,6 +21,9 @@ import json
 import shlex
 import shutil
 import sys
+import threading
+import time
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -37,6 +40,8 @@ from tools.traffic.traffic_lib import (  # noqa: E402
     diff_snapshot,
     interface_exists,
     ns_prefix,
+    parse_proc_net_dev,
+    read_text,
     run_replay,
     snapshot,
     utc_now,
@@ -72,10 +77,21 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--warmup", type=int, default=0, help="warmup seconds before measuring (default 0)")
     parser.add_argument("--loop", type=int, default=0, help="tcpreplay loops (0 = infinite; default 0)")
     parser.add_argument("--sample-interval", type=float, default=1.0, help="counter sample interval seconds (default 1)")
+    parser.add_argument(
+        "--timing-interval",
+        type=float,
+        default=0.02,
+        help="lightweight /proc/net/dev poll interval for the real traffic window (default 0.02)",
+    )
     parser.add_argument("--tolerance-pct", type=float, default=1.0, help="allowed pps deviation percent (default 1.0)")
     parser.add_argument("--byte-tolerance-pct", type=float, default=2.0, help="allowed byte-rate deviation percent (default 2.0)")
     parser.add_argument("--allow-drop-pct", type=float, default=0.0, help="allowed observed arrival drops as percent of expected packets (default 0)")
     parser.add_argument("--ignore-softnet", action="store_true", help="do not include global softnet drops in the verdict")
+    parser.add_argument(
+        "--allow-missing-socket-drops",
+        action="store_true",
+        help="allow a missing ss socket-drop reading; verdict becomes pass only with this explicit exception, otherwise incomplete",
+    )
     parser.add_argument("--allow-sender-failures", type=int, default=0, help="allowed tcpreplay failed/truncated/retried packets (default 0)")
     parser.add_argument("--no-preload", action="store_true", help="do not pass tcpreplay -K")
     parser.add_argument("--stats-interval", type=int, default=1, help="tcpreplay --stats seconds (default 1)")
@@ -100,10 +116,245 @@ def fmt(value: float | int | None, digits: int = 3) -> str:
     return f"{value:.{digits}f}"
 
 
-def verdict_for(ok: bool, not_run: bool = False) -> str:
+def verdict_for(ok: bool, not_run: bool = False, incomplete: bool = False) -> str:
     if not_run:
         return "not_run"
+    if incomplete:
+        return "incomplete"
     return "pass" if ok else "fail"
+
+
+class NetDevProbe:
+    """Lightweight /proc/net/dev poller used only for the traffic window.
+
+    Full snapshots collect softnet/ss/tc counters and are too slow to place the
+    measurement boundary (tens to hundreds of ms).  This poller reads only the
+    interface counters at a high rate, finds the first and last samples with
+    traffic, and returns the actual traffic-bearing window.  It never uses
+    tcpreplay's self-reported seconds.
+    """
+
+    def __init__(self, iface: str, namespace: str | None, interval: float) -> None:
+        self.iface = iface
+        self.namespace = namespace
+        self.interval = max(0.001, interval)
+        self.samples: list[dict[str, Any]] = []
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+        self._lock = threading.Lock()
+
+    def _read(self) -> dict[str, Any]:
+        counters = parse_proc_net_dev(
+            read_text("/proc/net/dev", self.namespace)
+        ).get(self.iface, {})
+        return {
+            "monotonic_s": time.monotonic(),
+            "ts": utc_now(),
+            "rx_packets": int(counters.get("rx_packets", 0)),
+            "rx_bytes": int(counters.get("rx_bytes", 0)),
+        }
+
+    def start(self) -> None:
+        with self._lock:
+            self.samples = [self._read()]
+
+        def loop() -> None:
+            while not self._stop.wait(self.interval):
+                sample = self._read()
+                with self._lock:
+                    self.samples.append(sample)
+
+        self._thread = threading.Thread(target=loop, name="proc-net-dev-probe", daemon=True)
+        self._thread.start()
+
+    def stop(self) -> None:
+        self._stop.set()
+        if self._thread is not None:
+            self._thread.join(timeout=2.0)
+        with self._lock:
+            self.samples.append(self._read())
+
+    def result(self) -> dict[str, Any]:
+        with self._lock:
+            samples = list(self.samples)
+        if len(samples) < 2:
+            return {"window_s": 0.0, "packets": 0, "bytes": 0, "samples": len(samples)}
+        baseline = samples[0]
+        first_index = None
+        last_increase_index = None
+        for index in range(1, len(samples)):
+            if samples[index]["rx_packets"] > baseline["rx_packets"]:
+                if first_index is None:
+                    first_index = index
+                if samples[index]["rx_packets"] > samples[index - 1]["rx_packets"]:
+                    last_increase_index = index
+        if first_index is None or last_increase_index is None:
+            return {
+                "window_s": 0.0,
+                "packets": 0,
+                "bytes": 0,
+                "samples": len(samples),
+                "started_at": None,
+                "ended_at": None,
+            }
+        # Start one sample before the first detected traffic so the first
+        # traffic-bearing interval is included; end at the last observed
+        # increase so post-run idle time is excluded.
+        start = samples[first_index - 1] if first_index > 0 else baseline
+        end = samples[last_increase_index]
+        window = max(0.0, end["monotonic_s"] - start["monotonic_s"])
+        packets = max(0, end["rx_packets"] - start["rx_packets"])
+        byte_count = max(0, end["rx_bytes"] - start["rx_bytes"])
+        return {
+            "window_s": window,
+            "packets": packets,
+            "bytes": byte_count,
+            "pps": packets / window if window > 0 else 0.0,
+            "pcap_bps": byte_count * 8.0 / window if window > 0 else 0.0,
+            "samples": len(samples),
+            "started_at": start["ts"],
+            "ended_at": end["ts"],
+        }
+
+
+@dataclass
+class Evaluation:
+    sender_ok: bool
+    pps_ok: bool
+    bytes_ok: bool
+    drops_ok: bool
+    exit_ok: bool
+    socket_drops_ok: bool
+    socket_drops_known: bool
+    allow_missing_socket_drops: bool
+    overall: str
+    window: float
+    expected_packets: float
+    sender_pps: float | None
+    sender_pcap_bps: float | None
+    sender_wire_bps: float | None
+    sender_line_bps: float | None
+    sender_failures: int
+    interface_drops: int
+    softnet_drops: int
+    socket_drops: int
+    qdisc_drops: int
+    observed_drops: int
+    allowed_drops: float
+    byte_vs_sender_ok: bool
+    byte_vs_target_ok: bool
+
+
+def evaluate(
+    parsed: dict[str, Any],
+    diff: dict[str, Any],
+    *,
+    pps: float,
+    pcap_bps: float,
+    tolerance_pct: float,
+    byte_tolerance_pct: float,
+    allow_drop_pct: float,
+    ignore_softnet: bool,
+    allow_missing_socket_drops: bool,
+    allow_sender_failures: int,
+    exit_code: int,
+    timed_out: bool,
+) -> Evaluation:
+    """Apply the four arrival verdicts plus the socket-drop completeness gate.
+
+    The rate denominator is the real /proc/net/dev snapshot window, not
+    tcpreplay's self-reported seconds.  Snapshot collection is deliberately
+    part of the measured interval when the caller brackets the run.
+    """
+    window = float(diff["window_s"])
+    if window <= 0:
+        raise ValueError("counter window must be positive")
+    dev = diff["proc_net_dev"]
+    ip_stats = diff["ip_stats"]
+    softnet = diff["softnet"]
+    ss = diff["ss"]
+    tc = diff["tc"]
+
+    sender_pps = parsed.get("actual_pps")
+    sender_pcap_bps = parsed.get("actual_bps")
+    # The caller supplies average pcap length through pcap_bps/pps; derive the
+    # wire and line rates without trusting tcpreplay's byte accounting.
+    avg_pcap = (pcap_bps / pps / 8.0) if pps else 0.0
+    sender_wire_bps = (
+        sender_pps * (avg_pcap + 4) * 8.0 if sender_pps is not None else None
+    )
+    sender_line_bps = (
+        sender_pps * (avg_pcap + 24) * 8.0 if sender_pps is not None else None
+    )
+
+    interface_drops = max(int(dev.get("rx_drop", 0)), int(ip_stats.get("rx_dropped", 0)))
+    softnet_drops = 0 if ignore_softnet else int(softnet.get("dropped", 0))
+    socket_drops = int(ss.get("drop_sum_delta", 0))
+    socket_drops_known = bool(ss.get("available", False))
+    qdisc_drops = int(tc.get("dropped", 0))
+    observed_drops = interface_drops + softnet_drops + socket_drops + qdisc_drops
+    expected_packets = pps * window
+    allowed_drops = expected_packets * allow_drop_pct / 100.0
+
+    sender_failures = sum(
+        int(parsed.get(key) or 0)
+        for key in ("failed_packets", "truncated_packets", "retried_enobufs")
+    )
+    sender_ok = sender_failures <= allow_sender_failures
+    pps_ok = (
+        sender_pps is not None
+        and abs(sender_pps - pps) / pps * 100.0 <= tolerance_pct
+        and abs(dev["rx_pps"] - pps) / pps * 100.0 <= tolerance_pct
+    )
+    byte_vs_sender_ok = (
+        sender_pcap_bps is not None
+        and sender_pcap_bps > 0
+        and abs(dev["rx_pcap_bps"] - sender_pcap_bps) / sender_pcap_bps * 100.0
+        <= byte_tolerance_pct
+    )
+    byte_vs_target_ok = (
+        pcap_bps > 0
+        and abs(dev["rx_pcap_bps"] - pcap_bps) / pcap_bps * 100.0
+        <= byte_tolerance_pct
+    )
+    bytes_ok = bool(byte_vs_sender_ok and byte_vs_target_ok)
+    drops_ok = observed_drops <= allowed_drops
+    exit_ok = exit_code == 0 and not timed_out
+    socket_drops_ok = socket_drops_known or allow_missing_socket_drops
+
+    if not (sender_ok and pps_ok and bytes_ok and drops_ok and exit_ok):
+        overall = "fail"
+    elif not socket_drops_ok:
+        overall = "incomplete"
+    else:
+        overall = "pass"
+
+    return Evaluation(
+        sender_ok=sender_ok,
+        pps_ok=pps_ok,
+        bytes_ok=bytes_ok,
+        drops_ok=drops_ok,
+        exit_ok=exit_ok,
+        socket_drops_ok=socket_drops_ok,
+        socket_drops_known=socket_drops_known,
+        allow_missing_socket_drops=allow_missing_socket_drops,
+        overall=overall,
+        window=window,
+        expected_packets=expected_packets,
+        sender_pps=sender_pps,
+        sender_pcap_bps=sender_pcap_bps,
+        sender_wire_bps=sender_wire_bps,
+        sender_line_bps=sender_line_bps,
+        sender_failures=sender_failures,
+        interface_drops=interface_drops,
+        softnet_drops=softnet_drops,
+        socket_drops=socket_drops,
+        qdisc_drops=qdisc_drops,
+        observed_drops=observed_drops,
+        allowed_drops=allowed_drops,
+        byte_vs_sender_ok=byte_vs_sender_ok,
+        byte_vs_target_ok=byte_vs_target_ok,
+    )
 
 
 def append_jsonl(path: Path, records: list[dict[str, Any]]) -> None:
@@ -183,35 +434,57 @@ def main(argv: list[str] | None = None) -> int:
         else:
             samples.append(snap)
 
+    probe = NetDevProbe(args.iface, args.rx_namespace, args.timing_interval)
+
+    def probe_cb(stage: str) -> None:
+        if stage == "measured-start":
+            probe.start()
+        elif stage == "measured-stop":
+            probe.stop()
+
     result = run_replay(
         spec,
         log_path,
         sample_cb=sample_cb,
         sample_interval=args.sample_interval,
+        probe_cb=probe_cb,
     )
-    # The measured window starts after warmup and after the before-snapshot;
-    # use tcpreplay's own wall-clock boundaries for the manifest.
-    started_wall = result.wall_start
-    finished_wall = result.wall_end
-    if "before" not in snaps or "after" not in snaps:
-        raise SystemExit("internal error: before/after snapshots were not captured")
+    probe_result = probe.result()
+    # Use the traffic-bearing /proc/net/dev window, not tcpreplay's self-
+    # reported seconds.  The full before/after snapshots still collect the
+    # slower softnet/ss/tc counters and supply the drop totals.
+    started_wall = snaps["before"]["ts"]
+    finished_wall = snaps["after"]["ts"]
     parsed = result.parsed
-    # tcpreplay's own measured duration excludes the time spent collecting the
-    # before/after snapshots.  Use it as the rate denominator; the counter
-    # deltas still cover the full snapshot window.
-    rate_window = parsed.get("actual_seconds") or None
-    diff = diff_snapshot(snaps["before"], snaps["after"], rate_window=rate_window)
-    window = diff["window_s"]
-    rate_denominator = diff["rate_window_s"]
-
-    sender_pps = parsed.get("actual_pps")
-    sender_pcap_bps = parsed.get("actual_bps")
-    sender_wire_bps = (
-        sender_pps * (info.avg_len + 4) * 8.0 if sender_pps is not None else None
+    diff = diff_snapshot(snaps["before"], snaps["after"])
+    diff["timing_probe"] = probe_result
+    if probe_result["window_s"] > 0:
+        diff["window_s"] = probe_result["window_s"]
+        dev = diff["proc_net_dev"]
+        dev["rx_packets"] = probe_result["packets"]
+        dev["rx_bytes"] = probe_result["bytes"]
+        dev["rx_pps"] = probe_result["pps"]
+        dev["rx_pcap_bps"] = probe_result["pcap_bps"]
+        started_wall = probe_result["started_at"] or started_wall
+        finished_wall = probe_result["ended_at"] or finished_wall
+    else:
+        print("warning: /proc/net/dev probe saw no traffic; falling back to full snapshot window")
+    evaluation = evaluate(
+        parsed,
+        diff,
+        pps=pps,
+        pcap_bps=pcap_bps,
+        tolerance_pct=args.tolerance_pct,
+        byte_tolerance_pct=args.byte_tolerance_pct,
+        allow_drop_pct=args.allow_drop_pct,
+        ignore_softnet=args.ignore_softnet,
+        allow_missing_socket_drops=args.allow_missing_socket_drops,
+        allow_sender_failures=args.allow_sender_failures,
+        exit_code=result.exit_code,
+        timed_out=result.timed_out,
     )
-    sender_line_bps = (
-        sender_pps * (info.avg_len + 24) * 8.0 if sender_pps is not None else None
-    )
+    window = evaluation.window
+    rate_denominator = evaluation.window
     dev = diff["proc_net_dev"]
     ip_stats = diff["ip_stats"]
     softnet = diff["softnet"]
@@ -219,94 +492,60 @@ def main(argv: list[str] | None = None) -> int:
     tc = diff["tc"]
     ethtool = diff["ethtool_drops"]
 
-    interface_drops = max(int(dev.get("rx_drop", 0)), int(ip_stats.get("rx_dropped", 0)))
-    softnet_drops = 0 if args.ignore_softnet else int(softnet.get("dropped", 0))
-    socket_drops = int(ss.get("drop_sum_delta", 0))
-    qdisc_drops = int(tc.get("dropped", 0))
-    observed_drops = interface_drops + softnet_drops + socket_drops + qdisc_drops
-    expected_packets = pps * rate_denominator
-    allowed_drops = expected_packets * args.allow_drop_pct / 100.0
-
-    sender_failures = sum(
-        int(parsed.get(key) or 0)
-        for key in ("failed_packets", "truncated_packets", "retried_enobufs")
-    )
-    sender_ok = sender_failures <= args.allow_sender_failures
-    pps_ok = (
-        sender_pps is not None
-        and abs(sender_pps - pps) / pps * 100.0 <= args.tolerance_pct
-        and abs(dev["rx_pps"] - pps) / pps * 100.0 <= args.tolerance_pct
-    )
-    byte_vs_sender_ok = (
-        sender_pcap_bps is not None
-        and sender_pcap_bps > 0
-        and abs(dev["rx_pcap_bps"] - sender_pcap_bps) / sender_pcap_bps * 100.0
-        <= args.byte_tolerance_pct
-    )
-    byte_vs_target_ok = (
-        pcap_bps > 0
-        and abs(dev["rx_pcap_bps"] - pcap_bps) / pcap_bps * 100.0
-        <= args.byte_tolerance_pct
-    )
-    byte_ok = bool(byte_vs_sender_ok and byte_vs_target_ok)
-    drops_ok = observed_drops <= allowed_drops
-    exit_ok = result.exit_code == 0 and not result.timed_out
-    overall = bool(sender_ok and pps_ok and byte_ok and drops_ok and exit_ok)
-
     rows = [
         {
             "metric": "packet rate (pps)",
             "target": pps,
-            "sender": sender_pps,
+            "sender": evaluation.sender_pps,
             "proc_net_dev": dev["rx_pps"],
             "ip_stats": ip_stats["rx_pps"],
             "delta_pct": pct_delta(dev["rx_pps"], pps),
-            "verdict": verdict_for(pps_ok),
+            "verdict": verdict_for(evaluation.pps_ok),
         },
         {
             "metric": "pcap byte rate (Mbps, no FCS)",
             "target": pcap_bps / 1e6,
-            "sender": sender_pcap_bps / 1e6 if sender_pcap_bps is not None else None,
+            "sender": evaluation.sender_pcap_bps / 1e6 if evaluation.sender_pcap_bps is not None else None,
             "proc_net_dev": dev["rx_pcap_bps"] / 1e6,
             "ip_stats": ip_stats["rx_pcap_bps"] / 1e6,
             "delta_pct": pct_delta(dev["rx_pcap_bps"], pcap_bps),
-            "verdict": verdict_for(byte_ok),
+            "verdict": verdict_for(evaluation.bytes_ok),
         },
         {
             "metric": "wire frame rate (Mbps, pcap+4B FCS)",
             "target": wire_bps / 1e6,
-            "sender": sender_wire_bps / 1e6 if sender_wire_bps is not None else None,
+            "sender": evaluation.sender_wire_bps / 1e6 if evaluation.sender_wire_bps is not None else None,
             "proc_net_dev": None,
             "ip_stats": None,
-            "delta_pct": pct_delta(sender_wire_bps, wire_bps),
-            "verdict": verdict_for(pps_ok),
+            "delta_pct": pct_delta(evaluation.sender_wire_bps, wire_bps),
+            "verdict": verdict_for(evaluation.pps_ok),
         },
         {
             "metric": "line-rate equivalent (Mbps, pcap+24B/frame)",
             "target": line_bps / 1e6,
-            "sender": sender_line_bps / 1e6 if sender_line_bps is not None else None,
+            "sender": evaluation.sender_line_bps / 1e6 if evaluation.sender_line_bps is not None else None,
             "proc_net_dev": None,
             "ip_stats": None,
-            "delta_pct": pct_delta(sender_line_bps, line_bps),
-            "verdict": verdict_for(pps_ok),
+            "delta_pct": pct_delta(evaluation.sender_line_bps, line_bps),
+            "verdict": verdict_for(evaluation.pps_ok),
         },
         {
             "metric": "packets in window",
-            "target": expected_packets,
+            "target": evaluation.expected_packets,
             "sender": parsed.get("actual_packets"),
             "proc_net_dev": dev["rx_packets"],
             "ip_stats": ip_stats["rx_packets"],
-            "delta_pct": pct_delta(dev["rx_packets"], expected_packets),
-            "verdict": verdict_for(pps_ok),
+            "delta_pct": pct_delta(dev["rx_packets"], evaluation.expected_packets),
+            "verdict": verdict_for(evaluation.pps_ok),
         },
         {
             "metric": "observed arrival drops (packets)",
             "target": 0,
-            "sender": sender_failures,
-            "proc_net_dev": interface_drops,
-            "ip_stats": softnet_drops,
+            "sender": evaluation.sender_failures,
+            "proc_net_dev": evaluation.interface_drops,
+            "ip_stats": evaluation.softnet_drops,
             "delta_pct": None,
-            "verdict": verdict_for(drops_ok),
+            "verdict": verdict_for(evaluation.drops_ok, incomplete=not evaluation.socket_drops_ok),
         },
     ]
 
@@ -327,18 +566,33 @@ def main(argv: list[str] | None = None) -> int:
         )
     print()
     print("drop detail (packets):")
-    print(f"- interface rx_dropped delta: {interface_drops}")
+    print(f"- interface rx_dropped delta: {evaluation.interface_drops}")
     print(f"- rx_missed_errors delta: {ip_stats.get('rx_missed_errors', 0)}")
-    print(f"- softnet dropped delta: {softnet['dropped']}" + (" (ignored)" if args.ignore_softnet else ""))
-    print(f"- AF_PACKET socket skmem d delta: {socket_drops}" + ("" if ss["available"] else " (ss unavailable)"))
-    print(f"- qdisc dropped delta: {qdisc_drops}" + ("" if tc["available"] else " (tc unavailable)"))
+    print(f"- softnet dropped delta: {evaluation.softnet_drops}" + (" (ignored)" if args.ignore_softnet else ""))
+    print(
+        f"- AF_PACKET socket skmem d delta: {evaluation.socket_drops}"
+        + ("" if evaluation.socket_drops_known else " (ss unavailable)")
+    )
+    print(
+        f"- socket drops completeness: {'known' if evaluation.socket_drops_known else 'UNKNOWN'}"
+        + (
+            " (explicitly allowed by --allow-missing-socket-drops)"
+            if evaluation.allow_missing_socket_drops and not evaluation.socket_drops_known
+            else ""
+        )
+    )
+    print(f"- qdisc dropped delta: {evaluation.qdisc_drops}" + ("" if tc["available"] else " (tc unavailable)"))
     if ethtool:
         print(f"- ethtool drop/error counters delta: {json.dumps(ethtool, sort_keys=True)}")
     print()
     print(
-        f"verdict: {'PASS' if overall else 'FAIL'} "
-        f"(sender={sender_ok}, pps={pps_ok}, bytes={byte_ok}, drops={drops_ok}, exit={exit_ok})"
+        f"verdict: {evaluation.overall.upper()} "
+        f"(sender={evaluation.sender_ok}, pps={evaluation.pps_ok}, "
+        f"bytes={evaluation.bytes_ok}, drops={evaluation.drops_ok}, "
+        f"exit={evaluation.exit_ok}, socket_drops={evaluation.socket_drops_ok})"
     )
+    if evaluation.overall == "incomplete":
+        print("incomplete: socket drop evidence is unavailable; pass --allow-missing-socket-drops only if that is acceptable")
 
     summary = {
         "schema_version": 1,
@@ -357,12 +611,13 @@ def main(argv: list[str] | None = None) -> int:
             "tolerance_pct": args.tolerance_pct,
             "byte_tolerance_pct": args.byte_tolerance_pct,
             "allow_drop_pct": args.allow_drop_pct,
+            "allow_missing_socket_drops": args.allow_missing_socket_drops,
         },
         "interfaces": {"rx": args.iface, "rx_namespace": args.rx_namespace, "tx": tx_iface, "tx_namespace": tx_ns},
         "window": {
             "started_at": started_wall,
             "ended_at": finished_wall,
-            "seconds": rate_denominator,
+            "seconds": window,
             "snapshot_span_s": window,
             "rate_denominator_s": rate_denominator,
         },
@@ -375,26 +630,35 @@ def main(argv: list[str] | None = None) -> int:
         "parsed": parsed,
         "delta": diff,
         "drop_detail": {
-            "interface_rx_dropped": interface_drops,
-            "softnet_dropped": softnet["dropped"],
+            "interface_rx_dropped": evaluation.interface_drops,
+            "softnet_dropped": evaluation.softnet_drops,
             "softnet_included": not args.ignore_softnet,
-            "socket_skmem_d": socket_drops,
-            "qdisc_dropped": qdisc_drops,
-            "observed_total": observed_drops,
-            "allowed": allowed_drops,
+            "socket_skmem_d": evaluation.socket_drops,
+            "socket_drops_known": evaluation.socket_drops_known,
+            "allow_missing_socket_drops": evaluation.allow_missing_socket_drops,
+            "socket_drops_ok": evaluation.socket_drops_ok,
+            "qdisc_dropped": evaluation.qdisc_drops,
+            "observed_total": evaluation.observed_drops,
+            "allowed": evaluation.allowed_drops,
             "ethtool": ethtool,
         },
         "checks": {
-            "sender_ok": sender_ok,
-            "pps_ok": pps_ok,
-            "bytes_ok": byte_ok,
-            "bytes_vs_sender_ok": byte_vs_sender_ok,
-            "bytes_vs_target_ok": byte_vs_target_ok,
-            "drops_ok": drops_ok,
-            "exit_ok": exit_ok,
+            "sender_ok": evaluation.sender_ok,
+            "pps_ok": evaluation.pps_ok,
+            "bytes_ok": evaluation.bytes_ok,
+            "bytes_vs_sender_ok": evaluation.byte_vs_sender_ok,
+            "bytes_vs_target_ok": evaluation.byte_vs_target_ok,
+            "drops_ok": evaluation.drops_ok,
+            "exit_ok": evaluation.exit_ok,
+            "socket_drops_ok": evaluation.socket_drops_ok,
         },
+        "evidence_exceptions": (
+            ["allow_missing_socket_drops"]
+            if evaluation.allow_missing_socket_drops and not evaluation.socket_drops_known
+            else []
+        ),
         "rows": rows,
-        "verdict": "pass" if overall else "fail",
+        "verdict": evaluation.overall,
         "before": snaps["before"],
         "after": snaps["after"],
         "samples": samples,
@@ -451,7 +715,11 @@ def main(argv: list[str] | None = None) -> int:
         )
         append_jsonl(evidence / "commands" / "arrival.jsonl", command_records)
     print(f"json: {outdir / 'arrival.json'}")
-    return 0 if overall else 1
+    if evaluation.overall == "pass":
+        return 0
+    if evaluation.overall == "incomplete":
+        return 2
+    return 1
 
 
 if __name__ == "__main__":

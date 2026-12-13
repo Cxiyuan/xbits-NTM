@@ -141,7 +141,9 @@ def check_required_files() -> str:
 
 
 def _is_dev_doc_path(path: str) -> bool:
-    # Development documentation is local-only everywhere in the tracked tree.
+    # Development documentation is local-only everywhere in the tracked tree,
+    # not just at the repository root or under docs/.  This catches files such
+    # as tools/notes/README.md and tools/docs/design.md.
     return path.lower().endswith(".md")
 
 

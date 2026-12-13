@@ -18,11 +18,13 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from tools.common.pcap import pcap_info  # noqa: E402
+from tools.traffic.arrival_check import evaluate  # noqa: E402
 from tools.traffic.traffic_lib import (  # noqa: E402
     compute_bps_from_pps,
     compute_pps,
     parse_proc_net_dev,
     parse_softnet_stat,
+    parse_ss_packet_sockets,
     parse_tcpreplay_output,
 )
 
@@ -35,6 +37,28 @@ def run_tool(*args: str, cwd: Path = ROOT) -> subprocess.CompletedProcess[str]:
         capture_output=True,
         text=True,
     )
+
+
+class RepoHealthTests(unittest.TestCase):
+    def test_all_tracked_markdown_is_rejected(self) -> None:
+        import importlib.util
+
+        path = ROOT / "scripts" / "ci" / "repo_health.py"
+        spec = importlib.util.spec_from_file_location("repo_health", path)
+        self.assertIsNotNone(spec)
+        module = importlib.util.module_from_spec(spec)
+        assert spec.loader is not None
+        spec.loader.exec_module(module)
+        for tracked in (
+            "README.md",
+            "docs/design.md",
+            "tools/notes/README.md",
+            "tools/docs/design.md",
+            "a/b/c/notes.MD",
+        ):
+            self.assertTrue(module._is_dev_doc_path(tracked), tracked)
+        for tracked in ("tools/traffic/send.py", "ci/requirements.txt", "a/b/c.go"):
+            self.assertFalse(module._is_dev_doc_path(tracked), tracked)
 
 
 class TrafficGenerationTests(unittest.TestCase):
@@ -121,6 +145,111 @@ class TrafficGenerationTests(unittest.TestCase):
             self.assertEqual(info.max_len, 60)
 
 
+class EvaluationTests(unittest.TestCase):
+    def parsed(self, **overrides):
+        value = {
+            "actual_pps": 1000.0,
+            "actual_bps": 600_000.0,
+            "failed_packets": 0,
+            "truncated_packets": 0,
+            "retried_enobufs": 0,
+        }
+        value.update(overrides)
+        return value
+
+    def diff(self, **overrides):
+        value = {
+            "window_s": 10.0,
+            "proc_net_dev": {
+                "rx_pps": 1000.0,
+                "rx_pcap_bps": 600_000.0,
+                "rx_packets": 10_000,
+                "rx_drop": 0,
+            },
+            "ip_stats": {
+                "rx_pps": 1000.0,
+                "rx_pcap_bps": 600_000.0,
+                "rx_packets": 10_000,
+                "rx_dropped": 0,
+                "rx_missed_errors": 0,
+            },
+            "softnet": {"dropped": 0},
+            "ss": {"available": True, "drop_sum_delta": 0},
+            "tc": {"available": False, "dropped": 0},
+            "ethtool_drops": {},
+        }
+        value.update(overrides)
+        return value
+
+    def run_eval(self, parsed=None, diff=None, **overrides):
+        options = {
+            "pps": 1000.0,
+            "pcap_bps": 600_000.0,
+            "tolerance_pct": 1.0,
+            "byte_tolerance_pct": 2.0,
+            "allow_drop_pct": 0.0,
+            "ignore_softnet": False,
+            "allow_missing_socket_drops": False,
+            "allow_sender_failures": 0,
+            "exit_code": 0,
+            "timed_out": False,
+        }
+        options.update(overrides)
+        return evaluate(parsed or self.parsed(), diff or self.diff(), **options)
+
+    def test_all_four_conditions_pass(self):
+        result = self.run_eval()
+        self.assertEqual(result.overall, "pass")
+        self.assertTrue(result.sender_ok and result.pps_ok and result.bytes_ok and result.drops_ok)
+
+    def test_sender_failure_fails(self):
+        result = self.run_eval(parsed=self.parsed(failed_packets=1))
+        self.assertFalse(result.sender_ok)
+        self.assertEqual(result.overall, "fail")
+
+    def test_pps_mismatch_fails(self):
+        diff = self.diff()
+        diff["proc_net_dev"]["rx_pps"] = 900.0
+        result = self.run_eval(diff=diff)
+        self.assertFalse(result.pps_ok)
+        self.assertEqual(result.overall, "fail")
+
+    def test_byte_mismatch_fails(self):
+        diff = self.diff()
+        diff["proc_net_dev"]["rx_pcap_bps"] = 500_000.0
+        result = self.run_eval(diff=diff)
+        self.assertFalse(result.bytes_ok)
+        self.assertEqual(result.overall, "fail")
+
+    def test_drop_over_allowance_fails(self):
+        diff = self.diff()
+        diff["proc_net_dev"]["rx_drop"] = 1
+        diff["ip_stats"]["rx_dropped"] = 1
+        result = self.run_eval(diff=diff)
+        self.assertFalse(result.drops_ok)
+        self.assertEqual(result.overall, "fail")
+
+    def test_nonzero_exit_fails(self):
+        result = self.run_eval(exit_code=1)
+        self.assertFalse(result.exit_ok)
+        self.assertEqual(result.overall, "fail")
+
+    def test_missing_socket_drops_is_incomplete_by_default(self):
+        diff = self.diff()
+        diff["ss"] = {"available": False, "drop_sum_delta": 0}
+        result = self.run_eval(diff=diff)
+        self.assertFalse(result.socket_drops_known)
+        self.assertFalse(result.socket_drops_ok)
+        self.assertEqual(result.overall, "incomplete")
+
+    def test_missing_socket_drops_can_be_explicitly_allowed(self):
+        diff = self.diff()
+        diff["ss"] = {"available": False, "drop_sum_delta": 0}
+        result = self.run_eval(diff=diff, allow_missing_socket_drops=True)
+        self.assertTrue(result.socket_drops_ok)
+        self.assertEqual(result.overall, "pass")
+
+
 class CalculationTests(unittest.TestCase):
     def test_compute_pps_for_64b_wire_frame(self) -> None:
         pps = compute_pps(1_000_000_000, 60, line_overhead=24)
@@ -134,6 +263,17 @@ class CalculationTests(unittest.TestCase):
 
 
 class ParsingTests(unittest.TestCase):
+    def test_ss_parser_reports_unavailable_for_empty_output(self) -> None:
+        missing = parse_ss_packet_sockets("")
+        self.assertFalse(missing["available"])
+        empty_success = parse_ss_packet_sockets("", command_ok=True)
+        self.assertFalse(empty_success["available"])
+        sample = 'p_raw UNCONN 0 0 0.0.0.0:* *:* users:(("mock",pid=42,fd=4)) skmem:(r0,rb212992,t0,tb212992,f0,w0,o0,bl0,d3)'
+        parsed = parse_ss_packet_sockets(sample, command_ok=True)
+        self.assertTrue(parsed["available"])
+        self.assertEqual(parsed["drop_sum"], 3)
+        self.assertEqual(parsed["entries"][0]["pid"], 42)
+
     def test_parse_tcpreplay_output_uses_last_actual(self) -> None:
         text = """
 Actual: 1001 packets (60060 bytes) sent in 1.00 seconds
@@ -267,6 +407,66 @@ class EvidenceTests(unittest.TestCase):
             checklist = (bundle / "CHECKLIST.md").read_text()
             for check_id in expected_checks:
                 self.assertIn(check_id, checklist)
+
+    def test_init_force_rejects_unknown_and_clear_removes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            bundle = Path(tmp) / "run-reuse"
+            init = run_tool(
+                "tools/evidence/evidence.py",
+                "init",
+                "--dir",
+                str(bundle),
+                "--commit",
+                "0123456789abcdef0123456789abcdef01234567",
+            )
+            self.assertEqual(init.returncode, 0, init.stderr)
+            stale = bundle / "pcaps" / "old.pcap"
+            stale.write_bytes(b"stale")
+            refused = run_tool(
+                "tools/evidence/evidence.py",
+                "init",
+                "--dir",
+                str(bundle),
+                "--commit",
+                "0123456789abcdef0123456789abcdef01234567",
+                "--force",
+            )
+            self.assertNotEqual(refused.returncode, 0)
+            self.assertIn("unknown", (refused.stdout + refused.stderr).lower())
+            self.assertTrue(stale.is_file())
+            cleared = run_tool(
+                "tools/evidence/evidence.py",
+                "init",
+                "--dir",
+                str(bundle),
+                "--commit",
+                "0123456789abcdef0123456789abcdef01234567",
+                "--clear",
+            )
+            self.assertEqual(cleared.returncode, 0, cleared.stderr)
+            self.assertFalse(stale.exists())
+
+    def test_inventory_sha256_is_checked(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            bundle = Path(tmp) / "run-inventory"
+            init = run_tool(
+                "tools/evidence/evidence.py",
+                "init",
+                "--dir",
+                str(bundle),
+                "--commit",
+                "0123456789abcdef0123456789abcdef01234567",
+            )
+            self.assertEqual(init.returncode, 0, init.stderr)
+            seal = run_tool("tools/evidence/evidence.py", "seal", "--dir", str(bundle))
+            self.assertEqual(seal.returncode, 0, seal.stderr)
+            manifest_path = bundle / "manifest.json"
+            manifest = json.loads(manifest_path.read_text())
+            manifest["inventory_sha256"] = "0" * 64
+            manifest_path.write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n")
+            verify = run_tool("tools/evidence/evidence.py", "verify", "--dir", str(bundle))
+            self.assertNotEqual(verify.returncode, 0)
+            self.assertIn("inventory_sha256", verify.stdout)
 
     def test_evidence_round_trip_and_tamper_detection(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

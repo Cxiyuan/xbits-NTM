@@ -21,6 +21,7 @@ import os
 import platform
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 import tarfile
@@ -73,6 +74,43 @@ CHECK_DESCRIPTIONS = {
     "resource-limits": "The run stays inside 8 CPU / 16 GiB memory / 200 GiB loop disk and records the used limits.",
 }
 SHA256_LINE = re.compile(r"^([0-9a-f]{64})  (.+)$")
+
+KNOWN_BUNDLE_FILES = {
+    "manifest.json",
+    "README.md",
+    "CHECKLIST.md",
+    "VERDICT.md",
+    "SHA256SUMS",
+}
+KNOWN_BUNDLE_DIRS = {
+    "environment": {"environment.json"},
+    "commands": {"commands.jsonl", "commands.schema.md"},
+    "stats": {"stats.jsonl", "stats.schema.md"},
+    "resources": {"resources.jsonl", "resources.schema.md"},
+    "pcaps": {"README.md"},
+    "artifacts": set(),
+}
+
+
+def is_known_bundle_entry(relative: str) -> bool:
+    parts = Path(relative).parts
+    if len(parts) == 1:
+        return parts[0] in KNOWN_BUNDLE_FILES or parts[0] in KNOWN_BUNDLE_DIRS
+    if len(parts) == 2 and parts[0] in KNOWN_BUNDLE_DIRS:
+        return parts[1] in KNOWN_BUNDLE_DIRS[parts[0]]
+    return False
+
+
+def unknown_bundle_entries(directory: Path) -> list[str]:
+    if not directory.exists():
+        return []
+    return sorted(
+        path.relative_to(directory).as_posix()
+        for path in directory.rglob("*")
+        if path.name not in {"", "."} and not is_known_bundle_entry(
+            path.relative_to(directory).as_posix()
+        )
+    )
 
 STATS_SCHEMA_MD = """# stats/stats.jsonl 字段
 
@@ -482,8 +520,20 @@ def generate_verdict_md(manifest: dict[str, Any]) -> str:
 def cmd_init(args: argparse.Namespace) -> int:
     directory = Path(args.dir)
     if directory.exists() and any(directory.iterdir()):
-        if not args.force:
-            raise SystemExit(f"evidence directory is not empty: {directory} (use --force)")
+        if args.clear:
+            shutil.rmtree(directory)
+        elif args.force:
+            unknown = unknown_bundle_entries(directory)
+            if unknown:
+                raise SystemExit(
+                    "init --force refuses unknown entries (use --clear to remove them): "
+                    + ", ".join(unknown)
+                )
+        else:
+            raise SystemExit(
+                f"evidence directory is not empty: {directory} "
+                "(use --force for a known bundle or --clear to remove it)"
+            )
     for name in REQUIRED_DIRS:
         (directory / name).mkdir(parents=True, exist_ok=True)
 
@@ -629,6 +679,55 @@ def write_sha256sums(directory: Path, files: list[dict[str, Any]]) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
+def verdict_markdown_errors(directory: Path, manifest: dict[str, Any]) -> list[str]:
+    path = directory / "VERDICT.md"
+    if not path.is_file():
+        return ["VERDICT.md is missing"]
+    text = path.read_text(encoding="utf-8", errors="replace")
+    errors: list[str] = []
+    expected = f"**Verdict: `{manifest.get('verdict', '')}`**"
+    if expected not in text:
+        errors.append(f"VERDICT.md does not state the manifest verdict {expected!r}")
+    for check in manifest.get("checks", []):
+        if not isinstance(check, dict):
+            continue
+        check_id = str(check.get("id", ""))
+        verdict = str(check.get("verdict", ""))
+        if check_id and f"| {check_id} | {verdict} |" not in text:
+            errors.append(
+                f"VERDICT.md check row for {check_id} does not match {verdict!r}"
+            )
+    return errors
+
+
+def verify_inventory(directory: Path, manifest: dict[str, Any]) -> list[str]:
+    errors: list[str] = []
+    try:
+        actual = inventory(directory, exclude_manifest=True)
+    except SystemExit as exc:
+        return [str(exc)]
+    declared = manifest.get("files")
+    if not isinstance(declared, list):
+        return ["manifest.files is missing or not a list"]
+    if declared != actual:
+        errors.append("manifest.files does not match the current file inventory")
+    if manifest.get("file_count") != len(actual):
+        errors.append(
+            f"manifest.file_count {manifest.get('file_count')!r} != {len(actual)}"
+        )
+    expected_bytes = sum(item["size"] for item in actual)
+    if manifest.get("total_bytes") != expected_bytes:
+        errors.append(
+            f"manifest.total_bytes {manifest.get('total_bytes')!r} != {expected_bytes}"
+        )
+    expected_hash = hashlib.sha256(
+        json.dumps(actual, sort_keys=True).encode("utf-8")
+    ).hexdigest()
+    if manifest.get("inventory_sha256") != expected_hash:
+        errors.append("manifest.inventory_sha256 does not match the current inventory")
+    return errors
+
+
 def cmd_seal(args: argparse.Namespace) -> int:
     directory = Path(args.dir)
     manifest_path = directory / "manifest.json"
@@ -695,6 +794,8 @@ def cmd_seal(args: argparse.Namespace) -> int:
     (directory / "VERDICT.md").write_text(
         generate_verdict_md(manifest), encoding="utf-8"
     )
+    if errors := verdict_markdown_errors(directory, manifest):
+        raise SystemExit("seal cross-check failed: " + "; ".join(errors))
     files = inventory(directory, exclude_manifest=True)
     manifest["files"] = files
     manifest["file_count"] = len(files)
@@ -744,6 +845,10 @@ def verify_structure(directory: Path, manifest: dict[str, Any]) -> list[str]:
         "checks",
         "verdict",
         "files",
+        "file_count",
+        "total_bytes",
+        "inventory_sha256",
+        "pcaps",
     ):
         if key not in manifest:
             errors.append(f"manifest missing key: {key}")
@@ -908,9 +1013,11 @@ def verify_pcaps(directory: Path, manifest: dict[str, Any], verdict: str) -> lis
     if verdict == "pass" and not pcap_files:
         errors.append("pcaps/ has no pcap/pcapng sample but verdict is pass")
     entries = {entry.get("path"): entry for entry in manifest.get("pcaps", [])}
-    for relative in entries:
+    for relative, entry in entries.items():
         if not relative or not (directory / relative).is_file():
             errors.append(f"manifest.pcaps entry is missing: {relative}")
+        if not isinstance(entry, dict) or not isinstance(entry.get("packets"), int) or isinstance(entry.get("packets"), bool) or entry.get("packets", 0) < 0:
+            errors.append(f"manifest.pcaps entry {relative} must include a non-negative integer packets field")
     for path in pcap_files:
         relative = path.relative_to(directory).as_posix()
         try:
@@ -978,6 +1085,8 @@ def cmd_verify(args: argparse.Namespace) -> int:
     check("checks", verify_checks(manifest))
     check("required-checks", verify_required_checks(manifest, args.require_verdict))
     check("sha256", verify_files(directory, manifest))
+    check("inventory", verify_inventory(directory, manifest))
+    check("verdict-markdown", verdict_markdown_errors(directory, manifest))
     check("samples", verify_samples(directory, manifest, str(manifest.get("verdict", ""))))
     check("pcaps", verify_pcaps(directory, manifest, str(manifest.get("verdict", ""))))
 
@@ -1041,7 +1150,16 @@ def build_parser() -> argparse.ArgumentParser:
     init.add_argument("--artifact-note", default="P1 prep: no build artifact in this round")
     init.add_argument("--known-gap", action="append", default=[])
     init.add_argument("--contract-pending", action="append", default=[])
-    init.add_argument("--force", action="store_true")
+    init.add_argument(
+        "--force",
+        action="store_true",
+        help="reuse a directory only when it contains known bundle files; unknown files are rejected",
+    )
+    init.add_argument(
+        "--clear",
+        action="store_true",
+        help="remove the target directory before creating a fresh bundle",
+    )
     init.set_defaults(func=cmd_init)
 
     seal = sub.add_parser("seal", help="inventory files, write SHA256SUMS/VERDICT.md")

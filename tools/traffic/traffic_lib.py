@@ -210,13 +210,24 @@ def parse_ip_link_stats(stdout: str) -> dict[str, dict[str, int]]:
     return out
 
 
-def parse_ss_packet_sockets(stdout: str) -> dict[str, Any]:
+def parse_ss_packet_sockets(
+    stdout: str, *, command_ok: bool | None = None
+) -> dict[str, Any]:
     """Extract per-AF_PACKET-socket drop counters from ``ss -f link -m -p``.
 
     ``skmem:(r0,rb...,t0,tb...,f0,w0,o0,bl0,d0)`` exposes the socket's drop
     counter as ``dN``.  This is one of the few interface-independent ways to
     see drops on an AF_PACKET socket without instrumenting the consumer.
+
+    ``available`` is only true when the caller says the command succeeded.  A
+    direct call with no output (no ``command_ok`` hint) is treated as unknown
+    rather than as a trusted zero.  A successful ``ss`` with no packet sockets
+    is available with a real zero, so callers that know the exit code pass it.
     """
+    # Empty output is never trusted as a real zero: it is either a failed
+    # command or an ambiguous read.  A successful ss with no AF_PACKET sockets
+    # still prints its header, so this only rejects genuinely empty output.
+    available = bool(stdout.strip()) if command_ok is not False else False
     entries: list[dict[str, Any]] = []
     total_drops = 0
     for line in stdout.splitlines():
@@ -246,7 +257,7 @@ def parse_ss_packet_sockets(stdout: str) -> dict[str, Any]:
             }
         )
     return {
-        "available": bool(stdout.strip()) or True,
+        "available": available,
         "entries": entries,
         "drop_sum": total_drops,
     }
@@ -332,6 +343,7 @@ def parse_proc_net_packet(text: str) -> list[dict[str, Any]]:
 
 def snapshot(iface: str, namespace: str | None = None) -> dict[str, Any]:
     """Capture all independent arrival counters at one instant."""
+    started = time.monotonic()
     proc_net_dev = parse_proc_net_dev(read_text("/proc/net/dev", namespace))
     softnet = parse_softnet_stat(read_text("/proc/net/softnet_stat", namespace))
     ip_result = run(["ip", "-j", "-s", "-s", "link", "show", "dev", iface], namespace=namespace)
@@ -339,11 +351,11 @@ def snapshot(iface: str, namespace: str | None = None) -> dict[str, Any]:
     packet_sockets = parse_proc_net_packet(read_text("/proc/net/packet", namespace))
 
     ss_result = run(["ss", "-f", "link", "-a", "-m", "-p"], namespace=namespace)
-    ss = (
-        parse_ss_packet_sockets(ss_result.stdout)
-        if ss_result.returncode == 0
-        else {"available": False, "entries": [], "drop_sum": 0, "error": ss_result.stderr.strip()}
+    ss = parse_ss_packet_sockets(
+        ss_result.stdout, command_ok=ss_result.returncode == 0
     )
+    if ss_result.returncode != 0:
+        ss["error"] = ss_result.stderr.strip()
 
     tc_result = run(["tc", "-s", "qdisc", "show", "dev", iface], namespace=namespace)
     tc = (
@@ -361,7 +373,7 @@ def snapshot(iface: str, namespace: str | None = None) -> dict[str, Any]:
 
     return {
         "ts": utc_now(),
-        "monotonic_s": time.monotonic(),
+        "monotonic_s": started,
         "iface": iface,
         "namespace": namespace,
         "proc_net_dev": proc_net_dev.get(iface, {}),
@@ -633,6 +645,7 @@ def run_replay(
     *,
     sample_cb: SampleCallback | None = None,
     sample_interval: float = 1.0,
+    probe_cb: Callable[[str], None] | None = None,
 ) -> ReplayResult:
     """Run optional warmup, then the measured tcpreplay run.
 
@@ -674,11 +687,9 @@ def run_replay(
                 warmup_exit_code = -9
 
     command = ns_prefix(spec.namespace) + build_tcpreplay_command(spec)
-    if sample_cb:
-        sample_cb("before", {})
-    wall_start = utc_now()
-    started = time.monotonic()
     timed_out = False
+    if probe_cb:
+        probe_cb("measured-start")
     with open(log_path, "w", encoding="utf-8") as log_handle:
         proc = subprocess.Popen(
             command,
@@ -686,6 +697,13 @@ def run_replay(
             stderr=subprocess.STDOUT,
             text=True,
         )
+        # Snapshot after the process starts so the /proc/net/dev window does
+        # not include the pre-start counter-collection overhead.  The window
+        # still starts inside the traffic run, which is the honest interval.
+        if sample_cb:
+            sample_cb("before", {})
+        wall_start = utc_now()
+        started = time.monotonic()
         next_sample = started + sample_interval if sample_interval > 0 else None
         hard_timeout = None
         if spec.duration is not None:
@@ -701,6 +719,8 @@ def run_replay(
                 next_sample += sample_interval
             time.sleep(min(0.1, sample_interval if sample_interval > 0 else 0.1))
         exit_code = proc.wait()
+    if probe_cb:
+        probe_cb("measured-stop")
     finished = time.monotonic()
     wall_end = utc_now()
     if sample_cb:
