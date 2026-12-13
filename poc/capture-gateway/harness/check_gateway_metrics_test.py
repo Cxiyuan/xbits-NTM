@@ -147,11 +147,26 @@ class CheckerFixtures(unittest.TestCase):
             evidence_path = Path(tmp) / "acceptance-boundary-evidence.json"
             start_path.write_text(json.dumps(start))
             end_path.write_text(json.dumps(end))
-            code = main(["--start", str(start_path), "--end", str(end_path), "--evidence-out", str(evidence_path)])
+            code = main(["--start", str(start_path), "--end", str(end_path), "--criterion", "loss_0.1pct", "--evidence-out", str(evidence_path)])
             self.assertEqual(code, 0)
             evidence = json.loads(evidence_path.read_text())
             for key in ("rx_minus_offered", "tx_minus_offered", "rx_minus_tx", "feed_residuals", "feed_surplus", "feed_surplus_allowance", "boundary_anomaly"):
                 self.assertIn(key, evidence)
+
+    def test_checker_requires_criterion_and_writes_no_evidence(self):
+        start = metrics()
+        end = copy.deepcopy(start)
+        end["generated_at"] = "2026-12-13T00:01:00Z"
+        with tempfile.TemporaryDirectory() as tmp:
+            start_path = Path(tmp) / "start.json"
+            end_path = Path(tmp) / "end.json"
+            evidence_path = Path(tmp) / "should-not-exist.json"
+            start_path.write_text(json.dumps(start))
+            end_path.write_text(json.dumps(end))
+            with self.assertRaises(SystemExit) as caught:
+                main(["--start", str(start_path), "--end", str(end_path), "--evidence-out", str(evidence_path)])
+            self.assertNotEqual(caught.exception.code, 0)
+            self.assertFalse(evidence_path.exists())
 
     def test_quiesce_not_drained_is_incomplete(self):
         start = metrics(received=1, ingested=0)

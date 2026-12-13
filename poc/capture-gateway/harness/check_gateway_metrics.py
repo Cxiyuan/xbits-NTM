@@ -234,7 +234,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--senders-sha256")
     parser.add_argument("--window-start")
     parser.add_argument("--window-end")
-    parser.add_argument("--criterion", choices=("zero_loss", "loss_0.1pct"), default="loss_0.1pct")
+    parser.add_argument(
+        "--criterion",
+        choices=("zero_loss", "loss_0.1pct"),
+        required=True,
+        help="acceptance criterion; required, no default is guessed",
+    )
     parser.add_argument("--json", action="store_true")
     parser.add_argument("--evidence-out", default="acceptance-boundary-evidence.json")
     args = parser.parse_args(argv)
