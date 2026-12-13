@@ -58,6 +58,7 @@ CAPTURE_JOB = "capture-gateway-p0"
 CAPTURE_LINT_JOB = "capture-gateway-lint"
 FRONTEND_UI_JOB = "frontend-ui"
 FRONTEND_NODE_VERSION = "22.24.0"
+CSP_EVIDENCE_UPLOAD = "Upload CSP evidence"
 PINNED_ACTION = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+@[0-9a-f]{40}$")
 
 DEV_DOC_IGNORE_PATTERNS = (
@@ -426,7 +427,13 @@ def check_no_secrets(workflow: dict[str, Any]) -> str:
 def check_artifact_flow(workflow: dict[str, Any]) -> str:
     uploads = _action_steps(workflow, "actions/upload-artifact@")
     downloads = _action_steps(workflow, "actions/download-artifact@")
-    if len(uploads) != 3:
+    evidence_uploads = [
+        step for step in uploads if step.get("name") == CSP_EVIDENCE_UPLOAD
+    ]
+    payload_uploads = [step for step in uploads if step not in evidence_uploads]
+    if len(evidence_uploads) != 1:
+        raise AssertionError("expected one always() CSP evidence upload-artifact step")
+    if len(payload_uploads) != 3:
         raise AssertionError(
             "expected health, capture build, and frontend build upload-artifact steps"
         )
@@ -434,7 +441,9 @@ def check_artifact_flow(workflow: dict[str, Any]) -> str:
         raise AssertionError("expected exactly one download-artifact step")
 
     health_uploads = [
-        step for step in uploads if (step.get("with") or {}).get("name") == ARTIFACT_NAME
+        step
+        for step in payload_uploads
+        if (step.get("with") or {}).get("name") == ARTIFACT_NAME
     ]
     if len(health_uploads) != 1:
         raise AssertionError(
@@ -448,7 +457,7 @@ def check_artifact_flow(workflow: dict[str, Any]) -> str:
 
     capture_uploads = [
         step
-        for step in uploads
+        for step in payload_uploads
         if str((step.get("with") or {}).get("name", "")).startswith(
             CAPTURE_ARTIFACT_PREFIX
         )
@@ -477,7 +486,7 @@ def check_artifact_flow(workflow: dict[str, Any]) -> str:
 
     frontend_uploads = [
         step
-        for step in uploads
+        for step in payload_uploads
         if str((step.get("with") or {}).get("name", "")).startswith(
             FRONTEND_ARTIFACT_PREFIX
         )
@@ -509,7 +518,7 @@ def check_artifact_flow(workflow: dict[str, Any]) -> str:
         raise AssertionError("gate must download the same artifact name")
     return (
         "health report and commit-named capture/frontend build artifacts are "
-        "uploaded once and retained"
+        "uploaded once and retained, plus always() CSP evidence"
     )
 
 
@@ -1117,10 +1126,23 @@ def check_frontend_ui_job(workflow: dict[str, Any]) -> str:
     expected_version = "p0-${{ github.event.pull_request.head.sha || github.sha }}"
     if str(env.get("VERSION", "")) != expected_version:
         raise AssertionError(f"frontend-ui VERSION must be {expected_version!r}")
+    if str(env.get("PUPPETEER_SKIP_DOWNLOAD", "")) != "1":
+        raise AssertionError("frontend-ui must set PUPPETEER_SKIP_DOWNLOAD=1")
 
     steps = job.get("steps")
     if not isinstance(steps, list) or not steps:
         raise AssertionError("frontend-ui must define steps")
+    if steps[0].get("name") != "Assert runner Chrome availability":
+        raise AssertionError("frontend-ui must assert runner Chrome before checkout")
+    chrome_text = json.dumps(steps[0], sort_keys=True)
+    for required in (
+        "command -v google-chrome",
+        "google-chrome --version",
+        "uname -a",
+        "lsb_release -a",
+    ):
+        if required not in chrome_text:
+            raise AssertionError(f"Chrome availability step is missing {required!r}")
 
     checkouts = [
         step
@@ -1295,6 +1317,19 @@ def check_frontend_ui_job(workflow: dict[str, Any]) -> str:
         raise AssertionError("check-size.mjs must pack with --mtime=@0")
     if "['-9', '-c']" not in size_script:
         raise AssertionError("check-size.mjs must compress the tar stream with gzip -9")
+    if "ui-csp-report.json" not in size_script:
+        raise AssertionError("check-size.mjs must exclude the CSP evidence report")
+
+    test_csp_script = (ui_root / "scripts" / "test-csp.mjs").read_text(encoding="utf-8")
+    for required in (
+        "dist/ui-csp-report.json",
+        "violatedDirective",
+        "trigger_distance_px",
+        "style_attr_probe",
+        "style_count",
+    ):
+        if required not in test_csp_script:
+            raise AssertionError(f"test-csp.mjs is missing {required!r}")
 
     scan_script = (ui_root / "scripts" / "check-scan.mjs").read_text(encoding="utf-8")
     for required in ("http://www.w3.org/", "http://localhost", ".cssText", 'setAttribute'):
@@ -1307,9 +1342,22 @@ def check_frontend_ui_job(workflow: dict[str, Any]) -> str:
         if isinstance(step, dict)
         and str(step.get("uses", "")).startswith("actions/upload-artifact@")
     ]
-    if len(upload_steps) != 1 or not upload_steps[0].get("id"):
-        raise AssertionError("frontend-ui upload-artifact must have a step id")
-    upload_id = str(upload_steps[0]["id"])
+    main_uploads = [step for step in upload_steps if step.get("id") == "upload-ui"]
+    if len(main_uploads) != 1:
+        raise AssertionError("frontend-ui upload-artifact must have the upload-ui step id")
+    evidence_uploads = [
+        step for step in upload_steps if step.get("name") == "Upload CSP evidence"
+    ]
+    if len(evidence_uploads) != 1:
+        raise AssertionError("frontend-ui must upload CSP evidence once")
+    evidence_step = evidence_uploads[0]
+    if evidence_step.get("if") != "always()":
+        raise AssertionError("CSP evidence upload must run with if: always()")
+    evidence_text = json.dumps(evidence_step, sort_keys=True)
+    for required in ("ui-csp-report.json", "ui-size-report.json"):
+        if required not in evidence_text:
+            raise AssertionError(f"CSP evidence upload is missing {required!r}")
+    upload_id = str(main_uploads[0]["id"])
     digest_steps = [
         step
         for step in steps

@@ -244,7 +244,27 @@ jobs:
     env:
       BUILD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
       VERSION: p0-${{ github.event.pull_request.head.sha || github.sha }}
+      PUPPETEER_SKIP_DOWNLOAD: "1"
     steps:
+      - name: Assert runner Chrome availability
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! command -v google-chrome >/dev/null 2>&1; then
+            echo "::error::google-chrome is not installed on this runner"
+            uname -a || true
+            lsb_release -a || true
+            exit 1
+          fi
+          if ! version="$(google-chrome --version 2>&1)"; then
+            echo "::error::google-chrome --version failed"
+            uname -a || true
+            lsb_release -a || true
+            exit 1
+          fi
+          echo "google-chrome: ${version}"
+          echo "- runner Chrome: \`${version}\`" >> "$GITHUB_STEP_SUMMARY"
+
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -302,6 +322,64 @@ jobs:
         env:
           CHROME_BIN: /usr/bin/google-chrome
         run: npm run test:csp
+      - name: Summarize CSP evidence
+        if: always()
+        working-directory: poc/capture-gateway/ui
+        run: |
+          python3 - <<'PY' >> "$GITHUB_STEP_SUMMARY"
+          import json
+          import pathlib
+
+          path = pathlib.Path("dist/ui-csp-report.json")
+          if not path.exists():
+              print("- CSP evidence: missing")
+          else:
+              report = json.loads(path.read_text(encoding="utf-8"))
+              print(f"- CSP violations: {len(report.get('violations', []))}")
+              for violation in report.get("violations", []):
+                  print(
+                      "  - violatedDirective="
+                      f"{violation.get('violatedDirective')}, "
+                      f"blockedURI={violation.get('blockedURI')}, "
+                      f"sourceFile={violation.get('sourceFile')}, "
+                      f"lineNumber={violation.get('lineNumber')}"
+                  )
+              print(
+                  "- CSP console errors: "
+                  f"{len(report.get('console_csp_errors', []))}"
+              )
+              for overlay in report.get("overlays", []):
+                  rect = overlay.get("rect")
+                  box = (
+                      "not mounted"
+                      if not rect
+                      else (
+                          f"x={rect['x']} y={rect['y']} "
+                          f"w={rect['width']} h={rect['height']}"
+                      )
+                  )
+                  print(
+                      f"- {overlay['component']}: {box}, "
+                      f"position={overlay.get('position')}, "
+                      f"trigger_distance={overlay.get('trigger_distance_px')}px, "
+                      f"<style>={overlay.get('style_count')}"
+                  )
+              probe = report.get("style_attr_probe") or {}
+              positive = probe.get("positive") or {}
+              negative = probe.get("negative") or {}
+              print(
+                  "- style-src-attr positive: "
+                  f"left={positive.get('computed_left')}, "
+                  f"violation={positive.get('violation_triggered')}"
+              )
+              print(
+                  "- style-src-attr negative: "
+                  f"left={negative.get('computed_left')}, "
+                  f"violation={negative.get('violation_triggered')}, "
+                  f"directive={negative.get('violated_directive')}"
+              )
+          PY
+
 
       - name: Check compressed size budget
         working-directory: poc/capture-gateway/ui
@@ -331,6 +409,17 @@ jobs:
               else:
                   print("- main chunk gzip -9: WARN not identified")
           PY
+
+      - name: Upload CSP evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ui-csp-evidence-${{ github.event.pull_request.head.sha || github.sha }}
+          path: |
+            poc/capture-gateway/ui/dist/ui-csp-report.json
+            poc/capture-gateway/ui/dist/ui-size-report.json
+          if-no-files-found: warn
+          retention-days: 30
 
       - name: Generate SBOM
         working-directory: poc/capture-gateway/ui
@@ -390,6 +479,7 @@ jobs:
           find dist -mindepth 1 -maxdepth 1 \
             ! -name ui-artifact \
             ! -name ui-size-report.json \
+            ! -name ui-csp-report.json \
             ! -name ui-sbom.cdx.json \
             ! -name SHA256SUMS \
             ! -name manifest.json \
@@ -481,6 +571,7 @@ jobs:
             poc/capture-gateway/ui/dist/manifest.json
             poc/capture-gateway/ui/dist/ui-sbom.cdx.json
             poc/capture-gateway/ui/dist/ui-size-report.json
+            poc/capture-gateway/ui/dist/ui-csp-report.json
           if-no-files-found: error
           retention-days: 30
 

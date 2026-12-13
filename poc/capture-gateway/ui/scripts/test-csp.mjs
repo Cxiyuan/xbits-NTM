@@ -95,13 +95,14 @@ const cspReport = {
   policy: CSP,
   viewport: { width: VIEWPORT_WIDTH, height: VIEWPORT_HEIGHT },
   pages: {},
+  overlays: [],
   style_attr_probe: null,
   failures,
 };
 
 function unexpectedViolations(violations) {
   return violations.filter((violation) => {
-    const directive = violation.effectiveDirective ?? violation.directive ?? '';
+    const directive = violation.effectiveDirective ?? violation.violatedDirective ?? '';
     const blockedURI = violation.blockedURI ?? '';
     return !ALLOWED_VIOLATIONS.some(
       (allowed) =>
@@ -125,7 +126,8 @@ function assertNoViolations(label, violations) {
 async function writeCspReport() {
   cspReport.generated_at = new Date().toISOString();
   cspReport.failures = failures.slice();
-  const reportPath = path.join(UI_ROOT, 'ui-csp-report.json');
+  // Evidence path: dist/ui-csp-report.json, uploaded with ui-size-report.json.
+  const reportPath = path.join(DIST_DIR, 'ui-csp-report.json');
   await writeFile(reportPath, `${JSON.stringify(cspReport, null, 2)}\n`, 'utf8');
   console.log(`test:csp: wrote ${reportPath}`);
 }
@@ -335,6 +337,36 @@ function assertOverlayInViewport(name, info) {
         `(tolerance ${RECT_TOLERANCE}px)`,
     );
   }
+}
+
+function edgeDistance(a, b) {
+  const dx = Math.max(0, Math.max(a.left - b.right, b.left - a.right));
+  const dy = Math.max(0, Math.max(a.top - b.bottom, b.top - a.bottom));
+  return Math.hypot(dx, dy);
+}
+
+function recordOverlayReport(component, info, triggerInfo, state, locator) {
+  cspReport.overlays.push({
+    component,
+    locator: locator ?? null,
+    mounted: info !== null,
+    rect:
+      info === null
+        ? null
+        : {
+            x: Number(info.rect.left.toFixed(2)),
+            y: Number(info.rect.top.toFixed(2)),
+            width: Number(info.rect.width.toFixed(2)),
+            height: Number(info.rect.height.toFixed(2)),
+          },
+    position: info?.position ?? null,
+    trigger_distance_px:
+      info === null || triggerInfo === null
+        ? null
+        : Number(edgeDistance(info.rect, triggerInfo.rect).toFixed(2)),
+    style_count: state?.styleElements.length ?? null,
+    violations: state?.violations.length ?? null,
+  });
 }
 
 function assertOverlayNearTrigger(name, info, triggerInfo) {
@@ -680,7 +712,7 @@ async function installCspRecorder(page, consoleErrors, label = null) {
     window.__cspViolations = [];
     document.addEventListener('securitypolicyviolation', (event) => {
       window.__cspViolations.push({
-        directive: event.violatedDirective,
+        violatedDirective: event.violatedDirective,
         effectiveDirective: event.effectiveDirective,
         blockedURI: event.blockedURI,
         // Informational only: `sample` is optional and never asserted on.
@@ -725,6 +757,8 @@ async function runStyleAttrProbe(browser, origin) {
     result.positive = {
       computed_left: positive.computedLeft,
       inline_style: positive.inlineStyle,
+      violation_triggered: positiveViolations.length > 0,
+      violated_directive: positiveViolations[0]?.violatedDirective ?? null,
       violations: positiveViolations,
     };
     if (positive.computedLeft !== '13px') {
@@ -754,16 +788,18 @@ async function runStyleAttrProbe(browser, origin) {
     });
     await page
       .waitForFunction(
-        () => window.__cspViolations.some((violation) => /style-src-attr/.test(violation.directive)),
+        () => window.__cspViolations.some((violation) => /style-src-attr/.test(violation.violatedDirective)),
         { timeout: 5_000 },
       )
       .catch(() => null);
     const negativeViolations = await page.evaluate(() =>
-      window.__cspViolations.filter((violation) => /style-src-attr/.test(violation.directive)),
+      window.__cspViolations.filter((violation) => /style-src-attr/.test(violation.violatedDirective)),
     );
     result.negative = {
       computed_left: negative.computedLeft,
       inline_style: negative.inlineStyle,
+      violation_triggered: negativeViolations.length > 0,
+      violated_directive: negativeViolations[0]?.violatedDirective ?? null,
       violations: negativeViolations,
     };
     if (negativeViolations.length === 0) {
@@ -996,6 +1032,13 @@ async function main() {
           assertOverlayPosition('Select dropdown', selectInfo, ['absolute', 'fixed']);
         }
         probeState = await assertNoRuntimeStyles(probePage, 'Select dropdown open');
+        recordOverlayReport(
+          'Select',
+          selectInfo,
+          selectTrigger,
+          probeState,
+          selectInfo?.strategy,
+        );
 
         await probePage.keyboard.press('Escape');
         await probePage.waitForFunction(
@@ -1053,6 +1096,13 @@ async function main() {
           assertOverlayPosition('DatePicker dropdown', pickerInfo, ['absolute', 'fixed']);
         }
         probeState = await assertNoRuntimeStyles(probePage, 'DatePicker dropdown open');
+        recordOverlayReport(
+          'DatePicker',
+          pickerInfo,
+          dateTrigger,
+          probeState,
+          pickerInfo?.strategy,
+        );
 
         await probePage.keyboard.press('Escape');
         await probePage.waitForFunction(
@@ -1075,6 +1125,7 @@ async function main() {
         //     positioning wrapper and the wrapper's sibling is the mask. The
         //     dialog itself only has to be non-static; the wrapper carries the
         //     fixed/absolute layer (contract §8.5 ③).
+        const modalTrigger = await readOverlay(probePage, '.csp-probe__open-modal');
         await probePage.click('.csp-probe__open-modal');
         await probePage.waitForSelector('[role="dialog"]', { visible: true, timeout: 15_000 });
         await sleep(400);
@@ -1100,6 +1151,13 @@ async function main() {
           }
         }
         probeState = await assertNoRuntimeStyles(probePage, 'Modal open');
+        recordOverlayReport(
+          'Modal',
+          modal?.dialog ?? null,
+          modalTrigger,
+          probeState,
+          'aria:[role="dialog"]',
+        );
 
         // The runtime scroll lock is disabled, so the static stylesheet rule
         // must still keep the document from scrolling behind the open modal.
@@ -1112,16 +1170,25 @@ async function main() {
         await probePage.waitForSelector('[role="dialog"]', { hidden: true, timeout: 15_000 });
 
         // 3d. Tooltip: open state must also stay style-free.
+        const tooltipTrigger = await readOverlay(probePage, '.csp-probe__open-tooltip');
         await probePage.click('.csp-probe__open-tooltip');
         await probePage.waitForSelector('[role="tooltip"]', { visible: true, timeout: 15_000 });
         await sleep(300);
         const tooltipInfo = await readOverlay(probePage, '[role="tooltip"]');
         assertOverlayVisible('Tooltip', tooltipInfo);
         probeState = await assertNoRuntimeStyles(probePage, 'Tooltip open');
+        recordOverlayReport(
+          'Tooltip',
+          tooltipInfo,
+          tooltipTrigger,
+          probeState,
+          'aria:[role="tooltip"]',
+        );
         await probePage.mouse.move(5, 5);
         await sleep(300);
 
         // 3e. Dropdown: same open-state check, located by `[role="menu"]`.
+        const dropdownTrigger = await readOverlay(probePage, '.csp-probe__open-dropdown');
         await probePage.click('.csp-probe__open-dropdown');
         await probePage.waitForSelector('[role="menu"]', { visible: true, timeout: 15_000 });
         await sleep(300);
@@ -1130,6 +1197,13 @@ async function main() {
           assertOverlayInViewport('Dropdown', dropdownInfo);
         }
         probeState = await assertNoRuntimeStyles(probePage, 'Dropdown open');
+        recordOverlayReport(
+          'Dropdown',
+          dropdownInfo,
+          dropdownTrigger,
+          probeState,
+          'aria:[role="menu"]',
+        );
 
         // 3f. The probe's primary button must keep its AntD styling while all
         //     of the above overlays are exercised.
@@ -1169,6 +1243,8 @@ async function main() {
       ...shellState.violations,
       ...(probeState?.violations ?? []),
     ];
+    cspReport.violations = violations;
+    cspReport.console_csp_errors = consoleCspErrors;
     assertNoViolations(
       'aggregate across /, /ui/login, /ui/capture and the overlay probe',
       violations,
@@ -1192,7 +1268,8 @@ async function main() {
   console.log('test:csp: all assertions passed');
 }
 
-main().catch((error) => {
+main().catch(async (error) => {
   console.error(`test:csp: crashed: ${error?.stack ?? error}`);
+  await writeCspReport().catch(() => undefined);
   process.exit(1);
 });
