@@ -47,9 +47,17 @@ GATE_JOB = "ci-gate"
 PINNED_ACTION = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+@[0-9a-f]{40}$")
 
 RELEASE_TAG = "vX.Y.Z"
-PLATFORM_RESOURCES = "24 vCPU / 48 GiB RAM / 1 TiB disk"
+PLATFORM_RESOURCES = "32 vCPU / 64 GiB RAM / 1 TiB disk"
+PLATFORM_RETENTION_NOTE = (
+    "Platform 数据保留由用户通过平台 UI 配置，不硬编码到 ISO 中；"
+    "应用保留设置前必须根据可用磁盘容量校验"
+)
 PROBE_RESOURCES = "16 vCPU / 32 GiB RAM / 200 GiB disk"
 PROBE_PRODUCTION_NOTE = "Probe 不保留长期数据，并上传 pcap 输出"
+STALE_PLATFORM_PROFILES = (
+    "24 " + "vCPU / 48 GiB",
+    "32 " + "vCPU / 65 GiB",
+)
 STALE_PROBE_PROFILE = "8 " + "vCPU / 16 GiB"
 PROFILE_RESOURCE_MAPPINGS = (
     "Platform ISO | " + PLATFORM_RESOURCES,
@@ -96,6 +104,7 @@ CONTRACT_PHRASES = (
     "head SHA",
     "GitHub Release asset",
     "不向 GHCR 或其他容器 registry 推送",
+    PLATFORM_RETENTION_NOTE,
     PROBE_PRODUCTION_NOTE,
 )
 PLACEHOLDER_SUFFIXES = (
@@ -223,6 +232,7 @@ def check_dual_iso_contract() -> str:
         "GitHub Releases",
         "不得构建或打包",
         "GitHub Release asset",
+        PLATFORM_RETENTION_NOTE,
         PROBE_PRODUCTION_NOTE,
     ):
         if token not in ci_text:
@@ -258,7 +268,7 @@ def check_no_placeholder_artifacts() -> str:
     return "no tracked ISO, disk image, or binary archive placeholders"
 
 
-def check_no_stale_probe_profile() -> str:
+def _stale_profile_offenders(needle: str) -> list[str]:
     scanned_suffixes = {".md", ".py", ".yml", ".yaml", ".json", ".txt"}
     offenders: list[str] = []
     for relative in _git("ls-files").splitlines():
@@ -266,14 +276,39 @@ def check_no_stale_probe_profile() -> str:
         if path.suffix.lower() not in scanned_suffixes:
             continue
         text = path.read_text(encoding="utf-8", errors="ignore")
-        if STALE_PROBE_PROFILE in re.sub(r"\s+", " ", text):
+        if needle in re.sub(r"\s+", " ", text):
             offenders.append(relative)
+    return offenders
+
+
+def _check_no_stale_profile(label: str, needle: str) -> str:
+    offenders = _stale_profile_offenders(needle)
     if offenders:
         raise AssertionError(
-            f"stale probe resource profile {STALE_PROBE_PROFILE!r} found in: "
+            f"stale {label} resource profile {needle!r} found in: "
             + ", ".join(sorted(offenders))
         )
-    return f"no stale {STALE_PROBE_PROFILE} probe profile references"
+    return f"no stale {needle} {label} profile references"
+
+
+def check_no_stale_platform_profile() -> str:
+    offenders: list[str] = []
+    for needle in STALE_PLATFORM_PROFILES:
+        offenders.extend(_stale_profile_offenders(needle))
+    if offenders:
+        raise AssertionError(
+            "stale platform resource profiles found in: "
+            + ", ".join(sorted(set(offenders)))
+        )
+    return (
+        "no stale "
+        + " or ".join(STALE_PLATFORM_PROFILES)
+        + " platform profile references"
+    )
+
+
+def check_no_stale_probe_profile() -> str:
+    return _check_no_stale_profile("probe", STALE_PROBE_PROFILE)
 
 
 def load_workflows() -> dict[Path, dict[str, Any]]:
@@ -558,6 +593,7 @@ def main() -> int:
     record("platform-baseline", check_platform_baseline)
     record("dual-iso-contract", check_dual_iso_contract)
     record("no-placeholder-artifacts", check_no_placeholder_artifacts)
+    record("no-stale-platform-profile", check_no_stale_platform_profile)
     record("no-stale-probe-profile", check_no_stale_probe_profile)
 
     workflow: dict[str, Any] | None = None
