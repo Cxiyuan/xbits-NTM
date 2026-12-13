@@ -72,6 +72,13 @@ type FeedReconciliation struct {
 	IngestedSampledAt *time.Time `json:"ingested_sampled_at"`
 	SampleIntervalMS  *uint64    `json:"sample_interval_ms"`
 	TickSendRateFPS   *float64   `json:"tick_send_rate_fps"`
+	Interface         string     `json:"interface,omitempty"`
+	FilterHash        string     `json:"filter_hash,omitempty"`
+	Direction         string     `json:"direction,omitempty"`
+	WindowStart       *time.Time `json:"window_start,omitempty"`
+	WindowEnd         *time.Time `json:"window_end,omitempty"`
+	SamplingInterval  *uint64    `json:"sampling_interval,omitempty"`
+	ScopeError        string     `json:"scope_error,omitempty"`
 }
 
 type Snapshot struct {

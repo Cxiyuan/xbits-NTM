@@ -8,14 +8,13 @@ import json
 import sys
 import tempfile
 import unittest
-from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from check_gateway_metrics import evaluate, main  # noqa: E402
 
 
-def metrics(*, epoch=1, run_state="complete", n_sent=0, received=0, ingested=0, drops=0, ring=0):
+def metrics(*, epoch=1, run_state="complete", n_sent=0, received=0, ingested=0, drops=0, ring=0, tick=10000.0):
     return {
         "generated_at": "2026-12-13T00:00:00Z",
         "capture": {
@@ -26,22 +25,26 @@ def metrics(*, epoch=1, run_state="complete", n_sent=0, received=0, ingested=0, 
             {
                 "feed_id": "suricata",
                 "role": "capture",
+                "state": "READY",
                 "counter_epoch": epoch,
                 "restart_count": 0,
                 "n_received": received,
                 "n_ingested": ingested,
-                "drops": drops,
+                "feed_queue_drops": drops,
                 "ring_drops": ring,
+                "reconciliation": {"tick_send_rate_fps": tick},
             },
             {
                 "feed_id": "recorder",
                 "role": "recorder",
+                "state": "READY",
                 "counter_epoch": epoch,
                 "restart_count": 0,
                 "n_received": 0,
                 "n_ingested": 0,
-                "drops": 0,
+                "feed_queue_drops": 0,
                 "ring_drops": 0,
+                "reconciliation": {"tick_send_rate_fps": tick},
             },
         ],
     }
@@ -54,30 +57,38 @@ def pair(start):
 
 
 class CheckerFixtures(unittest.TestCase):
-    def run_case(self, name, start, end, expected, criterion="loss_0.1pct"):
+    def run_case(self, name, start, end, expected, criterion="loss_0.1pct", tx="default"):
+        if tx == "default":
+            tx = start["capture"]["n_sent"]
         result = evaluate(
             start,
             end,
             offered_override=None,
+            tx_count=tx,
+            mode="live",
             criterion=criterion,
             offered_source="metrics",
+            tx_source="senders.actual.json",
             senders_sha256=None,
-            window_start=None,
-            window_end=None,
+            window_start=start["generated_at"],
+            window_end=end["generated_at"],
+            tx_window_start=start["generated_at"],
+            tx_window_end=end["generated_at"],
         )
         print(f"{name}: expected={expected} actual={result['state']} reason={result.get('reason', '')}")
         self.assertEqual(result["state"], expected)
+        return result
 
     def test_zero_offered_and_zero_received_ok(self):
-        self.run_case("zero/zero", *pair(metrics()), "ok")
+        self.run_case("zero/zero", *pair(metrics()), "ok", tx=0)
 
     def test_zero_offered_but_received_positive_mismatch(self):
-        start = metrics(received=1, ingested=1)
-        self.run_case("zero offered, received>0", *pair(start), "mismatch")
+        start = metrics(received=1, ingested=1, tick=500.0)
+        self.run_case("zero offered, received>0", *pair(start), "mismatch", tx=1)
 
     def test_unexplained_positive_with_ok_state_is_mismatch(self):
         start = metrics(n_sent=2, received=1, ingested=1)
-        self.run_case("unexplained>0", *pair(start), "mismatch")
+        self.run_case("unexplained>0", *pair(start), "mismatch", tx=1)
 
     def test_partial_is_incomplete(self):
         start = metrics()
@@ -95,46 +106,150 @@ class CheckerFixtures(unittest.TestCase):
 
     def test_null_offered_is_incomplete(self):
         start = metrics(n_sent=None)
-        self.run_case("n_sent null", *pair(start), "incomplete")
+        self.run_case("n_sent null", *pair(start), "incomplete", tx=0)
 
     def test_surplus_within_one_ms_is_not_mismatch(self):
         start = metrics(n_sent=100000, received=100001, ingested=100001)
-        self.run_case("surplus <=1ms", *pair(start), "ok")
+        self.run_case("surplus <=1ms", *pair(start), "ok", tx=100001)
+
+    def test_surplus_above_one_ms_is_mismatch(self):
+        start = metrics(n_sent=100000, received=100200, ingested=100200)
+        self.run_case("surplus >1ms", *pair(start), "mismatch", tx=100200)
 
     def test_surplus_sign_direction_matches_contract(self):
         start = metrics(n_sent=600000, received=600005, ingested=600005)
-        result = evaluate(
-            start,
-            {**start, "generated_at": "2026-12-13T00:01:00Z"},
-            offered_override=None,
-            criterion="loss_0.1pct",
-            offered_source="metrics",
-            senders_sha256=None,
-            window_start=None,
-            window_end=None,
-        )
+        result = self.run_case("surplus sign", *pair(start), "ok", tx=600005)
         feed = result["feeds"][0]
-        print(f"surplus sign: expected rx_minus_offered=+5 unexplained=-5 state=ok actual={feed}")
         self.assertEqual(feed["rx_minus_offered"], 5)
         self.assertEqual(feed["unexplained"], -5)
-        self.assertEqual(result["state"], "ok")
+        self.assertEqual(feed["feed_surplus"], 5)
 
         deficit = metrics(n_sent=600000, received=599995, ingested=599995)
+        result = self.run_case("deficit sign", *pair(deficit), "mismatch", criterion="zero_loss", tx=599995)
+        feed = result["feeds"][0]
+        self.assertEqual(feed["rx_minus_offered"], -5)
+        self.assertEqual(feed["unexplained"], 5)
+        self.assertEqual(feed["state"], "mismatch")
+
+    def test_tick_rate_null_is_incomplete(self):
+        start = metrics(tick=None)
+        self.run_case("tick null", *pair(start), "incomplete", tx=0)
+
+    def test_tx_missing_is_incomplete(self):
+        self.run_case("tx null", *pair(metrics()), "incomplete", tx=None)
+
+    def test_rx_greater_than_tx_is_boundary_anomaly(self):
+        start = metrics(n_sent=100000, received=100000, ingested=100000)
+        self.run_case("rx>tx", *pair(start), "incomplete", tx=99999)
+
+    def test_missing_window_is_incomplete(self):
+        start, end = pair(metrics())
         result = evaluate(
-            deficit,
-            {**deficit, "generated_at": "2026-12-13T00:01:00Z"},
+            start,
+            end,
             offered_override=None,
+            tx_count=0,
+            mode="live",
             criterion="loss_0.1pct",
             offered_source="metrics",
+            tx_source="senders.actual.json",
             senders_sha256=None,
             window_start=None,
             window_end=None,
+            tx_window_start=None,
+            tx_window_end=None,
         )
-        feed = result["feeds"][0]
-        print(f"deficit sign: expected rx_minus_offered=-5 unexplained=+5 state=mismatch actual={feed}")
-        self.assertEqual(feed["rx_minus_offered"], -5)
-        self.assertEqual(feed["unexplained"], 5)
-        self.assertEqual(result["state"], "mismatch")
+        self.assertEqual(result["state"], "incomplete")
+
+    def test_deficit_exact_tenth_percent_passes(self):
+        start = metrics(n_sent=100000, received=99900, ingested=99900, ring=100)
+        self.run_case("deficit exactly 0.1%", *pair(start), "ok", tx=99900)
+
+    def test_deficit_one_packet_over_fails(self):
+        start = metrics(n_sent=100000, received=99899, ingested=99899, ring=100)
+        self.run_case("deficit 0.1% + 1", *pair(start), "mismatch", tx=99899)
+
+    def test_multi_feed_copies_do_not_trigger_sum_anomaly(self):
+        start = metrics(n_sent=1000, received=1000, ingested=1000)
+        for index in range(2, 5):
+            feed = copy.deepcopy(start["feeds"][0])
+            feed["feed_id"] = f"capture-{index}"
+            start["feeds"].append(feed)
+        result = self.run_case("multi-feed copies", *pair(start), "ok", tx=1000)
+        self.assertFalse(result["boundary_evidence"]["boundary_anomaly"])
+        self.assertIsNone(result["boundary_evidence"]["rx_minus_offered"])
+        self.assertEqual(result["boundary_evidence"]["feed_rx_minus_offered"]["suricata"], 0)
+
+    def test_missing_tx_source_is_incomplete(self):
+        start, end = pair(metrics())
+        result = evaluate(
+            start, end, offered_override=None, tx_count=0, mode="live", criterion="loss_0.1pct",
+            offered_source="metrics", tx_source="", senders_sha256=None,
+            window_start=start["generated_at"], window_end=end["generated_at"],
+            tx_window_start=start["generated_at"], tx_window_end=end["generated_at"],
+        )
+        self.assertEqual(result["state"], "incomplete")
+
+    def test_tx_window_mismatch_is_incomplete(self):
+        start, end = pair(metrics())
+        result = evaluate(
+            start, end, offered_override=None, tx_count=0, mode="live", criterion="loss_0.1pct",
+            offered_source="metrics", tx_source="senders.actual.json", senders_sha256=None,
+            window_start=start["generated_at"], window_end=end["generated_at"],
+            tx_window_start="2026-12-13T00:00:01Z", tx_window_end=end["generated_at"],
+        )
+        self.assertEqual(result["state"], "incomplete")
+
+    def test_tx_less_than_offered_is_negative_not_error(self):
+        start = metrics(n_sent=100000, received=99999, ingested=99999)
+        result = self.run_case("tx<offered", *pair(start), "incomplete", tx=99998)
+        self.assertEqual(result["feeds"][0]["tx_minus_offered"], -2)
+
+    def test_replay_can_declare_tx_with_note(self):
+        start = metrics(n_sent=1000, received=1000, ingested=1000)
+        result = evaluate(
+            start, {**start, "generated_at": "2026-12-13T00:01:00Z"},
+            offered_override=None, tx_count=1000, mode="replay", criterion="loss_0.1pct",
+            offered_source="metrics", tx_source="replay_injector", senders_sha256=None,
+            window_start=start["generated_at"], window_end="2026-12-13T00:01:00Z",
+            tx_window_start=start["generated_at"], tx_window_end="2026-12-13T00:01:00Z",
+        )
+        self.assertEqual(result["state"], "ok")
+        self.assertFalse(result["tx_measured"])
+        self.assertEqual(result["boundary_evidence"]["tx_minus_offered_note"], "declared, not measured")
+
+    def test_live_rejects_replay_injector(self):
+        start = metrics(n_sent=1000, received=1000, ingested=1000)
+        result = evaluate(
+            start, {**start, "generated_at": "2026-12-13T00:01:00Z"},
+            offered_override=None, tx_count=1000, mode="live", criterion="loss_0.1pct",
+            offered_source="metrics", tx_source="replay_injector", senders_sha256=None,
+            window_start=start["generated_at"], window_end="2026-12-13T00:01:00Z",
+            tx_window_start=start["generated_at"], tx_window_end="2026-12-13T00:01:00Z",
+        )
+        self.assertEqual(result["state"], "incomplete")
+
+    def test_replay_rejects_senders_actual(self):
+        start = metrics(n_sent=1000, received=1000, ingested=1000)
+        result = evaluate(
+            start, {**start, "generated_at": "2026-12-13T00:01:00Z"},
+            offered_override=None, tx_count=1000, mode="replay", criterion="loss_0.1pct",
+            offered_source="metrics", tx_source="senders.actual.json", senders_sha256=None,
+            window_start=start["generated_at"], window_end="2026-12-13T00:01:00Z",
+            tx_window_start=start["generated_at"], tx_window_end="2026-12-13T00:01:00Z",
+        )
+        self.assertEqual(result["state"], "incomplete")
+
+    def test_replay_missing_tx_is_incomplete(self):
+        start = metrics(n_sent=1000, received=1000, ingested=1000)
+        result = evaluate(
+            start, {**start, "generated_at": "2026-12-13T00:01:00Z"},
+            offered_override=None, tx_count=None, mode="replay", criterion="loss_0.1pct",
+            offered_source="metrics", tx_source="replay_injector", senders_sha256=None,
+            window_start=start["generated_at"], window_end="2026-12-13T00:01:00Z",
+            tx_window_start=start["generated_at"], tx_window_end="2026-12-13T00:01:00Z",
+        )
+        self.assertEqual(result["state"], "incomplete")
 
     def test_checker_writes_boundary_evidence_file(self):
         start = metrics(n_sent=600000, received=600005, ingested=600005)
@@ -147,11 +262,25 @@ class CheckerFixtures(unittest.TestCase):
             evidence_path = Path(tmp) / "acceptance-boundary-evidence.json"
             start_path.write_text(json.dumps(start))
             end_path.write_text(json.dumps(end))
-            code = main(["--start", str(start_path), "--end", str(end_path), "--criterion", "loss_0.1pct", "--evidence-out", str(evidence_path)])
+            code = main([
+                "--start", str(start_path), "--end", str(end_path),
+                "--criterion", "loss_0.1pct", "--mode", "live", "--tx", "600005",
+                "--tx-source", "senders.actual.json",
+                "--window-start", "2026-12-13T00:00:00Z",
+                "--window-end", "2026-12-13T00:01:00Z",
+                "--tx-window-start", "2026-12-13T00:00:00Z",
+                "--tx-window-end", "2026-12-13T00:01:00Z",
+                "--evidence-out", str(evidence_path),
+            ])
             self.assertEqual(code, 0)
             evidence = json.loads(evidence_path.read_text())
             for key in ("rx_minus_offered", "tx_minus_offered", "rx_minus_tx", "feed_residuals", "feed_surplus", "feed_surplus_allowance", "boundary_anomaly"):
                 self.assertIn(key, evidence)
+            self.assertIsNotNone(evidence["tx_minus_offered"])
+            self.assertIsNotNone(evidence["rx_minus_tx"])
+            self.assertEqual(evidence["mode"], "live")
+            self.assertEqual(evidence["tx_source"], "senders.actual.json")
+            self.assertTrue(evidence["tx_measured"])
 
     def test_checker_requires_criterion_and_writes_no_evidence(self):
         start = metrics()
@@ -164,13 +293,21 @@ class CheckerFixtures(unittest.TestCase):
             start_path.write_text(json.dumps(start))
             end_path.write_text(json.dumps(end))
             with self.assertRaises(SystemExit) as caught:
-                main(["--start", str(start_path), "--end", str(end_path), "--evidence-out", str(evidence_path)])
+                main([
+                    "--start", str(start_path), "--end", str(end_path),
+                    "--mode", "live", "--tx", "0", "--tx-source", "senders.actual.json",
+                    "--window-start", "2026-12-13T00:00:00Z",
+                    "--window-end", "2026-12-13T00:01:00Z",
+                    "--tx-window-start", "2026-12-13T00:00:00Z",
+                    "--tx-window-end", "2026-12-13T00:01:00Z",
+                    "--evidence-out", str(evidence_path),
+                ])
             self.assertNotEqual(caught.exception.code, 0)
             self.assertFalse(evidence_path.exists())
 
     def test_quiesce_not_drained_is_incomplete(self):
         start = metrics(received=1, ingested=0)
-        self.run_case("quiesce not drained", *pair(start), "incomplete")
+        self.run_case("quiesce not drained", *pair(start), "incomplete", tx=1)
 
 
 if __name__ == "__main__":

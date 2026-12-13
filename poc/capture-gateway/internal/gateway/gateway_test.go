@@ -11,6 +11,7 @@ import (
 	"github.com/Cxiyuan/xbits-NTM/poc/capture-gateway/internal/consumer"
 	"github.com/Cxiyuan/xbits-NTM/poc/capture-gateway/internal/feed"
 	"github.com/Cxiyuan/xbits-NTM/poc/capture-gateway/internal/metrics"
+	"github.com/Cxiyuan/xbits-NTM/poc/capture-gateway/internal/reconciliation"
 	"github.com/Cxiyuan/xbits-NTM/poc/capture-gateway/internal/source"
 )
 
@@ -503,9 +504,25 @@ func TestCapabilitiesAdvertiseP1Sources(t *testing.T) {
 	}
 }
 
+func TestFeedReconciliationScopeMismatchIsUnknown(t *testing.T) {
+	snapshot := feed.Snapshot{FeedID: "suricata", NReceived: 10, NIngested: 10, Epoch: 1}
+	sent := time.Unix(100, 0).UTC()
+	ingested := time.Unix(100, 1_000_000).UTC()
+	interval := uint64(1)
+	tick := 10000.0
+	source := reconciliation.Scope{Interface: "eth0", FilterHash: "a", Direction: "forward", WindowStart: sent, WindowEnd: ingested, SamplingInterval: time.Millisecond}
+	gatewayScope := source
+	gatewayScope.Interface = "eth1"
+	rec := reconcileFeed(10, "complete", snapshot, &sent, &ingested, &interval, &tick, source, gatewayScope)
+	if rec.State != "unknown" || rec.ScopeError != "invalid_scope" {
+		t.Fatalf("reconciliation = %+v, want unknown invalid_scope", rec)
+	}
+}
+
 func TestFeedReconciliationRequiredSamplingNullIsUnknown(t *testing.T) {
 	snapshot := feed.Snapshot{FeedID: "suricata", NReceived: 1, NIngested: 1, Epoch: 1}
-	rec := reconcileFeed(1, "complete", snapshot, nil, nil, nil, nil)
+	scope := reconciliation.Scope{Interface: "eth0", FilterHash: "x", Direction: "forward"}
+	rec := reconcileFeed(1, "complete", snapshot, nil, nil, nil, nil, scope, scope)
 	if rec.State != "unknown" || rec.Unexplained != nil {
 		t.Fatalf("reconciliation = %+v, want unknown with null unexplained", rec)
 	}

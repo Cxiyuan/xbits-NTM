@@ -21,6 +21,7 @@ import (
 	"github.com/Cxiyuan/xbits-NTM/poc/capture-gateway/internal/feed"
 	"github.com/Cxiyuan/xbits-NTM/poc/capture-gateway/internal/filter"
 	"github.com/Cxiyuan/xbits-NTM/poc/capture-gateway/internal/metrics"
+	"github.com/Cxiyuan/xbits-NTM/poc/capture-gateway/internal/reconciliation"
 	"github.com/Cxiyuan/xbits-NTM/poc/capture-gateway/internal/source"
 )
 
@@ -851,6 +852,13 @@ func (g *Gateway) Capabilities() Capabilities {
 	}
 }
 
+func intervalFromMS(intervalMS *uint64) time.Duration {
+	if intervalMS == nil {
+		return 0
+	}
+	return time.Duration(*intervalMS) * time.Millisecond
+}
+
 func samplingFields(stat source.StreamStats, snapshot feed.Snapshot, offered uint64, elapsed time.Duration) (*time.Time, *time.Time, *uint64, *float64) {
 	if stat.SampledAt.IsZero() || snapshot.LastIngestedAt == nil || elapsed <= 0 {
 		return nil, nil, nil, nil
@@ -866,39 +874,49 @@ func samplingFields(stat source.StreamStats, snapshot feed.Snapshot, offered uin
 	return &sent, &ingested, &interval, &rate
 }
 
-func reconcileFeed(offered uint64, runState string, snapshot feed.Snapshot, sentAt, ingestedAt *time.Time, intervalMS *uint64, tickRate *float64) metrics.FeedReconciliation {
-	if sentAt == nil || ingestedAt == nil || intervalMS == nil || tickRate == nil {
-		return metrics.FeedReconciliation{State: "unknown", CounterReset: snapshot.CounterResets > 0}
-	}
-	residual := int64(offered) - int64(snapshot.NIngested) - int64(snapshot.RingDrops) - int64(snapshot.Drops)
+func reconcileFeed(offered uint64, runState string, snapshot feed.Snapshot, sentAt, ingestedAt *time.Time, intervalMS *uint64, tickRate *float64, sourceScope, gatewayScope reconciliation.Scope) metrics.FeedReconciliation {
 	result := metrics.FeedReconciliation{
-		State:             "ok",
-		Unexplained:       &residual,
+		State:             "unknown",
 		CounterReset:      snapshot.CounterResets > 0,
 		SentSampledAt:     sentAt,
 		IngestedSampledAt: ingestedAt,
 		SampleIntervalMS:  intervalMS,
 		TickSendRateFPS:   tickRate,
+		Interface:         sourceScope.Interface,
+		FilterHash:        sourceScope.FilterHash,
+		Direction:         sourceScope.Direction,
 	}
+	if sentAt == nil || ingestedAt == nil || intervalMS == nil || tickRate == nil {
+		return result
+	}
+	windowStart := sourceScope.WindowStart
+	windowEnd := sourceScope.WindowEnd
+	result.WindowStart = &windowStart
+	result.WindowEnd = &windowEnd
+	result.SamplingInterval = intervalMS
 	if snapshot.CounterResets > 0 || snapshot.RestartCount > 0 || runState != "complete" {
-		result.State = "unknown"
-		result.Unexplained = nil
 		return result
 	}
-	if residual > 0 {
+	delivered := snapshot.NIngested + snapshot.RingDrops + snapshot.Drops
+	compared, err := reconciliation.Compare(&offered, &delivered, nil, tickRate, sourceScope, gatewayScope)
+	if err != nil {
+		result.ScopeError = "invalid_scope"
+		return result
+	}
+	switch compared.Status {
+	case reconciliation.StatusReconciled:
+		result.State = "ok"
+	case reconciliation.StatusMismatch:
 		result.State = "mismatch"
-		return result
+	default:
+		result.State = "unknown"
 	}
-	if residual < 0 {
-		allowance := uint64(0)
-		if tickRate != nil && *tickRate > 0 {
-			allowance = uint64(*tickRate * 0.001)
-		}
-		if uint64(-residual) <= allowance {
-			result.State = "ok"
-		} else {
-			result.State = "mismatch"
-		}
+	if compared.Delta != nil {
+		value := int64(*compared.Delta)
+		result.Unexplained = &value
+	} else if compared.Surplus != nil {
+		value := -int64(*compared.Surplus)
+		result.Unexplained = &value
 	}
 	return result
 }
@@ -954,6 +972,7 @@ func (g *Gateway) Metrics() MetricsView {
 		}
 	}
 	feeds := make([]FeedMetrics, 0, len(g.feedOrder))
+	windowEnd := time.Now().UTC()
 	statsCopy := make(map[string]source.StreamStats)
 	g.statsMu.Lock()
 	for feedID, item := range g.statsLast {
@@ -976,7 +995,8 @@ func (g *Gateway) Metrics() MetricsView {
 			captureFeedCount++
 			stat := statsCopy[feedID]
 			sentAt, ingestedAt, intervalMS, tickRate := samplingFields(stat, snapshot, offered, time.Since(g.startedAt))
-			rec := reconcileFeed(offered, runState, snapshot, sentAt, ingestedAt, intervalMS, tickRate)
+			scope := reconciliation.Scope{Interface: interfaceFor(g.cfg, feedID), FilterHash: "", Direction: "forward", WindowStart: g.startedAt, WindowEnd: windowEnd, SamplingInterval: intervalFromMS(intervalMS)}
+			rec := reconcileFeed(offered, runState, snapshot, sentAt, ingestedAt, intervalMS, tickRate, scope, scope)
 			switch rec.State {
 			case "mismatch":
 				state = "mismatch"
@@ -1012,7 +1032,8 @@ func (g *Gateway) Metrics() MetricsView {
 			} else {
 				stat := statsCopy[feedID]
 				sentAt, ingestedAt, intervalMS, tickRate := samplingFields(stat, snapshot, *offeredForFeeds, time.Since(g.startedAt))
-				rec := reconcileFeed(*offeredForFeeds, runState, snapshot, sentAt, ingestedAt, intervalMS, tickRate)
+				scope := reconciliation.Scope{Interface: interfaceFor(g.cfg, feedID), FilterHash: "", Direction: "forward", WindowStart: g.startedAt, WindowEnd: windowEnd, SamplingInterval: intervalFromMS(intervalMS)}
+				rec := reconcileFeed(*offeredForFeeds, runState, snapshot, sentAt, ingestedAt, intervalMS, tickRate, scope, scope)
 				feedRec = &rec
 			}
 		}

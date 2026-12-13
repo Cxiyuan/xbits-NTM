@@ -53,38 +53,72 @@ def evaluate(
     end: dict[str, Any],
     *,
     offered_override: int | None,
+    tx_count: int | None,
+    mode: str,
     criterion: str,
     offered_source: str,
+    tx_source: str,
     senders_sha256: str | None,
     window_start: str | None,
     window_end: str | None,
+    tx_window_start: str | None,
+    tx_window_end: str | None,
 ) -> dict[str, Any]:
-    reasons: list[str] = []
     details: dict[str, Any] = {
         "criterion": criterion,
         "offered_source": offered_source,
+        "tx_source": tx_source,
         "senders_sha256": senders_sha256,
         "state": "incomplete",
     }
+    if not window_start or not window_end:
+        details["reason"] = "window_start/window_end are required; no fallback to generated_at"
+        return details
     try:
         start_at = parse_time(start.get("generated_at"))
         end_at = parse_time(end.get("generated_at"))
+        window_seconds = (parse_time(window_end) - parse_time(window_start)).total_seconds()
     except ValueError as exc:
-        details["reason"] = f"generated_at is invalid: {exc}"
+        details["reason"] = f"timestamp is invalid: {exc}"
         return details
     if end_at < start_at:
         details["reason"] = "generated_at is not monotonic"
         return details
-    window_seconds = (end_at - start_at).total_seconds()
-    if window_start and window_end:
-        try:
-            window_seconds = (parse_time(window_end) - parse_time(window_start)).total_seconds()
-        except ValueError as exc:
-            details["reason"] = f"window marker is invalid: {exc}"
+    if window_seconds <= 0:
+        details["reason"] = "window markers are not ordered"
+        return details
+    details.update(
+        {
+            "window_seconds": window_seconds,
+            "start_generated_at": start.get("generated_at"),
+            "end_generated_at": end.get("generated_at"),
+            "window_start": window_start,
+            "window_end": window_end,
+        }
+    )
+
+    tx_measured = mode == "live"
+    details.update({"mode": mode, "tx_source": tx_source, "tx_measured": tx_measured})
+    if tx_count is None or not tx_source or not tx_window_start or not tx_window_end:
+        details["reason"] = "boundary_evidence_missing: tx count/source/window is required"
+        return details
+    if tx_window_start != window_start or tx_window_end != window_end:
+        details["reason"] = "boundary_evidence_missing: tx window differs from offered window"
+        return details
+    if mode == "replay":
+        if tx_source != "replay_injector":
+            details["reason"] = "mode/source mismatch: replay requires tx_source=replay_injector"
             return details
-    details["window_seconds"] = window_seconds
-    details["start_generated_at"] = start.get("generated_at")
-    details["end_generated_at"] = end.get("generated_at")
+    elif mode == "live":
+        if tx_source == "replay_injector":
+            details["reason"] = "mode/source mismatch: live cannot use replay_injector"
+            return details
+        if tx_source != "senders.actual.json":
+            details["reason"] = "mode/source mismatch: live requires senders.actual.json"
+            return details
+    else:
+        details["reason"] = f"invalid mode {mode!r}"
+        return details
 
     capture_obj = end.get("capture", {})
     reconciliation = capture_obj.get("reconciliation", {})
@@ -103,6 +137,13 @@ def evaluate(
             return details
         if role != "capture":
             continue
+        if feed.get("state") not in {"READY", "DEGRADED"}:
+            details["reason"] = f"feed {feed_id} state is {feed.get('state')!r}, not READY/DEGRADED"
+            return details
+        for key in ("n_received", "n_ingested", "ring_drops", "feed_queue_drops"):
+            if not isinstance(feed.get(key), int) or isinstance(feed.get(key), bool):
+                details["reason"] = f"feed {feed_id}.{key} is unknown"
+                return details
         capture_feeds.append(feed_id)
         begin = start_feeds.get(feed_id)
         if begin is None:
@@ -127,6 +168,9 @@ def evaluate(
     if (end_at - start_at).total_seconds() * 1000 < QUIESCE_MIN_INTERVAL_MS:
         details["reason"] = "quiesce interval is shorter than 150 ms"
         return details
+    if criterion == "loss_0.1pct" and window_seconds < MIN_WINDOW_SECONDS:
+        details["reason"] = "loss_0.1pct requires a window of at least 60 s"
+        return details
 
     offered = offered_override
     if offered is None:
@@ -134,49 +178,38 @@ def evaluate(
     if offered is None:
         details["reason"] = "n_sent/offered is null; use --offered for live capture"
         return details
-    if criterion == "loss_0.1pct" and window_seconds < MIN_WINDOW_SECONDS:
-        details["reason"] = "loss_0.1pct requires a window of at least 60 s"
-        return details
+    details.update({"offered": offered, "tx": tx_count})
 
-    tolerance_ms = ZERO_LOSS_TOL_MS if criterion == "zero_loss" else ACCEPTANCE_TOL_MS
-    tolerance_packets = 0
-    if criterion == "loss_0.1pct" and window_seconds > 0:
-        tolerance_packets = int(offered / window_seconds * (tolerance_ms / 1000.0))
-    details.update(
-        {
-            "offered": offered,
-            "tolerance_ms": tolerance_ms,
-            "tolerance_packets": tolerance_packets,
-            "tolerance_fraction": (
-                tolerance_packets / offered if offered > 0 else None
-            ),
-            "pairing_tol_ms": PAIRING_TOL_MS,
-        }
-    )
-
-    unexplained_total = 0
     feed_results: list[dict[str, Any]] = []
+    state = "ok"
     for feed_id in capture_feeds:
         feed = end_feeds[feed_id]
+        rec = feed.get("reconciliation") or {}
+        tick = rec.get("tick_send_rate_fps") if isinstance(rec, dict) else None
+        if not isinstance(tick, (int, float)) or isinstance(tick, bool) or tick <= 0:
+            details["reason"] = f"feed {feed_id}: tick_rate_unavailable"
+            return details
         n_received = int(feed.get("n_received", 0))
         n_ingested = int(feed.get("n_ingested", 0))
         ring_drops = int(feed.get("ring_drops", 0))
         queue_drops = int(feed.get("feed_queue_drops", 0))
-        rx_minus_offered = n_received - int(offered)
+        allowance = int(float(tick) * (SURPLUS_TOL_MS / 1000.0))
         unexplained = int(offered) - n_ingested - ring_drops - queue_drops
-        state = "ok"
-        surplus_ms = None
-        allowance_packets = None
-        if unexplained > 0:
-            state = "mismatch"
-        elif unexplained < 0:
-            surplus_packets = -unexplained
-            if offered > 0 and window_seconds > 0:
-                send_rate = offered / window_seconds
-                allowance_packets = int(send_rate * (SURPLUS_TOL_MS / 1000.0))
-                surplus_ms = surplus_packets / send_rate * 1000.0 if send_rate > 0 else None
-            if surplus_ms is None or surplus_ms > SURPLUS_TOL_MS:
-                state = "mismatch"
+        deficit = max(0, int(offered) - n_ingested)
+        rx_minus_offered = n_received - int(offered)
+        tx_minus_offered = tx_count - int(offered)
+        rx_minus_tx = n_received - tx_count
+        feed_state = "ok"
+        # Acceptance deficit gate (integer comparison, no float).
+        if criterion == "zero_loss":
+            deficit_ok = deficit == 0
+        else:
+            deficit_ok = deficit * 1000 <= int(offered)
+        # Reconciliation gate: positive residual is always mismatch; a negative
+        # residual is surplus and is allowed only within the tick allowance.
+        residual_ok = not (unexplained > 0) and not (unexplained < 0 and -unexplained > allowance)
+        if not deficit_ok or not residual_ok:
+            feed_state = "mismatch"
         feed_results.append(
             {
                 "feed_id": feed_id,
@@ -187,41 +220,46 @@ def evaluate(
                 "ring_drops": ring_drops,
                 "feed_queue_drops": queue_drops,
                 "rx_minus_offered": rx_minus_offered,
+                "tx_minus_offered": tx_minus_offered,
+                "rx_minus_tx": rx_minus_tx,
                 "unexplained": unexplained,
+                "deficit": deficit,
+                "loss_ratio": deficit / offered if offered > 0 else None,
+                "tick_send_rate_fps": tick,
                 "feed_surplus": -unexplained if unexplained < 0 else 0,
-                "feed_surplus_allowance": allowance_packets,
-                "surplus_ms": surplus_ms,
-                "state": state,
+                "feed_surplus_allowance": allowance,
+                "state": feed_state,
             }
         )
-        unexplained_total += max(0, unexplained)
-        if state == "mismatch":
-            reasons.append(f"feed {feed_id} reconciliation mismatch")
+        if feed_state == "mismatch":
+            state = "mismatch"
+    boundary_anomaly = any(item["rx_minus_tx"] > 0 for item in feed_results)
     details["feeds"] = feed_results
+    scalar_boundary = len(feed_results) == 1
     details["boundary_evidence"] = {
-        "rx_minus_offered": sum(item["rx_minus_offered"] for item in feed_results),
-        "tx_minus_offered": None,
-        "rx_minus_tx": None,
+        "rx_minus_offered": feed_results[0]["rx_minus_offered"] if scalar_boundary else None,
+        "tx_minus_offered": feed_results[0]["tx_minus_offered"] if scalar_boundary else None,
+        "rx_minus_tx": feed_results[0]["rx_minus_tx"] if scalar_boundary else None,
+        "feed_rx_minus_offered": {item["feed_id"]: item["rx_minus_offered"] for item in feed_results},
+        "feed_tx_minus_offered": {item["feed_id"]: item["tx_minus_offered"] for item in feed_results},
+        "feed_rx_minus_tx": {item["feed_id"]: item["rx_minus_tx"] for item in feed_results},
         "feed_residuals": {item["feed_id"]: item["unexplained"] for item in feed_results},
         "feed_surplus": {item["feed_id"]: item["feed_surplus"] for item in feed_results},
         "feed_surplus_allowance": {item["feed_id"]: item["feed_surplus_allowance"] for item in feed_results},
-        "boundary_anomaly": False,
+        "boundary_anomaly": boundary_anomaly,
+        "tx_measured": tx_measured,
+        "tx_minus_offered_note": None if tx_measured else "declared, not measured",
     }
-    if not feed_results:
-        details["reason"] = "no capture feed results"
-        return details
-    if any(item["state"] == "mismatch" for item in feed_results):
+    details["unexplained"] = sum(max(0, item["unexplained"]) for item in feed_results)
+    if boundary_anomaly:
+        details["state"] = "incomplete"
+        details["reason"] = "boundary_anomaly: rx greater than tx"
+    elif state == "mismatch":
         details["state"] = "mismatch"
-        details["unexplained"] = unexplained_total
-        details["reason"] = "; ".join(reasons)
-        return details
-    if unexplained_total > tolerance_packets:
-        details["state"] = "mismatch"
-        details["unexplained"] = unexplained_total
-        details["reason"] = "unexplained exceeds acceptance tolerance"
-        return details
-    details["state"] = "ok"
-    details["unexplained"] = 0
+        details["reason"] = "deficit/surplus acceptance failed"
+    else:
+        # Required observations are present and all feed gates passed.
+        details["state"] = "ok"
     return details
 
 
@@ -231,6 +269,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--end", required=True, type=Path)
     parser.add_argument("--offered", type=int, help="external offered count, e.g. generator N_sent for live capture")
     parser.add_argument("--offered-source", default="metrics")
+    parser.add_argument("--mode", choices=("live", "replay"), required=True)
+    parser.add_argument("--tx", type=int, help="tx Actual from senders.actual.json or replay declarer")
+    parser.add_argument("--tx-source", default="")
+    parser.add_argument("--tx-window-start")
+    parser.add_argument("--tx-window-end")
     parser.add_argument("--senders-sha256")
     parser.add_argument("--window-start")
     parser.add_argument("--window-end")
@@ -249,26 +292,37 @@ def main(argv: list[str] | None = None) -> int:
     except (OSError, ValueError, json.JSONDecodeError) as exc:
         print(f"incomplete: cannot load metrics: {exc}", file=sys.stderr)
         return 2
+    if not args.window_start or not args.window_end:
+        print("incomplete: --window-start and --window-end are required", file=sys.stderr)
+        return 2
     result = evaluate(
         start,
         end,
         offered_override=args.offered,
+        tx_count=args.tx,
+        mode=args.mode,
         criterion=args.criterion,
         offered_source=args.offered_source if args.offered is not None else "metrics",
+        tx_source=args.tx_source,
         senders_sha256=args.senders_sha256,
         window_start=args.window_start,
         window_end=args.window_end,
+        tx_window_start=args.tx_window_start,
+        tx_window_end=args.tx_window_end,
     )
     if args.evidence_out:
         evidence = dict(result.get("boundary_evidence", {}))
         evidence["state"] = result["state"]
         evidence["criterion"] = result.get("criterion")
+        evidence["mode"] = result.get("mode")
+        evidence["tx_source"] = result.get("tx_source")
+        evidence["tx_measured"] = result.get("tx_measured")
         Path(args.evidence_out).write_text(json.dumps(evidence, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     if args.json:
         print(json.dumps(result, indent=2, sort_keys=True))
     else:
         print(f"state={result['state']}")
-        for key in ("criterion", "offered", "offered_source", "senders_sha256", "window_seconds", "tolerance_ms", "tolerance_packets", "unexplained", "reason"):
+        for key in ("criterion", "offered", "offered_source", "senders_sha256", "window_seconds", "unexplained", "reason"):
             if key in result:
                 print(f"{key}={result[key]}")
         for feed in result.get("feeds", []):
