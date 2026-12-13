@@ -169,16 +169,41 @@ class CheckerFixtures(unittest.TestCase):
         start = metrics(n_sent=100000, received=99899, ingested=99899, ring=100)
         self.run_case("deficit 0.1% + 1", *pair(start), "mismatch", tx=99899)
 
-    def test_multi_feed_copies_do_not_trigger_sum_anomaly(self):
+    def test_four_full_copies_subtract_all_offered_populations(self):
         start = metrics(n_sent=1000, received=1000, ingested=1000)
         for index in range(2, 5):
             feed = copy.deepcopy(start["feeds"][0])
             feed["feed_id"] = f"capture-{index}"
             start["feeds"].append(feed)
-        result = self.run_case("multi-feed copies", *pair(start), "ok", tx=1000)
-        self.assertFalse(result["boundary_evidence"]["boundary_anomaly"])
-        self.assertIsNone(result["boundary_evidence"]["rx_minus_offered"])
-        self.assertEqual(result["boundary_evidence"]["feed_rx_minus_offered"]["suricata"], 0)
+        result = self.run_case("four full copies", *pair(start), "ok", tx=1000)
+        boundary = result["boundary_evidence"]
+        self.assertEqual(result["copies"], 4)
+        self.assertEqual(boundary["rx_minus_offered"], 0)
+        self.assertEqual(boundary["rx_minus_tx"], 0)
+        self.assertFalse(boundary["boundary_anomaly"])
+        self.assertNotIn("feed_rx_minus_offered", boundary)
+
+    def test_four_quarter_copies_are_deficit_not_surplus(self):
+        start = metrics(n_sent=1000, received=250, ingested=250)
+        for index in range(2, 5):
+            feed = copy.deepcopy(start["feeds"][0])
+            feed["feed_id"] = f"capture-{index}"
+            start["feeds"].append(feed)
+        result = self.run_case("four quarter copies", *pair(start), "mismatch", tx=1000)
+        self.assertEqual(result["boundary_evidence"]["rx_minus_offered"], -3000)
+        self.assertTrue(all(feed["rx_minus_tx"] < 0 for feed in result["feeds"]))
+
+    def test_one_feed_rx_over_tx_is_anomaly_even_if_others_ok(self):
+        start = metrics(n_sent=1000, received=1001, ingested=1001)
+        result = self.run_case("one feed rx>tx", *pair(start), "incomplete", tx=1000)
+        self.assertTrue(result["boundary_evidence"]["boundary_anomaly"])
+
+    def test_zero_copies_is_incomplete_without_top_level(self):
+        start = metrics(n_sent=1000, received=1000, ingested=1000)
+        start["feeds"] = [start["feeds"][1]]
+        result = self.run_case("zero copies", *pair(start), "incomplete", tx=1000)
+        self.assertEqual(result["copies"], 0)
+        self.assertNotIn("boundary_evidence", result)
 
     def test_missing_tx_source_is_incomplete(self):
         start, end = pair(metrics())
@@ -260,6 +285,7 @@ class CheckerFixtures(unittest.TestCase):
             start_path = Path(tmp) / "start.json"
             end_path = Path(tmp) / "end.json"
             evidence_path = Path(tmp) / "acceptance-boundary-evidence.json"
+            by_feed_path = Path(tmp) / "boundary-by-feed.json"
             start_path.write_text(json.dumps(start))
             end_path.write_text(json.dumps(end))
             code = main([
@@ -271,6 +297,7 @@ class CheckerFixtures(unittest.TestCase):
                 "--tx-window-start", "2026-12-13T00:00:00Z",
                 "--tx-window-end", "2026-12-13T00:01:00Z",
                 "--evidence-out", str(evidence_path),
+                "--boundary-by-feed-out", str(by_feed_path),
             ])
             self.assertEqual(code, 0)
             evidence = json.loads(evidence_path.read_text())
@@ -281,6 +308,56 @@ class CheckerFixtures(unittest.TestCase):
             self.assertEqual(evidence["mode"], "live")
             self.assertEqual(evidence["tx_source"], "senders.actual.json")
             self.assertTrue(evidence["tx_measured"])
+            sums = (Path(tmp) / "SHA256SUMS").read_text().splitlines()
+            covered = {line.split("  ", 1)[1] for line in sums}
+            self.assertIn("acceptance-boundary-evidence.json", covered)
+            self.assertIn("boundary-by-feed.json", covered)
+            by_feed = json.loads(by_feed_path.read_text())
+            self.assertEqual(by_feed["copies"], 1)
+            self.assertEqual(by_feed["offered"], 600000)
+            self.assertEqual(by_feed["tx"], 600005)
+            entry = by_feed["feeds"][0]
+            for key in (
+                "feed_id", "n_received", "n_ingested", "offered", "tx", "copies",
+                "rx_minus_offered_i", "tx_minus_offered", "tx_minus_offered_scope",
+                "rx_minus_tx_i", "residual_i", "surplus_i", "allowance_i", "state",
+            ):
+                self.assertIn(key, entry)
+            self.assertEqual(entry["tx_minus_offered_scope"], "source")
+
+    def test_incomplete_still_writes_sidecar_and_sha256sums(self):
+        start = metrics()
+        end = copy.deepcopy(start)
+        end["generated_at"] = "2026-12-13T00:01:00Z"
+        with tempfile.TemporaryDirectory() as tmp:
+            start_path = Path(tmp) / "start.json"
+            end_path = Path(tmp) / "end.json"
+            evidence_path = Path(tmp) / "acceptance-boundary-evidence.json"
+            by_feed_path = Path(tmp) / "boundary-by-feed.json"
+            start_path.write_text(json.dumps(start))
+            end_path.write_text(json.dumps(end))
+            code = main([
+                "--start", str(start_path), "--end", str(end_path),
+                "--criterion", "loss_0.1pct", "--mode", "live",
+                "--tx-source", "senders.actual.json",
+                "--window-start", "2026-12-13T00:00:00Z",
+                "--window-end", "2026-12-13T00:01:00Z",
+                "--tx-window-start", "2026-12-13T00:00:00Z",
+                "--tx-window-end", "2026-12-13T00:01:00Z",
+                "--evidence-out", str(evidence_path),
+                "--boundary-by-feed-out", str(by_feed_path),
+            ])
+            self.assertEqual(code, 2)
+            self.assertTrue(evidence_path.exists())
+            self.assertTrue(by_feed_path.exists())
+            by_feed = json.loads(by_feed_path.read_text())
+            self.assertEqual(by_feed["state"], "incomplete")
+            self.assertIn("copies", by_feed)
+            self.assertIn("feeds", by_feed)
+            sums = (Path(tmp) / "SHA256SUMS").read_text().splitlines()
+            covered = {line.split("  ", 1)[1] for line in sums}
+            self.assertIn("acceptance-boundary-evidence.json", covered)
+            self.assertIn("boundary-by-feed.json", covered)
 
     def test_checker_requires_criterion_and_writes_no_evidence(self):
         start = metrics()
