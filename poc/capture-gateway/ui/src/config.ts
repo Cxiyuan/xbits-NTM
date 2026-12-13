@@ -35,3 +35,10 @@ export function selectNavKey(pathname: string): string {
   }
   return best;
 }
+
+/**
+ * CSS-variable namespace must match the key baked into the imported
+ * `antd/dist/antd.css` build artifact, otherwise zeroRuntime styles resolve
+ * against undefined `--ant-*` variables.
+ */
+export const ANTD_CSS_VAR_KEY = 'css-var-_R_0_';

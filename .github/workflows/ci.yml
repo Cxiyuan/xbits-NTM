@@ -301,10 +301,6 @@ jobs:
         working-directory: poc/capture-gateway/ui
         run: npm run check:size
 
-      - name: Scan build output for external references and inline styles
-        working-directory: poc/capture-gateway/ui
-        run: npm run check:scan
-
       - name: Generate SBOM
         working-directory: poc/capture-gateway/ui
         run: npm run sbom
@@ -312,6 +308,12 @@ jobs:
       - name: Check dependency licenses
         working-directory: poc/capture-gateway/ui
         run: npm run check:licenses
+
+      # Runs last so every other gate reports before the documented third-party
+      # URL block stops the job; it must not be bypassed or stripped.
+      - name: Scan build output for external references and inline styles
+        working-directory: poc/capture-gateway/ui
+        run: npm run check:scan
 
       - name: Package frontend build artifact
         working-directory: poc/capture-gateway/ui

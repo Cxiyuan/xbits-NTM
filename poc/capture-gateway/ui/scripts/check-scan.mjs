@@ -11,10 +11,11 @@
  *    relative URLs when no document location is available. It is a loopback
  *    identifier, never a remote host.
  *
- * Every other absolute address is reported with its file, byte offset and the
- * line snippet. Third-party documentation links (react.dev, reactrouter.com,
- * github.com, …) are not stripped from the bundle: if one appears, CI fails
- * and the owning dependency must be reported for a decision.
+ * Every other absolute address is reported with its file, byte offset, the
+ * line snippet, and — when it is a known upstream documentation link — the
+ * owning dependency. Third-party documentation links (react.dev,
+ * reactrouter.com, github.com, …) are not stripped from the bundle: if one
+ * appears, CI fails and the attribution below is reported for a decision.
  *
  * The same pass reports runtime inline-style writes in dist/*.js
  * (`setAttribute("style")`, `setAttribute('style')`, `.cssText`). Under
@@ -41,6 +42,33 @@ const INLINE_STYLE_PATTERNS = [
   { label: "setAttribute('style'", pattern: /setAttribute\('style'/g },
   { label: '.cssText', pattern: /\.cssText/g },
 ];
+
+/**
+ * Upstream documentation links that are intentionally not rewritten. Each one
+ * fails the scan until the coordinator decides whether the owning dependency is
+ * acceptable; the tag keeps the CI output attributable without erasing bytes.
+ */
+const VENDOR_DOCUMENTATION_ATTRIBUTION = [
+  {
+    prefix: 'https://react.dev/errors/',
+    dependency: 'react-dom@19.3.1 (production error URLs)',
+  },
+  {
+    prefix: 'https://reactrouter.com/en/main/',
+    dependency: 'react-router@7.18.7 (router configuration error URLs)',
+  },
+  {
+    prefix: 'https://github.com/ungap/url-search-params',
+    dependency: 'react-router@7.18.7 (bundled @ungap/url-search-params notice)',
+  },
+];
+
+function attributeUrl(url) {
+  return (
+    VENDOR_DOCUMENTATION_ATTRIBUTION.find((entry) => url.startsWith(entry.prefix))
+      ?.dependency ?? null
+  );
+}
 
 const violations = [];
 const cspStringViolations = [];
@@ -74,7 +102,9 @@ function scanFile(relativePath) {
       ALLOWED_URL_PREFIXES.some((prefix) => url.startsWith(prefix)) ||
       LOOPBACK_URL.test(url);
     if (!allowed) {
-      record(`external URL ${url}`, match.index ?? 0);
+      const dependency = attributeUrl(url);
+      const owner = dependency === null ? '' : ` [dependency: ${dependency}]`;
+      record(`external URL ${url}${owner}`, match.index ?? 0);
     }
   }
 
@@ -118,9 +148,15 @@ if (!statSync(DIST_DIR, { throwIfNoEntry: false })?.isDirectory()) {
   fail('dist/ is missing; run `npm run build` first');
 }
 
-const files = collectFiles(DIST_DIR).sort();
+// Scan web assets only. Generated reports and packaging inputs (SBOM,
+// size report, manifest, SHA256SUMS, tar.zst) contain registry/package URLs
+// that are not loaded by the browser and are validated by their own gates.
+const SCANNABLE_EXTENSIONS = new Set(['.html', '.js', '.mjs', '.css', '.svg']);
+const files = collectFiles(DIST_DIR)
+  .filter((file) => SCANNABLE_EXTENSIONS.has(path.extname(file)))
+  .sort();
 if (files.length === 0) {
-  fail('dist/ does not contain any build output');
+  fail('dist/ does not contain any scannable web assets');
 }
 
 for (const file of files) {

@@ -3,6 +3,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { ConfigProvider } from 'antd';
 import { RouterProvider, createMemoryRouter } from 'react-router';
 import { appRoutes } from '../routes';
+import { ANTD_CSS_VAR_KEY } from '../config';
 import type { UiSessionPayload } from '../auth/sessionStore';
 
 /** Test double for the UiSession payload the gateway returns on login. */
@@ -22,7 +23,7 @@ export function renderApp(initialEntry: string) {
     },
   });
   const view = render(
-    <ConfigProvider theme={{ zeroRuntime: true }}>
+    <ConfigProvider theme={{ zeroRuntime: true, cssVar: { key: ANTD_CSS_VAR_KEY } }}>
       <QueryClientProvider client={queryClient}>
         <RouterProvider router={router} />
       </QueryClientProvider>
