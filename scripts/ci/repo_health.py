@@ -536,8 +536,8 @@ def check_capture_contract() -> str:
     )
     if not isinstance(openapi, dict) or openapi.get("openapi") != "3.1.0":
         raise AssertionError("capture gateway OpenAPI must be 3.1.0")
-    if openapi.get("info", {}).get("version") != "0.3.0":
-        raise AssertionError("capture gateway OpenAPI must be 0.3.0")
+    if openapi.get("info", {}).get("version") != "0.3.3":
+        raise AssertionError("capture gateway OpenAPI must be 0.3.3")
     paths = openapi.get("paths", {})
     for required_path in (
         "/v1/capture",
@@ -576,9 +576,364 @@ def check_capture_contract() -> str:
         raise AssertionError("UI session must define renewal")
     history_policy = openapi.get("x-metrics-history-policy", {})
     if history_policy.get("probe_server_time_series") != "none":
-        raise AssertionError("capture gateway v0.3 must not advertise a server time series")
+        raise AssertionError("capture gateway v0.3.3 must not advertise a server time series")
     if "/v1/metrics/series" in paths:
-        raise AssertionError("capture gateway v0.3 must not expose a time-series endpoint")
+        raise AssertionError("capture gateway v0.3.3 must not expose a time-series endpoint")
+    counter_policy = openapi.get("x-counter-reconciliation-policy", {})
+    expected_counter_policy = {
+        "unknown_representation": "null",
+        "unknown_meaning": "not-observed-or-not-measurable",
+        "known_zero_representation": 0,
+        "companion_unknown_status_fields": "prohibited",
+        "equality_rule": "forbidden-to-substitute-n_received-for-n_sent",
+        "difference_attribution": (
+            "no-automatic-attribution-to-ring_drops-or-any-other-single-loss-bucket"
+        ),
+        "unexplained_difference": "reconciliation-mismatch-requires-investigation",
+        "product_verdict_fields": "prohibited",
+        "product_unknown_evaluation": "incomplete-computed-by-p1-harness-only",
+    }
+    for key, expected in expected_counter_policy.items():
+        if counter_policy.get(key) != expected:
+            raise AssertionError(f"counter reconciliation policy has invalid {key}")
+    nullable_count = openapi.get("components", {}).get("schemas", {}).get(
+        "NullableCount", {}
+    )
+    if nullable_count.get("type") != ["integer", "null"]:
+        raise AssertionError("NullableCount must allow integer or null")
+    if nullable_count.get("minimum") != 0:
+        raise AssertionError("NullableCount minimum must be zero")
+    source_policy = counter_policy.get("source_offered_provenance", {})
+    if source_policy.get("pcap_replay") != "pcap_file":
+        raise AssertionError("pcap offered-source provenance must be pcap_file")
+    if source_policy.get("mock") != "mock":
+        raise AssertionError("mock offered-source provenance must be mock")
+    if source_policy.get("af_packet_live") != "unavailable":
+        raise AssertionError("AF_PACKET live offered count must remain unavailable")
+    if source_policy.get("af_packet_tp_packets_as_offered") != "prohibited":
+        raise AssertionError("tp_packets must not be substituted for offered")
+    if source_policy.get("af_packet_live_harness_offer_override") != "--offered":
+        raise AssertionError("AF_PACKET acceptance must use the --offered harness input")
+    if (
+        counter_policy.get("observations", {})
+        .get("n_sent", {})
+        .get("pcap_multi_feed_value")
+        != "one-file-population-never-summed-per-feed"
+    ):
+        raise AssertionError("pcap offered count must be one file population")
+    feed_policy = counter_policy.get("per_feed", {})
+    if set(feed_policy.get("required_independent_counts", [])) != {
+        "n_received",
+        "n_ingested",
+        "ring_drops",
+        "feed_queue_drops",
+    }:
+        raise AssertionError("per-feed reconciliation counts are incomplete")
+    if feed_policy.get("offered_denominator") != "capture.n_sent":
+        raise AssertionError("per-feed reconciliation must use capture.n_sent")
+    if "capture.n_sent-minus-feed.n_ingested" not in feed_policy.get(
+        "unexplained_formula", ""
+    ):
+        raise AssertionError("per-feed unexplained formula is missing")
+    if feed_policy.get("negative_residual") != (
+        "bounded-surplus-ok-above-one-ms-mismatch-with-sampling-evidence"
+    ):
+        raise AssertionError("negative residuals must use the surplus policy")
+    if set(feed_policy.get("sample_evidence_fields", [])) != {
+        "sent_sampled_at",
+        "ingested_sampled_at",
+        "sample_interval_ms",
+        "tick_send_rate_fps",
+    }:
+        raise AssertionError("sampling evidence fields are incomplete")
+    rollup = counter_policy.get("capture_rollup", {})
+    if rollup.get("eligible_feed") != "role-capture":
+        raise AssertionError("capture rollup must include role=capture only")
+    if rollup.get("nonrunning_capture_feed_state") != "unknown":
+        raise AssertionError("non-running capture feeds must aggregate unknown")
+    if rollup.get("running_feed_states") != ["READY", "DEGRADED"]:
+        raise AssertionError("capture running-state mapping is incomplete")
+    if rollup.get("zero_running_capture_feeds_state") != "unknown":
+        raise AssertionError("zero running capture feeds must aggregate unknown")
+    if rollup.get("excluded_reconciliation_state") != "not_applicable":
+        raise AssertionError("non-capture feeds must be not_applicable")
+    harness = counter_policy.get("p1_harness_window", {})
+    if harness.get("alignment") != "run_marker-and-counter-epoch":
+        raise AssertionError("harness window must align run marker and epochs")
+    if harness.get("authoritative_clock") != "monotonic_ns":
+        raise AssertionError("harness must use monotonic_ns for window ordering")
+    if harness.get("profile_specific_boundary_policy") != "x-acceptance-verdict-policy":
+        raise AssertionError("harness must use the acceptance profile boundary policy")
+    if set(harness.get("incomplete_when", [])) != {
+        "profile-boundary-budget-exceeded",
+        "restart",
+        "counter_reset",
+        "run_state-not-complete-for-acceptance",
+        "required-count-null",
+        "rx-greater-than-tx",
+    }:
+        raise AssertionError("harness incomplete conditions are incomplete")
+
+    acceptance = openapi.get("x-acceptance-verdict-policy", {})
+    if acceptance.get("authority") != "p1-harness-only":
+        raise AssertionError("acceptance verdicts must be computed by the P1 harness")
+    deployment_profiles = openapi.get("x-deployment-profiles", {})
+    eight_p = deployment_profiles.get("8p", {})
+    if eight_p.get("status") != (
+        "legacy-code-only-unselectable-not-acceptance-required"
+    ):
+        raise AssertionError("8P must remain unselectable legacy code")
+    if eight_p.get("supported") is not False:
+        raise AssertionError("8P must not be listed as supported")
+    if eight_p.get("ui_selectable") is not False:
+        raise AssertionError("8P must not be UI-selectable")
+    if eight_p.get("production_deployment_baseline") is not False:
+        raise AssertionError("8P must not be a production deployment baseline")
+    if eight_p.get("acceptance_required") is not False:
+        raise AssertionError("8P must not require acceptance")
+    sixteen_p = deployment_profiles.get("16p", {})
+    if sixteen_p.get("status") != "production-and-acceptance-baseline":
+        raise AssertionError("16P must be the production and acceptance baseline")
+    if sixteen_p.get("production_deployment_baseline") is not True:
+        raise AssertionError("16P must be the production deployment baseline")
+    if sixteen_p.get("supported") is not True:
+        raise AssertionError("16P must be supported")
+    if sixteen_p.get("ui_selectable") is not True:
+        raise AssertionError("16P must be UI-selectable")
+    if sixteen_p.get("minimum") is not True:
+        raise AssertionError("16P must be the minimum profile")
+    if sixteen_p.get("acceptance_required") is not True:
+        raise AssertionError("16P acceptance must be required")
+    required_hardware = acceptance.get("deployment_profile", {})
+    if required_hardware.get("required") != "16p":
+        raise AssertionError("acceptance must require the 16P deployment profile")
+    if required_hardware.get("minimum_profile") != "16p":
+        raise AssertionError("16P must be the minimum deployment profile")
+    if [
+        required_hardware.get("cpu_vcpu"),
+        required_hardware.get("memory_gib"),
+        required_hardware.get("disk_gib"),
+    ] != [16, 32, 200]:
+        raise AssertionError("acceptance hardware must be 16C/32GiB/200GiB")
+    if required_hardware.get("excluded") != ["8p"]:
+        raise AssertionError("8P must be excluded from acceptance")
+    if required_hardware.get("excluded_result") != "incomplete-ineligible-profile":
+        raise AssertionError("ineligible deployment profiles must not produce verdicts")
+    if required_hardware.get("requested_profile_mutation_allowlist") != ["16p"]:
+        raise AssertionError("requested_profile writes must accept only 16p")
+    if required_hardware.get("legacy_read_values") != ["8p"]:
+        raise AssertionError("legacy read compatibility must be limited to 8p")
+    if required_hardware.get("unsupported_mutation_result") != (
+        "http-422-unsupported_profile"
+    ):
+        raise AssertionError("unsupported profile writes must return 422")
+    if required_hardware.get("unsupported_mutation_values") != ["8p", "auto"]:
+        raise AssertionError("8p and auto must be rejected as profile writes")
+    if required_hardware.get("ui_optional_profiles") != ["16p"]:
+        raise AssertionError("16P must be the only UI-selectable profile")
+    if acceptance.get("product_metrics_verdict_fields") != "prohibited":
+        raise AssertionError("product metrics must not expose acceptance verdict fields")
+    if acceptance.get("participating_feed_role") != "capture":
+        raise AssertionError("acceptance must evaluate capture-role feeds")
+    if acceptance.get("participating_feed_states") != ["READY", "DEGRADED"]:
+        raise AssertionError("acceptance capture feed states are incomplete")
+    loss_definition = acceptance.get("loss_definition", {})
+    if loss_definition.get("deficit_numerator") != (
+        "per-feed-max-zero-capture.n_sent-minus-feed.n_ingested"
+    ):
+        raise AssertionError("acceptance deficit numerator is invalid")
+    if loss_definition.get("known_drop_treatment") != (
+        "diagnostic-only-never-subtracted-from-acceptance-loss"
+    ):
+        raise AssertionError("known drops must not discount acceptance loss")
+    if loss_definition.get("negative_delivery_difference") != (
+        "surplus-policy-handles-without-automatic-failure"
+    ):
+        raise AssertionError("negative delivery difference must use surplus policy")
+    if loss_definition.get("aggregation") != "every-participating-feed-must-pass":
+        raise AssertionError("capture acceptance must not hide a failing feed")
+    surplus_policy = acceptance.get("surplus_policy", {})
+    if surplus_policy.get("positive_deficit") != "retain-original-mismatch-rule":
+        raise AssertionError("positive reconciliation deficits must retain mismatch")
+    if surplus_policy.get("surplus_magnitude") != "max-zero-minus-residual":
+        raise AssertionError("negative residual must be recorded as surplus magnitude")
+    if surplus_policy.get("surplus_window_ms") != 1:
+        raise AssertionError("surplus allowance must be one millisecond")
+    if surplus_policy.get("surplus_allowance_formula") != (
+        "floor-tick_send_rate_fps-times-0.001"
+    ):
+        raise AssertionError("surplus allowance formula is incorrect")
+    if surplus_policy.get("expected_allowance_at_1_488_mpps_frames") != 1488:
+        raise AssertionError("1.488 Mpps surplus allowance must be 1,488 frames")
+    if surplus_policy.get("within_allowance") != (
+        "record-surplus-and-product-state-ok"
+    ):
+        raise AssertionError("bounded surplus must be recorded without mismatch")
+    if surplus_policy.get("above_allowance") != "product-state-mismatch":
+        raise AssertionError("above-allowance surplus must be mismatch")
+    if surplus_policy.get("tick_send_rate_null") != "unknown":
+        raise AssertionError("missing send rate must leave surplus accounting unknown")
+    boundary_evidence = acceptance.get("boundary_counter_evidence", {})
+    if boundary_evidence.get("required_signed_differences") != [
+        "rx_minus_offered",
+        "tx_minus_offered",
+        "rx_minus_tx",
+    ]:
+        raise AssertionError("all three signed boundary differences are required")
+    if boundary_evidence.get("signed_values_must_be_in_evidence") is not True:
+        raise AssertionError("signed boundary differences must be retained as evidence")
+    if boundary_evidence.get("required_evidence_fields") != [
+        "rx_minus_offered",
+        "tx_minus_offered",
+        "rx_minus_tx",
+        "feed_residuals",
+        "feed_surplus",
+        "feed_surplus_allowance",
+        "boundary_anomaly",
+    ]:
+        raise AssertionError("acceptance boundary evidence fields are incomplete")
+    if boundary_evidence.get("evidence_schema") != (
+        "#/components/schemas/AcceptanceBoundaryEvidence"
+    ):
+        raise AssertionError("acceptance boundary evidence schema reference is invalid")
+    if boundary_evidence.get("null_difference_result") != "incomplete":
+        raise AssertionError("missing signed boundary evidence must be incomplete")
+    if boundary_evidence.get("rx_gt_tx", {}).get("record") != "boundary_anomaly":
+        raise AssertionError("RX greater than TX must record boundary_anomaly")
+    if boundary_evidence.get("rx_gt_tx", {}).get("result") != "incomplete":
+        raise AssertionError("RX greater than TX must be incomplete")
+    profiles = acceptance.get("profiles", {})
+    bounded_loss = profiles.get("loss_0.1pct", {})
+    if bounded_loss.get("window_duration_min_ms") != 60000:
+        raise AssertionError("loss_0.1pct requires a window of at least 60 seconds")
+    if bounded_loss.get("pair_alignment_error_budget_ms") != 10:
+        raise AssertionError("loss_0.1pct must use a 10 ms alignment budget")
+    if bounded_loss.get("max_delivery_deficit_ratio") != 0.001:
+        raise AssertionError("loss_0.1pct threshold must be 0.001")
+    if bounded_loss.get("max_delivery_deficit_percent") != 0.1:
+        raise AssertionError("loss_0.1pct percent threshold must be 0.1")
+    zero_loss = profiles.get("zero_loss", {})
+    if zero_loss.get("boundary") != "drain-complete":
+        raise AssertionError("zero_loss must use a drain-complete boundary")
+    if zero_loss.get("pair_alignment_error_budget_ms") != 0:
+        raise AssertionError("zero_loss must use a zero alignment budget")
+    if zero_loss.get("max_delivery_deficit_frames") != 0:
+        raise AssertionError("zero_loss must allow no delivery deficit")
+    if zero_loss.get("bounded_surplus") != "record-and-remain-eligible":
+        raise AssertionError("zero_loss must record bounded surplus without failing")
+    if set(zero_loss.get("drain_conditions", [])) != {
+        "source-quiescent",
+        "every-participating-feed-queue-depth-zero",
+        "final-packet-statistics-read",
+        "no-restart-or-counter-reset",
+    }:
+        raise AssertionError("zero_loss drain conditions are incomplete")
+    control_pairing = acceptance.get("control_plane_pairing", {})
+    if control_pairing.get("pair_alignment_error_budget_ms") != 100:
+        raise AssertionError("control-plane pairing must retain the 100 ms bound")
+    if control_pairing.get("acceptance_eligible") is not False:
+        raise AssertionError("100 ms control-plane pairing must not be acceptance-eligible")
+    if any(
+        profile.get("pair_alignment_error_budget_ms") == 100
+        for profile in profiles.values()
+    ):
+        raise AssertionError("acceptance profiles must not use the 100 ms control bound")
+    schemas = openapi.get("components", {}).get("schemas", {})
+    metrics = schemas.get("Metrics", {})
+    if metrics.get("properties", {}).get("schema_version", {}).get("const") != 2:
+        raise AssertionError("metrics schema_version must be 2")
+    boundary_schema = schemas.get("AcceptanceBoundaryEvidence", {})
+    if set(boundary_schema.get("required", [])) != {
+        "rx_minus_offered",
+        "tx_minus_offered",
+        "rx_minus_tx",
+        "feed_residuals",
+        "feed_surplus",
+        "feed_surplus_allowance",
+        "boundary_anomaly",
+    }:
+        raise AssertionError("AcceptanceBoundaryEvidence fields are incomplete")
+    metrics_required = set(metrics.get("required", []))
+    for field in ("monotonic_ns", "snapshot_seq"):
+        if field not in metrics_required:
+            raise AssertionError(f"metrics schema is missing {field}")
+    capture_required = set(
+        metrics.get("properties", {}).get("capture", {}).get("required", [])
+    )
+    for field in (
+        "run_marker",
+        "offered_source",
+        "counter_epoch",
+        "window_started_at",
+        "source_total_frames",
+        "n_sent",
+        "n_received",
+        "n_ingested",
+        "ring_drops",
+        "feed_queue_drops",
+        "truncated_by_snaplen",
+        "malformed_decode",
+        "reconciliation",
+    ):
+        if field not in capture_required:
+            raise AssertionError(f"metrics capture is missing {field}")
+    feed_schema = (
+        metrics.get("properties", {})
+        .get("feeds", {})
+        .get("items", {})
+    )
+    feed_required = set(feed_schema.get("required", []))
+    for field in (
+        "role",
+        "state",
+        "counter_epoch",
+        "n_received",
+        "n_ingested",
+        "ring_drops",
+        "feed_queue_drops",
+        "reconciliation",
+    ):
+        if field not in feed_required:
+            raise AssertionError(f"metrics feed is missing {field}")
+    if schemas.get("OfferedSource", {}).get("enum") != [
+        "pcap_file",
+        "mock",
+        "unavailable",
+    ]:
+        raise AssertionError("offered_source enum is incomplete")
+    if schemas.get("CounterRunState", {}).get("enum") != [
+        "complete",
+        "partial",
+        "failed",
+    ]:
+        raise AssertionError("run_state enum is incomplete")
+    feed_reconciliation = schemas.get("FeedReconciliation", {})
+    if set(feed_reconciliation.get("required", [])) != {
+        "state",
+        "unexplained",
+        "counter_reset",
+        "sent_sampled_at",
+        "ingested_sampled_at",
+        "sample_interval_ms",
+        "tick_send_rate_fps",
+    }:
+        raise AssertionError("feed reconciliation evidence fields are incomplete")
+    capture_reconciliation = schemas.get("CaptureReconciliation", {})
+    if set(capture_reconciliation.get("required", [])) != {
+        "state",
+        "unexplained",
+        "run_state",
+        "counter_reset",
+    }:
+        raise AssertionError("capture reconciliation fields are incomplete")
+    for schema_name in ("CaptureStatus", "AppliedConfig"):
+        profile_properties = schemas.get(schema_name, {}).get("properties", {})
+        requested = profile_properties.get("requested_profile", {})
+        effective = profile_properties.get("effective_profile", {})
+        if requested.get("enum") != ["16p", "8p"]:
+            raise AssertionError(f"{schema_name} requested_profile enum is invalid")
+        if effective.get("enum") != ["16p", "8p", "disabled"]:
+            raise AssertionError(f"{schema_name} effective_profile enum is invalid")
     fixture_policy = openapi.get("x-ui-fixture-policy", {})
     if fixture_policy.get("consumer") != "tester-only":
         raise AssertionError("UI contract fixtures must be tester-owned outputs")
@@ -591,7 +946,24 @@ def check_capture_contract() -> str:
         raise AssertionError("v0.3 UI TLS must terminate at capture-gateway")
     if tls_policy.get("non_loopback_plain_http") != "forbidden":
         raise AssertionError("non-loopback plaintext UI must be forbidden")
+    ui_runtime = openapi.get("x-ui-runtime-policy", {})
+    csp = ui_runtime.get("content_security_policy", "")
+    for directive in (
+        "default-src 'none'",
+        "script-src 'self'",
+        "style-src 'self'",
+        "style-src-attr 'none'",
+        "connect-src 'self'",
+        "frame-ancestors 'none'",
+    ):
+        if directive not in csp:
+            raise AssertionError(f"UI CSP is missing {directive}")
+    if "unsafe-inline" in csp or "unsafe-eval" in csp:
+        raise AssertionError("UI CSP must not allow unsafe-inline or unsafe-eval")
+    if ui_runtime.get("unsafe_inline_styles") != "forbidden":
+        raise AssertionError("inline UI styles must be forbidden")
 
+    harness_manifests: dict[str, dict[str, Any]] = {}
     for relative_path in (
         "harness/manifests/imix.json",
         "harness/manifests/64b.json",
@@ -599,7 +971,30 @@ def check_capture_contract() -> str:
         "harness/schemas/result.v1.schema.json",
         "harness/schemas/upload-result.v1.schema.json",
     ):
-        json.loads((gateway_root / relative_path).read_text(encoding="utf-8"))
+        parsed = json.loads((gateway_root / relative_path).read_text(encoding="utf-8"))
+        if "/manifests/" in relative_path:
+            harness_manifests[relative_path] = parsed
+    for name, manifest in harness_manifests.items():
+        selection = manifest.get("deployment_profile_selection", {})
+        if selection.get("minimum") != "16p":
+            raise AssertionError(f"{name} minimum profile must be 16p")
+        if selection.get("production") != "16p":
+            raise AssertionError(f"{name} production profile must be 16p")
+        if selection.get("acceptance") != "16p":
+            raise AssertionError(f"{name} acceptance profile must be 16p")
+        if selection.get("ui_selectable") != ["16p"]:
+            raise AssertionError(f"{name} UI profile selection is invalid")
+        if selection.get("legacy_code_only") != ["8p"]:
+            raise AssertionError(f"{name} legacy profile marking is invalid")
+    upload_manifest = harness_manifests["harness/manifests/upload.json"]
+    upload_profiles = upload_manifest.get("deployment_profiles", {})
+    if "8p" in upload_profiles:
+        raise AssertionError("upload acceptance manifest must not expose 8p")
+    upload_16p = upload_profiles.get("16p", {})
+    if upload_16p.get("status") != "production-and-acceptance-baseline":
+        raise AssertionError("upload 16P status is invalid")
+    if upload_16p.get("ui_selectable") is not True or upload_16p.get("minimum") is not True:
+        raise AssertionError("upload 16P must be minimum and UI-selectable")
     return "capture gateway module, OpenAPI, and harness JSON contracts are present"
 
 

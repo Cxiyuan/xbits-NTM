@@ -48,8 +48,8 @@
     }
   },
   "deployment": {
-    "requested_profile": "8p",
-    "effective_profile": "8p"
+    "requested_profile": "16p",
+    "effective_profile": "16p"
   },
   "recording": {
     "directory": "/var/lib/xbits-ntm/capture-gateway/recordings",

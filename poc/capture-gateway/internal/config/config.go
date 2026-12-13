@@ -30,6 +30,8 @@ const (
 	ProfileReal = "real"
 	ProfileMock = "mock"
 
+	// Deployment8P is retained for the legacy code branch only. Public
+	// configuration may not select or report it as an effective profile.
 	Deployment8P       = "8p"
 	Deployment16P      = "16p"
 	DeploymentAuto     = "auto"
@@ -137,7 +139,7 @@ func Default() Config {
 				"recorder": 125,
 			},
 		},
-		Deployment: DeploymentConfig{RequestedProfile: Deployment8P},
+		Deployment: DeploymentConfig{RequestedProfile: Deployment16P},
 		Recording: RecordingConfig{
 			Directory:        "/var/lib/xbits-ntm/capture-gateway/recordings",
 			DefaultTTL:       "1h",
@@ -223,14 +225,14 @@ func (c Config) Validate() error {
 		}
 	}
 	switch c.Deployment.RequestedProfile {
-	case Deployment8P, Deployment16P, DeploymentAuto:
+	case Deployment16P:
 	default:
-		problems = append(problems, fmt.Errorf("deployment.requested_profile %q must be %q, %q, or %q", c.Deployment.RequestedProfile, Deployment8P, Deployment16P, DeploymentAuto))
+		problems = append(problems, fmt.Errorf("deployment.requested_profile %q must be %q", c.Deployment.RequestedProfile, Deployment16P))
 	}
-	if c.Deployment.EffectiveProfile != "" && c.Deployment.EffectiveProfile != Deployment8P && c.Deployment.EffectiveProfile != Deployment16P {
-		problems = append(problems, errors.New("deployment.effective_profile must be 8p or 16p when set"))
+	if c.Deployment.EffectiveProfile != "" && c.Deployment.EffectiveProfile != Deployment16P {
+		problems = append(problems, errors.New("deployment.effective_profile must be 16p when set"))
 	}
-	if c.Deployment.RequestedProfile != DeploymentAuto && c.Deployment.EffectiveProfile != "" && c.Deployment.RequestedProfile != c.Deployment.EffectiveProfile {
+	if c.Deployment.EffectiveProfile != "" && c.Deployment.RequestedProfile != c.Deployment.EffectiveProfile {
 		problems = append(problems, errors.New("deployment.effective_profile must match an explicit requested_profile"))
 	}
 	if c.Capture.MockPPS < 0 {
@@ -318,16 +320,19 @@ func (c Config) SelectedFanoutIDs() map[string]int {
 }
 
 // EffectiveDeploymentProfile never derives worker or ring sizing from a bare
-// nproc value. An installer must supply an effective profile for auto mode;
-// otherwise capture remains disabled and the reason is explicit.
+// nproc value. Only an explicit 16p request is selectable; legacy or unsupported
+// values fail closed with disabled and an explicit source reason.
 func (c Config) EffectiveDeploymentProfile() (string, string) {
-	if c.Deployment.EffectiveProfile != "" {
+	if c.Deployment.EffectiveProfile == Deployment16P {
 		return c.Deployment.EffectiveProfile, "installer-selection"
 	}
-	if c.Deployment.RequestedProfile == Deployment8P || c.Deployment.RequestedProfile == Deployment16P {
+	if c.Deployment.EffectiveProfile != "" {
+		return DeploymentDisabled, "unsupported-effective-profile"
+	}
+	if c.Deployment.RequestedProfile == Deployment16P {
 		return c.Deployment.RequestedProfile, "explicit-config"
 	}
-	return DeploymentDisabled, "unresolved-auto"
+	return DeploymentDisabled, "unsupported-requested-profile"
 }
 
 // ManagedSocket describes a fanout ID already owned by a socket that startup

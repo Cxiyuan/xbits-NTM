@@ -9,8 +9,11 @@
     "live_host_interface": false
   },
   "deployment_profile_selection": {
-    "baseline": "8p",
-    "production_candidate": "16p",
+    "minimum": "16p",
+    "production": "16p",
+    "acceptance": "16p",
+    "ui_selectable": ["16p"],
+    "legacy_code_only": ["8p"],
     "automatic_nproc_formula": false
   },
   "producer": {
