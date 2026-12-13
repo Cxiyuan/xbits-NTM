@@ -7,17 +7,18 @@ block below, so an endpoint can only be exempted by listing it here.
 ## 1. `POST /v1/recordings/{id}/stop` is implemented but not declared in OpenAPI 0.3.4
 
 - **Symptom**: the endpoint answers 200/404 at runtime, while `api/openapi.yaml`
-  (frozen at 0.3.4, sha256 `78d39d9d…`) does not declare it.
+  (frozen at 0.3.4, sha256 `71d18c6b…`) does not declare it.
 - **Impact**: generated clients and the UI type set do not know the operation;
   the contract freeze value would change if it were added now.
-- **Correction (2026-12-13)**: this file previously cited `0.3.3` with
-  `7e43002e…`, which was the hash before the documentation-only wording change
-  for `capture.n_received`. That hash was already stale when written; the values
-  above now match the contract in the tree (`0.3.4`, `78d39d9d…`).
+- **Correction (2026-12-13)**: `7e43002e…` was the accurate OpenAPI hash when
+  this file was written at `4c6d7e5d`; the later wording revision for
+  `capture.n_received` (v0.3.3 → v0.3.4 plus the three capture-counter
+  declarations) changed the document bytes, so that value expired. The values
+  above are updated to the current contract in the tree (`0.3.4`, `71d18c6b…`).
 - **Temporary mitigation**: the CI step "Check OpenAPI paths against the
   registered routes" prints the operation as a pending exception instead of
   failing, and reads that exception from this file.
-- **Plan and criterion**: declare it in contract 0.3.4, regenerate
+- **Plan and criterion**: declare it in contract 0.3.5, regenerate
   `ui/src/api/openapi.d.ts`, update the freeze hash and the UI manifest version
   in the same change; the exemption block below is then emptied and CI fails if
   an undeclared route reappears.
