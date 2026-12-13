@@ -10,3 +10,32 @@
   align-items: flex-start;
   gap: 16px;
 }
+
+/*
+ * Strict-CSP table and form probe. The table is deliberately wider than its
+ * container so the header and virtualized body must scroll horizontally while
+ * the fixed edge columns stay put.
+ */
+.csp-probe__table-section {
+  box-sizing: border-box;
+  display: flex;
+  width: 960px;
+  padding: 0 32px 32px;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.csp-probe__table {
+  width: 100%;
+}
+
+.csp-probe__selection-count {
+  font-variant-numeric: tabular-nums;
+}
+
+.csp-probe__required-form {
+  box-sizing: border-box;
+  width: 360px;
+  padding: 0 32px 32px;
+}

@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-/* global window, document, getComputedStyle, location, HTMLElement */
+/* global window, document, getComputedStyle, location, HTMLElement, HTMLInputElement */
 /**
  * Verify the built UI under the production CSP.
  *
@@ -56,6 +56,8 @@ const VIEWPORT_HEIGHT = 800;
 const OVERLAY_CONTRACT = JSON.parse(
   readFileSync(path.join(UI_ROOT, 'overlay-contract.json'), 'utf8'),
 );
+const TABLE_PROBE = OVERLAY_CONTRACT.tableProbe;
+const TABLE_WIDTH_TOLERANCE = TABLE_PROBE.widthTolerancePx;
 const OFFSET_TOLERANCE = OVERLAY_CONTRACT.tolerancePx;
 // The shared table value also bounds the viewport containment check.
 const RECT_TOLERANCE = OFFSET_TOLERANCE;
@@ -107,6 +109,7 @@ const SESSION_PAYLOAD = {
 };
 
 const failures = [];
+let passCount = 0;
 
 /**
  * Nothing is allowed to violate the policy: `style-src-attr 'none'`,
@@ -167,6 +170,7 @@ function fail(message) {
 }
 
 function pass(message) {
+  passCount += 1;
   console.log(`test:csp: PASS ${message}`);
 }
 
@@ -1006,6 +1010,180 @@ async function runStyleAttrProbe(browser, origin) {
   return result;
 }
 
+/**
+ * Read the table probe's real geometry without depending on a component class
+ * name: header cells carry a test id, rows carry a test id and every row's
+ * children are in column order (selection cell first, then the 12 data
+ * columns). Nothing is written back to the DOM.
+ */
+async function readTableProbe(page) {
+  return page.evaluate((columnKeys) => {
+    const rectOf = (element) => {
+      const rect = element.getBoundingClientRect();
+      return {
+        left: rect.left,
+        top: rect.top,
+        right: rect.right,
+        bottom: rect.bottom,
+        width: rect.width,
+        height: rect.height,
+      };
+    };
+    const body = document.querySelector('[data-testid="table-body-scroll"]');
+    if (!(body instanceof HTMLElement)) {
+      return null;
+    }
+    const headerScroll = document.querySelector('[data-testid="table-header-scroll"]');
+    const headers = columnKeys.map((key) => {
+      const element = document.querySelector(`[data-testid="table-header-${key}"]`);
+      return element === null ? null : { key, ...rectOf(element) };
+    });
+    const rows = [...document.querySelectorAll('[data-testid="table-row"]')].map((row) => ({
+      id: row.getAttribute('data-row-id'),
+      ...rectOf(row),
+      cells: [...row.children].map((cell) => ({
+        ...rectOf(cell),
+        content: cell.firstElementChild === null ? null : rectOf(cell.firstElementChild),
+      })),
+    }));
+    const messages = [...document.querySelectorAll('body *')]
+      .filter(
+        (element) =>
+          element.children.length === 0 &&
+          /^(Name|Email) is required$/.test((element.textContent ?? '').trim()),
+      )
+      .map((element) => (element.textContent ?? '').trim());
+    const selectedCount = document.querySelector('[data-testid="selected-count"]');
+    return {
+      styleCount: document.querySelectorAll('style').length,
+      violationCount: Array.isArray(window.__cspViolations) ? window.__cspViolations.length : -1,
+      body: {
+        ...rectOf(body),
+        scrollLeft: body.scrollLeft,
+        scrollTop: body.scrollTop,
+        scrollWidth: body.scrollWidth,
+        scrollHeight: body.scrollHeight,
+        clientWidth: body.clientWidth,
+        clientHeight: body.clientHeight,
+      },
+      headerScrollLeft: headerScroll === null ? null : headerScroll.scrollLeft,
+      headers,
+      rows,
+      selectedCount: selectedCount === null ? null : (selectedCount.textContent ?? '').trim(),
+      messages: [...new Set(messages)],
+    };
+  }, TABLE_PROBE.columns.map((column) => column.key));
+}
+
+function assertHeaderWidths(label, geometry) {
+  if (geometry === null) {
+    fail(`${label}: the table probe did not mount`);
+    return;
+  }
+  const items = TABLE_PROBE.columns.map((column, index) => ({
+    key: column.key,
+    declared: column.width,
+    rendered: geometry.headers[index]?.width ?? Number.NaN,
+  }));
+  const mismatched = items.filter(
+    (item) => Math.abs(item.rendered - item.declared) > TABLE_WIDTH_TOLERANCE,
+  );
+  const maxDelta = Math.max(
+    ...items.map((item) => Math.abs(item.rendered - item.declared)),
+  );
+  if (mismatched.length > 0) {
+    fail(
+      `${label}: ${mismatched.length}/${items.length} header width(s) differ from the ` +
+        `declared width by more than ${TABLE_WIDTH_TOLERANCE}px: ` +
+        JSON.stringify(mismatched),
+    );
+  } else {
+    pass(
+      `${label}: ${items.length}/${items.length} header widths match their declared width ` +
+        `within ${TABLE_WIDTH_TOLERANCE}px (max delta ${maxDelta.toFixed(2)}px; ` +
+        `declared ${items.map((item) => item.declared).join('/')}, ` +
+        `rendered ${items.map((item) => item.rendered.toFixed(2)).join('/')})`,
+    );
+  }
+  return items;
+}
+
+function assertRowAlignment(label, row, headers, tolerance) {
+  if (row === undefined) {
+    fail(`${label}: no row was rendered`);
+    return null;
+  }
+  const items = TABLE_PROBE.columns.map((column, index) => {
+    const header = headers[index];
+    const cell = row.cells[index + 1];
+    return {
+      key: column.key,
+      headerLeft: header?.left ?? Number.NaN,
+      cellLeft: cell?.left ?? Number.NaN,
+      headerWidth: header?.width ?? Number.NaN,
+      cellWidth: cell?.width ?? Number.NaN,
+    };
+  });
+  const bad = items.filter(
+    (item) =>
+      Math.abs(item.cellLeft - item.headerLeft) > tolerance ||
+      Math.abs(item.cellWidth - item.headerWidth) > tolerance,
+  );
+  const maxLeftDelta = Math.max(
+    ...items.map((item) => Math.abs(item.cellLeft - item.headerLeft)),
+  );
+  const maxWidthDelta = Math.max(
+    ...items.map((item) => Math.abs(item.cellWidth - item.headerWidth)),
+  );
+  if (bad.length > 0) {
+    fail(
+      `${label}: ${bad.length}/${items.length} cell boundaries miss the header by more than ` +
+        `${tolerance}px: ${JSON.stringify(bad)}`,
+    );
+  } else {
+    pass(
+      `${label}: ${items.length}/${items.length} cell boundaries line up with the header ` +
+        `within ${tolerance}px (max x delta ${maxLeftDelta.toFixed(2)}px, ` +
+        `max width delta ${maxWidthDelta.toFixed(2)}px)`,
+    );
+  }
+  return items;
+}
+
+function assertContentInsideCells(label, geometry) {
+  if (geometry === null) {
+    fail(`${label}: the table probe did not mount`);
+    return;
+  }
+  const outside = [];
+  for (const row of geometry.rows) {
+    for (const [cellIndex, cell] of row.cells.entries()) {
+      if (cell.content === null) {
+        continue;
+      }
+      if (
+        cell.content.left < cell.left - TABLE_WIDTH_TOLERANCE ||
+        cell.content.right > cell.right + TABLE_WIDTH_TOLERANCE
+      ) {
+        outside.push({
+          row: row.id,
+          cellIndex,
+          cell: [cell.left, cell.right],
+          content: [cell.content.left, cell.content.right],
+        });
+      }
+    }
+  }
+  if (outside.length > 0) {
+    fail(`${label}: ${outside.length} cell content box(es) leave their cell: ${JSON.stringify(outside)}`);
+  } else {
+    pass(
+      `${label}: no cell content box leaves its cell across ${geometry.rows.length} ` +
+        `rendered row(s), tolerance ${TABLE_WIDTH_TOLERANCE}px`,
+    );
+  }
+}
+
 async function main() {
   const distInfo = await stat(path.join(DIST_DIR, 'index.html')).catch(() => null);
   if (distInfo === null) {
@@ -1603,6 +1781,418 @@ async function main() {
             );
           }
         }
+
+        // 3j. Table layer: 12 explicitly sized columns with a fixed left
+        //     column, a fixed right column, selection, pagination and
+        //     virtualization all active on one table. Every measurement is
+        //     made against overlay-contract.json's `tableProbe` entry.
+        const tableReport = {
+          contract: TABLE_PROBE,
+          mount: null,
+          header_widths: [],
+          horizontal_scroll: null,
+          virtualized: null,
+          selection: null,
+          pagination: null,
+          form: null,
+        };
+        await probePage.waitForSelector('[data-testid="table-probe"]', {
+          timeout: 15_000,
+        });
+        await probePage.waitForFunction(
+          () => document.querySelectorAll('[data-testid="table-row"]').length > 0,
+          { timeout: 15_000 },
+        );
+        await sleep(300);
+
+        let tableState = await readTableProbe(probePage);
+        const firstRowId = tableState?.rows[0]?.id ?? null;
+        if (tableState === null || firstRowId === null) {
+          fail('table probe did not render a body scroll container and a row');
+        } else {
+          const mountStyles = await assertNoRuntimeStyles(
+            probePage,
+            'table probe initial mount',
+          );
+          tableReport.mount = {
+            style_count: mountStyles.styleElements.length,
+            violations: mountStyles.violations.length,
+            rendered_rows: tableState.rows.length,
+            rows_in_page: TABLE_PROBE.pageSize,
+            scroll_width: tableState.body.scrollWidth,
+            client_width: tableState.body.clientWidth,
+            scroll_height: tableState.body.scrollHeight,
+            client_height: tableState.body.clientHeight,
+          };
+          if (
+            tableState.rows.length >= TABLE_PROBE.pageSize ||
+            tableState.rows.length === 0
+          ) {
+            fail(
+              `table probe is not virtualized at mount: ${tableState.rows.length} row(s) ` +
+                `rendered for ${TABLE_PROBE.pageSize} row(s) in the page`,
+            );
+          } else {
+            pass(
+              `table probe virtualizes at mount: ${tableState.rows.length} rendered row(s) ` +
+                `for ${TABLE_PROBE.pageSize} row(s) in the page`,
+            );
+          }
+          tableReport.header_widths =
+            assertHeaderWidths('table probe initial mount', tableState) ?? [];
+
+          // 3j.1 Fixed left/right columns: scroll the body to its horizontal
+          //      end and compare the same row's fixed-cell x before/after.
+          const fixedLeftBefore = tableState.rows[0].cells[1]?.left ?? Number.NaN;
+          const fixedRightBefore =
+            tableState.rows[0].cells[TABLE_PROBE.columns.length]?.left ?? Number.NaN;
+          await probePage.evaluate(() => {
+            const body = document.querySelector('[data-testid="table-body-scroll"]');
+            if (!(body instanceof HTMLElement)) {
+              throw new Error('table body scroll container is missing');
+            }
+            body.scrollLeft = body.scrollWidth - body.clientWidth;
+          });
+          await probePage
+            .waitForFunction(
+              (tolerance) => {
+                const body = document.querySelector('[data-testid="table-body-scroll"]');
+                const header = document.querySelector('[data-testid="table-header-scroll"]');
+                if (!(body instanceof HTMLElement) || !(header instanceof HTMLElement)) {
+                  return false;
+                }
+                return (
+                  body.scrollLeft > 0 &&
+                  Math.abs(header.scrollLeft - body.scrollLeft) <= tolerance
+                );
+              },
+              { timeout: 15_000 },
+              TABLE_WIDTH_TOLERANCE,
+            )
+            .catch(() => null);
+          await sleep(250);
+          const horizontalState = await readTableProbe(probePage);
+          const sameRow = horizontalState?.rows.find((row) => row.id === firstRowId);
+          const fixedLeftAfter = sameRow?.cells[1]?.left ?? Number.NaN;
+          const fixedRightAfter =
+            sameRow?.cells[TABLE_PROBE.columns.length]?.left ?? Number.NaN;
+          const fixedOk =
+            horizontalState !== null &&
+            horizontalState.body.scrollLeft > 0 &&
+            Math.abs(fixedLeftAfter - fixedLeftBefore) <= TABLE_WIDTH_TOLERANCE &&
+            Math.abs(fixedRightAfter - fixedRightBefore) <= TABLE_WIDTH_TOLERANCE;
+          tableReport.horizontal_scroll = {
+            body_scroll_left: horizontalState?.body.scrollLeft ?? null,
+            header_scroll_left: horizontalState?.headerScrollLeft ?? null,
+            fixed_left_x_before: fixedLeftBefore,
+            fixed_left_x_after: fixedLeftAfter,
+            fixed_right_x_before: fixedRightBefore,
+            fixed_right_x_after: fixedRightAfter,
+            tolerance_px: TABLE_WIDTH_TOLERANCE,
+          };
+          if (!fixedOk) {
+            fail(
+              `fixed columns moved while the body scrolled horizontally: ` +
+                `left x ${fixedLeftBefore} -> ${fixedLeftAfter}, ` +
+                `right x ${fixedRightBefore} -> ${fixedRightAfter}, ` +
+                `body scrollLeft=${horizontalState?.body.scrollLeft ?? 'missing'}, ` +
+                `header scrollLeft=${horizontalState?.headerScrollLeft ?? 'missing'}`,
+            );
+          } else {
+            pass(
+              `fixed columns stay put while the body scrolls horizontally: ` +
+                `left x ${fixedLeftBefore.toFixed(2)} -> ${fixedLeftAfter.toFixed(2)}, ` +
+                `right x ${fixedRightBefore.toFixed(2)} -> ${fixedRightAfter.toFixed(2)} ` +
+                `(tolerance ${TABLE_WIDTH_TOLERANCE}px, body scrollLeft ` +
+                `${horizontalState.body.scrollLeft}, header scrollLeft ` +
+                `${horizontalState.headerScrollLeft})`,
+            );
+          }
+          assertContentInsideCells('table body scrolled horizontally', horizontalState);
+          await assertNoRuntimeStyles(probePage, 'table body scrolled horizontally');
+
+          // 3j.2 Virtualized vertical scroll: scroll to the end and check the
+          //      first and last visible rows against the header.
+          await probePage.evaluate(() => {
+            const body = document.querySelector('[data-testid="table-body-scroll"]');
+            if (body instanceof HTMLElement) {
+              body.scrollLeft = 0;
+            }
+          });
+          await probePage
+            .waitForFunction(
+              () => {
+                const body = document.querySelector('[data-testid="table-body-scroll"]');
+                const header = document.querySelector('[data-testid="table-header-scroll"]');
+                return (
+                  body instanceof HTMLElement &&
+                  header instanceof HTMLElement &&
+                  body.scrollLeft === 0 &&
+                  header.scrollLeft === 0
+                );
+              },
+              { timeout: 15_000 },
+            )
+            .catch(() => null);
+          await probePage.evaluate(() => {
+            const body = document.querySelector('[data-testid="table-body-scroll"]');
+            if (!(body instanceof HTMLElement)) {
+              throw new Error('table body scroll container is missing');
+            }
+            body.scrollTop = body.scrollHeight;
+          });
+          await probePage
+            .waitForFunction(
+              (previousId) => {
+                const body = document.querySelector('[data-testid="table-body-scroll"]');
+                const row = document.querySelector('[data-testid="table-row"]');
+                return (
+                  body instanceof HTMLElement &&
+                  body.scrollTop > 0 &&
+                  row !== null &&
+                  row.getAttribute('data-row-id') !== previousId
+                );
+              },
+              { timeout: 15_000 },
+              firstRowId,
+            )
+            .catch(() => null);
+          await sleep(400);
+          const bottomState = await readTableProbe(probePage);
+          const visibleRows =
+            bottomState?.rows.filter(
+              (row) => row.bottom > bottomState.body.top && row.top < bottomState.body.bottom,
+            ) ?? [];
+          const firstVisible = visibleRows[0];
+          const lastVisible = visibleRows.at(-1);
+          tableReport.virtualized = {
+            rendered_rows_at_bottom: bottomState?.rows.length ?? null,
+            rows_in_page: TABLE_PROBE.pageSize,
+            visible_rows: visibleRows.map((row) => row.id),
+            first_visible: firstVisible?.id ?? null,
+            last_visible: lastVisible?.id ?? null,
+            body_scroll_top: bottomState?.body.scrollTop ?? null,
+          };
+          if (
+            bottomState === null ||
+            bottomState.rows.length === 0 ||
+            bottomState.rows.length >= TABLE_PROBE.pageSize
+          ) {
+            fail(
+              `virtualized body did not stay virtual after scrolling to the end: ` +
+                `${bottomState?.rows.length ?? 'missing'} rendered row(s) for ` +
+                `${TABLE_PROBE.pageSize} row(s) in the page`,
+            );
+          } else {
+            pass(
+              `virtualized body renders ${bottomState.rows.length} of ` +
+                `${TABLE_PROBE.pageSize} rows after scrolling to the end ` +
+                `(scrollTop ${bottomState.body.scrollTop})`,
+            );
+          }
+          if (firstVisible === undefined || lastVisible === undefined) {
+            fail('virtualized body has no visible row after scrolling to the end');
+          } else {
+            const firstAlignment = assertRowAlignment(
+              `virtualized first visible row ${firstVisible.id}`,
+              firstVisible,
+              bottomState.headers,
+              TABLE_WIDTH_TOLERANCE,
+            );
+            const lastAlignment = assertRowAlignment(
+              `virtualized last visible row ${lastVisible.id}`,
+              lastVisible,
+              bottomState.headers,
+              TABLE_WIDTH_TOLERANCE,
+            );
+            tableReport.virtualized.first_alignment = firstAlignment;
+            tableReport.virtualized.last_alignment = lastAlignment;
+          }
+          await assertNoRuntimeStyles(probePage, 'table body scrolled to the bottom');
+
+          // 3j.3 Row selection: click a real row checkbox and compare the
+          //      rendered selected count with the table's selection state.
+          await probePage.evaluate(() => {
+            const body = document.querySelector('[data-testid="table-body-scroll"]');
+            if (body instanceof HTMLElement) {
+              body.scrollTop = 0;
+            }
+          });
+          await probePage
+            .waitForFunction(
+              (expectedId) => {
+                const body = document.querySelector('[data-testid="table-body-scroll"]');
+                const row = document.querySelector('[data-testid="table-row"]');
+                return (
+                  body instanceof HTMLElement &&
+                  body.scrollTop === 0 &&
+                  row !== null &&
+                  row.getAttribute('data-row-id') === expectedId
+                );
+              },
+              { timeout: 15_000 },
+              firstRowId,
+            )
+            .catch(() => null);
+          await sleep(200);
+          const clickedRow = await probePage.evaluate(() => {
+            const row = document.querySelector('[data-testid="table-row"]');
+            const checkbox = row?.querySelector('input[type="checkbox"]');
+            if (!(checkbox instanceof HTMLElement)) {
+              return false;
+            }
+            checkbox.click();
+            return true;
+          });
+          if (!clickedRow) {
+            fail('table row has no checkbox to select');
+          }
+          await probePage
+            .waitForFunction(
+              () =>
+                document.querySelector('[data-testid="selected-count"]')?.textContent?.trim() ===
+                '1',
+              { timeout: 15_000 },
+            )
+            .catch(() => null);
+          await sleep(200);
+          const selectionState = await readTableProbe(probePage);
+          const rowChecked = await probePage.evaluate(() => {
+            const checkbox = document.querySelector(
+              '[data-testid="table-row"] input[type="checkbox"]',
+            );
+            return checkbox instanceof HTMLInputElement ? checkbox.checked : false;
+          });
+          tableReport.selection = {
+            selected_count_rendered: selectionState?.selectedCount ?? null,
+            first_row_checked: rowChecked,
+          };
+          if (selectionState?.selectedCount === '1' && rowChecked) {
+            pass('row selection works: first row checked and the rendered count is 1');
+          } else {
+            fail(
+              `row selection failed: rendered count ` +
+                `${JSON.stringify(selectionState?.selectedCount ?? null)}, ` +
+                `first row checked=${rowChecked}`,
+            );
+          }
+          await assertNoRuntimeStyles(probePage, 'table after row selection');
+
+          // 3j.4 Pagination: click page 2 and prove the page's rows changed
+          //      without a runtime stylesheet.
+          const pageBefore = await readTableProbe(probePage);
+          const beforeFirstRowId = pageBefore?.rows[0]?.id ?? null;
+          const clickedPage2 = await probePage.evaluate(() => {
+            const items = [...document.querySelectorAll('[data-testid="table-probe"] li')];
+            const pageTwo = items.find((item) => (item.textContent ?? '').trim() === '2');
+            if (!(pageTwo instanceof HTMLElement)) {
+              return false;
+            }
+            pageTwo.click();
+            return true;
+          });
+          if (!clickedPage2) {
+            fail('table pagination has no page 2 control');
+          }
+          await probePage
+            .waitForFunction(
+              (previousId) => {
+                const row = document.querySelector('[data-testid="table-row"]');
+                return row !== null && row.getAttribute('data-row-id') !== previousId;
+              },
+              { timeout: 15_000 },
+              beforeFirstRowId,
+            )
+            .catch(() => null);
+          await sleep(300);
+          const pageAfter = await readTableProbe(probePage);
+          const afterFirstRowId = pageAfter?.rows[0]?.id ?? null;
+          const expectedFirstRowId = `row-${String(TABLE_PROBE.pageSize + 1).padStart(4, '0')}`;
+          tableReport.pagination = {
+            first_row_before: beforeFirstRowId,
+            first_row_after: afterFirstRowId,
+            expected_first_row_after: expectedFirstRowId,
+          };
+          if (afterFirstRowId !== null && afterFirstRowId !== beforeFirstRowId) {
+            pass(
+              `pagination works: page 1 first row ${beforeFirstRowId} -> page 2 first row ` +
+                `${afterFirstRowId}`,
+            );
+          } else {
+            fail(
+              `pagination did not change the rows: page 1 first row ` +
+                `${beforeFirstRowId}, page 2 first row ${afterFirstRowId}`,
+            );
+          }
+          if (afterFirstRowId !== expectedFirstRowId) {
+            fail(
+              `page 2 starts at ${afterFirstRowId}, expected ${expectedFirstRowId} ` +
+                `(page size ${TABLE_PROBE.pageSize})`,
+            );
+          } else {
+            pass(`page 2 starts at the expected row ${expectedFirstRowId}`);
+          }
+          assertHeaderWidths('table after pagination to page 2', pageAfter);
+          await assertNoRuntimeStyles(probePage, 'table after pagination to page 2');
+
+          // 3j.5 Form layer: an empty submit must render both required-field
+          //      messages while the page stays style-free.
+          const formBefore = await readTableProbe(probePage);
+          const emptyInputs = await probePage.evaluate(() =>
+            ['required-name', 'required-email'].every((testId) => {
+              const input = document.querySelector(`[data-testid="${testId}"]`);
+              return input instanceof HTMLInputElement && input.value === '';
+            }),
+          );
+          if (formBefore !== null && formBefore.messages.length > 0) {
+            fail(
+              `required-field messages were already rendered before submit: ` +
+                JSON.stringify(formBefore.messages),
+            );
+          } else {
+            pass('required-field messages are absent before the empty submit');
+          }
+          await probePage.click('[data-testid="submit-required-form"]');
+          await probePage
+            .waitForFunction(
+              () =>
+                document.body.innerText.includes('Name is required') &&
+                document.body.innerText.includes('Email is required'),
+              { timeout: 15_000 },
+            )
+            .catch(() => null);
+          await sleep(300);
+          const formAfter = await readTableProbe(probePage);
+          const formStyles = await assertNoRuntimeStyles(
+            probePage,
+            'required form after empty submit',
+          );
+          tableReport.form = {
+            inputs_empty_before_submit: emptyInputs,
+            messages_before: formBefore?.messages ?? null,
+            messages_after: formAfter?.messages ?? null,
+            style_count: formStyles.styleElements.length,
+            violations: formStyles.violations.length,
+          };
+          const requiredMessages = ['Name is required', 'Email is required'];
+          const missingMessages = requiredMessages.filter(
+            (message) => !(formAfter?.messages ?? []).includes(message),
+          );
+          if (missingMessages.length > 0) {
+            fail(
+              `empty submit did not render required-field message(s) ` +
+                `${missingMessages.join(', ')}; rendered ` +
+                JSON.stringify(formAfter?.messages ?? []),
+            );
+          } else {
+            pass(
+              `empty submit renders both required-field messages: ` +
+                JSON.stringify(formAfter.messages),
+            );
+          }
+          await assertNoRuntimeStyles(probePage, 'table and form probe final state');
+        }
+        cspReport.table_probe = tableReport;
       } finally {
         await probePage?.close().catch(() => undefined);
         await new Promise((resolve) => probe.server.close(resolve));
@@ -1656,9 +2246,11 @@ async function main() {
   await writeCspReport();
 
   if (failures.length > 0) {
+    console.error(`test:csp: summary: ${passCount} pass, ${failures.length} fail`);
     console.error(`test:csp: ${failures.length} assertion(s) failed`);
     process.exit(1);
   }
+  console.log(`test:csp: summary: ${passCount} pass, 0 fail`);
   console.log('test:csp: all assertions passed');
 }
 

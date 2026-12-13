@@ -2,7 +2,7 @@ import '@arco-design/web-react/es/_util/react-19-adapter';
 import '@arco-design/web-react/dist/css/arco.css';
 import '../styles.css';
 import './probe.css';
-import { StrictMode, useState } from 'react';
+import { StrictMode, useState, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import {
   Button,
@@ -16,8 +16,11 @@ import {
   Notification,
   Popconfirm,
   Select,
+  Table,
   Tooltip,
+  type TableProps,
 } from '@arco-design/web-react';
+import overlayContract from '../../overlay-contract.json';
 
 const selectOptions = [
   { value: 'alpha', label: 'Alpha' },
@@ -150,6 +153,128 @@ function OverlayProbe() {
   );
 }
 
+const TABLE_PROBE = overlayContract.tableProbe;
+const TABLE_ROWS: Record<string, string>[] = Array.from(
+  { length: TABLE_PROBE.rowCount },
+  (_, rowIndex) => {
+    const row: Record<string, string> = {
+      id: `row-${String(rowIndex + 1).padStart(4, '0')}`,
+    };
+    for (const column of TABLE_PROBE.columns) {
+      row[column.key] = `${column.title} row ${rowIndex + 1}`;
+    }
+    return row;
+  },
+);
+
+const TABLE_COLUMNS: TableProps<(typeof TABLE_ROWS)[number]>['columns'] =
+  TABLE_PROBE.columns.map((column, columnIndex) => ({
+    key: column.key,
+    dataIndex: column.key,
+    title: column.title,
+    width: column.width,
+    fixed:
+      columnIndex === 0
+        ? 'left'
+        : columnIndex === TABLE_PROBE.columns.length - 1
+          ? 'right'
+          : undefined,
+    // Test ids are attached here so the strict-CSP test can locate header
+    // cells without relying on a component class name. Body cells are located
+    // by their position inside the row, which is in column order.
+    onHeaderCell: () => ({ 'data-testid': `table-header-${column.key}` }),
+  }));
+
+// The virtualized body is the scroll container; pass a test id through the
+// virtual-list props so the test can scroll it without a class selector.
+const TABLE_VIRTUAL_LIST_PROPS = {
+  'data-testid': 'table-body-scroll',
+} as unknown as TableProps<(typeof TABLE_ROWS)[number]>['virtualListProps'];
+
+function TableHeaderScroll(props: { className?: string; children?: ReactNode }) {
+  return (
+    <div className={props.className} data-testid="table-header-scroll">
+      {props.children}
+    </div>
+  );
+}
+
+/**
+ * Strict-CSP proof for the table layer: 12 explicitly sized columns with a
+ * fixed left column, a fixed right column, selection, pagination and
+ * virtualization all active on one table. The widths, row count and scroll
+ * extent come from `overlay-contract.json`, which the test reads as well.
+ */
+function TableProbe() {
+  const [selectedRowKeys, setSelectedRowKeys] = useState<(string | number)[]>([]);
+  const [currentPage, setCurrentPage] = useState(1);
+
+  return (
+    <section className="csp-probe__table-section" data-testid="table-section">
+      <div className="csp-probe__selection-count" data-testid="selected-count">
+        {selectedRowKeys.length}
+      </div>
+      <div className="csp-probe__table" data-testid="table-probe">
+        <Table<Record<string, string>>
+          rowKey="id"
+          columns={TABLE_COLUMNS}
+          data={TABLE_ROWS}
+          virtualized
+          scroll={{ x: TABLE_PROBE.scrollX, y: TABLE_PROBE.scrollY }}
+          rowSelection={{
+            type: 'checkbox',
+            fixed: true,
+            columnWidth: TABLE_PROBE.selectionColumnWidth,
+            selectedRowKeys,
+            onChange: (keys) => setSelectedRowKeys(keys),
+          }}
+          pagination={{
+            current: currentPage,
+            pageSize: TABLE_PROBE.pageSize,
+            total: TABLE_PROBE.rowCount,
+            onChange: (page) => setCurrentPage(page),
+          }}
+          components={{ header: { wrapper: TableHeaderScroll } }}
+          virtualListProps={TABLE_VIRTUAL_LIST_PROPS}
+          onRow={(record) => ({
+            'data-testid': 'table-row',
+            'data-row-id': record.id,
+          })}
+        />
+      </div>
+    </section>
+  );
+}
+
+/**
+ * Strict-CSP proof for the form layer: two required fields and a real submit
+ * button. `Form` installs its own submit handler, so an empty submit reaches
+ * the component's validation and renders both required-field messages.
+ */
+function RequiredFormProbe() {
+  return (
+    <Form className="csp-probe__required-form" onSubmit={() => undefined}>
+      <Form.Item
+        field="name"
+        label="Name"
+        rules={[{ required: true, message: 'Name is required' }]}
+      >
+        <Input data-testid="required-name" />
+      </Form.Item>
+      <Form.Item
+        field="email"
+        label="Email"
+        rules={[{ required: true, message: 'Email is required' }]}
+      >
+        <Input data-testid="required-email" />
+      </Form.Item>
+      <Button htmlType="submit" data-testid="submit-required-form">
+        Submit required form
+      </Button>
+    </Form>
+  );
+}
+
 const container = document.getElementById('root');
 if (container === null) {
   throw new Error('root container is missing');
@@ -158,5 +283,7 @@ if (container === null) {
 createRoot(container).render(
   <StrictMode>
     <OverlayProbe />
+    <TableProbe />
+    <RequiredFormProbe />
   </StrictMode>,
 );
