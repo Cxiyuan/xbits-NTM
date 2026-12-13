@@ -116,37 +116,48 @@ echo "== 2. filter match-nothing forwards 0 frames =="
 # A rule that no frame on any link can satisfy (TEST-NET-3 source, TEST-NET-2
 # destination, port 1), so "match-nothing" is true by construction.
 put_filter deny-all qa-deny '{"rules":[{"src_cidrs":["203.0.113.0/24"],"dst_cidrs":["198.51.100.9/32"],"dst_ports":["1"]}]}'
+# Baseline after the filter is applied: the veth pair emits a few ambient frames
+# (IPv6 neighbour discovery) before this point, and only deltas attribute traffic
+# to the replay.
+metric > "$WORKDIR/metrics-deny-before.json"
 replay
-metric > "$WORKDIR/metrics-deny.json"
-python3 - "$WORKDIR/metrics-deny.json" "$EXPECTED" <<'PY'
+metric > "$WORKDIR/metrics-deny-after.json"
+python3 - "$WORKDIR/metrics-deny-before.json" "$WORKDIR/metrics-deny-after.json" "$EXPECTED" <<'PY'
 import json, sys
-d = json.load(open(sys.argv[1]))
-expected = int(sys.argv[2])
-# The veth pair carries a few ambient frames (IPv6 neighbour discovery), so the
-# filtered counter is a lower bound: at least one filtered copy per injected
-# frame for each of the three engine feeds.
-assert d["capture"]["filtered_out"] >= 3 * expected, d["capture"]["filtered_out"]
-for feed in d["feeds"]:
-    if feed["feed_id"] == "recorder":
-        continue
-    assert feed["n_received"] == 0, (feed["feed_id"], feed["n_received"])
-assert d["capture"]["n_ingested"] in (0, None), d["capture"]["n_ingested"]
-print(f"filtered_out={d['capture']['filtered_out']} every engine feed n_received=0")
+before = json.load(open(sys.argv[1]))
+after = json.load(open(sys.argv[2]))
+expected = int(sys.argv[3])
+def feeds(view):
+    return {f["feed_id"]: f["n_received"] for f in view["feeds"] if f["feed_id"] != "recorder"}
+def counter(view, name):
+    value = view["capture"][name]
+    return 0 if value is None else value
+for feed_id, value in feeds(after).items():
+    delta = value - feeds(before).get(feed_id, 0)
+    assert delta == 0, (feed_id, delta, "match-nothing filter forwarded frames")
+filtered_delta = counter(after, "filtered_out") - counter(before, "filtered_out")
+assert filtered_delta >= 3 * expected, (filtered_delta, expected)
+ingested_delta = counter(after, "n_ingested") - counter(before, "n_ingested")
+assert ingested_delta == 0, ingested_delta
+print(f"filtered_out delta={filtered_delta} every engine feed delta=0")
 PY
 
 echo "== 3. filter match-some forwards exactly the matching frames =="
-put_filter deny-all qa-allow '{"rules":[{"protocols":["udp"]}]}'
+put_filter deny-all qa-allow '{"rules":[{"protocols":["udp"],"dst_ports":["9000"]}]}'
+metric > "$WORKDIR/metrics-allow-before.json"
 replay
-metric > "$WORKDIR/metrics-allow.json"
-python3 - "$WORKDIR/metrics-allow.json" "$EXPECTED" <<'PY'
+metric > "$WORKDIR/metrics-allow-after.json"
+python3 - "$WORKDIR/metrics-allow-before.json" "$WORKDIR/metrics-allow-after.json" "$EXPECTED" <<'PY'
 import json, sys
-d = json.load(open(sys.argv[1]))
-expected = int(sys.argv[2])
-for feed in d["feeds"]:
-    if feed["feed_id"] == "recorder":
-        continue
-    assert feed["n_received"] == expected, (feed["feed_id"], feed["n_received"], expected)
-print(f"every engine feed n_received={expected} (100% of the injected flow)")
+before = json.load(open(sys.argv[1]))
+after = json.load(open(sys.argv[2]))
+expected = int(sys.argv[3])
+def feeds(view):
+    return {f["feed_id"]: f["n_received"] for f in view["feeds"] if f["feed_id"] != "recorder"}
+for feed_id, value in feeds(after).items():
+    delta = value - feeds(before).get(feed_id, 0)
+    assert delta == expected, (feed_id, delta, expected)
+print(f"every engine feed delta={expected} (100% of the injected flow)")
 PY
 
 echo "== 4. GET /v1/filters/{id} is 200/404, never 405 =="
