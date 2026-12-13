@@ -105,9 +105,12 @@ def take_sample(
     proc_net_dev = parse_proc_net_dev(read_text("/proc/net/dev", namespace))
     if interfaces:
         selected = {iface: proc_net_dev.get(iface, {}) for iface in interfaces}
+        interface_known = {iface: iface in proc_net_dev for iface in interfaces}
     else:
         selected = proc_net_dev
+        interface_known = {iface: True for iface in proc_net_dev}
     softnet = parse_softnet_stat(read_text("/proc/net/softnet_stat", namespace))
+    softnet["known"] = int(softnet.get("cpu_count", 0)) > 0
     packet_sockets = parse_proc_net_packet(read_text("/proc/net/packet", namespace))
     ss: dict[str, Any] = {"available": False}
     if include_ss:
@@ -127,6 +130,7 @@ def take_sample(
         "ts": utc_now(),
         "monotonic_s": time.monotonic(),
         "interfaces": selected,
+        "interfaces_known": interface_known,
         "softnet": softnet,
         "packet_sockets": packet_sockets,
         "ss": ss,

@@ -219,15 +219,10 @@ def parse_ss_packet_sockets(
     counter as ``dN``.  This is one of the few interface-independent ways to
     see drops on an AF_PACKET socket without instrumenting the consumer.
 
-    ``available`` is only true when the caller says the command succeeded.  A
-    direct call with no output (no ``command_ok`` hint) is treated as unknown
-    rather than as a trusted zero.  A successful ``ss`` with no packet sockets
-    is available with a real zero, so callers that know the exit code pass it.
+    ``available`` requires both a successful command boundary and at least one
+    parsed AF_PACKET socket row.  A header-only response means the per-socket
+    drop data was not read, so it is unknown rather than a trusted zero.
     """
-    # Empty output is never trusted as a real zero: it is either a failed
-    # command or an ambiguous read.  A successful ss with no AF_PACKET sockets
-    # still prints its header, so this only rejects genuinely empty output.
-    available = bool(stdout.strip()) if command_ok is not False else False
     entries: list[dict[str, Any]] = []
     total_drops = 0
     for line in stdout.splitlines():
@@ -256,6 +251,9 @@ def parse_ss_packet_sockets(
                 "drops": drops,
             }
         )
+    # A header-only ss response contains no AF_PACKET socket rows.  Treat it
+    # as unavailable: rc==0 alone is not proof that per-socket drops were read.
+    available = command_ok is not False and bool(entries)
     return {
         "available": available,
         "entries": entries,
@@ -377,13 +375,17 @@ def snapshot(iface: str, namespace: str | None = None) -> dict[str, Any]:
         "iface": iface,
         "namespace": namespace,
         "proc_net_dev": proc_net_dev.get(iface, {}),
+        "proc_net_dev_known": bool(proc_net_dev.get(iface)),
         "proc_net_dev_all": proc_net_dev,
         "softnet": softnet,
+        "softnet_known": int(softnet.get("cpu_count", 0)) > 0,
         "ip_stats": ip_stats,
+        "ip_stats_known": ip_result.returncode == 0 and bool(ip_stats),
         "packet_sockets": packet_sockets,
         "ss": ss,
         "tc": tc,
         "ethtool": ethtool,
+        "ethtool_known": ethtool_result.returncode == 0 and bool(ethtool),
     }
 
 
@@ -442,6 +444,9 @@ def diff_snapshot(
     dev["rx_pps"] = rate(dev["rx_packets"])
     dev["rx_pcap_bps"] = rate(dev["rx_bytes"]) * 8.0
     dev["tx_pps"] = rate(dev["tx_packets"])
+    dev["known"] = bool(before.get("proc_net_dev_known", bool(b_dev))) and bool(
+        after.get("proc_net_dev_known", bool(a_dev))
+    )
 
     ip_stats = {
         "rx_packets": _delta(b_ip.get("rx", {}), a_ip.get("rx", {}), "packets"),
@@ -457,11 +462,16 @@ def diff_snapshot(
     }
     ip_stats["rx_pps"] = rate(ip_stats["rx_packets"])
     ip_stats["rx_pcap_bps"] = rate(ip_stats["rx_bytes"]) * 8.0
+    ip_stats["known"] = bool(before.get("ip_stats_known", bool(b_ip))) and bool(
+        after.get("ip_stats_known", bool(a_ip))
+    )
 
     softnet = {
         "processed": _delta(b_soft, a_soft, "processed"),
         "dropped": _delta(b_soft, a_soft, "dropped"),
         "time_squeeze": _delta(b_soft, a_soft, "time_squeeze"),
+        "known": bool(before.get("softnet_known", int(b_soft.get("cpu_count", 0)) > 0))
+        and bool(after.get("softnet_known", int(a_soft.get("cpu_count", 0)) > 0)),
     }
 
     ss = {
@@ -472,6 +482,7 @@ def diff_snapshot(
 
     tc = {
         "available": bool(a_tc.get("available", False)),
+        "known": bool(b_tc.get("available", False)) and bool(a_tc.get("available", False)),
         "sent_packets": _delta(b_tc, a_tc, "sent_packets"),
         "sent_bytes": _delta(b_tc, a_tc, "sent_bytes"),
         "dropped": _delta(b_tc, a_tc, "dropped"),
@@ -493,6 +504,8 @@ def diff_snapshot(
         "ss": ss,
         "tc": tc,
         "ethtool_drops": ethtool,
+        "ethtool_known": bool(before.get("ethtool_known", bool(b_eth)))
+        and bool(after.get("ethtool_known", bool(a_eth))),
     }
 
 
@@ -688,8 +701,12 @@ def run_replay(
 
     command = ns_prefix(spec.namespace) + build_tcpreplay_command(spec)
     timed_out = False
+    if sample_cb:
+        sample_cb("before", {})
     if probe_cb:
         probe_cb("measured-start")
+    wall_start = utc_now()
+    started = time.monotonic()
     with open(log_path, "w", encoding="utf-8") as log_handle:
         proc = subprocess.Popen(
             command,
@@ -697,13 +714,6 @@ def run_replay(
             stderr=subprocess.STDOUT,
             text=True,
         )
-        # Snapshot after the process starts so the /proc/net/dev window does
-        # not include the pre-start counter-collection overhead.  The window
-        # still starts inside the traffic run, which is the honest interval.
-        if sample_cb:
-            sample_cb("before", {})
-        wall_start = utc_now()
-        started = time.monotonic()
         next_sample = started + sample_interval if sample_interval > 0 else None
         hard_timeout = None
         if spec.duration is not None:

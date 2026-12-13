@@ -63,6 +63,8 @@ REQUIRED_CHECKS = (
     "isolation-consumer-slow",
     "resource-limits",
 )
+TRAFFIC_CHECKS = ("traffic-imix-arrival", "traffic-64b-arrival")
+
 CHECK_DESCRIPTIONS = {
     "traffic-imix-arrival": "IMIX target is actually offered at the requested pps/bps (arrival check table).",
     "traffic-64b-arrival": "64-byte target is actually offered at 1,488,095 pps (arrival check table).",
@@ -521,6 +523,11 @@ def cmd_init(args: argparse.Namespace) -> int:
     directory = Path(args.dir)
     if directory.exists() and any(directory.iterdir()):
         if args.clear:
+            if not (directory / "manifest.json").is_file():
+                raise SystemExit(
+                    "--clear refuses a directory without manifest.json; "
+                    "refusing to delete an arbitrary path"
+                )
             shutil.rmtree(directory)
         elif args.force:
             unknown = unknown_bundle_entries(directory)
@@ -679,6 +686,142 @@ def write_sha256sums(directory: Path, files: list[dict[str, Any]]) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
+def load_arrival_evidence(directory: Path) -> tuple[dict[str, tuple[str, dict[str, Any]]], list[str]]:
+    arrivals: dict[str, tuple[str, dict[str, Any]]] = {}
+    errors: list[str] = []
+    for path in sorted((directory / "stats").glob("arrival-*.json")):
+        relative = path.relative_to(directory).as_posix()
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            errors.append(f"{relative}: cannot parse arrival evidence: {exc}")
+            continue
+        if not isinstance(data, dict) or data.get("kind") != "arrival-check":
+            errors.append(f"{relative}: not an arrival-check document")
+            continue
+        check_id = data.get("check_id")
+        if not isinstance(check_id, str) or not check_id:
+            errors.append(f"{relative}: missing check_id")
+            continue
+        if check_id in arrivals:
+            errors.append(f"{relative}: duplicate arrival evidence for {check_id}")
+            continue
+        arrivals[check_id] = (relative, data)
+    return arrivals, errors
+
+
+def validate_arrival_evidence(check_id: str, data: dict[str, Any]) -> list[str]:
+    errors: list[str] = []
+    if data.get("kind") != "arrival-check":
+        errors.append("kind must be arrival-check")
+    if data.get("check_id") != check_id:
+        errors.append(f"check_id must be {check_id}")
+    verdict = data.get("verdict")
+    if verdict not in {"pass", "fail", "incomplete"}:
+        errors.append(f"invalid verdict {verdict!r}")
+    measured = data.get("measured")
+    if not isinstance(measured, dict):
+        errors.append("measured must be an object")
+        measured = {}
+    for key in ("rx_pps", "target_pps", "rx_pcap_bps", "target_pcap_bps", "observed_drops", "window_s"):
+        value = measured.get(key)
+        if not isinstance(value, (int, float)) or isinstance(value, bool) or value < 0:
+            errors.append(f"measured.{key} must be a non-negative number")
+    if measured.get("verdict") != verdict:
+        errors.append("measured.verdict must match verdict")
+    if not isinstance(data.get("measured_text"), str) or not data["measured_text"]:
+        errors.append("measured_text must be a non-empty string")
+    checks = data.get("checks")
+    if not isinstance(checks, dict):
+        errors.append("checks must be an object")
+        checks = {}
+    required = ("sender_ok", "pps_ok", "bytes_ok", "drops_ok", "exit_ok", "socket_drops_ok")
+    for key in required:
+        if not isinstance(checks.get(key), bool):
+            errors.append(f"checks.{key} must be a boolean")
+    if not errors:
+        if not (checks["sender_ok"] and checks["pps_ok"] and checks["bytes_ok"] and checks["drops_ok"] and checks["exit_ok"]):
+            expected = "fail"
+        elif not checks["socket_drops_ok"]:
+            expected = "incomplete"
+        else:
+            expected = "pass"
+        if verdict != expected:
+            errors.append(f"verdict {verdict!r} does not match checks (expected {expected!r})")
+    return errors
+
+
+def apply_arrival_checks(directory: Path, manifest: dict[str, Any]) -> list[str]:
+    arrivals, errors = load_arrival_evidence(directory)
+    checks = {
+        str(check.get("id")): check
+        for check in manifest.get("checks", [])
+        if isinstance(check, dict)
+    }
+    for check_id in TRAFFIC_CHECKS:
+        check = checks.get(check_id)
+        if check is None:
+            continue
+        if check_id not in arrivals:
+            check["verdict"] = "not_run"
+            check["measured"] = "arrival evidence missing"
+            check["evidence"] = ""
+            continue
+        relative, data = arrivals[check_id]
+        problems = validate_arrival_evidence(check_id, data)
+        if problems:
+            check["verdict"] = "fail"
+            check["measured"] = "invalid arrival evidence: " + "; ".join(problems)
+            check["evidence"] = relative
+            errors.extend(f"{check_id}: {problem}" for problem in problems)
+            continue
+        measured = data["measured"]
+        check["verdict"] = data["verdict"]
+        check["measured"] = data["measured_text"]
+        check["target"] = (
+            f"target_pps={measured['target_pps']};"
+            f"target_pcap_bps={measured['target_pcap_bps']}"
+        )
+        check["evidence"] = relative
+    return errors
+
+
+def verify_arrival_checks(directory: Path, manifest: dict[str, Any]) -> list[str]:
+    arrivals, errors = load_arrival_evidence(directory)
+    checks = {
+        str(check.get("id")): check
+        for check in manifest.get("checks", [])
+        if isinstance(check, dict)
+    }
+    for check_id in TRAFFIC_CHECKS:
+        check = checks.get(check_id)
+        if check is None:
+            continue
+        if check_id not in arrivals:
+            if check.get("verdict") == "pass" or check.get("evidence"):
+                errors.append(f"{check_id}: pass/evidence without arrival file")
+            continue
+        relative, data = arrivals[check_id]
+        problems = validate_arrival_evidence(check_id, data)
+        if problems:
+            errors.extend(f"{check_id}: {problem}" for problem in problems)
+            continue
+        measured = data["measured"]
+        expected_target = (
+            f"target_pps={measured['target_pps']};"
+            f"target_pcap_bps={measured['target_pcap_bps']}"
+        )
+        if check.get("verdict") != data["verdict"]:
+            errors.append(f"{check_id}: manifest verdict does not match arrival evidence")
+        if check.get("measured") != data["measured_text"]:
+            errors.append(f"{check_id}: manifest measured does not match arrival evidence")
+        if check.get("evidence") != relative:
+            errors.append(f"{check_id}: manifest evidence path does not match {relative}")
+        if check.get("target") != expected_target:
+            errors.append(f"{check_id}: manifest target does not match arrival evidence")
+    return errors
+
+
 def verdict_markdown_errors(directory: Path, manifest: dict[str, Any]) -> list[str]:
     path = directory / "VERDICT.md"
     if not path.is_file():
@@ -737,6 +880,8 @@ def cmd_seal(args: argparse.Namespace) -> int:
     manifest["checks"] = [
         normalize_check(check, index) for index, check in enumerate(manifest.get("checks", []))
     ]
+    if errors := apply_arrival_checks(directory, manifest):
+        manifest["arrival_evidence_errors"] = errors
     manifest["verdict"] = compute_verdict(manifest["checks"])
     if manifest["verdict"] == "pass":
         present = {
@@ -1087,6 +1232,7 @@ def cmd_verify(args: argparse.Namespace) -> int:
     check("sha256", verify_files(directory, manifest))
     check("inventory", verify_inventory(directory, manifest))
     check("verdict-markdown", verdict_markdown_errors(directory, manifest))
+    check("arrival-evidence", verify_arrival_checks(directory, manifest))
     check("samples", verify_samples(directory, manifest, str(manifest.get("verdict", ""))))
     check("pcaps", verify_pcaps(directory, manifest, str(manifest.get("verdict", ""))))
 

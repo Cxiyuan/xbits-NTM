@@ -18,6 +18,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from tools.common.pcap import pcap_info  # noqa: E402
+from tools.evidence import evidence as evidence_module  # noqa: E402
 from tools.traffic.arrival_check import evaluate  # noqa: E402
 from tools.traffic.traffic_lib import (  # noqa: E402
     compute_bps_from_pps,
@@ -165,6 +166,7 @@ class EvaluationTests(unittest.TestCase):
                 "rx_pcap_bps": 600_000.0,
                 "rx_packets": 10_000,
                 "rx_drop": 0,
+                "known": True,
             },
             "ip_stats": {
                 "rx_pps": 1000.0,
@@ -172,11 +174,13 @@ class EvaluationTests(unittest.TestCase):
                 "rx_packets": 10_000,
                 "rx_dropped": 0,
                 "rx_missed_errors": 0,
+                "known": True,
             },
-            "softnet": {"dropped": 0},
+            "softnet": {"dropped": 0, "known": True},
             "ss": {"available": True, "drop_sum_delta": 0},
-            "tc": {"available": False, "dropped": 0},
+            "tc": {"available": True, "known": True, "dropped": 0},
             "ethtool_drops": {},
+            "ethtool_known": False,
         }
         value.update(overrides)
         return value
@@ -190,6 +194,9 @@ class EvaluationTests(unittest.TestCase):
             "allow_drop_pct": 0.0,
             "ignore_softnet": False,
             "allow_missing_socket_drops": False,
+            "allow_missing_interface_drops": False,
+            "allow_missing_softnet": False,
+            "allow_missing_tc": False,
             "allow_sender_failures": 0,
             "exit_code": 0,
             "timed_out": False,
@@ -229,6 +236,13 @@ class EvaluationTests(unittest.TestCase):
         self.assertFalse(result.drops_ok)
         self.assertEqual(result.overall, "fail")
 
+    def test_missing_sender_stats_is_incomplete(self):
+        parsed = self.parsed()
+        del parsed["failed_packets"]
+        result = self.run_eval(parsed=parsed)
+        self.assertIn("sender_stats", result.missing_sources)
+        self.assertEqual(result.overall, "incomplete")
+
     def test_nonzero_exit_fails(self):
         result = self.run_eval(exit_code=1)
         self.assertFalse(result.exit_ok)
@@ -240,6 +254,40 @@ class EvaluationTests(unittest.TestCase):
         result = self.run_eval(diff=diff)
         self.assertFalse(result.socket_drops_known)
         self.assertFalse(result.socket_drops_ok)
+        self.assertEqual(result.overall, "incomplete")
+
+    def test_softnet_unknown_is_incomplete(self):
+        diff = self.diff()
+        diff["softnet"] = {"dropped": 0, "known": False}
+        result = self.run_eval(diff=diff)
+        self.assertIn("softnet", result.missing_sources)
+        self.assertEqual(result.overall, "incomplete")
+
+    def test_softnet_unknown_can_be_explicitly_allowed(self):
+        diff = self.diff()
+        diff["softnet"] = {"dropped": 0, "known": False}
+        result = self.run_eval(diff=diff, allow_missing_softnet=True)
+        self.assertEqual(result.overall, "pass")
+
+    def test_tc_unknown_is_incomplete(self):
+        diff = self.diff()
+        diff["tc"] = {"available": False, "known": False, "dropped": 0}
+        result = self.run_eval(diff=diff)
+        self.assertIn("tc_drops", result.missing_sources)
+        self.assertEqual(result.overall, "incomplete")
+
+    def test_tc_unknown_can_be_explicitly_allowed(self):
+        diff = self.diff()
+        diff["tc"] = {"available": False, "known": False, "dropped": 0}
+        result = self.run_eval(diff=diff, allow_missing_tc=True)
+        self.assertEqual(result.overall, "pass")
+
+    def test_interface_unknown_is_incomplete(self):
+        diff = self.diff()
+        diff["proc_net_dev"]["known"] = False
+        diff["ip_stats"]["known"] = False
+        result = self.run_eval(diff=diff)
+        self.assertIn("interface_drops", result.missing_sources)
         self.assertEqual(result.overall, "incomplete")
 
     def test_missing_socket_drops_can_be_explicitly_allowed(self):
@@ -268,6 +316,9 @@ class ParsingTests(unittest.TestCase):
         self.assertFalse(missing["available"])
         empty_success = parse_ss_packet_sockets("", command_ok=True)
         self.assertFalse(empty_success["available"])
+        header_only = parse_ss_packet_sockets("State Recv-Q Send-Q Local Address:Port Peer Address:Port\n", command_ok=True)
+        self.assertFalse(header_only["available"])
+        self.assertEqual(header_only["entries"], [])
         sample = 'p_raw UNCONN 0 0 0.0.0.0:* *:* users:(("mock",pid=42,fd=4)) skmem:(r0,rb212992,t0,tb212992,f0,w0,o0,bl0,d3)'
         parsed = parse_ss_packet_sockets(sample, command_ok=True)
         self.assertTrue(parsed["available"])
@@ -314,6 +365,43 @@ Statistics for network device: poc-tx0
         self.assertEqual(parsed["processed"], 5)
         self.assertEqual(parsed["dropped"], 7)
         self.assertEqual(parsed["time_squeeze"], 9)
+
+
+def write_arrival_evidence(bundle: Path, check_id: str, verdict: str = "pass") -> None:
+    checks = {
+        "sender_ok": True,
+        "pps_ok": True,
+        "bytes_ok": True,
+        "drops_ok": True,
+        "exit_ok": True,
+        "socket_drops_ok": True,
+    }
+    if verdict == "fail":
+        checks["pps_ok"] = False
+    elif verdict == "incomplete":
+        checks["socket_drops_ok"] = False
+    measured = {
+        "rx_pps": 1000.0,
+        "target_pps": 1000.0,
+        "rx_pcap_bps": 600000.0,
+        "target_pcap_bps": 600000.0,
+        "observed_drops": 0,
+        "window_s": 10.0,
+        "verdict": verdict,
+    }
+    measured_text = "rx_pps=1000.000;target_pps=1000.000;rx_pcap_bps=600000.000;target_pcap_bps=600000.000;observed_drops=0;window_s=10.000;verdict=" + verdict
+    payload = {
+        "schema_version": 1,
+        "kind": "arrival-check",
+        "check_id": check_id,
+        "verdict": verdict,
+        "measured": measured,
+        "measured_text": measured_text,
+        "checks": checks,
+    }
+    path = bundle / "stats" / f"arrival-{check_id}.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n")
 
 
 class EvidenceTests(unittest.TestCase):
@@ -468,6 +556,88 @@ class EvidenceTests(unittest.TestCase):
             self.assertNotEqual(verify.returncode, 0)
             self.assertIn("inventory_sha256", verify.stdout)
 
+    def test_seal_downgrades_traffic_pass_without_arrival(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            bundle = Path(tmp) / "run-no-arrival"
+            init = run_tool(
+                "tools/evidence/evidence.py",
+                "init",
+                "--dir",
+                str(bundle),
+                "--commit",
+                "0123456789abcdef0123456789abcdef01234567",
+            )
+            self.assertEqual(init.returncode, 0, init.stderr)
+            manifest_path = bundle / "manifest.json"
+            manifest = json.loads(manifest_path.read_text())
+            for check in manifest["checks"]:
+                check["verdict"] = "pass"
+                check["evidence"] = "stats/fabricated.json"
+            manifest_path.write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n")
+            seal = run_tool("tools/evidence/evidence.py", "seal", "--dir", str(bundle))
+            self.assertEqual(seal.returncode, 0, seal.stderr)
+            sealed = json.loads(manifest_path.read_text())
+            self.assertEqual(sealed["verdict"], "incomplete")
+            traffic = {check["id"]: check for check in sealed["checks"] if check["id"] in ("traffic-imix-arrival", "traffic-64b-arrival")}
+            self.assertEqual({check["verdict"] for check in traffic.values()}, {"not_run"})
+            verify = run_tool("tools/evidence/evidence.py", "verify", "--dir", str(bundle), "--require-verdict", "pass")
+            self.assertNotEqual(verify.returncode, 0)
+
+    def test_verify_rejects_traffic_pass_without_arrival(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            bundle = Path(tmp) / "run-direct-verify"
+            (bundle / "stats").mkdir(parents=True)
+            manifest = {
+                "checks": [
+                    {"id": "traffic-imix-arrival", "verdict": "pass", "evidence": "stats/fabricated.json"},
+                    {"id": "traffic-64b-arrival", "verdict": "pass", "evidence": "stats/fabricated.json"},
+                ]
+            }
+            errors = evidence_module.verify_arrival_checks(bundle, manifest)
+            self.assertTrue(any("without arrival file" in error for error in errors))
+
+    def test_arrival_evidence_verdict_mismatch_fails_seal(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            bundle = Path(tmp) / "run-arrival-mismatch"
+            init = run_tool(
+                "tools/evidence/evidence.py",
+                "init",
+                "--dir",
+                str(bundle),
+                "--commit",
+                "0123456789abcdef0123456789abcdef01234567",
+            )
+            self.assertEqual(init.returncode, 0, init.stderr)
+            write_arrival_evidence(bundle, "traffic-imix-arrival", verdict="fail")
+            manifest_path = bundle / "manifest.json"
+            manifest = json.loads(manifest_path.read_text())
+            for check in manifest["checks"]:
+                check["verdict"] = "pass"
+            manifest_path.write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n")
+            seal = run_tool("tools/evidence/evidence.py", "seal", "--dir", str(bundle))
+            self.assertEqual(seal.returncode, 0, seal.stderr)
+            sealed = json.loads(manifest_path.read_text())
+            traffic = {check["id"]: check for check in sealed["checks"]}
+            if traffic["traffic-imix-arrival"]["verdict"] != "fail":
+                self.fail("arrival fail verdict was not propagated")
+
+    def test_clear_refuses_directory_without_manifest(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp) / "not-a-bundle"
+            directory.mkdir()
+            (directory / "keep.txt").write_text("keep")
+            result = run_tool(
+                "tools/evidence/evidence.py",
+                "init",
+                "--dir",
+                str(directory),
+                "--commit",
+                "0123456789abcdef0123456789abcdef01234567",
+                "--clear",
+            )
+            self.assertNotEqual(result.returncode, 0)
+            self.assertTrue((directory / "keep.txt").is_file())
+
     def test_evidence_round_trip_and_tamper_detection(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)
@@ -528,6 +698,8 @@ class EvidenceTests(unittest.TestCase):
                     )
                     + "\n"
                 )
+            write_arrival_evidence(bundle, "traffic-imix-arrival")
+            write_arrival_evidence(bundle, "traffic-64b-arrival")
             seal = run_tool(
                 "tools/evidence/evidence.py", "seal", "--dir", str(bundle), "--tar"
             )
