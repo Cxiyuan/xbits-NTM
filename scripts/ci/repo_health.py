@@ -3,8 +3,9 @@
 
 The repository currently has no application entry point, dependency manifest,
 test suite, build, package, or release artifact. These checks therefore cover
-repository invariants and the security properties of the CI baseline itself.
-They intentionally do not invent business builds or tests.
+repository invariants, the security properties of the CI baseline, and the
+machine-checkable parts of the dual-ISO delivery contract. They intentionally
+do not invent business builds, ISO packaging, or releases.
 """
 
 from __future__ import annotations
@@ -26,6 +27,8 @@ ROOT = Path(__file__).resolve().parents[2]
 CI_WORKFLOW = ROOT / ".github" / "workflows" / "ci.yml"
 WORKFLOW_DIR = CI_WORKFLOW.parent
 REPORT_PATH = ROOT / "ci-artifacts" / "repo-health.json"
+DELIVERY_DOC = ROOT / "docs" / "delivery-baseline.md"
+CI_DOC = ROOT / "docs" / "ci-cd.md"
 
 REQUIRED_FILES = (
     "README.md",
@@ -42,6 +45,90 @@ POLICY_JOB = "pr-author-policy"
 HEALTH_JOB = "repository-health"
 GATE_JOB = "ci-gate"
 PINNED_ACTION = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+@[0-9a-f]{40}$")
+
+RELEASE_TAG = "vX.Y.Z"
+PLATFORM_RESOURCES = "24 vCPU / 48 GiB RAM / 1 TiB disk"
+PROBE_RESOURCES = "8 vCPU / 16 GiB RAM / 200 GiB disk"
+PROFILE_RESOURCE_MAPPINGS = (
+    "Platform ISO | " + PLATFORM_RESOURCES,
+    "Probe ISO | " + PROBE_RESOURCES,
+)
+ISO_BASE_ARTIFACTS = (
+    "xbits-ntm-platform-<version>-x64.iso",
+    "xbits-ntm-probe-<version>-x64.iso",
+)
+ISO_ARTIFACTS = ISO_BASE_ARTIFACTS + (
+    "xbits-ntm-platform-<version>-x64.iso.sha256",
+    "xbits-ntm-probe-<version>-x64.iso.sha256",
+)
+CONTAINER_ARTIFACTS = (
+    "xbits-ntm-image-<version>-x64.oci.tar",
+    "xbits-ntm-image-<version>-x64.oci.tar.sha256",
+)
+RELEASE_ARTIFACTS = ISO_ARTIFACTS + CONTAINER_ARTIFACTS + (
+    "xbits-ntm-<version>-x64.tar.zst",
+    "xbits-ntm-<version>-x64.tar.zst.sha256",
+    "sbom-platform-<version>-x64.json",
+    "sbom-probe-<version>-x64.json",
+    "provenance-platform-<version>-x64.json",
+    "provenance-probe-<version>-x64.json",
+    "release-evidence-<version>-x64.json",
+)
+CONTRACT_PHRASES = (
+    "同一个 GitHub Release",
+    "物理机和虚拟机",
+    PLATFORM_RESOURCES,
+    PROBE_RESOURCES,
+    RELEASE_TAG,
+    "GitHub Actions",
+    "GitHub Releases",
+    "本地主机",
+    "部署验证服务器",
+    "不得构建或打包",
+    "SHA-256",
+    "SBOM",
+    "provenance",
+    "Actions run",
+    "run id",
+    "run URL",
+    "head SHA",
+    "GitHub Release asset",
+    "不向 GHCR 或其他容器 registry 推送",
+)
+PLACEHOLDER_SUFFIXES = (
+    ".iso",
+    ".iso.sha256",
+    ".img",
+    ".vmdk",
+    ".qcow2",
+    ".tar.zst",
+)
+BASELINE_JOBS = frozenset({POLICY_JOB, HEALTH_JOB, GATE_JOB})
+FORBIDDEN_WORKFLOW_TOKENS = (
+    "xorriso",
+    "mkisofs",
+    "genisoimage",
+    "live-build",
+    "lb build",
+    "debootstrap",
+    "docker build",
+    "podman build",
+    "buildah",
+    "docker push",
+    "podman push",
+    "gh release",
+    "ghcr.io",
+)
+FORBIDDEN_RELEASE_ACTIONS = (
+    "softprops/action-gh-release",
+    "actions/create-release",
+    "actions/upload-release-asset",
+    "docker/build-push-action",
+    "docker/login-action",
+    "redhat-actions/buildah-build",
+    "redhat-actions/push-to-registry",
+)
+ISO_MARKERS = ("xbits-ntm-platform-", "xbits-ntm-probe-", ".iso")
 
 
 def _git(*args: str) -> str:
@@ -81,7 +168,7 @@ def check_required_files() -> str:
         path = ROOT / relative_path
         if not path.is_file():
             raise AssertionError(f"required file is missing: {relative_path}")
-        if relative_path in {"README.md", "docs/ci-cd.md"}:
+        if relative_path in {"README.md", "docs/ci-cd.md", "docs/delivery-baseline.md"}:
             if not path.read_text(encoding="utf-8").strip():
                 raise AssertionError(f"required file is empty: {relative_path}")
     return f"{len(REQUIRED_FILES)} required repository files are present"
@@ -109,7 +196,65 @@ def check_platform_baseline() -> str:
     return f"x86_64 Ubuntu {version} runner line"
 
 
-def load_ci_workflow() -> dict[str, Any]:
+def _normalized_text(path: Path) -> str:
+    return re.sub(r"\s+", " ", path.read_text(encoding="utf-8"))
+
+
+def check_dual_iso_contract() -> str:
+    delivery_text = _normalized_text(DELIVERY_DOC)
+    ci_text = _normalized_text(CI_DOC)
+
+    missing: list[str] = []
+    for token in RELEASE_ARTIFACTS:
+        if token not in delivery_text:
+            missing.append(f"delivery-baseline.md:{token}")
+    for token in CONTRACT_PHRASES:
+        if token not in delivery_text:
+            missing.append(f"delivery-baseline.md:{token}")
+    for token in PROFILE_RESOURCE_MAPPINGS:
+        if token not in delivery_text:
+            missing.append(f"delivery-baseline.md:{token}")
+    for token in ISO_BASE_ARTIFACTS + (
+        RELEASE_TAG,
+        "GitHub Actions",
+        "GitHub Releases",
+        "不得构建或打包",
+        "GitHub Release asset",
+    ):
+        if token not in ci_text:
+            missing.append(f"ci-cd.md:{token}")
+
+    for name, text in (
+        ("delivery-baseline.md", delivery_text),
+        ("ci-cd.md", ci_text),
+    ):
+        if "ghcr.io/" in text.lower():
+            raise AssertionError(
+                f"{name} must not publish container images to a registry; "
+                "use GitHub Release assets only"
+            )
+
+    if missing:
+        raise AssertionError(
+            "dual-ISO contract is incomplete: " + ", ".join(sorted(missing))
+        )
+    return (
+        f"dual-ISO contract names {len(RELEASE_ARTIFACTS)} artifacts and both "
+        "resource profiles"
+    )
+
+
+def check_no_placeholder_artifacts() -> str:
+    tracked = _git("ls-files").splitlines()
+    offenders = sorted(path for path in tracked if path.endswith(PLACEHOLDER_SUFFIXES))
+    if offenders:
+        raise AssertionError(
+            "tracked placeholder artifacts are not allowed: " + ", ".join(offenders)
+        )
+    return "no tracked ISO, disk image, or binary archive placeholders"
+
+
+def load_workflows() -> dict[Path, dict[str, Any]]:
     workflow_files = sorted(WORKFLOW_DIR.glob("*.yml")) + sorted(
         WORKFLOW_DIR.glob("*.yaml")
     )
@@ -126,9 +271,61 @@ def load_ci_workflow() -> dict[str, Any]:
             raise AssertionError(f"{path.relative_to(ROOT)} is not a YAML mapping")
         parsed[path] = data
 
-    if CI_WORKFLOW not in parsed:
-        raise AssertionError("ci.yml was not parsed")
-    return parsed[CI_WORKFLOW]
+    return parsed
+
+
+def check_no_fake_build_release(
+    workflows: dict[Path, dict[str, Any]],
+) -> str:
+    for path, workflow in workflows.items():
+        relative = path.relative_to(ROOT)
+        triggers = workflow.get("on")
+        if isinstance(triggers, dict):
+            if "release" in triggers:
+                raise AssertionError(
+                    f"{relative} must not define a release trigger before real "
+                    "ISO tooling exists"
+                )
+            push = triggers.get("push")
+            if isinstance(push, dict) and "tags" in push:
+                raise AssertionError(
+                    f"{relative} must not trigger on tag pushes before real ISO "
+                    "tooling exists"
+                )
+
+        jobs = workflow.get("jobs", {})
+        if not isinstance(jobs, dict):
+            raise AssertionError(f"{relative} jobs must be a mapping")
+        for job_name, job in jobs.items():
+            if not isinstance(job, dict):
+                continue
+            serialized = json.dumps(job, sort_keys=True).lower()
+            for token in FORBIDDEN_WORKFLOW_TOKENS:
+                if token in serialized:
+                    raise AssertionError(
+                        f"{relative}:{job_name} contains forbidden build/release "
+                        f"token {token!r}"
+                    )
+            for action in FORBIDDEN_RELEASE_ACTIONS:
+                if action in serialized:
+                    raise AssertionError(
+                        f"{relative}:{job_name} uses forbidden release action "
+                        f"{action!r}"
+                    )
+            for marker in ISO_MARKERS:
+                if marker in serialized:
+                    raise AssertionError(
+                        f"{relative}:{job_name} references ISO artifact marker "
+                        f"{marker!r}"
+                    )
+
+    ci_jobs = workflows[CI_WORKFLOW].get("jobs", {})
+    if not isinstance(ci_jobs, dict) or set(ci_jobs) != BASELINE_JOBS:
+        raise AssertionError(
+            "ci.yml must contain only the baseline jobs before real ISO tooling "
+            f"exists; found {sorted(ci_jobs) if isinstance(ci_jobs, dict) else ci_jobs}"
+        )
+    return "no fake ISO build/release jobs, tag triggers, or ISO artifacts in workflows"
 
 
 def check_triggers(workflow: dict[str, Any]) -> str:
@@ -337,13 +534,19 @@ def main() -> int:
 
     record("required-files", check_required_files)
     record("platform-baseline", check_platform_baseline)
+    record("dual-iso-contract", check_dual_iso_contract)
+    record("no-placeholder-artifacts", check_no_placeholder_artifacts)
 
     workflow: dict[str, Any] | None = None
+    workflows: dict[Path, dict[str, Any]] | None = None
 
     def parse_workflow() -> str:
-        nonlocal workflow
-        workflow = load_ci_workflow()
-        return "ci.yml parses as YAML"
+        nonlocal workflow, workflows
+        workflows = load_workflows()
+        if CI_WORKFLOW not in workflows:
+            raise AssertionError("ci.yml was not parsed")
+        workflow = workflows[CI_WORKFLOW]
+        return f"{len(workflows)} workflow file(s) parse as YAML"
 
     record("workflow-yaml", parse_workflow)
 
@@ -364,6 +567,10 @@ def main() -> int:
     else:
         for name, check in workflow_checks:
             record(name, partial(check, workflow))
+    if workflows is None:
+        record("no-fake-build-release", _fail_unparsed_workflow)
+    else:
+        record("no-fake-build-release", partial(check_no_fake_build_release, workflows))
 
     record("diff-whitespace", check_diff_whitespace)
 
