@@ -95,6 +95,9 @@ type Gateway struct {
 	compiledMu       sync.RWMutex
 	compiledFilters  []compiledFilter
 	compiledByID     map[string]*filter.Compiled
+	compiledHash     string
+	compiledRevision int64
+	compiledAt       time.Time
 	filterSetVersion uint64
 
 	logs          *logring.Ring
@@ -124,11 +127,23 @@ func (g *Gateway) loadCompiledFilters() []compiledFilter {
 	return copied
 }
 
-func (g *Gateway) storeCompiledFilters(items []compiledFilter) {
+// storeCompiledFilters swaps the matcher set used by the capture path and
+// records the revision/hash that is now genuinely in effect. applied_* fields
+// are read back from here, so they can never be a copy of desired_*.
+func (g *Gateway) storeCompiledFilters(items []compiledFilter, revision int64, hash string, appliedAt time.Time) {
 	g.compiledMu.Lock()
 	g.compiledFilters = items
+	g.compiledRevision = revision
+	g.compiledHash = hash
+	g.compiledAt = appliedAt
 	g.filterSetVersion++
 	g.compiledMu.Unlock()
+}
+
+func (g *Gateway) appliedFilterState() (int64, string, time.Time) {
+	g.compiledMu.RLock()
+	defer g.compiledMu.RUnlock()
+	return g.compiledRevision, g.compiledHash, g.compiledAt
 }
 
 // frameAllowed applies the data-plane filter. With no filters configured every
@@ -188,13 +203,20 @@ type FeedStatus struct {
 }
 
 type FilterStatus struct {
-	ID        string    `json:"id"`
-	Revision  int64     `json:"revision"`
-	Version   string    `json:"version"`
-	Hash      string    `json:"hash"`
-	Interface string    `json:"interface,omitempty"`
-	Rules     int       `json:"rules"`
-	UpdatedAt time.Time `json:"updated_at"`
+	ID              string     `json:"id"`
+	Revision        int64      `json:"revision"`
+	DesiredRevision int64      `json:"desired_revision"`
+	AppliedRevision int64      `json:"applied_revision"`
+	Version         string     `json:"version"`
+	Hash            string     `json:"hash"`
+	DesiredHash     string     `json:"desired_hash"`
+	AppliedHash     string     `json:"applied_hash"`
+	ApplyState      string     `json:"apply_state"`
+	Interface       string     `json:"interface,omitempty"`
+	Rules           int        `json:"rules"`
+	UpdatedAt       time.Time  `json:"updated_at"`
+	AppliedAt       *time.Time `json:"applied_at"`
+	LastError       string     `json:"last_error,omitempty"`
 }
 
 type Status struct {
@@ -629,8 +651,10 @@ func (g *Gateway) runStream(ctx context.Context, item *feed.Feed, stream source.
 		}
 		iface := interfaceFor(g.cfg, item.ID())
 		if !g.frameAllowed(iface, frame.Data) {
-			// Data-plane filter: the frame is counted as filtered out and never
-			// reaches any feed, feed counter, or recording.
+			// Data-plane filter: the frame never reaches the feed, but the feed
+			// still advances its expected sequence so a filtered frame is not
+			// later reported as a capture gap.
+			item.NoteFiltered(frame.Sequence)
 			g.recordCapture(func(capture *metrics.Capture) {
 				capture.FilteredOut.Add(1)
 			})
@@ -640,6 +664,7 @@ func (g *Gateway) runStream(ctx context.Context, item *feed.Feed, stream source.
 		// zero is the machine-checkable proof that a match-nothing filter
 		// forwarded nothing.
 		item.RecordReceived()
+		item.NoteDelivered(frame.Sequence)
 		if g.recorder != nil && item.ID() == g.recordTapFeed {
 			// Tap a single feed: all engine feeds share the same post-filter
 			// stream, so tapping each of them would triple every packet.
@@ -1214,21 +1239,23 @@ func (g *Gateway) Metrics() MetricsView {
 	runMarker := g.runMarker
 	windowStartedAt := g.startedAt
 
-	var missing, duplicate uint64
-	haveConsumers := false
-	for _, item := range g.consumers {
+	var missing, duplicate, filteredSkip uint64
+	haveFeeds := false
+	for _, item := range g.feeds {
 		if item == nil {
 			continue
 		}
-		haveConsumers = true
-		stats := item.Snapshot()
-		missing += stats.Missing
-		duplicate += stats.Duplicate
+		haveFeeds = true
+		snapshot := item.Snapshot()
+		missing += snapshot.MissingSeq
+		duplicate += snapshot.DupSeq
+		filteredSkip += snapshot.FilteredSkip
 	}
 	g.mu.RUnlock()
-	if haveConsumers {
+	if haveFeeds {
 		capture.MissingSeq = metrics.Known(missing)
 		capture.DupSeq = metrics.Known(duplicate)
+		capture.FilteredSkip = metrics.Known(filteredSkip)
 	}
 
 	g.filtersMu.RLock()
@@ -1427,14 +1454,17 @@ func (g *Gateway) ApplyFilter(_ context.Context, id string, spec filter.Spec) (F
 		return FilterStatus{}, errors.New("filter limit reached")
 	}
 	g.filterRevision++
+	now := time.Now().UTC()
 	status := FilterStatus{
-		ID:        id,
-		Revision:  g.filterRevision,
-		Version:   compiled.Version,
-		Hash:      compiled.Hash,
-		Interface: compiled.Interface,
-		Rules:     compiled.Rules,
-		UpdatedAt: time.Now().UTC(),
+		ID:              id,
+		Revision:        g.filterRevision,
+		DesiredRevision: g.filterRevision,
+		Version:         compiled.Version,
+		Hash:            compiled.Hash,
+		DesiredHash:     compiled.Hash,
+		Interface:       compiled.Interface,
+		Rules:           compiled.Rules,
+		UpdatedAt:       now,
 	}
 	g.filters[id] = status
 	compiledItems := make([]compiledFilter, 0, len(g.compiledByID)+1)
@@ -1446,7 +1476,17 @@ func (g *Gateway) ApplyFilter(_ context.Context, id string, spec filter.Spec) (F
 		compiledItems = append(compiledItems, compiledFilter{id: filterID, compiled: item})
 	}
 	sort.Slice(compiledItems, func(i, j int) bool { return compiledItems[i].id < compiledItems[j].id })
-	g.storeCompiledFilters(compiledItems)
+	// This implementation applies filters synchronously: the swap below is the
+	// moment the capture path starts using the new rules, so APPLIED is honest
+	// and desired_* equals applied_* by construction.
+	g.storeCompiledFilters(compiledItems, g.filterRevision, compiled.Hash, now)
+	appliedHash := compiled.Hash
+	appliedAt := now
+	status.AppliedRevision = g.filterRevision
+	status.AppliedHash = appliedHash
+	status.ApplyState = "APPLIED"
+	status.AppliedAt = &appliedAt
+	g.filters[id] = status
 
 	appliedFilters := make([]config.AppliedFilter, 0, len(g.filters))
 	for _, item := range g.filters {
@@ -1476,9 +1516,30 @@ func (g *Gateway) ApplyFilter(_ context.Context, id string, spec filter.Spec) (F
 // GetFilter returns one applied filter by ID.
 func (g *Gateway) GetFilter(id string) (FilterStatus, bool) {
 	g.filtersMu.RLock()
-	defer g.filtersMu.RUnlock()
 	item, exists := g.filters[id]
-	return item, exists
+	g.filtersMu.RUnlock()
+	if !exists {
+		return FilterStatus{}, false
+	}
+	// applied_* is read from the matcher set the capture path is using right
+	// now; if the id is not in that set the filter is still only desired.
+	revision, hash, appliedAt := g.appliedFilterState()
+	g.compiledMu.RLock()
+	compiled, inDataPath := g.compiledByID[id]
+	g.compiledMu.RUnlock()
+	if inDataPath && compiled != nil {
+		item.AppliedRevision = revision
+		item.AppliedHash = compiled.Hash
+		item.ApplyState = "APPLIED"
+		if !appliedAt.IsZero() {
+			at := appliedAt
+			item.AppliedAt = &at
+		}
+		return item, true
+	}
+	item.ApplyState = "PENDING"
+	item.AppliedHash = hash
+	return item, true
 }
 
 // ListRecordings returns every recording task, including finished ones.

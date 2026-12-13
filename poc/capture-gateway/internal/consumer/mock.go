@@ -130,17 +130,9 @@ func (c *MockConsumer) record(frame feed.Frame) {
 	defer c.mu.Unlock()
 	c.stats.Ingested++
 	c.item.RecordIngested()
-	if c.haveSeq {
-		switch {
-		case frame.Sequence > c.expected:
-			missing := frame.Sequence - c.expected
-			c.stats.Missing += missing
-			c.stats.Gaps++
-			c.item.RecordGap()
-		case frame.Sequence < c.expected:
-			c.stats.Duplicate++
-		}
-	}
+	// Sequence continuity is owned by the feed: it advances the expectation past
+	// frames the data-plane filter dropped, so the consumer must not re-derive
+	// gaps here (doing both would double count and would also hide real loss).
 	c.expected = frame.Sequence + 1
 	c.haveSeq = true
 	sequence := frame.Sequence

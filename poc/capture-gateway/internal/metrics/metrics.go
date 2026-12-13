@@ -48,6 +48,7 @@ type Capture struct {
 	RingDrops          Counter                `json:"ring_drops"`
 	FeedQueueDrops     Counter                `json:"feed_queue_drops"`
 	FilteredOut        Counter                `json:"filtered_out"`
+	FilteredSkip       Counter                `json:"expected_advanced_by_filter"`
 	RecorderDrops      Counter                `json:"recorder_drops"`
 	MissingSeq         Counter                `json:"missing_seq"`
 	DupSeq             Counter                `json:"dup_seq"`

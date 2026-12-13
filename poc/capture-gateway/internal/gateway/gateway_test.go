@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"context"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -794,5 +795,110 @@ func TestRecordingTapsExactlyOneCopyPerFrame(t *testing.T) {
 	}
 	if len(payload) < 64 || payload[0] != 0x0a || payload[1] != 0x0d || payload[2] != 0x0d || payload[3] != 0x0a {
 		t.Fatalf("artifact does not start with a pcapng section header")
+	}
+}
+
+// TestFilteredFramesNoLongerLookLikeCaptureGaps is the end-to-end positive case
+// on the alternating corpus: half the frames are filtered, yet the capture is
+// continuous because the feed advances its expectation past filtered frames.
+func TestFilteredFramesNoLongerLookLikeCaptureGaps(t *testing.T) {
+	cfg := config.Default()
+	cfg.Capture.Backend = config.SourcePCAP
+	cfg.Capture.Profile = config.ProfileMock
+	cfg.Capture.ReplayPath = filepath.Join("..", "..", "testdata", "alternating-12.pcap")
+	service, err := New(Options{Config: cfg, SourceMode: config.SourcePCAP})
+	if err != nil {
+		t.Fatalf("new gateway: %v", err)
+	}
+	if _, err := service.ApplyFilter(context.Background(), "allow-9000", filter.Spec{
+		Rules: []filter.Rule{{Protocols: []string{"udp"}, DstPorts: []string{"9000"}}},
+	}); err != nil {
+		t.Fatalf("apply filter: %v", err)
+	}
+	if err := service.Start(context.Background()); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		metrics := service.Metrics()
+		if metrics.Capture.NIngested.IsKnown() && metrics.Capture.NIngested.Value() >= 3*6 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("replay did not deliver six frames per feed: %+v", metrics.Capture)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	time.Sleep(100 * time.Millisecond)
+	metrics := service.Metrics()
+	service.Stop()
+	if !metrics.Capture.MissingSeq.IsKnown() || metrics.Capture.MissingSeq.Value() != 0 {
+		t.Fatalf("missing_seq = %+v, want 0 after filtered frames", metrics.Capture.MissingSeq)
+	}
+	if metrics.CaptureContinuity != "CONTINUOUS" {
+		t.Fatalf("capture_continuity = %q, want CONTINUOUS", metrics.CaptureContinuity)
+	}
+	if !metrics.Capture.FilteredOut.IsKnown() || metrics.Capture.FilteredOut.Value() != 3*6 {
+		t.Fatalf("filtered_out = %+v, want %d", metrics.Capture.FilteredOut, 3*6)
+	}
+	if !metrics.Capture.FilteredSkip.IsKnown() || metrics.Capture.FilteredSkip.Value() != 3*6 {
+		t.Fatalf("expected_advanced_by_filter = %+v, want %d", metrics.Capture.FilteredSkip, 3*6)
+	}
+}
+
+// gapStream emits 1, 2, 4: frame 3 vanished without being filtered, which must
+// stay visible as a capture gap.
+type gapStream struct {
+	reads int
+}
+
+func (g *gapStream) Next(ctx context.Context) (feed.Frame, error) {
+	sequences := []uint64{1, 2, 4}
+	if g.reads >= len(sequences) {
+		return feed.Frame{}, io.EOF
+	}
+	sequence := sequences[g.reads]
+	g.reads++
+	return feed.Frame{Timestamp: time.Now().UTC(), Sequence: sequence, Data: make([]byte, 60)}, nil
+}
+
+func (g *gapStream) Close() error { return nil }
+
+type gapSource struct{}
+
+func (gapSource) Name() string { return "gap" }
+
+func (gapSource) OpenFeed(context.Context, source.OpenRequest) (source.Stream, error) {
+	return &gapStream{}, nil
+}
+
+func TestRealGapStillReportsGapsDetected(t *testing.T) {
+	cfg := config.Default()
+	cfg.Capture.Backend = config.SourceAFPacket
+	cfg.Capture.Profile = config.ProfileMock
+	cfg.Capture.Interface = "lo"
+	service, err := New(Options{Config: cfg, SourceMode: config.SourceAFPacket})
+	if err != nil {
+		t.Fatalf("new gateway: %v", err)
+	}
+	service.source = gapSource{}
+	if err := service.Start(context.Background()); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		metrics := service.Metrics()
+		if metrics.Capture.MissingSeq.IsKnown() && metrics.Capture.MissingSeq.Value() > 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("a real gap was not reported: %+v", metrics.Capture)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	metrics := service.Metrics()
+	service.Stop()
+	if metrics.CaptureContinuity != "GAPS_DETECTED" {
+		t.Fatalf("capture_continuity = %q, want GAPS_DETECTED", metrics.CaptureContinuity)
 	}
 }

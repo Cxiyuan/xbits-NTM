@@ -50,6 +50,9 @@ type Snapshot struct {
 	LastIngestedAt *time.Time `json:"last_ingested_at"`
 	RestartCount   uint64     `json:"restart_count"`
 	GapCount       uint64     `json:"gap_count"`
+	MissingSeq     uint64     `json:"missing_seq"`
+	DupSeq         uint64     `json:"dup_seq"`
+	FilteredSkip   uint64     `json:"expected_advanced_by_filter"`
 	LastError      string     `json:"last_error,omitempty"`
 }
 
@@ -69,6 +72,11 @@ type Feed struct {
 	lastIngestedOK bool
 	restartCount   uint64
 	gapCount       uint64
+	missingSeq     uint64
+	dupSeq         uint64
+	filteredSkip   uint64
+	expected       uint64
+	haveExpected   bool
 	nReceived      uint64
 	nIngested      uint64
 	ringDrops      uint64
@@ -224,6 +232,50 @@ func (f *Feed) RecordRingDrops(delta uint64) {
 	f.mu.Unlock()
 }
 
+// NoteDelivered advances the sequence continuity on a frame that reached this
+// feed. A jump larger than one means frames vanished without being delivered OR
+// filtered, which is a real gap.
+func (f *Feed) NoteDelivered(sequence uint64) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.haveExpected {
+		switch {
+		case sequence > f.expected:
+			f.missingSeq += sequence - f.expected
+			f.gapCount++
+		case sequence < f.expected:
+			f.dupSeq++
+		}
+	}
+	f.expected = sequence + 1
+	f.haveExpected = true
+}
+
+// NoteFiltered advances the expectation past a frame the data-plane filter
+// dropped. Only frames that arrive exactly where the feed expects them advance
+// silently; anything else is a real gap and stays counted.
+func (f *Feed) NoteFiltered(sequence uint64) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if !f.haveExpected {
+		f.expected = sequence + 1
+		f.haveExpected = true
+		f.filteredSkip++
+		return
+	}
+	if sequence == f.expected {
+		f.expected++
+		f.filteredSkip++
+		return
+	}
+	if sequence > f.expected {
+		f.missingSeq += sequence - f.expected
+		f.gapCount++
+	}
+	f.expected = sequence + 1
+	f.filteredSkip++
+}
+
 func (f *Feed) RecordGap() {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -260,5 +312,8 @@ func (f *Feed) Snapshot() Snapshot {
 		last := f.lastIngestedAt
 		snapshot.LastIngestedAt = &last
 	}
+	snapshot.MissingSeq = f.missingSeq
+	snapshot.DupSeq = f.dupSeq
+	snapshot.FilteredSkip = f.filteredSkip
 	return snapshot
 }

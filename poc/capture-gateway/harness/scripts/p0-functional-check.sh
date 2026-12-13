@@ -315,6 +315,7 @@ curl -fsS -X POST "$API/v1/recordings" -H 'Idempotency-Key: qa-rec' -H 'Content-
   -d '{"filter":{"rules":[{"protocols":["udp"]}]},"limits":{"mode":"triggered","trigger":"qa","duration_seconds":60,"ttl_seconds":300}}' \
   > "$WORKDIR/rec.json"
 RECORDING_ID=$(python3 -c 'import json,sys; print(json.load(open("'$WORKDIR'/rec.json"))["id"])')
+RX_START=$(cat "/sys/class/net/$RX_IF/statistics/rx_packets")
 replay
 STOP=$(date -u +%s%3N)
 curl -fsS -X POST "$API/v1/recordings/$RECORDING_ID/stop" -H 'Idempotency-Key: qa-rec-stop' > "$WORKDIR/rec-stop.json"
@@ -350,5 +351,11 @@ for required in ("FILTER_APPLIED", "RECORDING_STARTED", "RECORDING_STOPPED"):
     assert required in codes, (required, codes)
 print("log codes:", ", ".join(codes))
 PY
+
+echo "== 7. three-number reconciliation (drops=0 only means ring -> userspace) =="
+RX_END=$(cat "/sys/class/net/$RX_IF/statistics/rx_packets")
+N_RECEIVED=$(curl -fsS "$API/v1/metrics" | python3 -c 'import json,sys; print(json.load(sys.stdin)["capture"]["n_received"])')
+echo "tcpreplay_successful=$EXPECTED (last replay)  interface_rx_delta=$((RX_END-RX_START))  gateway_n_received=$N_RECEIVED"
+echo "relation: gateway n_received counts one copy per engine feed (three feeds), interface RX counts each frame once"
 
 echo "PASS: P0 functional matrix"
