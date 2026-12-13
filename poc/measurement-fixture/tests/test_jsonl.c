@@ -1,0 +1,160 @@
+#include "tests.h"
+
+#include "../src/fixture.h"
+
+#include <stdlib.h>
+
+static void test_header(void)
+{
+    struct options opts;
+    struct runtime_env env;
+    char *text = NULL;
+    size_t length = 0;
+    FILE *stream;
+
+    options_defaults(&opts);
+    snprintf(opts.iface, sizeof opts.iface, "ens160");
+    opts.instances = 4;
+    snprintf(opts.run_id, sizeof opts.run_id, "run-20240101");
+    snprintf(opts.stats_path, sizeof opts.stats_path,
+             "/var/lib/poc/evidence/run-20240101/fixture-stats.jsonl");
+
+    memset(&env, 0, sizeof env);
+    snprintf(env.cpuset, sizeof env.cpuset, "0-7");
+    env.allowed_cpus = 8;
+    snprintf(env.memory_limit, sizeof env.memory_limit, "16.00 GiB (17179869184 B)");
+    snprintf(env.cpu_quota, sizeof env.cpu_quota, "8.00 cores (800000/100000 us)");
+    snprintf(env.kernel, sizeof env.kernel, "Linux 6.8.0");
+    snprintf(env.hostname, sizeof env.hostname, "nss");
+
+    stream = open_memstream(&text, &length);
+    CHECK(stream != NULL);
+    jsonl_header(stream, &opts, &env, "2024-01-01T00:00:00.000Z");
+    fclose(stream);
+    CHECK(text != NULL);
+
+    CHECK_EQ_U64(strncmp(text, "{\"type\":\"header\"", 15), 0);
+    CHECK_STR_CONTAINS(text, "\"banner\":\"PoC measurement fixture, not the "
+                             "entry\"");
+    CHECK_STR_CONTAINS(text, "\"interface\":\"ens160\"");
+    CHECK_STR_CONTAINS(text, "\"instances\":4");
+    CHECK_STR_CONTAINS(text, "\"fanout_ids\":[1,2,3,4]");
+    CHECK_STR_CONTAINS(text, "\"fanout_type\":\"PACKET_FANOUT_HASH\"");
+    CHECK_STR_CONTAINS(text, "\"frame_size\":2048");
+    CHECK_STR_CONTAINS(text, "\"block_size\":1048576");
+    CHECK_STR_CONTAINS(text, "\"block_nr\":32");
+    CHECK_STR_CONTAINS(text, "\"ring_bytes\":33554432");
+    CHECK_STR_CONTAINS(text, "\"snaplen\":96");
+    CHECK_STR_CONTAINS(text, "\"pcap_frame_len\":60");
+    CHECK_STR_CONTAINS(text, "\"wire_frame_len\":64");
+    CHECK_STR_CONTAINS(text, "\"per_frame_wire_cost\":84");
+    CHECK_STR_CONTAINS(text, "\"target_pps\":1488095");
+    CHECK_STR_CONTAINS(text, "\"cpuset\":\"0-7\"");
+    CHECK_STR_CONTAINS(text, "\"allowed_cpus\":8");
+    CHECK_STR_CONTAINS(text, "17179869184");
+    CHECK_STR_CONTAINS(text, "800000");
+    CHECK_STR_CONTAINS(text, "\"kernel\":\"Linux 6.8.0\"");
+    CHECK_STR_CONTAINS(text, "\"hostname\":\"nss\"");
+    CHECK_STR_CONTAINS(text, "\"commit\":\"");
+    CHECK_STR_CONTAINS(text, "\"version\":\"");
+    CHECK(text[strlen(text) - 1] == '\n');
+
+    CHECK_ORDERED(text, "\"interface\"", "\"instances\"");
+    CHECK_ORDERED(text, "\"instances\"", "\"fanout_ids\"");
+    CHECK_ORDERED(text, "\"fanout_ids\"", "\"fanout_type\"");
+    CHECK_ORDERED(text, "\"frame_size\"", "\"block_size\"");
+    CHECK_ORDERED(text, "\"block_size\"", "\"block_nr\"");
+    CHECK_ORDERED(text, "\"block_nr\"", "\"snaplen\"");
+    CHECK_ORDERED(text, "\"snaplen\"", "\"pcap_frame_len\"");
+    CHECK_ORDERED(text, "\"pcap_frame_len\"", "\"wire_frame_len\"");
+    CHECK_ORDERED(text, "\"cpuset\"", "\"memory_limit\"");
+    CHECK_ORDERED(text, "\"memory_limit\"", "\"commit\"");
+    CHECK_ORDERED(text, "\"commit\"", "\"version\"");
+    free(text);
+}
+
+static void test_sample(void)
+{
+    struct options opts;
+    struct interval_sample sample;
+    struct instance_totals totals;
+    char *text = NULL;
+    size_t length = 0;
+    FILE *stream;
+
+    options_defaults(&opts);
+    snprintf(opts.run_id, sizeof opts.run_id, "run-1");
+    stats_make_sample(&sample, 123, 6000, 3, 1, 100, 1000000000ull);
+    sample.cpu_seconds = 0.5;
+    sample.cpu_cores = 0.5;
+    sample.cpu_utilization = 0.0625;
+    sample.cpu_saturated = true;
+    memset(&totals, 0, sizeof totals);
+    totals.rx_packets = 456;
+    totals.bytes = 18000;
+    totals.tp_drops = 4;
+    totals.freeze = 2;
+
+    stream = open_memstream(&text, &length);
+    CHECK(stream != NULL);
+    jsonl_sample(stream, &opts, 2, 2, 1.5, &sample, &totals);
+    fclose(stream);
+    CHECK(text != NULL);
+
+    CHECK_EQ_U64(strncmp(text, "{\"type\":\"sample\"", 15), 0);
+    CHECK_STR_CONTAINS(text, "\"run_id\":\"run-1\"");
+    CHECK_STR_CONTAINS(text, "\"elapsed_s\":1.500");
+    CHECK_STR_CONTAINS(text, "\"instance\":2");
+    CHECK_STR_CONTAINS(text, "\"fanout_id\":2");
+    CHECK_STR_CONTAINS(text, "\"rx_packets\":123");
+    CHECK_STR_CONTAINS(text, "\"bytes\":6000");
+    CHECK_STR_CONTAINS(text, "\"tp_drops\":3");
+    CHECK_STR_CONTAINS(text, "\"tp_freeze_q_cnt\":1");
+    CHECK_STR_CONTAINS(text, "\"frames_seen\":100");
+    CHECK_STR_CONTAINS(text, "\"pps\":123");
+    CHECK_STR_CONTAINS(text, "\"cpu_saturated\":true");
+    CHECK_STR_CONTAINS(text, "\"ring_overflow\":false");
+    CHECK_STR_CONTAINS(text, "\"totals\":{\"rx_packets\":456,\"bytes\":18000,");
+    CHECK(text[strlen(text) - 1] == '\n');
+
+    CHECK_ORDERED(text, "\"rx_packets\":123", "\"bytes\":6000");
+    CHECK_ORDERED(text, "\"bytes\":6000", "\"tp_drops\":3");
+    CHECK_ORDERED(text, "\"tp_drops\":3", "\"tp_freeze_q_cnt\":1");
+    CHECK_ORDERED(text, "\"tp_freeze_q_cnt\":1", "\"frames_seen\":100");
+    CHECK_ORDERED(text, "\"frames_seen\":100", "\"pps\":123");
+    CHECK_ORDERED(text, "\"pps\":123", "\"cpu_seconds\"");
+    CHECK_ORDERED(text, "\"cpu_saturated\"", "\"ring_overflow\"");
+    CHECK_ORDERED(text, "\"ring_overflow\"", "\"totals\"");
+    free(text);
+
+    stats_make_sample(&sample, 0, 0, 9, 0, 0, 1000000000ull);
+    stream = open_memstream(&text, &length);
+    CHECK(stream != NULL);
+    jsonl_sample(stream, &opts, 1, 1, 1.0, &sample, &totals);
+    fclose(stream);
+    CHECK_STR_CONTAINS(text, "\"ring_overflow\":true");
+    free(text);
+}
+
+static void test_error_line(void)
+{
+    char *text = NULL;
+    size_t length = 0;
+    FILE *stream = open_memstream(&text, &length);
+    CHECK(stream != NULL);
+    jsonl_error(stream, 2.25, "kernel-stats", "read failed: Invalid argument");
+    fclose(stream);
+    CHECK(text != NULL);
+    CHECK_EQ_U64(strncmp(text, "{\"type\":\"error\"", 15), 0);
+    CHECK_STR_CONTAINS(text, "\"elapsed_s\":2.250");
+    CHECK_STR_CONTAINS(text, "\"component\":\"kernel-stats\"");
+    CHECK_STR_CONTAINS(text, "read failed: Invalid argument");
+    free(text);
+}
+
+void test_jsonl(void)
+{
+    test_header();
+    test_sample();
+    test_error_line();
+}

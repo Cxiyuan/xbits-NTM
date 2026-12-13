@@ -41,16 +41,23 @@ REQUIRED_FILES = (
     "poc/capture-gateway/harness/manifests/upload.json",
     "poc/capture-gateway/harness/schemas/result.v1.schema.json",
     "poc/capture-gateway/harness/schemas/upload-result.v1.schema.json",
+    "poc/measurement-fixture/Makefile",
+    "poc/measurement-fixture/src/fixture.h",
+    "poc/measurement-fixture/src/main.c",
+    "poc/measurement-fixture/tests/test_main.c",
+    "poc/measurement-fixture/tests/netns_selftest.sh",
 )
 EXPECTED_RUNNER = "ubuntu-24.04"
 EXPECTED_PERMISSIONS = {"contents": "read"}
 ARTIFACT_NAME = "repo-health-x64-${{ github.sha }}"
 CAPTURE_ARTIFACT_PREFIX = "capture-gateway-linux-amd64-"
+FIXTURE_ARTIFACT_PREFIX = "capture-poc-fixture-linux-x64-"
 POLICY_JOB = "pr-author-policy"
 HEALTH_JOB = "repository-health"
 GATE_JOB = "ci-gate"
 CAPTURE_JOB = "capture-gateway-p0"
 CAPTURE_LINT_JOB = "capture-gateway-lint"
+FIXTURE_JOB = "measurement-fixture"
 PINNED_ACTION = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+@[0-9a-f]{40}$")
 
 DEV_DOC_IGNORE_PATTERNS = (
@@ -68,7 +75,7 @@ PLACEHOLDER_SUFFIXES = (
     ".tar.zst",
 )
 BASELINE_JOBS = frozenset(
-    {POLICY_JOB, HEALTH_JOB, GATE_JOB, CAPTURE_JOB, CAPTURE_LINT_JOB}
+    {POLICY_JOB, HEALTH_JOB, GATE_JOB, CAPTURE_JOB, CAPTURE_LINT_JOB, FIXTURE_JOB}
 )
 FORBIDDEN_WORKFLOW_TOKENS = (
     "xorriso",
@@ -400,6 +407,56 @@ def check_author_policy(workflow: dict[str, Any]) -> str:
     return "author policy is pull_request-only, no-checkout, no-secret, fail-closed"
 
 
+def check_measurement_fixture_job(workflow: dict[str, Any]) -> str:
+    job = workflow.get("jobs", {}).get(FIXTURE_JOB)
+    if not isinstance(job, dict):
+        raise AssertionError(f"missing job: {FIXTURE_JOB}")
+    if job.get("name") != "Measurement fixture":
+        raise AssertionError("measurement-fixture must be named 'Measurement fixture'")
+    if job.get("permissions") != {"contents": "read"}:
+        raise AssertionError(
+            "measurement-fixture permissions must be exactly contents: read"
+        )
+    steps = job.get("steps")
+    if not isinstance(steps, list) or not steps:
+        raise AssertionError("measurement-fixture must have at least one step")
+    runs = [
+        str(step.get("run", ""))
+        for step in steps
+        if isinstance(step, dict) and "run" in step
+    ]
+    for required in (
+        "make clean all",
+        "make test",
+        "SANITIZE=1",
+        "BUILD_DIR=build-asan",
+        "PoC measurement fixture, not the entry",
+        "capture-poc-fixture-linux-x64-",
+        "zstd",
+        "SHA256SUMS",
+        "manifest.json",
+        "artifact_digest",
+        "payload_sha256",
+        "sha256sum -c",
+    ):
+        if not any(required in run for run in runs):
+            raise AssertionError(
+                f"measurement-fixture is missing required command token {required!r}"
+            )
+    if not any(
+        "poc/measurement-fixture" in str(step.get("working-directory", ""))
+        for step in steps
+        if isinstance(step, dict)
+    ):
+        raise AssertionError(
+            "measurement-fixture steps must run in poc/measurement-fixture"
+        )
+    serialized = json.dumps(job, sort_keys=True)
+    if "secrets." in serialized or "secrets[" in serialized:
+        raise AssertionError("measurement-fixture must not reference secrets")
+    return "measurement-fixture builds, tests, sanitizes, and verifies the banner"
+
+
 def check_no_secrets(workflow: dict[str, Any]) -> str:
     serialized = json.dumps(workflow, sort_keys=True)
     if "secrets." in serialized or "secrets[" in serialized:
@@ -410,8 +467,10 @@ def check_no_secrets(workflow: dict[str, Any]) -> str:
 def check_artifact_flow(workflow: dict[str, Any]) -> str:
     uploads = _action_steps(workflow, "actions/upload-artifact@")
     downloads = _action_steps(workflow, "actions/download-artifact@")
-    if len(uploads) != 2:
-        raise AssertionError("expected health and capture build upload-artifact steps")
+    if len(uploads) != 3:
+        raise AssertionError(
+            "expected health, capture, and fixture upload-artifact steps"
+        )
     if len(downloads) != 1:
         raise AssertionError("expected exactly one download-artifact step")
 
@@ -457,10 +516,37 @@ def check_artifact_flow(workflow: dict[str, Any]) -> str:
         if required not in capture_path:
             raise AssertionError(f"capture build artifact is missing {required}")
 
+    fixture_uploads = [
+        step
+        for step in uploads
+        if str((step.get("with") or {}).get("name", "")).startswith(
+            FIXTURE_ARTIFACT_PREFIX
+        )
+    ]
+    if len(fixture_uploads) != 1:
+        raise AssertionError("expected one measurement fixture artifact upload")
+    fixture_with = fixture_uploads[0].get("with") or {}
+    if "github.event.pull_request.head.sha || github.sha" not in str(
+        fixture_with.get("name", "")
+    ):
+        raise AssertionError("fixture artifact name must use the PR head SHA")
+    if fixture_with.get("if-no-files-found") != "error":
+        raise AssertionError("fixture artifact must fail when files are missing")
+    if str(fixture_with.get("retention-days")) != "30":
+        raise AssertionError("fixture artifact retention-days must be 30")
+    if "latest" in str(fixture_with.get("name", "")).lower():
+        raise AssertionError("fixture artifact name must not contain latest")
+    fixture_path = str(fixture_with.get("path", ""))
+    if "poc/measurement-fixture/build/payload/" not in fixture_path:
+        raise AssertionError("fixture artifact must upload build/payload/")
+
     download_with = downloads[0].get("with") or {}
     if download_with.get("name") != ARTIFACT_NAME:
         raise AssertionError("gate must download the same artifact name")
-    return "health report and commit-named capture build artifacts are uploaded once and retained"
+    return (
+        "health report and commit-named capture and fixture artifacts are "
+        "uploaded once and retained"
+    )
 
 
 def check_gate(workflow: dict[str, Any]) -> str:
@@ -475,13 +561,18 @@ def check_gate(workflow: dict[str, Any]) -> str:
         HEALTH_JOB,
         CAPTURE_JOB,
         CAPTURE_LINT_JOB,
+        FIXTURE_JOB,
     }:
         raise AssertionError(
-            "ci-gate must need policy, health, capture, and capture-lint jobs"
+            "ci-gate must need policy, health, capture, capture-lint, and "
+            "measurement-fixture jobs"
         )
     if gate.get("if") != "always()":
         raise AssertionError("ci-gate must use if: always() to report failures")
-    return "CI gate requires the policy, health, capture, and capture-lint jobs"
+    return (
+        "CI gate requires the policy, health, capture, capture-lint, and "
+        "measurement-fixture jobs"
+    )
 
 
 def check_capture_contract() -> str:
@@ -691,6 +782,7 @@ def main() -> int:
         ("pinned-actions", check_pinned_actions),
         ("x64-only", check_x64_only),
         ("author-policy-job", check_author_policy),
+        ("measurement-fixture-job", check_measurement_fixture_job),
         ("no-secrets", check_no_secrets),
         ("artifact-reuse", check_artifact_flow),
         ("ci-gate-job", check_gate),

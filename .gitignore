@@ -7,3 +7,7 @@ __pycache__/
 /docs/
 /local-docs/
 /*.md
+
+# Measurement fixture build outputs stay local.
+/poc/measurement-fixture/build/
+/poc/measurement-fixture/build-asan/

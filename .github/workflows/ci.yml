@@ -235,9 +235,257 @@ jobs:
           version: v2.16.0
           working-directory: poc/capture-gateway
 
+  measurement-fixture:
+    name: Measurement fixture
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    env:
+      COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build fixture with strict warnings
+        working-directory: poc/measurement-fixture
+        run: make clean all
+
+      - name: Run fixture unit tests
+        working-directory: poc/measurement-fixture
+        run: |
+          set -euo pipefail
+          make test 2>&1 | tee build/unit-tests.log
+
+      - name: Run fixture unit tests with ASan and UBSan
+        working-directory: poc/measurement-fixture
+        run: |
+          set -euo pipefail
+          make test BUILD_DIR=build-asan SANITIZE=1 2>&1 | tee build/unit-tests-asan.log
+
+      - name: Verify fixture banner and non-entry help
+        working-directory: poc/measurement-fixture
+        run: |
+          set -euo pipefail
+          banner="$(./build/measurement-fixture --help | head -n 1)"
+          test "$banner" = "PoC measurement fixture, not the entry"
+          ./build/measurement-fixture --version | grep -E '^measurement-fixture '
+          ./build/measurement-fixture --help | grep -q 'not the capture entry point'
+          ./build/measurement-fixture --help | grep -q 'no HTTP or metrics port'
+          ./build/measurement-fixture --help | grep -q -- '--mode'
+          ./build/measurement-fixture --help | grep -q 'rate-limited'
+          ./build/measurement-fixture --help | grep -q 'topspeed'
+          ./build/measurement-fixture --help | grep -q 'wire_frame_len'
+          command -v zstd
+
+      - name: Package fixture build
+        working-directory: poc/measurement-fixture
+        env:
+          RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+        run: |
+          set -euo pipefail
+          if [[ "${#COMMIT}" -ne 40 ]]; then
+            echo "::error::fixture commit must be a 40-character SHA, got '${COMMIT}'"
+            exit 1
+          fi
+          if [[ ! "$COMMIT" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::fixture commit is not a 40-character lowercase hex SHA"
+            exit 1
+          fi
+          artifact_id="capture-poc-fixture-linux-x64-${COMMIT}"
+          if [[ "$artifact_id" == *latest* ]]; then
+            echo "::error::fixture artifact id must not contain 'latest'"
+            exit 1
+          fi
+          fixture_version="$(./build/measurement-fixture --version | awk '{print $2}')"
+          if [[ ! "$fixture_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::fixture_version '${fixture_version}' is not semantic"
+            exit 1
+          fi
+          payload="build/payload"
+          rm -rf "$payload"
+          mkdir -p "$payload"
+          cp build/measurement-fixture build/unit-tests.log \
+            build/unit-tests-asan.log "$payload/"
+          tar --zstd -cf "$payload/${artifact_id}.tar.zst" \
+            -C "$payload" measurement-fixture unit-tests.log unit-tests-asan.log
+
+          python3 - "$payload" "$artifact_id" "$COMMIT" "$RUN_ID" \
+            "$RUN_ATTEMPT" "$fixture_version" <<'PY'
+          import hashlib
+          import json
+          import pathlib
+          import sys
+
+          payload = pathlib.Path(sys.argv[1])
+          artifact_id = sys.argv[2]
+          commit = sys.argv[3]
+          run_id = int(sys.argv[4])
+          run_attempt = int(sys.argv[5])
+          fixture_version = sys.argv[6]
+          names = [
+              "measurement-fixture",
+              "unit-tests.log",
+              "unit-tests-asan.log",
+              artifact_id + ".tar.zst",
+          ]
+          payload_sha256 = {
+              name: hashlib.sha256((payload / name).read_bytes()).hexdigest()
+              for name in names
+          }
+          digest_input = "".join(
+              f"{payload_sha256[name]}  {name}\n" for name in sorted(names)
+          ).encode()
+          artifact_digest = hashlib.sha256(digest_input).hexdigest()
+          manifest = {
+              "artifact_id": artifact_id,
+              "artifact_digest": artifact_digest,
+              "run_id": run_id,
+              "run_attempt": run_attempt,
+              "commit": commit,
+              "fixture_version": fixture_version,
+              "payload_sha256": payload_sha256,
+              "fixture_banner": "PoC measurement fixture, not the entry",
+              "target": "x86_64-ubuntu-24.04",
+              "sanitizers": "address,undefined",
+              "note": (
+                  "Separate PoC measurement fixture artifact; not the "
+                  "capture-gateway entry artifact."
+              ),
+          }
+          (payload / "manifest.json").write_text(
+              json.dumps(manifest, indent=2, sort_keys=True) + "\n",
+              encoding="utf-8",
+          )
+          with open(payload / "SHA256SUMS", "w", encoding="utf-8") as sums:
+              for name in sorted(names + ["manifest.json"]):
+                  digest = hashlib.sha256((payload / name).read_bytes()).hexdigest()
+                  sums.write(f"{digest}  {name}\n")
+          PY
+
+          # Required files must all exist and be non-empty.
+          for required in \
+            "$payload/${artifact_id}.tar.zst" \
+            "$payload/SHA256SUMS" \
+            "$payload/manifest.json" \
+            "$payload/measurement-fixture" \
+            "$payload/unit-tests.log" \
+            "$payload/unit-tests-asan.log"; do
+            if [[ ! -s "$required" ]]; then
+              echo "::error::fixture payload is missing ${required}"
+              exit 1
+            fi
+          done
+          if [[ ! -s "$payload/${artifact_id}.tar.zst" ]]; then
+            echo "::error::tar.zst payload is missing"
+            exit 1
+          fi
+
+          # SHA256SUMS must verify every payload it names.
+          ( cd "$payload" && sha256sum -c SHA256SUMS )
+
+          # Manifest required fields, per-payload hashes, digest, and 40-char commit.
+          python3 - "$payload" "$artifact_id" "$COMMIT" <<'PY'
+          import hashlib
+          import json
+          import pathlib
+          import re
+          import sys
+
+          payload = pathlib.Path(sys.argv[1])
+          artifact_id = sys.argv[2]
+          commit = sys.argv[3]
+          required_fields = {
+              "artifact_id",
+              "artifact_digest",
+              "run_id",
+              "run_attempt",
+              "commit",
+              "fixture_version",
+              "payload_sha256",
+          }
+          manifest = json.loads((payload / "manifest.json").read_text(encoding="utf-8"))
+          missing = required_fields - set(manifest)
+          if missing:
+              raise SystemExit(f"manifest missing fields: {sorted(missing)}")
+          if manifest["artifact_id"] != artifact_id:
+              raise SystemExit("manifest artifact_id does not match artifact name")
+          if manifest["commit"] != commit or len(commit) != 40:
+              raise SystemExit("manifest commit does not match the 40-character SHA")
+          if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", manifest["fixture_version"]):
+              raise SystemExit("manifest fixture_version is not semantic")
+          payloads = manifest["payload_sha256"]
+          if not isinstance(payloads, dict) or not payloads:
+              raise SystemExit("manifest payload_sha256 must be a non-empty object")
+          expected_tar = artifact_id + ".tar.zst"
+          for name in ("measurement-fixture", "unit-tests.log",
+                       "unit-tests-asan.log", expected_tar):
+              if name not in payloads:
+                  raise SystemExit(f"manifest payload_sha256 is missing {name}")
+          for name, digest in payloads.items():
+              target = payload / name
+              if not target.is_file():
+                  raise SystemExit(f"payload file is missing: {name}")
+              actual = hashlib.sha256(target.read_bytes()).hexdigest()
+              if actual != digest:
+                  raise SystemExit(f"payload digest mismatch for {name}")
+          digest_input = "".join(
+              f"{payloads[name]}  {name}\n" for name in sorted(payloads)
+          ).encode()
+          actual_artifact_digest = hashlib.sha256(digest_input).hexdigest()
+          if actual_artifact_digest != manifest["artifact_digest"]:
+              raise SystemExit("artifact_digest does not match the payload hashes")
+          sums = {}
+          for line in (payload / "SHA256SUMS").read_text(encoding="utf-8").splitlines():
+              digest, name = line.split("  ", 1)
+              sums[name] = digest
+          expected_names = set(payloads) | {"manifest.json"}
+          if set(sums) != expected_names:
+              raise SystemExit("SHA256SUMS does not cover exactly the payload set")
+          for name, digest in sums.items():
+              actual = hashlib.sha256((payload / name).read_bytes()).hexdigest()
+              if actual != digest:
+                  raise SystemExit(f"SHA256SUMS mismatch for {name}")
+          print("manifest and SHA256SUMS validated")
+          PY
+
+          # tar.zst must contain the binary and both test logs.
+          tar_entries="$(tar --zstd -tf "$payload/${artifact_id}.tar.zst" | sort)"
+          expected_entries="$(printf '%s\n' measurement-fixture unit-tests-asan.log unit-tests.log | sort)"
+          if [[ "$tar_entries" != "$expected_entries" ]]; then
+            echo "::error::unexpected tar.zst contents"
+            printf '%s\n' "$tar_entries"
+            exit 1
+          fi
+
+          binary_sha256="$(sha256sum "$payload/measurement-fixture" | awk '{print $1}')"
+          tar_sha256="$(sha256sum "$payload/${artifact_id}.tar.zst" | awk '{print $1}')"
+          artifact_digest="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["artifact_digest"])' "$payload/manifest.json")"
+          {
+            echo "## PoC measurement fixture artifact"
+            echo ""
+            echo "- artifact_id: \`${artifact_id}\`"
+            echo "- artifact_digest: \`${artifact_digest}\`"
+            echo "- tar.zst sha256: \`${tar_sha256}\`"
+            echo "- binary sha256: \`${binary_sha256}\`"
+            echo "- fixture_version: \`${fixture_version}\`"
+            echo "- retention: 30 days"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload fixture build artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: capture-poc-fixture-linux-x64-${{ github.event.pull_request.head.sha || github.sha }}
+          path: poc/measurement-fixture/build/payload/
+          if-no-files-found: error
+          retention-days: 30
+
   ci-gate:
     name: CI gate
-    needs: [pr-author-policy, repository-health, capture-gateway-p0, capture-gateway-lint]
+    needs: [pr-author-policy, repository-health, capture-gateway-p0, capture-gateway-lint, measurement-fixture]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 3
@@ -252,6 +500,7 @@ jobs:
           HEALTH_RESULT: ${{ needs.repository-health.result }}
           CAPTURE_RESULT: ${{ needs.capture-gateway-p0.result }}
           LINT_RESULT: ${{ needs.capture-gateway-lint.result }}
+          FIXTURE_RESULT: ${{ needs.measurement-fixture.result }}
         run: |
           set -euo pipefail
           echo "event=$EVENT_NAME"
@@ -259,6 +508,7 @@ jobs:
           echo "repository-health=$HEALTH_RESULT"
           echo "capture-gateway-p0=$CAPTURE_RESULT"
           echo "capture-gateway-lint=$LINT_RESULT"
+          echo "measurement-fixture=$FIXTURE_RESULT"
           if [[ "$HEALTH_RESULT" != "success" ]]; then
             echo "::error::repository-health must succeed."
             exit 1
@@ -269,6 +519,10 @@ jobs:
           fi
           if [[ "$LINT_RESULT" != "success" ]]; then
             echo "::error::capture-gateway-lint must succeed."
+            exit 1
+          fi
+          if [[ "$FIXTURE_RESULT" != "success" ]]; then
+            echo "::error::measurement-fixture must succeed."
             exit 1
           fi
           if [[ "$EVENT_NAME" == "pull_request" ]]; then
@@ -324,6 +578,7 @@ jobs:
               "ci-gate-job",
               "capture-contract",
               "capture-jobs",
+              "measurement-fixture-job",
           }
           passed_checks = {
               item.get("name")
