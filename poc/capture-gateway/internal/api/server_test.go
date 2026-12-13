@@ -22,8 +22,8 @@ import (
 )
 
 type fakeBackend struct {
-	status     gateway.Status
-	filters    []gateway.FilterStatus
+	status       gateway.Status
+	filters      []gateway.FilterStatus
 	recordings   []gateway.RecordingStatus
 	logs         []logring.Entry
 	artifactPath string

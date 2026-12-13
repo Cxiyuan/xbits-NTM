@@ -902,3 +902,94 @@ func TestRealGapStillReportsGapsDetected(t *testing.T) {
 		t.Fatalf("capture_continuity = %q, want GAPS_DETECTED", metrics.CaptureContinuity)
 	}
 }
+
+// TestDeliveredByFilterIsAnExactCorpusCount proves the reconciliation number the
+// QA script relies on: with an active filter, every injected frame is counted
+// once per feed, so the sum equals the injected frame count exactly.
+func TestDeliveredByFilterIsAnExactCorpusCount(t *testing.T) {
+	cfg := config.Default()
+	cfg.Capture.Backend = config.SourcePCAP
+	cfg.Capture.Profile = config.ProfileMock
+	cfg.Capture.ReplayPath = filepath.Join("..", "..", "testdata", "fixed-64b.pcap")
+	service, err := New(Options{Config: cfg, SourceMode: config.SourcePCAP})
+	if err != nil {
+		t.Fatalf("new gateway: %v", err)
+	}
+	if _, err := service.ApplyFilter(context.Background(), "udp-9000", filter.Spec{
+		Rules: []filter.Rule{{Protocols: []string{"udp"}, DstPorts: []string{"9000"}}},
+	}); err != nil {
+		t.Fatalf("apply filter: %v", err)
+	}
+	if err := service.Start(context.Background()); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		metrics := service.Metrics()
+		if metrics.Capture.NIngested.IsKnown() && metrics.Capture.NIngested.Value() >= 3*128 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("replay did not finish: %+v", metrics.Capture)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	time.Sleep(100 * time.Millisecond)
+	status := service.Status()
+	service.Stop()
+	var total uint64
+	for _, item := range status.Feeds {
+		if item.FeedID == config.EngineRecorder {
+			continue
+		}
+		if item.MatchedDelivered != 128 {
+			t.Fatalf("feed %s delivered_by_filter = %d, want 128", item.FeedID, item.MatchedDelivered)
+		}
+		total += item.MatchedDelivered
+	}
+	if total != 3*128 {
+		t.Fatalf("sum delivered_by_filter = %d, want %d", total, 3*128)
+	}
+}
+
+// TestQueueFullDropsAreNeverContinuous is the negative mechanism that can
+// actually produce a gap: consumers do not read, the feed queue fills, frames
+// drop, and the capture must stop claiming CONTINUOUS while filtered_out stays 0.
+func TestQueueFullDropsAreNeverContinuous(t *testing.T) {
+	cfg := config.Default()
+	cfg.Capture.Backend = config.SourcePCAP
+	cfg.Capture.Profile = config.ProfileMock
+	cfg.Capture.ReplayPath = filepath.Join("..", "..", "testdata", "fixed-64b.pcap")
+	cfg.Capture.ConsumerStopped = true
+	for index := range cfg.Feeds {
+		if cfg.Feeds[index].Engine != config.EngineRecorder {
+			cfg.Feeds[index].QueueCapacity = 4
+		}
+	}
+	service, err := New(Options{Config: cfg, SourceMode: config.SourcePCAP})
+	if err != nil {
+		t.Fatalf("new gateway: %v", err)
+	}
+	if err := service.Start(context.Background()); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		metrics := service.Metrics()
+		if metrics.Capture.FeedQueueDrops.IsKnown() && metrics.Capture.FeedQueueDrops.Value() > 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("feed queues never filled: %+v", metrics.Capture)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	metrics := service.Metrics()
+	service.Stop()
+	if metrics.CaptureContinuity == "CONTINUOUS" {
+		t.Fatalf("queue drops were reported as continuous: %+v", metrics.Capture)
+	}
+	if metrics.Capture.FilteredOut.IsKnown() && metrics.Capture.FilteredOut.Value() != 0 {
+		t.Fatalf("queue drops leaked into filtered_out: %d", metrics.Capture.FilteredOut.Value())
+	}
+}

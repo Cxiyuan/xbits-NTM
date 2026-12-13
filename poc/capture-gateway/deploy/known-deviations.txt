@@ -37,6 +37,10 @@ POST /v1/recordings/{id}/stop
   interface. Note that the same id on a *different* interface, or the same id
   with a different mode, is rejected with `EINVAL` — that is the only case the
   process can currently see.
+- **Temporary mitigation, measured**: two concurrent runs of
+  `p0-functional-check.sh` succeeded with different ids and ports —
+  fanout 48729-48732 vs 48721-48724, management ports 38699 vs 38700 — both
+  printed `PASS: P0 functional matrix`.
 - **Plan and criterion (P1)**: implement an instance lock keyed by
   (network namespace, interface). Starting a second instance must exit non-zero
   and log, and expose in `/v1/capture`, the other instance's

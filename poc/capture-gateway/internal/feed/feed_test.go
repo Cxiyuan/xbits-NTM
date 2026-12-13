@@ -122,3 +122,17 @@ func TestNoteDeliveredStillReportsRealGaps(t *testing.T) {
 		t.Fatalf("contiguous filtered frames changed the gap count: %+v", snapshot)
 	}
 }
+
+func TestNoteMatchedDeliveryCountsOnlyDeliveredMatches(t *testing.T) {
+	item, err := New("suricata", 8)
+	if err != nil {
+		t.Fatalf("feed: %v", err)
+	}
+	for index := 0; index < 3; index++ {
+		item.NoteMatchedDelivery()
+	}
+	item.NoteFiltered(100)
+	if got := item.Snapshot().MatchedDelivered; got != 3 {
+		t.Fatalf("delivered_by_filter = %d, want 3", got)
+	}
+}

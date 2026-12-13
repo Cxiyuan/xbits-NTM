@@ -250,6 +250,8 @@ feeds() { curl -fsS "$API/v1/feeds"; }
 metric() { curl -fsS "$API/v1/metrics"; }
 put_filter() { curl -fsS -X PUT "$API/v1/filters/$1" -H "Idempotency-Key: $2" -H 'Content-Type: application/json' -d "$3" >/dev/null; }
 gw_received() { curl -fsS "$API/v1/metrics" | python3 -c 'import json,sys; print(json.load(sys.stdin)["capture"]["n_received"])'; }
+gw_matched() { curl -fsS "$API/v1/feeds" | python3 -c 'import json,sys; print(sum(f.get("delivered_by_filter") or 0 for f in json.load(sys.stdin)["items"] if f["feed_id"] != "recorder"))'; }
+gw_continuity() { curl -fsS "$API/v1/metrics" | python3 -c 'import json,sys; print(json.load(sys.stdin)["capture_continuity"])'; }
 rx_packets() { cat "/sys/class/net/$RX_IF/statistics/rx_packets"; }
 
 # replay <step> <expected-delivered-copies>
@@ -259,16 +261,19 @@ rx_packets() { cat "/sys/class/net/$RX_IF/statistics/rx_packets"; }
 AMBIENT_ALLOWANCE=30
 replay() {
   local step="$1" copies="$2"
-  local rx_before gw_before rx_after gw_after rx_delta gw_delta
-  rx_before=$(rx_packets); gw_before=$(gw_received)
+  local rx_before gw_before rx_after gw_after rx_delta gw_delta m_before m_after m_delta
+  rx_before=$(rx_packets); gw_before=$(gw_received); m_before=$(gw_matched)
   tcpreplay -i "$TX_IF" --loop=1 "$PCAP" >/dev/null 2>&1 || fail "tcpreplay failed"
   sleep 1
-  rx_after=$(rx_packets); gw_after=$(gw_received)
-  rx_delta=$((rx_after-rx_before)); gw_delta=$((gw_after-gw_before))
-  echo "step=$step tcpreplay=$EXPECTED rx_delta=$rx_delta gw_n_received_delta=$gw_delta (expected copies=$copies)"
+  rx_after=$(rx_packets); gw_after=$(gw_received); m_after=$(gw_matched)
+  rx_delta=$((rx_after-rx_before)); gw_delta=$((gw_after-gw_before)); m_delta=$((m_after-m_before))
+  local env_frames=$((rx_delta-EXPECTED)) excluded_noncorpus=$((gw_delta-m_delta))
+  echo "step=$step tcpreplay=$EXPECTED corpus_delivered=$m_delta excluded_noncorpus=$excluded_noncorpus rx_delta=$rx_delta env_frames=$env_frames env_frame_allowance=$AMBIENT_ALLOWANCE"
   (( rx_delta >= EXPECTED )) || fail "step=$step rx_delta=$rx_delta < tcpreplay=$EXPECTED"
-  (( gw_delta >= copies )) || fail "step=$step gw delta=$gw_delta < expected copies=$copies"
-  (( gw_delta <= copies + 3 * AMBIENT_ALLOWANCE )) || fail "step=$step gw delta=$gw_delta exceeds expected copies=$copies plus ambient allowance"
+  # Exact equality over frames that matched an active filter. Environment traffic
+  # is reported separately (excluded_noncorpus) and never enters the comparison.
+  (( m_delta == copies )) || fail "step=$step corpus_delivered=$m_delta, expected exactly $copies"
+  (( env_frames <= AMBIENT_ALLOWANCE )) || fail "step=$step env_frames=$env_frames exceeds env_frame_allowance=$AMBIENT_ALLOWANCE"
 }
 
 echo "== 1. start / stop =="
@@ -289,7 +294,7 @@ echo "== 2. filter match-nothing forwards 0 frames =="
 # destination, port 1), so "match-nothing" is true by construction.
 put_filter deny-all qa-deny '{"rules":[{"src_cidrs":["203.0.113.0/24"],"dst_cidrs":["198.51.100.9/32"],"dst_ports":["1"]}]}'
 metric > "$WORKDIR/metrics-deny-before.json"
-replay deny $((3*EXPECTED))
+replay deny 0
 metric > "$WORKDIR/metrics-deny-after.json"
 python3 - "$WORKDIR/metrics-deny-before.json" "$WORKDIR/metrics-deny-after.json" "$EXPECTED" <<'PY'
 import json, sys
@@ -328,6 +333,14 @@ for feed_id, value in feeds(after).items():
     assert delta == expected, (feed_id, delta, expected)
 print(f"every engine feed delta={expected} (100% of the injected flow)")
 PY
+CONTROL_CONTINUITY=$(gw_continuity)
+CUR=$(curl -fsS "$API/v1/metrics")
+MISSING=$(python3 -c 'import json,sys; d=json.loads(sys.argv[1]); print(d["capture"]["missing_seq"] or 0)' "$CUR")
+GAPS=$(python3 -c 'import json,sys; d=json.loads(sys.argv[1]); print(sum(f["gap_count"] for f in d["feeds"] if f["feed_id"] != "recorder"))' "$CUR")
+[[ "$CONTROL_CONTINUITY" == "CONTINUOUS" ]] || fail "control group continuity=$CONTROL_CONTINUITY, want CONTINUOUS"
+[[ "$MISSING" == "0" ]] || fail "control group missing_seq=$MISSING, want 0"
+[[ "$GAPS" == "0" ]] || fail "control group gap_count=$GAPS, want 0"
+echo "control-group: continuity=$CONTROL_CONTINUITY missing_seq=$MISSING gap_count=$GAPS (filtering creates no gaps)"
 
 echo "== 4. GET /v1/filters/{id} is 200/404, never 405 =="
 code=$(curl -s -o /dev/null -w '%{http_code}' "$API/v1/filters/deny-all"); [[ "$code" == "200" ]] || fail "GET filter = $code"
@@ -377,5 +390,67 @@ print("log codes:", ", ".join(codes))
 PY
 
 echo "reconciliation: every step above is a begin/end delta; gw_delta == 3x frames because each of the three engine feeds receives one copy. drops=0 only proves ring -> userspace had no drops, not that the link had none."
+
+echo "== 8. queue-full drops: the only mechanism that can create a real gap =="
+# Consumers stop reading while the source keeps delivering. The feed queue then
+# fills and frames are dropped, which must be visible as feed_queue_drops, must
+# never be counted as filtered, and must not be described as continuous.
+kill -TERM "$GATEWAY_PID" 2>/dev/null; wait "$GATEWAY_PID" 2>/dev/null
+PORT2=$((PORT+1)); while ss -lnt 2>/dev/null | grep -q ":$PORT2 "; do PORT2=$((PORT2+1)); done
+# A deliberately small feed queue makes the overflow deterministic: the point is
+# the drop accounting, not how long it takes to fill 4096 slots.
+python3 - "$WORKDIR/config.json" "$WORKDIR/config-queuedrop.json" "$PORT2" <<'PY'
+import json, sys
+config = json.load(open(sys.argv[1]))
+config["management"]["listen"] = f"127.0.0.1:{sys.argv[3]}"
+for feed in config["feeds"]:
+    if feed["engine"] != "recorder":
+        feed["queue_capacity"] = 8
+json.dump(config, open(sys.argv[2], "w"), indent=2)
+PY
+mkdir -p "$WORKDIR/state-queuedrop"
+GATEWAY_PID=""
+"$BINARY" --config "$WORKDIR/config-queuedrop.json" --state-dir "$WORKDIR/state-queuedrop" --consumer-stop \
+  > "$WORKDIR/gateway-queuedrop.log" 2>&1 &
+GATEWAY_PID=$!
+for _ in $(seq 1 40); do curl -fsS "http://127.0.0.1:$PORT2/healthz" >/dev/null 2>&1 && break; sleep 0.25; done
+curl -fsS "http://127.0.0.1:$PORT2/v1/metrics" > "$WORKDIR/metrics-qd-before.json"
+tcpreplay -i "$TX_IF" --loop=1 "$PCAP" >/dev/null 2>&1 || fail "tcpreplay failed in the queue-drop step"
+sleep 1
+curl -fsS "http://127.0.0.1:$PORT2/v1/metrics" > "$WORKDIR/metrics-qd-after.json"
+python3 - "$WORKDIR/metrics-qd-before.json" "$WORKDIR/metrics-qd-after.json" "$EXPECTED" <<'PY'
+import json, sys
+before = json.load(open(sys.argv[1])); after = json.load(open(sys.argv[2]))
+expected = int(sys.argv[3])
+def value(view, name):
+    raw = view["capture"][name]
+    return 0 if raw is None else raw
+drops = value(after, "feed_queue_drops") - value(before, "feed_queue_drops")
+filtered = value(after, "filtered_out") - value(before, "filtered_out")
+peak = max((f["queue_depth"] for f in after["feeds"] if f["feed_id"] != "recorder"), default=0)
+print(f"experimental-group: feed_queue_drops_delta={drops} filtered_out_delta={filtered} continuity={after['capture_continuity']} queue_depth_peak={peak} injected={expected}")
+assert drops > 0, "stopped consumers did not fill the feed queue"
+assert filtered == 0, f"queue drops leaked into filtered_out: {filtered}"
+assert after["capture_continuity"] != "CONTINUOUS", "queue drops were reported as continuous"
+assert peak > 0, "queue depth never rose above zero"
+PY
+kill -TERM "$GATEWAY_PID" 2>/dev/null; wait "$GATEWAY_PID" 2>/dev/null; GATEWAY_PID=""
+# Restart with reading consumers and prove the drop counters start clean again.
+mkdir -p "$WORKDIR/state-resume"
+s2=$((PORT2+1)); while ss -lnt 2>/dev/null | grep -q ":$s2 "; do s2=$((s2+1)); done
+sed "s/127.0.0.1:$PORT/127.0.0.1:$s2/" "$WORKDIR/config.json" > "$WORKDIR/config-resume.json"
+"$BINARY" --config "$WORKDIR/config-resume.json" --state-dir "$WORKDIR/state-resume" > "$WORKDIR/gateway-resume.log" 2>&1 &
+GATEWAY_PID=$!
+for _ in $(seq 1 40); do curl -fsS "http://127.0.0.1:$s2/healthz" >/dev/null 2>&1 && break; sleep 0.25; done
+curl -fsS "http://127.0.0.1:$s2/v1/metrics" > "$WORKDIR/metrics-resume.json"
+python3 - "$WORKDIR/metrics-resume.json" <<'PY'
+import json, sys
+view = json.load(open(sys.argv[1]))
+drops = view["capture"]["feed_queue_drops"]
+drops = 0 if drops is None else drops
+continuity = view["capture_continuity"]
+print(f"resume-group: feed_queue_drops={drops} continuity={continuity}")
+assert drops == 0, f"drop counter did not reset after resume: {drops}"
+PY
 
 echo "PASS: P0 functional matrix"

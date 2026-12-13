@@ -665,6 +665,11 @@ func (g *Gateway) runStream(ctx context.Context, item *feed.Feed, stream source.
 		// forwarded nothing.
 		item.RecordReceived()
 		item.NoteDelivered(frame.Sequence)
+		if len(g.loadCompiledFilters()) > 0 {
+			// Exact corpus accounting: only frames that matched an active filter
+			// are counted, so environment traffic can never inflate the number.
+			item.NoteMatchedDelivery()
+		}
 		if g.recorder != nil && item.ID() == g.recordTapFeed {
 			// Tap a single feed: all engine feeds share the same post-filter
 			// stream, so tapping each of them would triple every packet.
@@ -1274,8 +1279,14 @@ func (g *Gateway) Metrics() MetricsView {
 		if capture.RingDrops.IsKnown() && capture.RingDrops.Value() > 0 {
 			continuity = "GAPS_DETECTED"
 		}
+		// Frames dropped because a feed queue was full are lost data: a capture
+		// with such drops must never be described as continuous.
+		if capture.FeedQueueDrops.IsKnown() && capture.FeedQueueDrops.Value() > 0 {
+			continuity = "GAPS_DETECTED"
+		}
 		for _, item := range g.feeds {
-			if item.Snapshot().GapCount > 0 {
+			snapshot := item.Snapshot()
+			if snapshot.GapCount > 0 || snapshot.Drops > 0 {
 				continuity = "GAPS_DETECTED"
 				break
 			}

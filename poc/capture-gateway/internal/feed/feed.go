@@ -35,25 +35,26 @@ type Frame struct {
 }
 
 type Snapshot struct {
-	FeedID         string     `json:"feed_id"`
-	State          State      `json:"state"`
-	QueueDepth     int        `json:"queue_depth"`
-	QueueCapacity  int        `json:"queue_capacity"`
-	Drops          uint64     `json:"drops"`
-	NReceived      uint64     `json:"n_received"`
-	NIngested      uint64     `json:"n_ingested"`
-	RingDrops      uint64     `json:"ring_drops"`
-	CounterResets  uint64     `json:"counter_resets"`
-	Epoch          uint64     `json:"epoch"`
-	LastPacketAt   *time.Time `json:"last_packet_at"`
-	LastReceivedAt *time.Time `json:"last_received_at"`
-	LastIngestedAt *time.Time `json:"last_ingested_at"`
-	RestartCount   uint64     `json:"restart_count"`
-	GapCount       uint64     `json:"gap_count"`
-	MissingSeq     uint64     `json:"missing_seq"`
-	DupSeq         uint64     `json:"dup_seq"`
-	FilteredSkip   uint64     `json:"expected_advanced_by_filter"`
-	LastError      string     `json:"last_error,omitempty"`
+	FeedID           string     `json:"feed_id"`
+	State            State      `json:"state"`
+	QueueDepth       int        `json:"queue_depth"`
+	QueueCapacity    int        `json:"queue_capacity"`
+	Drops            uint64     `json:"drops"`
+	NReceived        uint64     `json:"n_received"`
+	NIngested        uint64     `json:"n_ingested"`
+	RingDrops        uint64     `json:"ring_drops"`
+	CounterResets    uint64     `json:"counter_resets"`
+	Epoch            uint64     `json:"epoch"`
+	LastPacketAt     *time.Time `json:"last_packet_at"`
+	LastReceivedAt   *time.Time `json:"last_received_at"`
+	LastIngestedAt   *time.Time `json:"last_ingested_at"`
+	RestartCount     uint64     `json:"restart_count"`
+	GapCount         uint64     `json:"gap_count"`
+	MissingSeq       uint64     `json:"missing_seq"`
+	DupSeq           uint64     `json:"dup_seq"`
+	FilteredSkip     uint64     `json:"expected_advanced_by_filter"`
+	MatchedDelivered uint64     `json:"delivered_by_filter"`
+	LastError        string     `json:"last_error,omitempty"`
 }
 
 type Feed struct {
@@ -61,28 +62,29 @@ type Feed struct {
 	capacity int
 	queue    chan Frame
 
-	mu             sync.RWMutex
-	state          State
-	drops          uint64
-	lastPacketAt   time.Time
-	lastPacketOK   bool
-	lastReceivedAt time.Time
-	lastReceivedOK bool
-	lastIngestedAt time.Time
-	lastIngestedOK bool
-	restartCount   uint64
-	gapCount       uint64
-	missingSeq     uint64
-	dupSeq         uint64
-	filteredSkip   uint64
-	expected       uint64
-	haveExpected   bool
-	nReceived      uint64
-	nIngested      uint64
-	ringDrops      uint64
-	counterResets  uint64
-	epoch          uint64
-	lastError      string
+	mu               sync.RWMutex
+	state            State
+	drops            uint64
+	lastPacketAt     time.Time
+	lastPacketOK     bool
+	lastReceivedAt   time.Time
+	lastReceivedOK   bool
+	lastIngestedAt   time.Time
+	lastIngestedOK   bool
+	restartCount     uint64
+	gapCount         uint64
+	missingSeq       uint64
+	dupSeq           uint64
+	filteredSkip     uint64
+	matchedDelivered uint64
+	expected         uint64
+	haveExpected     bool
+	nReceived        uint64
+	nIngested        uint64
+	ringDrops        uint64
+	counterResets    uint64
+	epoch            uint64
+	lastError        string
 }
 
 func New(id string, capacity int) (*Feed, error) {
@@ -276,6 +278,15 @@ func (f *Feed) NoteFiltered(sequence uint64) {
 	f.filteredSkip++
 }
 
+// NoteMatchedDelivery counts a delivered frame that satisfied an active
+// data-plane filter, so the injected corpus reconciles exactly without relying
+// on environment traffic.
+func (f *Feed) NoteMatchedDelivery() {
+	f.mu.Lock()
+	f.matchedDelivered++
+	f.mu.Unlock()
+}
+
 func (f *Feed) RecordGap() {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -315,5 +326,6 @@ func (f *Feed) Snapshot() Snapshot {
 	snapshot.MissingSeq = f.missingSeq
 	snapshot.DupSeq = f.dupSeq
 	snapshot.FilteredSkip = f.filteredSkip
+	snapshot.MatchedDelivered = f.matchedDelivered
 	return snapshot
 }

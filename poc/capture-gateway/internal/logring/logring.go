@@ -9,15 +9,15 @@ import (
 )
 
 type Entry struct {
-	Seq         uint64     `json:"seq"`
-	Timestamp   time.Time  `json:"timestamp"`
-	Component   string     `json:"component"`
-	Severity    string     `json:"severity"`
-	Code        string     `json:"code"`
-	Message     string     `json:"message"`
-	RequestID   string     `json:"request_id"`
-	FeedID      *string    `json:"feed_id"`
-	RecordingID *string    `json:"recording_id"`
+	Seq         uint64    `json:"seq"`
+	Timestamp   time.Time `json:"timestamp"`
+	Component   string    `json:"component"`
+	Severity    string    `json:"severity"`
+	Code        string    `json:"code"`
+	Message     string    `json:"message"`
+	RequestID   string    `json:"request_id"`
+	FeedID      *string   `json:"feed_id"`
+	RecordingID *string   `json:"recording_id"`
 }
 
 type Ring struct {
