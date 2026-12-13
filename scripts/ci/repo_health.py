@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """Repository health checks for the xbits-NTM CI baseline.
 
-The repository currently has no application entry point, dependency manifest,
-test suite, build, package, or release artifact. These checks therefore cover
-repository invariants, the security properties of the CI baseline, and the
-machine-checkable parts of the dual-ISO delivery contract. They intentionally
-do not invent business builds, ISO packaging, or releases.
+The tracked repository is intentionally limited to workflows, code, tests,
+dependencies, and CI scripts. Development documentation is kept local-only and
+must not be tracked. These checks cover repository invariants and the security
+properties of the CI baseline. They intentionally do not invent business builds,
+ISO packaging, or releases.
 """
 
 from __future__ import annotations
@@ -27,13 +27,9 @@ ROOT = Path(__file__).resolve().parents[2]
 CI_WORKFLOW = ROOT / ".github" / "workflows" / "ci.yml"
 WORKFLOW_DIR = CI_WORKFLOW.parent
 REPORT_PATH = ROOT / "ci-artifacts" / "repo-health.json"
-DELIVERY_DOC = ROOT / "docs" / "delivery-baseline.md"
-CI_DOC = ROOT / "docs" / "ci-cd.md"
 
 REQUIRED_FILES = (
-    "README.md",
-    "docs/ci-cd.md",
-    "docs/delivery-baseline.md",
+    ".gitignore",
     ".github/workflows/ci.yml",
     "ci/requirements.txt",
     "scripts/ci/repo_health.py",
@@ -46,66 +42,11 @@ HEALTH_JOB = "repository-health"
 GATE_JOB = "ci-gate"
 PINNED_ACTION = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+@[0-9a-f]{40}$")
 
-RELEASE_TAG = "vX.Y.Z"
-PLATFORM_RESOURCES = "32 vCPU / 64 GiB RAM / 1 TiB disk"
-PLATFORM_RETENTION_NOTE = (
-    "Platform 数据保留由用户通过平台 UI 配置，不硬编码到 ISO 中；"
-    "应用保留设置前必须根据可用磁盘容量校验"
-)
-PROBE_RESOURCES = "16 vCPU / 32 GiB RAM / 200 GiB disk"
-PROBE_PRODUCTION_NOTE = "Probe 不保留长期数据，并上传 pcap 输出"
-STALE_PLATFORM_PROFILES = (
-    "24 " + "vCPU / 48 GiB",
-    "32 " + "vCPU / 65 GiB",
-)
-STALE_PROBE_PROFILE = "8 " + "vCPU / 16 GiB"
-PROFILE_RESOURCE_MAPPINGS = (
-    "Platform ISO | " + PLATFORM_RESOURCES,
-    "Probe ISO | " + PROBE_RESOURCES,
-)
-ISO_BASE_ARTIFACTS = (
-    "xbits-ntm-platform-<version>-x64.iso",
-    "xbits-ntm-probe-<version>-x64.iso",
-)
-ISO_ARTIFACTS = ISO_BASE_ARTIFACTS + (
-    "xbits-ntm-platform-<version>-x64.iso.sha256",
-    "xbits-ntm-probe-<version>-x64.iso.sha256",
-)
-CONTAINER_ARTIFACTS = (
-    "xbits-ntm-image-<version>-x64.oci.tar",
-    "xbits-ntm-image-<version>-x64.oci.tar.sha256",
-)
-RELEASE_ARTIFACTS = ISO_ARTIFACTS + CONTAINER_ARTIFACTS + (
-    "xbits-ntm-<version>-x64.tar.zst",
-    "xbits-ntm-<version>-x64.tar.zst.sha256",
-    "sbom-platform-<version>-x64.json",
-    "sbom-probe-<version>-x64.json",
-    "provenance-platform-<version>-x64.json",
-    "provenance-probe-<version>-x64.json",
-    "release-evidence-<version>-x64.json",
-)
-CONTRACT_PHRASES = (
-    "同一个 GitHub Release",
-    "物理机和虚拟机",
-    PLATFORM_RESOURCES,
-    PROBE_RESOURCES,
-    RELEASE_TAG,
-    "GitHub Actions",
-    "GitHub Releases",
-    "本地主机",
-    "部署验证服务器",
-    "不得构建或打包",
-    "SHA-256",
-    "SBOM",
-    "provenance",
-    "Actions run",
-    "run id",
-    "run URL",
-    "head SHA",
-    "GitHub Release asset",
-    "不向 GHCR 或其他容器 registry 推送",
-    PLATFORM_RETENTION_NOTE,
-    PROBE_PRODUCTION_NOTE,
+DEV_DOC_IGNORE_PATTERNS = (
+    "/README.md",
+    "/docs/",
+    "/local-docs/",
+    "/*.md",
 )
 PLACEHOLDER_SUFFIXES = (
     ".iso",
@@ -180,10 +121,43 @@ def check_required_files() -> str:
         path = ROOT / relative_path
         if not path.is_file():
             raise AssertionError(f"required file is missing: {relative_path}")
-        if relative_path in {"README.md", "docs/ci-cd.md", "docs/delivery-baseline.md"}:
-            if not path.read_text(encoding="utf-8").strip():
-                raise AssertionError(f"required file is empty: {relative_path}")
     return f"{len(REQUIRED_FILES)} required repository files are present"
+
+
+def _is_dev_doc_path(path: str) -> bool:
+    if "/" not in path:
+        return path.lower().endswith(".md")
+    return path.startswith("docs/") or path.startswith("local-docs/")
+
+
+def check_dev_docs_local_only() -> str:
+    tracked = _git("ls-files").splitlines()
+    offenders = sorted(path for path in tracked if _is_dev_doc_path(path))
+    if offenders:
+        raise AssertionError(
+            "development documentation must stay local only; tracked: "
+            + ", ".join(offenders)
+        )
+
+    ignore_path = ROOT / ".gitignore"
+    if not ignore_path.is_file():
+        raise AssertionError(".gitignore is missing")
+    ignore_lines = {
+        line.strip()
+        for line in ignore_path.read_text(encoding="utf-8").splitlines()
+        if line.strip() and not line.strip().startswith("#")
+    }
+    missing = [
+        pattern
+        for pattern in DEV_DOC_IGNORE_PATTERNS
+        if pattern not in ignore_lines
+    ]
+    if missing:
+        raise AssertionError(
+            ".gitignore must keep development docs local; missing "
+            + ", ".join(missing)
+        )
+    return "no tracked README/docs; .gitignore keeps development docs local"
 
 
 def check_platform_baseline() -> str:
@@ -208,56 +182,6 @@ def check_platform_baseline() -> str:
     return f"x86_64 Ubuntu {version} runner line"
 
 
-def _normalized_text(path: Path) -> str:
-    return re.sub(r"\s+", " ", path.read_text(encoding="utf-8"))
-
-
-def check_dual_iso_contract() -> str:
-    delivery_text = _normalized_text(DELIVERY_DOC)
-    ci_text = _normalized_text(CI_DOC)
-
-    missing: list[str] = []
-    for token in RELEASE_ARTIFACTS:
-        if token not in delivery_text:
-            missing.append(f"delivery-baseline.md:{token}")
-    for token in CONTRACT_PHRASES:
-        if token not in delivery_text:
-            missing.append(f"delivery-baseline.md:{token}")
-    for token in PROFILE_RESOURCE_MAPPINGS:
-        if token not in delivery_text:
-            missing.append(f"delivery-baseline.md:{token}")
-    for token in ISO_BASE_ARTIFACTS + (
-        RELEASE_TAG,
-        "GitHub Actions",
-        "GitHub Releases",
-        "不得构建或打包",
-        "GitHub Release asset",
-        PLATFORM_RETENTION_NOTE,
-        PROBE_PRODUCTION_NOTE,
-    ):
-        if token not in ci_text:
-            missing.append(f"ci-cd.md:{token}")
-
-    for name, text in (
-        ("delivery-baseline.md", delivery_text),
-        ("ci-cd.md", ci_text),
-    ):
-        if "ghcr.io/" in text.lower():
-            raise AssertionError(
-                f"{name} must not publish container images to a registry; "
-                "use GitHub Release assets only"
-            )
-
-    if missing:
-        raise AssertionError(
-            "dual-ISO contract is incomplete: " + ", ".join(sorted(missing))
-        )
-    return (
-        f"dual-ISO contract names {len(RELEASE_ARTIFACTS)} artifacts and both "
-        "resource profiles"
-    )
-
-
 def check_no_placeholder_artifacts() -> str:
     tracked = _git("ls-files").splitlines()
     offenders = sorted(path for path in tracked if path.endswith(PLACEHOLDER_SUFFIXES))
@@ -266,49 +190,6 @@ def check_no_placeholder_artifacts() -> str:
             "tracked placeholder artifacts are not allowed: " + ", ".join(offenders)
         )
     return "no tracked ISO, disk image, or binary archive placeholders"
-
-
-def _stale_profile_offenders(needle: str) -> list[str]:
-    scanned_suffixes = {".md", ".py", ".yml", ".yaml", ".json", ".txt"}
-    offenders: list[str] = []
-    for relative in _git("ls-files").splitlines():
-        path = ROOT / relative
-        if path.suffix.lower() not in scanned_suffixes:
-            continue
-        text = path.read_text(encoding="utf-8", errors="ignore")
-        if needle in re.sub(r"\s+", " ", text):
-            offenders.append(relative)
-    return offenders
-
-
-def _check_no_stale_profile(label: str, needle: str) -> str:
-    offenders = _stale_profile_offenders(needle)
-    if offenders:
-        raise AssertionError(
-            f"stale {label} resource profile {needle!r} found in: "
-            + ", ".join(sorted(offenders))
-        )
-    return f"no stale {needle} {label} profile references"
-
-
-def check_no_stale_platform_profile() -> str:
-    offenders: list[str] = []
-    for needle in STALE_PLATFORM_PROFILES:
-        offenders.extend(_stale_profile_offenders(needle))
-    if offenders:
-        raise AssertionError(
-            "stale platform resource profiles found in: "
-            + ", ".join(sorted(set(offenders)))
-        )
-    return (
-        "no stale "
-        + " or ".join(STALE_PLATFORM_PROFILES)
-        + " platform profile references"
-    )
-
-
-def check_no_stale_probe_profile() -> str:
-    return _check_no_stale_profile("probe", STALE_PROBE_PROFILE)
 
 
 def load_workflows() -> dict[Path, dict[str, Any]]:
@@ -590,11 +471,9 @@ def main() -> int:
             )
 
     record("required-files", check_required_files)
+    record("dev-docs-local-only", check_dev_docs_local_only)
     record("platform-baseline", check_platform_baseline)
-    record("dual-iso-contract", check_dual_iso_contract)
     record("no-placeholder-artifacts", check_no_placeholder_artifacts)
-    record("no-stale-platform-profile", check_no_stale_platform_profile)
-    record("no-stale-probe-profile", check_no_stale_probe_profile)
 
     workflow: dict[str, Any] | None = None
     workflows: dict[Path, dict[str, Any]] | None = None

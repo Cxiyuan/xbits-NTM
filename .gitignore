@@ -1,3 +1,9 @@
 ci-artifacts/
 __pycache__/
 *.pyc
+
+# Development documentation stays local only and must never be tracked.
+/README.md
+/docs/
+/local-docs/
+/*.md
