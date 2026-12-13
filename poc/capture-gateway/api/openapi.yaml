@@ -1,12 +1,15 @@
 openapi: 3.1.0
 info:
   title: Unified Capture Gateway Management API
-  version: 0.3.0
+  version: 0.3.1
   description: |
-    Capture gateway contract v0.3. Raw BPF is not accepted. All timestamps are
-    UTC RFC3339. Unknown counters are null; unknown states are UNKNOWN. v0.3
-    adds additive probe-UI, desired/applied, upload-status, resource, clock,
-    bounded-log, and local-artifact retrieval contracts.
+    Capture gateway contract v0.3.1. This patch is clarification-only and does
+    not change any v0.3 schema type or endpoint. Raw BPF is not accepted. All
+    timestamps are UTC RFC3339. Unknown counters are null and are not fabricated
+    as zero; unknown states are UNKNOWN. v0.3 adds additive probe-UI,
+    desired/applied, upload-status, resource, clock, bounded-log, and
+    local-artifact retrieval contracts. v0.3.1 makes counter reconciliation
+    observation and null-result behavior explicit.
 servers:
   - url: http://127.0.0.1:8081
 x-deployment-profiles:
@@ -85,6 +88,29 @@ x-metrics-history-policy:
   sampled_at_required_per_resource: true
   first_ui_display: current-value-and-last-sample
   platform_rollup_api: platform-v0.1-not-capture-gateway-v0.3
+x-counter-reconciliation-policy:
+  unknown_representation: null
+  unknown_meaning: not-observed-or-not-measurable
+  known_zero_representation: 0
+  companion_unknown_status_fields: prohibited
+  observations:
+    n_sent:
+      definition: frames independently counted as offered by the source population
+      observation_point: source
+    n_received:
+      definition: frames independently counted as delivered from the source to the gateway
+      observation_point: gateway-ingress
+  equality_rule: forbidden-to-substitute-n_received-for-n_sent
+  comparability_requirements:
+    - same-interface
+    - same-filter-and-direction-population
+    - same-time-window
+    - same-snapshot-or-sample-boundary
+  difference_definition: aggregate-frames-not-delivered-to-gateway-in-the-same-population
+  difference_attribution: no-automatic-attribution-to-ring_drops-or-any-other-single-loss-bucket
+  unexplained_difference: reconciliation-mismatch-requires-investigation
+  null_reconciliation_result: incomplete
+  null_reconciliation_verdict: no-pass-or-fail
 x-ui-fixture-policy:
   owner: capture-gateway-maintainer
   source_path: poc/capture-gateway/harness/ui
@@ -728,7 +754,12 @@ components:
     NullableCount:
       type: [integer, "null"]
       minimum: 0
-      description: Null means unknown; zero means a real observed zero.
+      description: >-
+        Null means the value was not observed or is not measurable; zero means
+        a real observed zero. A missing independent source-offered observation
+        therefore outputs null rather than copying a delivered count. Per-field
+        null is authoritative and companion *_known or counter_status fields
+        must not be added.
     CaptureStatus:
       type: object
       required: [source, state, ring_mib, fanout_profile, requested_profile, effective_profile, started_at]
@@ -1066,8 +1097,17 @@ components:
           type: object
           required: [n_sent, n_received, n_ingested, n_written, ring_drops, feed_queue_drops, recorder_drops, missing_seq, dup_seq, truncated_frames, malformed_packets]
           properties:
-            n_sent: {$ref: "#/components/schemas/NullableCount"}
-            n_received: {$ref: "#/components/schemas/NullableCount"}
+            n_sent:
+              $ref: "#/components/schemas/NullableCount"
+              description: >-
+                Frames independently counted as offered by the source. Null when
+                source-offered frames cannot be measured; never copy n_received.
+            n_received:
+              $ref: "#/components/schemas/NullableCount"
+              description: >-
+                Frames independently counted as delivered from the source to the
+                gateway. Null when that gateway-ingress observation is not
+                defensible.
             n_ingested: {$ref: "#/components/schemas/NullableCount"}
             n_written: {$ref: "#/components/schemas/NullableCount"}
             ring_drops: {$ref: "#/components/schemas/NullableCount"}
