@@ -60,14 +60,26 @@ func TestExplainedDifferenceReconciles(t *testing.T) {
 }
 
 func TestScopeMismatchRefusesCalculation(t *testing.T) {
-	gateway := scope()
-	gateway.Direction = "bidirectional"
-	result, err := Compare(pointer(100), pointer(90), nil, nil, scope(), gateway)
-	if !errors.Is(err, ErrScopeMismatch) {
-		t.Fatalf("error = %v, want ErrScopeMismatch", err)
+	changes := map[string]func(*Scope){
+		"interface":         func(s *Scope) { s.Interface = "eth1" },
+		"filter_hash":       func(s *Scope) { s.FilterHash = "sha256:def" },
+		"direction":         func(s *Scope) { s.Direction = "bidirectional" },
+		"window_start":      func(s *Scope) { s.WindowStart = s.WindowStart.Add(time.Millisecond) },
+		"window_end":        func(s *Scope) { s.WindowEnd = s.WindowEnd.Add(time.Millisecond) },
+		"sampling_interval": func(s *Scope) { s.SamplingInterval = 2 * time.Second },
 	}
-	if result.Delta != nil || result.Status != StatusInvalidScope || result.Verdict != StatusIncomplete {
-		t.Fatalf("result = %+v, want null/invalid_scope/incomplete", result)
+	for name, change := range changes {
+		t.Run(name, func(t *testing.T) {
+			gateway := scope()
+			change(&gateway)
+			result, err := Compare(pointer(100), pointer(90), nil, nil, scope(), gateway)
+			if !errors.Is(err, ErrScopeMismatch) {
+				t.Fatalf("error = %v, want ErrScopeMismatch", err)
+			}
+			if result.Delta != nil || result.Status != StatusInvalidScope || result.Verdict != StatusIncomplete {
+				t.Fatalf("result = %+v, want null/invalid_scope/incomplete", result)
+			}
+		})
 	}
 }
 

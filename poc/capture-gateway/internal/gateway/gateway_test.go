@@ -504,6 +504,20 @@ func TestCapabilitiesAdvertiseP1Sources(t *testing.T) {
 	}
 }
 
+func TestObservationScopesAreConstructedIndependently(t *testing.T) {
+	cfg := config.Default()
+	cfg.Capture.Interface = "eth0"
+	start := time.Unix(100, 0).UTC()
+	end := start.Add(time.Second)
+	source := sourceObservationScope(cfg, "suricata", start, end, time.Millisecond)
+	gatewayCfg := cfg
+	gatewayCfg.Capture.Interface = "eth1"
+	gateway := gatewayObservationScope(gatewayCfg, "suricata", start, end, time.Millisecond)
+	if source.Equal(gateway) {
+		t.Fatalf("source and gateway scopes unexpectedly equal: %+v", source)
+	}
+}
+
 func TestFeedReconciliationScopeMismatchIsUnknown(t *testing.T) {
 	snapshot := feed.Snapshot{FeedID: "suricata", NReceived: 10, NIngested: 10, Epoch: 1}
 	sent := time.Unix(100, 0).UTC()

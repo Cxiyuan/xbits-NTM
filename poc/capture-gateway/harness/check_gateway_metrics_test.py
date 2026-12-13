@@ -32,7 +32,7 @@ def metrics(*, epoch=1, run_state="complete", n_sent=0, received=0, ingested=0, 
                 "n_ingested": ingested,
                 "feed_queue_drops": drops,
                 "ring_drops": ring,
-                "reconciliation": {"tick_send_rate_fps": tick},
+                "reconciliation": {"state": "ok", "tick_send_rate_fps": tick},
             },
             {
                 "feed_id": "recorder",
@@ -44,7 +44,7 @@ def metrics(*, epoch=1, run_state="complete", n_sent=0, received=0, ingested=0, 
                 "n_ingested": 0,
                 "feed_queue_drops": 0,
                 "ring_drops": 0,
-                "reconciliation": {"tick_send_rate_fps": tick},
+                "reconciliation": {"state": "ok", "tick_send_rate_fps": tick},
             },
         ],
     }
@@ -79,6 +79,41 @@ class CheckerFixtures(unittest.TestCase):
         self.assertEqual(result["state"], expected)
         return result
 
+    def test_accounting_identity_a_residual_zero_passes_tenth_percent(self):
+        ingested, ring, queue = 99900, 40, 60
+        received = ingested + queue
+        offered = received + ring
+        self.assertEqual(offered - received, ring)
+        start = metrics(n_sent=offered, received=received, ingested=ingested, ring=ring, drops=queue)
+        result = self.run_case("identity A loss_0.1pct", *pair(start), "ok", tx=offered)
+        self.assertEqual(result["feeds"][0]["unexplained"], 0)
+        self.assertLessEqual(100 * 1000, offered)
+
+    def test_accounting_identity_a_zero_loss_fails(self):
+        ingested, ring, queue = 99900, 40, 60
+        received = ingested + queue
+        offered = received + ring
+        start = metrics(n_sent=offered, received=received, ingested=ingested, ring=ring, drops=queue)
+        self.run_case("identity A zero_loss", *pair(start), "mismatch", criterion="zero_loss", tx=offered)
+
+    def test_accounting_identity_c_ring_only(self):
+        ingested, ring, queue = 99900, 100, 0
+        received = ingested + queue
+        offered = received + ring
+        start = metrics(n_sent=offered, received=received, ingested=ingested, ring=ring, drops=queue)
+        self.run_case("identity C ring only", *pair(start), "ok", tx=offered)
+
+    def test_accounting_identity_broken_is_incomplete(self):
+        start = metrics(n_sent=100000, received=100000, ingested=99900, ring=0, drops=60)
+        result = self.run_case("accounting broken", *pair(start), "incomplete", tx=100000)
+        self.assertIn("accounting_identity_broken", result["reason"])
+
+    def test_feed_reconciliation_state_must_be_ok(self):
+        start = metrics(n_sent=10, received=10, ingested=10)
+        start["feeds"][0]["reconciliation"]["state"] = "mismatch"
+        result = self.run_case("feed reconciliation not ok", *pair(start), "incomplete", tx=10)
+        self.assertIn("reconciliation.state", result["reason"])
+
     def test_zero_offered_and_zero_received_ok(self):
         self.run_case("zero/zero", *pair(metrics()), "ok", tx=0)
 
@@ -87,7 +122,7 @@ class CheckerFixtures(unittest.TestCase):
         self.run_case("zero offered, received>0", *pair(start), "mismatch", tx=1)
 
     def test_unexplained_positive_with_ok_state_is_mismatch(self):
-        start = metrics(n_sent=2, received=1, ingested=1)
+        start = metrics(n_sent=2, received=1, ingested=1, ring=1)
         self.run_case("unexplained>0", *pair(start), "mismatch", tx=1)
 
     def test_partial_is_incomplete(self):
@@ -124,11 +159,12 @@ class CheckerFixtures(unittest.TestCase):
         self.assertEqual(feed["unexplained"], -5)
         self.assertEqual(feed["feed_surplus"], 5)
 
-        deficit = metrics(n_sent=600000, received=599995, ingested=599995)
+        deficit = metrics(n_sent=600000, received=599995, ingested=599995, ring=5)
         result = self.run_case("deficit sign", *pair(deficit), "mismatch", criterion="zero_loss", tx=599995)
         feed = result["feeds"][0]
         self.assertEqual(feed["rx_minus_offered"], -5)
-        self.assertEqual(feed["unexplained"], 5)
+        self.assertEqual(feed["unexplained"], 0)
+        self.assertEqual(feed["deficit"], 5)
         self.assertEqual(feed["state"], "mismatch")
 
     def test_tick_rate_null_is_incomplete(self):
@@ -136,7 +172,14 @@ class CheckerFixtures(unittest.TestCase):
         self.run_case("tick null", *pair(start), "incomplete", tx=0)
 
     def test_tx_missing_is_incomplete(self):
-        self.run_case("tx null", *pair(metrics()), "incomplete", tx=None)
+        result = self.run_case("tx null", *pair(metrics()), "incomplete", tx=None)
+        boundary = result["boundary_evidence"]
+        for key in (
+            "rx_minus_offered", "tx_minus_offered", "rx_minus_tx",
+            "feed_residuals", "feed_surplus", "feed_surplus_allowance", "boundary_anomaly",
+        ):
+            self.assertIn(key, boundary)
+            self.assertIsNone(boundary[key])
 
     def test_rx_greater_than_tx_is_boundary_anomaly(self):
         start = metrics(n_sent=100000, received=100000, ingested=100000)
@@ -166,7 +209,7 @@ class CheckerFixtures(unittest.TestCase):
         self.run_case("deficit exactly 0.1%", *pair(start), "ok", tx=99900)
 
     def test_deficit_one_packet_over_fails(self):
-        start = metrics(n_sent=100000, received=99899, ingested=99899, ring=100)
+        start = metrics(n_sent=100000, received=99899, ingested=99899, ring=101)
         self.run_case("deficit 0.1% + 1", *pair(start), "mismatch", tx=99899)
 
     def test_four_full_copies_subtract_all_offered_populations(self):
@@ -184,7 +227,7 @@ class CheckerFixtures(unittest.TestCase):
         self.assertNotIn("feed_rx_minus_offered", boundary)
 
     def test_four_quarter_copies_are_deficit_not_surplus(self):
-        start = metrics(n_sent=1000, received=250, ingested=250)
+        start = metrics(n_sent=1000, received=250, ingested=250, ring=750)
         for index in range(2, 5):
             feed = copy.deepcopy(start["feeds"][0])
             feed["feed_id"] = f"capture-{index}"
@@ -203,7 +246,8 @@ class CheckerFixtures(unittest.TestCase):
         start["feeds"] = [start["feeds"][1]]
         result = self.run_case("zero copies", *pair(start), "incomplete", tx=1000)
         self.assertEqual(result["copies"], 0)
-        self.assertNotIn("boundary_evidence", result)
+        self.assertIsNone(result["boundary_evidence"]["rx_minus_offered"])
+        self.assertIsNone(result["boundary_evidence"]["rx_minus_tx"])
 
     def test_missing_tx_source_is_incomplete(self):
         start, end = pair(metrics())
@@ -225,8 +269,18 @@ class CheckerFixtures(unittest.TestCase):
         )
         self.assertEqual(result["state"], "incomplete")
 
+    def test_tx_window_within_ten_ms_passes(self):
+        start, end = pair(metrics(n_sent=1000, received=1000, ingested=1000))
+        result = evaluate(
+            start, end, offered_override=None, tx_count=1000, mode="live", criterion="loss_0.1pct",
+            offered_source="metrics", tx_source="senders.actual.json", senders_sha256=None,
+            window_start="2026-12-13T00:00:00.000Z", window_end="2026-12-13T00:01:00.000Z",
+            tx_window_start="2026-12-13T00:00:00.005Z", tx_window_end="2026-12-13T00:01:00.005Z",
+        )
+        self.assertEqual(result["state"], "ok")
+
     def test_tx_less_than_offered_is_negative_not_error(self):
-        start = metrics(n_sent=100000, received=99999, ingested=99999)
+        start = metrics(n_sent=100000, received=99999, ingested=99999, ring=1)
         result = self.run_case("tx<offered", *pair(start), "incomplete", tx=99998)
         self.assertEqual(result["feeds"][0]["tx_minus_offered"], -2)
 
@@ -241,7 +295,7 @@ class CheckerFixtures(unittest.TestCase):
         )
         self.assertEqual(result["state"], "ok")
         self.assertFalse(result["tx_measured"])
-        self.assertEqual(result["boundary_evidence"]["tx_minus_offered_note"], "declared, not measured")
+        self.assertEqual(result["boundary_by_feed"]["tx_minus_offered_note"], "declared, not measured")
 
     def test_live_rejects_replay_injector(self):
         start = metrics(n_sent=1000, received=1000, ingested=1000)
@@ -298,16 +352,19 @@ class CheckerFixtures(unittest.TestCase):
                 "--tx-window-end", "2026-12-13T00:01:00Z",
                 "--evidence-out", str(evidence_path),
                 "--boundary-by-feed-out", str(by_feed_path),
+                "--sha256sums-out", str(Path(tmp) / "SHA256SUMS"),
             ])
             self.assertEqual(code, 0)
             evidence = json.loads(evidence_path.read_text())
-            for key in ("rx_minus_offered", "tx_minus_offered", "rx_minus_tx", "feed_residuals", "feed_surplus", "feed_surplus_allowance", "boundary_anomaly"):
-                self.assertIn(key, evidence)
-            self.assertIsNotNone(evidence["tx_minus_offered"])
-            self.assertIsNotNone(evidence["rx_minus_tx"])
+            self.assertEqual(set(evidence), {"state", "criterion", "mode", "tx_source", "boundary_evidence"})
             self.assertEqual(evidence["mode"], "live")
             self.assertEqual(evidence["tx_source"], "senders.actual.json")
-            self.assertTrue(evidence["tx_measured"])
+            self.assertEqual(
+                set(evidence["boundary_evidence"]),
+                {"rx_minus_offered", "tx_minus_offered", "rx_minus_tx", "feed_residuals", "feed_surplus", "feed_surplus_allowance", "boundary_anomaly"},
+            )
+            self.assertIsNotNone(evidence["boundary_evidence"]["tx_minus_offered"])
+            self.assertIsNotNone(evidence["boundary_evidence"]["rx_minus_tx"])
             sums = (Path(tmp) / "SHA256SUMS").read_text().splitlines()
             covered = {line.split("  ", 1)[1] for line in sums}
             self.assertIn("acceptance-boundary-evidence.json", covered)
@@ -346,6 +403,7 @@ class CheckerFixtures(unittest.TestCase):
                 "--tx-window-end", "2026-12-13T00:01:00Z",
                 "--evidence-out", str(evidence_path),
                 "--boundary-by-feed-out", str(by_feed_path),
+                "--sha256sums-out", str(Path(tmp) / "SHA256SUMS"),
             ])
             self.assertEqual(code, 2)
             self.assertTrue(evidence_path.exists())
@@ -358,6 +416,40 @@ class CheckerFixtures(unittest.TestCase):
             covered = {line.split("  ", 1)[1] for line in sums}
             self.assertIn("acceptance-boundary-evidence.json", covered)
             self.assertIn("boundary-by-feed.json", covered)
+
+    def test_sha256sums_only_appends_missing_entries(self):
+        start = metrics(n_sent=1000, received=1000, ingested=1000)
+        end = copy.deepcopy(start)
+        end["generated_at"] = "2026-12-13T00:01:00Z"
+        with tempfile.TemporaryDirectory() as tmp:
+            start_path = Path(tmp) / "start.json"
+            end_path = Path(tmp) / "end.json"
+            evidence_path = Path(tmp) / "acceptance-boundary-evidence.json"
+            by_feed_path = Path(tmp) / "boundary-by-feed.json"
+            sums_path = Path(tmp) / "SHA256SUMS"
+            start_path.write_text(json.dumps(start))
+            end_path.write_text(json.dumps(end))
+            original = "not a checksum line\n" + ("a" * 64) + "  z-last.json\n" + ("b" * 64) + "  a-first.json\n"
+            sums_path.write_text(original)
+            code = main([
+                "--start", str(start_path), "--end", str(end_path),
+                "--criterion", "loss_0.1pct", "--mode", "live", "--tx", "1000",
+                "--tx-source", "senders.actual.json",
+                "--window-start", "2026-12-13T00:00:00Z",
+                "--window-end", "2026-12-13T00:01:00Z",
+                "--tx-window-start", "2026-12-13T00:00:00Z",
+                "--tx-window-end", "2026-12-13T00:01:00Z",
+                "--evidence-out", str(evidence_path),
+                "--boundary-by-feed-out", str(by_feed_path),
+                "--sha256sums-out", str(sums_path),
+            ])
+            self.assertEqual(code, 0)
+            updated = sums_path.read_text()
+            self.assertTrue(updated.startswith(original))
+            appended = updated[len(original):].splitlines()
+            self.assertEqual(len(appended), 2)
+            names = {line.split("  ", 1)[1] for line in appended}
+            self.assertEqual(names, {"acceptance-boundary-evidence.json", "boundary-by-feed.json"})
 
     def test_checker_requires_criterion_and_writes_no_evidence(self):
         start = metrics()

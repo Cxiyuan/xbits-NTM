@@ -49,7 +49,7 @@ def feed_map(metrics: dict[str, Any]) -> dict[str, dict[str, Any]]:
     return out
 
 
-def evaluate(
+def _evaluate(
     start: dict[str, Any],
     end: dict[str, Any],
     *,
@@ -103,7 +103,18 @@ def evaluate(
     if tx_count is None or not tx_source or not tx_window_start or not tx_window_end:
         details["reason"] = "boundary_evidence_missing: tx count/source/window is required"
         return details
-    if tx_window_start != window_start or tx_window_end != window_end:
+    try:
+        offered_start = dt.datetime.fromisoformat(window_start.replace("Z", "+00:00"))
+        offered_end = dt.datetime.fromisoformat(window_end.replace("Z", "+00:00"))
+        tx_start = dt.datetime.fromisoformat(tx_window_start.replace("Z", "+00:00"))
+        tx_end = dt.datetime.fromisoformat(tx_window_end.replace("Z", "+00:00"))
+    except ValueError:
+        details["reason"] = "boundary_evidence_missing: tx/offered window is not RFC3339"
+        return details
+    if (
+        abs((tx_start - offered_start).total_seconds() * 1000) > ACCEPTANCE_TOL_MS
+        or abs((tx_end - offered_end).total_seconds() * 1000) > ACCEPTANCE_TOL_MS
+    ):
         details["reason"] = "boundary_evidence_missing: tx window differs from offered window"
         return details
     if mode == "replay":
@@ -156,12 +167,12 @@ def evaluate(
         if begin.get("restart_count") != feed.get("restart_count"):
             details["reason"] = f"feed {feed_id} restarted inside the window"
             return details
-        for key in ("n_received", "n_ingested"):
+        for key in ("n_received", "n_ingested", "ring_drops", "feed_queue_drops"):
             if begin.get(key) != feed.get(key):
                 details["reason"] = f"feed {feed_id} is not quiesced: {key} changed"
                 return details
-        if feed.get("n_ingested") != feed.get("n_received"):
-            details["reason"] = f"feed {feed_id} is not drained: n_ingested != n_received"
+        if feed.get("n_received") != feed.get("n_ingested") + feed.get("feed_queue_drops"):
+            details["reason"] = f"feed {feed_id}: accounting_identity_broken"
             return details
     if not capture_feeds:
         details["copies"] = 0
@@ -188,7 +199,10 @@ def evaluate(
     for feed_id in capture_feeds:
         feed = end_feeds[feed_id]
         rec = feed.get("reconciliation") or {}
-        tick = rec.get("tick_send_rate_fps") if isinstance(rec, dict) else None
+        if not isinstance(rec, dict) or rec.get("state") != "ok":
+            details["reason"] = f"feed {feed_id}: reconciliation.state is {rec.get('state') if isinstance(rec, dict) else None!r}, not ok"
+            return details
+        tick = rec.get("tick_send_rate_fps")
         if not isinstance(tick, (int, float)) or isinstance(tick, bool) or tick <= 0:
             details["reason"] = f"feed {feed_id}: tick_rate_unavailable"
             return details
@@ -196,6 +210,9 @@ def evaluate(
         n_ingested = int(feed.get("n_ingested", 0))
         ring_drops = int(feed.get("ring_drops", 0))
         queue_drops = int(feed.get("feed_queue_drops", 0))
+        if int(offered) >= n_received and int(offered) - n_received != ring_drops:
+            details["reason"] = f"feed {feed_id}: accounting_identity_broken"
+            return details
         allowance = int(float(tick) * (SURPLUS_TOL_MS / 1000.0))
         unexplained = int(offered) - n_ingested - ring_drops - queue_drops
         deficit = max(0, int(offered) - n_ingested)
@@ -251,6 +268,8 @@ def evaluate(
         "copies": copies,
         "offered": int(offered),
         "tx": tx_count,
+        "tx_measured": tx_measured,
+        "tx_minus_offered_note": None if tx_measured else "declared, not measured",
         "feeds": [
             {
                 "feed_id": item["feed_id"],
@@ -279,9 +298,6 @@ def evaluate(
         "feed_surplus": {item["feed_id"]: item["feed_surplus"] for item in feed_results},
         "feed_surplus_allowance": {item["feed_id"]: item["feed_surplus_allowance"] for item in feed_results},
         "boundary_anomaly": boundary_anomaly,
-        "copies": copies,
-        "tx_measured": tx_measured,
-        "tx_minus_offered_note": None if tx_measured else "declared, not measured",
     }
     details["unexplained"] = sum(max(0, item["unexplained"]) for item in feed_results)
     if boundary_anomaly:
@@ -296,13 +312,59 @@ def evaluate(
     return details
 
 
+def evaluate(
+    start: dict[str, Any],
+    end: dict[str, Any],
+    *,
+    offered_override: int | None,
+    tx_count: int | None,
+    mode: str,
+    criterion: str,
+    offered_source: str,
+    tx_source: str,
+    senders_sha256: str | None,
+    window_start: str | None,
+    window_end: str | None,
+    tx_window_start: str | None,
+    tx_window_end: str | None,
+) -> dict[str, Any]:
+    details = _evaluate(
+        start,
+        end,
+        offered_override=offered_override,
+        tx_count=tx_count,
+        mode=mode,
+        criterion=criterion,
+        offered_source=offered_source,
+        tx_source=tx_source,
+        senders_sha256=senders_sha256,
+        window_start=window_start,
+        window_end=window_end,
+        tx_window_start=tx_window_start,
+        tx_window_end=tx_window_end,
+    )
+    boundary = {
+        "rx_minus_offered": None,
+        "tx_minus_offered": None,
+        "rx_minus_tx": None,
+        "feed_residuals": None,
+        "feed_surplus": None,
+        "feed_surplus_allowance": None,
+        "boundary_anomaly": None,
+    }
+    boundary.update(details.get("boundary_evidence") or {})
+    details["boundary_evidence"] = boundary
+    return details
+
+
 def update_sha256sums(sums_path: Path, files: list[Path]) -> None:
-    entries: dict[str, str] = {}
-    if sums_path.exists():
-        for line in sums_path.read_text(encoding="utf-8").splitlines():
-            parts = line.split("  ", 1)
-            if len(parts) == 2 and len(parts[0]) == 64:
-                entries[parts[1]] = parts[0]
+    existing = sums_path.read_text(encoding="utf-8") if sums_path.exists() else ""
+    covered: set[str] = set()
+    for line in existing.splitlines():
+        parts = line.split("  ", 1)
+        if len(parts) == 2 and len(parts[0]) == 64:
+            covered.add(parts[1])
+    additions: list[str] = []
     for file_path in files:
         if not file_path.is_file():
             continue
@@ -310,9 +372,15 @@ def update_sha256sums(sums_path: Path, files: list[Path]) -> None:
             name = str(file_path.resolve().relative_to(sums_path.parent.resolve()))
         except ValueError:
             name = str(file_path)
-        entries[name] = hashlib.sha256(file_path.read_bytes()).hexdigest()
-    text = "".join(f"{entries[name]}  {name}\n" for name in sorted(entries))
-    sums_path.write_text(text, encoding="utf-8")
+        if name in covered:
+            continue
+        additions.append(f"{hashlib.sha256(file_path.read_bytes()).hexdigest()}  {name}\n")
+    if not additions:
+        return
+    prefix = existing
+    if prefix and not prefix.endswith("\n"):
+        prefix += "\n"
+    sums_path.write_text(prefix + "".join(additions), encoding="utf-8")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -366,12 +434,13 @@ def main(argv: list[str] | None = None) -> int:
     )
     written: list[Path] = []
     if args.evidence_out:
-        evidence = dict(result.get("boundary_evidence", {}))
-        evidence["state"] = result["state"]
-        evidence["criterion"] = result.get("criterion")
-        evidence["mode"] = result.get("mode")
-        evidence["tx_source"] = result.get("tx_source")
-        evidence["tx_measured"] = result.get("tx_measured")
+        evidence = {
+            "state": result["state"],
+            "criterion": result.get("criterion"),
+            "mode": result.get("mode"),
+            "tx_source": result.get("tx_source"),
+            "boundary_evidence": dict(result.get("boundary_evidence", {})),
+        }
         evidence_path = Path(args.evidence_out)
         evidence_path.write_text(json.dumps(evidence, indent=2, sort_keys=True) + "\n", encoding="utf-8")
         written.append(evidence_path)
@@ -390,15 +459,7 @@ def main(argv: list[str] | None = None) -> int:
         by_feed_path.write_text(json.dumps(by_feed, indent=2, sort_keys=True) + "\n", encoding="utf-8")
         written.append(by_feed_path)
     if args.sha256sums_out:
-        sums_path = Path(args.sha256sums_out)
-    elif args.evidence_out:
-        sums_path = Path(args.evidence_out).parent / "SHA256SUMS"
-    elif by_feed_path is not None:
-        sums_path = by_feed_path.parent / "SHA256SUMS"
-    else:
-        sums_path = None
-    if sums_path is not None:
-        update_sha256sums(sums_path, written)
+        update_sha256sums(Path(args.sha256sums_out), written)
     if args.json:
         print(json.dumps(result, indent=2, sort_keys=True))
     else:

@@ -852,6 +852,32 @@ func (g *Gateway) Capabilities() Capabilities {
 	}
 }
 
+func sourceObservationScope(cfg config.Config, feedID string, start, end time.Time, interval time.Duration) reconciliation.Scope {
+	return reconciliation.Scope{
+		Interface:        interfaceFor(cfg, feedID),
+		FilterHash:       "",
+		Direction:        "forward",
+		WindowStart:      start,
+		WindowEnd:        end,
+		SamplingInterval: interval,
+	}
+}
+
+func gatewayObservationScope(cfg config.Config, feedID string, start, end time.Time, interval time.Duration) reconciliation.Scope {
+	iface := cfg.Capture.Interface
+	if iface == "" {
+		iface = interfaceFor(cfg, feedID)
+	}
+	return reconciliation.Scope{
+		Interface:        iface,
+		FilterHash:       "",
+		Direction:        "forward",
+		WindowStart:      start,
+		WindowEnd:        end,
+		SamplingInterval: interval,
+	}
+}
+
 func intervalFromMS(intervalMS *uint64) time.Duration {
 	if intervalMS == nil {
 		return 0
@@ -995,8 +1021,9 @@ func (g *Gateway) Metrics() MetricsView {
 			captureFeedCount++
 			stat := statsCopy[feedID]
 			sentAt, ingestedAt, intervalMS, tickRate := samplingFields(stat, snapshot, offered, time.Since(g.startedAt))
-			scope := reconciliation.Scope{Interface: interfaceFor(g.cfg, feedID), FilterHash: "", Direction: "forward", WindowStart: g.startedAt, WindowEnd: windowEnd, SamplingInterval: intervalFromMS(intervalMS)}
-			rec := reconcileFeed(offered, runState, snapshot, sentAt, ingestedAt, intervalMS, tickRate, scope, scope)
+			sourceScope := sourceObservationScope(g.cfg, feedID, g.startedAt, windowEnd, intervalFromMS(intervalMS))
+			gatewayScope := gatewayObservationScope(g.cfg, feedID, g.startedAt, windowEnd, intervalFromMS(intervalMS))
+			rec := reconcileFeed(offered, runState, snapshot, sentAt, ingestedAt, intervalMS, tickRate, sourceScope, gatewayScope)
 			switch rec.State {
 			case "mismatch":
 				state = "mismatch"
@@ -1032,8 +1059,9 @@ func (g *Gateway) Metrics() MetricsView {
 			} else {
 				stat := statsCopy[feedID]
 				sentAt, ingestedAt, intervalMS, tickRate := samplingFields(stat, snapshot, *offeredForFeeds, time.Since(g.startedAt))
-				scope := reconciliation.Scope{Interface: interfaceFor(g.cfg, feedID), FilterHash: "", Direction: "forward", WindowStart: g.startedAt, WindowEnd: windowEnd, SamplingInterval: intervalFromMS(intervalMS)}
-				rec := reconcileFeed(*offeredForFeeds, runState, snapshot, sentAt, ingestedAt, intervalMS, tickRate, scope, scope)
+				sourceScope := sourceObservationScope(g.cfg, feedID, g.startedAt, windowEnd, intervalFromMS(intervalMS))
+				gatewayScope := gatewayObservationScope(g.cfg, feedID, g.startedAt, windowEnd, intervalFromMS(intervalMS))
+				rec := reconcileFeed(*offeredForFeeds, runState, snapshot, sentAt, ingestedAt, intervalMS, tickRate, sourceScope, gatewayScope)
 				feedRec = &rec
 			}
 		}
