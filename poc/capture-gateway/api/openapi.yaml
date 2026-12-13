@@ -15,18 +15,17 @@ info:
     a drained source/queue boundary with zero boundary error, and 100 ms is
     reserved for non-acceptance control-plane pairing. The production and
     acceptance baseline is fixed to the 16P profile (16 vCPU, 32 GiB RAM,
-    200 GiB disk). v0.3.4 treats bounded in-flight surplus as evidence instead
+    200 GiB disk). v0.3.3 treats bounded in-flight surplus as evidence instead
     of mismatch, records three signed boundary differences, flags RX greater
     than TX as an incomplete boundary anomaly, makes 16P the minimum selectable
-    profile, and keeps 8P only as an unselectable legacy code branch. The
-    metrics payload remains schema version 2 because these changes refine
-    verdict and profile semantics without adding response fields.
+    profile, and keeps 8P only as an unselectable legacy code branch.
 
-    v0.3.4 documents the capture counters the gateway already emits.
-    Metrics.capture now declares filtered_out, expected_advanced_by_filter and
-    missing_frames as NullableCount and lists them in required: the process
-    serialises all three on every response, and null means "not observed", never
-    zero. filtered_out is the per-copy count of frames dropped by an active
+    v0.3.4 documents the capture counters the gateway already emits. The change
+    is additive and backward compatible: Metrics.schema_version remains 2 and a
+    reader that does not know the new fields ignores them. Metrics.capture now
+    declares filtered_out, expected_advanced_by_filter and missing_frames as
+    NullableCount and lists them in required: the process serialises all three on
+    every response, and null means "not observed", never zero. filtered_out is the per-copy count of frames dropped by an active
     data-plane filter; expected_advanced_by_filter is the count of sequence
     positions the feed advanced past because those frames were filtered, which
     keeps missing_seq a pure sequence-hole counter; missing_frames is derived as
