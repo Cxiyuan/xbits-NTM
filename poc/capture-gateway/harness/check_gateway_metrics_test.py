@@ -4,13 +4,15 @@
 from __future__ import annotations
 
 import copy
+import json
 import sys
+import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from check_gateway_metrics import evaluate  # noqa: E402
+from check_gateway_metrics import evaluate, main  # noqa: E402
 
 
 def metrics(*, epoch=1, run_state="complete", n_sent=0, received=0, ingested=0, drops=0, ring=0):
@@ -133,6 +135,23 @@ class CheckerFixtures(unittest.TestCase):
         self.assertEqual(feed["rx_minus_offered"], -5)
         self.assertEqual(feed["unexplained"], 5)
         self.assertEqual(result["state"], "mismatch")
+
+    def test_checker_writes_boundary_evidence_file(self):
+        start = metrics(n_sent=600000, received=600005, ingested=600005)
+        start["generated_at"] = "2026-12-13T00:00:00Z"
+        end = copy.deepcopy(start)
+        end["generated_at"] = "2026-12-13T00:01:00Z"
+        with tempfile.TemporaryDirectory() as tmp:
+            start_path = Path(tmp) / "start.json"
+            end_path = Path(tmp) / "end.json"
+            evidence_path = Path(tmp) / "acceptance-boundary-evidence.json"
+            start_path.write_text(json.dumps(start))
+            end_path.write_text(json.dumps(end))
+            code = main(["--start", str(start_path), "--end", str(end_path), "--evidence-out", str(evidence_path)])
+            self.assertEqual(code, 0)
+            evidence = json.loads(evidence_path.read_text())
+            for key in ("rx_minus_offered", "tx_minus_offered", "rx_minus_tx", "feed_residuals", "feed_surplus", "feed_surplus_allowance", "boundary_anomaly"):
+                self.assertIn(key, evidence)
 
     def test_quiesce_not_drained_is_incomplete(self):
         start = metrics(received=1, ingested=0)

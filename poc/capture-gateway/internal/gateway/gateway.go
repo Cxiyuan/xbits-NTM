@@ -851,7 +851,25 @@ func (g *Gateway) Capabilities() Capabilities {
 	}
 }
 
+func samplingFields(stat source.StreamStats, snapshot feed.Snapshot, offered uint64, elapsed time.Duration) (*time.Time, *time.Time, *uint64, *float64) {
+	if stat.SampledAt.IsZero() || snapshot.LastIngestedAt == nil || elapsed <= 0 {
+		return nil, nil, nil, nil
+	}
+	sent := stat.SampledAt
+	ingested := *snapshot.LastIngestedAt
+	delta := sent.Sub(ingested)
+	if delta < 0 {
+		delta = -delta
+	}
+	interval := uint64(delta / time.Millisecond)
+	rate := float64(offered) / elapsed.Seconds()
+	return &sent, &ingested, &interval, &rate
+}
+
 func reconcileFeed(offered uint64, runState string, snapshot feed.Snapshot, sentAt, ingestedAt *time.Time, intervalMS *uint64, tickRate *float64) metrics.FeedReconciliation {
+	if sentAt == nil || ingestedAt == nil || intervalMS == nil || tickRate == nil {
+		return metrics.FeedReconciliation{State: "unknown", CounterReset: snapshot.CounterResets > 0}
+	}
 	residual := int64(offered) - int64(snapshot.NIngested) - int64(snapshot.RingDrops) - int64(snapshot.Drops)
 	result := metrics.FeedReconciliation{
 		State:             "ok",
@@ -936,6 +954,12 @@ func (g *Gateway) Metrics() MetricsView {
 		}
 	}
 	feeds := make([]FeedMetrics, 0, len(g.feedOrder))
+	statsCopy := make(map[string]source.StreamStats)
+	g.statsMu.Lock()
+	for feedID, item := range g.statsLast {
+		statsCopy[feedID] = item
+	}
+	g.statsMu.Unlock()
 	var captureReconciliation *metrics.CaptureReconciliation
 	var offeredForFeeds *uint64
 	if capture.NSent.IsKnown() {
@@ -950,7 +974,9 @@ func (g *Gateway) Metrics() MetricsView {
 				continue
 			}
 			captureFeedCount++
-			rec := reconcileFeed(offered, runState, snapshot, nil, nil, nil, nil)
+			stat := statsCopy[feedID]
+			sentAt, ingestedAt, intervalMS, tickRate := samplingFields(stat, snapshot, offered, time.Since(g.startedAt))
+			rec := reconcileFeed(offered, runState, snapshot, sentAt, ingestedAt, intervalMS, tickRate)
 			switch rec.State {
 			case "mismatch":
 				state = "mismatch"
@@ -984,7 +1010,9 @@ func (g *Gateway) Metrics() MetricsView {
 			if offeredForFeeds == nil {
 				feedRec = &metrics.FeedReconciliation{State: "unknown", CounterReset: snapshot.CounterResets > 0}
 			} else {
-				rec := reconcileFeed(*offeredForFeeds, runState, snapshot, nil, nil, nil, nil)
+				stat := statsCopy[feedID]
+				sentAt, ingestedAt, intervalMS, tickRate := samplingFields(stat, snapshot, *offeredForFeeds, time.Since(g.startedAt))
+				rec := reconcileFeed(*offeredForFeeds, runState, snapshot, sentAt, ingestedAt, intervalMS, tickRate)
 				feedRec = &rec
 			}
 		}

@@ -118,5 +118,6 @@ func (s *mockStream) Stats() StreamStats {
 		OfferedKnown:   true,
 		DeliveredKnown: true,
 		OfferedSource:  "mock",
+		SampledAt:      time.Now().UTC(),
 	}
 }

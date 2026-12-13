@@ -228,5 +228,6 @@ func (s *pcapStream) Stats() StreamStats {
 		SourceTotalFrames: s.sourceTotal,
 		SourceTotalKnown:  true,
 		OfferedSource:     "pcap_file",
+		SampledAt:         time.Now().UTC(),
 	}
 }

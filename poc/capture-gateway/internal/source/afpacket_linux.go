@@ -181,7 +181,8 @@ func (s *afPacketStream) Stats() StreamStats {
 		Known:          true,
 		OfferedKnown:   false,
 		DeliveredKnown: true,
-		OfferedSource:  "none",
+		OfferedSource:  "unavailable",
+		SampledAt:      time.Now().UTC(),
 	}
 }
 

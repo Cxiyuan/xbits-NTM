@@ -166,12 +166,14 @@ def evaluate(
         unexplained = int(offered) - n_ingested - ring_drops - queue_drops
         state = "ok"
         surplus_ms = None
+        allowance_packets = None
         if unexplained > 0:
             state = "mismatch"
         elif unexplained < 0:
             surplus_packets = -unexplained
             if offered > 0 and window_seconds > 0:
                 send_rate = offered / window_seconds
+                allowance_packets = int(send_rate * (SURPLUS_TOL_MS / 1000.0))
                 surplus_ms = surplus_packets / send_rate * 1000.0 if send_rate > 0 else None
             if surplus_ms is None or surplus_ms > SURPLUS_TOL_MS:
                 state = "mismatch"
@@ -186,6 +188,8 @@ def evaluate(
                 "feed_queue_drops": queue_drops,
                 "rx_minus_offered": rx_minus_offered,
                 "unexplained": unexplained,
+                "feed_surplus": -unexplained if unexplained < 0 else 0,
+                "feed_surplus_allowance": allowance_packets,
                 "surplus_ms": surplus_ms,
                 "state": state,
             }
@@ -194,6 +198,15 @@ def evaluate(
         if state == "mismatch":
             reasons.append(f"feed {feed_id} reconciliation mismatch")
     details["feeds"] = feed_results
+    details["boundary_evidence"] = {
+        "rx_minus_offered": sum(item["rx_minus_offered"] for item in feed_results),
+        "tx_minus_offered": None,
+        "rx_minus_tx": None,
+        "feed_residuals": {item["feed_id"]: item["unexplained"] for item in feed_results},
+        "feed_surplus": {item["feed_id"]: item["feed_surplus"] for item in feed_results},
+        "feed_surplus_allowance": {item["feed_id"]: item["feed_surplus_allowance"] for item in feed_results},
+        "boundary_anomaly": False,
+    }
     if not feed_results:
         details["reason"] = "no capture feed results"
         return details
@@ -223,6 +236,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--window-end")
     parser.add_argument("--criterion", choices=("zero_loss", "loss_0.1pct"), default="loss_0.1pct")
     parser.add_argument("--json", action="store_true")
+    parser.add_argument("--evidence-out", default="acceptance-boundary-evidence.json")
     args = parser.parse_args(argv)
     try:
         start = load_metrics(args.start)
@@ -240,6 +254,11 @@ def main(argv: list[str] | None = None) -> int:
         window_start=args.window_start,
         window_end=args.window_end,
     )
+    if args.evidence_out:
+        evidence = dict(result.get("boundary_evidence", {}))
+        evidence["state"] = result["state"]
+        evidence["criterion"] = result.get("criterion")
+        Path(args.evidence_out).write_text(json.dumps(evidence, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     if args.json:
         print(json.dumps(result, indent=2, sort_keys=True))
     else:

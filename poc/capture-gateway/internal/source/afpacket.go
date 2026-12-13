@@ -23,6 +23,7 @@ type StreamStats struct {
 	SourceTotalFrames uint64
 	SourceTotalKnown  bool
 	OfferedSource     string
+	SampledAt         time.Time
 }
 
 type StatsStream interface {

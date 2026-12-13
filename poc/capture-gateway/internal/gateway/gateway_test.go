@@ -400,6 +400,9 @@ func TestPCAPReplayDrivesThreeMockConsumers(t *testing.T) {
 			if feedMetrics.Reconciliation == nil || feedMetrics.Reconciliation.State != "ok" {
 				t.Fatalf("feed %s reconciliation = %+v, want ok", item.FeedID, feedMetrics.Reconciliation)
 			}
+			if feedMetrics.Reconciliation.SentSampledAt == nil || feedMetrics.Reconciliation.IngestedSampledAt == nil || feedMetrics.Reconciliation.SampleIntervalMS == nil || feedMetrics.Reconciliation.TickSendRateFPS == nil {
+				t.Fatalf("feed %s required sampling fields are null: %+v", item.FeedID, feedMetrics.Reconciliation)
+			}
 		}
 		if !found {
 			t.Fatalf("feed %s missing from metrics", item.FeedID)
@@ -497,5 +500,13 @@ func TestCapabilitiesAdvertiseP1Sources(t *testing.T) {
 	}
 	if !available[config.SourceAFPacket] || !available[config.SourcePCAP] {
 		t.Fatalf("P1 sources are not advertised: %#v", available)
+	}
+}
+
+func TestFeedReconciliationRequiredSamplingNullIsUnknown(t *testing.T) {
+	snapshot := feed.Snapshot{FeedID: "suricata", NReceived: 1, NIngested: 1, Epoch: 1}
+	rec := reconcileFeed(1, "complete", snapshot, nil, nil, nil, nil)
+	if rec.State != "unknown" || rec.Unexplained != nil {
+		t.Fatalf("reconciliation = %+v, want unknown with null unexplained", rec)
 	}
 }
