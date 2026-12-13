@@ -89,7 +89,7 @@ x-metrics-history-policy:
   first_ui_display: current-value-and-last-sample
   platform_rollup_api: platform-v0.1-not-capture-gateway-v0.3
 x-counter-reconciliation-policy:
-  unknown_representation: null
+  unknown_representation: "null"
   unknown_meaning: not-observed-or-not-measurable
   known_zero_representation: 0
   companion_unknown_status_fields: prohibited
