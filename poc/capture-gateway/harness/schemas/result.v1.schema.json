@@ -1,0 +1,151 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/Cxiyuan/xbits-NTM/poc/capture-gateway/harness/schemas/result.v1.schema.json",
+  "title": "Capture Gateway Harness Result v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "run_id",
+    "task",
+    "fanout_profile",
+    "commit",
+    "scenario",
+    "network_policy",
+    "started_at",
+    "ended_at",
+    "producer",
+    "ingress",
+    "receivers",
+    "resources",
+    "evidence",
+    "checks",
+    "status"
+  ],
+  "properties": {
+    "schema_version": {"type": "integer", "const": 1},
+    "run_id": {"type": "string", "minLength": 1},
+    "task": {"type": "string", "const": "item-31"},
+    "commit": {"type": "string", "pattern": "^[0-9a-f]{40}$"},
+    "fanout_profile": {"type": "string", "enum": ["real", "mock"]},
+    "scenario": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "kind", "duration_seconds", "target_pps", "frame_size"],
+      "properties": {
+        "name": {"type": "string", "enum": ["imix", "64b"]},
+        "kind": {"type": "string", "enum": ["imix", "fixed"]},
+        "duration_seconds": {"type": "integer", "minimum": 1},
+        "target_pps": {"type": "integer", "minimum": 1},
+        "frame_size": {"type": ["integer", "null"], "minimum": 64}
+      }
+    },
+    "network_policy": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["mode", "requires_ens192", "live_host_interface"],
+      "properties": {
+        "mode": {"type": "string", "const": "isolated_veth"},
+        "requires_ens192": {"type": "boolean", "const": false},
+        "live_host_interface": {"type": "boolean", "const": false}
+      }
+    },
+    "started_at": {"type": "string", "format": "date-time"},
+    "ended_at": {"type": "string", "format": "date-time"},
+    "producer": {"$ref": "#/$defs/stream"},
+    "ingress": {"$ref": "#/$defs/stream"},
+    "receivers": {
+      "type": "array",
+      "minItems": 3,
+      "items": {
+        "allOf": [
+          {"$ref": "#/$defs/stream"},
+          {
+            "type": "object",
+            "required": ["feed_id", "fanout_id"],
+            "properties": {
+              "feed_id": {"type": "string", "minLength": 1},
+              "fanout_id": {"type": "integer", "minimum": 1, "maximum": 65535}
+            }
+          }
+        ]
+      }
+    },
+    "resources": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["samples"],
+      "properties": {
+        "samples": {
+          "type": "array",
+          "minItems": 1,
+          "items": {"$ref": "#/$defs/resourceSample"}
+        }
+      }
+    },
+    "evidence": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["producer_capture", "result", "resources", "gateway_log"],
+      "properties": {
+        "producer_capture": {"type": "string", "minLength": 1},
+        "result": {"type": "string", "minLength": 1},
+        "resources": {"type": "string", "minLength": 1},
+        "gateway_log": {"type": "string", "minLength": 1}
+      }
+    },
+    "checks": {
+      "type": "array",
+      "minItems": 4,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name", "status", "detail"],
+        "properties": {
+          "name": {"type": "string"},
+          "status": {"type": "string", "enum": ["PASS", "FAIL", "UNKNOWN"]},
+          "detail": {"type": "string"}
+        }
+      }
+    },
+    "status": {"type": "string", "enum": ["PASS", "FAIL", "UNKNOWN"]}
+  },
+  "$defs": {
+    "sequence": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["first", "last", "received", "missing", "duplicate", "truncated", "sha256"],
+      "properties": {
+        "first": {"type": "integer", "minimum": 0},
+        "last": {"type": "integer", "minimum": 0},
+        "received": {"type": "integer", "minimum": 0},
+        "missing": {"type": "integer", "minimum": 0},
+        "duplicate": {"type": "integer", "minimum": 0},
+        "truncated": {"type": "integer", "minimum": 0},
+        "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"}
+      }
+    },
+    "stream": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "sequence"],
+      "properties": {
+        "name": {"type": "string", "minLength": 1},
+        "sequence": {"$ref": "#/$defs/sequence"}
+      }
+    },
+    "resourceSample": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["timestamp", "cpu_percent", "rss_bytes", "open_fds", "read_bytes", "write_bytes"],
+      "properties": {
+        "timestamp": {"type": "string", "format": "date-time"},
+        "cpu_percent": {"type": "number", "minimum": 0},
+        "rss_bytes": {"type": "integer", "minimum": 0},
+        "open_fds": {"type": "integer", "minimum": 0},
+        "read_bytes": {"type": "integer", "minimum": 0},
+        "write_bytes": {"type": "integer", "minimum": 0}
+      }
+    }
+  }
+}

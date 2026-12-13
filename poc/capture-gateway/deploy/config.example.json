@@ -1,0 +1,76 @@
+{
+  "schema_version": 1,
+  "revision": 1,
+  "capture": {
+    "profile": "real",
+    "backend": "disabled",
+    "mock_pps": 1000,
+    "mock_frame_size": 64
+  },
+  "feeds": [
+    {
+      "id": "suricata",
+      "engine": "suricata",
+      "queue_capacity": 4096,
+      "restart_max": 3
+    },
+    {
+      "id": "zeek",
+      "engine": "zeek",
+      "queue_capacity": 4096,
+      "restart_max": 3
+    },
+    {
+      "id": "ndpi",
+      "engine": "ndpi",
+      "queue_capacity": 4096,
+      "restart_max": 3
+    },
+    {
+      "id": "recorder",
+      "engine": "recorder",
+      "queue_capacity": 8192,
+      "restart_max": 3
+    }
+  ],
+  "fanout_profiles": {
+    "real": {
+      "suricata": 99,
+      "zeek": 23,
+      "ndpi": 24,
+      "recorder": 25
+    },
+    "mock": {
+      "suricata": 199,
+      "zeek": 123,
+      "ndpi": 124,
+      "recorder": 125
+    }
+  },
+  "deployment": {
+    "requested_profile": "8p",
+    "effective_profile": "8p"
+  },
+  "recording": {
+    "directory": "/var/lib/xbits-ntm/capture-gateway/recordings",
+    "default_ttl": "1h",
+    "max_ttl": "24h",
+    "max_concurrent": 2,
+    "max_artifact_bytes": 2147483648,
+    "default_snaplen": 262144
+  },
+  "limits": {
+    "max_feeds": 32,
+    "max_feed_queue": 65536,
+    "ring_mib": 128,
+    "warn_percent": 80,
+    "degrade_percent": 90,
+    "max_filters": 64,
+    "max_recordings": 8,
+    "max_concurrent_consumers": 16
+  },
+  "management": {
+    "listen": "127.0.0.1:8081",
+    "auth_token_env": "CAPTURE_GATEWAY_AUTH_TOKEN"
+  }
+}

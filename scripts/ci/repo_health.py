@@ -33,13 +33,24 @@ REQUIRED_FILES = (
     ".github/workflows/ci.yml",
     "ci/requirements.txt",
     "scripts/ci/repo_health.py",
+    "poc/capture-gateway/go.mod",
+    "poc/capture-gateway/.golangci.yml",
+    "poc/capture-gateway/api/openapi.yaml",
+    "poc/capture-gateway/harness/manifests/imix.json",
+    "poc/capture-gateway/harness/manifests/64b.json",
+    "poc/capture-gateway/harness/manifests/upload.json",
+    "poc/capture-gateway/harness/schemas/result.v1.schema.json",
+    "poc/capture-gateway/harness/schemas/upload-result.v1.schema.json",
 )
 EXPECTED_RUNNER = "ubuntu-24.04"
 EXPECTED_PERMISSIONS = {"contents": "read"}
 ARTIFACT_NAME = "repo-health-x64-${{ github.sha }}"
+CAPTURE_ARTIFACT_PREFIX = "capture-gateway-linux-amd64-"
 POLICY_JOB = "pr-author-policy"
 HEALTH_JOB = "repository-health"
 GATE_JOB = "ci-gate"
+CAPTURE_JOB = "capture-gateway-p0"
+CAPTURE_LINT_JOB = "capture-gateway-lint"
 PINNED_ACTION = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+@[0-9a-f]{40}$")
 
 DEV_DOC_IGNORE_PATTERNS = (
@@ -56,7 +67,9 @@ PLACEHOLDER_SUFFIXES = (
     ".qcow2",
     ".tar.zst",
 )
-BASELINE_JOBS = frozenset({POLICY_JOB, HEALTH_JOB, GATE_JOB})
+BASELINE_JOBS = frozenset(
+    {POLICY_JOB, HEALTH_JOB, GATE_JOB, CAPTURE_JOB, CAPTURE_LINT_JOB}
+)
 FORBIDDEN_WORKFLOW_TOKENS = (
     "xorriso",
     "mkisofs",
@@ -397,23 +410,57 @@ def check_no_secrets(workflow: dict[str, Any]) -> str:
 def check_artifact_flow(workflow: dict[str, Any]) -> str:
     uploads = _action_steps(workflow, "actions/upload-artifact@")
     downloads = _action_steps(workflow, "actions/download-artifact@")
-    if len(uploads) != 1:
-        raise AssertionError("expected exactly one upload-artifact step")
+    if len(uploads) != 2:
+        raise AssertionError("expected health and capture build upload-artifact steps")
     if len(downloads) != 1:
         raise AssertionError("expected exactly one download-artifact step")
 
-    upload_with = uploads[0].get("with") or {}
-    if upload_with.get("name") != ARTIFACT_NAME:
-        raise AssertionError(f"upload artifact name must be {ARTIFACT_NAME}")
+    health_uploads = [
+        step for step in uploads if (step.get("with") or {}).get("name") == ARTIFACT_NAME
+    ]
+    if len(health_uploads) != 1:
+        raise AssertionError(
+            f"expected exactly one health artifact upload named {ARTIFACT_NAME}"
+        )
+    upload_with = health_uploads[0].get("with") or {}
     if str(upload_with.get("retention-days")) != "14":
         raise AssertionError("artifact retention-days must be 14")
     if upload_with.get("if-no-files-found") != "error":
         raise AssertionError("upload-artifact must fail when the report is missing")
 
+    capture_uploads = [
+        step
+        for step in uploads
+        if str((step.get("with") or {}).get("name", "")).startswith(
+            CAPTURE_ARTIFACT_PREFIX
+        )
+    ]
+    if len(capture_uploads) != 1:
+        raise AssertionError("expected one capture build artifact upload")
+    capture_with = capture_uploads[0].get("with") or {}
+    if "github.event.pull_request.head.sha || github.sha" not in str(
+        capture_with.get("name", "")
+    ):
+        raise AssertionError("capture build artifact name must use the PR head SHA")
+    if capture_with.get("if-no-files-found") != "error":
+        raise AssertionError("capture build artifact must fail when files are missing")
+    if str(capture_with.get("retention-days")) != "14":
+        raise AssertionError("capture build artifact retention-days must be 14")
+    capture_path = str(capture_with.get("path", ""))
+    for required in (
+        "poc/capture-gateway/dist/capture-gateway",
+        "poc/capture-gateway/dist/capture-gateway.sha256",
+        "poc/capture-gateway/dist/capture-gateway-linux-amd64.tar.gz",
+        "poc/capture-gateway/dist/capture-gateway-linux-amd64.tar.gz.sha256",
+        "poc/capture-gateway/dist/build-manifest.json",
+    ):
+        if required not in capture_path:
+            raise AssertionError(f"capture build artifact is missing {required}")
+
     download_with = downloads[0].get("with") or {}
     if download_with.get("name") != ARTIFACT_NAME:
         raise AssertionError("gate must download the same artifact name")
-    return "health report is uploaded once and reused by the gate job"
+    return "health report and commit-named capture build artifacts are uploaded once and retained"
 
 
 def check_gate(workflow: dict[str, Any]) -> str:
@@ -423,13 +470,119 @@ def check_gate(workflow: dict[str, Any]) -> str:
     if gate.get("name") != "CI gate":
         raise AssertionError("ci-gate must be named 'CI gate'")
     needs = gate.get("needs")
-    if not isinstance(needs, list) or set(needs) != {POLICY_JOB, HEALTH_JOB}:
+    if not isinstance(needs, list) or set(needs) != {
+        POLICY_JOB,
+        HEALTH_JOB,
+        CAPTURE_JOB,
+        CAPTURE_LINT_JOB,
+    }:
         raise AssertionError(
-            "ci-gate must need pr-author-policy and repository-health"
+            "ci-gate must need policy, health, capture, and capture-lint jobs"
         )
     if gate.get("if") != "always()":
         raise AssertionError("ci-gate must use if: always() to report failures")
-    return "CI gate requires the policy and health jobs"
+    return "CI gate requires the policy, health, capture, and capture-lint jobs"
+
+
+def check_capture_contract() -> str:
+    gateway_root = ROOT / "poc" / "capture-gateway"
+    go_mod = (gateway_root / "go.mod").read_text(encoding="utf-8")
+    if "module github.com/Cxiyuan/xbits-NTM/poc/capture-gateway" not in go_mod:
+        raise AssertionError("capture gateway module path is not the repository convention")
+    if not re.search(r"^go 1\.27\.5$", go_mod, re.MULTILINE):
+        raise AssertionError("capture gateway go.mod must pin go 1.27.5")
+
+    openapi = yaml.safe_load(
+        (gateway_root / "api" / "openapi.yaml").read_text(encoding="utf-8")
+    )
+    if not isinstance(openapi, dict) or openapi.get("openapi") != "3.1.0":
+        raise AssertionError("capture gateway OpenAPI must be 3.1.0")
+    paths = openapi.get("paths", {})
+    for required_path in (
+        "/v1/capture",
+        "/v1/capture/capabilities",
+        "/v1/feeds",
+        "/v1/filters/{filter_id}",
+        "/v1/recordings",
+        "/v1/metrics",
+        "/healthz",
+        "/readyz",
+    ):
+        if required_path not in paths:
+            raise AssertionError(f"OpenAPI is missing {required_path}")
+
+    for relative_path in (
+        "harness/manifests/imix.json",
+        "harness/manifests/64b.json",
+        "harness/manifests/upload.json",
+        "harness/schemas/result.v1.schema.json",
+        "harness/schemas/upload-result.v1.schema.json",
+    ):
+        json.loads((gateway_root / relative_path).read_text(encoding="utf-8"))
+    return "capture gateway module, OpenAPI, and harness JSON contracts are present"
+
+
+def check_capture_jobs(workflow: dict[str, Any]) -> str:
+    jobs = workflow.get("jobs", {})
+    if not isinstance(jobs, dict):
+        raise AssertionError("workflow jobs must be a mapping")
+    for job_name, expected_name in (
+        (CAPTURE_JOB, "Capture gateway P0"),
+        (CAPTURE_LINT_JOB, "Capture gateway lint"),
+    ):
+        job = jobs.get(job_name)
+        if not isinstance(job, dict):
+            raise AssertionError(f"missing job: {job_name}")
+        if job.get("name") != expected_name:
+            raise AssertionError(f"{job_name} must be named {expected_name!r}")
+        if job.get("runs-on") != EXPECTED_RUNNER:
+            raise AssertionError(f"{job_name} must use {EXPECTED_RUNNER}")
+        if job.get("permissions") != EXPECTED_PERMISSIONS:
+            raise AssertionError(f"{job_name} must use contents: read")
+
+    capture = json.dumps(jobs[CAPTURE_JOB], sort_keys=True)
+    for required in (
+        "go-version",
+        "1.27.5",
+        "go test -count=1 ./...",
+        "go vet ./...",
+        "-trimpath",
+        "-buildvcs=true",
+        "-ldflags",
+        "main.version=${VERSION}",
+        "main.commit=${BUILD_SHA}",
+        "BUILD_SHA",
+        "github.event.pull_request.head.sha || github.sha",
+        "head_sha",
+        "github_event_sha",
+        "p0-${{ github.event.pull_request.head.sha || github.sha }}",
+        "-o dist/capture-gateway ./cmd/capture-gateway",
+        "sha256sum",
+        "dist/build-manifest.json",
+        "capture-gateway-linux-amd64-",
+        "harness/scripts/check-result.py",
+        "harness/scripts/check-upload-result.py",
+        "actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9",
+    ):
+        if required not in capture:
+            raise AssertionError(f"capture job is missing {required!r}")
+    if "CGO_ENABLED" not in capture or '"GOARCH": "amd64"' not in capture:
+        raise AssertionError("capture job must pin CGO_ENABLED=0 and linux/amd64")
+
+    lint_text = json.dumps(jobs[CAPTURE_LINT_JOB], sort_keys=True)
+    for required in (
+        "golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a",
+        "v2.16.0",
+        "poc/capture-gateway",
+    ):
+        if required not in lint_text:
+            raise AssertionError(f"capture lint job is missing {required!r}")
+
+    gate_text = json.dumps(jobs.get(GATE_JOB, {}), sort_keys=True)
+    for required in ("CAPTURE_RESULT", "LINT_RESULT", CAPTURE_JOB, CAPTURE_LINT_JOB):
+        if required not in gate_text:
+            raise AssertionError(f"ci-gate does not enforce {required}")
+    return "capture test/vet/build and pinned lint jobs strengthen the CI gate"
 
 
 def check_diff_whitespace() -> str:
@@ -499,6 +652,7 @@ def main() -> int:
         ("no-secrets", check_no_secrets),
         ("artifact-reuse", check_artifact_flow),
         ("ci-gate-job", check_gate),
+        ("capture-jobs", check_capture_jobs),
     )
     if workflow is None:
         record("ci-workflow-policy", _fail_unparsed_workflow)
@@ -510,6 +664,7 @@ def main() -> int:
     else:
         record("no-fake-build-release", partial(check_no_fake_build_release, workflows))
 
+    record("capture-contract", check_capture_contract)
     record("diff-whitespace", check_diff_whitespace)
 
     status = "pass" if all(item["status"] == "pass" for item in results) else "fail"
