@@ -12,3 +12,4 @@ __pycache__/
 poc/capture-gateway/ui/node_modules/
 poc/capture-gateway/ui/dist/
 poc/capture-gateway/ui/dist-csp/
+poc/capture-gateway/ui/ui-csp-report.json

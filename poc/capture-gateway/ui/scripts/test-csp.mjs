@@ -11,7 +11,10 @@
  * This test serves dist/ from a 127.0.0.1-only static server with exactly that
  * header, drives the real production bundle with puppeteer-core against the
  * runner-installed Chrome, and asserts:
- *   - zero CSP violations (securitypolicyviolation + console CSP errors),
+ *   - zero CSP violations, judged only by the event count and by each
+ *     `directive` / `blockedURI` pair against an allowlist that is currently
+ *     empty. The event's optional `sample` is written to `ui-csp-report.json`
+ *     for humans but never asserted on (browsers may omit it),
  *   - zero <style> elements (all styles come from <link rel=stylesheet>),
  *   - Ant Design button styles are actually applied (computed values, not
  *     browser defaults),
@@ -22,7 +25,7 @@
  */
 import { createServer } from 'node:http';
 import { execFileSync } from 'node:child_process';
-import { readFile, stat } from 'node:fs/promises';
+import { readFile, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import process from 'node:process';
 import puppeteer from 'puppeteer-core';
@@ -72,6 +75,57 @@ const SESSION_PAYLOAD = {
 };
 
 const failures = [];
+
+/**
+ * Nothing is allowed to violate the policy: `style-src-attr 'none'`,
+ * `worker-src 'none'`, `default-src 'none'` etc. are the contract. Keep the
+ * list explicit so a future intentional exception has to name both its
+ * directive and blocked URI instead of loosening the count check.
+ *
+ * Pass/fail uses only the event count and this list. `sample` is not part of
+ * the judgement because browsers may omit it; see `ui-csp-report.json`.
+ */
+const ALLOWED_VIOLATIONS = [];
+
+const cspReport = {
+  generated_at: null,
+  policy: CSP,
+  viewport: { width: VIEWPORT_WIDTH, height: VIEWPORT_HEIGHT },
+  pages: {},
+  style_attr_probe: null,
+  failures,
+};
+
+function unexpectedViolations(violations) {
+  return violations.filter((violation) => {
+    const directive = violation.effectiveDirective ?? violation.directive ?? '';
+    const blockedURI = violation.blockedURI ?? '';
+    return !ALLOWED_VIOLATIONS.some(
+      (allowed) =>
+        allowed.directive.test(directive) && allowed.blockedURI.test(blockedURI),
+    );
+  });
+}
+
+function assertNoViolations(label, violations) {
+  const unexpected = unexpectedViolations(violations);
+  if (unexpected.length > 0) {
+    fail(
+      `${label}: ${unexpected.length} unexpected CSP violation(s): ` +
+        JSON.stringify(unexpected, null, 2),
+    );
+  } else {
+    pass(`${label}: zero CSP violations`);
+  }
+}
+
+async function writeCspReport() {
+  cspReport.generated_at = new Date().toISOString();
+  cspReport.failures = failures.slice();
+  const reportPath = path.join(UI_ROOT, 'ui-csp-report.json');
+  await writeFile(reportPath, `${JSON.stringify(cspReport, null, 2)}\n`, 'utf8');
+  console.log(`test:csp: wrote ${reportPath}`);
+}
 
 function fail(message) {
   failures.push(message);
@@ -333,8 +387,18 @@ async function readOverlay(page, selector) {
   }, selector);
 }
 
+function recordPageState(label, state) {
+  cspReport.pages[label] = {
+    style_elements: state.styleElements,
+    stylesheet_links: state.stylesheetLinks,
+    body_overflow_y: state.bodyOverflowY,
+    violations: state.violations,
+  };
+}
+
 async function assertNoRuntimeStyles(page, label) {
   const state = await readCspState(page);
+  recordPageState(label, state);
   if (state.styleElements.length !== 0) {
     const attributed = state.styleElements.map(
       (styleElement) => `${describeRuntimeStyle(styleElement)} :: ${styleElement}`,
@@ -346,14 +410,7 @@ async function assertNoRuntimeStyles(page, label) {
   } else {
     pass(`${label}: zero <style> elements`);
   }
-  if (state.violations.length !== 0) {
-    fail(
-      `${label}: ${state.violations.length} CSP violation(s): ` +
-        JSON.stringify(state.violations, null, 2),
-    );
-  } else {
-    pass(`${label}: zero CSP violations`);
-  }
+  assertNoViolations(label, state.violations);
   return state;
 }
 
@@ -394,6 +451,8 @@ async function installCspRecorder(page, consoleErrors, label = null) {
         directive: event.violatedDirective,
         effectiveDirective: event.effectiveDirective,
         blockedURI: event.blockedURI,
+        // Informational only: `sample` is optional and never asserted on.
+        sample: event.sample,
         sourceFile: event.sourceFile,
         lineNumber: event.lineNumber,
       });
@@ -410,6 +469,7 @@ async function installCspRecorder(page, consoleErrors, label = null) {
  * and every "zero violations" assertion in this run is meaningless.
  */
 async function runStyleAttrProbe(browser, origin) {
+  const result = { positive: null, negative: null };
   const page = await browser.newPage();
   try {
     await page.setViewport({ width: VIEWPORT_WIDTH, height: VIEWPORT_HEIGHT });
@@ -430,6 +490,11 @@ async function runStyleAttrProbe(browser, origin) {
     });
     await sleep(200);
     const positiveViolations = await page.evaluate(() => window.__cspViolations.slice());
+    result.positive = {
+      computed_left: positive.computedLeft,
+      inline_style: positive.inlineStyle,
+      violations: positiveViolations,
+    };
     if (positive.computedLeft !== '13px') {
       fail(
         `style-src-attr positive probe: CSSOM write did not apply ` +
@@ -464,6 +529,11 @@ async function runStyleAttrProbe(browser, origin) {
     const negativeViolations = await page.evaluate(() =>
       window.__cspViolations.filter((violation) => /style-src-attr/.test(violation.directive)),
     );
+    result.negative = {
+      computed_left: negative.computedLeft,
+      inline_style: negative.inlineStyle,
+      violations: negativeViolations,
+    };
     if (negativeViolations.length === 0) {
       fail(
         `style-src-attr negative probe: setAttribute('style') raised no ` +
@@ -487,6 +557,7 @@ async function runStyleAttrProbe(browser, origin) {
   } finally {
     await page.close().catch(() => undefined);
   }
+  return result;
 }
 
 async function main() {
@@ -521,6 +592,7 @@ async function main() {
     }
 
     const loginState = await readCspState(page);
+    recordPageState('login page', loginState);
     if (loginState.styleElements.length !== 0) {
       fail(
         `login page contains ${loginState.styleElements.length} <style> element(s): ` +
@@ -627,6 +699,7 @@ async function main() {
     await new Promise((resolve) => setTimeout(resolve, 250));
 
     const shellState = await readCspState(page);
+    recordPageState('authenticated page', shellState);
     if (shellState.styleElements.length !== 0) {
       fail(
         `authenticated page contains ${shellState.styleElements.length} <style> element(s): ` +
@@ -832,18 +905,17 @@ async function main() {
     // 4. Prove the `style-src-attr 'none'` semantics directly in the browser:
     //    CSSOM writes must work and string style-attribute writes must be
     //    blocked with a violation, otherwise the header is not enforced.
-    await runStyleAttrProbe(browser, origin);
+    cspReport.style_attr_probe = await runStyleAttrProbe(browser, origin);
 
     const violations = [
       ...loginState.violations,
       ...shellState.violations,
       ...(probeState?.violations ?? []),
     ];
-    if (violations.length > 0) {
-      fail(`${violations.length} CSP violation(s): ${JSON.stringify(violations, null, 2)}`);
-    } else {
-      pass('zero CSP violations across /, /ui/login, /ui/capture and the overlay probe');
-    }
+    assertNoViolations(
+      'aggregate across /, /ui/login, /ui/capture and the overlay probe',
+      violations,
+    );
     if (consoleCspErrors.length > 0) {
       fail(`console reported CSP errors: ${JSON.stringify(consoleCspErrors, null, 2)}`);
     } else {
@@ -853,6 +925,8 @@ async function main() {
     await browser?.close().catch(() => undefined);
     await new Promise((resolve) => server.close(resolve));
   }
+
+  await writeCspReport();
 
   if (failures.length > 0) {
     console.error(`test:csp: ${failures.length} assertion(s) failed`);
