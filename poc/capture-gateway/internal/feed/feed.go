@@ -278,6 +278,25 @@ func (f *Feed) NoteFiltered(sequence uint64) {
 	f.filteredSkip++
 }
 
+// NoteDropped records a frame that the source delivered but the feed queue
+// refused: it is lost data, so it counts as one missing sequence and one gap,
+// and the expectation advances past it. This is deliberately separate from
+// NoteDelivered (accepted) and NoteFiltered (intentionally excluded); a frame is
+// counted exactly once by exactly one of the three.
+func (f *Feed) NoteDropped(sequence uint64) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.haveExpected && sequence > f.expected {
+		f.missingSeq += sequence - f.expected
+	}
+	if !f.haveExpected || sequence >= f.expected {
+		f.missingSeq++
+	}
+	f.gapCount++
+	f.expected = sequence + 1
+	f.haveExpected = true
+}
+
 // NoteMatchedDelivery counts a delivered frame that satisfied an active
 // data-plane filter, so the injected corpus reconciles exactly without relying
 // on environment traffic.

@@ -989,6 +989,11 @@ func TestQueueFullDropsAreNeverContinuous(t *testing.T) {
 	if metrics.CaptureContinuity == "CONTINUOUS" {
 		t.Fatalf("queue drops were reported as continuous: %+v", metrics.Capture)
 	}
+	if !metrics.Capture.MissingSeq.IsKnown() || metrics.Capture.MissingSeq.Value() == 0 {
+		// The ordering regression: if NoteDelivered ran before a failed Offer the
+		// expectation would advance and the drop would look gap-free.
+		t.Fatalf("queue drops did not surface as missing_seq: %+v", metrics.Capture.MissingSeq)
+	}
 	if metrics.Capture.FilteredOut.IsKnown() && metrics.Capture.FilteredOut.Value() != 0 {
 		t.Fatalf("queue drops leaked into filtered_out: %d", metrics.Capture.FilteredOut.Value())
 	}

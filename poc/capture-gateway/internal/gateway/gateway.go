@@ -664,12 +664,6 @@ func (g *Gateway) runStream(ctx context.Context, item *feed.Feed, stream source.
 		// zero is the machine-checkable proof that a match-nothing filter
 		// forwarded nothing.
 		item.RecordReceived()
-		item.NoteDelivered(frame.Sequence)
-		if len(g.loadCompiledFilters()) > 0 {
-			// Exact corpus accounting: only frames that matched an active filter
-			// are counted, so environment traffic can never inflate the number.
-			item.NoteMatchedDelivery()
-		}
 		if g.recorder != nil && item.ID() == g.recordTapFeed {
 			// Tap a single feed: all engine feeds share the same post-filter
 			// stream, so tapping each of them would triple every packet.
@@ -685,10 +679,25 @@ func (g *Gateway) runStream(ctx context.Context, item *feed.Feed, stream source.
 		}
 		if err := item.Offer(frame); err != nil {
 			if errors.Is(err, feed.ErrQueueFull) {
+				// A full queue drops the frame, which is lost data. Count it once
+				// through NoteDropped (missing + gap, expectation advances) and
+				// never through NoteDelivered: exactly one of the three paths
+				// (delivered / filtered / dropped) owns each sequence.
+				item.NoteDropped(frame.Sequence)
 				g.recordCapture(func(capture *metrics.Capture) {
 					capture.FeedQueueDrops.Add(1)
 				})
 			}
+			continue
+		}
+		// Sequence continuity advances only after the frame was accepted by the
+		// feed queue. A frame dropped by a full queue therefore stays visible as a
+		// gap instead of being reported as continuous.
+		item.NoteDelivered(frame.Sequence)
+		if len(g.loadCompiledFilters()) > 0 {
+			// Exact corpus accounting: only frames that matched an active filter
+			// are counted, so environment traffic can never inflate the number.
+			item.NoteMatchedDelivery()
 		}
 	}
 }
