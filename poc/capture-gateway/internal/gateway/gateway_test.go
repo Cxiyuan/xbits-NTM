@@ -243,7 +243,7 @@ func TestCounterResetDiscardsNegativeDelta(t *testing.T) {
 		Offered: 80, Delivered: 70, Drops: 4, Known: true, OfferedKnown: true, DeliveredKnown: true,
 	})
 	capture := gateway.metrics.Capture()
-	if !capture.CounterReset {
+	if !gateway.counterReset {
 		t.Fatal("counter_reset was not set")
 	}
 	if capture.NSent.Value() != 100 || capture.NReceived.Value() != 90 || capture.RingDrops.Value() != 5 {

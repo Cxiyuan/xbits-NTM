@@ -16,12 +16,15 @@ from check_gateway_metrics import evaluate  # noqa: E402
 def metrics(*, epoch=1, run_state="complete", n_sent=0, received=0, ingested=0, drops=0, ring=0):
     return {
         "generated_at": "2026-12-13T00:00:00Z",
-        "capture": {"n_sent": n_sent, "run_state": run_state},
+        "capture": {
+            "n_sent": n_sent,
+            "reconciliation": {"state": "ok", "unexplained": 0, "run_state": run_state, "counter_reset": False},
+        },
         "feeds": [
             {
                 "feed_id": "suricata",
                 "role": "capture",
-                "epoch": epoch,
+                "counter_epoch": epoch,
                 "restart_count": 0,
                 "n_received": received,
                 "n_ingested": ingested,
@@ -31,7 +34,7 @@ def metrics(*, epoch=1, run_state="complete", n_sent=0, received=0, ingested=0, 
             {
                 "feed_id": "recorder",
                 "role": "recorder",
-                "epoch": epoch,
+                "counter_epoch": epoch,
                 "restart_count": 0,
                 "n_received": 0,
                 "n_ingested": 0,
@@ -78,14 +81,14 @@ class CheckerFixtures(unittest.TestCase):
         start = metrics()
         end = copy.deepcopy(start)
         end["generated_at"] = "2026-12-13T00:01:00Z"
-        end["capture"]["run_state"] = "partial"
+        end["capture"]["reconciliation"]["run_state"] = "partial"
         self.run_case("partial", start, end, "incomplete")
 
     def test_epoch_change_is_incomplete(self):
         start = metrics(epoch=1)
         end = copy.deepcopy(start)
         end["generated_at"] = "2026-12-13T00:01:00Z"
-        end["feeds"][0]["epoch"] = 2
+        end["feeds"][0]["counter_epoch"] = 2
         self.run_case("epoch change", start, end, "incomplete")
 
     def test_null_offered_is_incomplete(self):
@@ -95,6 +98,41 @@ class CheckerFixtures(unittest.TestCase):
     def test_surplus_within_one_ms_is_not_mismatch(self):
         start = metrics(n_sent=100000, received=100001, ingested=100001)
         self.run_case("surplus <=1ms", *pair(start), "ok")
+
+    def test_surplus_sign_direction_matches_contract(self):
+        start = metrics(n_sent=600000, received=600005, ingested=600005)
+        result = evaluate(
+            start,
+            {**start, "generated_at": "2026-12-13T00:01:00Z"},
+            offered_override=None,
+            criterion="loss_0.1pct",
+            offered_source="metrics",
+            senders_sha256=None,
+            window_start=None,
+            window_end=None,
+        )
+        feed = result["feeds"][0]
+        print(f"surplus sign: expected rx_minus_offered=+5 unexplained=-5 state=ok actual={feed}")
+        self.assertEqual(feed["rx_minus_offered"], 5)
+        self.assertEqual(feed["unexplained"], -5)
+        self.assertEqual(result["state"], "ok")
+
+        deficit = metrics(n_sent=600000, received=599995, ingested=599995)
+        result = evaluate(
+            deficit,
+            {**deficit, "generated_at": "2026-12-13T00:01:00Z"},
+            offered_override=None,
+            criterion="loss_0.1pct",
+            offered_source="metrics",
+            senders_sha256=None,
+            window_start=None,
+            window_end=None,
+        )
+        feed = result["feeds"][0]
+        print(f"deficit sign: expected rx_minus_offered=-5 unexplained=+5 state=mismatch actual={feed}")
+        self.assertEqual(feed["rx_minus_offered"], -5)
+        self.assertEqual(feed["unexplained"], 5)
+        self.assertEqual(result["state"], "mismatch")
 
     def test_quiesce_not_drained_is_incomplete(self):
         start = metrics(received=1, ingested=0)

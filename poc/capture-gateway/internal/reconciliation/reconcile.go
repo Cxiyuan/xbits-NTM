@@ -42,16 +42,18 @@ const (
 )
 
 type Result struct {
-	Delta   *uint64
-	Status  string
-	Verdict string
-	Reason  string
+	Delta     *uint64
+	Surplus   *uint64
+	Allowance *uint64
+	Status    string
+	Verdict   string
+	Reason    string
 }
 
 // Compare computes n_sent - n_received only when both counters are observed
 // under the same boundary. An unexplained positive difference is a
 // reconciliation mismatch, not a drop increment.
-func Compare(offered, delivered *uint64, losses []Loss, sourceScope, gatewayScope Scope) (Result, error) {
+func Compare(offered, delivered *uint64, losses []Loss, tickSendRateFPS *float64, sourceScope, gatewayScope Scope) (Result, error) {
 	if offered == nil || delivered == nil {
 		return Result{Status: StatusIncomplete, Verdict: StatusIncomplete, Reason: "n_sent or n_received is unobserved"}, nil
 	}
@@ -59,7 +61,22 @@ func Compare(offered, delivered *uint64, losses []Loss, sourceScope, gatewayScop
 		return Result{Status: StatusInvalidScope, Verdict: StatusIncomplete, Reason: "source and gateway observation scopes differ"}, fmt.Errorf("%w: source=%+v gateway=%+v", ErrScopeMismatch, sourceScope, gatewayScope)
 	}
 	if *delivered > *offered {
-		return Result{Status: StatusMismatch, Verdict: StatusMismatch, Reason: "n_received exceeds n_sent"}, nil
+		surplus := *delivered - *offered
+		if tickSendRateFPS == nil || *tickSendRateFPS <= 0 {
+			return Result{Status: StatusIncomplete, Verdict: StatusIncomplete, Reason: "surplus exists but tick_send_rate_fps is unavailable"}, nil
+		}
+		allowance := uint64(*tickSendRateFPS * 0.001)
+		result := Result{Surplus: &surplus, Allowance: &allowance}
+		if surplus <= allowance {
+			result.Status = StatusReconciled
+			result.Verdict = "pass"
+			result.Reason = fmt.Sprintf("surplus %d is within allowance %d", surplus, allowance)
+			return result, nil
+		}
+		result.Status = StatusMismatch
+		result.Verdict = StatusMismatch
+		result.Reason = fmt.Sprintf("surplus %d exceeds allowance %d", surplus, allowance)
+		return result, nil
 	}
 	delta := *offered - *delivered
 	var explained uint64

@@ -86,7 +86,9 @@ def evaluate(
     details["start_generated_at"] = start.get("generated_at")
     details["end_generated_at"] = end.get("generated_at")
 
-    run_state = end.get("capture", {}).get("run_state")
+    capture_obj = end.get("capture", {})
+    reconciliation = capture_obj.get("reconciliation", {})
+    run_state = reconciliation.get("run_state") if isinstance(reconciliation, dict) else None
     if run_state != "complete":
         details["reason"] = f"run_state is {run_state!r}, not complete"
         return details
@@ -106,7 +108,7 @@ def evaluate(
         if begin is None:
             details["reason"] = f"capture feed {feed_id} missing from start snapshot"
             return details
-        if begin.get("epoch") != feed.get("epoch"):
+        if begin.get("counter_epoch") != feed.get("counter_epoch"):
             details["reason"] = f"feed {feed_id} crossed epoch"
             return details
         if begin.get("restart_count") != feed.get("restart_count"):
@@ -159,34 +161,30 @@ def evaluate(
         n_received = int(feed.get("n_received", 0))
         n_ingested = int(feed.get("n_ingested", 0))
         ring_drops = int(feed.get("ring_drops", 0))
-        queue_drops = int(feed.get("drops", 0))
-        residual_delivery = int(offered) - n_received - ring_drops
-        residual_queue = n_received - n_ingested - queue_drops
-        unexplained = residual_delivery + residual_queue
+        queue_drops = int(feed.get("feed_queue_drops", 0))
+        rx_minus_offered = n_received - int(offered)
+        unexplained = int(offered) - n_ingested - ring_drops - queue_drops
         state = "ok"
         surplus_ms = None
-        if residual_delivery < 0 or residual_queue < 0:
-            negative = abs(min(residual_delivery, residual_queue))
+        if unexplained > 0:
+            state = "mismatch"
+        elif unexplained < 0:
+            surplus_packets = -unexplained
             if offered > 0 and window_seconds > 0:
                 send_rate = offered / window_seconds
-                surplus_ms = negative / send_rate * 1000.0 if send_rate > 0 else None
-            if surplus_ms is not None and surplus_ms <= SURPLUS_TOL_MS and residual_queue >= 0:
-                state = "ok"
-            else:
+                surplus_ms = surplus_packets / send_rate * 1000.0 if send_rate > 0 else None
+            if surplus_ms is None or surplus_ms > SURPLUS_TOL_MS:
                 state = "mismatch"
-        elif unexplained != 0:
-            state = "mismatch"
         feed_results.append(
             {
                 "feed_id": feed_id,
-                "epoch": feed.get("epoch"),
+                "counter_epoch": feed.get("counter_epoch"),
                 "role": feed.get("role"),
                 "n_received": n_received,
                 "n_ingested": n_ingested,
                 "ring_drops": ring_drops,
                 "feed_queue_drops": queue_drops,
-                "residual_delivery": residual_delivery,
-                "residual_queue": residual_queue,
+                "rx_minus_offered": rx_minus_offered,
                 "unexplained": unexplained,
                 "surplus_ms": surplus_ms,
                 "state": state,

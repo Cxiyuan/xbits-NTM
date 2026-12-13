@@ -1,6 +1,12 @@
 package config
 
-import "testing"
+import (
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"testing"
+)
 
 func TestP1CaptureValidationRequiresSourceInputs(t *testing.T) {
 	cfg := Default()
@@ -32,5 +38,35 @@ func TestP1CaptureValidationRequiresSourceInputs(t *testing.T) {
 	cfg.Capture.ConsumerPPS = -1
 	if err := cfg.Validate(); err == nil {
 		t.Fatal("negative consumer_pps was accepted")
+	}
+}
+
+func TestUnsupportedProfileIsExplicit(t *testing.T) {
+	for _, value := range []string{"8p", "auto", "unknown"} {
+		cfg := Default()
+		cfg.Deployment.RequestedProfile = value
+		err := cfg.Validate()
+		if err == nil || !errors.Is(err, ErrUnsupportedProfile) {
+			t.Fatalf("profile %q error = %v, want ErrUnsupportedProfile", value, err)
+		}
+	}
+}
+
+func TestLoadRejectsLegacyProfileFile(t *testing.T) {
+	for _, value := range []string{"8p", "auto"} {
+		cfg := Default()
+		cfg.Deployment.RequestedProfile = value
+		payload, err := json.Marshal(cfg)
+		if err != nil {
+			t.Fatalf("marshal: %v", err)
+		}
+		path := filepath.Join(t.TempDir(), "config.json")
+		if err := os.WriteFile(path, payload, 0o600); err != nil {
+			t.Fatalf("write config: %v", err)
+		}
+		_, err = Load(path)
+		if err == nil || !errors.Is(err, ErrUnsupportedProfile) {
+			t.Fatalf("load profile %q error = %v, want ErrUnsupportedProfile", value, err)
+		}
 	}
 }

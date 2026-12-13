@@ -82,6 +82,9 @@ type Gateway struct {
 	runState          string
 	offeredSource     string
 	sourceTotalFrames *uint64
+	counterReset      bool
+	runMarker         string
+	snapshotSeq       uint64
 
 	filtersMu      sync.RWMutex
 	filters        map[string]FilterStatus
@@ -93,6 +96,7 @@ type Gateway struct {
 type CaptureStatus struct {
 	Source           string     `json:"source"`
 	State            State      `json:"state"`
+	OfferedSource    string     `json:"offered_source"`
 	Interface        string     `json:"interface,omitempty"`
 	RingMiB          int        `json:"ring_mib"`
 	FanoutProfile    string     `json:"fanout_profile"`
@@ -315,6 +319,7 @@ func New(options Options) (*Gateway, error) {
 		statsLast:       make(map[string]source.StreamStats),
 		runState:        runStateForMode(mode),
 		offeredSource:   offeredSourceForMode(mode),
+		runMarker:       fmt.Sprintf("run-%d", now.UnixNano()),
 	}
 	for _, resolution := range resolutions {
 		item, err := feed.New(resolution.FeedID, queueCapacityFor(cfg, resolution.FeedID))
@@ -343,7 +348,7 @@ func offeredSourceForMode(mode string) string {
 	case config.SourceMock:
 		return "mock"
 	default:
-		return "none"
+		return "unavailable"
 	}
 }
 
@@ -572,9 +577,9 @@ func (g *Gateway) recordStreamStats(feedID string, stats source.StreamStats) {
 		if item := g.feeds[feedID]; item != nil {
 			item.RecordCounterReset()
 		}
-		g.recordCapture(func(capture *metrics.Capture) {
-			capture.CounterReset = true
-		})
+		g.mu.Lock()
+		g.counterReset = true
+		g.mu.Unlock()
 		g.statsLast[feedID] = stats
 		g.statsMu.Unlock()
 		return
@@ -774,6 +779,7 @@ func (g *Gateway) Status() Status {
 		Capture: CaptureStatus{
 			Source:           g.sourceMode,
 			State:            g.state,
+			OfferedSource:    g.offeredSource,
 			Interface:        g.cfg.Capture.Interface,
 			RingMiB:          g.cfg.Limits.RingMiB,
 			FanoutProfile:    g.cfg.Capture.Profile,
@@ -887,6 +893,8 @@ func (g *Gateway) Metrics() MetricsView {
 	desiredRevision := g.cfg.Revision
 	appliedRevision := g.applied.ConfigRevision
 	runState := g.runState
+	runMarker := g.runMarker
+	windowStartedAt := g.startedAt
 
 	var missing, duplicate uint64
 	haveConsumers := false
@@ -958,12 +966,12 @@ func (g *Gateway) Metrics() MetricsView {
 		}
 		if state == "mismatch" {
 			value := unexplained
-			captureReconciliation = &metrics.CaptureReconciliation{State: "mismatch", Unexplained: &value, RunState: runState, CounterReset: capture.CounterReset}
+			captureReconciliation = &metrics.CaptureReconciliation{State: "mismatch", Unexplained: &value, RunState: runState, CounterReset: g.counterReset}
 		} else if state == "unknown" {
-			captureReconciliation = &metrics.CaptureReconciliation{State: "unknown", RunState: runState, CounterReset: capture.CounterReset}
+			captureReconciliation = &metrics.CaptureReconciliation{State: "unknown", RunState: runState, CounterReset: g.counterReset}
 		} else {
 			value := int64(0)
-			captureReconciliation = &metrics.CaptureReconciliation{State: "ok", Unexplained: &value, RunState: runState, CounterReset: capture.CounterReset}
+			captureReconciliation = &metrics.CaptureReconciliation{State: "ok", Unexplained: &value, RunState: runState, CounterReset: g.counterReset}
 		}
 	}
 	for _, feedID := range g.feedOrder {
@@ -1004,6 +1012,14 @@ func (g *Gateway) Metrics() MetricsView {
 	}
 	g.mu.RUnlock()
 
+	capture.RunMarker = runMarker
+	capture.CounterEpoch = 1
+	capture.WindowStartedAt = windowStartedAt
+	g.mu.Lock()
+	g.snapshotSeq++
+	snapshotSeq := g.snapshotSeq
+	g.mu.Unlock()
+
 	now := time.Now().UTC()
 	var memory runtime.MemStats
 	runtime.ReadMemStats(&memory)
@@ -1021,10 +1037,12 @@ func (g *Gateway) Metrics() MetricsView {
 
 	return MetricsView{
 		Snapshot: metrics.Snapshot{
-			SchemaVersion: SchemaVersion,
-			GeneratedAt:   now.Format(time.RFC3339Nano),
-			SampleKind:    "snapshot",
-			Capture:       capture,
+			SchemaVersion:   SchemaVersion,
+			GeneratedAt:     now.Format(time.RFC3339Nano),
+			HostMonotonicNS: time.Since(g.startedAt).Nanoseconds(),
+			SnapshotSeq:     snapshotSeq,
+			SampleKind:      "snapshot",
+			Capture:         capture,
 			ComponentDrops: metrics.ComponentDrops{
 				Ring:     capture.RingDrops,
 				Feed:     capture.FeedQueueDrops,

@@ -16,6 +16,8 @@ import (
 	"time"
 )
 
+var ErrUnsupportedProfile = errors.New("unsupported_profile")
+
 const (
 	SchemaVersion = 1
 
@@ -234,10 +236,10 @@ func (c Config) Validate() error {
 	switch c.Deployment.RequestedProfile {
 	case Deployment16P:
 	default:
-		problems = append(problems, fmt.Errorf("deployment.requested_profile %q must be %q", c.Deployment.RequestedProfile, Deployment16P))
+		problems = append(problems, fmt.Errorf("%w: deployment.requested_profile %q must be %q", ErrUnsupportedProfile, c.Deployment.RequestedProfile, Deployment16P))
 	}
 	if c.Deployment.EffectiveProfile != "" && c.Deployment.EffectiveProfile != Deployment16P {
-		problems = append(problems, errors.New("deployment.effective_profile must be 16p when set"))
+		problems = append(problems, fmt.Errorf("%w: deployment.effective_profile must be 16p when set", ErrUnsupportedProfile))
 	}
 	if c.Deployment.EffectiveProfile != "" && c.Deployment.RequestedProfile != c.Deployment.EffectiveProfile {
 		problems = append(problems, errors.New("deployment.effective_profile must match an explicit requested_profile"))
