@@ -209,6 +209,10 @@ jobs:
           python3 harness/scripts/check-upload-result.py harness/testdata/upload-result.pass.json
           --schema harness/schemas/upload-result.v1.schema.json
 
+      - name: Validate gateway metrics checker fixtures
+        working-directory: poc/capture-gateway
+        run: python3 harness/check_gateway_metrics_test.py
+
   capture-gateway-lint:
     name: Capture gateway lint
     runs-on: ubuntu-24.04

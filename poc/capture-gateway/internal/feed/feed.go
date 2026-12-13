@@ -35,15 +35,22 @@ type Frame struct {
 }
 
 type Snapshot struct {
-	FeedID        string     `json:"feed_id"`
-	State         State      `json:"state"`
-	QueueDepth    int        `json:"queue_depth"`
-	QueueCapacity int        `json:"queue_capacity"`
-	Drops         uint64     `json:"drops"`
-	LastPacketAt  *time.Time `json:"last_packet_at"`
-	RestartCount  uint64     `json:"restart_count"`
-	GapCount      uint64     `json:"gap_count"`
-	LastError     string     `json:"last_error,omitempty"`
+	FeedID         string     `json:"feed_id"`
+	State          State      `json:"state"`
+	QueueDepth     int        `json:"queue_depth"`
+	QueueCapacity  int        `json:"queue_capacity"`
+	Drops          uint64     `json:"drops"`
+	NReceived      uint64     `json:"n_received"`
+	NIngested      uint64     `json:"n_ingested"`
+	RingDrops      uint64     `json:"ring_drops"`
+	CounterResets  uint64     `json:"counter_resets"`
+	Epoch          uint64     `json:"epoch"`
+	LastPacketAt   *time.Time `json:"last_packet_at"`
+	LastReceivedAt *time.Time `json:"last_received_at"`
+	LastIngestedAt *time.Time `json:"last_ingested_at"`
+	RestartCount   uint64     `json:"restart_count"`
+	GapCount       uint64     `json:"gap_count"`
+	LastError      string     `json:"last_error,omitempty"`
 }
 
 type Feed struct {
@@ -51,14 +58,23 @@ type Feed struct {
 	capacity int
 	queue    chan Frame
 
-	mu           sync.RWMutex
-	state        State
-	drops        uint64
-	lastPacketAt time.Time
-	lastPacketOK bool
-	restartCount uint64
-	gapCount     uint64
-	lastError    string
+	mu             sync.RWMutex
+	state          State
+	drops          uint64
+	lastPacketAt   time.Time
+	lastPacketOK   bool
+	lastReceivedAt time.Time
+	lastReceivedOK bool
+	lastIngestedAt time.Time
+	lastIngestedOK bool
+	restartCount   uint64
+	gapCount       uint64
+	nReceived      uint64
+	nIngested      uint64
+	ringDrops      uint64
+	counterResets  uint64
+	epoch          uint64
+	lastError      string
 }
 
 func New(id string, capacity int) (*Feed, error) {
@@ -73,6 +89,7 @@ func New(id string, capacity int) (*Feed, error) {
 		capacity: capacity,
 		queue:    make(chan Frame, capacity),
 		state:    StateConfigured,
+		epoch:    1,
 	}, nil
 }
 
@@ -167,6 +184,44 @@ func (f *Feed) RecordRestart() {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.restartCount++
+	f.epoch++
+	f.nReceived = 0
+	f.nIngested = 0
+	f.lastReceivedOK = false
+	f.lastIngestedOK = false
+	f.ringDrops = 0
+	f.drops = 0
+}
+
+func (f *Feed) RecordCounterReset() {
+	f.mu.Lock()
+	f.counterResets++
+	f.mu.Unlock()
+}
+
+func (f *Feed) RecordReceived() {
+	f.mu.Lock()
+	f.nReceived++
+	f.lastReceivedAt = time.Now().UTC()
+	f.lastReceivedOK = true
+	f.mu.Unlock()
+}
+
+func (f *Feed) RecordIngested() {
+	f.mu.Lock()
+	f.nIngested++
+	f.lastIngestedAt = time.Now().UTC()
+	f.lastIngestedOK = true
+	f.mu.Unlock()
+}
+
+func (f *Feed) RecordRingDrops(delta uint64) {
+	if delta == 0 {
+		return
+	}
+	f.mu.Lock()
+	f.ringDrops += delta
+	f.mu.Unlock()
 }
 
 func (f *Feed) RecordGap() {
@@ -184,6 +239,11 @@ func (f *Feed) Snapshot() Snapshot {
 		QueueDepth:    len(f.queue),
 		QueueCapacity: f.capacity,
 		Drops:         f.drops,
+		NReceived:     f.nReceived,
+		NIngested:     f.nIngested,
+		RingDrops:     f.ringDrops,
+		CounterResets: f.counterResets,
+		Epoch:         f.epoch,
 		RestartCount:  f.restartCount,
 		GapCount:      f.gapCount,
 		LastError:     f.lastError,
@@ -191,6 +251,14 @@ func (f *Feed) Snapshot() Snapshot {
 	if f.lastPacketOK {
 		last := f.lastPacketAt
 		snapshot.LastPacketAt = &last
+	}
+	if f.lastReceivedOK {
+		last := f.lastReceivedAt
+		snapshot.LastReceivedAt = &last
+	}
+	if f.lastIngestedOK {
+		last := f.lastIngestedAt
+		snapshot.LastIngestedAt = &last
 	}
 	return snapshot
 }

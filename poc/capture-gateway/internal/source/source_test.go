@@ -2,23 +2,18 @@ package source
 
 import (
 	"context"
-	"errors"
 	"testing"
 	"time"
 
 	"github.com/Cxiyuan/xbits-NTM/poc/capture-gateway/internal/config"
 )
 
-func TestLiveAndReplayStubsFailExplicitly(t *testing.T) {
-	request := OpenRequest{FeedID: "suricata", Engine: "suricata", FanoutID: 99}
-	for _, src := range []Source{AFPacketSource{}, PCAPReplaySource{}} {
-		stream, err := src.OpenFeed(context.Background(), request)
-		if stream != nil {
-			t.Fatalf("%s returned a stream", src.Name())
-		}
-		if !errors.Is(err, ErrNotImplemented) {
-			t.Fatalf("%s error = %v, want ErrNotImplemented", src.Name(), err)
-		}
+func TestLiveAndReplaySourcesRejectMissingConfiguration(t *testing.T) {
+	if _, err := (AFPacketSource{RingMiB: 128}).OpenFeed(context.Background(), OpenRequest{FanoutID: 199}); err == nil {
+		t.Fatal("af_packet source accepted a missing interface")
+	}
+	if _, err := (PCAPSource{}).OpenFeed(context.Background(), OpenRequest{FeedID: "suricata"}); err == nil {
+		t.Fatal("pcap source accepted a missing replay path")
 	}
 }
 

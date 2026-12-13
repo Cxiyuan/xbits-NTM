@@ -2,9 +2,17 @@ package gateway
 
 import (
 	"context"
+	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/Cxiyuan/xbits-NTM/poc/capture-gateway/internal/config"
+	"github.com/Cxiyuan/xbits-NTM/poc/capture-gateway/internal/consumer"
+	"github.com/Cxiyuan/xbits-NTM/poc/capture-gateway/internal/feed"
+	"github.com/Cxiyuan/xbits-NTM/poc/capture-gateway/internal/metrics"
+	"github.com/Cxiyuan/xbits-NTM/poc/capture-gateway/internal/reconciliation"
+	"github.com/Cxiyuan/xbits-NTM/poc/capture-gateway/internal/source"
 )
 
 func TestDefaultSkeletonStartsWithoutInterface(t *testing.T) {
@@ -96,6 +104,13 @@ func TestDuplicateFanoutFailsOnlyAffectedFeeds(t *testing.T) {
 	if failures["suricata"] != "fanout_id_duplicate" || failures["zeek"] != "fanout_id_duplicate" {
 		t.Fatalf("failure codes = %#v", failures)
 	}
+	for _, item := range status.Feeds {
+		if item.FeedID == "suricata" || item.FeedID == "zeek" {
+			if item.Failure == nil || *item.ConfiguredFanoutID != 199 || len(item.Failure.Conflicts) != 2 {
+				t.Fatalf("duplicate failure does not name id and owners: %+v", item)
+			}
+		}
+	}
 	if states["ndpi"] != "READY" {
 		t.Fatalf("unaffected feed state = %s, want READY", states["ndpi"])
 	}
@@ -104,9 +119,41 @@ func TestDuplicateFanoutFailsOnlyAffectedFeeds(t *testing.T) {
 	}
 }
 
+func TestManagedFanoutConflictFailsFeedWithOwner(t *testing.T) {
+	cfg := config.Default()
+	cfg.Capture.Backend = config.SourceMock
+	cfg.Capture.Profile = config.ProfileMock
+	service, err := New(Options{
+		Config:         cfg,
+		SourceMode:     config.SourceMock,
+		ManagedSockets: []config.ManagedSocket{{FeedID: "external-engine", FanoutID: 199}},
+	})
+	if err != nil {
+		t.Fatalf("new gateway: %v", err)
+	}
+	if err := service.Start(context.Background()); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	defer service.Stop()
+	for _, item := range service.Status().Feeds {
+		if item.FeedID != "suricata" {
+			continue
+		}
+		if item.State != "FAILED" || item.Failure == nil || item.Failure.Code != "fanout_id_in_use" {
+			t.Fatalf("suricata did not fail with in_use: %+v", item)
+		}
+		if len(item.Failure.Conflicts) != 1 || item.Failure.Conflicts[0] != "external-engine" {
+			t.Fatalf("failure owner = %#v", item.Failure.Conflicts)
+		}
+		return
+	}
+	t.Fatal("suricata feed missing")
+}
+
 func TestExplicitLiveModeFailsWithoutFakingSuccess(t *testing.T) {
 	cfg := config.Default()
 	cfg.Capture.Backend = config.SourceAFPacket
+	cfg.Capture.Interface = "definitely-not-an-interface"
 	service, err := New(Options{Config: cfg, SourceMode: config.SourceAFPacket})
 	if err != nil {
 		t.Fatalf("new gateway: %v", err)
@@ -120,8 +167,425 @@ func TestExplicitLiveModeFailsWithoutFakingSuccess(t *testing.T) {
 		t.Fatalf("status = %s ready=%v, want FAILED/false", status.State, status.Ready)
 	}
 	for _, item := range status.Feeds {
-		if item.State != "FAILED" || item.LastError == "" {
+		if item.Engine == config.EngineRecorder {
+			continue
+		}
+		if item.State != "FAILED" || !strings.Contains(item.LastError, "af_packet interface") {
 			t.Fatalf("feed %s did not expose explicit failure: %+v", item.FeedID, item)
 		}
 	}
+}
+
+func TestRecordStreamStatsSeparatesOfferedDeliveredAndDropDelta(t *testing.T) {
+	gateway := &Gateway{statsLast: make(map[string]source.StreamStats)}
+	gateway.recordStreamStats("suricata", source.StreamStats{Known: true, OfferedKnown: true, DeliveredKnown: true})
+	capture := gateway.metrics.Capture()
+	if !capture.NSent.IsKnown() || capture.NSent.Value() != 0 {
+		t.Fatalf("n_sent = %+v, want known 0", capture.NSent)
+	}
+	if !capture.NReceived.IsKnown() || capture.NReceived.Value() != 0 {
+		t.Fatalf("n_received = %+v, want known 0", capture.NReceived)
+	}
+	if !capture.RingDrops.IsKnown() || capture.RingDrops.Value() != 0 {
+		t.Fatalf("ring_drops = %+v, want known 0", capture.RingDrops)
+	}
+
+	gateway.recordStreamStats("suricata", source.StreamStats{
+		Offered: 100, Delivered: 90, Drops: 5, Known: true, OfferedKnown: true, DeliveredKnown: true,
+	})
+	capture = gateway.metrics.Capture()
+	if capture.NSent.Value() != 100 || capture.NReceived.Value() != 90 || capture.RingDrops.Value() != 5 {
+		t.Fatalf("counters = sent:%d received:%d drops:%d, want 100/90/5", capture.NSent.Value(), capture.NReceived.Value(), capture.RingDrops.Value())
+	}
+
+	// Drop happens between two observations: the delta must still be counted.
+	gateway.recordStreamStats("suricata", source.StreamStats{
+		Offered: 120, Delivered: 115, Drops: 10, Known: true, OfferedKnown: true, DeliveredKnown: true,
+	})
+	capture = gateway.metrics.Capture()
+	if capture.NSent.Value() != 120 || capture.NReceived.Value() != 115 || capture.RingDrops.Value() != 10 {
+		t.Fatalf("counters = sent:%d received:%d drops:%d, want 120/115/10", capture.NSent.Value(), capture.NReceived.Value(), capture.RingDrops.Value())
+	}
+	if capture.NSent.Value() == capture.NReceived.Value() {
+		t.Fatal("n_sent and n_received were collapsed to the same observation")
+	}
+}
+
+func TestLiveOfferedUnknownKeepsNSentNull(t *testing.T) {
+	gateway := &Gateway{statsLast: make(map[string]source.StreamStats)}
+	gateway.recordStreamStats("suricata", source.StreamStats{
+		Delivered: 10, Drops: 2, Known: true, OfferedKnown: false, DeliveredKnown: true,
+	})
+	capture := gateway.metrics.Capture()
+	if capture.NSent.IsKnown() {
+		t.Fatalf("live n_sent = %+v, want null/unknown", capture.NSent)
+	}
+	if !capture.NReceived.IsKnown() || capture.NReceived.Value() != 10 {
+		t.Fatalf("n_received = %+v, want known 10", capture.NReceived)
+	}
+	if !capture.RingDrops.IsKnown() || capture.RingDrops.Value() != 2 {
+		t.Fatalf("ring_drops = %+v, want known 2", capture.RingDrops)
+	}
+}
+
+func TestCounterResetDiscardsNegativeDelta(t *testing.T) {
+	item, err := feed.New("suricata", 8)
+	if err != nil {
+		t.Fatalf("new feed: %v", err)
+	}
+	gateway := &Gateway{
+		statsLast: make(map[string]source.StreamStats),
+		feeds:     map[string]*feed.Feed{"suricata": item},
+	}
+	gateway.recordStreamStats("suricata", source.StreamStats{
+		Offered: 100, Delivered: 90, Drops: 5, Known: true, OfferedKnown: true, DeliveredKnown: true,
+	})
+	gateway.recordStreamStats("suricata", source.StreamStats{
+		Offered: 80, Delivered: 70, Drops: 4, Known: true, OfferedKnown: true, DeliveredKnown: true,
+	})
+	capture := gateway.metrics.Capture()
+	if !gateway.counterReset {
+		t.Fatal("counter_reset was not set")
+	}
+	if capture.NSent.Value() != 100 || capture.NReceived.Value() != 90 || capture.RingDrops.Value() != 5 {
+		t.Fatalf("counters regressed during reset: %+v", capture)
+	}
+	if item.Snapshot().CounterResets != 1 {
+		t.Fatalf("feed counter_resets = %d, want 1", item.Snapshot().CounterResets)
+	}
+}
+
+func TestFeedRestartIncrementsEpochAndResetsCounters(t *testing.T) {
+	item, err := feed.New("suricata", 8)
+	if err != nil {
+		t.Fatalf("new feed: %v", err)
+	}
+	item.RecordReceived()
+	item.RecordIngested()
+	item.RecordRestart()
+	snapshot := item.Snapshot()
+	if snapshot.Epoch != 2 || snapshot.RestartCount != 1 || snapshot.NReceived != 0 || snapshot.NIngested != 0 {
+		t.Fatalf("restart snapshot = %+v, want epoch 2, restart 1, counters 0", snapshot)
+	}
+}
+
+type oneFrameStream struct {
+	sent bool
+}
+
+func (s *oneFrameStream) Next(ctx context.Context) (feed.Frame, error) {
+	if !s.sent {
+		s.sent = true
+		return feed.Frame{Data: []byte("x"), Sequence: 0}, nil
+	}
+	<-ctx.Done()
+	return feed.Frame{}, ctx.Err()
+}
+
+func (s *oneFrameStream) Close() error { return nil }
+
+func TestUnknownSourceStatsLeavesNSentNull(t *testing.T) {
+	item, err := feed.New("suricata", 1)
+	if err != nil {
+		t.Fatalf("new feed: %v", err)
+	}
+	if err := item.Start(); err != nil {
+		t.Fatalf("start feed: %v", err)
+	}
+	if err := item.Ready(); err != nil {
+		t.Fatalf("ready feed: %v", err)
+	}
+	gateway := &Gateway{metrics: metrics.Store{}}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		gateway.runStream(ctx, item, &oneFrameStream{})
+		close(done)
+	}()
+	deadline := time.Now().Add(time.Second)
+	for {
+		capture := gateway.metrics.Capture()
+		if capture.NReceived.IsKnown() && capture.NReceived.Value() == 1 {
+			if capture.NSent.IsKnown() {
+				t.Fatalf("n_sent = %+v, want null when source offered is unavailable", capture.NSent)
+			}
+			break
+		}
+		if time.Now().After(deadline) {
+			cancel()
+			<-done
+			t.Fatal("stream frame was not counted")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	cancel()
+	<-done
+}
+
+func TestPCAPReplayDrivesThreeMockConsumers(t *testing.T) {
+	cfg := config.Default()
+	cfg.Capture.Backend = config.SourcePCAP
+	cfg.Capture.Profile = config.ProfileMock
+	cfg.Capture.ReplayPath = filepath.Join("..", "..", "testdata", "fixed-64b.pcap")
+	for index := range cfg.Feeds {
+		if cfg.Feeds[index].Engine != config.EngineRecorder {
+			cfg.Feeds[index].QueueCapacity = 1024
+		}
+	}
+	service, err := New(Options{Config: cfg, SourceMode: config.SourcePCAP})
+	if err != nil {
+		t.Fatalf("new gateway: %v", err)
+	}
+	if err := service.Start(context.Background()); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	defer service.Stop()
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		metrics := service.Metrics()
+		if metrics.Capture.NIngested.IsKnown() && metrics.Capture.NIngested.Value() >= 3*128 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("pcap replay did not reach 384 ingested frames: %+v", metrics.Capture)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	metrics := service.Metrics()
+	if got := metrics.Capture.NReceived.Value(); got != 3*128 {
+		t.Fatalf("n_received = %d, want %d (sum of three feed copies)", got, 3*128)
+	}
+	if got := metrics.Capture.NSent.Value(); got != 128 {
+		t.Fatalf("n_sent = %d, want 128 (one capture-level offered population)", got)
+	}
+	if got := metrics.Capture.NReceived.Value(); got != metrics.Capture.NSent.Value()*3 {
+		t.Fatalf("n_received = %d, want n_sent*3 = %d (three feed copies)", got, metrics.Capture.NSent.Value()*3)
+	}
+	if metrics.Capture.Reconciliation == nil || metrics.Capture.Reconciliation.State != "ok" {
+		t.Fatalf("capture reconciliation = %+v, want ok; capture=%+v feeds=%+v", metrics.Capture.Reconciliation, metrics.Capture, metrics.Feeds)
+	}
+	if metrics.Capture.OfferedSource != "pcap_file" {
+		t.Fatalf("offered_source = %q, want pcap_file", metrics.Capture.OfferedSource)
+	}
+	if metrics.Capture.SourceTotalFrames == nil || *metrics.Capture.SourceTotalFrames != 128 {
+		t.Fatalf("source_total_frames = %v, want 128", metrics.Capture.SourceTotalFrames)
+	}
+	if got := metrics.Capture.MissingSeq.Value(); got != 0 {
+		t.Fatalf("missing_seq = %d, want 0", got)
+	}
+	if got := metrics.Capture.DupSeq.Value(); got != 0 {
+		t.Fatalf("dup_seq = %d, want 0", got)
+	}
+	if metrics.CaptureContinuity != "CONTINUOUS" {
+		t.Fatalf("capture_continuity = %q, want CONTINUOUS", metrics.CaptureContinuity)
+	}
+	if !metrics.Capture.FeedQueueDrops.IsKnown() || metrics.Capture.FeedQueueDrops.Value() != 0 {
+		t.Fatalf("feed_queue_drops = %+v, want known 0", metrics.Capture.FeedQueueDrops)
+	}
+	for _, item := range service.Status().Feeds {
+		if item.Engine == config.EngineRecorder {
+			continue
+		}
+		if item.Drops != 0 || item.GapCount != 0 {
+			t.Fatalf("feed %s drops/gaps = %d/%d, want 0/0", item.FeedID, item.Drops, item.GapCount)
+		}
+		var found bool
+		for _, feedMetrics := range metrics.Feeds {
+			if feedMetrics.FeedID != item.FeedID {
+				continue
+			}
+			found = true
+			if feedMetrics.NReceived != 128 || feedMetrics.NIngested != 128 || feedMetrics.RingDrops != 0 {
+				t.Fatalf("feed %s metrics = %+v, want received/ingested/ring 128/128/0", item.FeedID, feedMetrics)
+			}
+			if feedMetrics.Reconciliation == nil || feedMetrics.Reconciliation.State != "ok" {
+				t.Fatalf("feed %s reconciliation = %+v, want ok", item.FeedID, feedMetrics.Reconciliation)
+			}
+			if feedMetrics.Reconciliation.Scope == nil || feedMetrics.Reconciliation.Scope.Diverged {
+				t.Fatalf("feed %s scope = %+v, want converged", item.FeedID, feedMetrics.Reconciliation.Scope)
+			}
+			if feedMetrics.Reconciliation.SentSampledAt == nil || feedMetrics.Reconciliation.IngestedSampledAt == nil || feedMetrics.Reconciliation.SampleIntervalMS == nil || feedMetrics.Reconciliation.TickSendRateFPS == nil {
+				t.Fatalf("feed %s required sampling fields are null: %+v", item.FeedID, feedMetrics.Reconciliation)
+			}
+		}
+		if !found {
+			t.Fatalf("feed %s missing from metrics", item.FeedID)
+		}
+	}
+}
+
+func TestMetricsScopeMismatchUsesAppliedConfig(t *testing.T) {
+	cfg := config.Default()
+	cfg.Capture.Backend = config.SourcePCAP
+	cfg.Capture.Profile = config.ProfileMock
+	cfg.Capture.ReplayPath = filepath.Join("..", "..", "testdata", "fixed-64b.pcap")
+	service, err := New(Options{Config: cfg, SourceMode: config.SourcePCAP})
+	if err != nil {
+		t.Fatalf("new gateway: %v", err)
+	}
+	if err := service.Start(context.Background()); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	defer service.Stop()
+	deadline := time.Now().Add(2 * time.Second)
+	for !service.Metrics().Capture.NIngested.IsKnown() {
+		if time.Now().After(deadline) {
+			t.Fatalf("pcap replay did not ingest")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	service.applied.Feeds[0].Interface = "eth-mismatch"
+	metrics := service.Metrics()
+	for _, item := range metrics.Feeds {
+		if item.FeedID != "suricata" {
+			continue
+		}
+		if item.Reconciliation == nil || item.Reconciliation.State != "unknown" || item.Reconciliation.ScopeError != "invalid_scope" {
+			t.Fatalf("suricata reconciliation = %+v, want unknown/invalid_scope", item.Reconciliation)
+		}
+		scope := item.Reconciliation.Scope
+		if scope == nil || !scope.Diverged || !containsString(scope.DifferingFields, "interface") {
+			t.Fatalf("scope = %+v, want diverged with interface", scope)
+		}
+		return
+	}
+	t.Fatal("suricata feed metrics missing")
+}
+
+func TestStoppedMockConsumerOnlyDropsThatFeed(t *testing.T) {
+	cfg := config.Default()
+	cfg.Capture.Backend = config.SourceMock
+	cfg.Capture.Profile = config.ProfileMock
+	cfg.Capture.MockPPS = 10000
+	for index := range cfg.Feeds {
+		switch cfg.Feeds[index].ID {
+		case "zeek":
+			cfg.Feeds[index].QueueCapacity = 1
+		default:
+			cfg.Feeds[index].QueueCapacity = 128
+		}
+	}
+	service, err := New(Options{
+		Config:     cfg,
+		SourceMode: config.SourceMock,
+		ConsumerOptions: map[string]consumer.Options{
+			"zeek": {Stopped: true},
+		},
+	})
+	if err != nil {
+		t.Fatalf("new gateway: %v", err)
+	}
+	if err := service.Start(context.Background()); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	defer service.Stop()
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		status := service.Status()
+		zeekDrops, othersDrops := uint64(0), uint64(0)
+		for _, item := range status.Feeds {
+			switch item.FeedID {
+			case "zeek":
+				zeekDrops = item.Drops
+			case "suricata", "ndpi":
+				othersDrops += item.Drops
+			}
+		}
+		if zeekDrops > 0 {
+			if othersDrops != 0 {
+				t.Fatalf("stopped consumer affected other feeds: total drops %d", othersDrops)
+			}
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("stopped consumer did not cause local queue drops")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if err := service.SetConsumerOptions("zeek", consumer.Options{}); err != nil {
+		t.Fatalf("resume consumer: %v", err)
+	}
+}
+
+func TestReloadAllowsSafeFieldsAndRejectsCaptureChanges(t *testing.T) {
+	cfg := config.Default()
+	service, err := New(Options{Config: cfg, SourceMode: config.SourceDisabled})
+	if err != nil {
+		t.Fatalf("new gateway: %v", err)
+	}
+	next := cfg
+	next.Revision = cfg.Revision + 1
+	next.Limits.MaxFilters = 32
+	if err := service.Reload(context.Background(), next); err != nil {
+		t.Fatalf("safe reload: %v", err)
+	}
+	if got := service.Status().AppliedConfig.ConfigRevision; got != next.Revision {
+		t.Fatalf("applied revision = %d, want %d", got, next.Revision)
+	}
+	bad := next
+	bad.Revision = next.Revision + 1
+	bad.Capture.Interface = "eth0"
+	if err := service.Reload(context.Background(), bad); err == nil {
+		t.Fatal("reload accepted a capture/interface change without restart")
+	}
+}
+
+func TestCapabilitiesAdvertiseP1Sources(t *testing.T) {
+	cfg := config.Default()
+	service, err := New(Options{Config: cfg, SourceMode: config.SourceDisabled})
+	if err != nil {
+		t.Fatalf("new gateway: %v", err)
+	}
+	available := make(map[string]bool)
+	for _, source := range service.Capabilities().Sources {
+		available[source.Name] = source.Available
+	}
+	if !available[config.SourceAFPacket] || !available[config.SourcePCAP] {
+		t.Fatalf("P1 sources are not advertised: %#v", available)
+	}
+}
+
+func TestObservationScopesAreConstructedIndependently(t *testing.T) {
+	start := time.Unix(100, 0).UTC()
+	end := start.Add(time.Second)
+	stat := source.StreamStats{ObservationKnown: true, Interface: "eth0", FilterHash: "none", Direction: "forward"}
+	sourceScope := sourceObservationScope(stat, start, end, time.Millisecond)
+	applied := config.AppliedConfig{Feeds: []config.AppliedFeed{{FeedID: "suricata", Interface: "eth1"}}}
+	gatewayScope := gatewayObservationScope(applied, "suricata", config.SourceAFPacket, "none", start, end, time.Millisecond)
+	if sourceScope.Equal(gatewayScope) {
+		t.Fatalf("source and gateway scopes unexpectedly equal: %+v", sourceScope)
+	}
+}
+
+func TestFeedReconciliationScopeMismatchIsUnknown(t *testing.T) {
+	snapshot := feed.Snapshot{FeedID: "suricata", NReceived: 10, NIngested: 10, Epoch: 1}
+	sent := time.Unix(100, 0).UTC()
+	ingested := time.Unix(100, 1_000_000).UTC()
+	interval := uint64(1)
+	tick := 10000.0
+	source := reconciliation.Scope{Interface: "eth0", FilterHash: "a", Direction: "forward", WindowStart: sent, WindowEnd: ingested, SamplingInterval: time.Millisecond}
+	gatewayScope := source
+	gatewayScope.Interface = "eth1"
+	rec := reconcileFeed(10, "complete", snapshot, &sent, &ingested, &interval, &tick, source, gatewayScope)
+	if rec.State != "unknown" || rec.ScopeError != "invalid_scope" {
+		t.Fatalf("reconciliation = %+v, want unknown invalid_scope", rec)
+	}
+}
+
+func TestFeedReconciliationRequiredSamplingNullIsUnknown(t *testing.T) {
+	snapshot := feed.Snapshot{FeedID: "suricata", NReceived: 1, NIngested: 1, Epoch: 1}
+	scope := reconciliation.Scope{Interface: "eth0", FilterHash: "x", Direction: "forward"}
+	rec := reconcileFeed(1, "complete", snapshot, nil, nil, nil, nil, scope, scope)
+	if rec.State != "unknown" || rec.Unexplained != nil {
+		t.Fatalf("reconciliation = %+v, want unknown with null unexplained", rec)
+	}
+}
+
+func containsString(values []string, target string) bool {
+	for _, value := range values {
+		if value == target {
+			return true
+		}
+	}
+	return false
 }

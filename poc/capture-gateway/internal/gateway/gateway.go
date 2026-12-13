@@ -6,15 +6,22 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"log/slog"
+	"reflect"
+	"runtime"
 	"sort"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/Cxiyuan/xbits-NTM/poc/capture-gateway/internal/config"
+	"github.com/Cxiyuan/xbits-NTM/poc/capture-gateway/internal/consumer"
+	"github.com/Cxiyuan/xbits-NTM/poc/capture-gateway/internal/fanout"
 	"github.com/Cxiyuan/xbits-NTM/poc/capture-gateway/internal/feed"
 	"github.com/Cxiyuan/xbits-NTM/poc/capture-gateway/internal/filter"
 	"github.com/Cxiyuan/xbits-NTM/poc/capture-gateway/internal/metrics"
+	"github.com/Cxiyuan/xbits-NTM/poc/capture-gateway/internal/reconciliation"
 	"github.com/Cxiyuan/xbits-NTM/poc/capture-gateway/internal/source"
 )
 
@@ -42,29 +49,45 @@ type Options struct {
 	Version         string
 	Commit          string
 	ManagedSockets  []config.ManagedSocket
+	DefaultConsumer consumer.Options
+	ConsumerOptions map[string]consumer.Options
 }
 
 type Gateway struct {
 	mu sync.RWMutex
 
-	cfg          config.Config
-	applied      config.AppliedConfig
-	sourceMode   string
-	source       source.Source
-	feeds        map[string]*feed.Feed
-	feedOrder    []string
-	resolutions  map[string]config.FanoutResolution
-	startedAt    time.Time
-	started      bool
-	state        State
-	lastError    string
-	version      string
-	commit       string
+	cfg         config.Config
+	applied     config.AppliedConfig
+	sourceMode  string
+	source      source.Source
+	feeds       map[string]*feed.Feed
+	feedOrder   []string
+	resolutions map[string]config.FanoutResolution
+	startedAt   time.Time
+	stateDir    string
+	started     bool
+	state       State
+	lastError   string
+	version     string
+	commit      string
 
-	metrics metrics.Store
+	metrics         metrics.Store
+	consumers       map[string]*consumer.MockConsumer
+	consumerOptions map[string]consumer.Options
+	registry        *fanout.Registry
+	wg              sync.WaitGroup
 
-	filtersMu     sync.RWMutex
-	filters       map[string]FilterStatus
+	statsMu       sync.Mutex
+	statsStreams  map[string]source.StatsStream
+	statsLast     map[string]source.StreamStats
+	runState      string
+	offeredSource string
+	counterReset  bool
+	runMarker     string
+	snapshotSeq   uint64
+
+	filtersMu      sync.RWMutex
+	filters        map[string]FilterStatus
 	filterRevision int64
 
 	cancel context.CancelFunc
@@ -73,6 +96,7 @@ type Gateway struct {
 type CaptureStatus struct {
 	Source           string     `json:"source"`
 	State            State      `json:"state"`
+	OfferedSource    string     `json:"offered_source"`
 	Interface        string     `json:"interface,omitempty"`
 	RingMiB          int        `json:"ring_mib"`
 	FanoutProfile    string     `json:"fanout_profile"`
@@ -103,18 +127,18 @@ type FilterStatus struct {
 }
 
 type Status struct {
-	SchemaVersion    int                   `json:"schema_version"`
-	Version          string                `json:"version"`
-	Commit           string                `json:"commit"`
-	StartedAt        time.Time             `json:"started_at"`
-	State            State                 `json:"state"`
-	Ready            bool                  `json:"ready"`
-	ConfigRevision   int64                 `json:"config_revision"`
-	AppliedConfig    config.AppliedConfig  `json:"applied_config"`
-	Capture          CaptureStatus         `json:"capture"`
-	Feeds            []FeedStatus          `json:"feeds"`
-	Filters          []FilterStatus        `json:"filters"`
-	Recordings       []RecordingStatus     `json:"recordings"`
+	SchemaVersion  int                  `json:"schema_version"`
+	Version        string               `json:"version"`
+	Commit         string               `json:"commit"`
+	StartedAt      time.Time            `json:"started_at"`
+	State          State                `json:"state"`
+	Ready          bool                 `json:"ready"`
+	ConfigRevision int64                `json:"config_revision"`
+	AppliedConfig  config.AppliedConfig `json:"applied_config"`
+	Capture        CaptureStatus        `json:"capture"`
+	Feeds          []FeedStatus         `json:"feeds"`
+	Filters        []FilterStatus       `json:"filters"`
+	Recordings     []RecordingStatus    `json:"recordings"`
 }
 
 type RecordingStatus struct {
@@ -126,27 +150,27 @@ type RecordingStatus struct {
 }
 
 type SourceCapability struct {
-	Name        string `json:"name"`
-	Kind        string `json:"kind"`
-	Available   bool   `json:"available"`
-	Reason      string `json:"reason,omitempty"`
+	Name         string `json:"name"`
+	Kind         string `json:"kind"`
+	Available    bool   `json:"available"`
+	Reason       string `json:"reason,omitempty"`
 	PacketFormat string `json:"packet_format,omitempty"`
 }
 
 type Capabilities struct {
-	SchemaVersion int                `json:"schema_version"`
-	Sources       []SourceCapability `json:"sources"`
-	Fanout        FanoutCapability   `json:"fanout"`
-	Filter        FilterCapability   `json:"filter"`
+	SchemaVersion int                 `json:"schema_version"`
+	Sources       []SourceCapability  `json:"sources"`
+	Fanout        FanoutCapability    `json:"fanout"`
+	Filter        FilterCapability    `json:"filter"`
 	Recording     RecordingCapability `json:"recording"`
-	Metrics       MetricsCapability  `json:"metrics"`
-	Kafka         KafkaCapability    `json:"kafka"`
+	Metrics       MetricsCapability   `json:"metrics"`
+	Kafka         KafkaCapability     `json:"kafka"`
 }
 
 type FanoutCapability struct {
-	Mechanism       string `json:"mechanism"`
-	PerEngineSocket bool   `json:"per_engine_socket"`
-	CrossEngineFanout bool `json:"cross_engine_fanout"`
+	Mechanism         string `json:"mechanism"`
+	PerEngineSocket   bool   `json:"per_engine_socket"`
+	CrossEngineFanout bool   `json:"cross_engine_fanout"`
 }
 
 type FilterCapability struct {
@@ -157,9 +181,9 @@ type FilterCapability struct {
 }
 
 type RecordingCapability struct {
-	Format      string `json:"format"`
-	Available   bool   `json:"available"`
-	Reason      string `json:"reason,omitempty"`
+	Format    string `json:"format"`
+	Available bool   `json:"available"`
+	Reason    string `json:"reason,omitempty"`
 }
 
 type MetricsCapability struct {
@@ -168,8 +192,8 @@ type MetricsCapability struct {
 
 type KafkaCapability struct {
 	CaptureMetricsOnly bool `json:"capture_metrics_only"`
-	RawPackets          bool `json:"raw_packets"`
-	BusinessEvents      bool `json:"business_events"`
+	RawPackets         bool `json:"raw_packets"`
+	BusinessEvents     bool `json:"business_events"`
 }
 
 type MetricsView struct {
@@ -178,13 +202,21 @@ type MetricsView struct {
 }
 
 type FeedMetrics struct {
-	FeedID        string     `json:"feed_id"`
-	QueueDepth    int        `json:"queue_depth"`
-	QueueCapacity int        `json:"queue_capacity"`
-	Drops         uint64     `json:"drops"`
-	LastPacketAt  *time.Time `json:"last_packet_at"`
-	RestartCount  uint64     `json:"restart_count"`
-	GapCount      uint64     `json:"gap_count"`
+	FeedID         string                      `json:"feed_id"`
+	Role           string                      `json:"role"`
+	State          string                      `json:"state"`
+	QueueDepth     int                         `json:"queue_depth"`
+	QueueCapacity  int                         `json:"queue_capacity"`
+	FeedQueueDrops uint64                      `json:"feed_queue_drops"`
+	NReceived      uint64                      `json:"n_received"`
+	NIngested      uint64                      `json:"n_ingested"`
+	RingDrops      uint64                      `json:"ring_drops"`
+	CounterResets  uint64                      `json:"counter_resets"`
+	CounterEpoch   uint64                      `json:"counter_epoch"`
+	LastPacketAt   *time.Time                  `json:"last_packet_at"`
+	RestartCount   uint64                      `json:"restart_count"`
+	GapCount       uint64                      `json:"gap_count"`
+	Reconciliation *metrics.FeedReconciliation `json:"reconciliation"`
 }
 
 func New(options Options) (*Gateway, error) {
@@ -207,30 +239,87 @@ func New(options Options) (*Gateway, error) {
 	if mockFrameSize == 0 {
 		mockFrameSize = cfg.Capture.MockFrameSize
 	}
-	src, err := sourceForMode(mode, mockPPS, mockFrameSize)
+	if mode == config.SourceAFPacket && strings.TrimSpace(cfg.Capture.Interface) == "" {
+		for _, item := range cfg.Feeds {
+			if item.Engine != config.EngineRecorder && strings.TrimSpace(item.Interface) == "" {
+				return nil, errors.New("af_packet source requires capture.interface or a per-feed interface")
+			}
+		}
+	}
+	if mode == config.SourcePCAP && strings.TrimSpace(cfg.Capture.ReplayPath) == "" {
+		return nil, errors.New("pcap source requires capture.replay_path")
+	}
+	src, err := sourceForMode(mode, cfg, mockPPS, mockFrameSize)
 	if err != nil {
 		return nil, err
 	}
+
 	now := time.Now().UTC()
 	resolutions := config.ResolveFanout(cfg.Feeds, cfg.SelectedFanoutIDs(), options.ManagedSockets)
+	registry := fanout.New(options.ManagedSockets)
+	for index := range resolutions {
+		resolution := &resolutions[index]
+		if resolution.Status != config.FanoutFrozen || resolution.FrozenFanoutID == nil {
+			continue
+		}
+		if err := registry.Acquire(resolution.FeedID, *resolution.FrozenFanoutID); err != nil {
+			var conflict *fanout.ConflictError
+			owners := []string{"unknown"}
+			if errors.As(err, &conflict) {
+				owners = []string{conflict.Existing}
+			}
+			resolution.Status = config.FanoutInUse
+			resolution.FrozenFanoutID = nil
+			resolution.Error = &config.FanoutError{
+				Code:      "fanout_id_in_use",
+				Message:   err.Error(),
+				Conflicts: owners,
+			}
+		}
+	}
 	applied := config.BuildApplied(cfg, resolutions, now)
 	if err := config.WriteApplied(options.StateDir, applied); err != nil {
 		return nil, err
 	}
 
+	consumerOptions := make(map[string]consumer.Options, len(resolutions))
+	defaultConsumer := options.DefaultConsumer
+	if defaultConsumer.PPS == 0 {
+		defaultConsumer.PPS = cfg.Capture.ConsumerPPS
+	}
+	if !defaultConsumer.Stopped {
+		defaultConsumer.Stopped = cfg.Capture.ConsumerStopped
+	}
+	for _, resolution := range resolutions {
+		option, exists := options.ConsumerOptions[resolution.FeedID]
+		if !exists {
+			option = defaultConsumer
+		}
+		consumerOptions[resolution.FeedID] = option
+	}
+
 	gateway := &Gateway{
-		cfg:          cfg,
-		applied:      applied,
-		sourceMode:   mode,
-		source:       src,
-		feeds:        make(map[string]*feed.Feed, len(resolutions)),
-		feedOrder:    make([]string, 0, len(resolutions)),
-		resolutions:  make(map[string]config.FanoutResolution, len(resolutions)),
-		startedAt:    now,
-		state:        StateInitializing,
-		version:      options.Version,
-		commit:       options.Commit,
-		filters:      make(map[string]FilterStatus),
+		cfg:             cfg,
+		applied:         applied,
+		sourceMode:      mode,
+		source:          src,
+		feeds:           make(map[string]*feed.Feed, len(resolutions)),
+		feedOrder:       make([]string, 0, len(resolutions)),
+		resolutions:     make(map[string]config.FanoutResolution, len(resolutions)),
+		startedAt:       now,
+		stateDir:        options.StateDir,
+		state:           StateInitializing,
+		version:         options.Version,
+		commit:          options.Commit,
+		filters:         make(map[string]FilterStatus),
+		consumers:       make(map[string]*consumer.MockConsumer, len(resolutions)),
+		consumerOptions: consumerOptions,
+		registry:        registry,
+		statsStreams:    make(map[string]source.StatsStream),
+		statsLast:       make(map[string]source.StreamStats),
+		runState:        runStateForMode(mode),
+		offeredSource:   offeredSourceForMode(mode),
+		runMarker:       fmt.Sprintf("run-%d", now.UnixNano()),
 	}
 	for _, resolution := range resolutions {
 		item, err := feed.New(resolution.FeedID, queueCapacityFor(cfg, resolution.FeedID))
@@ -245,16 +334,34 @@ func New(options Options) (*Gateway, error) {
 	return gateway, nil
 }
 
-func sourceForMode(mode string, mockPPS, mockFrameSize int) (source.Source, error) {
+func runStateForMode(mode string) string {
+	if mode == config.SourceMock {
+		return "partial"
+	}
+	return "complete"
+}
+
+func offeredSourceForMode(mode string) string {
+	switch mode {
+	case config.SourcePCAP:
+		return "pcap_file"
+	case config.SourceMock:
+		return "mock"
+	default:
+		return "unavailable"
+	}
+}
+
+func sourceForMode(mode string, cfg config.Config, mockPPS, mockFrameSize int) (source.Source, error) {
 	switch mode {
 	case config.SourceDisabled:
 		return nil, nil
 	case config.SourceMock:
 		return source.MockSource{PPS: mockPPS, FrameSize: mockFrameSize}, nil
 	case config.SourceAFPacket:
-		return source.AFPacketSource{}, nil
+		return source.AFPacketSource{RingMiB: cfg.Limits.RingMiB, RetireTimeout: 10 * time.Millisecond}, nil
 	case config.SourcePCAP:
-		return source.PCAPReplaySource{}, nil
+		return source.PCAPSource{PPS: cfg.Capture.ReplayPPS, Path: cfg.Capture.ReplayPath}, nil
 	default:
 		return nil, fmt.Errorf("unsupported source mode %q", mode)
 	}
@@ -285,6 +392,10 @@ func (g *Gateway) Start(ctx context.Context) error {
 		g.setState(StateDisabled, nil)
 		return nil
 	}
+	slog.Info("stream stats sampling",
+		"interval_seconds", streamStatsInterval.Seconds(),
+		"ring_drops_precision", "PACKET_STATISTICS tp_drops accumulated every interval and once at Stop",
+	)
 
 	failures := 0
 	started := 0
@@ -296,11 +407,20 @@ func (g *Gateway) Start(ctx context.Context) error {
 			failures++
 			continue
 		}
-		if g.sourceMode == config.SourceMock && resolution.Engine == config.EngineRecorder {
+		if resolution.Engine == config.EngineRecorder {
+			// Temporary recording is P2 scope. The recorder keeps its distinct
+			// frozen fanout ID but does not open a socket in P1.
 			continue
 		}
-
 		if err := item.Start(); err != nil {
+			item.Fail(err)
+			failures++
+			continue
+		}
+		consumerOptions := g.consumerOptions[feedID]
+		consumerOptions.OnFrame = func() { g.metrics.IncIngested(1) }
+		mockConsumer, err := consumer.New(item, consumerOptions)
+		if err != nil {
 			item.Fail(err)
 			failures++
 			continue
@@ -324,13 +444,35 @@ func (g *Gateway) Start(ctx context.Context) error {
 			failures++
 			continue
 		}
+		g.consumers[feedID] = mockConsumer
 		started++
-		go g.runStream(runContext, item, stream)
-		if g.sourceMode == config.SourceMock {
-			go g.runMockConsumer(runContext, item)
+		g.wg.Add(2)
+		if provider, ok := stream.(source.StatsStream); ok {
+			g.statsMu.Lock()
+			g.statsStreams[feedID] = provider
+			g.statsLast[feedID] = source.StreamStats{}
+			g.statsMu.Unlock()
+			g.wg.Add(1)
+			go func(feedID string, provider source.StatsStream) {
+				defer g.wg.Done()
+				g.pollStreamStats(runContext, feedID, provider)
+			}(feedID, provider)
 		}
+		go func(item *feed.Feed, stream source.Stream) {
+			defer g.wg.Done()
+			g.runStream(runContext, item, stream)
+		}(item, stream)
+		go func(mockConsumer *consumer.MockConsumer) {
+			defer g.wg.Done()
+			mockConsumer.Run(runContext)
+		}(mockConsumer)
 	}
 
+	g.metrics.Update(func(capture *metrics.Capture) {
+		if !capture.FeedQueueDrops.IsKnown() {
+			capture.FeedQueueDrops = metrics.Known(0)
+		}
+	})
 	if failures > 0 {
 		g.setState(StateDegraded, fmt.Errorf("%d feed(s) failed preparation", failures))
 		if started == 0 {
@@ -351,6 +493,7 @@ func initialState(mode string) State {
 
 func (g *Gateway) runStream(ctx context.Context, item *feed.Feed, stream source.Stream) {
 	defer func() { _ = stream.Close() }()
+	_, hasStats := stream.(source.StatsStream)
 	for {
 		frame, err := stream.Next(ctx)
 		if err != nil {
@@ -358,13 +501,22 @@ func (g *Gateway) runStream(ctx context.Context, item *feed.Feed, stream source.
 				item.Stop()
 				return
 			}
+			if errors.Is(err, io.EOF) {
+				item.Stop()
+				return
+			}
 			item.Fail(fmt.Errorf("source stream: %w", err))
 			return
 		}
-		g.recordCapture(func(capture *metrics.Capture) {
-			capture.NSent.Add(1)
-			capture.NReceived.Add(1)
-		})
+		item.RecordReceived()
+		// n_sent comes from source-side offered counters only.  If a source
+		// cannot expose offered frames, n_sent stays null/UNKNOWN; it is never
+		// synthesized from n_received.
+		if !hasStats {
+			g.recordCapture(func(capture *metrics.Capture) {
+				capture.NReceived.Add(1)
+			})
+		}
 		if err := item.Offer(frame); err != nil {
 			if errors.Is(err, feed.ErrQueueFull) {
 				g.recordCapture(func(capture *metrics.Capture) {
@@ -375,23 +527,144 @@ func (g *Gateway) runStream(ctx context.Context, item *feed.Feed, stream source.
 	}
 }
 
-func (g *Gateway) runMockConsumer(ctx context.Context, item *feed.Feed) {
-	var expected uint64
-	haveExpected := false
+const streamStatsInterval = time.Second
+
+func (g *Gateway) pollStreamStats(ctx context.Context, feedID string, provider source.StatsStream) {
+	ticker := time.NewTicker(streamStatsInterval)
+	defer ticker.Stop()
 	for {
-		frame, err := item.Next(ctx)
-		if err != nil {
+		select {
+		case <-ctx.Done():
+			g.recordStreamStats(feedID, provider.Stats())
 			return
+		case <-ticker.C:
+			g.recordStreamStats(feedID, provider.Stats())
 		}
-		if haveExpected && frame.Sequence != expected {
-			item.RecordGap()
+	}
+}
+
+func (g *Gateway) refreshStreamStats() {
+	g.statsMu.Lock()
+	streams := make(map[string]source.StatsStream, len(g.statsStreams))
+	for feedID, provider := range g.statsStreams {
+		streams[feedID] = provider
+	}
+	g.statsMu.Unlock()
+	for feedID, provider := range streams {
+		g.recordStreamStats(feedID, provider.Stats())
+	}
+}
+
+func (g *Gateway) recordStreamStats(feedID string, stats source.StreamStats) {
+	if !stats.Known {
+		return
+	}
+	g.statsMu.Lock()
+	last := g.statsLast[feedID]
+	reset := false
+	if last.Known {
+		if stats.OfferedKnown && last.OfferedKnown && stats.Offered < last.Offered {
+			reset = true
 		}
-		expected = frame.Sequence + 1
-		haveExpected = true
+		if stats.DeliveredKnown && last.DeliveredKnown && stats.Delivered < last.Delivered {
+			reset = true
+		}
+		if stats.Drops < last.Drops {
+			reset = true
+		}
+	}
+	if reset {
+		if item := g.feeds[feedID]; item != nil {
+			item.RecordCounterReset()
+		}
+		g.mu.Lock()
+		g.counterReset = true
+		g.mu.Unlock()
+		g.statsLast[feedID] = stats
+		g.statsMu.Unlock()
+		return
+	}
+	g.statsLast[feedID] = stats
+	if stats.SourceTotalKnown {
 		g.recordCapture(func(capture *metrics.Capture) {
-			capture.NIngested.Add(1)
+			if capture.SourceTotalFrames == nil || stats.SourceTotalFrames > *capture.SourceTotalFrames {
+				value := stats.SourceTotalFrames
+				capture.SourceTotalFrames = &value
+			}
 		})
 	}
+	if stats.OfferedSource != "" {
+		g.recordCapture(func(capture *metrics.Capture) {
+			capture.OfferedSource = stats.OfferedSource
+		})
+	}
+	// n_received is the sum of per-feed copies delivered to the gateway.
+	// n_sent is a capture-level offered count, so it is not summed across
+	// feed copies; use the largest observed offered count (pcap/mock feeds see
+	// the same source population).
+	var offeredMaximum uint64
+	offeredKnown := false
+	for _, item := range g.statsLast {
+		if item.OfferedKnown && (!offeredKnown || item.Offered > offeredMaximum) {
+			offeredKnown = true
+			offeredMaximum = item.Offered
+		}
+	}
+	if !last.Known {
+		if stats.DeliveredKnown {
+			g.recordCapture(func(capture *metrics.Capture) {
+				if !capture.NReceived.IsKnown() {
+					capture.NReceived = metrics.Known(0)
+				}
+				capture.NReceived.Add(stats.Delivered)
+			})
+		}
+		g.recordCapture(func(capture *metrics.Capture) {
+			if !capture.RingDrops.IsKnown() {
+				capture.RingDrops = metrics.Known(0)
+			}
+			capture.RingDrops.Add(stats.Drops)
+		})
+		if item := g.feeds[feedID]; item != nil {
+			item.RecordRingDrops(stats.Drops)
+		}
+	} else {
+		if stats.DeliveredKnown && last.DeliveredKnown && stats.Delivered >= last.Delivered {
+			if delta := stats.Delivered - last.Delivered; delta > 0 {
+				g.recordCapture(func(capture *metrics.Capture) {
+					capture.NReceived.Add(delta)
+				})
+			}
+		}
+		if stats.Drops >= last.Drops {
+			if delta := stats.Drops - last.Drops; delta > 0 {
+				g.recordCapture(func(capture *metrics.Capture) {
+					capture.RingDrops.Add(delta)
+				})
+				if item := g.feeds[feedID]; item != nil {
+					item.RecordRingDrops(delta)
+				}
+			}
+		}
+	}
+	g.recordCapture(func(capture *metrics.Capture) {
+		if offeredKnown {
+			capture.NSent = metrics.Known(offeredMaximum)
+		} else {
+			capture.NSent = metrics.Unknown()
+		}
+	})
+	g.statsMu.Unlock()
+}
+
+func (g *Gateway) SetConsumerOptions(feedID string, options consumer.Options) error {
+	g.mu.RLock()
+	item := g.consumers[feedID]
+	g.mu.RUnlock()
+	if item == nil {
+		return fmt.Errorf("mock consumer %s is not running", feedID)
+	}
+	return item.SetOptions(options)
 }
 
 func (g *Gateway) recordCapture(update func(*metrics.Capture)) {
@@ -407,6 +680,55 @@ func (g *Gateway) setState(state State, err error) {
 	}
 }
 
+func (g *Gateway) Reload(ctx context.Context, next config.Config) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := next.Validate(); err != nil {
+		return fmt.Errorf("invalid reload config: %w", err)
+	}
+	g.mu.Lock()
+	current := g.cfg
+	g.mu.Unlock()
+	if next.Revision <= current.Revision {
+		return fmt.Errorf("reload revision %d must be greater than current %d", next.Revision, current.Revision)
+	}
+	comparable := next
+	comparable.Revision = current.Revision
+	comparable.Limits.MaxFilters = current.Limits.MaxFilters
+	comparable.Limits.MaxRecordings = current.Limits.MaxRecordings
+	if !reflect.DeepEqual(current, comparable) {
+		return errors.New("reload cannot change capture, feeds, fanout, deployment, management, or recording settings; restart required")
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	hash := config.HashConfig(next)
+	g.cfg = next
+	g.applied.ConfigRevision = next.Revision
+	g.applied.DesiredRevision = next.Revision
+	g.applied.AppliedRevision = next.Revision
+	g.applied.DesiredHash = hash
+	g.applied.AppliedHash = hash
+	g.applied.RevisionState = "APPLIED"
+	g.applied.AppliedAt = time.Now().UTC()
+	return config.WriteApplied(g.stateDir, g.applied)
+}
+
+func (g *Gateway) DesiredConfig() config.DesiredConfig {
+	g.mu.RLock()
+	defer g.mu.RUnlock()
+	return config.DesiredConfig{
+		SchemaVersion:   config.SchemaVersion,
+		DesiredRevision: g.applied.DesiredRevision,
+		AppliedRevision: g.applied.AppliedRevision,
+		DesiredHash:     g.applied.DesiredHash,
+		AppliedHash:     g.applied.AppliedHash,
+		RevisionState:   g.applied.RevisionState,
+		UpdatedAt:       g.applied.AppliedAt,
+		Config:          g.cfg,
+	}
+}
+
 func (g *Gateway) Stop() {
 	g.mu.Lock()
 	cancel := g.cancel
@@ -415,8 +737,15 @@ func (g *Gateway) Stop() {
 	if cancel != nil {
 		cancel()
 	}
+	g.wg.Wait()
+	g.refreshStreamStats()
 	for _, item := range g.feeds {
 		item.Stop()
+	}
+	if g.registry != nil {
+		for feedID := range g.feeds {
+			g.registry.Release(feedID)
+		}
 	}
 	g.setState(StateStopped, nil)
 }
@@ -450,6 +779,7 @@ func (g *Gateway) Status() Status {
 		Capture: CaptureStatus{
 			Source:           g.sourceMode,
 			State:            g.state,
+			OfferedSource:    g.offeredSource,
 			Interface:        g.cfg.Capture.Interface,
 			RingMiB:          g.cfg.Limits.RingMiB,
 			FanoutProfile:    g.cfg.Capture.Profile,
@@ -494,8 +824,8 @@ func (g *Gateway) Capabilities() Capabilities {
 		Sources: []SourceCapability{
 			{Name: config.SourceDisabled, Kind: "control_plane", Available: true},
 			{Name: config.SourceMock, Kind: "synthetic", Available: true, PacketFormat: "64-byte deterministic frames"},
-			{Name: config.SourceAFPacket, Kind: "live", Available: false, Reason: "TPACKET_V3 backend is P1 scope", PacketFormat: "PACKET_FANOUT/TPACKET_V3"},
-			{Name: config.SourcePCAP, Kind: "replay", Available: false, Reason: "PCAP/PCAPNG replay is P1 scope", PacketFormat: "PCAP/PCAPNG"},
+			{Name: config.SourceAFPacket, Kind: "live", Available: true, PacketFormat: "PACKET_FANOUT/TPACKET_V3"},
+			{Name: config.SourcePCAP, Kind: "replay", Available: true, PacketFormat: "PCAP (Ethernet link type)"},
 		},
 		Fanout: FanoutCapability{
 			Mechanism:         "Linux PACKET_FANOUT",
@@ -516,14 +846,211 @@ func (g *Gateway) Capabilities() Capabilities {
 		Metrics: MetricsCapability{UnknownRepresentation: "null or UNKNOWN"},
 		Kafka: KafkaCapability{
 			CaptureMetricsOnly: true,
-			RawPackets:          false,
-			BusinessEvents:      false,
+			RawPackets:         false,
+			BusinessEvents:     false,
 		},
 	}
 }
 
+func sourceObservationScope(stat source.StreamStats, start, end time.Time, interval time.Duration) reconciliation.Scope {
+	if !stat.ObservationKnown {
+		return reconciliation.Scope{Interface: "unknown", FilterHash: "unknown", Direction: "unknown", WindowStart: start, WindowEnd: end, SamplingInterval: interval}
+	}
+	iface := stat.Interface
+	if iface == "" {
+		iface = "unknown"
+	}
+	filterHash := stat.FilterHash
+	if filterHash == "" {
+		filterHash = "unknown"
+	}
+	direction := stat.Direction
+	if direction == "" {
+		direction = "unknown"
+	}
+	return reconciliation.Scope{Interface: iface, FilterHash: filterHash, Direction: direction, WindowStart: start, WindowEnd: end, SamplingInterval: interval}
+}
+
+func (g *Gateway) appliedFilterHash() string {
+	g.filtersMu.RLock()
+	defer g.filtersMu.RUnlock()
+	if len(g.filters) == 0 {
+		return "none"
+	}
+	var chosen FilterStatus
+	for _, status := range g.filters {
+		if status.Revision >= chosen.Revision {
+			chosen = status
+		}
+	}
+	if chosen.Hash == "" {
+		return "unknown"
+	}
+	return chosen.Hash
+}
+
+func gatewayObservationScope(applied config.AppliedConfig, feedID, sourceMode, filterHash string, start, end time.Time, interval time.Duration) reconciliation.Scope {
+	iface := ""
+	for _, feed := range applied.Feeds {
+		if feed.FeedID == feedID {
+			iface = feed.Interface
+			break
+		}
+	}
+	if iface == "" {
+		switch sourceMode {
+		case config.SourcePCAP:
+			iface = "pcap"
+		case config.SourceMock:
+			iface = "mock"
+		default:
+			iface = "unknown"
+		}
+	}
+	return reconciliation.Scope{Interface: iface, FilterHash: filterHash, Direction: "forward", WindowStart: start, WindowEnd: end, SamplingInterval: interval}
+}
+
+func intervalFromMS(intervalMS *uint64) time.Duration {
+	if intervalMS == nil {
+		return 0
+	}
+	return time.Duration(*intervalMS) * time.Millisecond
+}
+
+func samplingFields(stat source.StreamStats, snapshot feed.Snapshot, offered uint64, elapsed time.Duration) (*time.Time, *time.Time, *uint64, *float64) {
+	if stat.SampledAt.IsZero() || snapshot.LastIngestedAt == nil || elapsed <= 0 {
+		return nil, nil, nil, nil
+	}
+	sent := stat.SampledAt
+	ingested := *snapshot.LastIngestedAt
+	delta := sent.Sub(ingested)
+	if delta < 0 {
+		delta = -delta
+	}
+	interval := uint64(delta / time.Millisecond)
+	rate := float64(offered) / elapsed.Seconds()
+	return &sent, &ingested, &interval, &rate
+}
+
+func scopeView(scope reconciliation.Scope) metrics.ScopeView {
+	start := scope.WindowStart
+	end := scope.WindowEnd
+	intervalMS := uint64(scope.SamplingInterval / time.Millisecond)
+	return metrics.ScopeView{
+		Interface:        scope.Interface,
+		FilterHash:       scope.FilterHash,
+		Direction:        scope.Direction,
+		WindowStart:      &start,
+		WindowEnd:        &end,
+		SamplingInterval: &intervalMS,
+	}
+}
+
+func differingScopeFields(source, gateway reconciliation.Scope) []string {
+	fields := make([]string, 0, 6)
+	if source.Interface != gateway.Interface {
+		fields = append(fields, "interface")
+	}
+	if source.FilterHash != gateway.FilterHash {
+		fields = append(fields, "filter_hash")
+	}
+	if source.Direction != gateway.Direction {
+		fields = append(fields, "direction")
+	}
+	if !source.WindowStart.Equal(gateway.WindowStart) {
+		fields = append(fields, "window_start")
+	}
+	if !source.WindowEnd.Equal(gateway.WindowEnd) {
+		fields = append(fields, "window_end")
+	}
+	if source.SamplingInterval != gateway.SamplingInterval {
+		fields = append(fields, "sampling_interval")
+	}
+	return fields
+}
+
+func reconcileFeed(offered uint64, runState string, snapshot feed.Snapshot, sentAt, ingestedAt *time.Time, intervalMS *uint64, tickRate *float64, sourceScope, gatewayScope reconciliation.Scope) metrics.FeedReconciliation {
+	sourceView := scopeView(sourceScope)
+	gatewayView := scopeView(gatewayScope)
+	differing := differingScopeFields(sourceScope, gatewayScope)
+	result := metrics.FeedReconciliation{
+		State:             "unknown",
+		CounterReset:      snapshot.CounterResets > 0,
+		SentSampledAt:     sentAt,
+		IngestedSampledAt: ingestedAt,
+		SampleIntervalMS:  intervalMS,
+		TickSendRateFPS:   tickRate,
+		Interface:         sourceScope.Interface,
+		FilterHash:        sourceScope.FilterHash,
+		Direction:         sourceScope.Direction,
+		Scope: &metrics.ScopeComparison{
+			Source:          sourceView,
+			Gateway:         gatewayView,
+			Diverged:        len(differing) > 0,
+			DifferingFields: differing,
+		},
+	}
+	if sentAt == nil || ingestedAt == nil || intervalMS == nil || tickRate == nil {
+		return result
+	}
+	windowStart := sourceScope.WindowStart
+	windowEnd := sourceScope.WindowEnd
+	result.WindowStart = &windowStart
+	result.WindowEnd = &windowEnd
+	result.SamplingInterval = intervalMS
+	if snapshot.CounterResets > 0 || snapshot.RestartCount > 0 || runState != "complete" {
+		return result
+	}
+	delivered := snapshot.NIngested + snapshot.RingDrops + snapshot.Drops
+	compared, err := reconciliation.Compare(&offered, &delivered, nil, tickRate, sourceScope, gatewayScope)
+	if err != nil {
+		result.ScopeError = "invalid_scope"
+		return result
+	}
+	switch compared.Status {
+	case reconciliation.StatusReconciled:
+		result.State = "ok"
+	case reconciliation.StatusMismatch:
+		result.State = "mismatch"
+	default:
+		result.State = "unknown"
+	}
+	if compared.Delta != nil {
+		value := int64(*compared.Delta)
+		result.Unexplained = &value
+	} else if compared.Surplus != nil {
+		value := -int64(*compared.Surplus)
+		result.Unexplained = &value
+	}
+	return result
+}
+
 func (g *Gateway) Metrics() MetricsView {
+	g.refreshStreamStats()
 	capture := g.metrics.Capture()
+	g.mu.RLock()
+	desiredRevision := g.cfg.Revision
+	appliedRevision := g.applied.ConfigRevision
+	runState := g.runState
+	runMarker := g.runMarker
+	windowStartedAt := g.startedAt
+
+	var missing, duplicate uint64
+	haveConsumers := false
+	for _, item := range g.consumers {
+		if item == nil {
+			continue
+		}
+		haveConsumers = true
+		stats := item.Snapshot()
+		missing += stats.Missing
+		duplicate += stats.Duplicate
+	}
+	g.mu.RUnlock()
+	if haveConsumers {
+		capture.MissingSeq = metrics.Known(missing)
+		capture.DupSeq = metrics.Known(duplicate)
+	}
 
 	g.filtersMu.RLock()
 	var revision *int64
@@ -535,8 +1062,12 @@ func (g *Gateway) Metrics() MetricsView {
 
 	g.mu.RLock()
 	continuity := "UNKNOWN"
-	if g.sourceMode == config.SourceMock {
+	switch g.sourceMode {
+	case config.SourceMock, config.SourcePCAP, config.SourceAFPacket:
 		continuity = "CONTINUOUS"
+		if capture.RingDrops.IsKnown() && capture.RingDrops.Value() > 0 {
+			continuity = "GAPS_DETECTED"
+		}
 		for _, item := range g.feeds {
 			if item.Snapshot().GapCount > 0 {
 				continuity = "GAPS_DETECTED"
@@ -545,33 +1076,147 @@ func (g *Gateway) Metrics() MetricsView {
 		}
 	}
 	feeds := make([]FeedMetrics, 0, len(g.feedOrder))
+	windowEnd := time.Now().UTC()
+	statsCopy := make(map[string]source.StreamStats)
+	g.statsMu.Lock()
+	for feedID, item := range g.statsLast {
+		statsCopy[feedID] = item
+	}
+	g.statsMu.Unlock()
+	var captureReconciliation *metrics.CaptureReconciliation
+	var offeredForFeeds *uint64
+	if capture.NSent.IsKnown() {
+		offered := capture.NSent.Value()
+		offeredForFeeds = &offered
+		var unexplained int64
+		state := "ok"
+		captureFeedCount := 0
+		for _, feedID := range g.feedOrder {
+			snapshot := g.feeds[feedID].Snapshot()
+			if snapshot.FeedID == config.EngineRecorder {
+				continue
+			}
+			captureFeedCount++
+			stat := statsCopy[feedID]
+			sentAt, ingestedAt, intervalMS, tickRate := samplingFields(stat, snapshot, offered, time.Since(g.startedAt))
+			sourceScope := sourceObservationScope(stat, g.startedAt, windowEnd, intervalFromMS(intervalMS))
+			gatewayScope := gatewayObservationScope(g.applied, feedID, g.sourceMode, g.appliedFilterHash(), g.startedAt, windowEnd, intervalFromMS(intervalMS))
+			rec := reconcileFeed(offered, runState, snapshot, sentAt, ingestedAt, intervalMS, tickRate, sourceScope, gatewayScope)
+			switch rec.State {
+			case "mismatch":
+				state = "mismatch"
+			case "unknown":
+				if state == "ok" {
+					state = "unknown"
+				}
+			}
+			if rec.Unexplained != nil {
+				unexplained += *rec.Unexplained
+			}
+		}
+		if captureFeedCount == 0 {
+			state = "unknown"
+		}
+		switch state {
+		case "mismatch":
+			value := unexplained
+			captureReconciliation = &metrics.CaptureReconciliation{State: "mismatch", Unexplained: &value, RunState: runState, CounterReset: g.counterReset}
+		case "unknown":
+			captureReconciliation = &metrics.CaptureReconciliation{State: "unknown", RunState: runState, CounterReset: g.counterReset}
+		default:
+			value := int64(0)
+			captureReconciliation = &metrics.CaptureReconciliation{State: "ok", Unexplained: &value, RunState: runState, CounterReset: g.counterReset}
+		}
+	}
 	for _, feedID := range g.feedOrder {
 		snapshot := g.feeds[feedID].Snapshot()
+		var feedRec *metrics.FeedReconciliation
+		if snapshot.FeedID != config.EngineRecorder {
+			if offeredForFeeds == nil {
+				feedRec = &metrics.FeedReconciliation{State: "unknown", CounterReset: snapshot.CounterResets > 0}
+			} else {
+				stat := statsCopy[feedID]
+				sentAt, ingestedAt, intervalMS, tickRate := samplingFields(stat, snapshot, *offeredForFeeds, time.Since(g.startedAt))
+				sourceScope := sourceObservationScope(stat, g.startedAt, windowEnd, intervalFromMS(intervalMS))
+				gatewayScope := gatewayObservationScope(g.applied, feedID, g.sourceMode, g.appliedFilterHash(), g.startedAt, windowEnd, intervalFromMS(intervalMS))
+				rec := reconcileFeed(*offeredForFeeds, runState, snapshot, sentAt, ingestedAt, intervalMS, tickRate, sourceScope, gatewayScope)
+				feedRec = &rec
+			}
+		}
+		role := "capture"
+		if feedID == config.EngineRecorder {
+			role = "recorder"
+		}
 		feeds = append(feeds, FeedMetrics{
-			FeedID:        feedID,
-			QueueDepth:    snapshot.QueueDepth,
-			QueueCapacity: snapshot.QueueCapacity,
-			Drops:         snapshot.Drops,
-			LastPacketAt:  cloneTime(snapshot.LastPacketAt),
-			RestartCount:  snapshot.RestartCount,
-			GapCount:      snapshot.GapCount,
+			FeedID:         feedID,
+			Role:           role,
+			State:          string(snapshot.State),
+			QueueDepth:     snapshot.QueueDepth,
+			QueueCapacity:  snapshot.QueueCapacity,
+			FeedQueueDrops: snapshot.Drops,
+			NReceived:      snapshot.NReceived,
+			NIngested:      snapshot.NIngested,
+			RingDrops:      snapshot.RingDrops,
+			CounterResets:  snapshot.CounterResets,
+			CounterEpoch:   snapshot.Epoch,
+			LastPacketAt:   cloneTime(snapshot.LastPacketAt),
+			RestartCount:   snapshot.RestartCount,
+			GapCount:       snapshot.GapCount,
+			Reconciliation: feedRec,
 		})
+	}
+	if captureReconciliation != nil {
+		capture.Reconciliation = captureReconciliation
 	}
 	g.mu.RUnlock()
 
+	capture.RunMarker = runMarker
+	capture.CounterEpoch = 1
+	capture.WindowStartedAt = windowStartedAt
+	g.mu.Lock()
+	g.snapshotSeq++
+	snapshotSeq := g.snapshotSeq
+	g.mu.Unlock()
+
+	now := time.Now().UTC()
+	var memory runtime.MemStats
+	runtime.ReadMemStats(&memory)
+	memoryCurrent := float64(memory.Alloc)
+	resources := []metrics.ResourceSample{{
+		Kind:      "memory_bytes",
+		Component: "gateway",
+		Current:   &memoryCurrent,
+		Limit:     nil,
+		Ratio:     nil,
+		State:     "UNKNOWN",
+		SampledAt: &now,
+		Source:    "go-runtime.MemStats.Alloc",
+	}}
+
 	return MetricsView{
 		Snapshot: metrics.Snapshot{
-			SchemaVersion: SchemaVersion,
-			GeneratedAt:   time.Now().UTC().Format(time.RFC3339Nano),
-			Capture:       capture,
+			SchemaVersion:   SchemaVersion,
+			GeneratedAt:     now.Format(time.RFC3339Nano),
+			HostMonotonicNS: time.Since(g.startedAt).Nanoseconds(),
+			SnapshotSeq:     snapshotSeq,
+			SampleKind:      "snapshot",
+			Capture:         capture,
 			ComponentDrops: metrics.ComponentDrops{
 				Ring:     capture.RingDrops,
 				Feed:     capture.FeedQueueDrops,
 				Recorder: capture.RecorderDrops,
 				Filter:   metrics.Unknown(),
 			},
-			RuleRevision:      revision,
-			CaptureContinuity: continuity,
+			RuleRevision:          revision,
+			ConfigRevision:        appliedRevision,
+			DesiredConfigRevision: desiredRevision,
+			AppliedConfigRevision: appliedRevision,
+			CaptureContinuity:     continuity,
+			Resources:             resources,
+			Clock: metrics.ClockStatus{
+				State:     "UNKNOWN",
+				SampledAt: now,
+			},
 		},
 		Feeds: feeds,
 	}

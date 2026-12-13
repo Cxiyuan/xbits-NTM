@@ -4,8 +4,11 @@
   "capture": {
     "profile": "real",
     "backend": "disabled",
+    "replay_pps": 0,
     "mock_pps": 1000,
-    "mock_frame_size": 64
+    "mock_frame_size": 64,
+    "consumer_pps": 0,
+    "consumer_stopped": false
   },
   "feeds": [
     {

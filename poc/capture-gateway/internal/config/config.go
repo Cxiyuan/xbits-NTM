@@ -3,6 +3,8 @@
 package config
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,6 +15,8 @@ import (
 	"strings"
 	"time"
 )
+
+var ErrUnsupportedProfile = errors.New("unsupported_profile")
 
 const (
 	SchemaVersion = 1
@@ -48,24 +52,27 @@ const (
 // Config is the complete external configuration. Queue capacities are hard
 // bounded and fanout IDs are never assigned implicitly.
 type Config struct {
-	SchemaVersion  int                         `json:"schema_version"`
-	Revision       int64                       `json:"revision"`
-	Capture        CaptureConfig               `json:"capture"`
-	Feeds          []FeedConfig                `json:"feeds"`
-	FanoutProfiles map[string]map[string]int    `json:"fanout_profiles"`
-	Deployment     DeploymentConfig            `json:"deployment"`
-	Recording      RecordingConfig             `json:"recording"`
-	Limits         LimitsConfig                `json:"limits"`
-	Management     ManagementConfig            `json:"management"`
+	SchemaVersion  int                       `json:"schema_version"`
+	Revision       int64                     `json:"revision"`
+	Capture        CaptureConfig             `json:"capture"`
+	Feeds          []FeedConfig              `json:"feeds"`
+	FanoutProfiles map[string]map[string]int `json:"fanout_profiles"`
+	Deployment     DeploymentConfig          `json:"deployment"`
+	Recording      RecordingConfig           `json:"recording"`
+	Limits         LimitsConfig              `json:"limits"`
+	Management     ManagementConfig          `json:"management"`
 }
 
 type CaptureConfig struct {
-	Profile       string `json:"profile"`
-	Backend       string `json:"backend"`
-	Interface     string `json:"interface,omitempty"`
-	ReplayPath    string `json:"replay_path,omitempty"`
-	MockPPS       int    `json:"mock_pps,omitempty"`
-	MockFrameSize int    `json:"mock_frame_size,omitempty"`
+	Profile         string `json:"profile"`
+	Backend         string `json:"backend"`
+	Interface       string `json:"interface,omitempty"`
+	ReplayPath      string `json:"replay_path,omitempty"`
+	ReplayPPS       int    `json:"replay_pps,omitempty"`
+	MockPPS         int    `json:"mock_pps,omitempty"`
+	MockFrameSize   int    `json:"mock_frame_size,omitempty"`
+	ConsumerPPS     int    `json:"consumer_pps,omitempty"`
+	ConsumerStopped bool   `json:"consumer_stopped,omitempty"`
 }
 
 type FeedConfig struct {
@@ -91,13 +98,13 @@ type RecordingConfig struct {
 }
 
 type LimitsConfig struct {
-	MaxFeeds              int `json:"max_feeds"`
-	MaxFeedQueue          int `json:"max_feed_queue"`
-	RingMiB               int `json:"ring_mib"`
-	WarnPercent           int `json:"warn_percent"`
-	DegradePercent        int `json:"degrade_percent"`
-	MaxFilters            int `json:"max_filters"`
-	MaxRecordings         int `json:"max_recordings"`
+	MaxFeeds               int `json:"max_feeds"`
+	MaxFeedQueue           int `json:"max_feed_queue"`
+	RingMiB                int `json:"ring_mib"`
+	WarnPercent            int `json:"warn_percent"`
+	DegradePercent         int `json:"degrade_percent"`
+	MaxFilters             int `json:"max_filters"`
+	MaxRecordings          int `json:"max_recordings"`
 	MaxConcurrentConsumers int `json:"max_concurrent_consumers"`
 }
 
@@ -114,10 +121,12 @@ func Default() Config {
 		SchemaVersion: SchemaVersion,
 		Revision:      1,
 		Capture: CaptureConfig{
-			Profile:       ProfileReal,
-			Backend:       SourceDisabled,
-			MockPPS:       1000,
-			MockFrameSize: 64,
+			Profile:         ProfileReal,
+			Backend:         SourceDisabled,
+			MockPPS:         1000,
+			MockFrameSize:   64,
+			ConsumerPPS:     0,
+			ConsumerStopped: false,
 		},
 		Feeds: []FeedConfig{
 			{ID: "suricata", Engine: EngineSuricata, QueueCapacity: 4096, RestartMax: 3},
@@ -227,16 +236,28 @@ func (c Config) Validate() error {
 	switch c.Deployment.RequestedProfile {
 	case Deployment16P:
 	default:
-		problems = append(problems, fmt.Errorf("deployment.requested_profile %q must be %q", c.Deployment.RequestedProfile, Deployment16P))
+		problems = append(problems, fmt.Errorf("%w: deployment.requested_profile %q must be %q", ErrUnsupportedProfile, c.Deployment.RequestedProfile, Deployment16P))
 	}
 	if c.Deployment.EffectiveProfile != "" && c.Deployment.EffectiveProfile != Deployment16P {
-		problems = append(problems, errors.New("deployment.effective_profile must be 16p when set"))
+		problems = append(problems, fmt.Errorf("%w: deployment.effective_profile must be 16p when set", ErrUnsupportedProfile))
 	}
 	if c.Deployment.EffectiveProfile != "" && c.Deployment.RequestedProfile != c.Deployment.EffectiveProfile {
 		problems = append(problems, errors.New("deployment.effective_profile must match an explicit requested_profile"))
 	}
 	if c.Capture.MockPPS < 0 {
 		problems = append(problems, errors.New("capture.mock_pps must be >= 0"))
+	}
+	if c.Capture.ReplayPPS < 0 {
+		problems = append(problems, errors.New("capture.replay_pps must be >= 0"))
+	}
+	if c.Capture.ConsumerPPS < 0 {
+		problems = append(problems, errors.New("capture.consumer_pps must be >= 0"))
+	}
+	if c.Capture.Backend == SourceAFPacket && strings.TrimSpace(c.Capture.Interface) == "" {
+		problems = append(problems, errors.New("capture.interface is required for af_packet"))
+	}
+	if c.Capture.Backend == SourcePCAP && strings.TrimSpace(c.Capture.ReplayPath) == "" {
+		problems = append(problems, errors.New("capture.replay_path is required for pcap"))
 	}
 	if c.Capture.MockFrameSize != 0 && (c.Capture.MockFrameSize < 64 || c.Capture.MockFrameSize > 262144) {
 		problems = append(problems, errors.New("capture.mock_frame_size must be 0 or between 64 and 262144"))
@@ -460,15 +481,49 @@ type AppliedFeed struct {
 // AppliedConfig is the immutable startup contract persisted by deployments and
 // returned by status. Frozen IDs are the configured values that passed startup
 // validation; failed feeds intentionally have no frozen fanout_id.
+type OperationError struct {
+	Code       string    `json:"code"`
+	Message    string    `json:"message"`
+	Retryable  bool      `json:"retryable"`
+	OccurredAt time.Time `json:"occurred_at"`
+}
+
 type AppliedConfig struct {
-	SchemaVersion         int           `json:"schema_version"`
-	ConfigRevision        int64         `json:"config_revision"`
-	FanoutProfile         string        `json:"fanout_profile"`
-	RequestedProfile      string        `json:"requested_profile"`
-	EffectiveProfile      string        `json:"effective_profile"`
-	EffectiveProfileSource string       `json:"effective_profile_source"`
-	AppliedAt             time.Time     `json:"applied_at"`
-	Feeds                 []AppliedFeed `json:"feeds"`
+	SchemaVersion          int             `json:"schema_version"`
+	ConfigRevision         int64           `json:"config_revision"`
+	DesiredRevision        int64           `json:"desired_revision"`
+	AppliedRevision        int64           `json:"applied_revision"`
+	DesiredHash            string          `json:"desired_hash"`
+	AppliedHash            string          `json:"applied_hash"`
+	RevisionState          string          `json:"revision_state"`
+	RevisionError          *OperationError `json:"revision_error,omitempty"`
+	FanoutProfile          string          `json:"fanout_profile"`
+	RequestedProfile       string          `json:"requested_profile"`
+	EffectiveProfile       string          `json:"effective_profile"`
+	EffectiveProfileSource string          `json:"effective_profile_source"`
+	AppliedAt              time.Time       `json:"applied_at"`
+	Feeds                  []AppliedFeed   `json:"feeds"`
+}
+
+type DesiredConfig struct {
+	SchemaVersion   int             `json:"schema_version"`
+	DesiredRevision int64           `json:"desired_revision"`
+	AppliedRevision int64           `json:"applied_revision"`
+	DesiredHash     string          `json:"desired_hash"`
+	AppliedHash     string          `json:"applied_hash"`
+	RevisionState   string          `json:"revision_state"`
+	UpdatedAt       time.Time       `json:"updated_at"`
+	LastError       *OperationError `json:"last_error,omitempty"`
+	Config          Config          `json:"config"`
+}
+
+func HashConfig(cfg Config) string {
+	payload, err := json.Marshal(cfg)
+	if err != nil {
+		return "sha256:" + strings.Repeat("0", 64)
+	}
+	digest := sha256.Sum256(payload)
+	return "sha256:" + hex.EncodeToString(digest[:])
 }
 
 func BuildApplied(cfg Config, resolutions []FanoutResolution, appliedAt time.Time) AppliedConfig {
@@ -477,22 +532,32 @@ func BuildApplied(cfg Config, resolutions []FanoutResolution, appliedAt time.Tim
 		feedsByID[feed.ID] = feed
 	}
 	effectiveProfile, effectiveSource := cfg.EffectiveDeploymentProfile()
+	hash := HashConfig(cfg)
 	applied := AppliedConfig{
-		SchemaVersion:  SchemaVersion,
-		ConfigRevision: cfg.Revision,
-		FanoutProfile:  cfg.Capture.Profile,
-		RequestedProfile: cfg.Deployment.RequestedProfile,
-		EffectiveProfile: effectiveProfile,
+		SchemaVersion:          SchemaVersion,
+		ConfigRevision:         cfg.Revision,
+		DesiredRevision:        cfg.Revision,
+		AppliedRevision:        cfg.Revision,
+		DesiredHash:            hash,
+		AppliedHash:            hash,
+		RevisionState:          "APPLIED",
+		FanoutProfile:          cfg.Capture.Profile,
+		RequestedProfile:       cfg.Deployment.RequestedProfile,
+		EffectiveProfile:       effectiveProfile,
 		EffectiveProfileSource: effectiveSource,
-		AppliedAt:      appliedAt.UTC(),
-		Feeds:          make([]AppliedFeed, 0, len(resolutions)),
+		AppliedAt:              appliedAt.UTC(),
+		Feeds:                  make([]AppliedFeed, 0, len(resolutions)),
 	}
 	for _, resolution := range resolutions {
 		feed := feedsByID[resolution.FeedID]
+		effectiveInterface := feed.Interface
+		if effectiveInterface == "" {
+			effectiveInterface = cfg.Capture.Interface
+		}
 		applied.Feeds = append(applied.Feeds, AppliedFeed{
 			FeedID:             resolution.FeedID,
 			Engine:             resolution.Engine,
-			Interface:          feed.Interface,
+			Interface:          effectiveInterface,
 			QueueCapacity:      feed.QueueCapacity,
 			ConfiguredFanoutID: cloneInt(resolution.ConfiguredFanoutID),
 			FanoutID:           cloneInt(resolution.FrozenFanoutID),

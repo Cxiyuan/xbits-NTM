@@ -51,6 +51,8 @@ type mockStream struct {
 	frameSize int
 	startedAt time.Time
 	sequence  uint64
+	offered   uint64
+	delivered uint64
 	closed    bool
 }
 
@@ -87,6 +89,10 @@ func (s *mockStream) Next(ctx context.Context) (feed.Frame, error) {
 	if s.pps > 0 {
 		timestamp = timestamp.Add(time.Duration(sequence) * time.Second / time.Duration(s.pps))
 	}
+	s.mu.Lock()
+	s.offered++
+	s.delivered++
+	s.mu.Unlock()
 	return feed.Frame{
 		Data:      payload,
 		Timestamp: timestamp,
@@ -100,4 +106,25 @@ func (s *mockStream) Close() error {
 	defer s.mu.Unlock()
 	s.closed = true
 	return nil
+}
+
+func (s *mockStream) Stats() StreamStats {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return StreamStats{
+		Offered:          s.offered,
+		Delivered:        s.delivered,
+		Known:            true,
+		OfferedKnown:     true,
+		DeliveredKnown:   true,
+		OfferedSource:    "mock",
+		SampledAt:        time.Now().UTC(),
+		ObservationKnown: true,
+		Interface:        "mock",
+		FilterHash:       "none",
+		Direction:        "forward",
+		WindowStart:      s.startedAt,
+		WindowEnd:        time.Now().UTC(),
+		SamplingInterval: time.Millisecond,
+	}
 }
