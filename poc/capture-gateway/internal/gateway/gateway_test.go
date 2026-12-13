@@ -428,10 +428,7 @@ func TestMetricsScopeMismatchUsesAppliedConfig(t *testing.T) {
 	}
 	defer service.Stop()
 	deadline := time.Now().Add(2 * time.Second)
-	for {
-		if service.Metrics().Capture.NIngested.IsKnown() {
-			break
-		}
+	for !service.Metrics().Capture.NIngested.IsKnown() {
 		if time.Now().After(deadline) {
 			t.Fatalf("pcap replay did not ingest")
 		}
