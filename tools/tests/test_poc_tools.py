@@ -6,6 +6,7 @@ physical interface.  They run in GitHub Actions via the ``PoC tools`` job.
 
 from __future__ import annotations
 
+import copy
 import json
 import subprocess
 import sys
@@ -19,7 +20,7 @@ if str(ROOT) not in sys.path:
 
 from tools.common.pcap import pcap_info  # noqa: E402
 from tools.evidence import evidence as evidence_module  # noqa: E402
-from tools.traffic.arrival_check import evaluate  # noqa: E402
+from tools.traffic.arrival_check import evaluate, rx_errors_line  # noqa: E402
 from tools.traffic.traffic_lib import (  # noqa: E402
     compute_bps_from_pps,
     compute_pps,
@@ -237,6 +238,16 @@ class EvaluationTests(unittest.TestCase):
         result = self.run_eval(diff=diff)
         self.assertFalse(result.drops_ok)
         self.assertEqual(result.overall, "fail")
+
+    def test_rx_errors_line_marks_unknown_not_zero(self):
+        diff = self.diff()
+        diff["proc_net_dev"]["known"] = False
+        diff["ip_stats"]["known"] = True
+        result = self.run_eval(diff=diff)
+        line = rx_errors_line(result)
+        self.assertIn("dev.rx_errs=unknown", line)
+        self.assertIn("ip.rx_errors=0 (known)", line)
+        self.assertIn("errors, not drops", line)
 
     def test_missing_sender_stats_is_incomplete(self):
         parsed = self.parsed()
@@ -719,6 +730,36 @@ class EvidenceTests(unittest.TestCase):
             errors = evidence_module.validate_arrival_evidence("traffic-imix-arrival", payload)
             self.assertTrue(any("target.pps" in error for error in errors))
             self.assertTrue(any("measured.rx_pps" in error for error in errors))
+
+    def test_allow_flags_must_match_commands_for_all_five(self) -> None:
+        keys = (
+            ("allow_missing_socket_drops", "allow-missing-socket-drops"),
+            ("allow_missing_interface_drops", "allow-missing-interface-drops"),
+            ("allow_missing_softnet", "allow-missing-softnet"),
+            ("allow_missing_tc", "allow-missing-tc"),
+            ("allow_missing_ethtool", "allow-missing-ethtool"),
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            bundle = Path(tmp) / "run-allow"
+            write_arrival_evidence(bundle, "traffic-imix-arrival")
+            path = bundle / "stats" / "arrival-traffic-imix-arrival.json"
+            base = json.loads(path.read_text())
+            init_commands = [{"ts": "2026-01-01T00:00:00Z", "argv": ["python3", "evidence.py", "init"], "exit_code": 0}]
+            for key, flag in keys:
+                payload = copy.deepcopy(base)
+                payload["target"][key] = True
+                errors = evidence_module.validate_arrival_evidence("traffic-imix-arrival", payload, init_commands)
+                self.assertTrue(any(key in error for error in errors), key)
+                payload["target"][key] = False
+                commands = [{"ts": "2026-01-01T00:00:00Z", "argv": ["arrival_check.py", "--" + flag + "=true"], "exit_code": 0}]
+                errors = evidence_module.validate_arrival_evidence("traffic-imix-arrival", payload, commands)
+                self.assertTrue(any(key in error for error in errors), key)
+
+    def test_allow_flag_matching_accepts_dash_underscore_and_equals(self) -> None:
+        commands = [{"argv": ["arrival_check.py", "--allow_missing_tc=true"], "exit_code": 0}]
+        self.assertTrue(evidence_module.command_flag_present(commands, "allow-missing-tc"))
+        commands = [{"command": "arrival_check.py --allow-missing-ethtool", "exit_code": 0}]
+        self.assertTrue(evidence_module.command_flag_present(commands, "allow-missing-ethtool"))
 
     def test_arrival_recompute_rejects_measured_mismatch(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

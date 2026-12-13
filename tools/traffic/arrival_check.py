@@ -530,6 +530,16 @@ def evaluate(
     )
 
 
+def rx_errors_line(evaluation: Evaluation) -> str:
+    interface = evaluation.drop_sources.get("interface", {})
+    dev_known = bool(interface.get("proc_net_dev_known", False))
+    ip_known = bool(interface.get("ip_stats_known", False))
+    raw = interface.get("raw", {})
+    dev = f"{raw.get('rx_errs', 0)} (known)" if dev_known else "unknown"
+    ip = f"{raw.get('ip_rx_errors', 0)} (known)" if ip_known else "unknown"
+    return f"rx_errors: dev.rx_errs={dev} ip.rx_errors={ip} (errors, not drops)"
+
+
 def append_jsonl(path: Path, records: list[dict[str, Any]]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     with open(path, "a", encoding="utf-8") as handle:
@@ -769,6 +779,7 @@ def main(argv: list[str] | None = None) -> int:
         print("- unknown required drop sources: " + ", ".join(evaluation.missing_sources))
     for name, details in evaluation.drop_sources.items():
         print(f"- source {name}: known={details['known']} value={details.get('value', details.get('drops'))}")
+    print("- " + rx_errors_line(evaluation))
     if ethtool:
         print(f"- ethtool drop/error counters delta: {json.dumps(ethtool, sort_keys=True)}")
     print()

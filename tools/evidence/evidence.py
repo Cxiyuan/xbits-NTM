@@ -715,7 +715,32 @@ def load_arrival_evidence(directory: Path) -> tuple[dict[str, tuple[str, dict[st
     return arrivals, errors
 
 
-def validate_arrival_evidence(check_id: str, data: dict[str, Any]) -> list[str]:
+ALLOW_FLAGS = {
+    "allow_missing_socket_drops": "allow-missing-socket-drops",
+    "allow_missing_interface_drops": "allow-missing-interface-drops",
+    "allow_missing_softnet": "allow-missing-softnet",
+    "allow_missing_tc": "allow-missing-tc",
+    "allow_missing_ethtool": "allow-missing-ethtool",
+}
+
+
+def command_flag_present(commands: list[dict[str, Any]], flag: str) -> bool:
+    normalized = flag.replace("_", "-").lstrip("-")
+    for record in commands:
+        argv = record.get("argv")
+        if isinstance(argv, list):
+            tokens = [str(token) for token in argv]
+        else:
+            command = record.get("command")
+            tokens = shlex.split(command) if isinstance(command, str) else []
+        for token in tokens:
+            token = token.replace("_", "-").lstrip("-")
+            if token == normalized or token.startswith(normalized + "="):
+                return True
+    return False
+
+
+def validate_arrival_evidence(check_id: str, data: dict[str, Any], commands: list[dict[str, Any]] | None = None) -> list[str]:
     from tools.traffic.arrival_check import evaluate
 
     errors: list[str] = []
@@ -760,6 +785,15 @@ def validate_arrival_evidence(check_id: str, data: dict[str, Any]) -> list[str]:
     ):
         if not isinstance(target.get(key), bool):
             errors.append(f"target.{key} must be a real boolean")
+    if commands is not None:
+        for key, flag in ALLOW_FLAGS.items():
+            if target.get(key) is not True and target.get(key) is not False:
+                continue
+            present = command_flag_present(commands, flag)
+            if target.get(key) is True and not present:
+                errors.append(f"target.{key}=true but commands.jsonl has no --{flag}")
+            if target.get(key) is False and present:
+                errors.append(f"target.{key}=false but commands.jsonl contains --{flag}")
     if target.get("criterion") not in {"zero_loss", "loss_0.1pct"}:
         errors.append(f"target.criterion must be zero_loss or loss_0.1pct, got {target.get('criterion')!r}")
     for key in ("pps", "pcap_bps"):
@@ -884,7 +918,12 @@ def apply_arrival_checks(directory: Path, manifest: dict[str, Any]) -> list[str]
             check["evidence"] = ""
             continue
         relative, data = arrivals[check_id]
-        problems = validate_arrival_evidence(check_id, data)
+        try:
+            command_records = read_jsonl(directory / "commands" / "commands.jsonl")
+        except ValueError as exc:
+            errors.append(f"{check_id}: cannot read commands.jsonl: {exc}")
+            command_records = []
+        problems = validate_arrival_evidence(check_id, data, command_records)
         if problems:
             check["verdict"] = "fail"
             check["measured"] = "invalid arrival evidence: " + "; ".join(problems)
@@ -918,7 +957,12 @@ def verify_arrival_checks(directory: Path, manifest: dict[str, Any]) -> list[str
                 errors.append(f"{check_id}: pass/evidence without arrival file")
             continue
         relative, data = arrivals[check_id]
-        problems = validate_arrival_evidence(check_id, data)
+        try:
+            command_records = read_jsonl(directory / "commands" / "commands.jsonl")
+        except ValueError as exc:
+            errors.append(f"{check_id}: cannot read commands.jsonl: {exc}")
+            command_records = []
+        problems = validate_arrival_evidence(check_id, data, command_records)
         if problems:
             errors.extend(f"{check_id}: {problem}" for problem in problems)
             continue
