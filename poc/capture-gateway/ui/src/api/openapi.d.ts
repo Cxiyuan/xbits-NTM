@@ -757,7 +757,7 @@ export interface components {
                 source_total_frames: components["schemas"]["NullableCount"];
                 /** @description Frames actually injected or offered in the current epoch and window, before feed replication. pcap increments this once per file injection and uses offered_source=pcap_file. A mock source that counts injections uses offered_source=mock. AF_PACKET live metrics use offered_source=unavailable and null here; external generator offered values are supplied to the harness via --offered and are never derived from tp_packets. */
                 n_sent: components["schemas"]["NullableCount"];
-                /** @description Sum of the current per-feed source-to-gateway delivered copies. This global value is not the direct denominator for global n_sent because feeds may replicate one source frame. */
+                /** @description Sum of the current per-feed source-to-gateway delivered copies, i.e. the copies handed to the capture feeds before filtering. This global value is not the direct denominator for global n_sent because feeds may replicate one source frame. Frame conservation (see x-counter-reconciliation-policy .frame_conservation): capture.n_received = sum of n_received over the feeds whose role is "capture" plus coalesce(filtered_out, 0). The recorder feed is not part of the capture sum and contributes zero. Do not divide this value by the feed count and do not treat it as a unique-frame count: it counts one copy per capture feed. */
                 n_received: components["schemas"]["NullableCount"];
                 /** @description Sum of per-feed consumer-ingested copies. */
                 n_ingested: components["schemas"]["NullableCount"];

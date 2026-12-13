@@ -136,6 +136,35 @@ x-counter-reconciliation-policy:
     n_ingested:
       definition: per-feed frame copies consumed by the feed consumer
       global_capture_value: sum-of-current-feed-copies
+  frame_conservation:
+    note: >-
+      Documentation only. These identities describe the counters the gateway
+      already emits; they do not add or change any field type.
+    capture_received:
+      identity: >-
+        capture.n_received == sum(feeds[role == "capture"].n_received)
+        + coalesce(capture.filtered_out, 0)
+      recorder_contribution: zero (the recorder feed is excluded from the sum)
+      forbidden: dividing by the feed count, averaging per feed, or describing the value as a unique-frame count
+    feed_received:
+      identity: >-
+        feeds[].n_received == feeds[].n_ingested + feeds[].feed_queue_drops
+        + feeds[].ring_drops + feeds[].queue_depth
+      sampling: all four operands must come from the same metrics snapshot
+    derived:
+      missing_frames: capture.missing_frames == missing_seq + feed_queue_drops + ring_drops
+      queue_drops_sum: capture.feed_queue_drops == sum(feeds[].feed_queue_drops)
+    runtime_counters_documented_here:
+      filtered_out:
+        meaning: >-
+          Frames dropped by an active data-plane filter, counted once per capture
+          feed copy. It is a cumulative counter; compare begin and end values of
+          the same process instead of assuming a per-window value.
+      expected_advanced_by_filter:
+        meaning: >-
+          Sequence positions the feed advanced past because the data-plane filter
+          dropped those frames. It keeps filtered frames out of missing_seq, so
+          missing_seq remains a pure sequence-hole counter.
   equality_rule: forbidden-to-substitute-n_received-for-n_sent
   source_offered_provenance:
     field: capture.offered_source
@@ -1455,9 +1484,16 @@ components:
             n_received:
               $ref: "#/components/schemas/NullableCount"
               description: >-
-                Sum of the current per-feed source-to-gateway delivered copies.
-                This global value is not the direct denominator for global
-                n_sent because feeds may replicate one source frame.
+                Sum of the current per-feed source-to-gateway delivered copies,
+                i.e. the copies handed to the capture feeds before filtering.
+                This global value is not the direct denominator for global n_sent
+                because feeds may replicate one source frame.
+                Frame conservation (see x-counter-reconciliation-policy
+                .frame_conservation): capture.n_received = sum of n_received over
+                the feeds whose role is "capture" plus coalesce(filtered_out, 0).
+                The recorder feed is not part of the capture sum and contributes
+                zero. Do not divide this value by the feed count and do not treat
+                it as a unique-frame count: it counts one copy per capture feed.
             n_ingested:
               $ref: "#/components/schemas/NullableCount"
               description: Sum of per-feed consumer-ingested copies.
