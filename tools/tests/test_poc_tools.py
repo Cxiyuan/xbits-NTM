@@ -198,6 +198,7 @@ class EvaluationTests(unittest.TestCase):
             "allow_missing_softnet": False,
             "allow_missing_tc": False,
             "allow_missing_ethtool": False,
+            "criterion": "loss_0.1pct",
             "allow_sender_failures": 0,
             "exit_code": 0,
             "timed_out": False,
@@ -256,6 +257,25 @@ class EvaluationTests(unittest.TestCase):
         self.assertFalse(result.socket_drops_known)
         self.assertFalse(result.socket_drops_ok)
         self.assertEqual(result.overall, "incomplete")
+
+    def test_zero_loss_rx_errors_are_not_drops(self):
+        diff = self.diff()
+        diff["proc_net_dev"]["rx_errs"] = 7
+        result = self.run_eval(diff=diff, criterion="zero_loss")
+        self.assertEqual(result.overall, "pass")
+        self.assertEqual(result.drop_sources["interface"]["rx_errors"], 7)
+
+    def test_zero_loss_any_known_drop_source_nonzero_fails(self):
+        diff = self.diff()
+        diff["softnet"]["dropped"] = 1
+        result = self.run_eval(diff=diff, criterion="zero_loss")
+        self.assertFalse(result.drops_ok)
+        self.assertEqual(result.overall, "fail")
+
+    def test_zero_loss_all_sources_zero_passes(self):
+        result = self.run_eval(criterion="zero_loss")
+        self.assertTrue(result.drops_ok)
+        self.assertEqual(result.overall, "pass")
 
     def test_softnet_unknown_is_incomplete(self):
         diff = self.diff()
@@ -436,6 +456,7 @@ def write_arrival_evidence(bundle: Path, check_id: str, verdict: str = "pass") -
         "allow_missing_tc": False,
         "allow_missing_ethtool": False,
         "ignore_softnet": False,
+        "criterion": "loss_0.1pct",
         "allow_sender_failures": 0,
     }
     if verdict == "fail":
@@ -456,6 +477,7 @@ def write_arrival_evidence(bundle: Path, check_id: str, verdict: str = "pass") -
         allow_missing_softnet=target["allow_missing_softnet"],
         allow_missing_tc=target["allow_missing_tc"],
         allow_missing_ethtool=target["allow_missing_ethtool"],
+        criterion=target["criterion"],
         allow_sender_failures=target["allow_sender_failures"],
         exit_code={"pass": 0, "fail": 1, "incomplete": 2}[verdict],
         timed_out=False,

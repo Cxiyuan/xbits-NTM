@@ -88,6 +88,12 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--allow-drop-pct", type=float, default=0.0, help="allowed observed arrival drops as percent of expected packets (default 0)")
     parser.add_argument("--ignore-softnet", action="store_true", help="do not include global softnet drops in the verdict")
     parser.add_argument(
+        "--criterion",
+        choices=("zero_loss", "loss_0.1pct"),
+        default="loss_0.1pct",
+        help="drop criterion: zero_loss requires every known drop source to be zero; loss_0.1pct uses the allowed drop budget",
+    )
+    parser.add_argument(
         "--allow-missing-socket-drops",
         action="store_true",
         help="allow a missing ss socket-drop reading; verdict becomes pass only with this explicit exception, otherwise incomplete",
@@ -281,6 +287,8 @@ class Evaluation:
     allow_missing_softnet: bool
     allow_missing_tc: bool
     allow_missing_ethtool: bool
+    criterion: str
+    drop_value_source: str
     missing_sources: list[str]
     drop_sources: dict[str, dict[str, Any]]
     overall: str
@@ -316,6 +324,7 @@ def evaluate(
     allow_missing_softnet: bool,
     allow_missing_tc: bool,
     allow_missing_ethtool: bool,
+    criterion: str = "loss_0.1pct",
     allow_sender_failures: int,
     exit_code: int,
     timed_out: bool,
@@ -349,21 +358,21 @@ def evaluate(
     dev_known = bool(dev.get("known", False))
     ip_known = bool(ip_stats.get("known", False))
     interface_known = dev_known or ip_known
-    interface_value = 0
-    if dev_known:
-        # rx_fifo/overrun and rx_errs can overlap rx_drop; use max, never sum.
-        interface_value = max(
-            interface_value,
-            int(dev.get("rx_drop", 0)),
-            int(dev.get("rx_fifo", 0)),
-            int(dev.get("rx_errs", 0)),
-        )
-    if ip_known:
-        interface_value = max(
-            interface_value,
-            int(ip_stats.get("rx_dropped", 0)),
-            int(ip_stats.get("rx_missed_errors", 0)),
-        )
+    interface_sources = {
+        "rx_drop": int(dev.get("rx_drop", 0)) if dev_known else 0,
+        "rx_fifo": int(dev.get("rx_fifo", 0)) if dev_known else 0,
+        "rx_missed_errors": int(ip_stats.get("rx_missed_errors", 0)) if ip_known else 0,
+        "rx_dropped_ip": int(ip_stats.get("rx_dropped", 0)) if ip_known else 0,
+        "rx_errs": int(dev.get("rx_errs", 0)) if dev_known else 0,
+    }
+    # rx_errs is a receive-error count, not a drop counter; keep it out of the
+    # overlapping drop max and expose it separately for investigation.
+    interface_value = max(
+        interface_sources["rx_drop"],
+        interface_sources["rx_fifo"],
+        interface_sources["rx_missed_errors"],
+        interface_sources["rx_dropped_ip"],
+    )
 
     softnet_ignored = bool(ignore_softnet)
     softnet_known = softnet_ignored or bool(softnet.get("known", False))
@@ -422,7 +431,15 @@ def evaluate(
         <= byte_tolerance_pct
     )
     bytes_ok = bool(byte_vs_target_ok and (byte_vs_sender_ok if sender_bytes_known else True))
-    drops_ok = observed_drops <= allowed_drops
+    if criterion == "zero_loss":
+        drop_values = [interface_sources["rx_drop"], interface_sources["rx_fifo"], interface_sources["rx_missed_errors"], interface_sources["rx_dropped_ip"], softnet_value, socket_value, tc_value]
+        if ethtool_known:
+            drop_values.extend(int(value) for value in ethtool.values())
+        drops_ok = all(value == 0 for value in drop_values)
+        drop_value_source = "per_source_zero"
+    else:
+        drops_ok = observed_drops <= allowed_drops
+        drop_value_source = "max(overlapping)+softnet+socket+tc"
     exit_ok = exit_code == 0 and not timed_out
     socket_drops_ok = socket_known or allow_missing_socket_drops
 
@@ -450,6 +467,8 @@ def evaluate(
         "interface": {
             "known": interface_known,
             "value": interface_value,
+            "rx_errors": interface_sources["rx_errs"],
+            "raw": interface_sources,
             "sources": [name for name, known in (("proc_net_dev", dev_known), ("ip_stats", ip_known)) if known],
         },
         "softnet": {"known": softnet_known, "value": softnet_value, "ignored": softnet_ignored},
@@ -481,6 +500,8 @@ def evaluate(
         allow_missing_softnet=allow_missing_softnet,
         allow_missing_tc=allow_missing_tc,
         allow_missing_ethtool=allow_missing_ethtool,
+        criterion=criterion,
+        drop_value_source=drop_value_source,
         missing_sources=missing_sources,
         drop_sources=drop_sources,
         overall=overall,
@@ -630,6 +651,7 @@ def main(argv: list[str] | None = None) -> int:
         allow_missing_softnet=args.allow_missing_softnet,
         allow_missing_tc=args.allow_missing_tc,
         allow_missing_ethtool=args.allow_missing_ethtool,
+        criterion=args.criterion,
         allow_sender_failures=args.allow_sender_failures,
         exit_code=result.exit_code,
         timed_out=result.timed_out,
@@ -791,6 +813,7 @@ def main(argv: list[str] | None = None) -> int:
             "allow_missing_tc": args.allow_missing_tc,
             "allow_missing_ethtool": args.allow_missing_ethtool,
             "ignore_softnet": args.ignore_softnet,
+            "criterion": args.criterion,
             "allow_sender_failures": args.allow_sender_failures,
         },
         "interfaces": {"rx": args.iface, "rx_namespace": args.rx_namespace, "tx": tx_iface, "tx_namespace": tx_ns},
@@ -820,6 +843,9 @@ def main(argv: list[str] | None = None) -> int:
             "qdisc_dropped": evaluation.qdisc_drops,
             "observed_total": evaluation.observed_drops,
             "allowed": evaluation.allowed_drops,
+            "criterion": evaluation.criterion,
+            "drop_value_source": evaluation.drop_value_source,
+            "observed_formula": "interface_max(rx_drop,rx_fifo,rx_missed_errors) + softnet + socket + tc; these are different collection layers and may overlap across layers, so the sum is not a single-layer drop total",
             "ethtool": ethtool,
             "drop_sources": evaluation.drop_sources,
             "missing_sources": evaluation.missing_sources,

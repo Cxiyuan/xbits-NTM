@@ -749,7 +749,7 @@ def validate_arrival_evidence(check_id: str, data: dict[str, Any]) -> list[str]:
         "pps", "pcap_bps", "tolerance_pct", "byte_tolerance_pct", "allow_drop_pct",
         "allow_missing_socket_drops", "allow_missing_interface_drops",
         "allow_missing_softnet", "allow_missing_tc", "allow_missing_ethtool",
-        "ignore_softnet", "allow_sender_failures",
+        "ignore_softnet", "criterion", "allow_sender_failures",
     ):
         if key not in target:
             errors.append(f"target.{key} is required")
@@ -784,6 +784,7 @@ def validate_arrival_evidence(check_id: str, data: dict[str, Any]) -> list[str]:
             allow_missing_softnet=bool(target["allow_missing_softnet"]),
             allow_missing_tc=bool(target["allow_missing_tc"]),
             allow_missing_ethtool=bool(target["allow_missing_ethtool"]),
+            criterion=str(target["criterion"]),
             allow_sender_failures=int(target["allow_sender_failures"]),
             exit_code=int(data["exit_code"]),
             timed_out=bool(data["timed_out"]),
