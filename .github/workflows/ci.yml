@@ -429,6 +429,10 @@ jobs:
         working-directory: poc/capture-gateway/ui
         run: npm run check:licenses
 
+      - name: Test the external-reference classifier
+        working-directory: poc/capture-gateway/ui
+        run: npm run test:scan
+
       # Runs after every other gate so the strict-CSP and external-reference
       # findings are both visible in one run; the final gate below fails the
       # job if either step did.

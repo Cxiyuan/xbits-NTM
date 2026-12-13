@@ -1332,9 +1332,60 @@ def check_frontend_ui_job(workflow: dict[str, Any]) -> str:
             raise AssertionError(f"test-csp.mjs is missing {required!r}")
 
     scan_script = (ui_root / "scripts" / "check-scan.mjs").read_text(encoding="utf-8")
-    for required in ("http://www.w3.org/", "http://localhost", ".cssText", 'setAttribute'):
+    for required in (
+        "http://www.w3.org/",
+        "http://localhost",
+        ".cssText",
+        'setAttribute',
+        "https://react.dev/errors/",
+        "https://reactrouter.com/en/main/",
+        "https://github.com/ungap/url-search-params",
+        "Minified React error",
+        "Please change the parent <Route path=",
+        "importScripts",
+        "sourceMappingURL",
+        "LOADING_WINDOW",
+        "absolute address in a static asset",
+        "outside that dependency's chunk",
+        "classifyFile",
+        "allowlisted",
+    ):
         if required not in scan_script:
             raise AssertionError(f"check-scan.mjs is missing {required!r}")
+    if "ALLOWED_DIAGNOSTIC_URLS" not in scan_script:
+        raise AssertionError("check-scan.mjs must keep the diagnostics allowlist")
+
+    scan_test = ui_root / "tests" / "check-scan.test.mjs"
+    fixtures = ui_root / "tests" / "scan-fixtures"
+    if not scan_test.is_file():
+        raise AssertionError("ui/tests/check-scan.test.mjs is missing")
+    fixture_names = sorted(entry.name for entry in fixtures.iterdir())
+    for required in (
+        "negative-js-fetch.js",
+        "negative-js-xhr-open.js",
+        "negative-js-src-assign.js",
+        "negative-html-link.html",
+        "negative-css-url.css",
+        "negative-css-import.css",
+        "negative-js-sourcemap.js",
+        "positive-js-diagnostics.js",
+    ):
+        if required not in fixture_names:
+            raise AssertionError(f"scan fixtures are missing {required!r}")
+    scan_test_text = scan_test.read_text(encoding="utf-8")
+    for required in ("scanText", "scanInlineStyles", "must be rejected"):
+        if required not in scan_test_text:
+            raise AssertionError(f"check-scan.test.mjs is missing {required!r}")
+    scan_steps = [
+        step
+        for step in steps
+        if isinstance(step, dict)
+        and "npm run test:scan" in str((step.get("run") or ""))
+    ]
+    if len(scan_steps) != 1:
+        raise AssertionError("frontend-ui must run the scan classifier fixtures once")
+    if scan_steps[0].get("continue-on-error") is True:
+        raise AssertionError("scan classifier fixtures must fail the job")
 
     upload_steps = [
         step
