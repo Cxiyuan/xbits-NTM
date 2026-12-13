@@ -1,0 +1,398 @@
+#!/usr/bin/env python3
+"""Repository health checks for the xbits-NTM CI baseline.
+
+The repository currently has no application entry point, dependency manifest,
+test suite, build, package, or release artifact. These checks therefore cover
+repository invariants and the security properties of the CI baseline itself.
+They intentionally do not invent business builds or tests.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import platform
+import re
+import subprocess
+import sys
+from datetime import datetime, timezone
+from functools import partial
+from pathlib import Path
+from typing import Any, Callable
+
+import yaml
+
+ROOT = Path(__file__).resolve().parents[2]
+CI_WORKFLOW = ROOT / ".github" / "workflows" / "ci.yml"
+WORKFLOW_DIR = CI_WORKFLOW.parent
+REPORT_PATH = ROOT / "ci-artifacts" / "repo-health.json"
+
+REQUIRED_FILES = (
+    "README.md",
+    "docs/ci-cd.md",
+    "docs/delivery-baseline.md",
+    ".github/workflows/ci.yml",
+    "ci/requirements.txt",
+    "scripts/ci/repo_health.py",
+)
+EXPECTED_RUNNER = "ubuntu-24.04"
+EXPECTED_PERMISSIONS = {"contents": "read"}
+ARTIFACT_NAME = "repo-health-x64-${{ github.sha }}"
+POLICY_JOB = "pr-author-policy"
+HEALTH_JOB = "repository-health"
+GATE_JOB = "ci-gate"
+PINNED_ACTION = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+@[0-9a-f]{40}$")
+
+
+def _git(*args: str) -> str:
+    result = subprocess.run(
+        ["git", *args],
+        cwd=ROOT,
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    if result.returncode != 0:
+        detail = (result.stderr or result.stdout).strip()
+        raise AssertionError(f"git {' '.join(args)} failed: {detail}")
+    return result.stdout.strip()
+
+
+def _iter_steps(workflow: dict[str, Any]) -> list[dict[str, Any]]:
+    steps: list[dict[str, Any]] = []
+    for job in workflow.get("jobs", {}).values():
+        if isinstance(job, dict):
+            for step in job.get("steps", []) or []:
+                if isinstance(step, dict):
+                    steps.append(step)
+    return steps
+
+
+def _action_steps(workflow: dict[str, Any], prefix: str) -> list[dict[str, Any]]:
+    return [
+        step
+        for step in _iter_steps(workflow)
+        if str(step.get("uses", "")).startswith(prefix)
+    ]
+
+
+def check_required_files() -> str:
+    for relative_path in REQUIRED_FILES:
+        path = ROOT / relative_path
+        if not path.is_file():
+            raise AssertionError(f"required file is missing: {relative_path}")
+        if relative_path in {"README.md", "docs/ci-cd.md"}:
+            if not path.read_text(encoding="utf-8").strip():
+                raise AssertionError(f"required file is empty: {relative_path}")
+    return f"{len(REQUIRED_FILES)} required repository files are present"
+
+
+def check_platform_baseline() -> str:
+    machine = platform.machine().lower()
+    if machine not in {"x86_64", "amd64"}:
+        raise AssertionError(f"CI must run on x86_64, got {machine}")
+
+    os_release_path = Path("/etc/os-release")
+    if not os_release_path.is_file():
+        raise AssertionError("/etc/os-release is missing")
+    os_release: dict[str, str] = {}
+    for line in os_release_path.read_text(encoding="utf-8").splitlines():
+        if "=" in line:
+            key, value = line.split("=", 1)
+            os_release[key] = value.strip().strip('"')
+
+    if os_release.get("ID") != "ubuntu":
+        raise AssertionError(f"CI must use Ubuntu, got {os_release.get('ID')!r}")
+    version = os_release.get("VERSION_ID", "")
+    if not version.startswith("24.04"):
+        raise AssertionError(f"CI must use the Ubuntu 24.04 line, got {version!r}")
+    return f"x86_64 Ubuntu {version} runner line"
+
+
+def load_ci_workflow() -> dict[str, Any]:
+    workflow_files = sorted(WORKFLOW_DIR.glob("*.yml")) + sorted(
+        WORKFLOW_DIR.glob("*.yaml")
+    )
+    if not workflow_files:
+        raise AssertionError("no workflow files found")
+
+    parsed: dict[Path, dict[str, Any]] = {}
+    for path in workflow_files:
+        text = path.read_text(encoding="utf-8")
+        if "\t" in text:
+            raise AssertionError(f"{path.relative_to(ROOT)} contains tab characters")
+        data = yaml.load(text, Loader=yaml.BaseLoader)
+        if not isinstance(data, dict):
+            raise AssertionError(f"{path.relative_to(ROOT)} is not a YAML mapping")
+        parsed[path] = data
+
+    if CI_WORKFLOW not in parsed:
+        raise AssertionError("ci.yml was not parsed")
+    return parsed[CI_WORKFLOW]
+
+
+def check_triggers(workflow: dict[str, Any]) -> str:
+    triggers = workflow.get("on")
+    if not isinstance(triggers, dict):
+        raise AssertionError("workflow must declare an 'on' mapping")
+    if "pull_request_target" in triggers:
+        raise AssertionError("pull_request_target is not allowed")
+    for event_name in ("pull_request", "push"):
+        event = triggers.get(event_name)
+        if not isinstance(event, dict) or event.get("branches") != ["main"]:
+            raise AssertionError(f"'{event_name}' must target branches: [main]")
+    return "pull_request and push are limited to main"
+
+
+def check_permissions(workflow: dict[str, Any]) -> str:
+    if workflow.get("permissions") != EXPECTED_PERMISSIONS:
+        raise AssertionError(
+            f"workflow permissions must be exactly {EXPECTED_PERMISSIONS}"
+        )
+    jobs = workflow.get("jobs", {})
+    policy = jobs.get(POLICY_JOB, {})
+    if not isinstance(policy, dict) or policy.get("permissions") != {}:
+        raise AssertionError("pr-author-policy must have permissions: {}")
+    gate = jobs.get(GATE_JOB, {})
+    if not isinstance(gate, dict):
+        raise AssertionError("missing ci-gate job")
+    if gate.get("permissions") not in ({}, {"actions": "read"}):
+        raise AssertionError("ci-gate permissions must be {} or {actions: read}")
+    return "workflow is contents:read; policy and gate jobs are least privilege"
+
+
+def check_concurrency(workflow: dict[str, Any]) -> str:
+    concurrency = workflow.get("concurrency")
+    if not isinstance(concurrency, dict):
+        raise AssertionError("missing concurrency block")
+    if concurrency.get("cancel-in-progress") != "true":
+        raise AssertionError("concurrency.cancel-in-progress must be true")
+    group = str(concurrency.get("group", ""))
+    for token in ("github.workflow", "github.ref"):
+        if token not in group:
+            raise AssertionError(f"concurrency.group must include {token}")
+    return "stale runs on the same workflow/ref are cancelled"
+
+
+def check_pinned_runners(workflow: dict[str, Any]) -> str:
+    jobs = workflow.get("jobs")
+    if not isinstance(jobs, dict) or not jobs:
+        raise AssertionError("workflow must define at least one job")
+    for job_name, job in jobs.items():
+        if not isinstance(job, dict):
+            raise AssertionError(f"job {job_name} is not a mapping")
+        if job.get("runs-on") != EXPECTED_RUNNER:
+            raise AssertionError(
+                f"job {job_name} must use runs-on: {EXPECTED_RUNNER}"
+            )
+    return f"all jobs use the pinned runner {EXPECTED_RUNNER}"
+
+
+def check_pinned_actions(workflow: dict[str, Any]) -> str:
+    references = [
+        str(step["uses"]) for step in _iter_steps(workflow) if "uses" in step
+    ]
+    if not references:
+        raise AssertionError("no action references found")
+    for reference in references:
+        if not PINNED_ACTION.match(reference):
+            raise AssertionError(
+                f"action is not pinned to a full commit SHA: {reference}"
+            )
+    return f"{len(references)} action reference(s) are pinned to commit SHAs"
+
+
+def check_x64_only(workflow: dict[str, Any]) -> str:
+    jobs = workflow.get("jobs", {})
+    if not isinstance(jobs, dict):
+        raise AssertionError("workflow jobs must be a mapping")
+    for job_name, job in jobs.items():
+        if not isinstance(job, dict):
+            raise AssertionError(f"job {job_name} is not a mapping")
+        runner = str(job.get("runs-on", "")).lower()
+        if "arm" in runner or "aarch64" in runner:
+            raise AssertionError(f"job {job_name} uses an ARM runner: {runner}")
+        matrix = job.get("strategy", {})
+        if "arm" in json.dumps(matrix, sort_keys=True).lower() or "aarch64" in json.dumps(
+            matrix, sort_keys=True
+        ).lower():
+            raise AssertionError(f"job {job_name} has an ARM matrix entry")
+    return "no ARM runner or matrix entries; x64-only CI"
+
+
+def check_author_policy(workflow: dict[str, Any]) -> str:
+    jobs = workflow.get("jobs", {})
+    policy = jobs.get(POLICY_JOB)
+    if not isinstance(policy, dict):
+        raise AssertionError(f"missing job: {POLICY_JOB}")
+    if policy.get("name") != "PR author policy":
+        raise AssertionError("pr-author-policy must be named 'PR author policy'")
+    if policy.get("if") != "github.event_name == 'pull_request'":
+        raise AssertionError("pr-author-policy must run only on pull_request")
+    if policy.get("permissions") != {}:
+        raise AssertionError("pr-author-policy must have no permissions")
+
+    steps = policy.get("steps")
+    if not isinstance(steps, list) or not steps:
+        raise AssertionError("pr-author-policy must have at least one step")
+    if any("uses" in step for step in steps if isinstance(step, dict)):
+        raise AssertionError("pr-author-policy must not invoke actions")
+
+    serialized = json.dumps(policy, sort_keys=True)
+    if "secrets." in serialized:
+        raise AssertionError("pr-author-policy must not reference secrets")
+
+    serialized_lower = serialized.lower()
+    if "github.event.pull_request.user.login" not in serialized_lower:
+        raise AssertionError(
+            "pr-author-policy must read github.event.pull_request.user.login"
+        )
+    if "cxiyuan" not in serialized_lower:
+        raise AssertionError("pr-author-policy must compare the author to Cxiyuan")
+    return "author policy is pull_request-only, no-checkout, no-secret, fail-closed"
+
+
+def check_no_secrets(workflow: dict[str, Any]) -> str:
+    serialized = json.dumps(workflow, sort_keys=True)
+    if "secrets." in serialized or "secrets[" in serialized:
+        raise AssertionError("CI baseline must not reference repository secrets")
+    return "no secret references in ci.yml"
+
+
+def check_artifact_flow(workflow: dict[str, Any]) -> str:
+    uploads = _action_steps(workflow, "actions/upload-artifact@")
+    downloads = _action_steps(workflow, "actions/download-artifact@")
+    if len(uploads) != 1:
+        raise AssertionError("expected exactly one upload-artifact step")
+    if len(downloads) != 1:
+        raise AssertionError("expected exactly one download-artifact step")
+
+    upload_with = uploads[0].get("with") or {}
+    if upload_with.get("name") != ARTIFACT_NAME:
+        raise AssertionError(f"upload artifact name must be {ARTIFACT_NAME}")
+    if str(upload_with.get("retention-days")) != "14":
+        raise AssertionError("artifact retention-days must be 14")
+    if upload_with.get("if-no-files-found") != "error":
+        raise AssertionError("upload-artifact must fail when the report is missing")
+
+    download_with = downloads[0].get("with") or {}
+    if download_with.get("name") != ARTIFACT_NAME:
+        raise AssertionError("gate must download the same artifact name")
+    return "health report is uploaded once and reused by the gate job"
+
+
+def check_gate(workflow: dict[str, Any]) -> str:
+    gate = workflow.get("jobs", {}).get(GATE_JOB)
+    if not isinstance(gate, dict):
+        raise AssertionError(f"missing job: {GATE_JOB}")
+    if gate.get("name") != "CI gate":
+        raise AssertionError("ci-gate must be named 'CI gate'")
+    needs = gate.get("needs")
+    if not isinstance(needs, list) or set(needs) != {POLICY_JOB, HEALTH_JOB}:
+        raise AssertionError(
+            "ci-gate must need pr-author-policy and repository-health"
+        )
+    if gate.get("if") != "always()":
+        raise AssertionError("ci-gate must use if: always() to report failures")
+    return "CI gate requires the policy and health jobs"
+
+
+def check_diff_whitespace() -> str:
+    base_sha = os.environ.get("BASE_SHA", "").strip()
+    if not base_sha or set(base_sha) <= {"0"}:
+        return "skipped: no base commit in this context"
+
+    _git("cat-file", "-e", f"{base_sha}^{{commit}}")
+    result = subprocess.run(
+        ["git", "diff", "--check", base_sha, "HEAD"],
+        cwd=ROOT,
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    if result.returncode != 0:
+        detail = (result.stdout + result.stderr).strip()
+        raise AssertionError(
+            f"git diff --check failed: {detail or 'unknown error'}"
+        )
+    return f"git diff --check {base_sha[:12]}..HEAD is clean"
+
+
+def _fail_unparsed_workflow() -> str:
+    raise AssertionError("ci.yml could not be parsed; policy checks did not run")
+
+
+def main() -> int:
+    results: list[dict[str, str]] = []
+
+    def record(name: str, check: Callable[[], str]) -> None:
+        try:
+            results.append(
+                {"name": name, "status": "pass", "detail": check()}
+            )
+        except Exception as exc:  # noqa: BLE001 - report every failed invariant
+            results.append(
+                {"name": name, "status": "fail", "detail": str(exc)}
+            )
+
+    record("required-files", check_required_files)
+    record("platform-baseline", check_platform_baseline)
+
+    workflow: dict[str, Any] | None = None
+
+    def parse_workflow() -> str:
+        nonlocal workflow
+        workflow = load_ci_workflow()
+        return "ci.yml parses as YAML"
+
+    record("workflow-yaml", parse_workflow)
+
+    workflow_checks: tuple[tuple[str, Callable[[dict[str, Any]], str]], ...] = (
+        ("workflow-triggers", check_triggers),
+        ("workflow-permissions", check_permissions),
+        ("workflow-concurrency", check_concurrency),
+        ("pinned-runners", check_pinned_runners),
+        ("pinned-actions", check_pinned_actions),
+        ("x64-only", check_x64_only),
+        ("author-policy-job", check_author_policy),
+        ("no-secrets", check_no_secrets),
+        ("artifact-reuse", check_artifact_flow),
+        ("ci-gate-job", check_gate),
+    )
+    if workflow is None:
+        record("ci-workflow-policy", _fail_unparsed_workflow)
+    else:
+        for name, check in workflow_checks:
+            record(name, partial(check, workflow))
+
+    record("diff-whitespace", check_diff_whitespace)
+
+    status = "pass" if all(item["status"] == "pass" for item in results) else "fail"
+    base_sha = os.environ.get("BASE_SHA", "").strip()
+    report = {
+        "schema_version": 1,
+        "status": status,
+        "commit": _git("rev-parse", "HEAD"),
+        "ref": os.environ.get("GITHUB_REF", ""),
+        "event": os.environ.get("GITHUB_EVENT_NAME", "local"),
+        "base_sha": base_sha or None,
+        "generated_at": datetime.now(timezone.utc)
+        .replace(microsecond=0)
+        .isoformat()
+        .replace("+00:00", "Z"),
+        "checks": results,
+    }
+
+    REPORT_PATH.parent.mkdir(parents=True, exist_ok=True)
+    REPORT_PATH.write_text(
+        json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+    )
+
+    for item in results:
+        print(f"[{item['status']}] {item['name']}: {item['detail']}")
+    print(f"repo health: {status} (report: {REPORT_PATH.relative_to(ROOT)})")
+    return 0 if status == "pass" else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
