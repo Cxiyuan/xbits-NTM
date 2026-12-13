@@ -117,8 +117,8 @@ func TestAppliedConfigPersistsFrozenIDs(t *testing.T) {
 	if applied.FanoutProfile != ProfileReal {
 		t.Fatalf("applied fanout profile = %q, want real", applied.FanoutProfile)
 	}
-	if applied.EffectiveProfile != Deployment8P {
-		t.Fatalf("applied effective profile = %q, want 8p", applied.EffectiveProfile)
+	if applied.EffectiveProfile != Deployment16P {
+		t.Fatalf("applied effective profile = %q, want 16p", applied.EffectiveProfile)
 	}
 	for _, feed := range applied.Feeds {
 		if feed.FanoutStatus != FanoutFrozen || feed.FanoutID == nil {
@@ -127,19 +127,38 @@ func TestAppliedConfigPersistsFrozenIDs(t *testing.T) {
 	}
 }
 
-func TestAutoDeploymentProfileDoesNotGuessFromNproc(t *testing.T) {
+func TestLegacy8PProfileIsNotSelectable(t *testing.T) {
 	cfg := Default()
-	cfg.Deployment.RequestedProfile = DeploymentAuto
+	if cfg.Deployment.RequestedProfile != Deployment16P {
+		t.Fatalf("default requested profile = %q, want 16p", cfg.Deployment.RequestedProfile)
+	}
+	cfg.Deployment.RequestedProfile = Deployment8P
+	if err := cfg.Validate(); err == nil {
+		t.Fatal("legacy 8p profile was accepted as selectable")
+	}
+}
+
+func TestDeploymentProfileSelectionIs16POnly(t *testing.T) {
+	cfg := Default()
 	profile, source := cfg.EffectiveDeploymentProfile()
-	if profile != DeploymentDisabled || source != "unresolved-auto" {
-		t.Fatalf("auto profile = %q/%q, want disabled/unresolved-auto", profile, source)
+	if profile != Deployment16P || source != "explicit-config" {
+		t.Fatalf("default profile = %q/%q, want 16p/explicit-config", profile, source)
 	}
-	cfg.Deployment.EffectiveProfile = Deployment16P
+	cfg.Deployment.RequestedProfile = DeploymentAuto
 	profile, source = cfg.EffectiveDeploymentProfile()
-	if profile != Deployment16P || source != "installer-selection" {
-		t.Fatalf("installer profile = %q/%q, want 16p/installer-selection", profile, source)
+	if profile != DeploymentDisabled || source != "unsupported-requested-profile" {
+		t.Fatalf("unsupported profile = %q/%q, want disabled/unsupported-requested-profile", profile, source)
 	}
-	if err := cfg.Validate(); err != nil {
-		t.Fatalf("auto profile with installer selection is invalid: %v", err)
+	if err := cfg.Validate(); err == nil {
+		t.Fatal("auto requested profile was accepted")
+	}
+	cfg.Deployment.RequestedProfile = Deployment16P
+	cfg.Deployment.EffectiveProfile = Deployment8P
+	profile, source = cfg.EffectiveDeploymentProfile()
+	if profile != DeploymentDisabled || source != "unsupported-effective-profile" {
+		t.Fatalf("legacy effective profile = %q/%q, want disabled/unsupported-effective-profile", profile, source)
+	}
+	if err := cfg.Validate(); err == nil {
+		t.Fatal("legacy 8p effective profile was accepted")
 	}
 }

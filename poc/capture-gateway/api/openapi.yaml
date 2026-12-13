@@ -1,9 +1,9 @@
 openapi: 3.1.0
 info:
   title: Unified Capture Gateway Management API
-  version: 0.3.2
+  version: 0.3.3
   description: |
-    Capture gateway contract v0.3.2. Raw BPF is not accepted. All timestamps are
+    Capture gateway contract v0.3.3. Raw BPF is not accepted. All timestamps are
     UTC RFC3339. Unknown counters are null and are not fabricated as zero;
     unknown states are UNKNOWN. v0.3 adds additive probe-UI, desired/applied,
     upload-status, resource, clock, bounded-log, and local-artifact retrieval
@@ -13,18 +13,33 @@ info:
     v0.3.2 corrects acceptance boundaries: loss_0.1pct requires at least 60
     seconds and a 10 ms total pair-alignment error budget, zero_loss requires
     a drained source/queue boundary with zero boundary error, and 100 ms is
-    reserved for non-acceptance control-plane pairing. The metrics payload
-    remains schema version 2 because this patch changes verdict policy only.
+    reserved for non-acceptance control-plane pairing. The production and
+    acceptance baseline is fixed to the 16P profile (16 vCPU, 32 GiB RAM,
+    200 GiB disk). v0.3.3 treats bounded in-flight surplus as evidence instead
+    of mismatch, records three signed boundary differences, flags RX greater
+    than TX as an incomplete boundary anomaly, makes 16P the minimum selectable
+    profile, and keeps 8P only as an unselectable legacy code branch. The
+    metrics payload remains schema version 2 because these changes refine
+    verdict and profile semantics without adding response fields.
 servers:
   - url: http://127.0.0.1:8081
 x-deployment-profiles:
   "8p":
-    status: baseline
+    status: legacy-code-only-unselectable-not-acceptance-required
+    supported: false
+    ui_selectable: false
+    production_deployment_baseline: false
+    acceptance_required: false
     cpu_vcpu: 8
     memory_gib: 16
     disk_gib: 200
   "16p":
-    status: production-candidate
+    status: production-and-acceptance-baseline
+    supported: true
+    ui_selectable: true
+    minimum: true
+    production_deployment_baseline: true
+    acceptance_required: true
     cpu_vcpu: 16
     memory_gib: 32
     disk_gib: 200
@@ -139,7 +154,7 @@ x-counter-reconciliation-policy:
     required_independent_counts: [n_received, n_ingested, ring_drops, feed_queue_drops]
     offered_denominator: capture.n_sent
     unexplained_formula: capture.n_sent-minus-feed.n_ingested-minus-feed.ring_drops-minus-feed.feed_queue_drops
-    negative_residual: mismatch-with-sampling-evidence
+    negative_residual: bounded-surplus-ok-above-one-ms-mismatch-with-sampling-evidence
     sample_evidence_fields: [sent_sampled_at, ingested_sampled_at, sample_interval_ms, tick_send_rate_fps]
     reset_rule: counter-decrease-discards-delta-sets-counter_reset-and-forces-unknown
     restart_rule: epoch-starts-at-1-restart-increments-epoch-and-restart_count-and-forces-window-unknown
@@ -177,7 +192,7 @@ x-counter-reconciliation-policy:
     authoritative_clock: monotonic_ns
     sequence_clock: snapshot_seq
     profile_specific_boundary_policy: x-acceptance-verdict-policy
-    incomplete_when: [profile-boundary-budget-exceeded, restart, counter_reset, run_state-not-complete-for-acceptance, required-count-null]
+    incomplete_when: [profile-boundary-budget-exceeded, restart, counter_reset, run_state-not-complete-for-acceptance, required-count-null, rx-greater-than-tx]
   ring_drops_sampling:
     source: PACKET_STATISTICS
     read_at: [periodic-metrics-snapshot, final-stop]
@@ -202,23 +217,59 @@ x-counter-reconciliation-policy:
 x-acceptance-verdict-policy:
   authority: p1-harness-only
   product_metrics_verdict_fields: prohibited
+  deployment_profile:
+    required: 16p
+    minimum_profile: 16p
+    requested_profile_mutation_allowlist: [16p]
+    legacy_read_values: [8p]
+    unsupported_mutation_result: http-422-unsupported_profile
+    unsupported_mutation_values: [8p, auto]
+    ui_legacy_read_behavior: preserve-api-value-and-mark-unsupported
+    cpu_vcpu: 16
+    memory_gib: 32
+    disk_gib: 200
+    excluded: [8p]
+    excluded_result: incomplete-ineligible-profile
+    eight_p_role: legacy-code-only-unselectable-not-acceptance-or-document-required
+    ui_optional_profiles: [16p]
   participating_feed_role: capture
   participating_feed_states: [READY, DEGRADED]
   loss_definition:
-    numerator: per-feed-capture.n_sent-minus-feed.n_ingested
+    deficit_numerator: per-feed-max-zero-capture.n_sent-minus-feed.n_ingested
     denominator: capture.n_sent-or-same-boundary-harness-offered-count
     known_drop_treatment: diagnostic-only-never-subtracted-from-acceptance-loss
     reconciliation_residual: separate-accounting-integrity-check
-    negative_delivery_loss: fail-inconsistent-evidence
+    negative_delivery_difference: surplus-policy-handles-without-automatic-failure
     aggregation: every-participating-feed-must-pass
     capture_aggregate_use: reporting-only-never-masks-a-failing-feed
+  surplus_policy:
+    residual_formula: capture.n_sent-minus-feed.n_ingested-minus-feed.ring_drops-minus-feed.feed_queue_drops
+    positive_deficit: retain-original-mismatch-rule
+    surplus_magnitude: max-zero-minus-residual
+    surplus_window_ms: 1
+    surplus_allowance_formula: floor-tick_send_rate_fps-times-0.001
+    expected_allowance_at_1_488_mpps_frames: 1488
+    within_allowance: record-surplus-and-product-state-ok
+    above_allowance: product-state-mismatch
+    tick_send_rate_null: unknown
+    evidence_schema: "#/components/schemas/AcceptanceBoundaryEvidence"
+  boundary_counter_evidence:
+    required_signed_differences: [rx_minus_offered, tx_minus_offered, rx_minus_tx]
+    signed_values_must_be_in_evidence: true
+    required_evidence_fields: [rx_minus_offered, tx_minus_offered, rx_minus_tx, feed_residuals, feed_surplus, feed_surplus_allowance, boundary_anomaly]
+    evidence_schema: "#/components/schemas/AcceptanceBoundaryEvidence"
+    null_difference_result: incomplete
+    rx_gt_tx:
+      record: boundary_anomaly
+      result: incomplete
+    clean_run_positive_rx_or_tx_minus_offered: boundary-in-flight-evidence-not-automatic-mismatch
   profiles:
     loss_0.1pct:
       run_state: complete
       window_duration_min_ms: 60000
       pair_alignment_error_budget_ms: 10
-      max_delivery_loss_ratio: 0.001
-      max_delivery_loss_percent: 0.1
+      max_delivery_deficit_ratio: 0.001
+      max_delivery_deficit_percent: 0.1
       required_known_counts: [offered, n_ingested, ring_drops, feed_queue_drops]
       required_feed_reconciliation_states: [ok]
       below_threshold_with_unknown_boundary: incomplete
@@ -231,7 +282,7 @@ x-acceptance-verdict-policy:
       run_state: complete
       boundary: drain-complete
       pair_alignment_error_budget_ms: 0
-      max_delivery_loss_frames: 0
+      max_delivery_deficit_frames: 0
       required_known_counts: [offered, n_ingested, ring_drops, feed_queue_drops]
       required_feed_reconciliation_states: [ok]
       source_end_condition: no-frames-after-final-offered-count
@@ -240,7 +291,8 @@ x-acceptance-verdict-policy:
       time_clock_equality_required: false
       logical_boundary_equality_required: true
       unproven_drain_or_boundary: incomplete
-      positive_delivery_loss_or_reconciliation_mismatch: fail
+      positive_delivery_deficit_or_reconciliation_mismatch: fail
+      bounded_surplus: record-and-remain-eligible
   control_plane_pairing:
     pair_alignment_error_budget_ms: 100
     acceptance_eligible: false
@@ -914,8 +966,31 @@ components:
     NullableSignedDelta:
       type: [integer, "null"]
       description: >-
-        Signed reconciliation residual. Null means the calculation is unknown;
-        a negative value is inconsistent and maps to state=mismatch.
+        Signed reconciliation residual. Null means the calculation is unknown.
+        A positive value is a deficit and retains the mismatch rule. A negative
+        value is surplus magnitude: within one millisecond of rate-scaled traffic
+        it records surplus with state=ok; above that allowance it is mismatch.
+    AcceptanceBoundaryEvidence:
+      type: object
+      required: [rx_minus_offered, tx_minus_offered, rx_minus_tx, feed_residuals, feed_surplus, feed_surplus_allowance, boundary_anomaly]
+      properties:
+        rx_minus_offered:
+          $ref: "#/components/schemas/NullableSignedDelta"
+        tx_minus_offered:
+          $ref: "#/components/schemas/NullableSignedDelta"
+        rx_minus_tx:
+          $ref: "#/components/schemas/NullableSignedDelta"
+        feed_residuals:
+          type: object
+          additionalProperties: {$ref: "#/components/schemas/NullableSignedDelta"}
+        feed_surplus:
+          type: object
+          additionalProperties: {$ref: "#/components/schemas/NullableCount"}
+        feed_surplus_allowance:
+          type: object
+          additionalProperties: {$ref: "#/components/schemas/NullableCount"}
+        boundary_anomaly:
+          type: boolean
     FeedReconciliation:
       type: object
       required: [state, unexplained, counter_reset, sent_sampled_at, ingested_sampled_at, sample_interval_ms, tick_send_rate_fps]
@@ -923,8 +998,11 @@ components:
         state:
           $ref: "#/components/schemas/ReconciliationState"
           description: >-
-            ok only when the feed residual is exactly zero. A positive or
-            negative residual is mismatch. A required null count is unknown.
+            ok when the feed residual is zero or is a bounded surplus within
+            one millisecond of tick_send_rate_fps traffic. A positive deficit,
+            an above-allowance surplus, or an unknown rate is mismatch/unknown
+            according to the availability of required observations. A required
+            null count is unknown.
         unexplained:
           $ref: "#/components/schemas/NullableSignedDelta"
           description: >-
@@ -958,10 +1036,12 @@ components:
           enum: [ok, mismatch, unknown]
           description: >-
             Feed rollup: any mismatch wins, otherwise any unknown wins, otherwise
-            ok. Product state only; unknown maps to harness incomplete and the
-            product does not emit PASS or FAIL. Only role=capture feeds participate;
-            any capture state other than READY or DEGRADED counts as unknown; zero
-            running capture feeds also produces unknown.
+            ok. Bounded surplus is already reduced to ok per feed; RX greater than
+            TX is a harness boundary_anomaly and incomplete, not a pass. Product
+            state only; unknown maps to harness incomplete and the product does not
+            emit PASS or FAIL. Only role=capture feeds participate; any capture
+            state other than READY or DEGRADED counts as unknown; zero running
+            capture feeds also produces unknown.
         unexplained:
           $ref: "#/components/schemas/NullableSignedDelta"
           description: >-
@@ -986,8 +1066,18 @@ components:
         interface: {type: string}
         ring_mib: {type: integer, minimum: 128, maximum: 512}
         fanout_profile: {type: string, enum: [real, mock]}
-        requested_profile: {type: string, enum: [8p, 16p, auto]}
-        effective_profile: {type: string, enum: [8p, 16p, disabled]}
+        requested_profile:
+          type: string
+          enum: [16p, 8p]
+          description: >-
+            New mutations accept only 16p. An 8p value can appear only when
+            preserving a legacy read record and is marked unsupported by the UI.
+        effective_profile:
+          type: string
+          enum: [16p, 8p, disabled]
+          description: >-
+            New effective profiles are 16p or disabled. An existing legacy 8p
+            record may be returned read-only and is never acceptance-eligible.
         started_at: {oneOf: [{$ref: "#/components/schemas/Timestamp"}, {type: "null"}]}
         last_error: {type: string}
     RevisionState:
@@ -1005,8 +1095,18 @@ components:
         applied_hash: {type: string, pattern: "^sha256:[0-9a-f]{64}$"}
         revision_state: {$ref: "#/components/schemas/RevisionState"}
         fanout_profile: {type: string, enum: [real, mock]}
-        requested_profile: {type: string, enum: [8p, 16p, auto]}
-        effective_profile: {type: string, enum: [8p, 16p, disabled]}
+        requested_profile:
+          type: string
+          enum: [16p, 8p]
+          description: >-
+            New mutations accept only 16p. An 8p value is legacy read history
+            and cannot be submitted again.
+        effective_profile:
+          type: string
+          enum: [16p, 8p, disabled]
+          description: >-
+            New effective profiles are 16p or disabled. A legacy 8p value is
+            readable but unsupported and never eligible for acceptance.
         effective_profile_source: {type: string, enum: [explicit-config, installer-selection, unresolved-auto]}
         applied_at: {$ref: "#/components/schemas/Timestamp"}
         feeds:

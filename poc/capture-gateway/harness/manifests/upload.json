@@ -3,21 +3,21 @@
   "scenario": "pcap-upload-candidate",
   "status": "contract-only",
   "deployment_profile_selection": {
-    "baseline": "8p",
-    "production_candidate": "16p",
+    "minimum": "16p",
+    "production": "16p",
+    "acceptance": "16p",
+    "ui_selectable": ["16p"],
+    "legacy_code_only": ["8p"],
     "automatic_nproc_formula": false,
     "selection_inputs": ["effective_cgroup_quota", "memory", "disk", "nic_allowlist"],
     "partial_or_unknown": "fail-or-disabled"
   },
   "deployment_profiles": {
-    "8p": {
-      "status": "baseline",
-      "cpu_vcpu": 8,
-      "memory_gib": 16,
-      "disk_gib": 200
-    },
     "16p": {
-      "status": "production-candidate",
+      "status": "production-and-acceptance-baseline",
+      "supported": true,
+      "ui_selectable": true,
+      "minimum": true,
       "cpu_vcpu": 16,
       "memory_gib": 32,
       "disk_gib": 200,
