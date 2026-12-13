@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Cxiyuan/xbits-NTM/poc/capture-gateway/internal/config"
 	"github.com/Cxiyuan/xbits-NTM/poc/capture-gateway/internal/feed"
 	"github.com/Cxiyuan/xbits-NTM/poc/capture-gateway/internal/filter"
 	"github.com/Cxiyuan/xbits-NTM/poc/capture-gateway/internal/gateway"
@@ -24,6 +25,8 @@ type fakeBackend struct {
 func (f *fakeBackend) Status() gateway.Status { return f.status }
 
 func (f *fakeBackend) Capabilities() gateway.Capabilities { return gateway.Capabilities{} }
+
+func (f *fakeBackend) DesiredConfig() config.DesiredConfig { return config.DesiredConfig{} }
 
 func (f *fakeBackend) Metrics() gateway.MetricsView {
 	return gateway.MetricsView{Snapshot: metrics.Snapshot{SchemaVersion: 1, CaptureContinuity: "UNKNOWN"}}

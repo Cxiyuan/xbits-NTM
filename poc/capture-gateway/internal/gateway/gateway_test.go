@@ -9,6 +9,9 @@ import (
 
 	"github.com/Cxiyuan/xbits-NTM/poc/capture-gateway/internal/config"
 	"github.com/Cxiyuan/xbits-NTM/poc/capture-gateway/internal/consumer"
+	"github.com/Cxiyuan/xbits-NTM/poc/capture-gateway/internal/feed"
+	"github.com/Cxiyuan/xbits-NTM/poc/capture-gateway/internal/metrics"
+	"github.com/Cxiyuan/xbits-NTM/poc/capture-gateway/internal/source"
 )
 
 func TestDefaultSkeletonStartsWithoutInterface(t *testing.T) {
@@ -170,6 +173,94 @@ func TestExplicitLiveModeFailsWithoutFakingSuccess(t *testing.T) {
 			t.Fatalf("feed %s did not expose explicit failure: %+v", item.FeedID, item)
 		}
 	}
+}
+
+func TestRecordStreamStatsSeparatesOfferedDeliveredAndDropDelta(t *testing.T) {
+	gateway := &Gateway{statsLast: make(map[string]source.StreamStats)}
+	gateway.recordStreamStats("suricata", source.StreamStats{Known: true, OfferedKnown: true, DeliveredKnown: true})
+	capture := gateway.metrics.Capture()
+	if !capture.NSent.IsKnown() || capture.NSent.Value() != 0 {
+		t.Fatalf("n_sent = %+v, want known 0", capture.NSent)
+	}
+	if !capture.NReceived.IsKnown() || capture.NReceived.Value() != 0 {
+		t.Fatalf("n_received = %+v, want known 0", capture.NReceived)
+	}
+	if !capture.RingDrops.IsKnown() || capture.RingDrops.Value() != 0 {
+		t.Fatalf("ring_drops = %+v, want known 0", capture.RingDrops)
+	}
+
+	gateway.recordStreamStats("suricata", source.StreamStats{
+		Offered: 100, Delivered: 90, Drops: 5, Known: true, OfferedKnown: true, DeliveredKnown: true,
+	})
+	capture = gateway.metrics.Capture()
+	if capture.NSent.Value() != 100 || capture.NReceived.Value() != 90 || capture.RingDrops.Value() != 5 {
+		t.Fatalf("counters = sent:%d received:%d drops:%d, want 100/90/5", capture.NSent.Value(), capture.NReceived.Value(), capture.RingDrops.Value())
+	}
+
+	// Drop happens between two observations: the delta must still be counted.
+	gateway.recordStreamStats("suricata", source.StreamStats{
+		Offered: 120, Delivered: 115, Drops: 10, Known: true, OfferedKnown: true, DeliveredKnown: true,
+	})
+	capture = gateway.metrics.Capture()
+	if capture.NSent.Value() != 120 || capture.NReceived.Value() != 115 || capture.RingDrops.Value() != 10 {
+		t.Fatalf("counters = sent:%d received:%d drops:%d, want 120/115/10", capture.NSent.Value(), capture.NReceived.Value(), capture.RingDrops.Value())
+	}
+	if capture.NSent.Value() == capture.NReceived.Value() {
+		t.Fatal("n_sent and n_received were collapsed to the same observation")
+	}
+}
+
+type oneFrameStream struct {
+	sent bool
+}
+
+func (s *oneFrameStream) Next(ctx context.Context) (feed.Frame, error) {
+	if !s.sent {
+		s.sent = true
+		return feed.Frame{Data: []byte("x"), Sequence: 0}, nil
+	}
+	<-ctx.Done()
+	return feed.Frame{}, ctx.Err()
+}
+
+func (s *oneFrameStream) Close() error { return nil }
+
+func TestUnknownSourceStatsLeavesNSentNull(t *testing.T) {
+	item, err := feed.New("suricata", 1)
+	if err != nil {
+		t.Fatalf("new feed: %v", err)
+	}
+	if err := item.Start(); err != nil {
+		t.Fatalf("start feed: %v", err)
+	}
+	if err := item.Ready(); err != nil {
+		t.Fatalf("ready feed: %v", err)
+	}
+	gateway := &Gateway{metrics: metrics.Store{}}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		gateway.runStream(ctx, item, &oneFrameStream{})
+		close(done)
+	}()
+	deadline := time.Now().Add(time.Second)
+	for {
+		capture := gateway.metrics.Capture()
+		if capture.NReceived.IsKnown() && capture.NReceived.Value() == 1 {
+			if capture.NSent.IsKnown() {
+				t.Fatalf("n_sent = %+v, want null when source offered is unavailable", capture.NSent)
+			}
+			break
+		}
+		if time.Now().After(deadline) {
+			cancel()
+			<-done
+			t.Fatal("stream frame was not counted")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	cancel()
+	<-done
 }
 
 func TestPCAPReplayDrivesThreeMockConsumers(t *testing.T) {

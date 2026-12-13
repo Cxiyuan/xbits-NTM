@@ -7,7 +7,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"reflect"
+	"runtime"
 	"sort"
 	"strings"
 	"sync"
@@ -73,6 +75,10 @@ type Gateway struct {
 	consumerOptions map[string]consumer.Options
 	registry        *fanout.Registry
 	wg              sync.WaitGroup
+
+	statsMu      sync.Mutex
+	statsStreams map[string]source.StatsStream
+	statsLast    map[string]source.StreamStats
 
 	filtersMu      sync.RWMutex
 	filters        map[string]FilterStatus
@@ -294,6 +300,8 @@ func New(options Options) (*Gateway, error) {
 		consumers:       make(map[string]*consumer.MockConsumer, len(resolutions)),
 		consumerOptions: consumerOptions,
 		registry:        registry,
+		statsStreams:    make(map[string]source.StatsStream),
+		statsLast:       make(map[string]source.StreamStats),
 	}
 	for _, resolution := range resolutions {
 		item, err := feed.New(resolution.FeedID, queueCapacityFor(cfg, resolution.FeedID))
@@ -348,6 +356,10 @@ func (g *Gateway) Start(ctx context.Context) error {
 		g.setState(StateDisabled, nil)
 		return nil
 	}
+	slog.Info("stream stats sampling",
+		"interval_seconds", streamStatsInterval.Seconds(),
+		"ring_drops_precision", "PACKET_STATISTICS tp_drops accumulated every interval and once at Stop",
+	)
 
 	failures := 0
 	started := 0
@@ -399,6 +411,17 @@ func (g *Gateway) Start(ctx context.Context) error {
 		g.consumers[feedID] = mockConsumer
 		started++
 		g.wg.Add(2)
+		if provider, ok := stream.(source.StatsStream); ok {
+			g.statsMu.Lock()
+			g.statsStreams[feedID] = provider
+			g.statsLast[feedID] = source.StreamStats{}
+			g.statsMu.Unlock()
+			g.wg.Add(1)
+			go func(feedID string, provider source.StatsStream) {
+				defer g.wg.Done()
+				g.pollStreamStats(runContext, feedID, provider)
+			}(feedID, provider)
+		}
 		go func(item *feed.Feed, stream source.Stream) {
 			defer g.wg.Done()
 			g.runStream(runContext, item, stream)
@@ -434,8 +457,7 @@ func initialState(mode string) State {
 
 func (g *Gateway) runStream(ctx context.Context, item *feed.Feed, stream source.Stream) {
 	defer func() { _ = stream.Close() }()
-	var frames uint64
-	var lastDrops uint64
+	_, hasStats := stream.(source.StatsStream)
 	for {
 		frame, err := stream.Next(ctx)
 		if err != nil {
@@ -450,21 +472,13 @@ func (g *Gateway) runStream(ctx context.Context, item *feed.Feed, stream source.
 			item.Fail(fmt.Errorf("source stream: %w", err))
 			return
 		}
-		frames++
-		g.recordCapture(func(capture *metrics.Capture) {
-			capture.NSent.Add(1)
-			capture.NReceived.Add(1)
-		})
-		if provider, ok := stream.(source.StatsStream); ok && frames%1024 == 0 {
-			stats := provider.Stats()
-			if stats.Known && stats.Drops >= lastDrops {
-				if delta := stats.Drops - lastDrops; delta > 0 {
-					g.recordCapture(func(capture *metrics.Capture) {
-						capture.RingDrops.Add(delta)
-					})
-				}
-				lastDrops = stats.Drops
-			}
+		// n_sent comes from source-side offered counters only.  If a source
+		// cannot expose offered frames, n_sent stays null/UNKNOWN; it is never
+		// synthesized from n_received.
+		if !hasStats {
+			g.recordCapture(func(capture *metrics.Capture) {
+				capture.NReceived.Add(1)
+			})
 		}
 		if err := item.Offer(frame); err != nil {
 			if errors.Is(err, feed.ErrQueueFull) {
@@ -474,6 +488,79 @@ func (g *Gateway) runStream(ctx context.Context, item *feed.Feed, stream source.
 			}
 		}
 	}
+}
+
+const streamStatsInterval = time.Second
+
+func (g *Gateway) pollStreamStats(ctx context.Context, feedID string, provider source.StatsStream) {
+	ticker := time.NewTicker(streamStatsInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			g.recordStreamStats(feedID, provider.Stats())
+			return
+		case <-ticker.C:
+			g.recordStreamStats(feedID, provider.Stats())
+		}
+	}
+}
+
+func (g *Gateway) refreshStreamStats() {
+	g.statsMu.Lock()
+	streams := make(map[string]source.StatsStream, len(g.statsStreams))
+	for feedID, provider := range g.statsStreams {
+		streams[feedID] = provider
+	}
+	g.statsMu.Unlock()
+	for feedID, provider := range streams {
+		g.recordStreamStats(feedID, provider.Stats())
+	}
+}
+
+func (g *Gateway) recordStreamStats(feedID string, stats source.StreamStats) {
+	if !stats.Known {
+		return
+	}
+	g.statsMu.Lock()
+	last := g.statsLast[feedID]
+	if !last.Known {
+		// First source observation is a real zero when it is genuinely zero;
+		// do not leave it null just because no delta has accumulated yet.
+		g.recordCapture(func(capture *metrics.Capture) {
+			if stats.OfferedKnown {
+				capture.NSent = metrics.Known(stats.Offered)
+			}
+			if stats.DeliveredKnown {
+				capture.NReceived = metrics.Known(stats.Delivered)
+			}
+			capture.RingDrops = metrics.Known(stats.Drops)
+		})
+	} else {
+		if stats.OfferedKnown && last.OfferedKnown && stats.Offered >= last.Offered {
+			if delta := stats.Offered - last.Offered; delta > 0 {
+				g.recordCapture(func(capture *metrics.Capture) {
+					capture.NSent.Add(delta)
+				})
+			}
+		}
+		if stats.DeliveredKnown && last.DeliveredKnown && stats.Delivered >= last.Delivered {
+			if delta := stats.Delivered - last.Delivered; delta > 0 {
+				g.recordCapture(func(capture *metrics.Capture) {
+					capture.NReceived.Add(delta)
+				})
+			}
+		}
+		if stats.Drops >= last.Drops {
+			if delta := stats.Drops - last.Drops; delta > 0 {
+				g.recordCapture(func(capture *metrics.Capture) {
+					capture.RingDrops.Add(delta)
+				})
+			}
+		}
+	}
+	g.statsLast[feedID] = stats
+	g.statsMu.Unlock()
 }
 
 func (g *Gateway) SetConsumerOptions(feedID string, options consumer.Options) error {
@@ -521,10 +608,31 @@ func (g *Gateway) Reload(ctx context.Context, next config.Config) error {
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	hash := config.HashConfig(next)
 	g.cfg = next
 	g.applied.ConfigRevision = next.Revision
+	g.applied.DesiredRevision = next.Revision
+	g.applied.AppliedRevision = next.Revision
+	g.applied.DesiredHash = hash
+	g.applied.AppliedHash = hash
+	g.applied.RevisionState = "APPLIED"
 	g.applied.AppliedAt = time.Now().UTC()
 	return config.WriteApplied(g.stateDir, g.applied)
+}
+
+func (g *Gateway) DesiredConfig() config.DesiredConfig {
+	g.mu.RLock()
+	defer g.mu.RUnlock()
+	return config.DesiredConfig{
+		SchemaVersion:   config.SchemaVersion,
+		DesiredRevision: g.applied.DesiredRevision,
+		AppliedRevision: g.applied.AppliedRevision,
+		DesiredHash:     g.applied.DesiredHash,
+		AppliedHash:     g.applied.AppliedHash,
+		RevisionState:   g.applied.RevisionState,
+		UpdatedAt:       g.applied.AppliedAt,
+		Config:          g.cfg,
+	}
 }
 
 func (g *Gateway) Stop() {
@@ -536,6 +644,7 @@ func (g *Gateway) Stop() {
 		cancel()
 	}
 	g.wg.Wait()
+	g.refreshStreamStats()
 	for _, item := range g.feeds {
 		item.Stop()
 	}
@@ -649,9 +758,12 @@ func (g *Gateway) Capabilities() Capabilities {
 }
 
 func (g *Gateway) Metrics() MetricsView {
+	g.refreshStreamStats()
 	capture := g.metrics.Capture()
-
 	g.mu.RLock()
+	desiredRevision := g.cfg.Revision
+	appliedRevision := g.applied.ConfigRevision
+
 	var missing, duplicate uint64
 	haveConsumers := false
 	for _, item := range g.consumers {
@@ -707,10 +819,26 @@ func (g *Gateway) Metrics() MetricsView {
 	}
 	g.mu.RUnlock()
 
+	now := time.Now().UTC()
+	var memory runtime.MemStats
+	runtime.ReadMemStats(&memory)
+	memoryCurrent := float64(memory.Alloc)
+	resources := []metrics.ResourceSample{{
+		Kind:      "memory_bytes",
+		Component: "gateway",
+		Current:   &memoryCurrent,
+		Limit:     nil,
+		Ratio:     nil,
+		State:     "UNKNOWN",
+		SampledAt: &now,
+		Source:    "go-runtime.MemStats.Alloc",
+	}}
+
 	return MetricsView{
 		Snapshot: metrics.Snapshot{
 			SchemaVersion: SchemaVersion,
-			GeneratedAt:   time.Now().UTC().Format(time.RFC3339Nano),
+			GeneratedAt:   now.Format(time.RFC3339Nano),
+			SampleKind:    "snapshot",
 			Capture:       capture,
 			ComponentDrops: metrics.ComponentDrops{
 				Ring:     capture.RingDrops,
@@ -718,8 +846,16 @@ func (g *Gateway) Metrics() MetricsView {
 				Recorder: capture.RecorderDrops,
 				Filter:   metrics.Unknown(),
 			},
-			RuleRevision:      revision,
-			CaptureContinuity: continuity,
+			RuleRevision:          revision,
+			ConfigRevision:        appliedRevision,
+			DesiredConfigRevision: desiredRevision,
+			AppliedConfigRevision: appliedRevision,
+			CaptureContinuity:     continuity,
+			Resources:             resources,
+			Clock: metrics.ClockStatus{
+				State:     "UNKNOWN",
+				SampledAt: now,
+			},
 		},
 		Feeds: feeds,
 	}

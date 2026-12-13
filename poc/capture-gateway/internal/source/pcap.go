@@ -63,6 +63,8 @@ type pcapStream struct {
 	nanos     bool
 	linkType  uint32
 	sequence  uint64
+	offered   uint64
+	delivered uint64
 	closed    bool
 }
 
@@ -150,6 +152,8 @@ func (s *pcapStream) Next(ctx context.Context) (feed.Frame, error) {
 
 	s.mu.Lock()
 	s.sequence++
+	s.offered++
+	s.delivered++
 	sequence = s.sequence - 1
 	s.mu.Unlock()
 	return feed.Frame{
@@ -168,4 +172,16 @@ func (s *pcapStream) Close() error {
 	}
 	s.closed = true
 	return s.file.Close()
+}
+
+func (s *pcapStream) Stats() StreamStats {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return StreamStats{
+		Offered:        s.offered,
+		Delivered:      s.delivered,
+		Known:          true,
+		OfferedKnown:   true,
+		DeliveredKnown: true,
+	}
 }

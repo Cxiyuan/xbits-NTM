@@ -19,6 +19,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Cxiyuan/xbits-NTM/poc/capture-gateway/internal/config"
 	"github.com/Cxiyuan/xbits-NTM/poc/capture-gateway/internal/filter"
 	"github.com/Cxiyuan/xbits-NTM/poc/capture-gateway/internal/gateway"
 )
@@ -28,6 +29,7 @@ const maxFilterBody = 1 << 20
 type Backend interface {
 	Status() gateway.Status
 	Capabilities() gateway.Capabilities
+	DesiredConfig() config.DesiredConfig
 	Metrics() gateway.MetricsView
 	ApplyFilter(context.Context, string, filter.Spec) (gateway.FilterStatus, error)
 	ListFilters() []gateway.FilterStatus
@@ -100,6 +102,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /v1/capture", s.capture)
 	s.mux.HandleFunc("GET /v1/capture/capabilities", s.capabilities)
 	s.mux.HandleFunc("GET /v1/config/applied", s.appliedConfig)
+	s.mux.HandleFunc("GET /v1/config/desired", s.desiredConfig)
 	s.mux.HandleFunc("GET /v1/feeds", s.feeds)
 	s.mux.HandleFunc("GET /v1/feeds/{id}", s.feed)
 	s.mux.HandleFunc("POST /v1/feeds/{id}/restart", s.restartFeed)
@@ -139,9 +142,9 @@ func (s *Server) capture(writer http.ResponseWriter, request *http.Request) {
 			"state":   status.State,
 			"ready":   status.Ready,
 		},
-		"capture":        status.Capture,
+		"capture":         status.Capture,
 		"config_revision": status.ConfigRevision,
-		"generated_at":   time.Now().UTC(),
+		"generated_at":    time.Now().UTC(),
 	})
 }
 
@@ -152,6 +155,10 @@ func (s *Server) capabilities(writer http.ResponseWriter, _ *http.Request) {
 func (s *Server) appliedConfig(writer http.ResponseWriter, _ *http.Request) {
 	status := s.backend.Status()
 	writeJSON(writer, http.StatusOK, status.AppliedConfig)
+}
+
+func (s *Server) desiredConfig(writer http.ResponseWriter, _ *http.Request) {
+	writeJSON(writer, http.StatusOK, s.backend.DesiredConfig())
 }
 
 func (s *Server) feeds(writer http.ResponseWriter, _ *http.Request) {

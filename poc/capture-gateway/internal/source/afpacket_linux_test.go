@@ -89,3 +89,23 @@ func TestAFPacketOpenLiveWhenPermitted(t *testing.T) {
 	defer cancel()
 	_, _ = stream.Next(ctx)
 }
+
+func TestAFPacketStatsSeparatesOfferedDeliveredAndDrops(t *testing.T) {
+	stream := &afPacketStream{
+		fd:           -1,
+		totalPackets: 90,
+		totalDrops:   10,
+		delivered:    90,
+		statsKnown:   true,
+	}
+	stats := stream.Stats()
+	if !stats.Known {
+		t.Fatal("stats became unknown")
+	}
+	if stats.OfferedKnown {
+		t.Fatal("live AF_PACKET must not claim a source offered count")
+	}
+	if !stats.DeliveredKnown || stats.Delivered != 90 || stats.Drops != 10 {
+		t.Fatalf("stats = %+v, want delivered 90 drops 10 and delivered known", stats)
+	}
+}

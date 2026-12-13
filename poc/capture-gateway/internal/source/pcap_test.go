@@ -37,6 +37,10 @@ func TestPCAPSourceReplaysFixedFramesWithoutInterface(t *testing.T) {
 	if count != 128 {
 		t.Fatalf("packet count = %d, want 128", count)
 	}
+	stats := stream.(*pcapStream).Stats()
+	if !stats.Known || stats.Offered != 128 || stats.Delivered != 128 {
+		t.Fatalf("stats = %+v, want known offered/delivered 128/128", stats)
+	}
 }
 
 func TestPCAPSourceRejectsUnsupportedInput(t *testing.T) {

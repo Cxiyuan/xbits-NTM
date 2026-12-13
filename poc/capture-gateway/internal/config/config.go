@@ -3,6 +3,8 @@
 package config
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -477,15 +479,49 @@ type AppliedFeed struct {
 // AppliedConfig is the immutable startup contract persisted by deployments and
 // returned by status. Frozen IDs are the configured values that passed startup
 // validation; failed feeds intentionally have no frozen fanout_id.
+type OperationError struct {
+	Code       string    `json:"code"`
+	Message    string    `json:"message"`
+	Retryable  bool      `json:"retryable"`
+	OccurredAt time.Time `json:"occurred_at"`
+}
+
 type AppliedConfig struct {
-	SchemaVersion          int           `json:"schema_version"`
-	ConfigRevision         int64         `json:"config_revision"`
-	FanoutProfile          string        `json:"fanout_profile"`
-	RequestedProfile       string        `json:"requested_profile"`
-	EffectiveProfile       string        `json:"effective_profile"`
-	EffectiveProfileSource string        `json:"effective_profile_source"`
-	AppliedAt              time.Time     `json:"applied_at"`
-	Feeds                  []AppliedFeed `json:"feeds"`
+	SchemaVersion          int             `json:"schema_version"`
+	ConfigRevision         int64           `json:"config_revision"`
+	DesiredRevision        int64           `json:"desired_revision"`
+	AppliedRevision        int64           `json:"applied_revision"`
+	DesiredHash            string          `json:"desired_hash"`
+	AppliedHash            string          `json:"applied_hash"`
+	RevisionState          string          `json:"revision_state"`
+	RevisionError          *OperationError `json:"revision_error,omitempty"`
+	FanoutProfile          string          `json:"fanout_profile"`
+	RequestedProfile       string          `json:"requested_profile"`
+	EffectiveProfile       string          `json:"effective_profile"`
+	EffectiveProfileSource string          `json:"effective_profile_source"`
+	AppliedAt              time.Time       `json:"applied_at"`
+	Feeds                  []AppliedFeed   `json:"feeds"`
+}
+
+type DesiredConfig struct {
+	SchemaVersion   int             `json:"schema_version"`
+	DesiredRevision int64           `json:"desired_revision"`
+	AppliedRevision int64           `json:"applied_revision"`
+	DesiredHash     string          `json:"desired_hash"`
+	AppliedHash     string          `json:"applied_hash"`
+	RevisionState   string          `json:"revision_state"`
+	UpdatedAt       time.Time       `json:"updated_at"`
+	LastError       *OperationError `json:"last_error,omitempty"`
+	Config          Config          `json:"config"`
+}
+
+func HashConfig(cfg Config) string {
+	payload, err := json.Marshal(cfg)
+	if err != nil {
+		return "sha256:" + strings.Repeat("0", 64)
+	}
+	digest := sha256.Sum256(payload)
+	return "sha256:" + hex.EncodeToString(digest[:])
 }
 
 func BuildApplied(cfg Config, resolutions []FanoutResolution, appliedAt time.Time) AppliedConfig {
@@ -494,9 +530,15 @@ func BuildApplied(cfg Config, resolutions []FanoutResolution, appliedAt time.Tim
 		feedsByID[feed.ID] = feed
 	}
 	effectiveProfile, effectiveSource := cfg.EffectiveDeploymentProfile()
+	hash := HashConfig(cfg)
 	applied := AppliedConfig{
 		SchemaVersion:          SchemaVersion,
 		ConfigRevision:         cfg.Revision,
+		DesiredRevision:        cfg.Revision,
+		AppliedRevision:        cfg.Revision,
+		DesiredHash:            hash,
+		AppliedHash:            hash,
+		RevisionState:          "APPLIED",
 		FanoutProfile:          cfg.Capture.Profile,
 		RequestedProfile:       cfg.Deployment.RequestedProfile,
 		EffectiveProfile:       effectiveProfile,

@@ -5,6 +5,7 @@ package metrics
 import (
 	"encoding/json"
 	"sync"
+	"time"
 )
 
 type Counter struct {
@@ -49,12 +50,39 @@ type Capture struct {
 }
 
 type Snapshot struct {
-	SchemaVersion      int       `json:"schema_version"`
-	GeneratedAt        string    `json:"generated_at"`
-	Capture            Capture   `json:"capture"`
-	ComponentDrops     ComponentDrops `json:"component_drops"`
-	RuleRevision       *int64    `json:"rule_revision"`
-	CaptureContinuity  string    `json:"capture_continuity"`
+	SchemaVersion         int              `json:"schema_version"`
+	GeneratedAt           string           `json:"generated_at"`
+	SampleKind            string           `json:"sample_kind"`
+	Capture               Capture          `json:"capture"`
+	ComponentDrops        ComponentDrops   `json:"component_drops"`
+	RuleRevision          *int64           `json:"rule_revision"`
+	ConfigRevision        int64            `json:"config_revision"`
+	DesiredConfigRevision int64            `json:"desired_config_revision"`
+	AppliedConfigRevision int64            `json:"applied_config_revision"`
+	CaptureContinuity     string           `json:"capture_continuity"`
+	Resources             []ResourceSample `json:"resources"`
+	Clock                 ClockStatus      `json:"clock"`
+}
+
+type ResourceSample struct {
+	Kind      string     `json:"kind"`
+	Component string     `json:"component"`
+	Current   *float64   `json:"current"`
+	Limit     *float64   `json:"limit"`
+	Ratio     *float64   `json:"ratio"`
+	State     string     `json:"state"`
+	SampledAt *time.Time `json:"sampled_at"`
+	Source    string     `json:"source"`
+}
+
+type ClockStatus struct {
+	State      string     `json:"state"`
+	SourceType *string    `json:"source_type"`
+	Stratum    *int       `json:"stratum"`
+	OffsetMS   *float64   `json:"offset_ms"`
+	MaxErrorMS *float64   `json:"max_error_ms"`
+	LastSyncAt *time.Time `json:"last_sync_at"`
+	SampledAt  time.Time  `json:"sampled_at"`
 }
 
 type ComponentDrops struct {

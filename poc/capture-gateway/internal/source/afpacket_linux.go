@@ -62,6 +62,7 @@ type afPacketStream struct {
 
 	totalPackets uint64
 	totalDrops   uint64
+	delivered    uint64
 	statsKnown   bool
 }
 
@@ -132,6 +133,9 @@ func (s *afPacketStream) Next(ctx context.Context) (feed.Frame, error) {
 		if len(s.pending) > 0 {
 			frame := s.pending[0]
 			s.pending = s.pending[1:]
+			s.mu.Lock()
+			s.delivered++
+			s.mu.Unlock()
 			return frame, nil
 		}
 		offset := s.nextBlock * s.blockSize
@@ -160,15 +164,23 @@ func (s *afPacketStream) Next(ctx context.Context) (feed.Frame, error) {
 }
 
 func (s *afPacketStream) Stats() StreamStats {
+	// Refresh on every observation so Metrics() and the periodic sampler see
+	// drops that happened since the last call. PACKET_STATISTICS is get-and-
+	// clear, so refreshStats accumulates deltas.
+	s.refreshStats()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if !s.statsKnown {
 		return StreamStats{}
 	}
 	return StreamStats{
-		Packets: s.totalPackets,
-		Drops:   s.totalDrops,
-		Known:   true,
+		// tp_packets/tp_drops are source-observed ring counters, not upstream
+		// offered. Live capture must expose n_sent as null.
+		Delivered:      s.delivered,
+		Drops:          s.totalDrops,
+		Known:          true,
+		OfferedKnown:   false,
+		DeliveredKnown: true,
 	}
 }
 

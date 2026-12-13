@@ -9,9 +9,17 @@ import (
 // StreamStats is an optional interface implemented by sources that can expose
 // kernel-side capture counters. Unknown counters stay unknown rather than zero.
 type StreamStats struct {
-	Packets uint64
-	Drops   uint64
-	Known   bool
+	// Offered is a source-declared injection count. It is only meaningful when
+	// OfferedKnown is true. AF_PACKET cannot expose upstream offered frames.
+	Offered uint64
+	// Delivered is the number of frames actually handed to the gateway by the
+	// source stream.
+	Delivered uint64
+	// Drops is the source-side drop counter (for AF_PACKET: tp_drops).
+	Drops          uint64
+	Known          bool
+	OfferedKnown   bool
+	DeliveredKnown bool
 }
 
 type StatsStream interface {
