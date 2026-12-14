@@ -33,8 +33,10 @@ def assert_no_pax_extensions(archive_path: Path) -> None:
     extended_types = {tarfile.XHDTYPE, tarfile.XGLTYPE, tarfile.GNUTYPE_LONGNAME, tarfile.GNUTYPE_LONGLINK}
     with tarfile.open(archive_path, mode="r:gz") as archive:
         for member in archive.getmembers():
-            if member.type in extended_types or member.type != tarfile.REGTYPE or member.pax_headers:
+            if member.type in extended_types or member.pax_headers:
                 raise RuntimeError(f"contract fixture requires a PAX extended header for {member.name!r}")
+            if member.type != tarfile.REGTYPE:
+                raise RuntimeError(f"contract fixture only permits regular file members: {member.name!r}")
 
 
 def uncompressed_tar_metadata(path: Path) -> tuple[str, int]:

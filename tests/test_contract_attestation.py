@@ -11,7 +11,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from scripts.ci.contract_archive import assert_packager_runtime, uncompressed_tar_metadata
+from scripts.ci.contract_archive import assert_no_pax_extensions, assert_packager_runtime, uncompressed_tar_metadata
 from scripts.ci.contract_limitations import normalize_limitations
 from scripts.ci.create_contract_fixture import _write_fixture_archive
 from scripts.ci.update_m1_evidence import update_evidence
@@ -349,6 +349,16 @@ class ContractAttestationTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "requires a PAX extended header"):
                 _write_fixture_archive([("x" * 120, payload)], output)
             self.assertFalse(output.exists())
+
+    def test_fixture_packager_rejects_non_regular_members(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            archive_path = Path(temporary) / "directory.tar.gz"
+            with tarfile.open(archive_path, mode="w:gz", format=tarfile.PAX_FORMAT) as archive:
+                member = tarfile.TarInfo("directory")
+                member.type = tarfile.DIRTYPE
+                archive.addfile(member)
+            with self.assertRaisesRegex(RuntimeError, "only permits regular file members"):
+                assert_no_pax_extensions(archive_path)
 
 
 if __name__ == "__main__":
