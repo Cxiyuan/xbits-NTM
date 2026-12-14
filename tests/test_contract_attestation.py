@@ -16,6 +16,8 @@ from xbits_ntm.contracts import DEFAULT_CONTRACT_PIN_PATH, build_contract_manife
 ROOT = Path(__file__).resolve().parents[1]
 ARCHIVE = ROOT / "tests/fixtures/item63-contracts-v0.1.tar.gz"
 ATTESTATION = ROOT / "tests/fixtures/item63-contract-attestation.json"
+TAR_DIGEST = "3a53edbf2fc6e65bfdbdd58de774b39de59dcd24c8f99c303814f080cc331ea2"
+TAR_SIZE = 798720
 
 
 class ContractAttestationTests(unittest.TestCase):
@@ -108,9 +110,33 @@ class ContractAttestationTests(unittest.TestCase):
             digest = verify_contract_package(ARCHIVE, DEFAULT_CONTRACT_PIN_PATH, path)
         self.assertEqual(digest, "f75e4c4aec4485f5c012402366eb6a4098e825c4d8d487d814038d35e0c7e583")
 
+    def test_attestation_binds_the_uncompressed_tar_stream(self) -> None:
+        attestation = json.loads(ATTESTATION.read_text(encoding="utf-8"))
+        self.assertEqual(attestation["contract_archive_tar_sha256"], TAR_DIGEST)
+        self.assertEqual(attestation["contract_archive_tar_size"], TAR_SIZE)
+
     def test_resolved_limitation_requires_an_evidence_pointer(self) -> None:
         limitations = self._limitations()
         limitations[0]["status"] = "resolved"
+        with self.assertRaisesRegex(ValueError, "must contain an Evidence: path"):
+            normalize_limitations(limitations, label="test limitations")
+
+    def test_resolved_evidence_pointer_allows_wrappers_and_trailing_punctuation(self) -> None:
+        for pointer in (
+            "<https://example.invalid/evidence/item63>",
+            '"local-docs/research/evidence.json"',
+            "'tests/fixtures/item63-contract-attestation.json',",
+        ):
+            with self.subTest(pointer=pointer):
+                limitations = self._limitations()
+                limitations[0]["status"] = "resolved"
+                limitations[0]["detail"] = f"Resolution complete. Evidence: {pointer}"
+                self.assertEqual(normalize_limitations(limitations, label="test limitations"), limitations)
+
+    def test_resolved_limitation_rejects_no_evidence_language(self) -> None:
+        limitations = self._limitations()
+        limitations[0]["status"] = "resolved"
+        limitations[0]["detail"] = "No evidence was produced. Evidence: https://example.invalid/item63"
         with self.assertRaisesRegex(ValueError, "must contain an Evidence: path"):
             normalize_limitations(limitations, label="test limitations")
 
@@ -140,8 +166,16 @@ class ContractAttestationTests(unittest.TestCase):
                 attestation=attestation,
                 commit=None,
             )
+            generated_evidence = json.loads(evidence.read_text(encoding="utf-8"))
             attested = json.loads(attestation.read_text(encoding="utf-8"))
         self.assertEqual(attested["limitations"], limitations)
+        for document in (generated_evidence, attested):
+            for version_key in (
+                "packager_python_version",
+                "packager_zlib_compile_version",
+                "packager_zlib_runtime_version",
+            ):
+                self.assertNotIn(version_key, document)
 
     def test_evidence_generator_rejects_generated_types_bundle_drift(self) -> None:
         limitations = self._limitations()
@@ -166,6 +200,24 @@ class ContractAttestationTests(unittest.TestCase):
                     attestation=attestation,
                     commit=None,
                 )
+
+    def test_verifier_rejects_uncompressed_tar_digest_drift(self) -> None:
+        attestation = json.loads(ATTESTATION.read_text(encoding="utf-8"))
+        attestation["contract_archive_tar_sha256"] = "0" * 64
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "attestation.json"
+            path.write_text(json.dumps(attestation), encoding="utf-8")
+            with self.assertRaisesRegex(RuntimeError, "uncompressed tar digest differs"):
+                verify_contract_package(ARCHIVE, DEFAULT_CONTRACT_PIN_PATH, path)
+
+    def test_verifier_rejects_uncompressed_tar_size_drift(self) -> None:
+        attestation = json.loads(ATTESTATION.read_text(encoding="utf-8"))
+        attestation["contract_archive_tar_size"] = TAR_SIZE + 1
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "attestation.json"
+            path.write_text(json.dumps(attestation), encoding="utf-8")
+            with self.assertRaisesRegex(RuntimeError, "uncompressed tar size differs"):
+                verify_contract_package(ARCHIVE, DEFAULT_CONTRACT_PIN_PATH, path)
 
 
 if __name__ == "__main__":

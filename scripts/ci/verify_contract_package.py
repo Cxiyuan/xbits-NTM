@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import gzip
 import hashlib
 import json
 import tarfile
@@ -20,6 +21,16 @@ from xbits_ntm.contracts import DEFAULT_CONTRACT_PIN_PATH, build_contract_manife
 
 def _sha256(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def _uncompressed_tar_metadata(path: Path) -> tuple[str, int]:
+    digest = hashlib.sha256()
+    size = 0
+    with gzip.open(path, mode="rb") as stream:
+        while chunk := stream.read(1024 * 1024):
+            digest.update(chunk)
+            size += len(chunk)
+    return digest.hexdigest(), size
 
 
 def _require(condition: bool, message: str) -> None:
@@ -48,6 +59,9 @@ def _verify_attestation(archive_path: Path, pin_path: Path, attestation_path: Pa
     _require(attestation.get("bundle_sha256") == pin.get("bundle_sha256") == manifest.get("bundle_sha256"), "attestation bundle digest differs from pin or archive")
     _require(attestation.get("pin_sha256") == _sha256(pin_path), "attestation pin digest differs from the contract pin")
     _require(attestation.get("archive_sha256") == _sha256(archive_path), "attestation archive digest differs from the CI archive")
+    tar_sha256, tar_size = _uncompressed_tar_metadata(archive_path)
+    _require(attestation.get("contract_archive_tar_sha256") == tar_sha256, "attestation uncompressed tar digest differs from the CI archive")
+    _require(attestation.get("contract_archive_tar_size") == tar_size, "attestation uncompressed tar size differs from the CI archive")
     _require(attestation.get("sha256sums_sha256") == pin.get("sums_sha256") == manifest.get("sha256sums_sha256"), "attestation SHA256SUMS digest differs from pin or archive")
     with tarfile.open(archive_path, mode="r:gz") as archive:
         member_count = len(archive.getmembers())

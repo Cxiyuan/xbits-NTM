@@ -6,6 +6,8 @@
   },
   "archive_sha256": "ab208b373f16a398c9c5a30060812a8b5e744efa9c351b15583c2c82c31f0bf8",
   "bundle_sha256": "f75e4c4aec4485f5c012402366eb6a4098e825c4d8d487d814038d35e0c7e583",
+  "contract_archive_tar_sha256": "3a53edbf2fc6e65bfdbdd58de774b39de59dcd24c8f99c303814f080cc331ea2",
+  "contract_archive_tar_size": 798720,
   "frozen_artifacts": {
     "ground_truth": {
       "logical_name": "artifacts/gt-expected-133.json",
