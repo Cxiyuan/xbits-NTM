@@ -119,5 +119,118 @@
       "designOffset": 20,
       "designOffsetNote": "Measured gap 20.0px from the wrapper's right edge to the viewport right edge. Arco's own stylesheet positions the top-right notification wrapper at right: 20px and top: 20px, so this is the component default."
     }
-  ]
+  ],
+  "tableProbe": {
+    "$comment": "Single source for the strict-CSP table PoC: deterministic row/page counts, the 960px table viewport with a 240px virtual scroll viewport, every explicit column width, the right-pinned column, the checkpoint offsets and the expected pages. The probe page and test-csp.mjs both read this object, so no width, offset or row window is duplicated.",
+    "rowCount": 250,
+    "pageSize": 50,
+    "rowIdPrefix": "R",
+    "tokenSeparator": "-",
+    "viewportWidth": 960,
+    "viewportHeight": 240,
+    "scrollX": 1520,
+    "selectionColumnWidth": 60,
+    "widthTolerancePx": 1,
+    "fixedRightColumnKey": "c12",
+    "horizontalOffsets": [
+      0,
+      "max/2",
+      "max"
+    ],
+    "verticalOffsets": [
+      0,
+      400,
+      1000,
+      1800,
+      "max"
+    ],
+    "expectedPages": [
+      {
+        "page": 1,
+        "first": "R0001",
+        "last": "R0050"
+      },
+      {
+        "page": 2,
+        "first": "R0051",
+        "last": "R0100"
+      }
+    ],
+    "selectionTimeline": [
+      [],
+      [
+        "R0002"
+      ],
+      [],
+      [
+        "R0002"
+      ],
+      [],
+      [
+        "R0052"
+      ]
+    ],
+    "columns": [
+      {
+        "key": "c01",
+        "title": "C01",
+        "width": 80
+      },
+      {
+        "key": "c02",
+        "title": "C02",
+        "width": 120
+      },
+      {
+        "key": "c03",
+        "title": "C03",
+        "width": 140
+      },
+      {
+        "key": "c04",
+        "title": "C04",
+        "width": 120
+      },
+      {
+        "key": "c05",
+        "title": "C05",
+        "width": 100
+      },
+      {
+        "key": "c06",
+        "title": "C06",
+        "width": 100
+      },
+      {
+        "key": "c07",
+        "title": "C07",
+        "width": 160
+      },
+      {
+        "key": "c08",
+        "title": "C08",
+        "width": 120
+      },
+      {
+        "key": "c09",
+        "title": "C09",
+        "width": 140
+      },
+      {
+        "key": "c10",
+        "title": "C10",
+        "width": 100
+      },
+      {
+        "key": "c11",
+        "title": "C11",
+        "width": 120
+      },
+      {
+        "key": "c12",
+        "title": "C12",
+        "width": 160
+      }
+    ]
+  }
 }

@@ -1,5 +1,5 @@
 /*
- * Test-only layout for the strict-CSP overlay probe. Kept out of the packaged
+ * Test-only layout for the strict-CSP probe. Kept out of the packaged
  * stylesheet: only `vite.csp-probe.config.ts` imports it.
  */
 .csp-probe {
@@ -9,4 +9,43 @@
   flex-direction: column;
   align-items: flex-start;
   gap: 16px;
+}
+
+/*
+ * Strict-CSP table probe: a 960 CSS px viewport, a 240 CSS px virtual scroll
+ * viewport declared by `scroll.y`, and content wider than the viewport so the
+ * header and virtualized body must scroll horizontally while C12 stays pinned.
+ */
+.csp-probe__table-section {
+  box-sizing: border-box;
+  display: flex;
+  width: 960px;
+  padding: 0;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.csp-probe__table {
+  width: 960px;
+}
+
+.csp-probe__table-status,
+.csp-probe__form-values,
+.csp-probe__submit-status {
+  font-family: monospace;
+  font-variant-numeric: tabular-nums;
+  white-space: pre;
+}
+
+.csp-probe__form-row {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+}
+
+.csp-probe__submit-harness {
+  box-sizing: border-box;
+  width: 480px;
+  padding: 0 32px 32px;
 }

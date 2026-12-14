@@ -10,6 +10,14 @@ describe('StateBadge', () => {
     expect(badge.className).toContain('state-badge--critical');
   });
 
+  it('keeps a critical state visible outside a tooltip', () => {
+    render(<StateBadge state="DEGRADED" />);
+    const badge = screen.getByText('DEGRADED');
+    expect(badge).toBeVisible();
+    expect(badge.closest('[role="tooltip"]')).toBeNull();
+    expect(badge).not.toHaveAttribute('aria-hidden');
+  });
+
   it('treats healthy states as normal', () => {
     render(<StateBadge state="RUNNING" />);
     expect(screen.getByText('RUNNING')).toHaveAttribute('data-severity', 'normal');

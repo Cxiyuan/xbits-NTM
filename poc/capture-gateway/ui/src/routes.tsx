@@ -3,15 +3,13 @@ import { LOGIN_ROUTE } from './auth/returnTo';
 import { AppShell } from './components/AppShell';
 import { RequireSession } from './components/RequireSession';
 import { LoginPage } from './pages/LoginPage';
-import {
-  CapturePage,
-  FeedsPage,
-  FiltersPage,
-  MetricsPage,
-  NotFoundPage,
-  OverviewPage,
-  RecordingsPage,
-} from './pages/PlaceholderPages';
+import { CapturePage } from './pages/CapturePage';
+import { FeedsPage } from './pages/FeedsPage';
+import { FiltersPage } from './pages/FiltersPage';
+import { MetricsPage } from './pages/MetricsPage';
+import { NotFoundPage } from './pages/NotFoundPage';
+import { OverviewPage } from './pages/OverviewPage';
+import { RecordingsPage } from './pages/RecordingsPage';
 
 /**
  * `/ui/` overview, `/ui/capture`, `/ui/filters`, `/ui/recordings`,

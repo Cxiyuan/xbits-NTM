@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-/* global window, document, getComputedStyle, location, HTMLElement */
+/* global window, document, getComputedStyle, location, HTMLElement, HTMLInputElement, requestAnimationFrame */
 /**
  * Verify the built UI under the production CSP.
  *
@@ -31,8 +31,9 @@
  */
 import { createServer } from 'node:http';
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { readFile, stat, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import process from 'node:process';
 import puppeteer from 'puppeteer-core';
@@ -56,6 +57,7 @@ const VIEWPORT_HEIGHT = 800;
 const OVERLAY_CONTRACT = JSON.parse(
   readFileSync(path.join(UI_ROOT, 'overlay-contract.json'), 'utf8'),
 );
+const TABLE_PROBE = OVERLAY_CONTRACT.tableProbe;
 const OFFSET_TOLERANCE = OVERLAY_CONTRACT.tolerancePx;
 // The shared table value also bounds the viewport containment check.
 const RECT_TOLERANCE = OFFSET_TOLERANCE;
@@ -107,6 +109,7 @@ const SESSION_PAYLOAD = {
 };
 
 const failures = [];
+let passCount = 0;
 
 /**
  * Nothing is allowed to violate the policy: `style-src-attr 'none'`,
@@ -167,6 +170,7 @@ function fail(message) {
 }
 
 function pass(message) {
+  passCount += 1;
   console.log(`test:csp: PASS ${message}`);
 }
 
@@ -1006,6 +1010,546 @@ async function runStyleAttrProbe(browser, origin) {
   return result;
 }
 
+const TABLE_TOLERANCE = TABLE_PROBE.widthTolerancePx;
+const EVIDENCE_DIR = path.join(UI_ROOT, 'csp-probe-evidence');
+
+function tableTokenFor(rowId, columnKey) {
+  return `${rowId}${TABLE_PROBE.tokenSeparator}C${columnKey.slice(1)}`;
+}
+
+function resolveOffset(spec, maximum) {
+  if (spec === 'max') {
+    return maximum;
+  }
+  if (spec === 'max/2') {
+    return Math.floor(maximum / 2);
+  }
+  return spec;
+}
+
+async function twoAnimationFrames(page) {
+  await page.evaluate(
+    () =>
+      new Promise((resolve) => {
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve(undefined)));
+      }),
+  );
+}
+
+async function tableScrollTargets(page) {
+  return page.evaluate(() => {
+    const body = document.querySelector('[data-testid="table-body-scroll"]');
+    if (!(body instanceof HTMLElement)) {
+      return null;
+    }
+    return {
+      maxLeft: body.scrollWidth - body.clientWidth,
+      maxTop: body.scrollHeight - body.clientHeight,
+    };
+  });
+}
+
+async function setTableScroll(page, left, top) {
+  await page.evaluate(
+    ({ nextLeft, nextTop }) => {
+      const body = document.querySelector('[data-testid="table-body-scroll"]');
+      if (!(body instanceof HTMLElement)) {
+        throw new Error('table body scroll container is missing');
+      }
+      body.scrollLeft = nextLeft;
+      body.scrollTop = nextTop;
+    },
+    { nextLeft: left, nextTop: top },
+  );
+  await page.waitForFunction(
+    ({ nextLeft, nextTop }) => {
+      const body = document.querySelector('[data-testid="table-body-scroll"]');
+      const header = document.querySelector('[data-testid="table-header-scroll"]');
+      if (!(body instanceof HTMLElement) || !(header instanceof HTMLElement)) {
+        return false;
+      }
+      return (
+        Math.abs(body.scrollLeft - nextLeft) <= 1 &&
+        Math.abs(body.scrollTop - nextTop) <= 1 &&
+        Math.abs(header.scrollLeft - body.scrollLeft) <= 1
+      );
+    },
+    { timeout: 15_000 },
+    { nextLeft: left, nextTop: top },
+  );
+  await twoAnimationFrames(page);
+  await sleep(150);
+}
+
+async function waitForFirstMountedRowChange(page, previousRowId) {
+  if (previousRowId === null) {
+    return;
+  }
+  await page
+    .waitForFunction(
+      (previousId) => {
+        const row = document.querySelector('[data-testid="dt-row"]');
+        return row !== null && row.getAttribute('data-row-key') !== previousId;
+      },
+      { timeout: 15_000 },
+      previousRowId,
+    )
+    .catch(() => null);
+  await twoAnimationFrames(page);
+  await sleep(100);
+}
+
+/**
+ * Read the table probe's real geometry without depending on a component class
+ * name: header cells and rows carry test ids, and each row's children are in
+ * column order (selection cell first, then the 12 declared columns).
+ */
+async function readTableProbe(page) {
+  return page.evaluate(
+    ({ columns }) => {
+      const rectOf = (element) => {
+        const rect = element.getBoundingClientRect();
+        return {
+          left: rect.left,
+          top: rect.top,
+          right: rect.right,
+          bottom: rect.bottom,
+          width: rect.width,
+          height: rect.height,
+        };
+      };
+      const root = document.querySelector('[data-testid="table-probe"]');
+      const body = document.querySelector('[data-testid="table-body-scroll"]');
+      if (!(root instanceof HTMLElement) || !(body instanceof HTMLElement)) {
+        return null;
+      }
+      const headerScroll = document.querySelector('[data-testid="table-header-scroll"]');
+      const headers = columns.map((column) => {
+        const element = document.querySelector(`[data-testid="dt-header-${column.key}"]`);
+        return element === null ? null : { key: column.key, ...rectOf(element) };
+      });
+      const rows = [...document.querySelectorAll('[data-testid="dt-row"]')].map((row) => {
+        const cells = [...row.children].map((cell) => ({
+          ...rectOf(cell),
+          text: (cell.textContent ?? '').trim(),
+          style: cell.getAttribute('style'),
+        }));
+        const dataCells = cells.slice(1);
+        return {
+          id: row.getAttribute('data-row-key'),
+          ...rectOf(row),
+          cells,
+          dataCells,
+          tokens: dataCells.map((cell) => cell.text),
+        };
+      });
+      const selectedKeys = document.querySelector('[data-testid="selected-keys"]');
+      const selectedCount = document.querySelector('[data-testid="selected-count"]');
+      return {
+        styleCount: document.querySelectorAll('style').length,
+        styleAttrCount: document.querySelectorAll('[style]').length,
+        violations: Array.isArray(window.__cspViolations) ? window.__cspViolations : [],
+        root: rectOf(root),
+        body: {
+          ...rectOf(body),
+          scrollLeft: body.scrollLeft,
+          scrollTop: body.scrollTop,
+          scrollWidth: body.scrollWidth,
+          scrollHeight: body.scrollHeight,
+          clientWidth: body.clientWidth,
+          clientHeight: body.clientHeight,
+        },
+        headerScrollLeft: headerScroll === null ? null : headerScroll.scrollLeft,
+        headers,
+        rows,
+        selectedKeys: selectedKeys === null ? null : (selectedKeys.textContent ?? '').trim(),
+        selectedCount: selectedCount === null ? null : (selectedCount.textContent ?? '').trim(),
+      };
+    },
+    { columns: TABLE_PROBE.columns },
+  );
+}
+
+function assertTableCheckpoint(label, state) {
+  const headerWidthIssues = [];
+  const cellWidthIssues = [];
+  const alignmentIssues = [];
+  for (const [columnIndex, column] of TABLE_PROBE.columns.entries()) {
+    const header = state.headers[columnIndex];
+    if (header === null || header === undefined) {
+      headerWidthIssues.push({ column: column.key, missing: true });
+      continue;
+    }
+    if (Math.abs(header.width - column.width) > TABLE_TOLERANCE) {
+      headerWidthIssues.push({
+        column: column.key,
+        declared: column.width,
+        header: header.width,
+      });
+    }
+    for (const row of state.rows) {
+      const cell = row.dataCells[columnIndex];
+      if (cell === undefined) {
+        cellWidthIssues.push({ row: row.id, column: column.key, missing: true });
+        continue;
+      }
+      if (Math.abs(cell.width - column.width) > TABLE_TOLERANCE) {
+        cellWidthIssues.push({
+          row: row.id,
+          column: column.key,
+          declared: column.width,
+          body: cell.width,
+        });
+      }
+      if (
+        Math.abs(cell.left - header.left) > TABLE_TOLERANCE ||
+        Math.abs(cell.right - header.right) > TABLE_TOLERANCE
+      ) {
+        alignmentIssues.push({
+          row: row.id,
+          column: column.key,
+          header: [header.left, header.right],
+          body: [cell.left, cell.right],
+        });
+      }
+    }
+  }
+
+  const fixedIndex = TABLE_PROBE.columns.findIndex(
+    (column) => column.key === TABLE_PROBE.fixedRightColumnKey,
+  );
+  const fixedHeader = state.headers[fixedIndex];
+  const fixedPinIssues = [];
+  if (fixedHeader === null || fixedHeader === undefined) {
+    fixedPinIssues.push({ missing: 'header' });
+  } else if (Math.abs(fixedHeader.right - state.root.right) > TABLE_TOLERANCE) {
+    fixedPinIssues.push({ target: 'header', right: fixedHeader.right, viewport: state.root.right });
+  }
+  for (const row of state.rows) {
+    const cell = row.dataCells[fixedIndex];
+    if (cell === undefined) {
+      fixedPinIssues.push({ row: row.id, missing: true });
+    } else if (Math.abs(cell.right - state.root.right) > TABLE_TOLERANCE) {
+      fixedPinIssues.push({ row: row.id, right: cell.right, viewport: state.root.right });
+    }
+  }
+
+  const tokenIssues = [];
+  for (const row of state.rows) {
+    const expected = TABLE_PROBE.columns.map((column) => tableTokenFor(row.id, column.key));
+    if (row.tokens.length !== expected.length) {
+      tokenIssues.push({ row: row.id, count: row.tokens.length, tokens: row.tokens });
+      continue;
+    }
+    if (
+      new Set(row.tokens).size !== expected.length ||
+      !expected.every((token) => row.tokens.includes(token))
+    ) {
+      tokenIssues.push({ row: row.id, tokens: row.tokens, expected });
+    }
+  }
+  const rowIds = state.rows.map((row) => row.id);
+  if (new Set(rowIds).size !== rowIds.length) {
+    tokenIssues.push({ duplicateRows: rowIds });
+  }
+
+  const firstRow = state.rows[0]?.id ?? null;
+  const lastRow = state.rows.at(-1)?.id ?? null;
+  const report = {
+    label,
+    scroll_left: state.body.scrollLeft,
+    scroll_top: state.body.scrollTop,
+    header_scroll_left: state.headerScrollLeft,
+    viewport_width: TABLE_PROBE.viewportWidth,
+    root: state.root,
+    body: state.body,
+    mounted_rows: state.rows.length,
+    first_row: firstRow,
+    last_row: lastRow,
+    rows: state.rows.map((row) => ({
+      id: row.id,
+      rect: {
+        left: row.left,
+        top: row.top,
+        right: row.right,
+        bottom: row.bottom,
+        width: row.width,
+        height: row.height,
+      },
+      tokens: row.tokens,
+      cells: row.dataCells.map((cell) => ({
+        left: cell.left,
+        top: cell.top,
+        right: cell.right,
+        bottom: cell.bottom,
+        width: cell.width,
+        height: cell.height,
+        text: cell.text,
+      })),
+    })),
+    headers: state.headers,
+    c12: {
+      header: fixedHeader ?? null,
+      bodies: state.rows.map((row) => row.dataCells[fixedIndex] ?? null),
+    },
+    style_count: state.styleCount,
+    style_attr_count: state.styleAttrCount,
+    violations: state.violations,
+  };
+
+  if (headerWidthIssues.length === 0 && cellWidthIssues.length === 0) {
+    pass(
+      `${label}: all ${TABLE_PROBE.columns.length} declared widths match header and body ` +
+        `within ${TABLE_TOLERANCE}px`,
+    );
+  } else {
+    fail(
+      `${label}: declared-width mismatch: header=${JSON.stringify(headerWidthIssues)} ` +
+        `body=${JSON.stringify(cellWidthIssues)}`,
+    );
+  }
+  if (alignmentIssues.length === 0) {
+    pass(
+      `${label}: ${TABLE_PROBE.columns.length}/${TABLE_PROBE.columns.length} header/body ` +
+        `boundary pairs align within ${TABLE_TOLERANCE}px across ${state.rows.length} row(s)`,
+    );
+  } else {
+    fail(`${label}: header/body misalignment: ${JSON.stringify(alignmentIssues)}`);
+  }
+  if (fixedPinIssues.length === 0) {
+    pass(
+      `${label}: ${TABLE_PROBE.fixedRightColumnKey.toUpperCase()} stays at the table viewport ` +
+        `right edge (viewport right ${state.root.right.toFixed(2)}px, tolerance ${TABLE_TOLERANCE}px)`,
+    );
+  } else {
+    fail(
+      `${label}: ${TABLE_PROBE.fixedRightColumnKey.toUpperCase()} left the viewport right edge: ` +
+        JSON.stringify(fixedPinIssues),
+    );
+  }
+  if (state.rows.length > 0 && state.rows.length < TABLE_PROBE.pageSize) {
+    pass(
+      `${label}: mounted rows ${state.rows.length} < page size ${TABLE_PROBE.pageSize}`,
+    );
+  } else {
+    fail(
+      `${label}: mounted rows ${state.rows.length} are not fewer than the page size ` +
+        `${TABLE_PROBE.pageSize}`,
+    );
+  }
+  if (tokenIssues.length === 0) {
+    pass(
+      `${label}: ${state.rows.length} mounted row(s) carry 12 unique ` +
+        `${TABLE_PROBE.rowIdPrefix}xxxx-C01..C12 tokens bound to their own row id`,
+    );
+  } else {
+    fail(`${label}: row token defects: ${JSON.stringify(tokenIssues)}`);
+  }
+  return report;
+}
+
+async function readSelectionState(page) {
+  return page.evaluate(() => {
+    const checkedRows = [...document.querySelectorAll('[data-testid="dt-row"]')]
+      .filter((row) => row.querySelector('input[type="checkbox"]')?.checked)
+      .map((row) => row.getAttribute('data-row-key'));
+    const keysText =
+      document.querySelector('[data-testid="selected-keys"]')?.textContent ?? '[]';
+    const countText =
+      document.querySelector('[data-testid="selected-count"]')?.textContent ?? '';
+    let keys;
+    try {
+      keys = JSON.parse(keysText);
+    } catch {
+      keys = null;
+    }
+    return { keys, keysText, count: Number(countText), checkedRows };
+  });
+}
+
+async function clickRowCheckbox(page, rowId) {
+  const clicked = await page.evaluate((targetRowId) => {
+    const row = document.querySelector(
+      `[data-testid="dt-row"][data-row-key="${targetRowId}"]`,
+    );
+    const checkbox = row?.querySelector('input[type="checkbox"]');
+    if (!(checkbox instanceof HTMLInputElement)) {
+      return false;
+    }
+    checkbox.click();
+    return true;
+  }, rowId);
+  if (!clicked) {
+    fail(`table row ${rowId} has no checkbox to select`);
+    return false;
+  }
+  return true;
+}
+
+async function waitForSelection(page, expectedKeys) {
+  await page
+    .waitForFunction(
+      (expected) =>
+        document.querySelector('[data-testid="selected-keys"]')?.textContent === expected,
+      { timeout: 15_000 },
+      JSON.stringify(expectedKeys),
+    )
+    .catch(() => null);
+  await twoAnimationFrames(page);
+  await sleep(120);
+}
+
+function sameKeys(left, right) {
+  return (
+    Array.isArray(left) &&
+    left.length === right.length &&
+    left.every((key, index) => key === right[index])
+  );
+}
+
+async function readFormListState(page) {
+  return page.evaluate(() => {
+    const rectOf = (element) => {
+      const rect = element.getBoundingClientRect();
+      const computed = getComputedStyle(element);
+      return {
+        width: rect.width,
+        height: rect.height,
+        visible:
+          rect.width > 0 &&
+          rect.height > 0 &&
+          computed.display !== 'none' &&
+          computed.visibility !== 'hidden' &&
+          computed.opacity !== '0',
+      };
+    };
+    const inputs = [...document.querySelectorAll('.csp-probe__form input')];
+    const valuesText =
+      document.querySelector('[data-testid="form-list-values"]')?.textContent ?? '';
+    let values;
+    try {
+      values = JSON.parse(valuesText);
+    } catch {
+      values = null;
+    }
+    const alerts = [...document.querySelectorAll('[role="alert"]')]
+      .map((element) => ({
+        text: (element.textContent ?? '').trim(),
+        ...rectOf(element),
+      }))
+      .filter((alert) => alert.text === 'Row name is required');
+    return {
+      inputValues: inputs.map((input) => input.value),
+      values,
+      valuesText,
+      alerts,
+    };
+  });
+}
+
+async function readSubmitHarnessState(page) {
+  return page.evaluate(() => {
+    const rectOf = (element) => {
+      const rect = element.getBoundingClientRect();
+      const computed = getComputedStyle(element);
+      return {
+        width: rect.width,
+        height: rect.height,
+        visible:
+          rect.width > 0 &&
+          rect.height > 0 &&
+          computed.display !== 'none' &&
+          computed.visibility !== 'hidden' &&
+          computed.opacity !== '0',
+      };
+    };
+    const input = document.querySelector('[data-testid="submit-name"]');
+    const error = document.querySelector('[data-testid="submit-name-error"]');
+    const describedBy = input?.getAttribute('aria-describedby') ?? null;
+    const referenced = describedBy === null ? null : document.getElementById(describedBy);
+    const callbackCount = Number(
+      document.querySelector('[data-testid="submit-callback-count"]')?.textContent ?? 'NaN',
+    );
+    const callbackValue =
+      document.querySelector('[data-testid="submit-callback-value"]')?.textContent ?? '';
+    const alerts = [...document.querySelectorAll('[role="alert"]')].filter(
+      (element) => (element.textContent ?? '').trim() === 'Name is required',
+    );
+    return {
+      inputValue: input instanceof HTMLInputElement ? input.value : null,
+      callbackCount,
+      callbackValue,
+      error:
+        error instanceof HTMLElement
+          ? {
+              text: (error.textContent ?? '').trim(),
+              role: error.getAttribute('role'),
+              ...rectOf(error),
+            }
+          : null,
+      describedBy,
+      referenceMatches: referenced === error,
+      alertCount: alerts.length,
+      visibleAlertCount: alerts.filter((element) => {
+        const box = rectOf(element);
+        return box.visible;
+      }).length,
+    };
+  });
+}
+
+async function captureElement(page, selector, name) {
+  const element = await page.$(selector);
+  if (element === null) {
+    return null;
+  }
+  const target = path.join(EVIDENCE_DIR, name);
+  await mkdir(path.dirname(target), { recursive: true });
+  await element.screenshot({ path: target });
+  const data = await readFile(target);
+  return {
+    path: path.relative(UI_ROOT, target),
+    bytes: data.length,
+    sha256: createHash('sha256').update(data).digest('hex'),
+  };
+}
+
+async function writeEvidenceFile(relativeName, content) {
+  const target = path.join(EVIDENCE_DIR, relativeName);
+  await mkdir(path.dirname(target), { recursive: true });
+  await writeFile(target, content);
+  return {
+    path: path.relative(UI_ROOT, target),
+    bytes: Buffer.byteLength(content),
+    sha256: createHash('sha256').update(content).digest('hex'),
+  };
+}
+
+async function collectHarnessSources() {
+  const sources = [
+    'src/csp-probe/main.tsx',
+    'src/components/DataTable.tsx',
+    'src/csp-probe/probe.css',
+    'overlay-contract.json',
+    'scripts/test-csp.mjs',
+  ];
+  const collected = [];
+  for (const source of sources) {
+    const content = await readFile(path.join(UI_ROOT, source));
+    const target = path.join(EVIDENCE_DIR, 'source', source);
+    await mkdir(path.dirname(target), { recursive: true });
+    await writeFile(target, content);
+    collected.push({
+      source,
+      evidence_path: path.relative(UI_ROOT, target),
+      bytes: content.length,
+      sha256: createHash('sha256').update(content).digest('hex'),
+    });
+  }
+  return collected;
+}
+
+
 async function main() {
   const distInfo = await stat(path.join(DIST_DIR, 'index.html')).catch(() => null);
   if (distInfo === null) {
@@ -1138,7 +1682,7 @@ async function main() {
       link.click();
     });
     await page.waitForFunction(
-      () => location.pathname === '/ui/capture' && document.querySelector('.page-placeholder'),
+      () => location.pathname === '/ui/capture' && document.querySelector('.page-layout'),
       { timeout: 15_000 },
     );
     pass('/ui/capture renders the Arco layout shell');
@@ -1192,6 +1736,18 @@ async function main() {
         await probePage.goto(`${probe.origin}/ui/`, { waitUntil: 'networkidle0' });
         await probePage.waitForSelector('.csp-probe', { timeout: 15_000 });
         probeState = await assertNoRuntimeStyles(probePage, 'overlay probe initial load');
+        cspReport.environment = {
+          browser_version: await browser.version(),
+          user_agent: await probePage.evaluate(() => navigator.userAgent),
+          platform: await probePage.evaluate(() => navigator.platform ?? ''),
+          viewport: { width: VIEWPORT_WIDTH, height: VIEWPORT_HEIGHT },
+          tested_at: new Date().toISOString(),
+          run_id: process.env.GITHUB_RUN_ID ?? null,
+          commit: process.env.BUILD_SHA ?? process.env.GITHUB_SHA ?? null,
+          workflow: process.env.GITHUB_WORKFLOW ?? null,
+          job: process.env.GITHUB_JOB ?? null,
+        };
+        const harnessSources = await collectHarnessSources();
 
         // 3a. Select: open through the test-id trigger, locate the popup via
         //     `[role="listbox"]`'s positioned ancestor, and prove the panel is
@@ -1603,6 +2159,949 @@ async function main() {
             );
           }
         }
+
+        // 3j. UI-POC-02: 250 deterministic rows, 12 explicit widths,
+        //     C12 pinned right, pagination, virtualization and controlled
+        //     row selection through the P1 shared DataTable component. Every
+        //     checkpoint waits two animation frames before it is read.
+        const tableInterface = {
+          component: 'DataTable',
+          stability: 'P1 shared DataTable, formal API (10 props, 7 column fields)',
+          props: [
+            {
+              name: 'columns',
+              type: "DataTableProps<T>['columns']",
+              default: '—',
+              required: true,
+            },
+            {
+              name: 'data',
+              type: "DataTableProps<T>['data']",
+              default: '—',
+              required: true,
+            },
+            {
+              name: 'rowKey',
+              type: "DataTableProps<T>['rowKey']",
+              default: "'key'",
+              required: false,
+            },
+            { name: 'loading', type: 'boolean', default: 'false', required: false },
+            {
+              name: 'error',
+              type: 'ApiError | Error | string | null',
+              default: 'null',
+              required: false,
+            },
+            { name: 'empty', type: 'ReactNode', default: '暂无数据', required: false },
+            {
+              name: 'pagination',
+              type: 'DataTablePagination',
+              default: 'undefined',
+              required: false,
+            },
+            {
+              name: 'rowSelection',
+              type: 'DataTableRowSelection',
+              default: 'undefined',
+              required: false,
+            },
+            { name: 'virtualized', type: 'boolean', default: 'false', required: false },
+            {
+              name: 'scroll',
+              type: '{ x?: number | string; y?: number | string }',
+              default: 'undefined',
+              required: false,
+            },
+          ],
+        };
+        const tableReport = {
+          contract: TABLE_PROBE,
+          interface: tableInterface,
+          viewport: null,
+          checkpoints: [],
+          pagination: null,
+          selection: null,
+          console_errors: [],
+          evidence: [],
+        };
+        const probeConsoleErrors = [];
+        probePage.on('console', (message) => {
+          if (message.type() === 'error') {
+            probeConsoleErrors.push(message.text());
+          }
+        });
+
+        await probePage.waitForSelector('[data-testid="table-probe"]', { timeout: 15_000 });
+        await probePage.waitForFunction(
+          () => document.querySelectorAll('[data-testid="dt-row"]').length > 0,
+          { timeout: 15_000 },
+        );
+        await sleep(300);
+        await probePage.evaluate(() => {
+          document
+            .querySelector('[data-testid="table-section"]')
+            ?.scrollIntoView({ block: 'center' });
+        });
+        await twoAnimationFrames(probePage);
+
+        const tableState = await readTableProbe(probePage);
+        if (tableState === null) {
+          fail('UI-POC-02: the table probe did not mount');
+        } else {
+          await assertNoRuntimeStyles(probePage, 'UI-POC-02 table initial mount');
+          const viewportWidthDelta = Math.abs(
+            tableState.root.width - TABLE_PROBE.viewportWidth,
+          );
+          const viewportHeightDelta = Math.abs(
+            tableState.body.height - TABLE_PROBE.viewportHeight,
+          );
+          if (viewportWidthDelta > TABLE_TOLERANCE) {
+            fail(
+              `UI-POC-02 viewport width is ${tableState.root.width.toFixed(2)}px, ` +
+                `declared ${TABLE_PROBE.viewportWidth}px`,
+            );
+          } else {
+            pass(
+              `UI-POC-02 table viewport width ${tableState.root.width.toFixed(2)}px ` +
+                `matches the declared ${TABLE_PROBE.viewportWidth}px`,
+            );
+          }
+          if (viewportHeightDelta > TABLE_TOLERANCE) {
+            fail(
+              `UI-POC-02 virtual scroll viewport height is ` +
+                `${tableState.body.height.toFixed(2)}px, declared ${TABLE_PROBE.viewportHeight}px`,
+            );
+          } else {
+            pass(
+              `UI-POC-02 virtual scroll viewport height ` +
+                `${tableState.body.height.toFixed(2)}px matches the declared ` +
+                `${TABLE_PROBE.viewportHeight}px`,
+            );
+          }
+          if (Math.abs(tableState.body.scrollWidth - TABLE_PROBE.scrollX) > TABLE_TOLERANCE) {
+            fail(
+              `UI-POC-02 horizontal content width is ${tableState.body.scrollWidth}px, ` +
+                `declared ${TABLE_PROBE.scrollX}px`,
+            );
+          } else {
+            pass(
+              `UI-POC-02 horizontal content width ${tableState.body.scrollWidth}px ` +
+                `matches the declared ${TABLE_PROBE.scrollX}px`,
+            );
+          }
+          if (tableState.body.scrollWidth > tableState.body.clientWidth) {
+            pass(
+              `UI-POC-02 table content overflows horizontally: scrollWidth ` +
+                `${tableState.body.scrollWidth} > clientWidth ${tableState.body.clientWidth}`,
+            );
+          } else {
+            fail(
+              `UI-POC-02 table content does not overflow horizontally: scrollWidth ` +
+                `${tableState.body.scrollWidth}, clientWidth ${tableState.body.clientWidth}`,
+            );
+          }
+          if (tableState.body.scrollHeight > tableState.body.clientHeight) {
+            pass(
+              `UI-POC-02 table content overflows vertically: scrollHeight ` +
+                `${tableState.body.scrollHeight} > clientHeight ${tableState.body.clientHeight}`,
+            );
+          } else {
+            fail(
+              `UI-POC-02 table content does not overflow vertically: scrollHeight ` +
+                `${tableState.body.scrollHeight}, clientHeight ${tableState.body.clientHeight}`,
+            );
+          }
+          tableReport.viewport = {
+            declared_width: TABLE_PROBE.viewportWidth,
+            rendered_width: tableState.root.width,
+            declared_height: TABLE_PROBE.viewportHeight,
+            rendered_height: tableState.body.height,
+            declared_scroll_x: TABLE_PROBE.scrollX,
+            rendered_scroll_width: tableState.body.scrollWidth,
+            scroll_height: tableState.body.scrollHeight,
+            client_width: tableState.body.clientWidth,
+            client_height: tableState.body.clientHeight,
+            style_count: tableState.styleCount,
+            style_attr_count: tableState.styleAttrCount,
+            violations: tableState.violations,
+          };
+
+          const mountShot = await captureElement(
+            probePage,
+            '[data-testid="table-section"]',
+            'table-mount.png',
+          );
+          if (mountShot !== null) {
+            tableReport.evidence.push(mountShot);
+          }
+          const mountDom = await probePage.evaluate(
+            () => document.querySelector('[data-testid="table-section"]')?.outerHTML ?? '',
+          );
+          tableReport.evidence.push(await writeEvidenceFile('table-mount.html', mountDom));
+
+          const pageOne = TABLE_PROBE.expectedPages.find((page) => page.page === 1);
+          if (pageOne === undefined) {
+            fail('overlay-contract.json has no expected page 1 window');
+          } else if (tableState.rows[0]?.id === pageOne.first) {
+            pass(
+              `UI-POC-02 page 1 starts at the expected row ${pageOne.first}`,
+            );
+          } else {
+            fail(
+              `UI-POC-02 page 1 starts at ${tableState.rows[0]?.id ?? 'no row'}, ` +
+                `expected ${pageOne.first}`,
+            );
+          }
+
+          let previousVerticalFirst = tableState.rows[0]?.id ?? null;
+          let pageOneBottomLast = null;
+          const targets = await tableScrollTargets(probePage);
+          if (targets === null) {
+            fail('UI-POC-02: the virtual scroll container disappeared');
+          } else {
+            for (const verticalSpec of TABLE_PROBE.verticalOffsets) {
+              const vertical = resolveOffset(verticalSpec, targets.maxTop);
+              let firstAtVertical = null;
+              for (const horizontalSpec of TABLE_PROBE.horizontalOffsets) {
+                const horizontal = resolveOffset(horizontalSpec, targets.maxLeft);
+                await setTableScroll(probePage, horizontal, vertical);
+                if (
+                  horizontalSpec === TABLE_PROBE.horizontalOffsets[0] &&
+                  vertical > 0
+                ) {
+                  await waitForFirstMountedRowChange(probePage, previousVerticalFirst);
+                }
+                const checkpointState = await readTableProbe(probePage);
+                if (checkpointState === null) {
+                  fail(
+                    `UI-POC-02 checkpoint h=${horizontalSpec} v=${verticalSpec}: ` +
+                      'the table disappeared',
+                  );
+                  continue;
+                }
+                const checkpointLabel =
+                  `UI-POC-02 checkpoint h=${horizontalSpec} (${horizontal}px) ` +
+                  `v=${verticalSpec} (${vertical}px)`;
+                const checkpoint = assertTableCheckpoint(checkpointLabel, checkpointState);
+                tableReport.checkpoints.push(checkpoint);
+                firstAtVertical = checkpoint.first_row;
+                if (verticalSpec === 'max' && horizontalSpec === 0) {
+                  pageOneBottomLast = checkpoint.last_row;
+                }
+                if (horizontalSpec === TABLE_PROBE.horizontalOffsets[0]) {
+                  if (vertical > 0 && firstAtVertical === previousVerticalFirst) {
+                    fail(
+                      `${checkpointLabel}: first mounted row did not change after ` +
+                        `vertical scrolling (still ${firstAtVertical})`,
+                    );
+                  } else if (vertical > 0) {
+                    pass(
+                      `${checkpointLabel}: first mounted row changed ` +
+                        `${previousVerticalFirst} -> ${firstAtVertical}`,
+                    );
+                  }
+                  previousVerticalFirst = firstAtVertical;
+                }
+                await assertNoRuntimeStyles(probePage, `${checkpointLabel} style/violation`);
+                if (horizontalSpec === 'max' && verticalSpec === 0) {
+                  const shot = await captureElement(
+                    probePage,
+                    '[data-testid="table-section"]',
+                    'table-horizontal-max.png',
+                  );
+                  if (shot !== null) {
+                    tableReport.evidence.push(shot);
+                  }
+                }
+                if (horizontalSpec === 0 && verticalSpec === 'max') {
+                  const shot = await captureElement(
+                    probePage,
+                    '[data-testid="table-section"]',
+                    'table-vertical-max.png',
+                  );
+                  if (shot !== null) {
+                    tableReport.evidence.push(shot);
+                  }
+                }
+              }
+            }
+
+            if (pageOne === undefined) {
+              // Already reported above.
+            } else if (pageOneBottomLast === pageOne.last) {
+              pass(
+                `UI-POC-02 page 1 vertical bottom ends at the expected row ` +
+                  `${pageOne.last}`,
+              );
+            } else {
+              fail(
+                `UI-POC-02 page 1 vertical bottom ends at ` +
+                  `${pageOneBottomLast ?? 'no row'}, expected ${pageOne.last}`,
+              );
+            }
+          }
+
+          // Reset to the top before driving the controlled selection timeline.
+          await setTableScroll(probePage, 0, 0);
+          await waitForFirstMountedRowChange(probePage, previousVerticalFirst);
+          await assertNoRuntimeStyles(probePage, 'UI-POC-02 before selection');
+
+          const selectionTimeline = [];
+          const selectionSteps = [
+            { label: 'initial', expected: [] },
+            { label: 'select R0002', expected: ['R0002'], click: 'R0002' },
+            { label: 'deselect R0002', expected: [], click: 'R0002' },
+            { label: 'select R0002 again', expected: ['R0002'], click: 'R0002' },
+          ];
+          for (const step of selectionSteps) {
+            if (step.click !== undefined) {
+              const clicked = await clickRowCheckbox(probePage, step.click);
+              if (clicked) {
+                await waitForSelection(probePage, step.expected);
+              }
+            }
+            const selection = await readSelectionState(probePage);
+            const stepState = await assertNoRuntimeStyles(
+              probePage,
+              `UI-POC-02 selection step ${step.label}`,
+            );
+            const keysOk = sameKeys(selection.keys, step.expected);
+            const countOk = selection.count === step.expected.length;
+            const rowsOk = sameKeys(selection.checkedRows, step.expected);
+            if (keysOk && countOk && rowsOk) {
+              pass(
+                `UI-POC-02 selection step ${step.label}: keys ` +
+                  `${JSON.stringify(selection.keys)}, rendered count ${selection.count}, ` +
+                  `checked rows ${JSON.stringify(selection.checkedRows)}`,
+              );
+            } else {
+              fail(
+                `UI-POC-02 selection step ${step.label} drifted: expected ` +
+                  `${JSON.stringify(step.expected)}, keys ${JSON.stringify(selection.keys)}, ` +
+                  `count ${selection.count}, checked rows ` +
+                  `${JSON.stringify(selection.checkedRows)}`,
+              );
+            }
+            selectionTimeline.push({
+              step: step.label,
+              expected: step.expected,
+              rendered_keys: selection.keys,
+              rendered_count: selection.count,
+              checked_rows: selection.checkedRows,
+              style_count: stepState.styleElements.length,
+              violations: stepState.violations,
+            });
+            if (step.label === 'select R0002 again') {
+              const shot = await captureElement(
+                probePage,
+                '[data-testid="table-section"]',
+                'table-selection-R0002.png',
+              );
+              if (shot !== null) {
+                tableReport.evidence.push(shot);
+              }
+            }
+          }
+
+          const pageTwo = TABLE_PROBE.expectedPages.find((page) => page.page === 2);
+          const clickedPageTwo = await probePage.evaluate(() => {
+            const items = [...document.querySelectorAll('[data-testid="table-probe"] li')];
+            const pageTwoItem = items.find(
+              (item) => (item.textContent ?? '').trim() === '2',
+            );
+            if (!(pageTwoItem instanceof HTMLElement)) {
+              return false;
+            }
+            pageTwoItem.click();
+            return true;
+          });
+          if (!clickedPageTwo) {
+            fail('UI-POC-02 pagination has no page 2 control');
+          } else if (pageTwo === undefined) {
+            fail('overlay-contract.json has no expected page 2 window');
+          } else {
+            await probePage
+              .waitForFunction(
+                (expectedFirst) => {
+                  const row = document.querySelector('[data-testid="dt-row"]');
+                  return row?.getAttribute('data-row-key') === expectedFirst;
+                },
+                { timeout: 15_000 },
+                pageTwo.first,
+              )
+              .catch(() => null);
+            await twoAnimationFrames(probePage);
+            await sleep(150);
+            // Arco tweens the body back to the top for 300ms after a page
+            // change; let that finish before driving the vertical offset.
+            await sleep(400);
+            const pageTwoState = await readTableProbe(probePage);
+            const pageTwoSelection = await readSelectionState(probePage);
+            const pageTwoStyleState = await assertNoRuntimeStyles(
+              probePage,
+              'UI-POC-02 after pagination to page 2',
+            );
+            const pageTwoFirst = pageTwoState?.rows[0]?.id ?? null;
+            if (pageTwoFirst === pageTwo.first) {
+              pass(`UI-POC-02 page 2 starts at the expected row ${pageTwo.first}`);
+            } else {
+              fail(
+                `UI-POC-02 page 2 starts at ${pageTwoFirst ?? 'no row'}, ` +
+                  `expected ${pageTwo.first}`,
+              );
+            }
+            if (sameKeys(pageTwoSelection.keys, [])) {
+              pass(
+                'UI-POC-02 page change cleared the controlled selection keys to []',
+              );
+            } else {
+              fail(
+                `UI-POC-02 page change left selected keys ` +
+                  `${JSON.stringify(pageTwoSelection.keys)}`,
+              );
+            }
+            selectionTimeline.push({
+              step: 'page change clears selection',
+              expected: [],
+              rendered_keys: pageTwoSelection.keys,
+              rendered_count: pageTwoSelection.count,
+              checked_rows: pageTwoSelection.checkedRows,
+              style_count: pageTwoStyleState.styleElements.length,
+              violations: pageTwoStyleState.violations,
+            });
+            const pageTwoShot = await captureElement(
+              probePage,
+              '[data-testid="table-section"]',
+              'table-page2.png',
+            );
+            if (pageTwoShot !== null) {
+              tableReport.evidence.push(pageTwoShot);
+            }
+
+            let pageTwoBottomLast = null;
+            if (targets !== null) {
+              await setTableScroll(probePage, 0, targets.maxTop);
+              await waitForFirstMountedRowChange(probePage, pageTwoFirst);
+              const pageTwoBottom = await readTableProbe(probePage);
+              pageTwoBottomLast = pageTwoBottom?.rows.at(-1)?.id ?? null;
+              await assertNoRuntimeStyles(
+                probePage,
+                'UI-POC-02 page 2 vertical bottom style/violation',
+              );
+              if (pageTwoBottomLast === pageTwo.last) {
+                pass(
+                  `UI-POC-02 page 2 vertical bottom ends at the expected row ` +
+                    `${pageTwo.last}`,
+                );
+              } else {
+                fail(
+                  `UI-POC-02 page 2 vertical bottom ends at ` +
+                    `${pageTwoBottomLast ?? 'no row'}, expected ${pageTwo.last}`,
+                );
+              }
+              const outOfWindow =
+                pageTwoBottom?.rows
+                  .map((row) => row.id)
+                  .filter((id) => id !== null && (id < pageTwo.first || id > pageTwo.last)) ??
+                [];
+              if (outOfWindow.length === 0) {
+                pass(
+                  `UI-POC-02 page 2 mounted rows stay inside ${pageTwo.first}..${pageTwo.last}`,
+                );
+              } else {
+                fail(
+                  `UI-POC-02 page 2 mounted rows left the page window: ` +
+                    JSON.stringify(outOfWindow),
+                );
+              }
+              await setTableScroll(probePage, 0, 0);
+              await waitForFirstMountedRowChange(probePage, pageTwoBottomLast);
+            }
+
+            const clickedR0052 = await clickRowCheckbox(probePage, 'R0052');
+            if (clickedR0052) {
+              await waitForSelection(probePage, ['R0052']);
+            }
+            const finalSelection = await readSelectionState(probePage);
+            const finalSelectionStyle = await assertNoRuntimeStyles(
+              probePage,
+              'UI-POC-02 selection step select R0052',
+            );
+            if (
+              sameKeys(finalSelection.keys, ['R0052']) &&
+              finalSelection.count === 1 &&
+              sameKeys(finalSelection.checkedRows, ['R0052'])
+            ) {
+              pass(
+                'UI-POC-02 selection step select R0052: keys ["R0052"], ' +
+                  'rendered count 1, checked row R0052',
+              );
+            } else {
+              fail(
+                `UI-POC-02 selection step select R0052 drifted: keys ` +
+                  `${JSON.stringify(finalSelection.keys)}, count ${finalSelection.count}, ` +
+                  `checked rows ${JSON.stringify(finalSelection.checkedRows)}`,
+              );
+            }
+            selectionTimeline.push({
+              step: 'select R0052 after page change',
+              expected: ['R0052'],
+              rendered_keys: finalSelection.keys,
+              rendered_count: finalSelection.count,
+              checked_rows: finalSelection.checkedRows,
+              style_count: finalSelectionStyle.styleElements.length,
+              violations: finalSelectionStyle.violations,
+            });
+            tableReport.pagination = {
+              expected_page_1: TABLE_PROBE.expectedPages[0] ?? null,
+              expected_page_2: pageTwo,
+              page_1_bottom_last: pageOneBottomLast,
+              page_2_first: pageTwoFirst,
+              page_2_bottom_last: pageTwoBottomLast,
+              selection_after_page_change: pageTwoSelection.keys,
+            };
+          }
+
+          tableReport.selection = {
+            timeline: selectionTimeline,
+            final_keys: (await readSelectionState(probePage)).keys,
+          };
+          tableReport.console_errors = probeConsoleErrors;
+          cspReport.table_probe = tableReport;
+        }
+        // 3k. UI-POC-03: Form.List add, edit, validate and delete at least
+        //     three times, with one untouched witness row kept throughout.
+        const formListReport = {
+          cycles: [],
+          witness: null,
+          console_errors: probeConsoleErrors,
+          evidence: [],
+        };
+        await probePage.evaluate(() => {
+          document
+            .querySelector('[data-testid="form-list-harness"]')
+            ?.scrollIntoView({ block: 'center' });
+        });
+        await twoAnimationFrames(probePage);
+        const formListInitial = await readFormListState(probePage);
+        await assertNoRuntimeStyles(probePage, 'UI-POC-03 initial state');
+        if (formListInitial.inputValues.length !== 0) {
+          fail(
+            `UI-POC-03 starts with ${formListInitial.inputValues.length} Form.List ` +
+              'row(s), expected the earlier add/remove check to leave zero',
+          );
+        } else {
+          pass('UI-POC-03 starts with zero Form.List rows');
+        }
+
+        const waitForFormInputCount = (expected) =>
+          probePage.waitForFunction(
+            (count) => document.querySelectorAll('.csp-probe__form input').length === count,
+            { timeout: 15_000 },
+            expected,
+          );
+        const waitForFormInputValue = (selector, value) =>
+          probePage.waitForFunction(
+            ({ inputSelector, expectedValue }) =>
+              document.querySelector(inputSelector)?.value === expectedValue,
+            { timeout: 15_000 },
+            { inputSelector: selector, expectedValue: value },
+          );
+        const waitForRowError = (present) =>
+          probePage.waitForFunction(
+            (shouldExist) => {
+              const alert = [...document.querySelectorAll('[role="alert"]')].some(
+                (element) => (element.textContent ?? '').trim() === 'Row name is required',
+              );
+              return shouldExist ? alert : !alert;
+            },
+            { timeout: 15_000 },
+            present,
+          );
+
+        await probePage.click('[data-testid="add-row"]');
+        await waitForFormInputCount(1);
+        await probePage.click('[data-testid="form-list-input-0"]');
+        await probePage.keyboard.type('witness');
+        await waitForFormInputValue('[data-testid="form-list-input-0"]', 'witness');
+        const witnessState = await readFormListState(probePage);
+        await assertNoRuntimeStyles(probePage, 'UI-POC-03 witness row added');
+        if (witnessState.inputValues[0] === 'witness' && witnessState.alerts.length === 0) {
+          pass('UI-POC-03 witness row R0 holds "witness" with no error');
+        } else {
+          fail(
+            `UI-POC-03 witness row is wrong: values ` +
+              `${JSON.stringify(witnessState.inputValues)}, alerts ` +
+              `${JSON.stringify(witnessState.alerts)}`,
+          );
+        }
+        formListReport.witness = {
+          value: witnessState.inputValues[0] ?? null,
+          values: witnessState.values,
+        };
+
+        for (let cycle = 1; cycle <= 3; cycle += 1) {
+          const cycleLabel = `UI-POC-03 cycle ${cycle}`;
+          const before = await readFormListState(probePage);
+          await assertNoRuntimeStyles(probePage, `${cycleLabel} before add`);
+          await probePage.click('[data-testid="add-row"]');
+          await waitForFormInputCount(before.inputValues.length + 1);
+          await assertNoRuntimeStyles(probePage, `${cycleLabel} after add`);
+          const newIndex = before.inputValues.length;
+          const newInput = `[data-testid="form-list-input-${newIndex}"]`;
+          await probePage.click(newInput);
+          await probePage.keyboard.type(`cycle-${cycle}`);
+          await waitForFormInputValue(newInput, `cycle-${cycle}`);
+          const edited = await readFormListState(probePage);
+          if (edited.inputValues[newIndex] === `cycle-${cycle}`) {
+            pass(
+              `${cycleLabel}: row ${newIndex} was added and edited to ` +
+                `"cycle-${cycle}"`,
+            );
+          } else {
+            fail(
+              `${cycleLabel}: new row ${newIndex} is not editable, value ` +
+                `${JSON.stringify(edited.inputValues[newIndex] ?? null)}`,
+            );
+          }
+
+          await probePage.keyboard.down('Control');
+          await probePage.keyboard.press('A');
+          await probePage.keyboard.up('Control');
+          await probePage.keyboard.press('Backspace');
+          await waitForRowError(true);
+          const invalid = await readFormListState(probePage);
+          const invalidAlerts = invalid.alerts.filter((alert) => alert.visible);
+          if (
+            invalid.inputValues[newIndex] === '' &&
+            invalidAlerts.length === 1 &&
+            invalidAlerts[0].text === 'Row name is required'
+          ) {
+            pass(
+              `${cycleLabel}: clearing row ${newIndex} triggers exactly one visible ` +
+                'required error',
+            );
+          } else {
+            fail(
+              `${cycleLabel}: row ${newIndex} validation is wrong: value ` +
+                `${JSON.stringify(invalid.inputValues[newIndex] ?? null)}, visible alerts ` +
+                `${JSON.stringify(invalidAlerts)}`,
+            );
+          }
+          await assertNoRuntimeStyles(probePage, `${cycleLabel} after validation error`);
+          if (cycle === 1) {
+            const shot = await captureElement(
+              probePage,
+              '[data-testid="form-list-harness"]',
+              'form-list-error.png',
+            );
+            if (shot !== null) {
+              formListReport.evidence.push(shot);
+            }
+            const dom = await probePage.evaluate(
+              () =>
+                document.querySelector('[data-testid="form-list-harness"]')?.outerHTML ?? '',
+            );
+            formListReport.evidence.push(
+              await writeEvidenceFile('form-list-error.html', dom),
+            );
+          }
+
+          await probePage.keyboard.type(`cycle-${cycle}-ok`);
+          await waitForFormInputValue(newInput, `cycle-${cycle}-ok`);
+          await waitForRowError(false);
+          const recovered = await readFormListState(probePage);
+          const witnessAfterEdit = recovered.inputValues[0] ?? null;
+          if (recovered.alerts.length === 0 && witnessAfterEdit === 'witness') {
+            pass(
+              `${cycleLabel}: fixing row ${newIndex} clears its error and leaves the ` +
+                'witness row untouched',
+            );
+          } else {
+            fail(
+              `${cycleLabel}: recovery/witness check failed: alerts ` +
+                `${JSON.stringify(recovered.alerts)}, witness ` +
+                `${JSON.stringify(witnessAfterEdit)}`,
+            );
+          }
+
+          await probePage.click(`[data-testid="remove-form-list-row-${newIndex}"]`);
+          await waitForFormInputCount(before.inputValues.length);
+          const afterDelete = await readFormListState(probePage);
+          const residualValue = (afterDelete.valuesText ?? '').includes(
+            `cycle-${cycle}-ok`,
+          );
+          const witnessAfterDelete = afterDelete.inputValues[0] ?? null;
+          if (
+            afterDelete.alerts.length === 0 &&
+            !residualValue &&
+            witnessAfterDelete === 'witness'
+          ) {
+            pass(
+              `${cycleLabel}: deleting row ${newIndex} removes only that row, with no ` +
+                'residual value or error and the witness row intact',
+            );
+          } else {
+            fail(
+              `${cycleLabel}: delete check failed: alert count ` +
+                `${afterDelete.alerts.length}, residual value ${residualValue}, ` +
+                `witness ${JSON.stringify(witnessAfterDelete)}, values ` +
+                `${afterDelete.valuesText}`,
+            );
+          }
+          const afterDeleteStyle = await assertNoRuntimeStyles(
+            probePage,
+            `${cycleLabel} after delete`,
+          );
+          formListReport.cycles.push({
+            cycle,
+            added_row_index: newIndex,
+            edited_value: `cycle-${cycle}`,
+            validation_alert: invalidAlerts,
+            recovered_value: `cycle-${cycle}-ok`,
+            witness_value_after_edit: witnessAfterEdit,
+            witness_value_after_delete: witnessAfterDelete,
+            residual_value: residualValue,
+            residual_alert_count: afterDelete.alerts.length,
+            final_values: afterDelete.values,
+            style_count: afterDeleteStyle.styleElements.length,
+            violations: afterDeleteStyle.violations,
+          });
+        }
+        formListReport.final_values = (await readFormListState(probePage)).values;
+        cspReport.form_list_probe = formListReport;
+
+        // 3l. UI-POC-04: one required field, a local submit callback and no
+        //     network request across empty, valid and empty-again submits.
+        const submitReport = {
+          states: {},
+          network_requests: 0,
+          console_errors: probeConsoleErrors,
+          evidence: [],
+        };
+        let harnessRequests = 0;
+        const requestHandler = () => {
+          harnessRequests += 1;
+        };
+        probePage.on('request', requestHandler);
+        await probePage.evaluate(() => {
+          document
+            .querySelector('[data-testid="submit-harness"]')
+            ?.scrollIntoView({ block: 'center' });
+        });
+        await twoAnimationFrames(probePage);
+
+        const initialSubmit = await readSubmitHarnessState(probePage);
+        const initialSubmitStyle = await assertNoRuntimeStyles(
+          probePage,
+          'UI-POC-04 initial state',
+        );
+        submitReport.states.initial = {
+          callback_count: initialSubmit.callbackCount,
+          input_value: initialSubmit.inputValue,
+          error: initialSubmit.error,
+          style_count: initialSubmitStyle.styleElements.length,
+          violations: initialSubmitStyle.violations,
+        };
+        if (
+          initialSubmit.callbackCount === 0 &&
+          initialSubmit.inputValue === '' &&
+          initialSubmit.error === null
+        ) {
+          pass('UI-POC-04 initial state: empty input, no error, callback count 0');
+        } else {
+          fail(
+            `UI-POC-04 initial state is wrong: ${JSON.stringify(initialSubmit)}`,
+          );
+        }
+
+        const waitForSubmitError = (present) =>
+          probePage.waitForFunction(
+            (shouldExist) =>
+              (document.querySelector('[data-testid="submit-name-error"]') !== null) ===
+              shouldExist,
+            { timeout: 15_000 },
+            present,
+          );
+        const waitForSubmitCount = (expected) =>
+          probePage.waitForFunction(
+            (count) =>
+              Number(
+                document.querySelector('[data-testid="submit-callback-count"]')?.textContent ??
+                  'NaN',
+              ) === count,
+            { timeout: 15_000 },
+            expected,
+          );
+
+        await probePage.click('[data-testid="submit-name-form"]');
+        await waitForSubmitError(true);
+        await twoAnimationFrames(probePage);
+        const emptySubmit = await readSubmitHarnessState(probePage);
+        const emptySubmitStyle = await assertNoRuntimeStyles(
+          probePage,
+          'UI-POC-04 empty submit',
+        );
+        submitReport.states.empty = {
+          callback_count: emptySubmit.callbackCount,
+          input_value: emptySubmit.inputValue,
+          error: emptySubmit.error,
+          described_by: emptySubmit.describedBy,
+          reference_matches: emptySubmit.referenceMatches,
+          alert_count: emptySubmit.alertCount,
+          visible_alert_count: emptySubmit.visibleAlertCount,
+          style_count: emptySubmitStyle.styleElements.length,
+          violations: emptySubmitStyle.violations,
+        };
+        if (
+          emptySubmit.callbackCount === 0 &&
+          emptySubmit.error !== null &&
+          emptySubmit.error.visible &&
+          emptySubmit.error.role === 'alert' &&
+          emptySubmit.error.text === 'Name is required' &&
+          emptySubmit.describedBy === 'submit-name-error' &&
+          emptySubmit.referenceMatches &&
+          emptySubmit.alertCount === 1 &&
+          emptySubmit.visibleAlertCount === 1
+        ) {
+          pass(
+            'UI-POC-04 empty submit: callback count 0, exactly one visible ' +
+              'aria-describedby-linked required error',
+          );
+        } else {
+          fail(
+            `UI-POC-04 empty submit is wrong: ${JSON.stringify(emptySubmit)}`,
+          );
+        }
+        if (harnessRequests === 0) {
+          pass('UI-POC-04 empty submit sent zero network requests');
+        } else {
+          fail(`UI-POC-04 empty submit sent ${harnessRequests} network request(s)`);
+        }
+        {
+          const shot = await captureElement(
+            probePage,
+            '[data-testid="submit-harness"]',
+            'form-submit-error.png',
+          );
+          if (shot !== null) {
+            submitReport.evidence.push(shot);
+          }
+          const dom = await probePage.evaluate(
+            () => document.querySelector('[data-testid="submit-harness"]')?.outerHTML ?? '',
+          );
+          submitReport.evidence.push(await writeEvidenceFile('form-submit-error.html', dom));
+        }
+
+        await probePage.click('[data-testid="submit-name"]');
+        await probePage.keyboard.type('Alice');
+        await waitForSubmitError(false);
+        await probePage.click('[data-testid="submit-name-form"]');
+        await waitForSubmitCount(1);
+        await twoAnimationFrames(probePage);
+        const validSubmit = await readSubmitHarnessState(probePage);
+        const validSubmitStyle = await assertNoRuntimeStyles(
+          probePage,
+          'UI-POC-04 valid submit',
+        );
+        submitReport.states.valid = {
+          callback_count: validSubmit.callbackCount,
+          callback_value: validSubmit.callbackValue,
+          input_value: validSubmit.inputValue,
+          error: validSubmit.error,
+          style_count: validSubmitStyle.styleElements.length,
+          violations: validSubmitStyle.violations,
+        };
+        if (
+          validSubmit.callbackCount === 1 &&
+          validSubmit.callbackValue === 'Alice' &&
+          validSubmit.inputValue === 'Alice' &&
+          validSubmit.error === null
+        ) {
+          pass(
+            'UI-POC-04 valid submit: error cleared and callback ran once with "Alice"',
+          );
+        } else {
+          fail(`UI-POC-04 valid submit is wrong: ${JSON.stringify(validSubmit)}`);
+        }
+        if (harnessRequests === 0) {
+          pass('UI-POC-04 valid submit sent zero network requests');
+        } else {
+          fail(`UI-POC-04 valid submit sent ${harnessRequests} network request(s)`);
+        }
+        {
+          const shot = await captureElement(
+            probePage,
+            '[data-testid="submit-harness"]',
+            'form-submit-valid.png',
+          );
+          if (shot !== null) {
+            submitReport.evidence.push(shot);
+          }
+        }
+
+        await probePage.click('[data-testid="submit-name"]');
+        await probePage.keyboard.down('Control');
+        await probePage.keyboard.press('A');
+        await probePage.keyboard.up('Control');
+        await probePage.keyboard.press('Backspace');
+        await probePage.click('[data-testid="submit-name-form"]');
+        await waitForSubmitError(true);
+        await twoAnimationFrames(probePage);
+        const againSubmit = await readSubmitHarnessState(probePage);
+        const againSubmitStyle = await assertNoRuntimeStyles(
+          probePage,
+          'UI-POC-04 empty again submit',
+        );
+        submitReport.states.empty_again = {
+          callback_count: againSubmit.callbackCount,
+          input_value: againSubmit.inputValue,
+          error: againSubmit.error,
+          described_by: againSubmit.describedBy,
+          reference_matches: againSubmit.referenceMatches,
+          alert_count: againSubmit.alertCount,
+          visible_alert_count: againSubmit.visibleAlertCount,
+          style_count: againSubmitStyle.styleElements.length,
+          violations: againSubmitStyle.violations,
+        };
+        if (
+          againSubmit.callbackCount === 1 &&
+          againSubmit.error !== null &&
+          againSubmit.error.visible &&
+          againSubmit.error.text === 'Name is required' &&
+          againSubmit.describedBy === 'submit-name-error' &&
+          againSubmit.referenceMatches &&
+          againSubmit.alertCount === 1 &&
+          againSubmit.visibleAlertCount === 1
+        ) {
+          pass(
+            'UI-POC-04 empty-again submit: required error returned with callback ' +
+              'count still 1',
+          );
+        } else {
+          fail(
+            `UI-POC-04 empty-again submit is wrong: ${JSON.stringify(againSubmit)}`,
+          );
+        }
+        probePage.off('request', requestHandler);
+        submitReport.network_requests = harnessRequests;
+        if (harnessRequests === 0) {
+          pass('UI-POC-04 whole harness sent zero network requests');
+        } else {
+          fail(`UI-POC-04 whole harness sent ${harnessRequests} network request(s)`);
+        }
+        cspReport.form_submit_probe = submitReport;
+        cspReport.data_table_interface = tableInterface;
+        cspReport.evidence = {
+          directory: path.relative(UI_ROOT, EVIDENCE_DIR),
+          harness_sources: harnessSources,
+          files: [
+            ...tableReport.evidence,
+            ...formListReport.evidence,
+            ...submitReport.evidence,
+          ],
+        };
       } finally {
         await probePage?.close().catch(() => undefined);
         await new Promise((resolve) => probe.server.close(resolve));
@@ -1656,9 +3155,11 @@ async function main() {
   await writeCspReport();
 
   if (failures.length > 0) {
+    console.error(`test:csp: summary: ${passCount} pass, ${failures.length} fail`);
     console.error(`test:csp: ${failures.length} assertion(s) failed`);
     process.exit(1);
   }
+  console.log(`test:csp: summary: ${passCount} pass, 0 fail`);
   console.log('test:csp: all assertions passed');
 }
 
