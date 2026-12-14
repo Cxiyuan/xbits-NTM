@@ -1,0 +1,133 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:xbits:security-contract-bundle-manifest:v1",
+  "title": "Security contract bundle build manifest v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "status",
+    "architecture",
+    "bundle_sha256",
+    "sha256sums_sha256",
+    "file_count",
+    "files",
+    "schemas",
+    "registries",
+    "projection",
+    "counts",
+    "validator"
+  ],
+  "properties": {
+    "schema": {"const": "xbits.security.contract-bundle-manifest/v1"},
+    "status": {"const": "ready"},
+    "architecture": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["logical_name", "version", "sha256"],
+      "properties": {
+        "logical_name": {"const": "../item63-engine-data-architecture-v0.6.md"},
+        "version": {"const": "v0.6"},
+        "sha256": {"$ref": "#/$defs/nonzeroSha256"}
+      }
+    },
+    "bundle_sha256": {"$ref": "#/$defs/nonzeroSha256"},
+    "sha256sums_sha256": {"$ref": "#/$defs/nonzeroSha256"},
+    "file_count": {"type": "integer", "minimum": 15},
+    "files": {
+      "type": "array",
+      "minItems": 15,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["logical_name", "sha256"],
+        "properties": {
+          "logical_name": {"type": "string", "minLength": 1},
+          "sha256": {"$ref": "#/$defs/nonzeroSha256"}
+        }
+      }
+    },
+    "schemas": {
+      "type": "array",
+      "minItems": 6,
+      "maxItems": 6,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["logical_name", "schema", "title"],
+        "properties": {
+          "logical_name": {"type": "string"},
+          "schema": {"type": "string"},
+          "title": {"type": "string"}
+        }
+      }
+    },
+    "registries": {"type": "object", "minProperties": 6},
+    "projection": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "event_kinds",
+        "security_reason_codes",
+        "metric_reason_codes",
+        "locator_reason_codes",
+        "field_name_patterns",
+        "invariant_ids",
+        "threshold_tiers"
+      ],
+      "properties": {
+        "event_kinds": {"$ref": "#/$defs/stringArray"},
+        "security_reason_codes": {"$ref": "#/$defs/stringArray"},
+        "metric_reason_codes": {"$ref": "#/$defs/stringArray"},
+        "locator_reason_codes": {"$ref": "#/$defs/stringArray"},
+        "field_name_patterns": {"$ref": "#/$defs/stringArray"},
+        "invariant_ids": {"$ref": "#/$defs/stringArray"},
+        "threshold_tiers": {"const": ["T1", "T2", "T3"]}
+      }
+    },
+    "counts": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schemas",
+        "registries",
+        "invariants",
+        "security_reason_codes",
+        "metric_reason_codes",
+        "locator_reason_codes",
+        "field_name_patterns",
+        "threshold_tiers"
+      ],
+      "properties": {
+        "schemas": {"const": 6},
+        "registries": {"const": 5},
+        "invariants": {"const": 39},
+        "security_reason_codes": {"const": 35},
+        "metric_reason_codes": {"const": 13},
+        "locator_reason_codes": {"const": 6},
+        "field_name_patterns": {"const": 19},
+        "threshold_tiers": {"const": 3}
+      }
+    },
+    "validator": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["logical_name", "self_test"],
+      "properties": {
+        "logical_name": {"const": "contract-validator.py"},
+        "self_test": {"const": "PASS self-test:71-negative-cases"}
+      }
+    }
+  },
+  "$defs": {
+    "nonzeroSha256": {
+      "type": "string",
+      "pattern": "^(?!0{64}$)[0-9a-f]{64}$"
+    },
+    "stringArray": {
+      "type": "array",
+      "minItems": 1,
+      "items": {"type": "string", "minLength": 1}
+    }
+  }
+}

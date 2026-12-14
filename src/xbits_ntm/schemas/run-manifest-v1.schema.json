@@ -1,0 +1,230 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:xbits:security-run-manifest:v1",
+  "title": "Security engine run manifest v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "network_mode",
+    "run_id",
+    "run_marker",
+    "created_at",
+    "candidate",
+    "contract_bundle",
+    "engines",
+    "community_id",
+    "policies",
+    "capture",
+    "artifacts"
+  ],
+  "properties": {
+    "$schema": {"const": "urn:xbits:security-run-manifest:v1"},
+    "schema": {"const": "xbits.security.run-manifest/v1"},
+    "network_mode": {"enum": ["offline", "online"]},
+    "run_id": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+    },
+    "run_marker": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{7,127}$"
+    },
+    "created_at": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{6}Z$"
+    },
+    "candidate": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["commit", "tree"],
+      "properties": {
+        "commit": {"type": "string", "pattern": "^[0-9a-f]{40}$"},
+        "tree": {"type": "string", "pattern": "^[0-9a-f]{40}$"}
+      }
+    },
+    "contract_bundle": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["manifest_sha256", "bundle_sha256"],
+      "properties": {
+        "manifest_sha256": {"$ref": "#/$defs/nonzeroSha256"},
+        "bundle_sha256": {"$ref": "#/$defs/nonzeroSha256"}
+      }
+    },
+    "engines": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["suricata", "zeek", "ndpi"],
+      "properties": {
+        "suricata": {"$ref": "#/$defs/suricataEngine"},
+        "zeek": {"$ref": "#/$defs/zeekEngine"},
+        "ndpi": {"$ref": "#/$defs/ndpiEngine"}
+      }
+    },
+    "community_id": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["algorithm", "seed", "sources", "zeek_policy_path"],
+      "properties": {
+        "algorithm": {"const": "community-id-v1"},
+        "seed": {"type": "integer", "minimum": 0, "maximum": 65535},
+        "sources": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["suricata", "zeek", "ndpi"],
+          "properties": {
+            "suricata": {"const": "suricata_native"},
+            "zeek": {"const": "zeek_policy"},
+            "ndpi": {"const": "ndpi_adapter"}
+          }
+        },
+        "zeek_policy_path": {"const": "policy/protocols/conn/community-id-logging"}
+      }
+    },
+    "policies": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["smb", "asset_scope"],
+      "properties": {
+        "smb": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "raw_username_field",
+            "domain_field",
+            "user_field",
+            "split",
+            "domain_case",
+            "user_case",
+            "domain_absent_state",
+            "domain_absent_reason_code"
+          ],
+          "properties": {
+            "raw_username_field": {"const": "smb.username"},
+            "domain_field": {"const": "smb_domain"},
+            "user_field": {"const": "smb_user"},
+            "split": {"const": "first_backslash"},
+            "domain_case": {"const": "upper"},
+            "user_case": {"const": "preserve"},
+            "domain_absent_state": {"const": "absent"},
+            "domain_absent_reason_code": {"const": "R_SMB_DOMAIN_ABSENT"}
+          }
+        },
+        "asset_scope": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "source",
+            "source_version",
+            "refreshed_at",
+            "values",
+            "fallback",
+            "conservative_treatment",
+            "refresh_policy",
+            "unknown_reason_code"
+          ],
+          "properties": {
+            "source": {"const": "platform_asset_registry"},
+            "source_version": {"type": "string", "minLength": 1},
+            "refreshed_at": {
+              "type": "string",
+              "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{6}Z$"
+            },
+            "values": {"const": ["internal", "external", "unknown"]},
+            "fallback": {"const": "unknown"},
+            "conservative_treatment": {"const": "internal"},
+            "refresh_policy": {"const": "daily_or_asset_change"},
+            "unknown_reason_code": {"const": "R_ASSET_SCOPE_UNKNOWN"}
+          }
+        }
+      }
+    },
+    "capture": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["source", "interface", "recorder_instance_id"],
+      "properties": {
+        "source": {"enum": ["pcap_replay", "live_capture"]},
+        "interface": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{1,63}$"},
+        "recorder_instance_id": {"type": "string", "minLength": 1}
+      }
+    },
+    "artifacts": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["pcap", "rules", "ground_truth", "scenario"],
+      "properties": {
+        "pcap": {"$ref": "#/$defs/artifactRef"},
+        "rules": {"$ref": "#/$defs/artifactRef"},
+        "ground_truth": {"$ref": "#/$defs/artifactRef"},
+        "scenario": {"$ref": "#/$defs/artifactRef"}
+      }
+    }
+  },
+  "allOf": [
+    {
+      "if": {"properties": {"network_mode": {"const": "offline"}}, "required": ["network_mode"]},
+      "then": {"properties": {"capture": {"properties": {"source": {"const": "pcap_replay"}}}}}
+    },
+    {
+      "if": {"properties": {"network_mode": {"const": "online"}}, "required": ["network_mode"]},
+      "then": {"properties": {"capture": {"properties": {"source": {"const": "live_capture"}}}}}
+    }
+  ],
+  "$defs": {
+    "nonzeroSha256": {
+      "type": "string",
+      "pattern": "^(?!0{64}$)[0-9a-f]{64}$"
+    },
+    "engine": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "version", "binary_sha256", "config_sha256"],
+      "properties": {
+        "name": {"type": "string"},
+        "version": {"type": "string", "minLength": 1, "maxLength": 64},
+        "binary_sha256": {"$ref": "#/$defs/nonzeroSha256"},
+        "config_sha256": {"$ref": "#/$defs/nonzeroSha256"}
+      }
+    },
+    "suricataEngine": {
+      "allOf": [
+        {"$ref": "#/$defs/engine"},
+        {"properties": {"name": {"const": "suricata"}}}
+      ]
+    },
+    "zeekEngine": {
+      "allOf": [
+        {"$ref": "#/$defs/engine"},
+        {"properties": {"name": {"const": "zeek"}}}
+      ]
+    },
+    "ndpiEngine": {
+      "allOf": [
+        {"$ref": "#/$defs/engine"},
+        {"properties": {"name": {"const": "ndpi"}}}
+      ]
+    },
+    "artifactRef": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["artifact_id", "sha256", "status"],
+      "properties": {
+        "artifact_id": {"type": ["string", "null"]},
+        "sha256": {"anyOf": [{"$ref": "#/$defs/nonzeroSha256"}, {"type": "null"}]},
+        "status": {"enum": ["frozen", "not_applicable"]}
+      },
+      "allOf": [
+        {
+          "if": {"properties": {"status": {"const": "frozen"}}, "required": ["status"]},
+          "then": {"properties": {"artifact_id": {"type": "string", "minLength": 1}, "sha256": {"$ref": "#/$defs/nonzeroSha256"}}}
+        },
+        {
+          "if": {"properties": {"status": {"const": "not_applicable"}}, "required": ["status"]},
+          "then": {"properties": {"artifact_id": {"type": "null"}, "sha256": {"type": "null"}}}
+        }
+      ]
+    }
+  }
+}

@@ -44,6 +44,16 @@ REQUIRED_FILES = (
     "poc/capture-gateway/harness/manifests/upload.json",
     "poc/capture-gateway/harness/schemas/result.v1.schema.json",
     "poc/capture-gateway/harness/schemas/upload-result.v1.schema.json",
+    "src/xbits_ntm/__init__.py",
+    "src/xbits_ntm/contracts.py",
+    "src/xbits_ntm/run_manifest.py",
+    "src/xbits_ntm/schemas/contract-bundle-manifest-v1.schema.json",
+    "src/xbits_ntm/schemas/run-manifest-v1.schema.json",
+    "src/xbits_ntm/schemas/run-snapshot-v1.schema.json",
+    "tests/fixtures/run-manifest-offline.json",
+    "tests/fixtures/run-manifest-online.json",
+    "tests/test_contracts.py",
+    "tests/test_run_manifest.py",
 )
 EXPECTED_RUNNER = "ubuntu-24.04"
 EXPECTED_PERMISSIONS = {"contents": "read"}

@@ -1,0 +1,95 @@
+{
+  "$schema": "urn:xbits:security-run-manifest:v1",
+  "schema": "xbits.security.run-manifest/v1",
+  "network_mode": "offline",
+  "run_id": "11111111-1111-4111-8111-111111111111",
+  "run_marker": "offline-m1-20261214",
+  "created_at": "2026-12-14T04:10:00.000000Z",
+  "candidate": {
+    "commit": "abcdef0123456789abcdef0123456789abcdef01",
+    "tree": "1234567890abcdef1234567890abcdef12345678"
+  },
+  "contract_bundle": {
+    "manifest_sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+    "bundle_sha256": "2222222222222222222222222222222222222222222222222222222222222222"
+  },
+  "engines": {
+    "suricata": {
+      "name": "suricata",
+      "version": "8.0.8",
+      "binary_sha256": "3333333333333333333333333333333333333333333333333333333333333333",
+      "config_sha256": "4444444444444444444444444444444444444444444444444444444444444444"
+    },
+    "zeek": {
+      "name": "zeek",
+      "version": "9.0.1",
+      "binary_sha256": "5555555555555555555555555555555555555555555555555555555555555555",
+      "config_sha256": "6666666666666666666666666666666666666666666666666666666666666666"
+    },
+    "ndpi": {
+      "name": "ndpi",
+      "version": "6.0.0",
+      "binary_sha256": "7777777777777777777777777777777777777777777777777777777777777777",
+      "config_sha256": "8888888888888888888888888888888888888888888888888888888888888888"
+    }
+  },
+  "community_id": {
+    "algorithm": "community-id-v1",
+    "seed": 0,
+    "sources": {
+      "suricata": "suricata_native",
+      "zeek": "zeek_policy",
+      "ndpi": "ndpi_adapter"
+    },
+    "zeek_policy_path": "policy/protocols/conn/community-id-logging"
+  },
+  "policies": {
+    "smb": {
+      "raw_username_field": "smb.username",
+      "domain_field": "smb_domain",
+      "user_field": "smb_user",
+      "split": "first_backslash",
+      "domain_case": "upper",
+      "user_case": "preserve",
+      "domain_absent_state": "absent",
+      "domain_absent_reason_code": "R_SMB_DOMAIN_ABSENT"
+    },
+    "asset_scope": {
+      "source": "platform_asset_registry",
+      "source_version": "asset-registry-2026-12-14",
+      "refreshed_at": "2026-12-14T04:00:00.000000Z",
+      "values": ["internal", "external", "unknown"],
+      "fallback": "unknown",
+      "conservative_treatment": "internal",
+      "refresh_policy": "daily_or_asset_change",
+      "unknown_reason_code": "R_ASSET_SCOPE_UNKNOWN"
+    }
+  },
+  "capture": {
+    "source": "pcap_replay",
+    "interface": "m1-poc",
+    "recorder_instance_id": "recorder-offline-1"
+  },
+  "artifacts": {
+    "pcap": {
+      "artifact_id": "m1-input-pcap",
+      "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "status": "frozen"
+    },
+    "rules": {
+      "artifact_id": "etopen-20261213-m1",
+      "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "status": "frozen"
+    },
+    "ground_truth": {
+      "artifact_id": "gt-m1-133",
+      "sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+      "status": "frozen"
+    },
+    "scenario": {
+      "artifact_id": "scenario-m1-v1",
+      "sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+      "status": "frozen"
+    }
+  }
+}
