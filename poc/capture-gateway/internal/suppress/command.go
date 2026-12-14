@@ -31,6 +31,10 @@ const (
 	// TODO(r3): confirm the final oversized-frame limit.
 	MaxCommandBytes = 1 << 20
 
+	// TODO(r3): the limits/thresholds below are draft placeholder constants
+	// only; do not treat them as frozen until the r3 package confirms values.
+	// MaxRulesPerCommand / MaxSuppressionIDs / DefaultMaxExpandedEntries /
+	// MaxTTLSeconds / HighRiskTTLSeconds / DefaultClockSkew are all TBD r3.
 	MaxRulesPerCommand        = 256
 	MaxSuppressionIDs         = 256
 	DefaultMaxExpandedEntries = 4096
@@ -151,6 +155,7 @@ type Command struct {
 	CanonicalWithoutSig []byte `json:"-"`
 	CanonicalWithSig    []byte `json:"-"`
 	DigestSHA256        string `json:"-"`
+	WireDigestSHA256    string `json:"-"`
 	rawObject           map[string]any
 }
 
@@ -296,6 +301,7 @@ func ParseCommand(data []byte) (*Command, error) {
 		return nil, &IllegalFrameError{Err: err}
 	}
 	sum := sha256.Sum256(canonicalWithSig)
+	wireSum := sha256.Sum256(data)
 
 	if err := ValidateCommandObject(object); err != nil {
 		return nil, err
@@ -309,6 +315,7 @@ func ParseCommand(data []byte) (*Command, error) {
 	cmd.CanonicalWithoutSig = canonicalWithoutSig
 	cmd.CanonicalWithSig = canonicalWithSig
 	cmd.DigestSHA256 = hex.EncodeToString(sum[:])
+	cmd.WireDigestSHA256 = hex.EncodeToString(wireSum[:])
 	cmd.rawObject = object
 	return &cmd, nil
 }

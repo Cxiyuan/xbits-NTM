@@ -670,7 +670,7 @@ func (t *Table) ProcessCommand(raw []byte, opts ProcessOptions) Ack {
 	}
 
 	// Strict epoch/seq and idempotent retry.
-	replay := t.guard.Evaluate(cmd.Epoch, cmd.Seq, cmd.RequestID, cmd.DigestSHA256)
+	replay := t.guard.EvaluateWithWire(cmd.Epoch, cmd.Seq, cmd.RequestID, cmd.DigestSHA256, cmd.WireDigestSHA256)
 	switch replay.Status {
 	case ReplayEpochMismatch:
 		outcome := t.applySecurityFailureLocked(SecurityOutcomeMust("epoch_mismatch_or_regression"), cmd.RequestID, cmd.Epoch, cmd.Seq, "epoch_mismatch")
@@ -727,7 +727,7 @@ func (t *Table) ProcessCommand(raw []byte, opts ProcessOptions) Ack {
 			AppliedAt:     formatAppliedAt(opts.Now),
 			AuditReceipt:  receipt,
 		}
-		t.guard.RecordApplied(cmd.RequestID, cmd.Epoch, cmd.Seq, cmd.DigestSHA256, ack)
+		t.guard.RecordApplied(cmd.RequestID, cmd.Epoch, cmd.Seq, cmd.DigestSHA256, ack, cmd.WireDigestSHA256)
 		return ack
 
 	case OpRelease:
@@ -746,7 +746,7 @@ func (t *Table) ProcessCommand(raw []byte, opts ProcessOptions) Ack {
 			AppliedAt:     formatAppliedAt(opts.Now),
 			AuditReceipt:  receipt,
 		}
-		t.guard.RecordApplied(cmd.RequestID, cmd.Epoch, cmd.Seq, cmd.DigestSHA256, ack)
+		t.guard.RecordApplied(cmd.RequestID, cmd.Epoch, cmd.Seq, cmd.DigestSHA256, ack, cmd.WireDigestSHA256)
 		return ack
 
 	case OpResumeAll:
@@ -763,7 +763,7 @@ func (t *Table) ProcessCommand(raw []byte, opts ProcessOptions) Ack {
 			AppliedAt:     formatAppliedAt(opts.Now),
 			AuditReceipt:  receipt,
 		}
-		t.guard.RecordApplied(cmd.RequestID, cmd.Epoch, cmd.Seq, cmd.DigestSHA256, ack)
+		t.guard.RecordApplied(cmd.RequestID, cmd.Epoch, cmd.Seq, cmd.DigestSHA256, ack, cmd.WireDigestSHA256)
 		return ack
 	default:
 		outcome := validationOutcome()

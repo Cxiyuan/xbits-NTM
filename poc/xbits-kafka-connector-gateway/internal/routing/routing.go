@@ -16,6 +16,8 @@ import (
 	"sync"
 )
 
+// TODO(r3): draft placeholder size limits (TBD r3: confirm final thresholds
+// from the frozen contract/release-inventory; do not treat as final).
 const (
 	DefaultMaxPayloadBytes = 8388608
 	DefaultMaxFrameBytes   = 33554432

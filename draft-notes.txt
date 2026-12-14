@@ -149,6 +149,57 @@ Not compiled / not integrated / stub / TODO list
 - Repository CI/health additions for the new modules (no workflow/shared check
   changed in this draft).
 
+Extended pure-logic tests (r3-delay round, appended commit)
+-----------------------------------------------------------
+Added offline Go tests using existing read-only fixtures plus synthetic signed
+inputs (ephemeral test key generated inside tests; no private key committed):
+- S1 internal/suppress:
+  * failopen_matrix_test.go: all 6 business + 8 security vectors; table
+    unchanged/cleared assertions, exactly one rejected or fail_open_cleared
+    audit event, audit reason/counter assertions.
+  * counts_matrix_test.go: green/red fixture conservation, residuals, mutation
+    red cases, alert conservation and bounds.
+  * ttl_clock_test.go: injected fake monotonic clock expiry before/at/after
+    deadline, expires_at/ttl_s deadline shrink, idempotent expired audit,
+    wall-clock forward/backward jumps do not extend/revive, expired/not_before
+    command rejection without changing table.
+  * lifecycle_matrix_test.go + signed_helpers_test.go: repeated resume_all and
+    re-suppress, strict seq+1 with no out-of-order window (replay/jump/reuse),
+    exact-byte idempotency vs byte-different/content-different rejection,
+    full-table reject-no-eviction, protected rule rejection, rule_group
+    expansion/capacity/protected-member/unknown-sha paths.
+  * replay.go now records optional raw wire-byte SHA-256 in addition to the
+    canonical command digest so a byte-different retry with the same
+    request_id/epoch/seq is rejected (TODO r3: confirm raw-wire-bytes vs
+    canonical-digest idempotency rule).
+- Kafka gateway internal packages:
+  * routing/vectors_test.go: reads a2-kafka/routing-vectors.json and checks
+    admitted topic/priority/encoding mapping, routing rejection reasons,
+    priority_thresholds coverage, control-lane priorities and reserved raw
+    topics.
+  * queue/queue_matrix_test.go: bounded per-lane queues, full-queue drop
+    counters {engine,stream,priority,reason}, lowest-priority eviction, incoming
+    low rejection without evicting queued high/normal, non-blocking burst, and
+    epoch/seq consumed at admission never reused even when queue drops/evicts.
+  * scope/scope_matrix_test.go: exact checkpoint path shape (pure check; writes
+    only under temp dir), busy rejection, independent alert/eve seq scopes,
+    atomic checkpoint overwrite/no temp leftovers, fail-closed recovery on new
+    epoch.
+  * ingress/admission_test.go: spoofed stream/instance/capture_point/engine
+    meta rejected source_meta_mismatch, invalid capture_ts/capture_ts_meta
+    rejected capture_ts_invalid, bad meta illegal_frame, truncated/oversized
+    newline and length_prefix_u32be rejected with no seq allocated, first valid
+    frame starts seq 1.
+  * ready/ready_matrix_test.go: SO_ACCEPTCONN false before listen / true after
+    listen, ready not written before verified listener, write failure
+    fail-closed, cleanup preserves live gateway ready and deletes confirmed
+    stale (missing/mismatched inode) ready.
+  * sideband/sideband_fakeclock_test.go: fake-clock 50ms default / 10-100ms
+    configurable windows, out-of-order correlation pairing, timeout/late
+    counters, duplicate/orphan/forged rejection, never synthesizes captured.
+Placeholder constants in these tests are marked TODO(r3) in code and remain
+unfrozen until the r3 package arrives.
+
 Waiting on r3 frozen package (fields and thresholds to confirm)
 ---------------------------------------------------------------
 - Schema hashes/bytes and final field definitions: xbits.suppress.v1,

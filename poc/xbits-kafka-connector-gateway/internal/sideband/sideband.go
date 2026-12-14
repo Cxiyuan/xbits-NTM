@@ -26,6 +26,8 @@ const (
 	RequestSchemaV1 = "xbits.capture.request.v1"
 	AttestSchemaV1  = "xbits.capture.attest.v1"
 
+	// TODO(r3): window bounds/default and sideband frame limits are draft
+	// placeholder thresholds (TBD r3); confirm against the frozen package.
 	DefaultWindow = 50 * time.Millisecond
 	MinWindow     = 10 * time.Millisecond
 	MaxWindow     = 100 * time.Millisecond

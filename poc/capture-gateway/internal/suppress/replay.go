@@ -22,6 +22,10 @@ type AppliedStateRecord struct {
 	Epoch        int64  `json:"epoch"`
 	Seq          int64  `json:"seq"`
 	DigestSHA256 string `json:"digest_sha256"`
+	// WireDigestSHA256 is optional in the review state fixture; when present
+	// the exact wire bytes are part of idempotency matching.
+	// TODO(r3): confirm raw-wire-bytes vs canonical-digest idempotency rule.
+	WireDigestSHA256 string `json:"wire_digest_sha256,omitempty"`
 }
 
 // ReplayState mirrors s1-review-state.json for seeding tests/skeletons.
@@ -48,11 +52,12 @@ type requestKey struct {
 }
 
 type appliedRecord struct {
-	RequestID    string
-	Epoch        int64
-	Seq          int64
-	DigestSHA256 string
-	Ack          Ack
+	RequestID        string
+	Epoch            int64
+	Seq              int64
+	DigestSHA256     string
+	WireDigestSHA256 string
+	Ack              Ack
 }
 
 // ReplayGuard implements v1 strict sequencing: no out-of-order window, only
@@ -110,11 +115,12 @@ func (g *ReplayGuard) LoadAppliedState(currentEpoch, lastAppliedSeq int64, recor
 			RejectionReason: nil,
 		}
 		applied := appliedRecord{
-			RequestID:    record.RequestID,
-			Epoch:        record.Epoch,
-			Seq:          record.Seq,
-			DigestSHA256: record.DigestSHA256,
-			Ack:          ack,
+			RequestID:        record.RequestID,
+			Epoch:            record.Epoch,
+			Seq:              record.Seq,
+			DigestSHA256:     record.DigestSHA256,
+			WireDigestSHA256: record.WireDigestSHA256,
+			Ack:              ack,
 		}
 		g.byRequestID[record.RequestID] = applied
 		g.byKey[requestKey{requestID: record.RequestID, epoch: record.Epoch, seq: record.Seq}] = applied
@@ -123,8 +129,15 @@ func (g *ReplayGuard) LoadAppliedState(currentEpoch, lastAppliedSeq int64, recor
 
 // Evaluate applies the strict replay rule to an already-authenticated command.
 // digest is the digest of the complete command (including sig), matching the
-// review state fixture digest_sha256.
+// review state fixture digest_sha256. Callers that have the wire bytes should
+// use EvaluateWithWire so a byte-different retry is rejected.
 func (g *ReplayGuard) Evaluate(epoch, seq int64, requestID, digest string) ReplayResult {
+	return g.EvaluateWithWire(epoch, seq, requestID, digest, "")
+}
+
+// EvaluateWithWire additionally compares the exact wire-byte digest when both
+// the recorded entry and the incoming command provide one.
+func (g *ReplayGuard) EvaluateWithWire(epoch, seq int64, requestID, digest, wireDigest string) ReplayResult {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 
@@ -132,13 +145,15 @@ func (g *ReplayGuard) Evaluate(epoch, seq int64, requestID, digest string) Repla
 		return ReplayResult{Status: ReplayEpochMismatch, Reason: fmt.Sprintf("epoch %d != current %d", epoch, g.currentEpoch)}
 	}
 	if existing, ok := g.byRequestID[requestID]; ok {
-		if existing.Epoch == epoch && existing.Seq == seq && existing.DigestSHA256 == digest {
+		contentSame := existing.Epoch == epoch && existing.Seq == seq && existing.DigestSHA256 == digest
+		wireSame := existing.WireDigestSHA256 == "" || wireDigest == "" || existing.WireDigestSHA256 == wireDigest
+		if contentSame && wireSame {
 			ackCopy := existing.Ack
 			ackCopy.Disposition = "duplicate"
 			ackCopy.OutcomeCode = "SUP_DUPLICATE_ACK"
 			return ReplayResult{Status: ReplayDuplicate, ExistingAck: &ackCopy}
 		}
-		return ReplayResult{Status: ReplaySeqReplay, Reason: "request_id reused with different epoch/seq/content"}
+		return ReplayResult{Status: ReplaySeqReplay, Reason: "request_id reused with different epoch/seq/content/bytes"}
 	}
 	if seq <= g.lastAppliedSeq {
 		return ReplayResult{Status: ReplaySeqReplay, Reason: fmt.Sprintf("seq %d <= last_applied_seq %d", seq, g.lastAppliedSeq)}
@@ -156,15 +171,20 @@ func (g *ReplayGuard) Evaluate(epoch, seq int64, requestID, digest string) Repla
 // TODO(r3): confirm whether a business-rejected command consumes seq; current
 // skeleton leaves last_applied_seq unchanged so the platform can resend the
 // corrected command under the same seq+1 slot.
-func (g *ReplayGuard) RecordApplied(requestID string, epoch, seq int64, digest string, ack Ack) {
+func (g *ReplayGuard) RecordApplied(requestID string, epoch, seq int64, digest string, ack Ack, wireDigests ...string) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	wireDigest := ""
+	if len(wireDigests) > 0 {
+		wireDigest = wireDigests[0]
+	}
 	record := appliedRecord{
-		RequestID:    requestID,
-		Epoch:        epoch,
-		Seq:          seq,
-		DigestSHA256: digest,
-		Ack:          ack,
+		RequestID:        requestID,
+		Epoch:            epoch,
+		Seq:              seq,
+		DigestSHA256:     digest,
+		WireDigestSHA256: wireDigest,
+		Ack:              ack,
 	}
 	g.byRequestID[requestID] = record
 	g.byKey[requestKey{requestID: requestID, epoch: epoch, seq: seq}] = record
