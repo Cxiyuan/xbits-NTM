@@ -59,7 +59,7 @@ REQUIRED_FILES = (
     "src/xbits_ntm/schemas/run-snapshot-v1.schema.json",
     "tests/fixtures/run-manifest-offline.json",
     "tests/fixtures/run-manifest-online.json",
-    "tests/fixtures/item63-contracts-v0.1.tar.gz",
+    "tests/fixtures/item63-contracts-v0.6.1.tar.gz",
     "tests/fixtures/item63-contract-attestation.json",
     "tests/test_contracts.py",
     "tests/test_run_manifest.py",

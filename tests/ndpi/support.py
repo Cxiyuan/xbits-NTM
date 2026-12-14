@@ -23,9 +23,9 @@ class ContractFixture:
     def __init__(self) -> None:
         self._temporary = tempfile.TemporaryDirectory(prefix="xbits-ndpi-contract-")
         root = Path(self._temporary.name)
-        with tarfile.open(FIXTURES / "item63-contracts-v0.1.tar.gz", mode="r:gz") as archive:
+        with tarfile.open(FIXTURES / "item63-contracts-v0.6.1.tar.gz", mode="r:gz") as archive:
             archive.extractall(root, filter="data")
-        self.bundle = load_contract_bundle(root / "item63-contracts-v0.1", expected_pin=DEFAULT_CONTRACT_PIN_PATH)
+        self.bundle = load_contract_bundle(root / "item63-contracts-v0.6.1", expected_pin=DEFAULT_CONTRACT_PIN_PATH)
         records = {record.logical_name: record.sha256 for record in self.bundle.records}
         self.binding = EventProvenanceBinding(
             reason_registry_version="xbits.reason-codes/" + self.bundle.registries["reason"]["registry_version"],
