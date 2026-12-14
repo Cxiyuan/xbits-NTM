@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import copy
+import gzip
+import hashlib
 import json
 import tarfile
 import tempfile
@@ -11,6 +13,7 @@ from unittest.mock import patch
 
 from scripts.ci.contract_archive import uncompressed_tar_metadata
 from scripts.ci.contract_limitations import normalize_limitations
+from scripts.ci.create_contract_fixture import _write_fixture_archive
 from scripts.ci.update_m1_evidence import _assert_packager_runtime, update_evidence
 from scripts.ci.verify_contract_package import verify_contract_package
 from xbits_ntm.contracts import DEFAULT_CONTRACT_PIN_PATH, build_contract_manifest
@@ -250,6 +253,17 @@ class ContractAttestationTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "uncompressed tar size differs"):
                 verify_contract_package(ARCHIVE, DEFAULT_CONTRACT_PIN_PATH, path)
 
+    def test_verifier_rejects_archive_digest_drift(self) -> None:
+        raw_tar = gzip.decompress(ARCHIVE.read_bytes())
+        alternate_archive = gzip.compress(raw_tar, compresslevel=9, mtime=0)
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "alternate.tar.gz"
+            path.write_bytes(alternate_archive)
+            self.assertEqual(hashlib.sha256(alternate_archive).hexdigest(), "d37a36f950d8ec542e0bce1d2f4ac6c6efb0db2645952782e44c65daf6451974")
+            self.assertEqual(uncompressed_tar_metadata(path), (TAR_DIGEST, TAR_SIZE))
+            with self.assertRaisesRegex(RuntimeError, "archive digest differs"):
+                verify_contract_package(path, DEFAULT_CONTRACT_PIN_PATH, ATTESTATION)
+
     def test_verifier_distinguishes_missing_bound_fields_from_value_drift(self) -> None:
         fields = (
             "bundle_sha256",
@@ -267,6 +281,41 @@ class ContractAttestationTests(unittest.TestCase):
                 path.write_text(json.dumps(attestation), encoding="utf-8")
                 with self.assertRaisesRegex(RuntimeError, rf"attestation is missing {field}"):
                     verify_contract_package(ARCHIVE, DEFAULT_CONTRACT_PIN_PATH, path)
+
+        for artifact in ("ground_truth", "scenario_manifest"):
+            with self.subTest(frozen_artifact=artifact), tempfile.TemporaryDirectory() as temporary:
+                attestation = json.loads(ATTESTATION.read_text(encoding="utf-8"))
+                del attestation["frozen_artifacts"][artifact]["sha256"]
+                path = Path(temporary) / "attestation.json"
+                path.write_text(json.dumps(attestation), encoding="utf-8")
+                with self.assertRaisesRegex(RuntimeError, rf"attestation {artifact} is missing sha256"):
+                    verify_contract_package(ARCHIVE, DEFAULT_CONTRACT_PIN_PATH, path)
+
+        with tempfile.TemporaryDirectory() as temporary:
+            attestation = json.loads(ATTESTATION.read_text(encoding="utf-8"))
+            attestation["frozen_artifacts"]["ground_truth"]["sha256"] = "0" * 64
+            path = Path(temporary) / "attestation.json"
+            path.write_text(json.dumps(attestation), encoding="utf-8")
+            with self.assertRaisesRegex(RuntimeError, "attestation ground_truth digest differs"):
+                verify_contract_package(ARCHIVE, DEFAULT_CONTRACT_PIN_PATH, path)
+
+        with tempfile.TemporaryDirectory() as temporary:
+            attestation = json.loads(ATTESTATION.read_text(encoding="utf-8"))
+            attestation["frozen_artifacts"]["ground_truth"]["logical_name"] = None
+            path = Path(temporary) / "attestation.json"
+            path.write_text(json.dumps(attestation), encoding="utf-8")
+            with self.assertRaisesRegex(RuntimeError, "attestation ground_truth logical name is missing"):
+                verify_contract_package(ARCHIVE, DEFAULT_CONTRACT_PIN_PATH, path)
+
+    def test_fixture_packager_rejects_pax_extended_headers(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            payload = root / "payload"
+            payload.write_bytes(b"")
+            output = root / "fixture.tar.gz"
+            with self.assertRaisesRegex(RuntimeError, "requires a PAX extended header"):
+                _write_fixture_archive([("x" * 120, payload)], output)
+            self.assertFalse(output.exists())
 
 
 if __name__ == "__main__":

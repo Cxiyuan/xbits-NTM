@@ -72,7 +72,8 @@ def _verify_attestation(archive_path: Path, pin_path: Path, attestation_path: Pa
         _require(isinstance(item, dict), f"attestation {name} binding must be an object")
         logical_name = item.get("logical_name")
         _require(isinstance(logical_name, str), f"attestation {name} logical name is missing")
-        _require(item.get("sha256") == _manifest_file_digest(manifest, logical_name), f"attestation {name} digest differs from the archive manifest")
+        _require("sha256" in item, f"attestation {name} is missing sha256")
+        _require(item["sha256"] == _manifest_file_digest(manifest, logical_name), f"attestation {name} digest differs from the archive manifest")
     limitations = attestation.get("limitations")
     try:
         normalize_limitations(limitations, label="attestation limitations")
