@@ -1,9 +1,14 @@
 package suppress
 
 import (
+	"bytes"
+	"encoding/base64"
+	"encoding/json"
 	"path/filepath"
 	"reflect"
+	"sort"
 	"testing"
+	"time"
 )
 
 func TestResumeAllRepeatsAndReSuppress(t *testing.T) {
@@ -75,6 +80,10 @@ func TestStrictSequenceNoOutOfOrderWindow(t *testing.T) {
 	if lastAudit.Event != "fail_open_cleared" || lastAudit.Reason != "seq_replay" {
 		t.Fatalf("seq jump audit=%+v", lastAudit)
 	}
+	if table.ReplayGuard().LastAppliedSeq() != 100 || table.ReplayGuard().CurrentEpoch() != 7 {
+		t.Fatalf("security failure must retain epoch/last_seq: epoch=%d last_seq=%d",
+			table.ReplayGuard().CurrentEpoch(), table.ReplayGuard().LastAppliedSeq())
+	}
 
 	// Sequence replay with a new request_id: seq 100 with last_applied_seq=100.
 	table = newSignedTable(t, dir, signer, 4096, 7, 100, nil)
@@ -101,6 +110,10 @@ func TestStrictSequenceNoOutOfOrderWindow(t *testing.T) {
 	if table.ActiveCount() != 0 {
 		t.Fatalf("replay must clear table")
 	}
+	if table.ReplayGuard().LastAppliedSeq() != 101 || table.ReplayGuard().CurrentEpoch() != 7 {
+		t.Fatalf("replay security failure must retain epoch/last_seq: epoch=%d last_seq=%d",
+			table.ReplayGuard().CurrentEpoch(), table.ReplayGuard().LastAppliedSeq())
+	}
 
 	table = newSignedTable(t, dir, signer, 4096, 7, 100, nil)
 	if ack := table.ProcessCommand(raw101, ProcessOptions{Now: testNow(), MonoNow: 0}); ack.Disposition != "applied" {
@@ -111,6 +124,10 @@ func TestStrictSequenceNoOutOfOrderWindow(t *testing.T) {
 	if ack := table.ProcessCommand(jump, ProcessOptions{Now: testNow(), MonoNow: 0}); ack.Disposition != "rejected" || ack.OutcomeCode != "SUP_SEQ_REPLAY" {
 		t.Fatalf("out-of-order jump ack=%+v", ack)
 	}
+	if table.ReplayGuard().LastAppliedSeq() != 101 || table.ActiveCount() != 0 {
+		t.Fatalf("out-of-order jump guard/table: last_seq=%d active=%d",
+			table.ReplayGuard().LastAppliedSeq(), table.ActiveCount())
+	}
 	next := syntheticSuppressTuple(t, signer, "aaaaaaaa-aaaa-4aaa-8aaa-000000000102", 7, 102,
 		"44444444-4444-4444-8444-444444444444", 2100102, 4, 54322, 80)
 	if ack := table.ProcessCommand(next, ProcessOptions{Now: testNow(), MonoNow: 0}); ack.Disposition != "applied" {
@@ -118,13 +135,47 @@ func TestStrictSequenceNoOutOfOrderWindow(t *testing.T) {
 	}
 }
 
-func TestIdempotentExactBytesVsDifferentBytesOrContent(t *testing.T) {
+// jsonWithReorderedKeysAndWhitespace re-emits a valid JSON object with keys in
+// reverse sorted order and non-compact whitespace. The semantic content and
+// canonical JCS bytes are unchanged, so a signed command remains valid.
+func jsonWithReorderedKeysAndWhitespace(t *testing.T, raw []byte) []byte {
+	t.Helper()
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		t.Fatalf("decode raw command: %v", err)
+	}
+	keys := make([]string, 0, len(fields))
+	for key := range fields {
+		keys = append(keys, key)
+	}
+	sort.Sort(sort.Reverse(sort.StringSlice(keys)))
+	var buffer bytes.Buffer
+	buffer.WriteString("{\n")
+	for index, key := range keys {
+		if index > 0 {
+			buffer.WriteString(",\n")
+		}
+		encodedKey, _ := json.Marshal(key)
+		buffer.WriteString("  ")
+		buffer.Write(encodedKey)
+		buffer.WriteString(" :  ")
+		buffer.Write(fields[key])
+	}
+	buffer.WriteString("\n}\n")
+	return buffer.Bytes()
+}
+
+func TestIdempotentJCSCanonicalBytesIncludingSig(t *testing.T) {
 	dir := fixtureDir(t)
 	signer := newTestSigner(t)
 	table := newSignedTable(t, dir, signer, 4096, 7, 100, nil)
 
 	raw := syntheticSuppressTuple(t, signer, "aaaaaaaa-aaaa-4aaa-8aaa-000000001001", 7, 101,
 		"22222222-2222-4222-8222-222222222222", 2100101, 1, 54321, 443)
+	firstCmd, err := ParseCommand(raw)
+	if err != nil {
+		t.Fatalf("parse first: %v", err)
+	}
 	first := table.ProcessCommand(raw, ProcessOptions{Now: testNow(), MonoNow: 0})
 	if first.Disposition != "applied" || first.OutcomeCode != "SUP_APPLIED" {
 		t.Fatalf("first ack=%+v", first)
@@ -135,11 +186,10 @@ func TestIdempotentExactBytesVsDifferentBytesOrContent(t *testing.T) {
 		t.Fatalf("last seq=%d", table.ReplayGuard().LastAppliedSeq())
 	}
 
-	// Exact same bytes retry with same request_id/epoch/seq -> duplicate ACK,
-	// no table change, no extra state audit.
+	// 1) Exact same raw bytes retry -> duplicate ACK, no table/audit change.
 	duplicate := table.ProcessCommand(raw, ProcessOptions{Now: testNow(), MonoNow: 0})
-	if duplicate.Disposition != "duplicate" || duplicate.OutcomeCode != "SUP_DUPLICATE_ACK" {
-		t.Fatalf("duplicate ack=%+v", duplicate)
+	if duplicate.Disposition != "duplicate" || duplicate.OutcomeCode != "SUP_DUPLICATE_ACK" || duplicate.AuditReceipt != first.AuditReceipt {
+		t.Fatalf("exact raw retry ack=%+v first=%+v", duplicate, first)
 	}
 	if len(table.AuditEvents()) != auditAfterFirst {
 		t.Fatalf("duplicate retry changed audit count: %d -> %d", auditAfterFirst, len(table.AuditEvents()))
@@ -147,42 +197,264 @@ func TestIdempotentExactBytesVsDifferentBytesOrContent(t *testing.T) {
 	if !reflect.DeepEqual(activeAfterFirst, sortedActive(table.ActiveEntries())) {
 		t.Fatalf("duplicate retry changed active table")
 	}
+	if table.ReplayGuard().LastAppliedSeq() != 101 {
+		t.Fatalf("duplicate retry advanced last_seq=%d", table.ReplayGuard().LastAppliedSeq())
+	}
 	if table.Counter("duplicate_ack") != 1 {
 		t.Fatalf("duplicate_ack counter=%d", table.Counter("duplicate_ack"))
 	}
 
-	// Byte-different retry with same request_id/epoch/seq (same canonical JSON
-	// and signature, extra trailing newline) must be rejected, not treated as
-	// idempotent.
-	byteDifferent := append(append([]byte(nil), raw...), '\n')
-	ack := table.ProcessCommand(byteDifferent, ProcessOptions{Now: testNow(), MonoNow: 0})
-	if ack.Disposition != "rejected" || ack.OutcomeCode != "SUP_SEQ_REPLAY" {
-		t.Fatalf("byte-different retry ack=%+v", ack)
+	// 2) Same canonical bytes but different raw whitespace/key order (and
+	// different raw bytes) -> still idempotent duplicate ACK.
+	variant := jsonWithReorderedKeysAndWhitespace(t, raw)
+	if bytes.Equal(variant, raw) {
+		t.Fatal("test variant must differ in raw bytes")
 	}
-	if table.ActiveCount() != 0 {
-		t.Fatalf("byte-different retry must fail-open clear table")
+	variantCmd, err := ParseCommand(variant)
+	if err != nil {
+		t.Fatalf("parse reordered variant: %v", err)
 	}
-	lastAudit, _ := table.LastAuditEvent()
-	if lastAudit.Event != "fail_open_cleared" || lastAudit.Reason != "seq_replay" {
-		t.Fatalf("byte-different retry audit=%+v", lastAudit)
+	if !bytes.Equal(firstCmd.CanonicalWithSig, variantCmd.CanonicalWithSig) {
+		t.Fatalf("variant canonical bytes differ:\n%s\n%s", firstCmd.CanonicalWithSig, variantCmd.CanonicalWithSig)
+	}
+	if firstCmd.DigestSHA256 != variantCmd.DigestSHA256 {
+		t.Fatalf("variant canonical digest differs")
+	}
+	reorderedAck := table.ProcessCommand(variant, ProcessOptions{Now: testNow(), MonoNow: 0})
+	if reorderedAck.Disposition != "duplicate" || reorderedAck.OutcomeCode != "SUP_DUPLICATE_ACK" || reorderedAck.AuditReceipt != first.AuditReceipt {
+		t.Fatalf("canonical-identical raw-variant ack=%+v", reorderedAck)
+	}
+	if len(table.AuditEvents()) != auditAfterFirst {
+		t.Fatalf("canonical-identical variant added audit event")
+	}
+	if table.ReplayGuard().LastAppliedSeq() != 101 {
+		t.Fatalf("canonical-identical variant changed last_seq=%d", table.ReplayGuard().LastAppliedSeq())
 	}
 
-	// Same request_id/epoch/seq with different signed content is also rejected.
-	table = newSignedTable(t, dir, signer, 4096, 7, 100, nil)
+	// Canonical differences (content, sig or seq changes) are covered by
+	// TestIdempotentCanonicalDifferenceRejectedByReplayRules and the strict seq
+	// tests below.
+}
+
+func TestIdempotentCanonicalDifferenceRejectedByReplayRules(t *testing.T) {
+	dir := fixtureDir(t)
+	signer := newTestSigner(t)
+	table := newSignedTable(t, dir, signer, 4096, 7, 100, nil)
 	rawA := syntheticSuppressTuple(t, signer, "aaaaaaaa-aaaa-4aaa-8aaa-000000002001", 7, 101,
 		"22222222-2222-4222-8222-222222222222", 2100101, 1, 54321, 443)
 	if ack := table.ProcessCommand(rawA, ProcessOptions{Now: testNow(), MonoNow: 0}); ack.Disposition != "applied" {
 		t.Fatalf("rawA ack=%+v", ack)
 	}
+	cmdA, _ := ParseCommand(rawA)
+	// Same request_id/epoch/seq, different canonical content, valid signature.
 	rawB := syntheticSuppressTuple(t, signer, "aaaaaaaa-aaaa-4aaa-8aaa-000000002001", 7, 101,
 		"22222222-2222-4222-8222-222222222222", 2100102, 4, 54321, 443)
-	ack = table.ProcessCommand(rawB, ProcessOptions{Now: testNow(), MonoNow: 0})
+	cmdB, err := ParseCommand(rawB)
+	if err != nil {
+		t.Fatalf("parse rawB: %v", err)
+	}
+	if cmdA.DigestSHA256 == cmdB.DigestSHA256 {
+		t.Fatal("canonical digests should differ for different signed content")
+	}
+	ack := table.ProcessCommand(rawB, ProcessOptions{Now: testNow(), MonoNow: 0})
 	if ack.Disposition != "rejected" || ack.OutcomeCode != "SUP_SEQ_REPLAY" {
-		t.Fatalf("content-different same request_id/seq ack=%+v", ack)
+		t.Fatalf("canonical-different same request_id/seq ack=%+v", ack)
 	}
 	if table.ActiveCount() != 0 {
-		t.Fatalf("content-different retry must fail-open clear table")
+		t.Fatalf("canonical-different retry must fail-open clear table")
 	}
+	// Security failure clears table but retains epoch and last_seq.
+	if table.ReplayGuard().LastAppliedSeq() != 101 || table.ReplayGuard().CurrentEpoch() != 7 {
+		t.Fatalf("security failure changed guard: epoch=%d last_seq=%d",
+			table.ReplayGuard().CurrentEpoch(), table.ReplayGuard().LastAppliedSeq())
+	}
+	lastAudit, _ := table.LastAuditEvent()
+	if lastAudit.Event != "fail_open_cleared" || lastAudit.Reason != "seq_replay" {
+		t.Fatalf("canonical-different retry audit=%+v", lastAudit)
+	}
+
+	// Changing sig (still schema-valid but invalid signature) takes the
+	// signature security-failure path.
+	table = newSignedTable(t, dir, signer, 4096, 7, 100, nil)
+	if ack := table.ProcessCommand(rawA, ProcessOptions{Now: testNow(), MonoNow: 0}); ack.Disposition != "applied" {
+		t.Fatalf("rawA fresh ack=%+v", ack)
+	}
+	var object map[string]any
+	if err := json.Unmarshal(rawA, &object); err != nil {
+		t.Fatal(err)
+	}
+	object["sig"] = base64.StdEncoding.EncodeToString(make([]byte, 64))
+	tampered, err := json.Marshal(object)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ack = table.ProcessCommand(tampered, ProcessOptions{Now: testNow(), MonoNow: 0})
+	if ack.Disposition != "rejected" {
+		t.Fatalf("tampered sig ack=%+v", ack)
+	}
+	if table.ActiveCount() != 0 || table.ReplayGuard().LastAppliedSeq() != 101 || table.ReplayGuard().CurrentEpoch() != 7 {
+		t.Fatalf("tampered sig state: active=%d last_seq=%d epoch=%d",
+			table.ActiveCount(), table.ReplayGuard().LastAppliedSeq(), table.ReplayGuard().CurrentEpoch())
+	}
+}
+
+func TestBusinessRejectionKeepsSeqAndSameSeqResendSucceeds(t *testing.T) {
+	dir := fixtureDir(t)
+	signer := newTestSigner(t)
+	table := newSignedTable(t, dir, signer, 4096, 7, 100, nil)
+
+	// Apply seq 101 successfully.
+	seed := syntheticSuppressTuple(t, signer, "aaaaaaaa-aaaa-4aaa-8aaa-000000007001", 7, 101,
+		"22222222-2222-4222-8222-222222222222", 2100101, 1, 54321, 443)
+	if ack := table.ProcessCommand(seed, ProcessOptions{Now: testNow(), MonoNow: 0}); ack.Disposition != "applied" {
+		t.Fatalf("seed ack=%+v", ack)
+	}
+	activeBefore := sortedActive(table.ActiveEntries())
+
+	// Signed seq 102 command with not_before in the future (10:05:00Z).
+	object := syntheticCommandObject(signer, OpSuppress, "aaaaaaaa-aaaa-4aaa-8aaa-000000007002", 7, 102)
+	object["issued_at"] = "2026-12-14T10:05:00Z"
+	object["not_before"] = "2026-12-14T10:05:00Z"
+	object["expires_at"] = "2026-12-14T11:05:00Z"
+	object["ruleset_version"] = "et-open-review-2026-12-14"
+	object["ruleset_sha256"] = "75f55ffaaee66346fd2988f66b5d07ecd38475e2a9b217e8927d7fd6a09ef16e"
+	object["rules"] = []any{syntheticRuleTuple("33333333-3333-4333-8333-333333333333", 2100102, 4, 54322, 80)}
+	retryable := signSyntheticCommand(t, signer, object)
+
+	// At 10:00:00Z -> business rejection (not_before in future); last_applied_seq
+	// unchanged, active table unchanged, same signed bytes remain retryable.
+	ack := table.ProcessCommand(retryable, ProcessOptions{Now: testNow(), MonoNow: 0})
+	if ack.Disposition != "rejected" || ack.OutcomeCode != "SUP_TIME_ORDER_INVALID" {
+		t.Fatalf("future not_before ack=%+v", ack)
+	}
+	if table.ReplayGuard().LastAppliedSeq() != 101 {
+		t.Fatalf("business rejection advanced last_seq=%d want 101", table.ReplayGuard().LastAppliedSeq())
+	}
+	if after := sortedActive(table.ActiveEntries()); !reflect.DeepEqual(activeBefore, after) {
+		t.Fatalf("business rejection changed active table")
+	}
+	lastAudit, _ := table.LastAuditEvent()
+	if lastAudit.Event != "rejected" || countAuditEvent(table, "fail_open_cleared") != 0 {
+		t.Fatalf("business rejection audit=%+v", lastAudit)
+	}
+
+	// Condition fixed (clock now reaches not_before): resend the SAME signed
+	// command with SAME seq 102 -> applied successfully, seq advances to 102.
+	ack = table.ProcessCommand(retryable, ProcessOptions{Now: time.Date(2026, 12, 14, 10, 5, 0, 0, time.UTC), MonoNow: 0})
+	if ack.Disposition != "applied" || ack.OutcomeCode != "SUP_APPLIED" || ack.Seq != 102 {
+		t.Fatalf("same-seq resend after condition fixed ack=%+v", ack)
+	}
+	if table.ReplayGuard().LastAppliedSeq() != 102 {
+		t.Fatalf("successful resend last_seq=%d want 102", table.ReplayGuard().LastAppliedSeq())
+	}
+	if table.ActiveCount() != 2 {
+		t.Fatalf("same-seq resend active=%d want 2", table.ActiveCount())
+	}
+
+	// A different command reusing already-applied seq 102 is seq replay security
+	// failure, clearing table but preserving epoch/last_seq.
+	reused := syntheticSuppressTuple(t, signer, "aaaaaaaa-aaaa-4aaa-8aaa-000000007003", 7, 102,
+		"44444444-4444-4444-8444-444444444444", 2100201, 2, 54323, 443)
+	ack = table.ProcessCommand(reused, ProcessOptions{Now: time.Date(2026, 12, 14, 10, 5, 0, 0, time.UTC), MonoNow: 0})
+	if ack.Disposition != "rejected" || ack.OutcomeCode != "SUP_SEQ_REPLAY" {
+		t.Fatalf("reused applied seq ack=%+v", ack)
+	}
+	if table.ActiveCount() != 0 || table.ReplayGuard().LastAppliedSeq() != 102 || table.ReplayGuard().CurrentEpoch() != 7 {
+		t.Fatalf("replay state: active=%d last_seq=%d epoch=%d",
+			table.ActiveCount(), table.ReplayGuard().LastAppliedSeq(), table.ReplayGuard().CurrentEpoch())
+	}
+}
+
+func TestSecurityFailureClearsTableButRetainsEpochAndLastSeq(t *testing.T) {
+	dir := fixtureDir(t)
+	signer := newTestSigner(t)
+	applySeed := func(t *testing.T, table *Table) {
+		t.Helper()
+		raw := syntheticSuppressTuple(t, signer, "aaaaaaaa-aaaa-4aaa-8aaa-000000008001", 7, 101,
+			"22222222-2222-4222-8222-222222222222", 2100101, 1, 54321, 443)
+		if ack := table.ProcessCommand(raw, ProcessOptions{Now: testNow(), MonoNow: 0}); ack.Disposition != "applied" {
+			t.Fatalf("seed ack=%+v", ack)
+		}
+		if table.ActiveCount() != 1 || table.ReplayGuard().LastAppliedSeq() != 101 {
+			t.Fatalf("seed state active=%d last_seq=%d", table.ActiveCount(), table.ReplayGuard().LastAppliedSeq())
+		}
+	}
+	assertGuardRetainedAndNextSeqWorks := func(t *testing.T, table *Table) {
+		t.Helper()
+		if table.ActiveCount() != 0 {
+			t.Fatalf("security failure did not clear table: active=%d", table.ActiveCount())
+		}
+		if table.ReplayGuard().CurrentEpoch() != 7 || table.ReplayGuard().LastAppliedSeq() != 101 {
+			t.Fatalf("security failure changed guard: epoch=%d last_seq=%d",
+				table.ReplayGuard().CurrentEpoch(), table.ReplayGuard().LastAppliedSeq())
+		}
+		next := syntheticSuppressTuple(t, signer, "aaaaaaaa-aaaa-4aaa-8aaa-000000008002", 7, 102,
+			"33333333-3333-4333-8333-333333333333", 2100102, 4, 54322, 80)
+		ack := table.ProcessCommand(next, ProcessOptions{Now: testNow(), MonoNow: 0})
+		if ack.Disposition != "applied" || ack.Seq != 102 || table.ReplayGuard().LastAppliedSeq() != 102 {
+			t.Fatalf("next seq after security failure ack=%+v last_seq=%d", ack, table.ReplayGuard().LastAppliedSeq())
+		}
+	}
+
+	// 1) seq replay (different command reuses applied seq 101).
+	table := newSignedTable(t, dir, signer, 4096, 7, 100, nil)
+	applySeed(t, table)
+	replay := syntheticSuppressTuple(t, signer, "aaaaaaaa-aaaa-4aaa-8aaa-000000008101", 7, 101,
+		"44444444-4444-4444-8444-444444444444", 2100102, 4, 54322, 80)
+	ack := table.ProcessCommand(replay, ProcessOptions{Now: testNow(), MonoNow: 0})
+	if ack.Disposition != "rejected" || ack.OutcomeCode != "SUP_SEQ_REPLAY" {
+		t.Fatalf("seq replay ack=%+v", ack)
+	}
+	lastAudit, _ := table.LastAuditEvent()
+	if lastAudit.Event != "fail_open_cleared" || lastAudit.Reason != "seq_replay" {
+		t.Fatalf("seq replay audit=%+v", lastAudit)
+	}
+	assertGuardRetainedAndNextSeqWorks(t, table)
+
+	// 2) signature failure (valid schema, bad signature bytes).
+	table = newSignedTable(t, dir, signer, 4096, 7, 100, nil)
+	applySeed(t, table)
+	badSigRaw := syntheticSuppressTuple(t, signer, "aaaaaaaa-aaaa-4aaa-8aaa-000000008201", 7, 102,
+		"44444444-4444-4444-8444-444444444444", 2100102, 4, 54322, 80)
+	var obj map[string]any
+	if err := json.Unmarshal(badSigRaw, &obj); err != nil {
+		t.Fatal(err)
+	}
+	obj["sig"] = base64.StdEncoding.EncodeToString(make([]byte, 64))
+	badSigRaw, _ = json.Marshal(obj)
+	ack = table.ProcessCommand(badSigRaw, ProcessOptions{Now: testNow(), MonoNow: 0})
+	if ack.Disposition != "rejected" || ack.OutcomeCode != "SUP_SIGNATURE_INVALID" {
+		t.Fatalf("bad signature ack=%+v", ack)
+	}
+	lastAudit, _ = table.LastAuditEvent()
+	if lastAudit.Event != "fail_open_cleared" || lastAudit.Reason != "signature_invalid" {
+		t.Fatalf("signature failure audit=%+v", lastAudit)
+	}
+	assertGuardRetainedAndNextSeqWorks(t, table)
+
+	// 3) epoch mismatch (validly signed command from old epoch 6).
+	table = newSignedTable(t, dir, signer, 4096, 7, 100, nil)
+	applySeed(t, table)
+	stale := syntheticSuppressTuple(t, signer, "aaaaaaaa-aaaa-4aaa-8aaa-000000008301", 6, 102,
+		"44444444-4444-4444-8444-444444444444", 2100102, 4, 54322, 80)
+	ack = table.ProcessCommand(stale, ProcessOptions{Now: testNow(), MonoNow: 0})
+	if ack.Disposition != "rejected" || ack.OutcomeCode != "SUP_EPOCH_MISMATCH" {
+		t.Fatalf("stale epoch ack=%+v", ack)
+	}
+	assertGuardRetainedAndNextSeqWorks(t, table)
+
+	// 4) illegal frame (malformed JSON) clears table but retains guard.
+	table = newSignedTable(t, dir, signer, 4096, 7, 100, nil)
+	applySeed(t, table)
+	ack = table.ProcessCommand([]byte(`{"broken":`), ProcessOptions{Now: testNow(), MonoNow: 0})
+	if ack.Disposition != "rejected" || ack.OutcomeCode != "SUP_ILLEGAL_FRAME" {
+		t.Fatalf("illegal frame ack=%+v", ack)
+	}
+	lastAudit, _ = table.LastAuditEvent()
+	if lastAudit.Event != "fail_open_cleared" || lastAudit.Reason != "illegal_frame" {
+		t.Fatalf("illegal frame audit=%+v", lastAudit)
+	}
+	assertGuardRetainedAndNextSeqWorks(t, table)
 }
 
 func TestFullTableRejectsNewWithoutEviction(t *testing.T) {
@@ -222,8 +494,7 @@ func TestFullTableRejectsNewWithoutEviction(t *testing.T) {
 	if lastAudit.Event != "rejected" {
 		t.Fatalf("capacity rejection audit=%+v", lastAudit)
 	}
-	// Business rejection keeps last_applied_seq unchanged (TODO r3 confirm
-	// whether rejected commands consume seq).
+	// PM decision: business rejection does not consume/advance last_applied_seq.
 	if table.ReplayGuard().LastAppliedSeq() != 102 {
 		t.Fatalf("last_applied_seq=%d want 102 after business rejection", table.ReplayGuard().LastAppliedSeq())
 	}

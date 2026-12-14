@@ -27,8 +27,8 @@ Deliverables in this branch
      minimal JSON string escaping, integer handling; TODO for final JCS number
      serialization details).
    - replay.go: strict seq == last_applied_seq+1 (no out-of-order window),
-     epoch equality, byte/digest-identical retry idempotency (same
-     request_id/epoch/seq), prior-ACK return, state fixture seeding helpers.
+     epoch equality, idempotency comparing JCS canonical bytes including sig
+     (same request_id/epoch/seq), prior-ACK return, state fixture seeding helpers.
    - table.go: memory-only suppression table + binary fail-open classification
      (business rejection keeps existing active entries; control-plane security
      failure clears table + fail_open_cleared audit + counter), ruleset snapshot
@@ -117,12 +117,10 @@ Not compiled / not integrated / stub / TODO list
   external append-only audit persistence + audit_receipt + 503 biased-to-capture
   behavior, clock/monotonic adapter, ruleset ledger loader/hot reload, capture-all
   override API, sideband server, recorder evidence writer integration.
-- Exact final JCS canonical byte details (RFC 8785 number serialization, lone
-  surrogates, duplicate key policy) and whether idempotency compares raw wire
-  bytes or canonical digest; current digest matches s1-review-state full-object
-  canonical digest.
-- Whether a business-rejected command advances last_applied_seq (current draft
-  does not; only applied/released/resumed advance).
+- Final RFC 8785 JCS edge-case byte details (number serialization, lone
+  surrogates, duplicate key policy) still to be confirmed against the r3
+  validator; PM has decided the comparison subject is JCS canonical bytes
+  including sig (see "已定（PM 定案）" below).
 - Outcome/ACK detail for duplicate retry (current draft returns
   SUP_DUPLICATE_ACK, matching commands-vectors expect; TODO confirm whether prior
   outcome_code must be preserved), schema/validation outcome codes
@@ -165,13 +163,12 @@ inputs (ephemeral test key generated inside tests; no private key committed):
     command rejection without changing table.
   * lifecycle_matrix_test.go + signed_helpers_test.go: repeated resume_all and
     re-suppress, strict seq+1 with no out-of-order window (replay/jump/reuse),
-    exact-byte idempotency vs byte-different/content-different rejection,
-    full-table reject-no-eviction, protected rule rejection, rule_group
-    expansion/capacity/protected-member/unknown-sha paths.
-  * replay.go now records optional raw wire-byte SHA-256 in addition to the
-    canonical command digest so a byte-different retry with the same
-    request_id/epoch/seq is rejected (TODO r3: confirm raw-wire-bytes vs
-    canonical-digest idempotency rule).
+    PM-decided canonical idempotency (raw-identical and whitespace/key-order
+    raw variants are idempotent; canonical-different content/sig rejected),
+    business rejection keeps seq and same signed command succeeds on same seq
+    after condition fixed, security failure clears table but retains epoch and
+    last_seq, full-table reject-no-eviction, protected rule rejection,
+    rule_group expansion/capacity/protected-member/unknown-sha paths.
 - Kafka gateway internal packages:
   * routing/vectors_test.go: reads a2-kafka/routing-vectors.json and checks
     admitted topic/priority/encoding mapping, routing rejection reasons,
@@ -199,6 +196,24 @@ inputs (ephemeral test key generated inside tests; no private key committed):
     counters, duplicate/orphan/forged rejection, never synthesizes captured.
 Placeholder constants in these tests are marked TODO(r3) in code and remain
 unfrozen until the r3 package arrives.
+
+已定（PM 定案，不再是 <TBD r3>）
+--------------------------------
+1) 业务拒绝不消耗/不推进 last_applied_seq：seq 只在命令成功应用时推进
+   (last_applied_seq = seq)。业务拒绝（未知规则/受保护规则/满表/冲突/未到
+   not_before/bad TTL）不改表、不改 last_applied_seq；平台修正条件后可重发
+   同一签名命令（同 seq）并成功。安全失败（签名无效/key 未知/epoch 不匹配/
+   seq 重放或乱序/非法帧/断连/重载失败）按契约清表，但保留 epoch 与
+   last_applied_seq；新的成功命令仍必须 seq == last_applied_seq+1。若同 seq
+   已被成功应用后又被不同 canonical 命令重用，判 seq 重放（安全失败）；同一
+   canonical 命令同 seq 重发走幂等 ACK。
+2) 幂等比较按 JCS canonical 字节（含 sig）：验签也基于 JCS canonical（去 sig
+   后加前缀）。有效签名且 canonical 字节完全相同（含 sig）时，幂等返回同一
+   ACK/结果；raw wire 字节相同或不同（空白/键序差异）只要 canonical 相同都是
+   同一条命令。canonical 字节不同（内容或 sig/seq 变）按 seq/签名规则处理
+   （重放/乱序/安全失败或业务拒绝）。禁止只比 raw bytes。
+3) draft-notes 原 TBD 列表中上述两项已移出；仅保留 r3 仍需确认的 JCS 数值/
+   代理项等边缘字节实现细节以及其他 <TBD r3> 字段/阈值。
 
 Waiting on r3 frozen package (fields and thresholds to confirm)
 ---------------------------------------------------------------
