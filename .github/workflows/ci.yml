@@ -247,10 +247,20 @@ jobs:
           ./harness/scripts/p0-functional-check.sh --help >/dev/null
           le=$(./harness/scripts/p0-functional-check.sh --count-only testdata/fixed-64b.pcap)
           grep -q 'endianness=little-endian' <<<"$le"
-          grep -q 'packets=128' <<<"$le"
+          grep -q '^packets=128$' <<<"$le"
+          grep -q '^udp=128$' <<<"$le"
+          grep -q '^udp_dst_9000=128$' <<<"$le"
+          grep -q '^match_some_delivered=384$' <<<"$le"
+          grep -q '^filtered_out=0$' <<<"$le"
+          grep -q '^recording_packets=128$' <<<"$le"
           be=$(./harness/scripts/p0-functional-check.sh --count-only testdata/mixed-5tuple-be.pcap)
           grep -q 'endianness=big-endian' <<<"$be"
-          grep -q 'packets=12' <<<"$be"
+          grep -q '^packets=12$' <<<"$be"
+          grep -q '^udp=8$' <<<"$be"
+          grep -q '^udp_dst_9000=8$' <<<"$be"
+          grep -q '^match_some_delivered=24$' <<<"$be"
+          grep -q '^filtered_out=12$' <<<"$be"
+          grep -q '^recording_packets=12$' <<<"$be"
 
       - name: Check OpenAPI paths against the registered routes
         working-directory: poc/capture-gateway
@@ -313,7 +323,9 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends tcpreplay tcpdump
           sudo bash harness/scripts/p0-functional-check.sh \
-            ./dist/capture-gateway testdata/fixed-64b.pcap /var/tmp/p0-functional-check
+            ./dist/capture-gateway testdata/fixed-64b.pcap /var/tmp/p0-functional-check-64b
+          sudo bash harness/scripts/p0-functional-check.sh \
+            ./dist/capture-gateway testdata/mixed-5tuple-be.pcap /var/tmp/p0-functional-check-mixed-be
 
       - name: Validate harness fixture
         working-directory: poc/capture-gateway
