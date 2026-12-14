@@ -11,10 +11,10 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from scripts.ci.contract_archive import uncompressed_tar_metadata
+from scripts.ci.contract_archive import assert_packager_runtime, uncompressed_tar_metadata
 from scripts.ci.contract_limitations import normalize_limitations
 from scripts.ci.create_contract_fixture import _write_fixture_archive
-from scripts.ci.update_m1_evidence import _assert_packager_runtime, update_evidence
+from scripts.ci.update_m1_evidence import update_evidence
 from scripts.ci.verify_contract_package import verify_contract_package
 from xbits_ntm.contracts import DEFAULT_CONTRACT_PIN_PATH, build_contract_manifest
 
@@ -56,30 +56,30 @@ class ContractAttestationTests(unittest.TestCase):
     def test_shared_archive_helper_reads_the_canonical_tar_stream(self) -> None:
         self.assertEqual(uncompressed_tar_metadata(ARCHIVE), (TAR_DIGEST, TAR_SIZE))
 
-    def test_generator_runtime_allowlist_accepts_runtime_zlib_with_any_python(self) -> None:
+    def test_packager_runtime_allowlist_accepts_runtime_zlib_with_any_python(self) -> None:
         with (
-            patch("scripts.ci.update_m1_evidence.platform.python_version", return_value="3.12.8"),
-            patch("scripts.ci.update_m1_evidence.zlib.ZLIB_RUNTIME_VERSION", "1.3"),
-            patch("scripts.ci.update_m1_evidence.zlib.ZLIB_VERSION", "1.2.13"),
+            patch("scripts.ci.contract_archive.platform.python_version", return_value="3.12.8"),
+            patch("scripts.ci.contract_archive.zlib.ZLIB_RUNTIME_VERSION", "1.3"),
+            patch("scripts.ci.contract_archive.zlib.ZLIB_VERSION", "1.2.13"),
         ):
-            _assert_packager_runtime()
+            assert_packager_runtime()
 
-    def test_generator_runtime_allowlist_rejects_unreviewed_zlib_runtime(self) -> None:
+    def test_packager_runtime_allowlist_rejects_unreviewed_zlib_runtime(self) -> None:
         with (
-            patch("scripts.ci.update_m1_evidence.platform.python_version", return_value="3.12.8"),
-            patch("scripts.ci.update_m1_evidence.zlib.ZLIB_RUNTIME_VERSION", "1.2.13"),
-            patch("scripts.ci.update_m1_evidence.zlib.ZLIB_VERSION", "1.3"),
+            patch("scripts.ci.contract_archive.platform.python_version", return_value="3.12.8"),
+            patch("scripts.ci.contract_archive.zlib.ZLIB_RUNTIME_VERSION", "1.2.13"),
+            patch("scripts.ci.contract_archive.zlib.ZLIB_VERSION", "1.3"),
             self.assertRaisesRegex(RuntimeError, "update the run-sheet"),
         ):
-            _assert_packager_runtime()
+            assert_packager_runtime()
 
-    def test_generator_runtime_allowlist_reports_missing_zlib_runtime_explicitly(self) -> None:
+    def test_packager_runtime_allowlist_reports_missing_zlib_runtime_explicitly(self) -> None:
         with (
-            patch("scripts.ci.update_m1_evidence.platform.python_version", return_value="3.12.8"),
-            patch("scripts.ci.update_m1_evidence.zlib", SimpleNamespace(ZLIB_VERSION="1.3")),
+            patch("scripts.ci.contract_archive.platform.python_version", return_value="3.12.8"),
+            patch("scripts.ci.contract_archive.zlib", SimpleNamespace(ZLIB_VERSION="1.3")),
             self.assertRaisesRegex(RuntimeError, "unsupported contract packager zlib runtime"),
         ):
-            _assert_packager_runtime()
+            assert_packager_runtime()
 
     def test_resolved_required_limitations_and_additions_are_allowed(self) -> None:
         limitations = self._limitations()
@@ -253,8 +253,20 @@ class ContractAttestationTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "uncompressed tar size differs"):
                 verify_contract_package(ARCHIVE, DEFAULT_CONTRACT_PIN_PATH, path)
 
-    def test_verifier_rejects_archive_digest_drift(self) -> None:
-        raw_tar = gzip.decompress(ARCHIVE.read_bytes())
+    def test_verifier_rejects_archive_digest_field_drift(self) -> None:
+        attestation = json.loads(ATTESTATION.read_text(encoding="utf-8"))
+        attestation["archive_sha256"] = "0" * 64
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "attestation.json"
+            path.write_text(json.dumps(attestation), encoding="utf-8")
+            with self.assertRaisesRegex(RuntimeError, "archive digest differs"):
+                verify_contract_package(ARCHIVE, DEFAULT_CONTRACT_PIN_PATH, path)
+
+    def test_verifier_rejects_archive_container_drift(self) -> None:
+        with tarfile.open(ARCHIVE, mode="r:gz") as archive:
+            archive.getmembers()
+            archive.fileobj.seek(0)
+            raw_tar = archive.fileobj.read()
         alternate_archive = gzip.compress(raw_tar, compresslevel=9, mtime=0)
         with tempfile.TemporaryDirectory() as temporary:
             path = Path(temporary) / "alternate.tar.gz"
@@ -263,6 +275,27 @@ class ContractAttestationTests(unittest.TestCase):
             self.assertEqual(uncompressed_tar_metadata(path), (TAR_DIGEST, TAR_SIZE))
             with self.assertRaisesRegex(RuntimeError, "archive digest differs"):
                 verify_contract_package(path, DEFAULT_CONTRACT_PIN_PATH, ATTESTATION)
+
+    def test_evidence_generator_is_not_gated_by_packager_zlib(self) -> None:
+        limitations = self._limitations()
+        with tempfile.TemporaryDirectory() as temporary:
+            temporary_path = Path(temporary)
+            manifest, generated_types, evidence, attestation, bundle = self._generator_inputs(temporary_path, limitations)
+            with patch("scripts.ci.contract_archive.zlib.ZLIB_RUNTIME_VERSION", "1.2.13"):
+                evidence_sha, attestation_sha = update_evidence(
+                    pin=DEFAULT_CONTRACT_PIN_PATH,
+                    manifest=manifest,
+                    generated_types=generated_types,
+                    evidence=evidence,
+                    archive=ARCHIVE,
+                    sha256sums=bundle / "SHA256SUMS",
+                    ground_truth=bundle / "artifacts/gt-expected-133.json",
+                    scenario_manifest=bundle / "artifacts/scenario-manifest.json",
+                    attestation=attestation,
+                    commit=None,
+                )
+            self.assertRegex(evidence_sha, r"^[0-9a-f]{64}$")
+            self.assertRegex(attestation_sha, r"^[0-9a-f]{64}$")
 
     def test_verifier_distinguishes_missing_bound_fields_from_value_drift(self) -> None:
         fields = (
