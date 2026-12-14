@@ -26,6 +26,16 @@ def _json_object(path: Path, label: str) -> dict[str, Any]:
     return value
 
 
+def _manifest_file_digest(manifest: dict[str, Any], logical_name: str) -> str:
+    files = manifest.get("files")
+    if not isinstance(files, list):
+        raise ValueError("contract manifest files must be a list")
+    matches = [item for item in files if isinstance(item, dict) and item.get("logical_name") == logical_name]
+    if len(matches) != 1 or not isinstance(matches[0].get("sha256"), str):
+        raise ValueError(f"contract manifest must contain one digest for {logical_name}")
+    return matches[0]["sha256"]
+
+
 def update_evidence(
     *,
     pin: Path,
@@ -33,12 +43,21 @@ def update_evidence(
     generated_types: Path,
     evidence: Path,
     archive: Path,
+    sha256sums: Path,
+    ground_truth: Path,
+    scenario_manifest: Path,
+    attestation: Path,
     commit: str | None,
-) -> str:
+) -> tuple[str, str]:
     pin = pin.resolve()
     manifest = manifest.resolve()
     generated_types = generated_types.resolve()
     evidence = evidence.resolve()
+    archive = archive.resolve()
+    sha256sums = sha256sums.resolve()
+    ground_truth = ground_truth.resolve()
+    scenario_manifest = scenario_manifest.resolve()
+    attestation = attestation.resolve()
 
     pin_value = _json_object(pin, "contract pin")
     manifest_value = _json_object(manifest, "contract manifest")
@@ -47,8 +66,11 @@ def update_evidence(
     if not isinstance(binding, dict):
         raise ValueError("M1 evidence lacks a contract_binding object")
 
-    if pin_value.get("sums_sha256") != manifest_value.get("sha256sums_sha256"):
-        raise ValueError("contract pin and manifest SHA256SUMS digests differ")
+    sums_digest = _sha256(sha256sums)
+    if pin_value.get("sums_sha256") != sums_digest:
+        raise ValueError("contract pin and SHA256SUMS digests differ")
+    if manifest_value.get("sha256sums_sha256") != sums_digest:
+        raise ValueError("contract manifest and SHA256SUMS digests differ")
     if pin_value.get("bundle_sha256") != manifest_value.get("bundle_sha256"):
         raise ValueError("contract pin and manifest bundle digests differ")
     if pin_value.get("file_count") != manifest_value.get("file_count"):
@@ -61,10 +83,18 @@ def update_evidence(
     if pin_value.get("positive_case_count") != self_test["positive_cases"]:
         raise ValueError("contract pin and validator positive-case counts differ")
 
+    frozen_artifacts: dict[str, dict[str, str]] = {}
+    for name, path in (("ground_truth", ground_truth), ("scenario_manifest", scenario_manifest)):
+        logical_name = f"artifacts/{path.name}"
+        digest = _sha256(path)
+        if _manifest_file_digest(manifest_value, logical_name) != digest:
+            raise ValueError(f"{name} digest differs from the contract manifest")
+        frozen_artifacts[name] = {"logical_name": logical_name, "sha256": digest}
+
     binding["bundle_sha256"] = pin_value["bundle_sha256"]
     binding["counts"] = manifest_value["counts"]
     binding["file_count"] = pin_value["file_count"]
-    binding["sha256sums"] = pin_value["sums_sha256"]
+    binding["sha256sums"] = sums_digest
     binding["sha256sums_entries_verified"] = pin_value["file_count"]
     binding["validator_sha256"] = pin_value["validator_sha256"]
     binding["validator_self_test"] = (
@@ -78,7 +108,6 @@ def update_evidence(
     binding["manifest_sha256"] = _sha256(manifest)
     binding["generated_types_path"] = str(generated_types)
     binding["generated_types_sha256"] = _sha256(generated_types)
-    archive = archive.resolve()
     binding["contract_archive_path"] = str(archive)
     binding["contract_archive_sha256"] = _sha256(archive)
     with tarfile.open(archive, mode="r:gz") as archive_file:
@@ -87,6 +116,7 @@ def update_evidence(
         raise ValueError("contract archive must contain the bundle files and SHA256SUMS exactly once")
     binding["contract_archive_member_count"] = archive_member_count
     binding["contract_archive_members"] = {"bundle_files": pin_value["file_count"], "sha256sums": 1}
+    binding["frozen_artifacts"] = frozen_artifacts
     gates = document.get("m1_01", {}).get("gates")
     if isinstance(gates, dict):
         gates["contract_validator_negative_cases"] = self_test["negative_cases"]
@@ -99,7 +129,32 @@ def update_evidence(
         repository["commit_short"] = commit[:7]
     document["generated_at"] = datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
     evidence.write_text(json.dumps(document, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-    return _sha256(evidence)
+
+    limitations = document.get("known_limitations")
+    if not isinstance(limitations, list):
+        raise ValueError("M1 evidence known_limitations must be a list")
+    limitation_ids = {item.get("id") for item in limitations if isinstance(item, dict)}
+    expected_limitations = {"D2-SCOPE-MACHINE-GATE", "SCENARIO-MANIFEST-RULES-UNREAD"}
+    if limitation_ids != expected_limitations:
+        raise ValueError("M1 evidence must contain both unresolved contract limitations")
+    attestation_value = {
+        "schema": "xbits.item63.contract-attestation/v1",
+        "status": "code_gates_pass",
+        "bundle_sha256": pin_value["bundle_sha256"],
+        "pin_sha256": _sha256(pin),
+        "archive_sha256": _sha256(archive),
+        "archive_member_count": archive_member_count,
+        "archive_members": {"bundle_files": pin_value["file_count"], "sha256sums": 1},
+        "sha256sums_sha256": sums_digest,
+        "frozen_artifacts": frozen_artifacts,
+        "limitations": [
+            {"id": item["id"], "status": item["status"], "detail": item["detail"]}
+            for item in limitations
+            if isinstance(item, dict) and item.get("id") in expected_limitations
+        ],
+    }
+    attestation.write_text(json.dumps(attestation_value, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    return _sha256(evidence), _sha256(attestation)
 
 
 def main() -> int:
@@ -125,17 +180,42 @@ def main() -> int:
         type=Path,
         default=ROOT / "tests/fixtures/item63-contracts-v0.1.tar.gz",
     )
+    parser.add_argument(
+        "--sha256sums",
+        type=Path,
+        default=ROOT / "local-docs/research/item63-contracts-v0.1/SHA256SUMS",
+    )
+    parser.add_argument(
+        "--ground-truth",
+        type=Path,
+        default=ROOT / "local-docs/research/item63-contracts-v0.1/artifacts/gt-expected-133.json",
+    )
+    parser.add_argument(
+        "--scenario-manifest",
+        type=Path,
+        default=ROOT / "local-docs/research/item63-contracts-v0.1/artifacts/scenario-manifest.json",
+    )
+    parser.add_argument(
+        "--attestation",
+        type=Path,
+        default=ROOT / "tests/fixtures/item63-contract-attestation.json",
+    )
     parser.add_argument("--commit")
     args = parser.parse_args()
-    digest = update_evidence(
+    evidence_digest, attestation_digest = update_evidence(
         pin=args.pin,
         manifest=args.manifest,
         generated_types=args.generated_types,
         evidence=args.evidence,
         archive=args.archive,
+        sha256sums=args.sha256sums,
+        ground_truth=args.ground_truth,
+        scenario_manifest=args.scenario_manifest,
+        attestation=args.attestation,
         commit=args.commit,
     )
-    print(f"PASS evidence {args.evidence} {digest}")
+    print(f"PASS evidence {args.evidence} {evidence_digest}")
+    print(f"PASS attestation {args.attestation} {attestation_digest}")
     return 0
 
 
