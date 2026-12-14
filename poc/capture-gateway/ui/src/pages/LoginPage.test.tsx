@@ -67,4 +67,66 @@ describe('LoginPage', () => {
     expect(router.state.location.pathname).toBe('/login');
     expect(sessionStore.getSnapshot().status).toBe('anonymous');
   });
+
+  it.each([
+    [404, 'NOT_FOUND'],
+    [501, 'NOT_IMPLEMENTED'],
+  ])(
+    'reports HTTP %i as a missing gateway session endpoint, not a token error',
+    async (status, code) => {
+      const fetchMock = vi.fn().mockResolvedValue(
+        jsonResponse(status, {
+          error: {
+            code,
+            message: 'session endpoint is not served',
+            request_id: `req-${status}`,
+            timestamp: '2026-12-13T18:00:00Z',
+          },
+        }),
+      );
+      vi.stubGlobal('fetch', fetchMock);
+      const { router } = renderApp('/login');
+
+      await submitToken('operator-token');
+
+      const alert = await screen.findByRole('alert');
+      expect(alert).toHaveTextContent('网关未提供会话接口');
+      expect(alert).toHaveTextContent(`HTTP ${status}`);
+      expect(alert).not.toHaveTextContent('session endpoint is not served');
+      expect(alert).not.toHaveTextContent(code);
+      expect(router.state.location.pathname).toBe('/login');
+      expect(sessionStore.getSnapshot().status).toBe('anonymous');
+    },
+  );
+
+  it.each([
+    [401, 'AUTHENTICATION_REQUIRED', 'invalid operator token'],
+    [403, 'FORBIDDEN', 'operator token is not allowed'],
+  ])(
+    'keeps the existing token/permission error for HTTP %i',
+    async (status, code, message) => {
+      const fetchMock = vi.fn().mockResolvedValue(
+        jsonResponse(status, {
+          error: {
+            code,
+            message,
+            request_id: `req-${status}`,
+            timestamp: '2026-12-13T18:00:00Z',
+          },
+        }),
+      );
+      vi.stubGlobal('fetch', fetchMock);
+      const { router } = renderApp('/login');
+
+      await submitToken('operator-token');
+
+      const alert = await screen.findByRole('alert');
+      expect(alert).toHaveTextContent(message);
+      expect(alert).toHaveTextContent(code);
+      expect(alert).toHaveTextContent(`req-${status}`);
+      expect(alert).not.toHaveTextContent('网关未提供会话接口');
+      expect(router.state.location.pathname).toBe('/login');
+      expect(sessionStore.getSnapshot().status).toBe('anonymous');
+    },
+  );
 });

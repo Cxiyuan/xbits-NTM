@@ -35,6 +35,13 @@ describe('polling cadence', () => {
     expect(RETRY_COUNT).toBe(4);
   });
 
+  it('keeps P-6 metrics diagnostics at the 15 s cadence', () => {
+    expect(POLL_INTERVAL_MS.metrics).toBe(15_000);
+    expect(POLL_INTERVAL_MS.feeds).toBe(5_000);
+    expect(POLL_INTERVAL_MS.idleRecordings).toBe(15_000);
+    expect(POLL_INTERVAL_MS.config).toBe(30_000);
+  });
+
   it('clamps the retry delay at both ends', () => {
     expect(retryDelay(0)).toBe(5_000);
     expect(retryDelay(1)).toBe(5_000);

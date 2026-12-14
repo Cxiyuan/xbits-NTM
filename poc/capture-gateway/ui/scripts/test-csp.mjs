@@ -108,6 +108,146 @@ const SESSION_PAYLOAD = {
   absolute_expires_at: '2026-12-13T22:00:00Z',
 };
 
+/**
+ * Deterministic page payloads for the read-only table gate. The pages must
+ * render real rows under the production CSP so the table geometry (explicit
+ * widths, fixed column, virtualization, no selection) is measured on the
+ * shipped bundle instead of the isolated probe.
+ */
+function feedsPayload() {
+  return {
+    items: Array.from({ length: 40 }, (_value, index) => {
+      const number = index + 1;
+      const id = String(number).padStart(2, '0');
+      return {
+        feed_id: `feed-${id}`,
+        engine: index % 3 === 0 ? 'suricata' : index % 3 === 1 ? 'zeek' : 'ndpi',
+        interface: 'eth0',
+        queue_capacity: 1024,
+        configured_fanout_id: number,
+        fanout_id: number,
+        fanout_status: index === 1 ? 'duplicate' : 'frozen',
+        state: index === 1 ? 'DEGRADED' : index === 2 ? 'FAILED' : 'READY',
+        queue_depth: index,
+        drops: index === 3 ? 2 : 0,
+        restart_count: 0,
+        gap_count: index === 3 ? 1 : 0,
+        last_packet_at: '2026-12-14T10:00:00Z',
+        ...(index === 1
+          ? {
+              failure: {
+                code: 'FANOUT_CONFLICT',
+                message: 'fanout id conflict',
+                conflicts: ['feed-02', 'feed-04'],
+              },
+            }
+          : {}),
+      };
+    }),
+  };
+}
+
+function metricsPayload() {
+  return {
+    schema_version: 2,
+    generated_at: '2026-12-14T10:00:00Z',
+    monotonic_ns: 100,
+    snapshot_seq: 1,
+    sample_kind: 'snapshot',
+    capture: {
+      run_marker: 'csp-run',
+      offered_source: 'unavailable',
+      counter_epoch: 1,
+      window_started_at: '2026-12-14T10:00:00Z',
+      source_total_frames: null,
+      n_sent: 100,
+      n_received: 200,
+      n_ingested: 199,
+      n_written: 198,
+      ring_drops: 1,
+      feed_queue_drops: 2,
+      recorder_drops: 3,
+      filtered_out: null,
+      expected_advanced_by_filter: null,
+      missing_frames: 6,
+      missing_seq: 4,
+      dup_seq: 0,
+      truncated_by_snaplen: null,
+      malformed_decode: null,
+      truncated_frames: 1,
+      malformed_packets: 0,
+      reconciliation: {
+        state: 'unknown',
+        unexplained: null,
+        run_state: 'partial',
+        counter_reset: false,
+      },
+    },
+    component_drops: { ring: 1, feed: 2, recorder: 3, filter: 0 },
+    rule_revision: 1,
+    config_revision: 1,
+    desired_config_revision: 2,
+    applied_config_revision: 1,
+    capture_continuity: 'GAPS_DETECTED',
+    resources: [
+      {
+        kind: 'memory_bytes',
+        component: 'gateway',
+        current: 512,
+        limit: 1024,
+        ratio: 0.5,
+        state: 'NORMAL',
+        sampled_at: '2026-12-14T10:00:00Z',
+        source: 'proc',
+      },
+      {
+        kind: 'cpu',
+        component: 'gateway',
+        current: 12,
+        limit: 100,
+        ratio: 0.12,
+        state: 'NORMAL',
+        sampled_at: '2026-12-14T10:00:00Z',
+        source: 'proc',
+      },
+    ],
+    clock: {
+      state: 'SYNCED',
+      source_type: 'chrony',
+      stratum: 2,
+      offset_ms: 0.5,
+      max_error_ms: 1.5,
+      last_sync_at: '2026-12-14T10:00:00Z',
+      sampled_at: '2026-12-14T10:00:00Z',
+    },
+    feeds: Array.from({ length: 40 }, (_value, index) => ({
+      feed_id: `feed-${String(index + 1).padStart(2, '0')}`,
+      role: 'capture',
+      state: index === 1 ? 'DEGRADED' : 'READY',
+      counter_epoch: 1,
+      n_received: 200,
+      n_ingested: 199,
+      ring_drops: 0,
+      feed_queue_drops: 0,
+      reconciliation: {
+        state: 'unknown',
+        unexplained: null,
+        counter_reset: false,
+        sent_sampled_at: '2026-12-14T10:00:00Z',
+        ingested_sampled_at: '2026-12-14T10:00:00Z',
+        sample_interval_ms: 1_000,
+        tick_send_rate_fps: 1_000,
+      },
+      queue_depth: index,
+      queue_capacity: 1024,
+      drops: 0,
+      last_packet_at: '2026-12-14T10:00:00Z',
+      restart_count: 0,
+      gap_count: 0,
+    })),
+  };
+}
+
 const failures = [];
 let passCount = 0;
 
@@ -127,6 +267,7 @@ const cspReport = {
   policy: CSP,
   viewport: { width: VIEWPORT_WIDTH, height: VIEWPORT_HEIGHT },
   pages: {},
+  table_pages: [],
   overlays: [],
   style_attr_probe: null,
   failures,
@@ -217,6 +358,14 @@ async function startServer(distDir) {
     }
     if (request.method === 'POST' && requestUrl.pathname === '/v1/ui/session') {
       send(response, 200, JSON.stringify(SESSION_PAYLOAD), 'application/json; charset=utf-8');
+      return;
+    }
+    if (request.method === 'GET' && requestUrl.pathname === '/v1/feeds') {
+      send(response, 200, JSON.stringify(feedsPayload()), 'application/json; charset=utf-8');
+      return;
+    }
+    if (request.method === 'GET' && requestUrl.pathname === '/v1/metrics') {
+      send(response, 200, JSON.stringify(metricsPayload()), 'application/json; charset=utf-8');
       return;
     }
     if (request.method !== 'GET' && request.method !== 'HEAD') {
@@ -1027,6 +1176,155 @@ function resolveOffset(spec, maximum) {
   return spec;
 }
 
+async function measureReadOnlyTable(page) {
+  return page.evaluate(async () => {
+    const table = document.querySelector('.arco-table.arco-table-virtualized');
+    if (!(table instanceof HTMLElement)) {
+      return null;
+    }
+    const headers = [...table.querySelectorAll('thead th')];
+    const firstColgroup = table.querySelector('colgroup');
+    const columns = firstColgroup === null
+      ? []
+      : [...firstColgroup.querySelectorAll('col')].map((column) => ({
+          width: column.getAttribute('style') ?? '',
+          rendered: column.getBoundingClientRect().width,
+        }));
+    // Locate the scrolling viewport by behaviour, not by an internal class.
+    const scrollable = [...table.querySelectorAll('div')].find((element) => {
+      const style = getComputedStyle(element);
+      const scrollsX =
+        (style.overflowX === 'auto' || style.overflowX === 'scroll') &&
+        element.scrollWidth > element.clientWidth;
+      const scrollsY =
+        (style.overflowY === 'auto' || style.overflowY === 'scroll') &&
+        element.scrollHeight > element.clientHeight;
+      return scrollsX && scrollsY;
+    });
+    if (scrollable === undefined) {
+      return null;
+    }
+    const firstHeader = headers[0];
+    const secondHeader = headers[1];
+    if (!(firstHeader instanceof HTMLElement) || !(secondHeader instanceof HTMLElement)) {
+      return null;
+    }
+    const initialFirstLeft = firstHeader.getBoundingClientRect().left;
+    const initialSecondLeft = secondHeader.getBoundingClientRect().left;
+    scrollable.scrollLeft = scrollable.scrollWidth;
+    await new Promise((resolve) => {
+      requestAnimationFrame(() => requestAnimationFrame(() => resolve(undefined)));
+    });
+    const scrolledFirstLeft = firstHeader.getBoundingClientRect().left;
+    const scrolledSecondLeft = secondHeader.getBoundingClientRect().left;
+    const maxScrollLeft = scrollable.scrollWidth - scrollable.clientWidth;
+    scrollable.scrollLeft = 0;
+
+    return {
+      header_count: headers.length,
+      columns,
+      column_count: columns.length,
+      virtualized: table.classList.contains('arco-table-virtualized'),
+      fixed_left_class: table.classList.contains('arco-table-has-fixed-col-left'),
+      first_header_position: getComputedStyle(firstHeader).position,
+      first_header_class: firstHeader.className,
+      row_count: table.querySelectorAll('[data-testid="dt-row"]').length,
+      checkbox_count: table.querySelectorAll('input[type="checkbox"]').length,
+      scroll_width: scrollable.scrollWidth,
+      client_width: scrollable.clientWidth,
+      scroll_height: scrollable.scrollHeight,
+      client_height: scrollable.clientHeight,
+      max_scroll_left: maxScrollLeft,
+      fixed_left_delta: Math.abs(scrolledFirstLeft - initialFirstLeft),
+      unfixed_left_delta: initialSecondLeft - scrolledSecondLeft,
+    };
+  });
+}
+
+function assertReadOnlyTable(label, expectedColumns, state) {
+  if (state === null) {
+    fail(`${label}: read-only virtualized table did not mount`);
+    return;
+  }
+  const report = {
+    label,
+    expected_columns: expectedColumns,
+    ...state,
+  };
+  cspReport.table_pages.push(report);
+
+  if (state.virtualized) {
+    pass(`${label}: table mounts with virtualized rendering`);
+  } else {
+    fail(`${label}: table is missing the virtualized flag`);
+  }
+  if (
+    state.fixed_left_class &&
+    state.first_header_position === 'sticky' &&
+    state.first_header_class.includes('fixed-left')
+  ) {
+    pass(`${label}: feed_id column is pinned to the left edge`);
+  } else {
+    fail(
+      `${label}: first column is not fixed (class=${state.first_header_class}, ` +
+        `position=${state.first_header_position})`,
+    );
+  }
+  if (state.header_count === expectedColumns && state.column_count === expectedColumns) {
+    pass(`${label}: ${expectedColumns} headers carry ${expectedColumns} explicit <col> widths`);
+  } else {
+    fail(
+      `${label}: expected ${expectedColumns} columns, got headers=${state.header_count}, ` +
+        `cols=${state.column_count}`,
+    );
+  }
+  const widthIssues = state.columns.filter(
+    (column) => column.rendered <= 0 || !/width:\s*\d+(\.\d+)?px/.test(column.width),
+  );
+  if (widthIssues.length === 0) {
+    pass(`${label}: every column declares an explicit positive pixel width`);
+  } else {
+    fail(`${label}: columns without explicit widths: ${JSON.stringify(widthIssues)}`);
+  }
+  if (
+    state.scroll_width > state.client_width &&
+    state.scroll_height > state.client_height
+  ) {
+    pass(
+      `${label}: table scrolls in both axes (scrollWidth ${state.scroll_width} > ` +
+        `clientWidth ${state.client_width}; scrollHeight ${state.scroll_height} > ` +
+        `clientHeight ${state.client_height})`,
+    );
+  } else {
+    fail(
+      `${label}: table does not scroll in both axes (${state.scroll_width}x` +
+        `${state.scroll_height} content, ${state.client_width}x${state.client_height} viewport)`,
+    );
+  }
+  if (state.row_count > 0) {
+    pass(`${label}: ${state.row_count} rendered row(s) carry the data-row test id`);
+  } else {
+    fail(`${label}: no rendered rows were found`);
+  }
+  if (state.checkbox_count === 0) {
+    pass(`${label}: read-only table exposes no row selection checkbox`);
+  } else {
+    fail(`${label}: read-only table exposes ${state.checkbox_count} checkbox(es)`);
+  }
+  if (state.fixed_left_delta <= RECT_TOLERANCE && state.unfixed_left_delta > RECT_TOLERANCE) {
+    pass(
+      `${label}: fixed column stays at the left edge after scrolling ` +
+        `${state.max_scroll_left}px (delta ${state.fixed_left_delta.toFixed(2)}px)`,
+    );
+  } else {
+    fail(
+      `${label}: fixed column did not stay pinned (fixed delta ` +
+        `${state.fixed_left_delta.toFixed(2)}px, unfixed delta ` +
+        `${state.unfixed_left_delta.toFixed(2)}px)`,
+    );
+  }
+}
+
 async function twoAnimationFrames(page) {
   await page.evaluate(
     () =>
@@ -1718,7 +2016,51 @@ async function main() {
       }
     }
 
-    // 3. Mount the overlay probe in an isolated bundle. Overlays often inject
+    // 3. Read-only P-5/P-6 tables in the shipped bundle: explicit widths,
+    //    fixed first column, both-axis scroll, virtualization and no row
+    //    selection, all under the production CSP.
+    const visitReadOnlyTablePage = async (targetPath, label, expectedColumns) => {
+      await page.evaluate((href) => {
+        const link = document.querySelector(`a[href="${href}"]`);
+        if (!(link instanceof HTMLElement)) {
+          throw new Error(`navigation link ${href} is missing`);
+        }
+        link.click();
+      }, targetPath);
+      await page.waitForFunction(
+        (path) => {
+          if (location.pathname !== path) {
+            return false;
+          }
+          return (
+            document.querySelectorAll(
+              '.arco-table-virtualized [data-testid="dt-row"]',
+            ).length > 0
+          );
+        },
+        { timeout: 15_000 },
+        targetPath,
+      );
+      await twoAnimationFrames(page);
+      const pageState = await readCspState(page);
+      recordPageState(label, pageState);
+      if (pageState.styleElements.length !== 0) {
+        fail(
+          `${label}: ${pageState.styleElements.length} <style> element(s): ` +
+            JSON.stringify(pageState.styleElements),
+        );
+      } else {
+        pass(`${label}: zero <style> elements`);
+      }
+      assertNoViolations(label, pageState.violations);
+      const tableState = await measureReadOnlyTable(page);
+      assertReadOnlyTable(label, expectedColumns, tableState);
+    };
+
+    await visitReadOnlyTablePage('/ui/feeds', 'feeds page table', 14);
+    await visitReadOnlyTablePage('/ui/metrics', 'metrics page table', 13);
+
+    // 4. Mount the overlay probe in an isolated bundle. Overlays often inject
     //    styles or position themselves only when opened, so every assertion is
     //    made in the open state, in order, with the real geometry measured.
     let probeState = null;
