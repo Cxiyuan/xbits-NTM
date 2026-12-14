@@ -38,6 +38,7 @@ export function WriteErrorBanner({
       <div data-testid={testId} data-error-kind={info.kind}>
         <CapabilityUnavailable
           feature={feature}
+          badge={info.title}
           detail={`${info.title}（${info.code}）`}
         />
         {info.requestId === null ? null : (

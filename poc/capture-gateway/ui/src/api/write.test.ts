@@ -155,18 +155,21 @@ describe('mapWriteError', () => {
   });
 
   it.each([
-    [501, 'not_implemented', 'edit filter'],
-    [501, 'recorder_unavailable', 'recorder missing'],
-    [422, 'recorder_unavailable', 'recorder missing'],
-  ])('maps %i/%s to neutral capability unavailable', (status, code, message) => {
-    const info = mapWriteError(apiError(status, code, message, 'req-501'));
-    expect(info.kind).toBe('capability_unavailable');
-    expect(info.neutral).toBe(true);
-    expect(info.title).toBe('能力不可用');
-    expect(info.refresh).toBe(false);
-    expect(info.retryableSameKey).toBe(false);
-    expect(info.requestId).toBe('req-501');
-  });
+    [501, 'not_implemented', 'edit filter', '能力未实现'],
+    [501, 'recorder_unavailable', 'recorder missing', '能力不可用'],
+    [422, 'recorder_unavailable', 'recorder missing', '能力不可用'],
+  ])(
+    'maps %i/%s to neutral capability state with title %s',
+    (status, code, message, title) => {
+      const info = mapWriteError(apiError(status, code, message, 'req-501'));
+      expect(info.kind).toBe('capability_unavailable');
+      expect(info.neutral).toBe(true);
+      expect(info.title).toBe(title);
+      expect(info.refresh).toBe(false);
+      expect(info.retryableSameKey).toBe(false);
+      expect(info.requestId).toBe('req-501');
+    },
+  );
 
   it('maps 503 and network failures to retryable 服务不可用 with request_id', () => {
     const unavailable = mapWriteError(

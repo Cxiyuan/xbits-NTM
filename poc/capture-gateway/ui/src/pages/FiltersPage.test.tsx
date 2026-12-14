@@ -996,7 +996,7 @@ describe('FiltersPage P-3 editor', () => {
     expect(keys[1]).not.toBe(keys[0]);
   });
 
-  it('shows 501 as neutral capability unavailable, keeps input and never retries', async () => {
+  it('shows 501 as neutral capability not implemented, keeps input and never retries', async () => {
     const filterId = 'filter-501';
     stubApi({
       '/v1/filters': jsonResponse(200, filterListFixture([filterStatusFixture({ id: filterId })])),
@@ -1022,7 +1022,7 @@ describe('FiltersPage P-3 editor', () => {
     expect(banner).toHaveAttribute('data-error-kind', 'capability_unavailable');
     expect(banner).not.toHaveAttribute('role');
     expect(within(banner).getByTestId('capability-unavailable')).toHaveTextContent(
-      '能力不可用',
+      '能力未实现',
     );
     expect(banner).toHaveTextContent('编辑过滤器');
     expect(banner).toHaveTextContent('not_implemented');

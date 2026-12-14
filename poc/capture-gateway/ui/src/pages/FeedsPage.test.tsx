@@ -444,7 +444,7 @@ describe('FeedsPage restart action', () => {
     await waitFor(() => expect(feedGetCalls().length).toBeGreaterThanOrEqual(2));
   });
 
-  it('shows 501 as a neutral capability unavailable state, not an error or retry', async () => {
+  it('shows 501 as a neutral capability not implemented state, not an error or retry', async () => {
     stubApi({
       '/v1/feeds': jsonResponse(
         200,
@@ -470,7 +470,7 @@ describe('FeedsPage restart action', () => {
     expect(banner).toHaveAttribute('data-error-kind', 'capability_unavailable');
     expect(banner).not.toHaveAttribute('role');
     expect(within(banner).getByTestId('capability-unavailable')).toHaveTextContent(
-      '能力不可用',
+      '能力未实现',
     );
     expect(banner).toHaveTextContent('重启 Feed');
     expect(banner).toHaveTextContent('not_implemented');

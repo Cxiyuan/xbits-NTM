@@ -120,7 +120,7 @@ export function mapWriteError(error: ApiError): WriteErrorInfo {
   if (error.status === 501 || code === 'recorder_unavailable') {
     return {
       kind: 'capability_unavailable',
-      title: '能力不可用',
+      title: code === 'recorder_unavailable' ? '能力不可用' : '能力未实现',
       code,
       message: '当前版本未实现该操作',
       rawMessage,
