@@ -299,7 +299,9 @@ export function CapturePage() {
               capabilityData.recording?.reason === undefined ||
               capabilityData.recording?.reason === ''
                 ? 'API 未提供原因'
-                : capabilityData.recording.reason
+                : capabilityData.recording.reason === 'recorder_unavailable'
+                  ? '录制未实现（P1）'
+                  : capabilityData.recording.reason
             }
           />
         )}

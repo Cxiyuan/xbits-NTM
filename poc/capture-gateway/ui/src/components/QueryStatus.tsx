@@ -1,11 +1,13 @@
 import type { ApiError } from '../api/errors';
+import {
+  capabilityUnavailableFeature,
+  formatApiError,
+  formatApiErrorDetail,
+  isCapabilityUnavailable,
+} from '../api/errors';
 import type { PollingQueryResult } from '../api/usePollingQuery';
+import { CapabilityUnavailable } from './CapabilityUnavailable';
 import { StaleBanner } from './StaleBanner';
-
-function describeError(error: ApiError): string {
-  const request = error.requestId === null ? '' : `（请求 ${error.requestId}）`;
-  return `${error.code}: ${error.message}${request}`;
-}
 
 export interface QueryStatusProps {
   readonly query: Pick<
@@ -17,6 +19,22 @@ export interface QueryStatusProps {
    * state. The STALE banner still appears; only the duplicate text is hidden.
    */
   readonly showError?: boolean;
+}
+
+function ErrorNotice({ error }: { readonly error: ApiError }) {
+  if (isCapabilityUnavailable(error)) {
+    return (
+      <CapabilityUnavailable
+        feature={capabilityUnavailableFeature(error)}
+        detail={formatApiErrorDetail(error)}
+      />
+    );
+  }
+  return (
+    <div className="query-error" role="alert">
+      {formatApiError(error)}
+    </div>
+  );
 }
 
 /**
@@ -31,11 +49,7 @@ export function QueryStatus({ query, showError = true }: QueryStatusProps) {
   return (
     <>
       <StaleBanner lastSuccessAt={query.lastSuccessAt} />
-      {query.error === null || !showError ? null : (
-        <div className="query-error" role="alert">
-          {describeError(query.error)}
-        </div>
-      )}
+      {query.error === null || !showError ? null : <ErrorNotice error={query.error} />}
     </>
   );
 }

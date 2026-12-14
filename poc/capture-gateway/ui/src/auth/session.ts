@@ -15,15 +15,32 @@ export const defaultRedirect: RedirectFn = (url) => {
   window.location.assign(url);
 };
 
+const unauthorizedListeners = new Set<() => void>();
+
+/**
+ * Register cleanup that must run on 401 (for example clearing the React Query
+ * cache so previously fetched sensitive responses cannot be reused).
+ */
+export function registerUnauthorizedListener(listener: () => void): () => void {
+  unauthorizedListeners.add(listener);
+  return () => {
+    unauthorizedListeners.delete(listener);
+  };
+}
+
 /** Clear the session and send the browser to the login page with return_to. */
 export function createUnauthorizedHandler(
   store: SessionStore,
   redirect: RedirectFn,
+  currentLocation: () => string = () =>
+    `${window.location.pathname}${window.location.search}`,
 ): () => void {
   return () => {
     store.clear();
-    const current = `${window.location.pathname}${window.location.search}`;
-    const safe = sanitizeReturnTo(current) ?? '/ui/';
+    for (const listener of [...unauthorizedListeners]) {
+      listener();
+    }
+    const safe = sanitizeReturnTo(currentLocation()) ?? '/ui/';
     redirect(loginBrowserPath(safe));
   };
 }
@@ -41,10 +58,16 @@ export async function renewSession(): Promise<string | null> {
     sessionStore.setSession(payload);
     return payload.csrf_token;
   } catch (cause) {
-    // A renewal failure means the session is gone; never loop on it.
-    if (cause instanceof ApiError && (cause.status === 401 || cause.status === 403)) {
-      sessionStore.clear();
-      return null;
+    // 401 means the session expired and is already being cleared/redirected.
+    // A 403 CSRF rejection does not revoke an otherwise valid session: keep it
+    // so the caller can surface the inline error without a login redirect.
+    if (cause instanceof ApiError) {
+      if (cause.status === 401) {
+        sessionStore.clear();
+      }
+      if (cause.status === 401 || cause.status === 403) {
+        return null;
+      }
     }
     throw cause;
   }

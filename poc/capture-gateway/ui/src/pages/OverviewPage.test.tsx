@@ -208,6 +208,43 @@ describe('OverviewPage', () => {
     expect(screen.getAllByText(/非当前支持（legacy 8p）/)).toHaveLength(2);
   });
 
+  it('keeps the session and shows an inline alert on 403 without redirecting to login', async () => {
+    stubApi({
+      ...okOverviewRoutes(),
+      '/v1/metrics': errorResponse(403, 'CSRF_INVALID', 'csrf token rejected'),
+    });
+    renderApp('/');
+
+    expect(await screen.findByText('服务状态')).toBeVisible();
+    expect((await screen.findAllByText(/CSRF_INVALID: csrf token rejected/)).length)
+      .toBeGreaterThan(0);
+    expect(screen.getAllByText(/test-request/).length).toBeGreaterThan(0);
+    expect(sessionStore.getSnapshot().status).toBe('authenticated');
+    expect(screen.queryByText('登录探针控制台')).not.toBeInTheDocument();
+  });
+
+  it('shows auto and 16p profiles as raw read-only values with no legacy rewrite', async () => {
+    stubApi({
+      ...okOverviewRoutes(),
+      '/v1/capture': jsonResponse(
+        200,
+        captureSnapshotFixture({ requestedProfile: 'auto' as never, effectiveProfile: '16p' }),
+      ),
+    });
+    renderApp('/');
+
+    const comparison = await screen.findByTestId('profile-comparison');
+    await waitFor(() =>
+      expect(comparison.textContent).toContain('requested auto / effective 16p'),
+    );
+    expect(screen.getByText('auto')).toBeVisible();
+    expect(screen.getAllByText('16p').length).toBeGreaterThan(0);
+    expect(screen.queryByText(/非当前支持/)).not.toBeInTheDocument();
+    for (const [, init] of vi.mocked(fetch).mock.calls) {
+      expect(init?.method).toBe('GET');
+    }
+  });
+
   it('shows pending config revisions as 待应用, not as applied', async () => {
     stubApi({
       ...okOverviewRoutes(),
@@ -260,6 +297,8 @@ describe('OverviewPage', () => {
     expect(screen.getByText('待应用')).toBeVisible();
     expect((await screen.findAllByText(/SERVICE_UNAVAILABLE: metrics unavailable/)).length)
       .toBeGreaterThan(0);
+    expect(screen.getAllByText(/服务不可用/).length).toBeGreaterThan(0);
+    expect(screen.getAllByText(/test-request/).length).toBeGreaterThan(0);
     expect((await screen.findAllByText('/v1/metrics')).length).toBeGreaterThan(0);
     expect(screen.getByText('资源水位')).toBeVisible();
     expect(screen.getByText('时间源')).toBeVisible();

@@ -8,6 +8,7 @@ import { createRoot } from 'react-dom/client';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { BrowserRouter } from 'react-router';
 import { App } from './App';
+import { registerUnauthorizedListener } from './auth/session';
 import { ROUTER_BASENAME } from './config';
 
 const queryClient = new QueryClient({
@@ -17,6 +18,10 @@ const queryClient = new QueryClient({
       gcTime: 60_000,
     },
   },
+});
+
+registerUnauthorizedListener(() => {
+  queryClient.clear();
 });
 
 const container = document.getElementById('root');

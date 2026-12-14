@@ -1,7 +1,14 @@
 import { Table } from '@arco-design/web-react';
 import type { TableProps } from '@arco-design/web-react';
 import type { ReactNode } from 'react';
-import { ApiError } from '../api/errors';
+import {
+  ApiError,
+  capabilityUnavailableFeature,
+  formatApiError,
+  formatApiErrorDetail,
+  isCapabilityUnavailable,
+} from '../api/errors';
+import { CapabilityUnavailable } from './CapabilityUnavailable';
 
 /** One column in the project table component. */
 export interface DataTableColumn<T> {
@@ -54,8 +61,7 @@ function errorText(error: ApiError | Error | string): string {
     return error;
   }
   if (error instanceof ApiError) {
-    const request = error.requestId === null ? '' : `（请求 ${error.requestId}）`;
-    return `${error.code}: ${error.message}${request}`;
+    return formatApiError(error);
   }
   return error.message.length > 0 ? error.message : error.name;
 }
@@ -96,6 +102,16 @@ export function DataTable<T>({
   scroll,
 }: DataTableProps<T>) {
   if (error !== null && error !== undefined) {
+    if (error instanceof ApiError && isCapabilityUnavailable(error)) {
+      return (
+        <div data-testid="data-table-unavailable">
+          <CapabilityUnavailable
+            feature={capabilityUnavailableFeature(error)}
+            detail={formatApiErrorDetail(error)}
+          />
+        </div>
+      );
+    }
     return (
       <div
         className="data-table-state data-table-state--error"

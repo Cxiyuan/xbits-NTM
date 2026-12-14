@@ -47,9 +47,54 @@ describe('DataTable states', () => {
     );
 
     const alert = screen.getByRole('alert');
+    expect(alert).toHaveTextContent('服务不可用');
     expect(alert).toHaveTextContent('SERVICE_UNAVAILABLE');
     expect(alert).toHaveTextContent('capture gateway is not ready');
+    expect(alert).toHaveTextContent('request_id');
     expect(alert).toHaveTextContent('req-1');
+  });
+
+  it('renders 501/recorder_unavailable as a non-red capability placeholder', () => {
+    const { rerender } = render(
+      <DataTable
+        columns={COLUMNS}
+        data={ROWS}
+        rowKey="id"
+        error={
+          new ApiError({
+            status: 501,
+            code: 'recorder_unavailable',
+            message: 'recorder is not implemented',
+            requestId: 'req-501',
+          })
+        }
+      />,
+    );
+
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(screen.getByRole('status')).toHaveTextContent('能力不可用');
+    expect(screen.getByRole('status')).toHaveTextContent('录制未实现（P1）');
+    expect(screen.getByRole('status')).toHaveTextContent('req-501');
+    expect(screen.queryByTestId('data-table-error')).not.toBeInTheDocument();
+
+    rerender(
+      <DataTable
+        columns={COLUMNS}
+        data={ROWS}
+        rowKey="id"
+        error={
+          new ApiError({
+            status: 501,
+            code: 'NOT_IMPLEMENTED',
+            message: 'endpoint is not implemented',
+            requestId: 'req-501b',
+          })
+        }
+      />,
+    );
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(screen.getByRole('status')).toHaveTextContent('能力不可用');
+    expect(screen.getByTestId('data-table-unavailable')).toBeVisible();
   });
 
   it('renders an explicit empty state, not a zero or an empty table', () => {
