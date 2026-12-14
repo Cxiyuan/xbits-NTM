@@ -336,6 +336,7 @@ def normalize_finding(
     event_kind: str,
     level: str,
     engine: str,
+    enforce_level: bool = True,
 ) -> dict[str, Any] | None:
     if raw is None:
         if event_kind in {"signature_hit", "derived_finding", "evaluation_meta"}:
@@ -361,7 +362,7 @@ def normalize_finding(
     conclusion = raw["conclusion"]
     if conclusion not in {"TRUE", "FALSE", "UNDETERMINED", "NOT_APPLICABLE"}:
         raise EnvelopeError(E_ENVELOPE_INCOMPLETE, "finding.conclusion is invalid")
-    if level == "L3" and conclusion == "TRUE":
+    if enforce_level and level == "L3" and conclusion == "TRUE":
         raise FieldNormalizationError(E_AUTHORITY_CONFLICT, "L3 facts cannot produce a TRUE conclusion")
     if engine == "ndpi" and conclusion == "TRUE":
         raise FieldNormalizationError(E_AUTHORITY_CONFLICT, "nDPI cannot independently produce TRUE")

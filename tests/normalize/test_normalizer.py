@@ -11,6 +11,7 @@ from xbits_ntm.normalize import (
     E_AUTHORITY_CONFLICT,
     E_CID_CONFLICT,
     E_CID_UNRESOLVED,
+    E_ENVELOPE_INCOMPLETE,
     E_EVIDENCE_NOT_RESOLVED,
     E_EVIDENCE_PROJECTION,
     E_FIELD_UNKNOWN,
@@ -75,7 +76,7 @@ class NormalizerTests(unittest.TestCase):
         draft["raw_ref"]["raw_sha256"] = "3" * 64
         return draft
 
-    def _signature_resolution(self, draft: dict):
+    def _true_resolution(self, draft: dict):
         event_id = self.normalizer.assign_event_id(draft)
         index = json.loads(
             Path("tests/evidence/fixtures/recorder-index.json").read_text(encoding="utf-8")
@@ -219,7 +220,7 @@ class NormalizerTests(unittest.TestCase):
         finding = self.normalizer.build_signature_finding(draft)
         with self.assertRaisesRegex(Exception, E_EVIDENCE_NOT_RESOLVED):
             self.normalizer.normalize_draft(draft, finding=finding)
-        _, resolution = self._signature_resolution(draft)
+        _, resolution = self._true_resolution(draft)
         event = self.normalizer.normalize_draft(draft, finding=finding, evidence=resolution)
         self.assert_valid(event)
         self.assertEqual("resolved", event["health"]["evidence_status"])
@@ -231,7 +232,7 @@ class NormalizerTests(unittest.TestCase):
         draft["correlation"]["direction"] = "client_to_server"
         draft["evidence_key"]["direction"] = "client_to_server"
         finding = self.normalizer.build_signature_finding(draft)
-        _, resolution = self._signature_resolution(draft)
+        _, resolution = self._true_resolution(draft)
         broken = copy.deepcopy(resolution.evidence_ref)
         broken["cid_seed"] = 7
         from xbits_ntm.evidence import EvidenceResolution
@@ -343,7 +344,7 @@ class NormalizerTests(unittest.TestCase):
         evidence = {}
         for draft in (left, right):
             findings[draft["draft_id"]] = self.normalizer.build_signature_finding(draft)
-            _, evidence[draft["draft_id"]] = self._signature_resolution(draft)
+            _, evidence[draft["draft_id"]] = self._true_resolution(draft)
         batch = self.normalizer.normalize_batch(
             [left, right], findings=findings, evidence=evidence
         )
@@ -361,6 +362,73 @@ class NormalizerTests(unittest.TestCase):
         for event in batch.events:
             self.assertEqual("TRUE", event["finding"]["conclusion"])
             self.assert_valid(dict(event))
+
+    def test_cross_engine_true_hits_with_different_cids_remain_events(self) -> None:
+        left = signature_draft()
+        right = self._zeek_draft(observation_draft())
+        for draft in (left, right):
+            draft["correlation"]["direction"] = "unknown"
+            draft["evidence_key"]["direction"] = "unknown"
+        left["correlation"]["community_id"] = CANONICAL_A
+        left["evidence_key"]["community_id"] = CANONICAL_A
+        right["correlation"]["community_id"] = CANONICAL_B
+        right["evidence_key"]["community_id"] = CANONICAL_B
+        right["event_kind"] = "derived_finding"
+        right["draft_id"] = "00000000-0000-4000-8000-0000000000b5"
+        right["raw_ref"]["record_line"] += 1
+        right["correlation"]["tuple"] = copy.deepcopy(left["correlation"]["tuple"])
+        right["evidence_key"]["flow_time"] = copy.deepcopy(left["evidence_key"]["flow_time"])
+        right["observed_at"] = copy.deepcopy(left["observed_at"])
+        findings = {
+            left["draft_id"]: self.normalizer.build_signature_finding(left),
+            right["draft_id"]: {
+                "rule_id": "zeek:derived-cross-engine",
+                "sid": None,
+                "rev": None,
+                "conclusion": "TRUE",
+                "reason_code": None,
+                "missing_fields": [],
+                "confidence": "A",
+                "granularity": "flow",
+                "track": "flow",
+                "granule_id": None,
+                "suppressed_by": None,
+            },
+        }
+        evidence = {}
+        for draft in (left, right):
+            _, evidence[draft["draft_id"]] = self._true_resolution(draft)
+        batch = self.normalizer.normalize_batch(
+            [left, right], findings=findings, evidence=evidence
+        )
+        self.assertFalse(batch.failures)
+        self.assertEqual(2, len(batch.events))
+        self.assertEqual({"suricata", "zeek"}, {event["producer"]["engine"] for event in batch.events})
+        self.assertEqual({"L2"}, {event["correlation"]["level"] for event in batch.events})
+        self.assertEqual(
+            {CANONICAL_A, CANONICAL_B},
+            {event["correlation"]["community_id"] for event in batch.events},
+        )
+        self.assertEqual(
+            {CANONICAL_A, CANONICAL_B},
+            {event["evidence_ref"]["community_id"] for event in batch.events},
+        )
+        self.assertTrue(any(E_CID_CONFLICT in item for item in batch.conflicts))
+        for event in batch.events:
+            self.assertEqual("TRUE", event["finding"]["conclusion"])
+            self.assert_valid(dict(event))
+
+    def test_unknown_direction_single_true_fact_is_rejected_at_l3(self) -> None:
+        draft = signature_draft()
+        finding = self.normalizer.build_signature_finding(draft)
+        _, resolution = self._true_resolution(draft)
+        batch = self.normalizer.normalize_batch(
+            [draft], findings={draft["draft_id"]: finding}, evidence={draft["draft_id"]: resolution}
+        )
+        self.assertFalse(batch.events)
+        self.assertEqual(1, len(batch.failures))
+        self.assertEqual(E_AUTHORITY_CONFLICT, batch.failures[0].code)
+        self.assertIn("L3 facts cannot produce a TRUE conclusion", batch.failures[0].message)
 
     def test_authoritative_source_wins_and_all_candidates_are_retained(self) -> None:
         suricata = observation_draft()
@@ -405,12 +473,37 @@ class NormalizerTests(unittest.TestCase):
         self.assertTrue(any(E_CID_UNRESOLVED in item for item in batch.conflicts))
         self.assert_valid(dict(event))
 
+    def test_unknown_direction_overlapping_flows_are_l2(self) -> None:
+        left = observation_draft()
+        right = self._zeek_draft(observation_draft())
+        for draft in (left, right):
+            draft["correlation"]["direction"] = "unknown"
+            draft["evidence_key"]["direction"] = "unknown"
+        right["correlation"]["tuple"] = copy.deepcopy(left["correlation"]["tuple"])
+        right["evidence_key"]["flow_time"] = copy.deepcopy(left["evidence_key"]["flow_time"])
+        right["observed_at"] = copy.deepcopy(left["observed_at"])
+        batch = self.normalizer.normalize_batch([left, right])
+        self.assertFalse(batch.failures)
+        self.assertEqual(2, len(batch.events))
+        self.assertEqual({"L2"}, {event["correlation"]["level"] for event in batch.events})
+        for event in batch.events:
+            self.assert_valid(dict(event))
+
     def test_cross_domain_requires_resolved_evidence(self) -> None:
         draft = observation_draft()
         draft["correlation"]["cid_split"] = "cross_domain"
         batch = self.normalizer.normalize_batch([draft])
         self.assertFalse(batch.events)
         self.assertEqual(E_CID_UNRESOLVED, batch.failures[0].code)
+
+    def test_cross_domain_with_resolved_evidence_is_accepted(self) -> None:
+        draft = observation_draft()
+        draft["correlation"]["cid_split"] = "cross_domain"
+        _, resolution = self._true_resolution(draft)
+        event = self.normalizer.normalize_draft(draft, evidence=resolution)
+        self.assert_valid(event)
+        self.assertEqual("cross_domain", event["correlation"]["cid_split"])
+        self.assertIsNotNone(event["evidence_ref"])
 
     def test_compatible_source_fills_only_when_authority_is_unavailable(self) -> None:
         suricata = observation_draft()
@@ -474,8 +567,10 @@ class NormalizerTests(unittest.TestCase):
         self.assert_valid(event)
         self.assertEqual(["tls.cert.subject", "tls.sni"], event["finding"]["missing_fields"])
 
-    def test_signature_finding_uses_all_nonpresent_fields(self) -> None:
+    def test_signature_finding_golden_with_absent_sni(self) -> None:
         draft = signature_draft()
+        draft["correlation"]["direction"] = "client_to_server"
+        draft["evidence_key"]["direction"] = "client_to_server"
         draft["fields"]["tls.sni"] = {
             "value": None,
             "state": "absent",
@@ -485,7 +580,15 @@ class NormalizerTests(unittest.TestCase):
             "loss_window_pct": None,
         }
         finding = self.normalizer.build_signature_finding(draft)
+        self.assertEqual("TRUE", finding["conclusion"])
         self.assertEqual(["tls.sni"], finding["missing_fields"])
+        _, resolution = self._true_resolution(draft)
+        # Frozen v0.6.1 finding.allOf caps TRUE/FALSE missing_fields at zero.
+        # Keep this golden pinned at the constructor boundary; the event-file
+        # schema limit needs a future contract revision if TRUE alerts may carry
+        # absent observation fields end to end.
+        with self.assertRaisesRegex(Exception, E_ENVELOPE_INCOMPLETE):
+            self.normalizer.normalize_draft(draft, finding=finding, evidence=resolution)
 
     def test_control_envelopes_cover_health_and_evaluation_meta(self) -> None:
         health_event = self.normalizer.normalize_draft(self._control_draft("engine_health"))

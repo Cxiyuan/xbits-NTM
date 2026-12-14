@@ -11,7 +11,8 @@ from xbits_ntm.contracts import DEFAULT_CONTRACT_PIN_PATH, ContractBundle, load_
 from xbits_ntm.ndpi.mapping import EventProvenanceBinding
 
 ROOT = Path(__file__).resolve().parents[2]
-ARCHIVE = ROOT / "tests" / "fixtures" / "item63-contracts-v0.1.tar.gz"
+ARCHIVE = ROOT / "tests" / "fixtures" / "item63-contracts-v0.6.1.tar.gz"
+ARCHIVE_ROOT = "item63-contracts-v0.6.1"
 GOLDEN = ROOT / "tests" / "suricata" / "fixtures" / "golden-mapped-eve.json"
 RUN_MARKER = "offline-m1-20261214"
 CID_SEED = 4919
@@ -24,7 +25,7 @@ class ContractFixture:
         with tarfile.open(ARCHIVE, mode="r:gz") as archive:
             archive.extractall(root, filter="data")
         self.bundle: ContractBundle = load_contract_bundle(
-            root / "item63-contracts-v0.1",
+            root / ARCHIVE_ROOT,
             run_self_test=False,
             expected_pin=DEFAULT_CONTRACT_PIN_PATH,
         )

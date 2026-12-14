@@ -444,6 +444,7 @@ class Normalizer:
                 event_kind=event_kind,
                 level=correlation["level"],
                 engine=engine,
+                enforce_level=False,
             )
         event_id = stable_event_id(
             draft,
