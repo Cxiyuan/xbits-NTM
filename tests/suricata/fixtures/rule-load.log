@@ -1,0 +1,4 @@
+14/12/2026 -- 00:00:00 - [1] Loading rule file /etc/suricata/rules/emerging-test.rules
+14/12/2026 -- 00:00:00 - [1] 2532 rules successfully loaded, 0 rules failed
+14/12/2026 -- 00:00:00 - [ERRCODE: SC_ERR_RULE_LOAD(101)] - bad rule in test set
+{"sid":2000001,"rev":3,"action":"alert","noalert":false,"message":"JSON trace"}

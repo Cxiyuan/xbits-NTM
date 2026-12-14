@@ -1,2 +1,3 @@
 # CI-only tooling. Keep exact versions; this file is the pip cache key.
 PyYAML==6.0.2
+jsonschema==4.10.3

@@ -1,0 +1,37 @@
+{
+  "archive_member_count": 35,
+  "archive_members": {
+    "bundle_files": 34,
+    "sha256sums": 1
+  },
+  "archive_sha256": "ab208b373f16a398c9c5a30060812a8b5e744efa9c351b15583c2c82c31f0bf8",
+  "bundle_sha256": "f75e4c4aec4485f5c012402366eb6a4098e825c4d8d487d814038d35e0c7e583",
+  "contract_archive_tar_sha256": "3a53edbf2fc6e65bfdbdd58de774b39de59dcd24c8f99c303814f080cc331ea2",
+  "contract_archive_tar_size": 798720,
+  "frozen_artifacts": {
+    "ground_truth": {
+      "logical_name": "artifacts/gt-expected-133.json",
+      "sha256": "e61a865cf79affc56084c2f270eac47619442a8bf832bde81ba3a03d7c5bb546"
+    },
+    "scenario_manifest": {
+      "logical_name": "artifacts/scenario-manifest.json",
+      "sha256": "9970a8af851eb552ab376a2d70290d9555b03f9d2dfaeb02f9434c754f760316"
+    }
+  },
+  "limitations": [
+    {
+      "detail": "The current validator blocks subset-scope reports whose result_status is pass, but a D2 m1_subset report with result_status unverified is not machine-forced to verification_scope full. D2 must explicitly report full scope; no such report was generated in this work.",
+      "id": "D2-SCOPE-MACHINE-GATE",
+      "status": "unresolved"
+    },
+    {
+      "detail": "The validator does not read scenario-manifest report_binding_rules (4 entries) or m1_mechanism_scope (7 entries). Changing those boolean claims is detectable as contract-bundle drift and would require re-freezing, re-registration, and recomputation of SHA256SUMS, bundle digest, and pin, but it is not detected as a contract violation: after those updates, no validator check fails because the claims became weaker.",
+      "id": "SCENARIO-MANIFEST-RULES-UNREAD",
+      "status": "unresolved"
+    }
+  ],
+  "pin_sha256": "eb6d9175d17aff4f0fa54265b9c5b11112b57c9e7ac402e07768df64e15b6f37",
+  "schema": "xbits.item63.contract-attestation/v1",
+  "sha256sums_sha256": "631f7b2fe8f726a7fc7e4d0004a7213c691b8d495fab61ab8b63aef3e18c183e",
+  "status": "code_gates_pass"
+}

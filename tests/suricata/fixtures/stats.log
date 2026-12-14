@@ -1,0 +1,8 @@
+Date: 12/14/2026 -- 00:00:00 (uptime: 0d, 00h 00m 01s)
+----------------------------------------------------------------------
+Counter                                       | TM Name                   | Value
+----------------------------------------------------------------------
+capture.kernel_packets                        | Total                     | 100
+capture.kernel_drops                          | Total                     | 0
+decoder.pkts                                  | Total                     | 100
+decoder.bytes                                 | Total                     | not-a-number
