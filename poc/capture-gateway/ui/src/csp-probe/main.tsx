@@ -20,6 +20,7 @@ import {
   type TableProps,
 } from '@arco-design/web-react';
 import { DataTable } from '../components/DataTable';
+import type { DataTableColumn } from '../components/DataTable';
 import overlayContract from '../../overlay-contract.json';
 
 const selectOptions = [
@@ -204,12 +205,13 @@ const TABLE_ROWS: TableRow[] = Array.from(
   },
 );
 
-const TABLE_COLUMNS: TableProps<TableRow>['columns'] = TABLE_PROBE.columns.map(
+const TABLE_COLUMNS: DataTableColumn<TableRow>[] = TABLE_PROBE.columns.map(
   (column) => ({
     key: column.key,
     dataIndex: column.key,
     title: column.title,
     width: column.width,
+    fixed: column.key === TABLE_PROBE.fixedRightColumnKey ? 'right' : undefined,
     // Test ids are attached here so the strict-CSP test can locate header
     // cells without relying on a component class name. Body cells are located
     // by their position inside the row, which is in column order.
@@ -255,18 +257,16 @@ function TableProbe() {
           rowKey="id"
           columns={TABLE_COLUMNS}
           data={TABLE_ROWS}
-          fixedColumns={{ right: [TABLE_PROBE.fixedRightColumnKey] }}
           virtualized
           scroll={{ x: TABLE_PROBE.scrollX, y: TABLE_PROBE.viewportHeight }}
           rowSelection={{
-            type: 'checkbox',
             fixed: true,
             columnWidth: TABLE_PROBE.selectionColumnWidth,
             selectedRowKeys,
             onChange: (keys) => setSelectedRowKeys(keys.map(String)),
           }}
           pagination={{
-            current: currentPage,
+            page: currentPage,
             pageSize: TABLE_PROBE.pageSize,
             total: TABLE_PROBE.rowCount,
             onChange: (page) => {

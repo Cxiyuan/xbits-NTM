@@ -15,7 +15,8 @@ describe('UnknownValue', () => {
 
   it('renders 0 as a real zero, never as unknown', () => {
     render(<UnknownValue value={0} />);
-    expect(screen.getByText('0')).toBeInTheDocument();
+    expect(screen.getByText('0')).toHaveAttribute('data-unknown', 'false');
+    expect(screen.getByText('0')).toBeVisible();
     expect(screen.queryByText('未知')).not.toBeInTheDocument();
   });
 

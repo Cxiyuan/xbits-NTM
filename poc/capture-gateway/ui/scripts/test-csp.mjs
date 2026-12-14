@@ -1680,7 +1680,7 @@ async function main() {
       link.click();
     });
     await page.waitForFunction(
-      () => location.pathname === '/ui/capture' && document.querySelector('.page-placeholder'),
+      () => location.pathname === '/ui/capture' && document.querySelector('.page-layout'),
       { timeout: 15_000 },
     );
     pass('/ui/capture renders the Arco layout shell');

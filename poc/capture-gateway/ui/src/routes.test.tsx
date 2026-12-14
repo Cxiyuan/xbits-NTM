@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { screen } from '@testing-library/react';
 import { sessionStore } from './auth/session';
 import { SESSION_TEST_DOUBLE, renderApp } from './test-utils/renderApp';
@@ -16,21 +16,32 @@ function authenticate(): void {
   sessionStore.setSession(SESSION_TEST_DOUBLE);
 }
 
+function emptyJsonResponse(): Response {
+  return new Response('{}', {
+    status: 200,
+    headers: { 'content-type': 'application/json' },
+  });
+}
+
 describe('App routing', () => {
   beforeEach(() => {
     sessionStore.clear();
+    // Every page reads a frozen-contract endpoint. An empty object is enough
+    // for the route shell tests and never becomes sample data.
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(emptyJsonResponse()));
   });
 
   afterEach(() => {
     sessionStore.clear();
+    vi.unstubAllGlobals();
   });
 
-  it.each(ROUTES)('renders the %s placeholder without data', (path, title) => {
+  it.each(ROUTES)('renders the %s page shell', (path, title) => {
     authenticate();
     renderApp(path);
 
     expect(screen.getByRole('heading', { name: title })).toBeInTheDocument();
-    expect(screen.getByText('数据接入待 fixture')).toBeInTheDocument();
+    expect(screen.queryByText('数据接入待 fixture')).not.toBeInTheDocument();
   });
 
   it('renders the layout shell with navigation and the principal', () => {
@@ -43,12 +54,13 @@ describe('App routing', () => {
     expect(screen.getByTestId('principal-role')).toHaveTextContent('operator');
   });
 
-  it('shows no fake action buttons or sample numbers', () => {
+  it('renders an explicit unavailable state instead of sample numbers', () => {
     authenticate();
     renderApp('/capture');
 
     expect(screen.queryByRole('button', { name: /录制|应用|重启|下载/ })).not.toBeInTheDocument();
     expect(screen.queryByText(/\d+%/)).not.toBeInTheDocument();
+    expect(screen.getAllByTestId('capability-unavailable').length).toBeGreaterThan(0);
   });
 
   it('redirects anonymous visitors to /ui/login with return_to', () => {
