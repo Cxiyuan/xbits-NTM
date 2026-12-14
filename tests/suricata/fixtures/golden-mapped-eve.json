@@ -142,8 +142,8 @@
         "rule_set_id": "etopen-test"
       },
       "raw_ref": {
-        "byte_offset": 748,
-        "raw_sha256": "0169ad1c0a9b58f6a70936b55ff8670d1fe71c9adabcd5bbdbda0dab5b33a895",
+        "byte_offset": 772,
+        "raw_sha256": "6781f710b3e38978a7046992341ae1532b74e0c0b2718428ea0cddc905721876",
         "record_line": 2,
         "rotation_id": null,
         "rotation_state": "not_rotated",
@@ -154,7 +154,7 @@
   "parse_failures": [
     {
       "kind": "parse",
-      "line_no": 5,
+      "line_no": 7,
       "message": "invalid JSON: Unterminated string starting at: line 1 column 2 (char 1)",
       "raw_sha256": "d51c01e31664e49bc959dbc60aace03030757fecf4b1a1acdebe8e16c0cb328c",
       "source": "tests/suricata/fixtures/eve.jsonl"
@@ -167,7 +167,7 @@
         "cid_split": "unknown",
         "community_id": "1:AAAAAAAAAAAAAAAAAAAAAAAAAAA=",
         "community_id_source": "suricata_native",
-        "direction": "unknown",
+        "direction": "client_to_server",
         "instance_id": "suricata-1",
         "level": "L1",
         "level_reason": "community_id_match",
@@ -187,7 +187,7 @@
       "evidence_key": {
         "cid_seed": 4919,
         "community_id": "1:AAAAAAAAAAAAAAAAAAAAAAAAAAA=",
-        "direction": "unknown",
+        "direction": "client_to_server",
         "flow_time": {
           "end": "2026-12-14T00:00:00.000002Z",
           "start": "2026-12-14T00:00:00.000001Z"
@@ -313,7 +313,7 @@
       },
       "raw_ref": {
         "byte_offset": 0,
-        "raw_sha256": "7f9d6a3c56280f8dcd9d786e3a6492f888004a27a1cf7e3e6e7c86f732a476b1",
+        "raw_sha256": "e7b382b1be1ecffd148d17ede16f03faec4101c4cd7ca7ac825ff2bc2304d3bc",
         "record_line": 1,
         "rotation_id": null,
         "rotation_state": "not_rotated",
@@ -326,7 +326,7 @@
         "cid_split": "unknown",
         "community_id": null,
         "community_id_source": "suricata_native",
-        "direction": "unknown",
+        "direction": "server_to_client",
         "instance_id": "suricata-1",
         "level": "L2",
         "level_reason": "tuple_time_overlap",
@@ -346,7 +346,7 @@
       "evidence_key": {
         "cid_seed": 4919,
         "community_id": null,
-        "direction": "unknown",
+        "direction": "server_to_client",
         "flow_time": {
           "end": "2026-12-14T00:00:03.000003Z",
           "start": "2026-12-14T00:00:03.000003Z"
@@ -401,9 +401,187 @@
         }
       },
       "raw_ref": {
-        "byte_offset": 1577,
-        "raw_sha256": "88b0fe852e455c5a702d0a196cb6f15a8693945ceebfef6124610a12d419d3ae",
+        "byte_offset": 1594,
+        "raw_sha256": "55566ef76c12402ca9e2cb3e1662c28c0db638d5acd942ba4ff23caa6129ad33",
         "record_line": 4,
+        "rotation_id": null,
+        "rotation_state": "not_rotated",
+        "source_path": "tests/suricata/fixtures/eve.jsonl"
+      }
+    },
+    {
+      "correlation": {
+        "algorithm": "community-id-v1",
+        "cid_split": "unknown",
+        "community_id": null,
+        "community_id_source": "suricata_native",
+        "direction": "client_to_server",
+        "instance_id": "suricata-1",
+        "level": "L2",
+        "level_reason": "tuple_time_overlap",
+        "local_flow_id": "281475676645079",
+        "seed": 4919,
+        "time_delta_ms": 0,
+        "tuple": {
+          "dst_ip": "192.0.2.2",
+          "dst_port": null,
+          "protocol": "icmp",
+          "src_ip": "10.0.0.1",
+          "src_port": null
+        }
+      },
+      "draft_id": "5f872f1e-9b9d-5013-91fa-22f54453d80b",
+      "event_kind": "signature_hit",
+      "evidence_key": {
+        "cid_seed": 4919,
+        "community_id": null,
+        "direction": "client_to_server",
+        "flow_time": {
+          "end": "2026-12-13T16:09:45.000000Z",
+          "start": "2026-12-13T16:09:45.000000Z"
+        },
+        "local_flow_id": "281475676645079",
+        "run_marker": "offline-m1-20261214"
+      },
+      "fields": {},
+      "health": {
+        "clock_state": "ok",
+        "engine_state": "RUNNING",
+        "evidence_status": "pending",
+        "loss_domain": "unknown",
+        "loss_window_pct": null,
+        "reason_codes": []
+      },
+      "observed_at": {
+        "clock_offset_ms": 0.0,
+        "end": "2026-12-13T16:09:45.000000Z",
+        "monotonic_ns": 0,
+        "precision": "microsecond",
+        "start": "2026-12-13T16:09:45.000000Z",
+        "utc": "2026-12-13T16:09:45.000000Z"
+      },
+      "producer": {
+        "binary_sha256": "99bab35b8dfbdb8457c4defce813cb2814b2f16a5bce815e4b4968abf5f5b464",
+        "config_sha256": "99bab35b8dfbdb8457c4defce813cb2814b2f16a5bce815e4b4968abf5f5b464",
+        "engine": "suricata",
+        "engine_version": "8.0.8",
+        "instance_id": "suricata-1"
+      },
+      "provenance": {
+        "ca_bundle_date": null,
+        "effective_at": null,
+        "enabled_list_sha256": "99bab35b8dfbdb8457c4defce813cb2814b2f16a5bce815e4b4968abf5f5b464",
+        "field_registry_sha256": "671a4e978c36a6b36635b2c3b1b12821db923fba9df6333f229a465d1301a862",
+        "field_registry_version": "xbits.field-registry/v1.1.0",
+        "load_set_sha256": "08cb75ec2bab0aa66e9efe1da6ff60bb8015e5061729d442d8366d11da84ad4e",
+        "model_version": null,
+        "reason_registry_sha256": "d84bc8084254680245db1212075dbea7271f23c52440a810ac7b6c3bdbe6b3b1",
+        "reason_registry_version": "xbits.reason-codes/v1.2.0",
+        "risk_bitmap_version": null,
+        "rule_set_id": "etopen-test",
+        "signature": {
+          "action": "alert",
+          "category": "",
+          "noalert": false,
+          "rev": 1,
+          "severity": 3,
+          "sid": 9000001,
+          "signature": "XBITS TEST ICMP"
+        }
+      },
+      "raw_ref": {
+        "byte_offset": 1838,
+        "raw_sha256": "8c90690bd19a96d222d0c59568c6145a75de998148553daa695f73c384c5686a",
+        "record_line": 5,
+        "rotation_id": null,
+        "rotation_state": "not_rotated",
+        "source_path": "tests/suricata/fixtures/eve.jsonl"
+      }
+    },
+    {
+      "correlation": {
+        "algorithm": "community-id-v1",
+        "cid_split": "unknown",
+        "community_id": null,
+        "community_id_source": "suricata_native",
+        "direction": "server_to_client",
+        "instance_id": "suricata-1",
+        "level": "L2",
+        "level_reason": "tuple_time_overlap",
+        "local_flow_id": "281475676645079",
+        "seed": 4919,
+        "time_delta_ms": 0,
+        "tuple": {
+          "dst_ip": "10.0.0.1",
+          "dst_port": null,
+          "protocol": "icmp",
+          "src_ip": "192.0.2.2",
+          "src_port": null
+        }
+      },
+      "draft_id": "1fe510f9-5c9d-5405-8e97-7ded4038bcf7",
+      "event_kind": "signature_hit",
+      "evidence_key": {
+        "cid_seed": 4919,
+        "community_id": null,
+        "direction": "server_to_client",
+        "flow_time": {
+          "end": "2026-12-13T16:09:45.001000Z",
+          "start": "2026-12-13T16:09:45.000000Z"
+        },
+        "local_flow_id": "281475676645079",
+        "run_marker": "offline-m1-20261214"
+      },
+      "fields": {},
+      "health": {
+        "clock_state": "ok",
+        "engine_state": "RUNNING",
+        "evidence_status": "pending",
+        "loss_domain": "unknown",
+        "loss_window_pct": null,
+        "reason_codes": []
+      },
+      "observed_at": {
+        "clock_offset_ms": 0.0,
+        "end": "2026-12-13T16:09:45.001000Z",
+        "monotonic_ns": 0,
+        "precision": "microsecond",
+        "start": "2026-12-13T16:09:45.000000Z",
+        "utc": "2026-12-13T16:09:45.001000Z"
+      },
+      "producer": {
+        "binary_sha256": "99bab35b8dfbdb8457c4defce813cb2814b2f16a5bce815e4b4968abf5f5b464",
+        "config_sha256": "99bab35b8dfbdb8457c4defce813cb2814b2f16a5bce815e4b4968abf5f5b464",
+        "engine": "suricata",
+        "engine_version": "8.0.8",
+        "instance_id": "suricata-1"
+      },
+      "provenance": {
+        "ca_bundle_date": null,
+        "effective_at": null,
+        "enabled_list_sha256": "99bab35b8dfbdb8457c4defce813cb2814b2f16a5bce815e4b4968abf5f5b464",
+        "field_registry_sha256": "671a4e978c36a6b36635b2c3b1b12821db923fba9df6333f229a465d1301a862",
+        "field_registry_version": "xbits.field-registry/v1.1.0",
+        "load_set_sha256": "08cb75ec2bab0aa66e9efe1da6ff60bb8015e5061729d442d8366d11da84ad4e",
+        "model_version": null,
+        "reason_registry_sha256": "d84bc8084254680245db1212075dbea7271f23c52440a810ac7b6c3bdbe6b3b1",
+        "reason_registry_version": "xbits.reason-codes/v1.2.0",
+        "risk_bitmap_version": null,
+        "rule_set_id": "etopen-test",
+        "signature": {
+          "action": "alert",
+          "category": "",
+          "noalert": false,
+          "rev": 1,
+          "severity": 3,
+          "sid": 9000001,
+          "signature": "XBITS TEST ICMP"
+        }
+      },
+      "raw_ref": {
+        "byte_offset": 2379,
+        "raw_sha256": "227cbef8c315df09443d7f3b48dc7d3fbbd885f5963da0b265f9a7d0e6fe04f5",
+        "record_line": 6,
         "rotation_id": null,
         "rotation_state": "not_rotated",
         "source_path": "tests/suricata/fixtures/eve.jsonl"
@@ -411,5 +589,5 @@
     }
   ],
   "source": "tests/suricata/fixtures/eve.jsonl",
-  "total_lines": 5
+  "total_lines": 7
 }

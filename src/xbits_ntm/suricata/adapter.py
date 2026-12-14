@@ -15,12 +15,12 @@ from .eve import EveLine, read_eve, read_eve_text
 from .fields import FieldRegistryIndex, assert_tls_fingerprint_authority
 from .rules import RuleIdentityIndex
 from .types import (
-    DIRECTIONS,
     PROTOCOLS,
     MappedEveResult,
     ParseFailure,
     ProtocolObservation,
     SignatureHit,
+    normalize_eve_direction,
     parse_utc_microseconds,
     stable_draft_id,
     utc_microseconds,
@@ -193,15 +193,25 @@ class SuricataAdapter:
         }
         return observed, {"start": flow_start, "end": flow_end}
 
-    def _correlation(self, eve: Mapping[str, Any], tuple_value: Mapping[str, Any]) -> dict[str, Any]:
+    def _correlation(
+        self,
+        eve: Mapping[str, Any],
+        tuple_value: Mapping[str, Any],
+        *,
+        require_explicit_direction: bool = False,
+    ) -> dict[str, Any]:
         community_id = eve.get("community_id")
         if community_id is not None and (not isinstance(community_id, str) or COMMUNITY_ID_RE.fullmatch(community_id) is None):
             raise SuricataMappingError("community_id is not a canonical Community ID v1 string")
-        direction = eve.get("direction")
-        if direction is None and isinstance(eve.get("flow"), Mapping):
-            direction = eve["flow"].get("direction")
-        if direction not in DIRECTIONS:
-            direction = "unknown"
+        raw_direction = eve.get("direction")
+        if raw_direction is None and isinstance(eve.get("flow"), Mapping):
+            raw_direction = eve["flow"].get("direction")
+        direction = normalize_eve_direction(raw_direction)
+        if require_explicit_direction and direction not in {"client_to_server", "server_to_client"}:
+            raise SuricataMappingError(
+                "alert direction must be client_to_server or server_to_client after EVE normalization "
+                f"(got {raw_direction!r})"
+            )
         flow_id = eve.get("flow_id")
         local_flow_id = str(flow_id) if isinstance(flow_id, (int, str)) and str(flow_id) else None
         cid_split = eve.get("cid_split")
@@ -321,7 +331,7 @@ class SuricataAdapter:
             raise SuricataMappingError(f"rule action {identity.action!r} cannot produce a signature hit")
         tuple_value = self._tuple(eve)
         observed_at, flow_time = self._observed_and_flow_time(eve)
-        correlation = self._correlation(eve, tuple_value)
+        correlation = self._correlation(eve, tuple_value, require_explicit_direction=True)
         evidence_key = self._evidence_key(eve, correlation, flow_time)
         flow_id = eve.get("flow_id")
         timestamp = eve.get("timestamp")

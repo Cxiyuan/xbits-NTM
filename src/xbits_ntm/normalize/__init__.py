@@ -1,0 +1,75 @@
+"""M1-04 SecurityEvent envelope, normalization, identity, and authority."""
+
+from .envelope import (
+    add_microseconds,
+    build_signature_finding,
+    normalize_finding,
+    normalize_health,
+    normalize_observed_at,
+    normalize_producer,
+    normalize_provenance,
+    normalize_raw_ref,
+    normalize_utc,
+    parse_utc,
+    stable_event_id,
+)
+from .errors import (
+    E_AUTHORITY_CONFLICT,
+    E_CID_CONFLICT,
+    E_CID_UNRESOLVED,
+    E_CONTRACT_INVALID,
+    E_ENVELOPE_INCOMPLETE,
+    E_EVIDENCE_NOT_RESOLVED,
+    E_EVIDENCE_PROJECTION,
+    E_FIELD_UNKNOWN,
+    EnvelopeError,
+    FieldNormalizationError,
+    IdentityNormalizationError,
+    NormalizationError,
+)
+from .identity import canonical_community_id, normalize_correlation, normalize_evidence_key
+from .normalizer import (
+    FieldCandidate,
+    MergedFieldView,
+    NormalizationBatch,
+    NormalizationFailure,
+    Normalizer,
+)
+from .registry import FrozenRegistry
+from .zeek import session_fact_to_draft
+
+__all__ = [
+    "E_AUTHORITY_CONFLICT",
+    "E_CID_CONFLICT",
+    "E_CID_UNRESOLVED",
+    "E_CONTRACT_INVALID",
+    "E_ENVELOPE_INCOMPLETE",
+    "E_EVIDENCE_NOT_RESOLVED",
+    "E_EVIDENCE_PROJECTION",
+    "E_FIELD_UNKNOWN",
+    "EnvelopeError",
+    "FieldCandidate",
+    "FieldNormalizationError",
+    "FrozenRegistry",
+    "IdentityNormalizationError",
+    "MergedFieldView",
+    "NormalizationBatch",
+    "NormalizationError",
+    "NormalizationFailure",
+    "Normalizer",
+    "add_microseconds",
+    "build_signature_finding",
+    "canonical_community_id",
+    "normalize_correlation",
+    "normalize_evidence_key",
+    "normalize_finding",
+    "normalize_health",
+    "normalize_observed_at",
+    "normalize_producer",
+    "normalize_provenance",
+    "normalize_raw_ref",
+    "normalize_utc",
+    "parse_utc",
+    "session_fact_to_draft",
+    "stable_event_id",
+]

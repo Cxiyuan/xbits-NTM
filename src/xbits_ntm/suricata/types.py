@@ -16,8 +16,31 @@ from typing import Any, Mapping
 
 UTC_MICROSECOND_FORMAT = "%Y-%m-%dT%H:%M:%S.%fZ"
 DIRECTIONS = ("client_to_server", "server_to_client", "unknown")
+EVE_DIRECTION_ALIASES = {
+    "to_server": "client_to_server",
+    "to_client": "server_to_client",
+}
 PROTOCOLS = ("tcp", "udp", "icmp", "sctp", "other")
 RULE_ACTIONS = ("alert", "drop", "reject", "pass")
+
+
+def normalize_eve_direction(value: Any) -> str:
+    """Normalize Suricata EVE direction values to the frozen canonical domain.
+
+    Suricata 8 emits ``to_server`` and ``to_client`` in EVE records. The
+    contract stores only ``client_to_server`` / ``server_to_client`` (or
+    ``unknown`` when direction is unavailable). Invalid or missing values are
+    collapsed to ``unknown`` so alert mapping can still fail closed.
+    """
+
+    if not isinstance(value, str):
+        return "unknown"
+    mapped = EVE_DIRECTION_ALIASES.get(value)
+    if mapped is not None:
+        return mapped
+    if value in DIRECTIONS:
+        return value
+    return "unknown"
 
 
 def sha256_bytes(data: bytes) -> str:
