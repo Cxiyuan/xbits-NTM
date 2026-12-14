@@ -757,7 +757,7 @@ export interface components {
                 source_total_frames: components["schemas"]["NullableCount"];
                 /** @description Frames actually injected or offered in the current epoch and window, before feed replication. pcap increments this once per file injection and uses offered_source=pcap_file. A mock source that counts injections uses offered_source=mock. AF_PACKET live metrics use offered_source=unavailable and null here; external generator offered values are supplied to the harness via --offered and are never derived from tp_packets. */
                 n_sent: components["schemas"]["NullableCount"];
-                /** @description Sum of the current per-feed source-to-gateway delivered copies. This global value is not the direct denominator for global n_sent because feeds may replicate one source frame. */
+                /** @description Sum of the current per-feed source-to-gateway delivered copies, i.e. the copies handed to the capture feeds before filtering. This global value is not the direct denominator for global n_sent because feeds may replicate one source frame. Frame conservation (see x-counter-reconciliation-policy .frame_conservation): capture.n_received = sum of n_received over the feeds whose role is "capture" plus coalesce(filtered_out, 0). The recorder feed is not part of the capture sum and contributes zero. Do not divide this value by the feed count and do not treat it as a unique-frame count: it counts one copy per capture feed. */
                 n_received: components["schemas"]["NullableCount"];
                 /** @description Sum of per-feed consumer-ingested copies. */
                 n_ingested: components["schemas"]["NullableCount"];
@@ -767,6 +767,12 @@ export interface components {
                 /** @description Sum of per-feed bounded-queue drops. Known zero is valid once the software instrumentation covers the entire current epoch. */
                 feed_queue_drops: components["schemas"]["NullableCount"];
                 recorder_drops: components["schemas"]["NullableCount"];
+                /** @description Sum over the capture feeds of frames dropped by an active data-plane filter, counted once per capture feed copy. Always present in the response; null means the counter was never observed, not zero. It is cumulative for the process, so compare begin and end values instead of treating one reading as a window value. See x-counter-reconciliation-policy.frame_conservation. */
+                filtered_out: components["schemas"]["NullableCount"];
+                /** @description Sum over the capture feeds of sequence positions the feed advanced past because the data-plane filter dropped those frames. Always present; null means not observed. It exists so that filtered frames are not reported as missing_seq, which stays a pure sequence-hole counter. */
+                expected_advanced_by_filter: components["schemas"]["NullableCount"];
+                /** @description Derived total of frames that never reached a consumer: missing_seq + feed_queue_drops + ring_drops. Always present; null means not observed. Read this (and the drop counters) to answer "did we lose frames"; missing_seq alone excludes active drops. */
+                missing_frames: components["schemas"]["NullableCount"];
                 missing_seq: components["schemas"]["NullableCount"];
                 dup_seq: components["schemas"]["NullableCount"];
                 /** @description Frames intentionally shortened by capture snaplen. This is not packet loss and is not malformed_decode. */

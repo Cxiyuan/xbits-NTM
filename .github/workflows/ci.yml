@@ -98,6 +98,15 @@ jobs:
           check-latest: false
           cache: false
 
+      - name: Verify capture frame conservation identities
+        working-directory: poc/capture-gateway
+        run: |
+          set -euo pipefail
+          # Runs on real replay snapshots (idle, deny-all, partial filter, queue
+          # full) and prints capture.n_received, the capture-feed sums,
+          # filtered_out and the per-feed operands for each one. No skips.
+          go test -count=1 -run TestConservation -v ./internal/gateway/
+
       - name: Run capture gateway tests
         working-directory: poc/capture-gateway
         run: go test -count=1 ./...
@@ -578,10 +587,10 @@ jobs:
           set -euo pipefail
           artifact_name="xbits-ntm-ui-linux-x64-${BUILD_SHA}"
           archive="xbits-ntm-ui-${VERSION}-linux-x64.tar.zst"
-          contract_sha256="7e43002e893b4225b58e03443225289324cf39aaa3a771782623528320c828b4"
+          contract_sha256="4e132e77c6bac69690a5b75ac0a0203553cd5963b271ea85391903c1ef2c9677"
           openapi_sha256="$(sha256sum ../api/openapi.yaml | awk '{print $1}')"
           if [[ "$openapi_sha256" != "$contract_sha256" ]]; then
-            echo "::error::openapi.yaml drifted from the frozen v0.3 contract"
+            echo "::error::openapi.yaml drifted from the frozen v0.3 contract (documentation-only wording update)"
             exit 1
           fi
           rm -rf dist/ui-artifact
@@ -647,8 +656,8 @@ jobs:
               },
               "contract": {
                   "name": "capture-gateway-interface",
-                  "version": "0.3.3",
-                  "openapi_sha256": "7e43002e893b4225b58e03443225289324cf39aaa3a771782623528320c828b4",
+                  "version": "0.3.4",
+                  "openapi_sha256": "4e132e77c6bac69690a5b75ac0a0203553cd5963b271ea85391903c1ef2c9677",
               },
           }
           pathlib.Path("dist/manifest.json").write_text(

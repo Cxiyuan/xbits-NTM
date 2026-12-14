@@ -115,3 +115,76 @@ func TestFilterResponsesCarryEveryContractField(t *testing.T) {
 		}
 	}
 }
+
+// openapiCaptureRequired reads the required list of Metrics.properties.capture.
+func openapiCaptureRequired(t *testing.T) []string {
+	t.Helper()
+	payload, err := os.ReadFile(filepath.Join("..", "..", "api", "openapi.yaml"))
+	if err != nil {
+		t.Fatalf("read openapi: %v", err)
+	}
+	document := string(payload)
+	index := strings.Index(document, "\n        capture:")
+	if index < 0 {
+		t.Fatalf("Metrics.capture block not found in openapi")
+	}
+	block := document[index:]
+	if end := strings.Index(block, "\n        feeds:"); end > 0 {
+		block = block[:end]
+	}
+	match := regexp.MustCompile(`required: \[([^\]]*)\]`).FindStringSubmatch(block)
+	if len(match) != 2 {
+		t.Fatalf("Metrics.capture has no required list")
+	}
+	fields := []string{}
+	for _, field := range strings.Split(match[1], ",") {
+		fields = append(fields, strings.TrimSpace(field))
+	}
+	return fields
+}
+
+// TestMetricsCaptureCarriesEveryContractField proves the newly required capture
+// counters are actually present in the runtime response, including the null case:
+// a field that is listed as required but never serialized would fail here.
+func TestMetricsCaptureCarriesEveryContractField(t *testing.T) {
+	required := openapiCaptureRequired(t)
+	for _, wanted := range []string{"filtered_out", "expected_advanced_by_filter", "missing_frames"} {
+		found := false
+		for _, field := range required {
+			if field == wanted {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Fatalf("openapi Metrics.capture.required is missing %q: %v", wanted, required)
+		}
+	}
+
+	cfg := config.Default()
+	service, err := gateway.New(gateway.Options{Config: cfg, SourceMode: config.SourceDisabled})
+	if err != nil {
+		t.Fatalf("gateway: %v", err)
+	}
+	server := New(service, "test-token")
+	request := httptest.NewRequest(http.MethodGet, "/v1/metrics", nil)
+	request.Header.Set("Authorization", "Bearer test-token")
+	response := httptest.NewRecorder()
+	server.ServeHTTP(response, request)
+	if response.Code != http.StatusOK {
+		t.Fatalf("metrics status = %d body=%s", response.Code, response.Body.String())
+	}
+	var payload struct {
+		Capture map[string]json.RawMessage `json:"capture"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &payload); err != nil {
+		t.Fatalf("decode metrics: %v", err)
+	}
+	for _, field := range required {
+		if _, exists := payload.Capture[field]; !exists {
+			t.Fatalf("metrics capture is missing required field %q", field)
+		}
+	}
+	t.Logf("metrics capture carries all %d required fields (null allowed): filtered_out=%s expected_advanced_by_filter=%s missing_frames=%s",
+		len(required), payload.Capture["filtered_out"], payload.Capture["expected_advanced_by_filter"], payload.Capture["missing_frames"])
+}
