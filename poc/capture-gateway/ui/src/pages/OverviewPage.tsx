@@ -4,6 +4,7 @@ import { PageLayout, PageSection } from '../components/PageLayout';
 import { QueryStatus } from '../components/QueryStatus';
 import { ResourceTable } from '../components/ResourceTable';
 import { StateBadge } from '../components/StateBadge';
+import { RecordingStateBadge } from '../components/RecordingStateBadge';
 import { UnknownValue } from '../components/UnknownValue';
 import {
   useAppliedConfig,
@@ -17,8 +18,8 @@ import {
 import type { FeedStatus, RecordingStatus } from '../api/types';
 import { UNKNOWN_LABEL, formatTimestamp } from '../format';
 import { isEffectiveProfileLower, isLegacyProfile } from '../profile';
+import { isActiveRecordingState } from '../recording';
 
-const ACTIVE_RECORDING_STATES = new Set(['ARMING', 'ACTIVE', 'FINALIZING']);
 
 const ACTIVE_RECORDING_COLUMNS: DataTableColumn<RecordingStatus>[] = [
   { key: 'id', title: '录制 ID', dataIndex: 'id', width: 220 },
@@ -26,7 +27,7 @@ const ACTIVE_RECORDING_COLUMNS: DataTableColumn<RecordingStatus>[] = [
     key: 'state',
     title: '状态',
     width: 130,
-    render: (_value, recording) => <StateBadge state={recording.state} />,
+    render: (_value, recording) => <RecordingStateBadge state={recording.state} />,
   },
   { key: 'revision', title: 'Revision', dataIndex: 'revision', width: 100 },
   {
@@ -178,7 +179,7 @@ export function OverviewPage() {
 
   const feedItems = Array.isArray(feeds.data?.items) ? feeds.data.items : undefined;
   const activeRecordings = Array.isArray(recordings.data?.items)
-    ? recordings.data.items.filter((item) => ACTIVE_RECORDING_STATES.has(item.state))
+    ? recordings.data.items.filter((item) => isActiveRecordingState(item.state))
     : undefined;
   const sortedActiveRecordings = [...(activeRecordings ?? [])].sort(
     (left, right) => updatedAtValue(right) - updatedAtValue(left),
@@ -446,7 +447,7 @@ export function OverviewPage() {
                 )
               ) : (
                 <>
-                  {mostRecentRecording.id} <StateBadge state={mostRecentRecording.state} />
+                  {mostRecentRecording.id} <RecordingStateBadge state={mostRecentRecording.state} />
                 </>
               )}
             </dd>

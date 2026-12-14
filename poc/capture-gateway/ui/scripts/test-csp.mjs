@@ -248,6 +248,77 @@ function metricsPayload() {
   };
 }
 
+function filtersPayload() {
+  const hashA = `sha256:${'a'.repeat(64)}`;
+  const hashB = `sha256:${'b'.repeat(64)}`;
+  return {
+    items: Array.from({ length: 40 }, (_value, index) => {
+      const number = index + 1;
+      const id = String(number).padStart(2, '0');
+      const pending = index % 5 === 1;
+      return {
+        id: `filter-${id}`,
+        revision: number,
+        desired_revision: pending ? number + 1 : number,
+        applied_revision: number,
+        version: 'filter/v1',
+        hash: pending ? hashB : hashA,
+        desired_hash: pending ? hashB : hashA,
+        applied_hash: hashA,
+        apply_state: pending ? 'PENDING' : 'APPLIED',
+        interface: index % 7 === 0 ? '' : 'eth0',
+        rules: index % 11 === 0 ? null : 2,
+        updated_at: '2026-12-14T10:00:00Z',
+        applied_at: pending ? null : '2026-12-14T10:00:00Z',
+        ...(index === 2 ? { last_error: 'plugin rejected rule 3' } : {}),
+      };
+    }),
+  };
+}
+
+function recordingsPayload() {
+  const states = [
+    'REQUESTED',
+    'ARMING',
+    'ACTIVE',
+    'FINALIZING',
+    'COMPLETED',
+    'FAILED',
+    'EXPIRED',
+    'CANCELLED',
+  ];
+  return {
+    items: Array.from({ length: 40 }, (_value, index) => {
+      const number = index + 1;
+      const id = String(number).padStart(2, '0');
+      const state = states[index % states.length];
+      const withManifest = index % 3 !== 0;
+      return {
+        id: `rec-${id}`,
+        state,
+        revision: number,
+        updated_at: '2026-12-14T10:00:00Z',
+        ...(withManifest
+          ? {
+              manifest: {
+                recording_id: `rec-${id}`,
+                artifact: `rec-${id}.pcapng`,
+                format: 'pcapng',
+                bytes: index % 6 === 0 ? 0 : 1024 * number,
+                packets: index % 6 === 0 ? 0 : 12 * number,
+                first_packet: '2026-12-14T09:59:00Z',
+                last_packet: '2026-12-14T10:00:00Z',
+                checksum: { algorithm: 'sha256', value: 'a'.repeat(64) },
+                complete: true,
+              },
+            }
+          : {}),
+        ...(index % 4 === 0 ? { error: 'recording error' } : {}),
+      };
+    }),
+  };
+}
+
 const failures = [];
 let passCount = 0;
 
@@ -366,6 +437,14 @@ async function startServer(distDir) {
     }
     if (request.method === 'GET' && requestUrl.pathname === '/v1/metrics') {
       send(response, 200, JSON.stringify(metricsPayload()), 'application/json; charset=utf-8');
+      return;
+    }
+    if (request.method === 'GET' && requestUrl.pathname === '/v1/filters') {
+      send(response, 200, JSON.stringify(filtersPayload()), 'application/json; charset=utf-8');
+      return;
+    }
+    if (request.method === 'GET' && requestUrl.pathname === '/v1/recordings') {
+      send(response, 200, JSON.stringify(recordingsPayload()), 'application/json; charset=utf-8');
       return;
     }
     if (request.method !== 'GET' && request.method !== 'HEAD') {
@@ -2059,6 +2138,8 @@ async function main() {
 
     await visitReadOnlyTablePage('/ui/feeds', 'feeds page table', 14);
     await visitReadOnlyTablePage('/ui/metrics', 'metrics page table', 13);
+    await visitReadOnlyTablePage('/ui/filters', 'filters page table', 14);
+    await visitReadOnlyTablePage('/ui/recordings', 'recordings page table', 7);
 
     // 4. Mount the overlay probe in an isolated bundle. Overlays often inject
     //    styles or position themselves only when opened, so every assertion is

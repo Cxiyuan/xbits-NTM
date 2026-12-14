@@ -6,8 +6,11 @@ import type {
   DesiredConfig,
   FeedList,
   FeedStatus,
+  FilterList,
+  FilterStatus,
   Metrics,
   RecordingList,
+  RecordingStatus,
   ResourceSample,
 } from '../api/types';
 
@@ -262,9 +265,70 @@ export function metricsFeedFixture(
   };
 }
 
-export function recordingListFixture(): RecordingList {
+export function filterStatusFixture(
+  overrides: Partial<FilterStatus> & Pick<FilterStatus, 'id'>,
+): FilterStatus {
   return {
-    items: [
+    revision: 1,
+    desired_revision: 1,
+    applied_revision: 1,
+    version: 'filter/v1',
+    hash: HASH_A,
+    desired_hash: HASH_A,
+    applied_hash: HASH_A,
+    apply_state: 'APPLIED',
+    interface: 'eth0',
+    rules: 2,
+    updated_at: TIMESTAMP,
+    applied_at: TIMESTAMP,
+    ...overrides,
+  };
+}
+
+export function filterListFixture(items?: FilterStatus[]): FilterList {
+  return {
+    items: items ?? [
+      filterStatusFixture({ id: 'filter-allow-web' }),
+      filterStatusFixture({
+        id: 'filter-pending',
+        revision: 2,
+        desired_revision: 2,
+        applied_revision: 1,
+        desired_hash: HASH_B,
+        applied_hash: HASH_A,
+        apply_state: 'PENDING',
+        last_error: '等待应用到采集路径',
+      }),
+    ],
+  };
+}
+
+export function recordingStatusFixture(
+  overrides: Partial<RecordingStatus> & Pick<RecordingStatus, 'id'>,
+): RecordingStatus {
+  const { id } = overrides;
+  return {
+    state: 'COMPLETED',
+    revision: 1,
+    updated_at: TIMESTAMP,
+    manifest: {
+      recording_id: id,
+      artifact: 'recording.pcapng',
+      format: 'pcapng',
+      bytes: 0,
+      packets: 0,
+      first_packet: TIMESTAMP,
+      last_packet: TIMESTAMP,
+      checksum: { algorithm: 'sha256', value: 'a'.repeat(64) },
+      complete: true,
+    },
+    ...overrides,
+  };
+}
+
+export function recordingListFixture(items?: RecordingStatus[]): RecordingList {
+  return {
+    items: items ?? [
       {
         id: 'rec-arming',
         state: 'ARMING',
@@ -288,6 +352,17 @@ export function recordingListFixture(): RecordingList {
         state: 'COMPLETED',
         revision: 4,
         updated_at: '2026-12-14T10:03:00Z',
+        manifest: {
+          recording_id: 'rec-completed',
+          artifact: 'rec-completed.pcapng',
+          format: 'pcapng',
+          bytes: 1024,
+          packets: 12,
+          first_packet: '2026-12-14T10:00:00Z',
+          last_packet: '2026-12-14T10:03:00Z',
+          checksum: { algorithm: 'sha256', value: 'b'.repeat(64) },
+          complete: true,
+        },
       },
     ],
   };
