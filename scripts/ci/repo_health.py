@@ -577,8 +577,8 @@ def check_capture_contract() -> str:
     )
     if not isinstance(openapi, dict) or openapi.get("openapi") != "3.1.0":
         raise AssertionError("capture gateway OpenAPI must be 3.1.0")
-    if openapi.get("info", {}).get("version") != "0.3.3":
-        raise AssertionError("capture gateway OpenAPI must be 0.3.3")
+    if openapi.get("info", {}).get("version") != "0.3.4":
+        raise AssertionError("capture gateway OpenAPI must be 0.3.4")
     paths = openapi.get("paths", {})
     for required_path in (
         "/v1/capture",
@@ -617,9 +617,9 @@ def check_capture_contract() -> str:
         raise AssertionError("UI session must define renewal")
     history_policy = openapi.get("x-metrics-history-policy", {})
     if history_policy.get("probe_server_time_series") != "none":
-        raise AssertionError("capture gateway v0.3.3 must not advertise a server time series")
+        raise AssertionError("capture gateway v0.3.4 must not advertise a server time series")
     if "/v1/metrics/series" in paths:
-        raise AssertionError("capture gateway v0.3.3 must not expose a time-series endpoint")
+        raise AssertionError("capture gateway v0.3.4 must not expose a time-series endpoint")
     counter_policy = openapi.get("x-counter-reconciliation-policy", {})
     expected_counter_policy = {
         "unknown_representation": "null",
