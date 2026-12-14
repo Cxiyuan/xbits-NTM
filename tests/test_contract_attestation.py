@@ -7,6 +7,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from scripts.ci.contract_archive import uncompressed_tar_metadata
 from scripts.ci.contract_limitations import normalize_limitations
 from scripts.ci.update_m1_evidence import update_evidence
 from scripts.ci.verify_contract_package import verify_contract_package
@@ -46,6 +47,9 @@ class ContractAttestationTests(unittest.TestCase):
         )
         attestation = temporary_path / "attestation.json"
         return manifest, generated_types, evidence, attestation, bundle
+
+    def test_shared_archive_helper_reads_the_canonical_tar_stream(self) -> None:
+        self.assertEqual(uncompressed_tar_metadata(ARCHIVE), (TAR_DIGEST, TAR_SIZE))
 
     def test_resolved_required_limitations_and_additions_are_allowed(self) -> None:
         limitations = self._limitations()

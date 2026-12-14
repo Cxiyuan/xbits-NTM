@@ -35,6 +35,7 @@ REQUIRED_FILES = (
     "ci/requirements.txt",
     "ci/requirements-poc.txt",
     "scripts/ci/repo_health.py",
+    "scripts/ci/contract_archive.py",
     "scripts/ci/contract_limitations.py",
     "scripts/ci/create_contract_fixture.py",
     "scripts/ci/verify_contract_package.py",

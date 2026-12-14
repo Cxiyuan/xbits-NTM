@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import argparse
 import ast
-import gzip
 import hashlib
 import json
 import tarfile
@@ -14,8 +13,10 @@ from pathlib import Path
 from typing import Any
 
 try:
+    from scripts.ci.contract_archive import uncompressed_tar_metadata
     from scripts.ci.contract_limitations import normalize_limitations
 except ModuleNotFoundError:  # Direct execution adds scripts/ci to sys.path.
+    from contract_archive import uncompressed_tar_metadata
     from contract_limitations import normalize_limitations
 
 
@@ -24,16 +25,6 @@ ROOT = Path(__file__).resolve().parents[2]
 
 def _sha256(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
-
-
-def _uncompressed_tar_metadata(path: Path) -> tuple[str, int]:
-    digest = hashlib.sha256()
-    size = 0
-    with gzip.open(path, mode="rb") as stream:
-        while chunk := stream.read(1024 * 1024):
-            digest.update(chunk)
-            size += len(chunk)
-    return digest.hexdigest(), size
 
 
 def _json_object(path: Path, label: str) -> dict[str, Any]:
@@ -149,7 +140,7 @@ def update_evidence(
     binding["generated_types_sha256"] = _sha256(generated_types)
     binding["contract_archive_path"] = str(archive)
     binding["contract_archive_sha256"] = _sha256(archive)
-    tar_sha256, tar_size = _uncompressed_tar_metadata(archive)
+    tar_sha256, tar_size = uncompressed_tar_metadata(archive)
     with tarfile.open(archive, mode="r:gz") as archive_file:
         archive_member_count = len(archive_file.getmembers())
     if archive_member_count != pin_value["file_count"] + 1:
