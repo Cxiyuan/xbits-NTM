@@ -79,11 +79,34 @@ class ContractAttestationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "status must be one of"):
             normalize_limitations(limitations, label="test limitations")
 
-    def test_whitespace_only_detail_is_rejected(self) -> None:
+    def test_empty_or_whitespace_only_detail_is_rejected(self) -> None:
+        for detail in ("", " \t\n"):
+            with self.subTest(detail=detail):
+                limitations = self._limitations()
+                limitations[0]["detail"] = detail
+                with self.assertRaisesRegex(ValueError, "detail must be a non-empty string"):
+                    normalize_limitations(limitations, label="test limitations")
+
+    def test_duplicate_limitation_id_is_rejected(self) -> None:
         limitations = self._limitations()
-        limitations[0]["detail"] = " \t\n"
-        with self.assertRaisesRegex(ValueError, "detail must be a non-empty string"):
+        limitations.append(copy.deepcopy(limitations[0]))
+        with self.assertRaisesRegex(ValueError, "contains duplicate id"):
             normalize_limitations(limitations, label="test limitations")
+
+    def test_verifier_accepts_additional_limitation(self) -> None:
+        attestation = json.loads(ATTESTATION.read_text(encoding="utf-8"))
+        attestation["limitations"].append(
+            {
+                "id": "V04-PACKAGING-PROCEDURE",
+                "status": "unresolved",
+                "detail": "The uncompressed tar stream recipe is deferred to v0.4.",
+            }
+        )
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "attestation.json"
+            path.write_text(json.dumps(attestation), encoding="utf-8")
+            digest = verify_contract_package(ARCHIVE, DEFAULT_CONTRACT_PIN_PATH, path)
+        self.assertEqual(digest, "f75e4c4aec4485f5c012402366eb6a4098e825c4d8d487d814038d35e0c7e583")
 
     def test_resolved_limitation_requires_an_evidence_pointer(self) -> None:
         limitations = self._limitations()
