@@ -2323,6 +2323,34 @@ async function exerciseFilterEditor(page, interactionViolations) {
     visible: true,
     timeout: 15_000,
   });
+  // Wait for the Drawer slide-in transform to settle so interactions are not
+  // measured while the panel is still moving (which makes clicks flaky).
+  await page.waitForFunction(
+    () => {
+      const drawer = document.querySelector('.arco-drawer');
+      if (!(drawer instanceof HTMLElement)) {
+        return false;
+      }
+      const rect = drawer.getBoundingClientRect();
+      return (
+        Math.abs(rect.width - 720) <= 1 &&
+        Math.abs(rect.right - window.innerWidth) <= 1
+      );
+    },
+    { timeout: 15_000 },
+  );
+  const clickInDrawer = async (selector) => {
+    const handle = await page.waitForSelector(selector, {
+      visible: true,
+      timeout: 15_000,
+    });
+    await handle.evaluate((element) => {
+      if (element instanceof HTMLElement) {
+        element.scrollIntoView({ block: 'center', inline: 'center' });
+      }
+    });
+    await handle.click();
+  };
   const drawerWidth = await page.evaluate(() => {
     const drawer = document.querySelector('.arco-drawer');
     return drawer instanceof HTMLElement ? drawer.getBoundingClientRect().width : null;
@@ -2335,12 +2363,12 @@ async function exerciseFilterEditor(page, interactionViolations) {
   let state = await assertNoRuntimeStyles(page, 'Filter Drawer open');
   interactionViolations.push(...state.violations);
 
-  await page.click('[data-testid="filter-add-rule"]');
+  await clickInDrawer('[data-testid="filter-add-rule"]');
   await page.waitForSelector('[data-testid="filter-rule-delete-1"]', {
     visible: true,
     timeout: 15_000,
   });
-  await page.click('[data-testid="filter-rule-delete-1"]');
+  await clickInDrawer('[data-testid="filter-rule-delete-1"]');
   await page.waitForSelector('[data-testid="filter-rule-delete-1"]', {
     hidden: true,
     timeout: 15_000,
@@ -2348,7 +2376,7 @@ async function exerciseFilterEditor(page, interactionViolations) {
   state = await assertNoRuntimeStyles(page, 'Filter Form.List add/remove');
   interactionViolations.push(...state.violations);
 
-  await page.click('[data-testid="filter-rule-protocols-0"]');
+  await clickInDrawer('[data-testid="filter-rule-protocols-0"]');
   await page.waitForSelector('[role="listbox"]', { visible: true, timeout: 15_000 });
   state = await assertNoRuntimeStyles(page, 'Filter protocols Select open');
   interactionViolations.push(...state.violations);
@@ -2359,7 +2387,7 @@ async function exerciseFilterEditor(page, interactionViolations) {
     '[data-testid="filter-rule-any-endpoint-0"]',
     (element) => element.getAttribute('aria-checked'),
   );
-  await page.click('[data-testid="filter-rule-any-endpoint-0"]');
+  await clickInDrawer('[data-testid="filter-rule-any-endpoint-0"]');
   await page.waitForFunction(
     (before) => {
       const element = document.querySelector('[data-testid="filter-rule-any-endpoint-0"]');
@@ -2371,7 +2399,7 @@ async function exerciseFilterEditor(page, interactionViolations) {
   state = await assertNoRuntimeStyles(page, 'Filter any_endpoint Switch toggled');
   interactionViolations.push(...state.violations);
 
-  await page.click('[data-testid="filter-save"]');
+  await clickInDrawer('[data-testid="filter-save"]');
   await page.waitForSelector('[data-testid="filter-write-error"]', {
     visible: true,
     timeout: 15_000,
@@ -2379,7 +2407,7 @@ async function exerciseFilterEditor(page, interactionViolations) {
   state = await assertNoRuntimeStyles(page, 'Filter 422 Alert open');
   interactionViolations.push(...state.violations);
 
-  await page.click('[data-testid="filter-save"]');
+  await clickInDrawer('[data-testid="filter-save"]');
   await waitForNotice(page, '已应用');
   state = await assertNoRuntimeStyles(page, 'Filter save Message open');
   interactionViolations.push(...state.violations);
