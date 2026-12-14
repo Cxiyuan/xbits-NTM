@@ -1,21 +1,22 @@
-// Package sideband implements the draft local capture request/attest framing
-// client and the 50ms (configurable 10-100ms) correlation-id pairing window.
-// The recorder/capture-gateway is the server; xbits-kafka-connector-gateway is
-// the client. correlation_id is transport-local and never enters Kafka.
+// Package sideband implements the r3 local capture request/attestation framing
+// client and the 50ms (10-100ms configurable) transport-local pairing engine.
+// Schemas follow r3 xbits.capture.request.v1 / xbits.capture.attest.v1.
+// The recorder/capture-gateway is the server; the Kafka gateway is the client.
+// Correlation/transport IDs are local only and never enter Kafka.
 package sideband
 
 import (
+	"bufio"
 	"context"
 	"crypto/rand"
-	"crypto/sha256"
 	"encoding/binary"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net"
 	"regexp"
+	"strings"
 	"sync"
 	"time"
 
@@ -26,8 +27,6 @@ const (
 	RequestSchemaV1 = "xbits.capture.request.v1"
 	AttestSchemaV1  = "xbits.capture.attest.v1"
 
-	// TODO(r3): window bounds/default and sideband frame limits are draft
-	// placeholder thresholds (TBD r3); confirm against the frozen package.
 	DefaultWindow = 50 * time.Millisecond
 	MinWindow     = 10 * time.Millisecond
 	MaxWindow     = 100 * time.Millisecond
@@ -39,188 +38,300 @@ const (
 
 var (
 	ErrInvalidWindow    = errors.New("pairing window must be between 10ms and 100ms")
-	ErrDuplicatePending = errors.New("correlation_id already registered")
+	identifierPattern   = regexp.MustCompile(`^[A-Za-z0-9._:/@+-]+$`)
+	ifacePattern        = regexp.MustCompile(`^[A-Za-z0-9_.:@+-]+$`)
+	uuidPattern         = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
+	reasonCodePattern   = regexp.MustCompile(`^R_[A-Z0-9_]+$`)
+	utcTimestampPattern = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?Z$`)
+	outcomePattern      = regexp.MustCompile(`^CAPTURE_ATTEST_(?:ACCEPTED|DUPLICATE|ORPHAN|FORGED|REJECTED)$`)
 )
 
-var (
-	uuidPattern           = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
-	reasonCodePattern     = regexp.MustCompile(`^R_[A-Z0-9_]+$`)
-	canonicalUTCNSPattern = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{9}Z$`)
-)
-
-// Scope is the sideband request scope (always engine=suricata).
-type Scope struct {
-	ProbeID    string `json:"probe_id"`
-	Iface      string `json:"iface"`
-	Engine     string `json:"engine"`
-	InstanceID string `json:"instance_id"`
+// r3 reason registry snapshot (base + reason-codes-batch1-delta r3).
+var r3ActiveReasons = map[string]struct{}{
+	"R_PROTOCOL_OUT_OF_SCOPE": {}, "R_PROTOCOL_DEFERRED": {}, "R_ANALYZER_UNAVAILABLE": {},
+	"R_ANALYZER_RECORD_MISSING": {}, "R_ENCRYPTED_CONTENT": {}, "R_REASSEMBLY_INCOMPLETE": {},
+	"R_CAPTURE_LOSS": {}, "R_MALFORMED_RECORD": {}, "R_FIELD_STRUCTURALLY_ABSENT": {},
+	"R_FIELD_NOT_APPLICABLE": {}, "R_OBJECT_PENDING": {}, "R_OBJECT_UPLOAD_FAILED": {},
+	"R_OBJECT_MISSING": {}, "R_OBJECT_TRUNCATED": {}, "R_OBJECT_BACKPRESSURE": {},
+	"R_MATCH_SPAN_UNAVAILABLE": {}, "R_MATCH_SPAN_AMBIGUOUS": {}, "R_RAW_CREDENTIAL_ACCESS": {},
+	"R_C20_TRUNCATED_NOT_APPLICABLE": {}, "R_C20_MALFORMED_NOT_APPLICABLE": {},
+	"R_C20_ENCRYPTED_NOT_APPLICABLE": {}, "R_C20_ANALYZER_UNAVAILABLE_NOT_APPLICABLE": {},
+	"R_FIELD_ENUM_UNKNOWN": {}, "R_FALSE_POSITIVE_WEB_SCANNER": {},
 }
 
-// CaptureTSMeta records capture timestamp provenance in the request header.
-type CaptureTSMeta struct {
-	Origin          string `json:"origin"`
-	Timezone        string `json:"timezone"`
-	Precision       string `json:"precision"`
-	SourcePrecision string `json:"source_precision"`
-	Normalization   string `json:"normalization"`
+var r3RetiredReasons = map[string]struct{}{
+	"R_HEADER_REDACTION_FAILED": {}, "R_FILE_CONTENT_DECISION_PENDING": {},
 }
 
-// RequestHeader is the xbits.capture.request.v1 header JSON. The raw payload
-// follows separately in the binary frame.
-type RequestHeader struct {
-	V               string         `json:"v,omitempty"`
-	Schema          string         `json:"schema,omitempty"`
-	CorrelationID   string         `json:"correlation_id"`
-	Scope           Scope          `json:"scope"`
-	PayloadEncoding string         `json:"payload_encoding"`
-	PayloadBytes    int            `json:"payload_bytes"`
-	PayloadSHA256   string         `json:"payload_sha256"`
-	CaptureTS       string         `json:"capture_ts,omitempty"`
-	TimestampSource string         `json:"timestamp_source,omitempty"`
-	CaptureTSMeta   *CaptureTSMeta `json:"capture_ts_meta,omitempty"`
-	EventTS         *string        `json:"event_ts,omitempty"`
-	SourceSeq       uint64         `json:"source_seq,omitempty"`
+var r3CaptureFailedAllowed = map[string]struct{}{
+	"R_CAPTURE_LOSS": {}, "R_OBJECT_BACKPRESSURE": {}, "R_OBJECT_UPLOAD_FAILED": {},
+	"R_OBJECT_MISSING": {}, "R_OBJECT_TRUNCATED": {},
 }
 
-func (h *RequestHeader) version() string {
-	if h.V != "" {
-		return h.V
+// CaptureRequest is the r3 xbits.capture.request.v1 schema.
+type CaptureRequest struct {
+	Schema                string  `json:"schema"`
+	TransportConnectionID string  `json:"transport_connection_id"`
+	CorrelationID         string  `json:"correlation_id"`
+	ProbeID               string  `json:"probe_id"`
+	Iface                 string  `json:"iface"`
+	RecorderInstanceID    string  `json:"recorder_instance_id"`
+	PcapState             string  `json:"pcap_state"`
+	SuppressionID         *string `json:"suppression_id,omitempty"`
+	ReasonCode            *string `json:"reason_code,omitempty"`
+}
+
+// CaptureAttest is the r3 xbits.capture.attest.v1 schema. Nullable fields are
+// pointers and are always serialized (null when nil) to satisfy required fields.
+type CaptureAttest struct {
+	Schema                string  `json:"schema"`
+	TransportConnectionID string  `json:"transport_connection_id"`
+	CorrelationID         string  `json:"correlation_id"`
+	Disposition           string  `json:"disposition"`
+	OutcomeCode           string  `json:"outcome_code"`
+	Accepted              bool    `json:"accepted"`
+	PcapState             *string `json:"pcap_state"`
+	SuppressionID         *string `json:"suppression_id"`
+	ReasonCode            *string `json:"reason_code"`
+	PairedAt              string  `json:"paired_at"`
+	Detail                *string `json:"detail"`
+	AuditReceipt          string  `json:"audit_receipt"`
+}
+
+func validIdentifier(value string) bool {
+	return len(value) >= 1 && len(value) <= 128 && identifierPattern.MatchString(value)
+}
+
+func validatePcapStateValue(value string) bool {
+	switch value {
+	case "captured", "pcap_suppressed", "capture_failed", "pending":
+		return true
 	}
-	return h.Schema
+	return false
 }
 
-// Capture is the optional xbits.event.v1 capture block shape.
-type Capture struct {
-	PcapState     string `json:"pcap_state"`
-	SuppressionID string `json:"suppression_id,omitempty"`
-	ReasonCode    string `json:"reason_code,omitempty"`
+func validateReasonFormat(value string) bool {
+	return len(value) <= 96 && reasonCodePattern.MatchString(value)
 }
 
-// Attest is the xbits.capture.attest.v1 response JSON.
-type Attest struct {
-	V             string  `json:"v,omitempty"`
-	Schema        string  `json:"schema,omitempty"`
-	CorrelationID string  `json:"correlation_id"`
-	Capture       Capture `json:"capture"`
-}
-
-func (a *Attest) version() string {
-	if a.V != "" {
-		return a.V
+// ValidateRequest validates the r3 xbits.capture.request.v1 shape.
+func ValidateRequest(req CaptureRequest) error {
+	if req.Schema != RequestSchemaV1 {
+		return errors.New("request schema must be xbits.capture.request.v1")
 	}
-	return a.Schema
-}
-
-// ValidateCapture enforces the shape rules for capture blocks:
-// pcap_suppressed requires suppression_id+reason_code; capture_failed requires
-// reason_code and forbids suppression_id; captured/pending forbid both.
-func ValidateCapture(capture Capture) error {
-	switch capture.PcapState {
+	for name, value := range map[string]string{
+		"transport_connection_id": req.TransportConnectionID,
+		"correlation_id":          req.CorrelationID,
+		"probe_id":                req.ProbeID,
+		"recorder_instance_id":    req.RecorderInstanceID,
+	} {
+		if !validIdentifier(value) {
+			return fmt.Errorf("request %s invalid identifier", name)
+		}
+	}
+	if len(req.Iface) < 1 || len(req.Iface) > 64 || !ifacePattern.MatchString(req.Iface) {
+		return errors.New("request iface invalid")
+	}
+	if !validatePcapStateValue(req.PcapState) {
+		return fmt.Errorf("request pcap_state invalid: %q", req.PcapState)
+	}
+	switch req.PcapState {
 	case "pcap_suppressed":
-		if !uuidPattern.MatchString(capture.SuppressionID) {
+		if req.SuppressionID == nil || !uuidPattern.MatchString(*req.SuppressionID) {
 			return errors.New("pcap_suppressed requires suppression_id UUID")
 		}
-		if !reasonCodePattern.MatchString(capture.ReasonCode) || len(capture.ReasonCode) > 96 {
+		if req.ReasonCode == nil || !validateReasonFormat(*req.ReasonCode) {
 			return errors.New("pcap_suppressed requires reason_code")
 		}
+		if _, retired := r3RetiredReasons[*req.ReasonCode]; retired {
+			return errors.New("pcap_suppressed reason_code retired")
+		}
+		if _, active := r3ActiveReasons[*req.ReasonCode]; !active {
+			return errors.New("pcap_suppressed reason_code unknown")
+		}
 	case "capture_failed":
-		if capture.SuppressionID != "" {
+		if req.SuppressionID != nil {
 			return errors.New("capture_failed must not carry suppression_id")
 		}
-		if !reasonCodePattern.MatchString(capture.ReasonCode) || len(capture.ReasonCode) > 96 {
+		if req.ReasonCode == nil || !validateReasonFormat(*req.ReasonCode) {
 			return errors.New("capture_failed requires reason_code")
 		}
+		if _, ok := r3CaptureFailedAllowed[*req.ReasonCode]; !ok {
+			return errors.New("capture_failed reason_code not allowed")
+		}
+		if _, active := r3ActiveReasons[*req.ReasonCode]; !active {
+			return errors.New("capture_failed reason_code unknown")
+		}
 	case "captured", "pending":
-		if capture.SuppressionID != "" || capture.ReasonCode != "" {
+		if req.SuppressionID != nil || req.ReasonCode != nil {
 			return errors.New("captured/pending must not carry suppression_id or reason_code")
 		}
-	default:
-		return fmt.Errorf("unknown pcap_state %q", capture.PcapState)
 	}
 	return nil
 }
 
-func validateRequestHeader(header RequestHeader, payload []byte) error {
-	if header.version() != RequestSchemaV1 {
-		return errors.New("request header v must be " + RequestSchemaV1)
+// ValidateAttest validates the r3 xbits.capture.attest.v1 shape including all
+// disposition/outcome/accepted/pcap_state consistency rules.
+func ValidateAttest(att CaptureAttest) error {
+	if att.Schema != AttestSchemaV1 {
+		return errors.New("attest schema must be xbits.capture.attest.v1")
 	}
-	if !uuidPattern.MatchString(header.CorrelationID) {
-		return errors.New("correlation_id must be a UUID")
+	if !validIdentifier(att.TransportConnectionID) || !validIdentifier(att.CorrelationID) {
+		return errors.New("attest transport/correlation identifier invalid")
 	}
-	if header.Scope.Engine != "suricata" || header.Scope.ProbeID == "" || header.Scope.Iface == "" || header.Scope.InstanceID == "" {
-		return errors.New("request scope invalid")
+	if !outcomePattern.MatchString(att.OutcomeCode) {
+		return errors.New("attest outcome_code invalid")
 	}
-	if header.PayloadEncoding != "json" {
-		return errors.New("request payload_encoding must be json")
+	if !utcTimestampPattern.MatchString(att.PairedAt) {
+		return errors.New("attest paired_at must be UTC timestamp")
 	}
-	if header.PayloadBytes != len(payload) {
-		return fmt.Errorf("request payload_bytes %d != payload len %d", header.PayloadBytes, len(payload))
+	if _, err := time.Parse(time.RFC3339Nano, att.PairedAt); err != nil {
+		return fmt.Errorf("attest paired_at invalid: %v", err)
 	}
-	sum := sha256.Sum256(payload)
-	if header.PayloadSHA256 != "" && header.PayloadSHA256 != hex.EncodeToString(sum[:]) {
-		return errors.New("request payload_sha256 mismatch")
+	if len(att.AuditReceipt) < 1 || len(att.AuditReceipt) > 256 {
+		return errors.New("attest audit_receipt must be 1..256 bytes")
 	}
-	if header.CaptureTS != "" && !canonicalUTCNSPattern.MatchString(header.CaptureTS) {
-		return errors.New("request capture_ts must be canonical UTC ns")
+	if att.Detail != nil && len(*att.Detail) > 1024 {
+		return errors.New("attest detail too long")
 	}
-	if header.TimestampSource != "" {
-		switch header.TimestampSource {
-		case "SW", "HW", "fallback":
-		default:
-			return errors.New("request timestamp_source invalid")
+	if att.PcapState != nil && !validatePcapStateValue(*att.PcapState) {
+		return errors.New("attest pcap_state invalid")
+	}
+	if att.SuppressionID != nil && !uuidPattern.MatchString(*att.SuppressionID) {
+		return errors.New("attest suppression_id invalid")
+	}
+	if att.ReasonCode != nil && !validateReasonFormat(*att.ReasonCode) {
+		return errors.New("attest reason_code invalid")
+	}
+	switch att.Disposition {
+	case "accepted":
+		if !att.Accepted || att.OutcomeCode != "CAPTURE_ATTEST_ACCEPTED" {
+			return errors.New("accepted attest requires accepted=true and CAPTURE_ATTEST_ACCEPTED")
 		}
-	}
-	if header.EventTS != nil && !canonicalUTCNSPattern.MatchString(*header.EventTS) {
-		return errors.New("request event_ts must be canonical UTC ns")
+		if att.PcapState == nil {
+			return errors.New("accepted attest requires non-null pcap_state")
+		}
+		switch *att.PcapState {
+		case "pcap_suppressed":
+			if att.SuppressionID == nil || att.ReasonCode == nil {
+				return errors.New("accepted pcap_suppressed requires suppression_id and reason_code")
+			}
+			if _, retired := r3RetiredReasons[*att.ReasonCode]; retired {
+				return errors.New("pcap_suppressed reason_code retired")
+			}
+			if _, active := r3ActiveReasons[*att.ReasonCode]; !active {
+				return errors.New("pcap_suppressed reason_code unknown")
+			}
+		case "capture_failed":
+			if att.SuppressionID != nil || att.ReasonCode == nil {
+				return errors.New("accepted capture_failed requires reason_code and null suppression_id")
+			}
+			if _, ok := r3CaptureFailedAllowed[*att.ReasonCode]; !ok {
+				return errors.New("capture_failed reason_code not allowed")
+			}
+			if _, active := r3ActiveReasons[*att.ReasonCode]; !active {
+				return errors.New("capture_failed reason_code unknown")
+			}
+		case "captured", "pending":
+			if att.SuppressionID != nil || att.ReasonCode != nil {
+				return errors.New("accepted captured/pending requires null suppression_id and reason_code")
+			}
+		}
+	case "duplicate":
+		if att.Accepted || att.OutcomeCode != "CAPTURE_ATTEST_DUPLICATE" || att.PcapState != nil || att.SuppressionID != nil || att.ReasonCode != nil || att.Detail == nil || *att.Detail == "" {
+			return errors.New("duplicate attest metadata/enums invalid")
+		}
+	case "orphan":
+		if att.Accepted || att.OutcomeCode != "CAPTURE_ATTEST_ORPHAN" || att.PcapState != nil || att.SuppressionID != nil || att.ReasonCode != nil || att.Detail == nil || *att.Detail == "" {
+			return errors.New("orphan attest metadata/enums invalid")
+		}
+	case "forged":
+		if att.Accepted || att.OutcomeCode != "CAPTURE_ATTEST_FORGED" || att.PcapState != nil || att.SuppressionID != nil || att.ReasonCode != nil || att.Detail == nil || *att.Detail == "" {
+			return errors.New("forged attest metadata/enums invalid")
+		}
+	case "rejected":
+		if att.Accepted || att.OutcomeCode != "CAPTURE_ATTEST_REJECTED" || att.PcapState != nil || att.SuppressionID != nil || att.ReasonCode != nil || att.Detail == nil || *att.Detail == "" {
+			return errors.New("rejected attest metadata/enums invalid")
+		}
+	default:
+		return fmt.Errorf("invalid attest disposition %q", att.Disposition)
 	}
 	return nil
+}
+
+func parseStrictObject(data []byte, required []string, dst any) (map[string]json.RawMessage, error) {
+	var object map[string]json.RawMessage
+	if err := json.Unmarshal(data, &object); err != nil {
+		return nil, err
+	}
+	for _, field := range required {
+		if _, ok := object[field]; !ok {
+			return nil, fmt.Errorf("missing required field %s", field)
+		}
+	}
+	decoder := json.NewDecoder(bytesReader(data))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(dst); err != nil {
+		return nil, err
+	}
+	return object, nil
+}
+
+func bytesReader(data []byte) io.Reader { return strings.NewReader(string(data)) }
+
+// ParseRequest parses strict r3 request JSON (additionalProperties=false).
+func ParseRequest(data []byte) (*CaptureRequest, error) {
+	var req CaptureRequest
+	required := []string{"schema", "transport_connection_id", "correlation_id", "probe_id", "iface", "recorder_instance_id", "pcap_state"}
+	if _, err := parseStrictObject(data, required, &req); err != nil {
+		return nil, err
+	}
+	if err := ValidateRequest(req); err != nil {
+		return nil, err
+	}
+	return &req, nil
+}
+
+// ParseAttest parses strict r3 attest JSON (additionalProperties=false).
+func ParseAttest(data []byte) (*CaptureAttest, error) {
+	var att CaptureAttest
+	required := []string{"schema", "transport_connection_id", "correlation_id", "disposition", "outcome_code", "accepted", "pcap_state", "suppression_id", "reason_code", "paired_at", "detail", "audit_receipt"}
+	if _, err := parseStrictObject(data, required, &att); err != nil {
+		return nil, err
+	}
+	if err := ValidateAttest(att); err != nil {
+		return nil, err
+	}
+	return &att, nil
 }
 
 // EncodeRequest encodes u32be header_len | header JSON | u32be payload_len |
-// raw payload bytes. Payload bytes are unchanged and payload_bytes/sha256 are
-// computed over payload only.
-func EncodeRequest(header RequestHeader, payload []byte) ([]byte, error) {
-	if header.V == "" && header.Schema != "" {
-		header.V = header.Schema
-		header.Schema = ""
-	}
-	if header.V == "" {
-		header.V = RequestSchemaV1
-	}
-	sum := sha256.Sum256(payload)
-	computedSHA := hex.EncodeToString(sum[:])
-	if header.PayloadBytes != 0 && header.PayloadBytes != len(payload) {
-		return nil, fmt.Errorf("payload_bytes mismatch: header=%d payload=%d", header.PayloadBytes, len(payload))
-	}
-	if header.PayloadSHA256 != "" && header.PayloadSHA256 != computedSHA {
-		return nil, errors.New("payload_sha256 mismatch")
-	}
-	header.PayloadBytes = len(payload)
-	header.PayloadSHA256 = computedSHA
-	if err := validateRequestHeader(header, payload); err != nil {
+// raw payload bytes. The r3 request schema has no capture_ts/payload hash
+// fields; payload bytes are exact and untouched.
+func EncodeRequest(req CaptureRequest, payload []byte) ([]byte, error) {
+	if err := ValidateRequest(req); err != nil {
 		return nil, err
 	}
-	headerBytes, err := json.Marshal(header)
+	header, err := json.Marshal(req)
 	if err != nil {
 		return nil, err
 	}
-	if len(headerBytes) > MaxHeaderBytes || len(payload) > MaxPayloadBytes {
+	if len(header) > MaxHeaderBytes || len(payload) > MaxPayloadBytes {
 		return nil, errors.New("sideband request exceeds limits")
 	}
-	buffer := make([]byte, 0, 4+len(headerBytes)+4+len(payload))
+	frame := make([]byte, 0, 4+len(header)+4+len(payload))
 	var length [4]byte
-	binary.BigEndian.PutUint32(length[:], uint32(len(headerBytes)))
-	buffer = append(buffer, length[:]...)
-	buffer = append(buffer, headerBytes...)
+	binary.BigEndian.PutUint32(length[:], uint32(len(header)))
+	frame = append(frame, length[:]...)
+	frame = append(frame, header...)
 	binary.BigEndian.PutUint32(length[:], uint32(len(payload)))
-	buffer = append(buffer, length[:]...)
-	buffer = append(buffer, payload...)
-	return buffer, nil
+	frame = append(frame, length[:]...)
+	frame = append(frame, payload...)
+	return frame, nil
 }
 
-// DecodeRequest reads one sideband request frame and returns the header and
-// exact raw payload bytes.
-func DecodeRequest(reader io.Reader) (*RequestHeader, []byte, error) {
+// DecodeRequest reads one sideband request frame and validates the r3 header.
+func DecodeRequest(reader io.Reader) (*CaptureRequest, []byte, error) {
 	var length [4]byte
 	if _, err := io.ReadFull(reader, length[:]); err != nil {
 		return nil, nil, err
@@ -233,8 +344,8 @@ func DecodeRequest(reader io.Reader) (*RequestHeader, []byte, error) {
 	if _, err := io.ReadFull(reader, headerBytes); err != nil {
 		return nil, nil, err
 	}
-	var header RequestHeader
-	if err := json.Unmarshal(headerBytes, &header); err != nil {
+	req, err := ParseRequest(headerBytes)
+	if err != nil {
 		return nil, nil, err
 	}
 	if _, err := io.ReadFull(reader, length[:]); err != nil {
@@ -250,31 +361,15 @@ func DecodeRequest(reader io.Reader) (*RequestHeader, []byte, error) {
 			return nil, nil, err
 		}
 	}
-	if err := validateRequestHeader(header, payload); err != nil {
-		return nil, nil, err
-	}
-	return &header, payload, nil
+	return req, payload, nil
 }
 
 // EncodeAttest encodes u32be attest_len | attest JSON.
-func EncodeAttest(attest Attest) ([]byte, error) {
-	if attest.V == "" && attest.Schema != "" {
-		attest.V = attest.Schema
-		attest.Schema = ""
-	}
-	if attest.V == "" {
-		attest.V = AttestSchemaV1
-	}
-	if attest.version() != AttestSchemaV1 {
-		return nil, errors.New("attest v must be " + AttestSchemaV1)
-	}
-	if !uuidPattern.MatchString(attest.CorrelationID) {
-		return nil, errors.New("attest correlation_id must be a UUID")
-	}
-	if err := ValidateCapture(attest.Capture); err != nil {
+func EncodeAttest(att CaptureAttest) ([]byte, error) {
+	if err := ValidateAttest(att); err != nil {
 		return nil, err
 	}
-	data, err := json.Marshal(attest)
+	data, err := json.Marshal(att)
 	if err != nil {
 		return nil, err
 	}
@@ -288,7 +383,7 @@ func EncodeAttest(attest Attest) ([]byte, error) {
 }
 
 // DecodeAttest reads one response frame: u32be attest_len | attest JSON.
-func DecodeAttest(reader io.Reader) (*Attest, error) {
+func DecodeAttest(reader io.Reader) (*CaptureAttest, error) {
 	var length [4]byte
 	if _, err := io.ReadFull(reader, length[:]); err != nil {
 		return nil, err
@@ -301,20 +396,7 @@ func DecodeAttest(reader io.Reader) (*Attest, error) {
 	if _, err := io.ReadFull(reader, data); err != nil {
 		return nil, err
 	}
-	var attest Attest
-	if err := json.Unmarshal(data, &attest); err != nil {
-		return nil, err
-	}
-	if attest.version() != AttestSchemaV1 {
-		return nil, errors.New("attest v must be " + AttestSchemaV1)
-	}
-	if !uuidPattern.MatchString(attest.CorrelationID) {
-		return nil, errors.New("attest correlation_id must be a UUID")
-	}
-	if err := ValidateCapture(attest.Capture); err != nil {
-		return nil, err
-	}
-	return &attest, nil
+	return ParseAttest(data)
 }
 
 // NewCorrelationID generates a transport-local UUIDv4 correlation id.
@@ -325,194 +407,312 @@ func NewCorrelationID() (string, error) {
 	}
 	bytes[6] = (bytes[6] & 0x0f) | 0x40
 	bytes[8] = (bytes[8] & 0x3f) | 0x80
-	return fmt.Sprintf("%x-%x-%x-%x-%x",
-		bytes[0:4], bytes[4:6], bytes[6:8], bytes[8:10], bytes[10:16]), nil
+	return fmt.Sprintf("%x-%x-%x-%x-%x", bytes[0:4], bytes[4:6], bytes[6:8], bytes[8:10], bytes[10:16]), nil
 }
 
-// DeliveryStatus is the matcher outcome for one attestation.
-type DeliveryStatus string
-
-const (
-	DeliveryPaired DeliveryStatus = "paired"
-	DeliveryOrphan DeliveryStatus = "orphan"
-	DeliveryLate   DeliveryStatus = "late"
-	DeliveryForged DeliveryStatus = "forged"
-)
-
-type pendingState int
-
-const (
-	pendingWaiting pendingState = iota
-	pendingPaired
-	pendingTimedOut
-)
-
-type pendingEntry struct {
-	correlationID string
-	created       time.Time
-	deadline      time.Time
-	state         pendingState
-	result        chan Capture
+// Tuple is the alert directional five-tuple used for suppression matching.
+type Tuple struct {
+	SrcIP    string `json:"src_ip"`
+	SrcPort  int    `json:"src_port"`
+	DstIP    string `json:"dst_ip"`
+	DstPort  int    `json:"dst_port"`
+	Protocol string `json:"protocol"`
 }
 
-// Pending is the handle for one admitted alert frame waiting for attestation.
-type Pending struct {
-	CorrelationID string
-	Deadline      time.Time
-	entry         *pendingEntry
+// AlertKey is the recorder-side alert identity for pcap_suppressed matching.
+type AlertKey struct {
+	SID   int   `json:"sid"`
+	Rev   int   `json:"rev"`
+	Tuple Tuple `json:"tuple"`
 }
 
-// ResultChan yields the paired capture block once (buffered); it is never
-// synthesized on timeout.
-func (p *Pending) ResultChan() <-chan Capture {
-	if p == nil || p.entry == nil {
-		return nil
+// ActiveSuppression mirrors r3 capture-attestation-scenarios active_suppressions.
+type ActiveSuppression struct {
+	SuppressionID string `json:"suppression_id"`
+	ReasonCode    string `json:"reason_code"`
+	Members       []struct {
+		SID int `json:"sid"`
+		Rev int `json:"rev"`
+	} `json:"members"`
+	Tuple Tuple `json:"tuple"`
+}
+
+// FrameState is the per admitted-frame pairing state.
+type FrameState struct {
+	TransportConnectionID string
+	CorrelationID         string
+	Admitted              bool
+	Engine                string
+	Stream                string
+	AdmittedAtMS          int
+	AlertKey              *AlertKey
+	Status                string // pending|paired|timed_out|rejected|mismatched
+	PcapState             *string
+	SuppressionID         *string
+	ReasonCode            *string
+}
+
+// AttestAudit is the structured audit emitted for every drop/counter.
+type AttestAudit struct {
+	Schema                string `json:"schema"`
+	AuditID               string `json:"audit_id"`
+	Counter               string `json:"counter"`
+	OutcomeCode           string `json:"outcome_code"`
+	TransportConnectionID string `json:"transport_connection_id"`
+	CorrelationID         string `json:"correlation_id"`
+	PeerUID               int    `json:"peer_uid"`
+	Binding               string `json:"binding"`
+	AtMS                  int    `json:"at_ms"`
+	Detail                string `json:"detail"`
+	AuditReceipt          string `json:"audit_receipt"`
+}
+
+// AttestStep is one sideband attest input (mirrors r3 scenario step).
+type AttestStep struct {
+	PeerUID int
+	Binding string
+	Attest  CaptureAttest
+}
+
+var counterOutcome = map[string]string{
+	"accepted":             "CAPTURE_ATTEST_ACCEPTED",
+	"duplicate":            "CAPTURE_ATTEST_DUPLICATE",
+	"orphan":               "CAPTURE_ATTEST_ORPHAN",
+	"forged":               "CAPTURE_ATTEST_FORGED",
+	"wrong_connection":     "CAPTURE_ATTEST_WRONG_CONNECTION",
+	"late":                 "CAPTURE_ATTEST_LATE",
+	"timeout":              "CAPTURE_ATTEST_TIMEOUT",
+	"rejected":             "CAPTURE_ATTEST_REJECTED",
+	"unknown_rejected":     "CAPTURE_ATTEST_UNKNOWN_REJECTED",
+	"suppression_mismatch": "CAPTURE_ATTEST_SUPPRESSION_MISMATCH",
+}
+
+// Engine simulates the r3 gateway-side capture attestation pairing engine:
+// per admitted frame state, terminal/unpairable handling, out-of-order pairing
+// and structured audit for every drop/counter.
+type Engine struct {
+	mu           sync.Mutex
+	trustedUID   int
+	bindings     map[string]struct{}
+	windowMS     int
+	suppressions []ActiveSuppression
+	frames       map[string]*FrameState // key transport_connection_id+"\x00"+correlation_id
+	counters     map[string]int
+	auditOrder   []string
+	audits       []AttestAudit
+	caseID       string
+}
+
+// NewEngine creates an r3 pairing engine. windowMS==0 uses 50ms; must be 10..100.
+func NewEngine(trustedUID int, bindings []string, windowMS int, suppressions []ActiveSuppression) (*Engine, error) {
+	if windowMS == 0 {
+		windowMS = int(DefaultWindow / time.Millisecond)
 	}
-	return p.entry.result
-}
-
-// Matcher pairs out-of-order attestations by correlation_id within the window
-// and counts timeout/late/orphan/forged events.
-type Matcher struct {
-	mu      sync.Mutex
-	window  time.Duration
-	entries map[string]*pendingEntry
-
-	TimeoutTotal int64
-	LateTotal    int64
-	OrphanTotal  int64
-	ForgedTotal  int64
-}
-
-// NewMatcher creates a matcher. window==0 uses the 50ms default; otherwise it
-// must be in [10ms, 100ms].
-func NewMatcher(window time.Duration) (*Matcher, error) {
-	if window == 0 {
-		window = DefaultWindow
-	}
-	if window < MinWindow || window > MaxWindow {
+	if windowMS < int(MinWindow/time.Millisecond) || windowMS > int(MaxWindow/time.Millisecond) {
 		return nil, ErrInvalidWindow
 	}
-	return &Matcher{window: window, entries: make(map[string]*pendingEntry)}, nil
+	engine := &Engine{
+		trustedUID:   trustedUID,
+		bindings:     make(map[string]struct{}),
+		windowMS:     windowMS,
+		suppressions: suppressions,
+		frames:       make(map[string]*FrameState),
+		counters:     make(map[string]int),
+	}
+	for _, binding := range bindings {
+		engine.bindings[binding] = struct{}{}
+	}
+	return engine, nil
 }
 
-// Window returns the configured pairing window.
-func (m *Matcher) Window() time.Duration { return m.window }
+// SetCaseID seeds audit IDs/receipt determinism (test hook).
+func (e *Engine) SetCaseID(id string) { e.caseID = id }
 
-// Register starts pending attestation pairing for an admitted alert frame.
-// Only admitted frames may register.
-func (m *Matcher) Register(correlationID string, now time.Time) (*Pending, error) {
-	if !uuidPattern.MatchString(correlationID) {
-		return nil, errors.New("correlation_id must be a UUID")
+func frameKey(conn, corr string) string { return conn + "\x00" + corr }
+
+// RegisterFrame registers an admitted (or rejected) suricata/alert frame.
+func (e *Engine) RegisterFrame(conn, corr string, admitted bool, engineName, stream string, admittedAtMS int, alertKey *AlertKey) *FrameState {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	status := "rejected"
+	if admitted && engineName == "suricata" && stream == "alert" {
+		status = "pending"
 	}
-	if now.IsZero() {
-		now = time.Now()
+	state := &FrameState{
+		TransportConnectionID: conn, CorrelationID: corr, Admitted: admitted,
+		Engine: engineName, Stream: stream, AdmittedAtMS: admittedAtMS,
+		AlertKey: alertKey, Status: status,
 	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if _, exists := m.entries[correlationID]; exists {
-		return nil, ErrDuplicatePending
-	}
-	entry := &pendingEntry{
-		correlationID: correlationID,
-		created:       now,
-		deadline:      now.Add(m.window),
-		state:         pendingWaiting,
-		result:        make(chan Capture, 1),
-	}
-	m.entries[correlationID] = entry
-	return &Pending{CorrelationID: correlationID, Deadline: entry.deadline, entry: entry}, nil
+	e.frames[frameKey(conn, corr)] = state
+	return state
 }
 
-// Sweep marks waiting entries past their deadline as timed out and increments
-// capture_attest_timeout_total once per entry. Entries stay tracked so a later
-// attest is classified as late rather than orphan.
-func (m *Matcher) Sweep(now time.Time) int {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	timedOut := 0
-	for _, entry := range m.entries {
-		if entry.state == pendingWaiting && !now.Before(entry.deadline) {
-			entry.state = pendingTimedOut
-			m.TimeoutTotal++
-			timedOut++
+func (e *Engine) record(counter, conn, corr string, peerUID int, binding string, atMS int, detail string) {
+	e.counters[counter]++
+	e.auditOrder = append(e.auditOrder, counter)
+	index := len(e.audits) + 1
+	auditID := fmt.Sprintf("attest-audit-%s-%03d", e.caseID, index)
+	e.audits = append(e.audits, AttestAudit{
+		Schema: "xbits.capture.attest.audit.v1", AuditID: auditID, Counter: counter,
+		OutcomeCode: counterOutcome[counter], TransportConnectionID: conn,
+		CorrelationID: corr, PeerUID: peerUID, Binding: binding, AtMS: atMS,
+		Detail: detail, AuditReceipt: fmt.Sprintf("audit:capture:%s:%03d", e.caseID, index),
+	})
+}
+
+// Advance moves the fake clock and times out pending frames whose
+// (nowMS - admittedAtMS) > windowMS (r3 strict greater-than boundary).
+func (e *Engine) Advance(nowMS int) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	for _, frame := range e.frames {
+		if frame.Status == "pending" && nowMS-frame.AdmittedAtMS > e.windowMS {
+			frame.Status = "timed_out"
+			e.record("timeout", frame.TransportConnectionID, frame.CorrelationID, e.trustedUID, "", nowMS,
+				"pairing window expired; alert forwarded without capture and evidence unresolved")
 		}
 	}
-	return timedOut
 }
 
-// Deliver validates and pairs one attestation. Out-of-order responses are
-// matched by correlation_id. Late, orphan and forged attestations are dropped
-// (never paired, never synthesized as captured) and counted.
-func (m *Matcher) Deliver(attest *Attest, now time.Time) DeliveryStatus {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if attest == nil || attest.version() != AttestSchemaV1 || !uuidPattern.MatchString(attest.CorrelationID) {
-		m.ForgedTotal++
-		return DeliveryForged
+// Deliver processes one attestation step at fake clock nowMS.
+func (e *Engine) Deliver(step AttestStep, nowMS int) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	att := step.Attest
+	conn := att.TransportConnectionID
+	corr := att.CorrelationID
+	if err := ValidateAttest(att); err != nil {
+		// Invalid attestation frame cannot pair; mirror r3 forged/shape drop.
+		e.record("forged", conn, corr, step.PeerUID, step.Binding, nowMS, "invalid attestation shape")
+		return
 	}
-	if err := ValidateCapture(attest.Capture); err != nil {
-		m.ForgedTotal++
-		return DeliveryForged
+	if step.PeerUID != e.trustedUID {
+		e.record("forged", conn, corr, step.PeerUID, step.Binding, nowMS, "peer UID or source binding not registered")
+		return
 	}
-	if now.IsZero() {
-		now = time.Now()
+	if _, ok := e.bindings[step.Binding]; !ok {
+		e.record("forged", conn, corr, step.PeerUID, step.Binding, nowMS, "peer UID or source binding not registered")
+		return
 	}
-	entry, ok := m.entries[attest.CorrelationID]
+	key := frameKey(conn, corr)
+	frame, ok := e.frames[key]
 	if !ok {
-		m.OrphanTotal++
-		return DeliveryOrphan
-	}
-	switch entry.state {
-	case pendingPaired:
-		m.OrphanTotal++
-		return DeliveryOrphan
-	case pendingTimedOut:
-		m.LateTotal++
-		return DeliveryLate
-	case pendingWaiting:
-		if !now.Before(entry.deadline) {
-			entry.state = pendingTimedOut
-			m.TimeoutTotal++
-			m.LateTotal++
-			return DeliveryLate
+		sameCorrOtherConn := false
+		for _, candidate := range e.frames {
+			if candidate.CorrelationID == corr && candidate.TransportConnectionID != conn {
+				sameCorrOtherConn = true
+				break
+			}
 		}
-		entry.state = pendingPaired
-		capture := attest.Capture
-		entry.result <- capture
-		close(entry.result)
-		return DeliveryPaired
-	default:
-		m.OrphanTotal++
-		return DeliveryOrphan
+		if sameCorrOtherConn {
+			e.record("wrong_connection", conn, corr, step.PeerUID, step.Binding, nowMS, "attestation arrived on a different transport connection")
+		} else {
+			e.record("orphan", conn, corr, step.PeerUID, step.Binding, nowMS, "no matching admitted frame for correlation")
+		}
+		return
 	}
+	switch frame.Status {
+	case "paired":
+		e.record("duplicate", conn, corr, step.PeerUID, step.Binding, nowMS, "frame already paired; dropping without overwrite")
+		return
+	case "timed_out":
+		e.record("late", conn, corr, step.PeerUID, step.Binding, nowMS, "attestation arrived after timeout")
+		return
+	case "rejected", "mismatched":
+		e.record("unknown_rejected", conn, corr, step.PeerUID, step.Binding, nowMS, fmt.Sprintf("frame status %s; terminal/unpairable frame dropped attestation", frame.Status))
+		return
+	}
+	if nowMS-frame.AdmittedAtMS > e.windowMS {
+		frame.Status = "timed_out"
+		e.record("timeout", frame.TransportConnectionID, frame.CorrelationID, e.trustedUID, "", nowMS, "pairing window expired")
+		e.record("late", conn, corr, step.PeerUID, step.Binding, nowMS, "attestation arrived after timeout")
+		return
+	}
+	if !att.Accepted || att.Disposition != "accepted" {
+		frame.Status = "rejected"
+		e.record("rejected", conn, corr, step.PeerUID, step.Binding, nowMS, "attestation rejected; frame becomes terminal/unpairable")
+		return
+	}
+	if att.PcapState != nil && *att.PcapState == "pcap_suppressed" {
+		match := false
+		if frame.AlertKey != nil && att.SuppressionID != nil && att.ReasonCode != nil {
+			for _, suppression := range e.suppressions {
+				if suppression.SuppressionID == *att.SuppressionID &&
+					suppression.ReasonCode == *att.ReasonCode &&
+					suppression.Tuple.SrcIP == frame.AlertKey.Tuple.SrcIP &&
+					suppression.Tuple.SrcPort == frame.AlertKey.Tuple.SrcPort &&
+					suppression.Tuple.DstIP == frame.AlertKey.Tuple.DstIP &&
+					suppression.Tuple.DstPort == frame.AlertKey.Tuple.DstPort &&
+					strings.EqualFold(suppression.Tuple.Protocol, frame.AlertKey.Tuple.Protocol) {
+					for _, member := range suppression.Members {
+						if member.SID == frame.AlertKey.SID && member.Rev == frame.AlertKey.Rev {
+							match = true
+							break
+						}
+					}
+				}
+			}
+		} else {
+			frame.Status = "mismatched"
+			e.record("suppression_mismatch", conn, corr, step.PeerUID, step.Binding, nowMS, "alert identity unparseable for suppression match")
+			return
+		}
+		if !match {
+			frame.Status = "mismatched"
+			e.record("suppression_mismatch", conn, corr, step.PeerUID, step.Binding, nowMS, "suppression id/tuple/reason mismatch")
+			return
+		}
+		if _, retired := r3RetiredReasons[*att.ReasonCode]; retired {
+			frame.Status = "rejected"
+			e.record("rejected", conn, corr, step.PeerUID, step.Binding, nowMS, "reason code retired/unknown")
+			return
+		}
+		if _, active := r3ActiveReasons[*att.ReasonCode]; !active {
+			frame.Status = "rejected"
+			e.record("rejected", conn, corr, step.PeerUID, step.Binding, nowMS, "reason code retired/unknown")
+			return
+		}
+	}
+	frame.Status = "paired"
+	frame.PcapState = att.PcapState
+	frame.SuppressionID = att.SuppressionID
+	frame.ReasonCode = att.ReasonCode
+	e.record("accepted", conn, corr, step.PeerUID, step.Binding, nowMS, "attestation paired")
 }
 
-// Client is the draft sideband client (gateway -> recorder server). Full
-// out-of-order reader goroutine / reconnect handling is TODO(r3); this skeleton
-// wires exact SO_PEERCRED UID check and request/attest framing.
+// Snapshot returns non-zero counters, audit counter order, audits, and frame state.
+func (e *Engine) Snapshot() (map[string]int, []string, []AttestAudit, map[string]FrameState) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	counters := make(map[string]int)
+	for name, value := range e.counters {
+		if value != 0 {
+			counters[name] = value
+		}
+	}
+	frames := make(map[string]FrameState)
+	for _, frame := range e.frames {
+		frames[frame.TransportConnectionID+"/"+frame.CorrelationID] = *frame
+	}
+	return counters, append([]string(nil), e.auditOrder...), append([]AttestAudit(nil), e.audits...), frames
+}
+
+// Client is the draft sideband client (gateway -> recorder server).
 type Client struct {
 	SocketPath string
 	PeerUID    uint32
-	Matcher    *Matcher
 	conn       net.Conn
 }
 
-// NewClient creates a sideband client with the configured socket, expected
-// recorder UID and pairing window.
-func NewClient(socketPath string, peerUID uint32, window time.Duration) (*Client, error) {
+// NewClient creates a sideband client with the expected recorder UID.
+func NewClient(socketPath string, peerUID uint32, _ time.Duration) (*Client, error) {
 	if socketPath == "" {
 		return nil, errors.New("sideband socket path is required")
 	}
-	matcher, err := NewMatcher(window)
-	if err != nil {
-		return nil, err
-	}
-	return &Client{SocketPath: socketPath, PeerUID: peerUID, Matcher: matcher}, nil
+	return &Client{SocketPath: socketPath, PeerUID: peerUID}, nil
 }
 
-// Dial connects to the recorder sideband server and verifies exact SO_PEERCRED
-// UID.
+// Dial connects to the recorder sideband server and verifies exact SO_PEERCRED UID.
 func (c *Client) Dial(ctx context.Context) error {
 	dialer := net.Dialer{}
 	conn, err := dialer.DialContext(ctx, "unix", c.SocketPath)
@@ -532,47 +732,26 @@ func (c *Client) Dial(ctx context.Context) error {
 	return nil
 }
 
-// SendRequest registers correlation_id, writes one request frame and returns
-// the pending pairing handle. Callers must run ReadOneAttest (or a reader loop)
-// to receive out-of-order attestations and call Matcher.Sweep on timeouts.
-func (c *Client) SendRequest(header RequestHeader, payload []byte, now time.Time) (*Pending, error) {
+// SendRequest writes one r3 capture request frame with raw payload bytes.
+func (c *Client) SendRequest(req CaptureRequest, payload []byte) error {
+	if c.conn == nil {
+		return errors.New("sideband client is not connected")
+	}
+	frame, err := EncodeRequest(req, payload)
+	if err != nil {
+		return err
+	}
+	_, err = c.conn.Write(frame)
+	return err
+}
+
+// ReadAttest reads one r3 attestation frame.
+func (c *Client) ReadAttest() (*CaptureAttest, error) {
 	if c.conn == nil {
 		return nil, errors.New("sideband client is not connected")
 	}
-	if header.CorrelationID == "" {
-		id, err := NewCorrelationID()
-		if err != nil {
-			return nil, err
-		}
-		header.CorrelationID = id
-	}
-	if now.IsZero() {
-		now = time.Now()
-	}
-	pending, err := c.Matcher.Register(header.CorrelationID, now)
-	if err != nil {
-		return nil, err
-	}
-	frame, err := EncodeRequest(header, payload)
-	if err != nil {
-		return nil, err
-	}
-	if _, err := c.conn.Write(frame); err != nil {
-		return nil, err
-	}
-	return pending, nil
-}
-
-// ReadOneAttest reads one attest frame and delivers it to the matcher.
-func (c *Client) ReadOneAttest(now time.Time) (DeliveryStatus, error) {
-	if c.conn == nil {
-		return "", errors.New("sideband client is not connected")
-	}
-	attest, err := DecodeAttest(c.conn)
-	if err != nil {
-		return DeliveryForged, err
-	}
-	return c.Matcher.Deliver(attest, now), nil
+	reader := bufio.NewReader(c.conn)
+	return DecodeAttest(reader)
 }
 
 // Close closes the sideband connection.

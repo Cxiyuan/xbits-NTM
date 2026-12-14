@@ -77,7 +77,7 @@ func TestTTLExpiryFakeMonotonicClock(t *testing.T) {
 // TestTTLExpiresAtWindowShrinksMonotonicDeadline verifies expires_at and ttl_s
 // both bound the deadline: accepting a command partway through its wall-clock
 // validity window sets the monotonic deadline to the shorter remaining window
-// (TODO r3: confirm the final clock_skew/acceptance window thresholds).
+// (r3-confirmed clock_skew_s <= 5s acceptance window thresholds).
 func TestTTLExpiresAtWindowShrinksMonotonicDeadline(t *testing.T) {
 	dir := fixtureDir(t)
 	signer := newTestSigner(t)
@@ -132,7 +132,7 @@ func TestTTLRejectsExpiredOrNotYetValidCommandWithoutChangingTable(t *testing.T)
 		"33333333-3333-4333-8333-333333333333", 2100102, 4, 54322, 80)
 	// Synthetic helper defaults not_before=10:00:00Z; submit at 09:59:00Z.
 	ack := table.ProcessCommand(future, ProcessOptions{Now: testNow().Add(-time.Minute), MonoNow: 0})
-	if ack.Disposition != "rejected" || ack.OutcomeCode != "SUP_TIME_ORDER_INVALID" {
+	if ack.Disposition != "rejected" || ack.OutcomeCode != "SUP_NOT_YET_VALID" {
 		t.Fatalf("not_before future ack=%+v", ack)
 	}
 	if after := sortedActive(table.ActiveEntries()); !reflectActiveEqual(before, after) {
@@ -146,7 +146,7 @@ func TestTTLRejectsExpiredOrNotYetValidCommandWithoutChangingTable(t *testing.T)
 	past := syntheticSuppressTuple(t, signer, "aaaaaaaa-aaaa-4aaa-8aaa-000000006005", 7, 102,
 		"33333333-3333-4333-8333-333333333333", 2100102, 4, 54322, 80)
 	ack = table.ProcessCommand(past, ProcessOptions{Now: testNow().Add(2 * time.Hour), MonoNow: 0})
-	if ack.Disposition != "rejected" || ack.OutcomeCode != "SUP_TIME_ORDER_INVALID" {
+	if ack.Disposition != "rejected" || ack.OutcomeCode != "SUP_EXPIRED" {
 		t.Fatalf("expired-at-acceptance ack=%+v", ack)
 	}
 	if after := sortedActive(table.ActiveEntries()); !reflectActiveEqual(before, after) {

@@ -1,10 +1,8 @@
 // Package suppress is the A2/S1 static code skeleton for recorder-side
-// evidence-capture suppression. It is a draft: field names are copied from the
-// Batch 1 review schema xbits.suppress.v1.schema.json, but this package is not
-// yet wired into capture-gateway's production control server.
-//
-// TODO(r3): align field validation, error/outcome codes and schema hashes with
-// the frozen r3 contract package once it arrives.
+// evidence-capture suppression, synced to the r3 review package:
+// xbits.suppress.v1.schema.json (sha 33b69209...) and
+// xbits.suppress_ack.v1.schema.json (sha e0467c47...). This package is not yet
+// wired into capture-gateway's production mTLS control server/audit sink.
 package suppress
 
 import (
@@ -28,13 +26,13 @@ const (
 	SigPrefix   = SchemaV1 + "\n"
 
 	// MaxCommandBytes is a conservative protocol frame bound for the draft.
-	// TODO(r3): confirm the final oversized-frame limit.
+	// MaxCommandBytes is a local implementation frame guard; r3 does not define
+	// a separate S1 control-frame byte limit beyond schema field bounds.
 	MaxCommandBytes = 1 << 20
 
-	// TODO(r3): the limits/thresholds below are draft placeholder constants
-	// only; do not treat them as frozen until the r3 package confirms values.
-	// MaxRulesPerCommand / MaxSuppressionIDs / DefaultMaxExpandedEntries /
-	// MaxTTLSeconds / HighRiskTTLSeconds / DefaultClockSkew are all TBD r3.
+	// r3-confirmed S1 limits:
+	// rules/suppression_ids <= 256; expanded entries 4096; ttl_s 1..604800;
+	// >86400s triggers high-risk audit/alert; clock_skew_s <= 5s.
 	MaxRulesPerCommand        = 256
 	MaxSuppressionIDs         = 256
 	DefaultMaxExpandedEntries = 4096
@@ -159,6 +157,11 @@ type Command struct {
 }
 
 // Ack is the draft xbits.suppress_ack.v1 response shape.
+// Ack is the authoritative r3 xbits.suppress_ack.v1 response shape.
+// applied/released/resumed/duplicate have null rejection_reason and never set
+// fail_open_cleared; rejected carries a non-empty rejection_reason and an
+// audit_receipt, with fail_open_cleared=true only when the runtime table and
+// applied-request ledger were actually cleared.
 type Ack struct {
 	Schema          string  `json:"schema"`
 	RequestID       string  `json:"request_id"`
@@ -170,6 +173,9 @@ type Ack struct {
 	AppliedAt       string  `json:"applied_at"`
 	AuditReceipt    string  `json:"audit_receipt"`
 	RejectionReason *string `json:"rejection_reason"`
+	FailOpenCleared bool    `json:"fail_open_cleared"`
+	ClearedEntries  int     `json:"cleared_entries,omitempty"`
+	ClearedRequests int     `json:"-"`
 }
 
 // IllegalFrameError marks a control-plane illegal frame (malformed JSON,

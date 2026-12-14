@@ -15,14 +15,14 @@ bool LoadConfig(const std::string& path, PluginConfig& out, std::string& error) 
     buffer << input.rdbuf();
     const std::string raw = buffer.str();
 
-    // TODO(r3): parse the JSON config and require schema, probe_id, iface,
+    // TODO(impl): parse the JSON config and require schema, probe_id, iface,
     // instance_id, capture_point_id, socket_dir, stream_map, queue,
     // status_socket_path exactly as xbits.zeek.logwriter.config.v1.
     if (raw.find("xbits.zeek.logwriter.config.v1") == std::string::npos) {
         error = "plugin config schema xbits.zeek.logwriter.config.v1 not found (stub parser)";
         return false;
     }
-    // Stub defaults are retained; TODO(r3) extract real values from JSON.
+    // Stub defaults are retained; TODO(impl) extract real values from JSON.
     return true;
 }
 

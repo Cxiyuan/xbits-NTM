@@ -2,9 +2,11 @@
 // the probe-local Kafka connector gateway. It wires config loading, ingress
 // listeners, ready files, scope/seq checkpoints and graceful signals.
 //
-// TODO(r3): Kafka producer (acks=all, idempotence), full ingress->scope->queue
-// ->envelope->Kafka pipeline, sideband reader loop and source status polling are
-// not implemented in this draft.
+// TODO(impl): Kafka producer (acks=all, idempotence), full ingress->scope->
+// queue->envelope->Kafka pipeline, sideband reader loop and source status
+// polling are not implemented in this draft. Ingress carries raw framed bytes
+// only (no xbits.ingress.meta.v1 wrapper) and the gateway does not hold or
+// synthesize capture_ts.
 package main
 
 import (
@@ -226,7 +228,7 @@ func (g *gateway) start(ctx context.Context) error {
 			return err
 		}
 		// Cleanup is only allowed for confirmed stale ready files. For this
-		// skeleton we leave startup cleanup to an operator-safe hook; TODO(r3)
+		// skeleton we leave startup cleanup to an operator-safe hook; TODO(impl)
 		// wire pidAlive/socket-inode checks before overwriting.
 		_, _, err = ready.WriteAfterListen(g.cfg.ReadyRoot, listener.Unix, binding.SocketPath, binding.Engine, binding.InstanceID, binding.Stream, os.Getpid(), now)
 		if err != nil {
@@ -252,11 +254,11 @@ func (g *gateway) start(ctx context.Context) error {
 	return nil
 }
 
-// handleConnection is the draft ingress pipeline skeleton. It reads the local
-// meta header + framed payload, allocates seq via the single scope
+// handleConnection is the draft ingress pipeline skeleton. It reads raw framed
+// payload bytes (no local meta header; r3 has no ingress JSON wrapper), allocates seq via the single scope
 // serialization point (tmpfs checkpoint before queue) and enqueues into the
 // bounded lane. Sideband pairing, envelope construction and Kafka produce are
-// TODO(r3).
+// TODO(impl).
 func (g *gateway) handleConnection(ctx context.Context, binding *routing.SourceBinding, conn net.Conn) error {
 	key := scope.ScopeKey{
 		ProbeID: binding.ProbeID, Iface: binding.Iface, Engine: binding.Engine,
@@ -277,7 +279,7 @@ func (g *gateway) handleConnection(ctx context.Context, binding *routing.SourceB
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		frame, err := ingress.ReadFrameWithMeta(reader, binding, limits)
+		frame, err := ingress.ReadFrame(reader, binding, limits)
 		if err != nil {
 			if errors.Is(err, os.ErrClosed) {
 				return nil

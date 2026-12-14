@@ -9,10 +9,13 @@ import (
 type ReplayStatus string
 
 const (
-	ReplayAccept        ReplayStatus = "accept"
-	ReplayDuplicate     ReplayStatus = "duplicate"
-	ReplayEpochMismatch ReplayStatus = "epoch_mismatch"
-	ReplaySeqReplay     ReplayStatus = "seq_replay"
+	ReplayAccept                ReplayStatus = "accept"
+	ReplayDuplicate             ReplayStatus = "duplicate"
+	ReplayEpochMismatch         ReplayStatus = "epoch_mismatch"
+	ReplaySeqReplay             ReplayStatus = "seq_replay"
+	ReplaySeqOutOfOrder         ReplayStatus = "seq_out_of_order"
+	ReplayRequestDigestConflict ReplayStatus = "request_digest_conflict"
+	ReplayRequestIDReuse        ReplayStatus = "request_id_reuse"
 )
 
 // AppliedStateRecord mirrors the per-request digest record used by the review
@@ -93,9 +96,8 @@ func (g *ReplayGuard) BeginEpoch(epoch int64) {
 // LoadAppliedState seeds the guard from a review state fixture or restored
 // control state.
 //
-// TODO(r3): confirm whether control-plane state restoration is allowed to carry
-// request digests across reconnects; suppression entries themselves stay
-// memory-only and are never restored.
+// Note: state seeding mirrors r3 fixtures; suppression entries themselves stay
+// memory-only and are never restored across restart.
 func (g *ReplayGuard) LoadAppliedState(currentEpoch, lastAppliedSeq int64, records []AppliedStateRecord) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -139,21 +141,41 @@ func (g *ReplayGuard) Evaluate(epoch, seq int64, requestID, digest string) Repla
 		return ReplayResult{Status: ReplayEpochMismatch, Reason: fmt.Sprintf("epoch %d != current %d", epoch, g.currentEpoch)}
 	}
 	if existing, ok := g.byRequestID[requestID]; ok {
-		if existing.Epoch == epoch && existing.Seq == seq && existing.DigestSHA256 == digest {
-			ackCopy := existing.Ack
-			ackCopy.Disposition = "duplicate"
-			ackCopy.OutcomeCode = "SUP_DUPLICATE_ACK"
-			return ReplayResult{Status: ReplayDuplicate, ExistingAck: &ackCopy}
+		if existing.Epoch == epoch && existing.Seq == seq {
+			if existing.DigestSHA256 == digest {
+				ackCopy := existing.Ack
+				ackCopy.Disposition = "duplicate"
+				ackCopy.OutcomeCode = "SUP_DUPLICATE_ACK"
+				return ReplayResult{Status: ReplayDuplicate, ExistingAck: &ackCopy}
+			}
+			return ReplayResult{Status: ReplayRequestDigestConflict, Reason: "same request_id/epoch/seq with different canonical digest"}
 		}
-		return ReplayResult{Status: ReplaySeqReplay, Reason: "request_id reused with different epoch/seq/canonical bytes"}
+		return ReplayResult{Status: ReplayRequestIDReuse, Reason: "request_id reused across epoch/seq"}
 	}
 	if seq <= g.lastAppliedSeq {
 		return ReplayResult{Status: ReplaySeqReplay, Reason: fmt.Sprintf("seq %d <= last_applied_seq %d", seq, g.lastAppliedSeq)}
 	}
 	if seq != g.lastAppliedSeq+1 {
-		return ReplayResult{Status: ReplaySeqReplay, Reason: fmt.Sprintf("seq %d != last_applied_seq+1 (%d)", seq, g.lastAppliedSeq+1)}
+		return ReplayResult{Status: ReplaySeqOutOfOrder, Reason: fmt.Sprintf("seq %d != last_applied_seq+1 (%d)", seq, g.lastAppliedSeq+1)}
 	}
 	return ReplayResult{Status: ReplayAccept}
+}
+
+// ClearAppliedState clears the applied-request ledger on control-plane security
+// failure while preserving current_epoch and last_applied_seq (r3 S1 contract).
+func (g *ReplayGuard) ClearAppliedState() int {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	cleared := len(g.byRequestID)
+	g.byRequestID = make(map[string]appliedRecord)
+	g.byKey = make(map[requestKey]appliedRecord)
+	return cleared
+}
+
+func (g *ReplayGuard) AppliedCount() int {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return len(g.byRequestID)
 }
 
 // RecordApplied commits the accepted command's sequence and ACK after the

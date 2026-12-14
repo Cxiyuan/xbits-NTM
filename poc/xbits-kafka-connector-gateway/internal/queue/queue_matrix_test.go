@@ -66,8 +66,8 @@ func TestQueueBoundedPerLaneDropCounters(t *testing.T) {
 }
 
 func TestQueueFullDropsLowestPriorityAndNeverQueuedHigher(t *testing.T) {
-	// TODO(r3): "queue_full" is the placeholder reason label; confirm the frozen
-	// reason enum/labels when the r3 package arrives.
+	// "queue_full" is the local draft drop reason label; r3 queue_policy defines
+	// dropped_total{engine,stream,priority,reason} without a closed reason enum.
 	manager, err := NewManager(map[string]Limits{
 		LaneSuricata: {MaxBytes: 1000, MaxItems: 3},
 	})

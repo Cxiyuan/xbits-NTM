@@ -1,6 +1,6 @@
 // Draft Zeek Log::Writer backend skeleton (xbits-logwriter).
 // Shape follows Zeek's logging::WriterBackend interface; NOT compiled yet.
-// TODO(r3): verify exact Zeek 9.0.2 WriterBackend/Log::Writer signatures.
+// TODO(impl): verify exact Zeek 9.0.2 WriterBackend/Log::Writer signatures.
 #pragma once
 
 #include <cstdint>
@@ -56,7 +56,6 @@ private:
     bool OpenStatusSocket();
     void CloseStatusSocket();
     std::string SourceStatusJSON() const;
-    std::string BuildIngressMetaJSON(uint64_t source_seq) const;
 
     xbits::logwriter::PluginConfig config_;
     std::string stream_name_ = "meta";
@@ -70,7 +69,7 @@ private:
     uint64_t queue_bytes_ = 0;
     SourceCounters counters_;
 
-    // TODO(r3): raw record serialization from Zeek fields/vals must match the
+    // TODO(impl): raw record serialization from Zeek fields/vals must match the
     // Zeek 9.0.2 JSON log representation byte-for-byte. The draft uses ODesc
     // and threading formatters as placeholders only.
     zeek::ODesc desc_;

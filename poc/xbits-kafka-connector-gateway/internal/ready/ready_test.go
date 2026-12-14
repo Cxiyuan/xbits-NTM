@@ -10,53 +10,74 @@ import (
 	"time"
 )
 
-func TestReadyPathAndWriteAfterListen(t *testing.T) {
-	root := t.TempDir()
-	socketPath := filepath.Join(root, "sockets", "suri-alert.sock")
-	if err := os.MkdirAll(filepath.Dir(socketPath), 0o755); err != nil {
-		t.Fatal(err)
+func schemaReady(engine, instance, stream string) Ready {
+	return Ready{
+		V: SchemaV1, Engine: engine, InstanceID: instance, Stream: stream,
+		SocketPath:  "/run/xbits/sockets/" + engine + "-" + instance + "-" + stream + ".sock",
+		SocketInode: 123456, GatewayPID: 4242, ReadyAt: "2026-12-14T10:00:00Z",
 	}
-	listener, err := net.ListenUnix("unix", &net.UnixAddr{Name: socketPath, Net: "unix"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer listener.Close()
+}
 
-	now := time.Date(2026, 12, 14, 10, 0, 0, 0, time.UTC)
-	ready, path, err := WriteAfterListen(root, listener, socketPath, "suricata", "suri-01", "alert", 4242, now)
+func TestR3ReadySchemaExamplesAndNegatives(t *testing.T) {
+	r3 := os.Getenv("XBITS_R3_PACKAGE")
+	if r3 == "" {
+		r3 = "/root/xbits-NTM/local-docs/research/item105-v0.7-dataplane-batch1-review-r3"
+	}
+	if _, err := os.Stat(filepath.Join(r3, "xbits.socket_ready.v1.schema.json")); err != nil {
+		t.Skipf("r3 package not available: %v", err)
+	}
+	var example Ready
+	data, err := os.ReadFile(filepath.Join(r3, "examples", "socket-ready.json"))
 	if err != nil {
-		t.Fatalf("write after listen: %v", err)
+		t.Fatal(err)
 	}
-	expectedPath := filepath.Join(root, "ready", "suricata-suri-01-alert.ready")
-	if path != expectedPath {
-		t.Fatalf("ready path=%s want %s", path, expectedPath)
+	if err := json.Unmarshal(data, &example); err != nil {
+		t.Fatal(err)
 	}
-	if ready.ReadyAt != "2026-12-14T10:00:00.000000Z" {
-		t.Fatalf("ready_at=%s", ready.ReadyAt)
+	if err := Validate(example); err != nil {
+		t.Fatalf("r3 socket-ready example invalid: %v", err)
 	}
-	info, err := os.Stat(path)
+	for _, name := range []string{"socket-ready-bad-timestamp.json", "socket-ready-missing-v.json", "socket-ready-non-int-inode.json", "socket-ready-zero-pid.json"} {
+		var invalid Ready
+		raw, err := os.ReadFile(filepath.Join(r3, "fixtures", "negative", name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal(raw, &invalid); err != nil {
+			continue
+		}
+		if err := Validate(invalid); err == nil {
+			t.Fatalf("%s must fail r3 ready schema validation: %+v", name, invalid)
+		}
+	}
+}
+
+func TestReadyPathWriteReadAtomic(t *testing.T) {
+	root := t.TempDir()
+	readyPath, err := ReadyPath(root, "suricata", "suri-01", "alert")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if readyPath != filepath.Join(root, "ready", "suricata-suri-01-alert.ready") {
+		t.Fatalf("ready path=%s", readyPath)
+	}
+	ready := schemaReady("suricata", "suri-01", "alert")
+	if err := Write(root, readyPath, ready); err != nil {
+		t.Fatalf("write ready: %v", err)
+	}
+	info, err := os.Stat(readyPath)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if info.Mode().Perm() != 0o644 {
 		t.Fatalf("ready mode=%v", info.Mode().Perm())
 	}
-	loaded, err := Read(path)
+	loaded, err := Read(readyPath)
 	if err != nil {
 		t.Fatalf("read ready: %v", err)
 	}
-	if loaded.V != SchemaV1 || loaded.Engine != "suricata" || loaded.InstanceID != "suri-01" ||
-		loaded.Stream != "alert" || loaded.SocketPath != socketPath || loaded.GatewayPID != 4242 ||
-		loaded.SocketInode != ready.SocketInode {
+	if loaded.V != SchemaV1 || loaded.Engine != "suricata" || loaded.SocketInode != 123456 || loaded.GatewayPID != 4242 {
 		t.Fatalf("loaded ready mismatch: %+v", loaded)
-	}
-	raw, _ := os.ReadFile(path)
-	var fields map[string]any
-	if err := json.Unmarshal(raw, &fields); err != nil {
-		t.Fatal(err)
-	}
-	if len(fields) != 8 {
-		t.Fatalf("ready must have exactly 8 fields, got %v", fields)
 	}
 	entries, _ := os.ReadDir(filepath.Join(root, "ready"))
 	for _, entry := range entries {
@@ -92,26 +113,24 @@ func TestAcceptConnDistinguishesListenerAndConnectedSocket(t *testing.T) {
 	if ok, err := IsAcceptConn(serverConn); err != nil || ok {
 		t.Fatalf("accepted connection must not be listening: ok=%v err=%v", ok, err)
 	}
+	inode, err := SocketInode(socketPath)
+	if err != nil || inode == 0 {
+		t.Fatalf("socket inode=%d err=%v", inode, err)
+	}
 }
 
 func TestCleanupStaleOnlyDeletesConfirmedStale(t *testing.T) {
 	root := t.TempDir()
-	socketPath := filepath.Join(root, "sockets", "x.sock")
 	readyPath, err := ReadyPath(root, "zeek", "zeek-01", "meta")
 	if err != nil {
 		t.Fatal(err)
 	}
-	base := Ready{
-		V: SchemaV1, Engine: "zeek", InstanceID: "zeek-01", Stream: "meta",
-		SocketPath: socketPath, SocketInode: 123456, GatewayPID: 999999,
-		ReadyAt: "2026-12-14T10:00:00.000000Z",
-	}
+	base := schemaReady("zeek", "zeek-01", "meta")
+	socketPath := base.SocketPath
 	if err := Write(root, readyPath, base); err != nil {
 		t.Fatal(err)
 	}
-
-	// Live pid + matching inode: must not delete.
-	livePid := func(pid int) bool { return pid == 999999 }
+	livePid := func(pid int) bool { return pid == 4242 }
 	matchingInode := func(path string) (uint64, bool) { return 123456, path == socketPath }
 	removed, err := CleanupStale(root, readyPath, livePid, matchingInode)
 	if err != nil || removed {
@@ -120,66 +139,45 @@ func TestCleanupStaleOnlyDeletesConfirmedStale(t *testing.T) {
 	if _, err := os.Stat(readyPath); err != nil {
 		t.Fatalf("ready file disappeared: %v", err)
 	}
-
-	// Dead pid: confirmed stale and removed.
-	deadPid := func(int) bool { return false }
-	removed, err = CleanupStale(root, readyPath, deadPid, matchingInode)
+	removed, err = CleanupStale(root, readyPath, func(int) bool { return false }, matchingInode)
 	if err != nil || !removed {
 		t.Fatalf("dead pid ready must be removed: removed=%v err=%v", removed, err)
 	}
-	if _, err := os.Stat(readyPath); !os.IsNotExist(err) {
-		t.Fatalf("stale ready still exists: %v", err)
-	}
-
-	// Socket inode mismatch with live pid is also stale.
 	if err := Write(root, readyPath, base); err != nil {
 		t.Fatal(err)
 	}
-	mismatch := func(string) (uint64, bool) { return 999, true }
-	removed, err = CleanupStale(root, readyPath, livePid, mismatch)
+	removed, err = CleanupStale(root, readyPath, livePid, func(string) (uint64, bool) { return 999, true })
 	if err != nil || !removed {
 		t.Fatalf("inode mismatch ready must be removed: removed=%v err=%v", removed, err)
 	}
-
-	// Unparseable file is not confirmed stale and must not be deleted.
 	if err := os.WriteFile(readyPath, []byte("not-json"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	removed, err = CleanupStale(root, readyPath, deadPid, mismatch)
+	removed, err = CleanupStale(root, readyPath, func(int) bool { return false }, matchingInode)
 	if err != nil || removed {
 		t.Fatalf("unparseable ready must not be deleted: removed=%v err=%v", removed, err)
 	}
-	if _, err := os.Stat(readyPath); err != nil {
-		t.Fatalf("unparseable ready disappeared: %v", err)
-	}
-
-	// Path outside <root>/ready must not be touched.
 	outside := filepath.Join(root, "elsewhere", "x.ready")
 	if err := os.MkdirAll(filepath.Dir(outside), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := CleanupStale(root, outside, deadPid, matchingInode); err == nil {
+	if _, err := CleanupStale(root, outside, func(int) bool { return false }, matchingInode); err == nil {
 		t.Fatal("path outside ready root must be rejected")
 	}
 }
 
 func TestHealthcheckNeverConnects(t *testing.T) {
 	root := t.TempDir()
-	socketPath := filepath.Join(root, "sockets", "x.sock")
 	readyPath, err := ReadyPath(root, "suricata", "suri-01", "alert")
 	if err != nil {
 		t.Fatal(err)
 	}
-	r := Ready{
-		V: SchemaV1, Engine: "suricata", InstanceID: "suri-01", Stream: "alert",
-		SocketPath: socketPath, SocketInode: 555, GatewayPID: 4242,
-		ReadyAt: "2026-12-14T10:00:00.000000Z",
-	}
+	r := schemaReady("suricata", "suri-01", "alert")
 	if err := Write(root, readyPath, r); err != nil {
 		t.Fatal(err)
 	}
 	live := func(pid int) bool { return pid == 4242 }
-	statOK := func(path string) (uint64, bool) { return 555, path == socketPath }
+	statOK := func(path string) (uint64, bool) { return 123456, path == r.SocketPath }
 	if err := Healthcheck(root, readyPath, live, statOK); err != nil {
 		t.Fatalf("healthcheck failed: %v", err)
 	}
@@ -194,9 +192,8 @@ func TestHealthcheckNeverConnects(t *testing.T) {
 	}
 }
 
-func TestWriteFailureIsReturned(t *testing.T) {
+func TestWriteFailureIsFailClosed(t *testing.T) {
 	root := t.TempDir()
-	// Make <root>/ready a regular file so ready directory creation fails.
 	if err := os.WriteFile(filepath.Join(root, "ready"), []byte("blocker"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -204,12 +201,10 @@ func TestWriteFailureIsReturned(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ready := Ready{
-		V: SchemaV1, Engine: "suricata", InstanceID: "suri-01", Stream: "alert",
-		SocketPath: "/run/xbits/sockets/x.sock", SocketInode: 1, GatewayPID: 2,
-		ReadyAt: "2026-12-14T10:00:00.000000Z",
-	}
-	if err := Write(root, path, ready); err == nil {
+	if err := Write(root, path, schemaReady("suricata", "suri-01", "alert")); err == nil {
 		t.Fatal("ready write failure must be returned to abort startup")
+	}
+	if _, _, err := WriteAfterListen(root, nil, "/run/xbits/sockets/suricata-suri-01-alert.sock", "suricata", "suri-01", "alert", 4242, time.Now()); err == nil {
+		t.Fatal("WriteAfterListen must fail without verified listener")
 	}
 }

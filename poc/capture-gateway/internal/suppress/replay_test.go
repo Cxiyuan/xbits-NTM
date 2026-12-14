@@ -17,13 +17,13 @@ func TestReplayGuardStrictSequence(t *testing.T) {
 	if duplicate.Status != ReplayDuplicate || duplicate.ExistingAck == nil || duplicate.ExistingAck.Disposition != "duplicate" || duplicate.ExistingAck.OutcomeCode != "SUP_DUPLICATE_ACK" {
 		t.Fatalf("canonical-digest-identical retry must duplicate-ack: %+v", duplicate)
 	}
-	if result := guard.Evaluate(7, 1, "req-1", "digest-2"); result.Status != ReplaySeqReplay {
+	if result := guard.Evaluate(7, 1, "req-1", "digest-2"); result.Status != ReplayRequestDigestConflict {
 		t.Fatalf("same request_id with different canonical digest must reject: %+v", result)
 	}
 	if result := guard.Evaluate(7, 1, "req-2", "digest-x"); result.Status != ReplaySeqReplay {
 		t.Fatalf("replayed seq with new request_id must reject: %+v", result)
 	}
-	if result := guard.Evaluate(7, 3, "req-3", "digest-3"); result.Status != ReplaySeqReplay {
+	if result := guard.Evaluate(7, 3, "req-3", "digest-3"); result.Status != ReplaySeqOutOfOrder {
 		t.Fatalf("out-of-order jump (no window) must reject: %+v", result)
 	}
 	if result := guard.Evaluate(6, 2, "req-3", "digest-3"); result.Status != ReplayEpochMismatch {
@@ -91,7 +91,7 @@ func TestReplayGuardCanonicalDigestIdempotency(t *testing.T) {
 	if result := guard.Evaluate(7, 101, variantCmd.RequestID, variantCmd.DigestSHA256); result.Status != ReplayDuplicate {
 		t.Fatalf("canonical-identical raw variant must duplicate-ack: %+v", result)
 	}
-	if result := guard.Evaluate(7, 101, variantCmd.RequestID, "different-canonical-digest"); result.Status != ReplaySeqReplay {
+	if result := guard.Evaluate(7, 101, variantCmd.RequestID, "different-canonical-digest"); result.Status != ReplayRequestDigestConflict {
 		t.Fatalf("different canonical digest must reject as replay: %+v", result)
 	}
 }

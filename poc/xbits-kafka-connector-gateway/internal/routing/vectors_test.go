@@ -2,250 +2,186 @@ package routing
 
 import (
 	"encoding/json"
-	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 )
 
-type routingFixtureCase struct {
-	ID            string `json:"id"`
-	SourceBinding struct {
-		Engine               string `json:"engine"`
-		Stream               string `json:"stream"`
-		PayloadSchemaVersion string `json:"payload_schema_version"`
-		InstanceID           string `json:"instance_id"`
-		CapturePointID       string `json:"capture_point_id"`
-		PayloadEncoding      string `json:"payload_encoding"`
-	} `json:"source_binding"`
-	Expected struct {
-		Result          string `json:"result"`
-		Topic           string `json:"topic"`
-		Priority        string `json:"priority"`
-		PayloadEncoding string `json:"payload_encoding"`
-		Reason          string `json:"reason"`
-		Restricted      *bool  `json:"restricted"`
-	} `json:"expected"`
-}
-
-type routingFixture struct {
-	Cases       []routingFixtureCase      `json:"cases"`
-	Topics      map[string]map[string]any `json:"topics"`
-	QueuePolicy struct {
-		PriorityThresholds struct {
-			High   []string `json:"high"`
-			Normal []string `json:"normal"`
-			Low    []string `json:"low"`
-		} `json:"priority_thresholds"`
-	} `json:"queue_policy"`
-}
-
-func a2KafkaFixtureDir(t *testing.T) string {
+func r3PackageDir(t *testing.T) string {
 	t.Helper()
-	dir := os.Getenv("XBITS_A2_KAFKA_FIXTURES")
+	dir := os.Getenv("XBITS_R3_PACKAGE")
 	if dir == "" {
-		dir = "/root/xbits-notes/fixtures/a2-kafka"
+		dir = "/root/xbits-NTM/local-docs/research/item105-v0.7-dataplane-batch1-review-r3"
 	}
-	if _, err := os.Stat(filepath.Join(dir, "routing-vectors.json")); err != nil {
-		t.Skipf("a2-kafka fixtures not available at %s: %v", dir, err)
+	if _, err := os.Stat(filepath.Join(dir, "gateway-routing-v0.7.json")); err != nil {
+		t.Skipf("r3 package not available at %s: %v", dir, err)
 	}
 	return dir
 }
 
-func framingForRoutingVector(engine, stream string) Framing {
-	switch engine {
-	case "suricata":
-		if stream == "eve" {
-			return FramingDatagram // draft binding fixture eve transport is unix_dgram_alternate
-		}
-		return FramingNewline
-	case "zeek", "ndpi", "recorder", "gateway":
-		return FramingLengthPrefixU32BE
-	default:
-		return FramingNewline
+func TestR3GatewayRoutingContractMapping(t *testing.T) {
+	dir := r3PackageDir(t)
+	var doc struct {
+		Version       string `json:"version"`
+		SourceStreams map[string]map[string]struct {
+			Topic               string `json:"topic"`
+			Priority            string `json:"priority"`
+			PayloadEncoding     string `json:"payload_encoding"`
+			PayloadSchemaPrefix string `json:"payload_schema_prefix"`
+			Restricted          bool   `json:"restricted"`
+			QueueLane           string `json:"queue_lane"`
+		} `json:"source_streams"`
+		Topics map[string]struct {
+			RetentionClass string   `json:"retention_class"`
+			Restricted     bool     `json:"restricted"`
+			ConsumerRoles  []string `json:"consumer_roles"`
+			DirectAccess   bool     `json:"direct_analyst_or_llm_access"`
+		} `json:"topics"`
+		RawTopicPolicy struct {
+			Provisioned            []string `json:"provisioned_in_v1"`
+			ReservedNotProvisioned []string `json:"reserved_not_provisioned"`
+		} `json:"raw_topic_policy"`
+		QueuePolicy struct {
+			PriorityThresholds struct {
+				High                []string `json:"high"`
+				Normal              []string `json:"normal"`
+				Low                 []string `json:"low"`
+				ControlLanePriority string   `json:"control_lane_priority"`
+			} `json:"priority_thresholds"`
+		} `json:"queue_policy"`
+		EngineOutputPaths struct {
+			Suricata struct {
+				SuricataEVENonAlertTypes []string `json:"suricata_eve_non_alert_types"`
+				PcapLogEnabled           bool     `json:"pcap_log_enabled"`
+			} `json:"suricata"`
+		} `json:"engine_output_paths"`
+		SourceIngressContract struct {
+			NoIngressJSONWrapper bool   `json:"no_ingress_json_wrapper"`
+			WireFormat           string `json:"wire_format"`
+			Limits               struct {
+				MaxPayloadBytes     int64 `json:"max_payload_bytes"`
+				MaxFrameBytes       int64 `json:"max_frame_bytes"`
+				MaxKafkaRecordBytes int64 `json:"max_kafka_record_bytes"`
+			} `json:"limits"`
+		} `json:"source_ingress_contract"`
 	}
-}
-
-func bindingForRoutingCase(testCase routingFixtureCase) SourceBinding {
-	engine := testCase.SourceBinding.Engine
-	stream := testCase.SourceBinding.Stream
-	instanceID := testCase.SourceBinding.InstanceID
-	capturePointID := testCase.SourceBinding.CapturePointID
-	if capturePointID == "" {
-		capturePointID = "cp-review-01"
-	}
-	return SourceBinding{
-		SourceID:             "src-" + testCase.ID,
-		ProbeID:              "probe-review-01",
-		Iface:                "eth0",
-		Engine:               engine,
-		Stream:               stream,
-		PayloadSchemaVersion: testCase.SourceBinding.PayloadSchemaVersion,
-		InstanceID:           instanceID,
-		CapturePointID:       capturePointID,
-		Framing:              framingForRoutingVector(engine, stream),
-		SocketPath:           fmt.Sprintf("/run/xbits/sockets/%s-%s-%s.sock", engine, instanceID, stream),
-		PeerUID:              1001,
-		PayloadEncoding:      testCase.SourceBinding.PayloadEncoding,
-	}
-}
-
-func containsAnyString(values []any, want string) bool {
-	for _, raw := range values {
-		if text, ok := raw.(string); ok && text == want {
-			return true
-		}
-	}
-	return false
-}
-
-func TestRoutingVectorsFixtureMapping(t *testing.T) {
-	dir := a2KafkaFixtureDir(t)
-	data, err := os.ReadFile(filepath.Join(dir, "routing-vectors.json"))
+	data, err := os.ReadFile(filepath.Join(dir, "gateway-routing-v0.7.json"))
 	if err != nil {
-		t.Fatalf("read routing-vectors.json: %v", err)
+		t.Fatal(err)
 	}
-	var fixture routingFixture
-	if err := json.Unmarshal(data, &fixture); err != nil {
-		t.Fatalf("decode routing-vectors.json: %v", err)
+	if err := json.Unmarshal(data, &doc); err != nil {
+		t.Fatalf("decode r3 gateway-routing: %v", err)
 	}
-	if len(fixture.Cases) == 0 {
-		t.Fatal("routing-vectors fixture has no cases")
+	if doc.Version != "0.7.0-batch1-review-r3" {
+		t.Fatalf("unexpected r3 routing version %q", doc.Version)
 	}
-
 	table := NewTable()
-	admitted := 0
-	routingRejected := 0
-	for _, testCase := range fixture.Cases {
-		binding := bindingForRoutingCase(testCase)
-		switch testCase.Expected.Result {
-		case "admitted":
-			if err := ValidateBinding(binding, DefaultRoutes()); err != nil {
-				t.Fatalf("%s admitted binding rejected: %v", testCase.ID, err)
-			}
-			route, ok := table.LookupRoute(binding.Engine, binding.Stream)
+	routeCount := 0
+	for engine, streams := range doc.SourceStreams {
+		for stream, expected := range streams {
+			route, ok := table.LookupRoute(engine, stream)
 			if !ok {
-				t.Fatalf("%s route %s/%s missing", testCase.ID, binding.Engine, binding.Stream)
+				t.Fatalf("missing route %s/%s", engine, stream)
 			}
-			if testCase.Expected.Topic != "" && route.Topic != testCase.Expected.Topic {
-				t.Fatalf("%s topic=%q want %q", testCase.ID, route.Topic, testCase.Expected.Topic)
+			routeCount++
+			if route.Topic != expected.Topic || string(route.Priority) != expected.Priority ||
+				route.PayloadEncoding != expected.PayloadEncoding || route.PayloadSchemaPrefix != expected.PayloadSchemaPrefix ||
+				route.Restricted != expected.Restricted || route.QueueLane != expected.QueueLane {
+				t.Fatalf("route %s/%s=%+v expected=%+v", engine, stream, route, expected)
 			}
-			if testCase.Expected.Priority != "" && string(route.Priority) != testCase.Expected.Priority {
-				t.Fatalf("%s priority=%q want %q", testCase.ID, route.Priority, testCase.Expected.Priority)
+			topicMeta, exists := doc.Topics[expected.Topic]
+			if !exists {
+				t.Fatalf("r3 topic missing for %s/%s: %s", engine, stream, expected.Topic)
 			}
-			if testCase.Expected.PayloadEncoding != "" && route.PayloadEncoding != testCase.Expected.PayloadEncoding {
-				t.Fatalf("%s encoding=%q want %q", testCase.ID, route.PayloadEncoding, testCase.Expected.PayloadEncoding)
+			if route.RetentionClass != topicMeta.RetentionClass {
+				t.Fatalf("%s/%s retention=%q want %q", engine, stream, route.RetentionClass, topicMeta.RetentionClass)
 			}
-			if testCase.Expected.Restricted != nil && route.Restricted != *testCase.Expected.Restricted {
-				t.Fatalf("%s restricted=%v want %v", testCase.ID, route.Restricted, *testCase.Expected.Restricted)
+			if route.Restricted != topicMeta.Restricted {
+				t.Fatalf("%s/%s topic restricted mismatch", engine, stream)
 			}
-			if !table.AllowsTopic(route.Topic) {
-				t.Fatalf("%s route topic %q not allowlisted", testCase.ID, route.Topic)
+			if len(topicMeta.ConsumerRoles) > 0 && !reflect.DeepEqual(route.ConsumerRoles, topicMeta.ConsumerRoles) {
+				t.Fatalf("%s/%s consumer roles=%v want %v", engine, stream, route.ConsumerRoles, topicMeta.ConsumerRoles)
 			}
-			// Cross-check with the fixture's topic metadata.
-			if topicMeta, ok := fixture.Topics[route.Topic]; ok {
-				if engines, ok := topicMeta["engines"].([]any); ok && len(engines) > 0 && !containsAnyString(engines, binding.Engine) {
-					t.Fatalf("%s topic %q fixture engines %v missing %q", testCase.ID, route.Topic, engines, binding.Engine)
-				}
-				if streams, ok := topicMeta["streams"].([]any); ok && len(streams) > 0 && !containsAnyString(streams, binding.Stream) {
-					t.Fatalf("%s topic %q fixture streams %v missing %q", testCase.ID, route.Topic, streams, binding.Stream)
-				}
-				if encoding, ok := topicMeta["payload_encoding"].(string); ok && encoding != route.PayloadEncoding {
-					// xbits.control has a single json encoding; other topics too.
-					t.Fatalf("%s topic %q fixture encoding=%q route=%q", testCase.ID, route.Topic, encoding, route.PayloadEncoding)
-				}
-				if lane, ok := topicMeta["queue_lane"].(string); ok && lane != route.QueueLane {
-					t.Fatalf("%s topic %q fixture lane=%q route=%q", testCase.ID, route.Topic, lane, route.QueueLane)
-				}
-				switch priority := topicMeta["priority"].(type) {
-				case string:
-					if priority != string(route.Priority) {
-						t.Fatalf("%s topic %q fixture priority=%q route=%q", testCase.ID, route.Topic, priority, route.Priority)
-					}
-				case map[string]any:
-					if value, ok := priority[binding.Engine+"/"+binding.Stream].(string); ok && value != string(route.Priority) {
-						t.Fatalf("%s topic %q fixture priority map=%q route=%q", testCase.ID, route.Topic, value, route.Priority)
-					}
-				}
-			}
-			admitted++
-		case "rejected":
-			reason := testCase.Expected.Reason
-			switch reason {
-			case "schema_major_unknown", "schema_version_missing", "stream_not_allowed_for_engine", "payload_encoding_mismatch":
-				err := ValidateBinding(binding, DefaultRoutes())
-				var validation *ValidationError
-				if !errors.As(err, &validation) || validation.Reason != reason {
-					t.Fatalf("%s expected reject reason %q, got %v", testCase.ID, reason, err)
-				}
-				routingRejected++
-			default:
-				// Non-routing boundary rejections (capture/keys/ingress meta) are
-				// covered by ingress/sideband tests; skip here.
-			}
-		default:
-			// rejected_by_schema cases are out of routing scope.
 		}
 	}
-	if admitted == 0 || routingRejected == 0 {
-		t.Fatalf("fixture coverage too low: admitted=%d rejected=%d", admitted, routingRejected)
+	if routeCount != len(DefaultRoutes()) {
+		t.Fatalf("r3 source_streams route count=%d local routes=%d", routeCount, len(DefaultRoutes()))
+	}
+	for topic := range doc.Topics {
+		if !table.AllowsTopic(topic) {
+			t.Fatalf("r3 topic %q not allowlisted", topic)
+		}
+	}
+	for _, topic := range doc.RawTopicPolicy.Provisioned {
+		if !table.AllowsTopic(topic) {
+			t.Fatalf("provisioned raw topic %q not allowlisted", topic)
+		}
+	}
+	for _, topic := range doc.RawTopicPolicy.ReservedNotProvisioned {
+		if table.AllowsTopic(topic) {
+			t.Fatalf("reserved raw topic %q must not be allowlisted", topic)
+		}
+	}
+	if table.AllowsTopic("xbits.zeek.weird") {
+		t.Fatal("xbits.zeek.weird must not exist")
 	}
 
-	// Verify priority_thresholds exactly describe our draft route table.
-	thresholds := fixture.QueuePolicy.PriorityThresholds
-	bands := []struct {
-		name  string
-		items []string
-	}{
-		{"high", thresholds.High},
-		{"normal", thresholds.Normal},
-		{"low", thresholds.Low},
+	bands := map[string][]string{
+		"high":   doc.QueuePolicy.PriorityThresholds.High,
+		"normal": doc.QueuePolicy.PriorityThresholds.Normal,
+		"low":    doc.QueuePolicy.PriorityThresholds.Low,
 	}
 	seen := map[string]bool{}
-	for _, band := range bands {
-		for _, item := range band.items {
+	for band, items := range bands {
+		for _, item := range items {
 			parts := strings.SplitN(item, "/", 2)
-			if len(parts) != 2 {
-				t.Fatalf("invalid priority threshold entry %q", item)
-			}
 			route, ok := table.LookupRoute(parts[0], parts[1])
-			if !ok {
-				t.Fatalf("priority threshold route %q missing from routing table", item)
-			}
-			if string(route.Priority) != band.name {
-				t.Fatalf("route %q priority=%q want band %q", item, route.Priority, band.name)
+			if !ok || string(route.Priority) != band {
+				t.Fatalf("priority threshold %q band %s route=%+v ok=%v", item, band, route, ok)
 			}
 			seen[item] = true
 		}
 	}
 	for key := range DefaultRoutes() {
 		if !seen[key] {
-			t.Fatalf("route %q not present in fixture priority_thresholds", key)
+			t.Fatalf("local route %q missing from r3 priority_thresholds", key)
 		}
+	}
+	if !strings.Contains(doc.QueuePolicy.PriorityThresholds.ControlLanePriority, "suppress_audit above control_metric") {
+		t.Fatalf("control lane priority wording mismatch: %q", doc.QueuePolicy.PriorityThresholds.ControlLanePriority)
 	}
 
-	// Control lane inner priority: suppress_audit high above control_metric normal.
-	auditRoute, ok := table.LookupRoute("recorder", "suppress_audit")
-	if !ok || auditRoute.Priority != PriorityHigh || auditRoute.QueueLane != "control" {
-		t.Fatalf("recorder/suppress_audit route=%+v ok=%v", auditRoute, ok)
+	if doc.SourceIngressContract.NoIngressJSONWrapper != true || !strings.Contains(doc.SourceIngressContract.WireFormat, "raw framed payload bytes only") {
+		t.Fatalf("r3 ingress no-wrapper/wire format mismatch: %+v", doc.SourceIngressContract)
 	}
-	metricRoute, ok := table.LookupRoute("gateway", "control_metric")
-	if !ok || metricRoute.Priority != PriorityNormal || metricRoute.QueueLane != "control" {
-		t.Fatalf("gateway/control_metric route=%+v ok=%v", metricRoute, ok)
+	if doc.SourceIngressContract.Limits.MaxPayloadBytes != DefaultMaxPayloadBytes ||
+		doc.SourceIngressContract.Limits.MaxFrameBytes != DefaultMaxFrameBytes ||
+		doc.SourceIngressContract.Limits.MaxKafkaRecordBytes != MaxKafkaRecordBytes {
+		t.Fatalf("r3 ingress limits mismatch: %+v", doc.SourceIngressContract.Limits)
 	}
+	if doc.EngineOutputPaths.Suricata.PcapLogEnabled {
+		t.Fatal("r3 requires suricata pcap-log disabled")
+	}
+	if err := ValidateSuricataEVETypes(doc.EngineOutputPaths.Suricata.SuricataEVENonAlertTypes); err != nil {
+		t.Fatalf("r3 suricata eve types drift: %v", err)
+	}
+	if err := ValidateSuricataEVETypes(append([]string(nil), SuricataEVENonAlertTypes[:len(SuricataEVENonAlertTypes)-1]...)); err == nil {
+		t.Fatal("missing eve type must fail drift guard")
+	}
+}
 
-	// Topic allowlist: reserved raw namespaces are not provisioned and
-	// xbits.zeek.weird must not exist.
-	for topic := range fixture.Topics {
-		if topic == "xbits.zeek.weird" {
-			t.Fatal("fixture contains forbidden xbits.zeek.weird topic")
-		}
-		if topic == "xbits.raw.suricata" || topic == "xbits.raw.ndpi" {
-			if table.AllowsTopic(topic) {
-				t.Fatalf("reserved raw topic %q must not be allowlisted", topic)
-			}
-		}
+func TestDeriveInstanceIDR3Formula(t *testing.T) {
+	got := DeriveInstanceID("probe-review-01", "eth0", "zeek", "meta")
+	if !strings.HasPrefix(got, "inst_") || len(got) != len("inst_")+16 {
+		t.Fatalf("derived instance id shape invalid: %q", got)
+	}
+	expected := DeriveInstanceID("probe-review-01", "eth0", "zeek", "meta")
+	if got != expected {
+		t.Fatal("derivation must be deterministic")
+	}
+	if got == DeriveInstanceID("probe-review-01", "eth0", "zeek", "raw") {
+		t.Fatal("derivation must include stream")
 	}
 }

@@ -1,5 +1,5 @@
 // xbits-logwriter configuration stub (xbits.zeek.logwriter.config.v1).
-// Draft only: TODO(r3) replace the parser stub with the frozen r3 config schema.
+// Draft only: TODO(impl) replace the parser stub with the frozen r3 config schema.
 #pragma once
 
 #include <cstdint>
@@ -18,11 +18,11 @@ struct PluginConfig {
     std::map<std::string, std::string> stream_map;
     int64_t queue_max_bytes = 16777216;
     int64_t queue_max_items = 8192;
-    std::string status_socket_path = "/run/xbits/status/zeek-01.sock";
+    std::string status_socket_path = "/run/xbits/status/zeek-zeek-01.sock"; // r3 pattern /run/xbits/status/<engine>-<instance_id>.sock
 };
 
 // Reads /etc/xbits/zeek-plugin.conf (read-only bind mount).
-// TODO(r3): implement JSON parsing and schema validation for
+// TODO(impl): implement JSON parsing and schema validation for
 // xbits.zeek.logwriter.config.v1; this stub only checks file readability.
 bool LoadConfig(const std::string& path, PluginConfig& out, std::string& error);
 

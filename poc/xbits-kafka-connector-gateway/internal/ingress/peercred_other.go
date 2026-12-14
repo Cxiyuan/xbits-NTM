@@ -26,9 +26,9 @@ func (e *AuthError) Error() string {
 }
 
 func GetPeerCredentials(net.Conn) (PeerCredentials, error) {
-	return PeerCredentials{}, errors.New("SO_PEERCRED is only implemented on Linux; TODO(r3)")
+	return PeerCredentials{}, errors.New("SO_PEERCRED is only implemented on Linux; TODO(impl)")
 }
 
 func AuthenticatePeer(net.Conn, uint32) (PeerCredentials, error) {
-	return PeerCredentials{}, errors.New("SO_PEERCRED is only implemented on Linux; TODO(r3)")
+	return PeerCredentials{}, errors.New("SO_PEERCRED is only implemented on Linux; TODO(impl)")
 }

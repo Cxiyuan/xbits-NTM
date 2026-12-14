@@ -92,6 +92,11 @@ func TestDecisionVectors(t *testing.T) {
 		}
 		if offer.State == "writer_error" {
 			input.ErrorReasonCode = vectors.ReasonCode
+			if capture, ok := offer.Expected["capture"].(map[string]any); ok {
+				if reason, ok := capture["reason_code"].(string); ok {
+					input.ErrorReasonCode = reason
+				}
+			}
 		}
 		decision := table.DecideOffer(input, monoNow, testNow())
 		assertDecisionExpected(t, offer.OfferID, decision, offer.Expected)

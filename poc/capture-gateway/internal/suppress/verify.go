@@ -27,11 +27,9 @@ var (
 // input. It is deterministic for the JSON shapes allowed by
 // xbits.suppress.v1 (objects, arrays, strings, booleans, null and integers).
 //
-// TODO(r3): confirm the final RFC 8785 byte details (notably ECMAScript number
-// serialization for any non-integer input and lone-surrogate policy) with the
-// main developer before enabling production verification. In this draft the
-// schema forbids non-integer numbers, and a non-integer number is serialized
-// with a best-effort strconv fallback rather than silently rounded.
+// Note: the command schema only contains integer numbers; RFC 8785 ECMAScript
+// number/lone-surrogate edge cases are not exercised by xbits.suppress.v1 and
+// non-integers use a best-effort strconv fallback (not silently rounded).
 func CanonicalJSON(value any) ([]byte, error) {
 	var builder strings.Builder
 	if err := writeCanonical(&builder, value); err != nil {
@@ -63,7 +61,7 @@ func writeCanonical(builder *strings.Builder, value any) error {
 			builder.WriteString(text)
 			return nil
 		}
-		// TODO(r3): exact ECMAScript Number::toString formatting per RFC 8785.
+		// Non-integer fallback; xbits.suppress.v1 schema rejects non-integer values.
 		floatValue, err := strconv.ParseFloat(text, 64)
 		if err != nil {
 			return fmt.Errorf("invalid JSON number %q: %w", text, err)
@@ -174,29 +172,52 @@ func SignatureInput(cmd *Command) []byte {
 	return input
 }
 
-// Verifier verifies signed xbits.suppress.v1 commands using an allowlist of
-// Ed25519 public keys keyed by key_id.
+// KeyStatus is the r3 key-registry state. Lookup happens before signature
+// verification; unknown/revoked keys are distinct security failures.
+type KeyStatus string
+
+const (
+	KeyActive  KeyStatus = "active"
+	KeyRevoked KeyStatus = "revoked"
+)
+
+type keyEntry struct {
+	status    KeyStatus
+	publicKey ed25519.PublicKey
+}
+
+// Verifier verifies signed xbits.suppress.v1 commands using the r3 key
+// registry allowlist keyed by key_id (active keys verify; revoked/unknown fail
+// closed before verification).
 type Verifier struct {
-	keys map[string]ed25519.PublicKey
+	keys map[string]keyEntry
 }
 
-// NewVerifier creates an empty key allowlist verifier.
+// NewVerifier creates an empty key registry verifier.
 func NewVerifier() *Verifier {
-	return &Verifier{keys: make(map[string]ed25519.PublicKey)}
+	return &Verifier{keys: make(map[string]keyEntry)}
 }
 
-// AddPublicKey adds a trusted key_id -> Ed25519 public key binding.
-func (v *Verifier) AddPublicKey(keyID string, publicKey ed25519.PublicKey) error {
+// AddKey registers a key_id with explicit r3 status (active|revoked).
+func (v *Verifier) AddKey(keyID string, status KeyStatus, publicKey ed25519.PublicKey) error {
 	if keyID == "" {
 		return errors.New("key_id must be non-empty")
+	}
+	if status != KeyActive && status != KeyRevoked {
+		return errors.New("key status must be active or revoked")
 	}
 	if len(publicKey) != ed25519.PublicKeySize {
 		return ErrBadPublicKey
 	}
 	copied := make(ed25519.PublicKey, ed25519.PublicKeySize)
 	copy(copied, publicKey)
-	v.keys[keyID] = copied
+	v.keys[keyID] = keyEntry{status: status, publicKey: copied}
 	return nil
+}
+
+// AddPublicKey adds a trusted active key_id -> Ed25519 public key binding.
+func (v *Verifier) AddPublicKey(keyID string, publicKey ed25519.PublicKey) error {
+	return v.AddKey(keyID, KeyActive, publicKey)
 }
 
 // LoadPublicKeyPEM adds a SPKI/PKIX PEM Ed25519 public key for key_id.
@@ -216,13 +237,31 @@ func (v *Verifier) LoadPublicKeyPEM(keyID string, pemBytes []byte) error {
 	return v.AddPublicKey(keyID, publicKey)
 }
 
-// RevokeKey removes a key_id from the allowlist so future commands fail closed
-// as signature_invalid.
+// RevokeKey marks a key_id revoked (kept in the registry so revocation is a
+// distinct SUP_KEY_REVOKED outcome, not an unknown key).
 func (v *Verifier) RevokeKey(keyID string) {
-	delete(v.keys, keyID)
+	if entry, ok := v.keys[keyID]; ok {
+		entry.status = KeyRevoked
+		v.keys[keyID] = entry
+	}
 }
 
-// Verify checks sig_alg, key_id allowlist, base64 signature length and the
+// LookupKey returns the registry status for key_id before verification.
+func (v *Verifier) LookupKey(keyID string) (KeyStatus, error) {
+	entry, ok := v.keys[keyID]
+	if !ok {
+		return "", fmt.Errorf("%w: %s", ErrUnknownKeyID, keyID)
+	}
+	if entry.status != KeyActive {
+		return entry.status, fmt.Errorf("key_id %s is %s", keyID, entry.status)
+	}
+	if len(entry.publicKey) != ed25519.PublicKeySize {
+		return "", ErrBadPublicKey
+	}
+	return entry.status, nil
+}
+
+// Verify checks sig_alg, key registry status, base64 signature length and the
 // Ed25519 signature over SignatureInput(cmd).
 func (v *Verifier) Verify(cmd *Command) error {
 	if cmd == nil {
@@ -231,8 +270,14 @@ func (v *Verifier) Verify(cmd *Command) error {
 	if cmd.SigAlg != "ed25519" {
 		return ErrInvalidSigAlg
 	}
-	publicKey, ok := v.keys[cmd.KeyID]
+	entry, ok := v.keys[cmd.KeyID]
 	if !ok {
+		return fmt.Errorf("%w: %s", ErrUnknownKeyID, cmd.KeyID)
+	}
+	if entry.status == KeyRevoked {
+		return fmt.Errorf("revoked key_id: %s", cmd.KeyID)
+	}
+	if entry.status != KeyActive {
 		return fmt.Errorf("%w: %s", ErrUnknownKeyID, cmd.KeyID)
 	}
 	signature, err := base64.StdEncoding.DecodeString(cmd.Sig)
@@ -242,7 +287,7 @@ func (v *Verifier) Verify(cmd *Command) error {
 	if len(signature) != ed25519.SignatureSize {
 		return fmt.Errorf("%w: got %d bytes", ErrBadSignature, len(signature))
 	}
-	if !ed25519.Verify(publicKey, SignatureInput(cmd), signature) {
+	if !ed25519.Verify(entry.publicKey, SignatureInput(cmd), signature) {
 		return ErrBadSignature
 	}
 	return nil

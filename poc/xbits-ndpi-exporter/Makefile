@@ -1,5 +1,5 @@
 # Draft skeleton Makefile for xbits-ndpi-exporter.
-# TODO(r3): verify against the frozen nDPI 6.0 image build chain; do not use
+# TODO(impl): verify against the frozen nDPI 6.0 image build chain; do not use
 # ndpiReader -k/-K file output and do not add a filesystem FIFO.
 NDPI_PREFIX ?= /opt/xbits/ndpi
 CC ?= cc

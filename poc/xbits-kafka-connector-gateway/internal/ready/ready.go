@@ -12,6 +12,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"syscall"
 	"time"
@@ -33,24 +34,49 @@ type Ready struct {
 	ReadyAt     string `json:"ready_at"`
 }
 
-// Validate checks the ready file shape.
+var (
+	readyInstancePattern  = regexp.MustCompile(`^[A-Za-z0-9._:/@+-]+$`)
+	readySocketPattern    = regexp.MustCompile(`^/run/xbits/sockets/[A-Za-z0-9._-]+\.sock$`)
+	readyTimestampPattern = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?Z$`)
+)
+
+var readyAllowedStreams = map[string]map[string]struct{}{
+	"suricata": {"alert": {}, "eve": {}},
+	"zeek":     {"meta": {}, "weird": {}, "raw": {}},
+	"ndpi":     {"hint": {}},
+	"recorder": {"suppress_audit": {}},
+}
+
+// Validate checks the r3 xbits.socket_ready.v1 schema shape (fields, enums,
+// patterns and engine/stream combinations).
 func Validate(r Ready) error {
 	if r.V != SchemaV1 {
 		return fmt.Errorf("ready v must be %s", SchemaV1)
 	}
-	if r.Engine == "" || r.InstanceID == "" || r.Stream == "" || r.SocketPath == "" {
-		return errors.New("ready missing engine/instance_id/stream/socket_path")
+	streams, ok := readyAllowedStreams[r.Engine]
+	if !ok {
+		return fmt.Errorf("ready engine invalid: %q", r.Engine)
 	}
-	if r.SocketInode == 0 {
-		return errors.New("ready socket_inode must be non-zero")
+	if _, ok := streams[r.Stream]; !ok {
+		return fmt.Errorf("ready stream %q not allowed for engine %q", r.Stream, r.Engine)
 	}
-	if r.GatewayPID <= 0 {
-		return errors.New("ready gateway_pid must be positive")
+	if len(r.InstanceID) < 1 || len(r.InstanceID) > 128 || !readyInstancePattern.MatchString(r.InstanceID) {
+		return fmt.Errorf("ready instance_id invalid: %q", r.InstanceID)
 	}
-	if _, err := time.Parse("2006-01-02T15:04:05.000000Z", r.ReadyAt); err != nil {
-		if _, err2 := time.Parse(time.RFC3339Nano, r.ReadyAt); err2 != nil {
-			return fmt.Errorf("ready ready_at invalid: %q", r.ReadyAt)
-		}
+	if !readySocketPattern.MatchString(r.SocketPath) {
+		return fmt.Errorf("ready socket_path must match /run/xbits/sockets/<name>.sock: %q", r.SocketPath)
+	}
+	if r.SocketInode < 1 {
+		return errors.New("ready socket_inode must be >= 1")
+	}
+	if r.GatewayPID < 1 {
+		return errors.New("ready gateway_pid must be >= 1")
+	}
+	if !readyTimestampPattern.MatchString(r.ReadyAt) {
+		return fmt.Errorf("ready ready_at invalid: %q", r.ReadyAt)
+	}
+	if _, err := time.Parse(time.RFC3339Nano, r.ReadyAt); err != nil {
+		return fmt.Errorf("ready ready_at invalid: %q", r.ReadyAt)
 	}
 	return nil
 }

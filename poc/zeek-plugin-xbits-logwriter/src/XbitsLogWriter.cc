@@ -1,7 +1,7 @@
 // Draft xbits-logwriter backend implementation. NOT required to compile yet.
 // Boundary reminders:
-//   - sends exact raw record bytes with outer xbits.ingress.meta.v1 header +
-//     length_prefix_u32be payload framing;
+//   - sends exact raw record bytes with length_prefix_u32be framing only
+//     (no ingress JSON/meta wrapper);
 //   - never constructs xbits.event.v1, never assigns epoch/seq/event_id, never
 //     writes tmpfs checkpoints;
 //   - bounded in-process FIFO, non-blocking AF_UNIX socket, tail-drop and count
@@ -37,10 +37,10 @@ bool XbitsLogWriter::DoInit(const WriterInfo& info, int num_fields,
     (void)fields;
     std::string error;
     if (!xbits::logwriter::LoadConfig("/etc/xbits/zeek-plugin.conf", config_, error)) {
-        // TODO(r3): report via zeek reporter/Error() once build chain is wired.
+        // TODO(impl): report via zeek reporter/Error() once build chain is wired.
         return false;
     }
-    // TODO(r3): derive stream_name_ via config_.stream_map using the writer
+    // TODO(impl): derive stream_name_ via config_.stream_map using the writer
     // name/filter metadata, never by parsing payload bytes.
     stream_name_ = SelectStream();
     queue_.clear();
@@ -51,14 +51,14 @@ bool XbitsLogWriter::DoInit(const WriterInfo& info, int num_fields,
         // Keep running: reconnect on heartbeat/flush; never block and never
         // fall back to a local file.
     }
-    // TODO(r3): open read-only status socket /run/xbits/status/<instance_id>.sock
+    // TODO(impl): open read-only status socket /run/xbits/status/<engine>-<instance_id>.sock
     // (mode 0660, gateway UID only) with xbits.source_status.v1 JSON responses.
     OpenStatusSocket();
     return true;
 }
 
 std::string XbitsLogWriter::SelectStream() const {
-    // TODO(r3): lookup the actual writer/filter name in config_.stream_map
+    // TODO(impl): lookup the actual writer/filter name in config_.stream_map
     // (e.g. weird -> weird, xbits_http_raw -> raw, * -> meta).
     auto it = config_.stream_map.find("*");
     if (it != config_.stream_map.end()) {
@@ -128,11 +128,11 @@ bool XbitsLogWriter::EnqueueRecord(std::vector<uint8_t> record) {
 bool XbitsLogWriter::DoWrite(int num_fields,
                              const zeek::threading::Field* const* fields,
                              zeek::threading::Value** vals) {
-    // TODO(r3): serialize exact raw record bytes for Zeek 9.0.2 JSON output
+    // TODO(impl): serialize exact raw record bytes for Zeek 9.0.2 JSON output
     // using the pinned formatter; do not add envelope fields or rewrite the
     // engine timestamp. The draft only wires counters and bounded queueing.
     desc_.Clear();
-    // TODO(r3): formatter->Describe(&desc_, num_fields, fields, vals);
+    // TODO(impl): formatter->Describe(&desc_, num_fields, fields, vals);
     (void)num_fields;
     (void)fields;
     (void)vals;
@@ -159,12 +159,10 @@ void XbitsLogWriter::FlushNonBlocking() {
     while (!queue_.empty()) {
         const auto& record = queue_.front();
         source_seq_++;
-        // TODO(r3): prefix each frame with
-        //   u32be meta_len | xbits.ingress.meta.v1 meta JSON | u32be payload_len | raw record
-        // where capture_ts/timestamp_source/capture_ts_meta/event_ts come from
-        // the capture path and source{engine,stream,instance_id,capture_point_id}
-        // match the protected binding. The draft writes only length_prefix_u32be
-        // as a placeholder shape.
+        // r3 framing: 4-byte unsigned big-endian length N + exactly N raw
+        // record bytes; no ingress JSON/meta header, no envelope, no capture_ts
+        // (timeline/evidence record layer derives capture_ts from pcap frames +
+        // engine raw records, never from the gateway).
         const uint32_t length = htonl(static_cast<uint32_t>(record.size()));
         uint8_t header[4];
         std::memcpy(header, &length, sizeof(header));
@@ -210,7 +208,7 @@ bool XbitsLogWriter::DoRotate(const char* rotated_path, double open,
     (void)terminating;
     // No local log files exist; rotation is a no-op. Declared interface shape
     // requires FinishedRotation() in a real Zeek backend.
-    // TODO(r3): FinishedRotation();
+    // TODO(impl): FinishedRotation();
     return true;
 }
 
@@ -236,7 +234,7 @@ bool XbitsLogWriter::DoHeartbeat(double network_time, double current_time) {
 }
 
 bool XbitsLogWriter::OpenStatusSocket() {
-    // TODO(r3): implement read-only local Unix status socket at
+    // TODO(impl): implement read-only local Unix status socket at
     // config_.status_socket_path, mode 0660, gateway UID only, responding with
     // xbits.source_status.v1 JSON (offered_total/sent_total/dropped_total/
     // dropped_by_reason/queue_depth/queue_bytes; no payload).
@@ -271,23 +269,6 @@ std::string XbitsLogWriter::SourceStatusJSON() const {
     }
     out << "},\"queue_depth\":" << counters_.queue_depth
         << ",\"queue_bytes\":" << counters_.queue_bytes << "}}}";
-    return out.str();
-}
-
-std::string XbitsLogWriter::BuildIngressMetaJSON(uint64_t source_seq) const {
-    // TODO(r3): fill capture_ts/timestamp_source/capture_ts_meta/event_ts from
-    // the Zeek capture path (shared packet header timestamp, never wall-clock
-    // processing time) and source fields from config_.
-    std::ostringstream out;
-    out << "{\"v\":\"xbits.ingress.meta.v1\",\"capture_ts\":\"\","
-        << "\"timestamp_source\":\"SW\",\"capture_ts_meta\":{"
-        << "\"origin\":\"tp_status_ts_software\",\"timezone\":\"UTC\","
-        << "\"precision\":\"ns\",\"source_precision\":\"us\","
-        << "\"normalization\":\"floor_to_ns\"},\"event_ts\":null,"
-        << "\"source\":{\"engine\":\"zeek\",\"stream\":\"" << stream_name_
-        << "\",\"instance_id\":\"" << config_.instance_id
-        << "\",\"capture_point_id\":\"" << config_.capture_point_id
-        << "\"},\"source_seq\":" << source_seq << "}";
     return out.str();
 }
 

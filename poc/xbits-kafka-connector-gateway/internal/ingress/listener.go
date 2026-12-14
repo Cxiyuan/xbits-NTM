@@ -12,7 +12,7 @@ import (
 )
 
 // Listener wraps a bound AF_UNIX stream socket with the draft socket mode.
-// TODO(r3): stale-socket cleanup and SO_ACCEPTCONN readiness are wired by the
+// TODO(impl): stale-socket cleanup and SO_ACCEPTCONN readiness are wired by the
 // ready package in main; this skeleton only binds/listens.
 type Listener struct {
 	SocketPath string

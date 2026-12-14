@@ -3,20 +3,19 @@
  *
  * Boundary:
  *   - first-party exporter linking libndpi; per-flow callback writes hints to
- *     a non-blocking AF_UNIX socket using length_prefix_u32be framing plus the
- *     local xbits.ingress.meta.v1 capture metadata header;
+ *     a non-blocking AF_UNIX socket using raw length_prefix_u32be framing only
+ *     (r3 has no ingress JSON/meta wrapper; source binding is gateway-side);
  *   - no file paths for logs, no ndpiReader -k/-K JSON files, no filesystem
  *     FIFO, no local disk fallback;
  *   - bounded in-process queue (4 MiB / 2048 items default); tail-drop with
  *     counters on disconnected/queue_full/write_error/oversize;
- *   - capture_ts must come from the captured packet timestamp
- *     (pcap_pkthdr.ts / capture loop TPACKET header), never processing wall
- *     clock; nDPI flow first/last_seen ms stays in payload and declares
- *     source_precision=ms;
+ *   - nDPI flow first/last_seen ms stays in payload; timeline/evidence record
+ *     layer derives authoritative capture_ts from pcap frames + engine raw
+ *     records (gateway does not parse payload or synthesize capture_ts);
  *   - hint/observation only (with confidence), never finding/alert and never
  *     overriding Zeek/Suricata authority.
  *
- * TODO(r3): wire the pinned libndpi 6.0 detection/flow callback and JSON hint
+ * TODO(impl): wire the pinned libndpi 6.0 detection/flow callback and JSON hint
  * serializer; this draft keeps the callback/queue/counter/socket skeleton.
  */
 
@@ -92,7 +91,7 @@ struct xbits_config {
 
 /*
  * Draft flow-hint projection passed from the libndpi per-flow callback.
- * TODO(r3): replace with fields extracted from the pinned libndpi 6.0 flow
+ * TODO(impl): replace with fields extracted from the pinned libndpi 6.0 flow
  * struct/treatment callback and keep only hint/observation + confidence.
  */
 struct xbits_flow_hint {
@@ -138,7 +137,7 @@ static void xbits_init_config(struct xbits_config *config, const char *probe_id,
     snprintf(config->data_socket_path, sizeof(config->data_socket_path),
              "/run/xbits/sockets/ndpi-%s-hint.sock", instance_id);
     snprintf(config->status_socket_path, sizeof(config->status_socket_path),
-             "/run/xbits/status/%s.sock", instance_id);
+             "/run/xbits/status/ndpi-%s.sock", instance_id);
     config->queue_max_bytes = XBITS_DEFAULT_QUEUE_BYTES;
     config->queue_max_items = XBITS_DEFAULT_QUEUE_ITEMS;
 }
@@ -222,7 +221,7 @@ static void xbits_queue_pop(struct xbits_exporter *exporter) {
 }
 
 /*
- * Draft JSON serialization for one flow hint. TODO(r3): match the frozen
+ * Draft JSON serialization for one flow hint. TODO(impl): match the frozen
  * ndpi.json.v6 schema exactly, including confidence/confidence_code, ndpi
  * version provenance and risk bitmap fields; include only hint/observation.
  */
@@ -253,11 +252,11 @@ static char *xbits_serialize_flow_hint(const struct xbits_exporter *exporter,
         inet_ntop(AF_INET, &src4, src_ip, sizeof(src_ip));
         inet_ntop(AF_INET, &dst4, dst_ip, sizeof(dst_ip));
     } else {
-        /* TODO(r3): format IPv6 flow tuple canonically. */
+        /* TODO(impl): format IPv6 flow tuple canonically. */
         snprintf(src_ip, sizeof(src_ip), "::");
         snprintf(dst_ip, sizeof(dst_ip), "::");
     }
-    /* TODO(r3): resolve application/category names and confidence/risk bitmap
+    /* TODO(impl): resolve application/category names and confidence/risk bitmap
      * from the pinned libndpi 6.0 API and emit the frozen ndpi.json.v6 shape. */
     const char *application = "Unknown";
     const char *category = "Unknown";
@@ -284,33 +283,20 @@ static char *xbits_serialize_flow_hint(const struct xbits_exporter *exporter,
 }
 
 /*
- * Draft outer frame: u32be meta_len | xbits.ingress.meta.v1 meta JSON |
- * u32be payload_len | exact raw payload bytes.
- * TODO(r3): fill capture_ts/timestamp_source/capture_ts_meta/event_ts from the
- * captured packet timestamp (pcap_pkthdr.ts / TPACKET header), never wall
- * clock; declare source_precision=ms when flow time is ms-truncated.
+ * r3 framing: 4-byte unsigned big-endian payload length + exactly N raw
+ * payload bytes. There is no ingress JSON/meta wrapper and the gateway does
+ * not hold or synthesize capture_ts; timeline/evidence record layer derives
+ * capture_ts from pcap frames + engine raw records.
  */
 static uint8_t *xbits_build_frame(struct xbits_exporter *exporter,
                                   const char *payload, size_t payload_length,
                                   size_t *out_length) {
-    char meta[1024];
-    exporter->source_seq++;
-    int meta_length = snprintf(
-        meta, sizeof(meta),
-        "{\"v\":\"xbits.ingress.meta.v1\",\"capture_ts\":\"1970-01-01T00:00:00.000000000Z\","
-        "\"timestamp_source\":\"SW\",\"capture_ts_meta\":{"
-        "\"origin\":\"pcap_pkthdr\",\"timezone\":\"UTC\",\"precision\":\"ns\","
-        "\"source_precision\":\"ms\",\"normalization\":\"floor_to_ns\"},"
-        "\"event_ts\":null,\"source\":{\"engine\":\"ndpi\",\"stream\":\"hint\","
-        "\"instance_id\":\"%s\",\"capture_point_id\":\"%s\"},\"source_seq\":%llu}",
-        exporter->config.instance_id, exporter->config.capture_point_id,
-        (unsigned long long)exporter->source_seq);
-    if (meta_length <= 0 || (size_t)meta_length >= sizeof(meta) ||
-        payload_length > XBITS_MAX_PAYLOAD_BYTES) {
+    (void)exporter;
+    if (payload_length > XBITS_MAX_PAYLOAD_BYTES) {
         xbits_record_drop(exporter, XBITS_DROP_OVERSIZE);
         return NULL;
     }
-    size_t frame_length = 4 + (size_t)meta_length + 4 + payload_length;
+    size_t frame_length = 4 + payload_length;
     if (frame_length > XBITS_MAX_FRAME_BYTES) {
         xbits_record_drop(exporter, XBITS_DROP_OVERSIZE);
         return NULL;
@@ -320,16 +306,9 @@ static uint8_t *xbits_build_frame(struct xbits_exporter *exporter,
         xbits_record_drop(exporter, XBITS_DROP_QUEUE_FULL);
         return NULL;
     }
-    uint32_t be_meta_length = htonl((uint32_t)meta_length);
     uint32_t be_payload_length = htonl((uint32_t)payload_length);
-    size_t offset = 0;
-    memcpy(frame + offset, &be_meta_length, 4);
-    offset += 4;
-    memcpy(frame + offset, meta, (size_t)meta_length);
-    offset += (size_t)meta_length;
-    memcpy(frame + offset, &be_payload_length, 4);
-    offset += 4;
-    memcpy(frame + offset, payload, payload_length);
+    memcpy(frame, &be_payload_length, 4);
+    memcpy(frame + 4, payload, payload_length);
     *out_length = frame_length;
     return frame;
 }
@@ -365,9 +344,8 @@ static void xbits_flush_nonblocking(struct xbits_exporter *exporter) {
 }
 
 /*
- * Per-flow callback skeleton. TODO(r3): register this callback on the libndpi
- * 6.0 flow detection/treatment path; fill fields from the real flow struct and
- * use the captured packet timestamp for capture_ts.
+ * Per-flow callback skeleton. TODO(impl): register this callback on the libndpi
+ * 6.0 flow detection/treatment path and fill fields from the real flow struct.
  */
 static void xbits_on_flow_callback(struct xbits_exporter *exporter,
                                    const struct xbits_flow_hint *flow,
@@ -394,7 +372,7 @@ static void xbits_on_flow_callback(struct xbits_exporter *exporter,
 
 /*
  * Read-only status socket skeleton (xbits.source_status.v1, mode 0660, gateway
- * UID only, no payload). TODO(r3): implement accept/read-only JSON response.
+ * UID only, no payload). TODO(impl): implement accept/read-only JSON response.
  */
 static int xbits_open_status_socket(const struct xbits_config *config) {
     char directory[XBITS_MAX_PATH];
@@ -468,7 +446,7 @@ int main(int argc, char **argv) {
     sigaction(SIGINT, &action, NULL);
     sigaction(SIGTERM, &action, NULL);
 
-    /* TODO(r3): initialize libndpi 6.0 detection module, open the capture
+    /* TODO(impl): initialize libndpi 6.0 detection module, open the capture
      * source (AF_PACKET/TPACKET_V3 or pcap replay), and register the per-flow
      * callback. The draft only establishes socket/status/counter scaffolding;
      * it must never block capture or fall back to a file/FIFO. */
@@ -476,9 +454,9 @@ int main(int argc, char **argv) {
     exporter.data_fd = xbits_open_unix_socket(exporter.config.data_socket_path, SOCK_STREAM);
 
     while (!g_stop_requested) {
-        /* TODO(r3): blocking capture/detection loop (no busy-wait); call
+        /* TODO(r3 sync): blocking capture/detection loop (no busy-wait); call
          * xbits_on_flow_callback on flow completion/export and flush queue on
-         * periodic timer/heartbeat. */
+         * periodic timer/heartbeat; status socket xbits.source_status.v1. */
         xbits_flush_nonblocking(&exporter);
         struct timespec pause = {.tv_sec = 0, .tv_nsec = 10 * 1000 * 1000};
         nanosleep(&pause, NULL);

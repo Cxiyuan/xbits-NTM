@@ -1,5 +1,5 @@
 // Draft Zeek plugin registration skeleton for xbits-logwriter.
-// TODO(r3): confirm plugin API against the Zeek 9.0.2 installed headers.
+// TODO(impl): confirm plugin API against the Zeek 9.0.2 installed headers.
 #pragma once
 
 #include "zeek/plugin/Plugin.h"

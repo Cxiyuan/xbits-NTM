@@ -8,6 +8,7 @@ package routing
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"regexp"
@@ -16,8 +17,8 @@ import (
 	"sync"
 )
 
-// TODO(r3): draft placeholder size limits (TBD r3: confirm final thresholds
-// from the frozen contract/release-inventory; do not treat as final).
+// r3-confirmed ingress limits: max_payload_bytes=8388608 (8 MiB),
+// max_frame_bytes=33554432 (32 MiB), max_kafka_record_bytes=33554432.
 const (
 	DefaultMaxPayloadBytes = 8388608
 	DefaultMaxFrameBytes   = 33554432
@@ -88,6 +89,9 @@ type Route struct {
 	KnownMajorVersions  []int
 	Restricted          bool
 	QueueLane           string // data or control
+	RetentionClass      string
+	ConsumerRoles       []string
+	DirectAnalystLLM    bool
 }
 
 // ValidationError carries the gateway reject reason labels used by metrics.
@@ -116,14 +120,15 @@ func DefaultRoutes() map[string]Route {
 	add := func(engine, stream string, route Route) {
 		routes[routeKey(engine, stream)] = route
 	}
-	add("suricata", "alert", Route{Topic: "xbits.suri.alert", Priority: PriorityHigh, PayloadEncoding: "json", PayloadSchemaPrefix: "suricata.eve", KnownMajorVersions: []int{8}, QueueLane: "data"})
-	add("suricata", "eve", Route{Topic: "xbits.suri.eve", Priority: PriorityNormal, PayloadEncoding: "json", PayloadSchemaPrefix: "suricata.eve", KnownMajorVersions: []int{8}, QueueLane: "data"})
-	add("zeek", "meta", Route{Topic: "xbits.zeek.meta", Priority: PriorityNormal, PayloadEncoding: "json", PayloadSchemaPrefix: "zeek.json", KnownMajorVersions: []int{9}, QueueLane: "data"})
-	add("zeek", "weird", Route{Topic: "xbits.zeek.meta", Priority: PriorityNormal, PayloadEncoding: "json", PayloadSchemaPrefix: "zeek.json", KnownMajorVersions: []int{9}, QueueLane: "data"})
-	add("zeek", "raw", Route{Topic: "xbits.raw.zeek", Priority: PriorityNormal, PayloadEncoding: "raw_base64", PayloadSchemaPrefix: "zeek.raw", KnownMajorVersions: []int{9}, Restricted: true, QueueLane: "data"})
-	add("ndpi", "hint", Route{Topic: "xbits.ndpi.hint", Priority: PriorityLow, PayloadEncoding: "json", PayloadSchemaPrefix: "ndpi.json", KnownMajorVersions: []int{6}, QueueLane: "data"})
-	add("recorder", "suppress_audit", Route{Topic: "xbits.control", Priority: PriorityHigh, PayloadEncoding: "json", PayloadSchemaPrefix: "xbits.suppress_audit", KnownMajorVersions: []int{1}, QueueLane: "control"})
-	add("gateway", "control_metric", Route{Topic: "xbits.control", Priority: PriorityNormal, PayloadEncoding: "json", PayloadSchemaPrefix: "xbits.control_metric", KnownMajorVersions: []int{1}, QueueLane: "control"})
+	ingestRole := []string{"platform_ingest_service"}
+	add("suricata", "alert", Route{Topic: "xbits.suri.alert", Priority: PriorityHigh, PayloadEncoding: "json", PayloadSchemaPrefix: "suricata.eve", KnownMajorVersions: []int{8}, QueueLane: "data", RetentionClass: "security_event", ConsumerRoles: ingestRole})
+	add("suricata", "eve", Route{Topic: "xbits.suri.eve", Priority: PriorityNormal, PayloadEncoding: "json", PayloadSchemaPrefix: "suricata.eve", KnownMajorVersions: []int{8}, QueueLane: "data", RetentionClass: "metadata_standard", ConsumerRoles: ingestRole})
+	add("zeek", "meta", Route{Topic: "xbits.zeek.meta", Priority: PriorityNormal, PayloadEncoding: "json", PayloadSchemaPrefix: "zeek.json", KnownMajorVersions: []int{9}, QueueLane: "data", RetentionClass: "metadata_standard", ConsumerRoles: ingestRole})
+	add("zeek", "weird", Route{Topic: "xbits.zeek.meta", Priority: PriorityNormal, PayloadEncoding: "json", PayloadSchemaPrefix: "zeek.json", KnownMajorVersions: []int{9}, QueueLane: "data", RetentionClass: "metadata_standard", ConsumerRoles: ingestRole})
+	add("zeek", "raw", Route{Topic: "xbits.raw.zeek", Priority: PriorityNormal, PayloadEncoding: "raw_base64", PayloadSchemaPrefix: "zeek.raw", KnownMajorVersions: []int{9}, Restricted: true, QueueLane: "data", RetentionClass: "raw_credential_log", ConsumerRoles: []string{"platform_analysis_service", "security_admin_via_audited_service"}, DirectAnalystLLM: false})
+	add("ndpi", "hint", Route{Topic: "xbits.ndpi.hint", Priority: PriorityLow, PayloadEncoding: "json", PayloadSchemaPrefix: "ndpi.json", KnownMajorVersions: []int{6}, QueueLane: "data", RetentionClass: "metadata_standard", ConsumerRoles: ingestRole})
+	add("recorder", "suppress_audit", Route{Topic: "xbits.control", Priority: PriorityHigh, PayloadEncoding: "json", PayloadSchemaPrefix: "xbits.suppress_audit", KnownMajorVersions: []int{1}, QueueLane: "control", RetentionClass: "control_audit", ConsumerRoles: []string{"platform_ingest_service", "platform_audit_service"}})
+	add("gateway", "control_metric", Route{Topic: "xbits.control", Priority: PriorityNormal, PayloadEncoding: "json", PayloadSchemaPrefix: "xbits.control_metric", KnownMajorVersions: []int{1}, QueueLane: "control", RetentionClass: "control_audit", ConsumerRoles: []string{"platform_ingest_service", "platform_audit_service"}})
 	return routes
 }
 
@@ -283,12 +288,47 @@ func (t *Table) AllowsTopic(topic string) bool {
 	return ok
 }
 
-// DeriveInstanceID deterministically derives an instance id from the stable
-// tuple when an explicit instance_id is not configured. PID/random values are
-// never used. TODO(r3): confirm the frozen derivation format/prefix.
+// SuricataEVENonAlertTypes is the frozen r3 non-alert EVE type set (17 types)
+// for the eve socket drift guard (set equality; fail-closed on any difference).
+var SuricataEVENonAlertTypes = []string{
+	"anomaly", "dns", "fileinfo", "flow", "ftp", "http", "http2", "ikev2",
+	"kerberos", "mqtt", "pgsql", "quic", "rdp", "smb", "smtp", "ssh", "tls",
+}
+
+// ValidateSuricataEVETypes enforces r3 set equality against the frozen list.
+func ValidateSuricataEVETypes(types []string) error {
+	if len(types) != len(SuricataEVENonAlertTypes) {
+		return fmt.Errorf("suricata eve socket types count=%d want %d", len(types), len(SuricataEVENonAlertTypes))
+	}
+	seen := make(map[string]struct{}, len(types))
+	for _, value := range types {
+		seen[value] = struct{}{}
+	}
+	for _, required := range SuricataEVENonAlertTypes {
+		if _, ok := seen[required]; !ok {
+			return fmt.Errorf("suricata eve socket missing type %q", required)
+		}
+	}
+	if len(seen) != len(SuricataEVENonAlertTypes) {
+		return fmt.Errorf("suricata eve socket has duplicate/unregistered type")
+	}
+	return nil
+}
+
+// DeriveInstanceID deterministically derives the r3 instance id:
+// inst_<first16 hex SHA-256(UTF-8 JCS({"schema":"xbits.instance.v1",
+// "probe_id":...,"iface":...,"engine":...,"stream":...}))>.
+// JCS sorts object keys by UTF-16 code units; all keys are ASCII so canonical
+// key order is engine, iface, probe_id, schema, stream.
 func DeriveInstanceID(probeID, iface, engine, stream string) string {
-	sum := sha256.Sum256([]byte(strings.Join([]string{probeID, iface, engine, stream}, "\x00")))
-	return fmt.Sprintf("derived-%s-%s", engine, hex.EncodeToString(sum[:8]))
+	quote := func(value string) string {
+		encoded, _ := json.Marshal(value)
+		return string(encoded)
+	}
+	canonical := fmt.Sprintf(`{"engine":%s,"iface":%s,"probe_id":%s,"schema":"xbits.instance.v1","stream":%s}`,
+		quote(engine), quote(iface), quote(probeID), quote(stream))
+	sum := sha256.Sum256([]byte(canonical))
+	return "inst_" + hex.EncodeToString(sum[:8])
 }
 
 // ErrNoBinding is returned by helper lookups requiring a binding.
