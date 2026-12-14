@@ -5,7 +5,6 @@ import type { components, operations } from './openapi';
  * here invents a field; every type points at `src/api/openapi.d.ts`, which is
  * generated from `poc/capture-gateway/api/openapi.yaml`.
  */
-export type UiOverview = components['schemas']['UiOverview'];
 export type CaptureSnapshot =
   operations['getCapture']['responses'][200]['content']['application/json'];
 export type CaptureStatus = components['schemas']['CaptureStatus'];
@@ -39,7 +38,6 @@ export interface RecordingList {
 
 /** Read-only endpoints the P1 pages can call today. */
 export const API_PATHS = Object.freeze({
-  overview: '/v1/ui/overview',
   capture: '/v1/capture',
   capabilities: '/v1/capture/capabilities',
   appliedConfig: '/v1/config/applied',

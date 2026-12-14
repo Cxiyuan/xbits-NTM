@@ -10,7 +10,6 @@ import {
   type Metrics,
   type RecordingList,
   type RecordingStatus,
-  type UiOverview,
 } from './types';
 import { usePollingQuery, type PollingQueryResult } from './usePollingQuery';
 
@@ -25,20 +24,6 @@ export function hasActiveRecordings(data: RecordingList | undefined): boolean {
   );
 }
 
-export function useOverview(): PollingQueryResult<UiOverview> {
-  return usePollingQuery<UiOverview>(
-    ['ui', 'overview'],
-    API_PATHS.overview,
-    POLL_INTERVAL_MS.overview,
-  );
-}
-
-/**
- * Individual capture/service snapshot. The frozen contract also declares an
- * aggregate `/v1/ui/overview`, but the gateway does not register that route;
- * the overview page therefore composes this endpoint with the other named
- * sources and degrades section by section.
- */
 export function useCaptureStatus(): PollingQueryResult<CaptureSnapshot> {
   return usePollingQuery<CaptureSnapshot>(
     ['capture', 'status'],
