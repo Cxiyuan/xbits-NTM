@@ -1,0 +1,4 @@
+# Synthetic rule identities used only to prove mapping, never joint acceptance.
+alert tcp any any -> any 443 (msg:"ET TEST TLS alert"; sid:2000001; rev:3;)
+alert tcp any any -> any 444 (msg:"ET TEST silent producer"; sid:2000003; rev:1; flowbits:noalert;)
+drop tcp any any -> any 443 (msg:"ET TEST drop"; sid:2000002; rev:1;)
