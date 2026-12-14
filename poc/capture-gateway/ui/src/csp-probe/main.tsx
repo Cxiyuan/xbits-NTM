@@ -2,7 +2,7 @@ import '@arco-design/web-react/es/_util/react-19-adapter';
 import '@arco-design/web-react/dist/css/arco.css';
 import '../styles.css';
 import './probe.css';
-import { StrictMode, useState, type ReactNode } from 'react';
+import { StrictMode, useLayoutEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import {
   Button,
@@ -17,7 +17,6 @@ import {
   Popconfirm,
   Select,
   Tooltip,
-  type TableProps,
 } from '@arco-design/web-react';
 import { DataTable } from '../components/DataTable';
 import type { DataTableColumn } from '../components/DataTable';
@@ -212,28 +211,26 @@ const TABLE_COLUMNS: DataTableColumn<TableRow>[] = TABLE_PROBE.columns.map(
     title: column.title,
     width: column.width,
     fixed: column.key === TABLE_PROBE.fixedRightColumnKey ? 'right' : undefined,
-    // Test ids are attached here so the strict-CSP test can locate header
-    // cells without relying on a component class name. Body cells are located
-    // by their position inside the row, which is in column order.
-    onHeaderCell: () => ({ 'data-testid': `table-header-${column.key}` }),
   }),
 );
 
-// The virtualized body is the scroll container; pass a test id through the
-// virtual-list props so the test can scroll it without a class selector.
-const TABLE_VIRTUAL_LIST_PROPS = {
-  'data-testid': 'table-body-scroll',
-  // Arco's virtual list renders all items at or below 100 by default; the PoC
-  // page holds 50 rows per page and still requires a windowed body.
-  threshold: 1,
-} as unknown as TableProps<TableRow>['virtualListProps'];
-
-function TableHeaderScroll(props: { className?: string; children?: ReactNode }) {
-  return (
-    <div className={props.className} data-testid="table-header-scroll">
-      {props.children}
-    </div>
-  );
+/**
+ * The formal `DataTable` emits `data-testid="dt-header-<key>"` on header cells
+ * and `data-testid="dt-row"`/`data-row-key` on rows. The virtual body and the
+ * header scroll wrapper are internal, so this probe wrapper locates them by
+ * structure inside its own subtree and owns their test ids. It never selects a
+ * component class name and the formal component has no probe-only props.
+ */
+function tagTableScrollNodes(root: HTMLDivElement): void {
+  const headerTable = root.querySelector('thead')?.closest('table') ?? null;
+  const headerScroll = headerTable?.parentElement ?? null;
+  const bodyScroll = headerScroll?.nextElementSibling ?? null;
+  if (headerScroll instanceof HTMLElement) {
+    headerScroll.setAttribute('data-testid', 'table-header-scroll');
+  }
+  if (bodyScroll instanceof HTMLElement) {
+    bodyScroll.setAttribute('data-testid', 'table-body-scroll');
+  }
 }
 
 /**
@@ -245,6 +242,15 @@ function TableHeaderScroll(props: { className?: string; children?: ReactNode }) 
 function TableProbe() {
   const [selectedRowKeys, setSelectedRowKeys] = useState<string[]>([]);
   const [currentPage, setCurrentPage] = useState(1);
+  const tableRootRef = useRef<HTMLDivElement | null>(null);
+
+  // Tag the internal scroll nodes on every render so the ids survive any
+  // pagination or virtualization re-render.
+  useLayoutEffect(() => {
+    if (tableRootRef.current !== null) {
+      tagTableScrollNodes(tableRootRef.current);
+    }
+  });
 
   return (
     <section className="csp-probe__table-section" data-testid="table-section">
@@ -252,7 +258,11 @@ function TableProbe() {
         <span data-testid="selected-count">{selectedRowKeys.length}</span>
         <span data-testid="selected-keys">{JSON.stringify(selectedRowKeys)}</span>
       </div>
-      <div className="csp-probe__table" data-testid="table-probe">
+      <div
+        className="csp-probe__table"
+        data-testid="table-probe"
+        ref={tableRootRef}
+      >
         <DataTable<TableRow>
           rowKey="id"
           columns={TABLE_COLUMNS}
@@ -274,12 +284,6 @@ function TableProbe() {
               setSelectedRowKeys([]);
             },
           }}
-          components={{ header: { wrapper: TableHeaderScroll } }}
-          virtualListProps={TABLE_VIRTUAL_LIST_PROPS}
-          onRow={(record) => ({
-            'data-testid': 'table-row',
-            'data-row-id': record.id,
-          })}
         />
       </div>
     </section>

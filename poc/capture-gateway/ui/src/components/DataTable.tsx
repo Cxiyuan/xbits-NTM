@@ -16,11 +16,6 @@ export interface DataTableColumn<T> {
   /** Pin the column to an edge while the body scrolls. */
   readonly fixed?: 'left' | 'right';
   readonly align?: 'left' | 'center' | 'right';
-  /**
-   * Test-only header cell hook. The strict-CSP probe attaches `data-testid`
-   * here so the browser test never selects a component class name.
-   */
-  readonly onHeaderCell?: () => Record<string, unknown>;
 }
 
 /** Controlled selection state. Keys are owned by the caller. */
@@ -52,14 +47,6 @@ export interface DataTableProps<T> {
   readonly rowSelection?: DataTableRowSelection;
   readonly virtualized?: boolean;
   readonly scroll?: { readonly x?: number | string; readonly y?: number | string };
-  /**
-   * Probe-only pass-throughs. The strict-CSP table proof needs the header
-   * wrapper, the virtual scroll container and per-row test ids; production
-   * pages do not set these.
-   */
-  readonly components?: TableProps<T>['components'];
-  readonly onRow?: TableProps<T>['onRow'];
-  readonly virtualListProps?: TableProps<T>['virtualListProps'];
 }
 
 function errorText(error: ApiError | Error | string): string {
@@ -71,6 +58,24 @@ function errorText(error: ApiError | Error | string): string {
     return `${error.code}: ${error.message}${request}`;
   }
   return error.message.length > 0 ? error.message : error.name;
+}
+
+/** Stable key for a column, mirroring Arco's own fallback order. */
+function columnKeyFor<T>(column: DataTableColumn<T>, index: number): string | number {
+  return column.key ?? column.dataIndex ?? index;
+}
+
+/** Stable row identifier, mirroring Arco's `rowKey` contract. */
+function rowKeyFor<T>(
+  record: T,
+  rowKey: DataTableProps<T>['rowKey'],
+  index: number,
+): string {
+  if (typeof rowKey === 'function') {
+    return String(rowKey(record));
+  }
+  const value = (record as Record<string, unknown>)[String(rowKey ?? 'key')];
+  return value === undefined || value === null ? String(index) : String(value);
 }
 
 /**
@@ -89,9 +94,6 @@ export function DataTable<T>({
   rowSelection,
   virtualized = false,
   scroll,
-  components,
-  onRow,
-  virtualListProps,
 }: DataTableProps<T>) {
   if (error !== null && error !== undefined) {
     return (
@@ -130,7 +132,14 @@ export function DataTable<T>({
     );
   }
 
-  const tableColumns = columns as unknown as TableProps<T>['columns'];
+  const tableColumns = columns.map((column, index) => {
+    const key = columnKeyFor(column, index);
+    return {
+      ...column,
+      key,
+      onHeaderCell: () => ({ 'data-testid': `dt-header-${String(key)}` }),
+    };
+  }) as unknown as TableProps<T>['columns'];
   const tablePagination: TableProps<T>['pagination'] =
     pagination === undefined
       ? false
@@ -165,9 +174,11 @@ export function DataTable<T>({
       rowSelection={tableRowSelection}
       virtualized={virtualized}
       scroll={scroll}
-      components={components}
-      onRow={onRow}
-      virtualListProps={virtualListProps}
+      virtualListProps={{ threshold: 1 }}
+      onRow={(record, index) => ({
+        'data-testid': 'dt-row',
+        'data-row-key': rowKeyFor(record, rowKey, index),
+      })}
     />
   );
 }

@@ -1,6 +1,10 @@
 import { describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen } from '@testing-library/react';
-import { DataTable, type DataTableColumn } from './DataTable';
+import {
+  DataTable,
+  type DataTableColumn,
+  type DataTableProps,
+} from './DataTable';
 import { ApiError } from '../api/errors';
 
 interface Row {
@@ -107,5 +111,49 @@ describe('DataTable pagination and selection', () => {
     );
 
     expect(container.querySelectorAll('style')).toHaveLength(0);
+  });
+});
+
+describe('DataTable public API', () => {
+  it('emits stable header and row attributes derived from the data', () => {
+    render(<DataTable columns={COLUMNS} data={ROWS} rowKey="id" />);
+
+    expect(screen.getByTestId('dt-header-name')).toHaveTextContent('名称');
+    expect(
+      screen.getAllByTestId('dt-row').map((row) => row.getAttribute('data-row-key')),
+    ).toEqual(['row-1', 'row-2']);
+  });
+
+  it('does not accept the removed probe-only members at compile time', () => {
+    const columns = COLUMNS;
+    const data = ROWS;
+
+    const withComponents: DataTableProps<Row> = {
+      columns,
+      data,
+      // @ts-expect-error DataTableProps.components was removed
+      components: {},
+    };
+    const withOnRow: DataTableProps<Row> = {
+      columns,
+      data,
+      // @ts-expect-error DataTableProps.onRow was removed
+      onRow: () => ({}),
+    };
+    const withVirtualListProps: DataTableProps<Row> = {
+      columns,
+      data,
+      // @ts-expect-error DataTableProps.virtualListProps was removed
+      virtualListProps: {},
+    };
+    const withHeaderCell: DataTableColumn<Row> = {
+      title: '名称',
+      // @ts-expect-error DataTableColumn.onHeaderCell was removed
+      onHeaderCell: () => ({}),
+    };
+
+    expect(
+      [withComponents, withOnRow, withVirtualListProps, withHeaderCell],
+    ).toHaveLength(4);
   });
 });

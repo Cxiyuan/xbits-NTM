@@ -1088,8 +1088,8 @@ async function waitForFirstMountedRowChange(page, previousRowId) {
   await page
     .waitForFunction(
       (previousId) => {
-        const row = document.querySelector('[data-testid="table-row"]');
-        return row !== null && row.getAttribute('data-row-id') !== previousId;
+        const row = document.querySelector('[data-testid="dt-row"]');
+        return row !== null && row.getAttribute('data-row-key') !== previousId;
       },
       { timeout: 15_000 },
       previousRowId,
@@ -1125,10 +1125,10 @@ async function readTableProbe(page) {
       }
       const headerScroll = document.querySelector('[data-testid="table-header-scroll"]');
       const headers = columns.map((column) => {
-        const element = document.querySelector(`[data-testid="table-header-${column.key}"]`);
+        const element = document.querySelector(`[data-testid="dt-header-${column.key}"]`);
         return element === null ? null : { key: column.key, ...rectOf(element) };
       });
-      const rows = [...document.querySelectorAll('[data-testid="table-row"]')].map((row) => {
+      const rows = [...document.querySelectorAll('[data-testid="dt-row"]')].map((row) => {
         const cells = [...row.children].map((cell) => ({
           ...rectOf(cell),
           text: (cell.textContent ?? '').trim(),
@@ -1136,7 +1136,7 @@ async function readTableProbe(page) {
         }));
         const dataCells = cells.slice(1);
         return {
-          id: row.getAttribute('data-row-id'),
+          id: row.getAttribute('data-row-key'),
           ...rectOf(row),
           cells,
           dataCells,
@@ -1350,9 +1350,9 @@ function assertTableCheckpoint(label, state) {
 
 async function readSelectionState(page) {
   return page.evaluate(() => {
-    const checkedRows = [...document.querySelectorAll('[data-testid="table-row"]')]
+    const checkedRows = [...document.querySelectorAll('[data-testid="dt-row"]')]
       .filter((row) => row.querySelector('input[type="checkbox"]')?.checked)
-      .map((row) => row.getAttribute('data-row-id'));
+      .map((row) => row.getAttribute('data-row-key'));
     const keysText =
       document.querySelector('[data-testid="selected-keys"]')?.textContent ?? '[]';
     const countText =
@@ -1369,7 +1369,9 @@ async function readSelectionState(page) {
 
 async function clickRowCheckbox(page, rowId) {
   const clicked = await page.evaluate((targetRowId) => {
-    const row = document.querySelector(`[data-row-id="${targetRowId}"]`);
+    const row = document.querySelector(
+      `[data-testid="dt-row"][data-row-key="${targetRowId}"]`,
+    );
     const checkbox = row?.querySelector('input[type="checkbox"]');
     if (!(checkbox instanceof HTMLInputElement)) {
       return false;
@@ -2168,62 +2170,46 @@ async function main() {
           props: [
             {
               name: 'columns',
-              type: "TableProps<T>['columns']",
+              type: "DataTableProps<T>['columns']",
               default: '—',
               required: true,
             },
-            { name: 'data', type: "TableProps<T>['data']", default: '—', required: true },
             {
-              name: 'rowSelection',
-              type: "TableProps<T>['rowSelection']",
-              default: 'undefined',
-              required: false,
-            },
-            {
-              name: 'pagination',
-              type: "TableProps<T>['pagination']",
-              default: 'undefined',
-              required: false,
-            },
-            {
-              name: 'virtualized',
-              type: "TableProps<T>['virtualized']",
-              default: 'false',
-              required: false,
-            },
-            {
-              name: 'scroll',
-              type: "TableProps<T>['scroll']",
-              default: 'undefined',
-              required: false,
-            },
-            {
-              name: 'fixedColumns',
-              type: '{ left?: string[]; right?: string[] }',
-              default: 'undefined',
-              required: false,
+              name: 'data',
+              type: "DataTableProps<T>['data']",
+              default: '—',
+              required: true,
             },
             {
               name: 'rowKey',
-              type: "TableProps<T>['rowKey']",
+              type: "DataTableProps<T>['rowKey']",
               default: "'key'",
               required: false,
             },
+            { name: 'loading', type: 'boolean', default: 'false', required: false },
             {
-              name: 'onRow',
-              type: "TableProps<T>['onRow']",
+              name: 'error',
+              type: 'ApiError | Error | string | null',
+              default: 'null',
+              required: false,
+            },
+            { name: 'empty', type: 'ReactNode', default: '暂无数据', required: false },
+            {
+              name: 'pagination',
+              type: 'DataTablePagination',
               default: 'undefined',
               required: false,
             },
             {
-              name: 'components',
-              type: "TableProps<T>['components']",
+              name: 'rowSelection',
+              type: 'DataTableRowSelection',
               default: 'undefined',
               required: false,
             },
+            { name: 'virtualized', type: 'boolean', default: 'false', required: false },
             {
-              name: 'virtualListProps',
-              type: "TableProps<T>['virtualListProps']",
+              name: 'scroll',
+              type: '{ x?: number | string; y?: number | string }',
               default: 'undefined',
               required: false,
             },
@@ -2248,7 +2234,7 @@ async function main() {
 
         await probePage.waitForSelector('[data-testid="table-probe"]', { timeout: 15_000 });
         await probePage.waitForFunction(
-          () => document.querySelectorAll('[data-testid="table-row"]').length > 0,
+          () => document.querySelectorAll('[data-testid="dt-row"]').length > 0,
           { timeout: 15_000 },
         );
         await sleep(300);
@@ -2538,8 +2524,8 @@ async function main() {
             await probePage
               .waitForFunction(
                 (expectedFirst) => {
-                  const row = document.querySelector('[data-testid="table-row"]');
-                  return row?.getAttribute('data-row-id') === expectedFirst;
+                  const row = document.querySelector('[data-testid="dt-row"]');
+                  return row?.getAttribute('data-row-key') === expectedFirst;
                 },
                 { timeout: 15_000 },
                 pageTwo.first,
