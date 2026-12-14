@@ -1,0 +1,65 @@
+# 三引擎接入说明（本地源码构建，无 connector）
+
+**第一段，先消除误解：没有 connector 要等。** 三路引擎各自开自己的 `AF_PACKET` socket 读 `poc1`，内核为每个 socket 复制一份完整流量，所以每路天然拿到全量。网关**不投递**流量、**不做 fd 移交**、**不要求引擎加入网关的 fanout 组**（网关组 id `99/23/24` 只有 1 个成员，引擎若复用同组会被 hash 摊薄成约 1/N，这是错的接法）。gateway 侧只需知道引擎二进制路径和启动参数，用来启停与取数。
+
+## 1. 构建与安装（在 172.16.196.77 本地执行，root）
+
+> **注意：`poc/capture-gateway/deploy/images.json` 与 `poc/capture-gateway/deploy/docker-compose.engines.yml` 仍是 GHCR 容器形态，已作废（owner 改为本地源码构建）。不要照这两份文件 `docker pull`；它们会在 P1 的 commit 里整体换成 `xbits-*` 本地布局，本页才是当前口径。**
+
+| 引擎 | 脚本 | 源码与固定值 | 安装路径 | 软链 |
+|---|---|---|---|---|
+| Suricata 8.0.8 | `poc/capture-gateway/scripts/build/build-suricata.sh` | `https://www.openinfosecfoundation.org/download/suricata-8.0.8.tar.gz`，sha256 `bb56bbaeb4da81b4c90e61148f93b789ea924412207388bc9cba0a7ac6a24a8f`，44606480 B，顶层目录 `suricata-8.0.8/` | `/opt/xbits/suricata/` | `/opt/xbits/bin/xbits-suricata` |
+| Zeek 9.0.1 | `poc/capture-gateway/scripts/build/build-zeek.sh` | `https://github.com/zeek/zeek/releases/download/v9.0.1/zeek-9.0.1.tar.gz`，sha256 `fbee2eb5ee6ebd64ef0db830fbb9fa1d702d58807643c719e8338a59329197f2`，101149818 B，顶层目录 `zeek-9.0.1/`，包内 `VERSION`=9.0.1（二次断言） | `/opt/xbits/zeek/` | `/opt/xbits/bin/xbits-zeek` |
+| nDPI 6.0.0 | `poc/capture-gateway/scripts/build/build-ndpi.sh` | `https://github.com/ntop/nDPI/archive/refs/tags/6.0.tar.gz`，sha256 `21fc40cab5505942c0b21d9bbaf73e9adf8162ddfe782e4cd072cab855a2eda9`（48649618 B）与 tag commit `1a5293396337f9a72dfee1fa070b2c4b0a0a3aaf` **双校验**；`configure.ac` 为 `AC_INIT([libndpi],[6.0.0])` | `/opt/xbits/ndpi/` | `/opt/xbits/bin/xbits-ndpiReader` |
+
+三个 sha256 的获取方式：**2026-12-13 从各自官方发布地址下载后计算**（Suricata 与 Zeek 由 PM 实测提供，nDPI 由本地实测）；值同时写在脚本顶部注释与常量里，每次构建重新校验 sha256 与字节数，不符即失败。
+
+每个脚本的行为固定为：`preflight`（打印缺什么）→ 下载/校验 sha256（ZEEK/SURICATA 未钉死则直接失败）→ `configure`/`make`（参数写在脚本里）→ 安装到 `/opt/xbits/<engine>` → 软链到 `/opt/xbits/bin/xbits-*` → **版本断言**（`8.0.8` / `9.0.1` / `6.0.0`）→ 写构建记录 `/var/lib/xbits/build-records/<engine>-<version>.json`（含源码 sha256、configure 参数、gcc/rustc/cargo/bison/flex/cmake 版本、`ldd`、产物 sha256）。
+
+- nDPI 版本口径：源码 tag 是 `6.0`，`configure.ac` 是 `AC_INIT([libndpi],[6.0.0])`，构建出的 `xbits-ndpiReader --version` 打印 `6.0.0` 即为满足 "nDPI 6.0.0"。
+- Zeek/Suricata 的 tarball sha256 默认是占位全零，脚本会拒绝构建并打印实测 sha256，避免"没钉死也能编"。
+- /var/log/xbits 由脚本创建，权限 root 可写。
+
+## 2. 启动（三路各一条，直接抄）
+
+```sh
+# Suricata：需要 CAP_NET_RAW + CAP_NET_ADMIN；日志 /var/log/xbits/suricata
+/opt/xbits/bin/xbits-suricata -i poc1 \
+  --set app-layer.protocols.tls.enabled=no \
+  --set outputs.1.eve-log.enabled=yes \
+  --set default-log-dir=/var/log/xbits/suricata
+
+# Zeek：需要 CAP_NET_RAW；日志 /var/log/xbits/zeek
+cd /var/log/xbits/zeek && /opt/xbits/bin/xbits-zeek -i poc1 local
+
+# nDPI：需要 CAP_NET_RAW；CSV 输出到 /var/log/xbits/ndpi
+/opt/xbits/bin/xbits-ndpiReader -i poc1 -q -C /var/log/xbits/ndpi/flows.csv
+```
+
+- 生产路径不需要 `--network host` 之类（是本地进程，不是容器）；若用 systemd 托管，unit 里给 `AmbientCapabilities=CAP_NET_RAW CAP_NET_ADMIN`。
+- 三路互不共享 socket，也**不要**复用网关的 fanout 组 id。
+
+### fanout id 的内核语义（这条最容易踩）
+
+- **同接口 + 同 id + 同 mode**：`PACKET_FANOUT` **不报错**，而是**静默加入同一组**，流量按 hash 在进程间摊薄——两个进程都活着、各拿一部分，"每路全量"就会莫名其妙不过，且日志里什么都没有。
+- **不同接口 + 同 id**（或同 id 不同 mode）：`setsockopt` 返回 **EINVAL**。
+- 因此：唯一 id 必须由部署/测试脚本保证（`p0-functional-check.sh` 每次运行探测 4 个空闲 id）；手工起第二个 gateway 不要复用 99/23/24/25 或 199/123/124/125。实例锁属于 P1（见 `deploy/known-deviations.md`）。
+
+## 3. 取数（引擎侧自证，与网关侧分栏）
+
+| 引擎 | 命令 | 期望 |
+|---|---|---|
+| Suricata | `grep -E 'capture.kernel_packets|decoder.pkts' /var/log/xbits/suricata/stats.log \| tail -2`；`grep -c '"event_type":"flow"' /var/log/xbits/suricata/eve.json` | ≈ N，且无 `capture.kernel_drops` |
+| Zeek | `wc -l /var/log/xbits/zeek/conn.log`；`cat /var/log/xbits/zeek/capture_loss.log` | ≈ N；`capture_loss.log` 为空 |
+| nDPI | `tail -5` ndpiReader 结束统计；`wc -l /var/log/xbits/ndpi/flows.csv` | 处理包数 ≈ N，flow 行数 > 0 |
+
+"网关 `/v1/metrics` 全量" ≠ "引擎收到全量"：两者各自给数，不得互相替代（详见 `fanout-三路接入说明.md` 第 5.1 节）。
+
+## 4. 不可复现边界（必须写进验收报告）
+
+本地源码构建**不保证字节级可复现**（编译器/链接器/库版本差异）。可复现的是：**版本 + 源码 sha256（+ nDPI 的 tag commit）+ 构建脚本 + 工具链版本**。产物 `binary_sha256` 只作为"这一台机器上构建的这一份"的指纹，不得当作跨机器一致性的证据，也不得写进发布物承诺。
+
+## 5. 与网关的关系（P1 现状）
+
+- 网关当前仍为三个 feed 各开一个 socket 并交给进程内 mock 消费者；**P1 会移除生产路径上的 mock**，改为"引擎自开 socket + 网关只做启停/取数/对账"。
+- 在那之前，第 4 项验收请按"网关侧"和"引擎侧"两栏分别记录，引擎侧用第 3 节的命令取数。

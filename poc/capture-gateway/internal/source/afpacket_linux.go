@@ -95,7 +95,18 @@ func openAFPacket(ctx context.Context, request OpenRequest, ringMiB int, retire 
 	fanout := (packetFanoutHash << 16) | request.FanoutID
 	if err := syscall.SetsockoptInt(fd, syscall.SOL_PACKET, packetFanout, fanout); err != nil {
 		cleanup()
-		return nil, fmt.Errorf("af_packet fanout_id %d: %w", request.FanoutID, err)
+		// PACKET_FANOUT ids are unique per network namespace and type: an id
+		// already held by another process makes this call fail with EINVAL even
+		// on a different interface. Say so instead of leaving a bare errno.
+		if errors.Is(err, syscall.EINVAL) {
+			// Same id + same mode on the *same* interface silently joins the
+			// group (traffic is hash-split between the processes); the same id
+			// on another interface, or with a different mode, is rejected with
+			// EINVAL. Both mean "this id is taken", so say which id on which
+			// interface, and point at the two ways out.
+			return nil, fmt.Errorf("af_packet fanout: iface=%s id=%d mode=hash opt=PACKET_FANOUT errno=EINVAL (%s): the id is already held in this network namespace; on the same interface this program would silently share the group and split traffic, so refuse to start - use a unique id (the QA script allocates free ids) or stop the other instance", request.Interface, request.FanoutID, err)
+		}
+		return nil, fmt.Errorf("af_packet fanout_id %d (mode hash, opt PACKET_FANOUT): %w", request.FanoutID, err)
 	}
 	req := tpacketReq3{
 		BlockSize: blockSize,

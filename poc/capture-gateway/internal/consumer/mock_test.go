@@ -24,33 +24,44 @@ func readyFeed(t *testing.T, capacity int) *feed.Feed {
 	return item
 }
 
-func TestConsumerTracksSequenceGapsAndDuplicates(t *testing.T) {
-	item := readyFeed(t, 8)
-	c, err := New(item, Options{})
+func TestConsumerOnlyCountsIngestedFrames(t *testing.T) {
+	item, err := feed.New("suricata", 8)
 	if err != nil {
-		t.Fatalf("new consumer: %v", err)
+		t.Fatalf("feed: %v", err)
 	}
-	now := time.Now()
-	for _, sequence := range []uint64{0, 2, 3, 3} {
-		if err := item.Offer(feed.Frame{Sequence: sequence, Timestamp: now}); err != nil {
+	if err := item.Start(); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	if err := item.Ready(); err != nil {
+		t.Fatalf("ready: %v", err)
+	}
+	consumer, err := New(item, Options{})
+	if err != nil {
+		t.Fatalf("consumer: %v", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go consumer.Run(ctx)
+	for _, sequence := range []uint64{1, 2, 4} {
+		if err := item.Offer(feed.Frame{Timestamp: time.Now().UTC(), Sequence: sequence}); err != nil {
 			t.Fatalf("offer %d: %v", sequence, err)
 		}
 	}
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan struct{})
-	go func() {
-		c.Run(ctx)
-		close(done)
-	}()
 	deadline := time.Now().Add(time.Second)
-	for c.Snapshot().Ingested < 4 && time.Now().Before(deadline) {
-		time.Sleep(time.Millisecond)
+	for {
+		if stats := consumer.Snapshot(); stats.Ingested == 3 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("consumer did not ingest three frames: %+v", consumer.Snapshot())
+		}
+		time.Sleep(2 * time.Millisecond)
 	}
-	cancel()
-	<-done
-	stats := c.Snapshot()
-	if stats.Ingested != 4 || stats.Missing != 1 || stats.Duplicate != 1 || stats.Gaps != 1 {
-		t.Fatalf("stats = %+v", stats)
+	stats := consumer.Snapshot()
+	// Continuity moved to the feed: the consumer must not fabricate gaps or
+	// duplicates from sequence jumps.
+	if stats.Missing != 0 || stats.Duplicate != 0 || stats.Gaps != 0 {
+		t.Fatalf("consumer invented continuity data: %+v", stats)
 	}
 }
 

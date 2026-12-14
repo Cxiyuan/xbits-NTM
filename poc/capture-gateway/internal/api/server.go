@@ -15,6 +15,8 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -22,6 +24,8 @@ import (
 	"github.com/Cxiyuan/xbits-NTM/poc/capture-gateway/internal/config"
 	"github.com/Cxiyuan/xbits-NTM/poc/capture-gateway/internal/filter"
 	"github.com/Cxiyuan/xbits-NTM/poc/capture-gateway/internal/gateway"
+	"github.com/Cxiyuan/xbits-NTM/poc/capture-gateway/internal/logring"
+	"github.com/Cxiyuan/xbits-NTM/poc/capture-gateway/internal/recording"
 )
 
 const maxFilterBody = 1 << 20
@@ -32,7 +36,14 @@ type Backend interface {
 	DesiredConfig() config.DesiredConfig
 	Metrics() gateway.MetricsView
 	ApplyFilter(context.Context, string, filter.Spec) (gateway.FilterStatus, error)
+	GetFilter(string) (gateway.FilterStatus, bool)
+	GetFilterDetail(string) (gateway.FilterStatus, filter.Spec, bool)
 	ListFilters() []gateway.FilterStatus
+	ListRecordings() []gateway.RecordingStatus
+	StartRecording(context.Context, string, *filter.Spec, recording.Limits) (gateway.RecordingStatus, error)
+	StopRecording(string) (gateway.RecordingStatus, error)
+	RecordingArtifact(string) (path string, sha256 string, ok bool)
+	Logs(sinceSeq uint64, severity, component string, limit int) ([]logring.Entry, *uint64)
 }
 
 type Server struct {
@@ -42,6 +53,17 @@ type Server struct {
 
 	idempotencyMu sync.Mutex
 	idempotency   map[string]idempotentResponse
+
+	ticketMu sync.Mutex
+	tickets  map[string]downloadTicket
+}
+
+// downloadTicket is a single-use, short-lived authorization to read one
+// recording artifact. It never appears in a URL or a log line.
+type downloadTicket struct {
+	recordingID string
+	expiresAt   time.Time
+	used        bool
 }
 
 type idempotentResponse struct {
@@ -71,6 +93,7 @@ func New(backend Backend, authToken string) *Server {
 		token:       []byte(authToken),
 		mux:         http.NewServeMux(),
 		idempotency: make(map[string]idempotentResponse),
+		tickets:     make(map[string]downloadTicket),
 	}
 	server.routes()
 	return server
@@ -85,7 +108,13 @@ func (s *Server) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
 	writer.Header().Set("X-Request-ID", requestID)
 	writer.Header().Set("Cache-Control", "no-store")
 
-	if strings.HasPrefix(request.URL.Path, "/v1/") && len(s.token) > 0 {
+	// The artifact endpoint is authorised by its single-use ticket, matching the
+	// frozen contract's artifactTicket security scheme; it must not also demand
+	// the management bearer token.
+	artifactDownload := request.Method == http.MethodGet &&
+		strings.HasSuffix(request.URL.Path, "/artifact") &&
+		request.Header.Get("Artifact-Ticket") != ""
+	if strings.HasPrefix(request.URL.Path, "/v1/") && len(s.token) > 0 && !artifactDownload {
 		header := request.Header.Get("Authorization")
 		provided := strings.TrimPrefix(header, "Bearer ")
 		if provided == header || subtle.ConstantTimeCompare([]byte(provided), s.token) != 1 {
@@ -107,10 +136,15 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /v1/feeds/{id}", s.feed)
 	s.mux.HandleFunc("POST /v1/feeds/{id}/restart", s.restartFeed)
 	s.mux.HandleFunc("GET /v1/filters", s.filters)
+	s.mux.HandleFunc("GET /v1/filters/{id}", s.filter)
 	s.mux.HandleFunc("PUT /v1/filters/{id}", s.putFilter)
 	s.mux.HandleFunc("GET /v1/recordings", s.recordings)
 	s.mux.HandleFunc("POST /v1/recordings", s.startRecording)
 	s.mux.HandleFunc("GET /v1/recordings/{id}", s.recording)
+	s.mux.HandleFunc("POST /v1/recordings/{id}/stop", s.stopRecording)
+	s.mux.HandleFunc("POST /v1/recordings/{id}/download-ticket", s.downloadTicket)
+	s.mux.HandleFunc("GET /v1/recordings/{id}/artifact", s.downloadArtifact)
+	s.mux.HandleFunc("GET /v1/logs", s.logs)
 	s.mux.HandleFunc("GET /v1/metrics", s.metrics)
 }
 
@@ -189,6 +223,23 @@ func (s *Server) filters(writer http.ResponseWriter, _ *http.Request) {
 	writeJSON(writer, http.StatusOK, itemsResponse[gateway.FilterStatus]{Items: s.backend.ListFilters()})
 }
 
+// filterDetail is the GET shape: FilterStatus plus the structured spec, matching
+// the contract's FilterDetail. PUT keeps returning FilterStatus without spec.
+type filterDetail struct {
+	gateway.FilterStatus
+	Spec filter.Spec `json:"spec"`
+}
+
+func (s *Server) filter(writer http.ResponseWriter, request *http.Request) {
+	id := request.PathValue("id")
+	item, spec, exists := s.backend.GetFilterDetail(id)
+	if !exists {
+		writeError(writer, request, request.Header.Get("X-Request-ID"), http.StatusNotFound, "filter_not_found", "filter does not exist")
+		return
+	}
+	writeJSON(writer, http.StatusOK, filterDetail{FilterStatus: item, Spec: spec})
+}
+
 func (s *Server) putFilter(writer http.ResponseWriter, request *http.Request) {
 	if !s.requireIdempotency(writer, request) {
 		return
@@ -235,18 +286,188 @@ func (s *Server) putFilter(writer http.ResponseWriter, request *http.Request) {
 }
 
 func (s *Server) recordings(writer http.ResponseWriter, _ *http.Request) {
-	writeJSON(writer, http.StatusOK, itemsResponse[gateway.RecordingStatus]{Items: s.backend.Status().Recordings})
+	writeJSON(writer, http.StatusOK, itemsResponse[gateway.RecordingStatus]{Items: s.backend.ListRecordings()})
+}
+
+// recordingRequest mirrors the frozen RecordingRequest contract: a structured
+// filter plus triggered-recording limits.
+type recordingRequest struct {
+	Filter *filter.Spec      `json:"filter"`
+	Limits *recording.Limits `json:"limits"`
 }
 
 func (s *Server) startRecording(writer http.ResponseWriter, request *http.Request) {
 	if !s.requireIdempotency(writer, request) {
 		return
 	}
-	writeError(writer, request, request.Header.Get("X-Request-ID"), http.StatusNotImplemented, "recorder_unavailable", "temporary recording is not implemented in P0")
+	body, err := io.ReadAll(http.MaxBytesReader(writer, request.Body, maxFilterBody))
+	if err != nil {
+		writeError(writer, request, request.Header.Get("X-Request-ID"), http.StatusBadRequest, "invalid_body", err.Error())
+		return
+	}
+	decoder := json.NewDecoder(bytes.NewReader(body))
+	decoder.DisallowUnknownFields()
+	var payload recordingRequest
+	if err := decoder.Decode(&payload); err != nil {
+		writeError(writer, request, request.Header.Get("X-Request-ID"), http.StatusBadRequest, "invalid_json", err.Error())
+		return
+	}
+	if err := ensureNoTrailingJSON(decoder); err != nil {
+		writeError(writer, request, request.Header.Get("X-Request-ID"), http.StatusBadRequest, "invalid_json", err.Error())
+		return
+	}
+	if payload.Limits == nil {
+		writeError(writer, request, request.Header.Get("X-Request-ID"), http.StatusBadRequest, "invalid_body", "limits is required")
+		return
+	}
+	if payload.Limits.Mode == recording.ModeContinuous {
+		writeError(writer, request, request.Header.Get("X-Request-ID"), http.StatusUnprocessableEntity, "continuous_not_supported", recording.ErrContinuousNotSupported.Error())
+		return
+	}
+	id := newRecordingID()
+	status, err := s.backend.StartRecording(request.Context(), id, payload.Filter, *payload.Limits)
+	if err != nil {
+		code := "invalid_recording"
+		if errors.Is(err, recording.ErrConcurrencyLimit) {
+			code = "recording_limit_reached"
+		}
+		writeError(writer, request, request.Header.Get("X-Request-ID"), http.StatusUnprocessableEntity, code, err.Error())
+		return
+	}
+	writeJSON(writer, http.StatusAccepted, status)
 }
 
 func (s *Server) recording(writer http.ResponseWriter, request *http.Request) {
+	id := request.PathValue("id")
+	for _, item := range s.backend.ListRecordings() {
+		if item.ID != id {
+			continue
+		}
+		writeJSON(writer, http.StatusOK, item)
+		return
+	}
 	writeError(writer, request, request.Header.Get("X-Request-ID"), http.StatusNotFound, "recording_not_found", "recording does not exist")
+}
+
+func (s *Server) stopRecording(writer http.ResponseWriter, request *http.Request) {
+	if !s.requireIdempotency(writer, request) {
+		return
+	}
+	id := request.PathValue("id")
+	status, err := s.backend.StopRecording(id)
+	if err != nil {
+		if errors.Is(err, recording.ErrRecordingNotFound) {
+			writeError(writer, request, request.Header.Get("X-Request-ID"), http.StatusNotFound, "recording_not_found", "recording does not exist")
+			return
+		}
+		writeError(writer, request, request.Header.Get("X-Request-ID"), http.StatusUnprocessableEntity, "recording_stop_failed", err.Error())
+		return
+	}
+	writeJSON(writer, http.StatusOK, status)
+}
+
+func (s *Server) downloadTicket(writer http.ResponseWriter, request *http.Request) {
+	if !s.requireIdempotency(writer, request) {
+		return
+	}
+	id := request.PathValue("id")
+	path, _, ok := s.backend.RecordingArtifact(id)
+	if !ok || path == "" {
+		writeError(writer, request, request.Header.Get("X-Request-ID"), http.StatusNotFound, "recording_not_found", "recording has no completed artifact")
+		return
+	}
+	ticket := newTicketID()
+	expires := time.Now().UTC().Add(60 * time.Second)
+	s.ticketMu.Lock()
+	s.tickets[ticket] = downloadTicket{recordingID: id, expiresAt: expires}
+	s.ticketMu.Unlock()
+	writeJSON(writer, http.StatusCreated, map[string]any{
+		"ticket":     ticket,
+		"expires_at": expires.Format("2006-01-02T15:04:05.000000Z07:00"),
+		"single_use": true,
+		"max_ranges": 1,
+	})
+}
+
+func (s *Server) downloadArtifact(writer http.ResponseWriter, request *http.Request) {
+	id := request.PathValue("id")
+	ticket := strings.TrimSpace(request.Header.Get("Artifact-Ticket"))
+	if ticket == "" {
+		writeError(writer, request, request.Header.Get("X-Request-ID"), http.StatusForbidden, "artifact_ticket_required", "Artifact-Ticket header is required")
+		return
+	}
+	s.ticketMu.Lock()
+	entry, exists := s.tickets[ticket]
+	switch {
+	case !exists, entry.recordingID != id:
+		s.ticketMu.Unlock()
+		writeError(writer, request, request.Header.Get("X-Request-ID"), http.StatusForbidden, "artifact_ticket_invalid", "ticket is not valid for this recording")
+		return
+	case entry.used:
+		s.ticketMu.Unlock()
+		writeError(writer, request, request.Header.Get("X-Request-ID"), http.StatusGone, "artifact_ticket_used", "ticket was already used")
+		return
+	case time.Now().UTC().After(entry.expiresAt):
+		delete(s.tickets, ticket)
+		s.ticketMu.Unlock()
+		writeError(writer, request, request.Header.Get("X-Request-ID"), http.StatusGone, "artifact_ticket_expired", "ticket expired")
+		return
+	}
+	entry.used = true
+	s.tickets[ticket] = entry
+	s.ticketMu.Unlock()
+
+	path, sha, ok := s.backend.RecordingArtifact(id)
+	if !ok || path == "" {
+		writeError(writer, request, request.Header.Get("X-Request-ID"), http.StatusNotFound, "recording_not_found", "recording has no completed artifact")
+		return
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		writeError(writer, request, request.Header.Get("X-Request-ID"), http.StatusNotFound, "artifact_not_found", "artifact file is gone")
+		return
+	}
+	defer func() { _ = file.Close() }()
+	info, err := file.Stat()
+	if err != nil {
+		writeError(writer, request, request.Header.Get("X-Request-ID"), http.StatusInternalServerError, "internal_error", "artifact is unreadable")
+		return
+	}
+	writer.Header().Set("Accept-Ranges", "bytes")
+	writer.Header().Set("X-Artifact-SHA256", sha)
+	writer.Header().Set("Content-Type", "application/octet-stream")
+	http.ServeContent(writer, request, info.Name(), info.ModTime(), file)
+}
+
+func (s *Server) logs(writer http.ResponseWriter, request *http.Request) {
+	query := request.URL.Query()
+	sinceSeq := uint64(0)
+	if raw := strings.TrimSpace(query.Get("since_seq")); raw != "" {
+		value, err := strconv.ParseUint(raw, 10, 64)
+		if err != nil {
+			writeError(writer, request, request.Header.Get("X-Request-ID"), http.StatusBadRequest, "invalid_since_seq", "since_seq must be an unsigned integer")
+			return
+		}
+		sinceSeq = value
+	}
+	limit := 200
+	if raw := strings.TrimSpace(query.Get("limit")); raw != "" {
+		value, err := strconv.Atoi(raw)
+		if err != nil || value < 1 || value > 500 {
+			writeError(writer, request, request.Header.Get("X-Request-ID"), http.StatusBadRequest, "invalid_limit", "limit must be between 1 and 500")
+			return
+		}
+		limit = value
+	}
+	severity := strings.ToUpper(strings.TrimSpace(query.Get("severity")))
+	switch severity {
+	case "", "DEBUG", "INFO", "WARN", "ERROR", "CRITICAL":
+	default:
+		writeError(writer, request, request.Header.Get("X-Request-ID"), http.StatusBadRequest, "invalid_severity", "severity must be DEBUG, INFO, WARN, ERROR or CRITICAL")
+		return
+	}
+	items, next := s.backend.Logs(sinceSeq, severity, query.Get("component"), limit)
+	writeJSON(writer, http.StatusOK, map[string]any{"items": items, "next_since_seq": next})
 }
 
 func (s *Server) metrics(writer http.ResponseWriter, _ *http.Request) {
@@ -338,4 +559,20 @@ func newRequestID() string {
 		return fmt.Sprintf("fallback-%d", time.Now().UnixNano())
 	}
 	return hex.EncodeToString(buffer)
+}
+
+func newTicketID() string {
+	buffer := make([]byte, 24)
+	if _, err := rand.Read(buffer); err != nil {
+		return fmt.Sprintf("ticket-%d-%d", time.Now().UnixNano(), os.Getpid())
+	}
+	return hex.EncodeToString(buffer)
+}
+
+func newRecordingID() string {
+	buffer := make([]byte, 6)
+	if _, err := rand.Read(buffer); err != nil {
+		return fmt.Sprintf("rec-%d", time.Now().UnixNano())
+	}
+	return "rec-" + hex.EncodeToString(buffer)
 }
