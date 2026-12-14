@@ -4,6 +4,8 @@ import copy
 import gzip
 import hashlib
 import json
+import subprocess
+import sys
 import tarfile
 import tempfile
 import unittest
@@ -11,6 +13,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from scripts.ci import create_contract_fixture as fixture
 from scripts.ci.contract_archive import assert_no_pax_extensions, assert_packager_runtime, uncompressed_tar_metadata
 from scripts.ci.contract_limitations import normalize_limitations
 from scripts.ci.create_contract_fixture import _write_fixture_archive
@@ -359,6 +362,50 @@ class ContractAttestationTests(unittest.TestCase):
                 archive.addfile(member)
             with self.assertRaisesRegex(RuntimeError, "only permits regular file members"):
                 assert_no_pax_extensions(archive_path)
+
+    def test_fixture_packager_direct_execution_imports_shared_guardrails(self) -> None:
+        completed = subprocess.run(
+            [sys.executable, "scripts/ci/create_contract_fixture.py", "--help"],
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        self.assertIn("usage:", completed.stdout)
+
+    def test_fixture_packager_gate_runs_after_parse_and_before_packing(self) -> None:
+        # Pin both call sites and their order; a future rename intentionally fails here.
+        calls: list[str] = []
+        with (
+            patch.object(fixture, "assert_packager_runtime", side_effect=lambda: calls.append("gate")),
+            patch.object(fixture, "create_fixture", side_effect=lambda *args, **kwargs: calls.append("pack")),
+            patch.object(sys, "argv", ["prog", "--bundle", "b", "--output", "o"]),
+        ):
+            fixture.main()
+        self.assertEqual(calls, ["gate", "pack"])
+
+    def test_fixture_packager_help_does_not_run_the_gate(self) -> None:
+        calls: list[str] = []
+        with (
+            patch.object(fixture, "assert_packager_runtime", side_effect=lambda: calls.append("gate")),
+            patch.object(sys, "argv", ["prog", "--help"]),
+            self.assertRaises(SystemExit) as caught,
+        ):
+            fixture.main()
+        self.assertEqual(caught.exception.code, 0)
+        self.assertEqual(calls, [])
+
+    def test_fixture_packager_parse_error_does_not_run_the_gate(self) -> None:
+        calls: list[str] = []
+        with (
+            patch.object(fixture, "assert_packager_runtime", side_effect=lambda: calls.append("gate")),
+            patch.object(sys, "argv", ["prog"]),
+            self.assertRaises(SystemExit) as caught,
+        ):
+            fixture.main()
+        self.assertEqual(caught.exception.code, 2)
+        self.assertEqual(calls, [])
 
 
 if __name__ == "__main__":
