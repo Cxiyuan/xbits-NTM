@@ -1,105 +1,136 @@
-import { CapabilityUnavailable } from '../components/CapabilityUnavailable';
 import { DataTable, type DataTableColumn } from '../components/DataTable';
 import { PageLayout, PageSection } from '../components/PageLayout';
 import { QueryStatus } from '../components/QueryStatus';
-import { StateBadge } from '../components/StateBadge';
+import { RecordingStateBadge } from '../components/RecordingStateBadge';
 import { UnknownValue } from '../components/UnknownValue';
 import { useRecordings } from '../api/queries';
 import type { RecordingStatus } from '../api/types';
 import { formatTimestamp } from '../format';
+import { isActiveRecordingState } from '../recording';
 
-const ACTIVE_STATES = new Set(['ARMING', 'ACTIVE', 'FINALIZING']);
+export function recordingErrorText(value: string | null | undefined): string {
+  return typeof value === 'string' && value.trim() !== '' ? value : '无';
+}
 
-const RECORDING_COLUMNS: DataTableColumn<RecordingStatus>[] = [
-  { key: 'id', title: '录制 ID', dataIndex: 'id', width: 220 },
+export const RECORDING_COLUMNS: DataTableColumn<RecordingStatus>[] = [
+  {
+    key: 'id',
+    title: 'id',
+    dataIndex: 'id',
+    width: 240,
+    fixed: 'left',
+  },
   {
     key: 'state',
-    title: '状态',
-    width: 130,
-    render: (_value, recording) => <StateBadge state={recording.state} />,
+    title: 'state',
+    width: 140,
+    render: (_value, recording) => (
+      <RecordingStateBadge state={recording.state} />
+    ),
   },
-  { key: 'revision', title: 'Revision', dataIndex: 'revision', width: 100 },
+  {
+    key: 'revision',
+    title: 'revision',
+    width: 110,
+    align: 'right',
+    render: (_value, recording) => (
+      <UnknownValue value={recording.revision} />
+    ),
+  },
   {
     key: 'updated_at',
-    title: '更新时间',
-    width: 200,
+    title: 'updated_at',
+    width: 220,
     render: (_value, recording) => formatTimestamp(recording.updated_at),
   },
   {
-    key: 'artifact_bytes',
-    title: '产物字节',
-    width: 120,
+    key: 'manifest.bytes',
+    title: 'manifest.bytes',
+    width: 180,
     align: 'right',
     render: (_value, recording) => (
       <UnknownValue value={recording.manifest?.bytes} />
     ),
   },
   {
-    key: 'artifact_packets',
-    title: '报文数',
-    width: 110,
+    key: 'manifest.packets',
+    title: 'manifest.packets',
+    width: 180,
     align: 'right',
     render: (_value, recording) => (
       <UnknownValue value={recording.manifest?.packets} />
     ),
   },
   {
-    key: 'upload_state',
-    title: '上传状态',
-    width: 140,
-    render: (_value, recording) => (
-      <StateBadge state={recording.upload?.state} />
-    ),
-  },
-  {
     key: 'error',
-    title: '错误',
-    width: 240,
-    render: (_value, recording) => recording.error ?? '无',
+    title: 'error',
+    width: 380,
+    render: (_value, recording) => {
+      const text = recordingErrorText(recording.error);
+      return (
+        <span
+          className={text === '无' ? undefined : 'text-critical'}
+          data-testid={`recording-error-${recording.id}`}
+        >
+          {text}
+        </span>
+      );
+    },
   },
 ];
 
+export const RECORDING_TABLE_WIDTH = RECORDING_COLUMNS.reduce(
+  (total, column) => total + (typeof column.width === 'number' ? column.width : 0),
+  0,
+);
+
+export const RECORDING_TABLE_SCROLL = {
+  x: RECORDING_TABLE_WIDTH,
+  y: 480,
+} as const;
+
 export function RecordingsPage() {
   const recordings = useRecordings();
-  const items = recordings.data?.items ?? [];
-  const active = items.filter((recording) => ACTIVE_STATES.has(recording.state));
-  const idle = items.filter((recording) => !ACTIVE_STATES.has(recording.state));
+  const items = Array.isArray(recordings.data?.items)
+    ? recordings.data.items
+    : [];
+  const active = items.filter((recording) =>
+    isActiveRecordingState(recording.state),
+  );
 
   return (
     <PageLayout
       title="录制"
-      description="活动与非活动录制。"
+      description="临时录制状态列表：状态、版本、清单计数与错误。"
     >
-      <QueryStatus query={recordings} />
+      <QueryStatus
+        query={recordings}
+        showError={recordings.data === undefined}
+      />
 
-      <PageSection title="活动录制">
+      {active.length === 0 ? null : (
+        <div
+          className="attention-banner attention-banner--warning"
+          role="status"
+          data-testid="recording-active-banner"
+        >
+          进行中录制：
+          {active
+            .map((recording) => `${recording.id}（${recording.state}）`)
+            .join('、')}
+        </div>
+      )}
+
+      <PageSection title="录制列表">
         <DataTable<RecordingStatus>
           rowKey="id"
           columns={RECORDING_COLUMNS}
-          data={active}
+          data={items}
           loading={recordings.isLoading}
-          empty="当前没有活动录制"
-        />
-      </PageSection>
-
-      <PageSection title="其他录制">
-        <DataTable<RecordingStatus>
-          rowKey="id"
-          columns={RECORDING_COLUMNS}
-          data={idle}
-          loading={recordings.isLoading}
-          empty="没有非活动录制"
-        />
-      </PageSection>
-
-      <PageSection title="发起录制">
-        <CapabilityUnavailable feature="发起临时录制" />
-      </PageSection>
-
-      <PageSection title="产物与上传">
-        <CapabilityUnavailable
-          feature="产物取回与上传重试"
-          detail="当前快照只包含录制状态，不含产物。"
+          error={recordings.data === undefined ? recordings.error : null}
+          empty="当前没有录制"
+          virtualized
+          scroll={RECORDING_TABLE_SCROLL}
         />
       </PageSection>
     </PageLayout>

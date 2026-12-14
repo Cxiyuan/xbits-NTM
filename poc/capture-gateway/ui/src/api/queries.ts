@@ -1,4 +1,5 @@
 import { POLL_INTERVAL_MS, recordingsRefetchIntervalMs } from '../polling';
+import { isActiveRecordingState } from '../recording';
 import {
   API_PATHS,
   type AppliedConfig,
@@ -13,14 +14,12 @@ import {
 } from './types';
 import { usePollingQuery, type PollingQueryResult } from './usePollingQuery';
 
-const ACTIVE_RECORDING_STATES = new Set(['ARMING', 'ACTIVE', 'FINALIZING']);
-
 export function hasActiveRecordings(data: RecordingList | undefined): boolean {
   if (data === undefined || !Array.isArray(data.items)) {
     return false;
   }
   return data.items.some((item: RecordingStatus) =>
-    ACTIVE_RECORDING_STATES.has(item.state),
+    isActiveRecordingState(item.state),
   );
 }
 

@@ -254,6 +254,16 @@ body:has(.ui-modal-scroll-lock) {
   background: var(--color-danger-light-1, #ffece8);
 }
 
+.attention-banner--warning {
+  border-color: var(--color-warning-light-3, #ffcf8b);
+  background: var(--color-warning-light-1, #fff7e8);
+  color: var(--warning-6, #d25f00);
+}
+
+.hash-cell {
+  word-break: break-all;
+}
+
 .capability-unavailable {
   display: flex;
   flex-wrap: wrap;

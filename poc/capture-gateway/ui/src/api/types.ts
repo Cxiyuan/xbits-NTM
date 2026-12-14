@@ -14,8 +14,48 @@ export type AppliedConfig = components['schemas']['AppliedConfig'];
 export type AppliedFeed = components['schemas']['AppliedFeed'];
 export type DesiredConfig = components['schemas']['DesiredConfig'];
 export type FeedStatus = components['schemas']['FeedStatus'];
-export type FilterStatus = components['schemas']['FilterStatus'];
-export type RecordingStatus = components['schemas']['RecordingStatus'];
+
+type GeneratedFilterStatus = components['schemas']['FilterStatus'];
+
+/**
+ * Runtime shape emitted by the capture gateway's `/v1/filters` handler.
+ * The frozen OpenAPI document still describes `last_error` as an OperationError
+ * object and allows the broader RevisionState enum; the gateway serializes
+ * `last_error` as a plain string (omitempty) and emits only APPLIED/PENDING.
+ * `rules` and `interface` may also be absent/null at runtime and are treated
+ * as unknown rather than as an observed zero.
+ */
+export type FilterStatus = Omit<
+  GeneratedFilterStatus,
+  'apply_state' | 'interface' | 'rules' | 'last_error'
+> & {
+  apply_state: string;
+  interface?: string | null;
+  rules?: number | null;
+  last_error?: string | null;
+};
+
+type GeneratedRecordingStatus = components['schemas']['RecordingStatus'];
+
+/**
+ * The gateway returns on-disk artifact metadata as path/bytes/packets and no
+ * upload status at all. The generated OpenAPI type still carries `upload` and a
+ * different LocalArtifactStatus shape; the read-only list uses the real shape.
+ */
+export interface RecordingArtifactStatus {
+  readonly path: string;
+  readonly bytes: number;
+  readonly packets: number;
+}
+
+export type RecordingStatus = Omit<
+  GeneratedRecordingStatus,
+  'upload' | 'artifact'
+> & {
+  artifact?: RecordingArtifactStatus | null;
+};
+
+export type RecordingManifest = components['schemas']['RecordingManifest'];
 export type Metrics = components['schemas']['Metrics'];
 export type ResourceSample = components['schemas']['ResourceSample'];
 export type ClockStatus = components['schemas']['ClockStatus'];

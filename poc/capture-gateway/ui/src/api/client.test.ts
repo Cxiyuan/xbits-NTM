@@ -105,7 +105,7 @@ describe('ApiClient write requests', () => {
       .mockResolvedValueOnce(jsonResponse(403, CSRF_ERROR))
       .mockResolvedValueOnce(jsonResponse(200, { applied: true }));
 
-    await expect(client.request('/v1/filters/f1', { method: 'PUT', body: {} })).resolves.toEqual({
+    await expect(client.request('/v1/ui/session/renew', { method: 'POST' })).resolves.toEqual({
       applied: true,
     });
 
@@ -121,7 +121,7 @@ describe('ApiClient write requests', () => {
       .mockResolvedValueOnce(jsonResponse(403, CSRF_ERROR))
       .mockResolvedValueOnce(jsonResponse(403, CSRF_ERROR));
 
-    await expect(client.request('/v1/filters/f1', { method: 'POST', body: {} })).rejects.toMatchObject(
+    await expect(client.request('/v1/ui/session/renew', { method: 'POST' })).rejects.toMatchObject(
       { status: 403, code: 'CSRF_INVALID', requestId: 'req-csrf' },
     );
     expect(renewSession).toHaveBeenCalledTimes(1);
