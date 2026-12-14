@@ -10,6 +10,7 @@ const ROUTES: ReadonlyArray<readonly [string, string]> = [
   ['/recordings', '临时录制'],
   ['/feeds', '引擎与 Feed'],
   ['/metrics', '指标诊断'],
+  ['/logs', '诊断日志'],
 ];
 
 function authenticate(): void {
@@ -62,14 +63,13 @@ describe('App routing', () => {
     expect(screen.getByRole('link', { name: '临时录制' })).toHaveAttribute('href', '/recordings');
     expect(screen.getByRole('link', { name: '引擎与 Feed' })).toHaveAttribute('href', '/feeds');
     expect(screen.getByRole('link', { name: '指标诊断' })).toHaveAttribute('href', '/metrics');
+    expect(screen.getByRole('link', { name: '诊断日志' })).toHaveAttribute('href', '/logs');
     expect(screen.getByText('探针控制台')).toBeVisible();
     for (const group of ['运行', '采集', '录制与引擎', '诊断']) {
       expect(
         screen.getByText(group, { selector: '.arco-menu-group-title span' }),
       ).toBeVisible();
     }
-    expect(screen.queryByText('诊断日志')).not.toBeInTheDocument();
-    expect(screen.queryByRole('link', { name: '诊断日志' })).not.toBeInTheDocument();
     expect(screen.getByTestId('principal-name')).toHaveTextContent('Operator One');
     expect(screen.getByTestId('principal-role')).toHaveTextContent('operator');
   });

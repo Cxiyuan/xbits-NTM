@@ -73,7 +73,7 @@ describe('AppShell grouped navigation and topbar', () => {
     vi.unstubAllGlobals();
   });
 
-  it('renders the grouped 216px shell menu, active route highlight and no 诊断日志 placeholder', async () => {
+  it('renders the grouped 216px shell menu and active route highlight', async () => {
     stubApi({
       ...shellRoutes(),
       '/v1/filters': jsonResponse(200, { items: [] }),
@@ -94,6 +94,7 @@ describe('AppShell grouped navigation and topbar', () => {
     expect(screen.getByRole('link', { name: '临时录制' })).toHaveAttribute('href', '/recordings');
     expect(screen.getByRole('link', { name: '引擎与 Feed' })).toHaveAttribute('href', '/feeds');
     expect(screen.getByRole('link', { name: '指标诊断' })).toHaveAttribute('href', '/metrics');
+    expect(screen.getByRole('link', { name: '诊断日志' })).toHaveAttribute('href', '/logs');
     expect(screen.getByRole('link', { name: '过滤器' })).toHaveAttribute(
       'aria-current',
       'page',
@@ -101,15 +102,28 @@ describe('AppShell grouped navigation and topbar', () => {
     expect(screen.getByRole('link', { name: '总览' })).not.toHaveAttribute('aria-current');
     expect(screen.getByTestId('shell-page-title')).toHaveTextContent('过滤器');
 
-    expect(screen.queryByText('诊断日志')).not.toBeInTheDocument();
-    expect(screen.queryByRole('link', { name: '诊断日志' })).not.toBeInTheDocument();
     expect(router.state.location.pathname).toBe('/filters');
   });
 
-  it('has no /logs route', () => {
-    stubApi(shellRoutes());
+  it('routes /logs to the diagnostic logs page and highlights the menu entry', async () => {
+    stubApi({
+      ...shellRoutes(),
+      '/v1/logs': jsonResponse(200, { items: [], next_since_seq: null }),
+    });
     renderApp('/logs');
-    expect(screen.getByRole('heading', { name: '页面不存在' })).toBeVisible();
+    expect(screen.getByRole('heading', { name: '诊断日志' })).toBeVisible();
+    expect(screen.getByRole('link', { name: '诊断日志' })).toHaveAttribute(
+      'aria-current',
+      'page',
+    );
+    expect(screen.getByTestId('shell-page-title')).toHaveTextContent('诊断日志');
+    await waitFor(() => {
+      expect(
+        vi.mocked(fetch).mock.calls.some(([input]) =>
+          String(input).startsWith('/v1/logs'),
+        ),
+      ).toBe(true);
+    });
   });
 
   it.each(['DEGRADED', 'FAILED'] as const)(

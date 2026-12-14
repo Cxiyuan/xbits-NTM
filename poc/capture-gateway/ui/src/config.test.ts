@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { NAV_GROUPS, NAV_ITEMS, selectNavKey, selectNavTitle } from './config';
 
 describe('navigation', () => {
-  it('exposes the grouped P2 menu items without the out-of-scope P-7 logs entry', () => {
+  it('exposes the grouped P2 menu items including the P-7 diagnostic logs entry', () => {
     expect(
       NAV_GROUPS.map((group) => ({
         label: group.label,
@@ -32,7 +32,10 @@ describe('navigation', () => {
       },
       {
         label: '诊断',
-        items: [{ label: '指标诊断', path: '/metrics' }],
+        items: [
+          { label: '指标诊断', path: '/metrics' },
+          { label: '诊断日志', path: '/logs' },
+        ],
       },
     ]);
     expect(NAV_ITEMS.map((item) => item.path)).toEqual([
@@ -42,6 +45,7 @@ describe('navigation', () => {
       '/recordings',
       '/feeds',
       '/metrics',
+      '/logs',
     ]);
   });
 
@@ -50,9 +54,11 @@ describe('navigation', () => {
     expect(selectNavKey('/capture')).toBe('capture');
     expect(selectNavKey('/recordings/42')).toBe('recordings');
     expect(selectNavKey('/metrics')).toBe('metrics');
+    expect(selectNavKey('/logs')).toBe('logs');
     expect(selectNavKey('/unknown')).toBe('overview');
     expect(selectNavTitle('/feeds')).toBe('引擎与 Feed');
     expect(selectNavTitle('/recordings')).toBe('临时录制');
     expect(selectNavTitle('/metrics')).toBe('指标诊断');
+    expect(selectNavTitle('/logs')).toBe('诊断日志');
   });
 });

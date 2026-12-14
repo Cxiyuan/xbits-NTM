@@ -26,6 +26,7 @@ export function errorResponse(
 export interface StubRequest {
   readonly method: string;
   readonly path: string;
+  readonly url: string;
   readonly init: RequestInit | undefined;
 }
 
@@ -103,7 +104,7 @@ export function stubApi(routes: Readonly<Record<string, RouteValue>>): void {
       // every request so two hooks may legitimately poll the same endpoint.
       const response =
         typeof value === 'function'
-          ? value({ method, path, init })
+          ? value({ method, path, url, init })
           : value;
       return Promise.resolve(response).then((resolved) => resolved.clone());
     }),

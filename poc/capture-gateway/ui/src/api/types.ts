@@ -37,15 +37,31 @@ export type FilterStatus = Omit<
 
 type GeneratedRecordingStatus = components['schemas']['RecordingStatus'];
 
+export type UploadState = components['schemas']['UploadState'];
+export type UploadSegmentStatus = components['schemas']['UploadSegmentStatus'];
+export type RecordingUploadStatus = components['schemas']['RecordingUploadStatus'];
+export type LocalArtifactStatus = components['schemas']['LocalArtifactStatus'];
+export type RecordingLimit = components['schemas']['RecordingLimit'];
+export type RecordingRequest = components['schemas']['RecordingRequest'];
+export type LogEntry = components['schemas']['LogEntry'];
+export type LogPage = components['schemas']['LogPage'];
+export type ArtifactDownloadTicket = components['schemas']['ArtifactDownloadTicket'];
+
 /**
  * The gateway returns on-disk artifact metadata as path/bytes/packets and no
- * upload status at all. The generated OpenAPI type still carries `upload` and a
- * different LocalArtifactStatus shape; the read-only list uses the real shape.
+ * upload status at all. The generated OpenAPI type still carries `upload` and
+ * a different LocalArtifactStatus shape. CONTRACT_PENDING: keep the real
+ * runtime fields optional and expose the contract fields only when the server
+ * actually returns them; the UI never invents a value for either shape.
  */
 export interface RecordingArtifactStatus {
-  readonly path: string;
-  readonly bytes: number;
-  readonly packets: number;
+  readonly path?: string;
+  readonly bytes?: number | null;
+  readonly packets?: number | null;
+  readonly available?: boolean | null;
+  readonly size_bytes?: number | null;
+  readonly sha256?: string | null;
+  readonly remote_state?: UploadState | string | null;
 }
 
 export type RecordingStatus = Omit<
@@ -53,6 +69,7 @@ export type RecordingStatus = Omit<
   'upload' | 'artifact'
 > & {
   artifact?: RecordingArtifactStatus | null;
+  upload?: RecordingUploadStatus | null;
 };
 
 export type FilterRule = components['schemas']['FilterRule'];
@@ -83,7 +100,7 @@ export interface RecordingList {
   readonly items: RecordingStatus[];
 }
 
-/** Read-only endpoints the P1 pages can call today. */
+/** Read-only and P2 endpoints the UI can call. */
 export const API_PATHS = Object.freeze({
   capture: '/v1/capture',
   capabilities: '/v1/capture/capabilities',
@@ -93,6 +110,7 @@ export const API_PATHS = Object.freeze({
   filters: '/v1/filters',
   recordings: '/v1/recordings',
   metrics: '/v1/metrics',
+  logs: '/v1/logs',
 } as const);
 
 export type ApiPath = (typeof API_PATHS)[keyof typeof API_PATHS];
@@ -103,4 +121,44 @@ export function filterDetailPath(filterId: string): string {
 
 export function feedRestartPath(feedId: string): string {
   return `/v1/feeds/${encodeURIComponent(feedId)}/restart`;
+}
+
+export function recordingDetailPath(recordingId: string): string {
+  return `/v1/recordings/${encodeURIComponent(recordingId)}`;
+}
+
+export function recordingDownloadTicketPath(recordingId: string): string {
+  return `/v1/recordings/${encodeURIComponent(recordingId)}/download-ticket`;
+}
+
+export function recordingArtifactPath(recordingId: string): string {
+  return `/v1/recordings/${encodeURIComponent(recordingId)}/artifact`;
+}
+
+export interface LogsQuery {
+  readonly sinceSeq?: number;
+  readonly severity?: string;
+  readonly component?: string;
+  readonly limit?: number;
+}
+
+/** Strict `/v1/logs` query: only contract fields, never null/NaN cursors. */
+export function logsPath(query: LogsQuery = {}): string {
+  const params = new URLSearchParams();
+  if (typeof query.sinceSeq === 'number' && Number.isSafeInteger(query.sinceSeq) && query.sinceSeq >= 0) {
+    params.set('since_seq', String(query.sinceSeq));
+  }
+  const severity = query.severity?.trim() ?? '';
+  if (severity !== '') {
+    params.set('severity', severity);
+  }
+  const component = query.component?.trim() ?? '';
+  if (component !== '') {
+    params.set('component', component.slice(0, 64));
+  }
+  if (typeof query.limit === 'number' && Number.isSafeInteger(query.limit)) {
+    params.set('limit', String(query.limit));
+  }
+  const serialized = params.toString();
+  return serialized === '' ? API_PATHS.logs : `${API_PATHS.logs}?${serialized}`;
 }
