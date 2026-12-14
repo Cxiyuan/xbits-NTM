@@ -1,3 +1,4 @@
+import { fileURLToPath } from 'node:url';
 import { defineConfig } from 'vitest/config';
 import react from '@vitejs/plugin-react';
 
@@ -6,6 +7,17 @@ import react from '@vitejs/plugin-react';
 export default defineConfig({
   base: '/ui/',
   plugins: [react()],
+  resolve: {
+    alias: {
+      // Arco Drawer imports react-focus-lock at module scope even when
+      // `focusLock` is disabled. The package embeds a documentation URL in a
+      // console diagnostic that the offline bundle scan rejects; all app
+      // wrappers pass `focusLock={false}`, and the shim fails if rendered.
+      'react-focus-lock': fileURLToPath(
+        new URL('./src/shims/reactFocusLock.tsx', import.meta.url),
+      ),
+    },
+  },
   build: {
     outDir: 'dist',
     assetsDir: 'assets',

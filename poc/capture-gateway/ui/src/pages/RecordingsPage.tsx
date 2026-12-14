@@ -100,8 +100,7 @@ export function RecordingsPage() {
 
   return (
     <PageLayout
-      title="录制"
-      description="临时录制状态列表：状态、版本、清单计数与错误。"
+      title="临时录制"
     >
       <QueryStatus
         query={recordings}

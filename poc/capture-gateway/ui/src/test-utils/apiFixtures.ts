@@ -6,7 +6,9 @@ import type {
   DesiredConfig,
   FeedList,
   FeedStatus,
+  FilterDetail,
   FilterList,
+  FilterSpec,
   FilterStatus,
   Metrics,
   RecordingList,
@@ -300,6 +302,44 @@ export function filterListFixture(items?: FilterStatus[]): FilterList {
         last_error: '等待应用到采集路径',
       }),
     ],
+  };
+}
+
+
+export function filterSpecFixture(overrides: Partial<FilterSpec> = {}): FilterSpec {
+  return {
+    interface: 'eth0',
+    rules: [
+      {
+        protocols: ['tcp'],
+        src_cidrs: ['10.0.0.0/8'],
+        dst_cidrs: [],
+        src_ports: [],
+        dst_ports: ['443'],
+        direction: 'forward',
+        any_endpoint: false,
+      },
+      {
+        protocols: ['udp'],
+        src_cidrs: [],
+        dst_cidrs: ['192.168.1.0/24'],
+        src_ports: ['53'],
+        dst_ports: [],
+        direction: 'bidirectional',
+        any_endpoint: false,
+      },
+    ],
+    ...overrides,
+  };
+}
+
+export function filterDetailFixture(
+  overrides: Partial<FilterDetail> & Pick<FilterDetail, 'id'>,
+): FilterDetail {
+  const { spec, ...statusOverrides } = overrides;
+  return {
+    ...filterStatusFixture(statusOverrides),
+    spec: spec ?? filterSpecFixture(),
   };
 }
 

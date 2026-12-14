@@ -48,6 +48,18 @@ function pad(value: number): string {
   return value.toString().padStart(2, '0');
 }
 
+/** Render a timestamp as local `HH:mm:ss` for the global STALE bar. */
+export function formatClockTime(value: string | Date | number | null | undefined): string {
+  if (value === null || value === undefined) {
+    return UNKNOWN_LABEL;
+  }
+  const parsed = value instanceof Date ? value : new Date(value);
+  if (Number.isNaN(parsed.getTime())) {
+    return UNKNOWN_LABEL;
+  }
+  return `${pad(parsed.getHours())}:${pad(parsed.getMinutes())}:${pad(parsed.getSeconds())}`;
+}
+
 /** Render a contract timestamp (RFC3339, UTC) as `YYYY-MM-DD HH:MM:SS UTC`. */
 export function formatTimestamp(value: string | Date | number | null | undefined): string {
   if (value === null || value === undefined) {

@@ -29,6 +29,7 @@ export function usePollingQuery<T>(
   const query = useQuery<T, ApiError>({
     queryKey,
     queryFn: ({ signal }) => apiClient.request<T>(path, { signal }),
+    meta: { polling: true },
     ...options,
     refetchInterval:
       typeof intervalMs === 'number'

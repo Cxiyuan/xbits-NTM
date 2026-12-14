@@ -174,7 +174,6 @@ export function CapturePage() {
   return (
     <PageLayout
       title="采集"
-      description="采集源、能力边界与配置版本。"
     >
       <PageSection title="启动错误">
         <QueryStatus query={captureSnapshot} />

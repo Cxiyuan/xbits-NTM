@@ -1,6 +1,5 @@
 import type { ApiError } from '../api/errors';
 import type { PollingQueryResult } from '../api/usePollingQuery';
-import { StaleBanner } from './StaleBanner';
 
 function describeError(error: ApiError): string {
   const request = error.requestId === null ? '' : `（请求 ${error.requestId}）`;
@@ -14,7 +13,7 @@ export interface QueryStatusProps {
   >;
   /**
    * Set to false when the caller renders the same error inside its own table
-   * state. The STALE banner still appears; only the duplicate text is hidden.
+   * state. The shell owns the single global STALE bar.
    */
   readonly showError?: boolean;
 }
@@ -28,14 +27,12 @@ export function QueryStatus({ query, showError = true }: QueryStatusProps) {
   if (!query.isStale) {
     return null;
   }
+  if (query.error === null || !showError) {
+    return null;
+  }
   return (
-    <>
-      <StaleBanner lastSuccessAt={query.lastSuccessAt} />
-      {query.error === null || !showError ? null : (
-        <div className="query-error" role="alert">
-          {describeError(query.error)}
-        </div>
-      )}
-    </>
+    <div className="query-error" role="alert">
+      {describeError(query.error)}
+    </div>
   );
 }
