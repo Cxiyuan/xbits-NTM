@@ -35,22 +35,27 @@ type Frame struct {
 }
 
 type Snapshot struct {
-	FeedID         string     `json:"feed_id"`
-	State          State      `json:"state"`
-	QueueDepth     int        `json:"queue_depth"`
-	QueueCapacity  int        `json:"queue_capacity"`
-	Drops          uint64     `json:"drops"`
-	NReceived      uint64     `json:"n_received"`
-	NIngested      uint64     `json:"n_ingested"`
-	RingDrops      uint64     `json:"ring_drops"`
-	CounterResets  uint64     `json:"counter_resets"`
-	Epoch          uint64     `json:"epoch"`
-	LastPacketAt   *time.Time `json:"last_packet_at"`
-	LastReceivedAt *time.Time `json:"last_received_at"`
-	LastIngestedAt *time.Time `json:"last_ingested_at"`
-	RestartCount   uint64     `json:"restart_count"`
-	GapCount       uint64     `json:"gap_count"`
-	LastError      string     `json:"last_error,omitempty"`
+	FeedID           string     `json:"feed_id"`
+	State            State      `json:"state"`
+	QueueDepth       int        `json:"queue_depth"`
+	QueueCapacity    int        `json:"queue_capacity"`
+	Drops            uint64     `json:"drops"`
+	NReceived        uint64     `json:"n_received"`
+	NIngested        uint64     `json:"n_ingested"`
+	RingDrops        uint64     `json:"ring_drops"`
+	CounterResets    uint64     `json:"counter_resets"`
+	Epoch            uint64     `json:"epoch"`
+	LastPacketAt     *time.Time `json:"last_packet_at"`
+	LastReceivedAt   *time.Time `json:"last_received_at"`
+	LastIngestedAt   *time.Time `json:"last_ingested_at"`
+	RestartCount     uint64     `json:"restart_count"`
+	GapCount         uint64     `json:"gap_count"`
+	MissingSeq       uint64     `json:"missing_seq"`
+	DupSeq           uint64     `json:"dup_seq"`
+	FilteredSkip     uint64     `json:"expected_advanced_by_filter"`
+	MatchedDelivered uint64     `json:"delivered_by_filter"`
+	MissingFrames    uint64     `json:"missing_frames"`
+	LastError        string     `json:"last_error,omitempty"`
 }
 
 type Feed struct {
@@ -58,23 +63,29 @@ type Feed struct {
 	capacity int
 	queue    chan Frame
 
-	mu             sync.RWMutex
-	state          State
-	drops          uint64
-	lastPacketAt   time.Time
-	lastPacketOK   bool
-	lastReceivedAt time.Time
-	lastReceivedOK bool
-	lastIngestedAt time.Time
-	lastIngestedOK bool
-	restartCount   uint64
-	gapCount       uint64
-	nReceived      uint64
-	nIngested      uint64
-	ringDrops      uint64
-	counterResets  uint64
-	epoch          uint64
-	lastError      string
+	mu               sync.RWMutex
+	state            State
+	drops            uint64
+	lastPacketAt     time.Time
+	lastPacketOK     bool
+	lastReceivedAt   time.Time
+	lastReceivedOK   bool
+	lastIngestedAt   time.Time
+	lastIngestedOK   bool
+	restartCount     uint64
+	gapCount         uint64
+	missingSeq       uint64
+	dupSeq           uint64
+	filteredSkip     uint64
+	matchedDelivered uint64
+	expected         uint64
+	haveExpected     bool
+	nReceived        uint64
+	nIngested        uint64
+	ringDrops        uint64
+	counterResets    uint64
+	epoch            uint64
+	lastError        string
 }
 
 func New(id string, capacity int) (*Feed, error) {
@@ -224,6 +235,79 @@ func (f *Feed) RecordRingDrops(delta uint64) {
 	f.mu.Unlock()
 }
 
+// NoteDelivered advances the sequence continuity on a frame that reached this
+// feed. A jump larger than one means frames vanished without being delivered OR
+// filtered, which is a real gap.
+func (f *Feed) NoteDelivered(sequence uint64) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.haveExpected {
+		switch {
+		case sequence > f.expected:
+			f.missingSeq += sequence - f.expected
+			f.gapCount++
+		case sequence < f.expected:
+			f.dupSeq++
+		}
+	}
+	f.expected = sequence + 1
+	f.haveExpected = true
+}
+
+// NoteFiltered advances the expectation past a frame the data-plane filter
+// dropped. Only frames that arrive exactly where the feed expects them advance
+// silently; anything else is a real gap and stays counted.
+func (f *Feed) NoteFiltered(sequence uint64) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if !f.haveExpected {
+		f.expected = sequence + 1
+		f.haveExpected = true
+		f.filteredSkip++
+		return
+	}
+	if sequence == f.expected {
+		f.expected++
+		f.filteredSkip++
+		return
+	}
+	if sequence > f.expected {
+		f.missingSeq += sequence - f.expected
+		f.gapCount++
+	}
+	f.expected = sequence + 1
+	f.filteredSkip++
+}
+
+// NoteDropped records a frame the feed queue refused. It is deliberately NOT a
+// sequence hole: missing_seq only reports gaps between delivered frames, while the
+// loss itself is counted by the drop counters and summed by MissingFrames. The
+// expectation still advances past the frame so a later delivery is not double
+// counted (exactly one of delivered / filtered / dropped owns each sequence).
+func (f *Feed) NoteDropped(sequence uint64) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.expected = sequence + 1
+	f.haveExpected = true
+}
+
+// MissingFrames is the derived "frames that never reached the consumer" count:
+// sequence holes plus the frames the feed queue and the kernel ring dropped.
+func (f *Feed) MissingFrames() uint64 {
+	f.mu.RLock()
+	defer f.mu.RUnlock()
+	return f.missingSeq + f.drops + f.ringDrops
+}
+
+// NoteMatchedDelivery counts a delivered frame that satisfied an active
+// data-plane filter, so the injected corpus reconciles exactly without relying
+// on environment traffic.
+func (f *Feed) NoteMatchedDelivery() {
+	f.mu.Lock()
+	f.matchedDelivered++
+	f.mu.Unlock()
+}
+
 func (f *Feed) RecordGap() {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -260,5 +344,10 @@ func (f *Feed) Snapshot() Snapshot {
 		last := f.lastIngestedAt
 		snapshot.LastIngestedAt = &last
 	}
+	snapshot.MissingSeq = f.missingSeq
+	snapshot.DupSeq = f.dupSeq
+	snapshot.FilteredSkip = f.filteredSkip
+	snapshot.MatchedDelivered = f.matchedDelivered
+	snapshot.MissingFrames = f.missingSeq + f.drops + f.ringDrops
 	return snapshot
 }

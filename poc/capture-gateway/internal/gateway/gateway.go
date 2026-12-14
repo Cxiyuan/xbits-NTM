@@ -20,8 +20,10 @@ import (
 	"github.com/Cxiyuan/xbits-NTM/poc/capture-gateway/internal/fanout"
 	"github.com/Cxiyuan/xbits-NTM/poc/capture-gateway/internal/feed"
 	"github.com/Cxiyuan/xbits-NTM/poc/capture-gateway/internal/filter"
+	"github.com/Cxiyuan/xbits-NTM/poc/capture-gateway/internal/logring"
 	"github.com/Cxiyuan/xbits-NTM/poc/capture-gateway/internal/metrics"
 	"github.com/Cxiyuan/xbits-NTM/poc/capture-gateway/internal/reconciliation"
+	"github.com/Cxiyuan/xbits-NTM/poc/capture-gateway/internal/recording"
 	"github.com/Cxiyuan/xbits-NTM/poc/capture-gateway/internal/source"
 )
 
@@ -88,9 +90,94 @@ type Gateway struct {
 
 	filtersMu      sync.RWMutex
 	filters        map[string]FilterStatus
+	filterSpecs    map[string]filter.Spec
 	filterRevision int64
 
+	compiledMu       sync.RWMutex
+	compiledFilters  []compiledFilter
+	compiledByID     map[string]*filter.Compiled
+	compiledHash     string
+	compiledRevision int64
+	compiledAt       time.Time
+	filterSetVersion uint64
+
+	logs          *logring.Ring
+	recorder      *recording.Recorder
+	recordTapFeed string
+
 	cancel context.CancelFunc
+}
+
+// compiledFilter binds one applied filter revision to its compiled matcher.
+// The capture path swaps the whole slice atomically so a PUT never races a
+// running feed.
+
+type compiledFilter struct {
+	id       string
+	compiled *filter.Compiled
+}
+
+func (g *Gateway) loadCompiledFilters() []compiledFilter {
+	g.compiledMu.RLock()
+	defer g.compiledMu.RUnlock()
+	if len(g.compiledFilters) == 0 {
+		return nil
+	}
+	copied := make([]compiledFilter, len(g.compiledFilters))
+	copy(copied, g.compiledFilters)
+	return copied
+}
+
+// storeCompiledFilters swaps the matcher set used by the capture path and
+// records the revision/hash that is now genuinely in effect. applied_* fields
+// are read back from here, so they can never be a copy of desired_*.
+func (g *Gateway) storeCompiledFilters(items []compiledFilter, revision int64, hash string, appliedAt time.Time) {
+	g.compiledMu.Lock()
+	g.compiledFilters = items
+	g.compiledRevision = revision
+	g.compiledHash = hash
+	g.compiledAt = appliedAt
+	g.filterSetVersion++
+	g.compiledMu.Unlock()
+}
+
+func (g *Gateway) appliedFilterState() (int64, string, time.Time) {
+	g.compiledMu.RLock()
+	defer g.compiledMu.RUnlock()
+	return g.compiledRevision, g.compiledHash, g.compiledAt
+}
+
+// frameAllowed applies the data-plane filter. With no filters configured every
+// frame is forwarded so existing deployments keep their behaviour; as soon as
+// one filter exists, a frame must match at least one of them.
+func (g *Gateway) frameAllowed(iface string, data []byte) bool {
+	items := g.loadCompiledFilters()
+	if len(items) == 0 {
+		return true
+	}
+	tuple := filter.Decode(data)
+	tuple.Interface = iface
+	for _, item := range items {
+		if item.compiled != nil && item.compiled.Match(tuple) {
+			return true
+		}
+	}
+	return false
+}
+
+// LogEventRecords a diagnostic event into the bounded ring and the process log.
+func (g *Gateway) LogEvent(severity, component, code, message, requestID string, feedID, recordingID *string) {
+	if g.logs != nil {
+		g.logs.Add(severity, component, code, message, requestID, feedID, recordingID)
+	}
+	switch strings.ToUpper(severity) {
+	case "ERROR", "CRITICAL":
+		slog.Error(message, "component", component, "code", code, "request_id", requestID)
+	case "WARN":
+		slog.Warn(message, "component", component, "code", code, "request_id", requestID)
+	default:
+		slog.Info(message, "component", component, "code", code, "request_id", requestID)
+	}
 }
 
 type CaptureStatus struct {
@@ -117,13 +204,20 @@ type FeedStatus struct {
 }
 
 type FilterStatus struct {
-	ID        string    `json:"id"`
-	Revision  int64     `json:"revision"`
-	Version   string    `json:"version"`
-	Hash      string    `json:"hash"`
-	Interface string    `json:"interface,omitempty"`
-	Rules     int       `json:"rules"`
-	UpdatedAt time.Time `json:"updated_at"`
+	ID              string     `json:"id"`
+	Revision        int64      `json:"revision"`
+	DesiredRevision int64      `json:"desired_revision"`
+	AppliedRevision int64      `json:"applied_revision"`
+	Version         string     `json:"version"`
+	Hash            string     `json:"hash"`
+	DesiredHash     string     `json:"desired_hash"`
+	AppliedHash     string     `json:"applied_hash"`
+	ApplyState      string     `json:"apply_state"`
+	Interface       string     `json:"interface,omitempty"`
+	Rules           int        `json:"rules"`
+	UpdatedAt       time.Time  `json:"updated_at"`
+	AppliedAt       *time.Time `json:"applied_at"`
+	LastError       string     `json:"last_error,omitempty"`
 }
 
 type Status struct {
@@ -142,11 +236,20 @@ type Status struct {
 }
 
 type RecordingStatus struct {
-	ID        string     `json:"id"`
-	State     string     `json:"state"`
-	Revision  int64      `json:"revision"`
-	UpdatedAt *time.Time `json:"updated_at"`
-	Error     string     `json:"error,omitempty"`
+	ID        string               `json:"id"`
+	State     string               `json:"state"`
+	Revision  int64                `json:"revision"`
+	UpdatedAt *time.Time           `json:"updated_at"`
+	Manifest  *recording.Manifest  `json:"manifest,omitempty"`
+	Artifact  *LocalArtifactStatus `json:"artifact,omitempty"`
+	Error     string               `json:"error,omitempty"`
+}
+
+// LocalArtifactStatus describes the on-disk pcapng produced by a recording.
+type LocalArtifactStatus struct {
+	Path    string `json:"path"`
+	Bytes   uint64 `json:"bytes"`
+	Packets uint64 `json:"packets"`
 }
 
 type SourceCapability struct {
@@ -216,6 +319,8 @@ type FeedMetrics struct {
 	LastPacketAt   *time.Time                  `json:"last_packet_at"`
 	RestartCount   uint64                      `json:"restart_count"`
 	GapCount       uint64                      `json:"gap_count"`
+	MissingSeq     uint64                      `json:"missing_seq"`
+	MissingFrames  uint64                      `json:"missing_frames"`
 	Reconciliation *metrics.FeedReconciliation `json:"reconciliation"`
 }
 
@@ -312,6 +417,8 @@ func New(options Options) (*Gateway, error) {
 		version:         options.Version,
 		commit:          options.Commit,
 		filters:         make(map[string]FilterStatus),
+		filterSpecs:     make(map[string]filter.Spec),
+		logs:            logring.New(512),
 		consumers:       make(map[string]*consumer.MockConsumer, len(resolutions)),
 		consumerOptions: consumerOptions,
 		registry:        registry,
@@ -320,6 +427,19 @@ func New(options Options) (*Gateway, error) {
 		runState:        runStateForMode(mode),
 		offeredSource:   offeredSourceForMode(mode),
 		runMarker:       fmt.Sprintf("run-%d", now.UnixNano()),
+	}
+	if strings.TrimSpace(cfg.Recording.Directory) != "" {
+		recorder, err := recording.NewRecorder(
+			cfg.Recording.Directory,
+			cfg.Recording.MaxConcurrent,
+			cfg.Limits.MaxRecordings,
+			uint32(cfg.Recording.DefaultSnaplen),
+			uint64(cfg.Recording.MaxArtifactBytes),
+		)
+		if err != nil {
+			return nil, err
+		}
+		gateway.recorder = recorder
 	}
 	for _, resolution := range resolutions {
 		item, err := feed.New(resolution.FeedID, queueCapacityFor(cfg, resolution.FeedID))
@@ -331,6 +451,14 @@ func New(options Options) (*Gateway, error) {
 		gateway.resolutions[resolution.FeedID] = resolution
 	}
 	sort.Strings(gateway.feedOrder)
+	// Recording taps exactly one feed per capture interface; every feed receives
+	// the same post-filter stream, so tapping all of them would write 3x copies.
+	for _, feedID := range gateway.feedOrder {
+		if gateway.resolutions[feedID].Engine != config.EngineRecorder {
+			gateway.recordTapFeed = feedID
+			break
+		}
+	}
 	return gateway, nil
 }
 
@@ -390,7 +518,24 @@ func (g *Gateway) Start(ctx context.Context) error {
 
 	if g.sourceMode == config.SourceDisabled {
 		g.setState(StateDisabled, nil)
+		g.LogEvent("INFO", "capture", "DISABLED", "capture gateway started with capture disabled", "", nil, nil)
 		return nil
+	}
+	if g.recorder != nil {
+		g.wg.Add(1)
+		go func() {
+			defer g.wg.Done()
+			ticker := time.NewTicker(time.Second)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-runContext.Done():
+					return
+				case <-ticker.C:
+					g.recorder.Expire()
+				}
+			}
+		}()
 	}
 	slog.Info("stream stats sampling",
 		"interval_seconds", streamStatsInterval.Seconds(),
@@ -508,7 +653,26 @@ func (g *Gateway) runStream(ctx context.Context, item *feed.Feed, stream source.
 			item.Fail(fmt.Errorf("source stream: %w", err))
 			return
 		}
+		iface := interfaceFor(g.cfg, item.ID())
+		if !g.frameAllowed(iface, frame.Data) {
+			// Data-plane filter: the frame never reaches the feed, but the feed
+			// still advances its expected sequence so a filtered frame is not
+			// later reported as a capture gap.
+			item.NoteFiltered(frame.Sequence)
+			g.recordCapture(func(capture *metrics.Capture) {
+				capture.FilteredOut.Add(1)
+			})
+			continue
+		}
+		// Counted only after the data-plane filter, so a per-feed n_received of
+		// zero is the machine-checkable proof that a match-nothing filter
+		// forwarded nothing.
 		item.RecordReceived()
+		if g.recorder != nil && item.ID() == g.recordTapFeed {
+			// Tap a single feed: all engine feeds share the same post-filter
+			// stream, so tapping each of them would triple every packet.
+			g.recorder.WriteFrame(iface, frame.Timestamp, frame.Data)
+		}
 		// n_sent comes from source-side offered counters only.  If a source
 		// cannot expose offered frames, n_sent stays null/UNKNOWN; it is never
 		// synthesized from n_received.
@@ -519,10 +683,25 @@ func (g *Gateway) runStream(ctx context.Context, item *feed.Feed, stream source.
 		}
 		if err := item.Offer(frame); err != nil {
 			if errors.Is(err, feed.ErrQueueFull) {
+				// A full queue drops the frame, which is lost data. Count it once
+				// through NoteDropped (missing + gap, expectation advances) and
+				// never through NoteDelivered: exactly one of the three paths
+				// (delivered / filtered / dropped) owns each sequence.
+				item.NoteDropped(frame.Sequence)
 				g.recordCapture(func(capture *metrics.Capture) {
 					capture.FeedQueueDrops.Add(1)
 				})
 			}
+			continue
+		}
+		// Sequence continuity advances only after the frame was accepted by the
+		// feed queue. A frame dropped by a full queue therefore stays visible as a
+		// gap instead of being reported as continuous.
+		item.NoteDelivered(frame.Sequence)
+		if len(g.loadCompiledFilters()) > 0 {
+			// Exact corpus accounting: only frames that matched an active filter
+			// are counted, so environment traffic can never inflate the number.
+			item.NoteMatchedDelivery()
 		}
 	}
 }
@@ -734,6 +913,7 @@ func (g *Gateway) Stop() {
 	cancel := g.cancel
 	g.state = StateStopping
 	g.mu.Unlock()
+	g.LogEvent("INFO", "capture", "STOPPING", "capture gateway stopping", "", nil, nil)
 	if cancel != nil {
 		cancel()
 	}
@@ -742,12 +922,26 @@ func (g *Gateway) Stop() {
 	for _, item := range g.feeds {
 		item.Stop()
 	}
+	if g.recorder != nil {
+		for _, item := range g.recorder.List() {
+			if item.State != recording.StateActive && item.State != recording.StateArming {
+				continue
+			}
+			recordingID := item.ID
+			if _, err := g.recorder.Stop(item.ID); err != nil {
+				g.LogEvent("ERROR", "recording", "RECORDING_STOP_FAILED", err.Error(), "", nil, &recordingID)
+				continue
+			}
+			g.LogEvent("INFO", "recording", "RECORDING_STOPPED", "recording finalized during shutdown", "", nil, &recordingID)
+		}
+	}
 	if g.registry != nil {
 		for feedID := range g.feeds {
 			g.registry.Release(feedID)
 		}
 	}
 	g.setState(StateStopped, nil)
+	g.LogEvent("INFO", "capture", "STOPPED", "capture gateway stopped", "", nil, nil)
 }
 
 func (g *Gateway) Ready() bool {
@@ -815,6 +1009,34 @@ func (g *Gateway) Status() Status {
 	}
 	g.filtersMu.RUnlock()
 	sort.Slice(status.Filters, func(i, j int) bool { return status.Filters[i].ID < status.Filters[j].ID })
+	if g.recorder != nil {
+		for _, item := range g.recorder.List() {
+			status.Recordings = append(status.Recordings, recordingStatusFrom(item))
+		}
+	}
+	return status
+}
+
+func recordingStatusFrom(item recording.Snapshot) RecordingStatus {
+	updated := item.UpdatedAt
+	status := RecordingStatus{
+		ID:        item.ID,
+		State:     string(item.State),
+		Revision:  item.Revision,
+		UpdatedAt: &updated,
+		Error:     item.Error,
+	}
+	if item.Manifest != nil {
+		manifest := *item.Manifest
+		status.Manifest = &manifest
+	}
+	if item.Path != "" {
+		status.Artifact = &LocalArtifactStatus{
+			Path:    item.Path,
+			Bytes:   item.Bytes,
+			Packets: item.Packets,
+		}
+	}
 	return status
 }
 
@@ -1025,6 +1247,13 @@ func reconcileFeed(offered uint64, runState string, snapshot feed.Snapshot, sent
 	return result
 }
 
+func captureInteger(counter metrics.Counter) uint64 {
+	if !counter.IsKnown() {
+		return 0
+	}
+	return counter.Value()
+}
+
 func (g *Gateway) Metrics() MetricsView {
 	g.refreshStreamStats()
 	capture := g.metrics.Capture()
@@ -1035,21 +1264,26 @@ func (g *Gateway) Metrics() MetricsView {
 	runMarker := g.runMarker
 	windowStartedAt := g.startedAt
 
-	var missing, duplicate uint64
-	haveConsumers := false
-	for _, item := range g.consumers {
+	var missing, duplicate, filteredSkip uint64
+	haveFeeds := false
+	for _, item := range g.feeds {
 		if item == nil {
 			continue
 		}
-		haveConsumers = true
-		stats := item.Snapshot()
-		missing += stats.Missing
-		duplicate += stats.Duplicate
+		haveFeeds = true
+		snapshot := item.Snapshot()
+		missing += snapshot.MissingSeq
+		duplicate += snapshot.DupSeq
+		filteredSkip += snapshot.FilteredSkip
 	}
 	g.mu.RUnlock()
-	if haveConsumers {
+	if haveFeeds {
 		capture.MissingSeq = metrics.Known(missing)
 		capture.DupSeq = metrics.Known(duplicate)
+		capture.FilteredSkip = metrics.Known(filteredSkip)
+		// missing_frames is derived, never an independent counter: sequence holes
+		// plus the frames dropped by feed queues and kernel rings.
+		capture.MissingFrames = metrics.Known(missing + captureInteger(capture.FeedQueueDrops) + captureInteger(capture.RingDrops))
 	}
 
 	g.filtersMu.RLock()
@@ -1068,8 +1302,14 @@ func (g *Gateway) Metrics() MetricsView {
 		if capture.RingDrops.IsKnown() && capture.RingDrops.Value() > 0 {
 			continuity = "GAPS_DETECTED"
 		}
+		// Frames dropped because a feed queue was full are lost data: a capture
+		// with such drops must never be described as continuous.
+		if capture.FeedQueueDrops.IsKnown() && capture.FeedQueueDrops.Value() > 0 {
+			continuity = "GAPS_DETECTED"
+		}
 		for _, item := range g.feeds {
-			if item.Snapshot().GapCount > 0 {
+			snapshot := item.Snapshot()
+			if snapshot.GapCount > 0 || snapshot.Drops > 0 {
 				continuity = "GAPS_DETECTED"
 				break
 			}
@@ -1163,7 +1403,9 @@ func (g *Gateway) Metrics() MetricsView {
 			RestartCount:   snapshot.RestartCount,
 			GapCount:       snapshot.GapCount,
 			Reconciliation: feedRec,
-		})
+					MissingSeq:     snapshot.MissingSeq,
+			MissingFrames:  snapshot.MissingFrames,
+})
 	}
 	if captureReconciliation != nil {
 		capture.Reconciliation = captureReconciliation
@@ -1248,17 +1490,190 @@ func (g *Gateway) ApplyFilter(_ context.Context, id string, spec filter.Spec) (F
 		return FilterStatus{}, errors.New("filter limit reached")
 	}
 	g.filterRevision++
+	now := time.Now().UTC()
 	status := FilterStatus{
-		ID:        id,
-		Revision:  g.filterRevision,
-		Version:   compiled.Version,
-		Hash:      compiled.Hash,
-		Interface: compiled.Interface,
-		Rules:     compiled.Rules,
-		UpdatedAt: time.Now().UTC(),
+		ID:              id,
+		Revision:        g.filterRevision,
+		DesiredRevision: g.filterRevision,
+		Version:         compiled.Version,
+		Hash:            compiled.Hash,
+		DesiredHash:     compiled.Hash,
+		Interface:       compiled.Interface,
+		Rules:           compiled.Rules,
+		UpdatedAt:       now,
 	}
 	g.filters[id] = status
+	g.filterSpecs[id] = spec
+	compiledItems := make([]compiledFilter, 0, len(g.compiledByID)+1)
+	if g.compiledByID == nil {
+		g.compiledByID = make(map[string]*filter.Compiled, len(g.filters))
+	}
+	g.compiledByID[id] = compiled
+	for filterID, item := range g.compiledByID {
+		compiledItems = append(compiledItems, compiledFilter{id: filterID, compiled: item})
+	}
+	sort.Slice(compiledItems, func(i, j int) bool { return compiledItems[i].id < compiledItems[j].id })
+	// This implementation applies filters synchronously: the swap below is the
+	// moment the capture path starts using the new rules, so APPLIED is honest
+	// and desired_* equals applied_* by construction.
+	g.storeCompiledFilters(compiledItems, g.filterRevision, compiled.Hash, now)
+	appliedHash := compiled.Hash
+	appliedAt := now
+	status.AppliedRevision = g.filterRevision
+	status.AppliedHash = appliedHash
+	status.ApplyState = "APPLIED"
+	status.AppliedAt = &appliedAt
+	g.filters[id] = status
+
+	appliedFilters := make([]config.AppliedFilter, 0, len(g.filters))
+	for _, item := range g.filters {
+		appliedFilters = append(appliedFilters, config.AppliedFilter{
+			ID:        item.ID,
+			Revision:  item.Revision,
+			Version:   item.Version,
+			Hash:      item.Hash,
+			Interface: item.Interface,
+			Rules:     item.Rules,
+			UpdatedAt: item.UpdatedAt,
+		})
+	}
+	sort.Slice(appliedFilters, func(i, j int) bool { return appliedFilters[i].ID < appliedFilters[j].ID })
+	g.mu.Lock()
+	g.applied.Filters = appliedFilters
+	applied := g.applied
+	stateDir := g.stateDir
+	g.mu.Unlock()
+	if err := config.WriteApplied(stateDir, applied); err != nil {
+		slog.Error("persist applied filters", "error", err)
+	}
+	g.LogEvent("INFO", "filter", "FILTER_APPLIED", fmt.Sprintf("filter %s applied (revision %d, rules %d) to the capture path", id, status.Revision, status.Rules), "", nil, nil)
 	return status, nil
+}
+
+// GetFilterDetail returns the applied filter plus the structured spec it was
+// created from. The spec is kept out of FilterStatus so PUT and GET keep their
+// own contract shapes.
+func (g *Gateway) GetFilterDetail(id string) (FilterStatus, filter.Spec, bool) {
+	status, exists := g.GetFilter(id)
+	if !exists {
+		return FilterStatus{}, filter.Spec{}, false
+	}
+	g.filtersMu.RLock()
+	spec, haveSpec := g.filterSpecs[id]
+	g.filtersMu.RUnlock()
+	if !haveSpec {
+		return FilterStatus{}, filter.Spec{}, false
+	}
+	return status, spec, true
+}
+
+// GetFilter returns one applied filter by ID.
+func (g *Gateway) GetFilter(id string) (FilterStatus, bool) {
+	g.filtersMu.RLock()
+	item, exists := g.filters[id]
+	g.filtersMu.RUnlock()
+	if !exists {
+		return FilterStatus{}, false
+	}
+	// applied_* is read from the matcher set the capture path is using right
+	// now; if the id is not in that set the filter is still only desired.
+	revision, hash, appliedAt := g.appliedFilterState()
+	g.compiledMu.RLock()
+	compiled, inDataPath := g.compiledByID[id]
+	g.compiledMu.RUnlock()
+	if inDataPath && compiled != nil {
+		item.AppliedRevision = revision
+		item.AppliedHash = compiled.Hash
+		item.ApplyState = "APPLIED"
+		if !appliedAt.IsZero() {
+			at := appliedAt
+			item.AppliedAt = &at
+		}
+		return item, true
+	}
+	item.ApplyState = "PENDING"
+	item.AppliedHash = hash
+	return item, true
+}
+
+// ListRecordings returns every recording task, including finished ones.
+func (g *Gateway) ListRecordings() []RecordingStatus {
+	if g.recorder == nil {
+		return []RecordingStatus{}
+	}
+	items := g.recorder.List()
+	statuses := make([]RecordingStatus, 0, len(items))
+	for _, item := range items {
+		statuses = append(statuses, recordingStatusFrom(item))
+	}
+	return statuses
+}
+
+// StartRecording opens a triggered temporary recording. The recording is a
+// data-plane tap after the configured filters, so it writes exactly the frames
+// the feeds receive.
+func (g *Gateway) StartRecording(_ context.Context, id string, spec *filter.Spec, limits recording.Limits) (RecordingStatus, error) {
+	if g.recorder == nil {
+		return RecordingStatus{}, errors.New("recording is not configured")
+	}
+	if strings.TrimSpace(id) == "" {
+		return RecordingStatus{}, errors.New("recording id is required")
+	}
+	var compiled *filter.Compiled
+	if spec != nil {
+		if len(spec.Rules) == 0 {
+			return RecordingStatus{}, errors.New("recording filter must contain at least one rule")
+		}
+		var err error
+		compiled, err = filter.Compile(*spec)
+		if err != nil {
+			return RecordingStatus{}, err
+		}
+	}
+	snapshot, err := g.recorder.Start(id, limits, compiled)
+	if err != nil {
+		return RecordingStatus{}, err
+	}
+	g.LogEvent("INFO", "recording", "RECORDING_STARTED", fmt.Sprintf("recording %s started on %s", id, snapshot.Path), "", nil, &id)
+	return recordingStatusFrom(snapshot), nil
+}
+
+// StopRecording finalizes one recording and returns its manifest.
+func (g *Gateway) StopRecording(id string) (RecordingStatus, error) {
+	if g.recorder == nil {
+		return RecordingStatus{}, recording.ErrRecordingNotFound
+	}
+	snapshot, err := g.recorder.Stop(id)
+	if err != nil {
+		if errors.Is(err, recording.ErrRecordingNotFound) {
+			return RecordingStatus{}, err
+		}
+		g.LogEvent("ERROR", "recording", "RECORDING_STOP_FAILED", err.Error(), "", nil, &id)
+		return recordingStatusFrom(snapshot), err
+	}
+	g.LogEvent("INFO", "recording", "RECORDING_STOPPED", fmt.Sprintf("recording %s finalized", id), "", nil, &id)
+	return recordingStatusFrom(snapshot), nil
+}
+
+// RecordingArtifact returns the on-disk pcapng for a recording together with
+// its manifest checksum, so the download endpoint never recomputes the hash.
+func (g *Gateway) RecordingArtifact(id string) (string, string, bool) {
+	if g.recorder == nil {
+		return "", "", false
+	}
+	snapshot, exists := g.recorder.Get(id)
+	if !exists || snapshot.Manifest == nil || snapshot.Path == "" {
+		return "", "", false
+	}
+	return snapshot.Path, snapshot.Manifest.Checksum.Value, true
+}
+
+// Logs pages the bounded diagnostic ring.
+func (g *Gateway) Logs(sinceSeq uint64, severity, component string, limit int) ([]logring.Entry, *uint64) {
+	if g.logs == nil {
+		return []logring.Entry{}, nil
+	}
+	return g.logs.Query(sinceSeq, severity, component, limit)
 }
 
 func (g *Gateway) ListFilters() []FilterStatus {

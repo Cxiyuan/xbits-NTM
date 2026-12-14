@@ -2,6 +2,8 @@ package gateway
 
 import (
 	"context"
+	"io"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -10,8 +12,10 @@ import (
 	"github.com/Cxiyuan/xbits-NTM/poc/capture-gateway/internal/config"
 	"github.com/Cxiyuan/xbits-NTM/poc/capture-gateway/internal/consumer"
 	"github.com/Cxiyuan/xbits-NTM/poc/capture-gateway/internal/feed"
+	"github.com/Cxiyuan/xbits-NTM/poc/capture-gateway/internal/filter"
 	"github.com/Cxiyuan/xbits-NTM/poc/capture-gateway/internal/metrics"
 	"github.com/Cxiyuan/xbits-NTM/poc/capture-gateway/internal/reconciliation"
+	"github.com/Cxiyuan/xbits-NTM/poc/capture-gateway/internal/recording"
 	"github.com/Cxiyuan/xbits-NTM/poc/capture-gateway/internal/source"
 )
 
@@ -427,10 +431,22 @@ func TestMetricsScopeMismatchUsesAppliedConfig(t *testing.T) {
 		t.Fatalf("start: %v", err)
 	}
 	defer service.Stop()
+	// Wait for both comparison samples, otherwise the reconciliation result
+	// short-circuits on missing timestamps and the scope check never runs.
 	deadline := time.Now().Add(2 * time.Second)
-	for !service.Metrics().Capture.NIngested.IsKnown() {
+	for {
+		ready := false
+		for _, item := range service.Metrics().Feeds {
+			if item.FeedID != "suricata" || item.Reconciliation == nil {
+				continue
+			}
+			ready = item.Reconciliation.SentSampledAt != nil && item.Reconciliation.IngestedSampledAt != nil
+		}
+		if ready {
+			break
+		}
 		if time.Now().After(deadline) {
-			t.Fatalf("pcap replay did not ingest")
+			t.Fatalf("reconciliation samples never became available")
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
@@ -588,4 +604,459 @@ func containsString(values []string, target string) bool {
 		}
 	}
 	return false
+}
+
+func newReplayGateway(t *testing.T) *Gateway {
+	t.Helper()
+	cfg := config.Default()
+	cfg.Capture.Backend = config.SourcePCAP
+	cfg.Capture.Profile = config.ProfileMock
+	cfg.Capture.ReplayPath = filepath.Join("..", "..", "testdata", "fixed-64b.pcap")
+	service, err := New(Options{Config: cfg, SourceMode: config.SourcePCAP})
+	if err != nil {
+		t.Fatalf("new gateway: %v", err)
+	}
+	return service
+}
+
+// TestDataPlaneFilterDropsEveryFrameWhenNothingMatches proves the filter runs on
+// the capture path: a filter that cannot match the replayed UDP flows leaves
+// every feed with zero frames while the filtered_out counter equals every copy
+// the sources delivered.
+func TestDataPlaneFilterDropsEveryFrameWhenNothingMatches(t *testing.T) {
+	service := newReplayGateway(t)
+	if _, err := service.ApplyFilter(context.Background(), "deny-all", filter.Spec{
+		Rules: []filter.Rule{{Protocols: []string{"tcp"}}},
+	}); err != nil {
+		t.Fatalf("apply filter: %v", err)
+	}
+	if err := service.Start(context.Background()); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	time.Sleep(500 * time.Millisecond)
+	metrics := service.Metrics()
+	status := service.Status()
+	service.Stop()
+	if got := metrics.Capture.NIngested.Value(); got != 0 {
+		t.Fatalf("n_ingested = %d, want 0 with a match-nothing filter", got)
+	}
+	for _, item := range status.Feeds {
+		if item.FeedID == config.EngineRecorder {
+			continue
+		}
+		if item.NReceived != 0 {
+			t.Fatalf("feed %s n_received = %d, want 0 with a match-nothing filter", item.FeedID, item.NReceived)
+		}
+	}
+	if !metrics.Capture.FilteredOut.IsKnown() || metrics.Capture.FilteredOut.Value() != 3*128 {
+		t.Fatalf("filtered_out = %+v, want %d (three feed copies filtered)", metrics.Capture.FilteredOut, 3*128)
+	}
+}
+
+// TestDataPlaneFilterForwardsOnlyMatchingFrames is the match-some counterpart:
+// a filter that matches the whole exported flow set forwards 100% of the copies
+// and filters nothing out.
+func TestDataPlaneFilterForwardsOnlyMatchingFrames(t *testing.T) {
+	service := newReplayGateway(t)
+	if _, err := service.ApplyFilter(context.Background(), "allow-udp-9000", filter.Spec{
+		Rules: []filter.Rule{{Protocols: []string{"udp"}, DstPorts: []string{"9000"}}},
+	}); err != nil {
+		t.Fatalf("apply filter: %v", err)
+	}
+	if err := service.Start(context.Background()); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		metrics := service.Metrics()
+		if metrics.Capture.NIngested.IsKnown() && metrics.Capture.NIngested.Value() >= 3*128 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("matching filter did not forward every frame: %+v", metrics.Capture)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	metrics := service.Metrics()
+	status := service.Status()
+	service.Stop()
+	if got := metrics.Capture.NReceived.Value(); got != 3*128 {
+		t.Fatalf("source-side n_received = %d, want %d", got, 3*128)
+	}
+	for _, item := range status.Feeds {
+		if item.FeedID == config.EngineRecorder {
+			continue
+		}
+		if item.NReceived != 128 {
+			t.Fatalf("feed %s n_received = %d, want 128 with a matching filter", item.FeedID, item.NReceived)
+		}
+	}
+	if metrics.Capture.FilteredOut.IsKnown() && metrics.Capture.FilteredOut.Value() != 0 {
+		t.Fatalf("filtered_out = %d, want 0", metrics.Capture.FilteredOut.Value())
+	}
+}
+
+// TestAppliedConfigCarriesFilters keeps the persisted contract honest: an
+// applied filter must be visible in applied-config.json, not only in memory.
+func TestAppliedConfigCarriesFilters(t *testing.T) {
+	dir := t.TempDir()
+	service := newReplayGateway(t)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	service.stateDir = dir
+	status, err := service.ApplyFilter(context.Background(), "f1", filter.Spec{
+		Rules: []filter.Rule{{SrcCIDRs: []string{"10.0.0.1/32"}}},
+	})
+	if err != nil {
+		t.Fatalf("apply filter: %v", err)
+	}
+	if status.Revision != 1 {
+		t.Fatalf("revision = %d, want 1", status.Revision)
+	}
+	applied := service.Status().AppliedConfig
+	if len(applied.Filters) != 1 || applied.Filters[0].ID != "f1" {
+		t.Fatalf("applied filters = %+v, want the f1 filter", applied.Filters)
+	}
+	payload, err := os.ReadFile(filepath.Join(dir, "applied-config.json"))
+	if err != nil {
+		t.Fatalf("read applied config: %v", err)
+	}
+	if !strings.Contains(string(payload), "\"filters\"") || !strings.Contains(string(payload), "\"f1\"") {
+		t.Fatalf("applied-config.json does not carry the filter: %s", payload)
+	}
+	if item, exists := service.GetFilter("f1"); !exists || item.Hash == "" {
+		t.Fatalf("GetFilter = %+v exists=%v", item, exists)
+	}
+	if _, exists := service.GetFilter("missing"); exists {
+		t.Fatal("GetFilter reported a filter that was never applied")
+	}
+}
+
+// TestRecordingTapsExactlyOneCopyPerFrame guards the recorder against writing
+// one copy per feed: three feeds share one post-filter stream, so the artifact
+// must hold one packet per captured frame.
+func TestRecordingTapsExactlyOneCopyPerFrame(t *testing.T) {
+	dir := t.TempDir()
+	cfg := config.Default()
+	cfg.Capture.Backend = config.SourcePCAP
+	cfg.Capture.Profile = config.ProfileMock
+	cfg.Capture.ReplayPath = filepath.Join("..", "..", "testdata", "fixed-64b.pcap")
+	cfg.Recording.Directory = filepath.Join(dir, "rec")
+	service, err := New(Options{Config: cfg, SourceMode: config.SourcePCAP})
+	if err != nil {
+		t.Fatalf("new gateway: %v", err)
+	}
+	if _, err := service.ApplyFilter(context.Background(), "allow-udp", filter.Spec{
+		Rules: []filter.Rule{{Protocols: []string{"udp"}}},
+	}); err != nil {
+		t.Fatalf("apply filter: %v", err)
+	}
+	duration := uint64(60)
+	ttl := uint64(300)
+	if _, err := service.StartRecording(context.Background(), "rec-tap", nil, recording.Limits{
+		Mode: recording.ModeTriggered, Trigger: "unit-test", DurationSeconds: &duration, TTLSeconds: ttl,
+	}); err != nil {
+		t.Fatalf("start recording: %v", err)
+	}
+	if err := service.Start(context.Background()); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		metrics := service.Metrics()
+		if metrics.Capture.NIngested.IsKnown() && metrics.Capture.NIngested.Value() >= 3*128 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("replay did not finish under a recording: %+v", metrics.Capture)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	time.Sleep(100 * time.Millisecond)
+	status, err := service.StopRecording("rec-tap")
+	if err != nil {
+		t.Fatalf("stop recording: %v", err)
+	}
+	service.Stop()
+	if status.Manifest == nil {
+		t.Fatalf("recording status = %+v, want a manifest", status)
+	}
+	if status.Manifest.Packets != 128 {
+		t.Fatalf("recorded packets = %d, want 128 (one copy per frame)", status.Manifest.Packets)
+	}
+	if status.Manifest.Format != "pcapng" || !status.Manifest.Complete {
+		t.Fatalf("manifest = %+v", status.Manifest)
+	}
+	artifact := filepath.Join(cfg.Recording.Directory, "rec-tap.pcapng")
+	payload, err := os.ReadFile(artifact)
+	if err != nil {
+		t.Fatalf("read artifact: %v", err)
+	}
+	if len(payload) < 64 || payload[0] != 0x0a || payload[1] != 0x0d || payload[2] != 0x0d || payload[3] != 0x0a {
+		t.Fatalf("artifact does not start with a pcapng section header")
+	}
+}
+
+// TestFilteredFramesNoLongerLookLikeCaptureGaps is the end-to-end positive case
+// on the alternating corpus: half the frames are filtered, yet the capture is
+// continuous because the feed advances its expectation past filtered frames.
+func TestFilteredFramesNoLongerLookLikeCaptureGaps(t *testing.T) {
+	cfg := config.Default()
+	cfg.Capture.Backend = config.SourcePCAP
+	cfg.Capture.Profile = config.ProfileMock
+	cfg.Capture.ReplayPath = filepath.Join("..", "..", "testdata", "alternating-12.pcap")
+	service, err := New(Options{Config: cfg, SourceMode: config.SourcePCAP})
+	if err != nil {
+		t.Fatalf("new gateway: %v", err)
+	}
+	if _, err := service.ApplyFilter(context.Background(), "allow-9000", filter.Spec{
+		Rules: []filter.Rule{{Protocols: []string{"udp"}, DstPorts: []string{"9000"}}},
+	}); err != nil {
+		t.Fatalf("apply filter: %v", err)
+	}
+	if err := service.Start(context.Background()); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		metrics := service.Metrics()
+		if metrics.Capture.NIngested.IsKnown() && metrics.Capture.NIngested.Value() >= 3*6 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("replay did not deliver six frames per feed: %+v", metrics.Capture)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	time.Sleep(100 * time.Millisecond)
+	metrics := service.Metrics()
+	service.Stop()
+	if !metrics.Capture.MissingSeq.IsKnown() || metrics.Capture.MissingSeq.Value() != 0 {
+		t.Fatalf("missing_seq = %+v, want 0 after filtered frames", metrics.Capture.MissingSeq)
+	}
+	if metrics.CaptureContinuity != "CONTINUOUS" {
+		t.Fatalf("capture_continuity = %q, want CONTINUOUS", metrics.CaptureContinuity)
+	}
+	if !metrics.Capture.FilteredOut.IsKnown() || metrics.Capture.FilteredOut.Value() != 3*6 {
+		t.Fatalf("filtered_out = %+v, want %d", metrics.Capture.FilteredOut, 3*6)
+	}
+	if !metrics.Capture.FilteredSkip.IsKnown() || metrics.Capture.FilteredSkip.Value() != 3*6 {
+		t.Fatalf("expected_advanced_by_filter = %+v, want %d", metrics.Capture.FilteredSkip, 3*6)
+	}
+}
+
+// gapStream emits 1, 2, 4: frame 3 vanished without being filtered, which must
+// stay visible as a capture gap.
+type gapStream struct {
+	reads int
+}
+
+func (g *gapStream) Next(ctx context.Context) (feed.Frame, error) {
+	sequences := []uint64{1, 2, 4}
+	if g.reads >= len(sequences) {
+		return feed.Frame{}, io.EOF
+	}
+	sequence := sequences[g.reads]
+	g.reads++
+	return feed.Frame{Timestamp: time.Now().UTC(), Sequence: sequence, Data: make([]byte, 60)}, nil
+}
+
+func (g *gapStream) Close() error { return nil }
+
+type gapSource struct{}
+
+func (gapSource) Name() string { return "gap" }
+
+func (gapSource) OpenFeed(context.Context, source.OpenRequest) (source.Stream, error) {
+	return &gapStream{}, nil
+}
+
+func TestRealGapStillReportsGapsDetected(t *testing.T) {
+	cfg := config.Default()
+	cfg.Capture.Backend = config.SourceAFPacket
+	cfg.Capture.Profile = config.ProfileMock
+	cfg.Capture.Interface = "lo"
+	service, err := New(Options{Config: cfg, SourceMode: config.SourceAFPacket})
+	if err != nil {
+		t.Fatalf("new gateway: %v", err)
+	}
+	service.source = gapSource{}
+	if err := service.Start(context.Background()); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		metrics := service.Metrics()
+		if metrics.Capture.MissingSeq.IsKnown() && metrics.Capture.MissingSeq.Value() > 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("a real gap was not reported: %+v", metrics.Capture)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	metrics := service.Metrics()
+	service.Stop()
+	if metrics.CaptureContinuity != "GAPS_DETECTED" {
+		t.Fatalf("capture_continuity = %q, want GAPS_DETECTED", metrics.CaptureContinuity)
+	}
+}
+
+// TestDeliveredByFilterIsAnExactCorpusCount proves the reconciliation number the
+// QA script relies on: with an active filter, every injected frame is counted
+// once per feed, so the sum equals the injected frame count exactly.
+func TestDeliveredByFilterIsAnExactCorpusCount(t *testing.T) {
+	cfg := config.Default()
+	cfg.Capture.Backend = config.SourcePCAP
+	cfg.Capture.Profile = config.ProfileMock
+	cfg.Capture.ReplayPath = filepath.Join("..", "..", "testdata", "fixed-64b.pcap")
+	service, err := New(Options{Config: cfg, SourceMode: config.SourcePCAP})
+	if err != nil {
+		t.Fatalf("new gateway: %v", err)
+	}
+	if _, err := service.ApplyFilter(context.Background(), "udp-9000", filter.Spec{
+		Rules: []filter.Rule{{Protocols: []string{"udp"}, DstPorts: []string{"9000"}}},
+	}); err != nil {
+		t.Fatalf("apply filter: %v", err)
+	}
+	if err := service.Start(context.Background()); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		metrics := service.Metrics()
+		if metrics.Capture.NIngested.IsKnown() && metrics.Capture.NIngested.Value() >= 3*128 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("replay did not finish: %+v", metrics.Capture)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	time.Sleep(100 * time.Millisecond)
+	status := service.Status()
+	service.Stop()
+	var total uint64
+	for _, item := range status.Feeds {
+		if item.FeedID == config.EngineRecorder {
+			continue
+		}
+		if item.MatchedDelivered != 128 {
+			t.Fatalf("feed %s delivered_by_filter = %d, want 128", item.FeedID, item.MatchedDelivered)
+		}
+		total += item.MatchedDelivered
+	}
+	if total != 3*128 {
+		t.Fatalf("sum delivered_by_filter = %d, want %d", total, 3*128)
+	}
+}
+
+// TestQueueFullDropsAreNeverContinuous is the negative mechanism that can
+// actually produce a gap: consumers do not read, the feed queue fills, frames
+// drop, and the capture must stop claiming CONTINUOUS while filtered_out stays 0.
+func TestQueueFullDropsAreNeverContinuous(t *testing.T) {
+	cfg := config.Default()
+	cfg.Capture.Backend = config.SourcePCAP
+	cfg.Capture.Profile = config.ProfileMock
+	cfg.Capture.ReplayPath = filepath.Join("..", "..", "testdata", "fixed-64b.pcap")
+	cfg.Capture.ConsumerStopped = true
+	for index := range cfg.Feeds {
+		if cfg.Feeds[index].Engine != config.EngineRecorder {
+			cfg.Feeds[index].QueueCapacity = 4
+		}
+	}
+	service, err := New(Options{Config: cfg, SourceMode: config.SourcePCAP})
+	if err != nil {
+		t.Fatalf("new gateway: %v", err)
+	}
+	if err := service.Start(context.Background()); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		metrics := service.Metrics()
+		if metrics.Capture.FeedQueueDrops.IsKnown() && metrics.Capture.FeedQueueDrops.Value() > 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("feed queues never filled: %+v", metrics.Capture)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	metrics := service.Metrics()
+	service.Stop()
+	if metrics.CaptureContinuity == "CONTINUOUS" {
+		t.Fatalf("queue drops were reported as continuous: %+v", metrics.Capture)
+	}
+	// missing_seq stays a pure sequence-hole counter; the loss is carried by the
+	// derived missing_frames field, which must equal the drop count here.
+	if !metrics.Capture.MissingFrames.IsKnown() || metrics.Capture.MissingFrames.Value() == 0 {
+		t.Fatalf("queue drops did not surface as missing_frames: %+v", metrics.Capture.MissingFrames)
+	}
+	if metrics.Capture.MissingSeq.IsKnown() && metrics.Capture.MissingSeq.Value() != 0 {
+		t.Fatalf("queue drops leaked into missing_seq: %d", metrics.Capture.MissingSeq.Value())
+	}
+	if metrics.Capture.FilteredOut.IsKnown() && metrics.Capture.FilteredOut.Value() != 0 {
+		t.Fatalf("queue drops leaked into filtered_out: %d", metrics.Capture.FilteredOut.Value())
+	}
+}
+
+// TestMissingFramesInvariants locks the derived counter's contract so a future
+// change to one field cannot silently break the relation.
+func TestMissingFramesInvariants(t *testing.T) {
+	cfg := config.Default()
+	cfg.Capture.Backend = config.SourcePCAP
+	cfg.Capture.Profile = config.ProfileMock
+	cfg.Capture.ReplayPath = filepath.Join("..", "..", "testdata", "fixed-64b.pcap")
+	cfg.Capture.ConsumerStopped = true
+	for index := range cfg.Feeds {
+		if cfg.Feeds[index].Engine != config.EngineRecorder {
+			cfg.Feeds[index].QueueCapacity = 4
+		}
+	}
+	service, err := New(Options{Config: cfg, SourceMode: config.SourcePCAP})
+	if err != nil {
+		t.Fatalf("new gateway: %v", err)
+	}
+	if err := service.Start(context.Background()); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		metrics := service.Metrics()
+		if metrics.Capture.FeedQueueDrops.IsKnown() && metrics.Capture.FeedQueueDrops.Value() > 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("feed queues never filled")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	metrics := service.Metrics()
+	service.Stop()
+	missingFrames := metrics.Capture.MissingFrames.Value()
+	drops := metrics.Capture.FeedQueueDrops.Value()
+	ring := captureInteger(metrics.Capture.RingDrops)
+	holes := captureInteger(metrics.Capture.MissingSeq)
+	if missingFrames < drops+ring {
+		t.Fatalf("missing_frames=%d < drops+ring=%d", missingFrames, drops+ring)
+	}
+	if missingFrames < holes {
+		t.Fatalf("missing_frames=%d < missing_seq=%d", missingFrames, holes)
+	}
+	if holes == 0 && missingFrames != drops {
+		t.Fatalf("with no holes, missing_frames=%d must equal feed_queue_drops=%d", missingFrames, drops)
+	}
+	if metrics.CaptureContinuity != "CONTINUOUS" && missingFrames == 0 {
+		t.Fatalf("continuity=%s with missing_frames=0", metrics.CaptureContinuity)
+	}
+	if missingFrames == 0 && metrics.CaptureContinuity != "CONTINUOUS" {
+		t.Fatalf("missing_frames=0 must imply CONTINUOUS, got %s", metrics.CaptureContinuity)
+	}
+	for _, feed := range metrics.Feeds {
+		if feed.MissingFrames < feed.MissingSeq {
+			t.Fatalf("feed %s missing_frames=%d < missing_seq=%d", feed.FeedID, feed.MissingFrames, feed.MissingSeq)
+		}
+	}
 }
