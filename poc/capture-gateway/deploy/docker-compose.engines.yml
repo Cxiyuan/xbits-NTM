@@ -20,8 +20,9 @@ services:
     restart: unless-stopped
     command: ["-i", "${CAPTURE_IFACE:-poc1}"]
     volumes:
-      - /var/log/suricata:/var/log/suricata
-      - /etc/suricata:/etc/suricata:ro
+      - /var/log/suricata:/opt/xbits/suricata/var/log/suricata
+      - /var/lib/suricata:/opt/xbits/suricata/var/lib/suricata
+      - /etc/suricata:/opt/xbits/suricata/etc/suricata:ro
 
   zeek:
     image: ${ZEEK_IMAGE:?ZEEK_IMAGE must be pinned by digest}
