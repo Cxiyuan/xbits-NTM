@@ -32,10 +32,14 @@ from .contract_fixture import contract_identity, member_json
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
 LOAD_SET_SHA = "08cb75ec2bab0aa66e9efe1da6ff60bb8015e5061729d442d8366d11da84ad4e"
 ENABLED_LIST_SHA = "99bab35b8dfbdb8457c4defce813cb2814b2f16a5bce815e4b4968abf5f5b464"
+CID_TEST = "1:AAAAAAAAAAAAAAAAAAAAAAAAAAA="
+CID_DROP = "1:CCCCCCCCCCCCCCCCCCCCCCCCCCC="
+CID_BADIP = "1:DDDDDDDDDDDDDDDDDDDDDDDDDDD="
+CID_BADPROBE = "1:EEEEEEEEEEEEEEEEEEEEEEEEEEE="
 
 
-def run_context() -> SuricataRunContext:
-    return SuricataRunContext(
+def run_context(**overrides) -> SuricataRunContext:
+    values = dict(
         run_marker="offline-m1-20261214",
         cid_seed=4919,
         rule_set_id="etopen-test",
@@ -46,6 +50,8 @@ def run_context() -> SuricataRunContext:
         binary_sha256=ENABLED_LIST_SHA,
         config_sha256=ENABLED_LIST_SHA,
     )
+    values.update(overrides)
+    return SuricataRunContext(**values)
 
 
 def rule_index() -> RuleIdentityIndex:
@@ -61,8 +67,8 @@ class SuricataAdapterTests(unittest.TestCase):
         cls.module_schema = member_json("module-objects-v1.schema.json")
         cls.module_validator = Draft202012Validator(cls.module_schema)
 
-    def adapter(self) -> SuricataAdapter:
-        return SuricataAdapter(run_context(), self.contract, rule_index())
+    def adapter(self, **context: object) -> SuricataAdapter:
+        return SuricataAdapter(run_context(**context), self.contract, rule_index())
 
     def assert_schema_valid(self, value: dict) -> None:
         errors = sorted(self.module_validator.iter_errors(value), key=lambda error: list(error.path))
@@ -82,7 +88,7 @@ class SuricataAdapterTests(unittest.TestCase):
         self.assertEqual(ENABLED_LIST_SHA, hit.enabled_list_sha256)
         self.assertEqual("offline-m1-20261214", hit.evidence_key["run_marker"])
         self.assertEqual(4919, hit.evidence_key["cid_seed"])
-        self.assertEqual("1:test", hit.evidence_key["community_id"])
+        self.assertEqual(CID_TEST, hit.evidence_key["community_id"])
         draft = hit.to_fact_draft()
         self.assertEqual("signature_hit", draft["event_kind"])
         self.assertEqual(
@@ -138,7 +144,7 @@ class SuricataAdapterTests(unittest.TestCase):
             "dest_ip": "198.51.100.9",
             "dest_port": 443,
             "proto": "TCP",
-            "community_id": "1:badip",
+            "community_id": CID_BADIP,
             "alert": {"signature_id": 2000001, "rev": 3},
         }
         result = self.adapter().map_eve_text(json.dumps(eve) + "\n", source="invalid-src-ip.jsonl")
@@ -161,7 +167,7 @@ class SuricataAdapterTests(unittest.TestCase):
             "dest_ip": "198.51.100.2",
             "dest_port": 443,
             "proto": "TCP",
-            "community_id": "1:badprobe",
+            "community_id": CID_BADPROBE,
             "tls": {"sni": "second.example"},
         }
         result = self.adapter().map_eve_text(json.dumps(eve) + "\n", source="invalid-observation.jsonl")
@@ -181,7 +187,7 @@ class SuricataAdapterTests(unittest.TestCase):
             "dest_ip": "198.51.100.9",
             "dest_port": 443,
             "proto": "TCP",
-            "community_id": "1:drop",
+            "community_id": CID_DROP,
             "alert": {"signature_id": 2000002, "rev": 1, "signature": "ET TEST drop"},
         }
         result = self.adapter().map_eve_text(json.dumps(eve) + "\n", source="drop-eve.jsonl")
@@ -217,6 +223,42 @@ class SuricataAdapterTests(unittest.TestCase):
         self.assertEqual(observation.correlation["community_id"], observation.evidence_key["community_id"])
         self.assertEqual(observation.correlation["seed"], observation.evidence_key["cid_seed"])
         self.assertEqual(observation.correlation["direction"], observation.evidence_key["direction"])
+
+    def test_loose_community_id_is_a_mapping_failure(self) -> None:
+        eve = {
+            "timestamp": "2026-12-14T00:00:00.000003+0000",
+            "flow_id": 184473,
+            "event_type": "alert",
+            "src_ip": "192.0.2.4",
+            "src_port": 1234,
+            "dest_ip": "198.51.100.4",
+            "dest_port": 443,
+            "proto": "TCP",
+            "community_id": "1:test",
+            "alert": {"signature_id": 2000001, "rev": 3},
+        }
+        result = self.adapter().map_eve_text(json.dumps(eve) + "\n", source="fake-cid.jsonl")
+        self.assertEqual((), result.signature_hits)
+        self.assertEqual(1, len(result.parse_failures))
+        self.assertEqual("mapping", result.parse_failures[0].kind)
+        self.assertIn("Community ID v1", result.parse_failures[0].message)
+
+    def test_cid_split_defaults_to_unknown_when_split_is_absent(self) -> None:
+        line = (FIXTURES / "eve.jsonl").read_text(encoding="utf-8").splitlines()[0]
+        hit = self.adapter().map_eve_text(line + "\n", source="eve.jsonl").signature_hits[0]
+        self.assertEqual("unknown", hit.correlation["cid_split"])
+        self.assertNotIn("cid_split", hit.evidence_key)
+
+    def test_health_does_not_claim_zero_loss_without_kernel_counters(self) -> None:
+        text = (FIXTURES / "eve.jsonl").read_text(encoding="utf-8").splitlines()[0] + "\n"
+        default = self.adapter().map_eve_text(text, source="eve.jsonl").signature_hits[0]
+        self.assertEqual("pending", default.health["evidence_status"])
+        self.assertEqual(("unknown", None), (default.health["loss_domain"], default.health["loss_window_pct"]))
+        self.assertNotIn("R_DERIVED_UNAVAILABLE", default.health["reason_codes"])
+        app_only = self.adapter(app_counters_observed=True).map_eve_text(text, source="eve.jsonl").signature_hits[0]
+        self.assertEqual(("unknown", None), (app_only.health["loss_domain"], app_only.health["loss_window_pct"]))
+        both = self.adapter(app_counters_observed=True, kernel_counters_observed=True).map_eve_text(text, source="eve.jsonl").signature_hits[0]
+        self.assertEqual(("none", 0), (both.health["loss_domain"], both.health["loss_window_pct"]))
 
     def test_stats_log_and_eve_stats_are_parseable(self) -> None:
         stats = read_stats(FIXTURES / "stats.log")

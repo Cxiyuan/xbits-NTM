@@ -26,7 +26,7 @@ from .types import (
     utc_microseconds,
 )
 
-COMMUNITY_ID_RE = re.compile(r"^1:[A-Za-z0-9+/=_-]{3,124}$")
+COMMUNITY_ID_RE = re.compile(r"^1:[A-Za-z0-9+/]{27}=$")
 SHA256_RE = re.compile(r"^[a-f0-9]{64}$")
 
 
@@ -41,6 +41,8 @@ class SuricataRunContext:
     engine_version: str
     binary_sha256: str
     config_sha256: str
+    app_counters_observed: bool = False
+    kernel_counters_observed: bool = False
 
     def validate(self) -> None:
         if not self.run_marker:
@@ -54,6 +56,9 @@ class SuricataRunContext:
             value = getattr(self, name)
             if not isinstance(value, str) or SHA256_RE.fullmatch(value) is None or value == "0" * 64:
                 raise SuricataAdapterError(f"{name} must be a non-zero lowercase SHA-256")
+        for name in ("app_counters_observed", "kernel_counters_observed"):
+            if not isinstance(getattr(self, name), bool):
+                raise SuricataAdapterError(f"{name} must be a boolean")
 
 
 def _qualified(prefix: str, version: str) -> str:
@@ -201,7 +206,7 @@ class SuricataAdapter:
         local_flow_id = str(flow_id) if isinstance(flow_id, (int, str)) and str(flow_id) else None
         cid_split = eve.get("cid_split")
         if cid_split not in {"none", "cross_domain", "unknown"}:
-            cid_split = "none"
+            cid_split = "unknown"
         level = "L1" if community_id is not None else "L2"
         return {
             "level": level,
@@ -232,14 +237,19 @@ class SuricataAdapter:
         }
 
     def _health(self, *, evidence_status: str) -> dict[str, Any]:
-        reason_codes = ["R_DERIVED_UNAVAILABLE"] if evidence_status == "pending" else []
+        if self.context.app_counters_observed and self.context.kernel_counters_observed:
+            loss_domain: str = "none"
+            loss_window_pct: int | None = 0
+        else:
+            loss_domain = "unknown"
+            loss_window_pct = None
         return {
-            "loss_domain": "none",
-            "loss_window_pct": 0,
+            "loss_domain": loss_domain,
+            "loss_window_pct": loss_window_pct,
             "engine_state": "RUNNING",
             "clock_state": "ok",
             "evidence_status": evidence_status,
-            "reason_codes": reason_codes,
+            "reason_codes": [],
         }
 
     # -- field projection ---------------------------------------------------
