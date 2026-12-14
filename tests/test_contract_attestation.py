@@ -6,10 +6,11 @@ import tarfile
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from scripts.ci.contract_archive import uncompressed_tar_metadata
 from scripts.ci.contract_limitations import normalize_limitations
-from scripts.ci.update_m1_evidence import update_evidence
+from scripts.ci.update_m1_evidence import _assert_packager_runtime, update_evidence
 from scripts.ci.verify_contract_package import verify_contract_package
 from xbits_ntm.contracts import DEFAULT_CONTRACT_PIN_PATH, build_contract_manifest
 
@@ -50,6 +51,21 @@ class ContractAttestationTests(unittest.TestCase):
 
     def test_shared_archive_helper_reads_the_canonical_tar_stream(self) -> None:
         self.assertEqual(uncompressed_tar_metadata(ARCHIVE), (TAR_DIGEST, TAR_SIZE))
+
+    def test_generator_runtime_allowlist_accepts_pinned_versions(self) -> None:
+        with (
+            patch("scripts.ci.update_m1_evidence.platform.python_version", return_value="3.12.3"),
+            patch("scripts.ci.update_m1_evidence.zlib.ZLIB_VERSION", "1.3"),
+        ):
+            _assert_packager_runtime()
+
+    def test_generator_runtime_allowlist_rejects_unreviewed_versions(self) -> None:
+        with (
+            patch("scripts.ci.update_m1_evidence.platform.python_version", return_value="3.12.8"),
+            patch("scripts.ci.update_m1_evidence.zlib.ZLIB_VERSION", "1.3"),
+            self.assertRaisesRegex(RuntimeError, "update the run-sheet"),
+        ):
+            _assert_packager_runtime()
 
     def test_resolved_required_limitations_and_additions_are_allowed(self) -> None:
         limitations = self._limitations()

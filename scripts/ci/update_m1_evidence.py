@@ -7,7 +7,9 @@ import argparse
 import ast
 import hashlib
 import json
+import platform
 import tarfile
+import zlib
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -21,6 +23,17 @@ except ModuleNotFoundError:  # Direct execution adds scripts/ci to sys.path.
 
 
 ROOT = Path(__file__).resolve().parents[2]
+ALLOWED_PACKAGER_RUNTIMES = frozenset({("3.12.3", "1.3")})
+
+
+def _assert_packager_runtime() -> None:
+    runtime = (platform.python_version(), zlib.ZLIB_VERSION)
+    if runtime not in ALLOWED_PACKAGER_RUNTIMES:
+        raise RuntimeError(
+            "unsupported contract packager runtime "
+            f"Python {runtime[0]} / zlib {runtime[1]}; "
+            "update the run-sheet and ALLOWED_PACKAGER_RUNTIMES explicitly"
+        )
 
 
 def _sha256(path: Path) -> str:
@@ -184,6 +197,7 @@ def update_evidence(
 
 
 def main() -> int:
+    _assert_packager_runtime()
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--pin", type=Path, default=ROOT / "src/xbits_ntm/contract-pin.json")
     parser.add_argument(
