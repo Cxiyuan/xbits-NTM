@@ -110,7 +110,7 @@ export function MetricsPage() {
   return (
     <PageLayout
       title="指标"
-      description="只读快照；服务端不提供时序，本页不画趋势。"
+      description="当前指标快照。"
     >
       <QueryStatus query={metrics} />
       <QueryStatus query={applied} />
@@ -286,8 +286,8 @@ export function MetricsPage() {
 
       <PageSection title="诊断日志">
         <CapabilityUnavailable
-          feature="有界日志（GET /v1/logs）"
-          detail="契约已定义，P2 使用；本页不展示日志。"
+          feature="有界日志"
+          detail="当前快照不含日志条目。"
         />
       </PageSection>
     </PageLayout>

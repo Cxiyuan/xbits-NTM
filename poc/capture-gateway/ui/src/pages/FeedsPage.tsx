@@ -85,7 +85,7 @@ export function FeedsPage() {
   const feeds = useFeeds();
 
   return (
-    <PageLayout title="Feeds" description="三引擎与 recorder 的只读状态。">
+    <PageLayout title="Feeds" description="各 feed 的运行状态。">
       <QueryStatus query={feeds} />
 
       <PageSection title="Feed 状态">
@@ -99,10 +99,7 @@ export function FeedsPage() {
       </PageSection>
 
       <PageSection title="Feed 重启">
-        <CapabilityUnavailable
-          feature="重启单个 feed（POST /v1/feeds/{id}/restart）"
-          detail="P0/P1 契约中该写操作返回 501；P2 提供编排。"
-        />
+        <CapabilityUnavailable feature="重启单个 feed" />
       </PageSection>
     </PageLayout>
   );

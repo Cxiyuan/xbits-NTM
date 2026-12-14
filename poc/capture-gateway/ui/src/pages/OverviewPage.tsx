@@ -211,7 +211,7 @@ export function OverviewPage() {
   return (
     <PageLayout
       title="总览"
-      description="只读快照。聚合端点 /v1/ui/overview 未注册，本页并行读取 /v1/capture、/v1/metrics、/v1/feeds、/v1/recordings 与配置端点，并按分区降级。"
+      description="服务与采集概况。"
     >
       <PageSection title="服务状态">
         <QueryStatus query={captureSnapshot} />
@@ -523,10 +523,7 @@ export function OverviewPage() {
         </dl>
       </PageSection>
 
-      <PageSection
-        title="数据源错误"
-        description="聚合端点未注册；这里列出各分区数据源在本次轮询中的实际错误。其余分区继续展示最后一次成功数据。"
-      >
+      <PageSection title="数据源错误">
         <DataTable<SourceErrorRow>
           rowKey={(row) => `${row.source}:${row.code}`}
           columns={SOURCE_ERROR_COLUMNS}

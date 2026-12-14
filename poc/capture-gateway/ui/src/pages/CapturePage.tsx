@@ -173,7 +173,7 @@ export function CapturePage() {
   return (
     <PageLayout
       title="采集"
-      description="只读。本页不提供 profile 写入、重启或任何无行为按钮。"
+      description="采集源、能力边界与配置版本。"
     >
       <PageSection title="启动错误">
         <QueryStatus query={captureSnapshot} />
@@ -242,7 +242,7 @@ export function CapturePage() {
         capabilityData.fanout?.cross_engine_fanout === false ? (
           <CapabilityUnavailable
             feature="跨引擎 fanout"
-            detail="API 字段 fanout.cross_engine_fanout=false；每个引擎使用独立 socket。"
+            detail="每个引擎使用独立 socket，不能跨引擎共享。"
           />
         ) : null}
 
@@ -270,7 +270,7 @@ export function CapturePage() {
         {capabilityData?.filter?.raw_bpf_external_api === false ? (
           <CapabilityUnavailable
             feature="外部原始 BPF"
-            detail="API 字段 filter.raw_bpf_external_api=false；只接受结构化 filter/v1。"
+            detail="只接受结构化 filter/v1 规则。"
           />
         ) : null}
 
@@ -290,7 +290,7 @@ export function CapturePage() {
         {capabilityData === undefined ? (
           <p className="text-muted">录制能力未知。</p>
         ) : capabilityData.recording?.available === true ? (
-          <p className="text-muted">API 报告录制能力可用。</p>
+          <p className="text-muted">录制能力可用。</p>
         ) : (
           <CapabilityUnavailable
             feature="临时录制"

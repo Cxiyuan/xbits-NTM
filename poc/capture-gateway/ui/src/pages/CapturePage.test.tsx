@@ -62,7 +62,7 @@ describe('CapturePage', () => {
 
     expect(screen.getByText('跨引擎 fanout')).toBeVisible();
     expect(
-      screen.getByText('API 字段 fanout.cross_engine_fanout=false；每个引擎使用独立 socket。'),
+      screen.getByText('每个引擎使用独立 socket，不能跨引擎共享。'),
     ).toBeVisible();
     expect(screen.getByText('外部原始 BPF')).toBeVisible();
     expect(screen.getByText('临时录制')).toBeVisible();
