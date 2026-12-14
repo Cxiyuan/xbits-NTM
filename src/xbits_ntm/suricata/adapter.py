@@ -7,6 +7,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Mapping
 
+from jsonschema import Draft202012Validator
+
 from .contract import ContractIdentity
 from .errors import FieldAuthorityError, SuricataAdapterError, SuricataMappingError
 from .eve import EveLine, read_eve, read_eve_text
@@ -97,6 +99,9 @@ class SuricataAdapter:
         self.contract = contract
         self.rules = rules
         self.field_index = field_index or FieldRegistryIndex(contract.field_registry)
+        if contract.module_objects_schema is None:
+            raise SuricataAdapterError("contract identity must include the frozen module-objects schema")
+        self._draft_validator = Draft202012Validator(contract.module_objects_schema)
 
     # -- shared projections -------------------------------------------------
 
@@ -278,6 +283,16 @@ class SuricataAdapter:
 
     # -- mapping ------------------------------------------------------------
 
+    def _validate_draft(self, draft: Mapping[str, Any]) -> None:
+        errors = sorted(self._draft_validator.iter_errors(draft), key=lambda error: list(error.path))
+        if not errors:
+            return
+        first = errors[0]
+        location = "/".join(str(part) for part in first.path) or "<root>"
+        raise SuricataMappingError(
+            f"draft violates the frozen module-objects schema at {location}: {first.message}"
+        )
+
     def map_alert(self, line: EveLine) -> SignatureHit:
         eve = line.value
         if eve.get("event_type") != "alert":
@@ -381,12 +396,15 @@ class SuricataAdapter:
             event_type = line.value.get("event_type")
             try:
                 if event_type == "alert":
-                    hits.append(self.map_alert(line))
+                    hit = self.map_alert(line)
+                    self._validate_draft(hit.to_fact_draft())
+                    hits.append(hit)
                 elif event_type in {"tls", "http", "dns"}:
                     observation = self.map_protocol_observation(line)
                     if observation is None:
                         ignored += 1
                     else:
+                        self._validate_draft(observation.to_fact_draft())
                         observations.append(observation)
                 else:
                     ignored += 1

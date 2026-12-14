@@ -80,6 +80,14 @@ def _parse_stats_log(text: str, source: str) -> StatsReadResult:
             continue
         match = _STATS_LOG_LINE_RE.match(stripped)
         if match is None:
+            failures.append(
+                ParseFailure(
+                    source,
+                    line_no,
+                    f"stats.log row does not match 'counter | scope | value': {stripped!r}",
+                    sha256_text(stripped),
+                )
+            )
             continue
         name = match.group("counter").strip()
         value_text = match.group("value").strip()

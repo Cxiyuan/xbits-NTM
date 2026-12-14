@@ -128,6 +128,49 @@ class SuricataAdapterTests(unittest.TestCase):
         self.assertEqual("mapping", result.parse_failures[0].kind)
         self.assertIn("no loaded rule identity", result.parse_failures[0].message)
 
+    def test_schema_invalid_alert_draft_is_a_mapping_failure(self) -> None:
+        eve = {
+            "timestamp": "2026-12-14T00:00:00.000003+0000",
+            "flow_id": 184471,
+            "event_type": "alert",
+            "src_ip": "x",
+            "src_port": 1234,
+            "dest_ip": "198.51.100.9",
+            "dest_port": 443,
+            "proto": "TCP",
+            "community_id": "1:badip",
+            "alert": {"signature_id": 2000001, "rev": 3},
+        }
+        result = self.adapter().map_eve_text(json.dumps(eve) + "\n", source="invalid-src-ip.jsonl")
+        self.assertEqual((), result.signature_hits)
+        self.assertEqual(0, result.ignored_lines)
+        self.assertEqual(1, len(result.parse_failures))
+        failure = result.parse_failures[0]
+        self.assertEqual((1, "mapping"), (failure.line_no, failure.kind))
+        self.assertIn("module-objects schema", failure.message)
+        self.assertIn("src_ip", failure.message)
+        self.assertEqual([], result.as_dict()["signature_hits"])
+
+    def test_schema_invalid_protocol_observation_is_a_mapping_failure(self) -> None:
+        eve = {
+            "timestamp": "2026-12-14T00:00:01.000003+0000",
+            "flow_id": 184472,
+            "event_type": "tls",
+            "src_ip": "x",
+            "src_port": 23456,
+            "dest_ip": "198.51.100.2",
+            "dest_port": 443,
+            "proto": "TCP",
+            "community_id": "1:badprobe",
+            "tls": {"sni": "second.example"},
+        }
+        result = self.adapter().map_eve_text(json.dumps(eve) + "\n", source="invalid-observation.jsonl")
+        self.assertEqual((), result.observations)
+        self.assertEqual(1, len(result.parse_failures))
+        self.assertEqual("mapping", result.parse_failures[0].kind)
+        self.assertIn("module-objects schema", result.parse_failures[0].message)
+        self.assertEqual([], result.as_dict()["observations"])
+
     def test_drop_action_is_preserved_and_not_relabelled_as_an_alert(self) -> None:
         eve = {
             "timestamp": "2026-12-14T00:00:00.000003+0000",
@@ -185,6 +228,26 @@ class SuricataAdapterTests(unittest.TestCase):
         self.assertEqual(100, eve_stats.snapshots[0].counters["capture.kernel_packets"])
         self.assertEqual(6400, eve_stats.snapshots[0].counters["decoder.bytes"])
         self.assertEqual("2026-12-14T00:00:02.000003Z", eve_stats.snapshots[0].timestamp)
+
+    def test_malformed_stats_log_rows_are_parse_failures(self) -> None:
+        text = "\n".join(
+            [
+                "Date: 12/14/2026 -- 00:00:00 (uptime: 0d, 00h 00m 01s)",
+                "----------------------------------------------------------------------",
+                "Counter                                       | TM Name                   | Value",
+                "----------------------------------------------------------------------",
+                "capture.kernel_packets                        | Total                     | 100",
+                "capture.kernel_drops 0",
+                "decoder.bytes                                 | Total                     | 6,400",
+            ]
+        ) + "\n"
+        result = parse_stats_text(text, source="stats.log")
+        self.assertEqual(1, len(result.snapshots))
+        self.assertEqual(100, result.snapshots[0].counters["capture.kernel_packets"])
+        self.assertEqual([6, 7], [failure.line_no for failure in result.parse_failures])
+        self.assertTrue(all(failure.kind == "parse" for failure in result.parse_failures))
+        self.assertEqual(7, result.total_lines)
+        self.assertEqual(2, len(result.as_dict()["parse_failures"]))
 
     def test_config_mode_pcap_log_and_conditional_are_verifiable(self) -> None:
         verification = verify_suricata_config_file(FIXTURES / "suricata.yaml")

@@ -37,4 +37,5 @@ def contract_identity() -> ContractIdentity:
     return contract_identity_from_bytes(
         member_bytes("field-registry-v1.json"),
         member_bytes("reason-codes-v1.json"),
+        member_bytes("module-objects-v1.schema.json"),
     )
