@@ -6,6 +6,7 @@
   "additionalProperties": false,
   "required": [
     "schema",
+    "package_version",
     "sums_sha256",
     "bundle_sha256",
     "validator_sha256",
@@ -20,6 +21,7 @@
   ],
   "properties": {
     "schema": {"const": "xbits.security.contract-pin/v1"},
+    "package_version": {"const": "v0.6.1"},
     "sums_sha256": {"$ref": "#/$defs/nonzeroSha256"},
     "bundle_sha256": {"$ref": "#/$defs/nonzeroSha256"},
     "validator_sha256": {"$ref": "#/$defs/nonzeroSha256"},

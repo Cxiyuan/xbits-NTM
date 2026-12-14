@@ -8,6 +8,7 @@
     "schema",
     "status",
     "architecture",
+    "contract_version",
     "bundle_sha256",
     "sha256sums_sha256",
     "file_count",
@@ -29,6 +30,26 @@
         "logical_name": {"const": "../item63-engine-data-architecture-v0.6.md"},
         "version": {"const": "v0.6"},
         "sha256": {"$ref": "#/$defs/nonzeroSha256"}
+      }
+    },
+    "contract_version": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "logical_name",
+        "sha256",
+        "package_version",
+        "architecture_version",
+        "schema_generation",
+        "runtime_binding"
+      ],
+      "properties": {
+        "logical_name": {"const": "contract-version-v1.json"},
+        "sha256": {"$ref": "#/$defs/nonzeroSha256"},
+        "package_version": {"const": "v0.6.1"},
+        "architecture_version": {"const": "v0.6"},
+        "schema_generation": {"const": "v1"},
+        "runtime_binding": {"const": "sha256"}
       }
     },
     "bundle_sha256": {"$ref": "#/$defs/nonzeroSha256"},

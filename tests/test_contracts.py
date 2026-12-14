@@ -8,6 +8,7 @@ from pathlib import Path
 
 from xbits_ntm.contracts import (
     ARCHITECTURE_PATH,
+    CONTRACT_PACKAGE_VERSION,
     FileRecord,
     REGISTRY_BINDINGS,
     REQUIRED_BUILD_INPUTS,
@@ -35,7 +36,7 @@ def _sha(data: bytes) -> str:
 class SyntheticBundle:
     def __init__(self, workspace: Path):
         self.workspace = workspace
-        self.root = workspace / "item63-contracts-v0.1"
+        self.root = workspace / "item63-contracts-v0.6.1"
         self.root.mkdir(parents=True)
         self.architecture = workspace / "item63-engine-data-architecture-v0.6.md"
         self.plan = workspace / "item63-m1-implementation-plan-v0.1.md"
@@ -192,6 +193,16 @@ class SyntheticBundle:
             "validator": SUPPORT_BINDINGS["validator"],
             "invariants": invariants,
         }
+        self._write_json(
+            SUPPORT_BINDINGS["version"],
+            {
+                "schema": "xbits.security.contract-version/v1",
+                "package_version": CONTRACT_PACKAGE_VERSION,
+                "architecture_version": "v0.6",
+                "schema_generation": "v1",
+                "runtime_binding": "sha256",
+            },
+        )
         self._write_json(SUPPORT_BINDINGS["invariants"], invariant_registry)
         validator = self.root / SUPPORT_BINDINGS["validator"]
         validator_summary = json.dumps(
@@ -276,6 +287,7 @@ class SyntheticBundle:
         if update_pin:
             pin = {
                 "schema": "xbits.security.contract-pin/v1",
+                "package_version": CONTRACT_PACKAGE_VERSION,
                 "sums_sha256": _sha(sums_path.read_bytes()),
                 "bundle_sha256": _bundle_digest(_sha(sums_path.read_bytes()), records),
                 "validator_sha256": _sha((self.root / SUPPORT_BINDINGS["validator"]).read_bytes()),
@@ -300,7 +312,7 @@ class ContractBindingTests(unittest.TestCase):
     def test_manifest_is_generated_from_schemas_and_registries(self) -> None:
         manifest = build_contract_manifest(self.bundle.root, expected_pin=self.bundle.pin)
         self.assertEqual("ready", manifest["status"])
-        self.assertEqual(15, manifest["file_count"])
+        self.assertEqual(16, manifest["file_count"])
         self.assertEqual(6, manifest["counts"]["schemas"])
         self.assertEqual(5, manifest["counts"]["registries"])
         self.assertEqual(40, manifest["counts"]["invariants"])
@@ -323,6 +335,31 @@ class ContractBindingTests(unittest.TestCase):
         self.assertEqual(tuple(manifest["projection"]["security_reason_codes"]), namespace["SECURITY_REASON_CODES"])
         self.assertEqual(tuple(manifest["projection"]["field_name_patterns"]), namespace["FIELD_NAME_PATTERNS"])
         self.assertEqual(manifest["bundle_sha256"], namespace["CONTRACT_BUNDLE_SHA256"])
+        self.assertEqual(CONTRACT_PACKAGE_VERSION, namespace["CONTRACT_PACKAGE_VERSION"])
+
+    def test_contract_package_version_is_machine_readable_and_sha_bound(self) -> None:
+        manifest = build_contract_manifest(self.bundle.root, expected_pin=self.bundle.pin)
+        self.assertEqual(CONTRACT_PACKAGE_VERSION, manifest["contract_version"]["package_version"])
+        self.assertEqual("v1", manifest["contract_version"]["schema_generation"])
+        self.assertEqual("sha256", manifest["contract_version"]["runtime_binding"])
+
+    def test_contract_package_version_drift_fails(self) -> None:
+        path = self.bundle.root / SUPPORT_BINDINGS["version"]
+        version = json.loads(path.read_text(encoding="utf-8"))
+        version["package_version"] = "v0.6.2"
+        path.write_text(json.dumps(version, indent=2) + "\n", encoding="utf-8")
+        self.bundle.rewrite_sums()
+        with self.assertRaisesRegex(ContractBundleError, "package version drifted"):
+            load_contract_bundle(self.bundle.root, expected_pin=self.bundle.pin)
+
+    def test_contract_runtime_identity_must_bind_sha256(self) -> None:
+        path = self.bundle.root / SUPPORT_BINDINGS["version"]
+        version = json.loads(path.read_text(encoding="utf-8"))
+        version["runtime_binding"] = "schema-id"
+        path.write_text(json.dumps(version, indent=2) + "\n", encoding="utf-8")
+        self.bundle.rewrite_sums()
+        with self.assertRaisesRegex(ContractBundleError, "runtime binding must be sha256"):
+            load_contract_bundle(self.bundle.root, expected_pin=self.bundle.pin)
 
     def test_file_digest_drift_fails(self) -> None:
         self.bundle.architecture.write_text("drifted\n", encoding="utf-8")

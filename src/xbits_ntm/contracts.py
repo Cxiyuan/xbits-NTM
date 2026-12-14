@@ -32,6 +32,10 @@ class ContractBundleError(RuntimeError):
 
 ARCHITECTURE_PATH = "../item63-engine-data-architecture-v0.6.md"
 ARCHITECTURE_VERSION = "v0.6"
+CONTRACT_PACKAGE_VERSION = "v0.6.1"
+CONTRACT_VERSION_SCHEMA = "xbits.security.contract-version/v1"
+SCHEMA_GENERATION = "v1"
+RUNTIME_IDENTITY_BINDING = "sha256"
 ARCHITECTURE_HEADING_RE = re.compile(r"^# .*\bv0\.6\s*$")
 DEFAULT_CONTRACT_PIN_PATH = Path(__file__).with_name("contract-pin.json")
 ALLOWED_EXTERNAL_BUNDLE_PATHS = frozenset({ARCHITECTURE_PATH})
@@ -64,6 +68,7 @@ REGISTRY_BINDINGS: Mapping[str, str] = {
 }
 
 SUPPORT_BINDINGS: Mapping[str, str] = {
+    "version": "contract-version-v1.json",
     "invariants": "contract-invariants-v1.json",
     "validator": "contract-validator.py",
     "load_set": "load-set-v4.csv",
@@ -105,6 +110,7 @@ class ContractProjection:
 class ContractBundle:
     root: Path
     records: tuple[FileRecord, ...]
+    contract_version: Mapping[str, Any]
     schemas: Mapping[str, Mapping[str, Any]]
     registries: Mapping[str, Mapping[str, Any]]
     projection: ContractProjection
@@ -240,6 +246,17 @@ def _validate_architecture(root: Path) -> None:
     except (OSError, UnicodeError, IndexError) as exc:
         raise ContractBundleError(f"cannot read architecture heading: {exc}") from exc
     _require(ARCHITECTURE_HEADING_RE.match(first_line) is not None, "architecture heading does not bind v0.6")
+
+
+def _validate_contract_version(root: Path, pin: Mapping[str, Any]) -> Mapping[str, Any]:
+    version = _read_json(root / SUPPORT_BINDINGS["version"], "contract version")
+    _require(version.get("schema") == CONTRACT_VERSION_SCHEMA, "unexpected contract version schema")
+    _require(version.get("package_version") == CONTRACT_PACKAGE_VERSION, "contract package version drifted")
+    _require(version.get("package_version") == pin.get("package_version"), "contract package version differs from the external pin")
+    _require(version.get("architecture_version") == ARCHITECTURE_VERSION, "contract version architecture drifted")
+    _require(version.get("schema_generation") == SCHEMA_GENERATION, "contract schema generation drifted")
+    _require(version.get("runtime_binding") == RUNTIME_IDENTITY_BINDING, "contract runtime binding must be sha256")
+    return version
 
 
 def _json_pointer(value: Mapping[str, Any], pointer: str) -> Any:
@@ -517,6 +534,7 @@ def load_contract_bundle(
     _require(validator_digest == pin["validator_sha256"], "contract validator digest differs from the external contract pin")
     bundle_digest = _bundle_digest(sums_sha256, records)
     _require(bundle_digest == pin["bundle_sha256"], "contract bundle digest differs from the external contract pin")
+    contract_version = _validate_contract_version(root, pin)
 
     schemas: dict[str, Mapping[str, Any]] = {}
     for name, relative in SCHEMA_BINDINGS.items():
@@ -582,6 +600,7 @@ def load_contract_bundle(
     return ContractBundle(
         root=root,
         records=records,
+        contract_version=contract_version,
         schemas=schemas,
         registries=registries,
         projection=projection,
@@ -618,6 +637,14 @@ def build_contract_manifest(
             "logical_name": ARCHITECTURE_PATH,
             "version": ARCHITECTURE_VERSION,
             "sha256": next(item.sha256 for item in bundle.records if item.logical_name == ARCHITECTURE_PATH),
+        },
+        "contract_version": {
+            "logical_name": SUPPORT_BINDINGS["version"],
+            "sha256": next(item.sha256 for item in bundle.records if item.logical_name == SUPPORT_BINDINGS["version"]),
+            "package_version": bundle.contract_version["package_version"],
+            "architecture_version": bundle.contract_version["architecture_version"],
+            "schema_generation": bundle.contract_version["schema_generation"],
+            "runtime_binding": bundle.contract_version["runtime_binding"],
         },
         "bundle_sha256": bundle.bundle_sha256,
         "sha256sums_sha256": bundle.sums_sha256,
@@ -684,6 +711,7 @@ def render_types_module(manifest: Mapping[str, Any]) -> str:
     sections = [
         '"""Generated implementation projection. Do not edit by hand."""\n',
         f"CONTRACT_BUNDLE_SHA256 = {manifest['bundle_sha256']!r}\n",
+        f"CONTRACT_PACKAGE_VERSION = {manifest['contract_version']['package_version']!r}\n",
         f"ARCHITECTURE_SHA256 = {manifest['architecture']['sha256']!r}\n\n",
         _render_tuple("EVENT_KINDS", projection["event_kinds"]),
         "\n",
