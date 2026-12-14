@@ -1,13 +1,15 @@
-import type { components } from './openapi';
+import type { components, operations } from './openapi';
 
 /**
  * Re-export the frozen contract types used by the read-only pages. Nothing
  * here invents a field; every type points at `src/api/openapi.d.ts`, which is
  * generated from `poc/capture-gateway/api/openapi.yaml`.
  */
-export type UiOverview = components['schemas']['UiOverview'];
+export type CaptureSnapshot =
+  operations['getCapture']['responses'][200]['content']['application/json'];
 export type CaptureStatus = components['schemas']['CaptureStatus'];
 export type Capabilities = components['schemas']['Capabilities'];
+export type CapabilitySource = Capabilities['sources'][number];
 export type AppliedConfig = components['schemas']['AppliedConfig'];
 export type AppliedFeed = components['schemas']['AppliedFeed'];
 export type DesiredConfig = components['schemas']['DesiredConfig'];
@@ -36,7 +38,7 @@ export interface RecordingList {
 
 /** Read-only endpoints the P1 pages can call today. */
 export const API_PATHS = Object.freeze({
-  overview: '/v1/ui/overview',
+  capture: '/v1/capture',
   capabilities: '/v1/capture/capabilities',
   appliedConfig: '/v1/config/applied',
   desiredConfig: '/v1/config/desired',

@@ -68,7 +68,7 @@ export function RecordingsPage() {
   return (
     <PageLayout
       title="录制"
-      description="活动录制 5 秒轮询；无活动录制时 15 秒。"
+      description="活动与非活动录制。"
     >
       <QueryStatus query={recordings} />
 
@@ -93,16 +93,13 @@ export function RecordingsPage() {
       </PageSection>
 
       <PageSection title="发起录制">
-        <CapabilityUnavailable
-          feature="发起临时录制（POST /v1/recordings）"
-          detail="P1 只读；P0/P1 契约中该写操作返回 501。"
-        />
+        <CapabilityUnavailable feature="发起临时录制" />
       </PageSection>
 
       <PageSection title="产物与上传">
         <CapabilityUnavailable
           feature="产物取回与上传重试"
-          detail="download-ticket / artifact 属于 P2。"
+          detail="当前快照只包含录制状态，不含产物。"
         />
       </PageSection>
     </PageLayout>

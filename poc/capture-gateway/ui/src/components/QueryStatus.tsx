@@ -12,6 +12,11 @@ export interface QueryStatusProps {
     PollingQueryResult<unknown>,
     'isStale' | 'lastSuccessAt' | 'error'
   >;
+  /**
+   * Set to false when the caller renders the same error inside its own table
+   * state. The STALE banner still appears; only the duplicate text is hidden.
+   */
+  readonly showError?: boolean;
 }
 
 /**
@@ -19,14 +24,14 @@ export interface QueryStatusProps {
  * exhausted, plus the readable API error beside it. Existing data stays on
  * screen because the hooks keep the last successful payload.
  */
-export function QueryStatus({ query }: QueryStatusProps) {
+export function QueryStatus({ query, showError = true }: QueryStatusProps) {
   if (!query.isStale) {
     return null;
   }
   return (
     <>
       <StaleBanner lastSuccessAt={query.lastSuccessAt} />
-      {query.error === null ? null : (
+      {query.error === null || !showError ? null : (
         <div className="query-error" role="alert">
           {describeError(query.error)}
         </div>

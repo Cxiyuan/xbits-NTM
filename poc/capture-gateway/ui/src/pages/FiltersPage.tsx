@@ -58,7 +58,7 @@ export function FiltersPage() {
   const filters = useFilters();
 
   return (
-    <PageLayout title="过滤器" description="只读列表；编辑与应用属于 P2。">
+    <PageLayout title="过滤器" description="过滤器规则列表。">
       <QueryStatus query={filters} />
 
       <PageSection title="规则列表">
@@ -73,16 +73,13 @@ export function FiltersPage() {
 
       <PageSection title="规则内容">
         <CapabilityUnavailable
-          feature="单条规则回读与结构化编辑"
-          detail="本页只展示列表，不推断规则内容。"
+          feature="单条规则内容"
+          detail="列表响应不含规则正文。"
         />
       </PageSection>
 
       <PageSection title="应用与并发冲突">
-        <CapabilityUnavailable
-          feature="应用过滤器（PUT /v1/filters/{id}）"
-          detail="P2 写操作；P1 不提供编辑入口。"
-        />
+        <CapabilityUnavailable feature="应用过滤器" />
       </PageSection>
     </PageLayout>
   );

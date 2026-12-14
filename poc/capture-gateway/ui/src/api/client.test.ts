@@ -52,10 +52,10 @@ describe('ApiClient read requests', () => {
     const { client, fetchMock } = createHarness();
     fetchMock.mockResolvedValueOnce(jsonResponse(200, { ok: true }));
 
-    await expect(client.request('/v1/ui/overview')).resolves.toEqual({ ok: true });
+    await expect(client.request('/v1/metrics')).resolves.toEqual({ ok: true });
 
     const [url, init] = firstCall(fetchMock);
-    expect(url).toBe('/v1/ui/overview');
+    expect(url).toBe('/v1/metrics');
     expect(init.method).toBe('GET');
     expect(init.credentials).toBe('same-origin');
     expect(new Headers(init.headers).get('X-CSRF-Token')).toBeNull();
@@ -132,7 +132,7 @@ describe('ApiClient write requests', () => {
     const { client, fetchMock, renewSession } = createHarness();
     fetchMock.mockResolvedValueOnce(jsonResponse(403, CSRF_ERROR));
 
-    await expect(client.request('/v1/ui/overview')).rejects.toBeInstanceOf(ApiError);
+    await expect(client.request('/v1/metrics')).rejects.toBeInstanceOf(ApiError);
     expect(renewSession).not.toHaveBeenCalled();
   });
 
@@ -161,7 +161,7 @@ describe('ApiClient failure mapping', () => {
       }),
     );
 
-    const error = await client.request('/v1/ui/overview').catch((cause: unknown) => cause);
+    const error = await client.request('/v1/metrics').catch((cause: unknown) => cause);
     expect(error).toBeInstanceOf(ApiError);
     expect((error as ApiError).status).toBe(401);
     expect((error as ApiError).code).toBe('UNAUTHORIZED');
@@ -201,7 +201,7 @@ describe('ApiClient failure mapping', () => {
     const { client, fetchMock } = createHarness();
     fetchMock.mockRejectedValueOnce(new TypeError('fetch failed'));
 
-    await expect(client.request('/v1/ui/overview')).rejects.toMatchObject({
+    await expect(client.request('/v1/metrics')).rejects.toMatchObject({
       status: 0,
       code: 'NETWORK_ERROR',
     });
@@ -216,7 +216,7 @@ describe('ApiClient failure mapping', () => {
       }),
     );
 
-    await expect(client.request('/v1/ui/overview')).rejects.toMatchObject({
+    await expect(client.request('/v1/metrics')).rejects.toMatchObject({
       status: 502,
       code: 'UNEXPECTED_RESPONSE',
       requestId: 'hdr-9',

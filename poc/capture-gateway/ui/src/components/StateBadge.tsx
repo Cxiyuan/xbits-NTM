@@ -9,6 +9,7 @@ export const CRITICAL_STATES = [
   'OFFLINE',
   'NON_HA',
   'GAPS_DETECTED',
+  'UNSYNCED',
   'UNKNOWN',
 ] as const;
 

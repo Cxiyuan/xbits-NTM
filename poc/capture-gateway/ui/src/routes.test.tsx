@@ -26,9 +26,13 @@ function emptyJsonResponse(): Response {
 describe('App routing', () => {
   beforeEach(() => {
     sessionStore.clear();
-    // Every page reads a frozen-contract endpoint. An empty object is enough
-    // for the route shell tests and never becomes sample data.
-    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(emptyJsonResponse()));
+    // Every page reads frozen-contract endpoints. An empty object is enough
+    // for the route shell tests and never becomes sample data. Return a fresh
+    // Response per request because a body can only be read once.
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation(() => Promise.resolve(emptyJsonResponse())),
+    );
   });
 
   afterEach(() => {
@@ -54,13 +58,13 @@ describe('App routing', () => {
     expect(screen.getByTestId('principal-role')).toHaveTextContent('operator');
   });
 
-  it('renders an explicit unavailable state instead of sample numbers', () => {
+  it('renders an explicit unavailable state instead of sample numbers', async () => {
     authenticate();
     renderApp('/capture');
 
     expect(screen.queryByRole('button', { name: /录制|应用|重启|下载/ })).not.toBeInTheDocument();
     expect(screen.queryByText(/\d+%/)).not.toBeInTheDocument();
-    expect(screen.getAllByTestId('capability-unavailable').length).toBeGreaterThan(0);
+    expect((await screen.findAllByTestId('capability-unavailable')).length).toBeGreaterThan(0);
   });
 
   it('redirects anonymous visitors to /ui/login with return_to', () => {
