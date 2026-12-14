@@ -3,7 +3,8 @@
 #
 # Runs the whole P0 matrix against one artifact binary on an isolated veth pair:
 #   1. start / stop and management API
-#   2. data-plane filter: match-nothing forwards 0 frames, match-some forwards 100%
+#   2. data-plane filter: match-nothing forwards 0 frames, match-some forwards
+#      only the frames matching its rule
 #   3. triggered recording: artifact timestamps sit inside the trigger window and
 #      the pcapng is readable by tcpdump
 #   4. /v1/logs carries the stop log line, GET /v1/filters/{id} is 200/404
@@ -46,11 +47,12 @@ pcapng input; the format and endianness are detected from the magic, never
 assumed.
 
 environment:
-  P0_CHECK_PORT   management API port (default 18081)
+  P0_CHECK_PORT   management API port (default: derived from PID and probed)
 
 modes:
   --count-only    only detect the capture magic/endianness and count frames,
-                  then exit 0 (works without root; used to check big-endian corpora)
+                  then exit 0 and report total packets, UDP packets, UDP:9000
+                  matches, and the expected matrix values (works without root)
 USAGE
   exit 0
 fi
@@ -73,11 +75,12 @@ fi
 
 TX_IF="p0tx$$"
 RX_IF="p0rx$$"
-EXPECTED=$(python3 - "$PCAP" <<'PY'
+PCAP_COUNTS=$(python3 - "$PCAP" <<'PY'
 """Count frames in a classic pcap (either endianness) or a pcapng file.
 
-The magic decides the layout; nothing assumes the host byte order, so a
-big-endian corpus counts exactly like a little-endian one.
+The magic decides the record layout; nothing assumes the host byte order. The
+same pass extracts Ethernet/VLAN IPv4 and IPv6 UDP tuples so the match-some and
+recording assertions use the corpus's actual matches instead of its frame count.
 """
 import struct
 import sys
@@ -99,46 +102,202 @@ if magic == b"\x0a\x0d\x0d\x0a":
     # pcapng: section header carries the byte-order magic at offset 8.
     if len(data) < 32:
         sys.exit("pcapng is truncated")
-    bom = data[8:12]
-    if bom == b"\x4d\x3c\x2b\x1a":
-        endian = "<"
-    elif bom == b"\x1a\x2b\x3c\x4d":
-        endian = ">"
-    else:
-        sys.exit("pcapng byte-order magic is invalid: %r" % bom)
-    count = 0
+    packets = []
+    linktypes = []
+    endian = None
     offset = 0
     while offset + 12 <= len(data):
+        if data[offset:offset + 4] == b"\x0a\x0d\x0d\x0a":
+            if offset + 12 > len(data):
+                sys.exit("pcapng section header is truncated")
+            bom = data[offset + 8:offset + 12]
+            if bom == b"\x4d\x3c\x2b\x1a":
+                endian = "<"
+            elif bom == b"\x1a\x2b\x3c\x4d":
+                endian = ">"
+            else:
+                sys.exit("pcapng byte-order magic is invalid: %r" % bom)
+            linktypes = []
         block_type, block_len = struct.unpack(endian + "II", data[offset:offset + 8])
         if block_len < 12 or offset + block_len > len(data):
             sys.exit("pcapng block at %d has an invalid length %d" % (offset, block_len))
-        if block_type in (3, 6):  # Simple Packet Block, Enhanced Packet Block
-            count += 1
+        if block_type == 1:  # Interface Description Block
+            if block_len < 20:
+                sys.exit("pcapng interface block at %d is truncated" % offset)
+            linktypes.append(struct.unpack(endian + "H", data[offset + 8:offset + 10])[0])
+        elif block_type == 6:  # Enhanced Packet Block
+            if block_len < 32:
+                sys.exit("pcapng enhanced packet block at %d is truncated" % offset)
+            interface_id = struct.unpack(endian + "I", data[offset + 8:offset + 12])[0]
+            captured_len = struct.unpack(endian + "I", data[offset + 20:offset + 24])[0]
+            if interface_id >= len(linktypes):
+                sys.exit("pcapng packet at %d names unknown interface %d" % (offset, interface_id))
+            if 28 + captured_len > block_len:
+                sys.exit("pcapng packet at %d exceeds its block" % offset)
+            packets.append((linktypes[interface_id], data[offset + 28:offset + 28 + captured_len]))
+        elif block_type == 3:  # Simple Packet Block
+            if not linktypes:
+                sys.exit("pcapng simple packet appears before an interface description")
+            if block_len < 16:
+                sys.exit("pcapng simple packet block at %d is truncated" % offset)
+            original_len = struct.unpack(endian + "I", data[offset + 8:offset + 12])[0]
+            captured_len = min(original_len, block_len - 16)
+            packets.append((linktypes[0], data[offset + 12:offset + 12 + captured_len]))
         offset += block_len
-    print("format=pcapng magic=0x0A0D0D0A endianness=%s packets=%d"
-          % ("little-endian" if endian == "<" else "big-endian", count))
-    print(count)
-    sys.exit(0)
+    if offset != len(data):
+        sys.exit("pcapng block records do not line up: %d trailing bytes" % (len(data) - offset))
+    description = "format=pcapng magic=0x0A0D0D0A endianness=%s" % (
+        "little-endian" if endian == "<" else "big-endian"
+    )
+else:
+    if magic not in CLASSIC:
+        sys.exit("unsupported capture magic: %s" % magic.hex())
+    if len(data) < 24:
+        sys.exit("pcap global header is truncated")
+    endian, resolution, endian_name = CLASSIC[magic]
+    linktype = struct.unpack(endian + "I", data[20:24])[0]
+    packets = []
+    offset = 24
+    while offset + 16 <= len(data):
+        _ts_sec, _ts_frac, incl_len, _orig_len = struct.unpack(endian + "IIII", data[offset:offset + 16])
+        end = offset + 16 + incl_len
+        if end > len(data):
+            sys.exit("pcap frame at %d is truncated" % offset)
+        packets.append((linktype, data[offset + 16:end]))
+        offset = end
+    if offset != len(data):
+        sys.exit("pcap frame records do not line up: %d trailing bytes" % (len(data) - offset))
+    description = "format=pcap magic=0x%s endianness=%s resolution=%s" % (
+        magic.hex().upper(), endian_name, resolution
+    )
 
-if magic not in CLASSIC:
-    sys.exit("unsupported capture magic: %s" % magic.hex())
-endian, resolution, endian_name = CLASSIC[magic]
-count = 0
-offset = 24
-while offset + 16 <= len(data):
-    ts_sec, ts_frac, incl_len, _orig_len = struct.unpack(endian + "IIII", data[offset:offset + 16])
-    offset += 16 + incl_len
-    count += 1
-if offset != len(data):
-    sys.exit("pcap frame records do not line up: %d trailing bytes" % (len(data) - offset))
-print("format=pcap magic=0x%s endianness=%s resolution=%s packets=%d"
-      % (magic.hex().upper(), endian_name, resolution, count))
-print(count)
+
+def network_header(linktype, packet):
+    """Return (IP version, IP offset) or None for a packet with no IP header."""
+    if linktype == 1:  # DLT_EN10MB
+        if len(packet) < 14:
+            return None
+        offset = 12
+        ethertype = struct.unpack("!H", packet[offset:offset + 2])[0]
+        offset += 2
+        while ethertype in (0x8100, 0x88A8, 0x9100):
+            if len(packet) < offset + 4:
+                return None
+            ethertype = struct.unpack("!H", packet[offset + 2:offset + 4])[0]
+            offset += 4
+        if ethertype == 0x0800:
+            return 4, offset
+        if ethertype == 0x86DD:
+            return 6, offset
+        return None
+    if linktype == 113:  # DLT_LINUX_SLL
+        if len(packet) < 16:
+            return None
+        protocol = struct.unpack("!H", packet[14:16])[0]
+        if protocol == 0x0800:
+            return 4, 16
+        if protocol == 0x86DD:
+            return 6, 16
+        return None
+    if linktype == 276:  # DLT_LINUX_SLL2
+        if len(packet) < 20:
+            return None
+        protocol = struct.unpack("!H", packet[0:2])[0]
+        if protocol == 0x0800:
+            return 4, 20
+        if protocol == 0x86DD:
+            return 6, 20
+        return None
+    if linktype in (101, 228, 229):  # DLT_RAW, DLT_IPV4, DLT_IPV6
+        if not packet:
+            return None
+        version = packet[0] >> 4
+        if version in (4, 6):
+            return version, 0
+    return None
+
+
+def udp_observation(linktype, packet):
+    """Return (is_udp, has_udp_destination_port_9000)."""
+    header = network_header(linktype, packet)
+    if header is None:
+        return False, False
+    version, offset = header
+    if version == 4:
+        if len(packet) < offset + 20:
+            return False, False
+        ihl = (packet[offset] & 0x0F) * 4
+        if ihl < 20 or len(packet) < offset + ihl:
+            return False, False
+        is_udp = packet[offset + 9] == 17
+        fragment = struct.unpack("!H", packet[offset + 6:offset + 8])[0]
+        l4 = offset + ihl
+    else:
+        if len(packet) < offset + 40:
+            return False, False
+        next_header = packet[offset + 6]
+        l4 = offset + 40
+        fragment_offset = 0
+        while next_header in (0, 43, 44, 51, 60):
+            if next_header == 44:
+                if len(packet) < l4 + 8:
+                    return False, False
+                fragment_offset = struct.unpack("!H", packet[l4 + 2:l4 + 4])[0] & 0xFFF8
+                step = 8
+            elif next_header == 51:
+                if len(packet) < l4 + 2:
+                    return False, False
+                step = (packet[l4 + 1] + 2) * 4
+            else:
+                if len(packet) < l4 + 2:
+                    return False, False
+                step = (packet[l4 + 1] + 1) * 8
+            if step <= 0 or len(packet) < l4 + step:
+                return False, False
+            next_header = packet[l4]
+            l4 += step
+        is_udp = next_header == 17
+    if not is_udp:
+        return False, False
+    if len(packet) < l4 + 4:
+        return True, False
+    if version == 4 and (fragment & 0x1FFF):
+        return True, False
+    if version == 6 and fragment_offset:
+        return True, False
+    destination_port = struct.unpack("!H", packet[l4 + 2:l4 + 4])[0]
+    return True, destination_port == 9000
+
+
+udp_count = 0
+matched_count = 0
+for linktype, packet in packets:
+    is_udp, matched = udp_observation(linktype, packet)
+    udp_count += int(is_udp)
+    matched_count += int(matched)
+
+print(description)
+print("packets=%d" % len(packets))
+print("udp=%d" % udp_count)
+print("udp_dst_9000=%d" % matched_count)
+print("match_some_delivered=%d" % (3 * matched_count))
+print("filtered_out=%d" % (3 * (len(packets) - matched_count)))
+print("recording_packets=%d" % len(packets))
 PY
 )
 
-PCAP_DESCRIPTION="$(printf '%s\n' "$EXPECTED" | head -1)"
-EXPECTED="$(printf '%s\n' "$EXPECTED" | tail -1)"
+PCAP_DESCRIPTION="$(printf '%s\n' "$PCAP_COUNTS" | head -1)"
+EXPECTED="$(printf '%s\n' "$PCAP_COUNTS" | sed -n 's/^packets=//p')"
+UDP_PACKETS="$(printf '%s\n' "$PCAP_COUNTS" | sed -n 's/^udp=//p')"
+UDP_DST_9000_MATCHED="$(printf '%s\n' "$PCAP_COUNTS" | sed -n 's/^udp_dst_9000=//p')"
+MATCH_SOME_DELIVERED="$(printf '%s\n' "$PCAP_COUNTS" | sed -n 's/^match_some_delivered=//p')"
+EXPECTED_FILTERED_OUT="$(printf '%s\n' "$PCAP_COUNTS" | sed -n 's/^filtered_out=//p')"
+RECORDING_COPIES="$(printf '%s\n' "$PCAP_COUNTS" | sed -n 's/^recording_packets=//p')"
+for value in "$EXPECTED" "$UDP_PACKETS" "$UDP_DST_9000_MATCHED" \
+  "$MATCH_SOME_DELIVERED" "$EXPECTED_FILTERED_OUT" "$RECORDING_COPIES"; do
+  [[ "$value" =~ ^[0-9]+$ ]] || { echo "could not derive pcap counts from: $PCAP" >&2; exit 2; }
+done
+RECORDING_COPIES=$((3 * RECORDING_COPIES))
 
 cleanup() {
   set +e
@@ -149,18 +308,19 @@ cleanup() {
 trap cleanup EXIT
 
 fail() { echo "FAIL: $*" >&2; exit 1; }
-# Print the resolved expections up front: the tester must be able to compare the
+# Print the resolved expectations up front: the tester must be able to compare the
 # tool output with the numbers stated here without reading the script.
-echo "acceptance: match-nothing -> every engine feed delta=0; match-some -> delta=$EXPECTED; recording packets=$EXPECTED"
+echo "acceptance: match-nothing -> every engine feed delta=0; match-some(udp:9000) -> frames=$UDP_DST_9000_MATCHED delivered=$MATCH_SOME_DELIVERED filtered_out=$EXPECTED_FILTERED_OUT; recording(all) packets=$((RECORDING_COPIES / 3))"
 
 if [[ "$COUNT_ONLY" -eq 1 ]]; then
   echo "pcap=$PCAP"
   echo "$PCAP_DESCRIPTION"
+  printf '%s\n' "$PCAP_COUNTS" | tail -n +2
   exit 0
 fi
 
 echo "binary=$BINARY"
-echo "pcap=$PCAP ($PCAP_DESCRIPTION, expected packets=$EXPECTED)"
+echo "pcap=$PCAP ($PCAP_DESCRIPTION, packets=$EXPECTED udp=$UDP_PACKETS udp:9000=$UDP_DST_9000_MATCHED)"
 echo "capture interface=<private veth, created and removed by this script>"
 echo "recordings=$WORKDIR/recordings  management=http://127.0.0.1:$PORT"
 
@@ -202,6 +362,11 @@ PYFANOUT
 
 mkdir -p "$WORKDIR/state" "$WORKDIR/recordings"
 ip link add "$TX_IF" type veth peer name "$RX_IF"
+# A new veth otherwise emits IPv6 duplicate-address and router-discovery frames.
+# Suppress them before bringing the link up so the allow-all recording step sees
+# only corpus frames and exact counts do not depend on auto-configuration timing.
+sysctl -q -w "net.ipv6.conf.$TX_IF.disable_ipv6=1"
+sysctl -q -w "net.ipv6.conf.$RX_IF.disable_ipv6=1"
 ip link set "$TX_IF" up
 ip link set "$RX_IF" up
 ip link set "$RX_IF" promisc on
@@ -319,19 +484,27 @@ PY
 echo "== 3. filter match-some forwards exactly the matching frames =="
 put_filter deny-all qa-allow '{"rules":[{"protocols":["udp"],"dst_ports":["9000"]}]}'
 metric > "$WORKDIR/metrics-allow-before.json"
-replay allow $((3*EXPECTED))
+replay allow "$MATCH_SOME_DELIVERED"
 metric > "$WORKDIR/metrics-allow-after.json"
-python3 - "$WORKDIR/metrics-allow-before.json" "$WORKDIR/metrics-allow-after.json" "$EXPECTED" <<'PY'
+python3 - "$WORKDIR/metrics-allow-before.json" "$WORKDIR/metrics-allow-after.json" "$UDP_DST_9000_MATCHED" "$EXPECTED_FILTERED_OUT" <<'PY'
 import json, sys
 before = json.load(open(sys.argv[1]))
 after = json.load(open(sys.argv[2]))
 expected = int(sys.argv[3])
+expected_filtered = int(sys.argv[4])
 def feeds(view):
     return {f["feed_id"]: f["n_received"] for f in view["feeds"] if f["feed_id"] != "recorder"}
+def counter(view, name):
+    value = view["capture"][name]
+    return 0 if value is None else value
 for feed_id, value in feeds(after).items():
     delta = value - feeds(before).get(feed_id, 0)
     assert delta == expected, (feed_id, delta, expected)
-print(f"every engine feed delta={expected} (100% of the injected flow)")
+filtered_delta = counter(after, "filtered_out") - counter(before, "filtered_out")
+ingested_delta = counter(after, "n_ingested") - counter(before, "n_ingested")
+assert filtered_delta == expected_filtered, (filtered_delta, expected_filtered)
+assert ingested_delta == 3 * expected, (ingested_delta, 3 * expected)
+print(f"every engine feed delta={expected}; filtered_out_delta={filtered_delta}; n_ingested_delta={ingested_delta}")
 PY
 CONTROL_CONTINUITY=$(gw_continuity)
 CUR=$(curl -fsS "$API/v1/metrics")
@@ -348,12 +521,16 @@ code=$(curl -s -o /dev/null -w '%{http_code}' "$API/v1/filters/nope"); [[ "$code
 echo "GET filter 200 / 404"
 
 echo "== 5. triggered recording: timestamps inside the trigger window =="
+# The match-some forwarding filter from step 3 is still active and gates frames
+# before the recorder tap. Reset both filters to allow-all so step 5 tests the
+# recorder independently of step 3 and works for mixed and zero-match corpora.
+put_filter qa-record-allow qa-record-allow '{"rules":[{}]}'
 START=$(date -u +%s%3N)
 curl -fsS -X POST "$API/v1/recordings" -H 'Idempotency-Key: qa-rec' -H 'Content-Type: application/json' \
-  -d '{"filter":{"rules":[{"protocols":["udp"]}]},"limits":{"mode":"triggered","trigger":"qa","duration_seconds":60,"ttl_seconds":300}}' \
+  -d '{"filter":{"rules":[{}]},"limits":{"mode":"triggered","trigger":"qa","duration_seconds":60,"ttl_seconds":300}}' \
   > "$WORKDIR/rec.json"
 RECORDING_ID=$(python3 -c 'import json,sys; print(json.load(open("'$WORKDIR'/rec.json"))["id"])')
-replay recording $((3*EXPECTED))
+replay recording "$RECORDING_COPIES"
 STOP=$(date -u +%s%3N)
 curl -fsS -X POST "$API/v1/recordings/$RECORDING_ID/stop" -H 'Idempotency-Key: qa-rec-stop' > "$WORKDIR/rec-stop.json"
 python3 - "$WORKDIR/rec-stop.json" "$EXPECTED" "$START" "$STOP" <<'PY'
