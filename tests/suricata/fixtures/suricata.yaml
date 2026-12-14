@@ -1,8 +1,18 @@
 %YAML 1.1
 ---
-mode: multi
-pcap-log:
-  enabled: yes
-  conditional: alerts
-  use-stream-depth: no
-  filename: pcap.pcapng
+outputs:
+  - eve-log:
+      enabled: yes
+      filetype: regular
+      filename: eve.json
+      community-id: true
+      community-id-seed: 4919
+      types:
+        - alert
+        - tls
+  - pcap-log:
+      enabled: yes
+      filename: pcap.%n.pcapng
+      mode: multi
+      conditional: alerts
+      use-stream-depth: no

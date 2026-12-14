@@ -27,6 +27,7 @@ from .stats import parse_stats_text, read_stats
 from .types import (
     ConfigCheck,
     ConfigVerification,
+    EVE_DIRECTION_ALIASES,
     MappedEveResult,
     ParseFailure,
     ProtocolObservation,
@@ -35,6 +36,7 @@ from .types import (
     SignatureHit,
     StatsReadResult,
     StatsSnapshot,
+    normalize_eve_direction,
     parse_utc_microseconds,
     utc_microseconds,
 )
@@ -44,6 +46,7 @@ __all__ = [
     "ConfigVerification",
     "ConfigVerificationError",
     "ContractIdentity",
+    "EVE_DIRECTION_ALIASES",
     "EveLine",
     "EveReadResult",
     "FieldAuthorityError",
@@ -66,6 +69,7 @@ __all__ = [
     "assert_tls_fingerprint_authority",
     "contract_identity_from_bytes",
     "load_contract_identity",
+    "normalize_eve_direction",
     "parse_rule_file",
     "parse_rule_line",
     "parse_rule_load_log_text",

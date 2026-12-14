@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import copy
+import hashlib
 import json
 import unittest
 from pathlib import Path
@@ -7,6 +9,8 @@ from pathlib import Path
 from jsonschema import Draft202012Validator
 
 from xbits_ntm.suricata import (
+    ConfigVerificationError,
+    EVE_DIRECTION_ALIASES,
     FieldAuthorityError,
     FieldRegistryIndex,
     RuleIdentityError,
@@ -22,6 +26,7 @@ from xbits_ntm.suricata import (
     read_rule_load_log,
     read_stats,
     resolve_rule_availability,
+    normalize_eve_direction,
     split_rule_options,
     verify_suricata_config,
     verify_suricata_config_file,
@@ -30,6 +35,9 @@ from xbits_ntm.suricata import (
 from .contract_fixture import contract_identity, member_json
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
+ROOT = Path(__file__).resolve().parents[2]
+DEPLOY_SURICATA_CONFIG = ROOT / "poc" / "capture-gateway" / "deploy" / "suricata.yaml"
+REAL_EVE_ALERTS = FIXTURES / "real-suricata-8.0.8-alert-excerpt.jsonl"
 LOAD_SET_SHA = "08cb75ec2bab0aa66e9efe1da6ff60bb8015e5061729d442d8366d11da84ad4e"
 ENABLED_LIST_SHA = "99bab35b8dfbdb8457c4defce813cb2814b2f16a5bce815e4b4968abf5f5b464"
 CID_TEST = "1:AAAAAAAAAAAAAAAAAAAAAAAAAAA="
@@ -89,6 +97,8 @@ class SuricataAdapterTests(unittest.TestCase):
         self.assertEqual("offline-m1-20261214", hit.evidence_key["run_marker"])
         self.assertEqual(4919, hit.evidence_key["cid_seed"])
         self.assertEqual(CID_TEST, hit.evidence_key["community_id"])
+        self.assertEqual("client_to_server", hit.correlation["direction"])
+        self.assertEqual("client_to_server", hit.evidence_key["direction"])
         draft = hit.to_fact_draft()
         self.assertEqual("signature_hit", draft["event_kind"])
         self.assertEqual(
@@ -119,11 +129,11 @@ class SuricataAdapterTests(unittest.TestCase):
 
     def test_bad_lines_are_counted_with_line_numbers(self) -> None:
         result = self.adapter().map_eve_text((FIXTURES / "eve.jsonl").read_text(encoding="utf-8"), source="eve.jsonl")
-        self.assertEqual(2, len(result.signature_hits))
+        self.assertEqual(4, len(result.signature_hits))
         self.assertEqual(1, len(result.observations))
-        self.assertEqual([5], [failure.line_no for failure in result.parse_failures])
+        self.assertEqual([7], [failure.line_no for failure in result.parse_failures])
         self.assertEqual("parse", result.parse_failures[0].kind)
-        self.assertEqual(5, result.total_lines)
+        self.assertEqual(7, result.total_lines)
 
     def test_unknown_rule_is_a_mapping_failure_and_produces_no_hit(self) -> None:
         adapter = SuricataAdapter(run_context(), self.contract, RuleIdentityIndex())
@@ -147,8 +157,9 @@ class SuricataAdapterTests(unittest.TestCase):
             "community_id": CID_TEST,
             "alert": {"signature_id": 2000001, "rev": 3},
         }
+        raw_line = json.dumps(eve, separators=(",", ":"))
         result = self.adapter().map_eve_text(
-            json.dumps(eve) + "\n", source="missing-direction.jsonl"
+            raw_line + "\n", source="missing-direction.jsonl"
         )
         self.assertEqual((), result.signature_hits)
         self.assertEqual(0, result.ignored_lines)
@@ -156,8 +167,116 @@ class SuricataAdapterTests(unittest.TestCase):
         self.assertEqual(1, len(result.parse_failures))
         failure = result.parse_failures[0]
         self.assertEqual((1, "mapping"), (failure.line_no, failure.kind))
+        self.assertEqual("missing-direction.jsonl", failure.source)
+        self.assertEqual(hashlib.sha256(raw_line.encode("utf-8")).hexdigest(), failure.raw_sha256)
         self.assertIn("alert direction must be", failure.message)
         self.assertEqual([], result.as_dict()["signature_hits"])
+
+    def test_real_suricata_eve_direction_aliases_are_normalized(self) -> None:
+        real_lines = REAL_EVE_ALERTS.read_text(encoding="utf-8").splitlines()
+        fixture_lines = (FIXTURES / "eve.jsonl").read_text(encoding="utf-8").splitlines()
+        self.assertEqual(2, len(real_lines))
+        self.assertEqual(real_lines, fixture_lines[4:6])
+        self.assertEqual("to_server", json.loads(real_lines[0])["direction"])
+        self.assertEqual("to_client", json.loads(real_lines[1])["direction"])
+        self.assertEqual(
+            {"to_server": "client_to_server", "to_client": "server_to_client"},
+            EVE_DIRECTION_ALIASES,
+        )
+        self.assertEqual("client_to_server", normalize_eve_direction("to_server"))
+        self.assertEqual("server_to_client", normalize_eve_direction("to_client"))
+        self.assertEqual("client_to_server", normalize_eve_direction("client_to_server"))
+        self.assertEqual("server_to_client", normalize_eve_direction("server_to_client"))
+        self.assertEqual("unknown", normalize_eve_direction("unknown"))
+        self.assertEqual("unknown", normalize_eve_direction(None))
+        self.assertEqual("unknown", normalize_eve_direction("sideways"))
+
+        result = self.adapter().map_eve_text(
+            "\n".join(real_lines) + "\n",
+            source="real-suricata-8.0.8-alert-excerpt.jsonl",
+        )
+        self.assertEqual((), result.parse_failures)
+        self.assertEqual(2, len(result.signature_hits))
+        self.assertEqual(
+            ["client_to_server", "server_to_client"],
+            [hit.correlation["direction"] for hit in result.signature_hits],
+        )
+        for line_no, raw_line, hit in zip((1, 2), real_lines, result.signature_hits):
+            self.assertEqual((9000001, 1), (hit.sid, hit.rev))
+            self.assertEqual("XBITS TEST ICMP", hit.signature)
+            self.assertIsNone(hit.correlation["community_id"])
+            self.assertEqual("L2", hit.correlation["level"])
+            self.assertEqual("suricata_native", hit.correlation["community_id_source"])
+            self.assertEqual("real-suricata-8.0.8-alert-excerpt.jsonl", hit.raw_ref["source_path"])
+            self.assertEqual(line_no, hit.raw_ref["record_line"])
+            self.assertEqual(
+                hashlib.sha256(raw_line.encode("utf-8")).hexdigest(),
+                hit.raw_ref["raw_sha256"],
+            )
+            self.assert_schema_valid(hit.to_fact_draft())
+
+    def test_alert_with_unknown_or_invalid_direction_is_a_mapping_failure(self) -> None:
+        base = {
+            "timestamp": "2026-12-14T00:00:00.000003+0000",
+            "flow_id": 184475,
+            "event_type": "alert",
+            "src_ip": "192.0.2.5",
+            "src_port": 1234,
+            "dest_ip": "198.51.100.5",
+            "dest_port": 443,
+            "proto": "TCP",
+            "community_id": CID_TEST,
+            "alert": {"signature_id": 2000001, "rev": 3},
+        }
+        cases = (
+            ("unknown", "unknown"),
+            ("invalid", "sideways"),
+            ("empty", ""),
+            ("non_string", 7),
+            ("list", ["to_server"]),
+        )
+        for label, raw_direction in cases:
+            with self.subTest(label=label):
+                eve = copy.deepcopy(base)
+                eve["direction"] = raw_direction
+                raw_line = json.dumps(eve, separators=(",", ":"))
+                result = self.adapter().map_eve_text(raw_line + "\n", source=f"{label}-direction.jsonl")
+                self.assertEqual((), result.signature_hits)
+                self.assertEqual(0, result.ignored_lines)
+                self.assertEqual(1, len(result.parse_failures))
+                failure = result.parse_failures[0]
+                self.assertEqual((1, "mapping"), (failure.line_no, failure.kind))
+                self.assertEqual(f"{label}-direction.jsonl", failure.source)
+                self.assertEqual(
+                    hashlib.sha256(raw_line.encode("utf-8")).hexdigest(),
+                    failure.raw_sha256,
+                )
+                self.assertIn("alert direction must be", failure.message)
+                self.assertEqual([], result.as_dict()["signature_hits"])
+
+    def test_alert_direction_canonical_value_and_flow_fallback_remain_supported(self) -> None:
+        eve = {
+            "timestamp": "2026-12-14T00:00:00.000003+0000",
+            "flow_id": 184476,
+            "event_type": "alert",
+            "src_ip": "192.0.2.6",
+            "src_port": 1234,
+            "dest_ip": "198.51.100.6",
+            "dest_port": 443,
+            "proto": "TCP",
+            "community_id": CID_TEST,
+            "direction": "server_to_client",
+            "alert": {"signature_id": 2000001, "rev": 3},
+        }
+        direct = self.adapter().map_eve_text(json.dumps(eve) + "\n", source="canonical.jsonl")
+        self.assertEqual("server_to_client", direct.signature_hits[0].correlation["direction"])
+
+        nested = copy.deepcopy(eve)
+        nested.pop("direction")
+        nested["flow"] = {"direction": "to_client"}
+        fallback = self.adapter().map_eve_text(json.dumps(nested) + "\n", source="nested.jsonl")
+        self.assertEqual((), fallback.parse_failures)
+        self.assertEqual("server_to_client", fallback.signature_hits[0].correlation["direction"])
 
     def test_schema_invalid_alert_draft_is_a_mapping_failure(self) -> None:
         eve = {
@@ -251,6 +370,32 @@ class SuricataAdapterTests(unittest.TestCase):
         self.assertEqual(observation.correlation["seed"], observation.evidence_key["cid_seed"])
         self.assertEqual(observation.correlation["direction"], observation.evidence_key["direction"])
 
+    def test_protocol_observation_aliases_and_optional_unknown_are_preserved(self) -> None:
+        base = json.loads(
+            (FIXTURES / "eve.jsonl").read_text(encoding="utf-8").splitlines()[1]
+        )
+        cases = (
+            ("to_server", "client_to_server"),
+            ("to_client", "server_to_client"),
+            ("client_to_server", "client_to_server"),
+            ("server_to_client", "server_to_client"),
+            ("unknown", "unknown"),
+            ("sideways", "unknown"),
+            (None, "unknown"),
+        )
+        for raw_direction, expected in cases:
+            with self.subTest(raw_direction=raw_direction):
+                eve = copy.deepcopy(base)
+                if raw_direction is None:
+                    eve.pop("direction", None)
+                else:
+                    eve["direction"] = raw_direction
+                result = self.adapter().map_eve_text(json.dumps(eve) + "\n", source="observation.jsonl")
+                self.assertEqual((), result.parse_failures)
+                self.assertEqual(1, len(result.observations))
+                self.assertEqual(expected, result.observations[0].correlation["direction"])
+                self.assert_schema_valid(result.observations[0].to_fact_draft())
+
     def test_loose_community_id_is_a_mapping_failure(self) -> None:
         eve = {
             "timestamp": "2026-12-14T00:00:00.000003+0000",
@@ -318,20 +463,123 @@ class SuricataAdapterTests(unittest.TestCase):
         self.assertEqual(7, result.total_lines)
         self.assertEqual(2, len(result.as_dict()["parse_failures"]))
 
-    def test_config_mode_pcap_log_and_conditional_are_verifiable(self) -> None:
-        verification = verify_suricata_config_file(FIXTURES / "suricata.yaml")
+    def test_config_outputs_form_and_deploy_template_are_verifiable(self) -> None:
+        expected_paths = [
+            "mode",
+            "pcap-log.enabled",
+            "pcap-log.conditional",
+            "pcap-log.use-stream-depth",
+            "eve-log.enabled",
+            "eve-log.community-id",
+            "eve-log.community-id-seed",
+        ]
+        verification = verify_suricata_config_file(FIXTURES / "suricata.yaml", expected_cid_seed=4919)
         self.assertTrue(verification.ok, verification.as_dict())
+        self.assertEqual(expected_paths, [check.path for check in verification.checks])
+
+        deploy = verify_suricata_config_file(DEPLOY_SURICATA_CONFIG, expected_cid_seed=4919)
+        self.assertTrue(deploy.ok, deploy.as_dict())
+        self.assertEqual(expected_paths, [check.path for check in deploy.checks])
+
+    def test_config_negative_outputs_form_reports_every_path(self) -> None:
         bad = parse_suricata_config_text(
-            "mode: single\npcap-log:\n  enabled: no\n  conditional: all\n  use-stream-depth: yes\n",
+            "%YAML 1.1\n"
+            "---\n"
+            "outputs:\n"
+            "  - eve-log:\n"
+            "      enabled: no\n"
+            "      community-id: false\n"
+            "      community-id-seed: 70000\n"
+            "  - pcap-log:\n"
+            "      enabled: no\n"
+            "      mode: single\n"
+            "      conditional: all\n"
+            "      use-stream-depth: yes\n",
             source="bad.yaml",
         )
         self.assertFalse(bad.ok)
         self.assertEqual(
-            ["mode", "pcap-log.enabled", "pcap-log.conditional", "pcap-log.use-stream-depth"],
+            [
+                "mode",
+                "pcap-log.enabled",
+                "pcap-log.conditional",
+                "pcap-log.use-stream-depth",
+                "eve-log.enabled",
+                "eve-log.community-id",
+                "eve-log.community-id-seed",
+            ],
             [check.path for check in bad.failures],
         )
-        direct = verify_suricata_config({"mode": "multi", "pcap-log": {"enabled": "yes", "conditional": "alerts", "use-stream-depth": "no"}})
+
+    def test_config_legacy_simplified_form_is_still_supported(self) -> None:
+        direct = verify_suricata_config(
+            {
+                "mode": "multi",
+                "pcap-log": {
+                    "enabled": "yes",
+                    "conditional": "alerts",
+                    "use-stream-depth": "no",
+                },
+                "eve-log": {
+                    "enabled": "yes",
+                    "community-id": "yes",
+                    "community-id-seed": 4919,
+                },
+            },
+            expected_cid_seed=4919,
+        )
         self.assertTrue(direct.ok, direct.as_dict())
+
+    def test_config_requires_enabled_eve_community_id_and_seed(self) -> None:
+        base_outputs = (
+            "%YAML 1.1\n"
+            "---\n"
+            "outputs:\n"
+            "  - eve-log:\n"
+            "      enabled: yes\n"
+            "      community-id: false\n"
+            "      community-id-seed: 4919\n"
+            "  - pcap-log:\n"
+            "      enabled: yes\n"
+            "      mode: multi\n"
+            "      conditional: alerts\n"
+            "      use-stream-depth: no\n"
+        )
+        disabled_cid = parse_suricata_config_text(base_outputs, source="disabled-cid.yaml")
+        self.assertEqual(["eve-log.community-id"], [check.path for check in disabled_cid.failures])
+
+        missing_eve = parse_suricata_config_text(
+            "%YAML 1.1\n"
+            "---\n"
+            "outputs:\n"
+            "  - pcap-log:\n"
+            "      enabled: yes\n"
+            "      mode: multi\n"
+            "      conditional: alerts\n"
+            "      use-stream-depth: no\n",
+            source="missing-eve.yaml",
+        )
+        self.assertEqual(
+            ["eve-log.enabled", "eve-log.community-id", "eve-log.community-id-seed"],
+            [check.path for check in missing_eve.failures],
+        )
+
+        missing_seed = parse_suricata_config_text(
+            base_outputs.replace("community-id: false", "community-id: true").replace(
+                "      community-id-seed: 4919\n", ""
+            ),
+            source="missing-seed.yaml",
+        )
+        self.assertEqual(["eve-log.community-id-seed"], [check.path for check in missing_seed.failures])
+
+    def test_config_community_id_seed_must_match_expected_run_seed(self) -> None:
+        mismatch = verify_suricata_config_file(FIXTURES / "suricata.yaml", expected_cid_seed=7)
+        self.assertFalse(mismatch.ok)
+        self.assertEqual(["eve-log.community-id-seed"], [check.path for check in mismatch.failures])
+        self.assertEqual((7, 4919), (mismatch.failures[0].expected, mismatch.failures[0].actual))
+
+        with self.assertRaisesRegex(ConfigVerificationError, "expected_cid_seed"):
+            verify_suricata_config_file(FIXTURES / "suricata.yaml", expected_cid_seed=65536)
 
     def test_rule_load_log_is_parseable(self) -> None:
         report = read_rule_load_log(FIXTURES / "rule-load.log", rule_set_id="etopen-test")
