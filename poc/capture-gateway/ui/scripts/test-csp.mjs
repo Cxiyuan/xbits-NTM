@@ -2162,11 +2162,11 @@ async function main() {
 
         // 3j. UI-POC-02: 250 deterministic rows, 12 explicit widths,
         //     C12 pinned right, pagination, virtualization and controlled
-        //     row selection through the PoC-only DataTable wrapper. Every
+        //     row selection through the P1 shared DataTable component. Every
         //     checkpoint waits two animation frames before it is read.
         const tableInterface = {
           component: 'DataTable',
-          stability: 'poc-only, not a stable API',
+          stability: 'P1 shared DataTable, formal API (10 props, 7 column fields)',
           props: [
             {
               name: 'columns',
