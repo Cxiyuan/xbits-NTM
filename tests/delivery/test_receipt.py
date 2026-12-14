@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import json
 import unittest
 
 from xbits_ntm.delivery.errors import ReceiptValidationError
+from xbits_ntm.delivery.model import canonical_json_bytes
 from xbits_ntm.delivery.receipt import make_receipt, receipt_is_semantic_pass, validate_receipt
 from .support import AdvancingClock, ContractFixture
 
@@ -62,3 +64,23 @@ class ReceiptTests(unittest.TestCase):
                 receipt = dict(self.receipt(), **{field: value})
                 with self.assertRaises(ReceiptValidationError):
                     validate_receipt(receipt)
+
+    def test_canonical_json_rejects_non_finite_numbers_at_any_depth(self) -> None:
+        invalid_values = (
+            float("nan"),
+            float("inf"),
+            float("-inf"),
+            {"nested": [{"value": float("nan")}]},
+            [1, {"deep": [float("inf")]}],
+            {"negative": float("-inf")},
+        )
+        for value in invalid_values:
+            with self.subTest(value=repr(value)):
+                with self.assertRaisesRegex(ReceiptValidationError, "canonical-JSON"):
+                    canonical_json_bytes(value)
+
+    def test_canonical_json_accepts_valid_json_and_round_trips(self) -> None:
+        value = {"beta": [1, 2.5, {"gamma": "值"}], "alpha": True, "none": None}
+        payload = canonical_json_bytes(value)
+        self.assertEqual(value, json.loads(payload.decode("utf-8")))
+        self.assertEqual(b'{"alpha":true,"beta":[1,2.5,{"gamma":"\xe5\x80\xbc"}],"none":null}', payload)

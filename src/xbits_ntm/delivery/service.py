@@ -6,7 +6,13 @@ from dataclasses import dataclass, field
 from typing import Any, Mapping
 
 from xbits_ntm.delivery.clock import Clock, SystemClock
-from xbits_ntm.delivery.errors import DeliveryError, ReceiptValidationError, SinkRejected, SinkUnavailable
+from xbits_ntm.delivery.errors import (
+    DeliveryError,
+    LocalStorageUnavailable,
+    ReceiptValidationError,
+    SinkRejected,
+    SinkUnavailable,
+)
 from xbits_ntm.delivery.model import validate_event
 from xbits_ntm.delivery.receipt import make_receipt, validate_receipt
 from xbits_ntm.delivery.sink import EventSink
@@ -40,6 +46,7 @@ class DeliveryMetrics:
     rejected: int = 0
     retry_attempts: int = 0
     failed_attempts: int = 0
+    storage_failures: int = 0
     sink_unavailable: int = 0
     sink_rejected: int = 0
     pending: int = 0
@@ -52,6 +59,7 @@ class DeliveryMetrics:
             "rejected": self.rejected,
             "retry_attempts": self.retry_attempts,
             "failed_attempts": self.failed_attempts,
+            "storage_failures": self.storage_failures,
             "sink_unavailable": self.sink_unavailable,
             "sink_rejected": self.sink_rejected,
             "pending": self.pending,
@@ -110,24 +118,31 @@ class DeliveryService:
                     sink=self.sink.name,
                     accepted_at=self.clock.now_utc(),
                     status="duplicate",
-                    retry_count=0,
+                    retry_count=self.spool.failure_count(validated.event_id),
                     content_sha256=validated.content_sha256,
                 )
-                self.spool.journal(
-                    {
-                        "op": "duplicate",
-                        "event_id": validated.event_id,
-                        "status": "already_acked",
-                        "content_sha256": validated.content_sha256,
-                        "recorded_at": duplicate["accepted_at"],
-                    }
-                )
+                try:
+                    self.spool.journal(
+                        {
+                            "op": "duplicate",
+                            "event_id": validated.event_id,
+                            "status": "already_acked",
+                            "content_sha256": validated.content_sha256,
+                            "recorded_at": duplicate["accepted_at"],
+                        }
+                    )
+                except OSError as exc:
+                    self.metrics.storage_failures += 1
+                    raise LocalStorageUnavailable(
+                        f"cannot journal duplicate delivery for {validated.event_id}: {exc}"
+                    ) from exc
                 self.metrics.pending = len(self.spool.pending())
                 return duplicate
 
-        receipt = self._deliver_entry(put_result.entry)
-        self.metrics.pending = len(self.spool.pending())
-        return receipt
+        try:
+            return self._deliver_entry(put_result.entry)
+        finally:
+            self.metrics.pending = len(self.spool.pending())
 
     def _deliver_entry(self, entry: SpoolEntry, *, policy: RetryPolicy | None = None) -> dict[str, Any]:
         policy = policy or self.policy
@@ -141,31 +156,6 @@ class DeliveryService:
                     raise SinkRejected("sink acknowledgement does not match the offered event")
                 if ack.status not in {"accepted", "duplicate"}:
                     raise SinkRejected(f"sink acknowledgement status is not success: {ack.status}")
-                receipt = make_receipt(
-                    event_id=entry.event_id,
-                    sink=ack.sink or self.sink.name,
-                    accepted_at=ack.accepted_at,
-                    status=ack.status,
-                    retry_count=attempt - 1,
-                    content_sha256=ack.content_sha256,
-                )
-                self.spool.save_receipt(receipt)
-                if ack.status == "accepted":
-                    self.metrics.accepted += 1
-                else:
-                    self.metrics.duplicates += 1
-                self.spool.journal(
-                    {
-                        "op": "delivered",
-                        "event_id": entry.event_id,
-                        "status": ack.status,
-                        "attempt": attempt,
-                        "retry_count": attempt - 1,
-                        "content_sha256": entry.content_sha256,
-                        "recorded_at": receipt["accepted_at"],
-                    }
-                )
-                return receipt
             except SinkRejected as exc:
                 return self._fail_entry(entry, attempt, exc)
             except ReceiptValidationError as exc:
@@ -179,17 +169,79 @@ class DeliveryService:
                     break
                 self.metrics.retry_attempts += 1
                 self.clock.sleep(policy.delay(attempt))
+                continue
+
+            try:
+                retry_count = self.spool.failure_count(entry.event_id)
+            except OSError as exc:
+                self.metrics.storage_failures += 1
+                raise LocalStorageUnavailable(
+                    f"cannot read the delivery journal for {entry.event_id}: {exc}"
+                ) from exc
+            try:
+                receipt = make_receipt(
+                    event_id=entry.event_id,
+                    sink=ack.sink or self.sink.name,
+                    accepted_at=ack.accepted_at,
+                    status=ack.status,
+                    retry_count=retry_count,
+                    content_sha256=ack.content_sha256,
+                )
+            except ReceiptValidationError as exc:
+                rejection = SinkRejected(f"sink acknowledgement violates the receipt contract: {exc.message}")
+                return self._fail_entry(entry, attempt, rejection)
+
+            try:
+                self.spool.save_receipt_only(receipt)
+                self.spool.journal(
+                    {
+                        "op": "ack",
+                        "event_id": entry.event_id,
+                        "status": ack.status,
+                        "retry_count": retry_count,
+                        "content_sha256": receipt["content_sha256"],
+                        "recorded_at": receipt["accepted_at"],
+                    }
+                )
+                self.spool.journal(
+                    {
+                        "op": "delivered",
+                        "event_id": entry.event_id,
+                        "status": ack.status,
+                        "attempt": attempt,
+                        "retry_count": retry_count,
+                        "content_sha256": entry.content_sha256,
+                        "recorded_at": receipt["accepted_at"],
+                    }
+                )
+            except OSError as exc:
+                self.metrics.storage_failures += 1
+                raise LocalStorageUnavailable(
+                    f"cannot persist the delivery receipt/journal for {entry.event_id}: {exc}"
+                ) from exc
+
+            if ack.status == "accepted":
+                self.metrics.accepted += 1
+            else:
+                self.metrics.duplicates += 1
+            return receipt
         raise SinkUnavailable(f"delivery failed after {policy.max_attempts} attempt(s): {last_error}")
 
     def _record_failure(self, entry: SpoolEntry, attempt: int, code: str, message: str) -> None:
         self.metrics.failed_attempts += 1
-        self.spool.record_failure(
-            entry.event_id,
-            attempt,
-            code,
-            message,
-            recorded_at=self.clock.now_utc(),
-        )
+        try:
+            self.spool.record_failure(
+                entry.event_id,
+                attempt,
+                code,
+                message,
+                recorded_at=self.clock.now_utc(),
+            )
+        except OSError as exc:
+            self.metrics.storage_failures += 1
+            raise LocalStorageUnavailable(
+                f"cannot persist failure evidence for {entry.event_id}: {exc}"
+            ) from exc
 
     def _fail_entry(
         self,

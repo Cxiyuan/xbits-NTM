@@ -4,8 +4,9 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
-from xbits_ntm.delivery.errors import SinkRejected, SinkUnavailable
+from xbits_ntm.delivery.errors import LocalStorageUnavailable, SinkRejected, SinkUnavailable
 from xbits_ntm.delivery.model import canonical_json_bytes, validate_event
 from xbits_ntm.delivery.receipt import receipt_is_semantic_pass, validate_receipt
 from xbits_ntm.delivery.service import DeliveryService, RetryPolicy
@@ -143,6 +144,96 @@ class DeliveryServiceTests(unittest.TestCase):
         failure_files = list((self.spool.failures_dir / event["event_id"]).glob("*.json"))
         self.assertEqual(1, len(failure_files))
         self.assertIn("silent drop", failure_files[0].read_text(encoding="utf-8"))
+
+    def test_publish_sink_unavailable_recomputes_pending_from_spool(self) -> None:
+        event = make_event()
+        sink = MockSink(clock=self.clock, drop_attempts=(1,))
+        service = DeliveryService(self.spool, sink, clock=self.clock, policy=RetryPolicy(max_attempts=1))
+        with self.assertRaises(SinkUnavailable):
+            service.publish(event)
+        self.assertEqual(1, service.metrics.pending)
+        self.assertEqual({event["event_id"]}, {entry.event_id for entry in self.spool.pending()})
+
+    def test_retry_count_is_cumulative_across_batches(self) -> None:
+        event = make_event()
+
+        def hook(event_id: str, payload: bytes, attempt: int) -> None:
+            if attempt <= 2:
+                raise SinkUnavailable("sink remains unavailable")
+
+        sink = MockSink(clock=self.clock, failure_hook=hook)
+        service = DeliveryService(self.spool, sink, clock=self.clock, policy=RetryPolicy(max_attempts=1))
+        with self.assertRaises(SinkUnavailable):
+            service.publish(event)
+        self.assertEqual(1, self.spool.failure_count(event["event_id"]))
+
+        first_retry = service.retry_pending(policy=RetryPolicy(max_attempts=1))
+        self.assertEqual((), first_retry.receipts)
+        self.assertEqual(1, len(first_retry.failures))
+        self.assertEqual(2, self.spool.failure_count(event["event_id"]))
+        self.assertEqual(1, service.metrics.pending)
+
+        second_retry = service.retry_pending(policy=RetryPolicy(max_attempts=1))
+        self.assertEqual(1, len(second_retry.receipts))
+        receipt = second_retry.receipts[0]
+        self.assertEqual("accepted", receipt["status"])
+        self.assertEqual(2, receipt["retry_count"])
+        self.assertEqual(0, service.metrics.pending)
+        delivered = [record for record in service.replay_log() if record["op"] == "delivered"]
+        self.assertEqual(2, delivered[-1]["retry_count"])
+        self.assertEqual(1, delivered[-1]["attempt"])
+
+    def test_receipt_storage_oserror_is_not_sink_unavailability(self) -> None:
+        event = make_event()
+        service = DeliveryService(self.spool, self.sink, clock=self.clock, policy=RetryPolicy(max_attempts=1))
+        with mock.patch.object(self.spool, "save_receipt_only", side_effect=OSError("disk full")):
+            with self.assertRaises(LocalStorageUnavailable) as raised:
+                service.publish(event)
+        self.assertEqual("E_LOCAL_STORAGE_UNAVAILABLE", raised.exception.code)
+        self.assertEqual(1, service.metrics.storage_failures)
+        self.assertEqual(0, service.metrics.sink_unavailable)
+        self.assertEqual(0, service.metrics.accepted)
+        self.assertIsNone(self.spool.receipt(event["event_id"]))
+        self.assertEqual(1, service.metrics.pending)
+        self.assertEqual(1, self.sink.accepted_count)
+
+    def test_journal_storage_oserror_keeps_accepted_receipt(self) -> None:
+        event = make_event()
+        service = DeliveryService(self.spool, self.sink, clock=self.clock, policy=RetryPolicy(max_attempts=1))
+        original_journal = self.spool.journal
+        calls = {"count": 0}
+
+        def fail_after_enqueue(record: dict) -> None:
+            calls["count"] += 1
+            if calls["count"] > 1:
+                raise OSError("journal fsync failed")
+            original_journal(record)
+
+        with mock.patch.object(self.spool, "journal", side_effect=fail_after_enqueue):
+            with self.assertRaises(LocalStorageUnavailable) as raised:
+                service.publish(event)
+        self.assertEqual("E_LOCAL_STORAGE_UNAVAILABLE", raised.exception.code)
+        self.assertEqual(1, service.metrics.storage_failures)
+        self.assertEqual(0, service.metrics.sink_unavailable)
+        receipt = self.spool.receipt(event["event_id"])
+        self.assertIsNotNone(receipt)
+        assert receipt is not None
+        self.assertEqual("accepted", receipt["status"])
+        self.assertNotEqual("duplicate", receipt["status"])
+
+    def test_sink_network_oserror_remains_sink_unavailability(self) -> None:
+        event = make_event()
+
+        def hook(event_id: str, payload: bytes, attempt: int) -> None:
+            raise OSError("network socket reset")
+
+        sink = MockSink(clock=self.clock, failure_hook=hook)
+        service = DeliveryService(self.spool, sink, clock=self.clock, policy=RetryPolicy(max_attempts=1))
+        with self.assertRaises(SinkUnavailable):
+            service.publish(event)
+        self.assertEqual(1, service.metrics.sink_unavailable)
+        self.assertEqual(0, service.metrics.storage_failures)
+        self.assertEqual(1, service.metrics.pending)
 
     def test_republish_acked_event_returns_duplicate_without_new_sink_call(self) -> None:
         event = make_event()

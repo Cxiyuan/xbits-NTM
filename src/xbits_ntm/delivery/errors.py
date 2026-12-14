@@ -23,3 +23,17 @@ class SinkRejected(DeliveryError):
 class ReceiptValidationError(DeliveryError):
     def __init__(self, message: str) -> None:
         super().__init__("E_CONTRACT_INVALID", message)
+
+
+class LocalStorageUnavailable(DeliveryError):
+    """The local durable spool/receipt store could not be written."""
+
+    def __init__(self, message: str) -> None:
+        super().__init__("E_LOCAL_STORAGE_UNAVAILABLE", message)
+
+
+class EvidenceValidationError(DeliveryError):
+    """A scenario evidence package is missing files or has drifted bytes."""
+
+    def __init__(self, message: str) -> None:
+        super().__init__("E_EVIDENCE_INVALID", message)

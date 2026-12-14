@@ -175,6 +175,9 @@ class FileSpool:
         return receipt
 
     def save_receipt(self, receipt: Mapping[str, Any]) -> None:
+        return self._save_receipt(receipt, journal=True)
+
+    def _save_receipt(self, receipt: Mapping[str, Any], *, journal: bool) -> None:
         validate_receipt(receipt)
         entry = self.get(receipt["event_id"])
         if entry is None:
@@ -182,15 +185,28 @@ class FileSpool:
         if entry.content_sha256 != receipt["content_sha256"]:
             raise ReceiptValidationError("receipt content_sha256 does not match the spooled event")
         atomic_write_json(self._receipt_path(receipt["event_id"]), receipt)
-        self.journal(
-            {
-                "op": "ack",
-                "event_id": receipt["event_id"],
-                "status": receipt["status"],
-                "retry_count": receipt["retry_count"],
-                "content_sha256": receipt["content_sha256"],
-                "recorded_at": receipt["accepted_at"],
-            }
+        if journal:
+            self.journal(
+                {
+                    "op": "ack",
+                    "event_id": receipt["event_id"],
+                    "status": receipt["status"],
+                    "retry_count": receipt["retry_count"],
+                    "content_sha256": receipt["content_sha256"],
+                    "recorded_at": receipt["accepted_at"],
+                }
+            )
+
+    def save_receipt_only(self, receipt: Mapping[str, Any]) -> None:
+        self._save_receipt(receipt, journal=False)
+
+    def failure_count(self, event_id: str) -> int:
+        """Return the cumulative number of recorded failures for an event."""
+
+        return sum(
+            1
+            for record in self.replay_log()
+            if record.get("op") == "failure" and record.get("event_id") == event_id
         )
 
     def record_failure(

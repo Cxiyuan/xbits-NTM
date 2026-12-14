@@ -19,7 +19,13 @@ SHA256_RE = re.compile(r"^(?!0{64}$)[0-9a-f]{64}$")
 
 def canonical_json_bytes(value: Any) -> bytes:
     try:
-        return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        return json.dumps(
+            value,
+            ensure_ascii=False,
+            sort_keys=True,
+            separators=(",", ":"),
+            allow_nan=False,
+        ).encode("utf-8")
     except (TypeError, ValueError) as exc:
         raise ReceiptValidationError(f"event is not canonical-JSON serializable: {exc}") from exc
 

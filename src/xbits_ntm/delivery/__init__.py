@@ -7,7 +7,15 @@ and never mutate the event payload.
 """
 
 from xbits_ntm.delivery.clock import Clock, SystemClock
-from xbits_ntm.delivery.errors import DeliveryError, ReceiptValidationError, SinkRejected, SinkUnavailable
+from xbits_ntm.delivery.errors import (
+    DeliveryError,
+    EvidenceValidationError,
+    LocalStorageUnavailable,
+    ReceiptValidationError,
+    SinkRejected,
+    SinkUnavailable,
+)
+from xbits_ntm.delivery.evidence import build_manifest, load_and_validate_manifest, validate_manifest, write_manifest
 from xbits_ntm.delivery.model import ValidatedEvent, canonical_json_bytes, validate_event
 from xbits_ntm.delivery.receipt import (
     RECEIPT_FIELDS,
@@ -25,10 +33,12 @@ __all__ = [
     "DeliveryError",
     "DeliveryMetrics",
     "DeliveryService",
+    "EvidenceValidationError",
     "EventSink",
     "FailureInjectingSink",
     "FileSpool",
     "FileSpoolSink",
+    "LocalStorageUnavailable",
     "MockSink",
     "RECEIPT_FIELDS",
     "ReceiptValidationError",
@@ -42,9 +52,13 @@ __all__ = [
     "SystemClock",
     "ValidatedEvent",
     "canonical_json_bytes",
+    "build_manifest",
+    "load_and_validate_manifest",
     "make_receipt",
     "receipt_is_semantic_pass",
     "replay_delivery_log",
     "validate_event",
+    "validate_manifest",
     "validate_receipt",
+    "write_manifest",
 ]
