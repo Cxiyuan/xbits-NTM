@@ -10,6 +10,13 @@ import tarfile
 import tempfile
 from pathlib import Path, PurePosixPath
 
+try:
+    from scripts.ci.contract_archive import uncompressed_tar_metadata
+    from scripts.ci.contract_limitations import normalize_limitations
+except ModuleNotFoundError:  # Direct execution adds scripts/ci to sys.path.
+    from contract_archive import uncompressed_tar_metadata
+    from contract_limitations import normalize_limitations
+
 from xbits_ntm.contracts import DEFAULT_CONTRACT_PIN_PATH, build_contract_manifest
 
 
@@ -20,6 +27,11 @@ def _sha256(path: Path) -> str:
 def _require(condition: bool, message: str) -> None:
     if not condition:
         raise RuntimeError(message)
+
+
+def _require_field(document: dict[str, object], key: str, expected: object, label: str) -> None:
+    _require(key in document, f"attestation is missing {key}")
+    _require(document[key] == expected, f"attestation {label}")
 
 
 def _manifest_file_digest(manifest: dict[str, object], logical_name: str) -> str:
@@ -40,10 +52,15 @@ def _verify_attestation(archive_path: Path, pin_path: Path, attestation_path: Pa
     _require(isinstance(pin, dict), "contract pin must contain a JSON object")
     _require(attestation.get("schema") == "xbits.item63.contract-attestation/v1", "contract attestation schema drifted")
     _require(attestation.get("status") == "code_gates_pass", "contract attestation status drifted")
-    _require(attestation.get("bundle_sha256") == pin.get("bundle_sha256") == manifest.get("bundle_sha256"), "attestation bundle digest differs from pin or archive")
-    _require(attestation.get("pin_sha256") == _sha256(pin_path), "attestation pin digest differs from the contract pin")
-    _require(attestation.get("archive_sha256") == _sha256(archive_path), "attestation archive digest differs from the CI archive")
-    _require(attestation.get("sha256sums_sha256") == pin.get("sums_sha256") == manifest.get("sha256sums_sha256"), "attestation SHA256SUMS digest differs from pin or archive")
+    _require(pin.get("bundle_sha256") == manifest.get("bundle_sha256"), "contract pin and archive manifest bundle digests differ")
+    _require_field(attestation, "bundle_sha256", manifest.get("bundle_sha256"), "bundle digest differs from pin or archive")
+    _require_field(attestation, "pin_sha256", _sha256(pin_path), "pin digest differs from the contract pin")
+    _require_field(attestation, "archive_sha256", _sha256(archive_path), "archive digest differs from the CI archive")
+    tar_sha256, tar_size = uncompressed_tar_metadata(archive_path)
+    _require_field(attestation, "contract_archive_tar_sha256", tar_sha256, "uncompressed tar digest differs from the CI archive")
+    _require_field(attestation, "contract_archive_tar_size", tar_size, "uncompressed tar size differs from the CI archive")
+    _require(pin.get("sums_sha256") == manifest.get("sha256sums_sha256"), "contract pin and archive manifest SHA256SUMS digests differ")
+    _require_field(attestation, "sha256sums_sha256", manifest.get("sha256sums_sha256"), "SHA256SUMS digest differs from pin or archive")
     with tarfile.open(archive_path, mode="r:gz") as archive:
         member_count = len(archive.getmembers())
     _require(member_count == pin.get("file_count") + 1, "contract archive member count differs from pin file count plus SHA256SUMS")
@@ -55,11 +72,13 @@ def _verify_attestation(archive_path: Path, pin_path: Path, attestation_path: Pa
         _require(isinstance(item, dict), f"attestation {name} binding must be an object")
         logical_name = item.get("logical_name")
         _require(isinstance(logical_name, str), f"attestation {name} logical name is missing")
-        _require(item.get("sha256") == _manifest_file_digest(manifest, logical_name), f"attestation {name} digest differs from the archive manifest")
+        _require("sha256" in item, f"attestation {name} is missing sha256")
+        _require(item["sha256"] == _manifest_file_digest(manifest, logical_name), f"attestation {name} digest differs from the archive manifest")
     limitations = attestation.get("limitations")
-    _require(isinstance(limitations, list), "attestation limitations must be a list")
-    limitation_ids = {item.get("id") for item in limitations if isinstance(item, dict) and item.get("status") == "unresolved"}
-    _require(limitation_ids == {"D2-SCOPE-MACHINE-GATE", "SCENARIO-MANIFEST-RULES-UNREAD"}, "attestation unresolved limitations drifted")
+    try:
+        normalize_limitations(limitations, label="attestation limitations")
+    except ValueError as exc:
+        raise RuntimeError(str(exc)) from exc
 
 
 def _extract_safely(archive_path: Path, destination: Path) -> None:

@@ -7,9 +7,17 @@ import argparse
 import gzip
 import io
 import os
+import sys
 import tarfile
 import tempfile
 from pathlib import Path
+
+# Direct script execution puts scripts/ci, rather than the repository root, on
+# sys.path. The repository has no package initializers for these script folders,
+# so make the root an explicit prerequisite for one canonical module import.
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
+from scripts.ci.contract_archive import assert_no_pax_extensions, assert_packager_runtime
 
 from xbits_ntm.contracts import ARCHITECTURE_PATH, DEFAULT_CONTRACT_PIN_PATH, build_contract_manifest
 
@@ -24,6 +32,23 @@ def _tar_info(name: str, size: int) -> tarfile.TarInfo:
     info.gname = ""
     info.mtime = 0
     return info
+
+
+def _write_fixture_archive(members: list[tuple[str, Path]], output: Path) -> None:
+    output.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(dir=output.parent, prefix=f".{output.name}.", delete=False) as temporary:
+        temporary_path = Path(temporary.name)
+    try:
+        with temporary_path.open("wb") as raw:
+            with gzip.GzipFile(filename="", mode="wb", fileobj=raw, mtime=0) as compressed:
+                with tarfile.open(fileobj=compressed, mode="w", format=tarfile.PAX_FORMAT) as archive:
+                    for name, path in members:
+                        payload = path.read_bytes()
+                        archive.addfile(_tar_info(name, len(payload)), fileobj=io.BytesIO(payload))
+        assert_no_pax_extensions(temporary_path)
+        os.replace(temporary_path, output)
+    finally:
+        temporary_path.unlink(missing_ok=True)
 
 
 def create_fixture(bundle: Path, output: Path, pin: Path) -> str:
@@ -41,20 +66,7 @@ def create_fixture(bundle: Path, output: Path, pin: Path) -> str:
         raise RuntimeError("contract architecture must be a real file")
     members.append((architecture.name, architecture))
     members.sort(key=lambda item: item[0])
-
-    output.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.NamedTemporaryFile(dir=output.parent, prefix=f".{output.name}.", delete=False) as temporary:
-        temporary_path = Path(temporary.name)
-    try:
-        with temporary_path.open("wb") as raw:
-            with gzip.GzipFile(filename="", mode="wb", fileobj=raw, mtime=0) as compressed:
-                with tarfile.open(fileobj=compressed, mode="w", format=tarfile.PAX_FORMAT) as archive:
-                    for name, path in members:
-                        payload = path.read_bytes()
-                        archive.addfile(_tar_info(name, len(payload)), fileobj=io.BytesIO(payload))
-        os.replace(temporary_path, output)
-    finally:
-        temporary_path.unlink(missing_ok=True)
+    _write_fixture_archive(members, output)
     return str(manifest["bundle_sha256"])
 
 
@@ -64,6 +76,9 @@ def main() -> int:
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--pin", type=Path, default=DEFAULT_CONTRACT_PIN_PATH)
     args = parser.parse_args()
+    # Help and malformed command lines are interactive paths that produce no
+    # bytes. Check the runtime only after parsing, but before packing.
+    assert_packager_runtime()
     digest = create_fixture(args.bundle.resolve(), args.output.resolve(), args.pin.resolve())
     print(f"PASS contract-fixture {args.output} {digest}")
     return 0

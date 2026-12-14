@@ -4,12 +4,20 @@
 from __future__ import annotations
 
 import argparse
+import ast
 import hashlib
 import json
 import tarfile
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+
+try:
+    from scripts.ci.contract_archive import uncompressed_tar_metadata
+    from scripts.ci.contract_limitations import normalize_limitations
+except ModuleNotFoundError:  # Direct execution adds scripts/ci to sys.path.
+    from contract_archive import uncompressed_tar_metadata
+    from contract_limitations import normalize_limitations
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -34,6 +42,25 @@ def _manifest_file_digest(manifest: dict[str, Any], logical_name: str) -> str:
     if len(matches) != 1 or not isinstance(matches[0].get("sha256"), str):
         raise ValueError(f"contract manifest must contain one digest for {logical_name}")
     return matches[0]["sha256"]
+
+
+def _generated_bundle_digest(path: Path) -> str:
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except (OSError, UnicodeError) as exc:
+        raise ValueError(f"cannot read generated contract types: {exc}") from exc
+    if len(lines) < 2:
+        raise ValueError("generated contract types must contain CONTRACT_BUNDLE_SHA256 on line 2")
+    name, separator, literal = lines[1].partition("=")
+    if not separator or name.strip() != "CONTRACT_BUNDLE_SHA256":
+        raise ValueError("generated contract types must contain CONTRACT_BUNDLE_SHA256 on line 2")
+    try:
+        digest = ast.literal_eval(literal.strip())
+    except (SyntaxError, ValueError) as exc:
+        raise ValueError("generated contract types CONTRACT_BUNDLE_SHA256 must be a string literal") from exc
+    if not isinstance(digest, str) or len(digest) != 64 or any(char not in "0123456789abcdef" for char in digest):
+        raise ValueError("generated contract types CONTRACT_BUNDLE_SHA256 must be a lowercase SHA-256")
+    return digest
 
 
 def update_evidence(
@@ -65,6 +92,9 @@ def update_evidence(
     binding = document.get("contract_binding")
     if not isinstance(binding, dict):
         raise ValueError("M1 evidence lacks a contract_binding object")
+    generated_bundle_digest = _generated_bundle_digest(generated_types)
+    if generated_bundle_digest != pin_value.get("bundle_sha256"):
+        raise ValueError("generated contract types CONTRACT_BUNDLE_SHA256 differs from the contract pin")
 
     sums_digest = _sha256(sha256sums)
     if pin_value.get("sums_sha256") != sums_digest:
@@ -110,6 +140,7 @@ def update_evidence(
     binding["generated_types_sha256"] = _sha256(generated_types)
     binding["contract_archive_path"] = str(archive)
     binding["contract_archive_sha256"] = _sha256(archive)
+    tar_sha256, tar_size = uncompressed_tar_metadata(archive)
     with tarfile.open(archive, mode="r:gz") as archive_file:
         archive_member_count = len(archive_file.getmembers())
     if archive_member_count != pin_value["file_count"] + 1:
@@ -127,31 +158,26 @@ def update_evidence(
             raise ValueError("M1 evidence lacks a repository object")
         repository["commit"] = commit
         repository["commit_short"] = commit[:7]
+    normalized_limitations = normalize_limitations(
+        document.get("known_limitations"),
+        label="M1 evidence known_limitations",
+    )
     document["generated_at"] = datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
     evidence.write_text(json.dumps(document, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 
-    limitations = document.get("known_limitations")
-    if not isinstance(limitations, list):
-        raise ValueError("M1 evidence known_limitations must be a list")
-    limitation_ids = {item.get("id") for item in limitations if isinstance(item, dict)}
-    expected_limitations = {"D2-SCOPE-MACHINE-GATE", "SCENARIO-MANIFEST-RULES-UNREAD"}
-    if limitation_ids != expected_limitations:
-        raise ValueError("M1 evidence must contain both unresolved contract limitations")
     attestation_value = {
         "schema": "xbits.item63.contract-attestation/v1",
         "status": "code_gates_pass",
         "bundle_sha256": pin_value["bundle_sha256"],
         "pin_sha256": _sha256(pin),
         "archive_sha256": _sha256(archive),
+        "contract_archive_tar_sha256": tar_sha256,
+        "contract_archive_tar_size": tar_size,
         "archive_member_count": archive_member_count,
         "archive_members": {"bundle_files": pin_value["file_count"], "sha256sums": 1},
         "sha256sums_sha256": sums_digest,
         "frozen_artifacts": frozen_artifacts,
-        "limitations": [
-            {"id": item["id"], "status": item["status"], "detail": item["detail"]}
-            for item in limitations
-            if isinstance(item, dict) and item.get("id") in expected_limitations
-        ],
+        "limitations": normalized_limitations,
     }
     attestation.write_text(json.dumps(attestation_value, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     return _sha256(evidence), _sha256(attestation)
