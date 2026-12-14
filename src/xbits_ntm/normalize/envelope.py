@@ -460,13 +460,17 @@ def build_signature_finding(draft: Mapping[str, Any], *, confidence: str = "A") 
         raise EnvelopeError(
             E_ENVELOPE_INCOMPLETE, "a loaded noalert rule cannot produce an alert signature_hit"
         )
+    fields = draft.get("fields")
+    if not isinstance(fields, Mapping):
+        raise EnvelopeError(E_ENVELOPE_INCOMPLETE, "Suricata fact fields must be an object")
+    actual_missing = list(missing_fields(fields))
     return {
         "rule_id": f"suricata:{sid}:{rev}",
         "sid": sid,
         "rev": rev,
         "conclusion": "TRUE",
         "reason_code": None,
-        "missing_fields": [],
+        "missing_fields": actual_missing,
         "confidence": confidence,
         "granularity": "flow",
         "track": "flow",

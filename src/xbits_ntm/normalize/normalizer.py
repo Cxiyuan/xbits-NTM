@@ -27,6 +27,7 @@ from .envelope import (
 from .errors import (
     E_AUTHORITY_CONFLICT,
     E_CID_CONFLICT,
+    E_CID_UNRESOLVED,
     E_CONTRACT_INVALID,
     E_ENVELOPE_INCOMPLETE,
     E_EVIDENCE_NOT_RESOLVED,
@@ -45,10 +46,15 @@ from .identity import (
 from .registry import FieldRule, FrozenRegistry, missing_fields
 
 NORMALIZE_NAMESPACE = uuid.UUID("5049e30b-2ef8-5c6c-a172-6fe05a722470")
+CONTROL_EVENT_KINDS = frozenset({"engine_health", "evaluation_meta"})
 ENGINE_EVENT_KINDS = {
-    "suricata": frozenset({"signature_hit", "protocol_observation"}),
-    "zeek": frozenset({"session", "protocol_observation", "derived_finding"}),
-    "ndpi": frozenset({"flow_classification"}),
+    "suricata": frozenset({"signature_hit", "protocol_observation", "engine_health"}),
+    "zeek": frozenset(
+        {"session", "protocol_observation", "derived_finding", "engine_health"}
+    ),
+    "ndpi": frozenset({"flow_classification", "engine_health"}),
+    "platform": frozenset({"evaluation_meta", "engine_health"}),
+    "recorder": frozenset({"engine_health"}),
 }
 
 
@@ -160,7 +166,7 @@ class _Prepared:
     fields: Mapping[str, Mapping[str, Any]]
     provenance: Mapping[str, Any]
     health: Mapping[str, Any]
-    identity: IdentityResult
+    identity: IdentityResult | None
     finding: Mapping[str, Any] | None
     evidence: EvidenceResolution | None
     issues: list[str] = field(default_factory=list)
@@ -343,14 +349,6 @@ class Normalizer:
 
     def _prepare(self, item: _NormalizationInput) -> _Prepared:
         draft = item.draft
-        schema_errors = sorted(self.draft_validator.iter_errors(draft), key=lambda error: list(error.path))
-        if schema_errors:
-            first = schema_errors[0]
-            location = "/".join(str(part) for part in first.path) or "<root>"
-            raise NormalizationError(
-                E_ENVELOPE_INCOMPLETE,
-                f"FactDraft violates the frozen module-objects schema at {location}: {first.message}",
-            )
         draft_id = draft.get("draft_id")
         event_kind = draft.get("event_kind")
         if not isinstance(draft_id, str) or not isinstance(event_kind, str):
@@ -362,6 +360,18 @@ class Normalizer:
             raise NormalizationError(
                 E_AUTHORITY_CONFLICT, f"{engine} cannot emit event kind {event_kind}"
             )
+        if event_kind not in CONTROL_EVENT_KINDS:
+            schema_errors = sorted(
+                self.draft_validator.iter_errors(draft), key=lambda error: list(error.path)
+            )
+            if schema_errors:
+                first = schema_errors[0]
+                location = "/".join(str(part) for part in first.path) or "<root>"
+                raise NormalizationError(
+                    E_ENVELOPE_INCOMPLETE,
+                    "FactDraft violates the frozen module-objects schema at "
+                    f"{location}: {first.message}",
+                )
         observed_at = normalize_observed_at(draft.get("observed_at"))
         raw_ref = normalize_raw_ref(draft.get("raw_ref"))
         fields_raw = draft.get("fields")
@@ -373,6 +383,18 @@ class Normalizer:
                 raise NormalizationError(E_ENVELOPE_INCOMPLETE, "field names must be strings")
             fields[name] = self.registry.validate_field_state(name, fields_raw[name])
         provenance = normalize_provenance(draft.get("provenance"), self.bundle, event_kind=event_kind)
+        if event_kind in CONTROL_EVENT_KINDS:
+            return self._prepare_control(
+                item,
+                draft_id=draft_id,
+                event_kind=event_kind,
+                producer=producer,
+                engine=engine,
+                observed_at=observed_at,
+                raw_ref=raw_ref,
+                fields=fields,
+                provenance=provenance,
+            )
         correlation_raw = draft.get("correlation")
         original_cid = correlation_raw.get("community_id") if isinstance(correlation_raw, Mapping) else None
         correlation, identity_issues = normalize_correlation(
@@ -403,6 +425,11 @@ class Normalizer:
         )
         if evidence_status == "resolved" and evidence_ref is None:
             raise NormalizationError(E_EVIDENCE_NOT_RESOLVED, "resolved evidence has no evidence_ref")
+        if correlation["cid_split"] == "cross_domain" and evidence_ref is None:
+            raise NormalizationError(
+                E_CID_UNRESOLVED,
+                "cid_split=cross_domain requires a resolved recorder evidence_ref",
+            )
         finding: Mapping[str, Any] | None = None
         if event_kind in {"signature_hit", "derived_finding", "evaluation_meta"} and item.finding is None:
             raise NormalizationError(E_ENVELOPE_INCOMPLETE, f"{event_kind} requires a normalized finding")
@@ -460,6 +487,85 @@ class Normalizer:
             issues=list(identity_issues),
         )
 
+    def _prepare_control(
+        self,
+        item: _NormalizationInput,
+        *,
+        draft_id: str,
+        event_kind: str,
+        producer: Mapping[str, Any],
+        engine: str,
+        observed_at: Mapping[str, Any],
+        raw_ref: Mapping[str, Any],
+        fields: Mapping[str, Mapping[str, Any]],
+        provenance: Mapping[str, Any],
+    ) -> _Prepared:
+        """Build the non-flow envelope variants used by health and evaluation."""
+
+        draft = item.draft
+        if draft.get("correlation") is not None:
+            raise NormalizationError(
+                E_ENVELOPE_INCOMPLETE, f"{event_kind} requires correlation=null"
+            )
+        if draft.get("evidence_key") is not None:
+            raise NormalizationError(
+                E_ENVELOPE_INCOMPLETE, f"{event_kind} requires evidence_key=null"
+            )
+        if item.evidence is not None:
+            raise NormalizationError(
+                E_EVIDENCE_NOT_RESOLVED, f"{event_kind} cannot consume recorder evidence"
+            )
+
+        if event_kind == "engine_health":
+            if item.finding is not None:
+                raise NormalizationError(
+                    E_ENVELOPE_INCOMPLETE, "engine_health requires finding=null"
+                )
+            finding = None
+        else:
+            if item.finding is None:
+                raise NormalizationError(
+                    E_ENVELOPE_INCOMPLETE, "evaluation_meta requires a normalized finding"
+                )
+            finding = normalize_finding(
+                item.finding,
+                self.registry,
+                fields=fields,
+                event_kind=event_kind,
+                level="L1",
+                engine=engine,
+            )
+
+        health = normalize_health(
+            draft.get("health"),
+            self.registry,
+            event_kind=event_kind,
+            evidence_status="not_applicable",
+            require_evidence_reason=False,
+        )
+        event_id = stable_event_id(
+            draft,
+            run_marker=self.run_marker,
+            raw_ref=raw_ref,
+            event_kind=event_kind,
+        )
+        return _Prepared(
+            draft=draft,
+            draft_id=draft_id,
+            event_id=event_id,
+            event_kind=event_kind,
+            producer=producer,
+            engine=engine,
+            observed_at=observed_at,
+            raw_ref=raw_ref,
+            fields=fields,
+            provenance=provenance,
+            health=health,
+            identity=None,
+            finding=finding,
+            evidence=None,
+        )
+
     @staticmethod
     def _resolution_status(
         resolution: EvidenceResolution | None,
@@ -494,16 +600,21 @@ class Normalizer:
 
     def _recompute_identity(self, prepared: list[_Prepared], conflicts: list[str]) -> None:
         for item in prepared:
-            conflicts.extend(item.issues)
+            if item.identity is not None:
+                conflicts.extend(item.issues)
         cid_conflicted: set[int] = set()
         l2_edges: dict[int, list[tuple[int, float]]] = {index: [] for index in range(len(prepared))}
         cid_edges: list[tuple[int, int]] = []
         for left_index in range(len(prepared)):
             left = prepared[left_index]
+            if left.identity is None:
+                continue
             left_key = tuple_key(left.identity.tuple_value, left.identity.correlation["direction"])
             ledger = left.identity.correlation
             for right_index in range(left_index + 1, len(prepared)):
                 right = prepared[right_index]
+                if right.identity is None:
+                    continue
                 right_key = tuple_key(right.identity.tuple_value, right.identity.correlation["direction"])
                 right_ledger = right.identity.correlation
                 same_tuple = left_key is not None and left_key == right_key
@@ -513,7 +624,7 @@ class Normalizer:
                     right.identity.flow_start,
                     right.identity.flow_end,
                 )
-                if same_tuple and left.engine != right.engine and delta <= 2000:
+                if same_tuple and delta <= 2000:
                     actual = finite_delta(delta)
                     l2_edges[left_index].append((right_index, actual))
                     l2_edges[right_index].append((left_index, actual))
@@ -529,12 +640,18 @@ class Normalizer:
                     cid_edges.append((left_index, right_index))
 
         for index, item in enumerate(prepared):
+            if item.identity is None:
+                item.final_correlation = None
+                item.final_evidence_key = None
+                continue
             ledger = dict(item.identity.correlation)
             evidence_key = dict(item.identity.evidence_key)
-            if index in cid_conflicted:
-                ledger["community_id"] = None
-                evidence_key["community_id"] = None
-            if ledger["community_id"] is not None and ledger["tuple"] is not None:
+            if (
+                ledger["community_id"] is not None
+                and ledger["tuple"] is not None
+                and ledger["direction"] != "unknown"
+                and index not in cid_conflicted
+            ):
                 ledger["level"] = "L1"
                 ledger["level_reason"] = "community_id_match"
                 ledger["time_delta_ms"] = None
@@ -554,6 +671,8 @@ class Normalizer:
             prepared[left].identity_edges = tuple(set(prepared[left].identity_edges) | {right})
             prepared[right].identity_edges = tuple(set(prepared[right].identity_edges) | {left})
         for left, values in l2_edges.items():
+            if prepared[left].identity is None:
+                continue
             current = set(prepared[left].identity_edges)
             current.update(right for right, _ in values)
             prepared[left].identity_edges = tuple(current)
@@ -605,6 +724,15 @@ class Normalizer:
                     if name in item.fields
                 )
                 selected, conflict = self._select_field(rule, candidates)
+                if conflict and selected is None:
+                    selected = {
+                        "value": None,
+                        "state": "not_observed",
+                        "source": "unknown",
+                        "derived": False,
+                        "reason_code": E_AUTHORITY_CONFLICT,
+                        "loss_window_pct": None,
+                    }
                 if conflict and selected is not None and selected.get("state") == "present":
                     conflicts.append(
                         f"{E_AUTHORITY_CONFLICT}: {name} selected {rule.authoritative_source} "
@@ -612,7 +740,8 @@ class Normalizer:
                     )
                 elif conflict:
                     conflicts.append(
-                        f"{E_AUTHORITY_CONFLICT}: {name} has no unambiguous selected value; all candidates retained"
+                        f"{E_AUTHORITY_CONFLICT}: {name} has no unambiguous selected value; "
+                        "degraded to not_observed and all candidates retained"
                     )
                 views.append(
                     MergedFieldView(
@@ -675,8 +804,14 @@ class Normalizer:
         return selected.state, False
 
     def _finalize(self, item: _Prepared) -> Mapping[str, Any]:
-        correlation = item.final_correlation or item.identity.correlation
-        evidence_key = item.final_evidence_key or item.identity.evidence_key
+        correlation = (
+            item.final_correlation
+            or (item.identity.correlation if item.identity is not None else None)
+        )
+        evidence_key = (
+            item.final_evidence_key
+            or (item.identity.evidence_key if item.identity is not None else None)
+        )
         fields = {name: dict(state) for name, state in item.fields.items()}
         asset_scope = fields.get("asset_scope")
         health_reasons = list(item.health["reason_codes"])
@@ -705,7 +840,7 @@ class Normalizer:
                 self.registry,
                 fields=fields,
                 event_kind=item.event_kind,
-                level=correlation["level"],
+                level=str(correlation["level"]) if isinstance(correlation, Mapping) else "L1",
                 engine=item.engine,
             )
         event = {
@@ -714,10 +849,10 @@ class Normalizer:
             "event_kind": item.event_kind,
             "producer": dict(item.producer),
             "observed_at": dict(item.observed_at),
-            "correlation": dict(correlation),
+            "correlation": dict(correlation) if isinstance(correlation, Mapping) else None,
             "fields": fields,
             "finding": dict(finding) if finding is not None else None,
-            "evidence_key": dict(evidence_key),
+            "evidence_key": dict(evidence_key) if isinstance(evidence_key, Mapping) else None,
             "evidence_ref": dict(evidence_ref) if evidence_ref is not None else None,
             "provenance": dict(item.provenance),
             "health": health,

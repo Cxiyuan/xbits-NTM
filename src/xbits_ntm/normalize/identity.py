@@ -162,8 +162,14 @@ def normalize_correlation(
         issues.append(f"{E_CID_UNRESOLVED}: L1 was requested without a canonical Community ID")
     if raw["level"] == "L1" and tuple_value is None:
         issues.append(f"{E_CID_UNRESOLVED}: L1 was requested without a complete tuple")
+    if raw["level"] == "L1" and direction == "unknown":
+        issues.append(f"{E_CID_UNRESOLVED}: L1 requires an explicit flow direction")
 
-    if community_id is not None and tuple_value is not None:
+    if (
+        community_id is not None
+        and tuple_value is not None
+        and direction != "unknown"
+    ):
         level = "L1"
         level_reason = "community_id_match"
         time_delta_ms = None
