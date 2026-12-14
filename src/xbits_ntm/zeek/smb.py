@@ -8,7 +8,7 @@ from .authority import FieldRegistry, build_field_state
 from .errors import ZeekContractError
 from .model import FieldState, sha256_bytes
 
-_SMB_SUCCESS = frozenset({"0x00000000", "0", "STATUS_SUCCESS", "SMB2_STATUS_SUCCESS"})
+_SMB_SUCCESS = frozenset({"0x00000000", "0", "status_success", "smb2_status_success"})
 _SMB_FAILURE = frozenset(
     {
         "0xc000006d",
@@ -23,13 +23,13 @@ _SMB_FAILURE = frozenset(
         "0xc00000ba",
         "0xc000020c",
         "0x80090322",
-        "STATUS_LOGON_FAILURE",
-        "STATUS_ACCESS_DENIED",
-        "STATUS_BAD_NETWORK_NAME",
-        "STATUS_OBJECT_NAME_NOT_FOUND",
-        "STATUS_OBJECT_PATH_NOT_FOUND",
-        "STATUS_ACCOUNT_DISABLED",
-        "STATUS_ACCOUNT_LOCKED_OUT",
+        "status_logon_failure",
+        "status_access_denied",
+        "status_bad_network_name",
+        "status_object_name_not_found",
+        "status_object_path_not_found",
+        "status_account_disabled",
+        "status_account_locked_out",
     }
 )
 
@@ -37,10 +37,10 @@ _SMB_FAILURE = frozenset(
 def classify_smb_status(status: str) -> str:
     """Classify a status only when it is in the versioned mapping."""
 
-    value = status.strip()
+    value = status.strip().lower()
     if value in _SMB_SUCCESS:
         return "success"
-    if value in _SMB_FAILURE or value.lower() in _SMB_FAILURE:
+    if value in _SMB_FAILURE:
         return "failure"
     return "unknown"
 

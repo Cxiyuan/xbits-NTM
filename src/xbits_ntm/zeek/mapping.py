@@ -113,6 +113,7 @@ class MappedRecord:
     fields: Mapping[str, FieldState]
     refused_fields: tuple[str, ...]
     health_reason_codes: tuple[str, ...]
+    mapping_error: str | None = None
 
     def to_json(self) -> dict[str, Any]:
         return {
@@ -121,6 +122,7 @@ class MappedRecord:
             "fields": {name: state.to_json() for name, state in sorted(self.fields.items())},
             "refused_fields": list(self.refused_fields),
             "health_reason_codes": list(self.health_reason_codes),
+            "mapping_error": self.mapping_error,
         }
 
 

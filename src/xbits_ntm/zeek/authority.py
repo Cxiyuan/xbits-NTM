@@ -197,6 +197,7 @@ def build_field_state(
             reason_code=None,
             loss_window_pct=loss_window_pct,
             derivation_ref=derivation_ref,
+            authority_available=authority_available,
         )
 
     if value is not None:
@@ -222,4 +223,5 @@ def build_field_state(
         reason_code=reason_code,
         loss_window_pct=loss_window_pct,
         derivation_ref=derivation_ref,
+        authority_available=authority_available,
     )

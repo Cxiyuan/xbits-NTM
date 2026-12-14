@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+import re
+from dataclasses import dataclass, replace
 from typing import Any, Mapping
 
 from .authority import FieldRegistry, build_field_state
@@ -31,11 +32,14 @@ _PROTOCOL_LOGS = (
     "kerberos",
 )
 
+_COMMUNITY_ID_RE = re.compile(r"^1:[A-Za-z0-9+/=_-]{3,124}$")
+
 
 @dataclass(frozen=True)
 class MergeResult:
     sessions: tuple[SessionFact, ...]
     unmerged: tuple[MappedRecord, ...]
+    mapping_failures: tuple[MappedRecord, ...]
     parse_health: ParseHealth
     capture_loss: CaptureLossObservation
     community_id_policy: CommunityIdPolicy
@@ -49,6 +53,7 @@ class MergeResult:
         return {
             "sessions": [session.to_json() for session in self.sessions],
             "unmerged": [record.to_json() for record in self.unmerged],
+            "mapping_failures": [record.to_json() for record in self.mapping_failures],
             "parse_health": dict(self.parse_health.group),
             "parse_health_reason_codes": list(self.parse_health.health_reason_codes),
             "capture_loss": self.capture_loss.to_json(),
@@ -78,6 +83,30 @@ def _tuple(fields: Mapping[str, FieldState]) -> dict[str, Any]:
         "dst_port": _field_value(fields, "conn.id_resp_p"),
         "protocol": protocol_name,
     }
+
+
+def _validate_conn_projection(fields: Mapping[str, FieldState]) -> str | None:
+    src_ip = _field_value(fields, "conn.id_orig_h")
+    dst_ip = _field_value(fields, "conn.id_resp_h")
+    if not isinstance(src_ip, str) or not src_ip or not isinstance(dst_ip, str) or not dst_ip:
+        return "conn record has no complete five-tuple (missing id.orig_h/id.resp_h)"
+    protocol = _field_value(fields, "conn.proto")
+    protocol_name = str(protocol).lower() if protocol is not None else "other"
+    src_port = _field_value(fields, "conn.id_orig_p")
+    dst_port = _field_value(fields, "conn.id_resp_p")
+    for name, value in (("conn.id_orig_p", src_port), ("conn.id_resp_p", dst_port)):
+        if value is not None and (
+            not isinstance(value, int) or isinstance(value, bool) or not 0 <= value <= 65535
+        ):
+            return f"{name} is not a valid port"
+    if protocol_name in {"tcp", "udp", "sctp"} and (src_port is None or dst_port is None):
+        return "conn record has no complete five-tuple (missing port)"
+    community_id = _field_value(fields, "conn.community_id")
+    if community_id is not None and (
+        not isinstance(community_id, str) or _COMMUNITY_ID_RE.fullmatch(community_id) is None
+    ):
+        return "community_id is not a canonical Community ID v1 string"
+    return None
 
 
 def _merge_field(target: dict[str, FieldState], name: str, state: FieldState, conflicts: list[str]) -> None:
@@ -116,12 +145,22 @@ def merge_log_set(
 
     sessions: dict[str, dict[str, Any]] = {}
     unmerged: list[MappedRecord] = []
+    mapping_failures: list[MappedRecord] = []
     for log in conn_logs:
         for record in log.records:
             mapped = map_record("conn", record, registry)
             if mapped.uid is None:
+                mapped = replace(mapped, mapping_error="conn row has no uid")
                 unmerged.append(mapped)
+                mapping_failures.append(mapped)
                 conflicts.append(f"conn row {record.line_number} has no uid")
+                continue
+            validation_error = _validate_conn_projection(mapped.fields)
+            if validation_error is not None:
+                mapped = replace(mapped, mapping_error=validation_error)
+                unmerged.append(mapped)
+                mapping_failures.append(mapped)
+                conflicts.append(f"conn uid {mapped.uid}: {validation_error}")
                 continue
             if mapped.uid in sessions:
                 previous_sha = sessions[mapped.uid]["record"].raw_sha256
@@ -189,19 +228,16 @@ def merge_log_set(
         health.extend(parse_health.health_reason_codes)
         health.extend(capture_loss.health_reason_codes)
         community_id: str | None = None
-        cid_state = "not_observed"
         raw_cid = _field_value(fields, "conn.community_id")
         if policy.usable:
             if isinstance(raw_cid, str) and raw_cid:
                 community_id = raw_cid
-                cid_state = "present"
             else:
                 health.append("R_ENGINE_UNAVAILABLE")
         elif raw_cid is not None:
             # A CID value without the loaded policy is a contradiction.  It is
             # never promoted; the session is downgraded instead.
             health.append("R_ENGINE_UNAVAILABLE")
-            cid_state = "absent"
             fields["conn.community_id"] = build_field_state(
                 registry,
                 "conn.community_id",
@@ -211,6 +247,8 @@ def merge_log_set(
                 loss_window_pct=None,
             )
             conflicts.append(f"conn uid {uid} carries community_id without loaded policy")
+        cid_field = fields.get("conn.community_id")
+        cid_state = cid_field.state if cid_field is not None else "not_observed"
         started_at = None
         ts = record.get("ts")
         if ts is not None:
@@ -245,6 +283,7 @@ def merge_log_set(
     return MergeResult(
         sessions=tuple(facts),
         unmerged=tuple(unmerged),
+        mapping_failures=tuple(mapping_failures),
         parse_health=parse_health,
         capture_loss=capture_loss,
         community_id_policy=policy,

@@ -57,6 +57,16 @@ class SmbTests(unittest.TestCase):
         failure = build_smb_status_fields(self.registry, "0xc000006d")
         self.assertEqual(failure["smb.status_class"].value, "failure")
 
+    def test_status_classification_is_case_symmetric(self) -> None:
+        for status in ("STATUS_SUCCESS", "status_success", "0X00000000"):
+            with self.subTest(status=status):
+                fields = build_smb_status_fields(self.registry, status)
+                self.assertEqual(fields["smb.status_class"].value, "success")
+        for status in ("STATUS_ACCESS_DENIED", "status_access_denied", "0XC000006D"):
+            with self.subTest(status=status):
+                fields = build_smb_status_fields(self.registry, status)
+                self.assertEqual(fields["smb.status_class"].value, "failure")
+
 
 if __name__ == "__main__":
     unittest.main()

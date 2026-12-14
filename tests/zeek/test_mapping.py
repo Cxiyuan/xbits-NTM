@@ -39,6 +39,19 @@ class AuthorityMappingTests(unittest.TestCase):
             self.assertEqual(x509.fields["tls.san.ip"].value, ["198.51.100.20"])
             self.assertNotIn("tls.san.email", x509.fields)
 
+    def test_present_state_survives_unavailable_foreign_authority(self) -> None:
+        state = build_field_state(
+            self.registry,
+            "feature.demo_projection",
+            value="derived-value",
+            source="zeek",
+            authority_available=False,
+        )
+        self.assertEqual(state.state, "present")
+        self.assertEqual(state.value, "derived-value")
+        self.assertFalse(state.authority_available)
+        self.assertNotIn("authority_available", state.to_json())
+
     def test_ja3_and_full_alpn_sets_are_refused(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             log_set = self._log_set(Path(temporary))

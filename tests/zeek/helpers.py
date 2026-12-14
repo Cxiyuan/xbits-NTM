@@ -185,7 +185,7 @@ def build_event(
             "tuple": dict(session.tuple),
             "instance_id": inventory["instance_id"],
             "local_flow_id": session.uid,
-            "cid_split": "none",
+            "cid_split": "unknown",
             "level_reason": "community_id_match",
             "time_delta_ms": None,
         }

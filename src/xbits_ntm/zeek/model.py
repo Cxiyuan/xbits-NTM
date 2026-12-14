@@ -227,7 +227,6 @@ class ParseHealth:
                 reason_counts: dict[str, int] = {}
                 if log.failures:
                     reason_counts["M_PARSE_FAILURES"] = log.failures
-                    health_reasons.append("R_DERIVED_UNAVAILABLE")
                     failures_total += log.failures
                 if not log.complete:
                     incomplete = True
@@ -305,6 +304,7 @@ class FieldState:
     reason_code: str | None
     loss_window_pct: float | None
     derivation_ref: str | None = None
+    authority_available: bool = True
 
     def to_json(self) -> dict[str, Any]:
         payload = {
@@ -364,11 +364,6 @@ class SessionFact:
     community_id_source: str
     community_id_state: str
     capture_loss: Any = None
-
-    def finding_conclusion(self) -> str:
-        """Only a complete session may support a normal business finding."""
-
-        return "TRUE" if self.complete else "UNDETERMINED"
 
     def to_json(self) -> dict[str, Any]:
         return {

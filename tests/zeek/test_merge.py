@@ -35,7 +35,6 @@ class MergeGoldenTests(unittest.TestCase):
             session = result.sessions[0]
             self.assertEqual(session.uid, "C1")
             self.assertTrue(session.complete)
-            self.assertEqual(session.finding_conclusion(), "TRUE")
             self.assertEqual(session.community_id, "1:testcid")
             self.assertEqual(session.community_id_source, "zeek_policy")
             self.assertEqual(session.community_id_state, "present")
@@ -88,6 +87,8 @@ class MergeGoldenTests(unittest.TestCase):
             )
             session = result.sessions[0]
             self.assertIsNone(session.community_id)
+            self.assertEqual(session.community_id_state, session.fields["conn.community_id"].state)
+            self.assertEqual(session.community_id_state, "not_observed")
             self.assertEqual(session.fields["conn.community_id"].state, "not_observed")
             self.assertEqual(session.fields["conn.community_id"].value, None)
             self.assertTrue(any("community_id without loaded policy" in item for item in result.conflicts))
@@ -97,7 +98,6 @@ class MergeGoldenTests(unittest.TestCase):
             result = self._merge(Path(temporary), conn_close=False)
             session = result.sessions[0]
             self.assertFalse(session.complete)
-            self.assertEqual(session.finding_conclusion(), "UNDETERMINED")
             self.assertIn("R_CAPTURE_STARTED_MIDWAY", session.health_reason_codes)
             event = helpers.build_event(
                 session,
@@ -129,6 +129,26 @@ class MergeGoldenTests(unittest.TestCase):
             result = self._merge(Path(temporary), conn_rows=rows)
             self.assertEqual(len(result.sessions), 1)
             self.assertTrue(any("duplicate conn uid" in item for item in result.conflicts))
+
+    def test_invalid_community_id_is_a_mapping_failure(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            row = list(helpers.conn_row())
+            row[20] = "definitely-not-a-cid"
+            result = self._merge(Path(temporary), conn_rows=[tuple(row)])
+            self.assertEqual(result.sessions, ())
+            self.assertEqual(len(result.mapping_failures), 1)
+            self.assertIn("canonical Community ID v1", result.mapping_failures[0].mapping_error or "")
+            self.assertTrue(any("canonical Community ID v1" in item for item in result.conflicts))
+
+    def test_missing_orig_ip_is_a_mapping_failure_before_adapter_boundary(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            row = list(helpers.conn_row())
+            row[2] = "-"
+            result = self._merge(Path(temporary), conn_rows=[tuple(row)])
+            self.assertEqual(result.sessions, ())
+            self.assertEqual(len(result.mapping_failures), 1)
+            self.assertIn("complete five-tuple", result.mapping_failures[0].mapping_error or "")
+            self.assertTrue(any("complete five-tuple" in item for item in result.conflicts))
 
     def test_health_and_parse_groups_are_emitted(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
