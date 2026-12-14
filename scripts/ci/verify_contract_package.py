@@ -10,6 +10,11 @@ import tarfile
 import tempfile
 from pathlib import Path, PurePosixPath
 
+try:
+    from scripts.ci.contract_limitations import normalize_limitations
+except ModuleNotFoundError:  # Direct execution adds scripts/ci to sys.path.
+    from contract_limitations import normalize_limitations
+
 from xbits_ntm.contracts import DEFAULT_CONTRACT_PIN_PATH, build_contract_manifest
 
 
@@ -57,9 +62,10 @@ def _verify_attestation(archive_path: Path, pin_path: Path, attestation_path: Pa
         _require(isinstance(logical_name, str), f"attestation {name} logical name is missing")
         _require(item.get("sha256") == _manifest_file_digest(manifest, logical_name), f"attestation {name} digest differs from the archive manifest")
     limitations = attestation.get("limitations")
-    _require(isinstance(limitations, list), "attestation limitations must be a list")
-    limitation_ids = {item.get("id") for item in limitations if isinstance(item, dict) and item.get("status") == "unresolved"}
-    _require(limitation_ids == {"D2-SCOPE-MACHINE-GATE", "SCENARIO-MANIFEST-RULES-UNREAD"}, "attestation unresolved limitations drifted")
+    try:
+        normalize_limitations(limitations, label="attestation limitations")
+    except ValueError as exc:
+        raise RuntimeError(str(exc)) from exc
 
 
 def _extract_safely(archive_path: Path, destination: Path) -> None:

@@ -1,0 +1,149 @@
+from __future__ import annotations
+
+import copy
+import json
+import tarfile
+import tempfile
+import unittest
+from pathlib import Path
+
+from scripts.ci.contract_limitations import normalize_limitations
+from scripts.ci.update_m1_evidence import update_evidence
+from scripts.ci.verify_contract_package import verify_contract_package
+from xbits_ntm.contracts import DEFAULT_CONTRACT_PIN_PATH, build_contract_manifest
+
+
+ROOT = Path(__file__).resolve().parents[1]
+ARCHIVE = ROOT / "tests/fixtures/item63-contracts-v0.1.tar.gz"
+ATTESTATION = ROOT / "tests/fixtures/item63-contract-attestation.json"
+
+
+class ContractAttestationTests(unittest.TestCase):
+    def _limitations(self) -> list[dict[str, str]]:
+        value = json.loads(ATTESTATION.read_text(encoding="utf-8"))["limitations"]
+        self.assertIsInstance(value, list)
+        return copy.deepcopy(value)
+
+    def _generator_inputs(self, temporary_path: Path, limitations: list[dict[str, str]]) -> tuple[Path, ...]:
+        with tarfile.open(ARCHIVE, mode="r:gz") as archive:
+            archive.extractall(temporary_path, filter="data")
+        bundle = temporary_path / "item63-contracts-v0.1"
+        manifest_value = build_contract_manifest(bundle, expected_pin=DEFAULT_CONTRACT_PIN_PATH)
+        manifest = temporary_path / "contract-bundle-manifest.json"
+        manifest.write_text(json.dumps(manifest_value, sort_keys=True), encoding="utf-8")
+        generated_types = temporary_path / "generated-contract-types.py"
+        generated_types.write_text(
+            '"""Generated fixture."""\n'
+            f"CONTRACT_BUNDLE_SHA256 = {manifest_value['bundle_sha256']!r}\n",
+            encoding="utf-8",
+        )
+        evidence = temporary_path / "evidence.json"
+        evidence.write_text(
+            json.dumps({"contract_binding": {}, "known_limitations": limitations}),
+            encoding="utf-8",
+        )
+        attestation = temporary_path / "attestation.json"
+        return manifest, generated_types, evidence, attestation, bundle
+
+    def test_resolved_required_limitations_and_additions_are_allowed(self) -> None:
+        limitations = self._limitations()
+        limitations[0]["status"] = "resolved"
+        limitations[0]["detail"] = "Closed; evidence: tests/fixtures/item63-contract-attestation.json"
+        limitations.append(
+            {
+                "id": "V04-PACKAGING-PROCEDURE",
+                "status": "unresolved",
+                "detail": "The uncompressed tar stream recipe is deferred to v0.4.",
+            }
+        )
+
+        normalized = normalize_limitations(limitations, label="test limitations")
+
+        self.assertEqual(normalized, limitations)
+        with tempfile.TemporaryDirectory() as temporary:
+            attestation = json.loads(ATTESTATION.read_text(encoding="utf-8"))
+            attestation["limitations"] = limitations
+            path = Path(temporary) / "attestation.json"
+            path.write_text(json.dumps(attestation), encoding="utf-8")
+            digest = verify_contract_package(ARCHIVE, DEFAULT_CONTRACT_PIN_PATH, path)
+        self.assertEqual(digest, "f75e4c4aec4485f5c012402366eb6a4098e825c4d8d487d814038d35e0c7e583")
+
+    def test_missing_required_limitation_is_rejected(self) -> None:
+        limitations = self._limitations()[1:]
+        with self.assertRaisesRegex(ValueError, "missing required ids"):
+            normalize_limitations(limitations, label="test limitations")
+
+    def test_unknown_limitation_status_is_rejected(self) -> None:
+        limitations = self._limitations()
+        limitations[0]["status"] = "waived"
+        with self.assertRaisesRegex(ValueError, "status must be one of"):
+            normalize_limitations(limitations, label="test limitations")
+
+    def test_whitespace_only_detail_is_rejected(self) -> None:
+        limitations = self._limitations()
+        limitations[0]["detail"] = " \t\n"
+        with self.assertRaisesRegex(ValueError, "detail must be a non-empty string"):
+            normalize_limitations(limitations, label="test limitations")
+
+    def test_resolved_limitation_requires_an_evidence_pointer(self) -> None:
+        limitations = self._limitations()
+        limitations[0]["status"] = "resolved"
+        with self.assertRaisesRegex(ValueError, "must contain an Evidence: path"):
+            normalize_limitations(limitations, label="test limitations")
+
+    def test_evidence_generator_preserves_resolved_and_added_limitations(self) -> None:
+        limitations = self._limitations()
+        limitations[0]["status"] = "resolved"
+        limitations[0]["detail"] = "Closed; evidence: tests/fixtures/item63-contract-attestation.json"
+        extra = {
+            "id": "V04-PACKAGING-PROCEDURE",
+            "status": "unresolved",
+            "detail": "The uncompressed tar stream recipe is deferred to v0.4.",
+        }
+        limitations.append(extra)
+
+        with tempfile.TemporaryDirectory() as temporary:
+            temporary_path = Path(temporary)
+            manifest, generated_types, evidence, attestation, bundle = self._generator_inputs(temporary_path, limitations)
+            update_evidence(
+                pin=DEFAULT_CONTRACT_PIN_PATH,
+                manifest=manifest,
+                generated_types=generated_types,
+                evidence=evidence,
+                archive=ARCHIVE,
+                sha256sums=bundle / "SHA256SUMS",
+                ground_truth=bundle / "artifacts/gt-expected-133.json",
+                scenario_manifest=bundle / "artifacts/scenario-manifest.json",
+                attestation=attestation,
+                commit=None,
+            )
+            attested = json.loads(attestation.read_text(encoding="utf-8"))
+        self.assertEqual(attested["limitations"], limitations)
+
+    def test_evidence_generator_rejects_generated_types_bundle_drift(self) -> None:
+        limitations = self._limitations()
+        with tempfile.TemporaryDirectory() as temporary:
+            temporary_path = Path(temporary)
+            manifest, generated_types, evidence, attestation, bundle = self._generator_inputs(temporary_path, limitations)
+            generated_types.write_text(
+                '"""Generated fixture."""\n'
+                f"CONTRACT_BUNDLE_SHA256 = {'0' * 64!r}\n",
+                encoding="utf-8",
+            )
+            with self.assertRaisesRegex(ValueError, "CONTRACT_BUNDLE_SHA256 differs from the contract pin"):
+                update_evidence(
+                    pin=DEFAULT_CONTRACT_PIN_PATH,
+                    manifest=manifest,
+                    generated_types=generated_types,
+                    evidence=evidence,
+                    archive=ARCHIVE,
+                    sha256sums=bundle / "SHA256SUMS",
+                    ground_truth=bundle / "artifacts/gt-expected-133.json",
+                    scenario_manifest=bundle / "artifacts/scenario-manifest.json",
+                    attestation=attestation,
+                    commit=None,
+                )
+
+
+if __name__ == "__main__":
+    unittest.main()
