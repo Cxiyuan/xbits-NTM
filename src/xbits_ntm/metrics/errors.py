@@ -14,4 +14,3 @@ class MetricsValidationError(RuntimeError):
         super().__init__(f"{invariant}: {message}")
         self.invariant = invariant
         self.message = message
-
