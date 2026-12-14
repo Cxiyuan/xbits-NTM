@@ -1,0 +1,183 @@
+A2 static code framework draft (S1 suppression + Kafka gateway + Zeek/nDPI skeletons)
+====================================================================================
+
+Status / boundary
+-----------------
+- Branch: draft/a2-s1-kafka-gateway (single commit on top of origin/main 5260673;
+  draft work started at 62be007 and was rebased cleanly onto current origin/main).
+- Draft only: NOT aligned to the r3 frozen package yet (r3 has not arrived). When
+  r3 arrives, diff this draft against the frozen package and sync field names,
+  byte rules, schema hashes, thresholds and fixtures.
+- NOT pushed, NOT merged, no release/artifact produced, no shared review package
+  modified, no change to 196.44 / poc0 / poc1, no change under deploy/poc-evidence/*.
+- This file is named draft-notes.txt (instead of DRAFT.md) because
+  scripts/ci/repo_health.py forbids any tracked .md file in the repository.
+- No existing product code or CI check was modified to make tests green; all
+  deliverables are new files only.
+
+Deliverables in this branch
+---------------------------
+1. poc/capture-gateway/internal/suppress/ (Go, same module as capture-gateway)
+   - command.go: xbits.suppress.v1 structs (15 required fields, op tri-state,
+     rule_tuple / rule_group rules[], directional 5-tuple with nullable ports),
+     strict JSON parser (invalid UTF-8, duplicate keys, trailing data rejected)
+     and draft schema validation.
+   - verify.go: Ed25519 verification with key_id allowlist + PEM loader, and a
+     deterministic RFC 8785 JCS canonicalizer skeleton (UTF-16 key sorting,
+     minimal JSON string escaping, integer handling; TODO for final JCS number
+     serialization details).
+   - replay.go: strict seq == last_applied_seq+1 (no out-of-order window),
+     epoch equality, byte/digest-identical retry idempotency (same
+     request_id/epoch/seq), prior-ACK return, state fixture seeding helpers.
+   - table.go: memory-only suppression table + binary fail-open classification
+     (business rejection keeps existing active entries; control-plane security
+     failure clears table + fail_open_cleared audit + counter), ruleset snapshot
+     ledger / protected rule / group expansion / capacity / conflict handling,
+     monotonic-clock TTL deadlines, evidence decision gate (pcap_suppressed /
+     captured / capture_failed / missing capture block unresolved) and lazy expiry.
+   - counts.go: evidence_offered == evidence_captured + evidence_suppressed +
+     evidence_failed and alerts_offered == alerts_emitted + alerts_failed
+     conservation skeleton with validation errors.
+   - Tests: fail-open-classification-vectors.json (all 6 business + 8 security
+     vectors), commands-vectors.json positive sequence + s1-review-state digests,
+     decision-vectors.json offers, counters-green/red, replay strictness, fixed
+     canonicalization/signature vectors, plus review package suppress negative
+     fixtures (read-only) when present. Fixtures are read from
+     /root/xbits-notes/fixtures/a2-s1 (override XBITS_A2_S1_FIXTURES) and are
+     never modified; tests skip if fixtures are absent in another environment.
+2. poc/xbits-kafka-connector-gateway/ (new Go module, stdlib only)
+   - cmd/xbits-kafka-connector-gateway/main.go: config load/validate, --version,
+     --check-config, signal handling, listener/ready/scope startup skeleton.
+   - internal/routing/: protected source binding table (socket path + exact UID
+     -> engine/stream/instance_id/capture_point_id), topic allowlist and
+     high/normal/low + control lane mapping, schema version/major validation,
+     deterministic instance_id derivation helper.
+   - internal/ingress/: AF_UNIX listener, SO_PEERCRED exact UID check, newline
+     and length_prefix_u32be payload framing (CR preserved, no truncation,
+     truncated/oversized reasons), xbits.ingress.meta.v1 header parse and
+     cross-check with source binding (payload never parsed or changed),
+     payload_bytes/sha256 over payload only, size limits.
+   - internal/scope/: single active connection per scope + busy rejection,
+     single serialization point seq=last_seq+1, payload-free tmpfs checkpoint
+     /run/xbits/<engine>/<instance_id>/<stream>.json (exact 7 fields, atomic
+     temp+rename), checkpoint loss/corruption opens new epoch at seq 1,
+     checkpoint write failure fail-closes stream and never reuses seq.
+   - internal/queue/: bounded in-memory per-engine queues (suricata/zeek/ndpi)
+     and independent control lane, byte+item limits, priority eviction of
+     oldest strictly-lower-priority item only, drop counters by
+     engine/stream/priority/reason, suppress_audit never silently dropped
+     (audit_acked=false error).
+   - internal/ready/: xbits.socket_ready.v1 writer after SO_ACCEPTCONN==1 and
+     socket stat, atomic write, healthcheck validates file+PID+inode without
+     connecting to the data socket, startup cleanup only deletes confirmed
+     stale ready files, write failure returned to abort startup.
+   - internal/sideband/: capture request (u32be header_len | header JSON |
+     u32be payload_len | raw payload) and attest (u32be len | JSON) framing,
+     capture shape validation, 50ms default / 10-100ms window matcher with
+     out-of-order by correlation_id, timeout/late/orphan/forged counters,
+     exact SO_PEERCRED UID check on client dial, never synthesizes captured.
+   - Pure-logic tests in every internal package; local Linux SO_PEERCRED tests
+     for ingress listener and sideband client. Real cluster/Kafka tests are TODO.
+3. poc/zeek-plugin-xbits-logwriter/ (skeleton, NOT compiled)
+   - CMakeLists.txt (Zeek 9.0.2 build wiring commented as TODO), VERSION,
+     scripts/__load__.zeek + __preload__.zeek, src/Plugin.{h,cc},
+     src/Config.{h,cc} (xbits.zeek.logwriter.config.v1 config stub),
+     src/XbitsLogWriter.{h,cc} (Zeek WriterBackend/Log::Writer interface shape,
+     bounded FIFO + counters + non-blocking AF_UNIX framing skeleton, no local
+     file/FIFO, no envelope/epoch/seq/checkpoint; TODO raw record formatter,
+     ingress meta header, status socket, FinishedRotation, 9.0.2 API check).
+4. poc/xbits-ndpi-exporter/ (C skeleton)
+   - Makefile (links libndpi/libpcap, rpath /opt/xbits/ndpi/lib),
+     xbits_ndpi_exporter.c (libndpi headers, per-flow callback skeleton,
+     bounded 4 MiB/2048 queue, length_prefix_u32be + xbits.ingress.meta.v1
+     frame builder, non-blocking Unix socket, drop counters
+     disconnected/queue_full/write_error/oversize, read-only status socket
+     stub, no file path / no ndpiReader -k/-K / no FIFO).
+   - Draft code passes `gcc -fsyntax-only` against local nDPI 6.0 headers; not
+     linked/built into an image. Meta capture_ts currently a placeholder and
+     TODO(r3): wire pinned libndpi 6.0 detection loop, ndpi.json.v6 serializer,
+     real packet timestamps and status socket responses.
+5. draft-notes.txt (this file; replaces DRAFT.md due repo .md ban).
+
+Build / test status
+-------------------
+- poc/capture-gateway: `go build ./...`, `go test ./...`, `go vet ./...` pass
+  with Go 1.27.5; new package internal/suppress tests pass (fixtures present in
+  this environment). Existing capture-gateway code untouched.
+- poc/xbits-kafka-connector-gateway: `go build ./...`, `go test ./...`,
+  `go vet ./...` pass with Go 1.27.5 (module go 1.22, stdlib only).
+- poc/zeek-plugin-xbits-logwriter: NOT compiled (requires Zeek 9.0.2 headers/
+  build chain under /opt/xbits/zeek; CMake wiring intentionally commented).
+- poc/xbits-ndpi-exporter: NOT linked/built; only `gcc -fsyntax-only` checked
+  against local libndpi 6.0 headers. TODO image build record.
+
+Not compiled / not integrated / stub / TODO list
+------------------------------------------------
+- S1 HTTP mTLS control server (POST /v1/suppressions, GET /v1/suppressions/status),
+  external append-only audit persistence + audit_receipt + 503 biased-to-capture
+  behavior, clock/monotonic adapter, ruleset ledger loader/hot reload, capture-all
+  override API, sideband server, recorder evidence writer integration.
+- Exact final JCS canonical byte details (RFC 8785 number serialization, lone
+  surrogates, duplicate key policy) and whether idempotency compares raw wire
+  bytes or canonical digest; current digest matches s1-review-state full-object
+  canonical digest.
+- Whether a business-rejected command advances last_applied_seq (current draft
+  does not; only applied/released/resumed advance).
+- Outcome/ACK detail for duplicate retry (current draft returns
+  SUP_DUPLICATE_ACK, matching commands-vectors expect; TODO confirm whether prior
+  outcome_code must be preserved), schema/validation outcome codes
+  (SUP_VALIDATION_REJECTED/SUP_RULESET_MISMATCH etc), and bad-sig schema-vs-
+  security classification (draft treats malformed /sig or /sig_alg as
+  signature security failure).
+- Kafka producer (acks=all, enable.idempotence, bounded retries, ACL produce-
+  only, no auto topic creation), xbits.event.v1 envelope construction (v4 time
+  fields), full ingress -> scope -> queue -> envelope -> Kafka pipeline,
+  sideband reader goroutine/reconnect, source status poller, metrics/Prometheus,
+  datagram framing and real listener/cluster integration tests.
+- Ready startup cleanup wiring (pidAlive/socket inode checks are implemented as
+  helpers but not yet called before overwrite in main), real tmpfs mount
+  enforcement test (CheckTmpfs implemented), stale socket cleanup.
+- Sideband client: concurrent out-of-order reader loop, timeout timers driving
+  Sweep, reconnect; current tests exercise matcher/framing/local dial only.
+- Zeek plugin full compile/selftest against Zeek 9.0.2, exact Log::Writer enum/
+  stream_map lookup, raw byte-exact JSON record serialization, ingress meta
+  header capture_ts/timestamp_source/event_ts from capture path, status socket
+  xbits.source_status.v1 accept loop, FinishedRotation.
+- nDPI exporter link/build/image, libndpi flow callback registration, exact
+  ndpi.json.v6 serializer/confidence/risk/bitmap, packet timestamp capture_ts,
+  heartbeat interval, status socket responses, no-busy-wait capture loop.
+- Repository CI/health additions for the new modules (no workflow/shared check
+  changed in this draft).
+
+Waiting on r3 frozen package (fields and thresholds to confirm)
+---------------------------------------------------------------
+- Schema hashes/bytes and final field definitions: xbits.suppress.v1,
+  xbits.suppress_ack.v1 (whether it is registered), xbits.event.v1 v4 delta
+  (capture_ts, timestamp_source, capture_ts_meta, event_ts, process_ts,
+  delivery_ts + legacy ts=process_ts), xbits.ingress.meta.v1 (additionalProperties,
+  max meta bytes), xbits.capture.request.v1 / xbits.capture.attest.v1. Note
+  fixture inconsistency: a2-kafka capture-request/capture-attest fixtures use
+  "schema" while design/framing docs say "v"; draft accepts both and encodes "v".
+- Exact xbits.source_status.v1 fields, polling/heartbeat interval and delta
+  baseline on PID/started_at change.
+- Final queue capacities/limits from release-inventory (draft uses PM R-03
+  candidates 16 MiB/8192 suricata+zeek, 4 MiB/2048 nDPI, 2 MiB/1024 control;
+  all must be positive) and final max_payload_bytes/max_frame_bytes/
+  max_kafka_record_bytes (draft uses 8 MiB/32 MiB/32 MiB).
+- S1 thresholds/policies: max expanded entries (draft 4096 per probe/iface),
+  command rate/burst (20/s burst 100 not enforced yet), TTL hard cap 604800s,
+  high-risk audit threshold >86400s, clock_skew cap (default 5s), sideband
+  pairing window 50ms default / 10-100ms range, reason_code R_* registry and
+  validation list, protected rules/rule groups ledger artifact + reload
+  fail-open semantics, platform control epoch high-water persistence.
+- Control-plane audit receipt semantics (success requires external append-only
+  receipt; audit unavailable returns 503 and keeps capture; future outcome/error
+  codes and HTTP status table), and whether ruleset version/sha mismatch is a
+  business reject (current draft) or separate code.
+- Exact topic allowlist/control topic status (R-01 approved in review draft;
+  r3 may rename/confirm), raw topic retention/ACL references.
+- Suricata frozen suricata_eve_non_alert_types list and drift-guard details;
+  Zeek 9.0.2 plugin API/Log::Writer/stream_map/script package layout; nDPI 6.0
+  flow callback API + ndpi.json.v6 fields + capture_ts/source_precision rules.
+- Ready file ready_at timestamp format/precision and exact stale-cleanup rules
+  in the frozen deployment layout; socket owner/group/UID configuration fields.
