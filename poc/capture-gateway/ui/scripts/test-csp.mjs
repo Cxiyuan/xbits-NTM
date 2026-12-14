@@ -1011,7 +1011,7 @@ async function runStyleAttrProbe(browser, origin) {
 }
 
 const TABLE_TOLERANCE = TABLE_PROBE.widthTolerancePx;
-const EVIDENCE_DIR = path.join(DIST_DIR, 'csp-probe-evidence');
+const EVIDENCE_DIR = path.join(UI_ROOT, 'csp-probe-evidence');
 
 function tableTokenFor(rowId, columnKey) {
   return `${rowId}${TABLE_PROBE.tokenSeparator}C${columnKey.slice(1)}`;

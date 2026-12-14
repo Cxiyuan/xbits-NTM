@@ -424,7 +424,7 @@ jobs:
           path: |
             poc/capture-gateway/ui/dist/ui-csp-report.json
             poc/capture-gateway/ui/dist/ui-size-report.json
-            poc/capture-gateway/ui/dist/csp-probe-evidence/
+            poc/capture-gateway/ui/csp-probe-evidence/
             poc/capture-gateway/ui/dist-csp/
           if-no-files-found: warn
           retention-days: 30
