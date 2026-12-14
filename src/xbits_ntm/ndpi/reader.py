@@ -19,6 +19,7 @@ class ReadFailure:
     error_code: str
     message: str
     raw_sha256: str | None = None
+    stage: str = "read"
 
     def to_mapping(self) -> dict[str, Any]:
         return {
@@ -27,6 +28,7 @@ class ReadFailure:
             "error_code": self.error_code,
             "message": self.message,
             "raw_sha256": self.raw_sha256,
+            "stage": self.stage,
         }
 
 

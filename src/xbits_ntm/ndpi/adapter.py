@@ -19,6 +19,7 @@ class NdpiAdapterConfig:
     cid_seed: int
     binding: EventProvenanceBinding
     enabled: bool = True
+    liveness_checker: Callable[[], bool] | None = None
 
     def __post_init__(self) -> None:
         if not self.run_marker:
@@ -53,19 +54,47 @@ class NdpiAdapter:
             self.config.binding,
             run_marker=self.config.run_marker,
             cid_seed=self.config.cid_seed,
+            liveness_checker=self.config.liveness_checker,
         )
         event = build_event(
             record,
             self.config.binding,
             run_marker=self.config.run_marker,
             cid_seed=self.config.cid_seed,
+            liveness_checker=self.config.liveness_checker,
         )
         return AdapterOutput(record=record, fact_draft=fact_draft, event=event)
 
     def process_file(self, path: Path | str) -> AdapterRun:
         read_result = read_exporter(path)
-        outputs = tuple(self.process_record(record) for record in read_result.records)
-        return AdapterRun(outputs=outputs, failures=read_result.failures, read_result=read_result)
+        outputs: list[AdapterOutput] = []
+        failures: list[ReadFailure] = list(read_result.failures)
+        for record in read_result.records:
+            try:
+                outputs.append(self.process_record(record))
+            except NdpiAdapterError as exc:
+                failures.append(
+                    ReadFailure(
+                        line_number=record.record_line,
+                        byte_offset=record.byte_offset,
+                        error_code=exc.code,
+                        message=exc.message,
+                        raw_sha256=record.raw_sha256,
+                        stage="mapping",
+                    )
+                )
+            except Exception as exc:
+                failures.append(
+                    ReadFailure(
+                        line_number=record.record_line,
+                        byte_offset=record.byte_offset,
+                        error_code="E_ADAPTER_INTERNAL",
+                        message=f"unexpected mapping failure: {exc}",
+                        raw_sha256=record.raw_sha256,
+                        stage="mapping",
+                    )
+                )
+        return AdapterRun(outputs=tuple(outputs), failures=tuple(failures), read_result=read_result)
 
     def liveness(self, checker: Callable[[], bool], *, checked_at: str) -> LivenessResult:
         return probe_liveness(checker, checked_at=checked_at)

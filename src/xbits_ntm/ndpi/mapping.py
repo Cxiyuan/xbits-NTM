@@ -5,10 +5,11 @@ from __future__ import annotations
 import re
 import uuid
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Callable
 
 from xbits_ntm.ndpi.community_id import compute_community_id
 from xbits_ntm.ndpi.errors import NdpiAdapterError
+from xbits_ntm.ndpi.liveness import probe_liveness
 from xbits_ntm.ndpi.model import ExporterRecord
 
 
@@ -17,6 +18,21 @@ FACT_NAMESPACE = uuid.UUID("4f1a6c2e-8d3b-5f70-a1c9-7e6b5d4c3a21")
 REASON_VERSION_RE = re.compile(r"^xbits\.reason-codes/v1(?:\.\d+){1,2}$")
 FIELD_VERSION_RE = re.compile(r"^xbits\.field-registry/v1(?:\.\d+){1,2}$")
 SHA256_RE = re.compile(r"^(?!0{64}$)[0-9a-f]{64}$")
+FACT_FIELD_STATE_KEYS = frozenset(
+    {"value", "state", "source", "derived", "reason_code", "loss_window_pct", "derivation_ref"}
+)
+FACT_FIELD_STATE_REQUIRED = frozenset(
+    {"value", "state", "source", "derived", "reason_code", "loss_window_pct"}
+)
+FACT_FIELD_STATES = frozenset({"present", "absent", "not_observed", "not_applicable"})
+FACT_FIELD_SOURCES = frozenset(
+    {"suricata", "zeek", "ndpi", "gateway", "platform", "recorder", "unknown"}
+)
+FACT_FIELD_PATTERNS = (
+    re.compile(r"^(?:ndpi|app)\.[a-z][a-z0-9_]*$"),
+    re.compile(r"^(?:risk|ndpi_risk)\.[a-z][a-z0-9_]*$"),
+)
+FACT_NON_FALLBACK_REASONS = frozenset({"R_DERIVED_UNAVAILABLE", "R_OUT_OF_SCOPE"})
 
 
 @dataclass(frozen=True)
@@ -75,12 +91,18 @@ def _provenance(record: ExporterRecord, binding: EventProvenanceBinding) -> dict
     }
 
 
-def _health() -> dict[str, Any]:
+def _liveness_unavailable() -> bool:
+    raise RuntimeError("no liveness checker supplied")
+
+
+def _health(record: ExporterRecord, liveness_checker: Callable[[], bool] | None = None) -> dict[str, Any]:
+    checker = liveness_checker if liveness_checker is not None else _liveness_unavailable
+    liveness = probe_liveness(checker, checked_at=record.observed_utc)
     return {
         "loss_domain": "unknown",
         "loss_window_pct": None,
-        "engine_state": "RUNNING",
-        "clock_state": "ok",
+        "engine_state": liveness.state.value,
+        "clock_state": record.clock_state,
         "evidence_status": "not_applicable",
         "reason_codes": [],
     }
@@ -99,7 +121,7 @@ def _non_alerting_finding() -> dict[str, Any]:
         "sid": None,
         "rev": None,
         "conclusion": "NOT_APPLICABLE",
-        "reason_code": "R_OUT_OF_SCOPE",
+        "reason_code": "R_NO_SIGNATURE",
         "missing_fields": [],
         "confidence": None,
         "granularity": "flow",
@@ -131,7 +153,7 @@ def _correlation(record: ExporterRecord, *, community_id: str, cid_seed: int) ->
         "tuple": record.tuple.to_mapping(),
         "instance_id": record.instance_id,
         "local_flow_id": record.local_flow_id,
-        "cid_split": "none",
+        "cid_split": "unknown",
         "level_reason": "community_id_match",
         "time_delta_ms": None,
     }
@@ -184,12 +206,103 @@ def _fields(record: ExporterRecord, binding: EventProvenanceBinding) -> dict[str
     return fields
 
 
+def validate_fact_draft(draft: dict[str, Any]) -> None:
+    """Enforce that FactDraft fields are registry-normalized observations.
+
+    A FactDraft must never carry a raw exporter block (for example a plain
+    ``classification`` object) that would bypass downstream field
+    normalization.  Every field therefore has to be an nDPI/risk registry
+    entry carrying the complete field-state metadata.
+    """
+
+    fields = draft.get("fields")
+    if not isinstance(fields, dict) or not fields:
+        raise NdpiAdapterError("E_AUTHORITY_CONFLICT", "FactDraft fields must be a non-empty normalized object")
+    for name, state in fields.items():
+        if not isinstance(name, str) or not any(pattern.fullmatch(name) for pattern in FACT_FIELD_PATTERNS):
+            raise NdpiAdapterError(
+                "E_AUTHORITY_CONFLICT",
+                f"FactDraft field {name!r} is not a registered nDPI/risk field",
+            )
+        if not isinstance(state, dict) or not FACT_FIELD_STATE_REQUIRED <= set(state):
+            raise NdpiAdapterError(
+                "E_AUTHORITY_CONFLICT",
+                f"FactDraft field {name!r} is not fully registry-normalized",
+            )
+        if set(state) - FACT_FIELD_STATE_KEYS:
+            raise NdpiAdapterError(
+                "E_AUTHORITY_CONFLICT",
+                f"FactDraft field {name!r} carries non-registry keys",
+            )
+        if state["state"] not in FACT_FIELD_STATES:
+            raise NdpiAdapterError(
+                "E_AUTHORITY_CONFLICT",
+                f"FactDraft field {name!r} has an unknown state",
+            )
+        if state["source"] not in FACT_FIELD_SOURCES:
+            raise NdpiAdapterError(
+                "E_AUTHORITY_CONFLICT",
+                f"FactDraft field {name!r} has an unknown source",
+            )
+        if not isinstance(state["derived"], bool):
+            raise NdpiAdapterError(
+                "E_AUTHORITY_CONFLICT",
+                f"FactDraft field {name!r} has a non-boolean derived flag",
+            )
+        loss_window = state["loss_window_pct"]
+        if loss_window is not None and (
+            not isinstance(loss_window, (int, float)) or isinstance(loss_window, bool) or not 0 <= loss_window <= 100
+        ):
+            raise NdpiAdapterError(
+                "E_AUTHORITY_CONFLICT",
+                f"FactDraft field {name!r} has an invalid loss window",
+            )
+        if state["state"] == "present":
+            if state["source"] != "ndpi":
+                raise NdpiAdapterError(
+                    "E_AUTHORITY_CONFLICT",
+                    f"FactDraft field {name!r} must be sourced from ndpi",
+                )
+            if state["reason_code"] is not None:
+                raise NdpiAdapterError(
+                    "E_AUTHORITY_CONFLICT",
+                    f"present FactDraft field {name!r} cannot carry a reason code",
+                )
+            if state["value"] is None or state["value"] == "" or state["value"] == []:
+                raise NdpiAdapterError(
+                    "E_AUTHORITY_CONFLICT",
+                    f"present FactDraft field {name!r} cannot have an empty value",
+                )
+        else:
+            if state["value"] is not None:
+                raise NdpiAdapterError(
+                    "E_AUTHORITY_CONFLICT",
+                    f"non-present FactDraft field {name!r} must have a null value",
+                )
+            if state["reason_code"] is None:
+                raise NdpiAdapterError(
+                    "E_AUTHORITY_CONFLICT",
+                    f"non-present FactDraft field {name!r} requires a reason code",
+                )
+            if state["reason_code"] in FACT_NON_FALLBACK_REASONS:
+                raise NdpiAdapterError(
+                    "E_AUTHORITY_CONFLICT",
+                    f"FactDraft field {name!r} cannot use {state['reason_code']} as a fallback",
+                )
+        if state["derived"] and not state.get("derivation_ref"):
+            raise NdpiAdapterError(
+                "E_AUTHORITY_CONFLICT",
+                f"derived FactDraft field {name!r} requires a derivation reference",
+            )
+
+
 def build_fact_draft(
     record: ExporterRecord,
     binding: EventProvenanceBinding,
     *,
     run_marker: str,
     cid_seed: int,
+    liveness_checker: Callable[[], bool] | None = None,
 ) -> dict[str, Any]:
     """Build a FactDraft carrying only nDPI classification and risk observations."""
 
@@ -204,6 +317,8 @@ def build_fact_draft(
         protocol_number=record.tuple.protocol_number,
         direction=record.direction,
         seed=cid_seed,
+        icmp_type=record.tuple.icmp_type,
+        icmp_code=record.tuple.icmp_code,
     )
     draft_id = str(
         uuid.uuid5(
@@ -219,7 +334,7 @@ def build_fact_draft(
             ),
         )
     )
-    return {
+    draft = {
         "draft_id": draft_id,
         "event_kind": "flow_classification",
         "producer": {
@@ -232,15 +347,14 @@ def build_fact_draft(
         },
         "observed_at": record.observed_at(),
         "correlation": _correlation(record, community_id=community_id, cid_seed=cid_seed),
-        "fields": {
-            "classification": record.classification.to_mapping(),
-            "risk_bits": [risk_bit.to_mapping() for risk_bit in record.risk_bits],
-        },
+        "fields": _fields(record, binding),
         "evidence_key": _evidence_key(record, run_marker=run_marker, community_id=community_id, cid_seed=cid_seed),
         "provenance": _provenance(record, binding),
-        "health": {**_health(), "clock_state": record.clock_state},
+        "health": _health(record, liveness_checker),
         "raw_ref": record.raw_ref(),
     }
+    validate_fact_draft(draft)
+    return draft
 
 
 def build_event(
@@ -249,6 +363,7 @@ def build_event(
     *,
     run_marker: str,
     cid_seed: int,
+    liveness_checker: Callable[[], bool] | None = None,
 ) -> dict[str, Any]:
     """Build a schema-shaped flow_classification event with no finding or alert."""
 
@@ -263,6 +378,8 @@ def build_event(
         protocol_number=record.tuple.protocol_number,
         direction=record.direction,
         seed=cid_seed,
+        icmp_type=record.tuple.icmp_type,
+        icmp_code=record.tuple.icmp_code,
     )
     event_id = str(
         uuid.uuid5(
@@ -290,7 +407,7 @@ def build_event(
         "evidence_key": _evidence_key(record, run_marker=run_marker, community_id=community_id, cid_seed=cid_seed),
         "evidence_ref": None,
         "provenance": _provenance(record, binding),
-        "health": {**_health(), "clock_state": record.clock_state},
+        "health": _health(record, liveness_checker),
         "raw_ref": record.raw_ref(),
     }
     validate_non_alerting(event)

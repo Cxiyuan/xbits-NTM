@@ -55,6 +55,14 @@ def _require_port(value: Any, label: str) -> int | None:
     return value
 
 
+def _require_icmp_byte(value: Any, label: str) -> int | None:
+    if value is None:
+        return None
+    if not isinstance(value, int) or isinstance(value, bool) or not 0 <= value <= 255:
+        raise NdpiAdapterError("E_RAW_DECODE", f"{label} must be null or an integer in 0..255")
+    return value
+
+
 @dataclass(frozen=True)
 class Tuple5:
     src_ip: str
@@ -63,6 +71,8 @@ class Tuple5:
     dst_port: int | None
     protocol: str
     protocol_number: int | None = None
+    icmp_type: int | None = None
+    icmp_code: int | None = None
 
     @classmethod
     def from_mapping(cls, value: Any) -> "Tuple5":
@@ -81,6 +91,13 @@ class Tuple5:
         if protocol_number is not None:
             if not isinstance(protocol_number, int) or isinstance(protocol_number, bool) or not 0 <= protocol_number <= 255:
                 raise NdpiAdapterError("E_RAW_DECODE", "tuple.protocol_number must be null or 0..255")
+        icmp_type = _require_icmp_byte(mapping.get("icmp_type"), "tuple.icmp_type")
+        icmp_code = _require_icmp_byte(mapping.get("icmp_code"), "tuple.icmp_code")
+        if protocol != "icmp" and (icmp_type is not None or icmp_code is not None):
+            raise NdpiAdapterError(
+                "E_RAW_DECODE",
+                "tuple.icmp_type and tuple.icmp_code are only valid for protocol=icmp",
+            )
         return cls(
             src_ip=src_ip,
             src_port=_require_port(mapping.get("src_port"), "tuple.src_port"),
@@ -88,19 +105,25 @@ class Tuple5:
             dst_port=_require_port(mapping.get("dst_port"), "tuple.dst_port"),
             protocol=protocol,
             protocol_number=protocol_number,
+            icmp_type=icmp_type,
+            icmp_code=icmp_code,
         )
 
     def to_mapping(self) -> dict[str, Any]:
-        value: dict[str, Any] = {
+        return {
             "src_ip": self.src_ip,
             "src_port": self.src_port,
             "dst_ip": self.dst_ip,
             "dst_port": self.dst_port,
             "protocol": self.protocol,
         }
-        if self.protocol_number is not None:
-            value["protocol_number"] = self.protocol_number
-        return value
+
+    def icmp_metadata(self) -> tuple[int | None, int | None]:
+        """Return the ICMP type/code used for Community ID, if this is ICMP."""
+
+        if self.protocol != "icmp":
+            return None, None
+        return self.icmp_type, self.icmp_code
 
 
 @dataclass(frozen=True)
