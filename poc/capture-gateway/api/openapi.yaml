@@ -1,9 +1,9 @@
 openapi: 3.1.0
 info:
   title: Unified Capture Gateway Management API
-  version: 0.3.3
+  version: 0.3.4
   description: |
-    Capture gateway contract v0.3.3. Raw BPF is not accepted. All timestamps are
+    Capture gateway contract v0.3.4. Raw BPF is not accepted. All timestamps are
     UTC RFC3339. Unknown counters are null and are not fabricated as zero;
     unknown states are UNKNOWN. v0.3 adds additive probe-UI, desired/applied,
     upload-status, resource, clock, bounded-log, and local-artifact retrieval
@@ -18,9 +18,12 @@ info:
     200 GiB disk). v0.3.3 treats bounded in-flight surplus as evidence instead
     of mismatch, records three signed boundary differences, flags RX greater
     than TX as an incomplete boundary anomaly, makes 16P the minimum selectable
-    profile, and keeps 8P only as an unselectable legacy code branch. The
-    metrics payload remains schema version 2 because these changes refine
-    verdict and profile semantics without adding response fields.
+    profile, and keeps 8P only as an unselectable legacy code branch. v0.3.4
+    adds the controlled desired deployment-profile write endpoint. The write
+    persists startup configuration only; a changed write returns 202/PENDING,
+    while a no-op returns 200 with the current result. The metrics payload
+    remains schema version 2 because the profile write does not change capture
+    metrics.
 servers:
   - url: http://127.0.0.1:8081
 x-deployment-profiles:
@@ -43,6 +46,29 @@ x-deployment-profiles:
     cpu_vcpu: 16
     memory_gib: 32
     disk_gib: 200
+x-profile-write-policy:
+  endpoint: PUT /v1/config/desired/deployment-profile
+  scope: desired-startup-config-only
+  hot_apply: false
+  if_match_source: GET /v1/config/desired response desired_revision
+  if_match_format: unprefixed-decimal
+  etag_required: false
+  if_match_mismatch_response: http-412-precondition_failed
+  changed_response: http-202-pending-restart-required
+  noop_response: http-200-current-result-with-changed-false
+  apply_trigger: process-restart
+  write_endpoint_emits_applying: false
+  pending_automatic_polling: false
+  post_restart_polling: existing-config-and-revision-interval
+  idempotency:
+    retention_seconds: 86400
+    persistence: across-gateway-restarts
+    fingerprint_fields: [method, path, request_body, if_match]
+    replay: exact-original-status-and-body
+    replay_header: Idempotent-Replayed
+    conflict_response: http-409-idempotency_conflict
+    evaluation_order: idempotency-before-if-match
+    cache_transient_503: false
 x-pcap-upload-candidate:
   status: contract-only-not-p0
   max_segment_bytes: 2147483648
@@ -108,6 +134,7 @@ x-ui-runtime-policy:
     overview_feeds_resources_active_recordings: 5
     idle_recordings: 15
     clock_config_revisions: 30
+  profile_write_pending_autopoll: false
   browser_history_samples: 0
   hidden_page_polling: false
   backoff_seconds: [5, 10, 30, 60]
@@ -433,6 +460,143 @@ paths:
               schema: {$ref: "#/components/schemas/AppliedConfig"}
         "401":
           $ref: "#/components/responses/Unauthorized"
+  /v1/config/desired/deployment-profile:
+    put:
+      operationId: putDesiredDeploymentProfile
+      summary: Persist the 16P startup deployment profile
+      description: >-
+        Writes desired startup configuration only. The current applied process
+        is not hot-updated. A changed value advances desired_revision and
+        returns 202 with revision_state=PENDING and restart_required=true; a
+        request whose 16P value is already desired returns 200. The UI uses the
+        returned desired_revision directly and does not poll waiting for a
+        PENDING write to apply. A controlled process restart starts any apply;
+        after restart, the existing configuration/revision polling interval
+        observes APPLYING then APPLIED or FAILED.
+      security:
+        - bearerAuth: []
+        - cookieAuth: []
+          csrfHeader: []
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+        - $ref: "#/components/parameters/IfMatch"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/DeploymentProfileMutation"}
+      responses:
+        "200":
+          description: The desired profile is already 16P; no revision was advanced
+          headers:
+            Idempotent-Replayed:
+              $ref: "#/components/headers/IdempotentReplayed"
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/DeploymentProfileWriteResult"}
+              example:
+                schema_version: 1
+                desired_revision: 42
+                applied_revision: 42
+                desired_hash: "sha256:1111111111111111111111111111111111111111111111111111111111111111"
+                applied_hash: "sha256:1111111111111111111111111111111111111111111111111111111111111111"
+                revision_state: APPLIED
+                requested_profile: 16p
+                applied_effective_profile: 16p
+                changed: false
+                restart_required: false
+                apply_trigger: none
+                updated_at: "2026-12-15T10:00:00Z"
+        "202":
+          description: Desired startup profile changed and is pending process restart
+          headers:
+            Idempotent-Replayed:
+              $ref: "#/components/headers/IdempotentReplayed"
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/DeploymentProfileWriteResult"}
+              example:
+                schema_version: 1
+                desired_revision: 43
+                applied_revision: 42
+                desired_hash: "sha256:2222222222222222222222222222222222222222222222222222222222222222"
+                applied_hash: "sha256:1111111111111111111111111111111111111111111111111111111111111111"
+                revision_state: PENDING
+                requested_profile: 16p
+                applied_effective_profile: 8p
+                changed: true
+                restart_required: true
+                apply_trigger: process_restart
+                updated_at: "2026-12-15T10:00:00Z"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          description: Idempotency key reused with a different request fingerprint
+          headers:
+            X-Request-ID:
+              $ref: "#/components/headers/RequestID"
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/IdempotencyConflictError"}
+              example:
+                error:
+                  code: idempotency_conflict
+                  message: Idempotency-Key was reused with a different request
+                  request_id: 4f9d-request
+                  timestamp: "2026-12-15T10:00:00Z"
+        "412":
+          description: If-Match does not equal the current desired revision
+          headers:
+            X-Request-ID:
+              $ref: "#/components/headers/RequestID"
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/PreconditionFailedError"}
+              example:
+                error:
+                  code: precondition_failed
+                  message: If-Match does not match the current desired revision
+                  request_id: 4f9d-request
+                  timestamp: "2026-12-15T10:00:00Z"
+        "422":
+          description: Structurally valid request contains a legacy or unsupported profile
+          headers:
+            X-Request-ID:
+              $ref: "#/components/headers/RequestID"
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/UnsupportedProfileError"}
+              examples:
+                legacy8P:
+                  summary: Legacy 8P cannot be submitted
+                  value:
+                    error:
+                      code: unsupported_profile
+                      message: requested_profile must be 16p
+                      request_id: 4f9d-request
+                      timestamp: "2026-12-15T10:00:00Z"
+                      details:
+                        field: requested_profile
+                        rejected_value: 8p
+                        allowed_values: [16p]
+                auto:
+                  summary: Automatic profile selection is not a mutation value
+                  value:
+                    error:
+                      code: unsupported_profile
+                      message: requested_profile must be 16p
+                      request_id: 4f9d-request
+                      timestamp: "2026-12-15T10:00:00Z"
+                      details:
+                        field: requested_profile
+                        rejected_value: auto
+                        allowed_values: [16p]
+        "503":
+          $ref: "#/components/responses/ServiceUnavailable"
   /v1/config/desired:
     get:
       operationId: getDesiredConfig
@@ -869,14 +1033,30 @@ components:
       name: Idempotency-Key
       in: header
       required: true
-      description: Same key and same body replay the result; different body conflicts.
+      description: >-
+        Same key and same request fingerprint replay the original status and
+        body. A different fingerprint conflicts. The deployment-profile write
+        fingerprint includes method, path, body, and If-Match and persists for
+        24 hours across gateway restarts.
       schema: {type: string, minLength: 1, maxLength: 128}
     IfMatch:
       name: If-Match
       in: header
       required: true
-      description: Expected desired revision, for example "42".
+      description: >-
+        Expected desired revision sourced from GET /v1/config/desired field
+        desired_revision, using unprefixed decimal such as "42". An ETag is
+        not required for the deployment-profile write.
       schema: {type: string, pattern: "^[1-9][0-9]*$"}
+  headers:
+    RequestID:
+      description: Correlation identifier matching error.request_id in the response body.
+      required: true
+      schema: {type: string}
+    IdempotentReplayed:
+      description: Present as true only when an idempotency record replayed the original result.
+      required: false
+      schema: {type: boolean, const: true}
   responses:
     BadRequest:
       description: Malformed request or missing idempotency key
@@ -910,9 +1090,12 @@ components:
           schema: {$ref: "#/components/schemas/ErrorEnvelope"}
     PreconditionFailed:
       description: If-Match does not equal the current desired revision
+      headers:
+        X-Request-ID:
+          $ref: "#/components/headers/RequestID"
       content:
         application/json:
-          schema: {$ref: "#/components/schemas/ErrorEnvelope"}
+          schema: {$ref: "#/components/schemas/PreconditionFailedError"}
     NotImplemented:
       description: Operation is explicitly not implemented in P0
       content:
@@ -1116,9 +1299,62 @@ components:
           oneOf:
             - $ref: "#/components/schemas/OperationError"
             - type: "null"
+    DeploymentProfileMutation:
+      type: object
+      additionalProperties: false
+      required: [requested_profile]
+      properties:
+        requested_profile:
+          type: string
+          const: 16p
+          description: >-
+            The only accepted mutation value. Runtime semantic validation also
+            recognizes legacy 8p and unsupported auto and returns the declared
+            422 UnsupportedProfileError rather than a generic schema error.
+      x-runtime-rejected-values: [8p, auto]
+    DeploymentProfileWriteResult:
+      type: object
+      additionalProperties: false
+      required: [schema_version, desired_revision, applied_revision, desired_hash, applied_hash, revision_state, requested_profile, applied_effective_profile, changed, restart_required, apply_trigger, updated_at]
+      properties:
+        schema_version: {type: integer, const: 1}
+        desired_revision: {type: integer, minimum: 1}
+        applied_revision: {type: integer, minimum: 1}
+        desired_hash: {type: string, pattern: "^sha256:[0-9a-f]{64}$"}
+        applied_hash: {type: string, pattern: "^sha256:[0-9a-f]{64}$"}
+        revision_state:
+          type: string
+          enum: [PENDING, APPLIED]
+          description: >-
+            The profile write endpoint never emits APPLYING. PENDING means a
+            controlled process restart is required; APPLIED means desired and
+            applied configuration already match.
+        requested_profile: {type: string, const: 16p}
+        applied_effective_profile:
+          type: string
+          enum: [16p, 8p, disabled]
+          description: >-
+            Describes the still-running pre-restart effective profile when the
+            write result is PENDING. Legacy 8p is readable here and is not an
+            accepted mutation value.
+        changed: {type: boolean}
+        restart_required: {type: boolean}
+        apply_trigger: {type: string, enum: [process_restart, none]}
+        updated_at: {$ref: "#/components/schemas/Timestamp"}
+      x-write-result-invariants:
+        http-200:
+          changed: false
+          desired_revision: unchanged
+          revision_state: PENDING-or-APPLIED
+        http-202:
+          changed: true
+          desired_revision: advanced
+          revision_state: PENDING
+          restart_required: true
+          apply_trigger: process_restart
     DesiredConfig:
       type: object
-      required: [schema_version, desired_revision, applied_revision, desired_hash, applied_hash, revision_state, updated_at]
+      required: [schema_version, desired_revision, applied_revision, desired_hash, applied_hash, revision_state, requested_profile, updated_at]
       properties:
         schema_version: {type: integer, const: 1}
         desired_revision: {type: integer, minimum: 1}
@@ -1126,6 +1362,13 @@ components:
         desired_hash: {type: string, pattern: "^sha256:[0-9a-f]{64}$"}
         applied_hash: {type: string, pattern: "^sha256:[0-9a-f]{64}$"}
         revision_state: {$ref: "#/components/schemas/RevisionState"}
+        requested_profile:
+          type: string
+          enum: [16p, 8p]
+          description: >-
+            Required desired profile used as the next startup configuration.
+            New records are 16p; 8p is an unselectable legacy read value whose
+            stored value must be preserved and marked unsupported by the UI.
         updated_at: {$ref: "#/components/schemas/Timestamp"}
         last_error:
           oneOf:
@@ -1673,6 +1916,61 @@ components:
         source_errors:
           type: array
           items: {$ref: "#/components/schemas/OperationError"}
+    PreconditionFailedError:
+      type: object
+      additionalProperties: false
+      required: [error]
+      properties:
+        error:
+          type: object
+          additionalProperties: false
+          required: [code, message, request_id, timestamp]
+          properties:
+            code: {type: string, const: precondition_failed}
+            message: {type: string}
+            request_id: {type: string}
+            timestamp: {$ref: "#/components/schemas/Timestamp"}
+    IdempotencyConflictError:
+      type: object
+      additionalProperties: false
+      required: [error]
+      properties:
+        error:
+          type: object
+          additionalProperties: false
+          required: [code, message, request_id, timestamp]
+          properties:
+            code: {type: string, const: idempotency_conflict}
+            message: {type: string}
+            request_id: {type: string}
+            timestamp: {$ref: "#/components/schemas/Timestamp"}
+    UnsupportedProfileDetails:
+      type: object
+      additionalProperties: false
+      required: [field, rejected_value, allowed_values]
+      properties:
+        field: {type: string, const: requested_profile}
+        rejected_value: {type: string, enum: [8p, auto]}
+        allowed_values:
+          type: array
+          minItems: 1
+          maxItems: 1
+          items: {type: string, const: 16p}
+    UnsupportedProfileError:
+      type: object
+      additionalProperties: false
+      required: [error]
+      properties:
+        error:
+          type: object
+          additionalProperties: false
+          required: [code, message, request_id, timestamp, details]
+          properties:
+            code: {type: string, const: unsupported_profile}
+            message: {type: string}
+            request_id: {type: string}
+            timestamp: {$ref: "#/components/schemas/Timestamp"}
+            details: {$ref: "#/components/schemas/UnsupportedProfileDetails"}
     ErrorEnvelope:
       type: object
       required: [error]
