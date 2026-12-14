@@ -1,0 +1,25 @@
+{
+  "schema": "xbits.recorder.index/v1",
+  "producer": "recorder",
+  "run_marker": "offline-m1-20261214",
+  "recorder_instance_id": "recorder-offline-1",
+  "index_status": "partial",
+  "retention_deadline": "2026-12-21T00:00:00.000000Z",
+  "shards": [
+    {
+      "pcap_id": "pcap-1",
+      "pcap_uri": "file:///evidence/pcap-1.pcapng",
+      "pcap_sha256": "99bab35b8dfbdb8457c4defce813cb2814b2f16a5bce815e4b4968abf5f5b464",
+      "interface": "m1-poc",
+      "filter_revision": "r1",
+      "pcap_shard_seq": 0,
+      "capture_window": {
+        "start": "2026-12-14T00:00:00.000000Z",
+        "end": "2026-12-14T00:00:10.000000Z"
+      },
+      "retention_deadline": "2026-12-21T00:00:00.000000Z",
+      "index_status": "complete"
+    }
+  ],
+  "flows": []
+}

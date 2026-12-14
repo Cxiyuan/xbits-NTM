@@ -1,0 +1,61 @@
+{
+  "detail": "resolved recorder evidence with packet offsets",
+  "evidence_ref": {
+    "capture_window": {
+      "end": "2026-12-14T00:00:10.000000Z",
+      "start": "2026-12-14T00:00:00.000000Z"
+    },
+    "cid_seed": 4919,
+    "community_id": "1:test",
+    "filter_revision": "r1",
+    "interface": "m1-poc",
+    "packet_span": {
+      "byte_offset": 6400,
+      "end_packet_no": 101,
+      "locator_reason_code": null,
+      "packet_index": 100,
+      "start_packet_no": 100
+    },
+    "pcap_id": "pcap-1",
+    "pcap_sha256": "99bab35b8dfbdb8457c4defce813cb2814b2f16a5bce815e4b4968abf5f5b464",
+    "pcap_shard_seq": 0,
+    "pcap_uri": "file:///evidence/pcap-1.pcapng",
+    "produced_by": "recorder",
+    "recorder_instance_id": "recorder-offline-1",
+    "replay_command": "tcpreplay -i m1-poc --pcap-sha256=99bab35b8dfbdb8457c4defce813cb2814b2f16a5bce815e4b4968abf5f5b464 --pcap-uri=file:///evidence/pcap-1.pcapng --start-packet=100 --end-packet=101",
+    "replayable": true,
+    "retention_deadline": "2026-12-21T00:00:00.000000Z",
+    "run_marker": "offline-m1-20261214"
+  },
+  "matched_flow": {
+    "cid_seed": 4919,
+    "community_id": "1:test",
+    "direction": "client_to_server",
+    "flow_time": {
+      "end": "2026-12-14T00:00:00.000002Z",
+      "start": "2026-12-14T00:00:00.000001Z"
+    },
+    "local_flow_id": "184467",
+    "packet_span": {
+      "byte_offset": 6400,
+      "end_packet_no": 101,
+      "locator_reason_code": null,
+      "packet_index": 100,
+      "start_packet_no": 100
+    },
+    "pcap_id": "pcap-1",
+    "pcap_shard_seq": 0
+  },
+  "result": {
+    "event_id": "00000000-0000-4000-8000-000000000063",
+    "evidence_ref": {
+      "pcap_sha256": "99bab35b8dfbdb8457c4defce813cb2814b2f16a5bce815e4b4968abf5f5b464",
+      "produced_by": "recorder",
+      "replayable": true
+    },
+    "evidence_status": "resolved",
+    "reason_codes": [],
+    "run_marker": "offline-m1-20261214"
+  },
+  "supports_true": true
+}

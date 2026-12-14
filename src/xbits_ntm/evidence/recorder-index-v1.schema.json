@@ -1,0 +1,250 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:xbits:recorder-index:v1",
+  "title": "item 63 recorder PCAP evidence index v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "producer",
+    "run_marker",
+    "recorder_instance_id",
+    "index_status",
+    "retention_deadline",
+    "shards",
+    "flows"
+  ],
+  "properties": {
+    "schema": {
+      "const": "xbits.recorder.index/v1"
+    },
+    "producer": {
+      "const": "recorder"
+    },
+    "run_marker": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "recorder_instance_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "index_status": {
+      "enum": [
+        "complete",
+        "partial"
+      ]
+    },
+    "retention_deadline": {
+      "$ref": "#/$defs/utcMicrosecond"
+    },
+    "shards": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "$ref": "#/$defs/shard"
+      }
+    },
+    "flows": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/flow"
+      }
+    }
+  },
+  "$defs": {
+    "utcMicrosecond": {
+      "type": "string",
+      "format": "date-time",
+      "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{6}Z$"
+    },
+    "sha256": {
+      "type": "string",
+      "pattern": "^(?!0{64}$)[a-f0-9]{64}$"
+    },
+    "communityIdOrNull": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "pattern": "^1:[A-Za-z0-9+/=_-]{3,124}$",
+      "maxLength": 128
+    },
+    "nonNegativeIntegerOrNull": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "minimum": 0
+    },
+    "window": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "start",
+        "end"
+      ],
+      "properties": {
+        "start": {
+          "$ref": "#/$defs/utcMicrosecond"
+        },
+        "end": {
+          "$ref": "#/$defs/utcMicrosecond"
+        }
+      }
+    },
+    "packetSpan": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "start_packet_no",
+        "end_packet_no",
+        "packet_index",
+        "byte_offset",
+        "locator_reason_code"
+      ],
+      "properties": {
+        "start_packet_no": {
+          "$ref": "#/$defs/nonNegativeIntegerOrNull"
+        },
+        "end_packet_no": {
+          "$ref": "#/$defs/nonNegativeIntegerOrNull"
+        },
+        "packet_index": {
+          "$ref": "#/$defs/nonNegativeIntegerOrNull"
+        },
+        "byte_offset": {
+          "$ref": "#/$defs/nonNegativeIntegerOrNull"
+        },
+        "locator_reason_code": {
+          "oneOf": [
+            {
+              "enum": [
+                "L_PCAP_WINDOW_TOO_WIDE",
+                "L_RECORD_STARTED_MIDWAY",
+                "L_RECORD_ROTATED",
+                "L_PACKET_INDEX_UNAVAILABLE",
+                "L_BYTE_OFFSET_UNAVAILABLE",
+                "L_RECORDER_INDEX_PARTIAL"
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "shard": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "pcap_id",
+        "pcap_uri",
+        "pcap_sha256",
+        "interface",
+        "filter_revision",
+        "pcap_shard_seq",
+        "capture_window",
+        "retention_deadline",
+        "index_status"
+      ],
+      "properties": {
+        "pcap_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "pcap_uri": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2048
+        },
+        "pcap_sha256": {
+          "$ref": "#/$defs/sha256"
+        },
+        "interface": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "filter_revision": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "pcap_shard_seq": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "capture_window": {
+          "$ref": "#/$defs/window"
+        },
+        "retention_deadline": {
+          "$ref": "#/$defs/utcMicrosecond"
+        },
+        "index_status": {
+          "enum": [
+            "complete",
+            "partial"
+          ]
+        }
+      }
+    },
+    "flow": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "community_id",
+        "cid_seed",
+        "direction",
+        "flow_time",
+        "local_flow_id",
+        "pcap_id",
+        "pcap_shard_seq",
+        "packet_span"
+      ],
+      "properties": {
+        "community_id": {
+          "$ref": "#/$defs/communityIdOrNull"
+        },
+        "cid_seed": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 65535
+        },
+        "direction": {
+          "enum": [
+            "client_to_server",
+            "server_to_client",
+            "unknown"
+          ]
+        },
+        "flow_time": {
+          "$ref": "#/$defs/window"
+        },
+        "local_flow_id": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 256
+        },
+        "pcap_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "pcap_shard_seq": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "packet_span": {
+          "$ref": "#/$defs/packetSpan"
+        }
+      }
+    }
+  }
+}
