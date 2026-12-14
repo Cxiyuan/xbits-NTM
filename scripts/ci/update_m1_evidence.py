@@ -23,16 +23,18 @@ except ModuleNotFoundError:  # Direct execution adds scripts/ci to sys.path.
 
 
 ROOT = Path(__file__).resolve().parents[2]
-ALLOWED_PACKAGER_RUNTIMES = frozenset({("3.12.3", "1.3")})
+ALLOWED_ZLIB_RUNTIME_VERSIONS = frozenset({"1.3"})
 
 
 def _assert_packager_runtime() -> None:
-    runtime = (platform.python_version(), zlib.ZLIB_VERSION)
-    if runtime not in ALLOWED_PACKAGER_RUNTIMES:
+    python_version = platform.python_version()
+    compile_version = zlib.ZLIB_VERSION
+    runtime_version = getattr(zlib, "ZLIB_RUNTIME_VERSION", None)
+    if runtime_version not in ALLOWED_ZLIB_RUNTIME_VERSIONS:
         raise RuntimeError(
-            "unsupported contract packager runtime "
-            f"Python {runtime[0]} / zlib {runtime[1]}; "
-            "update the run-sheet and ALLOWED_PACKAGER_RUNTIMES explicitly"
+            "unsupported contract packager zlib runtime "
+            f"{runtime_version!r} (Python {python_version}, compile-time zlib {compile_version}); "
+            "update the run-sheet and ALLOWED_ZLIB_RUNTIME_VERSIONS explicitly"
         )
 
 

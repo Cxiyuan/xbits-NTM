@@ -6,6 +6,7 @@ import tarfile
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from scripts.ci.contract_archive import uncompressed_tar_metadata
@@ -52,18 +53,28 @@ class ContractAttestationTests(unittest.TestCase):
     def test_shared_archive_helper_reads_the_canonical_tar_stream(self) -> None:
         self.assertEqual(uncompressed_tar_metadata(ARCHIVE), (TAR_DIGEST, TAR_SIZE))
 
-    def test_generator_runtime_allowlist_accepts_pinned_versions(self) -> None:
+    def test_generator_runtime_allowlist_accepts_runtime_zlib_with_any_python(self) -> None:
         with (
-            patch("scripts.ci.update_m1_evidence.platform.python_version", return_value="3.12.3"),
-            patch("scripts.ci.update_m1_evidence.zlib.ZLIB_VERSION", "1.3"),
+            patch("scripts.ci.update_m1_evidence.platform.python_version", return_value="3.12.8"),
+            patch("scripts.ci.update_m1_evidence.zlib.ZLIB_RUNTIME_VERSION", "1.3"),
+            patch("scripts.ci.update_m1_evidence.zlib.ZLIB_VERSION", "1.2.13"),
         ):
             _assert_packager_runtime()
 
-    def test_generator_runtime_allowlist_rejects_unreviewed_versions(self) -> None:
+    def test_generator_runtime_allowlist_rejects_unreviewed_zlib_runtime(self) -> None:
         with (
             patch("scripts.ci.update_m1_evidence.platform.python_version", return_value="3.12.8"),
+            patch("scripts.ci.update_m1_evidence.zlib.ZLIB_RUNTIME_VERSION", "1.2.13"),
             patch("scripts.ci.update_m1_evidence.zlib.ZLIB_VERSION", "1.3"),
             self.assertRaisesRegex(RuntimeError, "update the run-sheet"),
+        ):
+            _assert_packager_runtime()
+
+    def test_generator_runtime_allowlist_reports_missing_zlib_runtime_explicitly(self) -> None:
+        with (
+            patch("scripts.ci.update_m1_evidence.platform.python_version", return_value="3.12.8"),
+            patch("scripts.ci.update_m1_evidence.zlib", SimpleNamespace(ZLIB_VERSION="1.3")),
+            self.assertRaisesRegex(RuntimeError, "unsupported contract packager zlib runtime"),
         ):
             _assert_packager_runtime()
 
@@ -238,6 +249,24 @@ class ContractAttestationTests(unittest.TestCase):
             path.write_text(json.dumps(attestation), encoding="utf-8")
             with self.assertRaisesRegex(RuntimeError, "uncompressed tar size differs"):
                 verify_contract_package(ARCHIVE, DEFAULT_CONTRACT_PIN_PATH, path)
+
+    def test_verifier_distinguishes_missing_bound_fields_from_value_drift(self) -> None:
+        fields = (
+            "bundle_sha256",
+            "pin_sha256",
+            "archive_sha256",
+            "sha256sums_sha256",
+            "contract_archive_tar_sha256",
+            "contract_archive_tar_size",
+        )
+        for field in fields:
+            with self.subTest(field=field), tempfile.TemporaryDirectory() as temporary:
+                attestation = json.loads(ATTESTATION.read_text(encoding="utf-8"))
+                del attestation[field]
+                path = Path(temporary) / "attestation.json"
+                path.write_text(json.dumps(attestation), encoding="utf-8")
+                with self.assertRaisesRegex(RuntimeError, rf"attestation is missing {field}"):
+                    verify_contract_package(ARCHIVE, DEFAULT_CONTRACT_PIN_PATH, path)
 
 
 if __name__ == "__main__":

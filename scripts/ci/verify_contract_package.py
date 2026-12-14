@@ -29,6 +29,11 @@ def _require(condition: bool, message: str) -> None:
         raise RuntimeError(message)
 
 
+def _require_field(document: dict[str, object], key: str, expected: object, label: str) -> None:
+    _require(key in document, f"attestation is missing {key}")
+    _require(document[key] == expected, f"attestation {label}")
+
+
 def _manifest_file_digest(manifest: dict[str, object], logical_name: str) -> str:
     files = manifest.get("files")
     _require(isinstance(files, list), "contract manifest files must be a list")
@@ -47,13 +52,15 @@ def _verify_attestation(archive_path: Path, pin_path: Path, attestation_path: Pa
     _require(isinstance(pin, dict), "contract pin must contain a JSON object")
     _require(attestation.get("schema") == "xbits.item63.contract-attestation/v1", "contract attestation schema drifted")
     _require(attestation.get("status") == "code_gates_pass", "contract attestation status drifted")
-    _require(attestation.get("bundle_sha256") == pin.get("bundle_sha256") == manifest.get("bundle_sha256"), "attestation bundle digest differs from pin or archive")
-    _require(attestation.get("pin_sha256") == _sha256(pin_path), "attestation pin digest differs from the contract pin")
-    _require(attestation.get("archive_sha256") == _sha256(archive_path), "attestation archive digest differs from the CI archive")
+    _require(pin.get("bundle_sha256") == manifest.get("bundle_sha256"), "contract pin and archive manifest bundle digests differ")
+    _require_field(attestation, "bundle_sha256", manifest.get("bundle_sha256"), "bundle digest differs from pin or archive")
+    _require_field(attestation, "pin_sha256", _sha256(pin_path), "pin digest differs from the contract pin")
+    _require_field(attestation, "archive_sha256", _sha256(archive_path), "archive digest differs from the CI archive")
     tar_sha256, tar_size = uncompressed_tar_metadata(archive_path)
-    _require(attestation.get("contract_archive_tar_sha256") == tar_sha256, "attestation uncompressed tar digest differs from the CI archive")
-    _require(attestation.get("contract_archive_tar_size") == tar_size, "attestation uncompressed tar size differs from the CI archive")
-    _require(attestation.get("sha256sums_sha256") == pin.get("sums_sha256") == manifest.get("sha256sums_sha256"), "attestation SHA256SUMS digest differs from pin or archive")
+    _require_field(attestation, "contract_archive_tar_sha256", tar_sha256, "uncompressed tar digest differs from the CI archive")
+    _require_field(attestation, "contract_archive_tar_size", tar_size, "uncompressed tar size differs from the CI archive")
+    _require(pin.get("sums_sha256") == manifest.get("sha256sums_sha256"), "contract pin and archive manifest SHA256SUMS digests differ")
+    _require_field(attestation, "sha256sums_sha256", manifest.get("sha256sums_sha256"), "SHA256SUMS digest differs from pin or archive")
     with tarfile.open(archive_path, mode="r:gz") as archive:
         member_count = len(archive.getmembers())
     _require(member_count == pin.get("file_count") + 1, "contract archive member count differs from pin file count plus SHA256SUMS")
