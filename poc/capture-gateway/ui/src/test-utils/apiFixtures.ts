@@ -1,0 +1,387 @@
+import type {
+  AppliedConfig,
+  Capabilities,
+  CaptureSnapshot,
+  ClockStatus,
+  DesiredConfig,
+  FeedList,
+  Metrics,
+  RecordingList,
+  ResourceSample,
+} from '../api/types';
+
+const TIMESTAMP = '2026-12-14T10:00:00Z';
+const HASH_A = `sha256:${'a'.repeat(64)}`;
+const HASH_B = `sha256:${'b'.repeat(64)}`;
+
+export interface CaptureFixtureOptions {
+  readonly serviceState?: CaptureSnapshot['service']['state'];
+  readonly ready?: boolean;
+  readonly captureState?: CaptureSnapshot['capture']['state'];
+  readonly source?: CaptureSnapshot['capture']['source'];
+  readonly requestedProfile?: CaptureSnapshot['capture']['requested_profile'];
+  readonly effectiveProfile?: CaptureSnapshot['capture']['effective_profile'];
+  readonly ringMib?: number;
+  readonly lastError?: string | null;
+}
+
+export function captureSnapshotFixture(
+  options: CaptureFixtureOptions = {},
+): CaptureSnapshot {
+  const {
+    serviceState = 'DEGRADED',
+    ready = false,
+    captureState = 'DEGRADED',
+    source = 'af_packet',
+    requestedProfile = '16p',
+    effectiveProfile = '16p',
+    ringMib = 256,
+    lastError = 'ring overflow',
+  } = options;
+  return {
+    schema_version: 1,
+    generated_at: TIMESTAMP,
+    service: {
+      version: '0.3.4',
+      commit: 'abcdef0123456789',
+      state: serviceState,
+      ready,
+    },
+    capture: {
+      source,
+      state: captureState,
+      offered_source: 'unavailable',
+      interface: 'eth0',
+      ring_mib: ringMib,
+      fanout_profile: 'real',
+      requested_profile: requestedProfile,
+      effective_profile: effectiveProfile,
+      started_at: TIMESTAMP,
+      ...(lastError === null ? {} : { last_error: lastError }),
+    },
+    config_revision: 1,
+  };
+}
+
+export interface MetricsFixtureOptions {
+  readonly resourceCurrent?: number | null;
+  readonly resourceState?: ResourceSample['state'];
+  readonly ringDrops?: number | null;
+  readonly feedQueueDrops?: number | null;
+  readonly recorderDrops?: number | null;
+  readonly continuity?: Metrics['capture_continuity'];
+  readonly clockState?: ClockStatus['state'];
+  readonly desiredRevision?: number;
+  readonly appliedRevision?: number;
+}
+
+export function metricsFixture(options: MetricsFixtureOptions = {}): Metrics {
+  const {
+    resourceCurrent = 0,
+    resourceState = resourceCurrent === null ? 'UNKNOWN' : 'NORMAL',
+    ringDrops = 0,
+    feedQueueDrops = 0,
+    recorderDrops = 0,
+    continuity = 'CONTINUOUS',
+    clockState = 'SYNCED',
+    desiredRevision = 2,
+    appliedRevision = 1,
+  } = options;
+  return {
+    schema_version: 2,
+    generated_at: TIMESTAMP,
+    monotonic_ns: 100,
+    snapshot_seq: 1,
+    sample_kind: 'snapshot',
+    capture: {
+      run_marker: 'run-1',
+      offered_source: 'unavailable',
+      counter_epoch: 1,
+      window_started_at: TIMESTAMP,
+      source_total_frames: null,
+      n_sent: null,
+      n_received: null,
+      n_ingested: null,
+      n_written: null,
+      ring_drops: ringDrops,
+      feed_queue_drops: feedQueueDrops,
+      recorder_drops: recorderDrops,
+      filtered_out: null,
+      expected_advanced_by_filter: null,
+      missing_frames: null,
+      missing_seq: null,
+      dup_seq: null,
+      truncated_by_snaplen: null,
+      malformed_decode: null,
+      truncated_frames: null,
+      malformed_packets: null,
+      reconciliation: {
+        state: 'unknown',
+        unexplained: null,
+        run_state: 'partial',
+        counter_reset: false,
+      },
+    },
+    component_drops: {
+      ring: null,
+      feed: null,
+      recorder: null,
+      filter: null,
+    },
+    rule_revision: null,
+    config_revision: appliedRevision,
+    desired_config_revision: desiredRevision,
+    applied_config_revision: appliedRevision,
+    capture_continuity: continuity,
+    resources: [
+      {
+        kind: 'memory_bytes',
+        component: 'gateway',
+        current: resourceCurrent,
+        limit: resourceCurrent === null ? null : 1024,
+        ratio: resourceCurrent === null ? null : 0,
+        state: resourceState,
+        sampled_at: resourceCurrent === null ? null : TIMESTAMP,
+        source: 'proc',
+      },
+    ],
+    clock: {
+      state: clockState,
+      source_type: clockState === 'SYNCED' ? 'chrony' : null,
+      stratum: clockState === 'SYNCED' ? 2 : null,
+      offset_ms: clockState === 'SYNCED' ? 0.5 : null,
+      max_error_ms: clockState === 'SYNCED' ? 1.5 : null,
+      last_sync_at: clockState === 'SYNCED' ? TIMESTAMP : null,
+      sampled_at: TIMESTAMP,
+    },
+    feeds: [],
+  };
+}
+
+export function feedListFixture(): FeedList {
+  return {
+    items: [
+      {
+        feed_id: 'suricata',
+        engine: 'suricata',
+        interface: 'eth0',
+        queue_capacity: 1024,
+        configured_fanout_id: 1,
+        fanout_id: 1,
+        fanout_status: 'in_use',
+        state: 'READY',
+        queue_depth: 0,
+        drops: 0,
+        restart_count: 0,
+        gap_count: 0,
+        last_packet_at: TIMESTAMP,
+      },
+      {
+        feed_id: 'zeek',
+        engine: 'zeek',
+        interface: 'eth0',
+        queue_capacity: 1024,
+        configured_fanout_id: 2,
+        fanout_id: 2,
+        fanout_status: 'in_use',
+        state: 'DEGRADED',
+        queue_depth: 1,
+        drops: 0,
+        restart_count: 0,
+        gap_count: 0,
+        last_packet_at: TIMESTAMP,
+      },
+      {
+        feed_id: 'ndpi',
+        engine: 'ndpi',
+        interface: 'eth0',
+        queue_capacity: 1024,
+        configured_fanout_id: 3,
+        fanout_id: null,
+        fanout_status: 'missing',
+        state: 'FAILED',
+        queue_depth: 0,
+        drops: 0,
+        restart_count: 1,
+        gap_count: 1,
+        last_packet_at: null,
+      },
+    ],
+  };
+}
+
+export function recordingListFixture(): RecordingList {
+  return {
+    items: [
+      {
+        id: 'rec-arming',
+        state: 'ARMING',
+        revision: 1,
+        updated_at: '2026-12-14T10:00:00Z',
+      },
+      {
+        id: 'rec-active',
+        state: 'ACTIVE',
+        revision: 2,
+        updated_at: '2026-12-14T10:01:00Z',
+      },
+      {
+        id: 'rec-finalizing',
+        state: 'FINALIZING',
+        revision: 3,
+        updated_at: '2026-12-14T10:02:00Z',
+      },
+      {
+        id: 'rec-completed',
+        state: 'COMPLETED',
+        revision: 4,
+        updated_at: '2026-12-14T10:03:00Z',
+      },
+    ],
+  };
+}
+
+export interface AppliedConfigFixtureOptions {
+  readonly appliedRevision?: number;
+  readonly desiredRevision?: number;
+  readonly requestedProfile?: AppliedConfig['requested_profile'];
+  readonly effectiveProfile?: AppliedConfig['effective_profile'];
+  readonly fanoutId?: number | null;
+}
+
+export function appliedConfigFixture(
+  options: AppliedConfigFixtureOptions = {},
+): AppliedConfig {
+  const {
+    appliedRevision = 1,
+    desiredRevision = 2,
+    requestedProfile = '16p',
+    effectiveProfile = '16p',
+    fanoutId = 1,
+  } = options;
+  return {
+    schema_version: 1,
+    config_revision: appliedRevision,
+    desired_revision: desiredRevision,
+    applied_revision: appliedRevision,
+    desired_hash: HASH_B,
+    applied_hash: HASH_A,
+    revision_state: appliedRevision === desiredRevision ? 'APPLIED' : 'PENDING',
+    fanout_profile: 'real',
+    requested_profile: requestedProfile,
+    effective_profile: effectiveProfile,
+    effective_profile_source: 'explicit-config',
+    applied_at: TIMESTAMP,
+    feeds: [
+      {
+        feed_id: 'suricata',
+        engine: 'suricata',
+        interface: 'eth0',
+        queue_capacity: 1024,
+        configured_fanout_id: fanoutId,
+        fanout_id: fanoutId,
+        fanout_status: fanoutId === null ? 'missing' : 'in_use',
+      },
+    ],
+  };
+}
+
+export function desiredConfigFixture(
+  options: { desiredRevision?: number; appliedRevision?: number } = {},
+): DesiredConfig {
+  const { desiredRevision = 2, appliedRevision = 1 } = options;
+  return {
+    schema_version: 1,
+    desired_revision: desiredRevision,
+    applied_revision: appliedRevision,
+    desired_hash: HASH_B,
+    applied_hash: HASH_A,
+    revision_state: desiredRevision === appliedRevision ? 'APPLIED' : 'PENDING',
+    updated_at: TIMESTAMP,
+    config: {
+      fanout_profile: 'real',
+      feeds: [{ feed_id: 'suricata', engine: 'suricata' }],
+    },
+  };
+}
+
+export interface CapabilitiesFixtureOptions {
+  readonly sourceAvailable?: boolean;
+  readonly sourceReason?: string;
+  readonly recordingAvailable?: boolean;
+  readonly recordingReason?: string;
+}
+
+export function capabilitiesFixture(
+  options: CapabilitiesFixtureOptions = {},
+): Capabilities {
+  const {
+    sourceAvailable = false,
+    sourceReason = 'AF_PACKET requires CAP_NET_RAW',
+    recordingAvailable = false,
+    recordingReason = 'recorder writer not built',
+  } = options;
+  return {
+    schema_version: 1,
+    sources: [
+      {
+        name: 'af_packet',
+        kind: 'live',
+        available: sourceAvailable,
+        ...(sourceAvailable ? {} : { reason: sourceReason }),
+        packet_format: 'raw',
+      },
+      {
+        name: 'pcap',
+        kind: 'replay',
+        available: true,
+        packet_format: 'pcap',
+      },
+    ],
+    fanout: {
+      mechanism: 'Linux PACKET_FANOUT',
+      per_engine_socket: true,
+      cross_engine_fanout: false,
+    },
+    filter: {
+      version: 'filter/v1',
+      raw_bpf_external_api: false,
+      protocols: ['tcp', 'udp'],
+      directions: ['forward', 'bidirectional'],
+    },
+    recording: {
+      format: 'pcapng',
+      available: recordingAvailable,
+      ...(recordingAvailable ? {} : { reason: recordingReason }),
+    },
+    metrics: {
+      unknown_representation: 'null',
+    },
+    kafka: {
+      capture_metrics_only: true,
+      raw_packets: false,
+      business_events: false,
+    },
+    ui: {
+      embedded: true,
+      static_base_path: '/ui/',
+      session_auth: true,
+      csrf: true,
+      overview_aggregate: true,
+      browser_history_samples: 0,
+    },
+    observability: {
+      resource_watermarks: true,
+      clock_status: true,
+      bounded_logs: true,
+      log_ring_default_entries: 2048,
+      log_ring_max_entries: 8192,
+      log_max_retention_seconds: 86400,
+    },
+    downloads: {
+      local_artifact_ticket: true,
+      ticket_ttl_seconds: 60,
+      byte_range: true,
+    },
+  };
+}

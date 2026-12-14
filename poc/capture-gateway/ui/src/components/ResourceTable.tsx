@@ -1,6 +1,7 @@
 import { DataTable, type DataTableColumn } from './DataTable';
 import { StateBadge } from './StateBadge';
 import { UnknownValue } from './UnknownValue';
+import type { ApiError } from '../api/errors';
 import type { ResourceSample } from '../api/types';
 import { formatBytes, formatTimestamp } from '../format';
 
@@ -71,15 +72,22 @@ const RESOURCE_COLUMNS: DataTableColumn<ResourceSample>[] = [
 export interface ResourceTableProps {
   readonly resources: ReadonlyArray<ResourceSample>;
   readonly loading?: boolean;
+  /** API failure for the whole resource section, shown instead of a fake empty. */
+  readonly error?: ApiError | Error | string | null;
 }
 
-export function ResourceTable({ resources, loading = false }: ResourceTableProps) {
+export function ResourceTable({
+  resources,
+  loading = false,
+  error = null,
+}: ResourceTableProps) {
   return (
     <DataTable<ResourceSample>
       rowKey={(sample) => `${sample.kind}:${sample.component}`}
       columns={RESOURCE_COLUMNS}
       data={resources}
       loading={loading}
+      error={error}
       empty="本快照没有资源采样"
     />
   );
