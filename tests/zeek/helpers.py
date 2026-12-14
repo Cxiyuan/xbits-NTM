@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any, Iterable, Mapping, Sequence
 
 ROOT = Path(__file__).resolve().parents[2]
-ARCHIVE = ROOT / "tests" / "fixtures" / "item63-contracts-v0.1.tar.gz"
+ARCHIVE = ROOT / "tests" / "fixtures" / "item63-contracts-v0.6.1.tar.gz"
 OFFLINE_MANIFEST = ROOT / "tests" / "fixtures" / "run-manifest-offline.json"
 ONLINE_MANIFEST = ROOT / "tests" / "fixtures" / "run-manifest-online.json"
 
@@ -23,7 +23,7 @@ def contract_bundle() -> Path:
         temporary = Path(tempfile.mkdtemp(prefix="item63-zeek-contracts-"))
         with tarfile.open(ARCHIVE, mode="r:gz") as archive:
             archive.extractall(temporary)
-        _BUNDLE = temporary / "item63-contracts-v0.1"
+        _BUNDLE = temporary / "item63-contracts-v0.6.1"
     return _BUNDLE
 
 

@@ -189,37 +189,37 @@ def main() -> int:
     parser.add_argument(
         "--manifest",
         type=Path,
-        default=ROOT / "local-docs/research/item63-m1-01-evidence/contract-bundle-manifest.json",
+        default=ROOT / "local-docs/research/item63-contract-v0.6.1-manifest.json",
     )
     parser.add_argument(
         "--generated-types",
         type=Path,
-        default=ROOT / "local-docs/research/item63-m1-01-evidence/generated-contract-types.py",
+        default=ROOT / "local-docs/research/item63-contract-v0.6.1-types.py",
     )
     parser.add_argument(
         "--evidence",
         type=Path,
-        default=ROOT / "local-docs/research/item63-m1-code-evidence.json",
+        default=ROOT / "local-docs/research/item63-contract-v0.6.1-evidence.json",
     )
     parser.add_argument(
         "--archive",
         type=Path,
-        default=ROOT / "tests/fixtures/item63-contracts-v0.1.tar.gz",
+        default=ROOT / "tests/fixtures/item63-contracts-v0.6.1.tar.gz",
     )
     parser.add_argument(
         "--sha256sums",
         type=Path,
-        default=ROOT / "local-docs/research/item63-contracts-v0.1/SHA256SUMS",
+        default=ROOT / "local-docs/research/item63-contracts-v0.6.1-engine-health/SHA256SUMS",
     )
     parser.add_argument(
         "--ground-truth",
         type=Path,
-        default=ROOT / "local-docs/research/item63-contracts-v0.1/artifacts/gt-expected-133.json",
+        default=ROOT / "local-docs/research/item63-contracts-v0.6.1-engine-health/artifacts/gt-expected-133.json",
     )
     parser.add_argument(
         "--scenario-manifest",
         type=Path,
-        default=ROOT / "local-docs/research/item63-contracts-v0.1/artifacts/scenario-manifest.json",
+        default=ROOT / "local-docs/research/item63-contracts-v0.6.1-engine-health/artifacts/scenario-manifest.json",
     )
     parser.add_argument(
         "--attestation",

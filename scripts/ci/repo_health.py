@@ -28,6 +28,7 @@ ROOT = Path(__file__).resolve().parents[2]
 CI_WORKFLOW = ROOT / ".github" / "workflows" / "ci.yml"
 WORKFLOW_DIR = CI_WORKFLOW.parent
 REPORT_PATH = ROOT / "ci-artifacts" / "repo-health.json"
+CONTRACT_FIXTURE = "tests/fixtures/item63-contracts-v0.6.1.tar.gz"
 
 REQUIRED_FILES = (
     ".gitignore",
@@ -59,7 +60,7 @@ REQUIRED_FILES = (
     "src/xbits_ntm/schemas/run-snapshot-v1.schema.json",
     "tests/fixtures/run-manifest-offline.json",
     "tests/fixtures/run-manifest-online.json",
-    "tests/fixtures/item63-contracts-v0.1.tar.gz",
+    CONTRACT_FIXTURE,
     "tests/fixtures/item63-contract-attestation.json",
     "tests/test_contracts.py",
     "tests/test_run_manifest.py",
@@ -170,6 +171,16 @@ def check_required_files() -> str:
         if not path.is_file():
             raise AssertionError(f"required file is missing: {relative_path}")
     return f"{len(REQUIRED_FILES)} required repository files are present"
+
+
+def check_contract_fixture_wiring() -> str:
+    workflow = CI_WORKFLOW.read_text(encoding="utf-8")
+    expected = f"scripts/ci/verify_contract_package.py {CONTRACT_FIXTURE}"
+    if expected not in workflow:
+        raise AssertionError(f"CI must verify the versioned contract fixture: {CONTRACT_FIXTURE}")
+    if "item63-contracts-v0.1.tar.gz" in workflow:
+        raise AssertionError("CI still references the superseded v0.1 fixture path")
+    return f"CI verifies {CONTRACT_FIXTURE}"
 
 
 def _is_dev_doc_path(path: str) -> bool:
@@ -1490,6 +1501,7 @@ def main() -> int:
             )
 
     record("required-files", check_required_files)
+    record("contract-fixture-wiring", check_contract_fixture_wiring)
     record("dev-docs-local-only", check_dev_docs_local_only)
     record("platform-baseline", check_platform_baseline)
     record("no-placeholder-artifacts", check_no_placeholder_artifacts)
