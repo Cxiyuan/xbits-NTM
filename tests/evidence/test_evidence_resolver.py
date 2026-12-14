@@ -12,6 +12,7 @@ from xbits_ntm.evidence import (
     assert_true_evidence,
     build_replay_command,
     project_evidence_key,
+    replay_command_binds_evidence,
     resolve_evidence,
     supports_true_evidence,
     validate_manifest_projection,
@@ -73,6 +74,32 @@ class EvidenceResolverTests(unittest.TestCase):
         errors = sorted(evidence_ref_validator().iter_errors(evidence_ref), key=lambda error: list(error.path))
         self.assertEqual([], [error.message for error in errors])
 
+    def day_index(self, *, community_id: str, local_flow_id: str, flow_start: str, flow_end: str) -> dict:
+        index = copy.deepcopy(self.index)
+        index["shards"][0]["capture_window"] = {
+            "start": "2026-12-14T00:00:00.000000Z",
+            "end": "2026-12-15T00:00:00.000000Z",
+        }
+        index["flows"] = [
+            {
+                "community_id": community_id,
+                "cid_seed": 4919,
+                "direction": "client_to_server",
+                "flow_time": {"start": flow_start, "end": flow_end},
+                "local_flow_id": local_flow_id,
+                "pcap_id": "pcap-1",
+                "pcap_shard_seq": 0,
+                "packet_span": {
+                    "start_packet_no": 100,
+                    "end_packet_no": 101,
+                    "packet_index": 100,
+                    "byte_offset": 6400,
+                    "locator_reason_code": None,
+                },
+            }
+        ]
+        return index
+
     def test_full_offsets_resolve_to_replayable_hash_bound_recorder_evidence(self) -> None:
         resolution = resolve_evidence(
             full_key(),
@@ -89,7 +116,9 @@ class EvidenceResolverTests(unittest.TestCase):
         assert ref is not None
         self.assertEqual("recorder", ref["produced_by"])
         self.assertTrue(ref["replayable"])
-        self.assertIn(PCAP_SHA, ref["replay_command"])
+        self.assertEqual("tcpreplay -i m1-poc file:///evidence/pcap-1.pcapng", ref["replay_command"])
+        self.assertTrue(replay_command_binds_evidence(ref["replay_command"], ref))
+        self.assertEqual(PCAP_SHA, ref["pcap_sha256"])
         self.assertEqual(100, ref["packet_span"]["start_packet_no"])
         self.assertEqual(101, ref["packet_span"]["end_packet_no"])
         self.assertIsNone(ref["packet_span"]["locator_reason_code"])
@@ -132,6 +161,114 @@ class EvidenceResolverTests(unittest.TestCase):
         self.assertFalse(strict.resolved)
         self.assertEqual("unresolved", strict.status)
         self.assertIn(EVIDENCE_UNRESOLVED, strict.reason_codes)
+
+    def test_recorder_must_contain_event_window_from_the_start(self) -> None:
+        key = full_key()
+        key["community_id"] = "1:midway"
+        key["local_flow_id"] = "184470"
+        key["flow_time"] = {
+            "start": "2026-12-14T00:00:00.000000Z",
+            "end": "2026-12-14T00:00:00.000010Z",
+        }
+        index = self.day_index(
+            community_id="1:midway",
+            local_flow_id="184470",
+            flow_start="2026-12-14T00:00:00.000005Z",
+            flow_end="2026-12-14T00:00:00.000006Z",
+        )
+        resolution = resolve_evidence(key, event_id=EVENT_ID, index=index, now=NOW, evaluation_end=EVALUATION_END)
+        self.assertEqual("unresolved", resolution.status)
+        self.assertFalse(resolution.resolved)
+        self.assertFalse(resolution.supports_true)
+        ref = resolution.evidence_ref
+        assert ref is not None
+        self.assertFalse(ref["replayable"])
+        self.assertIsNone(ref["replay_command"])
+        self.assertEqual("L_RECORD_STARTED_MIDWAY", ref["packet_span"]["locator_reason_code"])
+        self.assertIn("L_RECORD_STARTED_MIDWAY", resolution.detail)
+        self.assert_module_result_valid(dict(resolution.result))
+        self.assert_ref_valid(dict(ref))
+        strict = resolve_evidence(
+            key,
+            event_id=EVENT_ID,
+            index=index,
+            now=NOW,
+            evaluation_end=EVALUATION_END,
+            require_true=True,
+        )
+        self.assertFalse(strict.resolved)
+        self.assertFalse(strict.supports_true)
+
+    def test_end_of_day_flow_end_must_contain_the_event(self) -> None:
+        key = full_key()
+        key["community_id"] = "1:late"
+        key["local_flow_id"] = "184471"
+        key["flow_time"] = {
+            "start": "2026-12-14T23:59:59.000000Z",
+            "end": "2026-12-14T23:59:59.900000Z",
+        }
+        index = self.day_index(
+            community_id="1:late",
+            local_flow_id="184471",
+            flow_start="2026-12-14T23:59:58.000000Z",
+            flow_end="2026-12-14T23:59:59.500000Z",
+        )
+        resolution = resolve_evidence(key, event_id=EVENT_ID, index=index, now=NOW, evaluation_end=EVALUATION_END)
+        self.assertEqual("unresolved", resolution.status)
+        self.assertFalse(resolution.resolved)
+        self.assertFalse(resolution.supports_true)
+        ref = resolution.evidence_ref
+        assert ref is not None
+        self.assertFalse(ref["replayable"])
+        self.assertEqual("L_RECORD_ROTATED", ref["packet_span"]["locator_reason_code"])
+        self.assert_module_result_valid(dict(resolution.result))
+        self.assert_ref_valid(dict(ref))
+
+    def test_require_true_requires_evaluation_end_and_only_later_deadline_expires(self) -> None:
+        missing = resolve_evidence(full_key(), event_id=EVENT_ID, index=self.index, now=NOW, require_true=True)
+        self.assertEqual("unresolved", missing.status)
+        self.assertNotIn(EVIDENCE_EXPIRED, missing.reason_codes)
+        deadline = "2026-12-21T00:00:00.000000Z"
+        equal = resolve_evidence(
+            full_key(), event_id=EVENT_ID, index=self.index, now=NOW, evaluation_end=deadline, require_true=True
+        )
+        self.assertTrue(equal.resolved)
+        earlier = resolve_evidence(
+            full_key(),
+            event_id=EVENT_ID,
+            index=self.index,
+            now=NOW,
+            evaluation_end="2026-12-20T00:00:00.000000Z",
+            require_true=True,
+        )
+        self.assertTrue(earlier.resolved)
+        later = resolve_evidence(
+            full_key(),
+            event_id=EVENT_ID,
+            index=self.index,
+            now=NOW,
+            evaluation_end="2026-12-22T00:00:00.000000Z",
+            require_true=True,
+        )
+        self.assertEqual("unresolved", later.status)
+        self.assertIn(EVIDENCE_EXPIRED, later.reason_codes)
+        after_now = resolve_evidence(
+            full_key(),
+            event_id=EVENT_ID,
+            index=self.index,
+            now="2026-12-25T00:00:00.000000Z",
+            evaluation_end=EVALUATION_END,
+            require_true=True,
+        )
+        self.assertTrue(after_now.resolved)
+
+    def test_key_rejects_boolean_cid_seed(self) -> None:
+        key = full_key()
+        key["cid_seed"] = True
+        resolution = resolve_evidence(key, event_id=EVENT_ID, index=self.index, now=NOW)
+        self.assertFalse(resolution.resolved)
+        self.assertIn(EVIDENCE_UNRESOLVED, resolution.reason_codes)
+        self.assertIn("cid_seed", resolution.detail)
 
     def test_unmatched_expired_partial_and_missing_shard_fail_closed(self) -> None:
         unmatched = full_key()
@@ -199,7 +336,11 @@ class EvidenceResolverTests(unittest.TestCase):
         self.assertIn(EVIDENCE_UNRESOLVED, resolution.reason_codes)
 
     def test_true_gate_accepts_frozen_positive_event_and_rejects_weakened_variants(self) -> None:
-        event = member_json("fixtures/positive/event.json")
+        frozen = member_json("fixtures/positive/event.json")
+        self.assertIn("E_EVIDENCE_UNBOUND_REPLAY", {item.code for item in validate_true_evidence(frozen)})
+
+        event = copy.deepcopy(frozen)
+        event["evidence_ref"]["replay_command"] = "tcpreplay -i poc1 file:///evidence/pcap-1.pcapng"
         self.assertEqual((), validate_true_evidence(event))
         self.assertTrue(supports_true_evidence(event))
         assert_true_evidence(event)
@@ -214,6 +355,10 @@ class EvidenceResolverTests(unittest.TestCase):
         unbound["evidence_ref"]["replay_command"] = "tcpreplay evidence.pcapng"
         self.assertIn("E_EVIDENCE_UNBOUND_REPLAY", {item.code for item in validate_true_evidence(unbound)})
 
+        echoed = copy.deepcopy(event)
+        echoed["evidence_ref"]["replay_command"] = f"echo {PCAP_SHA}"
+        self.assertIn("E_EVIDENCE_UNBOUND_REPLAY", {item.code for item in validate_true_evidence(echoed)})
+
         no_offset = copy.deepcopy(event)
         no_offset["evidence_ref"]["packet_span"] = {
             "start_packet_no": None,
@@ -227,6 +372,15 @@ class EvidenceResolverTests(unittest.TestCase):
         missing = copy.deepcopy(event)
         missing["evidence_ref"] = None
         self.assertIn("E_EVIDENCE_NOT_RESOLVED", {item.code for item in validate_true_evidence(missing)})
+
+        no_key = copy.deepcopy(event)
+        del no_key["evidence_key"]
+        self.assertIn("E_EVIDENCE_PROJECTION", {item.code for item in validate_true_evidence(no_key)})
+
+        no_correlation = copy.deepcopy(event)
+        del no_correlation["correlation"]
+        self.assertIn("E_EVIDENCE_PROJECTION", {item.code for item in validate_true_evidence(no_correlation)})
+
         with self.assertRaises(EvidenceGateError):
             assert_true_evidence(not_replayable)
 
@@ -261,16 +415,32 @@ class EvidenceResolverTests(unittest.TestCase):
             resolve_evidence(wrong, event_id=EVENT_ID, index=self.index, now=NOW, correlation=correlation).resolved
         )
 
-    def test_replay_command_binds_exact_pcap_sha(self) -> None:
+    def test_replay_command_uses_real_tcpreplay_and_structured_binding(self) -> None:
+        evidence = {
+            "pcap_sha256": PCAP_SHA,
+            "pcap_uri": "file:///evidence/pcap-1.pcapng",
+            "interface": "m1-poc",
+        }
         command = build_replay_command(
             pcap_sha256=PCAP_SHA,
             pcap_uri="file:///evidence/pcap-1.pcapng",
             interface="m1-poc",
             packet_span={"start_packet_no": 100, "end_packet_no": 101, "packet_index": 100, "byte_offset": 6400},
         )
-        self.assertIn(PCAP_SHA, command)
-        self.assertIn("--start-packet=100", command)
-        self.assertIn("--end-packet=101", command)
+        self.assertEqual("tcpreplay -i m1-poc file:///evidence/pcap-1.pcapng", command)
+        self.assertTrue(replay_command_binds_evidence(command, evidence))
+        self.assertFalse(replay_command_binds_evidence(f"echo {PCAP_SHA}", evidence))
+        self.assertFalse(
+            replay_command_binds_evidence(
+                f"tcpreplay --pcap-sha256={PCAP_SHA} --pcap-uri={evidence['pcap_uri']} -i m1-poc", evidence
+            )
+        )
+        self.assertFalse(replay_command_binds_evidence("tcpreplay -i other file:///evidence/pcap-1.pcapng", evidence))
+        self.assertFalse(replay_command_binds_evidence("tcpreplay -i m1-poc file:///evidence/other.pcapng", evidence))
+        self.assertFalse(replay_command_binds_evidence("tcpreplay m1-poc file:///evidence/pcap-1.pcapng", evidence))
+        self.assertFalse(
+            replay_command_binds_evidence(command, {**evidence, "pcap_sha256": "0" * 64})
+        )
 
     def test_golden_resolutions_are_deterministic(self) -> None:
         full = resolve_evidence(full_key(), event_id=EVENT_ID, index=self.index, now=NOW, evaluation_end=EVALUATION_END)

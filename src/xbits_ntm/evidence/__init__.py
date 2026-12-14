@@ -3,7 +3,11 @@
 from .errors import EvidenceError, EvidenceGateError, EvidenceIndexError, EvidenceResolutionError
 from .index import SCHEMA_PATH, load_index, validate_index
 from .projection import project_evidence_key, validate_manifest_projection, validate_projection
-from .replay import assert_replay_command_binds_sha, build_replay_command, replay_command_binds_sha
+from .replay import (
+    assert_replay_command_binds_evidence,
+    build_replay_command,
+    replay_command_binds_evidence,
+)
 from .resolver import (
     EVIDENCE_EXPIRED,
     EVIDENCE_UNRESOLVED,
@@ -26,13 +30,13 @@ __all__ = [
     "EvidenceResolutionError",
     "EvidenceViolation",
     "SCHEMA_PATH",
-    "assert_replay_command_binds_sha",
+    "assert_replay_command_binds_evidence",
     "assert_true_evidence",
     "build_replay_command",
     "load_index",
     "parse_utc_microseconds",
     "project_evidence_key",
-    "replay_command_binds_sha",
+    "replay_command_binds_evidence",
     "resolve_evidence",
     "resolve_from_path",
     "supports_true_evidence",

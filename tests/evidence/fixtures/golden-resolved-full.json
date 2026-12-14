@@ -22,7 +22,7 @@
     "pcap_uri": "file:///evidence/pcap-1.pcapng",
     "produced_by": "recorder",
     "recorder_instance_id": "recorder-offline-1",
-    "replay_command": "tcpreplay -i m1-poc --pcap-sha256=99bab35b8dfbdb8457c4defce813cb2814b2f16a5bce815e4b4968abf5f5b464 --pcap-uri=file:///evidence/pcap-1.pcapng --start-packet=100 --end-packet=101",
+    "replay_command": "tcpreplay -i m1-poc file:///evidence/pcap-1.pcapng",
     "replayable": true,
     "retention_deadline": "2026-12-21T00:00:00.000000Z",
     "run_marker": "offline-m1-20261214"

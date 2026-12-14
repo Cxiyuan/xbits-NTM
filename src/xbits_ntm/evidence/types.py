@@ -5,6 +5,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Mapping
 
+from .replay import replay_command_binds_evidence
+
 
 @dataclass(frozen=True)
 class EvidenceViolation:
@@ -45,10 +47,7 @@ class EvidenceResolution:
         if ref.get("produced_by") != "recorder" or ref.get("replayable") is not True:
             return False
         command = ref.get("replay_command")
-        digest = ref.get("pcap_sha256")
-        if not isinstance(command, str) or not isinstance(digest, str):
-            return False
-        if digest not in command and "{pcap_sha256}" not in command:
+        if not replay_command_binds_evidence(command, ref):
             return False
         span = ref.get("packet_span")
         if not isinstance(span, Mapping):

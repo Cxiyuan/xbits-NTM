@@ -9,7 +9,7 @@ from typing import Any, Mapping
 from .errors import EvidenceGateError, EvidenceIndexError, EvidenceResolutionError
 from .index import load_index, validate_index
 from .projection import validate_projection
-from .replay import build_replay_command, replay_command_binds_sha
+from .replay import build_replay_command, replay_command_binds_evidence
 from .timeutil import parse_utc_microseconds, utc_microseconds
 from .types import EvidenceResolution, EvidenceViolation, _has_offset
 
@@ -50,7 +50,7 @@ def _validate_key(key: Mapping[str, Any]) -> None:
     community_id = key["community_id"]
     if community_id is not None and (not isinstance(community_id, str) or COMMUNITY_ID_RE.fullmatch(community_id) is None):
         raise EvidenceResolutionError("evidence key community_id is not a canonical Community ID v1 string")
-    if not isinstance(key["cid_seed"], int) or not 0 <= key["cid_seed"] <= 65535:
+    if not isinstance(key["cid_seed"], int) or isinstance(key["cid_seed"], bool) or not 0 <= key["cid_seed"] <= 65535:
         raise EvidenceResolutionError("evidence key cid_seed is outside 0..65535")
     if key["direction"] not in DIRECTIONS:
         raise EvidenceResolutionError("evidence key direction is invalid")
@@ -133,6 +133,77 @@ def _deadline_ok(deadline: str, now: str, evaluation_end: str | None) -> bool:
     return True
 
 
+def _expired(deadline: str, now: str, evaluation_end: str | None, require_true: bool) -> bool:
+    if require_true:
+        return evaluation_end is not None and parse_utc_microseconds(evaluation_end) > parse_utc_microseconds(deadline)
+    return not _deadline_ok(deadline, now, evaluation_end)
+
+
+def _build_evidence_ref(
+    key: Mapping[str, Any],
+    index: Mapping[str, Any],
+    shard: Mapping[str, Any],
+    *,
+    span: Mapping[str, Any],
+    replayable: bool,
+    replay_command: str | None,
+) -> dict[str, Any]:
+    return {
+        "recorder_instance_id": index["recorder_instance_id"],
+        "pcap_id": shard["pcap_id"],
+        "pcap_uri": shard["pcap_uri"],
+        "pcap_sha256": shard["pcap_sha256"],
+        "interface": shard["interface"],
+        "filter_revision": shard["filter_revision"],
+        "pcap_shard_seq": shard["pcap_shard_seq"],
+        "run_marker": key["run_marker"],
+        "capture_window": {
+            "start": shard["capture_window"]["start"],
+            "end": shard["capture_window"]["end"],
+        },
+        "packet_span": dict(span),
+        "community_id": key["community_id"],
+        "cid_seed": key["cid_seed"],
+        "retention_deadline": shard["retention_deadline"],
+        "replayable": replayable,
+        "replay_command": replay_command,
+        "produced_by": "recorder",
+    }
+
+
+def _coverage_failure(
+    key: Mapping[str, Any],
+    event_id: str,
+    *,
+    index: Mapping[str, Any],
+    shard: Mapping[str, Any],
+    flow: Mapping[str, Any],
+    locator: str,
+    detail: str,
+) -> EvidenceResolution:
+    try:
+        span = _normalized_span(flow["packet_span"])
+    except (EvidenceResolutionError, KeyError):
+        return _failure(key, event_id, EVIDENCE_UNRESOLVED, f"{detail}; replayable=false; {locator}")
+    if not _has_offset(span) and locator not in WINDOW_LOCATOR_CODES:
+        return _failure(key, event_id, EVIDENCE_UNRESOLVED, f"{detail}; replayable=false; {locator}")
+    span["locator_reason_code"] = locator
+    evidence_ref = _build_evidence_ref(key, index, shard, span=span, replayable=False, replay_command=None)
+    result = {
+        "run_marker": key["run_marker"],
+        "event_id": event_id,
+        "evidence_status": "unresolved",
+        "reason_codes": [EVIDENCE_UNRESOLVED],
+        "evidence_ref": None,
+    }
+    return EvidenceResolution(
+        result=result,
+        evidence_ref=evidence_ref,
+        detail=f"{detail}; replayable=false; {locator}",
+        matched_flow=flow,
+    )
+
+
 def resolve_evidence(
     key: Mapping[str, Any],
     *,
@@ -169,17 +240,23 @@ def resolve_evidence(
         evaluation_end = utc_microseconds(evaluation_end) if evaluation_end is not None else None
     except ValueError as exc:
         return _failure(key, event_id, EVIDENCE_UNRESOLVED, str(exc))
-    if not _deadline_ok(index["retention_deadline"], now, evaluation_end):
+    if require_true and evaluation_end is None:
+        return _failure(key, event_id, EVIDENCE_UNRESOLVED, "require_true requires evaluation_end")
+    if _expired(index["retention_deadline"], now, evaluation_end, require_true):
         return _failure(key, event_id, EVIDENCE_EXPIRED, "recorder index retention deadline is expired")
 
     candidates = [flow for flow in index.get("flows", []) if _flow_matches(flow, key)]
     if not candidates:
         return _failure(key, event_id, EVIDENCE_UNRESOLVED, "no recorder flow matches the evidence key")
     exact = [flow for flow in candidates if _contains(flow, key)]
+    if len(exact) > 1:
+        return _failure(key, event_id, EVIDENCE_UNRESOLVED, "recorder index match is ambiguous")
     if len(exact) == 1:
         flow = exact[0]
+        covered = True
     elif len(candidates) == 1:
         flow = candidates[0]
+        covered = False
     else:
         return _failure(key, event_id, EVIDENCE_UNRESOLVED, "recorder index match is ambiguous")
 
@@ -193,17 +270,41 @@ def resolve_evidence(
     shard = shards[0]
     if shard.get("index_status") != "complete":
         return _failure(key, event_id, EVIDENCE_UNRESOLVED, "matched recorder shard index is partial")
-    if not _deadline_ok(shard["retention_deadline"], now, evaluation_end):
+    if _expired(shard["retention_deadline"], now, evaluation_end, require_true):
         return _failure(key, event_id, EVIDENCE_EXPIRED, "matched recorder shard retention deadline is expired")
     try:
         capture_start = parse_utc_microseconds(shard["capture_window"]["start"])
         capture_end = parse_utc_microseconds(shard["capture_window"]["end"])
         flow_start = parse_utc_microseconds(flow["flow_time"]["start"])
         flow_end = parse_utc_microseconds(flow["flow_time"]["end"])
+        key_start = parse_utc_microseconds(key["flow_time"]["start"])
+        key_end = parse_utc_microseconds(key["flow_time"]["end"])
     except (KeyError, TypeError, ValueError) as exc:
         return _failure(key, event_id, EVIDENCE_UNRESOLVED, f"recorder shard/flow time is invalid: {exc}")
     if not (capture_start <= flow_start <= flow_end <= capture_end):
         return _failure(key, event_id, EVIDENCE_UNRESOLVED, "matched flow_time is outside the recorder capture window")
+    if not covered:
+        locator = "L_RECORD_STARTED_MIDWAY" if flow_start > key_start else "L_RECORD_ROTATED"
+        return _coverage_failure(
+            key,
+            event_id,
+            index=index,
+            shard=shard,
+            flow=flow,
+            locator=locator,
+            detail="recorder flow coverage does not fully contain the event window",
+        )
+    if not (capture_start <= key_start and key_end <= capture_end):
+        locator = "L_RECORD_STARTED_MIDWAY" if capture_start > key_start else "L_RECORD_ROTATED"
+        return _coverage_failure(
+            key,
+            event_id,
+            index=index,
+            shard=shard,
+            flow=flow,
+            locator=locator,
+            detail="recorder capture window does not fully contain the event window",
+        )
 
     try:
         span = _normalized_span(flow["packet_span"])
@@ -213,10 +314,8 @@ def resolve_evidence(
         span["locator_reason_code"] = None
         replayable = True
         replay_command = build_replay_command(
-            pcap_sha256=shard["pcap_sha256"],
             pcap_uri=shard["pcap_uri"],
             interface=shard["interface"],
-            packet_span=span,
         )
     else:
         locator = span.get("locator_reason_code")
@@ -232,27 +331,9 @@ def resolve_evidence(
         replayable = False
         replay_command = None
 
-    evidence_ref = {
-        "recorder_instance_id": index["recorder_instance_id"],
-        "pcap_id": shard["pcap_id"],
-        "pcap_uri": shard["pcap_uri"],
-        "pcap_sha256": shard["pcap_sha256"],
-        "interface": shard["interface"],
-        "filter_revision": shard["filter_revision"],
-        "pcap_shard_seq": shard["pcap_shard_seq"],
-        "run_marker": key["run_marker"],
-        "capture_window": {
-            "start": shard["capture_window"]["start"],
-            "end": shard["capture_window"]["end"],
-        },
-        "packet_span": span,
-        "community_id": key["community_id"],
-        "cid_seed": key["cid_seed"],
-        "retention_deadline": shard["retention_deadline"],
-        "replayable": replayable,
-        "replay_command": replay_command,
-        "produced_by": "recorder",
-    }
+    evidence_ref = _build_evidence_ref(
+        key, index, shard, span=span, replayable=replayable, replay_command=replay_command
+    )
     result = {
         "run_marker": key["run_marker"],
         "event_id": event_id,
@@ -303,6 +384,10 @@ def validate_true_evidence(event: Mapping[str, Any]) -> tuple[EvidenceViolation,
     violations: list[EvidenceViolation] = []
     health = event.get("health")
     evidence = event.get("evidence_ref")
+    if not isinstance(event.get("evidence_key"), Mapping):
+        violations.append(EvidenceViolation("E_EVIDENCE_PROJECTION", "TRUE finding has no evidence_key"))
+    if not isinstance(event.get("correlation"), Mapping):
+        violations.append(EvidenceViolation("E_EVIDENCE_PROJECTION", "TRUE finding has no correlation"))
     if not isinstance(health, Mapping) or health.get("evidence_status") != "resolved":
         violations.append(EvidenceViolation("E_EVIDENCE_NOT_RESOLVED", "TRUE finding requires resolved evidence_status"))
     if not isinstance(evidence, Mapping):
@@ -314,8 +399,13 @@ def validate_true_evidence(event: Mapping[str, Any]) -> tuple[EvidenceViolation,
         violations.append(EvidenceViolation("E_EVIDENCE_NOT_REPLAYABLE", "TRUE finding requires replayable evidence"))
     digest = evidence.get("pcap_sha256")
     command = evidence.get("replay_command")
-    if not isinstance(digest, str) or not replay_command_binds_sha(command, digest):
-        violations.append(EvidenceViolation("E_EVIDENCE_UNBOUND_REPLAY", "replay_command does not bind pcap_sha256"))
+    if not isinstance(digest, str) or not replay_command_binds_evidence(command, evidence):
+        violations.append(
+            EvidenceViolation(
+                "E_EVIDENCE_UNBOUND_REPLAY",
+                "replay_command is not a real tcpreplay command bound to the exact pcap_sha256/pcap_uri/interface",
+            )
+        )
     span = evidence.get("packet_span")
     if not isinstance(span, Mapping) or not _has_offset(span):
         violations.append(EvidenceViolation("E_EVIDENCE_NO_OFFSET", "TRUE finding requires a packet or byte offset"))
