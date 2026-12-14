@@ -142,7 +142,7 @@
         "rule_set_id": "etopen-test"
       },
       "raw_ref": {
-        "byte_offset": 748,
+        "byte_offset": 779,
         "raw_sha256": "0169ad1c0a9b58f6a70936b55ff8670d1fe71c9adabcd5bbdbda0dab5b33a895",
         "record_line": 2,
         "rotation_id": null,
@@ -167,7 +167,7 @@
         "cid_split": "unknown",
         "community_id": "1:AAAAAAAAAAAAAAAAAAAAAAAAAAA=",
         "community_id_source": "suricata_native",
-        "direction": "unknown",
+        "direction": "client_to_server",
         "instance_id": "suricata-1",
         "level": "L1",
         "level_reason": "community_id_match",
@@ -187,7 +187,7 @@
       "evidence_key": {
         "cid_seed": 4919,
         "community_id": "1:AAAAAAAAAAAAAAAAAAAAAAAAAAA=",
-        "direction": "unknown",
+        "direction": "client_to_server",
         "flow_time": {
           "end": "2026-12-14T00:00:00.000002Z",
           "start": "2026-12-14T00:00:00.000001Z"
@@ -313,7 +313,7 @@
       },
       "raw_ref": {
         "byte_offset": 0,
-        "raw_sha256": "7f9d6a3c56280f8dcd9d786e3a6492f888004a27a1cf7e3e6e7c86f732a476b1",
+        "raw_sha256": "9b4c0019d48ae0ebee30c71cb1aa5cbcb4cd288653d1cde5636cda4ece8f577f",
         "record_line": 1,
         "rotation_id": null,
         "rotation_state": "not_rotated",
@@ -326,7 +326,7 @@
         "cid_split": "unknown",
         "community_id": null,
         "community_id_source": "suricata_native",
-        "direction": "unknown",
+        "direction": "client_to_server",
         "instance_id": "suricata-1",
         "level": "L2",
         "level_reason": "tuple_time_overlap",
@@ -346,7 +346,7 @@
       "evidence_key": {
         "cid_seed": 4919,
         "community_id": null,
-        "direction": "unknown",
+        "direction": "client_to_server",
         "flow_time": {
           "end": "2026-12-14T00:00:03.000003Z",
           "start": "2026-12-14T00:00:03.000003Z"
@@ -401,8 +401,8 @@
         }
       },
       "raw_ref": {
-        "byte_offset": 1577,
-        "raw_sha256": "88b0fe852e455c5a702d0a196cb6f15a8693945ceebfef6124610a12d419d3ae",
+        "byte_offset": 1608,
+        "raw_sha256": "c439b502f4c5d059272f853d375dc7b8368231968ca517024007115b141255e1",
         "record_line": 4,
         "rotation_id": null,
         "rotation_state": "not_rotated",

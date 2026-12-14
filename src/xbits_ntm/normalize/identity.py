@@ -152,6 +152,8 @@ def normalize_correlation(
     raw_cid = raw["community_id"]
     issues: list[str] = []
     community_id = raw_cid if canonical_community_id(raw_cid) else None
+    if community_id is None:
+        cid_split = "unknown"
     if raw_cid is not None and community_id is None:
         issues.append(f"{E_CID_UNRESOLVED}: community_id is not canonical Community ID v1")
     if community_id is not None and tuple_value is None:

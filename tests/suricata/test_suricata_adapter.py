@@ -134,6 +134,31 @@ class SuricataAdapterTests(unittest.TestCase):
         self.assertEqual("mapping", result.parse_failures[0].kind)
         self.assertIn("no loaded rule identity", result.parse_failures[0].message)
 
+    def test_alert_without_explicit_direction_is_a_mapping_failure(self) -> None:
+        eve = {
+            "timestamp": "2026-12-14T00:00:00.000003+0000",
+            "flow_id": 184474,
+            "event_type": "alert",
+            "src_ip": "192.0.2.4",
+            "src_port": 1234,
+            "dest_ip": "198.51.100.4",
+            "dest_port": 443,
+            "proto": "TCP",
+            "community_id": CID_TEST,
+            "alert": {"signature_id": 2000001, "rev": 3},
+        }
+        result = self.adapter().map_eve_text(
+            json.dumps(eve) + "\n", source="missing-direction.jsonl"
+        )
+        self.assertEqual((), result.signature_hits)
+        self.assertEqual(0, result.ignored_lines)
+        self.assertEqual(1, result.total_lines)
+        self.assertEqual(1, len(result.parse_failures))
+        failure = result.parse_failures[0]
+        self.assertEqual((1, "mapping"), (failure.line_no, failure.kind))
+        self.assertIn("alert direction must be", failure.message)
+        self.assertEqual([], result.as_dict()["signature_hits"])
+
     def test_schema_invalid_alert_draft_is_a_mapping_failure(self) -> None:
         eve = {
             "timestamp": "2026-12-14T00:00:00.000003+0000",
@@ -145,6 +170,7 @@ class SuricataAdapterTests(unittest.TestCase):
             "dest_port": 443,
             "proto": "TCP",
             "community_id": CID_BADIP,
+            "direction": "client_to_server",
             "alert": {"signature_id": 2000001, "rev": 3},
         }
         result = self.adapter().map_eve_text(json.dumps(eve) + "\n", source="invalid-src-ip.jsonl")
@@ -188,6 +214,7 @@ class SuricataAdapterTests(unittest.TestCase):
             "dest_port": 443,
             "proto": "TCP",
             "community_id": CID_DROP,
+            "direction": "client_to_server",
             "alert": {"signature_id": 2000002, "rev": 1, "signature": "ET TEST drop"},
         }
         result = self.adapter().map_eve_text(json.dumps(eve) + "\n", source="drop-eve.jsonl")

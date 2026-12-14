@@ -16,6 +16,7 @@ from xbits_ntm.normalize import (
     E_EVIDENCE_PROJECTION,
     E_FIELD_UNKNOWN,
     Normalizer,
+    normalize_correlation,
     session_fact_to_draft,
 )
 from xbits_ntm.ndpi.mapping import build_fact_draft
@@ -420,6 +421,8 @@ class NormalizerTests(unittest.TestCase):
 
     def test_unknown_direction_single_true_fact_is_rejected_at_l3(self) -> None:
         draft = signature_draft()
+        draft["correlation"]["direction"] = "unknown"
+        draft["evidence_key"]["direction"] = "unknown"
         finding = self.normalizer.build_signature_finding(draft)
         _, resolution = self._true_resolution(draft)
         batch = self.normalizer.normalize_batch(
@@ -504,6 +507,37 @@ class NormalizerTests(unittest.TestCase):
         self.assert_valid(event)
         self.assertEqual("cross_domain", event["correlation"]["cid_split"])
         self.assertIsNotNone(event["evidence_ref"])
+
+    def test_missing_cid_forces_cid_split_unknown_even_with_resolved_evidence(self) -> None:
+        draft = observation_draft()
+        draft["correlation"]["community_id"] = None
+        draft["correlation"]["cid_split"] = "cross_domain"
+        draft["correlation"]["level"] = "L2"
+        draft["correlation"]["level_reason"] = "tuple_time_overlap"
+        draft["correlation"]["time_delta_ms"] = 0
+        draft["evidence_key"]["community_id"] = None
+        _, resolution = self._true_resolution(draft)
+        event = self.normalizer.normalize_draft(draft, evidence=resolution)
+        self.assert_valid(event)
+        self.assertIsNone(event["correlation"]["community_id"])
+        self.assertEqual("unknown", event["correlation"]["cid_split"])
+        self.assertIsNotNone(event["evidence_ref"])
+
+    def test_noncanonical_cid_also_forces_cid_split_unknown(self) -> None:
+        raw = copy.deepcopy(observation_draft()["correlation"])
+        raw["community_id"] = "1:example"
+        raw["cid_split"] = "cross_domain"
+        raw["level"] = "L2"
+        correlation, issues = normalize_correlation(
+            raw,
+            engine="suricata",
+            producer_instance_id="suricata-1",
+            run_seed=CID_SEED,
+        )
+        self.assertIsNone(correlation["community_id"])
+        self.assertEqual("unknown", correlation["cid_split"])
+        self.assertEqual("L3", correlation["level"])
+        self.assertTrue(any("not canonical Community ID v1" in issue for issue in issues))
 
     def test_compatible_source_fills_only_when_authority_is_unavailable(self) -> None:
         suricata = observation_draft()
