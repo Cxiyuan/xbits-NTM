@@ -55,6 +55,13 @@ export type RecordingStatus = Omit<
   artifact?: RecordingArtifactStatus | null;
 };
 
+export type FilterRule = components['schemas']['FilterRule'];
+export interface FilterSpec {
+  readonly interface?: string;
+  readonly rules: FilterRule[];
+}
+export type FilterDetail = FilterStatus & { readonly spec: FilterSpec };
+
 export type RecordingManifest = components['schemas']['RecordingManifest'];
 export type Metrics = components['schemas']['Metrics'];
 export type ResourceSample = components['schemas']['ResourceSample'];
@@ -89,3 +96,11 @@ export const API_PATHS = Object.freeze({
 } as const);
 
 export type ApiPath = (typeof API_PATHS)[keyof typeof API_PATHS];
+
+export function filterDetailPath(filterId: string): string {
+  return `/v1/filters/${encodeURIComponent(filterId)}`;
+}
+
+export function feedRestartPath(feedId: string): string {
+  return `/v1/feeds/${encodeURIComponent(feedId)}/restart`;
+}

@@ -133,8 +133,7 @@ export function MetricsPage() {
 
   return (
     <PageLayout
-      title="指标"
-      description="当前指标快照：采集计数、丢包、完整性、连续性与资源采样。"
+      title="指标诊断"
     >
       <QueryStatus query={metrics} showError={metrics.data === undefined} />
 

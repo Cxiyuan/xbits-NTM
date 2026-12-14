@@ -1,11 +1,20 @@
+import { Button, Message } from '@arco-design/web-react';
+import { createContext, useCallback, useContext, useState } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
 import { DataTable, type DataTableColumn } from '../components/DataTable';
+import { ConfirmAction } from '../components/ConfirmAction';
 import { FanoutStatusBadge, isFanoutConflict } from '../components/FanoutStatusBadge';
 import { FeedStateBadge, isFeedState } from '../components/FeedStateBadge';
 import { PageLayout, PageSection } from '../components/PageLayout';
 import { QueryStatus } from '../components/QueryStatus';
 import { UnknownValue } from '../components/UnknownValue';
+import { WriteErrorBanner } from '../components/WriteErrorBanner';
 import { useFeeds } from '../api/queries';
-import type { FeedStatus } from '../api/types';
+import { feedRestartPath, type FeedList, type FeedStatus } from '../api/types';
+import {
+  useWriteSubmission,
+  type WriteSubmissionCallbacks,
+} from '../api/useWriteSubmission';
 import { UNKNOWN_LABEL, formatTimestamp } from '../format';
 
 function textOrUnknown(value: string | null | undefined): string {
@@ -36,6 +45,37 @@ function FailureCell({ feed }: { readonly feed: FeedStatus }) {
     <>
       {textOrUnknown(feed.failure.code)}: {textOrUnknown(feed.failure.message)}
     </>
+  );
+}
+
+interface FeedActionContextValue {
+  readonly restartingFeedId: string | null;
+  readonly onRestart: (feed: FeedStatus) => Promise<void>;
+}
+
+const FeedActionContext = createContext<FeedActionContextValue>({
+  restartingFeedId: null,
+  onRestart: async () => undefined,
+});
+
+function RestartActionCell({ feed }: { readonly feed: FeedStatus }) {
+  const { restartingFeedId, onRestart } = useContext(FeedActionContext);
+  const loading = restartingFeedId === feed.feed_id;
+  return (
+    <ConfirmAction
+      title={`重启 ${feed.feed_id}？`}
+      okText="重启"
+      cancelText="取消"
+      onConfirm={() => onRestart(feed)}
+    >
+      <Button
+        size="small"
+        loading={loading}
+        data-testid={`restart-feed-${feed.feed_id}`}
+      >
+        重启
+      </Button>
+    </ConfirmAction>
   );
 }
 
@@ -132,6 +172,13 @@ export const FEED_COLUMNS: DataTableColumn<FeedStatus>[] = [
     width: 280,
     render: (_value, feed) => <FailureCell feed={feed} />,
   },
+  {
+    key: 'actions',
+    title: '操作',
+    width: 100,
+    fixed: 'right',
+    render: (_value, feed) => <RestartActionCell feed={feed} />,
+  },
 ];
 
 export const FEED_TABLE_WIDTH = FEED_COLUMNS.reduce(
@@ -143,6 +190,69 @@ export const FEED_TABLE_SCROLL = { x: FEED_TABLE_WIDTH, y: 480 } as const;
 
 export function FeedsPage() {
   const feeds = useFeeds();
+  const queryClient = useQueryClient();
+  const write = useWriteSubmission<FeedStatus>();
+  const [restartingFeedId, setRestartingFeedId] = useState<string | null>(null);
+
+  const refreshFeeds = useCallback(
+    (): Promise<void> =>
+      queryClient.invalidateQueries({ queryKey: ['feeds'] }).then(() => undefined),
+    [queryClient],
+  );
+
+  const applyAccepted = useCallback(
+    async (status: FeedStatus): Promise<void> => {
+      queryClient.setQueryData<FeedList>(['feeds'], (current) => {
+        if (current === undefined) {
+          return current;
+        }
+        return {
+          ...current,
+          items: current.items.map((item) =>
+            item.feed_id === status.feed_id ? status : item,
+          ),
+        };
+      });
+      await refreshFeeds();
+      Message.success(`已受理重启 ${status.feed_id}`);
+    },
+    [queryClient, refreshFeeds],
+  );
+
+  const buildCallbacks = useCallback(
+    (): WriteSubmissionCallbacks<FeedStatus> => ({
+      onSuccess: async (status) => {
+        setRestartingFeedId(null);
+        await applyAccepted(status);
+      },
+      onError: async (_error, info) => {
+        setRestartingFeedId(null);
+        if (info.refresh) {
+          await refreshFeeds();
+        }
+      },
+    }),
+    [applyAccepted, refreshFeeds],
+  );
+
+  const onRestart = useCallback(
+    async (feed: FeedStatus): Promise<void> => {
+      if (write.state.status === 'submitting') {
+        return;
+      }
+      setRestartingFeedId(feed.feed_id);
+      await write.submit(
+        { method: 'POST', path: feedRestartPath(feed.feed_id) },
+        buildCallbacks(),
+      );
+    },
+    [buildCallbacks, write],
+  );
+
+  const handleRetry = useCallback((): void => {
+    void write.retry(buildCallbacks());
+  }, [buildCallbacks, write]);
+
   const items = Array.isArray(feeds.data?.items) ? feeds.data.items : [];
   const attention = items.filter(
     (feed) =>
@@ -150,13 +260,31 @@ export function FeedsPage() {
       feed.state === 'FAILED' ||
       (feed.state !== 'READY' && !isFeedState(feed.state)),
   );
+  const errorInfo = write.state.errorInfo;
+  const shownError =
+    errorInfo === null
+      ? null
+      : errorInfo.kind === 'conflict'
+        ? { ...errorInfo, title: '重启已在进行中', message: '重启已在进行中' }
+        : errorInfo;
 
   return (
     <PageLayout
-      title="Feeds"
-      description="各 feed 的引擎、队列、丢包与 fanout 状态。"
+      title="引擎与 Feed"
     >
       <QueryStatus query={feeds} showError={feeds.data === undefined} />
+
+      {shownError === null ? null : (
+        <WriteErrorBanner
+          info={shownError}
+          feature="重启 Feed"
+          testId="feed-write-error"
+          retrying={write.state.status === 'submitting'}
+          onRetry={
+            shownError.retryableSameKey ? handleRetry : undefined
+          }
+        />
+      )}
 
       {attention.length === 0 ? null : (
         <div
@@ -176,16 +304,20 @@ export function FeedsPage() {
       )}
 
       <PageSection title="Feed 状态">
-        <DataTable<FeedStatus>
-          rowKey="feed_id"
-          columns={FEED_COLUMNS}
-          data={items}
-          loading={feeds.isLoading}
-          error={feeds.data === undefined ? feeds.error : null}
-          empty="当前没有 feed"
-          virtualized
-          scroll={FEED_TABLE_SCROLL}
-        />
+        <FeedActionContext.Provider
+          value={{ restartingFeedId, onRestart }}
+        >
+          <DataTable<FeedStatus>
+            rowKey="feed_id"
+            columns={FEED_COLUMNS}
+            data={items}
+            loading={feeds.isLoading}
+            error={feeds.data === undefined ? feeds.error : null}
+            empty="当前没有 feed"
+            virtualized
+            scroll={FEED_TABLE_SCROLL}
+          />
+        </FeedActionContext.Provider>
       </PageSection>
     </PageLayout>
   );

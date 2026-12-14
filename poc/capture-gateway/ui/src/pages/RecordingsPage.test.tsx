@@ -84,9 +84,14 @@ describe('RecordingsPage', () => {
     expect(screen.queryAllByRole('checkbox')).toHaveLength(0);
 
     const calls = vi.mocked(fetch).mock.calls;
-    expect(calls.length).toBeGreaterThan(0);
+    const recordingCalls = calls.filter(
+      ([input]) => String(input) === '/v1/recordings',
+    );
+    expect(recordingCalls.length).toBeGreaterThan(0);
     for (const [input, init] of calls) {
-      expect(String(input)).toBe('/v1/recordings');
+      expect(String(input)).toMatch(
+        /^\/v1\/(recordings|capture|config\/(applied|desired))$/,
+      );
       expect(init?.method).toBe('GET');
     }
   });
@@ -248,32 +253,34 @@ describe('RecordingsPage', () => {
   });
 
   it('keeps the last data visible through a failed poll and recovers after STALE', async () => {
-    const fetchMock = vi
-      .fn()
-      .mockResolvedValueOnce(
-        jsonResponse(
-          200,
-          recordingListFixture([
-            recordingStatusFixture({ id: 'rec-a', state: 'ACTIVE' }),
-          ]),
-        ),
-      )
-      .mockResolvedValueOnce(
-        errorResponse(503, 'SERVICE_UNAVAILABLE', 'recordings unavailable'),
-      )
-      .mockResolvedValueOnce(
-        jsonResponse(
-          200,
-          recordingListFixture([
-            recordingStatusFixture({
-              id: 'rec-a',
-              state: 'FAILED',
-              error: 'recorder failed',
-            }),
-          ]),
-        ),
-      );
-    vi.stubGlobal('fetch', fetchMock);
+    const responses = [
+      jsonResponse(
+        200,
+        recordingListFixture([
+          recordingStatusFixture({ id: 'rec-a', state: 'ACTIVE' }),
+        ]),
+      ),
+      errorResponse(503, 'SERVICE_UNAVAILABLE', 'recordings unavailable'),
+      jsonResponse(
+        200,
+        recordingListFixture([
+          recordingStatusFixture({
+            id: 'rec-a',
+            state: 'FAILED',
+            error: 'recorder failed',
+          }),
+        ]),
+      ),
+    ];
+    stubApi({
+      '/v1/recordings': () => {
+        const next = responses.shift();
+        if (next === undefined) {
+          throw new Error('unexpected extra /v1/recordings request');
+        }
+        return next;
+      },
+    });
     const { queryClient } = renderApp('/recordings');
 
     await waitFor(() => {
@@ -281,13 +288,13 @@ describe('RecordingsPage', () => {
     });
     await queryClient.refetchQueries({ queryKey: ['recordings'] });
 
-    expect(await screen.findByText(/数据可能已过期/)).toBeVisible();
-    expect(screen.getByText(/最后成功刷新/)).toBeVisible();
+    expect(await screen.findByText(/数据过期 · 最后成功/)).toBeVisible();
+    expect(screen.getAllByText(/最后成功/).length).toBeGreaterThan(0);
     expect(rowFor('rec-a')).toBeVisible();
 
     await queryClient.refetchQueries({ queryKey: ['recordings'] });
     await waitFor(() => {
-      expect(screen.queryByText(/数据可能已过期/)).not.toBeInTheDocument();
+      expect(screen.queryByText(/数据过期/)).not.toBeInTheDocument();
     });
     const recovered = rowFor('rec-a');
     expect(within(recovered).getByText('FAILED', { selector: '.state-badge' })).toHaveAttribute(

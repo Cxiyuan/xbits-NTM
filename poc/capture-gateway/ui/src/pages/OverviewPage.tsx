@@ -212,7 +212,6 @@ export function OverviewPage() {
   return (
     <PageLayout
       title="总览"
-      description="服务与采集概况。"
     >
       <PageSection title="服务状态">
         <QueryStatus query={captureSnapshot} />

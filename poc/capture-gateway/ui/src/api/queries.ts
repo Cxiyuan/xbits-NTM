@@ -2,17 +2,31 @@ import { POLL_INTERVAL_MS, recordingsRefetchIntervalMs } from '../polling';
 import { isActiveRecordingState } from '../recording';
 import {
   API_PATHS,
+  filterDetailPath,
   type AppliedConfig,
   type Capabilities,
   type CaptureSnapshot,
   type DesiredConfig,
   type FeedList,
+  type FilterDetail,
   type FilterList,
   type Metrics,
   type RecordingList,
   type RecordingStatus,
 } from './types';
 import { usePollingQuery, type PollingQueryResult } from './usePollingQuery';
+import { apiClient } from '../auth/session';
+
+export function filterDetailQueryKey(filterId: string) {
+  return ['filters', filterId] as const;
+}
+
+/** Fetch a fresh FilterDetail for the editor; callers pass a fresh stale cache intent. */
+export function fetchFilterDetail(filterId: string, signal?: AbortSignal): Promise<FilterDetail> {
+  return apiClient.request<FilterDetail>(filterDetailPath(filterId), {
+    ...(signal === undefined ? {} : { signal }),
+  });
+}
 
 export function hasActiveRecordings(data: RecordingList | undefined): boolean {
   if (data === undefined || !Array.isArray(data.items)) {

@@ -319,6 +319,198 @@ function recordingsPayload() {
   };
 }
 
+function capturePayload() {
+  return {
+    schema_version: 1,
+    generated_at: '2026-12-14T10:00:00Z',
+    service: {
+      version: '0.3.4',
+      commit: 'abcdef0123456789',
+      state: 'RUNNING',
+      ready: true,
+    },
+    capture: {
+      source: 'af_packet',
+      state: 'RUNNING',
+      offered_source: 'unavailable',
+      interface: 'eth0',
+      ring_mib: 256,
+      fanout_profile: 'real',
+      requested_profile: '16p',
+      effective_profile: '16p',
+      started_at: '2026-12-14T09:00:00Z',
+    },
+    config_revision: 1,
+  };
+}
+
+function capabilitiesPayload() {
+  return {
+    schema_version: 1,
+    sources: [
+      {
+        name: 'af_packet',
+        kind: 'live',
+        available: true,
+        packet_format: 'raw',
+      },
+      {
+        name: 'pcap',
+        kind: 'replay',
+        available: true,
+        packet_format: 'pcap',
+      },
+    ],
+    fanout: {
+      mechanism: 'Linux PACKET_FANOUT',
+      per_engine_socket: true,
+      cross_engine_fanout: false,
+    },
+    filter: {
+      version: 'filter/v1',
+      raw_bpf_external_api: false,
+      protocols: ['tcp', 'udp'],
+      directions: ['forward', 'bidirectional'],
+    },
+    recording: {
+      format: 'pcapng',
+      available: false,
+      reason: 'recorder writer not built',
+    },
+    metrics: {
+      unknown_representation: 'null',
+    },
+    kafka: {
+      capture_metrics_only: true,
+      raw_packets: false,
+      business_events: false,
+    },
+    ui: {
+      embedded: true,
+      static_base_path: '/ui/',
+      session_auth: true,
+      csrf: true,
+      strict_csp: true,
+    },
+    bounded_logs: true,
+  };
+}
+
+function appliedConfigPayload() {
+  const hash = `sha256:${'a'.repeat(64)}`;
+  return {
+    schema_version: 1,
+    config_revision: 1,
+    desired_revision: 1,
+    applied_revision: 1,
+    desired_hash: hash,
+    applied_hash: hash,
+    revision_state: 'APPLIED',
+    fanout_profile: 'real',
+    requested_profile: '16p',
+    effective_profile: '16p',
+    effective_profile_source: 'explicit-config',
+    applied_at: '2026-12-14T10:00:00Z',
+    feeds: [
+      {
+        feed_id: 'feed-01',
+        engine: 'suricata',
+        interface: 'eth0',
+        queue_capacity: 1024,
+        configured_fanout_id: 1,
+        fanout_id: 1,
+        fanout_status: 'in_use',
+      },
+    ],
+  };
+}
+
+function desiredConfigPayload() {
+  const hash = `sha256:${'a'.repeat(64)}`;
+  return {
+    schema_version: 1,
+    desired_revision: 1,
+    applied_revision: 1,
+    desired_hash: hash,
+    applied_hash: hash,
+    revision_state: 'APPLIED',
+    updated_at: '2026-12-14T10:00:00Z',
+    config: {
+      fanout_profile: 'real',
+      feeds: [{ feed_id: 'feed-01', engine: 'suricata' }],
+    },
+  };
+}
+
+function filterStatus(id, overrides = {}) {
+  const hash = `sha256:${'a'.repeat(64)}`;
+  return {
+    id,
+    revision: 1,
+    desired_revision: 1,
+    applied_revision: 1,
+    version: 'filter/v1',
+    hash,
+    desired_hash: hash,
+    applied_hash: hash,
+    apply_state: 'APPLIED',
+    interface: 'eth0',
+    rules: 1,
+    updated_at: '2026-12-14T10:00:00Z',
+    applied_at: '2026-12-14T10:00:00Z',
+    ...overrides,
+  };
+}
+
+function filterDetailPayload(id) {
+  return {
+    ...filterStatus(id),
+    spec: {
+      interface: 'eth0',
+      rules: [
+        {
+          protocols: ['6', '17'],
+          src_cidrs: ['10.0.0.0/8'],
+          dst_cidrs: [],
+          src_ports: [],
+          dst_ports: ['443'],
+          direction: 'forward',
+          any_endpoint: false,
+        },
+      ],
+    },
+  };
+}
+
+function feedRestartPayload(feedId) {
+  return {
+    feed_id: feedId,
+    engine: 'suricata',
+    interface: 'eth0',
+    queue_capacity: 1024,
+    configured_fanout_id: 1,
+    fanout_id: 1,
+    fanout_status: 'frozen',
+    state: 'STARTING',
+    queue_depth: 0,
+    drops: 0,
+    restart_count: 1,
+    gap_count: 0,
+    last_packet_at: '2026-12-14T10:00:00Z',
+  };
+}
+
+function errorEnvelopePayload(code, message) {
+  return {
+    error: {
+      code,
+      message,
+      request_id: 'csp-req-0001',
+      timestamp: '2026-12-14T10:00:00Z',
+    },
+  };
+}
+
 const failures = [];
 let passCount = 0;
 
@@ -421,6 +613,8 @@ function resolveDistPath(distDir, urlPath) {
   return absolutePath;
 }
 
+let filterPutAttempts = 0;
+
 async function startServer(distDir) {
   const server = createServer(async (request, response) => {
     const requestUrl = new URL(request.url ?? '/', 'http://127.0.0.1');
@@ -431,8 +625,34 @@ async function startServer(distDir) {
       send(response, 200, JSON.stringify(SESSION_PAYLOAD), 'application/json; charset=utf-8');
       return;
     }
+    if (request.method === 'GET' && requestUrl.pathname === '/v1/capture') {
+      send(response, 200, JSON.stringify(capturePayload()), 'application/json; charset=utf-8');
+      return;
+    }
+    if (request.method === 'GET' && requestUrl.pathname === '/v1/capture/capabilities') {
+      send(response, 200, JSON.stringify(capabilitiesPayload()), 'application/json; charset=utf-8');
+      return;
+    }
+    if (request.method === 'GET' && requestUrl.pathname === '/v1/config/applied') {
+      send(response, 200, JSON.stringify(appliedConfigPayload()), 'application/json; charset=utf-8');
+      return;
+    }
+    if (request.method === 'GET' && requestUrl.pathname === '/v1/config/desired') {
+      send(response, 200, JSON.stringify(desiredConfigPayload()), 'application/json; charset=utf-8');
+      return;
+    }
     if (request.method === 'GET' && requestUrl.pathname === '/v1/feeds') {
       send(response, 200, JSON.stringify(feedsPayload()), 'application/json; charset=utf-8');
+      return;
+    }
+    if (request.method === 'POST' && /^\/v1\/feeds\/[^/]+\/restart$/.test(requestUrl.pathname)) {
+      const feedId = decodeURIComponent(requestUrl.pathname.split('/')[3] ?? 'feed-01');
+      send(
+        response,
+        202,
+        JSON.stringify(feedRestartPayload(feedId)),
+        'application/json; charset=utf-8',
+      );
       return;
     }
     if (request.method === 'GET' && requestUrl.pathname === '/v1/metrics') {
@@ -441,6 +661,38 @@ async function startServer(distDir) {
     }
     if (request.method === 'GET' && requestUrl.pathname === '/v1/filters') {
       send(response, 200, JSON.stringify(filtersPayload()), 'application/json; charset=utf-8');
+      return;
+    }
+    if (request.method === 'GET' && /^\/v1\/filters\/[^/]+$/.test(requestUrl.pathname)) {
+      const filterId = decodeURIComponent(requestUrl.pathname.split('/')[3] ?? 'filter-01');
+      send(
+        response,
+        200,
+        JSON.stringify(filterDetailPayload(filterId)),
+        'application/json; charset=utf-8',
+      );
+      return;
+    }
+    if (request.method === 'PUT' && /^\/v1\/filters\/[^/]+$/.test(requestUrl.pathname)) {
+      // First save exercises the inline Arco Alert on 422; the second succeeds
+      // so Message + Drawer close are also exercised under the strict CSP.
+      filterPutAttempts += 1;
+      if (filterPutAttempts === 1) {
+        send(
+          response,
+          422,
+          JSON.stringify(errorEnvelopePayload('invalid_filter', 'rule 1 rejected')),
+          'application/json; charset=utf-8',
+        );
+      } else {
+        const filterId = decodeURIComponent(requestUrl.pathname.split('/')[3] ?? 'filter-01');
+        send(
+          response,
+          200,
+          JSON.stringify(filterStatus(filterId, { desired_revision: 2, revision: 2 })),
+          'application/json; charset=utf-8',
+        );
+      }
       return;
     }
     if (request.method === 'GET' && requestUrl.pathname === '/v1/recordings') {
@@ -1927,6 +2179,254 @@ async function collectHarnessSources() {
 }
 
 
+async function waitForNoVisible(page, selector) {
+  await page.waitForFunction(
+    (target) =>
+      ![...document.querySelectorAll(target)].some((element) => {
+        const rect = element.getBoundingClientRect();
+        const computed = getComputedStyle(element);
+        return (
+          rect.width > 0 &&
+          rect.height > 0 &&
+          computed.display !== 'none' &&
+          computed.visibility !== 'hidden' &&
+          Number(computed.opacity) > 0
+        );
+      }),
+    { timeout: 15_000 },
+    selector,
+  );
+}
+
+async function exerciseShellMenus(page, interactionViolations) {
+  const shell = await page.evaluate(() => {
+    const sider = document.querySelector('.app-shell__sider');
+    const header = document.querySelector('.app-shell__header');
+    const groups = [...document.querySelectorAll('.arco-menu-group-title span')].map((node) =>
+      (node.textContent ?? '').trim(),
+    );
+    const links = [...document.querySelectorAll('.app-shell__sider a')].map((node) => ({
+      text: (node.textContent ?? '').trim(),
+      href: node.getAttribute('href'),
+    }));
+    return {
+      siderWidth: sider instanceof HTMLElement ? sider.getBoundingClientRect().width : null,
+      headerHeight: header instanceof HTMLElement ? header.getBoundingClientRect().height : null,
+      groups,
+      links,
+      text: document.querySelector('.app-shell__sider')?.textContent ?? '',
+    };
+  });
+  if (shell.siderWidth === 216) {
+    pass('shell sider width is 216px');
+  } else {
+    fail(`shell sider width is ${shell.siderWidth}, expected 216px`);
+  }
+  if (shell.headerHeight === 56) {
+    pass('shell topbar height is 56px');
+  } else {
+    fail(`shell topbar height is ${shell.headerHeight}, expected 56px`);
+  }
+  const expectedGroups = ['运行', '采集', '录制与引擎', '诊断'];
+  if (JSON.stringify(shell.groups) === JSON.stringify(expectedGroups)) {
+    pass('shell menu shows the four text groups without icons');
+  } else {
+    fail(`shell menu groups are ${JSON.stringify(shell.groups)}`);
+  }
+  const expectedLinks = [
+    ['总览', '/ui/'],
+    ['采集', '/ui/capture'],
+    ['过滤器', '/ui/filters'],
+    ['临时录制', '/ui/recordings'],
+    ['引擎与 Feed', '/ui/feeds'],
+    ['指标诊断', '/ui/metrics'],
+  ];
+  const actualLinks = shell.links.map((link) => [
+    link.text,
+    link.text === '总览' && link.href === '/ui' ? '/ui/' : link.href,
+  ]);
+  if (JSON.stringify(actualLinks) === JSON.stringify(expectedLinks)) {
+    pass('shell menu links match the grouped routes');
+  } else {
+    fail(`shell menu links are ${JSON.stringify(actualLinks)}`);
+  }
+  if (!shell.text.includes('诊断日志')) {
+    pass('shell menu omits the out-of-scope 诊断日志 placeholder');
+  } else {
+    fail('shell menu rendered the out-of-scope 诊断日志 placeholder');
+  }
+  const state = await assertNoRuntimeStyles(page, 'shell grouped menu');
+  interactionViolations.push(...state.violations);
+}
+
+async function exerciseFeedsAction(page, interactionViolations) {
+  await page.waitForSelector('[data-testid="restart-feed-feed-01"]', {
+    visible: true,
+    timeout: 15_000,
+  });
+  await page.click('[data-testid="restart-feed-feed-01"]');
+  await page.waitForSelector('[role="tooltip"]', { visible: true, timeout: 15_000 });
+  await page.waitForFunction(
+    () =>
+      [...document.querySelectorAll('[role="tooltip"]')].some(
+        (element) =>
+          (element.textContent ?? '').includes('重启 feed-01？') &&
+          element.getBoundingClientRect().width > 0,
+      ),
+    { timeout: 15_000 },
+  );
+  let state = await assertNoRuntimeStyles(page, 'Feeds restart Popconfirm open');
+  interactionViolations.push(...state.violations);
+  const clicked = await page.evaluate(() => {
+    const tooltip = [...document.querySelectorAll('[role="tooltip"]')].find(
+      (element) =>
+        (element.textContent ?? '').includes('重启 feed-01？') &&
+        element.getBoundingClientRect().width > 0,
+    );
+    if (!tooltip) {
+      return false;
+    }
+    const button = [...tooltip.querySelectorAll('button')].find((node) =>
+      /^\s*重\s*启\s*$/.test(node.textContent ?? ''),
+    );
+    if (!button) {
+      return false;
+    }
+    button.click();
+    return true;
+  });
+  if (!clicked) {
+    fail('Feeds restart Popconfirm confirm button was not found');
+  }
+  await waitForNotice(page, '已受理重启 feed-01');
+  state = await assertNoRuntimeStyles(page, 'Feeds restart Message open');
+  interactionViolations.push(...state.violations);
+  await page.waitForFunction(
+    () =>
+      ![...document.querySelectorAll('[role="alert"]')].some((element) =>
+        (element.textContent ?? '').includes('已受理重启 feed-01'),
+      ),
+    { timeout: 15_000 },
+  );
+  state = await assertNoRuntimeStyles(page, 'Feeds restart Message closed');
+  interactionViolations.push(...state.violations);
+  await waitForNoVisible(page, '[role="tooltip"]');
+}
+
+async function exerciseFilterEditor(page, interactionViolations) {
+  await page.waitForSelector('[data-testid="edit-filter-filter-01"]', {
+    visible: true,
+    timeout: 15_000,
+  });
+  await page.click('[data-testid="edit-filter-filter-01"]');
+  await page.waitForSelector('[data-testid="filter-spec-editor"]', {
+    visible: true,
+    timeout: 15_000,
+  });
+  // Wait for the Drawer slide-in transform to settle so interactions are not
+  // measured while the panel is still moving (which makes clicks flaky).
+  await page.waitForFunction(
+    () => {
+      const drawer = document.querySelector('.arco-drawer');
+      if (!(drawer instanceof HTMLElement)) {
+        return false;
+      }
+      const rect = drawer.getBoundingClientRect();
+      return (
+        Math.abs(rect.width - 720) <= 1 &&
+        Math.abs(rect.right - window.innerWidth) <= 1
+      );
+    },
+    { timeout: 15_000 },
+  );
+  const clickInDrawer = async (selector) => {
+    const handle = await page.waitForSelector(selector, {
+      visible: true,
+      timeout: 15_000,
+    });
+    await handle.evaluate((element) => {
+      if (element instanceof HTMLElement) {
+        element.scrollIntoView({ block: 'center', inline: 'center' });
+      }
+    });
+    await handle.click();
+  };
+  const drawerWidth = await page.evaluate(() => {
+    const drawer = document.querySelector('.arco-drawer');
+    return drawer instanceof HTMLElement ? drawer.getBoundingClientRect().width : null;
+  });
+  if (typeof drawerWidth === 'number' && Math.abs(drawerWidth - 720) <= 1) {
+    pass('Filter Drawer width is 720px');
+  } else {
+    fail(`Filter Drawer width is ${drawerWidth}, expected 720px`);
+  }
+  let state = await assertNoRuntimeStyles(page, 'Filter Drawer open');
+  interactionViolations.push(...state.violations);
+
+  await clickInDrawer('[data-testid="filter-add-rule"]');
+  await page.waitForSelector('[data-testid="filter-rule-delete-1"]', {
+    visible: true,
+    timeout: 15_000,
+  });
+  await clickInDrawer('[data-testid="filter-rule-delete-1"]');
+  await page.waitForSelector('[data-testid="filter-rule-delete-1"]', {
+    hidden: true,
+    timeout: 15_000,
+  });
+  state = await assertNoRuntimeStyles(page, 'Filter Form.List add/remove');
+  interactionViolations.push(...state.violations);
+
+  await clickInDrawer('[data-testid="filter-rule-protocols-0"]');
+  await page.waitForSelector('[role="listbox"]', { visible: true, timeout: 15_000 });
+  state = await assertNoRuntimeStyles(page, 'Filter protocols Select open');
+  interactionViolations.push(...state.violations);
+  await page.mouse.click(5, 5);
+  await waitForNoVisible(page, '[role="listbox"]');
+
+  const switchBefore = await page.$eval(
+    '[data-testid="filter-rule-any-endpoint-0"]',
+    (element) => element.getAttribute('aria-checked'),
+  );
+  await clickInDrawer('[data-testid="filter-rule-any-endpoint-0"]');
+  await page.waitForFunction(
+    (before) => {
+      const element = document.querySelector('[data-testid="filter-rule-any-endpoint-0"]');
+      return element !== null && element.getAttribute('aria-checked') !== before;
+    },
+    { timeout: 15_000 },
+    switchBefore,
+  );
+  state = await assertNoRuntimeStyles(page, 'Filter any_endpoint Switch toggled');
+  interactionViolations.push(...state.violations);
+
+  await clickInDrawer('[data-testid="filter-save"]');
+  await page.waitForSelector('[data-testid="filter-write-error"]', {
+    visible: true,
+    timeout: 15_000,
+  });
+  state = await assertNoRuntimeStyles(page, 'Filter 422 Alert open');
+  interactionViolations.push(...state.violations);
+
+  await clickInDrawer('[data-testid="filter-save"]');
+  await waitForNotice(page, '已应用');
+  state = await assertNoRuntimeStyles(page, 'Filter save Message open');
+  interactionViolations.push(...state.violations);
+  await page.waitForFunction(
+    () => document.querySelector('[data-testid="filter-spec-editor"]') === null,
+    { timeout: 15_000 },
+  );
+  await page.waitForFunction(
+    () =>
+      ![...document.querySelectorAll('[role="alert"]')].some((element) =>
+        (element.textContent ?? '').includes('已应用'),
+      ),
+    { timeout: 15_000 },
+  );
+  state = await assertNoRuntimeStyles(page, 'Filter save Message and Drawer closed');
+  interactionViolations.push(...state.violations);
+}
+
+
 async function main() {
   const distInfo = await stat(path.join(DIST_DIR, 'index.html')).catch(() => null);
   if (distInfo === null) {
@@ -2051,6 +2551,9 @@ async function main() {
     await page.waitForSelector('.app-shell', { timeout: 15_000 });
     pass('login submits and the authenticated layout renders');
 
+    const interactionViolations = [];
+    await exerciseShellMenus(page, interactionViolations);
+
     await page.evaluate(() => {
       const link = document.querySelector('a[href="/ui/capture"]');
       if (!(link instanceof HTMLElement)) {
@@ -2136,9 +2639,11 @@ async function main() {
       assertReadOnlyTable(label, expectedColumns, tableState);
     };
 
-    await visitReadOnlyTablePage('/ui/feeds', 'feeds page table', 14);
+    await visitReadOnlyTablePage('/ui/feeds', 'feeds page table', 15);
+    await exerciseFeedsAction(page, interactionViolations);
     await visitReadOnlyTablePage('/ui/metrics', 'metrics page table', 13);
-    await visitReadOnlyTablePage('/ui/filters', 'filters page table', 14);
+    await visitReadOnlyTablePage('/ui/filters', 'filters page table', 15);
+    await exerciseFilterEditor(page, interactionViolations);
     await visitReadOnlyTablePage('/ui/recordings', 'recordings page table', 7);
 
     // 4. Mount the overlay probe in an isolated bundle. Overlays often inject
@@ -3557,12 +4062,13 @@ async function main() {
     const violations = [
       ...loginState.violations,
       ...shellState.violations,
+      ...interactionViolations,
       ...(probeState?.violations ?? []),
     ];
     cspReport.violations = violations;
     cspReport.console_csp_errors = consoleCspErrors;
     assertNoViolations(
-      'aggregate across /, /ui/login, /ui/capture and the overlay probe',
+      'aggregate across /, /ui/login, /ui/capture, production interactions and the overlay probe',
       violations,
     );
     if (consoleCspErrors.length > 0) {

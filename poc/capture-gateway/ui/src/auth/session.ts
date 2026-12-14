@@ -41,9 +41,13 @@ export async function renewSession(): Promise<string | null> {
     sessionStore.setSession(payload);
     return payload.csrf_token;
   } catch (cause) {
-    // A renewal failure means the session is gone; never loop on it.
-    if (cause instanceof ApiError && (cause.status === 401 || cause.status === 403)) {
+    // A 401 means the session is gone; a 403 renewal failure must not log the
+    // user out (403 keeps the session and surfaces the write error instead).
+    if (cause instanceof ApiError && cause.status === 401) {
       sessionStore.clear();
+      return null;
+    }
+    if (cause instanceof ApiError && cause.status === 403) {
       return null;
     }
     throw cause;

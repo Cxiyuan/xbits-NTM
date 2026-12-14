@@ -1,4 +1,8 @@
+// Arco Message/Notification rely on the React 19 adapter (main.tsx imports it too).
+import '@arco-design/web-react/es/_util/react-19-adapter';
+import '@arco-design/web-react/lib/_util/react-19-adapter';
 import '@testing-library/jest-dom/vitest';
+import { Message } from '@arco-design/web-react';
 import { cleanup } from '@testing-library/react';
 import { afterEach } from 'vitest';
 
@@ -6,6 +10,7 @@ import { afterEach } from 'vitest';
 // own auto-cleanup hook.
 afterEach(() => {
   cleanup();
+  Message.clear();
 });
 
 // The component library's responsive observers expect browser APIs that jsdom does not ship.
