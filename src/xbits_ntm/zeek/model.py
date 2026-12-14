@@ -385,4 +385,3 @@ class SessionFact:
             "community_id_state": self.community_id_state,
             "capture_loss": None if self.capture_loss is None else self.capture_loss.to_json(),
         }
-

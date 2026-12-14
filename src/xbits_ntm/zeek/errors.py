@@ -13,4 +13,3 @@ class ZeekParseError(ZeekError):
 
 class ZeekContractError(ZeekError):
     """The supplied inventory, manifest, or field policy is inconsistent."""
-
