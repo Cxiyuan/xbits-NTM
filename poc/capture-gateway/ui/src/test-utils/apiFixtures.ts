@@ -5,6 +5,7 @@ import type {
   ClockStatus,
   DesiredConfig,
   FeedList,
+  FeedStatus,
   Metrics,
   RecordingList,
   ResourceSample,
@@ -158,9 +159,9 @@ export function metricsFixture(options: MetricsFixtureOptions = {}): Metrics {
   };
 }
 
-export function feedListFixture(): FeedList {
+export function feedListFixture(items?: FeedStatus[]): FeedList {
   return {
-    items: [
+    items: items ?? [
       {
         feed_id: 'suricata',
         engine: 'suricata',
@@ -168,7 +169,7 @@ export function feedListFixture(): FeedList {
         queue_capacity: 1024,
         configured_fanout_id: 1,
         fanout_id: 1,
-        fanout_status: 'in_use',
+        fanout_status: 'frozen',
         state: 'READY',
         queue_depth: 0,
         drops: 0,
@@ -183,7 +184,7 @@ export function feedListFixture(): FeedList {
         queue_capacity: 1024,
         configured_fanout_id: 2,
         fanout_id: 2,
-        fanout_status: 'in_use',
+        fanout_status: 'frozen',
         state: 'DEGRADED',
         queue_depth: 1,
         drops: 0,
@@ -207,6 +208,57 @@ export function feedListFixture(): FeedList {
         last_packet_at: null,
       },
     ],
+  };
+}
+
+export function feedStatusFixture(
+  overrides: Partial<FeedStatus> & Pick<FeedStatus, 'feed_id'>,
+): FeedStatus {
+  return {
+    engine: 'suricata',
+    interface: 'eth0',
+    queue_capacity: 1024,
+    configured_fanout_id: 1,
+    fanout_id: 1,
+    fanout_status: 'frozen',
+    state: 'READY',
+    queue_depth: 0,
+    drops: 0,
+    restart_count: 0,
+    gap_count: 0,
+    last_packet_at: TIMESTAMP,
+    ...overrides,
+  };
+}
+
+export function metricsFeedFixture(
+  overrides: Partial<Metrics['feeds'][number]> &
+    Pick<Metrics['feeds'][number], 'feed_id'>,
+): Metrics['feeds'][number] {
+  return {
+    role: 'capture',
+    state: 'READY',
+    counter_epoch: 1,
+    n_received: 0,
+    n_ingested: 0,
+    ring_drops: 0,
+    feed_queue_drops: 0,
+    reconciliation: {
+      state: 'ok',
+      unexplained: 0,
+      counter_reset: false,
+      sent_sampled_at: TIMESTAMP,
+      ingested_sampled_at: TIMESTAMP,
+      sample_interval_ms: 1_000,
+      tick_send_rate_fps: 1_000,
+    },
+    queue_depth: 0,
+    queue_capacity: 1024,
+    drops: 0,
+    last_packet_at: TIMESTAMP,
+    restart_count: 0,
+    gap_count: 0,
+    ...overrides,
   };
 }
 

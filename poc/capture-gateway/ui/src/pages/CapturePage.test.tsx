@@ -68,7 +68,7 @@ describe('CapturePage', () => {
     expect(screen.getByText('临时录制')).toBeVisible();
     expect(screen.getAllByText('recorder writer not built').length).toBeGreaterThan(0);
 
-    expect(screen.getByText('IN_USE')).toHaveAttribute('data-severity', 'normal');
+    expect(screen.getByText('in_use')).toHaveAttribute('data-severity', 'critical');
     expect(
       screen.getAllByText('PENDING', { selector: '.state-badge' }).length,
     ).toBeGreaterThan(0);
@@ -119,8 +119,8 @@ describe('CapturePage', () => {
     ).toHaveAttribute('data-severity', 'critical');
     expect(screen.getAllByText('PENDING', { selector: '.state-badge' }).length).toBeGreaterThan(0);
     expect(
-      await screen.findByText('INVALID', { selector: '.state-badge' }),
-    ).toBeVisible();
+      await screen.findByText('invalid', { selector: '.state-badge' }),
+    ).toHaveAttribute('data-severity', 'critical');
   });
 
   it('shows desired content and marks a newer desired revision as 待应用', async () => {

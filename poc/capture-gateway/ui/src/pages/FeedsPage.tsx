@@ -1,41 +1,83 @@
-import { CapabilityUnavailable } from '../components/CapabilityUnavailable';
 import { DataTable, type DataTableColumn } from '../components/DataTable';
+import { FanoutStatusBadge, isFanoutConflict } from '../components/FanoutStatusBadge';
+import { FeedStateBadge, isFeedState } from '../components/FeedStateBadge';
 import { PageLayout, PageSection } from '../components/PageLayout';
 import { QueryStatus } from '../components/QueryStatus';
-import { StateBadge } from '../components/StateBadge';
 import { UnknownValue } from '../components/UnknownValue';
 import { useFeeds } from '../api/queries';
 import type { FeedStatus } from '../api/types';
-import { formatTimestamp } from '../format';
+import { UNKNOWN_LABEL, formatTimestamp } from '../format';
 
-const FEED_COLUMNS: DataTableColumn<FeedStatus>[] = [
-  { key: 'feed_id', title: 'Feed', dataIndex: 'feed_id', width: 140 },
-  { key: 'engine', title: '引擎', dataIndex: 'engine', width: 110 },
+function textOrUnknown(value: string | null | undefined): string {
+  return value === null || value === undefined || value === '' ? UNKNOWN_LABEL : value;
+}
+
+function FanoutCell({ feed }: { readonly feed: FeedStatus }) {
+  const conflicts = Array.isArray(feed.failure?.conflicts) ? feed.failure.conflicts : [];
+  return (
+    <div className="fanout-cell" data-testid={`fanout-${feed.feed_id}`}>
+      <FanoutStatusBadge state={feed.fanout_status} />
+      {isFanoutConflict(feed.fanout_status) ? (
+        <div className="text-critical" data-testid={`fanout-detail-${feed.feed_id}`}>
+          配置 <UnknownValue value={feed.configured_fanout_id} /> · 当前{' '}
+          <UnknownValue value={feed.fanout_id} />
+          {conflicts.length === 0 ? null : <> · 占用者：{conflicts.join('、')}</>}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+function FailureCell({ feed }: { readonly feed: FeedStatus }) {
+  if (feed.failure === null || feed.failure === undefined) {
+    return <>无</>;
+  }
+  return (
+    <>
+      {textOrUnknown(feed.failure.code)}: {textOrUnknown(feed.failure.message)}
+    </>
+  );
+}
+
+export const FEED_COLUMNS: DataTableColumn<FeedStatus>[] = [
+  {
+    key: 'feed_id',
+    title: 'Feed',
+    dataIndex: 'feed_id',
+    width: 150,
+    fixed: 'left',
+  },
+  {
+    key: 'engine',
+    title: '引擎',
+    width: 110,
+    render: (_value, feed) => textOrUnknown(feed.engine),
+  },
   {
     key: 'interface',
     title: '接口',
-    width: 120,
-    render: (_value, feed) => feed.interface ?? '未知',
+    width: 130,
+    render: (_value, feed) => textOrUnknown(feed.interface),
   },
   {
     key: 'state',
     title: '状态',
-    width: 120,
-    render: (_value, feed) => <StateBadge state={feed.state} />,
+    width: 130,
+    render: (_value, feed) => <FeedStateBadge state={feed.state} />,
   },
   {
     key: 'queue_depth',
     title: '队列深度',
-    width: 110,
+    width: 120,
     align: 'right',
-    render: (_value, feed) => String(feed.queue_depth),
+    render: (_value, feed) => <UnknownValue value={feed.queue_depth} />,
   },
   {
     key: 'queue_capacity',
     title: '队列容量',
-    width: 110,
+    width: 130,
     align: 'right',
-    render: (_value, feed) => String(feed.queue_capacity),
+    render: (_value, feed) => <UnknownValue value={feed.queue_capacity} />,
   },
   {
     key: 'drops',
@@ -47,16 +89,16 @@ const FEED_COLUMNS: DataTableColumn<FeedStatus>[] = [
   {
     key: 'restart_count',
     title: '重启',
-    dataIndex: 'restart_count',
-    width: 90,
+    width: 100,
     align: 'right',
+    render: (_value, feed) => <UnknownValue value={feed.restart_count} />,
   },
   {
     key: 'gap_count',
     title: 'Gap',
-    dataIndex: 'gap_count',
-    width: 90,
+    width: 100,
     align: 'right',
+    render: (_value, feed) => <UnknownValue value={feed.gap_count} />,
   },
   {
     key: 'last_packet_at',
@@ -65,41 +107,85 @@ const FEED_COLUMNS: DataTableColumn<FeedStatus>[] = [
     render: (_value, feed) => formatTimestamp(feed.last_packet_at),
   },
   {
-    key: 'fanout_status',
-    title: 'Fanout',
+    key: 'configured_fanout_id',
+    title: '配置 fanout',
+    width: 140,
+    align: 'right',
+    render: (_value, feed) => <UnknownValue value={feed.configured_fanout_id} />,
+  },
+  {
+    key: 'fanout_id',
+    title: '当前 fanout',
     width: 130,
-    render: (_value, feed) => <StateBadge state={feed.fanout_status} />,
+    align: 'right',
+    render: (_value, feed) => <UnknownValue value={feed.fanout_id} />,
+  },
+  {
+    key: 'fanout_status',
+    title: 'Fanout 状态',
+    width: 240,
+    render: (_value, feed) => <FanoutCell feed={feed} />,
   },
   {
     key: 'failure',
     title: '失败原因',
-    width: 260,
-    render: (_value, feed) =>
-      feed.failure === undefined || feed.failure === null
-        ? '无'
-        : `${feed.failure.code ?? '未知'}: ${feed.failure.message ?? '未知'}`,
+    width: 280,
+    render: (_value, feed) => <FailureCell feed={feed} />,
   },
 ];
 
+export const FEED_TABLE_WIDTH = FEED_COLUMNS.reduce(
+  (total, column) => total + (typeof column.width === 'number' ? column.width : 0),
+  0,
+);
+
+export const FEED_TABLE_SCROLL = { x: FEED_TABLE_WIDTH, y: 480 } as const;
+
 export function FeedsPage() {
   const feeds = useFeeds();
+  const items = Array.isArray(feeds.data?.items) ? feeds.data.items : [];
+  const attention = items.filter(
+    (feed) =>
+      feed.state === 'DEGRADED' ||
+      feed.state === 'FAILED' ||
+      (feed.state !== 'READY' && !isFeedState(feed.state)),
+  );
 
   return (
-    <PageLayout title="Feeds" description="各 feed 的运行状态。">
-      <QueryStatus query={feeds} />
+    <PageLayout
+      title="Feeds"
+      description="各 feed 的引擎、队列、丢包与 fanout 状态。"
+    >
+      <QueryStatus query={feeds} showError={feeds.data === undefined} />
+
+      {attention.length === 0 ? null : (
+        <div
+          className="attention-banner text-critical"
+          role="alert"
+          data-testid="feed-attention"
+        >
+          异常 feed：
+          {attention
+            .map((feed) =>
+              `${feed.feed_id}（${
+                isFeedState(feed.state) ? feed.state : UNKNOWN_LABEL
+              }）`,
+            )
+            .join('、')}
+        </div>
+      )}
 
       <PageSection title="Feed 状态">
         <DataTable<FeedStatus>
           rowKey="feed_id"
           columns={FEED_COLUMNS}
-          data={feeds.data?.items ?? []}
+          data={items}
           loading={feeds.isLoading}
+          error={feeds.data === undefined ? feeds.error : null}
           empty="当前没有 feed"
+          virtualized
+          scroll={FEED_TABLE_SCROLL}
         />
-      </PageSection>
-
-      <PageSection title="Feed 重启">
-        <CapabilityUnavailable feature="重启单个 feed" />
       </PageSection>
     </PageLayout>
   );

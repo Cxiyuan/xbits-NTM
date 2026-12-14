@@ -9,8 +9,18 @@ interface LoginFormValues {
   token: string;
 }
 
+/**
+ * 404/501 mean the gateway does not expose the session endpoint at all. That
+ * is a transport/deployment capability gap, not a rejected credential, so it
+ * gets its own message and the UI never falls back to a local token bypass.
+ */
+const SESSION_ENDPOINT_MISSING_STATUSES = new Set([404, 501]);
+
 function describeError(error: ApiError): string {
   const requestId = error.requestId === null ? '' : `（request_id: ${error.requestId}）`;
+  if (SESSION_ENDPOINT_MISSING_STATUSES.has(error.status)) {
+    return `网关未提供会话接口（HTTP ${error.status}）${requestId}`;
+  }
   return `${error.message}（${error.code}）${requestId}`;
 }
 

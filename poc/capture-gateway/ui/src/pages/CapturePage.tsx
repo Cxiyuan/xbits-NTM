@@ -1,6 +1,7 @@
 import type { ReactNode } from 'react';
 import { CapabilityUnavailable } from '../components/CapabilityUnavailable';
 import { DataTable, type DataTableColumn } from '../components/DataTable';
+import { FanoutStatusBadge } from '../components/FanoutStatusBadge';
 import { PageLayout, PageSection } from '../components/PageLayout';
 import { QueryStatus } from '../components/QueryStatus';
 import { StateBadge } from '../components/StateBadge';
@@ -139,7 +140,7 @@ const APPLIED_FEED_COLUMNS: DataTableColumn<AppliedFeed>[] = [
     key: 'fanout_status',
     title: 'fanout 状态',
     width: 130,
-    render: (_value, feed) => <StateBadge state={feed.fanout_status} />,
+    render: (_value, feed) => <FanoutStatusBadge state={feed.fanout_status} />,
   },
   {
     key: 'failure',

@@ -77,6 +77,19 @@ export function useMetrics(): PollingQueryResult<Metrics> {
 }
 
 /**
+ * P-6 diagnostics is a snapshot view and refreshes at the 15 s diagnostics
+ * cadence. It shares the cache key with the overview's 5 s drop/resource read
+ * because the two pages are never mounted at the same time.
+ */
+export function useMetricsSnapshot(): PollingQueryResult<Metrics> {
+  return usePollingQuery<Metrics>(
+    ['metrics'],
+    API_PATHS.metrics,
+    POLL_INTERVAL_MS.metrics,
+  );
+}
+
+/**
  * Clock state is folded into the metrics snapshot by the frozen contract.
  * Poll a separate cache key at the clock cadence so the 5 s metrics poll used
  * for drops/resources cannot silently change the clock refresh interval.
