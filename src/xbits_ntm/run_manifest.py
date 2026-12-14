@@ -135,13 +135,15 @@ def validate_run_manifest(manifest: Mapping[str, Any], *, contract_manifest: Map
     policy_reason_codes = {smb["domain_absent_reason_code"], asset["unknown_reason_code"]}
     projection = contract_manifest.get("projection")
     _require(isinstance(projection, Mapping), "contract manifest lacks the projection required for run-manifest binding")
-    _require(policy_reason_codes.issubset(set(projection.get("security_reason_codes", []))), "run-manifest policy reason codes differ from the contract projection")
+    projection_reason_codes = set(projection.get("security_reason_codes", []))
+    _require(policy_reason_codes.issubset(projection_reason_codes), "run-manifest policy reason codes differ from the registry-derived contract projection")
     manifest_schema = _load_json(MANIFEST_SCHEMA_PATH, "run manifest schema")
     schema_reason_codes = {
         manifest_schema["properties"]["policies"]["properties"]["smb"]["properties"]["domain_absent_reason_code"]["const"],
         manifest_schema["properties"]["policies"]["properties"]["asset_scope"]["properties"]["unknown_reason_code"]["const"],
     }
     _require(schema_reason_codes == policy_reason_codes, "run-manifest schema reason-code literals differ from the instance policy")
+    _require(schema_reason_codes.issubset(projection_reason_codes), "run-manifest schema reason-code literals differ from the registry-derived contract projection")
 
     capture = manifest["capture"]
     expected_capture_source = "pcap_replay" if manifest["network_mode"] == "offline" else "live_capture"

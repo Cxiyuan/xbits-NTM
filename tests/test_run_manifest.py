@@ -3,12 +3,14 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
+import tarfile
 import tempfile
 import unittest
 from pathlib import Path
 
 from jsonschema import Draft202012Validator
 
+from xbits_ntm.contracts import DEFAULT_CONTRACT_PIN_PATH, build_contract_manifest
 from xbits_ntm.run_manifest import (
     RunManifestError,
     create_snapshot,
@@ -104,6 +106,24 @@ class RunManifestTests(unittest.TestCase):
         manifest["contract_bundle"]["manifest_sha256"] = manifest_sha256(contract_manifest)
         with self.assertRaisesRegex(RunManifestError, "policy reason codes differ"):
             validate_run_manifest(manifest, contract_manifest=contract_manifest)
+
+    def test_policy_reason_literals_match_registry_derived_projection(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="xbits-contract-fixture-") as temporary:
+            root = Path(temporary)
+            with tarfile.open(FIXTURES / "item63-contracts-v0.1.tar.gz", mode="r:gz") as archive:
+                archive.extractall(root, filter="data")
+            contract_manifest = build_contract_manifest(
+                root / "item63-contracts-v0.1",
+                expected_pin=DEFAULT_CONTRACT_PIN_PATH,
+            )
+        manifest = copy.deepcopy(self.offline)
+        manifest["contract_bundle"] = {
+            "manifest_sha256": manifest_sha256(contract_manifest),
+            "bundle_sha256": contract_manifest["bundle_sha256"],
+        }
+        validate_run_manifest(manifest, contract_manifest=contract_manifest)
+        projection = set(contract_manifest["projection"]["security_reason_codes"])
+        self.assertTrue({"R_SMB_DOMAIN_ABSENT", "R_ASSET_SCOPE_UNKNOWN"}.issubset(projection))
 
     def test_community_id_seed_must_be_explicit(self) -> None:
         manifest = copy.deepcopy(self.offline)

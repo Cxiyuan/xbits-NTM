@@ -13,6 +13,7 @@
     "file_count",
     "invariant_count",
     "negative_case_count",
+    "positive_case_count",
     "load_set_rows",
     "source_binding_d2_manifest_sha256",
     "source_binding_d2_freeze_record_sha256"
@@ -26,6 +27,7 @@
     "file_count": {"type": "integer", "minimum": 1},
     "invariant_count": {"type": "integer", "minimum": 1},
     "negative_case_count": {"type": "integer", "minimum": 1},
+    "positive_case_count": {"type": "integer", "minimum": 1},
     "load_set_rows": {"type": "integer", "minimum": 1},
     "source_binding_d2_manifest_sha256": {"$ref": "#/$defs/nonzeroSha256"},
     "source_binding_d2_freeze_record_sha256": {"$ref": "#/$defs/nonzeroSha256"}

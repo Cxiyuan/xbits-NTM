@@ -4,7 +4,9 @@ The frozen contract remains outside the application repository.  This module
 accepts its directory as an explicit input, verifies every path listed by the
 bundle's SHA256SUMS, executes the contract validator, and renders the
 implementation projection from the schemas and registries themselves.  No
-security reason-code, field, invariant, or tier list is copied into source.
+security reason-code, field, invariant, or tier list is copied into Python
+source; the run-manifest schema's two policy reason-code constants are
+separately checked against this registry-derived projection at runtime.
 """
 
 from __future__ import annotations
@@ -473,10 +475,15 @@ def _run_contract_self_test(root: Path) -> Mapping[str, Any]:
     summary = payload.get("self_test")
     _require(isinstance(summary, Mapping), f"contract validator self-test summary is missing: {output}")
     cases = summary.get("cases")
+    negative_cases = summary.get("negative_cases")
+    positive_cases = summary.get("positive_cases")
     failed = summary.get("failed")
     executed = summary.get("executed")
     executable_invariants = summary.get("invariants")
     _require(isinstance(cases, int) and not isinstance(cases, bool) and cases > 0, "contract validator self-test case count is invalid")
+    _require(isinstance(negative_cases, int) and not isinstance(negative_cases, bool) and negative_cases > 0, "contract validator negative-case count is invalid")
+    _require(isinstance(positive_cases, int) and not isinstance(positive_cases, bool) and positive_cases > 0, "contract validator positive-case count is invalid")
+    _require(cases == negative_cases + positive_cases, "contract validator self-test case counts do not reconcile")
     _require(failed == [], "contract validator self-test reports failed cases")
     _require(isinstance(executed, list) and len(executed) == cases and all(isinstance(item, str) and item for item in executed), "contract validator self-test execution inventory is invalid")
     _require(len(set(executed)) == len(executed), "contract validator self-test execution inventory contains duplicates")
@@ -569,7 +576,8 @@ def load_contract_bundle(
             set(self_test["invariants"]) == set(invariant_ids) and len(self_test["invariants"]) == len(invariant_ids),
             "contract validator executable invariants differ from the invariant registry",
         )
-        _require(self_test["cases"] == pin["negative_case_count"], "contract validator negative-case count differs from the external contract pin")
+        _require(self_test["negative_cases"] == pin["negative_case_count"], "contract validator negative-case count differs from the external contract pin")
+        _require(self_test["positive_cases"] == pin["positive_case_count"], "contract validator positive-case count differs from the external contract pin")
 
     return ContractBundle(
         root=root,
@@ -649,6 +657,8 @@ def build_contract_manifest(
             "logical_name": SUPPORT_BINDINGS["validator"],
             "self_test": {
                 "cases": bundle.self_test["cases"],
+                "negative_cases": bundle.self_test["negative_cases"],
+                "positive_cases": bundle.self_test["positive_cases"],
                 "failed": bundle.self_test["failed"],
                 "invariants": bundle.self_test["invariants"],
             },

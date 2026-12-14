@@ -197,11 +197,13 @@ class SyntheticBundle:
         validator_summary = json.dumps(
             {
                 "status": "PASS",
-                "checks": ["self-test:72-negative-cases"],
+                "checks": ["self-test:83-cases:72-negative,11-positive"],
                 "self_test": {
-                    "cases": 72,
+                    "cases": 83,
+                    "negative_cases": 72,
+                    "positive_cases": 11,
                     "failed": [],
-                    "executed": [f"case-{index}" for index in range(72)],
+                    "executed": [f"case-{index}" for index in range(83)],
                     "invariants": [item["id"] for item in invariants],
                 },
             },
@@ -281,6 +283,7 @@ class SyntheticBundle:
                 "file_count": len(records),
                 "invariant_count": 40,
                 "negative_case_count": 72,
+                "positive_case_count": 11,
                 "load_set_rows": 2532,
                 "source_binding_d2_manifest_sha256": "3" * 64,
                 "source_binding_d2_freeze_record_sha256": "4" * 64,
@@ -440,6 +443,13 @@ class ContractBindingTests(unittest.TestCase):
         path.write_text(json.dumps(registry, indent=2) + "\n", encoding="utf-8")
         self.bundle.rewrite_sums()
         with self.assertRaisesRegex(ContractBundleError, "invariant count"):
+            load_contract_bundle(self.bundle.root, expected_pin=self.bundle.pin)
+
+    def test_positive_case_count_drift_fails(self) -> None:
+        pin = json.loads(self.bundle.pin.read_text(encoding="utf-8"))
+        pin["positive_case_count"] = 10
+        self.bundle.pin.write_text(json.dumps(pin, indent=2) + "\n", encoding="utf-8")
+        with self.assertRaisesRegex(ContractBundleError, "positive-case count"):
             load_contract_bundle(self.bundle.root, expected_pin=self.bundle.pin)
 
     def test_registry_freeze_timestamps_are_independent(self) -> None:

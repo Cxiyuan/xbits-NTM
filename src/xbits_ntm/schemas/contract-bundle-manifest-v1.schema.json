@@ -118,9 +118,11 @@
         "self_test": {
           "type": "object",
           "additionalProperties": false,
-          "required": ["cases", "failed", "invariants"],
+          "required": ["cases", "negative_cases", "positive_cases", "failed", "invariants"],
           "properties": {
             "cases": {"type": "integer", "minimum": 1},
+            "negative_cases": {"type": "integer", "minimum": 1},
+            "positive_cases": {"type": "integer", "minimum": 1},
             "failed": {"type": "array", "maxItems": 0},
             "invariants": {"$ref": "#/$defs/stringArray"}
           }

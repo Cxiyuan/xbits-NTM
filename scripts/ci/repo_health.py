@@ -37,6 +37,7 @@ REQUIRED_FILES = (
     "scripts/ci/repo_health.py",
     "scripts/ci/create_contract_fixture.py",
     "scripts/ci/verify_contract_package.py",
+    "scripts/ci/update_m1_evidence.py",
     "tools/tests/test_poc_tools.py",
     "poc/capture-gateway/go.mod",
     "poc/capture-gateway/.golangci.yml",
