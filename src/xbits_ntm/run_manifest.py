@@ -19,7 +19,7 @@ from typing import Any, Mapping, Sequence
 
 from jsonschema import Draft202012Validator
 
-from .contracts import canonical_json_bytes, sha256_bytes
+from .contracts import ContractBundleError, build_contract_manifest, canonical_json_bytes, sha256_bytes, sha256_file
 
 
 class RunManifestError(RuntimeError):
@@ -90,7 +90,7 @@ def manifest_sha256(manifest: Mapping[str, Any]) -> str:
     return sha256_bytes(canonical_json_bytes(manifest))
 
 
-def validate_run_manifest(manifest: Mapping[str, Any]) -> None:
+def validate_run_manifest(manifest: Mapping[str, Any], *, contract_manifest: Mapping[str, Any]) -> None:
     _schema_validate(manifest, MANIFEST_SCHEMA_PATH, "run manifest")
 
     run_id = manifest.get("run_id")
@@ -105,6 +105,8 @@ def validate_run_manifest(manifest: Mapping[str, Any]) -> None:
     contract = manifest["contract_bundle"]
     _nonzero_sha(contract["manifest_sha256"], "contract_bundle.manifest_sha256")
     _nonzero_sha(contract["bundle_sha256"], "contract_bundle.bundle_sha256")
+    _require(contract["manifest_sha256"] == manifest_sha256(contract_manifest), "contract_bundle.manifest_sha256 does not match the supplied contract manifest")
+    _require(contract["bundle_sha256"] == contract_manifest.get("bundle_sha256"), "contract_bundle.bundle_sha256 does not match the supplied contract manifest")
 
     engines = manifest["engines"]
     _require(set(engines) == set(ENGINE_NAMES), "engines must contain suricata, zeek, and ndpi exactly")
@@ -130,6 +132,16 @@ def validate_run_manifest(manifest: Mapping[str, Any]) -> None:
     _timestamp(asset["refreshed_at"], "policies.asset_scope.refreshed_at")
     _require(asset["fallback"] == "unknown" and asset["conservative_treatment"] == "internal", "asset_scope fallback policy drifted")
     _require(asset["refresh_policy"] == "daily_or_asset_change", "asset_scope refresh policy drifted")
+    policy_reason_codes = {smb["domain_absent_reason_code"], asset["unknown_reason_code"]}
+    projection = contract_manifest.get("projection")
+    _require(isinstance(projection, Mapping), "contract manifest lacks the projection required for run-manifest binding")
+    _require(policy_reason_codes.issubset(set(projection.get("security_reason_codes", []))), "run-manifest policy reason codes differ from the contract projection")
+    manifest_schema = _load_json(MANIFEST_SCHEMA_PATH, "run manifest schema")
+    schema_reason_codes = {
+        manifest_schema["properties"]["policies"]["properties"]["smb"]["properties"]["domain_absent_reason_code"]["const"],
+        manifest_schema["properties"]["policies"]["properties"]["asset_scope"]["properties"]["unknown_reason_code"]["const"],
+    }
+    _require(schema_reason_codes == policy_reason_codes, "run-manifest schema reason-code literals differ from the instance policy")
 
     capture = manifest["capture"]
     expected_capture_source = "pcap_replay" if manifest["network_mode"] == "offline" else "live_capture"
@@ -148,11 +160,51 @@ def validate_run_manifest(manifest: Mapping[str, Any]) -> None:
             _require(artifact["artifact_id"] is None and artifact["sha256"] is None, f"artifacts.{name} must not claim data when not applicable")
         if manifest["network_mode"] == "offline":
             _require(status == "frozen", f"offline run requires frozen artifacts.{name}")
+        if manifest["network_mode"] == "online" and name == "rules":
+            _require(status == "frozen", "online run requires a frozen rules artifact")
 
 
-def validate_run_pair(first: Mapping[str, Any], second: Mapping[str, Any]) -> tuple[Mapping[str, Any], Mapping[str, Any]]:
-    validate_run_manifest(first)
-    validate_run_manifest(second)
+def verify_run_inputs(
+    manifest: Mapping[str, Any],
+    *,
+    contract_manifest: Mapping[str, Any],
+    engine_files: Mapping[str, Mapping[str, Path | str]],
+    artifact_files: Mapping[str, Path | str],
+) -> str:
+    validate_run_manifest(manifest, contract_manifest=contract_manifest)
+    _require(set(engine_files) == set(ENGINE_NAMES), "engine file map must contain suricata, zeek, and ndpi exactly")
+    for name in ENGINE_NAMES:
+        files = engine_files[name]
+        _require(set(files) == {"binary", "config"}, f"engine file map for {name} must contain binary and config exactly")
+        for kind, extension in (("binary", "binary_sha256"), ("config", "config_sha256")):
+            path = Path(files[kind])
+            _require(path.is_file(), f"{name} {kind} file is missing: {path}")
+            actual = sha256_file(path)
+            _require(actual == manifest["engines"][name][extension], f"{name} {kind} digest differs from the run manifest")
+
+    allowed_artifacts = set(ARTIFACT_NAMES)
+    _require(set(artifact_files).issubset(allowed_artifacts), "artifact file map contains an unknown artifact")
+    for name in ARTIFACT_NAMES:
+        artifact = manifest["artifacts"][name]
+        if artifact["status"] == "frozen":
+            _require(name in artifact_files, f"frozen artifact {name} requires a real file")
+            path = Path(artifact_files[name])
+            _require(path.is_file(), f"artifact {name} file is missing: {path}")
+            actual = sha256_file(path)
+            _require(actual == artifact["sha256"], f"artifact {name} digest differs from the run manifest")
+        else:
+            _require(name not in artifact_files, f"not-applicable artifact {name} must not supply a file")
+    return manifest_sha256(manifest)
+
+
+def validate_run_pair(
+    first: Mapping[str, Any],
+    second: Mapping[str, Any],
+    *,
+    contract_manifest: Mapping[str, Any],
+) -> tuple[Mapping[str, Any], Mapping[str, Any]]:
+    validate_run_manifest(first, contract_manifest=contract_manifest)
+    validate_run_manifest(second, contract_manifest=contract_manifest)
     by_mode = {first["network_mode"]: first, second["network_mode"]: second}
     _require(set(by_mode) == {"offline", "online"}, "run pair must contain one offline and one online manifest")
     offline = by_mode["offline"]
@@ -164,8 +216,14 @@ def validate_run_pair(first: Mapping[str, Any], second: Mapping[str, Any]) -> tu
     return offline, online
 
 
-def create_snapshot(manifest: Mapping[str, Any], phase: str, captured_at: str) -> dict[str, Any]:
-    validate_run_manifest(manifest)
+def create_snapshot(
+    manifest: Mapping[str, Any],
+    phase: str,
+    captured_at: str,
+    *,
+    contract_manifest: Mapping[str, Any],
+) -> dict[str, Any]:
+    validate_run_manifest(manifest, contract_manifest=contract_manifest)
     _require(phase in {"start", "close"}, "snapshot phase must be start or close")
     snapshot_time = _timestamp(captured_at, "captured_at")
     manifest_time = _timestamp(manifest["created_at"], "created_at")
@@ -181,18 +239,23 @@ def create_snapshot(manifest: Mapping[str, Any], phase: str, captured_at: str) -
     return snapshot
 
 
-def _validate_snapshot(snapshot: Mapping[str, Any]) -> None:
+def _validate_snapshot(snapshot: Mapping[str, Any], *, contract_manifest: Mapping[str, Any]) -> None:
     _schema_validate(snapshot, SNAPSHOT_SCHEMA_PATH, "run snapshot")
     snapshot_time = _timestamp(snapshot["captured_at"], "snapshot.captured_at")
-    validate_run_manifest(snapshot["manifest"])
+    validate_run_manifest(snapshot["manifest"], contract_manifest=contract_manifest)
     _require(snapshot_time >= _timestamp(snapshot["manifest"]["created_at"], "manifest.created_at"), "snapshot predates manifest creation")
     expected = manifest_sha256(snapshot["manifest"])
     _require(snapshot["manifest_sha256"] == expected, "snapshot manifest_sha256 does not match its manifest")
 
 
-def verify_snapshot_pair(start: Mapping[str, Any], close: Mapping[str, Any]) -> str:
-    _validate_snapshot(start)
-    _validate_snapshot(close)
+def verify_snapshot_pair(
+    start: Mapping[str, Any],
+    close: Mapping[str, Any],
+    *,
+    contract_manifest: Mapping[str, Any],
+) -> str:
+    _validate_snapshot(start, contract_manifest=contract_manifest)
+    _validate_snapshot(close, contract_manifest=contract_manifest)
     _require(start["phase"] == "start", "first snapshot must be the start snapshot")
     _require(close["phase"] == "close", "second snapshot must be the close snapshot")
     _require(start["manifest"] == close["manifest"], "run manifest drifted between start and close")
@@ -214,47 +277,89 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     validate_parser = subparsers.add_parser("validate", help="validate one immutable run manifest")
     validate_parser.add_argument("--manifest", type=Path, required=True)
+    validate_parser.add_argument("--contract-bundle", type=Path, required=True)
+    validate_parser.add_argument("--pin", type=Path)
 
     pair_parser = subparsers.add_parser("validate-pair", help="validate independent online/offline manifests")
     pair_parser.add_argument("--offline", type=Path, required=True)
     pair_parser.add_argument("--online", type=Path, required=True)
+    pair_parser.add_argument("--contract-bundle", type=Path, required=True)
+    pair_parser.add_argument("--pin", type=Path)
 
     snapshot_parser = subparsers.add_parser("snapshot", help="create a start or close manifest snapshot")
     snapshot_parser.add_argument("--manifest", type=Path, required=True)
     snapshot_parser.add_argument("--phase", choices=("start", "close"), required=True)
     snapshot_parser.add_argument("--captured-at", required=True)
     snapshot_parser.add_argument("--output", type=Path, required=True)
+    snapshot_parser.add_argument("--contract-bundle", type=Path, required=True)
+    snapshot_parser.add_argument("--pin", type=Path)
 
     verify_parser = subparsers.add_parser("verify-snapshots", help="require identical start and close manifests")
     verify_parser.add_argument("--start", type=Path, required=True)
     verify_parser.add_argument("--close", type=Path, required=True)
+    verify_parser.add_argument("--contract-bundle", type=Path, required=True)
+    verify_parser.add_argument("--pin", type=Path)
+
+    inputs_parser = subparsers.add_parser("verify", help="recompute real engine and artifact digests")
+    inputs_parser.add_argument("--manifest", type=Path, required=True)
+    inputs_parser.add_argument("--contract-bundle", type=Path, required=True)
+    inputs_parser.add_argument("--pin", type=Path)
+    for engine in ENGINE_NAMES:
+        inputs_parser.add_argument(f"--{engine}-binary", type=Path, required=True)
+        inputs_parser.add_argument(f"--{engine}-config", type=Path, required=True)
+    inputs_parser.add_argument("--pcap", type=Path)
+    inputs_parser.add_argument("--rules", type=Path, required=True)
+    inputs_parser.add_argument("--ground-truth", type=Path)
+    inputs_parser.add_argument("--scenario", type=Path)
 
     args = parser.parse_args(argv)
     try:
         if args.command == "validate":
             manifest = _load_json(args.manifest, "run manifest")
-            validate_run_manifest(manifest)
+            contract_manifest = build_contract_manifest(args.contract_bundle) if args.pin is None else build_contract_manifest(args.contract_bundle, expected_pin=args.pin)
+            validate_run_manifest(manifest, contract_manifest=contract_manifest)
             print(f"PASS run-manifest {manifest_sha256(manifest)}")
             return 0
         if args.command == "validate-pair":
             offline = _load_json(args.offline, "offline run manifest")
             online = _load_json(args.online, "online run manifest")
-            validate_run_pair(offline, online)
+            contract_manifest = build_contract_manifest(args.contract_bundle) if args.pin is None else build_contract_manifest(args.contract_bundle, expected_pin=args.pin)
+            validate_run_pair(offline, online, contract_manifest=contract_manifest)
             print(f"PASS run-pair offline={offline['run_id']} online={online['run_id']}")
             return 0
         if args.command == "snapshot":
             manifest = _load_json(args.manifest, "run manifest")
-            snapshot = create_snapshot(manifest, args.phase, args.captured_at)
+            contract_manifest = build_contract_manifest(args.contract_bundle) if args.pin is None else build_contract_manifest(args.contract_bundle, expected_pin=args.pin)
+            snapshot = create_snapshot(manifest, args.phase, args.captured_at, contract_manifest=contract_manifest)
             _write_json(args.output, snapshot)
             print(f"PASS snapshot {args.phase} {snapshot['manifest_sha256']}")
             return 0
         if args.command == "verify-snapshots":
             start = _load_json(args.start, "start snapshot")
             close = _load_json(args.close, "close snapshot")
-            digest = verify_snapshot_pair(start, close)
+            contract_manifest = build_contract_manifest(args.contract_bundle) if args.pin is None else build_contract_manifest(args.contract_bundle, expected_pin=args.pin)
+            digest = verify_snapshot_pair(start, close, contract_manifest=contract_manifest)
             print(f"PASS snapshots {digest}")
             return 0
-    except RunManifestError as exc:
+        if args.command == "verify":
+            manifest = _load_json(args.manifest, "run manifest")
+            contract_manifest = build_contract_manifest(args.contract_bundle) if args.pin is None else build_contract_manifest(args.contract_bundle, expected_pin=args.pin)
+            engine_files = {
+                engine: {
+                    "binary": getattr(args, f"{engine}_binary"),
+                    "config": getattr(args, f"{engine}_config"),
+                }
+                for engine in ENGINE_NAMES
+            }
+            artifact_files = {
+                name: path
+                for name, path in (("pcap", args.pcap), ("rules", args.rules), ("ground_truth", args.ground_truth), ("scenario", args.scenario))
+                if path is not None
+            }
+            digest = verify_run_inputs(manifest, contract_manifest=contract_manifest, engine_files=engine_files, artifact_files=artifact_files)
+            print(f"PASS run-inputs {digest}")
+            return 0
+    except (RunManifestError, ContractBundleError) as exc:
         print(f"FAIL run-manifest: {exc}", file=sys.stderr)
         return 1
     return 2

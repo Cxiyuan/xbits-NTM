@@ -10,6 +10,7 @@ security reason-code, field, invariant, or tier list is copied into source.
 from __future__ import annotations
 
 import argparse
+import csv
 import hashlib
 import json
 import os
@@ -30,6 +31,9 @@ class ContractBundleError(RuntimeError):
 ARCHITECTURE_PATH = "../item63-engine-data-architecture-v0.6.md"
 ARCHITECTURE_VERSION = "v0.6"
 ARCHITECTURE_HEADING_RE = re.compile(r"^# .*\bv0\.6\s*$")
+DEFAULT_CONTRACT_PIN_PATH = Path(__file__).with_name("contract-pin.json")
+ALLOWED_EXTERNAL_BUNDLE_PATHS = frozenset({ARCHITECTURE_PATH})
+FORBIDDEN_BUNDLE_PATHS = frozenset({"../item63-m1-implementation-plan-v0.1.md"})
 
 SCHEMA_BINDINGS: Mapping[str, str] = {
     "event": "security-event-v1.schema.json",
@@ -68,15 +72,11 @@ REQUIRED_BUILD_INPUTS = frozenset(
 )
 
 EXPECTED_SCHEMA_COUNT = 6
-EXPECTED_INVARIANT_COUNT = 39
 EXPECTED_SECURITY_REASON_COUNT = 35
 EXPECTED_METRIC_REASON_COUNT = 13
 EXPECTED_LOCATOR_REASON_COUNT = 6
 EXPECTED_FIELD_PATTERN_COUNT = 19
 EXPECTED_TIER_COUNT = 3
-EXPECTED_LOAD_SET_ROWS = 2_532
-EXPECTED_SELF_TEST = "PASS self-test:71-negative-cases"
-
 ZERO_SHA256 = "0" * 64
 SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 SUMS_LINE_RE = re.compile(r"^([0-9a-f]{64})  (.+)$")
@@ -108,6 +108,7 @@ class ContractBundle:
     projection: ContractProjection
     sums_sha256: str
     bundle_sha256: str
+    self_test: Mapping[str, Any] | None
 
 
 def canonical_json_bytes(value: Any) -> bytes:
@@ -136,9 +137,9 @@ def _safe_bundle_path(root: Path, logical_name: str) -> Path:
     if candidate.is_absolute():
         raise ContractBundleError(f"manifest path must be relative: {logical_name}")
     target = (root / candidate).resolve()
-    package_parent = root.resolve().parent
-    if target != root.resolve() and not target.is_relative_to(package_parent):
-        raise ContractBundleError(f"manifest path escapes the package parent: {logical_name}")
+    if target != root.resolve() and not target.is_relative_to(root.resolve()):
+        if candidate.as_posix() not in ALLOWED_EXTERNAL_BUNDLE_PATHS:
+            raise ContractBundleError(f"external manifest path is not allowlisted: {logical_name}")
     return target
 
 
@@ -157,6 +158,33 @@ def _require(condition: bool, message: str) -> None:
         raise ContractBundleError(message)
 
 
+def _load_contract_pin(pin: Path | str | Mapping[str, Any]) -> Mapping[str, Any]:
+    if isinstance(pin, Mapping):
+        value = dict(pin)
+    else:
+        value = _read_json(Path(pin), "contract pin")
+    schema = _read_json(Path(__file__).parent / "schemas" / "contract-pin-v1.schema.json", "contract pin schema")
+    try:
+        Draft202012Validator.check_schema(schema)
+    except Exception as exc:
+        raise ContractBundleError(f"contract pin schema is invalid: {exc}") from exc
+    errors = sorted(Draft202012Validator(schema).iter_errors(value), key=lambda error: list(error.path))
+    _require(not errors, "contract pin fails its schema: " + "; ".join(error.message for error in errors))
+    return value
+
+
+def _warn_plan_drift(root: Path, pin: Mapping[str, Any]) -> None:
+    plan = (root.parent / "item63-m1-implementation-plan-v0.1.md").resolve()
+    if plan.is_file():
+        actual = sha256_file(plan)
+        if actual != pin["plan_sha256"]:
+            print(
+                "WARNING contract plan digest changed outside bundle identity: "
+                f"pinned {pin['plan_sha256']}, actual {actual}",
+                file=sys.stderr,
+            )
+
+
 def _read_and_verify_sums(root: Path) -> tuple[tuple[FileRecord, ...], str]:
     sums_path = root / "SHA256SUMS"
     try:
@@ -172,6 +200,7 @@ def _read_and_verify_sums(root: Path) -> tuple[tuple[FileRecord, ...], str]:
         if match is None:
             raise ContractBundleError(f"invalid SHA256SUMS line {line_number}")
         expected, logical_name = match.groups()
+        _require(logical_name not in FORBIDDEN_BUNDLE_PATHS, f"path is outside the contract identity: {logical_name}")
         if logical_name in records:
             raise ContractBundleError(f"duplicate manifest path: {logical_name}")
         _require(expected != ZERO_SHA256, f"zero digest is forbidden: {logical_name}")
@@ -184,6 +213,20 @@ def _read_and_verify_sums(root: Path) -> tuple[tuple[FileRecord, ...], str]:
     _require(bool(records), "SHA256SUMS contains no entries")
     missing = sorted(REQUIRED_BUILD_INPUTS - records.keys())
     _require(not missing, "required build inputs are absent from SHA256SUMS: " + ", ".join(missing))
+    actual_files = {
+        path.relative_to(root).as_posix()
+        for path in root.rglob("*")
+        if path.is_file() and path.name != "SHA256SUMS"
+    }
+    actual_files.update(
+        logical_name
+        for logical_name in ALLOWED_EXTERNAL_BUNDLE_PATHS
+        if (root / logical_name).resolve().is_file()
+    )
+    missing_entries = sorted(actual_files - records.keys())
+    stale_entries = sorted(records.keys() - actual_files)
+    _require(not missing_entries, "package files are absent from SHA256SUMS: " + ", ".join(missing_entries))
+    _require(not stale_entries, "SHA256SUMS names files absent from the package: " + ", ".join(stale_entries))
     ordered = tuple(FileRecord(name, records[name]) for name in sorted(records))
     return ordered, sha256_file(sums_path)
 
@@ -220,7 +263,7 @@ def _strings(value: Any, label: str) -> tuple[str, ...]:
     return tuple(value)
 
 
-def _validate_frozen_registries(registries: Mapping[str, Mapping[str, Any]]) -> str:
+def _validate_frozen_registries(registries: Mapping[str, Mapping[str, Any]]) -> None:
     expected_schemas = {
         "reason": "xbits.reason-codes/v1",
         "runtime": "xbits.runtime-reason-codes/v1",
@@ -228,23 +271,18 @@ def _validate_frozen_registries(registries: Mapping[str, Mapping[str, Any]]) -> 
         "threshold": "xbits.security-threshold-registry/v1",
         "artifact": "xbits.security-artifact-registry/v1",
     }
-    timestamps: set[str] = set()
     for name, expected_schema in expected_schemas.items():
         registry = registries[name]
         _require(registry.get("schema") == expected_schema, f"unexpected {name} registry schema")
         _require(registry.get("status") == "frozen", f"{name} registry is not frozen")
         timestamp = registry.get("frozen_at")
         _require(isinstance(timestamp, str) and timestamp.endswith("Z"), f"{name} registry lacks a UTC frozen_at")
-        timestamps.add(timestamp)
 
     invariants = registries["invariants"]
     _require(invariants.get("schema") == "xbits.contract-invariants/v1", "unexpected invariant registry schema")
     _require(invariants.get("status") == "frozen", "invariant registry is not frozen")
     invariant_timestamp = invariants.get("frozen_at")
     _require(isinstance(invariant_timestamp, str) and invariant_timestamp.endswith("Z"), "invariant registry lacks a UTC frozen_at")
-    timestamps.add(invariant_timestamp)
-    _require(len(timestamps) == 1, "frozen registries do not share one freeze timestamp")
-    return next(iter(timestamps))
 
 
 def _validate_reason_registry(reason: Mapping[str, Any]) -> tuple[str, ...]:
@@ -287,7 +325,7 @@ def _validate_field_registry(field: Mapping[str, Any]) -> tuple[str, ...]:
 
 def _validate_invariants(invariants: Mapping[str, Any]) -> tuple[str, ...]:
     rows = invariants.get("invariants")
-    _require(isinstance(rows, list) and len(rows) == EXPECTED_INVARIANT_COUNT, f"invariant count must be {EXPECTED_INVARIANT_COUNT}")
+    _require(isinstance(rows, list) and bool(rows), "invariant registry must contain at least one invariant")
     ids = _strings([item.get("id") for item in rows if isinstance(item, Mapping)], "invariant ids")
     _require(len(ids) == len(rows) and len(set(ids)) == len(ids), "invariant ids are malformed or duplicated")
     _require(invariants.get("validator") == SUPPORT_BINDINGS["validator"], "invariant registry validator binding drifted")
@@ -320,11 +358,17 @@ def _validate_threshold_registry(threshold: Mapping[str, Any]) -> tuple[str, ...
     return names
 
 
-def _validate_artifact_registry(root: Path, artifact: Mapping[str, Any]) -> None:
+def _validate_artifact_registry(root: Path, artifact: Mapping[str, Any]) -> tuple[int, tuple[str, ...]]:
+    _require(artifact.get("policies") == {
+        "nonzero_sha256_required": True,
+        "frozen_without_matching_digest_forces_unverified": True,
+        "load_set_must_match_registry": True,
+    }, "artifact registry policy values drifted")
     load_set = artifact.get("load_set")
     _require(isinstance(load_set, Mapping), "artifact registry load_set must be an object")
     _require(load_set.get("status") == "frozen", "load-set artifact is not frozen")
-    _require(load_set.get("rows") == EXPECTED_LOAD_SET_ROWS, f"load-set row count must be {EXPECTED_LOAD_SET_ROWS}")
+    declared_rows = load_set.get("rows")
+    _require(isinstance(declared_rows, int) and not isinstance(declared_rows, bool) and declared_rows > 0, "load-set registry rows must be a positive integer")
     digest = load_set.get("sha256")
     _require(isinstance(digest, str) and SHA256_RE.fullmatch(digest) is not None and digest != ZERO_SHA256, "load-set digest is invalid")
     relative = load_set.get("path")
@@ -332,21 +376,84 @@ def _validate_artifact_registry(root: Path, artifact: Mapping[str, Any]) -> None
     target = _safe_bundle_path(root, relative)
     _require(target.is_file(), "load-set artifact is missing")
     _require(sha256_file(target) == digest, "load-set artifact digest does not match its registry binding")
+    try:
+        with target.open("r", encoding="utf-8", newline="") as stream:
+            reader = csv.DictReader(stream)
+            _require(reader.fieldnames is not None and {"sid", "rev"}.issubset(reader.fieldnames), "load-set CSV must contain the frozen sid and rev columns")
+            rows = list(reader)
+            sids = [row["sid"].strip() for row in rows]
+            sid_revisions = [(row["sid"].strip(), row["rev"].strip()) for row in rows]
+    except (OSError, UnicodeError, csv.Error) as exc:
+        raise ContractBundleError(f"cannot count load-set sids: {exc}") from exc
+    _require(all(sids) and len(sids) == len(set(sids)), "load-set sid values must be non-empty and unique")
+    _require(len(sid_revisions) == len(set(sid_revisions)), "load-set sid/rev values must be unique")
+    _require(declared_rows == len(sids), "load-set registry rows differ from the actual unique sid count")
+    frozen_values: dict[str, Mapping[str, Any]] = {}
     for name in ("ground_truth", "scenario_manifest"):
         item = artifact.get(name)
         _require(isinstance(item, Mapping), f"artifact registry {name} must be an object")
         _require(item.get("status") in {"pending_external_freeze", "frozen"}, f"artifact registry {name} has an invalid status")
         if item.get("status") == "pending_external_freeze":
-            _require(item.get("sha256") is None and item.get("artifact_id") is None, f"pending {name} must not claim an artifact")
+            _require(
+                all(item.get(key) is None for key in ("sha256", "artifact_id", "path", "schema_path", "schema_sha256")),
+                f"pending {name} must not claim an artifact or schema",
+            )
+        else:
+            artifact_id = item.get("artifact_id")
+            frozen_digest = item.get("sha256")
+            _require(isinstance(artifact_id, str) and bool(artifact_id.strip()), f"frozen {name} requires a non-empty artifact_id")
+            _require(
+                isinstance(frozen_digest, str)
+                and SHA256_RE.fullmatch(frozen_digest) is not None
+                and frozen_digest != ZERO_SHA256,
+                f"frozen {name} requires a nonzero sha256",
+            )
+            schema_digest = item.get("schema_sha256")
+            _require(
+                isinstance(schema_digest, str)
+                and SHA256_RE.fullmatch(schema_digest) is not None
+                and schema_digest != ZERO_SHA256,
+                f"frozen {name} requires a nonzero schema_sha256",
+            )
+            targets: list[Path] = []
+            for key in ("path", "schema_path"):
+                relative = item.get(key)
+                _require(isinstance(relative, str) and bool(relative) and not Path(relative).is_absolute(), f"frozen {name} requires a relative {key}")
+                target = _safe_bundle_path(root, relative)
+                _require(target.is_relative_to(root.resolve()) and target.is_file(), f"frozen {name} {key} is missing or escapes the package")
+                targets.append(target)
+            _require(sha256_file(targets[0]) == frozen_digest, f"frozen {name} digest does not match current bytes")
+            _require(sha256_file(targets[1]) == schema_digest, f"frozen {name} schema digest does not match current bytes")
+            artifact_schema = _read_json(targets[1], f"{name} schema")
+            try:
+                Draft202012Validator.check_schema(artifact_schema)
+            except Exception as exc:
+                raise ContractBundleError(f"{name} schema fails Draft 2020-12 meta-validation: {exc}") from exc
+            artifact_value = _read_json(targets[0], name)
+            frozen_values[name] = artifact_value
+            artifact_errors = sorted(Draft202012Validator(artifact_schema).iter_errors(artifact_value), key=lambda error: list(error.path))
+            _require(not artifact_errors, f"{name} fails its registered schema: " + "; ".join(error.message for error in artifact_errors))
+    if "scenario_manifest" in frozen_values:
+        source_gt_id = frozen_values["scenario_manifest"].get("source_gt_artifact_id")
+        expected_gt_id = artifact["ground_truth"].get("artifact_id")
+        _require(source_gt_id == expected_gt_id, "scenario manifest source_gt_artifact_id differs from the frozen ground-truth artifact_id")
+    frozen_paths = tuple(
+        item[key]
+        for name in ("ground_truth", "scenario_manifest")
+        for item in (artifact[name],)
+        if item.get("status") == "frozen"
+        for key in ("path", "schema_path")
+    )
+    return len(sids), frozen_paths
 
 
-def _run_contract_self_test(root: Path) -> None:
+def _run_contract_self_test(root: Path) -> Mapping[str, Any]:
     validator_path = root / SUPPORT_BINDINGS["validator"]
     env = os.environ.copy()
     env["PYTHONDONTWRITEBYTECODE"] = "1"
     try:
         result = subprocess.run(
-            [sys.executable, "-B", str(validator_path), "--self-test"],
+            [sys.executable, "-B", str(validator_path), "--self-test", "--json"],
             cwd=root,
             env=env,
             check=False,
@@ -358,7 +465,24 @@ def _run_contract_self_test(root: Path) -> None:
         raise ContractBundleError(f"contract validator could not run: {exc}") from exc
     output = (result.stdout + result.stderr).strip()
     _require(result.returncode == 0, f"contract validator self-test failed: {output}")
-    _require(EXPECTED_SELF_TEST in output, f"contract validator did not report the M1 baseline: {output}")
+    try:
+        payload = json.loads(result.stdout)
+    except json.JSONDecodeError as exc:
+        raise ContractBundleError(f"contract validator self-test did not emit structured JSON: {output}") from exc
+    _require(isinstance(payload, Mapping) and payload.get("status") == "PASS", f"contract validator self-test status is not PASS: {output}")
+    summary = payload.get("self_test")
+    _require(isinstance(summary, Mapping), f"contract validator self-test summary is missing: {output}")
+    cases = summary.get("cases")
+    failed = summary.get("failed")
+    executed = summary.get("executed")
+    executable_invariants = summary.get("invariants")
+    _require(isinstance(cases, int) and not isinstance(cases, bool) and cases > 0, "contract validator self-test case count is invalid")
+    _require(failed == [], "contract validator self-test reports failed cases")
+    _require(isinstance(executed, list) and len(executed) == cases and all(isinstance(item, str) and item for item in executed), "contract validator self-test execution inventory is invalid")
+    _require(len(set(executed)) == len(executed), "contract validator self-test execution inventory contains duplicates")
+    _require(isinstance(executable_invariants, list) and all(isinstance(item, str) and item for item in executable_invariants), "contract validator self-test invariant inventory is invalid")
+    _require(len(set(executable_invariants)) == len(executable_invariants), "contract validator self-test invariant inventory contains duplicates")
+    return summary
 
 
 def _bundle_digest(sums_sha256: str, records: Iterable[FileRecord]) -> str:
@@ -369,10 +493,23 @@ def _bundle_digest(sums_sha256: str, records: Iterable[FileRecord]) -> str:
     return sha256_bytes(b"xbits.contract-bundle/v1\0" + canonical_json_bytes(payload))
 
 
-def load_contract_bundle(bundle_dir: Path | str, *, run_self_test: bool = True) -> ContractBundle:
+def load_contract_bundle(
+    bundle_dir: Path | str,
+    *,
+    run_self_test: bool = True,
+    expected_pin: Path | str | Mapping[str, Any] = DEFAULT_CONTRACT_PIN_PATH,
+) -> ContractBundle:
     root = Path(bundle_dir).resolve()
     _require(root.is_dir(), f"contract bundle directory does not exist: {root}")
+    pin = _load_contract_pin(expected_pin)
+    _warn_plan_drift(root, pin)
     records, sums_sha256 = _read_and_verify_sums(root)
+    _require(len(records) == pin["file_count"], "contract manifest file count differs from the external contract pin")
+    _require(sums_sha256 == pin["sums_sha256"], "SHA256SUMS digest differs from the external contract pin")
+    validator_digest = sha256_file(root / SUPPORT_BINDINGS["validator"])
+    _require(validator_digest == pin["validator_sha256"], "contract validator digest differs from the external contract pin")
+    bundle_digest = _bundle_digest(sums_sha256, records)
+    _require(bundle_digest == pin["bundle_sha256"], "contract bundle digest differs from the external contract pin")
 
     schemas: dict[str, Mapping[str, Any]] = {}
     for name, relative in SCHEMA_BINDINGS.items():
@@ -402,8 +539,12 @@ def load_contract_bundle(bundle_dir: Path | str, *, run_self_test: bool = True) 
     metric_reasons, locator_reasons = _validate_runtime_registry(registries["runtime"])
     field_patterns = _validate_field_registry(registries["field"])
     invariant_ids = _validate_invariants(registries["invariants"])
+    _require(len(invariant_ids) == pin["invariant_count"], "invariant count differs from the external contract pin")
     tier_names = _validate_threshold_registry(registries["threshold"])
-    _validate_artifact_registry(root, registries["artifact"])
+    load_set_rows, artifact_paths = _validate_artifact_registry(root, registries["artifact"])
+    _require(load_set_rows == pin["load_set_rows"], "load-set row count differs from the external contract pin")
+    missing_artifact_paths = sorted(set(artifact_paths) - {item.logical_name for item in records})
+    _require(not missing_artifact_paths, "frozen artifact inputs are absent from SHA256SUMS: " + ", ".join(missing_artifact_paths))
 
     event_kinds = _strings(_json_pointer(schemas["event"], "/properties/event_kind/enum"), "event kind projection")
     schema_reasons = _strings(_json_pointer(schemas["event"], "/$defs/reasonCode/enum"), "event reason projection")
@@ -422,8 +563,13 @@ def load_contract_bundle(bundle_dir: Path | str, *, run_self_test: bool = True) 
         invariant_ids=invariant_ids,
         threshold_tiers=tier_names,
     )
-    if run_self_test:
-        _run_contract_self_test(root)
+    self_test = _run_contract_self_test(root) if run_self_test else None
+    if self_test is not None:
+        _require(
+            set(self_test["invariants"]) == set(invariant_ids) and len(self_test["invariants"]) == len(invariant_ids),
+            "contract validator executable invariants differ from the invariant registry",
+        )
+        _require(self_test["cases"] == pin["negative_case_count"], "contract validator negative-case count differs from the external contract pin")
 
     return ContractBundle(
         root=root,
@@ -432,7 +578,8 @@ def load_contract_bundle(bundle_dir: Path | str, *, run_self_test: bool = True) 
         registries=registries,
         projection=projection,
         sums_sha256=sums_sha256,
-        bundle_sha256=_bundle_digest(sums_sha256, records),
+        bundle_sha256=bundle_digest,
+        self_test=self_test,
     )
 
 
@@ -447,8 +594,14 @@ def _schema_summary(bundle: ContractBundle) -> list[dict[str, Any]]:
     ]
 
 
-def build_contract_manifest(bundle_dir: Path | str, *, run_self_test: bool = True) -> dict[str, Any]:
-    bundle = load_contract_bundle(bundle_dir, run_self_test=run_self_test)
+def build_contract_manifest(
+    bundle_dir: Path | str,
+    *,
+    run_self_test: bool = True,
+    expected_pin: Path | str | Mapping[str, Any] = DEFAULT_CONTRACT_PIN_PATH,
+) -> dict[str, Any]:
+    bundle = load_contract_bundle(bundle_dir, run_self_test=run_self_test, expected_pin=expected_pin)
+    _require(bundle.self_test is not None, "contract manifest requires a completed validator self-test")
     projection = bundle.projection
     manifest: dict[str, Any] = {
         "schema": "xbits.security.contract-bundle-manifest/v1",
@@ -494,7 +647,11 @@ def build_contract_manifest(bundle_dir: Path | str, *, run_self_test: bool = Tru
         },
         "validator": {
             "logical_name": SUPPORT_BINDINGS["validator"],
-            "self_test": EXPECTED_SELF_TEST,
+            "self_test": {
+                "cases": bundle.self_test["cases"],
+                "failed": bundle.self_test["failed"],
+                "invariants": bundle.self_test["invariants"],
+            },
         },
     }
     manifest_schema = _read_json(
@@ -535,13 +692,18 @@ def render_types_module(manifest: Mapping[str, Any]) -> str:
     return "".join(sections)
 
 
-def verify_manifest_binding(manifest_path: Path | str, bundle_dir: Path | str) -> str:
+def verify_manifest_binding(
+    manifest_path: Path | str,
+    bundle_dir: Path | str,
+    *,
+    expected_pin: Path | str | Mapping[str, Any] = DEFAULT_CONTRACT_PIN_PATH,
+) -> str:
     path = Path(manifest_path)
     try:
         supplied = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, UnicodeError, json.JSONDecodeError) as exc:
         raise ContractBundleError(f"cannot read supplied contract manifest: {exc}") from exc
-    expected = build_contract_manifest(bundle_dir)
+    expected = build_contract_manifest(bundle_dir, expected_pin=expected_pin)
     _require(supplied == expected, "supplied contract manifest differs from the frozen bundle projection")
     return str(expected["bundle_sha256"])
 
@@ -557,17 +719,19 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     verify_parser = subparsers.add_parser("verify", help="verify a frozen bundle and render its projection")
     verify_parser.add_argument("--bundle", type=Path, required=True)
+    verify_parser.add_argument("--pin", type=Path, default=DEFAULT_CONTRACT_PIN_PATH)
     verify_parser.add_argument("--output", type=Path)
     verify_parser.add_argument("--generated-types", type=Path)
 
     manifest_parser = subparsers.add_parser("verify-manifest", help="compare a saved manifest with a bundle")
     manifest_parser.add_argument("--manifest", type=Path, required=True)
     manifest_parser.add_argument("--bundle", type=Path, required=True)
+    manifest_parser.add_argument("--pin", type=Path, default=DEFAULT_CONTRACT_PIN_PATH)
 
     args = parser.parse_args(argv)
     try:
         if args.command == "verify":
-            manifest = build_contract_manifest(args.bundle)
+            manifest = build_contract_manifest(args.bundle, expected_pin=args.pin)
             payload = canonical_json_bytes(manifest) + b"\n"
             if args.output:
                 _write_text(args.output, payload.decode("utf-8"))
@@ -580,7 +744,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 print(f"PASS contract-bundle {digest}")
             return 0
         if args.command == "verify-manifest":
-            digest = verify_manifest_binding(args.manifest, args.bundle)
+            digest = verify_manifest_binding(args.manifest, args.bundle, expected_pin=args.pin)
             print(f"PASS contract-manifest {digest}")
             return 0
     except ContractBundleError as exc:

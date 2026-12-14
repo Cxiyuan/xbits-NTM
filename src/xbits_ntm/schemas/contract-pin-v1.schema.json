@@ -1,0 +1,39 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:xbits:security-contract-pin:v1",
+  "title": "Security contract external pin v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "sums_sha256",
+    "bundle_sha256",
+    "validator_sha256",
+    "plan_sha256",
+    "file_count",
+    "invariant_count",
+    "negative_case_count",
+    "load_set_rows",
+    "source_binding_d2_manifest_sha256",
+    "source_binding_d2_freeze_record_sha256"
+  ],
+  "properties": {
+    "schema": {"const": "xbits.security.contract-pin/v1"},
+    "sums_sha256": {"$ref": "#/$defs/nonzeroSha256"},
+    "bundle_sha256": {"$ref": "#/$defs/nonzeroSha256"},
+    "validator_sha256": {"$ref": "#/$defs/nonzeroSha256"},
+    "plan_sha256": {"$ref": "#/$defs/nonzeroSha256"},
+    "file_count": {"type": "integer", "minimum": 1},
+    "invariant_count": {"type": "integer", "minimum": 1},
+    "negative_case_count": {"type": "integer", "minimum": 1},
+    "load_set_rows": {"type": "integer", "minimum": 1},
+    "source_binding_d2_manifest_sha256": {"$ref": "#/$defs/nonzeroSha256"},
+    "source_binding_d2_freeze_record_sha256": {"$ref": "#/$defs/nonzeroSha256"}
+  },
+  "$defs": {
+    "nonzeroSha256": {
+      "type": "string",
+      "pattern": "^(?!0{64}$)[0-9a-f]{64}$"
+    }
+  }
+}

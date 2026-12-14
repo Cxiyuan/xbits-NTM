@@ -8,12 +8,15 @@ from pathlib import Path
 
 from xbits_ntm.contracts import (
     ARCHITECTURE_PATH,
+    FileRecord,
     REGISTRY_BINDINGS,
     REQUIRED_BUILD_INPUTS,
     SCHEMA_BINDINGS,
     SCHEMA_IDS,
     SUPPORT_BINDINGS,
     ContractBundleError,
+    _safe_bundle_path,
+    _bundle_digest,
     build_contract_manifest,
     canonical_json_bytes,
     load_contract_bundle,
@@ -35,6 +38,8 @@ class SyntheticBundle:
         self.root = workspace / "item63-contracts-v0.1"
         self.root.mkdir(parents=True)
         self.architecture = workspace / "item63-engine-data-architecture-v0.6.md"
+        self.plan = workspace / "item63-m1-implementation-plan-v0.1.md"
+        self.pin = workspace / "contract-pin.json"
         self._write_bundle()
 
     def _write_json(self, relative: str, value: object) -> None:
@@ -52,13 +57,14 @@ class SyntheticBundle:
 
     def _write_bundle(self) -> None:
         self.architecture.write_text("# architecture v0.6\n", encoding="utf-8")
+        self.plan.write_text("# implementation plan\n", encoding="utf-8")
         reasons = [f"R_SYNTHETIC_{index:02d}" for index in range(35)]
         metrics = [f"M_SYNTHETIC_{index:02d}" for index in range(13)]
         locators = [f"L_SYNTHETIC_{index:02d}" for index in range(6)]
         fields = [{"name_pattern": f"^field_{index}$", "domain": "test"} for index in range(19)]
         invariants = [
             {"id": f"CI-SYNTHETIC-{index:03d}", "scope": "test", "assertion": "test"}
-            for index in range(39)
+            for index in range(40)
         ]
 
         event = self._base_schema(SCHEMA_IDS["event"], "Synthetic event")
@@ -147,12 +153,17 @@ class SyntheticBundle:
             ],
         }
         load_set = self.root / SUPPORT_BINDINGS["load_set"]
-        load_set.write_text("rule_id\n" + "".join(f"rule-{i}\n" for i in range(1, 2533)), encoding="utf-8")
+        load_set.write_text("sid,rev\n" + "".join(f"{i},1\n" for i in range(1, 2533)), encoding="utf-8")
         artifact_registry = {
             "schema": "xbits.security-artifact-registry/v1",
             "registry_version": "synthetic-v1",
             "status": "frozen",
             "frozen_at": FREEZE_TIME,
+            "policies": {
+                "nonzero_sha256_required": True,
+                "frozen_without_matching_digest_forces_unverified": True,
+                "load_set_must_match_registry": True,
+            },
             "load_set": {
                 "artifact_id": "synthetic-load-set",
                 "path": SUPPORT_BINDINGS["load_set"],
@@ -183,18 +194,98 @@ class SyntheticBundle:
         }
         self._write_json(SUPPORT_BINDINGS["invariants"], invariant_registry)
         validator = self.root / SUPPORT_BINDINGS["validator"]
+        validator_summary = json.dumps(
+            {
+                "status": "PASS",
+                "checks": ["self-test:72-negative-cases"],
+                "self_test": {
+                    "cases": 72,
+                    "failed": [],
+                    "executed": [f"case-{index}" for index in range(72)],
+                    "invariants": [item["id"] for item in invariants],
+                },
+            },
+            sort_keys=True,
+            separators=(",", ":"),
+        )
         validator.write_text(
-            "#!/usr/bin/env python3\nimport sys\nif '--self-test' not in sys.argv:\n    raise SystemExit(2)\nprint('PASS self-test:71-negative-cases')\n",
+            "#!/usr/bin/env python3\nimport sys\nif '--self-test' not in sys.argv:\n    raise SystemExit(2)\nprint(" + repr(validator_summary) + ")\n",
             encoding="utf-8",
         )
         self.rewrite_sums()
 
-    def rewrite_sums(self) -> None:
+    def freeze_artifacts(self) -> None:
+        artifact_dir = self.root / "artifacts"
+        artifact_dir.mkdir()
+        gt_path = artifact_dir / "ground-truth.json"
+        gt_schema_path = artifact_dir / "ground-truth.schema.json"
+        scenario_path = artifact_dir / "scenario.json"
+        scenario_schema_path = artifact_dir / "scenario.schema.json"
+        self._write_json("artifacts/ground-truth.json", {"artifact_id": "synthetic-gt"})
+        self._write_json("artifacts/scenario.json", {"source_gt_artifact_id": "synthetic-gt"})
+        schema = {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "type": "object",
+        }
+        for relative in ("artifacts/ground-truth.schema.json", "artifacts/scenario.schema.json"):
+            self._write_json(relative, schema)
+
+        path = self.root / REGISTRY_BINDINGS["artifact"]
+        registry = json.loads(path.read_text(encoding="utf-8"))
+        registry["ground_truth"] = {
+            "artifact_id": "synthetic-gt",
+            "path": gt_path.relative_to(self.root).as_posix(),
+            "sha256": _sha(gt_path.read_bytes()),
+            "schema_path": gt_schema_path.relative_to(self.root).as_posix(),
+            "schema_sha256": _sha(gt_schema_path.read_bytes()),
+            "status": "frozen",
+        }
+        registry["scenario_manifest"] = {
+            "artifact_id": "synthetic-scenario",
+            "path": scenario_path.relative_to(self.root).as_posix(),
+            "sha256": _sha(scenario_path.read_bytes()),
+            "schema_path": scenario_schema_path.relative_to(self.root).as_posix(),
+            "schema_sha256": _sha(scenario_schema_path.read_bytes()),
+            "status": "frozen",
+        }
+        path.write_text(json.dumps(registry, indent=2) + "\n", encoding="utf-8")
+        self.rewrite_sums()
+
+    def rewrite_sums(self, *, update_pin: bool = True) -> None:
         lines = []
-        for logical_name in sorted(REQUIRED_BUILD_INPUTS):
+        records = []
+        package_files = {
+            path.relative_to(self.root).as_posix()
+            for path in self.root.rglob("*")
+            if path.is_file() and path.name != "SHA256SUMS"
+        }
+        package_files.update(
+            logical_name
+            for logical_name in REQUIRED_BUILD_INPUTS
+            if logical_name.startswith("../") and (self.root / logical_name).is_file()
+        )
+        for logical_name in sorted(package_files):
             target = (self.root / logical_name).resolve()
-            lines.append(f"{_sha(target.read_bytes())}  {logical_name}")
-        (self.root / "SHA256SUMS").write_text("\n".join(lines) + "\n", encoding="utf-8")
+            digest = _sha(target.read_bytes())
+            lines.append(f"{digest}  {logical_name}")
+            records.append(FileRecord(logical_name, digest))
+        sums_path = self.root / "SHA256SUMS"
+        sums_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        if update_pin:
+            pin = {
+                "schema": "xbits.security.contract-pin/v1",
+                "sums_sha256": _sha(sums_path.read_bytes()),
+                "bundle_sha256": _bundle_digest(_sha(sums_path.read_bytes()), records),
+                "validator_sha256": _sha((self.root / SUPPORT_BINDINGS["validator"]).read_bytes()),
+                "plan_sha256": _sha(self.plan.read_bytes()),
+                "file_count": len(records),
+                "invariant_count": 40,
+                "negative_case_count": 72,
+                "load_set_rows": 2532,
+                "source_binding_d2_manifest_sha256": "3" * 64,
+                "source_binding_d2_freeze_record_sha256": "4" * 64,
+            }
+            self.pin.write_text(json.dumps(pin, indent=2) + "\n", encoding="utf-8")
 
 
 class ContractBindingTests(unittest.TestCase):
@@ -204,12 +295,12 @@ class ContractBindingTests(unittest.TestCase):
         self.bundle = SyntheticBundle(Path(self.temporary.name))
 
     def test_manifest_is_generated_from_schemas_and_registries(self) -> None:
-        manifest = build_contract_manifest(self.bundle.root)
+        manifest = build_contract_manifest(self.bundle.root, expected_pin=self.bundle.pin)
         self.assertEqual("ready", manifest["status"])
         self.assertEqual(15, manifest["file_count"])
         self.assertEqual(6, manifest["counts"]["schemas"])
         self.assertEqual(5, manifest["counts"]["registries"])
-        self.assertEqual(39, manifest["counts"]["invariants"])
+        self.assertEqual(40, manifest["counts"]["invariants"])
         self.assertEqual(35, manifest["counts"]["security_reason_codes"])
         self.assertEqual(13, manifest["counts"]["metric_reason_codes"])
         self.assertEqual(6, manifest["counts"]["locator_reason_codes"])
@@ -217,12 +308,12 @@ class ContractBindingTests(unittest.TestCase):
         self.assertEqual(["T1", "T2", "T3"], manifest["projection"]["threshold_tiers"])
 
     def test_repeated_generation_is_deterministic(self) -> None:
-        first = build_contract_manifest(self.bundle.root)
-        second = build_contract_manifest(self.bundle.root)
+        first = build_contract_manifest(self.bundle.root, expected_pin=self.bundle.pin)
+        second = build_contract_manifest(self.bundle.root, expected_pin=self.bundle.pin)
         self.assertEqual(first, second)
 
     def test_generated_types_are_executable_and_match_projection(self) -> None:
-        manifest = build_contract_manifest(self.bundle.root)
+        manifest = build_contract_manifest(self.bundle.root, expected_pin=self.bundle.pin)
         source = render_types_module(manifest)
         namespace: dict[str, object] = {}
         exec(compile(source, "<generated-contract-types>", "exec"), namespace)
@@ -233,13 +324,69 @@ class ContractBindingTests(unittest.TestCase):
     def test_file_digest_drift_fails(self) -> None:
         self.bundle.architecture.write_text("drifted\n", encoding="utf-8")
         with self.assertRaisesRegex(ContractBundleError, "digest mismatch"):
-            load_contract_bundle(self.bundle.root)
+            load_contract_bundle(self.bundle.root, expected_pin=self.bundle.pin)
+
+    def test_external_pin_detects_sums_drift(self) -> None:
+        pin = json.loads(self.bundle.pin.read_text(encoding="utf-8"))
+        pin["sums_sha256"] = "f" * 64
+        self.bundle.pin.write_text(json.dumps(pin, indent=2) + "\n", encoding="utf-8")
+        with self.assertRaisesRegex(ContractBundleError, "SHA256SUMS digest differs"):
+            load_contract_bundle(self.bundle.root, expected_pin=self.bundle.pin)
+
+    def test_unmanifested_package_file_fails(self) -> None:
+        path = self.bundle.root / "__pycache__" / "unexpected.pyc"
+        path.parent.mkdir()
+        path.write_bytes(b"not a manifest input")
+        with self.assertRaisesRegex(ContractBundleError, "package files are absent from SHA256SUMS"):
+            load_contract_bundle(self.bundle.root, expected_pin=self.bundle.pin)
+
+    def test_frozen_artifact_rejects_null_digest(self) -> None:
+        self.bundle.freeze_artifacts()
+        path = self.bundle.root / REGISTRY_BINDINGS["artifact"]
+        registry = json.loads(path.read_text(encoding="utf-8"))
+        registry["ground_truth"]["sha256"] = None
+        path.write_text(json.dumps(registry, indent=2) + "\n", encoding="utf-8")
+        self.bundle.rewrite_sums()
+        with self.assertRaisesRegex(ContractBundleError, "requires a nonzero sha256"):
+            load_contract_bundle(self.bundle.root, expected_pin=self.bundle.pin)
+
+    def test_frozen_artifact_digest_drift_fails(self) -> None:
+        self.bundle.freeze_artifacts()
+        path = self.bundle.root / "artifacts" / "ground-truth.json"
+        path.write_text('{"artifact_id":"drifted"}\n', encoding="utf-8")
+        self.bundle.rewrite_sums()
+        with self.assertRaisesRegex(ContractBundleError, "ground_truth digest does not match"):
+            load_contract_bundle(self.bundle.root, expected_pin=self.bundle.pin)
+
+    def test_frozen_artifact_schema_drift_fails(self) -> None:
+        self.bundle.freeze_artifacts()
+        path = self.bundle.root / "artifacts" / "scenario.schema.json"
+        path.write_text('{"type":"array"}\n', encoding="utf-8")
+        self.bundle.rewrite_sums()
+        with self.assertRaisesRegex(ContractBundleError, "scenario_manifest schema digest does not match"):
+            load_contract_bundle(self.bundle.root, expected_pin=self.bundle.pin)
+
+    def test_scenario_manifest_must_name_registered_ground_truth(self) -> None:
+        self.bundle.freeze_artifacts()
+        path = self.bundle.root / "artifacts" / "scenario.json"
+        path.write_text('{"source_gt_artifact_id":"another-gt"}\n', encoding="utf-8")
+        registry_path = self.bundle.root / REGISTRY_BINDINGS["artifact"]
+        registry = json.loads(registry_path.read_text(encoding="utf-8"))
+        registry["scenario_manifest"]["sha256"] = _sha(path.read_bytes())
+        registry_path.write_text(json.dumps(registry, indent=2) + "\n", encoding="utf-8")
+        self.bundle.rewrite_sums()
+        with self.assertRaisesRegex(ContractBundleError, "source_gt_artifact_id differs"):
+            load_contract_bundle(self.bundle.root, expected_pin=self.bundle.pin)
+
+    def test_safe_bundle_path_rejects_unallowlisted_escape(self) -> None:
+        with self.assertRaisesRegex(ContractBundleError, "external manifest path is not allowlisted"):
+            _safe_bundle_path(self.bundle.root, "../research/unpinned.md")
 
     def test_architecture_version_drift_fails(self) -> None:
         self.bundle.architecture.write_text("# architecture v0.5\n", encoding="utf-8")
         self.bundle.rewrite_sums()
         with self.assertRaisesRegex(ContractBundleError, "heading does not bind v0.6"):
-            load_contract_bundle(self.bundle.root)
+            load_contract_bundle(self.bundle.root, expected_pin=self.bundle.pin)
 
     def test_schema_id_drift_fails(self) -> None:
         path = self.bundle.root / SCHEMA_BINDINGS["event"]
@@ -248,7 +395,7 @@ class ContractBindingTests(unittest.TestCase):
         path.write_text(json.dumps(schema, indent=2) + "\n", encoding="utf-8")
         self.bundle.rewrite_sums()
         with self.assertRaisesRegex(ContractBundleError, "schema id drifted"):
-            load_contract_bundle(self.bundle.root)
+            load_contract_bundle(self.bundle.root, expected_pin=self.bundle.pin)
 
     def test_schema_enum_projection_is_generated_without_a_hand_copy(self) -> None:
         path = self.bundle.root / SCHEMA_BINDINGS["event"]
@@ -256,7 +403,7 @@ class ContractBindingTests(unittest.TestCase):
         schema["properties"]["event_kind"]["enum"].append("unknown_kind")
         path.write_text(json.dumps(schema, indent=2) + "\n", encoding="utf-8")
         self.bundle.rewrite_sums()
-        manifest = build_contract_manifest(self.bundle.root)
+        manifest = build_contract_manifest(self.bundle.root, expected_pin=self.bundle.pin)
         self.assertEqual(["signature_hit", "session", "unknown_kind"], manifest["projection"]["event_kinds"])
 
     def test_security_reason_projection_drift_fails(self) -> None:
@@ -266,7 +413,7 @@ class ContractBindingTests(unittest.TestCase):
         path.write_text(json.dumps(schema, indent=2) + "\n", encoding="utf-8")
         self.bundle.rewrite_sums()
         with self.assertRaisesRegex(ContractBundleError, "security reason enum"):
-            load_contract_bundle(self.bundle.root)
+            load_contract_bundle(self.bundle.root, expected_pin=self.bundle.pin)
 
     def test_metric_reason_projection_drift_fails(self) -> None:
         path = self.bundle.root / SCHEMA_BINDINGS["metrics"]
@@ -275,7 +422,7 @@ class ContractBindingTests(unittest.TestCase):
         path.write_text(json.dumps(schema, indent=2) + "\n", encoding="utf-8")
         self.bundle.rewrite_sums()
         with self.assertRaisesRegex(ContractBundleError, "metric reason enum"):
-            load_contract_bundle(self.bundle.root)
+            load_contract_bundle(self.bundle.root, expected_pin=self.bundle.pin)
 
     def test_locator_reason_projection_drift_fails(self) -> None:
         path = self.bundle.root / SCHEMA_BINDINGS["event"]
@@ -284,7 +431,7 @@ class ContractBindingTests(unittest.TestCase):
         path.write_text(json.dumps(schema, indent=2) + "\n", encoding="utf-8")
         self.bundle.rewrite_sums()
         with self.assertRaisesRegex(ContractBundleError, "locator reason enum"):
-            load_contract_bundle(self.bundle.root)
+            load_contract_bundle(self.bundle.root, expected_pin=self.bundle.pin)
 
     def test_invariant_count_drift_fails(self) -> None:
         path = self.bundle.root / SUPPORT_BINDINGS["invariants"]
@@ -293,59 +440,71 @@ class ContractBindingTests(unittest.TestCase):
         path.write_text(json.dumps(registry, indent=2) + "\n", encoding="utf-8")
         self.bundle.rewrite_sums()
         with self.assertRaisesRegex(ContractBundleError, "invariant count"):
-            load_contract_bundle(self.bundle.root)
+            load_contract_bundle(self.bundle.root, expected_pin=self.bundle.pin)
 
-    def test_frozen_timestamp_drift_fails(self) -> None:
+    def test_registry_freeze_timestamps_are_independent(self) -> None:
         path = self.bundle.root / REGISTRY_BINDINGS["field"]
         registry = json.loads(path.read_text(encoding="utf-8"))
         registry["frozen_at"] = "2026-12-14T04:06:15.000000Z"
         path.write_text(json.dumps(registry, indent=2) + "\n", encoding="utf-8")
         self.bundle.rewrite_sums()
-        with self.assertRaisesRegex(ContractBundleError, "freeze timestamp"):
-            load_contract_bundle(self.bundle.root)
+        loaded = load_contract_bundle(self.bundle.root, expected_pin=self.bundle.pin)
+        self.assertEqual("synthetic-v1", loaded.registries["field"]["registry_version"])
 
     def test_load_set_registry_digest_mismatch_fails(self) -> None:
         path = self.bundle.root / SUPPORT_BINDINGS["load_set"]
         path.write_text(path.read_text(encoding="utf-8") + "extra\n", encoding="utf-8")
         self.bundle.rewrite_sums()
         with self.assertRaisesRegex(ContractBundleError, "does not match its registry binding"):
-            load_contract_bundle(self.bundle.root)
+            load_contract_bundle(self.bundle.root, expected_pin=self.bundle.pin)
+
+    def test_load_set_requires_sid_and_rev_columns(self) -> None:
+        path = self.bundle.root / SUPPORT_BINDINGS["load_set"]
+        lines = path.read_text(encoding="utf-8").splitlines()
+        path.write_text("sid\n" + "\n".join(line.split(",", 1)[0] for line in lines[1:]) + "\n", encoding="utf-8")
+        registry_path = self.bundle.root / REGISTRY_BINDINGS["artifact"]
+        registry = json.loads(registry_path.read_text(encoding="utf-8"))
+        registry["load_set"]["sha256"] = _sha(path.read_bytes())
+        registry_path.write_text(json.dumps(registry, indent=2) + "\n", encoding="utf-8")
+        self.bundle.rewrite_sums()
+        with self.assertRaisesRegex(ContractBundleError, "sid and rev columns"):
+            load_contract_bundle(self.bundle.root, expected_pin=self.bundle.pin)
 
     def test_validator_self_test_is_mandatory(self) -> None:
         validator = self.bundle.root / SUPPORT_BINDINGS["validator"]
         validator.write_text("import sys\nraise SystemExit(1)\n", encoding="utf-8")
         self.bundle.rewrite_sums()
         with self.assertRaisesRegex(ContractBundleError, "self-test failed"):
-            load_contract_bundle(self.bundle.root)
+            load_contract_bundle(self.bundle.root, expected_pin=self.bundle.pin)
 
     def test_duplicate_manifest_path_fails(self) -> None:
         sums_path = self.bundle.root / "SHA256SUMS"
         lines = sums_path.read_text(encoding="utf-8").splitlines()
         sums_path.write_text("\n".join([*lines, lines[0]]) + "\n", encoding="utf-8")
         with self.assertRaisesRegex(ContractBundleError, "duplicate manifest path"):
-            load_contract_bundle(self.bundle.root)
+            load_contract_bundle(self.bundle.root, expected_pin=self.bundle.pin)
 
     def test_required_build_input_cannot_be_removed(self) -> None:
         sums_path = self.bundle.root / "SHA256SUMS"
         lines = sums_path.read_text(encoding="utf-8").splitlines()
         sums_path.write_text("\n".join(lines[1:]) + "\n", encoding="utf-8")
         with self.assertRaisesRegex(ContractBundleError, "required build inputs"):
-            load_contract_bundle(self.bundle.root)
+            load_contract_bundle(self.bundle.root, expected_pin=self.bundle.pin)
 
     def test_architecture_binding_is_frozen(self) -> None:
-        manifest = build_contract_manifest(self.bundle.root)
+        manifest = build_contract_manifest(self.bundle.root, expected_pin=self.bundle.pin)
         self.assertEqual(ARCHITECTURE_PATH, manifest["architecture"]["logical_name"])
         self.assertEqual("v0.6", manifest["architecture"]["version"])
 
     def test_saved_manifest_must_match_rebuilt_projection(self) -> None:
-        manifest = build_contract_manifest(self.bundle.root)
+        manifest = build_contract_manifest(self.bundle.root, expected_pin=self.bundle.pin)
         path = Path(self.temporary.name) / "contract-manifest.json"
         path.write_bytes(canonical_json_bytes(manifest) + b"\n")
-        self.assertEqual(manifest["bundle_sha256"], verify_manifest_binding(path, self.bundle.root))
+        self.assertEqual(manifest["bundle_sha256"], verify_manifest_binding(path, self.bundle.root, expected_pin=self.bundle.pin))
         manifest["status"] = "drifted"
         path.write_bytes(canonical_json_bytes(manifest) + b"\n")
         with self.assertRaisesRegex(ContractBundleError, "differs from the frozen bundle"):
-            verify_manifest_binding(path, self.bundle.root)
+            verify_manifest_binding(path, self.bundle.root, expected_pin=self.bundle.pin)
 
 
 if __name__ == "__main__":

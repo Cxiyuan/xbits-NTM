@@ -99,14 +99,14 @@
         "threshold_tiers"
       ],
       "properties": {
-        "schemas": {"const": 6},
-        "registries": {"const": 5},
-        "invariants": {"const": 39},
-        "security_reason_codes": {"const": 35},
-        "metric_reason_codes": {"const": 13},
-        "locator_reason_codes": {"const": 6},
-        "field_name_patterns": {"const": 19},
-        "threshold_tiers": {"const": 3}
+        "schemas": {"type": "integer", "minimum": 1},
+        "registries": {"type": "integer", "minimum": 1},
+        "invariants": {"type": "integer", "minimum": 1},
+        "security_reason_codes": {"type": "integer", "minimum": 1},
+        "metric_reason_codes": {"type": "integer", "minimum": 1},
+        "locator_reason_codes": {"type": "integer", "minimum": 1},
+        "field_name_patterns": {"type": "integer", "minimum": 1},
+        "threshold_tiers": {"type": "integer", "minimum": 1}
       }
     },
     "validator": {
@@ -115,7 +115,16 @@
       "required": ["logical_name", "self_test"],
       "properties": {
         "logical_name": {"const": "contract-validator.py"},
-        "self_test": {"const": "PASS self-test:71-negative-cases"}
+        "self_test": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["cases", "failed", "invariants"],
+          "properties": {
+            "cases": {"type": "integer", "minimum": 1},
+            "failed": {"type": "array", "maxItems": 0},
+            "invariants": {"$ref": "#/$defs/stringArray"}
+          }
+        }
       }
     }
   },
