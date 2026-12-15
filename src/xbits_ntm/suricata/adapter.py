@@ -12,7 +12,30 @@ from jsonschema import Draft202012Validator
 from .contract import ContractIdentity
 from .errors import FieldAuthorityError, SuricataAdapterError, SuricataMappingError
 from .eve import EveLine, read_eve, read_eve_text
-from .fields import FieldRegistryIndex, assert_tls_fingerprint_authority
+from .fields import (
+    EVE_EVENT_TYPE,
+    EVE_TIMESTAMP_OFFSET,
+    EVE_TIMESTAMP_RAW,
+    MAX_PAYLOAD_PRINTABLE_CHARS,
+    PAYLOAD_DECLARED_LENGTH,
+    PAYLOAD_ENCODING,
+    PAYLOAD_ENCRYPTED,
+    PAYLOAD_LENGTH,
+    PAYLOAD_OFFSET,
+    PAYLOAD_ORIGIN,
+    PAYLOAD_PRINTABLE,
+    PAYLOAD_PRINTABLE_LENGTH,
+    PAYLOAD_SHA256,
+    PAYLOAD_STREAM,
+    PAYLOAD_TRUNCATED,
+    SIGNATURE_RULE_ID,
+    SIGNATURE_SIGNATURE,
+    FieldRegistryIndex,
+    assert_capture_block_absent,
+    assert_evidence_authority,
+    assert_tls_fingerprint_authority,
+    parse_payload_slice,
+)
 from .rules import RuleIdentityIndex
 from .types import (
     PROTOCOLS,
@@ -21,9 +44,9 @@ from .types import (
     ProtocolObservation,
     SignatureHit,
     normalize_eve_direction,
+    parse_eve_timestamp,
     parse_utc_microseconds,
     stable_draft_id,
-    utc_microseconds,
 )
 
 COMMUNITY_ID_RE = re.compile(r"^1:[A-Za-z0-9+/]{27}=$")
@@ -103,7 +126,9 @@ class SuricataAdapter:
         self.context = context
         self.contract = contract
         self.rules = rules
-        self.field_index = field_index or FieldRegistryIndex(contract.field_registry)
+        self.field_index = field_index or FieldRegistryIndex(
+            contract.field_registry, reason_registry=contract.reason_registry
+        )
         if contract.module_objects_schema is None:
             raise SuricataAdapterError("contract identity must include the frozen module-objects schema")
         self._draft_validator = Draft202012Validator(contract.module_objects_schema)
@@ -144,6 +169,42 @@ class SuricataAdapter:
             "rotation_state": "not_rotated",
         }
 
+    _HTTP_FIELD_MAP = (
+        ("http.method", ("http_method", "method")),
+        ("http.host", ("hostname", "host")),
+        ("http.uri", ("url", "uri")),
+        ("http.user_agent", ("http_user_agent", "user_agent")),
+        ("http.status_code", ("status", "status_code")),
+        ("http.version", ("protocol", "version")),
+    )
+    _DNS_FIELD_MAP = (
+        ("dns.query", ("rrname", "query")),
+        ("dns.qtype_name", ("rrtype", "qtype_name", "type")),
+        ("dns.rcode_name", ("rcode", "rcode_name")),
+    )
+    _TLS_VERSIONS = frozenset(
+        {
+            "TLSv1",
+            "TLSv1.0",
+            "TLSv1.1",
+            "TLSv1.2",
+            "TLSv1.3",
+            "SSLv2",
+            "SSLv3",
+            "TLS 1.0",
+            "TLS 1.1",
+            "TLS 1.2",
+            "TLS 1.3",
+        }
+    )
+
+    @staticmethod
+    def _first_present(value: Mapping[str, Any], names: tuple[str, ...]) -> Any:
+        for name in names:
+            if name in value:
+                return value[name]
+        return None
+
     def _tuple(self, eve: Mapping[str, Any]) -> dict[str, Any]:
         src_ip = eve.get("src_ip")
         dst_ip = eve.get("dest_ip", eve.get("dst_ip"))
@@ -169,14 +230,14 @@ class SuricataAdapter:
         timestamp = eve.get("timestamp")
         if not isinstance(timestamp, str):
             raise SuricataMappingError("event has no timestamp")
-        event_time = utc_microseconds(timestamp)
+        event_time = parse_eve_timestamp(timestamp).utc
         flow = eve.get("flow")
         flow = flow if isinstance(flow, Mapping) else {}
         flow_start_raw = flow.get("start")
         flow_end_raw = flow.get("end")
         try:
-            flow_start = utc_microseconds(flow_start_raw) if isinstance(flow_start_raw, str) else event_time
-            flow_end = utc_microseconds(flow_end_raw) if isinstance(flow_end_raw, str) else event_time
+            flow_start = parse_eve_timestamp(flow_start_raw).utc if isinstance(flow_start_raw, str) else event_time
+            flow_end = parse_eve_timestamp(flow_end_raw).utc if isinstance(flow_end_raw, str) else event_time
         except ValueError as exc:
             raise SuricataMappingError(str(exc)) from exc
         if parse_utc_microseconds(flow_start) > parse_utc_microseconds(flow_end):
@@ -264,24 +325,204 @@ class SuricataAdapter:
 
     # -- field projection ---------------------------------------------------
 
-    def _add_field(self, fields: dict[str, Mapping[str, Any]], name: str, value: Any, source: str = "suricata") -> None:
+    def _add_field(
+        self,
+        fields: dict[str, Mapping[str, Any]],
+        name: str,
+        value: Any,
+        source: str = "suricata",
+        *,
+        derived: bool = False,
+        derivation_ref: str | None = None,
+    ) -> None:
         if value is None:
             return
         if isinstance(value, str) and not value:
             return
         if isinstance(value, list) and not value:
             return
+        assert_evidence_authority(name, source)
         assert_tls_fingerprint_authority(name, source)
-        fields[name] = self.field_index.make_present(name, value, source)
+        fields[name] = self.field_index.make_present(
+            name,
+            value,
+            source,
+            derived=derived,
+            derivation_ref=derivation_ref,
+        )
 
-    def _map_fields(self, eve: Mapping[str, Any]) -> dict[str, Mapping[str, Any]]:
+    def _add_nonpresent(
+        self,
+        fields: dict[str, Mapping[str, Any]],
+        name: str,
+        state: str,
+        reason_code: str,
+    ) -> None:
+        fields[name] = self.field_index.make_nonpresent(
+            name, state, "suricata", reason_code
+        )
+
+    def _map_payload_fields(
+        self,
+        fields: dict[str, Mapping[str, Any]],
+        eve: Mapping[str, Any],
+        slice_fact: Any,
+    ) -> None:
+        if not slice_fact.present:
+            return
+        missing_reason = (
+            "R_MALFORMED_RECORD"
+            if slice_fact.malformed
+            else "R_ENCRYPTED_CONTENT"
+            if slice_fact.encrypted
+            else "R_PAYLOAD_OFF"
+        )
+        self._add_field(fields, PAYLOAD_ORIGIN, slice_fact.origin)
+        if slice_fact.encoding is not None:
+            self._add_field(fields, PAYLOAD_ENCODING, slice_fact.encoding)
+        else:
+            self._add_nonpresent(fields, PAYLOAD_ENCODING, "not_observed", missing_reason)
+        if slice_fact.length is not None:
+            self._add_field(fields, PAYLOAD_LENGTH, slice_fact.length)
+        else:
+            self._add_nonpresent(fields, PAYLOAD_LENGTH, "not_observed", missing_reason)
+        if slice_fact.declared_length is not None:
+            self._add_field(fields, PAYLOAD_DECLARED_LENGTH, slice_fact.declared_length)
+        elif not slice_fact.has_length_field:
+            self._add_nonpresent(fields, PAYLOAD_DECLARED_LENGTH, "not_observed", "R_PAYLOAD_OFF")
+        else:
+            self._add_nonpresent(fields, PAYLOAD_DECLARED_LENGTH, "not_observed", "R_MALFORMED_RECORD")
+        if slice_fact.printable_length is not None:
+            self._add_field(fields, PAYLOAD_PRINTABLE_LENGTH, slice_fact.printable_length)
+        elif slice_fact.encrypted:
+            self._add_nonpresent(fields, PAYLOAD_PRINTABLE_LENGTH, "not_observed", "R_ENCRYPTED_CONTENT")
+        elif not slice_fact.has_printable_field:
+            self._add_nonpresent(fields, PAYLOAD_PRINTABLE_LENGTH, "not_observed", "R_PAYLOAD_OFF")
+        else:
+            self._add_nonpresent(fields, PAYLOAD_PRINTABLE_LENGTH, "not_observed", missing_reason)
+        if slice_fact.offset is not None and slice_fact.offset_state == "present":
+            self._add_field(fields, PAYLOAD_OFFSET, slice_fact.offset)
+        elif slice_fact.offset_state == "absent":
+            self._add_nonpresent(
+                fields, PAYLOAD_OFFSET, "absent", "R_FIELD_STRUCTURALLY_ABSENT"
+            )
+        else:
+            self._add_nonpresent(
+                fields,
+                PAYLOAD_OFFSET,
+                "not_observed",
+                slice_fact.offset_reason or missing_reason,
+            )
+        if slice_fact.malformed:
+            self._add_nonpresent(fields, PAYLOAD_TRUNCATED, "not_observed", "R_MALFORMED_RECORD")
+        else:
+            self._add_field(fields, PAYLOAD_TRUNCATED, slice_fact.truncated)
+        self._add_field(fields, PAYLOAD_ENCRYPTED, slice_fact.encrypted)
+        if slice_fact.stream is not None:
+            self._add_field(fields, PAYLOAD_STREAM, slice_fact.stream)
+        else:
+            self._add_nonpresent(fields, PAYLOAD_STREAM, "not_observed", "R_PAYLOAD_OFF")
+        if slice_fact.sha256 is not None:
+            self._add_field(
+                fields,
+                PAYLOAD_SHA256,
+                slice_fact.sha256,
+                derived=True,
+                derivation_ref="eve.payload:base64_decode_sha256",
+            )
+        else:
+            if slice_fact.malformed:
+                hash_reason = "R_MALFORMED_RECORD"
+            elif slice_fact.truncated:
+                hash_reason = "R_REASSEMBLY_INCOMPLETE"
+            elif slice_fact.encrypted and not slice_fact.has_payload_field:
+                hash_reason = "R_ENCRYPTED_CONTENT"
+            elif not slice_fact.has_payload_field:
+                hash_reason = "R_PAYLOAD_OFF"
+            else:
+                hash_reason = "R_MALFORMED_RECORD"
+            self._add_nonpresent(fields, PAYLOAD_SHA256, "not_observed", hash_reason)
+        printable_ok = (
+            slice_fact.printable is not None
+            and not slice_fact.encrypted
+            and not slice_fact.truncated
+            and not slice_fact.malformed
+            and len(slice_fact.printable) <= MAX_PAYLOAD_PRINTABLE_CHARS
+        )
+        if printable_ok:
+            self._add_field(fields, PAYLOAD_PRINTABLE, slice_fact.printable)
+        else:
+            if slice_fact.malformed:
+                printable_reason = "R_MALFORMED_RECORD"
+            elif slice_fact.encrypted:
+                printable_reason = "R_ENCRYPTED_CONTENT"
+            elif slice_fact.truncated:
+                printable_reason = "R_REASSEMBLY_INCOMPLETE"
+            elif not slice_fact.has_printable_field:
+                printable_reason = "R_PAYLOAD_OFF"
+            else:
+                printable_reason = "R_MALFORMED_RECORD"
+            self._add_nonpresent(fields, PAYLOAD_PRINTABLE, "not_observed", printable_reason)
+
+    def _map_fields(
+        self,
+        eve: Mapping[str, Any],
+        *,
+        alert: Mapping[str, Any] | None = None,
+        identity: Any | None = None,
+    ) -> dict[str, Mapping[str, Any]]:
         fields: dict[str, Mapping[str, Any]] = {}
+        event_type = eve.get("event_type")
+        if isinstance(event_type, str) and event_type:
+            self._add_field(fields, EVE_EVENT_TYPE, event_type)
+        timestamp = eve.get("timestamp")
+        if isinstance(timestamp, str):
+            parsed_timestamp = parse_eve_timestamp(timestamp)
+            self._add_field(fields, EVE_TIMESTAMP_RAW, parsed_timestamp.raw)
+            self._add_field(fields, EVE_TIMESTAMP_OFFSET, parsed_timestamp.offset)
+        flow_obj = eve.get("flow")
+        if isinstance(flow_obj, Mapping):
+            for field_name, key in (
+                ("feature.flow_pkts_toserver", "pkts_toserver"),
+                ("feature.flow_pkts_toclient", "pkts_toclient"),
+                ("feature.flow_bytes_toserver", "bytes_toserver"),
+                ("feature.flow_bytes_toclient", "bytes_toclient"),
+            ):
+                value = flow_obj.get(key)
+                if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
+                    self._add_field(fields, field_name, value)
+        slice_fact = parse_payload_slice(eve)
+        if alert is not None and slice_fact.present:
+            # v0.7 canonical signature identity fields accompany the passive
+            # payload-slice facts; legacy alerts without payload keep the
+            # existing provenance.signature projection only.
+            sid = alert.get("signature_id")
+            if isinstance(sid, int) and not isinstance(sid, bool) and sid > 0:
+                self._add_field(fields, SIGNATURE_RULE_ID, sid)
+            signature = alert.get("signature")
+            if not isinstance(signature, str) or not signature:
+                signature = identity.message if identity is not None else None
+            if isinstance(signature, str) and signature:
+                self._add_field(fields, SIGNATURE_SIGNATURE, signature)
+            else:
+                self._add_nonpresent(
+                    fields, SIGNATURE_SIGNATURE, "not_observed", "R_ANALYZER_RECORD_MISSING"
+                )
         tls = eve.get("tls")
         if isinstance(tls, Mapping):
             self._add_field(fields, "tls.sni", tls.get("sni"))
-            self._add_field(fields, "tls.version", tls.get("version"))
+            version = tls.get("version")
+            if isinstance(version, str) and version:
+                if version in self._TLS_VERSIONS:
+                    self._add_field(fields, "tls.version", version)
+                else:
+                    self._add_nonpresent(
+                        fields, "tls.version", "not_observed", "R_FIELD_ENUM_UNKNOWN"
+                    )
             self._add_field(fields, "tls.cipher", tls.get("cipher"))
             self._add_field(fields, "tls.next_protocol", tls.get("next_protocol"))
+            self._add_field(fields, "tls.established", tls.get("established"))
+            self._add_field(fields, "tls.resumed", tls.get("resumed"))
             self._add_field(fields, "tls.ja3", _fingerprint(tls.get("ja3")))
             self._add_field(fields, "tls.ja3s", _fingerprint(tls.get("ja3s")))
             self._add_field(fields, "tls.ja4", _fingerprint(tls.get("ja4")))
@@ -289,21 +530,19 @@ class SuricataAdapter:
             self._add_field(fields, "tls.server_alpns", _string_list(tls.get("server_alpns")))
         http = eve.get("http")
         if isinstance(http, Mapping):
-            self._add_field(fields, "http.method", http.get("http_method", http.get("method")))
-            self._add_field(fields, "http.host", http.get("hostname", http.get("host")))
-            self._add_field(fields, "http.uri", http.get("url", http.get("uri")))
-            self._add_field(fields, "http.user_agent", http.get("http_user_agent", http.get("user_agent")))
-            self._add_field(fields, "http.status", http.get("status"))
+            for field_name, keys in self._HTTP_FIELD_MAP:
+                self._add_field(fields, field_name, self._first_present(http, keys))
         dns = eve.get("dns")
         if isinstance(dns, Mapping):
-            self._add_field(fields, "dns.query", dns.get("rrname", dns.get("query")))
-            self._add_field(fields, "dns.rrtype", dns.get("rrtype", dns.get("type")))
-            self._add_field(fields, "dns.rcode", dns.get("rcode"))
+            for field_name, keys in self._DNS_FIELD_MAP:
+                self._add_field(fields, field_name, self._first_present(dns, keys))
+        self._map_payload_fields(fields, eve, slice_fact)
         return fields
 
     # -- mapping ------------------------------------------------------------
 
     def _validate_draft(self, draft: Mapping[str, Any]) -> None:
+        assert_capture_block_absent(draft)
         errors = sorted(self._draft_validator.iter_errors(draft), key=lambda error: list(error.path))
         if not errors:
             return
@@ -346,6 +585,7 @@ class SuricataAdapter:
             timestamp,
         )
         severity = alert.get("severity")
+        fields = self._map_fields(eve, alert=alert, identity=identity)
         return SignatureHit(
             draft_id=draft_id,
             sid=sid,
@@ -361,7 +601,7 @@ class SuricataAdapter:
             producer=self._producer(),
             observed_at=observed_at,
             correlation=correlation,
-            fields=self._map_fields(eve),
+            fields=fields,
             evidence_key=evidence_key,
             provenance=self._provenance(),
             health=self._health(evidence_status="pending"),
