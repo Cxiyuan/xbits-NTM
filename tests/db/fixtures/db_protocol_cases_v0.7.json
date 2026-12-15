@@ -1,0 +1,1433 @@
+{
+  "schema": "xbits.db-protocol-test-cases/v0.7",
+  "version": "0.1.0",
+  "source_catalog": "src/xbits_ntm/db/field_catalog_v0.7.json",
+  "cases": [
+    {
+      "case_id": "postgresql_cleartext_positive",
+      "protocol": "postgresql",
+      "class": "positive",
+      "visibility": "clear",
+      "fields": {
+        "protocol_version": "3.0",
+        "ssl_requested": false,
+        "database": "appdb",
+        "username": "alice",
+        "auth_mechanism": "scram-sha-256",
+        "auth_success": true,
+        "application_name": "reporting-tool",
+        "client_encoding": "UTF8",
+        "query_kind": "simple",
+        "sql": "SELECT * FROM users WHERE phone='+10000000000' AND email='test@example.test'",
+        "command_tag": "SELECT",
+        "error_message": "relation users_private does not exist",
+        "row_count": 1,
+        "copy_mode": false,
+        "connection_outcome": "ok",
+        "password": "SuperSecretPg123"
+      },
+      "expected_present": {
+        "postgresql.protocol_version": "3.0",
+        "postgresql.ssl_requested": false,
+        "postgresql.database": "appdb",
+        "postgresql.username": "alice",
+        "postgresql.auth_mechanism": "scram-sha-256",
+        "postgresql.auth_success": true,
+        "postgresql.application_name": "reporting-tool",
+        "postgresql.client_encoding": "UTF8",
+        "postgresql.query_kind": "simple",
+        "postgresql.command_tag": "SELECT",
+        "postgresql.row_count": 1,
+        "postgresql.copy_mode": false,
+        "postgresql.connection_outcome": "ok"
+      },
+      "expected_missing": {
+        "postgresql.sqlstate": [
+          "absent",
+          "R_FIELD_STRUCTURALLY_ABSENT"
+        ],
+        "postgresql.raw_sql_ref": [
+          "not_applicable",
+          "R_FIELD_NOT_APPLICABLE"
+        ]
+      },
+      "expected_present_prefix_fields": [
+        "postgresql.sql_template",
+        "postgresql.sql_sha256",
+        "postgresql.error_message_sha256"
+      ],
+      "forbidden_substrings": [
+        "+10000000000",
+        "test@example.test",
+        "SuperSecretPg123",
+        "relation users_private"
+      ],
+      "expected_dropped_sensitive_keys": [
+        "password"
+      ],
+      "expected_health": []
+    },
+    {
+      "case_id": "postgresql_auth_failure",
+      "protocol": "postgresql",
+      "class": "auth_failure",
+      "visibility": "clear",
+      "fields": {
+        "protocol_version": "3.0",
+        "ssl_requested": false,
+        "database": "appdb",
+        "username": "alice",
+        "auth_mechanism": "md5",
+        "auth_success": false,
+        "query_kind": "simple",
+        "connection_outcome": "auth_failed",
+        "password": "WrongPgSecret"
+      },
+      "expected_present": {
+        "postgresql.auth_mechanism": "md5",
+        "postgresql.auth_success": false,
+        "postgresql.connection_outcome": "auth_failed"
+      },
+      "forbidden_substrings": [
+        "WrongPgSecret"
+      ],
+      "expected_dropped_sensitive_keys": [
+        "password"
+      ],
+      "expected_health": []
+    },
+    {
+      "case_id": "postgresql_sslrequest_tls",
+      "protocol": "postgresql",
+      "class": "encrypted",
+      "visibility": "encrypted",
+      "fields": {
+        "ssl_requested": true,
+        "database": "appdb",
+        "username": "alice",
+        "sql": "SELECT 1",
+        "command_tag": "SELECT",
+        "password": "EncryptedPgSecret"
+      },
+      "expected_present": {
+        "postgresql.ssl_requested": true
+      },
+      "expected_missing": {
+        "postgresql.database": [
+          "not_observed",
+          "R_ENCRYPTED_CONTENT"
+        ],
+        "postgresql.username": [
+          "not_observed",
+          "R_ENCRYPTED_CONTENT"
+        ],
+        "postgresql.sql_template": [
+          "not_observed",
+          "R_ENCRYPTED_CONTENT"
+        ],
+        "postgresql.sql_sha256": [
+          "not_observed",
+          "R_ENCRYPTED_CONTENT"
+        ],
+        "postgresql.command_tag": [
+          "not_observed",
+          "R_ENCRYPTED_CONTENT"
+        ],
+        "postgresql.connection_outcome": [
+          "not_observed",
+          "R_ENCRYPTED_CONTENT"
+        ]
+      },
+      "forbidden_substrings": [
+        "EncryptedPgSecret"
+      ],
+      "expected_dropped_sensitive_keys": [
+        "password"
+      ],
+      "expected_health": [
+        "R_ENCRYPTED_CONTENT"
+      ]
+    },
+    {
+      "case_id": "postgresql_truncated_midquery",
+      "protocol": "postgresql",
+      "class": "truncated",
+      "visibility": "truncated",
+      "fields": {
+        "protocol_version": "3.0",
+        "ssl_requested": false,
+        "database": "appdb",
+        "username": "alice",
+        "auth_mechanism": "scram-sha-256",
+        "auth_success": true,
+        "query_kind": "simple",
+        "command_tag": "SELECT"
+      },
+      "expected_present": {
+        "postgresql.protocol_version": "3.0",
+        "postgresql.database": "appdb",
+        "postgresql.username": "alice",
+        "postgresql.command_tag": "SELECT",
+        "postgresql.connection_outcome": "incomplete"
+      },
+      "expected_missing": {
+        "postgresql.sql_template": [
+          "not_observed",
+          "R_REASSEMBLY_INCOMPLETE"
+        ],
+        "postgresql.sql_sha256": [
+          "not_observed",
+          "R_REASSEMBLY_INCOMPLETE"
+        ]
+      },
+      "expected_health": [
+        "R_REASSEMBLY_INCOMPLETE"
+      ]
+    },
+    {
+      "case_id": "postgresql_malformed_length",
+      "protocol": "postgresql",
+      "class": "malformed",
+      "visibility": "malformed",
+      "fields": {
+        "protocol_version": "3.0",
+        "username": "guessed",
+        "sql": "SELECT * FROM secret",
+        "connection_outcome": "ok"
+      },
+      "expected_missing": {
+        "postgresql.username": [
+          "not_observed",
+          "R_MALFORMED_RECORD"
+        ],
+        "postgresql.sql_template": [
+          "not_observed",
+          "R_MALFORMED_RECORD"
+        ],
+        "postgresql.connection_outcome": [
+          "not_observed",
+          "R_MALFORMED_RECORD"
+        ]
+      },
+      "forbidden_substrings": [
+        "guessed",
+        "SELECT * FROM secret"
+      ],
+      "expected_health": [
+        "R_MALFORMED_RECORD"
+      ]
+    },
+    {
+      "case_id": "postgresql_analyzer_unavailable",
+      "protocol": "postgresql",
+      "class": "analyzer_unavailable",
+      "visibility": "clear",
+      "analyzer_available": false,
+      "fields": {
+        "protocol_version": "3.0",
+        "username": "alice",
+        "sql": "SELECT 1",
+        "connection_outcome": "ok"
+      },
+      "expected_missing": {
+        "postgresql.protocol_version": [
+          "not_observed",
+          "R_ANALYZER_UNAVAILABLE"
+        ],
+        "postgresql.username": [
+          "not_observed",
+          "R_ANALYZER_UNAVAILABLE"
+        ],
+        "postgresql.connection_outcome": [
+          "not_observed",
+          "R_ANALYZER_UNAVAILABLE"
+        ]
+      },
+      "expected_health": [
+        "R_ANALYZER_UNAVAILABLE"
+      ]
+    },
+    {
+      "case_id": "postgresql_unknown_enum",
+      "protocol": "postgresql",
+      "class": "unknown_enum",
+      "visibility": "clear",
+      "fields": {
+        "auth_mechanism": "future_mech",
+        "query_kind": "simple"
+      },
+      "expected_missing": {
+        "postgresql.auth_mechanism": [
+          "not_observed",
+          "R_FIELD_ENUM_UNKNOWN"
+        ]
+      },
+      "expected_health": [
+        "R_FIELD_ENUM_UNKNOWN"
+      ]
+    },
+    {
+      "case_id": "redis_cleartext_positive",
+      "protocol": "redis",
+      "class": "positive",
+      "visibility": "clear",
+      "fields": {
+        "resp_version": "2",
+        "command": "set",
+        "argc": 3,
+        "db_index": 0,
+        "username": "alice",
+        "auth_mechanism": "acl",
+        "auth_success": true,
+        "key": "session:alice@example.test",
+        "payload_bytes": 32,
+        "reply_type": "simple",
+        "pipeline_index": 0,
+        "password": "SuperSecretRedis123"
+      },
+      "expected_present": {
+        "redis.resp_version": "2",
+        "redis.command": "SET",
+        "redis.argc": 3,
+        "redis.db_index": 0,
+        "redis.username": "alice",
+        "redis.auth_mechanism": "acl",
+        "redis.auth_success": true,
+        "redis.payload_bytes": 32,
+        "redis.reply_type": "simple",
+        "redis.pipeline_index": 0,
+        "redis.connection_outcome": "ok"
+      },
+      "expected_missing": {
+        "redis.error_code": [
+          "absent",
+          "R_FIELD_STRUCTURALLY_ABSENT"
+        ],
+        "redis.key_redacted": [
+          "absent",
+          "R_FIELD_STRUCTURALLY_ABSENT"
+        ]
+      },
+      "expected_present_prefix_fields": [
+        "redis.key_sha256",
+        "redis.key_bytes"
+      ],
+      "forbidden_substrings": [
+        "session:alice@example.test",
+        "SuperSecretRedis123"
+      ],
+      "expected_dropped_sensitive_keys": [
+        "password"
+      ],
+      "expected_health": []
+    },
+    {
+      "case_id": "redis_no_auth_erratum01",
+      "protocol": "redis",
+      "class": "negative_boundary",
+      "visibility": "clear",
+      "fields": {
+        "resp_version": 3,
+        "command": "get",
+        "argc": 2,
+        "key": "plain-key",
+        "reply_type": "bulk"
+      },
+      "expected_present": {
+        "redis.resp_version": 3,
+        "redis.command": "GET",
+        "redis.auth_mechanism": "none",
+        "redis.connection_outcome": "ok"
+      },
+      "expected_missing": {
+        "redis.auth_success": [
+          "absent",
+          "R_FIELD_STRUCTURALLY_ABSENT"
+        ],
+        "redis.error_code": [
+          "absent",
+          "R_FIELD_STRUCTURALLY_ABSENT"
+        ]
+      },
+      "forbidden_substrings": [
+        "plain-key"
+      ]
+    },
+    {
+      "case_id": "redis_auth_failure",
+      "protocol": "redis",
+      "class": "auth_failure",
+      "visibility": "clear",
+      "fields": {
+        "resp_version": "2",
+        "command": "get",
+        "argc": 2,
+        "key": "secret-key",
+        "auth_mechanism": "auth",
+        "auth_success": false,
+        "error_code": "WRONGPASS",
+        "password": "WrongRedisSecret"
+      },
+      "expected_present": {
+        "redis.auth_mechanism": "auth",
+        "redis.auth_success": false,
+        "redis.error_code": "WRONGPASS",
+        "redis.connection_outcome": "auth_failed"
+      },
+      "forbidden_substrings": [
+        "secret-key",
+        "WrongRedisSecret"
+      ],
+      "expected_dropped_sensitive_keys": [
+        "password"
+      ]
+    },
+    {
+      "case_id": "redis_tls",
+      "protocol": "redis",
+      "class": "encrypted",
+      "visibility": "encrypted",
+      "fields": {
+        "resp_version": "2",
+        "command": "set",
+        "argc": 3,
+        "key": "tls-key",
+        "auth_success": true,
+        "password": "EncryptedRedisSecret"
+      },
+      "expected_missing": {
+        "redis.resp_version": [
+          "not_observed",
+          "R_ENCRYPTED_CONTENT"
+        ],
+        "redis.command": [
+          "not_observed",
+          "R_ENCRYPTED_CONTENT"
+        ],
+        "redis.argc": [
+          "not_observed",
+          "R_ENCRYPTED_CONTENT"
+        ],
+        "redis.key_sha256": [
+          "not_observed",
+          "R_ENCRYPTED_CONTENT"
+        ],
+        "redis.reply_type": [
+          "not_observed",
+          "R_ENCRYPTED_CONTENT"
+        ],
+        "redis.connection_outcome": [
+          "not_observed",
+          "R_ENCRYPTED_CONTENT"
+        ]
+      },
+      "forbidden_substrings": [
+        "tls-key",
+        "EncryptedRedisSecret"
+      ],
+      "expected_dropped_sensitive_keys": [
+        "password"
+      ],
+      "expected_health": [
+        "R_ENCRYPTED_CONTENT"
+      ]
+    },
+    {
+      "case_id": "redis_truncated_pipeline",
+      "protocol": "redis",
+      "class": "truncated",
+      "visibility": "truncated",
+      "fields": {
+        "resp_version": "2",
+        "command": "ping",
+        "argc": 1,
+        "pipeline_index": 1
+      },
+      "expected_present": {
+        "redis.command": "PING",
+        "redis.argc": 1,
+        "redis.pipeline_index": 1,
+        "redis.connection_outcome": "incomplete"
+      },
+      "expected_missing": {
+        "redis.reply_type": [
+          "not_observed",
+          "R_REASSEMBLY_INCOMPLETE"
+        ],
+        "redis.key_sha256": [
+          "not_observed",
+          "R_REASSEMBLY_INCOMPLETE"
+        ]
+      },
+      "expected_health": [
+        "R_REASSEMBLY_INCOMPLETE"
+      ]
+    },
+    {
+      "case_id": "redis_malformed_resp",
+      "protocol": "redis",
+      "class": "malformed",
+      "visibility": "malformed",
+      "fields": {
+        "command": "set",
+        "argc": 3,
+        "key": "bad-key",
+        "reply_type": "simple",
+        "connection_outcome": "ok"
+      },
+      "expected_missing": {
+        "redis.command": [
+          "not_observed",
+          "R_MALFORMED_RECORD"
+        ],
+        "redis.key_sha256": [
+          "not_observed",
+          "R_MALFORMED_RECORD"
+        ],
+        "redis.connection_outcome": [
+          "not_observed",
+          "R_MALFORMED_RECORD"
+        ]
+      },
+      "forbidden_substrings": [
+        "bad-key"
+      ],
+      "expected_health": [
+        "R_MALFORMED_RECORD"
+      ]
+    },
+    {
+      "case_id": "redis_analyzer_unavailable",
+      "protocol": "redis",
+      "class": "analyzer_unavailable",
+      "visibility": "clear",
+      "analyzer_available": false,
+      "fields": {
+        "command": "get",
+        "argc": 2,
+        "key": "k",
+        "connection_outcome": "ok"
+      },
+      "expected_missing": {
+        "redis.command": [
+          "not_observed",
+          "R_ANALYZER_UNAVAILABLE"
+        ],
+        "redis.key_sha256": [
+          "not_observed",
+          "R_ANALYZER_UNAVAILABLE"
+        ],
+        "redis.connection_outcome": [
+          "not_observed",
+          "R_ANALYZER_UNAVAILABLE"
+        ]
+      },
+      "expected_health": [
+        "R_ANALYZER_UNAVAILABLE"
+      ]
+    },
+    {
+      "case_id": "redis_unknown_enum",
+      "protocol": "redis",
+      "class": "unknown_enum",
+      "visibility": "clear",
+      "fields": {
+        "reply_type": "future_reply",
+        "resp_version": "4",
+        "auth_mechanism": "future",
+        "command": "get",
+        "argc": 2,
+        "key": "k"
+      },
+      "expected_missing": {
+        "redis.reply_type": [
+          "not_observed",
+          "R_FIELD_ENUM_UNKNOWN"
+        ],
+        "redis.resp_version": [
+          "not_observed",
+          "R_FIELD_ENUM_UNKNOWN"
+        ],
+        "redis.auth_mechanism": [
+          "not_observed",
+          "R_FIELD_ENUM_UNKNOWN"
+        ]
+      },
+      "expected_health": [
+        "R_FIELD_ENUM_UNKNOWN"
+      ]
+    },
+    {
+      "case_id": "mysql_cleartext_positive",
+      "protocol": "mysql",
+      "class": "positive",
+      "visibility": "clear",
+      "fields": {
+        "server_version": "8.0.36",
+        "capability_flags": "0x800",
+        "ssl_requested": false,
+        "auth_plugin": "caching_sha2_password",
+        "username": "alice",
+        "schema": "appdb",
+        "command": "COM_QUERY",
+        "stmt_id": 1,
+        "sql": "SELECT * FROM users WHERE phone='+10000000000'",
+        "affected_rows": 0,
+        "returned_rows": 1,
+        "connection_outcome": "ok",
+        "password": "SuperSecretMysql123",
+        "caching_sha2": "fast-auth-material"
+      },
+      "expected_present": {
+        "mysql.server_version": "8.0.36",
+        "mysql.capability_flags": "0x800",
+        "mysql.ssl_requested": false,
+        "mysql.auth_plugin": "caching_sha2_password",
+        "mysql.username": "alice",
+        "mysql.schema": "appdb",
+        "mysql.command": "COM_QUERY",
+        "mysql.stmt_id": 1,
+        "mysql.affected_rows": 0,
+        "mysql.returned_rows": 1,
+        "mysql.connection_outcome": "ok"
+      },
+      "expected_missing": {
+        "mysql.errno": [
+          "absent",
+          "R_FIELD_STRUCTURALLY_ABSENT"
+        ],
+        "mysql.sqlstate": [
+          "absent",
+          "R_FIELD_STRUCTURALLY_ABSENT"
+        ],
+        "mysql.raw_sql_ref": [
+          "not_applicable",
+          "R_FIELD_NOT_APPLICABLE"
+        ]
+      },
+      "expected_present_prefix_fields": [
+        "mysql.sql_template",
+        "mysql.sql_sha256"
+      ],
+      "forbidden_substrings": [
+        "+10000000000",
+        "SuperSecretMysql123",
+        "fast-auth-material"
+      ],
+      "expected_dropped_sensitive_keys": [
+        "password",
+        "caching_sha2"
+      ],
+      "expected_health": []
+    },
+    {
+      "case_id": "mysql_auth_failure",
+      "protocol": "mysql",
+      "class": "auth_failure",
+      "visibility": "clear",
+      "fields": {
+        "server_version": "8.0.36",
+        "ssl_requested": false,
+        "auth_plugin": "mysql_native_password",
+        "username": "alice",
+        "errno": 1045,
+        "sqlstate": "28000",
+        "connection_outcome": "auth_failed",
+        "password": "WrongMysqlSecret"
+      },
+      "expected_present": {
+        "mysql.auth_plugin": "mysql_native_password",
+        "mysql.username": "alice",
+        "mysql.errno": 1045,
+        "mysql.sqlstate": "28000",
+        "mysql.connection_outcome": "auth_failed"
+      },
+      "forbidden_substrings": [
+        "WrongMysqlSecret"
+      ],
+      "expected_dropped_sensitive_keys": [
+        "password"
+      ]
+    },
+    {
+      "case_id": "mysql_client_ssl_tls",
+      "protocol": "mysql",
+      "class": "encrypted",
+      "visibility": "encrypted",
+      "fields": {
+        "server_version": "8.0.36",
+        "capability_flags": "0x800",
+        "ssl_requested": true,
+        "auth_plugin": "caching_sha2_password",
+        "username": "alice",
+        "schema": "appdb",
+        "command": "COM_QUERY",
+        "sql": "SELECT 1",
+        "password": "EncryptedMysqlSecret"
+      },
+      "expected_present": {
+        "mysql.capability_flags": "0x800",
+        "mysql.ssl_requested": true
+      },
+      "expected_missing": {
+        "mysql.server_version": [
+          "not_observed",
+          "R_ENCRYPTED_CONTENT"
+        ],
+        "mysql.auth_plugin": [
+          "not_observed",
+          "R_ENCRYPTED_CONTENT"
+        ],
+        "mysql.username": [
+          "not_observed",
+          "R_ENCRYPTED_CONTENT"
+        ],
+        "mysql.sql_template": [
+          "not_observed",
+          "R_ENCRYPTED_CONTENT"
+        ],
+        "mysql.sql_sha256": [
+          "not_observed",
+          "R_ENCRYPTED_CONTENT"
+        ],
+        "mysql.command": [
+          "not_observed",
+          "R_ENCRYPTED_CONTENT"
+        ],
+        "mysql.connection_outcome": [
+          "not_observed",
+          "R_ENCRYPTED_CONTENT"
+        ]
+      },
+      "forbidden_substrings": [
+        "EncryptedMysqlSecret"
+      ],
+      "expected_dropped_sensitive_keys": [
+        "password"
+      ],
+      "expected_health": [
+        "R_ENCRYPTED_CONTENT"
+      ]
+    },
+    {
+      "case_id": "mysql_truncated_query",
+      "protocol": "mysql",
+      "class": "truncated",
+      "visibility": "truncated",
+      "fields": {
+        "server_version": "8.0.36",
+        "capability_flags": "0x800",
+        "ssl_requested": false,
+        "auth_plugin": "mysql_native_password",
+        "username": "alice",
+        "command": "COM_QUERY"
+      },
+      "expected_present": {
+        "mysql.server_version": "8.0.36",
+        "mysql.command": "COM_QUERY",
+        "mysql.connection_outcome": "incomplete"
+      },
+      "expected_missing": {
+        "mysql.sql_template": [
+          "not_observed",
+          "R_REASSEMBLY_INCOMPLETE"
+        ],
+        "mysql.sql_sha256": [
+          "not_observed",
+          "R_REASSEMBLY_INCOMPLETE"
+        ],
+        "mysql.errno": [
+          "not_observed",
+          "R_REASSEMBLY_INCOMPLETE"
+        ]
+      },
+      "expected_health": [
+        "R_REASSEMBLY_INCOMPLETE"
+      ]
+    },
+    {
+      "case_id": "mysql_malformed_packet",
+      "protocol": "mysql",
+      "class": "malformed",
+      "visibility": "malformed",
+      "fields": {
+        "server_version": "8.0.36",
+        "username": "guessed",
+        "sql": "SELECT 1",
+        "connection_outcome": "ok"
+      },
+      "expected_missing": {
+        "mysql.username": [
+          "not_observed",
+          "R_MALFORMED_RECORD"
+        ],
+        "mysql.sql_template": [
+          "not_observed",
+          "R_MALFORMED_RECORD"
+        ],
+        "mysql.connection_outcome": [
+          "not_observed",
+          "R_MALFORMED_RECORD"
+        ]
+      },
+      "expected_health": [
+        "R_MALFORMED_RECORD"
+      ]
+    },
+    {
+      "case_id": "mysql_analyzer_unavailable",
+      "protocol": "mysql",
+      "class": "analyzer_unavailable",
+      "visibility": "clear",
+      "analyzer_available": false,
+      "fields": {
+        "server_version": "8.0.36",
+        "username": "alice",
+        "sql": "SELECT 1",
+        "connection_outcome": "ok"
+      },
+      "expected_missing": {
+        "mysql.server_version": [
+          "not_observed",
+          "R_ANALYZER_UNAVAILABLE"
+        ],
+        "mysql.username": [
+          "not_observed",
+          "R_ANALYZER_UNAVAILABLE"
+        ],
+        "mysql.connection_outcome": [
+          "not_observed",
+          "R_ANALYZER_UNAVAILABLE"
+        ]
+      },
+      "expected_health": [
+        "R_ANALYZER_UNAVAILABLE"
+      ]
+    },
+    {
+      "case_id": "mysql_unknown_enum",
+      "protocol": "mysql",
+      "class": "unknown_enum",
+      "visibility": "clear",
+      "fields": {
+        "command": "COM_FUTURE",
+        "connection_outcome": "mystery"
+      },
+      "expected_missing": {
+        "mysql.command": [
+          "not_observed",
+          "R_FIELD_ENUM_UNKNOWN"
+        ],
+        "mysql.connection_outcome": [
+          "not_observed",
+          "R_FIELD_ENUM_UNKNOWN"
+        ]
+      },
+      "expected_health": [
+        "R_FIELD_ENUM_UNKNOWN"
+      ]
+    },
+    {
+      "case_id": "mssql_cleartext_positive",
+      "protocol": "mssql",
+      "class": "positive_blind",
+      "visibility": "clear",
+      "fields": {
+        "tds_version": "7.4",
+        "prelogin_encryption": "ENCRYPT_OFF",
+        "auth_mechanism": "sql",
+        "username": "sa",
+        "database": "appdb",
+        "client_hostname": "host-1",
+        "program_name": "sqlcmd",
+        "sql": "SELECT * FROM users WHERE phone='+10000000000'",
+        "error_message": "invalid column secret_col",
+        "done_rowcount": 1,
+        "result_column_count": 2,
+        "connection_outcome": "ok",
+        "password": "SuperSecretMssql123"
+      },
+      "expected_missing": {
+        "mssql.tds_version": [
+          "not_observed",
+          "R_ANALYZER_UNAVAILABLE"
+        ],
+        "mssql.username": [
+          "not_observed",
+          "R_ANALYZER_UNAVAILABLE"
+        ],
+        "mssql.sql_template": [
+          "not_observed",
+          "R_ANALYZER_UNAVAILABLE"
+        ],
+        "mssql.connection_outcome": [
+          "not_observed",
+          "R_ANALYZER_UNAVAILABLE"
+        ]
+      },
+      "forbidden_substrings": [
+        "+10000000000",
+        "SuperSecretMssql123",
+        "invalid column secret_col"
+      ],
+      "expected_health": [
+        "R_ANALYZER_UNAVAILABLE"
+      ],
+      "expected_present": {}
+    },
+    {
+      "case_id": "mssql_ntlm_auth",
+      "protocol": "mssql",
+      "class": "negative_boundary_blind",
+      "visibility": "clear",
+      "fields": {
+        "tds_version": "7.4",
+        "prelogin_encryption": "ENCRYPT_OFF",
+        "auth_mechanism": "ntlm",
+        "username": "guessed-from-token",
+        "ntlm_token": "TlRMTVNTUAAB",
+        "connection_outcome": "ok"
+      },
+      "expected_missing": {
+        "mssql.tds_version": [
+          "not_observed",
+          "R_ANALYZER_UNAVAILABLE"
+        ],
+        "mssql.username": [
+          "not_observed",
+          "R_ANALYZER_UNAVAILABLE"
+        ],
+        "mssql.sql_template": [
+          "not_observed",
+          "R_ANALYZER_UNAVAILABLE"
+        ],
+        "mssql.connection_outcome": [
+          "not_observed",
+          "R_ANALYZER_UNAVAILABLE"
+        ]
+      },
+      "forbidden_substrings": [
+        "guessed-from-token",
+        "TlRMTVNTUAAB"
+      ],
+      "expected_health": [
+        "R_ANALYZER_UNAVAILABLE"
+      ],
+      "expected_present": {}
+    },
+    {
+      "case_id": "mssql_auth_failure",
+      "protocol": "mssql",
+      "class": "auth_failure_blind",
+      "visibility": "clear",
+      "fields": {
+        "tds_version": "7.4",
+        "prelogin_encryption": "ENCRYPT_OFF",
+        "auth_mechanism": "sql",
+        "username": "sa",
+        "error_number": 18456,
+        "connection_outcome": "auth_failed",
+        "password": "WrongMssqlSecret"
+      },
+      "forbidden_substrings": [
+        "WrongMssqlSecret"
+      ],
+      "expected_present": {},
+      "expected_missing": {
+        "mssql.tds_version": [
+          "not_observed",
+          "R_ANALYZER_UNAVAILABLE"
+        ],
+        "mssql.username": [
+          "not_observed",
+          "R_ANALYZER_UNAVAILABLE"
+        ],
+        "mssql.sql_template": [
+          "not_observed",
+          "R_ANALYZER_UNAVAILABLE"
+        ],
+        "mssql.connection_outcome": [
+          "not_observed",
+          "R_ANALYZER_UNAVAILABLE"
+        ]
+      },
+      "expected_health": [
+        "R_ANALYZER_UNAVAILABLE"
+      ]
+    },
+    {
+      "case_id": "mssql_prelogin_encrypt_tls",
+      "protocol": "mssql",
+      "class": "encrypted_blind",
+      "visibility": "encrypted",
+      "fields": {
+        "tds_version": "7.4",
+        "prelogin_encryption": "ENCRYPT_REQ",
+        "auth_mechanism": "sql",
+        "username": "sa",
+        "database": "appdb",
+        "sql": "SELECT 1",
+        "done_rowcount": 1,
+        "ntlm_token": "secret-token",
+        "password": "EncryptedMssqlSecret"
+      },
+      "expected_missing": {
+        "mssql.tds_version": [
+          "not_observed",
+          "R_ANALYZER_UNAVAILABLE"
+        ],
+        "mssql.username": [
+          "not_observed",
+          "R_ANALYZER_UNAVAILABLE"
+        ],
+        "mssql.sql_template": [
+          "not_observed",
+          "R_ANALYZER_UNAVAILABLE"
+        ],
+        "mssql.connection_outcome": [
+          "not_observed",
+          "R_ANALYZER_UNAVAILABLE"
+        ]
+      },
+      "forbidden_substrings": [
+        "secret-token",
+        "EncryptedMssqlSecret"
+      ],
+      "expected_health": [
+        "R_ANALYZER_UNAVAILABLE"
+      ],
+      "expected_present": {}
+    },
+    {
+      "case_id": "mssql_truncated_batch",
+      "protocol": "mssql",
+      "class": "truncated_blind",
+      "visibility": "truncated",
+      "fields": {
+        "tds_version": "7.4",
+        "prelogin_encryption": "ENCRYPT_OFF",
+        "auth_mechanism": "sql",
+        "username": "sa",
+        "database": "appdb"
+      },
+      "expected_missing": {
+        "mssql.tds_version": [
+          "not_observed",
+          "R_ANALYZER_UNAVAILABLE"
+        ],
+        "mssql.username": [
+          "not_observed",
+          "R_ANALYZER_UNAVAILABLE"
+        ],
+        "mssql.sql_template": [
+          "not_observed",
+          "R_ANALYZER_UNAVAILABLE"
+        ],
+        "mssql.connection_outcome": [
+          "not_observed",
+          "R_ANALYZER_UNAVAILABLE"
+        ]
+      },
+      "expected_health": [
+        "R_ANALYZER_UNAVAILABLE"
+      ],
+      "expected_present": {}
+    },
+    {
+      "case_id": "mssql_malformed_tds",
+      "protocol": "mssql",
+      "class": "malformed_blind",
+      "visibility": "malformed",
+      "fields": {
+        "tds_version": "7.4",
+        "username": "guessed",
+        "sql": "SELECT 1",
+        "connection_outcome": "ok"
+      },
+      "expected_missing": {
+        "mssql.tds_version": [
+          "not_observed",
+          "R_ANALYZER_UNAVAILABLE"
+        ],
+        "mssql.username": [
+          "not_observed",
+          "R_ANALYZER_UNAVAILABLE"
+        ],
+        "mssql.sql_template": [
+          "not_observed",
+          "R_ANALYZER_UNAVAILABLE"
+        ],
+        "mssql.connection_outcome": [
+          "not_observed",
+          "R_ANALYZER_UNAVAILABLE"
+        ]
+      },
+      "expected_health": [
+        "R_ANALYZER_UNAVAILABLE"
+      ],
+      "expected_present": {}
+    },
+    {
+      "case_id": "mssql_analyzer_unavailable",
+      "protocol": "mssql",
+      "class": "analyzer_unavailable_blind",
+      "visibility": "clear",
+      "fields": {
+        "tds_version": "7.4",
+        "username": "sa",
+        "sql": "SELECT 1",
+        "connection_outcome": "ok"
+      },
+      "expected_missing": {
+        "mssql.tds_version": [
+          "not_observed",
+          "R_ANALYZER_UNAVAILABLE"
+        ],
+        "mssql.username": [
+          "not_observed",
+          "R_ANALYZER_UNAVAILABLE"
+        ],
+        "mssql.sql_template": [
+          "not_observed",
+          "R_ANALYZER_UNAVAILABLE"
+        ],
+        "mssql.connection_outcome": [
+          "not_observed",
+          "R_ANALYZER_UNAVAILABLE"
+        ]
+      },
+      "expected_health": [
+        "R_ANALYZER_UNAVAILABLE"
+      ],
+      "expected_present": {}
+    },
+    {
+      "case_id": "mssql_unknown_enum",
+      "protocol": "mssql",
+      "class": "unknown_enum_blind",
+      "visibility": "clear",
+      "fields": {
+        "prelogin_encryption": "ENCRYPT_FUTURE",
+        "auth_mechanism": "magic"
+      },
+      "expected_missing": {
+        "mssql.tds_version": [
+          "not_observed",
+          "R_ANALYZER_UNAVAILABLE"
+        ],
+        "mssql.username": [
+          "not_observed",
+          "R_ANALYZER_UNAVAILABLE"
+        ],
+        "mssql.sql_template": [
+          "not_observed",
+          "R_ANALYZER_UNAVAILABLE"
+        ],
+        "mssql.connection_outcome": [
+          "not_observed",
+          "R_ANALYZER_UNAVAILABLE"
+        ]
+      },
+      "expected_health": [
+        "R_ANALYZER_UNAVAILABLE"
+      ],
+      "expected_present": {}
+    },
+    {
+      "case_id": "oracle_cleartext_positive",
+      "protocol": "oracle",
+      "class": "positive_predelivery_blind",
+      "visibility": "clear",
+      "fields": {
+        "command_code": 3,
+        "service_name": "orcl",
+        "sid": "ORCL",
+        "username": "scott",
+        "auth_mechanism": "password",
+        "sql": "SELECT * FROM dual",
+        "error_code": "ORA-00942",
+        "connection_outcome": "ok",
+        "password": "OracleSecret"
+      },
+      "expected_missing": {
+        "oracle.command_code": [
+          "not_observed",
+          "R_ANALYZER_UNAVAILABLE"
+        ],
+        "oracle.service_name": [
+          "not_observed",
+          "R_ANALYZER_UNAVAILABLE"
+        ],
+        "oracle.username": [
+          "not_observed",
+          "R_ANALYZER_UNAVAILABLE"
+        ],
+        "oracle.sql_template": [
+          "not_observed",
+          "R_ANALYZER_UNAVAILABLE"
+        ],
+        "oracle.connection_outcome": [
+          "not_observed",
+          "R_ANALYZER_UNAVAILABLE"
+        ]
+      },
+      "forbidden_substrings": [
+        "OracleSecret",
+        "WrongOracleSecret",
+        "guessed"
+      ],
+      "expected_health": [
+        "R_ANALYZER_UNAVAILABLE"
+      ]
+    },
+    {
+      "case_id": "oracle_auth_failure",
+      "protocol": "oracle",
+      "class": "auth_failure_predelivery_blind",
+      "visibility": "clear",
+      "fields": {
+        "command_code": 3,
+        "username": "scott",
+        "auth_mechanism": "password",
+        "connection_outcome": "auth_failed",
+        "password": "WrongOracleSecret"
+      },
+      "expected_missing": {
+        "oracle.command_code": [
+          "not_observed",
+          "R_ANALYZER_UNAVAILABLE"
+        ],
+        "oracle.service_name": [
+          "not_observed",
+          "R_ANALYZER_UNAVAILABLE"
+        ],
+        "oracle.username": [
+          "not_observed",
+          "R_ANALYZER_UNAVAILABLE"
+        ],
+        "oracle.sql_template": [
+          "not_observed",
+          "R_ANALYZER_UNAVAILABLE"
+        ],
+        "oracle.connection_outcome": [
+          "not_observed",
+          "R_ANALYZER_UNAVAILABLE"
+        ]
+      },
+      "forbidden_substrings": [
+        "OracleSecret",
+        "WrongOracleSecret",
+        "guessed"
+      ],
+      "expected_health": [
+        "R_ANALYZER_UNAVAILABLE"
+      ]
+    },
+    {
+      "case_id": "oracle_native_encrypted",
+      "protocol": "oracle",
+      "class": "encrypted_predelivery_blind",
+      "visibility": "encrypted",
+      "fields": {
+        "command_code": 3,
+        "username": "scott",
+        "sql": "SELECT 1",
+        "connection_outcome": "encrypted"
+      },
+      "expected_missing": {
+        "oracle.command_code": [
+          "not_observed",
+          "R_ANALYZER_UNAVAILABLE"
+        ],
+        "oracle.service_name": [
+          "not_observed",
+          "R_ANALYZER_UNAVAILABLE"
+        ],
+        "oracle.username": [
+          "not_observed",
+          "R_ANALYZER_UNAVAILABLE"
+        ],
+        "oracle.sql_template": [
+          "not_observed",
+          "R_ANALYZER_UNAVAILABLE"
+        ],
+        "oracle.connection_outcome": [
+          "not_observed",
+          "R_ANALYZER_UNAVAILABLE"
+        ]
+      },
+      "forbidden_substrings": [
+        "OracleSecret",
+        "WrongOracleSecret",
+        "guessed"
+      ],
+      "expected_health": [
+        "R_ANALYZER_UNAVAILABLE"
+      ]
+    },
+    {
+      "case_id": "oracle_tcps_tls",
+      "protocol": "oracle",
+      "class": "encrypted_predelivery_blind",
+      "visibility": "encrypted",
+      "fields": {
+        "tls_negotiated": true,
+        "sql_template": "SELECT 1",
+        "connection_outcome": "ok"
+      },
+      "expected_missing": {
+        "oracle.command_code": [
+          "not_observed",
+          "R_ANALYZER_UNAVAILABLE"
+        ],
+        "oracle.service_name": [
+          "not_observed",
+          "R_ANALYZER_UNAVAILABLE"
+        ],
+        "oracle.username": [
+          "not_observed",
+          "R_ANALYZER_UNAVAILABLE"
+        ],
+        "oracle.sql_template": [
+          "not_observed",
+          "R_ANALYZER_UNAVAILABLE"
+        ],
+        "oracle.connection_outcome": [
+          "not_observed",
+          "R_ANALYZER_UNAVAILABLE"
+        ]
+      },
+      "forbidden_substrings": [
+        "OracleSecret",
+        "WrongOracleSecret",
+        "guessed"
+      ],
+      "expected_health": [
+        "R_ANALYZER_UNAVAILABLE"
+      ]
+    },
+    {
+      "case_id": "oracle_truncated_connect",
+      "protocol": "oracle",
+      "class": "truncated_predelivery_blind",
+      "visibility": "truncated",
+      "fields": {
+        "command_code": 1,
+        "service_name": "orcl",
+        "connection_outcome": "ok"
+      },
+      "expected_missing": {
+        "oracle.command_code": [
+          "not_observed",
+          "R_ANALYZER_UNAVAILABLE"
+        ],
+        "oracle.service_name": [
+          "not_observed",
+          "R_ANALYZER_UNAVAILABLE"
+        ],
+        "oracle.username": [
+          "not_observed",
+          "R_ANALYZER_UNAVAILABLE"
+        ],
+        "oracle.sql_template": [
+          "not_observed",
+          "R_ANALYZER_UNAVAILABLE"
+        ],
+        "oracle.connection_outcome": [
+          "not_observed",
+          "R_ANALYZER_UNAVAILABLE"
+        ]
+      },
+      "forbidden_substrings": [
+        "OracleSecret",
+        "WrongOracleSecret",
+        "guessed"
+      ],
+      "expected_health": [
+        "R_ANALYZER_UNAVAILABLE"
+      ]
+    },
+    {
+      "case_id": "oracle_malformed_tns",
+      "protocol": "oracle",
+      "class": "malformed_predelivery_blind",
+      "visibility": "malformed",
+      "fields": {
+        "command_code": 999,
+        "username": "guessed",
+        "connection_outcome": "ok"
+      },
+      "expected_missing": {
+        "oracle.command_code": [
+          "not_observed",
+          "R_ANALYZER_UNAVAILABLE"
+        ],
+        "oracle.service_name": [
+          "not_observed",
+          "R_ANALYZER_UNAVAILABLE"
+        ],
+        "oracle.username": [
+          "not_observed",
+          "R_ANALYZER_UNAVAILABLE"
+        ],
+        "oracle.sql_template": [
+          "not_observed",
+          "R_ANALYZER_UNAVAILABLE"
+        ],
+        "oracle.connection_outcome": [
+          "not_observed",
+          "R_ANALYZER_UNAVAILABLE"
+        ]
+      },
+      "forbidden_substrings": [
+        "OracleSecret",
+        "WrongOracleSecret",
+        "guessed"
+      ],
+      "expected_health": [
+        "R_ANALYZER_UNAVAILABLE"
+      ]
+    },
+    {
+      "case_id": "oracle_analyzer_unavailable",
+      "protocol": "oracle",
+      "class": "analyzer_unavailable_blind",
+      "visibility": "clear",
+      "fields": {
+        "command_code": 3,
+        "connection_outcome": "ok"
+      },
+      "expected_missing": {
+        "oracle.command_code": [
+          "not_observed",
+          "R_ANALYZER_UNAVAILABLE"
+        ],
+        "oracle.service_name": [
+          "not_observed",
+          "R_ANALYZER_UNAVAILABLE"
+        ],
+        "oracle.username": [
+          "not_observed",
+          "R_ANALYZER_UNAVAILABLE"
+        ],
+        "oracle.sql_template": [
+          "not_observed",
+          "R_ANALYZER_UNAVAILABLE"
+        ],
+        "oracle.connection_outcome": [
+          "not_observed",
+          "R_ANALYZER_UNAVAILABLE"
+        ]
+      },
+      "forbidden_substrings": [
+        "OracleSecret",
+        "WrongOracleSecret",
+        "guessed"
+      ],
+      "expected_health": [
+        "R_ANALYZER_UNAVAILABLE"
+      ],
+      "analyzer_available": false
+    }
+  ]
+}
