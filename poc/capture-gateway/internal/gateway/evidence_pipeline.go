@@ -1,7 +1,6 @@
 package gateway
 
 import (
-	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -19,13 +18,19 @@ import (
 const maxRecentEvidenceFramesPerTuple = 64
 
 // AlertEvidence is the runtime result of one Suricata alert evidence decision:
-// the evidence recorder result plus the xbits.event.v1 envelope carrying the
-// optional capture block copied from the recorder sideband attestation.
+// the evidence recorder result plus the real EVE event time. capture-gateway
+// does not build xbits.event.v1 envelopes; the Kafka connector gateway owns
+// epoch/seq/event_id/ts assignment when forwarding the exact EVE payload.
 type AlertEvidence struct {
 	OfferID   string                   `json:"offer_id"`
 	Result    recording.EvidenceResult `json:"result"`
-	Event     map[string]any           `json:"event"`
-	EventJSON []byte                   `json:"-"`
+	EventTime time.Time                `json:"event_time"`
+	EventTS   string                   `json:"event_ts,omitempty"`
+	// Legacy fields kept for API compatibility; capture-gateway no longer
+	// fabricates xbits.event.v1 envelopes. The Kafka connector gateway owns
+	// epoch/seq/event_id/ts envelope assignment when it forwards the raw EVE.
+	Event     map[string]any `json:"event,omitempty"`
+	EventJSON []byte         `json:"-"`
 }
 
 func suppressTupleFromFilter(tuple filter.Tuple) (suppress.Tuple, bool) {
@@ -101,8 +106,8 @@ type suricataEVEAlert struct {
 	EventType string `json:"event_type"`
 	SrcIP     string `json:"src_ip"`
 	SrcPort   *int   `json:"src_port"`
-	DstIP     string `json:"dst_ip"`
-	DstPort   *int   `json:"dst_port"`
+	DestIP    string `json:"dest_ip"`
+	DestPort  *int   `json:"dest_port"`
 	Proto     string `json:"proto"`
 	Alert     *struct {
 		SignatureID uint32 `json:"signature_id"`
@@ -113,48 +118,75 @@ type suricataEVEAlert struct {
 	} `json:"alert"`
 }
 
+// parseSuricataEVETime accepts real Suricata 8.0.8 EVE timestamps, including
+// the "+0000" offset form without a colon, as well as RFC3339 with colon/Z.
+func parseSuricataEVETime(value string) (time.Time, error) {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return time.Time{}, errors.New("suricata alert payload missing timestamp")
+	}
+	layouts := []string{
+		time.RFC3339Nano,
+		"2006-01-02T15:04:05.999999999-0700",
+		"2006-01-02T15:04:05-0700",
+	}
+	for _, layout := range layouts {
+		if parsed, err := time.Parse(layout, value); err == nil {
+			return parsed.UTC(), nil
+		}
+	}
+	return time.Time{}, fmt.Errorf("suricata alert payload timestamp %q is invalid", value)
+}
+
 func parseSuricataAlert(payload []byte) (suppress.Offer, time.Time, error) {
 	var alert suricataEVEAlert
 	if err := json.Unmarshal(payload, &alert); err != nil {
 		return suppress.Offer{}, time.Time{}, fmt.Errorf("parse Suricata alert payload: %w", err)
 	}
+	if alert.EventType != "" && alert.EventType != "alert" {
+		return suppress.Offer{}, time.Time{}, fmt.Errorf("suricata event_type %q is not an alert", alert.EventType)
+	}
 	if alert.Alert == nil || alert.Alert.SignatureID == 0 {
 		return suppress.Offer{}, time.Time{}, errors.New("suricata alert payload missing alert.signature_id")
 	}
-	if net.ParseIP(alert.SrcIP) == nil || net.ParseIP(alert.DstIP) == nil {
-		return suppress.Offer{}, time.Time{}, errors.New("suricata alert payload has invalid src/dst IP")
+	if net.ParseIP(alert.SrcIP) == nil || net.ParseIP(alert.DestIP) == nil {
+		return suppress.Offer{}, time.Time{}, errors.New("suricata alert payload has invalid src_ip/dest_ip")
 	}
-	protocol := strings.ToLower(alert.Proto)
+	protocol := strings.ToLower(strings.TrimSpace(alert.Proto))
 	switch protocol {
 	case "tcp", "udp", "icmp", "sctp", "other":
+	case "icmpv6", "ipv6-icmp":
+		protocol = "icmp"
 	default:
 		return suppress.Offer{}, time.Time{}, fmt.Errorf("suricata alert payload protocol %q unsupported", alert.Proto)
 	}
 	tuple := suppress.Tuple{
-		SrcIP: alert.SrcIP, DstIP: alert.DstIP, Protocol: suppress.Protocol(protocol),
+		SrcIP: alert.SrcIP, DstIP: alert.DestIP, Protocol: suppress.Protocol(protocol),
 	}
 	if protocol == "icmp" || protocol == "other" {
-		if alert.SrcPort != nil || alert.DstPort != nil {
+		if alert.SrcPort != nil || alert.DestPort != nil {
 			return suppress.Offer{}, time.Time{}, errors.New("icmp/other alert must not carry ports")
 		}
 		tuple.SrcPort = suppress.NullablePort{Set: true, Null: true}
 		tuple.DstPort = suppress.NullablePort{Set: true, Null: true}
 	} else {
-		if alert.SrcPort == nil || alert.DstPort == nil {
-			return suppress.Offer{}, time.Time{}, errors.New("tcp/udp/sctp alert requires src_port and dst_port")
+		if alert.SrcPort == nil || alert.DestPort == nil {
+			return suppress.Offer{}, time.Time{}, errors.New("tcp/udp/sctp alert requires src_port and dest_port")
+		}
+		if *alert.SrcPort < 0 || *alert.SrcPort > 65535 || *alert.DestPort < 0 || *alert.DestPort > 65535 {
+			return suppress.Offer{}, time.Time{}, errors.New("suricata alert payload port out of range")
 		}
 		tuple.SrcPort = suppress.NullablePort{Set: true, Value: *alert.SrcPort}
-		tuple.DstPort = suppress.NullablePort{Set: true, Value: *alert.DstPort}
+		tuple.DstPort = suppress.NullablePort{Set: true, Value: *alert.DestPort}
 	}
-	eventTime := time.Now().UTC()
-	if alert.Timestamp != "" {
-		if parsed, err := time.Parse(time.RFC3339Nano, alert.Timestamp); err == nil {
-			eventTime = parsed.UTC()
-		}
+	eventTime, err := parseSuricataEVETime(alert.Timestamp)
+	if err != nil {
+		return suppress.Offer{}, time.Time{}, err
 	}
 	return suppress.Offer{
 		SID: alert.Alert.SignatureID, Rev: alert.Alert.Rev,
 		Tuple: tuple, State: "active",
+		EventTime: eventTime.Format(time.RFC3339Nano),
 	}, eventTime, nil
 }
 
@@ -166,7 +198,7 @@ func (g *Gateway) HandleSuricataAlert(offerID string, payload []byte) (AlertEvid
 	if g.evidence == nil {
 		return AlertEvidence{}, errors.New("suppression evidence path is not enabled")
 	}
-	offer, _, err := parseSuricataAlert(payload)
+	offer, eventTime, err := parseSuricataAlert(payload)
 	if err != nil {
 		return AlertEvidence{}, err
 	}
@@ -180,79 +212,18 @@ func (g *Gateway) HandleSuricataAlert(offerID string, payload []byte) (AlertEvid
 	if err != nil {
 		return AlertEvidence{}, err
 	}
-	event, encoded, err := g.buildAlertEvent(payload, result.Capture)
-	if err != nil {
-		return AlertEvidence{}, err
-	}
-	g.evidenceMu.Lock()
-	g.evidenceEvents = append(g.evidenceEvents, encoded)
-	g.evidenceMu.Unlock()
-	return AlertEvidence{OfferID: offerID, Result: result, Event: event, EventJSON: encoded}, nil
+	// capture-gateway only handles the real EVE event time and returns the
+	// evidence decision/capture block; the Kafka connector gateway assigns
+	// epoch/seq/event_id/ts when it builds the xbits.event.v1 envelope.
+	return AlertEvidence{
+		OfferID: offerID, Result: result,
+		EventTime: eventTime, EventTS: eventTime.Format(time.RFC3339Nano),
+	}, nil
 }
 
-func (g *Gateway) tableScope() suppress.Scope {
-	g.mu.RLock()
-	defer g.mu.RUnlock()
-	scope := suppress.Scope{Engine: "recorder", ProbeID: g.cfg.Suppression.ProbeID, Iface: g.cfg.Suppression.Iface}
-	return scope
-}
-
-func newUUID() string {
-	var bytes [16]byte
-	_, _ = rand.Read(bytes[:])
-	bytes[6] = (bytes[6] & 0x0f) | 0x40
-	bytes[8] = (bytes[8] & 0x3f) | 0x80
-	return fmt.Sprintf("%x-%x-%x-%x-%x", bytes[0:4], bytes[4:6], bytes[6:8], bytes[8:10], bytes[10:16])
-}
-
-func (g *Gateway) buildAlertEvent(payload []byte, capture *suppress.CaptureBlock) (map[string]any, []byte, error) {
-	sum := sha256.Sum256(payload)
-	scope := g.tableScope()
-	instanceID := g.cfg.Suppression.RecorderInstanceID
-	if instanceID == "" {
-		instanceID = "rec-01"
-	}
-	now := time.Now().UTC().Format(time.RFC3339Nano)
-	event := map[string]any{
-		"v":                      "xbits.event.v1",
-		"engine":                 "suricata",
-		"stream":                 "alert",
-		"payload_schema_version": "suricata.eve.v8",
-		"payload_encoding":       "json",
-		"payload_bytes":          len(payload),
-		"payload_sha256":         hex.EncodeToString(sum[:]),
-		"epoch":                  int64(1),
-		"seq":                    int64(1),
-		"event_id":               newUUID(),
-		"priority":               "high",
-		"ts":                     now,
-		"probe_id":               scope.ProbeID,
-		"iface":                  scope.Iface,
-		"keys": map[string]any{
-			"capture_point_id":   scope.ProbeID,
-			"engine_instance_id": instanceID,
-		},
-		"payload": string(payload),
-	}
-	if capture != nil {
-		captureBlock := map[string]any{"pcap_state": capture.PcapState}
-		if capture.SuppressionID != "" {
-			captureBlock["suppression_id"] = capture.SuppressionID
-		}
-		if capture.ReasonCode != "" {
-			captureBlock["reason_code"] = capture.ReasonCode
-		}
-		event["capture"] = captureBlock
-	}
-	encoded, err := json.Marshal(event)
-	if err != nil {
-		return nil, nil, err
-	}
-	return event, encoded, nil
-}
-
-// EvidenceEvents returns the xbits.event.v1 envelopes built by the runtime
-// alert evidence path.
+// EvidenceEvents is retained for compatibility; capture-gateway no longer
+// fabricates xbits.event.v1 envelopes (the Kafka connector gateway owns the
+// envelope and its epoch/seq/event_id/ts assignment).
 func (g *Gateway) EvidenceEvents() [][]byte {
 	g.evidenceMu.Lock()
 	defer g.evidenceMu.Unlock()
@@ -261,4 +232,31 @@ func (g *Gateway) EvidenceEvents() [][]byte {
 		out[index] = append([]byte(nil), g.evidenceEvents[index]...)
 	}
 	return out
+}
+
+// recordSidebandAudit persists one structured sideband/attestation audit event
+// (including rejected/malformed/forged paths) and returns its persistent
+// audit receipt. It never synthesizes a non-persisted receipt when the
+// evidence recorder is available.
+func (g *Gateway) recordSidebandAudit(counter, outcomeCode, correlationID, transportConnectionID, detail string) string {
+	if g.evidence == nil {
+		return ""
+	}
+	audit := g.evidence.RecordSidebandRejection(counter, outcomeCode, correlationID, transportConnectionID, detail)
+	return audit.AuditReceipt
+}
+
+// RecordSidebandRejection is the exported test/admin entry point for the
+// persistent sideband rejection audit path.
+func (g *Gateway) RecordSidebandRejection(counter, outcomeCode, correlationID, transportConnectionID, detail string) string {
+	return g.recordSidebandAudit(counter, outcomeCode, correlationID, transportConnectionID, detail)
+}
+
+// EvidenceAuditCounters returns the §6.1 per-result capture attestation
+// counters observed by the recorder sideband/evidence path.
+func (g *Gateway) EvidenceAuditCounters() map[string]int64 {
+	if g.evidence == nil {
+		return map[string]int64{}
+	}
+	return g.evidence.AuditCounters()
 }

@@ -121,7 +121,7 @@ func TestCaptureAttestationSidebandStartsWhenSuppressionDisabled(t *testing.T) {
 		RecorderInstanceID:    "rec-01",
 		PcapState:             "pending",
 	})
-	payload := []byte(`{"timestamp":"2026-12-14T10:00:00.500000+0000","event_type":"alert","src_ip":"10.0.0.10","src_port":54321,"dst_ip":"10.0.0.20","dst_port":443,"proto":"TCP","alert":{"signature_id":2100101,"rev":1,"signature":"test alert","category":"test","severity":1}}`)
+	payload := []byte(`{"timestamp":"2026-12-14T10:00:00.500000+0000","event_type":"alert","src_ip":"10.0.0.10","src_port":54321,"dest_ip":"10.0.0.20","dest_port":443,"proto":"TCP","alert":{"signature_id":2100101,"rev":1,"signature":"test alert","category":"test","severity":1}}`)
 	frame := make([]byte, 4+len(header)+4+len(payload))
 	binary.BigEndian.PutUint32(frame[0:4], uint32(len(header)))
 	copy(frame[4:4+len(header)], header)
