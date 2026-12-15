@@ -331,20 +331,6 @@ func diffFields(spec CategorySpec, desired, applied map[string]any) []string {
 	return changed
 }
 
-func mergeFields(applied, desired map[string]any, fields []string) (map[string]any, error) {
-	if applied == nil {
-		return nil, nil
-	}
-	merged := cloneMap(applied)
-	for _, field := range fields {
-		setFieldValue(merged, field, fieldValue(desired, field))
-	}
-	if _, err := json.Marshal(merged); err != nil {
-		return nil, err
-	}
-	return merged, nil
-}
-
 func changedContainsMode(spec CategorySpec, changed []string, mode ApplyMode) bool {
 	set := make(map[string]struct{}, len(changed))
 	for _, field := range changed {
@@ -407,15 +393,6 @@ func aggregateApplyState(fields []SettingsFieldState) ApplyState {
 	default:
 		return ApplyUnknown
 	}
-}
-
-func firstFieldError(fields []SettingsFieldState) *OperationError {
-	for _, field := range fields {
-		if field.LastError != nil {
-			return cloneOperationError(field.LastError)
-		}
-	}
-	return nil
 }
 
 func cloneOperationError(value *OperationError) *OperationError {

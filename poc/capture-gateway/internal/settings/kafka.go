@@ -173,7 +173,7 @@ func (t *KafkaConnectivityTester) nextCorrelationID() int32 {
 
 func buildMetadataV1Request(correlation int32, clientID string) ([]byte, error) {
 	if len(clientID) > 32767 {
-		return nil, errors.New("Kafka client id is too long")
+		return nil, errors.New("kafka client id is too long")
 	}
 	var body bytes.Buffer
 	_ = binary.Write(&body, binary.BigEndian, int16(3)) // Metadata
@@ -257,7 +257,7 @@ func parseMetadataV1Response(body []byte, expectedCorrelation int32) error {
 	reader := &kafkaBinaryReader{data: body}
 	correlation, err := reader.readInt32()
 	if err != nil || correlation != expectedCorrelation {
-		return errors.New("Kafka response correlation mismatch")
+		return errors.New("kafka response correlation mismatch")
 	}
 	brokerCount, err := reader.readInt32()
 	if err != nil || brokerCount < 1 || brokerCount > maxKafkaArrayLength {
@@ -318,7 +318,7 @@ func parseMetadataV1Response(body []byte, expectedCorrelation int32) error {
 		}
 	}
 	if reader.remaining() != 0 {
-		return errors.New("Kafka metadata response has trailing bytes")
+		return errors.New("kafka metadata response has trailing bytes")
 	}
 	return nil
 }

@@ -74,7 +74,7 @@ func startKafkaTestServer(t *testing.T, respond func(net.Conn, int32) error) kaf
 			result <- fmt.Errorf("accept: %w", err)
 			return
 		}
-		defer conn.Close()
+		defer func() { _ = conn.Close() }()
 		var sizeBytes [4]byte
 		if _, err := io.ReadFull(conn, sizeBytes[:]); err != nil {
 			result <- fmt.Errorf("read request size: %w", err)
@@ -307,7 +307,10 @@ func TestKafkaConnectivityTesterClassifiesTransportAndProtocolFailures(t *testin
 				// deadline expires; do not require the helper goroutine to report
 				// success for this intentional timeout case.
 				select {
-				case <-server.result:
+				case err := <-server.result:
+					if err != nil {
+						t.Fatalf("fake Kafka server: %v", err)
+					}
 				case <-time.After(2 * time.Second):
 					t.Fatal("timed out waiting for fake server cleanup")
 				}
