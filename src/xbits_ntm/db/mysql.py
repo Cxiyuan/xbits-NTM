@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any, Mapping
 
-from .common import DbMapResult, map_sql_protocol
+from .common import DbMapResult, map_observation as _map_observation, map_sql_protocol
 
 PROTOCOL = "mysql"
 
@@ -26,11 +26,4 @@ def map_values(
 
 
 def map_observation(observation: Mapping[str, Any]) -> DbMapResult:
-    if not isinstance(observation, Mapping):
-        raise ValueError("DB observation must be an object")
-    return map_values(
-        observation.get("fields", {}),
-        visibility=observation.get("visibility", "clear"),
-        analyzer_available=bool(observation.get("analyzer_available", True)),
-        protocol_missing=bool(observation.get("protocol_missing", False)),
-    )
+    return _map_observation(observation)
