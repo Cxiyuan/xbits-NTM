@@ -106,6 +106,178 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/settings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read MySQL-backed probe settings, field apply state, and read-only system information
+         * @description Returns desired/effective values and revisions for the platform broker
+         *     target and the capture, recording, filters, suppression, and
+         *     normalization categories. The settings store is MySQL. When the store is
+         *     reachable but uninitialized, this operation still returns 200 with
+         *     store.state=UNINITIALIZED, null desired/applied/revision/source/audit
+         *     fields, UNKNOWN field states, and bootstrap values only in
+         *     system_info.bootstrap.effective_settings.
+         *     DB connection loss is a 503 and is never rendered as an empty successful
+         *     settings object. system_info is read-only, has no write endpoint, and
+         *     never contains DSNs, credentials, secrets, tokens, or key/certificate
+         *     paths.
+         */
+        get: operations["getSettings"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/settings/summary": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read the lightweight settings badge summary
+         * @description Same summary object embedded in GET /v1/settings. Operators with
+         *     settings:read may use this endpoint for the top-bar settings badge.
+         *     It is additive to the existing capture runtime badge: /v1/ui/overview
+         *     remains the source for desired_config_revision != applied_config_revision
+         *     and links to /ui/capture, while this endpoint drives a separate settings
+         *     badge that links to /ui/settings. Show the settings badge only when
+         *     store_state is READY and at least one of pending_sections,
+         *     pending_restart_sections, or failed_sections is non-empty. In
+         *     UNINITIALIZED state this endpoint still returns 200 with UNKNOWN summary
+         *     state and empty lists.
+         */
+        get: operations["getSettingsSummary"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/settings/platform": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Save the upper-level platform Kafka broker target
+         * @description Full replacement of the platform target. Each item may be IPv4, IPv6,
+         *     hostname, host:port, or bracketed IPv6:port. Bare addresses use the
+         *     default port 9092 and the stored/returned form is normalized. Schemes,
+         *     credentials/userinfo, paths, queries, fragments, IPv6 zone IDs, invalid
+         *     ports, and duplicate normalized endpoints are rejected. The write is
+         *     hot-applied to the Kafka connector after validation. A failed connector
+         *     update leaves the previously applied target effective, records FAILED,
+         *     and retains desired for an explicit retry. Structural request errors
+         *     (malformed JSON, missing or invalid headers, wrong JSON types, missing
+         *     properties, or additional properties) return 400. Broker value errors
+         *     (syntax, forbidden components, port range, count, or normalized
+         *     duplicates) return 422 with error.details.
+         */
+        put: operations["putPlatformSettings"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/settings/platform/connectivity-test": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Test Kafka reachability for a candidate platform broker target
+         * @description Performs a bounded Kafka metadata handshake against the candidate broker
+         *     endpoints and never fetches arbitrary URLs. It does not persist desired
+         *     or applied state and does not require an initialized settings store. A
+         *     200 response means the test completed; inspect state and per-endpoint
+         *     results for reachability. Requires settings:write and, for cookie auth,
+         *     X-CSRF-Token. Idempotency-Key and If-Match are not required. Invalid
+         *     broker values return 422 with error.details; malformed requests or shape
+         *     mismatches return 400.
+         */
+        post: operations["testPlatformConnectivity"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/settings/probe-config/{category}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description One MySQL-backed probe configuration category; platform is written through its dedicated endpoint. */
+                category: components["parameters"]["ProbeConfigCategory"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Save one complete probe settings category
+         * @description Full replacement of one category. The body is the category desired
+         *     object itself and is never wrapped in {value: ...}. Unknown body
+         *     properties are rejected. Each field carries a fixed apply mode in
+         *     x-settings-policy.parameters. A write is a no-op only when the submitted
+         *     desired state already matches the current desired and effective state;
+         *     retrying a FAILED or restart-pending desired state with the current
+         *     desired_revision creates a new operation to apply it. A newer write to
+         *     the same category marks an older PENDING or APPLYING operation
+         *     SUPERSEDED. The body must match the schema for the category in the path;
+         *     malformed JSON/shape mismatches return 400, while syntactically valid
+         *     value and cross-field failures return 422 with error.details.
+         */
+        put: operations["putProbeConfig"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/settings/operations/{operation_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                operation_id: string;
+            };
+            cookie?: never;
+        };
+        /**
+         * Read a settings apply operation for polling and idempotent replay
+         * @description Poll at 1, 2, then 5 second intervals only while state is PENDING or APPLYING, up to 30 seconds. Stop on APPLIED, FAILED, AWAITING_RESTART, or SUPERSEDED, then refresh GET /v1/settings. On SUPERSEDED, stop polling and refresh. At the 30 second timeout, refresh GET /v1/settings once, stop automatic polling, and keep a non-terminal indicator with manual refresh. If the initial 202 response is already terminal, do not start polling. AWAITING_RESTART does not later change this operation state; after the process restarts, confirm the effective result through GET /v1/settings field_states and applied_revision. Operations remain queryable for at least 24 hours.
+         */
+        get: operations["getSettingsOperation"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/feeds": {
         parameters: {
             query?: never;
@@ -146,7 +318,7 @@ export interface paths {
         parameters: {
             query?: never;
             header: {
-                /** @description Same key and same body replay the result; different body conflicts. */
+                /** @description Same key and semantically equivalent request replay the result; a different request conflicts. */
                 "Idempotency-Key": components["parameters"]["IdempotencyKey"];
             };
             path: {
@@ -248,7 +420,7 @@ export interface paths {
         parameters: {
             query?: never;
             header: {
-                /** @description Same key and same body replay the result; different body conflicts. */
+                /** @description Same key and semantically equivalent request replay the result; a different request conflicts. */
                 "Idempotency-Key": components["parameters"]["IdempotencyKey"];
             };
             path: {
@@ -273,7 +445,7 @@ export interface paths {
         parameters: {
             query?: never;
             header: {
-                /** @description Same key and same body replay the result; different body conflicts. */
+                /** @description Same key and semantically equivalent request replay the result; a different request conflicts. */
                 "Idempotency-Key": components["parameters"]["IdempotencyKey"];
             };
             path: {
@@ -914,8 +1086,8 @@ export interface components {
             principal: {
                 id: string;
                 display_name: string;
-                /** @constant */
-                role: "operator";
+                role: components["schemas"]["PrincipalRole"];
+                permissions: components["schemas"]["SettingsPermission"][];
             };
             idle_expires_at: components["schemas"]["Timestamp"];
             absolute_expires_at: components["schemas"]["Timestamp"];
@@ -952,14 +1124,432 @@ export interface components {
                 message: string;
                 request_id: string;
                 timestamp: components["schemas"]["Timestamp"];
-                /** @description Optional structured semantic-validation locator. Present only on filter semantic 422 responses that identify a rule field; omitted for all other errors and for spec-level filter failures. The message field remains the complete human-readable error. */
+                /** @description Optional structured semantic-validation locator. Present only on filter or settings semantic 422 responses that identify one field; omitted for other errors and for spec-level failures. No discriminator is used: clients distinguish the shapes by the presence of rule_index or category. The message field remains the complete human-readable error. When several settings fields are invalid, details identifies the first failure in canonical schema order; message describes all failures. */
                 details?: {
                     /** @description Zero-based index into FilterSpec.rules. */
                     rule_index: number;
                     /** @description Rule field name, for example src_cidrs, dst_ports, or direction. */
                     field: string;
+                } | {
+                    category: components["schemas"]["SettingsCategory"];
+                    /** @description Exact JSON path: zero-based array segments such as kafka_brokers[0], flat field names such as ring_mib, and dot-separated nested paths such as ndpi.tls_max_blocks. */
+                    field: string;
                 };
             };
+        };
+        /** @enum {string} */
+        SettingsCategory: "platform" | "capture" | "recording" | "filters" | "suppression" | "normalization";
+        /** @enum {string} */
+        ProbeConfigCategory: "capture" | "recording" | "filters" | "suppression" | "normalization";
+        /**
+         * @description Provenance of the current category desired object. mysql means the category was written through this API. Before an API write it is the initialization source; if a category was assembled from multiple bootstrap layers, report the highest-precedence layer that supplied any value (environment > bootstrap_file > default). system_info.bootstrap reports whether bootstrap as a whole mixed sources. When the store is UNINITIALIZED, source is null.
+         * @enum {string}
+         */
+        SettingsSource: "mysql" | "bootstrap_file" | "environment" | "default";
+        /**
+         * @description HOT applies before the operation completes. NEXT_RECORDING is accepted immediately for future recordings while existing recordings keep their current limits and the field becomes APPLIED. RESTART leaves the field PENDING until a restart confirms the new effective value.
+         * @enum {string}
+         */
+        ApplyMode: "HOT" | "RESTART" | "NEXT_RECORDING";
+        /**
+         * @description Per-field apply state. UNKNOWN is used before store initialization or before any observation. PENDING means the desired value is not yet effective (for example, a RESTART field awaiting restart). NEXT_RECORDING fields become APPLIED when acceptance makes them available to future recordings, without changing current recordings.
+         * @enum {string}
+         */
+        SettingsApplyState: "UNKNOWN" | "PENDING" | "APPLYING" | "APPLIED" | "FAILED";
+        /**
+         * @description PENDING and APPLYING are the only states that require polling. APPLIED is the terminal state for HOT-only, NEXT_RECORDING-only, and no-op operations. AWAITING_RESTART is terminal for the polling request and remains the historical operation outcome; selected restart fields stay PENDING until process restart, and restart confirmation is observed in GET /v1/settings rather than by a later operation-state transition. FAILED is terminal and retains desired for explicit retry. SUPERSEDED is terminal and is set only when a newer write to the same category is accepted while this operation is still PENDING or APPLYING.
+         * @enum {string}
+         */
+        SettingsOperationState: "PENDING" | "APPLYING" | "APPLIED" | "FAILED" | "AWAITING_RESTART" | "SUPERSEDED";
+        /**
+         * @description READY means the settings schema and seed are complete. UNINITIALIZED means MySQL is reachable but settings initialization is incomplete; GET remains 200 while writes return 409.
+         * @enum {string}
+         */
+        SettingsStoreState: "READY" | "UNINITIALIZED";
+        /**
+         * @description Health of the MySQL connection. A normal GET /v1/settings response with state READY or UNINITIALIZED reports CONNECTED or DEGRADED; UNAVAILABLE is surfaced as HTTP 503 rather than a successful snapshot.
+         * @enum {string}
+         */
+        SettingsStoreConnectionState: "CONNECTED" | "DEGRADED" | "UNAVAILABLE" | "UNKNOWN";
+        /**
+         * @description UNKNOWN means no observation or an uninitialized platform target; CONNECTED means the connector has a healthy target; DEGRADED means partial reachability or a retrying connector; DISCONNECTED means no usable platform broker connection.
+         * @enum {string}
+         */
+        PlatformHealthState: "UNKNOWN" | "CONNECTED" | "DEGRADED" | "DISCONNECTED";
+        /** @enum {string} */
+        ConnectivityState: "REACHABLE" | "UNREACHABLE";
+        /** @enum {string} */
+        BootstrapSource: "file" | "environment" | "default" | "mixed";
+        /** @enum {string} */
+        Ja4rAvailability: "AVAILABLE" | "UNSUPPORTED";
+        /**
+         * @description operator has settings:read. admin has settings:read and settings:write.
+         * @enum {string}
+         */
+        PrincipalRole: "operator" | "admin";
+        /** @enum {string} */
+        SettingsPermission: "settings:read" | "settings:write";
+        Sha256Digest: string;
+        /** @description One parameter's mode and progress. Each category's field_states array contains exactly one entry per declared parameter in canonical x-settings-policy order. field uses the same JSON-path syntax as settings 422 details. In an UNINITIALIZED snapshot every field is present with apply_state UNKNOWN and last_error null. */
+        SettingsFieldState: {
+            /** @description Exact parameter path, for example ring_mib or ndpi.tls_max_blocks. */
+            field: string;
+            apply_mode: components["schemas"]["ApplyMode"];
+            apply_state: components["schemas"]["SettingsApplyState"];
+            last_error: components["schemas"]["OperationError"] | null;
+        };
+        /** @description MySQL settings-store health and schema revision. No DSN, host, port, database name, username, password, token, or filesystem path is exposed. */
+        SettingsStore: {
+            connection_state: components["schemas"]["SettingsStoreConnectionState"];
+            state: components["schemas"]["SettingsStoreState"];
+            /** @description Logical settings schema version; null until initialized. */
+            schema_version: number | null;
+            /** @description Last applied migration sequence; null until initialized. */
+            migration_version: number | null;
+            last_error: components["schemas"]["OperationError"] | null;
+        };
+        /** @description Lightweight aggregate used by the top-bar settings badge and embedded in SettingsSnapshot. Category lists are unique and ordered by the SettingsCategory enum order. */
+        SettingsSummary: {
+            /** @constant */
+            schema_version: 1;
+            generated_at: components["schemas"]["Timestamp"];
+            store_state: components["schemas"]["SettingsStoreState"];
+            /** @description UNKNOWN when the store is UNINITIALIZED; otherwise the aggregate precedence FAILED, APPLYING, PENDING, APPLIED, UNKNOWN across the six categories. A NEXT_RECORDING field is APPLIED, and a restart-pending field contributes PENDING. */
+            apply_state: components["schemas"]["SettingsApplyState"];
+            /** @description Categories with at least one PENDING or APPLYING field; excludes FAILED-only categories. */
+            pending_sections: components["schemas"]["SettingsCategory"][];
+            /** @description Categories with at least one PENDING RESTART field. */
+            pending_restart_sections: components["schemas"]["SettingsCategory"][];
+            /** @description Categories with at least one FAILED field. */
+            failed_sections: components["schemas"]["SettingsCategory"][];
+        };
+        /** @description IPv4, IPv6, hostname, IPv4/hostname:port, or [IPv6]:port. A bare address or hostname uses platform.default_port (9092); for example 2001:db8::1 normalizes to [2001:db8::1]:9092 and platform.example:19092 remains an explicit port. Hostnames normalize to ASCII lowercase and IPv6 output is bracketed lowercase compressed form. Schemes, userinfo/credentials, paths, queries, fragments, IPv6 zone IDs, and whitespace are rejected. Ports must be 1..65535. */
+        KafkaBrokerInput: string;
+        /** @description Normalized Kafka endpoint: lowercase hostname:port, IPv4:port, or bracketed lowercase compressed IPv6:port. The normalized list contains no duplicate endpoints. */
+        KafkaBrokerEndpoint: string;
+        PlatformSettingsInput: {
+            /** @description Candidate upper-level platform Kafka brokers. Equality for duplicate rejection is evaluated after default-port completion, hostname lowercasing, and IPv6 canonicalization. */
+            kafka_brokers: components["schemas"]["KafkaBrokerInput"][];
+        };
+        PlatformSettings: {
+            kafka_brokers: components["schemas"]["KafkaBrokerEndpoint"][];
+        };
+        /** @description Full capture-policy object. The semantic constraint warn_percent < degrade_percent must hold. */
+        CaptureSettings: {
+            /**
+             * @description Per-feed capture ring size in MiB (maps to limits.ring_mib); RESTART.
+             * @default 128
+             */
+            ring_mib: number;
+            /**
+             * @description Resource warning watermark percentage; HOT.
+             * @default 80
+             */
+            warn_percent: number;
+            /**
+             * @description Resource degrade watermark percentage; HOT. Must be greater than warn_percent.
+             * @default 90
+             */
+            degrade_percent: number;
+        };
+        /** @description Full future-recording policy object. The semantic constraint default_ttl_seconds <= max_ttl_seconds must hold. These values do not alter an already active or completed recording. */
+        RecordingSettings: {
+            /**
+             * @description Default recording retention TTL in seconds (maps to recording.default_ttl); NEXT_RECORDING.
+             * @default 3600
+             */
+            default_ttl_seconds: number;
+            /**
+             * @description Maximum recording retention TTL in seconds (maps to recording.max_ttl); NEXT_RECORDING.
+             * @default 86400
+             */
+            max_ttl_seconds: number;
+            /**
+             * @description Default capture snap length in bytes; NEXT_RECORDING.
+             * @default 262144
+             */
+            default_snaplen: number;
+            /**
+             * @description Maximum artifact size in bytes, capped at 2 GiB; NEXT_RECORDING.
+             * @default 2147483648
+             */
+            max_artifact_bytes: number;
+        };
+        FilterSettings: {
+            /**
+             * @description Maximum concurrently active filter sets (maps to limits.max_filters); RESTART.
+             * @default 64
+             */
+            max_active_sets: number;
+        };
+        SuppressionSettings: {
+            /**
+             * @description Maximum active S1 suppression entries; RESTART.
+             * @default 4096
+             */
+            max_entries: number;
+            /**
+             * @description Maximum accepted S1 command clock skew in seconds; HOT.
+             * @default 5
+             */
+            clock_skew_seconds: number;
+            /**
+             * @description Sustained S1 command token-bucket refill rate; HOT.
+             * @default 20
+             */
+            command_rate_per_second: number;
+            /**
+             * @description S1 command token-bucket burst capacity; HOT.
+             * @default 100
+             */
+            command_rate_burst: number;
+        };
+        NdpiSettings: {
+            /**
+             * @description Enable nDPI TLS JA3S fingerprint analysis; RESTART.
+             * @default true
+             */
+            ja3s_fingerprint_enabled: boolean;
+            /**
+             * @description Enable nDPI TLS JA4 client fingerprint analysis; RESTART.
+             * @default true
+             */
+            ja4c_fingerprint_enabled: boolean;
+            /**
+             * @description Maximum TLS blocks analyzed (tls_max_num_blocks_to_analyze); 0 disables block extraction; RESTART.
+             * @default 0
+             */
+            tls_max_blocks: number;
+        };
+        /** @description Editable normalization settings only. PUT /v1/settings/probe-config/ normalization accepts exactly this object; read-only derived values live beside desired/applied under the category's derived.ndpi object. */
+        NormalizationSettings: {
+            ndpi: components["schemas"]["NdpiSettings"];
+        };
+        NdpiDerivedInfo: {
+            ja4r: components["schemas"]["Ja4rAvailability"] | null;
+            risk_bitmap_version: string | null;
+            model_version: string | null;
+            config_sha256: components["schemas"]["Sha256Digest"] | null;
+            exporter_config_sha256: components["schemas"]["Sha256Digest"] | null;
+        };
+        NormalizationDerived: {
+            ndpi: components["schemas"]["NdpiDerivedInfo"];
+        };
+        /** @description Connector health against the effective platform target. When state is UNKNOWN, checked_at, latency_ms, and last_error are null. */
+        PlatformHealth: {
+            state: components["schemas"]["PlatformHealthState"];
+            checked_at: components["schemas"]["Timestamp"] | null;
+            latency_ms: number | null;
+            last_error: components["schemas"]["OperationError"] | null;
+        };
+        PlatformSettingsState: {
+            desired_revision: number | null;
+            applied_revision: number | null;
+            source: components["schemas"]["SettingsSource"] | null;
+            apply_state: components["schemas"]["SettingsApplyState"];
+            desired: components["schemas"]["PlatformSettings"] | null;
+            applied: components["schemas"]["PlatformSettings"] | null;
+            field_states: components["schemas"]["SettingsFieldState"][];
+            updated_at: components["schemas"]["Timestamp"] | null;
+            updated_by: string | null;
+            applied_at: components["schemas"]["Timestamp"] | null;
+            last_error: components["schemas"]["OperationError"] | null;
+            /**
+             * @description Default Kafka port applied to bare IPv4, IPv6, or hostname inputs.
+             * @constant
+             */
+            default_port: 9092;
+            health: components["schemas"]["PlatformHealth"];
+        };
+        CaptureSettingsState: {
+            desired_revision: number | null;
+            applied_revision: number | null;
+            source: components["schemas"]["SettingsSource"] | null;
+            apply_state: components["schemas"]["SettingsApplyState"];
+            desired: components["schemas"]["CaptureSettings"] | null;
+            applied: components["schemas"]["CaptureSettings"] | null;
+            field_states: components["schemas"]["SettingsFieldState"][];
+            updated_at: components["schemas"]["Timestamp"] | null;
+            updated_by: string | null;
+            applied_at: components["schemas"]["Timestamp"] | null;
+            last_error: components["schemas"]["OperationError"] | null;
+        };
+        RecordingSettingsState: {
+            desired_revision: number | null;
+            applied_revision: number | null;
+            source: components["schemas"]["SettingsSource"] | null;
+            apply_state: components["schemas"]["SettingsApplyState"];
+            desired: components["schemas"]["RecordingSettings"] | null;
+            applied: components["schemas"]["RecordingSettings"] | null;
+            field_states: components["schemas"]["SettingsFieldState"][];
+            updated_at: components["schemas"]["Timestamp"] | null;
+            updated_by: string | null;
+            applied_at: components["schemas"]["Timestamp"] | null;
+            last_error: components["schemas"]["OperationError"] | null;
+        };
+        FilterSettingsState: {
+            desired_revision: number | null;
+            applied_revision: number | null;
+            source: components["schemas"]["SettingsSource"] | null;
+            apply_state: components["schemas"]["SettingsApplyState"];
+            desired: components["schemas"]["FilterSettings"] | null;
+            applied: components["schemas"]["FilterSettings"] | null;
+            field_states: components["schemas"]["SettingsFieldState"][];
+            updated_at: components["schemas"]["Timestamp"] | null;
+            updated_by: string | null;
+            applied_at: components["schemas"]["Timestamp"] | null;
+            last_error: components["schemas"]["OperationError"] | null;
+        };
+        SuppressionSettingsState: {
+            desired_revision: number | null;
+            applied_revision: number | null;
+            source: components["schemas"]["SettingsSource"] | null;
+            apply_state: components["schemas"]["SettingsApplyState"];
+            desired: components["schemas"]["SuppressionSettings"] | null;
+            applied: components["schemas"]["SuppressionSettings"] | null;
+            field_states: components["schemas"]["SettingsFieldState"][];
+            updated_at: components["schemas"]["Timestamp"] | null;
+            updated_by: string | null;
+            applied_at: components["schemas"]["Timestamp"] | null;
+            last_error: components["schemas"]["OperationError"] | null;
+        };
+        NormalizationSettingsState: {
+            desired_revision: number | null;
+            applied_revision: number | null;
+            source: components["schemas"]["SettingsSource"] | null;
+            apply_state: components["schemas"]["SettingsApplyState"];
+            desired: components["schemas"]["NormalizationSettings"] | null;
+            applied: components["schemas"]["NormalizationSettings"] | null;
+            field_states: components["schemas"]["SettingsFieldState"][];
+            /** @description Read-only derived nDPI values. The derived object is present in an UNINITIALIZED snapshot with every nullable member set to null. */
+            derived: components["schemas"]["NormalizationDerived"];
+            updated_at: components["schemas"]["Timestamp"] | null;
+            updated_by: string | null;
+            applied_at: components["schemas"]["Timestamp"] | null;
+            last_error: components["schemas"]["OperationError"] | null;
+        };
+        /** @description Read-only bootstrap provenance plus non-sensitive category values resolved from bootstrap file, environment, and defaults at process start. This is independent of MySQL and never reflects API writes. */
+        BootstrapInfo: {
+            /** @description Read-only bootstrap provenance; mixed means more than one of file/environment/default contributed. */
+            source: components["schemas"]["BootstrapSource"] | null;
+            loaded_at: components["schemas"]["Timestamp"] | null;
+            /** @description Startup-resolved non-sensitive settings. When the store is UNINITIALIZED this is the only category-value source; when READY, top-level desired/applied are authoritative. */
+            effective_settings: components["schemas"]["BootstrapEffectiveSettings"];
+        };
+        /** @description Non-sensitive startup-resolved settings for read-only fallback display. Secrets, credentials, DSNs, TLS/SASL key material, and key paths are excluded. Members are null when the corresponding bootstrap value is unavailable or invalid. */
+        BootstrapEffectiveSettings: {
+            platform: components["schemas"]["PlatformSettings"] | null;
+            capture: components["schemas"]["CaptureSettings"] | null;
+            recording: components["schemas"]["RecordingSettings"] | null;
+            filters: components["schemas"]["FilterSettings"] | null;
+            suppression: components["schemas"]["SuppressionSettings"] | null;
+            normalization: components["schemas"]["NormalizationSettings"] | null;
+        };
+        CaptureFeedSystemSummary: {
+            feed_id: string;
+            /** @enum {string} */
+            engine: "suricata" | "zeek" | "ndpi" | "recorder";
+            interface: string | null;
+            fanout_id: number | null;
+        };
+        CaptureSystemSummary: {
+            interface: string | null;
+            probe_id: string | null;
+            gateway_id: string | null;
+            fanout_profile: string | null;
+            /** @description null when the capture topology has not been observed; an empty array means a known empty set. */
+            feeds: components["schemas"]["CaptureFeedSystemSummary"][] | null;
+        };
+        EngineSystemSummary: {
+            suricata_version: string | null;
+            zeek_version: string | null;
+            ndpi_version: string | null;
+            ndpi_risk_bitmap_version: string | null;
+            ndpi_model_version: string | null;
+        };
+        RulesImageSystemSummary: {
+            /** @description Image reference only; registry credentials are forbidden. */
+            image: string | null;
+            version: string | null;
+            digest: components["schemas"]["Sha256Digest"] | null;
+            source_commit: string | null;
+            ruleset_version: string | null;
+            ruleset_sha256: string | null;
+        };
+        /** @description Presence flags only. No TLS/SASL credentials or certificate paths are exposed. */
+        KafkaTransportSystemSummary: {
+            tls_configured: boolean | null;
+            sasl_configured: boolean | null;
+        };
+        SwitchSystemSummary: {
+            /** @description r3 S1 suppression control-server enablement; non-sensitive status only. */
+            suppression_enabled: boolean | null;
+            audit_enabled: boolean | null;
+            capture_attestation_enabled: boolean | null;
+        };
+        /** @description Current effective retention summary. recording_* values follow applied MySQL recording settings when READY and bootstrap settings otherwise; they may differ from bootstrap.effective_settings.recording after an API update. */
+        RetentionSystemSummary: {
+            recording_default_ttl_seconds: number | null;
+            recording_max_ttl_seconds: number | null;
+            pcap_staging_max_bytes: number | null;
+            log_max_retention_seconds: number | null;
+        };
+        /** @description Read-only, non-sensitive probe-layer management overview. Bootstrap values (including defaults when the store is UNINITIALIZED) appear only in bootstrap.effective_settings, never in desired/applied. DSNs, credentials, secrets, tokens, usernames/passwords, private keys, and certificate/key paths are forbidden and are not declared by this schema. Unknown or unavailable members are null; booleans are not fabricated as false. store/MySQL connection state and schema versions are exposed separately on the top-level SettingsStore object. */
+        SystemInfo: {
+            bootstrap: components["schemas"]["BootstrapInfo"];
+            capture: components["schemas"]["CaptureSystemSummary"];
+            engines: components["schemas"]["EngineSystemSummary"];
+            rules_image: components["schemas"]["RulesImageSystemSummary"];
+            kafka_transport: components["schemas"]["KafkaTransportSystemSummary"];
+            switches: components["schemas"]["SwitchSystemSummary"];
+            retention: components["schemas"]["RetentionSystemSummary"];
+        };
+        /** @description Durable in-flight or terminal settings operation. Same Idempotency-Key with the same semantically equivalent request replays the original operation id and Location and returns its current stored state; a different request under the same key is idempotency_conflict. If an initial 202 response already carries a terminal state, no polling is required. */
+        SettingsApplyOperation: {
+            /** @constant */
+            schema_version: 1;
+            operation_id: string;
+            category: components["schemas"]["SettingsCategory"];
+            state: components["schemas"]["SettingsOperationState"];
+            /** @description True if and only if changed_fields contains at least one RESTART field. A same-value no-op and NEXT_RECORDING/HOT-only changes are false. */
+            requires_restart: boolean;
+            /** @description Desired revision targeted by this operation. New value changes increment desired_revision by one; a retry of an unchanged failed or restart-pending desired state reuses the current revision. */
+            desired_revision: number;
+            /** @description Exact JSON-path fields whose effective value must advance, in canonical schema order. Empty for an already-effective no-op. */
+            changed_fields: string[];
+            created_at: components["schemas"]["Timestamp"];
+            updated_at: components["schemas"]["Timestamp"];
+            last_error: components["schemas"]["OperationError"] | null;
+        };
+        /** @description Non-persistent Kafka metadata-handshake result. state is REACHABLE only when every normalized endpoint is reachable. When all are reachable, latency_ms is the maximum endpoint latency; otherwise latency_ms is null and last_error is the first unreachable endpoint's error in request order. Per-endpoint results are always present in normalized request order and never echo credentials. */
+        PlatformConnectivityTestResult: {
+            /** @constant */
+            schema_version: 1;
+            state: components["schemas"]["ConnectivityState"];
+            checked_at: components["schemas"]["Timestamp"];
+            latency_ms: number | null;
+            last_error: components["schemas"]["OperationError"] | null;
+            results: {
+                endpoint: components["schemas"]["KafkaBrokerEndpoint"];
+                state: components["schemas"]["ConnectivityState"];
+                latency_ms: number | null;
+                last_error: components["schemas"]["OperationError"] | null;
+            }[];
+        };
+        /** @description Complete authoritative settings snapshot. Category apply_state uses the precedence FAILED, APPLYING, PENDING, APPLIED, UNKNOWN. desired is the latest committed target. applied is the effective value map: HOT and NEXT_RECORDING fields advance after acceptance, while a RESTART field retains its prior effective value and remains PENDING until restart. applied_revision advances only when all fields are effective. In an UNINITIALIZED store, desired/applied/revision/source/audit/error fields are null and every field state is UNKNOWN; bootstrap values appear only in system_info.bootstrap.effective_settings. */
+        SettingsSnapshot: {
+            /** @constant */
+            schema_version: 1;
+            generated_at: components["schemas"]["Timestamp"];
+            store: components["schemas"]["SettingsStore"];
+            summary: components["schemas"]["SettingsSummary"];
+            system_info: components["schemas"]["SystemInfo"];
+            platform: components["schemas"]["PlatformSettingsState"];
+            capture: components["schemas"]["CaptureSettingsState"];
+            recording: components["schemas"]["RecordingSettingsState"];
+            filters: components["schemas"]["FilterSettingsState"];
+            suppression: components["schemas"]["SuppressionSettingsState"];
+            normalization: components["schemas"]["NormalizationSettingsState"];
         };
     };
     responses: {
@@ -1053,10 +1643,12 @@ export interface components {
         ArtifactTicket: string;
         /** @description One RFC 9110 byte range; multiple ranges are rejected. */
         ByteRange: string;
-        /** @description Same key and same body replay the result; different body conflicts. */
+        /** @description Same key and semantically equivalent request replay the result; a different request conflicts. */
         IdempotencyKey: string;
-        /** @description Expected desired revision, for example "42". */
+        /** @description Expected desired revision as unquoted decimal digits, for example 42. */
         IfMatch: string;
+        /** @description One MySQL-backed probe configuration category; platform is written through its dedicated endpoint. */
+        ProbeConfigCategory: components["schemas"]["ProbeConfigCategory"];
     };
     requestBodies: never;
     headers: never;
@@ -1209,6 +1801,360 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
         };
     };
+    getSettings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Authoritative settings snapshot */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SettingsSnapshot"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            /** @description Authenticated principal lacks settings:read; error.code is settings_read_forbidden. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description MySQL settings store is unavailable; error.code is settings_store_unavailable. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    getSettingsSummary: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Settings summary */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SettingsSummary"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            /** @description Authenticated principal lacks settings:read; error.code is settings_read_forbidden. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description MySQL settings store is unavailable; error.code is settings_store_unavailable. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    putPlatformSettings: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description Same key and semantically equivalent request replay the result; a different request conflicts. */
+                "Idempotency-Key": components["parameters"]["IdempotencyKey"];
+                /** @description Expected desired revision as unquoted decimal digits, for example 42. */
+                "If-Match": components["parameters"]["IfMatch"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PlatformSettingsInput"];
+            };
+        };
+        responses: {
+            /** @description Settings change accepted. If the returned state is already terminal (for example APPLIED for a no-op), stop polling immediately; otherwise poll Location until a terminal operation state. */
+            202: {
+                headers: {
+                    Location: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SettingsApplyOperation"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            /** @description CSRF failure (CSRF_INVALID) or missing settings:write (settings_write_forbidden). */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Reused Idempotency-Key with a different request (idempotency_conflict), or settings store not initialized (settings_store_uninitialized). */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description If-Match does not equal the current desired_revision (precondition_failed). No write occurs. */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Broker value validation failed (invalid_settings). error.details contains category=platform and a zero-based JSON-path field such as kafka_brokers or kafka_brokers[0]; error.message describes all failures and never echoes credentials. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description MySQL settings store is unavailable; error.code is settings_store_unavailable. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    testPlatformConnectivity: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PlatformSettingsInput"];
+            };
+        };
+        responses: {
+            /** @description Connectivity measurement completed */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PlatformConnectivityTestResult"];
+                };
+            };
+            /** @description Malformed JSON, body-shape mismatch, or invalid candidate request. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            /** @description CSRF failure (CSRF_INVALID) or missing settings:write (settings_write_forbidden). */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Invalid broker target (invalid_settings), including address syntax, forbidden components, port range, count, or normalized duplicates. error.details contains category=platform and the exact JSON-path field; error.message never echoes credentials. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Connectivity probe subsystem cannot run; error.code is connectivity_test_unavailable. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    putProbeConfig: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description Same key and semantically equivalent request replay the result; a different request conflicts. */
+                "Idempotency-Key": components["parameters"]["IdempotencyKey"];
+                /** @description Expected desired revision as unquoted decimal digits, for example 42. */
+                "If-Match": components["parameters"]["IfMatch"];
+            };
+            path: {
+                /** @description One MySQL-backed probe configuration category; platform is written through its dedicated endpoint. */
+                category: components["parameters"]["ProbeConfigCategory"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CaptureSettings"] | components["schemas"]["RecordingSettings"] | components["schemas"]["FilterSettings"] | components["schemas"]["SuppressionSettings"] | components["schemas"]["NormalizationSettings"];
+            };
+        };
+        responses: {
+            /** @description Settings change accepted. If the returned state is already terminal (for example APPLIED for a no-op or NEXT_RECORDING-only change), stop polling immediately; otherwise poll Location until a terminal operation state. */
+            202: {
+                headers: {
+                    Location: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SettingsApplyOperation"];
+                };
+            };
+            /** @description Malformed JSON, missing or invalid Idempotency-Key/If-Match syntax, invalid category path value, or a body shape that does not match the category schema (missing/unknown properties or wrong JSON types). */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            /** @description CSRF failure (CSRF_INVALID) or missing settings:write (settings_write_forbidden). */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Reused Idempotency-Key with a different request (idempotency_conflict), or settings store not initialized (settings_store_uninitialized). */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description If-Match does not equal the category's current desired_revision (precondition_failed). No write occurs. */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Syntactically valid settings failed value or semantic validation (invalid_settings), such as bounds, endpoint syntax, or cross-field constraints. error.details identifies the path category and the exact JSON-path field of the first failure in canonical schema order, for example ring_mib, degrade_percent, or ndpi.tls_max_blocks; error.message describes all failures. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description MySQL settings store is unavailable; error.code is settings_store_unavailable. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    getSettingsOperation: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                operation_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Current operation state */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SettingsApplyOperation"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            /** @description Authenticated principal lacks settings:read; error.code is settings_read_forbidden. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Operation is unknown or expired; error.code is settings_operation_not_found. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description MySQL settings store is unavailable; error.code is settings_store_unavailable. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
     listFeeds: {
         parameters: {
             query?: never;
@@ -1260,7 +2206,7 @@ export interface operations {
         parameters: {
             query?: never;
             header: {
-                /** @description Same key and same body replay the result; different body conflicts. */
+                /** @description Same key and semantically equivalent request replay the result; a different request conflicts. */
                 "Idempotency-Key": components["parameters"]["IdempotencyKey"];
             };
             path: {
@@ -1337,9 +2283,9 @@ export interface operations {
         parameters: {
             query?: never;
             header: {
-                /** @description Same key and same body replay the result; different body conflicts. */
+                /** @description Same key and semantically equivalent request replay the result; a different request conflicts. */
                 "Idempotency-Key": components["parameters"]["IdempotencyKey"];
-                /** @description Expected desired revision, for example "42". */
+                /** @description Expected desired revision as unquoted decimal digits, for example 42. */
                 "If-Match": components["parameters"]["IfMatch"];
             };
             path: {
@@ -1404,7 +2350,7 @@ export interface operations {
         parameters: {
             query?: never;
             header: {
-                /** @description Same key and same body replay the result; different body conflicts. */
+                /** @description Same key and semantically equivalent request replay the result; a different request conflicts. */
                 "Idempotency-Key": components["parameters"]["IdempotencyKey"];
             };
             path?: never;
@@ -1469,7 +2415,7 @@ export interface operations {
         parameters: {
             query?: never;
             header: {
-                /** @description Same key and same body replay the result; different body conflicts. */
+                /** @description Same key and semantically equivalent request replay the result; a different request conflicts. */
                 "Idempotency-Key": components["parameters"]["IdempotencyKey"];
             };
             path: {
@@ -1506,7 +2452,7 @@ export interface operations {
         parameters: {
             query?: never;
             header: {
-                /** @description Same key and same body replay the result; different body conflicts. */
+                /** @description Same key and semantically equivalent request replay the result; a different request conflicts. */
                 "Idempotency-Key": components["parameters"]["IdempotencyKey"];
             };
             path: {

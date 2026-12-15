@@ -732,6 +732,813 @@ def check_poc_tools_job(workflow: dict[str, Any]) -> str:
     return "poc-tools runs the pinned unit tests with no secrets"
 
 
+def _check_settings_contract(openapi: dict[str, Any]) -> None:
+    """Fail closed on ambiguity or secrecy regressions in the v0.4 settings API."""
+
+    paths = openapi.get("paths", {})
+    schemas = openapi.get("components", {}).get("schemas", {})
+    policy = openapi.get("x-settings-policy", {})
+
+    def schema(name: str) -> dict[str, Any]:
+        value = schemas.get(name)
+        if not isinstance(value, dict):
+            raise AssertionError(f"settings contract schema missing: {name}")
+        return value
+
+    def ref_name(node: Any) -> str | None:
+        if not isinstance(node, dict):
+            return None
+        ref = node.get("$ref")
+        prefix = "#/components/schemas/"
+        if isinstance(ref, str) and ref.startswith(prefix):
+            return ref[len(prefix) :]
+        return None
+
+    def assert_ref(node: Any, expected: str, where: str) -> None:
+        if ref_name(node) != expected:
+            raise AssertionError(f"{where} must reference {expected}")
+
+    def response_schema(operation: dict[str, Any], status: str, where: str) -> Any:
+        try:
+            return operation["responses"][status]["content"]["application/json"]["schema"]
+        except KeyError as exc:
+            raise AssertionError(f"{where} is missing JSON response {status}") from exc
+
+    def parameter_refs(*nodes: dict[str, Any]) -> set[str]:
+        refs: set[str] = set()
+        for node in nodes:
+            for parameter in node.get("parameters", []):
+                if not isinstance(parameter, dict):
+                    continue
+                ref = parameter.get("$ref")
+                prefix = "#/components/parameters/"
+                if isinstance(ref, str) and ref.startswith(prefix):
+                    refs.add(ref[len(prefix) :])
+        return refs
+
+    def require_write_security(operation: dict[str, Any], where: str) -> None:
+        security = operation.get("security", [])
+        has_bearer = any(
+            isinstance(item, dict) and set(item) == {"bearerAuth"}
+            for item in security
+        )
+        has_cookie_csrf = any(
+            isinstance(item, dict)
+            and "cookieAuth" in item
+            and "csrfHeader" in item
+            for item in security
+        )
+        if not (has_bearer and has_cookie_csrf):
+            raise AssertionError(
+                f"{where} must allow bearer auth or cookie auth plus CSRF"
+            )
+
+    expected_operations = {
+        "/v1/settings": {"get"},
+        "/v1/settings/summary": {"get"},
+        "/v1/settings/platform": {"put"},
+        "/v1/settings/platform/connectivity-test": {"post"},
+        "/v1/settings/probe-config/{category}": {"put"},
+        "/v1/settings/operations/{operation_id}": {"get"},
+    }
+    for path, expected_methods in expected_operations.items():
+        item = paths.get(path)
+        if not isinstance(item, dict):
+            raise AssertionError(f"settings OpenAPI path missing: {path}")
+        actual_methods = {
+            method
+            for method in item
+            if method in {"get", "post", "put", "delete", "patch"}
+        }
+        if actual_methods != expected_methods:
+            raise AssertionError(
+                f"{path} methods={sorted(actual_methods)}, want {sorted(expected_methods)}"
+            )
+    for path in ("/v1/config/applied", "/v1/config/desired"):
+        methods = {
+            method
+            for method in paths[path]
+            if method in {"get", "post", "put", "delete", "patch"}
+        }
+        if methods != {"get"}:
+            raise AssertionError(
+                f"{path} must remain a read-only runtime snapshot"
+            )
+
+    operation_ids: list[str] = []
+    for item in paths.values():
+        if not isinstance(item, dict):
+            continue
+        for method, operation in item.items():
+            if method in {"get", "post", "put", "delete", "patch"}:
+                operation_id = operation.get("operationId")
+                if not isinstance(operation_id, str) or not operation_id:
+                    raise AssertionError(f"{method} path has no operationId")
+                operation_ids.append(operation_id)
+    if len(operation_ids) != len(set(operation_ids)):
+        raise AssertionError("OpenAPI operationIds must be unique")
+
+    get_settings = paths["/v1/settings"]["get"]
+    assert_ref(
+        response_schema(get_settings, "200", "GET /v1/settings"),
+        "SettingsSnapshot",
+        "GET /v1/settings 200",
+    )
+    for status in ("200", "401", "403", "503"):
+        if status not in get_settings.get("responses", {}):
+            raise AssertionError(f"GET /v1/settings must declare {status}")
+    if "409" in get_settings.get("responses", {}):
+        raise AssertionError("UNINITIALIZED GET /v1/settings must stay 200, not 409")
+
+    get_summary = paths["/v1/settings/summary"]["get"]
+    assert_ref(
+        response_schema(get_summary, "200", "GET /v1/settings/summary"),
+        "SettingsSummary",
+        "GET /v1/settings/summary 200",
+    )
+
+    put_platform = paths["/v1/settings/platform"]["put"]
+    require_write_security(put_platform, "PUT /v1/settings/platform")
+    if not {"IdempotencyKey", "IfMatch"}.issubset(parameter_refs(put_platform)):
+        raise AssertionError("platform PUT requires IdempotencyKey and IfMatch")
+    platform_body = put_platform["requestBody"]["content"]["application/json"]["schema"]
+    assert_ref(platform_body, "PlatformSettingsInput", "platform PUT body")
+    platform_created = put_platform["responses"].get("202", {})
+    if "Location" not in platform_created.get("headers", {}):
+        raise AssertionError("platform PUT 202 must carry Location")
+    assert_ref(
+        response_schema(put_platform, "202", "platform PUT"),
+        "SettingsApplyOperation",
+        "platform PUT 202",
+    )
+    for status in ("400", "401", "403", "409", "412", "422", "503"):
+        if status not in put_platform.get("responses", {}):
+            raise AssertionError(f"platform PUT must declare {status}")
+
+    connectivity = paths["/v1/settings/platform/connectivity-test"]["post"]
+    require_write_security(connectivity, "platform connectivity test")
+    if {"IdempotencyKey", "IfMatch"} & parameter_refs(connectivity):
+        raise AssertionError(
+            "connectivity test must not require Idempotency-Key or If-Match"
+        )
+    connectivity_body = connectivity["requestBody"]["content"]["application/json"]["schema"]
+    assert_ref(connectivity_body, "PlatformSettingsInput", "connectivity test body")
+    assert_ref(
+        response_schema(connectivity, "200", "connectivity test"),
+        "PlatformConnectivityTestResult",
+        "connectivity test 200",
+    )
+    connectivity_403 = json.dumps(connectivity["responses"].get("403", {}))
+    for code in ("CSRF_INVALID", "settings_write_forbidden"):
+        if code not in connectivity_403:
+            raise AssertionError(f"connectivity test 403 must name {code}")
+    if "409" in connectivity.get("responses", {}):
+        raise AssertionError("connectivity test must not require an initialized store")
+
+    put_probe = paths["/v1/settings/probe-config/{category}"]["put"]
+    require_write_security(put_probe, "probe config PUT")
+    if not {"IdempotencyKey", "IfMatch", "ProbeConfigCategory"}.issubset(
+        parameter_refs(paths["/v1/settings/probe-config/{category}"], put_probe)
+    ):
+        raise AssertionError(
+            "probe config PUT requires category, IdempotencyKey, and IfMatch"
+        )
+    probe_schema = put_probe["requestBody"]["content"]["application/json"]["schema"]
+    probe_refs = {ref_name(item) for item in probe_schema.get("oneOf", [])}
+    if probe_refs != {
+        "CaptureSettings",
+        "RecordingSettings",
+        "FilterSettings",
+        "SuppressionSettings",
+        "NormalizationSettings",
+    }:
+        raise AssertionError("probe config PUT must accept exactly the five category bodies")
+    if "Location" not in put_probe["responses"].get("202", {}).get("headers", {}):
+        raise AssertionError("probe config PUT 202 must carry Location")
+    assert_ref(
+        response_schema(put_probe, "202", "probe config PUT"),
+        "SettingsApplyOperation",
+        "probe config PUT 202",
+    )
+
+    operation_get = paths["/v1/settings/operations/{operation_id}"]["get"]
+    assert_ref(
+        response_schema(operation_get, "200", "settings operation GET"),
+        "SettingsApplyOperation",
+        "settings operation GET 200",
+    )
+    for status in ("200", "401", "403", "404", "503"):
+        if status not in operation_get.get("responses", {}):
+            raise AssertionError(f"settings operation GET must declare {status}")
+    operation_description = operation_get.get("description", "")
+    for phrase in ("30 seconds", "SUPERSEDED", "/v1/settings"):
+        if phrase not in operation_description:
+            raise AssertionError(
+                f"settings operation polling semantics are missing {phrase!r}"
+            )
+
+    expected_enums = {
+        "SettingsCategory": [
+            "platform",
+            "capture",
+            "recording",
+            "filters",
+            "suppression",
+            "normalization",
+        ],
+        "ProbeConfigCategory": [
+            "capture",
+            "recording",
+            "filters",
+            "suppression",
+            "normalization",
+        ],
+        "SettingsSource": ["mysql", "bootstrap_file", "environment", "default"],
+        "ApplyMode": ["HOT", "RESTART", "NEXT_RECORDING"],
+        "SettingsApplyState": ["UNKNOWN", "PENDING", "APPLYING", "APPLIED", "FAILED"],
+        "SettingsOperationState": [
+            "PENDING",
+            "APPLYING",
+            "APPLIED",
+            "FAILED",
+            "AWAITING_RESTART",
+            "SUPERSEDED",
+        ],
+        "SettingsStoreState": ["READY", "UNINITIALIZED"],
+        "SettingsStoreConnectionState": [
+            "CONNECTED",
+            "DEGRADED",
+            "UNAVAILABLE",
+            "UNKNOWN",
+        ],
+        "PlatformHealthState": ["UNKNOWN", "CONNECTED", "DEGRADED", "DISCONNECTED"],
+        "ConnectivityState": ["REACHABLE", "UNREACHABLE"],
+        "BootstrapSource": ["file", "environment", "default", "mixed"],
+        "Ja4rAvailability": ["AVAILABLE", "UNSUPPORTED"],
+        "PrincipalRole": ["operator", "admin"],
+        "SettingsPermission": ["settings:read", "settings:write"],
+    }
+    for name, expected in expected_enums.items():
+        if schema(name).get("enum") != expected:
+            raise AssertionError(f"{name} enum drifted: {schema(name).get('enum')!r}")
+
+    if policy.get("contract_version") != "0.4.0":
+        raise AssertionError("x-settings-policy contract_version must be 0.4.0")
+    secrets_policy = policy.get("secrets", {})
+    if secrets_policy.get("exposure_in_settings_responses_and_errors") != "forbidden":
+        raise AssertionError(
+            "settings responses and errors must forbid secret material exposure"
+        )
+    if set(secrets_policy.get("redacted_material", [])) != {
+        "database-dsn-and-credentials",
+        "passwords-and-tokens",
+        "private-key-material",
+        "certificate-and-key-paths",
+    }:
+        raise AssertionError("settings secret-redaction scope drifted")
+    platform_policy = policy.get("platform", {})
+    if platform_policy.get("default_kafka_port") != 9092:
+        raise AssertionError("platform default Kafka port must be 9092")
+    if platform_policy.get("bare_address_default_port") != 9092:
+        raise AssertionError("bare platform addresses must default to port 9092")
+    if platform_policy.get("max_brokers") != 16:
+        raise AssertionError("platform broker cap must be 16")
+    accepted_inputs = set(platform_policy.get("accepted_inputs", []))
+    if not {"ipv4", "ipv6", "hostname"}.issubset(accepted_inputs):
+        raise AssertionError("platform contract must accept IP and hostname input")
+    if platform_policy.get("normalized_hostname_case") != "lowercase":
+        raise AssertionError("platform hostnames must normalize to lowercase")
+    if platform_policy.get("normalized_ipv6") != "bracketed-lowercase-compressed":
+        raise AssertionError("platform IPv6 must normalize to bracketed compressed form")
+    if platform_policy.get("port_range") != [1, 65535]:
+        raise AssertionError("platform port range must be 1..65535")
+    for key, expected in {
+        "connectivity_test_permission": "settings:write",
+        "connectivity_test_cookie_auth_requires_csrf": True,
+        "connectivity_test_idempotency_key": "not-required",
+        "connectivity_test_if_match": "not-required",
+    }.items():
+        if platform_policy.get(key) != expected:
+            raise AssertionError(f"platform.{key} must be {expected!r}")
+    expected_modes = {
+        "platform": {"kafka_brokers": "HOT"},
+        "capture": {
+            "ring_mib": "RESTART",
+            "warn_percent": "HOT",
+            "degrade_percent": "HOT",
+        },
+        "recording": {
+            "default_ttl_seconds": "NEXT_RECORDING",
+            "max_ttl_seconds": "NEXT_RECORDING",
+            "default_snaplen": "NEXT_RECORDING",
+            "max_artifact_bytes": "NEXT_RECORDING",
+        },
+        "filters": {"max_active_sets": "RESTART"},
+        "suppression": {
+            "max_entries": "RESTART",
+            "clock_skew_seconds": "HOT",
+            "command_rate_per_second": "HOT",
+            "command_rate_burst": "HOT",
+        },
+        "normalization": {
+            "ndpi.ja3s_fingerprint_enabled": "RESTART",
+            "ndpi.ja4c_fingerprint_enabled": "RESTART",
+            "ndpi.tls_max_blocks": "RESTART",
+        },
+    }
+    actual_modes = {
+        category: {
+            field: spec.get("apply_mode")
+            for field, spec in fields.items()
+        }
+        for category, fields in policy.get("parameters", {}).items()
+    }
+    if actual_modes != expected_modes:
+        raise AssertionError("x-settings-policy parameter apply modes drifted")
+    apply_semantics = policy.get("apply_semantics", {})
+    if apply_semantics.get("apply_mode_representation") != (
+        "per-parameter-in-category-field_states"
+    ):
+        raise AssertionError("apply modes must be represented per field in field_states")
+    if apply_semantics.get("section_apply_mode") != "omitted":
+        raise AssertionError("settings categories must not claim one section-level apply_mode")
+    if apply_semantics.get("next_recording_field_state") != "APPLIED":
+        raise AssertionError("NEXT_RECORDING settings must become APPLIED on acceptance")
+    if apply_semantics.get("awaiting_restart_operation_transition") != (
+        "terminal-no-later-transition"
+    ):
+        raise AssertionError("AWAITING_RESTART must remain a terminal operation outcome")
+    if policy.get("operation", {}).get("poll_schedule_seconds") != [1, 2, 5]:
+        raise AssertionError("settings poll schedule must be 1/2/5 seconds")
+    if policy.get("operation", {}).get("poll_timeout_seconds") != 30:
+        raise AssertionError("settings poll timeout must be 30 seconds")
+    if policy.get("operation", {}).get("initial_202_if_terminal") != "do-not-poll":
+        raise AssertionError("terminal initial 202 responses must not be polled")
+    if policy.get("permissions", {}).get("read") != "settings:read":
+        raise AssertionError("settings read permission must be settings:read")
+    if policy.get("permissions", {}).get("write") != "settings:write":
+        raise AssertionError("settings write permission must be settings:write")
+    if policy.get("permissions", {}).get("role_map") != {
+        "operator": ["settings:read"],
+        "admin": ["settings:read", "settings:write"],
+    }:
+        raise AssertionError("settings role map must keep operator read-only")
+    if policy.get("permissions", {}).get("cookie_auth_requires_csrf") is not True:
+        raise AssertionError("cookie-authenticated settings mutations must require CSRF")
+    if policy.get("uninitialized", {}).get("get_status") != 200:
+        raise AssertionError("UNINITIALIZED GET /v1/settings must return 200")
+    if policy.get("uninitialized", {}).get("writes") != "409-settings_store_uninitialized":
+        raise AssertionError("UNINITIALIZED writes must return 409 settings_store_uninitialized")
+    for key, expected in {
+        "summary_apply_state": "UNKNOWN",
+        "store_schema_version": None,
+        "store_migration_version": None,
+        "platform_health_state": "UNKNOWN",
+        "normalization_derived_fields": None,
+        "default_port": 9092,
+        "bootstrap_values_location": "system_info.bootstrap.effective_settings",
+    }.items():
+        if policy.get("uninitialized", {}).get(key, object()) != expected:
+            raise AssertionError(
+                f"x-settings-policy.uninitialized.{key} must be {expected!r}"
+            )
+    summary_badge = policy.get("summary_badge", {})
+    for key, expected in {
+        "settings_source": "GET-/v1/settings/summary",
+        "runtime_source": "/v1/ui/overview-desired_config_revision-vs-applied_config_revision",
+        "additive_to_runtime_badge": True,
+        "settings_click_target": "/ui/settings",
+        "runtime_click_target": "/ui/capture",
+    }.items():
+        if summary_badge.get(key) != expected:
+            raise AssertionError(f"x-settings-policy.summary_badge.{key} drifted")
+    error_codes = policy.get("error_codes", {})
+    for code, status in {
+        "CSRF_INVALID": 403,
+        "settings_read_forbidden": 403,
+        "settings_write_forbidden": 403,
+        "settings_store_uninitialized": 409,
+        "settings_store_unavailable": 503,
+        "idempotency_conflict": 409,
+        "precondition_failed": 412,
+        "invalid_settings": 422,
+        "settings_operation_not_found": 404,
+    }.items():
+        if error_codes.get(code) != status:
+            raise AssertionError(f"settings error code {code} must map to {status}")
+
+    snapshot = schema("SettingsSnapshot")
+    expected_snapshot_fields = {
+        "schema_version",
+        "generated_at",
+        "store",
+        "summary",
+        "system_info",
+        "platform",
+        "capture",
+        "recording",
+        "filters",
+        "suppression",
+        "normalization",
+    }
+    if set(snapshot.get("required", [])) != expected_snapshot_fields:
+        raise AssertionError("SettingsSnapshot required fields drifted")
+    if snapshot.get("additionalProperties") is not False:
+        raise AssertionError("SettingsSnapshot must reject undeclared properties")
+    snapshot_refs = {
+        name: ref_name(snapshot.get("properties", {}).get(name))
+        for name in (
+            "store",
+            "summary",
+            "system_info",
+            "platform",
+            "capture",
+            "recording",
+            "filters",
+            "suppression",
+            "normalization",
+        )
+    }
+    expected_snapshot_refs = {
+        "store": "SettingsStore",
+        "summary": "SettingsSummary",
+        "system_info": "SystemInfo",
+        "platform": "PlatformSettingsState",
+        "capture": "CaptureSettingsState",
+        "recording": "RecordingSettingsState",
+        "filters": "FilterSettingsState",
+        "suppression": "SuppressionSettingsState",
+        "normalization": "NormalizationSettingsState",
+    }
+    if snapshot_refs != expected_snapshot_refs:
+        raise AssertionError("SettingsSnapshot category references drifted")
+
+    summary_schema = schema("SettingsSummary")
+    if set(summary_schema.get("required", [])) != {
+        "schema_version",
+        "generated_at",
+        "store_state",
+        "apply_state",
+        "pending_sections",
+        "pending_restart_sections",
+        "failed_sections",
+    }:
+        raise AssertionError("SettingsSummary fields drifted")
+    if summary_schema.get("additionalProperties") is not False:
+        raise AssertionError("SettingsSummary must reject undeclared properties")
+    assert_ref(
+        summary_schema["properties"].get("store_state"),
+        "SettingsStoreState",
+        "SettingsSummary.store_state",
+    )
+    assert_ref(
+        summary_schema["properties"].get("apply_state"),
+        "SettingsApplyState",
+        "SettingsSummary.apply_state",
+    )
+    for list_field in ("pending_sections", "pending_restart_sections", "failed_sections"):
+        items = summary_schema["properties"][list_field].get("items")
+        assert_ref(items, "SettingsCategory", f"SettingsSummary.{list_field}.items")
+
+    store_schema = schema("SettingsStore")
+    if set(store_schema.get("required", [])) != {
+        "connection_state",
+        "state",
+        "schema_version",
+        "migration_version",
+        "last_error",
+    }:
+        raise AssertionError("SettingsStore fields drifted")
+    if store_schema.get("additionalProperties") is not False:
+        raise AssertionError("SettingsStore must reject undeclared properties")
+    assert_ref(
+        store_schema["properties"].get("connection_state"),
+        "SettingsStoreConnectionState",
+        "SettingsStore.connection_state",
+    )
+    assert_ref(
+        store_schema["properties"].get("state"),
+        "SettingsStoreState",
+        "SettingsStore.state",
+    )
+
+    field_state = schema("SettingsFieldState")
+    if set(field_state.get("required", [])) != {
+        "field",
+        "apply_mode",
+        "apply_state",
+        "last_error",
+    }:
+        raise AssertionError("SettingsFieldState fields drifted")
+    if field_state.get("additionalProperties") is not False:
+        raise AssertionError("SettingsFieldState must reject undeclared properties")
+    assert_ref(
+        field_state["properties"].get("apply_mode"),
+        "ApplyMode",
+        "SettingsFieldState.apply_mode",
+    )
+    assert_ref(
+        field_state["properties"].get("apply_state"),
+        "SettingsApplyState",
+        "SettingsFieldState.apply_state",
+    )
+
+    operation_schema = schema("SettingsApplyOperation")
+    if set(operation_schema.get("required", [])) != {
+        "schema_version",
+        "operation_id",
+        "category",
+        "state",
+        "requires_restart",
+        "desired_revision",
+        "changed_fields",
+        "created_at",
+        "updated_at",
+        "last_error",
+    }:
+        raise AssertionError("SettingsApplyOperation fields drifted")
+    if operation_schema.get("additionalProperties") is not False:
+        raise AssertionError("SettingsApplyOperation must reject undeclared properties")
+    assert_ref(
+        operation_schema["properties"].get("category"),
+        "SettingsCategory",
+        "SettingsApplyOperation.category",
+    )
+    assert_ref(
+        operation_schema["properties"].get("state"),
+        "SettingsOperationState",
+        "SettingsApplyOperation.state",
+    )
+
+    connectivity_schema = schema("PlatformConnectivityTestResult")
+    if set(connectivity_schema.get("required", [])) != {
+        "schema_version",
+        "state",
+        "checked_at",
+        "latency_ms",
+        "last_error",
+        "results",
+    }:
+        raise AssertionError("PlatformConnectivityTestResult fields drifted")
+    if connectivity_schema.get("additionalProperties") is not False:
+        raise AssertionError("PlatformConnectivityTestResult must reject undeclared properties")
+    result_item = connectivity_schema["properties"]["results"]["items"]
+    if set(result_item.get("required", [])) != {
+        "endpoint",
+        "state",
+        "latency_ms",
+        "last_error",
+    }:
+        raise AssertionError("connectivity per-endpoint result fields drifted")
+    assert_ref(
+        result_item["properties"].get("endpoint"),
+        "KafkaBrokerEndpoint",
+        "connectivity result endpoint",
+    )
+
+    principal = schema("UiSession")["properties"]["principal"]
+    if not {"role", "permissions"}.issubset(principal.get("required", [])):
+        raise AssertionError("UiSession.principal must require role and permissions")
+    assert_ref(principal["properties"].get("role"), "PrincipalRole", "UiSession role")
+    permissions_items = principal["properties"]["permissions"].get("items")
+    assert_ref(permissions_items, "SettingsPermission", "UiSession permissions items")
+
+    numeric_bounds = {
+        ("CaptureSettings", "ring_mib"): (128, 512, 128),
+        ("CaptureSettings", "warn_percent"): (1, 99, 80),
+        ("CaptureSettings", "degrade_percent"): (2, 100, 90),
+        ("RecordingSettings", "default_ttl_seconds"): (1, 604800, 3600),
+        ("RecordingSettings", "max_ttl_seconds"): (1, 604800, 86400),
+        ("RecordingSettings", "default_snaplen"): (64, 262144, 262144),
+        ("RecordingSettings", "max_artifact_bytes"): (1, 2147483648, 2147483648),
+        ("FilterSettings", "max_active_sets"): (1, 256, 64),
+        ("SuppressionSettings", "max_entries"): (1, 4096, 4096),
+        ("SuppressionSettings", "clock_skew_seconds"): (0, 5, 5),
+        ("SuppressionSettings", "command_rate_per_second"): (1, 10000, 20),
+        ("SuppressionSettings", "command_rate_burst"): (1, 100000, 100),
+        ("NdpiSettings", "tls_max_blocks"): (0, 256, 0),
+    }
+    for (schema_name, property_name), expected in numeric_bounds.items():
+        prop = schema(schema_name)["properties"][property_name]
+        actual = (prop.get("minimum"), prop.get("maximum"), prop.get("default"))
+        if actual != expected:
+            raise AssertionError(
+                f"{schema_name}.{property_name} bounds/default={actual}, want {expected}"
+            )
+    ndpi = schema("NdpiSettings")
+    if set(ndpi.get("required", [])) != {
+        "ja3s_fingerprint_enabled",
+        "ja4c_fingerprint_enabled",
+        "tls_max_blocks",
+    }:
+        raise AssertionError("NdpiSettings editable fields drifted")
+    for flag in ("ja3s_fingerprint_enabled", "ja4c_fingerprint_enabled"):
+        if ndpi["properties"][flag].get("default") is not True:
+            raise AssertionError(f"{flag} must default to true")
+
+    platform_input = schema("PlatformSettingsInput")
+    platform_output = schema("PlatformSettings")
+    if platform_input.get("additionalProperties") is not False or platform_output.get("additionalProperties") is not False:
+        raise AssertionError("platform settings bodies must reject undeclared properties")
+    for name, target in (("PlatformSettingsInput", "KafkaBrokerInput"), ("PlatformSettings", "KafkaBrokerEndpoint")):
+        brokers = schema(name)["properties"]["kafka_brokers"]
+        if (brokers.get("minItems"), brokers.get("maxItems")) != (1, 16):
+            raise AssertionError(f"{name} broker bounds must be 1..16")
+        assert_ref(brokers.get("items"), target, f"{name}.kafka_brokers.items")
+    if schema("PlatformSettingsState")["properties"]["default_port"].get("const") != 9092:
+        raise AssertionError("PlatformSettingsState must expose default_port=9092")
+    endpoint_pattern = schema("KafkaBrokerEndpoint").get("pattern")
+    if not isinstance(endpoint_pattern, str):
+        raise AssertionError("KafkaBrokerEndpoint must constrain normalized output")
+    endpoint_rx = re.compile(endpoint_pattern)
+    for endpoint in (
+        "kafka1:1",
+        "kafka.example:9092",
+        "kafka1:65535",
+        "[2001:db8::1]:9092",
+    ):
+        if not endpoint_rx.fullmatch(endpoint):
+            raise AssertionError(f"KafkaBrokerEndpoint rejects normalized value {endpoint}")
+    for endpoint in (
+        "kafka1:0",
+        "kafka1:0001",
+        "kafka1:65536",
+        "kafka://kafka1:9092",
+        "kafka1/path:9092",
+        "user@kafka1:9092",
+        "[fe80::1%eth0]:9092",
+    ):
+        if endpoint_rx.fullmatch(endpoint):
+            raise AssertionError(f"KafkaBrokerEndpoint accepts forbidden value {endpoint}")
+
+    normalization = schema("NormalizationSettings")
+    if normalization.get("required") != ["ndpi"] or normalization.get("additionalProperties") is not False:
+        raise AssertionError("PUT normalization body must contain only ndpi and reject extras")
+    assert_ref(normalization["properties"].get("ndpi"), "NdpiSettings", "NormalizationSettings.ndpi")
+    derived = schema("NormalizationDerived")
+    if derived.get("required") != ["ndpi"] or derived.get("additionalProperties") is not False:
+        raise AssertionError("normalization derived object drifted")
+    assert_ref(derived["properties"].get("ndpi"), "NdpiDerivedInfo", "NormalizationDerived.ndpi")
+    derived_info = schema("NdpiDerivedInfo")
+    if set(derived_info.get("required", [])) != {
+        "ja4r",
+        "risk_bitmap_version",
+        "model_version",
+        "config_sha256",
+        "exporter_config_sha256",
+    }:
+        raise AssertionError("NdpiDerivedInfo fields drifted")
+    normalization_state = schema("NormalizationSettingsState")
+    if not {"desired", "applied", "field_states", "derived"}.issubset(
+        normalization_state.get("required", [])
+    ):
+        raise AssertionError("normalization state must expose desired/applied/derived")
+    assert_ref(
+        normalization_state["properties"].get("derived"),
+        "NormalizationDerived",
+        "NormalizationSettingsState.derived",
+    )
+
+    system_info = schema("SystemInfo")
+    if set(system_info.get("required", [])) != {
+        "bootstrap",
+        "capture",
+        "engines",
+        "rules_image",
+        "kafka_transport",
+        "switches",
+        "retention",
+    }:
+        raise AssertionError("SystemInfo blocks drifted")
+    system_schemas = {
+        "SystemInfo": ("bootstrap", "capture", "engines", "rules_image", "kafka_transport", "switches", "retention"),
+        "BootstrapInfo": ("source", "loaded_at", "effective_settings"),
+        "BootstrapEffectiveSettings": (
+            "platform",
+            "capture",
+            "recording",
+            "filters",
+            "suppression",
+            "normalization",
+        ),
+        "CaptureSystemSummary": ("interface", "probe_id", "gateway_id", "fanout_profile", "feeds"),
+        "CaptureFeedSystemSummary": ("feed_id", "engine", "interface", "fanout_id"),
+        "EngineSystemSummary": (
+            "suricata_version",
+            "zeek_version",
+            "ndpi_version",
+            "ndpi_risk_bitmap_version",
+            "ndpi_model_version",
+        ),
+        "RulesImageSystemSummary": (
+            "image",
+            "version",
+            "digest",
+            "source_commit",
+            "ruleset_version",
+            "ruleset_sha256",
+        ),
+        "KafkaTransportSystemSummary": ("tls_configured", "sasl_configured"),
+        "SwitchSystemSummary": (
+            "suppression_enabled",
+            "audit_enabled",
+            "capture_attestation_enabled",
+        ),
+        "RetentionSystemSummary": (
+            "recording_default_ttl_seconds",
+            "recording_max_ttl_seconds",
+            "pcap_staging_max_bytes",
+            "log_max_retention_seconds",
+        ),
+    }
+    secret_words = (
+        "dsn",
+        "password",
+        "secret",
+        "token",
+        "credential",
+        "private_key",
+        "private-key",
+        "username",
+        "certificate_path",
+        "key_path",
+    )
+    for name, required_fields in system_schemas.items():
+        body = schema(name)
+        if body.get("additionalProperties") is not False:
+            raise AssertionError(f"{name} must reject undeclared properties")
+        if set(body.get("required", [])) != set(required_fields):
+            raise AssertionError(f"{name} required fields drifted")
+        for property_name in body.get("properties", {}):
+            if any(word in property_name.lower() for word in secret_words):
+                raise AssertionError(
+                    f"{name}.{property_name} exposes a sensitive bootstrap field"
+                )
+    bootstrap_info = schema("BootstrapInfo")
+    assert_ref(
+        bootstrap_info["properties"].get("effective_settings"),
+        "BootstrapEffectiveSettings",
+        "BootstrapInfo.effective_settings",
+    )
+    bootstrap_settings = schema("BootstrapEffectiveSettings")
+    expected_bootstrap_refs = {
+        "platform": "PlatformSettings",
+        "capture": "CaptureSettings",
+        "recording": "RecordingSettings",
+        "filters": "FilterSettings",
+        "suppression": "SuppressionSettings",
+        "normalization": "NormalizationSettings",
+    }
+    for name, expected_ref in expected_bootstrap_refs.items():
+        variants = bootstrap_settings["properties"].get(name, {}).get("oneOf", [])
+        refs = {ref_name(item) for item in variants}
+        if refs != {expected_ref, None}:
+            raise AssertionError(
+                f"BootstrapEffectiveSettings.{name} must allow {expected_ref} or null"
+            )
+
+    details = schema("ErrorEnvelope")["properties"]["error"]["properties"]["details"]
+    if "discriminator" in details:
+        raise AssertionError("ErrorEnvelope details must not add a discriminator")
+    variants = details.get("oneOf", [])
+    required_sets = {frozenset(item.get("required", [])) for item in variants}
+    if required_sets != {
+        frozenset({"rule_index", "field"}),
+        frozenset({"category", "field"}),
+    }:
+        raise AssertionError("ErrorEnvelope details oneOf shapes drifted")
+    if any(item.get("additionalProperties") is not False for item in variants):
+        raise AssertionError("ErrorEnvelope details variants must reject extra keys")
+    settings_variant = next(
+        item for item in variants if "category" in item.get("required", [])
+    )
+    assert_ref(
+        settings_variant["properties"].get("category"),
+        "SettingsCategory",
+        "settings validation details.category",
+    )
+
+    pending_text = (ROOT / "poc" / "capture-gateway" / "deploy" / "known-deviations.txt").read_text(encoding="utf-8")
+    pending_block = pending_text.split("<!-- pending-contract-operations", 1)[1].split("-->", 1)[0]
+    pending = {
+        re.sub(r"\{[^}]+\}", "{}", line.strip())
+        for line in pending_block.splitlines()
+        if line.strip().startswith(("GET ", "POST ", "PUT ", "DELETE ", "PATCH "))
+    }
+    expected_pending = {
+        "GET /v1/settings",
+        "GET /v1/settings/summary",
+        "PUT /v1/settings/platform",
+        "POST /v1/settings/platform/connectivity-test",
+        "PUT /v1/settings/probe-config/{}",
+        "GET /v1/settings/operations/{}",
+    }
+    if pending != expected_pending:
+        raise AssertionError(
+            "pending-contract-operations must contain exactly the six v0.4 settings exemptions"
+        )
+
+
 def check_capture_contract() -> str:
     gateway_root = ROOT / "poc" / "capture-gateway"
     go_mod = (gateway_root / "go.mod").read_text(encoding="utf-8")
@@ -745,14 +1552,21 @@ def check_capture_contract() -> str:
     )
     if not isinstance(openapi, dict) or openapi.get("openapi") != "3.1.0":
         raise AssertionError("capture gateway OpenAPI must be 3.1.0")
-    if openapi.get("info", {}).get("version") != "0.3.5":
-        raise AssertionError("capture gateway OpenAPI must be 0.3.5")
+    if openapi.get("info", {}).get("version") != "0.4.0":
+        raise AssertionError("capture gateway OpenAPI must be 0.4.0")
+    _check_settings_contract(openapi)
     paths = openapi.get("paths", {})
     for required_path in (
         "/v1/capture",
         "/v1/capture/capabilities",
         "/v1/config/desired",
         "/v1/config/applied",
+        "/v1/settings",
+        "/v1/settings/summary",
+        "/v1/settings/platform",
+        "/v1/settings/platform/connectivity-test",
+        "/v1/settings/probe-config/{category}",
+        "/v1/settings/operations/{operation_id}",
         "/v1/feeds",
         "/v1/filters/{filter_id}",
         "/v1/recordings",
@@ -785,9 +1599,9 @@ def check_capture_contract() -> str:
         raise AssertionError("UI session must define renewal")
     history_policy = openapi.get("x-metrics-history-policy", {})
     if history_policy.get("probe_server_time_series") != "none":
-        raise AssertionError("capture gateway v0.3.5 must not advertise a server time series")
+        raise AssertionError("capture gateway v0.4.0 must not advertise a server time series")
     if "/v1/metrics/series" in paths:
-        raise AssertionError("capture gateway v0.3.5 must not expose a time-series endpoint")
+        raise AssertionError("capture gateway v0.4.0 must not expose a time-series endpoint")
     counter_policy = openapi.get("x-counter-reconciliation-policy", {})
     expected_counter_policy = {
         "unknown_representation": "null",

@@ -351,15 +351,24 @@ jobs:
               for line in block.splitlines()
               if line.strip().startswith(("GET ", "POST ", "PUT ", "DELETE ", "PATCH "))
           }
-          extra = sorted(implemented - declared - pending_contract)
-          for operation in sorted(implemented - declared & pending_contract):
+          declared_only = declared - implemented
+          implemented_only = implemented - declared
+          stale_pending = sorted(pending_contract - (declared_only | implemented_only))
+          for operation in sorted(declared_only & pending_contract):
+              print(f"contract-first operation pending implementation: {operation}")
+          for operation in sorted(implemented_only & pending_contract):
               print(f"implemented but not yet declared in the frozen contract: {operation}")
-          missing = sorted(declared - implemented)
-          if missing or extra:
+          missing = sorted(declared_only - pending_contract)
+          extra = sorted(implemented_only - pending_contract)
+          if missing or extra or stale_pending:
               print("declared in openapi but not implemented:", missing)
               print("implemented but not declared:", extra)
+              print("stale pending-contract-operations entries:", stale_pending)
               sys.exit(1)
-          print(f"openapi and routes agree on {len(declared)} operations")
+          print(
+              f"openapi/routes checked: {len(declared)} declared, "
+              f"{len(pending_contract)} explicit pending exemptions"
+          )
           PY
 
       - name: Check artifact permissions
@@ -672,10 +681,10 @@ jobs:
           set -euo pipefail
           artifact_name="xbits-ntm-ui-linux-x64-${BUILD_SHA}"
           archive="xbits-ntm-ui-${VERSION}-linux-x64.tar.zst"
-          contract_sha256="98fa23c09bd56b093f20adbdc8e929213089e6528ca2261b855be0e1e4142ace"
+          contract_sha256="85abb08e437a137d76535c623550fe217a5ff11947aabd91f55273e0ce6a0096"
           openapi_sha256="$(sha256sum ../api/openapi.yaml | awk '{print $1}')"
           if [[ "$openapi_sha256" != "$contract_sha256" ]]; then
-            echo "::error::openapi.yaml drifted from the frozen v0.3 contract (documentation-only wording update)"
+            echo "::error::openapi.yaml drifted from the frozen v0.4 contract"
             exit 1
           fi
           rm -rf dist/ui-artifact
@@ -741,8 +750,8 @@ jobs:
               },
               "contract": {
                   "name": "capture-gateway-interface",
-                  "version": "0.3.5",
-                  "openapi_sha256": "98fa23c09bd56b093f20adbdc8e929213089e6528ca2261b855be0e1e4142ace",
+                  "version": "0.4.0",
+                  "openapi_sha256": "85abb08e437a137d76535c623550fe217a5ff11947aabd91f55273e0ce6a0096",
               },
           }
           pathlib.Path("dist/manifest.json").write_text(
