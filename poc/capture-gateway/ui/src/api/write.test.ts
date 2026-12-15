@@ -154,6 +154,32 @@ describe('mapWriteError', () => {
     expect(info).not.toHaveProperty('details');
   });
 
+  it('passes through valid filter 422 details only for invalid_filter', () => {
+    const located = mapWriteError(
+      new ApiError({
+        status: 422,
+        code: 'invalid_filter',
+        message: 'rule 1 dst_ports invalid',
+        requestId: 'req-422-details',
+        details: { rule_index: 1, field: 'dst_ports' },
+      }),
+    );
+    expect(located.kind).toBe('validation');
+    expect(located.details).toEqual({ rule_index: 1, field: 'dst_ports' });
+    expect(located.message).toBe('rule 1 dst_ports invalid');
+
+    const otherCode = mapWriteError(
+      new ApiError({
+        status: 422,
+        code: 'validation_failed',
+        message: 'invalid',
+        requestId: 'req-422-other',
+        details: { rule_index: 0, field: 'src_cidrs' },
+      }),
+    );
+    expect(otherCode).not.toHaveProperty('details');
+  });
+
   it.each([
     [501, 'not_implemented', 'edit filter', '能力未实现'],
     [501, 'recorder_unavailable', 'recorder missing', '能力不可用'],
