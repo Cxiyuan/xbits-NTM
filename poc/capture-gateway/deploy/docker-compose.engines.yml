@@ -20,9 +20,12 @@ services:
     restart: unless-stopped
     command: ["-i", "${CAPTURE_IFACE:-poc1}"]
     volumes:
-      - /var/log/suricata:/var/log/suricata
+      # r3 dual EVE unix sockets live on the shared /run/xbits tmpfs; no host
+      # log directory is mounted (zero-log policy).
+      - /run/xbits:/run/xbits
       # r3 single evidence source / K4 static gate: the container must mount the
-      # exact deploy/suricata.yaml (pcap-log disabled), verified at CI/startup.
+      # exact deploy/suricata.yaml (dual unix-socket EVE, pcap-log disabled),
+      # verified at CI/startup; no extra mount may mask this path.
       - ./suricata.yaml:/etc/suricata/suricata.yaml:ro
 
   zeek:

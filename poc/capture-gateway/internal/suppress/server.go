@@ -510,7 +510,17 @@ func (s *Server) flushAudit() {
 }
 
 func writeJSON(writer http.ResponseWriter, status int, payload any) {
+	body, err := json.Marshal(payload)
+	if err != nil {
+		// Never write a 200 with a truncated/invalid JSON body after a partial
+		// encode: marshal first and fail closed with a complete JSON error body.
+		slog.Error("suppress control response JSON marshal failed", "error", err)
+		writer.Header().Set("Content-Type", "application/json")
+		writer.WriteHeader(http.StatusInternalServerError)
+		_, _ = writer.Write([]byte(`{"error":"response_marshal_failed"}` + "\n"))
+		return
+	}
 	writer.Header().Set("Content-Type", "application/json")
 	writer.WriteHeader(status)
-	_ = json.NewEncoder(writer).Encode(payload)
+	_, _ = writer.Write(append(body, '\n'))
 }

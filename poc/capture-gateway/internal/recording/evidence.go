@@ -56,6 +56,15 @@ func (row EvidenceKeyCounts) validate() error {
 	return nil
 }
 
+// EvidenceBreakdownRow is the JSON-safe per-(rule x tuple) conservation row
+// shape used by Metrics(). A struct-keyed map is not JSON-encodable.
+type EvidenceBreakdownRow struct {
+	SID   uint32         `json:"sid"`
+	Rev   uint32         `json:"rev"`
+	Tuple suppress.Tuple `json:"tuple"`
+	EvidenceKeyCounts
+}
+
 // EvidenceResult is the capture decision/artifact returned for one offer and
 // copied by the sideband into xbits.capture.attest.v1 / xbits.event.v1 capture.
 type EvidenceResult struct {
@@ -680,7 +689,7 @@ func (r *EvidenceRecorder) Metrics() map[string]any {
 	payload := map[string]any{
 		"counts":                         counts,
 		"unresolved":                     r.unresolved,
-		"breakdown":                      r.breakdownCopyLocked(),
+		"breakdown":                      r.breakdownRowsLocked(),
 		"breakdown_ok":                   breakdownErr == nil,
 		"integrity_ok":                   integrity.OK,
 		"object_manifest_ok":             integrity.ObjectManifestOK,
@@ -715,10 +724,26 @@ func (r *EvidenceRecorder) Metrics() map[string]any {
 	return payload
 }
 
-func (r *EvidenceRecorder) breakdownCopyLocked() map[EvidenceKey]EvidenceKeyCounts {
-	result := make(map[EvidenceKey]EvidenceKeyCounts, len(r.byKey))
+func (r *EvidenceRecorder) breakdownRowsLocked() []EvidenceBreakdownRow {
+	rows := make([]EvidenceBreakdownRow, 0, len(r.byKey))
 	for key, row := range r.byKey {
-		result[key] = *row
+		if row == nil {
+			continue
+		}
+		rows = append(rows, EvidenceBreakdownRow{
+			SID: key.SID, Rev: key.Rev, Tuple: key.Tuple, EvidenceKeyCounts: *row,
+		})
 	}
-	return result
+	sort.Slice(rows, func(i, j int) bool {
+		if rows[i].SID != rows[j].SID {
+			return rows[i].SID < rows[j].SID
+		}
+		if rows[i].Rev != rows[j].Rev {
+			return rows[i].Rev < rows[j].Rev
+		}
+		left, _ := json.Marshal(rows[i].Tuple)
+		right, _ := json.Marshal(rows[j].Tuple)
+		return string(left) < string(right)
+	})
+	return rows
 }

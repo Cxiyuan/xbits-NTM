@@ -99,5 +99,11 @@
     "sideband_socket": "/run/xbits/sideband/capture-attest.sock",
     "sideband_uid": 0,
     "recorder_instance_id": "rec-01"
+  },
+  "capture_attestation": {
+    "enabled": true,
+    "socket_path": "/run/xbits/sideband/capture-attest.sock",
+    "uid": 0,
+    "recorder_instance_id": "rec-01"
   }
 }

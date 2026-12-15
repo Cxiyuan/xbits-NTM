@@ -59,26 +59,95 @@ const (
 // Config is the protected gateway configuration. Source bindings map exact
 // socket path + exact SO_PEERCRED UID to engine/stream/instance metadata.
 type Config struct {
-	SchemaVersion           int                     `json:"schema_version"`
-	ProbeID                 string                  `json:"probe_id"`
-	Iface                   string                  `json:"iface"`
-	SocketDir               string                  `json:"socket_dir"`
-	ReadyRoot               string                  `json:"ready_root"`
-	CheckpointRoot          string                  `json:"checkpoint_root"`
-	StatusDir               string                  `json:"status_dir,omitempty"`
-	SuricataEVETypes        []string                `json:"suricata_eve_types,omitempty"`
-	RequireTmpfs            bool                    `json:"require_tmpfs"`
-	InitialEpoch            int64                   `json:"initial_epoch"`
-	SidebandSocket          string                  `json:"sideband_socket"`
-	SidebandUID             uint32                  `json:"sideband_uid"`
-	SidebandWindowMS        int                     `json:"sideband_window_ms"`
-	RecorderInstanceID      string                  `json:"recorder_instance_id"`
-	GatewayInstanceID       string                  `json:"gateway_instance_id"`
-	GatewayCapturePointID   string                  `json:"gateway_capture_point_id"`
-	ControlMetricIntervalMS int                     `json:"control_metric_interval_ms"`
-	QueueLimits             map[string]queue.Limits `json:"queue_limits"`
-	Kafka                   producer.Config         `json:"kafka"`
-	Bindings                []routing.SourceBinding `json:"bindings"`
+	SchemaVersion           int                      `json:"schema_version"`
+	ProbeID                 string                   `json:"probe_id"`
+	Iface                   string                   `json:"iface"`
+	SocketDir               string                   `json:"socket_dir"`
+	ReadyRoot               string                   `json:"ready_root"`
+	CheckpointRoot          string                   `json:"checkpoint_root"`
+	StatusDir               string                   `json:"status_dir,omitempty"`
+	SuricataEVETypes        []string                 `json:"suricata_eve_types,omitempty"`
+	RequireTmpfs            bool                     `json:"require_tmpfs"`
+	InitialEpoch            int64                    `json:"initial_epoch"`
+	SidebandSocket          string                   `json:"sideband_socket"`
+	SidebandUID             uint32                   `json:"sideband_uid"`
+	SidebandWindowMS        int                      `json:"sideband_window_ms"`
+	RecorderInstanceID      string                   `json:"recorder_instance_id"`
+	CaptureAttestation      CaptureAttestationConfig `json:"capture_attestation"`
+	GatewayInstanceID       string                   `json:"gateway_instance_id"`
+	GatewayCapturePointID   string                   `json:"gateway_capture_point_id"`
+	ControlMetricIntervalMS int                      `json:"control_metric_interval_ms"`
+	QueueLimits             map[string]queue.Limits  `json:"queue_limits"`
+	Kafka                   producer.Config          `json:"kafka"`
+	Bindings                []routing.SourceBinding  `json:"bindings"`
+}
+
+// CaptureAttestationConfig is the independent gateway-side capture
+// attestation switch. It is not controlled by suppression, defaults to enabled
+// (fail-closed), and is disabled only by an explicit enabled=false.
+type CaptureAttestationConfig struct {
+	Enabled            bool   `json:"enabled"`
+	SocketPath         string `json:"socket_path,omitempty"`
+	UID                int    `json:"uid,omitempty"`
+	TrustedUID         int    `json:"trusted_uid,omitempty"`
+	RecorderInstanceID string `json:"recorder_instance_id,omitempty"`
+	WindowMS           int    `json:"window_ms,omitempty"`
+}
+
+func (c CaptureAttestationConfig) configured() bool {
+	return strings.TrimSpace(c.SocketPath) != "" || strings.TrimSpace(c.RecorderInstanceID) != "" ||
+		c.UID != 0 || c.TrustedUID != 0 || c.WindowMS != 0
+}
+
+// CaptureAttestationEnabled reports whether capture attestation is enabled.
+// The config field defaults to true; only an explicit enabled=false disables it.
+func (c Config) CaptureAttestationEnabled() bool {
+	return c.CaptureAttestation.Enabled
+}
+
+// CaptureAttestationSocketPath returns the effective sideband socket path.
+func (c Config) CaptureAttestationSocketPath() string {
+	if value := strings.TrimSpace(c.CaptureAttestation.SocketPath); value != "" {
+		return value
+	}
+	if value := strings.TrimSpace(c.SidebandSocket); value != "" {
+		return value
+	}
+	return ""
+}
+
+// CaptureAttestationUID returns the effective trusted recorder UID.
+func (c Config) CaptureAttestationUID() uint32 {
+	if c.CaptureAttestation.configured() {
+		if c.CaptureAttestation.TrustedUID != 0 {
+			return uint32(c.CaptureAttestation.TrustedUID)
+		}
+		return uint32(c.CaptureAttestation.UID)
+	}
+	return c.SidebandUID
+}
+
+// CaptureAttestationRecorderInstanceID returns the effective recorder id.
+func (c Config) CaptureAttestationRecorderInstanceID() string {
+	if value := strings.TrimSpace(c.CaptureAttestation.RecorderInstanceID); value != "" {
+		return value
+	}
+	if value := strings.TrimSpace(c.RecorderInstanceID); value != "" {
+		return value
+	}
+	return defaultRecorderInstanceID
+}
+
+// CaptureAttestationWindow returns the effective pairing window.
+func (c Config) CaptureAttestationWindow() time.Duration {
+	windowMS := c.CaptureAttestation.WindowMS
+	if windowMS == 0 {
+		windowMS = c.SidebandWindowMS
+	}
+	if windowMS == 0 {
+		windowMS = int(sideband.DefaultWindow / time.Millisecond)
+	}
+	return time.Duration(windowMS) * time.Millisecond
 }
 
 // DefaultConfig returns the r3 defaults (paths under tmpfs /run/xbits).
@@ -96,6 +165,7 @@ func DefaultConfig() Config {
 		SidebandSocket:          "/run/xbits/sideband/capture-attest.sock",
 		SidebandWindowMS:        int(sideband.DefaultWindow / time.Millisecond),
 		RecorderInstanceID:      defaultRecorderInstanceID,
+		CaptureAttestation:      CaptureAttestationConfig{Enabled: true},
 		GatewayInstanceID:       defaultGatewayInstanceID,
 		ControlMetricIntervalMS: defaultControlMetricMS,
 		QueueLimits:             queue.DefaultLimits(),
@@ -139,15 +209,27 @@ func (c *Config) Validate() error {
 	if c.SidebandWindowMS == 0 {
 		c.SidebandWindowMS = int(sideband.DefaultWindow / time.Millisecond)
 	}
-	window := time.Duration(c.SidebandWindowMS) * time.Millisecond
-	if window < sideband.MinWindow || window > sideband.MaxWindow {
-		return sideband.ErrInvalidWindow
-	}
 	if c.RecorderInstanceID == "" {
 		c.RecorderInstanceID = defaultRecorderInstanceID
 	}
-	if len(c.RecorderInstanceID) > 128 || !identifierPattern.MatchString(c.RecorderInstanceID) {
-		return fmt.Errorf("recorder_instance_id invalid: %q", c.RecorderInstanceID)
+	c.RecorderInstanceID = c.CaptureAttestationRecorderInstanceID()
+	if c.CaptureAttestation.UID < 0 || c.CaptureAttestation.TrustedUID < 0 {
+		return errors.New("capture_attestation uid/trusted_uid must be >= 0")
+	}
+	if c.CaptureAttestation.WindowMS < 0 {
+		return sideband.ErrInvalidWindow
+	}
+	window := c.CaptureAttestationWindow()
+	if window < sideband.MinWindow || window > sideband.MaxWindow {
+		return sideband.ErrInvalidWindow
+	}
+	c.SidebandWindowMS = int(window / time.Millisecond)
+	recorderID := c.RecorderInstanceID
+	if len(recorderID) > 128 || !identifierPattern.MatchString(recorderID) {
+		return fmt.Errorf("recorder_instance_id invalid: %q", recorderID)
+	}
+	if c.CaptureAttestationEnabled() && strings.TrimSpace(c.CaptureAttestationSocketPath()) == "" {
+		return errors.New("capture_attestation.socket_path is required when capture_attestation.enabled")
 	}
 	if c.GatewayInstanceID == "" {
 		c.GatewayInstanceID = defaultGatewayInstanceID
@@ -158,16 +240,22 @@ func (c *Config) Validate() error {
 	if c.ControlMetricIntervalMS < 0 {
 		return errors.New("control_metric_interval_ms must be >= 0")
 	}
-	if c.SidebandSocket == "" {
+	effectiveSidebandSocket := c.SidebandSocket
+	effectiveSidebandUID := c.SidebandUID
+	if c.CaptureAttestation.configured() {
+		effectiveSidebandSocket = c.CaptureAttestationSocketPath()
+		effectiveSidebandUID = c.CaptureAttestationUID()
+	}
+	if effectiveSidebandSocket == "" {
 		return errors.New("sideband_socket is required")
 	}
-	if filepath.Base(c.SidebandSocket) != "capture-attest.sock" {
-		return fmt.Errorf("sideband_socket must be .../sideband/capture-attest.sock: %q", c.SidebandSocket)
+	if filepath.Base(effectiveSidebandSocket) != "capture-attest.sock" {
+		return fmt.Errorf("sideband_socket must be .../sideband/capture-attest.sock: %q", effectiveSidebandSocket)
 	}
-	if c.ReadyRoot == "/run/xbits" && c.SidebandSocket != "/run/xbits/sideband/capture-attest.sock" {
-		return fmt.Errorf("sideband_socket must be /run/xbits/sideband/capture-attest.sock: %q", c.SidebandSocket)
+	if c.ReadyRoot == "/run/xbits" && effectiveSidebandSocket != "/run/xbits/sideband/capture-attest.sock" {
+		return fmt.Errorf("sideband_socket must be /run/xbits/sideband/capture-attest.sock: %q", effectiveSidebandSocket)
 	}
-	if c.SidebandUID == 0 {
+	if !c.CaptureAttestation.configured() && c.SidebandUID == 0 {
 		return errors.New("sideband_uid must be a dedicated non-zero UID")
 	}
 	if c.SuricataEVETypes == nil {
@@ -191,7 +279,7 @@ func (c *Config) Validate() error {
 	// every source binding UID.
 	seenScopes := map[scope.ScopeKey]string{}
 	seenSockets := map[string]struct{}{}
-	seenUIDs := map[uint32]string{c.SidebandUID: "sideband"}
+	seenUIDs := map[uint32]string{effectiveSidebandUID: "sideband"}
 	for _, binding := range c.Bindings {
 		if err := routing.ValidateBinding(binding, routing.DefaultRoutes()); err != nil {
 			return fmt.Errorf("binding %s: %w", binding.SourceID, err)
@@ -246,23 +334,24 @@ func pathWithin(parent, child string) bool {
 }
 
 type gatewayMetrics struct {
-	mu                       sync.Mutex
-	rejectedByReason         map[string]int64
-	checkpointFailures       atomic.Int64
-	authFailures             atomic.Int64
-	busyRejections           atomic.Int64
-	deliveryFailuresTotal    atomic.Int64
-	deliveryFailuresByLane   map[string]int64
-	admittedByLane           map[string]int64
-	deliveredByLane          map[string]int64
-	auditAcceptedTotal       int64
-	auditRejectedTotal       int64
-	auditAckedFalseTotal     int64
-	controlMetricRejected    int64
-	controlMetricEnqueued    int64
-	readyHealthcheckFailures int64
-	sourceStatusPolls        int64
-	sourceStatusErrors       int64
+	mu                        sync.Mutex
+	rejectedByReason          map[string]int64
+	checkpointFailures        atomic.Int64
+	authFailures              atomic.Int64
+	busyRejections            atomic.Int64
+	deliveryFailuresTotal     atomic.Int64
+	deliveryFailuresByLane    map[string]int64
+	admittedByLane            map[string]int64
+	deliveredByLane           map[string]int64
+	auditAcceptedTotal        int64
+	auditRejectedTotal        int64
+	auditAckedFalseTotal      int64
+	controlMetricRejected     int64
+	controlMetricEnqueued     int64
+	readyHealthcheckFailures  int64
+	sourceStatusPolls         int64
+	sourceStatusErrors        int64
+	captureAttestTimeoutTotal atomic.Int64
 }
 
 func newGatewayMetrics() *gatewayMetrics {
@@ -324,14 +413,15 @@ func (m *gatewayMetrics) snapshotMap(source map[string]int64) map[string]int64 {
 }
 
 type gateway struct {
-	cfg      Config
-	routing  *routing.Table
-	queues   *queue.Manager
-	scopes   *scope.Manager
-	sideband *sideband.Client
-	pairer   *sideband.RuntimePairer
-	producer producer.Producer
-	metrics  *gatewayMetrics
+	cfg                       Config
+	routing                   *routing.Table
+	queues                    *queue.Manager
+	scopes                    *scope.Manager
+	sideband                  *sideband.Client
+	pairer                    *sideband.RuntimePairer
+	producer                  producer.Producer
+	metrics                   *gatewayMetrics
+	captureAttestationEnabled bool
 
 	listeners      []*ingress.Listener
 	datagramListen []*ingress.DatagramListener
@@ -370,6 +460,11 @@ func newGateway(cfg Config) (*gateway, error) {
 	if err := cfg.Validate(); err != nil {
 		return nil, err
 	}
+	attestationEnabled := cfg.CaptureAttestationEnabled()
+	cfg.RecorderInstanceID = cfg.CaptureAttestationRecorderInstanceID()
+	cfg.SidebandSocket = cfg.CaptureAttestationSocketPath()
+	cfg.SidebandUID = cfg.CaptureAttestationUID()
+	cfg.SidebandWindowMS = int(cfg.CaptureAttestationWindow() / time.Millisecond)
 	if cfg.GatewayCapturePointID == "" && len(cfg.Bindings) > 0 {
 		cfg.GatewayCapturePointID = cfg.Bindings[0].CapturePointID
 	}
@@ -389,9 +484,12 @@ func newGateway(cfg Config) (*gateway, error) {
 		return nil, err
 	}
 	window := time.Duration(cfg.SidebandWindowMS) * time.Millisecond
-	sidebandClient, err := sideband.NewClient(cfg.SidebandSocket, cfg.SidebandUID, window)
-	if err != nil {
-		return nil, err
+	var sidebandClient *sideband.Client
+	if attestationEnabled {
+		sidebandClient, err = sideband.NewClient(cfg.SidebandSocket, cfg.SidebandUID, window)
+		if err != nil {
+			return nil, err
+		}
 	}
 	pairer, err := sideband.NewRuntimePairer(window, int(cfg.SidebandUID), []string{cfg.RecorderInstanceID})
 	if err != nil {
@@ -402,23 +500,24 @@ func newGateway(cfg Config) (*gateway, error) {
 		return nil, fmt.Errorf("initialize kafka producer: %w", err)
 	}
 	gw := &gateway{
-		cfg:                      cfg,
-		routing:                  routingTable,
-		queues:                   queues,
-		scopes:                   scopes,
-		sideband:                 sidebandClient,
-		pairer:                   pairer,
-		producer:                 outbound,
-		metrics:                  newGatewayMetrics(),
-		lastFrame:                map[string]time.Time{},
-		activeConns:              map[string]int{},
-		sourceStatus:             map[string]sourcestatus.Status{},
-		sourcePrev:               map[string]*sourcestatus.Status{},
-		sourceDeltas:             map[string]map[string]sourcestatus.StatusDelta{},
-		sourceErrors:             map[string]string{},
-		sourceLastPoll:           map[string]time.Time{},
-		readyHealthcheckInterval: time.Second,
-		sourceStatusInterval:     time.Second,
+		cfg:                       cfg,
+		routing:                   routingTable,
+		queues:                    queues,
+		scopes:                    scopes,
+		sideband:                  sidebandClient,
+		pairer:                    pairer,
+		producer:                  outbound,
+		metrics:                   newGatewayMetrics(),
+		captureAttestationEnabled: attestationEnabled,
+		lastFrame:                 map[string]time.Time{},
+		activeConns:               map[string]int{},
+		sourceStatus:              map[string]sourcestatus.Status{},
+		sourcePrev:                map[string]*sourcestatus.Status{},
+		sourceDeltas:              map[string]map[string]sourcestatus.StatusDelta{},
+		sourceErrors:              map[string]string{},
+		sourceLastPoll:            map[string]time.Time{},
+		readyHealthcheckInterval:  time.Second,
+		sourceStatusInterval:      time.Second,
 	}
 	pairer.SetOnAudit(func(audit sideband.AttestAudit) {
 		gw.recordAuditEvent("capture_attest_audit", map[string]any{
@@ -486,9 +585,11 @@ func (g *gateway) start(ctx context.Context) error {
 		cancel()
 		return err
 	}
-	if err := validateSidebandSocketMode(g.cfg.SidebandSocket); err != nil {
-		cancel()
-		return err
+	if g.captureAttestationEnabled {
+		if err := validateSidebandSocketMode(g.cfg.SidebandSocket); err != nil {
+			cancel()
+			return err
+		}
 	}
 	now := time.Now().UTC()
 	for _, binding := range g.cfg.Bindings {
@@ -1108,6 +1209,11 @@ func (g *gateway) recordPostAdmissionDrop(binding *routing.SourceBinding, route 
 }
 
 func (g *gateway) pairAlertCapture(ctx context.Context, binding *routing.SourceBinding, payload []byte) *envelope.Capture {
+	if !g.captureAttestationEnabled || g.sideband == nil {
+		// Explicitly disabled or unconfigured attestation: forward the alert
+		// immediately without registering a pairing frame or waiting a window.
+		return nil
+	}
 	correlationID, err := sideband.NewCorrelationID()
 	if err != nil {
 		return nil
@@ -1134,6 +1240,9 @@ func (g *gateway) pairAlertCapture(ctx context.Context, binding *routing.SourceB
 	timer := time.NewTimer(g.pairer.Window() + 2*time.Millisecond)
 	defer timer.Stop()
 	fromResult := func(result sideband.PairResult) *envelope.Capture {
+		if result.Status == "timed_out" {
+			g.metrics.captureAttestTimeoutTotal.Add(1)
+		}
 		if result.Status == "paired" && result.Capture != nil {
 			return envelope.CaptureFromAttest(result.Capture.PcapState, result.Capture.SuppressionID, result.Capture.ReasonCode)
 		}
@@ -1184,7 +1293,7 @@ func (g *gateway) startPairerLoops(ctx context.Context) {
 }
 
 func (g *gateway) startSidebandLoop(ctx context.Context) {
-	if g.cfg.SidebandSocket == "" {
+	if !g.captureAttestationEnabled || g.sideband == nil || g.cfg.SidebandSocket == "" {
 		return
 	}
 	g.wg.Add(1)
@@ -1441,6 +1550,7 @@ func (g *gateway) emitControlMetric(now time.Time) error {
 		"audit_acked_false_total":       auditAckedFalse,
 		"audit_acked":                   map[string]any{"accepted_total": auditAccepted, "rejected_total": auditRejected, "acked_false_total": auditAckedFalse},
 		"capture_attest":                captureAttest,
+		"capture_attestation_enabled":   g.captureAttestationEnabled,
 		"capture_attest_audit_limit":    pairerSnapshot.AuditLimit,
 		"capture_attest_audit_evicted":  pairerSnapshot.AuditEvicted,
 		"control_metric_rejected_total": controlMetricRejected,
@@ -1687,6 +1797,11 @@ func (g *gateway) startReadyHealthchecks(ctx context.Context) {
 			}
 		}
 	}()
+}
+
+// CaptureAttestTimeoutTotal exposes the r3 capture_attest_timeout_total counter.
+func (g *gateway) CaptureAttestTimeoutTotal() int64 {
+	return g.metrics.captureAttestTimeoutTotal.Load()
 }
 
 func (g *gateway) stop() {

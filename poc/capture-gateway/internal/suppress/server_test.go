@@ -474,3 +474,126 @@ func TestSuppressionServerFailedMTLSHandshakeClearsTableFailOpenAndRecovers(t *t
 		t.Fatalf("reissue after fail-open status=%d ack=%+v", status, ack)
 	}
 }
+
+func TestStatusEndpointJSONWithEvidenceBreakdownIsComplete(t *testing.T) {
+	signer := newTestSigner(t)
+	table := newServerTable(t, signer)
+	material := newTestTLSMaterial(t)
+	queue := NewMemoryAuditQueue(128)
+	now := time.Date(2026, 12, 14, 10, 0, 0, 0, time.UTC)
+	evidence := map[string]any{
+		"counts":          map[string]any{"evidence_offered": 2, "evidence_captured": 1, "evidence_suppressed": 1},
+		"conservation_ok": true,
+		"breakdown": []map[string]any{{
+			"sid": 2100102, "rev": 4,
+			"tuple":            map[string]any{"src_ip": "10.0.0.10", "src_port": 54321, "dst_ip": "10.0.0.20", "dst_port": 443, "protocol": "tcp", "src_port_set": true, "dst_port_set": true},
+			"evidence_offered": 1, "evidence_captured": 1, "evidence_suppressed": 0, "evidence_failed": 0,
+			"alerts_offered": 1, "alerts_emitted": 1, "alerts_failed": 0,
+		}},
+	}
+	server, err := NewServer(ServerOptions{
+		Table: table, Listen: "127.0.0.1:0",
+		CertFile: material.serverCert, KeyFile: material.serverKey, ClientCAFile: material.clientCAFile,
+		KeyBindings: []KeyBinding{{KeyID: "ephemeral-test-key", ClientCertSHA256: material.clientAPrint}},
+		AuditSink:   queue, Now: func() time.Time { return now }, MonoNow: func() int64 { return 0 },
+		ExpireInterval: time.Hour, OverridePollInterval: time.Hour,
+		EvidenceMetrics: func() map[string]any { return evidence },
+	})
+	if err != nil {
+		t.Fatalf("new server: %v", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	addr, err := server.Start(ctx)
+	if err != nil {
+		t.Fatalf("start server: %v", err)
+	}
+	defer func() {
+		shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer shutdownCancel()
+		_ = server.Shutdown(shutdownCtx)
+		cancel()
+	}()
+
+	client := mtlsHTTPClient(t, material, material.clientA)
+	statusBody := getSuppressStatus(t, client, "https://"+addr.String())
+	ev, ok := statusBody["evidence"].(map[string]any)
+	if !ok {
+		t.Fatalf("status missing evidence object: %v", statusBody)
+	}
+	breakdown, ok := ev["breakdown"].([]any)
+	if !ok || len(breakdown) != 1 {
+		t.Fatalf("status evidence.breakdown must be a complete 1-row array: %T %v", ev["breakdown"], ev["breakdown"])
+	}
+	row := breakdown[0].(map[string]any)
+	if row["sid"].(float64) != 2100102 || row["evidence_captured"].(float64) != 1 {
+		t.Fatalf("status evidence breakdown row incomplete: %v", row)
+	}
+}
+
+func TestWriteJSONMarshalFailureWritesComplete500NotPartialBody(t *testing.T) {
+	recorder := httptest.NewRecorder()
+	writeJSON(recorder, http.StatusOK, map[string]any{"bad": func() {}})
+	if recorder.Code != http.StatusInternalServerError {
+		t.Fatalf("marshal failure status=%d want 500", recorder.Code)
+	}
+	if strings.Contains(recorder.Body.String(), `"bad"`) {
+		t.Fatalf("marshal failure must not write a partial 200/truncated body: %q", recorder.Body.String())
+	}
+	var decoded map[string]any
+	if err := json.Unmarshal(recorder.Body.Bytes(), &decoded); err != nil {
+		t.Fatalf("marshal failure body must be complete JSON error, got %q: %v", recorder.Body.String(), err)
+	}
+	if decoded["error"] != "response_marshal_failed" {
+		t.Fatalf("unexpected error body: %v", decoded)
+	}
+}
+
+func TestStatusEndpointMarshalFailureReturnsCompleteJSON500(t *testing.T) {
+	signer := newTestSigner(t)
+	table := newServerTable(t, signer)
+	material := newTestTLSMaterial(t)
+	queue := NewMemoryAuditQueue(128)
+	now := time.Date(2026, 12, 14, 10, 0, 0, 0, time.UTC)
+	server, err := NewServer(ServerOptions{
+		Table: table, Listen: "127.0.0.1:0",
+		CertFile: material.serverCert, KeyFile: material.serverKey, ClientCAFile: material.clientCAFile,
+		KeyBindings: []KeyBinding{{KeyID: "ephemeral-test-key", ClientCertSHA256: material.clientAPrint}},
+		AuditSink:   queue, Now: func() time.Time { return now }, MonoNow: func() int64 { return 0 },
+		ExpireInterval: time.Hour, OverridePollInterval: time.Hour,
+		EvidenceMetrics: func() map[string]any { return map[string]any{"bad": func() {}} },
+	})
+	if err != nil {
+		t.Fatalf("new server: %v", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	addr, err := server.Start(ctx)
+	if err != nil {
+		t.Fatalf("start server: %v", err)
+	}
+	defer func() {
+		shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer shutdownCancel()
+		_ = server.Shutdown(shutdownCtx)
+		cancel()
+	}()
+	client := mtlsHTTPClient(t, material, material.clientA)
+	response, err := client.Get("https://" + addr.String() + "/v1/suppressions/status")
+	if err != nil {
+		t.Fatalf("GET status: %v", err)
+	}
+	defer func() { _ = response.Body.Close() }()
+	body, _ := io.ReadAll(response.Body)
+	if response.StatusCode != http.StatusInternalServerError {
+		t.Fatalf("marshal failure status=%d body=%s want 500", response.StatusCode, body)
+	}
+	if strings.Contains(string(body), `"evidence"`) {
+		t.Fatalf("marshal failure wrote partial status body: %s", body)
+	}
+	var decoded map[string]any
+	if err := json.Unmarshal(body, &decoded); err != nil {
+		t.Fatalf("marshal failure response must be complete JSON: %q: %v", body, err)
+	}
+	if decoded["error"] != "response_marshal_failed" {
+		t.Fatalf("unexpected error body: %v", decoded)
+	}
+}
