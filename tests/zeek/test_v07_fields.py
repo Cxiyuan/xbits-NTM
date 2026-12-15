@@ -285,6 +285,48 @@ class V07ZeekFieldTests(unittest.TestCase):
         self.assertNotIn("password", serialized.lower())
         self.assertNotIn("Authorization:", serialized)
 
+        # Credential-like query parameter names are filtered from query.names;
+        # only non-secret key names are retained.
+        filtered = map_payload(
+            "http",
+            {
+                "uid": "C1",
+                "method": "GET",
+                "host": "q.test",
+                "uri": "/q?access_token=secret&page=1",
+                "status_code": 200,
+                "http": {
+                    "version": "1.1",
+                    "query_names": ["access_token", "token", "page", "session_id"],
+                    "request_headers": [],
+                    "response_headers": [],
+                    "auth": {},
+                },
+            },
+            self.registry,
+        )
+        self.assertEqual(filtered.fields["http.query.names"].value, ["page"])
+        self.assertNotIn("access_token", json.dumps(filtered.fields["http.query.names"].to_json()))
+        self._assert_states_valid(filtered)
+
+        # Default http.log URI derivation applies the same query-name filter.
+        derived = map_record(
+            "http",
+            self._record(
+                "http",
+                {
+                    "uid": "C1",
+                    "method": "GET",
+                    "host": "q.test",
+                    "uri": "/q?access_token=secret&page=1",
+                    "status_code": 200,
+                },
+            ),
+            self.registry,
+        )
+        self.assertEqual(derived.fields["http.query.names"].value, ["page"])
+        self._assert_states_valid(derived)
+
     def test_dns_unknown_enum_and_unknown_smb_action_fail_closed(self) -> None:
         dns_bad = map_record(
             "dns",

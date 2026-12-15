@@ -1,9 +1,9 @@
 {
   "schema": "xbits.zeek-delivery-manifest/v1",
-  "version": "0.7.0-batch1-v07-zeek-fields-r2",
+  "version": "0.7.0-batch1-v07-zeek-fields-r3",
   "frozen": true,
   "runtime_evidence_claimed": false,
-  "generated_at": "2026-12-15T18:20:00Z",
+  "generated_at": "2026-12-15T18:30:00Z",
   "source_tree": "poc/zeek-site",
   "zeek_image": {
     "tag": "xbits-zeek:9.0.2",
@@ -67,23 +67,23 @@
   },
   "script_sha256_manifest": {
     "path": "poc/zeek-site/script-sha256.json",
-    "sha256": "65968a161cab536ec3af1cadc02cf4ed052496b6e1c5e1d1e3c968e7ab718626",
+    "sha256": "3d6a16cd47e408692bb80f98e46eae889cc9f676be640c4d19d8d4d9a9032dc0",
     "entries": 22
   },
   "inventory": {
     "path": "poc/zeek-site/inventory.json",
-    "sha256": "907c954bb0b2bccbc4ee51dfd3e44e893b122551f15f639202e8452a2b6ed51a"
+    "sha256": "2e31cf52b0a058248d9aa3220ca27207ffa08229825481f225f0c79ee692b7a0"
   },
   "sha256sums": {
     "path": "poc/zeek-site/SHA256SUMS",
-    "sha256": "f7c1ca28a25ddddfcd0532a62897de4c6fefbe035f849111f9b0ea7343d05d6d"
+    "sha256": "4834011834570fc91af7cbb0c93fba883db204bc3da864d3632dfbe5bc0308ff"
   },
   "required_reviewed_scripts": {
     "share/zeek/base/init-default.zeek": "cdb6ff4291f03045ccf19ad66700198913cfdb0e83ee1ea60cbe6710b1f1844e",
     "share/zeek/base/protocols/http/main.zeek": "38823cac508db9e0004c1f11a175471ace577262aa3b46e4ff3546d076499b72",
     "site/local.zeek": "246b6934edbd821d774ddb9a36af7250f4109d66279ad27a74802831efacdffd",
     "site/xbits-http-raw.zeek": "36182d60160935fd5af7612d50e62def15cbf6229a19dec3c49114e928767bef",
-    "site/xbits-http-structured.zeek": "f1bb3e7ec3406f83438719f714427d93c22466b040cbff67009ad2a22ea8b624",
+    "site/xbits-http-structured.zeek": "9a0a295618815b3c7aaa9dd20e9969806f26a07046adc67bb4693d8c89561d2f",
     "site/xbits-weird-only.zeek": "d8b5a64146f3dc2a80b036bb73282f6861733f3c5a88e4b3148e37872b130748",
     "site/xbits-capture-loss.zeek": "908702b1beeae42155690ff91645bb3471b1469dcdaf24168c53f2231d77c1a3"
   },
@@ -526,6 +526,11 @@
       "forbidden_v07_output_alias": "smb.path",
       "legacy_v06_1_compat": "frozen item63-contracts-v0.6.1.tar.gz bytes unchanged; old smb.path payload validation remains compatible, but v0.7 mapping never emits or falls back to smb.path",
       "formal_registry_change": "deferred to versioned v0.7 bundle; only v0.7 active overlays changed in this PR"
+    },
+    "http_query_names_credential_filter": {
+      "decision": "non_secret_names_only",
+      "reason": "scope http.query.names must not echo credential-like query parameter names; site script and adapter filter token/secret/password/api-key/auth/session/credential/signature marker names; query values are never copied",
+      "regression": "gateway E2E structured_query_token_stripped assertion remains valid"
     }
   },
   "examples": {
@@ -737,7 +742,7 @@
   },
   "field_coverage": {
     "path": "poc/zeek-site/field-coverage-v0.7.json",
-    "sha256": "4b1374c59ba06c83bc3e5c2cc30809183672e4d7e89892b0bacac8ee520aa9e2"
+    "sha256": "164a13ca3b424f4044c909d5519eedd1f004425500168b469b180071c5cc6f25"
   },
   "pending_image_rebuild": {
     "required": true,

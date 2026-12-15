@@ -224,6 +224,32 @@ _HTTP_REQUIRED_ORDER = (
     "header.names.response",
 )
 
+_HTTP_CREDENTIAL_QUERY_MARKERS = frozenset(
+    {
+        "token", "secret", "password", "passwd", "pwd", "api_key", "api-key",
+        "apikey", "access_key", "access-key", "auth", "authorization", "session",
+        "sessionid", "session_id", "credential", "credentials", "signature", "sig", "key",
+    }
+)
+_HTTP_CREDENTIAL_QUERY_FRAGMENTS = (
+    "token", "secret", "passw", "api_key", "api-key", "apikey", "auth",
+    "session", "credential", "signature",
+)
+
+
+def _safe_query_names(names: Sequence[str]) -> list[str]:
+    safe: list[str] = []
+    for name in names:
+        lower = name.lower()
+        if lower in _HTTP_CREDENTIAL_QUERY_MARKERS:
+            continue
+        if any(fragment in lower for fragment in _HTTP_CREDENTIAL_QUERY_FRAGMENTS):
+            continue
+        if name not in safe:
+            safe.append(name)
+    return safe
+
+
 _HTTP_BODY_FIELDS = tuple(
     f"http.{direction}.{name}"
     for direction in ("body.request", "body.response")
@@ -512,7 +538,7 @@ def _derive_query_names(uri: Any) -> list[str]:
         name = part.split("=", 1)[0]
         if name and name not in names:
             names.append(name)
-    return names
+    return _safe_query_names(names)
 
 
 def _value_state(
@@ -682,7 +708,7 @@ def map_structured_http_payload(
 
     query_names = http.get("query_names")
     if isinstance(query_names, list):
-        qnames = [str(v) for v in query_names if isinstance(v, str) and v]
+        qnames = _safe_query_names([str(v) for v in query_names if isinstance(v, str) and v])
     else:
         qnames = _derive_query_names(payload.get("uri"))
     if qnames:

@@ -1,6 +1,6 @@
 {
   "schema": "xbits.zeek-field-coverage/v0.7",
-  "version": "0.7.0-batch1-v07-zeek-fields-r2",
+  "version": "0.7.0-batch1-v07-zeek-fields-r3",
   "status": "implementation_candidate_pending_image_rebuild",
   "sources": {
     "z2_z8_contract_delta_v0.7": "local-docs/research/item105-v0.7-impl-acceptance-pack-v1/z2-z8-contract-delta-v0.7.md",
@@ -133,7 +133,8 @@
       ],
       "body_and_sensitive_missing_policy": "http.body.* and http.www_authenticate are not_observed with active R_DERIVED_UNAVAILABLE (never fabricate values; credential header values stay excluded from structured meta)",
       "other_missing_policy": "empty observed arrays are absent+R_FIELD_STRUCTURALLY_ABSENT; missing required request/response fields are not_observed with active reason",
-      "notes": "PR #59 structured header/auth/raw_ref shape, credential exclusion, session_id always null and RawHttpTap raw_ref constraints preserved; only additive non-secret fields added."
+      "notes": "PR #59 structured header/auth/raw_ref shape, credential exclusion, session_id always null and RawHttpTap raw_ref constraints preserved; only additive non-secret fields added.",
+      "query_names_security_policy": "http.query.names retains only non-secret query key names; credential-like parameter names (token/secret/password/api-key/auth/session/credential/signature markers) are filtered in both Zeek site script and adapter so structured meta never echoes credential query names/values"
     },
     "tls": {
       "engine_log": "ssl + x509",

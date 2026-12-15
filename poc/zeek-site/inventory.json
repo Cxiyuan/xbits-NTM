@@ -1,6 +1,6 @@
 {
   "schema": "xbits.zeek-site-inventory/v1",
-  "version": "0.7.0-batch1-v07-zeek-fields-r2",
+  "version": "0.7.0-batch1-v07-zeek-fields-r3",
   "zeek_version": "9.0.2",
   "stage": "site-tree-v07-fields-pending-image-rebuild",
   "delivery_eligible": true,
@@ -162,7 +162,8 @@
         "auth_present",
         "auth_length"
       ],
-      "credential_boundary_unchanged": "credential header values (Authorization/Cookie/Set-Cookie/X-Api-Key/X-Auth-Token etc) remain excluded from structured meta; raw log remains the only plaintext header place; auth.session_id remains always null; header names are non-secret names only and deduped for canonical arrays while request_headers/response_headers keep duplicate entries/order"
+      "credential_boundary_unchanged": "credential header values (Authorization/Cookie/Set-Cookie/X-Api-Key/X-Auth-Token etc) remain excluded from structured meta; raw log remains the only plaintext header place; auth.session_id remains always null; header names are non-secret names only and deduped for canonical arrays while request_headers/response_headers keep duplicate entries/order",
+      "query_names_policy": "only non-secret query parameter names; credential-like names filtered in script and adapter; never copies query values"
     },
     "raw": {
       "script": "site/xbits-http-raw.zeek",
@@ -204,7 +205,7 @@
     "site/local.zeek": "246b6934edbd821d774ddb9a36af7250f4109d66279ad27a74802831efacdffd",
     "site/xbits-capture-loss.zeek": "908702b1beeae42155690ff91645bb3471b1469dcdaf24168c53f2231d77c1a3",
     "site/xbits-http-raw.zeek": "36182d60160935fd5af7612d50e62def15cbf6229a19dec3c49114e928767bef",
-    "site/xbits-http-structured.zeek": "f1bb3e7ec3406f83438719f714427d93c22466b040cbff67009ad2a22ea8b624",
+    "site/xbits-http-structured.zeek": "9a0a295618815b3c7aaa9dd20e9969806f26a07046adc67bb4693d8c89561d2f",
     "site/xbits-weird-only.zeek": "d8b5a64146f3dc2a80b036bb73282f6861733f3c5a88e4b3148e37872b130748"
   },
   "static_gate": {
@@ -268,7 +269,7 @@
     "share/zeek/base/protocols/smtp/main.zeek",
     "share/zeek/base/protocols/ssl/main.zeek"
   ],
-  "generated_at": "2026-12-15T18:20:00Z",
+  "generated_at": "2026-12-15T18:30:00Z",
   "capture_loss": {
     "script": "site/xbits-capture-loss.zeek",
     "log_stream_path": "capture_loss",
@@ -293,7 +294,7 @@
   },
   "log_fields_coverage": {
     "coverage_doc": "field-coverage-v0.7.json",
-    "coverage_sha256": "4b1374c59ba06c83bc3e5c2cc30809183672e4d7e89892b0bacac8ee520aa9e2",
+    "coverage_sha256": "164a13ca3b424f4044c909d5519eedd1f004425500168b469b180071c5cc6f25",
     "logs": [
       "conn",
       "http",

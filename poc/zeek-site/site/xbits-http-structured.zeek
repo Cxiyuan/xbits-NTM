@@ -310,6 +310,12 @@ function parse_query_names(uri: string): vector of string
 		local name = eq > 0 ? sub_bytes(pair, 1, eq - 1) : pair;
 		if ( name == "" )
 			next;
+		# Credential-like query parameter names are never copied into
+		# structured meta; keep only non-secret query key names.
+		local lower = to_lower(name);
+		if ( lower in credential_query_markers ||
+		     /token|secret|passw|api[-_]?key|auth|session|credential|signature/ in lower )
+			next;
 		names = append_unique_string(names, bounded_field(name));
 		}
 	return names;
