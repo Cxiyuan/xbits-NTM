@@ -1,0 +1,145 @@
+# xbits-zeek:9.0.2 final delivery image (local only, never pushed).
+# Built from the pinned xbits-zeek:9.0.2-base integration image and the frozen
+# in-repo plugin (poc/zeek-plugin-xbits-logwriter) + site tree (poc/zeek-site).
+FROM ubuntu:24.04 AS plugin-build
+ARG VERSION=9.0.2
+ARG REVISION=unknown
+ENV DEBIAN_FRONTEND=noninteractive
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends gcc g++ make cmake \
+      libpcap-dev libssl-dev zlib1g-dev libzmq3-dev libmaxminddb-dev \
+      libkrb5-dev file binutils \
+ && rm -rf /var/lib/apt/lists/*
+COPY --from=xbits-zeek:9.0.2-base /opt/xbits/zeek /opt/xbits/zeek
+COPY poc/zeek-plugin-xbits-logwriter /src/zeek-plugin
+RUN --network=none set -eux; \
+    test "$(/opt/xbits/zeek/bin/zeek-config --version)" = "${VERSION}"; \
+    cmake -S /src/zeek-plugin -B /tmp/plugin-build \
+      -DZEEK_ROOT=/opt/xbits/zeek -DCMAKE_BUILD_TYPE=RelWithDebInfo; \
+    cmake --build /tmp/plugin-build -j"$(nproc)"; \
+    DESTDIR=/tmp/plugin-install cmake --install /tmp/plugin-build; \
+    test -f /tmp/plugin-install/opt/xbits/zeek/lib/zeek/plugins/xbits_logwriter/__zeek_plugin__; \
+    rm -rf /opt/xbits/zeek/lib/zeek/plugins/xbits-logwriter; \
+    cp -a /tmp/plugin-install/opt/xbits/zeek/lib/zeek/plugins/xbits_logwriter \
+      /opt/xbits/zeek/lib/zeek/plugins/xbits-logwriter; \
+    test -f /opt/xbits/zeek/lib/zeek/plugins/xbits-logwriter/scripts/__load__.zeek; \
+    grep -q 'Log::WRITER_XBITSLOGWRITER' \
+      /opt/xbits/zeek/lib/zeek/plugins/xbits-logwriter/scripts/__load__.zeek; \
+    ls -l /opt/xbits/zeek/lib/zeek/plugins/xbits-logwriter \
+          /opt/xbits/zeek/lib/zeek/plugins/xbits-logwriter/lib
+
+FROM xbits-zeek:9.0.2-base
+ARG VERSION=9.0.2
+ARG REVISION=98e0626d6dd9cc2169adce66628d49f88e523cc5
+ARG SOURCE_SHA256=6436585307912d539ebc57b6bc78e579bc8c5bbed189b56c87ad8f24010a316a
+ARG SOURCE_URL=https://github.com/zeek/zeek/releases/download/v9.0.2/zeek-9.0.2.tar.gz
+ARG BUILT_AT=unknown
+ARG PLUGIN_VERSION=0.1.0
+LABEL org.opencontainers.image.title="xbits-zeek" \
+      org.opencontainers.image.version="${VERSION}" \
+      org.opencontainers.image.revision="${REVISION}" \
+      org.opencontainers.image.created="${BUILT_AT}" \
+      org.opencontainers.image.source.url="${SOURCE_URL}" \
+      org.opencontainers.image.source.sha256="${SOURCE_SHA256}" \
+      org.xbits.image.role="runtime-engine" \
+      org.xbits.image.stage="final" \
+      org.xbits.image.delivery_eligible="true" \
+      org.xbits.zeek.plugin="xbits-logwriter" \
+      org.xbits.zeek.plugin.version="${PLUGIN_VERSION}" \
+      org.xbits.zeek.site.frozen="poc/zeek-site" \
+      org.xbits.rules.policy="test-only-default"
+# Dedicated engine I/O group (data sockets) and gateway status group.
+RUN set -eux; \
+    getent group xbits-io-zeek >/dev/null || groupadd --system xbits-io-zeek; \
+    getent group xbits >/dev/null || groupadd --system xbits; \
+    getent group xbits-io-zeek; getent group xbits
+COPY --from=plugin-build /opt/xbits/zeek/lib/zeek/plugins/xbits-logwriter \
+     /opt/xbits/zeek/lib/zeek/plugins/xbits-logwriter
+COPY poc/zeek-site /opt/xbits/zeek/xbits-site
+RUN set -eux; \
+    cp -a /opt/xbits/zeek/xbits-site/share/zeek/. /opt/xbits/zeek/share/zeek/; \
+    mkdir -p /opt/xbits/zeek/share/zeek/site; \
+    cp -a /opt/xbits/zeek/xbits-site/site/. /opt/xbits/zeek/share/zeek/site/; \
+    ln -sfn /opt/xbits/zeek/share/zeek/site /opt/xbits/zeek/site; \
+    test -f /opt/xbits/zeek/share/zeek/site/local.zeek; \
+    test -f /opt/xbits/zeek/share/zeek/site/xbits-weird-only.zeek; \
+    test -f /opt/xbits/zeek/share/zeek/site/xbits-http-structured.zeek; \
+    test -f /opt/xbits/zeek/share/zeek/site/xbits-http-raw.zeek; \
+    test -f /opt/xbits/zeek/share/zeek/base/protocols/http/main.zeek; \
+    grep -q '^@load site/local\.zeek$' /opt/xbits/zeek/share/zeek/base/init-default.zeek; \
+    ! grep -q 'Log::write(HTTP::LOG' /opt/xbits/zeek/share/zeek/base/protocols/http/main.zeek; \
+    ! grep -q 'Log::create_stream(HTTP::LOG' /opt/xbits/zeek/share/zeek/base/protocols/http/main.zeek
+RUN --network=none set -eux; \
+    v=$(zeek -v 2>&1); echo "$v"; echo "$v" | grep -q 'version 9\.0\.2'; \
+    test "$(zeek-config --version)" = "9.0.2"; \
+    n=$(find /opt/xbits/zeek/share/zeek -type f -name '*.zeek' | wc -l); \
+    echo "share/zeek .zeek script count: $n (upstream 719 + 3 added xbits site scripts; local.zeek overwritten)"; \
+    test "$n" -eq 722; \
+    out=$(zeek -e 'print "ok";'); echo "zeek -e output: $out"; test "$out" = "ok"; \
+    zeek -N 2>&1 | grep -q '^Xbits::LogWriter '; \
+    w=$(zeek -e 'print Log::default_writer;'); echo "default_writer: $w"; \
+    test "$w" = "Log::WRITER_XBITSLOGWRITER"; \
+    salt=$(zeek -e 'print digest_salt;'); echo "default startup digest_salt: $salt"; \
+    test "$salt" = "xbits-zeek-902-batch1-site"; \
+    wmax=$(zeek -e 'print XbitsWeird::max_name_bytes_after_escape;'); \
+    echo "default startup XbitsWeird::max_name_bytes_after_escape: $wmax"; \
+    test "$wmax" = "128"; \
+    http_stream=$(zeek -e 'print HTTP::LOG in Log::active_streams;'); \
+    echo "default http log stream registered: $http_stream"; \
+    test "$http_stream" = "F"; \
+    if zeek -e 'print Notice::Info;' >/tmp/notice.out 2>&1; then \
+      echo "notice framework unexpectedly loaded"; exit 1; \
+    fi; \
+    echo "notice symbol absent at runtime"; \
+    ! grep -nE 'misc/capture-loss|frameworks/software/vulnerable|protocols/.*/detect|@load-sigs .*detect' \
+       /opt/xbits/zeek/share/zeek/site/local.zeek; \
+    test -f /opt/xbits/zeek/lib/zeek/plugins/xbits-logwriter/__zeek_plugin__; \
+    test -f /opt/xbits/zeek/lib/zeek/plugins/xbits-logwriter/scripts/__load__.zeek; \
+    test -f /opt/xbits/zeek/lib/zeek/plugins/xbits-logwriter/lib/xbits-logwriter.linux-x86_64.so; \
+    ! grep -RnE 'base/frameworks/notice|Notice::|notice\.log|NOTICE\(' \
+       /opt/xbits/zeek/share/zeek/site; \
+    ! grep -RnE 'base/frameworks/notice|Notice::|notice\.log|NOTICE\(' \
+       /opt/xbits/zeek/xbits-site/site /opt/xbits/zeek/xbits-site/share; \
+    ! grep -RnE 'base/frameworks/notice|Notice::|notice\.log|NOTICE\(' \
+       /opt/xbits/zeek/share/zeek/base --exclude-dir=notice; \
+    getent group xbits-io-zeek >/dev/null; getent group xbits >/dev/null; \
+    python3 - <<'PY'
+import hashlib, json, pathlib, sys
+root = pathlib.Path("/opt/xbits/zeek/xbits-site")
+site_installed = pathlib.Path("/opt/xbits/zeek/share/zeek/site")
+doc = json.loads((root / "script-sha256.json").read_text())
+required = {
+    "site/local.zeek", "site/xbits-weird-only.zeek",
+    "site/xbits-http-structured.zeek", "site/xbits-http-raw.zeek",
+    "share/zeek/base/init-default.zeek",
+    "share/zeek/base/protocols/http/main.zeek",
+}
+paths = {e["path"] for e in doc["scripts"]}
+missing = sorted(required - paths)
+if missing:
+    print("script-sha256 manifest missing required scripts:", missing)
+    sys.exit(1)
+verified = 0
+for entry in doc["scripts"]:
+    p = root / entry["path"]
+    data = p.read_bytes()
+    h = hashlib.sha256(data).hexdigest()
+    if h != entry["sha256"] or len(data) != entry["bytes"]:
+        print("script sha mismatch:", entry["path"], h, entry["sha256"])
+        sys.exit(1)
+    if entry["path"].startswith("site/"):
+        ip = site_installed / pathlib.Path(entry["path"]).name
+    elif entry["path"].startswith("share/zeek/"):
+        ip = pathlib.Path("/opt/xbits/zeek") / entry["path"]
+    else:
+        print("unexpected manifest path:", entry["path"])
+        sys.exit(1)
+    idata = ip.read_bytes()
+    ih = hashlib.sha256(idata).hexdigest()
+    if ih != entry["sha256"] or len(idata) != entry["bytes"]:
+        print("installed script sha mismatch:", ip, ih, entry["sha256"])
+        sys.exit(1)
+    verified += 1
+print("script-sha256 verified:", verified, "manifest entries; installed site+base closure verified")
+PY
+WORKDIR /opt/zeek/logs

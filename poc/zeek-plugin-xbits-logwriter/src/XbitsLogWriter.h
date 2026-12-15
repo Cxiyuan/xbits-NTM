@@ -52,9 +52,14 @@ protected:
 private:
     std::shared_ptr<StreamState> stream_;
     std::string stream_name_ = "meta";
+    bool structured_json_wrapper_ = false;
     zeek::ODesc desc_;
     zeek::threading::formatter::JSON* formatter_ = nullptr;
 };
+
+// Emits one raw record payload (bytes) directly on the raw stream. Used by the
+// plugin-level HTTP raw header tap; the gateway base64-encodes the exact bytes.
+bool EmitRawPayload(const std::vector<uint8_t>& payload, std::string* error = nullptr);
 
 // Stops the process-wide status server and releases shared stream sockets.
 void ShutdownRuntime();

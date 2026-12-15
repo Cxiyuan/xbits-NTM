@@ -1,0 +1,196 @@
+{
+  "schema": "xbits.zeek-site-inventory/v1",
+  "version": "0.7.0-batch1-review-r4-b1b7",
+  "zeek_version": "9.0.2",
+  "stage": "final-image-baked",
+  "delivery_eligible": true,
+  "note": "Final xbits-zeek:9.0.2 delivery tree; site scripts frozen in-repo under poc/zeek-site and SHA-locked by CI; raw HTTP bytes come from plugin TCP reassembly tap; default http meta log removed.",
+  "site_root": "/root/xbits-engines/zeek-9.0.2-site",
+  "notice": {
+    "intent": "unloaded",
+    "keeps_log_family": false,
+    "framework_loaded": false,
+    "actions": [],
+    "log_path": null,
+    "event_stream_allowed": false,
+    "count_source": null
+  },
+  "weird": {
+    "intent": "loaded",
+    "keeps_log_family": true,
+    "framework_loaded": true,
+    "loaded_by": "site/xbits-weird-only.zeek",
+    "log_path": null,
+    "emit_stream": "weird",
+    "topic": "xbits.zeek.meta",
+    "event_stream_allowed": true,
+    "ingest_mode": "stream",
+    "no_disk_output": true,
+    "finding_allowed": false,
+    "fields": [
+      "ts",
+      "uid",
+      "id.orig_h",
+      "id.orig_p",
+      "id.resp_h",
+      "id.resp_p",
+      "name",
+      "addl",
+      "source",
+      "peer"
+    ],
+    "truncation_flag_fields": [
+      "name_truncated",
+      "addl_truncated"
+    ],
+    "name_max_bytes_after_escape": 128,
+    "addl_max_bytes_after_escape": 512,
+    "escaping": "Zeek builtin escape_string(): non-[32,126] bytes -> \\\\xXX, backslash -> \\\\\\\\; deterministic; truncation recorded via flags",
+    "no_dummy_conn_id": true,
+    "addl_preserved_verbatim": true
+  },
+  "http": {
+    "structured": {
+      "script": "site/xbits-http-structured.zeek",
+      "log_stream_path": "xbits_http_structured",
+      "structured_stream": "meta",
+      "shape": "ts,uid,id.orig_h/id.orig_p/id.resp_h/id.resp_p,method,host,uri,status_code,http{version,request_headers[],response_headers[],auth,raw_ref}",
+      "credential_headers_omitted": [
+        "AUTHORIZATION",
+        "PROXY-AUTHORIZATION",
+        "X-AUTHORIZATION",
+        "COOKIE",
+        "COOKIE2",
+        "SET-COOKIE",
+        "WWW-AUTHENTICATE",
+        "PROXY-AUTHENTICATE",
+        "X-API-KEY",
+        "X-AUTH-TOKEN",
+        "X-ACCESS-TOKEN",
+        "X-REFRESH-TOKEN",
+        "X-CSRF-TOKEN",
+        "X-SESSION-TOKEN",
+        "API-KEY",
+        "APIKEY"
+      ],
+      "header_name_casing": "original_name preserved; never h$name uppercase",
+      "per_header_truncation": {
+        "field_max_bytes": 1024,
+        "fields": [
+          "truncated",
+          "truncation_reason"
+        ]
+      },
+      "auth": [
+        "scheme",
+        "username",
+        "realm",
+        "session_id",
+        "cookie_names"
+      ],
+      "raw_ref_states": [
+        "present",
+        "purged",
+        "missing",
+        "not_observed"
+      ],
+      "uri_query_and_userinfo": "stripped; credential values never emitted",
+      "default_http_meta_log": "removed in base/protocols/http/main.zeek override (no Log::create_stream/Log::write for HTTP::LOG)"
+    },
+    "raw": {
+      "script": "site/xbits-http-raw.zeek",
+      "log_stream_path": "xbits_http_raw",
+      "raw_stream": "raw",
+      "raw_base64": true,
+      "capture_layer": "plugin_tcp_reassembly_tap",
+      "bytes_fidelity": "request/status line + original header bytes/casing/whitespace + folded CRLF continuations + Authorization/Cookie/Set-Cookie + terminating blank line",
+      "credential_values_present": true,
+      "no_probe_disk_or_minio": true
+    }
+  },
+  "scripts": [
+    "site/local.zeek",
+    "site/xbits-http-raw.zeek",
+    "site/xbits-http-structured.zeek",
+    "site/xbits-weird-only.zeek"
+  ],
+  "script_sha256_file": "script-sha256.json",
+  "script_sha256": {
+    "share/zeek/base/frameworks/intel/main.zeek": "550d8520be8670f26391452f6d9d3b9f3ffb1a8c1eace6482ef1765be7598ec5",
+    "share/zeek/base/frameworks/logging/main.zeek": "13466b9612d220d08d6ef7cfa36cac8474ea71f77ba2e60eee73e2acb32a92af",
+    "share/zeek/base/frameworks/packet-filter/main.zeek": "5807db92701e9f3609463530d50444ddd44f8207d063245d3cc7a48987dd4085",
+    "share/zeek/base/frameworks/packet-filter/netstats.zeek": "a107e55e1dbd2721d3dc17405dd79d4a77fcdbacca231dd44e4e31cb1a0ee796",
+    "share/zeek/base/frameworks/signatures/main.zeek": "1807d3019b265be2294fb99cfc0a4c2d1a887ccd7412fa6b1dd8b707e862105c",
+    "share/zeek/base/frameworks/spicy/main.zeek": "b46e3aca963e3444f0cfaec60cb0134ab278e3828f11062d8c1acd3f6ac73d4e",
+    "share/zeek/base/init-default.zeek": "cdb6ff4291f03045ccf19ad66700198913cfdb0e83ee1ea60cbe6710b1f1844e",
+    "share/zeek/base/misc/find-checksum-offloading.zeek": "0b9406a63b12c7228034fc157f6ab456ff6c7dbbe1b069fa42b73787da00efd8",
+    "share/zeek/base/protocols/ftp/gridftp.zeek": "756aa95d23009d0cfa2ed09fcff65e19aad9a56219aaec9d6cd76c8b8765e3e2",
+    "share/zeek/base/protocols/ftp/main.zeek": "c962cc098f163cab4c4ec79c692227730d808c191c7fb3996b724558b572192c",
+    "share/zeek/base/protocols/http/entities.zeek": "03cef7c859b5f5ab38258c1f3185cdf89472ab3ce7fcc391ccf0b0deb87e2927",
+    "share/zeek/base/protocols/http/main.zeek": "38823cac508db9e0004c1f11a175471ace577262aa3b46e4ff3546d076499b72",
+    "share/zeek/base/protocols/quic/main.zeek": "6c062cae7b72757b057838ae2f9c3b67e05458f5e30bb49a2f0e4c7f054c902b",
+    "share/zeek/base/protocols/smb/smb2-main.zeek": "71eb59843ace36c3e3a8736793f1381867eb162c332aadf0f35c5f986713417d",
+    "share/zeek/base/protocols/smtp/entities.zeek": "d2326938c93c1d0af0132fafef014485dd054cf94ff2e028f6be9cf400b52a77",
+    "share/zeek/base/protocols/smtp/main.zeek": "f8c87f7b00e1435fd09dca333436bfc9d8b80588cc08f3c1b54465cd4efeae26",
+    "share/zeek/base/protocols/ssl/main.zeek": "ebb96716574f362da9795514f46f3a4248370cdbfa84070a27f2cbd33fd750df",
+    "site/local.zeek": "a7fa691d81fe6b59b3dcc8da592b3fe4418c6d06a5426c6abafe57f5741bfe43",
+    "site/xbits-http-raw.zeek": "36182d60160935fd5af7612d50e62def15cbf6229a19dec3c49114e928767bef",
+    "site/xbits-http-structured.zeek": "29015b73dc6fcbb13b7f23ed7ce471f1c7db15040a115d3f74098a345268982b",
+    "site/xbits-weird-only.zeek": "f0b1160435ee923ef335f0d6c6d816c70bf389f38e72a1c07e8dea6c1c5c65cb"
+  },
+  "static_gate": {
+    "scope": "site scripts and rewritten base scripts in final startup/load closure",
+    "forbidden_patterns": [
+      "base/frameworks/notice",
+      "Notice::",
+      "notice.log",
+      "NOTICE("
+    ],
+    "forbidden_pattern_matches_in_site_scripts": 0,
+    "notice_referencing_scripts_to_rewrite_or_exclude_in_final": [],
+    "init_default_to_patch_in_final": "rewritten in share/zeek/base/init-default.zeek",
+    "forbidden_pattern_matches_in_rewritten_base_scripts": 0
+  },
+  "zeek_902_events_confirmed": [
+    "conn_weird",
+    "expired_conn_weird",
+    "flow_weird",
+    "net_weird",
+    "file_weird",
+    "http_all_headers",
+    "http_header",
+    "http_begin_entity",
+    "http_end_entity",
+    "http_entity_data"
+  ],
+  "runtime_verification": {
+    "load_test": {
+      "command": "zeek -e 'print digest_salt;'",
+      "result": "xbits-zeek-902-batch1-site (default startup loads baked share/zeek/site/local.zeek)",
+      "image": "xbits-zeek:9.0.2"
+    },
+    "notice_framework_loaded_in_bare_mode": false,
+    "notice_symbol_absent_runtime": true,
+    "final_startup_closure_verified": true,
+    "final_runtime_evidence_claimed": true,
+    "weird_smoke": "net_weird -> zeek-01-weird.sock length_prefix_u32be frame; status offered_total=1 sent_total=1"
+  },
+  "final_base_rewrites": [
+    "share/zeek/base/frameworks/intel/main.zeek",
+    "share/zeek/base/frameworks/logging/main.zeek",
+    "share/zeek/base/frameworks/packet-filter/main.zeek",
+    "share/zeek/base/frameworks/packet-filter/netstats.zeek",
+    "share/zeek/base/frameworks/signatures/main.zeek",
+    "share/zeek/base/frameworks/spicy/main.zeek",
+    "share/zeek/base/init-default.zeek",
+    "share/zeek/base/misc/find-checksum-offloading.zeek",
+    "share/zeek/base/protocols/ftp/gridftp.zeek",
+    "share/zeek/base/protocols/ftp/main.zeek",
+    "share/zeek/base/protocols/http/entities.zeek",
+    "share/zeek/base/protocols/quic/main.zeek",
+    "share/zeek/base/protocols/smb/smb2-main.zeek",
+    "share/zeek/base/protocols/smtp/entities.zeek",
+    "share/zeek/base/protocols/smtp/main.zeek",
+    "share/zeek/base/protocols/ssl/main.zeek"
+  ]
+}
