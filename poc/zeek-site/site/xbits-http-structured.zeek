@@ -10,8 +10,15 @@
 ##!   - preserves header order and duplicate names;
 ##!   - redacts credentials and strips URI query strings/userinfo;
 ##!   - records per-header truncated/truncation_reason, http.auth (scheme,
-##!     username only, realm, session_id, cookie_names) and http.raw_ref with
-##!     the frozen four-state shape (present|purged|missing|not_observed).
+##!     valid non-secret Basic username only, realm, cookie_names) and
+##!     http.raw_ref with the frozen four-state shape (present|purged|missing|
+##!     not_observed);
+##!   - http.auth.session_id is intentionally always null: Cookie values are
+##!     credentials and are never parsed, hashed or mapped into session_id;
+##!   - http.raw_ref.line_range is supplied by RawHttpTap from the actual raw
+##!     wire header blocks (request + interim 1xx + final response lines,
+##!     including the terminating blank lines), never inferred from structured
+##!     parsed header counts.
 ##! The record is serialized with to_json() and the Log::Writer plugin unwraps
 ##! the single json payload field so the emitted meta frame is exactly the
 ##! nested xbits.event.v1 structured payload shape.
@@ -50,6 +57,16 @@ export {
 		reason: string &optional;
 	};
 
+	type RawRange: record {
+		start: count;
+		end: count;
+	};
+
+	type RawBlockState: record {
+		req_blocks: vector of RawRange;
+		resp_blocks: vector of RawRange;
+	};
+
 	type Txn: record {
 		ts: time;
 		method: string &optional;
@@ -65,12 +82,16 @@ export {
 		auth_realm: string &optional;
 		auth_session_id: string &optional;
 		cookie_names: vector of string;
+		req_block: count;
+		resp_blocks: vector of count;
+		last_response_interim: bool;
 		emitted: bool;
 	};
 
 	type ConnState: record {
 		req_next: count;
 		resp_next: count;
+		resp_block_next: count;
 		txns: table[count] of Txn;
 	};
 
@@ -82,12 +103,18 @@ export {
 		xbits_http_structured_state: ConnState &optional;
 	};
 
+	global raw_blocks: table[string] of RawBlockState = table();
+
 	global norm_header: function(name: string): string;
 	global is_credential_header: function(name: string): bool;
 	global sanitize_uri: function(uri: string): string;
 	global raw_ref_object: function(ref_id: string, state: string, line_start: count,
 	                                 line_end: count, contains_credentials: bool,
 	                                 deletion_proof_ref: string): string;
+
+	# Raised by Xbits::LogWriter RawHttpTap for every emitted raw HTTP header
+	# block with the real connection-wide line range from raw wire bytes.
+	global xbits_http_raw_block: event(uid: string, is_orig: bool, line_start: count, line_end: count);
 }
 
 function new_txn(): Txn
@@ -96,12 +123,69 @@ function new_txn(): Txn
 	           $req_headers=vector(),
 	           $resp_headers=vector(),
 	           $cookie_names=vector(),
+	           $req_block=0,
+	           $resp_blocks=vector(),
+	           $last_response_interim=F,
 	           $emitted=F);
 	}
 
 function new_conn_state(): ConnState
 	{
-	return ConnState($req_next=0, $resp_next=0, $txns=table());
+	return ConnState($req_next=0, $resp_next=0, $resp_block_next=0, $txns=table());
+	}
+
+function is_valid_base64_token(token: string): bool
+	{
+	if ( |token| == 0 || |token| % 4 != 0 )
+		return F;
+	if ( ! (token == /^[A-Za-z0-9+\/]+={0,2}$/) )
+		return F;
+	return T;
+	}
+
+function is_valid_basic_username(name: string): bool
+	{
+	if ( |name| == 0 )
+		return F;
+	# Printable ASCII without whitespace/control/colon; the password part is
+	# never retained and credentials are never copied from malformed tokens.
+	if ( ! (name == /^[!-~]+$/) )
+		return F;
+	return T;
+	}
+
+function compute_line_range(uid: string, t: Txn): vector of count
+	{
+	local out: vector of count = vector();
+	if ( uid !in raw_blocks )
+		return out;
+	local blocks = raw_blocks[uid];
+	local start: count = 0;
+	local end: count = 0;
+	if ( t$req_block > 0 && t$req_block <= |blocks$req_blocks| )
+		{
+		local req_r = blocks$req_blocks[t$req_block - 1];
+		start = req_r$start;
+		end = req_r$end;
+		}
+	for ( idx in t$resp_blocks )
+		{
+		local ord = t$resp_blocks[idx];
+		if ( ord > 0 && ord <= |blocks$resp_blocks| )
+			{
+			local resp_r = blocks$resp_blocks[ord - 1];
+			if ( start == 0 || resp_r$start < start )
+				start = resp_r$start;
+			if ( resp_r$end > end )
+				end = resp_r$end;
+			}
+		}
+	if ( start > 0 && end >= start )
+		{
+		out += start;
+		out += end;
+		}
+	return out;
 	}
 
 function norm_header(name: string): string
@@ -265,10 +349,13 @@ function raw_ref_object(ref_id: string, state: string, line_start: count,
 function build_record_json(c: connection, depth: count, t: Txn): string
 	{
 	local version = t?$reply_version ? t$reply_version : (t?$req_version ? t$req_version : "");
-	local line_count = |t$req_headers| + |t$resp_headers| + 2;
 	local ref_id = fmt("raw-http-%s-%d", c$uid, depth);
-	local raw_state = XbitsHttpRaw::raw_enabled ? "present" : "not_observed";
-	local raw_ref = raw_ref_object(ref_id, raw_state, 1, line_count, T, "");
+	local ranges = compute_line_range(c$uid, t);
+	local has_raw = |ranges| == 2;
+	local raw_state = (XbitsHttpRaw::raw_enabled && has_raw) ? "present" : "not_observed";
+	local line_start: count = has_raw ? ranges[0] : 1;
+	local line_end: count = has_raw ? ranges[1] : 1;
+	local raw_ref = raw_ref_object(ref_id, raw_state, line_start, line_end, T, "");
 	local out = cat("{\"ts\":", t$ts,
 	                ",\"uid\":", json_str(c$uid),
 	                ",\"id.orig_h\":", json_str(fmt("%s", c$id$orig_h)),
@@ -313,17 +400,25 @@ function parse_auth_scheme(value: string, t: Txn): Txn
 	if ( |parts| == 0 || parts[0] == "" )
 		return t;
 	t$auth_scheme = parts[0];
-	if ( to_lower(parts[0]) == "basic" && |parts| >= 2 )
-		{
-		local token = strip_ws(parts[1]);
-		# Only the non-secret Basic username is retained; password is discarded.
-		local decoded = decode_base64(token);
-		local colon = strstr(decoded, ":");
-		if ( colon > 0 )
-			t$auth_username = sub_bytes(decoded, 1, colon - 1);
-		else if ( |decoded| > 0 )
-			t$auth_username = decoded;
-		}
+	# Only a syntactically valid Basic user:pass token contributes the
+	# non-secret username part. No-colon tokens, malformed Base64 and all
+	# other schemes never write auth.username (the whole decoded token could
+	# be a password or bearer secret).
+	if ( to_lower(parts[0]) != "basic" || |parts| < 2 )
+		return t;
+	local token = strip_ws(parts[1]);
+	if ( ! is_valid_base64_token(token) )
+		return t;
+	local decoded = decode_base64(token);
+	if ( |decoded| == 0 )
+		return t;
+	local colon = strstr(decoded, ":");
+	if ( colon <= 1 || colon >= |decoded| )
+		return t;
+	local username = sub_bytes(decoded, 1, colon - 1);
+	if ( ! is_valid_basic_username(username) )
+		return t;
+	t$auth_username = escape_string(username);
 	return t;
 	}
 
@@ -379,6 +474,19 @@ function parse_cookie_names(value: string, t: Txn): Txn
 	return t;
 	}
 
+event xbits_http_raw_block(uid: string, is_orig: bool, line_start: count, line_end: count)
+	{
+	if ( uid !in raw_blocks )
+		raw_blocks[uid] = RawBlockState($req_blocks=vector(), $resp_blocks=vector());
+	local st = raw_blocks[uid];
+	local r = RawRange($start=line_start, $end=line_end);
+	if ( is_orig )
+		st$req_blocks += r;
+	else
+		st$resp_blocks += r;
+	raw_blocks[uid] = st;
+	}
+
 event zeek_init() &priority=5
 	{
 	Log::create_stream(XbitsHttpStructured::LOG,
@@ -395,6 +503,7 @@ event http_request(c: connection, method: string, original_URI: string,
 	local depth = st$req_next;
 	local t = new_txn();
 	t$ts = network_time();
+	t$req_block = depth;
 	t$method = escape_string(method);
 	t$uri = escape_string(sanitize_uri(unescaped_URI));
 	t$req_version = version;
@@ -411,8 +520,7 @@ event http_reply(c: connection, version: string, code: count, reason: string) &p
 	if ( depth in st$txns )
 		{
 		local existing = st$txns[depth];
-		if ( existing?$status_code &&
-		     ! ( existing$status_code >= 100 && existing$status_code <= 199 ) )
+		if ( existing?$status_code )
 			{
 			depth += 1;
 			st$resp_next = depth;
@@ -421,8 +529,19 @@ event http_reply(c: connection, version: string, code: count, reason: string) &p
 	if ( depth !in st$txns )
 		st$txns[depth] = new_txn();
 	local t = st$txns[depth];
-	t$status_code = code;
-	t$reply_version = version;
+	if ( code >= 100 && code <= 199 )
+		{
+		# Interim 1xx response: keep it out of the final transaction fields and
+		# response_headers; its raw block is still counted in line_range.
+		t$last_response_interim = T;
+		}
+	else
+		{
+		t$last_response_interim = F;
+		t$status_code = code;
+		t$reply_version = version;
+		t$resp_headers = vector();
+		}
 	if ( t$ts == 0.0 )
 		t$ts = network_time();
 	st$txns[depth] = t;
@@ -444,6 +563,22 @@ event http_all_headers(c: connection, is_orig: bool, hlist: mime_header_list) &p
 	if ( depth !in st$txns )
 		st$txns[depth] = new_txn();
 	local t = st$txns[depth];
+
+	if ( !is_orig )
+		{
+		# RawHttpTap emits one event per raw response header block in wire
+		# order; record the ordinal for both interim 1xx and final blocks.
+		st$resp_block_next += 1;
+		t$resp_blocks += st$resp_block_next;
+		if ( t?$last_response_interim && t$last_response_interim )
+			{
+			# Never mix interim 1xx headers into final response_headers.
+			st$txns[depth] = t;
+			c$xbits_http_structured_state = st;
+			return;
+			}
+		}
+
 	local headers = is_orig ? t$req_headers : t$resp_headers;
 
 	local keys: vector of count = vector();
@@ -492,10 +627,16 @@ event http_message_done(c: connection, is_orig: bool, stat: http_message_stat) &
 	if ( depth !in st$txns )
 		return;
 	local t = st$txns[depth];
+	if ( t?$last_response_interim && t$last_response_interim )
+		return;
 	if ( t?$status_code && t$status_code >= 100 && t$status_code <= 199 )
 		return;
 	if ( !t$emitted )
 		{
+		# Wait for the RawHttpTap line-range event if it has not been
+		# dispatched yet; connection_state_remove retries with all events.
+		if ( XbitsHttpRaw::raw_enabled && |compute_line_range(c$uid, t)| != 2 )
+			return;
 		emit_txn(c, depth, t);
 		t$emitted = T;
 		st$txns[depth] = t;
@@ -505,18 +646,22 @@ event http_message_done(c: connection, is_orig: bool, stat: http_message_stat) &
 
 event connection_state_remove(c: connection) &priority=-10
 	{
-	if ( !c?$xbits_http_structured_state )
-		return;
-	local st = c$xbits_http_structured_state;
-	for ( depth in st$txns )
+	if ( c?$xbits_http_structured_state )
 		{
-		local t = st$txns[depth];
-		if ( !t$emitted )
+		local st = c$xbits_http_structured_state;
+		for ( depth in st$txns )
 			{
-			emit_txn(c, depth, t);
-			t$emitted = T;
-			st$txns[depth] = t;
+			local t = st$txns[depth];
+			if ( !t$emitted && !( t?$last_response_interim && t$last_response_interim ) )
+				{
+				emit_txn(c, depth, t);
+				t$emitted = T;
+				st$txns[depth] = t;
+				}
 			}
+		c$xbits_http_structured_state = st;
 		}
-	c$xbits_http_structured_state = st;
+	local uid = c$uid;
+	if ( uid in raw_blocks )
+		delete raw_blocks[uid];
 	}

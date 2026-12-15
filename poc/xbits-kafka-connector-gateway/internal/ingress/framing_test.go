@@ -120,7 +120,8 @@ func TestFramingTruncatedOversizedAndDatagram(t *testing.T) {
 func TestListenerPeerCredentialsExactUIDAndBindingLookup(t *testing.T) {
 	root := t.TempDir()
 	socketPath := filepath.Join(root, "test.sock")
-	listener, err := Listen(socketPath, 0o660)
+	group := testCurrentGroup(t)
+	listener, err := Listen(socketPath, 0o660, group)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -167,4 +168,13 @@ func TestListenerPeerCredentialsExactUIDAndBindingLookup(t *testing.T) {
 	if _, err := AuthenticatePeer(serverConn, uint32(os.Getuid())+1); !errors.As(err, &authErr) {
 		t.Fatalf("wrong UID must fail AuthError, got %v", err)
 	}
+}
+
+func testCurrentGroup(t *testing.T) string {
+	t.Helper()
+	group, err := currentGroupName()
+	if err != nil {
+		t.Fatalf("resolve current gid group: %v", err)
+	}
+	return group
 }
