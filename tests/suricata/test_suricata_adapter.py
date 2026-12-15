@@ -491,7 +491,7 @@ class SuricataAdapterTests(unittest.TestCase):
             "      community-id: false\n"
             "      community-id-seed: 70000\n"
             "  - pcap-log:\n"
-            "      enabled: no\n"
+            "      enabled: yes\n"
             "      mode: single\n"
             "      conditional: all\n"
             "      use-stream-depth: yes\n",
@@ -511,12 +511,31 @@ class SuricataAdapterTests(unittest.TestCase):
             [check.path for check in bad.failures],
         )
 
+        # Reverse mutation: flipping the deploy template back to enabled: yes
+        # (or omitting the pcap-log block) must be rejected, never a silent pass.
+        deploy_text = DEPLOY_SURICATA_CONFIG.read_text(encoding="utf-8")
+        disabled = verify_suricata_config_file(DEPLOY_SURICATA_CONFIG, expected_cid_seed=4919)
+        self.assertTrue(disabled.ok, disabled.as_dict())
+        self.assertEqual(False, disabled.checks[1].expected)
+        reenabled = parse_suricata_config_text(
+            deploy_text.replace("enabled: no", "enabled: yes", 1), source="reenabled.yaml"
+        )
+        self.assertFalse(reenabled.ok)
+        self.assertIn("pcap-log.enabled", [check.path for check in reenabled.failures])
+        missing_pcap_log = parse_suricata_config_text(
+            "%YAML 1.1\n---\noutputs:\n  - eve-log:\n      enabled: yes\n"
+            "      community-id: true\n      community-id-seed: 4919\n",
+            source="missing-pcap-log.yaml",
+        )
+        self.assertFalse(missing_pcap_log.ok)
+        self.assertIn("pcap-log.enabled", [check.path for check in missing_pcap_log.failures])
+
     def test_config_legacy_simplified_form_is_still_supported(self) -> None:
         direct = verify_suricata_config(
             {
                 "mode": "multi",
                 "pcap-log": {
-                    "enabled": "yes",
+                    "enabled": "no",
                     "conditional": "alerts",
                     "use-stream-depth": "no",
                 },
@@ -540,7 +559,7 @@ class SuricataAdapterTests(unittest.TestCase):
             "      community-id: false\n"
             "      community-id-seed: 4919\n"
             "  - pcap-log:\n"
-            "      enabled: yes\n"
+            "      enabled: no\n"
             "      mode: multi\n"
             "      conditional: alerts\n"
             "      use-stream-depth: no\n"
@@ -553,7 +572,7 @@ class SuricataAdapterTests(unittest.TestCase):
             "---\n"
             "outputs:\n"
             "  - pcap-log:\n"
-            "      enabled: yes\n"
+            "      enabled: no\n"
             "      mode: multi\n"
             "      conditional: alerts\n"
             "      use-stream-depth: no\n",

@@ -24,7 +24,9 @@ outputs:
         - dns
         - stats
   - pcap-log:
-      enabled: yes
+      # r3 pcap single source: evidence pcap and temporary recordings are
+      # produced only by recorder/capture-gateway; Suricata pcap-log is closed.
+      enabled: no
       filename: pcap.%n.%t.pcapng
       mode: multi
       conditional: alerts
