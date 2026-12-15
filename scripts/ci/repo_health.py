@@ -27,6 +27,7 @@ import yaml
 ROOT = Path(__file__).resolve().parents[2]
 CI_WORKFLOW = ROOT / ".github" / "workflows" / "ci.yml"
 WORKFLOW_DIR = CI_WORKFLOW.parent
+RULES_IMAGE_WORKFLOW = WORKFLOW_DIR / "rules-image.yml"
 REPORT_PATH = ROOT / "ci-artifacts" / "repo-health.json"
 CONTRACT_FIXTURE = "tests/fixtures/item63-contracts-v0.6.1.tar.gz"
 
@@ -116,11 +117,17 @@ FORBIDDEN_WORKFLOW_TOKENS = (
     "debootstrap",
     "docker build",
     "podman build",
+    "podman buildx",
     "buildah",
+    "buildctl",
+    "nerdctl",
     "docker push",
     "podman push",
     "gh release",
     "ghcr.io",
+    "skopeo",
+    "crane",
+    "oras",
 )
 FORBIDDEN_RELEASE_ACTIONS = (
     "softprops/action-gh-release",
@@ -132,6 +139,30 @@ FORBIDDEN_RELEASE_ACTIONS = (
     "redhat-actions/push-to-registry",
 )
 ISO_MARKERS = ("xbits-ntm-platform-", "xbits-ntm-probe-", ".iso")
+
+PUBLIC_RULES_EXPOSURE_TOKENS = (
+    "fetch_source.py",
+    "build_ruleset.py",
+    "package_release.py",
+    "publish_image.py",
+    "oci_metadata.py",
+    "rules-image",
+    "suricata-ruleset-build-",
+    "rules-image-oci-",
+    "rules-image-publish-manifest-",
+    "xbits-ntm-suricata-rules",
+    "xbits-suricata-rules-linux-amd64.tar",
+    "emerging.rules",
+    "poc/suricata-rules/ruleset",
+    "rules-by-event-type",
+)
+TRACKED_RULES_PAYLOAD_NAMES = frozenset(
+    {
+        "emerging.rules.tar.gz",
+        "xbits-suricata-ruleset.tar.gz",
+        "xbits-suricata-rules-linux-amd64.tar",
+    }
+)
 
 
 def _git(*args: str) -> str:
@@ -273,6 +304,31 @@ def load_workflows() -> dict[Path, dict[str, Any]]:
     return parsed
 
 
+def _permissions_request_package_write(permissions: Any) -> bool:
+    if isinstance(permissions, str):
+        return permissions.strip().lower() == "write-all"
+    if not isinstance(permissions, dict):
+        return False
+    return str(permissions.get("packages", "")).strip().lower() in {"write", "admin"}
+
+
+def _is_tracked_rules_payload_path(relative_path: str) -> bool:
+    normalized = relative_path.replace("\\", "/").lower()
+    basename = normalized.rsplit("/", 1)[-1]
+    if (
+        normalized.startswith("poc/suricata-rules/")
+        and normalized.endswith(".rules")
+    ):
+        return True
+    if basename in TRACKED_RULES_PAYLOAD_NAMES:
+        return True
+    if "/rules-by-event-type/" in f"/{normalized}":
+        return True
+    if normalized.startswith("poc/suricata-rules/ruleset/"):
+        return True
+    return normalized == "poc/suricata-rules/fetch_source.py"
+
+
 def check_no_fake_build_release(
     workflows: dict[Path, dict[str, Any]],
 ) -> str:
@@ -292,12 +348,22 @@ def check_no_fake_build_release(
                     "tooling exists"
                 )
 
+        serialized_workflow = json.dumps(workflow, sort_keys=True).lower()
+        if re.search(r"\bsecrets\s*[.\[]", serialized_workflow):
+            raise AssertionError(
+                f"{relative} must not reference repository secrets in the public repository"
+            )
+
         jobs = workflow.get("jobs", {})
         if not isinstance(jobs, dict):
             raise AssertionError(f"{relative} jobs must be a mapping")
         for job_name, job in jobs.items():
             if not isinstance(job, dict):
                 continue
+            if job.get("runs-on") != EXPECTED_RUNNER:
+                raise AssertionError(
+                    f"{relative}:{job_name} must use runs-on: {EXPECTED_RUNNER}"
+                )
             serialized = json.dumps(job, sort_keys=True).lower()
             for token in FORBIDDEN_WORKFLOW_TOKENS:
                 if token in serialized:
@@ -317,6 +383,18 @@ def check_no_fake_build_release(
                         f"{relative}:{job_name} references ISO artifact marker "
                         f"{marker!r}"
                     )
+            steps = job.get("steps", [])
+            if not isinstance(steps, list):
+                raise AssertionError(f"{relative}:{job_name} steps must be a list")
+            for step in steps:
+                if not isinstance(step, dict) or "uses" not in step:
+                    continue
+                reference = str(step["uses"])
+                if PINNED_ACTION.fullmatch(reference) is None:
+                    raise AssertionError(
+                        f"{relative}:{job_name} action is not pinned to a full "
+                        f"commit SHA: {reference}"
+                    )
 
     ci_jobs = workflows[CI_WORKFLOW].get("jobs", {})
     if not isinstance(ci_jobs, dict) or set(ci_jobs) != BASELINE_JOBS:
@@ -324,7 +402,66 @@ def check_no_fake_build_release(
             "ci.yml must contain only the baseline jobs before real ISO tooling "
             f"exists; found {sorted(ci_jobs) if isinstance(ci_jobs, dict) else ci_jobs}"
         )
-    return "no fake ISO build/release jobs, tag triggers, or ISO artifacts in workflows"
+    return (
+        "no fake ISO build/release jobs, tag triggers, ISO artifacts, unpinned "
+        "actions, non-x64 runners, or repository secret references"
+    )
+
+
+def check_no_public_rules_exposure(
+    workflows: dict[Path, dict[str, Any]],
+) -> str:
+    if os.path.lexists(RULES_IMAGE_WORKFLOW):
+        raise AssertionError(
+            ".github/workflows/rules-image.yml must not exist in the public repository; "
+            "rules build and publication belong in the private repository"
+        )
+
+    for path, workflow in workflows.items():
+        relative = path.relative_to(ROOT)
+        relative_text = str(relative).replace("\\", "/").lower()
+        if path == RULES_IMAGE_WORKFLOW or path.name == "rules-image.yml":
+            raise AssertionError(
+                f"{relative} is not allowed in the public repository; use the private rules repository"
+            )
+        serialized = json.dumps(workflow, sort_keys=True).lower()
+        for token in PUBLIC_RULES_EXPOSURE_TOKENS:
+            if token in serialized or token in relative_text:
+                raise AssertionError(
+                    f"{relative} contains forbidden public rules exposure token {token!r}"
+                )
+        if _permissions_request_package_write(workflow.get("permissions")):
+            raise AssertionError(
+                f"{relative} must not request packages:write in the public repository"
+            )
+        jobs = workflow.get("jobs", {})
+        if not isinstance(jobs, dict):
+            raise AssertionError(f"{relative} jobs must be a mapping")
+        for job_name, job in jobs.items():
+            if not isinstance(job, dict):
+                continue
+            if _permissions_request_package_write(job.get("permissions")):
+                raise AssertionError(
+                    f"{relative}:{job_name} must not request packages:write in the public repository"
+                )
+
+    return (
+        "no public rules download, build, artifact upload, registry publish, or "
+        "packages:write workflow exists"
+    )
+
+
+def check_no_tracked_rules_payload() -> str:
+    tracked = _git("ls-files").splitlines()
+    offenders = sorted(
+        path for path in tracked if _is_tracked_rules_payload_path(path)
+    )
+    if offenders:
+        raise AssertionError(
+            "public repository must not track rule payloads or source download helpers: "
+            + ", ".join(offenders)
+        )
+    return "no tracked rule payload, ruleset directory, or public source download helper"
 
 
 def check_triggers(workflow: dict[str, Any]) -> str:
@@ -1657,8 +1794,11 @@ def main() -> int:
             record(name, partial(check, workflow))
     if workflows is None:
         record("no-fake-build-release", _fail_unparsed_workflow)
+        record("public-rules-exposure", _fail_unparsed_workflow)
     else:
         record("no-fake-build-release", partial(check_no_fake_build_release, workflows))
+        record("public-rules-exposure", partial(check_no_public_rules_exposure, workflows))
+    record("no-tracked-rules-payload", check_no_tracked_rules_payload)
 
     record("capture-contract", check_capture_contract)
     record("suricata-static-gate", check_suricata_static_gate)

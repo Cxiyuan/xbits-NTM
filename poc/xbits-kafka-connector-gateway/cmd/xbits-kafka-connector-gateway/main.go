@@ -65,6 +65,7 @@ type Config struct {
 	SocketDir               string                   `json:"socket_dir"`
 	ReadyRoot               string                   `json:"ready_root"`
 	CheckpointRoot          string                   `json:"checkpoint_root"`
+	EpochHighWaterRoot      string                   `json:"epoch_high_water_root,omitempty"`
 	StatusDir               string                   `json:"status_dir,omitempty"`
 	SuricataEVETypes        []string                 `json:"suricata_eve_types,omitempty"`
 	RequireTmpfs            bool                     `json:"require_tmpfs"`
@@ -158,6 +159,7 @@ func DefaultConfig() Config {
 		SocketDir:               "/run/xbits/sockets",
 		ReadyRoot:               "/run/xbits",
 		CheckpointRoot:          "/run/xbits",
+		EpochHighWaterRoot:      scope.DefaultHighWaterRoot,
 		StatusDir:               "/run/xbits/status",
 		SuricataEVETypes:        append([]string(nil), routing.SuricataEVENonAlertTypes...),
 		RequireTmpfs:            true,
@@ -202,6 +204,13 @@ func (c *Config) Validate() error {
 	}
 	if c.StatusDir == "" {
 		c.StatusDir = "/run/xbits/status"
+	}
+	if c.EpochHighWaterRoot == "" {
+		c.EpochHighWaterRoot = scope.DefaultHighWaterRoot
+	}
+	if c.RequireTmpfs && (c.EpochHighWaterRoot == c.CheckpointRoot ||
+		pathWithin(c.CheckpointRoot, c.EpochHighWaterRoot) || pathWithin(c.ReadyRoot, c.EpochHighWaterRoot)) {
+		return fmt.Errorf("epoch_high_water_root %q must be outside tmpfs checkpoint/ready roots", c.EpochHighWaterRoot)
 	}
 	if c.InitialEpoch < 1 {
 		return errors.New("initial_epoch must be >= 1")
@@ -482,7 +491,7 @@ func newGateway(cfg Config) (*gateway, error) {
 	if err != nil {
 		return nil, err
 	}
-	scopes, err := scope.NewManager(cfg.CheckpointRoot, cfg.RequireTmpfs)
+	scopes, err := scope.NewManagerWithHighWater(cfg.CheckpointRoot, cfg.RequireTmpfs, cfg.EpochHighWaterRoot)
 	if err != nil {
 		return nil, err
 	}

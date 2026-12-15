@@ -22,6 +22,21 @@ import (
 	"github.com/Cxiyuan/xbits-NTM/poc/xbits-kafka-connector-gateway/internal/sideband"
 )
 
+func testHighWaterRoot(t *testing.T) string {
+	t.Helper()
+	// Keep unit tests off slow shared disk fsync while still exercising the
+	// real 0700/0600 persistent high-water implementation (scope tests cover
+	// the on-disk permission/rollback/fail-closed paths directly).
+	if dir, err := os.MkdirTemp("/dev/shm", "xbits-epoch-highwater-"); err == nil {
+		if scope.CheckTmpfs(dir) == nil {
+			t.Cleanup(func() { _ = os.RemoveAll(dir) })
+			return filepath.Join(dir, "epoch-highwater")
+		}
+		_ = os.RemoveAll(dir)
+	}
+	return filepath.Join(t.TempDir(), "epoch-highwater")
+}
+
 func testConfig(t *testing.T) Config {
 	t.Helper()
 	root := t.TempDir()
@@ -31,6 +46,7 @@ func testConfig(t *testing.T) Config {
 	cfg.SocketDir = filepath.Join(root, "sockets")
 	cfg.ReadyRoot = root
 	cfg.CheckpointRoot = root
+	cfg.EpochHighWaterRoot = testHighWaterRoot(t)
 	cfg.RequireTmpfs = false
 	cfg.SidebandSocket = filepath.Join(root, "sideband", "capture-attest.sock")
 	cfg.SidebandUID = 2001
