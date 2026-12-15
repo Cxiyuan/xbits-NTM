@@ -65,6 +65,23 @@ type Compiled struct {
 	rules []compiledRule
 }
 
+// ValidationError is a structured semantic filter validation failure. A
+// rule-level failure carries the 0-based RuleIndex and the rule field name;
+// spec-level failures leave RuleIndex nil. Message keeps the historical
+// human-readable error text and is never replaced by the structured locator.
+type ValidationError struct {
+	RuleIndex *int
+	Field     string
+	Message   string
+}
+
+func (e *ValidationError) Error() string { return e.Message }
+
+func ruleValidationError(index int, field, message string) error {
+	i := index
+	return &ValidationError{RuleIndex: &i, Field: field, Message: message}
+}
+
 type canonicalSpec struct {
 	Interface string          `json:"interface,omitempty"`
 	Rules     []canonicalRule `json:"rules"`
@@ -124,10 +141,10 @@ var protocolOrder = map[string]int{
 // canonical semantics; it is stable across equivalent input ordering.
 func Compile(spec Spec) (*Compiled, error) {
 	if len(spec.Rules) == 0 {
-		return nil, errors.New("filter must contain at least one rule")
+		return nil, &ValidationError{Field: "rules", Message: "filter must contain at least one rule"}
 	}
 	if spec.Interface != strings.TrimSpace(spec.Interface) {
-		return nil, errors.New("interface must not contain leading or trailing whitespace")
+		return nil, &ValidationError{Field: "interface", Message: "interface must not contain leading or trailing whitespace"}
 	}
 
 	canonical := canonicalSpec{Interface: strings.TrimSpace(spec.Interface), Rules: make([]canonicalRule, 0, len(spec.Rules))}
@@ -163,31 +180,31 @@ func compileRule(index int, input Rule) (compiledRule, canonicalRule, error) {
 		direction = DirectionForward
 	}
 	if direction != DirectionForward && direction != DirectionBidirectional {
-		return compiledRule{}, canonicalRule{}, fmt.Errorf("%s.direction must be %q or %q", prefix, DirectionForward, DirectionBidirectional)
+		return compiledRule{}, canonicalRule{}, ruleValidationError(index, "direction", fmt.Sprintf("%s.direction must be %q or %q", prefix, DirectionForward, DirectionBidirectional))
 	}
 	if input.AnyEndpoint && direction == DirectionBidirectional {
-		return compiledRule{}, canonicalRule{}, fmt.Errorf("%s cannot combine any_endpoint with bidirectional direction", prefix)
+		return compiledRule{}, canonicalRule{}, ruleValidationError(index, "any_endpoint", fmt.Sprintf("%s cannot combine any_endpoint with bidirectional direction", prefix))
 	}
 
 	protocols, err := canonicalProtocols(input.Protocols)
 	if err != nil {
-		return compiledRule{}, canonicalRule{}, fmt.Errorf("%s.protocols: %w", prefix, err)
+		return compiledRule{}, canonicalRule{}, ruleValidationError(index, "protocols", fmt.Sprintf("%s.protocols: %s", prefix, err.Error()))
 	}
 	srcCIDRs, srcPrefixes, err := canonicalCIDRs(input.SrcCIDRs)
 	if err != nil {
-		return compiledRule{}, canonicalRule{}, fmt.Errorf("%s.src_cidrs: %w", prefix, err)
+		return compiledRule{}, canonicalRule{}, ruleValidationError(index, "src_cidrs", fmt.Sprintf("%s.src_cidrs: %s", prefix, err.Error()))
 	}
 	dstCIDRs, dstPrefixes, err := canonicalCIDRs(input.DstCIDRs)
 	if err != nil {
-		return compiledRule{}, canonicalRule{}, fmt.Errorf("%s.dst_cidrs: %w", prefix, err)
+		return compiledRule{}, canonicalRule{}, ruleValidationError(index, "dst_cidrs", fmt.Sprintf("%s.dst_cidrs: %s", prefix, err.Error()))
 	}
 	srcPorts, srcRanges, err := canonicalPorts(input.SrcPorts)
 	if err != nil {
-		return compiledRule{}, canonicalRule{}, fmt.Errorf("%s.src_ports: %w", prefix, err)
+		return compiledRule{}, canonicalRule{}, ruleValidationError(index, "src_ports", fmt.Sprintf("%s.src_ports: %s", prefix, err.Error()))
 	}
 	dstPorts, dstRanges, err := canonicalPorts(input.DstPorts)
 	if err != nil {
-		return compiledRule{}, canonicalRule{}, fmt.Errorf("%s.dst_ports: %w", prefix, err)
+		return compiledRule{}, canonicalRule{}, ruleValidationError(index, "dst_ports", fmt.Sprintf("%s.dst_ports: %s", prefix, err.Error()))
 	}
 
 	protocolSet := make(map[string]struct{}, len(protocols))

@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 	"os"
 	"path/filepath"
@@ -1058,5 +1059,79 @@ func TestMissingFramesInvariants(t *testing.T) {
 		if feed.MissingFrames < feed.MissingSeq {
 			t.Fatalf("feed %s missing_frames=%d < missing_seq=%d", feed.FeedID, feed.MissingFrames, feed.MissingSeq)
 		}
+	}
+}
+
+func TestRecordingStatusArtifactShapeNeverExposesFilesystemPath(t *testing.T) {
+	now := time.Date(2026, 12, 15, 0, 0, 0, 0, time.UTC)
+	sha := strings.Repeat("a", 64)
+	completed := recordingStatusFrom(recording.Snapshot{
+		ID:        "rec-1",
+		State:     recording.StateCompleted,
+		Revision:  3,
+		UpdatedAt: now,
+		Path:      "/var/lib/xbits/recordings/rec-1.pcapng",
+		Bytes:     4096,
+		Packets:   128,
+		Manifest: &recording.Manifest{
+			RecordingID: "rec-1",
+			Artifact:    "rec-1.pcapng",
+			Format:      "pcapng",
+			Bytes:       4096,
+			Packets:     128,
+			FirstPacket: now,
+			LastPacket:  now,
+			Checksum:    recording.Checksum{Algorithm: "sha256", Value: sha},
+			Complete:    true,
+		},
+	})
+	raw, err := json.Marshal(completed)
+	if err != nil {
+		t.Fatalf("marshal completed: %v", err)
+	}
+	var payload map[string]any
+	if err := json.Unmarshal(raw, &payload); err != nil {
+		t.Fatalf("decode completed: %v", err)
+	}
+	artifact, ok := payload["artifact"].(map[string]any)
+	if !ok {
+		t.Fatalf("completed artifact = %#v, want object", payload["artifact"])
+	}
+	if artifact["available"] != true || artifact["size_bytes"] != float64(4096) || artifact["sha256"] != sha || artifact["remote_state"] != "NOT_CONFIGURED" {
+		t.Fatalf("completed artifact = %#v", artifact)
+	}
+	for _, forbidden := range []string{"path", "bytes", "packets"} {
+		if _, exists := artifact[forbidden]; exists {
+			t.Fatalf("artifact leaks legacy field %q: %s", forbidden, raw)
+		}
+	}
+	if strings.Contains(string(raw), "/var/lib/xbits") {
+		t.Fatalf("recording JSON exposes filesystem path: %s", raw)
+	}
+
+	active := recordingStatusFrom(recording.Snapshot{
+		ID:        "rec-2",
+		State:     recording.StateActive,
+		Revision:  2,
+		UpdatedAt: now,
+		Path:      "/var/lib/xbits/recordings/rec-2.pcapng",
+	})
+	rawActive, err := json.Marshal(active)
+	if err != nil {
+		t.Fatalf("marshal active: %v", err)
+	}
+	var activePayload map[string]any
+	if err := json.Unmarshal(rawActive, &activePayload); err != nil {
+		t.Fatalf("decode active: %v", err)
+	}
+	activeArtifact, ok := activePayload["artifact"].(map[string]any)
+	if !ok {
+		t.Fatalf("active artifact = %#v, want object", activePayload["artifact"])
+	}
+	if activeArtifact["available"] != false || activeArtifact["size_bytes"] != nil || activeArtifact["sha256"] != nil || activeArtifact["remote_state"] != "NOT_CONFIGURED" {
+		t.Fatalf("active artifact must not fabricate size/sha: %#v", activeArtifact)
+	}
+	if _, exists := activeArtifact["path"]; exists || strings.Contains(string(rawActive), "/var/lib/xbits") {
+		t.Fatalf("active recording JSON exposes filesystem path: %s", rawActive)
 	}
 }

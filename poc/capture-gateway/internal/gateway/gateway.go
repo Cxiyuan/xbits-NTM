@@ -245,11 +245,14 @@ type RecordingStatus struct {
 	Error     string               `json:"error,omitempty"`
 }
 
-// LocalArtifactStatus describes the on-disk pcapng produced by a recording.
+// LocalArtifactStatus is the contract view of the local recording artifact.
+// The filesystem path is deliberately never serialized: callers retrieve the
+// artifact through the single-use download ticket endpoint.
 type LocalArtifactStatus struct {
-	Path    string `json:"path"`
-	Bytes   uint64 `json:"bytes"`
-	Packets uint64 `json:"packets"`
+	Available   bool    `json:"available"`
+	SizeBytes   *uint64 `json:"size_bytes"`
+	SHA256      *string `json:"sha256"`
+	RemoteState string  `json:"remote_state"`
 }
 
 type SourceCapability struct {
@@ -1031,11 +1034,18 @@ func recordingStatusFrom(item recording.Snapshot) RecordingStatus {
 		status.Manifest = &manifest
 	}
 	if item.Path != "" {
-		status.Artifact = &LocalArtifactStatus{
-			Path:    item.Path,
-			Bytes:   item.Bytes,
-			Packets: item.Packets,
+		artifact := &LocalArtifactStatus{
+			Available:   item.Manifest != nil && item.Manifest.Complete,
+			RemoteState: "NOT_CONFIGURED",
 		}
+		if item.Manifest != nil {
+			size := item.Manifest.Bytes
+			artifact.SizeBytes = &size
+			if checksum := item.Manifest.Checksum.Value; checksum != "" {
+				artifact.SHA256 = &checksum
+			}
+		}
+		status.Artifact = artifact
 	}
 	return status
 }

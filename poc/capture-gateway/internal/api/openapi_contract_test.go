@@ -188,3 +188,85 @@ func TestMetricsCaptureCarriesEveryContractField(t *testing.T) {
 	t.Logf("metrics capture carries all %d required fields (null allowed): filtered_out=%s expected_advanced_by_filter=%s missing_frames=%s",
 		len(required), payload.Capture["filtered_out"], payload.Capture["expected_advanced_by_filter"], payload.Capture["missing_frames"])
 }
+
+// TestRecordingStatusCarriesContractArtifactFields proves the runtime
+// recording status emits the LocalArtifactStatus fields required by OpenAPI
+// and never leaks the filesystem path.
+func TestRecordingStatusCarriesContractArtifactFields(t *testing.T) {
+	required := openapiRequiredFields(t, "LocalArtifactStatus")
+	for _, wanted := range []string{"available", "size_bytes", "sha256", "remote_state"} {
+		found := false
+		for _, field := range required {
+			if field == wanted {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Fatalf("openapi LocalArtifactStatus.required is missing %q: %v", wanted, required)
+		}
+	}
+
+	cfg := config.Default()
+	cfg.Recording.Directory = filepath.Join(t.TempDir(), "recordings")
+	service, err := gateway.New(gateway.Options{Config: cfg, SourceMode: config.SourceMock})
+	if err != nil {
+		t.Fatalf("gateway: %v", err)
+	}
+	server := New(service, "test-token")
+	body := `{"filter":{"rules":[{"protocols":["udp"]}]},"limits":{"mode":"triggered","trigger":"contract","duration_seconds":30,"ttl_seconds":60}}`
+	start := httptest.NewRequest(http.MethodPost, "/v1/recordings", strings.NewReader(body))
+	start.Header.Set("Authorization", "Bearer test-token")
+	start.Header.Set("Idempotency-Key", "contract-recording-start")
+	startResponse := httptestRecorder(server, start)
+	if startResponse.Code != http.StatusAccepted {
+		t.Fatalf("start status = %d body=%s", startResponse.Code, startResponse.Body.String())
+	}
+	var started struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(startResponse.Body.Bytes(), &started); err != nil {
+		t.Fatalf("decode start: %v", err)
+	}
+	if started.ID == "" {
+		t.Fatalf("start response missing id: %s", startResponse.Body.String())
+	}
+
+	get := httptest.NewRequest(http.MethodGet, "/v1/recordings/"+started.ID, nil)
+	get.Header.Set("Authorization", "Bearer test-token")
+	getResponse := httptestRecorder(server, get)
+	if getResponse.Code != http.StatusOK {
+		t.Fatalf("get status = %d body=%s", getResponse.Code, getResponse.Body.String())
+	}
+	var payload map[string]any
+	if err := json.Unmarshal(getResponse.Body.Bytes(), &payload); err != nil {
+		t.Fatalf("decode recording: %v", err)
+	}
+	artifact, ok := payload["artifact"].(map[string]any)
+	if !ok {
+		t.Fatalf("recording artifact missing or not an object: %s", getResponse.Body.String())
+	}
+	for _, field := range required {
+		if _, exists := artifact[field]; !exists {
+			t.Fatalf("artifact is missing required field %q: %s", field, getResponse.Body.String())
+		}
+	}
+	if _, leaked := artifact["path"]; leaked {
+		t.Fatalf("artifact must not expose filesystem path: %s", getResponse.Body.String())
+	}
+	if _, leaked := artifact["bytes"]; leaked {
+		t.Fatalf("artifact must not expose legacy bytes field: %s", getResponse.Body.String())
+	}
+	if _, leaked := artifact["packets"]; leaked {
+		t.Fatalf("artifact must not expose legacy packets field: %s", getResponse.Body.String())
+	}
+	if _, emitted := payload["upload"]; emitted {
+		t.Fatalf("0.3.x recording status must not emit upload: %s", getResponse.Body.String())
+	}
+	if artifact["remote_state"] != "NOT_CONFIGURED" {
+		t.Fatalf("remote_state = %#v, want NOT_CONFIGURED", artifact["remote_state"])
+	}
+	if artifact["available"] != false || artifact["size_bytes"] != nil || artifact["sha256"] != nil {
+		t.Fatalf("active recording artifact must be honest about unknown values: %s", getResponse.Body.String())
+	}
+}
