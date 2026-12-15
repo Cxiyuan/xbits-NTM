@@ -1,9 +1,9 @@
 {
   "schema_version": 1,
-  "contract_version": "0.3.3",
-  "head_sha": "5ac8dd0834726a2ed517346b07e2d72e828e3744",
-  "openapi_sha256": "7e43002e893b4225b58e03443225289324cf39aaa3a771782623528320c828b4",
-  "openapi_source": "contracts/openapi-v0.3.3.yaml",
+  "contract_version": "0.3.5",
+  "head_sha": "7a5925d020be350344cae5fe20f6ad6fdc61867a",
+  "openapi_sha256": "98fa23c09bd56b093f20adbdc8e929213089e6528ca2261b855be0e1e4142ace",
+  "openapi_source": "contracts/openapi-v0.3.5.yaml",
   "artifact_name_template": "capture-gateway-ui-fixtures-${contract_version}-${head_sha}",
   "source_path": "poc/capture-gateway/harness/ui",
   "scenario_manifest": "scenarios.v1.json",
@@ -109,6 +109,21 @@
         {
           "endpoint": "GET /v1/metrics",
           "path": "capture.recorder_drops",
+          "value": 0
+        },
+        {
+          "endpoint": "GET /v1/metrics",
+          "path": "capture.filtered_out",
+          "value": 0
+        },
+        {
+          "endpoint": "GET /v1/metrics",
+          "path": "capture.expected_advanced_by_filter",
+          "value": 0
+        },
+        {
+          "endpoint": "GET /v1/metrics",
+          "path": "capture.missing_frames",
           "value": 0
         },
         {
@@ -427,6 +442,9 @@
           "metrics.capture.ring_drops",
           "metrics.capture.feed_queue_drops",
           "metrics.capture.recorder_drops",
+          "metrics.capture.filtered_out",
+          "metrics.capture.expected_advanced_by_filter",
+          "metrics.capture.missing_frames",
           "metrics.capture.missing_seq",
           "metrics.capture.dup_seq",
           "metrics.capture.truncated_by_snaplen",
@@ -582,6 +600,9 @@
           "capture.ring_drops",
           "capture.feed_queue_drops",
           "capture.recorder_drops",
+          "capture.filtered_out",
+          "capture.expected_advanced_by_filter",
+          "capture.missing_frames",
           "capture.missing_seq",
           "capture.dup_seq",
           "capture.truncated_by_snaplen",
@@ -1319,7 +1340,7 @@
       "negative_condition": null,
       "expected_ui": [
         "GAPS_DETECTED is first-class visible on overview and metrics pages",
-        "missing_seq, dup_seq, ring_drops, feed_queue_drops and per-feed gap_count evidence are visible",
+        "missing_seq, missing_frames, dup_seq, ring_drops, feed_queue_drops and per-feed gap_count evidence are visible",
         "mismatch reconciliation evidence is visible",
         "gap state is not hidden in tooltip or logs only"
       ],
@@ -1394,6 +1415,11 @@
           "endpoint": "GET /v1/metrics",
           "path": "capture.recorder_drops",
           "value": 1
+        },
+        {
+          "endpoint": "GET /v1/metrics",
+          "path": "capture.missing_frames",
+          "value": 20
         },
         {
           "endpoint": "GET /v1/metrics",
@@ -1515,7 +1541,8 @@
         "recorder_drops": 1,
         "per_feed_gap_count": 2,
         "reconciliation_state": "mismatch",
-        "unexplained": 4
+        "unexplained": 4,
+        "missing_frames": 20
       }
     },
     "EMPTY": {

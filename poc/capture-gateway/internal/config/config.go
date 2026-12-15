@@ -61,6 +61,7 @@ type Config struct {
 	Recording      RecordingConfig           `json:"recording"`
 	Limits         LimitsConfig              `json:"limits"`
 	Management     ManagementConfig          `json:"management"`
+	Suppression    SuppressionConfig         `json:"suppression"`
 }
 
 type CaptureConfig struct {
@@ -111,6 +112,38 @@ type LimitsConfig struct {
 type ManagementConfig struct {
 	Listen       string `json:"listen"`
 	AuthTokenEnv string `json:"auth_token_env"`
+}
+
+// SuppressionConfig configures the r3 S1 independent mTLS control server
+// (POST /v1/suppressions, GET /v1/suppressions/status) and its local safety
+// controls. It is disabled by default.
+type SuppressionConfig struct {
+	Enabled                       bool                   `json:"enabled"`
+	Listen                        string                 `json:"listen"`
+	CertFile                      string                 `json:"cert_file"`
+	KeyFile                       string                 `json:"key_file"`
+	ClientCAFile                  string                 `json:"client_ca_file"`
+	ProbeID                       string                 `json:"probe_id"`
+	Iface                         string                 `json:"iface"`
+	RulesetSnapshotFile           string                 `json:"ruleset_snapshot_file"`
+	MaxEntries                    int                    `json:"max_entries"`
+	ClockSkewSeconds              int                    `json:"clock_skew_seconds"`
+	InitialEpoch                  int64                  `json:"initial_epoch"`
+	AuditQueueCapacity            int                    `json:"audit_queue_capacity"`
+	LocalOverrideFile             string                 `json:"local_override_file,omitempty"`
+	LocalOverrideHeartbeatSeconds int                    `json:"local_override_heartbeat_seconds,omitempty"`
+	Keys                          []SuppressionKeyConfig `json:"keys"`
+}
+
+// SuppressionKeyConfig binds a signing key_id and its status to a named mTLS
+// client certificate (SHA-256 fingerprint or exact CommonName). The command
+// key_id must be active and bound to the authenticated client certificate.
+type SuppressionKeyConfig struct {
+	KeyID            string `json:"key_id"`
+	Status           string `json:"status"`
+	PublicKeyFile    string `json:"public_key_file"`
+	ClientCertSHA256 string `json:"client_cert_sha256,omitempty"`
+	ClientSubject    string `json:"client_subject,omitempty"`
 }
 
 // Default is the P0 configuration table. The three engine entries are the
@@ -170,6 +203,14 @@ func Default() Config {
 		Management: ManagementConfig{
 			Listen:       "127.0.0.1:8081",
 			AuthTokenEnv: "CAPTURE_GATEWAY_AUTH_TOKEN",
+		},
+		Suppression: SuppressionConfig{
+			Enabled:            false,
+			Listen:             "127.0.0.1:8443",
+			MaxEntries:         4096,
+			ClockSkewSeconds:   5,
+			InitialEpoch:       1,
+			AuditQueueCapacity: 1024,
 		},
 	}
 }
@@ -326,6 +367,7 @@ func (c Config) Validate() error {
 	if strings.TrimSpace(c.Management.AuthTokenEnv) == "" {
 		problems = append(problems, errors.New("management.auth_token_env is required"))
 	}
+	problems = append(problems, c.Suppression.validate()...)
 
 	return errors.Join(problems...)
 }
@@ -622,4 +664,73 @@ func WriteApplied(stateDir string, applied AppliedConfig) error {
 		return fmt.Errorf("replace applied config: %w", err)
 	}
 	return nil
+}
+
+func (c SuppressionConfig) validate() []error {
+	if !c.Enabled {
+		return nil
+	}
+	var problems []error
+	for name, value := range map[string]string{
+		"suppression.listen": c.Listen, "suppression.cert_file": c.CertFile,
+		"suppression.key_file": c.KeyFile, "suppression.client_ca_file": c.ClientCAFile,
+		"suppression.probe_id": c.ProbeID, "suppression.iface": c.Iface,
+		"suppression.ruleset_snapshot_file": c.RulesetSnapshotFile,
+	} {
+		if strings.TrimSpace(value) == "" {
+			problems = append(problems, fmt.Errorf("%s is required when suppression.enabled", name))
+		}
+	}
+	if c.MaxEntries < 1 || c.MaxEntries > 4096 {
+		problems = append(problems, errors.New("suppression.max_entries must be between 1 and 4096"))
+	}
+	if c.ClockSkewSeconds < 0 || c.ClockSkewSeconds > 5 {
+		problems = append(problems, errors.New("suppression.clock_skew_seconds must be between 0 and 5"))
+	}
+	if c.InitialEpoch < 1 {
+		problems = append(problems, errors.New("suppression.initial_epoch must be >= 1"))
+	}
+	if c.AuditQueueCapacity < 1 {
+		problems = append(problems, errors.New("suppression.audit_queue_capacity must be >= 1"))
+	}
+	if c.LocalOverrideHeartbeatSeconds < 0 {
+		problems = append(problems, errors.New("suppression.local_override_heartbeat_seconds must be >= 0"))
+	}
+	if len(c.Keys) == 0 {
+		problems = append(problems, errors.New("suppression.keys must contain at least one key"))
+	}
+	seen := make(map[string]struct{}, len(c.Keys))
+	activeBound := 0
+	for index, key := range c.Keys {
+		prefix := fmt.Sprintf("suppression.keys[%d]", index)
+		if strings.TrimSpace(key.KeyID) == "" {
+			problems = append(problems, fmt.Errorf("%s.key_id is required", prefix))
+		} else if _, exists := seen[key.KeyID]; exists {
+			problems = append(problems, fmt.Errorf("%s.key_id %q is duplicated", prefix, key.KeyID))
+		} else {
+			seen[key.KeyID] = struct{}{}
+		}
+		switch key.Status {
+		case "active", "revoked":
+		default:
+			problems = append(problems, fmt.Errorf("%s.status must be active or revoked", prefix))
+		}
+		if strings.TrimSpace(key.PublicKeyFile) == "" {
+			problems = append(problems, fmt.Errorf("%s.public_key_file is required", prefix))
+		}
+		if key.Status == "active" {
+			if strings.TrimSpace(key.ClientCertSHA256) == "" && strings.TrimSpace(key.ClientSubject) == "" {
+				problems = append(problems, fmt.Errorf("%s active key requires client_cert_sha256 or client_subject binding", prefix))
+			} else {
+				activeBound++
+			}
+		}
+		if key.ClientCertSHA256 != "" && len(key.ClientCertSHA256) != 64 {
+			problems = append(problems, fmt.Errorf("%s.client_cert_sha256 must be 64 hex chars", prefix))
+		}
+	}
+	if len(c.Keys) > 0 && activeBound == 0 {
+		problems = append(problems, errors.New("suppression.keys must include at least one active client-bound key"))
+	}
+	return problems
 }

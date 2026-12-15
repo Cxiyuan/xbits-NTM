@@ -1,0 +1,65 @@
+{
+  "schema": "xbits.suricata-rules-source-baseline/v1",
+  "ruleset_version": "et-open-2026-12-11-threat-pool-v1",
+  "source": {
+    "provider": "Emerging Threats Open",
+    "release_date": "2026-12-11",
+    "official_release_time_utc": "2026-12-11T21:30:17Z",
+    "source_url": "https://rules.emergingthreats.net/open/suricata-8.0.8/emerging.rules.tar.gz",
+    "tarball_sha256": "85526cefc252b3d0739e7113522b7edcf57d52257dc884e2dba4a2eb6d4a6ef2",
+    "tarball_bytes": 5695594
+  },
+  "policy": {
+    "policy_id": "et-open-threat-pool-exclusions-v1",
+    "policy_version": 1,
+    "file": "exclusion-policy-v1.json",
+    "sha256": "b5ac37fbc5244477eefe6820c869b4f9d99e24c3fae182d45114637225a699cf"
+  },
+  "license": {
+    "scope": "ET Open BSD SID range 2,000,000-2,799,999 only; internal self-use; carry LICENSE and BSD-License.txt verbatim",
+    "license_gate": "closed_by_owner_decision",
+    "license_gate_decision_date": "2026-12-14",
+    "min_sid": 2000000,
+    "max_sid": 2799999,
+    "files": [
+      {
+        "source_member": "rules/LICENSE",
+        "output_path": "license/LICENSE",
+        "sha256": "03ecce62500a3fbc131dc41b99b3e69632101542e3fc9a303698ef8578c4d4b3",
+        "bytes": 2243
+      },
+      {
+        "source_member": "rules/BSD-License.txt",
+        "output_path": "license/BSD-License.txt",
+        "sha256": "2fba5e256c061fd24855c2a46d2ecf9f4eed7869cdf3b5a22d53fc26578ae906",
+        "bytes": 1673
+      }
+    ]
+  },
+  "classification_config": {
+    "source_member": "rules/classification.config",
+    "output_path": "config/classification.config",
+    "sha256": "94d360a6a9b47e4d5658b1bf9050407fff8317f47c295c8a801dbc3ecc982bad",
+    "bytes": 3245
+  },
+  "expected": {
+    "rule_files": 54,
+    "active_rules": 53220,
+    "unique_sids": 53220,
+    "excluded_rules": 6126,
+    "included_rules": 47094,
+    "event_types": 37,
+    "exclusion_counts": {
+      "ET INFO": 4552,
+      "ET HUNTING": 1437,
+      "chat": 54,
+      "games": 23,
+      "current events": 60
+    },
+    "five_percent_cap": {
+      "denominator_fixed": 53220,
+      "absolute_cap": 2661,
+      "separate_denominator": 47094
+    }
+  }
+}

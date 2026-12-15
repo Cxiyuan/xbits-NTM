@@ -17,6 +17,7 @@ import (
 	"github.com/Cxiyuan/xbits-NTM/poc/capture-gateway/internal/api"
 	"github.com/Cxiyuan/xbits-NTM/poc/capture-gateway/internal/config"
 	"github.com/Cxiyuan/xbits-NTM/poc/capture-gateway/internal/gateway"
+	"github.com/Cxiyuan/xbits-NTM/poc/capture-gateway/internal/suppress"
 )
 
 var (
@@ -86,6 +87,14 @@ func run() error {
 	if err := cfg.Validate(); err != nil {
 		return err
 	}
+	var suppressionTable *suppress.Table
+	if cfg.Suppression.Enabled {
+		table, _, err := suppress.RuntimeFromConfig(cfg.Suppression)
+		if err != nil {
+			return fmt.Errorf("initialize S1 suppression runtime: %w", err)
+		}
+		suppressionTable = table
+	}
 
 	token := os.Getenv(cfg.Management.AuthTokenEnv)
 	if token == "" && !isLoopbackListen(cfg.Management.Listen) {
@@ -97,14 +106,15 @@ func run() error {
 		mode = cfg.Capture.Backend
 	}
 	service, err := gateway.New(gateway.Options{
-		Config:        cfg,
-		SourceMode:    mode,
-		Profile:       *fanoutProfile,
-		MockPPS:       cfg.Capture.MockPPS,
-		MockFrameSize: cfg.Capture.MockFrameSize,
-		StateDir:      *stateDir,
-		Version:       version,
-		Commit:        commit,
+		Config:           cfg,
+		SourceMode:       mode,
+		Profile:          *fanoutProfile,
+		MockPPS:          cfg.Capture.MockPPS,
+		MockFrameSize:    cfg.Capture.MockFrameSize,
+		StateDir:         *stateDir,
+		Version:          version,
+		Commit:           commit,
+		SuppressionTable: suppressionTable,
 	})
 	if err != nil {
 		return err
@@ -116,6 +126,28 @@ func run() error {
 		return err
 	}
 	defer service.Stop()
+
+	var suppressionServer *suppress.Server
+	if cfg.Suppression.Enabled {
+		server, err := suppress.ServerFromConfig(cfg.Suppression, suppressionTable, nil, service.EvidenceMetrics)
+		if err != nil {
+			return fmt.Errorf("initialize S1 suppression control server: %w", err)
+		}
+		address, err := server.Start(rootContext)
+		if err != nil {
+			return fmt.Errorf("start S1 suppression control server: %w", err)
+		}
+		suppressionServer = server
+		logger.Info("suppression control server started",
+			"listen", address.String(), "probe_id", cfg.Suppression.ProbeID, "iface", cfg.Suppression.Iface)
+		defer func() {
+			shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer shutdownCancel()
+			if err := suppressionServer.Shutdown(shutdownCtx); err != nil {
+				logger.Error("suppression control server shutdown failed", "error", err)
+			}
+		}()
+	}
 
 	reloadSignals := make(chan os.Signal, 1)
 	signal.Notify(reloadSignals, syscall.SIGHUP)

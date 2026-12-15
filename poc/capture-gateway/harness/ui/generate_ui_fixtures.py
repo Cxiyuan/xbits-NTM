@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Generate deterministic tester-owned UI contract fixtures for v0.3.3.
+"""Generate deterministic tester-owned UI contract fixtures for the frozen contract.
 
 The source of truth is the frozen scenario manifest (scenarios.v1.json) plus
-the byte-pinned v0.3.3 OpenAPI document stored beside this script.  Every
-response payload is derived from the frozen v0.3.3 schema shape and validated
-against that schema by verify_ui_fixtures.py before upload.
+the byte-pinned OpenAPI document stored beside this script.  Every response
+payload is derived from the frozen schema shape and validated against that
+schema by verify_ui_fixtures.py before upload.
 
 The generated artifact is deterministic: it contains no wall-clock values,
 random identifiers, absolute local paths or environment-dependent ordering.
@@ -27,13 +27,13 @@ import yaml
 GENERATOR_NAME = "capture-gateway-ui-fixtures-generator"
 DEFAULT_GENERATOR_VERSION = "1.0.0"
 
-# v0.3.3 defaults.  Every binding field is overridable by CLI argument or CI
-# workflow input so the same generator/scenario source can be re-run for a
-# frozen 0.3.5 (or later) head without editing constants.
-DEFAULT_CONTRACT_VERSION = "0.3.3"
-DEFAULT_HEAD_SHA = "5ac8dd0834726a2ed517346b07e2d72e828e3744"
+# Frozen 0.3.5 defaults.  Every binding field is overridable by CLI argument or
+# CI workflow input so the same generator/scenario source can be re-run for a
+# later frozen head without editing constants.
+DEFAULT_CONTRACT_VERSION = "0.3.5"
+DEFAULT_HEAD_SHA = "7a5925d020be350344cae5fe20f6ad6fdc61867a"
 DEFAULT_OPENAPI_SHA256 = (
-    "7e43002e893b4225b58e03443225289324cf39aaa3a771782623528320c828b4"
+    "98fa23c09bd56b093f20adbdc8e929213089e6528ca2261b855be0e1e4142ace"
 )
 DEFAULT_FIXTURE_CASES = [
     "HEALTHY",
@@ -53,7 +53,7 @@ DEFAULT_FIXTURE_CASES = [
 SCRIPT_DIR = Path(__file__).resolve().parent
 REPO_ROOT = SCRIPT_DIR.parents[3]
 SCENARIO_PATH = SCRIPT_DIR / "scenarios.v1.json"
-OPENAPI_PATH = SCRIPT_DIR / "contracts" / "openapi-v0.3.3.yaml"
+OPENAPI_PATH = SCRIPT_DIR / "contracts" / "openapi-v0.3.5.yaml"
 DEFAULT_OUTPUT = REPO_ROOT / "poc-artifacts" / "ui-fixtures"
 
 T0 = "2026-12-15T00:00:00Z"
@@ -506,6 +506,9 @@ def baseline_metrics() -> dict[str, Any]:
             "ring_drops": 0,
             "feed_queue_drops": 0,
             "recorder_drops": 0,
+            "filtered_out": 128,
+            "expected_advanced_by_filter": 128,
+            "missing_frames": 0,
             "missing_seq": 0,
             "dup_seq": 0,
             "truncated_by_snaplen": 0,
@@ -907,7 +910,7 @@ def validate_inputs(
         or scenario.get("generator_version")
         or DEFAULT_GENERATOR_VERSION
     )
-    scenario_openapi_source = scenario.get("openapi_source") or "contracts/openapi-v0.3.3.yaml"
+    scenario_openapi_source = scenario.get("openapi_source") or "contracts/openapi-v0.3.5.yaml"
     resolved_openapi_path = (
         Path(openapi_path).resolve()
         if openapi_path is not None

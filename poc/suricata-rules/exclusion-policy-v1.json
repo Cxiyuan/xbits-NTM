@@ -1,0 +1,38 @@
+{
+  "policy_id": "et-open-threat-pool-exclusions-v1",
+  "policy_version": 1,
+  "snapshot_official_release_time_utc": "2026-12-11T21:30:17Z",
+  "input_scope": "Active rules only. A rule is active when a non-comment line in an extracted *.rules file begins with alert, drop, pass, or reject and contains exactly one sid field. Commented rule lines are not counted.",
+  "required_exclusions": [
+    "ET INFO",
+    "ET HUNTING",
+    "chat",
+    "games",
+    "current events"
+  ],
+  "criteria": [
+    {
+      "category": "ET INFO",
+      "match": "source_file == emerging-info.rules OR message begins with the literal ASCII prefix ET INFO"
+    },
+    {
+      "category": "ET HUNTING",
+      "match": "source_file == emerging-hunting.rules OR message begins with the literal ASCII prefix ET HUNTING"
+    },
+    {
+      "category": "chat",
+      "match": "source_file == emerging-chat.rules"
+    },
+    {
+      "category": "games",
+      "match": "source_file == emerging-games.rules"
+    },
+    {
+      "category": "current events",
+      "match": "source_file == emerging-current_events.rules"
+    }
+  ],
+  "composition": "Exclude a rule when any criterion matches. Evaluate categories in required_exclusions order and record every matching category; category counts are set-unique, so a rule matching two categories is counted once in each category but once in the total exclusion union.",
+  "license_boundary": "A rule in the included threat pool must still pass the separate SID license gate: ET Open BSD range 2,000,000-2,799,999 only; GPLv2 and ETPRO ranges are never included.",
+  "change_control": "A policy change creates a new version and SHA-256. It must be reviewed before a new baseline is built and must never be applied retroactively to an archived snapshot."
+}

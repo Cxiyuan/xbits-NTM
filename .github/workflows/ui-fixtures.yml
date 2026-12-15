@@ -6,19 +6,19 @@ on:
       contract_version:
         description: Frozen contract version for the manifest binding
         required: false
-        default: "0.3.3"
+        default: "0.3.5"
       head_sha:
         description: Frozen contract head SHA for the manifest binding
         required: false
-        default: "5ac8dd0834726a2ed517346b07e2d72e828e3744"
+        default: "7a5925d020be350344cae5fe20f6ad6fdc61867a"
       openapi_sha256:
         description: Expected SHA-256 of the frozen OpenAPI file
         required: false
-        default: "7e43002e893b4225b58e03443225289324cf39aaa3a771782623528320c828b4"
+        default: "98fa23c09bd56b093f20adbdc8e929213089e6528ca2261b855be0e1e4142ace"
       openapi_path:
         description: Path to the frozen OpenAPI copy in the repository
         required: false
-        default: "poc/capture-gateway/harness/ui/contracts/openapi-v0.3.3.yaml"
+        default: "poc/capture-gateway/harness/ui/contracts/openapi-v0.3.5.yaml"
       scenario_path:
         description: Path to the frozen scenario manifest in the repository
         required: false
@@ -26,10 +26,11 @@ on:
       artifact_name:
         description: Exact GitHub Actions artifact name
         required: false
-        default: "capture-gateway-ui-fixtures-0.3.3-5ac8dd0834726a2ed517346b07e2d72e828e3744"
+        default: "capture-gateway-ui-fixtures-0.3.5-7a5925d020be350344cae5fe20f6ad6fdc61867a"
   push:
     branches:
       - feat/ui-fixtures-v0.3.3
+      - feat/ui-fixtures-v0.3.5
 
 permissions:
   contents: read
@@ -46,12 +47,12 @@ jobs:
     permissions:
       contents: read
     env:
-      CONTRACT_VERSION: ${{ github.event.inputs.contract_version || '0.3.3' }}
-      HEAD_SHA: ${{ github.event.inputs.head_sha || '5ac8dd0834726a2ed517346b07e2d72e828e3744' }}
-      OPENAPI_SHA256: ${{ github.event.inputs.openapi_sha256 || '7e43002e893b4225b58e03443225289324cf39aaa3a771782623528320c828b4' }}
-      OPENAPI_PATH: ${{ github.event.inputs.openapi_path || 'poc/capture-gateway/harness/ui/contracts/openapi-v0.3.3.yaml' }}
+      CONTRACT_VERSION: ${{ github.event.inputs.contract_version || '0.3.5' }}
+      HEAD_SHA: ${{ github.event.inputs.head_sha || '7a5925d020be350344cae5fe20f6ad6fdc61867a' }}
+      OPENAPI_SHA256: ${{ github.event.inputs.openapi_sha256 || '98fa23c09bd56b093f20adbdc8e929213089e6528ca2261b855be0e1e4142ace' }}
+      OPENAPI_PATH: ${{ github.event.inputs.openapi_path || 'poc/capture-gateway/harness/ui/contracts/openapi-v0.3.5.yaml' }}
       SCENARIO_PATH: ${{ github.event.inputs.scenario_path || 'poc/capture-gateway/harness/ui/scenarios.v1.json' }}
-      ARTIFACT_NAME: ${{ github.event.inputs.artifact_name || 'capture-gateway-ui-fixtures-0.3.3-5ac8dd0834726a2ed517346b07e2d72e828e3744' }}
+      ARTIFACT_NAME: ${{ github.event.inputs.artifact_name || 'capture-gateway-ui-fixtures-0.3.5-7a5925d020be350344cae5fe20f6ad6fdc61867a' }}
       FIXTURE_OUTPUT: poc-artifacts/ui-fixtures
     steps:
       - name: Check out repository
@@ -116,7 +117,7 @@ jobs:
       - name: Upload UI contract fixtures
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: ${{ github.event.inputs.artifact_name || 'capture-gateway-ui-fixtures-0.3.3-5ac8dd0834726a2ed517346b07e2d72e828e3744' }}
+          name: ${{ github.event.inputs.artifact_name || 'capture-gateway-ui-fixtures-0.3.5-7a5925d020be350344cae5fe20f6ad6fdc61867a' }}
           path: |
             poc-artifacts/ui-fixtures/fixtures
             poc-artifacts/ui-fixtures/manifest.json
