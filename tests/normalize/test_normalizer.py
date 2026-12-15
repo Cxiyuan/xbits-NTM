@@ -159,7 +159,7 @@ class NormalizerTests(unittest.TestCase):
         )
         self.assertIn("exporter_version", draft["producer"])
         event = self.normalizer.normalize_draft(draft)
-        self.assert_valid(event)
+        self.normalizer.event_validator.validate(event)
         self.assertNotIn("exporter_version", event["producer"])
         self.assertEqual("flow_classification", event["event_kind"])
         self.assertEqual("ndpi_adapter", event["correlation"]["community_id_source"])

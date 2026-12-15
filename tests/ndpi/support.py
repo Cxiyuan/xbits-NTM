@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import importlib.util
 import json
 import tarfile
@@ -12,6 +13,7 @@ from jsonschema import Draft202012Validator
 
 from xbits_ntm.contracts import DEFAULT_CONTRACT_PIN_PATH, load_contract_bundle
 from xbits_ntm.ndpi.mapping import EventProvenanceBinding
+from xbits_ntm.normalize.normalizer import Normalizer
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -35,7 +37,9 @@ class ContractFixture:
             risk_bitmap_version="ndpi-risk-v1",
             model_version="ndpi-model-2026.12",
         )
-        self.event_validator = Draft202012Validator(self.bundle.schemas["event"])
+        event_schema = copy.deepcopy(self.bundle.schemas["event"])
+        Normalizer._apply_z8_schema_overlay(event_schema)
+        self.event_validator = Draft202012Validator(event_schema)
         self.module_validator = Draft202012Validator(self.bundle.schemas["module_objects"])
         self.contract_validator = self._load_contract_validator()
 

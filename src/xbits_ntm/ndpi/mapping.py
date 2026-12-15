@@ -5,12 +5,18 @@ from __future__ import annotations
 import re
 import uuid
 from dataclasses import dataclass
-from typing import Any, Callable
+from typing import Any, Callable, Mapping
 
 from xbits_ntm.ndpi.community_id import compute_community_id
 from xbits_ntm.ndpi.errors import NdpiAdapterError
 from xbits_ntm.ndpi.liveness import probe_liveness
-from xbits_ntm.ndpi.model import ExporterRecord
+from xbits_ntm.ndpi.model import ExporterRecord, TlsObservation
+from xbits_ntm.ndpi.risk import (
+    LEGACY_NDPI_FIELDS,
+    RISK_DEFAULT_SEVERITY,
+    UNEVALUABLE_CERT_RISK_BITS,
+    risk_bitmap_hex,
+)
 
 
 EVENT_NAMESPACE = uuid.UUID("b8f5e7a0-4a6e-5a9c-9f3e-0d2c1b4a6970")
@@ -30,8 +36,11 @@ FACT_FIELD_SOURCES = frozenset(
 )
 FACT_FIELD_PATTERNS = (
     re.compile(r"^(?:ndpi|app)\.[a-z][a-z0-9_]*$"),
+    re.compile(r"^ndpi\.(?:risk|tls|quic|flow|engine|exporter|license|config)\.[a-z][a-z0-9_.]*$"),
     re.compile(r"^(?:risk|ndpi_risk)\.[a-z][a-z0-9_]*$"),
 )
+EMPTY_ARRAY_PRESENT_FIELDS = frozenset({"ndpi.risk.bits", "ndpi.risk.bit_ids"})
+EMPTY_OBJECT_PRESENT_FIELDS = frozenset({"ndpi.risk.details"})
 FACT_NON_FALLBACK_REASONS = frozenset({"R_DERIVED_UNAVAILABLE", "R_OUT_OF_SCOPE"})
 
 
@@ -57,22 +66,51 @@ class EventProvenanceBinding:
             raise NdpiAdapterError("E_CONTRACT_INVALID", "risk bitmap and model versions are required")
 
 
-def _present(value: Any) -> dict[str, Any]:
-    return {
+def _present(
+    value: Any,
+    *,
+    derived: bool = False,
+    derivation_ref: str | None = None,
+    reason_code: str | None = None,
+) -> dict[str, Any]:
+    state = {
         "value": value,
         "state": "present",
         "source": "ndpi",
+        "derived": derived,
+        "reason_code": reason_code,
+        "loss_window_pct": None,
+    }
+    if derivation_ref is not None:
+        state["derivation_ref"] = derivation_ref
+    return state
+
+
+def _unavailable(reason: str, state: str = "not_observed") -> dict[str, Any]:
+    return {
+        "value": None,
+        "state": state,
+        "source": "ndpi",
         "derived": False,
-        "reason_code": None,
+        "reason_code": reason,
         "loss_window_pct": None,
     }
 
 
-def _risk_field_name(name: str) -> str:
-    token = re.sub(r"[^a-z0-9_]+", "_", name.lower()).strip("_")
-    if not token or not token[0].isalpha():
-        token = "bit_" + token
-    return "risk." + token
+def _risk_details(bit: Any) -> dict[str, Any]:
+    details: dict[str, Any] = {}
+    severity = bit.severity or RISK_DEFAULT_SEVERITY.get(bit.bit)
+    if severity is not None:
+        details["severity"] = severity
+    if bit.score_total is not None:
+        details["score_total"] = bit.score_total
+    if bit.score_client is not None:
+        details["score_client"] = bit.score_client
+    if bit.score_server is not None:
+        details["score_server"] = bit.score_server
+    if bit.evidence is not None:
+        details["evidence"] = bit.evidence
+    return details
 
 
 def _provenance(record: ExporterRecord, binding: EventProvenanceBinding) -> dict[str, Any]:
@@ -95,7 +133,12 @@ def _liveness_unavailable() -> bool:
     raise RuntimeError("no liveness checker supplied")
 
 
-def _health(record: ExporterRecord, liveness_checker: Callable[[], bool] | None = None) -> dict[str, Any]:
+def _health(
+    record: ExporterRecord,
+    liveness_checker: Callable[[], bool] | None = None,
+    *,
+    extra_reason_codes: tuple[str, ...] = (),
+) -> dict[str, Any]:
     checker = liveness_checker if liveness_checker is not None else _liveness_unavailable
     liveness = probe_liveness(checker, checked_at=record.observed_utc)
     return {
@@ -104,7 +147,7 @@ def _health(record: ExporterRecord, liveness_checker: Callable[[], bool] | None 
         "engine_state": liveness.state.value,
         "clock_state": record.clock_state,
         "evidence_status": "not_applicable",
-        "reason_codes": [],
+        "reason_codes": list(dict.fromkeys(extra_reason_codes)),
     }
 
 
@@ -169,41 +212,300 @@ def _producer(record: ExporterRecord) -> dict[str, Any]:
     }
 
 
-def _fields(record: ExporterRecord, binding: EventProvenanceBinding) -> dict[str, Any]:
+def _fields(record: ExporterRecord, binding: EventProvenanceBinding) -> tuple[dict[str, Any], tuple[str, ...]]:
+    """Map one exporter record to canonical Z8 fields (no legacy aliases)."""
+
     classification = record.classification
-    fields: dict[str, Any] = {
-        "ndpi.proto_master": _present(classification.proto_master),
-        "ndpi.proto_app": _present(classification.proto_app),
-        "ndpi.proto_app_by_port": _present(classification.proto_app_by_port),
-        "ndpi.category": _present(classification.category),
-        "ndpi.risk_bitmap_version": _present(binding.risk_bitmap_version),
-        "ndpi.model_version": _present(binding.model_version),
-        "ndpi.license_mode": _present(record.provenance.license_mode),
-        "ndpi.license_sha256": _present(record.provenance.license_sha256),
-        "ndpi.exporter_version": _present(record.provenance.exporter_version),
-        "ndpi.exporter_binary_sha256": _present(record.provenance.exporter_binary_sha256),
-        "ndpi.exporter_config_sha256": _present(record.provenance.exporter_config_sha256),
-    }
+    fields: dict[str, Any] = {}
+
+    if not record.analyzer_available:
+        unavailable_fields = (
+            "ndpi.application",
+            "ndpi.application_id",
+            "ndpi.master_protocol",
+            "ndpi.protocol_by_port",
+            "ndpi.category",
+            "ndpi.confidence",
+            "ndpi.confidence_code",
+            "ndpi.encrypted",
+            "ndpi.breed",
+            "ndpi.risk.bitmap",
+            "ndpi.risk.bitmap_version",
+            "ndpi.risk.model_version",
+            "ndpi.risk.bits",
+            "ndpi.risk.bit_ids",
+            "ndpi.risk.details",
+            "ndpi.risk.unevaluable_bits",
+            "ndpi.engine.version",
+            "ndpi.engine.binary_sha256",
+            "ndpi.config.sha256",
+            "ndpi.exporter.version",
+            "ndpi.exporter.binary_sha256",
+            "ndpi.exporter.config_sha256",
+            "ndpi.license.mode",
+            "ndpi.license.sha256",
+            "ndpi.tls.version",
+            "ndpi.tls.sni",
+            "ndpi.tls.supported_versions",
+            "ndpi.tls.cipher",
+            "ndpi.tls.unsafe_cipher",
+            "ndpi.tls.advertised_alpns",
+            "ndpi.tls.negotiated_alpn",
+            "ndpi.tls.cert.subject",
+            "ndpi.tls.cert.issuer",
+            "ndpi.tls.cert.not_before",
+            "ndpi.tls.cert.not_after",
+            "ndpi.tls.cert.sha1_fingerprint",
+            "ndpi.tls.ja3",
+            "ndpi.tls.ja3s",
+            "ndpi.tls.ja4",
+            "ndpi.tls.ja4s",
+            "ndpi.tls.ja4_raw",
+            "ndpi.tls.ech",
+            "ndpi.tls.blocks",
+            "ndpi.quic.version",
+            "ndpi.quic.idle_timeout_sec",
+            "ndpi.quic.version_negotiation",
+            "ndpi.quic.retry",
+            "ndpi.quic.0rtt",
+        )
+        return (
+            {name: _unavailable("R_ANALYZER_UNAVAILABLE") for name in unavailable_fields},
+            ("R_ANALYZER_UNAVAILABLE",),
+        )
+
+    # Canonical classification fields; legacy exporter keys are accepted on input
+    # only and never emitted in the event.
+    if classification.application is not None:
+        fields["ndpi.application"] = _present(classification.application)
+    else:
+        fields["ndpi.application"] = _unavailable("R_FIELD_STRUCTURALLY_ABSENT", "absent")
+    if classification.master_protocol is not None:
+        fields["ndpi.master_protocol"] = _present(classification.master_protocol)
+    else:
+        fields["ndpi.master_protocol"] = _unavailable("R_FIELD_STRUCTURALLY_ABSENT", "absent")
+    if classification.protocol_by_port is not None:
+        fields["ndpi.protocol_by_port"] = _present(classification.protocol_by_port)
+    else:
+        fields["ndpi.protocol_by_port"] = _unavailable("R_FIELD_STRUCTURALLY_ABSENT", "absent")
+    if classification.category is not None:
+        fields["ndpi.category"] = _present(classification.category)
+    else:
+        fields["ndpi.category"] = _unavailable("R_FIELD_STRUCTURALLY_ABSENT", "absent")
+    if classification.application_id is not None:
+        fields["ndpi.application_id"] = _present(classification.application_id)
+    if classification.breed is not None:
+        fields["ndpi.breed"] = _present(classification.breed)
     if classification.confidence is not None:
         fields["ndpi.confidence"] = _present(classification.confidence)
+    else:
+        fields["ndpi.confidence"] = _unavailable("R_FIELD_STRUCTURALLY_ABSENT", "absent")
+    if classification.confidence_code is not None:
+        fields["ndpi.confidence_code"] = _present(classification.confidence_code)
+    else:
+        fields["ndpi.confidence_code"] = _unavailable("R_FIELD_STRUCTURALLY_ABSENT", "absent")
+    if classification.encrypted is not None:
+        fields["ndpi.encrypted"] = _present(classification.encrypted)
+    else:
+        # Missing encrypted is never coerced to false.
+        fields["ndpi.encrypted"] = _unavailable("R_FIELD_STRUCTURALLY_ABSENT", "absent")
 
-    seen_risk: set[str] = set()
-    risk_names: list[str] = []
-    risk_ids: list[str] = []
-    for risk_bit in record.risk_bits:
-        field_name = _risk_field_name(risk_bit.name)
-        if field_name in seen_risk:
-            raise NdpiAdapterError("E_AUTHORITY_CONFLICT", f"risk bit {risk_bit.name!r} collides on {field_name}")
-        seen_risk.add(field_name)
-        risk_names.append(risk_bit.name)
-        if risk_bit.bit is not None:
-            risk_ids.append(f"{risk_bit.name}:{risk_bit.bit}")
-        fields[field_name] = _present(risk_bit.evidence)
-    if risk_names:
-        fields["ndpi.risk_bits"] = _present(sorted(set(risk_names)))
-    if risk_ids:
-        fields["ndpi.risk_bit_ids"] = _present(sorted(set(risk_ids)))
-    return fields
+    provenance_fields = {
+        "ndpi.engine.version": record.provenance.ndpi_version,
+        "ndpi.engine.binary_sha256": record.provenance.binary_sha256,
+        "ndpi.config.sha256": record.provenance.config_sha256,
+        "ndpi.exporter.version": record.provenance.exporter_version,
+        "ndpi.exporter.binary_sha256": record.provenance.exporter_binary_sha256,
+        "ndpi.exporter.config_sha256": record.provenance.exporter_config_sha256,
+        "ndpi.license.mode": record.provenance.license_mode,
+        "ndpi.license.sha256": record.provenance.license_sha256,
+        "ndpi.risk.bitmap_version": record.provenance.risk_bitmap_version,
+        "ndpi.risk.model_version": record.provenance.model_version,
+    }
+    for name, value in provenance_fields.items():
+        if value:
+            fields[name] = _present(value)
+        else:
+            fields[name] = _unavailable("R_ANALYZER_UNAVAILABLE")
+
+    # Risk bitmap/bits/hit booleans/details.
+    if record.risk_evaluated:
+        bits = sorted({bit.bit for bit in record.risk_bits})
+        fields["ndpi.risk.bitmap"] = _present(risk_bitmap_hex(bits))
+        fields["ndpi.risk.bits"] = _present(sorted({bit.name for bit in record.risk_bits}))
+        fields["ndpi.risk.bit_ids"] = _present(
+            sorted({f"{bit.name}:{bit.bit}" for bit in record.risk_bits})
+        )
+        all_details: dict[str, Any] = {}
+        seen_bits: set[int] = set()
+        for risk_bit in record.risk_bits:
+            if risk_bit.bit in seen_bits:
+                raise NdpiAdapterError(
+                    "E_AUTHORITY_CONFLICT",
+                    f"duplicate risk bit {risk_bit.bit} collides on the same hit field",
+                )
+            seen_bits.add(risk_bit.bit)
+            # Canonical hit boolean is risk.<shortname>=true only (main decision:
+            # do not write ndpi.risk.<shortname>).
+            fields[f"risk.{risk_bit.name}"] = _present(True)
+            details = _risk_details(risk_bit)
+            if details:
+                all_details[risk_bit.name] = details
+                fields[f"ndpi.risk.details.{risk_bit.name}"] = _present(details)
+        fields["ndpi.risk.details"] = _present(all_details)
+    else:
+        fields["ndpi.risk.bitmap"] = _unavailable("R_ANALYZER_UNAVAILABLE")
+        fields["ndpi.risk.bits"] = _unavailable("R_ANALYZER_UNAVAILABLE")
+        fields["ndpi.risk.bit_ids"] = _unavailable("R_ANALYZER_UNAVAILABLE")
+        fields["ndpi.risk.details"] = _unavailable("R_ANALYZER_UNAVAILABLE")
+
+    flow_mapping = getattr(record, "flow", None)
+    if isinstance(flow_mapping, Mapping):
+        flow_fields = {
+            "duration_ms": "ndpi.flow.duration_ms",
+            "src_packets": "ndpi.flow.src_packets",
+            "dst_packets": "ndpi.flow.dst_packets",
+            "src_bytes": "ndpi.flow.src_bytes",
+            "dst_bytes": "ndpi.flow.dst_bytes",
+            "iat_min_ms": "ndpi.flow.iat_min",
+            "iat_avg_ms": "ndpi.flow.iat_avg",
+            "iat_max_ms": "ndpi.flow.iat_max",
+            "iat_min": "ndpi.flow.iat_min",
+            "iat_avg": "ndpi.flow.iat_avg",
+            "iat_max": "ndpi.flow.iat_max",
+            "pktlen_min": "ndpi.flow.pktlen_min",
+            "pktlen_avg": "ndpi.flow.pktlen_avg",
+            "pktlen_max": "ndpi.flow.pktlen_max",
+            "plen_bins_normalized": "ndpi.flow.plen_bins_normalized",
+            "tcp_flags": "ndpi.flow.tcp_flags",
+            "bidirectional": "ndpi.flow.bidirectional",
+        }
+        for raw_key, canonical in flow_fields.items():
+            if raw_key not in flow_mapping or flow_mapping[raw_key] is None:
+                continue
+            value = flow_mapping[raw_key]
+            if isinstance(value, (dict, list, str, bool, int, float)) and value not in ("", []):
+                fields[canonical] = _present(value)
+
+    extra_reasons: list[str] = []
+    tls = record.tls
+    quic = record.quic
+    app = (classification.application or "").upper()
+    master = (classification.master_protocol or "").upper()
+    is_quic = quic is not None or "QUIC" in app or "QUIC" in master
+    is_tls = tls is not None or "TLS" in app or "TLS" in master or "SSL" in app or "SSL" in master
+    tls_like = is_quic or is_tls
+
+    if is_quic:
+        version = quic.version if quic is not None and quic.version is not None else None
+        if version is not None:
+            fields["ndpi.quic.version"] = _present(version)
+        else:
+            fields["ndpi.quic.version"] = _unavailable("R_REASSEMBLY_INCOMPLETE")
+
+    if tls_like:
+        version = tls.version if tls is not None else None
+        encrypted_cert = is_quic or bool(version and version.startswith(("TLSv1.3", "DTLSv1.3")))
+
+        # Capabilities nDPI 6.0 cannot serialize are always not_observed.
+        for name in ("ndpi.tls.ja3", "ndpi.tls.ja4s", "ndpi.tls.ja4_raw", "ndpi.tls.ech"):
+            fields[name] = _unavailable("R_ANALYZER_UNAVAILABLE")
+
+        if version is not None:
+            fields["ndpi.tls.version"] = _present(version)
+        else:
+            fields["ndpi.tls.version"] = _unavailable("R_REASSEMBLY_INCOMPLETE")
+
+        if tls is not None and tls.sni is not None:
+            fields["ndpi.tls.sni"] = _present(tls.sni)
+        elif encrypted_cert:
+            # TLS 1.3 ECH / QUIC encrypted ClientHello can hide SNI; absence is
+            # never read as an authoritative "no SNI" observation.
+            fields["ndpi.tls.sni"] = _unavailable("R_ENCRYPTED_CONTENT")
+        elif version is not None:
+            fields["ndpi.tls.sni"] = _unavailable("R_FIELD_STRUCTURALLY_ABSENT", "absent")
+        else:
+            fields["ndpi.tls.sni"] = _unavailable("R_REASSEMBLY_INCOMPLETE")
+
+        for source_name, target in (
+            ("supported_versions", "ndpi.tls.supported_versions"),
+            ("advertised_alpns", "ndpi.tls.advertised_alpns"),
+            ("blocks", "ndpi.tls.blocks"),
+        ):
+            value = getattr(tls, source_name) if tls is not None else None
+            if value is not None:
+                fields[target] = _present(list(sorted(set(value))))
+            elif target == "ndpi.tls.blocks":
+                fields[target] = _unavailable("R_ANALYZER_UNAVAILABLE")
+            elif is_quic and target == "ndpi.tls.advertised_alpns":
+                fields[target] = _unavailable("R_ENCRYPTED_CONTENT")
+            elif version is not None:
+                fields[target] = _unavailable("R_FIELD_STRUCTURALLY_ABSENT", "absent")
+            else:
+                fields[target] = _unavailable("R_REASSEMBLY_INCOMPLETE")
+
+        if tls is not None and tls.cipher is not None:
+            fields["ndpi.tls.cipher"] = _present(tls.cipher)
+        elif version is not None:
+            fields["ndpi.tls.cipher"] = _unavailable("R_REASSEMBLY_INCOMPLETE")
+        else:
+            fields["ndpi.tls.cipher"] = _unavailable("R_REASSEMBLY_INCOMPLETE")
+        if tls is not None and tls.unsafe_cipher is not None:
+            fields["ndpi.tls.unsafe_cipher"] = _present(tls.unsafe_cipher)
+
+        if encrypted_cert:
+            fields["ndpi.tls.negotiated_alpn"] = _unavailable("R_ENCRYPTED_CONTENT")
+        elif tls is not None and tls.negotiated_alpn is not None:
+            fields["ndpi.tls.negotiated_alpn"] = _present(tls.negotiated_alpn)
+        else:
+            fields["ndpi.tls.negotiated_alpn"] = _unavailable("R_FIELD_STRUCTURALLY_ABSENT", "absent")
+
+        cert_fields = (
+            ("cert_subject", "ndpi.tls.cert.subject"),
+            ("cert_issuer", "ndpi.tls.cert.issuer"),
+            ("cert_not_before", "ndpi.tls.cert.not_before"),
+            ("cert_not_after", "ndpi.tls.cert.not_after"),
+            ("cert_sha1_fingerprint", "ndpi.tls.cert.sha1_fingerprint"),
+        )
+        for source_name, target in cert_fields:
+            value = getattr(tls, source_name) if tls is not None else None
+            if encrypted_cert:
+                fields[target] = _unavailable("R_ENCRYPTED_CONTENT")
+            elif value is not None:
+                fields[target] = _present(value)
+            elif version is not None:
+                fields[target] = _unavailable("R_FIELD_STRUCTURALLY_ABSENT", "absent")
+            else:
+                fields[target] = _unavailable("R_REASSEMBLY_INCOMPLETE")
+
+        ja3s = tls.ja3s if tls is not None else None
+        if ja3s is not None:
+            fields["ndpi.tls.ja3s"] = _present(ja3s)
+        elif version is not None:
+            fields["ndpi.tls.ja3s"] = _unavailable("R_ANALYZER_UNAVAILABLE")
+        else:
+            fields["ndpi.tls.ja3s"] = _unavailable("R_REASSEMBLY_INCOMPLETE")
+
+        ja4 = tls.ja4 if tls is not None else None
+        if ja4 is not None:
+            fields["ndpi.tls.ja4"] = _present(ja4)
+        elif is_quic and version is None:
+            fields["ndpi.tls.ja4"] = _unavailable("R_ENCRYPTED_CONTENT")
+        elif version is not None:
+            fields["ndpi.tls.ja4"] = _unavailable("R_ANALYZER_UNAVAILABLE")
+        else:
+            fields["ndpi.tls.ja4"] = _unavailable("R_REASSEMBLY_INCOMPLETE")
+
+        if encrypted_cert:
+            fields["ndpi.risk.unevaluable_bits"] = _present(
+                list(UNEVALUABLE_CERT_RISK_BITS),
+                derived=True,
+                derivation_ref="ndpi.tls.visibility:R_ENCRYPTED_CONTENT",
+                reason_code="R_ENCRYPTED_CONTENT",
+            )
+            extra_reasons.append("R_ENCRYPTED_CONTENT")
+
+    return fields, tuple(dict.fromkeys(extra_reasons))
 
 
 def validate_fact_draft(draft: dict[str, Any]) -> None:
@@ -219,6 +521,11 @@ def validate_fact_draft(draft: dict[str, Any]) -> None:
     if not isinstance(fields, dict) or not fields:
         raise NdpiAdapterError("E_AUTHORITY_CONFLICT", "FactDraft fields must be a non-empty normalized object")
     for name, state in fields.items():
+        if name in LEGACY_NDPI_FIELDS:
+            raise NdpiAdapterError(
+                "E_AUTHORITY_CONFLICT",
+                f"FactDraft field {name!r} is a deprecated nDPI name; canonical names only",
+            )
         if not isinstance(name, str) or not any(pattern.fullmatch(name) for pattern in FACT_FIELD_PATTERNS):
             raise NdpiAdapterError(
                 "E_AUTHORITY_CONFLICT",
@@ -263,15 +570,30 @@ def validate_fact_draft(draft: dict[str, Any]) -> None:
                     "E_AUTHORITY_CONFLICT",
                     f"FactDraft field {name!r} must be sourced from ndpi",
                 )
-            if state["reason_code"] is not None:
+            derived_reason_allowed = (
+                name == "ndpi.risk.unevaluable_bits"
+                and state["derived"] is True
+                and state["reason_code"] == "R_ENCRYPTED_CONTENT"
+            )
+            if state["reason_code"] is not None and not derived_reason_allowed:
                 raise NdpiAdapterError(
                     "E_AUTHORITY_CONFLICT",
                     f"present FactDraft field {name!r} cannot carry a reason code",
                 )
-            if state["value"] is None or state["value"] == "" or state["value"] == []:
+            empty_value = state["value"] in (None, "", [])
+            if empty_value and not (state["value"] == [] and name in EMPTY_ARRAY_PRESENT_FIELDS):
                 raise NdpiAdapterError(
                     "E_AUTHORITY_CONFLICT",
                     f"present FactDraft field {name!r} cannot have an empty value",
+                )
+            if (
+                isinstance(state["value"], dict)
+                and not state["value"]
+                and name not in EMPTY_OBJECT_PRESENT_FIELDS
+            ):
+                raise NdpiAdapterError(
+                    "E_AUTHORITY_CONFLICT",
+                    f"present FactDraft field {name!r} cannot have an empty object value",
                 )
         else:
             if state["value"] is not None:
@@ -334,6 +656,7 @@ def build_fact_draft(
             ),
         )
     )
+    fields, extra_reasons = _fields(record, binding)
     draft = {
         "draft_id": draft_id,
         "event_kind": "flow_classification",
@@ -347,10 +670,10 @@ def build_fact_draft(
         },
         "observed_at": record.observed_at(),
         "correlation": _correlation(record, community_id=community_id, cid_seed=cid_seed),
-        "fields": _fields(record, binding),
+        "fields": fields,
         "evidence_key": _evidence_key(record, run_marker=run_marker, community_id=community_id, cid_seed=cid_seed),
         "provenance": _provenance(record, binding),
-        "health": _health(record, liveness_checker),
+        "health": _health(record, liveness_checker, extra_reason_codes=extra_reasons),
         "raw_ref": record.raw_ref(),
     }
     validate_fact_draft(draft)
@@ -395,6 +718,7 @@ def build_event(
             ),
         )
     )
+    fields, extra_reasons = _fields(record, binding)
     event = {
         "schema": "xbits.security.event/v1",
         "event_id": event_id,
@@ -402,12 +726,12 @@ def build_event(
         "producer": _producer(record),
         "observed_at": record.observed_at(),
         "correlation": _correlation(record, community_id=community_id, cid_seed=cid_seed),
-        "fields": _fields(record, binding),
+        "fields": fields,
         "finding": _non_alerting_finding(),
         "evidence_key": _evidence_key(record, run_marker=run_marker, community_id=community_id, cid_seed=cid_seed),
         "evidence_ref": None,
         "provenance": _provenance(record, binding),
-        "health": _health(record, liveness_checker),
+        "health": _health(record, liveness_checker, extra_reason_codes=extra_reasons),
         "raw_ref": record.raw_ref(),
     }
     validate_non_alerting(event)
@@ -440,3 +764,64 @@ def validate_non_alerting(event: dict[str, Any]) -> None:
             "E_AUTHORITY_CONFLICT",
             "nDPI is not a TLS fingerprint/SAN authority; unexpected fields: " + ", ".join(tls_fields),
         )
+
+
+@dataclass(frozen=True)
+class TlsCrossCheck:
+    """Keep both nDPI hint and authoritative TLS values when they disagree."""
+
+    field_name: str
+    authoritative_source: str
+    authoritative_value: Any
+    ndpi_value: Any
+    agreement: bool
+    divergent: bool
+    ndpi_hint_only: bool = True
+    finding_emitted: bool = False
+    alert_emitted: bool = False
+
+    def to_mapping(self) -> dict[str, Any]:
+        return {
+            "field_name": self.field_name,
+            "authoritative": {
+                "source": self.authoritative_source,
+                "value": self.authoritative_value,
+            },
+            "ndpi": {
+                "source": "ndpi",
+                "value": self.ndpi_value,
+                "hint_only": True,
+            },
+            "agreement": self.agreement,
+            "divergent": self.divergent,
+            "preserved_both": True,
+            "finding_emitted": False,
+            "alert_emitted": False,
+        }
+
+
+def cross_check_tls_value(
+    field_name: str,
+    *,
+    authoritative_source: str,
+    authoritative_value: Any,
+    ndpi_value: Any,
+) -> TlsCrossCheck:
+    """Compare a Zeek/Suricata TLS value with the nDPI hint without overwriting it."""
+
+    if authoritative_source not in {"zeek", "suricata"}:
+        raise NdpiAdapterError(
+            "E_AUTHORITY_CONFLICT",
+            "TLS authority remains with Zeek/Suricata; nDPI is hint-only",
+        )
+    if not field_name.startswith("tls."):
+        raise NdpiAdapterError("E_AUTHORITY_CONFLICT", "TLS cross-check field must be a tls.* field")
+    agreement = authoritative_value == ndpi_value
+    return TlsCrossCheck(
+        field_name=field_name,
+        authoritative_source=authoritative_source,
+        authoritative_value=authoritative_value,
+        ndpi_value=ndpi_value,
+        agreement=agreement,
+        divergent=not agreement,
+    )
