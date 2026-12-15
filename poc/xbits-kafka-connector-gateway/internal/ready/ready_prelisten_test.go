@@ -17,8 +17,8 @@ func TestSOAcceptConnBeforeListenAndReadyNotWritten(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer syscall.Close(fd)
-	defer os.Remove(socketPath)
+	defer func() { _ = syscall.Close(fd) }()
+	defer func() { _ = os.Remove(socketPath) }()
 	if err := syscall.Bind(fd, &syscall.SockaddrUnix{Name: socketPath}); err != nil {
 		t.Fatal(err)
 	}

@@ -1,0 +1,376 @@
+// Package producer implements the gateway's least-privilege Kafka producer
+// boundary. Credentials live only in the gateway process (protected config +
+// environment variable indirection); the producer is configured for acks=all,
+// idempotent writes, bounded retries and no topic auto-creation. Records are
+// opaque envelope bytes; the producer never inspects payloads.
+package producer
+
+import (
+	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"errors"
+	"fmt"
+	"os"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/Cxiyuan/xbits-NTM/poc/xbits-kafka-connector-gateway/internal/routing"
+	"github.com/twmb/franz-go/pkg/kgo"
+	"github.com/twmb/franz-go/pkg/sasl"
+	"github.com/twmb/franz-go/pkg/sasl/plain"
+	"github.com/twmb/franz-go/pkg/sasl/scram"
+)
+
+// TLSConfig configures broker TLS without embedding credentials. Insecure
+// verification is intentionally unsupported.
+type TLSConfig struct {
+	Enabled  bool   `json:"enabled"`
+	CAFile   string `json:"ca_file,omitempty"`
+	CertFile string `json:"cert_file,omitempty"`
+	KeyFile  string `json:"key_file,omitempty"`
+}
+
+// SASLConfig configures SASL authentication. Secret values are never stored in
+// config JSON: UsernameEnv/PasswordEnv name the environment variables that
+// hold them (defaults: XBITS_KAFKA_SASL_USERNAME/PASSWORD).
+type SASLConfig struct {
+	Mechanism   string `json:"mechanism,omitempty"` // plain | scram-sha-256 | scram-sha-512
+	UsernameEnv string `json:"username_env,omitempty"`
+	PasswordEnv string `json:"password_env,omitempty"`
+}
+
+// Config is the protected gateway Kafka producer configuration.
+type Config struct {
+	Brokers            []string   `json:"brokers"`
+	ClientID           string     `json:"client_id,omitempty"`
+	TLS                TLSConfig  `json:"tls,omitempty"`
+	SASL               SASLConfig `json:"sasl,omitempty"`
+	MaxAttempts        int        `json:"max_attempts,omitempty"`
+	DeliveryTimeoutMS  int        `json:"delivery_timeout_ms,omitempty"`
+	MaxBufferedRecords int        `json:"max_buffered_records,omitempty"`
+	MaxBufferedBytes   int64      `json:"max_buffered_bytes,omitempty"`
+	ProduceTimeoutMS   int        `json:"produce_timeout_ms,omitempty"`
+}
+
+const (
+	DefaultClientID           = "xbits-kafka-connector-gateway"
+	DefaultMaxAttempts        = 3
+	DefaultDeliveryTimeoutMS  = 5000
+	DefaultMaxBufferedRecords = 4096
+	DefaultMaxBufferedBytes   = 64 << 20
+	DefaultProduceTimeoutMS   = 3000
+)
+
+// Normalize applies bounded, non-zero defaults.
+func (c Config) Normalize() Config {
+	if c.ClientID == "" {
+		c.ClientID = DefaultClientID
+	}
+	if c.MaxAttempts <= 0 {
+		c.MaxAttempts = DefaultMaxAttempts
+	}
+	if c.DeliveryTimeoutMS <= 0 {
+		c.DeliveryTimeoutMS = DefaultDeliveryTimeoutMS
+	}
+	if c.MaxBufferedRecords <= 0 {
+		c.MaxBufferedRecords = DefaultMaxBufferedRecords
+	}
+	if c.MaxBufferedBytes <= 0 {
+		c.MaxBufferedBytes = DefaultMaxBufferedBytes
+	}
+	if c.ProduceTimeoutMS <= 0 {
+		c.ProduceTimeoutMS = DefaultProduceTimeoutMS
+	}
+	return c
+}
+
+// Validate checks producer configuration invariants. Secret environment
+// variable values are checked only at construction time.
+func (c Config) Validate() error {
+	normalized := c.Normalize()
+	if normalized.MaxAttempts > 100 {
+		return errors.New("kafka max_attempts must be <= 100")
+	}
+	if normalized.DeliveryTimeoutMS > 300000 {
+		return errors.New("kafka delivery_timeout_ms must be <= 300000")
+	}
+	if normalized.MaxBufferedRecords > 1_000_000 {
+		return errors.New("kafka max_buffered_records too large")
+	}
+	if normalized.MaxBufferedBytes > 2<<30 {
+		return errors.New("kafka max_buffered_bytes too large")
+	}
+	if normalized.ProduceTimeoutMS > 60000 {
+		return errors.New("kafka produce_timeout_ms must be <= 60000")
+	}
+	if c.TLS.Enabled {
+		if (c.TLS.CertFile == "") != (c.TLS.KeyFile == "") {
+			return errors.New("kafka tls cert_file and key_file must be configured together")
+		}
+	}
+	if c.SASL.Mechanism != "" {
+		switch strings.ToLower(c.SASL.Mechanism) {
+		case "plain", "scram-sha-256", "scram-sha-512":
+		default:
+			return fmt.Errorf("unsupported kafka sasl mechanism %q", c.SASL.Mechanism)
+		}
+	}
+	return nil
+}
+
+// Record is one opaque Kafka record. Key carries the r3 partition key
+// (probe_id, iface, engine, stream); Value is the exact encoded envelope.
+type Record struct {
+	Topic string
+	Key   []byte
+	Value []byte
+}
+
+// Stats is a read-only delivery health snapshot.
+type Stats struct {
+	Produced uint64 `json:"produced"`
+	Failed   uint64 `json:"failed"`
+	Retries  uint64 `json:"retries"`
+	State    string `json:"state"`
+}
+
+// Producer is the gateway outbound Kafka boundary.
+type Producer interface {
+	Produce(ctx context.Context, records ...Record) error
+	Stats() Stats
+	Close() error
+}
+
+// KafkaProducer is the real franz-go backed producer.
+type KafkaProducer struct {
+	client         *kgo.Client
+	produceTimeout time.Duration
+	allowedTopics  map[string]struct{}
+	mu             sync.Mutex
+	produced       uint64
+	failed         uint64
+	state          string
+}
+
+// NewKafkaProducer constructs the real producer. It requires at least one
+// broker and keeps idempotence enabled (franz-go default) with acks=all.
+func NewKafkaProducer(cfg Config) (*KafkaProducer, error) {
+	if err := cfg.Validate(); err != nil {
+		return nil, err
+	}
+	if len(cfg.Brokers) == 0 {
+		return nil, errors.New("kafka broker list is required")
+	}
+	cfg = cfg.Normalize()
+	opts := []kgo.Opt{
+		kgo.SeedBrokers(cfg.Brokers...),
+		kgo.ClientID(cfg.ClientID),
+		kgo.RequiredAcks(kgo.AllISRAcks()),
+		kgo.MaxProduceRequestsInflightPerBroker(5),
+		kgo.RecordRetries(cfg.MaxAttempts),
+		kgo.RecordDeliveryTimeout(time.Duration(cfg.DeliveryTimeoutMS) * time.Millisecond),
+		kgo.ProducerBatchMaxBytes(routing.MaxKafkaRecordBytes),
+		kgo.BrokerMaxWriteBytes(routing.MaxKafkaRecordBytes + 8<<20),
+		kgo.ProduceRequestTimeout(time.Duration(cfg.ProduceTimeoutMS) * time.Millisecond),
+		kgo.MaxBufferedRecords(cfg.MaxBufferedRecords),
+		kgo.MaxBufferedBytes(int(cfg.MaxBufferedBytes)),
+	}
+	if cfg.TLS.Enabled {
+		tlsConfig, err := buildTLSConfig(cfg.TLS)
+		if err != nil {
+			return nil, err
+		}
+		opts = append(opts, kgo.DialTLSConfig(tlsConfig))
+	}
+	if cfg.SASL.Mechanism != "" {
+		mechanism, err := buildSASL(cfg.SASL)
+		if err != nil {
+			return nil, err
+		}
+		opts = append(opts, kgo.SASL(mechanism))
+	}
+	client, err := kgo.NewClient(opts...)
+	if err != nil {
+		return nil, fmt.Errorf("create kafka client: %w", err)
+	}
+	allowed := routing.DefaultTopicAllowlist()
+	return &KafkaProducer{
+		client:         client,
+		produceTimeout: time.Duration(cfg.ProduceTimeoutMS) * time.Millisecond,
+		allowedTopics:  allowed,
+		state:          "ok",
+	}, nil
+}
+
+func buildTLSConfig(cfg TLSConfig) (*tls.Config, error) {
+	tlsConfig := &tls.Config{MinVersion: tls.VersionTLS12}
+	if cfg.CAFile != "" {
+		pemBytes, err := os.ReadFile(cfg.CAFile)
+		if err != nil {
+			return nil, fmt.Errorf("read kafka tls ca_file: %w", err)
+		}
+		pool := x509.NewCertPool()
+		if !pool.AppendCertsFromPEM(pemBytes) {
+			return nil, errors.New("kafka tls ca_file contains no certificates")
+		}
+		tlsConfig.RootCAs = pool
+	}
+	if cfg.CertFile != "" && cfg.KeyFile != "" {
+		certificate, err := tls.LoadX509KeyPair(cfg.CertFile, cfg.KeyFile)
+		if err != nil {
+			return nil, fmt.Errorf("load kafka tls client certificate: %w", err)
+		}
+		tlsConfig.Certificates = []tls.Certificate{certificate}
+	}
+	return tlsConfig, nil
+}
+
+func buildSASL(cfg SASLConfig) (sasl.Mechanism, error) {
+	usernameEnv := cfg.UsernameEnv
+	if usernameEnv == "" {
+		usernameEnv = "XBITS_KAFKA_SASL_USERNAME"
+	}
+	passwordEnv := cfg.PasswordEnv
+	if passwordEnv == "" {
+		passwordEnv = "XBITS_KAFKA_SASL_PASSWORD"
+	}
+	username, usernameOK := os.LookupEnv(usernameEnv)
+	password, passwordOK := os.LookupEnv(passwordEnv)
+	if !usernameOK || !passwordOK || username == "" || password == "" {
+		return nil, fmt.Errorf("kafka SASL credentials missing from env %s/%s", usernameEnv, passwordEnv)
+	}
+	switch strings.ToLower(cfg.Mechanism) {
+	case "plain":
+		return plain.Auth{User: username, Pass: password}.AsMechanism(), nil
+	case "scram-sha-256":
+		return scram.Auth{User: username, Pass: password}.AsSha256Mechanism(), nil
+	case "scram-sha-512":
+		return scram.Auth{User: username, Pass: password}.AsSha512Mechanism(), nil
+	default:
+		return nil, fmt.Errorf("unsupported kafka sasl mechanism %q", cfg.Mechanism)
+	}
+}
+
+// Produce writes records synchronously with bounded retries. Every topic is
+// checked against the gateway produce allowlist before any write attempt.
+func (p *KafkaProducer) Produce(ctx context.Context, records ...Record) error {
+	if p == nil {
+		return errors.New("kafka producer is not configured")
+	}
+	if len(records) == 0 {
+		return nil
+	}
+	kgRecords := make([]*kgo.Record, 0, len(records))
+	for _, record := range records {
+		if _, ok := p.allowedTopics[record.Topic]; !ok {
+			p.recordFailure()
+			return fmt.Errorf("topic %q is not on the gateway produce allowlist", record.Topic)
+		}
+		if int64(len(record.Value)) > routing.MaxKafkaRecordBytes {
+			p.recordFailure()
+			return fmt.Errorf("record %d bytes exceeds max_kafka_record_bytes", len(record.Value))
+		}
+		kgRecords = append(kgRecords, &kgo.Record{
+			Topic: record.Topic,
+			Key:   append([]byte(nil), record.Key...),
+			Value: append([]byte(nil), record.Value...),
+		})
+	}
+	if p.client == nil {
+		return errors.New("kafka producer is not configured")
+	}
+	timeout := p.produceTimeout
+	if timeout <= 0 {
+		timeout = time.Duration(DefaultProduceTimeoutMS) * time.Millisecond
+	}
+	produceCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	results := p.client.ProduceSync(produceCtx, kgRecords...)
+	if err := results.FirstErr(); err != nil {
+		p.recordFailure()
+		return err
+	}
+	p.mu.Lock()
+	p.produced += uint64(len(kgRecords))
+	p.state = "ok"
+	p.mu.Unlock()
+	return nil
+}
+
+func (p *KafkaProducer) recordFailure() {
+	p.mu.Lock()
+	p.failed++
+	p.state = "unavailable"
+	p.mu.Unlock()
+}
+
+// Stats returns delivery counters and health state.
+func (p *KafkaProducer) Stats() Stats {
+	if p == nil {
+		return Stats{State: "unconfigured"}
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	state := p.state
+	if state == "" {
+		state = "ok"
+	}
+	return Stats{Produced: p.produced, Failed: p.failed, State: state}
+}
+
+// Close flushes and closes the Kafka client.
+func (p *KafkaProducer) Close() error {
+	if p == nil || p.client == nil {
+		return nil
+	}
+	p.client.Close()
+	return nil
+}
+
+// NullProducer is a non-network producer used only when no Kafka brokers are
+// configured (for example --check-config and isolated unit runs). It keeps the
+// pipeline non-blocking and reports an explicit unconfigured state.
+type NullProducer struct {
+	mu       sync.Mutex
+	produced uint64
+	failed   uint64
+}
+
+// NewNullProducer creates the unconfigured producer placeholder.
+func NewNullProducer() *NullProducer { return &NullProducer{} }
+
+// Produce accepts and counts records without network delivery.
+func (n *NullProducer) Produce(_ context.Context, records ...Record) error {
+	n.mu.Lock()
+	n.produced += uint64(len(records))
+	n.mu.Unlock()
+	return nil
+}
+
+// Stats reports the unconfigured state.
+func (n *NullProducer) Stats() Stats {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return Stats{Produced: n.produced, Failed: n.failed, State: "unconfigured"}
+}
+
+// Close is a no-op.
+func (n *NullProducer) Close() error { return nil }
+
+// PartitionKey builds the r3 fixed partition key (probe_id, iface, engine,
+// stream). A length-prefixed encoding avoids delimiter collisions.
+func PartitionKey(probeID, iface, engine, stream string) []byte {
+	parts := []string{probeID, iface, engine, stream}
+	total := 0
+	for _, part := range parts {
+		total += len(part) + 1
+	}
+	key := make([]byte, 0, total)
+	for _, part := range parts {
+		key = append(key, part...)
+		key = append(key, 0)
+	}
+	return key[:len(key)-1]
+}

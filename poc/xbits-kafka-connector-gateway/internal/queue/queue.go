@@ -51,6 +51,8 @@ type Item struct {
 	Stream   string
 	Priority routing.Priority
 	Seq      int64
+	Topic    string
+	Key      []byte
 	Payload  []byte
 }
 
@@ -231,6 +233,18 @@ type LaneSnapshot struct {
 	Evictions    int64
 	Dropped      map[DropKey]int64
 	Limits       Limits
+}
+
+// RecordDrop counts an admitted item dropped outside the queue (for example a
+// bounded Kafka delivery failure). Seq stays consumed and is never reused.
+func (m *Manager) RecordDrop(lane string, item Item, reason string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	queue, ok := m.lanes[lane]
+	if !ok {
+		return
+	}
+	queue.recordDrop(&item, reason)
 }
 
 // Snapshot returns gauges/counters for one lane.

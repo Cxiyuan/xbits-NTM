@@ -1,8 +1,6 @@
-// Package routing holds the protected source-binding table and the v0.7 draft
-// engine/stream -> topic/priority/encoding mapping for xbits-kafka-connector-gateway.
-//
-// This is a draft skeleton: no Kafka client or config loader for the frozen r3
-// package is wired yet.
+// Package routing holds the protected source-binding table and the r3
+// engine/stream -> topic/priority/encoding mapping for
+// xbits-kafka-connector-gateway.
 package routing
 
 import (

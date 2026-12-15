@@ -93,7 +93,7 @@ func TestAcceptConnDistinguishesListenerAndConnectedSocket(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer listener.Close()
+	defer func() { _ = listener.Close() }()
 	if ok, err := IsAcceptConn(listener); err != nil || !ok {
 		t.Fatalf("listener SO_ACCEPTCONN: ok=%v err=%v", ok, err)
 	}
@@ -104,12 +104,12 @@ func TestAcceptConnDistinguishesListenerAndConnectedSocket(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer client.Close()
+	defer func() { _ = client.Close() }()
 	serverConn, err := listener.AcceptUnix()
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer serverConn.Close()
+	defer func() { _ = serverConn.Close() }()
 	if ok, err := IsAcceptConn(serverConn); err != nil || ok {
 		t.Fatalf("accepted connection must not be listening: ok=%v err=%v", ok, err)
 	}
