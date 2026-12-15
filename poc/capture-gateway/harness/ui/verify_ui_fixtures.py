@@ -19,10 +19,10 @@ from typing import Any
 import yaml
 from jsonschema import Draft202012Validator, FormatChecker, RefResolver
 
-DEFAULT_CONTRACT_VERSION = "0.3.5"
-DEFAULT_HEAD_SHA = "7a5925d020be350344cae5fe20f6ad6fdc61867a"
+DEFAULT_CONTRACT_VERSION = "0.4.0"
+DEFAULT_HEAD_SHA = "483757720da21940d87a504a16471292a2fd260d"
 DEFAULT_OPENAPI_SHA256 = (
-    "98fa23c09bd56b093f20adbdc8e929213089e6528ca2261b855be0e1e4142ace"
+    "85abb08e437a137d76535c623550fe217a5ff11947aabd91f55273e0ce6a0096"
 )
 DEFAULT_FIXTURE_CASES = [
     "HEALTHY",
@@ -40,7 +40,7 @@ DEFAULT_FIXTURE_CASES = [
 ]
 NEGATIVE_CASES = {"AUTH_401", "SERVER_5XX", "V03_MISSING"}
 FIXTURE_DIR = Path(__file__).resolve().parent
-FROZEN_OPENAPI = FIXTURE_DIR / "contracts" / "openapi-v0.3.5.yaml"
+FROZEN_OPENAPI = FIXTURE_DIR / "contracts" / "openapi-v0.4.0.yaml"
 HEX64 = re.compile(r"^[0-9a-f]{64}$")
 PATH_TOKEN = re.compile(r"([A-Za-z0-9_]+)(?:\[([0-9]+)\])?")
 
