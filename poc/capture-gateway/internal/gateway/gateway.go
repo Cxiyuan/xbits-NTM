@@ -111,6 +111,8 @@ type Gateway struct {
 	evidence         *recording.EvidenceRecorder
 	recordTapFeed    string
 	suppressionTable *suppress.Table
+	settingsPolicyMu sync.RWMutex
+	settingsPolicy   settingsPolicy
 
 	evidenceMu     sync.Mutex
 	recentFrames   map[string][]recording.EvidenceFrame
@@ -442,6 +444,7 @@ func New(options Options) (*Gateway, error) {
 		offeredSource:    offeredSourceForMode(mode),
 		runMarker:        fmt.Sprintf("run-%d", now.UnixNano()),
 		suppressionTable: options.SuppressionTable,
+		settingsPolicy:   initialSettingsPolicy(cfg),
 	}
 	if strings.TrimSpace(cfg.Recording.Directory) != "" {
 		recorder, err := recording.NewRecorder(

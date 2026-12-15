@@ -1,0 +1,1609 @@
+package settings
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"math"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+	"unicode"
+	"unicode/utf8"
+)
+
+// StartupOverlay is the effective policy set used when the process starts. It
+// begins with the last applied values and overlays only RESTART fields whose
+// desired value is still pending.
+type StartupOverlay struct {
+	Platform      *PlatformSettings
+	Capture       *CaptureSettings
+	Recording     *RecordingSettings
+	Filters       *FilterSettings
+	Suppression   *SuppressionSettings
+	Normalization *NormalizationSettings
+}
+
+type Service struct {
+	repo          Repository
+	seed          BootstrapSeed
+	runtimeMu     sync.RWMutex
+	runtime       Runtime
+	connectivity  ConnectivityTester
+	now           func() time.Time
+	newID         func() string
+	categoryLocks [6]sync.Mutex
+	fallbackSeq   atomic.Uint64
+}
+
+func NewService(repo Repository, seed BootstrapSeed, runtime Runtime, connectivity ConnectivityTester) *Service {
+	if repo == nil {
+		repo = NewUnavailableRepository()
+	}
+	if runtime == nil {
+		runtime = Hooks{}
+	}
+	if seed.LoadedAt.IsZero() {
+		seed.LoadedAt = time.Now().UTC()
+	}
+	svc := &Service{
+		repo:         repo,
+		seed:         seed,
+		runtime:      runtime,
+		connectivity: connectivity,
+		now:          func() time.Time { return time.Now().UTC() },
+	}
+	svc.newID = func() string {
+		var buffer [16]byte
+		if _, err := rand.Read(buffer[:]); err == nil {
+			return "op-" + hex.EncodeToString(buffer[:])
+		}
+		return fmt.Sprintf("op-%d-%d", time.Now().UnixNano(), svc.fallbackSeq.Add(1))
+	}
+	return svc
+}
+
+// LoadStartupOverlay reads and validates the persisted restart overlay without
+// constructing a long-lived service. Callers that continue running should use
+// Service.StartupOverlay instead.
+func LoadStartupOverlay(ctx context.Context, repo Repository) (StartupOverlay, error) {
+	if repo == nil {
+		return StartupOverlay{}, ErrStoreUnavailable
+	}
+	return NewService(repo, BootstrapSeed{}, Hooks{}, nil).StartupOverlay(ctx)
+}
+
+func (s *Service) ConfigureRuntime(runtime Runtime, connectivity ConnectivityTester) {
+	s.runtimeMu.Lock()
+	defer s.runtimeMu.Unlock()
+	if runtime != nil {
+		s.runtime = runtime
+	}
+	if connectivity != nil {
+		s.connectivity = connectivity
+	}
+}
+
+func (s *Service) currentRuntime() Runtime {
+	s.runtimeMu.RLock()
+	defer s.runtimeMu.RUnlock()
+	return s.runtime
+}
+
+func (s *Service) currentConnectivity() ConnectivityTester {
+	s.runtimeMu.RLock()
+	defer s.runtimeMu.RUnlock()
+	return s.connectivity
+}
+
+func (s *Service) Close() error {
+	if s.repo == nil {
+		return nil
+	}
+	return s.repo.Close()
+}
+
+func (s *Service) timestamp() time.Time {
+	return s.now().UTC().Truncate(time.Microsecond)
+}
+
+func (s *Service) lockCategory(category Category) func() {
+	for index, item := range CategoryOrder {
+		if item == category {
+			s.categoryLocks[index].Lock()
+			return s.categoryLocks[index].Unlock
+		}
+	}
+	return func() {}
+}
+
+func (s *Service) Snapshot(ctx context.Context) (SettingsSnapshot, error) {
+	state, err := s.repo.ReadState(ctx)
+	if err != nil {
+		return SettingsSnapshot{}, err
+	}
+	now := s.timestamp()
+	if !state.Ready {
+		return s.uninitializedSnapshot(ctx, now), nil
+	}
+	if err := validateReadyState(state); err != nil {
+		return SettingsSnapshot{}, ErrStoreUnavailable
+	}
+	return s.readySnapshot(ctx, state, now)
+}
+
+func (s *Service) Summary(ctx context.Context) (SettingsSummary, error) {
+	state, err := s.repo.ReadState(ctx)
+	if err != nil {
+		return SettingsSummary{}, err
+	}
+	now := s.timestamp()
+	if !state.Ready {
+		return emptySummary(StoreUninitialized, now), nil
+	}
+	if err := validateReadyState(state); err != nil {
+		return SettingsSummary{}, ErrStoreUnavailable
+	}
+	return s.summaryFromState(state, now), nil
+}
+
+func (s *Service) GetOperation(ctx context.Context, operationID string) (SettingsApplyOperation, error) {
+	if !ValidOperationID(operationID) {
+		return SettingsApplyOperation{}, ErrOperationNotFound
+	}
+	var result SettingsApplyOperation
+	found := false
+	err := s.repo.View(ctx, func(tx Tx) error {
+		if err := ensureReadyTx(ctx, tx); err != nil {
+			if errors.Is(err, ErrStoreUninitialized) {
+				return ErrOperationNotFound
+			}
+			return err
+		}
+		record, exists, err := tx.GetOperation(ctx, operationID)
+		if err != nil {
+			return err
+		}
+		if !exists {
+			return ErrOperationNotFound
+		}
+		if err := validateOperation(record); err != nil {
+			return ErrStoreUnavailable
+		}
+		result = operationFromRecord(record)
+		found = true
+		return nil
+	})
+	if err != nil {
+		return SettingsApplyOperation{}, err
+	}
+	if !found {
+		return SettingsApplyOperation{}, ErrOperationNotFound
+	}
+	return result, nil
+}
+
+func (s *Service) ConnectivityTest(ctx context.Context, brokers []string) (PlatformConnectivityTestResult, error) {
+	normalized, err := NormalizePlatformBrokers(brokers)
+	if err != nil {
+		if inputErr, ok := err.(*InputError); ok {
+			return PlatformConnectivityTestResult{}, inputErr
+		}
+		return PlatformConnectivityTestResult{}, &InputError{Status: 422, Code: "invalid_settings", Message: err.Error(), Category: CategoryPlatform, Field: "kafka_brokers"}
+	}
+	tester := s.currentConnectivity()
+	if tester == nil {
+		return PlatformConnectivityTestResult{}, ErrConnectivityUnavailable
+	}
+	results := tester.Test(ctx, normalized)
+	if len(results) != len(normalized) {
+		return PlatformConnectivityTestResult{}, ErrConnectivityUnavailable
+	}
+	now := s.timestamp()
+	for index := range results {
+		results[index].Endpoint = normalized[index]
+		switch results[index].State {
+		case ConnectivityReachable:
+			results[index].LastError = nil
+			if results[index].LatencyMS != nil && !validLatency(*results[index].LatencyMS) {
+				return PlatformConnectivityTestResult{}, ErrConnectivityUnavailable
+			}
+		case ConnectivityUnreachable:
+			results[index].LatencyMS = nil
+			if results[index].LastError == nil || !validOperationError(results[index].LastError) {
+				results[index].LastError = &OperationError{
+					Code:       "kafka_handshake_failed",
+					Message:    "Kafka metadata handshake failed",
+					Retryable:  true,
+					OccurredAt: now,
+				}
+			}
+		default:
+			return PlatformConnectivityTestResult{}, ErrConnectivityUnavailable
+		}
+	}
+	aggregate := PlatformConnectivityTestResult{
+		SchemaVersion: 1,
+		State:         ConnectivityReachable,
+		CheckedAt:     now,
+		Results:       results,
+	}
+	var maxLatency float64
+	haveLatency := false
+	for _, item := range results {
+		if item.State != ConnectivityReachable {
+			aggregate.State = ConnectivityUnreachable
+			if aggregate.LastError == nil {
+				aggregate.LastError = cloneOperationError(item.LastError)
+			}
+			continue
+		}
+		if item.LatencyMS != nil {
+			if !haveLatency || *item.LatencyMS > maxLatency {
+				maxLatency = *item.LatencyMS
+			}
+			haveLatency = true
+		}
+	}
+	if aggregate.State == ConnectivityReachable && haveLatency {
+		latency := maxLatency
+		aggregate.LatencyMS = &latency
+	}
+	return aggregate, nil
+}
+
+func (s *Service) Update(ctx context.Context, request UpdateRequest) (SettingsApplyOperation, error) {
+	spec, ok := Spec(request.Category)
+	if !ok {
+		return SettingsApplyOperation{}, &InputError{Status: 400, Code: "invalid_category", Message: "unsupported settings category"}
+	}
+	if request.Values == nil {
+		return SettingsApplyOperation{}, ErrInvalidRequest
+	}
+	if !ValidIdempotencyKey(request.IdempotencyKey) {
+		return SettingsApplyOperation{}, &InputError{Status: 400, Code: "invalid_request", Message: "Idempotency-Key must be between 1 and 128 characters"}
+	}
+	if request.IfMatch < 1 {
+		return SettingsApplyOperation{}, &InputError{Status: 400, Code: "invalid_request", Message: "If-Match must be a positive integer"}
+	}
+
+	unlock := s.lockCategory(request.Category)
+	defer unlock()
+
+	rawValues, err := json.Marshal(request.Values)
+	if err != nil {
+		return SettingsApplyOperation{}, ErrInvalidRequest
+	}
+	var parsed ParsedInput
+	var inputErr *InputError
+	if request.Category == CategoryPlatform {
+		parsed, inputErr = ParsePlatformInput(rawValues)
+	} else {
+		parsed, inputErr = ParseProbeConfigInput(request.Category, rawValues)
+	}
+	if inputErr != nil {
+		return SettingsApplyOperation{}, inputErr
+	}
+	requestValues := parsed.Values
+	requestHash := requestDigest(request.Category, requestValues)
+	if requestHash == "" {
+		return SettingsApplyOperation{}, ErrInvalidRequest
+	}
+	now := s.timestamp()
+
+	var staged *stagedUpdate
+	var replay *operationRecord
+	err = s.repo.Update(ctx, func(tx Tx) error {
+		if err := ensureReadyTx(ctx, tx); err != nil {
+			return err
+		}
+		existing, exists, err := tx.GetOperationByIdempotencyKey(ctx, request.IdempotencyKey)
+		if err != nil {
+			return err
+		}
+		if exists {
+			if existing.RequestHash != requestHash {
+				return ErrIdempotencyConflict
+			}
+			if err := validateOperation(existing); err != nil {
+				return ErrStoreUnavailable
+			}
+			copyRecord := cloneOperationRecord(existing)
+			replay = &copyRecord
+			return nil
+		}
+
+		record, exists, err := tx.GetCategory(ctx, request.Category)
+		if err != nil {
+			return err
+		}
+		if !exists || record.DesiredRevision == nil {
+			return ErrStoreUninitialized
+		}
+		if *record.DesiredRevision != request.IfMatch {
+			return ErrPreconditionFailed
+		}
+		fieldStates, err := tx.ListFieldStates(ctx, request.Category)
+		if err != nil {
+			return err
+		}
+		if err := validateFieldStates(spec, fieldStates); err != nil {
+			return ErrStoreUnavailable
+		}
+		currentDesired, err := validateStoredCategory(request.Category, record.DesiredJSON)
+		if err != nil {
+			return ErrStoreUnavailable
+		}
+		currentApplied, err := validateStoredCategory(request.Category, record.AppliedJSON)
+		if err != nil {
+			return ErrStoreUnavailable
+		}
+		desiredChanged := !equalObjects(requestValues, currentDesired)
+		changed := diffFields(spec, requestValues, currentApplied)
+		desiredRevision := *record.DesiredRevision
+		if desiredChanged {
+			if desiredRevision == int64(^uint64(0)>>1) {
+				return ErrStoreUnavailable
+			}
+			desiredRevision++
+		}
+
+		allEffective := len(changed) == 0
+		if allEffective && !desiredChanged {
+			operation := operationRecord{
+				OperationID:     s.newID(),
+				IdempotencyKey:  request.IdempotencyKey,
+				Category:        request.Category,
+				RequestHash:     requestHash,
+				State:           OperationApplied,
+				RequiresRestart: false,
+				DesiredRevision: desiredRevision,
+				ChangedFields:   []string{},
+				CreatedAt:       now,
+				UpdatedAt:       now,
+			}
+			if _, err := tx.SupersedeInFlight(ctx, request.Category, operation.OperationID, now); err != nil {
+				return err
+			}
+			if err := tx.InsertOperation(ctx, operation); err != nil {
+				return err
+			}
+			staged = &stagedUpdate{operation: operation, immediate: true}
+			return nil
+		}
+
+		// A revert to the currently applied values changes the desired revision
+		// without changing any effective field. It completes as an applied no-op.
+		if allEffective {
+			encoded, err := encodeJSONObject(requestValues)
+			if err != nil {
+				return ErrInvalidRequest
+			}
+			source := SourceMySQL
+			record.DesiredRevision = &desiredRevision
+			record.AppliedRevision = &desiredRevision
+			record.Source = &source
+			record.DesiredJSON = encoded
+			record.UpdatedAt = &now
+			updatedBy := normalizedPrincipalID(request.Principal)
+			record.UpdatedBy = &updatedBy
+			record.AppliedAt = &now
+			record.LastError = nil
+			appliedStates := make([]fieldStateRecord, 0, len(spec.Fields))
+			for _, item := range spec.Fields {
+				appliedStates = append(appliedStates, fieldStateRecord{
+					Field: item.Field, ApplyMode: item.Mode, ApplyState: ApplyApplied,
+				})
+			}
+			operation := operationRecord{
+				OperationID:     s.newID(),
+				IdempotencyKey:  request.IdempotencyKey,
+				Category:        request.Category,
+				RequestHash:     requestHash,
+				State:           OperationApplied,
+				RequiresRestart: false,
+				DesiredRevision: desiredRevision,
+				ChangedFields:   []string{},
+				CreatedAt:       now,
+				UpdatedAt:       now,
+			}
+			if _, err := tx.SupersedeInFlight(ctx, request.Category, operation.OperationID, now); err != nil {
+				return err
+			}
+			if err := tx.SaveCategory(ctx, record); err != nil {
+				return err
+			}
+			if err := tx.SaveFieldStates(ctx, request.Category, appliedStates); err != nil {
+				return err
+			}
+			if err := tx.InsertOperation(ctx, operation); err != nil {
+				return err
+			}
+			staged = &stagedUpdate{operation: operation, immediate: true}
+			return nil
+		}
+
+		encodedDesired, err := encodeJSONObject(requestValues)
+		if err != nil {
+			return ErrInvalidRequest
+		}
+		source := SourceMySQL
+		record.DesiredRevision = &desiredRevision
+		record.Source = &source
+		record.DesiredJSON = encodedDesired
+		record.UpdatedAt = &now
+		updatedBy := normalizedPrincipalID(request.Principal)
+		record.UpdatedBy = &updatedBy
+		record.LastError = nil
+
+		changedSet := make(map[string]struct{}, len(changed))
+		for _, field := range changed {
+			changedSet[field] = struct{}{}
+		}
+		newFieldStates := make([]fieldStateRecord, 0, len(spec.Fields))
+		for _, item := range spec.Fields {
+			state := fieldStateRecord{Field: item.Field, ApplyMode: item.Mode}
+			if _, isChanged := changedSet[item.Field]; isChanged {
+				if item.Mode == ApplyRestart {
+					state.ApplyState = ApplyPending
+				} else {
+					state.ApplyState = ApplyApplying
+				}
+			} else if requestHasAppliedValue(requestValues, currentApplied, item.Field) {
+				state.ApplyState = ApplyApplied
+			} else {
+				state.ApplyState = ApplyUnknown
+			}
+			newFieldStates = append(newFieldStates, state)
+		}
+		operation := operationRecord{
+			OperationID:     s.newID(),
+			IdempotencyKey:  request.IdempotencyKey,
+			Category:        request.Category,
+			RequestHash:     requestHash,
+			State:           OperationPending,
+			RequiresRestart: changedContainsMode(spec, changed, ApplyRestart),
+			DesiredRevision: desiredRevision,
+			ChangedFields:   append([]string(nil), changed...),
+			CreatedAt:       now,
+			UpdatedAt:       now,
+		}
+		if _, err := tx.SupersedeInFlight(ctx, request.Category, operation.OperationID, now); err != nil {
+			return err
+		}
+		if err := tx.SaveCategory(ctx, record); err != nil {
+			return err
+		}
+		if err := tx.SaveFieldStates(ctx, request.Category, newFieldStates); err != nil {
+			return err
+		}
+		if err := tx.InsertOperation(ctx, operation); err != nil {
+			return err
+		}
+		staged = &stagedUpdate{
+			operation:      operation,
+			record:         record,
+			requestValues:  requestValues,
+			currentApplied: currentApplied,
+			fieldStates:    newFieldStates,
+			changed:        append([]string(nil), changed...),
+			now:            now,
+		}
+		return nil
+	})
+	if err != nil {
+		return SettingsApplyOperation{}, err
+	}
+	if replay != nil {
+		return operationFromRecord(*replay), nil
+	}
+	if staged == nil {
+		return SettingsApplyOperation{}, errors.New("settings update did not produce an operation")
+	}
+	if staged.immediate {
+		return operationFromRecord(staged.operation), nil
+	}
+	return s.finishUpdate(ctx, *staged)
+}
+
+type stagedUpdate struct {
+	immediate      bool
+	operation      operationRecord
+	record         categoryRecord
+	requestValues  map[string]any
+	currentApplied map[string]any
+	fieldStates    []fieldStateRecord
+	changed        []string
+	now            time.Time
+}
+
+func (s *Service) finishUpdate(ctx context.Context, staged stagedUpdate) (SettingsApplyOperation, error) {
+	spec, _ := Spec(staged.operation.Category)
+	runtime := s.currentRuntime()
+	failures := make(map[string]*OperationError)
+	appliedFields := make(map[string]struct{})
+
+	applyMode := func(mode ApplyMode, fn func(context.Context) error) {
+		fields := changedWithMode(spec, staged.changed, mode)
+		if len(fields) == 0 {
+			return
+		}
+		var applyErr error
+		if fn != nil {
+			applyErr = fn(ctx)
+		}
+		if applyErr != nil {
+			operationErr := runtimeOperationError(applyErr, s.timestamp())
+			for _, field := range fields {
+				failures[field] = operationErr
+			}
+			return
+		}
+		for _, field := range fields {
+			appliedFields[field] = struct{}{}
+		}
+	}
+
+	switch staged.operation.Category {
+	case CategoryPlatform:
+		var value PlatformSettings
+		if err := decodeTypedInto(staged.requestValues, &value); err != nil {
+			return SettingsApplyOperation{}, ErrInvalidRequest
+		}
+		applyMode(ApplyHot, func(ctx context.Context) error {
+			return runtime.ApplyPlatform(ctx, append([]string(nil), value.KafkaBrokers...))
+		})
+	case CategoryCapture:
+		var value CaptureSettings
+		if err := decodeTypedInto(staged.requestValues, &value); err != nil {
+			return SettingsApplyOperation{}, ErrInvalidRequest
+		}
+		applyMode(ApplyHot, func(ctx context.Context) error {
+			return runtime.ApplyCaptureHot(ctx, value)
+		})
+	case CategoryRecording:
+		var value RecordingSettings
+		if err := decodeTypedInto(staged.requestValues, &value); err != nil {
+			return SettingsApplyOperation{}, ErrInvalidRequest
+		}
+		applyMode(ApplyNextRecording, func(ctx context.Context) error {
+			return runtime.ApplyRecordingPolicy(ctx, value)
+		})
+	case CategoryFilters:
+		// The only filter setting is RESTART.
+	case CategorySuppression:
+		var value SuppressionSettings
+		if err := decodeTypedInto(staged.requestValues, &value); err != nil {
+			return SettingsApplyOperation{}, ErrInvalidRequest
+		}
+		applyMode(ApplyHot, func(ctx context.Context) error {
+			return runtime.ApplySuppressionHot(ctx, value)
+		})
+	case CategoryNormalization:
+		// All normalization settings are RESTART.
+	}
+
+	finalFields := make([]fieldStateRecord, 0, len(staged.fieldStates))
+	anyFailure := false
+	var firstFailure *OperationError
+	anyPendingRestart := false
+	allApplied := true
+	for _, field := range staged.fieldStates {
+		if _, changed := failures[field.Field]; changed {
+			field.ApplyState = ApplyFailed
+			field.LastError = cloneOperationError(failures[field.Field])
+		} else if _, changed := appliedFields[field.Field]; changed {
+			field.ApplyState = ApplyApplied
+			field.LastError = nil
+		}
+		if field.ApplyState == ApplyFailed {
+			anyFailure = true
+			if firstFailure == nil {
+				firstFailure = cloneOperationError(field.LastError)
+			}
+		}
+		if field.ApplyState == ApplyPending && field.ApplyMode == ApplyRestart {
+			anyPendingRestart = true
+		}
+		if field.ApplyState != ApplyApplied {
+			allApplied = false
+		}
+		finalFields = append(finalFields, field)
+	}
+
+	finalApplied := cloneMap(staged.currentApplied)
+	for _, field := range staged.changed {
+		if _, ok := appliedFields[field]; !ok {
+			continue
+		}
+		if finalApplied == nil {
+			finalApplied = make(map[string]any)
+		}
+		setFieldValue(finalApplied, field, fieldValue(staged.requestValues, field))
+	}
+
+	record := staged.record
+	if finalApplied != nil && (staged.currentApplied != nil || allApplied) {
+		encoded, err := encodeJSONObject(finalApplied)
+		if err != nil {
+			return SettingsApplyOperation{}, ErrStoreUnavailable
+		}
+		record.AppliedJSON = encoded
+	} else if !allApplied {
+		record.AppliedJSON = append([]byte(nil), staged.record.AppliedJSON...)
+	}
+	if len(appliedFields) > 0 || allApplied {
+		record.AppliedAt = &staged.now
+	}
+	if allApplied {
+		appliedRevision := staged.operation.DesiredRevision
+		record.AppliedRevision = &appliedRevision
+	}
+	record.LastError = cloneOperationError(firstFailure)
+	if err := validateFieldStates(spec, finalFields); err != nil {
+		return SettingsApplyOperation{}, ErrStoreUnavailable
+	}
+	finalDesired, err := validateStoredCategory(staged.operation.Category, record.DesiredJSON)
+	if err != nil {
+		return SettingsApplyOperation{}, ErrStoreUnavailable
+	}
+	finalAppliedMap, err := validateStoredCategory(staged.operation.Category, record.AppliedJSON)
+	if err != nil {
+		return SettingsApplyOperation{}, ErrStoreUnavailable
+	}
+	if err := validateCategoryPayloads(spec, finalDesired, finalAppliedMap, finalFields); err != nil {
+		return SettingsApplyOperation{}, ErrStoreUnavailable
+	}
+
+	operation := staged.operation
+	operation.UpdatedAt = s.timestamp()
+	operation.LastError = cloneOperationError(firstFailure)
+	switch {
+	case anyFailure:
+		operation.State = OperationFailed
+	case anyPendingRestart:
+		operation.State = OperationAwaitingRestart
+	default:
+		operation.State = OperationApplied
+	}
+
+	var finalOperation operationRecord
+	err = s.repo.Update(ctx, func(tx Tx) error {
+		if err := ensureReadyTx(ctx, tx); err != nil {
+			return err
+		}
+		current, exists, err := tx.GetOperation(ctx, operation.OperationID)
+		if err != nil {
+			return err
+		}
+		if !exists {
+			return ErrOperationNotFound
+		}
+		if err := validateOperation(current); err != nil {
+			return ErrStoreUnavailable
+		}
+		if current.State == OperationSuperseded {
+			finalOperation = current
+			return nil
+		}
+		if err := tx.SaveCategory(ctx, record); err != nil {
+			return err
+		}
+		if err := tx.SaveFieldStates(ctx, staged.operation.Category, finalFields); err != nil {
+			return err
+		}
+		if err := tx.SaveOperation(ctx, operation); err != nil {
+			return err
+		}
+		finalOperation = operation
+		return nil
+	})
+	if err != nil {
+		return SettingsApplyOperation{}, err
+	}
+	return operationFromRecord(finalOperation), nil
+}
+
+func (s *Service) StartupOverlay(ctx context.Context) (StartupOverlay, error) {
+	state, err := s.repo.ReadState(ctx)
+	if err != nil {
+		return StartupOverlay{}, err
+	}
+	if !state.Ready {
+		return StartupOverlay{}, nil
+	}
+	if err := validateReadyState(state); err != nil {
+		return StartupOverlay{}, ErrStoreUnavailable
+	}
+	overlay := StartupOverlay{}
+	for _, category := range CategoryOrder {
+		record, exists := state.Categories[category]
+		if !exists {
+			return StartupOverlay{}, ErrStoreUnavailable
+		}
+		desired, err := validateStoredCategory(category, record.DesiredJSON)
+		if err != nil {
+			return StartupOverlay{}, ErrStoreUnavailable
+		}
+		applied, err := validateStoredCategory(category, record.AppliedJSON)
+		if err != nil {
+			return StartupOverlay{}, ErrStoreUnavailable
+		}
+		effective := cloneMap(applied)
+		fieldStates := make(map[string]fieldStateRecord)
+		for _, field := range state.FieldStates[category] {
+			fieldStates[field.Field] = field
+		}
+		spec, _ := Spec(category)
+		for _, item := range spec.Fields {
+			if item.Mode != ApplyRestart || desired == nil {
+				continue
+			}
+			field, exists := fieldStates[item.Field]
+			if !exists || field.ApplyState != ApplyPending {
+				continue
+			}
+			value := fieldValue(desired, item.Field)
+			if value == nil {
+				continue
+			}
+			if effective == nil {
+				return StartupOverlay{}, ErrStoreUnavailable
+			}
+			setFieldValue(effective, item.Field, value)
+		}
+		if effective == nil {
+			continue
+		}
+		switch category {
+		case CategoryPlatform:
+			value, err := decodeTyped[PlatformSettings](mustJSON(effective))
+			if err != nil {
+				return StartupOverlay{}, ErrStoreUnavailable
+			}
+			overlay.Platform = value
+		case CategoryCapture:
+			value, err := decodeTyped[CaptureSettings](mustJSON(effective))
+			if err != nil {
+				return StartupOverlay{}, ErrStoreUnavailable
+			}
+			overlay.Capture = value
+		case CategoryRecording:
+			value, err := decodeTyped[RecordingSettings](mustJSON(effective))
+			if err != nil {
+				return StartupOverlay{}, ErrStoreUnavailable
+			}
+			overlay.Recording = value
+		case CategoryFilters:
+			value, err := decodeTyped[FilterSettings](mustJSON(effective))
+			if err != nil {
+				return StartupOverlay{}, ErrStoreUnavailable
+			}
+			overlay.Filters = value
+		case CategorySuppression:
+			value, err := decodeTyped[SuppressionSettings](mustJSON(effective))
+			if err != nil {
+				return StartupOverlay{}, ErrStoreUnavailable
+			}
+			overlay.Suppression = value
+		case CategoryNormalization:
+			value, err := decodeTyped[NormalizationSettings](mustJSON(effective))
+			if err != nil {
+				return StartupOverlay{}, ErrStoreUnavailable
+			}
+			overlay.Normalization = value
+		}
+	}
+	if err := overlay.Validate(); err != nil {
+		return StartupOverlay{}, ErrStoreUnavailable
+	}
+	return overlay, nil
+}
+
+// Validate checks that every populated startup overlay value is still within
+// the frozen settings contract before the process applies it to runtime state.
+func (o StartupOverlay) Validate() error {
+	if o.Platform != nil {
+		normalized, err := NormalizePlatformBrokers(o.Platform.KafkaBrokers)
+		if err != nil || len(normalized) != len(o.Platform.KafkaBrokers) {
+			return ErrStoreUnavailable
+		}
+		for index := range normalized {
+			if normalized[index] != o.Platform.KafkaBrokers[index] {
+				return ErrStoreUnavailable
+			}
+		}
+	}
+	if o.Capture != nil && !validCapture(*o.Capture) {
+		return ErrStoreUnavailable
+	}
+	if o.Recording != nil && !validRecording(*o.Recording) {
+		return ErrStoreUnavailable
+	}
+	if o.Filters != nil && !validFilters(*o.Filters) {
+		return ErrStoreUnavailable
+	}
+	if o.Suppression != nil && !validSuppression(*o.Suppression) {
+		return ErrStoreUnavailable
+	}
+	if o.Normalization != nil && !validNormalization(*o.Normalization) {
+		return ErrStoreUnavailable
+	}
+	return nil
+}
+
+func (s *Service) ConfirmRestart(ctx context.Context) error {
+	now := s.timestamp()
+	return s.repo.Update(ctx, func(tx Tx) error {
+		if err := ensureReadyTx(ctx, tx); err != nil {
+			return err
+		}
+		for _, category := range CategoryOrder {
+			record, exists, err := tx.GetCategory(ctx, category)
+			if err != nil {
+				return err
+			}
+			if !exists {
+				return ErrStoreUninitialized
+			}
+			spec, ok := Spec(category)
+			if !ok {
+				return ErrStoreUnavailable
+			}
+			desired, err := validateStoredCategory(category, record.DesiredJSON)
+			if err != nil {
+				return ErrStoreUnavailable
+			}
+			applied, err := validateStoredCategory(category, record.AppliedJSON)
+			if err != nil {
+				return ErrStoreUnavailable
+			}
+			fieldStates, err := tx.ListFieldStates(ctx, category)
+			if err != nil {
+				return err
+			}
+			if err := validateFieldStates(spec, fieldStates); err != nil {
+				return ErrStoreUnavailable
+			}
+			if desired == nil {
+				continue
+			}
+			changed := false
+			for index := range fieldStates {
+				field := &fieldStates[index]
+				if field.ApplyMode != ApplyRestart || field.ApplyState != ApplyPending {
+					continue
+				}
+				value := fieldValue(desired, field.Field)
+				if value == nil {
+					continue
+				}
+				if applied == nil {
+					return ErrStoreUnavailable
+				}
+				setFieldValue(applied, field.Field, value)
+				field.ApplyState = ApplyApplied
+				field.LastError = nil
+				changed = true
+			}
+			if !changed {
+				continue
+			}
+			encoded, err := encodeJSONObject(applied)
+			if err != nil {
+				return ErrStoreUnavailable
+			}
+			if _, err := validateStoredCategory(category, encoded); err != nil {
+				return ErrStoreUnavailable
+			}
+			record.AppliedJSON = encoded
+			record.AppliedAt = &now
+			allApplied := true
+			var firstError *OperationError
+			for _, field := range fieldStates {
+				if field.ApplyState != ApplyApplied {
+					allApplied = false
+				}
+				if firstError == nil && field.LastError != nil {
+					firstError = cloneOperationError(field.LastError)
+				}
+			}
+			if allApplied && record.DesiredRevision != nil {
+				revision := *record.DesiredRevision
+				record.AppliedRevision = &revision
+			}
+			record.LastError = cloneOperationError(firstError)
+			if err := validateFieldStates(spec, fieldStates); err != nil {
+				return ErrStoreUnavailable
+			}
+			if err := validateCategoryPayloads(spec, desired, applied, fieldStates); err != nil {
+				return ErrStoreUnavailable
+			}
+			if err := tx.SaveCategory(ctx, record); err != nil {
+				return err
+			}
+			if err := tx.SaveFieldStates(ctx, category, fieldStates); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+func ensureReadyTx(ctx context.Context, tx Tx) error {
+	ready, schemaVersion, migrationVersion, err := tx.Meta(ctx)
+	if err != nil {
+		return err
+	}
+	if !ready {
+		return ErrStoreUninitialized
+	}
+	if schemaVersion != SettingsSchemaVersion || migrationVersion < settingsMigrationVersion {
+		return ErrStoreUnavailable
+	}
+	categories, err := tx.ListCategories(ctx)
+	if err != nil {
+		return err
+	}
+	if len(categories) < len(CategoryOrder) {
+		return ErrStoreUninitialized
+	}
+	if len(categories) > len(CategoryOrder) {
+		return ErrStoreUnavailable
+	}
+	state := storeState{
+		Ready:            true,
+		SchemaVersion:    &schemaVersion,
+		MigrationVersion: &migrationVersion,
+		Categories:       make(map[Category]categoryRecord, len(CategoryOrder)),
+		FieldStates:      make(map[Category][]fieldStateRecord, len(CategoryOrder)),
+	}
+	for _, record := range categories {
+		spec, ok := Spec(record.Category)
+		if !ok {
+			return ErrStoreUnavailable
+		}
+		if _, duplicate := state.Categories[record.Category]; duplicate {
+			return ErrStoreUnavailable
+		}
+		state.Categories[record.Category] = record
+		fields, err := tx.ListFieldStates(ctx, record.Category)
+		if err != nil {
+			return err
+		}
+		if len(fields) < len(spec.Fields) {
+			return ErrStoreUninitialized
+		}
+		if len(fields) > len(spec.Fields) {
+			return ErrStoreUnavailable
+		}
+		state.FieldStates[record.Category] = fields
+	}
+	if err := validateReadyState(state); err != nil {
+		return ErrStoreUnavailable
+	}
+	return nil
+}
+
+func validApplyState(state ApplyState) bool {
+	switch state {
+	case ApplyUnknown, ApplyPending, ApplyApplying, ApplyApplied, ApplyFailed:
+		return true
+	default:
+		return false
+	}
+}
+
+func (s *Service) uninitializedSnapshot(ctx context.Context, now time.Time) SettingsSnapshot {
+	snapshot := SettingsSnapshot{
+		SchemaVersion: 1,
+		GeneratedAt:   now,
+		Store: SettingsStore{
+			ConnectionState: ConnectionConnected,
+			State:           StoreUninitialized,
+		},
+		Summary: emptySummary(StoreUninitialized, now),
+	}
+	snapshot.SystemInfo = s.systemInfo(ctx, nil)
+	snapshot.Platform = PlatformSettingsState{
+		CategoryState: unknownCategoryState[PlatformSettings](CategoryPlatform),
+		DefaultPort:   DefaultKafkaPort,
+		Health:        unknownPlatformHealth(),
+	}
+	snapshot.Capture = CaptureSettingsState{CategoryState: unknownCategoryState[CaptureSettings](CategoryCapture)}
+	snapshot.Recording = RecordingSettingsState{CategoryState: unknownCategoryState[RecordingSettings](CategoryRecording)}
+	snapshot.Filters = FilterSettingsState{CategoryState: unknownCategoryState[FilterSettings](CategoryFilters)}
+	snapshot.Suppression = SuppressionSettingsState{CategoryState: unknownCategoryState[SuppressionSettings](CategorySuppression)}
+	snapshot.Normalization = NormalizationSettingsState{
+		CategoryState: unknownCategoryState[NormalizationSettings](CategoryNormalization),
+		Derived:       unknownNormalizationDerived(),
+	}
+	return snapshot
+}
+
+func unknownCategoryState[T any](category Category) CategoryState[T] {
+	spec, _ := Spec(category)
+	fields := make([]SettingsFieldState, 0, len(spec.Fields))
+	for _, item := range spec.Fields {
+		fields = append(fields, SettingsFieldState{
+			Field:      item.Field,
+			ApplyMode:  item.Mode,
+			ApplyState: ApplyUnknown,
+		})
+	}
+	return CategoryState[T]{
+		ApplyState:  ApplyUnknown,
+		FieldStates: fields,
+	}
+}
+
+func (s *Service) readySnapshot(ctx context.Context, state storeState, now time.Time) (SettingsSnapshot, error) {
+	snapshot := SettingsSnapshot{
+		SchemaVersion: 1,
+		GeneratedAt:   now,
+		Store: SettingsStore{
+			ConnectionState:  ConnectionConnected,
+			State:            StoreReady,
+			SchemaVersion:    cloneIntValue(state.SchemaVersion),
+			MigrationVersion: cloneIntValue(state.MigrationVersion),
+		},
+		Summary: s.summaryFromState(state, now),
+	}
+	snapshot.SystemInfo = s.systemInfo(ctx, &state)
+	platform, err := buildCategoryState[PlatformSettings](state, CategoryPlatform)
+	if err != nil {
+		return SettingsSnapshot{}, err
+	}
+	platformState := PlatformSettingsState{
+		CategoryState: platform,
+		DefaultPort:   DefaultKafkaPort,
+		Health:        unknownPlatformHealth(),
+	}
+	if platform.Applied != nil && len(platform.Applied.KafkaBrokers) > 0 {
+		platformState.Health = sanitizePlatformHealth(s.currentRuntime().PlatformHealth(ctx, append([]string(nil), platform.Applied.KafkaBrokers...)))
+	}
+	snapshot.Platform = platformState
+	if snapshot.Capture.CategoryState, err = buildCategoryState[CaptureSettings](state, CategoryCapture); err != nil {
+		return SettingsSnapshot{}, err
+	}
+	if snapshot.Recording.CategoryState, err = buildCategoryState[RecordingSettings](state, CategoryRecording); err != nil {
+		return SettingsSnapshot{}, err
+	}
+	if snapshot.Filters.CategoryState, err = buildCategoryState[FilterSettings](state, CategoryFilters); err != nil {
+		return SettingsSnapshot{}, err
+	}
+	if snapshot.Suppression.CategoryState, err = buildCategoryState[SuppressionSettings](state, CategorySuppression); err != nil {
+		return SettingsSnapshot{}, err
+	}
+	if snapshot.Normalization.CategoryState, err = buildCategoryState[NormalizationSettings](state, CategoryNormalization); err != nil {
+		return SettingsSnapshot{}, err
+	}
+	snapshot.Normalization.Derived = sanitizeNormalizationDerived(s.currentRuntime().NormalizationDerived(ctx))
+	return snapshot, nil
+}
+
+func buildCategoryState[T any](state storeState, category Category) (CategoryState[T], error) {
+	record, exists := state.Categories[category]
+	if !exists {
+		return CategoryState[T]{}, ErrStoreUnavailable
+	}
+	spec, ok := Spec(category)
+	if !ok {
+		return CategoryState[T]{}, ErrStoreUnavailable
+	}
+	storedFields := state.FieldStates[category]
+	if err := validateFieldStates(spec, storedFields); err != nil {
+		return CategoryState[T]{}, ErrStoreUnavailable
+	}
+	desiredValues, err := validateStoredCategory(category, record.DesiredJSON)
+	if err != nil {
+		return CategoryState[T]{}, ErrStoreUnavailable
+	}
+	appliedValues, err := validateStoredCategory(category, record.AppliedJSON)
+	if err != nil {
+		return CategoryState[T]{}, ErrStoreUnavailable
+	}
+	if err := validateCategoryPayloads(spec, desiredValues, appliedValues, storedFields); err != nil {
+		return CategoryState[T]{}, ErrStoreUnavailable
+	}
+	desired, err := decodeCanonicalTyped[T](desiredValues)
+	if err != nil {
+		return CategoryState[T]{}, ErrStoreUnavailable
+	}
+	applied, err := decodeCanonicalTyped[T](appliedValues)
+	if err != nil {
+		return CategoryState[T]{}, ErrStoreUnavailable
+	}
+	fields := make([]SettingsFieldState, 0, len(storedFields))
+	for _, field := range storedFields {
+		fields = append(fields, SettingsFieldState{
+			Field:      field.Field,
+			ApplyMode:  field.ApplyMode,
+			ApplyState: field.ApplyState,
+			LastError:  cloneOperationError(field.LastError),
+		})
+	}
+	return CategoryState[T]{
+		DesiredRevision: cloneInt64(record.DesiredRevision),
+		AppliedRevision: cloneInt64(record.AppliedRevision),
+		Source:          cloneSource(record.Source),
+		ApplyState:      aggregateApplyState(fields),
+		Desired:         desired,
+		Applied:         applied,
+		FieldStates:     fields,
+		UpdatedAt:       cloneTime(record.UpdatedAt),
+		UpdatedBy:       cloneString(record.UpdatedBy),
+		AppliedAt:       cloneTime(record.AppliedAt),
+		LastError:       cloneOperationError(record.LastError),
+	}, nil
+}
+
+func decodeCanonicalTyped[T any](values map[string]any) (*T, error) {
+	if values == nil {
+		return nil, nil
+	}
+	encoded, err := encodeJSONObject(values)
+	if err != nil {
+		return nil, err
+	}
+	return decodeTyped[T](encoded)
+}
+
+func (s *Service) summaryFromState(state storeState, now time.Time) SettingsSummary {
+	summary := emptySummary(StoreReady, now)
+	states := make([]ApplyState, 0, len(CategoryOrder))
+	for _, category := range CategoryOrder {
+		fields := state.FieldStates[category]
+		categoryState := aggregateApplyStateFromRecords(fields)
+		states = append(states, categoryState)
+		hasPendingOrApplying := false
+		hasPendingRestart := false
+		hasFailed := false
+		for _, field := range fields {
+			if field.ApplyState == ApplyPending || field.ApplyState == ApplyApplying {
+				hasPendingOrApplying = true
+			}
+			if field.ApplyState == ApplyPending && field.ApplyMode == ApplyRestart {
+				hasPendingRestart = true
+			}
+			if field.ApplyState == ApplyFailed {
+				hasFailed = true
+			}
+		}
+		if hasPendingOrApplying {
+			summary.PendingSections = append(summary.PendingSections, category)
+		}
+		if hasPendingRestart {
+			summary.PendingRestartSections = append(summary.PendingRestartSections, category)
+		}
+		if hasFailed {
+			summary.FailedSections = append(summary.FailedSections, category)
+		}
+	}
+	summary.ApplyState = aggregateApplyStates(states)
+	return summary
+}
+
+func emptySummary(store StoreState, now time.Time) SettingsSummary {
+	return SettingsSummary{
+		SchemaVersion:          1,
+		GeneratedAt:            now,
+		StoreState:             store,
+		ApplyState:             ApplyUnknown,
+		PendingSections:        []Category{},
+		PendingRestartSections: []Category{},
+		FailedSections:         []Category{},
+	}
+}
+
+func aggregateApplyStateFromRecords(fields []fieldStateRecord) ApplyState {
+	converted := make([]SettingsFieldState, 0, len(fields))
+	for _, field := range fields {
+		converted = append(converted, SettingsFieldState{
+			Field: field.Field, ApplyMode: field.ApplyMode, ApplyState: field.ApplyState,
+		})
+	}
+	return aggregateApplyState(converted)
+}
+
+func aggregateApplyStates(states []ApplyState) ApplyState {
+	hasFailed := false
+	hasApplying := false
+	hasPending := false
+	hasApplied := false
+	for _, state := range states {
+		switch state {
+		case ApplyFailed:
+			hasFailed = true
+		case ApplyApplying:
+			hasApplying = true
+		case ApplyPending:
+			hasPending = true
+		case ApplyApplied:
+			hasApplied = true
+		}
+	}
+	switch {
+	case hasFailed:
+		return ApplyFailed
+	case hasApplying:
+		return ApplyApplying
+	case hasPending:
+		return ApplyPending
+	case hasApplied:
+		return ApplyApplied
+	default:
+		return ApplyUnknown
+	}
+}
+
+func (s *Service) systemInfo(ctx context.Context, state *storeState) SystemInfo {
+	runtimeInfo := sanitizeRuntimeSystemInfo(s.currentRuntime().SystemInfo(ctx))
+	info := SystemInfo{
+		Bootstrap: BootstrapInfo{
+			Source:            s.seed.Source,
+			LoadedAt:          timePointer(s.seed.LoadedAt.UTC()),
+			EffectiveSettings: s.seed.Effective,
+		},
+		Capture:        runtimeInfo.Capture,
+		Engines:        runtimeInfo.Engines,
+		RulesImage:     runtimeInfo.RulesImage,
+		KafkaTransport: runtimeInfo.KafkaTransport,
+		Switches:       runtimeInfo.Switches,
+		Retention:      runtimeInfo.Retention,
+	}
+	if state != nil {
+		// Once the store is READY, applied MySQL recording values are the only
+		// authoritative retention source; bootstrap values belong solely to
+		// system_info.bootstrap.effective_settings.
+		info.Retention.RecordingDefaultTTLSeconds = nil
+		info.Retention.RecordingMaxTTLSeconds = nil
+		info.Retention.PcapStagingMaxBytes = nil
+		if record, exists := state.Categories[CategoryRecording]; exists {
+			values, err := validateStoredCategory(CategoryRecording, record.AppliedJSON)
+			if err != nil {
+				// ReadState and every snapshot entry validate the full store first;
+				// leave unknown values null if a caller reaches this with bad data.
+				return info
+			}
+			var value *RecordingSettings
+			if values != nil {
+				value, _ = decodeCanonicalTyped[RecordingSettings](values)
+			}
+			if value != nil {
+				defaultTTL := int64(value.DefaultTTLSeconds)
+				maxTTL := int64(value.MaxTTLSeconds)
+				pcapBytes := int64(value.MaxArtifactBytes)
+				info.Retention.RecordingDefaultTTLSeconds = &defaultTTL
+				info.Retention.RecordingMaxTTLSeconds = &maxTTL
+				info.Retention.PcapStagingMaxBytes = &pcapBytes
+			}
+		}
+	}
+	return info
+}
+
+func operationFromRecord(record operationRecord) SettingsApplyOperation {
+	return SettingsApplyOperation{
+		SchemaVersion:   1,
+		OperationID:     record.OperationID,
+		Category:        record.Category,
+		State:           record.State,
+		RequiresRestart: record.RequiresRestart,
+		DesiredRevision: record.DesiredRevision,
+		ChangedFields:   nonNilStrings(append([]string(nil), record.ChangedFields...)),
+		CreatedAt:       record.CreatedAt.UTC(),
+		UpdatedAt:       record.UpdatedAt.UTC(),
+		LastError:       cloneOperationError(record.LastError),
+	}
+}
+
+func runtimeOperationError(err error, at time.Time) *OperationError {
+	switch {
+	case errors.Is(err, ErrPlatformConnectorMissing):
+		return &OperationError{
+			Code:       "platform_connector_unavailable",
+			Message:    "platform Kafka connector is not available",
+			Retryable:  true,
+			OccurredAt: at.UTC(),
+		}
+	case errors.Is(err, ErrRuntimeUnavailable):
+		return &OperationError{
+			Code:       "runtime_apply_unavailable",
+			Message:    "settings runtime apply path is unavailable",
+			Retryable:  true,
+			OccurredAt: at.UTC(),
+		}
+	default:
+		return &OperationError{
+			Code:       "apply_failed",
+			Message:    "settings could not be applied by the runtime",
+			Retryable:  true,
+			OccurredAt: at.UTC(),
+		}
+	}
+}
+
+func normalizedPrincipalID(principal Principal) string {
+	id := strings.TrimSpace(principal.ID)
+	if id == "" || !utf8.ValidString(id) {
+		return "unknown"
+	}
+	var builder strings.Builder
+	count := 0
+	for _, character := range id {
+		if unicode.IsControl(character) {
+			return "unknown"
+		}
+		if count >= 128 {
+			break
+		}
+		builder.WriteRune(character)
+		count++
+	}
+	trimmed := strings.TrimSpace(builder.String())
+	if trimmed == "" {
+		return "unknown"
+	}
+	return trimmed
+}
+
+func requestHasAppliedValue(request, applied map[string]any, field string) bool {
+	if applied == nil {
+		return false
+	}
+	return equalJSONValue(fieldValue(request, field), fieldValue(applied, field))
+}
+
+func decodeTypedInto(values map[string]any, target any) error {
+	encoded, err := encodeJSONObject(values)
+	if err != nil {
+		return err
+	}
+	return decodeJSONInto(encoded, target)
+}
+
+func decodeJSONInto(raw []byte, target any) error {
+	if len(raw) == 0 {
+		return errors.New("empty settings JSON")
+	}
+	return json.Unmarshal(raw, target)
+}
+
+func mustJSON(value any) []byte {
+	encoded, _ := json.Marshal(value)
+	return encoded
+}
+
+func cloneIntValue(value *int) *int {
+	if value == nil {
+		return nil
+	}
+	copied := *value
+	return &copied
+}
+
+func cloneSource(value *SettingsSource) *SettingsSource {
+	if value == nil {
+		return nil
+	}
+	copied := *value
+	return &copied
+}
+
+func timePointer(value time.Time) *time.Time {
+	copied := value.UTC()
+	return &copied
+}
+
+func validLatency(value float64) bool {
+	return !math.IsNaN(value) && !math.IsInf(value, 0) && value >= 0
+}
+
+func sanitizeOperationError(value *OperationError) *OperationError {
+	if value == nil || !validOperationError(value) {
+		return nil
+	}
+	copied := *value
+	copied.OccurredAt = copied.OccurredAt.UTC()
+	return &copied
+}
+
+func sanitizePlatformHealth(value PlatformHealth) PlatformHealth {
+	switch value.State {
+	case PlatformConnected, PlatformDegraded, PlatformDisconnected:
+	default:
+		return unknownPlatformHealth()
+	}
+	if value.CheckedAt != nil {
+		checkedAt := value.CheckedAt.UTC()
+		if checkedAt.IsZero() {
+			value.CheckedAt = nil
+		} else {
+			value.CheckedAt = &checkedAt
+		}
+	}
+	if value.LatencyMS != nil {
+		if !validLatency(*value.LatencyMS) {
+			value.LatencyMS = nil
+		} else {
+			latency := *value.LatencyMS
+			value.LatencyMS = &latency
+		}
+	}
+	value.LastError = sanitizeOperationError(value.LastError)
+	return value
+}
+
+func sanitizeNormalizationDerived(value NormalizationDerived) NormalizationDerived {
+	derived := unknownNormalizationDerived()
+	if value.Ndpi.Ja4r != nil {
+		switch Ja4rAvailability(*value.Ndpi.Ja4r) {
+		case Ja4rAvailable:
+			item := string(Ja4rAvailable)
+			derived.Ndpi.Ja4r = &item
+		case Ja4rUnsupported:
+			item := string(Ja4rUnsupported)
+			derived.Ndpi.Ja4r = &item
+		}
+	}
+	derived.Ndpi.RiskBitmapVersion = sanitizeOptionalBoundedString(value.Ndpi.RiskBitmapVersion, 128)
+	derived.Ndpi.ModelVersion = sanitizeOptionalBoundedString(value.Ndpi.ModelVersion, 128)
+	derived.Ndpi.ConfigSHA256 = sanitizeDigest(value.Ndpi.ConfigSHA256)
+	derived.Ndpi.ExporterConfigSHA256 = sanitizeDigest(value.Ndpi.ExporterConfigSHA256)
+	return derived
+}
+
+func sanitizeRuntimeSystemInfo(value RuntimeSystemInfo) RuntimeSystemInfo {
+	result := RuntimeSystemInfo{
+		Capture: CaptureSystemSummary{
+			Interface:     sanitizeOptionalBoundedString(value.Capture.Interface, 256),
+			ProbeID:       sanitizeOptionalBoundedString(value.Capture.ProbeID, 256),
+			GatewayID:     sanitizeOptionalBoundedString(value.Capture.GatewayID, 256),
+			FanoutProfile: sanitizeOptionalBoundedString(value.Capture.FanoutProfile, 256),
+		},
+		Engines: EngineSystemSummary{
+			SuricataVersion:       sanitizeOptionalBoundedString(value.Engines.SuricataVersion, 128),
+			ZeekVersion:           sanitizeOptionalBoundedString(value.Engines.ZeekVersion, 128),
+			NdpiVersion:           sanitizeOptionalBoundedString(value.Engines.NdpiVersion, 128),
+			NdpiRiskBitmapVersion: sanitizeOptionalBoundedString(value.Engines.NdpiRiskBitmapVersion, 128),
+			NdpiModelVersion:      sanitizeOptionalBoundedString(value.Engines.NdpiModelVersion, 128),
+		},
+		RulesImage: RulesImageSystemSummary{
+			Image:          sanitizeImageReference(value.RulesImage.Image),
+			Version:        sanitizeOptionalBoundedString(value.RulesImage.Version, 128),
+			Digest:         sanitizeDigest(value.RulesImage.Digest),
+			SourceCommit:   sanitizeLowerHex(value.RulesImage.SourceCommit, 40),
+			RulesetVersion: sanitizeOptionalBoundedString(value.RulesImage.RulesetVersion, 128),
+			RulesetSHA256:  sanitizeLowerHex(value.RulesImage.RulesetSHA256, 64),
+		},
+		KafkaTransport: KafkaTransportSystemSummary{
+			TLSConfigured:  sanitizeBool(value.KafkaTransport.TLSConfigured),
+			SASLConfigured: sanitizeBool(value.KafkaTransport.SASLConfigured),
+		},
+		Switches: SwitchSystemSummary{
+			SuppressionEnabled:        sanitizeBool(value.Switches.SuppressionEnabled),
+			AuditEnabled:              sanitizeBool(value.Switches.AuditEnabled),
+			CaptureAttestationEnabled: sanitizeBool(value.Switches.CaptureAttestationEnabled),
+		},
+		Retention: RetentionSystemSummary{
+			RecordingDefaultTTLSeconds: sanitizeNonNegativeInt64(value.Retention.RecordingDefaultTTLSeconds),
+			RecordingMaxTTLSeconds:     sanitizeNonNegativeInt64(value.Retention.RecordingMaxTTLSeconds),
+			PcapStagingMaxBytes:        sanitizeNonNegativeInt64(value.Retention.PcapStagingMaxBytes),
+			LogMaxRetentionSeconds:     sanitizeNonNegativeInt64(value.Retention.LogMaxRetentionSeconds),
+		},
+	}
+	if value.Capture.Feeds != nil {
+		feeds := make([]CaptureFeedSystemSummary, 0, len(*value.Capture.Feeds))
+		valid := true
+		for _, feed := range *value.Capture.Feeds {
+			if !validRequiredBoundedString(feed.FeedID, 128) || !validFeedEngine(feed.Engine) {
+				valid = false
+				break
+			}
+			var fanoutID *int
+			if feed.FanoutID != nil && *feed.FanoutID >= 1 && *feed.FanoutID <= 65535 {
+				copied := *feed.FanoutID
+				fanoutID = &copied
+			}
+			feeds = append(feeds, CaptureFeedSystemSummary{
+				FeedID:    feed.FeedID,
+				Engine:    feed.Engine,
+				Interface: sanitizeOptionalBoundedString(feed.Interface, 256),
+				FanoutID:  fanoutID,
+			})
+		}
+		if valid {
+			result.Capture.Feeds = &feeds
+		}
+	}
+	return result
+}
+
+func sanitizeOptionalBoundedString(value *string, maxRunes int) *string {
+	if value == nil || maxRunes < 1 || !utf8.ValidString(*value) || utf8.RuneCountInString(*value) > maxRunes {
+		return nil
+	}
+	if strings.IndexFunc(*value, unicode.IsControl) >= 0 {
+		return nil
+	}
+	copied := *value
+	return &copied
+}
+
+func validRequiredBoundedString(value string, maxRunes int) bool {
+	return value != "" && utf8.ValidString(value) &&
+		utf8.RuneCountInString(value) <= maxRunes &&
+		strings.IndexFunc(value, unicode.IsControl) < 0
+}
+
+func validFeedEngine(value string) bool {
+	switch value {
+	case "suricata", "zeek", "ndpi", "recorder":
+		return true
+	default:
+		return false
+	}
+}
+
+func sanitizeImageReference(value *string) *string {
+	if value == nil || !validRequiredBoundedString(*value, 256) {
+		return nil
+	}
+	if strings.IndexFunc(*value, func(character rune) bool {
+		return unicode.IsSpace(character) || unicode.IsControl(character)
+	}) >= 0 {
+		return nil
+	}
+	if strings.ContainsAny(*value, "@?#%") || strings.Contains(*value, "://") || strings.Contains(*value, "//") {
+		return nil
+	}
+	copied := *value
+	return &copied
+}
+
+func sanitizeDigest(value *string) *string {
+	if value == nil || len(*value) != len("sha256:")+64 || !strings.HasPrefix(*value, "sha256:") {
+		return nil
+	}
+	digest := strings.TrimPrefix(*value, "sha256:")
+	if strings.ToLower(digest) != digest {
+		return nil
+	}
+	if _, err := hex.DecodeString(digest); err != nil {
+		return nil
+	}
+	copied := *value
+	return &copied
+}
+
+func sanitizeLowerHex(value *string, length int) *string {
+	if value == nil || len(*value) != length || strings.ToLower(*value) != *value {
+		return nil
+	}
+	if _, err := hex.DecodeString(*value); err != nil {
+		return nil
+	}
+	copied := *value
+	return &copied
+}
+
+func sanitizeBool(value *bool) *bool {
+	if value == nil {
+		return nil
+	}
+	copied := *value
+	return &copied
+}
+
+func sanitizeNonNegativeInt64(value *int64) *int64 {
+	if value == nil || *value < 0 {
+		return nil
+	}
+	copied := *value
+	return &copied
+}

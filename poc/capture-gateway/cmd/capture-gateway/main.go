@@ -18,6 +18,7 @@ import (
 	"github.com/Cxiyuan/xbits-NTM/poc/capture-gateway/internal/api"
 	"github.com/Cxiyuan/xbits-NTM/poc/capture-gateway/internal/config"
 	"github.com/Cxiyuan/xbits-NTM/poc/capture-gateway/internal/gateway"
+	"github.com/Cxiyuan/xbits-NTM/poc/capture-gateway/internal/settings"
 	"github.com/Cxiyuan/xbits-NTM/poc/capture-gateway/internal/suppress"
 )
 
@@ -35,19 +36,22 @@ func main() {
 
 func run() error {
 	var (
-		configPath     = flag.String("config", "", "path to JSON configuration; defaults to the built-in P0 table")
-		listen         = flag.String("listen", "", "management listen address override")
-		sourceMode     = flag.String("source", "", "source mode: disabled, mock, af_packet, or pcap")
-		fanoutProfile  = flag.String("profile", "", "fanout profile override: real or mock")
-		mockPPS        = flag.Int("mock-pps", 0, "mock source packets per second; 0 uses configuration")
-		mockFrameSize  = flag.Int("mock-frame-size", 0, "mock frame size; 0 uses configuration")
-		replayPath     = flag.String("replay-path", "", "PCAP replay path override")
-		consumerPPS    = flag.Int("consumer-pps", -1, "mock consumer read limit in packets/sec; -1 uses configuration")
-		consumerStop   = flag.Bool("consumer-stop", false, "start mock consumers without reading (test isolation control)")
-		stateDir       = flag.String("state-dir", "", "directory for applied-config.json")
-		suricataConfig = flag.String("suricata-config", "", "path to Suricata YAML for the startup static pcap-log gate")
-		showVersion    = flag.Bool("version", false, "print version and exit")
+		configPath       = flag.String("config", "", "path to JSON configuration; defaults to the built-in P0 table")
+		listen           = flag.String("listen", "", "management listen address override")
+		sourceMode       = flag.String("source", "", "source mode: disabled, mock, af_packet, or pcap")
+		fanoutProfile    = flag.String("profile", "", "fanout profile override: real or mock")
+		mockPPS          = flag.Int("mock-pps", 0, "mock source packets per second; 0 uses configuration")
+		mockFrameSize    = flag.Int("mock-frame-size", 0, "mock frame size; 0 uses configuration")
+		replayPath       = flag.String("replay-path", "", "PCAP replay path override")
+		consumerPPS      = flag.Int("consumer-pps", -1, "mock consumer read limit in packets/sec; -1 uses configuration")
+		consumerStop     = flag.Bool("consumer-stop", false, "start mock consumers without reading (test isolation control)")
+		stateDir         = flag.String("state-dir", "", "directory for applied-config.json")
+		suricataConfig   = flag.String("suricata-config", "", "path to Suricata YAML for the startup static pcap-log gate")
+		settingsMySQLDSN = flag.String("settings-mysql-dsn", "", "settings MySQL DSN override; defaults to XBITS_SETTINGS_MYSQL_DSN (never logged)")
+		showVersion      = flag.Bool("version", false, "print version and exit")
 	)
+	var settingsMySQLMigrate optionalBoolFlag
+	flag.Var(&settingsMySQLMigrate, "settings-mysql-migrate", "run or require settings MySQL migration; true or false (defaults to true when a DSN is configured)")
 	flag.Parse()
 	if *showVersion {
 		_, _ = fmt.Printf("capture-gateway version=%s commit=%s\n", version, commit)
@@ -93,8 +97,27 @@ func run() error {
 	if err := cfg.Validate(); err != nil {
 		return err
 	}
+	bootstrapSeed := settings.ResolveBootstrap(cfg, *configPath != "", time.Now().UTC(), os.LookupEnv)
+	settingsOptions, err := resolveSettingsStartupOptions(*settingsMySQLDSN, &settingsMySQLMigrate, os.LookupEnv)
+	if err != nil {
+		return err
+	}
+	rootContext, stopSignals := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stopSignals()
+	settingsRepo, startupOverlay, settingsStoreEnabled, err := initSettingsStore(rootContext, settingsOptions, bootstrapSeed)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = settingsRepo.Close() }()
+	cfg = applySettingsOverlay(cfg, startupOverlay)
+	if err := cfg.Validate(); err != nil {
+		return err
+	}
 	suppressionTable, err := buildSuppressionTable(cfg)
 	if err != nil {
+		return err
+	}
+	if err := applySuppressionStartupPolicy(suppressionTable, cfg); err != nil {
 		return err
 	}
 
@@ -122,8 +145,6 @@ func run() error {
 		return err
 	}
 
-	rootContext, stopSignals := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
-	defer stopSignals()
 	if err := service.Start(rootContext); err != nil {
 		return err
 	}
@@ -185,6 +206,20 @@ func run() error {
 		logger.Info("recorder capture-attest sideband disabled by explicit capture_attestation.enabled=false")
 	}
 
+	settingsService := settings.NewService(settingsRepo, bootstrapSeed, settings.Hooks{
+		ApplyCaptureHotFunc:       service.ApplyCaptureSettingsHot,
+		ApplyRecordingPolicyFunc:  service.ApplyRecordingSettings,
+		ApplySuppressionHotFunc:   service.ApplySuppressionSettingsHot,
+		SystemInfoValue:           settings.RuntimeInfoFromConfig(cfg, os.LookupEnv),
+		NormalizationDerivedValue: settings.NormalizationDerivedFromEnv(os.LookupEnv),
+	}, settings.NewKafkaConnectivityTester(2*time.Second))
+	defer func() { _ = settingsService.Close() }()
+	if settingsStoreEnabled {
+		if err := settingsService.ConfirmRestart(rootContext); err != nil && !errors.Is(err, settings.ErrStoreUninitialized) {
+			logger.Warn("settings restart confirmation failed; pending fields remain pending", "code", "settings_confirm_restart_failed")
+		}
+	}
+
 	reloadSignals := make(chan os.Signal, 1)
 	signal.Notify(reloadSignals, syscall.SIGHUP)
 	defer signal.Stop(reloadSignals)
@@ -216,6 +251,7 @@ func run() error {
 	}()
 
 	handler := api.New(service, token)
+	handler.ConfigureSettings(settingsService, nil)
 	httpServer := &http.Server{
 		Addr:              cfg.Management.Listen,
 		Handler:           handler,
