@@ -396,16 +396,16 @@
   },
   "gateway_e2e": {
     "report_path": "/root/xbits-engines/evidence/pr59-r2-e2e-report.json",
-    "report_sha256": "843d05e632b343bd77aff6d055b2a6d005d2eef94d137d46befc7a54b9d8429e",
+    "report_sha256": "a368116eb3a7004be37f3508d435266a4f7676820624783da7a14ca29cf750fc",
     "log_path": "/root/xbits-engines/evidence/pr59-r2-e2e.log",
-    "log_sha256": "44ab95f3cde214b68c3938e209e4a66dbbd9d6a60ac0c9a4196b8e7169be6eba",
+    "log_sha256": "4c32d6d1dc1bb53ec135acf17162508bd2067b4244098040824ea99c54e1fcd1",
     "checks": 120,
     "status": "pass",
-    "gateway_artifact_run_id": 49582332620,
-    "gateway_artifact_commit": "db6f3fb7c130d6de26f4f19dc1f6f33dfcc4af8d",
-    "gateway_commit": "db6f3fb7c130d6de26f4f19dc1f6f33dfcc4af8d",
-    "gateway_binary_sha256": "cb6608884f5955000179550935b9a0c31a49fac596e141977d919b25ab58c170",
-    "gateway_artifact_note": "CI-built Gateway Artifact from PR #62 run 49582332620 (Actions ubuntu-24.04, go 1.27.5); gateway source unchanged between this artifact commit and final PR head (later commits are only E2E script/evidence/manifest updates).",
+    "gateway_artifact_run_id": 49585110073,
+    "gateway_artifact_commit": "46534a8544fe34990f961372f0d16a6fcfddaa0a",
+    "gateway_commit": "46534a8544fe34990f961372f0d16a6fcfddaa0a",
+    "gateway_binary_sha256": "10db71fd9b5ece2bbdd77396915b11001406d2e1fd2a9c27962a959db324e5f6",
+    "gateway_artifact_note": "CI-built Gateway Artifact from PR #62 run 49585110073 (rebased on main 0d487ce incl #61/#55; ubuntu-24.04, go 1.27.5); gateway runtime source unchanged after this artifact commit (later commits only evidence/manifest updates).",
     "images": {
       "xbits-zeek:9.0.2": "sha256:39cd3b384bcf70fcb51bebea0ad6d4f237105d24e7b254a6983507e94bf9e7cd",
       "xbits-ndpi:6.0.0": "sha256:f0e1f7b23ecbc34afb3dfb59ad6e7cfa9baf85cc603d69b39bded49672a7ceee"
@@ -445,7 +445,7 @@
     "ndpi_probe_frames": "/root/xbits-engines/evidence/ndpi-600-final-r2-probe2.frames",
     "ndpi_probe_frames_sha256": "9d1622c9d61a4a29312654f0826cd6513208d0f7731de454f2bb5ef202e19c3a",
     "e2e_log": "/root/xbits-engines/evidence/pr59-r2-e2e.log",
-    "e2e_log_sha256": "44ab95f3cde214b68c3938e209e4a66dbbd9d6a60ac0c9a4196b8e7169be6eba"
+    "e2e_log_sha256": "4c32d6d1dc1bb53ec135acf17162508bd2067b4244098040824ea99c54e1fcd1"
   },
   "b1_feasibility": {
     "pure_script_possible": false,
