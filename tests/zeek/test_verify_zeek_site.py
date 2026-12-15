@@ -55,7 +55,7 @@ class VerifyZeekSiteTests(unittest.TestCase):
     def test_positive_tree_passes(self) -> None:
         result = self._run()
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("pending image rebuild declared", result.stdout)
+        self.assertIn("final image evidence verified", result.stdout)
 
     def test_sha_mismatch_negative(self) -> None:
         script = self._site() / "site" / "xbits-weird-only.zeek"
@@ -118,21 +118,29 @@ class VerifyZeekSiteTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("retired reason codes", result.stderr)
 
-    def test_pending_rebuild_manifest_negatives(self) -> None:
+    def test_final_image_and_pending_manifest_negatives(self) -> None:
         delivery = self._delivery()
-        delivery["runtime_evidence_claimed"] = True
+        delivery["pending_image_rebuild"] = {"required": True}
         self._write_delivery(delivery)
         result = self._run()
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("cannot claim runtime evidence while rebuild is pending", result.stderr)
 
         delivery = self._delivery()
-        delivery["runtime_evidence_claimed"] = False
-        delivery["zeek_image"]["image_matches_current_site_tree"] = True
+        delivery["zeek_image"]["image_matches_current_site_tree"] = False
         self._write_delivery(delivery)
         result = self._run()
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("image_matches_current_site_tree=false", result.stderr)
+        self.assertIn("image_matches_current_site_tree=true", result.stderr)
+
+        delivery = self._delivery()
+        delivery["zeek_image"]["image_matches_current_site_tree"] = True
+        delivery["image_rebuild_evidence"]["build_log"]["sha256"] = "0" * 64
+        delivery["image_rebuild_evidence"]["build_log"]["sha256"] = "short"
+        self._write_delivery(delivery)
+        result = self._run()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("image_rebuild_evidence.build_log requires path and sha256", result.stderr)
 
     def test_smb_decision_pending_removed_and_single_write_negatives(self) -> None:
         inventory_path = self._site() / "inventory.json"

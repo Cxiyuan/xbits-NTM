@@ -209,7 +209,8 @@ def main() -> int:
         if delivery.get("frozen") is not True:
             errors.append("delivery manifest frozen must be true")
         zimg = delivery.get("zeek_image", {})
-        expected_zeek = "sha256:a51fd12c4e75cda105a4ddb460915cf52ad3bf62637e48a970b3ed9bea9229b6"
+        expected_zeek = "sha256:8926e20072c18e2f3a1de420cfedcde8e14bcd543fd36a764411e202637cd277"
+        old_zeek = "sha256:a51fd12c4e75cda105a4ddb460915cf52ad3bf62637e48a970b3ed9bea9229b6"
         expected_ndpi = "sha256:f0e1f7b23ecbc34afb3dfb59ad6e7cfa9baf85cc603d69b39bded49672a7ceee"
         if zimg.get("image_id") != expected_zeek:
             errors.append(f"delivery manifest zeek image id drifted: {zimg.get('image_id')}")
@@ -219,13 +220,35 @@ def main() -> int:
         if delivery.get("runtime_evidence_claimed") is True:
             if isinstance(pending, dict) and pending.get("required") is True:
                 errors.append("delivery manifest cannot claim runtime evidence while rebuild is pending")
+            if zimg.get("image_matches_current_site_tree") is not True:
+                errors.append("final delivery manifest must mark image_matches_current_site_tree=true")
+            if zimg.get("pending_rebuild") is not False:
+                errors.append("final delivery manifest must mark zeek_image.pending_rebuild=false")
+            if zimg.get("supersedes_image_id") != old_zeek:
+                errors.append("final delivery manifest must supersede invalid a51fd12c image")
+            rebuild = delivery.get("image_rebuild_evidence", {})
+            if (
+                not isinstance(rebuild, dict)
+                or rebuild.get("rebuilt") is not True
+                or rebuild.get("image_id") != expected_zeek
+                or rebuild.get("supersedes_image_id") != old_zeek
+            ):
+                errors.append("final delivery manifest must record image_rebuild_evidence for new image")
+            else:
+                for key in ("build_log", "assertions_log", "inspect_log", "gateway_e2e_report", "gateway_e2e_log"):
+                    entry = rebuild.get(key, {})
+                    digest = entry.get("sha256") if isinstance(entry, dict) else None
+                    if not isinstance(entry, dict) or not entry.get("path") or not isinstance(digest, str) or len(digest) != 64:
+                        errors.append(f"image_rebuild_evidence.{key} requires path and sha256")
+                if "not_sent" not in str(rebuild.get("probe_bot_notification", "")):
+                    errors.append("image_rebuild_evidence must state probe bot was not notified by worker")
         else:
             if not isinstance(pending, dict) or pending.get("required") is not True:
                 errors.append("delivery manifest with runtime_evidence_claimed=false must declare pending_image_rebuild.required=true")
             else:
                 if pending.get("not_rebuilt_in_this_pr") is not True:
                     errors.append("pending_image_rebuild must state not_rebuilt_in_this_pr=true")
-                if pending.get("supersedes_image_id") != expected_zeek:
+                if pending.get("supersedes_image_id") != old_zeek:
                     errors.append("pending_image_rebuild must supersede the last-built a51fd12c image")
                 if pending.get("build_command") != "bash poc/engine-images/zeek/build-zeek-902.sh":
                     errors.append("pending_image_rebuild build_command drifted")
@@ -336,6 +359,8 @@ def main() -> int:
             errors.append("delivery manifest graceful stop evidence must show SIGTERM exit 0 and no SIGKILL")
         if delivery.get("gateway_e2e", {}).get("status") != "pass":
             errors.append("delivery manifest gateway E2E status must be pass")
+        if delivery.get("gateway_e2e", {}).get("images", {}).get("xbits-zeek:9.0.2") != expected_zeek:
+            errors.append("delivery manifest gateway E2E must be bound to final new zeek image")
         if delivery.get("b1_feasibility", {}).get("pure_script_possible") is not False:
             errors.append("delivery manifest must state B1 pure script infeasible / plugin tap boundary")
         decisions = delivery.get("contract_decisions", {})
@@ -378,6 +403,14 @@ def main() -> int:
             errors.append("images.json zeek final image_id drifted")
         if not zeek_final.get("delivery_manifest_sha256"):
             errors.append("images.json zeek final must record delivery_manifest_sha256")
+        if zeek_final.get("supersedes_image_id") != old_zeek:
+            errors.append("images.json zeek final must supersede invalid a51fd12c")
+        if zeek_final.get("delivery_manifest_sha256") != hashlib.sha256((SITE / "delivery-manifest.json").read_bytes()).hexdigest():
+            errors.append("images.json delivery_manifest_sha256 differs from current delivery manifest")
+        if zeek_final.get("script_sha256_json_sha256") != hashlib.sha256(manifest_path.read_bytes()).hexdigest():
+            errors.append("images.json script_sha256_json_sha256 differs from current manifest")
+        if zeek_final.get("inventory_json_sha256") != hashlib.sha256((SITE / "inventory.json").read_bytes()).hexdigest():
+            errors.append("images.json inventory_json_sha256 differs from current inventory")
         ndpi = entries_by_key.get(("ndpi", "6.0.0", None), {})
         if ndpi.get("image_id") != expected_ndpi:
             errors.append("images.json ndpi image_id drifted")
@@ -396,7 +429,7 @@ def main() -> int:
         for err in errors:
             print(f"FAIL: {err}", file=sys.stderr)
         return 1
-    print(f"zeek site v0.7 field tree verified: {len(entries)} scripts, sha256/bytes match, notice static gate clean; 7 golden logs + active reason codes clean; pending image rebuild declared")
+    print(f"zeek site v0.7 field tree verified: {len(entries)} scripts, sha256/bytes match, notice static gate clean; 7 golden logs + active reason codes clean; final image evidence verified")
     return 0
 
 
