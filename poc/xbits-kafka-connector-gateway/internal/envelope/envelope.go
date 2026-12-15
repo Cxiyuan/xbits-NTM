@@ -270,6 +270,9 @@ func ValidateEvent(ev *Event, rawTop map[string]json.RawMessage) error {
 // registry/allowlist rules.
 func ValidateCapture(capture *Capture, rawCapture map[string]json.RawMessage) error {
 	if capture == nil {
+		if rawCapture != nil {
+			return errors.New("capture must be object")
+		}
 		return nil
 	}
 	hasSupp := capture.SuppressionID != nil
