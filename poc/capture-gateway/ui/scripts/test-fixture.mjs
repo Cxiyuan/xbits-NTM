@@ -72,6 +72,23 @@ const PAGE_TITLES = {
   logs: '诊断日志',
 };
 
+/**
+ * Contract-declared UI endpoints that the frozen 0.4.0 official fixture artifact
+ * does not cover yet. Only an exact method + pathname (and no query string) may
+ * enter this narrow gap register; every other missing fixture response remains
+ * an unmatched-endpoint failure. These requests still receive the normal 404
+ * fixture response and are never treated as hits or fixture-backed successes.
+ */
+export const DECLARED_ENDPOINT_GAP_DEFINITIONS = Object.freeze([
+  Object.freeze({
+    method: 'GET',
+    path: '/v1/settings/summary',
+    reason: 'declared-endpoint-gap',
+  }),
+]);
+export const DECLARED_ENDPOINT_GAP_NOTE =
+  '后台 0.4.0 官方 fixture 无 /v1/settings* 运行样例，当前仅登记契约已声明的 GET /v1/settings/summary 缺口；后续 0.4.x 官方 fixture 补 summary/scenarios 后必须移除该豁免。';
+
 const UI_CONFLICT_NOTES = {
   STATE_SERVICE_DEGRADED: [
     'FeedsPage 行仅渲染 failure 对象，未直接渲染 feed.last_error；/v1/ui/overview source_errors 不直接渲染（Overview 数据源错误仅由查询错误派生），降级原因通过服务状态/采集错误、Capture 启动错误与 Logs 日志可见。',
@@ -153,13 +170,34 @@ function send(response, status, body, contentType, extraHeaders = {}) {
   response.end(body);
 }
 
-function createFixtureRouter(contract, requestLog) {
+export function matchDeclaredEndpointGap(method, pathname, search = '') {
+  if (search !== '') {
+    return null;
+  }
+  return (
+    DECLARED_ENDPOINT_GAP_DEFINITIONS.find(
+      (definition) =>
+        definition.method === method && definition.path === pathname,
+    ) ?? null
+  );
+}
+
+export function isDeclaredEndpointGap(method, pathname, search = '') {
+  return matchDeclaredEndpointGap(method, pathname, search) !== null;
+}
+
+export function createFixtureRouter(contract, requestLog) {
   const selection = contract.selection;
   const caseByName = new Map(contract.cases.map((item) => [item.case, item]));
 
   return function routeApi(request, response, requestUrl) {
     const method = request.method ?? 'GET';
     const pathname = requestUrl.pathname;
+    const requestQuery =
+      requestUrl.search !== '' ||
+      (typeof request.url === 'string' && request.url.includes('?'))
+        ? '?'
+        : '';
     const probeKind = headerValue(request.headers, FIXTURE_PROBE_HEADER) ?? null;
     const headerRaw = headerValue(request.headers, selection.header);
     const queryRaw = requestUrl.searchParams.get(selection.query);
@@ -207,7 +245,12 @@ function createFixtureRouter(contract, requestLog) {
     const fixtureCase = caseByName.get(selectedName);
     const fixture = fixtureCase.responses[key];
     if (fixture === undefined) {
-      entry.reason = 'unmatched-endpoint';
+      const declaredGap = matchDeclaredEndpointGap(
+        method,
+        pathname,
+        requestQuery,
+      );
+      entry.reason = declaredGap?.reason ?? 'unmatched-endpoint';
       entry.status = 404;
       requestLog.push(entry);
       send(
@@ -3350,23 +3393,95 @@ function buildContractBinding(contract) {
   };
 }
 
-function summarizeProbeCounts(entries) {
-  const browserEntries = entries.filter((entry) => entry.probe === null);
+function mapUnmatchedEntry(entry) {
+  return {
+    method: entry.method,
+    path: entry.path,
+    key: entry.key,
+    case: entry.case,
+    source: entry.source,
+    status: entry.status,
+    reason: entry.reason ?? null,
+  };
+}
+
+export function summarizeDeclaredEndpointGapEntries(entries) {
+  const records = entries.map((entry) => ({
+    method: entry.method,
+    path: entry.path,
+    key: entry.key,
+    case: entry.case,
+    source: entry.source,
+    status: entry.status,
+    reason: entry.reason,
+  }));
+  const endpointCounts = new Map();
+  const caseCounts = new Map();
+  for (const record of records) {
+    const endpointKey = `${record.method} ${record.path}`;
+    const endpoint = endpointCounts.get(endpointKey) ?? {
+      method: record.method,
+      path: record.path,
+      key: endpointKey,
+      count: 0,
+    };
+    endpoint.count += 1;
+    endpointCounts.set(endpointKey, endpoint);
+    const caseEntry = caseCounts.get(record.case) ?? {
+      case: record.case,
+      count: 0,
+    };
+    caseEntry.count += 1;
+    caseCounts.set(record.case, caseEntry);
+  }
+  return {
+    count: records.length,
+    total: records.length,
+    by_endpoint: [...endpointCounts.values()],
+    by_case: [...caseCounts.values()],
+    entries: records,
+  };
+}
+
+function buildDeclaredEndpointGapsReport(entries) {
+  const summary = summarizeDeclaredEndpointGapEntries(entries);
+  return {
+    ...summary,
+    note: DECLARED_ENDPOINT_GAP_NOTE,
+    allowed_endpoints: DECLARED_ENDPOINT_GAP_DEFINITIONS.map(
+      ({ method, path: endpointPath, reason }) => ({
+        method,
+        path: endpointPath,
+        reason,
+      }),
+    ),
+  };
+}
+
+export function summarizeProbeCounts(entries, caseName = null) {
+  const browserEntries = entries
+    .filter((entry) => entry.probe === null)
+    .map((entry) =>
+      caseName === null ? entry : { ...entry, case: caseName },
+    );
   const hits = browserEntries.filter((entry) => entry.matched === true);
   const misses = browserEntries.filter((entry) => entry.matched !== true);
+  const declaredGapEntries = misses.filter(
+    (entry) => entry.reason === 'declared-endpoint-gap',
+  );
+  const undeclaredMisses = misses.filter(
+    (entry) => entry.reason !== 'declared-endpoint-gap',
+  );
   return {
     total: browserEntries.length,
     hits: hits.length,
     misses: misses.length,
-    unmatched: misses.map((entry) => ({
-      method: entry.method,
-      path: entry.path,
-      key: entry.key,
-      case: entry.case,
-      source: entry.source,
-      status: entry.status,
-      reason: entry.reason ?? null,
-    })),
+    unmatched: misses.map(mapUnmatchedEntry),
+    undeclared_misses: undeclaredMisses.length,
+    undeclared_unmatched: undeclaredMisses.map(mapUnmatchedEntry),
+    declared_endpoint_gaps: summarizeDeclaredEndpointGapEntries(
+      declaredGapEntries,
+    ),
   };
 }
 
@@ -3432,7 +3547,7 @@ async function runFixtureBrowser(contract) {
         };
       }
       const caseEntries = requestLog.slice(caseLogStart);
-      const browserRequests = summarizeProbeCounts(caseEntries);
+      const browserRequests = summarizeProbeCounts(caseEntries, fixtureCase.case);
       const declaredConditions = fixtureCase.expected_failures.map(
         (item) => item.condition,
       );
@@ -3464,7 +3579,7 @@ async function runFixtureBrowser(contract) {
         expectedFailureMatch &&
         negativeConditionMatch &&
         probeMatchesCondition &&
-        browserRequests.misses === 0;
+        browserRequests.undeclared_misses === 0;
       const probeRecords = expectedFailureProbes.map((probe) => ({
         case: fixtureCase.case,
         ...probe,
@@ -3508,6 +3623,10 @@ async function runFixtureBrowser(contract) {
         request_hits: browserRequests.hits,
         request_misses: browserRequests.misses,
         unmatched_requests: browserRequests.unmatched,
+        undeclared_unmatched_requests: browserRequests.undeclared_unmatched,
+        declared_endpoint_gaps: buildDeclaredEndpointGapsReport(
+          browserRequests.declared_endpoint_gaps.entries,
+        ),
         csp_violations: cspViolations,
         console_csp_errors: contextState.consoleCspErrors ?? [],
         page_errors: contextState.pageErrors ?? [],
@@ -3553,7 +3672,22 @@ async function runFixtureBrowser(contract) {
   const pageErrors = caseResults.flatMap((item) => item.page_errors);
   const networkFailures = caseResults.flatMap((item) => item.network_failures);
   const unmatchedRequests = caseResults.flatMap((item) =>
-    item.unmatched_requests.map((entry) => ({ case: item.case, ...entry })),
+    item.unmatched_requests.map((entry) => ({ ...entry, case: item.case })),
+  );
+  const undeclaredUnmatchedRequests = caseResults.flatMap((item) =>
+    item.undeclared_unmatched_requests.map((entry) => ({
+      ...entry,
+      case: item.case,
+    })),
+  );
+  const declaredEndpointGapEntries = caseResults.flatMap((item) =>
+    item.declared_endpoint_gaps.entries.map((entry) => ({
+      ...entry,
+      case: item.case,
+    })),
+  );
+  const declaredEndpointGaps = buildDeclaredEndpointGapsReport(
+    declaredEndpointGapEntries,
   );
   if (failedSelectionProbes.length > 0) {
     failures.push(`selection probes failed: ${failedSelectionProbes.map((p) => p.name).join(', ')}`);
@@ -3565,8 +3699,10 @@ async function runFixtureBrowser(contract) {
         .join(', ')}`,
     );
   }
-  if (unmatchedRequests.length > 0) {
-    failures.push(`unmatched browser API requests: ${unmatchedRequests.length}`);
+  if (undeclaredUnmatchedRequests.length > 0) {
+    failures.push(
+      `unmatched browser API requests: ${undeclaredUnmatchedRequests.length}`,
+    );
   }
   if (cspViolations.length > 0) {
     failures.push(`CSP violations: ${cspViolations.length}`);
@@ -3587,7 +3723,7 @@ async function runFixtureBrowser(contract) {
     contract.cases.length === 12 &&
     selectionProbes.every((probe) => probe.passed) &&
     allExpectedFailureProbes.every((probe) => probe.passed) &&
-    allBrowserCounts.misses === 0 &&
+    allBrowserCounts.undeclared_misses === 0 &&
     cspViolations.length === 0 &&
     consoleCspErrors.length === 0 &&
     pageErrors.length === 0 &&
@@ -3640,15 +3776,19 @@ async function runFixtureBrowser(contract) {
     policy: contract.policy,
     cases: caseResults,
     expected_failure_probes: allExpectedFailureProbes,
+    declared_endpoint_gaps: declaredEndpointGaps,
     requests: {
       hits: allBrowserCounts.hits,
       misses: allBrowserCounts.misses,
       total: allBrowserCounts.total,
       unmatched: unmatchedRequests,
+      undeclared_unmatched: undeclaredUnmatchedRequests,
+      declared_endpoint_gaps: declaredEndpointGaps.total,
     },
     request_hits: allBrowserCounts.hits,
     request_misses: allBrowserCounts.misses,
     unmatched_requests: unmatchedRequests,
+    undeclared_unmatched_requests: undeclaredUnmatchedRequests,
     csp: {
       violations: cspViolations,
       violation_count: cspViolations.length,
@@ -3677,6 +3817,8 @@ async function runFixtureBrowser(contract) {
       request_hits: allBrowserCounts.hits,
       request_misses: allBrowserCounts.misses,
       unmatched_requests: unmatchedRequests.length,
+      undeclared_unmatched_requests: undeclaredUnmatchedRequests.length,
+      declared_endpoint_gaps: declaredEndpointGaps.total,
       csp_violations: cspViolations.length,
       console_csp_errors: consoleCspErrors.length,
       page_errors: pageErrors.length,
@@ -3749,10 +3891,19 @@ async function main() {
         : null,
       cases: [],
       expected_failure_probes: [],
-      requests: { hits: 0, misses: 0, total: 0, unmatched: [] },
+      declared_endpoint_gaps: buildDeclaredEndpointGapsReport([]),
+      requests: {
+        hits: 0,
+        misses: 0,
+        total: 0,
+        unmatched: [],
+        undeclared_unmatched: [],
+        declared_endpoint_gaps: 0,
+      },
       request_hits: 0,
       request_misses: 0,
       unmatched_requests: [],
+      undeclared_unmatched_requests: [],
       csp: {
         violations: [],
         violation_count: 0,
@@ -3778,6 +3929,8 @@ async function main() {
         request_hits: 0,
         request_misses: 0,
         unmatched_requests: 0,
+        undeclared_unmatched_requests: 0,
+        declared_endpoint_gaps: 0,
         csp_violations: 0,
         console_csp_errors: 0,
         page_errors: 0,
@@ -3790,7 +3943,7 @@ async function main() {
   const written = writeReport(report);
   const summary = report.summary;
   console.log(
-    `fixture contract: status=${report.status} cases=${summary.passed_cases}/${summary.total_cases} assertions=${summary.assertions_passed}/${summary.assertions_total} hits=${summary.request_hits} misses=${summary.request_misses} unmatched=${summary.unmatched_requests} csp_violations=${summary.csp_violations} page_errors=${summary.page_errors} network_failures=${summary.network_failures} expected_failure_probes=${summary.expected_failure_probes_passed}/${summary.expected_failure_probes_total} selection_probes=${summary.selection_probes_passed}/${summary.selection_probes_total}`,
+    `fixture contract: status=${report.status} cases=${summary.passed_cases}/${summary.total_cases} assertions=${summary.assertions_passed}/${summary.assertions_total} hits=${summary.request_hits} misses=${summary.request_misses} unmatched=${summary.unmatched_requests} undeclared_unmatched=${summary.undeclared_unmatched_requests} declared_endpoint_gaps=${summary.declared_endpoint_gaps} csp_violations=${summary.csp_violations} page_errors=${summary.page_errors} network_failures=${summary.network_failures} expected_failure_probes=${summary.expected_failure_probes_passed}/${summary.expected_failure_probes_total} selection_probes=${summary.selection_probes_passed}/${summary.selection_probes_total}`,
   );
   console.log(`report: ${REPORT_PATH}`);
   if (report.failures.length > 0) {

@@ -17,7 +17,7 @@
     "check:size": "node scripts/check-size.mjs",
     "check:scan": "node scripts/check-scan.mjs",
     "test:scan": "node --test tests/check-scan.test.mjs",
-    "test:fixture": "node --test tests/fixture-contract.test.mjs && node scripts/test-fixture.mjs",
+    "test:fixture": "node --test tests/fixture-contract.test.mjs tests/test-fixture-gaps.test.mjs && node scripts/test-fixture.mjs",
     "check:csp-strings": "node scripts/check-csp-strings.mjs",
     "check:licenses": "node scripts/check-licenses.mjs",
     "sbom": "mkdir -p dist && npm sbom --omit=dev --sbom-format cyclonedx > dist/ui-sbom.cdx.json",
