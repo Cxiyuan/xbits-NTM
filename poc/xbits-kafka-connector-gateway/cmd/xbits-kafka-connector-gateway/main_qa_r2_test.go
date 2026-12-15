@@ -105,6 +105,9 @@ func (f *r2FakeRecorder) serve(t *testing.T, listener net.Listener) {
 }
 
 func TestB3RealEVEToKafkaEnvelopeGatewayAssignedFieldsAndCapture(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("SO_PEERCRED exact non-zero UID integration test requires non-root UID")
+	}
 	lines := r2KafkaRealEVEFixture(t)
 	cfg := testConfig(t)
 	cfg.SidebandWindowMS = 50

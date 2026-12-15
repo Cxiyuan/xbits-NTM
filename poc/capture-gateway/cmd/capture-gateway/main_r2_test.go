@@ -30,7 +30,8 @@ func TestCaptureAttestationSidebandStartsWhenSuppressionDisabledRealEVE(t *testi
 	}
 	t.Cleanup(func() { _ = os.RemoveAll(socketDir) })
 	cfg.CaptureAttestation.SocketPath = filepath.Join(socketDir, "sideband", "capture-attest.sock")
-	cfg.CaptureAttestation.UID = os.Getuid()
+	captureUID := os.Getuid()
+	cfg.CaptureAttestation.UID = &captureUID
 	cfg.CaptureAttestation.RecorderInstanceID = "rec-01"
 
 	table, err := buildSuppressionTable(cfg)
