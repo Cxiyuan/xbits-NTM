@@ -543,6 +543,13 @@ export function FiltersPage() {
       info: WriteErrorInfo,
     ): Promise<void> => {
       if (info.kind === 'validation') {
+        const details = info.details;
+        if (
+          details !== undefined &&
+          editorRef.current?.focusField(details.rule_index, details.field) === true
+        ) {
+          return;
+        }
         editorRef.current?.focusRules();
         return;
       }

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { sessionStore } from '../auth/session';
 import { SESSION_TEST_DOUBLE, renderApp } from '../test-utils/renderApp';
 import {
@@ -348,9 +348,9 @@ describe('RecordingDetailDrawer P-4', () => {
     expect(within(content).getByTestId('recording-manifest-missing')).toHaveTextContent(
       '清单未生成',
     );
-    expect(within(content).getByTestId('recording-artifact-missing')).toHaveTextContent(
-      '未提供',
-    );
+    const missingArtifact = within(content).getByTestId('recording-artifact-missing');
+    expect(missingArtifact).toHaveTextContent('未知');
+    expect(missingArtifact).toHaveAttribute('data-artifact-state', 'missing');
     const missingUpload = within(content).getByTestId('recording-upload-missing');
     expect(missingUpload).toHaveTextContent('未提供');
     expect(missingUpload).toHaveAttribute('data-upload-state', 'missing');
@@ -387,9 +387,9 @@ describe('RecordingDetailDrawer P-4', () => {
     expect(within(steps).getByText('CANCELLED')).toBeVisible();
     expect(within(steps).getByText('无')).toBeVisible();
     expect(within(steps).queryByText('COMPLETED')).not.toBeInTheDocument();
-    expect(within(content).getByTestId('recording-artifact-missing')).toHaveTextContent(
-      '未知',
-    );
+    const nullArtifact = within(content).getByTestId('recording-artifact-missing');
+    expect(nullArtifact).toHaveTextContent('未知');
+    expect(nullArtifact).toHaveAttribute('data-artifact-state', 'null');
     const nullUpload = within(content).getByTestId('recording-upload-missing');
     expect(nullUpload).toHaveTextContent('未知');
     expect(nullUpload).toHaveAttribute('data-upload-state', 'null');
@@ -511,5 +511,362 @@ describe('RecordingDetailDrawer P-4', () => {
       expect(within(content).queryByText('暂无分段')).not.toBeInTheDocument();
       view.unmount();
     }
+  });
+
+  it('renders unavailable artifact with null fields as 未知, NOT_CONFIGURED neutrally, and never path', async () => {
+    const detail = recordingStatusFixture({
+      id: 'rec-detail',
+      state: 'COMPLETED',
+      manifest: {
+        ...recordingStatusFixture({ id: 'rec-detail' }).manifest!,
+        complete: false as true,
+      },
+      artifact: {
+        available: false,
+        size_bytes: null,
+        sha256: null,
+        remote_state: 'NOT_CONFIGURED',
+      },
+    });
+    stubApi(baseRoutes(detail));
+    renderApp('/recordings');
+    await openDetail();
+
+    const content = screen.getByTestId('recording-detail-content');
+    expect(within(content).getByTestId('artifact-available')).toHaveTextContent('否');
+    expect(within(content).getByTestId('artifact-size-bytes')).toHaveTextContent('未知');
+    expect(within(content).getByTestId('artifact-sha256')).toHaveTextContent('未知');
+    const remoteBadge = within(content).getByTestId('artifact-remote-state');
+    const neutral = within(remoteBadge).getByText(/未配置/, { selector: '.state-badge' });
+    expect(neutral).toHaveAttribute('data-severity', 'neutral');
+    expect(neutral).toHaveAttribute('data-state', 'NOT_CONFIGURED');
+    expect(within(content).queryByTestId('artifact-path')).not.toBeInTheDocument();
+    expect(within(content).getByTestId('recording-artifact')).not.toHaveTextContent(
+      /\bpath\b/,
+    );
+    expect(
+      within(content).queryByTestId('detail-download-recording-rec-detail'),
+    ).not.toBeInTheDocument();
+  });
+
+  it('shows 停止录制 only for non-terminal recording states and never renders cancel', async () => {
+    for (const state of ['REQUESTED', 'ARMING', 'ACTIVE', 'FINALIZING']) {
+      stubApi(
+        baseRoutes(
+          recordingStatusFixture({
+            id: 'rec-detail',
+            state: state as RecordingStatus['state'],
+          }),
+        ),
+      );
+      const view = renderApp('/recordings');
+      await openDetail();
+      const button = screen.getByTestId('recording-stop-submit');
+      expect(button).toHaveTextContent('停止录制');
+      expect(button).not.toBeDisabled();
+      expect(screen.queryByRole('button', { name: /取消/ })).not.toBeInTheDocument();
+      view.unmount();
+    }
+    for (const state of ['COMPLETED', 'FAILED', 'EXPIRED', 'CANCELLED']) {
+      stubApi(
+        baseRoutes(
+          recordingStatusFixture({
+            id: 'rec-detail',
+            state: state as RecordingStatus['state'],
+          }),
+        ),
+      );
+      const view = renderApp('/recordings');
+      await openDetail();
+      expect(screen.queryByTestId('recording-stop-submit')).not.toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: /取消/ })).not.toBeInTheDocument();
+      view.unmount();
+    }
+    expect(
+      vi
+        .mocked(fetch)
+        .mock.calls.some(([input]) => String(input).includes('/cancel')),
+    ).toBe(false);
+  });
+
+  it('stops a recording with POST /stop, Idempotency-Key, CSRF and no If-Match, then updates detail and refreshes list', async () => {
+    const activeDetail = recordingStatusFixture({
+      id: 'rec-detail',
+      state: 'ACTIVE',
+      revision: 1,
+      updated_at: '2026-12-14T10:05:00Z',
+    });
+    const stoppedDetail = recordingStatusFixture({
+      id: 'rec-detail',
+      state: 'COMPLETED',
+      revision: 2,
+      updated_at: '2026-12-14T10:06:00Z',
+    });
+    let stopped = false;
+    const listStates: string[] = [];
+    const stopHeaders: Headers[] = [];
+    stubApi({
+      '/v1/capture/capabilities': jsonResponse(200, capabilitiesFixture()),
+      '/v1/recordings': () => {
+        const state = stopped ? stoppedDetail.state : activeDetail.state;
+        listStates.push(state);
+        return jsonResponse(
+          200,
+          recordingListFixture([{ ...(stopped ? stoppedDetail : activeDetail) }]),
+        );
+      },
+      '/v1/recordings/rec-detail': () =>
+        jsonResponse(200, stopped ? stoppedDetail : activeDetail),
+      'POST /v1/recordings/rec-detail/stop': ({ init }) => {
+        stopHeaders.push(new Headers(init?.headers));
+        if (init?.body !== undefined) {
+          throw new Error('stop must not send a body');
+        }
+        stopped = true;
+        return jsonResponse(200, stoppedDetail);
+      },
+    });
+    renderApp('/recordings');
+    await openDetail();
+    const listCallsBefore = listStates.length;
+    fireEvent.click(screen.getByTestId('recording-stop-submit'));
+
+    expect(await screen.findByText('已停止录制')).toBeVisible();
+    await waitFor(() => {
+      expect(
+        within(screen.getByTestId('recording-detail-state')).getByText('COMPLETED', {
+          selector: '.state-badge',
+        }),
+      ).toBeVisible();
+    });
+    expect(screen.queryByTestId('recording-stop-submit')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /取消/ })).not.toBeInTheDocument();
+    expect(document.body).not.toHaveTextContent('/cancel');
+    await waitFor(() => {
+      expect(listStates.length).toBeGreaterThan(listCallsBefore);
+    });
+    const postCalls = vi
+      .mocked(fetch)
+      .mock.calls.filter(
+        ([input, init]) =>
+          String(input) === '/v1/recordings/rec-detail/stop' &&
+          init?.method === 'POST',
+      );
+    expect(postCalls).toHaveLength(1);
+    expect(stopHeaders).toHaveLength(1);
+    const headers = stopHeaders[0]!;
+    expect(headers.get('Idempotency-Key')).toBeTruthy();
+    expect(headers.get('X-CSRF-Token')).toBe(SESSION_TEST_DOUBLE.csrf_token);
+    expect(headers.has('If-Match')).toBe(false);
+    expect(stopHeaders[0]?.get('If-Match')).toBeNull();
+  });
+
+  it('disables duplicate stop and close while the stop request is in flight', async () => {
+    const activeDetail = recordingStatusFixture({
+      id: 'rec-detail',
+      state: 'ACTIVE',
+    });
+    const stoppedDetail = recordingStatusFixture({
+      id: 'rec-detail',
+      state: 'COMPLETED',
+    });
+    let resolveStop!: (response: Response) => void;
+    const pendingStop = new Promise<Response>((resolve) => {
+      resolveStop = resolve;
+    });
+    let stopCallCount = 0;
+    stubApi({
+      '/v1/capture/capabilities': jsonResponse(200, capabilitiesFixture()),
+      '/v1/recordings': jsonResponse(
+        200,
+        recordingListFixture([activeDetail]),
+      ),
+      '/v1/recordings/rec-detail': jsonResponse(200, activeDetail),
+      'POST /v1/recordings/rec-detail/stop': () => {
+        stopCallCount += 1;
+        return pendingStop;
+      },
+    });
+    renderApp('/recordings');
+    await openDetail();
+    const stopButton = screen.getByTestId('recording-stop-submit');
+    fireEvent.click(stopButton);
+    await waitFor(() => expect(stopButton).toBeDisabled());
+    fireEvent.click(stopButton);
+    expect(stopCallCount).toBe(1);
+    const closeButton = screen.getByTestId('recording-detail-close');
+    expect(closeButton).toBeDisabled();
+    fireEvent.click(closeButton);
+    expect(screen.getByTestId('recording-detail-content')).toBeVisible();
+
+    await act(async () => {
+      resolveStop(jsonResponse(200, stoppedDetail));
+      await pendingStop;
+    });
+    expect(await screen.findByText('已停止录制')).toBeVisible();
+    await waitFor(() => {
+      expect(screen.queryByTestId('recording-stop-submit')).not.toBeInTheDocument();
+    });
+  });
+
+  it.each([
+    [400, 'bad_request', 'invalid stop', '提交失败'],
+    [422, 'invalid_request', 'invalid stop', '提交内容无效'],
+    [404, 'NOT_FOUND', 'recording gone', '资源不存在，已刷新'],
+  ] as const)(
+    'keeps the drawer and shows the shared %i error without auto-retry',
+    async (status, code, message, title) => {
+      const activeDetail = recordingStatusFixture({
+        id: 'rec-detail',
+        state: 'ACTIVE',
+      });
+      let stopCalls = 0;
+      stubApi({
+        '/v1/capture/capabilities': jsonResponse(200, capabilitiesFixture()),
+        '/v1/recordings': jsonResponse(
+          200,
+          recordingListFixture([activeDetail]),
+        ),
+        '/v1/recordings/rec-detail': jsonResponse(200, activeDetail),
+        'POST /v1/recordings/rec-detail/stop': () => {
+          stopCalls += 1;
+          return writeErrorResponse(status, code, message, `req-stop-${status}`);
+        },
+      });
+      renderApp('/recordings');
+      await openDetail();
+      fireEvent.click(screen.getByTestId('recording-stop-submit'));
+
+      const banner = await screen.findByTestId('recording-stop-error');
+      expect(banner).toHaveTextContent(title);
+      expect(banner).toHaveTextContent(code);
+      expect(banner).toHaveTextContent(message);
+      expect(banner).toHaveTextContent(`req-stop-${status}`);
+      expect(
+        within(banner).queryByRole('button', { name: /重\s*试/ }),
+      ).not.toBeInTheDocument();
+      expect(stopCalls).toBe(1);
+      expect(screen.getByTestId('recording-detail-content')).toBeVisible();
+      expect(screen.getByTestId('recording-stop-submit')).toBeVisible();
+      await new Promise((resolve) => setTimeout(resolve, 40));
+      expect(stopCalls).toBe(1);
+    },
+  );
+
+  it.each([
+    ['503', 'SERVICE_UNAVAILABLE', 'busy'],
+    ['network', 'NETWORK_ERROR', 'network down'],
+  ] as const)(
+    'retries %s stop with the same Idempotency-Key and no auto-retry',
+    async (kind, code, message) => {
+      const activeDetail = recordingStatusFixture({
+        id: 'rec-detail',
+        state: 'ACTIVE',
+      });
+      const stoppedDetail = recordingStatusFixture({
+        id: 'rec-detail',
+        state: 'COMPLETED',
+      });
+      let stopCalls = 0;
+      const keys: string[] = [];
+      const ifMatches: Array<string | null> = [];
+      stubApi({
+        '/v1/capture/capabilities': jsonResponse(200, capabilitiesFixture()),
+        '/v1/recordings': jsonResponse(
+          200,
+          recordingListFixture([activeDetail]),
+        ),
+        '/v1/recordings/rec-detail': jsonResponse(200, activeDetail),
+        'POST /v1/recordings/rec-detail/stop': ({ init }) => {
+          stopCalls += 1;
+          const headers = new Headers(init?.headers);
+          keys.push(headers.get('Idempotency-Key') ?? '');
+          ifMatches.push(headers.get('If-Match'));
+          if (stopCalls === 1) {
+            if (kind === 'network') {
+              throw new TypeError(message);
+            }
+            return writeErrorResponse(503, code, message, 'req-stop-503');
+          }
+          return jsonResponse(200, stoppedDetail);
+        },
+      });
+      renderApp('/recordings');
+      await openDetail();
+      fireEvent.click(screen.getByTestId('recording-stop-submit'));
+
+      const banner = await screen.findByTestId('recording-stop-error');
+      expect(banner).toHaveAttribute('data-error-kind', 'service_unavailable');
+      expect(banner).toHaveTextContent('服务不可用');
+      expect(banner).toHaveTextContent(code);
+      expect(banner).toHaveTextContent(message);
+      expect(stopCalls).toBe(1);
+      expect(screen.getByTestId('recording-detail-content')).toBeVisible();
+
+      fireEvent.click(within(banner).getByRole('button', { name: /重\s*试/ }));
+      expect(await screen.findByText('已停止录制')).toBeVisible();
+      expect(stopCalls).toBe(2);
+      expect(keys).toHaveLength(2);
+      expect(keys[0]).toBeTruthy();
+      expect(keys[1]).toBe(keys[0]);
+      expect(ifMatches).toEqual([null, null]);
+      await waitFor(() => {
+        expect(screen.queryByTestId('recording-stop-submit')).not.toBeInTheDocument();
+      });
+    },
+  );
+
+  it('renews CSRF once on 403 stop, reuses the same key, keeps the session and updates detail', async () => {
+    const activeDetail = recordingStatusFixture({
+      id: 'rec-detail',
+      state: 'ACTIVE',
+    });
+    const stoppedDetail = recordingStatusFixture({
+      id: 'rec-detail',
+      state: 'COMPLETED',
+    });
+    const renewed = { ...SESSION_TEST_DOUBLE, csrf_token: 'csrf-renewed-token' };
+    let stopCalls = 0;
+    const headersSeen: Headers[] = [];
+    stubApi({
+      '/v1/capture/capabilities': jsonResponse(200, capabilitiesFixture()),
+      '/v1/recordings': jsonResponse(
+        200,
+        recordingListFixture([activeDetail]),
+      ),
+      '/v1/recordings/rec-detail': jsonResponse(200, activeDetail),
+      'POST /v1/ui/session/renew': jsonResponse(200, renewed),
+      'POST /v1/recordings/rec-detail/stop': ({ init }) => {
+        stopCalls += 1;
+        headersSeen.push(new Headers(init?.headers));
+        if (stopCalls === 1) {
+          return writeErrorResponse(
+            403,
+            'CSRF_INVALID',
+            'csrf rejected',
+            'req-stop-403',
+          );
+        }
+        return jsonResponse(200, stoppedDetail);
+      },
+    });
+    renderApp('/recordings');
+    await openDetail();
+    fireEvent.click(screen.getByTestId('recording-stop-submit'));
+
+    expect(await screen.findByText('已停止录制')).toBeVisible();
+    expect(stopCalls).toBe(2);
+    expect(headersSeen[0]?.get('X-CSRF-Token')).toBe(SESSION_TEST_DOUBLE.csrf_token);
+    expect(headersSeen[1]?.get('X-CSRF-Token')).toBe('csrf-renewed-token');
+    expect(headersSeen[1]?.get('Idempotency-Key')).toBe(
+      headersSeen[0]?.get('Idempotency-Key'),
+    );
+    expect(headersSeen[0]?.has('If-Match')).toBe(false);
+    expect(headersSeen[1]?.has('If-Match')).toBe(false);
+    expect(sessionStore.getSnapshot().status).toBe('authenticated');
+    expect(sessionStore.getSnapshot().csrfToken).toBe('csrf-renewed-token');
+    await waitFor(() => {
+      expect(screen.queryByTestId('recording-stop-submit')).not.toBeInTheDocument();
+    });
   });
 });
