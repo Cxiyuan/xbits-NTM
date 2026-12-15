@@ -3,15 +3,20 @@ import type { ReactNode } from 'react';
 
 export interface PageLayoutProps {
   readonly title: string;
+  /** Optional header action area (kept separate from the page description). */
+  readonly action?: ReactNode;
   readonly children: ReactNode;
 }
 
 /** Page shell used by every route. */
-export function PageLayout({ title, children }: PageLayoutProps) {
+export function PageLayout({ title, action, children }: PageLayoutProps) {
   return (
     <section className="page-layout" data-testid="page-layout">
       <header className="page-header">
         <Typography.Title heading={3}>{title}</Typography.Title>
+        {action === undefined || action === null ? null : (
+          <div className="page-header__action">{action}</div>
+        )}
       </header>
       <div className="page-sections">{children}</div>
     </section>

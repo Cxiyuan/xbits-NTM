@@ -38,7 +38,10 @@ export const NAV_GROUPS: readonly NavGroup[] = Object.freeze([
   {
     key: 'diagnostics',
     label: '诊断',
-    items: Object.freeze([{ key: 'metrics', path: '/metrics', label: '指标诊断' }]),
+    items: Object.freeze([
+      { key: 'metrics', path: '/metrics', label: '指标诊断' },
+      { key: 'logs', path: '/logs', label: '诊断日志' },
+    ]),
   },
 ]);
 
