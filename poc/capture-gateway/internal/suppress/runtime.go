@@ -4,7 +4,7 @@ import "time"
 
 // StatusSnapshot is the runtime control/status view exposed by the S1 mTLS
 // status endpoint (current epoch, last applied seq, active entries/capacity,
-// override switch, audit/counter health).
+// override switch, audit/counter health, alerts and ledger health).
 type StatusSnapshot struct {
 	CurrentEpoch       int64            `json:"current_epoch"`
 	LastAppliedSeq     int64            `json:"last_applied_seq"`
@@ -14,6 +14,12 @@ type StatusSnapshot struct {
 	CaptureAllOverride bool             `json:"capture_all_override"`
 	AuditEvents        int              `json:"audit_events"`
 	Counters           map[string]int64 `json:"counters"`
+	Alerts             int              `json:"alerts_total"`
+	PendingAudit       int              `json:"pending_audit"`
+	LedgerPath         string           `json:"audit_ledger_path,omitempty"`
+	LedgerEntries      int64            `json:"audit_ledger_entries"`
+	LedgerBytes        int64            `json:"audit_ledger_bytes"`
+	LedgerLastError    string           `json:"audit_ledger_last_error,omitempty"`
 }
 
 // StatusSnapshot returns a consistent runtime snapshot for GET status.
@@ -33,6 +39,13 @@ func (t *Table) StatusSnapshot() StatusSnapshot {
 		epoch = t.guard.CurrentEpoch()
 		lastSeq = t.guard.LastAppliedSeq()
 	}
+	stats := AuditLedgerStats{}
+	if t.ledger != nil {
+		stats = t.ledger.Stats()
+	}
+	if t.ledgerErr != nil && stats.LastError == "" {
+		stats.LastError = t.ledgerErr.Error()
+	}
 	return StatusSnapshot{
 		CurrentEpoch:       epoch,
 		LastAppliedSeq:     lastSeq,
@@ -42,6 +55,12 @@ func (t *Table) StatusSnapshot() StatusSnapshot {
 		CaptureAllOverride: t.captureAllOverride,
 		AuditEvents:        len(t.audit),
 		Counters:           counters,
+		Alerts:             len(t.alerts),
+		PendingAudit:       len(t.pendingAudit),
+		LedgerPath:         stats.Path,
+		LedgerEntries:      stats.Entries,
+		LedgerBytes:        stats.Bytes,
+		LedgerLastError:    stats.LastError,
 	}
 }
 
@@ -56,11 +75,18 @@ func (t *Table) CaptureAllOverride() bool {
 // entries expired. Wall-clock jumps never extend or revive suppression.
 func (t *Table) ExpireDue(monoNow int64, now time.Time) int {
 	if now.IsZero() {
-		now = time.Now().UTC()
+		now = t.nowLocked()
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	return t.lazyExpireLocked(monoNow, now)
+	expired := t.lazyExpireLocked(monoNow, now)
+	if !t.controlDisconnectedSince.IsZero() && !t.controlDisconnectAlerted &&
+		now.Sub(t.controlDisconnectedSince) >= t.controlDisconnectAlertAfter {
+		t.controlDisconnectAlerted = true
+		t.emitAlertLocked("control_disconnect_long", "critical",
+			"control channel disconnected beyond threshold", now)
+	}
+	return expired
 }
 
 // AuditEventsSince returns audit events after cursor and the new cursor.
@@ -76,6 +102,19 @@ func (t *Table) AuditEventsSince(cursor int) ([]AuditEvent, int) {
 	events := make([]AuditEvent, len(t.audit)-cursor)
 	copy(events, t.audit[cursor:])
 	return events, len(t.audit)
+}
+
+// RecordAuditUplinkFailure records an asynchronous Kafka suppress_audit mirror
+// failure (r3 §7 audit uplink alert condition). The synchronous local ledger
+// already succeeded; this only updates counters/health/alerts.
+func (t *Table) RecordAuditUplinkFailure(detail string, now time.Time) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if now.IsZero() {
+		now = t.nowLocked()
+	}
+	t.counters["audit_uplink_failed_total"]++
+	t.emitAlertLocked("audit_uplink_failure", "high", "suppress_audit asynchronous uplink failed: "+detail, now)
 }
 
 // FailOpen records a control-plane security failure outside command parsing

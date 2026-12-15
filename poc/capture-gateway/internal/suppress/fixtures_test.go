@@ -71,7 +71,7 @@ func r3Dir(t *testing.T) string {
 	t.Helper()
 	dir := os.Getenv("XBITS_R3_PACKAGE")
 	if dir == "" {
-		dir = "/root/xbits-NTM/local-docs/research/item105-v0.7-dataplane-batch1-review-r3"
+		dir = "/root/xbits-NTM/local-docs/research/item105-v0.7-impl-acceptance-pack-v1"
 	}
 	if _, err := os.Stat(filepath.Join(dir, "xbits.suppress.v1.schema.json")); err != nil {
 		t.Skipf("r3 package not available at %s: %v", dir, err)

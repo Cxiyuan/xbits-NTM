@@ -11,11 +11,53 @@ import (
 // already exists; the Kafka uplink mirror records gaps separately (r3).
 var ErrAuditQueueFull = errors.New("suppress audit queue full")
 
-// AuditSink is the async suppress_audit uplink boundary. r3 routes these
-// records via the Kafka connector gateway engine=recorder stream=suppress_audit
-// to xbits.control. GatewayAuditSink streams raw records to the gateway with
-// length_prefix_u32be framing; MemoryAuditQueue is the no-gateway fallback.
-// Neither implementation ever writes local files.
+// AuditEvent is the r3 §7 control-plane audit record shape. Production
+// persists each record to the append-only local control-plane audit ledger and
+// only applies a command after obtaining audit_receipt. This is a control-plane
+// audit ledger (no payload bytes), not an engine data-plane log.
+type AuditEvent struct {
+	Schema         string   `json:"schema,omitempty"`
+	AuditID        string   `json:"audit_id"`
+	Action         string   `json:"action,omitempty"`
+	Event          string   `json:"event"`
+	Reason         string   `json:"reason,omitempty"`
+	FailureClass   string   `json:"failure_class,omitempty"`
+	RequestID      string   `json:"request_id,omitempty"`
+	SuppressionID  string   `json:"suppression_id,omitempty"`
+	SuppressionIDs []string `json:"suppression_ids,omitempty"`
+	Epoch          int64    `json:"epoch,omitempty"`
+	Seq            int64    `json:"seq,omitempty"`
+	Outcome        string   `json:"outcome,omitempty"`
+	OutcomeCode    string   `json:"outcome_code,omitempty"`
+	AuditReceipt   string   `json:"audit_receipt,omitempty"`
+	At             string   `json:"at,omitempty"`
+	Timestamp      string   `json:"timestamp,omitempty"`
+
+	// r3 §7 required audit fields (always serialized so absence is impossible).
+	ProbeID               string `json:"probe_id"`
+	Iface                 string `json:"iface"`
+	SID                   uint32 `json:"sid"`
+	Rev                   uint32 `json:"rev"`
+	RuleGroupID           string `json:"rule_group_id"`
+	RuleGroupSHA256       string `json:"rule_group_sha256"`
+	Tuple                 *Tuple `json:"tuple"`
+	ReasonCode            string `json:"reason_code"`
+	AnalysisConclusionRef string `json:"analysis_conclusion_ref"`
+	TTLSeconds            int    `json:"ttl_s"`
+	KeyID                 string `json:"key_id"`
+	RulesetSHA256         string `json:"ruleset_sha256"`
+
+	// Emergency capture-all override and high-risk TTL audit fields.
+	OverrideReason   string `json:"override_reason"`
+	OverrideInterval string `json:"override_interval"`
+	HighRiskTTL      bool   `json:"high_risk_ttl,omitempty"`
+}
+
+// AuditSink is the asynchronous suppress_audit mirror boundary (r3 §7.2).
+// It runs only after the synchronous local control-plane audit ledger
+// (AuditLedger / FileAuditLedger) has written+fsynced and returned a receipt.
+// GatewayAuditSink streams raw records to the Kafka connector gateway with
+// length_prefix_u32be framing; MemoryAuditQueue is a test double only.
 type AuditSink interface {
 	Publish(ctx context.Context, event AuditEvent) error
 }
@@ -29,8 +71,9 @@ type AuditQueueStats struct {
 	LastError string `json:"last_error,omitempty"`
 }
 
-// MemoryAuditQueue is a bounded, non-blocking in-memory audit sink used until
-// the Kafka gateway control stream is available. It never spills to disk.
+// MemoryAuditQueue is a bounded, non-blocking in-memory test double only. It
+// must never be wired as the production durability boundary; production uses
+// FileAuditLedger synchronously in the Table.
 type MemoryAuditQueue struct {
 	mu        sync.Mutex
 	capacity  int

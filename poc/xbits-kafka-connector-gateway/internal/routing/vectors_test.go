@@ -13,7 +13,7 @@ func r3PackageDir(t *testing.T) string {
 	t.Helper()
 	dir := os.Getenv("XBITS_R3_PACKAGE")
 	if dir == "" {
-		dir = "/root/xbits-NTM/local-docs/research/item105-v0.7-dataplane-batch1-review-r3"
+		dir = "/root/xbits-NTM/local-docs/research/item105-v0.7-impl-acceptance-pack-v1"
 	}
 	if _, err := os.Stat(filepath.Join(dir, "gateway-routing-v0.7.json")); err != nil {
 		t.Skipf("r3 package not available at %s: %v", dir, err)
@@ -74,7 +74,9 @@ func TestR3GatewayRoutingContractMapping(t *testing.T) {
 	if err := json.Unmarshal(data, &doc); err != nil {
 		t.Fatalf("decode r3 gateway-routing: %v", err)
 	}
-	if doc.Version != "0.7.0-batch1-review-r3" {
+	// Aligned to item105-v0.7-impl-acceptance-pack-v1 (manifest 1e663d56...);
+	// the superseded r3 review draft version remains accepted for fallback runs.
+	if doc.Version != "0.7.0-impl-acceptance-pack-v1" && doc.Version != "0.7.0-batch1-review-r3" {
 		t.Fatalf("unexpected r3 routing version %q", doc.Version)
 	}
 	table := NewTable()

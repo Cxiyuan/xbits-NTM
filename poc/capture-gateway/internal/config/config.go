@@ -47,6 +47,11 @@ const (
 	DefaultDegradePercent = 90
 	DefaultMaxFeeds       = 32
 	DefaultMaxFeedQueue   = 65536
+
+	// r3 S1 suppression release-inventory defaults (see deploy/release-inventory.json).
+	DefaultSuppressAuditLogFile         = "/var/lib/xbits-ntm/suppress-audit.jsonl"
+	DefaultSuppressCommandRatePerSecond = 20
+	DefaultSuppressCommandRateBurst     = 100
 )
 
 // Config is the complete external configuration. Queue capacities are hard
@@ -130,6 +135,12 @@ type SuppressionConfig struct {
 	ClockSkewSeconds              int                    `json:"clock_skew_seconds"`
 	InitialEpoch                  int64                  `json:"initial_epoch"`
 	AuditQueueCapacity            int                    `json:"audit_queue_capacity"`
+	AuditLogFile                  string                 `json:"audit_log_file"`
+	CommandRatePerSecond          int                    `json:"command_rate_per_second"`
+	CommandRateBurst              int                    `json:"command_rate_burst"`
+	SidebandSocket                string                 `json:"sideband_socket,omitempty"`
+	SidebandUID                   int                    `json:"sideband_uid,omitempty"`
+	RecorderInstanceID            string                 `json:"recorder_instance_id,omitempty"`
 	GatewaySocket                 string                 `json:"gateway_socket,omitempty"`
 	LocalOverrideFile             string                 `json:"local_override_file,omitempty"`
 	LocalOverrideHeartbeatSeconds int                    `json:"local_override_heartbeat_seconds,omitempty"`
@@ -206,12 +217,17 @@ func Default() Config {
 			AuthTokenEnv: "CAPTURE_GATEWAY_AUTH_TOKEN",
 		},
 		Suppression: SuppressionConfig{
-			Enabled:            false,
-			Listen:             "127.0.0.1:8443",
-			MaxEntries:         4096,
-			ClockSkewSeconds:   5,
-			InitialEpoch:       1,
-			AuditQueueCapacity: 1024,
+			Enabled:              false,
+			Listen:               "127.0.0.1:8443",
+			MaxEntries:           4096,
+			ClockSkewSeconds:     5,
+			InitialEpoch:         1,
+			AuditQueueCapacity:   1024,
+			AuditLogFile:         DefaultSuppressAuditLogFile,
+			CommandRatePerSecond: DefaultSuppressCommandRatePerSecond,
+			CommandRateBurst:     DefaultSuppressCommandRateBurst,
+			SidebandSocket:       "/run/xbits/sideband/capture-attest.sock",
+			RecorderInstanceID:   "recorder-01",
 		},
 	}
 }
@@ -694,8 +710,23 @@ func (c SuppressionConfig) validate() []error {
 	if c.AuditQueueCapacity < 1 {
 		problems = append(problems, errors.New("suppression.audit_queue_capacity must be >= 1"))
 	}
+	if strings.TrimSpace(c.AuditLogFile) == "" {
+		problems = append(problems, errors.New("suppression.audit_log_file is required when suppression.enabled"))
+	}
+	if c.CommandRatePerSecond < 1 || c.CommandRatePerSecond > 10000 {
+		problems = append(problems, errors.New("suppression.command_rate_per_second must be between 1 and 10000"))
+	}
+	if c.CommandRateBurst < 1 || c.CommandRateBurst > 100000 {
+		problems = append(problems, errors.New("suppression.command_rate_burst must be between 1 and 100000"))
+	}
 	if c.GatewaySocket != "" && len(c.GatewaySocket) > 107 {
 		problems = append(problems, errors.New("suppression.gateway_socket exceeds AF_UNIX path length"))
+	}
+	if c.SidebandSocket != "" && len(c.SidebandSocket) > 107 {
+		problems = append(problems, errors.New("suppression.sideband_socket exceeds AF_UNIX path length"))
+	}
+	if c.SidebandUID < 0 {
+		problems = append(problems, errors.New("suppression.sideband_uid must be >= 0"))
 	}
 	if c.LocalOverrideHeartbeatSeconds < 0 {
 		problems = append(problems, errors.New("suppression.local_override_heartbeat_seconds must be >= 0"))

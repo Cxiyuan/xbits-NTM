@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -41,6 +42,20 @@ type EvidenceKeyCounts struct {
 	AlertsFailed  int64 `json:"alerts_failed"`
 }
 
+func (row EvidenceKeyCounts) validate() error {
+	if row.Offered < 0 || row.Captured < 0 || row.Suppressed < 0 || row.Failed < 0 ||
+		row.AlertsOffered < 0 || row.AlertsEmitted < 0 || row.AlertsFailed < 0 {
+		return errors.New("negative per-row counter value")
+	}
+	if residual := row.Offered - (row.Captured + row.Suppressed + row.Failed); residual != 0 {
+		return fmt.Errorf("per-row evidence conservation violation: residual=%d", residual)
+	}
+	if residual := row.AlertsOffered - (row.AlertsEmitted + row.AlertsFailed); residual != 0 {
+		return fmt.Errorf("per-row alert conservation violation: residual=%d", residual)
+	}
+	return nil
+}
+
 // EvidenceResult is the capture decision/artifact returned for one offer and
 // copied by the sideband into xbits.capture.attest.v1 / xbits.event.v1 capture.
 type EvidenceResult struct {
@@ -53,6 +68,35 @@ type EvidenceResult struct {
 	Manifest       *Manifest              `json:"manifest,omitempty"`
 	EvidenceBucket string                 `json:"evidence_bucket"`
 	DuplicateOffer bool                   `json:"duplicate_offer,omitempty"`
+	AuditReceipt   string                 `json:"audit_receipt,omitempty"`
+	IntegrityError string                 `json:"integrity_error,omitempty"`
+}
+
+// EvidenceAudit is one structured audit record for the sideband/evidence path.
+type EvidenceAudit struct {
+	AuditID       string `json:"audit_id"`
+	OfferID       string `json:"offer_id"`
+	Bucket        string `json:"bucket"`
+	PcapState     string `json:"pcap_state,omitempty"`
+	SuppressionID string `json:"suppression_id,omitempty"`
+	ReasonCode    string `json:"reason_code,omitempty"`
+	At            string `json:"at"`
+	AuditReceipt  string `json:"audit_receipt"`
+}
+
+// EvidenceIntegrity is the directory/object-manifest reconciliation snapshot.
+type EvidenceIntegrity struct {
+	OK                      bool     `json:"ok"`
+	SecondProducerDetected  int64    `json:"second_producer_detected_total"`
+	SecondProducerFiles     []string `json:"second_producer_files,omitempty"`
+	DuplicatePcapDetected   int64    `json:"duplicate_pcap_detected_total"`
+	DuplicatePcapFiles      []string `json:"duplicate_pcap_files,omitempty"`
+	DuplicatePcapRejected   int64    `json:"duplicate_pcap_rejected_total"`
+	ManifestErrors          []string `json:"manifest_errors,omitempty"`
+	EvidenceReferenceErrors []string `json:"evidence_reference_errors,omitempty"`
+	ObjectManifestOK        bool     `json:"object_manifest_ok"`
+	EvidenceReferencesOK    bool     `json:"evidence_references_ok"`
+	Error                   string   `json:"error,omitempty"`
 }
 
 // EvidenceRecorder is the recorder evidence-capture path. It asks the S1
@@ -74,6 +118,17 @@ type EvidenceRecorder struct {
 	byOfferID  map[string]int
 	byKey      map[EvidenceKey]*EvidenceKeyCounts
 	unresolved int64
+	artifacts  map[string]string // produced artifact basename -> sha256
+	contentIdx map[string]string // sha256 -> offer id
+	audits     []EvidenceAudit
+	auditSeq   int
+
+	// Reconciliation detection state (counts once per discovered file).
+	secondSeen         map[string]bool
+	duplicateSeen      map[string]bool
+	secondTotal        int64
+	duplicateTotal     int64
+	rejectedDuplicates int64
 }
 
 // NewEvidenceRecorder creates the evidence capture path under dir.
@@ -93,13 +148,17 @@ func NewEvidenceRecorder(dir string, table *suppress.Table, scope suppress.Scope
 	base := time.Now()
 	return &EvidenceRecorder{
 		dir: dir, table: table, scope: scope,
-		counts:    suppress.NewCounts(scope, epoch, suppress.DefaultMaxExpandedEntries),
-		maxBytes:  maxBytes,
-		snaplen:   snaplen,
-		now:       func() time.Time { return time.Now().UTC() },
-		monoNow:   func() int64 { return int64(time.Since(base)) },
-		byOfferID: make(map[string]int),
-		byKey:     make(map[EvidenceKey]*EvidenceKeyCounts),
+		counts:        suppress.NewCounts(scope, epoch, suppress.DefaultMaxExpandedEntries),
+		maxBytes:      maxBytes,
+		snaplen:       snaplen,
+		now:           func() time.Time { return time.Now().UTC() },
+		monoNow:       func() int64 { return int64(time.Since(base)) },
+		byOfferID:     make(map[string]int),
+		byKey:         make(map[EvidenceKey]*EvidenceKeyCounts),
+		artifacts:     make(map[string]string),
+		contentIdx:    make(map[string]string),
+		secondSeen:    make(map[string]bool),
+		duplicateSeen: make(map[string]bool),
 	}, nil
 }
 
@@ -135,10 +194,36 @@ func (r *EvidenceRecorder) OfferEvidence(offer suppress.Offer, frames []Evidence
 	decision := r.table.DecideOffer(offer, mono, now)
 	var manifest *Manifest
 	var pcapPath string
+	var integrityErr string
 
 	if decision.Capture != nil && decision.Capture.PcapState == "captured" && decision.NewPcap {
 		path, written, err := r.writeEvidencePcap(offer.OfferID, frames)
-		if err != nil {
+		if err == nil && written != nil {
+			if existing, duplicate := r.contentIdx[written.Checksum.Value]; duplicate && existing != offer.OfferID {
+				// Single evidence authority / no duplicate pcap copies: remove the
+				// duplicate artifact and manifest, reject it, and count it.
+				_ = os.Remove(path)
+				_ = os.Remove(evidenceManifestPathFor(r.dir, offer.OfferID))
+				r.rejectedDuplicates++
+				integrityErr = fmt.Sprintf("duplicate pcap content matches offer %s; rejected", existing)
+				decision = r.table.DecideOffer(suppress.Offer{
+					OfferID: offer.OfferID, SID: offer.SID, Rev: offer.Rev,
+					Tuple: offer.Tuple, State: "writer_error", ErrorReasonCode: "R_OBJECT_BACKPRESSURE",
+				}, mono, now)
+				if decision.Capture == nil || decision.Capture.PcapState != "capture_failed" {
+					decision.Capture = &suppress.CaptureBlock{PcapState: "capture_failed", ReasonCode: "R_OBJECT_BACKPRESSURE"}
+					decision.NewPcap = false
+					decision.EvidenceBucket = "evidence_failed"
+					decision.AlertForwarded = true
+					decision.PcapProducer = "capture-gateway/recorder"
+				}
+			} else {
+				manifest = written
+				pcapPath = path
+				r.artifacts[filepath.Base(path)] = written.Checksum.Value
+				r.contentIdx[written.Checksum.Value] = offer.OfferID
+			}
+		} else {
 			// Writer/capture failure is capture_failed with an allowed reason;
 			// the alert is still forwarded and no empty/partial pcap is kept.
 			decision = r.table.DecideOffer(suppress.Offer{
@@ -152,16 +237,15 @@ func (r *EvidenceRecorder) OfferEvidence(offer suppress.Offer, frames []Evidence
 				decision.AlertForwarded = true
 				decision.PcapProducer = "capture-gateway/recorder"
 			}
-		} else {
-			manifest = written
-			pcapPath = path
 		}
 	}
 
+	audit := r.appendEvidenceAuditLocked(offer, decision, now)
 	result := EvidenceResult{
 		OfferID: offer.OfferID, CaptureAbsent: decision.CaptureAbsent,
 		NewPcap: decision.NewPcap && pcapPath != "", AlertForwarded: decision.AlertForwarded,
 		PcapPath: pcapPath, Manifest: manifest, EvidenceBucket: decision.EvidenceBucket,
+		AuditReceipt: audit.AuditReceipt, IntegrityError: integrityErr,
 	}
 	if decision.Capture != nil {
 		copied := *decision.Capture
@@ -199,15 +283,39 @@ func (r *EvidenceRecorder) OfferEvidence(offer suppress.Offer, frames []Evidence
 			row.Failed++
 		}
 	}
-	if snapshot := r.table.StatusSnapshot(); snapshot.MaxEntries > 0 {
+	snapshot := r.table.StatusSnapshot()
+	if snapshot.MaxEntries > 0 {
 		r.counts.MaxEntries = int64(snapshot.MaxEntries)
 	}
-	r.counts.Epoch = r.table.StatusSnapshot().CurrentEpoch
-	r.counts.SetActiveEntries(int64(r.table.StatusSnapshot().ActiveEntries))
+	r.counts.Epoch = snapshot.CurrentEpoch
+	r.counts.SetActiveEntries(int64(snapshot.ActiveEntries))
 
 	r.byOfferID[offer.OfferID] = len(r.results)
 	r.results = append(r.results, result)
 	return result, nil
+}
+
+func (r *EvidenceRecorder) appendEvidenceAuditLocked(offer suppress.Offer, decision suppress.Decision, now time.Time) EvidenceAudit {
+	r.auditSeq++
+	receipt := fmt.Sprintf("audit:capture:%06d", r.auditSeq)
+	audit := EvidenceAudit{
+		AuditID:      fmt.Sprintf("capture-audit-%06d", r.auditSeq),
+		OfferID:      offer.OfferID,
+		Bucket:       decision.EvidenceBucket,
+		At:           now.UTC().Format(time.RFC3339Nano),
+		AuditReceipt: receipt,
+	}
+	if decision.Capture != nil {
+		audit.PcapState = decision.Capture.PcapState
+		audit.SuppressionID = decision.Capture.SuppressionID
+		audit.ReasonCode = decision.Capture.ReasonCode
+	}
+	r.audits = append(r.audits, audit)
+	return audit
+}
+
+func evidenceManifestPathFor(dir, offerID string) string {
+	return filepath.Join(dir, evidenceFilename(offerID)+".manifest.json")
 }
 
 // writeEvidencePcap creates <id>.pcapng and <id>.manifest.json. On any failure
@@ -223,6 +331,17 @@ func (r *EvidenceRecorder) writeEvidencePcap(offerID string, frames []EvidenceFr
 	base := evidenceFilename(offerID)
 	path := filepath.Join(r.dir, base+".pcapng")
 	manifestPath := filepath.Join(r.dir, base+".manifest.json")
+	if _, err := os.Lstat(path); err == nil {
+		if _, known := r.artifacts[filepath.Base(path)]; !known {
+			// A pre-existing artifact with this name was not produced by this
+			// recorder: reject as a second-producer file and count it.
+			if !r.secondSeen[filepath.Base(path)] {
+				r.secondSeen[filepath.Base(path)] = true
+				r.secondTotal++
+			}
+			return "", nil, fmt.Errorf("refusing to overwrite unknown pre-existing pcap %s (second producer)", filepath.Base(path))
+		}
+	}
 	writer, err := NewWriter(path, r.snaplen, r.maxBytes, 0)
 	if err != nil {
 		_ = os.Remove(path)
@@ -290,7 +409,211 @@ func evidenceFilename(offerID string) string {
 	return hex.EncodeToString(sum[:16])
 }
 
-// Counts returns a validated-free copy of the global conservation snapshot.
+// ValidateBreakdown checks every (sid,rev) x tuple row and reconciles per-row
+// aggregates against the global conservation snapshot.
+func (r *EvidenceRecorder) ValidateBreakdown() error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.validateBreakdownLocked()
+}
+
+func (r *EvidenceRecorder) validateBreakdownLocked() error {
+	var offered, captured, suppressed, failed, alertsOffered, alertsEmitted, alertsFailed int64
+	for key, row := range r.byKey {
+		if row == nil {
+			return fmt.Errorf("nil breakdown row for sid=%d rev=%d", key.SID, key.Rev)
+		}
+		if err := row.validate(); err != nil {
+			return fmt.Errorf("row sid=%d rev=%d: %w", key.SID, key.Rev, err)
+		}
+		offered += row.Offered
+		captured += row.Captured
+		suppressed += row.Suppressed
+		failed += row.Failed
+		alertsOffered += row.AlertsOffered
+		alertsEmitted += row.AlertsEmitted
+		alertsFailed += row.AlertsFailed
+	}
+	if offered != r.counts.EvidenceOffered || captured != r.counts.EvidenceCaptured ||
+		suppressed != r.counts.EvidenceSuppressed || failed != r.counts.EvidenceFailed ||
+		alertsOffered != r.counts.AlertsOffered || alertsEmitted != r.counts.AlertsEmitted ||
+		alertsFailed != r.counts.AlertsFailed {
+		return fmt.Errorf("breakdown/global conservation mismatch: rows(offered=%d captured=%d suppressed=%d failed=%d alerts=%d/%d/%d) global(offered=%d captured=%d suppressed=%d failed=%d alerts=%d/%d/%d)",
+			offered, captured, suppressed, failed, alertsOffered, alertsEmitted, alertsFailed,
+			r.counts.EvidenceOffered, r.counts.EvidenceCaptured, r.counts.EvidenceSuppressed, r.counts.EvidenceFailed,
+			r.counts.AlertsOffered, r.counts.AlertsEmitted, r.counts.AlertsFailed)
+	}
+	return nil
+}
+
+// reconcileDirectoryLocked performs second-producer detection, duplicate-content
+// pcap detection, object manifest verification and evidence-reference
+// reconciliation over the evidence directory.
+func (r *EvidenceRecorder) reconcileDirectoryLocked() EvidenceIntegrity {
+	integrity := EvidenceIntegrity{ObjectManifestOK: true, EvidenceReferencesOK: true, DuplicatePcapRejected: r.rejectedDuplicates}
+	entries, err := os.ReadDir(r.dir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			integrity.OK = true
+			return integrity
+		}
+		integrity.OK = false
+		integrity.Error = err.Error()
+		return integrity
+	}
+	pcaps := map[string]string{}
+	manifests := map[string]Manifest{}
+	var pcapNames []string
+	for _, entry := range entries {
+		if entry.IsDir() {
+			continue
+		}
+		name := entry.Name()
+		path := filepath.Join(r.dir, name)
+		if strings.HasSuffix(name, ".pcapng") {
+			data, readErr := os.ReadFile(path)
+			if readErr != nil {
+				integrity.ManifestErrors = append(integrity.ManifestErrors, fmt.Sprintf("%s: %v", name, readErr))
+				continue
+			}
+			sum := sha256.Sum256(data)
+			hash := hex.EncodeToString(sum[:])
+			pcaps[name] = hash
+			pcapNames = append(pcapNames, name)
+			if _, known := r.artifacts[name]; !known {
+				integrity.SecondProducerFiles = append(integrity.SecondProducerFiles, name)
+				if !r.secondSeen[name] {
+					r.secondSeen[name] = true
+					r.secondTotal++
+				}
+			}
+		}
+		if strings.HasSuffix(name, ".manifest.json") {
+			data, readErr := os.ReadFile(path)
+			if readErr != nil {
+				integrity.ManifestErrors = append(integrity.ManifestErrors, fmt.Sprintf("%s: %v", name, readErr))
+				continue
+			}
+			var manifest Manifest
+			if jsonErr := json.Unmarshal(data, &manifest); jsonErr != nil {
+				integrity.ManifestErrors = append(integrity.ManifestErrors, fmt.Sprintf("%s: %v", name, jsonErr))
+				continue
+			}
+			manifests[name] = manifest
+		}
+	}
+	sort.Strings(pcapNames)
+	hashes := map[string][]string{}
+	for _, name := range pcapNames {
+		hash := pcaps[name]
+		hashes[hash] = append(hashes[hash], name)
+	}
+	for hash, names := range hashes {
+		if len(names) > 1 {
+			sort.Strings(names)
+			for _, name := range names {
+				if !r.duplicateSeen[name] {
+					r.duplicateSeen[name] = true
+					r.duplicateTotal++
+				}
+			}
+			integrity.DuplicatePcapFiles = append(integrity.DuplicatePcapFiles, fmt.Sprintf("%s:%s", hash[:16], strings.Join(names, ",")))
+		}
+	}
+	sort.Strings(integrity.DuplicatePcapFiles)
+	sort.Strings(integrity.SecondProducerFiles)
+	// Verify every manifest matches exactly one existing artifact and checksum.
+	for manifestName, manifest := range manifests {
+		artifactName := manifest.Artifact
+		hash, exists := pcaps[artifactName]
+		if !exists {
+			integrity.ManifestErrors = append(integrity.ManifestErrors, fmt.Sprintf("%s: artifact %s missing", manifestName, artifactName))
+			integrity.ObjectManifestOK = false
+			continue
+		}
+		if manifest.Checksum.Algorithm != "sha256" || manifest.Checksum.Value != hash {
+			integrity.ManifestErrors = append(integrity.ManifestErrors, fmt.Sprintf("%s: checksum mismatch for %s", manifestName, artifactName))
+			integrity.ObjectManifestOK = false
+		}
+		if !manifest.Complete || manifest.Format != "pcapng" {
+			integrity.ManifestErrors = append(integrity.ManifestErrors, fmt.Sprintf("%s: incomplete/non-pcapng manifest", manifestName))
+			integrity.ObjectManifestOK = false
+		}
+	}
+	for _, name := range pcapNames {
+		manifestName := strings.TrimSuffix(name, ".pcapng") + ".manifest.json"
+		if _, ok := manifests[manifestName]; !ok {
+			integrity.ManifestErrors = append(integrity.ManifestErrors, fmt.Sprintf("%s: missing manifest", name))
+			integrity.ObjectManifestOK = false
+		}
+	}
+	for manifestName := range manifests {
+		artifactName := strings.TrimSuffix(manifestName, ".manifest.json") + ".pcapng"
+		if _, ok := pcaps[artifactName]; !ok {
+			integrity.ManifestErrors = append(integrity.ManifestErrors, fmt.Sprintf("%s: orphan manifest", manifestName))
+			integrity.ObjectManifestOK = false
+		}
+	}
+	// Every recorded evidence reference must resolve to an existing manifest and
+	// artifact with matching checksum (one-to-one, no dangling references).
+	for _, result := range r.results {
+		if result.Manifest == nil {
+			continue
+		}
+		manifestName := strings.TrimSuffix(result.Manifest.Artifact, ".pcapng") + ".manifest.json"
+		manifest, ok := manifests[manifestName]
+		if !ok {
+			integrity.EvidenceReferenceErrors = append(integrity.EvidenceReferenceErrors,
+				fmt.Sprintf("offer %s references missing manifest %s", result.OfferID, manifestName))
+			continue
+		}
+		if manifest.Checksum.Value != result.Manifest.Checksum.Value {
+			integrity.EvidenceReferenceErrors = append(integrity.EvidenceReferenceErrors,
+				fmt.Sprintf("offer %s manifest checksum drift", result.OfferID))
+		}
+		if _, ok := pcaps[result.Manifest.Artifact]; !ok {
+			integrity.EvidenceReferenceErrors = append(integrity.EvidenceReferenceErrors,
+				fmt.Sprintf("offer %s references missing artifact %s", result.OfferID, result.Manifest.Artifact))
+		}
+	}
+	if len(integrity.EvidenceReferenceErrors) > 0 {
+		integrity.EvidenceReferencesOK = false
+	}
+	if len(integrity.ManifestErrors) > 0 {
+		integrity.ObjectManifestOK = false
+	}
+	integrity.SecondProducerDetected = r.secondTotal
+	integrity.DuplicatePcapDetected = r.duplicateTotal
+	integrity.OK = integrity.ObjectManifestOK && integrity.EvidenceReferencesOK &&
+		integrity.SecondProducerDetected == 0 && integrity.DuplicatePcapDetected == 0
+	if !integrity.OK && integrity.Error == "" {
+		if len(integrity.SecondProducerFiles) > 0 {
+			integrity.Error = "second producer pcap file(s) detected: " + strings.Join(integrity.SecondProducerFiles, ", ")
+		} else if len(integrity.DuplicatePcapFiles) > 0 {
+			integrity.Error = "duplicate pcap content detected: " + strings.Join(integrity.DuplicatePcapFiles, ", ")
+		} else if len(integrity.ManifestErrors) > 0 {
+			integrity.Error = "object manifest reconciliation failed: " + strings.Join(integrity.ManifestErrors, "; ")
+		} else if len(integrity.EvidenceReferenceErrors) > 0 {
+			integrity.Error = "evidence reference reconciliation failed: " + strings.Join(integrity.EvidenceReferenceErrors, "; ")
+		}
+	}
+	return integrity
+}
+
+// ReconciliationError is returned by Counts() when directory/object integrity
+// or per-row conservation fails.
+func (r *EvidenceRecorder) ReconciliationError() error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	integrity := r.reconcileDirectoryLocked()
+	if !integrity.OK {
+		return errors.New(integrity.Error)
+	}
+	return nil
+}
+
+// Counts returns a validated conservation snapshot (global + per-row +
+// directory integrity).
 func (r *EvidenceRecorder) Counts() (suppress.Counts, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -301,6 +624,12 @@ func (r *EvidenceRecorder) Counts() (suppress.Counts, error) {
 	copied := *r.counts
 	if err := copied.Validate(); err != nil {
 		return copied, err
+	}
+	if err := r.validateBreakdownLocked(); err != nil {
+		return copied, err
+	}
+	if integrity := r.reconcileDirectoryLocked(); !integrity.OK {
+		return copied, errors.New(integrity.Error)
 	}
 	return copied, nil
 }
@@ -313,7 +642,8 @@ func (r *EvidenceRecorder) Unresolved() int64 {
 	return r.unresolved
 }
 
-// Breakdown returns per-(rule x tuple) counts for reconciliation.
+// Breakdown returns per-(rule x tuple) counts for reconciliation. Callers that
+// need validation use ValidateBreakdown/Counts/Metrics.
 func (r *EvidenceRecorder) Breakdown() map[EvidenceKey]EvidenceKeyCounts {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -324,19 +654,71 @@ func (r *EvidenceRecorder) Breakdown() map[EvidenceKey]EvidenceKeyCounts {
 	return result
 }
 
+// Audits returns structured evidence/sideband audit records.
+func (r *EvidenceRecorder) Audits() []EvidenceAudit {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	out := make([]EvidenceAudit, len(r.audits))
+	copy(out, r.audits)
+	return out
+}
+
 // Metrics returns the status/evidence metric payload for the mTLS status
-// endpoint and management status.
+// endpoint and management status, including per-row conservation and object
+// integrity reconciliation results.
 func (r *EvidenceRecorder) Metrics() map[string]any {
-	counts, err := r.Counts()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	snapshot := r.table.StatusSnapshot()
+	r.counts.Epoch = snapshot.CurrentEpoch
+	r.counts.MaxEntries = int64(snapshot.MaxEntries)
+	r.counts.SetActiveEntries(int64(snapshot.ActiveEntries))
+	counts := *r.counts
+	globalErr := counts.Validate()
+	breakdownErr := r.validateBreakdownLocked()
+	integrity := r.reconcileDirectoryLocked()
 	payload := map[string]any{
-		"counts":     counts,
-		"unresolved": r.Unresolved(),
-		"breakdown":  r.Breakdown(),
+		"counts":                         counts,
+		"unresolved":                     r.unresolved,
+		"breakdown":                      r.breakdownCopyLocked(),
+		"breakdown_ok":                   breakdownErr == nil,
+		"integrity_ok":                   integrity.OK,
+		"object_manifest_ok":             integrity.ObjectManifestOK,
+		"evidence_references_ok":         integrity.EvidenceReferencesOK,
+		"second_producer_detected_total": integrity.SecondProducerDetected,
+		"second_producer_files":          integrity.SecondProducerFiles,
+		"duplicate_pcap_detected_total":  integrity.DuplicatePcapDetected,
+		"duplicate_pcap_files":           integrity.DuplicatePcapFiles,
+		"duplicate_pcap_rejected_total":  integrity.DuplicatePcapRejected,
+		"manifest_errors":                integrity.ManifestErrors,
+		"evidence_reference_errors":      integrity.EvidenceReferenceErrors,
 	}
-	if err != nil {
-		payload["conservation_error"] = err.Error()
-	} else {
+	if breakdownErr != nil {
+		payload["breakdown_error"] = breakdownErr.Error()
+	}
+	if integrity.Error != "" {
+		payload["integrity_error"] = integrity.Error
+	}
+	switch {
+	case globalErr != nil:
+		payload["conservation_error"] = globalErr.Error()
+		payload["conservation_ok"] = false
+	case breakdownErr != nil:
+		payload["conservation_error"] = breakdownErr.Error()
+		payload["conservation_ok"] = false
+	case !integrity.OK:
+		payload["conservation_error"] = integrity.Error
+		payload["conservation_ok"] = false
+	default:
 		payload["conservation_ok"] = true
 	}
 	return payload
+}
+
+func (r *EvidenceRecorder) breakdownCopyLocked() map[EvidenceKey]EvidenceKeyCounts {
+	result := make(map[EvidenceKey]EvidenceKeyCounts, len(r.byKey))
+	for key, row := range r.byKey {
+		result[key] = *row
+	}
+	return result
 }

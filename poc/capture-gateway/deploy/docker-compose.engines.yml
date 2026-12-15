@@ -21,7 +21,9 @@ services:
     command: ["-i", "${CAPTURE_IFACE:-poc1}"]
     volumes:
       - /var/log/suricata:/var/log/suricata
-      - /etc/suricata:/etc/suricata:ro
+      # r3 single evidence source / K4 static gate: the container must mount the
+      # exact deploy/suricata.yaml (pcap-log disabled), verified at CI/startup.
+      - ./suricata.yaml:/etc/suricata/suricata.yaml:ro
 
   zeek:
     image: ${ZEEK_IMAGE:?ZEEK_IMAGE must be pinned by digest}

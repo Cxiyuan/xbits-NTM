@@ -31,28 +31,6 @@ const (
 	TableStateCleared         = "cleared"
 )
 
-// AuditEvent is the draft append-only audit record shape. Production must
-// persist these to the external append-only audit store and only apply a
-// command after obtaining audit_receipt (production audit sink TODO(impl)).
-type AuditEvent struct {
-	Schema         string   `json:"schema,omitempty"`
-	AuditID        string   `json:"audit_id"`
-	Action         string   `json:"action,omitempty"`
-	Event          string   `json:"event"`
-	Reason         string   `json:"reason,omitempty"`
-	FailureClass   string   `json:"failure_class,omitempty"`
-	RequestID      string   `json:"request_id,omitempty"`
-	SuppressionID  string   `json:"suppression_id,omitempty"`
-	SuppressionIDs []string `json:"suppression_ids,omitempty"`
-	Epoch          int64    `json:"epoch,omitempty"`
-	Seq            int64    `json:"seq,omitempty"`
-	Outcome        string   `json:"outcome,omitempty"`
-	OutcomeCode    string   `json:"outcome_code,omitempty"`
-	AuditReceipt   string   `json:"audit_receipt,omitempty"`
-	At             string   `json:"at,omitempty"`
-	Timestamp      string   `json:"timestamp,omitempty"`
-}
-
 // RuleDef is a (sid, rev) pair in the ruleset snapshot.
 type RuleDef struct {
 	SID   uint32 `json:"sid"`
@@ -197,6 +175,20 @@ type Options struct {
 	ReasonCodes  *ReasonRegistry
 	CurrentEpoch int64
 	ClockSkew    time.Duration
+
+	// AuditLedger is the synchronous append-only local control-plane audit
+	// ledger. Nil selects MemoryAuditLedger for unit tests only; production
+	// RuntimeFromConfig always wires FileAuditLedger.
+	AuditLedger AuditLedger
+
+	// Injected clocks and command rate limits (r3 defaults 20/s, burst 100).
+	Now                         func() time.Time
+	MonoNow                     func() int64
+	CommandRatePerSecond        int
+	CommandRateBurst            int
+	AlertConsecutiveThreshold   int
+	AlertNearCapacityPercent    int
+	ControlDisconnectAlertAfter time.Duration
 }
 
 // Table is the memory-only suppression table plus the binary fail-open
@@ -219,7 +211,32 @@ type Table struct {
 	auditSequence int
 	counters      map[string]int64
 
+	ledger            AuditLedger
+	pendingAudit      []AuditEvent
+	ledgerErr         error
+	ledgerUnavailable bool
+	nowFn             func() time.Time
+
+	alerts        []Alert
+	alertSequence int
+
+	suppressCountsByHost        map[string]int64
+	consecutiveSignatureFails   int
+	consecutiveReplayFails      int
+	alertConsecutiveThreshold   int
+	alertNearCapacityPercent    int
+	controlDisconnectAlertAfter time.Duration
+	controlDisconnectedSince    time.Time
+	controlDisconnectAlerted    bool
+
+	ratePerSecond float64
+	rateBurst     float64
+	rateTokens    float64
+	rateLast      time.Time
+
 	captureAllOverride bool
+	overrideStartedAt  time.Time
+	overrideReason     string
 }
 
 // NewTable creates an empty memory-only suppression table.
@@ -232,18 +249,108 @@ func NewTable(opts Options) *Table {
 	if skew <= 0 {
 		skew = DefaultClockSkew
 	}
-	return &Table{
-		scope:      opts.Scope,
-		ruleset:    opts.Ruleset,
-		maxEntries: maxEntries,
-		clockSkew:  skew,
-		verifier:   opts.Verifier,
-		reasons:    opts.ReasonCodes,
-		guard:      NewReplayGuard(opts.CurrentEpoch),
-		entries:    make(map[string][]*Entry),
-		byFlow:     make(map[FlowKey]string),
-		counters:   make(map[string]int64),
+	ledger := opts.AuditLedger
+	if ledger == nil {
+		// Unit-test default only; production wires FileAuditLedger explicitly.
+		ledger = NewMemoryAuditLedger()
 	}
+	nowFn := opts.Now
+	if nowFn == nil {
+		nowFn = func() time.Time { return time.Now().UTC() }
+	}
+	ratePerSecond := opts.CommandRatePerSecond
+	if ratePerSecond <= 0 {
+		ratePerSecond = DefaultCommandRatePerSecond
+	}
+	rateBurst := opts.CommandRateBurst
+	if rateBurst <= 0 {
+		rateBurst = DefaultCommandRateBurst
+	}
+	alertThreshold := opts.AlertConsecutiveThreshold
+	if alertThreshold <= 0 {
+		alertThreshold = DefaultAlertConsecutiveThreshold
+	}
+	nearCapacity := opts.AlertNearCapacityPercent
+	if nearCapacity <= 0 || nearCapacity > 100 {
+		nearCapacity = DefaultAlertNearCapacityPercent
+	}
+	disconnectAfter := opts.ControlDisconnectAlertAfter
+	if disconnectAfter <= 0 {
+		disconnectAfter = DefaultControlDisconnectAlertAfter
+	}
+	return &Table{
+		scope:                       opts.Scope,
+		ruleset:                     opts.Ruleset,
+		maxEntries:                  maxEntries,
+		clockSkew:                   skew,
+		verifier:                    opts.Verifier,
+		reasons:                     opts.ReasonCodes,
+		guard:                       NewReplayGuard(opts.CurrentEpoch),
+		entries:                     make(map[string][]*Entry),
+		byFlow:                      make(map[FlowKey]string),
+		counters:                    make(map[string]int64),
+		ledger:                      ledger,
+		nowFn:                       nowFn,
+		suppressCountsByHost:        make(map[string]int64),
+		alertConsecutiveThreshold:   alertThreshold,
+		alertNearCapacityPercent:    nearCapacity,
+		controlDisconnectAlertAfter: disconnectAfter,
+		ratePerSecond:               float64(ratePerSecond),
+		rateBurst:                   float64(rateBurst),
+		rateTokens:                  float64(rateBurst),
+	}
+}
+
+// SetClock injects wall/monotonic clocks used by non-command runtime paths
+// (expiry, override switch, server handshake failures).
+func (t *Table) SetClock(now func() time.Time, mono func() int64) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if now != nil {
+		t.nowFn = now
+	}
+	_ = mono
+}
+
+func (t *Table) nowLocked() time.Time {
+	if t.nowFn != nil {
+		return t.nowFn().UTC()
+	}
+	return time.Now().UTC()
+}
+
+// MarkLedgerUnavailable records a ledger verification/open failure as a
+// runtime fail-open condition (r3 B4 ledger_unavailable_fail_open).
+func (t *Table) MarkLedgerUnavailable(reason error) Outcome {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.ledgerErr = reason
+	t.ledgerUnavailable = true
+	outcome := makeSecurityOutcome("SUP_LEDGER_UNAVAILABLE", "ledger_unavailable")
+	outcome.Counter = "ledger_unavailable_fail_open"
+	clearedEntries := t.activeCountLocked()
+	clearedRequests := 0
+	if t.guard != nil {
+		clearedRequests = t.guard.ClearAppliedState()
+	}
+	t.clearEntriesLocked()
+	t.counters["fail_open_cleared"]++
+	t.counters["ledger_unavailable_fail_open"]++
+	now := t.nowLocked()
+	ev := t.makeAuditEventLocked(nil, now, "fail_open_cleared", reasonString(reason), "", "", nil, 0, 0, outcome.OutcomeCode)
+	ev.FailureClass = "ledger_unavailable"
+	_, _ = t.persistAuditOrEmergencyLocked(&ev, now)
+	t.emitAlertLocked("ledger_unavailable_fail_open", "critical", "ledger unavailable: "+reasonString(reason), now)
+	_ = clearedEntries
+	_ = clearedRequests
+	return outcome
+}
+
+func reasonString(err error) string {
+	if err == nil {
+		return ""
+	}
+	return err.Error()
 }
 
 // ReplayGuard returns the control-epoch/seq guard for state seeding/status.
@@ -253,20 +360,48 @@ func (t *Table) ReplayGuard() *ReplayGuard { return t.guard }
 func (t *Table) Verifier() *Verifier { return t.verifier }
 
 // SetCaptureAllOverride turns the local capture-all emergency switch on/off.
-// Turning it on clears entries with override_cleared semantics; turning it off
-// does not restore old entries.
+// Turning it on clears entries + applied_requests with override_cleared
+// semantics, records the override reason/interval and increments
+// capture_all_override; turning it off does not restore old entries.
 func (t *Table) SetCaptureAllOverride(enabled bool) {
+	t.SetCaptureAllOverrideAt(enabled, t.nowLocked(), "local_capture_all_override_switch")
+}
+
+// SetCaptureAllOverrideAt is the clock/reason-injected override switch entry
+// used by the local override file poller.
+func (t *Table) SetCaptureAllOverrideAt(enabled bool, now time.Time, reason string) {
+	if now.IsZero() {
+		now = t.nowLocked()
+	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if enabled == t.captureAllOverride {
 		return
 	}
+	if reason == "" {
+		reason = "local_capture_all_override_switch"
+	}
 	t.captureAllOverride = enabled
 	if enabled {
 		t.clearEntriesLocked()
-		t.recordAuditLocked("capture_all_override_on", "", "", "", nil, 0, 0, "override_cleared")
+		if t.guard != nil {
+			t.guard.ClearAppliedState()
+		}
+		t.overrideStartedAt = now
+		t.overrideReason = reason
+		t.counters["capture_all_override"]++
+		interval := fmt.Sprintf("start=%s;end=open", now.UTC().Format(time.RFC3339))
+		ev := t.makeAuditEventLocked(nil, now, "capture_all_override_on", reason, "", "", nil, 0, 0, "override_cleared")
+		ev.OverrideReason = reason
+		ev.OverrideInterval = interval
+		t.persistNonControlAuditLocked(&ev, now)
+		t.emitAlertLocked("capture_all_override_on", "high", "capture-all override enabled", now)
 	} else {
-		t.recordAuditLocked("capture_all_override_off", "", "", "", nil, 0, 0, "capture_normal")
+		interval := fmt.Sprintf("start=%s;end=%s", t.overrideStartedAt.UTC().Format(time.RFC3339), now.UTC().Format(time.RFC3339))
+		ev := t.makeAuditEventLocked(nil, now, "capture_all_override_off", reason, "", "", nil, 0, 0, "capture_normal")
+		ev.OverrideReason = reason
+		ev.OverrideInterval = interval
+		t.persistNonControlAuditLocked(&ev, now)
 	}
 }
 
@@ -447,6 +582,8 @@ func businessCounter(code string) string {
 		return "reason_code_rejected_total"
 	case "SUP_RULESET_MISMATCH":
 		return "ruleset_mismatch_rejected_total"
+	case "SUP_RATE_LIMITED":
+		return "rate_limited_total"
 	default:
 		return "validation_rejected_total"
 	}
@@ -454,7 +591,7 @@ func businessCounter(code string) string {
 
 func businessStatus(code string) int {
 	switch code {
-	case "SUP_CAPACITY_FULL":
+	case "SUP_CAPACITY_FULL", "SUP_RATE_LIMITED":
 		return 429
 	case "SUP_UNKNOWN_RULE", "SUP_PROTECTED_RULE", "SUP_ENTRY_CONFLICT", "SUP_DUPLICATE_ENTRY", "SUP_RULESET_MISMATCH", "SUP_UNIT_INVALID", "SUP_OP_INVALID":
 		return 409
@@ -477,10 +614,32 @@ func makeBusinessOutcome(code string) Outcome {
 	}
 }
 
+func securityTriggerCounter(failureClass string) string {
+	switch failureClass {
+	case "signature_invalid", "key_unknown", "key_revoked", "scope_mismatch", "identity_mismatch", "auth_invalid":
+		return "signature_rejected_total"
+	case "seq_replay", "seq_out_of_order", "epoch_mismatch", "malformed_frame", "schema_invalid", "digest_conflict", "request_id_reuse", "illegal_frame":
+		return "replay_rejected_total"
+	case "disconnect":
+		return "control_disconnect_total"
+	case "ruleset_reload":
+		return "ruleset_reload_fail_open"
+	case "ledger_unavailable":
+		return "ledger_unavailable_fail_open"
+	case "audit_unavailable":
+		return "audit_unavailable_fail_open"
+	default:
+		return "fail_open_cleared"
+	}
+}
+
 func makeSecurityOutcome(code, failureClass string) Outcome {
 	status := 403
 	if code == "SUP_MALFORMED_FRAME" {
 		status = 400
+	}
+	if code == "SUP_AUDIT_UNAVAILABLE" || code == "SUP_LEDGER_UNAVAILABLE" {
+		status = 503
 	}
 	return Outcome{
 		Category:            CategorySecurityFailure,
@@ -488,7 +647,7 @@ func makeSecurityOutcome(code, failureClass string) Outcome {
 		AuditEvent:          "fail_open_cleared",
 		AuditReason:         failureClass,
 		OutcomeCode:         code,
-		Counter:             "fail_open_cleared",
+		Counter:             securityTriggerCounter(failureClass),
 		HTTPStatus:          status,
 		PlatformMustReissue: true,
 	}
@@ -520,6 +679,11 @@ func (t *Table) ApplySecurityFailure(event string) Outcome {
 }
 
 func (t *Table) ApplyControlDisconnect() Outcome {
+	t.mu.Lock()
+	if t.controlDisconnectedSince.IsZero() {
+		t.controlDisconnectedSince = t.nowLocked()
+	}
+	t.mu.Unlock()
 	return t.ApplySecurityFailure("control_disconnect_or_auth_session_lost")
 }
 
@@ -533,7 +697,44 @@ func (t *Table) ApplyLedgerFailure() Outcome {
 
 func (t *Table) applyBusinessOutcomeLocked(outcome Outcome, requestID string, epoch, seq int64, reason string) string {
 	t.counters[outcome.Counter]++
-	return t.recordAuditLocked(outcome.AuditEvent, reason, requestID, "", nil, epoch, seq, outcome.OutcomeCode)
+	if outcome.OutcomeCode == "SUP_CAPACITY_FULL" {
+		t.emitAlertLocked("capacity_rejected", "high", "suppression table capacity rejected a command", t.nowLocked())
+	}
+	event := t.makeAuditEventLocked(nil, t.nowLocked(), outcome.AuditEvent, reason, requestID, "", nil, epoch, seq, outcome.OutcomeCode)
+	return t.persistNonControlAuditLocked(&event, t.nowLocked())
+}
+
+func (t *Table) recordSecurityCountersLocked(outcome Outcome) {
+	t.counters[outcome.Counter]++
+	t.counters["fail_open_cleared"]++
+	switch outcome.AuditReason {
+	case "auth_invalid", "identity_mismatch", "scope_mismatch":
+		t.counters["auth_invalid_total"]++
+		t.counters["signature_rejected_total"]++
+	case "malformed_frame", "schema_invalid":
+		t.counters["illegal_frame_total"]++
+		t.counters["replay_rejected_total"]++
+	case "signature_invalid", "key_unknown", "key_revoked":
+		t.consecutiveSignatureFails++
+		if t.consecutiveSignatureFails == t.alertConsecutiveThreshold {
+			t.emitAlertLocked("consecutive_signature_failures", "critical", "consecutive signature/key failures reached threshold", t.nowLocked())
+		}
+	case "seq_replay", "seq_out_of_order", "epoch_mismatch", "digest_conflict", "request_id_reuse":
+		t.consecutiveReplayFails++
+		if t.consecutiveReplayFails == t.alertConsecutiveThreshold {
+			t.emitAlertLocked("consecutive_replay_failures", "high", "consecutive replay/epoch failures reached threshold", t.nowLocked())
+		}
+	case "disconnect":
+		if t.controlDisconnectedSince.IsZero() {
+			t.controlDisconnectedSince = t.nowLocked()
+		}
+	case "ruleset_reload":
+		t.emitAlertLocked("ruleset_reload_fail_open", "high", "ruleset reload triggered suppression fail-open clear", t.nowLocked())
+	case "ledger_unavailable":
+		t.emitAlertLocked("ledger_unavailable_fail_open", "critical", "ruleset/protected ledger unavailable fail-open clear", t.nowLocked())
+	case "audit_unavailable":
+		t.emitAlertLocked("audit_unavailable", "critical", "audit unavailable fail-open clear", t.nowLocked())
+	}
 }
 
 func (t *Table) applySecurityFailureLocked(outcome Outcome, requestID string, epoch, seq int64, detail string) (Outcome, int, int, string) {
@@ -543,43 +744,38 @@ func (t *Table) applySecurityFailureLocked(outcome Outcome, requestID string, ep
 		clearedRequests = t.guard.ClearAppliedState()
 	}
 	t.clearEntriesLocked()
-	t.counters[outcome.Counter]++
-	receipt := t.recordAuditLocked(outcome.AuditEvent, detail, requestID, "", nil, epoch, seq, outcome.OutcomeCode)
-	// Attach failure class for structured audit consumers.
-	if n := len(t.audit); n > 0 {
-		t.audit[n-1].FailureClass = outcome.AuditReason
+	t.recordSecurityCountersLocked(outcome)
+	now := t.nowLocked()
+	event := t.makeAuditEventLocked(nil, now, outcome.AuditEvent, detail, requestID, "", nil, epoch, seq, outcome.OutcomeCode)
+	event.FailureClass = outcome.AuditReason
+	receipt, _ := t.persistAuditOrEmergencyLocked(&event, now)
+	return outcome, clearedEntries, clearedRequests, receipt
+}
+
+func (t *Table) applySecurityFailureWithCommandLocked(cmd *Command, outcome Outcome, detail string, now time.Time) (Outcome, int, int, string) {
+	clearedEntries := t.activeCountLocked()
+	clearedRequests := 0
+	if t.guard != nil {
+		clearedRequests = t.guard.ClearAppliedState()
 	}
+	t.clearEntriesLocked()
+	t.recordSecurityCountersLocked(outcome)
+	var requestID string
+	var epoch, seq int64
+	if cmd != nil {
+		requestID = cmd.RequestID
+		epoch = cmd.Epoch
+		seq = cmd.Seq
+	}
+	event := t.makeAuditEventLocked(cmd, now, outcome.AuditEvent, detail, requestID, "", nil, epoch, seq, outcome.OutcomeCode)
+	event.FailureClass = outcome.AuditReason
+	receipt, _ := t.persistAuditOrEmergencyLocked(&event, now)
 	return outcome, clearedEntries, clearedRequests, receipt
 }
 
 func (t *Table) clearEntriesLocked() {
 	t.entries = make(map[string][]*Entry)
 	t.byFlow = make(map[FlowKey]string)
-}
-
-func (t *Table) recordAuditLocked(event, reason, requestID, suppressionID string, suppressionIDs []string, epoch, seq int64, outcomeCode string) string {
-	t.auditSequence++
-	auditID := fmt.Sprintf("s1-audit-%06d", t.auditSequence)
-	receipt := fmt.Sprintf("audit:s1:%s", auditID)
-	now := time.Now().UTC().Format(time.RFC3339)
-	t.audit = append(t.audit, AuditEvent{
-		Schema:         "xbits.suppress_audit.v1",
-		AuditID:        auditID,
-		Action:         event,
-		Event:          event,
-		Reason:         reason,
-		RequestID:      requestID,
-		SuppressionID:  suppressionID,
-		SuppressionIDs: append([]string(nil), suppressionIDs...),
-		Epoch:          epoch,
-		Seq:            seq,
-		Outcome:        outcomeCode,
-		OutcomeCode:    outcomeCode,
-		AuditReceipt:   receipt,
-		At:             now,
-		Timestamp:      now,
-	})
-	return receipt
 }
 
 // ProcessOptions carries request-time inputs for ProcessCommand.
@@ -616,7 +812,7 @@ func (t *Table) scopeMatchesLocked(cmdScope Scope) bool {
 
 func (t *Table) ensureNow(opts ProcessOptions) time.Time {
 	if opts.Now.IsZero() {
-		return time.Now().UTC()
+		return t.nowLocked()
 	}
 	return opts.Now.UTC()
 }
@@ -659,19 +855,64 @@ func (t *Table) processSecurityFailureLocked(outcome Outcome, requestID string, 
 	}
 }
 
-func (t *Table) processBusinessFailureLocked(outcome Outcome, requestID string, epoch, seq int64, detail string, now time.Time) Ack {
-	if detail == "" {
-		detail = outcome.OutcomeCode
+func (t *Table) processSecurityFailureForCommandLocked(cmd *Command, outcome Outcome, detail string, now time.Time) Ack {
+	outcome, clearedEntries, clearedRequests, receipt := t.applySecurityFailureWithCommandLocked(cmd, outcome, detail, now)
+	epoch := cmd.Epoch
+	if epoch < 1 {
+		epoch = t.guard.CurrentEpoch()
+		if epoch < 1 {
+			epoch = 1
+		}
 	}
-	receipt := t.applyBusinessOutcomeLocked(outcome, requestID, epoch, seq, detail)
+	seq := cmd.Seq
+	if seq < 1 {
+		seq = t.guard.LastAppliedSeq()
+		if seq < 1 {
+			seq = 1
+		}
+	}
 	reasonCopy := detail
+	if reasonCopy == "" {
+		reasonCopy = outcome.OutcomeCode
+	}
 	return Ack{
 		Schema:          SchemaAckV1,
-		RequestID:       requestID,
+		RequestID:       cmd.RequestID,
 		Disposition:     "rejected",
 		OutcomeCode:     outcome.OutcomeCode,
 		Epoch:           epoch,
 		Seq:             seq,
+		ActiveEntries:   t.activeCountLocked(),
+		AppliedAt:       formatAppliedAt(now),
+		AuditReceipt:    receipt,
+		RejectionReason: &reasonCopy,
+		FailOpenCleared: true,
+		ClearedEntries:  clearedEntries,
+		ClearedRequests: clearedRequests,
+	}
+}
+
+func (t *Table) processBusinessFailureForCommandLocked(cmd *Command, outcome Outcome, detail string, now time.Time) Ack {
+	if detail == "" {
+		detail = outcome.OutcomeCode
+	}
+	t.counters[outcome.Counter]++
+	if outcome.OutcomeCode == "SUP_CAPACITY_FULL" {
+		t.emitAlertLocked("capacity_rejected", "high", "suppression table capacity rejected a command", now)
+	}
+	event := t.makeAuditEventLocked(cmd, now, outcome.AuditEvent, detail, cmd.RequestID, "", nil, cmd.Epoch, cmd.Seq, outcome.OutcomeCode)
+	receipt, err := t.appendLedgerOnlyLocked(&event)
+	if err != nil {
+		return t.handleAuditUnavailableLocked(cmd, now, err, "rejected "+outcome.OutcomeCode)
+	}
+	reasonCopy := detail
+	return Ack{
+		Schema:          SchemaAckV1,
+		RequestID:       cmd.RequestID,
+		Disposition:     "rejected",
+		OutcomeCode:     outcome.OutcomeCode,
+		Epoch:           cmd.Epoch,
+		Seq:             cmd.Seq,
 		ActiveEntries:   t.activeCountLocked(),
 		AppliedAt:       formatAppliedAt(now),
 		AuditReceipt:    receipt,
@@ -707,12 +948,21 @@ func (t *Table) ProcessCommand(raw []byte, opts ProcessOptions) Ack {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 
+	if !t.allowRateLocked(opts.Now) {
+		return t.processBusinessFailureForCommandLocked(cmd, makeBusinessOutcome("SUP_RATE_LIMITED"), "command rate limit exceeded", opts.Now)
+	}
+
+	if t.ledgerUnavailable {
+		outcome := makeSecurityOutcome("SUP_LEDGER_UNAVAILABLE", "ledger_unavailable")
+		return t.processSecurityFailureForCommandLocked(cmd, outcome, reasonString(t.ledgerErr), opts.Now)
+	}
+
 	fail := func(code, failureClass, detail string) Ack {
 		outcome := makeSecurityOutcome(code, failureClass)
-		return t.processSecurityFailureLocked(outcome, cmd.RequestID, cmd.Epoch, cmd.Seq, detail, opts.Now)
+		return t.processSecurityFailureForCommandLocked(cmd, outcome, detail, opts.Now)
 	}
 	business := func(code, detail string) Ack {
-		return t.processBusinessFailureLocked(makeBusinessOutcome(code), cmd.RequestID, cmd.Epoch, cmd.Seq, detail, opts.Now)
+		return t.processBusinessFailureForCommandLocked(cmd, makeBusinessOutcome(code), detail, opts.Now)
 	}
 
 	// r3 context fail-open controls, in verify_draft order after schema.
@@ -796,20 +1046,29 @@ func (t *Table) ProcessCommand(raw []byte, opts ProcessOptions) Ack {
 		return fail("SUP_SEQ_OUT_OF_ORDER", "seq_out_of_order", replay.Reason)
 	case ReplayDuplicate:
 		t.counters["duplicate_ack"]++
-		receipt := t.recordAuditLocked("duplicate_ack", "byte-identical canonical retry", cmd.RequestID, "", nil, cmd.Epoch, cmd.Seq, "SUP_DUPLICATE_ACK")
-		return Ack{
-			Schema:          SchemaAckV1,
-			RequestID:       cmd.RequestID,
-			Disposition:     "duplicate",
-			OutcomeCode:     "SUP_DUPLICATE_ACK",
-			Epoch:           cmd.Epoch,
-			Seq:             cmd.Seq,
-			ActiveEntries:   t.activeCountLocked(),
-			AppliedAt:       formatAppliedAt(opts.Now),
-			AuditReceipt:    receipt,
-			RejectionReason: nil,
-			FailOpenCleared: false,
+		t.counters["duplicate_ack_total"]++
+		var ack Ack
+		if replay.ExistingAck != nil {
+			ack = *replay.ExistingAck
 		}
+		ack.Schema = SchemaAckV1
+		ack.RequestID = cmd.RequestID
+		ack.Disposition = "duplicate"
+		ack.OutcomeCode = "SUP_DUPLICATE_ACK"
+		ack.Epoch = cmd.Epoch
+		ack.Seq = cmd.Seq
+		ack.ActiveEntries = t.activeCountLocked()
+		ack.RejectionReason = nil
+		ack.FailOpenCleared = false
+		ack.ClearedEntries = 0
+		ack.ClearedRequests = 0
+		if ack.AuditReceipt == "" {
+			ack.AuditReceipt = "audit:ledger:seeded"
+		}
+		if ack.AppliedAt == "" {
+			ack.AppliedAt = formatAppliedAt(opts.Now)
+		}
+		return ack
 	}
 
 	// Reason-code registry check (business rejections).
@@ -824,15 +1083,18 @@ func (t *Table) ProcessCommand(raw []byte, opts ProcessOptions) Ack {
 		return business("SUP_REASON_CODE_UNKNOWN", "unknown reason_code "+cmd.ReasonCode)
 	}
 
-	// Successful operations advance last_applied_seq and append the ledger.
-	recordSuccess := func(disposition, outcomeCode string, ids []string) string {
-		return t.recordAuditLocked(disposition, "", cmd.RequestID, firstID(ids), ids, cmd.Epoch, cmd.Seq, outcomeCode)
+	recordSuccess := func(cmd *Command, disposition, outcomeCode string, ids []string, now time.Time) (string, error) {
+		event := t.makeAuditEventLocked(cmd, now, disposition, "", cmd.RequestID, firstID(ids), ids, cmd.Epoch, cmd.Seq, outcomeCode)
+		return t.appendLedgerOnlyLocked(&event)
 	}
 
 	switch cmd.Op {
 	case OpResumeAll:
+		receipt, err := recordSuccess(cmd, "resumed", "S1_RESUMED", nil, opts.Now)
+		if err != nil {
+			return t.handleAuditUnavailableLocked(cmd, opts.Now, err, "resume_all")
+		}
 		t.clearEntriesLocked()
-		receipt := recordSuccess("resumed", "S1_RESUMED", nil)
 		ack := Ack{
 			Schema: SchemaAckV1, RequestID: cmd.RequestID, Disposition: "resumed",
 			OutcomeCode: "S1_RESUMED", Epoch: cmd.Epoch, Seq: cmd.Seq,
@@ -840,13 +1102,17 @@ func (t *Table) ProcessCommand(raw []byte, opts ProcessOptions) Ack {
 			RejectionReason: nil, FailOpenCleared: false,
 		}
 		t.guard.RecordApplied(cmd.RequestID, cmd.Epoch, cmd.Seq, cmd.DigestSHA256, ack)
+		t.markSuccessfulApplyLocked(cmd, opts.Now)
 		return ack
 
 	case OpRelease:
+		receipt, err := recordSuccess(cmd, "released", "S1_RELEASED", cmd.SuppressionIDs, opts.Now)
+		if err != nil {
+			return t.handleAuditUnavailableLocked(cmd, opts.Now, err, "release")
+		}
 		for _, id := range cmd.SuppressionIDs {
 			t.releaseSuppressionIDLocked(id)
 		}
-		receipt := recordSuccess("released", "S1_RELEASED", cmd.SuppressionIDs)
 		ack := Ack{
 			Schema: SchemaAckV1, RequestID: cmd.RequestID, Disposition: "released",
 			OutcomeCode: "S1_RELEASED", Epoch: cmd.Epoch, Seq: cmd.Seq,
@@ -854,6 +1120,7 @@ func (t *Table) ProcessCommand(raw []byte, opts ProcessOptions) Ack {
 			RejectionReason: nil, FailOpenCleared: false,
 		}
 		t.guard.RecordApplied(cmd.RequestID, cmd.Epoch, cmd.Seq, cmd.DigestSHA256, ack)
+		t.markSuccessfulApplyLocked(cmd, opts.Now)
 		return ack
 
 	case OpSuppress:
@@ -864,13 +1131,25 @@ func (t *Table) ProcessCommand(raw []byte, opts ProcessOptions) Ack {
 		if !ok {
 			return business(outcome.OutcomeCode, outcome.OutcomeCode)
 		}
+		ids := uniqueSuppressionIDs(cmd.Rules)
+		if cmd.TTLSeconds > HighRiskTTLSeconds {
+			t.counters["high_risk_ttl_total"]++
+			hrEvent := t.makeAuditEventLocked(cmd, opts.Now, "high_risk_ttl", "ttl_s exceeds 86400s high-risk threshold", cmd.RequestID, firstID(ids), ids, cmd.Epoch, cmd.Seq, "HIGH_RISK_TTL")
+			hrEvent.HighRiskTTL = true
+			if _, err := t.appendLedgerOnlyLocked(&hrEvent); err != nil {
+				return t.handleAuditUnavailableLocked(cmd, opts.Now, err, "high_risk_ttl audit")
+			}
+			t.emitAlertLocked("high_risk_ttl", "high", "high-risk suppression TTL exceeds 86400s", opts.Now)
+		}
+		receipt, err := recordSuccess(cmd, "applied", "S1_APPLIED", ids, opts.Now)
+		if err != nil {
+			return t.handleAuditUnavailableLocked(cmd, opts.Now, err, "suppress")
+		}
 		for _, entry := range candidates {
 			key := FlowKey{SID: entry.SID, Rev: entry.Rev, Tuple: entry.Tuple}
 			t.entries[entry.SuppressionID] = append(t.entries[entry.SuppressionID], entry)
 			t.byFlow[key] = entry.SuppressionID
 		}
-		ids := uniqueSuppressionIDs(cmd.Rules)
-		receipt := recordSuccess("applied", "S1_APPLIED", ids)
 		ack := Ack{
 			Schema: SchemaAckV1, RequestID: cmd.RequestID, Disposition: "applied",
 			OutcomeCode: "S1_APPLIED", Epoch: cmd.Epoch, Seq: cmd.Seq,
@@ -878,10 +1157,43 @@ func (t *Table) ProcessCommand(raw []byte, opts ProcessOptions) Ack {
 			RejectionReason: nil, FailOpenCleared: false,
 		}
 		t.guard.RecordApplied(cmd.RequestID, cmd.Epoch, cmd.Seq, cmd.DigestSHA256, ack)
+		t.markSuccessfulApplyLocked(cmd, opts.Now)
+		t.checkSuppressAlertsLocked(cmd, opts.Now)
 		return ack
 
 	default:
 		return business("SUP_OP_INVALID", "unsupported op")
+	}
+}
+
+func (t *Table) markSuccessfulApplyLocked(_ *Command, _ time.Time) {
+	t.consecutiveSignatureFails = 0
+	t.consecutiveReplayFails = 0
+	if !t.controlDisconnectedSince.IsZero() {
+		t.controlDisconnectedSince = time.Time{}
+		t.controlDisconnectAlerted = false
+	}
+}
+
+func (t *Table) checkSuppressAlertsLocked(cmd *Command, now time.Time) {
+	if cmd != nil && len(cmd.Rules) > 0 {
+		host := cmd.Rules[0].Tuple.SrcIP
+		if host != "" {
+			t.suppressCountsByHost[host]++
+			if t.suppressCountsByHost[host] == 3 {
+				t.emitAlertLocked("repeated_suppression", "high", "repeated suppression commands from host "+host, now)
+			}
+		}
+	}
+	if t.maxEntries > 0 {
+		active := t.activeCountLocked()
+		if active*100 >= t.maxEntries*t.alertNearCapacityPercent {
+			// Emit at the crossing point so one alert marks the watermark entry.
+			previousBelow := active - 1
+			if previousBelow < 0 || previousBelow*100 < t.maxEntries*t.alertNearCapacityPercent {
+				t.emitAlertLocked("table_near_capacity", "high", fmt.Sprintf("suppression table near capacity: %d/%d", active, t.maxEntries), now)
+			}
+		}
 	}
 }
 
@@ -1063,7 +1375,7 @@ func (t *Table) DecideOffer(offer Offer, monoNow int64, now time.Time) Decision 
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if now.IsZero() {
-		now = time.Now().UTC()
+		now = t.nowLocked()
 	}
 
 	t.lazyExpireLocked(monoNow, now)
@@ -1114,7 +1426,25 @@ func (t *Table) DecideOffer(offer Offer, monoNow int64, now time.Time) Decision 
 	result.Capture = &CaptureBlock{PcapState: "captured"}
 	result.NewPcap = true
 	result.EvidenceBucket = "evidence_captured"
+	if t.hasOtherSuppressedRuleLocked(offer.SID, offer.Rev, offer.Tuple) {
+		t.emitAlertLocked("other_rule_on_suppressed_tuple", "high",
+			"high-risk other rule alert on a tuple with an active suppression entry", now)
+	}
 	return result
+}
+
+func (t *Table) hasOtherSuppressedRuleLocked(sid, rev uint32, tuple Tuple) bool {
+	for _, list := range t.entries {
+		for _, entry := range list {
+			if entry.State != "active" || entry.Tuple != tuple {
+				continue
+			}
+			if entry.SID != sid || entry.Rev != rev {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func (t *Table) matchingEntryLocked(sid, rev uint32, tuple Tuple) (*Entry, bool) {

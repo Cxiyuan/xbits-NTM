@@ -21,7 +21,7 @@ func schemaReady(engine, instance, stream string) Ready {
 func TestR3ReadySchemaExamplesAndNegatives(t *testing.T) {
 	r3 := os.Getenv("XBITS_R3_PACKAGE")
 	if r3 == "" {
-		r3 = "/root/xbits-NTM/local-docs/research/item105-v0.7-dataplane-batch1-review-r3"
+		r3 = "/root/xbits-NTM/local-docs/research/item105-v0.7-impl-acceptance-pack-v1"
 	}
 	if _, err := os.Stat(filepath.Join(r3, "xbits.socket_ready.v1.schema.json")); err != nil {
 		t.Skipf("r3 package not available: %v", err)

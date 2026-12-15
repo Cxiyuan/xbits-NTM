@@ -101,7 +101,10 @@ func NewServer(opts ServerOptions) (*Server, error) {
 		return nil, errors.New("suppression server listen address is required")
 	}
 	if opts.AuditSink == nil {
-		opts.AuditSink = NewMemoryAuditQueue(1024)
+		// Async mirror is optional; the synchronous local control-plane audit
+		// ledger is the durability boundary. Production main always wires the
+		// GatewayAuditSink or explicit discard sink, never an in-memory queue.
+		opts.AuditSink = NewDiscardAuditSink()
 	}
 	if opts.MaxBodyBytes <= 0 {
 		opts.MaxBodyBytes = MaxCommandBytes
@@ -116,6 +119,7 @@ func NewServer(opts ServerOptions) (*Server, error) {
 	if nowFn == nil {
 		nowFn = func() time.Time { return time.Now().UTC() }
 	}
+	opts.Table.SetClock(nowFn, opts.MonoNow)
 	monoBase := time.Now()
 	monoFn := opts.MonoNow
 	if monoFn == nil {
@@ -290,7 +294,18 @@ func (s *Server) handleStatus(writer http.ResponseWriter, _ *http.Request) {
 		"active_entries":       snapshot.ActiveEntries,
 		"max_entries":          snapshot.MaxEntries,
 		"capture_all_override": snapshot.CaptureAllOverride,
+		"audit_events":         snapshot.AuditEvents,
 		"audit_health":         health,
+		"ledger_health": map[string]any{
+			"path":       snapshot.LedgerPath,
+			"entries":    snapshot.LedgerEntries,
+			"bytes":      snapshot.LedgerBytes,
+			"pending":    snapshot.PendingAudit,
+			"last_error": snapshot.LedgerLastError,
+		},
+		"alerts_total": snapshot.Alerts,
+		"counters":     snapshot.Counters,
+		"alerts":       s.table.Alerts(),
 	}
 	if s.opts.EvidenceMetrics != nil {
 		response["evidence"] = s.opts.EvidenceMetrics()
@@ -435,7 +450,7 @@ func (s *Server) checkLocalOverride() {
 	s.overrideActive = active
 	s.overrideMu.Unlock()
 	if changed {
-		s.table.SetCaptureAllOverride(active)
+		s.table.SetCaptureAllOverrideAt(active, s.nowFn(), "local_override_file")
 	}
 }
 
@@ -475,6 +490,7 @@ func (s *Server) flushAudit() {
 		if err := s.opts.AuditSink.Publish(ctx, event); err != nil {
 			s.auditFailed++
 			s.auditLastError = err.Error()
+			s.table.RecordAuditUplinkFailure(err.Error(), s.nowFn())
 			continue
 		}
 		s.auditPublished++
