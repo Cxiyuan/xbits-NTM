@@ -27,13 +27,13 @@ import yaml
 GENERATOR_NAME = "capture-gateway-ui-fixtures-generator"
 DEFAULT_GENERATOR_VERSION = "1.0.0"
 
-# Frozen 0.3.5 defaults.  Every binding field is overridable by CLI argument or
+# Frozen 0.4.0 defaults.  Every binding field is overridable by CLI argument or
 # CI workflow input so the same generator/scenario source can be re-run for a
 # later frozen head without editing constants.
-DEFAULT_CONTRACT_VERSION = "0.3.5"
-DEFAULT_HEAD_SHA = "7a5925d020be350344cae5fe20f6ad6fdc61867a"
+DEFAULT_CONTRACT_VERSION = "0.4.0"
+DEFAULT_HEAD_SHA = "483757720da21940d87a504a16471292a2fd260d"
 DEFAULT_OPENAPI_SHA256 = (
-    "98fa23c09bd56b093f20adbdc8e929213089e6528ca2261b855be0e1e4142ace"
+    "85abb08e437a137d76535c623550fe217a5ff11947aabd91f55273e0ce6a0096"
 )
 DEFAULT_FIXTURE_CASES = [
     "HEALTHY",
@@ -53,7 +53,7 @@ DEFAULT_FIXTURE_CASES = [
 SCRIPT_DIR = Path(__file__).resolve().parent
 REPO_ROOT = SCRIPT_DIR.parents[3]
 SCENARIO_PATH = SCRIPT_DIR / "scenarios.v1.json"
-OPENAPI_PATH = SCRIPT_DIR / "contracts" / "openapi-v0.3.5.yaml"
+OPENAPI_PATH = SCRIPT_DIR / "contracts" / "openapi-v0.4.0.yaml"
 DEFAULT_OUTPUT = REPO_ROOT / "poc-artifacts" / "ui-fixtures"
 
 T0 = "2026-12-15T00:00:00Z"
@@ -155,15 +155,17 @@ def error_envelope(
     message: str,
     request_id: str,
     timestamp: str,
+    details: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    return {
-        "error": {
-            "code": code,
-            "message": message,
-            "request_id": request_id,
-            "timestamp": timestamp,
-        }
+    error: dict[str, Any] = {
+        "code": code,
+        "message": message,
+        "request_id": request_id,
+        "timestamp": timestamp,
     }
+    if details is not None:
+        error["details"] = copy.deepcopy(details)
+    return {"error": error}
 
 
 def response(
@@ -627,6 +629,7 @@ def baseline_ui_session() -> dict[str, Any]:
             "id": "operator-1",
             "display_name": "Fixture Operator",
             "role": "operator",
+            "permissions": ["settings:read"],
         },
         "idle_expires_at": "2026-12-15T00:30:00Z",
         "absolute_expires_at": "2026-12-15T08:00:00Z",
@@ -689,11 +692,15 @@ def apply_error(
     headers = {"Content-Type": "application/json"}
     if isinstance(spec.get("headers"), dict):
         headers.update({str(k): str(v) for k, v in spec["headers"].items()})
+    details = spec.get("details")
+    if details is not None and not isinstance(details, dict):
+        raise AssertionError("error response details must be an object when present")
     body = error_envelope(
         str(spec["code"]),
         str(spec["message"]),
         str(spec.get("request_id", FIXTURE_REQUEST_ID)),
         str(spec.get("timestamp", T0)),
+        details,
     )
     target[endpoint] = response(status, body, headers=headers)
 
@@ -910,7 +917,7 @@ def validate_inputs(
         or scenario.get("generator_version")
         or DEFAULT_GENERATOR_VERSION
     )
-    scenario_openapi_source = scenario.get("openapi_source") or "contracts/openapi-v0.3.5.yaml"
+    scenario_openapi_source = scenario.get("openapi_source") or "contracts/openapi-v0.4.0.yaml"
     resolved_openapi_path = (
         Path(openapi_path).resolve()
         if openapi_path is not None
