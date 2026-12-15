@@ -1,17 +1,17 @@
-// Draft Zeek Log::Writer backend skeleton (xbits-logwriter).
-// Shape follows Zeek's logging::WriterBackend interface; NOT compiled yet.
-// TODO(impl): verify exact Zeek 9.0.2 WriterBackend/Log::Writer signatures.
+// Zeek Log::Writer backend for xbits-logwriter (length_prefix_u32be frames).
 #pragma once
 
 #include <cstdint>
-#include <deque>
 #include <map>
+#include <memory>
 #include <string>
 #include <vector>
 
 #include "Config.h"
 #include "zeek/Desc.h"
 #include "zeek/logging/WriterBackend.h"
+#include "zeek/threading/Formatter.h"
+#include "zeek/threading/formatters/JSON.h"
 
 namespace xbits::logging::writer {
 
@@ -22,12 +22,15 @@ struct SourceCounters {
     std::map<std::string, uint64_t> dropped_by_reason;
     uint64_t queue_depth = 0;
     uint64_t queue_bytes = 0;
+
+    SourceCounters();
 };
+
+struct StreamState;
 
 class XbitsLogWriter : public zeek::logging::WriterBackend {
 public:
-    explicit XbitsLogWriter(zeek::logging::WriterFrontend* frontend)
-        : zeek::logging::WriterBackend(frontend, /*send_heartbeats=*/false) {}
+    explicit XbitsLogWriter(zeek::logging::WriterFrontend* frontend);
     ~XbitsLogWriter() override;
 
     static zeek::logging::WriterBackend* Instantiate(zeek::logging::WriterFrontend* frontend) {
@@ -47,32 +50,13 @@ protected:
     bool DoHeartbeat(double network_time, double current_time) override;
 
 private:
-    std::string SelectStream() const;
-    bool ConnectDataSocket();
-    void CloseDataSocket();
-    bool EnqueueRecord(std::vector<uint8_t> record);
-    void FlushNonBlocking();
-    void RecordDrop(const std::string& reason);
-    bool OpenStatusSocket();
-    void CloseStatusSocket();
-    std::string SourceStatusJSON() const;
-
-    xbits::logwriter::PluginConfig config_;
+    std::shared_ptr<StreamState> stream_;
     std::string stream_name_ = "meta";
-    int data_fd_ = -1;
-    int status_fd_ = -1;
-    uint64_t source_seq_ = 0;
-
-    // Bounded in-process FIFO of exact raw record bytes. Never spills to disk
-    // and never uses a FIFO on the filesystem.
-    std::deque<std::vector<uint8_t>> queue_;
-    uint64_t queue_bytes_ = 0;
-    SourceCounters counters_;
-
-    // TODO(impl): raw record serialization from Zeek fields/vals must match the
-    // Zeek 9.0.2 JSON log representation byte-for-byte. The draft uses ODesc
-    // and threading formatters as placeholders only.
     zeek::ODesc desc_;
+    zeek::threading::formatter::JSON* formatter_ = nullptr;
 };
+
+// Stops the process-wide status server and releases shared stream sockets.
+void ShutdownRuntime();
 
 } // namespace xbits::logging::writer

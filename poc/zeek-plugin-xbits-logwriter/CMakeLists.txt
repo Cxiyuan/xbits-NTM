@@ -1,28 +1,37 @@
 cmake_minimum_required(VERSION 3.15 FATAL_ERROR)
 
-# Draft skeleton for xbits-logwriter. NOT required to compile yet.
-# TODO(impl): build against the installed Zeek 9.0.2 tree under /opt/xbits/zeek,
-# assert `zeek-config --version` == 9.0.2 before compiling, then install the
-# plugin package under /opt/xbits/zeek/lib/zeek/plugins/xbits-logwriter.
 project(ZeekPlugin_XbitsLogWriter LANGUAGES CXX)
 
-if (NOT ZEEK_DIST)
-    if (DEFINED ENV{ZEEK_ROOT})
-        set(ZEEK_DIST "$ENV{ZEEK_ROOT}")
+if (NOT DEFINED ZEEK_ROOT OR ZEEK_ROOT STREQUAL "")
+    if (DEFINED ENV{ZEEK_ROOT} AND NOT "$ENV{ZEEK_ROOT}" STREQUAL "")
+        set(ZEEK_ROOT "$ENV{ZEEK_ROOT}")
     else()
-        set(ZEEK_DIST "/opt/xbits/zeek")
+        set(ZEEK_ROOT "/opt/xbits/zeek")
     endif()
 endif()
 
-set(CMAKE_MODULE_PATH ${ZEEK_DIST}/cmake ${ZEEK_DIST}/share/zeek/cmake ${CMAKE_MODULE_PATH})
+set(ZEEK_CONFIG_BIN "${ZEEK_ROOT}/bin/zeek-config")
+if (NOT EXISTS "${ZEEK_CONFIG_BIN}")
+    message(FATAL_ERROR "zeek-config not found under ZEEK_ROOT=${ZEEK_ROOT}")
+endif()
+execute_process(
+    COMMAND "${ZEEK_CONFIG_BIN}" --version
+    OUTPUT_VARIABLE ZEEK_CONFIG_VERSION
+    OUTPUT_STRIP_TRAILING_WHITESPACE
+    RESULT_VARIABLE ZEEK_CONFIG_RC)
+if (NOT ZEEK_CONFIG_RC EQUAL 0 OR NOT ZEEK_CONFIG_VERSION STREQUAL "9.0.2")
+    message(FATAL_ERROR "xbits-logwriter requires Zeek 9.0.2, got '${ZEEK_CONFIG_VERSION}'")
+endif()
 
-# TODO(impl): uncomment when wiring the real Zeek 9.0.2 build chain.
-# include(ZeekPlugin)
-# zeek_plugin_begin(Xbits LogWriter)
-# zeek_plugin_cc(src/Plugin.cc)
-# zeek_plugin_cc(src/Config.cc)
-# zeek_plugin_cc(src/XbitsLogWriter.cc)
-# zeek_plugin_scripts(scripts/__load__.zeek scripts/__preload__.zeek)
-# zeek_plugin_end()
+list(PREPEND CMAKE_PREFIX_PATH "${ZEEK_ROOT}")
+list(PREPEND CMAKE_MODULE_PATH "${ZEEK_ROOT}/share/zeek/cmake")
 
-message(STATUS "xbits-logwriter: draft skeleton only; build wiring TODO(impl)")
+include(ZeekPlugin)
+
+zeek_plugin_begin(xbits logwriter)
+zeek_plugin_cc(src/Plugin.cc)
+zeek_plugin_cc(src/Config.cc)
+zeek_plugin_cc(src/XbitsLogWriter.cc)
+zeek_plugin_scripts(scripts/__load__.zeek scripts/__preload__.zeek)
+zeek_plugin_dist_files(VERSION)
+zeek_plugin_end()

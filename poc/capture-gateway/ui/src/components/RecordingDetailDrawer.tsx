@@ -1,20 +1,26 @@
-import { Button, Drawer, Progress, Steps } from '@arco-design/web-react';
+import { Button, Drawer, Message, Progress, Steps } from '@arco-design/web-react';
 import { useCallback, useEffect } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import {
   recordingDetailQueryKey,
   useRecordingDetail,
 } from '../api/queries';
-import type {
-  RecordingManifest,
-  RecordingStatus,
-  RecordingUploadStatus,
-  UploadSegmentStatus,
+import {
+  recordingStopPath,
+  type RecordingManifest,
+  type RecordingStatus,
+  type RecordingUploadStatus,
+  type UploadSegmentStatus,
 } from '../api/types';
 import { useRecordingDownload } from '../api/useRecordingDownload';
-import type { WriteErrorInfo } from '../api/write';
+import { useWriteSubmission } from '../api/useWriteSubmission';
+import {
+  writeRequestFingerprint,
+  type WriteErrorInfo,
+  type WriteRequest,
+} from '../api/write';
 import { UNKNOWN_LABEL, formatTimestamp } from '../format';
-import { isRecordingState } from '../recording';
+import { isActiveRecordingState, isRecordingState } from '../recording';
 import { DataTable, type DataTableColumn } from './DataTable';
 import { QueryStatus } from './QueryStatus';
 import { RecordingStateBadge } from './RecordingStateBadge';
@@ -244,8 +250,8 @@ function ManifestSection({ manifest }: { readonly manifest: RecordingManifest | 
 
 function UploadSection({ upload }: { readonly upload: RecordingUploadStatus | null | undefined }) {
   if (upload === null || upload === undefined) {
-    // CONTRACT_PENDING: the gateway does not yet emit `upload`; never default
-    // to NOT_CONFIGURED or fabricate bytes/progress/segments.
+    // 0.3.x does not emit `upload` and has no upload/segment endpoints; never
+    // default to NOT_CONFIGURED or fabricate bytes/progress/segments.
     return (
       <section className="recording-detail-section" data-testid="recording-upload">
         <div className="section-subtitle">upload</div>
@@ -381,6 +387,7 @@ export function RecordingDetailDrawer({
   const queryClient = useQueryClient();
   const detail = useRecordingDetail(recordingId);
   const recording = detail.data;
+  const write = useWriteSubmission<RecordingStatus>();
 
   useEffect(
     () => () => {
@@ -395,6 +402,11 @@ export function RecordingDetailDrawer({
     [queryClient, recordingId],
   );
 
+  const resetStopWrite = write.reset;
+  useEffect(() => {
+    resetStopWrite();
+  }, [recordingId, resetStopWrite]);
+
   const handleDownloadNotFound = useCallback(
     async (id: string): Promise<void> => {
       await Promise.all([
@@ -406,6 +418,72 @@ export function RecordingDetailDrawer({
   );
   const download = useRecordingDownload(handleDownloadNotFound);
 
+  const canStop = isActiveRecordingState(recording?.state);
+  const submitting = write.state.status === 'submitting';
+
+  const buildStopRequest = useCallback(
+    (): WriteRequest => ({
+      method: 'POST',
+      path: recordingStopPath(recordingId),
+    }),
+    [recordingId],
+  );
+
+  const buildStopCallbacks = useCallback(
+    () => ({
+      onSuccess: async (status: RecordingStatus) => {
+        queryClient.setQueryData(
+          recordingDetailQueryKey(recordingId),
+          status,
+        );
+        Message.success('已停止录制');
+        write.reset();
+        await queryClient.invalidateQueries({
+          queryKey: ['recordings'],
+          exact: true,
+        });
+      },
+      onError: async (_error: unknown, info: WriteErrorInfo) => {
+        if (info.refresh) {
+          await queryClient.invalidateQueries({ queryKey: ['recordings'] });
+        }
+      },
+    }),
+    [queryClient, recordingId, write],
+  );
+
+  const handleStop = useCallback((): void => {
+    if (write.state.status === 'submitting') {
+      return;
+    }
+    void write.submit(buildStopRequest(), buildStopCallbacks());
+  }, [buildStopCallbacks, buildStopRequest, write]);
+
+  const handleStopRetry = useCallback((): void => {
+    if (write.state.status === 'submitting') {
+      return;
+    }
+    const request = buildStopRequest();
+    const callbacks = buildStopCallbacks();
+    const lastRequest = write.state.request;
+    if (
+      lastRequest !== null &&
+      writeRequestFingerprint(lastRequest) === writeRequestFingerprint(request)
+    ) {
+      void write.retry(callbacks);
+    } else {
+      void write.submit(request, callbacks);
+    }
+  }, [buildStopCallbacks, buildStopRequest, write]);
+
+  const closeDrawer = useCallback((): void => {
+    if (write.state.status === 'submitting') {
+      return;
+    }
+    write.reset();
+    onClose();
+  }, [onClose, write]);
+
   const artifact = recording?.artifact;
   const canDownload =
     artifact?.available === true && recording?.manifest?.complete === true;
@@ -413,10 +491,29 @@ export function RecordingDetailDrawer({
     download.error !== null && download.errorRecordingId === recordingId
       ? download.error
       : null;
+  const stopErrorInfo = write.state.errorInfo;
 
   const footer = (
     <div className="recording-drawer__footer">
-      <Button htmlType="button" onClick={onClose} data-testid="recording-detail-close">
+      {canStop ? (
+        <Button
+          type="primary"
+          status="danger"
+          htmlType="button"
+          loading={submitting}
+          disabled={submitting}
+          onClick={handleStop}
+          data-testid="recording-stop-submit"
+        >
+          停止录制
+        </Button>
+      ) : null}
+      <Button
+        htmlType="button"
+        disabled={submitting}
+        onClick={closeDrawer}
+        data-testid="recording-detail-close"
+      >
         关闭
       </Button>
     </div>
@@ -429,11 +526,11 @@ export function RecordingDetailDrawer({
       placement="right"
       title={`录制详情 ${recordingId}`}
       footer={footer}
-      closable
+      closable={!submitting}
       maskClosable={false}
       focusLock={false}
       unmountOnExit
-      onCancel={onClose}
+      onCancel={closeDrawer}
       wrapClassName="recording-detail-drawer"
     >
       <div data-testid="recording-detail-content">
@@ -468,6 +565,17 @@ export function RecordingDetailDrawer({
           </div>
         ) : null}
         {errorInfo === null ? null : <DetailDownloadError info={errorInfo} />}
+        {stopErrorInfo === null ? null : (
+          <WriteErrorBanner
+            info={stopErrorInfo}
+            feature="停止录制"
+            testId="recording-stop-error"
+            retrying={submitting}
+            onRetry={
+              stopErrorInfo.retryableSameKey ? handleStopRetry : undefined
+            }
+          />
+        )}
         {recording === undefined ? null : (
           <div className="recording-detail">
             <dl className="detail-grid">
@@ -510,8 +618,12 @@ export function RecordingDetailDrawer({
             <section className="recording-detail-section" data-testid="recording-artifact">
               <div className="section-subtitle">artifact</div>
               {artifact === null || artifact === undefined ? (
-                <div className="text-muted" data-testid="recording-artifact-missing">
-                  {artifact === undefined ? '未提供' : UNKNOWN_LABEL}
+                <div
+                  className="unknown-value"
+                  data-testid="recording-artifact-missing"
+                  data-artifact-state={artifact === undefined ? 'missing' : 'null'}
+                >
+                  {UNKNOWN_LABEL}
                 </div>
               ) : (
                 <dl className="detail-grid">
@@ -539,28 +651,6 @@ export function RecordingDetailDrawer({
                       <UploadStateBadge state={artifact.remote_state} />
                     </dd>
                   </div>
-                  {artifact.path === undefined ? null : (
-                    <div>
-                      <dt>path</dt>
-                      <dd data-testid="artifact-path">{textOrUnknown(artifact.path)}</dd>
-                    </div>
-                  )}
-                  {artifact.bytes === undefined ? null : (
-                    <div>
-                      <dt>bytes</dt>
-                      <dd data-testid="artifact-bytes">
-                        <UnknownValue value={artifact.bytes} />
-                      </dd>
-                    </div>
-                  )}
-                  {artifact.packets === undefined ? null : (
-                    <div>
-                      <dt>packets</dt>
-                      <dd data-testid="artifact-packets">
-                        <UnknownValue value={artifact.packets} />
-                      </dd>
-                    </div>
-                  )}
                 </dl>
               )}
               {canDownload ? (

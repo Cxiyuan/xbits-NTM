@@ -127,6 +127,18 @@ jobs:
         working-directory: poc/capture-gateway
         run: go vet ./...
 
+      - name: Run Kafka connector gateway tests
+        working-directory: poc/xbits-kafka-connector-gateway
+        run: go test -count=1 ./...
+
+      - name: Run Kafka connector gateway vet
+        working-directory: poc/xbits-kafka-connector-gateway
+        run: go vet ./...
+
+      - name: Build Kafka connector gateway
+        working-directory: poc/xbits-kafka-connector-gateway
+        run: go build ./...
+
       - name: Build capture gateway
         working-directory: poc/capture-gateway
         run: |
@@ -369,6 +381,12 @@ jobs:
         with:
           version: v2.16.0
           working-directory: poc/capture-gateway
+
+      - name: Run pinned golangci-lint (Kafka connector gateway)
+        uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
+        with:
+          version: v2.16.0
+          working-directory: poc/xbits-kafka-connector-gateway
 
   frontend-ui:
     name: Frontend UI

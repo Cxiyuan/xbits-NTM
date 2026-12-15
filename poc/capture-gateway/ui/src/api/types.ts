@@ -48,27 +48,12 @@ export type LogPage = components['schemas']['LogPage'];
 export type ArtifactDownloadTicket = components['schemas']['ArtifactDownloadTicket'];
 
 /**
- * The gateway returns on-disk artifact metadata as path/bytes/packets and no
- * upload status at all. The generated OpenAPI type still carries `upload` and
- * a different LocalArtifactStatus shape. CONTRACT_PENDING: keep the real
- * runtime fields optional and expose the contract fields only when the server
- * actually returns them; the UI never invents a value for either shape.
+ * The 0.3.x gateway emits `artifact` using the contract `LocalArtifactStatus`
+ * shape (available, size_bytes, sha256, remote_state; never filesystem paths).
+ * `upload` is not emitted by 0.3.x and has no upload/segment endpoints, so it
+ * stays optional and nullable; the UI never invents a value for it.
  */
-export interface RecordingArtifactStatus {
-  readonly path?: string;
-  readonly bytes?: number | null;
-  readonly packets?: number | null;
-  readonly available?: boolean | null;
-  readonly size_bytes?: number | null;
-  readonly sha256?: string | null;
-  readonly remote_state?: UploadState | string | null;
-}
-
-export type RecordingStatus = Omit<
-  GeneratedRecordingStatus,
-  'upload' | 'artifact'
-> & {
-  artifact?: RecordingArtifactStatus | null;
+export type RecordingStatus = Omit<GeneratedRecordingStatus, 'upload'> & {
   upload?: RecordingUploadStatus | null;
 };
 
@@ -131,6 +116,10 @@ export function recordingDownloadTicketPath(recordingId: string): string {
   return `/v1/recordings/${encodeURIComponent(recordingId)}/download-ticket`;
 }
 
+export function recordingStopPath(recordingId: string): string {
+  return `/v1/recordings/${encodeURIComponent(recordingId)}/stop`;
+}
+
 export function recordingArtifactPath(recordingId: string): string {
   return `/v1/recordings/${encodeURIComponent(recordingId)}/artifact`;
 }
@@ -154,7 +143,7 @@ export function logsPath(query: LogsQuery = {}): string {
   }
   const component = query.component?.trim() ?? '';
   if (component !== '') {
-    params.set('component', component.slice(0, 64));
+    params.set('component', component);
   }
   if (typeof query.limit === 'number' && Number.isSafeInteger(query.limit)) {
     params.set('limit', String(query.limit));

@@ -404,6 +404,14 @@ body:has(.ui-modal-scroll-lock) {
   gap: 0 16px;
 }
 
+.filter-rule-field--invalid {
+  margin: 0 -6px;
+  padding: 4px 6px 0;
+  border-left: 3px solid var(--danger-6, #f53f3f);
+  border-radius: 3px;
+  background: var(--color-danger-light-1, #ffece8);
+}
+
 .filter-drawer__meta {
   margin-bottom: 16px;
 }

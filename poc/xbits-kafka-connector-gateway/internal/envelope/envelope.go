@@ -1,5 +1,6 @@
 // Package envelope implements the r3 xbits.event.v1 (16 required fields,
-// sha e853c21a...) validator skeleton. The gateway never parses payload JSON;
+// schema sha e853c21a...) builder, encoder and strict validator. The gateway
+// never parses payload JSON;
 // payload_bytes/payload_sha256 are computed over exact source bytes. r3 keeps
 // the legacy envelope unchanged and does not add timeline fields to Kafka.
 package envelope
@@ -83,14 +84,6 @@ type Event struct {
 	Keys                 Keys             `json:"keys"`
 	Capture              *Capture         `json:"capture,omitempty"`
 	Payload              string           `json:"payload"`
-}
-
-func keysOf(raw map[string]json.RawMessage) map[string]bool {
-	result := make(map[string]bool, len(raw))
-	for key := range raw {
-		result[key] = true
-	}
-	return result
 }
 
 // ParseEvent strictly parses and validates one r3 xbits.event.v1 envelope.

@@ -68,6 +68,88 @@ describe('LogsPage P-7', () => {
     vi.unstubAllGlobals();
   });
 
+  it('shows 400 invalid_component as a validation error with code/request_id, no fake rows, no retry and no stale banner', async () => {
+    const overlong = 'a'.repeat(64);
+    stubApi({
+      '/v1/logs': () =>
+        jsonResponse(400, {
+          error: {
+            code: 'invalid_component',
+            message: 'component must be at most 64 characters',
+            request_id: 'req-invalid-component',
+            timestamp: '2026-12-14T10:00:00Z',
+          },
+        }),
+    });
+    renderApp('/logs');
+
+    const component = screen.getByTestId('logs-component');
+    expect(component).toHaveAttribute('maxLength', '64');
+    fireEvent.change(component, { target: { value: overlong } });
+
+    await waitFor(() => expect(logsCalls()).toHaveLength(2));
+    expect(String(logsCalls()[0]?.[0])).toBe('/v1/logs?limit=200');
+    expect(String(logsCalls()[1]?.[0])).toBe(
+      `/v1/logs?component=${overlong}&limit=200`,
+    );
+    const banner = await screen.findByTestId('logs-validation-error');
+    expect(banner).toHaveAttribute('data-error-kind', 'validation');
+    expect(banner).toHaveTextContent('查询参数无效');
+    expect(banner).toHaveTextContent('invalid_component');
+    expect(banner).toHaveTextContent('component must be at most 64 characters');
+    expect(banner).toHaveTextContent('req-invalid-component');
+    expect(within(banner).queryByRole('button', { name: /重\s*试/ })).not.toBeInTheDocument();
+    expect(document.querySelector('.query-error')).toBeNull();
+    expect(document.querySelectorAll('[data-row-key]')).toHaveLength(0);
+    expect(screen.queryByText(/数据过期/)).not.toBeInTheDocument();
+    expect(screen.queryByText('capture loop healthy')).not.toBeInTheDocument();
+    expect(screen.getByTestId('logs-validation-error')).toBeVisible();
+
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    expect(logsCalls()).toHaveLength(2);
+  });
+
+  it('clears prior rows when a new component query fails with invalid_component instead of showing fake or stale data', async () => {
+    const responses = [
+      jsonResponse(200, logPageFixture([logEntryFixture({ seq: 1, message: 'old row' })], 1)),
+      jsonResponse(400, {
+        error: {
+          code: 'invalid_component',
+          message: 'component too long',
+          request_id: 'req-invalid-component-2',
+          timestamp: '2026-12-14T10:00:00Z',
+        },
+      }),
+    ];
+    stubApi({
+      '/v1/logs': () => {
+        const next = responses.shift();
+        if (next === undefined) {
+          throw new Error('unexpected extra /v1/logs request');
+        }
+        return next;
+      },
+    });
+    renderApp('/logs');
+    await screen.findByText('old row');
+    expect(document.querySelectorAll('[data-row-key]')).toHaveLength(1);
+
+    fireEvent.change(screen.getByTestId('logs-component'), {
+      target: { value: 'b'.repeat(64) },
+    });
+    const banner = await screen.findByTestId('logs-validation-error');
+    await waitFor(() => {
+      expect(banner).toHaveTextContent('req-invalid-component-2');
+    });
+    expect(screen.getByText('invalid_component', { exact: false })).toBeVisible();
+    expect(document.querySelectorAll('[data-row-key]')).toHaveLength(0);
+    expect(screen.queryByText('old row')).not.toBeInTheDocument();
+    expect(screen.queryByText(/数据过期/)).not.toBeInTheDocument();
+    expect(screen.getByText('—')).toBeInTheDocument();
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    expect(logsCalls()).toHaveLength(2);
+  });
+
   it('loads a full initial query, polls incrementally with since_seq, merges/dedupes by seq and never sends a null cursor', async () => {
     const responses = [
       jsonResponse(

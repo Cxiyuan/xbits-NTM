@@ -22,7 +22,7 @@ import {
 } from './types';
 import { usePollingQuery, type PollingQueryResult } from './usePollingQuery';
 import { apiClient } from '../auth/session';
-import type { ApiError } from './errors';
+import { isInvalidComponentError, type ApiError } from './errors';
 
 export function filterDetailQueryKey(filterId: string) {
   return ['filters', filterId] as const;
@@ -227,7 +227,18 @@ export function useDiagnosticLogs(params: DiagnosticLogsParams): DiagnosticLogsR
       );
     },
     meta: { polling: true },
-    ...options,
+    refetchIntervalInBackground: options.refetchIntervalInBackground,
+    retryDelay: options.retryDelay,
+    retry: (failureCount, error) => {
+      if (isInvalidComponentError(error)) {
+        return false;
+      }
+      return failureCount < options.retry;
+    },
+    refetchInterval: (current) =>
+      isInvalidComponentError(current.state.error)
+        ? false
+        : options.refetchInterval,
   });
 
   useEffect(() => {
@@ -263,7 +274,7 @@ export function useDiagnosticLogs(params: DiagnosticLogsParams): DiagnosticLogsR
     error: query.error ?? null,
     isLoading: query.isLoading,
     isFetching: query.isFetching,
-    isStale: query.isError,
+    isStale: query.isError && !isInvalidComponentError(query.error),
     lastSuccessAt:
       query.dataUpdatedAt > 0 ? new Date(query.dataUpdatedAt).toISOString() : null,
     refetch: () => query.refetch().then(() => undefined),
