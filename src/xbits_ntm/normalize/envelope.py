@@ -18,7 +18,7 @@ from .errors import (
     EnvelopeError,
     FieldNormalizationError,
 )
-from .registry import FIELD_SOURCES, FrozenRegistry, missing_fields
+from .registry import FIELD_SOURCES, PLATFORM_ADDRESS_KEYS, FrozenRegistry, missing_fields
 
 UTC_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z$")
 SHA256_RE = re.compile(r"^(?!0{64}$)[a-f0-9]{64}$")
@@ -96,6 +96,12 @@ def stable_event_id(
 def normalize_producer(raw: Any) -> dict[str, Any]:
     if not isinstance(raw, Mapping):
         raise EnvelopeError(E_ENVELOPE_INCOMPLETE, "producer must be an object")
+    forbidden = sorted(PLATFORM_ADDRESS_KEYS & set(raw))
+    if forbidden:
+        raise EnvelopeError(
+            E_AUTHORITY_CONFLICT,
+            "platform address keys must not enter nDPI hint/provenance: " + ", ".join(forbidden),
+        )
     required = ("engine", "engine_version", "instance_id", "binary_sha256", "config_sha256")
     result: dict[str, Any] = {}
     for key in required:
@@ -196,6 +202,12 @@ def normalize_provenance(
 ) -> dict[str, Any]:
     if not isinstance(raw, Mapping):
         raise EnvelopeError(E_ENVELOPE_INCOMPLETE, "provenance must be an object")
+    forbidden = sorted(PLATFORM_ADDRESS_KEYS & set(raw))
+    if forbidden:
+        raise EnvelopeError(
+            E_AUTHORITY_CONFLICT,
+            "platform address keys must not enter nDPI hint/provenance: " + ", ".join(forbidden),
+        )
     required = (
         "reason_registry_version",
         "field_registry_version",

@@ -374,13 +374,21 @@ def derive_alignment_key_from_event(
     if not isinstance(correlation, Mapping):
         raise IdentityNormalizationError(E_CID_UNRESOLVED, "event has no correlation object")
     community_id = correlation.get("community_id")
-    if timeline_record.get("community_id_state") != "present":
+    if (
+        timeline_record.get("community_id_state") != "present"
+        or timeline_record.get("community_id") is None
+        or timeline_record.get("community_id_reason_code") is not None
+    ):
         raise IdentityNormalizationError(E_CID_UNRESOLVED, "timeline community_id is not present")
     if timeline_record.get("community_id") != community_id:
         raise IdentityNormalizationError(
             E_CID_UNRESOLVED, "timeline community_id differs from event correlation community_id"
         )
-    if timeline_record.get("capture_ts_state") != "present":
+    if (
+        timeline_record.get("capture_ts_state") != "present"
+        or timeline_record.get("capture_ts_utc_ns") is None
+        or timeline_record.get("capture_ts_reason_code") is not None
+    ):
         raise IdentityNormalizationError(E_CID_UNRESOLVED, "timeline capture_ts is not present")
     tuple_value = correlation.get("tuple")
     if not isinstance(tuple_value, Mapping):
@@ -391,7 +399,17 @@ def derive_alignment_key_from_event(
         five_tuple=tuple_value,
     )
     timeline_tuple = timeline_record.get("canonical_five_tuple")
-    if timeline_tuple is not None and canonical_five_tuple_from_sequence(timeline_tuple) != tuple(derived["canonical_five_tuple"]):
+    if timeline_tuple is None:
+        raise IdentityNormalizationError(
+            E_CID_UNRESOLVED, "timeline canonical_five_tuple is required for alignment"
+        )
+    try:
+        canonical_timeline_tuple = canonical_five_tuple_from_sequence(timeline_tuple)
+    except IdentityNormalizationError as exc:
+        raise IdentityNormalizationError(
+            E_CID_UNRESOLVED, "timeline canonical_five_tuple is invalid"
+        ) from exc
+    if canonical_timeline_tuple != tuple(derived["canonical_five_tuple"]):
         raise IdentityNormalizationError(
             E_CID_UNRESOLVED, "timeline canonical five-tuple differs from event correlation tuple"
         )
