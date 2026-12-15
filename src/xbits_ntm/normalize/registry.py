@@ -12,6 +12,7 @@ from copy import deepcopy
 from xbits_ntm.contracts import ContractBundle
 from xbits_ntm.ndpi.risk import Z8_REASON_CODES
 from xbits_ntm.db.common import DB_FIELD_PATTERNS
+from xbits_ntm.suricata.fields import SURICATA_V07_FIELD_RULES
 
 from .errors import (
     E_AUTHORITY_CONFLICT,
@@ -397,6 +398,7 @@ class FrozenRegistry:
         # database protocol field names on top of the frozen v0.6.1 registry.
         for pattern_text in DB_FIELD_PATTERNS:
             if pattern_text not in existing_patterns:
+                existing_patterns.add(pattern_text)
                 rules.append(
                     FieldRule(
                         name_pattern=pattern_text,
@@ -407,6 +409,25 @@ class FrozenRegistry:
                         pattern=re.compile(pattern_text),
                     )
                 )
+        # v0.7 Suricata overlay: signature identity and passive payload-slice
+        # facts.  The frozen v0.6.1 registry bytes are untouched; only the
+        # in-memory rule set is extended in the same way as the Z8 nDPI
+        # overlay above.
+        for item in SURICATA_V07_FIELD_RULES:
+            pattern_text = str(item["name_pattern"])
+            if pattern_text in existing_patterns:
+                continue
+            existing_patterns.add(pattern_text)
+            rules.append(
+                FieldRule(
+                    name_pattern=pattern_text,
+                    domain=str(item["domain"]),
+                    authoritative_source=str(item["authoritative_source"]),
+                    compatible_sources=tuple(item["compatible_sources"]),
+                    value_kinds=tuple(item["value_kinds"]),
+                    pattern=re.compile(pattern_text),
+                )
+            )
         if not rules:
             raise FieldNormalizationError(E_CONTRACT_INVALID, "field registry has no entries")
         self.fields = tuple(rules)
