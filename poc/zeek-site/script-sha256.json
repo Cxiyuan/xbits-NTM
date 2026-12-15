@@ -1,0 +1,186 @@
+{
+  "schema": "xbits.script-sha256/v1",
+  "version": "0.7.0-batch1-review-r4-b1b7",
+  "zeek_version": "9.0.2",
+  "stage": "final-image-baked",
+  "paths_relative_to": "poc/zeek-site",
+  "generated_at": "2026-12-15T14:10:00Z",
+  "scripts": [
+    {
+      "path": "share/zeek/base/frameworks/intel/main.zeek",
+      "sha256": "550d8520be8670f26391452f6d9d3b9f3ffb1a8c1eace6482ef1765be7598ec5",
+      "bytes": 22198,
+      "role": "notice-unloaded rewrite: removed @load base/frameworks/notice",
+      "reviewed": true
+    },
+    {
+      "path": "share/zeek/base/frameworks/logging/main.zeek",
+      "sha256": "13466b9612d220d08d6ef7cfa36cac8474ea71f77ba2e60eee73e2acb32a92af",
+      "bytes": 39548,
+      "role": "notice-unloaded rewrite: comments no longer mention Notice symbols",
+      "reviewed": true
+    },
+    {
+      "path": "share/zeek/base/frameworks/packet-filter/main.zeek",
+      "sha256": "5807db92701e9f3609463530d50444ddd44f8207d063245d3cc7a48987dd4085",
+      "bytes": 9990,
+      "role": "notice-unloaded rewrite: Notice type/NOTICE actions removed; packet filter logging/behavior retained",
+      "reviewed": true
+    },
+    {
+      "path": "share/zeek/base/frameworks/packet-filter/netstats.zeek",
+      "sha256": "a107e55e1dbd2721d3dc17405dd79d4a77fcdbacca231dd44e4e31cb1a0ee796",
+      "bytes": 731,
+      "role": "notice-unloaded rewrite: Notice type/NOTICE actions removed; packet filter logging/behavior retained",
+      "reviewed": true
+    },
+    {
+      "path": "share/zeek/base/frameworks/signatures/main.zeek",
+      "sha256": "1807d3019b265be2294fb99cfc0a4c2d1a887ccd7412fa6b1dd8b707e862105c",
+      "bytes": 8061,
+      "role": "notice-unloaded rewrite: Notice type/NOTICE action removed; signature logging retained with string note field",
+      "reviewed": true
+    },
+    {
+      "path": "share/zeek/base/frameworks/spicy/main.zeek",
+      "sha256": "b46e3aca963e3444f0cfaec60cb0134ab278e3828f11062d8c1acd3f6ac73d4e",
+      "bytes": 468,
+      "role": "notice-unloaded rewrite: Notice type/NOTICE action removed; max_file_depth_exceeded handler is a no-op",
+      "reviewed": true
+    },
+    {
+      "path": "share/zeek/base/init-default.zeek",
+      "sha256": "cdb6ff4291f03045ccf19ad66700198913cfdb0e83ee1ea60cbe6710b1f1844e",
+      "bytes": 2826,
+      "role": "notice-unloaded rewrite + loads baked site/local.zeek by default from share/zeek/site",
+      "reviewed": true
+    },
+    {
+      "path": "share/zeek/base/misc/find-checksum-offloading.zeek",
+      "sha256": "0b9406a63b12c7228034fc157f6ab456ff6c7dbbe1b069fa42b73787da00efd8",
+      "bytes": 2760,
+      "role": "notice-unloaded rewrite: removed @load base/frameworks/notice",
+      "reviewed": true
+    },
+    {
+      "path": "share/zeek/base/protocols/ftp/gridftp.zeek",
+      "sha256": "756aa95d23009d0cfa2ed09fcff65e19aad9a56219aaec9d6cd76c8b8765e3e2",
+      "bytes": 4557,
+      "role": "notice-unloaded rewrite: removed @load base/frameworks/notice/weird",
+      "reviewed": true
+    },
+    {
+      "path": "share/zeek/base/protocols/ftp/main.zeek",
+      "sha256": "c962cc098f163cab4c4ec79c692227730d808c191c7fb3996b724558b572192c",
+      "bytes": 16093,
+      "role": "notice-unloaded rewrite: removed @load base/frameworks/notice/weird",
+      "reviewed": true
+    },
+    {
+      "path": "share/zeek/base/protocols/http/entities.zeek",
+      "sha256": "03cef7c859b5f5ab38258c1f3185cdf89472ab3ce7fcc391ccf0b0deb87e2927",
+      "bytes": 5366,
+      "role": "notice-unloaded rewrite: removed @load base/frameworks/notice/weird",
+      "reviewed": true
+    },
+    {
+      "path": "share/zeek/base/protocols/http/main.zeek",
+      "sha256": "38823cac508db9e0004c1f11a175471ace577262aa3b46e4ff3546d076499b72",
+      "bytes": 13081,
+      "role": "xbits override: default HTTP log stream creation and Log::write removed so plaintext http meta leak cannot occur; headers/events/analyzer registration retained",
+      "reviewed": true
+    },
+    {
+      "path": "share/zeek/base/protocols/quic/main.zeek",
+      "sha256": "6c062cae7b72757b057838ae2f9c3b67e05458f5e30bb49a2f0e4c7f054c902b",
+      "bytes": 8288,
+      "role": "notice-unloaded rewrite: removed @load base/frameworks/notice/weird",
+      "reviewed": true
+    },
+    {
+      "path": "share/zeek/base/protocols/smb/smb2-main.zeek",
+      "sha256": "71eb59843ace36c3e3a8736793f1381867eb162c332aadf0f35c5f986713417d",
+      "bytes": 10990,
+      "role": "notice-unloaded rewrite: removed @load base/frameworks/notice/weird",
+      "reviewed": true
+    },
+    {
+      "path": "share/zeek/base/protocols/smtp/entities.zeek",
+      "sha256": "d2326938c93c1d0af0132fafef014485dd054cf94ff2e028f6be9cf400b52a77",
+      "bytes": 1642,
+      "role": "notice-unloaded rewrite: removed @load base/frameworks/notice/weird",
+      "reviewed": true
+    },
+    {
+      "path": "share/zeek/base/protocols/smtp/main.zeek",
+      "sha256": "f8c87f7b00e1435fd09dca333436bfc9d8b80588cc08f3c1b54465cd4efeae26",
+      "bytes": 14700,
+      "role": "notice-unloaded rewrite: removed @load base/frameworks/notice/weird",
+      "reviewed": true
+    },
+    {
+      "path": "share/zeek/base/protocols/ssl/main.zeek",
+      "sha256": "ebb96716574f362da9795514f46f3a4248370cdbfa84070a27f2cbd33fd750df",
+      "bytes": 17465,
+      "role": "notice-unloaded rewrite: removed @load base/frameworks/notice/weird",
+      "reviewed": true
+    },
+    {
+      "path": "site/local.zeek",
+      "sha256": "a7fa691d81fe6b59b3dcc8da592b3fe4418c6d06a5426c6abafe57f5741bfe43",
+      "bytes": 916,
+      "role": "site-entrypoint: loads only xbits site scripts; digest_salt set; no notice loads; raw+structured HTTP separation",
+      "reviewed": true
+    },
+    {
+      "path": "site/xbits-http-raw.zeek",
+      "sha256": "36182d60160935fd5af7612d50e62def15cbf6229a19dec3c49114e928767bef",
+      "bytes": 870,
+      "role": "raw HTTP header bytes emitted by plugin TCP reassembly tap on raw stream; no script-level mime_header_list reconstruction; gateway raw_base64",
+      "reviewed": true
+    },
+    {
+      "path": "site/xbits-http-structured.zeek",
+      "sha256": "29015b73dc6fcbb13b7f23ed7ce471f1c7db15040a115d3f74098a345268982b",
+      "bytes": 15145,
+      "role": "structured HTTP metadata on xbits_http_structured -> meta; full credential header name list omitted, original header case, per-header truncation, http.auth, four-state http.raw_ref",
+      "reviewed": true
+    },
+    {
+      "path": "site/xbits-weird-only.zeek",
+      "sha256": "f0b1160435ee923ef335f0d6c6d816c70bf389f38e72a1c07e8dea6c1c5c65cb",
+      "bytes": 4352,
+      "role": "weird-only writer on stream path weird; no notice framework references; no dummy conn_id/uid for flow/net/file weirds; addl preserved verbatim; escaping+truncation flags",
+      "reviewed": true
+    }
+  ],
+  "pending_final_stage_scripts": [],
+  "final_stage_rewrites": [
+    "share/zeek/base/frameworks/intel/main.zeek",
+    "share/zeek/base/frameworks/logging/main.zeek",
+    "share/zeek/base/frameworks/packet-filter/main.zeek",
+    "share/zeek/base/frameworks/packet-filter/netstats.zeek",
+    "share/zeek/base/frameworks/signatures/main.zeek",
+    "share/zeek/base/frameworks/spicy/main.zeek",
+    "share/zeek/base/init-default.zeek",
+    "share/zeek/base/misc/find-checksum-offloading.zeek",
+    "share/zeek/base/protocols/ftp/gridftp.zeek",
+    "share/zeek/base/protocols/ftp/main.zeek",
+    "share/zeek/base/protocols/http/entities.zeek",
+    "share/zeek/base/protocols/quic/main.zeek",
+    "share/zeek/base/protocols/smb/smb2-main.zeek",
+    "share/zeek/base/protocols/smtp/entities.zeek",
+    "share/zeek/base/protocols/smtp/main.zeek",
+    "share/zeek/base/protocols/ssl/main.zeek"
+  ],
+  "static_gate": {
+    "forbidden_patterns": [
+      "base/frameworks/notice",
+      "Notice::",
+      "notice.log",
+      "NOTICE("
+    ],
+    "matches_in_reviewed_scripts": 0,
+    "scope": "site scripts plus rewritten base scripts in the final startup/load closure"
+  }
+}

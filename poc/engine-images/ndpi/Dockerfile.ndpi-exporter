@@ -1,0 +1,36 @@
+# Layer the fixed xbits-ndpi-exporter onto the pinned xbits-ndpi:6.0.0-base image.
+FROM xbits-ndpi:6.0.0-base AS ndpi-base
+FROM ubuntu:24.04 AS exporter-build
+ENV DEBIAN_FRONTEND=noninteractive
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends gcc libc6-dev make libpcap-dev binutils \
+ && rm -rf /var/lib/apt/lists/*
+COPY --from=ndpi-base /opt/xbits/ndpi /opt/xbits/ndpi
+COPY poc/xbits-ndpi-exporter /src/exporter
+RUN --network=none set -eux; \
+    make -C /src/exporter NDPI_PREFIX=/opt/xbits/ndpi; \
+    test -x /src/exporter/xbits-ndpi-exporter; \
+    strip --strip-unneeded /src/exporter/xbits-ndpi-exporter; \
+    LD_LIBRARY_PATH=/opt/xbits/ndpi/lib /src/exporter/xbits-ndpi-exporter --version | tee /tmp/version.txt; \
+    grep -q 'nDPI 6\.0\.0' /tmp/version.txt
+
+FROM xbits-ndpi:6.0.0-base
+ARG VERSION=6.0.0
+ARG EXPORTER_VERSION=0.1.0
+ARG BUILT_AT=unknown
+LABEL org.xbits.ndpi.exporter="xbits-ndpi-exporter" \
+      org.xbits.ndpi.exporter.version="${EXPORTER_VERSION}" \
+      org.xbits.image.role="runtime-engine" \
+      org.xbits.rules.policy="test-only-default"
+RUN set -eux; \
+    getent group xbits-io-ndpi >/dev/null || groupadd --system xbits-io-ndpi; \
+    getent group xbits >/dev/null || groupadd --system xbits; \
+    getent group xbits-io-ndpi; getent group xbits
+COPY --from=exporter-build /src/exporter/xbits-ndpi-exporter /opt/xbits/ndpi/bin/xbits-ndpi-exporter
+RUN --network=none set -eux; \
+    chmod 0755 /opt/xbits/ndpi/bin/xbits-ndpi-exporter; \
+    ln -sfn /opt/xbits/ndpi/bin/xbits-ndpi-exporter /usr/local/bin/xbits-ndpi-exporter; \
+    v=$(xbits-ndpi-exporter --version); echo "$v"; echo "$v" | grep -q "nDPI ${VERSION}"; \
+    test -x /opt/xbits/ndpi/bin/xbits-ndpi-exporter; \
+    ldd /opt/xbits/ndpi/bin/xbits-ndpi-exporter | grep -q 'libndpi'; \
+    getent group xbits-io-ndpi >/dev/null; getent group xbits >/dev/null

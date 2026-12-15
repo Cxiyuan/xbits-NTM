@@ -24,6 +24,7 @@
 #include <arpa/inet.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <grp.h>
 #include <netinet/in.h>
 #include <ndpi_api.h>
 #include <ndpi_main.h>
@@ -68,6 +69,10 @@ static const char *const xbits_drop_reason_names[XBITS_DROP_REASON_COUNT] = {
     "oversize",
 };
 
+static bool xbits_validate_instance_id(const char *id, char *err, size_t err_size);
+static bool xbits_peer_uid_matches(int fd, uint64_t expected_uid, char *err, size_t err_size);
+static int xbits_connect_data_socket(const char *path, uint64_t expected_uid);
+
 struct xbits_counters {
     uint64_t flows_seen;
     uint64_t sent_total;
@@ -102,6 +107,7 @@ struct xbits_config {
     uint64_t flow_idle_ms;
     double hold_seconds;
     bool have_pcap;
+    int64_t gateway_uid;
 };
 
 struct xbits_frame {
@@ -149,6 +155,7 @@ struct xbits_flow {
     uint8_t has_last_packet_ms;
     uint8_t closed;
     uint8_t emitted;
+    uint8_t saw_syn;
     struct ndpi_flow_struct *ndpi_flow;
     ndpi_protocol detected;
 };
@@ -159,6 +166,10 @@ struct xbits_exporter {
     int data_fd;
     int status_fd;
     uint32_t next_flow_id;
+    uint64_t epoch_ms;
+    uint64_t gateway_uid;
+    gid_t status_gid;
+    gid_t data_gid;
     int datalink;
     struct xbits_frame *queue_head;
     struct xbits_frame *queue_tail;
@@ -307,7 +318,83 @@ static bool xbits_ensure_parent_dir(const char *path) {
     return xbits_mkdir_p(dir);
 }
 
-static int xbits_connect_data_socket(const char *path) {
+static bool xbits_prefix_ci(const char *value, const char *prefix) {
+    if (value == NULL || prefix == NULL) {
+        return false;
+    }
+    while (*prefix != '\0') {
+        if (*value == '\0') {
+            return false;
+        }
+        char a = *value++;
+        char b = *prefix++;
+        if (a >= 'A' && a <= 'Z') a = (char)(a - 'A' + 'a');
+        if (b >= 'A' && b <= 'Z') b = (char)(b - 'A' + 'a');
+        if (a != b) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static bool xbits_validate_instance_id(const char *id, char *err, size_t err_size) {
+    if (id == NULL || id[0] == '\0') {
+        snprintf(err, err_size, "instance_id must not be empty");
+        return false;
+    }
+    size_t len = strlen(id);
+    if (len > 64) {
+        snprintf(err, err_size, "instance_id is too long (max 64 bytes)");
+        return false;
+    }
+    for (size_t i = 0; i < len; i++) {
+        unsigned char c = (unsigned char)id[i];
+        bool ok = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+                  (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-';
+        if (!ok) {
+            snprintf(err, err_size, "instance_id contains invalid character; allowed [A-Za-z0-9._-]");
+            return false;
+        }
+    }
+    unsigned char first = (unsigned char)id[0];
+    if (!((first >= 'A' && first <= 'Z') || (first >= 'a' && first <= 'z') ||
+          (first >= '0' && first <= '9'))) {
+        snprintf(err, err_size, "instance_id must start with an alphanumeric character");
+        return false;
+    }
+    if (strstr(id, "..") != NULL) {
+        snprintf(err, err_size, "instance_id must not contain '..'");
+        return false;
+    }
+    if (xbits_prefix_ci(id, "ndpi-") || xbits_prefix_ci(id, "ndpi_") ||
+        xbits_prefix_ci(id, "ndpi.") || (len == 4 && xbits_prefix_ci(id, "ndpi"))) {
+        snprintf(err, err_size, "instance_id must not carry the engine prefix 'ndpi'");
+        return false;
+    }
+    return true;
+}
+
+static bool xbits_peer_uid_matches(int fd, uint64_t expected_uid, char *err, size_t err_size) {
+    struct ucred cred;
+    socklen_t cred_len = sizeof(cred);
+    memset(&cred, 0, sizeof(cred));
+    if (getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &cred, &cred_len) != 0) {
+        snprintf(err, err_size, "getsockopt(SO_PEERCRED) failed: %s", strerror(errno));
+        return false;
+    }
+    if ((uint64_t)cred.uid != expected_uid) {
+        snprintf(err, err_size, "SO_PEERCRED UID mismatch: expected %llu, got %u",
+                 (unsigned long long)expected_uid, (unsigned int)cred.uid);
+        return false;
+    }
+    return true;
+}
+
+static int xbits_connect_data_socket(const char *path, uint64_t expected_uid) {
+    struct stat st;
+    if (lstat(path, &st) != 0 || !S_ISSOCK(st.st_mode) || (st.st_mode & 0777) != 0660) {
+        return -1;
+    }
     int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
     if (fd < 0) {
         return -1;
@@ -321,6 +408,11 @@ static int xbits_connect_data_socket(const char *path) {
     }
     memcpy(address.sun_path, path, strlen(path) + 1);
     if (connect(fd, (struct sockaddr *)&address, sizeof(address)) != 0) {
+        close(fd);
+        return -1;
+    }
+    char err[256];
+    if (!xbits_peer_uid_matches(fd, expected_uid, err, sizeof(err))) {
         close(fd);
         return -1;
     }
@@ -370,7 +462,7 @@ static void xbits_flush_nonblocking(struct xbits_exporter *exporter) {
         return;
     }
     if (exporter->data_fd < 0) {
-        exporter->data_fd = xbits_connect_data_socket(exporter->config.data_socket_path);
+        exporter->data_fd = xbits_connect_data_socket(exporter->config.data_socket_path, exporter->gateway_uid);
         if (exporter->data_fd < 0) {
             xbits_queue_drop_all(exporter, XBITS_DROP_DISCONNECTED);
             return;
@@ -421,7 +513,7 @@ static void xbits_offer_payload(struct xbits_exporter *exporter, const char *pay
         return;
     }
     if (exporter->data_fd < 0) {
-        exporter->data_fd = xbits_connect_data_socket(exporter->config.data_socket_path);
+        exporter->data_fd = xbits_connect_data_socket(exporter->config.data_socket_path, exporter->gateway_uid);
         if (exporter->data_fd < 0) {
             xbits_record_drop(exporter, XBITS_DROP_DISCONNECTED);
             return;
@@ -476,6 +568,11 @@ static int xbits_open_status_socket(struct xbits_exporter *exporter) {
     memcpy(address.sun_path, path, strlen(path) + 1);
     if (bind(fd, (struct sockaddr *)&address, sizeof(address)) != 0) {
         close(fd);
+        return -1;
+    }
+    if (chown(path, (uid_t)-1, exporter->status_gid) != 0) {
+        close(fd);
+        unlink(path);
         return -1;
     }
     if (chmod(path, 0660) != 0) {
@@ -538,6 +635,11 @@ static void xbits_serve_status(struct xbits_exporter *exporter) {
                 continue;
             }
             return;
+        }
+        char cred_err[256];
+        if (!xbits_peer_uid_matches(client_fd, exporter->gateway_uid, cred_err, sizeof(cred_err))) {
+            close(client_fd);
+            continue;
         }
         /* Drain any optional request without blocking. */
         char discard[256];
@@ -809,18 +911,31 @@ static char *xbits_serialize_flow_hint(struct xbits_exporter *exporter,
                                        const struct xbits_flow *flow,
                                        size_t *out_length) {
     ndpi_protocol final = flow->detected;
-    if (final.state != NDPI_STATE_CLASSIFIED || flow->ndpi_flow->confidence == NDPI_CONFIDENCE_UNKNOWN) {
-        ndpi_protocol guessed = ndpi_detection_giveup(exporter->ndpi_str, flow->ndpi_flow);
-        if (guessed.state != NDPI_STATE_CLASSIFIED ||
-            (guessed.proto.app_protocol == 0 && guessed.proto.master_protocol == 0)) {
-            /* keep final as returned; fall back only if giveup has no result */
-        }
-        final = guessed;
+    /* Giveup is the single finalization point: always ask nDPI for the final
+     * protocol, then read confidence after giveup so application/category/
+     * confidence/confidence_code describe the same final classification. If
+     * no protocol or unknown confidence results, emit explicit Unknown/
+     * Unspecified/unknown(0) rather than a guessed application with stale
+     * confidence. */
+    ndpi_protocol finalized = ndpi_detection_giveup(exporter->ndpi_str, flow->ndpi_flow);
+    if (finalized.state == NDPI_STATE_CLASSIFIED ||
+        finalized.proto.app_protocol != 0 || finalized.proto.master_protocol != 0) {
+        final = finalized;
     }
     uint16_t proto_id = final.proto.app_protocol ? final.proto.app_protocol : final.proto.master_protocol;
-    const char *application = ndpi_get_proto_name(exporter->ndpi_str, proto_id);
-    if (application == NULL || application[0] == '\0') {
-        application = "Unknown";
+    ndpi_confidence_t confidence_enum = flow->ndpi_flow->confidence;
+    bool classification_unknown = (proto_id == 0 || final.state != NDPI_STATE_CLASSIFIED ||
+                                   confidence_enum == NDPI_CONFIDENCE_UNKNOWN);
+    if (classification_unknown) {
+        proto_id = 0;
+        confidence_enum = NDPI_CONFIDENCE_UNKNOWN;
+    }
+    const char *application = "Unknown";
+    if (proto_id != 0) {
+        const char *name = ndpi_get_proto_name(exporter->ndpi_str, proto_id);
+        if (name != NULL && name[0] != '\0') {
+            application = name;
+        }
     }
     uint16_t master_id = final.proto.master_protocol;
     const char *master_protocol = ndpi_get_proto_name(exporter->ndpi_str, master_id);
@@ -833,16 +948,16 @@ static char *xbits_serialize_flow_hint(struct xbits_exporter *exporter,
         protocol_by_port = "Unknown";
     }
     const char *category = ndpi_category_get_name(exporter->ndpi_str, final.category);
-    if (category == NULL || category[0] == '\0') {
-        category = "Unknown";
+    if (category == NULL || category[0] == '\0' || classification_unknown) {
+        category = "Unspecified";
     }
     const char *breed = ndpi_get_proto_breed_name(final.breed);
     if (breed == NULL) {
         breed = "Unrated";
     }
     uint8_t confidence_code = 0;
-    const char *confidence = xbits_confidence_name(flow->ndpi_flow->confidence, &confidence_code);
-    bool encrypted = ndpi_is_encrypted_proto(exporter->ndpi_str, final.proto) ? true : false;
+    const char *confidence = xbits_confidence_name(confidence_enum, &confidence_code);
+    bool encrypted = proto_id != 0 && ndpi_is_encrypted_proto(exporter->ndpi_str, final.proto) ? true : false;
 
     char src_ip[INET6_ADDRSTRLEN] = {0};
     char dst_ip[INET6_ADDRSTRLEN] = {0};
@@ -858,8 +973,11 @@ static char *xbits_serialize_flow_hint(struct xbits_exporter *exporter,
 
     ndpi_risk risk = flow->ndpi_flow->risk;
     struct xbits_buf buf = {0};
-    bool ok = xbits_buf_appendf(&buf,
-        "{\"flow_id\":%u,\"src_ip\":", (unsigned int)flow->flow_id) &&
+    bool ok = XBITS_APPEND_LIT(&buf, "{\"instance_id\":") &&
+        xbits_buf_append_json_string(&buf, exporter->config.instance_id) &&
+        xbits_buf_appendf(&buf, ",\"epoch\":%llu,\"flow_id\":%u,\"src_ip\":",
+                          (unsigned long long)exporter->epoch_ms,
+                          (unsigned int)flow->flow_id) &&
         xbits_buf_append_json_string(&buf, src_ip) &&
         XBITS_APPEND_LIT(&buf, ",\"dest_ip\":") &&
         xbits_buf_append_json_string(&buf, dst_ip) &&
@@ -1132,12 +1250,13 @@ static int xbits_compare_endpoints(const uint8_t *ip_a, uint16_t port_a,
 static bool xbits_parse_transport(const uint8_t *ip, size_t ip_len, uint8_t l4_proto,
                                   size_t l3_header_len, uint16_t *sport, uint16_t *dport,
                                   uint16_t *icmp_type, uint16_t *icmp_code,
-                                  bool *tcp_closed) {
+                                  bool *tcp_closed, bool *tcp_syn) {
     *sport = 0;
     *dport = 0;
     *icmp_type = 0;
     *icmp_code = 0;
     *tcp_closed = false;
+    *tcp_syn = false;
     if (ip_len < l3_header_len) {
         return false;
     }
@@ -1155,6 +1274,7 @@ static bool xbits_parse_transport(const uint8_t *ip, size_t ip_len, uint8_t l4_p
         if ((flags & 0x01) || (flags & 0x04)) { /* FIN or RST */
             *tcp_closed = true;
         }
+        *tcp_syn = (flags & 0x02) != 0 && (flags & 0x10) == 0;
     } else if (l4_proto == IPPROTO_UDP) {
         if (l4_len < 4) {
             return false;
@@ -1297,8 +1417,10 @@ static void xbits_handle_packet(struct xbits_exporter *exporter,
 
     uint16_t sport = 0, dport = 0, icmp_type = 0, icmp_code = 0;
     bool tcp_closed = false;
+    bool tcp_syn = false;
     if (!xbits_parse_transport(ip, ip_len, l4_proto, l3_header_len,
-                               &sport, &dport, &icmp_type, &icmp_code, &tcp_closed)) {
+                               &sport, &dport, &icmp_type, &icmp_code, &tcp_closed,
+                               &tcp_syn)) {
         return;
     }
 
@@ -1321,10 +1443,37 @@ static void xbits_handle_packet(struct xbits_exporter *exporter,
 
     uint64_t time_ms = (uint64_t)header->ts.tv_sec * 1000ULL +
                        (uint64_t)header->ts.tv_usec / 1000ULL;
+    /* TCP connection-instance reuse: a fresh SYN without ACK for an existing
+     * 5-tuple starts a new connection instance; emit and replace the old flow
+     * so a reused tuple gets a distinct flow_id. Pure SYN retransmits before
+     * any other packet stay on the same instance. */
+    if (l4_proto == IPPROTO_TCP && tcp_syn) {
+        uint64_t hash = xbits_hash_key(&key);
+        size_t bucket = (size_t)(hash % XBITS_FLOW_BUCKETS);
+        struct xbits_flow *existing = NULL;
+        for (struct xbits_flow *f = exporter->buckets[bucket]; f != NULL; f = f->next) {
+            if (memcmp(&f->key, &key, sizeof(key)) == 0) {
+                existing = f;
+                break;
+            }
+        }
+        if (existing != NULL &&
+            (existing->closed || existing->emitted || existing->saw_syn == 0 ||
+             (existing->src_packets + existing->dst_packets) > 1)) {
+            if (!existing->emitted) {
+                xbits_emit_flow_hint(exporter, existing);
+                existing->emitted = 1;
+            }
+            xbits_remove_flow(exporter, existing, false);
+        }
+    }
     struct xbits_flow *flow = xbits_lookup_or_create_flow(
         exporter, &key, version, src, dst, sport, dport, l4_proto, time_ms);
     if (flow == NULL) {
         return;
+    }
+    if (l4_proto == IPPROTO_TCP && tcp_syn) {
+        flow->saw_syn = 1;
     }
     flow->last_seen_ms = time_ms;
     xbits_record_packet_stats(flow, src, sport, addr_len, (uint64_t)ip_len, time_ms);
@@ -1434,7 +1583,7 @@ static void xbits_usage(const char *program) {
     fprintf(stderr,
             "usage: %s [--version] [--instance-id <id>] [--probe-id <id>] "
             "[--iface <iface>] [--capture-point-id <id>] "
-            "[--socket-dir <dir>] [--status-socket-path <path>] "
+            "[--socket-dir /run/xbits/sockets] [--status-socket-path <path>] [--gateway-uid <uid>] "
             "[--queue-max-bytes <n>] [--queue-max-items <n>] "
             "[--flow-idle-ms <ms>] [--pcap <file> | -i <iface>] [--hold-seconds <n>]\n",
             program);
@@ -1458,13 +1607,14 @@ int main(int argc, char **argv) {
     struct xbits_config *cfg = &exporter.config;
     xbits_set_string(cfg->probe_id, sizeof(cfg->probe_id), "probe-review-01");
     xbits_set_string(cfg->iface, sizeof(cfg->iface), "eth0");
-    xbits_set_string(cfg->instance_id, sizeof(cfg->instance_id), "ndpi-01");
+    xbits_set_string(cfg->instance_id, sizeof(cfg->instance_id), "01");
     xbits_set_string(cfg->capture_point_id, sizeof(cfg->capture_point_id), "cp-review-01");
     xbits_set_string(cfg->socket_dir, sizeof(cfg->socket_dir), "/run/xbits/sockets");
     cfg->queue_max_bytes = XBITS_DEFAULT_QUEUE_BYTES;
     cfg->queue_max_items = XBITS_DEFAULT_QUEUE_ITEMS;
     cfg->flow_idle_ms = XBITS_DEFAULT_FLOW_IDLE_MS;
     cfg->hold_seconds = 0.0;
+    cfg->gateway_uid = -1;
     bool metadata_iface_set = false;
 
     for (int i = 1; i < argc; i++) {
@@ -1497,6 +1647,16 @@ int main(int argc, char **argv) {
             if (!xbits_set_string(cfg->socket_dir, sizeof(cfg->socket_dir), argv[++i])) return 2;
         } else if (strcmp(arg, "--status-socket-path") == 0 && i + 1 < argc) {
             if (!xbits_set_string(cfg->status_socket_path, sizeof(cfg->status_socket_path), argv[++i])) return 2;
+        } else if (strcmp(arg, "--gateway-uid") == 0 && i + 1 < argc) {
+            char *endptr = NULL;
+            unsigned long long value = strtoull(argv[++i], &endptr, 10);
+            if (endptr == argv[i] || *endptr != '\0' || value > 4294967295ULL) return 2;
+            cfg->gateway_uid = (int64_t)value;
+        } else if (strcmp(arg, "--socket-group") == 0 && i + 1 < argc) {
+            if (strcmp(argv[++i], "xbits-io-ndpi") != 0) {
+                fprintf(stderr, "xbits-ndpi-exporter: socket group is fixed to xbits-io-ndpi\n");
+                return 2;
+            }
         } else if (strcmp(arg, "--queue-max-bytes") == 0 && i + 1 < argc) {
             cfg->queue_max_bytes = strtoull(argv[++i], NULL, 10);
         } else if (strcmp(arg, "--queue-max-items") == 0 && i + 1 < argc) {
@@ -1514,16 +1674,53 @@ int main(int argc, char **argv) {
         }
     }
 
+    char id_err[256];
+    if (!xbits_validate_instance_id(cfg->instance_id, id_err, sizeof(id_err))) {
+        fprintf(stderr, "xbits-ndpi-exporter: %s\n", id_err);
+        return 2;
+    }
+    if (strcmp(cfg->socket_dir, "/run/xbits/sockets") != 0) {
+        fprintf(stderr, "xbits-ndpi-exporter: socket_dir must be exactly /run/xbits/sockets\n");
+        return 2;
+    }
+    char expected_status[XBITS_MAX_PATH];
+    snprintf(expected_status, sizeof(expected_status),
+             "/run/xbits/status/ndpi-%s.sock", cfg->instance_id);
+    if (cfg->status_socket_path[0] == '\0') {
+        snprintf(cfg->status_socket_path, sizeof(cfg->status_socket_path),
+                 "%s", expected_status);
+    } else if (strcmp(cfg->status_socket_path, expected_status) != 0) {
+        fprintf(stderr, "xbits-ndpi-exporter: status_socket_path must be exactly %s\n",
+                expected_status);
+        return 2;
+    }
+    snprintf(cfg->data_socket_path, sizeof(cfg->data_socket_path),
+             "/run/xbits/sockets/ndpi-%s-hint.sock", cfg->instance_id);
+    if (cfg->gateway_uid < 0) {
+        cfg->gateway_uid = (int64_t)geteuid();
+    }
+    exporter.gateway_uid = (uint64_t)cfg->gateway_uid;
+    {
+        struct group *data_group = getgrnam("xbits-io-ndpi");
+        struct group *status_group = getgrnam("xbits");
+        if (data_group == NULL || status_group == NULL) {
+            fprintf(stderr, "xbits-ndpi-exporter: required socket groups xbits-io-ndpi/xbits are missing\n");
+            return 1;
+        }
+        exporter.data_gid = data_group->gr_gid;
+        exporter.status_gid = status_group->gr_gid;
+    }
+    {
+        struct timespec now;
+        clock_gettime(CLOCK_REALTIME, &now);
+        exporter.epoch_ms = (uint64_t)now.tv_sec * 1000ULL + (uint64_t)now.tv_nsec / 1000000ULL;
+        if (exporter.epoch_ms == 0) {
+            exporter.epoch_ms = 1;
+        }
+    }
     if (!xbits_load_provenance_config(cfg)) {
         return 1;
     }
-
-    if (cfg->status_socket_path[0] == '\0') {
-        snprintf(cfg->status_socket_path, sizeof(cfg->status_socket_path),
-                 "/run/xbits/status/ndpi-%s.sock", cfg->instance_id);
-    }
-    snprintf(cfg->data_socket_path, sizeof(cfg->data_socket_path),
-             "%s/ndpi-%s-hint.sock", cfg->socket_dir, cfg->instance_id);
 
     struct sigaction action;
     memset(&action, 0, sizeof(action));
@@ -1636,6 +1833,16 @@ int main(int argc, char **argv) {
         }
     }
 
+    /* Graceful stop: drain queued frames while the gateway may still read,
+     * bounded to 2 seconds; then account any remaining frames as disconnected. */
+    for (int attempt = 0; attempt < 200 && exporter.queue_head != NULL; attempt++) {
+        xbits_flush_nonblocking(&exporter);
+        if (exporter.queue_head == NULL) {
+            break;
+        }
+        struct timespec pause = {.tv_sec = 0, .tv_nsec = 10 * 1000 * 1000};
+        nanosleep(&pause, NULL);
+    }
     xbits_flush_nonblocking(&exporter);
     xbits_queue_drop_all(&exporter, XBITS_DROP_DISCONNECTED);
     xbits_close_data_socket(&exporter);

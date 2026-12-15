@@ -67,6 +67,11 @@ jobs:
           PYTHONDONTWRITEBYTECODE: "1"
         run: python3 -B scripts/ci/verify_suricata_deploy.py
 
+      - name: Verify frozen Zeek site scripts and SHA lock
+        env:
+          PYTHONDONTWRITEBYTECODE: "1"
+        run: python3 -B scripts/ci/verify_zeek_site.py
+
       - name: Verify pinned contract fixture package
         env:
           PYTHONPATH: src
