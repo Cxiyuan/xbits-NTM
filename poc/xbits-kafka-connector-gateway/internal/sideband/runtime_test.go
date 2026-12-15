@@ -52,7 +52,7 @@ func TestRuntimePairerAcceptedCaptureAndTimeoutBoundary(t *testing.T) {
 		t.Fatalf("timeout result=%+v", result)
 	}
 	counters := pairer.Snapshot().Counters
-	if counters["timeout"] != 1 || counters["accepted"] != 2 {
+	if counters["capture_attest_timeout_total"] != 1 || counters["accepted"] != 2 {
 		t.Fatalf("counters=%v", counters)
 	}
 }
@@ -94,16 +94,20 @@ func TestRuntimePairerTerminalStatesAndCounters(t *testing.T) {
 
 	counters := pairer.Snapshot().Counters
 	for name, want := range map[string]int64{
-		"accepted": 1, "duplicate": 1, "rejected": 1, "unknown_rejected": 2,
-		"orphan": 1, "forged": 1, "wrong_connection": 1,
+		"accepted": 1, "capture_attest_duplicate_total": 1, "capture_attest_rejected_total": 1,
+		"capture_attest_unknown_rejected_total": 2, "capture_attest_orphan_total": 1,
+		"capture_attest_forged_total": 1, "capture_attest_wrong_connection_total": 1,
 	} {
 		if counters[name] != want {
 			t.Fatalf("counter %s=%d want %d (all=%v)", name, counters[name], want, counters)
 		}
 	}
 	for _, audit := range pairer.Snapshot().Audits {
-		if audit.AuditID == "" || audit.AuditReceipt == "" || audit.OutcomeCode == "" || audit.Counter == "" {
+		if audit.AuditID == "" || audit.OutcomeCode == "" || audit.Counter == "" {
 			t.Fatalf("malformed audit: %+v", audit)
+		}
+		if audit.AuditReceipt != "" {
+			t.Fatalf("runtime pairer must not synthesize local audit_receipt: %+v", audit)
 		}
 	}
 }

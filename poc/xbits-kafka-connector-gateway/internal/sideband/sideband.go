@@ -705,12 +705,15 @@ type Client struct {
 	PeerUID    uint32
 	Window     time.Duration
 
-	mu           sync.Mutex
-	writeMu      sync.Mutex
-	readMu       sync.Mutex
-	conn         net.Conn
-	reader       *bufio.Reader
-	connectionID string
+	mu              sync.Mutex
+	writeMu         sync.Mutex
+	readMu          sync.Mutex
+	conn            net.Conn
+	reader          *bufio.Reader
+	connectionID    string
+	verifiedPeerUID uint32
+	verifiedPeerPID int32
+	peerVerified    bool
 }
 
 // NewClient creates a sideband client with the expected recorder UID and
@@ -754,11 +757,25 @@ func (c *Client) Dial(ctx context.Context) error {
 	c.conn = conn
 	c.reader = bufio.NewReader(conn)
 	c.connectionID = "conn-" + connectionID
+	c.verifiedPeerUID = credentials.UID
+	c.verifiedPeerPID = credentials.PID
+	c.peerVerified = true
 	c.mu.Unlock()
 	if old != nil {
 		_ = old.Close()
 	}
 	return nil
+}
+
+// VerifiedPeerUID returns the SO_PEERCRED UID observed on the live sideband
+// connection (never a config echo) and whether a verified connection exists.
+func (c *Client) VerifiedPeerUID() (uint32, int32, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.conn == nil || !c.peerVerified {
+		return 0, 0, false
+	}
+	return c.verifiedPeerUID, c.verifiedPeerPID, true
 }
 
 // ConnectionID returns the current transport connection identifier.
@@ -822,6 +839,7 @@ func (c *Client) Close() error {
 	conn := c.conn
 	c.conn = nil
 	c.reader = nil
+	c.peerVerified = false
 	c.mu.Unlock()
 	if conn == nil {
 		return nil
