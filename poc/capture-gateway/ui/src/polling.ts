@@ -17,6 +17,8 @@ export const POLL_INTERVAL_MS = {
   clock: 30_000,
   config: 30_000,
   filters: 30_000,
+  settings: 30_000,
+  settingsSummary: 30_000,
 } as const;
 
 /** Retry backoff applied to a failing poll: 5 s, 10 s, 30 s, then 60 s. */

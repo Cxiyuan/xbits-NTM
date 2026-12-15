@@ -108,7 +108,7 @@ describe('RecordingsPage', () => {
     expect(recordingCalls.length).toBeGreaterThan(0);
     for (const [input, init] of calls) {
       expect(String(input)).toMatch(
-        /^\/v1\/(recordings|capture(\/capabilities)?|config\/(applied|desired))$/,
+        /^\/v1\/(recordings|capture(\/capabilities)?|config\/(applied|desired)|settings\/summary)$/,
       );
       expect(init?.method).toBe('GET');
     }

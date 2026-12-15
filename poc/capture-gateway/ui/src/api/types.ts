@@ -73,6 +73,56 @@ export type ServiceState = components['schemas']['ServiceState'];
 export type FeedState = components['schemas']['FeedState'];
 export type NullableCount = components['schemas']['NullableCount'];
 
+/** Probe settings contract 0.4.0 types (frozen OpenAPI bindings only). */
+export type SettingsSnapshot = components['schemas']['SettingsSnapshot'];
+export type SettingsSummary = components['schemas']['SettingsSummary'];
+export type SettingsStore = components['schemas']['SettingsStore'];
+export type SettingsCategory = components['schemas']['SettingsCategory'];
+export type ProbeConfigCategory = components['schemas']['ProbeConfigCategory'];
+export type SettingsSource = components['schemas']['SettingsSource'];
+export type SettingsApplyState = components['schemas']['SettingsApplyState'];
+export type SettingsOperationState = components['schemas']['SettingsOperationState'];
+export type SettingsStoreState = components['schemas']['SettingsStoreState'];
+export type SettingsFieldState = components['schemas']['SettingsFieldState'];
+export type ApplyMode = components['schemas']['ApplyMode'];
+export type SettingsPermission = components['schemas']['SettingsPermission'];
+export type PrincipalRole = components['schemas']['PrincipalRole'];
+export type PlatformSettings = components['schemas']['PlatformSettings'];
+export type PlatformSettingsInput = components['schemas']['PlatformSettingsInput'];
+export type PlatformSettingsState = components['schemas']['PlatformSettingsState'];
+export type PlatformHealth = components['schemas']['PlatformHealth'];
+export type PlatformConnectivityTestResult =
+  components['schemas']['PlatformConnectivityTestResult'];
+export type CaptureSettings = components['schemas']['CaptureSettings'];
+export type CaptureSettingsState = components['schemas']['CaptureSettingsState'];
+export type RecordingSettings = components['schemas']['RecordingSettings'];
+export type RecordingSettingsState = components['schemas']['RecordingSettingsState'];
+export type FilterSettings = components['schemas']['FilterSettings'];
+export type FilterSettingsState = components['schemas']['FilterSettingsState'];
+export type SuppressionSettings = components['schemas']['SuppressionSettings'];
+export type SuppressionSettingsState = components['schemas']['SuppressionSettingsState'];
+export type NdpiSettings = components['schemas']['NdpiSettings'];
+export type NormalizationSettings = components['schemas']['NormalizationSettings'];
+export type NormalizationSettingsState =
+  components['schemas']['NormalizationSettingsState'];
+export type NormalizationDerived = components['schemas']['NormalizationDerived'];
+export type NdpiDerivedInfo = components['schemas']['NdpiDerivedInfo'];
+export type SettingsApplyOperation = components['schemas']['SettingsApplyOperation'];
+export type SystemInfo = components['schemas']['SystemInfo'];
+export type BootstrapInfo = components['schemas']['BootstrapInfo'];
+export type ProbeConfigState =
+  | CaptureSettingsState
+  | RecordingSettingsState
+  | FilterSettingsState
+  | SuppressionSettingsState
+  | NormalizationSettingsState;
+export type ProbeConfigPayload =
+  | CaptureSettings
+  | RecordingSettings
+  | FilterSettings
+  | SuppressionSettings
+  | NormalizationSettings;
+
 export interface FeedList {
   readonly items: FeedStatus[];
 }
@@ -96,6 +146,11 @@ export const API_PATHS = Object.freeze({
   recordings: '/v1/recordings',
   metrics: '/v1/metrics',
   logs: '/v1/logs',
+  settings: '/v1/settings',
+  settingsSummary: '/v1/settings/summary',
+  platformSettings: '/v1/settings/platform',
+  platformConnectivityTest: '/v1/settings/platform/connectivity-test',
+  probeConfigBase: '/v1/settings/probe-config',
 } as const);
 
 export type ApiPath = (typeof API_PATHS)[keyof typeof API_PATHS];
@@ -122,6 +177,14 @@ export function recordingStopPath(recordingId: string): string {
 
 export function recordingArtifactPath(recordingId: string): string {
   return `/v1/recordings/${encodeURIComponent(recordingId)}/artifact`;
+}
+
+export function probeConfigPath(category: ProbeConfigCategory): string {
+  return `${API_PATHS.probeConfigBase}/${encodeURIComponent(category)}`;
+}
+
+export function settingsOperationPath(operationId: string): string {
+  return `/v1/settings/operations/${encodeURIComponent(operationId)}`;
 }
 
 export interface LogsQuery {

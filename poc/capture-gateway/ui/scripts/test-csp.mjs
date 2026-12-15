@@ -103,7 +103,12 @@ const CONTENT_TYPES = new Map([
 
 const SESSION_PAYLOAD = {
   csrf_token: 'csp-test-csrf-token-0123456789abcdef',
-  principal: { id: 'operator-csp', display_name: 'CSP Operator', role: 'operator' },
+  principal: {
+    id: 'operator-csp',
+    display_name: 'CSP Operator',
+    role: 'operator',
+    permissions: ['settings:read'],
+  },
   idle_expires_at: '2026-12-13T18:30:00Z',
   absolute_expires_at: '2026-12-13T22:00:00Z',
 };
@@ -720,6 +725,23 @@ async function startServer(distDir) {
     }
     if (request.method === 'POST' && requestUrl.pathname === '/v1/ui/session') {
       send(response, 200, JSON.stringify(SESSION_PAYLOAD), 'application/json; charset=utf-8');
+      return;
+    }
+    if (request.method === 'GET' && requestUrl.pathname === '/v1/settings/summary') {
+      send(
+        response,
+        200,
+        JSON.stringify({
+          schema_version: 1,
+          generated_at: '2026-12-14T10:00:00Z',
+          store_state: 'READY',
+          apply_state: 'APPLIED',
+          pending_sections: [],
+          pending_restart_sections: [],
+          failed_sections: [],
+        }),
+        'application/json; charset=utf-8',
+      );
       return;
     }
     if (request.method === 'GET' && requestUrl.pathname === '/v1/capture') {
@@ -2471,7 +2493,7 @@ async function exerciseShellMenus(page, interactionViolations) {
   } else {
     fail(`shell topbar height is ${shell.headerHeight}, expected 56px`);
   }
-  const expectedGroups = ['运行', '采集', '录制与引擎', '诊断'];
+  const expectedGroups = ['运行', '采集', '录制与引擎', '诊断', '系统'];
   if (JSON.stringify(shell.groups) === JSON.stringify(expectedGroups)) {
     pass('shell menu shows the four text groups without icons');
   } else {
@@ -2485,6 +2507,7 @@ async function exerciseShellMenus(page, interactionViolations) {
     ['引擎与 Feed', '/ui/feeds'],
     ['指标诊断', '/ui/metrics'],
     ['诊断日志', '/ui/logs'],
+    ['系统设置', '/ui/settings'],
   ];
   const actualLinks = shell.links.map((link) => [
     link.text,

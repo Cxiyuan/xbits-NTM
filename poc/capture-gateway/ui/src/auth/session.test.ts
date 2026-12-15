@@ -1,10 +1,15 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createUnauthorizedHandler, logout, sessionStore } from './session';
-import { SessionStore } from './sessionStore';
+import { SessionStore, type UiSessionPayload } from './sessionStore';
 
-const SESSION = {
+const SESSION: UiSessionPayload = {
   csrf_token: 'csrf-token-value',
-  principal: { id: 'operator-1', display_name: 'Operator One', role: 'operator' },
+  principal: {
+    id: 'operator-1',
+    display_name: 'Operator One',
+    role: 'operator',
+    permissions: ['settings:read'],
+  },
   idle_expires_at: '2026-12-13T18:30:00Z',
   absolute_expires_at: '2026-12-13T22:00:00Z',
 };

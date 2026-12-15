@@ -7,7 +7,12 @@ import type { UiSessionPayload } from '../auth/sessionStore';
 /** Test double for the UiSession payload the gateway returns on login. */
 export const SESSION_TEST_DOUBLE: UiSessionPayload = {
   csrf_token: 'csrf-test-token-value-0123456789abcdef',
-  principal: { id: 'operator-1', display_name: 'Operator One', role: 'operator' },
+  principal: {
+    id: 'operator-1',
+    display_name: 'Operator One',
+    role: 'operator',
+    permissions: ['settings:read'],
+  },
   idle_expires_at: '2026-12-13T18:30:00Z',
   absolute_expires_at: '2026-12-13T22:00:00Z',
 };

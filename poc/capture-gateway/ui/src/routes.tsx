@@ -11,10 +11,11 @@ import { MetricsPage } from './pages/MetricsPage';
 import { NotFoundPage } from './pages/NotFoundPage';
 import { OverviewPage } from './pages/OverviewPage';
 import { RecordingsPage } from './pages/RecordingsPage';
+import { SettingsPage } from './pages/SettingsPage';
 
 /**
  * `/ui/` overview, `/ui/capture`, `/ui/filters`, `/ui/recordings`,
- * `/ui/feeds`, `/ui/metrics`, `/ui/logs`, `/ui/login`. The `/ui` prefix comes
+ * `/ui/feeds`, `/ui/metrics`, `/ui/logs`, `/ui/settings`, `/ui/login`. The `/ui` prefix comes
  * from the router basename, so these paths are router-relative.
  */
 export const appRoutes: RouteObject[] = [
@@ -33,6 +34,7 @@ export const appRoutes: RouteObject[] = [
       { path: 'feeds', element: <FeedsPage /> },
       { path: 'metrics', element: <MetricsPage /> },
       { path: 'logs', element: <LogsPage /> },
+      { path: 'settings', element: <SettingsPage /> },
     ],
   },
   { path: '*', element: <NotFoundPage /> },
