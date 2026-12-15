@@ -1030,26 +1030,18 @@ class RulesManager:
         temporary = Path(
             tempfile.mkdtemp(prefix=f".{sha256}.trust-", dir=self.trust_dir)
         )
+        renamed = False
         try:
             for name in TRUST_FILENAMES:
                 _atomic_write_bytes(
                     temporary / name, self._reference_files[name], mode=0o444
                 )
-            os.chmod(temporary, 0o555)
             os.rename(temporary, directory)
+            renamed = True
+            os.chmod(directory, 0o555)
             _fsync_directory(self.trust_dir)
         except Exception:
-            if temporary.exists():
-                try:
-                    os.chmod(temporary, 0o700)
-                    for child in temporary.iterdir():
-                        try:
-                            os.chmod(child, 0o600)
-                        except OSError:
-                            pass
-                    shutil.rmtree(temporary, ignore_errors=True)
-                except OSError:
-                    pass
+            _discard_staging(directory if renamed else temporary)
             raise
         return self._reference_sha256
 
@@ -1229,11 +1221,15 @@ class RulesManager:
             _discard_staging(staging)
             return existing
 
-        _freeze_tree(staging)
         try:
             os.rename(staging, final_dir)
         except Exception:
             _discard_staging(staging)
+            raise
+        try:
+            _freeze_tree(final_dir)
+        except Exception:
+            _discard_staging(final_dir)
             raise
         _fsync_directory(self.releases_dir)
         try:

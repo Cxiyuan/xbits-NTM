@@ -589,6 +589,7 @@ class RulesManagerTests(unittest.TestCase):
         )
         release_dir = Path(installed["release_path"])
         outside_release = self.root / "outside-release"
+        os.chmod(release_dir, 0o755)
         os.rename(release_dir, outside_release)
         os.symlink(outside_release, release_dir)
         with self.assertRaisesRegex(RulesManagerError, "release directory is missing"):
@@ -620,6 +621,7 @@ class RulesManagerTests(unittest.TestCase):
         )
         trust_dir = trust_manager.trust_dir / trust_installed["ruleset_sha256"]
         outside_trust = self.root / "outside-trust"
+        os.chmod(trust_dir, 0o755)
         os.rename(trust_dir, outside_trust)
         os.symlink(outside_trust, trust_dir)
         with self.assertRaisesRegex(
@@ -734,6 +736,7 @@ class RulesManagerTests(unittest.TestCase):
             self.package, controller=RecordingController()
         )
         trust_dir = missing_manager.trust_dir / missing["ruleset_sha256"]
+        os.chmod(trust_dir, 0o755)
         os.rename(trust_dir, self.root / "moved-trust")
         with self.assertRaisesRegex(
             RulesManagerError, "has no trusted reference record"
