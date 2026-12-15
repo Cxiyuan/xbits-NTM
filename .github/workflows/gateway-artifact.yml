@@ -1,0 +1,241 @@
+name: Gateway Artifact
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: gateway-artifact-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  gateway-artifact:
+    name: Kafka connector gateway artifact
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    env:
+      CGO_ENABLED: "0"
+      GOOS: linux
+      GOARCH: amd64
+      BUILD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+      VERSION: ${{ github.event.pull_request.head.sha || github.sha }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+          fetch-depth: 1
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: "1.27.5"
+          check-latest: false
+          cache: false
+
+      - name: Build Kafka connector gateway
+        working-directory: poc/xbits-kafka-connector-gateway
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          go build -trimpath \
+            -ldflags "-X main.version=${VERSION} -X main.commit=${BUILD_SHA}" \
+            -o dist/xbits-kafka-connector-gateway ./cmd/xbits-kafka-connector-gateway
+          chmod 755 dist/xbits-kafka-connector-gateway
+          # The gateway exposes --version; its exit status is the build-time
+          # self-check (non-zero would fail this step).
+          ./dist/xbits-kafka-connector-gateway --version
+
+      - name: Package Kafka connector gateway build artifact
+        working-directory: poc/xbits-kafka-connector-gateway
+        env:
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          artifact_name="xbits-kafka-connector-gateway-linux-amd64-${BUILD_SHA}"
+          archive_name="${artifact_name}.tar.gz"
+          built_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          gateway_version="$(./dist/xbits-kafka-connector-gateway --version)"
+          go_version="$(go env GOVERSION)"
+          go_version="${go_version#go}"
+          chmod 755 dist/xbits-kafka-connector-gateway
+          binary_sha256="$(sha256sum dist/xbits-kafka-connector-gateway | awk '{print $1}')"
+          printf '%s  %s\n' "$binary_sha256" xbits-kafka-connector-gateway \
+            > dist/xbits-kafka-connector-gateway.sha256
+
+          rm -rf dist/artifact
+          mkdir -p dist/artifact
+          cp dist/xbits-kafka-connector-gateway dist/artifact/xbits-kafka-connector-gateway
+          chmod 755 dist/artifact/xbits-kafka-connector-gateway
+
+          # The manifest inside the archive cannot contain the archive's own
+          # digest (that would be self-referential); the authoritative digest
+          # is written to dist/build-manifest.json right after archiving.
+          python3 - "$artifact_name" "$archive_name" "$built_at" \
+            "$binary_sha256" "$gateway_version" "$go_version" <<'PY'
+          import json
+          import os
+          import pathlib
+          import sys
+
+          artifact_name, archive_name, built_at, binary_sha256, gateway_version, go_version = sys.argv[1:7]
+          manifest = {
+              "artifact_name": artifact_name,
+              "commit": os.environ["BUILD_SHA"],
+              "head_sha": os.environ["BUILD_SHA"],
+              "github_event_sha": os.environ["GITHUB_SHA"],
+              "run_id": os.environ["RUN_ID"],
+              "built_at": built_at,
+              "version": os.environ["VERSION"],
+              "gateway_version": gateway_version,
+              "go_version": go_version,
+              "goos": "linux",
+              "goarch": "amd64",
+              "cgo_enabled": "0",
+              "binary": "xbits-kafka-connector-gateway",
+              "binary_sha256": binary_sha256,
+              "archive": archive_name,
+              "archive_sha256": None,
+              "archive_sha256_note": (
+                  "authoritative archive digest is recorded in "
+                  "dist/build-manifest.json outside the archive"
+              ),
+          }
+          pathlib.Path("dist/artifact/build-manifest.json").write_text(
+              json.dumps(manifest, indent=2) + "\n", encoding="utf-8"
+          )
+          PY
+
+          (cd dist/artifact && sha256sum xbits-kafka-connector-gateway build-manifest.json > SHA256SUMS)
+          tar -czf "dist/${archive_name}" -C dist/artifact .
+          archive_sha256="$(sha256sum "dist/${archive_name}" | awk '{print $1}')"
+          printf '%s  %s\n' "$archive_sha256" "$archive_name" \
+            > "dist/${archive_name}.sha256"
+
+          python3 - "$artifact_name" "$archive_name" "$built_at" \
+            "$binary_sha256" "$archive_sha256" "$gateway_version" "$go_version" <<'PY'
+          import json
+          import os
+          import pathlib
+          import sys
+
+          (
+              artifact_name,
+              archive_name,
+              built_at,
+              binary_sha256,
+              archive_sha256,
+              gateway_version,
+              go_version,
+          ) = sys.argv[1:8]
+          manifest = {
+              "artifact_name": artifact_name,
+              "commit": os.environ["BUILD_SHA"],
+              "head_sha": os.environ["BUILD_SHA"],
+              "github_event_sha": os.environ["GITHUB_SHA"],
+              "run_id": os.environ["RUN_ID"],
+              "built_at": built_at,
+              "version": os.environ["VERSION"],
+              "gateway_version": gateway_version,
+              "go_version": go_version,
+              "goos": "linux",
+              "goarch": "amd64",
+              "cgo_enabled": "0",
+              "binary": "xbits-kafka-connector-gateway",
+              "binary_sha256": binary_sha256,
+              "archive": archive_name,
+              "archive_sha256": archive_sha256,
+          }
+          pathlib.Path("dist/build-manifest.json").write_text(
+              json.dumps(manifest, indent=2) + "\n", encoding="utf-8"
+          )
+          PY
+
+          {
+            echo "## xbits-kafka-connector-gateway build artifact"
+            echo ""
+            echo "- artifact: \`${artifact_name}\`"
+            echo "- commit: \`${BUILD_SHA}\`"
+            echo "- head_sha: \`${BUILD_SHA}\`"
+            echo "- github_event_sha: \`${GITHUB_SHA}\` (event ref only; not a tested-merge claim)"
+            echo "- run_id: \`${RUN_ID}\`"
+            echo "- built_at: \`${built_at}\`"
+            echo "- gateway_version: \`${gateway_version}\`"
+            echo "- binary_sha256: \`${binary_sha256}\`"
+            echo "- archive_sha256: \`${archive_sha256}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Verify Kafka connector gateway artifact
+        working-directory: poc/xbits-kafka-connector-gateway
+        run: |
+          set -euo pipefail
+          artifact_name="xbits-kafka-connector-gateway-linux-amd64-${BUILD_SHA}"
+          archive_name="${artifact_name}.tar.gz"
+          test -x dist/xbits-kafka-connector-gateway
+          file dist/xbits-kafka-connector-gateway
+          ./dist/xbits-kafka-connector-gateway --version
+          (cd dist && sha256sum -c xbits-kafka-connector-gateway.sha256)
+          (cd dist && sha256sum -c "${archive_name}.sha256")
+          tar -tzf "dist/${archive_name}" | grep -qx './xbits-kafka-connector-gateway'
+          tar -tzf "dist/${archive_name}" | grep -qx './build-manifest.json'
+          tar -tzf "dist/${archive_name}" | grep -qx './SHA256SUMS'
+          python3 - "$archive_name" <<'PY'
+          import hashlib
+          import json
+          import pathlib
+          import sys
+
+          archive_name = sys.argv[1]
+          manifest = json.loads(pathlib.Path("dist/build-manifest.json").read_text(encoding="utf-8"))
+          required = (
+              "head_sha",
+              "run_id",
+              "built_at",
+              "binary_sha256",
+              "archive_sha256",
+              "go_version",
+              "goos",
+              "goarch",
+              "gateway_version",
+          )
+          missing = [key for key in required if key not in manifest]
+          if missing:
+              sys.exit("build-manifest.json is missing: " + ", ".join(missing))
+          if len(str(manifest["head_sha"])) != 40:
+              sys.exit("head_sha must be the full 40-character commit SHA")
+          if manifest["goos"] != "linux" or manifest["goarch"] != "amd64":
+              sys.exit("manifest platform must be linux/amd64")
+          actual_binary = hashlib.sha256(
+              pathlib.Path("dist/xbits-kafka-connector-gateway").read_bytes()
+          ).hexdigest()
+          actual_archive = hashlib.sha256(
+              pathlib.Path("dist", archive_name).read_bytes()
+          ).hexdigest()
+          if manifest["binary_sha256"] != actual_binary:
+              sys.exit("binary_sha256 does not match the built binary")
+          if manifest["archive_sha256"] != actual_archive:
+              sys.exit("archive_sha256 does not match the built archive")
+          print("build-manifest.json matches the built binary and archive")
+          PY
+
+      - name: Upload Kafka connector gateway build artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: xbits-kafka-connector-gateway-linux-amd64-${{ github.event.pull_request.head.sha || github.sha }}
+          path: |
+            poc/xbits-kafka-connector-gateway/dist/xbits-kafka-connector-gateway
+            poc/xbits-kafka-connector-gateway/dist/xbits-kafka-connector-gateway.sha256
+            poc/xbits-kafka-connector-gateway/dist/xbits-kafka-connector-gateway-linux-amd64-${{ github.event.pull_request.head.sha || github.sha }}.tar.gz
+            poc/xbits-kafka-connector-gateway/dist/xbits-kafka-connector-gateway-linux-amd64-${{ github.event.pull_request.head.sha || github.sha }}.tar.gz.sha256
+            poc/xbits-kafka-connector-gateway/dist/build-manifest.json
+          if-no-files-found: error
+          retention-days: 14
