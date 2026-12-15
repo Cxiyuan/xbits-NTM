@@ -418,7 +418,7 @@ func isLowerHex64(value string) bool {
 	}
 	for index := 0; index < len(value); index++ {
 		character := value[index]
-		if !((character >= '0' && character <= '9') || (character >= 'a' && character <= 'f')) {
+		if (character < '0' || character > '9') && (character < 'a' || character > 'f') {
 			return false
 		}
 	}
@@ -439,7 +439,7 @@ func validateRegularTarget(path string) (bool, error) {
 	return true, nil
 }
 
-func readFileStrict(path string, maxBytes int) ([]byte, error) {
+func readFileStrict(path string, maxBytes int) (data []byte, err error) {
 	before, err := os.Lstat(path)
 	if err != nil {
 		return nil, err
@@ -454,7 +454,12 @@ func readFileStrict(path string, maxBytes int) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer file.Close()
+	defer func() {
+		if closeErr := file.Close(); err == nil && closeErr != nil {
+			data = nil
+			err = fmt.Errorf("closing %q: %w", path, closeErr)
+		}
+	}()
 	after, err := file.Stat()
 	if err != nil {
 		return nil, err
@@ -462,7 +467,7 @@ func readFileStrict(path string, maxBytes int) ([]byte, error) {
 	if !after.Mode().IsRegular() || !os.SameFile(before, after) || after.Size() != before.Size() {
 		return nil, fmt.Errorf("target %q changed while it was being opened", path)
 	}
-	data, err := io.ReadAll(io.LimitReader(file, int64(maxBytes)+1))
+	data, err = io.ReadAll(io.LimitReader(file, int64(maxBytes)+1))
 	if err != nil {
 		return nil, err
 	}
