@@ -1,9 +1,9 @@
 openapi: 3.1.0
 info:
   title: Unified Capture Gateway Management API
-  version: 0.3.4
+  version: 0.3.5
   description: |
-    Capture gateway contract v0.3.4. Raw BPF is not accepted. All timestamps are
+    Capture gateway contract v0.3.5. Raw BPF is not accepted. All timestamps are
     UTC RFC3339. Unknown counters are null and are not fabricated as zero;
     unknown states are UNKNOWN. v0.3 adds additive probe-UI, desired/applied,
     upload-status, resource, clock, bounded-log, and local-artifact retrieval
@@ -35,6 +35,21 @@ info:
     capture feeds' n_received plus coalesce(filtered_out, 0). Dividing it by the
     feed count or reading it as a unique-frame count is not part of the
     contract. See x-counter-reconciliation-policy.frame_conservation.
+
+    v0.3.5 declares the already-implemented POST /v1/recordings/{recording_id}/stop
+    operation, aligns RecordingStatus.artifact with LocalArtifactStatus
+    (available, size_bytes, sha256, remote_state; filesystem paths are never
+    exposed), and adds the optional ErrorEnvelope.error.details object
+    {rule_index, field} emitted only for rule-level filter semantic 422
+    responses while preserving the original message string. GET /v1/logs
+    enforces component maxLength 64. Capabilities.required now requires only
+    the blocks the gateway emits; ui, observability and downloads remain
+    optional forward-compatible descriptors and are not emitted. Upload and
+    segment endpoints and RecordingStatus.upload are not implemented in the
+    0.3.x line and are deferred for P2; the upload schemas are retained only as
+    future contract material under x-pcap-upload-candidate. Profile write
+    (TP-IFACE stage 3) is likewise deferred: the 0.3.5 configuration API is
+    read-only and defines no profile or desired-config mutation endpoint.
 servers:
   - url: http://127.0.0.1:8081
 x-deployment-profiles:
@@ -59,6 +74,7 @@ x-deployment-profiles:
     disk_gib: 200
 x-pcap-upload-candidate:
   status: contract-only-not-p0
+  gateway_0_3_x_status: schemas-retained-not-emitted-no-endpoints-p2-deferred
   max_segment_bytes: 2147483648
   max_segment_seconds: 600
   staging_unconfirmed_backlog_bytes: 53687091200
@@ -264,6 +280,10 @@ x-acceptance-verdict-policy:
     required: 16p
     minimum_profile: 16p
     requested_profile_mutation_allowlist: [16p]
+    mutation_endpoint_status: deferred-stage-3-not-p2
+    mutation_endpoint_note: >-
+      v0.3.5 defines no profile or desired-config mutation endpoint; profiles
+      are read-only and TP-IFACE stage 3 profile writes are deferred.
     legacy_read_values: [8p]
     unsupported_mutation_result: http-422-unsupported_profile
     unsupported_mutation_values: [8p, auto]
@@ -617,7 +637,10 @@ paths:
         "412":
           $ref: "#/components/responses/PreconditionFailed"
         "422":
-          description: Structurally valid JSON with invalid filter semantics
+          description: >-
+            Structurally valid JSON with invalid filter semantics. When the error
+            identifies a rule field, error.details carries rule_index and field;
+            error.message remains the complete human-readable message.
           content:
             application/json:
               schema: {$ref: "#/components/schemas/ErrorEnvelope"}
@@ -691,6 +714,38 @@ paths:
           $ref: "#/components/responses/Unauthorized"
         "404":
           $ref: "#/components/responses/NotFound"
+  /v1/recordings/{recording_id}/stop:
+    parameters:
+      - $ref: "#/components/parameters/RecordingID"
+      - $ref: "#/components/parameters/IdempotencyKey"
+    post:
+      operationId: stopRecording
+      summary: Stop and finalize one recording
+      description: >-
+        Stop and finalize an in-progress triggered recording, persist its
+        manifest, and return the terminal RecordingStatus. Cancellation is not
+        part of the 0.3.x contract.
+      security:
+        - bearerAuth: []
+        - cookieAuth: []
+          csrfHeader: []
+      responses:
+        "200":
+          description: Recording finalized
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/RecordingStatus"}
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "422":
+          description: Recording could not be stopped or finalized
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/ErrorEnvelope"}
   /v1/recordings/{recording_id}/download-ticket:
     parameters:
       - $ref: "#/components/parameters/RecordingID"
@@ -1303,6 +1358,10 @@ components:
             - $ref: "#/components/schemas/LocalArtifactStatus"
             - type: "null"
         upload:
+          description: >-
+            Optional upload projection retained for the future pcap upload
+            contract. The 0.3.x gateway does not emit this field and provides no
+            upload or segment endpoints (see x-pcap-upload-candidate).
           oneOf:
             - $ref: "#/components/schemas/RecordingUploadStatus"
             - type: "null"
@@ -1367,7 +1426,13 @@ components:
           items: {$ref: "#/components/schemas/UploadSegmentStatus"}
     LocalArtifactStatus:
       type: object
+      additionalProperties: false
       required: [available, size_bytes, sha256, remote_state]
+      description: >-
+        Local artifact projection for a recording. Filesystem paths are never
+        exposed; use the single-use download-ticket endpoint to retrieve bytes.
+        size_bytes and sha256 are null until a complete manifest exists;
+        remote_state is NOT_CONFIGURED while upload is not implemented.
       properties:
         available: {type: boolean}
         size_bytes: {type: [integer, "null"], minimum: 0}
@@ -1375,7 +1440,12 @@ components:
         remote_state: {$ref: "#/components/schemas/UploadState"}
     Capabilities:
       type: object
-      required: [schema_version, sources, fanout, filter, recording, metrics, kafka, ui, observability, downloads]
+      description: >-
+        v0.3.5 requires only the capability blocks emitted by the gateway. The
+        optional ui, observability and downloads descriptors remain in the
+        schema for forward compatibility but are not emitted by the 0.3.x
+        gateway and are not required.
+      required: [schema_version, sources, fanout, filter, recording, metrics, kafka]
       properties:
         schema_version: {type: integer, const: 1}
         sources:
@@ -1759,3 +1829,20 @@ components:
             message: {type: string}
             request_id: {type: string}
             timestamp: {$ref: "#/components/schemas/Timestamp"}
+            details:
+              type: object
+              additionalProperties: false
+              description: >-
+                Optional structured semantic-validation locator. Present only on
+                filter semantic 422 responses that identify a rule field; omitted
+                for all other errors and for spec-level filter failures. The
+                message field remains the complete human-readable error.
+              required: [rule_index, field]
+              properties:
+                rule_index:
+                  type: integer
+                  minimum: 0
+                  description: Zero-based index into FilterSpec.rules.
+                field:
+                  type: string
+                  description: Rule field name, for example src_cidrs, dst_ports, or direction.

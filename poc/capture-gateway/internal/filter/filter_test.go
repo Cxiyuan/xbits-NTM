@@ -1,6 +1,7 @@
 package filter
 
 import (
+	"errors"
 	"net/netip"
 	"strings"
 	"testing"
@@ -191,5 +192,84 @@ func TestMatchIPv6(t *testing.T) {
 	}
 	if !compiled.Match(Tuple{Source: netip.MustParseAddr("2001:db8::1"), Destination: netip.MustParseAddr("2001:db8::2"), Protocol: "icmpv6"}) {
 		t.Fatal("IPv6 filter did not match")
+	}
+}
+
+func TestCompileReportsStructuredValidationLocators(t *testing.T) {
+	ruleIndex := func(value int) *int { return &value }
+	tests := []struct {
+		name       string
+		spec       Spec
+		wantIndex  *int
+		wantField  string
+		wantSubstr string
+	}{
+		{
+			name:       "second rule cidr",
+			spec:       Spec{Rules: []Rule{{Protocols: []string{"tcp"}}, {DstCIDRs: []string{"10.0.0.0/99"}}}},
+			wantIndex:  ruleIndex(1),
+			wantField:  "dst_cidrs",
+			wantSubstr: "rules[1].dst_cidrs:",
+		},
+		{
+			name:       "direction field",
+			spec:       Spec{Rules: []Rule{{Direction: "sideways"}}},
+			wantIndex:  ruleIndex(0),
+			wantField:  "direction",
+			wantSubstr: "rules[0].direction",
+		},
+		{
+			name:       "protocols field",
+			spec:       Spec{Rules: []Rule{{Protocols: []string{"gre"}}}},
+			wantIndex:  ruleIndex(0),
+			wantField:  "protocols",
+			wantSubstr: "rules[0].protocols:",
+		},
+		{
+			name:       "ports field",
+			spec:       Spec{Rules: []Rule{{SrcPorts: []string{"70000"}}}},
+			wantIndex:  ruleIndex(0),
+			wantField:  "src_ports",
+			wantSubstr: "rules[0].src_ports:",
+		},
+		{
+			name:       "empty rules is spec-level",
+			spec:       Spec{},
+			wantIndex:  nil,
+			wantField:  "rules",
+			wantSubstr: "at least one rule",
+		},
+		{
+			name:       "interface whitespace is spec-level",
+			spec:       Spec{Interface: " eth0", Rules: []Rule{{Protocols: []string{"tcp"}}}},
+			wantIndex:  nil,
+			wantField:  "interface",
+			wantSubstr: "interface must not contain leading or trailing whitespace",
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			_, err := Compile(test.spec)
+			if err == nil {
+				t.Fatal("Compile succeeded, want ValidationError")
+			}
+			var validation *ValidationError
+			if !errors.As(err, &validation) {
+				t.Fatalf("error %T is not *ValidationError: %v", err, err)
+			}
+			if validation.Field != test.wantField {
+				t.Fatalf("field = %q, want %q", validation.Field, test.wantField)
+			}
+			if test.wantIndex == nil {
+				if validation.RuleIndex != nil {
+					t.Fatalf("rule_index = %d, want nil for spec-level error", *validation.RuleIndex)
+				}
+			} else if validation.RuleIndex == nil || *validation.RuleIndex != *test.wantIndex {
+				t.Fatalf("rule_index = %v, want %d", validation.RuleIndex, *test.wantIndex)
+			}
+			if !strings.Contains(validation.Message, test.wantSubstr) {
+				t.Fatalf("message = %q, want substring %q", validation.Message, test.wantSubstr)
+			}
+		})
 	}
 }
