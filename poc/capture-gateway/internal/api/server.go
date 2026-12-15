@@ -72,11 +72,17 @@ type idempotentResponse struct {
 	body     []byte
 }
 
+type errorDetails struct {
+	RuleIndex int    `json:"rule_index"`
+	Field     string `json:"field"`
+}
+
 type errorBody struct {
-	Code      string `json:"code"`
-	Message   string `json:"message"`
-	RequestID string `json:"request_id"`
-	Timestamp string `json:"timestamp"`
+	Code      string        `json:"code"`
+	Message   string        `json:"message"`
+	RequestID string        `json:"request_id"`
+	Timestamp string        `json:"timestamp"`
+	Details   *errorDetails `json:"details,omitempty"`
 }
 
 type errorEnvelope struct {
@@ -273,7 +279,12 @@ func (s *Server) putFilter(writer http.ResponseWriter, request *http.Request) {
 	}
 	status, err := s.backend.ApplyFilter(request.Context(), id, spec)
 	if err != nil {
-		writeError(writer, request, request.Header.Get("X-Request-ID"), http.StatusUnprocessableEntity, "invalid_filter", err.Error())
+		var details *errorDetails
+		var validation *filter.ValidationError
+		if errors.As(err, &validation) && validation.RuleIndex != nil && validation.Field != "" {
+			details = &errorDetails{RuleIndex: *validation.RuleIndex, Field: validation.Field}
+		}
+		writeErrorWithDetails(writer, request, request.Header.Get("X-Request-ID"), http.StatusUnprocessableEntity, "invalid_filter", err.Error(), details)
 		return
 	}
 	payload, err := json.Marshal(status)
@@ -466,7 +477,12 @@ func (s *Server) logs(writer http.ResponseWriter, request *http.Request) {
 		writeError(writer, request, request.Header.Get("X-Request-ID"), http.StatusBadRequest, "invalid_severity", "severity must be DEBUG, INFO, WARN, ERROR or CRITICAL")
 		return
 	}
-	items, next := s.backend.Logs(sinceSeq, severity, query.Get("component"), limit)
+	component := query.Get("component")
+	if len(component) > 64 {
+		writeError(writer, request, request.Header.Get("X-Request-ID"), http.StatusBadRequest, "invalid_component", "component must be at most 64 characters")
+		return
+	}
+	items, next := s.backend.Logs(sinceSeq, severity, component, limit)
 	writeJSON(writer, http.StatusOK, map[string]any{"items": items, "next_since_seq": next})
 }
 
@@ -523,6 +539,10 @@ func ensureNoTrailingJSON(decoder *json.Decoder) error {
 }
 
 func writeError(writer http.ResponseWriter, request *http.Request, requestID string, status int, code, message string) {
+	writeErrorWithDetails(writer, request, requestID, status, code, message, nil)
+}
+
+func writeErrorWithDetails(writer http.ResponseWriter, request *http.Request, requestID string, status int, code, message string, details *errorDetails) {
 	if requestID == "" {
 		requestID = request.Header.Get("X-Request-ID")
 	}
@@ -535,6 +555,7 @@ func writeError(writer http.ResponseWriter, request *http.Request, requestID str
 		Message:   message,
 		RequestID: requestID,
 		Timestamp: time.Now().UTC().Format(time.RFC3339Nano),
+		Details:   details,
 	}})
 }
 
