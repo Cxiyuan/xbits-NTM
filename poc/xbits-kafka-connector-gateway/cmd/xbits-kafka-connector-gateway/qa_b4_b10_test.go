@@ -849,3 +849,27 @@ func TestB6ControlMetricIntervalZeroConsistentDisable(t *testing.T) {
 		t.Fatal("negative control_metric_interval_ms must fail Validate")
 	}
 }
+
+func TestB8NoBrokerFailClosedAndKafkaStateNotPresetOK(t *testing.T) {
+	noBroker := testConfig(t)
+	noBroker.Kafka.Brokers = nil
+	if err := noBroker.Validate(); err == nil || !strings.Contains(err.Error(), "kafka.brokers") {
+		t.Fatalf("no broker Validate err=%v", err)
+	}
+	if _, err := newGateway(noBroker); err == nil {
+		t.Fatal("newGateway must reject no-broker production config (no NullProducer fallback)")
+	}
+	// Production producer is the real KafkaProducer, which starts in unknown
+	// state until Probe/Produce succeeds; NullProducer is never wired in.
+	gw, err := newGateway(testConfig(t))
+	if err != nil {
+		t.Fatalf("newGateway with broker: %v", err)
+	}
+	defer gw.stop()
+	if _, isNull := gw.producer.(*producer.NullProducer); isNull {
+		t.Fatal("production newGateway must not wire NullProducer")
+	}
+	if state := gw.producer.Stats().State; state == "ok" {
+		t.Fatalf("KafkaProducer must not report ok before connectivity probe: %s", state)
+	}
+}
