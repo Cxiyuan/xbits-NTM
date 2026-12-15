@@ -547,3 +547,53 @@ func TestWriteJSONMarshalFailureWritesComplete500NotPartialBody(t *testing.T) {
 		t.Fatalf("unexpected error body: %v", decoded)
 	}
 }
+
+func TestStatusEndpointMarshalFailureReturnsCompleteJSON500(t *testing.T) {
+	signer := newTestSigner(t)
+	table := newServerTable(t, signer)
+	material := newTestTLSMaterial(t)
+	queue := NewMemoryAuditQueue(128)
+	now := time.Date(2026, 12, 14, 10, 0, 0, 0, time.UTC)
+	server, err := NewServer(ServerOptions{
+		Table: table, Listen: "127.0.0.1:0",
+		CertFile: material.serverCert, KeyFile: material.serverKey, ClientCAFile: material.clientCAFile,
+		KeyBindings: []KeyBinding{{KeyID: "ephemeral-test-key", ClientCertSHA256: material.clientAPrint}},
+		AuditSink:   queue, Now: func() time.Time { return now }, MonoNow: func() int64 { return 0 },
+		ExpireInterval: time.Hour, OverridePollInterval: time.Hour,
+		EvidenceMetrics: func() map[string]any { return map[string]any{"bad": func() {}} },
+	})
+	if err != nil {
+		t.Fatalf("new server: %v", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	addr, err := server.Start(ctx)
+	if err != nil {
+		t.Fatalf("start server: %v", err)
+	}
+	defer func() {
+		shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer shutdownCancel()
+		_ = server.Shutdown(shutdownCtx)
+		cancel()
+	}()
+	client := mtlsHTTPClient(t, material, material.clientA)
+	response, err := client.Get("https://" + addr.String() + "/v1/suppressions/status")
+	if err != nil {
+		t.Fatalf("GET status: %v", err)
+	}
+	defer func() { _ = response.Body.Close() }()
+	body, _ := io.ReadAll(response.Body)
+	if response.StatusCode != http.StatusInternalServerError {
+		t.Fatalf("marshal failure status=%d body=%s want 500", response.StatusCode, body)
+	}
+	if strings.Contains(string(body), `"evidence"`) {
+		t.Fatalf("marshal failure wrote partial status body: %s", body)
+	}
+	var decoded map[string]any
+	if err := json.Unmarshal(body, &decoded); err != nil {
+		t.Fatalf("marshal failure response must be complete JSON: %q: %v", body, err)
+	}
+	if decoded["error"] != "response_marshal_failed" {
+		t.Fatalf("unexpected error body: %v", decoded)
+	}
+}
