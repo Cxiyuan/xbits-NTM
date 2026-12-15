@@ -484,6 +484,12 @@ jobs:
         working-directory: poc/capture-gateway/ui
         run: npm run build
 
+      - name: Run contract fixture browser tests
+        working-directory: poc/capture-gateway/ui
+        env:
+          CHROME_BIN: /usr/bin/google-chrome
+        run: npm run test:fixture
+
       - name: Check CSP-sensitive runtime style writes
         working-directory: poc/capture-gateway/ui
         run: npm run check:csp-strings
@@ -649,6 +655,7 @@ jobs:
             ! -name ui-size-report.json \
             ! -name ui-csp-report.json \
             ! -name ui-acceptance-report.json \
+            ! -name ui-fixture-report.json \
             ! -name ui-sbom.cdx.json \
             ! -name SHA256SUMS \
             ! -name manifest.json \
@@ -728,6 +735,7 @@ jobs:
             echo "- artifact_digest_payload: \`${payload_digest}\`"
             echo "- sbom: \`poc/capture-gateway/ui/dist/ui-sbom.cdx.json\`"
             echo "- acceptance report: \`poc/capture-gateway/ui/dist/ui-acceptance-report.json\`"
+            echo "- fixture report: \`poc/capture-gateway/ui/dist/ui-fixture-report.json\`"
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload frontend build artifact
@@ -744,6 +752,7 @@ jobs:
             poc/capture-gateway/ui/dist/ui-size-report.json
             poc/capture-gateway/ui/dist/ui-csp-report.json
             poc/capture-gateway/ui/dist/ui-acceptance-report.json
+            poc/capture-gateway/ui/dist/ui-fixture-report.json
           if-no-files-found: error
           retention-days: 30
 
@@ -756,6 +765,7 @@ jobs:
             poc/capture-gateway/ui/dist/ui-csp-report.json
             poc/capture-gateway/ui/dist/ui-size-report.json
             poc/capture-gateway/ui/dist/ui-acceptance-report.json
+            poc/capture-gateway/ui/dist/ui-fixture-report.json
             poc/capture-gateway/ui/csp-probe-evidence/
             poc/capture-gateway/ui/dist-csp/
           if-no-files-found: warn

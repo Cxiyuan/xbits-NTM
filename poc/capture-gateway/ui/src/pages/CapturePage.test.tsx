@@ -198,9 +198,9 @@ describe('CapturePage', () => {
     });
     renderApp('/capture');
 
-    expect(await screen.findByText('临时录制')).toBeVisible();
+    expect(await screen.findByText('录制未实现（P1）')).toBeVisible();
     expect(screen.getAllByText('能力不可用').length).toBeGreaterThan(0);
-    expect(screen.getByText('录制未实现（P1）')).toBeVisible();
+    expect(screen.getAllByText('临时录制').length).toBeGreaterThan(0);
     expect(screen.queryByTestId('data-table-error')).not.toBeInTheDocument();
   });
 

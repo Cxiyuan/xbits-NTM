@@ -36,6 +36,7 @@ const SKIP_FILES = new Set([
   'ui-size-report.json',
   'ui-csp-report.json',
   'ui-acceptance-report.json',
+  'ui-fixture-report.json',
   'ui-sbom.cdx.json',
   'SHA256SUMS',
   'manifest.json',

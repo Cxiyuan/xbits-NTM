@@ -5,8 +5,10 @@
  *
  * The report covers every TP-UI-001 section 7.1 acceptance item. Values that
  * were measured in this run are recorded as measured; items that depend on the
- * part-B fixture artifact or on the 16C/32 GiB deployment/Tester environment
- * carry an explicit pending reason instead of an invented pass.
+ * Tester environment, independent visual walkthrough or the 16C/32 GiB
+ * deployment baseline carry an explicit pending reason instead of an invented
+ * pass. Section 7.1.6 is measured only when the dynamic fixture binding and
+ * all 12 contract fixture browser cases pass.
  */
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -21,6 +23,7 @@ import {
 import os from 'node:os';
 import path from 'node:path';
 import process from 'node:process';
+import { verifyFixtureContract } from './fixture-contract.mjs';
 
 const UI_ROOT = path.resolve(import.meta.dirname, '..');
 const DIST_DIR = path.join(UI_ROOT, 'dist');
@@ -35,34 +38,83 @@ const REAL_ENDPOINTS = [
   '/v1/filters',
   '/v1/recordings',
   '/v1/metrics',
+  '/v1/logs',
+];
+const DETAIL_READ_ENDPOINTS = [
+  '/v1/filters/{filter_id}',
+  '/v1/recordings/{recording_id}',
+  '/v1/recordings/{recording_id}/artifact',
+];
+const READ_ENDPOINTS = [...REAL_ENDPOINTS, ...DETAIL_READ_ENDPOINTS];
+const WRITE_ENDPOINT_SPECS = [
+  { method: 'POST', path: '/v1/feeds/{feed_id}/restart' },
+  { method: 'PUT', path: '/v1/filters/{filter_id}' },
+  { method: 'POST', path: '/v1/recordings' },
+  { method: 'POST', path: '/v1/recordings/{recording_id}/stop' },
+  { method: 'POST', path: '/v1/recordings/{recording_id}/download-ticket' },
 ];
 const SESSION_ENDPOINTS = ['/v1/ui/session', '/v1/ui/session/renew'];
-const EXPECTED_ENDPOINTS = [...REAL_ENDPOINTS, ...SESSION_ENDPOINTS].sort();
-
-const DEAD_ENDPOINT_LITERALS = [
-  ['ui-overview', '/v1/ui/overview'],
-  ['feed-restart', '/restart'],
-  ['filter-detail', '/v1/filters/'],
-  ['recording-detail-stop-ticket-artifact', '/v1/recordings/'],
-  ['recording-stop', '/stop'],
-  ['download-ticket', '/download-ticket'],
-  ['artifact', '/artifact'],
+const SESSION_ENDPOINT_SPECS = [
+  { method: 'POST', path: '/v1/ui/session' },
+  { method: 'DELETE', path: '/v1/ui/session' },
+  { method: 'POST', path: '/v1/ui/session/renew' },
 ];
 
-// Contract-only endpoints/methods that the read-only P1 UI must not call. The
-// literal scan above catches path references; POST /v1/recordings shares the
-// list path, so the business-write scan enforces the method prohibition.
-const DEAD_ENDPOINT_SPECS = [
+// Literal endpoint references emitted into the production source/bundle:
+// base reads, template-string path prefixes for detail/write routes, and the
+// session paths. This is audited against both src and dist.
+const ENDPOINT_LITERALS = [
+  '/v1/capture',
+  '/v1/capture/capabilities',
+  '/v1/config/applied',
+  '/v1/config/desired',
+  '/v1/feeds',
+  '/v1/feeds/',
+  '/v1/filters',
+  '/v1/filters/',
+  '/v1/recordings',
+  '/v1/recordings/',
+  '/v1/metrics',
+  '/v1/logs',
+  '/v1/ui/session',
+  '/v1/ui/session/renew',
+].sort();
+
+// Reconciled with the UI routes shipped in capture-gateway contract 0.3.5
+// (including feed restart, filter detail/edit, recording start/detail/stop/
+// download and bounded diagnostic logs). `/v1/ui/overview` is defined by the
+// contract but has no gateway route, and `GET /v1/feeds/{feed_id}` is routed
+// by the gateway but not consumed by the P1 pages.
+const CONTRACT_ENDPOINT_SPECS = [
+  { method: 'GET', path: '/v1/capture', status: 'implemented-read' },
+  { method: 'GET', path: '/v1/capture/capabilities', status: 'implemented-read' },
+  { method: 'GET', path: '/v1/config/applied', status: 'implemented-read' },
+  { method: 'GET', path: '/v1/config/desired', status: 'implemented-read' },
+  { method: 'GET', path: '/v1/feeds', status: 'implemented-read' },
+  { method: 'GET', path: '/v1/feeds/{feed_id}', status: 'contract-route-not-consumed-by-ui' },
+  { method: 'POST', path: '/v1/feeds/{feed_id}/restart', status: 'implemented-write' },
+  { method: 'GET', path: '/v1/filters', status: 'implemented-read' },
+  { method: 'GET', path: '/v1/filters/{filter_id}', status: 'implemented-read' },
+  { method: 'PUT', path: '/v1/filters/{filter_id}', status: 'implemented-write' },
+  { method: 'GET', path: '/v1/recordings', status: 'implemented-read' },
+  { method: 'POST', path: '/v1/recordings', status: 'implemented-write' },
+  { method: 'GET', path: '/v1/recordings/{recording_id}', status: 'implemented-read' },
+  { method: 'POST', path: '/v1/recordings/{recording_id}/stop', status: 'implemented-write' },
+  { method: 'POST', path: '/v1/recordings/{recording_id}/download-ticket', status: 'implemented-write' },
+  { method: 'GET', path: '/v1/recordings/{recording_id}/artifact', status: 'implemented-read' },
+  { method: 'GET', path: '/v1/metrics', status: 'implemented-read' },
+  { method: 'GET', path: '/v1/logs', status: 'implemented-read' },
+  { method: 'POST', path: '/v1/ui/session', status: 'implemented-session' },
+  { method: 'DELETE', path: '/v1/ui/session', status: 'implemented-session' },
+  { method: 'POST', path: '/v1/ui/session/renew', status: 'implemented-session' },
   { method: 'GET', path: '/v1/ui/overview', status: 'contract-without-route' },
-  { method: 'POST', path: '/v1/feeds/{feed_id}/restart', status: 'dead' },
-  { method: 'GET', path: '/v1/filters/{filter_id}', status: 'dead' },
-  { method: 'PUT', path: '/v1/filters/{filter_id}', status: 'dead' },
-  { method: 'POST', path: '/v1/recordings', status: 'dead-write' },
-  { method: 'GET', path: '/v1/recordings/{recording_id}', status: 'dead' },
-  { method: 'POST', path: '/v1/recordings/{recording_id}/stop', status: 'dead' },
-  { method: 'GET', path: '/v1/recordings/{recording_id}/download-ticket', status: 'dead' },
-  { method: 'GET', path: '/v1/recordings/{recording_id}/artifact', status: 'dead' },
 ];
+
+// Contract endpoints the UI must never reference (not routed by the gateway).
+const DEAD_ENDPOINT_LITERALS = [['ui-overview', '/v1/ui/overview']];
+const DEAD_ENDPOINT_SPECS = CONTRACT_ENDPOINT_SPECS.filter(
+  (spec) => spec.status === 'contract-without-route',
+);
 
 function sha256(buffer) {
   return createHash('sha256').update(buffer).digest('hex');
@@ -107,11 +159,14 @@ function endpointLiterals(text) {
 function sourceEndpointAudit() {
   const sourceFiles = walkFiles(
     path.join(UI_ROOT, 'src'),
-    (relativePath) => relativePath !== 'api/openapi.d.ts' && /\.(ts|tsx)$/.test(relativePath),
+    (relativePath) =>
+      relativePath !== 'api/openapi.d.ts' &&
+      !relativePath.includes('.test.') &&
+      !relativePath.startsWith('test-utils/') &&
+      /\.(ts|tsx)$/.test(relativePath),
   );
   const deadHits = [];
   const allEndpoints = new Set();
-  let businessWriteHits = 0;
 
   for (const file of sourceFiles) {
     const text = readFileSync(file.absolutePath, 'utf8');
@@ -137,32 +192,47 @@ function sourceEndpointAudit() {
     }
   }
 
-  // Page/component/query modules must stay read-only: only auth/session writes
-  // are allowed (login/logout/renew).
+  // Production page/component/query modules may call the contract write
+  // routes shipped in #49 (feed restart, filter update, recording lifecycle,
+  // download ticket); auth/session writes live under auth/. Record every call
+  // site so the report stays honest about non-GET behavior.
   const pageFiles = sourceFiles.filter(
     (file) =>
-      !file.relativePath.includes('.test.') &&
-      (file.relativePath.startsWith('pages/') ||
-        file.relativePath.startsWith('components/') ||
-        file.relativePath === 'api/queries.ts'),
+      file.relativePath.startsWith('pages/') ||
+      file.relativePath.startsWith('components/') ||
+      file.relativePath === 'api/queries.ts',
   );
+  const businessWriteSites = [];
   for (const file of pageFiles) {
-    const text = readFileSync(file.absolutePath, 'utf8');
-    const matches = text.match(/method\s*:\s*['"](?:POST|PUT|PATCH|DELETE)['"]/g);
-    businessWriteHits += matches === null ? 0 : matches.length;
+    const lines = readFileSync(file.absolutePath, 'utf8').split('\n');
+    lines.forEach((line, index) => {
+      const match = line.match(/method\s*:\s*['"](POST|PUT|PATCH|DELETE)['"]/);
+      if (match !== null) {
+        businessWriteSites.push({
+          file: `src/${file.relativePath}`,
+          line: index + 1,
+          method: match[1],
+        });
+      }
+    });
   }
 
   const unexpectedEndpoints = [...allEndpoints]
-    .filter((endpoint) => !EXPECTED_ENDPOINTS.includes(endpoint))
+    .filter((endpoint) => !ENDPOINT_LITERALS.includes(endpoint))
     .sort();
 
   return {
     scanned_files: sourceFiles.length,
+    scanned_scope:
+      'production src/**/*.ts,tsx (excluding tests, test-utils and generated openapi.d.ts)',
     endpoints: [...allEndpoints].sort(),
     unexpected_endpoints: unexpectedEndpoints,
     dead_endpoint_hits: deadHits,
     dead_endpoint_hit_count: deadHits.length,
-    business_write_call_count: businessWriteHits,
+    business_write_call_count: businessWriteSites.length,
+    business_write_call_sites: businessWriteSites,
+    contract_write_endpoints: WRITE_ENDPOINT_SPECS,
+    session_endpoints: SESSION_ENDPOINT_SPECS,
   };
 }
 
@@ -179,13 +249,18 @@ function bundleEndpointAudit() {
     }
   }
   const sorted = [...endpoints].sort();
+  const unexpectedEndpoints = sorted.filter(
+    (endpoint) => !ENDPOINT_LITERALS.includes(endpoint),
+  );
   return {
     scanned_files: bundleFiles.map((file) => `dist/${file.relativePath}`),
     endpoints: sorted,
     endpoint_count: sorted.length,
-    matches_expected_ten_endpoints:
-      sorted.length === EXPECTED_ENDPOINTS.length &&
-      sorted.every((endpoint, index) => endpoint === EXPECTED_ENDPOINTS[index]),
+    expected_endpoint_count: ENDPOINT_LITERALS.length,
+    unexpected_endpoints: unexpectedEndpoints,
+    matches_expected_endpoints:
+      sorted.length === ENDPOINT_LITERALS.length &&
+      sorted.every((endpoint, index) => endpoint === ENDPOINT_LITERALS[index]),
   };
 }
 
@@ -272,9 +347,144 @@ function runExternalReferenceScan() {
   };
 }
 
+function evaluateFixtureReport(report) {
+  if (report === null) {
+    return {
+      present: false,
+      binding_valid: false,
+      all_cases_passed: false,
+      selection_passed: false,
+      requests_clean: false,
+      runtime_clean: false,
+      measured: false,
+      reason: 'dist/ui-fixture-report.json is missing; run npm run test:fixture before generating the acceptance report',
+      cases: [],
+      summary: null,
+    };
+  }
+  const bindingPairs = [
+    ['contract_version', report.contract_version, report.manifest_binding?.contract_version],
+    ['openapi_sha256', report.openapi_sha256, report.manifest_binding?.openapi_sha256],
+    ['artifact_name', report.artifact_name, report.manifest_binding?.artifact_name],
+    ['head_sha', report.head_sha, report.manifest_binding?.head_sha],
+    ['generator_version', report.generator_version, report.manifest_binding?.generator_version],
+    ['fixture_sha256', report.fixture_sha256, report.manifest_binding?.fixture_sha256],
+    ['manifest_sha256', report.manifest_sha256, report.manifest_binding?.manifest_sha256],
+    ['sha256sums_sha256', report.sha256sums_sha256, report.manifest_binding?.sha256sums_sha256],
+  ];
+  const bindingFieldsPresent = bindingPairs.every(
+    ([, value, bound]) =>
+      typeof value === 'string' &&
+      value.length > 0 &&
+      value === bound,
+  );
+  let runtimeBindingValid = false;
+  let runtimeBindingError = null;
+  try {
+    const verified = verifyFixtureContract();
+    runtimeBindingValid =
+      report.contract_version === verified.contract_version &&
+      report.openapi_sha256 === verified.openapi_sha256 &&
+      report.artifact_name === verified.artifact_name &&
+      report.head_sha === verified.head_sha &&
+      report.generator_version === verified.generator_version &&
+      report.fixture_sha256 === verified.fixture_sha256 &&
+      report.manifest_sha256 === verified.manifest_sha256 &&
+      report.sha256sums_sha256 === verified.sha256sums_sha256 &&
+      report.sha256sums?.verified === true &&
+      report.sha256sums?.status === 'pass' &&
+      report.sha256sums?.entries === verified.sha256sums_entries &&
+      report.sha256sums?.total_artifact_files === verified.total_artifact_files;
+  } catch (cause) {
+    runtimeBindingError = `fixture binding validation failed: ${
+      cause instanceof Error ? cause.message : String(cause)
+    }`;
+  }
+  const cases = Array.isArray(report.cases) ? report.cases : [];
+  const allCasesPassed =
+    cases.length === 12 &&
+    report.summary?.total_cases === 12 &&
+    report.summary?.passed_cases === 12 &&
+    report.summary?.failed_cases === 0 &&
+    report.summary?.all_passed === true &&
+    report.summary?.assertions_failed === 0 &&
+    cases.every(
+      (fixtureCase) =>
+        fixtureCase?.passed === true &&
+        fixtureCase?.assertion_summary?.all_passed === true &&
+        fixtureCase?.assertion_summary?.failed === 0 &&
+        fixtureCase?.expected_failure_match === true &&
+        fixtureCase?.negative_condition_match === true &&
+        (fixtureCase?.request_misses ?? 0) === 0 &&
+        (fixtureCase?.unmatched_requests?.length ?? 0) === 0,
+    );
+  const selectionPassed =
+    report.selection?.probes_failed === 0 &&
+    report.selection?.probes_passed === report.selection?.probes_total &&
+    (report.selection?.probes_total ?? 0) > 0;
+  const requestsClean =
+    report.request_misses === 0 &&
+    report.summary?.request_misses === 0 &&
+    report.summary?.unmatched_requests === 0 &&
+    Array.isArray(report.unmatched_requests) &&
+    report.unmatched_requests.length === 0;
+  const runtimeClean =
+    report.csp?.violation_count === 0 &&
+    report.csp?.console_csp_error_count === 0 &&
+    report.csp?.page_error_count === 0 &&
+    report.csp?.network_failure_count === 0 &&
+    Array.isArray(report.csp?.violations) &&
+    report.csp.violations.length === 0 &&
+    Array.isArray(report.csp?.console_csp_errors) &&
+    report.csp.console_csp_errors.length === 0 &&
+    Array.isArray(report.csp?.page_errors) &&
+    report.csp.page_errors.length === 0 &&
+    Array.isArray(report.csp?.network_failures) &&
+    report.csp.network_failures.length === 0;
+  const bindingValid =
+    report.status === 'pass' &&
+    report.test === 'test:fixture' &&
+    bindingFieldsPresent &&
+    runtimeBindingValid &&
+    selectionPassed &&
+    report.summary?.sha256sums_status === 'pass';
+  const measured = bindingValid && allCasesPassed && requestsClean && runtimeClean;
+  let reason = null;
+  if (!measured) {
+    reason =
+      runtimeBindingError ??
+      (report.status !== 'pass'
+        ? `fixture browser run status is ${String(report.status)}`
+        : !bindingFieldsPresent
+          ? 'fixture manifest binding fields are missing or inconsistent'
+          : !runtimeBindingValid
+            ? 'fixture report binding no longer matches the tracked OpenAPI/fixture artifact'
+            : !selectionPassed
+              ? 'fixture selection probes did not all pass'
+              : !allCasesPassed
+                ? 'one or more of the 12 fixture cases or assertions did not pass'
+                : !requestsClean
+                  ? 'fixture run recorded unmatched or missed requests'
+                  : 'fixture run recorded CSP, page, or network failures');
+  }
+  return {
+    present: true,
+    binding_valid: bindingValid,
+    all_cases_passed: allCasesPassed,
+    selection_passed: selectionPassed,
+    requests_clean: requestsClean,
+    runtime_clean: runtimeClean,
+    measured,
+    reason,
+    cases,
+    summary: report.summary ?? null,
+  };
+}
+
 const sizeReport = readJsonIfPresent(path.join(DIST_DIR, 'ui-size-report.json'));
 const cspReport = readJsonIfPresent(path.join(DIST_DIR, 'ui-csp-report.json'));
 const manifest = readJsonIfPresent(path.join(DIST_DIR, 'manifest.json'));
+const fixtureReport = readJsonIfPresent(path.join(DIST_DIR, 'ui-fixture-report.json'));
 
 if (sizeReport === null) {
   console.error('generate-acceptance-report: dist/ui-size-report.json is missing; run npm run check:size first');
@@ -290,6 +500,86 @@ const sourceAudit = sourceEndpointAudit();
 const bundleAudit = bundleEndpointAudit();
 const sha256Sums = verifySha256Sums();
 const externalScan = runExternalReferenceScan();
+const fixtureAudit = evaluateFixtureReport(fixtureReport);
+const fixtureMeasured = fixtureAudit.measured;
+const fixtureCaseResults = (fixtureAudit.cases ?? []).map((fixtureCase) => ({
+  case: fixtureCase.case,
+  passed: fixtureCase.passed === true,
+  assertions: fixtureCase.assertion_summary ?? null,
+  expected_failure: fixtureCase.expected_failure === true,
+  expected_failure_match: fixtureCase.expected_failure_match === true,
+  negative_condition: fixtureCase.negative_condition ?? null,
+  negative_condition_match: fixtureCase.negative_condition_match === true,
+  request_hits: fixtureCase.request_hits ?? 0,
+  request_misses: fixtureCase.request_misses ?? 0,
+  pages_visited: fixtureCase.pages_visited ?? [],
+}));
+const fixtureContractVersion =
+  manifest?.contract?.version ?? fixtureReport?.contract_version ?? null;
+const fixtureOpenApiSha256 =
+  manifest?.contract?.openapi_sha256 ?? fixtureReport?.openapi_sha256 ?? null;
+const fixtureEvidence = fixtureAudit.present
+  ? ['dist/ui-fixture-report.json']
+  : [];
+const fixturePendingReason = fixtureAudit.measured
+  ? null
+  : fixtureAudit.reason;
+const fixtureSection = {
+  status: fixtureMeasured ? 'measured' : 'pending',
+  measured: {
+    contract_version: fixtureContractVersion,
+    expected_naming: 'capture-gateway-ui-fixtures-<contract-version>-<head-sha>',
+    required_root_count: 12,
+    binding_validation: {
+      status: fixtureAudit.binding_valid ? 'pass' : 'fail',
+      verified_against_tracked_openapi: fixtureAudit.binding_valid,
+      manifest_binding: fixtureReport?.manifest_binding ?? null,
+    },
+    artifact_name: fixtureReport?.artifact_name ?? null,
+    content_sha256: fixtureReport?.fixture_sha256 ?? null,
+    manifest_sha256: fixtureReport?.manifest_sha256 ?? null,
+    sha256sums_sha256: fixtureReport?.sha256sums_sha256 ?? null,
+    sha256sums: fixtureReport?.sha256sums ?? null,
+    selection: fixtureReport?.selection
+      ? {
+          header: fixtureReport.selection.header,
+          query: fixtureReport.selection.query,
+          default: fixtureReport.selection.default,
+          probes_total: fixtureReport.selection.probes_total,
+          probes_passed: fixtureReport.selection.probes_passed,
+          probes_failed: fixtureReport.selection.probes_failed,
+        }
+      : null,
+    cases_total: fixtureCaseResults.length,
+    cases_passed: fixtureCaseResults.filter((item) => item.passed).length,
+    cases: fixtureCaseResults,
+    requests: {
+      hits: fixtureReport?.request_hits ?? 0,
+      misses: fixtureReport?.request_misses ?? 0,
+      unmatched: Array.isArray(fixtureReport?.unmatched_requests)
+        ? fixtureReport.unmatched_requests.length
+        : null,
+    },
+    csp_violations: fixtureReport?.csp?.violation_count ?? null,
+    console_csp_errors: fixtureReport?.csp?.console_csp_error_count ?? null,
+    page_errors: fixtureReport?.csp?.page_error_count ?? null,
+    network_failures: fixtureReport?.csp?.network_failure_count ?? null,
+    report_generated_at: fixtureReport?.generated_at ?? null,
+  },
+  pending_reason: fixturePendingReason,
+  pending_dependencies: fixtureMeasured
+    ? []
+    : [
+        'npm run test:fixture browser run with all 12 cases passing',
+        'fixture binding validation against the tracked OpenAPI document',
+      ],
+  evidence: [
+    ...fixtureEvidence,
+    'scripts/fixture-contract.mjs',
+    'tests/fixture-contract.test.mjs',
+    'scripts/test-fixture.mjs',
+  ],
+};
 
 const archiveFiles = existsSync(DIST_DIR)
   ? readdirSync(DIST_DIR).filter((name) => name.endsWith('.tar.zst')).sort()
@@ -378,17 +668,28 @@ const acceptanceItems = [
       page_coverage: {
         'P-1_overview': 'rendered from /v1/capture, /v1/metrics, /v1/feeds, /v1/recordings, /v1/config/* in unit tests',
         'P-2_capture': 'rendered from /v1/capture, /v1/capture/capabilities, /v1/config/applied, /v1/config/desired in unit tests',
-        'P-3_filters': 'read-only list from GET /v1/filters; tests assert GET-only and no mutation controls',
-        'P-4_recordings': 'read-only list from GET /v1/recordings; upload columns removed and no mutation controls',
-        'P-5_feeds': 'rendered from GET /v1/feeds in unit tests',
+        'P-3_filters': 'list GET /v1/filters, detail GET /v1/filters/{filter_id}, edit PUT /v1/filters/{filter_id} with revision precondition in unit tests',
+        'P-4_recordings': 'list GET /v1/recordings, detail GET /v1/recordings/{recording_id}, start POST /v1/recordings, stop POST /v1/recordings/{recording_id}/stop and download ticket/artifact flow in unit tests',
+        'P-5_feeds': 'rendered from GET /v1/feeds with POST /v1/feeds/{feed_id}/restart in unit tests',
         'P-6_metrics': 'rendered from GET /v1/metrics in unit tests',
+        'P-7_logs': 'bounded diagnostic logs from GET /v1/logs with cursor filters in unit tests',
       },
       data_source: 'all pages render API payloads; stubApi returns 404 for unexpected paths',
       business_write_call_count: sourceAudit.business_write_call_count,
-      read_only_endpoints: REAL_ENDPOINTS,
+      contract_write_endpoints: WRITE_ENDPOINT_SPECS,
+      read_endpoints: READ_ENDPOINTS,
+      fixture_browser_cases: fixtureMeasured
+        ? {
+            source: 'dist/ui-fixture-report.json',
+            cases_total: fixtureCaseResults.length,
+            cases_passed: fixtureCaseResults.filter((item) => item.passed).length,
+            pages: ['overview', 'capture', 'filters', 'recordings', 'feeds', 'metrics', 'logs'],
+          }
+        : null,
     },
-    pending_reason:
-      'Tester/browser functional acceptance against the part-B fixture artifact is pending; unit/integration coverage is measured in this run',
+    pending_reason: fixtureMeasured
+      ? 'Part-B 12-case contract fixture browser run is measured in 7.1.6; independent Tester functional acceptance and frontend/QA/PM visual walkthrough remain pending'
+      : 'Independent Tester functional acceptance and frontend/QA/PM visual walkthrough remain pending; see 7.1.6 for fixture browser status',
     evidence: [
       'src/pages/OverviewPage.test.tsx',
       'src/pages/CapturePage.test.tsx',
@@ -396,6 +697,7 @@ const acceptanceItems = [
       'src/pages/RecordingsPage.test.tsx',
       'src/pages/FeedsPage.test.tsx',
       'src/pages/MetricsPage.test.tsx',
+      ...(fixtureMeasured ? fixtureEvidence : []),
     ],
   },
   {
@@ -421,9 +723,30 @@ const acceptanceItems = [
           '403 keeps session and does not redirect to login',
         ],
       },
+      fixture_browser_cases: fixtureMeasured
+        ? {
+            source: 'dist/ui-fixture-report.json',
+            zero: 'ZERO case asserts observed zero is 0, distinct from 未知/empty',
+            null_selected: 'NULL_SELECTED case asserts null renders 未知',
+            states: [
+              'STATE_SERVICE_DEGRADED',
+              'STATE_UPLOAD_RETRY',
+              'STATE_RESOURCE_WATERMARK',
+              'STATE_STALE_OFFLINE',
+              'GAPS',
+              'EMPTY',
+              'AUTH_401',
+              'SERVER_5XX',
+              'V03_MISSING',
+            ],
+            cases_total: fixtureCaseResults.length,
+            cases_passed: fixtureCaseResults.filter((item) => item.passed).length,
+          }
+        : null,
     },
-    pending_reason:
-      'Part-B 12-root fixture browser/visual evidence is pending; unit positive/negative cases are measured in this run',
+    pending_reason: fixtureMeasured
+      ? 'Part-B 12-case contract fixture browser run is measured in 7.1.6; independent Tester state/evidence acceptance and visual walkthrough remain pending'
+      : 'Independent Tester state/evidence acceptance and visual walkthrough remain pending; see 7.1.6 for fixture browser status',
     evidence: [
       'src/pages/OverviewPage.test.tsx',
       'src/pages/FiltersPage.test.tsx',
@@ -431,6 +754,7 @@ const acceptanceItems = [
       'src/pages/RecordingsPage.test.tsx',
       'src/components/QueryStatus.test.tsx',
       'src/components/DataTable.test.tsx',
+      ...(fixtureMeasured ? fixtureEvidence : []),
     ],
   },
   {
@@ -453,27 +777,28 @@ const acceptanceItems = [
       refetch_interval_in_background: false,
       visibility_refresh_once: true,
       stale_preserves_last_data: true,
+      fixture_browser_evidence: fixtureMeasured
+        ? 'SERVER_5XX case observes 503 retry behavior with 服务不可用 and request_id while retaining the previous snapshot'
+        : null,
     },
-    pending_reason:
-      'Browser network timeline for 60-second polling, hidden/visible transitions and backoff is part-B fixture/Tester evidence',
-    evidence: ['src/polling.test.ts', 'src/pages/FiltersPage.test.tsx', 'src/pages/RecordingsPage.test.tsx'],
+    pending_reason: fixtureMeasured
+      ? 'Part-B fixture browser run measured 503 retry/error behavior in 7.1.6; independent Tester 60-second polling timeline, hidden/visible transitions and visual walkthrough remain pending'
+      : 'Independent Tester 60-second polling timeline, hidden/visible transitions and visual walkthrough remain pending; see 7.1.6 for fixture browser status',
+    evidence: [
+      'src/polling.test.ts',
+      'src/pages/FiltersPage.test.tsx',
+      'src/pages/RecordingsPage.test.tsx',
+      ...(fixtureMeasured ? fixtureEvidence : []),
+    ],
   },
   {
     id: '7.1.6',
     name: 'fixture',
-    status: 'pending',
-    measured: {
-      contract_version: manifest?.contract?.version ?? '0.3.4',
-      expected_naming: 'capture-gateway-ui-fixtures-<contract-version>-<head-sha>',
-      required_root_count: 12,
-    },
-    pending_reason:
-      'Part-B fixture artifact dependency (post-20:00) has not been delivered; the 12 root fixtures cannot be executed in part A',
-    pending_dependencies: [
-      'capture-gateway-ui-fixtures-<contract-version>-<head-sha> artifact',
-      'fixture manifest/SHA256SUMS binding and 12-root switchability',
-    ],
-    evidence: [],
+    status: fixtureMeasured ? 'measured' : 'pending',
+    measured: fixtureSection.measured,
+    pending_reason: fixtureSection.pending_reason,
+    pending_dependencies: fixtureSection.pending_dependencies,
+    evidence: fixtureSection.evidence,
   },
   {
     id: '7.1.7',
@@ -491,15 +816,25 @@ const acceptanceItems = [
         'src/auth/returnTo.test.ts',
         'src/components/QueryStatus.test.tsx',
       ],
+      fixture_browser_cases: fixtureMeasured
+        ? fixtureCaseResults.filter((item) =>
+            ['AUTH_401', 'SERVER_5XX'].includes(item.case),
+          )
+        : null,
     },
     pending_reason:
-      'Server/TLS transport acceptance (Secure+HttpOnly+SameSite=Strict cookie, non-loopback HTTPS/TLS>=1.2, idle/absolute clock boundaries) requires the server/whole-machine dependency in part B',
+      'Server/TLS transport acceptance (Secure+HttpOnly+SameSite=Strict cookie, non-loopback HTTPS/TLS>=1.2, idle/absolute clock boundaries) requires the server/whole-machine TLS/session deployment dependency',
     pending_dependencies: [
       'capture-gateway TLS termination and session cookie verification',
       'controlled clock for idle 30 min / absolute 8 h boundaries',
-      'AUTH_401/SERVER_5XX fixture runtime',
+      ...(fixtureMeasured ? [] : ['AUTH_401/SERVER_5XX fixture runtime']),
     ],
-    evidence: ['src/api/client.test.ts', 'src/auth/session.test.ts', 'src/auth/returnTo.test.ts'],
+    evidence: [
+      'src/api/client.test.ts',
+      'src/auth/session.test.ts',
+      'src/auth/returnTo.test.ts',
+      ...(fixtureMeasured ? fixtureEvidence : []),
+    ],
   },
   {
     id: '7.1.8',
@@ -511,9 +846,18 @@ const acceptanceItems = [
       csp_console_errors: cspConsoleErrors,
       csp_policy: cspReport.policy,
       bundle_endpoint_audit: bundleAudit,
+      fixture_csp_violations: fixtureReport?.csp?.violation_count ?? null,
+      fixture_unmatched_requests: Array.isArray(fixtureReport?.unmatched_requests)
+        ? fixtureReport.unmatched_requests.length
+        : null,
     },
     pending_reason: null,
-    evidence: ['dist/ui-csp-report.json', 'scripts/check-scan.mjs', 'scripts/check-csp-strings.mjs'],
+    evidence: [
+      'dist/ui-csp-report.json',
+      'scripts/check-scan.mjs',
+      'scripts/check-csp-strings.mjs',
+      ...(fixtureMeasured ? fixtureEvidence : []),
+    ],
   },
   {
     id: '7.1.9',
@@ -525,7 +869,7 @@ const acceptanceItems = [
       bundle_endpoint_count: bundleAudit.endpoint_count,
     },
     pending_reason:
-      'RSS/CPU budget must be measured on the 16C/32 GiB/200 GiB deployment baseline by owner/Tester; not measured in part A and not measured on 8C/16G',
+      'RSS/CPU budget must be measured on the 16C/32 GiB/200 GiB deployment baseline by owner/Tester; not measured in this frontend run and not measured on 8C/16G',
     pending_dependencies: [
       '16C/32 GiB/200 GiB baseline deployment',
       'probe /ui/ same-process deployment measurement',
@@ -541,11 +885,37 @@ const acceptanceItems = [
       unit_tests: unitTests,
       csp_assertions: cspAssertions,
       csp_report_generated_at: cspReport.generated_at ?? null,
+      fixture_browser_run: fixtureReport === null
+        ? null
+        : {
+            report_file: 'dist/ui-fixture-report.json',
+            generated_at: fixtureReport.generated_at ?? null,
+            status: fixtureReport.status ?? null,
+            binding_valid: fixtureAudit.binding_valid,
+            all_cases_passed: fixtureAudit.all_cases_passed,
+            selection_probes_passed: fixtureReport.selection?.probes_passed ?? null,
+            selection_probes_total: fixtureReport.selection?.probes_total ?? null,
+            expected_failure_probes_passed:
+              fixtureReport.summary?.expected_failure_probes_passed ?? null,
+            expected_failure_probes_total:
+              fixtureReport.summary?.expected_failure_probes_total ?? null,
+            assertions_passed: fixtureReport.summary?.assertions_passed ?? null,
+            assertions_total: fixtureReport.summary?.assertions_total ?? null,
+            request_hits: fixtureReport.request_hits ?? null,
+            request_misses: fixtureReport.request_misses ?? null,
+            unmatched_requests: Array.isArray(fixtureReport.unmatched_requests)
+              ? fixtureReport.unmatched_requests.length
+              : null,
+          },
     },
     pending_reason:
-      'Tester functional/state/empty/degraded acceptance and frontend/QA/PM visual walkthrough are pending the part-B fixture/runtime environment',
+      'Independent Tester functional/state/empty/degraded acceptance and frontend/QA/PM visual walkthrough remain pending',
     pending_dependencies: ['Tester acceptance matrix execution', 'visual walkthrough'],
-    evidence: ['vitest JSON report (measured during acceptance report generation)', 'dist/ui-csp-report.json'],
+    evidence: [
+      'vitest JSON report (measured during acceptance report generation)',
+      'dist/ui-csp-report.json',
+      'dist/ui-fixture-report.json',
+    ],
   },
   {
     id: '7.1.11',
@@ -553,7 +923,7 @@ const acceptanceItems = [
     status: 'partial',
     measured: {
       conclusion:
-        'P1 pages map to the 8 real read-only endpoints plus the 2 session endpoints; dead endpoints are not called; unimplemented capabilities render as 能力不可用.',
+        'P1 pages map to the frozen contract read endpoints plus the shipped feed restart, filter edit, recording lifecycle/download and session endpoints; /v1/ui/overview is not routed and not called, GET /v1/feeds/{feed_id} is not consumed by the P1 pages, and unimplemented capabilities render as 能力不可用.',
       source_endpoint_audit: sourceAudit,
       bundle_endpoint_audit: bundleAudit,
       field_mapping_gaps: [
@@ -564,21 +934,27 @@ const acceptanceItems = [
             'OpenAPI defines the aggregate endpoint, but the gateway does not route it; P-1 overview falls back to parallel reads of capture/metrics/feeds/recordings/config endpoints.',
         },
         {
+          item: 'GET /v1/feeds/{feed_id}',
+          status: 'contract-route-not-consumed-by-ui',
+          detail:
+            'The gateway routes the feed detail endpoint, but the P1 Feeds page uses the list endpoint plus POST /v1/feeds/{feed_id}/restart.',
+        },
+        {
           item: 'session item 110',
           status: 'pending-dependency',
           detail:
-            'Server-side session/CSRF item 110 dependency remains outside part A; UI consumes the frozen /v1/ui/session and /v1/ui/session/renew shapes and keeps the CSRF token in memory only.',
+            'Server-side session/CSRF item 110 dependency remains outside the frontend scope; UI consumes the frozen /v1/ui/session and /v1/ui/session/renew shapes and keeps the CSRF token in memory only.',
         },
         {
           item: 'contract drift item 143',
           status: 'pending-cleanup',
           detail:
-            'Generated OpenAPI types still drift for FilterStatus.last_error/apply_state/interface/rules and RecordingStatus upload/artifact; runtime overrides remain in src/api/types.ts and no generated OpenAPI files were hand-edited.',
+            'Generated OpenAPI types still differ from runtime serialization for FilterStatus.last_error/apply_state/interface/rules and RecordingStatus upload/artifact; runtime overrides remain in src/api/types.ts and no generated OpenAPI files were hand-edited.',
         },
       ],
     },
     pending_reason:
-      'item 143 contract drift cleanup and session item 110 remain pending external items; field-mapping conclusion and gaps are recorded here',
+      'item 143 contract drift cleanup and session item 110 remain pending external items; field-mapping conclusion and reconciled endpoint audit are recorded here',
     pending_dependencies: ['item 110 session dependency', 'item 143 OpenAPI alignment cleanup'],
     evidence: ['src/api/types.ts', 'src/api/openapi.d.ts', 'dist/ui-acceptance-report.json'],
   },
@@ -590,16 +966,25 @@ const report = {
   report_name: 'ui-acceptance-report.json',
   contract: {
     name: 'capture-gateway-interface',
-    version: manifest?.contract?.version ?? '0.3.4',
-    openapi_sha256: manifest?.contract?.openapi_sha256 ?? null,
+    version: fixtureContractVersion,
+    openapi_sha256: fixtureOpenApiSha256,
   },
   artifact_context: artifactSection,
   endpoint_audit: {
-    expected_endpoints: EXPECTED_ENDPOINTS,
-    real_read_only_endpoints: REAL_ENDPOINTS,
+    expected_endpoints: ENDPOINT_LITERALS,
+    real_read_only_endpoints: READ_ENDPOINTS,
+    write_endpoints: WRITE_ENDPOINT_SPECS,
     session_endpoints: SESSION_ENDPOINTS,
+    session_endpoint_specs: SESSION_ENDPOINT_SPECS,
     dead_endpoint_literals: DEAD_ENDPOINT_LITERALS.map(([id, literal]) => ({ id, literal })),
     dead_endpoint_specs: DEAD_ENDPOINT_SPECS,
+    endpoint_specs: CONTRACT_ENDPOINT_SPECS,
+    contract_without_route: CONTRACT_ENDPOINT_SPECS.filter(
+      (spec) => spec.status === 'contract-without-route',
+    ),
+    not_consumed_by_ui: CONTRACT_ENDPOINT_SPECS.filter(
+      (spec) => spec.status === 'contract-route-not-consumed-by-ui',
+    ),
     source: sourceAudit,
     bundle: bundleAudit,
   },
