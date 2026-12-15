@@ -96,19 +96,35 @@ export {
 
 	type Txn: record {
 		ts: time;
+		trans_depth: count &default=0;
 		method: string &optional;
 		host: string &optional;
 		uri: string &optional;
+		uri_path: string &optional;
 		req_version: string &optional;
 		reply_version: string &optional;
 		status_code: count &optional;
+		status_msg: string &optional;
 		req_headers: vector of HeaderOut;
 		resp_headers: vector of HeaderOut;
+		req_header_names: vector of string;
+		resp_header_names: vector of string;
+		user_agent: string &optional;
+		referrer: string &optional;
+		server: string &optional;
+		req_content_types: vector of string;
+		resp_content_types: vector of string;
+		query_names: vector of string;
+		request_body_len: count &optional;
+		response_body_len: count &optional;
 		auth_scheme: string &optional;
 		auth_username: string &optional;
 		auth_realm: string &optional;
 		auth_session_id: string &optional;
+		auth_present: bool &default=F;
+		auth_length: count &optional;
 		cookie_names: vector of string;
+		set_cookie_names: vector of string;
 		req_block: count;
 		resp_blocks: vector of count;
 		last_response_interim: bool;
@@ -150,7 +166,13 @@ function new_txn(): Txn
 	return Txn($ts=network_time(),
 	           $req_headers=vector(),
 	           $resp_headers=vector(),
+	           $req_header_names=vector(),
+	           $resp_header_names=vector(),
+	           $req_content_types=vector(),
+	           $resp_content_types=vector(),
+	           $query_names=vector(),
 	           $cookie_names=vector(),
+	           $set_cookie_names=vector(),
 	           $req_block=0,
 	           $resp_blocks=vector(),
 	           $last_response_interim=F,
@@ -237,6 +259,87 @@ function strip_ws(s: string): string
 function json_str(s: string): string
 	{
 	return to_json(s);
+	}
+
+function json_string_array(parts: vector of string): string
+	{
+	local out = "[";
+	for ( i in parts )
+		{
+		if ( i > 0 )
+			out = cat(out, ",");
+		out = cat(out, json_str(parts[i]));
+		}
+	return cat(out, "]");
+	}
+
+function append_unique_string(parts: vector of string, value: string): vector of string
+	{
+	for ( i in parts )
+		if ( parts[i] == value )
+			return parts;
+	parts += value;
+	return parts;
+	}
+
+function bounded_field(s: string): string
+	{
+	local out = escape_string(s);
+	if ( |out| > max_header_value_bytes )
+		out = sub_bytes(out, 1, max_header_value_bytes as int);
+	return out;
+	}
+
+function parse_query_names(uri: string): vector of string
+	{
+	local names: vector of string = vector();
+	local q = strstr(uri, "?");
+	if ( q == 0 )
+		return names;
+	local query = sub_bytes(uri, q + 1, |uri| - q);
+	local hash = strstr(query, "#");
+	if ( hash > 0 )
+		query = sub_bytes(query, 1, hash - 1);
+	local parts = split_string(query, /[&;]/);
+	for ( i in parts )
+		{
+		local pair = parts[i];
+		if ( pair == "" )
+			next;
+		local eq = strstr(pair, "=");
+		local name = eq > 0 ? sub_bytes(pair, 1, eq - 1) : pair;
+		if ( name == "" )
+			next;
+		names = append_unique_string(names, bounded_field(name));
+		}
+	return names;
+	}
+
+function strip_uri_query_and_userinfo(uri: string): string
+	{
+	local out = uri;
+	local q = strstr(out, "?");
+	if ( q > 0 )
+		out = sub_bytes(out, 1, q - 1);
+	local hash = strstr(out, "#");
+	if ( hash > 0 )
+		out = sub_bytes(out, 1, hash - 1);
+	local scheme = strstr(out, "://");
+	if ( scheme > 0 )
+		{
+		local after = scheme + 3;
+		if ( after <= |out| )
+			{
+			local remainder = sub_bytes(out, after, |out| - after + 1);
+			local at = strstr(remainder, "@");
+			local slash = strstr(remainder, "/");
+			if ( at > 0 && (slash == 0 || at < slash) )
+				out = sub_bytes(out, after, |out| - after + 1 - at);
+			}
+		}
+	if ( out == "" )
+		return "/";
+	return out;
 	}
 
 function json_nullable(s: string, present: bool): string
@@ -448,8 +551,39 @@ function build_record_json(c: connection, depth: count, t: Txn): string
 		out = cat(out, ",\"uri\":", json_str(t$uri));
 	if ( t?$status_code )
 		out = cat(out, ",\"status_code\":", t$status_code);
-	out = cat(out, ",\"http\":{\"version\":", json_str(version),
-	          ",\"request_headers\":", headers_json(t$req_headers),
+	out = cat(out, ",\"http\":{\"version\":", json_str(version));
+	if ( t$trans_depth > 0 )
+		out = cat(out, ",\"trans_depth\":", t$trans_depth);
+	if ( t?$uri_path )
+		out = cat(out, ",\"uri_path\":", json_str(t$uri_path));
+	if ( t?$status_msg )
+		out = cat(out, ",\"status_msg\":", json_str(t$status_msg));
+	if ( t?$user_agent )
+		out = cat(out, ",\"user_agent\":", json_str(t$user_agent));
+	if ( t?$referrer )
+		out = cat(out, ",\"referrer\":", json_str(t$referrer));
+	if ( t?$server )
+		out = cat(out, ",\"server\":", json_str(t$server));
+	if ( t?$request_body_len )
+		out = cat(out, ",\"request_body_len\":", t$request_body_len);
+	if ( t?$response_body_len )
+		out = cat(out, ",\"response_body_len\":", t$response_body_len);
+	if ( |t$req_content_types| > 0 )
+		out = cat(out, ",\"orig_mime_types\":", json_string_array(t$req_content_types));
+	if ( |t$resp_content_types| > 0 )
+		out = cat(out, ",\"resp_mime_types\":", json_string_array(t$resp_content_types));
+	if ( |t$query_names| > 0 )
+		out = cat(out, ",\"query_names\":", json_string_array(t$query_names));
+	if ( |t$req_header_names| > 0 )
+		out = cat(out, ",\"request_header_names\":", json_string_array(t$req_header_names));
+	if ( |t$resp_header_names| > 0 )
+		out = cat(out, ",\"response_header_names\":", json_string_array(t$resp_header_names));
+	if ( |t$set_cookie_names| > 0 )
+		out = cat(out, ",\"set_cookie_names\":", json_string_array(t$set_cookie_names));
+	out = cat(out, ",\"auth_present\":", t$auth_present ? "true" : "false");
+	if ( t?$auth_length )
+		out = cat(out, ",\"auth_length\":", t$auth_length);
+	out = cat(out, ",\"request_headers\":", headers_json(t$req_headers),
 	          ",\"response_headers\":", headers_json(t$resp_headers),
 	          ",\"auth\":", auth_json(t),
 	          ",\"raw_ref\":", raw_ref, "}}");
@@ -528,6 +662,25 @@ function parse_realm(value: string, t: Txn): Txn
 	return t;
 	}
 
+function parse_set_cookie_names(value: string, t: Txn): Txn
+	{
+	local parts = split_string(value, /;/);
+	if ( |parts| == 0 )
+		return t;
+	local pair = strip_ws(parts[0]);
+	local eq = strstr(pair, "=");
+	local name = eq > 0 ? strip_ws(sub_bytes(pair, 1, eq - 1)) : pair;
+	if ( name != "" && ! ( /[=;,\t ]/ in name ) )
+		{
+		local seen: set[string] = set();
+		for ( n in t$set_cookie_names )
+			add seen[t$set_cookie_names[n]];
+		if ( name !in seen )
+			t$set_cookie_names += name;
+		}
+	return t;
+	}
+
 function parse_cookie_names(value: string, t: Txn): Txn
 	{
 	local seen: set[string] = set();
@@ -581,10 +734,14 @@ event http_request(c: connection, method: string, original_URI: string,
 	local depth = st$req_next;
 	local t = new_txn();
 	t$ts = network_time();
+	t$trans_depth = depth;
 	t$req_block = depth;
 	t$method = escape_string(method);
 	t$contains_credentials = uri_contains_credentials(unescaped_URI);
 	t$uri = escape_string(sanitize_uri(unescaped_URI));
+	local sanitized = sanitize_uri(unescaped_URI);
+	t$uri_path = escape_string(strip_uri_query_and_userinfo(sanitized));
+	t$query_names = parse_query_names(unescaped_URI);
 	t$req_version = version;
 	st$txns[depth] = t;
 	c$xbits_http_structured_state = st;
@@ -618,6 +775,7 @@ event http_reply(c: connection, version: string, code: count, reason: string) &p
 		{
 		t$last_response_interim = F;
 		t$status_code = code;
+		t$status_msg = bounded_field(reason);
 		t$reply_version = version;
 		t$resp_headers = vector();
 		}
@@ -675,6 +833,10 @@ event http_all_headers(c: connection, is_orig: bool, hlist: mime_header_list) &p
 		local h = hlist[keys[idx]];
 		local original = h$original_name;
 		local upper = norm_header(original);
+		if ( is_orig )
+			t$req_header_names = append_unique_string(t$req_header_names, bounded_field(original));
+		else
+			t$resp_header_names = append_unique_string(t$resp_header_names, bounded_field(original));
 		if ( upper in credential_headers )
 			{
 			t$contains_credentials = T;
@@ -684,16 +846,36 @@ event http_all_headers(c: connection, is_orig: bool, hlist: mime_header_list) &p
 			if ( is_orig && (upper == "AUTHORIZATION" ||
 			                 upper == "PROXY-AUTHORIZATION" ||
 			                 upper == "X-AUTHORIZATION") )
+				{
+				t$auth_present = T;
+				t$auth_length = |h$value|;
 				t = parse_auth_scheme(h$value, t);
+				}
 			else if ( !is_orig && (upper == "WWW-AUTHENTICATE" ||
 			                       upper == "PROXY-AUTHENTICATE") )
 				t = parse_realm(h$value, t);
 			else if ( is_orig && upper == "COOKIE" )
 				t = parse_cookie_names(h$value, t);
+			else if ( !is_orig && upper == "SET-COOKIE" )
+				t = parse_set_cookie_names(h$value, t);
 			next;
 			}
 		if ( is_orig && upper == "HOST" && !t?$host )
 			t$host = escape_string(h$value);
+		if ( is_orig && upper == "USER-AGENT" && !t?$user_agent )
+			t$user_agent = bounded_field(h$value);
+		if ( is_orig && upper == "REFERER" && !t?$referrer )
+			t$referrer = bounded_field(h$value);
+		if ( !is_orig && upper == "SERVER" && !t?$server )
+			t$server = bounded_field(h$value);
+		if ( upper == "CONTENT-TYPE" )
+			{
+			local ct = bounded_field(h$value);
+			if ( is_orig )
+				t$req_content_types = append_unique_string(t$req_content_types, ct);
+			else
+				t$resp_content_types = append_unique_string(t$resp_content_types, ct);
+			}
 		headers += header_entry(original, h$value);
 		}
 	if ( is_orig )
@@ -706,10 +888,22 @@ event http_all_headers(c: connection, is_orig: bool, hlist: mime_header_list) &p
 
 event http_message_done(c: connection, is_orig: bool, stat: http_message_stat) &priority=-5
 	{
-	if ( is_orig || !c?$xbits_http_structured_state )
+	if ( !c?$xbits_http_structured_state )
 		return;
 	local st = c$xbits_http_structured_state;
-	local depth = st$resp_next == 0 ? 1 : st$resp_next;
+	local depth = is_orig ? st$req_next : (st$resp_next == 0 ? 1 : st$resp_next);
+	if ( depth in st$txns )
+		{
+		local recorded = st$txns[depth];
+		if ( is_orig )
+			recorded$request_body_len = stat$body_length;
+		else
+			recorded$response_body_len = stat$body_length;
+		st$txns[depth] = recorded;
+		c$xbits_http_structured_state = st;
+		}
+	if ( is_orig )
+		return;
 	if ( depth !in st$txns )
 		return;
 	local t = st$txns[depth];

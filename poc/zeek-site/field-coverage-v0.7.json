@@ -1,0 +1,307 @@
+{
+  "schema": "xbits.zeek-field-coverage/v0.7",
+  "version": "0.7.0-batch1-v07-zeek-fields",
+  "status": "implementation_candidate_pending_image_rebuild",
+  "sources": {
+    "z2_z8_contract_delta_v0.7": "local-docs/research/item105-v0.7-impl-acceptance-pack-v1/z2-z8-contract-delta-v0.7.md",
+    "zeek_902_delivery_requirements_v0.7": "local-docs/research/item105-v0.7-impl-acceptance-pack-v1/zeek-902-delivery-requirements-v0.7.json",
+    "db_tls_field_spec_v0.1": "local-docs/research/db-tls-field-spec-v0.1.md",
+    "protocol_scope_v1": "local-docs/research/item105-v0.7-dataplane/protocol-scope-v1.json",
+    "frozen_contract_bundle": "tests/fixtures/item63-contracts-v0.6.1.tar.gz"
+  },
+  "no_redone_pr59_fields": true,
+  "active_reason_codes_only": true,
+  "retired_reason_codes_forbidden": [
+    "R_HEADER_REDACTION_FAILED",
+    "R_FILE_CONTENT_DECISION_PENDING"
+  ],
+  "logs": {
+    "conn": {
+      "engine_log": "conn",
+      "pr59_existing_fields": [
+        "conn.ts",
+        "conn.uid",
+        "conn.id_orig_h",
+        "conn.id_orig_p",
+        "conn.id_resp_h",
+        "conn.id_resp_p",
+        "conn.proto",
+        "conn.service",
+        "conn.duration",
+        "conn.orig_bytes",
+        "conn.resp_bytes",
+        "conn.conn_state",
+        "conn.missed_bytes",
+        "conn.history",
+        "conn.orig_pkts",
+        "conn.resp_pkts",
+        "conn.community_id"
+      ],
+      "missing_before": [],
+      "added_fields": [],
+      "four_state_and_reason_policy": "existing mapping preserved; missing/unavailable stays not_observed with active reason",
+      "notes": "Upstream Zeek 9.0.2 conn.log already exposes all 17 scope fields; no PR #59 field was redone."
+    },
+    "http": {
+      "engine_log": "xbits_http_structured -> meta (default http log removed)",
+      "pr59_existing_fields": [
+        "http.method",
+        "http.host",
+        "http.uri",
+        "http.status_code",
+        "http.user_agent"
+      ],
+      "missing_before": [
+        "http.uri_path",
+        "http.version",
+        "http.trans_depth",
+        "http.referrer",
+        "http.request_body_len",
+        "http.orig_mime_types",
+        "http.query.names",
+        "http.auth.scheme",
+        "http.auth.present",
+        "http.auth.length",
+        "http.auth.realm",
+        "http.username",
+        "http.session_id",
+        "http.cookie.names",
+        "http.body.request.sha256",
+        "http.body.request.size",
+        "http.body.request.content_type",
+        "http.body.request.wire_sha256",
+        "http.body.request.wire_size",
+        "http.body.request.truncated",
+        "http.body.request.encoding",
+        "http.body.request.upload_state",
+        "http.body.response.sha256",
+        "http.body.response.size",
+        "http.body.response.content_type",
+        "http.body.response.wire_sha256",
+        "http.body.response.wire_size",
+        "http.body.response.truncated",
+        "http.body.response.encoding",
+        "http.body.response.upload_state",
+        "http.status_msg",
+        "http.response_body_len",
+        "http.resp_mime_types",
+        "http.server",
+        "http.www_authenticate",
+        "http.set_cookie.names",
+        "http.header.names.request",
+        "http.header.names.response"
+      ],
+      "added_fields": [
+        "http.uri_path",
+        "http.version",
+        "http.trans_depth",
+        "http.referrer",
+        "http.request_body_len",
+        "http.orig_mime_types",
+        "http.query.names",
+        "http.auth.scheme",
+        "http.auth.present",
+        "http.auth.length",
+        "http.auth.realm",
+        "http.username",
+        "http.session_id",
+        "http.cookie.names",
+        "http.body.request.sha256",
+        "http.body.request.size",
+        "http.body.request.content_type",
+        "http.body.request.wire_sha256",
+        "http.body.request.wire_size",
+        "http.body.request.truncated",
+        "http.body.request.encoding",
+        "http.body.request.upload_state",
+        "http.body.response.sha256",
+        "http.body.response.size",
+        "http.body.response.content_type",
+        "http.body.response.wire_sha256",
+        "http.body.response.wire_size",
+        "http.body.response.truncated",
+        "http.body.response.encoding",
+        "http.body.response.upload_state",
+        "http.status_msg",
+        "http.response_body_len",
+        "http.resp_mime_types",
+        "http.server",
+        "http.www_authenticate",
+        "http.set_cookie.names",
+        "http.header.names.request",
+        "http.header.names.response"
+      ],
+      "body_and_sensitive_missing_policy": "http.body.* and http.www_authenticate are not_observed with active R_DERIVED_UNAVAILABLE (never fabricate values; credential header values stay excluded from structured meta)",
+      "other_missing_policy": "empty observed arrays are absent+R_FIELD_STRUCTURALLY_ABSENT; missing required request/response fields are not_observed with active reason",
+      "notes": "PR #59 structured header/auth/raw_ref shape, credential exclusion, session_id always null and RawHttpTap raw_ref constraints preserved; only additive non-secret fields added."
+    },
+    "tls": {
+      "engine_log": "ssl + x509",
+      "pr59_existing_fields": [
+        "tls.sni",
+        "tls.version",
+        "tls.cipher",
+        "tls.next_protocol",
+        "tls.established",
+        "tls.resumed",
+        "tls.cert.subject",
+        "tls.cert.issuer",
+        "tls.cert.not_before",
+        "tls.cert.not_after",
+        "tls.cert.fingerprint_sha256",
+        "tls.cert.is_ca",
+        "tls.san.dns",
+        "tls.san.ip",
+        "tls.san.uri",
+        "tls.san.email",
+        "tls.san.other_fields"
+      ],
+      "missing_before": [
+        "TLS1.3 blind-spot state/reason for certificate/SAN and encrypted ALPN"
+      ],
+      "added_fields": [
+        "tls.cert.* TLS1.3 not_observed+R_ENCRYPTED_CONTENT",
+        "tls.san.* TLS1.3 not_observed+R_ENCRYPTED_CONTENT",
+        "tls.next_protocol TLS1.3 not_observed+R_ENCRYPTED_CONTENT"
+      ],
+      "four_state_and_reason_policy": "TLS 1.3 never guesses certificate/SAN/EncryptedExtensions values; TLS<=1.2 present values from x509 remain authoritative",
+      "notes": "TLS certificate fields remain Zeek-authoritative; JA3/JA4 remain refused from Zeek (Suricata-owned)."
+    },
+    "dns": {
+      "engine_log": "dns",
+      "pr59_existing_fields": [
+        "dns.query",
+        "dns.qtype_name",
+        "dns.rcode_name",
+        "dns.answers"
+      ],
+      "missing_before": [
+        "fail-closed unknown qtype_name/rcode_name enum handling"
+      ],
+      "added_fields": [
+        "R_FIELD_ENUM_UNKNOWN fail-closed for unknown qtype_name/rcode_name",
+        "missing enum/required field not_observed+R_MALFORMED_RECORD"
+      ],
+      "four_state_and_reason_policy": "empty observed answers = absent+R_FIELD_STRUCTURALLY_ABSENT; unknown enum short names never guessed",
+      "notes": "No PR #59 field renamed or removed."
+    },
+    "smb": {
+      "engine_log": "smb_mapping + smb_files",
+      "pr59_existing_fields": [
+        "smb.path",
+        "smb.service",
+        "smb.native_file_system",
+        "smb.share_type",
+        "smb.action",
+        "smb.name",
+        "smb.size",
+        "smb.fuid",
+        "smb.username",
+        "smb_domain",
+        "smb_user",
+        "smb.status",
+        "smb.status_class"
+      ],
+      "missing_before": [
+        "smb.mapping.path",
+        "smb.file.path",
+        "enum fail-closed for smb.action"
+      ],
+      "added_fields": [
+        "smb.action unknown enum not_observed+R_FIELD_ENUM_UNKNOWN"
+      ],
+      "pending_main_coder_registration": [
+        {
+          "field": "smb.mapping.path",
+          "scope_engine_source": "smb_mapping.path",
+          "reason": "frozen v0.6.1 field registry pattern ^smb\\.[a-z][a-z0-9_]*$ is single-segment and rejects nested smb.mapping.path; PR #59 delivered smb.path is retained; needs coordinator/main-coder decision before renaming or registering nested alias"
+        },
+        {
+          "field": "smb.file.path",
+          "scope_engine_source": "smb_files.path",
+          "reason": "same frozen registry single-segment limitation; existing smb.path retained"
+        }
+      ],
+      "four_state_and_reason_policy": "unknown SMB status/action fail-closed; no success default",
+      "notes": "PR #59 SMB identity/status mapping not redone."
+    },
+    "capture_loss": {
+      "engine_log": "capture_loss",
+      "pr59_existing_fields": [
+        "capture_loss evaluation buckets in src/xbits_ntm/zeek/capture_loss.py"
+      ],
+      "missing_before": [
+        "engine notice-free capture_loss log script",
+        "capture_loss.peer",
+        "capture_loss.ts",
+        "capture_loss.loss",
+        "capture_loss.intervals",
+        "capture_loss.gaps"
+      ],
+      "added_fields": [
+        "capture_loss.peer",
+        "capture_loss.ts",
+        "capture_loss.loss",
+        "capture_loss.intervals",
+        "capture_loss.gaps"
+      ],
+      "four_state_and_reason_policy": "missing ts/gaps/peer not_observed+R_MALFORMED_RECORD; missing loss/intervals not_observed+R_DERIVED_UNAVAILABLE; aggregation keeps (peer,interval) buckets with rowwise+weighted reconciliation",
+      "notes": "Upstream policy/misc/capture-loss.zeek loads notice and is excluded; site/xbits-capture-loss.zeek implements the same measurement without notice."
+    },
+    "weird": {
+      "engine_log": "weird",
+      "pr59_existing_fields": [
+        "site/xbits-weird-only.zeek weird-only stream, escaping, truncation limits, no dummy conn id"
+      ],
+      "missing_before": [
+        "adapter support (previously unsupported)",
+        "weird.protocol",
+        "weird.name",
+        "weird.conn_uid"
+      ],
+      "added_fields": [
+        "weird.protocol",
+        "weird.name",
+        "weird.conn_uid",
+        "weird.addl",
+        "weird.source",
+        "weird.peer",
+        "weird.name_truncated",
+        "weird.addl_truncated"
+      ],
+      "four_state_and_reason_policy": "weird.protocol derives from explicit protocol else source with derivation_ref; missing name not_observed+R_MALFORMED_RECORD; missing uid/protocol not_observed+R_DERIVED_UNAVAILABLE; integrity/parse weirds map health without finding",
+      "notes": "notice framework remains unloaded; weird-only script never loads base/frameworks/notice/weird.zeek."
+    }
+  },
+  "reason_codes_used": [
+    "R_ANALYZER_UNAVAILABLE",
+    "R_ENCRYPTED_CONTENT",
+    "R_REASSEMBLY_INCOMPLETE",
+    "R_MALFORMED_RECORD",
+    "R_CAPTURE_LOSS",
+    "R_FIELD_STRUCTURALLY_ABSENT",
+    "R_FIELD_NOT_APPLICABLE",
+    "R_FIELD_ENUM_UNKNOWN",
+    "R_DERIVED_UNAVAILABLE",
+    "R_ENGINE_UNAVAILABLE",
+    "R_NO_SNI",
+    "R_NO_HANDSHAKE",
+    "R_SMB_DOMAIN_ABSENT",
+    "R_SMB_UNKNOWN_STATUS",
+    "R_KRB_PREAUTH_OFF"
+  ],
+  "batches": [
+    {
+      "id": "flow1-engine-site",
+      "scope": "poc/zeek-site/site + inventory + script SHA lock + golden fixtures + delivery manifest pending rebuild"
+    },
+    {
+      "id": "flow2-adapter",
+      "scope": "src/xbits_ntm/zeek/{model,reader,mapping,merge,authority,inventory,capture_loss}.py + tests/zeek"
+    }
+  ],
+  "pending_decisions": [
+    "new xbits-zeek:9.0.2 image rebuild and probe bot notification must wait for coordinator approval; current a51fd12c image is stale for changed site scripts",
+    "nested smb.mapping.path/smb.file.path canonical scope names require main-coder registry decision if QA rejects PR #59 smb.path naming"
+  ]
+}

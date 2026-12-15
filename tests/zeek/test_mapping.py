@@ -82,7 +82,7 @@ class AuthorityMappingTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             log_set = self._log_set(Path(temporary))
             with self.assertRaisesRegex(ZeekContractError, "unsupported Zeek log"):
-                map_record("weird", log_set.logs["conn"][0].records[0], self.registry)
+                map_record("notice", log_set.logs["conn"][0].records[0], self.registry)
 
     def test_mapping_table_and_path_normalization(self) -> None:
         rows = mapping_table()

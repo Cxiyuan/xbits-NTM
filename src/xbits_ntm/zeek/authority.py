@@ -36,6 +36,94 @@ class FieldAuthority:
         }
 
 
+# v0.7 Batch 1 Zeek field overlay.  The pinned v0.6.1 contract bundle predates
+# the control-log canonical families added by the v0.7 review draft (weird and
+# capture_loss).  Keep the frozen bundle bytes untouched and register only the
+# field families owned by the Zeek adapter here.
+_ZEEK_V07_FIELD_OVERLAY = (
+    (r"^weird\.[a-z][a-z0-9_]*$", "weird_observation"),
+    (r"^capture_loss\.[a-z][a-z0-9_]*$", "capture_loss_observation"),
+    # v0.7 scope canonical names use nested HTTP/SMB namespaces that the frozen
+    # v0.6.1 single-segment patterns do not match.
+    (r"^http\.[a-z][a-z0-9_]*\.[a-z][a-z0-9_.]*$", "http"),
+)
+
+# Active v0.7 reason codes absent from the frozen v0.6.1 registry.  Retired
+# codes are never added here; callers must fail closed on unknown codes.
+_ZEEK_V07_REASONS: Mapping[str, Mapping[str, Any]] = {
+    "R_ANALYZER_UNAVAILABLE": {
+        "code": "R_ANALYZER_UNAVAILABLE",
+        "status": "active",
+        "applicable_scopes": ["finding", "field", "health"],
+        "allowed_field_states": ["not_observed"],
+        "loss_window_policy": "null_only",
+    },
+    "R_ANALYZER_RECORD_MISSING": {
+        "code": "R_ANALYZER_RECORD_MISSING",
+        "status": "active",
+        "applicable_scopes": ["finding", "field", "health"],
+        "allowed_field_states": ["not_observed"],
+        "loss_window_policy": "null_only",
+    },
+    "R_ENCRYPTED_CONTENT": {
+        "code": "R_ENCRYPTED_CONTENT",
+        "status": "active",
+        "applicable_scopes": ["finding", "field", "health"],
+        "allowed_field_states": ["not_observed"],
+        "loss_window_policy": "null_only",
+    },
+    "R_REASSEMBLY_INCOMPLETE": {
+        "code": "R_REASSEMBLY_INCOMPLETE",
+        "status": "active",
+        "applicable_scopes": ["finding", "field", "health"],
+        "allowed_field_states": ["not_observed"],
+        "loss_window_policy": "null_only",
+    },
+    "R_MALFORMED_RECORD": {
+        "code": "R_MALFORMED_RECORD",
+        "status": "active",
+        "applicable_scopes": ["finding", "field", "health"],
+        "allowed_field_states": ["not_observed"],
+        "loss_window_policy": "null_only",
+    },
+    "R_CAPTURE_LOSS": {
+        "code": "R_CAPTURE_LOSS",
+        "status": "active",
+        "applicable_scopes": ["finding", "field", "health"],
+        "allowed_field_states": ["not_observed"],
+        "loss_window_policy": "null_only",
+    },
+    "R_FIELD_STRUCTURALLY_ABSENT": {
+        "code": "R_FIELD_STRUCTURALLY_ABSENT",
+        "status": "active",
+        "applicable_scopes": ["finding", "field", "health"],
+        "allowed_field_states": ["absent"],
+        "loss_window_policy": "null_only",
+    },
+    "R_FIELD_NOT_APPLICABLE": {
+        "code": "R_FIELD_NOT_APPLICABLE",
+        "status": "active",
+        "applicable_scopes": ["finding", "field", "health"],
+        "allowed_field_states": ["not_applicable"],
+        "loss_window_policy": "null_only",
+    },
+    "R_FIELD_ENUM_UNKNOWN": {
+        "code": "R_FIELD_ENUM_UNKNOWN",
+        "status": "active",
+        "applicable_scopes": ["finding", "field", "health"],
+        "allowed_field_states": ["not_observed", "absent"],
+        "loss_window_policy": "null_only",
+    },
+    "R_OBJECT_MISSING": {
+        "code": "R_OBJECT_MISSING",
+        "status": "active",
+        "applicable_scopes": ["finding", "field", "health"],
+        "allowed_field_states": ["not_observed"],
+        "loss_window_policy": "null_only",
+    },
+}
+
+
 class FieldRegistry:
     def __init__(self, fields: Sequence[FieldAuthority], *, version: str, reasons: Mapping[str, Mapping[str, Any]] | None = None):
         if not fields:
@@ -81,12 +169,30 @@ class FieldRegistry:
                     required_scope=entry.get("required_scope"),
                 )
             )
+        existing_patterns = {entry.pattern for entry in fields}
+        for pattern, domain in _ZEEK_V07_FIELD_OVERLAY:
+            if pattern in existing_patterns:
+                continue
+            compatible = ("zeek",) if domain in {"weird_observation", "capture_loss_observation"} else ("zeek", "suricata")
+            fields.append(
+                FieldAuthority(
+                    pattern=pattern,
+                    domain=domain,
+                    authoritative_source="zeek",
+                    compatible_sources=compatible,
+                    value_kinds=("scalar", "scalar_array"),
+                    required_scope="p0-v1",
+                )
+            )
         reasons = None
         if reason_registry is not None:
             codes = reason_registry.get("codes")
             if not isinstance(codes, list):
                 raise ZeekContractError("reason registry lacks codes")
             reasons = {str(item["code"]): item for item in codes if isinstance(item, Mapping) and "code" in item}
+            for code, definition in _ZEEK_V07_REASONS.items():
+                if code not in reasons:
+                    reasons[code] = definition
         return cls(fields, version=str(value.get("registry_version", "")), reasons=reasons)
 
     @classmethod

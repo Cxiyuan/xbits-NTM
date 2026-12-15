@@ -26,6 +26,7 @@ export {
 		id: conn_id &log &optional;
 		name: string &log;
 		name_truncated: bool &log &default=F;
+		protocol: string &log &optional;
 		addl: string &log &optional;
 		addl_truncated: bool &log &default=F;
 		source: string &log &optional;
@@ -64,7 +65,10 @@ function emit_weird_no_conn(name: string, has_uid: bool, uid: string,
 		rec$addl_truncated = ea$truncated;
 		}
 	if ( source != "" )
+		{
 		rec$source = source;
+		rec$protocol = source;
+		}
 
 	return Log::write(LOG, rec);
 	}
@@ -86,7 +90,10 @@ function emit_weird(name: string, has_uid: bool, uid: string,
 		rec$addl_truncated = ea$truncated;
 		}
 	if ( source != "" )
+		{
 		rec$source = source;
+		rec$protocol = source;
+		}
 
 	return Log::write(LOG, rec);
 	}
