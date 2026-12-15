@@ -172,7 +172,9 @@ func (m *Manager) enqueueLocked(lane string, queue *laneQueue, item Item) error 
 
 func (m *Manager) rejectIncomingLocked(lane string, queue *laneQueue, item Item, reason string) error {
 	if lane == LaneControl && item.Stream == "suppress_audit" {
-		// Never silently drop suppression audit.
+		// Never silently drop suppression audit: count the drop first so
+		// dropped_total and dropped_by_reason reconcile with audit_acked=false.
+		queue.recordDrop(&item, reason)
 		return ErrAuditNotAccepted
 	}
 	queue.recordDrop(&item, reason)
