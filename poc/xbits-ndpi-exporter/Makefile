@@ -1,11 +1,11 @@
-# Draft skeleton Makefile for xbits-ndpi-exporter.
-# TODO(impl): verify against the frozen nDPI 6.0 image build chain; do not use
-# ndpiReader -k/-K file output and do not add a filesystem FIFO.
+# xbits-ndpi-exporter build (links the pinned libndpi 6.0 install tree).
+# No ndpiReader -k/-K file output and no filesystem FIFO are used.
 NDPI_PREFIX ?= /opt/xbits/ndpi
 CC ?= cc
-CFLAGS ?= -O2 -g -Wall -Wextra -std=c11 -I$(NDPI_PREFIX)/include
+CFLAGS ?= -O2 -g -Wall -Wextra -Werror=implicit-function-declaration -std=c11 \
+          -I$(NDPI_PREFIX)/include/ndpi -I$(NDPI_PREFIX)/include
 LDFLAGS ?= -L$(NDPI_PREFIX)/lib -Wl,-rpath,$(NDPI_PREFIX)/lib
-LDLIBS ?= -lndpi -lm -ldl -lpcap
+LDLIBS ?= -lndpi -lpcap -lm -ldl
 
 TARGET := xbits-ndpi-exporter
 
