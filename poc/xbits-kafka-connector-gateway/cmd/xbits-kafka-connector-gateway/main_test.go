@@ -130,6 +130,82 @@ func TestLoadConfigRejectsUnknownFields(t *testing.T) {
 	}
 }
 
+func TestDeploymentBaselineConfigValidates(t *testing.T) {
+	dir := t.TempDir()
+	type bindingSpec struct {
+		engine, stream, schema, framing, encoding, instanceID string
+	}
+	specs := []bindingSpec{
+		{"suricata", "alert", "suricata.eve.v8", "newline", "json", "01"},
+		{"suricata", "eve", "suricata.eve.v8", "newline", "json", "01"},
+		{"zeek", "meta", "zeek.json.v9", "length_prefix_u32be", "json", "01"},
+		{"zeek", "weird", "zeek.json.v9", "length_prefix_u32be", "json", "01"},
+		{"zeek", "raw", "zeek.raw.v9", "length_prefix_u32be", "raw_base64", "01"},
+		{"ndpi", "hint", "ndpi.json.v6", "length_prefix_u32be", "json", "01"},
+		{"recorder", "suppress_audit", "xbits.suppress_audit.v1", "length_prefix_u32be", "json", "rec-01"},
+	}
+	cfg := Config{
+		SchemaVersion:           1,
+		ProbeID:                 "probe-nss-01",
+		Iface:                   "poc1",
+		SocketDir:               filepath.Join(dir, "sockets"),
+		ReadyRoot:               dir,
+		CheckpointRoot:          dir,
+		SidebandSocket:          filepath.Join(dir, "sideband", "capture-attest.sock"),
+		SidebandWindowMS:        50,
+		InitialEpoch:            1,
+		Kafka:                   producer.Config{Brokers: []string{"127.0.0.1:9092"}},
+		ControlMetricIntervalMS: 5000,
+	}
+	for _, spec := range specs {
+		cfg.Bindings = append(cfg.Bindings, routing.SourceBinding{
+			SourceID:             spec.engine + "-" + spec.stream,
+			ProbeID:              cfg.ProbeID,
+			Iface:                cfg.Iface,
+			Engine:               spec.engine,
+			Stream:               spec.stream,
+			PayloadSchemaVersion: spec.schema,
+			InstanceID:           spec.instanceID,
+			CapturePointID:       "cp-nss-01",
+			Framing:              routing.Framing(spec.framing),
+			SocketPath:           filepath.Join(cfg.SocketDir, spec.engine+"-"+spec.instanceID+"-"+spec.stream+".sock"),
+			PeerUID:              1000,
+			PayloadEncoding:      spec.encoding,
+		})
+	}
+	data, err := json.Marshal(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "gateway-config.json")
+	if err := os.WriteFile(path, data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := loadConfig(path)
+	if err != nil {
+		t.Fatalf("load deployment baseline config: %v", err)
+	}
+	if err := loaded.Validate(); err != nil {
+		t.Fatalf("deployment baseline config must validate: %v", err)
+	}
+	gw, err := newGateway(loaded)
+	if err != nil {
+		t.Fatalf("deployment baseline config must build gateway without a broker: %v", err)
+	}
+	gw.stop()
+
+	unknownKafka := strings.Replace(string(data), `"brokers":["127.0.0.1:9092"]`, `"brokers":["127.0.0.1:9092"],"compression":"snappy"`, 1)
+	if unknownKafka == string(data) {
+		t.Fatal("failed to inject unknown kafka field")
+	}
+	if err := os.WriteFile(path, []byte(unknownKafka), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := loadConfig(path); err == nil {
+		t.Fatal("unknown kafka field must be rejected")
+	}
+}
+
 func TestPathWithin(t *testing.T) {
 	if !pathWithin("/run/xbits/sockets", "/run/xbits/sockets/a.sock") {
 		t.Fatal("direct child should be within")

@@ -164,11 +164,33 @@ func NewKafkaProducer(cfg Config) (*KafkaProducer, error) {
 		return nil, errors.New("kafka broker list is required")
 	}
 	cfg = cfg.Normalize()
+	opts, err := buildClientOptions(cfg)
+	if err != nil {
+		return nil, err
+	}
+	client, err := kgo.NewClient(opts...)
+	if err != nil {
+		return nil, fmt.Errorf("create kafka client: %w", err)
+	}
+	allowed := routing.DefaultTopicAllowlist()
+	return &KafkaProducer{
+		client:         client,
+		produceTimeout: time.Duration(cfg.ProduceTimeoutMS) * time.Millisecond,
+		allowedTopics:  allowed,
+		state:          "ok",
+	}, nil
+}
+
+// buildClientOptions assembles the franz-go options for the protected producer.
+// Idempotent writes remain enabled, which requires acks=all and exactly one
+// in-flight produce request per broker.
+func buildClientOptions(cfg Config) ([]kgo.Opt, error) {
+	cfg = cfg.Normalize()
 	opts := []kgo.Opt{
 		kgo.SeedBrokers(cfg.Brokers...),
 		kgo.ClientID(cfg.ClientID),
 		kgo.RequiredAcks(kgo.AllISRAcks()),
-		kgo.MaxProduceRequestsInflightPerBroker(5),
+		kgo.MaxProduceRequestsInflightPerBroker(1),
 		kgo.RecordRetries(cfg.MaxAttempts),
 		kgo.RecordDeliveryTimeout(time.Duration(cfg.DeliveryTimeoutMS) * time.Millisecond),
 		kgo.ProducerBatchMaxBytes(routing.MaxKafkaRecordBytes),
@@ -191,17 +213,7 @@ func NewKafkaProducer(cfg Config) (*KafkaProducer, error) {
 		}
 		opts = append(opts, kgo.SASL(mechanism))
 	}
-	client, err := kgo.NewClient(opts...)
-	if err != nil {
-		return nil, fmt.Errorf("create kafka client: %w", err)
-	}
-	allowed := routing.DefaultTopicAllowlist()
-	return &KafkaProducer{
-		client:         client,
-		produceTimeout: time.Duration(cfg.ProduceTimeoutMS) * time.Millisecond,
-		allowedTopics:  allowed,
-		state:          "ok",
-	}, nil
+	return opts, nil
 }
 
 func buildTLSConfig(cfg TLSConfig) (*tls.Config, error) {
