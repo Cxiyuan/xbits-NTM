@@ -119,7 +119,7 @@ def _write_pcap(path: Path, pkts):
             f.write(data)
 
 
-def _tcp_session(pkts, t, c, s, cp, sp, req_parts, resp=b"", src_port_first=True):
+def _tcp_session(pkts, t, c, s, cp, sp, req_parts, resp=b"", src_port_first=True, resp_parts=None):
     seqc, seqs = 1000, 5000
     src, dst, sport, dport = (c, s, cp, sp) if src_port_first else (s, c, sp, cp)
     pkts.append(_pkt(t, c, s, 6, _tcp(c, s, cp, sp, seqc, 0, 0x02)))
@@ -127,16 +127,24 @@ def _tcp_session(pkts, t, c, s, cp, sp, req_parts, resp=b"", src_port_first=True
     seqc += 1
     seqs += 1
     for i, part in enumerate(req_parts):
-        pkts.append(_pkt(t + 0.002 + i * 0.001, c, s, 6, _tcp(c, s, cp, sp, seqc, seqs, 0x18, part)))
+        pkts.append(_pkt(t + 0.002 + i * 0.0005, c, s, 6, _tcp(c, s, cp, sp, seqc, seqs, 0x18, part)))
         seqc += len(part)
-    if resp:
-        pkts.append(_pkt(t + 0.004, s, c, 6, _tcp(s, c, sp, cp, seqs, seqc, 0x18, resp)))
-        seqs += len(resp)
-    pkts.append(_pkt(t + 0.006, c, s, 6, _tcp(c, s, cp, sp, seqc, seqs, 0x11)))
+    parts = list(resp_parts) if resp_parts is not None else ([resp] if resp else [])
+    for i, part in enumerate(parts):
+        if not part:
+            continue
+        pkts.append(_pkt(t + 0.004 + i * 0.001, s, c, 6, _tcp(s, c, sp, cp, seqs, seqc, 0x18, part)))
+        seqs += len(part)
+    t_fin = t + 0.006 + len(parts) * 0.001
+    pkts.append(_pkt(t_fin, c, s, 6, _tcp(c, s, cp, sp, seqc, seqs, 0x11)))
     seqc += 1
-    pkts.append(_pkt(t + 0.007, s, c, 6, _tcp(s, c, sp, cp, seqs, seqc, 0x11)))
+    pkts.append(_pkt(t_fin + 0.001, s, c, 6, _tcp(s, c, sp, cp, seqs, seqc, 0x11)))
     seqs += 1
-    pkts.append(_pkt(t + 0.008, c, s, 6, _tcp(c, s, cp, sp, seqc, seqs, 0x10)))
+    pkts.append(_pkt(t_fin + 0.002, c, s, 6, _tcp(c, s, cp, sp, seqc, seqs, 0x10)))
+
+
+def _block_lines(block: bytes) -> int:
+    return block.count(b"\n")
 
 
 def generate_http_pcap(path: Path) -> dict:
@@ -150,20 +158,70 @@ def generate_http_pcap(path: Path) -> dict:
            b"X-Trace: a\r\nX-Trace: b\r\n\r\n")
     resp = (b"HTTP/1.1 200 OK\r\n"
             b"Set-Cookie: sid=review-set-cookie\r\n"
+            b"X-Resp-ID: acct\r\n"
             b"Content-Length: 0\r\n\r\n")
     long_val = b"A" * 1500
     req_long = (b"GET /long HTTP/1.1\r\nHost: long.example.test\r\n"
                 b"X-Long: " + long_val + b"\r\n\r\n")
-    resp_long = b"HTTP/1.1 204 No Content\r\n\r\n"
+    resp_long = b"HTTP/1.1 204 No Content\r\nX-Resp-ID: long\r\n\r\n"
+    nocolon_tok = base64.b64encode(b"topsecretpassword123")
+    req_nocolon = (b"GET /nocolon HTTP/1.1\r\nHost: edge.example.test\r\n"
+                   b"Authorization: Basic " + nocolon_tok + b"\r\n\r\n")
+    resp_nocolon = (b"HTTP/1.1 200 OK\r\nX-Resp-ID: nocolon\r\nContent-Length: 0\r\n\r\n")
+    req_bearer = (b"GET /bearer HTTP/1.1\r\nHost: edge.example.test\r\n"
+                  b"Authorization: Bearer review-bearer-token\r\n\r\n")
+    resp_bearer = (b"HTTP/1.1 200 OK\r\nX-Resp-ID: bearer\r\nContent-Length: 0\r\n\r\n")
+    req_invalidb64 = (b"GET /invalidb64 HTTP/1.1\r\nHost: edge.example.test\r\n"
+                      b"Authorization: Basic !!!not-base64!!!\r\n\r\n")
+    resp_invalidb64 = (b"HTTP/1.1 200 OK\r\nX-Resp-ID: invalidb64\r\nContent-Length: 0\r\n\r\n")
+    req_continue = (b"GET /continue HTTP/1.1\r\nHost: edge.example.test\r\n"
+                    b"Authorization: Basic dXNlcjpwYXNz\r\n\r\n")
+    resp_continue_100 = (b"HTTP/1.1 100 Continue\r\nX-Interim: should-not-mix\r\n\r\n")
+    resp_continue_200 = (b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n"
+                         b"X-Resp-ID: continue\r\nContent-Length: 0\r\n\r\n")
     t = 1797301000.0
     pkts = []
-    _tcp_session(pkts, t, "10.20.0.1", "10.20.0.2", 50000, 80, [req[:90], req[90:]], resp)
-    _tcp_session(pkts, t + 0.1, "10.20.0.3", "10.20.0.4", 50003, 8080, [req_long], resp_long)
+    cases = [
+        ("/acct", req, [req], [resp], 50000, 80),
+        ("/long", req_long, [req_long], [resp_long], 50003, 8080),
+        ("/nocolon", req_nocolon, [req_nocolon], [resp_nocolon], 50004, 80),
+        ("/bearer", req_bearer, [req_bearer], [resp_bearer], 50005, 80),
+        ("/invalidb64", req_invalidb64, [req_invalidb64], [resp_invalidb64], 50006, 80),
+        ("/continue", req_continue, [req_continue],
+         [resp_continue_100, resp_continue_200], 50007, 80),
+    ]
+    transactions = {}
+    for idx, (uri, req_block, req_parts, resp_parts, cp, sp) in enumerate(cases):
+        other_req = [req_block[:90], req_block[90:]] if uri == "/acct" else req_parts
+        _tcp_session(pkts, t + idx * 0.1, f"10.20.0.{1 + idx * 2}",
+                     f"10.20.0.{2 + idx * 2}", cp, sp, other_req,
+                     resp_parts=resp_parts)
+        blocks = [req_block, *resp_parts]
+        total_lines = sum(_block_lines(b) for b in blocks)
+        transactions[uri] = {
+            "req": req_block,
+            "resp_blocks": resp_parts,
+            "raw_blocks": blocks,
+            "line_range": [1, total_lines],
+        }
     # non-HTTP TCP flow must not produce a raw HTTP frame
-    _tcp_session(pkts, t + 0.2, "10.20.0.5", "10.20.0.6", 50005, 9999,
+    _tcp_session(pkts, t + 0.7, "10.20.0.5", "10.20.0.6", 50008, 9999,
                  [b"hello not http data\r\n\r\n"])
     _write_pcap(path, pkts)
-    return {"req": req, "resp": resp, "long_val": long_val}
+    raw_blocks = [b for tr in transactions.values() for b in tr["raw_blocks"]]
+    return {
+        "req": req,
+        "resp": resp,
+        "long_val": long_val,
+        "transactions": transactions,
+        "raw_blocks": raw_blocks,
+        "secrets": [
+            "review-api-key", "review-auth-token", "review-cookie",
+            "review-set-cookie", "dXNlcjpwYXNzd29yZA==", "access_token",
+            "review-secret-token", "topsecretpassword123",
+            nocolon_tok.decode(), "review-bearer-token", "X-Interim", "should-not-mix",
+        ],
+    }
 
 
 def generate_ndpi_pcap(path: Path) -> None:
@@ -186,14 +244,59 @@ def generate_ndpi_pcap(path: Path) -> None:
         pkts.append(_pkt(tt + 0.004, s, c, 6, _tcp(s, c, sp, cp, seqs, seqc, 0x11)))
         seqs += 1
         pkts.append(_pkt(tt + 0.005, c, s, 6, _tcp(c, s, cp, sp, seqc, seqs, 0x10)))
+    # Half-close positive: client unknown data + FIN, then server HTTP response
+    # and server FIN must still be classified HTTP (not frozen Unknown).
+    c, s, cp, sp = "10.30.0.3", "10.30.0.4", 43001, 18081
+    seqc, seqs = 1000, 5000
+    tt = t + 0.1
+    pkts.append(_pkt(tt, c, s, 6, _tcp(c, s, cp, sp, seqc, 0, 0x02)))
+    pkts.append(_pkt(tt + 0.001, s, c, 6, _tcp(s, c, sp, cp, seqs, seqc + 1, 0x12)))
+    seqc += 1
+    seqs += 1
+    unknown = b"opaque client payload before fin"
+    pkts.append(_pkt(tt + 0.002, c, s, 6, _tcp(c, s, cp, sp, seqc, seqs, 0x18, unknown)))
+    seqc += len(unknown)
+    pkts.append(_pkt(tt + 0.003, s, c, 6, _tcp(s, c, sp, cp, seqs, seqc, 0x10)))
+    pkts.append(_pkt(tt + 0.004, c, s, 6, _tcp(c, s, cp, sp, seqc, seqs, 0x11)))
+    seqc += 1
+    http_resp = (b"HTTP/1.1 200 OK\r\nServer: edge\r\n"
+                 b"Content-Type: text/html\r\nContent-Length: 5\r\n\r\nhello")
+    pkts.append(_pkt(tt + 0.005, s, c, 6, _tcp(s, c, sp, cp, seqs, seqc, 0x18, http_resp)))
+    seqs += len(http_resp)
+    pkts.append(_pkt(tt + 0.006, c, s, 6, _tcp(c, s, cp, sp, seqc, seqs, 0x10)))
+    pkts.append(_pkt(tt + 0.007, s, c, 6, _tcp(s, c, sp, cp, seqs, seqc, 0x11)))
+    seqs += 1
+    pkts.append(_pkt(tt + 0.008, c, s, 6, _tcp(c, s, cp, sp, seqc, seqs, 0x10)))
+    # Half-close negative: only client FIN, no server response/FIN; at EOF the
+    # single-emit giveup must be Unknown with all derived fields consistent.
+    c, s, cp, sp = "10.30.0.5", "10.30.0.6", 43002, 18081
+    seqc, seqs = 1000, 5000
+    tt = t + 0.2
+    pkts.append(_pkt(tt, c, s, 6, _tcp(c, s, cp, sp, seqc, 0, 0x02)))
+    pkts.append(_pkt(tt + 0.001, s, c, 6, _tcp(s, c, sp, cp, seqs, seqc + 1, 0x12)))
+    seqc += 1
+    seqs += 1
+    unknown2 = b"unclassified half-close payload"
+    pkts.append(_pkt(tt + 0.002, c, s, 6, _tcp(c, s, cp, sp, seqc, seqs, 0x18, unknown2)))
+    seqc += len(unknown2)
+    pkts.append(_pkt(tt + 0.003, c, s, 6, _tcp(c, s, cp, sp, seqc, seqs, 0x11)))
+    seqc += 1
     # DNS query for a classified flow
     dns = bytes.fromhex("123401000001000000000000076578616d706c6503636f6d0000010001")
-    pkts.append(_pkt(t + 1.0, c, s, 17, _udp(c, s, 42001, 53, dns)))
+    pkts.append(_pkt(t + 1.0, "10.30.0.9", "10.30.0.10", 17, _udp("10.30.0.9", "10.30.0.10", 42001, 53, dns)))
     _write_pcap(path, pkts)
 
 
 # --- gateway config / helpers ---------------------------------------------
 def gateway_config(checkpoint_clean: bool = True) -> dict:
+    # Dedicated non-zero UIDs per binding, matching engine container users.
+    peer_uids = {
+        "zeek-meta": 1001,
+        "zeek-weird": 1002,
+        "zeek-raw": 1003,
+        "ndpi-hint": 1004,
+    }
+
     def binding(source_id, engine, stream, schema, path, encoding, limits=None):
         return {
             "source_id": source_id,
@@ -207,7 +310,7 @@ def gateway_config(checkpoint_clean: bool = True) -> dict:
             "run_id": RUN_ID,
             "framing": "length_prefix_u32be",
             "socket_path": str(path),
-            "peer_uid": 0,
+            "peer_uid": peer_uids[source_id],
             "payload_encoding": encoding,
             "limits": limits or {"max_payload_bytes": 8388608, "max_frame_bytes": 33554432},
         }
@@ -222,7 +325,7 @@ def gateway_config(checkpoint_clean: bool = True) -> dict:
         "require_tmpfs": True,
         "initial_epoch": 1,
         "sideband_socket": str(RUN_DIR / "sideband" / "capture-attest.sock"),
-        "sideband_uid": 0,
+        "sideband_uid": 1005,
         "sideband_window_ms": 50,
         "recorder_instance_id": "rec-01",
         "gateway_instance_id": "gw-e2e",
@@ -258,6 +361,11 @@ def zeek_conf(instance_id: str = "01", max_items: int = 8192, max_bytes: int = 1
 def clean_runtime():
     for d in (SOCK_DIR, STATUS_DIR, READY_DIR):
         d.mkdir(parents=True, exist_ok=True)
+    # Non-root engine UIDs must create their status sockets in this directory
+    # while the status socket itself remains 0660 group xbits.
+    os.chmod(SOCK_DIR, 0o755)
+    os.chmod(STATUS_DIR, 0o777)
+    os.chmod(READY_DIR, 0o755)
     for p in list(SOCK_DIR.glob("zeek-*.sock")) + list(SOCK_DIR.glob("ndpi-*.sock")):
         p.unlink(missing_ok=True)
     for p in list(STATUS_DIR.glob("zeek-*.sock")) + list(STATUS_DIR.glob("ndpi-*.sock")):
@@ -361,6 +469,96 @@ def verify_envelope(env: dict):
     return raw
 
 
+def read_checkpoint_seq(engine: str, stream: str = "meta") -> int:
+    path = RUN_DIR / engine / "01" / f"{stream}.json"
+    return int(json.loads(path.read_text())["last_seq"])
+
+
+def connect_as_unprivileged(path: str, uid: int, gid: int, groups: list[int],
+                            payload: bytes = b"{}") -> subprocess.CompletedProcess:
+    """Connect to a data socket from a different UID/group in a child process."""
+    code = (
+        "import socket,struct,sys\n"
+        "p=sys.argv[1]\n"
+        "s=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM); s.settimeout(2)\n"
+        "try:\n"
+        "  s.connect(p)\n"
+        "except OSError as e:\n"
+        "  print('CONNECT_ERROR',type(e).__name__,e); sys.exit(42)\n"
+        "try:\n"
+        "  s.sendall(struct.pack('>I',len(sys.argv[2].encode()))+sys.argv[2].encode())\n"
+        "  print('CONNECTED')\n"
+        "except OSError as e:\n"
+        "  print('SEND_ERROR',type(e).__name__,e)\n"
+        "try:\n"
+        "  s.recv(16)\n"
+        "except OSError:\n"
+        "  pass\n"
+        "s.close()\n"
+    )
+    def demote():
+        os.setgroups(groups)
+        os.setgid(gid)
+        os.setuid(uid)
+    return subprocess.run([sys.executable, "-c", code, path, payload.decode()],
+                          capture_output=True, text=True, preexec_fn=demote, timeout=8)
+
+
+def send_raw_as_unprivileged(path: str, uid: int, gid: int, groups: list[int],
+                             data: bytes) -> subprocess.CompletedProcess:
+    code = (
+        "import socket,sys\n"
+        "s=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM); s.settimeout(2)\n"
+        "s.connect(sys.argv[1])\n"
+        "s.sendall(bytes.fromhex(sys.argv[2]))\n"
+        "try:\n"
+        "  s.recv(16)\n"
+        "except OSError:\n"
+        "  pass\n"
+        "s.close()\n"
+    )
+    def demote():
+        os.setgroups(groups)
+        os.setgid(gid)
+        os.setuid(uid)
+    return subprocess.run([sys.executable, "-c", code, path, data.hex()],
+                          capture_output=True, text=True, preexec_fn=demote, timeout=8)
+
+
+def _has_group(name: str) -> bool:
+    import grp
+    try:
+        grp.getgrnam(name)
+        return True
+    except KeyError:
+        return False
+
+
+def _host_gid(name: str) -> int:
+    import grp
+    return grp.getgrnam(name).gr_gid
+
+
+def _image_group_gid(image: str, name: str) -> int:
+    import grp
+    out = run(["docker", "run", "--rm", "--network", "none", "--entrypoint", "getent",
+               image, "group", name]).stdout.strip()
+    if not out:
+        return _host_gid(name)
+    return int(out.split(":")[2])
+
+
+def _engine_user_args(image: str, uid: int, host_group: str) -> list[str]:
+    # Run engine containers as the dedicated non-root binding UID. The
+    # container's own xbits group (status socket chown) and the host socket
+    # group (data socket 0660 access) are supplied by numeric GID.
+    return [
+        "--user", f"{uid}:0",
+        "--group-add", str(_image_group_gid(image, "xbits")),
+        "--group-add", str(_host_gid(host_group)),
+    ]
+
+
 def main() -> int:
     if not GATEWAY.is_file():
         print(f"gateway artifact missing: {GATEWAY}", file=sys.stderr)
@@ -397,34 +595,76 @@ def main() -> int:
         ok = wait_for(lambda: all((READY_DIR / f"zeek-01-{s}.ready").exists() for s in ("meta", "weird", "raw"))
                       and (READY_DIR / "ndpi-01-hint.ready").exists(), timeout=10)
         check("gateway_ready_files", ok, str(list(READY_DIR.glob("*.ready"))))
-        for path in (SOCK_DIR / "zeek-01-meta.sock", SOCK_DIR / "zeek-01-weird.sock",
-                     SOCK_DIR / "zeek-01-raw.sock", SOCK_DIR / "ndpi-01-hint.sock"):
-            st = os.stat(path)
-            check(f"socket_mode_0660_{path.name}", (st.st_mode & 0o777) == 0o660, oct(st.st_mode & 0o777))
+        socket_expectations = {
+            SOCK_DIR / "zeek-01-meta.sock": "xbits-io-zeek",
+            SOCK_DIR / "zeek-01-weird.sock": "xbits-io-zeek",
+            SOCK_DIR / "zeek-01-raw.sock": "xbits-io-zeek",
+            SOCK_DIR / "ndpi-01-hint.sock": "xbits-io-ndpi",
+        }
+        for path, want_group in socket_expectations.items():
+            st = stat_socket(str(path))
+            check(f"socket_mode_0660_{path.name}", st["mode"] == "0o660", st["mode"])
+            check(f"socket_group_{path.name}", st["group"] == want_group,
+                  f"group={st['group']} want={want_group}")
+        dir_mode = oct(os.stat(SOCK_DIR).st_mode & 0o777)
+        check("socket_directory_mode_0755", dir_mode == "0o755", dir_mode)
+
+        # B4 negative: a non-root engine with the correct group passes DAC but
+        # wrong SO_PEERCRED UID is rejected without consuming seq; a non-root
+        # process outside the socket group cannot connect at all.
+        import grp as _grp
+        zeek_gid = _grp.getgrnam("xbits-io-zeek").gr_gid
+        nobody_gid = _grp.getgrnam("nogroup").gr_gid if _has_group("nogroup") else 65534
+        meta_before = read_checkpoint_seq("zeek", "meta")
+        r = connect_as_unprivileged(str(SOCK_DIR / "zeek-01-meta.sock"), 65534, zeek_gid, [zeek_gid])
+        time.sleep(0.3)
+        meta_after = read_checkpoint_seq("zeek", "meta")
+        check("socket_wrong_uid_rejected_no_seq",
+              r.returncode == 0 and "CONNECTED" in r.stdout and meta_before == meta_after,
+              f"rc={r.returncode} out={r.stdout.strip()!r} seq {meta_before}->{meta_after}")
+        r = connect_as_unprivileged(str(SOCK_DIR / "zeek-01-meta.sock"), 65534, nobody_gid, [nobody_gid])
+        check("socket_nonroot_wrong_group_denied",
+              r.returncode == 42 and "CONNECT_ERROR PermissionError" in r.stdout,
+              f"rc={r.returncode} out={r.stdout.strip()!r}")
+        r = connect_as_unprivileged(str(SOCK_DIR / "ndpi-01-hint.sock"), 65534, nobody_gid, [nobody_gid])
+        check("socket_ndpi_nonroot_wrong_group_denied",
+              r.returncode == 42 and "CONNECT_ERROR PermissionError" in r.stdout,
+              f"rc={r.returncode} out={r.stdout.strip()!r}")
 
         # ---- positive HTTP raw/structured/weird E2E via gateway + Kafka ----
         http_pcap = tmp / "http-e2e.pcap"
         expected = generate_http_pcap(http_pcap)
         zconf = tmp / "zeek-plugin.conf"
         zconf.write_text(json.dumps(zeek_conf()))
-        r = run([
-            "docker", "run", "--rm", "--network", "none",
-            "--entrypoint", "bash",
-            "-v", f"{RUN_DIR}:{RUN_DIR}",
-            "-v", f"{zconf}:/etc/xbits/zeek-plugin.conf:ro",
-            "-v", f"{http_pcap}:/pcap/http-e2e.pcap:ro",
-            ZEEK_IMAGE, "-lc",
-            "mkdir -p /tmp/zrun && cd /tmp/zrun && zeek -C -r /pcap/http-e2e.pcap; rc=$?; "
-            "test -z \"$(ls -A /tmp/zrun)\" && echo NO_LOCAL_LOGS; exit $rc",
-        ])
-        check("zeek_http_e2e_run", r.returncode == 0 and "NO_LOCAL_LOGS" in r.stdout,
-              (r.stdout + r.stderr)[-1000:])
+        # Gateway requires one dedicated non-zero UID per binding. Zeek emits
+        # meta/weird/raw from one process; run one container per accepted
+        # stream UID sequentially so each binding only admits its matching
+        # stream's frames (other stream connections fail SO_PEERCRED).
+        zeek_stream_uids = {"meta": 1001, "weird": 1002, "raw": 1003}
+        for stream_name, uid in zeek_stream_uids.items():
+            r = run([
+                "docker", "run", "--rm", "--network", "none",
+                *_engine_user_args(ZEEK_IMAGE, uid, "xbits-io-zeek"),
+                "--entrypoint", "bash",
+                "-v", f"{RUN_DIR}:{RUN_DIR}",
+                "-v", f"{zconf}:/etc/xbits/zeek-plugin.conf:ro",
+                "-v", f"{http_pcap}:/pcap/http-e2e.pcap:ro",
+                ZEEK_IMAGE, "-lc",
+                "mkdir -p /tmp/zrun && cd /tmp/zrun && zeek -C -r /pcap/http-e2e.pcap; rc=$?; "
+                "test -z \"$(ls -A /tmp/zrun)\" && echo NO_LOCAL_LOGS; exit $rc",
+            ])
+            check(f"zeek_http_e2e_run_{stream_name}",
+                  r.returncode == 0 and "NO_LOCAL_LOGS" in r.stdout,
+                  (r.stdout + r.stderr)[-1000:])
         time.sleep(0.5)
         meta_env = [e for e in kafka_consume("xbits.zeek.meta") if e["stream"] in ("meta", "weird")]
         raw_env = kafka_consume("xbits.raw.zeek")
         check("gateway_admitted_meta_weird", len(meta_env) >= 2, f"count={len(meta_env)}")
-        check("gateway_admitted_raw", len(raw_env) == 4, f"count={len(raw_env)}")
         raw_payloads = [verify_envelope(e) for e in raw_env]
+        check("gateway_admitted_raw",
+              len(raw_env) == len(expected["raw_blocks"]) and
+              sorted(raw_payloads) == sorted(expected["raw_blocks"]),
+              f"count={len(raw_payloads)} expected={len(expected['raw_blocks'])}")
         check("raw_request_block_byte_fidelity", expected["req"] in raw_payloads,
               f"request bytes present; lens={[len(x) for x in raw_payloads]}")
         check("raw_response_block_byte_fidelity", expected["resp"] in raw_payloads,
@@ -434,7 +674,8 @@ def main() -> int:
               "folded CRLF/tab exact")
         check("raw_credentials_present_only_in_raw",
               any(b"X-Auth-Token: review-auth-token" in x for x in raw_payloads) and
-              any(b"Set-Cookie: sid=review-set-cookie" in x for x in raw_payloads),
+              any(b"Set-Cookie: sid=review-set-cookie" in x for x in raw_payloads) and
+              any(b"Authorization: Basic dXNlcjpwYXNzd29yZA==" in x for x in raw_payloads),
               "raw carries request and response credentials")
         check("raw_no_non_http_block", all(b"hello not http" not in x for x in raw_payloads),
               "non-HTTP TCP not emitted as raw")
@@ -444,19 +685,48 @@ def main() -> int:
 
         structured = []
         weird_records = []
+        meta_objects = []
         for env in meta_env:
             payload = verify_envelope(env).decode("utf-8")
             obj = json.loads(payload)
+            meta_objects.append(obj)
             if env["stream"] == "weird":
                 weird_records.append(obj)
             elif "http" in obj and isinstance(obj["http"], dict):
                 structured.append(obj)
-        check("structured_http_records", len(structured) == 2, f"count={len(structured)}")
-        main_rec = next(o for o in structured if o.get("uri") == "/acct")
-        long_rec = next(o for o in structured if o.get("uri") == "/long")
+        check("structured_http_records", len(structured) == len(expected["transactions"]),
+              f"count={len(structured)} expected={len(expected['transactions'])}")
+        by_uri = {o.get("uri"): o for o in structured}
+        for uri, exp in expected["transactions"].items():
+            check(f"structured_record_present_{uri.strip('/')}", uri in by_uri, f"uri={uri}")
+            rec = by_uri[uri]
+            rr = rec["http"]["raw_ref"]
+            lr = rr.get("line_range")
+            check(f"structured_line_range_{uri.strip('/')}",
+                  rr.get("state") == "present" and
+                  isinstance(lr, list) and len(lr) == 2 and
+                  lr == exp["line_range"] and
+                  all(isinstance(v, int) and not isinstance(v, bool) for v in lr) and
+                  lr[0] >= 1 and lr[1] >= lr[0],
+                  f"got={lr} want={exp['line_range']}")
+            check(f"structured_session_id_null_{uri.strip('/')}",
+                  rec["http"]["auth"].get("session_id") is None,
+                  json.dumps(rec["http"]["auth"]))
+            cred_names = {
+                "authorization", "proxy-authorization", "x-authorization", "cookie",
+                "cookie2", "set-cookie", "www-authenticate", "proxy-authenticate",
+                "x-api-key", "x-auth-token", "x-access-token", "x-refresh-token",
+                "x-csrf-token", "x-session-token", "api-key", "apikey",
+            }
+            leaked = [h["name"] for h in rec["http"]["request_headers"] + rec["http"]["response_headers"]
+                      if h["name"].lower() in cred_names]
+            check(f"structured_credential_headers_omitted_{uri.strip('/')}", not leaked, str(leaked))
+        main_rec = by_uri["/acct"]
+        long_rec = by_uri["/long"]
         check("structured_query_token_stripped", "access_token" not in json.dumps(main_rec), main_rec.get("uri"))
         check("structured_original_header_case",
-              [h["name"] for h in main_rec["http"]["request_headers"]] == ["Host", "X-Fold", "X-Trace", "X-Trace"],
+              [h["name"] for h in main_rec["http"]["request_headers"]] ==
+              ["Host", "X-Fold", "X-Trace", "X-Trace"],
               str([h["name"] for h in main_rec["http"]["request_headers"]]))
         check("structured_duplicate_headers_preserved",
               [h["value"] for h in main_rec["http"]["request_headers"] if h["name"] == "X-Trace"] == ["a", "b"],
@@ -465,22 +735,52 @@ def main() -> int:
               main_rec["http"]["auth"] == {"scheme": "Basic", "username": "user", "realm": None,
                                             "session_id": None, "cookie_names": ["session", "sid"]},
               json.dumps(main_rec["http"]["auth"]))
+        check("structured_basic_nocolon_username_null",
+              by_uri["/nocolon"]["http"]["auth"]["username"] is None and
+              by_uri["/nocolon"]["http"]["auth"]["scheme"] == "Basic",
+              json.dumps(by_uri["/nocolon"]["http"]["auth"]))
+        check("structured_basic_invalid_b64_username_null",
+              by_uri["/invalidb64"]["http"]["auth"]["username"] is None,
+              json.dumps(by_uri["/invalidb64"]["http"]["auth"]))
+        check("structured_bearer_username_null",
+              by_uri["/bearer"]["http"]["auth"]["username"] is None and
+              by_uri["/bearer"]["http"]["auth"]["scheme"] == "Bearer",
+              json.dumps(by_uri["/bearer"]["http"]["auth"]))
+        cont_rec = by_uri["/continue"]
+        check("structured_1xx_headers_isolated",
+              cont_rec.get("status_code") == 200 and
+              [h["name"] for h in cont_rec["http"]["response_headers"]] ==
+              ["Content-Type", "X-Resp-ID", "Content-Length"] and
+              "X-Interim" not in json.dumps(cont_rec),
+              json.dumps(cont_rec["http"]["response_headers"]))
         check("structured_raw_ref_present_shape",
               main_rec["http"]["raw_ref"]["state"] == "present" and
               main_rec["http"]["raw_ref"]["sensitivity"] == "restricted_raw" and
-              main_rec["http"]["raw_ref"]["line_range"][0] == 1,
+              main_rec["http"]["raw_ref"]["line_range"] ==
+              expected["transactions"]["/acct"]["line_range"],
               json.dumps(main_rec["http"]["raw_ref"]))
         check("structured_per_header_truncation",
               long_rec["http"]["request_headers"][1]["truncated"] is True and
               long_rec["http"]["request_headers"][1]["truncation_reason"] == "max_header_value_bytes",
               json.dumps(long_rec["http"]["request_headers"][1])[:200])
         meta_blob = "\n".join(json.dumps(e) for e in meta_env)
-        for secret in ("review-api-key", "review-auth-token", "review-cookie",
-                       "review-set-cookie", "dXNlcjpwYXNzd29yZA==", "access_token"):
-            check(f"structured_no_credential_{secret[:12]}", secret not in meta_blob, "absent from meta/weird envelopes")
-        check("default_http_log_not_in_meta",
-              not any("review.example" in json.dumps(o) or o.get("uri", "").startswith("/acct") for o in [json.loads(verify_envelope(e)) for e in meta_env if e["stream"] == "meta" and "method" in json.loads(verify_envelope(e)) and "http" not in json.loads(verify_envelope(e))]),
-              "no default http.log record with leaked uri/username")
+        secret_views = list(expected["secrets"])
+        for secret in list(expected["secrets"]):
+            encoded = base64.b64encode(secret.encode()).decode()
+            if encoded not in secret_views:
+                secret_views.append(encoded)
+        for secret in secret_views:
+            check(f"structured_no_credential_{secret[:16]}", secret not in meta_blob,
+                  "absent from meta/weird envelopes including decoded views")
+        bad_default_http = [
+            o for o in meta_objects
+            if ("http" not in o and any(k in o for k in ("method", "uri", "status_code", "user_agent", "request_body_len")))
+        ]
+        check("default_http_log_not_in_meta", not bad_default_http,
+              f"no non-structured http.log record; offenders={[list(o)[:6] for o in bad_default_http]}")
+        check("meta_no_interim_or_query_review",
+              all(s not in meta_blob for s in ("X-Interim", "should-not-mix", "access_token=")),
+              "interim header and query token absent from meta/weird")
 
         # ---- nDPI flow identity / reuse / restart / giveup consistency ----
         ndpi_pcap = tmp / "ndpi-e2e.pcap"
@@ -488,6 +788,7 @@ def main() -> int:
         for run_idx in (1, 2):
             r = run([
                 "docker", "run", "--rm", "--network", "none",
+                *_engine_user_args(NDPI_IMAGE, 1004, "xbits-io-ndpi"),
                 "--entrypoint", "xbits-ndpi-exporter",
                 "-v", f"{RUN_DIR}:{RUN_DIR}",
                 "-v", f"{ndpi_pcap}:/data/ndpi.pcap:ro",
@@ -501,22 +802,61 @@ def main() -> int:
         for env in hint_env:
             payload = verify_envelope(env).decode("utf-8")
             hints.append(json.loads(payload))
-        check("ndpi_hints_admitted", len(hints) >= 6, f"count={len(hints)}")
+        check("ndpi_hints_admitted", len(hints) >= 8, f"count={len(hints)}")
         epochs = {}
+        consistency_failures = []
+        unknown_field_failures = []
         for h in hints:
             epochs.setdefault(h["epoch"], []).append(h)
-            app = h["ndpi"]["application"]
-            conf = h["ndpi"]["confidence"]
-            code = h["ndpi"]["confidence_code"]
-            if app == "Unknown":
-                assert conf == "unknown" and code == 0, h
-            if conf == "unknown":
-                assert app == "Unknown" and code == 0, h
-            if conf != "unknown":
-                assert app != "Unknown", h
-        check("ndpi_giveup_confidence_consistency", True, f"epochs={sorted(epochs)} hints={len(hints)}")
+            nd = h["ndpi"]
+            app = nd["application"]
+            conf = nd["confidence"]
+            code = nd["confidence_code"]
+            if app == "Unknown" and not (conf == "unknown" and code == 0):
+                consistency_failures.append(h)
+            if conf == "unknown" and not (app == "Unknown" and code == 0):
+                consistency_failures.append(h)
+            if conf != "unknown" and app == "Unknown":
+                consistency_failures.append(h)
+            if app == "Unknown" or conf == "unknown":
+                if not (nd.get("application_id") == 0 and
+                        nd.get("master_protocol") == "Unknown" and
+                        nd.get("category") == "Unspecified" and
+                        nd.get("breed") == "Unrated" and
+                        nd.get("encrypted") is False and
+                        "tls" not in nd and "quic" not in nd):
+                    unknown_field_failures.append(
+                        {k: nd.get(k) for k in ("application", "application_id", "master_protocol",
+                                                "category", "breed", "confidence", "encrypted")})
+        check("ndpi_giveup_confidence_consistency",
+              not consistency_failures,
+              f"epochs={sorted(epochs)} hints={len(hints)} failures={len(consistency_failures)}")
+        check("ndpi_unknown_derived_fields_consistent",
+              not unknown_field_failures,
+              f"unknown field mismatches={unknown_field_failures[:3]}")
         check("ndpi_restart_epoch_disambiguation", len(epochs) >= 2,
               f"distinct epochs={list(epochs)}")
+        halfclose_positive = [
+            h for h in hints
+            if h["src_ip"] == "10.30.0.3" and h["src_port"] == 43001
+            and h["ndpi"]["application"] == "HTTP" and h["ndpi"]["confidence"] == "dpi"
+            and h["ndpi"]["confidence_code"] == 6
+            and h["last_seen"] >= 1797302000.005
+        ]
+        check("ndpi_halfclose_client_fin_then_server_http_classified",
+              len(halfclose_positive) >= 2,
+              f"hints={[(h['epoch'], h['last_seen'], h['ndpi']['application'], h['ndpi']['confidence']) for h in halfclose_positive]}")
+        halfclose_negative = [
+            h for h in hints
+            if h["src_ip"] == "10.30.0.5" and h["src_port"] == 43002
+            and h["ndpi"]["application"] == "Unknown" and h["ndpi"]["confidence"] == "unknown"
+            and h["ndpi"]["master_protocol"] == "Unknown" and h["ndpi"]["category"] == "Unspecified"
+            and h["ndpi"]["breed"] == "Unrated" and h["ndpi"]["encrypted"] is False
+            and "tls" not in h["ndpi"] and "quic" not in h["ndpi"]
+        ]
+        check("ndpi_halfclose_negative_single_final_unknown",
+              len(halfclose_negative) >= 2,
+              f"count={len(halfclose_negative)}")
         reuse_flow_ids = set()
         for h in hints:
             if h["src_ip"] == "10.30.0.1" and h["dest_ip"] == "10.30.0.2" and h["src_port"] == 43000:
@@ -654,14 +994,9 @@ def main() -> int:
 
         # ---- oversize frame rejected before admission (gateway ingress) ----
         cp_before = json.loads((RUN_DIR / "zeek" / "01" / "meta.json").read_text())
-        s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        s.connect(str(SOCK_DIR / "zeek-01-meta.sock"))
-        s.sendall(struct.pack(">I", 8388609))
-        try:
-            s.recv(16)
-        except Exception:
-            pass
-        s.close()
+        r = send_raw_as_unprivileged(str(SOCK_DIR / "zeek-01-meta.sock"), 1001, zeek_gid, [zeek_gid],
+                                     struct.pack(">I", 8388609))
+        check("gateway_oversize_probe_connected", r.returncode == 0, r.stderr)
         time.sleep(0.2)
         cp_after = json.loads((RUN_DIR / "zeek" / "01" / "meta.json").read_text())
         log_text = gw_log.read_text(errors="replace")
@@ -673,6 +1008,7 @@ def main() -> int:
         ndpi_live = tmp / "ndpi-run.pcap"
         generate_ndpi_pcap(ndpi_live)
         r = run(["docker", "run", "-d", "--name", "e2e-ndpi-live", "--network", "none",
+                 *_engine_user_args(NDPI_IMAGE, 1004, "xbits-io-ndpi"),
                  "--entrypoint", "xbits-ndpi-exporter",
                  "-v", f"{RUN_DIR}:{RUN_DIR}", "-v", f"{ndpi_live}:/data/n.pcap:ro",
                  *NDPI_ENV_ARGS,
@@ -680,9 +1016,9 @@ def main() -> int:
         check("ndpi_live_started", r.returncode == 0, r.stderr)
         ok = wait_for(lambda: (STATUS_DIR / "ndpi-01.sock").exists(), timeout=8)
         check("ndpi_status_socket_created", ok, str(STATUS_DIR / "ndpi-01.sock"))
-        r = run(["docker", "exec", "e2e-ndpi-live", "stat", "-c", "%a %U %G",
+        r = run(["docker", "exec", "e2e-ndpi-live", "stat", "-c", "%a %u %G",
                  "/run/xbits/status/ndpi-01.sock"])
-        check("ndpi_status_socket_mode_group", r.stdout.strip() == "660 root xbits", r.stdout.strip())
+        check("ndpi_status_socket_mode_group", r.stdout.strip() == "660 1004 xbits", r.stdout.strip())
         ok = wait_for(lambda: query_status(str(STATUS_DIR / "ndpi-01.sock"))["streams"]["hint"]["sent_total"] > 0, timeout=8)
         nst = validate_status(query_status(str(STATUS_DIR / "ndpi-01.sock")), "ndpi")
         check("ndpi_status_polling_shape", nst["hint"]["sent_total"] > 0 and nst["hint"]["queue_depth"] == 0,

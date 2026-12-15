@@ -40,7 +40,8 @@ void Plugin::HookSetupAnalyzerTree(zeek::Connection* conn) {
     if (adapter == nullptr) {
         return;
     }
-    adapter->AddTapAnalyzer(std::make_unique<xbits::plugin::rawhttp::RawHttpTap>());
+    adapter->AddTapAnalyzer(
+        std::make_unique<xbits::plugin::rawhttp::RawHttpTap>(conn));
 }
 
 void Plugin::Done() {
