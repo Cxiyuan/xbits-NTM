@@ -3,6 +3,7 @@ import { LOGIN_ROUTE } from './auth/returnTo';
 import { AppShell } from './components/AppShell';
 import { RequireSession } from './components/RequireSession';
 import { LoginPage } from './pages/LoginPage';
+import { LogsPage } from './pages/LogsPage';
 import { CapturePage } from './pages/CapturePage';
 import { FeedsPage } from './pages/FeedsPage';
 import { FiltersPage } from './pages/FiltersPage';
@@ -13,8 +14,8 @@ import { RecordingsPage } from './pages/RecordingsPage';
 
 /**
  * `/ui/` overview, `/ui/capture`, `/ui/filters`, `/ui/recordings`,
- * `/ui/feeds`, `/ui/metrics`, `/ui/login`. The `/ui` prefix comes from the
- * router basename, so these paths are router-relative.
+ * `/ui/feeds`, `/ui/metrics`, `/ui/logs`, `/ui/login`. The `/ui` prefix comes
+ * from the router basename, so these paths are router-relative.
  */
 export const appRoutes: RouteObject[] = [
   { path: LOGIN_ROUTE, element: <LoginPage /> },
@@ -31,6 +32,7 @@ export const appRoutes: RouteObject[] = [
       { path: 'recordings', element: <RecordingsPage /> },
       { path: 'feeds', element: <FeedsPage /> },
       { path: 'metrics', element: <MetricsPage /> },
+      { path: 'logs', element: <LogsPage /> },
     ],
   },
   { path: '*', element: <NotFoundPage /> },

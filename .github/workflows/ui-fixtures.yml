@@ -1,0 +1,126 @@
+name: UI Fixtures
+
+on:
+  workflow_dispatch:
+    inputs:
+      contract_version:
+        description: Frozen contract version for the manifest binding
+        required: false
+        default: "0.3.5"
+      head_sha:
+        description: Frozen contract head SHA for the manifest binding
+        required: false
+        default: "7a5925d020be350344cae5fe20f6ad6fdc61867a"
+      openapi_sha256:
+        description: Expected SHA-256 of the frozen OpenAPI file
+        required: false
+        default: "98fa23c09bd56b093f20adbdc8e929213089e6528ca2261b855be0e1e4142ace"
+      openapi_path:
+        description: Path to the frozen OpenAPI copy in the repository
+        required: false
+        default: "poc/capture-gateway/harness/ui/contracts/openapi-v0.3.5.yaml"
+      scenario_path:
+        description: Path to the frozen scenario manifest in the repository
+        required: false
+        default: "poc/capture-gateway/harness/ui/scenarios.v1.json"
+      artifact_name:
+        description: Exact GitHub Actions artifact name
+        required: false
+        default: "capture-gateway-ui-fixtures-0.3.5-7a5925d020be350344cae5fe20f6ad6fdc61867a"
+  push:
+    branches:
+      - feat/ui-fixtures-v0.3.3
+      - feat/ui-fixtures-v0.3.5
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ui-fixtures-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  ui-fixtures:
+    name: UI contract fixtures
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    env:
+      CONTRACT_VERSION: ${{ github.event.inputs.contract_version || '0.3.5' }}
+      HEAD_SHA: ${{ github.event.inputs.head_sha || '7a5925d020be350344cae5fe20f6ad6fdc61867a' }}
+      OPENAPI_SHA256: ${{ github.event.inputs.openapi_sha256 || '98fa23c09bd56b093f20adbdc8e929213089e6528ca2261b855be0e1e4142ace' }}
+      OPENAPI_PATH: ${{ github.event.inputs.openapi_path || 'poc/capture-gateway/harness/ui/contracts/openapi-v0.3.5.yaml' }}
+      SCENARIO_PATH: ${{ github.event.inputs.scenario_path || 'poc/capture-gateway/harness/ui/scenarios.v1.json' }}
+      ARTIFACT_NAME: ${{ github.event.inputs.artifact_name || 'capture-gateway-ui-fixtures-0.3.5-7a5925d020be350344cae5fe20f6ad6fdc61867a' }}
+      FIXTURE_OUTPUT: poc-artifacts/ui-fixtures
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12.8"
+          cache: pip
+          cache-dependency-path: ci/requirements.txt
+
+      - name: Install pinned fixture tooling
+        run: python -m pip install --disable-pip-version-check -r ci/requirements.txt
+
+      - name: Generate UI contract fixtures from the frozen scenario source
+        run: |
+          set -euo pipefail
+          python3 -B poc/capture-gateway/harness/ui/generate_ui_fixtures.py \
+            --output "$FIXTURE_OUTPUT" \
+            --contract-version "$CONTRACT_VERSION" \
+            --head-sha "$HEAD_SHA" \
+            --openapi-sha256 "$OPENAPI_SHA256" \
+            --openapi "$OPENAPI_PATH" \
+            --scenario "$SCENARIO_PATH" \
+            --artifact-name "$ARTIFACT_NAME"
+
+      - name: Verify 12-root contract, manifest binding and SHA256SUMS
+        run: |
+          set -euo pipefail
+          python3 -B poc/capture-gateway/harness/ui/verify_ui_fixtures.py \
+            --artifact-dir "$FIXTURE_OUTPUT" \
+            --contract-version "$CONTRACT_VERSION" \
+            --head-sha "$HEAD_SHA" \
+            --openapi-sha256 "$OPENAPI_SHA256" \
+            --openapi "$OPENAPI_PATH" \
+            --artifact-name "$ARTIFACT_NAME"
+
+      - name: Summarize fixture artifact binding
+        run: |
+          set -euo pipefail
+          python3 - "$FIXTURE_OUTPUT/manifest.json" <<'PY' >> "$GITHUB_STEP_SUMMARY"
+          import json
+          import pathlib
+          import sys
+
+          manifest = json.loads(pathlib.Path(sys.argv[1]).read_text(encoding="utf-8"))
+          print("## UI contract fixtures")
+          print()
+          print(f"- artifact: `{manifest['artifact_name']}`")
+          print(f"- contract_version: `{manifest['contract_version']}`")
+          print(f"- openapi_sha256: `{manifest['openapi_sha256']}`")
+          print(f"- head_sha: `{manifest['head_sha']}`")
+          print(f"- generator_version: `{manifest['generator_version']}`")
+          print(f"- fixture_sha256: `{manifest['fixture_sha256']}`")
+          print(f"- fixture_cases: {', '.join(manifest['fixture_cases'])}")
+          PY
+
+      - name: Upload UI contract fixtures
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ github.event.inputs.artifact_name || 'capture-gateway-ui-fixtures-0.3.5-7a5925d020be350344cae5fe20f6ad6fdc61867a' }}
+          path: |
+            poc-artifacts/ui-fixtures/fixtures
+            poc-artifacts/ui-fixtures/manifest.json
+            poc-artifacts/ui-fixtures/SHA256SUMS
+          if-no-files-found: error
+          retention-days: 30

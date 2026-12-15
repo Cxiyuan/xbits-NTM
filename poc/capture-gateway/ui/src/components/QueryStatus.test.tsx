@@ -30,7 +30,7 @@ describe('QueryStatus', () => {
     expect(alert).toHaveTextContent('服务不可用');
     expect(alert).toHaveTextContent('SERVICE_UNAVAILABLE: metrics unavailable');
     expect(alert).toHaveTextContent('request_id: req-503');
-    expect(screen.getByText(/数据可能已过期/)).toBeVisible();
+    expect(screen.queryByTestId('stale-banner')).not.toBeInTheDocument();
   });
 
   it('shows 501/recorder_unavailable as capability unavailable, not a red failure', () => {

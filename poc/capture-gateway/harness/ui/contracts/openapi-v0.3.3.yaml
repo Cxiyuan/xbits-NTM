@@ -1,0 +1,1687 @@
+openapi: 3.1.0
+info:
+  title: Unified Capture Gateway Management API
+  version: 0.3.3
+  description: |
+    Capture gateway contract v0.3.3. Raw BPF is not accepted. All timestamps are
+    UTC RFC3339. Unknown counters are null and are not fabricated as zero;
+    unknown states are UNKNOWN. v0.3 adds additive probe-UI, desired/applied,
+    upload-status, resource, clock, bounded-log, and local-artifact retrieval
+    contracts. v0.3.1 adds compatibility fields for per-feed counter
+    reconciliation, source offered-count provenance, partial replay handling,
+    ring/queue observation semantics, and a strict snaplen/malformed split.
+    v0.3.2 corrects acceptance boundaries: loss_0.1pct requires at least 60
+    seconds and a 10 ms total pair-alignment error budget, zero_loss requires
+    a drained source/queue boundary with zero boundary error, and 100 ms is
+    reserved for non-acceptance control-plane pairing. The production and
+    acceptance baseline is fixed to the 16P profile (16 vCPU, 32 GiB RAM,
+    200 GiB disk). v0.3.3 treats bounded in-flight surplus as evidence instead
+    of mismatch, records three signed boundary differences, flags RX greater
+    than TX as an incomplete boundary anomaly, makes 16P the minimum selectable
+    profile, and keeps 8P only as an unselectable legacy code branch. The
+    metrics payload remains schema version 2 because these changes refine
+    verdict and profile semantics without adding response fields.
+servers:
+  - url: http://127.0.0.1:8081
+x-deployment-profiles:
+  "8p":
+    status: legacy-code-only-unselectable-not-acceptance-required
+    supported: false
+    ui_selectable: false
+    production_deployment_baseline: false
+    acceptance_required: false
+    cpu_vcpu: 8
+    memory_gib: 16
+    disk_gib: 200
+  "16p":
+    status: production-and-acceptance-baseline
+    supported: true
+    ui_selectable: true
+    minimum: true
+    production_deployment_baseline: true
+    acceptance_required: true
+    cpu_vcpu: 16
+    memory_gib: 32
+    disk_gib: 200
+x-pcap-upload-candidate:
+  status: contract-only-not-p0
+  max_segment_bytes: 2147483648
+  max_segment_seconds: 600
+  staging_unconfirmed_backlog_bytes: 53687091200
+  concurrency: 2
+  admission: token-bucket
+  integrity: [client-sha256, server-checksum]
+  object_identity: [etag, version_id-evidence-only]
+  idempotency_keys: [probe_id, recording_id, segment_seq]
+  retain_after_confirm_and_manifest_fsync_seconds: 3600
+  cleanup_preconditions: [upload-confirmed, writer-closed, manifest-persisted]
+  active_or_unuploaded_delete: forbidden
+  watermarks_percent: [90, 95]
+  acceptance_gate:
+    stable_upload_net_throughput: ">="
+    measured_pcapng_production_rate: required
+    review_window_backlog_slope_max_bytes_per_second: 0
+    projected_backlog: "below 50GiB and below 90% watermark"
+  design_approximation_min_mib_per_second: 125
+  low_rate_rule: "U >= R is sufficient even when U is below the 125MiB/s design approximation"
+  target_drain_seconds_200gib: 1638
+  evidence_columns: [external_s3, loopback_poc]
+  loopback_poc_is_production_throughput_evidence: false
+  credential_logging: forbidden
+x-recording-policy:
+  mode: triggered-only
+  continuous_recording: not_supported
+  max_concurrency: 2
+  end_condition: exactly-one-of-duration_seconds-or-ends_at
+  max_effective_duration_seconds: 600
+  effective_max_bytes: min(requested-max-bytes-2GiB)
+  additional_hard_stops: [max_packets, ttl_seconds]
+  cleanup_preconditions: [upload-confirmed, writer-closed, manifest-persisted]
+  active_or_unuploaded_cleanup: forbidden
+x-ui-runtime-policy:
+  static_base_path: /ui/
+  hosting: embedded-same-process
+  compressed_asset_max_bytes: 3145728
+  server_rss_increment_max_mib: 32
+  server_cpu_average_max_vcpu: 0.1
+  server_cpu_burst_max_vcpu: 0.25
+  content_security_policy: >-
+    default-src 'none'; script-src 'self'; style-src 'self';
+    style-src-attr 'none'; img-src 'self' data:; font-src 'self';
+    connect-src 'self'; manifest-src 'self'; worker-src 'none';
+    base-uri 'none'; object-src 'none'; frame-ancestors 'none';
+    form-action 'self'
+  unsafe_inline_styles: forbidden
+  unsafe_eval: forbidden
+  external_static_origins: forbidden
+  session_cookie:
+    http_only: true
+    same_site: Strict
+    secure_when_tls: true
+    idle_timeout_seconds: 1800
+    absolute_timeout_seconds: 28800
+  session_renewal: extends-idle-never-absolute
+  unauthorized_behavior: clear-browser-state-and-redirect-to-login
+  csrf_failure: http-403-without-revoking-valid-session
+  csrf_header: X-CSRF-Token
+  polling_seconds:
+    overview_feeds_resources_active_recordings: 5
+    idle_recordings: 15
+    clock_config_revisions: 30
+  browser_history_samples: 0
+  hidden_page_polling: false
+  backoff_seconds: [5, 10, 30, 60]
+x-metrics-history-policy:
+  probe_server_time_series: none
+  snapshot_timestamp_field: generated_at
+  sampled_at_required_per_resource: true
+  first_ui_display: current-value-and-last-sample
+  platform_rollup_api: platform-v0.1-not-capture-gateway-v0.3
+x-counter-reconciliation-policy:
+  unknown_representation: "null"
+  unknown_meaning: not-observed-or-not-measurable
+  known_zero_representation: 0
+  companion_unknown_status_fields: prohibited
+  observations:
+    n_sent:
+      definition: frames actually injected or offered within the current counter epoch and comparison window
+      observation_point: source
+      pcap_file_offer_source: pcap_file
+      mock_offer_source: mock
+      pcap_source_total_field: source_total_frames
+      pcap_multi_feed_value: one-file-population-never-summed-per-feed
+    n_received:
+      definition: per-feed frame copies delivered by the source to that feed
+      global_capture_value: sum-of-current-feed-copies
+    n_ingested:
+      definition: per-feed frame copies consumed by the feed consumer
+      global_capture_value: sum-of-current-feed-copies
+  equality_rule: forbidden-to-substitute-n_received-for-n_sent
+  source_offered_provenance:
+    field: capture.offered_source
+    pcap_replay: pcap_file
+    mock: mock
+    af_packet_live: unavailable
+    af_packet_live_harness_offer_override: --offered
+    af_packet_tp_packets_as_offered: prohibited
+  comparability_requirements:
+    - same-interface
+    - same-filter-revision-and-direction-population
+    - same-counter-epoch-and-time-window
+    - same-snapshot-or-sample-boundary
+  per_feed:
+    reconciliation_authority: per-feed-independent-counts
+    required_independent_counts: [n_received, n_ingested, ring_drops, feed_queue_drops]
+    offered_denominator: capture.n_sent
+    unexplained_formula: capture.n_sent-minus-feed.n_ingested-minus-feed.ring_drops-minus-feed.feed_queue_drops
+    negative_residual: bounded-surplus-ok-above-one-ms-mismatch-with-sampling-evidence
+    sample_evidence_fields: [sent_sampled_at, ingested_sampled_at, sample_interval_ms, tick_send_rate_fps]
+    reset_rule: counter-decrease-discards-delta-sets-counter_reset-and-forces-unknown
+    restart_rule: epoch-starts-at-1-restart-increments-epoch-and-restart_count-and-forces-window-unknown
+  capture_rollup:
+    basis: feed-reconciliation-rollup
+    eligible_feed: role-capture
+    running_feed_states: [READY, DEGRADED]
+    nonrunning_capture_feed_state: unknown
+    excluded_reconciliation_state: not_applicable
+    mismatch_precedence: any-feed-mismatch
+    unknown_precedence: no-mismatch-and-any-feed-unknown
+    ok_condition: every-feed-ok
+    zero_running_capture_feeds_state: unknown
+  difference_definition: aggregate-frames-not-delivered-to-gateway-in-the-same-population
+  difference_attribution: no-automatic-attribution-to-ring_drops-or-any-other-single-loss-bucket
+  unexplained_difference: reconciliation-mismatch-requires-investigation
+  partial_replay:
+    field: capture.reconciliation.run_state
+    value: partial
+    state: unknown
+    mismatch: forbidden
+  run_state:
+    field: capture.reconciliation.run_state
+    pcap_eof: complete
+    early_stop: partial
+    af_packet_normal_stop: complete
+    crash: failed
+    unknown_state_for: [partial, failed]
+  product_verdict_fields: prohibited
+  product_unknown_evaluation: incomplete-computed-by-p1-harness-only
+  p1_harness_window:
+    evidence: start-and-end-metrics-api-snapshots
+    alignment: run_marker-and-counter-epoch
+    offered_override: --offered-for-external-generator-only
+    authoritative_clock: monotonic_ns
+    sequence_clock: snapshot_seq
+    profile_specific_boundary_policy: x-acceptance-verdict-policy
+    incomplete_when: [profile-boundary-budget-exceeded, restart, counter_reset, run_state-not-complete-for-acceptance, required-count-null, rx-greater-than-tx]
+  ring_drops_sampling:
+    source: PACKET_STATISTICS
+    read_at: [periodic-metrics-snapshot, final-stop]
+    accumulate_monotonic_deltas: true
+    unknown_until_successful_read: true
+    capture_level_role: display-only-not-used-in-feed-residual
+    residual_ring_drops_source: per-feed-ring_drops
+  feed_queue_drops_sampling:
+    source: gateway-software-counter
+    known_zero_allowed_when: instrumentation-active-for-entire-counter-epoch
+  block_header_decode_accounting:
+    unexplained_header_frames: reconciliation-unexplained
+    malformed_decode_when_reason_known: malformed_decode
+    snaplen_truncation_explains_decode_deficit: false
+  snaplen_truncation:
+    expected_design_condition: true
+    counts_as_loss: false
+    counts_as_malformed: false
+  compatibility_aliases:
+    truncated_frames: truncated_by_snaplen
+    malformed_packets: malformed_decode
+x-acceptance-verdict-policy:
+  authority: p1-harness-only
+  product_metrics_verdict_fields: prohibited
+  deployment_profile:
+    required: 16p
+    minimum_profile: 16p
+    requested_profile_mutation_allowlist: [16p]
+    legacy_read_values: [8p]
+    unsupported_mutation_result: http-422-unsupported_profile
+    unsupported_mutation_values: [8p, auto]
+    ui_legacy_read_behavior: preserve-api-value-and-mark-unsupported
+    cpu_vcpu: 16
+    memory_gib: 32
+    disk_gib: 200
+    excluded: [8p]
+    excluded_result: incomplete-ineligible-profile
+    eight_p_role: legacy-code-only-unselectable-not-acceptance-or-document-required
+    ui_optional_profiles: [16p]
+  participating_feed_role: capture
+  participating_feed_states: [READY, DEGRADED]
+  loss_definition:
+    deficit_numerator: per-feed-max-zero-capture.n_sent-minus-feed.n_ingested
+    denominator: capture.n_sent-or-same-boundary-harness-offered-count
+    known_drop_treatment: diagnostic-only-never-subtracted-from-acceptance-loss
+    reconciliation_residual: separate-accounting-integrity-check
+    negative_delivery_difference: surplus-policy-handles-without-automatic-failure
+    aggregation: every-participating-feed-must-pass
+    capture_aggregate_use: reporting-only-never-masks-a-failing-feed
+  surplus_policy:
+    residual_formula: capture.n_sent-minus-feed.n_ingested-minus-feed.ring_drops-minus-feed.feed_queue_drops
+    positive_deficit: retain-original-mismatch-rule
+    surplus_magnitude: max-zero-minus-residual
+    surplus_window_ms: 1
+    surplus_allowance_formula: floor-tick_send_rate_fps-times-0.001
+    expected_allowance_at_1_488_mpps_frames: 1488
+    within_allowance: record-surplus-and-product-state-ok
+    above_allowance: product-state-mismatch
+    tick_send_rate_null: unknown
+    evidence_schema: "#/components/schemas/AcceptanceBoundaryEvidence"
+  boundary_counter_evidence:
+    required_signed_differences: [rx_minus_offered, tx_minus_offered, rx_minus_tx]
+    signed_values_must_be_in_evidence: true
+    required_evidence_fields: [rx_minus_offered, tx_minus_offered, rx_minus_tx, feed_residuals, feed_surplus, feed_surplus_allowance, boundary_anomaly]
+    evidence_schema: "#/components/schemas/AcceptanceBoundaryEvidence"
+    null_difference_result: incomplete
+    rx_gt_tx:
+      record: boundary_anomaly
+      result: incomplete
+    clean_run_positive_rx_or_tx_minus_offered: boundary-in-flight-evidence-not-automatic-mismatch
+  profiles:
+    loss_0.1pct:
+      run_state: complete
+      window_duration_min_ms: 60000
+      pair_alignment_error_budget_ms: 10
+      max_delivery_deficit_ratio: 0.001
+      max_delivery_deficit_percent: 0.1
+      required_known_counts: [offered, n_ingested, ring_drops, feed_queue_drops]
+      required_feed_reconciliation_states: [ok]
+      below_threshold_with_unknown_boundary: incomplete
+      threshold_or_reconciliation_mismatch: fail
+      rationale_at_1_488_mpps:
+        worst_alignment_frames: 14880
+        minimum_window_frames_at_60s: 89280000
+        worst_alignment_ratio_percent: 0.0167
+    zero_loss:
+      run_state: complete
+      boundary: drain-complete
+      pair_alignment_error_budget_ms: 0
+      max_delivery_deficit_frames: 0
+      required_known_counts: [offered, n_ingested, ring_drops, feed_queue_drops]
+      required_feed_reconciliation_states: [ok]
+      source_end_condition: no-frames-after-final-offered-count
+      drain_conditions: [source-quiescent, every-participating-feed-queue-depth-zero, final-packet-statistics-read, no-restart-or-counter-reset]
+      end_snapshot: generated-after-drained-logical-boundary
+      time_clock_equality_required: false
+      logical_boundary_equality_required: true
+      unproven_drain_or_boundary: incomplete
+      positive_delivery_deficit_or_reconciliation_mismatch: fail
+      bounded_surplus: record-and-remain-eligible
+  control_plane_pairing:
+    pair_alignment_error_budget_ms: 100
+    acceptance_eligible: false
+    allowed_use: [display, metadata-correlation, diagnostic-correlation]
+x-ui-fixture-policy:
+  owner: capture-gateway-maintainer
+  source_path: poc/capture-gateway/harness/ui
+  scenario_manifest: scenarios.v1.json
+  artifact_name_template: capture-gateway-ui-fixtures-${contract_version}-${head_sha}
+  artifact_contents: [fixtures/, manifest.json, SHA256SUMS]
+  artifact_binding: [contract_version, openapi_sha256, head_sha, generator_version, fixture_sha256]
+  consumer: tester-only
+  frontend_authored_mocks: forbidden
+  fixture_cases: [HEALTHY, ZERO, NULL_SELECTED, STATE_SERVICE_DEGRADED, STATE_UPLOAD_RETRY, STATE_RESOURCE_WATERMARK, STATE_STALE_OFFLINE, GAPS, EMPTY, AUTH_401, SERVER_5XX, V03_MISSING]
+  negative_case_validation: expected-failure-must-match-declared-condition
+x-ui-tls-policy:
+  termination: capture-gateway
+  non_loopback_default: https
+  loopback_plain_http: development-console-only
+  non_loopback_plain_http: forbidden
+  minimum_tls_version: "1.2"
+  preferred_tls_version: "1.3"
+  certificate_source: installer-provisioned-cert-chain-and-key
+  missing_certificate_behavior: disable-non-loopback-ui-fail-closed
+  self_signed_certificate: explicit-poc-opt-in-only
+  trusted_reverse_proxy: unsupported-in-v0.3
+  secure_cookie_rule: secure-only-when-request-is-tls
+  ui_auth_01_requirements:
+    - certificate-chain-and-hostname-or-ip-san-validate
+    - tls-version-at-least-1.2
+    - plaintext-listener-absent-on-non-loopback
+    - set-cookie-has-secure-httponly-samesite-strict
+    - csrf-mutation-rejected-with-403-without-session-revocation
+x-log-policy:
+  default_limit: 200
+  max_limit: 500
+  default_ring_entries: 2048
+  max_ring_entries: 8192
+  max_retention_seconds: 86400
+  restart_behavior: clear
+  forbidden_fields: [packet_payload, credentials, request_body, authorization, csrf_token, session_token, presigned_url]
+x-artifact-download-policy:
+  ticket_ttl_seconds: 60
+  single_use: true
+  range_supported: true
+  ticket_header: Artifact-Ticket
+  ticket_in_url: forbidden
+  filesystem_path_exposure: forbidden
+security:
+  - bearerAuth: []
+  - cookieAuth: []
+paths:
+  /healthz:
+    get:
+      operationId: health
+      summary: Process liveness
+      security: []
+      responses:
+        "200":
+          description: Process is alive
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status, timestamp]
+                properties:
+                  status: {type: string, const: ok}
+                  timestamp: {$ref: "#/components/schemas/Timestamp"}
+  /readyz:
+    get:
+      operationId: ready
+      summary: Control-plane readiness
+      security: []
+      responses:
+        "200":
+          description: Control plane is ready
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status, timestamp]
+                properties:
+                  status: {type: string, const: ready}
+                  timestamp: {$ref: "#/components/schemas/Timestamp"}
+        "503":
+          $ref: "#/components/responses/ServiceUnavailable"
+  /v1/capture:
+    get:
+      operationId: getCapture
+      summary: Capture and service status
+      responses:
+        "200":
+          description: Current capture status
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [schema_version, service, capture, config_revision, generated_at]
+                properties:
+                  schema_version: {type: integer, const: 1}
+                  service:
+                    type: object
+                    required: [version, commit, state, ready]
+                    properties:
+                      version: {type: string}
+                      commit: {type: string}
+                      state: {$ref: "#/components/schemas/ServiceState"}
+                      ready: {type: boolean}
+                  capture: {$ref: "#/components/schemas/CaptureStatus"}
+                  config_revision: {type: integer, minimum: 1}
+                  generated_at: {$ref: "#/components/schemas/Timestamp"}
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+  /v1/capture/capabilities:
+    get:
+      operationId: getCapabilities
+      summary: Capture capabilities
+      responses:
+        "200":
+          description: Capability inventory
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Capabilities"}
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+  /v1/config/applied:
+    get:
+      operationId: getAppliedConfig
+      summary: Applied configuration with frozen fanout IDs
+      security:
+        - bearerAuth: []
+        - cookieAuth: []
+      responses:
+        "200":
+          description: Applied startup contract
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/AppliedConfig"}
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+  /v1/config/desired:
+    get:
+      operationId: getDesiredConfig
+      summary: Desired configuration revision and hash
+      security:
+        - bearerAuth: []
+        - cookieAuth: []
+      responses:
+        "200":
+          description: Desired configuration state
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/DesiredConfig"}
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+  /v1/feeds:
+    get:
+      operationId: listFeeds
+      summary: List feed status
+      responses:
+        "200":
+          description: Feed status list
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items: {$ref: "#/components/schemas/FeedStatus"}
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+  /v1/feeds/{feed_id}:
+    parameters:
+      - $ref: "#/components/parameters/FeedID"
+    get:
+      operationId: getFeed
+      summary: Get feed status
+      responses:
+        "200":
+          description: Feed status
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/FeedStatus"}
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /v1/feeds/{feed_id}/restart:
+    parameters:
+      - $ref: "#/components/parameters/FeedID"
+      - $ref: "#/components/parameters/IdempotencyKey"
+    post:
+      operationId: restartFeed
+      summary: Restart one feed
+      description: P0 returns 501; P2 owns orchestration.
+      security:
+        - bearerAuth: []
+        - cookieAuth: []
+          csrfHeader: []
+      responses:
+        "202":
+          description: Restart accepted
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/FeedStatus"}
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "501":
+          $ref: "#/components/responses/NotImplemented"
+  /v1/filters:
+    get:
+      operationId: listFilters
+      summary: List applied filters
+      responses:
+        "200":
+          description: Applied filter revisions
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items: {$ref: "#/components/schemas/FilterStatus"}
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+  /v1/filters/{filter_id}:
+    parameters:
+      - $ref: "#/components/parameters/FilterID"
+    get:
+      operationId: getFilter
+      summary: Get one filter with its full editable rule specification
+      responses:
+        "200":
+          description: Filter status and complete FilterSpec suitable for editor round-trip
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/FilterDetail"}
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+    put:
+      operationId: putFilter
+      summary: Validate, compile, and apply a structured filter
+      security:
+        - bearerAuth: []
+        - cookieAuth: []
+          csrfHeader: []
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+        - $ref: "#/components/parameters/IfMatch"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/FilterSpec"}
+      responses:
+        "200":
+          description: Filter compiled and applied
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/FilterStatus"}
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "412":
+          $ref: "#/components/responses/PreconditionFailed"
+        "422":
+          description: Structurally valid JSON with invalid filter semantics
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/ErrorEnvelope"}
+  /v1/recordings:
+    get:
+      operationId: listRecordings
+      summary: List temporary recordings
+      responses:
+        "200":
+          description: Recording status list
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items: {$ref: "#/components/schemas/RecordingStatus"}
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+    post:
+      operationId: startRecording
+      summary: Start temporary recording
+      description: P0 returns 501 recorder_unavailable; P1 owns the writer.
+      security:
+        - bearerAuth: []
+        - cookieAuth: []
+          csrfHeader: []
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/RecordingRequest"}
+      responses:
+        "202":
+          description: Recording accepted
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/RecordingStatus"}
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "422":
+          description: Invalid recording limits
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/ErrorEnvelope"}
+        "501":
+          $ref: "#/components/responses/NotImplemented"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailable"
+  /v1/recordings/{recording_id}:
+    parameters:
+      - $ref: "#/components/parameters/RecordingID"
+    get:
+      operationId: getRecording
+      summary: Get recording status
+      responses:
+        "200":
+          description: Recording status
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/RecordingStatus"}
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /v1/recordings/{recording_id}/download-ticket:
+    parameters:
+      - $ref: "#/components/parameters/RecordingID"
+      - $ref: "#/components/parameters/IdempotencyKey"
+    post:
+      operationId: createArtifactDownloadTicket
+      summary: Issue a short-lived single-use local artifact ticket
+      security:
+        - bearerAuth: []
+        - cookieAuth: []
+          csrfHeader: []
+      responses:
+        "201":
+          description: Single-use download ticket created
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/ArtifactDownloadTicket"}
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailable"
+  /v1/recordings/{recording_id}/artifact:
+    parameters:
+      - $ref: "#/components/parameters/RecordingID"
+      - $ref: "#/components/parameters/ArtifactTicket"
+      - $ref: "#/components/parameters/ByteRange"
+    get:
+      operationId: downloadLocalArtifact
+      summary: Download a local artifact by single-use ticket
+      security:
+        - artifactTicket: []
+      responses:
+        "200":
+          description: Complete artifact
+          headers:
+            Accept-Ranges:
+              schema: {type: string, const: bytes}
+            X-Artifact-SHA256:
+              schema: {type: string, pattern: "^[0-9a-f]{64}$"}
+          content:
+            application/octet-stream:
+              schema: {type: string, format: binary}
+        "206":
+          description: One requested artifact byte range
+          headers:
+            Content-Range:
+              schema: {type: string}
+            Accept-Ranges:
+              schema: {type: string, const: bytes}
+            X-Artifact-SHA256:
+              schema: {type: string, pattern: "^[0-9a-f]{64}$"}
+          content:
+            application/octet-stream:
+              schema: {type: string, format: binary}
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "410":
+          $ref: "#/components/responses/Gone"
+  /v1/metrics:
+    get:
+      operationId: getMetrics
+      summary: Capture and per-feed metrics
+      responses:
+        "200":
+          description: Metrics snapshot
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Metrics"}
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+  /v1/logs:
+    get:
+      operationId: listDiagnosticLogs
+      summary: Query the bounded in-memory diagnostic log ring
+      parameters:
+        - name: since_seq
+          in: query
+          schema: {type: integer, minimum: 0}
+        - name: severity
+          in: query
+          schema: {type: string, enum: [DEBUG, INFO, WARN, ERROR, CRITICAL]}
+        - name: component
+          in: query
+          schema: {type: string, maxLength: 64}
+        - name: limit
+          in: query
+          schema: {type: integer, minimum: 1, maximum: 500, default: 200}
+      responses:
+        "200":
+          description: Diagnostic log page
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/LogPage"}
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+  /v1/ui/session:
+    post:
+      operationId: createUiSession
+      summary: Exchange the configured bearer credential for a browser session
+      security:
+        - bearerAuth: []
+      responses:
+        "201":
+          description: Browser session created; the cookie is set with HttpOnly and SameSite=Strict
+          headers:
+            Set-Cookie:
+              schema: {type: string}
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/UiSession"}
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+    delete:
+      operationId: deleteUiSession
+      summary: Revoke the current browser session
+      security:
+        - bearerAuth: []
+        - cookieAuth: []
+          csrfHeader: []
+      responses:
+        "204":
+          description: Session revoked or already absent
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+  /v1/ui/session/renew:
+    post:
+      operationId: renewUiSession
+      summary: Renew a browser session without exceeding its absolute lifetime
+      security:
+        - bearerAuth: []
+        - cookieAuth: []
+          csrfHeader: []
+      responses:
+        "200":
+          description: Session idle expiry extended and cookie refreshed
+          headers:
+            Set-Cookie:
+              schema: {type: string}
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/UiSession"}
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+  /v1/ui/overview:
+    get:
+      operationId: getUiOverview
+      summary: Aggregated read-only snapshot for the probe UI
+      responses:
+        "200":
+          description: UI overview snapshot
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/UiOverview"}
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailable"
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: opaque
+    cookieAuth:
+      type: apiKey
+      in: cookie
+      name: ntm_session
+    csrfHeader:
+      type: apiKey
+      in: header
+      name: X-CSRF-Token
+    artifactTicket:
+      type: apiKey
+      in: header
+      name: Artifact-Ticket
+  parameters:
+    FeedID:
+      name: feed_id
+      in: path
+      required: true
+      schema: {type: string, pattern: "^[A-Za-z0-9._-]{1,64}$"}
+    FilterID:
+      name: filter_id
+      in: path
+      required: true
+      schema: {type: string, pattern: "^[A-Za-z0-9._-]{1,64}$"}
+    RecordingID:
+      name: recording_id
+      in: path
+      required: true
+      schema: {type: string, pattern: "^[A-Za-z0-9._-]{1,64}$"}
+    ArtifactTicket:
+      name: Artifact-Ticket
+      in: header
+      required: true
+      description: Opaque single-use ticket. It must never be placed in a URL or log.
+      schema: {type: string, minLength: 32, maxLength: 512}
+    ByteRange:
+      name: Range
+      in: header
+      required: false
+      description: One RFC 9110 byte range; multiple ranges are rejected.
+      schema: {type: string, pattern: "^bytes=[0-9]+-[0-9]*$"}
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      description: Same key and same body replay the result; different body conflicts.
+      schema: {type: string, minLength: 1, maxLength: 128}
+    IfMatch:
+      name: If-Match
+      in: header
+      required: true
+      description: Expected desired revision, for example "42".
+      schema: {type: string, pattern: "^[1-9][0-9]*$"}
+  responses:
+    BadRequest:
+      description: Malformed request or missing idempotency key
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/ErrorEnvelope"}
+    Unauthorized:
+      description: Missing or invalid bearer credential or browser session
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/ErrorEnvelope"}
+    Forbidden:
+      description: Valid identity without required CSRF, role, or single-use ticket capability
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/ErrorEnvelope"}
+    Gone:
+      description: Expired, consumed, or no-longer-available artifact ticket
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/ErrorEnvelope"}
+    NotFound:
+      description: Resource does not exist
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/ErrorEnvelope"}
+    Conflict:
+      description: Idempotency key reused with a different request
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/ErrorEnvelope"}
+    PreconditionFailed:
+      description: If-Match does not equal the current desired revision
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/ErrorEnvelope"}
+    NotImplemented:
+      description: Operation is explicitly not implemented in P0
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/ErrorEnvelope"}
+    ServiceUnavailable:
+      description: Component is not ready or unavailable
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/ErrorEnvelope"}
+  schemas:
+    Timestamp:
+      type: string
+      format: date-time
+      description: UTC RFC3339/RFC3339Nano timestamp ending in Z.
+    ServiceState:
+      type: string
+      enum: [INITIALIZING, DISABLED, RUNNING, DEGRADED, FAILED, STOPPING, STOPPED]
+    FanoutStatus:
+      type: string
+      enum: [frozen, missing, duplicate, invalid, in_use]
+    FeedState:
+      type: string
+      enum: [CONFIGURED, STARTING, READY, DEGRADED, FAILED, STOPPED]
+    NullableCount:
+      type: [integer, "null"]
+      minimum: 0
+      description: >-
+        Null means the value was not observed or is not measurable; zero means
+        a real observed zero. A missing independent source-offered observation
+        therefore outputs null rather than copying a delivered count. Per-field
+        null is authoritative and companion *_known or counter_status fields
+        must not be added.
+    OfferedSource:
+      type: string
+      enum: [pcap_file, mock, unavailable]
+      description: >-
+        Provenance of n_sent. pcap_file and mock counts are known when the source
+        actually counted injections. AF_PACKET live metrics use unavailable; an
+        acceptance harness may supply an external generator offered count.
+    FeedRole:
+      type: string
+      enum: [capture, recorder, non_capture]
+    ReconciliationState:
+      type: string
+      enum: [ok, mismatch, unknown, not_applicable]
+      description: not_applicable is valid only for nonparticipating feed objects.
+    CounterRunState:
+      type: string
+      enum: [complete, partial, failed]
+    NullableSignedDelta:
+      type: [integer, "null"]
+      description: >-
+        Signed reconciliation residual. Null means the calculation is unknown.
+        A positive value is a deficit and retains the mismatch rule. A negative
+        value is surplus magnitude: within one millisecond of rate-scaled traffic
+        it records surplus with state=ok; above that allowance it is mismatch.
+    AcceptanceBoundaryEvidence:
+      type: object
+      required: [rx_minus_offered, tx_minus_offered, rx_minus_tx, feed_residuals, feed_surplus, feed_surplus_allowance, boundary_anomaly]
+      properties:
+        rx_minus_offered:
+          $ref: "#/components/schemas/NullableSignedDelta"
+        tx_minus_offered:
+          $ref: "#/components/schemas/NullableSignedDelta"
+        rx_minus_tx:
+          $ref: "#/components/schemas/NullableSignedDelta"
+        feed_residuals:
+          type: object
+          additionalProperties: {$ref: "#/components/schemas/NullableSignedDelta"}
+        feed_surplus:
+          type: object
+          additionalProperties: {$ref: "#/components/schemas/NullableCount"}
+        feed_surplus_allowance:
+          type: object
+          additionalProperties: {$ref: "#/components/schemas/NullableCount"}
+        boundary_anomaly:
+          type: boolean
+    FeedReconciliation:
+      type: object
+      required: [state, unexplained, counter_reset, sent_sampled_at, ingested_sampled_at, sample_interval_ms, tick_send_rate_fps]
+      properties:
+        state:
+          $ref: "#/components/schemas/ReconciliationState"
+          description: >-
+            ok when the feed residual is zero or is a bounded surplus within
+            one millisecond of tick_send_rate_fps traffic. A positive deficit,
+            an above-allowance surplus, or an unknown rate is mismatch/unknown
+            according to the availability of required observations. A required
+            null count is unknown.
+        unexplained:
+          $ref: "#/components/schemas/NullableSignedDelta"
+          description: >-
+            capture.n_sent minus feed.n_ingested, feed.ring_drops, and
+            feed.feed_queue_drops in the same epoch and window. Null when any
+            required observation is unknown.
+        counter_reset:
+          type: boolean
+          description: >-
+            True when a decrease was observed inside an unchanged epoch, the
+            non-monotonic delta was discarded, and reconciliation is unknown.
+        sent_sampled_at:
+          oneOf: [{$ref: "#/components/schemas/Timestamp"}, {type: "null"}]
+          description: Timestamp of the capture.n_sent observation used in the residual.
+        ingested_sampled_at:
+          oneOf: [{$ref: "#/components/schemas/Timestamp"}, {type: "null"}]
+          description: Timestamp of this feed's n_ingested observation used in the residual.
+        sample_interval_ms:
+          $ref: "#/components/schemas/NullableCount"
+          description: Non-negative difference between the two observations in milliseconds.
+        tick_send_rate_fps:
+          type: [number, "null"]
+          minimum: 0
+          description: Source injection rate represented by this sampling tick, in frames per second.
+    CaptureReconciliation:
+      type: object
+      required: [state, unexplained, run_state, counter_reset]
+      properties:
+        state:
+          type: string
+          enum: [ok, mismatch, unknown]
+          description: >-
+            Feed rollup: any mismatch wins, otherwise any unknown wins, otherwise
+            ok. Bounded surplus is already reduced to ok per feed; RX greater than
+            TX is a harness boundary_anomaly and incomplete, not a pass. Product
+            state only; unknown maps to harness incomplete and the product does not
+            emit PASS or FAIL. Only role=capture feeds participate; any capture
+            state other than READY or DEGRADED counts as unknown; zero running
+            capture feeds also produces unknown.
+        unexplained:
+          $ref: "#/components/schemas/NullableSignedDelta"
+          description: >-
+            Sum of residuals for role=capture feeds only when every residual is
+            known and run_state is complete; otherwise null.
+        run_state:
+          $ref: "#/components/schemas/CounterRunState"
+          description: >-
+            pcap EOF and normal live stop are complete; early stop is partial;
+            crash is failed. partial and failed force state=unknown and
+            unexplained=null.
+        counter_reset:
+          type: boolean
+          description: True when any feed observed an in-epoch counter decrease.
+    CaptureStatus:
+      type: object
+      required: [source, state, offered_source, ring_mib, fanout_profile, requested_profile, effective_profile, started_at]
+      properties:
+        source: {type: string, enum: [disabled, mock, af_packet, pcap]}
+        state: {$ref: "#/components/schemas/ServiceState"}
+        offered_source: {$ref: "#/components/schemas/OfferedSource"}
+        interface: {type: string}
+        ring_mib: {type: integer, minimum: 128, maximum: 512}
+        fanout_profile: {type: string, enum: [real, mock]}
+        requested_profile:
+          type: string
+          enum: [16p, 8p]
+          description: >-
+            New mutations accept only 16p. An 8p value can appear only when
+            preserving a legacy read record and is marked unsupported by the UI.
+        effective_profile:
+          type: string
+          enum: [16p, 8p, disabled]
+          description: >-
+            New effective profiles are 16p or disabled. An existing legacy 8p
+            record may be returned read-only and is never acceptance-eligible.
+        started_at: {oneOf: [{$ref: "#/components/schemas/Timestamp"}, {type: "null"}]}
+        last_error: {type: string}
+    RevisionState:
+      type: string
+      enum: [PENDING, APPLYING, APPLIED, FAILED, SUPERSEDED]
+    AppliedConfig:
+      type: object
+      required: [schema_version, config_revision, desired_revision, applied_revision, desired_hash, applied_hash, revision_state, fanout_profile, requested_profile, effective_profile, effective_profile_source, applied_at, feeds]
+      properties:
+        schema_version: {type: integer, const: 1}
+        config_revision: {type: integer, minimum: 1, description: Applied-revision compatibility alias retained from v0.2.}
+        desired_revision: {type: integer, minimum: 1}
+        applied_revision: {type: integer, minimum: 1}
+        desired_hash: {type: string, pattern: "^sha256:[0-9a-f]{64}$"}
+        applied_hash: {type: string, pattern: "^sha256:[0-9a-f]{64}$"}
+        revision_state: {$ref: "#/components/schemas/RevisionState"}
+        fanout_profile: {type: string, enum: [real, mock]}
+        requested_profile:
+          type: string
+          enum: [16p, 8p]
+          description: >-
+            New mutations accept only 16p. An 8p value is legacy read history
+            and cannot be submitted again.
+        effective_profile:
+          type: string
+          enum: [16p, 8p, disabled]
+          description: >-
+            New effective profiles are 16p or disabled. A legacy 8p value is
+            readable but unsupported and never eligible for acceptance.
+        effective_profile_source: {type: string, enum: [explicit-config, installer-selection, unresolved-auto]}
+        applied_at: {$ref: "#/components/schemas/Timestamp"}
+        feeds:
+          type: array
+          items: {$ref: "#/components/schemas/AppliedFeed"}
+        revision_error:
+          oneOf:
+            - $ref: "#/components/schemas/OperationError"
+            - type: "null"
+    DesiredConfig:
+      type: object
+      required: [schema_version, desired_revision, applied_revision, desired_hash, applied_hash, revision_state, updated_at]
+      properties:
+        schema_version: {type: integer, const: 1}
+        desired_revision: {type: integer, minimum: 1}
+        applied_revision: {type: integer, minimum: 1}
+        desired_hash: {type: string, pattern: "^sha256:[0-9a-f]{64}$"}
+        applied_hash: {type: string, pattern: "^sha256:[0-9a-f]{64}$"}
+        revision_state: {$ref: "#/components/schemas/RevisionState"}
+        updated_at: {$ref: "#/components/schemas/Timestamp"}
+        last_error:
+          oneOf:
+            - $ref: "#/components/schemas/OperationError"
+            - type: "null"
+        config:
+          type: object
+          description: Desired startup/configuration values, including the explicit fanout profile and feed table.
+          additionalProperties: true
+    AppliedFeed:
+      type: object
+      required: [feed_id, engine, queue_capacity, configured_fanout_id, fanout_status]
+      properties:
+        feed_id: {type: string}
+        engine: {type: string, enum: [suricata, zeek, ndpi, recorder]}
+        interface: {type: string}
+        queue_capacity: {type: integer, minimum: 1}
+        configured_fanout_id: {type: [integer, "null"], minimum: 1, maximum: 65535}
+        fanout_id: {type: [integer, "null"], minimum: 1, maximum: 65535, description: Frozen ID; null when preparation failed.}
+        fanout_status: {$ref: "#/components/schemas/FanoutStatus"}
+        failure:
+          type: [object, "null"]
+          properties:
+            code: {type: string}
+            message: {type: string}
+            conflicts: {type: array, items: {type: string}}
+    FeedStatus:
+      allOf:
+        - $ref: "#/components/schemas/AppliedFeed"
+        - type: object
+          required: [state, queue_depth, drops, restart_count, gap_count]
+          properties:
+            state: {$ref: "#/components/schemas/FeedState"}
+            queue_depth: {type: integer, minimum: 0}
+            drops: {type: integer, minimum: 0}
+            last_packet_at: {oneOf: [{$ref: "#/components/schemas/Timestamp"}, {type: "null"}]}
+            restart_count: {type: integer, minimum: 0}
+            gap_count: {type: integer, minimum: 0}
+            last_error: {type: string}
+    FilterSpec:
+      type: object
+      additionalProperties: false
+      required: [rules]
+      properties:
+        interface: {type: string}
+        rules:
+          type: array
+          minItems: 1
+          items: {$ref: "#/components/schemas/FilterRule"}
+    FilterRule:
+      type: object
+      additionalProperties: false
+      properties:
+        protocols:
+          type: array
+          items: {type: string, enum: ["1", "6", "17", "58", icmp, tcp, udp, icmpv6]}
+        src_cidrs: {type: array, items: {type: string}}
+        dst_cidrs: {type: array, items: {type: string}}
+        src_ports: {type: array, items: {type: string, pattern: "^(?:[1-9][0-9]{0,4})(?:-(?:[1-9][0-9]{0,4}))?$"}}
+        dst_ports: {type: array, items: {type: string, pattern: "^(?:[1-9][0-9]{0,4})(?:-(?:[1-9][0-9]{0,4}))?$"}}
+        direction: {type: string, enum: [forward, bidirectional], default: forward}
+        any_endpoint: {type: boolean, default: false}
+    FilterStatus:
+      type: object
+      required: [id, revision, desired_revision, applied_revision, version, hash, desired_hash, applied_hash, apply_state, rules, updated_at]
+      properties:
+        id: {type: string}
+        revision: {type: integer, minimum: 1, description: Applied-revision compatibility alias retained from v0.2.}
+        desired_revision: {type: integer, minimum: 1}
+        applied_revision: {type: integer, minimum: 1}
+        version: {type: string, const: filter/v1}
+        hash: {type: string, pattern: "^sha256:[0-9a-f]{64}$"}
+        desired_hash: {type: string, pattern: "^sha256:[0-9a-f]{64}$"}
+        applied_hash: {type: string, pattern: "^sha256:[0-9a-f]{64}$"}
+        apply_state: {$ref: "#/components/schemas/RevisionState"}
+        interface: {type: string}
+        rules: {type: integer, minimum: 1}
+        updated_at: {$ref: "#/components/schemas/Timestamp"}
+        applied_at:
+          oneOf:
+            - $ref: "#/components/schemas/Timestamp"
+            - type: "null"
+        last_error:
+          oneOf:
+            - $ref: "#/components/schemas/OperationError"
+            - type: "null"
+    FilterDetail:
+      allOf:
+        - $ref: "#/components/schemas/FilterStatus"
+        - type: object
+          required: [spec]
+          properties:
+            spec: {$ref: "#/components/schemas/FilterSpec"}
+    RecordingLimit:
+      type: object
+      additionalProperties: false
+      required: [mode, trigger, ttl_seconds]
+      description: Triggered temporary recording only; continuous mode is explicitly unsupported.
+      oneOf:
+        - required: [duration_seconds]
+        - required: [ends_at]
+      properties:
+        mode: {type: string, const: triggered}
+        trigger: {type: string, minLength: 1}
+        duration_seconds: {type: integer, minimum: 1, maximum: 600}
+        ends_at: {$ref: "#/components/schemas/Timestamp"}
+        max_bytes: {type: integer, minimum: 1}
+        max_packets: {type: integer, minimum: 1}
+        snaplen: {type: integer, minimum: 64, maximum: 262144}
+        ttl_seconds: {type: integer, minimum: 1}
+    RecordingRequest:
+      type: object
+      additionalProperties: false
+      required: [filter, limits]
+      properties:
+        filter: {$ref: "#/components/schemas/FilterSpec"}
+        limits: {$ref: "#/components/schemas/RecordingLimit"}
+    RecordingStatus:
+      type: object
+      required: [id, state, revision]
+      properties:
+        id: {type: string}
+        state: {type: string, enum: [REQUESTED, ARMING, ACTIVE, FINALIZING, COMPLETED, FAILED, EXPIRED, CANCELLED]}
+        revision: {type: integer, minimum: 1}
+        updated_at: {oneOf: [{$ref: "#/components/schemas/Timestamp"}, {type: "null"}]}
+        manifest:
+          oneOf:
+            - $ref: "#/components/schemas/RecordingManifest"
+            - type: "null"
+        artifact:
+          oneOf:
+            - $ref: "#/components/schemas/LocalArtifactStatus"
+            - type: "null"
+        upload:
+          oneOf:
+            - $ref: "#/components/schemas/RecordingUploadStatus"
+            - type: "null"
+        error: {type: string}
+    RecordingManifest:
+      type: object
+      additionalProperties: false
+      required: [recording_id, artifact, format, bytes, packets, first_packet, last_packet, checksum, complete]
+      properties:
+        recording_id: {type: string, minLength: 1}
+        artifact: {type: string, minLength: 1}
+        format: {type: string, const: pcapng}
+        bytes: {type: integer, minimum: 0}
+        packets: {type: integer, minimum: 0}
+        first_packet: {$ref: "#/components/schemas/Timestamp"}
+        last_packet: {$ref: "#/components/schemas/Timestamp"}
+        checksum:
+          type: object
+          required: [algorithm, value]
+          properties:
+            algorithm: {type: string, const: sha256}
+            value: {type: string, pattern: "^[0-9a-f]{64}$"}
+        complete: {type: boolean, const: true}
+    UploadState:
+      type: string
+      enum: [PENDING, UPLOADING, VERIFYING, CONFIRMED, RETRY_WAIT, FAILED, NOT_CONFIGURED]
+    UploadSegmentStatus:
+      type: object
+      required: [segment_seq, state, bytes_total, bytes_confirmed, attempts]
+      properties:
+        segment_seq: {type: integer, minimum: 0}
+        state: {$ref: "#/components/schemas/UploadState"}
+        bytes_total: {type: integer, minimum: 0}
+        bytes_confirmed: {type: integer, minimum: 0}
+        current_rate_bytes_per_second: {type: [number, "null"], minimum: 0}
+        client_sha256: {type: string, pattern: "^[0-9a-f]{64}$"}
+        remote_checksum: {type: [string, "null"]}
+        remote_object_id: {type: [string, "null"]}
+        attempts: {type: integer, minimum: 0}
+        next_retry_at:
+          oneOf:
+            - $ref: "#/components/schemas/Timestamp"
+            - type: "null"
+        last_error_code: {type: [string, "null"]}
+    RecordingUploadStatus:
+      type: object
+      required: [state, bytes_total, bytes_confirmed, backlog_bytes, attempts, segments]
+      properties:
+        state: {$ref: "#/components/schemas/UploadState"}
+        bytes_total: {type: integer, minimum: 0}
+        bytes_confirmed: {type: integer, minimum: 0}
+        backlog_bytes: {type: integer, minimum: 0}
+        current_rate_bytes_per_second: {type: [number, "null"], minimum: 0}
+        attempts: {type: integer, minimum: 0}
+        next_retry_at:
+          oneOf:
+            - $ref: "#/components/schemas/Timestamp"
+            - type: "null"
+        last_error_code: {type: [string, "null"]}
+        segments:
+          type: array
+          items: {$ref: "#/components/schemas/UploadSegmentStatus"}
+    LocalArtifactStatus:
+      type: object
+      required: [available, size_bytes, sha256, remote_state]
+      properties:
+        available: {type: boolean}
+        size_bytes: {type: [integer, "null"], minimum: 0}
+        sha256: {type: [string, "null"], pattern: "^[0-9a-f]{64}$"}
+        remote_state: {$ref: "#/components/schemas/UploadState"}
+    Capabilities:
+      type: object
+      required: [schema_version, sources, fanout, filter, recording, metrics, kafka, ui, observability, downloads]
+      properties:
+        schema_version: {type: integer, const: 1}
+        sources:
+          type: array
+          items:
+            type: object
+            required: [name, kind, available]
+            properties:
+              name: {type: string}
+              kind: {type: string}
+              available: {type: boolean}
+              reason: {type: string}
+              packet_format: {type: string}
+        fanout:
+          type: object
+          required: [mechanism, per_engine_socket, cross_engine_fanout]
+          properties:
+            mechanism: {type: string, const: Linux PACKET_FANOUT}
+            per_engine_socket: {type: boolean}
+            cross_engine_fanout: {type: boolean, const: false}
+        filter:
+          type: object
+          properties:
+            version: {type: string, const: filter/v1}
+            raw_bpf_external_api: {type: boolean, const: false}
+            protocols: {type: array, items: {type: string}}
+            directions: {type: array, items: {type: string}}
+        recording:
+          type: object
+          properties:
+            format: {type: string, const: pcapng}
+            available: {type: boolean}
+            reason: {type: string}
+        metrics:
+          type: object
+          properties:
+            unknown_representation: {type: string}
+        kafka:
+          type: object
+          properties:
+            capture_metrics_only: {type: boolean}
+            raw_packets: {type: boolean}
+            business_events: {type: boolean}
+        ui:
+          type: object
+          required: [embedded, session_auth, csrf, overview_aggregate]
+          properties:
+            embedded: {type: boolean, const: true}
+            static_base_path: {type: string, const: /ui/}
+            session_auth: {type: boolean, const: true}
+            csrf: {type: boolean, const: true}
+            overview_aggregate: {type: boolean, const: true}
+            browser_history_samples: {type: integer, const: 0}
+        observability:
+          type: object
+          required: [resource_watermarks, clock_status, bounded_logs]
+          properties:
+            resource_watermarks: {type: boolean, const: true}
+            clock_status: {type: boolean, const: true}
+            bounded_logs: {type: boolean, const: true}
+            log_ring_default_entries: {type: integer, const: 2048}
+            log_ring_max_entries: {type: integer, const: 8192}
+            log_max_retention_seconds: {type: integer, const: 86400}
+        downloads:
+          type: object
+          required: [local_artifact_ticket, byte_range]
+          properties:
+            local_artifact_ticket: {type: boolean, const: true}
+            ticket_ttl_seconds: {type: integer, const: 60}
+            byte_range: {type: boolean, const: true}
+    Metrics:
+      type: object
+      required: [schema_version, generated_at, monotonic_ns, snapshot_seq, sample_kind, capture, component_drops, rule_revision, config_revision, desired_config_revision, applied_config_revision, capture_continuity, resources, clock, feeds]
+      properties:
+        schema_version: {type: integer, const: 2}
+        generated_at: {$ref: "#/components/schemas/Timestamp"}
+        monotonic_ns:
+          type: integer
+          minimum: 0
+          description: Host monotonic clock value for ordering snapshots and window evidence.
+        snapshot_seq:
+          type: integer
+          minimum: 0
+          description: Strictly increasing per-process snapshot sequence.
+        sample_kind: {type: string, const: snapshot}
+        capture:
+          type: object
+          required: [run_marker, offered_source, counter_epoch, window_started_at, source_total_frames, n_sent, n_received, n_ingested, n_written, ring_drops, feed_queue_drops, recorder_drops, missing_seq, dup_seq, truncated_by_snaplen, malformed_decode, truncated_frames, malformed_packets, reconciliation]
+          properties:
+            run_marker:
+              type: string
+              minLength: 1
+              maxLength: 128
+              pattern: "^[A-Za-z0-9._:-]{1,128}$"
+              description: Stable identifier shared by every snapshot and external --offered input in one acceptance run.
+            offered_source: {$ref: "#/components/schemas/OfferedSource"}
+            counter_epoch:
+              type: integer
+              minimum: 1
+              description: >-
+                Capture counter epoch. It starts at 1 and changes on a source or
+                participating-feed reset. A window never mixes epochs.
+            window_started_at: {$ref: "#/components/schemas/Timestamp"}
+            source_total_frames:
+              $ref: "#/components/schemas/NullableCount"
+              description: >-
+                Total source population available when the run starts. For pcap
+                replay this is the file packet-record count in one file, never a
+                per-feed sum. Null for af_packet and mock sources.
+            n_sent:
+              $ref: "#/components/schemas/NullableCount"
+              description: >-
+                Frames actually injected or offered in the current epoch and
+                window, before feed replication. pcap increments this once per
+                file injection and uses offered_source=pcap_file. A mock source
+                that counts injections uses offered_source=mock. AF_PACKET live
+                metrics use offered_source=unavailable and null here; external
+                generator offered values are supplied to the harness via
+                --offered and are never derived from tp_packets.
+            n_received:
+              $ref: "#/components/schemas/NullableCount"
+              description: >-
+                Sum of the current per-feed source-to-gateway delivered copies.
+                This global value is not the direct denominator for global
+                n_sent because feeds may replicate one source frame.
+            n_ingested:
+              $ref: "#/components/schemas/NullableCount"
+              description: Sum of per-feed consumer-ingested copies.
+            n_written: {$ref: "#/components/schemas/NullableCount"}
+            ring_drops:
+              $ref: "#/components/schemas/NullableCount"
+              description: >-
+                Sum of per-feed ring drops sampled from PACKET_STATISTICS at
+                metrics boundaries and final stop. Capture-level value is for
+                display only and never enters a feed residual.
+            feed_queue_drops:
+              $ref: "#/components/schemas/NullableCount"
+              description: >-
+                Sum of per-feed bounded-queue drops. Known zero is valid once the
+                software instrumentation covers the entire current epoch.
+            recorder_drops: {$ref: "#/components/schemas/NullableCount"}
+            missing_seq: {$ref: "#/components/schemas/NullableCount"}
+            dup_seq: {$ref: "#/components/schemas/NullableCount"}
+            truncated_by_snaplen:
+              $ref: "#/components/schemas/NullableCount"
+              description: >-
+                Frames intentionally shortened by capture snaplen. This is not
+                packet loss and is not malformed_decode.
+            malformed_decode:
+              $ref: "#/components/schemas/NullableCount"
+              description: >-
+                Frames rejected because capture metadata or frame decoding was
+                structurally invalid. It remains distinct from snaplen loss.
+            truncated_frames:
+              $ref: "#/components/schemas/NullableCount"
+              deprecated: true
+              description: >-
+                Compatibility alias. Value and knownness must equal
+                truncated_by_snaplen.
+            malformed_packets:
+              $ref: "#/components/schemas/NullableCount"
+              deprecated: true
+              description: >-
+                Compatibility alias. Value and knownness must equal
+                malformed_decode.
+            reconciliation: {$ref: "#/components/schemas/CaptureReconciliation"}
+        component_drops:
+          type: object
+          properties:
+            ring: {$ref: "#/components/schemas/NullableCount"}
+            feed: {$ref: "#/components/schemas/NullableCount"}
+            recorder: {$ref: "#/components/schemas/NullableCount"}
+            filter: {$ref: "#/components/schemas/NullableCount"}
+        rule_revision: {type: [integer, "null"], minimum: 1}
+        config_revision: {type: integer, minimum: 1, description: Applied-revision compatibility alias retained from v0.2.}
+        desired_config_revision: {type: integer, minimum: 1}
+        applied_config_revision: {type: integer, minimum: 1}
+        capture_continuity: {type: string, enum: [CONTINUOUS, GAPS_DETECTED, UNKNOWN]}
+        resources:
+          type: array
+          items: {$ref: "#/components/schemas/ResourceSample"}
+        clock: {$ref: "#/components/schemas/ClockStatus"}
+        feeds:
+          type: array
+          items:
+            type: object
+            required: [feed_id, role, state, counter_epoch, n_received, n_ingested, ring_drops, feed_queue_drops, queue_depth, queue_capacity, restart_count, gap_count, reconciliation]
+            properties:
+              feed_id: {type: string}
+              role: {$ref: "#/components/schemas/FeedRole"}
+              state: {$ref: "#/components/schemas/FeedState"}
+              counter_epoch:
+                type: integer
+                minimum: 1
+                description: >-
+                  Per-feed counter epoch starts at 1. Restart increments
+                  restart_count and this epoch, and never carries old values.
+              n_received:
+                $ref: "#/components/schemas/NullableCount"
+                description: Frames delivered from this feed's source to the gateway.
+              n_ingested:
+                $ref: "#/components/schemas/NullableCount"
+                description: Frames consumed by this feed's consumer.
+              ring_drops:
+                $ref: "#/components/schemas/NullableCount"
+                description: This feed's captured-ring drop observation.
+              feed_queue_drops:
+                $ref: "#/components/schemas/NullableCount"
+                description: >-
+                  This feed's bounded-queue drop count. Known zero requires
+                  instrumentation for the complete epoch.
+              reconciliation: {$ref: "#/components/schemas/FeedReconciliation"}
+              queue_depth: {type: integer, minimum: 0}
+              queue_capacity: {type: integer, minimum: 1}
+              drops:
+                $ref: "#/components/schemas/NullableCount"
+                deprecated: true
+                description: >-
+                  Compatibility alias. Value and knownness must equal
+                  feed_queue_drops.
+              last_packet_at: {oneOf: [{$ref: "#/components/schemas/Timestamp"}, {type: "null"}]}
+              restart_count: {type: integer, minimum: 0}
+              gap_count: {type: integer, minimum: 0}
+    OperationError:
+      type: object
+      required: [code, message, retryable, occurred_at]
+      properties:
+        code: {type: string}
+        message: {type: string}
+        retryable: {type: boolean}
+        occurred_at: {$ref: "#/components/schemas/Timestamp"}
+    ResourceKind:
+      type: string
+      enum: [cpu, memory_bytes, disk_bytes, inodes, ring_bytes, queue_entries, pcap_staging_bytes]
+    ResourceState:
+      type: string
+      enum: [NORMAL, WARN, STOP_NEW, EMERGENCY, RECOVERING, UNKNOWN]
+    ResourceSample:
+      type: object
+      required: [kind, component, current, limit, ratio, state, sampled_at, source]
+      properties:
+        kind: {$ref: "#/components/schemas/ResourceKind"}
+        component: {type: string}
+        current: {type: [number, "null"], minimum: 0}
+        limit: {type: [number, "null"], minimum: 0}
+        ratio: {type: [number, "null"], minimum: 0}
+        state: {$ref: "#/components/schemas/ResourceState"}
+        sampled_at:
+          oneOf:
+            - $ref: "#/components/schemas/Timestamp"
+            - type: "null"
+        source: {type: string}
+    ClockStatus:
+      type: object
+      required: [state, source_type, stratum, offset_ms, max_error_ms, last_sync_at, sampled_at]
+      properties:
+        state: {type: string, enum: [SYNCED, DEGRADED, UNSYNCED, UNKNOWN]}
+        source_type: {type: [string, "null"], enum: [chrony, ptp, null]}
+        stratum: {type: [integer, "null"], minimum: 0}
+        offset_ms: {type: [number, "null"]}
+        max_error_ms: {type: [number, "null"], minimum: 0}
+        last_sync_at:
+          oneOf:
+            - $ref: "#/components/schemas/Timestamp"
+            - type: "null"
+        sampled_at: {$ref: "#/components/schemas/Timestamp"}
+    LogEntry:
+      type: object
+      required: [seq, timestamp, component, severity, code, message, request_id]
+      properties:
+        seq: {type: integer, minimum: 1}
+        timestamp: {$ref: "#/components/schemas/Timestamp"}
+        component: {type: string}
+        severity: {type: string, enum: [DEBUG, INFO, WARN, ERROR, CRITICAL]}
+        code: {type: string}
+        message: {type: string}
+        request_id: {type: string}
+        feed_id: {type: [string, "null"]}
+        recording_id: {type: [string, "null"]}
+    LogPage:
+      type: object
+      required: [items, next_since_seq]
+      properties:
+        items:
+          type: array
+          maxItems: 500
+          items: {$ref: "#/components/schemas/LogEntry"}
+        next_since_seq: {type: [integer, "null"], minimum: 0}
+    UiSession:
+      type: object
+      required: [csrf_token, principal, idle_expires_at, absolute_expires_at]
+      properties:
+        csrf_token:
+          type: string
+          minLength: 32
+          description: Returned once to the same-origin UI and retained only in memory.
+        principal:
+          type: object
+          required: [id, display_name, role]
+          properties:
+            id: {type: string}
+            display_name: {type: string}
+            role: {type: string, const: operator}
+        idle_expires_at: {$ref: "#/components/schemas/Timestamp"}
+        absolute_expires_at: {$ref: "#/components/schemas/Timestamp"}
+    ArtifactDownloadTicket:
+      type: object
+      required: [ticket, expires_at, single_use, max_ranges]
+      properties:
+        ticket: {type: string, minLength: 32, maxLength: 512}
+        expires_at: {$ref: "#/components/schemas/Timestamp"}
+        single_use: {type: boolean, const: true}
+        max_ranges: {type: integer, const: 1}
+    UiOverview:
+      type: object
+      required: [schema_version, generated_at, service, capture, resources, clock, desired_config_revision, applied_config_revision, active_recordings]
+      properties:
+        schema_version: {type: integer, const: 1}
+        generated_at: {$ref: "#/components/schemas/Timestamp"}
+        service:
+          type: object
+          required: [version, commit, state, ready]
+          properties:
+            version: {type: string}
+            commit: {type: string}
+            state: {$ref: "#/components/schemas/ServiceState"}
+            ready: {type: boolean}
+        capture: {$ref: "#/components/schemas/CaptureStatus"}
+        resources:
+          type: array
+          items: {$ref: "#/components/schemas/ResourceSample"}
+        clock: {$ref: "#/components/schemas/ClockStatus"}
+        desired_config_revision: {type: integer, minimum: 1}
+        applied_config_revision: {type: integer, minimum: 1}
+        active_recordings:
+          type: array
+          items: {$ref: "#/components/schemas/RecordingStatus"}
+        source_errors:
+          type: array
+          items: {$ref: "#/components/schemas/OperationError"}
+    ErrorEnvelope:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message, request_id, timestamp]
+          properties:
+            code: {type: string}
+            message: {type: string}
+            request_id: {type: string}
+            timestamp: {$ref: "#/components/schemas/Timestamp"}

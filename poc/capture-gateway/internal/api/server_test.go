@@ -336,6 +336,86 @@ func TestDiagnosticLogsPageAndValidation(t *testing.T) {
 	if badLimitResponse.Code != http.StatusBadRequest {
 		t.Fatalf("bad limit status = %d", badLimitResponse.Code)
 	}
+
+	longComponent := strings.Repeat("c", 65)
+	badComponent := httptest.NewRequest(http.MethodGet, "/v1/logs?component="+longComponent, nil)
+	badComponent.Header.Set("Authorization", "Bearer test-token")
+	badComponentResponse := httptest.NewRecorder()
+	server.ServeHTTP(badComponentResponse, badComponent)
+	if badComponentResponse.Code != http.StatusBadRequest || !strings.Contains(badComponentResponse.Body.String(), "invalid_component") {
+		t.Fatalf("long component response = %d %s", badComponentResponse.Code, badComponentResponse.Body.String())
+	}
+
+	okComponent := httptest.NewRequest(http.MethodGet, "/v1/logs?component="+strings.Repeat("c", 64), nil)
+	okComponent.Header.Set("Authorization", "Bearer test-token")
+	okComponentResponse := httptest.NewRecorder()
+	server.ServeHTTP(okComponentResponse, okComponent)
+	if okComponentResponse.Code != http.StatusOK {
+		t.Fatalf("64-char component status = %d body=%s", okComponentResponse.Code, okComponentResponse.Body.String())
+	}
+
+	lowerSeverity := httptest.NewRequest(http.MethodGet, "/v1/logs?severity=info", nil)
+	lowerSeverity.Header.Set("Authorization", "Bearer test-token")
+	lowerSeverityResponse := httptest.NewRecorder()
+	server.ServeHTTP(lowerSeverityResponse, lowerSeverity)
+	if lowerSeverityResponse.Code != http.StatusOK {
+		t.Fatalf("lowercase severity must stay accepted: %d %s", lowerSeverityResponse.Code, lowerSeverityResponse.Body.String())
+	}
+}
+
+func TestFilter422CarriesStructuredDetailsAndOtherErrorsOmitThem(t *testing.T) {
+	server, _ := testServer()
+	request := filterRequest([]byte(`{"rules":[{"protocols":["udp"]},{"dst_cidrs":["not-a-cidr"]}]}`), "filter-details")
+	response := httptest.NewRecorder()
+	server.ServeHTTP(response, request)
+	if response.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("invalid filter status = %d body=%s", response.Code, response.Body.String())
+	}
+	var envelope errorEnvelope
+	if err := json.Unmarshal(response.Body.Bytes(), &envelope); err != nil {
+		t.Fatalf("decode error envelope: %v", err)
+	}
+	if envelope.Error.Code != "invalid_filter" || !strings.Contains(envelope.Error.Message, "rules[1].dst_cidrs:") {
+		t.Fatalf("error = %+v", envelope.Error)
+	}
+	if envelope.Error.Details == nil || envelope.Error.Details.RuleIndex != 1 || envelope.Error.Details.Field != "dst_cidrs" {
+		t.Fatalf("details = %+v, want rule_index=1 field=dst_cidrs", envelope.Error.Details)
+	}
+
+	// Spec-level filter 422 keeps the flat envelope without a locator.
+	specLevel := filterRequest([]byte(`{"rules":[]}`), "filter-spec-level")
+	specLevelResponse := httptest.NewRecorder()
+	server.ServeHTTP(specLevelResponse, specLevel)
+	if specLevelResponse.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("empty rules status = %d body=%s", specLevelResponse.Code, specLevelResponse.Body.String())
+	}
+	var specEnvelope errorEnvelope
+	if err := json.Unmarshal(specLevelResponse.Body.Bytes(), &specEnvelope); err != nil {
+		t.Fatalf("decode spec-level envelope: %v", err)
+	}
+	if specEnvelope.Error.Details != nil || strings.Contains(specLevelResponse.Body.String(), `"details"`) {
+		t.Fatalf("spec-level 422 must omit details: %s", specLevelResponse.Body.String())
+	}
+
+	// Non-filter errors, including recording 422, must omit details.
+	continuous := httptest.NewRequest(http.MethodPost, "/v1/recordings", strings.NewReader(`{"filter":{"rules":[{"protocols":["udp"]}]},"limits":{"mode":"continuous","trigger":"qa","duration_seconds":30,"ttl_seconds":60}}`))
+	continuous.Header.Set("Authorization", "Bearer test-token")
+	continuous.Header.Set("Idempotency-Key", "recording-no-details")
+	continuousResponse := httptest.NewRecorder()
+	server.ServeHTTP(continuousResponse, continuous)
+	if continuousResponse.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("continuous status = %d body=%s", continuousResponse.Code, continuousResponse.Body.String())
+	}
+	if strings.Contains(continuousResponse.Body.String(), `"details"`) {
+		t.Fatalf("recording 422 must omit details: %s", continuousResponse.Body.String())
+	}
+
+	badRequest := filterRequest([]byte(`{"rules":[{"protocols":["udp"]}]}`), "")
+	badResponse := httptest.NewRecorder()
+	server.ServeHTTP(badResponse, badRequest)
+	if badResponse.Code != http.StatusBadRequest || strings.Contains(badResponse.Body.String(), `"details"`) {
+		t.Fatalf("400 response must omit details: %d %s", badResponse.Code, badResponse.Body.String())
+	}
 }
 
 func TestMetricsEndpointKeepsUnknownCountersNull(t *testing.T) {

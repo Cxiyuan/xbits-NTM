@@ -1,0 +1,117 @@
+package config
+
+import (
+	"strings"
+	"testing"
+)
+
+func validSuppressionConfig() SuppressionConfig {
+	return SuppressionConfig{
+		Enabled:             true,
+		Listen:              "127.0.0.1:8443",
+		CertFile:            "/etc/xbits/suppress-server.pem",
+		KeyFile:             "/etc/xbits/suppress-server-key.pem",
+		ClientCAFile:        "/etc/xbits/suppress-client-ca.pem",
+		ProbeID:             "probe-review-01",
+		Iface:               "eth0",
+		RulesetSnapshotFile: "/etc/xbits/ruleset-snapshot.json",
+		MaxEntries:          4096,
+		ClockSkewSeconds:    5,
+		InitialEpoch:        1,
+		AuditQueueCapacity:  1024,
+		Keys: []SuppressionKeyConfig{{
+			KeyID: "platform-suppress-review-2026-12", Status: "active",
+			PublicKeyFile:    "/etc/xbits/test-only-ed25519-public.pem",
+			ClientCertSHA256: strings.Repeat("a", 64),
+		}},
+	}
+}
+
+func TestSuppressionConfigValidation(t *testing.T) {
+	cfg := Default()
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("default disabled suppression must validate: %v", err)
+	}
+	if err := cfg.Suppression.validate(); len(err) != 0 {
+		t.Fatalf("disabled suppression validation: %v", err)
+	}
+
+	valid := validSuppressionConfig()
+	if problems := valid.validate(); len(problems) != 0 {
+		t.Fatalf("valid suppression config rejected: %v", problems)
+	}
+
+	missing := SuppressionConfig{Enabled: true}
+	for _, problem := range missing.validate() {
+		if !strings.Contains(problem.Error(), "is required when suppression.enabled") &&
+			!strings.Contains(problem.Error(), "suppression.") {
+			t.Fatalf("unexpected missing-field problem: %v", problem)
+		}
+	}
+	if len(missing.validate()) == 0 {
+		t.Fatal("enabled suppression without files/keys must fail validation")
+	}
+
+	cases := []struct {
+		name   string
+		mutate func(*SuppressionConfig)
+		want   string
+	}{
+		{"listen empty", func(c *SuppressionConfig) { c.Listen = "" }, "suppression.listen is required"},
+		{"max entries zero", func(c *SuppressionConfig) { c.MaxEntries = 0 }, "max_entries"},
+		{"max entries high", func(c *SuppressionConfig) { c.MaxEntries = 4097 }, "max_entries"},
+		{"clock skew high", func(c *SuppressionConfig) { c.ClockSkewSeconds = 6 }, "clock_skew_seconds"},
+		{"initial epoch", func(c *SuppressionConfig) { c.InitialEpoch = 0 }, "initial_epoch"},
+		{"audit queue", func(c *SuppressionConfig) { c.AuditQueueCapacity = 0 }, "audit_queue_capacity"},
+		{"heartbeat negative", func(c *SuppressionConfig) { c.LocalOverrideHeartbeatSeconds = -1 }, "local_override_heartbeat_seconds"},
+		{"keys empty", func(c *SuppressionConfig) { c.Keys = nil }, "must contain at least one key"},
+		{"duplicate key", func(c *SuppressionConfig) { c.Keys = append(c.Keys, c.Keys[0]) }, "duplicated"},
+		{"bad status", func(c *SuppressionConfig) { c.Keys[0].Status = "disabled" }, "status must be active or revoked"},
+		{"missing binding", func(c *SuppressionConfig) { c.Keys[0].ClientCertSHA256 = "" }, "client_cert_sha256 or client_subject"},
+		{"bad fingerprint", func(c *SuppressionConfig) { c.Keys[0].ClientCertSHA256 = "abc" }, "64 hex"},
+		{"revoked only", func(c *SuppressionConfig) { c.Keys[0].Status = "revoked" }, "at least one active"},
+		{"revoked no binding allowed", func(c *SuppressionConfig) {
+			c.Keys[0].Status = "revoked"
+			c.Keys[0].ClientCertSHA256 = ""
+			c.Keys = append(c.Keys, SuppressionKeyConfig{
+				KeyID: "secondary", Status: "active", PublicKeyFile: "/tmp/pub2.pem",
+				ClientSubject: "suppress-controller",
+			})
+		}, ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			value := validSuppressionConfig()
+			tc.mutate(&value)
+			problems := value.validate()
+			if tc.want == "" {
+				if len(problems) != 0 {
+					t.Fatalf("unexpected problems: %v", problems)
+				}
+				return
+			}
+			found := false
+			for _, problem := range problems {
+				if strings.Contains(problem.Error(), tc.want) {
+					found = true
+				}
+			}
+			if !found {
+				t.Fatalf("expected %q in problems: %v", tc.want, problems)
+			}
+		})
+	}
+}
+
+func TestDeployConfigExampleLoadsWithSuppressionDisabled(t *testing.T) {
+	cfg, err := Load("../../deploy/config.example.json")
+	if err != nil {
+		t.Fatalf("load deploy config example: %v", err)
+	}
+	if cfg.Suppression.Enabled {
+		t.Fatal("deploy config example must keep S1 suppression disabled by default")
+	}
+	if cfg.Suppression.Listen == "" || cfg.Suppression.MaxEntries != 4096 || cfg.Suppression.ClockSkewSeconds != 5 {
+		t.Fatalf("deploy config example suppression defaults = %+v", cfg.Suppression)
+	}
+}

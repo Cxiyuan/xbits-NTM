@@ -65,7 +65,10 @@ describe('CapturePage', () => {
       screen.getByText('每个引擎使用独立 socket，不能跨引擎共享。'),
     ).toBeVisible();
     expect(screen.getByText('外部原始 BPF')).toBeVisible();
-    expect(screen.getByText('临时录制')).toBeVisible();
+    const recordingPlaceholder = screen
+      .getAllByTestId('capability-unavailable')
+      .find((element) => element.textContent?.includes('recorder writer not built'));
+    expect(recordingPlaceholder).toHaveTextContent('临时录制');
     expect(screen.getAllByText('recorder writer not built').length).toBeGreaterThan(0);
 
     expect(screen.getByText('in_use')).toHaveAttribute('data-severity', 'critical');

@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-/* global window, document, getComputedStyle, location, HTMLElement, HTMLInputElement, requestAnimationFrame */
+/* global window, document, getComputedStyle, location, HTMLElement, HTMLInputElement, HTMLButtonElement, requestAnimationFrame */
 /**
  * Verify the built UI under the production CSP.
  *
@@ -287,22 +287,36 @@ function recordingsPayload() {
     'EXPIRED',
     'CANCELLED',
   ];
+  const uploadStates = [
+    'PENDING',
+    'UPLOADING',
+    'VERIFYING',
+    'CONFIRMED',
+    'RETRY_WAIT',
+    'FAILED',
+    'NOT_CONFIGURED',
+  ];
   return {
     items: Array.from({ length: 40 }, (_value, index) => {
       const number = index + 1;
-      const id = String(number).padStart(2, '0');
+      const id = `rec-${String(number).padStart(2, '0')}`;
       const state = states[index % states.length];
       const withManifest = index % 3 !== 0;
+      const uploadState = uploadStates[index % uploadStates.length];
+      const detail = id === 'rec-05';
+      const bytesTotal = detail ? 2048 : index % 5 === 0 ? 0 : 1024 * number;
+      const bytesConfirmed = detail ? 1024 : Math.floor(bytesTotal / 2);
+      const rate = detail ? 512 : index % 2 === 0 ? 0 : null;
       return {
-        id: `rec-${id}`,
+        id,
         state,
         revision: number,
         updated_at: '2026-12-14T10:00:00Z',
         ...(withManifest
           ? {
               manifest: {
-                recording_id: `rec-${id}`,
-                artifact: `rec-${id}.pcapng`,
+                recording_id: id,
+                artifact: `${id}.pcapng`,
                 format: 'pcapng',
                 bytes: index % 6 === 0 ? 0 : 1024 * number,
                 packets: index % 6 === 0 ? 0 : 12 * number,
@@ -313,9 +327,277 @@ function recordingsPayload() {
               },
             }
           : {}),
+        artifact: {
+          available: detail,
+          size_bytes: detail ? 4096 : null,
+          sha256: detail ? 'd'.repeat(64) : null,
+          remote_state: uploadState,
+        },
+        upload: {
+          state: uploadState,
+          bytes_total: bytesTotal,
+          bytes_confirmed: bytesConfirmed,
+          backlog_bytes: Math.max(0, bytesTotal - bytesConfirmed),
+          current_rate_bytes_per_second: rate,
+          attempts: detail ? 2 : 1,
+          next_retry_at: null,
+          last_error_code: null,
+          segments: detail
+            ? [
+                {
+                  segment_seq: 0,
+                  state: 'UPLOADING',
+                  bytes_total: 1024,
+                  bytes_confirmed: 512,
+                  current_rate_bytes_per_second: 512,
+                  client_sha256: 'b'.repeat(64),
+                  remote_checksum: null,
+                  remote_object_id: null,
+                  attempts: 1,
+                  next_retry_at: null,
+                  last_error_code: null,
+                },
+                {
+                  segment_seq: 1,
+                  state: 'CONFIRMED',
+                  bytes_total: 1024,
+                  bytes_confirmed: 1024,
+                  current_rate_bytes_per_second: 0,
+                  client_sha256: 'c'.repeat(64),
+                  remote_checksum: 'd'.repeat(64),
+                  remote_object_id: 'obj-csp-1',
+                  attempts: 1,
+                  next_retry_at: null,
+                  last_error_code: null,
+                },
+              ]
+            : [],
+        },
         ...(index % 4 === 0 ? { error: 'recording error' } : {}),
       };
     }),
+  };
+}
+
+function logsPayload(searchParams) {
+  const severities = ['DEBUG', 'INFO', 'WARN', 'ERROR', 'CRITICAL'];
+  const components = ['gateway', 'recorder', 'uploader', 'filter'];
+  const sinceRaw = searchParams.get('since_seq');
+  const since = sinceRaw !== null && /^\d+$/.test(sinceRaw) ? Number(sinceRaw) : 0;
+  const limitRaw = Number(searchParams.get('limit') ?? '200');
+  const limit = Number.isInteger(limitRaw) && limitRaw > 0 ? limitRaw : 200;
+  const items = Array.from({ length: 40 }, (_value, index) => {
+    const seq = index + 1;
+    return {
+      seq,
+      timestamp: '2026-12-14T10:00:00Z',
+      component: components[index % components.length],
+      severity: severities[index % severities.length],
+      code: `csp_log_${seq}`,
+      message:
+        index === 5
+          ? 'long diagnostic message '.repeat(12).trim()
+          : `capture diagnostic message ${seq}`,
+      request_id: `req-csp-log-${seq}`,
+      feed_id: index % 3 === 0 ? null : `feed-${String((index % 40) + 1).padStart(2, '0')}`,
+      recording_id: index % 4 === 0 ? `rec-${String((index % 40) + 1).padStart(2, '0')}` : null,
+    };
+  }).filter((entry) => entry.seq > since).slice(0, limit);
+  const lastSeq = items.length > 0 ? items[items.length - 1].seq : since;
+  return {
+    items,
+    next_since_seq: items.length > 0 || since > 0 ? lastSeq : null,
+  };
+}
+
+function capturePayload() {
+  return {
+    schema_version: 1,
+    generated_at: '2026-12-14T10:00:00Z',
+    service: {
+      version: '0.3.4',
+      commit: 'abcdef0123456789',
+      state: 'RUNNING',
+      ready: true,
+    },
+    capture: {
+      source: 'af_packet',
+      state: 'RUNNING',
+      offered_source: 'unavailable',
+      interface: 'eth0',
+      ring_mib: 256,
+      fanout_profile: 'real',
+      requested_profile: '16p',
+      effective_profile: '16p',
+      started_at: '2026-12-14T09:00:00Z',
+    },
+    config_revision: 1,
+  };
+}
+
+function capabilitiesPayload() {
+  return {
+    schema_version: 1,
+    sources: [
+      {
+        name: 'af_packet',
+        kind: 'live',
+        available: true,
+        packet_format: 'raw',
+      },
+      {
+        name: 'pcap',
+        kind: 'replay',
+        available: true,
+        packet_format: 'pcap',
+      },
+    ],
+    fanout: {
+      mechanism: 'Linux PACKET_FANOUT',
+      per_engine_socket: true,
+      cross_engine_fanout: false,
+    },
+    filter: {
+      version: 'filter/v1',
+      raw_bpf_external_api: false,
+      protocols: ['tcp', 'udp'],
+      directions: ['forward', 'bidirectional'],
+    },
+    recording: {
+      format: 'pcapng',
+      available: true,
+    },
+    metrics: {
+      unknown_representation: 'null',
+    },
+    kafka: {
+      capture_metrics_only: true,
+      raw_packets: false,
+      business_events: false,
+    },
+    ui: {
+      embedded: true,
+      static_base_path: '/ui/',
+      session_auth: true,
+      csrf: true,
+      strict_csp: true,
+    },
+    bounded_logs: true,
+  };
+}
+
+function appliedConfigPayload() {
+  const hash = `sha256:${'a'.repeat(64)}`;
+  return {
+    schema_version: 1,
+    config_revision: 1,
+    desired_revision: 1,
+    applied_revision: 1,
+    desired_hash: hash,
+    applied_hash: hash,
+    revision_state: 'APPLIED',
+    fanout_profile: 'real',
+    requested_profile: '16p',
+    effective_profile: '16p',
+    effective_profile_source: 'explicit-config',
+    applied_at: '2026-12-14T10:00:00Z',
+    feeds: [
+      {
+        feed_id: 'feed-01',
+        engine: 'suricata',
+        interface: 'eth0',
+        queue_capacity: 1024,
+        configured_fanout_id: 1,
+        fanout_id: 1,
+        fanout_status: 'in_use',
+      },
+    ],
+  };
+}
+
+function desiredConfigPayload() {
+  const hash = `sha256:${'a'.repeat(64)}`;
+  return {
+    schema_version: 1,
+    desired_revision: 1,
+    applied_revision: 1,
+    desired_hash: hash,
+    applied_hash: hash,
+    revision_state: 'APPLIED',
+    updated_at: '2026-12-14T10:00:00Z',
+    config: {
+      fanout_profile: 'real',
+      feeds: [{ feed_id: 'feed-01', engine: 'suricata' }],
+    },
+  };
+}
+
+function filterStatus(id, overrides = {}) {
+  const hash = `sha256:${'a'.repeat(64)}`;
+  return {
+    id,
+    revision: 1,
+    desired_revision: 1,
+    applied_revision: 1,
+    version: 'filter/v1',
+    hash,
+    desired_hash: hash,
+    applied_hash: hash,
+    apply_state: 'APPLIED',
+    interface: 'eth0',
+    rules: 1,
+    updated_at: '2026-12-14T10:00:00Z',
+    applied_at: '2026-12-14T10:00:00Z',
+    ...overrides,
+  };
+}
+
+function filterDetailPayload(id) {
+  return {
+    ...filterStatus(id),
+    spec: {
+      interface: 'eth0',
+      rules: [
+        {
+          protocols: ['6', '17'],
+          src_cidrs: ['10.0.0.0/8'],
+          dst_cidrs: [],
+          src_ports: [],
+          dst_ports: ['443'],
+          direction: 'forward',
+          any_endpoint: false,
+        },
+      ],
+    },
+  };
+}
+
+function feedRestartPayload(feedId) {
+  return {
+    feed_id: feedId,
+    engine: 'suricata',
+    interface: 'eth0',
+    queue_capacity: 1024,
+    configured_fanout_id: 1,
+    fanout_id: 1,
+    fanout_status: 'frozen',
+    state: 'STARTING',
+    queue_depth: 0,
+    drops: 0,
+    restart_count: 1,
+    gap_count: 0,
+    last_packet_at: '2026-12-14T10:00:00Z',
+  };
+}
+
+function errorEnvelopePayload(code, message) {
+  return {
+    error: {
+      code,
+      message,
+      request_id: 'csp-req-0001',
+      timestamp: '2026-12-14T10:00:00Z',
+    },
   };
 }
 
@@ -423,6 +705,9 @@ function resolveDistPath(distDir, urlPath) {
   return absolutePath;
 }
 
+let filterPutAttempts = 0;
+let recordingPostAttempts = 0;
+
 async function startServer(distDir) {
   const server = createServer(async (request, response) => {
     const requestUrl = new URL(request.url ?? '/', 'http://127.0.0.1');
@@ -433,8 +718,34 @@ async function startServer(distDir) {
       send(response, 200, JSON.stringify(SESSION_PAYLOAD), 'application/json; charset=utf-8');
       return;
     }
+    if (request.method === 'GET' && requestUrl.pathname === '/v1/capture') {
+      send(response, 200, JSON.stringify(capturePayload()), 'application/json; charset=utf-8');
+      return;
+    }
+    if (request.method === 'GET' && requestUrl.pathname === '/v1/capture/capabilities') {
+      send(response, 200, JSON.stringify(capabilitiesPayload()), 'application/json; charset=utf-8');
+      return;
+    }
+    if (request.method === 'GET' && requestUrl.pathname === '/v1/config/applied') {
+      send(response, 200, JSON.stringify(appliedConfigPayload()), 'application/json; charset=utf-8');
+      return;
+    }
+    if (request.method === 'GET' && requestUrl.pathname === '/v1/config/desired') {
+      send(response, 200, JSON.stringify(desiredConfigPayload()), 'application/json; charset=utf-8');
+      return;
+    }
     if (request.method === 'GET' && requestUrl.pathname === '/v1/feeds') {
       send(response, 200, JSON.stringify(feedsPayload()), 'application/json; charset=utf-8');
+      return;
+    }
+    if (request.method === 'POST' && /^\/v1\/feeds\/[^/]+\/restart$/.test(requestUrl.pathname)) {
+      const feedId = decodeURIComponent(requestUrl.pathname.split('/')[3] ?? 'feed-01');
+      send(
+        response,
+        202,
+        JSON.stringify(feedRestartPayload(feedId)),
+        'application/json; charset=utf-8',
+      );
       return;
     }
     if (request.method === 'GET' && requestUrl.pathname === '/v1/metrics') {
@@ -445,8 +756,125 @@ async function startServer(distDir) {
       send(response, 200, JSON.stringify(filtersPayload()), 'application/json; charset=utf-8');
       return;
     }
+    if (request.method === 'GET' && /^\/v1\/filters\/[^/]+$/.test(requestUrl.pathname)) {
+      const filterId = decodeURIComponent(requestUrl.pathname.split('/')[3] ?? 'filter-01');
+      send(
+        response,
+        200,
+        JSON.stringify(filterDetailPayload(filterId)),
+        'application/json; charset=utf-8',
+      );
+      return;
+    }
+    if (request.method === 'PUT' && /^\/v1\/filters\/[^/]+$/.test(requestUrl.pathname)) {
+      // First save exercises the inline Arco Alert on 422; the second succeeds
+      // so Message + Drawer close are also exercised under the strict CSP.
+      filterPutAttempts += 1;
+      if (filterPutAttempts === 1) {
+        send(
+          response,
+          422,
+          JSON.stringify(errorEnvelopePayload('invalid_filter', 'rule 1 rejected')),
+          'application/json; charset=utf-8',
+        );
+      } else {
+        const filterId = decodeURIComponent(requestUrl.pathname.split('/')[3] ?? 'filter-01');
+        send(
+          response,
+          200,
+          JSON.stringify(filterStatus(filterId, { desired_revision: 2, revision: 2 })),
+          'application/json; charset=utf-8',
+        );
+      }
+      return;
+    }
+    if (request.method === 'GET' && requestUrl.pathname === '/v1/logs') {
+      send(
+        response,
+        200,
+        JSON.stringify(logsPayload(requestUrl.searchParams)),
+        'application/json; charset=utf-8',
+      );
+      return;
+    }
     if (request.method === 'GET' && requestUrl.pathname === '/v1/recordings') {
       send(response, 200, JSON.stringify(recordingsPayload()), 'application/json; charset=utf-8');
+      return;
+    }
+    if (request.method === 'POST' && requestUrl.pathname === '/v1/recordings') {
+      request.resume();
+      recordingPostAttempts += 1;
+      if (recordingPostAttempts === 1) {
+        send(
+          response,
+          422,
+          JSON.stringify(errorEnvelopePayload('validation_failed', 'limits.trigger is invalid')),
+          'application/json; charset=utf-8',
+        );
+      } else {
+        const created = recordingsPayload().items.find((item) => item.id === 'rec-05');
+        send(
+          response,
+          202,
+          JSON.stringify({
+            ...created,
+            id: 'rec-csp-new',
+            state: 'REQUESTED',
+            manifest: undefined,
+            artifact: undefined,
+            upload: undefined,
+          }),
+          'application/json; charset=utf-8',
+        );
+      }
+      return;
+    }
+    if (
+      request.method === 'GET' &&
+      /^\/v1\/recordings\/[^/]+$/.test(requestUrl.pathname)
+    ) {
+      const recordingId = decodeURIComponent(requestUrl.pathname.split('/')[3] ?? 'rec-05');
+      const item = recordingsPayload().items.find((entry) => entry.id === recordingId);
+      if (item === undefined) {
+        send(
+          response,
+          404,
+          JSON.stringify(errorEnvelopePayload('NOT_FOUND', 'recording not found')),
+          'application/json; charset=utf-8',
+        );
+      } else {
+        send(response, 200, JSON.stringify(item), 'application/json; charset=utf-8');
+      }
+      return;
+    }
+    if (
+      request.method === 'POST' &&
+      /^\/v1\/recordings\/[^/]+\/download-ticket$/.test(requestUrl.pathname)
+    ) {
+      request.resume();
+      send(
+        response,
+        201,
+        JSON.stringify({
+          ticket: 'csp-artifact-ticket-0123456789abcdef',
+          expires_at: '2026-12-14T10:01:00Z',
+          single_use: true,
+          max_ranges: 1,
+        }),
+        'application/json; charset=utf-8',
+      );
+      return;
+    }
+    if (
+      request.method === 'GET' &&
+      /^\/v1\/recordings\/[^/]+\/artifact$/.test(requestUrl.pathname)
+    ) {
+      send(
+        response,
+        200,
+        Buffer.from('pcapng-csp-artifact'),
+        'application/octet-stream',
+      );
       return;
     }
     if (request.method !== 'GET' && request.method !== 'HEAD') {
@@ -1929,6 +2357,538 @@ async function collectHarnessSources() {
 }
 
 
+async function waitForNoVisible(page, selector) {
+  await page.waitForFunction(
+    (target) =>
+      ![...document.querySelectorAll(target)].some((element) => {
+        const rect = element.getBoundingClientRect();
+        const computed = getComputedStyle(element);
+        return (
+          rect.width > 0 &&
+          rect.height > 0 &&
+          computed.display !== 'none' &&
+          computed.visibility !== 'hidden' &&
+          Number(computed.opacity) > 0
+        );
+      }),
+    { timeout: 15_000 },
+    selector,
+  );
+}
+
+async function exerciseShellMenus(page, interactionViolations) {
+  const shell = await page.evaluate(() => {
+    const sider = document.querySelector('.app-shell__sider');
+    const header = document.querySelector('.app-shell__header');
+    const groups = [...document.querySelectorAll('.arco-menu-group-title span')].map((node) =>
+      (node.textContent ?? '').trim(),
+    );
+    const links = [...document.querySelectorAll('.app-shell__sider a')].map((node) => ({
+      text: (node.textContent ?? '').trim(),
+      href: node.getAttribute('href'),
+    }));
+    return {
+      siderWidth: sider instanceof HTMLElement ? sider.getBoundingClientRect().width : null,
+      headerHeight: header instanceof HTMLElement ? header.getBoundingClientRect().height : null,
+      groups,
+      links,
+      text: document.querySelector('.app-shell__sider')?.textContent ?? '',
+    };
+  });
+  if (shell.siderWidth === 216) {
+    pass('shell sider width is 216px');
+  } else {
+    fail(`shell sider width is ${shell.siderWidth}, expected 216px`);
+  }
+  if (shell.headerHeight === 56) {
+    pass('shell topbar height is 56px');
+  } else {
+    fail(`shell topbar height is ${shell.headerHeight}, expected 56px`);
+  }
+  const expectedGroups = ['运行', '采集', '录制与引擎', '诊断'];
+  if (JSON.stringify(shell.groups) === JSON.stringify(expectedGroups)) {
+    pass('shell menu shows the four text groups without icons');
+  } else {
+    fail(`shell menu groups are ${JSON.stringify(shell.groups)}`);
+  }
+  const expectedLinks = [
+    ['总览', '/ui/'],
+    ['采集', '/ui/capture'],
+    ['过滤器', '/ui/filters'],
+    ['临时录制', '/ui/recordings'],
+    ['引擎与 Feed', '/ui/feeds'],
+    ['指标诊断', '/ui/metrics'],
+    ['诊断日志', '/ui/logs'],
+  ];
+  const actualLinks = shell.links.map((link) => [
+    link.text,
+    link.text === '总览' && link.href === '/ui' ? '/ui/' : link.href,
+  ]);
+  if (JSON.stringify(actualLinks) === JSON.stringify(expectedLinks)) {
+    pass('shell menu links match the grouped routes');
+  } else {
+    fail(`shell menu links are ${JSON.stringify(actualLinks)}`);
+  }
+  if (shell.text.includes('诊断日志')) {
+    pass('shell menu includes the P-7 诊断日志 entry');
+  } else {
+    fail('shell menu is missing the P-7 诊断日志 entry');
+  }
+  const state = await assertNoRuntimeStyles(page, 'shell grouped menu');
+  interactionViolations.push(...state.violations);
+}
+
+async function exerciseFeedsAction(page, interactionViolations) {
+  await page.waitForSelector('[data-testid="restart-feed-feed-01"]', {
+    visible: true,
+    timeout: 15_000,
+  });
+  await page.click('[data-testid="restart-feed-feed-01"]');
+  await page.waitForSelector('[role="tooltip"]', { visible: true, timeout: 15_000 });
+  await page.waitForFunction(
+    () =>
+      [...document.querySelectorAll('[role="tooltip"]')].some(
+        (element) =>
+          (element.textContent ?? '').includes('重启 feed-01？') &&
+          element.getBoundingClientRect().width > 0,
+      ),
+    { timeout: 15_000 },
+  );
+  let state = await assertNoRuntimeStyles(page, 'Feeds restart Popconfirm open');
+  interactionViolations.push(...state.violations);
+  const clicked = await page.evaluate(() => {
+    const tooltip = [...document.querySelectorAll('[role="tooltip"]')].find(
+      (element) =>
+        (element.textContent ?? '').includes('重启 feed-01？') &&
+        element.getBoundingClientRect().width > 0,
+    );
+    if (!tooltip) {
+      return false;
+    }
+    const button = [...tooltip.querySelectorAll('button')].find((node) =>
+      /^\s*重\s*启\s*$/.test(node.textContent ?? ''),
+    );
+    if (!button) {
+      return false;
+    }
+    button.click();
+    return true;
+  });
+  if (!clicked) {
+    fail('Feeds restart Popconfirm confirm button was not found');
+  }
+  await waitForNotice(page, '已受理重启 feed-01');
+  state = await assertNoRuntimeStyles(page, 'Feeds restart Message open');
+  interactionViolations.push(...state.violations);
+  await page.waitForFunction(
+    () =>
+      ![...document.querySelectorAll('[role="alert"]')].some((element) =>
+        (element.textContent ?? '').includes('已受理重启 feed-01'),
+      ),
+    { timeout: 15_000 },
+  );
+  state = await assertNoRuntimeStyles(page, 'Feeds restart Message closed');
+  interactionViolations.push(...state.violations);
+  await waitForNoVisible(page, '[role="tooltip"]');
+}
+
+async function exerciseFilterEditor(page, interactionViolations) {
+  await page.waitForSelector('[data-testid="edit-filter-filter-01"]', {
+    visible: true,
+    timeout: 15_000,
+  });
+  await page.click('[data-testid="edit-filter-filter-01"]');
+  await page.waitForSelector('[data-testid="filter-spec-editor"]', {
+    visible: true,
+    timeout: 15_000,
+  });
+  // Wait for the Drawer slide-in transform to settle so interactions are not
+  // measured while the panel is still moving (which makes clicks flaky).
+  await page.waitForFunction(
+    () => {
+      const drawer = document.querySelector('.arco-drawer');
+      if (!(drawer instanceof HTMLElement)) {
+        return false;
+      }
+      const rect = drawer.getBoundingClientRect();
+      return (
+        Math.abs(rect.width - 720) <= 1 &&
+        Math.abs(rect.right - window.innerWidth) <= 1
+      );
+    },
+    { timeout: 15_000 },
+  );
+  const clickInDrawer = async (selector) => {
+    const handle = await page.waitForSelector(selector, {
+      visible: true,
+      timeout: 15_000,
+    });
+    await handle.evaluate((element) => {
+      if (element instanceof HTMLElement) {
+        element.scrollIntoView({ block: 'center', inline: 'center' });
+      }
+    });
+    await handle.click();
+  };
+  const drawerWidth = await page.evaluate(() => {
+    const drawer = document.querySelector('.arco-drawer');
+    return drawer instanceof HTMLElement ? drawer.getBoundingClientRect().width : null;
+  });
+  if (typeof drawerWidth === 'number' && Math.abs(drawerWidth - 720) <= 1) {
+    pass('Filter Drawer width is 720px');
+  } else {
+    fail(`Filter Drawer width is ${drawerWidth}, expected 720px`);
+  }
+  let state = await assertNoRuntimeStyles(page, 'Filter Drawer open');
+  interactionViolations.push(...state.violations);
+
+  await clickInDrawer('[data-testid="filter-add-rule"]');
+  await page.waitForSelector('[data-testid="filter-rule-delete-1"]', {
+    visible: true,
+    timeout: 15_000,
+  });
+  await clickInDrawer('[data-testid="filter-rule-delete-1"]');
+  await page.waitForSelector('[data-testid="filter-rule-delete-1"]', {
+    hidden: true,
+    timeout: 15_000,
+  });
+  state = await assertNoRuntimeStyles(page, 'Filter Form.List add/remove');
+  interactionViolations.push(...state.violations);
+
+  await clickInDrawer('[data-testid="filter-rule-protocols-0"]');
+  await page.waitForSelector('[role="listbox"]', { visible: true, timeout: 15_000 });
+  state = await assertNoRuntimeStyles(page, 'Filter protocols Select open');
+  interactionViolations.push(...state.violations);
+  await page.mouse.click(5, 5);
+  await waitForNoVisible(page, '[role="listbox"]');
+
+  const switchBefore = await page.$eval(
+    '[data-testid="filter-rule-any-endpoint-0"]',
+    (element) => element.getAttribute('aria-checked'),
+  );
+  await clickInDrawer('[data-testid="filter-rule-any-endpoint-0"]');
+  await page.waitForFunction(
+    (before) => {
+      const element = document.querySelector('[data-testid="filter-rule-any-endpoint-0"]');
+      return element !== null && element.getAttribute('aria-checked') !== before;
+    },
+    { timeout: 15_000 },
+    switchBefore,
+  );
+  state = await assertNoRuntimeStyles(page, 'Filter any_endpoint Switch toggled');
+  interactionViolations.push(...state.violations);
+
+  await clickInDrawer('[data-testid="filter-save"]');
+  await page.waitForSelector('[data-testid="filter-write-error"]', {
+    visible: true,
+    timeout: 15_000,
+  });
+  state = await assertNoRuntimeStyles(page, 'Filter 422 Alert open');
+  interactionViolations.push(...state.violations);
+
+  await clickInDrawer('[data-testid="filter-save"]');
+  await waitForNotice(page, '已应用');
+  state = await assertNoRuntimeStyles(page, 'Filter save Message open');
+  interactionViolations.push(...state.violations);
+  await page.waitForFunction(
+    () => document.querySelector('[data-testid="filter-spec-editor"]') === null,
+    { timeout: 15_000 },
+  );
+  await page.waitForFunction(
+    () =>
+      ![...document.querySelectorAll('[role="alert"]')].some((element) =>
+        (element.textContent ?? '').includes('已应用'),
+      ),
+    { timeout: 15_000 },
+  );
+  state = await assertNoRuntimeStyles(page, 'Filter save Message and Drawer closed');
+  interactionViolations.push(...state.violations);
+}
+
+
+async function chooseSelectOption(page, testId, optionText) {
+  const trigger = await page.waitForSelector(`[data-testid="${testId}"]`, {
+    visible: true,
+    timeout: 15_000,
+  });
+  await trigger.scrollIntoView();
+  await trigger.click();
+  await page.waitForSelector('[role="listbox"]', { visible: true, timeout: 15_000 });
+  const optionHandle = await page.waitForFunction(
+    (text) => {
+      const option = [...document.querySelectorAll('[role="option"]')].find(
+        (node) => (node.textContent ?? '').trim() === text,
+      );
+      return option instanceof HTMLElement ? option : null;
+    },
+    { timeout: 15_000 },
+    optionText,
+  );
+  const optionElement = optionHandle.asElement();
+  if (optionElement === null) {
+    fail(`Select option ${optionText} for ${testId} was not found`);
+    return;
+  }
+  await optionElement.evaluate((element) => {
+    if (element instanceof HTMLElement) {
+      element.click();
+    }
+  });
+  await waitForNoVisible(page, '[role="listbox"]');
+}
+
+async function exerciseLogsToolbar(page, interactionViolations) {
+  await page.waitForSelector('[data-testid="logs-toolbar"]', {
+    visible: true,
+    timeout: 15_000,
+  });
+  const severityTrigger = await page.waitForSelector('[data-testid="logs-severity"]', {
+    visible: true,
+    timeout: 15_000,
+  });
+  await severityTrigger.click();
+  await page.waitForSelector('[role="listbox"]', { visible: true, timeout: 15_000 });
+  let state = await assertNoRuntimeStyles(page, 'Logs severity Select open');
+  interactionViolations.push(...state.violations);
+  await page.mouse.click(5, 5);
+  await waitForNoVisible(page, '[role="listbox"]');
+
+  const component = await page.waitForSelector('[data-testid="logs-component"]', {
+    visible: true,
+    timeout: 15_000,
+  });
+  await component.click();
+  await page.keyboard.type('gateway');
+  await page.waitForFunction(
+    () =>
+      document.querySelectorAll('.arco-table-virtualized [data-testid="dt-row"]').length > 0,
+    { timeout: 15_000 },
+  );
+  state = await assertNoRuntimeStyles(page, 'Logs component filter');
+  interactionViolations.push(...state.violations);
+}
+
+async function exerciseRecordingFlows(page, interactionViolations) {
+  const clickInDrawer = async (selector) => {
+    const handle = await page.waitForSelector(selector, {
+      visible: true,
+      timeout: 15_000,
+    });
+    await handle.evaluate((element) => {
+      if (element instanceof HTMLElement) {
+        element.scrollIntoView({ block: 'center', inline: 'center' });
+      }
+    });
+    await handle.click();
+  };
+  const typeInto = async (testId, text) => {
+    const handle = await page.waitForSelector(`[data-testid="${testId}"]`, {
+      visible: true,
+      timeout: 15_000,
+    });
+    await handle.evaluate((element) => {
+      if (element instanceof HTMLElement) {
+        element.scrollIntoView({ block: 'center', inline: 'center' });
+      }
+    });
+    await handle.click();
+    await page.keyboard.type(text);
+  };
+
+  await page.waitForSelector('[data-testid="recording-start-open"]', {
+    visible: true,
+    timeout: 15_000,
+  });
+  await page.click('[data-testid="recording-start-open"]');
+  await page.waitForSelector('[data-testid="recording-start-content"]', {
+    visible: true,
+    timeout: 15_000,
+  });
+  await page.waitForFunction(
+    () => {
+      const drawer = document.querySelector('.arco-drawer');
+      if (!(drawer instanceof HTMLElement)) {
+        return false;
+      }
+      const rect = drawer.getBoundingClientRect();
+      return (
+        Math.abs(rect.width - 720) <= 1 &&
+        Math.abs(rect.right - window.innerWidth) <= 1
+      );
+    },
+    { timeout: 15_000 },
+  );
+  const drawerWidth = await page.evaluate(() => {
+    const drawer = document.querySelector('.arco-drawer');
+    return drawer instanceof HTMLElement ? drawer.getBoundingClientRect().width : null;
+  });
+  if (typeof drawerWidth === 'number' && Math.abs(drawerWidth - 720) <= 1) {
+    pass('Recording Start Drawer width is 720px');
+  } else {
+    fail(`Recording Start Drawer width is ${drawerWidth}, expected 720px`);
+  }
+  let state = await assertNoRuntimeStyles(page, 'Recording start Drawer open');
+  interactionViolations.push(...state.violations);
+
+  await chooseSelectOption(page, 'recording-load-filter-select', 'filter-01');
+  await page.waitForFunction(
+    () => {
+      const root = document.querySelector(
+        '[data-testid="recording-filter-interface-input"]',
+      );
+      const input =
+        root instanceof HTMLInputElement ? root : root?.querySelector('input') ?? null;
+      return input instanceof HTMLInputElement && input.value === 'eth0';
+    },
+    { timeout: 15_000 },
+  );
+  state = await assertNoRuntimeStyles(page, 'Recording start existing filter loaded');
+  interactionViolations.push(...state.violations);
+
+  await typeInto('recording-trigger', 'csp-trigger');
+  await chooseSelectOption(page, 'recording-end-mode', 'ends_at');
+  await page.waitForSelector('[data-testid="recording-ends-at"]', {
+    visible: true,
+    timeout: 15_000,
+  });
+  await clickInDrawer('[data-testid="recording-ends-at"] input');
+  await page.waitForFunction(
+    () => {
+      const container = document.querySelector('.arco-picker-container');
+      if (!(container instanceof HTMLElement)) {
+        return false;
+      }
+      const rect = container.getBoundingClientRect();
+      const computed = getComputedStyle(container);
+      return (
+        rect.width > 0 &&
+        rect.height > 0 &&
+        computed.display !== 'none' &&
+        computed.visibility !== 'hidden' &&
+        Number(computed.opacity) > 0
+      );
+    },
+    { timeout: 15_000 },
+  );
+  state = await assertNoRuntimeStyles(page, 'Recording start DatePicker open');
+  interactionViolations.push(...state.violations);
+  const dateCell = await page.waitForSelector(
+    '.arco-picker-container .arco-picker-cell-in-view .arco-picker-date',
+    { visible: true, timeout: 15_000 },
+  );
+  await dateCell.evaluate((element) => {
+    if (element instanceof HTMLElement) {
+      element.click();
+    }
+  });
+  const confirmEnabled = await page
+    .waitForFunction(
+      () => {
+        const button = document.querySelector(
+          '.arco-picker-container .arco-picker-btn-confirm',
+        );
+        return button instanceof HTMLButtonElement && !button.disabled;
+      },
+      { timeout: 5_000 },
+    )
+    .then(() => true)
+    .catch(() => false);
+  if (!confirmEnabled) {
+    const shortcut = await page.$('.arco-picker-container .arco-picker-shortcuts button');
+    if (shortcut !== null) {
+      await shortcut.evaluate((element) => {
+        if (element instanceof HTMLElement) {
+          element.click();
+        }
+      });
+    }
+  }
+  await page.waitForFunction(
+    () => {
+      const button = document.querySelector(
+        '.arco-picker-container .arco-picker-btn-confirm',
+      );
+      return button instanceof HTMLButtonElement && !button.disabled;
+    },
+    { timeout: 15_000 },
+  );
+  const confirmButton = await page.$('.arco-picker-container .arco-picker-btn-confirm');
+  if (confirmButton === null) {
+    fail('Recording DatePicker confirm button was not found');
+  } else {
+    await confirmButton.evaluate((element) => {
+      if (element instanceof HTMLElement) {
+        element.click();
+      }
+    });
+  }
+  await waitForNoVisible(page, '.arco-picker-container');
+  state = await assertNoRuntimeStyles(page, 'Recording start DatePicker confirmed');
+  interactionViolations.push(...state.violations);
+
+  await typeInto('recording-ttl-seconds', '60');
+  await clickInDrawer('[data-testid="recording-start-submit"]');
+  await page.waitForSelector('[data-testid="recording-write-error"]', {
+    visible: true,
+    timeout: 15_000,
+  });
+  state = await assertNoRuntimeStyles(page, 'Recording start 422 Alert open');
+  interactionViolations.push(...state.violations);
+  await clickInDrawer('[data-testid="recording-start-submit"]');
+  await waitForNotice(page, '已受理');
+  state = await assertNoRuntimeStyles(page, 'Recording start Message open');
+  interactionViolations.push(...state.violations);
+  await page.waitForFunction(
+    () => document.querySelector('[data-testid="recording-start-content"]') === null,
+    { timeout: 15_000 },
+  );
+  await page.waitForFunction(
+    () =>
+      ![...document.querySelectorAll('[role="alert"]')].some((element) =>
+        (element.textContent ?? '').includes('已受理'),
+      ),
+    { timeout: 15_000 },
+  );
+  state = await assertNoRuntimeStyles(page, 'Recording start Message and Drawer closed');
+  interactionViolations.push(...state.violations);
+
+  await page.waitForSelector('[data-testid="recording-detail-rec-05"]', {
+    visible: true,
+    timeout: 15_000,
+  });
+  await page.click('[data-testid="recording-detail-rec-05"]');
+  await page.waitForFunction(
+    () => {
+      const element = document.querySelector('[data-testid="recording-detail-id"]');
+      return element !== null && (element.textContent ?? '').includes('rec-05');
+    },
+    { timeout: 15_000 },
+  );
+  await page.waitForSelector('[data-testid="recording-steps"]', {
+    visible: true,
+    timeout: 15_000,
+  });
+  await page.waitForSelector('[data-testid="recording-upload-progress"]', {
+    visible: true,
+    timeout: 15_000,
+  });
+  await page.waitForSelector(
+    '[data-testid="recording-detail-content"] .arco-table-virtualized [data-testid="dt-row"]',
+    { visible: true, timeout: 15_000 },
+  );
+  state = await assertNoRuntimeStyles(page, 'Recording detail Drawer open');
+  interactionViolations.push(...state.violations);
+  await new Promise((resolve) => setTimeout(resolve, 400));
+  await page.click('[data-testid="recording-detail-close"]');
+  await page.waitForFunction(
+    () => document.querySelector('[data-testid="recording-detail-content"]') === null,
+    { timeout: 15_000 },
+  );
+  state = await assertNoRuntimeStyles(page, 'Recording detail Drawer closed');
+  interactionViolations.push(...state.violations);
+}
+
+
 async function main() {
   const distInfo = await stat(path.join(DIST_DIR, 'index.html')).catch(() => null);
   if (distInfo === null) {
@@ -2053,6 +3013,9 @@ async function main() {
     await page.waitForSelector('.app-shell', { timeout: 15_000 });
     pass('login submits and the authenticated layout renders');
 
+    const interactionViolations = [];
+    await exerciseShellMenus(page, interactionViolations);
+
     await page.evaluate(() => {
       const link = document.querySelector('a[href="/ui/capture"]');
       if (!(link instanceof HTMLElement)) {
@@ -2138,10 +3101,15 @@ async function main() {
       assertReadOnlyTable(label, expectedColumns, tableState);
     };
 
-    await visitReadOnlyTablePage('/ui/feeds', 'feeds page table', 14);
+    await visitReadOnlyTablePage('/ui/feeds', 'feeds page table', 15);
+    await exerciseFeedsAction(page, interactionViolations);
     await visitReadOnlyTablePage('/ui/metrics', 'metrics page table', 13);
-    await visitReadOnlyTablePage('/ui/filters', 'filters page table', 14);
-    await visitReadOnlyTablePage('/ui/recordings', 'recordings page table', 7);
+    await visitReadOnlyTablePage('/ui/filters', 'filters page table', 15);
+    await exerciseFilterEditor(page, interactionViolations);
+    await visitReadOnlyTablePage('/ui/recordings', 'recordings page table', 9);
+    await exerciseRecordingFlows(page, interactionViolations);
+    await visitReadOnlyTablePage('/ui/logs', 'logs page table', 9);
+    await exerciseLogsToolbar(page, interactionViolations);
 
     // 4. Mount the overlay probe in an isolated bundle. Overlays often inject
     //    styles or position themselves only when opened, so every assertion is
@@ -3559,12 +4527,13 @@ async function main() {
     const violations = [
       ...loginState.violations,
       ...shellState.violations,
+      ...interactionViolations,
       ...(probeState?.violations ?? []),
     ];
     cspReport.violations = violations;
     cspReport.console_csp_errors = consoleCspErrors;
     assertNoViolations(
-      'aggregate across /, /ui/login, /ui/capture and the overlay probe',
+      'aggregate across /, /ui/login, /ui/capture, production interactions and the overlay probe',
       violations,
     );
     if (consoleCspErrors.length > 0) {

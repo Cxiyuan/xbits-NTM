@@ -1,18 +1,39 @@
-import { POLL_INTERVAL_MS, recordingsRefetchIntervalMs } from '../polling';
+import { useEffect, useRef, useState } from 'react';
+import { useQuery } from '@tanstack/react-query';
+import { POLL_INTERVAL_MS, pollingQueryOptions, recordingsRefetchIntervalMs } from '../polling';
 import { isActiveRecordingState } from '../recording';
 import {
   API_PATHS,
+  filterDetailPath,
+  logsPath,
+  recordingDetailPath,
   type AppliedConfig,
   type Capabilities,
   type CaptureSnapshot,
   type DesiredConfig,
   type FeedList,
+  type FilterDetail,
   type FilterList,
+  type LogEntry,
+  type LogPage,
   type Metrics,
   type RecordingList,
   type RecordingStatus,
 } from './types';
 import { usePollingQuery, type PollingQueryResult } from './usePollingQuery';
+import { apiClient } from '../auth/session';
+import type { ApiError } from './errors';
+
+export function filterDetailQueryKey(filterId: string) {
+  return ['filters', filterId] as const;
+}
+
+/** Fetch a fresh FilterDetail for the editor; callers pass a fresh stale cache intent. */
+export function fetchFilterDetail(filterId: string, signal?: AbortSignal): Promise<FilterDetail> {
+  return apiClient.request<FilterDetail>(filterDetailPath(filterId), {
+    ...(signal === undefined ? {} : { signal }),
+  });
+}
 
 export function hasActiveRecordings(data: RecordingList | undefined): boolean {
   if (data === undefined || !Array.isArray(data.items)) {
@@ -107,4 +128,144 @@ export function useRecordings(): PollingQueryResult<RecordingList> {
     API_PATHS.recordings,
     (data) => recordingsRefetchIntervalMs(hasActiveRecordings(data)),
   );
+}
+
+
+export function recordingDetailQueryKey(recordingId: string) {
+  return ['recordings', 'detail', recordingId] as const;
+}
+
+/** Detail Drawer cadence: active recordings 5 s, terminal recordings 15 s. */
+export function recordingDetailRefetchIntervalMs(
+  state: string | null | undefined,
+): number {
+  return isActiveRecordingState(state)
+    ? POLL_INTERVAL_MS.activeRecordings
+    : POLL_INTERVAL_MS.idleRecordings;
+}
+
+/**
+ * Recording detail poll. The caller renders this hook only while the Drawer is
+ * open so closing unmounts the observer and stops polling/requests entirely.
+ */
+export function useRecordingDetail(
+  recordingId: string,
+  enabled = true,
+): PollingQueryResult<RecordingStatus> {
+  return usePollingQuery<RecordingStatus>(
+    recordingDetailQueryKey(recordingId),
+    recordingDetailPath(recordingId),
+    (data) => recordingDetailRefetchIntervalMs(data?.state),
+    enabled,
+  );
+}
+
+export interface DiagnosticLogsParams {
+  readonly severity: string;
+  readonly component: string;
+  readonly limit: number;
+}
+
+export interface DiagnosticLogsResult {
+  readonly items: readonly LogEntry[];
+  readonly error: ApiError | null;
+  readonly isLoading: boolean;
+  readonly isFetching: boolean;
+  readonly isStale: boolean;
+  readonly lastSuccessAt: string | null;
+  readonly refetch: () => Promise<void>;
+}
+
+interface LogsAccumulator {
+  readonly signature: string;
+  readonly items: readonly LogEntry[];
+  readonly cursor: number | undefined;
+}
+
+function logsSignature(params: DiagnosticLogsParams): string {
+  return `${params.severity}\u0000${params.component}\u0000${params.limit}`;
+}
+
+function validCursor(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
+    ? value
+    : undefined;
+}
+
+/**
+ * P-7 bounded diagnostic logs polling. The initial query and every filter
+ * change issue a full query; subsequent 15 s polls reuse the last valid
+ * `next_since_seq` as `since_seq` and merge order-safely by `seq`. A null
+ * cursor is never serialized: the last known cursor is retained (or omitted
+ * when there never was one).
+ */
+export function useDiagnosticLogs(params: DiagnosticLogsParams): DiagnosticLogsResult {
+  const signature = logsSignature(params);
+  const [accumulator, setAccumulator] = useState<LogsAccumulator>({
+    signature,
+    items: [],
+    cursor: undefined,
+  });
+  const cursorRef = useRef<{ readonly signature: string; readonly cursor: number | undefined }>({
+    signature,
+    cursor: undefined,
+  });
+  const options = pollingQueryOptions(POLL_INTERVAL_MS.logs);
+  const query = useQuery<LogPage, ApiError>({
+    queryKey: ['logs', params.severity, params.component, params.limit],
+    queryFn: ({ signal }) => {
+      const current =
+        cursorRef.current.signature === signature ? cursorRef.current.cursor : undefined;
+      return apiClient.request<LogPage>(
+        logsPath({
+          ...(current === undefined ? {} : { sinceSeq: current }),
+          ...(params.severity.trim() === '' ? {} : { severity: params.severity }),
+          ...(params.component.trim() === '' ? {} : { component: params.component }),
+          limit: params.limit,
+        }),
+        { signal },
+      );
+    },
+    meta: { polling: true },
+    ...options,
+  });
+
+  useEffect(() => {
+    const page = query.data;
+    if (page === undefined) {
+      return;
+    }
+    const pageItems = Array.isArray(page.items) ? page.items : [];
+    const previousCursor =
+      cursorRef.current.signature === signature ? cursorRef.current.cursor : undefined;
+    const nextCursor = validCursor(page.next_since_seq) ?? previousCursor;
+    cursorRef.current = { signature, cursor: nextCursor };
+    setAccumulator((previous) => {
+      const base: LogsAccumulator =
+        previous.signature === signature
+          ? previous
+          : { signature, items: [], cursor: undefined };
+      const bySeq = new Map<number, LogEntry>();
+      for (const entry of base.items) {
+        bySeq.set(entry.seq, entry);
+      }
+      for (const entry of pageItems) {
+        bySeq.set(entry.seq, entry);
+      }
+      const items = [...bySeq.values()].sort((left, right) => left.seq - right.seq);
+      return { signature, items, cursor: nextCursor };
+    });
+  }, [query.data, signature]);
+
+  const items = accumulator.signature === signature ? accumulator.items : [];
+  return {
+    items,
+    error: query.error ?? null,
+    isLoading: query.isLoading,
+    isFetching: query.isFetching,
+    isStale: query.isError,
+    lastSuccessAt:
+      query.dataUpdatedAt > 0 ? new Date(query.dataUpdatedAt).toISOString() : null,
+    refetch: () => query.refetch().then(() => undefined),
+  };
 }

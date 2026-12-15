@@ -1,14 +1,61 @@
-import { Button, Menu, Typography } from '@arco-design/web-react';
-import { NavLink, Outlet, useLocation, useNavigate } from 'react-router';
+import { Button, Menu } from '@arco-design/web-react';
+import { useQueryClient } from '@tanstack/react-query';
+import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router';
 import { logout } from '../auth/session';
 import { useSession } from '../auth/useSession';
-import { NAV_ITEMS, selectNavKey } from '../config';
+import {
+  useAppliedConfig,
+  useCaptureStatus,
+  useDesiredConfig,
+} from '../api/queries';
+import { useGlobalPollingStatus } from '../api/useGlobalPollingStatus';
+import { useVisibilityRefresh } from '../polling';
+import { NAV_GROUPS, selectNavKey, selectNavTitle } from '../config';
+import { StateBadge } from './StateBadge';
+import { StaleBanner } from './StaleBanner';
+
+function configPending(
+  desired: ReturnType<typeof useDesiredConfig>['data'],
+  applied: ReturnType<typeof useAppliedConfig>['data'],
+): boolean {
+  const desiredRevisions = [
+    desired?.desired_revision,
+    applied?.desired_revision,
+  ].filter((value): value is number => typeof value === 'number');
+  const appliedRevisions = [
+    desired?.applied_revision,
+    applied?.applied_revision,
+  ].filter((value): value is number => typeof value === 'number');
+  const revisionMismatch = desiredRevisions.some((desiredRevision) =>
+    appliedRevisions.some((appliedRevision) => desiredRevision !== appliedRevision),
+  );
+  const desiredHashes = [desired?.desired_hash, applied?.desired_hash].filter(
+    (value): value is string => typeof value === 'string' && value !== '',
+  );
+  const appliedHashes = [desired?.applied_hash, applied?.applied_hash].filter(
+    (value): value is string => typeof value === 'string' && value !== '',
+  );
+  const hashMismatch = desiredHashes.some((desiredHash) =>
+    appliedHashes.some((appliedHash) => desiredHash !== appliedHash),
+  );
+  return revisionMismatch || hashMismatch;
+}
 
 /** Left navigation + top bar shell shared by every authenticated route. */
 export function AppShell() {
   const location = useLocation();
   const navigate = useNavigate();
   const session = useSession();
+  const queryClient = useQueryClient();
+  useVisibilityRefresh(queryClient);
+  const capture = useCaptureStatus();
+  const desired = useDesiredConfig();
+  const applied = useAppliedConfig();
+  const globalStatus = useGlobalPollingStatus();
+
+  const activeKey = selectNavKey(location.pathname);
+  const pageTitle = selectNavTitle(location.pathname);
+  const pending = configPending(desired.data, applied.data);
 
   const handleLogout = (): void => {
     // Local state is cleared even if the DELETE fails; the redirect wins.
@@ -22,28 +69,53 @@ export function AppShell() {
   return (
     <div className="app-shell">
       <aside className="app-shell__sider">
-        <div className="app-shell__brand">Probe Console</div>
-        <Menu mode="vertical" selectedKeys={[selectNavKey(location.pathname)]}>
-          {NAV_ITEMS.map((item) => (
-            <Menu.Item key={item.key}>
-              <NavLink to={item.path}>{item.label}</NavLink>
-            </Menu.Item>
+        <div className="app-shell__brand">探针控制台</div>
+        <Menu mode="vertical" selectedKeys={[activeKey]}>
+          {NAV_GROUPS.map((group) => (
+            <Menu.ItemGroup key={group.key} title={group.label}>
+              {group.items.map((item) => (
+                <Menu.Item key={item.key}>
+                  <NavLink to={item.path}>{item.label}</NavLink>
+                </Menu.Item>
+              ))}
+            </Menu.ItemGroup>
           ))}
         </Menu>
       </aside>
       <div className="app-shell__main">
         <header className="app-shell__header">
-          <Typography.Text bold>探针控制台</Typography.Text>
-          <div className="app-shell__identity">
-            <span data-testid="principal-name">{session.principal?.display_name ?? '未知'}</span>
-            <span className="app-shell__role" data-testid="principal-role">
-              {session.principal?.role ?? ''}
+          <span className="app-shell__page-title" data-testid="shell-page-title">
+            {pageTitle}
+          </span>
+          <div className="app-shell__topbar-right">
+            <span className="app-shell__service" data-testid="shell-service-state">
+              <StateBadge state={capture.data?.service?.state} />
             </span>
-            <Button size="small" onClick={handleLogout}>
-              退出登录
-            </Button>
+            {pending ? (
+              <Link
+                to="/capture"
+                className="config-pending-badge"
+                data-testid="config-pending-badge"
+              >
+                配置待应用
+              </Link>
+            ) : null}
+            <div className="app-shell__identity">
+              <span data-testid="principal-name">{session.principal?.display_name ?? '未知'}</span>
+              <span className="app-shell__role" data-testid="principal-role">
+                {session.principal?.role ?? ''}
+              </span>
+              <Button size="small" onClick={handleLogout}>
+                退出登录
+              </Button>
+            </div>
           </div>
         </header>
+        {globalStatus.stale ? (
+          <div className="app-shell__global-stale" data-testid="global-stale">
+            <StaleBanner lastSuccessAt={globalStatus.lastSuccessAt} />
+          </div>
+        ) : null}
         <main className="app-shell__content">
           <Outlet />
         </main>

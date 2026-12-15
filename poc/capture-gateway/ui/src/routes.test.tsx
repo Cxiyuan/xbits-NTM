@@ -7,9 +7,10 @@ const ROUTES: ReadonlyArray<readonly [string, string]> = [
   ['/', '总览'],
   ['/capture', '采集'],
   ['/filters', '过滤器'],
-  ['/recordings', '录制'],
-  ['/feeds', 'Feeds'],
-  ['/metrics', '指标'],
+  ['/recordings', '临时录制'],
+  ['/feeds', '引擎与 Feed'],
+  ['/metrics', '指标诊断'],
+  ['/logs', '诊断日志'],
 ];
 
 function authenticate(): void {
@@ -45,7 +46,12 @@ describe('App routing', () => {
     renderApp(path);
 
     expect(screen.getByRole('heading', { name: title })).toBeInTheDocument();
+    expect(screen.getByTestId('shell-page-title')).toHaveTextContent(title);
     expect(screen.queryByText('数据接入待 fixture')).not.toBeInTheDocument();
+    expect(screen.queryByText(/：.*列表。$/)).not.toBeInTheDocument();
+    const pageHeader = screen.getByTestId('page-layout').querySelector('.page-header');
+    expect(pageHeader?.children).toHaveLength(1);
+    expect(pageHeader).not.toHaveTextContent(/。$/);
   });
 
   it('renders the layout shell with navigation and the principal', () => {
@@ -54,6 +60,16 @@ describe('App routing', () => {
 
     expect(screen.getByRole('link', { name: '总览' })).toHaveAttribute('href', '/');
     expect(screen.getByRole('link', { name: '过滤器' })).toHaveAttribute('href', '/filters');
+    expect(screen.getByRole('link', { name: '临时录制' })).toHaveAttribute('href', '/recordings');
+    expect(screen.getByRole('link', { name: '引擎与 Feed' })).toHaveAttribute('href', '/feeds');
+    expect(screen.getByRole('link', { name: '指标诊断' })).toHaveAttribute('href', '/metrics');
+    expect(screen.getByRole('link', { name: '诊断日志' })).toHaveAttribute('href', '/logs');
+    expect(screen.getByText('探针控制台')).toBeVisible();
+    for (const group of ['运行', '采集', '录制与引擎', '诊断']) {
+      expect(
+        screen.getByText(group, { selector: '.arco-menu-group-title span' }),
+      ).toBeVisible();
+    }
     expect(screen.getByTestId('principal-name')).toHaveTextContent('Operator One');
     expect(screen.getByTestId('principal-role')).toHaveTextContent('operator');
   });

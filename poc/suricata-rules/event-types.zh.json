@@ -1,0 +1,155 @@
+{
+  "schema": "xbits.suricata-event-types.zh/v1",
+  "mapping_version": 1,
+  "directory_layout": "rules-by-event-type/<name_zh>/<classtype>.rules",
+  "event_types": [
+    {
+      "classtype": "attempted-admin",
+      "name_zh": "尝试管理员权限提升"
+    },
+    {
+      "classtype": "attempted-dos",
+      "name_zh": "尝试拒绝服务攻击"
+    },
+    {
+      "classtype": "attempted-recon",
+      "name_zh": "尝试信息侦察"
+    },
+    {
+      "classtype": "attempted-user",
+      "name_zh": "尝试用户权限提升"
+    },
+    {
+      "classtype": "bad-unknown",
+      "name_zh": "潜在恶意流量"
+    },
+    {
+      "classtype": "coin-mining",
+      "name_zh": "加密货币挖矿"
+    },
+    {
+      "classtype": "command-and-control",
+      "name_zh": "恶意命令与控制通信"
+    },
+    {
+      "classtype": "credential-theft",
+      "name_zh": "凭据窃取"
+    },
+    {
+      "classtype": "default-login-attempt",
+      "name_zh": "默认口令登录尝试"
+    },
+    {
+      "classtype": "denial-of-service",
+      "name_zh": "拒绝服务攻击"
+    },
+    {
+      "classtype": "domain-c2",
+      "name_zh": "域名命令与控制通信"
+    },
+    {
+      "classtype": "exploit-kit",
+      "name_zh": "漏洞利用工具包活动"
+    },
+    {
+      "classtype": "external-ip-check",
+      "name_zh": "外部地址探测"
+    },
+    {
+      "classtype": "misc-activity",
+      "name_zh": "其他活动"
+    },
+    {
+      "classtype": "misc-attack",
+      "name_zh": "其他攻击"
+    },
+    {
+      "classtype": "network-scan",
+      "name_zh": "网络扫描"
+    },
+    {
+      "classtype": "not-suspicious",
+      "name_zh": "非可疑流量"
+    },
+    {
+      "classtype": "policy-violation",
+      "name_zh": "策略违规"
+    },
+    {
+      "classtype": "protocol-command-decode",
+      "name_zh": "协议命令解码"
+    },
+    {
+      "classtype": "pup-activity",
+      "name_zh": "潜在不受欢迎程序"
+    },
+    {
+      "classtype": "rpc-portmap-decode",
+      "name_zh": "远程过程调用端口映射解码"
+    },
+    {
+      "classtype": "shellcode-detect",
+      "name_zh": "可执行代码检测"
+    },
+    {
+      "classtype": "social-engineering",
+      "name_zh": "社会工程攻击"
+    },
+    {
+      "classtype": "string-detect",
+      "name_zh": "可疑字符串检测"
+    },
+    {
+      "classtype": "successful-admin",
+      "name_zh": "管理员权限提升成功"
+    },
+    {
+      "classtype": "successful-recon-largescale",
+      "name_zh": "大规模信息泄露"
+    },
+    {
+      "classtype": "successful-recon-limited",
+      "name_zh": "有限信息泄露"
+    },
+    {
+      "classtype": "successful-user",
+      "name_zh": "用户权限提升成功"
+    },
+    {
+      "classtype": "suspicious-filename-detect",
+      "name_zh": "可疑文件名检测"
+    },
+    {
+      "classtype": "suspicious-login",
+      "name_zh": "可疑登录"
+    },
+    {
+      "classtype": "system-call-detect",
+      "name_zh": "系统调用检测"
+    },
+    {
+      "classtype": "targeted-activity",
+      "name_zh": "定向恶意活动"
+    },
+    {
+      "classtype": "trojan-activity",
+      "name_zh": "木马活动"
+    },
+    {
+      "classtype": "unknown",
+      "name_zh": "未知流量"
+    },
+    {
+      "classtype": "unsuccessful-user",
+      "name_zh": "用户权限提升未遂"
+    },
+    {
+      "classtype": "web-application-activity",
+      "name_zh": "可疑网页应用访问"
+    },
+    {
+      "classtype": "web-application-attack",
+      "name_zh": "网页应用攻击"
+    }
+  ]
+}

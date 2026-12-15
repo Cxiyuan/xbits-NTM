@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { sessionStore } from '../auth/session';
 import { SESSION_TEST_DOUBLE, renderApp } from '../test-utils/renderApp';
 import { feedListFixture, feedStatusFixture } from '../test-utils/apiFixtures';
@@ -63,6 +63,11 @@ describe('FeedsPage', () => {
     });
     expect(FEED_TABLE_SCROLL.x).toBe(FEED_TABLE_WIDTH);
     expect(FEED_TABLE_WIDTH).toBeGreaterThan(0);
+    expect(FEED_COLUMNS.find((column) => column.key === 'actions')).toMatchObject({
+      title: '操作',
+      fixed: 'right',
+      width: 100,
+    });
   });
 
   it('renders every FeedState with the right severity and keeps unknown values unknown', async () => {
@@ -221,26 +226,28 @@ describe('FeedsPage', () => {
   });
 
   it('keeps the last data visible through a failed poll and recovers after STALE', async () => {
-    const fetchMock = vi
-      .fn()
-      .mockResolvedValueOnce(
-        jsonResponse(
-          200,
-          feedListFixture([feedStatusFixture({ feed_id: 'suricata' })]),
-        ),
-      )
-      .mockResolvedValueOnce(
-        errorResponse(503, 'SERVICE_UNAVAILABLE', 'feeds unavailable'),
-      )
-      .mockResolvedValueOnce(
-        jsonResponse(
-          200,
-          feedListFixture([
-            feedStatusFixture({ feed_id: 'suricata', state: 'DEGRADED' }),
-          ]),
-        ),
-      );
-    vi.stubGlobal('fetch', fetchMock);
+    const responses = [
+      jsonResponse(
+        200,
+        feedListFixture([feedStatusFixture({ feed_id: 'suricata' })]),
+      ),
+      errorResponse(503, 'SERVICE_UNAVAILABLE', 'feeds unavailable'),
+      jsonResponse(
+        200,
+        feedListFixture([
+          feedStatusFixture({ feed_id: 'suricata', state: 'DEGRADED' }),
+        ]),
+      ),
+    ];
+    stubApi({
+      '/v1/feeds': () => {
+        const next = responses.shift();
+        if (next === undefined) {
+          throw new Error('unexpected extra /v1/feeds request');
+        }
+        return next;
+      },
+    });
     const { queryClient } = renderApp('/feeds');
 
     await waitFor(() => {
@@ -250,16 +257,338 @@ describe('FeedsPage', () => {
     });
     await queryClient.refetchQueries({ queryKey: ['feeds'] });
 
-    expect(await screen.findByText(/数据可能已过期/)).toBeVisible();
-    expect(screen.getByText(/最后成功刷新/)).toBeVisible();
+    expect(await screen.findByText(/数据过期 · 最后成功/)).toBeVisible();
+    expect(screen.getAllByText(/最后成功/).length).toBeGreaterThan(0);
     expect(rowFor('suricata')).toBeVisible();
 
     await queryClient.refetchQueries({ queryKey: ['feeds'] });
     await waitFor(() => {
-      expect(screen.queryByText(/数据可能已过期/)).not.toBeInTheDocument();
+      expect(screen.queryByText(/数据过期/)).not.toBeInTheDocument();
     });
     expect(
       within(rowFor('suricata')).getByText('DEGRADED', { selector: '.state-badge' }),
     ).toHaveAttribute('data-severity', 'critical');
+  });
+});
+
+function writeErrorEnvelope(
+  status: number,
+  code: string,
+  message: string,
+  requestId: string,
+): Response {
+  return jsonResponse(status, {
+    error: {
+      code,
+      message,
+      request_id: requestId,
+      timestamp: '2026-12-14T10:00:00Z',
+    },
+  });
+}
+
+function feedGetCalls() {
+  return vi
+    .mocked(fetch)
+    .mock.calls.filter(
+      ([input, init]) =>
+        String(input) === '/v1/feeds' && (init?.method ?? 'GET') === 'GET',
+    );
+}
+
+function postRestartCalls() {
+  return vi
+    .mocked(fetch)
+    .mock.calls.filter(
+      ([input, init]) =>
+        String(input).includes('/restart') && init?.method === 'POST',
+    );
+}
+
+async function openRestartPopconfirm(feedId: string): Promise<HTMLElement> {
+  fireEvent.click(screen.getByTestId(`restart-feed-${feedId}`));
+  const title = await screen.findByText(`重启 ${feedId}？`);
+  const container = title.closest('.arco-popconfirm');
+  if (!(container instanceof HTMLElement)) {
+    throw new Error('popconfirm container is missing');
+  }
+  return container;
+}
+
+function confirmPopconfirm(container: HTMLElement): void {
+  fireEvent.click(
+    within(container).getByRole('button', { name: /重\s*启/ }),
+  );
+}
+
+describe('FeedsPage restart action', () => {
+  beforeEach(() => {
+    sessionStore.setSession(SESSION_TEST_DOUBLE);
+  });
+
+  afterEach(() => {
+    sessionStore.clear();
+    vi.unstubAllGlobals();
+  });
+
+  it('confirms, POSTs encoded restart without If-Match and CSRF with key, applies 202 and refreshes', async () => {
+    const feedId = 'feed/a b';
+    const initial = feedStatusFixture({ feed_id: feedId, state: 'READY', restart_count: 0 });
+    const accepted = feedStatusFixture({
+      feed_id: feedId,
+      state: 'STARTING',
+      restart_count: 1,
+    });
+    let listCalls = 0;
+    stubApi({
+      '/v1/feeds': () => {
+        listCalls += 1;
+        return jsonResponse(
+          200,
+          feedListFixture([listCalls === 1 ? initial : accepted]),
+        );
+      },
+      [`POST /v1/feeds/${encodeURIComponent(feedId)}/restart`]: jsonResponse(202, accepted),
+    });
+    renderApp('/feeds');
+    await waitFor(() => {
+      expect(rowFor(feedId)).toBeVisible();
+    });
+
+    const popconfirm = await openRestartPopconfirm(feedId);
+    expect(popconfirm).toHaveTextContent(`重启 ${feedId}？`);
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: '取消' })).toBeVisible();
+    });
+    await act(async () => {
+      confirmPopconfirm(popconfirm);
+    });
+
+    await screen.findByText(`已受理重启 ${feedId}`);
+    const posts = postRestartCalls();
+    expect(posts).toHaveLength(1);
+    const [url, init] = posts[0] as [string, RequestInit];
+    expect(url).toBe(`/v1/feeds/${encodeURIComponent(feedId)}/restart`);
+    const headers = new Headers(init.headers);
+    expect(headers.get('Idempotency-Key')).toBeTruthy();
+    expect(headers.get('X-CSRF-Token')).toBe(SESSION_TEST_DOUBLE.csrf_token);
+    expect(headers.get('If-Match')).toBeNull();
+    expect(init.body).toBeUndefined();
+
+    await waitFor(() => {
+      expect(within(rowFor(feedId)).getByText('STARTING', { selector: '.state-badge' })).toBeVisible();
+    });
+    await waitFor(() => expect(listCalls).toBeGreaterThanOrEqual(2));
+  });
+
+  it('maps 409 to 重启已在进行中 and refreshes the feed list', async () => {
+    stubApi({
+      '/v1/feeds': jsonResponse(
+        200,
+        feedListFixture([feedStatusFixture({ feed_id: 'suricata' })]),
+      ),
+      'POST /v1/feeds/suricata/restart': errorResponse(
+        409,
+        'restart_in_progress',
+        'restart already running',
+      ),
+    });
+    renderApp('/feeds');
+    await waitFor(() => {
+      expect(rowFor('suricata')).toBeVisible();
+    });
+    expect(feedGetCalls()).toHaveLength(1);
+
+    const popconfirm = await openRestartPopconfirm('suricata');
+    await act(async () => {
+      confirmPopconfirm(popconfirm);
+    });
+
+    const banner = await screen.findByTestId('feed-write-error');
+    expect(banner).toHaveAttribute('data-error-kind', 'conflict');
+    expect(banner).toHaveTextContent('重启已在进行中');
+    expect(banner).toHaveTextContent('restart_in_progress');
+    expect(banner).toHaveTextContent('restart already running');
+    expect(banner).toHaveTextContent('test-request');
+    await waitFor(() => expect(feedGetCalls().length).toBeGreaterThanOrEqual(2));
+    expect(postRestartCalls()).toHaveLength(1);
+  });
+
+  it('maps 404 to a refreshed resource state and refreshes the list', async () => {
+    stubApi({
+      '/v1/feeds': jsonResponse(
+        200,
+        feedListFixture([feedStatusFixture({ feed_id: 'suricata' })]),
+      ),
+      'POST /v1/feeds/suricata/restart': errorResponse(
+        404,
+        'feed_not_found',
+        'feed disappeared',
+      ),
+    });
+    renderApp('/feeds');
+    await waitFor(() => {
+      expect(rowFor('suricata')).toBeVisible();
+    });
+
+    const popconfirm = await openRestartPopconfirm('suricata');
+    await act(async () => {
+      confirmPopconfirm(popconfirm);
+    });
+
+    const banner = await screen.findByTestId('feed-write-error');
+    expect(banner).toHaveAttribute('data-error-kind', 'not_found');
+    expect(banner).toHaveTextContent('资源不存在，已刷新');
+    expect(banner).toHaveTextContent('feed_not_found');
+    expect(banner).toHaveTextContent('test-request');
+    await waitFor(() => expect(feedGetCalls().length).toBeGreaterThanOrEqual(2));
+  });
+
+  it('shows 501 as a neutral capability not implemented state, not an error or retry', async () => {
+    stubApi({
+      '/v1/feeds': jsonResponse(
+        200,
+        feedListFixture([feedStatusFixture({ feed_id: 'suricata' })]),
+      ),
+      'POST /v1/feeds/suricata/restart': errorResponse(
+        501,
+        'not_implemented',
+        'feed restart is not implemented in P0',
+      ),
+    });
+    renderApp('/feeds');
+    await waitFor(() => {
+      expect(rowFor('suricata')).toBeVisible();
+    });
+
+    const popconfirm = await openRestartPopconfirm('suricata');
+    await act(async () => {
+      confirmPopconfirm(popconfirm);
+    });
+
+    const banner = await screen.findByTestId('feed-write-error');
+    expect(banner).toHaveAttribute('data-error-kind', 'capability_unavailable');
+    expect(banner).not.toHaveAttribute('role');
+    expect(within(banner).getByTestId('capability-unavailable')).toHaveTextContent(
+      '能力未实现',
+    );
+    expect(banner).toHaveTextContent('重启 Feed');
+    expect(banner).toHaveTextContent('not_implemented');
+    expect(banner).toHaveTextContent('test-request');
+    expect(within(banner).queryByRole('button', { name: /重\s*试/ })).not.toBeInTheDocument();
+    expect(postRestartCalls()).toHaveLength(1);
+    expect(feedGetCalls()).toHaveLength(1);
+  });
+
+  it('retains the same key for a 503 retry and completes after acceptance', async () => {
+    const initial = feedStatusFixture({ feed_id: 'suricata', state: 'READY' });
+    const accepted = feedStatusFixture({
+      feed_id: 'suricata',
+      state: 'STARTING',
+      restart_count: 2,
+    });
+    let feedAttempts = 0;
+    let restartAttempts = 0;
+    stubApi({
+      '/v1/feeds': () => {
+        feedAttempts += 1;
+        return jsonResponse(
+          200,
+          feedListFixture([feedAttempts === 1 ? initial : accepted]),
+        );
+      },
+      'POST /v1/feeds/suricata/restart': () => {
+        restartAttempts += 1;
+        if (restartAttempts === 1) {
+          return writeErrorEnvelope(
+            503,
+            'SERVICE_UNAVAILABLE',
+            'restart service unavailable',
+            'req-restart-503',
+          );
+        }
+        return jsonResponse(202, accepted);
+      },
+    });
+    renderApp('/feeds');
+    await waitFor(() => {
+      expect(rowFor('suricata')).toBeVisible();
+    });
+
+    const popconfirm = await openRestartPopconfirm('suricata');
+    await act(async () => {
+      confirmPopconfirm(popconfirm);
+    });
+
+    const banner = await screen.findByTestId('feed-write-error');
+    expect(banner).toHaveAttribute('data-error-kind', 'service_unavailable');
+    expect(banner).toHaveTextContent('服务不可用');
+    expect(banner).toHaveTextContent('SERVICE_UNAVAILABLE');
+    expect(banner).toHaveTextContent('req-restart-503');
+    expect(postRestartCalls()).toHaveLength(1);
+
+    const firstHeaders = new Headers(
+      (postRestartCalls()[0] as [string, RequestInit])[1].headers,
+    );
+    const firstKey = firstHeaders.get('Idempotency-Key');
+    expect(firstKey).toBeTruthy();
+
+    fireEvent.click(within(banner).getByRole('button', { name: /重\s*试/ }));
+    await screen.findByText('已受理重启 suricata');
+    const posts = postRestartCalls();
+    expect(posts).toHaveLength(2);
+    const secondHeaders = new Headers(
+      (posts[1] as [string, RequestInit])[1].headers,
+    );
+    expect(secondHeaders.get('Idempotency-Key')).toBe(firstKey);
+    expect(String(posts[1]?.[0])).toBe('/v1/feeds/suricata/restart');
+    await waitFor(() => {
+      expect(within(rowFor('suricata')).getByText('STARTING', { selector: '.state-badge' })).toBeVisible();
+    });
+  });
+
+  it('retains the same key when retrying after a network failure', async () => {
+    let restartAttempts = 0;
+    stubApi({
+      '/v1/feeds': jsonResponse(
+        200,
+        feedListFixture([feedStatusFixture({ feed_id: 'suricata' })]),
+      ),
+      'POST /v1/feeds/suricata/restart': () => {
+        restartAttempts += 1;
+        if (restartAttempts === 1) {
+          throw new TypeError('fetch failed');
+        }
+        return jsonResponse(
+          202,
+          feedStatusFixture({ feed_id: 'suricata', state: 'STARTING' }),
+        );
+      },
+    });
+    renderApp('/feeds');
+    await waitFor(() => {
+      expect(rowFor('suricata')).toBeVisible();
+    });
+
+    const popconfirm = await openRestartPopconfirm('suricata');
+    await act(async () => {
+      confirmPopconfirm(popconfirm);
+    });
+
+    const banner = await screen.findByTestId('feed-write-error');
+    expect(banner).toHaveAttribute('data-error-kind', 'service_unavailable');
+    expect(banner).toHaveTextContent('服务不可用');
+    expect(banner).toHaveTextContent('NETWORK_ERROR');
+    expect(banner).toHaveTextContent('未知');
+    const firstKey = new Headers(
+      (postRestartCalls()[0] as [string, RequestInit])[1].headers,
+    ).get('Idempotency-Key');
+
+    fireEvent.click(within(banner).getByRole('button', { name: /重\s*试/ }));
+    await screen.findByText('已受理重启 suricata');
+    const secondKey = new Headers(
+      (postRestartCalls()[1] as [string, RequestInit])[1].headers,
+    ).get('Idempotency-Key');
+    expect(secondKey).toBe(firstKey);
   });
 });

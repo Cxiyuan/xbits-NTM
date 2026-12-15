@@ -7,14 +7,53 @@ export interface NavItem {
   readonly label: string;
 }
 
-export const NAV_ITEMS: readonly NavItem[] = Object.freeze([
-  { key: 'overview', path: '/', label: '总览' },
-  { key: 'capture', path: '/capture', label: '采集' },
-  { key: 'filters', path: '/filters', label: '过滤器' },
-  { key: 'recordings', path: '/recordings', label: '录制' },
-  { key: 'feeds', path: '/feeds', label: 'Feeds' },
-  { key: 'metrics', path: '/metrics', label: '指标' },
+export interface NavGroup {
+  readonly key: string;
+  readonly label: string;
+  readonly items: readonly NavItem[];
+}
+
+export const NAV_GROUPS: readonly NavGroup[] = Object.freeze([
+  {
+    key: 'run',
+    label: '运行',
+    items: Object.freeze([{ key: 'overview', path: '/', label: '总览' }]),
+  },
+  {
+    key: 'capture',
+    label: '采集',
+    items: Object.freeze([
+      { key: 'capture', path: '/capture', label: '采集' },
+      { key: 'filters', path: '/filters', label: '过滤器' },
+    ]),
+  },
+  {
+    key: 'recording',
+    label: '录制与引擎',
+    items: Object.freeze([
+      { key: 'recordings', path: '/recordings', label: '临时录制' },
+      { key: 'feeds', path: '/feeds', label: '引擎与 Feed' },
+    ]),
+  },
+  {
+    key: 'diagnostics',
+    label: '诊断',
+    items: Object.freeze([
+      { key: 'metrics', path: '/metrics', label: '指标诊断' },
+      { key: 'logs', path: '/logs', label: '诊断日志' },
+    ]),
+  },
 ]);
+
+export const NAV_ITEMS: readonly NavItem[] = Object.freeze(
+  NAV_GROUPS.flatMap((group) => group.items),
+);
+
+/** Current page title for the shell topbar. */
+export function selectNavTitle(pathname: string): string {
+  const key = selectNavKey(pathname);
+  return NAV_ITEMS.find((item) => item.key === key)?.label ?? '总览';
+}
 
 /** Pick the nav entry matching a router pathname (longest prefix wins). */
 export function selectNavKey(pathname: string): string {

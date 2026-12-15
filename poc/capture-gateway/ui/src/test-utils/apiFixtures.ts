@@ -1,16 +1,22 @@
 import type {
   AppliedConfig,
+  ArtifactDownloadTicket,
   Capabilities,
   CaptureSnapshot,
   ClockStatus,
   DesiredConfig,
   FeedList,
   FeedStatus,
+  FilterDetail,
   FilterList,
+  FilterSpec,
   FilterStatus,
+  LogEntry,
+  LogPage,
   Metrics,
   RecordingList,
   RecordingStatus,
+  RecordingUploadStatus,
   ResourceSample,
 } from '../api/types';
 
@@ -303,6 +309,44 @@ export function filterListFixture(items?: FilterStatus[]): FilterList {
   };
 }
 
+
+export function filterSpecFixture(overrides: Partial<FilterSpec> = {}): FilterSpec {
+  return {
+    interface: 'eth0',
+    rules: [
+      {
+        protocols: ['tcp'],
+        src_cidrs: ['10.0.0.0/8'],
+        dst_cidrs: [],
+        src_ports: [],
+        dst_ports: ['443'],
+        direction: 'forward',
+        any_endpoint: false,
+      },
+      {
+        protocols: ['udp'],
+        src_cidrs: [],
+        dst_cidrs: ['192.168.1.0/24'],
+        src_ports: ['53'],
+        dst_ports: [],
+        direction: 'bidirectional',
+        any_endpoint: false,
+      },
+    ],
+    ...overrides,
+  };
+}
+
+export function filterDetailFixture(
+  overrides: Partial<FilterDetail> & Pick<FilterDetail, 'id'>,
+): FilterDetail {
+  const { spec, ...statusOverrides } = overrides;
+  return {
+    ...filterStatusFixture(statusOverrides),
+    spec: spec ?? filterSpecFixture(),
+  };
+}
+
 export function recordingStatusFixture(
   overrides: Partial<RecordingStatus> & Pick<RecordingStatus, 'id'>,
 ): RecordingStatus {
@@ -510,5 +554,72 @@ export function capabilitiesFixture(
       ticket_ttl_seconds: 60,
       byte_range: true,
     },
+  };
+}
+
+
+export function logEntryFixture(
+  overrides: Partial<LogEntry> & Pick<LogEntry, 'seq'>,
+): LogEntry {
+  return {
+    timestamp: TIMESTAMP,
+    component: 'gateway',
+    severity: 'INFO',
+    code: 'capture_poll',
+    message: 'capture loop healthy',
+    request_id: `req-${overrides.seq}`,
+    feed_id: null,
+    recording_id: null,
+    ...overrides,
+  };
+}
+
+export function logPageFixture(
+  items: LogEntry[] = [logEntryFixture({ seq: 1 }), logEntryFixture({ seq: 2 })],
+  nextSinceSeq: number | null = items.length > 0 ? (items[items.length - 1]?.seq ?? null) : null,
+): LogPage {
+  return { items, next_since_seq: nextSinceSeq };
+}
+
+export function recordingUploadFixture(
+  overrides: Partial<RecordingUploadStatus> = {},
+): RecordingUploadStatus {
+  return {
+    state: 'UPLOADING',
+    bytes_total: 2048,
+    bytes_confirmed: 1024,
+    backlog_bytes: 1024,
+    current_rate_bytes_per_second: 512,
+    attempts: 1,
+    next_retry_at: null,
+    last_error_code: null,
+    segments: [
+      {
+        segment_seq: 0,
+        state: 'UPLOADING',
+        bytes_total: 1024,
+        bytes_confirmed: 512,
+        current_rate_bytes_per_second: 512,
+        client_sha256: 'a'.repeat(64),
+        remote_checksum: null,
+        remote_object_id: null,
+        attempts: 1,
+        next_retry_at: null,
+        last_error_code: null,
+      },
+    ],
+    ...overrides,
+  };
+}
+
+export function downloadTicketFixture(
+  overrides: Partial<ArtifactDownloadTicket> = {},
+): ArtifactDownloadTicket {
+  return {
+    ticket: 'ticket-secret-value-0123456789abcdef',
+    expires_at: '2026-12-14T10:01:00Z',
+    single_use: true,
+    max_ranges: 1,
+    ...overrides,
   };
 }

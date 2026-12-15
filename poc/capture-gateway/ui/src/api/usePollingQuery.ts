@@ -13,6 +13,7 @@ export interface PollingQueryResult<T> {
   readonly isStale: boolean;
   /** ISO timestamp of the last successful refresh, or null when there is none. */
   readonly lastSuccessAt: string | null;
+  readonly refetch: () => Promise<void>;
 }
 
 /**
@@ -24,11 +25,14 @@ export function usePollingQuery<T>(
   queryKey: QueryKey,
   path: string,
   intervalMs: number | ((data: T | undefined) => number),
+  enabled = true,
 ): PollingQueryResult<T> {
   const options = pollingQueryOptions(5_000);
   const query = useQuery<T, ApiError>({
     queryKey,
     queryFn: ({ signal }) => apiClient.request<T>(path, { signal }),
+    meta: { polling: true },
+    enabled,
     ...options,
     refetchInterval:
       typeof intervalMs === 'number'
@@ -44,5 +48,9 @@ export function usePollingQuery<T>(
     isStale: query.isError,
     lastSuccessAt:
       query.dataUpdatedAt > 0 ? new Date(query.dataUpdatedAt).toISOString() : null,
+    refetch: () =>
+      query
+        .refetch()
+        .then(() => undefined),
   };
 }

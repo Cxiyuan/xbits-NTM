@@ -69,6 +69,9 @@ export async function renewSession(): Promise<string | null> {
         return null;
       }
     }
+    if (cause instanceof ApiError && cause.status === 403) {
+      return null;
+    }
     throw cause;
   }
 }

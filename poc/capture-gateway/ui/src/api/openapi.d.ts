@@ -244,6 +244,31 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/recordings/{recording_id}/stop": {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description Same key and same body replay the result; different body conflicts. */
+                "Idempotency-Key": components["parameters"]["IdempotencyKey"];
+            };
+            path: {
+                recording_id: components["parameters"]["RecordingID"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Stop and finalize one recording
+         * @description Stop and finalize an in-progress triggered recording, persist its manifest, and return the terminal RecordingStatus. Cancellation is not part of the 0.3.x contract.
+         */
+        post: operations["stopRecording"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/recordings/{recording_id}/download-ticket": {
         parameters: {
             query?: never;
@@ -608,6 +633,7 @@ export interface components {
             updated_at?: components["schemas"]["Timestamp"] | null;
             manifest?: components["schemas"]["RecordingManifest"] | null;
             artifact?: components["schemas"]["LocalArtifactStatus"] | null;
+            /** @description Optional upload projection retained for the future pcap upload contract. The 0.3.x gateway does not emit this field and provides no upload or segment endpoints (see x-pcap-upload-candidate). */
             upload?: components["schemas"]["RecordingUploadStatus"] | null;
             error?: string;
         };
@@ -654,12 +680,14 @@ export interface components {
             last_error_code?: string | null;
             segments: components["schemas"]["UploadSegmentStatus"][];
         };
+        /** @description Local artifact projection for a recording. Filesystem paths are never exposed; use the single-use download-ticket endpoint to retrieve bytes. size_bytes and sha256 are null until a complete manifest exists; remote_state is NOT_CONFIGURED while upload is not implemented. */
         LocalArtifactStatus: {
             available: boolean;
             size_bytes: number | null;
             sha256: string | null;
             remote_state: components["schemas"]["UploadState"];
         };
+        /** @description v0.3.5 requires only the capability blocks emitted by the gateway. The optional ui, observability and downloads descriptors remain in the schema for forward compatibility but are not emitted by the 0.3.x gateway and are not required. */
         Capabilities: {
             /** @constant */
             schema_version: 1;
@@ -699,7 +727,7 @@ export interface components {
                 raw_packets?: boolean;
                 business_events?: boolean;
             };
-            ui: {
+            ui?: {
                 /** @constant */
                 embedded: true;
                 /** @constant */
@@ -713,7 +741,7 @@ export interface components {
                 /** @constant */
                 browser_history_samples?: 0;
             };
-            observability: {
+            observability?: {
                 /** @constant */
                 resource_watermarks: true;
                 /** @constant */
@@ -727,7 +755,7 @@ export interface components {
                 /** @constant */
                 log_max_retention_seconds?: 86400;
             };
-            downloads: {
+            downloads?: {
                 /** @constant */
                 local_artifact_ticket: true;
                 /** @constant */
@@ -924,6 +952,13 @@ export interface components {
                 message: string;
                 request_id: string;
                 timestamp: components["schemas"]["Timestamp"];
+                /** @description Optional structured semantic-validation locator. Present only on filter semantic 422 responses that identify a rule field; omitted for all other errors and for spec-level filter failures. The message field remains the complete human-readable error. */
+                details?: {
+                    /** @description Zero-based index into FilterSpec.rules. */
+                    rule_index: number;
+                    /** @description Rule field name, for example src_cidrs, dst_ports, or direction. */
+                    field: string;
+                };
             };
         };
     };
@@ -1331,7 +1366,7 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             409: components["responses"]["Conflict"];
             412: components["responses"]["PreconditionFailed"];
-            /** @description Structurally valid JSON with invalid filter semantics */
+            /** @description Structurally valid JSON with invalid filter semantics. When the error identifies a rule field, error.details carries rule_index and field; error.message remains the complete human-readable message. */
             422: {
                 headers: {
                     [name: string]: unknown;
@@ -1428,6 +1463,43 @@ export interface operations {
             };
             401: components["responses"]["Unauthorized"];
             404: components["responses"]["NotFound"];
+        };
+    };
+    stopRecording: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description Same key and same body replay the result; different body conflicts. */
+                "Idempotency-Key": components["parameters"]["IdempotencyKey"];
+            };
+            path: {
+                recording_id: components["parameters"]["RecordingID"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Recording finalized */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RecordingStatus"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            /** @description Recording could not be stopped or finalized */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
         };
     };
     createArtifactDownloadTicket: {

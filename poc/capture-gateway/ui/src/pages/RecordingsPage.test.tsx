@@ -3,6 +3,7 @@ import { screen, waitFor, within } from '@testing-library/react';
 import { sessionStore } from '../auth/session';
 import { SESSION_TEST_DOUBLE, renderApp } from '../test-utils/renderApp';
 import {
+  capabilitiesFixture,
   recordingListFixture,
   recordingStatusFixture,
 } from '../test-utils/apiFixtures';
@@ -47,6 +48,12 @@ function rowFor(recordingId: string): HTMLElement {
   return row;
 }
 
+function recordingShellRoutes() {
+  return {
+    '/v1/capture/capabilities': jsonResponse(200, capabilitiesFixture()),
+  };
+}
+
 describe('RecordingsPage', () => {
   beforeEach(() => {
     sessionStore.setSession(SESSION_TEST_DOUBLE);
@@ -57,8 +64,11 @@ describe('RecordingsPage', () => {
     vi.unstubAllGlobals();
   });
 
-  it('defines explicit widths, pins id, removes upload columns and reads only GET /v1/recordings', async () => {
-    stubApi({ '/v1/recordings': jsonResponse(200, recordingListFixture()) });
+  it('defines explicit widths, pins id and actions, includes upload status and reads only read endpoints', async () => {
+    stubApi({
+      ...recordingShellRoutes(),
+      '/v1/recordings': jsonResponse(200, recordingListFixture()),
+    });
     renderApp('/recordings');
 
     await screen.findByText('rec-completed');
@@ -70,23 +80,36 @@ describe('RecordingsPage', () => {
       'updated_at',
       'manifest.bytes',
       'manifest.packets',
+      'upload.state',
       'error',
+      'actions',
     ]);
     expect(RECORDING_COLUMNS[0]).toMatchObject({
       key: 'id',
       fixed: 'left',
       width: 240,
     });
+    expect(RECORDING_COLUMNS.find((column) => column.key === 'actions')).toMatchObject({
+      title: '操作',
+      fixed: 'right',
+      width: 240,
+    });
     expect(RECORDING_TABLE_SCROLL.x).toBe(RECORDING_TABLE_WIDTH);
     expect(RECORDING_TABLE_WIDTH).toBeGreaterThan(0);
     expect(document.querySelector('.arco-table-virtualized')).not.toBeNull();
-    expect(screen.queryByText('上传状态')).not.toBeInTheDocument();
+    expect(screen.getByTestId('dt-header-upload.state')).toHaveTextContent('上传状态');
+    expect(screen.getByTestId('dt-header-actions')).toHaveTextContent('操作');
     expect(screen.queryAllByRole('checkbox')).toHaveLength(0);
 
     const calls = vi.mocked(fetch).mock.calls;
-    expect(calls.length).toBeGreaterThan(0);
+    const recordingCalls = calls.filter(
+      ([input]) => String(input) === '/v1/recordings',
+    );
+    expect(recordingCalls.length).toBeGreaterThan(0);
     for (const [input, init] of calls) {
-      expect(String(input)).toBe('/v1/recordings');
+      expect(String(input)).toMatch(
+        /^\/v1\/(recordings|capture(\/capabilities)?|config\/(applied|desired))$/,
+      );
       expect(init?.method).toBe('GET');
     }
   });
@@ -103,6 +126,7 @@ describe('RecordingsPage', () => {
       ['CANCELLED', 'warning'],
     ] as const;
     stubApi({
+      ...recordingShellRoutes(),
       '/v1/recordings': jsonResponse(
         200,
         recordingListFixture([
@@ -186,6 +210,7 @@ describe('RecordingsPage', () => {
 
   it('renders missing manifest counts as 未知, real zeros as 0 and empty errors as 无', async () => {
     stubApi({
+      ...recordingShellRoutes(),
       '/v1/recordings': jsonResponse(
         200,
         recordingListFixture([
@@ -266,32 +291,35 @@ describe('RecordingsPage', () => {
   });
 
   it('keeps the last data visible through a failed poll and recovers after STALE', async () => {
-    const fetchMock = vi
-      .fn()
-      .mockResolvedValueOnce(
-        jsonResponse(
-          200,
-          recordingListFixture([
-            recordingStatusFixture({ id: 'rec-a', state: 'ACTIVE' }),
-          ]),
-        ),
-      )
-      .mockResolvedValueOnce(
-        errorResponse(503, 'SERVICE_UNAVAILABLE', 'recordings unavailable'),
-      )
-      .mockResolvedValueOnce(
-        jsonResponse(
-          200,
-          recordingListFixture([
-            recordingStatusFixture({
-              id: 'rec-a',
-              state: 'FAILED',
-              error: 'recorder failed',
-            }),
-          ]),
-        ),
-      );
-    vi.stubGlobal('fetch', fetchMock);
+    const responses = [
+      jsonResponse(
+        200,
+        recordingListFixture([
+          recordingStatusFixture({ id: 'rec-a', state: 'ACTIVE' }),
+        ]),
+      ),
+      errorResponse(503, 'SERVICE_UNAVAILABLE', 'recordings unavailable'),
+      jsonResponse(
+        200,
+        recordingListFixture([
+          recordingStatusFixture({
+            id: 'rec-a',
+            state: 'FAILED',
+            error: 'recorder failed',
+          }),
+        ]),
+      ),
+    ];
+    stubApi({
+      ...recordingShellRoutes(),
+      '/v1/recordings': () => {
+        const next = responses.shift();
+        if (next === undefined) {
+          throw new Error('unexpected extra /v1/recordings request');
+        }
+        return next;
+      },
+    });
     const { queryClient } = renderApp('/recordings');
 
     await waitFor(() => {
@@ -299,13 +327,13 @@ describe('RecordingsPage', () => {
     });
     await queryClient.refetchQueries({ queryKey: ['recordings'] });
 
-    expect(await screen.findByText(/数据可能已过期/)).toBeVisible();
-    expect(screen.getByText(/最后成功刷新/)).toBeVisible();
+    expect(await screen.findByText(/数据过期 · 最后成功/)).toBeVisible();
+    expect(screen.getAllByText(/最后成功/).length).toBeGreaterThan(0);
     expect(rowFor('rec-a')).toBeVisible();
 
     await queryClient.refetchQueries({ queryKey: ['recordings'] });
     await waitFor(() => {
-      expect(screen.queryByText(/数据可能已过期/)).not.toBeInTheDocument();
+      expect(screen.queryByText(/数据过期/)).not.toBeInTheDocument();
     });
     const recovered = rowFor('rec-a');
     expect(within(recovered).getByText('FAILED', { selector: '.state-badge' })).toHaveAttribute(

@@ -13,6 +13,7 @@ export const POLL_INTERVAL_MS = {
   activeRecordings: 5_000,
   idleRecordings: 15_000,
   metrics: 15_000,
+  logs: 15_000,
   clock: 30_000,
   config: 30_000,
   filters: 30_000,

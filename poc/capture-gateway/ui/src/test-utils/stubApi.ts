@@ -1,4 +1,5 @@
 import { vi } from 'vitest';
+import { appliedConfigFixture, captureSnapshotFixture, desiredConfigFixture } from './apiFixtures';
 
 export function jsonResponse(status: number, body: unknown): Response {
   return new Response(JSON.stringify(body), {
@@ -22,28 +23,90 @@ export function errorResponse(
   });
 }
 
-export type RouteValue = Response | (() => Response);
+export interface StubRequest {
+  readonly method: string;
+  readonly path: string;
+  readonly url: string;
+  readonly init: RequestInit | undefined;
+}
+
+export type RouteValue =
+  | Response
+  | ((request: StubRequest) => Response | Promise<Response>);
+
+const SHELL_HASH = `sha256:${'0'.repeat(64)}`;
 
 /**
- * Stub only the API paths a page should read. An unregistered path returns a
- * real 404 envelope so a page that invents an endpoint fails visibly.
+ * The authenticated shell always polls capture status and the desired/applied
+ * config. Give those endpoints successful defaults so page tests that stub
+ * only their own route do not fail on unrelated shell noise. Any explicitly
+ * registered route still wins, and every other unregistered path is a 404.
+ */
+function defaultShellResponse(method: string, path: string): Response | undefined {
+  if (method !== 'GET') {
+    return undefined;
+  }
+  if (path === '/v1/capture') {
+    return jsonResponse(
+      200,
+      captureSnapshotFixture({
+        serviceState: 'RUNNING',
+        ready: true,
+        captureState: 'RUNNING',
+        lastError: null,
+      }),
+    );
+  }
+  if (path === '/v1/config/applied') {
+    return jsonResponse(200, {
+      ...appliedConfigFixture({ appliedRevision: 1, desiredRevision: 1 }),
+      desired_hash: SHELL_HASH,
+      applied_hash: SHELL_HASH,
+    });
+  }
+  if (path === '/v1/config/desired') {
+    return jsonResponse(200, {
+      ...desiredConfigFixture({ desiredRevision: 1, appliedRevision: 1 }),
+      desired_hash: SHELL_HASH,
+      applied_hash: SHELL_HASH,
+    });
+  }
+  return undefined;
+}
+
+/**
+ * Stub only the API paths a test owns. Keys may be a path (`/v1/filters`) or
+ * method-qualified (`PUT /v1/filters/filter-a`); the method-qualified key wins.
+ * An unregistered path returns a real 404 envelope so a page that invents an
+ * endpoint fails visibly.
  */
 export function stubApi(routes: Readonly<Record<string, RouteValue>>): void {
   vi.stubGlobal(
     'fetch',
-    vi.fn((input: RequestInfo | URL) => {
+    vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
       const path = url.split('?')[0] ?? url;
-      const value = routes[path];
+      const method = (init?.method ?? 'GET').toUpperCase();
+      const value =
+        routes[`${method} ${path}`] ??
+        routes[path] ??
+        undefined;
       if (value === undefined) {
+        const fallback = defaultShellResponse(method, path);
+        if (fallback !== undefined) {
+          return Promise.resolve(fallback);
+        }
         return Promise.resolve(
           errorResponse(404, 'NOT_FOUND', `unexpected request for ${path}`),
         );
       }
       // A Response body can only be read once. Clone a pristine template for
       // every request so two hooks may legitimately poll the same endpoint.
-      const response = typeof value === 'function' ? value() : value;
-      return Promise.resolve(response.clone());
+      const response =
+        typeof value === 'function'
+          ? value({ method, path, url, init })
+          : value;
+      return Promise.resolve(response).then((resolved) => resolved.clone());
     }),
   );
 }
