@@ -4,6 +4,8 @@ umask 077
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd -- "$SCRIPT_DIR/../.." && pwd)"
+# shellcheck source=build_local_provenance.sh
+source "$SCRIPT_DIR/build_local_provenance.sh"
 DEFAULT_SOURCE="/root/xbits-engines/research/etopen-20261211/emerging.rules.tar.gz"
 DEFAULT_IMAGE_TAG="xbits-suricata-rules:et-open-2026-12-11-v1"
 DEFAULT_OUTPUT_ROOT="${XBITS_RULES_BUILD_ROOT:-/root/xbits-notes/item131-rules-image-builds}"
@@ -26,8 +28,8 @@ Options:
   --source PATH          Local emerging.rules.tar.gz (default: /root/xbits-engines/research/etopen-20261211/emerging.rules.tar.gz)
   --image-tag TAG        Local image tag (default: xbits-suricata-rules:et-open-2026-12-11-v1)
   --output-dir DIR       Empty/nonexistent build record directory (default: a timestamped directory under /root/xbits-notes/item131-rules-image-builds)
-  --source-commit SHA    40-hex source commit recorded in the manifest (default: current HEAD)
-  --allow-dirty          Permit tracked/untracked changes; mark the build record as dirty
+  --source-commit SHA    40-hex source commit recorded in the manifest (default: current HEAD; a non-HEAD value requires --allow-dirty and is recorded dirty)
+  --allow-dirty          Permit tracked/untracked changes or a non-HEAD --source-commit; mark the build record as dirty
   --replace-tag          Replace an existing local image tag with the newly built image
   -h, --help             Show this help
 EOF
@@ -194,23 +196,15 @@ print(
 PY
 
 HEAD_COMMIT="$(git -C "$REPO_ROOT" rev-parse HEAD)"
-if [[ -z "$SOURCE_COMMIT" ]]; then
-  SOURCE_COMMIT="$HEAD_COMMIT"
-elif [[ "$SOURCE_COMMIT" != "$HEAD_COMMIT" && "$ALLOW_DIRTY" -ne 1 ]]; then
-  die "--source-commit differs from HEAD; pass --allow-dirty to record an explicit override"
-fi
-[[ "$SOURCE_COMMIT" =~ ^[0-9a-f]{40}$ ]] || die "source commit must be a lowercase 40-hex SHA"
-
 DIRTY_STATUS="$(git -C "$REPO_ROOT" status --porcelain --untracked-files=all)"
-if [[ -n "$DIRTY_STATUS" && "$ALLOW_DIRTY" -ne 1 ]]; then
-  printf '%s\n' "$DIRTY_STATUS"
-  die "working tree is dirty; commit changes or pass --allow-dirty (the manifest will record a dirty tree)"
+if ! PROVENANCE_RESULT="$(resolve_local_build_provenance \
+  "$HEAD_COMMIT" "$SOURCE_COMMIT" "$ALLOW_DIRTY" "$DIRTY_STATUS")"; then
+  if [[ -n "$DIRTY_STATUS" ]]; then
+    printf '%s\n' "$DIRTY_STATUS" >&2
+  fi
+  exit 2
 fi
-if [[ -n "$DIRTY_STATUS" ]]; then
-  SOURCE_TREE_DIRTY="true"
-else
-  SOURCE_TREE_DIRTY="false"
-fi
+IFS=$'\t' read -r SOURCE_COMMIT SOURCE_TREE_DIRTY <<<"$PROVENANCE_RESULT"
 
 python3 -B - "$IMAGE_TAG" <<'PY'
 import re
