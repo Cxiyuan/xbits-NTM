@@ -48,9 +48,30 @@ type RuntimePairer struct {
 	frames        map[string]*runtimeFrame
 	counters      map[string]int64
 	audits        []AttestAudit
+	auditSequence int64
+	auditLimit    int
+	auditEvicted  int64
 	caseID        string
 	onAudit       func(AttestAudit)
+	suppressions  map[string]ActiveSuppression
 }
+
+// runtimeCounterContractName maps internal short counter keys to the frozen r3
+// capture_attestation counter_names exposed in control_metric and audit.
+var runtimeCounterContractName = map[string]string{
+	"accepted":             "accepted",
+	"duplicate":            "capture_attest_duplicate_total",
+	"orphan":               "capture_attest_orphan_total",
+	"forged":               "capture_attest_forged_total",
+	"wrong_connection":     "capture_attest_wrong_connection_total",
+	"late":                 "late_capture_attest_total",
+	"timeout":              "capture_attest_timeout_total",
+	"rejected":             "capture_attest_rejected_total",
+	"unknown_rejected":     "capture_attest_unknown_rejected_total",
+	"suppression_mismatch": "capture_attest_suppression_mismatch_total",
+}
+
+const defaultMaxRuntimeAudits = 1024
 
 // NewRuntimePairer creates a runtime pairing engine. window==0 uses the 50ms
 // r3 default and must stay within 10..100ms. trustedUID < 0 disables UID check.
@@ -68,7 +89,9 @@ func NewRuntimePairer(window time.Duration, trustedUID int, bindings []string) (
 		bindings:      make(map[string]struct{}),
 		frames:        make(map[string]*runtimeFrame),
 		counters:      make(map[string]int64),
+		auditLimit:    defaultMaxRuntimeAudits,
 		caseID:        "runtime",
+		suppressions:  make(map[string]ActiveSuppression),
 	}
 	for _, binding := range bindings {
 		pairer.bindings[binding] = struct{}{}
@@ -81,6 +104,32 @@ func (p *RuntimePairer) SetOnAudit(callback func(AttestAudit)) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.onAudit = callback
+}
+
+// SetActiveSuppressions replaces the active suppression table used to
+// validate pcap_suppressed attestations. Unknown or mismatched suppression ids
+// are counted as suppression_mismatch instead of being paired.
+func (p *RuntimePairer) SetActiveSuppressions(suppressions []ActiveSuppression) {
+	if p == nil {
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	next := make(map[string]ActiveSuppression, len(suppressions))
+	for _, suppression := range suppressions {
+		next[suppression.SuppressionID] = suppression
+	}
+	p.suppressions = next
+}
+
+// ActiveSuppressionCount returns the configured active suppression count.
+func (p *RuntimePairer) ActiveSuppressionCount() int {
+	if p == nil {
+		return 0
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return len(p.suppressions)
 }
 
 // Window returns the configured pairing window.
@@ -131,12 +180,16 @@ func (f *runtimeFrame) complete(result PairResult) {
 }
 
 func (p *RuntimePairer) recordLocked(counter, conn, corr, binding string, peerUID int, now time.Time, detail string) {
-	p.counters[counter]++
-	index := len(p.audits) + 1
+	contractName := runtimeCounterContractName[counter]
+	if contractName == "" {
+		contractName = counter
+	}
+	p.counters[contractName]++
+	p.auditSequence++
 	audit := AttestAudit{
 		Schema:                "xbits.capture.attest.audit.v1",
-		AuditID:               fmt.Sprintf("attest-audit-%s-%03d", p.caseID, index),
-		Counter:               counter,
+		AuditID:               fmt.Sprintf("attest-audit-%s-%06d", p.caseID, p.auditSequence),
+		Counter:               contractName,
 		OutcomeCode:           counterOutcome[counter],
 		TransportConnectionID: conn,
 		CorrelationID:         corr,
@@ -144,12 +197,21 @@ func (p *RuntimePairer) recordLocked(counter, conn, corr, binding string, peerUI
 		Binding:               binding,
 		AtMS:                  int(now.UnixMilli()),
 		Detail:                detail,
-		AuditReceipt:          fmt.Sprintf("audit:capture:%s:%03d", p.caseID, index),
+		// No locally synthesized receipt: the gateway exposes this structured
+		// audit to its control/audit pipeline without faking confirmation.
+		AuditReceipt: "",
+	}
+	if p.auditLimit <= 0 {
+		p.auditLimit = defaultMaxRuntimeAudits
+	}
+	if len(p.audits) >= p.auditLimit {
+		copy(p.audits, p.audits[1:])
+		p.audits = p.audits[:len(p.audits)-1]
+		p.auditEvicted++
 	}
 	p.audits = append(p.audits, audit)
 	if p.onAudit != nil {
-		callback := p.onAudit
-		go callback(audit)
+		p.onAudit(audit)
 	}
 }
 
@@ -243,6 +305,27 @@ func (p *RuntimePairer) Deliver(step AttestStep, now time.Time) {
 		frame.complete(PairResult{Status: "rejected"})
 		return
 	}
+	if att.PcapState != nil && *att.PcapState == "pcap_suppressed" {
+		var active ActiveSuppression
+		known := false
+		if att.SuppressionID != nil {
+			active, known = p.suppressions[*att.SuppressionID]
+		}
+		switch {
+		case att.SuppressionID == nil || !known:
+			frame.status = "mismatched"
+			p.recordLocked("suppression_mismatch", conn, corr, step.Binding, step.PeerUID, now,
+				"unknown suppression_id not present in active suppression table")
+			frame.complete(PairResult{Status: "mismatched"})
+			return
+		case att.ReasonCode == nil || active.ReasonCode != *att.ReasonCode:
+			frame.status = "mismatched"
+			p.recordLocked("suppression_mismatch", conn, corr, step.Binding, step.PeerUID, now,
+				"suppression_id reason_code mismatch with active suppression table")
+			frame.complete(PairResult{Status: "mismatched"})
+			return
+		}
+	}
 	frame.status = "paired"
 	p.recordLocked("accepted", conn, corr, step.Binding, step.PeerUID, now, "attestation paired")
 	var capture *CaptureFields
@@ -254,9 +337,12 @@ func (p *RuntimePairer) Deliver(step AttestStep, now time.Time) {
 
 // RuntimeSnapshot is a point-in-time view of runtime pairing counters/audits.
 type RuntimeSnapshot struct {
-	Counters map[string]int64
-	Audits   []AttestAudit
-	Pending  int
+	Counters           map[string]int64
+	Audits             []AttestAudit
+	AuditLimit         int
+	AuditEvicted       int64
+	Pending            int
+	ActiveSuppressions int
 }
 
 // Snapshot returns counters, audits and pending frame count.
@@ -279,9 +365,12 @@ func (p *RuntimePairer) Snapshot() RuntimeSnapshot {
 		}
 	}
 	return RuntimeSnapshot{
-		Counters: counters,
-		Audits:   append([]AttestAudit(nil), p.audits...),
-		Pending:  pending,
+		Counters:           counters,
+		Audits:             append([]AttestAudit(nil), p.audits...),
+		AuditLimit:         p.auditLimit,
+		AuditEvicted:       p.auditEvicted,
+		Pending:            pending,
+		ActiveSuppressions: len(p.suppressions),
 	}
 }
 

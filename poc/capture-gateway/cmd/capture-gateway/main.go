@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
@@ -34,17 +35,18 @@ func main() {
 
 func run() error {
 	var (
-		configPath    = flag.String("config", "", "path to JSON configuration; defaults to the built-in P0 table")
-		listen        = flag.String("listen", "", "management listen address override")
-		sourceMode    = flag.String("source", "", "source mode: disabled, mock, af_packet, or pcap")
-		fanoutProfile = flag.String("profile", "", "fanout profile override: real or mock")
-		mockPPS       = flag.Int("mock-pps", 0, "mock source packets per second; 0 uses configuration")
-		mockFrameSize = flag.Int("mock-frame-size", 0, "mock frame size; 0 uses configuration")
-		replayPath    = flag.String("replay-path", "", "PCAP replay path override")
-		consumerPPS   = flag.Int("consumer-pps", -1, "mock consumer read limit in packets/sec; -1 uses configuration")
-		consumerStop  = flag.Bool("consumer-stop", false, "start mock consumers without reading (test isolation control)")
-		stateDir      = flag.String("state-dir", "", "directory for applied-config.json")
-		showVersion   = flag.Bool("version", false, "print version and exit")
+		configPath     = flag.String("config", "", "path to JSON configuration; defaults to the built-in P0 table")
+		listen         = flag.String("listen", "", "management listen address override")
+		sourceMode     = flag.String("source", "", "source mode: disabled, mock, af_packet, or pcap")
+		fanoutProfile  = flag.String("profile", "", "fanout profile override: real or mock")
+		mockPPS        = flag.Int("mock-pps", 0, "mock source packets per second; 0 uses configuration")
+		mockFrameSize  = flag.Int("mock-frame-size", 0, "mock frame size; 0 uses configuration")
+		replayPath     = flag.String("replay-path", "", "PCAP replay path override")
+		consumerPPS    = flag.Int("consumer-pps", -1, "mock consumer read limit in packets/sec; -1 uses configuration")
+		consumerStop   = flag.Bool("consumer-stop", false, "start mock consumers without reading (test isolation control)")
+		stateDir       = flag.String("state-dir", "", "directory for applied-config.json")
+		suricataConfig = flag.String("suricata-config", "", "path to Suricata YAML for the startup static pcap-log gate")
+		showVersion    = flag.Bool("version", false, "print version and exit")
 	)
 	flag.Parse()
 	if *showVersion {
@@ -53,6 +55,10 @@ func run() error {
 	}
 	if flag.NArg() != 0 {
 		return fmt.Errorf("unexpected positional arguments: %s", strings.Join(flag.Args(), " "))
+	}
+
+	if err := runSuricataStaticGate(*suricataConfig); err != nil {
+		return err
 	}
 
 	logger := slog.New(slog.NewJSONHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo}))
@@ -87,13 +93,9 @@ func run() error {
 	if err := cfg.Validate(); err != nil {
 		return err
 	}
-	var suppressionTable *suppress.Table
-	if cfg.Suppression.Enabled {
-		table, _, err := suppress.RuntimeFromConfig(cfg.Suppression)
-		if err != nil {
-			return fmt.Errorf("initialize S1 suppression runtime: %w", err)
-		}
-		suppressionTable = table
+	suppressionTable, err := buildSuppressionTable(cfg)
+	if err != nil {
+		return err
 	}
 
 	token := os.Getenv(cfg.Management.AuthTokenEnv)
@@ -129,7 +131,9 @@ func run() error {
 
 	var suppressionServer *suppress.Server
 	if cfg.Suppression.Enabled {
-		var auditSink suppress.AuditSink
+		// Async mirror only: synchronous durability is the local FileAuditLedger
+		// wired by RuntimeFromConfig. Never pass nil or an in-memory queue here.
+		var auditSink suppress.AuditSink = suppress.NewDiscardAuditSink()
 		if cfg.Suppression.GatewaySocket != "" {
 			gatewaySink, err := suppress.NewGatewayAuditSink(cfg.Suppression.GatewaySocket, cfg.Suppression.AuditQueueCapacity)
 			if err != nil {
@@ -157,6 +161,28 @@ func run() error {
 				logger.Error("suppression control server shutdown failed", "error", err)
 			}
 		}()
+
+	}
+
+	if cfg.CaptureAttestation.Enabled {
+		sidebandServer, err := gateway.NewSidebandServer(service, gateway.SidebandOptions{
+			SocketPath:         cfg.CaptureAttestationSocketPath(),
+			TrustedUID:         cfg.CaptureAttestationUID(),
+			ProbeID:            cfg.Suppression.ProbeID,
+			Iface:              cfg.Suppression.Iface,
+			RecorderInstanceID: cfg.CaptureAttestationRecorderInstanceID(),
+		})
+		if err != nil {
+			return fmt.Errorf("initialize recorder capture-attest sideband server: %w", err)
+		}
+		if err := sidebandServer.Start(rootContext); err != nil {
+			return fmt.Errorf("start recorder capture-attest sideband server: %w", err)
+		}
+		logger.Info("recorder capture-attest sideband server started",
+			"socket", cfg.CaptureAttestationSocketPath(), "trusted_uid", cfg.CaptureAttestationUID())
+		defer func() { _ = sidebandServer.Close() }()
+	} else {
+		logger.Info("recorder capture-attest sideband disabled by explicit capture_attestation.enabled=false")
 	}
 
 	reloadSignals := make(chan os.Signal, 1)
@@ -175,6 +201,9 @@ func run() error {
 				loaded, err := config.Load(*configPath)
 				if err != nil {
 					slog.Error("config reload failed", "error", err)
+					if suppressionTable != nil {
+						suppressionTable.ApplyRulesetReload()
+					}
 					continue
 				}
 				if err := service.Reload(rootContext, loaded); err != nil {
@@ -232,6 +261,77 @@ func run() error {
 		return fmt.Errorf("shutdown management API: %w", err)
 	}
 	return nil
+}
+
+// buildSuppressionTable builds the shared recorder evidence decision table. S1
+// mTLS suppression is optional, but the capture-attestation sideband evidence
+// chain is independent and defaults to enabled, so suppression-disabled
+// deployments still need an empty active table for the evidence recorder.
+func buildSuppressionTable(cfg config.Config) (*suppress.Table, error) {
+	if cfg.Suppression.Enabled {
+		table, _, err := suppress.RuntimeFromConfig(cfg.Suppression)
+		if err != nil {
+			return nil, fmt.Errorf("initialize S1 suppression runtime: %w", err)
+		}
+		return table, nil
+	}
+	if !cfg.CaptureAttestation.Enabled {
+		return nil, nil
+	}
+	maxEntries := cfg.Suppression.MaxEntries
+	if maxEntries < 1 {
+		maxEntries = 4096
+	}
+	epoch := cfg.Suppression.InitialEpoch
+	if epoch < 1 {
+		epoch = 1
+	}
+	return suppress.NewTable(suppress.Options{
+		Scope:        suppress.Scope{Engine: "recorder", ProbeID: cfg.Suppression.ProbeID, Iface: cfg.Suppression.Iface},
+		MaxEntries:   maxEntries,
+		CurrentEpoch: epoch,
+	}), nil
+}
+
+func runSuricataStaticGate(explicitPath string) error {
+	path := strings.TrimSpace(explicitPath)
+	if path == "" {
+		path = strings.TrimSpace(os.Getenv("XBITS_SURICATA_CONFIG"))
+	}
+	explicit := path != ""
+	candidates := []string{}
+	if explicit {
+		candidates = append(candidates, path)
+	} else {
+		candidates = append(candidates, "deploy/suricata.yaml", "../deploy/suricata.yaml", "../../deploy/suricata.yaml")
+		if executable, err := os.Executable(); err == nil {
+			dir := filepath.Dir(executable)
+			candidates = append(candidates,
+				filepath.Join(dir, "deploy", "suricata.yaml"),
+				filepath.Join(dir, "..", "deploy", "suricata.yaml"),
+			)
+		}
+	}
+	for _, candidate := range candidates {
+		if _, err := os.Stat(candidate); err != nil {
+			continue
+		}
+		gate, err := config.VerifySuricataConfigFile(candidate)
+		if err != nil {
+			return fmt.Errorf("startup Suricata static gate failed for %s: %w", candidate, err)
+		}
+		slog.Info("Suricata static config gate passed",
+			"path", gate.Source,
+			"pcap_log_enabled", gate.PcapEnabled,
+			"cid_seed", gate.EveCIDSeed,
+			"alert_types", gate.AlertTypes,
+			"eve_types", gate.EveTypes)
+		return nil
+	}
+	if explicit {
+		return fmt.Errorf("startup Suricata static gate failed: configured config %q not found", path)
+	}
+	return errors.New("startup Suricata static gate failed: deploy/suricata.yaml not found next to the executable or working directory (fail-closed; missing config is never skipped)")
 }
 
 func isLoopbackListen(address string) bool {

@@ -19,6 +19,7 @@ import (
 	"github.com/Cxiyuan/xbits-NTM/poc/xbits-kafka-connector-gateway/internal/ready"
 	"github.com/Cxiyuan/xbits-NTM/poc/xbits-kafka-connector-gateway/internal/routing"
 	"github.com/Cxiyuan/xbits-NTM/poc/xbits-kafka-connector-gateway/internal/scope"
+	"github.com/Cxiyuan/xbits-NTM/poc/xbits-kafka-connector-gateway/internal/sideband"
 )
 
 func testConfig(t *testing.T) Config {
@@ -32,6 +33,8 @@ func testConfig(t *testing.T) Config {
 	cfg.CheckpointRoot = root
 	cfg.RequireTmpfs = false
 	cfg.SidebandSocket = filepath.Join(root, "sideband", "capture-attest.sock")
+	cfg.SidebandUID = 2001
+	cfg.Kafka.Brokers = []string{"127.0.0.1:9092"}
 	cfg.InitialEpoch = 7
 	cfg.Bindings = []routing.SourceBinding{{
 		SourceID:             "suri-alert-src",
@@ -127,6 +130,83 @@ func TestLoadConfigRejectsUnknownFields(t *testing.T) {
 	}
 	if _, err := loadConfig(invalidPath); err == nil {
 		t.Fatal("unknown config field must be rejected")
+	}
+}
+
+func TestDeploymentBaselineConfigValidates(t *testing.T) {
+	dir := t.TempDir()
+	type bindingSpec struct {
+		engine, stream, schema, framing, encoding, instanceID string
+	}
+	specs := []bindingSpec{
+		{"suricata", "alert", "suricata.eve.v8", "newline", "json", "01"},
+		{"suricata", "eve", "suricata.eve.v8", "newline", "json", "01"},
+		{"zeek", "meta", "zeek.json.v9", "length_prefix_u32be", "json", "01"},
+		{"zeek", "weird", "zeek.json.v9", "length_prefix_u32be", "json", "01"},
+		{"zeek", "raw", "zeek.raw.v9", "length_prefix_u32be", "raw_base64", "01"},
+		{"ndpi", "hint", "ndpi.json.v6", "length_prefix_u32be", "json", "01"},
+		{"recorder", "suppress_audit", "xbits.suppress_audit.v1", "length_prefix_u32be", "json", "rec-01"},
+	}
+	cfg := Config{
+		SchemaVersion:           1,
+		ProbeID:                 "probe-nss-01",
+		Iface:                   "poc1",
+		SocketDir:               filepath.Join(dir, "sockets"),
+		ReadyRoot:               dir,
+		CheckpointRoot:          dir,
+		SidebandSocket:          filepath.Join(dir, "sideband", "capture-attest.sock"),
+		SidebandUID:             2000,
+		SidebandWindowMS:        50,
+		InitialEpoch:            1,
+		Kafka:                   producer.Config{Brokers: []string{"127.0.0.1:9092"}},
+		ControlMetricIntervalMS: 5000,
+	}
+	for index, spec := range specs {
+		cfg.Bindings = append(cfg.Bindings, routing.SourceBinding{
+			SourceID:             spec.engine + "-" + spec.stream,
+			ProbeID:              cfg.ProbeID,
+			Iface:                cfg.Iface,
+			Engine:               spec.engine,
+			Stream:               spec.stream,
+			PayloadSchemaVersion: spec.schema,
+			InstanceID:           spec.instanceID,
+			CapturePointID:       "cp-nss-01",
+			Framing:              routing.Framing(spec.framing),
+			SocketPath:           filepath.Join(cfg.SocketDir, spec.engine+"-"+spec.instanceID+"-"+spec.stream+".sock"),
+			PeerUID:              uint32(1000 + index),
+			PayloadEncoding:      spec.encoding,
+		})
+	}
+	data, err := json.Marshal(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "gateway-config.json")
+	if err := os.WriteFile(path, data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := loadConfig(path)
+	if err != nil {
+		t.Fatalf("load deployment baseline config: %v", err)
+	}
+	if err := loaded.Validate(); err != nil {
+		t.Fatalf("deployment baseline config must validate: %v", err)
+	}
+	gw, err := newGateway(loaded)
+	if err != nil {
+		t.Fatalf("deployment baseline config must build gateway without a broker: %v", err)
+	}
+	gw.stop()
+
+	unknownKafka := strings.Replace(string(data), `"brokers":["127.0.0.1:9092"]`, `"brokers":["127.0.0.1:9092"],"compression":"snappy"`, 1)
+	if unknownKafka == string(data) {
+		t.Fatal("failed to inject unknown kafka field")
+	}
+	if err := os.WriteFile(path, []byte(unknownKafka), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := loadConfig(path); err == nil {
+		t.Fatal("unknown kafka field must be rejected")
 	}
 }
 
@@ -233,7 +313,7 @@ func TestAdmitFrameRawBase64AndAlertWithoutCapture(t *testing.T) {
 			Engine: "suricata", Stream: "alert", PayloadSchemaVersion: "suricata.eve.v8",
 			InstanceID: "suri-01", CapturePointID: "cp-review-01", RunID: "run-review-20261214",
 			Framing:    routing.FramingNewline,
-			SocketPath: filepath.Join(cfg.SocketDir, "suricata-suri-01-alert.sock"), PeerUID: 1001,
+			SocketPath: filepath.Join(cfg.SocketDir, "suricata-suri-01-alert.sock"), PeerUID: 1002,
 		},
 	}
 	gw, err := newGateway(cfg)
@@ -284,15 +364,15 @@ func TestAdmitFrameRawBase64AndAlertWithoutCapture(t *testing.T) {
 		t.Fatal("alert payload bytes changed")
 	}
 	counters := gw.pairer.Snapshot().Counters
-	if counters["timeout"] != 1 {
-		t.Fatalf("expected timeout counter=1, got %v", counters)
+	if counters["capture_attest_timeout_total"] != 1 {
+		t.Fatalf("expected timeout contract counter=1, got %v", counters)
 	}
 }
 
 func TestEmitControlMetricAndQueueDoesNotBlock(t *testing.T) {
 	cfg := testConfig(t)
 	cfg.SidebandWindowMS = 10
-	cfg.ControlMetricIntervalMS = 0
+	cfg.ControlMetricIntervalMS = 1000
 	gw, err := newGateway(cfg)
 	if err != nil {
 		t.Fatal(err)
@@ -356,6 +436,9 @@ func (f *fakeProducer) Close() error {
 }
 
 func TestGatewayStartServesReadyIngressBusyAndProducesEnvelope(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("SO_PEERCRED exact non-zero UID integration test requires non-root UID")
+	}
 	cfg := testConfig(t)
 	cfg.SidebandWindowMS = 10
 	cfg.ControlMetricIntervalMS = 0
@@ -462,5 +545,286 @@ func TestGatewayStartServesReadyIngressBusyAndProducesEnvelope(t *testing.T) {
 	gw.stop()
 	if _, err := os.Stat(readyPath); !os.IsNotExist(err) {
 		t.Fatalf("ready file must be removed on clean stop: err=%v", err)
+	}
+}
+
+func TestCaptureAttestationConfigDefaultsAndOverrides(t *testing.T) {
+	cfg := DefaultConfig()
+	if !cfg.CaptureAttestationEnabled() {
+		t.Fatal("capture_attestation must default to enabled (fail-closed)")
+	}
+	if cfg.CaptureAttestationWindow() != 50*time.Millisecond {
+		t.Fatalf("default capture attestation window=%v", cfg.CaptureAttestationWindow())
+	}
+	if got := cfg.CaptureAttestationSocketPath(); got != "/run/xbits/sideband/capture-attest.sock" {
+		t.Fatalf("default capture attestation socket=%q", got)
+	}
+
+	// Config omitting capture_attestation keeps the default enabled=true.
+	base := testConfig(t)
+	base.SocketDir = "/run/xbits/sockets"
+	base.Bindings[0].SocketPath = "/run/xbits/sockets/suricata-suri-01-alert.sock"
+	data, err := json.Marshal(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var raw map[string]any
+	if err := json.Unmarshal(data, &raw); err != nil {
+		t.Fatal(err)
+	}
+	delete(raw, "capture_attestation")
+	omitted, err := json.Marshal(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	omittedPath := filepath.Join(dir, "omitted.json")
+	if err := os.WriteFile(omittedPath, omitted, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := loadConfig(omittedPath)
+	if err != nil {
+		t.Fatalf("load omitted capture_attestation: %v", err)
+	}
+	if !loaded.CaptureAttestationEnabled() {
+		t.Fatal("omitted capture_attestation must keep enabled=true")
+	}
+
+	raw["capture_attestation"] = map[string]any{
+		"enabled":              false,
+		"socket_path":          "/tmp/explicit-attest.sock",
+		"uid":                  0,
+		"recorder_instance_id": "rec-01",
+		"window_ms":            25,
+	}
+	explicit, err := json.Marshal(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	explicitPath := filepath.Join(dir, "explicit.json")
+	if err := os.WriteFile(explicitPath, explicit, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	disabled, err := loadConfig(explicitPath)
+	if err != nil {
+		t.Fatalf("load explicit capture_attestation: %v", err)
+	}
+	if disabled.CaptureAttestationEnabled() {
+		t.Fatal("explicit capture_attestation.enabled=false must disable")
+	}
+	if disabled.CaptureAttestationSocketPath() != "/tmp/explicit-attest.sock" ||
+		disabled.CaptureAttestationWindow() != 25*time.Millisecond ||
+		disabled.CaptureAttestationRecorderInstanceID() != "rec-01" {
+		t.Fatalf("explicit capture_attestation effective fields=%+v", disabled.CaptureAttestation)
+	}
+}
+
+func TestCaptureAttestationExplicitlyDisabledSkipsPairingWithoutTimeout(t *testing.T) {
+	cfg := testConfig(t)
+	cfg.CaptureAttestation = CaptureAttestationConfig{
+		Enabled:            false,
+		SocketPath:         filepath.Join(t.TempDir(), "sideband", "capture-attest.sock"),
+		UID:                int(cfg.Bindings[0].PeerUID) + 1001,
+		RecorderInstanceID: "rec-01",
+		WindowMS:           100,
+	}
+	gw, err := newGateway(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer gw.stop()
+	prepareAdmission(t, gw, cfg.Bindings[0], "suri-disabled-conn")
+	alertPayload := []byte(`{"event_type":"alert","note":"disabled attestation"}`)
+	started := time.Now()
+	if err := gw.admitFrame(context.Background(), &cfg.Bindings[0], &ingress.Frame{Payload: alertPayload}, "suri-disabled-conn"); err != nil {
+		t.Fatal(err)
+	}
+	elapsed := time.Since(started)
+	if elapsed >= 80*time.Millisecond {
+		t.Fatalf("explicitly disabled attestation must not wait pairing window, elapsed=%v", elapsed)
+	}
+	item, ok := gw.queues.Dequeue(queue.LaneSuricata)
+	if !ok {
+		t.Fatal("alert was not forwarded when capture attestation disabled")
+	}
+	event, err := envelope.ParseEvent(item.Payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if event.Capture != nil {
+		t.Fatalf("disabled attestation event must not carry capture: %+v", event.Capture)
+	}
+	if counters := gw.pairer.Snapshot().Counters; counters["capture_attest_timeout_total"] != 0 {
+		t.Fatalf("disabled attestation must not increment timeout counter: %v", counters)
+	}
+	if snapshot := gw.pairer.Snapshot(); snapshot.Pending != 0 {
+		t.Fatalf("disabled attestation must not register pairing frames: pending=%d", snapshot.Pending)
+	}
+	if gw.CaptureAttestTimeoutTotal() != 0 {
+		t.Fatalf("disabled attestation timeout_total=%d want 0", gw.CaptureAttestTimeoutTotal())
+	}
+}
+
+func TestCaptureAttestationEnabledMissingSocketRecordsTimeout(t *testing.T) {
+	cfg := testConfig(t)
+	cfg.CaptureAttestation = CaptureAttestationConfig{
+		Enabled:            true,
+		SocketPath:         filepath.Join(t.TempDir(), "sideband", "capture-attest.sock"),
+		UID:                int(cfg.Bindings[0].PeerUID) + 1001,
+		RecorderInstanceID: "rec-01",
+		WindowMS:           10,
+	}
+	gw, err := newGateway(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer gw.stop()
+	prepareAdmission(t, gw, cfg.Bindings[0], "suri-missing-conn")
+	alertPayload := []byte(`{"event_type":"alert","note":"missing socket"}`)
+	if err := gw.admitFrame(context.Background(), &cfg.Bindings[0], &ingress.Frame{Payload: alertPayload}, "suri-missing-conn"); err != nil {
+		t.Fatal(err)
+	}
+	item, ok := gw.queues.Dequeue(queue.LaneSuricata)
+	if !ok {
+		t.Fatal("alert was not forwarded on attestation timeout")
+	}
+	event, err := envelope.ParseEvent(item.Payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if event.Capture != nil {
+		t.Fatalf("timed-out attestation event must not carry capture: %+v", event.Capture)
+	}
+	if counters := gw.pairer.Snapshot().Counters; counters["capture_attest_timeout_total"] != 1 {
+		t.Fatalf("expected timeout counter=1, got %v", counters)
+	}
+	if gw.CaptureAttestTimeoutTotal() != 1 {
+		t.Fatalf("capture_attest_timeout_total=%d want 1", gw.CaptureAttestTimeoutTotal())
+	}
+}
+
+func TestCaptureAttestationEnabledPairsAndAttachesCaptureBlock(t *testing.T) {
+	cfg := testConfig(t)
+	cfg.SidebandWindowMS = 50
+	cfg.ControlMetricIntervalMS = 0
+	captureUID := os.Getuid()
+	peerUID := uint32(1001)
+	if uint32(captureUID) == peerUID {
+		peerUID = 2001
+	}
+	cfg.Bindings = []routing.SourceBinding{{
+		SourceID:             "suricata-alert-e2e",
+		ProbeID:              cfg.ProbeID,
+		Iface:                cfg.Iface,
+		Engine:               "suricata",
+		Stream:               "alert",
+		PayloadSchemaVersion: "suricata.eve.v8",
+		InstanceID:           "01",
+		CapturePointID:       "cp-review-01",
+		Framing:              routing.FramingNewline,
+		SocketPath:           filepath.Join(cfg.SocketDir, "suricata-01-alert.sock"),
+		PeerUID:              peerUID,
+	}}
+	attestSocket := filepath.Join(t.TempDir(), "sideband", "capture-attest.sock")
+	if err := os.MkdirAll(filepath.Dir(attestSocket), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	cfg.CaptureAttestation = CaptureAttestationConfig{
+		Enabled:            true,
+		SocketPath:         attestSocket,
+		UID:                captureUID,
+		RecorderInstanceID: "rec-01",
+		WindowMS:           50,
+	}
+	listener, err := net.Listen("unix", attestSocket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(attestSocket, 0o660); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = listener.Close() }()
+	go func() {
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			go func(c net.Conn) {
+				defer func() { _ = c.Close() }()
+				for {
+					request, _, err := sideband.DecodeRequest(c)
+					if err != nil {
+						return
+					}
+					pcapState := "captured"
+					attestation := sideband.CaptureAttest{
+						Schema:                sideband.AttestSchemaV1,
+						TransportConnectionID: request.TransportConnectionID,
+						CorrelationID:         request.CorrelationID,
+						Disposition:           "accepted",
+						OutcomeCode:           "CAPTURE_ATTEST_ACCEPTED",
+						Accepted:              true,
+						PcapState:             &pcapState,
+						PairedAt:              time.Now().UTC().Format(time.RFC3339Nano),
+						AuditReceipt:          "audit:capture:e2e",
+					}
+					frame, err := sideband.EncodeAttest(attestation)
+					if err != nil {
+						return
+					}
+					if _, err := c.Write(frame); err != nil {
+						return
+					}
+				}
+			}(conn)
+		}
+	}()
+
+	gw, err := newGateway(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fake := newFakeProducer()
+	gw.producer = fake
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	if err := gw.start(ctx); err != nil {
+		t.Fatalf("gateway start: %v", err)
+	}
+	defer gw.stop()
+
+	deadline := time.Now().Add(2 * time.Second)
+	for !gw.sideband.Connected() {
+		if time.Now().After(deadline) {
+			t.Fatal("gateway sideband client did not connect")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	key := scopeKeyForBinding(cfg.Bindings[0])
+	if err := gw.scopes.Acquire(key, "suri-e2e"); err != nil {
+		t.Fatalf("acquire scope: %v", err)
+	}
+	payload := []byte(`{"timestamp":"2026-12-14T10:00:00.500000+0000","event_type":"alert","src_ip":"10.0.0.10","src_port":54321,"dst_ip":"10.0.0.20","dst_port":443,"proto":"TCP","alert":{"signature_id":2100101,"rev":1,"signature":"test","category":"test","severity":1}}`)
+	if err := gw.admitFrame(ctx, &cfg.Bindings[0], &ingress.Frame{Payload: payload}, "suri-e2e"); err != nil {
+		t.Fatalf("admit alert: %v", err)
+	}
+	select {
+	case record := <-fake.records:
+		event, err := envelope.ParseEvent(record.Value)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if event.Capture == nil || event.Capture.PcapState != "captured" {
+			t.Fatalf("paired attestation must attach capture block: %+v", event.Capture)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("gateway did not produce paired alert event")
+	}
+	if counts := gw.pairer.Snapshot().Counters; counts["accepted"] != 1 || counts["capture_attest_timeout_total"] != 0 {
+		t.Fatalf("pair counters=%v", counts)
+	}
+	if gw.CaptureAttestTimeoutTotal() != 0 {
+		t.Fatalf("timeout_total=%d want 0", gw.CaptureAttestTimeoutTotal())
 	}
 }

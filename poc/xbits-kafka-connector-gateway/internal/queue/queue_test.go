@@ -130,3 +130,27 @@ func TestByteLimitAndControlLaneAuditProtection(t *testing.T) {
 		t.Fatalf("dropped_total mismatch: %d", manager.DroppedTotal())
 	}
 }
+
+func TestB4AuditNotAcceptedCountsDropBeforeReturn(t *testing.T) {
+	manager, err := NewManager(map[string]Limits{LaneControl: {MaxBytes: 64, MaxItems: 1}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	audit := Item{Engine: "recorder", Stream: "suppress_audit", Priority: routing.PriorityHigh, Seq: 1, Payload: []byte("audit-1")}
+	if ok, err := manager.Enqueue(LaneControl, audit); err != nil || !ok {
+		t.Fatalf("first audit enqueue ok=%v err=%v", ok, err)
+	}
+	second := audit
+	second.Seq = 2
+	if ok, err := manager.Enqueue(LaneControl, second); ok || !errors.Is(err, ErrAuditNotAccepted) {
+		t.Fatalf("second audit ok=%v err=%v", ok, err)
+	}
+	snapshot, _ := manager.Snapshot(LaneControl)
+	key := DropKey{Engine: "recorder", Stream: "suppress_audit", Priority: routing.PriorityHigh, Reason: "queue_full"}
+	if snapshot.DroppedTotal != 1 || snapshot.Dropped[key] != 1 {
+		t.Fatalf("ErrAuditNotAccepted must count dropped_total/dropped_by_reason before returning: %+v", snapshot)
+	}
+	if manager.AuditRejectedTotal() != 1 {
+		t.Fatalf("AuditRejectedTotal=%d", manager.AuditRejectedTotal())
+	}
+}

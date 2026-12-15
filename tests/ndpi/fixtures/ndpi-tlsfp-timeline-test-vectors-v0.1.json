@@ -1,0 +1,1165 @@
+{
+  "schema": "xbits.ndpi-tlsfp-timeline-test-vectors/v1",
+  "version": "0.1.0",
+  "status": "design_draft_not_frozen",
+  "date": "2026-12-15",
+  "spec_ref": "ndpi-tlsfp-timeline-field-spec-v0.1.json",
+  "baselines": {
+    "r3_manifest_sha256": "55cdedec525d5e9413224e1dcddb5c73faf990dd40e956585ea54e15b05f6bc3",
+    "r3_1_k2_addendum_schema": "xbits.timeline-evidence-addendum/v1",
+    "sample_manifest": "db-tls-pcap-sample-manifest-v0.1.json"
+  },
+  "groups": {
+    "field_mapping": {
+      "count": 13,
+      "vectors": [
+        {
+          "id": "vec-ndpi-field-tls12-valid",
+          "group": "field_mapping",
+          "kind": "positive",
+          "title": "TLS1.2 valid cert visible fields",
+          "input": {
+            "sample_id": "tls12_cert_valid",
+            "nDPI_version": "6.0.0",
+            "raw_hint": {
+              "ndpi": {
+                "application": "TLS",
+                "category": "Web",
+                "confidence": "dpi",
+                "confidence_code": 6,
+                "encrypted": 1,
+                "tls": {
+                  "version": "TLSv1.2",
+                  "sni": "tls12.example.test",
+                  "cipher": "TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256",
+                  "advertised_alpns": [
+                    "http/1.1"
+                  ],
+                  "negotiated_alpn": "http/1.1",
+                  "cert": {
+                    "subject": "CN=tls12.example.test",
+                    "issuer": "CN=Local Test CA",
+                    "not_before": "2026-01-01T00:00:00Z",
+                    "not_after": "2027-01-01T00:00:00Z",
+                    "sha1_fingerprint": "AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99:AA:BB:CC:DD"
+                  },
+                  "ja3s": "0123456789abcdef0123456789abcdef",
+                  "ja4": "t12d1309h2_0123456789ab_abcdef012345"
+                },
+                "risk": {
+                  "bitmap": "0x0",
+                  "bitmap_version": "ndpi-6.0-59bit",
+                  "model_version": "ndpi-6.0-review",
+                  "bits": [],
+                  "bit_ids": [],
+                  "details": {}
+                }
+              }
+            },
+            "provenance": {
+              "ndpi_version": "6.0.0",
+              "binary_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "config_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+              "exporter_version": "1.0.0",
+              "exporter_binary_sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+              "exporter_config_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+              "license_mode": "self_use_nonprofit",
+              "license_sha256": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+              "risk_bitmap_version": "ndpi-6.0-59bit",
+              "model_version": "ndpi-6.0-review"
+            }
+          },
+          "expected": {
+            "status": "PASS",
+            "canonical_required_present": [
+              "ndpi.tls.version",
+              "ndpi.tls.sni",
+              "ndpi.tls.cipher",
+              "ndpi.tls.advertised_alpns",
+              "ndpi.tls.negotiated_alpn",
+              "ndpi.tls.cert.subject",
+              "ndpi.tls.cert.issuer",
+              "ndpi.tls.cert.not_before",
+              "ndpi.tls.cert.not_after",
+              "ndpi.tls.cert.sha1_fingerprint",
+              "ndpi.tls.ja3s",
+              "ndpi.tls.ja4",
+              "ndpi.risk.bitmap"
+            ],
+            "risk_absent_bits": [
+              6,
+              9,
+              10,
+              32,
+              41
+            ],
+            "risk_absent_fields": [
+              "risk.tls_selfsigned_cert",
+              "risk.tls_cert_expired"
+            ],
+            "ndpi.tls.ja3": {
+              "state": "not_observed",
+              "reason_code": "R_ANALYZER_UNAVAILABLE"
+            },
+            "assertions": [
+              "risk.bitmap == 0x0 only because analyzer available and evaluation completed",
+              "ndpi.tls.ja3 must never be filled with ja3s value",
+              "cert timestamps normalized to UTC with Z suffix",
+              "legacy names ndpi.proto_app/proto_master/proto_app_by_port/model_version absent"
+            ]
+          }
+        },
+        {
+          "id": "vec-ndpi-field-tls12-selfsigned-expired",
+          "group": "field_mapping",
+          "kind": "positive_risk",
+          "title": "TLS1.2 self-signed expired cert risk bits 6 and 9",
+          "input": {
+            "sample_id": "tls12_cert_selfsigned_expired",
+            "raw_hint": {
+              "ndpi": {
+                "application": "TLS",
+                "category": "Web",
+                "confidence": "dpi",
+                "confidence_code": 6,
+                "encrypted": 1,
+                "risk": {
+                  "bitmap": "0x240",
+                  "bitmap_version": "ndpi-6.0-59bit",
+                  "model_version": "ndpi-6.0-review",
+                  "bits": [
+                    "tls_cert_expired",
+                    "tls_selfsigned_cert"
+                  ],
+                  "bit_ids": [
+                    "tls_cert_expired:9",
+                    "tls_selfsigned_cert:6"
+                  ],
+                  "details": {
+                    "tls_cert_expired": {
+                      "severity": "HIGH",
+                      "score_total": 250,
+                      "score_client": 0,
+                      "score_server": 250
+                    },
+                    "tls_selfsigned_cert": {
+                      "severity": "HIGH",
+                      "score_total": 200,
+                      "score_client": 0,
+                      "score_server": 200
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "expected": {
+            "status": "PASS",
+            "canonical_required_present": [
+              "ndpi.risk.bitmap",
+              "ndpi.risk.bits",
+              "ndpi.risk.bit_ids",
+              "risk.tls_selfsigned_cert",
+              "risk.tls_cert_expired",
+              "ndpi.risk.details.tls_selfsigned_cert",
+              "ndpi.risk.details.tls_cert_expired"
+            ],
+            "risk_boolean_values": {
+              "risk.tls_selfsigned_cert": true,
+              "risk.tls_cert_expired": true
+            },
+            "bitmap": "0x240",
+            "details_must_be_objects": true,
+            "assertions": [
+              "bit 6 is tls_selfsigned_cert, bit 9 is tls_cert_expired",
+              "risk.<shortname> value must be boolean true, not evidence string",
+              "bits and bit_ids sorted and deduplicated",
+              "old adapter bug writing cert_expired at bit 3 is rejected"
+            ]
+          }
+        },
+        {
+          "id": "vec-ndpi-field-tls13-encrypted-cert",
+          "group": "field_mapping",
+          "kind": "encrypted",
+          "title": "TLS1.3 encrypted certificate fields not observed",
+          "input": {
+            "sample_id": "tls13_encrypted_cert",
+            "raw_hint": {
+              "ndpi": {
+                "application": "TLS",
+                "confidence": "dpi",
+                "confidence_code": 6,
+                "encrypted": 1,
+                "tls": {
+                  "version": "TLSv1.3",
+                  "sni": "tls13.example.test",
+                  "advertised_alpns": [
+                    "h2"
+                  ]
+                }
+              }
+            },
+            "complete_observation": true
+          },
+          "expected": {
+            "status": "PASS",
+            "canonical_required_present": [
+              "ndpi.tls.version",
+              "ndpi.tls.sni",
+              "ndpi.tls.advertised_alpns"
+            ],
+            "canonical_not_observed_reason_R_ENCRYPTED_CONTENT": [
+              "ndpi.tls.cert.subject",
+              "ndpi.tls.cert.issuer",
+              "ndpi.tls.cert.not_before",
+              "ndpi.tls.cert.not_after",
+              "ndpi.tls.cert.sha1_fingerprint",
+              "ndpi.tls.negotiated_alpn"
+            ],
+            "ndpi.risk.unevaluable_bits": {
+              "value": [
+                6,
+                9,
+                10,
+                29,
+                32,
+                41
+              ],
+              "derived": true,
+              "reason_code": "R_ENCRYPTED_CONTENT"
+            },
+            "forbidden": [
+              "risk.tls_selfsigned_cert present",
+              "risk.tls_cert_expired present",
+              "risk.bitmap treated as 0x0 proof of no cert risk"
+            ],
+            "assertions": [
+              "missing cert fields are not_observed not absent",
+              "unevaluable bits cover 6,9,10,29,32,41 with R_ENCRYPTED_CONTENT",
+              "never report clean from unevaluated certificate checks"
+            ]
+          }
+        },
+        {
+          "id": "vec-ndpi-field-quic-v2-initial",
+          "group": "field_mapping",
+          "kind": "positive",
+          "title": "QUIC v2 Initial visible ClientHello, encrypted cert",
+          "input": {
+            "sample_id": "quic_v2_initial",
+            "raw_hint": {
+              "ndpi": {
+                "application": "QUIC",
+                "quic": {
+                  "version": "V-2"
+                },
+                "tls": {
+                  "sni": "quic-v2.example.test",
+                  "advertised_alpns": [
+                    "h3"
+                  ],
+                  "ja4": "q13d0312h3_55b375c5d22e_c1c2c3d4e5f6"
+                }
+              }
+            }
+          },
+          "expected": {
+            "status": "PASS",
+            "canonical_required_present": [
+              "ndpi.quic.version",
+              "ndpi.tls.sni",
+              "ndpi.tls.advertised_alpns",
+              "ndpi.tls.ja4"
+            ],
+            "ndpi.quic.version": "V-2",
+            "canonical_not_observed_reason_R_ENCRYPTED_CONTENT": [
+              "ndpi.tls.cert.subject",
+              "ndpi.tls.cert.issuer",
+              "ndpi.tls.cert.not_before",
+              "ndpi.tls.cert.not_after",
+              "ndpi.tls.cert.sha1_fingerprint"
+            ],
+            "ndpi.risk.unevaluable_bits": {
+              "value": [
+                6,
+                9,
+                10,
+                29,
+                32,
+                41
+              ],
+              "reason_code": "R_ENCRYPTED_CONTENT"
+            },
+            "assertions": [
+              "v2 Initial key derivation works; version is V-2 not V-1",
+              "1-RTT payload has no content fields"
+            ]
+          }
+        },
+        {
+          "id": "vec-ndpi-field-quic-v2-1rtt-no-clienthello",
+          "group": "field_mapping",
+          "kind": "encrypted",
+          "title": "QUIC no ClientHello/1-RTT only",
+          "input": {
+            "sample_id": "quic_v2_1rtt_no_clienthello",
+            "raw_hint": {
+              "ndpi": {
+                "application": "QUIC",
+                "quic": {
+                  "version": "V-2"
+                }
+              }
+            },
+            "client_hello_observed": false
+          },
+          "expected": {
+            "status": "PASS",
+            "ndpi.quic.version": "V-2 (present when long header visible) else not_observed + R_REASSEMBLY_INCOMPLETE",
+            "canonical_not_observed_reason_R_ENCRYPTED_CONTENT": [
+              "ndpi.tls.sni",
+              "ndpi.tls.advertised_alpns",
+              "ndpi.tls.ja4"
+            ],
+            "assertions": [
+              "no ClientHello means SNI/ALPN/JA4 not observed, not absent",
+              "must not mark clean or no anomaly",
+              "blind zone counted"
+            ]
+          }
+        },
+        {
+          "id": "vec-ndpi-field-truncated-clienthello",
+          "group": "field_mapping",
+          "kind": "truncated",
+          "title": "TLS ClientHello truncated mid-record",
+          "input": {
+            "sample_id": "tls12_truncated_clienthello",
+            "truncated": true,
+            "capture_loss_count": null
+          },
+          "expected": {
+            "status": "PASS",
+            "canonical_not_observed_reason_R_REASSEMBLY_INCOMPLETE": [
+              "ndpi.tls.sni",
+              "ndpi.tls.ja4",
+              "ndpi.tls.ja3s"
+            ],
+            "if_capture_loss_count_present_reason": "R_CAPTURE_LOSS",
+            "forbidden": [
+              "filling default/empty sni",
+              "inventing ja4 from partial bytes",
+              "marking absent as structurally absent without complete observation"
+            ],
+            "assertions": [
+              "observed fields retained only as actually seen",
+              "missing fields null + not_observed with active reason"
+            ]
+          }
+        },
+        {
+          "id": "vec-ndpi-field-analyzer-unavailable",
+          "group": "field_mapping",
+          "kind": "analyzer_unavailable",
+          "title": "nDPI analyzer disabled/unavailable",
+          "input": {
+            "sample_id": "tls_analyzer_unavailable",
+            "analyzer_available": false
+          },
+          "expected": {
+            "status": "PASS",
+            "all_ndpi_fields": {
+              "state": "not_observed",
+              "reason_code": "R_ANALYZER_UNAVAILABLE"
+            },
+            "ndpi.risk.bitmap": {
+              "value": null,
+              "state": "not_observed",
+              "reason_code": "R_ANALYZER_UNAVAILABLE"
+            },
+            "forbidden": [
+              "ndpi.risk.bitmap == 0x0",
+              "risk.<shortname> false/clean"
+            ],
+            "assertions": [
+              "bitmap 0x0 forbidden when analyzer unavailable",
+              "all ndpi.* fields not_observed"
+            ]
+          }
+        },
+        {
+          "id": "vec-ndpi-field-malformed-row",
+          "group": "field_mapping",
+          "kind": "malformed",
+          "title": "Malformed exporter JSONL row",
+          "input": {
+            "sample_id": "tls_malformed_record",
+            "raw_line_examples": [
+              "{\"flow_id\": 1, \"src_ip\": \"192.0.2.1\"",
+              "{\"ndpi\": {\"application\": \"TLS\"} trailing}"
+            ]
+          },
+          "expected": {
+            "status": "PASS",
+            "record_state": "not_observed",
+            "reason_code": "R_MALFORMED_RECORD",
+            "forbidden": [
+              "emitting canonical event from malformed row",
+              "producing finding/alert"
+            ],
+            "assertions": [
+              "bad line counted in health metrics",
+              "raw_sha256 retained in failure row"
+            ]
+          }
+        },
+        {
+          "id": "vec-ndpi-field-unknown-enum",
+          "group": "field_mapping",
+          "kind": "negative_fail_closed",
+          "title": "Unknown enum/shortname/risk bit after upgrade",
+          "input": {
+            "cases": [
+              {
+                "field": "ndpi.confidence",
+                "raw_value": "future_confidence_name"
+              },
+              {
+                "field": "ndpi.risk.bits",
+                "raw_value": [
+                  "future_risk_shortname"
+                ]
+              },
+              {
+                "field": "ndpi.risk.bit_ids",
+                "raw_value": [
+                  "future_risk_shortname:61"
+                ]
+              },
+              {
+                "field": "ndpi.application_id",
+                "raw_value": 999999
+              }
+            ]
+          },
+          "expected": {
+            "status": "FAIL_CLOSED",
+            "state": "not_observed",
+            "reason_code": "R_FIELD_ENUM_UNKNOWN",
+            "temporary_before_registration": {
+              "reason_code": "R_MALFORMED_RECORD",
+              "note": "only until R_FIELD_ENUM_UNKNOWN active registry entry is in build"
+            },
+            "forbidden": [
+              "guessing shortname",
+              "mapping by display string",
+              "marking clean/no risk",
+              "ignoring unknown bit"
+            ],
+            "assertions": [
+              "default_disallowed=true",
+              "failure counted in health",
+              "no canonical event or unverified marker per main-dev schema rule"
+            ]
+          }
+        },
+        {
+          "id": "vec-ndpi-field-bit3-not-cert-expired",
+          "group": "field_mapping",
+          "kind": "negative_wrong_mapping",
+          "title": "Risk bit 3 is rce, not tls_cert_expired",
+          "input": {
+            "raw_hint": {
+              "ndpi": {
+                "risk": {
+                  "bitmap": "0x8",
+                  "bits": [
+                    "rce"
+                  ],
+                  "bit_ids": [
+                    "rce:3"
+                  ],
+                  "details": {
+                    "rce": {
+                      "severity": "SEVERE"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "expected": {
+            "status": "PASS",
+            "canonical_fields": {
+              "ndpi.risk.bitmap": "0x8",
+              "ndpi.risk.bits": [
+                "rce"
+              ],
+              "ndpi.risk.bit_ids": [
+                "rce:3"
+              ],
+              "risk.rce": true
+            },
+            "forbidden": [
+              "risk.tls_cert_expired",
+              "bit_ids containing tls_cert_expired:3"
+            ],
+            "assertions": [
+              "bit 3 maps to rce",
+              "tls_cert_expired only maps to bit 9"
+            ]
+          }
+        },
+        {
+          "id": "vec-ndpi-field-confidence-enum",
+          "group": "field_mapping",
+          "kind": "negative_and_positive",
+          "title": "Confidence enum name plus code, no float",
+          "input": {
+            "valid": {
+              "ndpi.confidence": "dpi",
+              "ndpi.confidence_code": 6
+            },
+            "invalid_cases": [
+              {
+                "ndpi.confidence": 0.94
+              },
+              {
+                "ndpi.confidence": "dpi",
+                "ndpi.confidence_code": 99
+              },
+              {
+                "ndpi.confidence": "dpi",
+                "ndpi.confidence_code": 6,
+                "note": "consistent pair allowed; unknown value code fail-closed"
+              }
+            ]
+          },
+          "expected": {
+            "valid_status": "PASS",
+            "valid_canonical": {
+              "ndpi.confidence": "dpi",
+              "ndpi.confidence_code": 6
+            },
+            "invalid_float_status": "FAIL_CLOSED",
+            "invalid_float_reason_code": "R_MALFORMED_RECORD (R_FIELD_ENUM_UNKNOWN for unknown enum name/code)",
+            "forbidden": [
+              "fabricated float confidence 0.94",
+              "deriving confidence_code from arbitrary numeric probability"
+            ],
+            "assertions": [
+              "confidence enum has 10 values unknown..custom_rule",
+              "confidence_code 0..9 optional and must agree with name"
+            ]
+          }
+        },
+        {
+          "id": "vec-ndpi-field-risk-bitmap-zero-valid",
+          "group": "field_mapping",
+          "kind": "positive_empty_arrays",
+          "title": "Evaluated no-risk bitmap 0x0 with valid empty arrays",
+          "input": {
+            "raw_hint": {
+              "ndpi": {
+                "application": "TLS",
+                "category": "Web",
+                "confidence": "dpi",
+                "confidence_code": 6,
+                "encrypted": 1,
+                "risk": {
+                  "bitmap": "0x0",
+                  "bitmap_version": "ndpi-6.0-59bit",
+                  "model_version": "ndpi-6.0-review",
+                  "bits": [],
+                  "bit_ids": [],
+                  "details": {}
+                }
+              }
+            },
+            "analyzer_available": true,
+            "evaluation_completed": true
+          },
+          "expected": {
+            "status": "PASS",
+            "canonical": {
+              "ndpi.risk.bitmap": "0x0",
+              "ndpi.risk.bits": [],
+              "ndpi.risk.bit_ids": [],
+              "ndpi.risk.details": {}
+            },
+            "assertions": [
+              "empty arrays are valid present values for evaluated no-risk flow",
+              "adapter must not reject present empty arrays as type error",
+              "no risk.<shortname> field created when not hit",
+              "bitmap 0x0 only valid under analyzer_available and evaluation_completed"
+            ]
+          }
+        },
+        {
+          "id": "vec-ndpi-field-provenance-missing",
+          "group": "field_mapping",
+          "kind": "negative_fail_closed",
+          "title": "Provenance required fields missing",
+          "input": {
+            "raw_hint": {
+              "provenance": {
+                "ndpi_version": "6.0.0"
+              }
+            }
+          },
+          "expected": {
+            "status": "FAIL_CLOSED",
+            "missing_required": [
+              "binary_sha256",
+              "config_sha256",
+              "exporter_version",
+              "exporter_binary_sha256",
+              "exporter_config_sha256",
+              "license_mode",
+              "license_sha256",
+              "risk_bitmap_version",
+              "model_version"
+            ],
+            "behavior": "do not emit canonical event; count failure; no hard-coded fallback defaults",
+            "assertions": [
+              "provenance SHA/version/license are must fields",
+              "hard-coded ndpi-6.0-review/ndpi-6.0-59bit not allowed as silent defaults"
+            ]
+          }
+        }
+      ]
+    },
+    "timeline": {
+      "count": 15,
+      "vectors": [
+        {
+          "id": "vec-ndpi-timeline-same-ms-candidate-set",
+          "group": "timeline",
+          "kind": "positive",
+          "title": "Same-ms bucket candidate set preserved and disambiguated",
+          "input": {
+            "first_seen_raw": "1797159600.000",
+            "bucket": [
+              "1797159600000000000ns",
+              "1797159601000000000ns"
+            ],
+            "candidate_frames": [
+              {
+                "frame": 1,
+                "capture_ts_utc_ns": "2026-12-13T11:00:00.000000100Z",
+                "five_tuple": "flowA"
+              },
+              {
+                "frame": 2,
+                "capture_ts_utc_ns": "2026-12-13T11:00:00.000000600Z",
+                "five_tuple": "flowA"
+              },
+              {
+                "frame": 3,
+                "capture_ts_utc_ns": "2026-12-13T11:00:00.000000900Z",
+                "five_tuple": "flowA"
+              }
+            ]
+          },
+          "expected": {
+            "status": "PASS",
+            "event_ts_utc_ns": "2026-12-13T11:00:00.000000000Z",
+            "precision": {
+              "precision": "ms",
+              "precision_step_ns": 1000000,
+              "precision_fraction_digits": 3,
+              "precision_tail_zero_digits": 3
+            },
+            "candidate_set_preserved": [
+              1,
+              2,
+              3
+            ],
+            "selected_frame": 1,
+            "assertions": [
+              "all frames in half-open bucket retained as candidates",
+              "selection by same-flow earliest frame semantics with frame fingerprint",
+              "never pretend same-ms multiple packets unique"
+            ]
+          }
+        },
+        {
+          "id": "vec-ndpi-timeline-subms-nonunique",
+          "group": "timeline",
+          "kind": "positive_nonunique",
+          "title": "Two sub-ms frames in same floor bucket are non-unique",
+          "input": {
+            "frame_times": {
+              "1": "2026-12-13T11:00:00.000001100Z",
+              "2": "2026-12-13T11:00:00.000001900Z"
+            },
+            "ndpi_first_seen_raw": "1797159600.000"
+          },
+          "expected": {
+            "status": "PASS",
+            "event_ts_utc_ns": "2026-12-13T11:00:00.000001000Z",
+            "bucket_contains_frames": [
+              1,
+              2
+            ],
+            "unique_frame_claim_forbidden": true,
+            "assertions": [
+              "both frames retained in candidate set; earliest=frame1, latest=frame2 selected only with frame identity",
+              "offset 100ns/900ns remain within [ms, ms+1ms); raw value preserved"
+            ]
+          }
+        },
+        {
+          "id": "vec-ndpi-timeline-three-engine-capture-ts-equal",
+          "group": "timeline",
+          "kind": "positive_cross_engine",
+          "title": "Same replay same packet three engines capture_ts 0ns diff",
+          "input": {
+            "conditions": {
+              "same_ingress_skb": true,
+              "same_iface": true,
+              "same_netns": true,
+              "same_fanout_copy_source": true
+            },
+            "records": [
+              {
+                "engine": "suricata",
+                "capture_ts_utc_ns": "2026-12-13T11:00:00.000001000Z",
+                "event_ts_utc_ns": "2026-12-13T11:00:00.000001000Z",
+                "precision": "us"
+              },
+              {
+                "engine": "zeek",
+                "capture_ts_utc_ns": "2026-12-13T11:00:00.000001000Z",
+                "event_ts_utc_ns": "2026-12-13T11:00:00.000001000Z",
+                "precision": "us"
+              },
+              {
+                "engine": "ndpi",
+                "capture_ts_utc_ns": "2026-12-13T11:00:00.000001000Z",
+                "event_ts_utc_ns": "2026-12-13T11:00:00.000001000Z",
+                "precision": "ms"
+              }
+            ],
+            "process_ts_utc_ns": {
+              "suricata": "2026-12-13T11:00:05.000000000Z",
+              "zeek": "2026-12-13T11:00:06.000000000Z",
+              "ndpi": "2026-12-13T11:00:07.000000000Z"
+            }
+          },
+          "expected": {
+            "status": "PASS",
+            "capture_ts_max_diff_ns": 0,
+            "assertions": [
+              "three capture_ts bitwise equal",
+              "process_ts/delivery_ts excluded from event time consistency",
+              "nDPI event_ts precision ms structural columns set",
+              "event_ts never overrides capture_ts"
+            ]
+          }
+        },
+        {
+          "id": "vec-ndpi-timeline-k2-neg-01-process-time-substitution",
+          "group": "timeline",
+          "kind": "negative_k2",
+          "title": "K2-NEG-01 nDPI uses processing time as event/capture time",
+          "input": {
+            "defect": "process_ts_utc_ns = 2026-12-13T11:00:07.000000000Z used as event_ts_utc_ns or capture_ts_utc_ns"
+          },
+          "expected": {
+            "verdict": "RED",
+            "detection": "process_ts is diagnostic only; cannot substitute event_ts or capture_ts",
+            "expected_behavior": "capture_ts from pcap frame; event_ts from nDPI raw first_seen/last_seen ms bucket; process_ts stays diagnostic with participates_in_event_time_consistency=false"
+          }
+        },
+        {
+          "id": "vec-ndpi-timeline-k2-neg-02-four-times-merged",
+          "group": "timeline",
+          "kind": "negative_k2",
+          "title": "K2-NEG-02 four times merged into single ts",
+          "input": {
+            "defect": "record contains only ts field or collapses capture/event/process/delivery into one"
+          },
+          "expected": {
+            "verdict": "RED",
+            "detection": "must have distinct capture_ts_utc_ns, event_ts_utc_ns, process_ts_utc_ns, delivery_ts_utc_ns each with own state/reason_code",
+            "expected_behavior": "all four fields required independently; single ts rejected; not added to xbits.event.v1"
+          }
+        },
+        {
+          "id": "vec-ndpi-timeline-k2-neg-03-fake-backfill",
+          "group": "timeline",
+          "kind": "negative_k2",
+          "title": "K2-NEG-03 missing/unknown time backfilled with fake value",
+          "input": {
+            "defect": "state=missing/unknown but value is 1970-01-01T00:00:00Z or 0 or \"N/A\""
+          },
+          "expected": {
+            "verdict": "RED",
+            "detection": "non-present state value must be null and carry active registered R_* reason code",
+            "forbidden_sentinels": [
+              "1970-01-01T00:00:00Z",
+              "0001-01-01T00:00:00Z",
+              "9999-12-31T23:59:59Z",
+              "0",
+              "0.0",
+              "-1",
+              "unknown",
+              "N/A"
+            ]
+          }
+        },
+        {
+          "id": "vec-ndpi-timeline-k2-neg-04-community-id-missing",
+          "group": "timeline",
+          "kind": "negative_k2",
+          "title": "K2-NEG-04 community_id missing blocks cross-engine alignment",
+          "input": {
+            "defect": "community_id_state=missing or absent, but cross-engine flow alignment asserted"
+          },
+          "expected": {
+            "verdict": "RED",
+            "detection": "alignment requires community_id_state=present and community_id_reason_code null",
+            "expected_behavior": "state unknown/not_observed with active R_*; never synthesize or borrow other flow"
+          }
+        },
+        {
+          "id": "vec-ndpi-timeline-k2-neg-05-community-id-wrong",
+          "group": "timeline",
+          "kind": "negative_k2",
+          "title": "K2-NEG-05 community_id wrong or mismatched peer",
+          "input": {
+            "defect": "community_id does not match packet five-tuple or contradicts peer engine record"
+          },
+          "expected": {
+            "verdict": "RED",
+            "detection": "community_id must be derived from same packet tuple and match peer record for same flow",
+            "expected_behavior": "reject alignment; no guessing"
+          }
+        },
+        {
+          "id": "vec-ndpi-timeline-k2-neg-06-cross-flow-reuse",
+          "group": "timeline",
+          "kind": "negative_k2",
+          "title": "K2-NEG-06 cross-flow reuse of alignment key",
+          "input": {
+            "defect": "flowB record reuses flowA community_id/capture_ts/five-tuple"
+          },
+          "expected": {
+            "verdict": "RED",
+            "detection": "alignment key must belong to same flow/packet; cross-flow reuse rejected",
+            "expected_behavior": "flowB marked unaligned with state unknown/not_observed and active reason code"
+          }
+        },
+        {
+          "id": "vec-ndpi-timeline-wrong-frame",
+          "group": "timeline",
+          "kind": "negative_semantic",
+          "title": "nDPI first_seen mapped to wrong frame",
+          "input": {
+            "defect": "first_seen bucket selects frame 3 while frame 1 is earliest frame of same flow in bucket"
+          },
+          "expected": {
+            "verdict": "RED",
+            "detection": "first_seen maps to earliest frame in ms bucket candidate set for same flow",
+            "expected_behavior": "frame 1 selected with per-flow frame map and fingerprint; wrong frame rejected"
+          }
+        },
+        {
+          "id": "vec-ndpi-timeline-first-last-swapped",
+          "group": "timeline",
+          "kind": "negative_semantic",
+          "title": "first_seen/last_seen swapped",
+          "input": {
+            "defect": "first_seen bound to last frame and last_seen bound to first frame"
+          },
+          "expected": {
+            "verdict": "RED",
+            "detection": "first_seen=earliest frame in bucket; last_seen=latest frame in bucket",
+            "expected_behavior": "swap rejected"
+          }
+        },
+        {
+          "id": "vec-ndpi-timeline-candidate-set-not-preserved",
+          "group": "timeline",
+          "kind": "negative_semantic",
+          "title": "Candidate set dropped after selecting frame",
+          "input": {
+            "defect": "only selected frame kept; other same-ms candidate frames omitted"
+          },
+          "expected": {
+            "verdict": "RED",
+            "detection": "candidate_set_must_be_preserved=true; all frames in half-open bucket preserved",
+            "expected_behavior": "retain candidate frames and raw value/source/precision; disambiguate using frame sequence/fingerprint"
+          }
+        },
+        {
+          "id": "vec-ndpi-timeline-candidate-includes-other-flow",
+          "group": "timeline",
+          "kind": "negative_semantic",
+          "title": "Candidate set includes packet from another flow",
+          "input": {
+            "defect": "same-ms candidate set includes flowB frame for flowA first_seen"
+          },
+          "expected": {
+            "verdict": "RED",
+            "detection": "candidate_same_flow_filter=true; candidate set must be filtered by canonical five-tuple of the flow",
+            "expected_behavior": "exclude other-flow candidates; keep only same-flow candidates"
+          }
+        },
+        {
+          "id": "vec-ndpi-timeline-hw-without-tp-status",
+          "group": "timeline",
+          "kind": "negative_timestamp_source",
+          "title": "HW requested or claimed without tp_status hardware bit",
+          "input": {
+            "defect": "timestamp_source=HW while tp_status only has TP_STATUS_TS_SOFTWARE 0x20000000 or missing tp_status"
+          },
+          "expected": {
+            "verdict": "RED",
+            "detection": "timestamp_source must be bound to tp_status bits: 0x20000000->SW, 0x80000000->HW, 0x40000000->fallback, 0x10000000->HW",
+            "expected_behavior": "request flags alone do not make sample HW; missing/invalid/conflicting tp_status red; derive SW/fallback"
+          }
+        },
+        {
+          "id": "vec-ndpi-timeline-cross-replay-logical-key",
+          "group": "timeline",
+          "kind": "positive_cross_replay",
+          "title": "Cross-replay uses logical frame key not absolute capture_ts",
+          "input": {
+            "replay_id": "replay-001",
+            "frame_seq": 128,
+            "frame_fingerprint_sha256": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+            "replay_a_capture_ts": "2026-12-13T11:00:00.127000000Z",
+            "replay_b_capture_ts": "2026-12-14T09:00:00.000000000Z"
+          },
+          "expected": {
+            "status": "PASS",
+            "logical_frame_key": [
+              "replay_id",
+              "frame_seq",
+              "frame_fingerprint_sha256"
+            ],
+            "absolute_capture_ts_comparable_across_replays": false,
+            "assertions": [
+              "cross-replay comparison matches logical key",
+              "different replay absolute timestamps not compared for equality"
+            ]
+          }
+        }
+      ]
+    },
+    "flow_integrity": {
+      "count": 5,
+      "vectors": [
+        {
+          "id": "vec-ndpi-flow-multiset-equal",
+          "group": "flow_integrity",
+          "kind": "positive",
+          "title": "Exported flow identity multiset equals independent expected",
+          "input": {
+            "export_source": "exporter callback -k/-K JSON and CSV bound to same pcap sha256 and run_id",
+            "expected_identity": [
+              {
+                "canonical_five_tuple": [
+                  "10.0.0.10",
+                  54321,
+                  "10.0.0.20",
+                  443,
+                  "tcp"
+                ],
+                "protocol_set": [
+                  "TCP"
+                ],
+                "direction": "client_to_server",
+                "packet_count_multiset": [
+                  128
+                ]
+              },
+              {
+                "canonical_five_tuple": [
+                  "10.0.0.10",
+                  54322,
+                  "10.0.0.20",
+                  80,
+                  "tcp"
+                ],
+                "protocol_set": [
+                  "TCP"
+                ],
+                "direction": "client_to_server",
+                "packet_count_multiset": [
+                  64
+                ]
+              }
+            ],
+            "exported_identity": "same multiset",
+            "completeness_basis": "independent -k/-K JSON or exporter callback, not -C line count"
+          },
+          "expected": {
+            "status": "PASS",
+            "assertions": [
+              "flow count exported equals expected count",
+              "multiset identity equals canonical five-tuple + protocol set + direction/packet counts",
+              "source bound to same pcap sha256 and run_id"
+            ]
+          }
+        },
+        {
+          "id": "vec-ndpi-flow-header-only-zero-rows",
+          "group": "flow_integrity",
+          "kind": "negative",
+          "title": "flows.csv header only for Unknown UDP single flow",
+          "input": {
+            "export_source": "ndpiReader -C flows.csv (header only, 0 data rows)",
+            "expected_flows": 1,
+            "exported_flows": 0
+          },
+          "expected": {
+            "verdict": "RED",
+            "triggers": [
+              "header_only_zero_rows",
+              "zero_rows"
+            ],
+            "assertions": [
+              "-C line count is never completeness evidence",
+              "exported count 0 != expected 1",
+              "must use -k/-K or exporter callback and verify count"
+            ]
+          }
+        },
+        {
+          "id": "vec-ndpi-flow-missing-unknown-udp",
+          "group": "flow_integrity",
+          "kind": "negative",
+          "title": "Expected Unknown UDP flow missing from export",
+          "input": {
+            "expected_protocols": [
+              "IPv4/IPv6",
+              "TCP",
+              "UDP",
+              "ICMP",
+              "ICMPv6",
+              "Unknown"
+            ],
+            "missing_identity": {
+              "canonical_five_tuple": [
+                "10.0.0.10",
+                53000,
+                "10.0.0.20",
+                9999,
+                "udp"
+              ],
+              "protocol_number": 17,
+              "ndpi_name": "Unknown"
+            }
+          },
+          "expected": {
+            "verdict": "RED",
+            "triggers": [
+              "missing_unknown_udp",
+              "multiflow_missing"
+            ],
+            "assertions": [
+              "protocol identity keyed by IP protocol numeric value covers nDPI actual names including Unknown",
+              "missing expected flow red even if row count matches other subset"
+            ]
+          }
+        },
+        {
+          "id": "vec-ndpi-flow-duplicate-substitution",
+          "group": "flow_integrity",
+          "kind": "negative",
+          "title": "Same count duplicate flow substitution",
+          "input": {
+            "expected_identity": [
+              "flowA",
+              "flowB"
+            ],
+            "exported_identity": [
+              "flowA",
+              "flowA"
+            ]
+          },
+          "expected": {
+            "verdict": "RED",
+            "triggers": [
+              "same_count_duplicate_flow_substitution"
+            ],
+            "assertions": [
+              "equal line count with duplicate flow substitution is RED"
+            ]
+          }
+        },
+        {
+          "id": "vec-ndpi-flow-wrong-flow-substitution",
+          "group": "flow_integrity",
+          "kind": "negative",
+          "title": "Same count wrong flow or source binding mismatch",
+          "input": {
+            "cases": [
+              {
+                "defect": "same count wrong flow five-tuple",
+                "trigger": "same_count_wrong_flow_substitution"
+              },
+              {
+                "defect": "out-of-package production path",
+                "trigger": "out_of_package_path"
+              },
+              {
+                "defect": "pseudo production evidence",
+                "trigger": "pseudo_production"
+              },
+              {
+                "defect": "synthetic without --allow-synthetic",
+                "trigger": "synthetic_without_allow_synthetic"
+              },
+              {
+                "defect": "pcap sha mismatch without headers",
+                "trigger": "wrong_pcap_sha_no_headers"
+              }
+            ]
+          },
+          "expected": {
+            "verdict": "RED",
+            "detection": "multiset identity mismatch or source binding/path/sha violation",
+            "assertions": [
+              "wrong-flow substitution red",
+              "production evidence only raw/** binding manifest",
+              "synthetic only helpers/fixtures/synthetic/** with --allow-synthetic",
+              "pcap sha must be passed via headers or computed, cannot skip"
+            ]
+          }
+        }
+      ]
+    }
+  },
+  "totals": {
+    "field_mapping": 13,
+    "timeline": 15,
+    "flow_integrity": 5,
+    "total": 33
+  },
+  "required_real_samples": {
+    "tls_and_quic": [
+      "tls12_cert_valid",
+      "tls12_cert_selfsigned_expired",
+      "tls_legacy_obsolete_weak",
+      "tls13_encrypted_cert",
+      "tls13_ech",
+      "tls12_truncated_clienthello",
+      "tls_malformed_record",
+      "tls_analyzer_unavailable",
+      "tls_ja4_gap_and_config",
+      "tls_upgrade_drift_golden",
+      "quic_v1_initial",
+      "quic_v2_initial",
+      "quic_v2_1rtt_no_clienthello",
+      "quic_v2_truncated_initial",
+      "quic_v2_malformed",
+      "quic_analyzer_unavailable"
+    ],
+    "note": "ECH real stack preferred; synthetic ECH ClientHello may be retained only as offline control and must not be labeled real ECH."
+  }
+}

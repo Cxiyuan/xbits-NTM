@@ -14,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"os"
 	"strconv"
@@ -562,7 +563,10 @@ func writeErrorWithDetails(writer http.ResponseWriter, request *http.Request, re
 func writeJSON(writer http.ResponseWriter, status int, payload any) {
 	body, err := json.Marshal(payload)
 	if err != nil {
-		http.Error(writer, "internal server error", http.StatusInternalServerError)
+		slog.Error("management API response JSON marshal failed", "error", err)
+		writer.Header().Set("Content-Type", "application/json")
+		writer.WriteHeader(http.StatusInternalServerError)
+		_, _ = writer.Write([]byte(`{"error":{"code":"response_marshal_failed","message":"response encoding failed"}}` + "\n"))
 		return
 	}
 	writeRawJSON(writer, status, body)

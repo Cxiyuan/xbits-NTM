@@ -1,0 +1,22 @@
+{
+  "schema": "xbits.capture-gateway-release-inventory/v1",
+  "status": "r3-s1-defaults",
+  "suppression": {
+    "max_entries": 4096,
+    "command_rate_per_second": 20,
+    "command_rate_burst": 100,
+    "clock_skew_seconds": 5,
+    "high_risk_ttl_seconds": 86400,
+    "max_ttl_seconds": 604800,
+    "audit_ledger_file": "/var/lib/xbits-ntm/suppress-audit.jsonl",
+    "audit_ledger_dir_mode": "0700",
+    "audit_ledger_file_mode": "0600",
+    "audit_async_queue_capacity": 1024
+  },
+  "suricata": {
+    "pcap_log_enabled": false,
+    "eve_community_id": true,
+    "eve_community_id_seed": 4919,
+    "deploy_config": "deploy/suricata.yaml"
+  }
+}

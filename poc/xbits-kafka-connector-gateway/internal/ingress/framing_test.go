@@ -149,15 +149,18 @@ func TestListenerPeerCredentialsExactUIDAndBindingLookup(t *testing.T) {
 	binding := routing.SourceBinding{
 		SourceID: "s", ProbeID: "probe-review-01", Iface: "eth0", Engine: "suricata", Stream: "alert",
 		PayloadSchemaVersion: "suricata.eve.v8", InstanceID: "suri-01", CapturePointID: "cp-review-01",
-		Framing: routing.FramingNewline, SocketPath: socketPath, PeerUID: uint32(os.Getuid()),
+		Framing: routing.FramingNewline, SocketPath: socketPath, PeerUID: 1001,
+	}
+	if binding.PeerUID == credentials.UID {
+		binding.PeerUID = credentials.UID + 1
 	}
 	if err := table.AddBinding(binding); err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := table.LookupBinding(socketPath, credentials.UID); !ok {
+	if _, ok := table.LookupBinding(socketPath, binding.PeerUID); !ok {
 		t.Fatal("exact socket+UID binding lookup failed")
 	}
-	if _, ok := table.LookupBinding(socketPath, credentials.UID+1); ok {
+	if _, ok := table.LookupBinding(socketPath, binding.PeerUID+1); ok {
 		t.Fatal("wrong UID must not resolve binding")
 	}
 	var authErr *AuthError

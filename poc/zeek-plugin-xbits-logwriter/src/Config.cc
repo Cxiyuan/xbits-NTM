@@ -323,7 +323,108 @@ bool GetInt64(const JsonValue& obj, const std::string& key, int64_t& out,
     return true;
 }
 
+bool GetOptionalUid(const JsonValue& obj, const std::string& key, int64_t& out,
+                    std::string& error) {
+    auto it = obj.object.find(key);
+    if (it == obj.object.end()) {
+        return true;
+    }
+    if (it->second.type != JsonValue::Type::Number) {
+        error = "config field must be a number: " + key;
+        return false;
+    }
+    double value = it->second.number;
+    if (!std::isfinite(value) || value < 0 || value > 4294967295.0 ||
+        std::floor(value) != value) {
+        error = "config field must be a non-negative integer UID: " + key;
+        return false;
+    }
+    out = static_cast<int64_t>(value);
+    return true;
+}
+
+bool OldPrefix(const std::string& value, const std::string& prefix) {
+    if (value.size() < prefix.size()) {
+        return false;
+    }
+    for (size_t i = 0; i < prefix.size(); ++i) {
+        const unsigned char a = static_cast<unsigned char>(value[i]);
+        const unsigned char b = static_cast<unsigned char>(prefix[i]);
+        const unsigned char al = (a >= 'A' && a <= 'Z') ? static_cast<unsigned char>(a - 'A' + 'a') : a;
+        const unsigned char bl = (b >= 'A' && b <= 'Z') ? static_cast<unsigned char>(b - 'A' + 'a') : b;
+        if (al != bl) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool ValidateInstanceId(const std::string& instance_id, const std::string& engine,
+                        std::string& error) {
+    if (instance_id.empty()) {
+        error = "instance_id must not be empty";
+        return false;
+    }
+    if (instance_id.size() > 64) {
+        error = "instance_id is too long (max 64 bytes)";
+        return false;
+    }
+    for (size_t i = 0; i < instance_id.size(); ++i) {
+        const unsigned char c = static_cast<unsigned char>(instance_id[i]);
+        const bool ok = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+                        (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-';
+        if (!ok) {
+            error = "instance_id contains invalid character; allowed [A-Za-z0-9._-]";
+            return false;
+        }
+    }
+    const unsigned char first = static_cast<unsigned char>(instance_id[0]);
+    if (!((first >= 'A' && first <= 'Z') || (first >= 'a' && first <= 'z') ||
+          (first >= '0' && first <= '9'))) {
+        error = "instance_id must start with an alphanumeric character";
+        return false;
+    }
+    if (instance_id.find("..") != std::string::npos) {
+        error = "instance_id must not contain '..'";
+        return false;
+    }
+    if (!engine.empty() && (OldPrefix(instance_id, engine + "-") ||
+                            OldPrefix(instance_id, engine + "_") ||
+                            OldPrefix(instance_id, engine + ".") ||
+                            instance_id.size() == engine.size() && OldPrefix(instance_id, engine))) {
+        error = "instance_id must not carry the engine prefix '" + engine + "'";
+        return false;
+    }
+    return true;
+}
+
 } // namespace
+
+bool ValidateZeekConfig(const PluginConfig& cfg, std::string& error) {
+    if (!ValidateInstanceId(cfg.instance_id, "zeek", error)) {
+        return false;
+    }
+    if (cfg.socket_dir != "/run/xbits/sockets") {
+        error = "socket_dir must be exactly /run/xbits/sockets";
+        return false;
+    }
+    const std::string expected_status =
+        "/run/xbits/status/zeek-" + cfg.instance_id + ".sock";
+    if (cfg.status_socket_path != expected_status) {
+        error = "status_socket_path must be exactly " + expected_status;
+        return false;
+    }
+    const std::map<std::string, std::string> expected_map = {
+        {"weird", "weird"},
+        {"xbits_http_raw", "raw"},
+        {"*", "meta"},
+    };
+    if (cfg.stream_map != expected_map) {
+        error = "stream_map must be exactly {weird:weird,xbits_http_raw:raw,*:meta}";
+        return false;
+    }
+    return true;
+}
 
 bool LoadConfig(const std::string& path, PluginConfig& out, std::string& error) {
     std::ifstream input(path);
@@ -362,6 +463,9 @@ bool LoadConfig(const std::string& path, PluginConfig& out, std::string& error) 
         !GetString(root, "status_socket_path", cfg.status_socket_path, error)) {
         return false;
     }
+    if (!GetOptionalUid(root, "gateway_uid", cfg.gateway_uid, error)) {
+        return false;
+    }
 
     auto sm_it = root.object.find("stream_map");
     if (sm_it == root.object.end() || sm_it->second.type != JsonValue::Type::Object ||
@@ -396,6 +500,9 @@ bool LoadConfig(const std::string& path, PluginConfig& out, std::string& error) 
         return false;
     }
 
+    if (!ValidateZeekConfig(cfg, error)) {
+        return false;
+    }
     out = std::move(cfg);
     return true;
 }

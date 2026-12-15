@@ -62,6 +62,16 @@ jobs:
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: python3 scripts/ci/repo_health.py
 
+      - name: Verify Suricata deployment static gate
+        env:
+          PYTHONDONTWRITEBYTECODE: "1"
+        run: python3 -B scripts/ci/verify_suricata_deploy.py
+
+      - name: Verify frozen Zeek site scripts and SHA lock
+        env:
+          PYTHONDONTWRITEBYTECODE: "1"
+        run: python3 -B scripts/ci/verify_zeek_site.py
+
       - name: Verify pinned contract fixture package
         env:
           PYTHONPATH: src
@@ -164,6 +174,8 @@ jobs:
           # download to reproduce the P0 matrix.
           cp deploy/config.example.json dist/artifact/config.example.json
           cp deploy/docker-compose.engines.yml dist/artifact/docker-compose.engines.yml
+          cp deploy/suricata.yaml dist/artifact/suricata.yaml
+          cp deploy/release-inventory.json dist/artifact/release-inventory.json
           cp deploy/images.json dist/artifact/images.json
           cp harness/scripts/p0-functional-check.sh dist/artifact/p0-functional-check.sh
           cp deploy/known-deviations.txt dist/artifact/known-deviations.txt
@@ -220,6 +232,8 @@ jobs:
             poc/capture-gateway/dist/build-manifest.json
             poc/capture-gateway/dist/artifact/images.json
             poc/capture-gateway/dist/artifact/docker-compose.engines.yml
+            poc/capture-gateway/dist/artifact/suricata.yaml
+            poc/capture-gateway/dist/artifact/release-inventory.json
             poc/capture-gateway/dist/artifact/config.example.json
             poc/capture-gateway/dist/artifact/p0-functional-check.sh
             poc/capture-gateway/dist/artifact/known-deviations.txt
@@ -232,7 +246,13 @@ jobs:
         working-directory: poc/capture-gateway
         run: |
           set -euo pipefail
-          ./dist/capture-gateway --listen 127.0.0.1:18081 --source=disabled > gateway-smoke.log 2>&1 &
+          python3 - <<'PY'
+          import json, pathlib
+          cfg = json.loads(pathlib.Path("deploy/config.example.json").read_text(encoding="utf-8"))
+          cfg["capture_attestation"]["enabled"] = False
+          pathlib.Path("gateway-smoke-config.json").write_text(json.dumps(cfg), encoding="utf-8")
+          PY
+          ./dist/capture-gateway --config gateway-smoke-config.json --listen 127.0.0.1:18081 --source=disabled > gateway-smoke.log 2>&1 &
           gateway_pid=$!
           trap 'kill "$gateway_pid" 2>/dev/null || true; wait "$gateway_pid" 2>/dev/null || true' EXIT
           for attempt in $(seq 1 30); do

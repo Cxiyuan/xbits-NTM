@@ -13,6 +13,7 @@
 #include <cstring>
 #include <deque>
 #include <fcntl.h>
+#include <grp.h>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -87,7 +88,31 @@ bool EnsureParentDirectory(const std::string& path) {
     return stat(dir.c_str(), &st) == 0 && S_ISDIR(st.st_mode);
 }
 
-int ConnectUnixStream(const std::string& path) {
+bool PeerUidMatches(int fd, uid_t expected_uid, std::string* error = nullptr) {
+    struct ucred cred {};
+    socklen_t len = sizeof(cred);
+    if (::getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &cred, &len) != 0) {
+        if (error) *error = "getsockopt(SO_PEERCRED) failed: " + std::string(std::strerror(errno));
+        return false;
+    }
+    if (cred.uid != expected_uid) {
+        if (error) {
+            *error = "SO_PEERCRED UID mismatch: expected " + std::to_string(expected_uid) +
+                     ", got " + std::to_string(cred.uid);
+        }
+        return false;
+    }
+    return true;
+}
+
+int ConnectUnixStream(const std::string& path, uid_t expected_uid) {
+    struct stat st {};
+    if (::lstat(path.c_str(), &st) != 0) {
+        return -1;
+    }
+    if (!S_ISSOCK(st.st_mode) || (st.st_mode & 0777) != 0660) {
+        return -1;
+    }
     const int fd = ::socket(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
     if (fd < 0) {
         return -1;
@@ -100,6 +125,10 @@ int ConnectUnixStream(const std::string& path) {
     }
     std::memcpy(address.sun_path, path.c_str(), path.size() + 1);
     if (::connect(fd, reinterpret_cast<sockaddr*>(&address), sizeof(address)) != 0) {
+        ::close(fd);
+        return -1;
+    }
+    if (!PeerUidMatches(fd, expected_uid)) {
         ::close(fd);
         return -1;
     }
@@ -155,6 +184,7 @@ struct StreamState {
     SourceCounters counters;
     uint64_t max_items = 8192;
     uint64_t max_bytes = 16777216;
+    uid_t expected_peer_uid = 0;
 
     void RecordDropLocked(const std::string& reason) {
         counters.dropped_total++;
@@ -172,7 +202,7 @@ struct StreamState {
         if (fd >= 0) {
             return true;
         }
-        fd = ConnectUnixStream(socket_path);
+        fd = ConnectUnixStream(socket_path, expected_peer_uid);
         return fd >= 0;
     }
 
@@ -287,6 +317,19 @@ public:
         if (!xbits::logwriter::LoadConfig(kConfigPath, config_, error)) {
             return false;
         }
+        if (config_.gateway_uid < 0) {
+            config_.gateway_uid = static_cast<int64_t>(::geteuid());
+        }
+        if (::getgrnam("xbits-io-zeek") == nullptr) {
+            error = "required socket group xbits-io-zeek is missing";
+            return false;
+        }
+        const struct group* status_group = ::getgrnam("xbits");
+        if (status_group == nullptr) {
+            error = "required status socket group xbits is missing";
+            return false;
+        }
+        status_gid_ = status_group->gr_gid;
         for (const auto& [key, target] : config_.stream_map) {
             (void)key;
             GetOrCreateStreamLocked(target, config_);
@@ -295,6 +338,24 @@ public:
             return false;
         }
         initialized_ = true;
+        return true;
+    }
+
+    bool EmitRaw(const std::vector<uint8_t>& payload, std::string& error) {
+        if (!EnsureInitialized(error)) {
+            return false;
+        }
+        xbits::logwriter::PluginConfig cfg;
+        if (!Config(cfg)) {
+            error = "xbits-logwriter runtime not initialized";
+            return false;
+        }
+        auto state = GetStream("raw", cfg);
+        if (!state) {
+            error = "xbits-logwriter raw stream unavailable";
+            return false;
+        }
+        state->Offer(payload);
         return true;
     }
 
@@ -334,6 +395,15 @@ public:
         }
         for (auto& [name, state] : streams_) {
             std::lock_guard<std::mutex> slock(state->mutex);
+            // Graceful stop: drain the bounded queue for up to two seconds
+            // while the gateway may still be reading, then close.
+            for (int i = 0; i < 200 && !state->queue.empty(); ++i) {
+                state->FlushLocked();
+                if (state->queue.empty()) {
+                    break;
+                }
+                ::usleep(10000);
+            }
             state->FlushLocked();
             state->CloseDataLocked();
         }
@@ -353,6 +423,7 @@ private:
         state->name = name;
         state->max_items = static_cast<uint64_t>(config.queue_max_items);
         state->max_bytes = static_cast<uint64_t>(config.queue_max_bytes);
+        state->expected_peer_uid = static_cast<uid_t>(config.gateway_uid);
         state->socket_path = config.socket_dir + "/zeek-" + config.instance_id +
                              "-" + name + ".sock";
         streams_[name] = state;
@@ -381,6 +452,13 @@ private:
         if (::bind(fd, reinterpret_cast<sockaddr*>(&address), sizeof(address)) != 0) {
             error = "cannot bind status socket " + path + ": " + std::string(std::strerror(errno));
             ::close(fd);
+            return false;
+        }
+        if (::chown(path.c_str(), static_cast<uid_t>(-1), status_gid_) != 0) {
+            error = "cannot chown status socket " + path + " to group xbits: " +
+                    std::string(std::strerror(errno));
+            ::close(fd);
+            ::unlink(path.c_str());
             return false;
         }
         if (::chmod(path.c_str(), 0660) != 0) {
@@ -450,6 +528,20 @@ private:
     }
 
     void ServeStatusClient(int client_fd) {
+        // Drain any optional JSON request without blocking. Leaving unread
+        // bytes when closing an AF_UNIX stream causes ECONNRESET on the peer,
+        // even after the response was written.
+        char discard[256];
+        while (true) {
+            const ssize_t got = ::recv(client_fd, discard, sizeof(discard), MSG_DONTWAIT);
+            if (got > 0) {
+                continue;
+            }
+            if (got < 0 && errno == EINTR) {
+                continue;
+            }
+            break;
+        }
         const std::string body = BuildStatusJSON();
         WriteAllNonBlocking(client_fd, body);
         ::close(client_fd);
@@ -483,6 +575,10 @@ private:
                         }
                         break;
                     }
+                    if (!PeerUidMatches(client_fd, static_cast<uid_t>(config_.gateway_uid))) {
+                        ::close(client_fd);
+                        continue;
+                    }
                     ServeStatusClient(client_fd);
                 }
             }
@@ -495,6 +591,7 @@ private:
     xbits::logwriter::PluginConfig config_;
     std::map<std::string, std::shared_ptr<StreamState>> streams_;
     int status_fd_ = -1;
+    gid_t status_gid_ = 0;
     std::atomic<bool> stop_ {false};
     std::thread status_thread_;
 };
@@ -537,6 +634,10 @@ bool XbitsLogWriter::DoInit(const WriterInfo& info, int num_fields,
         return false;
     }
     stream_ = runtime.GetStream(stream_name_, cfg);
+    // site/xbits-http-structured.zeek serializes the nested structured record
+    // with to_json() into one "json" string column; unwrap it so the meta
+    // stream receives the exact nested JSON object (not a JSON string wrapper).
+    structured_json_wrapper_ = path == "xbits_http_structured" || path == "xbits-http-structured";
     delete formatter_;
     formatter_ = new zeek::threading::formatter::JSON(
         this, zeek::threading::formatter::JSON::TS_EPOCH,
@@ -550,6 +651,17 @@ bool XbitsLogWriter::DoWrite(int num_fields,
                              const zeek::threading::Field* const* fields,
                              zeek::threading::Value** vals) {
     if (!stream_ || !formatter_) {
+        return true;
+    }
+    if (structured_json_wrapper_ && num_fields == 1 && vals[0] != nullptr &&
+        vals[0]->present && vals[0]->type == zeek::TYPE_STRING) {
+        const char* data = vals[0]->val.string_val.data;
+        const int length = vals[0]->val.string_val.length;
+        if (data != nullptr && length >= 0) {
+            std::vector<uint8_t> record(reinterpret_cast<const uint8_t*>(data),
+                                        reinterpret_cast<const uint8_t*>(data) + length);
+            stream_->Offer(std::move(record));
+        }
         return true;
     }
     desc_.Clear();
@@ -600,5 +712,16 @@ bool XbitsLogWriter::DoHeartbeat(double network_time, double current_time) {
 }
 
 void ShutdownRuntime() { Runtime::Instance().Shutdown(); }
+
+bool EmitRawPayload(const std::vector<uint8_t>& payload, std::string* error) {
+    std::string local_error;
+    if (!Runtime::Instance().EmitRaw(payload, local_error)) {
+        if (error != nullptr) {
+            *error = local_error;
+        }
+        return false;
+    }
+    return true;
+}
 
 } // namespace xbits::logging::writer

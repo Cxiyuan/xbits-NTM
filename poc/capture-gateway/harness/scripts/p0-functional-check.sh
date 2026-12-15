@@ -391,7 +391,8 @@ cat > "$WORKDIR/config.json" <<JSON
                 "max_concurrent": 2, "max_artifact_bytes": 1073741824, "default_snaplen": 262144},
   "limits": {"max_feeds": 32, "max_feed_queue": 65536, "ring_mib": 128, "warn_percent": 80,
              "degrade_percent": 90, "max_filters": 64, "max_recordings": 8, "max_concurrent_consumers": 16},
-  "management": {"listen": "127.0.0.1:$PORT", "auth_token_env": "CAPTURE_GATEWAY_AUTH_TOKEN"}
+  "management": {"listen": "127.0.0.1:$PORT", "auth_token_env": "CAPTURE_GATEWAY_AUTH_TOKEN"},
+  "capture_attestation": {"enabled": false}
 }
 JSON
 

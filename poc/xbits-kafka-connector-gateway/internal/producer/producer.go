@@ -90,6 +90,14 @@ func (c Config) Normalize() Config {
 // variable values are checked only at construction time.
 func (c Config) Validate() error {
 	normalized := c.Normalize()
+	if len(normalized.Brokers) == 0 {
+		return errors.New("kafka broker list is required")
+	}
+	for _, broker := range normalized.Brokers {
+		if strings.TrimSpace(broker) == "" {
+			return errors.New("kafka broker entries must be non-empty")
+		}
+	}
 	if normalized.MaxAttempts > 100 {
 		return errors.New("kafka max_attempts must be <= 100")
 	}
@@ -143,15 +151,33 @@ type Producer interface {
 	Close() error
 }
 
+// HealthProbe is implemented by producers that support a real broker
+// connectivity probe before reporting state=ok.
+type HealthProbe interface {
+	Probe(ctx context.Context) error
+}
+
 // KafkaProducer is the real franz-go backed producer.
 type KafkaProducer struct {
 	client         *kgo.Client
 	produceTimeout time.Duration
+	maxAttempts    int
 	allowedTopics  map[string]struct{}
 	mu             sync.Mutex
 	produced       uint64
 	failed         uint64
+	retries        uint64
 	state          string
+}
+
+type producerHook struct{ producer *KafkaProducer }
+
+// OnBrokerE2E counts real produce-request retry/failure responses observed by
+// the franz-go client. API key 0 is Produce.
+func (h *producerHook) OnBrokerE2E(_ kgo.BrokerMetadata, key int16, e2e kgo.BrokerE2E) {
+	if key == 0 && e2e.Err() != nil && h.producer != nil {
+		h.producer.recordRetry()
+	}
 }
 
 // NewKafkaProducer constructs the real producer. It requires at least one
@@ -164,11 +190,36 @@ func NewKafkaProducer(cfg Config) (*KafkaProducer, error) {
 		return nil, errors.New("kafka broker list is required")
 	}
 	cfg = cfg.Normalize()
+	opts, err := buildClientOptions(cfg)
+	if err != nil {
+		return nil, err
+	}
+	allowed := routing.DefaultTopicAllowlist()
+	kafkaProducer := &KafkaProducer{
+		produceTimeout: time.Duration(cfg.ProduceTimeoutMS) * time.Millisecond,
+		maxAttempts:    cfg.MaxAttempts,
+		allowedTopics:  allowed,
+		state:          "unknown",
+	}
+	opts = append(opts, kgo.WithHooks(&producerHook{producer: kafkaProducer}))
+	client, err := kgo.NewClient(opts...)
+	if err != nil {
+		return nil, fmt.Errorf("create kafka client: %w", err)
+	}
+	kafkaProducer.client = client
+	return kafkaProducer, nil
+}
+
+// buildClientOptions assembles the franz-go options for the protected producer.
+// Idempotent writes remain enabled, which requires acks=all and exactly one
+// in-flight produce request per broker.
+func buildClientOptions(cfg Config) ([]kgo.Opt, error) {
+	cfg = cfg.Normalize()
 	opts := []kgo.Opt{
 		kgo.SeedBrokers(cfg.Brokers...),
 		kgo.ClientID(cfg.ClientID),
 		kgo.RequiredAcks(kgo.AllISRAcks()),
-		kgo.MaxProduceRequestsInflightPerBroker(5),
+		kgo.MaxProduceRequestsInflightPerBroker(1),
 		kgo.RecordRetries(cfg.MaxAttempts),
 		kgo.RecordDeliveryTimeout(time.Duration(cfg.DeliveryTimeoutMS) * time.Millisecond),
 		kgo.ProducerBatchMaxBytes(routing.MaxKafkaRecordBytes),
@@ -191,17 +242,7 @@ func NewKafkaProducer(cfg Config) (*KafkaProducer, error) {
 		}
 		opts = append(opts, kgo.SASL(mechanism))
 	}
-	client, err := kgo.NewClient(opts...)
-	if err != nil {
-		return nil, fmt.Errorf("create kafka client: %w", err)
-	}
-	allowed := routing.DefaultTopicAllowlist()
-	return &KafkaProducer{
-		client:         client,
-		produceTimeout: time.Duration(cfg.ProduceTimeoutMS) * time.Millisecond,
-		allowedTopics:  allowed,
-		state:          "ok",
-	}, nil
+	return opts, nil
 }
 
 func buildTLSConfig(cfg TLSConfig) (*tls.Config, error) {
@@ -306,6 +347,31 @@ func (p *KafkaProducer) recordFailure() {
 	p.mu.Unlock()
 }
 
+func (p *KafkaProducer) recordRetry() {
+	p.mu.Lock()
+	p.retries++
+	p.mu.Unlock()
+}
+
+// Probe performs a real broker connectivity check. Only a successful probe
+// (or a successful produce) moves state to ok; construction never presets ok.
+func (p *KafkaProducer) Probe(ctx context.Context) error {
+	if p == nil || p.client == nil {
+		return errors.New("kafka producer is not configured")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := p.client.Ping(ctx); err != nil {
+		p.recordFailure()
+		return err
+	}
+	p.mu.Lock()
+	p.state = "ok"
+	p.mu.Unlock()
+	return nil
+}
+
 // Stats returns delivery counters and health state.
 func (p *KafkaProducer) Stats() Stats {
 	if p == nil {
@@ -315,9 +381,9 @@ func (p *KafkaProducer) Stats() Stats {
 	defer p.mu.Unlock()
 	state := p.state
 	if state == "" {
-		state = "ok"
+		state = "unknown"
 	}
-	return Stats{Produced: p.produced, Failed: p.failed, State: state}
+	return Stats{Produced: p.produced, Failed: p.failed, Retries: p.retries, State: state}
 }
 
 // Close flushes and closes the Kafka client.
@@ -329,9 +395,9 @@ func (p *KafkaProducer) Close() error {
 	return nil
 }
 
-// NullProducer is a non-network producer used only when no Kafka brokers are
-// configured (for example --check-config and isolated unit runs). It keeps the
-// pipeline non-blocking and reports an explicit unconfigured state.
+// NullProducer is a non-network test-injection producer only. Production
+// startup rejects missing brokers; NullProducer must never be wired by
+// newGateway/main.
 type NullProducer struct {
 	mu       sync.Mutex
 	produced uint64

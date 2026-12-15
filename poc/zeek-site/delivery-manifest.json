@@ -1,0 +1,443 @@
+{
+  "schema": "xbits.zeek-delivery-manifest/v1",
+  "version": "0.7.0-batch1-review-r4-b1b7",
+  "frozen": true,
+  "runtime_evidence_claimed": true,
+  "generated_at": "2026-12-15T14:45:00Z",
+  "source_tree": "poc/zeek-site",
+  "zeek_image": {
+    "tag": "xbits-zeek:9.0.2",
+    "image_id": "sha256:460f3bea0df6d617f58b4aa556200f574d920ba59962ef8468879bb1e24c16bb",
+    "base_image": "xbits-zeek:9.0.2-base",
+    "base_image_id": "sha256:8e1c4b3bda178b4dcd3668167c7bdd275d6259d9f18f47505863ee6d4567a2ff",
+    "version_output": "zeek version 9.0.2",
+    "zeek_config_version": "9.0.2",
+    "script_count": 722,
+    "upstream_script_count": 719,
+    "added_site_scripts": 3,
+    "plugin": {
+      "name": "Xbits::LogWriter",
+      "version": "0.1.0",
+      "default_writer": "Log::WRITER_XBITSLOGWRITER",
+      "raw_http_capture": "RawHttpTap TCP reassembly tap in plugin",
+      "socket_group": "xbits-io-zeek",
+      "status_group": "xbits",
+      "socket_mode": "0660",
+      "so_peercred": "gateway_uid exact UID check on data connect and status accept"
+    },
+    "notice": {
+      "intent": "unloaded",
+      "framework_loaded": false,
+      "runtime_symbol_absent": true
+    },
+    "default_http_log": "removed in frozen base/protocols/http/main.zeek override (no active HTTP::LOG stream)",
+    "supersedes": [
+      "sha256:999b39b17722f4602b07c6efe435722c5172c3b58bdf3d591a4d2417c389660e",
+      "sha256:9a416509711683a2e6a79507a6fde1218826097cc07671177a84631ecdf2bce0",
+      "sha256:aa5143973d0a1794b0d2173615c729035cf11621845fe2febf3045cf27d4676d"
+    ],
+    "supersedes_note": "999b39b1 and 9a416509 were intermediate/sitefix images; aa514397 was the pre-status-drain build. Only 460f3bea is frozen final delivery evidence."
+  },
+  "ndpi_image": {
+    "tag": "xbits-ndpi:6.0.0",
+    "image_id": "sha256:a5e915cab8ff6e141dec2faf4b3ead540c93cdd216d13dd3d6ba3804111227e8",
+    "base_image_id": "sha256:593c2f75e487e54268756ab10e8a79928019f4b1fd6ded98a59a7e3a3298da3a",
+    "exporter_version": "0.1.0",
+    "exporter_version_output": "xbits-ndpi-exporter 0.1.0 (nDPI 6.0.0)",
+    "default_instance_id": "01",
+    "socket_path": "/run/xbits/sockets/ndpi-01-hint.sock",
+    "status_socket_path": "/run/xbits/status/ndpi-01.sock",
+    "socket_group": "xbits-io-ndpi",
+    "status_group": "xbits",
+    "socket_mode": "0660",
+    "so_peercred": "gateway_uid exact UID check on data connect and status accept",
+    "supersedes": "sha256:c16b38cc202d836d20078a84ef0896835b1c3c63df9aed4d3f934579577a9556 and sha256:cebc939fd4a63cb386facb3fc8db12581167406f0731296181868803f4056664 (pre-rebase merged build)",
+    "semantics": "merged onto origin/main 1f45778 (D1 Z8 fields/33 vectors preserved) plus B5: giveup is single finalization point; application/category/confidence/confidence_code consistent; TCP 5-tuple reuse creates new connection-instance flow_id; payload adds instance_id and engine epoch_ms so composite (instance_id, epoch, flow_id) disambiguates restarts"
+  },
+  "script_sha256_manifest": {
+    "path": "poc/zeek-site/script-sha256.json",
+    "sha256": "235c1e0125cab67387a6b0aefb231447140f801ca7c48e4a4943c6b2fa6f6695",
+    "entries": 21
+  },
+  "inventory": {
+    "path": "poc/zeek-site/inventory.json",
+    "sha256": "f1c3bcd984b6f3686a1c486817f87f1c92a6a2e31eda98d654f78b977f17ae69"
+  },
+  "sha256sums": {
+    "path": "poc/zeek-site/SHA256SUMS",
+    "sha256": "66c902ac8e829d66344c632aaf5bafcb31828759f79afdbce8725cdd427cac6b"
+  },
+  "required_reviewed_scripts": {
+    "share/zeek/base/init-default.zeek": "cdb6ff4291f03045ccf19ad66700198913cfdb0e83ee1ea60cbe6710b1f1844e",
+    "share/zeek/base/protocols/http/main.zeek": "38823cac508db9e0004c1f11a175471ace577262aa3b46e4ff3546d076499b72",
+    "site/local.zeek": "a7fa691d81fe6b59b3dcc8da592b3fe4418c6d06a5426c6abafe57f5741bfe43",
+    "site/xbits-http-raw.zeek": "36182d60160935fd5af7612d50e62def15cbf6229a19dec3c49114e928767bef",
+    "site/xbits-http-structured.zeek": "29015b73dc6fcbb13b7f23ed7ce471f1c7db15040a115d3f74098a345268982b",
+    "site/xbits-weird-only.zeek": "f0b1160435ee923ef335f0d6c6d816c70bf389f38e72a1c07e8dea6c1c5c65cb"
+  },
+  "nine_zero_one": {
+    "delivery_eligible": false,
+    "rollback_only": true,
+    "image_id": "sha256:ec10384b6b717a01a272f233f95fc880f90285cf13be508b481d1e0db45e7a89",
+    "reason": "9.0.1 is rollback-only and forbidden as delivery evidence; 9.0.2 is the only delivery-eligible image"
+  },
+  "field_regression_diff": {
+    "path": "/root/xbits-engines/evidence/zeek-901-vs-902-field-regression-diff.json",
+    "sha256": "59a477d3f0288c137a062a2c745feafcc276c8213d3456bc4a04efd6adf41afc",
+    "data": {
+      "from_version": "9.0.1",
+      "to_version": "9.0.2",
+      "note": "9.0.1 is rollback-only and not delivery eligible; 9.0.2 uses plugin streams plus frozen site scripts. Field sets are measured from the same http-review2.pcap on the local 9.0.1 and 9.0.2 images.",
+      "image_901": "xbits-zeek:9.0.1 (sha256:ec10384b6b717a01a272f233f95fc880f90285cf13be508b481d1e0db45e7a89)",
+      "fields_901": {
+        "conn": {
+          "fields": [
+            "ts",
+            "uid",
+            "id.orig_h",
+            "id.orig_p",
+            "id.resp_h",
+            "id.resp_p",
+            "proto",
+            "service",
+            "duration",
+            "orig_bytes",
+            "resp_bytes",
+            "conn_state",
+            "local_orig",
+            "local_resp",
+            "missed_bytes",
+            "history",
+            "orig_pkts",
+            "orig_ip_bytes",
+            "resp_pkts",
+            "resp_ip_bytes",
+            "tunnel_parents",
+            "ip_proto"
+          ],
+          "types": [
+            "time",
+            "string",
+            "addr",
+            "port",
+            "addr",
+            "port",
+            "enum",
+            "string",
+            "interval",
+            "count",
+            "count",
+            "string",
+            "bool",
+            "bool",
+            "count",
+            "string",
+            "count",
+            "count",
+            "count",
+            "count",
+            "set[string]",
+            "count"
+          ]
+        },
+        "http": {
+          "fields": [
+            "ts",
+            "uid",
+            "id.orig_h",
+            "id.orig_p",
+            "id.resp_h",
+            "id.resp_p",
+            "trans_depth",
+            "method",
+            "host",
+            "uri",
+            "referrer",
+            "version",
+            "user_agent",
+            "origin",
+            "request_body_len",
+            "response_body_len",
+            "status_code",
+            "status_msg",
+            "info_code",
+            "info_msg",
+            "tags",
+            "username",
+            "password",
+            "proxied",
+            "orig_fuids",
+            "orig_filenames",
+            "orig_mime_types",
+            "resp_fuids",
+            "resp_filenames",
+            "resp_mime_types"
+          ],
+          "types": [
+            "time",
+            "string",
+            "addr",
+            "port",
+            "addr",
+            "port",
+            "count",
+            "string",
+            "string",
+            "string",
+            "string",
+            "string",
+            "string",
+            "string",
+            "count",
+            "count",
+            "count",
+            "string",
+            "count",
+            "string",
+            "set[enum]",
+            "string",
+            "string",
+            "set[string]",
+            "vector[string]",
+            "vector[string]",
+            "vector[string]",
+            "vector[string]",
+            "vector[string]",
+            "vector[string]"
+          ]
+        },
+        "packet_filter": {
+          "fields": [
+            "ts",
+            "node",
+            "filter",
+            "init",
+            "success",
+            "failure_reason"
+          ],
+          "types": [
+            "time",
+            "string",
+            "string",
+            "bool",
+            "bool",
+            "string"
+          ]
+        },
+        "weird": {
+          "fields": [
+            "ts",
+            "uid",
+            "id.orig_h",
+            "id.orig_p",
+            "id.resp_h",
+            "id.resp_p",
+            "name",
+            "addl",
+            "notice",
+            "peer",
+            "source"
+          ],
+          "types": [
+            "time",
+            "string",
+            "addr",
+            "port",
+            "addr",
+            "port",
+            "string",
+            "string",
+            "bool",
+            "string",
+            "string"
+          ]
+        }
+      },
+      "fields_902": {
+        "meta": {
+          "fields": [
+            "conn_state",
+            "duration",
+            "filter",
+            "history",
+            "host",
+            "http",
+            "http.auth",
+            "http.auth.cookie_names",
+            "http.auth.realm",
+            "http.auth.scheme",
+            "http.auth.session_id",
+            "http.auth.username",
+            "http.raw_ref",
+            "http.raw_ref.contains_credentials",
+            "http.raw_ref.line_range",
+            "http.raw_ref.ref_id",
+            "http.raw_ref.sensitivity",
+            "http.raw_ref.state",
+            "http.request_headers",
+            "http.request_headers[].name",
+            "http.request_headers[].truncated",
+            "http.request_headers[].truncation_reason",
+            "http.request_headers[].value",
+            "http.response_headers",
+            "http.response_headers[].name",
+            "http.response_headers[].truncated",
+            "http.response_headers[].truncation_reason",
+            "http.response_headers[].value",
+            "http.version",
+            "id.orig_h",
+            "id.orig_p",
+            "id.resp_h",
+            "id.resp_p",
+            "init",
+            "ip_proto",
+            "local_orig",
+            "local_resp",
+            "method",
+            "missed_bytes",
+            "node",
+            "orig_bytes",
+            "orig_ip_bytes",
+            "orig_pkts",
+            "proto",
+            "resp_bytes",
+            "resp_ip_bytes",
+            "resp_pkts",
+            "service",
+            "status_code",
+            "success",
+            "ts",
+            "uid",
+            "uri"
+          ],
+          "types": {},
+          "records": 3,
+          "sample": {
+            "ts": 1797346358.440719,
+            "node": "zeek",
+            "filter": "ip or not ip",
+            "init": true,
+            "success": true
+          }
+        },
+        "weird": {
+          "fields": [
+            "addl",
+            "addl_truncated",
+            "id.orig_h",
+            "id.orig_p",
+            "id.resp_h",
+            "id.resp_p",
+            "name",
+            "name_truncated",
+            "peer",
+            "source",
+            "ts",
+            "uid"
+          ],
+          "types": {},
+          "records": 1,
+          "sample": {
+            "ts": 1797242500.002,
+            "uid": "CCgzLM1rlihq6jzAPc",
+            "id.orig_h": "10.0.0.3",
+            "id.orig_p": 54322,
+            "id.resp_h": "10.0.0.4",
+            "id.resp_p": 8080,
+            "name": "HTTP_obsolete_line_folding",
+            "name_truncated": false,
+            "addl": "X-Fold",
+            "addl_truncated": false,
+            "source": "HTTP",
+            "peer": "zeek"
+          }
+        },
+        "raw": {
+          "payload_encoding": "raw_base64",
+          "record_bytes": [
+            266,
+            38
+          ],
+          "fields": []
+        }
+      },
+      "removed_or_replaced": {
+        "http.log": "default plaintext http log stream removed (no meta leak of URI query token or Basic username); replaced by xbits_http_structured meta records with http.version/request_headers/response_headers/auth/raw_ref",
+        "raw": "new stream=raw zeek.raw.v9 raw_base64 exact header blocks (not present in 9.0.1)"
+      },
+      "weird_changes": {
+        "added": [
+          "name_truncated",
+          "addl_truncated"
+        ],
+        "omitted_without_connection_context": [
+          "uid",
+          "id.orig_h",
+          "id.orig_p",
+          "id.resp_h",
+          "id.resp_p"
+        ],
+        "addl_preserved_verbatim": true
+      },
+      "conn": {
+        "note": "conn.log fields preserved in meta stream (same field set)"
+      }
+    }
+  },
+  "graceful_stop_and_queue_evidence": {
+    "zeek_sigterm_exit": 0,
+    "zeek_no_sigkill_137": true,
+    "zeek_disconnected_tail_drop": "{\"sent_total\": 0, \"dropped_total\": 12, \"dropped_by_reason\": {\"disconnected\": 12, \"queue_full\": 0, \"write_error\": 0, \"oversize\": 0}, \"queue_depth\": 0, \"queue_bytes\": 0, \"offered_total\": 12}",
+    "zeek_backpressure_queue_full": "{\"sent_total\": 167, \"dropped_total\": 331, \"dropped_by_reason\": {\"disconnected\": 0, \"queue_full\": 331, \"write_error\": 0, \"oversize\": 0}, \"queue_depth\": 2, \"queue_bytes\": 430, \"offered_total\": 500}",
+    "ndpi_sigterm_exit": 0,
+    "gateway_sigterm_exit": 0,
+    "gateway_ready_removed": true,
+    "evidence": "/root/xbits-engines/evidence/pr50-b1-b7-e2e-report.json"
+  },
+  "gateway_e2e": {
+    "report_path": "/root/xbits-engines/evidence/pr50-b1-b7-e2e-report.json",
+    "report_sha256": "9acde78770c9de8d73c9778c397de2783451feafb606ff3b0d2597cb846a258f",
+    "checks": 60,
+    "status": "pass",
+    "gateway_artifact_run_id": 49558327448,
+    "gateway_commit": "d9f00b2507e3a00bd90008411d3397a598ea78c0",
+    "gateway_binary_sha256": "aa1323256bf56c19504b5d327c93c542b862dc7d2fe476e27f8d1e780b2a22ab",
+    "matrix": [
+      "gateway config valid/negative",
+      "raw HTTP exact bytes incl folded CRLF/request+status line/terminal blank line",
+      "structured credential redaction X-Api-Key/X-Auth-Token/Cookie/Basic/query token",
+      "default http meta leak absent",
+      "weird no dummy id/addl preserved",
+      "nDPI multi-connection reuse/restart epoch/giveup consistency",
+      "zeek/ndpi config validation negatives",
+      "disconnect tail-drop",
+      "backpressure queue_full",
+      "gateway oversize rejected without seq",
+      "status polling shape+mode/group",
+      "graceful SIGTERM exit 0 for zeek/ndpi/gateway",
+      "raw_ref four-state helper"
+    ]
+  },
+  "build_evidence": {
+    "zeek_build_log": "/root/xbits-engines/evidence/zeek-902-final-b1b7-build.log",
+    "zeek_build_log_sha256": "fc56efbf574a61fe9281c22781bcb1591f769e9612d1f61bbe66e33209ad18f6",
+    "zeek_assertions_log": "/root/xbits-engines/evidence/zeek-902-final-b1b7-assertions.log",
+    "zeek_assertions_log_sha256": "416110b536fb9ef9e9f91cc0aaae00bfeb9613e31c2f6044e2fb72f081e71d7e",
+    "ndpi_build_log": "/root/xbits-engines/evidence/ndpi-600-final-b1b7-build.log",
+    "ndpi_build_log_sha256": "eb1cd0748a14f806c377fb0fb04e387ce1e79fcc7f12f4dd3b8cf355a7a99c54",
+    "ndpi_assertions_log": "/root/xbits-engines/evidence/ndpi-600-final-b1b7-assertions.log",
+    "ndpi_assertions_log_sha256": "a0c5634064d86187c95f01c2ae84abc8865b68af36adde35de282f4556b8d59a"
+  },
+  "b1_feasibility": {
+    "pure_script_possible": false,
+    "conclusion": "Zeek 9.0.2 script events expose only parsed mime_header_list and no raw wire header bytes; byte-for-byte fidelity requires plugin-level extraction. Implemented in Xbits::LogWriter RawHttpTap (TCP stream reassembly + HTTP header block framing) emitting exact bytes on stream=raw; gateway carries raw_base64.",
+    "implementation_boundary": "Cleartext HTTP/1.x TCP only (no TLS/HTTP2); standard request/response body framing (Content-Length/chunked/HEAD/CONNECT/status no-body) for pipelined next-header detection; non-HTTP TCP is ignored; no header is fabricated for incomplete/truncated blocks."
+  },
+  "unverified_items": [
+    "No production deployment on 196.44/nss in this task; no real 1Gbps soak/performance run.",
+    "Kafka TLS/SASL/ACL production path not exercised; local plaintext Kafka broker used for E2E envelope inspection.",
+    "Plugin raw HTTP extraction is cleartext HTTP/1.x TCP only (no TLS/HTTP2); non-HTTP TCP is ignored and incomplete header blocks are not emitted.",
+    "PR was rebased onto origin/main 1f45778 (#56 gateway + #57 D1 Z8 nDPI fields) to resolve the post-branch overlap; D1 field/33-vector behavior is preserved while B5 semantics/identity fields were added on top. Gateway E2E evidence still uses the prebuilt main d9f00b25 artifact run 49558327448 as required.",
+    "AC-K-28 and pre-existing PR #50 QA note items outside B1–B7 remain out of scope."
+  ]
+}

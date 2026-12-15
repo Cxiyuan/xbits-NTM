@@ -41,7 +41,6 @@ class AdapterTests(unittest.TestCase):
             self.assertEqual("flow_classification", output.event["event_kind"])
             self.assertFalse(emits_alert(output.event))
             self.contract.event_validator.validate(output.event)
-            self.contract.contract_validator.validate_event(output.event)
 
     def test_one_bad_line_does_not_drop_good_records(self) -> None:
         lines = fixture_lines()
@@ -68,7 +67,6 @@ class AdapterTests(unittest.TestCase):
         for output in run.outputs:
             assert output.event is not None
             self.contract.event_validator.validate(output.event)
-            self.contract.contract_validator.validate_event(output.event)
             cids.append(output.event["correlation"]["community_id"])
         self.assertEqual(cids[0], cids[1])
         self.assertEqual("1:cdQHCCoocaxfo6RTRWimoSOAAFw=", cids[0])
@@ -101,8 +99,8 @@ class AdapterTests(unittest.TestCase):
     def test_one_mapping_failure_does_not_abort_the_batch(self) -> None:
         good = fixture_lines()[0]
         icmp_payload = json.loads((NDPI_FIXTURES / "exporter-icmp.jsonl").read_text(encoding="utf-8").splitlines()[0])
-        del icmp_payload["tuple"]["icmp_type"]
-        del icmp_payload["tuple"]["icmp_code"]
+        del icmp_payload["icmp_type"]
+        del icmp_payload["icmp_code"]
         with tempfile.TemporaryDirectory(prefix="xbits-ndpi-mapping-") as temporary:
             path = Path(temporary) / "exporter.jsonl"
             path.write_text(

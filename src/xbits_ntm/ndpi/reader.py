@@ -20,12 +20,14 @@ class ReadFailure:
     message: str
     raw_sha256: str | None = None
     stage: str = "read"
+    reason_code: str = "R_MALFORMED_RECORD"
 
     def to_mapping(self) -> dict[str, Any]:
         return {
             "line_number": self.line_number,
             "byte_offset": self.byte_offset,
             "error_code": self.error_code,
+            "reason_code": self.reason_code,
             "message": self.message,
             "raw_sha256": self.raw_sha256,
             "stage": self.stage,
@@ -64,7 +66,13 @@ def read_exporter(path: Path | str, *, strict: bool = False) -> NdpiReadResult:
             current_offset = byte_offset
             byte_offset += len(raw_line)
             if not line:
-                failure = ReadFailure(line_count, current_offset, "E_RAW_DECODE", "blank exporter line")
+                failure = ReadFailure(
+                    line_count,
+                    current_offset,
+                    "E_RAW_DECODE",
+                    "blank exporter line",
+                    raw_sha256,
+                )
                 failures.append(failure)
                 if strict:
                     raise NdpiAdapterError("E_RAW_DECODE", f"line {line_count}: blank exporter line")
@@ -105,7 +113,15 @@ def read_exporter(path: Path | str, *, strict: bool = False) -> NdpiReadResult:
                     raw_sha256=raw_sha256,
                 )
             except NdpiAdapterError as exc:
-                failure = ReadFailure(line_count, current_offset, exc.code, exc.message, raw_sha256)
+                reason = "R_FIELD_ENUM_UNKNOWN" if exc.code == "E_FIELD_ENUM_UNKNOWN" else "R_MALFORMED_RECORD"
+                failure = ReadFailure(
+                    line_count,
+                    current_offset,
+                    exc.code,
+                    exc.message,
+                    raw_sha256,
+                    reason_code=reason,
+                )
                 failures.append(failure)
                 if strict:
                     raise

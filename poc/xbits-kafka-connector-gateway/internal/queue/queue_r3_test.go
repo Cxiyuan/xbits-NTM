@@ -10,7 +10,7 @@ import (
 func TestR3QueueDefaultsAndPriorityThresholds(t *testing.T) {
 	r3 := os.Getenv("XBITS_R3_PACKAGE")
 	if r3 == "" {
-		r3 = "/root/xbits-NTM/local-docs/research/item105-v0.7-dataplane-batch1-review-r3"
+		r3 = "/root/xbits-NTM/local-docs/research/item105-v0.7-impl-acceptance-pack-v1"
 	}
 	data, err := os.ReadFile(filepath.Join(r3, "gateway-routing-v0.7.json"))
 	if err != nil {

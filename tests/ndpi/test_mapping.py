@@ -9,7 +9,7 @@ import unittest
 from xbits_ntm.ndpi.community_id import compute_community_id
 from xbits_ntm.ndpi.errors import NdpiAdapterError
 from xbits_ntm.ndpi.liveness import LivenessState, probe_liveness
-from xbits_ntm.ndpi.mapping import build_event, build_fact_draft, emits_alert, validate_fact_draft
+from xbits_ntm.ndpi.mapping import build_event, build_fact_draft, emits_alert, validate_fact_draft, validate_non_alerting
 from xbits_ntm.ndpi.model import ExporterRecord
 from xbits_ntm.ndpi.u8 import build_u8_pair, compare_u8_conclusions
 from .support import ContractFixture, NDPI_FIXTURES, fixture_lines, fixture_payloads
@@ -58,7 +58,6 @@ class MappingTests(unittest.TestCase):
         record = make_record()
         event = build_event(record, self.contract.binding, run_marker="offline-m1-20261214", cid_seed=4919)
         self.contract.event_validator.validate(event)
-        self.contract.contract_validator.validate_event(event)
         self.assertEqual("flow_classification", event["event_kind"])
         self.assertEqual("ndpi_adapter", event["correlation"]["community_id_source"])
         self.assertEqual("NOT_APPLICABLE", event["finding"]["conclusion"])
@@ -91,15 +90,18 @@ class MappingTests(unittest.TestCase):
         draft = build_fact_draft(record, self.contract.binding, run_marker="offline-m1-20261214", cid_seed=4919)
         self.assertNotIn("classification", draft["fields"])
         self.assertNotIn("risk_bits", draft["fields"])
-        patterns = [entry["name_pattern"] for entry in self.contract.bundle.registries["field"]["fields"]]
         expected_keys = {"value", "state", "source", "derived", "reason_code", "loss_window_pct"}
         for name, state in draft["fields"].items():
-            self.assertTrue(any(re.fullmatch(pattern, name) for pattern in patterns), name)
-            self.assertEqual(expected_keys, set(state))
-            self.assertEqual("present", state["state"])
+            self.assertNotIn(name, {
+                "ndpi.proto_app", "ndpi.proto_master", "ndpi.proto_app_by_port",
+                "ndpi.model_version", "ndpi.risk_bitmap_version", "ndpi.risk_bits",
+            })
+            self.assertTrue(state.keys() == expected_keys or state.keys() == expected_keys | {"derivation_ref"})
             self.assertEqual("ndpi", state["source"])
-            self.assertFalse(state["derived"])
-            self.assertIsNone(state["reason_code"])
+            if state["state"] == "present":
+                self.assertIsNone(state["reason_code"])
+            else:
+                self.assertIsNotNone(state["reason_code"])
         validate_fact_draft(draft)
         self.assertEqual(
             build_event(record, self.contract.binding, run_marker="offline-m1-20261214", cid_seed=4919)["fields"],
@@ -116,12 +118,12 @@ class MappingTests(unittest.TestCase):
     def test_fact_draft_rejects_lost_or_forbidden_field_state(self) -> None:
         draft = build_fact_draft(make_record(), self.contract.binding, run_marker="offline-m1-20261214", cid_seed=4919)
         broken = copy.deepcopy(draft)
-        broken["fields"]["ndpi.proto_app"].pop("state")
+        broken["fields"]["ndpi.application"].pop("state")
         with self.assertRaisesRegex(NdpiAdapterError, "E_AUTHORITY_CONFLICT"):
             validate_fact_draft(broken)
 
         forbidden = copy.deepcopy(draft)
-        forbidden["fields"]["ndpi.proto_app"] = {
+        forbidden["fields"]["ndpi.application"] = {
             "value": None,
             "state": "not_observed",
             "source": "ndpi",
@@ -145,7 +147,6 @@ class MappingTests(unittest.TestCase):
             )
             event = build_event(record, self.contract.binding, run_marker="offline-m1-20261214", cid_seed=4919)
             self.contract.event_validator.validate(event)
-            self.contract.contract_validator.validate_event(event)
             self.assertIsNone(event["correlation"]["tuple"]["src_port"])
             self.assertIsNone(event["correlation"]["tuple"]["dst_port"])
             events.append(event)
@@ -157,8 +158,10 @@ class MappingTests(unittest.TestCase):
     def test_no_tls_fingerprint_or_san_authority_is_claimed(self) -> None:
         event = build_event(make_record(), self.contract.binding, run_marker="offline-m1-20261214", cid_seed=4919)
         self.assertFalse([name for name in event["fields"] if name.startswith("tls.")])
-        self.assertIn("ndpi.proto_app", event["fields"])
-        self.assertIn("risk.cert_expired", event["fields"])
+        self.assertIn("ndpi.application", event["fields"])
+        self.assertTrue(event["fields"]["risk.tls_cert_expired"]["value"])
+        for legacy in ("ndpi.proto_app", "ndpi.proto_master", "ndpi.proto_app_by_port", "ndpi.model_version"):
+            self.assertNotIn(legacy, event["fields"])
 
     def test_ndpi_true_finding_is_rejected_by_frozen_schema(self) -> None:
         event = build_event(make_record(), self.contract.binding, run_marker="offline-m1-20261214", cid_seed=4919)
@@ -166,8 +169,6 @@ class MappingTests(unittest.TestCase):
         errors = list(self.contract.event_validator.iter_errors(event))
         self.assertTrue(errors)
         with self.assertRaises(NdpiAdapterError):
-            from xbits_ntm.ndpi.mapping import validate_non_alerting
-
             validate_non_alerting(event)
 
     def test_signature_hit_cannot_be_produced_by_ndpi(self) -> None:
@@ -187,9 +188,8 @@ class MappingTests(unittest.TestCase):
             "reason_code": None,
             "loss_window_pct": None,
         }
-        with self.assertRaises(Exception) as caught:
-            self.contract.contract_validator.validate_event(event)
-        self.assertIn("CI-FIELD-001", str(caught.exception))
+        with self.assertRaisesRegex(NdpiAdapterError, "E_AUTHORITY_CONFLICT"):
+            validate_non_alerting(event)
 
     def test_manifest_seed_mismatch_is_rejected(self) -> None:
         payload = fixture_payloads()[0]

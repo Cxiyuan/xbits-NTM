@@ -1,7 +1,11 @@
 #include "Plugin.h"
 
+#include <memory>
+
+#include "RawHttpTap.h"
 #include "XbitsLogWriter.h"
 #include "zeek/logging/Component.h"
+#include "zeek/packet_analysis/protocol/ip/SessionAdapter.h"
 
 namespace xbits::plugin::LogWriter {
 Plugin plugin;
@@ -21,6 +25,22 @@ zeek::plugin::Configuration Plugin::Configure() {
     config.version.minor = 1;
     config.version.patch = 0;
     return config;
+}
+
+void Plugin::InitPreScript() {
+    EnableHook(zeek::plugin::HOOK_SETUP_ANALYZER_TREE);
+    zeek::plugin::Plugin::InitPreScript();
+}
+
+void Plugin::HookSetupAnalyzerTree(zeek::Connection* conn) {
+    if (conn == nullptr || conn->ConnTransport() != TRANSPORT_TCP) {
+        return;
+    }
+    auto* adapter = conn->GetSessionAdapter();
+    if (adapter == nullptr) {
+        return;
+    }
+    adapter->AddTapAnalyzer(std::make_unique<xbits::plugin::rawhttp::RawHttpTap>());
 }
 
 void Plugin::Done() {

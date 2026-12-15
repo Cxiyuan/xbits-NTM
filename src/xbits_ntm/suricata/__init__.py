@@ -1,7 +1,15 @@
 """Suricata adapter package (item 63 M1-03A)."""
 
 from .adapter import SuricataAdapter, SuricataRunContext
-from .config import parse_suricata_config_text, verify_suricata_config, verify_suricata_config_file
+from .config import (
+    SURICATA_EVE_CONFIG_KEY_MAP,
+    SURICATA_EVE_DEPRECATED_CONFIG_KEYS,
+    SURICATA_EVE_NON_ALERT_TYPES,
+    parse_suricata_config_text,
+    suricata_eve_config_keys,
+    verify_suricata_config,
+    verify_suricata_config_file,
+)
 from .contract import ContractIdentity, contract_identity_from_bytes, load_contract_identity
 from .errors import (
     ConfigVerificationError,
@@ -59,6 +67,9 @@ __all__ = [
     "RuleIdentityError",
     "RuleIdentityIndex",
     "RuleLoadReport",
+    "SURICATA_EVE_CONFIG_KEY_MAP",
+    "SURICATA_EVE_DEPRECATED_CONFIG_KEYS",
+    "SURICATA_EVE_NON_ALERT_TYPES",
     "SignatureHit",
     "StatsReadResult",
     "StatsSnapshot",
@@ -84,6 +95,7 @@ __all__ = [
     "read_stats",
     "resolve_rule_availability",
     "split_rule_options",
+    "suricata_eve_config_keys",
     "utc_microseconds",
     "verify_suricata_config",
     "verify_suricata_config_file",
