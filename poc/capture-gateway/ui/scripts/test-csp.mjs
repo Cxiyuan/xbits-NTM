@@ -590,13 +590,14 @@ function feedRestartPayload(feedId) {
   };
 }
 
-function errorEnvelopePayload(code, message) {
+function errorEnvelopePayload(code, message, extra = {}) {
   return {
     error: {
       code,
       message,
       request_id: 'csp-req-0001',
       timestamp: '2026-12-14T10:00:00Z',
+      ...extra,
     },
   };
 }
@@ -705,6 +706,11 @@ function resolveDistPath(distDir, urlPath) {
 
 let filterPutAttempts = 0;
 let recordingPostAttempts = 0;
+const INVALID_COMPONENT_SENTINEL = 'invalid-component-'.padEnd(64, 'x');
+let invalidComponentAttempts = 0;
+let stopRequests = 0;
+let lastStopHeaders = null;
+const stoppedRecordings = new Map();
 
 async function startServer(distDir) {
   const server = createServer(async (request, response) => {
@@ -765,14 +771,27 @@ async function startServer(distDir) {
       return;
     }
     if (request.method === 'PUT' && /^\/v1\/filters\/[^/]+$/.test(requestUrl.pathname)) {
-      // First save exercises the inline Arco Alert on 422; the second succeeds
-      // so Message + Drawer close are also exercised under the strict CSP.
+      // First save exercises the inline Arco Alert on 422 without details; the
+      // second fails with structured rule details to focus/mark the field; the
+      // third succeeds so Message + Drawer close are also exercised under CSP.
       filterPutAttempts += 1;
       if (filterPutAttempts === 1) {
         send(
           response,
           422,
           JSON.stringify(errorEnvelopePayload('invalid_filter', 'rule 1 rejected')),
+          'application/json; charset=utf-8',
+        );
+      } else if (filterPutAttempts === 2) {
+        send(
+          response,
+          422,
+          JSON.stringify(
+            errorEnvelopePayload('invalid_filter', 'rule 1 src_cidrs rejected', {
+              request_id: 'csp-filter-details',
+              details: { rule_index: 0, field: 'src_cidrs' },
+            }),
+          ),
           'application/json; charset=utf-8',
         );
       } else {
@@ -787,16 +806,34 @@ async function startServer(distDir) {
       return;
     }
     if (request.method === 'GET' && requestUrl.pathname === '/v1/logs') {
-      send(
-        response,
-        200,
-        JSON.stringify(logsPayload(requestUrl.searchParams)),
-        'application/json; charset=utf-8',
-      );
+      const component = requestUrl.searchParams.get('component') ?? '';
+      if (component.length > 64 || component === INVALID_COMPONENT_SENTINEL) {
+        invalidComponentAttempts += 1;
+        send(
+          response,
+          400,
+          JSON.stringify(
+            errorEnvelopePayload('invalid_component', 'component exceeds 64 characters', {
+              request_id: 'csp-invalid-component',
+            }),
+          ),
+          'application/json; charset=utf-8',
+        );
+      } else {
+        send(
+          response,
+          200,
+          JSON.stringify(logsPayload(requestUrl.searchParams)),
+          'application/json; charset=utf-8',
+        );
+      }
       return;
     }
     if (request.method === 'GET' && requestUrl.pathname === '/v1/recordings') {
-      send(response, 200, JSON.stringify(recordingsPayload()), 'application/json; charset=utf-8');
+      const items = recordingsPayload().items.map(
+        (item) => stoppedRecordings.get(item.id) ?? item,
+      );
+      send(response, 200, JSON.stringify({ items }), 'application/json; charset=utf-8');
       return;
     }
     if (request.method === 'POST' && requestUrl.pathname === '/v1/recordings') {
@@ -828,11 +865,42 @@ async function startServer(distDir) {
       return;
     }
     if (
+      request.method === 'POST' &&
+      /^\/v1\/recordings\/[^/]+\/stop$/.test(requestUrl.pathname)
+    ) {
+      request.resume();
+      stopRequests += 1;
+      lastStopHeaders = { ...request.headers };
+      const recordingId = decodeURIComponent(requestUrl.pathname.split('/')[3] ?? '');
+      const base = recordingsPayload().items.find((entry) => entry.id === recordingId);
+      if (base === undefined) {
+        send(
+          response,
+          404,
+          JSON.stringify(errorEnvelopePayload('NOT_FOUND', 'recording not found')),
+          'application/json; charset=utf-8',
+        );
+      } else {
+        const stopped = {
+          ...base,
+          state: 'COMPLETED',
+          revision: base.revision + 1,
+          updated_at: '2026-12-14T10:05:00Z',
+        };
+        delete stopped.error;
+        stoppedRecordings.set(recordingId, stopped);
+        send(response, 200, JSON.stringify(stopped), 'application/json; charset=utf-8');
+      }
+      return;
+    }
+    if (
       request.method === 'GET' &&
       /^\/v1\/recordings\/[^/]+$/.test(requestUrl.pathname)
     ) {
       const recordingId = decodeURIComponent(requestUrl.pathname.split('/')[3] ?? 'rec-05');
-      const item = recordingsPayload().items.find((entry) => entry.id === recordingId);
+      const item =
+        stoppedRecordings.get(recordingId) ??
+        recordingsPayload().items.find((entry) => entry.id === recordingId);
       if (item === undefined) {
         send(
           response,
@@ -2585,6 +2653,33 @@ async function exerciseFilterEditor(page, interactionViolations) {
   interactionViolations.push(...state.violations);
 
   await clickInDrawer('[data-testid="filter-save"]');
+  await page.waitForFunction(
+    () => {
+      const banner = document.querySelector('[data-testid="filter-write-error"]');
+      if (!(banner instanceof HTMLElement) || !(banner.textContent ?? '').includes('csp-filter-details')) {
+        return false;
+      }
+      const wrapper = document.querySelector(
+        '[data-testid="filter-rule-field-src-cidrs-0"]',
+      );
+      if (!(wrapper instanceof HTMLElement)) {
+        return false;
+      }
+      const active = document.activeElement;
+      return (
+        wrapper.getAttribute('data-validation-error') === 'true' &&
+        wrapper.classList.contains('filter-rule-field--invalid') &&
+        active !== null &&
+        wrapper.contains(active)
+      );
+    },
+    { timeout: 15_000 },
+  );
+  state = await assertNoRuntimeStyles(page, 'Filter 422 details field focused');
+  interactionViolations.push(...state.violations);
+  pass('Filter 422 details focuses, marks and shows the located rule field');
+
+  await clickInDrawer('[data-testid="filter-save"]');
   await waitForNotice(page, '已应用');
   state = await assertNoRuntimeStyles(page, 'Filter save Message open');
   interactionViolations.push(...state.violations);
@@ -2663,6 +2758,50 @@ async function exerciseLogsToolbar(page, interactionViolations) {
     { timeout: 15_000 },
   );
   state = await assertNoRuntimeStyles(page, 'Logs component filter');
+  interactionViolations.push(...state.violations);
+
+  // The real input caps typing at 64 characters, so the test server rejects a
+  // 64-character sentinel component to exercise the terminal 400
+  // invalid_component validation path under CSP.
+  await component.click();
+  await page.keyboard.down('Control');
+  await page.keyboard.press('KeyA');
+  await page.keyboard.up('Control');
+  await page.keyboard.press('Backspace');
+  await page.keyboard.type(INVALID_COMPONENT_SENTINEL);
+  await page.waitForSelector('[data-testid="logs-validation-error"]', {
+    visible: true,
+    timeout: 15_000,
+  });
+  const validation = await page.evaluate(() => {
+    const banner = document.querySelector('[data-testid="logs-validation-error"]');
+    return {
+      text: banner instanceof HTMLElement ? banner.textContent ?? '' : '',
+      rows: document.querySelectorAll('.arco-table-virtualized [data-testid="dt-row"]').length,
+      empty: document.querySelector('[data-testid="data-table-empty"]')?.textContent ?? '',
+      queryError: document.querySelector('.query-error') !== null,
+      staleText: document.body.textContent?.includes('数据过期') ?? false,
+    };
+  });
+  if (
+    !validation.text.includes('invalid_component') ||
+    !validation.text.includes('csp-invalid-component') ||
+    validation.rows !== 0 ||
+    validation.empty !== '—' ||
+    validation.queryError ||
+    validation.staleText
+  ) {
+    fail(`Logs invalid_component validation state drifted: ${JSON.stringify(validation)}`);
+  } else {
+    pass('Logs 400 invalid_component shows validation banner without fake rows or stale/query error');
+  }
+  await new Promise((resolve) => setTimeout(resolve, 350));
+  if (invalidComponentAttempts !== 1) {
+    fail(`Logs invalid_component retried automatically (${invalidComponentAttempts} requests)`);
+  } else {
+    pass('Logs invalid_component did not retry automatically');
+  }
+  state = await assertNoRuntimeStyles(page, 'Logs invalid_component validation');
   interactionViolations.push(...state.violations);
 }
 
@@ -2883,6 +3022,94 @@ async function exerciseRecordingFlows(page, interactionViolations) {
     { timeout: 15_000 },
   );
   state = await assertNoRuntimeStyles(page, 'Recording detail Drawer closed');
+  interactionViolations.push(...state.violations);
+
+  // Open a non-terminal recording and stop it through the real UI.
+  await page.waitForSelector('[data-testid="recording-detail-rec-01"]', {
+    visible: true,
+    timeout: 15_000,
+  });
+  await page.click('[data-testid="recording-detail-rec-01"]');
+  await page.waitForFunction(
+    () => {
+      const element = document.querySelector('[data-testid="recording-detail-id"]');
+      return element !== null && (element.textContent ?? '').includes('rec-01');
+    },
+    { timeout: 15_000 },
+  );
+  await page.waitForSelector('[data-testid="recording-stop-submit"]', {
+    visible: true,
+    timeout: 15_000,
+  });
+  await page.waitForFunction(
+    () => {
+      const drawer = document.querySelector('.arco-drawer');
+      if (!(drawer instanceof HTMLElement)) {
+        return false;
+      }
+      const rect = drawer.getBoundingClientRect();
+      return (
+        Math.abs(rect.width - 720) <= 1 &&
+        Math.abs(rect.right - window.innerWidth) <= 1
+      );
+    },
+    { timeout: 15_000 },
+  );
+  const stopText = await page.$eval(
+    '[data-testid="recording-stop-submit"]',
+    (element) => (element.textContent ?? '').trim(),
+  );
+  if (stopText !== '停止录制') {
+    fail(`Recording stop button label is ${stopText}, expected 停止录制`);
+  } else {
+    pass('Recording detail shows 停止录制 for a non-terminal recording');
+  }
+  await clickInDrawer('[data-testid="recording-stop-submit"]');
+  await waitForNotice(page, '已停止录制');
+  await page.waitForFunction(
+    () => {
+      const stateBadge = document.querySelector(
+        '[data-testid="recording-detail-state"] .state-badge',
+      );
+      return (
+        stateBadge instanceof HTMLElement &&
+        stateBadge.getAttribute('data-state') === 'COMPLETED' &&
+        document.querySelector('[data-testid="recording-stop-submit"]') === null
+      );
+    },
+    { timeout: 15_000 },
+  );
+  if (
+    stopRequests !== 1 ||
+    lastStopHeaders === null ||
+    typeof lastStopHeaders['idempotency-key'] !== 'string' ||
+    lastStopHeaders['idempotency-key'].length === 0 ||
+    typeof lastStopHeaders['x-csrf-token'] !== 'string' ||
+    lastStopHeaders['x-csrf-token'].length === 0 ||
+    lastStopHeaders['if-match'] !== undefined
+  ) {
+    fail(
+      `Recording stop request headers drifted: requests=${stopRequests}, ` +
+        `headers=${JSON.stringify(lastStopHeaders)}`,
+    );
+  } else {
+    pass('Recording stop uses POST /stop with Idempotency-Key and CSRF, without If-Match');
+  }
+  state = await assertNoRuntimeStyles(page, 'Recording stop completed');
+  interactionViolations.push(...state.violations);
+  await page.waitForFunction(
+    () =>
+      ![...document.querySelectorAll('[role="alert"]')].some((element) =>
+        (element.textContent ?? '').includes('已停止录制'),
+      ),
+    { timeout: 15_000 },
+  );
+  await clickInDrawer('[data-testid="recording-detail-close"]');
+  await page.waitForFunction(
+    () => document.querySelector('[data-testid="recording-detail-content"]') === null,
+    { timeout: 15_000 },
+  );
+  state = await assertNoRuntimeStyles(page, 'Stopped recording detail Drawer closed');
   interactionViolations.push(...state.violations);
 }
 

@@ -17,9 +17,9 @@ import {
  * and the Artifact-Ticket request header; it is never written to the URL, DOM,
  * console, persistent storage, or error messages.
  *
- * CONTRACT_PENDING: current gateways may omit `upload`/artifact contract fields
- * on RecordingStatus; download availability is still gated by the caller on
- * artifact.available === true && manifest.complete === true.
+ * Availability is gated by the caller on artifact.available === true &&
+ * manifest.complete === true; the 0.3.x gateway omits `upload` and has no
+ * upload/segment endpoints.
  */
 
 function downloadErrorInfo(
@@ -94,6 +94,7 @@ async function parseResponseError(
       code: envelope.code,
       message: redactSecret(envelope.message, secret),
       requestId: envelope.requestId,
+      ...(envelope.details === undefined ? {} : { details: envelope.details }),
     });
   }
   const fallback = apiErrorFromResponse(
@@ -106,6 +107,7 @@ async function parseResponseError(
     code: redactSecret(fallback.code, secret),
     message: redactSecret(fallback.message, secret),
     requestId: fallback.requestId,
+    ...(fallback.details === undefined ? {} : { details: fallback.details }),
   });
 }
 

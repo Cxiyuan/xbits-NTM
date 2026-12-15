@@ -3,8 +3,11 @@ import { useState } from 'react';
 import { DataTable, type DataTableColumn } from '../components/DataTable';
 import { PageLayout, PageSection } from '../components/PageLayout';
 import { QueryStatus } from '../components/QueryStatus';
+import { WriteErrorBanner } from '../components/WriteErrorBanner';
+import { isInvalidComponentError, type ApiError } from '../api/errors';
 import { useDiagnosticLogs } from '../api/queries';
 import type { LogEntry } from '../api/types';
+import type { WriteErrorInfo } from '../api/write';
 import { UNKNOWN_LABEL, formatTimestamp } from '../format';
 
 export const LOG_SEVERITIES = ['DEBUG', 'INFO', 'WARN', 'ERROR', 'CRITICAL'] as const;
@@ -152,6 +155,21 @@ const LIMIT_OPTIONS = ['50', '100', '200', '500'].map((value) => ({
   label: value,
 }));
 
+function logsValidationInfo(error: ApiError): WriteErrorInfo {
+  return {
+    kind: 'validation',
+    title: '查询参数无效',
+    code: error.code,
+    message: error.message,
+    rawMessage: error.message,
+    requestId: error.requestId,
+    status: error.status,
+    retryableSameKey: false,
+    refresh: false,
+    neutral: false,
+  };
+}
+
 export function LogsPage() {
   const [severity, setSeverity] = useState<string>('ALL');
   const [component, setComponent] = useState('');
@@ -163,13 +181,30 @@ export function LogsPage() {
     limit,
   });
   const items = logs.items;
-  const showTableError = logs.error !== null && items.length === 0 && !logs.isLoading;
+  const validationError = isInvalidComponentError(logs.error)
+    ? logs.error
+    : null;
+  const showTableError =
+    validationError === null &&
+    logs.error !== null &&
+    items.length === 0 &&
+    !logs.isLoading;
 
   return (
     <PageLayout title="诊断日志">
-      <QueryStatus query={logs} showError={items.length === 0} />
+      <QueryStatus
+        query={logs}
+        showError={validationError === null && items.length === 0}
+      />
 
       <PageSection title="日志">
+        {validationError === null ? null : (
+          <WriteErrorBanner
+            info={logsValidationInfo(validationError)}
+            feature="诊断日志"
+            testId="logs-validation-error"
+          />
+        )}
         <div className="logs-toolbar" data-testid="logs-toolbar">
           <div className="logs-toolbar__field">
             <span className="logs-toolbar__label">severity</span>
@@ -212,7 +247,7 @@ export function LogsPage() {
           data={items}
           loading={logs.isLoading}
           error={showTableError ? logs.error : null}
-          empty="暂无日志"
+          empty={validationError === null ? '暂无日志' : '—'}
           virtualized
           scroll={LOG_TABLE_SCROLL}
         />

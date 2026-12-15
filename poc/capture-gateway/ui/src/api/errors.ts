@@ -3,11 +3,18 @@
  * 409/422/501/503) is mapped onto the same shape so components never branch on
  * a raw Response.
  */
+/** Structured filter semantic-422 locator from the 0.3.5 ErrorEnvelope. */
+export interface ValidationDetails {
+  readonly rule_index: number;
+  readonly field: string;
+}
+
 export interface ApiErrorInit {
   readonly status: number;
   readonly code: string;
   readonly message: string;
   readonly requestId: string | null;
+  readonly details?: ValidationDetails;
 }
 
 export const UNEXPECTED_RESPONSE_CODE = 'UNEXPECTED_RESPONSE';
@@ -17,6 +24,8 @@ export class ApiError extends Error {
   readonly status: number;
   readonly code: string;
   readonly requestId: string | null;
+  /** Present only when the envelope carried a valid structured locator. */
+  declare readonly details?: ValidationDetails;
 
   constructor(init: ApiErrorInit) {
     super(init.message);
@@ -24,6 +33,10 @@ export class ApiError extends Error {
     this.status = init.status;
     this.code = init.code;
     this.requestId = init.requestId;
+    const details = parseValidationDetails(init.details);
+    if (details !== undefined) {
+      this.details = details;
+    }
   }
 
   get isUnauthorized(): boolean {
@@ -40,6 +53,7 @@ interface ErrorEnvelopeShape {
     code?: unknown;
     message?: unknown;
     request_id?: unknown;
+    details?: unknown;
   };
 }
 
@@ -47,11 +61,35 @@ function nonEmptyString(value: unknown): string | null {
   return typeof value === 'string' && value.length > 0 ? value : null;
 }
 
+/**
+ * Validate the optional semantic-validation locator. Anything other than a
+ * non-negative integer rule_index plus a non-empty field is dropped; the UI
+ * never infers a locator from the human-readable message.
+ */
+export function parseValidationDetails(value: unknown): ValidationDetails | undefined {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    return undefined;
+  }
+  const candidate = value as { readonly rule_index?: unknown; readonly field?: unknown };
+  const { rule_index: ruleIndex, field } = candidate;
+  if (
+    typeof ruleIndex !== 'number' ||
+    !Number.isSafeInteger(ruleIndex) ||
+    ruleIndex < 0 ||
+    typeof field !== 'string' ||
+    field.trim() === ''
+  ) {
+    return undefined;
+  }
+  return { rule_index: ruleIndex, field };
+}
+
 /** Parse the contract `ErrorEnvelope` (`{error: {code, message, request_id, ...}}`). */
 export function parseErrorEnvelope(payload: unknown): {
   code: string;
   message: string;
   requestId: string | null;
+  details?: ValidationDetails;
 } | null {
   if (typeof payload !== 'object' || payload === null) {
     return null;
@@ -65,7 +103,13 @@ export function parseErrorEnvelope(payload: unknown): {
   if (code === null || message === null) {
     return null;
   }
-  return { code, message, requestId: nonEmptyString(envelope.request_id) };
+  const details = parseValidationDetails(envelope.details);
+  return {
+    code,
+    message,
+    requestId: nonEmptyString(envelope.request_id),
+    ...(details === undefined ? {} : { details }),
+  };
 }
 
 export function apiErrorFromResponse(
@@ -75,7 +119,14 @@ export function apiErrorFromResponse(
 ): ApiError {
   const envelope = parseErrorEnvelope(payload);
   if (envelope !== null) {
-    return new ApiError({ status, ...envelope });
+    const { details, ...rest } = envelope;
+    const locator =
+      status === 422 && envelope.code === 'invalid_filter' ? details : undefined;
+    return new ApiError({
+      status,
+      ...rest,
+      ...(locator === undefined ? {} : { details: locator }),
+    });
   }
   return new ApiError({
     status,
@@ -88,4 +139,13 @@ export function apiErrorFromResponse(
 export function networkApiError(cause: unknown): ApiError {
   const message = cause instanceof Error && cause.message.length > 0 ? cause.message : '网络请求失败';
   return new ApiError({ status: 0, code: NETWORK_ERROR_CODE, message, requestId: null });
+}
+
+/** `/v1/logs?component=` over 64 characters is a terminal 400 validation error. */
+export function isInvalidComponentError(error: unknown): error is ApiError {
+  return (
+    error instanceof ApiError &&
+    error.status === 400 &&
+    error.code === 'invalid_component'
+  );
 }

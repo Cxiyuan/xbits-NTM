@@ -379,6 +379,24 @@ function filterWriteError(
   });
 }
 
+function filterWriteErrorWithDetails(
+  status: number,
+  code: string,
+  message: string,
+  requestId: string,
+  details: { readonly rule_index: number; readonly field: string },
+): Response {
+  return jsonResponse(status, {
+    error: {
+      code,
+      message,
+      request_id: requestId,
+      timestamp: '2026-12-14T10:00:00Z',
+      details,
+    },
+  });
+}
+
 function filterDetailGetCalls(filterId: string) {
   const path = `/v1/filters/${encodeURIComponent(filterId)}`;
   return vi
@@ -739,6 +757,186 @@ describe('FiltersPage P-3 editor', () => {
     expect(screen.getByTestId('filter-rules')).toHaveFocus();
     expect(within(banner).queryByRole('button', { name: /重\s*试/ })).not.toBeInTheDocument();
     expect(filterPutCalls(filterId)).toHaveLength(1);
+  });
+
+  it('locates, focuses, scrolls and marks every editable rule field from 422 details for rule_index 0 and non-zero', async () => {
+    const filterId = 'filter-422-details';
+    const detail = filterDetailFixture({ id: filterId, desired_revision: 3 });
+    const cases = [
+      [0, 'protocols', 'filter-rule-protocols-0', 'filter-rule-field-protocols-0'],
+      [0, 'src_cidrs', 'filter-rule-src-cidrs-0', 'filter-rule-field-src-cidrs-0'],
+      [0, 'dst_cidrs', 'filter-rule-dst-cidrs-0', 'filter-rule-field-dst-cidrs-0'],
+      [0, 'src_ports', 'filter-rule-src-ports-0', 'filter-rule-field-src-ports-0'],
+      [0, 'dst_ports', 'filter-rule-dst-ports-0', 'filter-rule-field-dst-ports-0'],
+      [0, 'direction', 'filter-rule-direction-0', 'filter-rule-field-direction-0'],
+      [0, 'any_endpoint', 'filter-rule-any-endpoint-0', 'filter-rule-field-any-endpoint-0'],
+      [1, 'src_cidrs', 'filter-rule-src-cidrs-1', 'filter-rule-field-src-cidrs-1'],
+      [1, 'direction', 'filter-rule-direction-1', 'filter-rule-field-direction-1'],
+    ] as const;
+    const scrolled: Element[] = [];
+    const originalScrollIntoView = HTMLElement.prototype.scrollIntoView;
+    Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', {
+      configurable: true,
+      value: function recordScroll(this: Element) {
+        scrolled.push(this);
+      },
+    });
+    try {
+      let putCalls = 0;
+      stubApi({
+        '/v1/filters': jsonResponse(
+          200,
+          filterListFixture([filterStatusFixture({ id: filterId })]),
+        ),
+        [`/v1/filters/${encodeURIComponent(filterId)}`]: jsonResponse(200, detail),
+        [`PUT /v1/filters/${encodeURIComponent(filterId)}`]: () => {
+          const entry = cases[putCalls];
+          putCalls += 1;
+          if (entry === undefined) {
+            throw new Error('unexpected extra PUT');
+          }
+          const [ruleIndex, field] = entry;
+          return filterWriteErrorWithDetails(
+            422,
+            'invalid_filter',
+            `rule ${ruleIndex} ${field} rejected`,
+            `req-details-${putCalls}`,
+            { rule_index: ruleIndex, field },
+          );
+        },
+      });
+      renderApp('/filters');
+      await openFilterDrawer(filterId);
+
+      for (const [ruleIndex, field, controlTestId, wrapperTestId] of cases) {
+        const before = putCalls;
+        fireEvent.click(screen.getByTestId('filter-save'));
+        await waitFor(() => expect(putCalls).toBe(before + 1));
+        const banner = await screen.findByTestId('filter-write-error');
+        await waitFor(() => {
+          expect(banner).toHaveTextContent(`req-details-${before + 1}`);
+        });
+        expect(banner).toHaveTextContent('invalid_filter');
+        expect(banner).toHaveTextContent(`rule ${ruleIndex} ${field} rejected`);
+
+        const wrapper = screen.getByTestId(wrapperTestId);
+        expect(wrapper).toHaveAttribute('data-field', field);
+        expect(wrapper).toHaveAttribute('data-validation-error', 'true');
+        expect(wrapper).toHaveClass('filter-rule-field--invalid');
+        expect(
+          document.querySelectorAll('.filter-rule-field--invalid'),
+        ).toHaveLength(1);
+
+        const control = screen.getByTestId(controlTestId);
+        expect(wrapper.contains(control)).toBe(true);
+        await waitFor(() => {
+          expect(wrapper.contains(document.activeElement)).toBe(true);
+          expect(document.activeElement).not.toBe(document.body);
+          expect(screen.getByTestId('filter-rules')).not.toHaveFocus();
+          expect(scrolled).toContain(wrapper);
+        });
+      }
+    } finally {
+      if (originalScrollIntoView === undefined) {
+        delete (HTMLElement.prototype as { scrollIntoView?: unknown })
+          .scrollIntoView;
+      } else {
+        Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', {
+          configurable: true,
+          value: originalScrollIntoView,
+        });
+      }
+    }
+  });
+
+  it('falls back to the generic 422 presentation for missing, out-of-range, unknown, and non-filter details without reading the message', async () => {
+    const filterId = 'filter-422-fallback';
+    const detail = filterDetailFixture({ id: filterId, desired_revision: 3 });
+    const cases: Array<{
+      readonly status: number;
+      readonly code: string;
+      readonly message: string;
+      readonly requestId: string;
+      readonly details?: { readonly rule_index: number; readonly field: string };
+    }> = [
+      {
+        status: 422,
+        code: 'invalid_filter',
+        message: 'rule 0 src_cidrs rejected',
+        requestId: 'req-fallback-missing',
+      },
+      {
+        status: 422,
+        code: 'invalid_filter',
+        message: 'rule 0 src_cidrs rejected',
+        requestId: 'req-fallback-range',
+        details: { rule_index: 5, field: 'src_cidrs' },
+      },
+      {
+        status: 422,
+        code: 'invalid_filter',
+        message: 'rule 0 src_cidrs rejected',
+        requestId: 'req-fallback-field',
+        details: { rule_index: 0, field: 'mystery_field' },
+      },
+      {
+        status: 422,
+        code: 'validation_failed',
+        message: 'rule 0 src_cidrs rejected',
+        requestId: 'req-fallback-nonfilter',
+        details: { rule_index: 0, field: 'src_cidrs' },
+      },
+    ];
+    let putCalls = 0;
+    stubApi({
+      '/v1/filters': jsonResponse(
+        200,
+        filterListFixture([filterStatusFixture({ id: filterId })]),
+      ),
+      [`/v1/filters/${encodeURIComponent(filterId)}`]: jsonResponse(200, detail),
+      [`PUT /v1/filters/${encodeURIComponent(filterId)}`]: () => {
+        const entry = cases[putCalls];
+        putCalls += 1;
+        if (entry === undefined) {
+          throw new Error('unexpected extra PUT');
+        }
+        return entry.details === undefined
+          ? filterWriteError(
+              entry.status,
+              entry.code,
+              entry.message,
+              entry.requestId,
+            )
+          : filterWriteErrorWithDetails(
+              entry.status,
+              entry.code,
+              entry.message,
+              entry.requestId,
+              entry.details,
+            );
+      },
+    });
+    renderApp('/filters');
+    await openFilterDrawer(filterId);
+    const srcInput = inputByTestId('filter-rule-src-cidrs-0');
+
+    for (const entry of cases) {
+      const before = putCalls;
+      fireEvent.click(screen.getByTestId('filter-save'));
+      await waitFor(() => expect(putCalls).toBe(before + 1));
+      const banner = await screen.findByTestId('filter-write-error');
+      await waitFor(() => {
+        expect(banner).toHaveTextContent(entry.requestId);
+      });
+      expect(banner).toHaveTextContent(entry.code);
+      expect(banner).toHaveTextContent(entry.message);
+      expect(
+        document.querySelectorAll('.filter-rule-field--invalid'),
+      ).toHaveLength(0);
+      expect(screen.getByTestId('filter-rules')).toHaveFocus();
+      expect(srcInput).not.toHaveFocus();
+      expect(document.activeElement).not.toBe(srcInput);
+    }
   });
 
   it('shows 409 conflict diff without overwriting, and 保留我的修改 keeps local input with a new If-Match and key', async () => {

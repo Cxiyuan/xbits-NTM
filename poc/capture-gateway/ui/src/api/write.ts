@@ -1,5 +1,9 @@
 import type { ApiClient, ApiRequestOptions } from './client';
-import { ApiError, NETWORK_ERROR_CODE } from './errors';
+import {
+  ApiError,
+  NETWORK_ERROR_CODE,
+  type ValidationDetails,
+} from './errors';
 
 /** Write request shape shared by the P-3 filter and P-5 feed flows. */
 export interface WriteRequest {
@@ -36,6 +40,8 @@ export interface WriteErrorInfo {
   readonly refresh: boolean;
   /** Capability gaps are neutral, not failures. */
   readonly neutral: boolean;
+  /** Valid filter semantic-422 locator; omitted for every other error. */
+  readonly details?: ValidationDetails;
 }
 
 let fallbackKeyCounter = 0;
@@ -199,6 +205,9 @@ export function mapWriteError(error: ApiError): WriteErrorInfo {
       retryableSameKey: false,
       refresh: false,
       neutral: false,
+      ...(error.details === undefined || code !== 'invalid_filter'
+        ? {}
+        : { details: error.details }),
     };
   }
   if (error.status === 404) {
