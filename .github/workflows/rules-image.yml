@@ -1,0 +1,330 @@
+name: Suricata rules image
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rules-image-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  ruleset-verify:
+    name: Build and verify ruleset
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12.8"
+          check-latest: false
+
+      - name: Run ruleset and rules manager tests
+        env:
+          PYTHONDONTWRITEBYTECODE: "1"
+        run: python3 -B -m unittest discover -s tests/suricata_rules -t . -v
+
+      - name: Fetch pinned ET Open source tarball
+        run: |
+          set -euo pipefail
+          python3 -B poc/suricata-rules/fetch_source.py \
+            --output "$RUNNER_TEMP/emerging.rules.tar.gz"
+
+      - name: Build deterministic threat-pool ruleset
+        run: |
+          set -euo pipefail
+          python3 -B poc/suricata-rules/build_ruleset.py \
+            --source-tarball "$RUNNER_TEMP/emerging.rules.tar.gz" \
+            --output-dir "$RUNNER_TEMP/ruleset"
+
+      - name: Validate Suricata rules include against built ruleset
+        run: |
+          set -euo pipefail
+          python3 -B poc/suricata-rules/validate_deploy.py \
+            --config poc/suricata-rules/deploy/suricata-rules.yaml \
+            --rules "$RUNNER_TEMP/ruleset/xbits.rules"
+
+      - name: Verify ruleset and package deterministic update archive
+        run: |
+          set -euo pipefail
+          python3 -B poc/suricata-rules/verify_ruleset.py \
+            --package-dir "$RUNNER_TEMP/ruleset" \
+            --source-tarball "$RUNNER_TEMP/emerging.rules.tar.gz"
+          python3 -B poc/suricata-rules/package_release.py \
+            --package-dir "$RUNNER_TEMP/ruleset" \
+            --output-dir "$RUNNER_TEMP/release" \
+            --source-tarball "$RUNNER_TEMP/emerging.rules.tar.gz"
+          (cd "$RUNNER_TEMP/release" && sha256sum -c SHA256SUMS)
+
+      - name: Upload verified ruleset release
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: suricata-ruleset-build-${{ github.sha }}
+          path: ${{ runner.temp }}/release/
+          if-no-files-found: error
+          retention-days: 14
+
+  image-build:
+    name: Build rules OCI image
+    needs: ruleset-verify
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+          fetch-depth: 1
+
+      - name: Download verified ruleset release
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: suricata-ruleset-build-${{ github.sha }}
+          path: ${{ runner.temp }}/release
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@4d04d5d9486b7bd6fa91e7baf45bbb4f8b9deedd # v4.0.0
+
+      - name: Assemble and re-verify rules image context
+        run: |
+          set -euo pipefail
+          release="$RUNNER_TEMP/release"
+          (cd "$release" && sha256sum -c SHA256SUMS)
+          context="$RUNNER_TEMP/rules-image-context"
+          rm -rf "$context"
+          mkdir -p "$context/runtime" "$context/ruleset"
+          cp \
+            poc/suricata-rules/rulesctl.py \
+            poc/suricata-rules/rules_manager.py \
+            poc/suricata-rules/ruleset_common.py \
+            poc/suricata-rules/ruleset_builder.py \
+            poc/suricata-rules/ruleset_verifier.py \
+            poc/suricata-rules/verify_ruleset.py \
+            poc/suricata-rules/source-baseline.json \
+            poc/suricata-rules/exclusion-policy-v1.json \
+            poc/suricata-rules/event-types.zh.json \
+            "$context/runtime/"
+          tar -xzf "$release/xbits-suricata-ruleset.tar.gz" -C "$context/ruleset"
+          python3 -B poc/suricata-rules/verify_ruleset.py \
+            --package-dir "$context/ruleset"
+          python3 -B - "$release/release-manifest.json" >> "$GITHUB_ENV" <<'PY'
+          import json
+          import hashlib
+          import sys
+          from pathlib import Path
+
+          manifest = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+          print(f"RULESET_VERSION={manifest['ruleset_version']}")
+          print(f"RULESET_SHA256={manifest['ruleset_sha256']}")
+          PY
+
+      - name: Build linux/amd64 OCI archive
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/oci"
+          docker buildx build \
+            --platform linux/amd64 \
+            --build-arg "RULESET_VERSION=${RULESET_VERSION}" \
+            --build-arg "RULESET_SHA256=${RULESET_SHA256}" \
+            --file poc/suricata-rules/image/Dockerfile \
+            --tag "xbits-ntm/suricata-rules:local-${RULESET_SHA256}" \
+            --provenance=false \
+            --sbom=false \
+            --output "type=oci,dest=${RUNNER_TEMP}/oci/xbits-suricata-rules-linux-amd64.tar" \
+            "$RUNNER_TEMP/rules-image-context"
+
+      - name: Verify OCI archive and write build manifest
+        run: |
+          set -euo pipefail
+          artifact="$RUNNER_TEMP/artifact"
+          rm -rf "$artifact"
+          mkdir -p "$artifact"
+          cp "$RUNNER_TEMP/oci/xbits-suricata-rules-linux-amd64.tar" "$artifact/"
+          cp "$RUNNER_TEMP/release/release-manifest.json" "$artifact/"
+          python3 -B poc/suricata-rules/oci_metadata.py \
+            --oci-archive "$artifact/xbits-suricata-rules-linux-amd64.tar" \
+            --release-manifest "$artifact/release-manifest.json" \
+            --output "$artifact/build-manifest.json"
+          (
+            cd "$artifact"
+            sha256sum \
+              xbits-suricata-rules-linux-amd64.tar \
+              release-manifest.json \
+              build-manifest.json > SHA256SUMS
+          )
+
+      - name: Upload OCI image archive and manifests
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: rules-image-oci-linux-amd64-${{ github.sha }}
+          path: ${{ runner.temp }}/artifact/
+          if-no-files-found: error
+          retention-days: 30
+
+  image-publish:
+    name: Publish rules image to GHCR
+    needs:
+      - ruleset-verify
+      - image-build
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Download OCI image archive and manifests
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: rules-image-oci-linux-amd64-${{ github.sha }}
+          path: ${{ runner.temp }}/artifact
+
+      - name: Verify downloaded artifacts
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/artifact"
+          sha256sum -c SHA256SUMS
+          python3 -B - <<'PY'
+          import hashlib
+          import json
+          from pathlib import Path
+
+          build = json.loads(Path("build-manifest.json").read_text(encoding="utf-8"))
+          archive = Path(build["oci_archive"]["filename"])
+          actual = hashlib.sha256(archive.read_bytes()).hexdigest()
+          if actual != build["oci_archive"]["sha256"]:
+              raise SystemExit("OCI archive hash does not match build manifest")
+          PY
+
+      - name: Install skopeo
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends skopeo
+          skopeo --version
+
+      - name: Publish immutable tag to GHCR and verify digest
+        env:
+          GHCR_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          python3 -B - "$RUNNER_TEMP/artifact/build-manifest.json" >> "$GITHUB_ENV" <<'PY'
+          import json
+          import sys
+          from pathlib import Path
+
+          manifest = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+          print(f"RULESET_VERSION={manifest['ruleset_version']}")
+          print(f"RULESET_SHA256={manifest['ruleset_sha256']}")
+          print(f"ROOT_DIGEST={manifest['image']['root_descriptor_digest']}")
+          print(f"OCI_ARCHIVE_SHA256={manifest['oci_archive']['sha256']}")
+          PY
+          owner_lower="$(printf '%s' "$GITHUB_REPOSITORY_OWNER" | tr '[:upper:]' '[:lower:]')"
+          tag="$(python3 -B - "$RULESET_VERSION" "$RULESET_SHA256" <<'PY'
+          import re
+          import sys
+
+          version, sha = sys.argv[1], sys.argv[2]
+          safe = re.sub(r"[^A-Za-z0-9_.-]+", "-", version).strip("._-") or "rules"
+          suffix = f"-{sha}"
+          safe = safe[: 128 - len(suffix)].rstrip("._-") or "rules"
+          print(f"{safe}{suffix}")
+          PY
+          )"
+          repository="ghcr.io/${owner_lower}/xbits-ntm-suricata-rules"
+          image_ref="${repository}:${tag}"
+          source_ref="oci-archive:${RUNNER_TEMP}/artifact/xbits-suricata-rules-linux-amd64.tar:local-${RULESET_SHA256}"
+          printf '%s' "$GHCR_TOKEN" | skopeo login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          set +e
+          skopeo inspect --raw "docker://${image_ref}" > "$RUNNER_TEMP/existing-manifest.json" 2>/dev/null
+          inspect_rc=$?
+          set -e
+          if [[ "$inspect_rc" -eq 0 ]]; then
+            existing="sha256:$(sha256sum "$RUNNER_TEMP/existing-manifest.json" | awk '{print $1}')"
+            if [[ "$existing" != "$ROOT_DIGEST" ]]; then
+              echo "::error::immutable tag ${image_ref} already points to ${existing}, refusing overwrite"
+              exit 1
+            fi
+            published="${existing#sha256:}"
+            echo "tag ${image_ref} already exists with matching digest; skipping push"
+          else
+            skopeo copy \
+              --format oci \
+              --multi-arch all \
+              --preserve-digests \
+              "$source_ref" "docker://${image_ref}"
+            skopeo inspect --raw "docker://${image_ref}" > "$RUNNER_TEMP/published-manifest.json"
+            published="$(sha256sum "$RUNNER_TEMP/published-manifest.json" | awk '{print $1}')"
+            if [[ "sha256:${published}" != "$ROOT_DIGEST" ]]; then
+              echo "::error::published digest sha256:${published} does not match ${ROOT_DIGEST}"
+              exit 1
+            fi
+          fi
+          mkdir -p "$RUNNER_TEMP/publish"
+          python3 -B - \
+            "$RUNNER_TEMP/artifact/build-manifest.json" \
+            "$image_ref" \
+            "sha256:${published}" \
+            "$RUNNER_TEMP/publish/publish-manifest.json" <<'PY'
+          import json
+          import sys
+          from pathlib import Path
+
+          build_path = Path(sys.argv[1])
+          image_ref, digest, output = sys.argv[2], sys.argv[3], Path(sys.argv[4])
+          build = json.loads(build_path.read_text(encoding="utf-8"))
+          payload = {
+              "schema": "xbits.suricata-rules-image-publish/v1",
+              "image_ref": image_ref,
+              "published_digest": digest,
+              "registry_digest_verified": True,
+              "root_descriptor_digest": build["image"]["root_descriptor_digest"],
+              "oci_archive_sha256": build["oci_archive"]["sha256"],
+              "ruleset_version": build["ruleset_version"],
+              "ruleset_sha256": build["ruleset_sha256"],
+              "build_manifest_sha256": hashlib.sha256(build_path.read_bytes()).hexdigest(),
+          }
+          output.write_text(
+              json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
+              encoding="utf-8",
+          )
+          PY
+          (
+            cd "$RUNNER_TEMP/publish"
+            sha256sum publish-manifest.json > SHA256SUMS
+          )
+          {
+            echo "## Suricata rules image"
+            echo
+            echo "- image: \`${image_ref}\`"
+            echo "- digest: \`sha256:${published}\`"
+            echo "- ruleset_version: \`${RULESET_VERSION}\`"
+            echo "- ruleset_sha256: \`${RULESET_SHA256}\`"
+            echo "- oci_archive_sha256: \`${OCI_ARCHIVE_SHA256}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload publish manifest
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: rules-image-publish-manifest-${{ github.sha }}
+          path: ${{ runner.temp }}/publish/
+          if-no-files-found: error
+          retention-days: 30
