@@ -96,6 +96,29 @@ class ZeekHttpStructuredContractTests(unittest.TestCase):
         self.assertIn("raw_line_cursor_ + lines", self.raw_tap_cc)
         self.assertIn("EmitRawBlockEvent(is_orig, line_start, line_end)", self.raw_tap_cc)
 
+    def test_contains_credentials_is_presence_based_not_hardcoded(self):
+        self.assertNotIn("raw_ref_object(ref_id, raw_state, line_start, line_end, T,", self.structured)
+        self.assertIn("contains_credentials: bool;", self.structured)
+        self.assertIn("$contains_credentials=F,", self.structured)
+        self.assertIn("t$contains_credentials = uri_contains_credentials(unescaped_URI);", self.structured)
+        self.assertIn("t$contains_credentials = T;", self.structured)
+        self.assertIn("t$contains_credentials, \"\")", self.structured)
+        self.assertIn("function uri_contains_credentials", self.structured)
+        self.assertIn("credential_query_markers", self.structured)
+        # Frozen examples keep empty-block=false and credential-bearing=true.
+        empty = json.loads((SITE / "examples" / "event-zeek-http-structured-empty-block.json").read_text(encoding="utf-8"))
+        empty_payload = json.loads(empty["payload"])
+        self.assertIs(empty_payload["http"]["raw_ref"]["contains_credentials"], False)
+        for name in (
+            "event-zeek-http-structured.json",
+            "event-zeek-http-structured-folded.json",
+            "event-zeek-http-structured-1xx.json",
+            "event-zeek-http-structured-nocolon.json",
+        ):
+            doc = json.loads((SITE / "examples" / name).read_text(encoding="utf-8"))
+            payload = json.loads(doc["payload"])
+            self.assertIs(payload["http"]["raw_ref"]["contains_credentials"], True, name)
+
     def test_manifest_documents_round2_semantics(self):
         delivery = json.loads((SITE / "delivery-manifest.json").read_text(encoding="utf-8"))
         notes = json.dumps(delivery, sort_keys=True)
@@ -134,7 +157,13 @@ class E2EPcapGeneratorContractTests(unittest.TestCase):
                 expected_end = sum(b.count(b"\n") for b in item["raw_blocks"])
                 self.assertEqual([1, expected_end], item["line_range"], uri)
                 self.assertGreaterEqual(expected_end, 2, uri)
-            self.assertEqual(len(info["raw_blocks"]), 13)
+            self.assertEqual(len(info["raw_blocks"]), 17)
+            self.assertIn("/empty", tx)
+            self.assertEqual(tx["/empty"]["line_range"], [1, 5])
+            self.assertIs(tx["/empty"]["contains_credentials"], False)
+            self.assertIs(tx["/acct"]["contains_credentials"], True)
+            self.assertIs(tx["/long"]["contains_credentials"], False)
+            self.assertIs(tx["/querytoken"]["contains_credentials"], True)
             self.assertTrue(any("topsecretpassword123" in s for s in info["secrets"]))
             self.assertNotIn(b"hello not http", b"".join(info["raw_blocks"]))
 

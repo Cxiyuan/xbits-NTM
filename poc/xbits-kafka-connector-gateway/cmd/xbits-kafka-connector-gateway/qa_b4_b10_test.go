@@ -766,35 +766,69 @@ func TestB7AlertPairingAsyncDoesNotBlockSourceReadLoop(t *testing.T) {
 	binding := cfg.Bindings[0]
 	openTestScope(t, gw, binding)
 	serverConn, clientConn := net.Pipe()
+	// Deterministically hold pairing open on a test hook: if the source read
+	// loop invoked pairing synchronously, the second frame could never reach
+	// the pairing hook while the first is still held. No wall-clock threshold
+	// is involved in the non-blocking proof.
+	pairingStarted := make(chan struct{}, 2)
+	releasePairing := make(chan struct{})
+	gw.pairAlertHook = func() {
+		pairingStarted <- struct{}{}
+		<-releasePairing
+	}
+	var cleanupOnce sync.Once
+	cleanup := func() {
+		cleanupOnce.Do(func() {
+			close(releasePairing)
+			_ = clientConn.Close()
+			_ = serverConn.Close()
+		})
+	}
+	defer cleanup()
 	handlerDone := make(chan struct{})
 	go func() {
 		defer close(handlerDone)
 		_ = gw.handleConnection(context.Background(), &binding, serverConn)
 	}()
-	started := time.Now()
+	writeDone := make(chan error, 1)
+	go func() {
+		for i := 0; i < 2; i++ {
+			payload := []byte(fmt.Sprintf(`{"event_type":"alert","note":"async-%d"}`, i))
+			if _, err := clientConn.Write(append(payload, '\n')); err != nil {
+				writeDone <- fmt.Errorf("write alert %d: %w", i, err)
+				return
+			}
+		}
+		writeDone <- nil
+	}()
 	for i := 0; i < 2; i++ {
-		payload := []byte(fmt.Sprintf(`{"event_type":"alert","note":"async-%d"}`, i))
-		if _, err := clientConn.Write(append(payload, '\n')); err != nil {
-			t.Fatalf("write alert %d: %v", i, err)
+		select {
+		case <-pairingStarted:
+		case <-time.After(2 * time.Second):
+			t.Fatalf("source read loop blocked on synchronous pairing: only %d/2 frames reached async pairing", i)
 		}
 	}
-	if elapsed := time.Since(started); elapsed >= 35*time.Millisecond {
-		t.Fatalf("source read loop blocked on synchronous pairing: elapsed=%v", elapsed)
+	select {
+	case err := <-writeDone:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("source read loop did not consume both alert frames while pairing was held")
 	}
+	cleanup()
+	<-handlerDone
 	var seqs []int64
-	deadline := time.Now().Add(2 * time.Second)
-	for len(seqs) < 2 && time.Now().Before(deadline) {
-		if item, ok := gw.queues.Dequeue(queue.LaneSuricata); ok {
-			seqs = append(seqs, item.Seq)
+	for len(seqs) < 2 {
+		item, ok := gw.queues.Dequeue(queue.LaneSuricata)
+		if !ok {
+			t.Fatalf("async alert enqueue missing after completion: seqs=%v", seqs)
 		}
-		time.Sleep(5 * time.Millisecond)
+		seqs = append(seqs, item.Seq)
 	}
 	if len(seqs) != 2 || seqs[0] != 1 || seqs[1] != 2 {
 		t.Fatalf("async alert enqueue order/seq mismatch: %v", seqs)
 	}
-	_ = clientConn.Close()
-	_ = serverConn.Close()
-	<-handlerDone
 }
 
 func TestPMRecorderInstanceNamingUnifiedWithCaptureGatewayExample(t *testing.T) {

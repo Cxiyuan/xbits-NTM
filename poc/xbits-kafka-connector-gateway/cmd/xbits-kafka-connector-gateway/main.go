@@ -431,6 +431,9 @@ type gateway struct {
 	producer                  producer.Producer
 	metrics                   *gatewayMetrics
 	captureAttestationEnabled bool
+	// pairAlertHook is an optional test seam invoked while an admitted alert
+	// waits for sideband pairing. Production leaves it nil.
+	pairAlertHook func()
 
 	suppressMu         sync.RWMutex
 	activeSuppressions map[string]sideband.ActiveSuppression
@@ -1369,6 +1372,9 @@ func (g *gateway) pairAlertCapture(ctx context.Context, binding *routing.SourceB
 		// Explicitly disabled or unconfigured attestation: forward the alert
 		// immediately without registering a pairing frame or waiting a window.
 		return nil
+	}
+	if g.pairAlertHook != nil {
+		g.pairAlertHook()
 	}
 	correlationID, err := sideband.NewCorrelationID()
 	if err != nil {
