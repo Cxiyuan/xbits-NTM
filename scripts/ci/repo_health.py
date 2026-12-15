@@ -117,12 +117,17 @@ FORBIDDEN_WORKFLOW_TOKENS = (
     "debootstrap",
     "docker build",
     "podman build",
+    "podman buildx",
     "buildah",
+    "buildctl",
+    "nerdctl",
     "docker push",
     "podman push",
     "gh release",
     "ghcr.io",
     "skopeo",
+    "crane",
+    "oras",
 )
 FORBIDDEN_RELEASE_ACTIONS = (
     "softprops/action-gh-release",
@@ -135,49 +140,28 @@ FORBIDDEN_RELEASE_ACTIONS = (
 )
 ISO_MARKERS = ("xbits-ntm-platform-", "xbits-ntm-probe-", ".iso")
 
-RULES_IMAGE_JOB_TOKENS = {
-    "ruleset-verify": frozenset(),
-    "image-build": frozenset({"docker build"}),
-    "image-publish": frozenset({"ghcr.io", "skopeo"}),
-}
-RULES_IMAGE_JOBS = frozenset(RULES_IMAGE_JOB_TOKENS)
-RULES_IMAGE_JOB_PERMISSIONS = {
-    "ruleset-verify": {"contents": "read"},
-    "image-build": {"contents": "read"},
-    "image-publish": {"contents": "read", "packages": "write"},
-}
-RULES_IMAGE_ALLOWED_ACTIONS = frozenset(
-    {
-        "actions/checkout",
-        "actions/setup-python",
-        "actions/upload-artifact",
-        "actions/download-artifact",
-        "docker/setup-buildx-action",
-    }
+PUBLIC_RULES_EXPOSURE_TOKENS = (
+    "fetch_source.py",
+    "build_ruleset.py",
+    "package_release.py",
+    "publish_image.py",
+    "oci_metadata.py",
+    "rules-image",
+    "suricata-ruleset-build-",
+    "rules-image-oci-",
+    "rules-image-publish-manifest-",
+    "xbits-ntm-suricata-rules",
+    "xbits-suricata-rules-linux-amd64.tar",
+    "emerging.rules",
+    "poc/suricata-rules/ruleset",
+    "rules-by-event-type",
 )
-RULES_IMAGE_JOB_ACTIONS = {
-    "ruleset-verify": frozenset(
-        {"actions/checkout", "actions/setup-python", "actions/upload-artifact"}
-    ),
-    "image-build": frozenset(
-        {
-            "actions/checkout",
-            "actions/download-artifact",
-            "actions/upload-artifact",
-            "docker/setup-buildx-action",
-        }
-    ),
-    "image-publish": frozenset(
-        {"actions/download-artifact", "actions/upload-artifact"}
-    ),
-}
-EXTERNAL_REGISTRY_TOKENS = (
-    "docker.io",
-    "quay.io",
-    "gcr.io",
-    "azurecr.io",
-    "registry.gitlab.com",
-    "public.ecr.aws",
+TRACKED_RULES_PAYLOAD_NAMES = frozenset(
+    {
+        "emerging.rules.tar.gz",
+        "xbits-suricata-ruleset.tar.gz",
+        "xbits-suricata-rules-linux-amd64.tar",
+    }
 )
 
 
@@ -320,6 +304,31 @@ def load_workflows() -> dict[Path, dict[str, Any]]:
     return parsed
 
 
+def _permissions_request_package_write(permissions: Any) -> bool:
+    if isinstance(permissions, str):
+        return permissions.strip().lower() == "write-all"
+    if not isinstance(permissions, dict):
+        return False
+    return str(permissions.get("packages", "")).strip().lower() in {"write", "admin"}
+
+
+def _is_tracked_rules_payload_path(relative_path: str) -> bool:
+    normalized = relative_path.replace("\\", "/").lower()
+    basename = normalized.rsplit("/", 1)[-1]
+    if (
+        normalized.startswith("poc/suricata-rules/")
+        and normalized.endswith(".rules")
+    ):
+        return True
+    if basename in TRACKED_RULES_PAYLOAD_NAMES:
+        return True
+    if "/rules-by-event-type/" in f"/{normalized}":
+        return True
+    if normalized.startswith("poc/suricata-rules/ruleset/"):
+        return True
+    return normalized == "poc/suricata-rules/fetch_source.py"
+
+
 def check_no_fake_build_release(
     workflows: dict[Path, dict[str, Any]],
 ) -> str:
@@ -339,20 +348,25 @@ def check_no_fake_build_release(
                     "tooling exists"
                 )
 
+        serialized_workflow = json.dumps(workflow, sort_keys=True).lower()
+        if re.search(r"\bsecrets\s*[.\[]", serialized_workflow):
+            raise AssertionError(
+                f"{relative} must not reference repository secrets in the public repository"
+            )
+
         jobs = workflow.get("jobs", {})
         if not isinstance(jobs, dict):
             raise AssertionError(f"{relative} jobs must be a mapping")
         for job_name, job in jobs.items():
             if not isinstance(job, dict):
                 continue
+            if job.get("runs-on") != EXPECTED_RUNNER:
+                raise AssertionError(
+                    f"{relative}:{job_name} must use runs-on: {EXPECTED_RUNNER}"
+                )
             serialized = json.dumps(job, sort_keys=True).lower()
-            allowed_tokens = (
-                RULES_IMAGE_JOB_TOKENS.get(job_name, frozenset())
-                if path == RULES_IMAGE_WORKFLOW
-                else frozenset()
-            )
             for token in FORBIDDEN_WORKFLOW_TOKENS:
-                if token in serialized and token not in allowed_tokens:
+                if token in serialized:
                     raise AssertionError(
                         f"{relative}:{job_name} contains forbidden build/release "
                         f"token {token!r}"
@@ -369,6 +383,18 @@ def check_no_fake_build_release(
                         f"{relative}:{job_name} references ISO artifact marker "
                         f"{marker!r}"
                     )
+            steps = job.get("steps", [])
+            if not isinstance(steps, list):
+                raise AssertionError(f"{relative}:{job_name} steps must be a list")
+            for step in steps:
+                if not isinstance(step, dict) or "uses" not in step:
+                    continue
+                reference = str(step["uses"])
+                if PINNED_ACTION.fullmatch(reference) is None:
+                    raise AssertionError(
+                        f"{relative}:{job_name} action is not pinned to a full "
+                        f"commit SHA: {reference}"
+                    )
 
     ci_jobs = workflows[CI_WORKFLOW].get("jobs", {})
     if not isinstance(ci_jobs, dict) or set(ci_jobs) != BASELINE_JOBS:
@@ -377,166 +403,65 @@ def check_no_fake_build_release(
             f"exists; found {sorted(ci_jobs) if isinstance(ci_jobs, dict) else ci_jobs}"
         )
     return (
-        "no fake ISO build/release jobs, tag triggers, or ISO artifacts; only "
-        "the pinned rules-image workflow may use its exact build/publish tokens"
+        "no fake ISO build/release jobs, tag triggers, ISO artifacts, unpinned "
+        "actions, non-x64 runners, or repository secret references"
     )
 
 
-def check_rules_image_workflow(
+def check_no_public_rules_exposure(
     workflows: dict[Path, dict[str, Any]],
 ) -> str:
-    workflow = workflows.get(RULES_IMAGE_WORKFLOW)
-    if workflow is None:
-        raise AssertionError(".github/workflows/rules-image.yml is missing")
-    if workflow.get("permissions") != EXPECTED_PERMISSIONS:
+    if os.path.lexists(RULES_IMAGE_WORKFLOW):
         raise AssertionError(
-            "rules-image workflow permissions must be exactly contents:read"
+            ".github/workflows/rules-image.yml must not exist in the public repository; "
+            "rules build and publication belong in the private repository"
         )
 
-    triggers = workflow.get("on")
-    if not isinstance(triggers, dict) or set(triggers) != {"pull_request", "push"}:
-        raise AssertionError(
-            "rules-image workflow must define only pull_request and push triggers"
-        )
-    for event_name in ("pull_request", "push"):
-        event = triggers.get(event_name)
-        if (
-            not isinstance(event, dict)
-            or set(event) != {"branches"}
-            or event.get("branches") != ["main"]
-        ):
+    for path, workflow in workflows.items():
+        relative = path.relative_to(ROOT)
+        relative_text = str(relative).replace("\\", "/").lower()
+        if path == RULES_IMAGE_WORKFLOW or path.name == "rules-image.yml":
             raise AssertionError(
-                f"rules-image '{event_name}' must target branches: [main]"
+                f"{relative} is not allowed in the public repository; use the private rules repository"
             )
-
-    concurrency = workflow.get("concurrency")
-    if not isinstance(concurrency, dict):
-        raise AssertionError("rules-image workflow is missing concurrency")
-    if concurrency.get("cancel-in-progress") != "true":
-        raise AssertionError("rules-image concurrency.cancel-in-progress must be true")
-    group = str(concurrency.get("group", ""))
-    for token in ("github.workflow", "github.ref"):
-        if token not in group:
-            raise AssertionError(f"rules-image concurrency.group must include {token}")
-
-    jobs = workflow.get("jobs")
-    if not isinstance(jobs, dict) or set(jobs) != RULES_IMAGE_JOBS:
-        raise AssertionError(
-            "rules-image workflow jobs must be exactly "
-            f"{sorted(RULES_IMAGE_JOBS)}"
-        )
-    for job_name, job in jobs.items():
-        if not isinstance(job, dict):
-            raise AssertionError(f"rules-image job {job_name} must be a mapping")
-        if job.get("runs-on") != EXPECTED_RUNNER:
+        serialized = json.dumps(workflow, sort_keys=True).lower()
+        for token in PUBLIC_RULES_EXPOSURE_TOKENS:
+            if token in serialized or token in relative_text:
+                raise AssertionError(
+                    f"{relative} contains forbidden public rules exposure token {token!r}"
+                )
+        if _permissions_request_package_write(workflow.get("permissions")):
             raise AssertionError(
-                f"rules-image job {job_name} must use runs-on: {EXPECTED_RUNNER}"
+                f"{relative} must not request packages:write in the public repository"
             )
-        if job.get("permissions") != RULES_IMAGE_JOB_PERMISSIONS[job_name]:
-            raise AssertionError(
-                f"rules-image job {job_name} permissions must be "
-                f"{RULES_IMAGE_JOB_PERMISSIONS[job_name]}"
-            )
-        steps = job.get("steps")
-        if not isinstance(steps, list) or not steps:
-            raise AssertionError(f"rules-image job {job_name} must define steps")
-        for step in steps:
-            if not isinstance(step, dict):
-                raise AssertionError(f"rules-image job {job_name} has a non-mapping step")
-            if "uses" not in step:
+        jobs = workflow.get("jobs", {})
+        if not isinstance(jobs, dict):
+            raise AssertionError(f"{relative} jobs must be a mapping")
+        for job_name, job in jobs.items():
+            if not isinstance(job, dict):
                 continue
-            reference = str(step["uses"])
-            if PINNED_ACTION.fullmatch(reference) is None:
+            if _permissions_request_package_write(job.get("permissions")):
                 raise AssertionError(
-                    f"rules-image action is not pinned to a full commit SHA: {reference}"
+                    f"{relative}:{job_name} must not request packages:write in the public repository"
                 )
-            action = reference.split("@", 1)[0]
-            if action not in RULES_IMAGE_ALLOWED_ACTIONS:
-                raise AssertionError(
-                    f"rules-image action is outside the allowlist: {action}"
-                )
-            if action not in RULES_IMAGE_JOB_ACTIONS[job_name]:
-                raise AssertionError(
-                    f"rules-image action {action} is not allowed in job {job_name}"
-                )
-            if action == "actions/checkout":
-                checkout_with = step.get("with")
-                if (
-                    not isinstance(checkout_with, dict)
-                    or checkout_with.get("persist-credentials") != "false"
-                ):
-                    raise AssertionError(
-                        f"rules-image checkout in {job_name} must set persist-credentials: false"
-                    )
 
-    serialized = json.dumps(workflow, sort_keys=True)
-    serialized_lower = serialized.lower()
-    if re.search(r"\bsecrets\s*[.\[]", serialized_lower):
-        raise AssertionError("rules-image workflow must not reference repository secrets")
-    if ":latest" in serialized_lower:
-        raise AssertionError("rules-image workflow must publish immutable tags, not :latest")
-    for registry in EXTERNAL_REGISTRY_TOKENS:
-        if registry in serialized_lower:
-            raise AssertionError(
-                f"rules-image workflow must not target external registry {registry!r}"
-            )
-
-    image_build = jobs["image-build"]
-    image_publish = jobs["image-publish"]
-    if image_build.get("needs") != "ruleset-verify":
-        raise AssertionError("rules-image image-build job must need ruleset-verify")
-    publish_needs = image_publish.get("needs")
-    if isinstance(publish_needs, str):
-        publish_needs = [publish_needs]
-    if (
-        not isinstance(publish_needs, list)
-        or len(publish_needs) != 2
-        or set(publish_needs) != {"ruleset-verify", "image-build"}
-    ):
-        raise AssertionError(
-            "rules-image image-publish job must need ruleset-verify and image-build"
-        )
-    for job_name in ("ruleset-verify", "image-build"):
-        if "github.token" in json.dumps(jobs[job_name], sort_keys=True).lower():
-            raise AssertionError(
-                f"rules-image job {job_name} must not reference github.token"
-            )
-    if "docker build" not in json.dumps(image_build, sort_keys=True).lower():
-        raise AssertionError("rules-image image-build job must build an OCI archive")
-    build_serialized = json.dumps(image_build, sort_keys=True)
-    if "--platform linux/amd64" not in build_serialized or "type=oci" not in build_serialized:
-        raise AssertionError(
-            "rules-image image-build must produce a linux/amd64 OCI archive"
-        )
-    if image_publish.get("if") != (
-        "github.event_name == 'push' && github.ref == 'refs/heads/main'"
-    ):
-        raise AssertionError(
-            "rules-image publish job must run only for main push events"
-        )
-    publish_serialized = json.dumps(image_publish, sort_keys=True).lower()
-    if "ghcr.io" not in publish_serialized or "skopeo" not in publish_serialized:
-        raise AssertionError(
-            "rules-image publish job must push the verified OCI archive to ghcr.io via skopeo"
-        )
-    for required_flag in ("--format oci", "--multi-arch all", "--preserve-digests"):
-        if required_flag not in publish_serialized:
-            raise AssertionError(
-                "rules-image publish job must preserve the full OCI image index "
-                f"digest via skopeo {required_flag}"
-            )
-    if "sha[:" in publish_serialized or "$ruleset_sha256" not in publish_serialized:
-        raise AssertionError(
-            "rules-image publish tag must bind the full ruleset_sha256"
-        )
-    if "github.token" not in publish_serialized:
-        raise AssertionError(
-            "rules-image publish job must authenticate to GHCR with github.token"
-        )
     return (
-        "rules-image workflow is main-only, pinned, least-privilege, and limited "
-        "to its exact build/publish jobs"
+        "no public rules download, build, artifact upload, registry publish, or "
+        "packages:write workflow exists"
     )
+
+
+def check_no_tracked_rules_payload() -> str:
+    tracked = _git("ls-files").splitlines()
+    offenders = sorted(
+        path for path in tracked if _is_tracked_rules_payload_path(path)
+    )
+    if offenders:
+        raise AssertionError(
+            "public repository must not track rule payloads or source download helpers: "
+            + ", ".join(offenders)
+        )
+    return "no tracked rule payload, ruleset directory, or public source download helper"
 
 
 def check_triggers(workflow: dict[str, Any]) -> str:
@@ -1777,10 +1702,11 @@ def main() -> int:
             record(name, partial(check, workflow))
     if workflows is None:
         record("no-fake-build-release", _fail_unparsed_workflow)
-        record("rules-image-workflow", _fail_unparsed_workflow)
+        record("public-rules-exposure", _fail_unparsed_workflow)
     else:
         record("no-fake-build-release", partial(check_no_fake_build_release, workflows))
-        record("rules-image-workflow", partial(check_rules_image_workflow, workflows))
+        record("public-rules-exposure", partial(check_no_public_rules_exposure, workflows))
+    record("no-tracked-rules-payload", check_no_tracked_rules_payload)
 
     record("capture-contract", check_capture_contract)
     record("suricata-static-gate", check_suricata_static_gate)

@@ -20,7 +20,6 @@ from .support import (
     write_json,
 )
 
-from fetch_source import fetch_source
 from oci_metadata import (
     BUILD_MANIFEST_SCHEMA,
     OCI_CONFIG_TYPE,
@@ -178,29 +177,13 @@ class PackageReleaseTests(unittest.TestCase):
             manager.verify_source(corrupt)
 
 
-class FetchSourceTests(unittest.TestCase):
-    def setUp(self) -> None:
-        self._temporary = tempfile.TemporaryDirectory(prefix="xbits-rules-fetch-test-")
-        self.root = Path(self._temporary.name)
-        _, _, self.tarball = fixture_bundle(self.root / "fixture")
-        self.baseline = read_json(self.root / "fixture" / "baseline.json")
-        self.baseline["source"]["source_url"] = self.tarball.as_uri()
-
-    def tearDown(self) -> None:
-        self._temporary.cleanup()
-
-    def write_baseline(self, name: str) -> Path:
-        path = self.root / name
-        write_json(path, self.baseline)
-        return path
-
-    def test_repository_baseline_uses_fixed_release_asset(self) -> None:
+class RepositoryBaselineTests(unittest.TestCase):
+    def test_repository_baseline_has_no_public_rule_artifact_url(self) -> None:
         baseline = load_baseline(DEFAULT_BASELINE_PATH)
         source = baseline["source"]
-        self.assertEqual(
-            source["source_url"],
-            "https://github.com/Cxiyuan/xbits-NTM/releases/download/"
-            "rules-source-etopen-2026-12-11/emerging.rules.tar.gz",
+        self.assertNotIn("/releases/download/", source["source_url"])
+        self.assertNotIn(
+            "github.com/Cxiyuan/xbits-NTM/releases", source["source_url"]
         )
         self.assertEqual(
             source["tarball_sha256"],
@@ -212,59 +195,18 @@ class FetchSourceTests(unittest.TestCase):
             "et-open-2026-12-11-threat-pool-v1",
         )
 
-    def test_fetch_verifies_size_and_sha_atomically(self) -> None:
-        baseline_path = self.write_baseline("baseline-file.json")
-        output = self.root / "downloaded.tar.gz"
-        result = fetch_source(baseline_path, output=output, timeout=5)
-        self.assertEqual(result["status"], "pass")
-        self.assertEqual(output.read_bytes(), self.tarball.read_bytes())
-        self.assertEqual(result["sha256"], self.baseline["source"]["tarball_sha256"])
-
-        # A pre-existing regular file is replaced only after full verification.
-        output.write_bytes(b"old-content")
-        fetch_source(baseline_path, output=output, timeout=5)
-        self.assertEqual(output.read_bytes(), self.tarball.read_bytes())
-        self.assertEqual([], list(self.root.glob(".downloaded.tar.gz.tmp-*")))
-
-    def test_fetch_rejects_sha_size_scheme_and_symlink_output(self) -> None:
-        baseline_path = self.write_baseline("bad-sha.json")
-        baseline = read_json(baseline_path)
-        baseline["source"]["tarball_sha256"] = "0" * 64
-        write_json(baseline_path, baseline)
-        output = self.root / "bad-sha-output"
-        with self.assertRaisesRegex(RulesetError, "sha256 mismatch"):
-            fetch_source(baseline_path, output=output, timeout=5)
-        self.assertFalse(output.exists())
-
-        baseline_path = self.write_baseline("bad-size.json")
-        baseline = read_json(baseline_path)
-        baseline["source"]["tarball_bytes"] = baseline["source"]["tarball_bytes"] + 1
-        write_json(baseline_path, baseline)
-        with self.assertRaises(RulesetError):
-            fetch_source(baseline_path, output=self.root / "bad-size-output", timeout=5)
-
-        baseline_path = self.write_baseline("bad-scheme.json")
-        baseline = read_json(baseline_path)
-        baseline["source"]["source_url"] = "http://example.invalid/source.tar.gz"
-        write_json(baseline_path, baseline)
-        with self.assertRaisesRegex(RulesetError, "https or file"):
-            fetch_source(baseline_path, output=self.root / "bad-scheme-output", timeout=5)
-
-        good_baseline = self.write_baseline("good-for-symlink.json")
-        link = self.root / "symlink-output"
-        os.symlink(self.root / "target", link)
-        with self.assertRaisesRegex(RulesetError, "regular file"):
-            fetch_source(good_baseline, output=link, timeout=5)
-
 
 def build_oci_archive(
     root: Path,
     *,
     architecture: str = "amd64",
     version_label: str = "et-open-synthetic-v1",
-    revision_label: str = "a" * 64,
+    ruleset_sha256: str = "a" * 64,
+    source_commit: str = "1" * 40,
+    github_event_sha: str = "2" * 40,
     image_version_label: str | None = None,
     image_revision_label: str | None = None,
+    image_ruleset_sha_label: str | None = None,
     wrap_index: bool = False,
     omit_layer: bool = False,
     corrupt_layer: bool = False,
@@ -275,7 +217,7 @@ def build_oci_archive(
     release = {
         "schema": RELEASE_SCHEMA,
         "ruleset_version": version_label,
-        "ruleset_sha256": revision_label,
+        "ruleset_sha256": ruleset_sha256,
     }
     release_path = root / "release-manifest.json"
     write_json(release_path, release)
@@ -288,7 +230,8 @@ def build_oci_archive(
         "config": {
             "Labels": {
                 "org.opencontainers.image.version": image_version_label or version_label,
-                "org.opencontainers.image.revision": image_revision_label or revision_label,
+                "org.opencontainers.image.revision": image_revision_label or source_commit,
+                "io.xbits.ruleset.sha256": image_ruleset_sha_label or ruleset_sha256,
             },
             "Entrypoint": ["python3", "-B", "/opt/xbits/suricata-rules/rulesctl.py"],
         },
@@ -390,15 +333,31 @@ class OciMetadataTests(unittest.TestCase):
                 archive, release = build_oci_archive(
                     self.root / f"oci-{wrap_index}", wrap_index=wrap_index
                 )
-                manifest = inspect_oci_archive(archive, release)
+                manifest = inspect_oci_archive(
+                    archive,
+                    release,
+                    source_commit="1" * 40,
+                    github_event_sha="2" * 40,
+                )
                 self.assertEqual(manifest["schema"], BUILD_MANIFEST_SCHEMA)
+                self.assertEqual(manifest["source_commit"], "1" * 40)
+                self.assertEqual(manifest["github_event_sha"], "2" * 40)
                 self.assertEqual(manifest["ruleset_version"], "et-open-synthetic-v1")
                 self.assertEqual(manifest["ruleset_sha256"], "a" * 64)
                 self.assertEqual(manifest["oci_archive"]["sha256"], sha256_file(archive))
                 self.assertEqual(manifest["oci_archive"]["bytes"], archive.stat().st_size)
                 self.assertEqual(manifest["image"]["platform"], "linux/amd64")
+                self.assertEqual(manifest["image"]["local_tag"], "local-" + "1" * 40)
                 self.assertEqual(manifest["image"]["layer_count"], 1)
                 self.assertEqual(manifest["image"]["layer_bytes"], len(b"fake-layer-content"))
+                self.assertEqual(
+                    manifest["image"]["labels"],
+                    {
+                        "org.opencontainers.image.version": "et-open-synthetic-v1",
+                        "org.opencontainers.image.revision": "1" * 40,
+                        "io.xbits.ruleset.sha256": "a" * 64,
+                    },
+                )
                 expected_root_type = OCI_INDEX_TYPE if wrap_index else OCI_MANIFEST_TYPE
                 self.assertEqual(manifest["image"]["root_media_type"], expected_root_type)
 
@@ -406,7 +365,11 @@ class OciMetadataTests(unittest.TestCase):
         cases = {
             "arm64": ({"architecture": "arm64"}, "linux/amd64"),
             "version-label": ({"image_version_label": "wrong-version"}, "version label"),
-            "revision-label": ({"image_revision_label": "b" * 64}, "revision label"),
+            "revision-label": ({"image_revision_label": "b" * 40}, "revision label"),
+            "ruleset-label": (
+                {"image_ruleset_sha_label": "b" * 64},
+                "ruleset sha256 label",
+            ),
             "missing-layer": ({"omit_layer": True}, "cannot safely|missing"),
             "corrupt-layer": ({"corrupt_layer": True}, "layer digest mismatch"),
             "corrupt-config": ({"corrupt_config": True}, "image config digest mismatch"),
@@ -416,22 +379,55 @@ class OciMetadataTests(unittest.TestCase):
             with self.subTest(name=name):
                 archive, release = build_oci_archive(self.root / name, **kwargs)
                 with self.assertRaisesRegex(RulesetError, pattern):
-                    inspect_oci_archive(archive, release)
+                    inspect_oci_archive(
+                        archive,
+                        release,
+                        source_commit="1" * 40,
+                        github_event_sha="2" * 40,
+                    )
 
     def test_oci_release_manifest_requires_strict_version_and_sha(self) -> None:
         archive, release = build_oci_archive(
             self.root / "bad-release-version", version_label="bad version"
         )
         with self.assertRaisesRegex(RulesetError, "ruleset_version is invalid"):
-            inspect_oci_archive(archive, release)
+            inspect_oci_archive(
+                archive,
+                release,
+                source_commit="1" * 40,
+                github_event_sha="2" * 40,
+            )
 
         archive, release = build_oci_archive(
-            self.root / "bad-release-revision", revision_label="z" * 64
+            self.root / "bad-release-revision", ruleset_sha256="z" * 64
         )
         with self.assertRaisesRegex(
             RulesetError, "ruleset_sha256 must be lowercase 64-hex"
         ):
-            inspect_oci_archive(archive, release)
+            inspect_oci_archive(
+                archive,
+                release,
+                source_commit="1" * 40,
+                github_event_sha="2" * 40,
+            )
+
+    def test_oci_requires_full_source_and_event_commit_shas(self) -> None:
+        archive, release = build_oci_archive(self.root / "commit-shas")
+        for label, kwargs in (
+            ("source_commit", {"source_commit": "A" * 40}),
+            ("source_commit", {"source_commit": "1" * 39}),
+            ("github_event_sha", {"github_event_sha": "2" * 41}),
+        ):
+            with self.subTest(label=label, value=kwargs[label]):
+                settings = {
+                    "source_commit": "1" * 40,
+                    "github_event_sha": "2" * 40,
+                }
+                settings.update(kwargs)
+                with self.assertRaisesRegex(
+                    RulesetError, f"{label} must be a lowercase 40-hex commit SHA"
+                ):
+                    inspect_oci_archive(archive, release, **settings)
 
     def test_oci_cli_writes_manifest(self) -> None:
         archive, release = build_oci_archive(self.root / "cli")
@@ -443,12 +439,19 @@ class OciMetadataTests(unittest.TestCase):
                     str(archive),
                     "--release-manifest",
                     str(release),
+                    "--source-commit",
+                    "1" * 40,
+                    "--github-event-sha",
+                    "2" * 40,
                     "--output",
                     str(output),
                 ]
             )
         self.assertEqual(code, 0)
-        self.assertEqual(read_json(output)["ruleset_sha256"], "a" * 64)
+        written = read_json(output)
+        self.assertEqual(written["ruleset_sha256"], "a" * 64)
+        self.assertEqual(written["source_commit"], "1" * 40)
+        self.assertEqual(written["github_event_sha"], "2" * 40)
 
 
 class FakeSuricataSocket:

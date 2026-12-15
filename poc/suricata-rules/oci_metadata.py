@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import re
 import sys
 import tarfile
 from pathlib import Path
@@ -24,6 +25,16 @@ BUILD_MANIFEST_SCHEMA = "xbits.suricata-rules-image-build/v1"
 OCI_INDEX_TYPE = "application/vnd.oci.image.index.v1+json"
 OCI_MANIFEST_TYPE = "application/vnd.oci.image.manifest.v1+json"
 OCI_CONFIG_TYPE = "application/vnd.oci.image.config.v1+json"
+OCI_VERSION_LABEL = "org.opencontainers.image.version"
+OCI_REVISION_LABEL = "org.opencontainers.image.revision"
+RULESET_SHA_LABEL = "io.xbits.ruleset.sha256"
+GIT_SHA_RE = re.compile(r"^[0-9a-f]{40}$")
+
+
+def _require_git_sha(value: Any, label: str) -> str:
+    if not isinstance(value, str) or GIT_SHA_RE.fullmatch(value) is None:
+        raise RulesetError(f"{label} must be a lowercase 40-hex commit SHA")
+    return value
 
 
 def _load_member(archive: tarfile.TarFile, name: str) -> bytes:
@@ -118,9 +129,14 @@ def _select_image_manifest(
 def inspect_oci_archive(
     oci_archive: Path,
     release_manifest_path: Path,
+    *,
+    source_commit: str,
+    github_event_sha: str,
 ) -> dict[str, Any]:
     oci_archive = Path(oci_archive)
     release_manifest_path = Path(release_manifest_path)
+    source_commit = _require_git_sha(source_commit, "source_commit")
+    github_event_sha = _require_git_sha(github_event_sha, "github_event_sha")
     release = load_json_object(release_manifest_path, "release manifest")
     if release.get("schema") != "xbits.suricata-rules-release/v1":
         raise RulesetError("release manifest schema drifted")
@@ -186,13 +202,17 @@ def inspect_oci_archive(
             labels = inner_config.get("Labels") or {}
             if not isinstance(labels, dict):
                 raise RulesetError("image config Labels must be an object")
-            if labels.get("org.opencontainers.image.version") != ruleset_version:
+            if labels.get(OCI_VERSION_LABEL) != ruleset_version:
                 raise RulesetError(
                     "image version label does not match release manifest ruleset_version"
                 )
-            if labels.get("org.opencontainers.image.revision") != ruleset_sha256:
+            if labels.get(OCI_REVISION_LABEL) != source_commit:
                 raise RulesetError(
-                    "image revision label does not match release manifest ruleset_sha256"
+                    "image revision label does not match source_commit"
+                )
+            if labels.get(RULESET_SHA_LABEL) != ruleset_sha256:
+                raise RulesetError(
+                    "image ruleset sha256 label does not match release manifest ruleset_sha256"
                 )
 
             layers = manifest.get("layers")
@@ -211,6 +231,8 @@ def inspect_oci_archive(
 
     return {
         "schema": BUILD_MANIFEST_SCHEMA,
+        "source_commit": source_commit,
+        "github_event_sha": github_event_sha,
         "ruleset_version": ruleset_version,
         "ruleset_sha256": ruleset_sha256,
         "release_manifest_sha256": sha256_file(release_manifest_path),
@@ -221,6 +243,7 @@ def inspect_oci_archive(
         },
         "image": {
             "platform": "linux/amd64",
+            "local_tag": f"local-{source_commit}",
             "root_media_type": root_descriptor["mediaType"],
             "root_descriptor_digest": root_descriptor["digest"],
             "manifest_digest": image_descriptor["digest"],
@@ -228,8 +251,9 @@ def inspect_oci_archive(
             "layer_count": layer_count,
             "layer_bytes": layer_bytes,
             "labels": {
-                "org.opencontainers.image.version": ruleset_version,
-                "org.opencontainers.image.revision": ruleset_sha256,
+                OCI_VERSION_LABEL: ruleset_version,
+                OCI_REVISION_LABEL: source_commit,
+                RULESET_SHA_LABEL: ruleset_sha256,
             },
         },
     }
@@ -241,6 +265,8 @@ def _parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--oci-archive", required=True, type=Path)
     parser.add_argument("--release-manifest", required=True, type=Path)
+    parser.add_argument("--source-commit", required=True)
+    parser.add_argument("--github-event-sha", required=True)
     parser.add_argument("--output", required=True, type=Path)
     return parser
 
@@ -248,7 +274,12 @@ def _parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
     try:
-        manifest = inspect_oci_archive(args.oci_archive, args.release_manifest)
+        manifest = inspect_oci_archive(
+            args.oci_archive,
+            args.release_manifest,
+            source_commit=args.source_commit,
+            github_event_sha=args.github_event_sha,
+        )
         args.output.parent.mkdir(parents=True, exist_ok=True)
         args.output.write_text(
             json.dumps(manifest, ensure_ascii=False, indent=2, sort_keys=True) + "\n",

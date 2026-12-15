@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import copy
 import importlib.util
+import os
 import unittest
 from pathlib import Path
 
@@ -28,219 +29,147 @@ def load_workflow(path: Path) -> dict:
     return value
 
 
-class RulesImageRepoHealthTests(unittest.TestCase):
+class PublicRulesPolicyRepoTests(unittest.TestCase):
     def setUp(self) -> None:
         self.rh = load_repo_health()
-        self.ci = load_workflow(self.rh.CI_WORKFLOW)
-        self.rules = load_workflow(self.rh.RULES_IMAGE_WORKFLOW)
-        self.workflows = {
-            self.rh.CI_WORKFLOW: self.ci,
-            self.rh.RULES_IMAGE_WORKFLOW: self.rules,
-        }
+        self.workflows = self.rh.load_workflows()
+        self.ci = self.workflows[self.rh.CI_WORKFLOW]
+        self.template = load_workflow(
+            self.rh.WORKFLOW_DIR / "gateway-artifact.yml"
+        )
 
-    def assert_no_fake_fails(
-        self, workflow: dict, *, path: Path | None = None
-    ) -> None:
-        workflows = dict(self.workflows)
-        workflows[path or self.rh.RULES_IMAGE_WORKFLOW] = workflow
-        with self.assertRaises(AssertionError):
-            self.rh.check_no_fake_build_release(workflows)
+    def other_workflows(self, token: str) -> dict[Path, dict]:
+        workflow = copy.deepcopy(self.template)
+        workflow["jobs"]["gateway-artifact"]["steps"].append(
+            {"name": "Injected step", "run": token}
+        )
+        result = dict(self.workflows)
+        result[self.rh.WORKFLOW_DIR / "other-build.yml"] = workflow
+        return result
 
-    def assert_rules_structure_fails(self, workflow: dict) -> None:
+    def test_actual_repository_has_no_public_rules_exit(self) -> None:
+        self.assertFalse(os.path.lexists(self.rh.RULES_IMAGE_WORKFLOW))
+        self.assertIn(
+            "no fake ISO build/release jobs",
+            self.rh.check_no_fake_build_release(self.workflows),
+        )
+        self.assertIn(
+            "no public rules download",
+            self.rh.check_no_public_rules_exposure(self.workflows),
+        )
+        self.assertIn(
+            "no tracked rule payload",
+            self.rh.check_no_tracked_rules_payload(),
+        )
+        self.assertEqual(set(self.ci["jobs"]), set(self.rh.BASELINE_JOBS))
+
+    def test_rules_image_workflow_filename_is_rejected(self) -> None:
+        workflow = copy.deepcopy(self.template)
         workflows = dict(self.workflows)
         workflows[self.rh.RULES_IMAGE_WORKFLOW] = workflow
-        with self.assertRaises(AssertionError):
-            self.rh.check_rules_image_workflow(workflows)
+        with self.assertRaisesRegex(
+            AssertionError, "rules-image\\.yml|private rules repository"
+        ):
+            self.rh.check_no_public_rules_exposure(workflows)
 
-    def test_actual_repository_workflows_pass(self) -> None:
-        self.assertIn("workflow", self.rh.check_no_fake_build_release(self.workflows))
-        self.assertIn(
-            "least-privilege",
-            self.rh.check_rules_image_workflow(self.workflows),
-        )
-        self.assertEqual(
-            set(self.ci["jobs"]), set(self.rh.BASELINE_JOBS)
-        )
-
-    def test_other_files_and_other_jobs_cannot_use_whitelisted_tokens(self) -> None:
-        other_path = self.rh.WORKFLOW_DIR / "other-build.yml"
+    def test_other_workflows_cannot_use_build_registry_release_or_iso_tokens(
+        self,
+    ) -> None:
         for token in (
             "docker build .",
+            "docker push image:tag",
+            "podman build .",
+            "buildctl build",
             "ghcr.io/example/image:tag",
             "skopeo copy a b",
+            "gh release create v1",
             "xorriso -as mkisofs out.iso",
+            "softprops/action-gh-release@v1",
             "xbits-ntm-platform-2026.iso",
+            "xbits-ntm-probe-test.iso",
         ):
-            with self.subTest(other_file_token=token):
-                other = copy.deepcopy(self.rules)
-                other["jobs"]["image-build"]["steps"].append({"run": token})
-                self.assert_no_fake_fails(other, path=other_path)
+            with self.subTest(token=token):
+                with self.assertRaises(AssertionError):
+                    self.rh.check_no_fake_build_release(
+                        self.other_workflows(token)
+                    )
 
-        for job_name, token in (
-            ("ruleset-verify", "docker build ."),
-            ("ruleset-verify", "ghcr.io/example/image:tag"),
-            ("ruleset-verify", "skopeo copy a b"),
-            ("image-build", "ghcr.io/example/image:tag"),
-            ("image-build", "skopeo copy a b"),
-            ("image-publish", "docker build ."),
-            ("image-publish", "xorriso -as mkisofs out.iso"),
-            ("image-publish", "gh release create v1"),
-            ("image-publish", "xbits-ntm-probe-test.iso"),
+    def test_other_workflows_cannot_use_rules_download_build_or_artifact_tokens(
+        self,
+    ) -> None:
+        for token in (
+            "python3 -B poc/suricata-rules/fetch_source.py --output x",
+            "python3 -B poc/suricata-rules/build_ruleset.py --source a --output-dir b",
+            "python3 -B poc/suricata-rules/package_release.py --package-dir a --output-dir b",
+            "python3 -B poc/suricata-rules/publish_image.py --build-manifest a",
+            "python3 -B poc/suricata-rules/oci_metadata.py --oci-archive a",
+            "tar -czf suricata-ruleset-build-abc.tar.gz .",
+            "rules-image-oci-linux-amd64-abc",
+            "rules-image-publish-manifest-abc",
+            "ghcr.io/example/xbits-ntm-suricata-rules:tag",
+            "xbits-suricata-rules-linux-amd64.tar",
+            "emerging.rules.tar.gz",
+            "poc/suricata-rules/ruleset/manifest.json",
+            "rules-by-event-type/恶意/x.rules",
         ):
-            with self.subTest(job=job_name, token=token):
-                workflow = copy.deepcopy(self.rules)
-                workflow["jobs"][job_name]["steps"].append({"run": token})
-                self.assert_no_fake_fails(workflow)
+            with self.subTest(token=token):
+                with self.assertRaises(AssertionError):
+                    self.rh.check_no_public_rules_exposure(
+                        self.other_workflows(token)
+                    )
 
-    def test_trigger_permission_runner_and_job_drift_is_rejected(self) -> None:
-        mutations = []
+    def test_packages_write_is_forbidden_in_public_workflows(self) -> None:
+        for placement in ("top", "job"):
+            with self.subTest(placement=placement):
+                workflow = copy.deepcopy(self.template)
+                if placement == "top":
+                    workflow["permissions"] = {
+                        "contents": "read",
+                        "packages": "write",
+                    }
+                else:
+                    workflow["jobs"]["gateway-artifact"]["permissions"] = {
+                        "contents": "read",
+                        "packages": "write",
+                    }
+                workflows = dict(self.workflows)
+                workflows[self.rh.WORKFLOW_DIR / "other-build.yml"] = workflow
+                with self.assertRaisesRegex(AssertionError, "packages:write"):
+                    self.rh.check_no_public_rules_exposure(workflows)
 
-        workflow = copy.deepcopy(self.rules)
+    def test_runner_action_trigger_and_secret_drift_is_rejected(self) -> None:
+        mutations: list[tuple[str, dict]] = []
+
+        workflow = copy.deepcopy(self.template)
+        workflow["jobs"]["gateway-artifact"]["runs-on"] = "ubuntu-24.04-arm"
+        mutations.append(("arm runner", workflow))
+
+        workflow = copy.deepcopy(self.template)
+        workflow["jobs"]["gateway-artifact"]["steps"].append(
+            {"uses": "actions/checkout@main"}
+        )
+        mutations.append(("unpinned action", workflow))
+
+        workflow = copy.deepcopy(self.template)
         workflow["on"]["release"] = {"types": ["published"]}
         mutations.append(("release trigger", workflow))
 
-        workflow = copy.deepcopy(self.rules)
+        workflow = copy.deepcopy(self.template)
         workflow["on"]["push"]["tags"] = ["v*"]
         mutations.append(("tag trigger", workflow))
 
-        workflow = copy.deepcopy(self.rules)
-        workflow["on"]["pull_request_target"] = {"branches": ["main"]}
-        mutations.append(("pull_request_target", workflow))
-
-        workflow = copy.deepcopy(self.rules)
-        workflow["on"]["push"]["branches"] = ["*"]
-        mutations.append(("non-main push", workflow))
-
-        workflow = copy.deepcopy(self.rules)
-        workflow["permissions"] = {"contents": "write"}
-        mutations.append(("top-level write", workflow))
-
-        workflow = copy.deepcopy(self.rules)
-        workflow["jobs"]["ruleset-verify"]["permissions"] = {
-            "contents": "read",
-            "packages": "write",
-        }
-        mutations.append(("verify packages write", workflow))
-
-        workflow = copy.deepcopy(self.rules)
-        workflow["jobs"]["image-build"]["permissions"] = {
-            "contents": "read",
-            "packages": "write",
-        }
-        mutations.append(("build packages write", workflow))
-
-        workflow = copy.deepcopy(self.rules)
-        workflow["jobs"]["image-publish"]["permissions"] = {"contents": "read"}
-        mutations.append(("publish without packages write", workflow))
-
-        workflow = copy.deepcopy(self.rules)
-        workflow["jobs"]["image-build"]["runs-on"] = "ubuntu-24.04-arm"
-        mutations.append(("arm runner", workflow))
-
-        workflow = copy.deepcopy(self.rules)
-        workflow["jobs"]["extra-debug"] = {
-            "runs-on": "ubuntu-24.04",
-            "permissions": {"contents": "read"},
-            "steps": [{"run": "echo debug"}],
-        }
-        mutations.append(("extra job", workflow))
-
-        workflow = copy.deepcopy(self.rules)
-        del workflow["jobs"]["image-build"]
-        mutations.append(("missing build job", workflow))
-
-        workflow = copy.deepcopy(self.rules)
-        workflow["jobs"]["image-publish"].pop("if")
-        mutations.append(("unconditional publish", workflow))
-
-        workflow = copy.deepcopy(self.rules)
-        workflow["jobs"]["image-build"].pop("needs")
-        mutations.append(("build without verify dependency", workflow))
-
-        workflow = copy.deepcopy(self.rules)
-        workflow["jobs"]["image-publish"]["needs"] = ["image-build"]
-        mutations.append(("publish without verify dependency", workflow))
-
-        workflow = copy.deepcopy(self.rules)
-        workflow["jobs"]["image-build"]["steps"].append(
-            {
-                "uses": "actions/setup-python@" + "a" * 40,
-                "with": {"python-version": "3.12.8"},
-            }
+        workflow = copy.deepcopy(self.template)
+        workflow["jobs"]["gateway-artifact"]["steps"].append(
+            {"run": "echo ${{ secrets.GITHUB_TOKEN }}"}
         )
-        mutations.append(("action outside job allowlist", workflow))
-
-        workflow = copy.deepcopy(self.rules)
-        workflow["jobs"]["ruleset-verify"]["steps"][0]["with"][
-            "persist-credentials"
-        ] = "true"
-        mutations.append(("persisted checkout credentials", workflow))
+        mutations.append(("repository secret", workflow))
 
         for name, mutated in mutations:
             with self.subTest(name=name):
-                self.assert_rules_structure_fails(mutated)
-                if name in {"release trigger", "tag trigger"}:
-                    self.assert_no_fake_fails(mutated)
-
-    def test_action_secret_and_latest_bypass_attempts_are_rejected(self) -> None:
-        workflow = copy.deepcopy(self.rules)
-        workflow["jobs"]["ruleset-verify"]["steps"][0]["uses"] = (
-            "actions/checkout@main"
-        )
-        self.assert_rules_structure_fails(workflow)
-
-        workflow = copy.deepcopy(self.rules)
-        workflow["jobs"]["image-build"]["steps"].append(
-            {"uses": "evil/action@" + "a" * 40}
-        )
-        self.assert_rules_structure_fails(workflow)
-
-        workflow = copy.deepcopy(self.rules)
-        workflow["jobs"]["image-publish"]["steps"].append(
-            {"run": "echo ${{ secrets.GITHUB_TOKEN }}"}
-        )
-        self.assert_rules_structure_fails(workflow)
-
-        workflow = copy.deepcopy(self.rules)
-        workflow["jobs"]["image-publish"]["steps"].append(
-            {"run": "docker tag image repo:latest"}
-        )
-        self.assert_rules_structure_fails(workflow)
-
-        workflow = copy.deepcopy(self.rules)
-        workflow["jobs"]["image-build"]["steps"].append(
-            {"run": "echo ${{ github.token }}"}
-        )
-        self.assert_rules_structure_fails(workflow)
-
-        workflow = copy.deepcopy(self.rules)
-        workflow["jobs"]["image-publish"]["steps"].append(
-            {"run": "skopeo copy docker://source docker://docker.io/example/x:1"}
-        )
-        self.assert_rules_structure_fails(workflow)
-
-        workflow = copy.deepcopy(self.rules)
-        for step in workflow["jobs"]["image-publish"]["steps"]:
-            if "run" in step and "--multi-arch all" in step["run"]:
-                step["run"] = step["run"].replace("--multi-arch all", "--multi-arch system")
-                break
-        self.assert_rules_structure_fails(workflow)
-
-        workflow = copy.deepcopy(self.rules)
-        for step in workflow["jobs"]["image-publish"]["steps"]:
-            if "run" in step and "--preserve-digests" in step["run"]:
-                step["run"] = step["run"].replace("--preserve-digests", "")
-                break
-        self.assert_rules_structure_fails(workflow)
-
-        workflow = copy.deepcopy(self.rules)
-        for step in workflow["jobs"]["image-publish"]["steps"]:
-            if "run" in step and 'suffix = f"-{sha}"' in step["run"]:
-                step["run"] = step["run"].replace(
-                    'suffix = f"-{sha}"', 'suffix = f"-{sha[:12]}"'
-                )
-                break
-        self.assert_rules_structure_fails(workflow)
+                workflows = dict(self.workflows)
+                workflows[self.rh.WORKFLOW_DIR / "other-build.yml"] = mutated
+                with self.assertRaises(AssertionError):
+                    self.rh.check_no_fake_build_release(workflows)
 
     def test_ci_baseline_jobs_remain_frozen(self) -> None:
         workflow = copy.deepcopy(self.ci)
@@ -252,6 +181,32 @@ class RulesImageRepoHealthTests(unittest.TestCase):
         workflows[self.rh.CI_WORKFLOW] = workflow
         with self.assertRaisesRegex(AssertionError, "baseline jobs"):
             self.rh.check_no_fake_build_release(workflows)
+
+    def test_tracked_rules_payload_path_classifier(self) -> None:
+        forbidden = (
+            "poc/suricata-rules/output/xbits.rules",
+            "poc/suricata-rules/emerging.rules.tar.gz",
+            "poc/suricata-rules/xbits-suricata-ruleset.tar.gz",
+            "poc/suricata-rules/xbits-suricata-rules-linux-amd64.tar",
+            "poc/suricata-rules/rules-by-event-type/恶意/evil.rules",
+            "poc/suricata-rules/ruleset/manifest.json",
+            "poc/suricata-rules/fetch_source.py",
+        )
+        for path in forbidden:
+            with self.subTest(forbidden=path):
+                self.assertTrue(self.rh._is_tracked_rules_payload_path(path))
+
+        allowed = (
+            "poc/suricata-rules/rules_manager.py",
+            "poc/suricata-rules/ruleset_builder.py",
+            "poc/suricata-rules/event-types.zh.json",
+            "poc/suricata-rules/deploy/suricata-rules.yaml",
+            "tests/suricata_rules/test_ruleset_builder.py",
+            "tests/suricata/fixtures/test.rules",
+        )
+        for path in allowed:
+            with self.subTest(allowed=path):
+                self.assertFalse(self.rh._is_tracked_rules_payload_path(path))
 
 
 if __name__ == "__main__":
