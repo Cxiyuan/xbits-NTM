@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Verify a generated v0.3.3 UI fixture artifact before upload.
+"""Verify a generated UI fixture artifact before upload.
 
 Checks the artifact directory layout, manifest binding, SHA256SUMS coverage,
 the exact 12-root case set, per-case declarations and every contract response
-body against the byte-pinned v0.3.3 OpenAPI document.
+body against the byte-pinned frozen OpenAPI document.
 """
 
 from __future__ import annotations
@@ -19,10 +19,10 @@ from typing import Any
 import yaml
 from jsonschema import Draft202012Validator, FormatChecker, RefResolver
 
-DEFAULT_CONTRACT_VERSION = "0.3.3"
-DEFAULT_HEAD_SHA = "5ac8dd0834726a2ed517346b07e2d72e828e3744"
+DEFAULT_CONTRACT_VERSION = "0.3.5"
+DEFAULT_HEAD_SHA = "7a5925d020be350344cae5fe20f6ad6fdc61867a"
 DEFAULT_OPENAPI_SHA256 = (
-    "7e43002e893b4225b58e03443225289324cf39aaa3a771782623528320c828b4"
+    "98fa23c09bd56b093f20adbdc8e929213089e6528ca2261b855be0e1e4142ace"
 )
 DEFAULT_FIXTURE_CASES = [
     "HEALTHY",
@@ -40,7 +40,7 @@ DEFAULT_FIXTURE_CASES = [
 ]
 NEGATIVE_CASES = {"AUTH_401", "SERVER_5XX", "V03_MISSING"}
 FIXTURE_DIR = Path(__file__).resolve().parent
-FROZEN_OPENAPI = FIXTURE_DIR / "contracts" / "openapi-v0.3.3.yaml"
+FROZEN_OPENAPI = FIXTURE_DIR / "contracts" / "openapi-v0.3.5.yaml"
 HEX64 = re.compile(r"^[0-9a-f]{64}$")
 PATH_TOKEN = re.compile(r"([A-Za-z0-9_]+)(?:\[([0-9]+)\])?")
 
@@ -197,7 +197,7 @@ def validate_against_schema(
             f"{'/'.join(str(part) for part in error.path) or '<root>'}: {error.message}"
             for error in errors[:5]
         )
-        fail(f"{label} violates frozen v0.3.3 schema: {detail}")
+        fail(f"{label} violates frozen contract schema: {detail}")
 
 
 def parse_sha256sums(path: Path) -> dict[str, str]:
@@ -508,7 +508,7 @@ def verify(
                 validate_against_schema(spec, validators, error_schema, body, label)
                 if declared:
                     # A declared error response without a content schema is not
-                    # expected in the frozen v0.3.3 document.
+                    # expected in the frozen contract document.
                     fail(f"{label}: declared error response lacks a JSON schema")
             else:
                 fail(f"{label}: success response lacks a JSON schema")
