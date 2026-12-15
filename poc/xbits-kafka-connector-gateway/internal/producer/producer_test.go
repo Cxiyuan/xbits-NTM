@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/Cxiyuan/xbits-NTM/poc/xbits-kafka-connector-gateway/internal/routing"
+	"github.com/twmb/franz-go/pkg/kgo"
 )
 
 func TestConfigValidationAndDefaults(t *testing.T) {
@@ -30,6 +31,35 @@ func TestConfigValidationAndDefaults(t *testing.T) {
 	}
 	if _, err := NewKafkaProducer(Config{}); err == nil {
 		t.Fatal("missing brokers must fail producer construction")
+	}
+}
+
+func TestKafkaClientOptionsAreIdempotentCompatible(t *testing.T) {
+	cfg := Config{Brokers: []string{"127.0.0.1:9092"}}.Normalize()
+	opts, err := buildClientOptions(cfg)
+	if err != nil {
+		t.Fatalf("build client options: %v", err)
+	}
+	client, err := kgo.NewClient(opts...)
+	if err != nil {
+		t.Fatalf("kafka client must accept options with idempotency enabled: %v", err)
+	}
+	defer client.Close()
+	if got := client.OptValue(kgo.MaxProduceRequestsInflightPerBroker); got != 1 {
+		t.Fatalf("MaxProduceRequestsInflightPerBroker = %v, want 1 with idempotency enabled", got)
+	}
+	if got := client.OptValue(kgo.DisableIdempotentWrite); got != false {
+		t.Fatalf("DisableIdempotentWrite = %v, want false", got)
+	}
+	if got := client.OptValue(kgo.RequiredAcks); got != kgo.AllISRAcks() {
+		t.Fatalf("RequiredAcks = %v, want AllISRAcks", got)
+	}
+	producer, err := NewKafkaProducer(cfg)
+	if err != nil {
+		t.Fatalf("NewKafkaProducer with unreachable broker must not fail client construction: %v", err)
+	}
+	if err := producer.Close(); err != nil {
+		t.Fatalf("close producer: %v", err)
 	}
 }
 
