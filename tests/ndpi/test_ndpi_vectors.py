@@ -1,4 +1,8 @@
-"""Run the 33 algorithm-owner nDPI TLSFP/timeline/flow-integrity vectors."""
+"""Run the 33 algorithm-owner nDPI TLSFP/timeline/flow-integrity offline vectors.
+
+These are helper/unit vector checks only.  They do not establish K2 acceptance,
+K2/AC-K-28 remain unverified, and no real TLS/QUIC pcap runtime run is claimed.
+"""
 
 from __future__ import annotations
 

@@ -18,15 +18,16 @@ class ReaderTests(unittest.TestCase):
         self.assertEqual(0, len(result.failures))
         self.assertEqual(2, result.line_count)
         self.assertGreater(result.bytes_read, 0)
-        self.assertEqual("ndpi-flow-1", result.records[0].local_flow_id)
+        self.assertEqual("1", result.records[0].local_flow_id)
+        self.assertEqual("2", result.records[1].local_flow_id)
         self.assertEqual("client_to_server", result.records[0].direction)
-        self.assertEqual("server_to_client", result.records[1].direction)
+        self.assertEqual("client_to_server", result.records[1].direction)
 
     def test_bad_lines_are_retained_as_failure_rows(self) -> None:
         lines = fixture_lines()
         with tempfile.TemporaryDirectory(prefix="xbits-ndpi-reader-") as temporary:
             path = Path(temporary) / "exporter.jsonl"
-            path.write_text("\n".join([lines[0], '{"instance_id":', "", lines[1]]) + "\n", encoding="utf-8")
+            path.write_text("\n".join([lines[0], '{"flow_id":', "", lines[1]]) + "\n", encoding="utf-8")
             result = read_exporter(path)
         self.assertEqual(2, len(result.records))
         self.assertEqual(2, len(result.failures))
@@ -38,7 +39,7 @@ class ReaderTests(unittest.TestCase):
     def test_strict_mode_stops_on_first_bad_line(self) -> None:
         with tempfile.TemporaryDirectory(prefix="xbits-ndpi-reader-") as temporary:
             path = Path(temporary) / "exporter.jsonl"
-            path.write_text('{"instance_id":\n', encoding="utf-8")
+            path.write_text('{"flow_id":\n', encoding="utf-8")
             with self.assertRaisesRegex(NdpiAdapterError, "E_RAW_DECODE"):
                 read_exporter(path, strict=True)
 

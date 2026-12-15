@@ -99,8 +99,8 @@ class AdapterTests(unittest.TestCase):
     def test_one_mapping_failure_does_not_abort_the_batch(self) -> None:
         good = fixture_lines()[0]
         icmp_payload = json.loads((NDPI_FIXTURES / "exporter-icmp.jsonl").read_text(encoding="utf-8").splitlines()[0])
-        del icmp_payload["tuple"]["icmp_type"]
-        del icmp_payload["tuple"]["icmp_code"]
+        del icmp_payload["icmp_type"]
+        del icmp_payload["icmp_code"]
         with tempfile.TemporaryDirectory(prefix="xbits-ndpi-mapping-") as temporary:
             path = Path(temporary) / "exporter.jsonl"
             path.write_text(

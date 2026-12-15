@@ -16,7 +16,7 @@ from xbits_ntm.ndpi.mapping import (
     validate_fact_draft,
 )
 from xbits_ntm.ndpi.model import Classification, ExporterRecord, RiskBit
-from xbits_ntm.ndpi.raw_hint import normalize_raw_hint
+from xbits_ntm.ndpi.raw_hint import PAYLOAD_SCHEMA_VERSION, normalize_raw_hint
 from xbits_ntm.ndpi.reader import read_exporter
 from xbits_ntm.normalize.normalizer import Normalizer
 from xbits_ntm.ndpi.risk import (
@@ -82,15 +82,15 @@ class Z8FieldTests(unittest.TestCase):
         self.assertIsInstance(event["fields"]["ndpi.confidence"]["value"], str)
         self.assertEqual(6, event["fields"]["ndpi.confidence_code"]["value"])
         payload = fixture_payloads()[0]
-        payload["classification"]["confidence"] = 0.94
+        payload["ndpi"]["confidence"] = 0.94
         with self.assertRaisesRegex(NdpiAdapterError, "not a float"):
             make_record(payload)
         payload = fixture_payloads()[0]
-        payload["classification"]["confidence"] = "future_confidence"
+        payload["ndpi"]["confidence"] = "future_confidence"
         with self.assertRaisesRegex(NdpiAdapterError, "E_FIELD_ENUM_UNKNOWN"):
             make_record(payload)
         payload = fixture_payloads()[0]
-        payload["classification"]["confidence_code"] = 99
+        payload["ndpi"]["confidence_code"] = 99
         with self.assertRaisesRegex(NdpiAdapterError, "E_FIELD_ENUM_UNKNOWN"):
             make_record(payload)
 
@@ -131,20 +131,41 @@ class Z8FieldTests(unittest.TestCase):
         self.assertEqual("0x240", risk_bitmap_hex([6, 9]))
         self.assertEqual(59, len(RISK_SHORTNAMES))
         payload = fixture_payloads()[0]
-        payload["risk_bits"] = [{"name": "rce", "version": "ndpi-6.0-59bit", "bit": 3}]
+        payload["ndpi"]["risk"] = {
+            "bitmap": "0x8",
+            "bitmap_version": "ndpi-6.0-59bit",
+            "model_version": "ndpi-6.0-review",
+            "bits": ["rce"],
+            "bit_ids": ["rce:3"],
+            "details": {"rce": {"severity": "SEVERE"}},
+        }
         event = self.event(payload)
         self.assertTrue(event["fields"]["risk.rce"]["value"])
-        self.assertTrue(event["fields"]["ndpi.risk.rce"]["value"])
+        self.assertNotIn("ndpi.risk.rce", event["fields"])
         self.assertEqual("0x8", event["fields"]["ndpi.risk.bitmap"]["value"])
         self.assertEqual(["rce"], event["fields"]["ndpi.risk.bits"]["value"])
         self.assertEqual(["rce:3"], event["fields"]["ndpi.risk.bit_ids"]["value"])
         self.assertNotIn("risk.tls_cert_expired", event["fields"])
         wrong = fixture_payloads()[0]
-        wrong["risk_bits"] = [{"name": "tls_cert_expired", "version": "ndpi-6.0-59bit", "bit": 3}]
+        wrong["ndpi"]["risk"] = {
+            "bitmap": "0x8",
+            "bitmap_version": "ndpi-6.0-59bit",
+            "model_version": "ndpi-6.0-review",
+            "bits": ["tls_cert_expired"],
+            "bit_ids": ["tls_cert_expired:3"],
+            "details": {},
+        }
         with self.assertRaisesRegex(NdpiAdapterError, "E_FIELD_ENUM_UNKNOWN"):
             make_record(wrong)
         unknown = fixture_payloads()[0]
-        unknown["risk_bits"] = [{"name": "future_risk_shortname", "version": "ndpi-6.0-59bit", "bit": 9}]
+        unknown["ndpi"]["risk"] = {
+            "bitmap": "0x200",
+            "bitmap_version": "ndpi-6.0-59bit",
+            "model_version": "ndpi-6.0-review",
+            "bits": ["future_risk_shortname"],
+            "bit_ids": ["future_risk_shortname:9"],
+            "details": {},
+        }
         with self.assertRaisesRegex(NdpiAdapterError, "E_FIELD_ENUM_UNKNOWN"):
             make_record(unknown)
 
@@ -158,10 +179,14 @@ class Z8FieldTests(unittest.TestCase):
         self.assertEqual("HIGH", details["value"]["severity"])
         self.assertEqual("notAfter<utc", details["value"]["evidence"])
         self.assertIsInstance(event["fields"]["ndpi.risk.details"]["value"], dict)
+        self.assertNotIn("ndpi.risk.tls_cert_expired", event["fields"])
 
     def test_risk_bitmap_zero_only_when_evaluated_and_not_when_unavailable(self) -> None:
         no_risk = fixture_payloads()[1]
-        no_risk["risk_bits"] = []
+        no_risk["ndpi"]["risk"] = {
+            "bitmap": "0x0", "bitmap_version": "ndpi-6.0-59bit", "model_version": "ndpi-6.0-review",
+            "bits": [], "bit_ids": [], "details": {},
+        }
         event = self.event(no_risk)
         self.assertEqual("0x0", event["fields"]["ndpi.risk.bitmap"]["value"])
         self.assertEqual([], event["fields"]["ndpi.risk.bits"]["value"])
@@ -169,8 +194,7 @@ class Z8FieldTests(unittest.TestCase):
         self.assertEqual({}, event["fields"]["ndpi.risk.details"]["value"])
         unavailable = fixture_payloads()[0]
         unavailable["analyzer_available"] = False
-        unavailable["classification"] = {}
-        unavailable["risk_bits"] = []
+        unavailable["ndpi"] = {}
         event = self.event(unavailable)
         bitmap = event["fields"]["ndpi.risk.bitmap"]
         self.assertEqual("not_observed", bitmap["state"])
@@ -182,7 +206,7 @@ class Z8FieldTests(unittest.TestCase):
             self.assertEqual("not_observed", state["state"], name)
             self.assertEqual("R_ANALYZER_UNAVAILABLE", state["reason_code"], name)
         missing_eval = fixture_payloads()[0]
-        del missing_eval["risk_bits"]
+        del missing_eval["ndpi"]["risk"]
         event = self.event(missing_eval)
         self.assertEqual("not_observed", event["fields"]["ndpi.risk.bitmap"]["state"])
         self.assertEqual("R_ANALYZER_UNAVAILABLE", event["fields"]["ndpi.risk.bitmap"]["reason_code"])
@@ -190,8 +214,8 @@ class Z8FieldTests(unittest.TestCase):
     def test_tls13_and_quic_unevaluable_certificate_bits_not_clean(self) -> None:
         self.assertEqual((6, 9, 10, 29, 32, 41), UNEVALUABLE_CERT_RISK_BITS)
         payload = fixture_payloads()[0]
-        payload["tls"] = {"version": "TLSv1.3", "sni": "tls13.example.test", "advertised_alpns": ["h2"]}
-        payload["risk_bits"] = []
+        payload["ndpi"]["tls"] = {"version": "TLSv1.3", "sni": "tls13.example.test", "advertised_alpns": ["h2"]}
+        payload["ndpi"]["risk"] = {"bitmap": "0x0", "bits": [], "bit_ids": [], "details": {}}
         event = self.event(payload)
         unevaluable = event["fields"]["ndpi.risk.unevaluable_bits"]
         self.assertEqual(list(UNEVALUABLE_CERT_RISK_BITS), unevaluable["value"])
@@ -211,19 +235,19 @@ class Z8FieldTests(unittest.TestCase):
         self.assertNotIn("risk.tls_selfsigned_cert", event["fields"])
         self.assertNotIn("risk.tls_cert_expired", event["fields"])
         ech_like = fixture_payloads()[0]
-        ech_like["tls"] = {"version": "TLSv1.3", "advertised_alpns": ["h2"]}
-        ech_like["risk_bits"] = []
+        ech_like["ndpi"]["tls"] = {"version": "TLSv1.3", "advertised_alpns": ["h2"]}
+        ech_like["ndpi"]["risk"] = {"bitmap": "0x0", "bits": [], "bit_ids": [], "details": {}}
         ech_event = self.event(ech_like)
         self.assertEqual("not_observed", ech_event["fields"]["ndpi.tls.sni"]["state"])
         self.assertEqual("R_ENCRYPTED_CONTENT", ech_event["fields"]["ndpi.tls.sni"]["reason_code"])
         self.assertEqual("not_observed", ech_event["fields"]["ndpi.tls.ech"]["state"])
         self.assertEqual("R_ANALYZER_UNAVAILABLE", ech_event["fields"]["ndpi.tls.ech"]["reason_code"])
         quic = fixture_payloads()[0]
-        quic["classification"]["application"] = "QUIC"
-        quic["classification"]["master_protocol"] = "QUIC"
-        quic["quic"] = {"version": "V-2"}
-        quic["tls"] = {"sni": "quic-v2.example.test", "advertised_alpns": ["h3"], "ja4": "q13d0312h3_55b375c5d22e_c1c2c3d4e5f6"}
-        quic["risk_bits"] = []
+        quic["ndpi"]["application"] = "QUIC"
+        quic["ndpi"]["master_protocol"] = "QUIC"
+        quic["ndpi"]["quic"] = {"version": "V-2"}
+        quic["ndpi"]["tls"] = {"sni": "quic-v2.example.test", "advertised_alpns": ["h3"], "ja4": "q13d0312h3_55b375c5d22e_c1c2c3d4e5f6"}
+        quic["ndpi"]["risk"] = {"bitmap": "0x0", "bits": [], "bit_ids": [], "details": {}}
         event = self.event(quic)
         self.assertEqual("V-2", event["fields"]["ndpi.quic.version"]["value"])
         self.assertEqual(list(UNEVALUABLE_CERT_RISK_BITS), event["fields"]["ndpi.risk.unevaluable_bits"]["value"])
@@ -297,27 +321,40 @@ class Z8FieldTests(unittest.TestCase):
             self.assertEqual("R_MALFORMED_RECORD", failure.to_mapping()["reason_code"])
 
 
-    def test_legacy_input_names_normalize_once_without_dual_write(self) -> None:
-        payload = fixture_payloads()[0]
-        payload["classification"] = {
-            "proto_master": "TLS",
-            "proto_app": "TLS",
-            "proto_app_by_port": "TLS",
-            "category": "Web",
-            "confidence": "dpi",
-            "encrypted": 1,
+    def test_legacy_input_names_and_old_record_shape_are_rejected(self) -> None:
+        old_shape = {
+            "instance_id": "ndpi-1",
+            "local_flow_id": "ndpi-flow-1",
+            "tuple": {"src_ip": "192.0.2.10", "src_port": 40000, "dst_ip": "198.51.100.20", "dst_port": 443, "protocol": "tcp"},
+            "direction": "client_to_server",
+            "observed_at": {
+                "start": "2026-12-14T00:00:00.000001Z",
+                "end": "2026-12-14T00:00:00.000002Z",
+                "utc": "2026-12-14T00:00:00.000003Z",
+                "monotonic_ns": 1,
+                "clock_offset_ms": 0.0,
+            },
+            "classification": {
+                "proto_master": "TLS", "proto_app": "TLS", "proto_app_by_port": "TLS",
+                "category": "Web", "confidence": "dpi", "encrypted": 1,
+            },
+            "risk_bits": [],
         }
-        event = self.event(payload)
-        self.assertEqual("TLS", event["fields"]["ndpi.application"]["value"])
-        self.assertEqual("TLS", event["fields"]["ndpi.master_protocol"]["value"])
-        self.assertEqual("TLS", event["fields"]["ndpi.protocol_by_port"]["value"])
-        for legacy in ("ndpi.proto_app", "ndpi.proto_master", "ndpi.proto_app_by_port"):
-            self.assertNotIn(legacy, event["fields"])
+        with self.assertRaisesRegex(NdpiAdapterError, "legacy ExporterRecord shape"):
+            make_record(old_shape)
+        payload = fixture_payloads()[0]
+        payload["ndpi"]["proto_app"] = "TLS"
+        with self.assertRaisesRegex(NdpiAdapterError, "legacy nDPI field names"):
+            make_record(payload)
+        payload = fixture_payloads()[0]
+        payload["ndpi"]["model_version"] = "ndpi-6.0-review"
+        with self.assertRaisesRegex(NdpiAdapterError, "legacy nDPI field names"):
+            make_record(payload)
 
     def test_tls13_event_normalizes_through_probe_layer_with_encrypted_reason(self) -> None:
         payload = fixture_payloads()[0]
-        payload["tls"] = {"version": "TLSv1.3", "sni": "tls13.example.test", "advertised_alpns": ["h2"]}
-        payload["risk_bits"] = []
+        payload["ndpi"]["tls"] = {"version": "TLSv1.3", "sni": "tls13.example.test", "advertised_alpns": ["h2"]}
+        payload["ndpi"]["risk"] = {"bitmap": "0x0", "bits": [], "bit_ids": [], "details": {}}
         draft = build_fact_draft(
             make_record(payload),
             self.contract.binding,
@@ -332,6 +369,31 @@ class Z8FieldTests(unittest.TestCase):
         self.assertIn("R_ENCRYPTED_CONTENT", event["health"]["reason_codes"])
         self.assertEqual("not_observed", event["fields"]["ndpi.tls.cert.subject"]["state"])
         self.assertEqual("R_ENCRYPTED_CONTENT", event["fields"]["ndpi.tls.cert.subject"]["reason_code"])
+
+
+    def test_payload_schema_version_stays_v6_and_risk_alias_is_not_emitted(self) -> None:
+        self.assertEqual("ndpi.json.v6", PAYLOAD_SCHEMA_VERSION)
+        source = (ROOT / "poc" / "xbits-ndpi-exporter" / "xbits_ndpi_exporter.c").read_text(encoding="utf-8")
+        self.assertNotIn("ndpi.json.v7", source)
+        self.assertNotIn("ndpi.json.v7", (ROOT / "src" / "xbits_ntm" / "ndpi" / "raw_hint.py").read_text(encoding="utf-8"))
+        fixture = fixture_payloads()[0]
+        self.assertEqual(1, fixture["flow_id"])
+        for key in ("src_ip", "dest_ip", "src_port", "dst_port", "proto", "first_seen", "last_seen", "ndpi", "provenance"):
+            self.assertIn(key, fixture)
+        for legacy in ("classification", "tuple", "observed_at", "risk_bits"):
+            self.assertNotIn(legacy, fixture)
+        event = self.event()
+        self.assertIn("risk.tls_cert_expired", event["fields"])
+        self.assertNotIn("ndpi.risk.tls_cert_expired", event["fields"])
+        self.assertNotIn("ndpi.risk.rce", event["fields"])
+
+    def test_timeline_and_flow_helpers_are_marked_unverified_k2_tools(self) -> None:
+        timeline_text = (ROOT / "src" / "xbits_ntm" / "timeline.py").read_text(encoding="utf-8")
+        flow_text = (ROOT / "src" / "xbits_ntm" / "ndpi" / "flow_integrity.py").read_text(encoding="utf-8")
+        for text in (timeline_text, flow_text):
+            self.assertIn("HELPER/TOOL ONLY", text)
+            self.assertIn("K2", text)
+            self.assertIn("AC-K-28 remains unverified", text)
 
     def test_exporter_source_uses_shortnames_and_has_no_hardcoded_provenance(self) -> None:
         source = (ROOT / "poc" / "xbits-ndpi-exporter" / "xbits_ndpi_exporter.c").read_text(encoding="utf-8")

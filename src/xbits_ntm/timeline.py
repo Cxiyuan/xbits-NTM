@@ -1,4 +1,9 @@
-"""Unified timeline/evidence record helpers (r3 + r3.1 K2).
+"""Unified timeline/evidence record helper utilities (r3 + r3.1 K2).
+
+HELPER/TOOL ONLY: these Python functions are offline utility/test helpers.
+They are NOT K2 acceptance evidence, do NOT establish K2 verification, and
+AC-K-28 remains unverified.  Passing the offline vectors below never claims a
+runtime K2/AC-K-28 pass.
 
 This module lives outside ``xbits.event.v1``: the event envelope keeps its 16
 required fields and optional capture block.  Timeline records carry four

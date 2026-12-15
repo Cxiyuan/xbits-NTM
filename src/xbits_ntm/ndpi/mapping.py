@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 import uuid
 from dataclasses import dataclass
-from typing import Any, Callable
+from typing import Any, Callable, Mapping
 
 from xbits_ntm.ndpi.community_id import compute_community_id
 from xbits_ntm.ndpi.errors import NdpiAdapterError
@@ -345,10 +345,9 @@ def _fields(record: ExporterRecord, binding: EventProvenanceBinding) -> tuple[di
                     f"duplicate risk bit {risk_bit.bit} collides on the same hit field",
                 )
             seen_bits.add(risk_bit.bit)
-            # The v0.7 field spec canonically names hit booleans risk.<shortname>;
-            # ndpi.risk.<shortname> is kept as the same boolean for Z8 wording.
+            # Canonical hit boolean is risk.<shortname>=true only (main decision:
+            # do not write ndpi.risk.<shortname>).
             fields[f"risk.{risk_bit.name}"] = _present(True)
-            fields[f"ndpi.risk.{risk_bit.name}"] = _present(True)
             details = _risk_details(risk_bit)
             if details:
                 all_details[risk_bit.name] = details
@@ -359,6 +358,34 @@ def _fields(record: ExporterRecord, binding: EventProvenanceBinding) -> tuple[di
         fields["ndpi.risk.bits"] = _unavailable("R_ANALYZER_UNAVAILABLE")
         fields["ndpi.risk.bit_ids"] = _unavailable("R_ANALYZER_UNAVAILABLE")
         fields["ndpi.risk.details"] = _unavailable("R_ANALYZER_UNAVAILABLE")
+
+    flow_mapping = getattr(record, "flow", None)
+    if isinstance(flow_mapping, Mapping):
+        flow_fields = {
+            "duration_ms": "ndpi.flow.duration_ms",
+            "src_packets": "ndpi.flow.src_packets",
+            "dst_packets": "ndpi.flow.dst_packets",
+            "src_bytes": "ndpi.flow.src_bytes",
+            "dst_bytes": "ndpi.flow.dst_bytes",
+            "iat_min_ms": "ndpi.flow.iat_min",
+            "iat_avg_ms": "ndpi.flow.iat_avg",
+            "iat_max_ms": "ndpi.flow.iat_max",
+            "iat_min": "ndpi.flow.iat_min",
+            "iat_avg": "ndpi.flow.iat_avg",
+            "iat_max": "ndpi.flow.iat_max",
+            "pktlen_min": "ndpi.flow.pktlen_min",
+            "pktlen_avg": "ndpi.flow.pktlen_avg",
+            "pktlen_max": "ndpi.flow.pktlen_max",
+            "plen_bins_normalized": "ndpi.flow.plen_bins_normalized",
+            "tcp_flags": "ndpi.flow.tcp_flags",
+            "bidirectional": "ndpi.flow.bidirectional",
+        }
+        for raw_key, canonical in flow_fields.items():
+            if raw_key not in flow_mapping or flow_mapping[raw_key] is None:
+                continue
+            value = flow_mapping[raw_key]
+            if isinstance(value, (dict, list, str, bool, int, float)) and value not in ("", []):
+                fields[canonical] = _present(value)
 
     extra_reasons: list[str] = []
     tls = record.tls

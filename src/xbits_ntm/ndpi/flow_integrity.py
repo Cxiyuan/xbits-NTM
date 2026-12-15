@@ -1,4 +1,8 @@
-"""nDPI flow completeness and evidence-source binding checks (r3 K2 helper)."""
+"""nDPI flow completeness and evidence-source binding checks (r3 K2 helper).
+
+HELPER/TOOL ONLY: offline unit helper; not K2 acceptance evidence, K2 not
+verified, AC-K-28 remains unverified.
+"""
 
 from __future__ import annotations
 

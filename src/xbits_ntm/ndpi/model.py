@@ -5,7 +5,8 @@ from __future__ import annotations
 import ipaddress
 import re
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timezone
+from decimal import Decimal, InvalidOperation, ROUND_FLOOR
 from typing import Any, Mapping
 
 from xbits_ntm.ndpi.errors import NdpiAdapterError
@@ -13,7 +14,9 @@ from xbits_ntm.ndpi.risk import (
     CONFIDENCE_CODES,
     CONFIDENCE_ENUM,
     RISK_BITS_BY_SHORTNAME,
+    RISK_DEFAULT_SEVERITY,
     RISK_SHORTNAMES,
+    risk_bitmap_hex,
 )
 
 
@@ -24,6 +27,129 @@ DIRECTIONS = frozenset({"client_to_server", "server_to_client", "unknown"})
 ROTATION_STATES = frozenset({"not_rotated", "rotated", "unknown"})
 CLOCK_STATES = frozenset({"ok", "skew", "unknown"})
 NDPI_MAX_KNOWN_PROTOCOL_ID = 490
+RAW_HINT_LEGACY_TOP_KEYS = frozenset({"classification", "tuple", "observed_at", "risk_bits", "rotation"})
+RAW_HINT_LEGACY_NDPI_KEYS = frozenset({"proto", "proto_app", "proto_master", "proto_app_by_port", "model_version"})
+BITMAP_RE = re.compile(r"^0x[0-9a-fA-F]{1,16}$")
+
+
+def _epoch_seconds_to_utc_micros(value: Any, label: str) -> str:
+    if isinstance(value, bool) or value is None:
+        raise NdpiAdapterError("E_RAW_DECODE", f"{label} must be epoch seconds")
+    try:
+        seconds = Decimal(str(value))
+    except (InvalidOperation, ValueError) as exc:
+        raise NdpiAdapterError("E_RAW_DECODE", f"{label} must be epoch seconds") from exc
+    if not seconds.is_finite():
+        raise NdpiAdapterError("E_RAW_DECODE", f"{label} must be finite epoch seconds")
+    micros = int((seconds * Decimal(1_000_000)).to_integral_value(rounding=ROUND_FLOOR))
+    whole, frac = divmod(micros, 1_000_000)
+    try:
+        moment = datetime.fromtimestamp(whole, tz=timezone.utc).replace(microsecond=frac)
+    except (OverflowError, OSError, ValueError) as exc:
+        raise NdpiAdapterError("E_RAW_DECODE", f"{label} is outside the supported timestamp range") from exc
+    return moment.strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+
+
+def parse_risk_bits_from_hint(
+    risk: Mapping[str, Any], provenance: "NdpiProvenance"
+) -> tuple[tuple["RiskBit", ...], str]:
+    """Parse ndpi.risk from the ndpi.json.v6 raw hint shape (fail-closed)."""
+
+    bits_raw = risk.get("bits", [])
+    bit_ids_raw = risk.get("bit_ids", [])
+    if bits_raw is None:
+        bits_raw = []
+    if bit_ids_raw is None:
+        bit_ids_raw = []
+    if not isinstance(bits_raw, list) or not all(isinstance(item, str) for item in bits_raw):
+        raise NdpiAdapterError("E_FIELD_ENUM_UNKNOWN", "ndpi.risk.bits must be an array of short names")
+    if not isinstance(bit_ids_raw, list) or not all(isinstance(item, str) for item in bit_ids_raw):
+        raise NdpiAdapterError("E_FIELD_ENUM_UNKNOWN", "ndpi.risk.bit_ids must be an array of shortname:bit")
+    names = list(bits_raw)
+    if not names and bit_ids_raw:
+        for item in bit_ids_raw:
+            name, sep, _ = item.partition(":")
+            if not sep:
+                raise NdpiAdapterError("E_FIELD_ENUM_UNKNOWN", f"malformed risk bit id {item!r}")
+            names.append(name)
+    bit_by_name: dict[str, int] = {}
+    for name in names:
+        if name not in RISK_BITS_BY_SHORTNAME:
+            raise NdpiAdapterError("E_FIELD_ENUM_UNKNOWN", f"unknown nDPI risk short name {name!r}")
+        bit_by_name[name] = RISK_BITS_BY_SHORTNAME[name]
+    if bit_ids_raw:
+        parsed: dict[str, int] = {}
+        for item in bit_ids_raw:
+            name, sep, bit_text = item.partition(":")
+            if not sep or not bit_text.isdigit():
+                raise NdpiAdapterError("E_FIELD_ENUM_UNKNOWN", f"malformed risk bit id {item!r}")
+            bit = int(bit_text)
+            if not 1 <= bit <= 59:
+                raise NdpiAdapterError("E_FIELD_ENUM_UNKNOWN", f"risk bit {bit} is outside nDPI 6.0 1..59")
+            if name not in RISK_BITS_BY_SHORTNAME or RISK_BITS_BY_SHORTNAME[name] != bit:
+                raise NdpiAdapterError(
+                    "E_FIELD_ENUM_UNKNOWN",
+                    f"risk bit id {item!r} does not match nDPI 6.0 bit/shortname table",
+                )
+            parsed[name] = bit
+        if set(parsed) != set(bit_by_name):
+            raise NdpiAdapterError("E_FIELD_ENUM_UNKNOWN", "ndpi.risk.bits and bit_ids disagree")
+        bit_by_name = parsed
+    details_raw = risk.get("details", {})
+    if details_raw is None:
+        details_raw = {}
+    if not isinstance(details_raw, Mapping):
+        raise NdpiAdapterError("E_RAW_DECODE", "ndpi.risk.details must be an object")
+    bit_map: dict[int, str] = {bit: name for name, bit in bit_by_name.items()}
+    version = risk.get("bitmap_version") or provenance.risk_bitmap_version
+    model_version = risk.get("model_version") or provenance.model_version
+    if not isinstance(version, str) or not version or not isinstance(model_version, str) or not model_version:
+        raise NdpiAdapterError("E_RAW_DECODE", "risk bitmap/model version is required")
+    risk_bits: list[RiskBit] = []
+    for bit in sorted(bit_map):
+        name = bit_map[bit]
+        detail = details_raw.get(name, {})
+        if detail is None:
+            detail = {}
+        if not isinstance(detail, Mapping):
+            raise NdpiAdapterError("E_RAW_DECODE", f"ndpi.risk.details.{name} must be an object")
+        severity = detail.get("severity", RISK_DEFAULT_SEVERITY.get(bit))
+        if severity is not None and not isinstance(severity, str):
+            raise NdpiAdapterError("E_RAW_DECODE", f"ndpi.risk.details.{name}.severity must be a string")
+        scores: dict[str, int | None] = {}
+        for key in ("score_total", "score_client", "score_server"):
+            item = detail.get(key)
+            if item is not None and (
+                not isinstance(item, int) or isinstance(item, bool) or not 0 <= item <= 65535
+            ):
+                raise NdpiAdapterError("E_RAW_DECODE", f"ndpi.risk.details.{name}.{key} must be 0..65535")
+            scores[key] = item
+        evidence = detail.get("evidence")
+        if evidence is not None and not isinstance(evidence, str):
+            raise NdpiAdapterError("E_RAW_DECODE", f"ndpi.risk.details.{name}.evidence must be a string")
+        risk_bits.append(
+            RiskBit(
+                name=name,
+                version=version,
+                bit=bit,
+                evidence=evidence,
+                severity=severity,
+                score_total=scores["score_total"],
+                score_client=scores["score_client"],
+                score_server=scores["score_server"],
+            )
+        )
+    bitmap = risk.get("bitmap")
+    if bitmap is not None:
+        if not isinstance(bitmap, str) or BITMAP_RE.fullmatch(bitmap) is None:
+            raise NdpiAdapterError("E_RAW_DECODE", "ndpi.risk.bitmap must be u64 hex string")
+        derived = risk_bitmap_hex([item.bit for item in risk_bits])
+        if int(bitmap, 16) != int(derived, 16):
+            raise NdpiAdapterError(
+                "E_FIELD_ENUM_UNKNOWN",
+                f"ndpi.risk.bitmap {bitmap} disagrees with risk bits bitmap {derived}",
+            )
+    return tuple(risk_bits), model_version
 
 
 def _require_mapping(value: Any, label: str) -> Mapping[str, Any]:
@@ -397,18 +523,17 @@ class Classification:
         if value is None and allow_missing:
             return cls()
         mapping = _require_mapping(value, "classification")
-
-        def _pick(*keys: str) -> Any:
-            for key in keys:
-                if key in mapping:
-                    return mapping[key]
-            return None
+        legacy = sorted(RAW_HINT_LEGACY_NDPI_KEYS & set(mapping))
+        if legacy:
+            raise NdpiAdapterError(
+                "E_RAW_DECODE",
+                "legacy nDPI field names are rejected before event: " + ", ".join(legacy),
+            )
 
         if all(
-            _pick(key) is None
+            mapping.get(key) is None
             for key in (
-                "proto_master", "master_protocol", "proto_app", "application",
-                "proto_app_by_port", "protocol_by_port", "category",
+                "master_protocol", "application", "protocol_by_port", "category",
             )
         ):
             if not allow_missing:
@@ -453,7 +578,7 @@ class Classification:
         else:
             raise NdpiAdapterError("E_RAW_DECODE", "classification.encrypted must be boolean or 0/1")
 
-        application_id_raw = _pick("application_id", "proto_id")
+        application_id_raw = mapping.get("application_id")
         application_id: int | None = None
         if application_id_raw is not None:
             if isinstance(application_id_raw, str) and application_id_raw.isdigit():
@@ -471,9 +596,9 @@ class Classification:
                 )
 
         return cls(
-            master_protocol=_optional_string(_pick("proto_master", "master_protocol"), "classification.master_protocol", maximum=128),
-            application=_optional_string(_pick("proto_app", "application"), "classification.application", maximum=128),
-            protocol_by_port=_optional_string(_pick("proto_app_by_port", "protocol_by_port"), "classification.protocol_by_port", maximum=128),
+            master_protocol=_optional_string(mapping.get("master_protocol"), "classification.master_protocol", maximum=128),
+            application=_optional_string(mapping.get("application"), "classification.application", maximum=128),
+            protocol_by_port=_optional_string(mapping.get("protocol_by_port"), "classification.protocol_by_port", maximum=128),
             category=_optional_string(mapping.get("category"), "classification.category", maximum=128),
             confidence=confidence,
             confidence_code=confidence_code,
@@ -507,6 +632,8 @@ class Classification:
 
 @dataclass(frozen=True)
 class ExporterRecord:
+    """One ndpi.json.v6 raw hint record (incremental Z8 fields; no legacy shape)."""
+
     instance_id: str
     local_flow_id: str
     tuple: Tuple5
@@ -524,6 +651,7 @@ class ExporterRecord:
     risk_evaluated: bool
     tls: TlsObservation | None
     quic: QuicObservation | None
+    flow: Mapping[str, Any] | None
     source_path: str
     record_line: int
     byte_offset: int
@@ -542,81 +670,154 @@ class ExporterRecord:
         byte_offset: int,
         raw_sha256: str,
     ) -> "ExporterRecord":
-        mapping = _require_mapping(value, "exporter record")
-        direction = mapping.get("direction")
+        mapping = _require_mapping(value, "ndpi.json.v6 raw hint")
+        legacy_top = sorted(RAW_HINT_LEGACY_TOP_KEYS & set(mapping))
+        if legacy_top:
+            raise NdpiAdapterError(
+                "E_RAW_DECODE",
+                "legacy ExporterRecord shape is rejected; use ndpi.json.v6 raw hint (received legacy keys: "
+                + ", ".join(legacy_top)
+                + ")",
+            )
+        required_top = ("flow_id", "src_ip", "dest_ip", "src_port", "dst_port", "proto", "first_seen", "last_seen", "ndpi", "provenance")
+        missing_top = [key for key in required_top if key not in mapping]
+        if missing_top:
+            raise NdpiAdapterError(
+                "E_RAW_DECODE",
+                "ndpi.json.v6 raw hint is missing keys: " + ", ".join(missing_top),
+            )
+        ndpi = _require_mapping(mapping.get("ndpi"), "ndpi")
+        legacy_ndpi = sorted(RAW_HINT_LEGACY_NDPI_KEYS & set(ndpi))
+        if legacy_ndpi:
+            raise NdpiAdapterError(
+                "E_RAW_DECODE",
+                "legacy nDPI field names are rejected before event: " + ", ".join(legacy_ndpi),
+            )
+        flow_id = mapping.get("flow_id")
+        if isinstance(flow_id, bool) or not isinstance(flow_id, (int, str)):
+            raise NdpiAdapterError("E_RAW_DECODE", "flow_id must be an integer or string")
+        flow_id_text = str(flow_id)
+        if not flow_id_text:
+            raise NdpiAdapterError("E_RAW_DECODE", "flow_id is empty")
+        proto_raw = mapping.get("proto")
+        if not isinstance(proto_raw, str) or not proto_raw:
+            raise NdpiAdapterError("E_RAW_DECODE", "proto is required")
+        proto_map = {
+            "TCP": "tcp",
+            "UDP": "udp",
+            "SCTP": "sctp",
+            "ICMP": "icmp",
+            "ICMPV6": "icmp",
+            "ICMP6": "icmp",
+            "OTHER": "other",
+        }
+        protocol = proto_map.get(proto_raw.upper())
+        if protocol is None:
+            protocol = proto_raw.lower()
+            if protocol not in PROTOCOLS:
+                raise NdpiAdapterError("E_RAW_DECODE", f"unsupported raw hint proto {proto_raw!r}")
+        src_ip = _require_string(mapping.get("src_ip"), "src_ip", maximum=128)
+        dst_ip = _require_string(mapping.get("dest_ip"), "dest_ip", maximum=128)
+        try:
+            ipaddress.ip_address(src_ip)
+            ipaddress.ip_address(dst_ip)
+        except ValueError as exc:
+            raise NdpiAdapterError("E_RAW_DECODE", f"raw hint tuple contains an invalid IP address: {exc}") from exc
+        src_port = _require_port(mapping.get("src_port"), "src_port")
+        dst_port = _require_port(mapping.get("dst_port"), "dst_port")
+        icmp_type = _require_icmp_byte(mapping.get("icmp_type"), "icmp_type")
+        icmp_code = _require_icmp_byte(mapping.get("icmp_code"), "icmp_code")
+        protocol_number = mapping.get("protocol_number")
+        if protocol_number is not None:
+            if not isinstance(protocol_number, int) or isinstance(protocol_number, bool) or not 0 <= protocol_number <= 255:
+                raise NdpiAdapterError("E_RAW_DECODE", "protocol_number must be null or 0..255")
+        direction = mapping.get("direction", "client_to_server")
         if direction not in DIRECTIONS:
             raise NdpiAdapterError("E_RAW_DECODE", f"direction must be one of {sorted(DIRECTIONS)}")
-        observed = _require_mapping(mapping.get("observed_at"), "observed_at")
-        monotonic_ns = observed.get("monotonic_ns")
+        start = _epoch_seconds_to_utc_micros(mapping.get("first_seen"), "first_seen")
+        end = _epoch_seconds_to_utc_micros(mapping.get("last_seen"), "last_seen")
+        if end < start:
+            raise NdpiAdapterError("E_RAW_DECODE", "last_seen cannot precede first_seen")
+        monotonic_ns = mapping.get("monotonic_ns", 0)
         if not isinstance(monotonic_ns, int) or isinstance(monotonic_ns, bool) or monotonic_ns < 0:
-            raise NdpiAdapterError("E_RAW_DECODE", "observed_at.monotonic_ns must be a nonnegative integer")
-        clock_offset_ms = observed.get("clock_offset_ms", 0)
+            raise NdpiAdapterError("E_RAW_DECODE", "monotonic_ns must be a nonnegative integer")
+        clock_offset_ms = mapping.get("clock_offset_ms", 0.0)
         if not isinstance(clock_offset_ms, (int, float)) or isinstance(clock_offset_ms, bool):
-            raise NdpiAdapterError("E_RAW_DECODE", "observed_at.clock_offset_ms must be a number")
+            raise NdpiAdapterError("E_RAW_DECODE", "clock_offset_ms must be a number")
         clock_state = mapping.get("clock_state", "unknown")
         if clock_state not in CLOCK_STATES:
             raise NdpiAdapterError("E_RAW_DECODE", f"clock_state must be one of {sorted(CLOCK_STATES)}")
-        rotation = _require_mapping(mapping.get("rotation", {}), "rotation")
-        rotation_state = rotation.get("rotation_state", "not_rotated")
-        if rotation_state not in ROTATION_STATES:
-            raise NdpiAdapterError("E_RAW_DECODE", f"rotation.rotation_state must be one of {sorted(ROTATION_STATES)}")
-        rotation_id = rotation.get("rotation_id")
-        if rotation_state == "rotated" and not isinstance(rotation_id, str):
-            raise NdpiAdapterError("E_RAW_DECODE", "rotation.rotation_id is required when rotation_state=rotated")
-        if rotation_state == "not_rotated" and rotation_id is not None:
-            raise NdpiAdapterError("E_RAW_DECODE", "rotation.rotation_id must be null when rotation_state=not_rotated")
         analyzer_available = mapping.get("analyzer_available", True)
         if not isinstance(analyzer_available, bool):
             raise NdpiAdapterError("E_RAW_DECODE", "analyzer_available must be boolean")
-        if "risk_bits" in mapping:
-            risk_bits_value = mapping.get("risk_bits")
-            if risk_bits_value is not None and not isinstance(risk_bits_value, list):
-                raise NdpiAdapterError("E_RAW_DECODE", "risk_bits must be an array")
-            risk_bits_present = isinstance(risk_bits_value, list)
-        else:
-            risk_bits_value = []
-            risk_bits_present = False
-        risk_evaluated_raw = mapping.get("risk_evaluated")
-        if risk_evaluated_raw is not None and not isinstance(risk_evaluated_raw, bool):
-            raise NdpiAdapterError("E_RAW_DECODE", "risk_evaluated must be boolean")
-        risk_evaluated = (
-            risk_evaluated_raw
-            if risk_evaluated_raw is not None
-            else bool(analyzer_available and risk_bits_present)
+        evaluation_completed = mapping.get("evaluation_completed", True)
+        if not isinstance(evaluation_completed, bool):
+            raise NdpiAdapterError("E_RAW_DECODE", "evaluation_completed must be boolean")
+        provenance = NdpiProvenance.from_mapping(mapping.get("provenance"))
+        classification = Classification.from_mapping(ndpi, allow_missing=not analyzer_available)
+        risk_mapping = ndpi.get("risk")
+        if risk_mapping is not None and not isinstance(risk_mapping, Mapping):
+            raise NdpiAdapterError("E_RAW_DECODE", "ndpi.risk must be an object")
+        risk_present = isinstance(risk_mapping, Mapping) and any(
+            key in risk_mapping for key in ("bitmap", "bits", "bit_ids", "details")
         )
-        if not analyzer_available:
+        if analyzer_available and risk_present and evaluation_completed:
+            risk_bits, _ = parse_risk_bits_from_hint(risk_mapping, provenance)
+            risk_evaluated = True
+        else:
+            risk_bits = ()
             risk_evaluated = False
+        quic_mapping = ndpi.get("quic")
+        tls_mapping = ndpi.get("tls")
+        if tls_mapping is None and isinstance(quic_mapping, Mapping) and isinstance(quic_mapping.get("tls"), Mapping):
+            tls_mapping = quic_mapping.get("tls")
+        tls = TlsObservation.from_mapping(tls_mapping) if tls_mapping is not None else None
+        quic = QuicObservation.from_mapping(quic_mapping) if quic_mapping is not None else None
+        flow_mapping = ndpi.get("flow")
+        if flow_mapping is not None and not isinstance(flow_mapping, Mapping):
+            raise NdpiAdapterError("E_RAW_DECODE", "ndpi.flow must be an object")
         cid_seed = mapping.get("cid_seed")
         if cid_seed is not None and (
             not isinstance(cid_seed, int) or isinstance(cid_seed, bool) or not 0 <= cid_seed <= 65535
         ):
             raise NdpiAdapterError("E_RAW_DECODE", "cid_seed must be null or 0..65535")
+        instance_id = mapping.get("instance_id", "ndpi")
+        if not isinstance(instance_id, str) or not instance_id or len(instance_id) > 256:
+            raise NdpiAdapterError("E_RAW_DECODE", "instance_id must be a non-empty string")
         return cls(
-            instance_id=_require_string(mapping.get("instance_id"), "instance_id", maximum=256),
-            local_flow_id=_require_string(mapping.get("local_flow_id"), "local_flow_id", maximum=256),
-            tuple=Tuple5.from_mapping(mapping.get("tuple")),
+            instance_id=instance_id,
+            local_flow_id=flow_id_text,
+            tuple=Tuple5(
+                src_ip=src_ip,
+                src_port=src_port,
+                dst_ip=dst_ip,
+                dst_port=dst_port,
+                protocol=protocol,
+                protocol_number=protocol_number,
+                icmp_type=icmp_type,
+                icmp_code=icmp_code,
+            ),
             direction=direction,
-            observed_start=_require_utc(observed.get("start"), "observed_at.start"),
-            observed_end=_require_utc(observed.get("end"), "observed_at.end"),
-            observed_utc=_require_utc(observed.get("utc"), "observed_at.utc"),
+            observed_start=start,
+            observed_end=end,
+            observed_utc=end,
             monotonic_ns=monotonic_ns,
             clock_offset_ms=float(clock_offset_ms),
             clock_state=clock_state,
-            classification=Classification.from_mapping(
-                mapping.get("classification"), allow_missing=not analyzer_available
-            ),
-            risk_bits=tuple(RiskBit.from_mapping(item) for item in risk_bits_value),
-            provenance=NdpiProvenance.from_mapping(mapping.get("provenance")),
+            classification=classification,
+            risk_bits=risk_bits,
+            provenance=provenance,
             analyzer_available=analyzer_available,
             risk_evaluated=risk_evaluated,
-            tls=TlsObservation.from_mapping(mapping.get("tls")),
-            quic=QuicObservation.from_mapping(mapping.get("quic")),
+            tls=tls,
+            quic=quic,
+            flow=flow_mapping if isinstance(flow_mapping, Mapping) else None,
             source_path=source_path,
             record_line=record_line,
             byte_offset=byte_offset,
             raw_sha256=_require_sha256(raw_sha256, "raw_sha256"),
-            rotation_state=rotation_state,
-            rotation_id=rotation_id,
+            rotation_state="not_rotated",
+            rotation_id=None,
             cid_seed=cid_seed,
         )
 

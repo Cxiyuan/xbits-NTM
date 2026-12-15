@@ -3,6 +3,8 @@
 The exporter emits a raw hint (``ndpi`` object plus ``provenance``); the probe
 layer converts it to canonical Z8 fields, validates enum/short-name/build
 provenance, and fails closed instead of guessing or writing a clean default.
+Z8 fields are additive v6 raw-hint fields: payload_schema_version stays
+``ndpi.json.v6`` (major 6) and the top-level shape is unchanged.
 """
 
 from __future__ import annotations
@@ -27,6 +29,7 @@ from xbits_ntm.ndpi.risk import (
 )
 
 BITMAP_RE = re.compile(r"^0x[0-9a-fA-F]{1,16}$")
+PAYLOAD_SCHEMA_VERSION = "ndpi.json.v6"
 
 
 @dataclass(frozen=True)
