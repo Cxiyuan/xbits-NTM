@@ -271,8 +271,9 @@ type auditStatsProvider interface {
 func (s *Server) handleStatus(writer http.ResponseWriter, _ *http.Request) {
 	snapshot := s.table.StatusSnapshot()
 	health := map[string]any{
-		"forwarded_total": s.auditPublished,
-		"failed_total":    s.auditFailed,
+		"forwarded_total":     s.auditPublished,
+		"failed_total":        s.auditFailed,
+		"audit_mirror_cursor": s.auditCursor,
 	}
 	if s.auditLastError != "" {
 		health["last_error"] = s.auditLastError
@@ -494,19 +495,22 @@ func protectedOverrideActive(path string, now time.Time, heartbeat time.Duration
 func (s *Server) flushAudit() {
 	s.auditMu.Lock()
 	defer s.auditMu.Unlock()
-	events, cursor := s.table.AuditEventsSince(s.auditCursor)
-	s.auditCursor = cursor
+	events, _ := s.table.AuditEventsSince(s.auditCursor)
 	ctx := s.ctx
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	for _, event := range events {
 		if err := s.opts.AuditSink.Publish(ctx, event); err != nil {
+			// audit_mirror_cursor only advances after a successful publish /
+			// gateway ACK or durable accept. Leave the failed event and all
+			// later events pending for the next retry; never skip evidence.
 			s.auditFailed++
 			s.auditLastError = err.Error()
 			s.table.RecordAuditUplinkFailure(err.Error(), s.nowFn())
-			continue
+			return
 		}
+		s.auditCursor++
 		s.auditPublished++
 	}
 }

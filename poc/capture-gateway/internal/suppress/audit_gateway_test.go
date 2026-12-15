@@ -13,20 +13,34 @@ import (
 )
 
 func sampleGatewayAuditEvent(id string) AuditEvent {
+	tuple := Tuple{
+		SrcIP: "10.0.0.10", SrcPort: NullablePort{Set: true, Value: 54321},
+		DstIP: "10.0.0.20", DstPort: NullablePort{Set: true, Value: 443}, Protocol: ProtoTCP,
+	}
 	return AuditEvent{
-		Schema:        suppressAuditSchema,
-		AuditID:       id,
-		Action:        "applied",
-		Event:         "applied",
-		RequestID:     "11111111-1111-4111-8111-111111111111",
-		SuppressionID: "22222222-2222-4222-8222-222222222222",
-		Epoch:         7,
-		Seq:           101,
-		Outcome:       "applied",
-		OutcomeCode:   "S1_APPLIED",
-		AuditReceipt:  "audit:test:0001",
-		At:            "2026-12-14T10:00:00Z",
-		Timestamp:     "2026-12-14T10:00:00Z",
+		Schema:                suppressAuditSchema,
+		AuditID:               id,
+		Action:                "applied",
+		Event:                 "applied",
+		RequestID:             "11111111-1111-4111-8111-111111111111",
+		SuppressionID:         "22222222-2222-4222-8222-222222222222",
+		Epoch:                 7,
+		Seq:                   101,
+		Outcome:               "applied",
+		OutcomeCode:           "S1_APPLIED",
+		AuditReceipt:          "audit:test:0001",
+		At:                    "2026-12-14T10:00:00Z",
+		Timestamp:             "2026-12-14T10:00:00Z",
+		ProbeID:               "probe-review-01",
+		Iface:                 "eth0",
+		SID:                   2100101,
+		Rev:                   1,
+		Tuple:                 &tuple,
+		ReasonCode:            "R_FALSE_POSITIVE_WEB_SCANNER",
+		AnalysisConclusionRef: "conclusion:item140:s1-review#fp-001",
+		TTLSeconds:            3600,
+		KeyID:                 "ephemeral-test-key",
+		RulesetSHA256:         "75f55ffaaee66346fd2988f66b5d07ecd38475e2a9b217e8927d7fd6a09ef16e",
 	}
 }
 
