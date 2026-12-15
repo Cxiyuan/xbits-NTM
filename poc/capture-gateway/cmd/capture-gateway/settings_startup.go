@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/Cxiyuan/xbits-NTM/poc/capture-gateway/internal/config"
+	"github.com/Cxiyuan/xbits-NTM/poc/capture-gateway/internal/ndpinormalization"
 	"github.com/Cxiyuan/xbits-NTM/poc/capture-gateway/internal/settings"
 	"github.com/Cxiyuan/xbits-NTM/poc/capture-gateway/internal/suppress"
 )
@@ -150,6 +151,50 @@ func applySettingsOverlay(cfg config.Config, overlay settings.StartupOverlay) co
 		cfg.Suppression.CommandRateBurst = overlay.Suppression.CommandRateBurst
 	}
 	return cfg
+}
+
+// applyNormalizationStartupOverlay materializes the pending/applied normalization
+// policy before the exporter starts. Apply leaves an unchanged snapshot and its
+// receipt untouched, while a changed snapshot invalidates the old receipt.
+func applyNormalizationStartupOverlay(value *settings.NormalizationSettings, configPath, receiptPath string) error {
+	if value == nil {
+		return nil
+	}
+	return ndpinormalization.Apply(configPath, receiptPath, ndpinormalization.Config{
+		JA3SFingerprintEnabled: value.Ndpi.JA3SFingerprintEnabled,
+		JA4CFingerprintEnabled: value.Ndpi.JA4CFingerprintEnabled,
+		TLSMaxBlocks:           value.Ndpi.TLSMaxBlocks,
+	})
+}
+
+func confirmSettingsRestartOnce(ctx context.Context, service *settings.Service) {
+	if service == nil {
+		return
+	}
+	err := service.ConfirmRestart(ctx)
+	if err == nil || errors.Is(err, context.Canceled) || errors.Is(err, settings.ErrStoreUnavailable) || errors.Is(err, settings.ErrStoreUninitialized) {
+		return
+	}
+	slog.Warn("settings restart confirmation failed; pending fields remain pending", "code", "settings_confirm_restart_failed")
+}
+
+// startSettingsRestartConfirmation observes runtime values once immediately
+// and then retries at a low rate so an exporter that starts after the gateway
+// can still confirm its RESTART fields without any manual action.
+func startSettingsRestartConfirmation(ctx context.Context, service *settings.Service) {
+	confirmSettingsRestartOnce(ctx, service)
+	go func() {
+		ticker := time.NewTicker(2 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				confirmSettingsRestartOnce(ctx, service)
+			}
+		}
+	}()
 }
 
 // applySuppressionStartupPolicy applies the exact startup suppression policy.

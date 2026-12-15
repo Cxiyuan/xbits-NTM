@@ -342,8 +342,44 @@ func (s *Service) Update(ctx context.Context, request UpdateRequest) (SettingsAp
 		if err != nil {
 			return ErrStoreUnavailable
 		}
+		fieldStateByField := make(map[string]fieldStateRecord, len(fieldStates))
+		for _, field := range fieldStates {
+			fieldStateByField[field.Field] = field
+		}
 		desiredChanged := !equalObjects(requestValues, currentDesired)
 		changed := diffFields(spec, requestValues, currentApplied)
+		changedSet := make(map[string]struct{}, len(changed))
+		for _, field := range changed {
+			changedSet[field] = struct{}{}
+		}
+		// A RESTART field cannot be assumed effective merely because its
+		// stored applied value matches the request. A previous restart may
+		// have consumed a newer value before confirmation, so reverting or
+		// retrying it still requires a fresh observation.
+		reconfirmSet := make(map[string]struct{})
+		for _, item := range spec.Fields {
+			if item.Mode != ApplyRestart {
+				continue
+			}
+			state, exists := fieldStateByField[item.Field]
+			if !exists || state.ApplyState == ApplyApplied {
+				continue
+			}
+			if currentApplied == nil || !equalJSONValue(fieldValue(requestValues, item.Field), fieldValue(currentApplied, item.Field)) {
+				continue
+			}
+			reconfirmSet[item.Field] = struct{}{}
+		}
+		operationFields := make([]string, 0, len(spec.Fields))
+		for _, item := range spec.Fields {
+			if _, isChanged := changedSet[item.Field]; isChanged {
+				operationFields = append(operationFields, item.Field)
+				continue
+			}
+			if _, isReconfirm := reconfirmSet[item.Field]; isReconfirm {
+				operationFields = append(operationFields, item.Field)
+			}
+		}
 		desiredRevision := *record.DesiredRevision
 		if desiredChanged {
 			if desiredRevision == int64(^uint64(0)>>1) {
@@ -352,8 +388,7 @@ func (s *Service) Update(ctx context.Context, request UpdateRequest) (SettingsAp
 			desiredRevision++
 		}
 
-		allEffective := len(changed) == 0
-		if allEffective && !desiredChanged {
+		if len(operationFields) == 0 && !desiredChanged {
 			operation := operationRecord{
 				OperationID:     s.newID(),
 				IdempotencyKey:  request.IdempotencyKey,
@@ -376,9 +411,9 @@ func (s *Service) Update(ctx context.Context, request UpdateRequest) (SettingsAp
 			return nil
 		}
 
-		// A revert to the currently applied values changes the desired revision
-		// without changing any effective field. It completes as an applied no-op.
-		if allEffective {
+		// A revert with no pending RESTART observation needs no runtime
+		// side effect: the requested values already equal the effective ones.
+		if len(operationFields) == 0 {
 			encoded, err := encodeJSONObject(requestValues)
 			if err != nil {
 				return ErrInvalidRequest
@@ -388,6 +423,7 @@ func (s *Service) Update(ctx context.Context, request UpdateRequest) (SettingsAp
 			record.AppliedRevision = &desiredRevision
 			record.Source = &source
 			record.DesiredJSON = encoded
+			record.AppliedJSON = append([]byte(nil), encoded...)
 			record.UpdatedAt = &now
 			updatedBy := normalizedPrincipalID(request.Principal)
 			record.UpdatedBy = &updatedBy
@@ -440,10 +476,6 @@ func (s *Service) Update(ctx context.Context, request UpdateRequest) (SettingsAp
 		record.UpdatedBy = &updatedBy
 		record.LastError = nil
 
-		changedSet := make(map[string]struct{}, len(changed))
-		for _, field := range changed {
-			changedSet[field] = struct{}{}
-		}
 		newFieldStates := make([]fieldStateRecord, 0, len(spec.Fields))
 		for _, item := range spec.Fields {
 			state := fieldStateRecord{Field: item.Field, ApplyMode: item.Mode}
@@ -453,6 +485,8 @@ func (s *Service) Update(ctx context.Context, request UpdateRequest) (SettingsAp
 				} else {
 					state.ApplyState = ApplyApplying
 				}
+			} else if _, isReconfirm := reconfirmSet[item.Field]; isReconfirm {
+				state.ApplyState = ApplyPending
 			} else if requestHasAppliedValue(requestValues, currentApplied, item.Field) {
 				state.ApplyState = ApplyApplied
 			} else {
@@ -466,9 +500,9 @@ func (s *Service) Update(ctx context.Context, request UpdateRequest) (SettingsAp
 			Category:        request.Category,
 			RequestHash:     requestHash,
 			State:           OperationPending,
-			RequiresRestart: changedContainsMode(spec, changed, ApplyRestart),
+			RequiresRestart: changedContainsMode(spec, operationFields, ApplyRestart),
 			DesiredRevision: desiredRevision,
-			ChangedFields:   append([]string(nil), changed...),
+			ChangedFields:   append([]string(nil), operationFields...),
 			CreatedAt:       now,
 			UpdatedAt:       now,
 		}
@@ -490,7 +524,7 @@ func (s *Service) Update(ctx context.Context, request UpdateRequest) (SettingsAp
 			requestValues:  requestValues,
 			currentApplied: currentApplied,
 			fieldStates:    newFieldStates,
-			changed:        append([]string(nil), changed...),
+			changed:        append([]string(nil), operationFields...),
 			now:            now,
 		}
 		return nil
@@ -584,7 +618,16 @@ func (s *Service) finishUpdate(ctx context.Context, staged stagedUpdate) (Settin
 			return runtime.ApplySuppressionHot(ctx, value)
 		})
 	case CategoryNormalization:
-		// All normalization settings are RESTART.
+		var value NormalizationSettings
+		if err := decodeTypedInto(staged.requestValues, &value); err != nil {
+			return SettingsApplyOperation{}, ErrInvalidRequest
+		}
+		if err := runtime.ApplyNormalization(ctx, value); err != nil {
+			operationErr := runtimeOperationError(err, s.timestamp())
+			for _, field := range staged.changed {
+				failures[field] = operationErr
+			}
+		}
 	}
 
 	finalFields := make([]fieldStateRecord, 0, len(staged.fieldStates))
@@ -837,6 +880,32 @@ func (o StartupOverlay) Validate() error {
 }
 
 func (s *Service) ConfirmRestart(ctx context.Context) error {
+	state, err := s.repo.ReadState(ctx)
+	if err != nil {
+		return err
+	}
+	if !state.Ready {
+		return ErrStoreUninitialized
+	}
+	hasPendingRestart := false
+	for _, category := range CategoryOrder {
+		for _, field := range state.FieldStates[category] {
+			if field.ApplyMode == ApplyRestart && field.ApplyState == ApplyPending {
+				hasPendingRestart = true
+				break
+			}
+		}
+		if hasPendingRestart {
+			break
+		}
+	}
+	if !hasPendingRestart {
+		return nil
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	observation := s.currentRuntime().ObserveRestart(ctx)
 	now := s.timestamp()
 	return s.repo.Update(ctx, func(tx Tx) error {
 		if err := ensureReadyTx(ctx, tx); err != nil {
@@ -878,14 +947,18 @@ func (s *Service) ConfirmRestart(ctx context.Context) error {
 				if field.ApplyMode != ApplyRestart || field.ApplyState != ApplyPending {
 					continue
 				}
-				value := fieldValue(desired, field.Field)
-				if value == nil {
+				desiredValue := fieldValue(desired, field.Field)
+				if desiredValue == nil {
+					continue
+				}
+				observedValue, observed := observedRestartValue(category, field.Field, observation)
+				if !observed || !equalJSONValue(desiredValue, observedValue) {
 					continue
 				}
 				if applied == nil {
 					return ErrStoreUnavailable
 				}
-				setFieldValue(applied, field.Field, value)
+				setFieldValue(applied, field.Field, desiredValue)
 				field.ApplyState = ApplyApplied
 				field.LastError = nil
 				changed = true
@@ -932,6 +1005,36 @@ func (s *Service) ConfirmRestart(ctx context.Context) error {
 		}
 		return nil
 	})
+}
+
+func observedRestartValue(category Category, field string, observation RestartObservation) (any, bool) {
+	switch category {
+	case CategoryCapture:
+		if field == "ring_mib" && observation.CaptureRingMiB != nil {
+			return *observation.CaptureRingMiB, true
+		}
+	case CategoryFilters:
+		if field == "max_active_sets" && observation.FiltersMaxActiveSets != nil {
+			return *observation.FiltersMaxActiveSets, true
+		}
+	case CategorySuppression:
+		if field == "max_entries" && observation.SuppressionMaxEntries != nil {
+			return *observation.SuppressionMaxEntries, true
+		}
+	case CategoryNormalization:
+		if observation.Normalization == nil {
+			return nil, false
+		}
+		switch field {
+		case "ndpi.ja3s_fingerprint_enabled":
+			return observation.Normalization.Ndpi.JA3SFingerprintEnabled, true
+		case "ndpi.ja4c_fingerprint_enabled":
+			return observation.Normalization.Ndpi.JA4CFingerprintEnabled, true
+		case "ndpi.tls_max_blocks":
+			return observation.Normalization.Ndpi.TLSMaxBlocks, true
+		}
+	}
+	return nil, false
 }
 
 func ensureReadyTx(ctx context.Context, tx Tx) error {

@@ -27,6 +27,7 @@ type fakeBackend struct {
 	recordings   []gateway.RecordingStatus
 	logs         []logring.Entry
 	artifactPath string
+	startCalls   int
 }
 
 func (f *fakeBackend) Status() gateway.Status { return f.status }
@@ -79,6 +80,7 @@ func (f *fakeBackend) GetFilterDetail(id string) (gateway.FilterStatus, filter.S
 func (f *fakeBackend) ListRecordings() []gateway.RecordingStatus { return f.recordings }
 
 func (f *fakeBackend) StartRecording(_ context.Context, id string, _ *filter.Spec, limits recording.Limits) (gateway.RecordingStatus, error) {
+	f.startCalls++
 	if err := limits.Validate(); err != nil {
 		return gateway.RecordingStatus{}, err
 	}
@@ -236,6 +238,9 @@ func TestTriggeredRecordingStartAndStopSucceed(t *testing.T) {
 	if started.State != string(recording.StateActive) || started.ID == "" {
 		t.Fatalf("started = %+v", started)
 	}
+	if backend.startCalls != 1 {
+		t.Fatalf("backend start calls = %d, want 1", backend.startCalls)
+	}
 
 	stop := httptest.NewRequest(http.MethodPost, "/v1/recordings/"+started.ID+"/stop", nil)
 	stop.Header.Set("Authorization", "Bearer test-token")
@@ -279,6 +284,25 @@ func TestContinuousRecordingIsRejected(t *testing.T) {
 	}
 	if !strings.Contains(response.Body.String(), "continuous_not_supported") {
 		t.Fatalf("continuous body = %s", response.Body.String())
+	}
+}
+
+func TestRecordingStartRequiresTTLSeconds(t *testing.T) {
+	server, backend := testServer()
+	body := `{"filter":{"rules":[{"protocols":["udp"]}]},"limits":{"mode":"triggered","trigger":"qa","duration_seconds":30}}`
+	request := httptest.NewRequest(http.MethodPost, "/v1/recordings", strings.NewReader(body))
+	request.Header.Set("Authorization", "Bearer test-token")
+	request.Header.Set("Idempotency-Key", "record-missing-ttl")
+	response := httptest.NewRecorder()
+	server.ServeHTTP(response, request)
+	if response.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("missing ttl status = %d body=%s", response.Code, response.Body.String())
+	}
+	if !strings.Contains(response.Body.String(), "invalid_recording") || !strings.Contains(response.Body.String(), "ttl_seconds") {
+		t.Fatalf("missing ttl body = %s", response.Body.String())
+	}
+	if backend.startCalls != 0 || len(backend.recordings) != 0 {
+		t.Fatalf("missing ttl called backend: start_calls=%d recordings=%d", backend.startCalls, len(backend.recordings))
 	}
 }
 

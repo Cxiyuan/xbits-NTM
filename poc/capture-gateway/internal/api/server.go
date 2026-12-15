@@ -421,6 +421,10 @@ func (s *Server) startRecording(writer http.ResponseWriter, request *http.Reques
 		writeError(writer, request, request.Header.Get("X-Request-ID"), http.StatusUnprocessableEntity, "continuous_not_supported", recording.ErrContinuousNotSupported.Error())
 		return
 	}
+	if err := payload.Limits.Validate(); err != nil {
+		writeError(writer, request, request.Header.Get("X-Request-ID"), http.StatusUnprocessableEntity, "invalid_recording", err.Error())
+		return
+	}
 	id := newRecordingID()
 	status, err := s.backend.StartRecording(request.Context(), id, payload.Filter, *payload.Limits)
 	if err != nil {

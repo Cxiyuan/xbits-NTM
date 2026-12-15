@@ -2,9 +2,11 @@ package gateway
 
 import (
 	"context"
+	"strings"
 	"time"
 
 	"github.com/Cxiyuan/xbits-NTM/poc/capture-gateway/internal/config"
+	"github.com/Cxiyuan/xbits-NTM/poc/capture-gateway/internal/ndpinormalization"
 	"github.com/Cxiyuan/xbits-NTM/poc/capture-gateway/internal/settings"
 )
 
@@ -77,10 +79,17 @@ func (g *Gateway) ApplyRecordingSettings(ctx context.Context, value settings.Rec
 	if err := settings.ValidateRecordingSettings(value); err != nil {
 		return err
 	}
-	if g.recorder != nil {
-		if err := g.recorder.SetDefaultLimits(uint32(value.DefaultSnaplen), uint64(value.MaxArtifactBytes)); err != nil {
-			return err
-		}
+	if g == nil || g.recorder == nil {
+		return settings.ErrRuntimeUnavailable
+	}
+	if err := g.recorder.SetTTLPolicy(
+		uint64(value.DefaultTTLSeconds),
+		uint64(value.MaxTTLSeconds),
+	); err != nil {
+		return err
+	}
+	if err := g.recorder.SetDefaultLimits(uint32(value.DefaultSnaplen), uint64(value.MaxArtifactBytes)); err != nil {
+		return err
 	}
 	if g.evidence != nil {
 		if err := g.evidence.SetDefaultLimits(uint32(value.DefaultSnaplen), uint64(value.MaxArtifactBytes)); err != nil {
@@ -91,6 +100,94 @@ func (g *Gateway) ApplyRecordingSettings(ctx context.Context, value settings.Rec
 	g.settingsPolicy.recording = value
 	g.settingsPolicyMu.Unlock()
 	return nil
+}
+
+// ApplyNormalizationSettings stages the canonical nDPI normalization snapshot
+// for the next exporter start. A changed snapshot invalidates any receipt from
+// the previous exporter process until that process restarts and observes it.
+func (g *Gateway) ApplyNormalizationSettings(ctx context.Context, value settings.NormalizationSettings) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := settings.ValidateNormalizationSettings(value); err != nil {
+		return err
+	}
+	if g == nil || strings.TrimSpace(g.normalizationConfigPath) == "" || strings.TrimSpace(g.normalizationReceiptPath) == "" {
+		return settings.ErrRuntimeUnavailable
+	}
+	return ndpinormalization.Apply(g.normalizationConfigPath, g.normalizationReceiptPath, ndpinormalization.Config{
+		JA3SFingerprintEnabled: value.Ndpi.JA3SFingerprintEnabled,
+		JA4CFingerprintEnabled: value.Ndpi.JA4CFingerprintEnabled,
+		TLSMaxBlocks:           value.Ndpi.TLSMaxBlocks,
+	})
+}
+
+// ObserveRestartSettings reads only values that are genuinely effective in
+// this process or proven by an exporter receipt. Unobserved values remain nil
+// so ConfirmRestart keeps the corresponding fields PENDING.
+func (g *Gateway) ObserveRestartSettings(ctx context.Context) settings.RestartObservation {
+	var observation settings.RestartObservation
+	if g == nil || ctx.Err() != nil {
+		return observation
+	}
+	g.mu.RLock()
+	ringMiB := g.cfg.Limits.RingMiB
+	maxFilters := g.cfg.Limits.MaxFilters
+	g.mu.RUnlock()
+	observation.CaptureRingMiB = cloneInt(&ringMiB)
+	observation.FiltersMaxActiveSets = cloneInt(&maxFilters)
+	if g.suppressionTable != nil {
+		maxEntries := g.suppressionTable.StatusSnapshot().MaxEntries
+		observation.SuppressionMaxEntries = cloneInt(&maxEntries)
+	}
+	if strings.TrimSpace(g.normalizationConfigPath) != "" && strings.TrimSpace(g.normalizationReceiptPath) != "" {
+		if current, err := ndpinormalization.ReadObservation(g.normalizationConfigPath, g.normalizationReceiptPath); err == nil {
+			value := settings.NormalizationSettings{Ndpi: settings.NdpiSettings{
+				JA3SFingerprintEnabled: current.Config.JA3SFingerprintEnabled,
+				JA4CFingerprintEnabled: current.Config.JA4CFingerprintEnabled,
+				TLSMaxBlocks:           current.Config.TLSMaxBlocks,
+			}}
+			observation.Normalization = &value
+		}
+	}
+	return observation
+}
+
+// NormalizationDerivedInfo exposes build-time derived values with the strict
+// exporter receipt overriding the two configuration digests once observed.
+func (g *Gateway) NormalizationDerivedInfo(ctx context.Context) settings.NormalizationDerived {
+	derived := settings.NormalizationDerived{}
+	if g != nil {
+		derived = cloneNormalizationDerived(g.normalizationDerivedBase)
+	}
+	if g == nil || ctx.Err() != nil || strings.TrimSpace(g.normalizationConfigPath) == "" || strings.TrimSpace(g.normalizationReceiptPath) == "" {
+		return derived
+	}
+	if current, err := ndpinormalization.ReadObservation(g.normalizationConfigPath, g.normalizationReceiptPath); err == nil {
+		configDigest := "sha256:" + current.ConfigSHA256
+		exporterDigest := "sha256:" + current.ExporterConfigSHA256
+		derived.Ndpi.ConfigSHA256 = &configDigest
+		derived.Ndpi.ExporterConfigSHA256 = &exporterDigest
+	}
+	return derived
+}
+
+func cloneNormalizationDerived(value settings.NormalizationDerived) settings.NormalizationDerived {
+	var cloned settings.NormalizationDerived
+	cloned.Ndpi.Ja4r = cloneString(value.Ndpi.Ja4r)
+	cloned.Ndpi.RiskBitmapVersion = cloneString(value.Ndpi.RiskBitmapVersion)
+	cloned.Ndpi.ModelVersion = cloneString(value.Ndpi.ModelVersion)
+	cloned.Ndpi.ConfigSHA256 = cloneString(value.Ndpi.ConfigSHA256)
+	cloned.Ndpi.ExporterConfigSHA256 = cloneString(value.Ndpi.ExporterConfigSHA256)
+	return cloned
+}
+
+func cloneString(value *string) *string {
+	if value == nil {
+		return nil
+	}
+	copied := *value
+	return &copied
 }
 
 // ApplySuppressionSettingsHot updates the HOT suppression fields. It remains

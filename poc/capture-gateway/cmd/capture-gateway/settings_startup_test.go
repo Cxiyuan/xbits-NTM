@@ -1,13 +1,18 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"errors"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/Cxiyuan/xbits-NTM/poc/capture-gateway/internal/config"
+	"github.com/Cxiyuan/xbits-NTM/poc/capture-gateway/internal/ndpinormalization"
 	"github.com/Cxiyuan/xbits-NTM/poc/capture-gateway/internal/settings"
 	"github.com/Cxiyuan/xbits-NTM/poc/capture-gateway/internal/suppress"
 )
@@ -279,5 +284,166 @@ func TestInitSettingsStoreFailsClosedAndRedactsDSN(t *testing.T) {
 	}
 	if strings.Contains(err.Error(), secret) {
 		t.Fatalf("migration error leaked secret: %v", err)
+	}
+}
+
+func TestApplyNormalizationStartupOverlay(t *testing.T) {
+	dir := t.TempDir()
+	configPath := filepath.Join(dir, "ndpi-normalization.conf")
+	receiptPath := filepath.Join(dir, "ndpi-normalization.receipt.json")
+
+	if err := applyNormalizationStartupOverlay(nil, configPath, receiptPath); err != nil {
+		t.Fatalf("nil normalization overlay: %v", err)
+	}
+	for _, path := range []string{configPath, receiptPath} {
+		if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("nil normalization overlay created %s: %v", path, err)
+		}
+	}
+
+	value := &settings.NormalizationSettings{Ndpi: settings.NdpiSettings{
+		JA3SFingerprintEnabled: false,
+		JA4CFingerprintEnabled: true,
+		TLSMaxBlocks:           32,
+	}}
+	if err := applyNormalizationStartupOverlay(value, configPath, receiptPath); err != nil {
+		t.Fatalf("apply normalization overlay: %v", err)
+	}
+	want := ndpinormalization.Config{
+		JA3SFingerprintEnabled: false,
+		JA4CFingerprintEnabled: true,
+		TLSMaxBlocks:           32,
+	}
+	raw, err := os.ReadFile(configPath)
+	if err != nil {
+		t.Fatalf("read normalization snapshot: %v", err)
+	}
+	if !bytes.Equal(raw, want.Encode()) {
+		t.Fatalf("normalization snapshot = %q, want %q", raw, want.Encode())
+	}
+
+	if err := ndpinormalization.WriteReceipt(receiptPath, ndpinormalization.Receipt{
+		Schema:                 ndpinormalization.ReceiptSchema,
+		JA3SFingerprintEnabled: want.JA3SFingerprintEnabled,
+		JA4CFingerprintEnabled: want.JA4CFingerprintEnabled,
+		TLSMaxBlocks:           want.TLSMaxBlocks,
+		ConfigSHA256:           want.SHA256(),
+		ExporterConfigSHA256:   strings.Repeat("a", 64),
+	}); err != nil {
+		t.Fatalf("write normalization receipt: %v", err)
+	}
+	if err := applyNormalizationStartupOverlay(value, configPath, receiptPath); err != nil {
+		t.Fatalf("reapply unchanged normalization overlay: %v", err)
+	}
+	if _, err := os.Stat(receiptPath); err != nil {
+		t.Fatalf("unchanged overlay removed receipt: %v", err)
+	}
+
+	changed := &settings.NormalizationSettings{Ndpi: settings.NdpiSettings{
+		JA3SFingerprintEnabled: true,
+		JA4CFingerprintEnabled: false,
+		TLSMaxBlocks:           256,
+	}}
+	if err := applyNormalizationStartupOverlay(changed, configPath, receiptPath); err != nil {
+		t.Fatalf("apply changed normalization overlay: %v", err)
+	}
+	if _, err := os.Stat(receiptPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("changed overlay kept stale receipt: %v", err)
+	}
+
+	invalid := &settings.NormalizationSettings{Ndpi: settings.NdpiSettings{
+		JA3SFingerprintEnabled: true,
+		JA4CFingerprintEnabled: true,
+		TLSMaxBlocks:           ndpinormalization.MaxTLSBlocks + 1,
+	}}
+	if err := applyNormalizationStartupOverlay(invalid, configPath, receiptPath); err == nil {
+		t.Fatal("out-of-range normalization overlay was accepted")
+	}
+
+	symlinkPath := filepath.Join(dir, "normalization-link.conf")
+	if err := os.Symlink(configPath, symlinkPath); err != nil {
+		t.Fatalf("create symlink: %v", err)
+	}
+	if err := applyNormalizationStartupOverlay(value, symlinkPath, receiptPath); err == nil {
+		t.Fatal("symlink normalization overlay path was accepted")
+	}
+}
+
+func TestConfirmSettingsRestartOnce(t *testing.T) {
+	ctx := context.Background()
+	confirmSettingsRestartOnce(ctx, nil)
+
+	seed := settings.ResolveBootstrap(config.Default(), false, time.Date(2026, 12, 16, 0, 0, 0, 0, time.UTC), nil)
+	repo := settings.NewMemoryRepository()
+	if err := repo.MigrateAndSeed(ctx, seed); err != nil {
+		t.Fatalf("migrate memory settings store: %v", err)
+	}
+	var observed settings.RestartObservation
+	service := settings.NewService(repo, seed, settings.Hooks{
+		ObserveRestartFunc: func(context.Context) settings.RestartObservation {
+			return observed
+		},
+	}, nil)
+
+	confirmSettingsRestartOnce(ctx, service)
+
+	parsed, inputErr := settings.ParseProbeConfigInput(settings.CategoryFilters, []byte(`{"max_active_sets":128}`))
+	if inputErr != nil {
+		t.Fatalf("parse filter settings: %+v", inputErr)
+	}
+	op, err := service.Update(ctx, settings.UpdateRequest{
+		Category:       settings.CategoryFilters,
+		Values:         parsed.Values,
+		IdempotencyKey: "startup-confirm-1",
+		IfMatch:        1,
+		Principal:      settings.Principal{ID: "tester", Role: "admin"},
+	})
+	if err != nil {
+		t.Fatalf("stage restart setting: %v", err)
+	}
+	if op.State != settings.OperationAwaitingRestart {
+		t.Fatalf("staged operation state = %s, want %s", op.State, settings.OperationAwaitingRestart)
+	}
+
+	snapshot, err := service.Snapshot(ctx)
+	if err != nil {
+		t.Fatalf("snapshot before confirmation: %v", err)
+	}
+	if snapshot.Filters.Applied == nil || snapshot.Filters.Applied.MaxActiveSets != settings.DefaultFilterSettings().MaxActiveSets ||
+		snapshot.Filters.FieldStates[0].ApplyState != settings.ApplyPending {
+		t.Fatalf("unconfirmed filter state = %+v", snapshot.Filters)
+	}
+
+	confirmSettingsRestartOnce(ctx, service)
+	snapshot, err = service.Snapshot(ctx)
+	if err != nil {
+		t.Fatalf("snapshot after missing observation: %v", err)
+	}
+	if snapshot.Filters.FieldStates[0].ApplyState != settings.ApplyPending || snapshot.Filters.Applied.MaxActiveSets != settings.DefaultFilterSettings().MaxActiveSets {
+		t.Fatalf("missing observation confirmed restart: %+v", snapshot.Filters)
+	}
+
+	wrong := settings.DefaultFilterSettings().MaxActiveSets
+	observed.FiltersMaxActiveSets = &wrong
+	confirmSettingsRestartOnce(ctx, service)
+	snapshot, err = service.Snapshot(ctx)
+	if err != nil {
+		t.Fatalf("snapshot after mismatched observation: %v", err)
+	}
+	if snapshot.Filters.FieldStates[0].ApplyState != settings.ApplyPending || snapshot.Filters.Applied.MaxActiveSets != wrong {
+		t.Fatalf("mismatched observation confirmed restart: %+v", snapshot.Filters)
+	}
+
+	matching := 128
+	observed.FiltersMaxActiveSets = &matching
+	confirmSettingsRestartOnce(ctx, service)
+	snapshot, err = service.Snapshot(ctx)
+	if err != nil {
+		t.Fatalf("snapshot after matching observation: %v", err)
+	}
+	if snapshot.Filters.Applied == nil || snapshot.Filters.Applied.MaxActiveSets != matching ||
+		snapshot.Filters.FieldStates[0].ApplyState != settings.ApplyApplied ||
+		snapshot.Filters.AppliedRevision == nil || *snapshot.Filters.AppliedRevision != 2 {
+		t.Fatalf("confirmed filter state = %+v", snapshot.Filters)
 	}
 }

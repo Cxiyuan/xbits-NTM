@@ -591,7 +591,12 @@ func validateCategoryPayloads(spec CategorySpec, desired, applied map[string]any
 			}
 		}
 		if applied != nil && equalJSONValue(fieldValue(desired, field.Field), fieldValue(applied, field.Field)) && field.ApplyState != ApplyApplied {
-			return ErrStoreUnavailable
+			// Reverting a RESTART field to the stored applied value is not proof
+			// that the running process holds that value. Keep it visibly
+			// PENDING/FAILED until ObserveRestart proves the effective value.
+			if field.ApplyMode != ApplyRestart || (field.ApplyState != ApplyPending && field.ApplyState != ApplyFailed) {
+				return ErrStoreUnavailable
+			}
 		}
 		if applied == nil && field.ApplyMode == ApplyRestart && field.ApplyState == ApplyPending {
 			return ErrStoreUnavailable

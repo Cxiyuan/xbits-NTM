@@ -54,9 +54,21 @@ type Runtime interface {
 	ApplyCaptureHot(context.Context, CaptureSettings) error
 	ApplyRecordingPolicy(context.Context, RecordingSettings) error
 	ApplySuppressionHot(context.Context, SuppressionSettings) error
+	ApplyNormalization(context.Context, NormalizationSettings) error
 	PlatformHealth(context.Context, []string) PlatformHealth
 	SystemInfo(context.Context) RuntimeSystemInfo
 	NormalizationDerived(context.Context) NormalizationDerived
+	ObserveRestart(context.Context) RestartObservation
+}
+
+// RestartObservation is the runtime's read-only view of effective values
+// after process startup. Nil pointers mean the value was not observed and
+// cannot confirm a pending RESTART setting.
+type RestartObservation struct {
+	CaptureRingMiB        *int
+	FiltersMaxActiveSets  *int
+	SuppressionMaxEntries *int
+	Normalization         *NormalizationSettings
 }
 
 // Hooks is the narrow adapter used by the capture-gateway binary. Missing hooks
@@ -66,7 +78,10 @@ type Hooks struct {
 	ApplyCaptureHotFunc       func(context.Context, CaptureSettings) error
 	ApplyRecordingPolicyFunc  func(context.Context, RecordingSettings) error
 	ApplySuppressionHotFunc   func(context.Context, SuppressionSettings) error
+	ApplyNormalizationFunc    func(context.Context, NormalizationSettings) error
 	PlatformHealthFunc        func(context.Context, []string) PlatformHealth
+	ObserveRestartFunc        func(context.Context) RestartObservation
+	NormalizationDerivedFunc  func(context.Context) NormalizationDerived
 	SystemInfoValue           RuntimeSystemInfo
 	NormalizationDerivedValue NormalizationDerived
 }
@@ -99,6 +114,13 @@ func (h Hooks) ApplySuppressionHot(ctx context.Context, value SuppressionSetting
 	return h.ApplySuppressionHotFunc(ctx, value)
 }
 
+func (h Hooks) ApplyNormalization(ctx context.Context, value NormalizationSettings) error {
+	if h.ApplyNormalizationFunc == nil {
+		return ErrRuntimeUnavailable
+	}
+	return h.ApplyNormalizationFunc(ctx, value)
+}
+
 func (h Hooks) PlatformHealth(ctx context.Context, brokers []string) PlatformHealth {
 	if h.PlatformHealthFunc == nil {
 		return unknownPlatformHealth()
@@ -110,8 +132,18 @@ func (h Hooks) SystemInfo(context.Context) RuntimeSystemInfo {
 	return h.SystemInfoValue
 }
 
-func (h Hooks) NormalizationDerived(context.Context) NormalizationDerived {
+func (h Hooks) NormalizationDerived(ctx context.Context) NormalizationDerived {
+	if h.NormalizationDerivedFunc != nil {
+		return h.NormalizationDerivedFunc(ctx)
+	}
 	return h.NormalizationDerivedValue
+}
+
+func (h Hooks) ObserveRestart(ctx context.Context) RestartObservation {
+	if h.ObserveRestartFunc == nil {
+		return RestartObservation{}
+	}
+	return h.ObserveRestartFunc(ctx)
 }
 
 func unknownPlatformHealth() PlatformHealth {

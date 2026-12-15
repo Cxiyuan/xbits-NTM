@@ -517,6 +517,12 @@ func ValidateSuppressionSettings(value SuppressionSettings) error {
 	return validateSettingsValue(CategorySuppression, value)
 }
 
+// ValidateNormalizationSettings reuses the exact API validator for the nDPI
+// normalization snapshot and restart declaration.
+func ValidateNormalizationSettings(value NormalizationSettings) error {
+	return validateSettingsValue(CategoryNormalization, value)
+}
+
 func validateSettingsValue(category Category, value any) error {
 	raw, err := json.Marshal(value)
 	if err != nil {

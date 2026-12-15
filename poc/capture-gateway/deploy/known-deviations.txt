@@ -113,11 +113,28 @@ block below, so an endpoint can only be exempted by listing it here.
   an exact match with the frozen six-operation set; any exemption, missing
   route, or extra route fails the build.
 - **Integration boundary**: platform target writes require a Kafka connector and
-  otherwise finish FAILED with `platform_connector_unavailable`; browser cookie
-  sessions require an injected `/v1/ui/session` authenticator (the current
-  binary authenticates management bearer tokens). nDPI process configuration
-  and the capture-watermark consumer remain owned by their respective engine and
-  runtime components.
+  otherwise finish FAILED with `platform_connector_unavailable` and report
+  platform health `UNKNOWN`; browser cookie sessions require an injected
+  `/v1/ui/session` authenticator and fail closed when it is absent (the current
+  binary authenticates management bearer tokens).
+- **Runtime application and confirmation**: recording TTL settings are installed
+  on `Recorder` for future recordings: a zero TTL selects
+  `default_ttl_seconds`, a request above `max_ttl_seconds` is clamped to that
+  maximum, and already active recordings retain their original limits. The
+  frozen OpenAPI 0.4.0 `RecordingLimit` still requires an explicit
+  `ttl_seconds`, so the default applies to internal `Recorder.Start` callers
+  that pass zero; API callers must continue to supply the field. nDPI
+  normalization is materialized as a canonical snapshot; the exporter applies
+  the three parameters with `ndpi_set_config`, verifies them with
+  `ndpi_get_config`, and writes a strict receipt only after capture opens.
+  `ConfirmRestart` advances only fields whose observed runtime value matches the
+  desired value; unobserved or mismatched fields, including stale nDPI
+  receipts, remain PENDING. Capture HOT watermarks are stored in the gateway
+  policy cache, but no metrics or reconciliation consumer currently reads them;
+  this remains an explicitly registered limitation.
 - **Recovery boundary**: updates complete synchronously in the gateway process
   after the transactional desired-state write; a process crash after commit can
-  leave an operation PENDING, and no startup recovery worker is included here.
+  leave an operation PENDING, and no general startup recovery worker repairs
+  interrupted HOT operations. Pending RESTART fields are re-applied from the
+  startup overlay, and `ConfirmRestart` advances them only after the observed
+  runtime value matches.

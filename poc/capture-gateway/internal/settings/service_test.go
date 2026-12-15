@@ -273,11 +273,15 @@ func TestCaptureMixedHotRestartAndStartupOverlay(t *testing.T) {
 	ctx := context.Background()
 	applyCalls := 0
 	var hooked CaptureSettings
+	observedRing := 128
 	svc, _ := newSeededSettingsService(t, Hooks{
 		ApplyCaptureHotFunc: func(_ context.Context, value CaptureSettings) error {
 			applyCalls++
 			hooked = value
 			return nil
+		},
+		ObserveRestartFunc: func(context.Context) RestartObservation {
+			return RestartObservation{CaptureRingMiB: cloneIntValue(&observedRing)}
 		},
 	}, nil)
 
@@ -341,6 +345,18 @@ func TestCaptureMixedHotRestartAndStartupOverlay(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if *snapshot.Capture.AppliedRevision != 1 || snapshot.Capture.ApplyState != ApplyPending || snapshot.Capture.FieldStates[0].ApplyState != ApplyPending {
+		t.Fatalf("unobserved restart must stay pending: %+v", snapshot.Capture)
+	}
+
+	observedRing = 256
+	if err := svc.ConfirmRestart(ctx); err != nil {
+		t.Fatalf("confirm observed restart: %v", err)
+	}
+	snapshot, err = svc.Snapshot(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if *snapshot.Capture.AppliedRevision != 2 || snapshot.Capture.ApplyState != ApplyApplied || snapshot.Capture.FieldStates[0].ApplyState != ApplyApplied {
 		t.Fatalf("capture after restart = %+v", snapshot.Capture)
 	}
@@ -367,17 +383,17 @@ func TestRecordingNextRecordingUpdatesImmediately(t *testing.T) {
 		},
 	}, nil)
 
-	op, err := svc.Update(ctx, settingsUpdateRequest(t, CategoryRecording, `{"default_ttl_seconds":3600,"max_ttl_seconds":86400,"default_snaplen":128,"max_artifact_bytes":4096}`, "recording-1", 1))
+	op, err := svc.Update(ctx, settingsUpdateRequest(t, CategoryRecording, `{"default_ttl_seconds":1800,"max_ttl_seconds":7200,"default_snaplen":128,"max_artifact_bytes":4096}`, "recording-1", 1))
 	if err != nil {
 		t.Fatalf("recording update: %v", err)
 	}
 	if op.State != OperationApplied || op.RequiresRestart || op.DesiredRevision != 2 {
 		t.Fatalf("operation = %+v", op)
 	}
-	if !reflect.DeepEqual(op.ChangedFields, []string{"default_snaplen", "max_artifact_bytes"}) {
+	if !reflect.DeepEqual(op.ChangedFields, []string{"default_ttl_seconds", "max_ttl_seconds", "default_snaplen", "max_artifact_bytes"}) {
 		t.Fatalf("changed fields = %v", op.ChangedFields)
 	}
-	if hooked.DefaultSnaplen != 128 || hooked.MaxArtifactBytes != 4096 {
+	if hooked.DefaultTTLSeconds != 1800 || hooked.MaxTTLSeconds != 7200 || hooked.DefaultSnaplen != 128 || hooked.MaxArtifactBytes != 4096 {
 		t.Fatalf("recording hook = %+v", hooked)
 	}
 	snapshot, err := svc.Snapshot(ctx)
@@ -387,11 +403,356 @@ func TestRecordingNextRecordingUpdatesImmediately(t *testing.T) {
 	if snapshot.Recording.Desired == nil || snapshot.Recording.Applied == nil || *snapshot.Recording.Applied != *snapshot.Recording.Desired {
 		t.Fatalf("recording desired/applied = %+v", snapshot.Recording)
 	}
-	if snapshot.Recording.FieldStates[2].ApplyMode != ApplyNextRecording || snapshot.Recording.FieldStates[2].ApplyState != ApplyApplied {
-		t.Fatalf("snaplen field state = %+v", snapshot.Recording.FieldStates[2])
+	for index, field := range snapshot.Recording.FieldStates {
+		if field.ApplyMode != ApplyNextRecording || field.ApplyState != ApplyApplied {
+			t.Fatalf("recording field state %d = %+v", index, field)
+		}
+	}
+	if snapshot.SystemInfo.Retention.RecordingDefaultTTLSeconds == nil || *snapshot.SystemInfo.Retention.RecordingDefaultTTLSeconds != 1800 ||
+		snapshot.SystemInfo.Retention.RecordingMaxTTLSeconds == nil || *snapshot.SystemInfo.Retention.RecordingMaxTTLSeconds != 7200 {
+		t.Fatalf("retention TTL summary = %+v", snapshot.SystemInfo.Retention)
 	}
 	if snapshot.SystemInfo.Retention.PcapStagingMaxBytes == nil || *snapshot.SystemInfo.Retention.PcapStagingMaxBytes != 4096 {
 		t.Fatalf("retention summary = %+v", snapshot.SystemInfo.Retention)
+	}
+}
+
+func TestRecordingPolicyFailureRetainsDesiredAndRetrySucceeds(t *testing.T) {
+	ctx := context.Background()
+	svc, _ := newSeededSettingsService(t, Hooks{}, nil)
+	body := `{"default_ttl_seconds":1800,"max_ttl_seconds":7200,"default_snaplen":262144,"max_artifact_bytes":2147483648}`
+
+	failed, err := svc.Update(ctx, settingsUpdateRequest(t, CategoryRecording, body, "recording-fail", 1))
+	if err != nil {
+		t.Fatalf("recording update without runtime hook: %v", err)
+	}
+	if failed.State != OperationFailed || failed.RequiresRestart || failed.DesiredRevision != 2 || failed.LastError == nil {
+		t.Fatalf("failed recording operation = %+v", failed)
+	}
+	if !reflect.DeepEqual(failed.ChangedFields, []string{"default_ttl_seconds", "max_ttl_seconds"}) {
+		t.Fatalf("failed recording changed fields = %v", failed.ChangedFields)
+	}
+	snapshot, err := svc.Snapshot(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if snapshot.Recording.Desired == nil || snapshot.Recording.Applied == nil ||
+		snapshot.Recording.Desired.DefaultTTLSeconds != 1800 || snapshot.Recording.Applied.DefaultTTLSeconds != 3600 {
+		t.Fatalf("recording desired/applied after failure = %+v", snapshot.Recording)
+	}
+	if *snapshot.Recording.DesiredRevision != 2 || *snapshot.Recording.AppliedRevision != 1 || snapshot.Recording.ApplyState != ApplyFailed {
+		t.Fatalf("recording revisions after failure = %+v", snapshot.Recording)
+	}
+	for index := 0; index < 2; index++ {
+		if field := snapshot.Recording.FieldStates[index]; field.ApplyState != ApplyFailed || field.LastError == nil {
+			t.Fatalf("failed recording field %d = %+v", index, field)
+		}
+	}
+	for index := 2; index < len(snapshot.Recording.FieldStates); index++ {
+		if field := snapshot.Recording.FieldStates[index]; field.ApplyState != ApplyApplied {
+			t.Fatalf("unchanged recording field %d = %+v", index, field)
+		}
+	}
+
+	var hooked RecordingSettings
+	svc.ConfigureRuntime(Hooks{
+		ApplyRecordingPolicyFunc: func(_ context.Context, value RecordingSettings) error {
+			hooked = value
+			return nil
+		},
+	}, nil)
+	retried, err := svc.Update(ctx, settingsUpdateRequest(t, CategoryRecording, body, "recording-retry", 2))
+	if err != nil {
+		t.Fatalf("retry recording update: %v", err)
+	}
+	if retried.State != OperationApplied || retried.DesiredRevision != 2 || hooked.DefaultTTLSeconds != 1800 || hooked.MaxTTLSeconds != 7200 {
+		t.Fatalf("recording retry = %+v hook=%+v", retried, hooked)
+	}
+	snapshot, err = svc.Snapshot(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if snapshot.Recording.ApplyState != ApplyApplied || *snapshot.Recording.AppliedRevision != 2 ||
+		snapshot.Recording.Applied.DefaultTTLSeconds != 1800 || snapshot.Recording.Applied.MaxTTLSeconds != 7200 {
+		t.Fatalf("recording after retry = %+v", snapshot.Recording)
+	}
+}
+
+func TestNormalizationRestartRequiresMatchingObservation(t *testing.T) {
+	ctx := context.Background()
+	var applied NormalizationSettings
+	var observed *NormalizationSettings
+	applyCalls := 0
+	svc, _ := newSeededSettingsService(t, Hooks{
+		ApplyNormalizationFunc: func(_ context.Context, value NormalizationSettings) error {
+			applyCalls++
+			applied = value
+			return nil
+		},
+		ObserveRestartFunc: func(context.Context) RestartObservation {
+			return RestartObservation{Normalization: observed}
+		},
+	}, nil)
+	body := `{"ndpi":{"ja3s_fingerprint_enabled":false,"ja4c_fingerprint_enabled":false,"tls_max_blocks":32}}`
+
+	op, err := svc.Update(ctx, settingsUpdateRequest(t, CategoryNormalization, body, "norm-1", 1))
+	if err != nil {
+		t.Fatalf("normalization update: %v", err)
+	}
+	if op.State != OperationAwaitingRestart || !op.RequiresRestart || op.DesiredRevision != 2 || applyCalls != 1 {
+		t.Fatalf("normalization operation = %+v calls=%d", op, applyCalls)
+	}
+	if !reflect.DeepEqual(op.ChangedFields, []string{"ndpi.ja3s_fingerprint_enabled", "ndpi.ja4c_fingerprint_enabled", "ndpi.tls_max_blocks"}) {
+		t.Fatalf("normalization changed fields = %v", op.ChangedFields)
+	}
+	if applied.Ndpi != (NdpiSettings{JA3SFingerprintEnabled: false, JA4CFingerprintEnabled: false, TLSMaxBlocks: 32}) {
+		t.Fatalf("normalization runtime value = %+v", applied)
+	}
+	snapshot, err := svc.Snapshot(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if *snapshot.Normalization.Applied != DefaultNormalizationSettings() || *snapshot.Normalization.DesiredRevision != 2 || *snapshot.Normalization.AppliedRevision != 1 || snapshot.Normalization.ApplyState != ApplyPending {
+		t.Fatalf("normalization before restart = %+v", snapshot.Normalization)
+	}
+	for index, field := range snapshot.Normalization.FieldStates {
+		if field.ApplyState != ApplyPending {
+			t.Fatalf("normalization field %d before restart = %+v", index, field)
+		}
+	}
+
+	if err := svc.ConfirmRestart(ctx); err != nil {
+		t.Fatalf("confirm without observation: %v", err)
+	}
+	old := DefaultNormalizationSettings()
+	observed = &old
+	if err := svc.ConfirmRestart(ctx); err != nil {
+		t.Fatalf("confirm with mismatched observation: %v", err)
+	}
+	snapshot, err = svc.Snapshot(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if snapshot.Normalization.ApplyState != ApplyPending || *snapshot.Normalization.AppliedRevision != 1 {
+		t.Fatalf("mismatched observation confirmed normalization: %+v", snapshot.Normalization)
+	}
+
+	current := NormalizationSettings{Ndpi: NdpiSettings{JA3SFingerprintEnabled: false, JA4CFingerprintEnabled: false, TLSMaxBlocks: 32}}
+	observed = &current
+	if err := svc.ConfirmRestart(ctx); err != nil {
+		t.Fatalf("confirm matching observation: %v", err)
+	}
+	snapshot, err = svc.Snapshot(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if snapshot.Normalization.ApplyState != ApplyApplied || *snapshot.Normalization.AppliedRevision != 2 || *snapshot.Normalization.Applied != current {
+		t.Fatalf("normalization after observed restart = %+v", snapshot.Normalization)
+	}
+}
+
+func TestNormalizationRejectRevertAndRetryStayPendingUntilObserved(t *testing.T) {
+	ctx := context.Background()
+	applyCalls := 0
+	var applyErr error
+	var observed *NormalizationSettings
+	svc, _ := newSeededSettingsService(t, Hooks{
+		ApplyNormalizationFunc: func(_ context.Context, _ NormalizationSettings) error {
+			applyCalls++
+			return applyErr
+		},
+		ObserveRestartFunc: func(context.Context) RestartObservation {
+			return RestartObservation{Normalization: observed}
+		},
+	}, nil)
+	newBody := `{"ndpi":{"ja3s_fingerprint_enabled":false,"ja4c_fingerprint_enabled":false,"tls_max_blocks":32}}`
+	oldBody := `{"ndpi":{"ja3s_fingerprint_enabled":true,"ja4c_fingerprint_enabled":true,"tls_max_blocks":0}}`
+
+	if _, err := svc.Update(ctx, settingsUpdateRequest(t, CategoryNormalization, newBody, "norm-change", 1)); err != nil {
+		t.Fatalf("normalization update: %v", err)
+	}
+	if applyCalls != 1 {
+		t.Fatalf("apply calls = %d, want 1", applyCalls)
+	}
+	if _, err := svc.Update(ctx, settingsUpdateRequest(t, CategoryNormalization, oldBody, "norm-stale-revert", 1)); !errors.Is(err, ErrPreconditionFailed) {
+		t.Fatalf("stale revert error = %v, want ErrPreconditionFailed", err)
+	}
+	if applyCalls != 1 {
+		t.Fatalf("stale revert invoked runtime hook: calls=%d", applyCalls)
+	}
+
+	reverted, err := svc.Update(ctx, settingsUpdateRequest(t, CategoryNormalization, oldBody, "norm-revert", 2))
+	if err != nil {
+		t.Fatalf("revert normalization: %v", err)
+	}
+	if reverted.State != OperationAwaitingRestart || !reverted.RequiresRestart || reverted.DesiredRevision != 3 || applyCalls != 2 {
+		t.Fatalf("revert operation = %+v calls=%d", reverted, applyCalls)
+	}
+	snapshot, err := svc.Snapshot(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if *snapshot.Normalization.Desired != DefaultNormalizationSettings() || *snapshot.Normalization.Applied != DefaultNormalizationSettings() {
+		t.Fatalf("revert desired/applied = %+v", snapshot.Normalization)
+	}
+	if snapshot.Normalization.ApplyState != ApplyPending || *snapshot.Normalization.AppliedRevision != 1 || *snapshot.Normalization.DesiredRevision != 3 {
+		t.Fatalf("revert revisions/state = %+v", snapshot.Normalization)
+	}
+	for index, field := range snapshot.Normalization.FieldStates {
+		if field.ApplyState != ApplyPending {
+			t.Fatalf("reverted field %d = %+v", index, field)
+		}
+	}
+
+	retried, err := svc.Update(ctx, settingsUpdateRequest(t, CategoryNormalization, oldBody, "norm-retry-pending", 3))
+	if err != nil {
+		t.Fatalf("retry pending normalization: %v", err)
+	}
+	if retried.State != OperationAwaitingRestart || retried.DesiredRevision != 3 || applyCalls != 3 {
+		t.Fatalf("pending normalization retry = %+v calls=%d", retried, applyCalls)
+	}
+
+	stale := NormalizationSettings{Ndpi: NdpiSettings{JA3SFingerprintEnabled: false, JA4CFingerprintEnabled: false, TLSMaxBlocks: 32}}
+	observed = &stale
+	if err := svc.ConfirmRestart(ctx); err != nil {
+		t.Fatal(err)
+	}
+	snapshot, err = svc.Snapshot(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if snapshot.Normalization.ApplyState != ApplyPending || *snapshot.Normalization.AppliedRevision != 1 {
+		t.Fatalf("stale observation confirmed revert: %+v", snapshot.Normalization)
+	}
+	revertedValue := DefaultNormalizationSettings()
+	observed = &revertedValue
+	if err := svc.ConfirmRestart(ctx); err != nil {
+		t.Fatal(err)
+	}
+	snapshot, err = svc.Snapshot(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if snapshot.Normalization.ApplyState != ApplyApplied || *snapshot.Normalization.AppliedRevision != 3 {
+		t.Fatalf("revert after observation = %+v", snapshot.Normalization)
+	}
+
+	if _, err := svc.Update(ctx, settingsUpdateRequest(t, CategoryNormalization, newBody, "norm-change-2", 3)); err != nil {
+		t.Fatalf("second normalization update: %v", err)
+	}
+	applyErr = errors.New("synthetic snapshot failure")
+	failedRevert, err := svc.Update(ctx, settingsUpdateRequest(t, CategoryNormalization, oldBody, "norm-revert-fail", 4))
+	if err != nil {
+		t.Fatalf("failed revert update: %v", err)
+	}
+	if failedRevert.State != OperationFailed || failedRevert.DesiredRevision != 5 || failedRevert.LastError == nil {
+		t.Fatalf("failed revert operation = %+v", failedRevert)
+	}
+	snapshot, err = svc.Snapshot(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if *snapshot.Normalization.Desired != DefaultNormalizationSettings() || snapshot.Normalization.ApplyState != ApplyFailed || *snapshot.Normalization.AppliedRevision != 3 {
+		t.Fatalf("failed revert state = %+v", snapshot.Normalization)
+	}
+
+	applyErr = nil
+	retryFailed, err := svc.Update(ctx, settingsUpdateRequest(t, CategoryNormalization, oldBody, "norm-retry-failed", 5))
+	if err != nil {
+		t.Fatalf("retry failed revert: %v", err)
+	}
+	if retryFailed.State != OperationAwaitingRestart || retryFailed.DesiredRevision != 5 {
+		t.Fatalf("retry failed revert operation = %+v", retryFailed)
+	}
+	if err := svc.ConfirmRestart(ctx); err != nil {
+		t.Fatal(err)
+	}
+	snapshot, err = svc.Snapshot(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if snapshot.Normalization.ApplyState != ApplyApplied || *snapshot.Normalization.AppliedRevision != 5 {
+		t.Fatalf("failed revert after retry/observation = %+v", snapshot.Normalization)
+	}
+}
+
+func TestNormalizationMissingHookFailsClosed(t *testing.T) {
+	ctx := context.Background()
+	svc, _ := newSeededSettingsService(t, Hooks{}, nil)
+	body := `{"ndpi":{"ja3s_fingerprint_enabled":false,"ja4c_fingerprint_enabled":true,"tls_max_blocks":32}}`
+	op, err := svc.Update(ctx, settingsUpdateRequest(t, CategoryNormalization, body, "norm-no-hook", 1))
+	if err != nil {
+		t.Fatalf("normalization update without hook: %v", err)
+	}
+	if op.State != OperationFailed || op.DesiredRevision != 2 || op.LastError == nil {
+		t.Fatalf("normalization without hook = %+v", op)
+	}
+	snapshot, err := svc.Snapshot(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if snapshot.Normalization.ApplyState != ApplyFailed || *snapshot.Normalization.AppliedRevision != 1 || *snapshot.Normalization.Applied != DefaultNormalizationSettings() {
+		t.Fatalf("normalization without hook snapshot = %+v", snapshot.Normalization)
+	}
+}
+
+func TestCaptureRestartRevertRequiresObservation(t *testing.T) {
+	ctx := context.Background()
+	applyCalls := 0
+	observedRing := 128
+	svc, _ := newSeededSettingsService(t, Hooks{
+		ApplyCaptureHotFunc: func(context.Context, CaptureSettings) error {
+			applyCalls++
+			return nil
+		},
+		ObserveRestartFunc: func(context.Context) RestartObservation {
+			return RestartObservation{CaptureRingMiB: cloneIntValue(&observedRing)}
+		},
+	}, nil)
+
+	if _, err := svc.Update(ctx, settingsUpdateRequest(t, CategoryCapture, `{"ring_mib":256,"warn_percent":80,"degrade_percent":90}`, "capture-restart", 1)); err != nil {
+		t.Fatalf("capture update: %v", err)
+	}
+	reverted, err := svc.Update(ctx, settingsUpdateRequest(t, CategoryCapture, `{"ring_mib":128,"warn_percent":80,"degrade_percent":90}`, "capture-revert", 2))
+	if err != nil {
+		t.Fatalf("revert pending capture restart: %v", err)
+	}
+	if reverted.State != OperationAwaitingRestart || !reverted.RequiresRestart || reverted.DesiredRevision != 3 ||
+		!reflect.DeepEqual(reverted.ChangedFields, []string{"ring_mib"}) || applyCalls != 0 {
+		t.Fatalf("capture revert operation = %+v calls=%d", reverted, applyCalls)
+	}
+	snapshot, err := svc.Snapshot(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if *snapshot.Capture.Desired != (CaptureSettings{RingMiB: 128, WarnPercent: 80, DegradePercent: 90}) ||
+		*snapshot.Capture.Applied != *snapshot.Capture.Desired || snapshot.Capture.ApplyState != ApplyPending ||
+		*snapshot.Capture.AppliedRevision != 1 || *snapshot.Capture.DesiredRevision != 3 {
+		t.Fatalf("capture revert state = %+v", snapshot.Capture)
+	}
+
+	observedRing = 256
+	if err := svc.ConfirmRestart(ctx); err != nil {
+		t.Fatal(err)
+	}
+	snapshot, err = svc.Snapshot(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if snapshot.Capture.ApplyState != ApplyPending || *snapshot.Capture.AppliedRevision != 1 {
+		t.Fatalf("unexpected capture confirmation = %+v", snapshot.Capture)
+	}
+
+	observedRing = 128
+	if err := svc.ConfirmRestart(ctx); err != nil {
+		t.Fatal(err)
+	}
+	snapshot, err = svc.Snapshot(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if snapshot.Capture.ApplyState != ApplyApplied || *snapshot.Capture.AppliedRevision != 3 {
+		t.Fatalf("capture after revert confirmation = %+v", snapshot.Capture)
 	}
 }
 

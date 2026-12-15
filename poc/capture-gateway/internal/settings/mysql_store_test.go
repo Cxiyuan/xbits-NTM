@@ -16,6 +16,10 @@ func testMySQLDSN(t *testing.T) string {
 	t.Helper()
 	dsn := strings.TrimSpace(os.Getenv("XBITS_TEST_MYSQL_DSN"))
 	if dsn == "" {
+		require := strings.TrimSpace(os.Getenv("XBITS_REQUIRE_MYSQL_TESTS"))
+		if require == "1" || strings.EqualFold(require, "true") {
+			t.Fatal("XBITS_TEST_MYSQL_DSN is required when XBITS_REQUIRE_MYSQL_TESTS is enabled")
+		}
 		t.Skip("XBITS_TEST_MYSQL_DSN is not set; skipping MySQL integration test")
 	}
 	return dsn
@@ -233,8 +237,12 @@ func TestMySQLUpdateReplayAndPreconditionAcrossRepositories(t *testing.T) {
 func TestMySQLRestartOverlayAndConfirmation(t *testing.T) {
 	repo, ctx := openMySQLTestRepository(t)
 	seed := seedMySQLTestRepository(t, repo, ctx)
+	observedRing := 128
 	svc := NewService(repo, seed, Hooks{
 		ApplyCaptureHotFunc: func(context.Context, CaptureSettings) error { return nil },
+		ObserveRestartFunc: func(context.Context) RestartObservation {
+			return RestartObservation{CaptureRingMiB: cloneIntValue(&observedRing)}
+		},
 	}, nil)
 
 	op, err := svc.Update(ctx, settingsUpdateRequest(t, CategoryCapture, `{"ring_mib":256,"warn_percent":75,"degrade_percent":85}`, "mysql-capture", 1))
@@ -245,7 +253,11 @@ func TestMySQLRestartOverlayAndConfirmation(t *testing.T) {
 		t.Fatalf("capture operation = %+v", op)
 	}
 
-	restarted := NewService(repo, seed, Hooks{}, nil)
+	restarted := NewService(repo, seed, Hooks{
+		ObserveRestartFunc: func(context.Context) RestartObservation {
+			return RestartObservation{CaptureRingMiB: cloneIntValue(&observedRing)}
+		},
+	}, nil)
 	overlay, err := restarted.StartupOverlay(ctx)
 	if err != nil {
 		t.Fatalf("startup overlay: %v", err)
@@ -268,11 +280,102 @@ func TestMySQLRestartOverlayAndConfirmation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if afterConfirm.Capture.ApplyState != ApplyPending || *afterConfirm.Capture.AppliedRevision != 1 || afterConfirm.Capture.FieldStates[0].ApplyState != ApplyPending {
+		t.Fatalf("unobserved restart was confirmed: %+v", afterConfirm.Capture)
+	}
+
+	observedRing = 256
+	if err := restarted.ConfirmRestart(ctx); err != nil {
+		t.Fatalf("confirm observed restart: %v", err)
+	}
+	afterConfirm, err = restarted.Snapshot(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if afterConfirm.Capture.Applied == nil || *afterConfirm.Capture.Applied != (CaptureSettings{RingMiB: 256, WarnPercent: 75, DegradePercent: 85}) {
 		t.Fatalf("capture after restart = %+v", afterConfirm.Capture)
 	}
 	if *afterConfirm.Capture.DesiredRevision != 2 || *afterConfirm.Capture.AppliedRevision != 2 || afterConfirm.Capture.ApplyState != ApplyApplied || afterConfirm.Capture.FieldStates[0].ApplyState != ApplyApplied {
 		t.Fatalf("capture state after restart = %+v", afterConfirm.Capture)
+	}
+}
+
+func TestMySQLRestartRevertRequiresObservation(t *testing.T) {
+	repo, ctx := openMySQLTestRepository(t)
+	seed := seedMySQLTestRepository(t, repo, ctx)
+	applyCalls := 0
+	observed := DefaultNormalizationSettings()
+	svc := NewService(repo, seed, Hooks{
+		ApplyNormalizationFunc: func(context.Context, NormalizationSettings) error {
+			applyCalls++
+			return nil
+		},
+		ObserveRestartFunc: func(context.Context) RestartObservation {
+			value := observed
+			return RestartObservation{Normalization: &value}
+		},
+	}, nil)
+	updatedBody := `{"ndpi":{"ja3s_fingerprint_enabled":false,"ja4c_fingerprint_enabled":false,"tls_max_blocks":32}}`
+	revertedBody := `{"ndpi":{"ja3s_fingerprint_enabled":true,"ja4c_fingerprint_enabled":true,"tls_max_blocks":0}}`
+
+	if _, err := svc.Update(ctx, settingsUpdateRequest(t, CategoryNormalization, updatedBody, "mysql-norm-update", 1)); err != nil {
+		t.Fatalf("normalization update: %v", err)
+	}
+	if applyCalls != 1 {
+		t.Fatalf("normalization apply calls = %d, want 1", applyCalls)
+	}
+	if _, err := svc.Update(ctx, settingsUpdateRequest(t, CategoryNormalization, revertedBody, "mysql-norm-stale-revert", 1)); !errors.Is(err, ErrPreconditionFailed) {
+		t.Fatalf("stale revert error = %v, want ErrPreconditionFailed", err)
+	}
+	if applyCalls != 1 {
+		t.Fatalf("stale revert invoked apply hook: calls=%d", applyCalls)
+	}
+
+	reverted, err := svc.Update(ctx, settingsUpdateRequest(t, CategoryNormalization, revertedBody, "mysql-norm-revert", 2))
+	if err != nil {
+		t.Fatalf("revert normalization: %v", err)
+	}
+	if reverted.State != OperationAwaitingRestart || !reverted.RequiresRestart || reverted.DesiredRevision != 3 || applyCalls != 2 {
+		t.Fatalf("revert operation = %+v calls=%d", reverted, applyCalls)
+	}
+	retried, err := svc.Update(ctx, settingsUpdateRequest(t, CategoryNormalization, revertedBody, "mysql-norm-retry", 3))
+	if err != nil {
+		t.Fatalf("retry reverted normalization: %v", err)
+	}
+	if retried.State != OperationAwaitingRestart || retried.DesiredRevision != 3 || applyCalls != 3 {
+		t.Fatalf("pending revert retry = %+v calls=%d", retried, applyCalls)
+	}
+	snapshot, err := svc.Snapshot(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if snapshot.Normalization.ApplyState != ApplyPending || *snapshot.Normalization.AppliedRevision != 1 ||
+		*snapshot.Normalization.Desired != DefaultNormalizationSettings() || *snapshot.Normalization.Applied != DefaultNormalizationSettings() {
+		t.Fatalf("revert snapshot = %+v", snapshot.Normalization)
+	}
+
+	observed = NormalizationSettings{Ndpi: NdpiSettings{JA3SFingerprintEnabled: false, JA4CFingerprintEnabled: false, TLSMaxBlocks: 32}}
+	if err := svc.ConfirmRestart(ctx); err != nil {
+		t.Fatal(err)
+	}
+	snapshot, err = svc.Snapshot(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if snapshot.Normalization.ApplyState != ApplyPending || *snapshot.Normalization.AppliedRevision != 1 {
+		t.Fatalf("mismatched observation confirmed revert: %+v", snapshot.Normalization)
+	}
+
+	observed = DefaultNormalizationSettings()
+	if err := svc.ConfirmRestart(ctx); err != nil {
+		t.Fatal(err)
+	}
+	snapshot, err = svc.Snapshot(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if snapshot.Normalization.ApplyState != ApplyApplied || *snapshot.Normalization.AppliedRevision != 3 {
+		t.Fatalf("revert after matching observation = %+v", snapshot.Normalization)
 	}
 }
 

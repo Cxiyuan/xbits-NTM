@@ -25,6 +25,7 @@ import (
 	"github.com/Cxiyuan/xbits-NTM/poc/capture-gateway/internal/metrics"
 	"github.com/Cxiyuan/xbits-NTM/poc/capture-gateway/internal/reconciliation"
 	"github.com/Cxiyuan/xbits-NTM/poc/capture-gateway/internal/recording"
+	"github.com/Cxiyuan/xbits-NTM/poc/capture-gateway/internal/settings"
 	"github.com/Cxiyuan/xbits-NTM/poc/capture-gateway/internal/source"
 	"github.com/Cxiyuan/xbits-NTM/poc/capture-gateway/internal/suppress"
 )
@@ -58,6 +59,11 @@ type Options struct {
 	// SuppressionTable is the shared S1 runtime table used by the recorder
 	// evidence path. Nil when S1 suppression is disabled.
 	SuppressionTable *suppress.Table
+	// NormalizationConfigPath and NormalizationReceiptPath bind the nDPI
+	// normalization settings to the snapshot and strict exporter receipt.
+	NormalizationConfigPath  string
+	NormalizationReceiptPath string
+	NormalizationDerivedBase settings.NormalizationDerived
 }
 
 type Gateway struct {
@@ -106,13 +112,16 @@ type Gateway struct {
 	compiledAt       time.Time
 	filterSetVersion uint64
 
-	logs             *logring.Ring
-	recorder         *recording.Recorder
-	evidence         *recording.EvidenceRecorder
-	recordTapFeed    string
-	suppressionTable *suppress.Table
-	settingsPolicyMu sync.RWMutex
-	settingsPolicy   settingsPolicy
+	logs                     *logring.Ring
+	recorder                 *recording.Recorder
+	evidence                 *recording.EvidenceRecorder
+	recordTapFeed            string
+	suppressionTable         *suppress.Table
+	settingsPolicyMu         sync.RWMutex
+	settingsPolicy           settingsPolicy
+	normalizationConfigPath  string
+	normalizationReceiptPath string
+	normalizationDerivedBase settings.NormalizationDerived
 
 	evidenceMu     sync.Mutex
 	recentFrames   map[string][]recording.EvidenceFrame
@@ -420,31 +429,34 @@ func New(options Options) (*Gateway, error) {
 	}
 
 	gateway := &Gateway{
-		cfg:              cfg,
-		applied:          applied,
-		sourceMode:       mode,
-		source:           src,
-		feeds:            make(map[string]*feed.Feed, len(resolutions)),
-		feedOrder:        make([]string, 0, len(resolutions)),
-		resolutions:      make(map[string]config.FanoutResolution, len(resolutions)),
-		startedAt:        now,
-		stateDir:         options.StateDir,
-		state:            StateInitializing,
-		version:          options.Version,
-		commit:           options.Commit,
-		filters:          make(map[string]FilterStatus),
-		filterSpecs:      make(map[string]filter.Spec),
-		logs:             logring.New(512),
-		consumers:        make(map[string]*consumer.MockConsumer, len(resolutions)),
-		consumerOptions:  consumerOptions,
-		registry:         registry,
-		statsStreams:     make(map[string]source.StatsStream),
-		statsLast:        make(map[string]source.StreamStats),
-		runState:         runStateForMode(mode),
-		offeredSource:    offeredSourceForMode(mode),
-		runMarker:        fmt.Sprintf("run-%d", now.UnixNano()),
-		suppressionTable: options.SuppressionTable,
-		settingsPolicy:   initialSettingsPolicy(cfg),
+		cfg:                      cfg,
+		applied:                  applied,
+		sourceMode:               mode,
+		source:                   src,
+		feeds:                    make(map[string]*feed.Feed, len(resolutions)),
+		feedOrder:                make([]string, 0, len(resolutions)),
+		resolutions:              make(map[string]config.FanoutResolution, len(resolutions)),
+		startedAt:                now,
+		stateDir:                 options.StateDir,
+		state:                    StateInitializing,
+		version:                  options.Version,
+		commit:                   options.Commit,
+		filters:                  make(map[string]FilterStatus),
+		filterSpecs:              make(map[string]filter.Spec),
+		logs:                     logring.New(512),
+		consumers:                make(map[string]*consumer.MockConsumer, len(resolutions)),
+		consumerOptions:          consumerOptions,
+		registry:                 registry,
+		statsStreams:             make(map[string]source.StatsStream),
+		statsLast:                make(map[string]source.StreamStats),
+		runState:                 runStateForMode(mode),
+		offeredSource:            offeredSourceForMode(mode),
+		runMarker:                fmt.Sprintf("run-%d", now.UnixNano()),
+		suppressionTable:         options.SuppressionTable,
+		settingsPolicy:           initialSettingsPolicy(cfg),
+		normalizationConfigPath:  options.NormalizationConfigPath,
+		normalizationReceiptPath: options.NormalizationReceiptPath,
+		normalizationDerivedBase: options.NormalizationDerivedBase,
 	}
 	if strings.TrimSpace(cfg.Recording.Directory) != "" {
 		recorder, err := recording.NewRecorder(
@@ -455,6 +467,12 @@ func New(options Options) (*Gateway, error) {
 			uint64(cfg.Recording.MaxArtifactBytes),
 		)
 		if err != nil {
+			return nil, err
+		}
+		if err := recorder.SetTTLPolicy(
+			uint64(gateway.settingsPolicy.recording.DefaultTTLSeconds),
+			uint64(gateway.settingsPolicy.recording.MaxTTLSeconds),
+		); err != nil {
 			return nil, err
 		}
 		gateway.recorder = recorder

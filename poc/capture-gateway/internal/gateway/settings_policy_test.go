@@ -1,13 +1,17 @@
 package gateway
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/Cxiyuan/xbits-NTM/poc/capture-gateway/internal/config"
+	"github.com/Cxiyuan/xbits-NTM/poc/capture-gateway/internal/ndpinormalization"
 	"github.com/Cxiyuan/xbits-NTM/poc/capture-gateway/internal/recording"
 	"github.com/Cxiyuan/xbits-NTM/poc/capture-gateway/internal/settings"
 	"github.com/Cxiyuan/xbits-NTM/poc/capture-gateway/internal/suppress"
@@ -95,13 +99,13 @@ func TestGatewayApplyRecordingSettings(t *testing.T) {
 		MaxArtifactBytes:  4096,
 	}
 	gateway := &Gateway{settingsPolicy: initialSettingsPolicy(config.Default())}
-	if err := gateway.ApplyRecordingSettings(context.Background(), valid); err != nil {
-		t.Fatalf("apply recording settings without recorder: %v", err)
+	if err := gateway.ApplyRecordingSettings(context.Background(), valid); !errors.Is(err, settings.ErrRuntimeUnavailable) {
+		t.Fatalf("apply recording settings without recorder error = %v, want ErrRuntimeUnavailable", err)
 	}
 	gateway.settingsPolicyMu.RLock()
-	if gateway.settingsPolicy.recording != valid {
+	if gateway.settingsPolicy.recording != initialSettingsPolicy(config.Default()).recording {
 		gateway.settingsPolicyMu.RUnlock()
-		t.Fatalf("recording policy = %+v, want %+v", gateway.settingsPolicy.recording, valid)
+		t.Fatalf("unwired recorder mutated recording policy = %+v", gateway.settingsPolicy.recording)
 	}
 	gateway.settingsPolicyMu.RUnlock()
 
@@ -135,6 +139,136 @@ func TestGatewayApplyRecordingSettings(t *testing.T) {
 	gateway.evidence = evidence
 	if err := gateway.ApplyRecordingSettings(context.Background(), valid); err != nil {
 		t.Fatalf("apply recording settings with runtime recorders: %v", err)
+	}
+	gateway.settingsPolicyMu.RLock()
+	defer gateway.settingsPolicyMu.RUnlock()
+	if gateway.settingsPolicy.recording != valid {
+		t.Fatalf("recording policy = %+v, want %+v", gateway.settingsPolicy.recording, valid)
+	}
+}
+
+func TestGatewayApplyNormalizationSettingsAndStrictReceiptObservation(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	configPath := filepath.Join(dir, "ndpi-normalization.conf")
+	receiptPath := filepath.Join(dir, "ndpi-normalization.receipt.json")
+	ja4r := string(settings.Ja4rAvailable)
+	gateway := &Gateway{
+		settingsPolicy:           initialSettingsPolicy(config.Default()),
+		normalizationConfigPath:  configPath,
+		normalizationReceiptPath: receiptPath,
+		normalizationDerivedBase: settings.NormalizationDerived{Ndpi: settings.NdpiDerivedInfo{Ja4r: &ja4r}},
+	}
+
+	if err := gateway.ApplyNormalizationSettings(ctx, settings.DefaultNormalizationSettings()); err != nil {
+		t.Fatalf("apply default normalization settings: %v", err)
+	}
+	wantConfig := ndpinormalization.Config{
+		JA3SFingerprintEnabled: true,
+		JA4CFingerprintEnabled: true,
+		TLSMaxBlocks:           0,
+	}
+	raw, err := os.ReadFile(configPath)
+	if err != nil {
+		t.Fatalf("read normalization snapshot: %v", err)
+	}
+	if !bytes.Equal(raw, wantConfig.Encode()) {
+		t.Fatalf("normalization snapshot = %q, want %q", raw, wantConfig.Encode())
+	}
+	if observation := gateway.ObserveRestartSettings(ctx); observation.Normalization != nil {
+		t.Fatalf("normalization observed without exporter receipt: %+v", observation.Normalization)
+	}
+	baseDerived := gateway.NormalizationDerivedInfo(ctx)
+	if baseDerived.Ndpi.ConfigSHA256 != nil || baseDerived.Ndpi.ExporterConfigSHA256 != nil ||
+		baseDerived.Ndpi.Ja4r == nil || *baseDerived.Ndpi.Ja4r != ja4r {
+		t.Fatalf("derived before receipt = %+v", baseDerived)
+	}
+
+	exporterDigest := strings.Repeat("b", 64)
+	if err := ndpinormalization.WriteReceipt(receiptPath, ndpinormalization.Receipt{
+		Schema:                 ndpinormalization.ReceiptSchema,
+		JA3SFingerprintEnabled: wantConfig.JA3SFingerprintEnabled,
+		JA4CFingerprintEnabled: wantConfig.JA4CFingerprintEnabled,
+		TLSMaxBlocks:           wantConfig.TLSMaxBlocks,
+		ConfigSHA256:           wantConfig.SHA256(),
+		ExporterConfigSHA256:   exporterDigest,
+	}); err != nil {
+		t.Fatalf("write matching normalization receipt: %v", err)
+	}
+	observation := gateway.ObserveRestartSettings(ctx)
+	if observation.Normalization == nil || *observation.Normalization != settings.DefaultNormalizationSettings() {
+		t.Fatalf("normalization observation = %+v", observation.Normalization)
+	}
+	derived := gateway.NormalizationDerivedInfo(ctx)
+	wantConfigDigest := "sha256:" + wantConfig.SHA256()
+	if derived.Ndpi.ConfigSHA256 == nil || *derived.Ndpi.ConfigSHA256 != wantConfigDigest ||
+		derived.Ndpi.ExporterConfigSHA256 == nil || *derived.Ndpi.ExporterConfigSHA256 != "sha256:"+exporterDigest {
+		t.Fatalf("derived after receipt = %+v", derived)
+	}
+
+	if err := gateway.ApplyNormalizationSettings(ctx, settings.DefaultNormalizationSettings()); err != nil {
+		t.Fatalf("reapply unchanged normalization snapshot: %v", err)
+	}
+	if _, err := os.Stat(receiptPath); err != nil {
+		t.Fatalf("unchanged snapshot must preserve receipt: %v", err)
+	}
+
+	changed := settings.NormalizationSettings{Ndpi: settings.NdpiSettings{
+		JA3SFingerprintEnabled: false,
+		JA4CFingerprintEnabled: false,
+		TLSMaxBlocks:           32,
+	}}
+	if err := gateway.ApplyNormalizationSettings(ctx, changed); err != nil {
+		t.Fatalf("apply changed normalization settings: %v", err)
+	}
+	if _, err := os.Stat(receiptPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("changed snapshot must invalidate receipt: %v", err)
+	}
+	if observation := gateway.ObserveRestartSettings(ctx); observation.Normalization != nil {
+		t.Fatalf("stale receipt confirmed changed normalization: %+v", observation.Normalization)
+	}
+
+	invalid := changed
+	invalid.Ndpi.TLSMaxBlocks = ndpinormalization.MaxTLSBlocks + 1
+	if err := gateway.ApplyNormalizationSettings(ctx, invalid); err == nil {
+		t.Fatal("out-of-range normalization value was accepted")
+	}
+	canceled, cancel := context.WithCancel(ctx)
+	cancel()
+	if err := gateway.ApplyNormalizationSettings(canceled, changed); !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled normalization update error = %v", err)
+	}
+	unavailable := &Gateway{settingsPolicy: initialSettingsPolicy(config.Default())}
+	if err := unavailable.ApplyNormalizationSettings(ctx, changed); !errors.Is(err, settings.ErrRuntimeUnavailable) {
+		t.Fatalf("normalization without paths error = %v, want ErrRuntimeUnavailable", err)
+	}
+	symlinkPath := filepath.Join(dir, "normalization-link.conf")
+	if linkErr := os.Symlink(configPath, symlinkPath); linkErr != nil {
+		t.Fatalf("create symlink: %v", linkErr)
+	}
+	if err := ndpinormalization.Apply(symlinkPath, receiptPath, wantConfig); err == nil {
+		t.Fatal("symlink normalization snapshot was accepted")
+	}
+}
+
+func TestGatewayObserveRestartSettingsReadsEffectiveValues(t *testing.T) {
+	cfg := config.Default()
+	cfg.Limits.RingMiB = 256
+	cfg.Limits.MaxFilters = 128
+	table := suppress.NewTable(suppress.Options{
+		Scope:        suppress.Scope{Engine: "recorder", ProbeID: "probe-1", Iface: "eth0"},
+		MaxEntries:   2048,
+		CurrentEpoch: 1,
+	})
+	gateway := &Gateway{cfg: cfg, suppressionTable: table}
+	observation := gateway.ObserveRestartSettings(context.Background())
+	if observation.CaptureRingMiB == nil || *observation.CaptureRingMiB != 256 ||
+		observation.FiltersMaxActiveSets == nil || *observation.FiltersMaxActiveSets != 128 ||
+		observation.SuppressionMaxEntries == nil || *observation.SuppressionMaxEntries != 2048 {
+		t.Fatalf("restart observation = %+v", observation)
+	}
+	if observation.Normalization != nil {
+		t.Fatalf("unconfigured normalization was observed: %+v", observation.Normalization)
 	}
 }
 

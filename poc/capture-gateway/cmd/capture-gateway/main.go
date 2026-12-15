@@ -18,6 +18,7 @@ import (
 	"github.com/Cxiyuan/xbits-NTM/poc/capture-gateway/internal/api"
 	"github.com/Cxiyuan/xbits-NTM/poc/capture-gateway/internal/config"
 	"github.com/Cxiyuan/xbits-NTM/poc/capture-gateway/internal/gateway"
+	"github.com/Cxiyuan/xbits-NTM/poc/capture-gateway/internal/ndpinormalization"
 	"github.com/Cxiyuan/xbits-NTM/poc/capture-gateway/internal/settings"
 	"github.com/Cxiyuan/xbits-NTM/poc/capture-gateway/internal/suppress"
 )
@@ -113,6 +114,13 @@ func run() error {
 	if err := cfg.Validate(); err != nil {
 		return err
 	}
+	if err := applyNormalizationStartupOverlay(
+		startupOverlay.Normalization,
+		ndpinormalization.DefaultConfigPath,
+		ndpinormalization.DefaultReceiptPath,
+	); err != nil {
+		return fmt.Errorf("apply nDPI normalization startup snapshot: %w", err)
+	}
 	suppressionTable, err := buildSuppressionTable(cfg)
 	if err != nil {
 		return err
@@ -131,15 +139,18 @@ func run() error {
 		mode = cfg.Capture.Backend
 	}
 	service, err := gateway.New(gateway.Options{
-		Config:           cfg,
-		SourceMode:       mode,
-		Profile:          *fanoutProfile,
-		MockPPS:          cfg.Capture.MockPPS,
-		MockFrameSize:    cfg.Capture.MockFrameSize,
-		StateDir:         *stateDir,
-		Version:          version,
-		Commit:           commit,
-		SuppressionTable: suppressionTable,
+		Config:                   cfg,
+		SourceMode:               mode,
+		Profile:                  *fanoutProfile,
+		MockPPS:                  cfg.Capture.MockPPS,
+		MockFrameSize:            cfg.Capture.MockFrameSize,
+		StateDir:                 *stateDir,
+		Version:                  version,
+		Commit:                   commit,
+		SuppressionTable:         suppressionTable,
+		NormalizationConfigPath:  ndpinormalization.DefaultConfigPath,
+		NormalizationReceiptPath: ndpinormalization.DefaultReceiptPath,
+		NormalizationDerivedBase: settings.NormalizationDerivedFromEnv(os.LookupEnv),
 	})
 	if err != nil {
 		return err
@@ -207,17 +218,17 @@ func run() error {
 	}
 
 	settingsService := settings.NewService(settingsRepo, bootstrapSeed, settings.Hooks{
-		ApplyCaptureHotFunc:       service.ApplyCaptureSettingsHot,
-		ApplyRecordingPolicyFunc:  service.ApplyRecordingSettings,
-		ApplySuppressionHotFunc:   service.ApplySuppressionSettingsHot,
-		SystemInfoValue:           settings.RuntimeInfoFromConfig(cfg, os.LookupEnv),
-		NormalizationDerivedValue: settings.NormalizationDerivedFromEnv(os.LookupEnv),
+		ApplyCaptureHotFunc:      service.ApplyCaptureSettingsHot,
+		ApplyRecordingPolicyFunc: service.ApplyRecordingSettings,
+		ApplySuppressionHotFunc:  service.ApplySuppressionSettingsHot,
+		ApplyNormalizationFunc:   service.ApplyNormalizationSettings,
+		ObserveRestartFunc:       service.ObserveRestartSettings,
+		NormalizationDerivedFunc: service.NormalizationDerivedInfo,
+		SystemInfoValue:          settings.RuntimeInfoFromConfig(cfg, os.LookupEnv),
 	}, settings.NewKafkaConnectivityTester(2*time.Second))
 	defer func() { _ = settingsService.Close() }()
 	if settingsStoreEnabled {
-		if err := settingsService.ConfirmRestart(rootContext); err != nil && !errors.Is(err, settings.ErrStoreUninitialized) {
-			logger.Warn("settings restart confirmation failed; pending fields remain pending", "code", "settings_confirm_restart_failed")
-		}
+		startSettingsRestartConfirmation(rootContext, settingsService)
 	}
 
 	reloadSignals := make(chan os.Signal, 1)
