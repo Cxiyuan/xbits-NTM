@@ -28,13 +28,43 @@ OCI_CONFIG_TYPE = "application/vnd.oci.image.config.v1+json"
 OCI_VERSION_LABEL = "org.opencontainers.image.version"
 OCI_REVISION_LABEL = "org.opencontainers.image.revision"
 RULESET_SHA_LABEL = "io.xbits.ruleset.sha256"
+OCI_REF_NAME_ANNOTATION = "org.opencontainers.image.ref.name"
 GIT_SHA_RE = re.compile(r"^[0-9a-f]{40}$")
+IMAGE_TAG_RE = re.compile(
+    r"^(?:[a-z0-9][a-z0-9._-]*/)*[a-z0-9][a-z0-9._-]*:"
+    r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$"
+)
 
 
 def _require_git_sha(value: Any, label: str) -> str:
     if not isinstance(value, str) or GIT_SHA_RE.fullmatch(value) is None:
         raise RulesetError(f"{label} must be a lowercase 40-hex commit SHA")
     return value
+
+
+def _require_image_tag(value: Any) -> tuple[str, str]:
+    if not isinstance(value, str) or IMAGE_TAG_RE.fullmatch(value) is None:
+        raise RulesetError(
+            "image_tag must be a lowercase repository plus a valid tag, "
+            "for example xbits-suricata-rules:et-open-2026-12-11-v1"
+        )
+    return value, value.rsplit(":", 1)[1]
+
+
+def _require_ref_annotation(
+    root_descriptor: dict[str, Any],
+    *,
+    image_tag: str,
+    tag_name: str,
+) -> None:
+    annotations = root_descriptor.get("annotations")
+    if not isinstance(annotations, dict):
+        raise RulesetError("OCI root descriptor is missing image tag annotations")
+    ref_name = annotations.get(OCI_REF_NAME_ANNOTATION)
+    if ref_name not in {tag_name, image_tag}:
+        raise RulesetError(
+            "OCI image tag annotation does not match the requested image_tag"
+        )
 
 
 def _load_member(archive: tarfile.TarFile, name: str) -> bytes:
@@ -131,12 +161,12 @@ def inspect_oci_archive(
     release_manifest_path: Path,
     *,
     source_commit: str,
-    github_event_sha: str,
+    image_tag: str,
 ) -> dict[str, Any]:
     oci_archive = Path(oci_archive)
     release_manifest_path = Path(release_manifest_path)
     source_commit = _require_git_sha(source_commit, "source_commit")
-    github_event_sha = _require_git_sha(github_event_sha, "github_event_sha")
+    image_tag, tag_name = _require_image_tag(image_tag)
     release = load_json_object(release_manifest_path, "release manifest")
     if release.get("schema") != "xbits.suricata-rules-release/v1":
         raise RulesetError("release manifest schema drifted")
@@ -185,6 +215,11 @@ def inspect_oci_archive(
                 raise RulesetError(
                     f"unsupported OCI root media type: {root_descriptor.get('mediaType')!r}"
                 )
+            _require_ref_annotation(
+                root_descriptor,
+                image_tag=image_tag,
+                tag_name=tag_name,
+            )
             _verified_blob(archive, root_descriptor, "OCI root descriptor")
 
             image_descriptor, manifest, config = _select_image_manifest(
@@ -232,7 +267,6 @@ def inspect_oci_archive(
     return {
         "schema": BUILD_MANIFEST_SCHEMA,
         "source_commit": source_commit,
-        "github_event_sha": github_event_sha,
         "ruleset_version": ruleset_version,
         "ruleset_sha256": ruleset_sha256,
         "release_manifest_sha256": sha256_file(release_manifest_path),
@@ -243,7 +277,8 @@ def inspect_oci_archive(
         },
         "image": {
             "platform": "linux/amd64",
-            "local_tag": f"local-{source_commit}",
+            "image_ref": image_tag,
+            "local_tag": tag_name,
             "root_media_type": root_descriptor["mediaType"],
             "root_descriptor_digest": root_descriptor["digest"],
             "manifest_digest": image_descriptor["digest"],
@@ -266,7 +301,7 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--oci-archive", required=True, type=Path)
     parser.add_argument("--release-manifest", required=True, type=Path)
     parser.add_argument("--source-commit", required=True)
-    parser.add_argument("--github-event-sha", required=True)
+    parser.add_argument("--image-tag", required=True)
     parser.add_argument("--output", required=True, type=Path)
     return parser
 
@@ -278,7 +313,7 @@ def main(argv: list[str] | None = None) -> int:
             args.oci_archive,
             args.release_manifest,
             source_commit=args.source_commit,
-            github_event_sha=args.github_event_sha,
+            image_tag=args.image_tag,
         )
         args.output.parent.mkdir(parents=True, exist_ok=True)
         args.output.write_text(

@@ -203,7 +203,8 @@ def build_oci_archive(
     version_label: str = "et-open-synthetic-v1",
     ruleset_sha256: str = "a" * 64,
     source_commit: str = "1" * 40,
-    github_event_sha: str = "2" * 40,
+    image_tag: str = "xbits-suricata-rules:et-open-synthetic-v1",
+    descriptor_tag: str | None = None,
     image_version_label: str | None = None,
     image_revision_label: str | None = None,
     image_ruleset_sha_label: str | None = None,
@@ -284,6 +285,14 @@ def build_oci_archive(
             "size": len(index_bytes),
         }
 
+    tag_name = descriptor_tag if descriptor_tag is not None else image_tag.rsplit(":", 1)[1]
+    root_descriptor = {
+        **root_descriptor,
+        "annotations": {
+            "org.opencontainers.image.ref.name": tag_name,
+            "io.containerd.image.name": image_tag,
+        },
+    }
     index_json = {
         "schemaVersion": 2,
         "manifests": [root_descriptor],
@@ -337,17 +346,22 @@ class OciMetadataTests(unittest.TestCase):
                     archive,
                     release,
                     source_commit="1" * 40,
-                    github_event_sha="2" * 40,
+                    image_tag="xbits-suricata-rules:et-open-synthetic-v1",
                 )
                 self.assertEqual(manifest["schema"], BUILD_MANIFEST_SCHEMA)
                 self.assertEqual(manifest["source_commit"], "1" * 40)
-                self.assertEqual(manifest["github_event_sha"], "2" * 40)
                 self.assertEqual(manifest["ruleset_version"], "et-open-synthetic-v1")
                 self.assertEqual(manifest["ruleset_sha256"], "a" * 64)
                 self.assertEqual(manifest["oci_archive"]["sha256"], sha256_file(archive))
                 self.assertEqual(manifest["oci_archive"]["bytes"], archive.stat().st_size)
                 self.assertEqual(manifest["image"]["platform"], "linux/amd64")
-                self.assertEqual(manifest["image"]["local_tag"], "local-" + "1" * 40)
+                self.assertEqual(
+                    manifest["image"]["image_ref"],
+                    "xbits-suricata-rules:et-open-synthetic-v1",
+                )
+                self.assertEqual(
+                    manifest["image"]["local_tag"], "et-open-synthetic-v1"
+                )
                 self.assertEqual(manifest["image"]["layer_count"], 1)
                 self.assertEqual(manifest["image"]["layer_bytes"], len(b"fake-layer-content"))
                 self.assertEqual(
@@ -383,7 +397,7 @@ class OciMetadataTests(unittest.TestCase):
                         archive,
                         release,
                         source_commit="1" * 40,
-                        github_event_sha="2" * 40,
+                        image_tag="xbits-suricata-rules:et-open-synthetic-v1",
                     )
 
     def test_oci_release_manifest_requires_strict_version_and_sha(self) -> None:
@@ -395,7 +409,7 @@ class OciMetadataTests(unittest.TestCase):
                 archive,
                 release,
                 source_commit="1" * 40,
-                github_event_sha="2" * 40,
+                image_tag="xbits-suricata-rules:et-open-synthetic-v1",
             )
 
         archive, release = build_oci_archive(
@@ -408,26 +422,49 @@ class OciMetadataTests(unittest.TestCase):
                 archive,
                 release,
                 source_commit="1" * 40,
-                github_event_sha="2" * 40,
+                image_tag="xbits-suricata-rules:et-open-synthetic-v1",
             )
 
-    def test_oci_requires_full_source_and_event_commit_shas(self) -> None:
+    def test_oci_requires_source_commit_and_matching_image_tag(self) -> None:
         archive, release = build_oci_archive(self.root / "commit-shas")
-        for label, kwargs in (
-            ("source_commit", {"source_commit": "A" * 40}),
-            ("source_commit", {"source_commit": "1" * 39}),
-            ("github_event_sha", {"github_event_sha": "2" * 41}),
-        ):
-            with self.subTest(label=label, value=kwargs[label]):
-                settings = {
-                    "source_commit": "1" * 40,
-                    "github_event_sha": "2" * 40,
-                }
-                settings.update(kwargs)
+        for source_commit in ("A" * 40, "1" * 39):
+            with self.subTest(source_commit=source_commit):
                 with self.assertRaisesRegex(
-                    RulesetError, f"{label} must be a lowercase 40-hex commit SHA"
+                    RulesetError,
+                    "source_commit must be a lowercase 40-hex commit SHA",
                 ):
-                    inspect_oci_archive(archive, release, **settings)
+                    inspect_oci_archive(
+                        archive,
+                        release,
+                        source_commit=source_commit,
+                        image_tag="xbits-suricata-rules:et-open-synthetic-v1",
+                    )
+
+        mismatch, mismatch_release = build_oci_archive(
+            self.root / "tag-mismatch",
+            descriptor_tag="different-tag",
+        )
+        with self.assertRaisesRegex(RulesetError, "tag annotation does not match"):
+            inspect_oci_archive(
+                mismatch,
+                mismatch_release,
+                source_commit="1" * 40,
+                image_tag="xbits-suricata-rules:et-open-synthetic-v1",
+            )
+
+        for image_tag in (
+            "xbits-suricata-rules",
+            "Xbits-Suricata-Rules:bad",
+            "xbits-suricata-rules:bad tag",
+        ):
+            with self.subTest(image_tag=image_tag):
+                with self.assertRaisesRegex(RulesetError, "image_tag must be"):
+                    inspect_oci_archive(
+                        archive,
+                        release,
+                        source_commit="1" * 40,
+                        image_tag=image_tag,
+                    )
 
     def test_oci_cli_writes_manifest(self) -> None:
         archive, release = build_oci_archive(self.root / "cli")
@@ -441,8 +478,8 @@ class OciMetadataTests(unittest.TestCase):
                     str(release),
                     "--source-commit",
                     "1" * 40,
-                    "--github-event-sha",
-                    "2" * 40,
+                    "--image-tag",
+                    "xbits-suricata-rules:et-open-synthetic-v1",
                     "--output",
                     str(output),
                 ]
@@ -451,7 +488,11 @@ class OciMetadataTests(unittest.TestCase):
         written = read_json(output)
         self.assertEqual(written["ruleset_sha256"], "a" * 64)
         self.assertEqual(written["source_commit"], "1" * 40)
-        self.assertEqual(written["github_event_sha"], "2" * 40)
+        self.assertEqual(
+            written["image"]["image_ref"],
+            "xbits-suricata-rules:et-open-synthetic-v1",
+        )
+        self.assertNotIn("github_event_sha", written)
 
 
 class FakeSuricataSocket:
