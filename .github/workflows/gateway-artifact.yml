@@ -185,9 +185,12 @@ jobs:
           ./dist/xbits-kafka-connector-gateway --version
           (cd dist && sha256sum -c xbits-kafka-connector-gateway.sha256)
           (cd dist && sha256sum -c "${archive_name}.sha256")
-          tar -tzf "dist/${archive_name}" | grep -qx './xbits-kafka-connector-gateway'
-          tar -tzf "dist/${archive_name}" | grep -qx './build-manifest.json'
-          tar -tzf "dist/${archive_name}" | grep -qx './SHA256SUMS'
+          # Capture the listing before grepping: with pipefail, grep -q exits
+          # after the first match and tar can fail with SIGPIPE/write error.
+          tar -tzf "dist/${archive_name}" > dist/artifact-list.txt
+          grep -qx './xbits-kafka-connector-gateway' dist/artifact-list.txt
+          grep -qx './build-manifest.json' dist/artifact-list.txt
+          grep -qx './SHA256SUMS' dist/artifact-list.txt
           python3 - "$archive_name" <<'PY'
           import hashlib
           import json
