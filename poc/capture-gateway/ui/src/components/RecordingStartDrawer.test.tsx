@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Message } from '@arco-design/web-react';
-import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { sessionStore } from '../auth/session';
 import { SESSION_TEST_DOUBLE, renderApp } from '../test-utils/renderApp';
 import {
@@ -111,8 +111,15 @@ describe('RecordingStartDrawer P-4', () => {
     sessionStore.setSession(SESSION_TEST_DOUBLE);
   });
 
-  afterEach(() => {
+  afterEach(async () => {
+    cleanup();
     Message.clear();
+    await waitFor(
+      () => {
+        expect(document.querySelector('.arco-message')).toBeNull();
+      },
+      { timeout: 2000 },
+    );
     sessionStore.clear();
     vi.unstubAllGlobals();
     vi.restoreAllMocks();

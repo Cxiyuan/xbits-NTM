@@ -127,13 +127,15 @@ export function RecordingStartDrawer({
   const [filterLoading, setFilterLoading] = useState(false);
   const [filterError, setFilterError] = useState<ApiError | null>(null);
   const filterSeqRef = useRef(0);
+  const mountedRef = useRef(true);
 
-  useEffect(
-    () => () => {
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
       filterSeqRef.current += 1;
-    },
-    [],
-  );
+    };
+  }, []);
 
   const loadFilterDetail = useCallback(
     async (filterId: string): Promise<void> => {
@@ -178,6 +180,9 @@ export function RecordingStartDrawer({
   const buildCallbacks = useCallback(
     (): WriteSubmissionCallbacks<RecordingStatus> => ({
       onSuccess: async (status) => {
+        if (!mountedRef.current) {
+          return;
+        }
         resetForm();
         write.reset();
         onAccepted(status.id);
@@ -185,9 +190,10 @@ export function RecordingStartDrawer({
         await queryClient.invalidateQueries({ queryKey: ['recordings'] });
       },
       onError: async (_error, info) => {
-        if (info.refresh) {
-          await queryClient.invalidateQueries({ queryKey: ['recordings'] });
+        if (!mountedRef.current || !info.refresh) {
+          return;
         }
+        await queryClient.invalidateQueries({ queryKey: ['recordings'] });
       },
     }),
     [onAccepted, queryClient, resetForm, write],
