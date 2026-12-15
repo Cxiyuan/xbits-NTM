@@ -178,7 +178,10 @@ func TestServerRejectsWrongUIDWithoutBinding(t *testing.T) {
 	_ = client.Close()
 	_ = listener.Close()
 	select {
-	case <-done:
+	case err := <-done:
+		if err != nil && !errors.Is(err, context.Canceled) {
+			t.Fatalf("server exited with unexpected error: %v", err)
+		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("server did not stop after cancel")
 	}
