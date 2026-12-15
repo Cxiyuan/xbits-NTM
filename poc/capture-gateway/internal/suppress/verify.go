@@ -220,8 +220,13 @@ func (v *Verifier) AddPublicKey(keyID string, publicKey ed25519.PublicKey) error
 	return v.AddKey(keyID, KeyActive, publicKey)
 }
 
-// LoadPublicKeyPEM adds a SPKI/PKIX PEM Ed25519 public key for key_id.
+// LoadPublicKeyPEM adds an active SPKI/PKIX PEM Ed25519 public key for key_id.
 func (v *Verifier) LoadPublicKeyPEM(keyID string, pemBytes []byte) error {
+	return v.LoadKeyPEM(keyID, KeyActive, pemBytes)
+}
+
+// LoadKeyPEM loads an SPKI/PKIX PEM Ed25519 public key with explicit r3 status.
+func (v *Verifier) LoadKeyPEM(keyID string, status KeyStatus, pemBytes []byte) error {
 	block, _ := pem.Decode(pemBytes)
 	if block == nil {
 		return errors.New("no PEM block found")
@@ -234,7 +239,7 @@ func (v *Verifier) LoadPublicKeyPEM(keyID string, pemBytes []byte) error {
 	if !ok {
 		return ErrBadPublicKey
 	}
-	return v.AddPublicKey(keyID, publicKey)
+	return v.AddKey(keyID, status, publicKey)
 }
 
 // RevokeKey marks a key_id revoked (kept in the registry so revocation is a

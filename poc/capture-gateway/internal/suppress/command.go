@@ -1,8 +1,10 @@
-// Package suppress is the A2/S1 static code skeleton for recorder-side
-// evidence-capture suppression, synced to the r3 review package:
-// xbits.suppress.v1.schema.json (sha 33b69209...) and
-// xbits.suppress_ack.v1.schema.json (sha e0467c47...). This package is not yet
-// wired into capture-gateway's production mTLS control server/audit sink.
+// Package suppress implements recorder-side evidence-capture suppression,
+// synced to the r3 review package: xbits.suppress.v1.schema.json (sha
+// 33b69209...) and xbits.suppress_ack.v1.schema.json (sha e0467c47...), plus
+// the independent mTLS control server, TTL/override runtime, decision gate,
+// conservation counters, and the recorder evidence path integration. The
+// asynchronous Kafka suppress_audit uplink remains an interface boundary until
+// the Kafka connector gateway control-stream wiring is merged.
 package suppress
 
 import (

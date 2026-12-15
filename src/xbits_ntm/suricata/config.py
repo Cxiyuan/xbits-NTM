@@ -74,7 +74,11 @@ def verify_suricata_config(
     source: str = "<memory>",
     expected_cid_seed: int | None = None,
 ) -> ConfigVerification:
-    """Check runmode, pcap-log, and EVE Community ID settings required by M1."""
+    """Check runmode, pcap-log disabled, and EVE Community ID settings required by M1.
+
+    r3/v0.7 single evidence source: Suricata pcap-log is disabled so only the
+    recorder/capture-gateway produces evidence pcap and temporary recordings.
+    """
 
     if expected_cid_seed is not None:
         validated_seed = _as_cid_seed(expected_cid_seed)
@@ -103,7 +107,7 @@ def verify_suricata_config(
 
     checks = (
         ConfigCheck("mode", "multi", mode, mode == "multi"),
-        ConfigCheck("pcap-log.enabled", True, enabled, enabled is True),
+        ConfigCheck("pcap-log.enabled", False, enabled, enabled is False),
         ConfigCheck("pcap-log.conditional", "alerts", conditional, conditional == "alerts"),
         ConfigCheck("pcap-log.use-stream-depth", False, use_stream_depth, use_stream_depth is False),
         ConfigCheck("eve-log.enabled", True, eve_enabled, eve_enabled is True),

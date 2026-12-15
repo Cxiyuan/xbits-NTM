@@ -1139,16 +1139,16 @@ func (t *Table) DecideOffer(offer Offer, monoNow int64, now time.Time) Decision 
 		result.EvidenceBucket = "unresolved"
 		return result
 	}
-	if offer.State == "protected_rule" || t.ruleset.IsProtected(offer.SID, offer.Rev) {
-		result.Capture = &CaptureBlock{PcapState: "captured"}
-		result.NewPcap = true
-		result.EvidenceBucket = "evidence_captured"
-		return result
-	}
 	if offer.State == "writer_error" {
 		result.Capture = &CaptureBlock{PcapState: "capture_failed", ReasonCode: offer.ErrorReasonCode}
 		result.NewPcap = false
 		result.EvidenceBucket = "evidence_failed"
+		return result
+	}
+	if offer.State == "protected_rule" || t.ruleset.IsProtected(offer.SID, offer.Rev) {
+		result.Capture = &CaptureBlock{PcapState: "captured"}
+		result.NewPcap = true
+		result.EvidenceBucket = "evidence_captured"
 		return result
 	}
 	if offer.State == "expired_lazy_on_offer" {
@@ -1189,7 +1189,7 @@ func (t *Table) matchingEntryLocked(sid, rev uint32, tuple Tuple) (*Entry, bool)
 	return nil, false
 }
 
-func (t *Table) lazyExpireLocked(monoNow int64, now time.Time) {
+func (t *Table) lazyExpireLocked(monoNow int64, now time.Time) int {
 	var expired []*Entry
 	for _, list := range t.entries {
 		for _, entry := range list {
@@ -1198,12 +1198,10 @@ func (t *Table) lazyExpireLocked(monoNow int64, now time.Time) {
 			}
 		}
 	}
-	if len(expired) == 0 {
-		return
-	}
 	for _, entry := range expired {
 		t.expireEntryLocked(entry, now)
 	}
+	return len(expired)
 }
 
 func (t *Table) expireEntryLocked(entry *Entry, now time.Time) {

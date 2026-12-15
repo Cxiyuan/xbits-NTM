@@ -11,7 +11,7 @@ outputs:
         - alert
         - tls
   - pcap-log:
-      enabled: yes
+      enabled: no
       filename: pcap.%n.pcapng
       mode: multi
       conditional: alerts
