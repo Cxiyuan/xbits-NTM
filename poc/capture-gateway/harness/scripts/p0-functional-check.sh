@@ -547,7 +547,7 @@ assert start_ms <= first <= stop_ms, ("first_packet outside trigger window", fir
 assert start_ms <= last <= stop_ms, ("last_packet outside trigger window", last, start_ms, stop_ms)
 print(f"recording packets={manifest['packets']} first/last inside trigger window")
 PY
-ARTIFACT=$(python3 -c 'import json; print(json.load(open("'$WORKDIR'/rec-stop.json"))["artifact"]["path"])')
+ARTIFACT="$WORKDIR/recordings/$(python3 -c 'import json; print(json.load(open("'$WORKDIR'/rec-stop.json"))["manifest"]["artifact"])')"
 PARSED=$(tcpdump -nr "$ARTIFACT" 2>/dev/null | wc -l)
 [[ "$PARSED" == "$EXPECTED" ]] || fail "tcpdump parsed $PARSED packets, expected $EXPECTED"
 EXPECTED_SHA=$(python3 -c 'import json; print(json.load(open("'$WORKDIR'/rec-stop.json"))["manifest"]["checksum"]["value"])')
