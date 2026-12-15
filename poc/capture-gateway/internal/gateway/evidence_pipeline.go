@@ -210,7 +210,7 @@ func (g *Gateway) buildAlertEvent(payload []byte, capture *suppress.CaptureBlock
 	scope := g.tableScope()
 	instanceID := g.cfg.Suppression.RecorderInstanceID
 	if instanceID == "" {
-		instanceID = "recorder-01"
+		instanceID = "rec-01"
 	}
 	now := time.Now().UTC().Format(time.RFC3339Nano)
 	event := map[string]any{

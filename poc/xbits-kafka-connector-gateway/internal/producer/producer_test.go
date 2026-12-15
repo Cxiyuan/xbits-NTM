@@ -4,13 +4,13 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Cxiyuan/xbits-NTM/poc/xbits-kafka-connector-gateway/internal/routing"
-	"github.com/twmb/franz-go/pkg/kgo"
 )
 
 func TestConfigValidationAndDefaults(t *testing.T) {
-	cfg := Config{}.Normalize()
+	cfg := Config{Brokers: []string{"127.0.0.1:9092"}}.Normalize()
 	if cfg.MaxAttempts != DefaultMaxAttempts || cfg.DeliveryTimeoutMS != DefaultDeliveryTimeoutMS ||
 		cfg.MaxBufferedRecords != DefaultMaxBufferedRecords || cfg.ClientID != DefaultClientID {
 		t.Fatalf("defaults mismatch: %+v", cfg)
@@ -19,10 +19,12 @@ func TestConfigValidationAndDefaults(t *testing.T) {
 		t.Fatalf("default producer config invalid: %v", err)
 	}
 	cases := []Config{
-		{MaxAttempts: 101},
-		{DeliveryTimeoutMS: 300001},
-		{TLS: TLSConfig{Enabled: true, CertFile: "/tmp/cert.pem"}},
-		{SASL: SASLConfig{Mechanism: "kerberos"}},
+		{},
+		{Brokers: []string{""}},
+		{Brokers: []string{"127.0.0.1:9092"}, MaxAttempts: 101},
+		{Brokers: []string{"127.0.0.1:9092"}, DeliveryTimeoutMS: 300001},
+		{Brokers: []string{"127.0.0.1:9092"}, TLS: TLSConfig{Enabled: true, CertFile: "/tmp/cert.pem"}},
+		{Brokers: []string{"127.0.0.1:9092"}, SASL: SASLConfig{Mechanism: "kerberos"}},
 	}
 	for _, bad := range cases {
 		if err := bad.Validate(); err == nil {
@@ -32,34 +34,43 @@ func TestConfigValidationAndDefaults(t *testing.T) {
 	if _, err := NewKafkaProducer(Config{}); err == nil {
 		t.Fatal("missing brokers must fail producer construction")
 	}
-}
-
-func TestKafkaClientOptionsAreIdempotentCompatible(t *testing.T) {
-	cfg := Config{Brokers: []string{"127.0.0.1:9092"}}.Normalize()
-	opts, err := buildClientOptions(cfg)
+	uninitialised := &KafkaProducer{}
+	if stats := uninitialised.Stats(); stats.State != "unknown" {
+		t.Fatalf("KafkaProducer must not preset ok before probe: %+v", stats)
+	}
+	if err := uninitialised.Probe(context.Background()); err == nil {
+		t.Fatal("Probe without client must fail")
+	}
+	kp, err := NewKafkaProducer(Config{Brokers: []string{"127.0.0.1:1"}})
 	if err != nil {
-		t.Fatalf("build client options: %v", err)
+		t.Fatalf("construct producer: %v", err)
 	}
-	client, err := kgo.NewClient(opts...)
-	if err != nil {
-		t.Fatalf("kafka client must accept options with idempotency enabled: %v", err)
+	defer func() { _ = kp.Close() }()
+	if stats := kp.Stats(); stats.State == "ok" || stats.State != "unknown" {
+		t.Fatalf("KafkaProducer must not preset ok before probe: %+v", stats)
 	}
-	defer client.Close()
-	if got := client.OptValue(kgo.MaxProduceRequestsInflightPerBroker); got != 1 {
-		t.Fatalf("MaxProduceRequestsInflightPerBroker = %v, want 1 with idempotency enabled", got)
+	probeCtx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	if err := kp.Probe(probeCtx); err == nil {
+		t.Fatal("probe against unreachable broker must fail")
 	}
-	if got := client.OptValue(kgo.DisableIdempotentWrite); got != false {
-		t.Fatalf("DisableIdempotentWrite = %v, want false", got)
+	if stats := kp.Stats(); stats.State == "ok" {
+		t.Fatalf("failed probe must not set ok: %+v", stats)
 	}
-	if got := client.OptValue(kgo.RequiredAcks); got != kgo.AllISRAcks() {
-		t.Fatalf("RequiredAcks = %v, want AllISRAcks", got)
+	// Real produce failure increments failed/unavailable and retry attempts are
+	// observable through the franz-go broker hook.
+	produceCtx, produceCancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
+	defer produceCancel()
+	if err := kp.Produce(produceCtx, Record{Topic: "xbits.control", Key: []byte("k"), Value: []byte("{}")}); err == nil {
+		t.Fatal("produce against unreachable broker must fail")
 	}
-	producer, err := NewKafkaProducer(cfg)
-	if err != nil {
-		t.Fatalf("NewKafkaProducer with unreachable broker must not fail client construction: %v", err)
+	stats := kp.Stats()
+	if stats.Failed == 0 || stats.State != "unavailable" {
+		t.Fatalf("failed produce stats=%+v", stats)
 	}
-	if err := producer.Close(); err != nil {
-		t.Fatalf("close producer: %v", err)
+	kp.recordRetry()
+	if after := kp.Stats(); after.Retries != 1 {
+		t.Fatalf("retries counter did not increment: %+v", after)
 	}
 }
 

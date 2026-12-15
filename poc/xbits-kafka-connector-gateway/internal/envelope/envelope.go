@@ -6,6 +6,7 @@
 package envelope
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
@@ -132,8 +133,6 @@ func ValidateEvent(ev *Event, rawTop map[string]json.RawMessage) error {
 		return fmt.Errorf("engine/stream not allowlisted: %s/%s", ev.Engine, ev.Stream)
 	}
 	// payload_schema_version: explicit, format and known major per route.
-	routeTable := routing.NewTable()
-	_ = routeTable
 	if len(ev.PayloadSchemaVersion) == 0 || len(ev.PayloadSchemaVersion) > 128 || !schemaVersionPattern.MatchString(ev.PayloadSchemaVersion) {
 		return fmt.Errorf("payload_schema_version invalid: %q", ev.PayloadSchemaVersion)
 	}
@@ -223,6 +222,8 @@ func ValidateEvent(ev *Event, rawTop map[string]json.RawMessage) error {
 		}
 	}
 	// capture optional only on suricata/alert; correlation_id forbidden.
+	// When present in JSON it must be an object with required pcap_state;
+	// capture:null and non-object values are rejected (never skipped).
 	if ev.Engine != "suricata" || ev.Stream != "alert" {
 		if ev.Capture != nil {
 			return errors.New("capture only allowed on suricata/alert")
@@ -232,23 +233,34 @@ func ValidateEvent(ev *Event, rawTop map[string]json.RawMessage) error {
 				return errors.New("capture only allowed on suricata/alert")
 			}
 		}
-	} else if ev.Capture != nil {
+	} else {
 		var rawCapture map[string]json.RawMessage
 		if rawTop != nil {
-			if err := json.Unmarshal(rawTop["capture"], &rawCapture); err != nil {
-				return errors.New("capture must be object")
-			}
-			for key := range rawCapture {
-				if key != "pcap_state" && key != "suppression_id" && key != "reason_code" {
-					return fmt.Errorf("capture additional property forbidden: %s", key)
+			if rawCaptureJSON, exists := rawTop["capture"]; exists {
+				trimmed := bytes.TrimSpace(rawCaptureJSON)
+				if len(trimmed) == 0 || trimmed[0] != '{' {
+					return errors.New("capture must be object")
+				}
+				if err := json.Unmarshal(trimmed, &rawCapture); err != nil || rawCapture == nil {
+					return errors.New("capture must be object")
+				}
+				for key := range rawCapture {
+					if key != "pcap_state" && key != "suppression_id" && key != "reason_code" {
+						return fmt.Errorf("capture additional property forbidden: %s", key)
+					}
+				}
+				if _, ok := rawCapture["pcap_state"]; !ok {
+					return errors.New("capture missing pcap_state")
+				}
+				if ev.Capture == nil {
+					return errors.New("capture must be object")
 				}
 			}
-			if _, ok := rawCapture["pcap_state"]; !ok {
-				return errors.New("capture missing pcap_state")
-			}
 		}
-		if err := ValidateCapture(ev.Capture, rawCapture); err != nil {
-			return err
+		if ev.Capture != nil {
+			if err := ValidateCapture(ev.Capture, rawCapture); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
@@ -258,6 +270,9 @@ func ValidateEvent(ev *Event, rawTop map[string]json.RawMessage) error {
 // registry/allowlist rules.
 func ValidateCapture(capture *Capture, rawCapture map[string]json.RawMessage) error {
 	if capture == nil {
+		if rawCapture != nil {
+			return errors.New("capture must be object")
+		}
 		return nil
 	}
 	hasSupp := capture.SuppressionID != nil

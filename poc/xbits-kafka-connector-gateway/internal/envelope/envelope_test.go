@@ -20,6 +20,65 @@ func r3Dir(t *testing.T) string {
 	return dir
 }
 
+func TestB9CaptureNullAndNonObjectRejected(t *testing.T) {
+	input := buildTestInput("suricata", "alert")
+	input.Payload = []byte(`{"event_type":"alert"}`)
+	event, err := Build(input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	encoded, err := Encode(event)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var top map[string]any
+	if err := json.Unmarshal(encoded, &top); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name string
+		raw  any
+	}{
+		{"null", nil},
+		{"array", []any{}},
+		{"string", "captured"},
+		{"number", 1},
+	} {
+		top["capture"] = tc.raw
+		data, _ := json.Marshal(top)
+		if _, err := ParseEvent(data); err == nil {
+			t.Fatalf("capture:%s must be rejected", tc.name)
+		}
+	}
+	// Object missing required pcap_state must be rejected.
+	top["capture"] = map[string]any{"suppression_id": "22222222-2222-4222-8222-222222222222"}
+	data, _ := json.Marshal(top)
+	if _, err := ParseEvent(data); err == nil || !strings.Contains(err.Error(), "pcap_state") {
+		t.Fatalf("capture missing pcap_state err=%v", err)
+	}
+	// Positive: valid capture object still parses.
+	top["capture"] = map[string]any{"pcap_state": "captured"}
+	data, _ = json.Marshal(top)
+	if _, err := ParseEvent(data); err != nil {
+		t.Fatalf("valid capture object rejected: %v", err)
+	}
+	// Non-alert routes still forbid capture even when null.
+	eve := buildTestInput("suricata", "eve")
+	eve.Payload = []byte(`{"event_type":"eve"}`)
+	eveEvent, err := Build(eve)
+	if err != nil {
+		t.Fatal(err)
+	}
+	eveEncoded, _ := Encode(eveEvent)
+	var eveTop map[string]any
+	_ = json.Unmarshal(eveEncoded, &eveTop)
+	eveTop["capture"] = nil
+	data, _ = json.Marshal(eveTop)
+	if _, err := ParseEvent(data); err == nil {
+		t.Fatal("capture:null on suricata/eve must be rejected")
+	}
+}
+
 func TestR3EventExamplesAndSchemaNegatives(t *testing.T) {
 	r3 := r3Dir(t)
 	examples, err := filepath.Glob(filepath.Join(r3, "examples", "event-*.json"))

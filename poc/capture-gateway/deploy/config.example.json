@@ -98,6 +98,6 @@
     "keys": [],
     "sideband_socket": "/run/xbits/sideband/capture-attest.sock",
     "sideband_uid": 0,
-    "recorder_instance_id": "recorder-01"
+    "recorder_instance_id": "rec-01"
   }
 }
