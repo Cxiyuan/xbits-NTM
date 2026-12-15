@@ -51,6 +51,11 @@ type AuditEvent struct {
 	OverrideReason   string `json:"override_reason"`
 	OverrideInterval string `json:"override_interval"`
 	HighRiskTTL      bool   `json:"high_risk_ttl,omitempty"`
+
+	// Unified §7 schema: fields that are genuinely not applicable to an event
+	// (for example rule identity on a fail-open or override event) must carry
+	// an explicit R_* availability reason instead of silently being empty.
+	UnavailableReasons map[string]string `json:"unavailable_reasons,omitempty"`
 }
 
 // AuditSink is the asynchronous suppress_audit mirror boundary (r3 §7.2).

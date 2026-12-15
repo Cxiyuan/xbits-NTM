@@ -52,21 +52,73 @@ const (
 	DefaultSuppressAuditLogFile         = "/var/lib/xbits-ntm/suppress-audit.jsonl"
 	DefaultSuppressCommandRatePerSecond = 20
 	DefaultSuppressCommandRateBurst     = 100
+
+	// r3 capture attestation sideband defaults (independent of suppression).
+	DefaultCaptureAttestationSocketPath = "/run/xbits/sideband/capture-attest.sock"
 )
 
 // Config is the complete external configuration. Queue capacities are hard
 // bounded and fanout IDs are never assigned implicitly.
 type Config struct {
-	SchemaVersion  int                       `json:"schema_version"`
-	Revision       int64                     `json:"revision"`
-	Capture        CaptureConfig             `json:"capture"`
-	Feeds          []FeedConfig              `json:"feeds"`
-	FanoutProfiles map[string]map[string]int `json:"fanout_profiles"`
-	Deployment     DeploymentConfig          `json:"deployment"`
-	Recording      RecordingConfig           `json:"recording"`
-	Limits         LimitsConfig              `json:"limits"`
-	Management     ManagementConfig          `json:"management"`
-	Suppression    SuppressionConfig         `json:"suppression"`
+	SchemaVersion      int                       `json:"schema_version"`
+	Revision           int64                     `json:"revision"`
+	Capture            CaptureConfig             `json:"capture"`
+	Feeds              []FeedConfig              `json:"feeds"`
+	FanoutProfiles     map[string]map[string]int `json:"fanout_profiles"`
+	Deployment         DeploymentConfig          `json:"deployment"`
+	Recording          RecordingConfig           `json:"recording"`
+	Limits             LimitsConfig              `json:"limits"`
+	Management         ManagementConfig          `json:"management"`
+	Suppression        SuppressionConfig         `json:"suppression"`
+	CaptureAttestation CaptureAttestationConfig  `json:"capture_attestation"`
+}
+
+// CaptureAttestationConfig is the independent r3 recorder capture-attestation
+// sideband switch. It is not tied to suppression.enabled; it defaults to
+// enabled (fail-closed) and is disabled only by an explicit enabled=false.
+type CaptureAttestationConfig struct {
+	Enabled            bool   `json:"enabled"`
+	SocketPath         string `json:"socket_path,omitempty"`
+	UID                int    `json:"uid,omitempty"`
+	TrustedUID         *int   `json:"trusted_uid,omitempty"`
+	RecorderInstanceID string `json:"recorder_instance_id,omitempty"`
+}
+
+func (c CaptureAttestationConfig) configured() bool {
+	return strings.TrimSpace(c.SocketPath) != "" || strings.TrimSpace(c.RecorderInstanceID) != "" || c.TrustedUID != nil
+}
+
+// CaptureAttestationSocketPath returns the effective sideband socket path.
+func (c Config) CaptureAttestationSocketPath() string {
+	if value := strings.TrimSpace(c.CaptureAttestation.SocketPath); value != "" {
+		return value
+	}
+	if value := strings.TrimSpace(c.Suppression.SidebandSocket); value != "" {
+		return value
+	}
+	return ""
+}
+
+// CaptureAttestationUID returns the effective trusted recorder UID.
+func (c Config) CaptureAttestationUID() int {
+	if c.CaptureAttestation.configured() {
+		if c.CaptureAttestation.TrustedUID != nil {
+			return *c.CaptureAttestation.TrustedUID
+		}
+		return c.CaptureAttestation.UID
+	}
+	return c.Suppression.SidebandUID
+}
+
+// CaptureAttestationRecorderInstanceID returns the effective recorder id.
+func (c Config) CaptureAttestationRecorderInstanceID() string {
+	if value := strings.TrimSpace(c.CaptureAttestation.RecorderInstanceID); value != "" {
+		return value
+	}
+	if value := strings.TrimSpace(c.Suppression.RecorderInstanceID); value != "" {
+		return value
+	}
+	return "rec-01"
 }
 
 type CaptureConfig struct {
@@ -226,8 +278,11 @@ func Default() Config {
 			AuditLogFile:         DefaultSuppressAuditLogFile,
 			CommandRatePerSecond: DefaultSuppressCommandRatePerSecond,
 			CommandRateBurst:     DefaultSuppressCommandRateBurst,
-			SidebandSocket:       "/run/xbits/sideband/capture-attest.sock",
+			SidebandSocket:       DefaultCaptureAttestationSocketPath,
 			RecorderInstanceID:   "rec-01",
+		},
+		CaptureAttestation: CaptureAttestationConfig{
+			Enabled: true,
 		},
 	}
 }
@@ -243,7 +298,10 @@ func Load(path string) (Config, error) {
 
 	decoder := json.NewDecoder(file)
 	decoder.DisallowUnknownFields()
-	var cfg Config
+	// capture_attestation defaults to enabled/fail-closed; pre-seed its default
+	// before decoding so a config that omits the block keeps enabled=true while
+	// an explicit enabled=false disables it.
+	cfg := Config{CaptureAttestation: Default().CaptureAttestation}
 	if err := decoder.Decode(&cfg); err != nil {
 		return Config{}, fmt.Errorf("decode config: %w", err)
 	}
@@ -385,6 +443,18 @@ func (c Config) Validate() error {
 		problems = append(problems, errors.New("management.auth_token_env is required"))
 	}
 	problems = append(problems, c.Suppression.validate()...)
+	if socket := c.CaptureAttestationSocketPath(); len(socket) > 107 {
+		problems = append(problems, errors.New("capture_attestation.socket_path exceeds AF_UNIX path length"))
+	}
+	if c.CaptureAttestation.TrustedUID != nil && *c.CaptureAttestation.TrustedUID < 0 {
+		problems = append(problems, errors.New("capture_attestation.trusted_uid must be >= 0"))
+	}
+	if c.CaptureAttestation.UID < 0 {
+		problems = append(problems, errors.New("capture_attestation.uid must be >= 0"))
+	}
+	if c.CaptureAttestation.Enabled && strings.TrimSpace(c.CaptureAttestationSocketPath()) == "" {
+		problems = append(problems, errors.New("capture_attestation.socket_path is required when capture_attestation.enabled"))
+	}
 
 	return errors.Join(problems...)
 }

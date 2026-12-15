@@ -99,6 +99,17 @@ func NewGatewayAuditSink(socketPath string, capacity int) (*GatewayAuditSink, er
 	return sink, nil
 }
 
+// validateAuditEvent enforces the unified §7 required-field table shared with
+// the r3 S1 audit contract:
+//
+//	request_id, probe_id, iface, action, outcome, outcome_code, timestamp(UTC),
+//	audit_receipt (or unavailable_reasons.audit_receipt = R_*), sid+rev OR
+//	rule_group_id+rule_group_sha256, tuple, reason_code, ttl_s, key_id,
+//	ruleset_sha256.
+//
+// A missing/empty/zero field is accepted only when unavailable_reasons[field]
+// carries an active (non-retired) r3 registry R_* reason code. Unknown,
+// retired or self-invented reason codes never satisfy the requirement.
 func validateAuditEvent(event AuditEvent) error {
 	if event.Schema != suppressAuditSchema {
 		return fmt.Errorf("suppress_audit schema must be %s", suppressAuditSchema)
@@ -109,11 +120,66 @@ func validateAuditEvent(event AuditEvent) error {
 	if event.Event == "" {
 		return errors.New("suppress_audit event is required")
 	}
-	if event.Outcome == "" {
-		return errors.New("suppress_audit outcome is required")
+	var problems []string
+	registry := DefaultReasonRegistry()
+	for field, code := range event.UnavailableReasons {
+		if field == "" {
+			problems = append(problems, "unavailable_reasons has empty field name")
+			continue
+		}
+		if registry.Check(code) != ReasonActive {
+			problems = append(problems, fmt.Sprintf("unavailable_reasons[%s]=%q is not an active registry reason code", field, code))
+		}
 	}
-	if event.RequestID == "" {
-		return errors.New("suppress_audit request_id is required")
+	unavailable := func(field string) bool {
+		code, ok := event.UnavailableReasons[field]
+		if !ok || code == "" {
+			return false
+		}
+		return registry.Check(code) == ReasonActive
+	}
+	requireString := func(field, value string) {
+		if value == "" && !unavailable(field) {
+			problems = append(problems, field+" is required or needs an active unavailable_reasons entry")
+		}
+	}
+	requireString("request_id", event.RequestID)
+	requireString("probe_id", event.ProbeID)
+	requireString("iface", event.Iface)
+	requireString("action", event.Action)
+	requireString("outcome", event.Outcome)
+	requireString("outcome_code", event.OutcomeCode)
+	requireString("timestamp", event.Timestamp)
+	requireString("audit_receipt", event.AuditReceipt)
+	requireString("reason_code", event.ReasonCode)
+	requireString("key_id", event.KeyID)
+	requireString("ruleset_sha256", event.RulesetSHA256)
+	if event.Timestamp != "" {
+		parsed, err := time.Parse(time.RFC3339Nano, event.Timestamp)
+		if err != nil {
+			problems = append(problems, "timestamp must be RFC3339 UTC")
+		} else if _, offset := parsed.Zone(); offset != 0 {
+			problems = append(problems, "timestamp must be UTC (offset 0)")
+		}
+	}
+	if event.TTLSeconds <= 0 && !unavailable("ttl_s") {
+		problems = append(problems, "ttl_s must be positive or carry an active unavailable_reasons entry")
+	}
+	if event.Tuple == nil && !unavailable("tuple") {
+		problems = append(problems, "tuple is required or needs an active unavailable_reasons entry")
+	}
+	hasRuleTuple := event.SID != 0 && !unavailable("sid") && !unavailable("rev")
+	hasRuleGroup := event.RuleGroupID != "" && event.RuleGroupSHA256 != "" &&
+		!unavailable("rule_group_id") && !unavailable("rule_group_sha256")
+	if !hasRuleTuple && !hasRuleGroup {
+		sidUnavailable := unavailable("sid") && unavailable("rev")
+		groupUnavailable := unavailable("rule_group_id") && unavailable("rule_group_sha256")
+		if !sidUnavailable && !groupUnavailable {
+			problems = append(problems, "sid+rev or rule_group_id+rule_group_sha256 required (or explicit unavailable_reasons for a complete identity shape)")
+		}
+	}
+	if len(problems) > 0 {
+		return fmt.Errorf("suppress_audit %s violates §7 schema: %s", event.AuditID, strings.Join(problems, "; "))
 	}
 	return nil
 }
@@ -122,14 +188,18 @@ func validateAuditEvent(event AuditEvent) error {
 // bytes without blocking. A full queue drops the new event and counts it.
 func (s *GatewayAuditSink) Publish(_ context.Context, event AuditEvent) error {
 	if err := validateAuditEvent(event); err != nil {
+		s.recordValidationDrop(err)
 		return err
 	}
 	payload, err := json.Marshal(event)
 	if err != nil {
+		s.recordValidationDrop(err)
 		return fmt.Errorf("encode suppress_audit: %w", err)
 	}
 	if len(payload) == 0 || len(payload) > 8388608 {
-		return fmt.Errorf("suppress_audit payload size %d out of range", len(payload))
+		err := fmt.Errorf("suppress_audit payload size %d out of range", len(payload))
+		s.recordValidationDrop(err)
+		return err
 	}
 	s.mu.Lock()
 	if s.closing {
@@ -146,6 +216,19 @@ func (s *GatewayAuditSink) Publish(_ context.Context, event AuditEvent) error {
 	s.mu.Unlock()
 	s.signal()
 	return nil
+}
+
+// recordValidationDrop counts a validation/encoding rejection so invalid §7
+// audit events are observable in dropped/rejected counters and never ACKed or
+// counted as published.
+func (s *GatewayAuditSink) recordValidationDrop(err error) {
+	s.mu.Lock()
+	s.dropped++
+	s.rejected++
+	if err != nil {
+		s.lastError = err.Error()
+	}
+	s.mu.Unlock()
 }
 
 func (s *GatewayAuditSink) signal() {

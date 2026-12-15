@@ -56,6 +56,15 @@ func (row EvidenceKeyCounts) validate() error {
 	return nil
 }
 
+// EvidenceBreakdownRow is the JSON-safe per-(rule x tuple) conservation row
+// shape used by Metrics(). A struct-keyed map is not JSON-encodable.
+type EvidenceBreakdownRow struct {
+	SID   uint32         `json:"sid"`
+	Rev   uint32         `json:"rev"`
+	Tuple suppress.Tuple `json:"tuple"`
+	EvidenceKeyCounts
+}
+
 // EvidenceResult is the capture decision/artifact returned for one offer and
 // copied by the sideband into xbits.capture.attest.v1 / xbits.event.v1 capture.
 type EvidenceResult struct {
@@ -73,15 +82,39 @@ type EvidenceResult struct {
 }
 
 // EvidenceAudit is one structured audit record for the sideband/evidence path.
+// Every record is persisted as JSONL under the evidence directory and carries
+// the r3 §6.1 per-result counter / outcome code and correlation id.
 type EvidenceAudit struct {
-	AuditID       string `json:"audit_id"`
-	OfferID       string `json:"offer_id"`
-	Bucket        string `json:"bucket"`
-	PcapState     string `json:"pcap_state,omitempty"`
-	SuppressionID string `json:"suppression_id,omitempty"`
-	ReasonCode    string `json:"reason_code,omitempty"`
-	At            string `json:"at"`
-	AuditReceipt  string `json:"audit_receipt"`
+	Schema                string `json:"schema,omitempty"`
+	AuditID               string `json:"audit_id"`
+	OfferID               string `json:"offer_id,omitempty"`
+	CorrelationID         string `json:"correlation_id,omitempty"`
+	TransportConnectionID string `json:"transport_connection_id,omitempty"`
+	Bucket                string `json:"bucket,omitempty"`
+	Counter               string `json:"counter,omitempty"`
+	OutcomeCode           string `json:"outcome_code,omitempty"`
+	PcapState             string `json:"pcap_state,omitempty"`
+	SuppressionID         string `json:"suppression_id,omitempty"`
+	ReasonCode            string `json:"reason_code,omitempty"`
+	EventTime             string `json:"event_time,omitempty"`
+	Detail                string `json:"detail,omitempty"`
+	At                    string `json:"at"`
+	AuditReceipt          string `json:"audit_receipt"`
+}
+
+// CaptureAttestationCounterNames is the frozen r3 §6.1 capture-attestation
+// per-result counter set exposed by the recorder/sideband audit path.
+var CaptureAttestationCounterNames = []string{
+	"accepted",
+	"capture_attest_timeout_total",
+	"capture_attest_duplicate_total",
+	"capture_attest_orphan_total",
+	"capture_attest_forged_total",
+	"capture_attest_wrong_connection_total",
+	"late_capture_attest_total",
+	"capture_attest_rejected_total",
+	"capture_attest_unknown_rejected_total",
+	"capture_attest_suppression_mismatch_total",
 }
 
 // EvidenceIntegrity is the directory/object-manifest reconciliation snapshot.
@@ -113,15 +146,18 @@ type EvidenceRecorder struct {
 	now      func() time.Time
 	monoNow  func() int64
 
-	mu         sync.Mutex
-	results    []EvidenceResult
-	byOfferID  map[string]int
-	byKey      map[EvidenceKey]*EvidenceKeyCounts
-	unresolved int64
-	artifacts  map[string]string // produced artifact basename -> sha256
-	contentIdx map[string]string // sha256 -> offer id
-	audits     []EvidenceAudit
-	auditSeq   int
+	mu            sync.Mutex
+	results       []EvidenceResult
+	byOfferID     map[string]int
+	byKey         map[EvidenceKey]*EvidenceKeyCounts
+	unresolved    int64
+	artifacts     map[string]string // produced artifact basename -> sha256
+	contentIdx    map[string]string // sha256 -> offer id
+	audits        []EvidenceAudit
+	auditSeq      int
+	auditCounters map[string]int64
+	auditPath     string
+	auditLastErr  string
 
 	// Reconciliation detection state (counts once per discovered file).
 	secondSeen         map[string]bool
@@ -159,6 +195,8 @@ func NewEvidenceRecorder(dir string, table *suppress.Table, scope suppress.Scope
 		contentIdx:    make(map[string]string),
 		secondSeen:    make(map[string]bool),
 		duplicateSeen: make(map[string]bool),
+		auditCounters: make(map[string]int64),
+		auditPath:     filepath.Join(filepath.Dir(dir), "capture-attest-audit.jsonl"),
 	}, nil
 }
 
@@ -296,22 +334,112 @@ func (r *EvidenceRecorder) OfferEvidence(offer suppress.Offer, frames []Evidence
 }
 
 func (r *EvidenceRecorder) appendEvidenceAuditLocked(offer suppress.Offer, decision suppress.Decision, now time.Time) EvidenceAudit {
-	r.auditSeq++
-	receipt := fmt.Sprintf("audit:capture:%06d", r.auditSeq)
-	audit := EvidenceAudit{
-		AuditID:      fmt.Sprintf("capture-audit-%06d", r.auditSeq),
-		OfferID:      offer.OfferID,
-		Bucket:       decision.EvidenceBucket,
-		At:           now.UTC().Format(time.RFC3339Nano),
-		AuditReceipt: receipt,
+	counter := "accepted"
+	if decision.EvidenceBucket == "evidence_failed" {
+		counter = "capture_attest_rejected_total"
 	}
+	audit := r.newEvidenceAuditLocked("CAPTURE_ATTEST_ACCEPTED", offer.OfferID, offer.OfferID, "", decision.EvidenceBucket, counter, offer.EventTime, "", now)
 	if decision.Capture != nil {
 		audit.PcapState = decision.Capture.PcapState
 		audit.SuppressionID = decision.Capture.SuppressionID
 		audit.ReasonCode = decision.Capture.ReasonCode
 	}
-	r.audits = append(r.audits, audit)
+	r.persistEvidenceAuditLocked(&audit)
 	return audit
+}
+
+// RecordSidebandRejection persists a structured audit record and increments the
+// r3 §6.1 per-result counter for a rejected/forged/malformed sideband path.
+// The returned receipt is the persistent ledger receipt, never a synthesized
+// placeholder.
+func (r *EvidenceRecorder) RecordSidebandRejection(counter, outcomeCode, correlationID, transportConnectionID, detail string) EvidenceAudit {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if counter == "" {
+		counter = "capture_attest_rejected_total"
+	}
+	if outcomeCode == "" {
+		outcomeCode = "CAPTURE_ATTEST_REJECTED"
+	}
+	now := r.now()
+	audit := r.newEvidenceAuditLocked(outcomeCode, correlationID, correlationID, transportConnectionID, "rejected", counter, "", detail, now)
+	r.persistEvidenceAuditLocked(&audit)
+	return audit
+}
+
+func (r *EvidenceRecorder) newEvidenceAuditLocked(outcomeCode, offerID, correlationID, transportConnectionID, bucket, counterName, eventTime, detail string, now time.Time) EvidenceAudit {
+	r.auditSeq++
+	receipt := fmt.Sprintf("audit:capture:%06d", r.auditSeq)
+	return EvidenceAudit{
+		Schema:                "xbits.capture.attest.audit.v1",
+		AuditID:               fmt.Sprintf("capture-audit-%06d", r.auditSeq),
+		OfferID:               offerID,
+		CorrelationID:         correlationID,
+		TransportConnectionID: transportConnectionID,
+		Bucket:                bucket,
+		Counter:               counterName,
+		OutcomeCode:           outcomeCode,
+		EventTime:             eventTime,
+		Detail:                detail,
+		At:                    now.UTC().Format(time.RFC3339Nano),
+		AuditReceipt:          receipt,
+	}
+}
+
+func (r *EvidenceRecorder) persistEvidenceAuditLocked(audit *EvidenceAudit) {
+	r.audits = append(r.audits, *audit)
+	if audit.Counter != "" {
+		r.auditCounters[audit.Counter]++
+	}
+	if r.auditPath == "" {
+		return
+	}
+	if err := os.MkdirAll(filepath.Dir(r.auditPath), 0o750); err != nil {
+		r.auditLastErr = err.Error()
+		return
+	}
+	file, err := os.OpenFile(r.auditPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		r.auditLastErr = err.Error()
+		return
+	}
+	encoded, err := json.Marshal(*audit)
+	if err != nil {
+		_ = file.Close()
+		r.auditLastErr = err.Error()
+		return
+	}
+	encoded = append(encoded, '\n')
+	if _, err = file.Write(encoded); err == nil {
+		err = file.Sync()
+	}
+	if closeErr := file.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		r.auditLastErr = err.Error()
+		return
+	}
+	r.auditLastErr = ""
+}
+
+// AuditCounters returns the §6.1 per-result audit counters (including zeros).
+func (r *EvidenceRecorder) AuditCounters() map[string]int64 {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	out := make(map[string]int64, len(CaptureAttestationCounterNames))
+	for _, name := range CaptureAttestationCounterNames {
+		out[name] = r.auditCounters[name]
+	}
+	for name, value := range r.auditCounters {
+		out[name] = value
+	}
+	return out
+}
+
+// AuditPath returns the persisted structured audit JSONL path.
+func (r *EvidenceRecorder) AuditPath() string {
+	return r.auditPath
 }
 
 func evidenceManifestPathFor(dir, offerID string) string {
@@ -677,10 +805,20 @@ func (r *EvidenceRecorder) Metrics() map[string]any {
 	globalErr := counts.Validate()
 	breakdownErr := r.validateBreakdownLocked()
 	integrity := r.reconcileDirectoryLocked()
+	auditCounters := make(map[string]int64, len(CaptureAttestationCounterNames))
+	for _, name := range CaptureAttestationCounterNames {
+		auditCounters[name] = r.auditCounters[name]
+	}
+	for name, value := range r.auditCounters {
+		auditCounters[name] = value
+	}
 	payload := map[string]any{
 		"counts":                         counts,
+		"capture_attestation":            auditCounters,
+		"capture_attestation_audit_path": r.auditPath,
+		"capture_attestation_audits":     len(r.audits),
 		"unresolved":                     r.unresolved,
-		"breakdown":                      r.breakdownCopyLocked(),
+		"breakdown":                      r.breakdownRowsLocked(),
 		"breakdown_ok":                   breakdownErr == nil,
 		"integrity_ok":                   integrity.OK,
 		"object_manifest_ok":             integrity.ObjectManifestOK,
@@ -715,10 +853,26 @@ func (r *EvidenceRecorder) Metrics() map[string]any {
 	return payload
 }
 
-func (r *EvidenceRecorder) breakdownCopyLocked() map[EvidenceKey]EvidenceKeyCounts {
-	result := make(map[EvidenceKey]EvidenceKeyCounts, len(r.byKey))
+func (r *EvidenceRecorder) breakdownRowsLocked() []EvidenceBreakdownRow {
+	rows := make([]EvidenceBreakdownRow, 0, len(r.byKey))
 	for key, row := range r.byKey {
-		result[key] = *row
+		if row == nil {
+			continue
+		}
+		rows = append(rows, EvidenceBreakdownRow{
+			SID: key.SID, Rev: key.Rev, Tuple: key.Tuple, EvidenceKeyCounts: *row,
+		})
 	}
-	return result
+	sort.Slice(rows, func(i, j int) bool {
+		if rows[i].SID != rows[j].SID {
+			return rows[i].SID < rows[j].SID
+		}
+		if rows[i].Rev != rows[j].Rev {
+			return rows[i].Rev < rows[j].Rev
+		}
+		left, _ := json.Marshal(rows[i].Tuple)
+		right, _ := json.Marshal(rows[j].Tuple)
+		return string(left) < string(right)
+	})
+	return rows
 }

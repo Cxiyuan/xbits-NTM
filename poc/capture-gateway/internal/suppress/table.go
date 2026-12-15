@@ -149,6 +149,16 @@ type Entry struct {
 	Epoch           int64
 	Seq             int64
 	MonoDeadline    int64
+
+	// Command context copied into §7 audit fields for non-command events such
+	// as TTL expiry so every expired entry keeps its full audit provenance.
+	ProbeID               string
+	Iface                 string
+	RequestID             string
+	AnalysisConclusionRef string
+	TTLSeconds            int
+	KeyID                 string
+	RulesetSHA256         string
 }
 
 // ActiveEntry is the public active-table snapshot shape used by the fixtures.
@@ -231,8 +241,7 @@ type Table struct {
 
 	ratePerSecond float64
 	rateBurst     float64
-	rateTokens    float64
-	rateLast      time.Time
+	rateBuckets   map[string]*rateBucket
 
 	captureAllOverride bool
 	overrideStartedAt  time.Time
@@ -297,7 +306,7 @@ func NewTable(opts Options) *Table {
 		controlDisconnectAlertAfter: disconnectAfter,
 		ratePerSecond:               float64(ratePerSecond),
 		rateBurst:                   float64(rateBurst),
-		rateTokens:                  float64(rateBurst),
+		rateBuckets:                 make(map[string]*rateBucket),
 	}
 }
 
@@ -362,21 +371,23 @@ func (t *Table) Verifier() *Verifier { return t.verifier }
 // SetCaptureAllOverride turns the local capture-all emergency switch on/off.
 // Turning it on clears entries + applied_requests with override_cleared
 // semantics, records the override reason/interval and increments
-// capture_all_override; turning it off does not restore old entries.
-func (t *Table) SetCaptureAllOverride(enabled bool) {
-	t.SetCaptureAllOverrideAt(enabled, t.nowLocked(), "local_capture_all_override_switch")
+// capture_all_override; turning it off does not restore old entries. A ledger
+// write failure applies the same fail-open clear/counters as command paths and
+// returns the error to the caller (never a successful audit semantic).
+func (t *Table) SetCaptureAllOverride(enabled bool) error {
+	return t.SetCaptureAllOverrideAt(enabled, t.nowLocked(), "local_capture_all_override_switch")
 }
 
 // SetCaptureAllOverrideAt is the clock/reason-injected override switch entry
 // used by the local override file poller.
-func (t *Table) SetCaptureAllOverrideAt(enabled bool, now time.Time, reason string) {
+func (t *Table) SetCaptureAllOverrideAt(enabled bool, now time.Time, reason string) error {
 	if now.IsZero() {
 		now = t.nowLocked()
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if enabled == t.captureAllOverride {
-		return
+		return nil
 	}
 	if reason == "" {
 		reason = "local_capture_all_override_switch"
@@ -391,18 +402,63 @@ func (t *Table) SetCaptureAllOverrideAt(enabled bool, now time.Time, reason stri
 		t.overrideReason = reason
 		t.counters["capture_all_override"]++
 		interval := fmt.Sprintf("start=%s;end=open", now.UTC().Format(time.RFC3339))
-		ev := t.makeAuditEventLocked(nil, now, "capture_all_override_on", reason, "", "", nil, 0, 0, "override_cleared")
-		ev.OverrideReason = reason
+		action := "capture_all_override_on"
+		outcome := "override_cleared"
+		ev := t.makeAuditEventLocked(nil, now, action, reason, "", "", nil, t.overrideEpochLocked(), t.overrideSeqLocked(), outcome)
+		t.fillOverrideAuditFieldsLocked(&ev, reason)
 		ev.OverrideInterval = interval
-		t.persistNonControlAuditLocked(&ev, now)
+		if _, err := t.persistNonControlAuditLocked(&ev, now); err != nil {
+			t.emitAlertLocked("capture_all_override_on", "high", "capture-all override enabled", now)
+			return err
+		}
 		t.emitAlertLocked("capture_all_override_on", "high", "capture-all override enabled", now)
 	} else {
 		interval := fmt.Sprintf("start=%s;end=%s", t.overrideStartedAt.UTC().Format(time.RFC3339), now.UTC().Format(time.RFC3339))
-		ev := t.makeAuditEventLocked(nil, now, "capture_all_override_off", reason, "", "", nil, 0, 0, "capture_normal")
-		ev.OverrideReason = reason
+		action := "capture_all_override_off"
+		outcome := "capture_normal"
+		ev := t.makeAuditEventLocked(nil, now, action, reason, "", "", nil, t.overrideEpochLocked(), t.overrideSeqLocked(), outcome)
+		t.fillOverrideAuditFieldsLocked(&ev, reason)
 		ev.OverrideInterval = interval
-		t.persistNonControlAuditLocked(&ev, now)
+		if _, err := t.persistNonControlAuditLocked(&ev, now); err != nil {
+			return err
+		}
 	}
+	return nil
+}
+
+func (t *Table) overrideEpochLocked() int64 {
+	if t.guard != nil && t.guard.CurrentEpoch() > 0 {
+		return t.guard.CurrentEpoch()
+	}
+	return 1
+}
+
+func (t *Table) overrideSeqLocked() int64 {
+	if t.guard != nil && t.guard.LastAppliedSeq() > 0 {
+		return t.guard.LastAppliedSeq()
+	}
+	return 1
+}
+
+func (t *Table) fillOverrideAuditFieldsLocked(event *AuditEvent, reason string) {
+	event.ProbeID = t.scope.ProbeID
+	event.Iface = t.scope.Iface
+	if t.ruleset != nil {
+		event.RulesetSHA256 = t.ruleset.RulesetSHA256
+	}
+	// Override is a local switch, not a command with a reason_code registry
+	// entry; carry the active R_* "not applicable" code so the §7 validator
+	// accepts the field while override_reason preserves the exact switch reason.
+	event.ReasonCode = ReasonFieldNotApplicable
+	event.markUnavailable("reason_code")
+	event.markUnavailable("ttl_s")
+	event.markUnavailable("sid")
+	event.markUnavailable("rev")
+	event.markUnavailable("tuple")
+	event.markUnavailable("rule_group_id")
+	event.markUnavailable("rule_group_sha256")
+	event.KeyID = "system:capture_all_override"
+	event.OverrideReason = reason
 }
 
 // SeedActive loads baseline active entries directly. Skeleton/test helper only.
@@ -661,7 +717,7 @@ func (t *Table) ApplyBusinessRejection(event string) Outcome {
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	t.applyBusinessOutcomeLocked(outcome, "", 0, 0, event)
+	_, _ = t.applyBusinessOutcomeLocked(outcome, "", 0, 0, event)
 	return outcome
 }
 
@@ -695,7 +751,7 @@ func (t *Table) ApplyLedgerFailure() Outcome {
 	return t.ApplySecurityFailure("ledger_verification_failure")
 }
 
-func (t *Table) applyBusinessOutcomeLocked(outcome Outcome, requestID string, epoch, seq int64, reason string) string {
+func (t *Table) applyBusinessOutcomeLocked(outcome Outcome, requestID string, epoch, seq int64, reason string) (string, error) {
 	t.counters[outcome.Counter]++
 	if outcome.OutcomeCode == "SUP_CAPACITY_FULL" {
 		t.emitAlertLocked("capacity_rejected", "high", "suppression table capacity rejected a command", t.nowLocked())
@@ -767,9 +823,15 @@ func (t *Table) applySecurityFailureWithCommandLocked(cmd *Command, outcome Outc
 		epoch = cmd.Epoch
 		seq = cmd.Seq
 	}
-	event := t.makeAuditEventLocked(cmd, now, outcome.AuditEvent, detail, requestID, "", nil, epoch, seq, outcome.OutcomeCode)
-	event.FailureClass = outcome.AuditReason
-	receipt, _ := t.persistAuditOrEmergencyLocked(&event, now)
+	events := t.makeCommandAuditEventsLocked(cmd, now, outcome.AuditEvent, detail, requestID, "", nil, epoch, seq, outcome.OutcomeCode)
+	receipt := ""
+	for index := range events {
+		events[index].FailureClass = outcome.AuditReason
+		eventReceipt, _ := t.persistAuditOrEmergencyLocked(&events[index], now)
+		if eventReceipt != "" {
+			receipt = eventReceipt
+		}
+	}
 	return outcome, clearedEntries, clearedRequests, receipt
 }
 
@@ -900,10 +962,14 @@ func (t *Table) processBusinessFailureForCommandLocked(cmd *Command, outcome Out
 	if outcome.OutcomeCode == "SUP_CAPACITY_FULL" {
 		t.emitAlertLocked("capacity_rejected", "high", "suppression table capacity rejected a command", now)
 	}
-	event := t.makeAuditEventLocked(cmd, now, outcome.AuditEvent, detail, cmd.RequestID, "", nil, cmd.Epoch, cmd.Seq, outcome.OutcomeCode)
-	receipt, err := t.appendLedgerOnlyLocked(&event)
-	if err != nil {
-		return t.handleAuditUnavailableLocked(cmd, now, err, "rejected "+outcome.OutcomeCode)
+	events := t.makeCommandAuditEventsLocked(cmd, now, outcome.AuditEvent, detail, cmd.RequestID, "", nil, cmd.Epoch, cmd.Seq, outcome.OutcomeCode)
+	receipt := ""
+	for index := range events {
+		eventReceipt, err := t.appendLedgerOnlyLocked(&events[index])
+		if err != nil {
+			return t.handleAuditUnavailableLocked(cmd, now, err, "rejected "+outcome.OutcomeCode)
+		}
+		receipt = eventReceipt
 	}
 	reasonCopy := detail
 	return Ack{
@@ -947,10 +1013,6 @@ func (t *Table) ProcessCommand(raw []byte, opts ProcessOptions) Ack {
 
 	t.mu.Lock()
 	defer t.mu.Unlock()
-
-	if !t.allowRateLocked(opts.Now) {
-		return t.processBusinessFailureForCommandLocked(cmd, makeBusinessOutcome("SUP_RATE_LIMITED"), "command rate limit exceeded", opts.Now)
-	}
 
 	if t.ledgerUnavailable {
 		outcome := makeSecurityOutcome("SUP_LEDGER_UNAVAILABLE", "ledger_unavailable")
@@ -1001,6 +1063,13 @@ func (t *Table) ProcessCommand(raw []byte, opts ProcessOptions) Ack {
 	}
 	if err := t.verifier.Verify(cmd); err != nil {
 		return fail("SUP_SIGNATURE_INVALID", "signature_invalid", err.Error())
+	}
+
+	// Rate limiting runs only after authentication + signature verification, in
+	// a bucket scoped to the verified subject (key_id), so invalid-signature
+	// floods never consume a legitimate subject's command budget.
+	if !t.allowRateLocked(cmd.KeyID, opts.Now) {
+		return t.processBusinessFailureForCommandLocked(cmd, makeBusinessOutcome("SUP_RATE_LIMITED"), "command rate limit exceeded", opts.Now)
 	}
 
 	// Time window / TTL business checks (schema-valid command).
@@ -1084,8 +1153,16 @@ func (t *Table) ProcessCommand(raw []byte, opts ProcessOptions) Ack {
 	}
 
 	recordSuccess := func(cmd *Command, disposition, outcomeCode string, ids []string, now time.Time) (string, error) {
-		event := t.makeAuditEventLocked(cmd, now, disposition, "", cmd.RequestID, firstID(ids), ids, cmd.Epoch, cmd.Seq, outcomeCode)
-		return t.appendLedgerOnlyLocked(&event)
+		events := t.makeCommandAuditEventsLocked(cmd, now, disposition, "", cmd.RequestID, firstID(ids), ids, cmd.Epoch, cmd.Seq, outcomeCode)
+		receipt := ""
+		for index := range events {
+			eventReceipt, err := t.appendLedgerOnlyLocked(&events[index])
+			if err != nil {
+				return "", err
+			}
+			receipt = eventReceipt
+		}
+		return receipt, nil
 	}
 
 	switch cmd.Op {
@@ -1134,10 +1211,12 @@ func (t *Table) ProcessCommand(raw []byte, opts ProcessOptions) Ack {
 		ids := uniqueSuppressionIDs(cmd.Rules)
 		if cmd.TTLSeconds > HighRiskTTLSeconds {
 			t.counters["high_risk_ttl_total"]++
-			hrEvent := t.makeAuditEventLocked(cmd, opts.Now, "high_risk_ttl", "ttl_s exceeds 86400s high-risk threshold", cmd.RequestID, firstID(ids), ids, cmd.Epoch, cmd.Seq, "HIGH_RISK_TTL")
-			hrEvent.HighRiskTTL = true
-			if _, err := t.appendLedgerOnlyLocked(&hrEvent); err != nil {
-				return t.handleAuditUnavailableLocked(cmd, opts.Now, err, "high_risk_ttl audit")
+			hrEvents := t.makeCommandAuditEventsLocked(cmd, opts.Now, "high_risk_ttl", "ttl_s exceeds 86400s high-risk threshold", cmd.RequestID, firstID(ids), ids, cmd.Epoch, cmd.Seq, "HIGH_RISK_TTL")
+			for index := range hrEvents {
+				hrEvents[index].HighRiskTTL = true
+				if _, err := t.appendLedgerOnlyLocked(&hrEvents[index]); err != nil {
+					return t.handleAuditUnavailableLocked(cmd, opts.Now, err, "high_risk_ttl audit")
+				}
 			}
 			t.emitAlertLocked("high_risk_ttl", "high", "high-risk suppression TTL exceeds 86400s", opts.Now)
 		}
@@ -1246,19 +1325,34 @@ func (t *Table) prepareSuppressLocked(cmd *Command, opts ProcessOptions) ([]*Ent
 				}
 				return nil, makeBusinessOutcome("SUP_ENTRY_CONFLICT"), false
 			}
+			probeID := cmd.Scope.ProbeID
+			if probeID == "" {
+				probeID = t.scope.ProbeID
+			}
+			iface := cmd.Scope.Iface
+			if iface == "" {
+				iface = t.scope.Iface
+			}
 			candidates = append(candidates, &Entry{
-				SuppressionID:   rule.SuppressionID,
-				Unit:            rule.Unit,
-				SID:             member.SID,
-				Rev:             member.Rev,
-				RuleGroupID:     rule.RuleGroupID,
-				RuleGroupSHA256: rule.RuleGroupSHA256,
-				Tuple:           rule.Tuple,
-				State:           "active",
-				ReasonCode:      cmd.ReasonCode,
-				Epoch:           cmd.Epoch,
-				Seq:             cmd.Seq,
-				MonoDeadline:    deadline,
+				SuppressionID:         rule.SuppressionID,
+				Unit:                  rule.Unit,
+				SID:                   member.SID,
+				Rev:                   member.Rev,
+				RuleGroupID:           rule.RuleGroupID,
+				RuleGroupSHA256:       rule.RuleGroupSHA256,
+				Tuple:                 rule.Tuple,
+				State:                 "active",
+				ReasonCode:            cmd.ReasonCode,
+				Epoch:                 cmd.Epoch,
+				Seq:                   cmd.Seq,
+				MonoDeadline:          deadline,
+				ProbeID:               probeID,
+				Iface:                 iface,
+				RequestID:             cmd.RequestID,
+				AnalysisConclusionRef: cmd.AnalysisConclusionRef,
+				TTLSeconds:            cmd.TTLSeconds,
+				KeyID:                 cmd.KeyID,
+				RulesetSHA256:         cmd.RulesetSHA256,
 			})
 		}
 	}
@@ -1346,6 +1440,7 @@ type Offer struct {
 	Tuple           Tuple
 	State           string
 	ErrorReasonCode string
+	EventTime       string
 }
 
 // CaptureBlock mirrors the xbits.event.v1 optional capture block shape.
@@ -1498,7 +1593,12 @@ func (t *Table) expireEntryLocked(entry *Entry, now time.Time) {
 	}
 	if removed {
 		entry.State = "expired"
-		t.recordAuditLocked("expired", "", "", entry.SuppressionID, nil, entry.Epoch, entry.Seq, "expired")
+		event := t.makeEntryAuditEventLocked(entry, now, "expired", "expired")
+		if _, err := t.persistNonControlAuditLocked(&event, now); err != nil {
+			// persistNonControlAuditLocked already applied the non-command
+			// fail-open contract (clear + counters + alert).
+			return
+		}
 	}
 }
 
