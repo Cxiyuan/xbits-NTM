@@ -1,5 +1,4 @@
-// Draft Zeek plugin registration skeleton for xbits-logwriter.
-// TODO(impl): confirm plugin API against the Zeek 9.0.2 installed headers.
+// Zeek plugin registration for xbits-logwriter.
 #pragma once
 
 #include "zeek/plugin/Plugin.h"
@@ -7,6 +6,9 @@
 namespace xbits::plugin::LogWriter {
 
 class Plugin : public zeek::plugin::Plugin {
+public:
+    void Done() override;
+
 protected:
     zeek::plugin::Configuration Configure() override;
 };
