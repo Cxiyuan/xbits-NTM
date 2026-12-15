@@ -706,7 +706,12 @@ async function waitForPageSettled(page, label) {
   );
 }
 
-async function loginOnPage(page, origin, loginPath = '/ui/login') {
+async function loginOnPage(
+  page,
+  origin,
+  loginPath = '/ui/login',
+  { waitForNavigation = false } = {},
+) {
   await page.goto(`${origin}${loginPath}`, {
     waitUntil: 'domcontentloaded',
     timeout: NAV_TIMEOUT_MS,
@@ -714,7 +719,16 @@ async function loginOnPage(page, origin, loginPath = '/ui/login') {
   await page.waitForSelector('.login-page', { timeout: WAIT_TIMEOUT_MS });
   await page.waitForSelector('input[type="password"]', { timeout: WAIT_TIMEOUT_MS });
   await page.type('input[type="password"]', 'fixture-operator-token');
+  const navigation = waitForNavigation
+    ? page.waitForNavigation({
+        waitUntil: 'domcontentloaded',
+        timeout: NAV_TIMEOUT_MS,
+      })
+    : null;
   await page.click('button[type="submit"]');
+  if (navigation !== null) {
+    await navigation;
+  }
 }
 
 async function waitForShell(page, title) {
@@ -2937,13 +2951,14 @@ async function runAuth401Case(browser, origin, contract, fixtureCase) {
       [contract.selection.header]: fixtureCase.case,
     });
     await installPageHooks(page, contextState, fixtureCase.case, contract.selection);
-    await loginOnPage(page, origin, initialLoginPath);
+    await loginOnPage(page, origin, initialLoginPath, { waitForNavigation: true });
     await page.waitForFunction(
       (expected) => `${window.location.pathname}${window.location.search}` === expected,
       { timeout: WAIT_TIMEOUT_MS },
       expectedLoginPath,
     );
     await page.waitForSelector('.login-page', { timeout: WAIT_TIMEOUT_MS });
+    await page.waitForSelector('input[type="password"]', { timeout: WAIT_TIMEOUT_MS });
 
     const finalPath = `${new URL(page.url()).pathname}${new URL(page.url()).search}`;
     const returnToValue = new URL(page.url()).searchParams.get('return_to');
