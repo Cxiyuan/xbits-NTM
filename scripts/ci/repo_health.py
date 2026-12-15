@@ -40,6 +40,7 @@ REQUIRED_FILES = (
     "scripts/ci/contract_limitations.py",
     "scripts/ci/create_contract_fixture.py",
     "scripts/ci/verify_contract_package.py",
+    "scripts/ci/verify_suricata_deploy.py",
     "scripts/ci/update_m1_evidence.py",
     "tools/tests/test_poc_tools.py",
     "poc/capture-gateway/go.mod",
@@ -1462,6 +1463,29 @@ def check_frontend_ui_job(workflow: dict[str, Any]) -> str:
     )
 
 
+def check_suricata_static_gate() -> str:
+    workflow_text = CI_WORKFLOW.read_text(encoding="utf-8")
+    if "scripts/ci/verify_suricata_deploy.py" not in workflow_text:
+        raise AssertionError(
+            "CI must run scripts/ci/verify_suricata_deploy.py against actual deploy/suricata.yaml"
+        )
+    compose = yaml.safe_load(
+        (ROOT / "poc" / "capture-gateway" / "deploy" / "docker-compose.engines.yml").read_text(
+            encoding="utf-8"
+        )
+    )
+    suricata = compose.get("services", {}).get("suricata", {})
+    volumes = suricata.get("volumes", []) if isinstance(suricata, dict) else []
+    if not any(
+        "/etc/suricata/suricata.yaml" in str(volume) and "suricata.yaml" in str(volume)
+        for volume in volumes
+    ):
+        raise AssertionError(
+            "suricata service must mount the verified deploy/suricata.yaml read-only"
+        )
+    return "CI and compose deployment wire the verified deploy/suricata.yaml static gate"
+
+
 def check_diff_whitespace() -> str:
     base_sha = os.environ.get("BASE_SHA", "").strip()
     if not base_sha or set(base_sha) <= {"0"}:
@@ -1545,6 +1569,7 @@ def main() -> int:
         record("no-fake-build-release", partial(check_no_fake_build_release, workflows))
 
     record("capture-contract", check_capture_contract)
+    record("suricata-static-gate", check_suricata_static_gate)
     record("diff-whitespace", check_diff_whitespace)
 
     status = "pass" if all(item["status"] == "pass" for item in results) else "fail"

@@ -14,13 +14,28 @@ func RuntimeFromConfig(cfg config.SuppressionConfig) (*Table, []KeyBinding, erro
 	if !cfg.Enabled {
 		return nil, nil, nil
 	}
-	rulesetData, err := os.ReadFile(cfg.RulesetSnapshotFile)
-	if err != nil {
-		return nil, nil, fmt.Errorf("read ruleset snapshot: %w", err)
+	auditPath := cfg.AuditLogFile
+	if auditPath == "" {
+		auditPath = DefaultAuditLedgerPath
 	}
-	ruleset, err := LoadRulesetSnapshot(rulesetData)
-	if err != nil {
-		return nil, nil, fmt.Errorf("load ruleset snapshot: %w", err)
+	var ledger AuditLedger
+	var ledgerErr error
+	fileLedger, openErr := OpenFileAuditLedger(auditPath)
+	if openErr != nil {
+		ledgerErr = openErr
+		ledger = NewUnavailableAuditLedger(openErr)
+	} else {
+		ledger = fileLedger
+	}
+	var ruleset *Ruleset
+	var rulesetErr error
+	rulesetData, readErr := os.ReadFile(cfg.RulesetSnapshotFile)
+	if readErr != nil {
+		rulesetErr = fmt.Errorf("read ruleset snapshot: %w", readErr)
+	} else if loaded, loadErr := LoadRulesetSnapshot(rulesetData); loadErr != nil {
+		rulesetErr = fmt.Errorf("load ruleset snapshot: %w", loadErr)
+	} else {
+		ruleset = loaded
 	}
 	verifier := NewVerifier()
 	bindings := make([]KeyBinding, 0, len(cfg.Keys))
@@ -41,14 +56,22 @@ func RuntimeFromConfig(cfg config.SuppressionConfig) (*Table, []KeyBinding, erro
 		}
 	}
 	table := NewTable(Options{
-		Scope:        Scope{Engine: "recorder", ProbeID: cfg.ProbeID, Iface: cfg.Iface},
-		MaxEntries:   cfg.MaxEntries,
-		Ruleset:      ruleset,
-		Verifier:     verifier,
-		ReasonCodes:  DefaultReasonRegistry(),
-		CurrentEpoch: cfg.InitialEpoch,
-		ClockSkew:    time.Duration(cfg.ClockSkewSeconds) * time.Second,
+		Scope:                Scope{Engine: "recorder", ProbeID: cfg.ProbeID, Iface: cfg.Iface},
+		MaxEntries:           cfg.MaxEntries,
+		Ruleset:              ruleset,
+		Verifier:             verifier,
+		ReasonCodes:          DefaultReasonRegistry(),
+		CurrentEpoch:         cfg.InitialEpoch,
+		ClockSkew:            time.Duration(cfg.ClockSkewSeconds) * time.Second,
+		AuditLedger:          ledger,
+		CommandRatePerSecond: cfg.CommandRatePerSecond,
+		CommandRateBurst:     cfg.CommandRateBurst,
 	})
+	if ledgerErr != nil {
+		table.MarkLedgerUnavailable(ledgerErr)
+	} else if rulesetErr != nil {
+		table.MarkLedgerUnavailable(rulesetErr)
+	}
 	return table, bindings, nil
 }
 
@@ -72,7 +95,7 @@ func ServerFromConfig(cfg config.SuppressionConfig, table *Table, sink AuditSink
 		})
 	}
 	if sink == nil {
-		sink = NewMemoryAuditQueue(cfg.AuditQueueCapacity)
+		sink = NewDiscardAuditSink()
 	}
 	return NewServer(ServerOptions{
 		Table:                  table,

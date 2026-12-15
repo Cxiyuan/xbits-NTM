@@ -106,10 +106,15 @@ type Gateway struct {
 	compiledAt       time.Time
 	filterSetVersion uint64
 
-	logs          *logring.Ring
-	recorder      *recording.Recorder
-	evidence      *recording.EvidenceRecorder
-	recordTapFeed string
+	logs             *logring.Ring
+	recorder         *recording.Recorder
+	evidence         *recording.EvidenceRecorder
+	recordTapFeed    string
+	suppressionTable *suppress.Table
+
+	evidenceMu     sync.Mutex
+	recentFrames   map[string][]recording.EvidenceFrame
+	evidenceEvents [][]byte
 
 	cancel context.CancelFunc
 }
@@ -413,29 +418,30 @@ func New(options Options) (*Gateway, error) {
 	}
 
 	gateway := &Gateway{
-		cfg:             cfg,
-		applied:         applied,
-		sourceMode:      mode,
-		source:          src,
-		feeds:           make(map[string]*feed.Feed, len(resolutions)),
-		feedOrder:       make([]string, 0, len(resolutions)),
-		resolutions:     make(map[string]config.FanoutResolution, len(resolutions)),
-		startedAt:       now,
-		stateDir:        options.StateDir,
-		state:           StateInitializing,
-		version:         options.Version,
-		commit:          options.Commit,
-		filters:         make(map[string]FilterStatus),
-		filterSpecs:     make(map[string]filter.Spec),
-		logs:            logring.New(512),
-		consumers:       make(map[string]*consumer.MockConsumer, len(resolutions)),
-		consumerOptions: consumerOptions,
-		registry:        registry,
-		statsStreams:    make(map[string]source.StatsStream),
-		statsLast:       make(map[string]source.StreamStats),
-		runState:        runStateForMode(mode),
-		offeredSource:   offeredSourceForMode(mode),
-		runMarker:       fmt.Sprintf("run-%d", now.UnixNano()),
+		cfg:              cfg,
+		applied:          applied,
+		sourceMode:       mode,
+		source:           src,
+		feeds:            make(map[string]*feed.Feed, len(resolutions)),
+		feedOrder:        make([]string, 0, len(resolutions)),
+		resolutions:      make(map[string]config.FanoutResolution, len(resolutions)),
+		startedAt:        now,
+		stateDir:         options.StateDir,
+		state:            StateInitializing,
+		version:          options.Version,
+		commit:           options.Commit,
+		filters:          make(map[string]FilterStatus),
+		filterSpecs:      make(map[string]filter.Spec),
+		logs:             logring.New(512),
+		consumers:        make(map[string]*consumer.MockConsumer, len(resolutions)),
+		consumerOptions:  consumerOptions,
+		registry:         registry,
+		statsStreams:     make(map[string]source.StatsStream),
+		statsLast:        make(map[string]source.StreamStats),
+		runState:         runStateForMode(mode),
+		offeredSource:    offeredSourceForMode(mode),
+		runMarker:        fmt.Sprintf("run-%d", now.UnixNano()),
+		suppressionTable: options.SuppressionTable,
 	}
 	if strings.TrimSpace(cfg.Recording.Directory) != "" {
 		recorder, err := recording.NewRecorder(
@@ -693,10 +699,17 @@ func (g *Gateway) runStream(ctx context.Context, item *feed.Feed, stream source.
 		// zero is the machine-checkable proof that a match-nothing filter
 		// forwarded nothing.
 		item.RecordReceived()
-		if g.recorder != nil && item.ID() == g.recordTapFeed {
-			// Tap a single feed: all engine feeds share the same post-filter
-			// stream, so tapping each of them would triple every packet.
-			g.recorder.WriteFrame(iface, frame.Timestamp, frame.Data)
+		if item.ID() == g.recordTapFeed {
+			if g.recorder != nil {
+				// Tap a single feed: all engine feeds share the same post-filter
+				// stream, so tapping each of them would triple every packet.
+				g.recorder.WriteFrame(iface, frame.Timestamp, frame.Data)
+			}
+			// Keep a bounded per-tuple recent frame ring for the production
+			// Suricata alert -> evidence capture path.
+			g.recordRecentEvidenceFrame(iface, filter.Decode(frame.Data), recording.EvidenceFrame{
+				Timestamp: frame.Timestamp, Data: append([]byte(nil), frame.Data...),
+			})
 		}
 		// n_sent comes from source-side offered counters only.  If a source
 		// cannot expose offered frames, n_sent stays null/UNKNOWN; it is never
@@ -885,6 +898,11 @@ func (g *Gateway) setState(state State, err error) {
 }
 
 func (g *Gateway) Reload(ctx context.Context, next config.Config) error {
+	// r3 §4.4: ruleset/config reload success or failure always fails open the
+	// suppression table (clear entries/applied + ruleset_reload_fail_open).
+	if g.suppressionTable != nil {
+		g.suppressionTable.ApplyRulesetReload()
+	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
