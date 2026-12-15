@@ -44,6 +44,8 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "xbits_flow_lifecycle.h"
+
 #define XBITS_EXPORTER_VERSION "0.1.0"
 #define XBITS_NDPI_VERSION "6.0.0"
 #define XBITS_MAX_PAYLOAD_BYTES 8388608ULL
@@ -139,6 +141,9 @@ struct xbits_flow {
     uint64_t first_seen_ms;
     uint64_t last_seen_ms;
     uint64_t closed_at_ms;
+    struct xbits_tcp_lifecycle tcp_lifecycle;
+    uint8_t src_payload_seen;
+    uint8_t dst_payload_seen;
     uint64_t src_packets;
     uint64_t dst_packets;
     uint64_t src_bytes;
@@ -910,36 +915,31 @@ static bool xbits_append_tls_quic_json(struct xbits_exporter *exporter,
 static char *xbits_serialize_flow_hint(struct xbits_exporter *exporter,
                                        const struct xbits_flow *flow,
                                        size_t *out_length) {
-    ndpi_protocol final = flow->detected;
-    /* Giveup is the single finalization point: always ask nDPI for the final
-     * protocol, then read confidence after giveup so application/category/
-     * confidence/confidence_code describe the same final classification. If
-     * no protocol or unknown confidence results, emit explicit Unknown/
-     * Unspecified/unknown(0) rather than a guessed application with stale
-     * confidence. */
-    ndpi_protocol finalized = ndpi_detection_giveup(exporter->ndpi_str, flow->ndpi_flow);
-    if (finalized.state == NDPI_STATE_CLASSIFIED ||
-        finalized.proto.app_protocol != 0 || finalized.proto.master_protocol != 0) {
-        final = finalized;
-    }
+    /* Giveup is the single finalization source: never fall back to the last
+     * per-packet detection result. Read confidence after giveup so all derived
+     * fields describe the same final classification. Unknown/unclassified
+     * flows force every derived field to Unknown/Unspecified/Unrated/false
+     * with no TLS/QUIC extension from stale partial state. */
+    ndpi_protocol final = ndpi_detection_giveup(exporter->ndpi_str, flow->ndpi_flow);
     uint16_t proto_id = final.proto.app_protocol ? final.proto.app_protocol : final.proto.master_protocol;
     ndpi_confidence_t confidence_enum = flow->ndpi_flow->confidence;
-    bool classification_unknown = (proto_id == 0 || final.state != NDPI_STATE_CLASSIFIED ||
-                                   confidence_enum == NDPI_CONFIDENCE_UNKNOWN);
+    bool classification_unknown = xbits_classification_is_unknown(
+        proto_id, final.state == NDPI_STATE_CLASSIFIED,
+        confidence_enum == NDPI_CONFIDENCE_UNKNOWN);
     if (classification_unknown) {
         proto_id = 0;
         confidence_enum = NDPI_CONFIDENCE_UNKNOWN;
     }
     const char *application = "Unknown";
-    if (proto_id != 0) {
+    if (!classification_unknown && proto_id != 0) {
         const char *name = ndpi_get_proto_name(exporter->ndpi_str, proto_id);
         if (name != NULL && name[0] != '\0') {
             application = name;
         }
     }
-    uint16_t master_id = final.proto.master_protocol;
+    uint16_t master_id = classification_unknown ? 0 : final.proto.master_protocol;
     const char *master_protocol = ndpi_get_proto_name(exporter->ndpi_str, master_id);
-    if (master_protocol == NULL || master_protocol[0] == '\0') {
+    if (classification_unknown || master_protocol == NULL || master_protocol[0] == '\0') {
         master_protocol = "Unknown";
     }
     uint16_t port_id = flow->ndpi_flow->guessed_protocol_id;
@@ -947,17 +947,22 @@ static char *xbits_serialize_flow_hint(struct xbits_exporter *exporter,
     if (protocol_by_port == NULL || protocol_by_port[0] == '\0') {
         protocol_by_port = "Unknown";
     }
-    const char *category = ndpi_category_get_name(exporter->ndpi_str, final.category);
-    if (category == NULL || category[0] == '\0' || classification_unknown) {
+    const char *category = classification_unknown
+        ? "Unspecified"
+        : ndpi_category_get_name(exporter->ndpi_str, final.category);
+    if (category == NULL || category[0] == '\0') {
         category = "Unspecified";
     }
-    const char *breed = ndpi_get_proto_breed_name(final.breed);
-    if (breed == NULL) {
+    const char *breed = classification_unknown
+        ? "Unrated"
+        : ndpi_get_proto_breed_name(final.breed);
+    if (breed == NULL || breed[0] == '\0') {
         breed = "Unrated";
     }
     uint8_t confidence_code = 0;
     const char *confidence = xbits_confidence_name(confidence_enum, &confidence_code);
-    bool encrypted = proto_id != 0 && ndpi_is_encrypted_proto(exporter->ndpi_str, final.proto) ? true : false;
+    bool encrypted = !classification_unknown && proto_id != 0 &&
+                     ndpi_is_encrypted_proto(exporter->ndpi_str, final.proto) ? true : false;
 
     char src_ip[INET6_ADDRSTRLEN] = {0};
     char dst_ip[INET6_ADDRSTRLEN] = {0};
@@ -1090,7 +1095,7 @@ static char *xbits_serialize_flow_hint(struct xbits_exporter *exporter,
     if (ok && !XBITS_APPEND_LIT(&buf, "}}")) {
         ok = false;
     }
-    if (ok && !xbits_append_tls_quic_json(exporter, &buf, flow, final)) {
+    if (ok && !classification_unknown && !xbits_append_tls_quic_json(exporter, &buf, flow, final)) {
         ok = false;
     }
     if (ok) {
@@ -1250,13 +1255,16 @@ static int xbits_compare_endpoints(const uint8_t *ip_a, uint16_t port_a,
 static bool xbits_parse_transport(const uint8_t *ip, size_t ip_len, uint8_t l4_proto,
                                   size_t l3_header_len, uint16_t *sport, uint16_t *dport,
                                   uint16_t *icmp_type, uint16_t *icmp_code,
-                                  bool *tcp_closed, bool *tcp_syn) {
+                                  bool *tcp_fin, bool *tcp_rst, bool *tcp_syn,
+                                  bool *tcp_has_payload) {
     *sport = 0;
     *dport = 0;
     *icmp_type = 0;
     *icmp_code = 0;
-    *tcp_closed = false;
+    *tcp_fin = false;
+    *tcp_rst = false;
     *tcp_syn = false;
+    *tcp_has_payload = false;
     if (ip_len < l3_header_len) {
         return false;
     }
@@ -1271,9 +1279,12 @@ static bool xbits_parse_transport(const uint8_t *ip, size_t ip_len, uint8_t l4_p
         *sport = ntohs(*sport);
         *dport = ntohs(*dport);
         uint8_t flags = l4[13];
-        if ((flags & 0x01) || (flags & 0x04)) { /* FIN or RST */
-            *tcp_closed = true;
+        const size_t tcp_hdr_len = (size_t)((l4[12] >> 4) & 0x0f) * 4;
+        if (tcp_hdr_len >= 20 && l4_len > tcp_hdr_len) {
+            *tcp_has_payload = true;
         }
+        *tcp_fin = (flags & 0x01) != 0;
+        *tcp_rst = (flags & 0x04) != 0;
         *tcp_syn = (flags & 0x02) != 0 && (flags & 0x10) == 0;
     } else if (l4_proto == IPPROTO_UDP) {
         if (l4_len < 4) {
@@ -1416,11 +1427,13 @@ static void xbits_handle_packet(struct xbits_exporter *exporter,
     }
 
     uint16_t sport = 0, dport = 0, icmp_type = 0, icmp_code = 0;
-    bool tcp_closed = false;
+    bool tcp_fin = false;
+    bool tcp_rst = false;
     bool tcp_syn = false;
+    bool tcp_has_payload = false;
     if (!xbits_parse_transport(ip, ip_len, l4_proto, l3_header_len,
-                               &sport, &dport, &icmp_type, &icmp_code, &tcp_closed,
-                               &tcp_syn)) {
+                               &sport, &dport, &icmp_type, &icmp_code,
+                               &tcp_fin, &tcp_rst, &tcp_syn, &tcp_has_payload)) {
         return;
     }
 
@@ -1477,16 +1490,42 @@ static void xbits_handle_packet(struct xbits_exporter *exporter,
     }
     flow->last_seen_ms = time_ms;
     xbits_record_packet_stats(flow, src, sport, addr_len, (uint64_t)ip_len, time_ms);
+    const bool from_initiator = memcmp(src, flow->src, addr_len) == 0 && sport == flow->src_port;
+    if (l4_proto == IPPROTO_TCP && tcp_has_payload) {
+        const bool first_payload_this_dir = from_initiator ? !flow->src_payload_seen
+                                                            : !flow->dst_payload_seen;
+        if (from_initiator) {
+            flow->src_payload_seen = 1;
+        } else {
+            flow->dst_payload_seen = 1;
+        }
+        /* If the first direction's payload did not classify the flow, nDPI has
+         * excluded dissectors; when the opposite direction's first payload
+         * arrives (e.g. server HTTP response after a client FIN/unknown data),
+         * allow dissectors to re-evaluate instead of freezing Unknown. */
+        if (first_payload_this_dir && flow->src_payload_seen && flow->dst_payload_seen &&
+            flow->ndpi_flow->detected_protocol_stack[0] == NDPI_PROTOCOL_UNKNOWN) {
+            memset(&flow->ndpi_flow->excluded_dissectors_bitmask, 0,
+                   sizeof(flow->ndpi_flow->excluded_dissectors_bitmask));
+        }
+    }
     flow->detected = ndpi_detection_process_packet(
         exporter->ndpi_str, flow->ndpi_flow, ip, (unsigned short)ip_len, time_ms, NULL);
-    if (tcp_closed && !flow->closed) {
-        flow->closed = 1;
-        flow->closed_at_ms = time_ms;
-        if (!flow->emitted) {
-            xbits_emit_flow_hint(exporter, flow);
-            flow->emitted = 1;
+    if (l4_proto == IPPROTO_TCP && !flow->closed) {
+        /* Complete only on bidirectional FIN or terminal RST. A single
+         * direction FIN is a half-close: keep processing packets (e.g. a
+         * server HTTP response after the client FIN) and only finalize at
+         * actual completion, idle timeout or end-of-capture flush. */
+        if (xbits_tcp_lifecycle_note(&flow->tcp_lifecycle, from_initiator ? 1 : 0,
+                                     tcp_fin ? 1 : 0, tcp_rst ? 1 : 0)) {
+            flow->closed = 1;
+            flow->closed_at_ms = time_ms;
+            if (!flow->emitted) {
+                xbits_emit_flow_hint(exporter, flow);
+                flow->emitted = 1;
+            }
+            xbits_flush_nonblocking(exporter);
         }
-        xbits_flush_nonblocking(exporter);
     }
 }
 

@@ -1,13 +1,13 @@
 {
   "schema": "xbits.zeek-delivery-manifest/v1",
-  "version": "0.7.0-batch1-review-r4-b1b7",
+  "version": "0.7.0-batch1-review-r5-b2b4b5b6",
   "frozen": true,
   "runtime_evidence_claimed": true,
-  "generated_at": "2026-12-15T14:45:00Z",
+  "generated_at": "2026-12-15T15:52:49Z",
   "source_tree": "poc/zeek-site",
   "zeek_image": {
     "tag": "xbits-zeek:9.0.2",
-    "image_id": "sha256:460f3bea0df6d617f58b4aa556200f574d920ba59962ef8468879bb1e24c16bb",
+    "image_id": "sha256:39cd3b384bcf70fcb51bebea0ad6d4f237105d24e7b254a6983507e94bf9e7cd",
     "base_image": "xbits-zeek:9.0.2-base",
     "base_image_id": "sha256:8e1c4b3bda178b4dcd3668167c7bdd275d6259d9f18f47505863ee6d4567a2ff",
     "version_output": "zeek version 9.0.2",
@@ -36,11 +36,11 @@
       "sha256:9a416509711683a2e6a79507a6fde1218826097cc07671177a84631ecdf2bce0",
       "sha256:aa5143973d0a1794b0d2173615c729035cf11621845fe2febf3045cf27d4676d"
     ],
-    "supersedes_note": "999b39b1 and 9a416509 were intermediate/sitefix images; aa514397 was the pre-status-drain build. Only 460f3bea is frozen final delivery evidence."
+    "supersedes_note": "Previous 460f3bea (PR #59 B1-B7) is superseded by this B2/B4/B5/B6 round-2 rebuild; only the current image_id is frozen delivery evidence."
   },
   "ndpi_image": {
     "tag": "xbits-ndpi:6.0.0",
-    "image_id": "sha256:a5e915cab8ff6e141dec2faf4b3ead540c93cdd216d13dd3d6ba3804111227e8",
+    "image_id": "sha256:f0e1f7b23ecbc34afb3dfb59ad6e7cfa9baf85cc603d69b39bded49672a7ceee",
     "base_image_id": "sha256:593c2f75e487e54268756ab10e8a79928019f4b1fd6ded98a59a7e3a3298da3a",
     "exporter_version": "0.1.0",
     "exporter_version_output": "xbits-ndpi-exporter 0.1.0 (nDPI 6.0.0)",
@@ -51,28 +51,28 @@
     "status_group": "xbits",
     "socket_mode": "0660",
     "so_peercred": "gateway_uid exact UID check on data connect and status accept",
-    "supersedes": "sha256:c16b38cc202d836d20078a84ef0896835b1c3c63df9aed4d3f934579577a9556 and sha256:cebc939fd4a63cb386facb3fc8db12581167406f0731296181868803f4056664 (pre-rebase merged build)",
-    "semantics": "merged onto origin/main 1f45778 (D1 Z8 fields/33 vectors preserved) plus B5: giveup is single finalization point; application/category/confidence/confidence_code consistent; TCP 5-tuple reuse creates new connection-instance flow_id; payload adds instance_id and engine epoch_ms so composite (instance_id, epoch, flow_id) disambiguates restarts"
+    "supersedes": "sha256:460f3bea0df6d617f58b4aa556200f574d920ba59962ef8468879bb1e24c16bb and sha256:a5e915cab8ff6e141dec2faf4b3ead540c93cdd216d13dd3d6ba3804111227e8 (PR #59 builds) are superseded",
+    "semantics": "D1 Z8 fields preserved + B5: giveup is the single finalization source; single-direction FIN is a half-close (wait bidirectional FIN / terminal RST / idle timeout / EOF flush) so a server HTTP response after client FIN is still classified; unknown classification forces application/master_protocol Unknown, category Unspecified, breed Unrated, encrypted false and omits stale TLS/QUIC extensions; TCP 5-tuple reuse creates new flow_id; payload adds instance_id and epoch_ms for restart disambiguation"
   },
   "script_sha256_manifest": {
     "path": "poc/zeek-site/script-sha256.json",
-    "sha256": "235c1e0125cab67387a6b0aefb231447140f801ca7c48e4a4943c6b2fa6f6695",
+    "sha256": "a34c60cf7354391b900899a0876c7ab38587a198e326faa71f26ec61b2460f27",
     "entries": 21
   },
   "inventory": {
     "path": "poc/zeek-site/inventory.json",
-    "sha256": "f1c3bcd984b6f3686a1c486817f87f1c92a6a2e31eda98d654f78b977f17ae69"
+    "sha256": "d47f0d9e70e5260af2eac405206b314b6699a5cd8dfb080ca460b9af9b9df974"
   },
   "sha256sums": {
     "path": "poc/zeek-site/SHA256SUMS",
-    "sha256": "66c902ac8e829d66344c632aaf5bafcb31828759f79afdbce8725cdd427cac6b"
+    "sha256": "b6f91609324909bcc2383b128fef1e8f27906ba50d51e0862d1e339e4547dc74"
   },
   "required_reviewed_scripts": {
     "share/zeek/base/init-default.zeek": "cdb6ff4291f03045ccf19ad66700198913cfdb0e83ee1ea60cbe6710b1f1844e",
     "share/zeek/base/protocols/http/main.zeek": "38823cac508db9e0004c1f11a175471ace577262aa3b46e4ff3546d076499b72",
     "site/local.zeek": "a7fa691d81fe6b59b3dcc8da592b3fe4418c6d06a5426c6abafe57f5741bfe43",
     "site/xbits-http-raw.zeek": "36182d60160935fd5af7612d50e62def15cbf6229a19dec3c49114e928767bef",
-    "site/xbits-http-structured.zeek": "29015b73dc6fcbb13b7f23ed7ce471f1c7db15040a115d3f74098a345268982b",
+    "site/xbits-http-structured.zeek": "7de3b5efaeacea6797059570bf788019f256bc0586e24bcdc9e8a783e94552c1",
     "site/xbits-weird-only.zeek": "f0b1160435ee923ef335f0d6c6d816c70bf389f38e72a1c07e8dea6c1c5c65cb"
   },
   "nine_zero_one": {
@@ -419,25 +419,76 @@
     ]
   },
   "build_evidence": {
-    "zeek_build_log": "/root/xbits-engines/evidence/zeek-902-final-b1b7-build.log",
-    "zeek_build_log_sha256": "fc56efbf574a61fe9281c22781bcb1591f769e9612d1f61bbe66e33209ad18f6",
-    "zeek_assertions_log": "/root/xbits-engines/evidence/zeek-902-final-b1b7-assertions.log",
-    "zeek_assertions_log_sha256": "416110b536fb9ef9e9f91cc0aaae00bfeb9613e31c2f6044e2fb72f081e71d7e",
-    "ndpi_build_log": "/root/xbits-engines/evidence/ndpi-600-final-b1b7-build.log",
-    "ndpi_build_log_sha256": "eb1cd0748a14f806c377fb0fb04e387ce1e79fcc7f12f4dd3b8cf355a7a99c54",
-    "ndpi_assertions_log": "/root/xbits-engines/evidence/ndpi-600-final-b1b7-assertions.log",
-    "ndpi_assertions_log_sha256": "a0c5634064d86187c95f01c2ae84abc8865b68af36adde35de282f4556b8d59a"
+    "zeek_build_log": "/root/xbits-engines/evidence/zeek-902-final-r2-build.log",
+    "zeek_build_log_sha256": "24bb04ecb214e4b48839145c3a89aff57e8bb42c23a769e2eec7480b6af7146e",
+    "zeek_assertions_log": "/root/xbits-engines/evidence/zeek-902-final-r2-assertions.log",
+    "zeek_assertions_log_sha256": "bae821370d7ab722fe5ac0c780c5dab629e659f7e7fe89499d7ce13b361d7e2c",
+    "ndpi_build_log": "/root/xbits-engines/evidence/ndpi-600-final-r2-build.log",
+    "ndpi_build_log_sha256": "bf507983641c225b696e16c1d0f2b059d4e210c1fdcad542fdb646da9da6b9bc",
+    "ndpi_assertions_log": "/root/xbits-engines/evidence/ndpi-600-final-r2-assertions.log",
+    "ndpi_assertions_log_sha256": "de1fdab680e4686b2c1daf818da081099ac58dc1a992bbe5c9480f6bbc3a44b8",
+    "zeek_probe_output": "/root/xbits-engines/evidence/zeek-902-final-r2-probe.out",
+    "zeek_probe_output_sha256": "5654614ba328c031edc693c89d327dfaa3d917eb807e870f3c93471f0eb17eec",
+    "ndpi_probe_output": "/root/xbits-engines/evidence/ndpi-600-final-r2-probe2.out",
+    "ndpi_probe_output_sha256": "a10d05f7df8deb1d60938e8fc6092d1a6cf2ec3266ec4de9dd551ad444944cd9",
+    "ndpi_probe_frames": "/root/xbits-engines/evidence/ndpi-600-final-r2-probe2.frames",
+    "ndpi_probe_frames_sha256": "9d1622c9d61a4a29312654f0826cd6513208d0f7731de454f2bb5ef202e19c3a"
   },
   "b1_feasibility": {
     "pure_script_possible": false,
     "conclusion": "Zeek 9.0.2 script events expose only parsed mime_header_list and no raw wire header bytes; byte-for-byte fidelity requires plugin-level extraction. Implemented in Xbits::LogWriter RawHttpTap (TCP stream reassembly + HTTP header block framing) emitting exact bytes on stream=raw; gateway carries raw_base64.",
-    "implementation_boundary": "Cleartext HTTP/1.x TCP only (no TLS/HTTP2); standard request/response body framing (Content-Length/chunked/HEAD/CONNECT/status no-body) for pipelined next-header detection; non-HTTP TCP is ignored; no header is fabricated for incomplete/truncated blocks."
+    "implementation_boundary": "Cleartext HTTP/1.x TCP only (no TLS/HTTP2); standard request/response body framing (Content-Length/chunked/HEAD/CONNECT/status no-body) for pipelined next-header detection; non-HTTP TCP is ignored; no header is fabricated for incomplete/truncated blocks.",
+    "raw_ref_line_range_boundary": "RawHttpTap accounts every emitted raw header block line (including 100 Continue interim blocks before the final response) on a per-connection cursor; structured records consume matched request/response block ordinals."
   },
   "unverified_items": [
     "No production deployment on 196.44/nss in this task; no real 1Gbps soak/performance run.",
     "Kafka TLS/SASL/ACL production path not exercised; local plaintext Kafka broker used for E2E envelope inspection.",
     "Plugin raw HTTP extraction is cleartext HTTP/1.x TCP only (no TLS/HTTP2); non-HTTP TCP is ignored and incomplete header blocks are not emitted.",
-    "PR was rebased onto origin/main 1f45778 (#56 gateway + #57 D1 Z8 nDPI fields) to resolve the post-branch overlap; D1 field/33-vector behavior is preserved while B5 semantics/identity fields were added on top. Gateway E2E evidence still uses the prebuilt main d9f00b25 artifact run 49558327448 as required.",
-    "AC-K-28 and pre-existing PR #50 QA note items outside B1–B7 remain out of scope."
-  ]
+    "CI runs Go gateway socket-group tests, Python B2/B5 contract tests and the frozen-tree static gate; the full Docker/Kafka/Kafka-gateway E2E matrix requires the 196.44 host with frozen images and root socket-group provisioning.",
+    "AC-K-28 and pre-existing PR #50 QA note items outside B1-B7 remain out of scope."
+  ],
+  "contract_decisions": {
+    "http_auth_session_id": {
+      "decision": "always_null",
+      "reason": "Cookie values are credentials; there is no explicit non-secret session-header mapping, so session_id stays null. Cookie content or any hash is never written to session_id.",
+      "alignment": "PM decision A; runtime, frozen examples, contract note and E2E expectations unified on null without changing frozen r3 package bytes."
+    },
+    "http_auth_username": {
+      "decision": "valid_basic_user_pass_username_only",
+      "reason": "r3 section 6.2 and the frozen example allow the non-secret Basic username (user part of a valid Base64 user:pass token). Password, token, malformed Base64 and no-colon whole-token strings are never emitted.",
+      "alignment": "PM decision B; zeek-902 delivery requirements wording is aligned with r3 section 6.2 on the contract/doc side (non-secret Basic username permitted, credential values excluded) while frozen r3 bytes are unchanged."
+    },
+    "http_raw_ref_line_range": {
+      "object": "combined raw header blocks for one HTTP transaction on the connection raw stream: request block + interim 1xx response blocks + final response block(s), every physical line including folded continuations, credential headers, request/status lines and terminating blank lines.",
+      "source": "Xbits::LogWriter RawHttpTap raises XbitsHttpStructured::xbits_http_raw_block with the real 1-based connection line cursor computed from emitted raw bytes; structured script never infers from parsed header counts.",
+      "examples": "poc/zeek-site/examples/event-zeek-http-structured*.json"
+    }
+  },
+  "examples": {
+    "event-zeek-http-structured-1xx.json": {
+      "path": "poc/zeek-site/examples/event-zeek-http-structured-1xx.json",
+      "sha256": "44c5081662e06fc6be2ccf71276e0457a93fcaeb32066576dfa5fdab7d993f03",
+      "payload_sha256": "d7f3c38090718377a6a28c33e6203143ab6d7b5e5d4784d8eb87d74f62094577"
+    },
+    "event-zeek-http-structured-empty-block.json": {
+      "path": "poc/zeek-site/examples/event-zeek-http-structured-empty-block.json",
+      "sha256": "8f37084e9fe52bf0bf010d8d0364f0d8f0cd34e455aa9fe5741edf53f7a98ccb",
+      "payload_sha256": "47ee5e38deff6f39d7acb05c4f1c4a813caeac6a9af0fc147dcd66634a1597b8"
+    },
+    "event-zeek-http-structured-folded.json": {
+      "path": "poc/zeek-site/examples/event-zeek-http-structured-folded.json",
+      "sha256": "7df20d1a4374487725232d656485fd1462385b8ffce1a4c710441a9c37c4d140",
+      "payload_sha256": "c71405b714e779f95ca2ac3fe0ca03a3bde421dbc6629bceed089e4ef7bd141c"
+    },
+    "event-zeek-http-structured-nocolon.json": {
+      "path": "poc/zeek-site/examples/event-zeek-http-structured-nocolon.json",
+      "sha256": "0a9048a3bf7364585e2b18c3812a3e05841500e7474614c9a133c05d8373e133",
+      "payload_sha256": "b28518069fc140ed1e66aef71367aadc93b9a92d2c1ff0079d3b069093c71f00"
+    },
+    "event-zeek-http-structured.json": {
+      "path": "poc/zeek-site/examples/event-zeek-http-structured.json",
+      "sha256": "e1774f740f027cd1fe33d0dae8439e6c1805ad43e307f30591ea585518d394eb",
+      "payload_sha256": "0c37b0f2911d0ad993a8dbfd7260c8925bc39427e2676a7f7dda928a71fe0fd9"
+    }
+  }
 }

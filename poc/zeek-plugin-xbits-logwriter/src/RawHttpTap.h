@@ -17,11 +17,15 @@
 
 #include "zeek/packet_analysis/protocol/ip/SessionAdapter.h"
 
+namespace zeek {
+class Connection;
+}
+
 namespace xbits::plugin::rawhttp {
 
 class RawHttpTap final : public zeek::packet_analysis::TapAnalyzer {
 public:
-    RawHttpTap() = default;
+    explicit RawHttpTap(const zeek::Connection* conn) : conn_(conn) {}
     ~RawHttpTap() override = default;
 
     void Init() override;
@@ -61,9 +65,14 @@ private:
     void Consume(bool is_orig, const uint8_t* data, size_t len);
     void ProcessBuffer(bool is_orig);
     void HandleHeaderBlock(bool is_orig, const std::vector<uint8_t>& block);
+    void EmitRawBlockEvent(bool is_orig, uint64_t line_start, uint64_t line_end);
+    std::string ResolveUid();
 
+    const zeek::Connection* conn_ = nullptr;
+    std::string uid_;
     DirectionState orig_;
     DirectionState resp_;
+    uint64_t raw_line_cursor_ = 0;
     // Request methods (in order) for response body semantics (HEAD/CONNECT).
     std::deque<std::string> request_methods_;
     bool saw_syn_ = false;

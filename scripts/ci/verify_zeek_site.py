@@ -92,10 +92,18 @@ def main() -> int:
         "original_name", "truncation_reason", "X-API-KEY", "X-AUTH-TOKEN", "X-ACCESS-TOKEN",
         "cookie_names", "auth_scheme", "auth_username", "auth_realm", "auth_session_id",
         "raw_ref_object", "\"present\"", "\"purged\"", "\"missing\"", "\"not_observed\"",
-        "sanitize_uri",
+        "sanitize_uri", "xbits_http_raw_block", "compute_line_range",
+        "last_response_interim", "is_valid_base64_token",
     ):
         if required not in structured:
             errors.append(f"structured script missing {required!r}")
+    for forbidden in (
+        "|t$req_headers| + |t$resp_headers| + 2",
+        "line_count =",
+        "else if ( |decoded| > 0 )",
+    ):
+        if forbidden in structured:
+            errors.append(f"structured script contains forbidden/regressed construct {forbidden!r}")
     handler_start = structured.find("event http_all_headers")
     handler_text = structured[handler_start:] if handler_start >= 0 else ""
     if "h$name" in handler_text:
@@ -117,6 +125,13 @@ def main() -> int:
         "present", "purged", "missing", "not_observed"
     }:
         errors.append("inventory raw_ref_states must be the frozen four states")
+    inv_structured = inventory.get("http", {}).get("structured", {})
+    if "always null" not in str(inv_structured.get("auth_session_id_policy", "")):
+        errors.append("inventory must document http.auth.session_id always-null policy")
+    if "valid non-secret Basic username" not in str(inv_structured.get("auth_username_policy", "")):
+        errors.append("inventory must document valid Basic username policy")
+    if "RawHttpTap" not in str(inv_structured.get("raw_ref_line_range_policy", "")):
+        errors.append("inventory must document RawHttpTap line_range source")
     delivery_path = SITE / "delivery-manifest.json"
     if not delivery_path.is_file():
         errors.append("missing poc/zeek-site/delivery-manifest.json")
@@ -127,8 +142,8 @@ def main() -> int:
         if delivery.get("frozen") is not True:
             errors.append("delivery manifest frozen must be true")
         zimg = delivery.get("zeek_image", {})
-        expected_zeek = "sha256:460f3bea0df6d617f58b4aa556200f574d920ba59962ef8468879bb1e24c16bb"
-        expected_ndpi = "sha256:a5e915cab8ff6e141dec2faf4b3ead540c93cdd216d13dd3d6ba3804111227e8"
+        expected_zeek = "sha256:39cd3b384bcf70fcb51bebea0ad6d4f237105d24e7b254a6983507e94bf9e7cd"
+        expected_ndpi = "sha256:f0e1f7b23ecbc34afb3dfb59ad6e7cfa9baf85cc603d69b39bded49672a7ceee"
         if zimg.get("image_id") != expected_zeek:
             errors.append(f"delivery manifest zeek image id drifted: {zimg.get('image_id')}")
         if delivery.get("ndpi_image", {}).get("image_id") != expected_ndpi:
@@ -152,6 +167,21 @@ def main() -> int:
             errors.append("delivery manifest gateway E2E status must be pass")
         if delivery.get("b1_feasibility", {}).get("pure_script_possible") is not False:
             errors.append("delivery manifest must state B1 pure script infeasible / plugin tap boundary")
+        decisions = delivery.get("contract_decisions", {})
+        if decisions.get("http_auth_session_id", {}).get("decision") != "always_null":
+            errors.append("delivery manifest must record session_id always_null decision")
+        if decisions.get("http_auth_username", {}).get("decision") != "valid_basic_user_pass_username_only":
+            errors.append("delivery manifest must record valid Basic username decision")
+        if "RawHttpTap" not in str(decisions.get("http_raw_ref_line_range", {}).get("source", "")):
+            errors.append("delivery manifest must record RawHttpTap line_range source")
+        for name, entry in delivery.get("examples", {}).items():
+            ep = ROOT / entry.get("path", "")
+            if not ep.is_file():
+                errors.append(f"delivery example missing: {name}")
+            elif hashlib.sha256(ep.read_bytes()).hexdigest() != entry.get("sha256"):
+                errors.append(f"delivery example sha mismatch: {name}")
+            elif hashlib.sha256(json.loads(ep.read_text(encoding="utf-8"))["payload"].encode()).hexdigest() != entry.get("payload_sha256"):
+                errors.append(f"delivery example payload sha mismatch: {name}")
     images_path = ROOT / "poc" / "engine-images" / "images.json"
     if not images_path.is_file():
         errors.append("missing poc/engine-images/images.json")
@@ -162,12 +192,12 @@ def main() -> int:
             for item in images.get("images", [])
         }
         zeek_final = entries_by_key.get(("zeek", "9.0.2", "final"), {})
-        if zeek_final.get("image_id") != "sha256:460f3bea0df6d617f58b4aa556200f574d920ba59962ef8468879bb1e24c16bb":
+        if zeek_final.get("image_id") != expected_zeek:
             errors.append("images.json zeek final image_id drifted")
         if not zeek_final.get("delivery_manifest_sha256"):
             errors.append("images.json zeek final must record delivery_manifest_sha256")
         ndpi = entries_by_key.get(("ndpi", "6.0.0", None), {})
-        if ndpi.get("image_id") != "sha256:a5e915cab8ff6e141dec2faf4b3ead540c93cdd216d13dd3d6ba3804111227e8":
+        if ndpi.get("image_id") != expected_ndpi:
             errors.append("images.json ndpi image_id drifted")
         zeek_901 = entries_by_key.get(("zeek", "9.0.1", None), {})
         if zeek_901.get("delivery_eligible") is not False or zeek_901.get("rollback_only") is not True:

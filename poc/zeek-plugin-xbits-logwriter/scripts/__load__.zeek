@@ -5,3 +5,4 @@
 ##! assigns epoch/seq/event_id.
 
 redef Log::default_writer = Log::WRITER_XBITSLOGWRITER;
+

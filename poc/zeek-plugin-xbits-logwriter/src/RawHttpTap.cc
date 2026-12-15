@@ -6,6 +6,10 @@
 #include <string>
 
 #include "XbitsLogWriter.h"
+#include "zeek/Conn.h"
+#include "zeek/Event.h"
+#include "zeek/EventRegistry.h"
+#include "zeek/Val.h"
 
 namespace xbits::plugin::rawhttp {
 
@@ -189,6 +193,7 @@ void RawHttpTap::ResetConnectionState() {
     resp_ = DirectionState {};
     request_methods_.clear();
     saw_syn_ = false;
+    raw_line_cursor_ = 0;
 }
 
 void RawHttpTap::TapPacket(const zeek::Packet& pkt,
@@ -605,6 +610,40 @@ void RawHttpTap::ProcessBuffer(bool is_orig) {
     }
 }
 
+std::string RawHttpTap::ResolveUid() {
+    if (!uid_.empty()) {
+        return uid_;
+    }
+    if (conn_ != nullptr) {
+        const zeek::UID uid = conn_->GetUID();
+        if (static_cast<bool>(uid)) {
+            uid_ = uid.Base62("C");
+        }
+    }
+    return uid_;
+}
+
+void RawHttpTap::EmitRawBlockEvent(bool is_orig, uint64_t line_start, uint64_t line_end) {
+    if (zeek::event_registry == nullptr) {
+        return;
+    }
+    zeek::EventHandler* handler =
+        zeek::event_registry->Lookup("XbitsHttpStructured::xbits_http_raw_block");
+    if (handler == nullptr || !(*handler)) {
+        return;
+    }
+    const std::string uid = ResolveUid();
+    if (uid.empty()) {
+        return;
+    }
+    zeek::event_mgr.Enqueue(
+        zeek::EventHandlerPtr(handler),
+        zeek::make_intrusive<zeek::StringVal>(uid),
+        zeek::make_intrusive<zeek::BoolVal>(is_orig ? 1 : 0),
+        zeek::make_intrusive<zeek::CountVal>(line_start),
+        zeek::make_intrusive<zeek::CountVal>(line_end));
+}
+
 void RawHttpTap::HandleHeaderBlock(bool is_orig, const std::vector<uint8_t>& block) {
     if (block.empty()) {
         return;
@@ -613,6 +652,22 @@ void RawHttpTap::HandleHeaderBlock(bool is_orig, const std::vector<uint8_t>& blo
     // line), before parsing body framing for subsequent pipelined messages.
     std::string error;
     xbits::logging::writer::EmitRawPayload(block, &error);
+    // Account the real raw block lines for structured http.raw_ref.line_range:
+    // every physical line including folded continuations, credential headers,
+    // 1xx interim responses and the terminating blank line is one line.
+    uint64_t lines = 0;
+    for (uint8_t byte : block) {
+        if (byte == '\n') {
+            ++lines;
+        }
+    }
+    if (lines == 0) {
+        lines = 1;
+    }
+    const uint64_t line_start = raw_line_cursor_ + 1;
+    const uint64_t line_end = raw_line_cursor_ + lines;
+    raw_line_cursor_ = line_end;
+    EmitRawBlockEvent(is_orig, line_start, line_end);
 
     const ParsedHeaders parsed = ParseHeaderBlock(block);
     DirectionState& state = is_orig ? orig_ : resp_;

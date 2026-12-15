@@ -767,6 +767,10 @@ func (g *gateway) start(ctx context.Context) error {
 	g.startControlMetrics(runCtx)
 	g.startSourceStatusPolling(runCtx)
 
+	if err := validateSocketGroups(g.cfg.Bindings); err != nil {
+		g.stopWithCancel()
+		return err
+	}
 	for _, binding := range g.cfg.Bindings {
 		readyPath, err := ready.ReadyPath(g.cfg.ReadyRoot, binding.Engine, binding.InstanceID, binding.Stream)
 		if err != nil {
@@ -821,11 +825,35 @@ func validateSidebandSocketMode(path string) error {
 	return nil
 }
 
-func (g *gateway) startStreamBinding(ctx context.Context, binding routing.SourceBinding, readyPath string, now time.Time) error {
-	if err := os.MkdirAll(filepath.Dir(binding.SocketPath), 0o755); err != nil {
+func validateSocketGroups(bindings []routing.SourceBinding) error {
+	for _, binding := range bindings {
+		groupName, err := ingress.SocketGroupForBinding(binding.Engine, binding.Stream)
+		if err != nil {
+			return fmt.Errorf("binding %s: %w", binding.SourceID, err)
+		}
+		if _, err := ingress.ResolveSocketGroup(groupName); err != nil {
+			return fmt.Errorf("binding %s socket group %s: %w", binding.SourceID, groupName, err)
+		}
+	}
+	return nil
+}
+
+func ensureSocketDirectory(path string) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
 	}
-	listener, err := ingress.Listen(binding.SocketPath, 0o660)
+	return nil
+}
+
+func (g *gateway) startStreamBinding(ctx context.Context, binding routing.SourceBinding, readyPath string, now time.Time) error {
+	if err := ensureSocketDirectory(binding.SocketPath); err != nil {
+		return err
+	}
+	groupName, err := ingress.SocketGroupForBinding(binding.Engine, binding.Stream)
+	if err != nil {
+		return fmt.Errorf("socket group for %s: %w", binding.SocketPath, err)
+	}
+	listener, err := ingress.Listen(binding.SocketPath, 0o660, groupName)
 	if err != nil {
 		return fmt.Errorf("listen %s: %w", binding.SocketPath, err)
 	}
@@ -854,10 +882,14 @@ func (g *gateway) startStreamBinding(ctx context.Context, binding routing.Source
 }
 
 func (g *gateway) startDatagramBinding(ctx context.Context, binding routing.SourceBinding, readyPath string, now time.Time) error {
-	if err := os.MkdirAll(filepath.Dir(binding.SocketPath), 0o755); err != nil {
+	if err := ensureSocketDirectory(binding.SocketPath); err != nil {
 		return err
 	}
-	listener, err := ingress.ListenDatagram(binding.SocketPath, 0o660)
+	groupName, err := ingress.SocketGroupForBinding(binding.Engine, binding.Stream)
+	if err != nil {
+		return fmt.Errorf("socket group for %s: %w", binding.SocketPath, err)
+	}
+	listener, err := ingress.ListenDatagram(binding.SocketPath, 0o660, groupName)
 	if err != nil {
 		return fmt.Errorf("listen datagram %s: %w", binding.SocketPath, err)
 	}

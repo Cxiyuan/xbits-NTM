@@ -1,10 +1,10 @@
 {
   "schema": "xbits.zeek-site-inventory/v1",
-  "version": "0.7.0-batch1-review-r4-b1b7",
+  "version": "0.7.0-batch1-review-r5-b2b4b5b6",
   "zeek_version": "9.0.2",
   "stage": "final-image-baked",
   "delivery_eligible": true,
-  "note": "Final xbits-zeek:9.0.2 delivery tree; site scripts frozen in-repo under poc/zeek-site and SHA-locked by CI; raw HTTP bytes come from plugin TCP reassembly tap; default http meta log removed.",
+  "note": "Final xbits-zeek:9.0.2 delivery tree (B2/B4/B5/B6 round-2): site scripts frozen in-repo under poc/zeek-site and SHA-locked by CI; raw HTTP bytes and raw_ref.line_range come from plugin RawHttpTap raw wire blocks; http.auth.session_id is always null (no Cookie derivation); only valid Basic user:pass tokens contribute non-secret username; default http meta log removed.",
   "site_root": "/root/xbits-engines/zeek-9.0.2-site",
   "notice": {
     "intent": "unloaded",
@@ -95,7 +95,28 @@
         "not_observed"
       ],
       "uri_query_and_userinfo": "stripped; credential values never emitted",
-      "default_http_meta_log": "removed in base/protocols/http/main.zeek override (no Log::create_stream/Log::write for HTTP::LOG)"
+      "default_http_meta_log": "removed in base/protocols/http/main.zeek override (no Log::create_stream/Log::write for HTTP::LOG)",
+      "auth_username_policy": "valid non-secret Basic username only: Base64 must decode to syntactically valid user:pass with non-empty username; no-colon token, invalid Base64 and non-Basic schemes never write username; password/token/malformed whole token never retained",
+      "auth_session_id_policy": "always null: Cookie values are credentials and are never parsed, hashed or mapped into http.auth.session_id; no implicit non-secret session-header derivation",
+      "raw_ref_line_range_policy": "line_range=[start,end] is derived by Xbits::LogWriter RawHttpTap from the real emitted raw wire bytes for the transaction (request block + interim 1xx response blocks + final response block(s), counting every physical line including folded continuations, credential headers and terminating blank lines). Structured script must never infer it from parsed header counts.",
+      "raw_ref_line_range_source": "XbitsHttpStructured::xbits_http_raw_block event from RawHttpTap",
+      "examples": {
+        "event-zeek-http-structured.json": {
+          "notional": "valid Basic username, session_id null, merged request+response raw [1,11]"
+        },
+        "event-zeek-http-structured-folded.json": {
+          "notional": "folded continuation + credential header line accounting [1,12]"
+        },
+        "event-zeek-http-structured-1xx.json": {
+          "notional": "100 Continue interim block isolated from final response_headers, line_range includes interim [1,11]"
+        },
+        "event-zeek-http-structured-nocolon.json": {
+          "notional": "malformed no-colon Basic token -> username null, line_range [1,7]"
+        },
+        "event-zeek-http-structured-empty-block.json": {
+          "notional": "status+blank response with no headers, line_range [1,5]"
+        }
+      }
     },
     "raw": {
       "script": "site/xbits-http-raw.zeek",
@@ -135,7 +156,7 @@
     "share/zeek/base/protocols/ssl/main.zeek": "ebb96716574f362da9795514f46f3a4248370cdbfa84070a27f2cbd33fd750df",
     "site/local.zeek": "a7fa691d81fe6b59b3dcc8da592b3fe4418c6d06a5426c6abafe57f5741bfe43",
     "site/xbits-http-raw.zeek": "36182d60160935fd5af7612d50e62def15cbf6229a19dec3c49114e928767bef",
-    "site/xbits-http-structured.zeek": "29015b73dc6fcbb13b7f23ed7ce471f1c7db15040a115d3f74098a345268982b",
+    "site/xbits-http-structured.zeek": "7de3b5efaeacea6797059570bf788019f256bc0586e24bcdc9e8a783e94552c1",
     "site/xbits-weird-only.zeek": "f0b1160435ee923ef335f0d6c6d816c70bf389f38e72a1c07e8dea6c1c5c65cb"
   },
   "static_gate": {
@@ -192,5 +213,6 @@
     "share/zeek/base/protocols/smtp/entities.zeek",
     "share/zeek/base/protocols/smtp/main.zeek",
     "share/zeek/base/protocols/ssl/main.zeek"
-  ]
+  ],
+  "generated_at": "2026-12-15T15:52:49Z"
 }
