@@ -35,9 +35,10 @@ type Ready struct {
 }
 
 var (
-	readyInstancePattern  = regexp.MustCompile(`^[A-Za-z0-9._:/@+-]+$`)
-	readySocketPattern    = regexp.MustCompile(`^/run/xbits/sockets/[A-Za-z0-9._-]+\.sock$`)
-	readyTimestampPattern = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?Z$`)
+	readyInstancePattern   = regexp.MustCompile(`^[A-Za-z0-9._:/@+-]+$`)
+	readySocketPattern     = regexp.MustCompile(`^/run/xbits/sockets/[A-Za-z0-9._-]+\.sock$`)
+	readySocketNamePattern = regexp.MustCompile(`^[A-Za-z0-9._-]+\.sock$`)
+	readyTimestampPattern  = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?Z$`)
 )
 
 var readyAllowedStreams = map[string]map[string]struct{}{
@@ -50,6 +51,16 @@ var readyAllowedStreams = map[string]map[string]struct{}{
 // Validate checks the r3 xbits.socket_ready.v1 schema shape (fields, enums,
 // patterns and engine/stream combinations).
 func Validate(r Ready) error {
+	if err := validateFields(r); err != nil {
+		return err
+	}
+	if !readySocketPattern.MatchString(r.SocketPath) {
+		return fmt.Errorf("ready socket_path must match /run/xbits/sockets/<name>.sock: %q", r.SocketPath)
+	}
+	return nil
+}
+
+func validateFields(r Ready) error {
 	if r.V != SchemaV1 {
 		return fmt.Errorf("ready v must be %s", SchemaV1)
 	}
@@ -63,8 +74,8 @@ func Validate(r Ready) error {
 	if len(r.InstanceID) < 1 || len(r.InstanceID) > 128 || !readyInstancePattern.MatchString(r.InstanceID) {
 		return fmt.Errorf("ready instance_id invalid: %q", r.InstanceID)
 	}
-	if !readySocketPattern.MatchString(r.SocketPath) {
-		return fmt.Errorf("ready socket_path must match /run/xbits/sockets/<name>.sock: %q", r.SocketPath)
+	if r.SocketPath == "" {
+		return errors.New("ready socket_path is required")
 	}
 	if r.SocketInode < 1 {
 		return errors.New("ready socket_inode must be >= 1")
@@ -77,6 +88,31 @@ func Validate(r Ready) error {
 	}
 	if _, err := time.Parse(time.RFC3339Nano, r.ReadyAt); err != nil {
 		return fmt.Errorf("ready ready_at invalid: %q", r.ReadyAt)
+	}
+	return nil
+}
+
+func validateForRoot(root string, r Ready) error {
+	if err := validateFields(r); err != nil {
+		return err
+	}
+	if readySocketPattern.MatchString(r.SocketPath) {
+		return nil
+	}
+	base, err := filepath.Abs(filepath.Join(root, "sockets"))
+	if err != nil {
+		return err
+	}
+	clean, err := filepath.Abs(filepath.Clean(r.SocketPath))
+	if err != nil {
+		return err
+	}
+	rel, err := filepath.Rel(base, clean)
+	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) || filepath.Dir(clean) != base {
+		return fmt.Errorf("ready socket_path %q is neither /run/xbits/sockets/<name>.sock nor under %s", r.SocketPath, base)
+	}
+	if !readySocketNamePattern.MatchString(filepath.Base(clean)) {
+		return fmt.Errorf("ready socket name invalid: %q", filepath.Base(clean))
 	}
 	return nil
 }
@@ -138,7 +174,7 @@ func Write(root, path string, r Ready) error {
 	if err := pathUnderReadyRoot(root, path); err != nil {
 		return err
 	}
-	if err := Validate(r); err != nil {
+	if err := validateForRoot(root, r); err != nil {
 		return err
 	}
 	directory := filepath.Dir(path)
@@ -182,8 +218,14 @@ func Write(root, path string, r Ready) error {
 	return nil
 }
 
-// Read loads a ready file, rejecting unknown fields.
+// Read loads a ready file, rejecting unknown fields. For files under a
+// <root>/ready directory it accepts both the frozen /run/xbits/sockets path
+// pattern and a socket under that root's sockets directory.
 func Read(path string) (*Ready, error) {
+	readyDir := filepath.Dir(path)
+	if filepath.Base(readyDir) == "ready" {
+		return readForRoot(filepath.Dir(readyDir), path)
+	}
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return nil, err
@@ -195,6 +237,23 @@ func Read(path string) (*Ready, error) {
 		return nil, err
 	}
 	if err := Validate(ready); err != nil {
+		return nil, err
+	}
+	return &ready, nil
+}
+
+func readForRoot(root, path string) (*Ready, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	var ready Ready
+	decoder := json.NewDecoder(strings.NewReader(string(data)))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&ready); err != nil {
+		return nil, err
+	}
+	if err := validateForRoot(root, ready); err != nil {
 		return nil, err
 	}
 	return &ready, nil
@@ -270,6 +329,36 @@ func WriteAfterListen(root string, listener *net.UnixListener, socketPath, engin
 	if err := VerifyListeningListener(listener); err != nil {
 		return nil, "", err
 	}
+	return writeReadyAfterVerifiedSocket(root, socketPath, engine, instanceID, stream, pid, now)
+}
+
+// WriteAfterListenConn is the same readiness gate for a bound Unix datagram
+// socket (SO_ACCEPTCONN reported by the kernel for the bound listening socket).
+func WriteAfterListenConn(root string, conn *net.UnixConn, socketPath, engine, instanceID, stream string, pid int, now time.Time) (*Ready, string, error) {
+	if conn == nil {
+		return nil, "", errors.New("nil listener connection")
+	}
+	ok, err := IsAcceptConn(conn)
+	if err != nil {
+		return nil, "", err
+	}
+	if !ok {
+		return nil, "", errors.New("socket SO_ACCEPTCONN is not 1")
+	}
+	return writeReadyAfterVerifiedSocket(root, socketPath, engine, instanceID, stream, pid, now)
+}
+
+// WriteAfterBindStats writes the ready marker for a bound AF_UNIX datagram
+// socket (unix_dgram has no listen()/SO_ACCEPTCONN phase; bind + stat is the
+// transport readiness gate). It still never connects to the data socket.
+func WriteAfterBindStats(root string, conn *net.UnixConn, socketPath, engine, instanceID, stream string, pid int, now time.Time) (*Ready, string, error) {
+	if conn == nil {
+		return nil, "", errors.New("nil datagram socket")
+	}
+	return writeReadyAfterVerifiedSocket(root, socketPath, engine, instanceID, stream, pid, now)
+}
+
+func writeReadyAfterVerifiedSocket(root, socketPath, engine, instanceID, stream string, pid int, now time.Time) (*Ready, string, error) {
 	inode, err := SocketInode(socketPath)
 	if err != nil {
 		return nil, "", err
@@ -304,7 +393,7 @@ func CleanupStale(root, readyPath string, pidAlive func(int) bool, statSocket fu
 	if err := pathUnderReadyRoot(root, readyPath); err != nil {
 		return false, err
 	}
-	ready, err := Read(readyPath)
+	ready, err := readForRoot(root, readyPath)
 	if err != nil {
 		// Not confirmed stale: leave unparseable files alone.
 		return false, nil
@@ -333,7 +422,7 @@ func Healthcheck(root, readyPath string, pidAlive func(int) bool, statSocket fun
 	if err := pathUnderReadyRoot(root, readyPath); err != nil {
 		return err
 	}
-	ready, err := Read(readyPath)
+	ready, err := readForRoot(root, readyPath)
 	if err != nil {
 		return err
 	}

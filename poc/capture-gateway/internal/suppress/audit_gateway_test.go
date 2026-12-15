@@ -1,0 +1,196 @@
+package suppress
+
+import (
+	"context"
+	"encoding/binary"
+	"encoding/json"
+	"errors"
+	"io"
+	"net"
+	"path/filepath"
+	"testing"
+	"time"
+)
+
+func sampleGatewayAuditEvent(id string) AuditEvent {
+	return AuditEvent{
+		Schema:        suppressAuditSchema,
+		AuditID:       id,
+		Action:        "applied",
+		Event:         "applied",
+		RequestID:     "11111111-1111-4111-8111-111111111111",
+		SuppressionID: "22222222-2222-4222-8222-222222222222",
+		Epoch:         7,
+		Seq:           101,
+		Outcome:       "applied",
+		OutcomeCode:   "S1_APPLIED",
+		AuditReceipt:  "audit:test:0001",
+		At:            "2026-12-14T10:00:00Z",
+		Timestamp:     "2026-12-14T10:00:00Z",
+	}
+}
+
+func readAuditFrame(conn net.Conn) ([]byte, error) {
+	var header [4]byte
+	if _, err := io.ReadFull(conn, header[:]); err != nil {
+		return nil, err
+	}
+	length := binary.BigEndian.Uint32(header[:])
+	if length == 0 || length > 8388608 {
+		return nil, errors.New("invalid audit frame length")
+	}
+	payload := make([]byte, length)
+	if _, err := io.ReadFull(conn, payload); err != nil {
+		return nil, err
+	}
+	return payload, nil
+}
+
+func TestGatewayAuditSinkPublishesRawFramedJSON(t *testing.T) {
+	socketPath := filepath.Join(t.TempDir(), "recorder-suppress_audit.sock")
+	listener, err := net.Listen("unix", socketPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = listener.Close() }()
+	received := make(chan []byte, 1)
+	go func() {
+		conn, acceptErr := listener.Accept()
+		if acceptErr != nil {
+			return
+		}
+		defer func() { _ = conn.Close() }()
+		payload, readErr := readAuditFrame(conn)
+		if readErr == nil {
+			received <- payload
+		}
+	}()
+	sink, err := NewGatewayAuditSink(socketPath, 8)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = sink.Close() }()
+	event := sampleGatewayAuditEvent("audit-1")
+	if err := sink.Publish(context.Background(), event); err != nil {
+		t.Fatalf("publish: %v", err)
+	}
+	select {
+	case payload := <-received:
+		want, _ := json.Marshal(event)
+		if string(payload) != string(want) {
+			t.Fatalf("audit payload was rewritten: got %s want %s", payload, want)
+		}
+		var decoded AuditEvent
+		if err := json.Unmarshal(payload, &decoded); err != nil {
+			t.Fatal(err)
+		}
+		if decoded.Schema != "xbits.suppress_audit.v1" || decoded.AuditID != "audit-1" {
+			t.Fatalf("decoded audit mismatch: %+v", decoded)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("gateway did not receive framed audit record")
+	}
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		stats := sink.Stats()
+		if stats.Published == 1 && stats.Depth == 0 {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatalf("sink stats did not record publish: %+v", sink.Stats())
+}
+
+func TestGatewayAuditSinkRejectsInvalidSchema(t *testing.T) {
+	sink, err := NewGatewayAuditSink(filepath.Join(t.TempDir(), "missing.sock"), 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = sink.Close() }()
+	for _, schema := range []string{"", "xbits.suppress_audit.v2", "xbits.other.v1"} {
+		event := sampleGatewayAuditEvent("audit-invalid")
+		event.Schema = schema
+		if err := sink.Publish(context.Background(), event); err == nil {
+			t.Fatalf("schema %q must be rejected", schema)
+		}
+	}
+	if sink.Len() != 0 {
+		t.Fatalf("invalid schema events must not be queued: depth=%d", sink.Len())
+	}
+}
+
+func TestGatewayAuditSinkQueueFullAndDisconnectedNeverBlock(t *testing.T) {
+	sink, err := NewGatewayAuditSink(filepath.Join(t.TempDir(), "absent.sock"), 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = sink.Close() }()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		if err := sink.Publish(context.Background(), sampleGatewayAuditEvent("audit-1")); err != nil {
+			t.Errorf("publish 1: %v", err)
+		}
+		if err := sink.Publish(context.Background(), sampleGatewayAuditEvent("audit-2")); err != nil {
+			t.Errorf("publish 2: %v", err)
+		}
+		err := sink.Publish(context.Background(), sampleGatewayAuditEvent("audit-3"))
+		if !errors.Is(err, ErrAuditQueueFull) {
+			t.Errorf("publish 3 = %v want ErrAuditQueueFull", err)
+		}
+	}()
+	select {
+	case <-done:
+	case <-time.After(500 * time.Millisecond):
+		t.Fatal("Publish blocked on full/disconnected gateway queue")
+	}
+	stats := sink.Stats()
+	if stats.Depth != 2 || stats.Dropped != 1 || stats.Capacity != 2 || stats.LastError == "" {
+		t.Fatalf("unexpected full queue stats: %+v", stats)
+	}
+}
+
+func TestGatewayAuditSinkReconnectsAndDrainsQueue(t *testing.T) {
+	socketPath := filepath.Join(t.TempDir(), "recorder-suppress_audit.sock")
+	sink, err := NewGatewayAuditSink(socketPath, 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = sink.Close() }()
+	if err := sink.Publish(context.Background(), sampleGatewayAuditEvent("audit-queued")); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(150 * time.Millisecond)
+	if sink.Stats().Published != 0 || sink.Len() != 1 {
+		t.Fatalf("event should remain queued while gateway is absent: %+v", sink.Stats())
+	}
+	listener, err := net.Listen("unix", socketPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = listener.Close() }()
+	received := make(chan string, 1)
+	go func() {
+		conn, acceptErr := listener.Accept()
+		if acceptErr != nil {
+			return
+		}
+		defer func() { _ = conn.Close() }()
+		payload, readErr := readAuditFrame(conn)
+		if readErr != nil {
+			return
+		}
+		var decoded AuditEvent
+		if json.Unmarshal(payload, &decoded) == nil {
+			received <- decoded.AuditID
+		}
+	}()
+	select {
+	case id := <-received:
+		if id != "audit-queued" {
+			t.Fatalf("received audit id=%q", id)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("GatewayAuditSink did not reconnect and drain queued event")
+	}
+}

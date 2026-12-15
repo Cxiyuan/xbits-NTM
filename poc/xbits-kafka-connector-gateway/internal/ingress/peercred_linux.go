@@ -53,6 +53,55 @@ func GetPeerCredentials(conn net.Conn) (PeerCredentials, error) {
 	return PeerCredentials{PID: cred.Pid, UID: cred.Uid, GID: cred.Gid}, nil
 }
 
+// EnablePassCred enables SCM_CREDENTIALS delivery on a bound unix_dgram
+// socket so each datagram can be authenticated against its sending UID.
+func EnablePassCred(conn *net.UnixConn) error {
+	rawConn, err := conn.SyscallConn()
+	if err != nil {
+		return err
+	}
+	var sockErr error
+	if err := rawConn.Control(func(fd uintptr) {
+		sockErr = syscall.SetsockoptInt(int(fd), syscall.SOL_SOCKET, syscall.SO_PASSCRED, 1)
+	}); err != nil {
+		return err
+	}
+	return sockErr
+}
+
+// ReadDatagramWithCredentials reads one datagram and its SCM_CREDENTIALS.
+// truncated is true when the datagram did not fit in buf (MSG_TRUNC).
+func ReadDatagramWithCredentials(conn *net.UnixConn, buf []byte) (n int, truncated bool, credentials PeerCredentials, err error) {
+	oob := make([]byte, 128)
+	n, oobn, flags, _, err := conn.ReadMsgUnix(buf, oob)
+	if err != nil {
+		return 0, false, PeerCredentials{}, err
+	}
+	if flags&syscall.MSG_TRUNC != 0 {
+		return n, true, PeerCredentials{}, nil
+	}
+	if oobn == 0 {
+		return 0, false, PeerCredentials{}, &AuthError{Detail: "datagram has no SCM_CREDENTIALS"}
+	}
+	messages, err := syscall.ParseSocketControlMessage(oob[:oobn])
+	if err != nil {
+		return 0, false, PeerCredentials{}, err
+	}
+	for _, message := range messages {
+		if message.Header.Level != syscall.SOL_SOCKET || message.Header.Type != syscall.SCM_CREDENTIALS {
+			continue
+		}
+		if len(message.Data) < 12 {
+			return 0, false, PeerCredentials{}, &AuthError{Detail: "short SCM_CREDENTIALS control message"}
+		}
+		pid := int32(uint32(message.Data[0]) | uint32(message.Data[1])<<8 | uint32(message.Data[2])<<16 | uint32(message.Data[3])<<24)
+		uid := uint32(message.Data[4]) | uint32(message.Data[5])<<8 | uint32(message.Data[6])<<16 | uint32(message.Data[7])<<24
+		gid := uint32(message.Data[8]) | uint32(message.Data[9])<<8 | uint32(message.Data[10])<<16 | uint32(message.Data[11])<<24
+		return n, false, PeerCredentials{PID: pid, UID: uid, GID: gid}, nil
+	}
+	return 0, false, PeerCredentials{}, &AuthError{Detail: "datagram has no SCM_CREDENTIALS"}
+}
+
 // AuthenticatePeer enforces exact SO_PEERCRED UID equality; no wildcard UID
 // and no shared gateway UID are accepted.
 func AuthenticatePeer(conn net.Conn, expectedUID uint32) (PeerCredentials, error) {

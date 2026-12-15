@@ -89,6 +89,7 @@
     "clock_skew_seconds": 5,
     "initial_epoch": 1,
     "audit_queue_capacity": 1024,
+    "gateway_socket": "/run/xbits/sockets/recorder-rec-01-suppress_audit.sock",
     "local_override_file": "/run/xbits-ntm/capture-all.override",
     "local_override_heartbeat_seconds": 0,
     "keys": []

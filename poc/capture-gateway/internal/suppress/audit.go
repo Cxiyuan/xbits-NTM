@@ -13,9 +13,9 @@ var ErrAuditQueueFull = errors.New("suppress audit queue full")
 
 // AuditSink is the async suppress_audit uplink boundary. r3 routes these
 // records via the Kafka connector gateway engine=recorder stream=suppress_audit
-// to xbits.control; until that gateway path is merged here, implementations are
-// in-memory only and never write local files. TODO(kafka-gateway): wire this
-// interface to the gateway xbits.control producer when merged.
+// to xbits.control. GatewayAuditSink streams raw records to the gateway with
+// length_prefix_u32be framing; MemoryAuditQueue is the no-gateway fallback.
+// Neither implementation ever writes local files.
 type AuditSink interface {
 	Publish(ctx context.Context, event AuditEvent) error
 }

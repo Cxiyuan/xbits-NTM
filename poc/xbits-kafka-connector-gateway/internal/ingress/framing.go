@@ -1,9 +1,9 @@
-// Package ingress implements the r3 draft Unix-socket ingress for
+// Package ingress implements the r3 Unix-socket ingress for
 // xbits-kafka-connector-gateway: SO_PEERCRED exact UID check, raw payload
 // framing (newline, length_prefix_u32be, datagram) and source-binding lookup.
-// r3 has no xbits.ingress.v1/xbits.ingress.meta.v1 JSON wrapper: writers send
-// raw framed payload bytes only and engine/stream/encoding/schema/instance
-// metadata comes exclusively from the protected source binding.
+// There is no ingress JSON wrapper: writers send raw framed payload bytes only
+// and engine/stream/encoding/schema/instance metadata comes exclusively from
+// the protected source binding.
 package ingress
 
 import (

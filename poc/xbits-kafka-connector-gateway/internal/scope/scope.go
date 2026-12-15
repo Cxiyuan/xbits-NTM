@@ -232,9 +232,11 @@ func (m *Manager) OpenScope(key ScopeKey, newEpoch int64, now time.Time) (ScopeO
 
 	if cp, err := LoadCheckpoint(path); err == nil {
 		if cp.Engine != key.Engine || cp.InstanceID != key.InstanceID || cp.Stream != key.Stream {
-			// A mismatched checkpoint is corrupt for this scope.
+			// A mismatched checkpoint is corrupt for this scope; never reuse
+			// its epoch.
 			m.checkpointLossTotal++
-			if err := m.openNewEpochLocked(state, newEpoch, now); err != nil {
+			replacementEpoch := nextEpochAfter(newEpoch, cp.Epoch)
+			if err := m.openNewEpochLocked(state, replacementEpoch, now); err != nil {
 				return ScopeOpenResult{}, err
 			}
 			return ScopeOpenResult{Epoch: state.epoch, LastSeq: state.lastSeq, OpenedNewEpoch: true, CheckpointLoss: true}, nil
@@ -242,12 +244,41 @@ func (m *Manager) OpenScope(key ScopeKey, newEpoch int64, now time.Time) (ScopeO
 		state.epoch = cp.Epoch
 		state.lastSeq = cp.LastSeq
 		return ScopeOpenResult{Epoch: state.epoch, LastSeq: state.lastSeq, Resumed: true}, nil
+	} else {
+		// Corrupt/unreadable checkpoint: if it still exposes an epoch, advance
+		// past it so the replacement epoch is never reused.
+		observedEpoch := observedCorruptEpoch(path)
+		newEpoch = nextEpochAfter(newEpoch, observedEpoch)
 	}
 	m.checkpointLossTotal++
 	if err := m.openNewEpochLocked(state, newEpoch, now); err != nil {
 		return ScopeOpenResult{}, err
 	}
 	return ScopeOpenResult{Epoch: state.epoch, LastSeq: state.lastSeq, OpenedNewEpoch: true, CheckpointLoss: true}, nil
+}
+
+func nextEpochAfter(configured, observed int64) int64 {
+	if observed >= configured {
+		return observed + 1
+	}
+	return configured
+}
+
+func observedCorruptEpoch(path string) int64 {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return 0
+	}
+	var raw struct {
+		Epoch int64 `json:"epoch"`
+	}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return 0
+	}
+	if raw.Epoch < 1 {
+		return 0
+	}
+	return raw.Epoch
 }
 
 // openNewEpochLocked must be called with m.mu held, but SaveCheckpoint does
@@ -296,6 +327,9 @@ func (m *Manager) OpenNewEpoch(key ScopeKey, epoch int64, now time.Time) error {
 	}
 	if state.active {
 		return ErrBusy
+	}
+	if state.epoch >= epoch {
+		return fmt.Errorf("new epoch %d must be greater than current epoch %d", epoch, state.epoch)
 	}
 	return m.openNewEpochLocked(state, epoch, now)
 }

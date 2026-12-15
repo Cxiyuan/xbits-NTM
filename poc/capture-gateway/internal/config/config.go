@@ -130,6 +130,7 @@ type SuppressionConfig struct {
 	ClockSkewSeconds              int                    `json:"clock_skew_seconds"`
 	InitialEpoch                  int64                  `json:"initial_epoch"`
 	AuditQueueCapacity            int                    `json:"audit_queue_capacity"`
+	GatewaySocket                 string                 `json:"gateway_socket,omitempty"`
 	LocalOverrideFile             string                 `json:"local_override_file,omitempty"`
 	LocalOverrideHeartbeatSeconds int                    `json:"local_override_heartbeat_seconds,omitempty"`
 	Keys                          []SuppressionKeyConfig `json:"keys"`
@@ -692,6 +693,9 @@ func (c SuppressionConfig) validate() []error {
 	}
 	if c.AuditQueueCapacity < 1 {
 		problems = append(problems, errors.New("suppression.audit_queue_capacity must be >= 1"))
+	}
+	if c.GatewaySocket != "" && len(c.GatewaySocket) > 107 {
+		problems = append(problems, errors.New("suppression.gateway_socket exceeds AF_UNIX path length"))
 	}
 	if c.LocalOverrideHeartbeatSeconds < 0 {
 		problems = append(problems, errors.New("suppression.local_override_heartbeat_seconds must be >= 0"))
