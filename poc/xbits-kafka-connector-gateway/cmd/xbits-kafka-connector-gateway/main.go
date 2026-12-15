@@ -39,6 +39,7 @@ import (
 	"github.com/Cxiyuan/xbits-NTM/poc/xbits-kafka-connector-gateway/internal/routing"
 	"github.com/Cxiyuan/xbits-NTM/poc/xbits-kafka-connector-gateway/internal/scope"
 	"github.com/Cxiyuan/xbits-NTM/poc/xbits-kafka-connector-gateway/internal/sideband"
+	"github.com/Cxiyuan/xbits-NTM/poc/xbits-kafka-connector-gateway/internal/sourcestatus"
 )
 
 var (
@@ -64,6 +65,8 @@ type Config struct {
 	SocketDir               string                  `json:"socket_dir"`
 	ReadyRoot               string                  `json:"ready_root"`
 	CheckpointRoot          string                  `json:"checkpoint_root"`
+	StatusDir               string                  `json:"status_dir,omitempty"`
+	SuricataEVETypes        []string                `json:"suricata_eve_types,omitempty"`
 	RequireTmpfs            bool                    `json:"require_tmpfs"`
 	InitialEpoch            int64                   `json:"initial_epoch"`
 	SidebandSocket          string                  `json:"sideband_socket"`
@@ -86,6 +89,8 @@ func DefaultConfig() Config {
 		SocketDir:               "/run/xbits/sockets",
 		ReadyRoot:               "/run/xbits",
 		CheckpointRoot:          "/run/xbits",
+		StatusDir:               "/run/xbits/status",
+		SuricataEVETypes:        append([]string(nil), routing.SuricataEVENonAlertTypes...),
 		RequireTmpfs:            true,
 		InitialEpoch:            1,
 		SidebandSocket:          "/run/xbits/sideband/capture-attest.sock",
@@ -112,8 +117,10 @@ func loadConfig(path string) (Config, error) {
 	return cfg, nil
 }
 
-// Validate checks config invariants before any socket is bound.
-func (c Config) Validate() error {
+// Validate checks config invariants before any socket is bound. It uses a
+// pointer receiver so defaults applied during validation are visible to the
+// caller (config load + --check-config + newGateway share one semantics).
+func (c *Config) Validate() error {
 	if c.SchemaVersion != 1 {
 		return fmt.Errorf("unsupported schema_version %d", c.SchemaVersion)
 	}
@@ -122,6 +129,9 @@ func (c Config) Validate() error {
 	}
 	if c.SocketDir == "" || c.ReadyRoot == "" || c.CheckpointRoot == "" {
 		return errors.New("socket_dir, ready_root and checkpoint_root are required")
+	}
+	if c.StatusDir == "" {
+		c.StatusDir = "/run/xbits/status"
 	}
 	if c.InitialEpoch < 1 {
 		return errors.New("initial_epoch must be >= 1")
@@ -148,6 +158,26 @@ func (c Config) Validate() error {
 	if c.ControlMetricIntervalMS < 0 {
 		return errors.New("control_metric_interval_ms must be >= 0")
 	}
+	if c.SidebandSocket == "" {
+		return errors.New("sideband_socket is required")
+	}
+	if filepath.Base(c.SidebandSocket) != "capture-attest.sock" {
+		return fmt.Errorf("sideband_socket must be .../sideband/capture-attest.sock: %q", c.SidebandSocket)
+	}
+	if c.ReadyRoot == "/run/xbits" && c.SidebandSocket != "/run/xbits/sideband/capture-attest.sock" {
+		return fmt.Errorf("sideband_socket must be /run/xbits/sideband/capture-attest.sock: %q", c.SidebandSocket)
+	}
+	if c.SidebandUID == 0 {
+		return errors.New("sideband_uid must be a dedicated non-zero UID")
+	}
+	if c.SuricataEVETypes == nil {
+		c.SuricataEVETypes = append([]string(nil), routing.SuricataEVENonAlertTypes...)
+	} else if err := routing.ValidateSuricataEVETypes(c.SuricataEVETypes); err != nil {
+		return fmt.Errorf("suricata_eve_types startup drift guard failed: %w", err)
+	}
+	if len(c.Kafka.Brokers) == 0 {
+		return errors.New("kafka.brokers must be non-empty (no NullProducer in production)")
+	}
 	if err := c.Kafka.Validate(); err != nil {
 		return err
 	}
@@ -157,8 +187,11 @@ func (c Config) Validate() error {
 	if _, err := queue.NewManager(c.QueueLimits); err != nil {
 		return err
 	}
+	// The sideband peer UID is a pre-registered recorder binding, unique from
+	// every source binding UID.
 	seenScopes := map[scope.ScopeKey]string{}
 	seenSockets := map[string]struct{}{}
+	seenUIDs := map[uint32]string{c.SidebandUID: "sideband"}
 	for _, binding := range c.Bindings {
 		if err := routing.ValidateBinding(binding, routing.DefaultRoutes()); err != nil {
 			return fmt.Errorf("binding %s: %w", binding.SourceID, err)
@@ -169,10 +202,21 @@ func (c Config) Validate() error {
 		if !pathWithin(c.SocketDir, binding.SocketPath) {
 			return fmt.Errorf("binding %s socket_path %s is outside socket_dir %s", binding.SourceID, binding.SocketPath, c.SocketDir)
 		}
+		wantName := fmt.Sprintf("%s-%s-%s.sock", binding.Engine, binding.InstanceID, binding.Stream)
+		if filepath.Base(binding.SocketPath) != wantName {
+			return fmt.Errorf("binding %s socket_path must match <engine>-<instance_id>-<stream>.sock (%s): %q", binding.SourceID, wantName, binding.SocketPath)
+		}
 		if _, exists := seenSockets[binding.SocketPath]; exists {
 			return fmt.Errorf("duplicate socket_path %s", binding.SocketPath)
 		}
 		seenSockets[binding.SocketPath] = struct{}{}
+		if existing, exists := seenUIDs[binding.PeerUID]; exists {
+			return fmt.Errorf("peer_uid %d shared by %s and binding %s", binding.PeerUID, existing, binding.SourceID)
+		}
+		seenUIDs[binding.PeerUID] = binding.SourceID
+		if binding.Engine == "recorder" && binding.Stream == "suppress_audit" && binding.InstanceID != c.RecorderInstanceID {
+			return fmt.Errorf("recorder binding instance_id %q must match recorder_instance_id %q", binding.InstanceID, c.RecorderInstanceID)
+		}
 		key := scope.ScopeKey{
 			ProbeID: binding.ProbeID, Iface: binding.Iface, Engine: binding.Engine,
 			InstanceID: binding.InstanceID, Stream: binding.Stream,
@@ -202,11 +246,81 @@ func pathWithin(parent, child string) bool {
 }
 
 type gatewayMetrics struct {
-	rejectedTotal      atomic.Int64
-	checkpointFailures atomic.Int64
-	authFailures       atomic.Int64
-	deliveryFailures   atomic.Int64
-	busyRejections     atomic.Int64
+	mu                       sync.Mutex
+	rejectedByReason         map[string]int64
+	checkpointFailures       atomic.Int64
+	authFailures             atomic.Int64
+	busyRejections           atomic.Int64
+	deliveryFailuresTotal    atomic.Int64
+	deliveryFailuresByLane   map[string]int64
+	admittedByLane           map[string]int64
+	deliveredByLane          map[string]int64
+	auditAcceptedTotal       int64
+	auditRejectedTotal       int64
+	auditAckedFalseTotal     int64
+	controlMetricRejected    int64
+	controlMetricEnqueued    int64
+	readyHealthcheckFailures int64
+	sourceStatusPolls        int64
+	sourceStatusErrors       int64
+}
+
+func newGatewayMetrics() *gatewayMetrics {
+	return &gatewayMetrics{
+		rejectedByReason:       map[string]int64{},
+		deliveryFailuresByLane: map[string]int64{},
+		admittedByLane:         map[string]int64{},
+		deliveredByLane:        map[string]int64{},
+	}
+}
+
+func (m *gatewayMetrics) recordRejected(reason string) {
+	if reason == "" {
+		reason = "unknown"
+	}
+	m.mu.Lock()
+	m.rejectedByReason[reason]++
+	m.mu.Unlock()
+}
+
+func (m *gatewayMetrics) recordAdmitted(lane string) {
+	m.mu.Lock()
+	m.admittedByLane[lane]++
+	m.mu.Unlock()
+}
+
+func (m *gatewayMetrics) recordDelivered(lane string) {
+	m.mu.Lock()
+	m.deliveredByLane[lane]++
+	m.mu.Unlock()
+}
+
+func (m *gatewayMetrics) recordDeliveryFailure(lane string) {
+	m.deliveryFailuresTotal.Add(1)
+	m.mu.Lock()
+	m.deliveryFailuresByLane[lane]++
+	m.mu.Unlock()
+}
+
+func (m *gatewayMetrics) recordAuditAccepted() {
+	m.mu.Lock()
+	m.auditAcceptedTotal++
+	m.mu.Unlock()
+}
+
+func (m *gatewayMetrics) recordAuditRejected() {
+	m.mu.Lock()
+	m.auditRejectedTotal++
+	m.auditAckedFalseTotal++
+	m.mu.Unlock()
+}
+
+func (m *gatewayMetrics) snapshotMap(source map[string]int64) map[string]int64 {
+	out := make(map[string]int64, len(source))
+	for key, value := range source {
+		out[key] = value
+	}
+	return out
 }
 
 type gateway struct {
@@ -225,27 +339,39 @@ type gateway struct {
 	readyFiles     []string
 	controlBinding *routing.SourceBinding
 
+	auditMu     sync.Mutex
+	auditEvents []map[string]any
+
+	shimMu         sync.Mutex
+	lastFrame      map[string]time.Time
+	activeConns    map[string]int
+	sourceStatus   map[string]sourcestatus.Status
+	sourcePrev     map[string]*sourcestatus.Status
+	sourceDeltas   map[string]map[string]sourcestatus.StatusDelta
+	sourceErrors   map[string]string
+	sourceLastPoll map[string]time.Time
+
+	readyHealthcheckInterval time.Duration
+	sourceStatusInterval     time.Duration
+
 	cancel  context.CancelFunc
 	wg      sync.WaitGroup
 	mu      sync.Mutex
 	stopped bool
 }
 
+// newProducer is injectable in package tests; production always builds the
+// real franz-go KafkaProducer (NullProducer is test-injection only).
+var newProducer = func(cfg producer.Config) (producer.Producer, error) {
+	return producer.NewKafkaProducer(cfg)
+}
+
 func newGateway(cfg Config) (*gateway, error) {
 	if err := cfg.Validate(); err != nil {
 		return nil, err
 	}
-	if cfg.RecorderInstanceID == "" {
-		cfg.RecorderInstanceID = defaultRecorderInstanceID
-	}
-	if cfg.GatewayInstanceID == "" {
-		cfg.GatewayInstanceID = defaultGatewayInstanceID
-	}
 	if cfg.GatewayCapturePointID == "" && len(cfg.Bindings) > 0 {
 		cfg.GatewayCapturePointID = cfg.Bindings[0].CapturePointID
-	}
-	if cfg.ControlMetricIntervalMS == 0 {
-		cfg.ControlMetricIntervalMS = defaultControlMetricMS
 	}
 	cfg.Kafka = cfg.Kafka.Normalize()
 	routingTable := routing.NewTable()
@@ -271,49 +397,138 @@ func newGateway(cfg Config) (*gateway, error) {
 	if err != nil {
 		return nil, err
 	}
-	var outbound producer.Producer
-	if len(cfg.Kafka.Brokers) > 0 {
-		outbound, err = producer.NewKafkaProducer(cfg.Kafka)
-		if err != nil {
-			return nil, err
-		}
-	} else {
-		outbound = producer.NewNullProducer()
+	outbound, err := newProducer(cfg.Kafka)
+	if err != nil {
+		return nil, fmt.Errorf("initialize kafka producer: %w", err)
 	}
 	gw := &gateway{
-		cfg:      cfg,
-		routing:  routingTable,
-		queues:   queues,
-		scopes:   scopes,
-		sideband: sidebandClient,
-		pairer:   pairer,
-		producer: outbound,
-		metrics:  &gatewayMetrics{},
+		cfg:                      cfg,
+		routing:                  routingTable,
+		queues:                   queues,
+		scopes:                   scopes,
+		sideband:                 sidebandClient,
+		pairer:                   pairer,
+		producer:                 outbound,
+		metrics:                  newGatewayMetrics(),
+		lastFrame:                map[string]time.Time{},
+		activeConns:              map[string]int{},
+		sourceStatus:             map[string]sourcestatus.Status{},
+		sourcePrev:               map[string]*sourcestatus.Status{},
+		sourceDeltas:             map[string]map[string]sourcestatus.StatusDelta{},
+		sourceErrors:             map[string]string{},
+		sourceLastPoll:           map[string]time.Time{},
+		readyHealthcheckInterval: time.Second,
+		sourceStatusInterval:     time.Second,
 	}
 	pairer.SetOnAudit(func(audit sideband.AttestAudit) {
-		slog.Warn("capture attestation audit",
-			"counter", audit.Counter, "outcome", audit.OutcomeCode,
-			"transport_connection_id", audit.TransportConnectionID,
-			"correlation_id", audit.CorrelationID, "peer_uid", audit.PeerUID,
-			"binding", audit.Binding, "detail", audit.Detail, "audit_receipt", audit.AuditReceipt)
+		gw.recordAuditEvent("capture_attest_audit", map[string]any{
+			"audit": audit,
+		})
 	})
 	return gw, nil
+}
+
+func (g *gateway) recordAuditEvent(event string, fields map[string]any) {
+	record := map[string]any{
+		"schema": "xbits.gateway.audit.v1",
+		"event":  event,
+		"at":     time.Now().UTC().Format("2006-01-02T15:04:05.000000Z"),
+	}
+	for key, value := range fields {
+		record[key] = value
+	}
+	g.auditMu.Lock()
+	if len(g.auditEvents) >= 256 {
+		copy(g.auditEvents, g.auditEvents[1:])
+		g.auditEvents = g.auditEvents[:len(g.auditEvents)-1]
+	}
+	g.auditEvents = append(g.auditEvents, record)
+	g.auditMu.Unlock()
+}
+
+func (g *gateway) drainScopeEvents() []scope.CheckpointEvent {
+	events := g.scopes.DrainEvents()
+	for _, event := range events {
+		g.recordAuditEvent(event.Event, map[string]any{
+			"engine": event.Engine, "instance_id": event.InstanceID, "stream": event.Stream,
+			"epoch": event.Epoch, "last_seq": event.LastSeq, "prior_epoch": event.PriorEpoch,
+			"prior_seq": event.PriorSeq, "detail": event.Detail,
+		})
+	}
+	return events
+}
+
+func (g *gateway) recentAuditEvents(limit int) []map[string]any {
+	g.auditMu.Lock()
+	defer g.auditMu.Unlock()
+	if len(g.auditEvents) == 0 {
+		return []map[string]any{}
+	}
+	start := 0
+	if len(g.auditEvents) > limit {
+		start = len(g.auditEvents) - limit
+	}
+	out := make([]map[string]any, 0, len(g.auditEvents)-start)
+	for _, event := range g.auditEvents[start:] {
+		copyEvent := make(map[string]any, len(event))
+		for key, value := range event {
+			copyEvent[key] = value
+		}
+		out = append(out, copyEvent)
+	}
+	return out
 }
 
 func (g *gateway) start(ctx context.Context) error {
 	runCtx, cancel := context.WithCancel(ctx)
 	g.cancel = cancel
+	if err := g.validateStartupDriftGuard(); err != nil {
+		cancel()
+		return err
+	}
+	if err := validateSidebandSocketMode(g.cfg.SidebandSocket); err != nil {
+		cancel()
+		return err
+	}
 	now := time.Now().UTC()
 	for _, binding := range g.cfg.Bindings {
 		key := scopeKeyForBinding(binding)
-		if _, err := g.scopes.OpenScope(key, g.cfg.InitialEpoch, now); err != nil {
+		result, err := g.scopes.OpenScope(key, g.cfg.InitialEpoch, now)
+		g.drainScopeEvents()
+		if err != nil {
 			cancel()
 			return fmt.Errorf("open scope %+v: %w", key, err)
+		}
+		if result.FailClosed {
+			g.recordAuditEvent("scope_failclosed_recovery", map[string]any{
+				"engine": binding.Engine, "instance_id": binding.InstanceID, "stream": binding.Stream,
+				"previous_epoch": result.Epoch, "new_epoch": result.Epoch + 1,
+			})
+			if err := g.scopes.OpenNewEpoch(key, result.Epoch+1, now); err != nil {
+				g.drainScopeEvents()
+				cancel()
+				return fmt.Errorf("open new epoch %d for fail-closed scope %+v: %w", result.Epoch+1, key, err)
+			}
+			g.drainScopeEvents()
 		}
 	}
 	if err := g.openControlScope(now); err != nil {
 		cancel()
 		return err
+	}
+	g.drainScopeEvents()
+
+	// Probe the real Kafka client before advertising ready; construction alone
+	// never reports ok. Connectivity failure degrades to bounded-queue state.
+	if probe, ok := g.producer.(producer.HealthProbe); ok {
+		probeCtx, probeCancel := context.WithTimeout(runCtx, time.Second)
+		err := probe.Probe(probeCtx)
+		probeCancel()
+		if err != nil {
+			slog.Warn("kafka connectivity probe failed; state remains unavailable", "error", err)
+		} else {
+			slog.Info("kafka connectivity probe succeeded")
+		}
 	}
 
 	if err := cleanupStaleReadyFiles(g.cfg.ReadyRoot); err != nil {
@@ -326,6 +541,7 @@ func (g *gateway) start(ctx context.Context) error {
 	g.startSidebandLoop(runCtx)
 	g.startOutboundWorkers(runCtx)
 	g.startControlMetrics(runCtx)
+	g.startSourceStatusPolling(runCtx)
 
 	for _, binding := range g.cfg.Bindings {
 		readyPath, err := ready.ReadyPath(g.cfg.ReadyRoot, binding.Engine, binding.InstanceID, binding.Stream)
@@ -349,10 +565,35 @@ func (g *gateway) start(ctx context.Context) error {
 			return err
 		}
 	}
+	g.startReadyHealthchecks(runCtx)
 	slog.Info("gateway ready",
 		"version", version, "commit", commit,
 		"bindings", len(g.cfg.Bindings),
 		"ready_files", len(g.readyFiles))
+	return nil
+}
+
+func (g *gateway) validateStartupDriftGuard() error {
+	if err := routing.ValidateSuricataEVETypes(g.cfg.SuricataEVETypes); err != nil {
+		return fmt.Errorf("suricata eve types startup fail-closed drift guard: %w", err)
+	}
+	return nil
+}
+
+func validateSidebandSocketMode(path string) error {
+	info, err := os.Stat(path)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+	if info.Mode()&os.ModeSocket == 0 {
+		return fmt.Errorf("sideband_socket %s is not a Unix socket", path)
+	}
+	if info.Mode().Perm() != 0o660 {
+		return fmt.Errorf("sideband_socket %s mode=%04o want 0660", path, info.Mode().Perm())
+	}
 	return nil
 }
 
@@ -425,6 +666,7 @@ func (g *gateway) openControlScope(now time.Time) error {
 		CapturePointID:       g.cfg.GatewayCapturePointID,
 		Framing:              routing.FramingNewline,
 		SocketPath:           "/run/xbits/internal/gateway-control-metric.sock",
+		PeerUID:              1,
 	}
 	if binding.CapturePointID == "" {
 		binding.CapturePointID = "gateway"
@@ -433,8 +675,14 @@ func (g *gateway) openControlScope(now time.Time) error {
 		return fmt.Errorf("gateway control metric binding: %w", err)
 	}
 	key := scopeKeyForBinding(binding)
-	if _, err := g.scopes.OpenScope(key, g.cfg.InitialEpoch, now); err != nil {
+	result, err := g.scopes.OpenScope(key, g.cfg.InitialEpoch, now)
+	if err != nil {
 		return fmt.Errorf("open gateway control scope: %w", err)
+	}
+	if result.FailClosed {
+		if err := g.scopes.OpenNewEpoch(key, result.Epoch+1, now); err != nil {
+			return fmt.Errorf("open new epoch for fail-closed gateway control scope: %w", err)
+		}
 	}
 	g.controlBinding = &binding
 	return nil
@@ -497,14 +745,29 @@ func prepareSocketPath(socketPath, readyPath, readyRoot string) error {
 	}
 	if _, statErr := os.Stat(readyPath); statErr == nil {
 		stale, cleanupErr := ready.CleanupStale(readyRoot, readyPath, pidAlive, statSocketInode)
-		if cleanupErr == nil && !stale {
+		if cleanupErr != nil {
+			// Fail closed: never remove a socket when stale state cannot be
+			// confirmed (it may belong to a live gateway).
+			return fmt.Errorf("cannot confirm ready marker %s stale; refusing to remove socket %s: %w", readyPath, socketPath, cleanupErr)
+		}
+		if !stale {
 			return fmt.Errorf("socket %s is owned by a live gateway ready marker", socketPath)
 		}
+	} else if !errors.Is(statErr, os.ErrNotExist) {
+		return fmt.Errorf("cannot stat ready marker %s; refusing to remove socket %s: %w", readyPath, socketPath, statErr)
 	}
 	if err := os.Remove(socketPath); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("remove stale socket %s: %w", socketPath, err)
 	}
 	return nil
+}
+
+type admissionResult struct {
+	Accepted   bool
+	AuditAcked bool
+	Epoch      int64
+	Seq        int64
+	Reason     string
 }
 
 func (g *gateway) handleConnection(ctx context.Context, binding *routing.SourceBinding, conn net.Conn) error {
@@ -513,11 +776,43 @@ func (g *gateway) handleConnection(ctx context.Context, binding *routing.SourceB
 	if err := g.scopes.Acquire(key, connectionID); err != nil {
 		if errors.Is(err, scope.ErrBusy) {
 			g.metrics.busyRejections.Add(1)
+			g.metrics.recordRejected("busy")
 			slog.Warn("source connection rejected: busy", "scope", key)
 		}
 		return err
 	}
 	defer func() { _ = g.scopes.Release(key, connectionID) }()
+	g.shimMu.Lock()
+	g.activeConns[binding.SourceID]++
+	g.shimMu.Unlock()
+	defer func() {
+		g.shimMu.Lock()
+		g.activeConns[binding.SourceID]--
+		g.shimMu.Unlock()
+	}()
+
+	auditStream := binding.Engine == "recorder" && binding.Stream == "suppress_audit"
+	alertStream := binding.Engine == "suricata" && binding.Stream == "alert"
+	ackMode := false
+	var ackMu sync.Mutex
+	var pending sync.WaitGroup
+	prevDone := make(chan struct{})
+	close(prevDone)
+	defer pending.Wait()
+	sendAck := func(result admissionResult) {
+		if !auditStream || !ackMode {
+			return
+		}
+		ackMu.Lock()
+		defer ackMu.Unlock()
+		_ = conn.SetWriteDeadline(time.Now().Add(500 * time.Millisecond))
+		_ = ingress.WriteAuditAck(conn, ingress.AuditAck{
+			Schema: ingress.AuditAckSchema, AuditAcked: result.AuditAcked, Accepted: result.Accepted,
+			Epoch: result.Epoch, Seq: result.Seq, Reason: result.Reason,
+			At: time.Now().UTC().Format("2006-01-02T15:04:05.000000Z"),
+		})
+		_ = conn.SetWriteDeadline(time.Time{})
+	}
 
 	reader := bufio.NewReader(conn)
 	limits := ingress.DefaultLimits()
@@ -532,8 +827,14 @@ func (g *gateway) handleConnection(ctx context.Context, binding *routing.SourceB
 			}
 			var frameErr *ingress.FrameError
 			if errors.As(err, &frameErr) {
-				g.metrics.rejectedTotal.Add(1)
+				g.metrics.recordRejected(frameErr.Reason)
+				g.recordAuditEvent("ingress_frame_rejected", map[string]any{
+					"binding": binding.SourceID, "reason": frameErr.Reason, "detail": frameErr.Detail,
+				})
 				slog.Warn("ingress frame rejected", "binding", binding.SourceID, "reason", frameErr.Reason, "detail", frameErr.Detail)
+				if auditStream {
+					sendAck(admissionResult{Accepted: false, AuditAcked: false, Reason: frameErr.Reason})
+				}
 				if frameErr.Reason == "oversized_frame" && binding.Framing == routing.FramingNewline {
 					// readNewlineFrame already drained to the next LF.
 					continue
@@ -546,13 +847,78 @@ func (g *gateway) handleConnection(ctx context.Context, binding *routing.SourceB
 			}
 			return err
 		}
-		if err := g.admitFrame(ctx, binding, frame, connectionID); err != nil {
-			if errors.Is(err, scope.ErrFailClosed) || errors.Is(err, scope.ErrCheckpointWriteFail) {
-				g.metrics.checkpointFailures.Add(1)
-				slog.Error("scope fail-closed on checkpoint write failure", "binding", binding.SourceID, "error", err)
+		g.noteFrame(binding.SourceID)
+		if auditStream && !ackMode && ingress.IsAuditAckCapability(frame.Payload) {
+			// Capability declaration only on recorder/suppress_audit; never
+			// consumes seq and never enters the audit event stream.
+			ackMode = true
+			continue
+		}
+		route, epoch, seq, now, rejected, err := g.prepareFrame(binding, frame, connectionID)
+		if err != nil {
+			g.handleAdmissionError(binding, err)
+			if auditStream {
+				sendAck(admissionResult{Accepted: false, AuditAcked: false, Reason: rejectionReason(err)})
 			}
 			return err
 		}
+		if rejected != nil {
+			sendAck(*rejected)
+			continue
+		}
+		if alertStream {
+			done := make(chan struct{})
+			waitPrev := prevDone
+			prevDone = done
+			payload := append([]byte(nil), frame.Payload...)
+			routeCopy := route
+			pending.Add(1)
+			g.wg.Add(1)
+			go func() {
+				defer g.wg.Done()
+				defer pending.Done()
+				defer close(done)
+				capture := g.pairAlertCapture(ctx, binding, payload)
+				<-waitPrev
+				result, finishErr := g.finishFrame(binding, payload, routeCopy, epoch, seq, now, capture)
+				if finishErr != nil {
+					g.handleAdmissionError(binding, finishErr)
+				}
+				sendAck(result)
+			}()
+			continue
+		}
+		result, finishErr := g.finishFrame(binding, frame.Payload, route, epoch, seq, now, nil)
+		sendAck(result)
+		if finishErr != nil {
+			g.handleAdmissionError(binding, finishErr)
+			return finishErr
+		}
+	}
+}
+
+func (g *gateway) noteFrame(sourceID string) {
+	g.shimMu.Lock()
+	g.lastFrame[sourceID] = time.Now().UTC()
+	g.shimMu.Unlock()
+}
+
+func rejectionReason(err error) string {
+	switch {
+	case errors.Is(err, scope.ErrCheckpointWriteFail):
+		return "checkpoint_write_failed"
+	case errors.Is(err, scope.ErrFailClosed):
+		return "scope_fail_closed"
+	default:
+		return "internal_error"
+	}
+}
+
+func (g *gateway) handleAdmissionError(binding *routing.SourceBinding, err error) {
+	if errors.Is(err, scope.ErrFailClosed) || errors.Is(err, scope.ErrCheckpointWriteFail) {
+		g.metrics.checkpointFailures.Add(1)
+		g.drainScopeEvents()
+		slog.Error("scope fail-closed on checkpoint write failure", "binding", binding.SourceID, "error", err)
 	}
 }
 
@@ -585,6 +951,7 @@ func (g *gateway) serveDatagram(ctx context.Context, listener *ingress.DatagramL
 			}
 			if strings.Contains(err.Error(), "SCM_CREDENTIALS") {
 				g.metrics.authFailures.Add(1)
+				g.metrics.recordRejected("auth_failed")
 			}
 			slog.Warn("datagram read failed", "socket", listener.SocketPath, "error", err)
 			continue
@@ -592,73 +959,84 @@ func (g *gateway) serveDatagram(ctx context.Context, listener *ingress.DatagramL
 		resolved, ok := g.routing.LookupBinding(listener.SocketPath, credentials.UID)
 		if !ok {
 			g.metrics.authFailures.Add(1)
+			g.metrics.recordRejected("auth_failed")
 			slog.Warn("datagram rejected: unregistered peer UID", "socket", listener.SocketPath, "peer_uid", credentials.UID)
 			continue
 		}
 		if truncated || int64(n) > maxRead {
-			g.metrics.rejectedTotal.Add(1)
+			g.metrics.recordRejected("oversized_frame")
 			slog.Warn("datagram rejected: oversized_frame", "binding", resolved.SourceID)
 			continue
 		}
 		frame, err := ingress.DecodeDatagramFrame(append([]byte(nil), buffer[:n]...), resolved, ingress.DefaultLimits())
 		if err != nil {
-			g.metrics.rejectedTotal.Add(1)
+			g.metrics.recordRejected("invalid_frame")
 			slog.Warn("datagram frame rejected", "binding", resolved.SourceID, "error", err)
 			continue
 		}
-		if err := g.admitFrame(ctx, resolved, frame, connectionID); err != nil {
-			if errors.Is(err, scope.ErrFailClosed) || errors.Is(err, scope.ErrCheckpointWriteFail) {
-				g.metrics.checkpointFailures.Add(1)
-				slog.Error("scope fail-closed on checkpoint write failure", "binding", resolved.SourceID, "error", err)
-			}
+		g.noteFrame(resolved.SourceID)
+		route, epoch, seq, now, rejected, err := g.prepareFrame(resolved, frame, connectionID)
+		if err != nil {
+			g.handleAdmissionError(resolved, err)
+			return
+		}
+		if rejected != nil {
+			continue
+		}
+		if _, err := g.finishFrame(resolved, frame.Payload, route, epoch, seq, now, nil); err != nil {
+			g.handleAdmissionError(resolved, err)
 			return
 		}
 	}
 }
 
-func (g *gateway) admitFrame(ctx context.Context, binding *routing.SourceBinding, frame *ingress.Frame, connectionID string) error {
+func (g *gateway) prepareFrame(binding *routing.SourceBinding, frame *ingress.Frame, connectionID string) (routing.Route, int64, int64, time.Time, *admissionResult, error) {
 	route, ok := g.routing.LookupRoute(binding.Engine, binding.Stream)
 	if !ok {
-		g.metrics.rejectedTotal.Add(1)
-		return fmt.Errorf("route disappeared for %s/%s", binding.Engine, binding.Stream)
+		g.metrics.recordRejected("route_missing")
+		return routing.Route{}, 0, 0, time.Time{}, nil, fmt.Errorf("route disappeared for %s/%s", binding.Engine, binding.Stream)
 	}
 	// Admission validation before any seq allocation. For payload_encoding=json
 	// this only checks UTF-8 well-formedness and never parses JSON.
 	if err := envelope.ValidateRawPayload(frame.Payload, route.PayloadEncoding); err != nil {
-		g.metrics.rejectedTotal.Add(1)
+		g.metrics.recordRejected("payload_encoding_invalid")
+		g.recordAuditEvent("frame_rejected_before_admission", map[string]any{
+			"binding": binding.SourceID, "reason": "payload_encoding_invalid", "detail": err.Error(),
+		})
 		slog.Warn("frame rejected before admission", "binding", binding.SourceID, "reason", "payload_encoding_invalid", "detail", err.Error())
-		return nil
+		return routing.Route{}, 0, 0, time.Time{}, &admissionResult{Accepted: false, AuditAcked: false, Reason: "payload_encoding_invalid"}, nil
 	}
 	key := scopeKeyForBinding(*binding)
 	now := time.Now().UTC()
 	epoch, seq, err := g.scopes.NextSeq(key, connectionID, now)
 	if err != nil {
-		g.metrics.rejectedTotal.Add(1)
-		return err
+		reason := rejectionReason(err)
+		g.metrics.recordRejected(reason)
+		return routing.Route{}, 0, 0, time.Time{}, nil, err
 	}
+	g.metrics.recordAdmitted(queue.LaneForBinding(binding.Engine, binding.Stream))
+	return route, epoch, seq, now, nil, nil
+}
 
-	var capture *envelope.Capture
-	if binding.Engine == "suricata" && binding.Stream == "alert" {
-		capture = g.pairAlertCapture(ctx, binding, frame.Payload)
-	}
-	event, err := envelope.Build(envelope.BuildInput{
+func (g *gateway) finishFrame(binding *routing.SourceBinding, payload []byte, route routing.Route, epoch, seq int64, now time.Time, capture *envelope.Capture) (admissionResult, error) {
+	buildInput := envelope.BuildInput{
 		Binding: *binding,
 		Route:   route,
 		Epoch:   epoch,
 		Seq:     seq,
 		Now:     now,
-		Payload: frame.Payload,
+		Payload: payload,
 		Capture: capture,
-	})
+	}
+	event, err := envelope.Build(buildInput)
 	if err != nil {
-		g.metrics.rejectedTotal.Add(1)
-		slog.Warn("envelope build failed after admission", "binding", binding.SourceID, "seq", seq, "error", err)
-		return nil
+		g.recordPostAdmissionDrop(binding, route, "envelope_build_failed", seq)
+		return admissionResult{Accepted: false, AuditAcked: false, Epoch: epoch, Seq: seq, Reason: "envelope_build_failed"}, nil
 	}
 	encoded, err := envelope.Encode(event)
 	if err != nil {
 		g.recordPostAdmissionDrop(binding, route, "encode_failed", seq)
-		return nil
+		return admissionResult{Accepted: false, AuditAcked: false, Epoch: epoch, Seq: seq, Reason: "encode_failed"}, nil
 	}
 	item := queue.Item{
 		Engine:   binding.Engine,
@@ -673,15 +1051,47 @@ func (g *gateway) admitFrame(ctx context.Context, binding *routing.SourceBinding
 	accepted, err := g.queues.Enqueue(lane, item)
 	if err != nil {
 		if errors.Is(err, queue.ErrAuditNotAccepted) {
+			g.metrics.recordRejected("suppress_audit_not_accepted")
+			g.metrics.recordAuditRejected()
+			g.recordAuditEvent("suppress_audit_not_accepted", map[string]any{
+				"binding": binding.SourceID, "seq": seq, "epoch": epoch,
+				"audit_acked": false, "reason": "control_lane_cannot_accept_audit",
+			})
 			slog.Warn("suppress_audit not accepted; audit_acked=false", "seq", seq, "binding", binding.SourceID)
-		} else {
-			return err
+			return admissionResult{Accepted: false, AuditAcked: false, Epoch: epoch, Seq: seq, Reason: "suppress_audit_not_accepted"}, nil
 		}
+		g.metrics.recordRejected("queue_error")
+		return admissionResult{Accepted: false, AuditAcked: false, Epoch: epoch, Seq: seq, Reason: "queue_error"}, err
 	}
-	if !accepted && errors.Is(err, queue.ErrAuditNotAccepted) {
-		g.metrics.rejectedTotal.Add(1)
+	if !accepted {
+		g.metrics.recordRejected("queue_full")
+		return admissionResult{Accepted: false, AuditAcked: false, Epoch: epoch, Seq: seq, Reason: "queue_full"}, nil
 	}
-	return nil
+	if binding.Engine == "recorder" && binding.Stream == "suppress_audit" {
+		g.metrics.recordAuditAccepted()
+		return admissionResult{Accepted: true, AuditAcked: true, Epoch: epoch, Seq: seq}, nil
+	}
+	return admissionResult{Accepted: true, AuditAcked: true, Epoch: epoch, Seq: seq}, nil
+}
+
+func (g *gateway) admitFrame(ctx context.Context, binding *routing.SourceBinding, frame *ingress.Frame, connectionID string) error {
+	route, epoch, seq, now, rejected, err := g.prepareFrame(binding, frame, connectionID)
+	if err != nil {
+		return err
+	}
+	if rejected != nil {
+		// Preserve direct-call behavior: pre-admission rejection is handled by caller/connection.
+		if rejected.Reason == "payload_encoding_invalid" {
+			return nil
+		}
+		return nil
+	}
+	var capture *envelope.Capture
+	if binding.Engine == "suricata" && binding.Stream == "alert" {
+		capture = g.pairAlertCapture(ctx, binding, frame.Payload)
+	}
+	_, finishErr := g.finishFrame(binding, frame.Payload, route, epoch, seq, now, capture)
+	return finishErr
 }
 
 func (g *gateway) recordPostAdmissionDrop(binding *routing.SourceBinding, route routing.Route, reason string, seq int64) {
@@ -689,6 +1099,11 @@ func (g *gateway) recordPostAdmissionDrop(binding *routing.SourceBinding, route 
 	g.queues.RecordDrop(lane, queue.Item{
 		Engine: binding.Engine, Stream: binding.Stream, Priority: route.Priority, Seq: seq,
 	}, reason)
+	g.metrics.recordRejected(reason)
+	g.recordAuditEvent("post_admission_drop", map[string]any{
+		"binding": binding.SourceID, "engine": binding.Engine, "stream": binding.Stream,
+		"seq": seq, "reason": reason,
+	})
 	slog.Warn("admitted frame dropped", "binding", binding.SourceID, "seq", seq, "reason", reason)
 }
 
@@ -798,17 +1213,55 @@ func (g *gateway) startSidebandLoop(ctx context.Context) {
 					_ = g.sideband.Close()
 					break
 				}
-				g.pairer.Deliver(sideband.AttestStep{
-					PeerUID: int(g.cfg.SidebandUID),
-					Binding: g.cfg.RecorderInstanceID,
-					Attest:  *attestation,
-				}, time.Now())
+				uid, pid, ok := g.sideband.VerifiedPeerUID()
+				if !ok {
+					g.recordAuditEvent("capture_attest_peer_missing", map[string]any{
+						"correlation_id":          attestation.CorrelationID,
+						"transport_connection_id": attestation.TransportConnectionID,
+					})
+					continue
+				}
+				g.deliverSidebandAttestation(uid, pid, *attestation, time.Now())
 			}
 			if !sleepContext(ctx, defaultSidebandDialRetry) {
 				return
 			}
 		}
 	}()
+}
+
+// sidebandBindingForUID resolves the pre-registered recorder binding from the
+// actual SO_PEERCRED UID observed on the live connection, never blindly from a
+// config echo.
+func (g *gateway) sidebandBindingForUID(uid uint32) string {
+	for _, binding := range g.cfg.Bindings {
+		if binding.Engine == "recorder" && binding.Stream == "suppress_audit" && binding.PeerUID == uid {
+			return binding.InstanceID
+		}
+	}
+	if uid == g.cfg.SidebandUID {
+		return g.cfg.RecorderInstanceID
+	}
+	return ""
+}
+
+// deliverSidebandAttestation feeds one attestation using actual observed peer
+// UID/PID and pre-registered binding; wrong UID/binding are rejected as forged.
+func (g *gateway) deliverSidebandAttestation(uid uint32, pid int32, attestation sideband.CaptureAttest, now time.Time) {
+	binding := g.sidebandBindingForUID(uid)
+	g.pairer.Deliver(sideband.AttestStep{
+		PeerUID: int(uid),
+		Binding: binding,
+		Attest:  attestation,
+	}, now)
+	if binding == "" {
+		g.recordAuditEvent("capture_attest_forged_peer", map[string]any{
+			"peer_uid": uid, "peer_pid": pid,
+			"correlation_id":          attestation.CorrelationID,
+			"transport_connection_id": attestation.TransportConnectionID,
+			"reason":                  "observed SO_PEERCRED UID/binding not registered",
+		})
+	}
 }
 
 func sleepContext(ctx context.Context, duration time.Duration) bool {
@@ -852,12 +1305,18 @@ func (g *gateway) outboundWorker(ctx context.Context, lane string) {
 			Value: item.Payload,
 		})
 		if err != nil {
-			g.metrics.deliveryFailures.Add(1)
+			g.metrics.recordDeliveryFailure(lane)
 			g.queues.RecordDrop(lane, *item, "kafka_unavailable")
+			g.recordAuditEvent("kafka_delivery_failed", map[string]any{
+				"lane": lane, "engine": item.Engine, "stream": item.Stream,
+				"seq": item.Seq, "topic": item.Topic, "error": err.Error(),
+			})
 			slog.Warn("kafka delivery failed; frame dropped after admission",
 				"lane", lane, "engine", item.Engine, "stream", item.Stream,
 				"seq", item.Seq, "topic", item.Topic, "error", err)
+			continue
 		}
+		g.metrics.recordDelivered(lane)
 	}
 }
 
@@ -884,32 +1343,162 @@ func (g *gateway) startControlMetrics(ctx context.Context) {
 	}()
 }
 
+var contractAttestCounters = []string{
+	"accepted",
+	"capture_attest_timeout_total",
+	"capture_attest_duplicate_total",
+	"capture_attest_orphan_total",
+	"capture_attest_forged_total",
+	"capture_attest_wrong_connection_total",
+	"late_capture_attest_total",
+	"capture_attest_rejected_total",
+	"capture_attest_unknown_rejected_total",
+	"capture_attest_suppression_mismatch_total",
+}
+
 func (g *gateway) emitControlMetric(now time.Time) error {
 	route, ok := g.routing.LookupRoute("gateway", "control_metric")
 	if !ok {
 		return errors.New("gateway/control_metric route missing")
 	}
 	binding := *g.controlBinding
-	payload := map[string]any{
-		"queue_depth":           map[string]int{},
-		"dropped_total":         map[string]int64{},
-		"gap_count":             map[string]int64{},
-		"kafka_state":           g.producer.Stats().State,
-		"checkpoint_filesystem": "tmpfs",
-	}
-	queueDepth := payload["queue_depth"].(map[string]int)
-	dropped := payload["dropped_total"].(map[string]int64)
-	gap := payload["gap_count"].(map[string]int64)
-	for _, lane := range []string{queue.LaneSuricata, queue.LaneZeek, queue.LaneNDPI, queue.LaneControl} {
+	scopeEvents := g.drainScopeEvents()
+	scopeCounters := g.scopes.Counters()
+
+	queueDepth := map[string]int{}
+	queueBytes := map[string]int64{}
+	dropped := map[string]int64{}
+	gap := map[string]int64{}
+	admitted := map[string]int64{}
+	delivered := map[string]int64{}
+	droppedByReason := map[string]int64{}
+	lanes := []string{queue.LaneSuricata, queue.LaneZeek, queue.LaneNDPI, queue.LaneControl}
+	for _, lane := range lanes {
 		snapshot, exists := g.queues.Snapshot(lane)
 		if !exists {
 			continue
 		}
 		queueDepth[lane] = snapshot.Depth
+		queueBytes[lane] = snapshot.Bytes
 		dropped[lane] = snapshot.DroppedTotal
-		gap[lane] = snapshot.DroppedTotal
+		for key, value := range snapshot.Dropped {
+			droppedByReason[fmt.Sprintf("%s/%s/%s/%s", key.Engine, key.Stream, key.Priority, key.Reason)] += value
+		}
 	}
-	gap[queue.LaneSuricata] += g.metrics.deliveryFailures.Load()
+	g.metrics.mu.Lock()
+	for _, lane := range lanes {
+		admitted[lane] = g.metrics.admittedByLane[lane]
+		delivered[lane] = g.metrics.deliveredByLane[lane]
+		gapValue := admitted[lane] - delivered[lane]
+		if gapValue < 0 {
+			gapValue = 0
+		}
+		gap[lane] = gapValue
+	}
+	rejectedSnapshot := g.metrics.snapshotMap(g.metrics.rejectedByReason)
+	deliveryFailures := g.metrics.snapshotMap(g.metrics.deliveryFailuresByLane)
+	auditAccepted := g.metrics.auditAcceptedTotal
+	auditRejected := g.metrics.auditRejectedTotal
+	auditAckedFalse := g.metrics.auditAckedFalseTotal
+	controlMetricRejected := g.metrics.controlMetricRejected
+	controlMetricEnqueued := g.metrics.controlMetricEnqueued
+	readyFailures := g.metrics.readyHealthcheckFailures
+	sourcePolls := g.metrics.sourceStatusPolls
+	sourceErrorsTotal := g.metrics.sourceStatusErrors
+	g.metrics.mu.Unlock()
+
+	pairerSnapshot := g.pairer.Snapshot()
+	captureAttest := map[string]int64{}
+	for _, name := range contractAttestCounters {
+		captureAttest[name] = pairerSnapshot.Counters[name]
+	}
+	for name, value := range pairerSnapshot.Counters {
+		captureAttest[name] = value
+	}
+
+	kafkaStats := g.producer.Stats()
+	payload := map[string]any{
+		"queue_depth":                   queueDepth,
+		"queue_bytes":                   queueBytes,
+		"dropped_total":                 dropped,
+		"dropped_by_reason":             droppedByReason,
+		"gap_count":                     gap,
+		"admitted_total":                admitted,
+		"delivered_total":               delivered,
+		"kafka_state":                   kafkaStats.State,
+		"kafka":                         map[string]any{"state": kafkaStats.State, "produced": kafkaStats.Produced, "failed": kafkaStats.Failed, "retries": kafkaStats.Retries},
+		"kafka_retries":                 kafkaStats.Retries,
+		"kafka_failures":                kafkaStats.Failed,
+		"checkpoint_filesystem":         scope.CheckpointFilesystem(g.cfg.CheckpointRoot),
+		"checkpoint_require_tmpfs":      g.cfg.RequireTmpfs,
+		"checkpoint_counters":           scopeCounters,
+		"checkpoint_events":             scopeEvents,
+		"rejected_total":                rejectedSnapshot,
+		"delivery_failures":             deliveryFailures,
+		"delivery_failures_total":       g.metrics.deliveryFailuresTotal.Load(),
+		"audit_accepted_total":          auditAccepted,
+		"audit_rejected_total":          auditRejected,
+		"audit_acked_false_total":       auditAckedFalse,
+		"audit_acked":                   map[string]any{"accepted_total": auditAccepted, "rejected_total": auditRejected, "acked_false_total": auditAckedFalse},
+		"capture_attest":                captureAttest,
+		"capture_attest_audit_limit":    pairerSnapshot.AuditLimit,
+		"capture_attest_audit_evicted":  pairerSnapshot.AuditEvicted,
+		"control_metric_rejected_total": controlMetricRejected,
+		"control_metric_enqueued_total": controlMetricEnqueued,
+		"ready_healthcheck_failures":    readyFailures,
+		"source_status_polls":           sourcePolls,
+		"source_status_errors_total":    sourceErrorsTotal,
+		"audit_events":                  g.recentAuditEvents(64),
+	}
+	for name, value := range captureAttest {
+		payload[name] = value
+	}
+
+	g.shimMu.Lock()
+	sourceStatus := make(map[string]sourcestatus.Status, len(g.sourceStatus))
+	for key, value := range g.sourceStatus {
+		sourceStatus[key] = value
+	}
+	sourceDeltas := make(map[string]map[string]sourcestatus.StatusDelta, len(g.sourceDeltas))
+	for key, value := range g.sourceDeltas {
+		copied := make(map[string]sourcestatus.StatusDelta, len(value))
+		for stream, delta := range value {
+			copied[stream] = delta
+		}
+		sourceDeltas[key] = copied
+	}
+	sourceErrors := make(map[string]string, len(g.sourceErrors))
+	for key, value := range g.sourceErrors {
+		sourceErrors[key] = value
+	}
+	shimHealth := map[string]any{}
+	for _, cfgBinding := range g.cfg.Bindings {
+		lastFrame, seen := g.lastFrame[cfgBinding.SourceID]
+		entry := map[string]any{
+			"connected":          g.activeConns[cfgBinding.SourceID] > 0,
+			"active_connections": g.activeConns[cfgBinding.SourceID],
+			"no_data":            !seen,
+		}
+		if seen {
+			entry["last_frame_at"] = lastFrame.Format("2006-01-02T15:04:05.000000Z")
+			entry["heartbeat_age_ms"] = now.Sub(lastFrame).Milliseconds()
+		}
+		shimHealth[cfgBinding.SourceID] = entry
+	}
+	g.shimMu.Unlock()
+	var shimAcceptTotal, shimAuthFailedTotal int64
+	for _, server := range g.servers {
+		shimAcceptTotal += server.AcceptTotal.Load()
+		shimAuthFailedTotal += server.AuthFailedTotal.Load()
+	}
+	payload["source_status"] = sourceStatus
+	payload["source_status_deltas"] = sourceDeltas
+	payload["source_status_errors"] = sourceErrors
+	payload["shim_health"] = shimHealth
+	payload["shim_accept_total"] = shimAcceptTotal
+	payload["shim_auth_failed_total"] = shimAuthFailedTotal
+	payload["busy_rejections_total"] = scopeCounters.BusyRejectTotal
+
 	rawPayload, err := json.Marshal(payload)
 	if err != nil {
 		return err
@@ -922,8 +1511,11 @@ func (g *gateway) emitControlMetric(now time.Time) error {
 	defer func() { _ = g.scopes.Release(key, connectionID) }()
 	epoch, seq, err := g.scopes.NextSeq(key, connectionID, now)
 	if err != nil {
+		g.metrics.recordRejected(rejectionReason(err))
+		g.drainScopeEvents()
 		return err
 	}
+	g.metrics.recordAdmitted(queue.LaneControl)
 	event, err := envelope.Build(envelope.BuildInput{
 		Binding: binding,
 		Route:   route,
@@ -933,13 +1525,17 @@ func (g *gateway) emitControlMetric(now time.Time) error {
 		Payload: rawPayload,
 	})
 	if err != nil {
+		g.queues.RecordDrop(queue.LaneControl, queue.Item{Engine: "gateway", Stream: "control_metric", Priority: route.Priority, Seq: seq}, "envelope_build_failed")
+		g.metrics.recordRejected("envelope_build_failed")
 		return err
 	}
 	encoded, err := envelope.Encode(event)
 	if err != nil {
+		g.queues.RecordDrop(queue.LaneControl, queue.Item{Engine: "gateway", Stream: "control_metric", Priority: route.Priority, Seq: seq}, "encode_failed")
+		g.metrics.recordRejected("encode_failed")
 		return err
 	}
-	_, _ = g.queues.Enqueue(queue.LaneControl, queue.Item{
+	accepted, err := g.queues.Enqueue(queue.LaneControl, queue.Item{
 		Engine:   "gateway",
 		Stream:   "control_metric",
 		Priority: route.Priority,
@@ -948,7 +1544,149 @@ func (g *gateway) emitControlMetric(now time.Time) error {
 		Key:      producer.PartitionKey(binding.ProbeID, binding.Iface, binding.Engine, binding.Stream),
 		Payload:  encoded,
 	})
+	if err != nil || !accepted {
+		g.metrics.mu.Lock()
+		g.metrics.controlMetricRejected++
+		g.metrics.mu.Unlock()
+		g.metrics.recordRejected("control_metric_queue_rejected")
+		g.recordAuditEvent("control_metric_enqueue_failed", map[string]any{
+			"seq": seq, "accepted": accepted, "error": fmt.Sprint(err),
+		})
+		if err != nil {
+			return fmt.Errorf("control_metric enqueue rejected: %w", err)
+		}
+		return errors.New("control_metric enqueue rejected on full control lane")
+	}
+	g.metrics.mu.Lock()
+	g.metrics.controlMetricEnqueued++
+	g.metrics.mu.Unlock()
 	return nil
+}
+
+type sourceStatusTarget struct {
+	engine     string
+	instanceID string
+	key        string
+}
+
+func (g *gateway) sourceStatusTargets() []sourceStatusTarget {
+	seen := map[string]struct{}{}
+	var targets []sourceStatusTarget
+	for _, binding := range g.cfg.Bindings {
+		if binding.Engine != "zeek" && binding.Engine != "ndpi" {
+			continue
+		}
+		key := binding.Engine + "-" + binding.InstanceID
+		if _, exists := seen[key]; exists {
+			continue
+		}
+		seen[key] = struct{}{}
+		targets = append(targets, sourceStatusTarget{engine: binding.Engine, instanceID: binding.InstanceID, key: key})
+	}
+	return targets
+}
+
+func (g *gateway) pollSourceStatusOnce(ctx context.Context) {
+	for _, target := range g.sourceStatusTargets() {
+		path, err := sourcestatus.SocketPathInDir(g.cfg.StatusDir, target.engine, target.instanceID)
+		if err != nil {
+			g.recordSourceStatusError(target.key, err)
+			continue
+		}
+		status, err := sourcestatus.Poll(ctx, path)
+		if err != nil {
+			g.recordSourceStatusError(target.key, err)
+			continue
+		}
+		g.shimMu.Lock()
+		previous := g.sourcePrev[target.key]
+		g.sourcePrev[target.key] = status
+		if previous != nil {
+			g.sourceDeltas[target.key] = sourcestatus.ComputeDelta(previous, status)
+		} else {
+			g.sourceDeltas[target.key] = sourcestatus.ComputeDelta(nil, status)
+		}
+		g.sourceStatus[target.key] = *status
+		delete(g.sourceErrors, target.key)
+		g.sourceLastPoll[target.key] = time.Now().UTC()
+		g.shimMu.Unlock()
+		g.metrics.mu.Lock()
+		g.metrics.sourceStatusPolls++
+		g.metrics.mu.Unlock()
+	}
+}
+
+func (g *gateway) recordSourceStatusError(key string, err error) {
+	g.shimMu.Lock()
+	g.sourceErrors[key] = err.Error()
+	g.shimMu.Unlock()
+	g.metrics.mu.Lock()
+	g.metrics.sourceStatusErrors++
+	g.metrics.mu.Unlock()
+	g.recordAuditEvent("source_status_poll_failed", map[string]any{"target": key, "error": err.Error()})
+}
+
+func (g *gateway) startSourceStatusPolling(ctx context.Context) {
+	if len(g.sourceStatusTargets()) == 0 {
+		return
+	}
+	interval := g.sourceStatusInterval
+	if interval <= 0 {
+		interval = time.Second
+	}
+	g.wg.Add(1)
+	go func() {
+		defer g.wg.Done()
+		g.pollSourceStatusOnce(ctx)
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				g.pollSourceStatusOnce(ctx)
+			}
+		}
+	}()
+}
+
+func (g *gateway) checkReadyFilesOnce() error {
+	var firstErr error
+	for _, readyPath := range g.readyFiles {
+		if err := ready.Healthcheck(g.cfg.ReadyRoot, readyPath, pidAlive, statSocketInode); err != nil {
+			if firstErr == nil {
+				firstErr = err
+			}
+			g.metrics.mu.Lock()
+			g.metrics.readyHealthcheckFailures++
+			g.metrics.mu.Unlock()
+			g.recordAuditEvent("ready_healthcheck_failed", map[string]any{"ready_path": readyPath, "error": err.Error()})
+			slog.Error("ready healthcheck failed", "ready_path", readyPath, "error", err)
+		}
+	}
+	return firstErr
+}
+
+func (g *gateway) startReadyHealthchecks(ctx context.Context) {
+	interval := g.readyHealthcheckInterval
+	if interval <= 0 {
+		interval = time.Second
+	}
+	g.wg.Add(1)
+	go func() {
+		defer g.wg.Done()
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				_ = g.checkReadyFilesOnce()
+			}
+		}
+	}()
 }
 
 func (g *gateway) stop() {
@@ -1002,18 +1740,22 @@ func main() {
 }
 
 func run() error {
+	flags := flag.NewFlagSet("xbits-kafka-connector-gateway", flag.ContinueOnError)
 	var (
-		configPath  = flag.String("config", "", "path to JSON configuration")
-		checkConfig = flag.Bool("check-config", false, "validate configuration and exit")
-		showVersion = flag.Bool("version", false, "print version and exit")
+		configPath  = flags.String("config", "", "path to JSON configuration")
+		checkConfig = flags.Bool("check-config", false, "validate configuration and exit")
+		showVersion = flags.Bool("version", false, "print version and exit")
 	)
-	flag.Parse()
+	args := os.Args[1:]
+	if err := flags.Parse(args); err != nil {
+		return err
+	}
 	if *showVersion {
 		_, _ = fmt.Printf("xbits-kafka-connector-gateway version=%s commit=%s\n", version, commit)
 		return nil
 	}
-	if flag.NArg() != 0 {
-		return fmt.Errorf("unexpected positional arguments: %s", strings.Join(flag.Args(), " "))
+	if flags.NArg() != 0 {
+		return fmt.Errorf("unexpected positional arguments: %s", strings.Join(flags.Args(), " "))
 	}
 	if *configPath == "" {
 		return errors.New("--config is required")
@@ -1022,14 +1764,20 @@ func run() error {
 	if err != nil {
 		return err
 	}
+	if *checkConfig {
+		// Pure validation: no directories, sockets, producer client or
+		// sideband state are created, and the same Brokers/limits/UID/path
+		// rules as runtime startup apply.
+		validated := cfg
+		if err := validated.Validate(); err != nil {
+			return err
+		}
+		slog.Info("configuration valid", "bindings", len(validated.Bindings))
+		return nil
+	}
 	gw, err := newGateway(cfg)
 	if err != nil {
 		return err
-	}
-	if *checkConfig {
-		slog.Info("configuration valid", "bindings", len(cfg.Bindings))
-		_ = gw.producer.Close()
-		return nil
 	}
 	rootCtx, stopSignals := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stopSignals()

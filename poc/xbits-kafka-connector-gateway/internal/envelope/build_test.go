@@ -2,7 +2,9 @@ package envelope
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -164,6 +166,10 @@ func TestEventSchemaSHA256Frozen(t *testing.T) {
 	}
 	if err := json.Unmarshal(data, &schema); err != nil {
 		t.Fatal(err)
+	}
+	sum := sha256.Sum256(data)
+	if got := hex.EncodeToString(sum[:]); got != "e853c21a6c2ed60a4b2b492a5517841b97d9d1d6551de9418dcae025aa2027d7" {
+		t.Fatalf("event.v1 schema sha=%s want frozen e853c21a...", got)
 	}
 	want := []string{"v", "engine", "stream", "payload_schema_version", "payload_encoding", "payload_bytes", "payload_sha256", "epoch", "seq", "event_id", "priority", "ts", "probe_id", "iface", "keys", "payload"}
 	if !reflect.DeepEqual(schema.Required, want) {

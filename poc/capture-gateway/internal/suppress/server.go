@@ -283,6 +283,18 @@ func (s *Server) handleStatus(writer http.ResponseWriter, _ *http.Request) {
 		health["sink_depth"] = stats.Depth
 		health["published_total"] = stats.Published
 		health["dropped_total"] = stats.Dropped
+		if stats.SendFailed != 0 {
+			health["send_failed_total"] = stats.SendFailed
+		}
+		if stats.AckFailed != 0 {
+			health["ack_failed_total"] = stats.AckFailed
+		}
+		if stats.AckTimeouts != 0 {
+			health["ack_timeouts_total"] = stats.AckTimeouts
+		}
+		if stats.Rejected != 0 {
+			health["rejected_total"] = stats.Rejected
+		}
 		if stats.LastError != "" {
 			health["sink_last_error"] = stats.LastError
 		}

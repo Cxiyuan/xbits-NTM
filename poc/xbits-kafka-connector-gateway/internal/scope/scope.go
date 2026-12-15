@@ -7,9 +7,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -105,6 +107,13 @@ func LoadCheckpoint(path string) (*Checkpoint, error) {
 	if err := decoder.Decode(&cp); err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrInvalidCheckpoint, err)
 	}
+	var trailing any
+	if err := decoder.Decode(&trailing); !errors.Is(err, io.EOF) {
+		if err == nil {
+			return nil, fmt.Errorf("%w: trailing data after checkpoint object", ErrInvalidCheckpoint)
+		}
+		return nil, fmt.Errorf("%w: trailing data: %v", ErrInvalidCheckpoint, err)
+	}
 	if err := ValidateCheckpoint(cp); err != nil {
 		return nil, err
 	}
@@ -155,7 +164,119 @@ func SaveCheckpoint(path string, cp Checkpoint) error {
 		_ = os.Remove(tempName)
 		return err
 	}
+	if dirFile, err := os.Open(directory); err == nil {
+		syncErr := dirFile.Sync()
+		_ = dirFile.Close()
+		if syncErr != nil && !errors.Is(syncErr, os.ErrInvalid) {
+			return fmt.Errorf("sync checkpoint directory: %w", syncErr)
+		}
+	}
 	return nil
+}
+
+const (
+	failClosedMarkerSuffix = ".failclosed"
+	scopeMarkerSuffix      = ".scope"
+)
+
+type scopeMarker struct {
+	Schema  string `json:"schema"`
+	Epoch   int64  `json:"epoch"`
+	LastSeq int64  `json:"last_seq"`
+}
+
+type failClosedMarker struct {
+	Schema string `json:"schema"`
+	Epoch  int64  `json:"epoch"`
+	Seq    int64  `json:"seq"`
+	Reason string `json:"reason"`
+	At     string `json:"at"`
+}
+
+func (m *Manager) stateMarkerPath(key ScopeKey, suffix string) string {
+	return filepath.Join(m.root, ".scope-state", key.Engine, key.InstanceID, key.Stream+suffix)
+}
+
+func writeJSONAtomic(path string, tempPattern string, data []byte) error {
+	directory := filepath.Dir(path)
+	if err := os.MkdirAll(directory, 0o755); err != nil {
+		return err
+	}
+	tempFile, err := os.CreateTemp(directory, tempPattern)
+	if err != nil {
+		return err
+	}
+	tempName := tempFile.Name()
+	if _, err := tempFile.Write(data); err != nil {
+		_ = tempFile.Close()
+		_ = os.Remove(tempName)
+		return err
+	}
+	if err := tempFile.Sync(); err != nil {
+		_ = tempFile.Close()
+		_ = os.Remove(tempName)
+		return err
+	}
+	if err := tempFile.Close(); err != nil {
+		_ = os.Remove(tempName)
+		return err
+	}
+	if err := os.Chmod(tempName, 0o644); err != nil {
+		_ = os.Remove(tempName)
+		return err
+	}
+	if err := os.Rename(tempName, path); err != nil {
+		_ = os.Remove(tempName)
+		return err
+	}
+	if dirFile, err := os.Open(directory); err == nil {
+		syncErr := dirFile.Sync()
+		_ = dirFile.Close()
+		if syncErr != nil && !errors.Is(syncErr, os.ErrInvalid) {
+			return syncErr
+		}
+	}
+	return nil
+}
+
+func (m *Manager) writeScopeMarkerLocked(key ScopeKey, epoch, lastSeq int64) {
+	data, err := json.Marshal(scopeMarker{Schema: "xbits.seq-scope.marker.v1", Epoch: epoch, LastSeq: lastSeq})
+	if err != nil {
+		return
+	}
+	data = append(data, '\n')
+	_ = writeJSONAtomic(m.stateMarkerPath(key, scopeMarkerSuffix), ".scope-marker-*.tmp", data)
+}
+
+func (m *Manager) readScopeMarkerLocked(key ScopeKey) (scopeMarker, bool) {
+	data, err := os.ReadFile(m.stateMarkerPath(key, scopeMarkerSuffix))
+	if err != nil {
+		return scopeMarker{}, false
+	}
+	var marker scopeMarker
+	if err := json.Unmarshal(data, &marker); err != nil || marker.Epoch < 1 {
+		return scopeMarker{}, true
+	}
+	return marker, true
+}
+
+func (m *Manager) writeFailClosedMarkerLocked(key ScopeKey, epoch, seq int64, reason string, now time.Time) error {
+	data, err := json.Marshal(failClosedMarker{Schema: "xbits.seq-checkpoint.failclosed.v1", Epoch: epoch, Seq: seq, Reason: reason, At: formatUpdatedAt(now)})
+	if err != nil {
+		return err
+	}
+	data = append(data, '\n')
+	return writeJSONAtomic(m.stateMarkerPath(key, failClosedMarkerSuffix), ".seq-failclosed-*.tmp", data)
+}
+
+func (m *Manager) failClosedMarkerPresentLocked(key ScopeKey) bool {
+	_, err := os.Stat(m.stateMarkerPath(key, failClosedMarkerSuffix))
+	return err == nil
+}
+
+func (m *Manager) removeFailClosedMarkerLocked(key ScopeKey) {
+	// A leftover marker (remove failure) safely keeps the scope fail-closed.
+	_ = os.Remove(m.stateMarkerPath(key, failClosedMarkerSuffix))
 }
 
 type scopeState struct {
@@ -178,6 +299,70 @@ type Manager struct {
 	checkpointFailTotal   int64
 	checkpointLossTotal   int64
 	checkpointOpenedTotal int64
+	events                []CheckpointEvent
+}
+
+// CheckpointEvent is a structured control/audit event exported by scope for
+// checkpoint loss, prior-tail-unknown marking, epoch opening and write
+// failures. Events are bounded and drained by the gateway into control_metric
+// and structured audit records.
+type CheckpointEvent struct {
+	Event      string `json:"event"`
+	Engine     string `json:"engine"`
+	InstanceID string `json:"instance_id"`
+	Stream     string `json:"stream"`
+	Epoch      int64  `json:"epoch"`
+	LastSeq    int64  `json:"last_seq"`
+	PriorEpoch int64  `json:"prior_epoch,omitempty"`
+	PriorSeq   int64  `json:"prior_seq,omitempty"`
+	Detail     string `json:"detail,omitempty"`
+	At         string `json:"at"`
+}
+
+const maxCheckpointEvents = 256
+
+func (m *Manager) recordEventLocked(event CheckpointEvent) {
+	if len(m.events) >= maxCheckpointEvents {
+		copy(m.events, m.events[1:])
+		m.events = m.events[:len(m.events)-1]
+	}
+	m.events = append(m.events, event)
+}
+
+// Counters is a global checkpoint/scope counter snapshot for control_metric.
+type Counters struct {
+	BusyRejectTotal       int64 `json:"busy_reject_total"`
+	CheckpointFailedTotal int64 `json:"checkpoint_write_failed_total"`
+	CheckpointLossTotal   int64 `json:"checkpoint_loss_total"`
+	CheckpointOpenedTotal int64 `json:"epoch_opened_total"`
+}
+
+// Counters returns global scope counters.
+func (m *Manager) Counters() Counters {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return Counters{
+		BusyRejectTotal:       m.busyRejectTotal,
+		CheckpointFailedTotal: m.checkpointFailTotal,
+		CheckpointLossTotal:   m.checkpointLossTotal,
+		CheckpointOpenedTotal: m.checkpointOpenedTotal,
+	}
+}
+
+// Events returns a copy of bounded structured checkpoint events.
+func (m *Manager) Events() []CheckpointEvent {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return append([]CheckpointEvent(nil), m.events...)
+}
+
+// DrainEvents returns and clears buffered structured checkpoint events.
+func (m *Manager) DrainEvents() []CheckpointEvent {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	events := append([]CheckpointEvent(nil), m.events...)
+	m.events = nil
+	return events
 }
 
 // NewManager creates a scope/checkpoint manager. When requireTmpfs is true the
@@ -186,13 +371,26 @@ func NewManager(root string, requireTmpfs bool) (*Manager, error) {
 	if root == "" {
 		return nil, errors.New("checkpoint root is required")
 	}
-	if err := os.MkdirAll(root, 0o755); err != nil {
-		return nil, err
-	}
 	if requireTmpfs {
-		if err := CheckTmpfs(root); err != nil {
+		// Probe the nearest existing ancestor before creating root so a
+		// non-tmpfs checkpoint root fails without leaving directories on disk.
+		probe := root
+		for {
+			if _, err := os.Stat(probe); err == nil {
+				break
+			}
+			parent := filepath.Dir(probe)
+			if parent == probe {
+				break
+			}
+			probe = parent
+		}
+		if err := CheckTmpfs(probe); err != nil {
 			return nil, err
 		}
+	}
+	if err := os.MkdirAll(root, 0o755); err != nil {
+		return nil, err
 	}
 	return &Manager{root: root, scopes: make(map[ScopeKey]*scopeState)}, nil
 }
@@ -200,16 +398,19 @@ func NewManager(root string, requireTmpfs bool) (*Manager, error) {
 // ScopeOpenResult reports whether a valid checkpoint was resumed or a new
 // epoch was opened because the checkpoint was missing/corrupt.
 type ScopeOpenResult struct {
-	Epoch          int64
-	LastSeq        int64
-	Resumed        bool
-	OpenedNewEpoch bool
-	CheckpointLoss bool
+	Epoch            int64
+	LastSeq          int64
+	Resumed          bool
+	OpenedNewEpoch   bool
+	CheckpointLoss   bool
+	FailClosed       bool
+	PriorTailUnknown bool
 }
 
 // OpenScope registers a scope. If a valid tmpfs checkpoint exists it resumes
-// the same epoch at last_seq+1; if missing/corrupt it opens newEpoch at seq 1
-// and records checkpoint loss.
+// the same epoch at last_seq+1; if missing/corrupt it opens a new epoch that
+// never reuses an observed or configured-and-consumed epoch, persists it and
+// records checkpoint_loss/prior_tail_unknown/epoch_opened structured events.
 func (m *Manager) OpenScope(key ScopeKey, newEpoch int64, now time.Time) (ScopeOpenResult, error) {
 	if err := key.validate(); err != nil {
 		return ScopeOpenResult{}, err
@@ -223,46 +424,104 @@ func (m *Manager) OpenScope(key ScopeKey, newEpoch int64, now time.Time) (ScopeO
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if _, exists := m.scopes[key]; exists {
-		state := m.scopes[key]
-		return ScopeOpenResult{Epoch: state.epoch, LastSeq: state.lastSeq, Resumed: true}, nil
+	if existing, exists := m.scopes[key]; exists {
+		return ScopeOpenResult{
+			Epoch: existing.epoch, LastSeq: existing.lastSeq, Resumed: true,
+			FailClosed: existing.failClosed,
+		}, nil
 	}
 	state := &scopeState{key: key, checkpointPath: path}
-	m.scopes[key] = state
-
-	if cp, err := LoadCheckpoint(path); err == nil {
-		if cp.Engine != key.Engine || cp.InstanceID != key.InstanceID || cp.Stream != key.Stream {
-			// A mismatched checkpoint is corrupt for this scope; never reuse
-			// its epoch.
-			m.checkpointLossTotal++
-			replacementEpoch := nextEpochAfter(newEpoch, cp.Epoch)
-			if err := m.openNewEpochLocked(state, replacementEpoch, now); err != nil {
-				return ScopeOpenResult{}, err
-			}
-			return ScopeOpenResult{Epoch: state.epoch, LastSeq: state.lastSeq, OpenedNewEpoch: true, CheckpointLoss: true}, nil
-		}
+	markerPresent := m.failClosedMarkerPresentLocked(key)
+	priorMarker, markerFound := m.readScopeMarkerLocked(key)
+	cp, loadErr := LoadCheckpoint(path)
+	if loadErr == nil && cp.Engine == key.Engine && cp.InstanceID == key.InstanceID && cp.Stream == key.Stream {
 		state.epoch = cp.Epoch
 		state.lastSeq = cp.LastSeq
-		return ScopeOpenResult{Epoch: state.epoch, LastSeq: state.lastSeq, Resumed: true}, nil
-	} else {
-		// Corrupt/unreadable checkpoint: if it still exposes an epoch, advance
-		// past it so the replacement epoch is never reused.
-		observedEpoch := observedCorruptEpoch(path)
-		newEpoch = nextEpochAfter(newEpoch, observedEpoch)
+		state.failClosed = markerPresent
+		if !markerFound {
+			m.writeScopeMarkerLocked(key, cp.Epoch, cp.LastSeq)
+		} else if priorMarker.Epoch != cp.Epoch {
+			m.writeScopeMarkerLocked(key, cp.Epoch, cp.LastSeq)
+		}
+		m.scopes[key] = state
+		if markerPresent {
+			m.recordEventLocked(CheckpointEvent{
+				Event: "checkpoint_failclosed_resumed", Engine: key.Engine, InstanceID: key.InstanceID,
+				Stream: key.Stream, Epoch: cp.Epoch, LastSeq: cp.LastSeq,
+				Detail: "persisted checkpoint write failure marker keeps scope fail-closed until new epoch",
+				At:     formatUpdatedAt(now),
+			})
+		}
+		return ScopeOpenResult{
+			Epoch: state.epoch, LastSeq: state.lastSeq, Resumed: true,
+			FailClosed: markerPresent,
+		}, nil
 	}
-	m.checkpointLossTotal++
-	if err := m.openNewEpochLocked(state, newEpoch, now); err != nil {
+
+	// Determine whether prior checkpoint state existed. A missing file under an
+	// existing checkpoint directory, or a corrupt/truncated/mismatched file,
+	// proves this epoch may have been consumed and must never be reused.
+	priorExisted := markerPresent || markerFound || (loadErr != nil && !errors.Is(loadErr, os.ErrNotExist))
+	checkpointLoss := priorExisted
+	observedEpoch := int64(0)
+	priorSeq := int64(0)
+	priorState := "missing"
+	if markerFound {
+		observedEpoch = priorMarker.Epoch
+		priorSeq = priorMarker.LastSeq
+	}
+	if loadErr == nil {
+		if cp.Epoch > observedEpoch {
+			observedEpoch = cp.Epoch
+		}
+		priorSeq = cp.LastSeq
+		priorState = "scope_mismatch"
+		checkpointLoss = true
+	} else if !errors.Is(loadErr, os.ErrNotExist) {
+		if corruptEpoch := observedCorruptEpoch(path); corruptEpoch > observedEpoch {
+			observedEpoch = corruptEpoch
+		}
+		priorState = "corrupt_or_truncated"
+	}
+	replacementEpoch := nextOpenEpoch(newEpoch, observedEpoch, checkpointLoss)
+	if checkpointLoss {
+		m.checkpointLossTotal++
+		m.recordEventLocked(CheckpointEvent{
+			Event: "checkpoint_loss", Engine: key.Engine, InstanceID: key.InstanceID, Stream: key.Stream,
+			Epoch: replacementEpoch, PriorEpoch: observedEpoch, PriorSeq: priorSeq,
+			Detail: priorState, At: formatUpdatedAt(now),
+		})
+		m.recordEventLocked(CheckpointEvent{
+			Event: "prior_tail_unknown", Engine: key.Engine, InstanceID: key.InstanceID, Stream: key.Stream,
+			Epoch: replacementEpoch, PriorEpoch: observedEpoch, PriorSeq: priorSeq,
+			Detail: "prior epoch tail is unknown; never backfill zeros", At: formatUpdatedAt(now),
+		})
+	}
+	if err := m.openNewEpochLocked(state, replacementEpoch, now); err != nil {
+		delete(m.scopes, key)
 		return ScopeOpenResult{}, err
 	}
-	return ScopeOpenResult{Epoch: state.epoch, LastSeq: state.lastSeq, OpenedNewEpoch: true, CheckpointLoss: true}, nil
+	m.scopes[key] = state
+	return ScopeOpenResult{
+		Epoch: state.epoch, LastSeq: state.lastSeq,
+		OpenedNewEpoch: true, CheckpointLoss: checkpointLoss, PriorTailUnknown: checkpointLoss,
+	}, nil
 }
 
-func nextEpochAfter(configured, observed int64) int64 {
+func nextOpenEpoch(configured, observed int64, priorExisted bool) int64 {
 	if observed >= configured {
 		return observed + 1
 	}
+	if observed > 0 {
+		return configured
+	}
+	if priorExisted {
+		return configured + 1
+	}
 	return configured
 }
+
+var epochFieldPattern = regexp.MustCompile(`"epoch"\s*:\s*([0-9]+)`)
 
 func observedCorruptEpoch(path string) int64 {
 	data, err := os.ReadFile(path)
@@ -272,13 +531,16 @@ func observedCorruptEpoch(path string) int64 {
 	var raw struct {
 		Epoch int64 `json:"epoch"`
 	}
-	if err := json.Unmarshal(data, &raw); err != nil {
-		return 0
+	decoder := json.NewDecoder(strings.NewReader(string(data)))
+	if err := decoder.Decode(&raw); err == nil && raw.Epoch >= 1 {
+		return raw.Epoch
 	}
-	if raw.Epoch < 1 {
-		return 0
+	if match := epochFieldPattern.FindSubmatch(data); len(match) == 2 {
+		if value, parseErr := strconv.ParseInt(string(match[1]), 10, 64); parseErr == nil && value >= 1 {
+			return value
+		}
 	}
-	return raw.Epoch
+	return 0
 }
 
 // openNewEpochLocked must be called with m.mu held, but SaveCheckpoint does
@@ -287,7 +549,6 @@ func (m *Manager) openNewEpochLocked(state *scopeState, epoch int64, now time.Ti
 	state.epoch = epoch
 	state.lastSeq = 0
 	state.failClosed = false
-	m.checkpointOpenedTotal++
 	cp := Checkpoint{
 		Schema:     CheckpointSchemaV1,
 		Engine:     state.key.Engine,
@@ -300,13 +561,30 @@ func (m *Manager) openNewEpochLocked(state *scopeState, epoch int64, now time.Ti
 	if err := SaveCheckpoint(state.checkpointPath, cp); err != nil {
 		state.failClosed = true
 		m.checkpointFailTotal++
+		if markerErr := m.writeFailClosedMarkerLocked(state.key, state.epoch, state.lastSeq, "new_epoch_checkpoint_write_failed", now); markerErr != nil {
+			err = fmt.Errorf("%w (marker: %v)", err, markerErr)
+		}
+		m.recordEventLocked(CheckpointEvent{
+			Event: "checkpoint_write_failed", Engine: state.key.Engine, InstanceID: state.key.InstanceID,
+			Stream: state.key.Stream, Epoch: state.epoch, LastSeq: state.lastSeq,
+			Detail: err.Error(), At: formatUpdatedAt(now),
+		})
 		return fmt.Errorf("%w: %v", ErrCheckpointWriteFail, err)
 	}
+	m.removeFailClosedMarkerLocked(state.key)
+	m.writeScopeMarkerLocked(state.key, state.epoch, 0)
+	m.checkpointOpenedTotal++
+	m.recordEventLocked(CheckpointEvent{
+		Event: "epoch_opened", Engine: state.key.Engine, InstanceID: state.key.InstanceID,
+		Stream: state.key.Stream, Epoch: state.epoch, LastSeq: 0,
+		At: formatUpdatedAt(now),
+	})
 	return nil
 }
 
 // OpenNewEpoch explicitly opens a new epoch and resets seq to 1 on next
-// allocation. It never reuses old seq values.
+// allocation. It never reuses old seq values and is the only recovery from a
+// persistent fail-closed marker.
 func (m *Manager) OpenNewEpoch(key ScopeKey, epoch int64, now time.Time) error {
 	if err := key.validate(); err != nil {
 		return err
@@ -331,7 +609,13 @@ func (m *Manager) OpenNewEpoch(key ScopeKey, epoch int64, now time.Time) error {
 	if state.epoch >= epoch {
 		return fmt.Errorf("new epoch %d must be greater than current epoch %d", epoch, state.epoch)
 	}
-	return m.openNewEpochLocked(state, epoch, now)
+	if err := m.openNewEpochLocked(state, epoch, now); err != nil {
+		if !ok {
+			delete(m.scopes, key)
+		}
+		return err
+	}
+	return nil
 }
 
 // Acquire marks the scope's single active source connection. A second
@@ -403,8 +687,17 @@ func (m *Manager) NextSeq(key ScopeKey, connectionID string, now time.Time) (int
 	if err := SaveCheckpoint(state.checkpointPath, cp); err != nil {
 		state.failClosed = true
 		m.checkpointFailTotal++
+		if markerErr := m.writeFailClosedMarkerLocked(state.key, state.epoch, state.lastSeq, "nextseq_checkpoint_write_failed", now); markerErr != nil {
+			err = fmt.Errorf("%w (marker: %v)", err, markerErr)
+		}
+		m.recordEventLocked(CheckpointEvent{
+			Event: "checkpoint_write_failed", Engine: state.key.Engine, InstanceID: state.key.InstanceID,
+			Stream: state.key.Stream, Epoch: state.epoch, LastSeq: state.lastSeq,
+			Detail: err.Error(), At: formatUpdatedAt(now),
+		})
 		return 0, 0, fmt.Errorf("%w: %v", ErrCheckpointWriteFail, err)
 	}
+	m.writeScopeMarkerLocked(state.key, state.epoch, next)
 	return state.epoch, next, nil
 }
 

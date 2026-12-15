@@ -32,6 +32,8 @@ func testConfig(t *testing.T) Config {
 	cfg.CheckpointRoot = root
 	cfg.RequireTmpfs = false
 	cfg.SidebandSocket = filepath.Join(root, "sideband", "capture-attest.sock")
+	cfg.SidebandUID = 2001
+	cfg.Kafka.Brokers = []string{"127.0.0.1:9092"}
 	cfg.InitialEpoch = 7
 	cfg.Bindings = []routing.SourceBinding{{
 		SourceID:             "suri-alert-src",
@@ -152,12 +154,13 @@ func TestDeploymentBaselineConfigValidates(t *testing.T) {
 		ReadyRoot:               dir,
 		CheckpointRoot:          dir,
 		SidebandSocket:          filepath.Join(dir, "sideband", "capture-attest.sock"),
+		SidebandUID:             2000,
 		SidebandWindowMS:        50,
 		InitialEpoch:            1,
 		Kafka:                   producer.Config{Brokers: []string{"127.0.0.1:9092"}},
 		ControlMetricIntervalMS: 5000,
 	}
-	for _, spec := range specs {
+	for index, spec := range specs {
 		cfg.Bindings = append(cfg.Bindings, routing.SourceBinding{
 			SourceID:             spec.engine + "-" + spec.stream,
 			ProbeID:              cfg.ProbeID,
@@ -169,7 +172,7 @@ func TestDeploymentBaselineConfigValidates(t *testing.T) {
 			CapturePointID:       "cp-nss-01",
 			Framing:              routing.Framing(spec.framing),
 			SocketPath:           filepath.Join(cfg.SocketDir, spec.engine+"-"+spec.instanceID+"-"+spec.stream+".sock"),
-			PeerUID:              1000,
+			PeerUID:              uint32(1000 + index),
 			PayloadEncoding:      spec.encoding,
 		})
 	}
@@ -309,7 +312,7 @@ func TestAdmitFrameRawBase64AndAlertWithoutCapture(t *testing.T) {
 			Engine: "suricata", Stream: "alert", PayloadSchemaVersion: "suricata.eve.v8",
 			InstanceID: "suri-01", CapturePointID: "cp-review-01", RunID: "run-review-20261214",
 			Framing:    routing.FramingNewline,
-			SocketPath: filepath.Join(cfg.SocketDir, "suricata-suri-01-alert.sock"), PeerUID: 1001,
+			SocketPath: filepath.Join(cfg.SocketDir, "suricata-suri-01-alert.sock"), PeerUID: 1002,
 		},
 	}
 	gw, err := newGateway(cfg)
@@ -360,15 +363,15 @@ func TestAdmitFrameRawBase64AndAlertWithoutCapture(t *testing.T) {
 		t.Fatal("alert payload bytes changed")
 	}
 	counters := gw.pairer.Snapshot().Counters
-	if counters["timeout"] != 1 {
-		t.Fatalf("expected timeout counter=1, got %v", counters)
+	if counters["capture_attest_timeout_total"] != 1 {
+		t.Fatalf("expected timeout contract counter=1, got %v", counters)
 	}
 }
 
 func TestEmitControlMetricAndQueueDoesNotBlock(t *testing.T) {
 	cfg := testConfig(t)
 	cfg.SidebandWindowMS = 10
-	cfg.ControlMetricIntervalMS = 0
+	cfg.ControlMetricIntervalMS = 1000
 	gw, err := newGateway(cfg)
 	if err != nil {
 		t.Fatal(err)
@@ -432,6 +435,9 @@ func (f *fakeProducer) Close() error {
 }
 
 func TestGatewayStartServesReadyIngressBusyAndProducesEnvelope(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("SO_PEERCRED exact non-zero UID integration test requires non-root UID")
+	}
 	cfg := testConfig(t)
 	cfg.SidebandWindowMS = 10
 	cfg.ControlMetricIntervalMS = 0

@@ -186,6 +186,11 @@ func (t *Table) AddBinding(binding SourceBinding) error {
 	if _, exists := t.bindings[binding.SocketPath]; exists {
 		return fmt.Errorf("duplicate source binding for socket %s", binding.SocketPath)
 	}
+	for existingPath, existing := range t.bindings {
+		if existingPath != binding.SocketPath && existing.PeerUID == copyBinding.PeerUID {
+			return fmt.Errorf("duplicate peer_uid %d shared by %s and %s", copyBinding.PeerUID, existingPath, binding.SocketPath)
+		}
+	}
 	t.bindings[binding.SocketPath] = &copyBinding
 	return nil
 }
@@ -200,6 +205,9 @@ func ValidateBinding(binding SourceBinding, routes map[string]Route) error {
 		binding.Engine == "" || binding.Stream == "" || binding.InstanceID == "" ||
 		binding.CapturePointID == "" || binding.SourceID == "" {
 		return &ValidationError{Reason: "binding_incomplete", Detail: "required source binding field missing"}
+	}
+	if binding.PeerUID == 0 {
+		return &ValidationError{Reason: "peer_uid_invalid", Detail: "peer_uid must be a dedicated non-zero UID"}
 	}
 	switch binding.Framing {
 	case FramingNewline, FramingLengthPrefixU32BE, FramingDatagram:
@@ -219,6 +227,9 @@ func ValidateBinding(binding SourceBinding, routes map[string]Route) error {
 	}
 	if _, ok := DefaultTopicAllowlist()[route.Topic]; !ok {
 		return &ValidationError{Reason: "topic_not_allowlisted", Detail: route.Topic}
+	}
+	if binding.Limits.MaxPayloadBytes > DefaultMaxPayloadBytes || binding.Limits.MaxFrameBytes > DefaultMaxFrameBytes {
+		return &ValidationError{Reason: "limits_invalid", Detail: "configured limits exceed frozen max_payload_bytes/max_frame_bytes"}
 	}
 	limits := binding.EffectiveLimits()
 	if limits.MaxPayloadBytes <= 0 || limits.MaxFrameBytes <= 0 {

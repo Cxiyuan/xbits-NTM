@@ -4,6 +4,7 @@ package scope
 
 import (
 	"fmt"
+	"path/filepath"
 	"syscall"
 )
 
@@ -20,4 +21,25 @@ func CheckTmpfs(path string) error {
 		return fmt.Errorf("%s is not tmpfs (fstype magic=0x%x)", path, stat.Type)
 	}
 	return nil
+}
+
+// CheckpointFilesystem probes the actual filesystem type backing path. It
+// returns "tmpfs" only when statfs reports the tmpfs magic; all other
+// filesystems return "non-tmpfs" (never a hard-coded claim).
+func CheckpointFilesystem(path string) string {
+	probe := path
+	for {
+		var stat syscall.Statfs_t
+		if err := syscall.Statfs(probe, &stat); err == nil {
+			if int64(stat.Type) == int64(tmpfsMagic) {
+				return "tmpfs"
+			}
+			return "non-tmpfs"
+		}
+		parent := filepath.Dir(probe)
+		if parent == probe {
+			return "unknown"
+		}
+		probe = parent
+	}
 }

@@ -227,7 +227,7 @@ func Default() Config {
 			CommandRatePerSecond: DefaultSuppressCommandRatePerSecond,
 			CommandRateBurst:     DefaultSuppressCommandRateBurst,
 			SidebandSocket:       "/run/xbits/sideband/capture-attest.sock",
-			RecorderInstanceID:   "recorder-01",
+			RecorderInstanceID:   "rec-01",
 		},
 	}
 }

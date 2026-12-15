@@ -46,6 +46,37 @@ func readAuditFrame(conn net.Conn) ([]byte, error) {
 	return payload, nil
 }
 
+func writeAuditAckFrame(conn net.Conn, acked bool, reason string) error {
+	ack := suppressAuditAck{
+		Schema: suppressAuditAckSchema, AuditAcked: acked, Accepted: acked,
+		Reason: reason, At: "2026-12-14T10:00:00Z",
+	}
+	payload, err := json.Marshal(ack)
+	if err != nil {
+		return err
+	}
+	var header [4]byte
+	binary.BigEndian.PutUint32(header[:], uint32(len(payload)))
+	if _, err := conn.Write(header[:]); err != nil {
+		return err
+	}
+	_, err = conn.Write(payload)
+	return err
+}
+
+func acceptAuditFrameWithCapability(conn net.Conn) ([]byte, bool, error) {
+	first, err := readAuditFrame(conn)
+	if err != nil {
+		return nil, false, err
+	}
+	var capProbe map[string]any
+	if json.Unmarshal(first, &capProbe) == nil && capProbe[auditAckCapabilityField] == auditAckCapabilityV1 {
+		payload, readErr := readAuditFrame(conn)
+		return payload, true, readErr
+	}
+	return first, false, nil
+}
+
 func TestGatewayAuditSinkPublishesRawFramedJSON(t *testing.T) {
 	socketPath := filepath.Join(t.TempDir(), "recorder-suppress_audit.sock")
 	listener, err := net.Listen("unix", socketPath)
@@ -60,8 +91,13 @@ func TestGatewayAuditSinkPublishesRawFramedJSON(t *testing.T) {
 			return
 		}
 		defer func() { _ = conn.Close() }()
-		payload, readErr := readAuditFrame(conn)
+		payload, withCapability, readErr := acceptAuditFrameWithCapability(conn)
 		if readErr == nil {
+			if !withCapability {
+				received <- nil
+				return
+			}
+			_ = writeAuditAckFrame(conn, true, "")
 			received <- payload
 		}
 	}()
@@ -77,7 +113,7 @@ func TestGatewayAuditSinkPublishesRawFramedJSON(t *testing.T) {
 	select {
 	case payload := <-received:
 		want, _ := json.Marshal(event)
-		if string(payload) != string(want) {
+		if payload == nil || string(payload) != string(want) {
 			t.Fatalf("audit payload was rewritten: got %s want %s", payload, want)
 		}
 		var decoded AuditEvent
@@ -176,10 +212,11 @@ func TestGatewayAuditSinkReconnectsAndDrainsQueue(t *testing.T) {
 			return
 		}
 		defer func() { _ = conn.Close() }()
-		payload, readErr := readAuditFrame(conn)
-		if readErr != nil {
+		payload, withCapability, readErr := acceptAuditFrameWithCapability(conn)
+		if readErr != nil || !withCapability {
 			return
 		}
+		_ = writeAuditAckFrame(conn, true, "")
 		var decoded AuditEvent
 		if json.Unmarshal(payload, &decoded) == nil {
 			received <- decoded.AuditID

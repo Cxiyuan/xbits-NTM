@@ -64,11 +64,15 @@ type AuditSink interface {
 
 // AuditQueueStats is a read-only audit uplink health snapshot.
 type AuditQueueStats struct {
-	Capacity  int    `json:"capacity"`
-	Depth     int    `json:"depth"`
-	Published uint64 `json:"published"`
-	Dropped   uint64 `json:"dropped"`
-	LastError string `json:"last_error,omitempty"`
+	Capacity    int    `json:"capacity"`
+	Depth       int    `json:"depth"`
+	Published   uint64 `json:"published"`
+	Dropped     uint64 `json:"dropped"`
+	SendFailed  uint64 `json:"send_failed,omitempty"`
+	AckFailed   uint64 `json:"ack_failed,omitempty"`
+	AckTimeouts uint64 `json:"ack_timeouts,omitempty"`
+	Rejected    uint64 `json:"rejected,omitempty"`
+	LastError   string `json:"last_error,omitempty"`
 }
 
 // MemoryAuditQueue is a bounded, non-blocking in-memory test double only. It
