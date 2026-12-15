@@ -299,9 +299,10 @@ export function buildProbeConfigPayload(
 
 /**
  * Complete a bare Kafka broker address with the contract default port before
- * submission. Explicit host:port and [IPv6]:port stay unchanged; schemes,
- * userinfo, paths, queries, fragments and whitespace pass through untouched so
- * the server can reject them with its own 422 locator.
+ * submission. Bare [IPv6] gets the default port appended, while explicit
+ * host:port and [IPv6]:port stay unchanged; schemes, userinfo, paths, queries,
+ * fragments and whitespace pass through untouched so the server can reject
+ * them with its own 422 locator.
  */
 export function completeKafkaBrokerInput(
   input: string,
@@ -314,7 +315,13 @@ export function completeKafkaBrokerInput(
     return input;
   }
   if (input.startsWith('[')) {
-    return input;
+    const closingBracket = input.indexOf(']');
+    if (closingBracket === -1) {
+      return input;
+    }
+    return input.slice(closingBracket + 1) === ''
+      ? `${input}:${defaultPort}`
+      : input;
   }
   const colonCount = input.split(':').length - 1;
   if (colonCount === 0) {

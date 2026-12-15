@@ -222,6 +222,11 @@ describe('SettingsPage writes: platform drawer and connectivity', () => {
     expect(drawer()).toBeVisible();
     expect(inputValue('setting-kafka_brokers-0')).toBe('10.0.0.1');
     expect(fetchCalls('/v1/settings/platform', 'PUT')).toHaveLength(0);
+
+    changeInput('setting-kafka_brokers-0', '10.0.0.2');
+    expect(
+      screen.queryByTestId('settings-connectivity-result'),
+    ).not.toBeInTheDocument();
   });
 
   it('renders unreachable connectivity with null latency as 未知 and per-endpoint errors without closing', async () => {
@@ -278,6 +283,10 @@ describe('SettingsPage writes: platform drawer and connectivity', () => {
     );
     expect(drawer()).toBeVisible();
     expect(fetchCalls('/v1/settings/platform', 'PUT')).toHaveLength(0);
+    changeInput('setting-kafka_brokers-0', 'kafka-edited.example');
+    expect(
+      screen.queryByTestId('settings-connectivity-result'),
+    ).not.toBeInTheDocument();
   });
 
   it.each([

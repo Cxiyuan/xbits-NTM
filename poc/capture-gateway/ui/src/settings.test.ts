@@ -18,6 +18,7 @@ describe('completeKafkaBrokerInput', () => {
     ['10.0.0.1', '10.0.0.1:9092'],
     ['broker.example', 'broker.example:9092'],
     ['2001:db8::1', '[2001:db8::1]:9092'],
+    ['[2001:db8::1]', '[2001:db8::1]:9092'],
     ['KAFKA-1', 'KAFKA-1:9092'],
   ])('completes bare address %s with the default port', (input, expected) => {
     expect(completeKafkaBrokerInput(input)).toBe(expected);
@@ -27,7 +28,9 @@ describe('completeKafkaBrokerInput', () => {
     ['broker.example:19092', 'broker.example:19092'],
     ['10.0.0.1:19092', '10.0.0.1:19092'],
     ['[2001:db8::1]:9092', '[2001:db8::1]:9092'],
-    ['[2001:db8::1]', '[2001:db8::1]'],
+    ['[2001:db8::1]:19092', '[2001:db8::1]:19092'],
+    ['[2001:db8::1]suffix', '[2001:db8::1]suffix'],
+    ['[2001:db8::1', '[2001:db8::1'],
   ])('leaves explicit port/bracketed input %s unchanged', (input, expected) => {
     expect(completeKafkaBrokerInput(input)).toBe(expected);
   });
@@ -49,6 +52,9 @@ describe('completeKafkaBrokerInput', () => {
   it('uses the supplied platform default port', () => {
     expect(completeKafkaBrokerInput('10.0.0.1', 19092)).toBe('10.0.0.1:19092');
     expect(completeKafkaBrokerInput('2001:db8::1', 19092)).toBe(
+      '[2001:db8::1]:19092',
+    );
+    expect(completeKafkaBrokerInput('[2001:db8::1]', 19092)).toBe(
       '[2001:db8::1]:19092',
     );
   });

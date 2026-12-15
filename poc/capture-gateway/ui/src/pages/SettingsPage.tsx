@@ -469,7 +469,7 @@ export function SettingsPage() {
   }, [queryClient]);
 
   const uninitialized = snapshot?.store.state === 'UNINITIALIZED';
-  const actionsDisabled =
+  const writesDisabled =
     snapshot === undefined ||
     snapshot.store.state !== 'READY' ||
     settings.error !== null ||
@@ -633,12 +633,10 @@ export function SettingsPage() {
   }, [canWrite]);
 
   const queryError = settings.error;
-  const headerAndStatus = <QueryStatus query={settings} />;
 
   if (snapshot === undefined) {
     return (
       <PageLayout title="系统设置">
-        {headerAndStatus}
         {queryError === null ? (
           <div
             className="data-table-state data-table-state--loading"
@@ -672,6 +670,7 @@ export function SettingsPage() {
     );
   }
 
+  const headerAndStatus = <QueryStatus query={settings} />;
   const { store, summary, system_info: systemInfo } = snapshot;
   const platform = snapshot.platform;
   const platformApplyState = deriveCategoryApplyState(
@@ -802,13 +801,12 @@ export function SettingsPage() {
         />
       )}
 
-      <PageSection title="平台">
+      <PageSection title="上级对接平台">
         <div className="settings-section-head">
           {canWrite ? (
             <Button
               size="small"
               htmlType="button"
-              disabled={actionsDisabled}
               onClick={() => openDrawer('platform')}
               data-testid="edit-settings-platform"
             >
@@ -864,7 +862,7 @@ export function SettingsPage() {
           data-testid="platform-health"
           data-state={platform.health.state}
         >
-          <span className="section-subtitle">平台连通健康</span>
+          <span className="section-subtitle">上级对接平台连通健康</span>
           <SettingsMetaGrid>
             <MetaItem label="health.state" testId="platform-health-state">
               <PlatformHealthBadge state={platform.health.state} />
@@ -890,8 +888,8 @@ export function SettingsPage() {
         />
       </PageSection>
 
-      <PageSection title="探针配置">
-        <div className="settings-tabs" role="tablist" aria-label="探针配置分类">
+      <PageSection title="探针配置（MySQL）">
+        <div className="settings-tabs" role="tablist" aria-label="探针配置（MySQL）分类">
           {PROBE_CATEGORIES.map((category) => {
             const selected = activeTab === category;
             return (
@@ -924,7 +922,7 @@ export function SettingsPage() {
               <Button
                 size="small"
                 htmlType="button"
-                disabled={actionsDisabled}
+                disabled={writesDisabled}
                 onClick={() => openDrawer(activeTab)}
                 data-testid={`edit-settings-${activeTab}`}
               >
@@ -1236,7 +1234,7 @@ export function SettingsPage() {
           category={drawerCategory}
           snapshot={snapshot}
           canWrite={canWrite}
-          actionsDisabled={actionsDisabled}
+          writesDisabled={writesDisabled}
           onClose={() => setDrawerCategory(null)}
           onRefreshSettings={refreshSettingsOnce}
           onAccepted={handleAccepted}

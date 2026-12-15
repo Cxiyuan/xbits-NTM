@@ -50,8 +50,8 @@ export interface SettingsEditDrawerProps {
   readonly category: SettingsCategory | null;
   readonly snapshot: SettingsSnapshot | undefined;
   readonly canWrite: boolean;
-  /** True when store/permission/STALE state must block mutations and tests. */
-  readonly actionsDisabled: boolean;
+  /** True when store/STALE state must block settings mutations, not connectivity tests. */
+  readonly writesDisabled: boolean;
   readonly onClose: () => void;
   readonly onRefreshSettings: () => Promise<void>;
   readonly onAccepted: (operation: SettingsApplyOperation) => void;
@@ -139,7 +139,7 @@ export function SettingsEditDrawer({
   category,
   snapshot,
   canWrite,
-  actionsDisabled,
+  writesDisabled,
   onClose,
   onRefreshSettings,
   onAccepted,
@@ -202,31 +202,48 @@ export function SettingsEditDrawer({
       ? (platformState?.desired_revision ?? null)
       : (probeState?.desired_revision ?? null);
   const submitting = write.state.status === 'submitting';
-  const formDisabled =
-    !canWrite || actionsDisabled || submitting || refreshing;
+  const writeDisabled = !canWrite || writesDisabled || submitting || refreshing;
+  const platformInputDisabled =
+    !canWrite || submitting || refreshing || connectivityLoading;
+  const connectivityTestDisabled =
+    !canWrite || submitting || connectivityLoading;
   const defaultPort = platformState?.default_port ?? KAFKA_DEFAULT_PORT;
 
   const setProbeValue = useCallback((field: string, value: string | boolean): void => {
     setProbeValues((previous) => ({ ...previous, [field]: value }));
   }, []);
 
-  const updateBroker = useCallback((index: number, value: string): void => {
-    setBrokers((previous) =>
-      previous.map((item, itemIndex) => (itemIndex === index ? value : item)),
-    );
+  const clearConnectivityFeedback = useCallback((): void => {
+    setConnectivityResult(null);
+    setConnectivityError(null);
   }, []);
 
+  const updateBroker = useCallback(
+    (index: number, value: string): void => {
+      clearConnectivityFeedback();
+      setBrokers((previous) =>
+        previous.map((item, itemIndex) => (itemIndex === index ? value : item)),
+      );
+    },
+    [clearConnectivityFeedback],
+  );
+
   const addBroker = useCallback((): void => {
+    clearConnectivityFeedback();
     setBrokers((previous) =>
       previous.length >= MAX_KAFKA_BROKERS ? previous : [...previous, ''],
     );
-  }, []);
+  }, [clearConnectivityFeedback]);
 
-  const removeBroker = useCallback((index: number): void => {
-    setBrokers((previous) =>
-      previous.length <= 1 ? previous : previous.filter((_item, i) => i !== index),
-    );
-  }, []);
+  const removeBroker = useCallback(
+    (index: number): void => {
+      clearConnectivityFeedback();
+      setBrokers((previous) =>
+        previous.length <= 1 ? previous : previous.filter((_item, i) => i !== index),
+      );
+    },
+    [clearConnectivityFeedback],
+  );
 
   const completedBrokers = useCallback(
     () => brokers.map((broker) => completeKafkaBrokerInput(broker, defaultPort)),
@@ -237,8 +254,10 @@ export function SettingsEditDrawer({
     if (
       category === null ||
       currentRevision === null ||
-      actionsDisabled ||
-      !canWrite
+      writesDisabled ||
+      !canWrite ||
+      submitting ||
+      refreshing
     ) {
       return null;
     }
@@ -257,12 +276,14 @@ export function SettingsEditDrawer({
       ifMatch: String(currentRevision),
     };
   }, [
-    actionsDisabled,
     canWrite,
     category,
     completedBrokers,
     currentRevision,
     probeValues,
+    refreshing,
+    submitting,
+    writesDisabled,
   ]);
 
   const buildCallbacks = useCallback(
@@ -294,7 +315,7 @@ export function SettingsEditDrawer({
   );
 
   const handleApply = useCallback((): void => {
-    if (category === null || formDisabled || connectivityLoading || submitting) {
+    if (category === null || writeDisabled || connectivityLoading) {
       return;
     }
     const request = buildRequest();
@@ -309,24 +330,21 @@ export function SettingsEditDrawer({
     buildRequest,
     category,
     connectivityLoading,
-    formDisabled,
-    submitting,
     write,
+    writeDisabled,
   ]);
 
   const handleRetry = useCallback((): void => {
-    if (formDisabled || submitting) {
+    if (writeDisabled) {
       return;
     }
     void write.retry(buildCallbacks());
-  }, [buildCallbacks, formDisabled, submitting, write]);
+  }, [buildCallbacks, write, writeDisabled]);
 
   const handleConnectivityTest = useCallback((): void => {
     if (
       category !== 'platform' ||
-      formDisabled ||
-      connectivityLoading ||
-      submitting
+      connectivityTestDisabled
     ) {
       return;
     }
@@ -361,9 +379,7 @@ export function SettingsEditDrawer({
   }, [
     category,
     completedBrokers,
-    connectivityLoading,
-    formDisabled,
-    submitting,
+    connectivityTestDisabled,
   ]);
 
   const handleCancel = useCallback((): void => {
@@ -388,8 +404,8 @@ export function SettingsEditDrawer({
     category === null
       ? '编辑设置'
       : isPlatform
-        ? '编辑平台设置'
-        : `编辑 ${category} 配置`;
+        ? '编辑上级对接平台'
+        : '编辑探针配置（MySQL）';
 
   const footer = (
     <div className="settings-drawer__footer">
@@ -405,7 +421,7 @@ export function SettingsEditDrawer({
         <Button
           htmlType="button"
           loading={connectivityLoading}
-          disabled={formDisabled || submitting}
+          disabled={connectivityTestDisabled}
           onClick={handleConnectivityTest}
           data-testid="settings-test-connectivity"
         >
@@ -417,7 +433,7 @@ export function SettingsEditDrawer({
         htmlType="button"
         loading={submitting}
         disabled={
-          formDisabled ||
+          writeDisabled ||
           currentRevision === null ||
           connectivityLoading ||
           category === null
@@ -507,7 +523,7 @@ export function SettingsEditDrawer({
                           <Input
                             id={inputId}
                             value={broker}
-                            disabled={formDisabled}
+                            disabled={platformInputDisabled}
                             placeholder="host 或 host:port"
                             onChange={(value) => updateBroker(index, value)}
                             data-testid={`setting-kafka_brokers-${index}`}
@@ -515,7 +531,7 @@ export function SettingsEditDrawer({
                           <Button
                             size="small"
                             htmlType="button"
-                            disabled={formDisabled || brokers.length <= 1}
+                            disabled={platformInputDisabled || brokers.length <= 1}
                             onClick={() => removeBroker(index)}
                             data-testid={`settings-remove-broker-${index}`}
                           >
@@ -529,7 +545,7 @@ export function SettingsEditDrawer({
                 <Button
                   size="small"
                   htmlType="button"
-                  disabled={formDisabled || brokers.length >= MAX_KAFKA_BROKERS}
+                  disabled={platformInputDisabled || brokers.length >= MAX_KAFKA_BROKERS}
                   onClick={addBroker}
                   data-testid="settings-add-broker"
                 >
@@ -574,7 +590,7 @@ export function SettingsEditDrawer({
                               ? String(probeValues[spec.field])
                               : ''
                           }
-                          disabled={formDisabled}
+                          disabled={writeDisabled}
                           aria-label={label}
                           onChange={(value) => setProbeValue(spec.field, value)}
                           data-testid={`setting-${spec.field}`}
@@ -583,7 +599,7 @@ export function SettingsEditDrawer({
                         <Switch
                           id={fieldId}
                           checked={probeValues[spec.field] === true}
-                          disabled={formDisabled}
+                          disabled={writeDisabled}
                           aria-label={label}
                           onChange={(checked) => setProbeValue(spec.field, checked)}
                           data-testid={`setting-${spec.field}`}
@@ -631,7 +647,6 @@ export function SettingsEditDrawer({
                     />
                   </span>
                 </span>
-                <span>接口：POST {API_PATHS.platformConnectivityTest}</span>
               </div>
             ) : null}
           </>
