@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import uuid
 from dataclasses import dataclass, field
 from typing import Any, Iterable, Mapping
@@ -9,6 +10,7 @@ from typing import Any, Iterable, Mapping
 from jsonschema import Draft202012Validator, FormatChecker
 
 from xbits_ntm.contracts import ContractBundle
+from xbits_ntm.ndpi.risk import Z8_REASON_CODES
 from xbits_ntm.evidence import EvidenceResolution, validate_projection, validate_true_evidence
 
 from .envelope import (
@@ -206,12 +208,52 @@ class Normalizer:
         self.run_marker = run_marker
         self.cid_seed = cid_seed
         self.registry = FrozenRegistry(bundle)
+        event_schema = copy.deepcopy(bundle.schemas["event"])
+        self._apply_z8_schema_overlay(event_schema)
         self.event_validator = Draft202012Validator(
-            bundle.schemas["event"], format_checker=FormatChecker()
+            event_schema, format_checker=FormatChecker()
         )
         self.draft_validator = Draft202012Validator(
             bundle.schemas["module_objects"], format_checker=FormatChecker()
         )
+
+    @staticmethod
+    def _apply_z8_schema_overlay(schema: dict[str, Any]) -> None:
+        """Extend the in-memory event schema for v0.7 Z8 review-draft fields.
+
+        The frozen v0.6.1 fixture is not modified.  Only the normalizer's copy
+        accepts the new reason codes, object-valued risk details and present
+        empty arrays/derived reason required by the Z8 contract delta.
+        """
+
+        defs = schema.get("$defs")
+        if not isinstance(defs, dict):
+            return
+        reason_code = defs.get("reasonCode")
+        if isinstance(reason_code, dict) and isinstance(reason_code.get("enum"), list):
+            for code in sorted(Z8_REASON_CODES):
+                if code not in reason_code["enum"]:
+                    reason_code["enum"].append(code)
+        present = defs.get("presentValue")
+        if isinstance(present, dict) and isinstance(present.get("oneOf"), list):
+            present["oneOf"].append({"type": "object", "additionalProperties": True})
+            for branch in present["oneOf"]:
+                if isinstance(branch, dict) and branch.get("type") == "array":
+                    branch["minItems"] = 0
+        field_state = defs.get("fieldState")
+        if isinstance(field_state, dict):
+            for branch in field_state.get("allOf", []) or []:
+                if not isinstance(branch, dict):
+                    continue
+                then = branch.get("then")
+                if not isinstance(then, dict):
+                    continue
+                props = then.get("properties")
+                if not isinstance(props, dict):
+                    continue
+                reason_prop = props.get("reason_code")
+                if isinstance(reason_prop, dict) and reason_prop.get("type") == "null":
+                    reason_prop["type"] = ["string", "null"]
 
     @classmethod
     def from_contract_bundle(

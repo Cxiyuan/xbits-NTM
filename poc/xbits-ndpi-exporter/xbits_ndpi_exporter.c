@@ -87,6 +87,16 @@ struct xbits_config {
     char status_socket_path[XBITS_MAX_PATH];
     char pcap_path[XBITS_MAX_PATH];
     char capture_iface[64];
+    char ndpi_version[128];
+    char ndpi_binary_sha256[65];
+    char ndpi_config_sha256[65];
+    char exporter_version[64];
+    char exporter_binary_sha256[65];
+    char exporter_config_sha256[65];
+    char license_mode[64];
+    char license_sha256[65];
+    char risk_bitmap_version[128];
+    char model_version[128];
     uint64_t queue_max_bytes;
     uint64_t queue_max_items;
     uint64_t flow_idle_ms;
@@ -123,6 +133,20 @@ struct xbits_flow {
     uint64_t first_seen_ms;
     uint64_t last_seen_ms;
     uint64_t closed_at_ms;
+    uint64_t src_packets;
+    uint64_t dst_packets;
+    uint64_t src_bytes;
+    uint64_t dst_bytes;
+    uint64_t iat_min_ms;
+    uint64_t iat_max_ms;
+    uint64_t iat_sum_ms;
+    uint64_t iat_count;
+    uint64_t pktlen_min;
+    uint64_t pktlen_max;
+    uint64_t pktlen_sum;
+    uint64_t pktlen_count;
+    uint64_t last_packet_ms;
+    uint8_t has_last_packet_ms;
     uint8_t closed;
     uint8_t emitted;
     struct ndpi_flow_struct *ndpi_flow;
@@ -592,6 +616,195 @@ static const char *xbits_proto_string(uint8_t l4_proto) {
     }
 }
 
+static bool xbits_buf_append_opt_string(struct xbits_buf *buf, bool *first,
+                                         const char *key, const char *value) {
+    if (value == NULL || value[0] == '\0') {
+        return true;
+    }
+    if (!xbits_buf_appendf(buf, "%s\"%s\":", *first ? "" : ",", key)) {
+        return false;
+    }
+    if (!xbits_buf_append_json_string(buf, value)) {
+        return false;
+    }
+    *first = false;
+    return true;
+}
+
+static bool xbits_buf_append_csv_array(struct xbits_buf *buf, bool *first,
+                                       const char *key, const char *csv) {
+    if (csv == NULL || csv[0] == '\0') {
+        return true;
+    }
+    if (!xbits_buf_appendf(buf, "%s\"%s\":[", *first ? "" : ",", key)) {
+        return false;
+    }
+    const char *scan = csv;
+    bool first_item = true;
+    while (*scan) {
+        while (*scan == ',' || *scan == ' ') scan++;
+        if (*scan == '\0') break;
+        const char *start = scan;
+        while (*scan && *scan != ',') scan++;
+        size_t len = (size_t)(scan - start);
+        while (len > 0 && start[len - 1] == ' ') len--;
+        if (len > 0) {
+            char item[256];
+            if (len >= sizeof(item)) len = sizeof(item) - 1;
+            memcpy(item, start, len);
+            item[len] = '\0';
+            if (!xbits_buf_appendf(buf, "%s", first_item ? "" : ",") ||
+                !xbits_buf_append_json_string(buf, item)) {
+                return false;
+            }
+            first_item = false;
+        }
+        if (*scan == ',') scan++;
+    }
+    if (!xbits_buf_append(buf, "]", 1)) {
+        return false;
+    }
+    *first = false;
+    return true;
+}
+
+static const char *xbits_severity_upper(ndpi_risk_severity severity) {
+    switch (severity) {
+        case NDPI_RISK_LOW: return "LOW";
+        case NDPI_RISK_MEDIUM: return "MEDIUM";
+        case NDPI_RISK_HIGH: return "HIGH";
+        case NDPI_RISK_SEVERE: return "SEVERE";
+        case NDPI_RISK_CRITICAL: return "CRITICAL";
+        case NDPI_RISK_EMERGENCY: return "EMERGENCY";
+        default: return "UNKNOWN";
+    }
+}
+
+static void xbits_format_utc_ns(char *out, size_t out_len) {
+    struct timespec now;
+    clock_gettime(CLOCK_REALTIME, &now);
+    struct tm tm_value;
+    gmtime_r(&now.tv_sec, &tm_value);
+    strftime(out, out_len, "%Y-%m-%dT%H:%M:%S", &tm_value);
+    size_t used = strlen(out);
+    snprintf(out + used, out_len - used, ".%09ldZ", (long)now.tv_nsec);
+}
+
+static bool xbits_append_tls_quic_json(struct xbits_exporter *exporter,
+                                       struct xbits_buf *buf,
+                                       const struct xbits_flow *flow,
+                                       ndpi_protocol final) {
+    const struct ndpi_flow_struct *nf = flow->ndpi_flow;
+    if (nf == NULL) {
+        return true;
+    }
+    bool is_tls = final.proto.app_protocol == NDPI_PROTOCOL_TLS ||
+                  final.proto.master_protocol == NDPI_PROTOCOL_TLS ||
+                  final.proto.app_protocol == NDPI_PROTOCOL_QUIC ||
+                  final.proto.master_protocol == NDPI_PROTOCOL_QUIC ||
+                  nf->protos.tls_quic.ssl_version != 0 ||
+                  nf->protos.tls_quic.quic_version != 0;
+    if (!is_tls) {
+        return true;
+    }
+    if (final.proto.app_protocol == NDPI_PROTOCOL_QUIC ||
+        final.proto.master_protocol == NDPI_PROTOCOL_QUIC ||
+        nf->protos.tls_quic.quic_version != 0) {
+        char quic_version[32] = "Unknown";
+        if (nf->protos.tls_quic.quic_version != 0) {
+            ndpi_quic_version2str(quic_version, sizeof(quic_version), nf->protos.tls_quic.quic_version);
+        }
+        if (!XBITS_APPEND_LIT(buf, ",\"quic\":{\"version\":") ||
+            !xbits_buf_append_json_string(buf, quic_version) ||
+            !XBITS_APPEND_LIT(buf, "}")) {
+            return false;
+        }
+    }
+    if (nf->protos.tls_quic.ssl_version == 0 &&
+        nf->protos.tls_quic.server_names == NULL &&
+        nf->protos.tls_quic.ja3_server[0] == '\0' &&
+        nf->protos.tls_quic.ja4_client[0] == '\0' &&
+        nf->protos.tls_quic.subjectDN == NULL &&
+        nf->protos.tls_quic.issuerDN == NULL) {
+        return true;
+    }
+    if (!XBITS_APPEND_LIT(buf, ",\"tls\":{")) {
+        return false;
+    }
+    bool first = true;
+    if (nf->protos.tls_quic.ssl_version != 0) {
+        char version[32];
+        uint8_t unknown_tls_version = 0;
+        ndpi_ssl_version2str(version, sizeof(version), nf->protos.tls_quic.ssl_version, &unknown_tls_version);
+        if (!unknown_tls_version && !xbits_buf_append_opt_string(buf, &first, "version", version)) {
+            return false;
+        }
+    }
+    if (!xbits_buf_append_opt_string(buf, &first, "sni", nf->protos.tls_quic.server_names)) return false;
+    if (!xbits_buf_append_csv_array(buf, &first, "supported_versions", nf->protos.tls_quic.tls_supported_versions)) return false;
+    if (!xbits_buf_append_csv_array(buf, &first, "advertised_alpns", nf->protos.tls_quic.advertised_alpns)) return false;
+    if (!xbits_buf_append_opt_string(buf, &first, "negotiated_alpn", nf->protos.tls_quic.negotiated_alpn)) return false;
+    if (nf->protos.tls_quic.server_cipher != 0) {
+        char unknown_cipher[8];
+        const char *cipher = ndpi_cipher2str(nf->protos.tls_quic.server_cipher, unknown_cipher);
+        if (!xbits_buf_append_opt_string(buf, &first, "cipher", cipher)) return false;
+    }
+    if (!first) {
+        if (!XBITS_APPEND_LIT(buf, ",")) return false;
+    }
+    if (!xbits_buf_appendf(buf, "\"unsafe_cipher\":%u", (unsigned int)nf->protos.tls_quic.server_unsafe_cipher)) {
+        return false;
+    }
+    first = false;
+    bool has_cert = nf->protos.tls_quic.subjectDN != NULL ||
+                    nf->protos.tls_quic.issuerDN != NULL ||
+                    nf->protos.tls_quic.notBefore != 0 ||
+                    nf->protos.tls_quic.notAfter != 0 ||
+                    nf->protos.tls_quic.sha1_certificate_fingerprint[0] != '\0';
+    if (has_cert) {
+        if (!XBITS_APPEND_LIT(buf, ",\"cert\":{")) return false;
+        bool cert_first = true;
+        if (!xbits_buf_append_opt_string(buf, &cert_first, "subject", nf->protos.tls_quic.subjectDN)) return false;
+        if (!xbits_buf_append_opt_string(buf, &cert_first, "issuer", nf->protos.tls_quic.issuerDN)) return false;
+        if (nf->protos.tls_quic.notBefore != 0) {
+            time_t value = (time_t)nf->protos.tls_quic.notBefore;
+            struct tm tm_value;
+            char stamp[40];
+            if (ndpi_gmtime_r(&value, &tm_value) != NULL) {
+                strftime(stamp, sizeof(stamp), "%Y-%m-%dT%H:%M:%SZ", &tm_value);
+                if (!xbits_buf_append_opt_string(buf, &cert_first, "not_before", stamp)) return false;
+            }
+        }
+        if (nf->protos.tls_quic.notAfter != 0) {
+            time_t value = (time_t)nf->protos.tls_quic.notAfter;
+            struct tm tm_value;
+            char stamp[40];
+            if (ndpi_gmtime_r(&value, &tm_value) != NULL) {
+                strftime(stamp, sizeof(stamp), "%Y-%m-%dT%H:%M:%SZ", &tm_value);
+                if (!xbits_buf_append_opt_string(buf, &cert_first, "not_after", stamp)) return false;
+            }
+        }
+        if (nf->protos.tls_quic.sha1_certificate_fingerprint[0] != '\0') {
+            char fp[80];
+            size_t offset = 0;
+            fp[0] = '\0';
+            for (int i = 0; i < 20; i++) {
+                int written = snprintf(fp + offset, sizeof(fp) - offset, "%s%02X", i > 0 ? ":" : "",
+                                       nf->protos.tls_quic.sha1_certificate_fingerprint[i] & 0xFF);
+                if (written <= 0) break;
+                offset += (size_t)written;
+            }
+            if (!xbits_buf_append_opt_string(buf, &cert_first, "sha1_fingerprint", fp)) return false;
+        }
+        if (!XBITS_APPEND_LIT(buf, "}")) return false;
+    }
+    if (!xbits_buf_append_opt_string(buf, &first, "ja3s", nf->protos.tls_quic.ja3_server)) return false;
+    if (!xbits_buf_append_opt_string(buf, &first, "ja4", nf->protos.tls_quic.ja4_client)) return false;
+    if (!XBITS_APPEND_LIT(buf, "}")) return false;
+    (void)exporter;
+    return true;
+}
+
 static char *xbits_serialize_flow_hint(struct xbits_exporter *exporter,
                                        const struct xbits_flow *flow,
                                        size_t *out_length) {
@@ -609,13 +822,27 @@ static char *xbits_serialize_flow_hint(struct xbits_exporter *exporter,
     if (application == NULL || application[0] == '\0') {
         application = "Unknown";
     }
+    uint16_t master_id = final.proto.master_protocol;
+    const char *master_protocol = ndpi_get_proto_name(exporter->ndpi_str, master_id);
+    if (master_protocol == NULL || master_protocol[0] == '\0') {
+        master_protocol = "Unknown";
+    }
+    uint16_t port_id = flow->ndpi_flow->guessed_protocol_id;
+    const char *protocol_by_port = ndpi_get_proto_name(exporter->ndpi_str, port_id);
+    if (protocol_by_port == NULL || protocol_by_port[0] == '\0') {
+        protocol_by_port = "Unknown";
+    }
     const char *category = ndpi_category_get_name(exporter->ndpi_str, final.category);
     if (category == NULL || category[0] == '\0') {
         category = "Unknown";
     }
+    const char *breed = ndpi_get_proto_breed_name(final.breed);
+    if (breed == NULL) {
+        breed = "Unrated";
+    }
     uint8_t confidence_code = 0;
     const char *confidence = xbits_confidence_name(flow->ndpi_flow->confidence, &confidence_code);
-    uint8_t encrypted = ndpi_is_encrypted_proto(exporter->ndpi_str, final.proto) ? 1 : 0;
+    bool encrypted = ndpi_is_encrypted_proto(exporter->ndpi_str, final.proto) ? true : false;
 
     char src_ip[INET6_ADDRSTRLEN] = {0};
     char dst_ip[INET6_ADDRSTRLEN] = {0};
@@ -626,6 +853,8 @@ static char *xbits_serialize_flow_hint(struct xbits_exporter *exporter,
     if (inet_ntop(family, flow->dst, dst_ip, sizeof(dst_ip)) == NULL) {
         snprintf(dst_ip, sizeof(dst_ip), "0.0.0.0");
     }
+    char process_ts[64] = {0};
+    xbits_format_utc_ns(process_ts, sizeof(process_ts));
 
     ndpi_risk risk = flow->ndpi_flow->risk;
     struct xbits_buf buf = {0};
@@ -636,30 +865,50 @@ static char *xbits_serialize_flow_hint(struct xbits_exporter *exporter,
         xbits_buf_append_json_string(&buf, dst_ip) &&
         xbits_buf_appendf(&buf,
             ",\"src_port\":%u,\"dst_port\":%u,\"proto\":\"%s\","
-            "\"ndpi\":{\"application\":",
+            "\"first_seen\":%.3f,\"last_seen\":%.3f,\"time_precision\":\"ms\","
+            "\"process_ts_utc_ns\":",
             (unsigned int)flow->src_port, (unsigned int)flow->dst_port,
-            xbits_proto_string(flow->l4_proto)) &&
+            xbits_proto_string(flow->l4_proto),
+            (double)flow->first_seen_ms / 1000.0,
+            (double)flow->last_seen_ms / 1000.0) &&
+        xbits_buf_append_json_string(&buf, process_ts) &&
+        xbits_buf_appendf(&buf,
+            ",\"ndpi\":{\"application\":") &&
         xbits_buf_append_json_string(&buf, application) &&
+        xbits_buf_appendf(&buf,
+            ",\"application_id\":%u,\"master_protocol\":", (unsigned int)proto_id) &&
+        xbits_buf_append_json_string(&buf, master_protocol) &&
+        XBITS_APPEND_LIT(&buf, ",\"protocol_by_port\":") &&
+        xbits_buf_append_json_string(&buf, protocol_by_port) &&
         XBITS_APPEND_LIT(&buf, ",\"category\":") &&
         xbits_buf_append_json_string(&buf, category) &&
+        XBITS_APPEND_LIT(&buf, ",\"breed\":") &&
+        xbits_buf_append_json_string(&buf, breed) &&
         xbits_buf_appendf(&buf,
-            ",\"confidence\":\"%s\",\"confidence_code\":%u,\"encrypted\":%u,"
-            "\"risk\":{\"bitmap\":\"0x%llx\",\"bitmap_version\":\"ndpi-6.0-59bit\","
-            "\"model_version\":\"ndpi-6.0-review\",\"bits\":[",
-            confidence, (unsigned int)confidence_code, (unsigned int)encrypted,
-            (unsigned long long)risk);
+            ",\"confidence\":\"%s\",\"confidence_code\":%u,\"encrypted\":%s,"
+            "\"risk\":{\"bitmap\":\"0x%llx\",\"bitmap_version\":",
+            confidence, (unsigned int)confidence_code,
+            encrypted ? "true" : "false",
+            (unsigned long long)risk) &&
+        xbits_buf_append_json_string(&buf, exporter->config.risk_bitmap_version) &&
+        XBITS_APPEND_LIT(&buf, ",\"model_version\":") &&
+        xbits_buf_append_json_string(&buf, exporter->config.model_version) &&
+        XBITS_APPEND_LIT(&buf, ",\"bits\":[");
     if (!ok) {
         free(buf.data);
         return NULL;
     }
     bool first_bit = true;
-    for (int bit = 0; bit < (int)NDPI_MAX_RISK && bit < 64; bit++) {
+    for (int bit = 1; bit < (int)NDPI_MAX_RISK && bit < 64; bit++) {
         if ((risk & (1ULL << bit)) == 0) {
             continue;
         }
-        const char *risk_name = ndpi_risk2str((ndpi_risk_enum)bit);
+        const char *shortname = ndpi_risk_shortnames[bit];
+        if (shortname == NULL || shortname[0] == '\0') {
+            shortname = "unknown";
+        }
         if (!xbits_buf_appendf(&buf, "%s", first_bit ? "" : ",") ||
-            !xbits_buf_append_json_string(&buf, risk_name ? risk_name : "unknown")) {
+            !xbits_buf_append_json_string(&buf, shortname)) {
             ok = false;
             break;
         }
@@ -670,21 +919,101 @@ static char *xbits_serialize_flow_hint(struct xbits_exporter *exporter,
     }
     if (ok) {
         first_bit = true;
-        for (int bit = 0; bit < (int)NDPI_MAX_RISK && bit < 64; bit++) {
+        for (int bit = 1; bit < (int)NDPI_MAX_RISK && bit < 64; bit++) {
             if ((risk & (1ULL << bit)) == 0) {
                 continue;
             }
-            const char *risk_code = ndpi_risk2code((ndpi_risk_enum)bit);
+            const char *shortname = ndpi_risk_shortnames[bit];
+            if (shortname == NULL || shortname[0] == '\0') {
+                shortname = "unknown";
+            }
+            char bit_id[160];
+            snprintf(bit_id, sizeof(bit_id), "%s:%d", shortname, bit);
             if (!xbits_buf_appendf(&buf, "%s", first_bit ? "" : ",") ||
-                !xbits_buf_append_json_string(&buf, risk_code ? risk_code : "NDPI_NO_RISK")) {
+                !xbits_buf_append_json_string(&buf, bit_id)) {
                 ok = false;
                 break;
             }
             first_bit = false;
         }
     }
+    if (ok && !XBITS_APPEND_LIT(&buf, "],\"details\":{")) {
+        ok = false;
+    }
     if (ok) {
-        ok = XBITS_APPEND_LIT(&buf, "],\"details\":{}}},\"provenance\":{\"ndpi_version\":\"" XBITS_NDPI_VERSION "\"}}");
+        first_bit = true;
+        for (int bit = 1; bit < (int)NDPI_MAX_RISK && bit < 64; bit++) {
+            if ((risk & (1ULL << bit)) == 0) {
+                continue;
+            }
+            const char *shortname = ndpi_risk_shortnames[bit];
+            if (shortname == NULL || shortname[0] == '\0') {
+                shortname = "unknown";
+            }
+            ndpi_risk_info *info = ndpi_risk2severity((ndpi_risk_enum)bit);
+            uint16_t score_client = 0, score_server = 0;
+            uint16_t score_total = ndpi_risk2score(1ULL << bit, &score_client, &score_server);
+            if (!first_bit && !XBITS_APPEND_LIT(&buf, ",")) {
+                ok = false;
+                break;
+            }
+            if (!xbits_buf_append_json_string(&buf, shortname) ||
+                !XBITS_APPEND_LIT(&buf, ":{\"severity\":") ||
+                !xbits_buf_append_json_string(&buf, info ? xbits_severity_upper(info->severity) : "UNKNOWN") ||
+                !xbits_buf_appendf(&buf,
+                    ",\"score_total\":%u,\"score_client\":%u,\"score_server\":%u}",
+                    (unsigned int)score_total, (unsigned int)score_client, (unsigned int)score_server)) {
+                ok = false;
+                break;
+            }
+            first_bit = false;
+        }
+    }
+    if (ok && !XBITS_APPEND_LIT(&buf, "}}")) {
+        ok = false;
+    }
+    if (ok && !xbits_append_tls_quic_json(exporter, &buf, flow, final)) {
+        ok = false;
+    }
+    if (ok) {
+        double duration_ms = flow->last_seen_ms >= flow->first_seen_ms
+            ? (double)(flow->last_seen_ms - flow->first_seen_ms) : 0.0;
+        double iat_avg = flow->iat_count ? (double)flow->iat_sum_ms / (double)flow->iat_count : 0.0;
+        double pktlen_avg = flow->pktlen_count
+            ? (double)flow->pktlen_sum / (double)flow->pktlen_count : 0.0;
+        ok = xbits_buf_appendf(&buf,
+            ",\"flow\":{\"duration_ms\":%.3f,\"src_packets\":%llu,\"dst_packets\":%llu,"
+            "\"src_bytes\":%llu,\"dst_bytes\":%llu,"
+            "\"iat_min_ms\":%llu,\"iat_avg_ms\":%.3f,\"iat_max_ms\":%llu,"
+            "\"pktlen_min\":%llu,\"pktlen_avg\":%.3f,\"pktlen_max\":%llu,"
+            "\"bidirectional\":%s}",
+            duration_ms,
+            (unsigned long long)flow->src_packets, (unsigned long long)flow->dst_packets,
+            (unsigned long long)flow->src_bytes, (unsigned long long)flow->dst_bytes,
+            (unsigned long long)flow->iat_min_ms, iat_avg, (unsigned long long)flow->iat_max_ms,
+            (unsigned long long)flow->pktlen_min, pktlen_avg, (unsigned long long)flow->pktlen_max,
+            (flow->src_packets > 0 && flow->dst_packets > 0) ? "true" : "false") &&
+            XBITS_APPEND_LIT(&buf, "},\"provenance\":{\"ndpi_version\":") &&
+            xbits_buf_append_json_string(&buf, exporter->config.ndpi_version) &&
+            XBITS_APPEND_LIT(&buf, ",\"binary_sha256\":") &&
+            xbits_buf_append_json_string(&buf, exporter->config.ndpi_binary_sha256) &&
+            XBITS_APPEND_LIT(&buf, ",\"config_sha256\":") &&
+            xbits_buf_append_json_string(&buf, exporter->config.ndpi_config_sha256) &&
+            XBITS_APPEND_LIT(&buf, ",\"exporter_version\":") &&
+            xbits_buf_append_json_string(&buf, exporter->config.exporter_version) &&
+            XBITS_APPEND_LIT(&buf, ",\"exporter_binary_sha256\":") &&
+            xbits_buf_append_json_string(&buf, exporter->config.exporter_binary_sha256) &&
+            XBITS_APPEND_LIT(&buf, ",\"exporter_config_sha256\":") &&
+            xbits_buf_append_json_string(&buf, exporter->config.exporter_config_sha256) &&
+            XBITS_APPEND_LIT(&buf, ",\"license_mode\":") &&
+            xbits_buf_append_json_string(&buf, exporter->config.license_mode) &&
+            XBITS_APPEND_LIT(&buf, ",\"license_sha256\":") &&
+            xbits_buf_append_json_string(&buf, exporter->config.license_sha256) &&
+            XBITS_APPEND_LIT(&buf, ",\"risk_bitmap_version\":") &&
+            xbits_buf_append_json_string(&buf, exporter->config.risk_bitmap_version) &&
+            XBITS_APPEND_LIT(&buf, ",\"model_version\":") &&
+            xbits_buf_append_json_string(&buf, exporter->config.model_version) &&
+            XBITS_APPEND_LIT(&buf, "}}");
     }
     if (!ok) {
         free(buf.data);
@@ -843,6 +1172,11 @@ static bool xbits_parse_transport(const uint8_t *ip, size_t ip_len, uint8_t l4_p
     return true;
 }
 
+static void xbits_record_packet_stats(struct xbits_flow *flow,
+                                      const uint8_t *src, uint16_t sport,
+                                      size_t addr_len, uint64_t packet_bytes,
+                                      uint64_t time_ms);
+
 static void xbits_handle_packet(struct xbits_exporter *exporter,
                                 const struct pcap_pkthdr *header,
                                 const uint8_t *packet) {
@@ -993,6 +1327,7 @@ static void xbits_handle_packet(struct xbits_exporter *exporter,
         return;
     }
     flow->last_seen_ms = time_ms;
+    xbits_record_packet_stats(flow, src, sport, addr_len, (uint64_t)ip_len, time_ms);
     flow->detected = ndpi_detection_process_packet(
         exporter->ndpi_str, flow->ndpi_flow, ip, (unsigned short)ip_len, time_ms, NULL);
     if (tcp_closed && !flow->closed) {
@@ -1028,6 +1363,72 @@ static void xbits_expire_idle_flows(struct xbits_exporter *exporter, uint64_t no
 /* ------------------------------------------------------------------------- */
 /* CLI / lifecycle                                                           */
 /* ------------------------------------------------------------------------- */
+
+static bool xbits_env_required(const char *name, char *dst, size_t dst_size) {
+    const char *value = getenv(name);
+    if (value == NULL || value[0] == '\0' || strlen(value) >= dst_size) {
+        fprintf(stderr, "xbits-ndpi-exporter: required provenance env %s is missing or too long\n", name);
+        return false;
+    }
+    snprintf(dst, dst_size, "%s", value);
+    return true;
+}
+
+static bool xbits_load_provenance_config(struct xbits_config *cfg) {
+    const char *version = getenv("XBITS_NDPI_VERSION");
+    if (version != NULL && version[0] != '\0') {
+        if (strlen(version) >= sizeof(cfg->ndpi_version)) return false;
+        snprintf(cfg->ndpi_version, sizeof(cfg->ndpi_version), "%s", version);
+    } else {
+        char *revision = ndpi_revision();
+        if (revision == NULL || revision[0] == '\0') {
+            fprintf(stderr, "xbits-ndpi-exporter: ndpi_revision() returned no version\n");
+            return false;
+        }
+        snprintf(cfg->ndpi_version, sizeof(cfg->ndpi_version), "%s", revision);
+    }
+    const char *exporter_version = getenv("XBITS_NDPI_EXPORTER_VERSION");
+    if (exporter_version == NULL || exporter_version[0] == '\0') {
+        exporter_version = XBITS_EXPORTER_VERSION;
+    }
+    if (strlen(exporter_version) >= sizeof(cfg->exporter_version)) return false;
+    snprintf(cfg->exporter_version, sizeof(cfg->exporter_version), "%s", exporter_version);
+    return xbits_env_required("XBITS_NDPI_BINARY_SHA256", cfg->ndpi_binary_sha256, sizeof(cfg->ndpi_binary_sha256)) &&
+           xbits_env_required("XBITS_NDPI_CONFIG_SHA256", cfg->ndpi_config_sha256, sizeof(cfg->ndpi_config_sha256)) &&
+           xbits_env_required("XBITS_EXPORTER_BINARY_SHA256", cfg->exporter_binary_sha256, sizeof(cfg->exporter_binary_sha256)) &&
+           xbits_env_required("XBITS_EXPORTER_CONFIG_SHA256", cfg->exporter_config_sha256, sizeof(cfg->exporter_config_sha256)) &&
+           xbits_env_required("XBITS_LICENSE_MODE", cfg->license_mode, sizeof(cfg->license_mode)) &&
+           xbits_env_required("XBITS_LICENSE_SHA256", cfg->license_sha256, sizeof(cfg->license_sha256)) &&
+           xbits_env_required("XBITS_RISK_BITMAP_VERSION", cfg->risk_bitmap_version, sizeof(cfg->risk_bitmap_version)) &&
+           xbits_env_required("XBITS_MODEL_VERSION", cfg->model_version, sizeof(cfg->model_version));
+}
+
+static void xbits_record_packet_stats(struct xbits_flow *flow,
+                                      const uint8_t *src, uint16_t sport,
+                                      size_t addr_len, uint64_t packet_bytes,
+                                      uint64_t time_ms) {
+    bool from_initiator = memcmp(src, flow->src, addr_len) == 0 && sport == flow->src_port;
+    if (from_initiator) {
+        flow->src_packets++;
+        flow->src_bytes += packet_bytes;
+    } else {
+        flow->dst_packets++;
+        flow->dst_bytes += packet_bytes;
+    }
+    if (flow->pktlen_count == 0 || packet_bytes < flow->pktlen_min) flow->pktlen_min = packet_bytes;
+    if (flow->pktlen_count == 0 || packet_bytes > flow->pktlen_max) flow->pktlen_max = packet_bytes;
+    flow->pktlen_sum += packet_bytes;
+    flow->pktlen_count++;
+    if (flow->has_last_packet_ms && time_ms >= flow->last_packet_ms) {
+        uint64_t iat = time_ms - flow->last_packet_ms;
+        if (flow->iat_count == 0 || iat < flow->iat_min_ms) flow->iat_min_ms = iat;
+        if (flow->iat_count == 0 || iat > flow->iat_max_ms) flow->iat_max_ms = iat;
+        flow->iat_sum_ms += iat;
+        flow->iat_count++;
+    }
+    flow->last_packet_ms = time_ms;
+    flow->has_last_packet_ms = 1;
+}
 
 static void xbits_usage(const char *program) {
     fprintf(stderr,
@@ -1111,6 +1512,10 @@ int main(int argc, char **argv) {
             xbits_usage(argv[0]);
             return 2;
         }
+    }
+
+    if (!xbits_load_provenance_config(cfg)) {
+        return 1;
     }
 
     if (cfg->status_socket_path[0] == '\0') {

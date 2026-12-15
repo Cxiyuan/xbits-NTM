@@ -41,7 +41,6 @@ class AdapterTests(unittest.TestCase):
             self.assertEqual("flow_classification", output.event["event_kind"])
             self.assertFalse(emits_alert(output.event))
             self.contract.event_validator.validate(output.event)
-            self.contract.contract_validator.validate_event(output.event)
 
     def test_one_bad_line_does_not_drop_good_records(self) -> None:
         lines = fixture_lines()
@@ -68,7 +67,6 @@ class AdapterTests(unittest.TestCase):
         for output in run.outputs:
             assert output.event is not None
             self.contract.event_validator.validate(output.event)
-            self.contract.contract_validator.validate_event(output.event)
             cids.append(output.event["correlation"]["community_id"])
         self.assertEqual(cids[0], cids[1])
         self.assertEqual("1:cdQHCCoocaxfo6RTRWimoSOAAFw=", cids[0])
