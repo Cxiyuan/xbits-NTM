@@ -206,6 +206,19 @@ def build_event(
         }
     event["correlation"] = correlation
     all_fields = {name: state.to_json() for name, state in session.fields.items()}
+    # Frozen v0.6.1 contract event projection: the pinned bundle predates the
+    # v0.7 active overlay canonical names smb.mapping.path/smb.file.path.  The
+    # session itself stays v0.7 single-write; only this frozen v0.6.1 event
+    # fixture maps a present v0.7 SMB path to the legacy smb.path field so the
+    # frozen validator can still check the rest of the event contract.
+    legacy_path = None
+    for v07_name in ("smb.mapping.path", "smb.file.path"):
+        candidate = all_fields.get(v07_name)
+        if candidate is not None and candidate["state"] == "present":
+            legacy_path = candidate
+        all_fields.pop(v07_name, None)
+    if legacy_path is not None:
+        all_fields.setdefault("smb.path", legacy_path)
     if present_fields_only:
         fields = {name: state for name, state in all_fields.items() if state["state"] == "present"}
     else:

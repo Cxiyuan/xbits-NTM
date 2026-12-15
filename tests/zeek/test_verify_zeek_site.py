@@ -134,6 +134,30 @@ class VerifyZeekSiteTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("image_matches_current_site_tree=false", result.stderr)
 
+    def test_smb_decision_pending_removed_and_single_write_negatives(self) -> None:
+        inventory_path = self._site() / "inventory.json"
+        inventory = json.loads(inventory_path.read_text(encoding="utf-8"))
+        inventory["log_fields_coverage"]["pending_main_coder_registration"] = [
+            "smb.mapping.path",
+            "smb.file.path",
+        ]
+        inventory_path.write_text(json.dumps(inventory, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        result = self._run()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("pending registration", result.stderr)
+
+        # Restore inventory and break delivery contract decision instead.
+        shutil.copy2(
+            ROOT / "poc" / "zeek-site" / "inventory.json",
+            self._site() / "inventory.json",
+        )
+        delivery = self._delivery()
+        delivery["contract_decisions"]["smb_canonical_path"]["single_write"] = False
+        self._write_delivery(delivery)
+        result = self._run()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("smb canonical path decision A single-write", result.stderr)
+
     def test_dockerfile_rebuild_steps_negative(self) -> None:
         dockerfile = self.root / "poc" / "engine-images" / "zeek" / "Dockerfile.zeek-902"
         dockerfile.write_text(

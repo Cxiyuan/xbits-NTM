@@ -46,6 +46,8 @@ _ZEEK_V07_FIELD_OVERLAY = (
     # v0.7 scope canonical names use nested HTTP/SMB namespaces that the frozen
     # v0.6.1 single-segment patterns do not match.
     (r"^http\.[a-z][a-z0-9_]*\.[a-z][a-z0-9_.]*$", "http"),
+    (r"^smb\.mapping\.path$", "smb"),
+    (r"^smb\.file\.path$", "smb"),
 )
 
 # Active v0.7 reason codes absent from the frozen v0.6.1 registry.  Retired

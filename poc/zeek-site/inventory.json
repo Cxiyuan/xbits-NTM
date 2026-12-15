@@ -1,6 +1,6 @@
 {
   "schema": "xbits.zeek-site-inventory/v1",
-  "version": "0.7.0-batch1-v07-zeek-fields",
+  "version": "0.7.0-batch1-v07-zeek-fields-r2",
   "zeek_version": "9.0.2",
   "stage": "site-tree-v07-fields-pending-image-rebuild",
   "delivery_eligible": true,
@@ -268,7 +268,7 @@
     "share/zeek/base/protocols/smtp/main.zeek",
     "share/zeek/base/protocols/ssl/main.zeek"
   ],
-  "generated_at": "2026-12-15T17:52:11Z",
+  "generated_at": "2026-12-15T18:20:00Z",
   "capture_loss": {
     "script": "site/xbits-capture-loss.zeek",
     "log_stream_path": "capture_loss",
@@ -293,7 +293,7 @@
   },
   "log_fields_coverage": {
     "coverage_doc": "field-coverage-v0.7.json",
-    "coverage_sha256": "86c24bfe8f860a79168bfc2e648b104ad096253fff6a2cb8ea21e98ea28248dc",
+    "coverage_sha256": "4b1374c59ba06c83bc3e5c2cc30809183672e4d7e89892b0bacac8ee520aa9e2",
     "logs": [
       "conn",
       "http",
@@ -305,15 +305,34 @@
     ],
     "pr59_fields_not_redone": true,
     "active_reason_codes_only": true,
-    "pending_main_coder_registration": [
-      "smb.mapping.path",
-      "smb.file.path"
-    ],
     "tls13_blind_spots": {
       "version_detection": "ssl.version TLSv13/TLSv1.3/TLS1.3/0x0304/772",
       "missing_cert_san_state": "not_observed + R_ENCRYPTED_CONTENT, never guessed",
       "next_protocol_state": "not_observed + R_ENCRYPTED_CONTENT when TLS1.3 and absent"
     },
-    "unknown_enum_policy": "DNS qtype_name/rcode_name and SMB action unknown short names fail closed with R_FIELD_ENUM_UNKNOWN; SMB status unknown keeps R_SMB_UNKNOWN_STATUS"
-  }
+    "unknown_enum_policy": "DNS qtype_name/rcode_name and SMB action unknown short names fail closed with R_FIELD_ENUM_UNKNOWN; SMB status unknown keeps R_SMB_UNKNOWN_STATUS",
+    "main_coder_decision": {
+      "decision": "A",
+      "smb_canonical_paths": [
+        "smb.mapping.path",
+        "smb.file.path"
+      ],
+      "registered_in_v07_active_overlays": [
+        "^smb\\.mapping\\.path$",
+        "^smb\\.file\\.path$"
+      ],
+      "domain": "smb",
+      "authoritative_source": "zeek",
+      "compatible_sources": [
+        "zeek",
+        "suricata"
+      ],
+      "single_write": true,
+      "no_dual_write_smb_path": true,
+      "legacy_v06_1_smb_path_compat": true,
+      "formal_versioned_registry_deferred_to_v0_7_bundle": true
+    },
+    "smb_field_decision": "decision A: smb_mapping.path -> smb.mapping.path; smb_files.path -> smb.file.path; v0.7 output never emits smb.path; old v0.6.1 smb.path kept for compatibility validation only"
+  },
+  "notes_smb": "coordinator decision A applied: dual-segment SMB canonical paths registered in v0.7 active overlays, single-write mapping, frozen v0.6.1 smb.path retained for legacy payload compatibility only"
 }

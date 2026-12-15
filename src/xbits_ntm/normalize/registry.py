@@ -479,6 +479,8 @@ class FrozenRegistry:
             (r"^weird\.[a-z][a-z0-9_]*$", "weird_observation"),
             (r"^capture_loss\.[a-z][a-z0-9_]*$", "capture_loss_observation"),
             (r"^http\.[a-z][a-z0-9_]*\.[a-z][a-z0-9_.]*$", "http"),
+            (r"^smb\.mapping\.path$", "smb"),
+            (r"^smb\.file\.path$", "smb"),
         ):
             if pattern_text in existing_patterns:
                 continue

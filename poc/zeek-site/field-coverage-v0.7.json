@@ -1,6 +1,6 @@
 {
   "schema": "xbits.zeek-field-coverage/v0.7",
-  "version": "0.7.0-batch1-v07-zeek-fields",
+  "version": "0.7.0-batch1-v07-zeek-fields-r2",
   "status": "implementation_candidate_pending_image_rebuild",
   "sources": {
     "z2_z8_contract_delta_v0.7": "local-docs/research/item105-v0.7-impl-acceptance-pack-v1/z2-z8-contract-delta-v0.7.md",
@@ -188,7 +188,6 @@
     "smb": {
       "engine_log": "smb_mapping + smb_files",
       "pr59_existing_fields": [
-        "smb.path",
         "smb.service",
         "smb.native_file_system",
         "smb.share_type",
@@ -208,22 +207,35 @@
         "enum fail-closed for smb.action"
       ],
       "added_fields": [
+        "smb.mapping.path",
+        "smb.file.path",
         "smb.action unknown enum not_observed+R_FIELD_ENUM_UNKNOWN"
       ],
-      "pending_main_coder_registration": [
-        {
-          "field": "smb.mapping.path",
-          "scope_engine_source": "smb_mapping.path",
-          "reason": "frozen v0.6.1 field registry pattern ^smb\\.[a-z][a-z0-9_]*$ is single-segment and rejects nested smb.mapping.path; PR #59 delivered smb.path is retained; needs coordinator/main-coder decision before renaming or registering nested alias"
+      "four_state_and_reason_policy": "unknown SMB status/action fail-closed; no success default; payload path maps single-write to smb.mapping.path or smb.file.path",
+      "notes": "PR #59 SMB identity/status and legacy smb.path compatibility preserved; resolver decision A makes smb.mapping.path/smb.file.path the v0.7 canonical outputs with no smb.path dual write.",
+      "pr59_legacy_compat_field": "smb.path",
+      "main_coder_decision": {
+        "decision": "A",
+        "recorded_at": "2026-12-16",
+        "registered_v07_active_overlays": [
+          "^smb\\.mapping\\.path$",
+          "^smb\\.file\\.path$"
+        ],
+        "registry_change": "v0.7 active overlay only; formal versioned registry change deferred to v0.7 bundle; item63-contracts-v0.6.1.tar.gz bytes untouched",
+        "domain": "smb",
+        "authoritative_source": "zeek",
+        "compatible_sources": [
+          "zeek",
+          "suricata"
+        ],
+        "mapping": {
+          "smb_mapping.path": "smb.mapping.path",
+          "smb_files.path": "smb.file.path"
         },
-        {
-          "field": "smb.file.path",
-          "scope_engine_source": "smb_files.path",
-          "reason": "same frozen registry single-segment limitation; existing smb.path retained"
-        }
-      ],
-      "four_state_and_reason_policy": "unknown SMB status/action fail-closed; no success default",
-      "notes": "PR #59 SMB identity/status mapping not redone."
+        "single_write": true,
+        "no_dual_write_smb_path": true,
+        "legacy_compat": "frozen v0.6.1 smb.path remains accepted for legacy payload validation only; v0.7 adapter never emits smb.path and has no fallback alias"
+      }
     },
     "capture_loss": {
       "engine_log": "capture_loss",
@@ -301,7 +313,7 @@
     }
   ],
   "pending_decisions": [
-    "new xbits-zeek:9.0.2 image rebuild and probe bot notification must wait for coordinator approval; current a51fd12c image is stale for changed site scripts",
-    "nested smb.mapping.path/smb.file.path canonical scope names require main-coder registry decision if QA rejects PR #59 smb.path naming"
+    "new xbits-zeek:9.0.2 image rebuild requires coordinator-approved evidence recording (probe bot notified by coordinator, not this worker)",
+    "SMB canonical path decision A recorded: smb.mapping.path/smb.file.path registered in v0.7 active overlays with single-write; frozen v0.6.1 smb.path retained for legacy payload compatibility only"
   ]
 }

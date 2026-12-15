@@ -188,8 +188,17 @@ def main() -> int:
         errors.append("inventory log_fields_coverage must cover exactly the 7 log families")
     if coverage_cfg.get("active_reason_codes_only") is not True or coverage_cfg.get("pr59_fields_not_redone") is not True:
         errors.append("inventory must pin active-reason-only and PR #59 no-redo policy")
-    if set(coverage_cfg.get("pending_main_coder_registration", [])) != {"smb.mapping.path", "smb.file.path"}:
-        errors.append("inventory must record smb.mapping.path/smb.file.path main-coder registration pending")
+    if coverage_cfg.get("pending_main_coder_registration"):
+        errors.append("inventory must not leave smb.mapping.path/smb.file.path pending registration")
+    smb_decision = coverage_cfg.get("main_coder_decision", {})
+    if (
+        smb_decision.get("decision") != "A"
+        or smb_decision.get("smb_canonical_paths") != ["smb.mapping.path", "smb.file.path"]
+        or smb_decision.get("single_write") is not True
+        or smb_decision.get("no_dual_write_smb_path") is not True
+        or smb_decision.get("legacy_v06_1_smb_path_compat") is not True
+    ):
+        errors.append("inventory must record smb canonical path decision A with single-write and legacy compat")
     if inventory.get("script_sha256") != {e.get("path"): e.get("sha256") for e in entries}:
         errors.append("inventory script_sha256 map differs from script-sha256.json")
     delivery_path = SITE / "delivery-manifest.json"
@@ -261,6 +270,24 @@ def main() -> int:
             for family, body in coverage_doc.get("logs", {}).items():
                 if not isinstance(body, dict) or not body.get("pr59_existing_fields"):
                     errors.append(f"field-coverage {family} must mark PR #59 existing fields")
+            smb_cov = coverage_doc.get("logs", {}).get("smb", {})
+            if smb_cov.get("pending_main_coder_registration"):
+                errors.append("field-coverage must remove pending_main_coder_registration for SMB")
+            smb_cov_decision = smb_cov.get("main_coder_decision", {})
+            if (
+                smb_cov_decision.get("decision") != "A"
+                or set(smb_cov_decision.get("mapping", {}).items()) != {
+                    ("smb_mapping.path", "smb.mapping.path"),
+                    ("smb_files.path", "smb.file.path"),
+                }
+                or smb_cov_decision.get("single_write") is not True
+                or smb_cov_decision.get("no_dual_write_smb_path") is not True
+            ):
+                errors.append("field-coverage smb must record decision A mapping and single-write")
+            if not {"smb.mapping.path", "smb.file.path"} <= set(smb_cov.get("added_fields", [])):
+                errors.append("field-coverage smb added_fields must include smb.mapping.path and smb.file.path")
+            if "smb.path" in smb_cov.get("added_fields", []):
+                errors.append("field-coverage smb added_fields must not dual-write smb.path")
         golden = delivery.get("golden_events", {})
         events = golden.get("events", {}) if isinstance(golden, dict) else {}
         if set(events) != GOLDEN_LOG_FAMILIES:
@@ -293,6 +320,14 @@ def main() -> int:
                 errors.append(f"golden event {name} payload must be an object")
         if "site/xbits-capture-loss.zeek" not in delivery.get("required_reviewed_scripts", {}):
             errors.append("delivery manifest missing required reviewed script site/xbits-capture-loss.zeek")
+        smb_golden = events.get("smb", {}) if isinstance(events, dict) else {}
+        smb_golden_fields = set(smb_golden.get("canonical_fields", []))
+        if not {"smb.mapping.path", "smb.file.path"} <= smb_golden_fields:
+            errors.append("golden smb canonical_fields must include smb.mapping.path and smb.file.path")
+        if "smb.path" in smb_golden_fields:
+            errors.append("golden smb canonical_fields must not include legacy smb.path")
+        if set(smb_golden.get("forbidden_dual_write_alias", [])) != {"smb.path"}:
+            errors.append("golden smb must pin forbidden dual-write alias smb.path")
         diff = delivery.get("field_regression_diff", {})
         if not diff.get("data", {}).get("fields_901") or not diff.get("data", {}).get("fields_902"):
             errors.append("delivery manifest must include 9.0.1 vs 9.0.2 field regression diff")
@@ -310,6 +345,17 @@ def main() -> int:
             errors.append("delivery manifest must record valid Basic username decision")
         if "RawHttpTap" not in str(decisions.get("http_raw_ref_line_range", {}).get("source", "")):
             errors.append("delivery manifest must record RawHttpTap line_range source")
+        smb_decision = decisions.get("smb_canonical_path", {})
+        if (
+            smb_decision.get("decision") != "A"
+            or set(smb_decision.get("mapping", {}).items()) != {
+                ("smb_mapping.path", "smb.mapping.path"),
+                ("smb_files.path", "smb.file.path"),
+            }
+            or smb_decision.get("single_write") is not True
+            or smb_decision.get("forbidden_v07_output_alias") != "smb.path"
+        ):
+            errors.append("delivery manifest must record smb canonical path decision A single-write without smb.path")
         for name, entry in delivery.get("examples", {}).items():
             ep = ROOT / entry.get("path", "")
             if not ep.is_file():

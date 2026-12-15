@@ -88,7 +88,18 @@ class AuthorityMappingTests(unittest.TestCase):
         rows = mapping_table()
         self.assertTrue(any(row["target_field"] == "tls.next_protocol" for row in rows))
         self.assertTrue(any(row["target_field"] == "kerberos.client" for row in rows))
+        targets = {row["target_field"] for row in rows}
+        self.assertIn("smb.mapping.path", targets)
+        self.assertIn("smb.file.path", targets)
+        self.assertNotIn("smb.path", targets)
         self.assertEqual(normalize_log_path("/logs/conn.log"), "conn")
+
+    def test_v07_smb_path_mapping_is_single_write(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            log_set = self._log_set(Path(temporary))
+            mapped = map_record("smb_mapping", log_set.logs["smb"][0].records[0], self.registry)
+            self.assertEqual(mapped.fields["smb.mapping.path"].value, "\\\\server\\share")
+            self.assertNotIn("smb.path", mapped.fields)
 
 
 if __name__ == "__main__":

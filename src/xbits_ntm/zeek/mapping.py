@@ -55,14 +55,14 @@ _MAPPINGS: Mapping[str, tuple[tuple[str, str], ...]] = {
         ("san.other_fields", "tls.san.other_fields"),
     ),
     "smb_mapping": (
-        ("path", "smb.path"),
+        ("path", "smb.mapping.path"),
         ("service", "smb.service"),
         ("native_file_system", "smb.native_file_system"),
         ("share_type", "smb.share_type"),
     ),
     "smb_files": (
         ("action", "smb.action"),
-        ("path", "smb.path"),
+        ("path", "smb.file.path"),
         ("name", "smb.name"),
         ("size", "smb.size"),
         ("fuid", "smb.fuid"),

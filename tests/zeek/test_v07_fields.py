@@ -12,7 +12,8 @@ from tests.zeek import helpers
 from xbits_ntm.normalize.registry import FrozenRegistry, normalize_engine_field_states
 from xbits_ntm.zeek.capture_loss import evaluate_capture_loss
 from xbits_ntm.zeek.errors import ZeekContractError, ZeekParseError
-from xbits_ntm.zeek.mapping import map_payload, map_record
+from xbits_ntm.zeek.authority import build_field_state
+from xbits_ntm.zeek.mapping import map_payload, map_record, mapping_table
 from xbits_ntm.zeek.model import ZeekRecord
 from xbits_ntm.zeek.reader import read_zeek_log_set
 
@@ -350,6 +351,101 @@ class V07ZeekFieldTests(unittest.TestCase):
         self.assertEqual(smb_bad.fields["smb.action"].reason_code, "R_FIELD_ENUM_UNKNOWN")
         self.assertIn("R_FIELD_ENUM_UNKNOWN", smb_bad.health_reason_codes)
         self._assert_states_valid(smb_bad)
+
+    def test_smb_dual_segment_paths_single_write_and_v061_legacy_compat(self) -> None:
+        # Authority registry v0.7 active overlay registers exact dual-segment names.
+        for name in ("smb.mapping.path", "smb.file.path"):
+            authority = self.registry.match(name)
+            self.assertEqual(authority.domain, "smb")
+            self.assertEqual(authority.authoritative_source, "zeek")
+            self.assertEqual(authority.compatible_sources, ("zeek", "suricata"))
+            state = build_field_state(self.registry, name, value="\\\\srv\\share", source="zeek")
+            self.assertEqual(state.state, "present")
+            self.assertEqual(state.value, "\\\\srv\\share")
+        with self.assertRaisesRegex(ZeekContractError, "E_FIELD_UNKNOWN"):
+            self.registry.match("smb.mapping.other")
+
+        # Normalize registry accepts both exact names and keeps the pattern exact.
+        for name in ("smb.mapping.path", "smb.file.path"):
+            rule = self.normalize_registry.field_rule(name)
+            self.assertEqual(rule.domain, "smb")
+            self.assertEqual(rule.authoritative_source, "zeek")
+            self.assertEqual(rule.compatible_sources, ("zeek", "suricata"))
+        from xbits_ntm.normalize.errors import FieldNormalizationError
+
+        with self.assertRaises(FieldNormalizationError):
+            self.normalize_registry.field_rule("smb.file.other")
+
+        mapping_table_rows = mapping_table()
+        table_targets = {(row["log_path"], row["target_field"]) for row in mapping_table_rows}
+        self.assertIn(("smb_mapping", "smb.mapping.path"), table_targets)
+        self.assertIn(("smb_files", "smb.file.path"), table_targets)
+        self.assertNotIn(("smb_mapping", "smb.path"), table_targets)
+        self.assertNotIn(("smb_files", "smb.path"), table_targets)
+
+        mapping_record = map_record(
+            "smb_mapping",
+            self._record(
+                "smb_mapping",
+                {
+                    "uid": "C1",
+                    "path": "\\\\server\\share",
+                    "service": "Microsoft Network File System",
+                    "native_file_system": "NTFS",
+                    "share_type": "DISK",
+                    "username": "corp\\Alice",
+                    "status": "0x00000000",
+                },
+            ),
+            self.registry,
+        )
+        self.assertEqual(mapping_record.fields["smb.mapping.path"].state, "present")
+        self.assertEqual(mapping_record.fields["smb.mapping.path"].value, "\\\\server\\share")
+        self.assertNotIn("smb.path", mapping_record.fields)
+        self.assertNotIn("smb.file.path", mapping_record.fields)
+        self._assert_states_valid(mapping_record)
+
+        files_record = map_record(
+            "smb_files",
+            self._record(
+                "smb_files",
+                {
+                    "uid": "C1",
+                    "action": "FILE_OPEN",
+                    "path": "\\\\server\\share",
+                    "name": "report.txt",
+                    "size": 1024,
+                    "fuid": "F1",
+                },
+            ),
+            self.registry,
+        )
+        self.assertEqual(files_record.fields["smb.file.path"].state, "present")
+        self.assertEqual(files_record.fields["smb.file.path"].value, "\\\\server\\share")
+        self.assertNotIn("smb.path", files_record.fields)
+        self.assertNotIn("smb.mapping.path", files_record.fields)
+        self._assert_states_valid(files_record)
+
+        # Frozen v0.6.1 legacy payload with smb.path remains valid/consumable,
+        # but v0.7 mapping never emits or falls back to it.
+        legacy = {
+            "value": "\\\\server\\share",
+            "state": "present",
+            "source": "zeek",
+            "derived": False,
+            "reason_code": None,
+            "loss_window_pct": None,
+        }
+        normalized_legacy = normalize_engine_field_states(
+            self.normalize_registry,
+            "zeek",
+            {"smb.path": legacy},
+            default_source="zeek",
+        )
+        self.assertEqual(normalized_legacy["smb.path"]["state"], "present")
+        self.assertEqual(self.normalize_registry.field_rule("smb.path").domain, "smb")
+        self.assertNotIn("smb.path", mapping_record.fields)
+        self.assertNotIn("smb.path", files_record.fields)
 
     def test_capture_loss_fields_and_bucket_alignment(self) -> None:
         mapped = map_record(
