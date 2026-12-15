@@ -89,15 +89,10 @@ type Config struct {
 type CaptureAttestationConfig struct {
 	Enabled            bool   `json:"enabled"`
 	SocketPath         string `json:"socket_path,omitempty"`
-	UID                int    `json:"uid,omitempty"`
-	TrustedUID         int    `json:"trusted_uid,omitempty"`
+	UID                *int   `json:"uid,omitempty"`
+	TrustedUID         *int   `json:"trusted_uid,omitempty"`
 	RecorderInstanceID string `json:"recorder_instance_id,omitempty"`
 	WindowMS           int    `json:"window_ms,omitempty"`
-}
-
-func (c CaptureAttestationConfig) configured() bool {
-	return strings.TrimSpace(c.SocketPath) != "" || strings.TrimSpace(c.RecorderInstanceID) != "" ||
-		c.UID != 0 || c.TrustedUID != 0 || c.WindowMS != 0
 }
 
 // CaptureAttestationEnabled reports whether capture attestation is enabled.
@@ -117,13 +112,15 @@ func (c Config) CaptureAttestationSocketPath() string {
 	return ""
 }
 
-// CaptureAttestationUID returns the effective trusted recorder UID.
+// CaptureAttestationUID returns the effective trusted recorder UID with
+// field-independent fallback: explicit trusted_uid, then explicit uid
+// (including an explicit 0), then top-level sideband_uid.
 func (c Config) CaptureAttestationUID() uint32 {
-	if c.CaptureAttestation.configured() {
-		if c.CaptureAttestation.TrustedUID != 0 {
-			return uint32(c.CaptureAttestation.TrustedUID)
-		}
-		return uint32(c.CaptureAttestation.UID)
+	if c.CaptureAttestation.TrustedUID != nil {
+		return uint32(*c.CaptureAttestation.TrustedUID)
+	}
+	if c.CaptureAttestation.UID != nil {
+		return uint32(*c.CaptureAttestation.UID)
 	}
 	return c.SidebandUID
 }
@@ -222,7 +219,8 @@ func (c *Config) Validate() error {
 		c.RecorderInstanceID = defaultRecorderInstanceID
 	}
 	c.RecorderInstanceID = c.CaptureAttestationRecorderInstanceID()
-	if c.CaptureAttestation.UID < 0 || c.CaptureAttestation.TrustedUID < 0 {
+	if (c.CaptureAttestation.UID != nil && *c.CaptureAttestation.UID < 0) ||
+		(c.CaptureAttestation.TrustedUID != nil && *c.CaptureAttestation.TrustedUID < 0) {
 		return errors.New("capture_attestation uid/trusted_uid must be >= 0")
 	}
 	if c.CaptureAttestation.WindowMS < 0 {
@@ -249,12 +247,8 @@ func (c *Config) Validate() error {
 	if c.ControlMetricIntervalMS < 0 {
 		return errors.New("control_metric_interval_ms must be >= 0")
 	}
-	effectiveSidebandSocket := c.SidebandSocket
-	effectiveSidebandUID := c.SidebandUID
-	if c.CaptureAttestation.configured() {
-		effectiveSidebandSocket = c.CaptureAttestationSocketPath()
-		effectiveSidebandUID = c.CaptureAttestationUID()
-	}
+	effectiveSidebandSocket := c.CaptureAttestationSocketPath()
+	effectiveSidebandUID := c.CaptureAttestationUID()
 	if effectiveSidebandSocket == "" {
 		return errors.New("sideband_socket is required")
 	}
@@ -264,7 +258,7 @@ func (c *Config) Validate() error {
 	if c.ReadyRoot == "/run/xbits" && effectiveSidebandSocket != "/run/xbits/sideband/capture-attest.sock" {
 		return fmt.Errorf("sideband_socket must be /run/xbits/sideband/capture-attest.sock: %q", effectiveSidebandSocket)
 	}
-	if !c.CaptureAttestation.configured() && c.SidebandUID == 0 {
+	if effectiveSidebandUID == 0 {
 		return errors.New("sideband_uid must be a dedicated non-zero UID")
 	}
 	if c.SuricataEVETypes == nil {
@@ -284,11 +278,10 @@ func (c *Config) Validate() error {
 	if _, err := queue.NewManager(c.QueueLimits); err != nil {
 		return err
 	}
-	// The sideband peer UID is a pre-registered recorder binding, unique from
-	// every source binding UID.
+	// Each (engine, instance_id) group shares one dedicated non-zero peer_uid;
+	// different groups and the sideband UID are mutually distinct.
 	seenScopes := map[scope.ScopeKey]string{}
 	seenSockets := map[string]struct{}{}
-	seenUIDs := map[uint32]string{effectiveSidebandUID: "sideband"}
 	for _, binding := range c.Bindings {
 		if err := routing.ValidateBinding(binding, routing.DefaultRoutes()); err != nil {
 			return fmt.Errorf("binding %s: %w", binding.SourceID, err)
@@ -307,10 +300,6 @@ func (c *Config) Validate() error {
 			return fmt.Errorf("duplicate socket_path %s", binding.SocketPath)
 		}
 		seenSockets[binding.SocketPath] = struct{}{}
-		if existing, exists := seenUIDs[binding.PeerUID]; exists {
-			return fmt.Errorf("peer_uid %d shared by %s and binding %s", binding.PeerUID, existing, binding.SourceID)
-		}
-		seenUIDs[binding.PeerUID] = binding.SourceID
 		if binding.Engine == "recorder" && binding.Stream == "suppress_audit" && binding.InstanceID != c.RecorderInstanceID {
 			return fmt.Errorf("recorder binding instance_id %q must match recorder_instance_id %q", binding.InstanceID, c.RecorderInstanceID)
 		}
@@ -322,6 +311,20 @@ func (c *Config) Validate() error {
 			return fmt.Errorf("bindings %s and %s share scope %+v", existing, binding.SourceID, key)
 		}
 		seenScopes[key] = binding.SourceID
+	}
+	if err := routing.ValidatePeerUIDGroups(c.Bindings); err != nil {
+		return err
+	}
+	checkedGroups := map[[2]string]bool{}
+	for _, binding := range c.Bindings {
+		groupKey := [2]string{binding.Engine, binding.InstanceID}
+		if checkedGroups[groupKey] {
+			continue
+		}
+		checkedGroups[groupKey] = true
+		if binding.PeerUID == effectiveSidebandUID {
+			return fmt.Errorf("sideband_uid %d must differ from engine group %s peer_uid", effectiveSidebandUID, routing.PeerUIDGroupLabel(binding))
+		}
 	}
 	return nil
 }
@@ -1376,7 +1379,14 @@ func (g *gateway) pairAlertCapture(ctx context.Context, binding *routing.SourceB
 	case result := <-resultCh:
 		return fromResult(result)
 	case <-ctx.Done():
-		return nil
+		g.pairer.ExpireFrame(transportConnectionID, correlationID, time.Now())
+		select {
+		case result := <-resultCh:
+			return fromResult(result)
+		default:
+			g.metrics.captureAttestTimeoutTotal.Add(1)
+			return nil
+		}
 	case <-timer.C:
 		g.pairer.Expire(time.Now())
 		select {

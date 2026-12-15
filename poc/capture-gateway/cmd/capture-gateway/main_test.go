@@ -70,7 +70,8 @@ func TestCaptureAttestationSidebandStartsWhenSuppressionDisabled(t *testing.T) {
 	cfg.Suppression.Iface = "eth0"
 	cfg.CaptureAttestation.Enabled = true
 	cfg.CaptureAttestation.SocketPath = filepath.Join(dir, "sideband", "capture-attest.sock")
-	cfg.CaptureAttestation.UID = os.Getuid()
+	captureUID := os.Getuid()
+	cfg.CaptureAttestation.UID = &captureUID
 	cfg.CaptureAttestation.RecorderInstanceID = "rec-01"
 
 	table, err := buildSuppressionTable(cfg)

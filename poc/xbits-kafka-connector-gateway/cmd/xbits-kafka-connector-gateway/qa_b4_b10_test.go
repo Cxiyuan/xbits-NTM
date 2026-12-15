@@ -649,14 +649,25 @@ func TestNonBlockingConfigDefaultsPathsUIDsAndSocketFailClosed(t *testing.T) {
 	if err := zeroUID.Validate(); err == nil {
 		t.Fatal("peer_uid 0 must fail Validate")
 	}
-	dupUID := testConfig(t)
-	second := dupUID.Bindings[0]
+	sharedUID := testConfig(t)
+	second := sharedUID.Bindings[0]
 	second.SourceID = "second"
 	second.Stream = "eve"
-	second.SocketPath = filepath.Join(dupUID.SocketDir, "suricata-suri-01-eve.sock")
-	dupUID.Bindings = append(dupUID.Bindings, second)
-	if err := dupUID.Validate(); err == nil {
-		t.Fatal("duplicate peer_uid must fail Validate")
+	second.SocketPath = filepath.Join(sharedUID.SocketDir, "suricata-suri-01-eve.sock")
+	second.PeerUID = sharedUID.Bindings[0].PeerUID
+	sharedUID.Bindings = append(sharedUID.Bindings, second)
+	if err := sharedUID.Validate(); err != nil {
+		t.Fatalf("same engine instance streams must share peer_uid: %v", err)
+	}
+	mismatchedUID := testConfig(t)
+	mismatch := mismatchedUID.Bindings[0]
+	mismatch.SourceID = "second"
+	mismatch.Stream = "eve"
+	mismatch.SocketPath = filepath.Join(mismatchedUID.SocketDir, "suricata-suri-01-eve.sock")
+	mismatch.PeerUID = mismatchedUID.Bindings[0].PeerUID + 1
+	mismatchedUID.Bindings = append(mismatchedUID.Bindings, mismatch)
+	if err := mismatchedUID.Validate(); err == nil {
+		t.Fatal("same engine instance with different peer_uid must fail Validate")
 	}
 	overLimit := testConfig(t)
 	overLimit.Bindings[0].Limits = routing.Limits{MaxPayloadBytes: routing.DefaultMaxPayloadBytes + 1, MaxFrameBytes: routing.DefaultMaxFrameBytes + 1}

@@ -44,6 +44,10 @@ NDPI_ENV_ARGS = [
     "-e", "XBITS_RISK_BITMAP_VERSION=ndpi-6.0-59bit",
     "-e", "XBITS_MODEL_VERSION=ndpi-6.0-review",
 ]
+ZEEK_UID = 1002
+NDPI_UID = 1003
+SIDEBAND_UID = 1000
+_GID_CACHE: dict[tuple[str, str], int] = {}
 PROBE_ID = "probe-e2e-01"
 IFACE = "eth0"
 
@@ -64,6 +68,31 @@ def run(cmd, **kwargs):
 
 def docker_rm(name: str):
     subprocess.run(["docker", "rm", "-f", name], capture_output=True, text=True)
+
+
+def image_gid(image: str, group: str) -> int:
+    key = (image, group)
+    if key in _GID_CACHE:
+        return _GID_CACHE[key]
+    r = run(["docker", "run", "--rm", "--entrypoint", "getent", image, "group", group])
+    fields = r.stdout.strip().split(":")
+    if r.returncode != 0 or len(fields) < 3:
+        raise RuntimeError(f"cannot resolve group {group} in {image}: {r.stdout} {r.stderr}")
+    gid = int(fields[2])
+    _GID_CACHE[key] = gid
+    return gid
+
+
+def zeek_user_args() -> list[str]:
+    gid = image_gid(ZEEK_IMAGE, "xbits-io-zeek")
+    status_gid = image_gid(ZEEK_IMAGE, "xbits")
+    return ["--user", f"{ZEEK_UID}:{gid}", "--group-add", str(status_gid)]
+
+
+def ndpi_user_args() -> list[str]:
+    gid = image_gid(NDPI_IMAGE, "xbits-io-ndpi")
+    status_gid = image_gid(NDPI_IMAGE, "xbits")
+    return ["--user", f"{NDPI_UID}:{gid}", "--group-add", str(status_gid)]
 
 
 # --- pcap generation -------------------------------------------------------
@@ -194,7 +223,10 @@ def generate_ndpi_pcap(path: Path) -> None:
 
 # --- gateway config / helpers ---------------------------------------------
 def gateway_config(checkpoint_clean: bool = True) -> dict:
+    group_uids = {("zeek", "01"): ZEEK_UID, ("ndpi", "01"): NDPI_UID}
+
     def binding(source_id, engine, stream, schema, path, encoding, limits=None):
+        instance_id = "01"
         return {
             "source_id": source_id,
             "probe_id": PROBE_ID,
@@ -202,12 +234,12 @@ def gateway_config(checkpoint_clean: bool = True) -> dict:
             "engine": engine,
             "stream": stream,
             "payload_schema_version": schema,
-            "instance_id": "01",
+            "instance_id": instance_id,
             "capture_point_id": "cp-e2e-01",
             "run_id": RUN_ID,
             "framing": "length_prefix_u32be",
             "socket_path": str(path),
-            "peer_uid": 0,
+            "peer_uid": group_uids[(engine, instance_id)],
             "payload_encoding": encoding,
             "limits": limits or {"max_payload_bytes": 8388608, "max_frame_bytes": 33554432},
         }
@@ -222,7 +254,7 @@ def gateway_config(checkpoint_clean: bool = True) -> dict:
         "require_tmpfs": True,
         "initial_epoch": 1,
         "sideband_socket": str(RUN_DIR / "sideband" / "capture-attest.sock"),
-        "sideband_uid": 0,
+        "sideband_uid": SIDEBAND_UID,
         "sideband_window_ms": 50,
         "recorder_instance_id": "rec-01",
         "gateway_instance_id": "gw-e2e",
@@ -258,6 +290,9 @@ def zeek_conf(instance_id: str = "01", max_items: int = 8192, max_bytes: int = 1
 def clean_runtime():
     for d in (SOCK_DIR, STATUS_DIR, READY_DIR):
         d.mkdir(parents=True, exist_ok=True)
+    if os.geteuid() == 0:
+        os.chown(STATUS_DIR, -1, image_gid(ZEEK_IMAGE, "xbits"))
+        os.chmod(STATUS_DIR, 0o775)
     for p in list(SOCK_DIR.glob("zeek-*.sock")) + list(SOCK_DIR.glob("ndpi-*.sock")):
         p.unlink(missing_ok=True)
     for p in list(STATUS_DIR.glob("zeek-*.sock")) + list(STATUS_DIR.glob("ndpi-*.sock")):
@@ -386,6 +421,19 @@ def main() -> int:
     neg_path.write_text(json.dumps(neg))
     r = run([str(GATEWAY), "-config", str(neg_path), "-check-config"])
     check("gateway_negative_socket_outside_socket_dir", r.returncode != 0, (r.stderr or r.stdout).strip())
+    for name, mutate, needle in (
+        ("same_group_different_uid", lambda c: c["bindings"][1].__setitem__("peer_uid", NDPI_UID + 1000), "peer_uid"),
+        ("cross_group_shared_uid", lambda c: c["bindings"][3].__setitem__("peer_uid", ZEEK_UID), "peer_uid"),
+        ("sideband_matches_engine_uid", lambda c: c.__setitem__("sideband_uid", ZEEK_UID), "sideband_uid"),
+        ("zero_peer_uid", lambda c: c["bindings"][0].__setitem__("peer_uid", 0), "peer_uid"),
+    ):
+        bad_cfg = json.loads(json.dumps(cfg))
+        mutate(bad_cfg)
+        bad_path = tmp / f"gateway-neg-{name}.json"
+        bad_path.write_text(json.dumps(bad_cfg))
+        r = run([str(GATEWAY), "-config", str(bad_path), "-check-config"])
+        out = (r.stderr or r.stdout).strip()
+        check(f"gateway_negative_{name}", r.returncode != 0 and needle in out, out)
     r = run([str(GATEWAY), "-config", str(cfg_path), "-check-config"])
     check("gateway_config_valid", r.returncode == 0, (r.stderr or r.stdout).strip())
 
@@ -401,6 +449,16 @@ def main() -> int:
                      SOCK_DIR / "zeek-01-raw.sock", SOCK_DIR / "ndpi-01-hint.sock"):
             st = os.stat(path)
             check(f"socket_mode_0660_{path.name}", (st.st_mode & 0o777) == 0o660, oct(st.st_mode & 0o777))
+        if os.geteuid() == 0:
+            for binding in cfg["bindings"]:
+                socket_path = Path(binding["socket_path"])
+                if not socket_path.exists():
+                    continue
+                if binding["engine"] == "zeek":
+                    gid = image_gid(ZEEK_IMAGE, "xbits-io-zeek")
+                else:
+                    gid = image_gid(NDPI_IMAGE, "xbits-io-ndpi")
+                os.chown(socket_path, -1, gid)
 
         # ---- positive HTTP raw/structured/weird E2E via gateway + Kafka ----
         http_pcap = tmp / "http-e2e.pcap"
@@ -409,6 +467,7 @@ def main() -> int:
         zconf.write_text(json.dumps(zeek_conf()))
         r = run([
             "docker", "run", "--rm", "--network", "none",
+            *zeek_user_args(),
             "--entrypoint", "bash",
             "-v", f"{RUN_DIR}:{RUN_DIR}",
             "-v", f"{zconf}:/etc/xbits/zeek-plugin.conf:ro",
@@ -488,6 +547,7 @@ def main() -> int:
         for run_idx in (1, 2):
             r = run([
                 "docker", "run", "--rm", "--network", "none",
+                *ndpi_user_args(),
                 "--entrypoint", "xbits-ndpi-exporter",
                 "-v", f"{RUN_DIR}:{RUN_DIR}",
                 "-v", f"{ndpi_pcap}:/data/ndpi.pcap:ro",
@@ -534,14 +594,16 @@ def main() -> int:
         bad["status_socket_path"] = str(STATUS_DIR / "zeek-zeek-01.sock")
         bad_path = tmp / "zeek-bad.json"
         bad_path.write_text(json.dumps(bad))
-        r = run(["docker", "run", "--rm", "--network", "none", "--entrypoint", "bash",
+        r = run(["docker", "run", "--rm", "--network", "none", *zeek_user_args(),
+                 "--entrypoint", "bash",
                  "-v", f"{RUN_DIR}:{RUN_DIR}", "-v", f"{bad_path}:/etc/xbits/zeek-plugin.conf:ro",
                  "-v", f"{http_pcap}:/pcap/p.pcap:ro", ZEEK_IMAGE, "-lc",
                  "cd /tmp && zeek -C -r /pcap/p.pcap 2>&1 | grep -q 'engine prefix'"])
         check("zeek_config_rejects_engine_prefix", r.returncode == 0, (r.stdout + r.stderr)[-500:])
         bad = zeek_conf(); bad["socket_dir"] = "/tmp/sockets"
         bad_path.write_text(json.dumps(bad))
-        r = run(["docker", "run", "--rm", "--network", "none", "--entrypoint", "bash",
+        r = run(["docker", "run", "--rm", "--network", "none", *zeek_user_args(),
+                 "--entrypoint", "bash",
                  "-v", f"{RUN_DIR}:{RUN_DIR}", "-v", f"{bad_path}:/etc/xbits/zeek-plugin.conf:ro",
                  "-v", f"{http_pcap}:/pcap/p.pcap:ro", ZEEK_IMAGE, "-lc",
                  "cd /tmp && zeek -C -r /pcap/p.pcap 2>&1 | grep -q 'socket_dir must be exactly'"])
@@ -553,7 +615,8 @@ def main() -> int:
             (["--instance-id", "01", "--status-socket-path", "/tmp/x.sock", "--gateway-uid", "0", "--pcap", "/data/ndpi.pcap"], "status_socket_path must be exactly"),
         ]
         for idx, (args, needle) in enumerate(ndpi_tests):
-            r = run(["docker", "run", "--rm", "--network", "none", "--entrypoint", "xbits-ndpi-exporter",
+            r = run(["docker", "run", "--rm", "--network", "none", *ndpi_user_args(),
+                     "--entrypoint", "xbits-ndpi-exporter",
                      "-v", f"{RUN_DIR}:{RUN_DIR}", "-v", f"{ndpi_pcap}:/data/ndpi.pcap:ro",
                      *NDPI_ENV_ARGS, NDPI_IMAGE] + args)
             check(f"ndpi_config_negative_{idx}", r.returncode != 0 and needle in (r.stderr + r.stdout),
@@ -570,7 +633,7 @@ def main() -> int:
             '\tlocal i: count = 0; while ( i < 6 ) { event net_weird("E2E_DISCONNECT", "payload", "E2E"); ++i; }\n\t}\n')
         docker_rm("e2e-zeek-disconnect")
         r = run(["docker", "run", "-d", "--name", "e2e-zeek-disconnect", "--network", "none",
-                 "--cap-add", "NET_RAW",
+                 "--cap-add", "NET_RAW", *zeek_user_args(),
                  "--entrypoint", "bash", "-v", f"{RUN_DIR}:{RUN_DIR}",
                  "-v", f"{disc_conf}:/etc/xbits/zeek-plugin.conf:ro",
                  "-v", f"{live_script}:/live.zeek:ro", ZEEK_IMAGE,
@@ -579,9 +642,10 @@ def main() -> int:
         ok = wait_for(lambda: (STATUS_DIR / "zeek-02.sock").exists(), timeout=8)
         check("zeek_status_socket_created", ok, str(STATUS_DIR / "zeek-02.sock"))
         # group/mode inside container
-        r = run(["docker", "exec", "e2e-zeek-disconnect", "stat", "-c", "%a %U %G",
+        r = run(["docker", "exec", "e2e-zeek-disconnect", "stat", "-c", "%a %g",
                  "/run/xbits/status/zeek-02.sock"])
-        check("zeek_status_socket_mode_group", r.stdout.strip() == "660 root xbits", r.stdout.strip())
+        want_status = f"660 {image_gid(ZEEK_IMAGE, 'xbits')}"
+        check("zeek_status_socket_mode_group", r.stdout.strip() == want_status, r.stdout.strip())
         ok = wait_for(lambda: query_status(str(STATUS_DIR / "zeek-02.sock"))["streams"]["weird"]["dropped_by_reason"]["disconnected"] > 0,
                       timeout=6)
         st = validate_status(query_status(str(STATUS_DIR / "zeek-02.sock")), "zeek")
@@ -606,6 +670,8 @@ def main() -> int:
         srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         srv.bind(str(bp_sock))
         os.chmod(bp_sock, 0o660)
+        if os.geteuid() == 0:
+            os.chown(bp_sock, -1, image_gid(ZEEK_IMAGE, "xbits-io-zeek"))
         srv.listen(1)
         accepted = []
         srv.settimeout(0.5)
@@ -616,7 +682,7 @@ def main() -> int:
             'event zeek_init() &priority=-10\n\t{\n'
             '\tlocal i: count = 0; while ( i < 250 ) { event net_weird("E2E_BP", "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB", "E2E"); ++i; }\n\t}\n')
         r = run(["docker", "run", "-d", "--name", "e2e-zeek-backpressure", "--network", "none",
-                 "--cap-add", "NET_RAW",
+                 "--cap-add", "NET_RAW", *zeek_user_args(),
                  "--entrypoint", "bash", "-v", f"{RUN_DIR}:{RUN_DIR}",
                  "-v", f"{bp_conf}:/etc/xbits/zeek-plugin.conf:ro",
                  "-v", f"{bp_script}:/bp.zeek:ro", ZEEK_IMAGE,
@@ -654,14 +720,32 @@ def main() -> int:
 
         # ---- oversize frame rejected before admission (gateway ingress) ----
         cp_before = json.loads((RUN_DIR / "zeek" / "01" / "meta.json").read_text())
-        s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        s.connect(str(SOCK_DIR / "zeek-01-meta.sock"))
-        s.sendall(struct.pack(">I", 8388609))
-        try:
-            s.recv(16)
-        except Exception:
-            pass
-        s.close()
+        oversize_code = (
+            "import socket,struct,sys\n"
+            "s=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM)\n"
+            "s.connect(sys.argv[1])\n"
+            "s.sendall(struct.pack('>I', 8388609))\n"
+            "try:\n    s.recv(16)\nexcept Exception:\n    pass\n"
+            "s.close()\n"
+        )
+        if os.geteuid() == 0:
+            def drop_to_zeek():
+                os.setgroups([image_gid(ZEEK_IMAGE, "xbits")])
+                os.setgid(image_gid(ZEEK_IMAGE, "xbits-io-zeek"))
+                os.setuid(ZEEK_UID)
+            subprocess.run(
+                [sys.executable, "-c", oversize_code, str(SOCK_DIR / "zeek-01-meta.sock")],
+                preexec_fn=drop_to_zeek, capture_output=True, text=True,
+            )
+        else:
+            s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            s.connect(str(SOCK_DIR / "zeek-01-meta.sock"))
+            s.sendall(struct.pack(">I", 8388609))
+            try:
+                s.recv(16)
+            except Exception:
+                pass
+            s.close()
         time.sleep(0.2)
         cp_after = json.loads((RUN_DIR / "zeek" / "01" / "meta.json").read_text())
         log_text = gw_log.read_text(errors="replace")
@@ -673,6 +757,7 @@ def main() -> int:
         ndpi_live = tmp / "ndpi-run.pcap"
         generate_ndpi_pcap(ndpi_live)
         r = run(["docker", "run", "-d", "--name", "e2e-ndpi-live", "--network", "none",
+                 *ndpi_user_args(),
                  "--entrypoint", "xbits-ndpi-exporter",
                  "-v", f"{RUN_DIR}:{RUN_DIR}", "-v", f"{ndpi_live}:/data/n.pcap:ro",
                  *NDPI_ENV_ARGS,
@@ -680,9 +765,10 @@ def main() -> int:
         check("ndpi_live_started", r.returncode == 0, r.stderr)
         ok = wait_for(lambda: (STATUS_DIR / "ndpi-01.sock").exists(), timeout=8)
         check("ndpi_status_socket_created", ok, str(STATUS_DIR / "ndpi-01.sock"))
-        r = run(["docker", "exec", "e2e-ndpi-live", "stat", "-c", "%a %U %G",
+        r = run(["docker", "exec", "e2e-ndpi-live", "stat", "-c", "%a %g",
                  "/run/xbits/status/ndpi-01.sock"])
-        check("ndpi_status_socket_mode_group", r.stdout.strip() == "660 root xbits", r.stdout.strip())
+        want_status = f"660 {image_gid(NDPI_IMAGE, 'xbits')}"
+        check("ndpi_status_socket_mode_group", r.stdout.strip() == want_status, r.stdout.strip())
         ok = wait_for(lambda: query_status(str(STATUS_DIR / "ndpi-01.sock"))["streams"]["hint"]["sent_total"] > 0, timeout=8)
         nst = validate_status(query_status(str(STATUS_DIR / "ndpi-01.sock")), "ndpi")
         check("ndpi_status_polling_shape", nst["hint"]["sent_total"] > 0 and nst["hint"]["queue_depth"] == 0,

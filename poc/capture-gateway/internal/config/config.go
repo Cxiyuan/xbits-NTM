@@ -79,13 +79,9 @@ type Config struct {
 type CaptureAttestationConfig struct {
 	Enabled            bool   `json:"enabled"`
 	SocketPath         string `json:"socket_path,omitempty"`
-	UID                int    `json:"uid,omitempty"`
+	UID                *int   `json:"uid,omitempty"`
 	TrustedUID         *int   `json:"trusted_uid,omitempty"`
 	RecorderInstanceID string `json:"recorder_instance_id,omitempty"`
-}
-
-func (c CaptureAttestationConfig) configured() bool {
-	return strings.TrimSpace(c.SocketPath) != "" || strings.TrimSpace(c.RecorderInstanceID) != "" || c.TrustedUID != nil
 }
 
 // CaptureAttestationSocketPath returns the effective sideband socket path.
@@ -99,13 +95,15 @@ func (c Config) CaptureAttestationSocketPath() string {
 	return ""
 }
 
-// CaptureAttestationUID returns the effective trusted recorder UID.
+// CaptureAttestationUID returns the effective trusted recorder UID with
+// field-independent fallback: explicit trusted_uid, then explicit uid
+// (including an explicit 0), then top-level suppression.sideband_uid.
 func (c Config) CaptureAttestationUID() int {
-	if c.CaptureAttestation.configured() {
-		if c.CaptureAttestation.TrustedUID != nil {
-			return *c.CaptureAttestation.TrustedUID
-		}
-		return c.CaptureAttestation.UID
+	if c.CaptureAttestation.TrustedUID != nil {
+		return *c.CaptureAttestation.TrustedUID
+	}
+	if c.CaptureAttestation.UID != nil {
+		return *c.CaptureAttestation.UID
 	}
 	return c.Suppression.SidebandUID
 }
@@ -270,6 +268,8 @@ func Default() Config {
 		},
 		Suppression: SuppressionConfig{
 			Enabled:              false,
+			ProbeID:              "probe-review-01",
+			Iface:                "eth0",
 			Listen:               "127.0.0.1:8443",
 			MaxEntries:           4096,
 			ClockSkewSeconds:     5,
@@ -449,11 +449,19 @@ func (c Config) Validate() error {
 	if c.CaptureAttestation.TrustedUID != nil && *c.CaptureAttestation.TrustedUID < 0 {
 		problems = append(problems, errors.New("capture_attestation.trusted_uid must be >= 0"))
 	}
-	if c.CaptureAttestation.UID < 0 {
+	if c.CaptureAttestation.UID != nil && *c.CaptureAttestation.UID < 0 {
 		problems = append(problems, errors.New("capture_attestation.uid must be >= 0"))
 	}
 	if c.CaptureAttestation.Enabled && strings.TrimSpace(c.CaptureAttestationSocketPath()) == "" {
 		problems = append(problems, errors.New("capture_attestation.socket_path is required when capture_attestation.enabled"))
+	}
+	if c.CaptureAttestation.Enabled {
+		if strings.TrimSpace(c.Suppression.ProbeID) == "" {
+			problems = append(problems, errors.New("suppression.probe_id is required when capture_attestation.enabled"))
+		}
+		if strings.TrimSpace(c.Suppression.Iface) == "" {
+			problems = append(problems, errors.New("suppression.iface is required when capture_attestation.enabled"))
+		}
 	}
 
 	return errors.Join(problems...)

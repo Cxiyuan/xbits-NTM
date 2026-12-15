@@ -69,6 +69,8 @@ func testConfig(t *testing.T) Config {
 	return cfg
 }
 
+func intPtr(value int) *int { return &value }
+
 func TestConfigValidation(t *testing.T) {
 	cfg := testConfig(t)
 	if err := cfg.Validate(); err != nil {
@@ -171,13 +173,14 @@ func TestDeploymentBaselineConfigValidates(t *testing.T) {
 		ReadyRoot:               dir,
 		CheckpointRoot:          dir,
 		SidebandSocket:          filepath.Join(dir, "sideband", "capture-attest.sock"),
-		SidebandUID:             2000,
+		SidebandUID:             1000,
 		SidebandWindowMS:        50,
 		InitialEpoch:            1,
 		Kafka:                   producer.Config{Brokers: []string{"127.0.0.1:9092"}},
 		ControlMetricIntervalMS: 5000,
 	}
-	for index, spec := range specs {
+	groupUIDs := map[string]uint32{"suricata": 1001, "zeek": 1002, "ndpi": 1003, "recorder": 1004}
+	for _, spec := range specs {
 		cfg.Bindings = append(cfg.Bindings, routing.SourceBinding{
 			SourceID:             spec.engine + "-" + spec.stream,
 			ProbeID:              cfg.ProbeID,
@@ -189,7 +192,7 @@ func TestDeploymentBaselineConfigValidates(t *testing.T) {
 			CapturePointID:       "cp-nss-01",
 			Framing:              routing.Framing(spec.framing),
 			SocketPath:           filepath.Join(cfg.SocketDir, spec.engine+"-"+spec.instanceID+"-"+spec.stream+".sock"),
-			PeerUID:              uint32(1000 + index),
+			PeerUID:              groupUIDs[spec.engine],
 			PayloadEncoding:      spec.encoding,
 		})
 	}
@@ -223,6 +226,115 @@ func TestDeploymentBaselineConfigValidates(t *testing.T) {
 	}
 	if _, err := loadConfig(path); err == nil {
 		t.Fatal("unknown kafka field must be rejected")
+	}
+}
+
+func TestGatewayDeployExampleConfigValidatesReferenceUIDs(t *testing.T) {
+	examplePath := filepath.Join("..", "..", "deploy", "config.example.json")
+	cfg, err := loadConfig(examplePath)
+	if err != nil {
+		t.Fatalf("load gateway deploy example: %v", err)
+	}
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("gateway deploy example must validate: %v", err)
+	}
+	wantGroupUID := map[string]uint32{"suricata": 1001, "zeek": 1002, "ndpi": 1003, "recorder": 1004}
+	if cfg.CaptureAttestationUID() != 1000 {
+		t.Fatalf("example sideband UID=%d want 1000", cfg.CaptureAttestationUID())
+	}
+	seenGroups := map[string]bool{}
+	for _, binding := range cfg.Bindings {
+		group := binding.Engine + "/" + binding.InstanceID
+		if wantGroupUID[binding.Engine] != binding.PeerUID {
+			t.Fatalf("example binding %s peer_uid=%d want %d", binding.SourceID, binding.PeerUID, wantGroupUID[binding.Engine])
+		}
+		seenGroups[group] = true
+	}
+	if len(seenGroups) != 4 || len(cfg.Bindings) != 7 {
+		t.Fatalf("example groups=%d bindings=%d want 4 groups/7 bindings", len(seenGroups), len(cfg.Bindings))
+	}
+}
+
+func TestCaptureAttestationUIDIndependentFallback(t *testing.T) {
+	cfg := testConfig(t)
+	cfg.SidebandUID = 1000
+	cfg.CaptureAttestation = CaptureAttestationConfig{
+		Enabled:            true,
+		SocketPath:         cfg.SidebandSocket,
+		RecorderInstanceID: "rec-01",
+		WindowMS:           50,
+	}
+	if got := cfg.CaptureAttestationUID(); got != 1000 {
+		t.Fatalf("partial override without uid must fall back to sideband_uid=1000, got %d", got)
+	}
+	cfg.CaptureAttestation.UID = intPtr(4321)
+	if got := cfg.CaptureAttestationUID(); got != 4321 {
+		t.Fatalf("explicit uid must override sideband_uid, got %d", got)
+	}
+	cfg.CaptureAttestation.TrustedUID = intPtr(5000)
+	if got := cfg.CaptureAttestationUID(); got != 5000 {
+		t.Fatalf("explicit trusted_uid must override uid, got %d", got)
+	}
+	cfg.CaptureAttestation.TrustedUID = nil
+	cfg.CaptureAttestation.UID = intPtr(0)
+	if got := cfg.CaptureAttestationUID(); got != 0 {
+		t.Fatalf("explicit uid=0 must be preserved, got %d", got)
+	}
+	if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "sideband_uid") {
+		t.Fatalf("explicit uid=0 must fail Validate as non-zero sideband_uid, got %v", err)
+	}
+}
+
+func TestPeerUIDGroupValidationPositiveAndNegative(t *testing.T) {
+	cfg := testConfig(t)
+	cfg.SidebandUID = 1000
+	cfg.Bindings[0].PeerUID = 1001
+	sameGroup := cfg.Bindings[0]
+	sameGroup.SourceID = "suri-eve-src"
+	sameGroup.Stream = "eve"
+	sameGroup.SocketPath = filepath.Join(cfg.SocketDir, "suricata-suri-01-eve.sock")
+	sameGroup.PeerUID = 1001
+	cfg.Bindings = append(cfg.Bindings, sameGroup)
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("same engine instance sharing one peer_uid must pass: %v", err)
+	}
+
+	diffUID := cfg
+	diffUID.Bindings = append([]routing.SourceBinding(nil), cfg.Bindings...)
+	diffUID.Bindings[1].PeerUID = 1003
+	if err := diffUID.Validate(); err == nil ||
+		!strings.Contains(err.Error(), "(engine=suricata, instance_id=suri-01)") ||
+		!strings.Contains(err.Error(), "peer_uid") {
+		t.Fatalf("same group different peer_uid must fail with group/uid detail, got %v", err)
+	}
+
+	crossGroup := cfg
+	crossGroup.Bindings = append([]routing.SourceBinding(nil), cfg.Bindings[:1]...)
+	crossGroup.Bindings = append(crossGroup.Bindings, routing.SourceBinding{
+		SourceID: "zeek-meta-src", ProbeID: cfg.ProbeID, Iface: cfg.Iface,
+		Engine: "zeek", Stream: "meta", PayloadSchemaVersion: "zeek.json.v9",
+		InstanceID: "zeek-01", CapturePointID: "cp-review-01",
+		Framing:    routing.FramingLengthPrefixU32BE,
+		SocketPath: filepath.Join(cfg.SocketDir, "zeek-zeek-01-meta.sock"),
+		PeerUID:    1001,
+	})
+	if err := crossGroup.Validate(); err == nil || !strings.Contains(err.Error(), "peer_uid") ||
+		!strings.Contains(err.Error(), "(engine=zeek, instance_id=zeek-01)") {
+		t.Fatalf("cross-group peer_uid reuse must fail, got %v", err)
+	}
+
+	sidebandConflict := cfg
+	sidebandConflict.SidebandUID = 1001
+	if err := sidebandConflict.Validate(); err == nil ||
+		!strings.Contains(err.Error(), "sideband_uid") ||
+		!strings.Contains(err.Error(), "(engine=suricata, instance_id=suri-01)") {
+		t.Fatalf("sideband_uid equal to engine group UID must fail, got %v", err)
+	}
+
+	zeroSideband := cfg
+	zeroSideband.SidebandUID = 0
+	if err := zeroSideband.Validate(); err == nil || !strings.Contains(err.Error(), "sideband_uid") {
+		t.Fatalf("sideband_uid=0 must fail, got %v", err)
 	}
 }
 
@@ -640,7 +752,7 @@ func TestCaptureAttestationExplicitlyDisabledSkipsPairingWithoutTimeout(t *testi
 	cfg.CaptureAttestation = CaptureAttestationConfig{
 		Enabled:            false,
 		SocketPath:         filepath.Join(t.TempDir(), "sideband", "capture-attest.sock"),
-		UID:                int(cfg.Bindings[0].PeerUID) + 1001,
+		UID:                intPtr(int(cfg.Bindings[0].PeerUID) + 1001),
 		RecorderInstanceID: "rec-01",
 		WindowMS:           100,
 	}
@@ -686,7 +798,7 @@ func TestCaptureAttestationEnabledMissingSocketRecordsTimeout(t *testing.T) {
 	cfg.CaptureAttestation = CaptureAttestationConfig{
 		Enabled:            true,
 		SocketPath:         filepath.Join(t.TempDir(), "sideband", "capture-attest.sock"),
-		UID:                int(cfg.Bindings[0].PeerUID) + 1001,
+		UID:                intPtr(int(cfg.Bindings[0].PeerUID) + 1001),
 		RecorderInstanceID: "rec-01",
 		WindowMS:           10,
 	}
@@ -720,6 +832,9 @@ func TestCaptureAttestationEnabledMissingSocketRecordsTimeout(t *testing.T) {
 }
 
 func TestCaptureAttestationEnabledPairsAndAttachesCaptureBlock(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("SO_PEERCRED exact non-zero UID integration test requires non-root UID")
+	}
 	cfg := testConfig(t)
 	cfg.SidebandWindowMS = 50
 	cfg.ControlMetricIntervalMS = 0
@@ -748,7 +863,7 @@ func TestCaptureAttestationEnabledPairsAndAttachesCaptureBlock(t *testing.T) {
 	cfg.CaptureAttestation = CaptureAttestationConfig{
 		Enabled:            true,
 		SocketPath:         attestSocket,
-		UID:                captureUID,
+		UID:                intPtr(captureUID),
 		RecorderInstanceID: "rec-01",
 		WindowMS:           50,
 	}
@@ -842,5 +957,95 @@ func TestCaptureAttestationEnabledPairsAndAttachesCaptureBlock(t *testing.T) {
 	}
 	if gw.CaptureAttestTimeoutTotal() != 0 {
 		t.Fatalf("timeout_total=%d want 0", gw.CaptureAttestTimeoutTotal())
+	}
+}
+
+func TestPairAlertCaptureContextCancelCountsTimeout(t *testing.T) {
+	cfg := testConfig(t)
+	cfg.SidebandWindowMS = 100
+	cfg.ControlMetricIntervalMS = 0
+	gw, err := newGateway(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer gw.stop()
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	capture := gw.pairAlertCapture(ctx, &cfg.Bindings[0], []byte(`{"event_type":"alert"}`))
+	if capture != nil {
+		t.Fatalf("cancelled pairing must not attach capture: %+v", capture)
+	}
+	if gw.CaptureAttestTimeoutTotal() != 1 {
+		t.Fatalf("capture_attest_timeout_total=%d want 1", gw.CaptureAttestTimeoutTotal())
+	}
+	if counters := gw.pairer.Snapshot().Counters; counters["capture_attest_timeout_total"] != 1 {
+		t.Fatalf("pairer timeout counter=%v want 1", counters)
+	}
+}
+
+func TestCaptureAttestationPartialOverrideJSONFallback(t *testing.T) {
+	base := testConfig(t)
+	base.SidebandUID = 1000
+	base.SocketDir = "/run/xbits/sockets"
+	base.Bindings[0].SocketPath = "/run/xbits/sockets/suricata-suri-01-alert.sock"
+	data, err := json.Marshal(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var raw map[string]any
+	if err := json.Unmarshal(data, &raw); err != nil {
+		t.Fatal(err)
+	}
+	raw["capture_attestation"] = map[string]any{
+		"enabled":              true,
+		"recorder_instance_id": "rec-02",
+		"window_ms":            50,
+	}
+	dir := t.TempDir()
+	write := func(name string) Config {
+		t.Helper()
+		payload, err := json.Marshal(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, payload, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := loadConfig(path)
+		if err != nil {
+			t.Fatalf("load %s: %v", name, err)
+		}
+		return cfg
+	}
+	fallback := write("fallback.json")
+	if fallback.CaptureAttestationUID() != 1000 || fallback.SidebandUID != 1000 {
+		t.Fatalf("partial capture_attestation must fall back to sideband_uid=1000, got uid=%d sideband=%d",
+			fallback.CaptureAttestationUID(), fallback.SidebandUID)
+	}
+	if err := fallback.Validate(); err != nil {
+		t.Fatalf("partial override with sideband_uid=1000 must Validate: %v", err)
+	}
+	raw["capture_attestation"] = map[string]any{
+		"enabled": true,
+		"uid":     4321,
+	}
+	explicit := write("explicit.json")
+	if explicit.CaptureAttestationUID() != 4321 {
+		t.Fatalf("explicit JSON uid=4321 must win, got %d", explicit.CaptureAttestationUID())
+	}
+	if err := explicit.Validate(); err != nil {
+		t.Fatalf("explicit uid=4321 must Validate: %v", err)
+	}
+	raw["capture_attestation"] = map[string]any{
+		"enabled": true,
+		"uid":     0,
+	}
+	zero := write("zero.json")
+	if zero.CaptureAttestationUID() != 0 {
+		t.Fatalf("explicit JSON uid=0 must be preserved, got %d", zero.CaptureAttestationUID())
+	}
+	if err := zero.Validate(); err == nil || !strings.Contains(err.Error(), "sideband_uid") {
+		t.Fatalf("explicit uid=0 must fail Validate as non-zero sideband_uid, got %v", err)
 	}
 }

@@ -26,6 +26,23 @@ COMPOSE = DEPLOY_DIR / "docker-compose.engines.yml"
 FIXTURE_CONFIG = ROOT / "tests" / "suricata" / "fixtures" / "suricata.yaml"
 
 
+def _normalize_mount_path(value: str) -> str:
+    """Normalize a container/host mount path without POSIX `//` ambiguity."""
+    text = str(value).strip()
+    if not text:
+        return ""
+    while text.startswith("//"):
+        text = text[1:]
+    if not text.startswith("/"):
+        text = "/" + text
+    normalized = posixpath.normpath(text)
+    while normalized.startswith("//"):
+        normalized = normalized[1:]
+    if normalized != "/":
+        normalized = normalized.rstrip("/")
+    return normalized
+
+
 def _parse_volume(volume: object) -> tuple[str, str, list[str]] | None:
     """Return (source, normalized target, mode tokens) for a compose mount."""
     if isinstance(volume, str):
@@ -35,7 +52,7 @@ def _parse_volume(volume: object) -> tuple[str, str, list[str]] | None:
         source = parts[0].strip()
         target = parts[1].strip()
         modes = [token.strip().lower() for token in parts[2].split(",") if token.strip()] if len(parts) >= 3 else []
-        return source, posixpath.normpath(target), modes
+        return source, _normalize_mount_path(target), modes
     if isinstance(volume, dict):
         source = str(volume.get("source") or volume.get("src") or "").strip()
         target = str(volume.get("target") or volume.get("dst") or volume.get("destination") or "").strip()
@@ -52,7 +69,7 @@ def _parse_volume(volume: object) -> tuple[str, str, list[str]] | None:
                     modes.append("ro")
                 if volume[key].get("read_only") is False and "rw" not in modes:
                     modes.append("rw")
-        return source, posixpath.normpath(target), modes
+        return source, _normalize_mount_path(target), modes
     return None
 
 
@@ -63,6 +80,16 @@ def check_suricata_volume(compose_path: Path | None = None) -> None:
     suricata = services.get("suricata") if isinstance(services, dict) else None
     if not isinstance(suricata, dict):
         raise AssertionError("docker-compose.engines.yml missing suricata service")
+    # Compose inheritance/reference mechanisms can inject mounts that are not
+    # visible in the suricata service body. Fail closed instead of expanding
+    # them implicitly.
+    if isinstance(compose, dict) and "configs" in compose:
+        raise AssertionError("docker-compose.engines.yml top-level configs are not allowed (fail-closed)")
+    for mechanism in ("extends", "configs", "volumes_from"):
+        if mechanism in suricata:
+            raise AssertionError(
+                f"suricata service must not use compose {mechanism} (fail-closed; effective mounts cannot be verified)"
+            )
     volumes = suricata.get("volumes") or []
     if not isinstance(volumes, list):
         raise AssertionError("suricata volumes must be a list")
@@ -77,6 +104,12 @@ def check_suricata_volume(compose_path: Path | None = None) -> None:
             continue
         source, mount_target, modes = parsed
         if mount_target == "/run/xbits":
+            if _normalize_mount_path(source) != mount_target:
+                raise AssertionError(
+                    f"/run/xbits must be bind-mounted from the same host directory (got source {source!r})"
+                )
+            if "ro" in modes:
+                raise AssertionError(f"/run/xbits must be read-write (ro rejected): {volume!r}")
             has_run_xbits = True
             continue
         if mount_target == "/var/log/suricata" or mount_target.startswith("/var/log/suricata/"):
@@ -113,7 +146,8 @@ def check_suricata_volume(compose_path: Path | None = None) -> None:
         )
     if not has_run_xbits:
         raise AssertionError(
-            "suricata service must mount /run/xbits for the dual EVE unix sockets"
+            "suricata service must mount /run/xbits read-write from the same host directory "
+            "for the dual EVE unix sockets"
         )
 
 

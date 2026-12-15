@@ -237,6 +237,29 @@ func (p *RuntimePairer) Expire(now time.Time) {
 	}
 }
 
+// ExpireFrame marks one pending frame timed_out, used when its source
+// connection context ends before the pairing window elapses. It keeps the
+// timeout counter/audit consistent with the background Expire loop without
+// expiring unrelated frames.
+func (p *RuntimePairer) ExpireFrame(conn, corr string, now time.Time) {
+	if p == nil {
+		return
+	}
+	if now.IsZero() {
+		now = time.Now()
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	frame, ok := p.frames[pairKey(conn, corr)]
+	if !ok || frame.status != "pending" {
+		return
+	}
+	frame.status = "timed_out"
+	p.recordLocked("timeout", frame.connectionID, frame.correlation, "", p.trustedUID, now,
+		"pairing window cancelled with source connection; alert forwarded without capture and evidence unresolved")
+	frame.complete(PairResult{Status: "timed_out"})
+}
+
 // Deliver processes one attestation input at time now.
 func (p *RuntimePairer) Deliver(step AttestStep, now time.Time) {
 	if p == nil {

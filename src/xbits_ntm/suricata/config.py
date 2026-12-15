@@ -230,11 +230,25 @@ def verify_suricata_config(
         seed_ok = False
     else:
         parsed_seeds = [_as_cid_seed(block.get("community-id-seed")) for block in eve_blocks]
-        seed_ok = all(
-            seed is not None and (expected_cid_seed is None or seed == expected_cid_seed)
-            for seed in parsed_seeds
+        all_valid = all(seed is not None for seed in parsed_seeds)
+        equal_seeds = all_valid and len(set(parsed_seeds)) == 1
+        seed_ok = equal_seeds and (
+            expected_cid_seed is None or all(seed == expected_cid_seed for seed in parsed_seeds)
         )
     seed_expected: Any = expected_cid_seed if expected_cid_seed is not None else "integer 0..65535"
+
+    pgsql_enabled_actual: Any = None
+    node: Any = config
+    for key in ("app-layer", "protocols", "pgsql"):
+        if isinstance(node, Mapping) and key in node:
+            node = node[key]
+        else:
+            node = None
+            break
+    if isinstance(node, Mapping):
+        pgsql_enabled_actual = _as_bool(node.get("enabled")) if node.get("enabled") is not None else None
+    pgsql_required = "pgsql" in eve_types
+    pgsql_ok = (not pgsql_required) or pgsql_enabled_actual is True
 
     checks = (
         ConfigCheck(
@@ -314,6 +328,12 @@ def verify_suricata_config(
         ConfigCheck("eve-log.enabled", True, enabled_actual, enabled_ok),
         ConfigCheck("eve-log.community-id", True, community_actual, community_ok),
         ConfigCheck("eve-log.community-id-seed", seed_expected, raw_seed_actual, seed_ok),
+        ConfigCheck(
+            "app-layer.protocols.pgsql.enabled",
+            True,
+            pgsql_enabled_actual,
+            pgsql_ok,
+        ),
     )
     return ConfigVerification(source=source, checks=checks)
 

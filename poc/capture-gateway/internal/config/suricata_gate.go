@@ -5,8 +5,9 @@ import (
 	"fmt"
 	"os"
 	"sort"
-	"strconv"
 	"strings"
+
+	"gopkg.in/yaml.v3"
 )
 
 // SuricataEVENonAlertTypes is the frozen r3 canonical non-alert EVE type list
@@ -47,6 +48,11 @@ var suricataEVEConfigForbiddenTopLevel = map[string]bool{
 	"pcap-log":         true,
 }
 
+// DefaultSuricataCIDSeed is the deployment template seed. The Go startup gate
+// rejects drift from this seed; Python callers may pass expected_cid_seed=None
+// to enforce only the two-block equality invariant.
+const DefaultSuricataCIDSeed = 4919
+
 // SuricataEVEConfigKeys returns the frozen canonical list mapped to the real
 // Suricata 8.0.8 eve-log configuration keys.
 func SuricataEVEConfigKeys() []string {
@@ -76,6 +82,7 @@ type SuricataConfigGate struct {
 	EveTypes       []string
 	AlertFilename  string
 	EveFilename    string
+	PgsqlEnabled   bool
 	// Legacy pcap-log tuning values retained for diagnostics only. They are no
 	// longer required or validated by the r3 gate.
 	Mode            string
@@ -83,179 +90,124 @@ type SuricataConfigGate struct {
 	PcapStreamDepth bool
 }
 
-type yamlBlock struct {
-	name   string
-	values map[string]string
-	lists  map[string][]string
-}
-
-func cleanYAMLScalar(value string) string {
-	value = strings.TrimSpace(value)
-	if index := strings.Index(value, " #"); index >= 0 {
-		value = strings.TrimSpace(value[:index])
-	}
-	if len(value) >= 2 {
-		if (value[0] == '"' && value[len(value)-1] == '"') || (value[0] == '\'' && value[len(value)-1] == '\'') {
-			value = value[1 : len(value)-1]
+func asBoolValue(value any) (bool, bool) {
+	switch typed := value.(type) {
+	case bool:
+		return typed, true
+	case int:
+		return typed != 0, true
+	case int8:
+		return typed != 0, true
+	case int16:
+		return typed != 0, true
+	case int32:
+		return typed != 0, true
+	case int64:
+		return typed != 0, true
+	case uint:
+		return typed != 0, true
+	case uint8:
+		return typed != 0, true
+	case uint16:
+		return typed != 0, true
+	case uint32:
+		return typed != 0, true
+	case uint64:
+		return typed != 0, true
+	case string:
+		switch strings.ToLower(strings.TrimSpace(typed)) {
+		case "yes", "true", "on", "1":
+			return true, true
+		case "no", "false", "off", "0":
+			return false, true
 		}
-	}
-	return strings.TrimSpace(value)
-}
-
-func splitYAMLKeyValue(item string) (string, string) {
-	index := strings.Index(item, ":")
-	if index < 0 {
-		return "", ""
-	}
-	return strings.TrimSpace(item[:index]), strings.TrimSpace(item[index+1:])
-}
-
-func parseInlineYAMLList(value string) ([]string, bool) {
-	value = strings.TrimSpace(value)
-	if !strings.HasPrefix(value, "[") || !strings.HasSuffix(value, "]") {
-		return nil, false
-	}
-	inner := strings.TrimSpace(value[1 : len(value)-1])
-	if inner == "" {
-		return []string{}, true
-	}
-	parts := strings.Split(inner, ",")
-	out := make([]string, 0, len(parts))
-	for _, part := range parts {
-		item := cleanYAMLScalar(part)
-		if item != "" {
-			out = append(out, item)
-		}
-	}
-	return out, true
-}
-
-func parseOutputBlocks(lines []string) []yamlBlock {
-	var blocks []yamlBlock
-	outputsIndent := -1
-	itemIndent := -1
-	current := -1
-	currentKey := ""
-	inTypeSubItem := false
-	typeSubIndent := -1
-	for _, raw := range lines {
-		line := strings.TrimRight(raw, "\r")
-		trimmed := strings.TrimSpace(line)
-		if trimmed == "" || strings.HasPrefix(trimmed, "#") || strings.HasPrefix(trimmed, "%YAML") || trimmed == "---" {
-			continue
-		}
-		indent := len(line) - len(strings.TrimLeft(line, " "))
-		if outputsIndent < 0 {
-			if trimmed == "outputs:" {
-				outputsIndent = indent
-			}
-			continue
-		}
-		if indent <= outputsIndent {
-			if trimmed == "outputs:" {
-				continue
-			}
-			break
-		}
-		if inTypeSubItem {
-			if indent > typeSubIndent {
-				continue
-			}
-			inTypeSubItem = false
-		}
-		isItem := strings.HasPrefix(trimmed, "- ") || trimmed == "-"
-		if isItem {
-			if itemIndent < 0 {
-				itemIndent = indent
-			}
-			if indent == itemIndent {
-				item := strings.TrimSpace(strings.TrimPrefix(trimmed, "-"))
-				name, value := splitYAMLKeyValue(item)
-				if name == "" {
-					current = -1
-					currentKey = ""
-					continue
-				}
-				name = cleanYAMLScalar(name)
-				blocks = append(blocks, yamlBlock{
-					name:   name,
-					values: map[string]string{},
-					lists:  map[string][]string{},
-				})
-				current = len(blocks) - 1
-				currentKey = ""
-				if value != "" {
-					if name == "eve-log" {
-						if parsed, ok := parseInlineYAMLList(value); ok {
-							blocks[current].lists["types"] = append(blocks[current].lists["types"], parsed...)
-						}
-					} else {
-						blocks[current].values[name] = cleanYAMLScalar(value)
-					}
-				}
-				continue
-			}
-			if current < 0 {
-				continue
-			}
-			if currentKey != "" {
-				item := strings.TrimSpace(strings.TrimPrefix(trimmed, "-"))
-				value := item
-				if name, rest := splitYAMLKeyValue(item); name != "" && (rest == "" || strings.Contains(item, ":")) {
-					value = cleanYAMLScalar(name)
-					if rest == "" {
-						inTypeSubItem = true
-						typeSubIndent = indent
-					}
-				} else {
-					value = cleanYAMLScalar(value)
-				}
-				if value != "" {
-					blocks[current].lists[currentKey] = append(blocks[current].lists[currentKey], value)
-				}
-			}
-			continue
-		}
-		if current < 0 {
-			continue
-		}
-		key, value := splitYAMLKeyValue(trimmed)
-		if key == "" {
-			continue
-		}
-		key = cleanYAMLScalar(key)
-		value = cleanYAMLScalar(value)
-		if value == "" {
-			blocks[current].values[key] = ""
-			currentKey = key
-			continue
-		}
-		blocks[current].values[key] = value
-		currentKey = ""
-		if key == "types" {
-			if parsed, ok := parseInlineYAMLList(value); ok {
-				blocks[current].lists["types"] = append(blocks[current].lists["types"], parsed...)
-			}
-		}
-	}
-	return blocks
-}
-
-func parseBool(value string) (bool, bool) {
-	switch strings.ToLower(strings.TrimSpace(value)) {
-	case "yes", "true", "on", "1":
-		return true, true
-	case "no", "false", "off", "0":
-		return false, true
 	}
 	return false, false
 }
 
-func blockTypes(block yamlBlock) []string {
-	types := block.lists["types"]
-	out := make([]string, len(types))
-	copy(out, types)
-	return out
+func asCIDSeedValue(value any) (int, bool) {
+	var parsed int64
+	switch typed := value.(type) {
+	case int:
+		parsed = int64(typed)
+	case int8:
+		parsed = int64(typed)
+	case int16:
+		parsed = int64(typed)
+	case int32:
+		parsed = int64(typed)
+	case int64:
+		parsed = typed
+	case uint:
+		if uint64(typed) > 65535 {
+			return 0, false
+		}
+		parsed = int64(typed)
+	case uint8:
+		parsed = int64(typed)
+	case uint16:
+		parsed = int64(typed)
+	case uint32:
+		parsed = int64(typed)
+	case uint64:
+		if typed > 65535 {
+			return 0, false
+		}
+		parsed = int64(typed)
+	default:
+		return 0, false
+	}
+	if parsed < 0 || parsed > 65535 {
+		return 0, false
+	}
+	return int(parsed), true
+}
+
+func blockTypes(block map[string]any) []string {
+	raw, exists := block["types"]
+	if !exists || raw == nil {
+		return nil
+	}
+	list, ok := raw.([]any)
+	if !ok {
+		return nil
+	}
+	types := make([]string, 0, len(list))
+	for _, item := range list {
+		if text, ok := item.(string); ok {
+			types = append(types, strings.TrimSpace(text))
+			continue
+		}
+		// Non-scalar entries (for example `- alert:` parsed as a mapping) are
+		// never valid Suricata type names; keep them as invalid tokens so set
+		// equality fails closed.
+		types = append(types, fmt.Sprintf("<invalid:%v>", item))
+	}
+	return types
+}
+
+func blockString(block map[string]any, key string) string {
+	value, exists := block[key]
+	if !exists || value == nil {
+		return ""
+	}
+	text, ok := value.(string)
+	if !ok {
+		return ""
+	}
+	return strings.TrimSpace(text)
+}
+
+func blockExplicitlyEnabled(block map[string]any) (bool, error) {
+	value, exists := block["enabled"]
+	if !exists || value == nil {
+		return true, nil
+	}
+	enabled, ok := asBoolValue(value)
+	if !ok {
+		return false, fmt.Errorf("suricata eve-log.enabled is not a boolean (got %v)", value)
+	}
+	return enabled, nil
 }
 
 func containsString(values []string, wanted string) bool {
@@ -286,20 +238,29 @@ func equalStringSlices(left, right []string) bool {
 	return true
 }
 
-func topLevelOverrideKeys(lines []string) []string {
+func yamlMap(value any) (map[string]any, bool) {
+	if value == nil {
+		return nil, false
+	}
+	mapping, ok := value.(map[string]any)
+	return mapping, ok
+}
+
+func parseSuricataConfigYAML(text string) (map[string]any, error) {
+	var raw any
+	if err := yaml.Unmarshal([]byte(text), &raw); err != nil {
+		return nil, fmt.Errorf("cannot parse Suricata configuration: %w", err)
+	}
+	mapping, ok := yamlMap(raw)
+	if !ok {
+		return nil, errors.New("Suricata configuration must be a YAML mapping")
+	}
+	return mapping, nil
+}
+
+func forbiddenTopLevelKeys(config map[string]any) []string {
 	var found []string
-	for _, raw := range lines {
-		line := strings.TrimRight(raw, "\r")
-		trimmed := strings.TrimSpace(line)
-		if trimmed == "" || strings.HasPrefix(trimmed, "#") || strings.HasPrefix(trimmed, "%YAML") || trimmed == "---" {
-			continue
-		}
-		indent := len(line) - len(strings.TrimLeft(line, " "))
-		if indent != 0 || strings.HasPrefix(trimmed, "- ") || trimmed == "-" {
-			continue
-		}
-		key, _ := splitYAMLKeyValue(trimmed)
-		key = cleanYAMLScalar(key)
+	for key := range config {
 		if suricataEVEConfigForbiddenTopLevel[key] {
 			found = append(found, key)
 		}
@@ -308,29 +269,45 @@ func topLevelOverrideKeys(lines []string) []string {
 	return found
 }
 
-func validateEVEOutputSocket(block yamlBlock, label string) (string, error) {
-	filetype := strings.TrimSpace(block.values["filetype"])
+func outputBlocks(config map[string]any, name string) ([]map[string]any, error) {
+	raw, exists := config["outputs"]
+	if !exists || raw == nil {
+		return nil, nil
+	}
+	items, ok := raw.([]any)
+	if !ok {
+		return nil, errors.New("suricata outputs must be a YAML list")
+	}
+	var blocks []map[string]any
+	for _, item := range items {
+		mapping, ok := yamlMap(item)
+		if !ok {
+			continue
+		}
+		value, exists := mapping[name]
+		if !exists || value == nil {
+			continue
+		}
+		block, ok := yamlMap(value)
+		if !ok {
+			continue
+		}
+		blocks = append(blocks, block)
+	}
+	return blocks, nil
+}
+
+func validateEVEOutputSocket(block map[string]any, label string) (string, error) {
+	filetype := blockString(block, "filetype")
 	if filetype != "unix_stream" && filetype != "unix_dgram" {
 		return "", fmt.Errorf("suricata %s eve-log.filetype must be unix_stream or unix_dgram (got %q)", label, filetype)
 	}
-	filename := strings.TrimSpace(block.values["filename"])
+	filename := blockString(block, "filename")
 	lower := strings.ToLower(filename)
 	if filename == "" || !strings.HasSuffix(lower, ".sock") || len(filename) <= len(".sock") {
 		return "", fmt.Errorf("suricata %s eve-log.filename must be a unix socket path ending .sock (got %q)", label, filename)
 	}
 	return filename, nil
-}
-
-func blockExplicitlyEnabled(block yamlBlock) (bool, error) {
-	raw, exists := block.values["enabled"]
-	if !exists || strings.TrimSpace(raw) == "" {
-		return true, nil
-	}
-	enabled, ok := parseBool(raw)
-	if !ok {
-		return false, fmt.Errorf("suricata eve-log.enabled is not a boolean (got %q)", raw)
-	}
-	return enabled, nil
 }
 
 // VerifySuricataConfigFile validates the real deployed Suricata YAML file.
@@ -348,42 +325,60 @@ func VerifySuricataConfigFile(path string) (SuricataConfigGate, error) {
 }
 
 // VerifySuricataConfigText performs the static dual-EVE/pcap-log gate over
-// Suricata YAML text.
+// Suricata YAML text using real YAML parsing (escaped keys, merge keys and
+// nested same-name keys follow YAML semantics). The two EVE community-id seeds
+// must be equal and match DefaultSuricataCIDSeed.
 func VerifySuricataConfigText(text string) (SuricataConfigGate, error) {
+	expected := DefaultSuricataCIDSeed
+	return verifySuricataConfigText(text, &expected)
+}
+
+// VerifySuricataConfigTextWithExpectedSeed is the parity entry point for
+// callers that want the Python expected_cid_seed=None behavior (pass nil to
+// enforce only equality between the two EVE blocks).
+func VerifySuricataConfigTextWithExpectedSeed(text string, expectedCIDSeed *int) (SuricataConfigGate, error) {
+	return verifySuricataConfigText(text, expectedCIDSeed)
+}
+
+func verifySuricataConfigText(text string, expectedCIDSeed *int) (SuricataConfigGate, error) {
 	gate := SuricataConfigGate{Source: "<memory>"}
-	lines := strings.Split(text, "\n")
-	if overrides := topLevelOverrideKeys(lines); len(overrides) > 0 {
+	config, err := parseSuricataConfigYAML(text)
+	if err != nil {
+		return gate, err
+	}
+	if overrides := forbiddenTopLevelKeys(config); len(overrides) > 0 {
 		return gate, fmt.Errorf("suricata config must not contain top-level override keys %v (mode/include/direct output override is rejected fail-closed)", overrides)
 	}
-	blocks := parseOutputBlocks(lines)
-	var pcapBlocks, eveBlocks []yamlBlock
-	for _, block := range blocks {
-		switch block.name {
-		case "pcap-log":
-			pcapBlocks = append(pcapBlocks, block)
-		case "eve-log":
-			eveBlocks = append(eveBlocks, block)
-		}
+	pcapBlocks, err := outputBlocks(config, "pcap-log")
+	if err != nil {
+		return gate, err
+	}
+	eveBlocks, err := outputBlocks(config, "eve-log")
+	if err != nil {
+		return gate, err
 	}
 	if len(pcapBlocks) != 1 {
 		return gate, fmt.Errorf("suricata config must contain exactly one pcap-log output block (found %d)", len(pcapBlocks))
 	}
-	pcap := pcapBlocks[0].values
-	enabled, ok := parseBool(pcap["enabled"])
-	if !ok || enabled {
+	pcap := pcapBlocks[0]
+	enabledValue, enabledExists := pcap["enabled"]
+	enabled, ok := asBoolValue(enabledValue)
+	if !enabledExists || !ok || enabled {
 		return gate, errors.New("suricata pcap-log.enabled must be explicitly disabled (no); pcap-log is closed in r3 single-evidence-source policy")
 	}
 	gate.PcapEnabled = false
-	gate.Mode = strings.TrimSpace(pcap["mode"])
-	gate.PcapConditional = strings.TrimSpace(pcap["conditional"])
-	if depth, ok := parseBool(pcap["use-stream-depth"]); ok && depth {
-		gate.PcapStreamDepth = true
+	gate.Mode = blockString(pcap, "mode")
+	gate.PcapConditional = blockString(pcap, "conditional")
+	if depthValue, exists := pcap["use-stream-depth"]; exists && depthValue != nil {
+		if depth, ok := asBoolValue(depthValue); ok && depth {
+			gate.PcapStreamDepth = true
+		}
 	}
 
 	if len(eveBlocks) != 2 {
 		return gate, fmt.Errorf("suricata config must contain exactly two eve-log output blocks (alert + non-alert, found %d)", len(eveBlocks))
 	}
-	var alertBlocks, nonAlertBlocks []yamlBlock
+	var alertBlocks, nonAlertBlocks []map[string]any
 	for _, block := range eveBlocks {
 		if containsString(blockTypes(block), "alert") {
 			alertBlocks = append(alertBlocks, block)
@@ -426,8 +421,29 @@ func VerifySuricataConfigText(text string) (SuricataConfigGate, error) {
 		return gate, fmt.Errorf("suricata alert and non-alert eve-log sockets must be distinct (both %q)", alertFilename)
 	}
 
-	var seed int
-	for index, block := range eveBlocks {
+	if containsString(eveTypes, "pgsql") {
+		appLayer, ok := yamlMap(config["app-layer"])
+		if !ok {
+			return gate, errors.New("suricata app-layer.protocols.pgsql.enabled must be yes when eve-log emits pgsql (missing app-layer.protocols.pgsql node)")
+		}
+		protocols, ok := yamlMap(appLayer["protocols"])
+		if !ok {
+			return gate, errors.New("suricata app-layer.protocols.pgsql.enabled must be yes when eve-log emits pgsql (missing app-layer.protocols.pgsql node)")
+		}
+		pgsql, ok := yamlMap(protocols["pgsql"])
+		if !ok {
+			return gate, errors.New("suricata app-layer.protocols.pgsql.enabled must be yes when eve-log emits pgsql (missing app-layer.protocols.pgsql node)")
+		}
+		pgsqlEnabledRaw, exists := pgsql["enabled"]
+		pgsqlEnabled, ok := asBoolValue(pgsqlEnabledRaw)
+		if !exists || !ok || !pgsqlEnabled {
+			return gate, errors.New("suricata app-layer.protocols.pgsql.enabled must be enabled (yes/true) when eve-log includes pgsql")
+		}
+		gate.PgsqlEnabled = true
+	}
+
+	seeds := make([]int, 0, len(eveBlocks))
+	for _, block := range eveBlocks {
 		blockEnabled, err := blockExplicitlyEnabled(block)
 		if err != nil {
 			return gate, err
@@ -435,22 +451,33 @@ func VerifySuricataConfigText(text string) (SuricataConfigGate, error) {
 		if !blockEnabled {
 			return gate, errors.New("suricata eve-log.enabled must not be disabled")
 		}
-		communityID, ok := parseBool(block.values["community-id"])
+		communityID, ok := asBoolValue(block["community-id"])
 		if !ok || !communityID {
 			return gate, errors.New("suricata eve-log.community-id must be yes")
 		}
-		parsedSeed, err := strconv.Atoi(strings.TrimSpace(block.values["community-id-seed"]))
-		if err != nil || parsedSeed < 0 || parsedSeed > 65535 {
-			return gate, fmt.Errorf("suricata eve-log.community-id-seed must be an integer 0..65535 (got %q)", block.values["community-id-seed"])
+		rawSeed, exists := block["community-id-seed"]
+		parsedSeed, ok := asCIDSeedValue(rawSeed)
+		if !exists || !ok {
+			return gate, fmt.Errorf("suricata eve-log.community-id-seed must be an integer 0..65535 (got %v)", rawSeed)
 		}
-		if index == 0 {
-			seed = parsedSeed
+		seeds = append(seeds, parsedSeed)
+	}
+	for _, seed := range seeds[1:] {
+		if seed != seeds[0] {
+			return gate, fmt.Errorf("suricata eve-log community-id-seed blocks must match (got %v)", seeds)
+		}
+	}
+	if expectedCIDSeed != nil {
+		for _, seed := range seeds {
+			if seed != *expectedCIDSeed {
+				return gate, fmt.Errorf("suricata eve-log.community-id-seed must equal expected seed %d (got %d)", *expectedCIDSeed, seed)
+			}
 		}
 	}
 
 	gate.EveEnabled = true
 	gate.EveCommunityID = true
-	gate.EveCIDSeed = seed
+	gate.EveCIDSeed = seeds[0]
 	gate.AlertTypes = alertTypes
 	gate.EveTypes = eveTypes
 	gate.AlertFilename = alertFilename

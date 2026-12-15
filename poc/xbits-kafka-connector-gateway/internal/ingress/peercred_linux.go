@@ -102,8 +102,11 @@ func ReadDatagramWithCredentials(conn *net.UnixConn, buf []byte) (n int, truncat
 	return 0, false, PeerCredentials{}, &AuthError{Detail: "datagram has no SCM_CREDENTIALS"}
 }
 
-// AuthenticatePeer enforces exact SO_PEERCRED UID equality; no wildcard UID
-// and no shared gateway UID are accepted.
+// AuthenticatePeer enforces exact SO_PEERCRED UID equality for the
+// pre-registered binding; no wildcard or range matching is accepted. One
+// (engine, instance_id) group may share a single dedicated non-zero UID across
+// its streams, but different engine instances and the sideband UID never share
+// that UID.
 func AuthenticatePeer(conn net.Conn, expectedUID uint32) (PeerCredentials, error) {
 	credentials, err := GetPeerCredentials(conn)
 	if err != nil {

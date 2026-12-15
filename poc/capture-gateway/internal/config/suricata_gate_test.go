@@ -227,3 +227,110 @@ func TestSuricataStaticGateMissingFileFailsClosed(t *testing.T) {
 		t.Fatal("missing config file must fail closed")
 	}
 }
+
+func TestSuricataStaticGateIgnoresNestedLoggingOutputs(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join("..", "..", "deploy", "suricata.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(data)
+	loggingFirst := strings.Replace(text, "---\n", "---\nlogging:\n  outputs:\n    - pcap-log:\n        enabled: yes\n", 1)
+	gate, err := VerifySuricataConfigText(loggingFirst)
+	if err != nil {
+		t.Fatalf("nested logging.outputs before top-level outputs must not interfere: %v", err)
+	}
+	if gate.PcapEnabled || gate.EveCIDSeed != 4919 || !gate.PgsqlEnabled {
+		t.Fatalf("gate=%+v", gate)
+	}
+	reenabled := strings.Replace(loggingFirst, "      enabled: no\n", "      enabled: yes\n", 1)
+	if _, err := VerifySuricataConfigText(reenabled); err == nil || !strings.Contains(err.Error(), "pcap-log") {
+		t.Fatalf("top-level pcap-log enabled=yes must still fail, got %v", err)
+	}
+}
+
+func TestSuricataStaticGateYAMLSemanticBypassMutationsFailClosed(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join("..", "..", "deploy", "suricata.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(data)
+	indentRoot := func(input string) string {
+		lines := strings.Split(input, "\n")
+		for i, line := range lines {
+			if line != "" && !strings.HasPrefix(line, "%YAML") && !strings.HasPrefix(line, "---") {
+				lines[i] = "  " + line
+			}
+		}
+		return strings.Join(lines, "\n")
+	}
+	indentedMode := indentRoot(strings.Replace(text, "---\n", "---\nmode: multi\n", 1))
+	nestedPcap := strings.Replace(
+		strings.Replace(text, "      enabled: no\n      filename: pcap", "      enabled: yes\n      filename: pcap", 1),
+		"      filename: pcap.%n.%t.pcapng\n",
+		"      filename: pcap.%n.%t.pcapng\n      dummy:\n        enabled: no\n",
+		1,
+	)
+	splitSeed := strings.Replace(text,
+		"community-id-seed: 4919\n      types:\n        - anomaly",
+		"community-id-seed: 9999\n      types:\n        - anomaly", 1)
+	cases := []struct {
+		name string
+		text string
+		want string
+	}{
+		{"indented root with top-level mode", indentedMode, "override keys"},
+		{"escaped include key", strings.Replace(text, "---\n", "---\n\"incl\\u0075de\": hidden.yaml\n", 1), "override keys"},
+		{"merge key include", strings.Replace(text, "---\n", "---\nbase: &b\n  include: hidden.yaml\n<<: *b\n", 1), "override keys"},
+		{"nested dummy enabled cannot mask block enabled", nestedPcap, "pcap-log"},
+		{"mapping valued alert type", strings.Replace(text, "        - alert\n", "        - alert:\n", 1), "eve-log"},
+		{"two eve blocks different seeds", splitSeed, "community-id-seed"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := VerifySuricataConfigText(tc.text); err == nil {
+				t.Fatal("semantic mutation must be rejected fail-closed")
+			} else if !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("error=%q want substring %q", err.Error(), tc.want)
+			}
+		})
+	}
+	// Python expected_cid_seed=None parity: equality between blocks is still required.
+	expected := 4919
+	if _, err := VerifySuricataConfigTextWithExpectedSeed(splitSeed, nil); err == nil || !strings.Contains(err.Error(), "community-id-seed") {
+		t.Fatalf("split seeds must fail even without expected seed, got %v", err)
+	}
+	if _, err := VerifySuricataConfigTextWithExpectedSeed(strings.Replace(text, "community-id-seed: 4919", "community-id-seed: 9999", 2), nil); err != nil {
+		t.Fatalf("equal non-default seeds must pass with expected seed unset: %v", err)
+	}
+	if _, err := VerifySuricataConfigTextWithExpectedSeed(strings.Replace(text, "community-id-seed: 4919", "community-id-seed: 9999", 2), &expected); err == nil {
+		t.Fatal("non-default seeds must fail against expected 4919")
+	}
+}
+
+func TestSuricataStaticGateRequiresPgsqlAppLayerEnabled(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join("..", "..", "deploy", "suricata.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(data)
+	gate, err := VerifySuricataConfigText(text)
+	if err != nil {
+		t.Fatalf("deploy config with pgsql app-layer must pass: %v", err)
+	}
+	if !gate.PgsqlEnabled {
+		t.Fatalf("gate.PgsqlEnabled=false want true")
+	}
+	missingNode := text
+	if idx := strings.Index(missingNode, "\napp-layer:\n"); idx >= 0 {
+		missingNode = missingNode[:idx]
+	}
+	if _, err := VerifySuricataConfigText(missingNode); err == nil ||
+		!strings.Contains(err.Error(), "app-layer.protocols.pgsql.enabled") {
+		t.Fatalf("missing app-layer.protocols.pgsql node must fail closed, got %v", err)
+	}
+	disabled := strings.Replace(text, "    pgsql:\n      enabled: yes", "    pgsql:\n      enabled: no", 1)
+	if _, err := VerifySuricataConfigText(disabled); err == nil ||
+		!strings.Contains(err.Error(), "app-layer.protocols.pgsql.enabled") {
+		t.Fatalf("app-layer.protocols.pgsql.enabled=no must fail closed, got %v", err)
+	}
+}

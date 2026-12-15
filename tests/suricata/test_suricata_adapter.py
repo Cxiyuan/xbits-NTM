@@ -7,6 +7,7 @@ import unittest
 from pathlib import Path
 
 from jsonschema import Draft202012Validator
+import yaml
 
 from xbits_ntm.suricata import (
     ConfigVerificationError,
@@ -485,6 +486,7 @@ class SuricataAdapterTests(unittest.TestCase):
             "eve-log.enabled",
             "eve-log.community-id",
             "eve-log.community-id-seed",
+            "app-layer.protocols.pgsql.enabled",
         ]
         verification = verify_suricata_config_file(FIXTURES / "suricata.yaml", expected_cid_seed=4919)
         self.assertTrue(verification.ok, verification.as_dict())
@@ -702,6 +704,98 @@ class SuricataAdapterTests(unittest.TestCase):
             disabled_output_text, source="disabled-output.yaml", expected_cid_seed=4919
         )
         self.assertEqual(["eve-log.enabled"], [check.path for check in disabled_output.failures])
+
+    def test_config_logging_outputs_before_top_level_outputs_parses(self) -> None:
+        deploy_text = DEPLOY_SURICATA_CONFIG.read_text(encoding="utf-8")
+        logging_first = deploy_text.replace(
+            "---\n",
+            "---\n"
+            "logging:\n"
+            "  outputs:\n"
+            "    - pcap-log:\n"
+            "        enabled: yes\n",
+            1,
+        )
+        result = parse_suricata_config_text(logging_first, source="logging-first.yaml", expected_cid_seed=4919)
+        self.assertTrue(result.ok, result.as_dict())
+        reenabled_top = logging_first.replace("      enabled: no\n", "      enabled: yes\n", 1)
+        failed = parse_suricata_config_text(reenabled_top, source="top-reenabled.yaml", expected_cid_seed=4919)
+        self.assertFalse(failed.ok)
+        self.assertIn("pcap-log.enabled", [check.path for check in failed.failures])
+
+    def test_config_rejects_yaml_semantic_bypass_mutations(self) -> None:
+        deploy_text = DEPLOY_SURICATA_CONFIG.read_text(encoding="utf-8")
+
+        def failures(text: str, expected: int | None = 4919) -> list[str]:
+            result = parse_suricata_config_text(text, source="semantic-mutation.yaml", expected_cid_seed=expected)
+            self.assertFalse(result.ok, result.as_dict())
+            return [check.path for check in result.failures]
+
+        # Whole root mapping indented two spaces still has top-level override keys.
+        indented = "\n".join(
+            ("  " + line if line and not line.startswith(("%YAML", "---")) else line)
+            for line in deploy_text.split("\n")
+        )
+        self.assertTrue(parse_suricata_config_text(indented, source="indented.yaml", expected_cid_seed=4919).ok)
+        # mode must also be indented with the rest of the root mapping.
+        indented_override = "\n".join(
+            ("  " + line if line and not line.startswith(("%YAML", "---")) else line)
+            for line in deploy_text.replace("---\n", "---\nmode: multi\n", 1).split("\n")
+        )
+        self.assertIn("config.override_keys", failures(indented_override))
+
+        # YAML escaped key resolves to include.
+        escaped = deploy_text.replace("---\n", '---\n"incl\\u0075de": hidden.yaml\n', 1)
+        self.assertIn("config.override_keys", failures(escaped))
+        # YAML merge key carrying include.
+        merged = deploy_text.replace("---\n", "---\nbase: &b\n  include: hidden.yaml\n<<: *b\n", 1)
+        self.assertIn("config.override_keys", failures(merged))
+        # Block-level pcap enabled yes cannot be masked by nested dummy.enabled no.
+        nested = deploy_text.replace(
+            "      enabled: no\n      filename: pcap",
+            "      enabled: yes\n      filename: pcap",
+            1,
+        ).replace(
+            "      filename: pcap.%n.%t.pcapng\n",
+            "      filename: pcap.%n.%t.pcapng\n      dummy:\n        enabled: no\n",
+            1,
+        )
+        self.assertIn("pcap-log.enabled", failures(nested))
+        # Mapping-valued type entry is not a scalar alert token.
+        mapped_alert = deploy_text.replace("        - alert\n", "        - alert:\n", 1)
+        self.assertFalse(
+            parse_suricata_config_text(mapped_alert, source="mapped-alert.yaml", expected_cid_seed=4919).ok
+        )
+        # Two EVE blocks must use the same seed even when expected seed is None.
+        split_seed = deploy_text.replace(
+            "community-id-seed: 4919\n      types:\n        - anomaly",
+            "community-id-seed: 9999\n      types:\n        - anomaly",
+            1,
+        )
+        self.assertIn("eve-log.community-id-seed", failures(split_seed))
+        self.assertIn("eve-log.community-id-seed", failures(split_seed, expected=None))
+
+    def test_config_requires_enabled_pgsql_app_layer_node(self) -> None:
+        deploy_text = DEPLOY_SURICATA_CONFIG.read_text(encoding="utf-8")
+        base = yaml.safe_load(deploy_text)
+        missing = copy.deepcopy(base)
+        missing.pop("app-layer", None)
+        missing_result = verify_suricata_config(missing, expected_cid_seed=4919)
+        self.assertFalse(missing_result.ok)
+        self.assertIn(
+            "app-layer.protocols.pgsql.enabled",
+            [check.path for check in missing_result.failures],
+        )
+        disabled = copy.deepcopy(base)
+        disabled["app-layer"]["protocols"]["pgsql"]["enabled"] = "no"
+        disabled_result = verify_suricata_config(disabled, expected_cid_seed=4919)
+        self.assertFalse(disabled_result.ok)
+        self.assertIn(
+            "app-layer.protocols.pgsql.enabled",
+            [check.path for check in disabled_result.failures],
+        )
+        enabled = verify_suricata_config(base, expected_cid_seed=4919)
+        self.assertTrue(enabled.ok, enabled.as_dict())
 
     def test_config_community_id_seed_must_match_expected_run_seed(self) -> None:
         mismatch = verify_suricata_config_file(FIXTURES / "suricata.yaml", expected_cid_seed=7)

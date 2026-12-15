@@ -36,3 +36,8 @@ outputs:
   - pcap-log:
       enabled: no
       filename: pcap.%n.pcapng
+app-layer:
+  protocols:
+    pgsql:
+      enabled: yes
+      stream-depth: 0
