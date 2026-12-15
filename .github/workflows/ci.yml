@@ -246,7 +246,13 @@ jobs:
         working-directory: poc/capture-gateway
         run: |
           set -euo pipefail
-          ./dist/capture-gateway --listen 127.0.0.1:18081 --source=disabled > gateway-smoke.log 2>&1 &
+          python3 - <<'PY'
+          import json, pathlib
+          cfg = json.loads(pathlib.Path("deploy/config.example.json").read_text(encoding="utf-8"))
+          cfg["capture_attestation"]["enabled"] = False
+          pathlib.Path("gateway-smoke-config.json").write_text(json.dumps(cfg), encoding="utf-8")
+          PY
+          ./dist/capture-gateway --config gateway-smoke-config.json --listen 127.0.0.1:18081 --source=disabled > gateway-smoke.log 2>&1 &
           gateway_pid=$!
           trap 'kill "$gateway_pid" 2>/dev/null || true; wait "$gateway_pid" 2>/dev/null || true' EXIT
           for attempt in $(seq 1 30); do

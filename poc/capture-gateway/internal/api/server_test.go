@@ -616,3 +616,22 @@ func TestArtifactDownloadTicketIsSingleUseAndRangeAware(t *testing.T) {
 		t.Fatalf("unknown recording ticket status = %d", unknownResponse.Code)
 	}
 }
+
+func TestWriteJSONMarshalFailureReturnsCompleteJSON500(t *testing.T) {
+	recorder := httptest.NewRecorder()
+	writeJSON(recorder, http.StatusOK, map[string]any{"bad": func() {}})
+	if recorder.Code != http.StatusInternalServerError {
+		t.Fatalf("marshal failure status=%d want 500", recorder.Code)
+	}
+	if strings.Contains(recorder.Body.String(), `"bad"`) {
+		t.Fatalf("marshal failure wrote partial body: %q", recorder.Body.String())
+	}
+	var decoded map[string]any
+	if err := json.Unmarshal(recorder.Body.Bytes(), &decoded); err != nil {
+		t.Fatalf("marshal failure response must be complete JSON: %q: %v", recorder.Body.String(), err)
+	}
+	errBody, ok := decoded["error"].(map[string]any)
+	if !ok || errBody["code"] != "response_marshal_failed" {
+		t.Fatalf("unexpected error body: %v", decoded)
+	}
+}

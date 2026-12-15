@@ -93,13 +93,9 @@ func run() error {
 	if err := cfg.Validate(); err != nil {
 		return err
 	}
-	var suppressionTable *suppress.Table
-	if cfg.Suppression.Enabled {
-		table, _, err := suppress.RuntimeFromConfig(cfg.Suppression)
-		if err != nil {
-			return fmt.Errorf("initialize S1 suppression runtime: %w", err)
-		}
-		suppressionTable = table
+	suppressionTable, err := buildSuppressionTable(cfg)
+	if err != nil {
+		return err
 	}
 
 	token := os.Getenv(cfg.Management.AuthTokenEnv)
@@ -166,24 +162,27 @@ func run() error {
 			}
 		}()
 
-		if cfg.Suppression.SidebandSocket != "" {
-			sidebandServer, err := gateway.NewSidebandServer(service, gateway.SidebandOptions{
-				SocketPath:         cfg.Suppression.SidebandSocket,
-				TrustedUID:         cfg.Suppression.SidebandUID,
-				ProbeID:            cfg.Suppression.ProbeID,
-				Iface:              cfg.Suppression.Iface,
-				RecorderInstanceID: cfg.Suppression.RecorderInstanceID,
-			})
-			if err != nil {
-				return fmt.Errorf("initialize recorder capture-attest sideband server: %w", err)
-			}
-			if err := sidebandServer.Start(rootContext); err != nil {
-				return fmt.Errorf("start recorder capture-attest sideband server: %w", err)
-			}
-			logger.Info("recorder capture-attest sideband server started",
-				"socket", cfg.Suppression.SidebandSocket, "trusted_uid", cfg.Suppression.SidebandUID)
-			defer func() { _ = sidebandServer.Close() }()
+	}
+
+	if cfg.CaptureAttestation.Enabled {
+		sidebandServer, err := gateway.NewSidebandServer(service, gateway.SidebandOptions{
+			SocketPath:         cfg.CaptureAttestationSocketPath(),
+			TrustedUID:         cfg.CaptureAttestationUID(),
+			ProbeID:            cfg.Suppression.ProbeID,
+			Iface:              cfg.Suppression.Iface,
+			RecorderInstanceID: cfg.CaptureAttestationRecorderInstanceID(),
+		})
+		if err != nil {
+			return fmt.Errorf("initialize recorder capture-attest sideband server: %w", err)
 		}
+		if err := sidebandServer.Start(rootContext); err != nil {
+			return fmt.Errorf("start recorder capture-attest sideband server: %w", err)
+		}
+		logger.Info("recorder capture-attest sideband server started",
+			"socket", cfg.CaptureAttestationSocketPath(), "trusted_uid", cfg.CaptureAttestationUID())
+		defer func() { _ = sidebandServer.Close() }()
+	} else {
+		logger.Info("recorder capture-attest sideband disabled by explicit capture_attestation.enabled=false")
 	}
 
 	reloadSignals := make(chan os.Signal, 1)
@@ -264,6 +263,36 @@ func run() error {
 	return nil
 }
 
+// buildSuppressionTable builds the shared recorder evidence decision table. S1
+// mTLS suppression is optional, but the capture-attestation sideband evidence
+// chain is independent and defaults to enabled, so suppression-disabled
+// deployments still need an empty active table for the evidence recorder.
+func buildSuppressionTable(cfg config.Config) (*suppress.Table, error) {
+	if cfg.Suppression.Enabled {
+		table, _, err := suppress.RuntimeFromConfig(cfg.Suppression)
+		if err != nil {
+			return nil, fmt.Errorf("initialize S1 suppression runtime: %w", err)
+		}
+		return table, nil
+	}
+	if !cfg.CaptureAttestation.Enabled {
+		return nil, nil
+	}
+	maxEntries := cfg.Suppression.MaxEntries
+	if maxEntries < 1 {
+		maxEntries = 4096
+	}
+	epoch := cfg.Suppression.InitialEpoch
+	if epoch < 1 {
+		epoch = 1
+	}
+	return suppress.NewTable(suppress.Options{
+		Scope:        suppress.Scope{Engine: "recorder", ProbeID: cfg.Suppression.ProbeID, Iface: cfg.Suppression.Iface},
+		MaxEntries:   maxEntries,
+		CurrentEpoch: epoch,
+	}), nil
+}
+
 func runSuricataStaticGate(explicitPath string) error {
 	path := strings.TrimSpace(explicitPath)
 	if path == "" {
@@ -291,14 +320,18 @@ func runSuricataStaticGate(explicitPath string) error {
 		if err != nil {
 			return fmt.Errorf("startup Suricata static gate failed for %s: %w", candidate, err)
 		}
-		slog.Info("Suricata static config gate passed", "path", gate.Source, "pcap_log_enabled", gate.PcapEnabled, "cid_seed", gate.EveCIDSeed)
+		slog.Info("Suricata static config gate passed",
+			"path", gate.Source,
+			"pcap_log_enabled", gate.PcapEnabled,
+			"cid_seed", gate.EveCIDSeed,
+			"alert_types", gate.AlertTypes,
+			"eve_types", gate.EveTypes)
 		return nil
 	}
 	if explicit {
 		return fmt.Errorf("startup Suricata static gate failed: configured config %q not found", path)
 	}
-	slog.Warn("Suricata static config gate skipped: deploy/suricata.yaml not found next to the executable or working directory")
-	return nil
+	return errors.New("startup Suricata static gate failed: deploy/suricata.yaml not found next to the executable or working directory (fail-closed; missing config is never skipped)")
 }
 
 func isLoopbackListen(address string) bool {

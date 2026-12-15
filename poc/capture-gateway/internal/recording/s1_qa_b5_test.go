@@ -1,6 +1,7 @@
 package recording
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -165,4 +166,62 @@ func TestB5ObjectManifestAndEvidenceReferenceReconciliation(t *testing.T) {
 	}
 	t.Logf("object manifest/reference reconciliation: manifest_ok=%v references_ok=%v errors=%v",
 		metrics["object_manifest_ok"], metrics["evidence_references_ok"], metrics["evidence_reference_errors"])
+}
+
+func TestB5MetricsBreakdownIsJSONSerializableAndComplete(t *testing.T) {
+	dir := t.TempDir()
+	recorder, now := qaEvidenceRecorder(t, dir)
+	frames := []EvidenceFrame{{Timestamp: now, Data: make([]byte, 60)}}
+	if _, err := recorder.OfferEvidence(suppress.Offer{OfferID: "row-captured", SID: 2100102, Rev: 4, Tuple: evidenceTuple(), State: "active"}, frames); err != nil {
+		t.Fatalf("offer captured: %v", err)
+	}
+	if _, err := recorder.OfferEvidence(suppress.Offer{OfferID: "row-suppressed", SID: 2100101, Rev: 1, Tuple: evidenceTuple(), State: "active"}, frames); err != nil {
+		t.Fatalf("offer suppressed: %v", err)
+	}
+
+	metrics := recorder.Metrics()
+	raw, err := json.Marshal(metrics)
+	if err != nil {
+		t.Fatalf("EvidenceRecorder.Metrics() must be JSON-serializable: %v", err)
+	}
+	var decoded map[string]any
+	if err := json.Unmarshal(raw, &decoded); err != nil {
+		t.Fatalf("metrics JSON invalid: %v body=%s", err, raw)
+	}
+	if decoded["conservation_ok"] != true {
+		t.Fatalf("expected conservation_ok=true: %v", decoded["conservation_ok"])
+	}
+	breakdown, ok := decoded["breakdown"].([]any)
+	if !ok || len(breakdown) != 2 {
+		t.Fatalf("breakdown must be a 2-row JSON array, got %T %v", decoded["breakdown"], decoded["breakdown"])
+	}
+	for _, item := range breakdown {
+		row, ok := item.(map[string]any)
+		if !ok {
+			t.Fatalf("breakdown row is not an object: %v", item)
+		}
+		for _, field := range []string{"sid", "rev", "tuple", "evidence_offered", "evidence_captured", "evidence_suppressed", "evidence_failed", "alerts_offered", "alerts_emitted", "alerts_failed"} {
+			if _, exists := row[field]; !exists {
+				t.Fatalf("breakdown row missing %s: %v", field, row)
+			}
+		}
+	}
+
+	// Reverse mutation: an inconsistent row must still serialize (never panic or
+	// produce invalid JSON) while conservation_ok/breakdown_ok turn red.
+	key := EvidenceKey{SID: 2100102, Rev: 4, Tuple: evidenceTuple()}
+	recorder.mu.Lock()
+	recorder.byKey[key].Suppressed++
+	recorder.mu.Unlock()
+	mutated := recorder.Metrics()
+	mutatedRaw, err := json.Marshal(mutated)
+	if err != nil {
+		t.Fatalf("mutated metrics must stay JSON-serializable: %v", err)
+	}
+	if err := json.Unmarshal(mutatedRaw, &decoded); err != nil {
+		t.Fatalf("mutated metrics JSON invalid: %v body=%s", err, mutatedRaw)
+	}
+	if decoded["conservation_ok"] != false || decoded["breakdown_ok"] != false {
+		t.Fatalf("mutated metrics must be red: conservation_ok=%v breakdown_ok=%v", decoded["conservation_ok"], decoded["breakdown_ok"])
+	}
 }
