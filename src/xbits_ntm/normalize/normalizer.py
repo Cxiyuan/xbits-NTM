@@ -45,7 +45,14 @@ from .identity import (
     temporal_gap_ms,
     tuple_key,
 )
-from .registry import FieldRule, FrozenRegistry, missing_fields
+from .registry import (
+    ConfigSnapshot,
+    FieldRule,
+    FrozenRegistry,
+    apply_config_snapshot_to_event_provenance,
+    missing_fields,
+    resolve_config_snapshot,
+)
 
 NORMALIZE_NAMESPACE = uuid.UUID("5049e30b-2ef8-5c6c-a172-6fe05a722470")
 CONTROL_EVENT_KINDS = frozenset({"engine_health", "evaluation_meta"})
@@ -197,7 +204,14 @@ def _evidence_resolution(raw: Any) -> EvidenceResolution | None:
 class Normalizer:
     """Normalize three-engine FactDrafts against one frozen run context."""
 
-    def __init__(self, bundle: ContractBundle, *, run_marker: str, cid_seed: int) -> None:
+    def __init__(
+        self,
+        bundle: ContractBundle,
+        *,
+        run_marker: str,
+        cid_seed: int,
+        config_snapshot_provider: Any | None = None,
+    ) -> None:
         if not isinstance(run_marker, str) or not run_marker:
             raise NormalizationError(E_CONTRACT_INVALID, "run_marker is required")
         if not isinstance(cid_seed, int) or isinstance(cid_seed, bool) or not 0 <= cid_seed <= 65535:
@@ -207,6 +221,9 @@ class Normalizer:
         self.bundle = bundle
         self.run_marker = run_marker
         self.cid_seed = cid_seed
+        # Injectable D3 configuration snapshot provider; None means D3 is not
+        # wired yet and current normalization semantics stay unchanged.
+        self.config_snapshot_provider = config_snapshot_provider
         self.registry = FrozenRegistry(bundle)
         event_schema = copy.deepcopy(bundle.schemas["event"])
         self._apply_z8_schema_overlay(event_schema)
@@ -425,6 +442,15 @@ class Normalizer:
                 raise NormalizationError(E_ENVELOPE_INCOMPLETE, "field names must be strings")
             fields[name] = self.registry.validate_field_state(name, fields_raw[name])
         provenance = normalize_provenance(draft.get("provenance"), self.bundle, event_kind=event_kind)
+        if engine == "ndpi" and self.config_snapshot_provider is not None:
+            snapshot = resolve_config_snapshot(self.config_snapshot_provider)
+            if snapshot is not None:
+                provenance = self._apply_ndpi_config_snapshot(
+                    provenance,
+                    snapshot,
+                    producer=producer,
+                    fields=fields,
+                )
         if event_kind in CONTROL_EVENT_KINDS:
             return self._prepare_control(
                 item,
@@ -529,6 +555,39 @@ class Normalizer:
             evidence=item.evidence,
             issues=list(identity_issues),
         )
+
+    @staticmethod
+    def _apply_ndpi_config_snapshot(
+        provenance: Mapping[str, Any],
+        snapshot: ConfigSnapshot,
+        *,
+        producer: Mapping[str, Any],
+        fields: Mapping[str, Mapping[str, Any]],
+    ) -> dict[str, Any]:
+        """Fail-closed D4 baseline injection; D3 provider wiring pending."""
+
+        if producer.get("config_sha256") != snapshot.config_sha256:
+            raise NormalizationError(
+                E_AUTHORITY_CONFLICT,
+                "producer.config_sha256 differs from D3 config snapshot config_sha256",
+            )
+        updated = apply_config_snapshot_to_event_provenance(provenance, snapshot)
+        expected_fields = {
+            "ndpi.config.sha256": snapshot.config_sha256,
+            "ndpi.exporter.config_sha256": snapshot.exporter_config_sha256,
+            "ndpi.risk.bitmap_version": snapshot.risk_bitmap_version,
+            "ndpi.risk.model_version": snapshot.model_version,
+        }
+        for name, expected in expected_fields.items():
+            state = fields.get(name)
+            if state is None or state.get("state") != "present":
+                continue
+            if state.get("value") != expected:
+                raise NormalizationError(
+                    E_AUTHORITY_CONFLICT,
+                    f"{name} {state.get('value')!r} conflicts with config snapshot {expected!r}",
+                )
+        return updated
 
     def _prepare_control(
         self,
