@@ -2,8 +2,8 @@
   "schema_version": 4,
   "local_only": true,
   "positioning": "engine runtime images, not detection-policy images; the only default rule is the test-only XBITS TEST ICMP (sid 9000001)",
-  "note": "Local images only, never pushed. Frozen delivery images: xbits-zeek:9.0.2=sha256:39cd3b384bcf70fcb51bebea0ad6d4f237105d24e7b254a6983507e94bf9e7cd and xbits-ndpi:6.0.0=sha256:f0e1f7b23ecbc34afb3dfb59ad6e7cfa9baf85cc603d69b39bded49672a7ceee (PR #59 round-2 B2/B4/B5/B6). Previous 460f3bea/a5e915ca are superseded. 9.0.1 rollback-only (not delivery eligible).",
-  "generated_at": "2026-12-15T15:52:49Z",
+  "note": "Local images only, never pushed. Frozen delivery images: xbits-zeek:9.0.2=sha256:a51fd12c4e75cda105a4ddb460915cf52ad3bf62637e48a970b3ed9bea9229b6 (B1 contains_credentials presence-based fix rebuild, supersedes 39cd3b38) and xbits-ndpi:6.0.0=sha256:f0e1f7b23ecbc34afb3dfb59ad6e7cfa9baf85cc603d69b39bded49672a7ceee (unchanged). 9.0.1 rollback-only (not delivery eligible).",
+  "generated_at": "2026-12-15T17:00:53Z",
   "images": [
     {
       "engine": "suricata",
@@ -101,7 +101,7 @@
       "dockerfile": "poc/engine-images/ndpi/Dockerfile.ndpi-exporter",
       "build_script": "poc/engine-images/ndpi/build-ndpi-exporter.sh",
       "build_log": "/root/xbits-engines/evidence/ndpi-600-final-r2-build.log",
-      "smoke_log": "/root/xbits-engines/evidence/pr59-r2-e2e.log",
+      "smoke_log": "/root/xbits-engines/evidence/pr62-qa-b1b2-e2e.log",
       "labels": {
         "org.opencontainers.image.version": "6.0.0",
         "org.opencontainers.image.revision": "1a5293396337f9a72dfee1fa070b2c4b0a0a3aaf",
@@ -116,9 +116,9 @@
       "assertions_log": "/root/xbits-engines/evidence/ndpi-600-final-r2-assertions.log",
       "supersedes_image_id": "sha256:a5e915cab8ff6e141dec2faf4b3ead540c93cdd216d13dd3d6ba3804111227e8",
       "delivery_manifest": "poc/zeek-site/delivery-manifest.json",
-      "delivery_manifest_sha256": "bba1ba60d58a4eed80e004dd2cd3cfbfb9164f80dc9c8d7125b796f8d2f2be30",
-      "e2e_report": "/root/xbits-engines/evidence/pr59-r2-e2e-report.json",
-      "e2e_report_sha256": "a368116eb3a7004be37f3508d435266a4f7676820624783da7a14ca29cf750fc",
+      "delivery_manifest_sha256": "8387f2f169a82933ac75fe69c75fc0cd58e09863efc4a01eec90de8e4d47507d",
+      "e2e_report": "/root/xbits-engines/evidence/pr62-qa-b1b2-e2e-report.json",
+      "e2e_report_sha256": "88e2b9bd4f8e52631e755225e33c6f3d6a68d44ea3b8811fa334ec27174522e4",
       "supersedes_image_ids": [
         "sha256:a5e915cab8ff6e141dec2faf4b3ead540c93cdd216d13dd3d6ba3804111227e8",
         "sha256:c16b38cc202d836d20078a84ef0896835b1c3c63df9aed4d3f934579577a9556",
@@ -183,13 +183,13 @@
       "site_inventory": {
         "path": "/root/xbits-engines/zeek-9.0.2-site",
         "inventory_json": "/root/xbits-engines/zeek-9.0.2-site/inventory.json",
-        "inventory_sha256": "bd8a27b928a4a03570ab35a9d21abf103a1c09d30d382f8e19f7a09bae4432b3",
+        "inventory_sha256": "36c803222111d1ff6c998784bff3eab14cd0d90d28b7540190b7d551afba6699",
         "script_sha256_json": "/root/xbits-engines/zeek-9.0.2-site/script-sha256.json",
-        "script_sha256_json_sha256": "93333620f3aad3ec8993f5bb13b6566e8b41055ef248daf1c19ebd2e4954e3a1",
+        "script_sha256_json_sha256": "07864bdd8b6dbf6a7b6b2e8d00de47429d9ed029089c7df47a84a819dcf4fd55",
         "script_sha256": {
           "site/local.zeek": "9c76a2da8aaa14f889f0235cc02d29dbc7ebb8662f6f637e42887e3db161591a",
           "site/xbits-weird-only.zeek": "a9636f7d80dee1fa9db2229305249d5e7c2c58a922d4533495c6c04401151fdb",
-          "site/xbits-http-structured.zeek": "b0f3ba36a6fc469c70041da7ad35075788991c66130a8af3f5fc9ca9f9c404c0",
+          "site/xbits-http-structured.zeek": "ab83070b024d2a26b0dacaf923af532d18e292c703e0aaf05f48f5e03272eabe",
           "site/xbits-http-raw.zeek": "38d996b5e7f5d49b4ef9cc1be4d38cb5e4e401a7485841efadcb3f83456785b0"
         },
         "notice_intent": "unloaded",
@@ -231,11 +231,11 @@
       "internal_only": false,
       "image": "xbits-zeek:9.0.2",
       "tags": {
-        "xbits-zeek:9.0.2": "sha256:39cd3b384bcf70fcb51bebea0ad6d4f237105d24e7b254a6983507e94bf9e7cd"
+        "xbits-zeek:9.0.2": "sha256:a51fd12c4e75cda105a4ddb460915cf52ad3bf62637e48a970b3ed9bea9229b6"
       },
-      "image_id": "sha256:39cd3b384bcf70fcb51bebea0ad6d4f237105d24e7b254a6983507e94bf9e7cd",
-      "size_bytes": 338888133,
-      "created": "2026-12-15T23:52:24.982158411+08:00",
+      "image_id": "sha256:a51fd12c4e75cda105a4ddb460915cf52ad3bf62637e48a970b3ed9bea9229b6",
+      "size_bytes": 338891870,
+      "created": "2026-12-16T00:55:57.970370894+08:00",
       "base_image": "xbits-zeek:9.0.2-base",
       "base_image_id": "sha256:8e1c4b3bda178b4dcd3668167c7bdd275d6259d9f18f47505863ee6d4567a2ff",
       "working_dir": "/opt/zeek/logs",
@@ -252,8 +252,8 @@
       "build_command": "bash poc/engine-images/zeek/build-zeek-902.sh",
       "dockerfile": "poc/engine-images/zeek/Dockerfile.zeek-902",
       "build_script": "poc/engine-images/zeek/build-zeek-902.sh",
-      "build_log": "/root/xbits-engines/evidence/zeek-902-final-r2-build.log",
-      "smoke_log": "/root/xbits-engines/evidence/pr59-r2-e2e.log",
+      "build_log": "/root/xbits-engines/evidence/zeek-902-final-r3-build.log",
+      "smoke_log": "/root/xbits-engines/evidence/pr62-qa-b1b2-e2e.log",
       "plugin": {
         "name": "Xbits::LogWriter",
         "package_dir": "/opt/xbits/zeek/lib/zeek/plugins/xbits-logwriter",
@@ -276,9 +276,9 @@
         "image_path": "/opt/xbits/zeek/xbits-site",
         "site_symlink": "/opt/xbits/zeek/site -> /opt/xbits/zeek/share/zeek/site",
         "inventory_json": "/root/xbits-engines/zeek-9.0.2-site/inventory.json",
-        "inventory_sha256": "d47f0d9e70e5260af2eac405206b314b6699a5cd8dfb080ca460b9af9b9df974",
+        "inventory_sha256": "36c803222111d1ff6c998784bff3eab14cd0d90d28b7540190b7d551afba6699",
         "script_sha256_json": "/root/xbits-engines/zeek-9.0.2-site/script-sha256.json",
-        "script_sha256_json_sha256": "a34c60cf7354391b900899a0876c7ab38587a198e326faa71f26ec61b2460f27",
+        "script_sha256_json_sha256": "07864bdd8b6dbf6a7b6b2e8d00de47429d9ed029089c7df47a84a819dcf4fd55",
         "script_count": 21,
         "script_sha256": {
           "share/zeek/base/frameworks/intel/main.zeek": "550d8520be8670f26391452f6d9d3b9f3ffb1a8c1eace6482ef1765be7598ec5",
@@ -300,7 +300,7 @@
           "share/zeek/base/protocols/ssl/main.zeek": "ebb96716574f362da9795514f46f3a4248370cdbfa84070a27f2cbd33fd750df",
           "site/local.zeek": "a7fa691d81fe6b59b3dcc8da592b3fe4418c6d06a5426c6abafe57f5741bfe43",
           "site/xbits-http-raw.zeek": "36182d60160935fd5af7612d50e62def15cbf6229a19dec3c49114e928767bef",
-          "site/xbits-http-structured.zeek": "7de3b5efaeacea6797059570bf788019f256bc0586e24bcdc9e8a783e94552c1",
+          "site/xbits-http-structured.zeek": "ab83070b024d2a26b0dacaf923af532d18e292c703e0aaf05f48f5e03272eabe",
           "site/xbits-weird-only.zeek": "f0b1160435ee923ef335f0d6c6d816c70bf389f38e72a1c07e8dea6c1c5c65cb"
         },
         "notice_intent": "unloaded",
@@ -330,13 +330,14 @@
         "default_startup_loads_baked_site_local": true,
         "site_local_excludes_notice_and_upstream_loads": true,
         "plugin_package_files_present": true,
-        "default_http_log_stream_absent": true
+        "default_http_log_stream_absent": true,
+        "contains_credentials_presence_based": true
       },
       "labels": {
         "org.opencontainers.image.title": "xbits-zeek",
         "org.opencontainers.image.version": "9.0.2",
         "org.opencontainers.image.revision": "98e0626d6dd9cc2169adce66628d49f88e523cc5",
-        "org.opencontainers.image.created": "2026-12-15T15:52:19Z",
+        "org.opencontainers.image.created": "2026-12-15T16:55:44Z",
         "org.opencontainers.image.source.url": "https://github.com/zeek/zeek/releases/download/v9.0.2/zeek-9.0.2.tar.gz",
         "org.opencontainers.image.source.sha256": "6436585307912d539ebc57b6bc78e579bc8c5bbed189b56c87ad8f24010a316a",
         "org.xbits.image.role": "runtime-engine",
@@ -348,15 +349,16 @@
         "org.xbits.zeek.site.frozen": "poc/zeek-site"
       },
       "labels_required_present": true,
-      "supersedes_image_id": "sha256:460f3bea0df6d617f58b4aa556200f574d920ba59962ef8468879bb1e24c16bb",
-      "supersedes_note": "460f3bea is superseded by the round-2 B2/B4/B5/B6 rebuild; only this image_id is frozen delivery evidence.",
-      "assertions_log": "/root/xbits-engines/evidence/zeek-902-final-r2-assertions.log",
+      "supersedes_image_id": "sha256:39cd3b384bcf70fcb51bebea0ad6d4f237105d24e7b254a6983507e94bf9e7cd",
+      "supersedes_note": "39cd3b38 (PR #62 round-2) is superseded by the B1 contains_credentials presence-based fix rebuild; only this image_id is frozen delivery evidence.",
+      "assertions_log": "/root/xbits-engines/evidence/zeek-902-final-r3-assertions.log",
       "lifecycle_status": "final_frozen",
       "intermediate": false,
-      "delivery_use": "final frozen Batch 1 delivery evidence for PR #59 QA round-2 B2/B4/B5/B6",
+      "delivery_use": "final frozen Batch 1 delivery evidence for PR #62 QA B1 contains_credentials fix (Zeek script only) + B2 test stability",
       "pending_supersession": null,
       "evidence_summary": "/root/xbits-engines/evidence/zeek-902-intermediate-sitefix-evidence.md",
       "supersedes_image_ids": [
+        "sha256:39cd3b384bcf70fcb51bebea0ad6d4f237105d24e7b254a6983507e94bf9e7cd",
         "sha256:460f3bea0df6d617f58b4aa556200f574d920ba59962ef8468879bb1e24c16bb",
         "sha256:aa5143973d0a1794b0d2173615c729035cf11621845fe2febf3045cf27d4676d",
         "sha256:999b39b17722f4602b07c6efe435722c5172c3b58bdf3d591a4d2417c389660e",
@@ -364,15 +366,15 @@
       ],
       "runtime_evidence_claimed": true,
       "script_sha256_json": "poc/zeek-site/script-sha256.json",
-      "script_sha256_json_sha256": "a34c60cf7354391b900899a0876c7ab38587a198e326faa71f26ec61b2460f27",
+      "script_sha256_json_sha256": "07864bdd8b6dbf6a7b6b2e8d00de47429d9ed029089c7df47a84a819dcf4fd55",
       "inventory_json": "poc/zeek-site/inventory.json",
-      "inventory_json_sha256": "d47f0d9e70e5260af2eac405206b314b6699a5cd8dfb080ca460b9af9b9df974",
+      "inventory_json_sha256": "36c803222111d1ff6c998784bff3eab14cd0d90d28b7540190b7d551afba6699",
       "delivery_manifest": "poc/zeek-site/delivery-manifest.json",
-      "delivery_manifest_sha256": "bba1ba60d58a4eed80e004dd2cd3cfbfb9164f80dc9c8d7125b796f8d2f2be30",
+      "delivery_manifest_sha256": "8387f2f169a82933ac75fe69c75fc0cd58e09863efc4a01eec90de8e4d47507d",
       "field_regression_diff": "/root/xbits-engines/evidence/zeek-901-vs-902-field-regression-diff.json",
       "field_regression_diff_sha256": "59a477d3f0288c137a062a2c745feafcc276c8213d3456bc4a04efd6adf41afc",
-      "e2e_report": "/root/xbits-engines/evidence/pr59-r2-e2e-report.json",
-      "e2e_report_sha256": "a368116eb3a7004be37f3508d435266a4f7676820624783da7a14ca29cf750fc",
+      "e2e_report": "/root/xbits-engines/evidence/pr62-qa-b1b2-e2e-report.json",
+      "e2e_report_sha256": "88e2b9bd4f8e52631e755225e33c6f3d6a68d44ea3b8811fa334ec27174522e4",
       "script_sha256": {
         "share/zeek/base/frameworks/intel/main.zeek": "550d8520be8670f26391452f6d9d3b9f3ffb1a8c1eace6482ef1765be7598ec5",
         "share/zeek/base/frameworks/logging/main.zeek": "13466b9612d220d08d6ef7cfa36cac8474ea71f77ba2e60eee73e2acb32a92af",
@@ -393,7 +395,7 @@
         "share/zeek/base/protocols/ssl/main.zeek": "ebb96716574f362da9795514f46f3a4248370cdbfa84070a27f2cbd33fd750df",
         "site/local.zeek": "a7fa691d81fe6b59b3dcc8da592b3fe4418c6d06a5426c6abafe57f5741bfe43",
         "site/xbits-http-raw.zeek": "36182d60160935fd5af7612d50e62def15cbf6229a19dec3c49114e928767bef",
-        "site/xbits-http-structured.zeek": "7de3b5efaeacea6797059570bf788019f256bc0586e24bcdc9e8a783e94552c1",
+        "site/xbits-http-structured.zeek": "ab83070b024d2a26b0dacaf923af532d18e292c703e0aaf05f48f5e03272eabe",
         "site/xbits-weird-only.zeek": "f0b1160435ee923ef335f0d6c6d816c70bf389f38e72a1c07e8dea6c1c5c65cb"
       },
       "delivery_eligibility": {

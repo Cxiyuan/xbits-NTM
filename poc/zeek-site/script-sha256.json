@@ -1,10 +1,10 @@
 {
   "schema": "xbits.script-sha256/v1",
-  "version": "0.7.0-batch1-review-r5-b2b4b5b6",
+  "version": "0.7.0-batch1-review-r6-b1-credentials",
   "zeek_version": "9.0.2",
   "stage": "final-image-baked",
   "paths_relative_to": "poc/zeek-site",
-  "generated_at": "2026-12-15T15:52:49Z",
+  "generated_at": "2026-12-15T16:54:02Z",
   "scripts": [
     {
       "path": "share/zeek/base/frameworks/intel/main.zeek",
@@ -141,9 +141,9 @@
     },
     {
       "path": "site/xbits-http-structured.zeek",
-      "sha256": "7de3b5efaeacea6797059570bf788019f256bc0586e24bcdc9e8a783e94552c1",
-      "bytes": 19498,
-      "role": "structured HTTP metadata on xbits_http_structured -> meta; full credential header name list omitted, original header case, per-header truncation, http.auth, four-state http.raw_ref",
+      "sha256": "ab83070b024d2a26b0dacaf923af532d18e292c703e0aaf05f48f5e03272eabe",
+      "bytes": 21860,
+      "role": "structured HTTP metadata on xbits_http_structured -> meta; full credential header name list omitted, original header case, per-header truncation, http.auth, four-state http.raw_ref; raw_ref.contains_credentials is presence-only from actual credential headers/URI credential material",
       "reviewed": true
     },
     {

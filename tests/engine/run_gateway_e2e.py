@@ -179,6 +179,11 @@ def generate_http_pcap(path: Path) -> dict:
     resp_continue_100 = (b"HTTP/1.1 100 Continue\r\nX-Interim: should-not-mix\r\n\r\n")
     resp_continue_200 = (b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n"
                          b"X-Resp-ID: continue\r\nContent-Length: 0\r\n\r\n")
+    req_empty = (b"GET /empty HTTP/1.1\r\nHost: e.test\r\n\r\n")
+    resp_empty = b"HTTP/1.1 204 No Content\r\n\r\n"
+    req_querytoken = (b"GET /querytoken?access_token=review-query-token HTTP/1.1\r\n"
+                      b"Host: q.test\r\n\r\n")
+    resp_querytoken = b"HTTP/1.1 204 No Content\r\n\r\n"
     t = 1797301000.0
     pkts = []
     cases = [
@@ -189,7 +194,19 @@ def generate_http_pcap(path: Path) -> dict:
         ("/invalidb64", req_invalidb64, [req_invalidb64], [resp_invalidb64], 50006, 80),
         ("/continue", req_continue, [req_continue],
          [resp_continue_100, resp_continue_200], 50007, 80),
+        ("/empty", req_empty, [req_empty], [resp_empty], 50009, 80),
+        ("/querytoken", req_querytoken, [req_querytoken], [resp_querytoken], 50010, 80),
     ]
+    contains_credentials = {
+        "/acct": True,
+        "/long": False,
+        "/nocolon": True,
+        "/bearer": True,
+        "/invalidb64": True,
+        "/continue": True,
+        "/empty": False,
+        "/querytoken": True,
+    }
     transactions = {}
     for idx, (uri, req_block, req_parts, resp_parts, cp, sp) in enumerate(cases):
         other_req = [req_block[:90], req_block[90:]] if uri == "/acct" else req_parts
@@ -203,6 +220,7 @@ def generate_http_pcap(path: Path) -> dict:
             "resp_blocks": resp_parts,
             "raw_blocks": blocks,
             "line_range": [1, total_lines],
+            "contains_credentials": contains_credentials[uri],
         }
     # non-HTTP TCP flow must not produce a raw HTTP frame
     _tcp_session(pkts, t + 0.7, "10.20.0.5", "10.20.0.6", 50008, 9999,
@@ -219,7 +237,8 @@ def generate_http_pcap(path: Path) -> dict:
             "review-api-key", "review-auth-token", "review-cookie",
             "review-set-cookie", "dXNlcjpwYXNzd29yZA==", "access_token",
             "review-secret-token", "topsecretpassword123",
-            nocolon_tok.decode(), "review-bearer-token", "X-Interim", "should-not-mix",
+            nocolon_tok.decode(), "review-bearer-token", "review-query-token",
+            "X-Interim", "should-not-mix",
         ],
     }
 
@@ -709,6 +728,10 @@ def main() -> int:
                   all(isinstance(v, int) and not isinstance(v, bool) for v in lr) and
                   lr[0] >= 1 and lr[1] >= lr[0],
                   f"got={lr} want={exp['line_range']}")
+            check(f"structured_contains_credentials_{uri.strip('/')}",
+                  isinstance(rr.get("contains_credentials"), bool) and
+                  rr.get("contains_credentials") is exp["contains_credentials"],
+                  f"got={rr.get('contains_credentials')} want={exp['contains_credentials']}")
             check(f"structured_session_id_null_{uri.strip('/')}",
                   rec["http"]["auth"].get("session_id") is None,
                   json.dumps(rec["http"]["auth"]))
@@ -723,6 +746,24 @@ def main() -> int:
             check(f"structured_credential_headers_omitted_{uri.strip('/')}", not leaked, str(leaked))
         main_rec = by_uri["/acct"]
         long_rec = by_uri["/long"]
+        check("structured_contains_credentials_empty_false",
+              by_uri["/empty"]["http"]["raw_ref"]["contains_credentials"] is False,
+              json.dumps(by_uri["/empty"]["http"]["raw_ref"]))
+        check("structured_contains_credentials_header_true",
+              by_uri["/acct"]["http"]["raw_ref"]["contains_credentials"] is True and
+              by_uri["/nocolon"]["http"]["raw_ref"]["contains_credentials"] is True and
+              by_uri["/bearer"]["http"]["raw_ref"]["contains_credentials"] is True and
+              by_uri["/invalidb64"]["http"]["raw_ref"]["contains_credentials"] is True and
+              by_uri["/continue"]["http"]["raw_ref"]["contains_credentials"] is True,
+              "Authorization/Cookie/X-Api-Key filled transactions report contains_credentials=true")
+        check("structured_contains_credentials_noncredential_false",
+              by_uri["/long"]["http"]["raw_ref"]["contains_credentials"] is False,
+              json.dumps(by_uri["/long"]["http"]["raw_ref"]))
+        check("structured_contains_credentials_content_true",
+              by_uri["/querytoken"]["http"]["raw_ref"]["contains_credentials"] is True and
+              by_uri["/querytoken"]["uri"] == "/querytoken" and
+              "review-query-token" not in json.dumps(by_uri["/querytoken"]),
+              json.dumps(by_uri["/querytoken"]))
         check("structured_query_token_stripped", "access_token" not in json.dumps(main_rec), main_rec.get("uri"))
         check("structured_original_header_case",
               [h["name"] for h in main_rec["http"]["request_headers"]] ==
