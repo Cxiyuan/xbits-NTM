@@ -514,7 +514,9 @@ func TestB4CaptureAllOverrideClearsStateRecordsReasonIntervalAndCounts(t *testin
 	if table.ReplayGuard().AppliedCount() != 1 {
 		t.Fatalf("seed applied=%d", table.ReplayGuard().AppliedCount())
 	}
-	table.SetCaptureAllOverrideAt(true, testNow(), "qa_emergency_switch")
+	if err := table.SetCaptureAllOverrideAt(true, testNow(), "qa_emergency_switch"); err != nil {
+		t.Fatalf("override on: %v", err)
+	}
 	if table.ActiveCount() != 0 || table.ReplayGuard().AppliedCount() != 0 {
 		t.Fatalf("override did not clear entries/applied: active=%d applied=%d", table.ActiveCount(), table.ReplayGuard().AppliedCount())
 	}
@@ -532,7 +534,9 @@ func TestB4CaptureAllOverrideClearsStateRecordsReasonIntervalAndCounts(t *testin
 	if !strings.Contains(string(encoded), `"override_reason"`) || !strings.Contains(string(encoded), `"override_interval"`) {
 		t.Fatalf("override audit JSON missing reason/interval: %s", encoded)
 	}
-	table.SetCaptureAllOverrideAt(false, testNow().Add(time.Minute), "qa_emergency_switch")
+	if err := table.SetCaptureAllOverrideAt(false, testNow().Add(time.Minute), "qa_emergency_switch"); err != nil {
+		t.Fatalf("override off: %v", err)
+	}
 	if table.ActiveCount() != 0 {
 		t.Fatal("turning override off must not restore old entries")
 	}

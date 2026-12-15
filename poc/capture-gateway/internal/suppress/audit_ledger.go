@@ -110,6 +110,15 @@ type FileAuditLedger struct {
 	lastHash string
 	closed   bool
 	lastErr  string
+
+	// Identity captured at open time; every Append revalidates the path, the
+	// opened fd, permissions, ownership and the full hash chain before writing.
+	dirUID  uint32
+	dirDev  uint64
+	dirIno  uint64
+	fileDev uint64
+	fileIno uint64
+	fileUID uint32
 }
 
 // OpenFileAuditLedger opens or creates the local append-only ledger and
@@ -124,7 +133,16 @@ func OpenFileAuditLedger(path string) (*FileAuditLedger, error) {
 	if err := ensureProtectedLedgerDir(dir); err != nil {
 		return nil, err
 	}
+	dirInfo, err := os.Lstat(dir)
+	if err != nil {
+		return nil, err
+	}
+	dirDev, dirIno, dirUID, ok := ledgerIdentity(dirInfo)
+	if !ok || !ledgerOwnerAllowed(dirUID) {
+		return nil, fmt.Errorf("%w: directory %s owner %d not allowed", ErrAuditLedgerPermissions, dir, dirUID)
+	}
 	existed := false
+	var lstatDev, lstatIno uint64
 	if info, err := os.Lstat(clean); err == nil {
 		if info.Mode()&os.ModeSymlink != 0 {
 			return nil, ErrAuditLedgerSymlink
@@ -135,6 +153,11 @@ func OpenFileAuditLedger(path string) (*FileAuditLedger, error) {
 		if info.Mode().Perm() != AuditLedgerFileMode {
 			return nil, fmt.Errorf("%w: file %s mode %o", ErrAuditLedgerPermissions, clean, info.Mode().Perm())
 		}
+		fileDev, fileIno, fileUID, ok := ledgerIdentity(info)
+		if !ok || !ledgerOwnerAllowed(fileUID) {
+			return nil, fmt.Errorf("%w: file %s owner %d not allowed", ErrAuditLedgerPermissions, clean, fileUID)
+		}
+		lstatDev, lstatIno = fileDev, fileIno
 		existed = true
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return nil, err
@@ -158,18 +181,46 @@ func OpenFileAuditLedger(path string) (*FileAuditLedger, error) {
 		_ = file.Close()
 		return nil, fmt.Errorf("%w: file %s mode %o (want 0600)", ErrAuditLedgerPermissions, clean, info.Mode().Perm())
 	}
+	fileDev, fileIno, fileUID, ok := ledgerIdentity(info)
+	if !ok || !ledgerOwnerAllowed(fileUID) {
+		_ = file.Close()
+		return nil, fmt.Errorf("%w: file %s owner %d not allowed", ErrAuditLedgerPermissions, clean, fileUID)
+	}
+	if existed && (fileDev != lstatDev || fileIno != lstatIno) {
+		_ = file.Close()
+		return nil, fmt.Errorf("%w: audit ledger path identity changed during open", ErrAuditLedgerCorrupt)
+	}
 	if !existed {
 		if err := syncDirectory(dir); err != nil {
 			_ = file.Close()
 			return nil, fmt.Errorf("fsync audit ledger directory: %w", err)
 		}
 	}
-	ledger := &FileAuditLedger{path: clean, dir: dir, file: file, offset: info.Size()}
+	ledger := &FileAuditLedger{
+		path: clean, dir: dir, file: file, offset: info.Size(),
+		dirUID: dirUID, dirDev: dirDev, dirIno: dirIno,
+		fileDev: fileDev, fileIno: fileIno, fileUID: fileUID,
+	}
 	if err := ledger.loadAndVerifyLocked(); err != nil {
 		_ = file.Close()
 		return nil, err
 	}
 	return ledger, nil
+}
+
+func ledgerIdentity(info os.FileInfo) (uint64, uint64, uint32, bool) {
+	if info == nil {
+		return 0, 0, 0, false
+	}
+	stat, ok := info.Sys().(*syscall.Stat_t)
+	if !ok || stat == nil {
+		return 0, 0, 0, false
+	}
+	return uint64(stat.Dev), uint64(stat.Ino), stat.Uid, true
+}
+
+func ledgerOwnerAllowed(uid uint32) bool {
+	return uid == 0 || uid == uint32(os.Geteuid())
 }
 
 // NewFileAuditLedger is an alias for OpenFileAuditLedger retained for callers
@@ -191,6 +242,10 @@ func ensureProtectedLedgerDir(dir string) error {
 		}
 		if info.Mode().Perm() != AuditLedgerDirMode {
 			return fmt.Errorf("%w: dir %s mode %o (want 0700)", ErrAuditLedgerPermissions, dir, info.Mode().Perm())
+		}
+		_, _, uid, ok := ledgerIdentity(info)
+		if !ok || !ledgerOwnerAllowed(uid) {
+			return fmt.Errorf("%w: dir %s owner %d not allowed", ErrAuditLedgerPermissions, dir, uid)
 		}
 		return nil
 	} else if !errors.Is(err, os.ErrNotExist) {
@@ -234,6 +289,10 @@ func (l *FileAuditLedger) verifyFromDiskLocked() error {
 	}
 	if info.Mode().Perm() != AuditLedgerFileMode {
 		return fmt.Errorf("%w: mode %o", ErrAuditLedgerPermissions, info.Mode().Perm())
+	}
+	_, _, uid, ok := ledgerIdentity(info)
+	if !ok || !ledgerOwnerAllowed(uid) {
+		return fmt.Errorf("%w: owner %d not allowed", ErrAuditLedgerPermissions, uid)
 	}
 	file, err := os.OpenFile(l.path, os.O_RDONLY|syscall.O_NOFOLLOW, 0)
 	if err != nil {
@@ -283,6 +342,68 @@ func (l *FileAuditLedger) verifyFromDiskLocked() error {
 	return nil
 }
 
+// verifyBeforeAppendLocked revalidates the ledger directory/file identity,
+// permissions, ownership, fd identity and the complete hash chain before every
+// append. Any post-open tamper (same-size rewrite, chmod, rename replacement,
+// symlink swap) fails here instead of returning a receipt for unverified state.
+func (l *FileAuditLedger) verifyBeforeAppendLocked() error {
+	dirInfo, err := os.Lstat(l.dir)
+	if err != nil {
+		return err
+	}
+	if dirInfo.Mode()&os.ModeSymlink != 0 || !dirInfo.IsDir() {
+		return fmt.Errorf("%w: audit ledger directory %s changed type", ErrAuditLedgerCorrupt, l.dir)
+	}
+	if dirInfo.Mode().Perm() != AuditLedgerDirMode {
+		return fmt.Errorf("%w: dir %s mode %o", ErrAuditLedgerPermissions, l.dir, dirInfo.Mode().Perm())
+	}
+	dirDev, dirIno, dirUID, ok := ledgerIdentity(dirInfo)
+	if !ok || !ledgerOwnerAllowed(dirUID) || dirUID != l.dirUID || dirDev != l.dirDev || dirIno != l.dirIno {
+		return fmt.Errorf("%w: audit ledger directory %s identity/owner changed", ErrAuditLedgerPermissions, l.dir)
+	}
+	info, err := os.Lstat(l.path)
+	if err != nil {
+		return err
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		return ErrAuditLedgerSymlink
+	}
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("%w: audit ledger %s is not a regular file", ErrAuditLedgerCorrupt, l.path)
+	}
+	if info.Mode().Perm() != AuditLedgerFileMode {
+		return fmt.Errorf("%w: file %s mode %o", ErrAuditLedgerPermissions, l.path, info.Mode().Perm())
+	}
+	pathDev, pathIno, pathUID, ok := ledgerIdentity(info)
+	if !ok || !ledgerOwnerAllowed(pathUID) || pathUID != l.fileUID || pathDev != l.fileDev || pathIno != l.fileIno {
+		return fmt.Errorf("%w: audit ledger %s identity/owner changed", ErrAuditLedgerCorrupt, l.path)
+	}
+	if info.Size() != l.offset {
+		return fmt.Errorf("%w: size %d != expected %d", ErrAuditLedgerCorrupt, info.Size(), l.offset)
+	}
+	fdInfo, err := l.file.Stat()
+	if err != nil {
+		return err
+	}
+	fdDev, fdIno, fdUID, ok := ledgerIdentity(fdInfo)
+	if !ok || !ledgerOwnerAllowed(fdUID) || fdUID != l.fileUID || fdDev != l.fileDev || fdIno != l.fileIno {
+		return fmt.Errorf("%w: open audit ledger fd identity/owner changed", ErrAuditLedgerCorrupt)
+	}
+	if !fdInfo.Mode().IsRegular() || fdInfo.Mode().Perm() != AuditLedgerFileMode {
+		return fmt.Errorf("%w: open audit ledger fd mode changed", ErrAuditLedgerPermissions)
+	}
+	if fdInfo.Size() != l.offset {
+		return fmt.Errorf("%w: open fd size %d != expected %d", ErrAuditLedgerCorrupt, fdInfo.Size(), l.offset)
+	}
+	if err := l.verifyFromDiskLocked(); err != nil {
+		return err
+	}
+	if l.offset != info.Size() {
+		return fmt.Errorf("%w: replayed ledger offset %d != stat size %d", ErrAuditLedgerCorrupt, l.offset, info.Size())
+	}
+	return nil
+}
+
 // Append writes one hashed record with O_APPEND, fsyncs it, and only then
 // returns the external receipt.
 func (l *FileAuditLedger) Append(event AuditEvent) (AuditReceipt, error) {
@@ -291,13 +412,9 @@ func (l *FileAuditLedger) Append(event AuditEvent) (AuditReceipt, error) {
 	if l.closed || l.file == nil {
 		return AuditReceipt{}, errors.New("audit ledger is closed")
 	}
-	// Detect external truncation/appends (tamper) before writing.
-	if info, err := os.Stat(l.path); err != nil {
+	if err := l.verifyBeforeAppendLocked(); err != nil {
 		l.lastErr = err.Error()
 		return AuditReceipt{}, err
-	} else if info.Size() != l.offset {
-		l.lastErr = "audit ledger changed externally"
-		return AuditReceipt{}, fmt.Errorf("%w: size %d != expected %d", ErrAuditLedgerCorrupt, info.Size(), l.offset)
 	}
 	event.Schema = auditSchemaOrDefault(event.Schema)
 	event.AuditReceipt = ""

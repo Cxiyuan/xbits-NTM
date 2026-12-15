@@ -423,6 +423,9 @@ type gateway struct {
 	metrics                   *gatewayMetrics
 	captureAttestationEnabled bool
 
+	suppressMu         sync.RWMutex
+	activeSuppressions map[string]sideband.ActiveSuppression
+
 	listeners      []*ingress.Listener
 	datagramListen []*ingress.DatagramListener
 	servers        []*ingress.Server
@@ -509,6 +512,7 @@ func newGateway(cfg Config) (*gateway, error) {
 		producer:                  outbound,
 		metrics:                   newGatewayMetrics(),
 		captureAttestationEnabled: attestationEnabled,
+		activeSuppressions:        map[string]sideband.ActiveSuppression{},
 		lastFrame:                 map[string]time.Time{},
 		activeConns:               map[string]int{},
 		sourceStatus:              map[string]sourcestatus.Status{},
@@ -521,7 +525,15 @@ func newGateway(cfg Config) (*gateway, error) {
 	}
 	pairer.SetOnAudit(func(audit sideband.AttestAudit) {
 		gw.recordAuditEvent("capture_attest_audit", map[string]any{
-			"audit": audit,
+			"audit_id":                audit.AuditID,
+			"counter":                 audit.Counter,
+			"outcome_code":            audit.OutcomeCode,
+			"transport_connection_id": audit.TransportConnectionID,
+			"correlation_id":          audit.CorrelationID,
+			"peer_uid":                audit.PeerUID,
+			"binding":                 audit.Binding,
+			"detail":                  audit.Detail,
+			"audit":                   audit,
 		})
 	})
 	return gw, nil
@@ -543,6 +555,108 @@ func (g *gateway) recordAuditEvent(event string, fields map[string]any) {
 	}
 	g.auditEvents = append(g.auditEvents, record)
 	g.auditMu.Unlock()
+}
+
+type suppressAuditRecord struct {
+	Event          string   `json:"event"`
+	Action         string   `json:"action"`
+	Outcome        string   `json:"outcome"`
+	OutcomeCode    string   `json:"outcome_code"`
+	SuppressionID  string   `json:"suppression_id"`
+	SuppressionIDs []string `json:"suppression_ids"`
+	ReasonCode     string   `json:"reason_code"`
+	SID            uint32   `json:"sid"`
+	Rev            uint32   `json:"rev"`
+	Tuple          *struct {
+		SrcIP    string `json:"src_ip"`
+		SrcPort  *int   `json:"src_port"`
+		DstIP    string `json:"dst_ip"`
+		DstPort  *int   `json:"dst_port"`
+		Protocol string `json:"protocol"`
+	} `json:"tuple"`
+}
+
+// applySuppressAuditToActiveTable keeps the gateway-side active suppression
+// view in sync with accepted suppress_audit control records so the pairing
+// engine can validate pcap_suppressed suppression_id values against the active
+// table (unknown/mismatched ids are counted, never accepted silently).
+func (g *gateway) applySuppressAuditToActiveTable(payload []byte) {
+	var record suppressAuditRecord
+	if err := json.Unmarshal(payload, &record); err != nil {
+		return
+	}
+	action := strings.ToLower(strings.TrimSpace(record.Event))
+	if action == "" {
+		action = strings.ToLower(strings.TrimSpace(record.Action))
+	}
+	changed := false
+	g.suppressMu.Lock()
+	if g.activeSuppressions == nil {
+		g.activeSuppressions = map[string]sideband.ActiveSuppression{}
+	}
+	remove := func(id string) {
+		if id == "" {
+			return
+		}
+		if _, exists := g.activeSuppressions[id]; exists {
+			delete(g.activeSuppressions, id)
+			changed = true
+		}
+	}
+	switch action {
+	case "applied":
+		id := record.SuppressionID
+		if id == "" && len(record.SuppressionIDs) > 0 {
+			id = record.SuppressionIDs[0]
+		}
+		if id != "" {
+			entry := g.activeSuppressions[id]
+			entry.SuppressionID = id
+			if record.ReasonCode != "" {
+				entry.ReasonCode = record.ReasonCode
+			}
+			if record.Tuple != nil {
+				entry.Tuple = sideband.Tuple{
+					SrcIP: record.Tuple.SrcIP, DstIP: record.Tuple.DstIP,
+					Protocol: record.Tuple.Protocol,
+				}
+				if record.Tuple.SrcPort != nil {
+					entry.Tuple.SrcPort = *record.Tuple.SrcPort
+				}
+				if record.Tuple.DstPort != nil {
+					entry.Tuple.DstPort = *record.Tuple.DstPort
+				}
+			}
+			if record.SID != 0 {
+				entry.Members = append(entry.Members, struct {
+					SID int `json:"sid"`
+					Rev int `json:"rev"`
+				}{SID: int(record.SID), Rev: int(record.Rev)})
+			}
+			g.activeSuppressions[id] = entry
+			changed = true
+		}
+	case "released", "expired":
+		remove(record.SuppressionID)
+		for _, id := range record.SuppressionIDs {
+			remove(id)
+		}
+	case "fail_open_cleared", "resumed", "capture_all_override_on":
+		for id := range g.activeSuppressions {
+			if id != "" {
+				delete(g.activeSuppressions, id)
+				changed = true
+			}
+		}
+	}
+	var snapshot []sideband.ActiveSuppression
+	for _, entry := range g.activeSuppressions {
+		snapshot = append(snapshot, entry)
+	}
+	g.suppressMu.Unlock()
+	if changed {
+		g.pairer.SetActiveSuppressions(snapshot)
+	}
 }
 
 func (g *gateway) drainScopeEvents() []scope.CheckpointEvent {
@@ -1170,6 +1284,7 @@ func (g *gateway) finishFrame(binding *routing.SourceBinding, payload []byte, ro
 	}
 	if binding.Engine == "recorder" && binding.Stream == "suppress_audit" {
 		g.metrics.recordAuditAccepted()
+		g.applySuppressAuditToActiveTable(payload)
 		return admissionResult{Accepted: true, AuditAcked: true, Epoch: epoch, Seq: seq}, nil
 	}
 	return admissionResult{Accepted: true, AuditAcked: true, Epoch: epoch, Seq: seq}, nil
@@ -1527,38 +1642,40 @@ func (g *gateway) emitControlMetric(now time.Time) error {
 
 	kafkaStats := g.producer.Stats()
 	payload := map[string]any{
-		"queue_depth":                   queueDepth,
-		"queue_bytes":                   queueBytes,
-		"dropped_total":                 dropped,
-		"dropped_by_reason":             droppedByReason,
-		"gap_count":                     gap,
-		"admitted_total":                admitted,
-		"delivered_total":               delivered,
-		"kafka_state":                   kafkaStats.State,
-		"kafka":                         map[string]any{"state": kafkaStats.State, "produced": kafkaStats.Produced, "failed": kafkaStats.Failed, "retries": kafkaStats.Retries},
-		"kafka_retries":                 kafkaStats.Retries,
-		"kafka_failures":                kafkaStats.Failed,
-		"checkpoint_filesystem":         scope.CheckpointFilesystem(g.cfg.CheckpointRoot),
-		"checkpoint_require_tmpfs":      g.cfg.RequireTmpfs,
-		"checkpoint_counters":           scopeCounters,
-		"checkpoint_events":             scopeEvents,
-		"rejected_total":                rejectedSnapshot,
-		"delivery_failures":             deliveryFailures,
-		"delivery_failures_total":       g.metrics.deliveryFailuresTotal.Load(),
-		"audit_accepted_total":          auditAccepted,
-		"audit_rejected_total":          auditRejected,
-		"audit_acked_false_total":       auditAckedFalse,
-		"audit_acked":                   map[string]any{"accepted_total": auditAccepted, "rejected_total": auditRejected, "acked_false_total": auditAckedFalse},
-		"capture_attest":                captureAttest,
-		"capture_attestation_enabled":   g.captureAttestationEnabled,
-		"capture_attest_audit_limit":    pairerSnapshot.AuditLimit,
-		"capture_attest_audit_evicted":  pairerSnapshot.AuditEvicted,
-		"control_metric_rejected_total": controlMetricRejected,
-		"control_metric_enqueued_total": controlMetricEnqueued,
-		"ready_healthcheck_failures":    readyFailures,
-		"source_status_polls":           sourcePolls,
-		"source_status_errors_total":    sourceErrorsTotal,
-		"audit_events":                  g.recentAuditEvents(64),
+		"queue_depth":                        queueDepth,
+		"queue_bytes":                        queueBytes,
+		"dropped_total":                      dropped,
+		"dropped_by_reason":                  droppedByReason,
+		"gap_count":                          gap,
+		"admitted_total":                     admitted,
+		"delivered_total":                    delivered,
+		"kafka_state":                        kafkaStats.State,
+		"kafka":                              map[string]any{"state": kafkaStats.State, "produced": kafkaStats.Produced, "failed": kafkaStats.Failed, "retries": kafkaStats.Retries},
+		"kafka_retries":                      kafkaStats.Retries,
+		"kafka_failures":                     kafkaStats.Failed,
+		"checkpoint_filesystem":              scope.CheckpointFilesystem(g.cfg.CheckpointRoot),
+		"checkpoint_require_tmpfs":           g.cfg.RequireTmpfs,
+		"checkpoint_counters":                scopeCounters,
+		"checkpoint_events":                  scopeEvents,
+		"rejected_total":                     rejectedSnapshot,
+		"delivery_failures":                  deliveryFailures,
+		"delivery_failures_total":            g.metrics.deliveryFailuresTotal.Load(),
+		"audit_accepted_total":               auditAccepted,
+		"audit_rejected_total":               auditRejected,
+		"audit_acked_false_total":            auditAckedFalse,
+		"audit_acked":                        map[string]any{"accepted_total": auditAccepted, "rejected_total": auditRejected, "acked_false_total": auditAckedFalse},
+		"capture_attest":                     captureAttest,
+		"capture_attestation_enabled":        g.captureAttestationEnabled,
+		"capture_attest_pending":             pairerSnapshot.Pending,
+		"capture_attest_active_suppressions": pairerSnapshot.ActiveSuppressions,
+		"capture_attest_audit_limit":         pairerSnapshot.AuditLimit,
+		"capture_attest_audit_evicted":       pairerSnapshot.AuditEvicted,
+		"control_metric_rejected_total":      controlMetricRejected,
+		"control_metric_enqueued_total":      controlMetricEnqueued,
+		"ready_healthcheck_failures":         readyFailures,
+		"source_status_polls":                sourcePolls,
+		"source_status_errors_total":         sourceErrorsTotal,
+		"audit_events":                       g.recentAuditEvents(64),
 	}
 	for name, value := range captureAttest {
 		payload[name] = value

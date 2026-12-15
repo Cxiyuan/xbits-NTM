@@ -53,6 +53,7 @@ type RuntimePairer struct {
 	auditEvicted  int64
 	caseID        string
 	onAudit       func(AttestAudit)
+	suppressions  map[string]ActiveSuppression
 }
 
 // runtimeCounterContractName maps internal short counter keys to the frozen r3
@@ -90,6 +91,7 @@ func NewRuntimePairer(window time.Duration, trustedUID int, bindings []string) (
 		counters:      make(map[string]int64),
 		auditLimit:    defaultMaxRuntimeAudits,
 		caseID:        "runtime",
+		suppressions:  make(map[string]ActiveSuppression),
 	}
 	for _, binding := range bindings {
 		pairer.bindings[binding] = struct{}{}
@@ -102,6 +104,32 @@ func (p *RuntimePairer) SetOnAudit(callback func(AttestAudit)) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.onAudit = callback
+}
+
+// SetActiveSuppressions replaces the active suppression table used to
+// validate pcap_suppressed attestations. Unknown or mismatched suppression ids
+// are counted as suppression_mismatch instead of being paired.
+func (p *RuntimePairer) SetActiveSuppressions(suppressions []ActiveSuppression) {
+	if p == nil {
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	next := make(map[string]ActiveSuppression, len(suppressions))
+	for _, suppression := range suppressions {
+		next[suppression.SuppressionID] = suppression
+	}
+	p.suppressions = next
+}
+
+// ActiveSuppressionCount returns the configured active suppression count.
+func (p *RuntimePairer) ActiveSuppressionCount() int {
+	if p == nil {
+		return 0
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return len(p.suppressions)
 }
 
 // Window returns the configured pairing window.
@@ -183,8 +211,7 @@ func (p *RuntimePairer) recordLocked(counter, conn, corr, binding string, peerUI
 	}
 	p.audits = append(p.audits, audit)
 	if p.onAudit != nil {
-		callback := p.onAudit
-		go callback(audit)
+		p.onAudit(audit)
 	}
 }
 
@@ -278,6 +305,27 @@ func (p *RuntimePairer) Deliver(step AttestStep, now time.Time) {
 		frame.complete(PairResult{Status: "rejected"})
 		return
 	}
+	if att.PcapState != nil && *att.PcapState == "pcap_suppressed" {
+		var active ActiveSuppression
+		known := false
+		if att.SuppressionID != nil {
+			active, known = p.suppressions[*att.SuppressionID]
+		}
+		switch {
+		case att.SuppressionID == nil || !known:
+			frame.status = "mismatched"
+			p.recordLocked("suppression_mismatch", conn, corr, step.Binding, step.PeerUID, now,
+				"unknown suppression_id not present in active suppression table")
+			frame.complete(PairResult{Status: "mismatched"})
+			return
+		case att.ReasonCode == nil || active.ReasonCode != *att.ReasonCode:
+			frame.status = "mismatched"
+			p.recordLocked("suppression_mismatch", conn, corr, step.Binding, step.PeerUID, now,
+				"suppression_id reason_code mismatch with active suppression table")
+			frame.complete(PairResult{Status: "mismatched"})
+			return
+		}
+	}
 	frame.status = "paired"
 	p.recordLocked("accepted", conn, corr, step.Binding, step.PeerUID, now, "attestation paired")
 	var capture *CaptureFields
@@ -289,11 +337,12 @@ func (p *RuntimePairer) Deliver(step AttestStep, now time.Time) {
 
 // RuntimeSnapshot is a point-in-time view of runtime pairing counters/audits.
 type RuntimeSnapshot struct {
-	Counters     map[string]int64
-	Audits       []AttestAudit
-	AuditLimit   int
-	AuditEvicted int64
-	Pending      int
+	Counters           map[string]int64
+	Audits             []AttestAudit
+	AuditLimit         int
+	AuditEvicted       int64
+	Pending            int
+	ActiveSuppressions int
 }
 
 // Snapshot returns counters, audits and pending frame count.
@@ -316,11 +365,12 @@ func (p *RuntimePairer) Snapshot() RuntimeSnapshot {
 		}
 	}
 	return RuntimeSnapshot{
-		Counters:     counters,
-		Audits:       append([]AttestAudit(nil), p.audits...),
-		AuditLimit:   p.auditLimit,
-		AuditEvicted: p.auditEvicted,
-		Pending:      pending,
+		Counters:           counters,
+		Audits:             append([]AttestAudit(nil), p.audits...),
+		AuditLimit:         p.auditLimit,
+		AuditEvicted:       p.auditEvicted,
+		Pending:            pending,
+		ActiveSuppressions: len(p.suppressions),
 	}
 }
 

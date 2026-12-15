@@ -13,7 +13,6 @@ import (
 	"regexp"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"syscall"
 	"time"
 )
@@ -81,7 +80,6 @@ type SidebandServer struct {
 	listener  *net.UnixListener
 	cancel    context.CancelFunc
 	wg        sync.WaitGroup
-	auditSeq  atomic.Int64
 	mu        sync.Mutex
 	requests  int64
 	rejected  int64
@@ -188,6 +186,7 @@ func (s *SidebandServer) handleConn(ctx context.Context, conn *net.UnixConn) {
 	uid, err := peerUID(conn)
 	if err != nil {
 		s.recordError(err)
+		s.recordSidebandReject("capture_attest_rejected_total", "CAPTURE_ATTEST_REJECTED", "", "", err.Error())
 		return
 	}
 	if s.opts.TrustedUID >= 0 && uid != s.opts.TrustedUID {
@@ -195,6 +194,7 @@ func (s *SidebandServer) handleConn(ctx context.Context, conn *net.UnixConn) {
 		s.rejected++
 		s.lastError = fmt.Sprintf("sideband peer uid %d != trusted %d", uid, s.opts.TrustedUID)
 		s.mu.Unlock()
+		s.recordSidebandReject("capture_attest_forged_total", "CAPTURE_ATTEST_FORGED", "", "", s.lastError)
 		return
 	}
 	reader := bufio.NewReader(conn)
@@ -207,6 +207,7 @@ func (s *SidebandServer) handleConn(ctx context.Context, conn *net.UnixConn) {
 		if err != nil {
 			if !errors.Is(err, io.EOF) && !errors.Is(err, net.ErrClosed) {
 				s.recordError(err)
+				s.recordSidebandReject("capture_attest_rejected_total", "CAPTURE_ATTEST_REJECTED", "", "", err.Error())
 			}
 			return
 		}
@@ -224,7 +225,8 @@ func (s *SidebandServer) handleRequest(ctx context.Context, conn net.Conn, reque
 		s.rejected++
 		s.lastError = detail
 		s.mu.Unlock()
-		receipt := fmt.Sprintf("audit:capture:reject:%06d", s.auditSeq.Add(1))
+		receipt := s.recordSidebandReject("capture_attest_rejected_total", "CAPTURE_ATTEST_REJECTED",
+			request.CorrelationID, request.TransportConnectionID, detail)
 		attest := SidebandCaptureAttest{
 			Schema:                sidebandAttestSchemaV1,
 			TransportConnectionID: request.TransportConnectionID,
@@ -273,7 +275,8 @@ func (s *SidebandServer) handleRequest(ctx context.Context, conn net.Conn, reque
 			AuditReceipt: evidence.Result.AuditReceipt,
 		}
 		if attest.AuditReceipt == "" {
-			attest.AuditReceipt = fmt.Sprintf("audit:capture:%06d", s.auditSeq.Add(1))
+			attest.AuditReceipt = s.recordSidebandReject("accepted", "CAPTURE_ATTEST_ACCEPTED",
+				request.CorrelationID, request.TransportConnectionID, "accepted pending capture attestation")
 		}
 		_ = writeSidebandAttest(conn, attest)
 		return
@@ -304,7 +307,8 @@ func (s *SidebandServer) handleRequest(ctx context.Context, conn net.Conn, reque
 	pcapState := capture.PcapState
 	receipt := evidence.Result.AuditReceipt
 	if receipt == "" {
-		receipt = fmt.Sprintf("audit:capture:%06d", s.auditSeq.Add(1))
+		receipt = s.recordSidebandReject("accepted", "CAPTURE_ATTEST_ACCEPTED",
+			request.CorrelationID, request.TransportConnectionID, "accepted capture attestation")
 	}
 	attest := SidebandCaptureAttest{
 		Schema:                sidebandAttestSchemaV1,
@@ -318,6 +322,13 @@ func (s *SidebandServer) handleRequest(ctx context.Context, conn net.Conn, reque
 	if err := writeSidebandAttest(conn, attest); err != nil {
 		s.recordError(err)
 	}
+}
+
+func (s *SidebandServer) recordSidebandReject(counter, outcomeCode, correlationID, transportConnectionID, detail string) string {
+	if receipt := s.gateway.recordSidebandAudit(counter, outcomeCode, correlationID, transportConnectionID, detail); receipt != "" {
+		return receipt
+	}
+	return ""
 }
 
 func (s *SidebandServer) recordError(err error) {
@@ -412,6 +423,6 @@ func (s *SidebandServer) Stats() map[string]any {
 	defer s.mu.Unlock()
 	return map[string]any{
 		"requests": s.requests, "rejected": s.rejected, "last_error": s.lastError,
-		"socket": s.opts.SocketPath,
+		"socket": s.opts.SocketPath, "counters": s.gateway.EvidenceAuditCounters(),
 	}
 }

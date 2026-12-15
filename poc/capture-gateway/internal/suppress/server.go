@@ -462,7 +462,9 @@ func (s *Server) checkLocalOverride() {
 	s.overrideActive = active
 	s.overrideMu.Unlock()
 	if changed {
-		s.table.SetCaptureAllOverrideAt(active, s.nowFn(), "local_override_file")
+		if err := s.table.SetCaptureAllOverrideAt(active, s.nowFn(), "local_override_file"); err != nil {
+			slog.Error("capture-all override audit unavailable; table fail-open cleared", "error", err)
+		}
 	}
 }
 

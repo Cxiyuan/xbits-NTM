@@ -23,6 +23,10 @@ func TestRuntimePairerAcceptedCaptureAndTimeoutBoundary(t *testing.T) {
 	ch := pairer.Register("conn-1", "corr-1", true, "suricata", "alert", base)
 	supp := "22222222-2222-4222-8222-222222222222"
 	reason := "R_FALSE_POSITIVE_WEB_SCANNER"
+	pairer.SetActiveSuppressions([]ActiveSuppression{{
+		SuppressionID: supp, ReasonCode: reason,
+		Tuple: Tuple{SrcIP: "10.0.0.10", SrcPort: 54321, DstIP: "10.0.0.20", DstPort: 443, Protocol: "tcp"},
+	}})
 	att := validAcceptedAttest("conn-1", "corr-1", "pcap_suppressed", &supp, &reason)
 	pairer.Deliver(AttestStep{PeerUID: 2001, Binding: "rec-01", Attest: att}, base.Add(20*time.Millisecond))
 	result := <-ch

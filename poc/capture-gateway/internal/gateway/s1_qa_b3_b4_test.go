@@ -9,6 +9,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -72,8 +73,8 @@ func qaAlertJSON(sid, rev uint32, srcIP string, srcPort int, dstIP string, dstPo
 		"event_type": "alert",
 		"src_ip":     srcIP,
 		"src_port":   srcPort,
-		"dst_ip":     dstIP,
-		"dst_port":   dstPort,
+		"dest_ip":    dstIP,
+		"dest_port":  dstPort,
 		"proto":      "TCP",
 		"alert": map[string]any{
 			"signature_id": sid,
@@ -243,17 +244,30 @@ func TestS1EvidenceRuntimeE2EThroughSideband(t *testing.T) {
 	if metrics["conservation_ok"] != true {
 		t.Fatalf("metrics not conserved: %+v", metrics)
 	}
-	events := service.EvidenceEvents()
-	if len(events) != 3 {
-		t.Fatalf("evidence events=%d want 3", len(events))
+	// capture-gateway no longer fabricates xbits.event.v1 envelopes; the
+	// Kafka connector gateway owns epoch/seq/event_id/ts assignment. The
+	// recorder side keeps persistent structured audit + §6.1 counters.
+	if events := service.EvidenceEvents(); len(events) != 0 {
+		t.Fatalf("capture-gateway must not fabricate event envelopes: %d", len(events))
 	}
-	var suppressedEvent map[string]any
-	if err := json.Unmarshal(events[0], &suppressedEvent); err != nil {
-		t.Fatal(err)
+	audits := service.evidence.Audits()
+	if len(audits) != 3 {
+		t.Fatalf("evidence audits=%d want 3: %+v", len(audits), audits)
 	}
-	capture, ok := suppressedEvent["capture"].(map[string]any)
-	if !ok || capture["pcap_state"] != "pcap_suppressed" || capture["suppression_id"] != "22222222-2222-4222-8222-222222222222" {
-		t.Fatalf("suppressed event capture block=%v event=%s", capture, events[0])
+	for _, audit := range audits {
+		if audit.CorrelationID == "" || audit.Counter == "" || audit.OutcomeCode == "" {
+			t.Fatalf("audit missing correlation/counter/outcome: %+v", audit)
+		}
+	}
+	if counts := service.EvidenceAuditCounters(); counts["accepted"] != 3 {
+		t.Fatalf("capture attestation counters=%v want accepted=3", counts)
+	}
+	auditData, err := os.ReadFile(service.evidence.AuditPath())
+	if err != nil {
+		t.Fatalf("persistent capture audit file missing: %v", err)
+	}
+	if !strings.Contains(string(auditData), "corr-suppressed") || !strings.Contains(string(auditData), "R_FALSE_POSITIVE_WEB_SCANNER") {
+		t.Fatalf("persistent capture audit missing records: %s", auditData)
 	}
 	t.Logf("E2E suppressed: no pcap; attestation pcap_state=%s suppression_id=%s reason=%s at=%s receipt=%s",
 		*att1.PcapState, *att1.SuppressionID, *att1.ReasonCode, att1.PairedAt, att1.AuditReceipt)
@@ -262,7 +276,6 @@ func TestS1EvidenceRuntimeE2EThroughSideband(t *testing.T) {
 	t.Logf("E2E counts: offered=%d captured=%d suppressed=%d failed=%d alerts_offered=%d emitted=%d conservation_ok=%v",
 		counts.EvidenceOffered, counts.EvidenceCaptured, counts.EvidenceSuppressed, counts.EvidenceFailed,
 		counts.AlertsOffered, counts.AlertsEmitted, metrics["conservation_ok"])
-	t.Logf("E2E suppressed event capture block=%v", capture)
 }
 
 func TestB4GatewayReloadSuccessAndFailureTouchSuppressionTable(t *testing.T) {
