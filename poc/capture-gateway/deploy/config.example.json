@@ -75,5 +75,22 @@
   "management": {
     "listen": "127.0.0.1:8081",
     "auth_token_env": "CAPTURE_GATEWAY_AUTH_TOKEN"
+  },
+  "suppression": {
+    "enabled": false,
+    "listen": "127.0.0.1:8443",
+    "cert_file": "/etc/xbits-ntm/capture-gateway/suppress-server.pem",
+    "key_file": "/etc/xbits-ntm/capture-gateway/suppress-server-key.pem",
+    "client_ca_file": "/etc/xbits-ntm/capture-gateway/suppress-client-ca.pem",
+    "probe_id": "probe-review-01",
+    "iface": "eth0",
+    "ruleset_snapshot_file": "/etc/xbits-ntm/capture-gateway/ruleset-snapshot.json",
+    "max_entries": 4096,
+    "clock_skew_seconds": 5,
+    "initial_epoch": 1,
+    "audit_queue_capacity": 1024,
+    "local_override_file": "/run/xbits-ntm/capture-all.override",
+    "local_override_heartbeat_seconds": 0,
+    "keys": []
   }
 }

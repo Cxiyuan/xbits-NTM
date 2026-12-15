@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"path/filepath"
 	"reflect"
 	"runtime"
 	"sort"
@@ -25,6 +26,7 @@ import (
 	"github.com/Cxiyuan/xbits-NTM/poc/capture-gateway/internal/reconciliation"
 	"github.com/Cxiyuan/xbits-NTM/poc/capture-gateway/internal/recording"
 	"github.com/Cxiyuan/xbits-NTM/poc/capture-gateway/internal/source"
+	"github.com/Cxiyuan/xbits-NTM/poc/capture-gateway/internal/suppress"
 )
 
 const SchemaVersion = 1
@@ -53,6 +55,9 @@ type Options struct {
 	ManagedSockets  []config.ManagedSocket
 	DefaultConsumer consumer.Options
 	ConsumerOptions map[string]consumer.Options
+	// SuppressionTable is the shared S1 runtime table used by the recorder
+	// evidence path. Nil when S1 suppression is disabled.
+	SuppressionTable *suppress.Table
 }
 
 type Gateway struct {
@@ -103,6 +108,7 @@ type Gateway struct {
 
 	logs          *logring.Ring
 	recorder      *recording.Recorder
+	evidence      *recording.EvidenceRecorder
 	recordTapFeed string
 
 	cancel context.CancelFunc
@@ -443,6 +449,22 @@ func New(options Options) (*Gateway, error) {
 			return nil, err
 		}
 		gateway.recorder = recorder
+	}
+	if options.SuppressionTable != nil {
+		evidenceDir := filepath.Join(cfg.Recording.Directory, "evidence")
+		if strings.TrimSpace(cfg.Recording.Directory) == "" {
+			evidenceDir = "evidence"
+		}
+		evidence, err := recording.NewEvidenceRecorder(
+			evidenceDir, options.SuppressionTable,
+			suppress.Scope{Engine: "recorder", ProbeID: cfg.Suppression.ProbeID, Iface: cfg.Suppression.Iface},
+			options.SuppressionTable.StatusSnapshot().CurrentEpoch,
+			uint32(cfg.Recording.DefaultSnaplen), uint64(cfg.Recording.MaxArtifactBytes),
+		)
+		if err != nil {
+			return nil, err
+		}
+		gateway.evidence = evidence
 	}
 	for _, resolution := range resolutions {
 		item, err := feed.New(resolution.FeedID, queueCapacityFor(cfg, resolution.FeedID))
@@ -1413,9 +1435,9 @@ func (g *Gateway) Metrics() MetricsView {
 			RestartCount:   snapshot.RestartCount,
 			GapCount:       snapshot.GapCount,
 			Reconciliation: feedRec,
-					MissingSeq:     snapshot.MissingSeq,
+			MissingSeq:     snapshot.MissingSeq,
 			MissingFrames:  snapshot.MissingFrames,
-})
+		})
 	}
 	if captureReconciliation != nil {
 		capture.Reconciliation = captureReconciliation
@@ -1604,6 +1626,24 @@ func (g *Gateway) GetFilter(id string) (FilterStatus, bool) {
 	item.ApplyState = "PENDING"
 	item.AppliedHash = hash
 	return item, true
+}
+
+// OfferEvidence routes one alert-triggered evidence offer through the shared
+// suppression table before any pcap is written. Alerts always remain forwarded;
+// suppressed offers return pcap_suppressed + suppression_id and create no pcap.
+func (g *Gateway) OfferEvidence(offer suppress.Offer, frames []recording.EvidenceFrame) (recording.EvidenceResult, error) {
+	if g.evidence == nil {
+		return recording.EvidenceResult{}, errors.New("suppression evidence path is not enabled")
+	}
+	return g.evidence.OfferEvidence(offer, frames)
+}
+
+// EvidenceMetrics exposes evidence/alert conservation counts for status.
+func (g *Gateway) EvidenceMetrics() map[string]any {
+	if g.evidence == nil {
+		return map[string]any{"enabled": false}
+	}
+	return g.evidence.Metrics()
 }
 
 // ListRecordings returns every recording task, including finished ones.
