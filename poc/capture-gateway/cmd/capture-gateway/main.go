@@ -129,7 +129,17 @@ func run() error {
 
 	var suppressionServer *suppress.Server
 	if cfg.Suppression.Enabled {
-		server, err := suppress.ServerFromConfig(cfg.Suppression, suppressionTable, nil, service.EvidenceMetrics)
+		var auditSink suppress.AuditSink
+		if cfg.Suppression.GatewaySocket != "" {
+			gatewaySink, err := suppress.NewGatewayAuditSink(cfg.Suppression.GatewaySocket, cfg.Suppression.AuditQueueCapacity)
+			if err != nil {
+				return fmt.Errorf("initialize suppress_audit gateway sink: %w", err)
+			}
+			defer func() { _ = gatewaySink.Close() }()
+			auditSink = gatewaySink
+			logger.Info("suppress_audit uplink configured", "gateway_socket", cfg.Suppression.GatewaySocket)
+		}
+		server, err := suppress.ServerFromConfig(cfg.Suppression, suppressionTable, auditSink, service.EvidenceMetrics)
 		if err != nil {
 			return fmt.Errorf("initialize S1 suppression control server: %w", err)
 		}

@@ -697,19 +697,35 @@ func (e *Engine) Snapshot() (map[string]int, []string, []AttestAudit, map[string
 	return counters, append([]string(nil), e.auditOrder...), append([]AttestAudit(nil), e.audits...), frames
 }
 
-// Client is the draft sideband client (gateway -> recorder server).
+// Client is the sideband client (gateway -> recorder server). A client owns one
+// transport connection; transport_connection_id is unique per Dial and is
+// local-only (never enters Kafka).
 type Client struct {
 	SocketPath string
 	PeerUID    uint32
-	conn       net.Conn
+	Window     time.Duration
+
+	mu           sync.Mutex
+	writeMu      sync.Mutex
+	readMu       sync.Mutex
+	conn         net.Conn
+	reader       *bufio.Reader
+	connectionID string
 }
 
-// NewClient creates a sideband client with the expected recorder UID.
-func NewClient(socketPath string, peerUID uint32, _ time.Duration) (*Client, error) {
+// NewClient creates a sideband client with the expected recorder UID and
+// pairing window.
+func NewClient(socketPath string, peerUID uint32, window time.Duration) (*Client, error) {
 	if socketPath == "" {
 		return nil, errors.New("sideband socket path is required")
 	}
-	return &Client{SocketPath: socketPath, PeerUID: peerUID}, nil
+	if window == 0 {
+		window = DefaultWindow
+	}
+	if window < MinWindow || window > MaxWindow {
+		return nil, ErrInvalidWindow
+	}
+	return &Client{SocketPath: socketPath, PeerUID: peerUID, Window: window}, nil
 }
 
 // Dial connects to the recorder sideband server and verifies exact SO_PEERCRED UID.
@@ -728,36 +744,87 @@ func (c *Client) Dial(ctx context.Context) error {
 		_ = conn.Close()
 		return fmt.Errorf("sideband peer UID %d != expected %d", credentials.UID, c.PeerUID)
 	}
+	connectionID, err := NewCorrelationID()
+	if err != nil {
+		_ = conn.Close()
+		return err
+	}
+	c.mu.Lock()
+	old := c.conn
 	c.conn = conn
+	c.reader = bufio.NewReader(conn)
+	c.connectionID = "conn-" + connectionID
+	c.mu.Unlock()
+	if old != nil {
+		_ = old.Close()
+	}
 	return nil
+}
+
+// ConnectionID returns the current transport connection identifier.
+func (c *Client) ConnectionID() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.connectionID
+}
+
+// Connected reports whether a connection has been dialed.
+func (c *Client) Connected() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.conn != nil
 }
 
 // SendRequest writes one r3 capture request frame with raw payload bytes.
 func (c *Client) SendRequest(req CaptureRequest, payload []byte) error {
-	if c.conn == nil {
-		return errors.New("sideband client is not connected")
-	}
 	frame, err := EncodeRequest(req, payload)
 	if err != nil {
 		return err
 	}
-	_, err = c.conn.Write(frame)
-	return err
+	c.mu.Lock()
+	conn := c.conn
+	c.mu.Unlock()
+	if conn == nil {
+		return errors.New("sideband client is not connected")
+	}
+	c.writeMu.Lock()
+	defer c.writeMu.Unlock()
+	_ = conn.SetWriteDeadline(time.Now().Add(time.Second))
+	defer func() { _ = conn.SetWriteDeadline(time.Time{}) }()
+	for len(frame) > 0 {
+		written, writeErr := conn.Write(frame)
+		if writeErr != nil {
+			return writeErr
+		}
+		frame = frame[written:]
+	}
+	return nil
 }
 
-// ReadAttest reads one r3 attestation frame.
+// ReadAttest reads one r3 attestation frame from the persistent buffered
+// stream reader (never recreating the reader between frames).
 func (c *Client) ReadAttest() (*CaptureAttest, error) {
-	if c.conn == nil {
+	c.mu.Lock()
+	conn := c.conn
+	reader := c.reader
+	c.mu.Unlock()
+	if conn == nil || reader == nil {
 		return nil, errors.New("sideband client is not connected")
 	}
-	reader := bufio.NewReader(c.conn)
+	c.readMu.Lock()
+	defer c.readMu.Unlock()
 	return DecodeAttest(reader)
 }
 
 // Close closes the sideband connection.
 func (c *Client) Close() error {
-	if c.conn == nil {
+	c.mu.Lock()
+	conn := c.conn
+	c.conn = nil
+	c.reader = nil
+	c.mu.Unlock()
+	if conn == nil {
 		return nil
 	}
-	return c.conn.Close()
+	return conn.Close()
 }

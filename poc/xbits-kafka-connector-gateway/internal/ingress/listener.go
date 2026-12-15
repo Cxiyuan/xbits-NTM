@@ -11,9 +11,8 @@ import (
 	"github.com/Cxiyuan/xbits-NTM/poc/xbits-kafka-connector-gateway/internal/routing"
 )
 
-// Listener wraps a bound AF_UNIX stream socket with the draft socket mode.
-// TODO(impl): stale-socket cleanup and SO_ACCEPTCONN readiness are wired by the
-// ready package in main; this skeleton only binds/listens.
+// Listener wraps a bound AF_UNIX stream socket with mode 0660. Readiness is
+// verified and published by the ready package only after listen + stat.
 type Listener struct {
 	SocketPath string
 	Mode       os.FileMode
@@ -68,12 +67,73 @@ func (l *Listener) Close() error {
 	return l.Unix.Close()
 }
 
+// DatagramListener wraps a bound AF_UNIX datagram socket (Suricata unix_dgram
+// alternate transport). Each datagram is one complete payload frame.
+type DatagramListener struct {
+	SocketPath string
+	Mode       os.FileMode
+	Unix       *net.UnixConn
+}
+
+// ListenDatagram binds one AF_UNIX SOCK_DGRAM socket with the requested mode
+// and enables sender credential delivery (SO_PASSCRED).
+func ListenDatagram(socketPath string, mode os.FileMode) (*DatagramListener, error) {
+	if socketPath == "" {
+		return nil, errors.New("socket path is required")
+	}
+	if mode == 0 {
+		mode = 0o660
+	}
+	address := &net.UnixAddr{Name: socketPath, Net: "unixgram"}
+	conn, err := net.ListenUnixgram("unixgram", address)
+	if err != nil {
+		return nil, err
+	}
+	if err := os.Chmod(socketPath, mode); err != nil {
+		_ = conn.Close()
+		return nil, fmt.Errorf("chmod %s: %w", socketPath, err)
+	}
+	if err := EnablePassCred(conn); err != nil {
+		_ = conn.Close()
+		return nil, fmt.Errorf("enable SO_PASSCRED on %s: %w", socketPath, err)
+	}
+	return &DatagramListener{SocketPath: socketPath, Mode: mode, Unix: conn}, nil
+}
+
+// Receive reads one datagram and returns its exact bytes and peer credentials.
+// Oversized/truncated datagrams are returned with truncated=true so callers
+// reject them without allocating seq.
+func (d *DatagramListener) Receive(maxBytes int64) ([]byte, bool, PeerCredentials, error) {
+	if d == nil || d.Unix == nil {
+		return nil, false, PeerCredentials{}, errors.New("nil datagram listener")
+	}
+	if maxBytes < 0 {
+		maxBytes = 0
+	}
+	buffer := make([]byte, maxBytes+1)
+	n, truncated, credentials, err := ReadDatagramWithCredentials(d.Unix, buffer)
+	if err != nil {
+		return nil, false, PeerCredentials{}, err
+	}
+	if truncated {
+		return nil, true, credentials, nil
+	}
+	return append([]byte(nil), buffer[:n]...), false, credentials, nil
+}
+
+// Close closes the datagram socket.
+func (d *DatagramListener) Close() error {
+	if d == nil || d.Unix == nil {
+		return nil
+	}
+	return d.Unix.Close()
+}
+
 // Handler consumes one authenticated connection for a resolved binding.
 type Handler func(ctx context.Context, binding *routing.SourceBinding, conn net.Conn) error
 
-// Server is a draft accept loop that resolves exact (socket path, UID) source
-// bindings. It does not implement scope serialisation, queueing or sideband
-// pairing; those are separate packages in this skeleton.
+// Server accepts connections and resolves exact (socket path, UID) source
+// bindings before handing authenticated connections to the gateway pipeline.
 type Server struct {
 	Listener *Listener
 	Bindings *routing.Table
@@ -111,7 +171,7 @@ func (s *Server) Serve(ctx context.Context) error {
 			continue
 		}
 		go func(binding *routing.SourceBinding, conn net.Conn) {
-			defer conn.Close()
+			defer func() { _ = conn.Close() }()
 			_ = s.Handler(ctx, binding, conn)
 		}(binding, conn)
 	}

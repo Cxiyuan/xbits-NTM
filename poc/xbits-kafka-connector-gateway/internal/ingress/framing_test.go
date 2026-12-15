@@ -124,7 +124,7 @@ func TestListenerPeerCredentialsExactUIDAndBindingLookup(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer listener.Close()
+	defer func() { _ = listener.Close() }()
 	info, err := os.Stat(socketPath)
 	if err != nil {
 		t.Fatal(err)
@@ -136,12 +136,12 @@ func TestListenerPeerCredentialsExactUIDAndBindingLookup(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer client.Close()
+	defer func() { _ = client.Close() }()
 	serverConn, credentials, err := listener.Accept()
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer serverConn.Close()
+	defer func() { _ = serverConn.Close() }()
 	if credentials.UID != uint32(os.Getuid()) {
 		t.Fatalf("SO_PEERCRED UID=%d want %d", credentials.UID, os.Getuid())
 	}
