@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -286,36 +287,53 @@ func TestB3PairAlertCaptureDoesNotBlockSourceReadLoop(t *testing.T) {
 	serverConn, clientConn := net.Pipe()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
+	// Deterministically hold pairing open on a test hook. Two admitted alert
+	// frames must both reach async pairing (with both seqs consumed) while the
+	// first pairing is still held, without any wall-clock threshold.
+	pairingStarted := make(chan struct{}, 2)
+	releasePairing := make(chan struct{})
+	gw.pairAlertHook = func() {
+		pairingStarted <- struct{}{}
+		<-releasePairing
+	}
+	var cleanupOnce sync.Once
+	cleanup := func() {
+		cleanupOnce.Do(func() {
+			close(releasePairing)
+			cancel()
+			_ = clientConn.Close()
+			_ = serverConn.Close()
+		})
+	}
+	defer cleanup()
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
 		_ = gw.handleConnection(ctx, &binding, serverConn)
 	}()
-	// Two admitted alert frames must both register pending pairing frames
-	// (and consume seq) well before the 100ms pairing window expires.
 	go func() {
 		_, _ = clientConn.Write([]byte(`{"event_type":"alert","payload":"one"}` + "\n"))
 		_, _ = clientConn.Write([]byte(`{"event_type":"alert","payload":"two"}` + "\n"))
 	}()
-	start := time.Now()
-	deadline := start.Add(150 * time.Millisecond)
-	for time.Now().Before(deadline) {
-		if gw.pairer.Snapshot().Pending >= 2 {
-			break
+	for i := 0; i < 2; i++ {
+		select {
+		case <-pairingStarted:
+		case <-time.After(2 * time.Second):
+			t.Fatalf("source read loop was blocked by pairAlertCapture: only %d/2 frames reached async pairing", i)
 		}
-		time.Sleep(2 * time.Millisecond)
 	}
-	elapsed := time.Since(start)
-	pending := gw.pairer.Snapshot().Pending
-	cancel()
-	_ = clientConn.Close()
-	_ = serverConn.Close()
+	cleanup()
 	<-done
-	if pending < 2 {
-		t.Fatalf("source read loop was blocked by pairAlertCapture: pending=%d elapsed=%s", pending, elapsed)
+	var seqs []int64
+	for len(seqs) < 2 {
+		item, ok := gw.queues.Dequeue(queue.LaneSuricata)
+		if !ok {
+			t.Fatalf("alert enqueue missing after pairing release: seqs=%v", seqs)
+		}
+		seqs = append(seqs, item.Seq)
 	}
-	if elapsed >= 80*time.Millisecond {
-		t.Fatalf("second frame was not read asynchronously before pairing window: elapsed=%s", elapsed)
+	if len(seqs) != 2 || seqs[0] != 1 || seqs[1] != 2 {
+		t.Fatalf("alert enqueue order/seq mismatch: %v", seqs)
 	}
 }
 

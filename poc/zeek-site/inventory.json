@@ -1,6 +1,6 @@
 {
   "schema": "xbits.zeek-site-inventory/v1",
-  "version": "0.7.0-batch1-review-r5-b2b4b5b6",
+  "version": "0.7.0-batch1-review-r6-b1-credentials",
   "zeek_version": "9.0.2",
   "stage": "final-image-baked",
   "delivery_eligible": true,
@@ -100,6 +100,8 @@
       "auth_session_id_policy": "always null: Cookie values are credentials and are never parsed, hashed or mapped into http.auth.session_id; no implicit non-secret session-header derivation",
       "raw_ref_line_range_policy": "line_range=[start,end] is derived by Xbits::LogWriter RawHttpTap from the real emitted raw wire bytes for the transaction (request block + interim 1xx response blocks + final response block(s), counting every physical line including folded continuations, credential headers and terminating blank lines). Structured script must never infer it from parsed header counts.",
       "raw_ref_line_range_source": "XbitsHttpStructured::xbits_http_raw_block event from RawHttpTap",
+      "raw_ref_contains_credentials_policy": "presence-only boolean derived from actual credential headers (request/response incl interim 1xx blocks) or credential-bearing URI userinfo/query keys; credential values are never copied into the flag or structured output; no-credential transactions including /empty report false",
+      "pipelined_http_line_range_note": "RawHttpTap line_range is a connection-wide raw block span; pipelined HTTP transactions may share/overlap raw blocks. Non-blocking known limitation; frozen line_range criteria unchanged.",
       "examples": {
         "event-zeek-http-structured.json": {
           "notional": "valid Basic username, session_id null, merged request+response raw [1,11]"
@@ -156,7 +158,7 @@
     "share/zeek/base/protocols/ssl/main.zeek": "ebb96716574f362da9795514f46f3a4248370cdbfa84070a27f2cbd33fd750df",
     "site/local.zeek": "a7fa691d81fe6b59b3dcc8da592b3fe4418c6d06a5426c6abafe57f5741bfe43",
     "site/xbits-http-raw.zeek": "36182d60160935fd5af7612d50e62def15cbf6229a19dec3c49114e928767bef",
-    "site/xbits-http-structured.zeek": "7de3b5efaeacea6797059570bf788019f256bc0586e24bcdc9e8a783e94552c1",
+    "site/xbits-http-structured.zeek": "ab83070b024d2a26b0dacaf923af532d18e292c703e0aaf05f48f5e03272eabe",
     "site/xbits-weird-only.zeek": "f0b1160435ee923ef335f0d6c6d816c70bf389f38e72a1c07e8dea6c1c5c65cb"
   },
   "static_gate": {
@@ -214,5 +216,5 @@
     "share/zeek/base/protocols/smtp/main.zeek",
     "share/zeek/base/protocols/ssl/main.zeek"
   ],
-  "generated_at": "2026-12-15T15:52:49Z"
+  "generated_at": "2026-12-15T16:54:02Z"
 }

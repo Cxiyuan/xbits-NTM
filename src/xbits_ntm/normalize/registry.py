@@ -11,6 +11,7 @@ from copy import deepcopy
 
 from xbits_ntm.contracts import ContractBundle
 from xbits_ntm.ndpi.risk import Z8_REASON_CODES
+from xbits_ntm.db.common import DB_FIELD_PATTERNS
 
 from .errors import (
     E_AUTHORITY_CONFLICT,
@@ -388,6 +389,20 @@ class FrozenRegistry:
                         domain="application_classification" if pattern_text.startswith("^ndpi") else "risk_observation",
                         authoritative_source="ndpi",
                         compatible_sources=("ndpi",),
+                        value_kinds=("scalar", "scalar_array"),
+                        pattern=re.compile(pattern_text),
+                    )
+                )
+        # v0.7 Z2 overlay: register the exact machine-generated canonical
+        # database protocol field names on top of the frozen v0.6.1 registry.
+        for pattern_text in DB_FIELD_PATTERNS:
+            if pattern_text not in existing_patterns:
+                rules.append(
+                    FieldRule(
+                        name_pattern=pattern_text,
+                        domain="database_protocol",
+                        authoritative_source="zeek",
+                        compatible_sources=("zeek",),
                         value_kinds=("scalar", "scalar_array"),
                         pattern=re.compile(pattern_text),
                     )
