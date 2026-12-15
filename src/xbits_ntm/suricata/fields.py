@@ -27,7 +27,10 @@ FIELD_STATES = ("present", "absent", "not_observed", "not_applicable")
 # The v0.7 review draft adds the Suricata signature identity canonical fields
 # plus passive payload-slice facts.  They are overlaid in memory (the frozen
 # registry bytes are never changed), mirroring the Z8 nDPI overlay in
-# xbits_ntm.normalize.registry.
+# xbits_ntm.normalize.registry.  Compatibility boundary: the frozen v0.6.1
+# contract-validator.py does not know these overlay fields/reason codes and
+# rejects them unless its loaded registry copy is overlaid in memory (same
+# boundary as the Z2 DB / Z8 nDPI overlays).
 SURICATA_V07_FIELD_RULES: tuple[Mapping[str, Any], ...] = (
     {
         "name_pattern": r"^signature\.(rule_id|signature)$",
@@ -116,7 +119,9 @@ class PayloadSlice:
 
     ``present`` means the EVE record carries payload-related fields; missing
     sub-fields are reported through the field projection instead of being
-    guessed.  ``truncated`` is always explicit when a slice is present.
+    guessed.  ``truncated_state`` and ``truncated_reason_code`` distinguish an
+    observed boolean truncation fact from an unobservable one (for example a
+    frame carrying only metadata, or a malformed/missing payload body).
     """
 
     present: bool
@@ -130,6 +135,8 @@ class PayloadSlice:
     offset_reason: str | None = None
     truncated: bool = False
     truncation_reason: str | None = None
+    truncated_state: str = "present"
+    truncated_reason_code: str | None = None
     complete: bool | None = None
     stream: int | None = None
     encrypted: bool = False
@@ -137,6 +144,7 @@ class PayloadSlice:
     sha256: str | None = None
     malformed: bool = False
     gap_bytes: int | None = None
+    missing_reason: str | None = None
     has_payload_field: bool = False
     has_printable_field: bool = False
     has_length_field: bool = False
@@ -184,41 +192,64 @@ def is_encrypted_eve(eve: Mapping[str, Any]) -> bool:
     return False
 
 
+def _printable_length(text: str) -> int:
+    """Canonical ``payload.printable_length`` is the UTF-8 byte length.
+
+    EVE ``payload_printable`` is a JSON string; counting its UTF-8 encoded byte
+    length makes the field comparable with the observed payload byte length
+    (for ASCII both are identical, non-ASCII code points count as 2-4 bytes).
+    """
+
+    return len(text.encode("utf-8"))
+
+
 def parse_payload_slice(eve: Mapping[str, Any]) -> PayloadSlice:
-    """Extract passive payload-slice facts from an EVE record without I/O."""
+    """Extract passive payload-slice facts from an EVE record without I/O.
+
+    Source selection is fail-closed: a ``frame`` object only becomes the
+    payload/complete source when it actually carries payload fields or a
+    ``complete`` flag.  Frame metadata alone (type/id/direction/stream_offset/
+    length, as emitted by real Suricata 8.0.8 TCP frame records without a
+    payload) never shadows top-level payload bytes and never turns
+    ``frame.length`` into an observed ``payload.length``.
+    """
 
     encrypted = is_encrypted_eve(eve)
-    frame = eve.get("frame") if isinstance(eve.get("frame"), Mapping) else None
+    frame_raw = eve.get("frame")
+    frame = frame_raw if isinstance(frame_raw, Mapping) else None
     top_keys = ("payload", "payload_printable", "payload_length", "payload_truncated")
-    frame_keys = (
-        "payload",
-        "payload_printable",
-        "length",
-        "stream_offset",
-        "complete",
-        "payload_truncated",
-    )
+    frame_payload_keys = ("payload", "payload_printable")
+    frame_metadata_keys = ("length", "stream_offset", "complete", "payload_truncated")
     top_has = any(key in eve for key in top_keys)
-    frame_has = frame is not None and any(key in frame for key in frame_keys)
+    frame_has_payload = frame is not None and any(key in frame for key in frame_payload_keys)
+    frame_has_complete = frame is not None and "complete" in frame
+    frame_has = frame is not None and (
+        frame_has_payload
+        or frame_has_complete
+        or any(key in frame for key in frame_metadata_keys)
+    )
     if not top_has and not frame_has:
         return PayloadSlice(present=False, encrypted=encrypted)
 
-    if frame_has and frame is not None:
-        source = frame
+    # B1: prefer frame only when the frame carries actual payload fields.
+    # Otherwise fall back to (and keep) top-level payload bytes; a frame with
+    # only metadata cannot hide them.  A frame with a complete flag but no
+    # payload still contributes reassembly completeness metadata below.
+    if frame_has_payload:
+        byte_source: Mapping[str, Any] = frame if frame is not None else eve
         origin = "frame"
-        declared_raw = frame.get("length")
-        has_length_field = "length" in frame
-    else:
-        source = eve
+    elif top_has:
+        byte_source = eve
         origin = "eve"
-        declared_raw = eve.get("payload_length")
-        has_length_field = "payload_length" in eve
+    else:
+        byte_source = frame if frame is not None else eve
+        origin = "frame"
 
     malformed = False
-    has_payload_field = "payload" in source
-    has_printable_field = "payload_printable" in source
-    raw_payload = source.get("payload")
-    raw_printable = source.get("payload_printable")
+    has_payload_field = "payload" in byte_source
+    has_printable_field = "payload_printable" in byte_source
+    raw_payload = byte_source.get("payload")
+    raw_printable = byte_source.get("payload_printable")
 
     decoded: bytes | None = None
     if has_payload_field:
@@ -235,10 +266,18 @@ def parse_payload_slice(eve: Mapping[str, Any]) -> PayloadSlice:
     if has_printable_field:
         if isinstance(raw_printable, str) and raw_printable != "":
             printable = raw_printable
-        elif raw_printable not in ("", None):
+        else:
+            # An empty/non-string printable field is malformed just like an
+            # empty payload; both printable field reasons stay consistent.
             malformed = True
 
     declared_length: int | None = None
+    if byte_source is frame and frame is not None:
+        declared_key = "length"
+    else:
+        declared_key = "payload_length"
+    has_length_field = declared_key in byte_source
+    declared_raw = byte_source.get(declared_key)
     if has_length_field:
         if _is_valid_int(declared_raw) and declared_raw >= 0:
             declared_length = int(declared_raw)
@@ -246,17 +285,23 @@ def parse_payload_slice(eve: Mapping[str, Any]) -> PayloadSlice:
             malformed = True
 
     stream: int | None = None
+    stream_invalid = False
     if "stream" in eve:
-        if _is_valid_int(eve.get("stream")):
-            stream = int(eve["stream"])
-        elif eve.get("stream") is not None:
+        raw_stream = eve.get("stream")
+        if _is_valid_int(raw_stream) and raw_stream in (0, 1):
+            stream = int(raw_stream)
+        elif raw_stream is not None:
+            # EVE stream is a boolean-like domain in Suricata (0 packet,
+            # 1 stream); out-of-domain values are malformed records.
             malformed = True
+            stream_invalid = True
 
     complete: bool | None = None
     if frame is not None and "complete" in frame:
-        if isinstance(frame.get("complete"), bool):
-            complete = frame["complete"]
-        elif frame.get("complete") is not None:
+        raw_complete = frame.get("complete")
+        if isinstance(raw_complete, bool):
+            complete = raw_complete
+        elif raw_complete is not None:
             malformed = True
 
     offset: int | None = None
@@ -267,7 +312,7 @@ def parse_payload_slice(eve: Mapping[str, Any]) -> PayloadSlice:
         if _is_valid_int(raw_offset) and raw_offset >= 0:
             offset = int(raw_offset)
             offset_state = "present"
-        elif "stream_offset" in (frame or {}) and raw_offset is not None:
+        elif frame is not None and "stream_offset" in frame and raw_offset is not None:
             malformed = True
             offset_reason = "R_MALFORMED_RECORD"
         else:
@@ -278,46 +323,71 @@ def parse_payload_slice(eve: Mapping[str, Any]) -> PayloadSlice:
         if stream == 0:
             offset = 0
             offset_state = "present"
-        elif stream == 1:
-            offset_reason = "R_REASSEMBLY_INCOMPLETE"
+        elif stream_invalid:
+            offset_reason = "R_MALFORMED_RECORD"
         else:
             offset_reason = "R_REASSEMBLY_INCOMPLETE"
 
-    observed_length: int | None
-    if decoded is not None:
-        observed_length = len(decoded)
-    elif declared_length is not None:
-        observed_length = declared_length
-    else:
-        # payload_printable is lossy; it never becomes an exact payload length.
-        observed_length = None
+    # B2: declared length is never an observed payload length.  Only decoded
+    # payload bytes establish payload.length; malformed or length-only records
+    # keep declared_length separately and leave length not_observed.
+    observed_length: int | None = len(decoded) if decoded is not None else None
 
-    gap_bytes: int | None = None
-    gap_seen = False
+    frame_length = frame.get("length") if frame is not None else None
+    frame_metadata_only_incomplete = bool(
+        frame is not None
+        and not frame_has_payload
+        and not frame_has_complete
+        and _is_valid_int(frame_length)
+        and int(frame_length) > 0
+        and decoded is None
+        and not malformed
+    )
+
+    missing_reason: str | None = None
+    if malformed:
+        missing_reason = "R_MALFORMED_RECORD"
+    elif frame_metadata_only_incomplete:
+        missing_reason = "R_REASSEMBLY_INCOMPLETE"
+    elif decoded is None and not has_payload_field and printable is None:
+        missing_reason = "R_PAYLOAD_OFF"
+
+    gap_marker_bytes: int | None = None
     if decoded is not None:
         gaps = [int(match.group(1)) for match in _GAP_RE.finditer(decoded)]
         if gaps:
-            gap_seen = True
-            gap_bytes = sum(gaps)
-    if not gap_seen and printable is not None:
-        gaps = [int(match.group(1)) for match in _GAP_RE.finditer(printable.encode("utf-8"))]
+            gap_marker_bytes = sum(gaps)
+    if gap_marker_bytes is None and printable is not None:
+        gaps = [
+            int(match.group(1))
+            for match in _GAP_RE.finditer(printable.encode("utf-8"))
+        ]
         if gaps:
-            gap_seen = True
-            gap_bytes = sum(gaps)
+            gap_marker_bytes = sum(gaps)
 
     explicit_truncated: bool | None = None
-    for holder in (source, eve):
-        if isinstance(holder.get("payload_truncated"), bool):
+    for holder in (frame, eve):
+        if isinstance(holder, Mapping) and isinstance(holder.get("payload_truncated"), bool):
             explicit_truncated = holder["payload_truncated"]
             break
 
-    printable_too_large = printable is not None and len(printable) > MAX_PAYLOAD_PRINTABLE_CHARS
     length_mismatch = (
         decoded is not None
         and declared_length is not None
         and declared_length != len(decoded)
     )
     frame_incomplete = complete is False
+
+    # B3: literal "[N bytes missing]" text is not by itself proof of a real
+    # reassembly gap.  It only becomes stream_gap when corroborated by an
+    # explicit truncation flag, an incomplete frame, or a declared/observed
+    # length mismatch; otherwise complete payload text keeps its hash and
+    # printable projection.
+    gap_confirmed = bool(
+        gap_marker_bytes is not None
+        and (explicit_truncated is True or frame_incomplete or length_mismatch)
+    )
+    gap_bytes = gap_marker_bytes if gap_confirmed else None
 
     truncated = False
     truncation_reason: str | None = None
@@ -327,18 +397,34 @@ def parse_payload_slice(eve: Mapping[str, Any]) -> PayloadSlice:
     if frame_incomplete:
         truncated = True
         truncation_reason = "frame_incomplete"
-    if gap_seen:
+    if gap_confirmed:
         truncated = True
         truncation_reason = "stream_gap"
     if length_mismatch:
         truncated = True
         truncation_reason = "length_mismatch"
-    if printable_too_large:
-        truncated = True
-        truncation_reason = "field_size_limit"
+
+    truncated_state = "present"
+    truncated_reason_code: str | None = None
+    if not truncated:
+        if malformed:
+            truncated_state = "not_observed"
+            truncated_reason_code = "R_MALFORMED_RECORD"
+        elif frame_metadata_only_incomplete:
+            truncated_state = "not_observed"
+            truncated_reason_code = "R_REASSEMBLY_INCOMPLETE"
+        elif decoded is None and complete is not True:
+            truncated_state = "not_observed"
+            truncated_reason_code = (
+                "R_ENCRYPTED_CONTENT"
+                if encrypted
+                else missing_reason or "R_PAYLOAD_OFF"
+            )
 
     # Encrypted application payload is never presented as cleartext printable,
-    # but observed byte length/hash/offset/truncation facts remain valid.
+    # but observed byte length/hash/offset/truncation facts remain valid.  A
+    # printable field size cap (>4096 chars) is a field projection limit, not
+    # payload truncation: it never suppresses the observed hash.
     digest: str | None = None
     if decoded is not None and not malformed and not truncated and decoded:
         digest = sha256_bytes(decoded)
@@ -358,12 +444,14 @@ def parse_payload_slice(eve: Mapping[str, Any]) -> PayloadSlice:
         encoding=encoding,
         length=observed_length,
         declared_length=declared_length,
-        printable_length=len(printable.encode("utf-8")) if printable is not None else None,
+        printable_length=_printable_length(printable) if printable is not None else None,
         offset=offset,
         offset_state=offset_state,
         offset_reason=offset_reason,
         truncated=truncated,
         truncation_reason=truncation_reason,
+        truncated_state=truncated_state,
+        truncated_reason_code=truncated_reason_code,
         complete=complete,
         stream=stream,
         encrypted=encrypted,
@@ -371,11 +459,11 @@ def parse_payload_slice(eve: Mapping[str, Any]) -> PayloadSlice:
         sha256=digest,
         malformed=malformed,
         gap_bytes=gap_bytes,
+        missing_reason=missing_reason,
         has_payload_field=has_payload_field,
         has_printable_field=has_printable_field,
         has_length_field=has_length_field,
     )
-
 
 class FieldRegistryIndex:
     """Match field names to registry rules and emit contract field states."""
@@ -404,21 +492,53 @@ class FieldRegistryIndex:
             seen_patterns.add(pattern)
             self._rules.append((re.compile(pattern), entry))
         self._reason_codes: frozenset[str] | None = None
+        self._reason_field_states: dict[str, frozenset[str]] | None = None
         if reason_registry is not None:
             codes = reason_registry.get("codes")
             if not isinstance(codes, list) or not codes:
                 raise FieldAuthorityError("reason registry has no codes")
             active: set[str] = set()
+            field_states: dict[str, frozenset[str]] = {}
+            registered_status: dict[str, str] = {}
             for entry in codes:
                 if not isinstance(entry, Mapping):
                     continue
                 code = entry.get("code")
-                status = entry.get("status", "active")
-                if isinstance(code, str) and status == "active":
-                    active.add(code)
-            active.update(V07_ACTIVE_REASON_CODES)
+                if not isinstance(code, str):
+                    continue
+                status = str(entry.get("status", "active"))
+                registered_status[code] = status
+                if status != "active":
+                    continue
+                active.add(code)
+                scopes = entry.get("applicable_scopes", [])
+                states = entry.get("allowed_field_states", [])
+                if isinstance(scopes, list) and "field" in scopes and isinstance(states, list):
+                    field_states[code] = frozenset(str(item) for item in states)
+            # v0.7 overlay codes absent from the frozen v0.6.1 registry (or
+            # active there) are allowed, but never resurrect retired/disabled
+            # codes; scope/field-state checks still apply.
+            overlay_states: dict[str, frozenset[str]] = {
+                "R_FIELD_STRUCTURALLY_ABSENT": frozenset({"absent"}),
+                "R_FIELD_NOT_APPLICABLE": frozenset({"not_applicable"}),
+                "R_FIELD_ENUM_UNKNOWN": frozenset({"not_observed", "absent"}),
+            }
+            for code in V07_ACTIVE_REASON_CODES:
+                if code in RETIRED_REASON_CODES:
+                    continue
+                status = registered_status.get(code)
+                if status is not None and status != "active":
+                    continue
+                active.add(code)
+                if code not in field_states:
+                    field_states[code] = overlay_states.get(
+                        code, frozenset({"not_observed"})
+                    )
             active.difference_update(RETIRED_REASON_CODES)
+            for code in RETIRED_REASON_CODES:
+                field_states.pop(code, None)
             self._reason_codes = frozenset(active)
+            self._reason_field_states = field_states
 
     def rule_for(self, name: str) -> Mapping[str, Any] | None:
         for pattern, entry in self._rules:
@@ -480,8 +600,18 @@ class FieldRegistryIndex:
             and reason_code not in self._reason_codes
         ):
             raise FieldAuthorityError(
-                f"reason code {reason_code!r} for field {name!r} is unknown or retired"
+                f"reason code {reason_code!r} for field {name!r} is unknown, inactive, or retired"
             )
+        if self._reason_field_states is not None:
+            allowed_states = self._reason_field_states.get(reason_code)
+            if allowed_states is None:
+                raise FieldAuthorityError(
+                    f"reason code {reason_code!r} for field {name!r} is not field-scope applicable"
+                )
+            if "any" not in allowed_states and state not in allowed_states:
+                raise FieldAuthorityError(
+                    f"reason code {reason_code!r} cannot produce field state {state!r}"
+                )
         result = {
             "value": None,
             "state": state,
@@ -518,8 +648,38 @@ def assert_evidence_authority(field_name: str, source: str) -> None:
         )
 
 
-def assert_capture_block_absent(value: Mapping[str, Any]) -> None:
-    """Fail closed if a Suricata fact attempts to carry a capture block."""
+_FORBIDDEN_EMBEDDED_KEYS = frozenset(
+    {
+        "capture",
+        "evidence",
+        "evidence_ref",
+        "pcap",
+        "pcap_sha256",
+        "pcap_state",
+        "pcap_suppressed",
+    }
+)
 
-    if "capture" in value:
-        raise FieldAuthorityError("Suricata adapter must not emit capture/evidence authority blocks")
+
+def _assert_no_capture_or_evidence_path(value: Any, path: str) -> None:
+    if isinstance(value, Mapping):
+        for key, item in value.items():
+            key_text = str(key)
+            child = f"{path}.{key_text}" if path else key_text
+            if key_text in _FORBIDDEN_EMBEDDED_KEYS or key_text.startswith(
+                ("capture.", "evidence.", "pcap.")
+            ):
+                raise FieldAuthorityError(
+                    "Suricata adapter must not emit capture/evidence authority blocks "
+                    f"(forbidden path {child!r})"
+                )
+            _assert_no_capture_or_evidence_path(item, child)
+    elif isinstance(value, (list, tuple)):
+        for index, item in enumerate(value):
+            _assert_no_capture_or_evidence_path(item, f"{path}[{index}]")
+
+
+def assert_capture_block_absent(value: Mapping[str, Any]) -> None:
+    """Fail closed on nested capture/evidence/pcap authority keys."""
+
+    _assert_no_capture_or_evidence_path(value, "")

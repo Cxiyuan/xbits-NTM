@@ -465,6 +465,9 @@ class FrozenRegistry:
             "R_FIELD_NOT_APPLICABLE": (("any",), ("not_applicable",), "null_only"),
             "R_FIELD_ENUM_UNKNOWN": (("any",), ("not_observed", "absent"), "null_only"),
             "R_OBJECT_MISSING": (("any",), ("not_observed",), "null_only"),
+            # v0.7 Suricata payload field-size cap reason (active overlay;
+            # frozen v0.6.1 registry bytes are untouched, same DB/Z8 pattern).
+            "R_OBJECT_TRUNCATED": (("any",), ("not_observed",), "null_only"),
         }
         for code, (conclusions, field_states, loss_policy) in z8_reason_defs.items():
             if code in reasons:

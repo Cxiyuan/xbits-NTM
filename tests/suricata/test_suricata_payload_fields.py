@@ -262,6 +262,9 @@ class SuricataPayloadFieldTests(unittest.TestCase):
             payload_printable=body.decode("ascii"),
             payload_length=len(body),
             stream=1,
+            # A gap marker is only accepted as a real stream gap when
+            # corroborated by explicit/incomplete/length context (B3).
+            payload_truncated=True,
         )
         slice_fact = parse_payload_slice(eve)
         self.assertTrue(slice_fact.truncated)
@@ -345,13 +348,296 @@ class SuricataPayloadFieldTests(unittest.TestCase):
         hit = result.signature_hits[0]
         fields = hit.fields
         self.assertEqual("present", fields["payload.origin"]["state"])
+        # B2: declared_length is kept, but payload.length must not present it.
+        self.assertEqual("not_observed", fields["payload.length"]["state"])
+        self.assertEqual("R_MALFORMED_RECORD", fields["payload.length"]["reason_code"])
+        self.assertEqual(5, fields["payload.declared_length"]["value"])
         self.assertEqual("not_observed", fields["payload.encoding"]["state"])
         self.assertEqual("R_MALFORMED_RECORD", fields["payload.encoding"]["reason_code"])
         self.assertEqual("not_observed", fields["payload.sha256"]["state"])
         self.assertEqual("R_MALFORMED_RECORD", fields["payload.sha256"]["reason_code"])
+        self.assertEqual("not_observed", fields["payload.printable"]["state"])
+        self.assertEqual("R_MALFORMED_RECORD", fields["payload.printable"]["reason_code"])
+        self.assertEqual("not_observed", fields["payload.printable_length"]["state"])
+        self.assertEqual("R_MALFORMED_RECORD", fields["payload.printable_length"]["reason_code"])
         self.assertEqual("not_observed", fields["payload.truncated"]["state"])
         self.assertEqual("R_MALFORMED_RECORD", fields["payload.truncated"]["reason_code"])
         self.assert_schema_valid(hit.to_fact_draft())
+
+    def test_payload_length_only_without_bytes_never_establishes_length_or_complete(self) -> None:
+        eve = alert_eve(payload_length=64, stream=0)
+        result = self.map_one(eve, source="length-only.jsonl")
+        self.assertEqual((), result.parse_failures)
+        hit = result.signature_hits[0]
+        fields = hit.fields
+        # B2: only declared_length survives; observed length and truncation
+        # stay not_observed instead of asserting length=64/truncated=false.
+        self.assertEqual(64, fields["payload.declared_length"]["value"])
+        self.assertEqual("not_observed", fields["payload.length"]["state"])
+        self.assertEqual("R_PAYLOAD_OFF", fields["payload.length"]["reason_code"])
+        self.assertEqual("not_observed", fields["payload.encoding"]["state"])
+        self.assertEqual("R_PAYLOAD_OFF", fields["payload.encoding"]["reason_code"])
+        self.assertEqual("not_observed", fields["payload.sha256"]["state"])
+        self.assertEqual("R_PAYLOAD_OFF", fields["payload.sha256"]["reason_code"])
+        self.assertEqual("not_observed", fields["payload.printable"]["state"])
+        self.assertEqual("R_PAYLOAD_OFF", fields["payload.printable"]["reason_code"])
+        self.assertEqual("not_observed", fields["payload.truncated"]["state"])
+        self.assertEqual("R_PAYLOAD_OFF", fields["payload.truncated"]["reason_code"])
+        self.assert_schema_valid(hit.to_fact_draft())
+
+    def test_frame_metadata_only_without_payload_or_complete_is_incomplete(self) -> None:
+        # Real Suricata 8.0.8 TCP frame shape: type/id/direction/
+        # stream_offset/length with no payload and no complete flag.
+        eve = alert_eve(
+            frame={
+                "type": "tcp",
+                "id": 1,
+                "direction": "to_server",
+                "stream_offset": 4096,
+                "length": 1460,
+            }
+        )
+        slice_fact = parse_payload_slice(eve)
+        self.assertIsNone(slice_fact.length)
+        self.assertEqual(1460, slice_fact.declared_length)
+        self.assertEqual("not_observed", slice_fact.truncated_state)
+        result = self.map_one(eve, source="frame-metadata-only.jsonl")
+        self.assertEqual((), result.parse_failures)
+        hit = result.signature_hits[0]
+        fields = hit.fields
+        self.assertEqual("frame", fields["payload.origin"]["value"])
+        self.assertEqual(4096, fields["payload.offset"]["value"])
+        # B1: frame.length is declared_length, never observed payload.length.
+        self.assertEqual("not_observed", fields["payload.length"]["state"])
+        self.assertEqual(
+            "R_REASSEMBLY_INCOMPLETE", fields["payload.length"]["reason_code"]
+        )
+        self.assertEqual(1460, fields["payload.declared_length"]["value"])
+        self.assertEqual("not_observed", fields["payload.truncated"]["state"])
+        self.assertEqual(
+            "R_REASSEMBLY_INCOMPLETE", fields["payload.truncated"]["reason_code"]
+        )
+        self.assertEqual("not_observed", fields["payload.sha256"]["state"])
+        self.assertEqual(
+            "R_REASSEMBLY_INCOMPLETE", fields["payload.sha256"]["reason_code"]
+        )
+        self.assertEqual("not_observed", fields["payload.printable"]["state"])
+        self.assertEqual(
+            "R_REASSEMBLY_INCOMPLETE", fields["payload.printable"]["reason_code"]
+        )
+        self.assert_schema_valid(hit.to_fact_draft())
+
+    def test_top_level_payload_survives_coexisting_frame_metadata(self) -> None:
+        body = b"top-level-bytes"
+        eve = alert_eve(
+            payload=_b64(body),
+            payload_printable=body.decode("ascii"),
+            stream=0,
+            frame={
+                "type": "tcp",
+                "id": 9,
+                "direction": "to_server",
+                "stream_offset": 4096,
+                "length": 1460,
+            },
+        )
+        result = self.map_one(eve, source="top-plus-frame.jsonl")
+        self.assertEqual((), result.parse_failures)
+        hit = result.signature_hits[0]
+        fields = hit.fields
+        # B1 negative: frame metadata must not shadow top-level payload bytes
+        # or turn frame.length into payload.length/declared_length.
+        self.assertEqual("eve", fields["payload.origin"]["value"])
+        self.assertEqual(len(body), fields["payload.length"]["value"])
+        self.assertEqual("not_observed", fields["payload.declared_length"]["state"])
+        self.assertEqual("R_PAYLOAD_OFF", fields["payload.declared_length"]["reason_code"])
+        self.assertEqual(
+            hashlib.sha256(body).hexdigest(), fields["payload.sha256"]["value"]
+        )
+        self.assertEqual("top-level-bytes", fields["payload.printable"]["value"])
+        self.assertIs(False, fields["payload.truncated"]["value"])
+        self.assert_schema_valid(hit.to_fact_draft())
+
+    def test_literal_gap_marker_in_complete_payload_is_not_a_stream_gap(self) -> None:
+        body = b"docs say [12 bytes missing] here"
+        for stream in (0, 1):
+            with self.subTest(stream=stream):
+                eve = alert_eve(
+                    payload=_b64(body),
+                    payload_printable=body.decode("ascii"),
+                    payload_length=len(body),
+                    stream=stream,
+                )
+                slice_fact = parse_payload_slice(eve)
+                # B3: literal marker text alone cannot assert a real gap.
+                self.assertFalse(slice_fact.truncated)
+                self.assertIsNone(slice_fact.truncation_reason)
+                self.assertIsNone(slice_fact.gap_bytes)
+                hit = self.map_one(eve, source=f"literal-marker-{stream}.jsonl").signature_hits[0]
+                fields = hit.fields
+                self.assertIs(False, fields["payload.truncated"]["value"])
+                self.assertEqual(
+                    hashlib.sha256(body).hexdigest(),
+                    fields["payload.sha256"]["value"],
+                )
+                self.assertEqual(
+                    body.decode("ascii"), fields["payload.printable"]["value"]
+                )
+                self.assert_schema_valid(hit.to_fact_draft())
+
+    def test_all_alerts_emit_canonical_signature_fields(self) -> None:
+        # B4: even an alert with no payload slice carries canonical signature
+        # fields; all_alert_fields is independent of payload presence.
+        no_payload = alert_eve()
+        hit = self.map_one(no_payload, source="no-payload-signature.jsonl").signature_hits[0]
+        self.assertEqual(2000001, hit.fields["signature.rule_id"]["value"])
+        self.assertEqual("ET TEST TLS alert", hit.fields["signature.signature"]["value"])
+
+        missing_signature = alert_eve()
+        missing_signature["alert"].pop("signature")
+        missing_hit = self.map_one(
+            missing_signature, source="missing-eve-signature.jsonl"
+        ).signature_hits[0]
+        self.assertEqual(2000001, missing_hit.fields["signature.rule_id"]["value"])
+        # Must not backfill present from rule-library identity.message.
+        self.assertEqual("not_observed", missing_hit.fields["signature.signature"]["state"])
+        self.assertEqual(
+            "R_ANALYZER_RECORD_MISSING",
+            missing_hit.fields["signature.signature"]["reason_code"],
+        )
+        self.assertNotIn(
+            "ET TEST TLS alert",
+            json.dumps(missing_hit.fields["signature.signature"]),
+        )
+        self.assert_schema_valid(missing_hit.to_fact_draft())
+
+        # Missing EVE signature_id is also not_observed in field projection.
+        fields = self.adapter()._map_fields(
+            no_payload, alert={"signature": "EVE only"}
+        )
+        self.assertEqual("not_observed", fields["signature.rule_id"]["state"])
+        self.assertEqual(
+            "R_ANALYZER_RECORD_MISSING", fields["signature.rule_id"]["reason_code"]
+        )
+        self.assertEqual("EVE only", fields["signature.signature"]["value"])
+
+    def test_nested_capture_evidence_guard_fails_closed(self) -> None:
+        adapter = self.adapter()
+        base = adapter.map_eve(REAL_PAYLOAD_EVE).signature_hits[0].to_fact_draft()
+        for label, mutate in (
+            ("top-evidence", lambda d: d.__setitem__("evidence", {"x": 1})),
+            ("nested-capture", lambda d: d["fields"].__setitem__("nested", {"capture": {}})),
+            ("nested-pcap-suppressed", lambda d: d["raw_ref"].__setitem__("pcap_suppressed", True)),
+            (
+                "list-evidence-ref",
+                lambda d: d["producer"].__setitem__("trace", [{"evidence_ref": "x"}]),
+            ),
+        ):
+            with self.subTest(label=label):
+                mutated = copy.deepcopy(base)
+                mutate(mutated)
+                with self.assertRaises(FieldAuthorityError):
+                    adapter._validate_draft(mutated)
+
+    def test_stream_out_of_domain_values_are_malformed(self) -> None:
+        eve = alert_eve(payload=_b64(b"abc"), payload_length=3, stream=2)
+        slice_fact = parse_payload_slice(eve)
+        self.assertTrue(slice_fact.malformed)
+        self.assertIsNone(slice_fact.stream)
+        hit = self.map_one(eve, source="stream-domain.jsonl").signature_hits[0]
+        fields = hit.fields
+        self.assertEqual("not_observed", fields["payload.stream"]["state"])
+        self.assertEqual("R_MALFORMED_RECORD", fields["payload.stream"]["reason_code"])
+        self.assertEqual("not_observed", fields["payload.encoding"]["state"])
+        self.assertEqual("R_MALFORMED_RECORD", fields["payload.encoding"]["reason_code"])
+
+    def test_empty_printable_and_utf8_printable_length_are_consistent(self) -> None:
+        empty_printable = alert_eve(
+            payload=_b64(b"abc"), payload_printable="", stream=1
+        )
+        hit = self.map_one(empty_printable, source="empty-printable.jsonl").signature_hits[0]
+        fields = hit.fields
+        self.assertEqual("not_observed", fields["payload.printable"]["state"])
+        self.assertEqual("R_MALFORMED_RECORD", fields["payload.printable"]["reason_code"])
+        self.assertEqual("not_observed", fields["payload.printable_length"]["state"])
+        self.assertEqual(
+            "R_MALFORMED_RECORD", fields["payload.printable_length"]["reason_code"]
+        )
+
+        text = "caf\u00e9"
+        body = text.encode("utf-8")
+        utf8 = alert_eve(
+            payload=_b64(body),
+            payload_printable=text,
+            payload_length=len(body),
+            stream=0,
+        )
+        utf8_hit = self.map_one(utf8, source="utf8-printable.jsonl").signature_hits[0]
+        # Canonical printable_length counts UTF-8 bytes (5), not code points (4).
+        self.assertEqual(len(body), utf8_hit.fields["payload.printable_length"]["value"])
+        self.assertEqual(len(body), utf8_hit.fields["payload.length"]["value"])
+
+    def test_large_complete_payload_keeps_hash_and_is_not_truncated(self) -> None:
+        body = b"a" * 5000
+        eve = alert_eve(
+            payload=_b64(body),
+            payload_printable=body.decode("ascii"),
+            payload_length=len(body),
+            stream=0,
+        )
+        hit = self.map_one(eve, source="large-payload.jsonl").signature_hits[0]
+        fields = hit.fields
+        self.assertIs(False, fields["payload.truncated"]["value"])
+        self.assertEqual(len(body), fields["payload.length"]["value"])
+        self.assertEqual(5000, fields["payload.printable_length"]["value"])
+        self.assertEqual(
+            hashlib.sha256(body).hexdigest(), fields["payload.sha256"]["value"]
+        )
+        # Printable scalar is capped by field size limit, separately from
+        # payload truncation; reason is field-size/object-truncated, not
+        # R_REASSEMBLY_INCOMPLETE.
+        self.assertEqual("not_observed", fields["payload.printable"]["state"])
+        self.assertEqual("R_OBJECT_TRUNCATED", fields["payload.printable"]["reason_code"])
+        self.assert_schema_valid(hit.to_fact_draft())
+
+    def test_frozen_v061_boundary_and_in_memory_suricata_overlay(self) -> None:
+        # The frozen v0.6.1 field/reason registries do not carry v0.7
+        # signature.*/payload.* or R_ANALYZER_RECORD_MISSING; like the Z8/DB
+        # overlays the adapter/FrozenRegistry overlay them in memory only.
+        frozen_patterns = {
+            entry["name_pattern"] for entry in self.contract.field_registry["fields"]
+        }
+        self.assertFalse(any("payload" in pattern for pattern in frozen_patterns))
+        self.assertFalse(any("signature" in pattern for pattern in frozen_patterns))
+        frozen_reason_codes = {
+            entry["code"] for entry in self.contract.reason_registry["codes"]
+        }
+        self.assertNotIn("R_ANALYZER_RECORD_MISSING", frozen_reason_codes)
+        overlay = FieldRegistryIndex(
+            self.contract.field_registry, reason_registry=self.contract.reason_registry
+        )
+        self.assertEqual(
+            "present",
+            overlay.make_present("signature.rule_id", 2000001, "suricata")["state"],
+        )
+        self.assertEqual(
+            "not_observed",
+            overlay.make_nonpresent(
+                "signature.signature",
+                "not_observed",
+                "suricata",
+                "R_ANALYZER_RECORD_MISSING",
+            )["state"],
+        )
+        self.assertEqual(
+            "not_observed",
+            overlay.make_nonpresent(
+                "payload.printable",
+                "not_observed",
+                "suricata",
+                "R_OBJECT_TRUNCATED",
+            )["state"],
+        )
 
     # -- canonical EVE protocol field names / unknown enums ----------------
 
@@ -471,6 +757,15 @@ class SuricataPayloadFieldTests(unittest.TestCase):
             with self.subTest(bad_code=bad_code):
                 with self.assertRaises(FieldAuthorityError):
                     index.make_nonpresent("payload.sha256", "not_observed", "suricata", bad_code)
+        # Reason whitelist checks field-state scope (not just code existence).
+        with self.assertRaises(FieldAuthorityError):
+            index.make_nonpresent(
+                "payload.sha256", "not_observed", "suricata", "R_FIELD_STRUCTURALLY_ABSENT"
+            )
+        with self.assertRaises(FieldAuthorityError):
+            index.make_nonpresent(
+                "payload.sha256", "not_observed", "suricata", "R_FIELD_NOT_APPLICABLE"
+            )
 
     def test_normalizer_accepts_suricata_payload_fields_and_reason_codes(self) -> None:
         truncated = alert_eve(
@@ -479,6 +774,7 @@ class SuricataPayloadFieldTests(unittest.TestCase):
             payload_printable="abc[4 bytes missing]def",
             payload_length=17,
             stream=1,
+            payload_truncated=True,
             http={"http_method": "GET", "hostname": "app.example.test", "url": "/"},
         )
         result = self.map_one(truncated, source="normalize-http-payload.jsonl")
