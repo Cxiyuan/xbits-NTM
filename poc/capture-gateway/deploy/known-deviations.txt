@@ -6,10 +6,12 @@ block below, so an endpoint can only be exempted by listing it here.
 
 ## 1. `POST /v1/recordings/{id}/stop` declared in OpenAPI 0.3.5 (resolved)
 
-- **Status**: resolved in contract 0.3.5 (`api/openapi.yaml`, sha256
-  `98fa23c09bd56b093f20adbdc8e929213089e6528ca2261b855be0e1e4142ace`). The
-  operation is now declared and the pending exemption block below is
-  intentionally empty; CI fails if an undeclared route reappears.
+- **Status**: resolved in contract 0.3.5 (at that time sha256
+  `98fa23c09bd56b093f20adbdc8e929213089e6528ca2261b855be0e1e4142ace`), and
+  the operation remains declared in 0.4.0. The pending exemption block below
+  contains only the contract-first v0.4.0 settings operations described in
+  section 6; CI fails if any other undeclared or unexpectedly unimplemented
+  route appears.
 - **Symptom (resolved)**: the endpoint previously answered 200/404 at runtime
   while OpenAPI 0.3.4 (sha256 `4e132e77…`) did not declare it.
 - **Plan and criterion**: contract 0.3.5 declares `POST /v1/recordings/{id}/stop`
@@ -18,6 +20,12 @@ block below, so an endpoint can only be exempted by listing it here.
   version in the same change.
 
 <!-- pending-contract-operations
+GET /v1/settings
+GET /v1/settings/summary
+PUT /v1/settings/platform
+POST /v1/settings/platform/connectivity-test
+PUT /v1/settings/probe-config/{category}
+GET /v1/settings/operations/{operation_id}
 -->
 
 ## 2. Instance lock is not implemented: fanout ids are fixed by profile
@@ -75,11 +83,14 @@ block below, so an endpoint can only be exempted by listing it here.
 
 ## 5. Profile write (TP-IFACE stage 3) is deferred (P2 scope)
 
-- **Status**: the 0.3.5 configuration API is read-only (`GET /v1/config/desired`
+- **Status**: the startup/runtime configuration API is read-only (`GET /v1/config/desired`
   and `GET /v1/config/applied` only). `x-deployment-profiles` and
   `x-acceptance-verdict-policy.deployment_profile` retain the future policy
   (only 16p is selectable; legacy 8p is read-only), but no profile or
-  desired-config mutation endpoint is defined or implemented.
+  desired-config mutation endpoint is defined or implemented. Contract 0.4.0
+  adds a separate MySQL-backed `/v1/settings` API for the declared platform and
+  probe policy categories; it does not turn the runtime snapshot endpoints
+  into mutation APIs and does not expose profile or bootstrap credential writes.
 - **Impact**: the UI shows `requested_profile`/`effective_profile` read-only with
   the legacy 8p marker and offers no profile write action. Startup config
   validation rejects unsupported profiles with `ErrUnsupportedProfile`, not an
@@ -88,3 +99,26 @@ block below, so an endpoint can only be exempted by listing it here.
   specification (endpoint, request body, revision/If-Match semantics, fanout
   reconfiguration and restart behaviour) before implementation. P2 acceptance
   does not include profile write.
+
+## 6. MySQL settings API is declared in 0.4.0 before runtime implementation
+
+- **Status**: contract-first in OpenAPI 0.4.0 (`api/openapi.yaml`, sha256
+  `85abb08e437a137d76535c623550fe217a5ff11947aabd91f55273e0ce6a0096`). The six `/v1/settings`
+  operations are frozen for UI implementation and are also listed in the
+  pending-contract-operations block above so the route/contract gate remains
+  explicit and fail-closed.
+- **Symptom**: the 0.4.0 contract and generated UI types declare the settings
+  snapshot, summary, platform write, connectivity test, probe-config write, and
+  operation poll endpoints, while the current gateway binary does not yet
+  register them.
+- **Impact**: a client built from the frozen contract exists before the
+  gateway handler and MySQL migration land. No existing 0.3.x endpoint changes
+  behaviour.
+- **Temporary mitigation**: the route gate accepts only the exact six pending
+  operations listed in the block and rejects every other declared-but-missing or
+  implemented-but-undeclared route. The same block may not contain stale
+  entries that are both declared and implemented, or absent from both.
+- **Plan and criterion**: the implementation PR registers all six routes, adds
+  the versioned MySQL migrations/store and runtime apply/rollback paths, and
+  removes every settings line from the pending block in the same change. CI
+  must then prove exact OpenAPI/route agreement without an exemption.

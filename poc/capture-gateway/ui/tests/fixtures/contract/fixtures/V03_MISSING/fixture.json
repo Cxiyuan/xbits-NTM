@@ -1,10 +1,10 @@
 {
   "schema_version": 1,
   "case": "V03_MISSING",
-  "artifact_name": "capture-gateway-ui-fixtures-0.3.5-7a5925d020be350344cae5fe20f6ad6fdc61867a",
-  "contract_version": "0.3.5",
-  "openapi_sha256": "98fa23c09bd56b093f20adbdc8e929213089e6528ca2261b855be0e1e4142ace",
-  "head_sha": "7a5925d020be350344cae5fe20f6ad6fdc61867a",
+  "artifact_name": "capture-gateway-ui-fixtures-0.4.0-483757720da21940d87a504a16471292a2fd260d",
+  "contract_version": "0.4.0",
+  "openapi_sha256": "85abb08e437a137d76535c623550fe217a5ff11947aabd91f55273e0ce6a0096",
+  "head_sha": "483757720da21940d87a504a16471292a2fd260d",
   "generator_version": "1.0.0",
   "selection": {
     "header": "X-Fixture-Case",
@@ -80,8 +80,8 @@
       "body": {
         "schema_version": 1,
         "service": {
-          "version": "0.3.5",
-          "commit": "7a5925d020be350344cae5fe20f6ad6fdc61867a",
+          "version": "0.4.0",
+          "commit": "483757720da21940d87a504a16471292a2fd260d",
           "state": "RUNNING",
           "ready": true
         },
@@ -833,8 +833,8 @@
         "schema_version": 1,
         "generated_at": "2026-12-15T00:00:00Z",
         "service": {
-          "version": "0.3.5",
-          "commit": "7a5925d020be350344cae5fe20f6ad6fdc61867a",
+          "version": "0.4.0",
+          "commit": "483757720da21940d87a504a16471292a2fd260d",
           "state": "RUNNING",
           "ready": true
         },
@@ -935,7 +935,10 @@
         "principal": {
           "id": "operator-1",
           "display_name": "Fixture Operator",
-          "role": "operator"
+          "role": "operator",
+          "permissions": [
+            "settings:read"
+          ]
         },
         "idle_expires_at": "2026-12-15T00:30:00Z",
         "absolute_expires_at": "2026-12-15T08:00:00Z"
@@ -952,7 +955,10 @@
         "principal": {
           "id": "operator-1",
           "display_name": "Fixture Operator",
-          "role": "operator"
+          "role": "operator",
+          "permissions": [
+            "settings:read"
+          ]
         },
         "idle_expires_at": "2026-12-15T00:30:00Z",
         "absolute_expires_at": "2026-12-15T08:00:00Z"

@@ -12,7 +12,8 @@ import (
 func TestDatagramListenerExactUIDAndFrame(t *testing.T) {
 	dir := t.TempDir()
 	socketPath := filepath.Join(dir, "datagram.sock")
-	listener, err := ListenDatagram(socketPath, 0o660)
+	group := testCurrentGroup(t)
+	listener, err := ListenDatagram(socketPath, 0o660, group)
 	if err != nil {
 		t.Fatal(err)
 	}
