@@ -599,9 +599,7 @@ func TestReleaseFixtureStillWorks(t *testing.T) {
 	// seq 101 apply tuple, seq 102 apply group, seq 103 release tuple id.
 	for _, name := range []string{"suppress-rule-tuple.json", "suppress-rule-group.json", "release.json"} {
 		raw := readBytes(t, filepath.Join(dir, name))
-		if name == "release.json" {
-			// release.json fixture has seq 103; after applying 101/102 it is valid.
-		}
+		// release.json fixture has seq 103; after applying 101/102 it is valid.
 		ack := table.ProcessCommand(raw, ProcessOptions{Now: testNow(), MonoNow: 0})
 		if ack.Disposition == "rejected" {
 			t.Fatalf("%s rejected: %+v", name, ack)

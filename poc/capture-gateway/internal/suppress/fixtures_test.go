@@ -22,18 +22,6 @@ func fixtureDir(t *testing.T) string {
 	return dir
 }
 
-func reviewDir(t *testing.T) string {
-	t.Helper()
-	dir := os.Getenv("XBITS_REVIEW_PACKAGE")
-	if dir == "" {
-		dir = "/root/xbits-NTM/local-docs/research/item105-v0.7-dataplane-batch1-review"
-	}
-	if _, err := os.Stat(filepath.Join(dir, "fixtures", "negative", "manifest.json")); err != nil {
-		t.Skipf("review package not available at %s: %v", dir, err)
-	}
-	return dir
-}
-
 func readJSON[T any](t *testing.T, path string) T {
 	t.Helper()
 	data, err := os.ReadFile(path)

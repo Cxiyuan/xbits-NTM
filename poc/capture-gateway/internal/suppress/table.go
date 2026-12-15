@@ -494,8 +494,6 @@ func makeSecurityOutcome(code, failureClass string) Outcome {
 	}
 }
 
-func validationOutcome() Outcome { return makeBusinessOutcome("SUP_MALFORMED_FRAME") }
-
 // ApplyBusinessRejection is retained as a test/classification helper.
 func (t *Table) ApplyBusinessRejection(event string) Outcome {
 	outcome, ok := BusinessOutcome(event)
@@ -895,64 +893,8 @@ func SecurityOutcomeMust(event string) Outcome {
 	return outcome
 }
 
-func (t *Table) rejectedAckLocked(requestID string, epoch, seq int64, outcome Outcome, reason string, now time.Time) Ack {
-	if requestID == "" {
-		requestID = "00000000-0000-4000-8000-000000000000"
-	}
-	if epoch < 1 {
-		epoch = 1
-	}
-	if seq < 1 {
-		seq = 1
-	}
-	reasonCopy := reason
-	return Ack{
-		Schema:          SchemaAckV1,
-		RequestID:       requestID,
-		Disposition:     "rejected",
-		OutcomeCode:     outcome.OutcomeCode,
-		Epoch:           epoch,
-		Seq:             seq,
-		ActiveEntries:   t.activeCountLocked(),
-		AppliedAt:       formatAppliedAt(now),
-		AuditReceipt:    "",
-		RejectionReason: &reasonCopy,
-		FailOpenCleared: outcome.Category == CategorySecurityFailure,
-	}
-}
-
 func formatAppliedAt(value time.Time) string {
 	return value.UTC().Format("2006-01-02T15:04:05Z")
-}
-
-// validateTimeWindowLocked retained for compatibility; ProcessCommand inlines
-// the r3 time-window ordering.
-func (t *Table) validateTimeWindowLocked(cmd *Command, opts ProcessOptions) (Outcome, bool) {
-	issued, err := time.Parse("2006-01-02T15:04:05Z", cmd.IssuedAt)
-	if err != nil {
-		return makeBusinessOutcome("SUP_TIME_PARSE_INVALID"), false
-	}
-	notBefore, err := time.Parse("2006-01-02T15:04:05Z", cmd.NotBefore)
-	if err != nil {
-		return makeBusinessOutcome("SUP_TIME_PARSE_INVALID"), false
-	}
-	expires, err := time.Parse("2006-01-02T15:04:05Z", cmd.ExpiresAt)
-	if err != nil {
-		return makeBusinessOutcome("SUP_TIME_PARSE_INVALID"), false
-	}
-	if expires.Sub(notBefore) != time.Duration(cmd.TTLSeconds)*time.Second {
-		return makeBusinessOutcome("SUP_TTL_WINDOW_MISMATCH"), false
-	}
-	if issued.After(notBefore) {
-		return makeBusinessOutcome("SUP_TIME_ORDER_INVALID"), false
-	}
-	if notBefore.Sub(opts.Now) > opts.ClockSkew {
-		return makeBusinessOutcome("SUP_NOT_YET_VALID"), false
-	}
-	if !opts.Now.Before(expires) {
-		return makeBusinessOutcome("SUP_EXPIRED"), false
-	}
-	return Outcome{}, true
 }
 
 func (t *Table) prepareSuppressLocked(cmd *Command, opts ProcessOptions) ([]*Entry, Outcome, bool) {

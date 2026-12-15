@@ -33,10 +33,7 @@ func (b KeyBinding) matches(cert *x509.Certificate) bool {
 	}
 	if b.ClientCertSHA256 != "" {
 		sum := sha256.Sum256(cert.Raw)
-		if !strings.EqualFold(hex.EncodeToString(sum[:]), strings.TrimSpace(b.ClientCertSHA256)) {
-			return false
-		}
-		return true
+		return strings.EqualFold(hex.EncodeToString(sum[:]), strings.TrimSpace(b.ClientCertSHA256))
 	}
 	if b.ClientSubject != "" {
 		return cert.Subject.CommonName == b.ClientSubject

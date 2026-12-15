@@ -150,7 +150,7 @@ func writeJSONString(builder *strings.Builder, value string) error {
 			builder.WriteString(`\r`)
 		default:
 			if r < 0x20 {
-				builder.WriteString(fmt.Sprintf(`\u%04x`, r))
+				_, _ = fmt.Fprintf(builder, `\u%04x`, r)
 			} else {
 				builder.WriteRune(r)
 			}

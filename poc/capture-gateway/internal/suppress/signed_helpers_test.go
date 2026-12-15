@@ -129,17 +129,6 @@ func syntheticResumeAll(t *testing.T, signer *testSigner, requestID string, epoc
 	return signSyntheticCommand(t, signer, object)
 }
 
-func syntheticRelease(t *testing.T, signer *testSigner, requestID string, epoch, seq int64, ids ...string) []byte {
-	t.Helper()
-	object := syntheticCommandObject(signer, OpRelease, requestID, epoch, seq)
-	values := make([]any, 0, len(ids))
-	for _, id := range ids {
-		values = append(values, id)
-	}
-	object["suppression_ids"] = values
-	return signSyntheticCommand(t, signer, object)
-}
-
 func newSignedTable(t *testing.T, dir string, signer *testSigner, maxEntries int, epoch, lastSeq int64, ruleset *Ruleset) *Table {
 	t.Helper()
 	if ruleset == nil {

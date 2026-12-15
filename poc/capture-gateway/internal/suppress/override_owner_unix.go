@@ -7,8 +7,6 @@ import (
 	"syscall"
 )
 
-type syscallStat = syscall.Stat_t
-
 func overrideOwnerAllowed(path string) bool {
 	info, err := os.Lstat(path)
 	if err != nil {

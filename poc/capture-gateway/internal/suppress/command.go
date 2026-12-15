@@ -214,30 +214,6 @@ func (e *SchemaError) Error() string {
 	return fmt.Sprintf("schema violation at %s: %s", e.Path, e.Detail)
 }
 
-func (e *SchemaError) outcome() Outcome {
-	code := e.OutcomeCode
-	if code == "" {
-		code = "SUP_VALIDATION_REJECTED"
-	}
-	counter := e.Counter
-	if counter == "" {
-		counter = "validation_rejected_total"
-	}
-	status := e.HTTPStatus
-	if status == 0 {
-		status = 400
-	}
-	return Outcome{
-		Category:                CategoryBusinessRejection,
-		TableState:              "unchanged",
-		ExistingActivePreserved: true,
-		AuditEvent:              "rejected",
-		OutcomeCode:             code,
-		Counter:                 counter,
-		HTTPStatus:              status,
-	}
-}
-
 var (
 	uuidPattern          = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
 	sha256Pattern        = regexp.MustCompile(`^[a-f0-9]{64}$`)

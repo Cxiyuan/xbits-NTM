@@ -35,14 +35,6 @@ type testTLSMaterial struct {
 	clientAPrint string
 }
 
-func writePEMFile(t *testing.T, path, kind string, der []byte) {
-	t.Helper()
-	data := pem.EncodeToMemory(&pem.Block{Type: kind, Bytes: der})
-	if err := os.WriteFile(path, data, 0o600); err != nil {
-		t.Fatalf("write %s: %v", path, err)
-	}
-}
-
 func newTestTLSMaterial(t *testing.T) testTLSMaterial {
 	t.Helper()
 	dir := t.TempDir()
@@ -454,10 +446,7 @@ func TestSuppressionServerFailedMTLSHandshakeClearsTableFailOpenAndRecovers(t *t
 		t.Fatal("connection without client certificate unexpectedly succeeded")
 	}
 	deadline := time.Now().Add(2 * time.Second)
-	for {
-		if table.StatusSnapshot().ActiveEntries == 0 {
-			break
-		}
+	for table.StatusSnapshot().ActiveEntries != 0 {
 		if time.Now().After(deadline) {
 			t.Fatalf("failed mTLS handshake did not fail open: %+v", table.StatusSnapshot())
 		}
