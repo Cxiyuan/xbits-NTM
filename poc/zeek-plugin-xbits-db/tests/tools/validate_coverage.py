@@ -2051,6 +2051,26 @@ def validate_observation_record(record: Mapping[str, Any], fields_by_name: Mappi
             findings.append(Finding("health_reason_codes_incomplete", f"health_reason_codes missing emitted reasons {sorted(missing_health)}", field="health_reason_codes"))
     return findings
 
+def _has_verified_evidence(entry: Mapping[str, Any]) -> bool:
+    for key in (
+        "witness",
+        "witnesses",
+        "evidence",
+        "evidence_ref",
+        "evidence_path",
+        "verified_evidence",
+        "verified_witness",
+        "source_anchor",
+        "provenance",
+    ):
+        value = entry.get(key)
+        if isinstance(value, str) and value.strip():
+            return True
+        if isinstance(value, (list, dict)) and value:
+            return True
+    return False
+
+
 def validate_coverage_map(
     overlay_fields: Mapping[str, Mapping[str, Any]],
     coverage_payload: Any,
@@ -2104,6 +2124,18 @@ def validate_coverage_map(
                 findings.append(Finding("planned_marked_verified", "planned flag conflicts with verified state", path=path, field=name))
         if entry.get("planned") is True and verified_flag:
             findings.append(Finding("planned_marked_verified", "planned flag cannot be verified", path=path, field=name))
+        is_verified = verified_flag or (
+            isinstance(state, str) and state.strip().lower() in VERIFIED_STRINGS
+        )
+        if is_verified and not _has_verified_evidence(entry):
+            findings.append(
+                Finding(
+                    "verified_without_evidence",
+                    "coverage item marked verified must carry witness/evidence reference",
+                    path=path,
+                    field=name,
+                )
+            )
     # Recursively reject nested db.encrypted keys/values and planned+verified
     # anywhere in the coverage payload, independent of validate_artifacts.
     for hit in _find_db_encrypted_paths(coverage_payload):
@@ -2150,11 +2182,39 @@ def validate_overlay_file(
         entries = protocols.get(proto, [])
         per_protocol_entries[proto] = entries
         must_names = declaration.get("protocol_must_fields", {}).get(proto)
-        must_count: int
+        must_entries = [
+            str(e.get("canonical_name", ""))
+            for e in entries
+            if e.get("overlay_severity") == "must" or e.get("severity") == "must"
+        ]
+        must_count = len(must_entries)
         if isinstance(must_names, list):
-            must_count = len(must_names)
-        else:
-            must_count = sum(1 for e in entries if e.get("overlay_severity") == "must" or e.get("severity") == "must")
+            declared_must = [str(x) for x in must_names]
+            canonical_names = [str(e.get("canonical_name", "")) for e in entries]
+            if len(declared_must) != len(set(declared_must)):
+                findings.append(
+                    Finding(
+                        "overlay_must_fields_mismatch",
+                        f"{proto} overlay_must_fields contains duplicate entries",
+                        path=str(path),
+                    )
+                )
+            unknown_must = set(declared_must) - set(canonical_names)
+            non_must_declared = set(declared_must) - set(must_entries)
+            undeclared_must = set(must_entries) - set(declared_must)
+            if unknown_must or non_must_declared or undeclared_must:
+                findings.append(
+                    Finding(
+                        "overlay_must_fields_mismatch",
+                        (
+                            f"{proto} overlay_must_fields must exactly match fields with "
+                            f"overlay_severity=must; unknown={sorted(unknown_must)}, "
+                                                       f"declared_non_must={sorted(non_must_declared)}, "
+                            f"undeclared_must={sorted(undeclared_must)}"
+                        ),
+                        path=str(path),
+                    )
+                )
         computed["protocols"][proto] = {
             "fields": len(entries),
             "must": must_count,

@@ -18,7 +18,6 @@ from lib.artifacts import (  # noqa: E402
     REPO_ROOT,
     TOOLS_DIR,
     V0_3_4_JSON_SHA256,
-    V0_3_4_MD_PATH,
     V0_3_4_MD_SHA256,
     field_index,
     find_overlay_path,
@@ -432,10 +431,15 @@ class CoverageValidatorTests(unittest.TestCase):
                 V0_3_4_JSON_SHA256,
                 hashlib.sha256(path.read_bytes()).hexdigest(),
             )
-            if V0_3_4_MD_PATH.is_file():
+            md_candidate = path.with_name("db-five-protocol-fields-overlay-v0.3.4.md")
+            try:
+                md_exists = md_candidate.is_file()
+            except OSError:
+                md_exists = False
+            if md_exists:
                 self.assertEqual(
                     V0_3_4_MD_SHA256,
-                    hashlib.sha256(V0_3_4_MD_PATH.read_bytes()).hexdigest(),
+                    hashlib.sha256(md_candidate.read_bytes()).hexdigest(),
                 )
         report = validate_coverage.validate_overlay_file(path, strict_structured=False)
         self.assertEqual("pass", report["status"], report["findings"])
@@ -791,6 +795,32 @@ class CoverageValidatorTests(unittest.TestCase):
             path="coverage.json",
         )
         self.assertIn("planned_marked_verified", {f["kind"] for f in planned})
+        verified_no_evidence = validate_coverage.validate_coverage_map(
+            index,
+            {"fields": [
+                {"canonical_name": names[0], "delivery_state": "verified"}
+            ] + [{"canonical_name": name, "delivery_state": "planned"} for name in names[1:]]},
+            path="coverage.json",
+        )
+        self.assertIn(
+            "verified_without_evidence",
+            {f["kind"] for f in verified_no_evidence},
+        )
+        verified_with_evidence = validate_coverage.validate_coverage_map(
+            index,
+            {"fields": [
+                {
+                    "canonical_name": names[0],
+                    "delivery_state": "verified",
+                    "witness": "restricted-pcap:case-1",
+                }
+            ] + [{"canonical_name": name, "delivery_state": "planned"} for name in names[1:]]},
+            path="coverage.json",
+        )
+        self.assertNotIn(
+            "verified_without_evidence",
+            {f["kind"] for f in verified_with_evidence},
+        )
         nested_encrypted = validate_coverage.validate_coverage_map(
             index,
             {"fields": [{"canonical_name": name, "delivery_state": "planned", "note": "db.encrypted"} for name in names]},
@@ -850,6 +880,17 @@ class CoverageValidatorTests(unittest.TestCase):
             write_json(path, enum_bad)
             enum_report = validate_coverage.validate_overlay_file(path, strict_structured=True)
             self.assertIn("enum_missing", {f["kind"] for f in enum_report["findings"]})
+            # All-should field severities with a non-empty overlay_must_fields list rejected.
+            must_bad = synthetic_overlay()
+            for entry in must_bad["protocols"]["postgresql"]["fields"]:
+                entry["overlay_severity"] = "should"
+                entry["severity"] = "should"
+            write_json(path, must_bad)
+            must_report = validate_coverage.validate_overlay_file(path)
+            self.assertIn(
+                "overlay_must_fields_mismatch",
+                {f["kind"] for f in must_report["findings"]},
+            )
             # Duplicate output_location rejected.
             dup = synthetic_overlay()
             dup["protocols"]["postgresql"]["fields"][0]["output_location"] = "/fields/dup"
@@ -1378,6 +1419,51 @@ class CoverageValidatorTests(unittest.TestCase):
             forged_kinds = {f["kind"] for f in forged["findings"]}
             self.assertIn("schema_invalid_structure", forged_kinds)
             self.assertIn("algorithm_vectors_missing", forged_kinds)
+            half_forged_schema = root / "half_forged_schema.json"
+            write_json(
+                half_forged_schema,
+                {
+                    "$schema": "https://json-schema.org/draft/2020-12/schema",
+                    "type": "object",
+                    "properties": {
+                        "schema": {"type": "string"},
+                        "protocol": {"type": "string"},
+                        "record_kind": {"type": "string"},
+                        "fields": {
+                            "type": "object",
+                            "properties": {
+                                "state": {"type": "string"},
+                                "value": {},
+                                "reason_code": {"type": "string"},
+                                "sql_template": {},
+                                "sql_sha256": {},
+                                "rpc_proc_name": {},
+                                "rpc_proc_name_sha256": {},
+                                "resultset_index": {},
+                            },
+                        },
+                        "db_session": {
+                            "type": "object",
+                            "properties": {"session_key": {"type": "string"}},
+                        },
+                    },
+                },
+            )
+            half = validate_coverage.validate_artifacts(
+                overlay=None,
+                coverage=None,
+                schema_path=half_forged_schema,
+                algorithms_path=fake_algorithms,
+                baseline=None,
+                strict_structured=False,
+                expected_totals=None,
+            )
+            half_kinds = {f["kind"] for f in half["findings"]}
+            self.assertIn("schema_contract_token_missing", half_kinds)
+            self.assertIn("schema_protocol_enum_missing", half_kinds)
+            self.assertIn("schema_field_state_enum_missing", half_kinds)
+            self.assertIn("schema_reason_codes_missing", half_kinds)
+            self.assertIn("schema_session_required_missing", half_kinds)
             valid_schema = root / "valid_schema.json"
             write_json(valid_schema, synthetic_schema())
             valid_algorithms = root / "valid_algorithms.json"
