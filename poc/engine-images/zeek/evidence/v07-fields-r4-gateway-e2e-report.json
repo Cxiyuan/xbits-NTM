@@ -1,0 +1,724 @@
+{
+  "run_id": "e2e-1797391724",
+  "gateway_binary": "/tmp/gateway-art-r2-final/xbits-kafka-connector-gateway",
+  "checks": [
+    {
+      "name": "gateway_negative_socket_outside_socket_dir",
+      "pass": true,
+      "detail": "2026/12/16 11:28:45 ERROR xbits-kafka-connector-gateway exited error=\"binding zeek-meta socket_path /tmp/outside.sock is outside socket_dir /run/xbits/sockets\""
+    },
+    {
+      "name": "gateway_config_valid",
+      "pass": true,
+      "detail": "2026/12/16 11:28:45 INFO configuration valid bindings=4"
+    },
+    {
+      "name": "gateway_ready_files",
+      "pass": true,
+      "detail": "[PosixPath('/run/xbits/ready/ndpi-01-hint.ready'), PosixPath('/run/xbits/ready/zeek-01-raw.ready'), PosixPath('/run/xbits/ready/zeek-01-weird.ready'), PosixPath('/run/xbits/ready/zeek-01-meta.ready')]"
+    },
+    {
+      "name": "socket_mode_0660_zeek-01-meta.sock",
+      "pass": true,
+      "detail": "0o660"
+    },
+    {
+      "name": "socket_group_zeek-01-meta.sock",
+      "pass": true,
+      "detail": "group=xbits-io-zeek want=xbits-io-zeek"
+    },
+    {
+      "name": "socket_mode_0660_zeek-01-weird.sock",
+      "pass": true,
+      "detail": "0o660"
+    },
+    {
+      "name": "socket_group_zeek-01-weird.sock",
+      "pass": true,
+      "detail": "group=xbits-io-zeek want=xbits-io-zeek"
+    },
+    {
+      "name": "socket_mode_0660_zeek-01-raw.sock",
+      "pass": true,
+      "detail": "0o660"
+    },
+    {
+      "name": "socket_group_zeek-01-raw.sock",
+      "pass": true,
+      "detail": "group=xbits-io-zeek want=xbits-io-zeek"
+    },
+    {
+      "name": "socket_mode_0660_ndpi-01-hint.sock",
+      "pass": true,
+      "detail": "0o660"
+    },
+    {
+      "name": "socket_group_ndpi-01-hint.sock",
+      "pass": true,
+      "detail": "group=xbits-io-ndpi want=xbits-io-ndpi"
+    },
+    {
+      "name": "socket_directory_mode_0755",
+      "pass": true,
+      "detail": "0o755"
+    },
+    {
+      "name": "socket_wrong_uid_rejected_no_seq",
+      "pass": true,
+      "detail": "rc=0 out='CONNECTED' seq 0->0"
+    },
+    {
+      "name": "socket_nonroot_wrong_group_denied",
+      "pass": true,
+      "detail": "rc=42 out='CONNECT_ERROR PermissionError [Errno 13] Permission denied'"
+    },
+    {
+      "name": "socket_ndpi_nonroot_wrong_group_denied",
+      "pass": true,
+      "detail": "rc=42 out='CONNECT_ERROR PermissionError [Errno 13] Permission denied'"
+    },
+    {
+      "name": "zeek_http_e2e_run_meta",
+      "pass": true,
+      "detail": "NO_LOCAL_LOGS\n1797301000.402000 error: error in decoding string !!!not-base64!!!\n"
+    },
+    {
+      "name": "zeek_http_e2e_run_weird",
+      "pass": true,
+      "detail": "NO_LOCAL_LOGS\n1797301000.402000 error: error in decoding string !!!not-base64!!!\n"
+    },
+    {
+      "name": "zeek_http_e2e_run_raw",
+      "pass": true,
+      "detail": "NO_LOCAL_LOGS\n1797301000.402000 error: error in decoding string !!!not-base64!!!\n"
+    },
+    {
+      "name": "gateway_admitted_meta_weird",
+      "pass": true,
+      "detail": "count=22"
+    },
+    {
+      "name": "gateway_admitted_raw",
+      "pass": true,
+      "detail": "count=17 expected=17"
+    },
+    {
+      "name": "raw_request_block_byte_fidelity",
+      "pass": true,
+      "detail": "request bytes present; lens=[285, 90, 1557, 44, 101, 58, 92, 57, 92, 61, 86, 52, 85, 37, 27, 74, 27]"
+    },
+    {
+      "name": "raw_response_block_byte_fidelity",
+      "pass": true,
+      "detail": "response bytes present; lens=[285, 90, 1557, 44, 101, 58, 92, 57, 92, 61, 86, 52, 85, 37, 27, 74, 27]"
+    },
+    {
+      "name": "raw_folded_continuation_preserved",
+      "pass": true,
+      "detail": "folded CRLF/tab exact"
+    },
+    {
+      "name": "raw_credentials_present_only_in_raw",
+      "pass": true,
+      "detail": "raw carries request and response credentials"
+    },
+    {
+      "name": "raw_no_non_http_block",
+      "pass": true,
+      "detail": "non-HTTP TCP not emitted as raw"
+    },
+    {
+      "name": "raw_long_header_block_exact",
+      "pass": true,
+      "detail": "long header bytes exact"
+    },
+    {
+      "name": "structured_http_records",
+      "pass": true,
+      "detail": "count=8 expected=8"
+    },
+    {
+      "name": "structured_record_present_acct",
+      "pass": true,
+      "detail": "uri=/acct"
+    },
+    {
+      "name": "structured_line_range_acct",
+      "pass": true,
+      "detail": "got=[1, 17] want=[1, 17]"
+    },
+    {
+      "name": "structured_contains_credentials_acct",
+      "pass": true,
+      "detail": "got=True want=True"
+    },
+    {
+      "name": "structured_session_id_null_acct",
+      "pass": true,
+      "detail": "{\"scheme\": \"Basic\", \"username\": \"user\", \"realm\": null, \"session_id\": null, \"cookie_names\": [\"session\", \"sid\"]}"
+    },
+    {
+      "name": "structured_credential_headers_omitted_acct",
+      "pass": true,
+      "detail": "[]"
+    },
+    {
+      "name": "structured_record_present_long",
+      "pass": true,
+      "detail": "uri=/long"
+    },
+    {
+      "name": "structured_line_range_long",
+      "pass": true,
+      "detail": "got=[1, 7] want=[1, 7]"
+    },
+    {
+      "name": "structured_contains_credentials_long",
+      "pass": true,
+      "detail": "got=False want=False"
+    },
+    {
+      "name": "structured_session_id_null_long",
+      "pass": true,
+      "detail": "{\"scheme\": null, \"username\": null, \"realm\": null, \"session_id\": null, \"cookie_names\": []}"
+    },
+    {
+      "name": "structured_credential_headers_omitted_long",
+      "pass": true,
+      "detail": "[]"
+    },
+    {
+      "name": "structured_record_present_nocolon",
+      "pass": true,
+      "detail": "uri=/nocolon"
+    },
+    {
+      "name": "structured_line_range_nocolon",
+      "pass": true,
+      "detail": "got=[1, 8] want=[1, 8]"
+    },
+    {
+      "name": "structured_contains_credentials_nocolon",
+      "pass": true,
+      "detail": "got=True want=True"
+    },
+    {
+      "name": "structured_session_id_null_nocolon",
+      "pass": true,
+      "detail": "{\"scheme\": \"Basic\", \"username\": null, \"realm\": null, \"session_id\": null, \"cookie_names\": []}"
+    },
+    {
+      "name": "structured_credential_headers_omitted_nocolon",
+      "pass": true,
+      "detail": "[]"
+    },
+    {
+      "name": "structured_record_present_bearer",
+      "pass": true,
+      "detail": "uri=/bearer"
+    },
+    {
+      "name": "structured_line_range_bearer",
+      "pass": true,
+      "detail": "got=[1, 8] want=[1, 8]"
+    },
+    {
+      "name": "structured_contains_credentials_bearer",
+      "pass": true,
+      "detail": "got=True want=True"
+    },
+    {
+      "name": "structured_session_id_null_bearer",
+      "pass": true,
+      "detail": "{\"scheme\": \"Bearer\", \"username\": null, \"realm\": null, \"session_id\": null, \"cookie_names\": []}"
+    },
+    {
+      "name": "structured_credential_headers_omitted_bearer",
+      "pass": true,
+      "detail": "[]"
+    },
+    {
+      "name": "structured_record_present_invalidb64",
+      "pass": true,
+      "detail": "uri=/invalidb64"
+    },
+    {
+      "name": "structured_line_range_invalidb64",
+      "pass": true,
+      "detail": "got=[1, 8] want=[1, 8]"
+    },
+    {
+      "name": "structured_contains_credentials_invalidb64",
+      "pass": true,
+      "detail": "got=True want=True"
+    },
+    {
+      "name": "structured_session_id_null_invalidb64",
+      "pass": true,
+      "detail": "{\"scheme\": \"Basic\", \"username\": null, \"realm\": null, \"session_id\": null, \"cookie_names\": []}"
+    },
+    {
+      "name": "structured_credential_headers_omitted_invalidb64",
+      "pass": true,
+      "detail": "[]"
+    },
+    {
+      "name": "structured_record_present_continue",
+      "pass": true,
+      "detail": "uri=/continue"
+    },
+    {
+      "name": "structured_line_range_continue",
+      "pass": true,
+      "detail": "got=[1, 12] want=[1, 12]"
+    },
+    {
+      "name": "structured_contains_credentials_continue",
+      "pass": true,
+      "detail": "got=True want=True"
+    },
+    {
+      "name": "structured_session_id_null_continue",
+      "pass": true,
+      "detail": "{\"scheme\": \"Basic\", \"username\": \"user\", \"realm\": null, \"session_id\": null, \"cookie_names\": []}"
+    },
+    {
+      "name": "structured_credential_headers_omitted_continue",
+      "pass": true,
+      "detail": "[]"
+    },
+    {
+      "name": "structured_record_present_empty",
+      "pass": true,
+      "detail": "uri=/empty"
+    },
+    {
+      "name": "structured_line_range_empty",
+      "pass": true,
+      "detail": "got=[1, 5] want=[1, 5]"
+    },
+    {
+      "name": "structured_contains_credentials_empty",
+      "pass": true,
+      "detail": "got=False want=False"
+    },
+    {
+      "name": "structured_session_id_null_empty",
+      "pass": true,
+      "detail": "{\"scheme\": null, \"username\": null, \"realm\": null, \"session_id\": null, \"cookie_names\": []}"
+    },
+    {
+      "name": "structured_credential_headers_omitted_empty",
+      "pass": true,
+      "detail": "[]"
+    },
+    {
+      "name": "structured_record_present_querytoken",
+      "pass": true,
+      "detail": "uri=/querytoken"
+    },
+    {
+      "name": "structured_line_range_querytoken",
+      "pass": true,
+      "detail": "got=[1, 5] want=[1, 5]"
+    },
+    {
+      "name": "structured_contains_credentials_querytoken",
+      "pass": true,
+      "detail": "got=True want=True"
+    },
+    {
+      "name": "structured_session_id_null_querytoken",
+      "pass": true,
+      "detail": "{\"scheme\": null, \"username\": null, \"realm\": null, \"session_id\": null, \"cookie_names\": []}"
+    },
+    {
+      "name": "structured_credential_headers_omitted_querytoken",
+      "pass": true,
+      "detail": "[]"
+    },
+    {
+      "name": "structured_contains_credentials_empty_false",
+      "pass": true,
+      "detail": "{\"ref_id\": \"raw-http-CQimno1VebzYWes4V7-1\", \"state\": \"present\", \"line_range\": [1, 5], \"contains_credentials\": false, \"sensitivity\": \"restricted_raw\"}"
+    },
+    {
+      "name": "structured_contains_credentials_header_true",
+      "pass": true,
+      "detail": "Authorization/Cookie/X-Api-Key filled transactions report contains_credentials=true"
+    },
+    {
+      "name": "structured_contains_credentials_noncredential_false",
+      "pass": true,
+      "detail": "{\"ref_id\": \"raw-http-C7voBSxlKK73C93K7-1\", \"state\": \"present\", \"line_range\": [1, 7], \"contains_credentials\": false, \"sensitivity\": \"restricted_raw\"}"
+    },
+    {
+      "name": "structured_contains_credentials_content_true",
+      "pass": true,
+      "detail": "{\"ts\": 1797301000.702, \"uid\": \"CDIqK93Ue0eh7DRiJg\", \"id.orig_h\": \"10.20.0.15\", \"id.orig_p\": 50010, \"id.resp_h\": \"10.20.0.16\", \"id.resp_p\": 80, \"method\": \"GET\", \"host\": \"q.test\", \"uri\": \"/querytoken\", \"status_code\": 204, \"http\": {\"version\": \"1.1\", \"trans_depth\": 1, \"uri_path\": \"/querytoken\", \"status_msg\": \"No Content\", \"request_body_len\": 0, \"response_body_len\": 0, \"request_header_names\": [\"Host\"], \"auth_present\": false, \"request_headers\": [{\"name\": \"Host\", \"value\": \"q.test\", \"truncated\": false, \"truncation_reason\": null}], \"response_headers\": [], \"auth\": {\"scheme\": null, \"username\": null, \"realm\": null, \"session_id\": null, \"cookie_names\": []}, \"raw_ref\": {\"ref_id\": \"raw-http-CDIqK93Ue0eh7DRiJg-1\", \"state\": \"present\", \"line_range\": [1, 5], \"contains_credentials\": true, \"sensitivity\": \"restricted_raw\"}}}"
+    },
+    {
+      "name": "structured_query_token_stripped",
+      "pass": true,
+      "detail": "/acct"
+    },
+    {
+      "name": "structured_original_header_case",
+      "pass": true,
+      "detail": "['Host', 'X-Fold', 'X-Trace', 'X-Trace']"
+    },
+    {
+      "name": "structured_duplicate_headers_preserved",
+      "pass": true,
+      "detail": "duplicate X-Trace retained"
+    },
+    {
+      "name": "structured_auth_metadata",
+      "pass": true,
+      "detail": "{\"scheme\": \"Basic\", \"username\": \"user\", \"realm\": null, \"session_id\": null, \"cookie_names\": [\"session\", \"sid\"]}"
+    },
+    {
+      "name": "structured_basic_nocolon_username_null",
+      "pass": true,
+      "detail": "{\"scheme\": \"Basic\", \"username\": null, \"realm\": null, \"session_id\": null, \"cookie_names\": []}"
+    },
+    {
+      "name": "structured_basic_invalid_b64_username_null",
+      "pass": true,
+      "detail": "{\"scheme\": \"Basic\", \"username\": null, \"realm\": null, \"session_id\": null, \"cookie_names\": []}"
+    },
+    {
+      "name": "structured_bearer_username_null",
+      "pass": true,
+      "detail": "{\"scheme\": \"Bearer\", \"username\": null, \"realm\": null, \"session_id\": null, \"cookie_names\": []}"
+    },
+    {
+      "name": "structured_1xx_headers_isolated",
+      "pass": true,
+      "detail": "[{\"name\": \"Content-Type\", \"value\": \"text/plain\", \"truncated\": false, \"truncation_reason\": null}, {\"name\": \"X-Resp-ID\", \"value\": \"continue\", \"truncated\": false, \"truncation_reason\": null}, {\"name\": \"Content-Length\", \"value\": \"0\", \"truncated\": false, \"truncation_reason\": null}]"
+    },
+    {
+      "name": "structured_raw_ref_present_shape",
+      "pass": true,
+      "detail": "{\"ref_id\": \"raw-http-CxRC5n1emIQ9N4S9L7-1\", \"state\": \"present\", \"line_range\": [1, 17], \"contains_credentials\": true, \"sensitivity\": \"restricted_raw\"}"
+    },
+    {
+      "name": "structured_per_header_truncation",
+      "pass": true,
+      "detail": "{\"name\": \"X-Long\", \"value\": \"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+    },
+    {
+      "name": "structured_no_credential_review-api-key",
+      "pass": true,
+      "detail": "absent from meta/weird envelopes including decoded views"
+    },
+    {
+      "name": "structured_no_credential_review-auth-toke",
+      "pass": true,
+      "detail": "absent from meta/weird envelopes including decoded views"
+    },
+    {
+      "name": "structured_no_credential_review-cookie",
+      "pass": true,
+      "detail": "absent from meta/weird envelopes including decoded views"
+    },
+    {
+      "name": "structured_no_credential_review-set-cooki",
+      "pass": true,
+      "detail": "absent from meta/weird envelopes including decoded views"
+    },
+    {
+      "name": "structured_no_credential_dXNlcjpwYXNzd29y",
+      "pass": true,
+      "detail": "absent from meta/weird envelopes including decoded views"
+    },
+    {
+      "name": "structured_no_credential_access_token",
+      "pass": true,
+      "detail": "absent from meta/weird envelopes including decoded views"
+    },
+    {
+      "name": "structured_no_credential_review-secret-to",
+      "pass": true,
+      "detail": "absent from meta/weird envelopes including decoded views"
+    },
+    {
+      "name": "structured_no_credential_topsecretpasswor",
+      "pass": true,
+      "detail": "absent from meta/weird envelopes including decoded views"
+    },
+    {
+      "name": "structured_no_credential_dG9wc2VjcmV0cGFz",
+      "pass": true,
+      "detail": "absent from meta/weird envelopes including decoded views"
+    },
+    {
+      "name": "structured_no_credential_review-bearer-to",
+      "pass": true,
+      "detail": "absent from meta/weird envelopes including decoded views"
+    },
+    {
+      "name": "structured_no_credential_review-query-tok",
+      "pass": true,
+      "detail": "absent from meta/weird envelopes including decoded views"
+    },
+    {
+      "name": "structured_no_credential_X-Interim",
+      "pass": true,
+      "detail": "absent from meta/weird envelopes including decoded views"
+    },
+    {
+      "name": "structured_no_credential_should-not-mix",
+      "pass": true,
+      "detail": "absent from meta/weird envelopes including decoded views"
+    },
+    {
+      "name": "structured_no_credential_cmV2aWV3LWFwaS1r",
+      "pass": true,
+      "detail": "absent from meta/weird envelopes including decoded views"
+    },
+    {
+      "name": "structured_no_credential_cmV2aWV3LWF1dGgt",
+      "pass": true,
+      "detail": "absent from meta/weird envelopes including decoded views"
+    },
+    {
+      "name": "structured_no_credential_cmV2aWV3LWNvb2tp",
+      "pass": true,
+      "detail": "absent from meta/weird envelopes including decoded views"
+    },
+    {
+      "name": "structured_no_credential_cmV2aWV3LXNldC1j",
+      "pass": true,
+      "detail": "absent from meta/weird envelopes including decoded views"
+    },
+    {
+      "name": "structured_no_credential_ZFhObGNqcHdZWE56",
+      "pass": true,
+      "detail": "absent from meta/weird envelopes including decoded views"
+    },
+    {
+      "name": "structured_no_credential_YWNjZXNzX3Rva2Vu",
+      "pass": true,
+      "detail": "absent from meta/weird envelopes including decoded views"
+    },
+    {
+      "name": "structured_no_credential_cmV2aWV3LXNlY3Jl",
+      "pass": true,
+      "detail": "absent from meta/weird envelopes including decoded views"
+    },
+    {
+      "name": "structured_no_credential_ZEc5d2MyVmpjbVYw",
+      "pass": true,
+      "detail": "absent from meta/weird envelopes including decoded views"
+    },
+    {
+      "name": "structured_no_credential_cmV2aWV3LWJlYXJl",
+      "pass": true,
+      "detail": "absent from meta/weird envelopes including decoded views"
+    },
+    {
+      "name": "structured_no_credential_cmV2aWV3LXF1ZXJ5",
+      "pass": true,
+      "detail": "absent from meta/weird envelopes including decoded views"
+    },
+    {
+      "name": "structured_no_credential_WC1JbnRlcmlt",
+      "pass": true,
+      "detail": "absent from meta/weird envelopes including decoded views"
+    },
+    {
+      "name": "structured_no_credential_c2hvdWxkLW5vdC1t",
+      "pass": true,
+      "detail": "absent from meta/weird envelopes including decoded views"
+    },
+    {
+      "name": "default_http_log_not_in_meta",
+      "pass": true,
+      "detail": "no non-structured http.log record; offenders=[]"
+    },
+    {
+      "name": "meta_no_interim_or_query_review",
+      "pass": true,
+      "detail": "interim header and query token absent from meta/weird"
+    },
+    {
+      "name": "ndpi_e2e_run_1",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "ndpi_e2e_run_2",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "ndpi_hints_admitted",
+      "pass": true,
+      "detail": "count=10"
+    },
+    {
+      "name": "ndpi_giveup_confidence_consistency",
+      "pass": true,
+      "detail": "epochs=[1797391742620, 1797391743780] hints=10 failures=0"
+    },
+    {
+      "name": "ndpi_unknown_derived_fields_consistent",
+      "pass": true,
+      "detail": "unknown field mismatches=[]"
+    },
+    {
+      "name": "ndpi_restart_epoch_disambiguation",
+      "pass": true,
+      "detail": "distinct epochs=[1797391742620, 1797391743780]"
+    },
+    {
+      "name": "ndpi_halfclose_client_fin_then_server_http_classified",
+      "pass": true,
+      "detail": "hints=[(1797391742620, 1797302000.107, 'HTTP', 'dpi'), (1797391743780, 1797302000.107, 'HTTP', 'dpi')]"
+    },
+    {
+      "name": "ndpi_halfclose_negative_single_final_unknown",
+      "pass": true,
+      "detail": "count=2"
+    },
+    {
+      "name": "ndpi_tcp_5tuple_reuse_not_merged",
+      "pass": true,
+      "detail": "same 5-tuple distinct flow_ids per epoch: {1797391742620: {0, 3}, 1797391743780: {0, 3}}"
+    },
+    {
+      "name": "zeek_config_rejects_engine_prefix",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "zeek_config_rejects_nonfixed_socket_dir",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "ndpi_config_negative_0",
+      "pass": true,
+      "detail": "xbits-ndpi-exporter: instance_id must not carry the engine prefix 'ndpi'"
+    },
+    {
+      "name": "ndpi_config_negative_1",
+      "pass": true,
+      "detail": "xbits-ndpi-exporter: socket_dir must be exactly /run/xbits/sockets"
+    },
+    {
+      "name": "ndpi_config_negative_2",
+      "pass": true,
+      "detail": "xbits-ndpi-exporter: status_socket_path must be exactly /run/xbits/status/ndpi-01.sock"
+    },
+    {
+      "name": "zeek_disconnect_live_started",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "zeek_status_socket_created",
+      "pass": true,
+      "detail": "/run/xbits/status/zeek-02.sock"
+    },
+    {
+      "name": "zeek_status_socket_mode_group",
+      "pass": true,
+      "detail": "660 root xbits"
+    },
+    {
+      "name": "zeek_disconnect_tail_drop_counted",
+      "pass": true,
+      "detail": "{\"sent_total\": 0, \"dropped_total\": 12, \"dropped_by_reason\": {\"disconnected\": 12, \"queue_full\": 0, \"write_error\": 0, \"oversize\": 0}, \"queue_depth\": 0, \"queue_bytes\": 0, \"offered_total\": 12}"
+    },
+    {
+      "name": "zeek_graceful_stop_sigterm_exit0",
+      "pass": true,
+      "detail": "docker wait rc=0"
+    },
+    {
+      "name": "zeek_graceful_stop_no_137",
+      "pass": true,
+      "detail": "no SIGKILL marker"
+    },
+    {
+      "name": "zeek_backpressure_started",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "backpressure_listener_accepted",
+      "pass": true,
+      "detail": "accepted source connection"
+    },
+    {
+      "name": "zeek_backpressure_queue_full_counted",
+      "pass": true,
+      "detail": "{\"sent_total\": 167, \"dropped_total\": 331, \"dropped_by_reason\": {\"disconnected\": 0, \"queue_full\": 331, \"write_error\": 0, \"oversize\": 0}, \"queue_depth\": 2, \"queue_bytes\": 464, \"offered_total\": 500}"
+    },
+    {
+      "name": "zeek_backpressure_graceful_stop",
+      "pass": true,
+      "detail": "0"
+    },
+    {
+      "name": "gateway_oversize_probe_connected",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "gateway_oversize_rejected_without_seq",
+      "pass": true,
+      "detail": "seq 20 -> 20"
+    },
+    {
+      "name": "ndpi_live_started",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "ndpi_status_socket_created",
+      "pass": true,
+      "detail": "/run/xbits/status/ndpi-01.sock"
+    },
+    {
+      "name": "ndpi_status_socket_mode_group",
+      "pass": true,
+      "detail": "660 1004 xbits"
+    },
+    {
+      "name": "ndpi_status_polling_shape",
+      "pass": true,
+      "detail": "{\"sent_total\": 5, \"dropped_total\": 0, \"dropped_by_reason\": {\"disconnected\": 0, \"queue_full\": 0, \"write_error\": 0, \"oversize\": 0}, \"queue_depth\": 0, \"queue_bytes\": 0, \"offered_total\": 5, \"flows_seen\": 5}"
+    },
+    {
+      "name": "ndpi_graceful_stop_sigterm_exit0",
+      "pass": true,
+      "detail": "0"
+    },
+    {
+      "name": "raw_ref_four_state_objects",
+      "pass": true,
+      "detail": "[{\"ref_id\": \"r1\", \"state\": \"present\", \"line_range\": [1, 3], \"contains_credentials\": true, \"sensitivity\": \"restricted_raw\"}, {\"ref_id\": \"r1\", \"state\": \"purged\", \"deletion_proof_ref\": \"proof-1\"}, {\"ref_id\": \"r1\", \"state\": \"missing\"}, {\"state\": \"not_observed\"}, {\"state\": \"not_observed\"}]"
+    },
+    {
+      "name": "gateway_graceful_stop_exit0",
+      "pass": true,
+      "detail": "rc=0"
+    },
+    {
+      "name": "gateway_ready_files_removed",
+      "pass": true,
+      "detail": "ready markers removed"
+    }
+  ],
+  "gateway_binary_sha256": "10db71fd9b5ece2bbdd77396915b11001406d2e1fd2a9c27962a959db324e5f6",
+  "images": {
+    "xbits-zeek:9.0.2": "sha256:311a4e0095b5973a2513461c3b1bc0f4413a286469dbf85ba5edcd98fa7aa254",
+    "xbits-ndpi:6.0.0": "sha256:bec7d433e7c3a70be1aa81b4be0abde28691ef00c8c99aa54976cec83dddf499"
+  },
+  "gateway_log_tail": "2026/12/16 11:28:45 INFO kafka connectivity probe succeeded\n2026/12/16 11:28:45 INFO gateway ready version=46534a8544fe34990f961372f0d16a6fcfddaa0a commit=46534a8544fe34990f961372f0d16a6fcfddaa0a bindings=4 ready_files=4\n2026/12/16 11:29:20 WARN ingress frame rejected binding=zeek-meta reason=oversized_frame detail=\"length prefix N=8388609\"\n",
+  "status": "pass",
+  "checks_count": 142
+}

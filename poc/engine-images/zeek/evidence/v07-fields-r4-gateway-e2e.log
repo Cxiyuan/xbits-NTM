@@ -1,0 +1,149 @@
+PASS gateway_negative_socket_outside_socket_dir: 2026/12/16 11:28:45 ERROR xbits-kafka-connector-gateway exited error="binding zeek-meta socket_path /tmp/outside.sock is outside socket_dir /run/xbits/sockets"
+PASS gateway_config_valid: 2026/12/16 11:28:45 INFO configuration valid bindings=4
+PASS gateway_ready_files: [PosixPath('/run/xbits/ready/ndpi-01-hint.ready'), PosixPath('/run/xbits/ready/zeek-01-raw.ready'), PosixPath('/run/xbits/ready/zeek-01-weird.ready'), PosixPath('/run/xbits/ready/zeek-01-meta.ready')]
+PASS socket_mode_0660_zeek-01-meta.sock: 0o660
+PASS socket_group_zeek-01-meta.sock: group=xbits-io-zeek want=xbits-io-zeek
+PASS socket_mode_0660_zeek-01-weird.sock: 0o660
+PASS socket_group_zeek-01-weird.sock: group=xbits-io-zeek want=xbits-io-zeek
+PASS socket_mode_0660_zeek-01-raw.sock: 0o660
+PASS socket_group_zeek-01-raw.sock: group=xbits-io-zeek want=xbits-io-zeek
+PASS socket_mode_0660_ndpi-01-hint.sock: 0o660
+PASS socket_group_ndpi-01-hint.sock: group=xbits-io-ndpi want=xbits-io-ndpi
+PASS socket_directory_mode_0755: 0o755
+PASS socket_wrong_uid_rejected_no_seq: rc=0 out='CONNECTED' seq 0->0
+PASS socket_nonroot_wrong_group_denied: rc=42 out='CONNECT_ERROR PermissionError [Errno 13] Permission denied'
+PASS socket_ndpi_nonroot_wrong_group_denied: rc=42 out='CONNECT_ERROR PermissionError [Errno 13] Permission denied'
+PASS zeek_http_e2e_run_meta: NO_LOCAL_LOGS
+1797301000.402000 error: error in decoding string !!!not-base64!!!
+
+PASS zeek_http_e2e_run_weird: NO_LOCAL_LOGS
+1797301000.402000 error: error in decoding string !!!not-base64!!!
+
+PASS zeek_http_e2e_run_raw: NO_LOCAL_LOGS
+1797301000.402000 error: error in decoding string !!!not-base64!!!
+
+PASS gateway_admitted_meta_weird: count=22
+PASS gateway_admitted_raw: count=17 expected=17
+PASS raw_request_block_byte_fidelity: request bytes present; lens=[285, 90, 1557, 44, 101, 58, 92, 57, 92, 61, 86, 52, 85, 37, 27, 74, 27]
+PASS raw_response_block_byte_fidelity: response bytes present; lens=[285, 90, 1557, 44, 101, 58, 92, 57, 92, 61, 86, 52, 85, 37, 27, 74, 27]
+PASS raw_folded_continuation_preserved: folded CRLF/tab exact
+PASS raw_credentials_present_only_in_raw: raw carries request and response credentials
+PASS raw_no_non_http_block: non-HTTP TCP not emitted as raw
+PASS raw_long_header_block_exact: long header bytes exact
+PASS structured_http_records: count=8 expected=8
+PASS structured_record_present_acct: uri=/acct
+PASS structured_line_range_acct: got=[1, 17] want=[1, 17]
+PASS structured_contains_credentials_acct: got=True want=True
+PASS structured_session_id_null_acct: {"scheme": "Basic", "username": "user", "realm": null, "session_id": null, "cookie_names": ["session", "sid"]}
+PASS structured_credential_headers_omitted_acct: []
+PASS structured_record_present_long: uri=/long
+PASS structured_line_range_long: got=[1, 7] want=[1, 7]
+PASS structured_contains_credentials_long: got=False want=False
+PASS structured_session_id_null_long: {"scheme": null, "username": null, "realm": null, "session_id": null, "cookie_names": []}
+PASS structured_credential_headers_omitted_long: []
+PASS structured_record_present_nocolon: uri=/nocolon
+PASS structured_line_range_nocolon: got=[1, 8] want=[1, 8]
+PASS structured_contains_credentials_nocolon: got=True want=True
+PASS structured_session_id_null_nocolon: {"scheme": "Basic", "username": null, "realm": null, "session_id": null, "cookie_names": []}
+PASS structured_credential_headers_omitted_nocolon: []
+PASS structured_record_present_bearer: uri=/bearer
+PASS structured_line_range_bearer: got=[1, 8] want=[1, 8]
+PASS structured_contains_credentials_bearer: got=True want=True
+PASS structured_session_id_null_bearer: {"scheme": "Bearer", "username": null, "realm": null, "session_id": null, "cookie_names": []}
+PASS structured_credential_headers_omitted_bearer: []
+PASS structured_record_present_invalidb64: uri=/invalidb64
+PASS structured_line_range_invalidb64: got=[1, 8] want=[1, 8]
+PASS structured_contains_credentials_invalidb64: got=True want=True
+PASS structured_session_id_null_invalidb64: {"scheme": "Basic", "username": null, "realm": null, "session_id": null, "cookie_names": []}
+PASS structured_credential_headers_omitted_invalidb64: []
+PASS structured_record_present_continue: uri=/continue
+PASS structured_line_range_continue: got=[1, 12] want=[1, 12]
+PASS structured_contains_credentials_continue: got=True want=True
+PASS structured_session_id_null_continue: {"scheme": "Basic", "username": "user", "realm": null, "session_id": null, "cookie_names": []}
+PASS structured_credential_headers_omitted_continue: []
+PASS structured_record_present_empty: uri=/empty
+PASS structured_line_range_empty: got=[1, 5] want=[1, 5]
+PASS structured_contains_credentials_empty: got=False want=False
+PASS structured_session_id_null_empty: {"scheme": null, "username": null, "realm": null, "session_id": null, "cookie_names": []}
+PASS structured_credential_headers_omitted_empty: []
+PASS structured_record_present_querytoken: uri=/querytoken
+PASS structured_line_range_querytoken: got=[1, 5] want=[1, 5]
+PASS structured_contains_credentials_querytoken: got=True want=True
+PASS structured_session_id_null_querytoken: {"scheme": null, "username": null, "realm": null, "session_id": null, "cookie_names": []}
+PASS structured_credential_headers_omitted_querytoken: []
+PASS structured_contains_credentials_empty_false: {"ref_id": "raw-http-CQimno1VebzYWes4V7-1", "state": "present", "line_range": [1, 5], "contains_credentials": false, "sensitivity": "restricted_raw"}
+PASS structured_contains_credentials_header_true: Authorization/Cookie/X-Api-Key filled transactions report contains_credentials=true
+PASS structured_contains_credentials_noncredential_false: {"ref_id": "raw-http-C7voBSxlKK73C93K7-1", "state": "present", "line_range": [1, 7], "contains_credentials": false, "sensitivity": "restricted_raw"}
+PASS structured_contains_credentials_content_true: {"ts": 1797301000.702, "uid": "CDIqK93Ue0eh7DRiJg", "id.orig_h": "10.20.0.15", "id.orig_p": 50010, "id.resp_h": "10.20.0.16", "id.resp_p": 80, "method": "GET", "host": "q.test", "uri": "/querytoken", "status_code": 204, "http": {"version": "1.1", "trans_depth": 1, "uri_path": "/querytoken", "status_msg": "No Content", "request_body_len": 0, "response_body_len": 0, "request_header_names": ["Host"], "auth_present": false, "request_headers": [{"name": "Host", "value": "q.test", "truncated": false, "truncation_reason": null}], "response_headers": [], "auth": {"scheme": null, "username": null, "realm": null, "session_id": null, "cookie_names": []}, "raw_ref": {"ref_id": "raw-http-CDIqK93Ue0eh7DRiJg-1", "state": "present", "line_range": [1, 5], "contains_credentials": true, "sensitivity": "restricted_raw"}}}
+PASS structured_query_token_stripped: /acct
+PASS structured_original_header_case: ['Host', 'X-Fold', 'X-Trace', 'X-Trace']
+PASS structured_duplicate_headers_preserved: duplicate X-Trace retained
+PASS structured_auth_metadata: {"scheme": "Basic", "username": "user", "realm": null, "session_id": null, "cookie_names": ["session", "sid"]}
+PASS structured_basic_nocolon_username_null: {"scheme": "Basic", "username": null, "realm": null, "session_id": null, "cookie_names": []}
+PASS structured_basic_invalid_b64_username_null: {"scheme": "Basic", "username": null, "realm": null, "session_id": null, "cookie_names": []}
+PASS structured_bearer_username_null: {"scheme": "Bearer", "username": null, "realm": null, "session_id": null, "cookie_names": []}
+PASS structured_1xx_headers_isolated: [{"name": "Content-Type", "value": "text/plain", "truncated": false, "truncation_reason": null}, {"name": "X-Resp-ID", "value": "continue", "truncated": false, "truncation_reason": null}, {"name": "Content-Length", "value": "0", "truncated": false, "truncation_reason": null}]
+PASS structured_raw_ref_present_shape: {"ref_id": "raw-http-CxRC5n1emIQ9N4S9L7-1", "state": "present", "line_range": [1, 17], "contains_credentials": true, "sensitivity": "restricted_raw"}
+PASS structured_per_header_truncation: {"name": "X-Long", "value": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+PASS structured_no_credential_review-api-key: absent from meta/weird envelopes including decoded views
+PASS structured_no_credential_review-auth-toke: absent from meta/weird envelopes including decoded views
+PASS structured_no_credential_review-cookie: absent from meta/weird envelopes including decoded views
+PASS structured_no_credential_review-set-cooki: absent from meta/weird envelopes including decoded views
+PASS structured_no_credential_dXNlcjpwYXNzd29y: absent from meta/weird envelopes including decoded views
+PASS structured_no_credential_access_token: absent from meta/weird envelopes including decoded views
+PASS structured_no_credential_review-secret-to: absent from meta/weird envelopes including decoded views
+PASS structured_no_credential_topsecretpasswor: absent from meta/weird envelopes including decoded views
+PASS structured_no_credential_dG9wc2VjcmV0cGFz: absent from meta/weird envelopes including decoded views
+PASS structured_no_credential_review-bearer-to: absent from meta/weird envelopes including decoded views
+PASS structured_no_credential_review-query-tok: absent from meta/weird envelopes including decoded views
+PASS structured_no_credential_X-Interim: absent from meta/weird envelopes including decoded views
+PASS structured_no_credential_should-not-mix: absent from meta/weird envelopes including decoded views
+PASS structured_no_credential_cmV2aWV3LWFwaS1r: absent from meta/weird envelopes including decoded views
+PASS structured_no_credential_cmV2aWV3LWF1dGgt: absent from meta/weird envelopes including decoded views
+PASS structured_no_credential_cmV2aWV3LWNvb2tp: absent from meta/weird envelopes including decoded views
+PASS structured_no_credential_cmV2aWV3LXNldC1j: absent from meta/weird envelopes including decoded views
+PASS structured_no_credential_ZFhObGNqcHdZWE56: absent from meta/weird envelopes including decoded views
+PASS structured_no_credential_YWNjZXNzX3Rva2Vu: absent from meta/weird envelopes including decoded views
+PASS structured_no_credential_cmV2aWV3LXNlY3Jl: absent from meta/weird envelopes including decoded views
+PASS structured_no_credential_ZEc5d2MyVmpjbVYw: absent from meta/weird envelopes including decoded views
+PASS structured_no_credential_cmV2aWV3LWJlYXJl: absent from meta/weird envelopes including decoded views
+PASS structured_no_credential_cmV2aWV3LXF1ZXJ5: absent from meta/weird envelopes including decoded views
+PASS structured_no_credential_WC1JbnRlcmlt: absent from meta/weird envelopes including decoded views
+PASS structured_no_credential_c2hvdWxkLW5vdC1t: absent from meta/weird envelopes including decoded views
+PASS default_http_log_not_in_meta: no non-structured http.log record; offenders=[]
+PASS meta_no_interim_or_query_review: interim header and query token absent from meta/weird
+PASS ndpi_e2e_run_1:
+PASS ndpi_e2e_run_2:
+PASS ndpi_hints_admitted: count=10
+PASS ndpi_giveup_confidence_consistency: epochs=[1797391742620, 1797391743780] hints=10 failures=0
+PASS ndpi_unknown_derived_fields_consistent: unknown field mismatches=[]
+PASS ndpi_restart_epoch_disambiguation: distinct epochs=[1797391742620, 1797391743780]
+PASS ndpi_halfclose_client_fin_then_server_http_classified: hints=[(1797391742620, 1797302000.107, 'HTTP', 'dpi'), (1797391743780, 1797302000.107, 'HTTP', 'dpi')]
+PASS ndpi_halfclose_negative_single_final_unknown: count=2
+PASS ndpi_tcp_5tuple_reuse_not_merged: same 5-tuple distinct flow_ids per epoch: {1797391742620: {0, 3}, 1797391743780: {0, 3}}
+PASS zeek_config_rejects_engine_prefix:
+PASS zeek_config_rejects_nonfixed_socket_dir:
+PASS ndpi_config_negative_0: xbits-ndpi-exporter: instance_id must not carry the engine prefix 'ndpi'
+PASS ndpi_config_negative_1: xbits-ndpi-exporter: socket_dir must be exactly /run/xbits/sockets
+PASS ndpi_config_negative_2: xbits-ndpi-exporter: status_socket_path must be exactly /run/xbits/status/ndpi-01.sock
+PASS zeek_disconnect_live_started:
+PASS zeek_status_socket_created: /run/xbits/status/zeek-02.sock
+PASS zeek_status_socket_mode_group: 660 root xbits
+PASS zeek_disconnect_tail_drop_counted: {"sent_total": 0, "dropped_total": 12, "dropped_by_reason": {"disconnected": 12, "queue_full": 0, "write_error": 0, "oversize": 0}, "queue_depth": 0, "queue_bytes": 0, "offered_total": 12}
+PASS zeek_graceful_stop_sigterm_exit0: docker wait rc=0
+PASS zeek_graceful_stop_no_137: no SIGKILL marker
+PASS zeek_backpressure_started:
+PASS backpressure_listener_accepted: accepted source connection
+PASS zeek_backpressure_queue_full_counted: {"sent_total": 167, "dropped_total": 331, "dropped_by_reason": {"disconnected": 0, "queue_full": 331, "write_error": 0, "oversize": 0}, "queue_depth": 2, "queue_bytes": 464, "offered_total": 500}
+PASS zeek_backpressure_graceful_stop: 0
+PASS gateway_oversize_probe_connected:
+PASS gateway_oversize_rejected_without_seq: seq 20 -> 20
+PASS ndpi_live_started:
+PASS ndpi_status_socket_created: /run/xbits/status/ndpi-01.sock
+PASS ndpi_status_socket_mode_group: 660 1004 xbits
+PASS ndpi_status_polling_shape: {"sent_total": 5, "dropped_total": 0, "dropped_by_reason": {"disconnected": 0, "queue_full": 0, "write_error": 0, "oversize": 0}, "queue_depth": 0, "queue_bytes": 0, "offered_total": 5, "flows_seen": 5}
+PASS ndpi_graceful_stop_sigterm_exit0: 0
+PASS raw_ref_four_state_objects: [{"ref_id": "r1", "state": "present", "line_range": [1, 3], "contains_credentials": true, "sensitivity": "restricted_raw"}, {"ref_id": "r1", "state": "purged", "deletion_proof_ref": "proof-1"}, {"ref_id": "r1", "state": "missing"}, {"state": "not_observed"}, {"state": "not_observed"}]
+PASS gateway_graceful_stop_exit0: rc=0
+PASS gateway_ready_files_removed: ready markers removed
+E2E matrix PASS: 142 checks; report=/root/orca/workspaces/xbits-NTM/snailfish/poc/engine-images/zeek/evidence/v07-fields-r4-gateway-e2e-report.json

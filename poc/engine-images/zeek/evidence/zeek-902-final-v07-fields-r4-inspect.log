@@ -1,0 +1,156 @@
+COMMAND: docker image inspect --format 'Id={{.Id}}\nCreated={{.Created}}\nSize={{.Size}}\nRepoTags={{.RepoTags}}' xbits-zeek:9.0.2
+Id=sha256:311a4e0095b5973a2513461c3b1bc0f4413a286469dbf85ba5edcd98fa7aa254
+Created=2026-12-16T11:28:32.78742495+08:00
+Size=338906119
+RepoTags=[xbits-zeek:9.0.2]
+COMMAND: docker run --rm --network none --entrypoint sha256sum xbits-zeek:9.0.2 /opt/xbits/zeek/xbits-site/script-sha256.json /opt/xbits/zeek/xbits-site/inventory.json /opt/xbits/zeek/xbits-site/delivery-manifest.json /opt/xbits/zeek/xbits-site/field-coverage-v0.7.json
+8664a9ebeb394234a5bc98cfcbf7480f708bc7b6afa21b1eb4de3d701e0d7a7d  /opt/xbits/zeek/xbits-site/script-sha256.json
+e1d6077ae86703375af2f715002dc69bdafdd24a137864ffdacf27478688fd93  /opt/xbits/zeek/xbits-site/inventory.json
+dc45fe9efb1f956cbd496091d3898fef4c4b8b4a593bcd0ce97ce0faa113b1a9  /opt/xbits/zeek/xbits-site/delivery-manifest.json
+3d7dd3c83be4d694a9fc6dba5b6df7339dbe3f12446b847385241145a546f343  /opt/xbits/zeek/xbits-site/field-coverage-v0.7.json
+baked delivery manifest sha256: dc45fe9efb1f956cbd496091d3898fef4c4b8b4a593bcd0ce97ce0faa113b1a9
+COMMAND: sha256sum poc/zeek-site/delivery-manifest.json
+dc45fe9efb1f956cbd496091d3898fef4c4b8b4a593bcd0ce97ce0faa113b1a9  poc/zeek-site/delivery-manifest.json
+COMMAND: docker run --rm --network none --entrypoint sh xbits-zeek:9.0.2 -c 'zeek -v; zeek-config --version; zeek -N | grep Xbits::LogWriter; zeek -e "print Log::default_writer;"; zeek -e "print digest_salt;"; zeek -e "print XbitsWeird::max_name_bytes_after_escape;"; zeek -e "print XbitsCaptureLoss::watch_interval;"; find /opt/xbits/zeek/share/zeek -type f -name "*.zeek" | wc -l'
+zeek version 9.0.2
+9.0.2
+Xbits::LogWriter - Non-blocking length_prefix_u32be Log::Writer for xbits local gateway sockets (dynamic, version 0.1.0)
+Log::WRITER_XBITSLOGWRITER
+xbits-zeek-902-batch1-site
+128
+15.0 mins
+723
+COMMAND_IMAGE_TREE: docker run --rm --network none --entrypoint sh xbits-zeek:9.0.2 -c 'cd /opt/xbits/zeek/xbits-site && find . -type f -printf "%P\n" | LC_ALL=C sort | xargs sha256sum'
+--- IMAGE SITE TREE SHA256SUM OUTPUT ---
+4834011834570fc91af7cbb0c93fba883db204bc3da864d3632dfbe5bc0308ff  SHA256SUMS
+dc45fe9efb1f956cbd496091d3898fef4c4b8b4a593bcd0ce97ce0faa113b1a9  delivery-manifest.json
+2b4f7a68a9cb64deac7621a2326035259a201add0870f1d8bf7ba7c8a2b96a28  examples/event-zeek-capture-loss.json
+cba86173976185a788d41c0082ebe09bd628f9fe5e1a352fccd9bfed5423452c  examples/event-zeek-conn.json
+a3c1731db94a5306ed84d8035fa149a4d30a6713b83fac4196f71b20ebcb3a96  examples/event-zeek-dns.json
+44c5081662e06fc6be2ccf71276e0457a93fcaeb32066576dfa5fdab7d993f03  examples/event-zeek-http-structured-1xx.json
+d2462c5236ee030bb847f4226a4c22f2bfb20696b360c7409acd107ccccb84e3  examples/event-zeek-http-structured-complete.json
+8f37084e9fe52bf0bf010d8d0364f0d8f0cd34e455aa9fe5741edf53f7a98ccb  examples/event-zeek-http-structured-empty-block.json
+7df20d1a4374487725232d656485fd1462385b8ffce1a4c710441a9c37c4d140  examples/event-zeek-http-structured-folded.json
+0a9048a3bf7364585e2b18c3812a3e05841500e7474614c9a133c05d8373e133  examples/event-zeek-http-structured-nocolon.json
+e1774f740f027cd1fe33d0dae8439e6c1805ad43e307f30591ea585518d394eb  examples/event-zeek-http-structured.json
+fcb27c39439f917a9cb1e31506546d05e4ee676a546a0e2a90a71e2669c5e640  examples/event-zeek-smb.json
+b4e7735db17bc45c40d8564a8cbfe5cd0b2c21d3b479ef3fb2deb07939cc094c  examples/event-zeek-tls.json
+a01468f6458d2f15847c9e3c9dbc13f15366ce3b269de83b8cdeba3fdfadc662  examples/event-zeek-weird.json
+3d7dd3c83be4d694a9fc6dba5b6df7339dbe3f12446b847385241145a546f343  field-coverage-v0.7.json
+e1d6077ae86703375af2f715002dc69bdafdd24a137864ffdacf27478688fd93  inventory.json
+8664a9ebeb394234a5bc98cfcbf7480f708bc7b6afa21b1eb4de3d701e0d7a7d  script-sha256.json
+550d8520be8670f26391452f6d9d3b9f3ffb1a8c1eace6482ef1765be7598ec5  share/zeek/base/frameworks/intel/main.zeek
+13466b9612d220d08d6ef7cfa36cac8474ea71f77ba2e60eee73e2acb32a92af  share/zeek/base/frameworks/logging/main.zeek
+5807db92701e9f3609463530d50444ddd44f8207d063245d3cc7a48987dd4085  share/zeek/base/frameworks/packet-filter/main.zeek
+a107e55e1dbd2721d3dc17405dd79d4a77fcdbacca231dd44e4e31cb1a0ee796  share/zeek/base/frameworks/packet-filter/netstats.zeek
+1807d3019b265be2294fb99cfc0a4c2d1a887ccd7412fa6b1dd8b707e862105c  share/zeek/base/frameworks/signatures/main.zeek
+b46e3aca963e3444f0cfaec60cb0134ab278e3828f11062d8c1acd3f6ac73d4e  share/zeek/base/frameworks/spicy/main.zeek
+cdb6ff4291f03045ccf19ad66700198913cfdb0e83ee1ea60cbe6710b1f1844e  share/zeek/base/init-default.zeek
+0b9406a63b12c7228034fc157f6ab456ff6c7dbbe1b069fa42b73787da00efd8  share/zeek/base/misc/find-checksum-offloading.zeek
+756aa95d23009d0cfa2ed09fcff65e19aad9a56219aaec9d6cd76c8b8765e3e2  share/zeek/base/protocols/ftp/gridftp.zeek
+c962cc098f163cab4c4ec79c692227730d808c191c7fb3996b724558b572192c  share/zeek/base/protocols/ftp/main.zeek
+03cef7c859b5f5ab38258c1f3185cdf89472ab3ce7fcc391ccf0b0deb87e2927  share/zeek/base/protocols/http/entities.zeek
+38823cac508db9e0004c1f11a175471ace577262aa3b46e4ff3546d076499b72  share/zeek/base/protocols/http/main.zeek
+6c062cae7b72757b057838ae2f9c3b67e05458f5e30bb49a2f0e4c7f054c902b  share/zeek/base/protocols/quic/main.zeek
+71eb59843ace36c3e3a8736793f1381867eb162c332aadf0f35c5f986713417d  share/zeek/base/protocols/smb/smb2-main.zeek
+d2326938c93c1d0af0132fafef014485dd054cf94ff2e028f6be9cf400b52a77  share/zeek/base/protocols/smtp/entities.zeek
+f8c87f7b00e1435fd09dca333436bfc9d8b80588cc08f3c1b54465cd4efeae26  share/zeek/base/protocols/smtp/main.zeek
+ebb96716574f362da9795514f46f3a4248370cdbfa84070a27f2cbd33fd750df  share/zeek/base/protocols/ssl/main.zeek
+246b6934edbd821d774ddb9a36af7250f4109d66279ad27a74802831efacdffd  site/local.zeek
+908702b1beeae42155690ff91645bb3471b1469dcdaf24168c53f2231d77c1a3  site/xbits-capture-loss.zeek
+36182d60160935fd5af7612d50e62def15cbf6229a19dec3c49114e928767bef  site/xbits-http-raw.zeek
+9a0a295618815b3c7aaa9dd20e9969806f26a07046adc67bb4693d8c89561d2f  site/xbits-http-structured.zeek
+d8b5a64146f3dc2a80b036bb73282f6861733f3c5a88e4b3148e37872b130748  site/xbits-weird-only.zeek
+COMMAND_HOST_STAGING_TREE: cd /root/xbits-engines/zeek-9.0.2-site && find . -type f -printf "%P\n" | LC_ALL=C sort | xargs sha256sum
+--- HOST STAGING SITE TREE SHA256SUM OUTPUT ---
+4834011834570fc91af7cbb0c93fba883db204bc3da864d3632dfbe5bc0308ff  SHA256SUMS
+dc45fe9efb1f956cbd496091d3898fef4c4b8b4a593bcd0ce97ce0faa113b1a9  delivery-manifest.json
+2b4f7a68a9cb64deac7621a2326035259a201add0870f1d8bf7ba7c8a2b96a28  examples/event-zeek-capture-loss.json
+cba86173976185a788d41c0082ebe09bd628f9fe5e1a352fccd9bfed5423452c  examples/event-zeek-conn.json
+a3c1731db94a5306ed84d8035fa149a4d30a6713b83fac4196f71b20ebcb3a96  examples/event-zeek-dns.json
+44c5081662e06fc6be2ccf71276e0457a93fcaeb32066576dfa5fdab7d993f03  examples/event-zeek-http-structured-1xx.json
+d2462c5236ee030bb847f4226a4c22f2bfb20696b360c7409acd107ccccb84e3  examples/event-zeek-http-structured-complete.json
+8f37084e9fe52bf0bf010d8d0364f0d8f0cd34e455aa9fe5741edf53f7a98ccb  examples/event-zeek-http-structured-empty-block.json
+7df20d1a4374487725232d656485fd1462385b8ffce1a4c710441a9c37c4d140  examples/event-zeek-http-structured-folded.json
+0a9048a3bf7364585e2b18c3812a3e05841500e7474614c9a133c05d8373e133  examples/event-zeek-http-structured-nocolon.json
+e1774f740f027cd1fe33d0dae8439e6c1805ad43e307f30591ea585518d394eb  examples/event-zeek-http-structured.json
+fcb27c39439f917a9cb1e31506546d05e4ee676a546a0e2a90a71e2669c5e640  examples/event-zeek-smb.json
+b4e7735db17bc45c40d8564a8cbfe5cd0b2c21d3b479ef3fb2deb07939cc094c  examples/event-zeek-tls.json
+a01468f6458d2f15847c9e3c9dbc13f15366ce3b269de83b8cdeba3fdfadc662  examples/event-zeek-weird.json
+3d7dd3c83be4d694a9fc6dba5b6df7339dbe3f12446b847385241145a546f343  field-coverage-v0.7.json
+e1d6077ae86703375af2f715002dc69bdafdd24a137864ffdacf27478688fd93  inventory.json
+8664a9ebeb394234a5bc98cfcbf7480f708bc7b6afa21b1eb4de3d701e0d7a7d  script-sha256.json
+550d8520be8670f26391452f6d9d3b9f3ffb1a8c1eace6482ef1765be7598ec5  share/zeek/base/frameworks/intel/main.zeek
+13466b9612d220d08d6ef7cfa36cac8474ea71f77ba2e60eee73e2acb32a92af  share/zeek/base/frameworks/logging/main.zeek
+5807db92701e9f3609463530d50444ddd44f8207d063245d3cc7a48987dd4085  share/zeek/base/frameworks/packet-filter/main.zeek
+a107e55e1dbd2721d3dc17405dd79d4a77fcdbacca231dd44e4e31cb1a0ee796  share/zeek/base/frameworks/packet-filter/netstats.zeek
+1807d3019b265be2294fb99cfc0a4c2d1a887ccd7412fa6b1dd8b707e862105c  share/zeek/base/frameworks/signatures/main.zeek
+b46e3aca963e3444f0cfaec60cb0134ab278e3828f11062d8c1acd3f6ac73d4e  share/zeek/base/frameworks/spicy/main.zeek
+cdb6ff4291f03045ccf19ad66700198913cfdb0e83ee1ea60cbe6710b1f1844e  share/zeek/base/init-default.zeek
+0b9406a63b12c7228034fc157f6ab456ff6c7dbbe1b069fa42b73787da00efd8  share/zeek/base/misc/find-checksum-offloading.zeek
+756aa95d23009d0cfa2ed09fcff65e19aad9a56219aaec9d6cd76c8b8765e3e2  share/zeek/base/protocols/ftp/gridftp.zeek
+c962cc098f163cab4c4ec79c692227730d808c191c7fb3996b724558b572192c  share/zeek/base/protocols/ftp/main.zeek
+03cef7c859b5f5ab38258c1f3185cdf89472ab3ce7fcc391ccf0b0deb87e2927  share/zeek/base/protocols/http/entities.zeek
+38823cac508db9e0004c1f11a175471ace577262aa3b46e4ff3546d076499b72  share/zeek/base/protocols/http/main.zeek
+6c062cae7b72757b057838ae2f9c3b67e05458f5e30bb49a2f0e4c7f054c902b  share/zeek/base/protocols/quic/main.zeek
+71eb59843ace36c3e3a8736793f1381867eb162c332aadf0f35c5f986713417d  share/zeek/base/protocols/smb/smb2-main.zeek
+d2326938c93c1d0af0132fafef014485dd054cf94ff2e028f6be9cf400b52a77  share/zeek/base/protocols/smtp/entities.zeek
+f8c87f7b00e1435fd09dca333436bfc9d8b80588cc08f3c1b54465cd4efeae26  share/zeek/base/protocols/smtp/main.zeek
+ebb96716574f362da9795514f46f3a4248370cdbfa84070a27f2cbd33fd750df  share/zeek/base/protocols/ssl/main.zeek
+246b6934edbd821d774ddb9a36af7250f4109d66279ad27a74802831efacdffd  site/local.zeek
+908702b1beeae42155690ff91645bb3471b1469dcdaf24168c53f2231d77c1a3  site/xbits-capture-loss.zeek
+36182d60160935fd5af7612d50e62def15cbf6229a19dec3c49114e928767bef  site/xbits-http-raw.zeek
+9a0a295618815b3c7aaa9dd20e9969806f26a07046adc67bb4693d8c89561d2f  site/xbits-http-structured.zeek
+d8b5a64146f3dc2a80b036bb73282f6861733f3c5a88e4b3148e37872b130748  site/xbits-weird-only.zeek
+COMMAND_HOST_REPO_TREE: cd poc/zeek-site && find . -type f -printf "%P\n" | LC_ALL=C sort | xargs sha256sum
+--- HOST REPOSITORY SITE TREE SHA256SUM OUTPUT ---
+4834011834570fc91af7cbb0c93fba883db204bc3da864d3632dfbe5bc0308ff  SHA256SUMS
+dc45fe9efb1f956cbd496091d3898fef4c4b8b4a593bcd0ce97ce0faa113b1a9  delivery-manifest.json
+2b4f7a68a9cb64deac7621a2326035259a201add0870f1d8bf7ba7c8a2b96a28  examples/event-zeek-capture-loss.json
+cba86173976185a788d41c0082ebe09bd628f9fe5e1a352fccd9bfed5423452c  examples/event-zeek-conn.json
+a3c1731db94a5306ed84d8035fa149a4d30a6713b83fac4196f71b20ebcb3a96  examples/event-zeek-dns.json
+44c5081662e06fc6be2ccf71276e0457a93fcaeb32066576dfa5fdab7d993f03  examples/event-zeek-http-structured-1xx.json
+d2462c5236ee030bb847f4226a4c22f2bfb20696b360c7409acd107ccccb84e3  examples/event-zeek-http-structured-complete.json
+8f37084e9fe52bf0bf010d8d0364f0d8f0cd34e455aa9fe5741edf53f7a98ccb  examples/event-zeek-http-structured-empty-block.json
+7df20d1a4374487725232d656485fd1462385b8ffce1a4c710441a9c37c4d140  examples/event-zeek-http-structured-folded.json
+0a9048a3bf7364585e2b18c3812a3e05841500e7474614c9a133c05d8373e133  examples/event-zeek-http-structured-nocolon.json
+e1774f740f027cd1fe33d0dae8439e6c1805ad43e307f30591ea585518d394eb  examples/event-zeek-http-structured.json
+fcb27c39439f917a9cb1e31506546d05e4ee676a546a0e2a90a71e2669c5e640  examples/event-zeek-smb.json
+b4e7735db17bc45c40d8564a8cbfe5cd0b2c21d3b479ef3fb2deb07939cc094c  examples/event-zeek-tls.json
+a01468f6458d2f15847c9e3c9dbc13f15366ce3b269de83b8cdeba3fdfadc662  examples/event-zeek-weird.json
+3d7dd3c83be4d694a9fc6dba5b6df7339dbe3f12446b847385241145a546f343  field-coverage-v0.7.json
+e1d6077ae86703375af2f715002dc69bdafdd24a137864ffdacf27478688fd93  inventory.json
+8664a9ebeb394234a5bc98cfcbf7480f708bc7b6afa21b1eb4de3d701e0d7a7d  script-sha256.json
+550d8520be8670f26391452f6d9d3b9f3ffb1a8c1eace6482ef1765be7598ec5  share/zeek/base/frameworks/intel/main.zeek
+13466b9612d220d08d6ef7cfa36cac8474ea71f77ba2e60eee73e2acb32a92af  share/zeek/base/frameworks/logging/main.zeek
+5807db92701e9f3609463530d50444ddd44f8207d063245d3cc7a48987dd4085  share/zeek/base/frameworks/packet-filter/main.zeek
+a107e55e1dbd2721d3dc17405dd79d4a77fcdbacca231dd44e4e31cb1a0ee796  share/zeek/base/frameworks/packet-filter/netstats.zeek
+1807d3019b265be2294fb99cfc0a4c2d1a887ccd7412fa6b1dd8b707e862105c  share/zeek/base/frameworks/signatures/main.zeek
+b46e3aca963e3444f0cfaec60cb0134ab278e3828f11062d8c1acd3f6ac73d4e  share/zeek/base/frameworks/spicy/main.zeek
+cdb6ff4291f03045ccf19ad66700198913cfdb0e83ee1ea60cbe6710b1f1844e  share/zeek/base/init-default.zeek
+0b9406a63b12c7228034fc157f6ab456ff6c7dbbe1b069fa42b73787da00efd8  share/zeek/base/misc/find-checksum-offloading.zeek
+756aa95d23009d0cfa2ed09fcff65e19aad9a56219aaec9d6cd76c8b8765e3e2  share/zeek/base/protocols/ftp/gridftp.zeek
+c962cc098f163cab4c4ec79c692227730d808c191c7fb3996b724558b572192c  share/zeek/base/protocols/ftp/main.zeek
+03cef7c859b5f5ab38258c1f3185cdf89472ab3ce7fcc391ccf0b0deb87e2927  share/zeek/base/protocols/http/entities.zeek
+38823cac508db9e0004c1f11a175471ace577262aa3b46e4ff3546d076499b72  share/zeek/base/protocols/http/main.zeek
+6c062cae7b72757b057838ae2f9c3b67e05458f5e30bb49a2f0e4c7f054c902b  share/zeek/base/protocols/quic/main.zeek
+71eb59843ace36c3e3a8736793f1381867eb162c332aadf0f35c5f986713417d  share/zeek/base/protocols/smb/smb2-main.zeek
+d2326938c93c1d0af0132fafef014485dd054cf94ff2e028f6be9cf400b52a77  share/zeek/base/protocols/smtp/entities.zeek
+f8c87f7b00e1435fd09dca333436bfc9d8b80588cc08f3c1b54465cd4efeae26  share/zeek/base/protocols/smtp/main.zeek
+ebb96716574f362da9795514f46f3a4248370cdbfa84070a27f2cbd33fd750df  share/zeek/base/protocols/ssl/main.zeek
+246b6934edbd821d774ddb9a36af7250f4109d66279ad27a74802831efacdffd  site/local.zeek
+908702b1beeae42155690ff91645bb3471b1469dcdaf24168c53f2231d77c1a3  site/xbits-capture-loss.zeek
+36182d60160935fd5af7612d50e62def15cbf6229a19dec3c49114e928767bef  site/xbits-http-raw.zeek
+9a0a295618815b3c7aaa9dd20e9969806f26a07046adc67bb4693d8c89561d2f  site/xbits-http-structured.zeek
+d8b5a64146f3dc2a80b036bb73282f6861733f3c5a88e4b3148e37872b130748  site/xbits-weird-only.zeek
+--- COMMAND: diff -u host-staging.sha image.sha ---
+DIFF_OUTPUT_HOST_IMAGE: <empty: byte-identical>
+DIFF_STATUS_HOST_IMAGE=identical
+HOST_IMAGE_BYTE_COMPARE: 39/39 files byte-identical
+--- COMMAND: diff -u repo.sha image.sha ---
+DIFF_OUTPUT_REPO_IMAGE: <empty: byte-identical>
+DIFF_STATUS_REPO_IMAGE=identical
+REPO_IMAGE_BYTE_COMPARE: 39/39 files byte-identical
+REPO_TREE_SHA256SUM_OUTPUT_SHA256=41759a40514a88132628264165c977e93f44cb63bb743a72532980a5f59490f3
+HOST_STAGING_TREE_SHA256SUM_OUTPUT_SHA256=41759a40514a88132628264165c977e93f44cb63bb743a72532980a5f59490f3
+IMAGE_TREE_SHA256SUM_OUTPUT_SHA256=41759a40514a88132628264165c977e93f44cb63bb743a72532980a5f59490f3

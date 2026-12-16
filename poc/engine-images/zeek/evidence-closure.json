@@ -1,0 +1,107 @@
+{
+  "schema": "xbits.zeek-evidence-closure/v1",
+  "generated_at": "2026-12-16T03:29:58Z",
+  "baked_delivery_manifest": {
+    "path": "poc/zeek-site/delivery-manifest.json",
+    "sha256": "dc45fe9efb1f956cbd496091d3898fef4c4b8b4a593bcd0ce97ce0faa113b1a9"
+  },
+  "image": {
+    "tag": "xbits-zeek:9.0.2",
+    "image_id": "sha256:311a4e0095b5973a2513461c3b1bc0f4413a286469dbf85ba5edcd98fa7aa254",
+    "created": "2026-12-16T11:28:32.78742495+08:00",
+    "size_bytes": 338906119,
+    "baked_delivery_manifest_sha256": "dc45fe9efb1f956cbd496091d3898fef4c4b8b4a593bcd0ce97ce0faa113b1a9",
+    "supersedes_image_id": "sha256:8926e20072c18e2f3a1de420cfedcde8e14bcd543fd36a764411e202637cd277",
+    "supersedes_image_ids": [
+      "sha256:4b58aeb87fbaaba9b44487d3f6f13ef7ce7bead372a58aa59a88612cfbc6c906",
+      "sha256:8926e20072c18e2f3a1de420cfedcde8e14bcd543fd36a764411e202637cd277",
+      "sha256:a51fd12c4e75cda105a4ddb460915cf52ad3bf62637e48a970b3ed9bea9229b6",
+      "sha256:39cd3b384bcf70fcb51bebea0ad6d4f237105d24e7b254a6983507e94bf9e7cd",
+      "sha256:460f3bea0df6d617f58b4aa556200f574d920ba59962ef8468879bb1e24c16bb",
+      "sha256:aa5143973d0a1794b0d2173615c729035cf11621845fe2febf3045cf27d4676d",
+      "sha256:999b39b17722f4602b07c6efe435722c5172c3b58bdf3d591a4d2417c389660e",
+      "sha256:9a416509711683a2e6a79507a6fde1218826097cc07671177a84631ecdf2bce0"
+    ],
+    "inspect_command": "docker image inspect --format \"Id={{.Id}} Created={{.Created}} Size={{.Size}} RepoTags={{.RepoTags}}\" xbits-zeek:9.0.2",
+    "inspect_id": "sha256:311a4e0095b5973a2513461c3b1bc0f4413a286469dbf85ba5edcd98fa7aa254"
+  },
+  "gateway_e2e_images": {
+    "xbits-zeek:9.0.2": "sha256:311a4e0095b5973a2513461c3b1bc0f4413a286469dbf85ba5edcd98fa7aa254",
+    "xbits-ndpi:6.0.0": "sha256:bec7d433e7c3a70be1aa81b4be0abde28691ef00c8c99aa54976cec83dddf499"
+  },
+  "site_tree": {
+    "path": "poc/zeek-site",
+    "file_count": 39,
+    "manifest_sha256": "dc45fe9efb1f956cbd496091d3898fef4c4b8b4a593bcd0ce97ce0faa113b1a9",
+    "site_tree_sha256": "6d6efca792f568a378f3d7ecff7f42faa968e6cc9f17442879b2f5b4a61def6e"
+  },
+  "host_site_tree": {
+    "path": "/root/xbits-engines/zeek-9.0.2-site",
+    "file_count": 39,
+    "manifest_sha256": "dc45fe9efb1f956cbd496091d3898fef4c4b8b4a593bcd0ce97ce0faa113b1a9",
+    "site_tree_sha256": "6d6efca792f568a378f3d7ecff7f42faa968e6cc9f17442879b2f5b4a61def6e",
+    "matches_repository_site_tree": true,
+    "matches_image_site_tree": true
+  },
+  "image_site_tree": {
+    "path": "/opt/xbits/zeek/xbits-site",
+    "file_count": 39,
+    "manifest_sha256": "dc45fe9efb1f956cbd496091d3898fef4c4b8b4a593bcd0ce97ce0faa113b1a9",
+    "site_tree_sha256": "6d6efca792f568a378f3d7ecff7f42faa968e6cc9f17442879b2f5b4a61def6e",
+    "matches_repository_site_tree": true,
+    "matches_host_site_tree": true
+  },
+  "host_image_compare": {
+    "image_command": "docker run --rm --network none --entrypoint sh xbits-zeek:9.0.2 -c 'cd /opt/xbits/zeek/xbits-site && find . -type f -printf \"%P\\n\" | LC_ALL=C sort | xargs sha256sum'",
+    "host_command": "cd /root/xbits-engines/zeek-9.0.2-site && find . -type f -printf \"%P\\n\" | LC_ALL=C sort | xargs sha256sum",
+    "diff_command": "diff -u host-staging.sha image.sha",
+    "files_host": 39,
+    "files_image": 39,
+    "diff_output": "",
+    "diff_stdout_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "host_sha256sum_output_sha256": "41759a40514a88132628264165c977e93f44cb63bb743a72532980a5f59490f3",
+    "image_sha256sum_output_sha256": "41759a40514a88132628264165c977e93f44cb63bb743a72532980a5f59490f3",
+    "baked_manifest_sha256_image": "dc45fe9efb1f956cbd496091d3898fef4c4b8b4a593bcd0ce97ce0faa113b1a9",
+    "baked_manifest_sha256_repository": "dc45fe9efb1f956cbd496091d3898fef4c4b8b4a593bcd0ce97ce0faa113b1a9",
+    "byte_identical": true,
+    "log_path": "poc/engine-images/zeek/evidence/zeek-902-final-v07-fields-r4-inspect.log",
+    "log_sha256": "b02473ef6688b0dc11322076441933c49c07409c9d13c630a726c5973bf6c4dd"
+  },
+  "evidence": {
+    "build_log": {
+      "path": "poc/engine-images/zeek/evidence/zeek-902-final-v07-fields-r4-build.log",
+      "sha256": "835bfeaec77a51dba5bc16165bf101fbb7e3d16290d7bc6c6c1b9368f2a4fc22",
+      "bytes": 12079,
+      "baked_delivery_manifest_sha256": "dc45fe9efb1f956cbd496091d3898fef4c4b8b4a593bcd0ce97ce0faa113b1a9",
+      "pending_image_rebuild_declared": false
+    },
+    "assertions_log": {
+      "path": "poc/engine-images/zeek/evidence/zeek-902-final-v07-fields-r4-assertions.log",
+      "sha256": "d8461ba19213ce596accc3dc7496011576289899f53393031ef4e15aec252d51",
+      "bytes": 907,
+      "baked_delivery_manifest_sha256": "dc45fe9efb1f956cbd496091d3898fef4c4b8b4a593bcd0ce97ce0faa113b1a9"
+    },
+    "inspect_log": {
+      "path": "poc/engine-images/zeek/evidence/zeek-902-final-v07-fields-r4-inspect.log",
+      "sha256": "b02473ef6688b0dc11322076441933c49c07409c9d13c630a726c5973bf6c4dd",
+      "bytes": 15165,
+      "baked_delivery_manifest_sha256": "dc45fe9efb1f956cbd496091d3898fef4c4b8b4a593bcd0ce97ce0faa113b1a9"
+    },
+    "gateway_e2e_report": {
+      "path": "poc/engine-images/zeek/evidence/v07-fields-r4-gateway-e2e-report.json",
+      "sha256": "6170ae404cad8381c4d58a679b73383072f660a482506dadf5c0ee57a02c6403",
+      "bytes": 23980,
+      "checks": 142,
+      "status": "pass",
+      "images": {
+        "xbits-zeek:9.0.2": "sha256:311a4e0095b5973a2513461c3b1bc0f4413a286469dbf85ba5edcd98fa7aa254",
+        "xbits-ndpi:6.0.0": "sha256:bec7d433e7c3a70be1aa81b4be0abde28691ef00c8c99aa54976cec83dddf499"
+      }
+    },
+    "gateway_e2e_log": {
+      "path": "poc/engine-images/zeek/evidence/v07-fields-r4-gateway-e2e.log",
+      "sha256": "d53cd3be6983ac74ce338aadc0e12b479e0e1438b147f6dad27eae24546b0a3b",
+      "bytes": 13998
+    }
+  }
+}

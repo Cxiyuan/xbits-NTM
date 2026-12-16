@@ -1,10 +1,10 @@
 {
   "schema": "xbits.zeek-site-inventory/v1",
-  "version": "0.7.0-batch1-v07-zeek-fields-r3",
+  "version": "0.7.0-batch1-v07-zeek-fields-final",
   "zeek_version": "9.0.2",
-  "stage": "site-tree-v07-fields-pending-image-rebuild",
+  "stage": "site-tree-v07-fields-final",
   "delivery_eligible": true,
-  "note": "v0.7 Batch 1 Zeek field completion site tree: PR #59/#62 HTTP structured/raw/weird constraints preserved; added notice-free capture_loss stream, additive weird.protocol, additive non-secret HTTP metadata fields; notice remains unloaded; current xbits-zeek:9.0.2 image a51fd12c is stale for this tree and a rebuild is pending owner/coordinator approval (not rebuilt in this PR).",
+  "note": "v0.7 Batch 1 Zeek field completion site tree: PR #59/#62 HTTP structured/raw/weird constraints preserved; added notice-free capture_loss stream, additive weird.protocol, additive non-secret HTTP metadata fields; notice remains unloaded; final site tree is baked into the final xbits-zeek:9.0.2 image whose actual image ID and baked-manifest evidence are recorded in poc/engine-images/zeek/evidence-closure.json (no pending rebuild).",
   "site_root": "/root/xbits-engines/zeek-9.0.2-site",
   "notice": {
     "intent": "unloaded",
@@ -241,15 +241,15 @@
   "runtime_verification": {
     "load_test": {
       "command": "docker run --rm -v poc/zeek-site/site:/opt/xbits/zeek/share/zeek/site:ro --entrypoint sh xbits-zeek:9.0.2 -c \"zeek -e 'print digest_salt; print XbitsWeird::max_name_bytes_after_escape;'\"",
-      "result": "xbits-zeek-902-batch1-site / 128 (syntax load checked against existing 9.0.2 image with updated site mounted; no image rebuild)",
-      "image": "xbits-zeek:9.0.2 (a51fd12c last-built, stale for updated site tree)"
+      "result": "xbits-zeek-902-batch1-site / 128 / 15.0 mins verified in final baked 9.0.2 image; final image identity and inspect/assertions evidence in poc/engine-images/zeek/evidence-closure.json",
+      "image": "xbits-zeek:9.0.2 (final image id in poc/engine-images/zeek/evidence-closure.json)"
     },
     "notice_framework_loaded_in_bare_mode": false,
     "notice_symbol_absent_runtime": true,
     "final_startup_closure_verified": true,
-    "final_runtime_evidence_claimed": false,
-    "weird_smoke": "previous PR #62 runtime smoke applied to old tree; updated weird protocol field is static/syntax checked only until image rebuild",
-    "pending_image_rebuild": true
+    "final_runtime_evidence_claimed": true,
+    "weird_smoke": "final runtime smoke and 142-check gateway E2E verified on final baked 9.0.2 image (evidence in poc/engine-images/zeek/evidence/)",
+    "pending_image_rebuild": false
   },
   "final_base_rewrites": [
     "share/zeek/base/frameworks/intel/main.zeek",

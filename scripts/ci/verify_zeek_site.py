@@ -4,7 +4,10 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
+import shutil
+import subprocess
 import sys
 from pathlib import Path
 
@@ -50,9 +53,482 @@ FORBIDDEN = [
     re.compile(r"notice\.log"),
     re.compile(r"NOTICE\("),
 ]
+EVIDENCE_CLOSURE_REL = Path("poc") / "engine-images" / "zeek" / "evidence-closure.json"
+EVIDENCE_DIR_REL = Path("poc") / "engine-images" / "zeek" / "evidence"
+EVIDENCE_CLOSURE_SCHEMA = "xbits.zeek-evidence-closure/v1"
+LEGACY_PRE_REBUILD_IMAGE = "sha256:a51fd12c4e75cda105a4ddb460915cf52ad3bf62637e48a970b3ed9bea9229b6"
+PREVIOUS_BAD_BAKED_IMAGE = "sha256:8926e20072c18e2f3a1de420cfedcde8e14bcd543fd36a764411e202637cd277"
+OLD_INVALID_IMAGES = frozenset({LEGACY_PRE_REBUILD_IMAGE, PREVIOUS_BAD_BAKED_IMAGE})
+NO_PENDING_LOG_MARKER = "pending image rebuild declared"
+EVIDENCE_KEYS = (
+    "build_log",
+    "assertions_log",
+    "inspect_log",
+    "gateway_e2e_report",
+    "gateway_e2e_log",
+)
+SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+
+
+def _site_tree_digest(site: Path) -> tuple[str, int]:
+    entries: list[tuple[str, str]] = []
+    for path in sorted(site.rglob("*")):
+        if path.is_file():
+            rel = path.relative_to(site).as_posix()
+            entries.append((rel, hashlib.sha256(path.read_bytes()).hexdigest()))
+    blob = "".join(f"{rel}\0{digest}\n" for rel, digest in entries).encode("utf-8")
+    return hashlib.sha256(blob).hexdigest(), len(entries)
+
+
+def _sha256sum_tree_output(site: Path) -> str:
+    lines: list[str] = []
+    for path in sorted(site.rglob("*")):
+        if path.is_file():
+            rel = path.relative_to(site).as_posix()
+            lines.append(f"{hashlib.sha256(path.read_bytes()).hexdigest()}  {rel}")
+    lines.sort(key=lambda line: line.split("  ", 1)[1])
+    return "\n".join(lines) + "\n"
+
+
+def _resolve_evidence(path_value: str) -> Path:
+    path = Path(path_value)
+    return path if path.is_absolute() else ROOT / path
+
+
+def _verify_evidence_closure(
+    errors: list[str],
+    delivery: dict,
+    manifest_path: Path,
+    manifest_sha256: str,
+) -> tuple[dict | None, str | None]:
+    closure_path = ROOT / EVIDENCE_CLOSURE_REL
+    if not closure_path.is_file():
+        errors.append(f"missing {EVIDENCE_CLOSURE_REL.as_posix()} evidence closure")
+        return None, None
+    try:
+        closure = json.loads(closure_path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as exc:
+        errors.append(f"invalid evidence-closure JSON: {exc}")
+        return None, None
+    if not isinstance(closure, dict):
+        errors.append("evidence-closure must be a JSON object")
+        return None, None
+    if closure.get("schema") != EVIDENCE_CLOSURE_SCHEMA:
+        errors.append("evidence-closure schema drifted")
+    baked = closure.get("baked_delivery_manifest", {})
+    if not isinstance(baked, dict):
+        errors.append("evidence-closure baked_delivery_manifest must be an object")
+        baked = {}
+    if baked.get("path") != manifest_path.relative_to(ROOT).as_posix():
+        errors.append("evidence-closure baked_delivery_manifest.path differs from delivery manifest path")
+    if baked.get("sha256") != manifest_sha256:
+        errors.append(
+            "evidence-closure baked_delivery_manifest.sha256 differs from repository final delivery manifest"
+        )
+    image = closure.get("image", {})
+    if not isinstance(image, dict):
+        errors.append("evidence-closure image must be an object")
+        image = {}
+    expected_image_id = image.get("image_id")
+    if not isinstance(expected_image_id, str) or not expected_image_id.startswith("sha256:") or not SHA256_RE.match(
+        expected_image_id.removeprefix("sha256:")
+    ):
+        errors.append("evidence-closure image.image_id must be a sha256 image id")
+        expected_image_id = None
+    elif expected_image_id in OLD_INVALID_IMAGES:
+        errors.append(
+            "evidence-closure image.image_id must be the new final image, not superseded 8926e200/a51fd12c"
+        )
+    if image.get("tag") != "xbits-zeek:9.0.2":
+        errors.append("evidence-closure image.tag must be xbits-zeek:9.0.2")
+    if image.get("baked_delivery_manifest_sha256") != manifest_sha256:
+        errors.append("evidence-closure image.baked_delivery_manifest_sha256 differs from repository final manifest")
+    supersedes = image.get("supersedes_image_id")
+    if supersedes != PREVIOUS_BAD_BAKED_IMAGE:
+        errors.append("evidence-closure image must supersede invalid r3-baked 8926e200 image")
+    if PREVIOUS_BAD_BAKED_IMAGE not in set(
+        x for x in (image.get("supersedes_image_ids") or []) if isinstance(x, str)
+    ):
+        errors.append("evidence-closure image.supersedes_image_ids must include 8926e200")
+
+    site_tree = closure.get("site_tree", {})
+    host_tree = closure.get("host_site_tree", {})
+    image_tree = closure.get("image_site_tree", {})
+    if not all(isinstance(x, dict) for x in (site_tree, host_tree, image_tree)):
+        errors.append("evidence-closure site_tree/host_site_tree/image_site_tree must be objects")
+        site_tree, host_tree, image_tree = {}, {}, {}
+    repo_tree_sha, repo_file_count = _site_tree_digest(SITE)
+    if site_tree.get("path") != "poc/zeek-site":
+        errors.append("evidence-closure site_tree.path must be poc/zeek-site")
+    if site_tree.get("manifest_sha256") != manifest_sha256:
+        errors.append("evidence-closure site_tree.manifest_sha256 differs from repository final manifest")
+    if site_tree.get("file_count") != repo_file_count:
+        errors.append(
+            f"evidence-closure site_tree.file_count {site_tree.get('file_count')} != {repo_file_count}"
+        )
+    if site_tree.get("site_tree_sha256") != repo_tree_sha:
+        errors.append("evidence-closure site_tree.site_tree_sha256 differs from repository site tree")
+    host_path_value = host_tree.get("path")
+    if not isinstance(host_path_value, str) or not host_path_value:
+        errors.append("evidence-closure host_site_tree.path is required")
+    if host_tree.get("manifest_sha256") != manifest_sha256:
+        errors.append("evidence-closure host_site_tree.manifest_sha256 differs from repository final manifest")
+    if host_tree.get("site_tree_sha256") != repo_tree_sha or host_tree.get("file_count") != repo_file_count:
+        errors.append("evidence-closure host_site_tree does not match repository site tree digest/count")
+    if host_tree.get("matches_repository_site_tree") is not True:
+        errors.append("evidence-closure host_site_tree must declare matches_repository_site_tree=true")
+    if host_tree.get("matches_image_site_tree") is not True:
+        errors.append("evidence-closure host_site_tree must declare matches_image_site_tree=true")
+    if image_tree.get("path") != "/opt/xbits/zeek/xbits-site":
+        errors.append("evidence-closure image_site_tree.path must be /opt/xbits/zeek/xbits-site")
+    if image_tree.get("manifest_sha256") != manifest_sha256:
+        errors.append("evidence-closure image_site_tree.manifest_sha256 differs from repository final manifest")
+    if image_tree.get("site_tree_sha256") != repo_tree_sha or image_tree.get("file_count") != repo_file_count:
+        errors.append("evidence-closure image_site_tree does not match repository site tree digest/count")
+    for flag in ("matches_repository_site_tree", "matches_host_site_tree"):
+        if image_tree.get(flag) is not True:
+            errors.append(f"evidence-closure image_site_tree must declare {flag}=true")
+
+    if isinstance(host_path_value, str) and host_path_value:
+        host_path = _resolve_evidence(host_path_value)
+        try:
+            host_is_dir = host_path.is_dir()
+        except OSError:
+            # CI runners may run unprivileged and cannot traverse /root; the
+            # closure digests above are still validated without skipping.
+            host_is_dir = False
+        if host_is_dir:
+            try:
+                host_sha, host_count = _site_tree_digest(host_path)
+            except OSError:
+                host_sha, host_count = None, None
+            if host_sha is not None and (host_sha != repo_tree_sha or host_count != repo_file_count):
+                errors.append(
+                    f"host staging tree {host_path_value} differs from repository poc/zeek-site "
+                    f"(count {host_count}!={repo_file_count})"
+                )
+
+    compare = closure.get("host_image_compare", {})
+    if not isinstance(compare, dict):
+        errors.append("evidence-closure host_image_compare must be an object")
+        compare = {}
+    expected_tree_output = _sha256sum_tree_output(SITE)
+    expected_tree_output_sha = hashlib.sha256(expected_tree_output.encode("utf-8")).hexdigest()
+    empty_diff_sha = hashlib.sha256(b"").hexdigest()
+    for key in ("image_command", "host_command", "diff_command"):
+        if not isinstance(compare.get(key), str) or not compare.get(key):
+            errors.append(f"evidence-closure host_image_compare.{key} required")
+    if compare.get("files_host") != repo_file_count or compare.get("files_image") != repo_file_count:
+        errors.append("evidence-closure host_image_compare file counts must match repository site tree")
+    if compare.get("diff_output") != "":
+        errors.append("evidence-closure host_image_compare.diff_output must be empty for byte-identical trees")
+    if compare.get("diff_stdout_sha256") != hashlib.sha256(
+        str(compare.get("diff_output", "")).encode("utf-8")
+    ).hexdigest() or compare.get("diff_stdout_sha256") != empty_diff_sha:
+        errors.append("evidence-closure host_image_compare.diff_stdout_sha256 mismatch")
+    if compare.get("host_sha256sum_output_sha256") != expected_tree_output_sha:
+        errors.append("evidence-closure host_image_compare.host_sha256sum_output_sha256 mismatch")
+    if compare.get("image_sha256sum_output_sha256") != expected_tree_output_sha:
+        errors.append("evidence-closure host_image_compare.image_sha256sum_output_sha256 mismatch")
+    if compare.get("host_sha256sum_output_sha256") != compare.get("image_sha256sum_output_sha256"):
+        errors.append("evidence-closure host/image sha256sum output digests differ")
+    if compare.get("baked_manifest_sha256_image") != manifest_sha256:
+        errors.append("evidence-closure host_image_compare baked image manifest sha mismatch")
+    if compare.get("baked_manifest_sha256_repository") != manifest_sha256:
+        errors.append("evidence-closure host_image_compare baked repository manifest sha mismatch")
+    if compare.get("byte_identical") is not True:
+        errors.append("evidence-closure host_image_compare must record byte_identical=true")
+    if compare.get("log_path") != (closure.get("evidence", {}) or {}).get("inspect_log", {}).get("path"):
+        errors.append("evidence-closure host_image_compare.log_path must equal inspect_log path")
+    if compare.get("log_sha256") != (closure.get("evidence", {}) or {}).get("inspect_log", {}).get("sha256"):
+        errors.append("evidence-closure host_image_compare.log_sha256 must equal inspect_log sha256")
+
+    gateway_images = closure.get("gateway_e2e_images", {})
+    if not isinstance(gateway_images, dict):
+        gateway_images = {}
+    if expected_image_id and gateway_images.get("xbits-zeek:9.0.2") != expected_image_id:
+        errors.append("evidence-closure gateway_e2e_images must bind xbits-zeek:9.0.2 to the new image id")
+    expected_ndpi_id = delivery.get("ndpi_image", {}).get("image_id")
+    if expected_ndpi_id and gateway_images.get("xbits-ndpi:6.0.0") != expected_ndpi_id:
+        errors.append("evidence-closure gateway_e2e_images must bind xbits-ndpi:6.0.0 to the manifest nDPI image id")
+    manifest_e2e = delivery.get("gateway_e2e", {})
+    if "images" in manifest_e2e:
+        errors.append(
+            "delivery manifest gateway_e2e.images is self-referential; bind image ids in evidence-closure"
+        )
+    if manifest_e2e.get("zeek_image_tag") != "xbits-zeek:9.0.2":
+        errors.append("delivery manifest gateway_e2e.zeek_image_tag must be xbits-zeek:9.0.2")
+
+    evidence = closure.get("evidence", {})
+    if not isinstance(evidence, dict):
+        errors.append("evidence-closure evidence must be an object")
+        evidence = {}
+    manifest_rebuild = delivery.get("image_rebuild_evidence", {})
+    for key in EVIDENCE_KEYS:
+        entry = evidence.get(key, {})
+        if not isinstance(entry, dict):
+            errors.append(f"evidence-closure.{key} must be an object")
+            continue
+        path_value = entry.get("path")
+        digest = entry.get("sha256")
+        if not isinstance(path_value, str) or not path_value:
+            errors.append(f"evidence-closure.{key} requires path")
+            continue
+        if not isinstance(digest, str) or not SHA256_RE.match(digest):
+            errors.append(f"evidence-closure.{key} requires sha256")
+            continue
+        manifest_entry = manifest_rebuild.get(key, {})
+        if not isinstance(manifest_entry, dict) or manifest_entry.get("path") != path_value:
+            errors.append(f"manifest image_rebuild_evidence.{key}.path differs from evidence-closure")
+        if key in {"build_log", "assertions_log", "inspect_log"}:
+            if entry.get("baked_delivery_manifest_sha256") != manifest_sha256:
+                errors.append(
+                    f"evidence-closure.{key}.baked_delivery_manifest_sha256 differs from repository final manifest"
+                )
+        evidence_rel = Path(path_value)
+        if evidence_rel.is_absolute():
+            errors.append(f"evidence-closure.{key}.path must be repository-relative, got absolute path")
+            continue
+        if ".." in evidence_rel.parts:
+            errors.append(f"evidence-closure.{key}.path must not contain '..'")
+            continue
+        if (
+            len(evidence_rel.parts) < len(EVIDENCE_DIR_REL.parts) + 1
+            or evidence_rel.parts[: len(EVIDENCE_DIR_REL.parts)] != EVIDENCE_DIR_REL.parts
+        ):
+            errors.append(
+                f"evidence-closure.{key}.path must be under {EVIDENCE_DIR_REL.as_posix()}/"
+            )
+            continue
+        evidence_root = (ROOT / EVIDENCE_DIR_REL).resolve()
+        evidence_path = (ROOT / evidence_rel).resolve()
+        try:
+            evidence_path.relative_to(evidence_root)
+        except ValueError:
+            errors.append(
+                f"evidence-closure.{key}.path escapes repository evidence directory {EVIDENCE_DIR_REL.as_posix()}/"
+            )
+            continue
+        if evidence_path.is_symlink() or not evidence_path.is_file():
+            errors.append(f"evidence file missing or not a regular file: {path_value}")
+            continue
+        try:
+            evidence_bytes = evidence_path.read_bytes()
+        except OSError as exc:
+            errors.append(f"evidence file unreadable: {path_value}: {exc}")
+            continue
+        text = evidence_bytes.decode("utf-8", errors="replace")
+        actual_digest = hashlib.sha256(evidence_bytes).hexdigest()
+        if actual_digest != digest:
+            errors.append(f"evidence log {path_value} sha256 differs from evidence-closure")
+        if key in {"build_log", "assertions_log", "inspect_log"}:
+            if NO_PENDING_LOG_MARKER in text:
+                errors.append(f"{key} contains '{NO_PENDING_LOG_MARKER}'")
+            if manifest_sha256 not in text:
+                errors.append(f"{key} does not record final delivery manifest sha256")
+        if key == "inspect_log":
+            if expected_image_id and expected_image_id not in text:
+                errors.append("inspect_log does not record new final image id")
+            if "39/39" not in text:
+                errors.append("inspect_log does not record 39/39 host-image byte comparison")
+        if key == "build_log" and entry.get("pending_image_rebuild_declared") is not False:
+            errors.append("evidence-closure.build_log must record pending_image_rebuild_declared=false")
+        if key == "gateway_e2e_report":
+            try:
+                report = json.loads(text)
+            except json.JSONDecodeError as exc:
+                errors.append(f"gateway_e2e_report is not valid JSON: {exc}")
+                report = {}
+            report_checks = report.get("checks")
+            if (
+                report.get("status") != "pass"
+                or report.get("checks_count") != 142
+                or not isinstance(report_checks, list)
+                or len(report_checks) != 142
+            ):
+                errors.append(
+                    "gateway_e2e_report must record status=pass, checks_count=142 and 142 checks entries"
+                )
+            if isinstance(report_checks, list):
+                bad_checks = [
+                    index
+                    for index, item in enumerate(report_checks)
+                    if not isinstance(item, dict) or item.get("pass") is not True
+                ]
+                if bad_checks:
+                    errors.append(
+                        "gateway_e2e_report checks must all have pass=true; bad indexes: "
+                        + ", ".join(str(index) for index in bad_checks[:10])
+                    )
+            if expected_image_id and report.get("images", {}).get("xbits-zeek:9.0.2") != expected_image_id:
+                errors.append("gateway_e2e_report images must bind xbits-zeek:9.0.2 to new image id")
+            if expected_ndpi_id is not None:
+                report_images = report.get("images", {})
+                if isinstance(report_images, dict) and "xbits-ndpi:6.0.0" in report_images and report_images.get("xbits-ndpi:6.0.0") != expected_ndpi_id:
+                    errors.append("gateway_e2e_report images must bind xbits-ndpi:6.0.0 to manifest nDPI image id")
+        if key == "gateway_e2e_log" and "142 checks" not in text:
+            errors.append("gateway_e2e_log must record 142 checks")
+
+    images_path = ROOT / "poc" / "engine-images" / "images.json"
+    if images_path.is_file() and expected_image_id:
+        images = json.loads(images_path.read_text(encoding="utf-8"))
+        entries_by_key = {
+            (item.get("engine"), item.get("version"), item.get("stage")): item
+            for item in images.get("images", [])
+        }
+        zeek_final = entries_by_key.get(("zeek", "9.0.2", "final"), {})
+        closure_digest = hashlib.sha256(closure_path.read_bytes()).hexdigest()
+        if zeek_final.get("image_id") != expected_image_id:
+            errors.append("images.json zeek final image_id differs from evidence-closure")
+        if zeek_final.get("evidence_closure") != EVIDENCE_CLOSURE_REL.as_posix():
+            errors.append("images.json zeek final evidence_closure path differs from evidence-closure.json")
+        if zeek_final.get("evidence_closure_sha256") != closure_digest:
+            errors.append("images.json zeek final evidence_closure_sha256 differs from evidence-closure.json")
+        if zeek_final.get("image_digest") != expected_image_id:
+            errors.append("images.json zeek final image_digest differs from evidence-closure image_id")
+        if zeek_final.get("supersedes_image_id") != PREVIOUS_BAD_BAKED_IMAGE:
+            errors.append("images.json zeek final must supersede invalid baked-r3 8926e200 image")
+        if zeek_final.get("delivery_manifest_sha256") != manifest_sha256:
+            errors.append("images.json delivery_manifest_sha256 differs from repository final manifest")
+        for field, closure_field in (
+            ("build_log_sha256", "build_log"),
+            ("assertions_log_sha256", "assertions_log"),
+            ("inspect_log_sha256", "inspect_log"),
+            ("smoke_log_sha256", "gateway_e2e_log"),
+            ("e2e_report_sha256", "gateway_e2e_report"),
+        ):
+            expected_digest = evidence.get(closure_field, {}).get("sha256")
+            if zeek_final.get(field) != expected_digest:
+                errors.append(f"images.json zeek final {field} differs from evidence-closure.{closure_field}")
+        for field, closure_field in (
+            ("created", "created"),
+            ("size_bytes", "size_bytes"),
+        ):
+            if closure_field in image and zeek_final.get(field) != image.get(closure_field):
+                errors.append(f"images.json zeek final {field} differs from evidence-closure.image.{closure_field}")
+    if errors:
+        return closure, expected_image_id
+    _docker_verify(errors, expected_image_id, manifest_sha256, repo_tree_sha, repo_file_count, closure)
+    return closure, expected_image_id
+
+
+def _docker_verify(
+    errors: list[str],
+    expected_image_id: str | None,
+    manifest_sha256: str,
+    repo_tree_sha: str,
+    repo_file_count: int,
+    closure: dict,
+) -> None:
+    if os.environ.get("XBITS_VERIFY_DOCKER", "1") == "0" or not shutil.which("docker"):
+        return
+    try:
+        inspect_result = subprocess.run(
+            ["docker", "image", "inspect", "--format", "{{.Id}}", "xbits-zeek:9.0.2"],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=30,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return
+    if inspect_result.returncode != 0:
+        # CI may not have the local image; closure checks above still ran.
+        return
+    local_id = inspect_result.stdout.strip()
+    if expected_image_id and local_id != expected_image_id:
+        errors.append(
+            f"local xbits-zeek:9.0.2 image id {local_id} differs from evidence-closure {expected_image_id}"
+        )
+        return
+    try:
+        baked_result = subprocess.run(
+            [
+                "docker",
+                "run",
+                "--rm",
+                "--network",
+                "none",
+                "--entrypoint",
+                "sha256sum",
+                "xbits-zeek:9.0.2",
+                "/opt/xbits/zeek/xbits-site/delivery-manifest.json",
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=60,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return
+    if baked_result.returncode != 0:
+        errors.append("docker run failed while checking baked delivery-manifest.json")
+        return
+    parts = baked_result.stdout.split()
+    if not parts or parts[0] != manifest_sha256:
+        errors.append(
+            "in-image delivery-manifest.json sha256 differs from repository final manifest"
+        )
+    count_result = subprocess.run(
+        [
+            "docker",
+            "run",
+            "--rm",
+            "--network",
+            "none",
+            "--entrypoint",
+            "sh",
+            "xbits-zeek:9.0.2",
+            "-c",
+            "find /opt/xbits/zeek/xbits-site -type f | wc -l",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=60,
+    )
+    if count_result.returncode == 0:
+        try:
+            image_count = int(count_result.stdout.strip())
+        except ValueError:
+            image_count = -1
+        if image_count != repo_file_count:
+            errors.append(
+                f"in-image xbits-site file count {image_count} differs from repository {repo_file_count}"
+            )
+    tree_result = subprocess.run(
+        [
+            "docker",
+            "run",
+            "--rm",
+            "--network",
+            "none",
+            "--entrypoint",
+            "sh",
+            "xbits-zeek:9.0.2",
+            "-c",
+            'cd /opt/xbits/zeek/xbits-site && find . -type f -printf "%P\\n" | LC_ALL=C sort | xargs sha256sum',
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=60,
+    )
+    if tree_result.returncode == 0:
+        expected_output = _sha256sum_tree_output(SITE)
+        if tree_result.stdout != expected_output:
+            errors.append("in-image xbits-site sha256sum tree output differs from repository")
+        expected_digest = hashlib.sha256(expected_output.encode("utf-8")).hexdigest()
+        compare = closure.get("host_image_compare", {}) if isinstance(closure, dict) else {}
+        if isinstance(compare, dict) and compare.get("image_sha256sum_output_sha256") != expected_digest:
+            errors.append("evidence-closure image sha256sum output digest mismatch with computed repository tree")
+    image_tree = closure.get("image_site_tree", {}) if isinstance(closure, dict) else {}
+    if isinstance(image_tree, dict) and image_tree.get("site_tree_sha256") != repo_tree_sha:
+        errors.append("evidence-closure image_site_tree digest mismatch")
 
 
 def main() -> int:
+    pre_build = "--pre-build" in sys.argv[1:]
     errors: list[str] = []
     manifest_path = SITE / "script-sha256.json"
     if not manifest_path.is_file():
@@ -206,63 +682,71 @@ def main() -> int:
         errors.append("missing poc/zeek-site/delivery-manifest.json")
     else:
         delivery = json.loads(delivery_path.read_text(encoding="utf-8"))
+        delivery_manifest_sha256 = hashlib.sha256(delivery_path.read_bytes()).hexdigest()
         if delivery.get("frozen") is not True:
             errors.append("delivery manifest frozen must be true")
         zimg = delivery.get("zeek_image", {})
-        expected_zeek = "sha256:8926e20072c18e2f3a1de420cfedcde8e14bcd543fd36a764411e202637cd277"
-        old_zeek = "sha256:a51fd12c4e75cda105a4ddb460915cf52ad3bf62637e48a970b3ed9bea9229b6"
         expected_ndpi = "sha256:bec7d433e7c3a70be1aa81b4be0abde28691ef00c8c99aa54976cec83dddf499"
-        if zimg.get("image_id") != expected_zeek:
-            errors.append(f"delivery manifest zeek image id drifted: {zimg.get('image_id')}")
+        for field in ("image_id", "image_digest", "created", "size_bytes"):
+            if field in zimg:
+                errors.append(
+                    f"delivery manifest zeek_image.{field} is self-referential and must live in evidence-closure.json"
+                )
         if delivery.get("ndpi_image", {}).get("image_id") != expected_ndpi:
             errors.append("delivery manifest ndpi image id drifted")
+        if zimg.get("image_identity_source") != EVIDENCE_CLOSURE_REL.as_posix():
+            errors.append("delivery manifest zeek_image must point image_identity_source at evidence-closure.json")
+        if PREVIOUS_BAD_BAKED_IMAGE not in [str(x) for x in zimg.get("supersedes", [])]:
+            errors.append("delivery manifest zeek_image.supersedes must mark 8926e200 superseded")
+        if zimg.get("supersedes_image_id") != PREVIOUS_BAD_BAKED_IMAGE:
+            errors.append("delivery manifest zeek_image must mark 8926e200 as superseded image")
         pending = delivery.get("pending_image_rebuild")
-        if delivery.get("runtime_evidence_claimed") is True:
-            if isinstance(pending, dict) and pending.get("required") is True:
-                errors.append("delivery manifest cannot claim runtime evidence while rebuild is pending")
-            if zimg.get("image_matches_current_site_tree") is not True:
-                errors.append("final delivery manifest must mark image_matches_current_site_tree=true")
-            if zimg.get("pending_rebuild") is not False:
-                errors.append("final delivery manifest must mark zeek_image.pending_rebuild=false")
-            if zimg.get("supersedes_image_id") != old_zeek:
-                errors.append("final delivery manifest must supersede invalid a51fd12c image")
-            rebuild = delivery.get("image_rebuild_evidence", {})
-            if (
-                not isinstance(rebuild, dict)
-                or rebuild.get("rebuilt") is not True
-                or rebuild.get("image_id") != expected_zeek
-                or rebuild.get("supersedes_image_id") != old_zeek
-            ):
-                errors.append("final delivery manifest must record image_rebuild_evidence for new image")
-            else:
-                for key in ("build_log", "assertions_log", "inspect_log", "gateway_e2e_report", "gateway_e2e_log"):
-                    entry = rebuild.get(key, {})
-                    digest = entry.get("sha256") if isinstance(entry, dict) else None
-                    if not isinstance(entry, dict) or not entry.get("path") or not isinstance(digest, str) or len(digest) != 64:
-                        errors.append(f"image_rebuild_evidence.{key} requires path and sha256")
-                if "not_sent" not in str(rebuild.get("probe_bot_notification", "")):
-                    errors.append("image_rebuild_evidence must state probe bot was not notified by worker")
-        else:
-            if not isinstance(pending, dict) or pending.get("required") is not True:
-                errors.append("delivery manifest with runtime_evidence_claimed=false must declare pending_image_rebuild.required=true")
-            else:
-                if pending.get("not_rebuilt_in_this_pr") is not True:
-                    errors.append("pending_image_rebuild must state not_rebuilt_in_this_pr=true")
-                if pending.get("supersedes_image_id") != old_zeek:
-                    errors.append("pending_image_rebuild must supersede the last-built a51fd12c image")
-                if pending.get("build_command") != "bash poc/engine-images/zeek/build-zeek-902.sh":
-                    errors.append("pending_image_rebuild build_command drifted")
-                evidence = " ".join(str(x) for x in pending.get("required_evidence", []))
-                if "new image_id" not in evidence or "sha256" not in evidence:
-                    errors.append("pending_image_rebuild must list new image and evidence hash steps")
-                if pending.get("probe_bot_notification") != "do_not_notify_until_new_image_id_recorded_and_owner_approves":
-                    errors.append("pending_image_rebuild probe bot notification gate drifted")
-            if zimg.get("image_matches_current_site_tree") is not False:
-                errors.append("stale site tree delivery manifest must mark image_matches_current_site_tree=false")
-            if zimg.get("pending_rebuild") is not True:
-                errors.append("stale site tree delivery manifest must mark zeek_image.pending_rebuild=true")
-            if zimg.get("last_built_script_sha256_manifest_sha256") != "07864bdd8b6dbf6a7b6b2e8d00de47429d9ed029089c7df47a84a819dcf4fd55":
-                errors.append("last-built script manifest sha drifted")
+        if "pending_image_rebuild" in delivery:
+            errors.append("final delivery manifest must not contain pending_image_rebuild")
+        if isinstance(pending, dict) and pending.get("required") is True:
+            errors.append("delivery manifest cannot claim runtime evidence while rebuild is pending")
+        if delivery.get("runtime_evidence_claimed") is not True:
+            errors.append("delivery manifest runtime_evidence_claimed must be true")
+        if zimg.get("image_matches_current_site_tree") is not True:
+            errors.append("final delivery manifest must mark image_matches_current_site_tree=true")
+        if zimg.get("pending_rebuild") is not False:
+            errors.append("final delivery manifest must mark zeek_image.pending_rebuild=false")
+        rebuild = delivery.get("image_rebuild_evidence", {})
+        if not isinstance(rebuild, dict):
+            errors.append("image_rebuild_evidence must be an object")
+            rebuild = {}
+        if rebuild.get("rebuilt") is not True or rebuild.get("supersedes_image_id") != PREVIOUS_BAD_BAKED_IMAGE:
+            errors.append("final delivery manifest must record image_rebuild_evidence for new image")
+        for forbidden in ("image_id", "image_digest"):
+            if forbidden in rebuild:
+                errors.append(
+                    f"image_rebuild_evidence.{forbidden} is self-referential and must live in evidence-closure.json"
+                )
+        closure_ref = rebuild.get("evidence_closure", {})
+        if (
+            not isinstance(closure_ref, dict)
+            or closure_ref.get("path") != EVIDENCE_CLOSURE_REL.as_posix()
+            or closure_ref.get("schema") != EVIDENCE_CLOSURE_SCHEMA
+        ):
+            errors.append("image_rebuild_evidence.evidence_closure must reference evidence-closure.json schema")
+        for key in EVIDENCE_KEYS:
+            entry = rebuild.get(key, {})
+            if not isinstance(entry, dict) or not entry.get("path"):
+                errors.append(f"image_rebuild_evidence.{key} requires path")
+                continue
+            if "sha256" in entry or "baked_delivery_manifest_sha256" in entry:
+                errors.append(
+                    f"image_rebuild_evidence.{key} must not embed self-referential/log sha256; use evidence-closure"
+                )
+        verified = rebuild.get("verified", {})
+        if isinstance(verified, dict):
+            for key in verified:
+                if "baked_delivery_manifest_sha256" in key or key in {"image_id", "image_digest"}:
+                    errors.append(
+                        f"image_rebuild_evidence.verified.{key} is self-referential and must live in evidence-closure"
+                    )
+        if "not_sent" not in str(rebuild.get("probe_bot_notification", "")):
+            errors.append("image_rebuild_evidence must state probe bot was not notified by worker")
         if delivery.get("nine_zero_one", {}).get("delivery_eligible") is not False:
             errors.append("9.0.1 must be marked delivery_eligible=false (rollback only)")
         if delivery.get("nine_zero_one", {}).get("rollback_only") is not True:
@@ -357,10 +841,20 @@ def main() -> int:
         stop = delivery.get("graceful_stop_and_queue_evidence", {})
         if stop.get("zeek_sigterm_exit") != 0 or stop.get("zeek_no_sigkill_137") is not True:
             errors.append("delivery manifest graceful stop evidence must show SIGTERM exit 0 and no SIGKILL")
-        if delivery.get("gateway_e2e", {}).get("status") != "pass":
+        gateway_e2e = delivery.get("gateway_e2e", {})
+        if gateway_e2e.get("status") != "pass":
             errors.append("delivery manifest gateway E2E status must be pass")
-        if delivery.get("gateway_e2e", {}).get("images", {}).get("xbits-zeek:9.0.2") != expected_zeek:
-            errors.append("delivery manifest gateway E2E must be bound to final new zeek image")
+        if "images" in gateway_e2e:
+            errors.append("delivery manifest gateway E2E.images is self-referential; bind image ids in evidence-closure")
+        if gateway_e2e.get("zeek_image_tag") != "xbits-zeek:9.0.2":
+            errors.append("delivery manifest gateway E2E must bind tag xbits-zeek:9.0.2 (ids live in evidence-closure)")
+        for key in ("report_sha256", "log_sha256"):
+            if key in gateway_e2e:
+                errors.append(f"delivery manifest gateway_e2e.{key} must live in evidence-closure")
+        build_ev = delivery.get("build_evidence", {})
+        for key in ("zeek_build_log_sha256", "zeek_assertions_log_sha256", "zeek_probe_output_sha256"):
+            if key in build_ev:
+                errors.append(f"delivery manifest build_evidence.{key} must live in evidence-closure")
         if delivery.get("b1_feasibility", {}).get("pure_script_possible") is not False:
             errors.append("delivery manifest must state B1 pure script infeasible / plugin tap boundary")
         decisions = delivery.get("contract_decisions", {})
@@ -399,14 +893,15 @@ def main() -> int:
             for item in images.get("images", [])
         }
         zeek_final = entries_by_key.get(("zeek", "9.0.2", "final"), {})
-        if zeek_final.get("image_id") != expected_zeek:
-            errors.append("images.json zeek final image_id drifted")
-        if not zeek_final.get("delivery_manifest_sha256"):
-            errors.append("images.json zeek final must record delivery_manifest_sha256")
-        if zeek_final.get("supersedes_image_id") != old_zeek:
-            errors.append("images.json zeek final must supersede invalid a51fd12c")
-        if zeek_final.get("delivery_manifest_sha256") != hashlib.sha256((SITE / "delivery-manifest.json").read_bytes()).hexdigest():
-            errors.append("images.json delivery_manifest_sha256 differs from current delivery manifest")
+        if not pre_build:
+            if not zeek_final.get("delivery_manifest_sha256"):
+                errors.append("images.json zeek final must record delivery_manifest_sha256")
+            if zeek_final.get("delivery_manifest_sha256") != hashlib.sha256((SITE / "delivery-manifest.json").read_bytes()).hexdigest():
+                errors.append("images.json delivery_manifest_sha256 differs from current delivery manifest")
+            if zeek_final.get("evidence_closure") != EVIDENCE_CLOSURE_REL.as_posix():
+                errors.append("images.json zeek final must record evidence_closure path")
+            if not zeek_final.get("evidence_closure_sha256"):
+                errors.append("images.json zeek final must record evidence_closure_sha256")
         if zeek_final.get("script_sha256_json_sha256") != hashlib.sha256(manifest_path.read_bytes()).hexdigest():
             errors.append("images.json script_sha256_json_sha256 differs from current manifest")
         if zeek_final.get("inventory_json_sha256") != hashlib.sha256((SITE / "inventory.json").read_bytes()).hexdigest():
@@ -425,11 +920,27 @@ def main() -> int:
         for required in ("xbits-capture-loss.zeek", "test \"$n\" -eq 723", "protocol: string &log"):
             if required not in df:
                 errors.append(f"Dockerfile.zeek-902 missing pending rebuild step {required!r}")
+    if pre_build:
+        if errors:
+            for err in errors:
+                print(f"FAIL: {err}", file=sys.stderr)
+            return 1
+        manifest_sha256 = hashlib.sha256((SITE / "delivery-manifest.json").read_bytes()).hexdigest()
+        print(
+            f"zeek site v0.7 field tree verified: {len(entries)} scripts, sha256/bytes match, "
+            f"notice static gate clean; baked delivery manifest sha256: {manifest_sha256}"
+        )
+        return 0
+    delivery_path = SITE / "delivery-manifest.json"
+    if delivery_path.is_file():
+        delivery = json.loads(delivery_path.read_text(encoding="utf-8"))
+        manifest_sha256 = hashlib.sha256(delivery_path.read_bytes()).hexdigest()
+        _verify_evidence_closure(errors, delivery, delivery_path, manifest_sha256)
     if errors:
         for err in errors:
             print(f"FAIL: {err}", file=sys.stderr)
         return 1
-    print(f"zeek site v0.7 field tree verified: {len(entries)} scripts, sha256/bytes match, notice static gate clean; 7 golden logs + active reason codes clean; final image evidence verified")
+    print(f"zeek site v0.7 field tree verified: {len(entries)} scripts, sha256/bytes match, notice static gate clean; 7 golden logs + active reason codes clean; final image evidence verified via evidence-closure")
     return 0
 
 

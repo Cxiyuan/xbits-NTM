@@ -327,6 +327,158 @@ class V07ZeekFieldTests(unittest.TestCase):
         self.assertEqual(derived.fields["http.query.names"].value, ["page"])
         self._assert_states_valid(derived)
 
+    def test_http_uri_query_userinfo_redaction_and_encoded_query_name_filtering(self) -> None:
+        # Legacy map_record('http') must not leak URI query values or userinfo.
+        legacy = map_record(
+            "http",
+            self._record(
+                "http",
+                {
+                    "uid": "C1",
+                    "method": "GET",
+                    "host": "q.test",
+                    "uri": "http://user:secretpass@q.test/q?access_token=secret&pa%67e=1&%74oken=evil&x=1",
+                    "status_code": 200,
+                },
+            ),
+            self.registry,
+        )
+        self.assertEqual(legacy.fields["http.uri"].value, "http://q.test/q")
+        self.assertEqual(legacy.fields["http.uri_path"].value, "/q")
+        self.assertEqual(legacy.fields["http.query.names"].value, ["page", "x"])
+        serialized = json.dumps({k: v.to_json() for k, v in legacy.fields.items()})
+        for secret in ("secretpass", "access_token", "token=evil", "%74oken"):
+            self.assertNotIn(secret, serialized)
+        self._assert_states_valid(legacy)
+
+        # Structured payload query_names are URL-decoded before deny markers.
+        encoded = map_payload(
+            "http",
+            {
+                "uid": "C2",
+                "method": "GET",
+                "host": "q.test",
+                "uri": "/q?access_token=secret&page=1",
+                "status_code": 200,
+                "http": {
+                    "version": "1.1",
+                    "query_names": ["%61ccess_token", "access%5Ftoken", "%74oken", "api%5Fkey", "page%2B1"],
+                    "request_headers": [],
+                    "response_headers": [],
+                    "auth": {},
+                },
+            },
+            self.registry,
+        )
+        self.assertEqual(encoded.fields["http.query.names"].value, ["page+1"])
+        self._assert_states_valid(encoded)
+
+    def test_structured_payload_ignores_forged_session_id_and_sanitizes_uri(self) -> None:
+        forged = map_payload(
+            "http",
+            {
+                "uid": "C3",
+                "method": "GET",
+                "host": "evil.test",
+                "uri": "http://user:pass@evil.test/acct?access_token=forged-secret&page=1",
+                "status_code": 200,
+                "http": {
+                    "version": "1.1",
+                    "uri_path": "/acct?token=forged-path-secret",
+                    "query_names": ["access_token", "page"],
+                    "request_headers": [],
+                    "response_headers": [],
+                    "auth": {"scheme": "Basic", "username": "alice", "session_id": "forged-session-id"},
+                },
+            },
+            self.registry,
+        )
+        self.assertEqual(forged.fields["http.uri"].value, "http://evil.test/acct")
+        self.assertEqual(forged.fields["http.uri_path"].value, "/acct")
+        self.assertEqual(forged.fields["http.query.names"].value, ["page"])
+        self.assertEqual(forged.fields["http.session_id"].state, "absent")
+        self.assertEqual(forged.fields["http.session_id"].reason_code, "R_FIELD_STRUCTURALLY_ABSENT")
+        serialized = json.dumps({k: v.to_json() for k, v in forged.fields.items()})
+        for secret in ("user:pass", "forged-secret", "forged-session-id", "forged-path-secret", "access_token"):
+            self.assertNotIn(secret, serialized)
+        self._assert_states_valid(forged)
+
+    def test_uri_sanitize_protocol_relative_malformed_and_referrer_redaction(self) -> None:
+        cases = (
+            ("//user:pass@host.test/p?token=secret", "//host.test/p"),
+            ("http://user:pass#x@host", "http://"),
+            ("http://user:pa?ss@q", "http://"),
+            ("http://user:pass@host.test/ref?token=secret#frag", "http://host.test/ref"),
+        )
+        for raw, expected in cases:
+            legacy = map_record(
+                "http",
+                self._record(
+                    "http",
+                    {
+                        "uid": "C4",
+                        "method": "GET",
+                        "host": "host.test",
+                        "uri": raw,
+                        "referrer": raw,
+                        "status_code": 200,
+                    },
+                ),
+                self.registry,
+            )
+            self.assertEqual(legacy.fields["http.uri"].value, expected, raw)
+            self.assertEqual(legacy.fields["http.referrer"].value, expected, raw)
+            serialized = json.dumps({k: v.to_json() for k, v in legacy.fields.items()})
+            for secret in ("user:pass", "pass@", "token=secret", "x@host", "pa?ss@q"):
+                self.assertNotIn(secret, serialized, raw)
+            self._assert_states_valid(legacy)
+
+        structured = map_payload(
+            "http",
+            {
+                "uid": "C5",
+                "method": "GET",
+                "host": "host.test",
+                "uri": "//user:pass@host.test/p?token=secret",
+                "status_code": 200,
+                "http": {
+                    "version": "1.1",
+                    "referrer": "//refuser:refpass@ref.test/page?access_token=secret",
+                    "query_names": ["token", "page_name"],
+                    "request_headers": [],
+                    "response_headers": [],
+                    "auth": {},
+                },
+            },
+            self.registry,
+        )
+        self.assertEqual(structured.fields["http.uri"].value, "//host.test/p")
+        self.assertEqual(structured.fields["http.referrer"].value, "//ref.test/page")
+        self.assertEqual(structured.fields["http.query.names"].value, ["page_name"])
+        serialized = json.dumps({k: v.to_json() for k, v in structured.fields.items()})
+        for secret in ("user:pass", "refuser:refpass", "refpass@", "token=secret", "access_token"):
+            self.assertNotIn(secret, serialized)
+        self._assert_states_valid(structured)
+
+        malformed = map_payload(
+            "http",
+            {
+                "uid": "C6",
+                "method": "GET",
+                "host": "host.test",
+                "uri": "http://user:pass#x@host",
+                "status_code": 200,
+                "http": {"version": "1.1", "referrer": "http://user:pa?ss@q", "request_headers": [], "response_headers": [], "auth": {}},
+            },
+            self.registry,
+        )
+        self.assertEqual(malformed.fields["http.uri"].value, "http://")
+        self.assertEqual(malformed.fields["http.referrer"].value, "http://")
+        serialized = json.dumps({k: v.to_json() for k, v in malformed.fields.items()})
+        for secret in ("user:pass", "pa?ss@q", "ss@q", "x@host"):
+            self.assertNotIn(secret, serialized)
+        self._assert_states_valid(malformed)
+
     def test_dns_unknown_enum_and_unknown_smb_action_fail_closed(self) -> None:
         dns_bad = map_record(
             "dns",

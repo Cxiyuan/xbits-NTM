@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from typing import Any, Mapping, Sequence
-from urllib.parse import urlsplit
+from urllib.parse import unquote_plus, urlsplit
 
 from .authority import FieldRegistry, build_field_state
 from .errors import ZeekContractError
@@ -240,13 +240,16 @@ _HTTP_CREDENTIAL_QUERY_FRAGMENTS = (
 def _safe_query_names(names: Sequence[str]) -> list[str]:
     safe: list[str] = []
     for name in names:
-        lower = name.lower()
+        # Decode percent/plus-encoded names before credential filtering so
+        # encoded key names (e.g. %74oken) cannot bypass the deny markers.
+        decoded = unquote_plus(name)
+        lower = decoded.lower()
         if lower in _HTTP_CREDENTIAL_QUERY_MARKERS:
             continue
         if any(fragment in lower for fragment in _HTTP_CREDENTIAL_QUERY_FRAGMENTS):
             continue
-        if name not in safe:
-            safe.append(name)
+        if decoded not in safe:
+            safe.append(decoded)
     return safe
 
 
@@ -513,6 +516,47 @@ def _header_names_from_entries(entries: Sequence[Mapping[str, Any]]) -> list[str
     return names
 
 
+def _sanitize_uri(uri: Any) -> Any:
+    """Strip query/fragment and userinfo for scheme and protocol-relative URIs.
+
+    Malformed authorities that look like ``user:password`` without a host
+    separator (for example ``http://user:pass#x@host`` or
+    ``http://user:pa?ss@q``) are dropped entirely instead of leaking the
+    credential-like prefix.
+    """
+
+    if not isinstance(uri, str) or not uri:
+        return uri
+    out = uri
+    cut = len(out)
+    for marker in ("?", "#"):
+        index = out.find(marker)
+        if 0 <= index < cut:
+            cut = index
+    out = out[:cut]
+    if out.startswith("//"):
+        authority_start = 2
+    else:
+        scheme = out.find("://")
+        authority_start = scheme + 3 if scheme >= 0 else -1
+    if authority_start >= 0 and authority_start <= len(out):
+        slash = out.find("/", authority_start)
+        authority_end = slash if slash >= 0 else len(out)
+        authority = out[authority_start:authority_end]
+        rest = out[authority_end:]
+        prefix = out[:authority_start]
+        if "@" in authority:
+            authority = authority[authority.rfind("@") + 1 :]
+        elif ":" in authority:
+            host, _, port = authority.rpartition(":")
+            if host and port and not port.isdigit():
+                # Not a valid host:port authority; treat as malformed
+                # credential-like userinfo and drop it rather than echoing it.
+                authority = ""
+        out = prefix + authority + rest
+    return out
+
+
 def _derive_uri_path(uri: Any) -> Any:
     if not isinstance(uri, str) or not uri:
         return None
@@ -633,14 +677,20 @@ def map_structured_http_payload(
             derivation_ref=derivation_ref if derived else None,
         )
 
-    uri = payload.get("uri")
-    if uri is None:
-        uri = http.get("uri")
+    raw_uri = payload.get("uri")
+    if raw_uri is None:
+        raw_uri = http.get("uri")
+    uri = _sanitize_uri(raw_uri) if isinstance(raw_uri, str) else raw_uri
     set_value("http.method", payload.get("method"))
     set_value("http.host", payload.get("host"))
     set_value("http.uri", uri)
     uri_path = http.get("uri_path")
-    if uri_path is None and isinstance(uri, str) and uri:
+    if uri_path is not None:
+        # Never trust a caller-supplied uri_path carrying query/userinfo.
+        if isinstance(uri_path, str):
+            uri_path = _derive_uri_path(_sanitize_uri(uri_path))
+        set_value("http.uri_path", uri_path, default_state="not_observed")
+    elif isinstance(raw_uri, str) and raw_uri:
         uri_path = _derive_uri_path(uri)
         fields["http.uri_path"] = _value_state(
             registry,
@@ -650,14 +700,19 @@ def map_structured_http_payload(
             derivation_ref=f"zeek:http.uri@{raw_sha}",
         )
     else:
-        set_value("http.uri_path", uri_path, default_state="not_observed")
+        set_value("http.uri_path", None, default_state="not_observed")
     version = http.get("version")
     if version is None:
         version = payload.get("version")
     set_value("http.version", version, default_state="not_observed")
     set_value("http.trans_depth", http.get("trans_depth", payload.get("trans_depth")), default_state="not_observed")
     set_value("http.user_agent", http.get("user_agent"))
-    set_value("http.referrer", http.get("referrer"))
+    referrer = http.get("referrer")
+    if referrer is None:
+        referrer = payload.get("referrer")
+    if isinstance(referrer, str):
+        referrer = _sanitize_uri(referrer)
+    set_value("http.referrer", referrer)
     for name in ("request_body_len", "response_body_len"):
         value = http.get(name, payload.get(name))
         if value is None:
@@ -710,7 +765,7 @@ def map_structured_http_payload(
     if isinstance(query_names, list):
         qnames = _safe_query_names([str(v) for v in query_names if isinstance(v, str) and v])
     else:
-        qnames = _derive_query_names(payload.get("uri"))
+        qnames = _derive_query_names(raw_uri)
     if qnames:
         fields["http.query.names"] = (
             _value_state(
@@ -729,7 +784,6 @@ def map_structured_http_payload(
     scheme = auth.get("scheme")
     username = auth.get("username")
     realm = auth.get("realm")
-    session_id = auth.get("session_id")
     cookie_names = auth.get("cookie_names")
     set_value("http.auth.scheme", scheme)
     set_value("http.auth.realm", realm)
@@ -752,16 +806,15 @@ def map_structured_http_payload(
             )
     else:
         fields["http.auth.length"] = _value_state(registry, "http.auth.length", auth_length)
-    if session_id is None or session_id == "":
-        fields["http.session_id"] = build_field_state(
-            registry,
-            "http.session_id",
-            state="absent",
-            source="zeek",
-            reason_code="R_FIELD_STRUCTURALLY_ABSENT",
-        )
-    else:
-        fields["http.session_id"] = _value_state(registry, "http.session_id", session_id)
+    # http.auth.session_id is always null by contract decision; ignore any
+    # caller-supplied session_id instead of trusting forged payload content.
+    fields["http.session_id"] = build_field_state(
+        registry,
+        "http.session_id",
+        state="absent",
+        source="zeek",
+        reason_code="R_FIELD_STRUCTURALLY_ABSENT",
+    )
     fields["http.cookie.names"] = _empty_or_state(
         registry,
         "http.cookie.names",
@@ -1018,8 +1071,9 @@ def map_record(
                 health.append(reason)
             continue
         if normalized == "http" and target == "http.uri":
-            fields[target] = _value_state(registry, target, value)
-            uri_path = _derive_uri_path(value)
+            sanitized_uri = _sanitize_uri(value)
+            fields[target] = _value_state(registry, target, sanitized_uri)
+            uri_path = _derive_uri_path(sanitized_uri)
             if uri_path is not None:
                 fields["http.uri_path"] = _value_state(
                     registry,
@@ -1042,6 +1096,8 @@ def map_record(
                     registry, "http.query.names", state="absent", source="zeek", reason_code="R_FIELD_STRUCTURALLY_ABSENT"
                 )
             continue
+        if normalized == "http" and target == "http.referrer":
+            value = _sanitize_uri(value)
         if normalized == "smb_files" and target == "smb.action" and value not in _SMB_ACTIONS:
             fields[target] = build_field_state(
                 registry,

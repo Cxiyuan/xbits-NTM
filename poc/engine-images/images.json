@@ -2,8 +2,8 @@
   "schema_version": 4,
   "local_only": true,
   "positioning": "engine runtime images, not detection-policy images; the only default rule is the test-only XBITS TEST ICMP (sid 9000001)",
-  "note": "Local images only, never pushed. Frozen delivery images: xbits-zeek:9.0.2=sha256:8926e20072c18e2f3a1de420cfedcde8e14bcd543fd36a764411e202637cd277 (v0.7 Zeek 7-log field completion final; supersedes invalid a51fd12c) and xbits-ndpi:6.0.0=sha256:bec7d433e7c3a70be1aa81b4be0abde28691ef00c8c99aa54976cec83dddf499 (rebuilt from main 2b4997a with PR #75 exporter normalization support + org.xbits.image.stage=final, supersedes f0e1f7b2). 9.0.1 rollback-only (not delivery eligible).",
-  "generated_at": "2026-12-16T02:10:07Z",
+  "note": "Local images only, never pushed. Frozen delivery images: xbits-zeek:9.0.2=sha256:311a4e0095b5973a2513461c3b1bc0f4413a286469dbf85ba5edcd98fa7aa254 (v0.7 Zeek 7-log field completion final r4 baked final manifest; supersedes invalid 8926e200, 4b58aeb8 pre-#76 manifest and a51fd12c) and xbits-ndpi:6.0.0=sha256:bec7d433e7c3a70be1aa81b4be0abde28691ef00c8c99aa54976cec83dddf499 (rebuilt from main 2b4997a with PR #75 exporter normalization support + org.xbits.image.stage=final, supersedes f0e1f7b2). 9.0.1 rollback-only (not delivery eligible).",
+  "generated_at": "2026-12-16T03:29:58Z",
   "images": [
     {
       "engine": "suricata",
@@ -238,11 +238,11 @@
       "internal_only": false,
       "image": "xbits-zeek:9.0.2",
       "tags": {
-        "xbits-zeek:9.0.2": "sha256:8926e20072c18e2f3a1de420cfedcde8e14bcd543fd36a764411e202637cd277"
+        "xbits-zeek:9.0.2": "sha256:311a4e0095b5973a2513461c3b1bc0f4413a286469dbf85ba5edcd98fa7aa254"
       },
-      "image_id": "sha256:8926e20072c18e2f3a1de420cfedcde8e14bcd543fd36a764411e202637cd277",
-      "size_bytes": 338905602,
-      "created": "2026-12-16T02:23:54.797993346+08:00",
+      "image_id": "sha256:311a4e0095b5973a2513461c3b1bc0f4413a286469dbf85ba5edcd98fa7aa254",
+      "size_bytes": 338906119,
+      "created": "2026-12-16T11:28:32.78742495+08:00",
       "base_image": "xbits-zeek:9.0.2-base",
       "base_image_id": "sha256:8e1c4b3bda178b4dcd3668167c7bdd275d6259d9f18f47505863ee6d4567a2ff",
       "working_dir": "/opt/zeek/logs",
@@ -259,8 +259,8 @@
       "build_command": "bash poc/engine-images/zeek/build-zeek-902.sh",
       "dockerfile": "poc/engine-images/zeek/Dockerfile.zeek-902",
       "build_script": "poc/engine-images/zeek/build-zeek-902.sh",
-      "build_log": "/root/xbits-engines/evidence/zeek-902-final-v07-fields-r3-build.log",
-      "smoke_log": "/root/xbits-engines/evidence/v07-fields-r3-gateway-e2e.log",
+      "build_log": "poc/engine-images/zeek/evidence/zeek-902-final-v07-fields-r4-build.log",
+      "smoke_log": "poc/engine-images/zeek/evidence/v07-fields-r4-gateway-e2e.log",
       "plugin": {
         "name": "Xbits::LogWriter",
         "package_dir": "/opt/xbits/zeek/lib/zeek/plugins/xbits-logwriter",
@@ -272,7 +272,7 @@
         "status_socket_path_pattern": "/run/xbits/status/zeek-<instance_id>.sock",
         "status_protocol": "xbits.source_status.v1",
         "build_assertion": "compiled in plugin-build stage against xbits-zeek:9.0.2-base /opt/xbits/zeek (zeek-config --version=9.0.2)",
-        "smoke": "E2E with CI-built gateway artifact on final v0.7 fields image: 142 checks PASS (structured HTTP credential/query-name boundaries, RawHttpTap raw fidelity/line_range, socket groups/mode, disconnect/backpressure/oversize, nDPI half-close/unknown consistency, SIGTERM exit 0)",
+        "smoke": "E2E with CI-built gateway artifact on final v0.7 fields image r4: 142 checks PASS (structured HTTP credential/query-name boundaries, RawHttpTap raw fidelity/line_range, socket groups/mode, disconnect/backpressure/oversize, nDPI half-close/unknown consistency, SIGTERM exit 0)",
         "raw_http_capture_layer": "plugin_tcp_reassembly_tap",
         "socket_group": "xbits-io-zeek",
         "status_group": "xbits",
@@ -283,9 +283,9 @@
         "image_path": "/opt/xbits/zeek/xbits-site",
         "site_symlink": "/opt/xbits/zeek/site -> /opt/xbits/zeek/share/zeek/site",
         "inventory_json": "/root/xbits-engines/zeek-9.0.2-site/inventory.json",
-        "inventory_sha256": "2e31cf52b0a058248d9aa3220ca27207ffa08229825481f225f0c79ee692b7a0",
+        "inventory_sha256": "e1d6077ae86703375af2f715002dc69bdafdd24a137864ffdacf27478688fd93",
         "script_sha256_json": "/root/xbits-engines/zeek-9.0.2-site/script-sha256.json",
-        "script_sha256_json_sha256": "3d6a16cd47e408692bb80f98e46eae889cc9f676be640c4d19d8d4d9a9032dc0",
+        "script_sha256_json_sha256": "8664a9ebeb394234a5bc98cfcbf7480f708bc7b6afa21b1eb4de3d701e0d7a7d",
         "script_count": 22,
         "script_sha256": {
           "share/zeek/base/frameworks/intel/main.zeek": "550d8520be8670f26391452f6d9d3b9f3ffb1a8c1eace6482ef1765be7598ec5",
@@ -324,7 +324,7 @@
         "site_local_forbidden_loads_absent": true,
         "site_local_baked_into_share_zeek_site": true,
         "static_gate_scope": "image installed /opt/xbits/zeek/share/zeek/site, /opt/xbits/zeek/xbits-site, and /opt/xbits/zeek/share/zeek/base excluding base/frameworks/notice",
-        "note": "Final v0.7 Zeek fields site tree rebuilt into image 8926e200; script closure and inventory verified in image."
+        "note": "Final v0.7 Zeek fields site tree rebuilt into image sha256:311a4e0095b5973a2513461c3b1bc0f4413a286469dbf85ba5edcd98fa7aa254; baked delivery-manifest.json is byte-identical to repository final (39/39 host-image files) and script closure/inventory verified in image."
       },
       "build_assertions": {
         "zeek_v_contains_902": true,
@@ -361,15 +361,17 @@
         "org.xbits.zeek.site.frozen": "poc/zeek-site"
       },
       "labels_required_present": true,
-      "supersedes_image_id": "sha256:a51fd12c4e75cda105a4ddb460915cf52ad3bf62637e48a970b3ed9bea9229b6",
-      "supersedes_note": "a51fd12c is superseded and invalid for the v0.7 Zeek field site tree; 8926e200 is the single final delivery image for xbits-zeek:9.0.2. Earlier unrecorded candidate cf6f0ec failed E2E and was discarded.",
-      "assertions_log": "/root/xbits-engines/evidence/zeek-902-final-v07-fields-r3-assertions.log",
+      "supersedes_image_id": "sha256:8926e20072c18e2f3a1de420cfedcde8e14bcd543fd36a764411e202637cd277",
+      "supersedes_note": "8926e200 baked a pre-rebuild r3 manifest and is superseded/invalid; 4b58aeb8 (pre-PR76-merge manifest) and a51fd12c/older candidates are also superseded. New final image identity/evidence is bound in poc/engine-images/zeek/evidence-closure.json.",
+      "assertions_log": "poc/engine-images/zeek/evidence/zeek-902-final-v07-fields-r4-assertions.log",
       "lifecycle_status": "final_frozen",
       "intermediate": false,
-      "delivery_use": "final frozen Batch 1 delivery evidence for v0.7 Zeek 7-log field completion (decision A SMB single-write, notice-free capture_loss, additive HTTP/weird fields, TLS1.3 blind spots)",
+      "delivery_use": "final frozen Batch 1 delivery evidence for v0.7 Zeek 7-log field completion (decision A SMB single-write, notice-free capture_loss, additive HTTP/weird fields, TLS1.3 blind spots); evidence closure external to baked manifest",
       "pending_supersession": null,
       "evidence_summary": "/root/xbits-engines/evidence/zeek-902-intermediate-sitefix-evidence.md",
       "supersedes_image_ids": [
+        "sha256:4b58aeb87fbaaba9b44487d3f6f13ef7ce7bead372a58aa59a88612cfbc6c906",
+        "sha256:8926e20072c18e2f3a1de420cfedcde8e14bcd543fd36a764411e202637cd277",
         "sha256:a51fd12c4e75cda105a4ddb460915cf52ad3bf62637e48a970b3ed9bea9229b6",
         "sha256:39cd3b384bcf70fcb51bebea0ad6d4f237105d24e7b254a6983507e94bf9e7cd",
         "sha256:460f3bea0df6d617f58b4aa556200f574d920ba59962ef8468879bb1e24c16bb",
@@ -379,15 +381,15 @@
       ],
       "runtime_evidence_claimed": true,
       "script_sha256_json": "poc/zeek-site/script-sha256.json",
-      "script_sha256_json_sha256": "3d6a16cd47e408692bb80f98e46eae889cc9f676be640c4d19d8d4d9a9032dc0",
+      "script_sha256_json_sha256": "8664a9ebeb394234a5bc98cfcbf7480f708bc7b6afa21b1eb4de3d701e0d7a7d",
       "inventory_json": "poc/zeek-site/inventory.json",
-      "inventory_json_sha256": "2e31cf52b0a058248d9aa3220ca27207ffa08229825481f225f0c79ee692b7a0",
+      "inventory_json_sha256": "e1d6077ae86703375af2f715002dc69bdafdd24a137864ffdacf27478688fd93",
       "delivery_manifest": "poc/zeek-site/delivery-manifest.json",
-      "delivery_manifest_sha256": "b41f717e1d7912a0e34e2e1336bf54a071f5c903e31c859b66cf246b40549664",
+      "delivery_manifest_sha256": "dc45fe9efb1f956cbd496091d3898fef4c4b8b4a593bcd0ce97ce0faa113b1a9",
       "field_regression_diff": "/root/xbits-engines/evidence/zeek-901-vs-902-field-regression-diff.json",
       "field_regression_diff_sha256": "59a477d3f0288c137a062a2c745feafcc276c8213d3456bc4a04efd6adf41afc",
-      "e2e_report": "/root/xbits-engines/evidence/v07-fields-r3-gateway-e2e-report.json",
-      "e2e_report_sha256": "9e00ee18009028164bdb0896774ed40b64af7514b9705b42370b668ab242e4bc",
+      "e2e_report": "poc/engine-images/zeek/evidence/v07-fields-r4-gateway-e2e-report.json",
+      "e2e_report_sha256": "6170ae404cad8381c4d58a679b73383072f660a482506dadf5c0ee57a02c6403",
       "script_sha256": {
         "share/zeek/base/frameworks/intel/main.zeek": "550d8520be8670f26391452f6d9d3b9f3ffb1a8c1eace6482ef1765be7598ec5",
         "share/zeek/base/frameworks/logging/main.zeek": "13466b9612d220d08d6ef7cfa36cac8474ea71f77ba2e60eee73e2acb32a92af",
@@ -416,16 +418,18 @@
         "9.0.1": "forbidden_rollback_only",
         "9.0.2_final": "delivery_eligible_frozen"
       },
-      "image_digest": "sha256:8926e20072c18e2f3a1de420cfedcde8e14bcd543fd36a764411e202637cd277",
-      "build_log_sha256": "7cd4ff07133945222293825856f209b4abccfeb1a970b429f288ca78d3f488ec",
-      "smoke_log_sha256": "88ccd2370aac0812a65dd76b3936608c31122b203bfd273b68c2c869c07398b9",
-      "assertions_log_sha256": "f43d9f239b530b58be469a816e1983f152a62cf4af894804cb51d07808c83d13",
-      "inspect_log": "/root/xbits-engines/evidence/zeek-902-final-v07-fields-r3-inspect.log",
-      "inspect_log_sha256": "fa68e2413881cd6001c1da3ec01fdf1c7707e00b1067364a2205a25b6c4d9975",
+      "image_digest": "sha256:311a4e0095b5973a2513461c3b1bc0f4413a286469dbf85ba5edcd98fa7aa254",
+      "build_log_sha256": "835bfeaec77a51dba5bc16165bf101fbb7e3d16290d7bc6c6c1b9368f2a4fc22",
+      "smoke_log_sha256": "d53cd3be6983ac74ce338aadc0e12b479e0e1438b147f6dad27eae24546b0a3b",
+      "assertions_log_sha256": "d8461ba19213ce596accc3dc7496011576289899f53393031ef4e15aec252d51",
+      "inspect_log": "poc/engine-images/zeek/evidence/zeek-902-final-v07-fields-r4-inspect.log",
+      "inspect_log_sha256": "b02473ef6688b0dc11322076441933c49c07409c9d13c630a726c5973bf6c4dd",
       "field_coverage": {
         "path": "poc/zeek-site/field-coverage-v0.7.json",
-        "sha256": "164a13ca3b424f4044c909d5519eedd1f004425500168b469b180071c5cc6f25"
-      }
+        "sha256": "3d7dd3c83be4d694a9fc6dba5b6df7339dbe3f12446b847385241145a546f343"
+      },
+      "evidence_closure": "poc/engine-images/zeek/evidence-closure.json",
+      "evidence_closure_sha256": "3d3f76596cebe0a022955c402bd4b1deb47c271a76f03a5e31b8a89247e0a58c"
     }
   ]
 }

@@ -8,7 +8,7 @@ SHA=6436585307912d539ebc57b6bc78e579bc8c5bbed189b56c87ad8f24010a316a
 URL="https://github.com/zeek/zeek/releases/download/v9.0.2/zeek-9.0.2.tar.gz"
 REVISION="98e0626d6dd9cc2169adce66628d49f88e523cc5"
 PLUGIN_VERSION="$(tr -d '[:space:]' < "$ROOT/poc/zeek-plugin-xbits-logwriter/VERSION")"
-python3 "$ROOT/scripts/ci/verify_zeek_site.py"
+python3 "$ROOT/scripts/ci/verify_zeek_site.py" --pre-build
 docker build --network=host \
   --build-arg VERSION="$VERSION" \
   --build-arg REVISION="$REVISION" \
