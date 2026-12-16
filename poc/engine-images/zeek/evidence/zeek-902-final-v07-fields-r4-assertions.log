@@ -1,0 +1,12 @@
+baked delivery manifest sha256: dc45fe9efb1f956cbd496091d3898fef4c4b8b4a593bcd0ce97ce0faa113b1a9
+image_id: sha256:311a4e0095b5973a2513461c3b1bc0f4413a286469dbf85ba5edcd98fa7aa254
+COMMAND: docker run --rm --network none --entrypoint bash xbits-zeek:9.0.2 -c '<assertions>'
+zeek version 9.0.2
+notice symbol absent at runtime
+script_count=723
+8664a9ebeb394234a5bc98cfcbf7480f708bc7b6afa21b1eb4de3d701e0d7a7d  /opt/xbits/zeek/xbits-site/script-sha256.json
+e1d6077ae86703375af2f715002dc69bdafdd24a137864ffdacf27478688fd93  /opt/xbits/zeek/xbits-site/inventory.json
+dc45fe9efb1f956cbd496091d3898fef4c4b8b4a593bcd0ce97ce0faa113b1a9  /opt/xbits/zeek/xbits-site/delivery-manifest.json
+3d7dd3c83be4d694a9fc6dba5b6df7339dbe3f12446b847385241145a546f343  /opt/xbits/zeek/xbits-site/field-coverage-v0.7.json
+script-sha256 verified: 22
+manifest self-reference scan: clean; inventory/field-coverage final metadata verified

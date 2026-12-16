@@ -1,7 +1,7 @@
 {
   "schema": "xbits.zeek-field-coverage/v0.7",
-  "version": "0.7.0-batch1-v07-zeek-fields-r3",
-  "status": "implementation_candidate_pending_image_rebuild",
+  "version": "0.7.0-batch1-v07-zeek-fields-final",
+  "status": "final",
   "sources": {
     "z2_z8_contract_delta_v0.7": "local-docs/research/item105-v0.7-impl-acceptance-pack-v1/z2-z8-contract-delta-v0.7.md",
     "zeek_902_delivery_requirements_v0.7": "local-docs/research/item105-v0.7-impl-acceptance-pack-v1/zeek-902-delivery-requirements-v0.7.json",
@@ -306,7 +306,7 @@
   "batches": [
     {
       "id": "flow1-engine-site",
-      "scope": "poc/zeek-site/site + inventory + script SHA lock + golden fixtures + delivery manifest pending rebuild"
+      "scope": "poc/zeek-site/site + inventory + script SHA lock + golden fixtures + final delivery manifest (self-reference-free) + repository evidence closure"
     },
     {
       "id": "flow2-adapter",
@@ -314,7 +314,7 @@
     }
   ],
   "pending_decisions": [
-    "new xbits-zeek:9.0.2 image rebuild requires coordinator-approved evidence recording (probe bot notified by coordinator, not this worker)",
+    "xbits-zeek:9.0.2 final image ID/created/size/baked-manifest sha and evidence log shas recorded in poc/engine-images/zeek/evidence-closure.json; probe bot notification is handled by coordinator/PM only",
     "SMB canonical path decision A recorded: smb.mapping.path/smb.file.path registered in v0.7 active overlays with single-write; frozen v0.6.1 smb.path retained for legacy payload compatibility only"
   ]
 }
