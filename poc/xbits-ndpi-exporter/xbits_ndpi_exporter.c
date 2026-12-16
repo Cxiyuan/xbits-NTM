@@ -45,6 +45,8 @@
 #include <unistd.h>
 
 #include "xbits_flow_lifecycle.h"
+#include "xbits_normalization.h"
+#include "xbits_sha256.h"
 
 #define XBITS_EXPORTER_VERSION "0.1.0"
 #define XBITS_NDPI_VERSION "6.0.0"
@@ -92,6 +94,8 @@ struct xbits_config {
     char socket_dir[XBITS_MAX_PATH];
     char data_socket_path[XBITS_MAX_PATH];
     char status_socket_path[XBITS_MAX_PATH];
+    char normalization_config_path[XBITS_MAX_PATH];
+    char normalization_receipt_path[XBITS_MAX_PATH];
     char pcap_path[XBITS_MAX_PATH];
     char capture_iface[64];
     char ndpi_version[128];
@@ -1562,6 +1566,19 @@ static bool xbits_env_required(const char *name, char *dst, size_t dst_size) {
     return true;
 }
 
+static bool xbits_env_normalized_sha256(const char *name, char *dst, size_t dst_size) {
+    const char *value = getenv(name);
+    if (value == NULL || value[0] == '\0' || dst_size < 65) {
+        fprintf(stderr, "xbits-ndpi-exporter: required provenance env %s is missing or too long\n", name);
+        return false;
+    }
+    if (!xbits_sha256_normalize(value, dst)) {
+        fprintf(stderr, "xbits-ndpi-exporter: required provenance env %s must be a SHA-256 digest\n", name);
+        return false;
+    }
+    return true;
+}
+
 static bool xbits_load_provenance_config(struct xbits_config *cfg) {
     const char *version = getenv("XBITS_NDPI_VERSION");
     if (version != NULL && version[0] != '\0') {
@@ -1582,9 +1599,9 @@ static bool xbits_load_provenance_config(struct xbits_config *cfg) {
     if (strlen(exporter_version) >= sizeof(cfg->exporter_version)) return false;
     snprintf(cfg->exporter_version, sizeof(cfg->exporter_version), "%s", exporter_version);
     return xbits_env_required("XBITS_NDPI_BINARY_SHA256", cfg->ndpi_binary_sha256, sizeof(cfg->ndpi_binary_sha256)) &&
-           xbits_env_required("XBITS_NDPI_CONFIG_SHA256", cfg->ndpi_config_sha256, sizeof(cfg->ndpi_config_sha256)) &&
+           xbits_env_normalized_sha256("XBITS_NDPI_CONFIG_SHA256", cfg->ndpi_config_sha256, sizeof(cfg->ndpi_config_sha256)) &&
            xbits_env_required("XBITS_EXPORTER_BINARY_SHA256", cfg->exporter_binary_sha256, sizeof(cfg->exporter_binary_sha256)) &&
-           xbits_env_required("XBITS_EXPORTER_CONFIG_SHA256", cfg->exporter_config_sha256, sizeof(cfg->exporter_config_sha256)) &&
+           xbits_env_normalized_sha256("XBITS_EXPORTER_CONFIG_SHA256", cfg->exporter_config_sha256, sizeof(cfg->exporter_config_sha256)) &&
            xbits_env_required("XBITS_LICENSE_MODE", cfg->license_mode, sizeof(cfg->license_mode)) &&
            xbits_env_required("XBITS_LICENSE_SHA256", cfg->license_sha256, sizeof(cfg->license_sha256)) &&
            xbits_env_required("XBITS_RISK_BITMAP_VERSION", cfg->risk_bitmap_version, sizeof(cfg->risk_bitmap_version)) &&
@@ -1623,6 +1640,7 @@ static void xbits_usage(const char *program) {
             "usage: %s [--version] [--instance-id <id>] [--probe-id <id>] "
             "[--iface <iface>] [--capture-point-id <id>] "
             "[--socket-dir /run/xbits/sockets] [--status-socket-path <path>] [--gateway-uid <uid>] "
+            "[--normalization-config <path>] [--normalization-receipt <path>] "
             "[--queue-max-bytes <n>] [--queue-max-items <n>] "
             "[--flow-idle-ms <ms>] [--pcap <file> | -i <iface>] [--hold-seconds <n>]\n",
             program);
@@ -1633,6 +1651,64 @@ static bool xbits_set_string(char *dst, size_t dst_size, const char *value) {
         return false;
     }
     snprintf(dst, dst_size, "%s", value);
+    return true;
+}
+
+static bool xbits_configure_ndpi_normalization(
+        struct ndpi_detection_module_struct *ndpi,
+        const struct xbits_norm_config *config,
+        char *err,
+        size_t err_size) {
+    char blocks[16];
+    int blocks_len = snprintf(blocks, sizeof(blocks), "%u", config->tls_max_blocks);
+    if (blocks_len < 0 || (size_t)blocks_len >= sizeof(blocks)) {
+        snprintf(err, err_size, "tls_max_blocks cannot be formatted");
+        return false;
+    }
+    const struct {
+        const char *param;
+        const char *value;
+        const char *expected;
+    } settings[3] = {
+        {
+            "metadata.ja3s_fingerprint",
+            config->ja3s_fingerprint_enabled ? "enable" : "disable",
+            config->ja3s_fingerprint_enabled ? "1" : "0",
+        },
+        {
+            "metadata.ja4c_fingerprint",
+            config->ja4c_fingerprint_enabled ? "enable" : "disable",
+            config->ja4c_fingerprint_enabled ? "1" : "0",
+        },
+        {
+            "max_num_blocks_to_analyze",
+            blocks,
+            blocks,
+        },
+    };
+    for (size_t i = 0; i < sizeof(settings) / sizeof(settings[0]); i++) {
+        ndpi_cfg_error rc = ndpi_set_config(ndpi, "tls", settings[i].param, settings[i].value);
+        if (rc != NDPI_CFG_OK) {
+            snprintf(err, err_size, "ndpi_set_config(tls.%s) returned %d", settings[i].param, (int)rc);
+            return false;
+        }
+        char actual[128];
+        memset(actual, 0, sizeof(actual));
+        char *readback = ndpi_get_config(ndpi, "tls", settings[i].param, actual, (int)sizeof(actual) - 1);
+        if (readback == NULL || strcmp(actual, settings[i].expected) != 0) {
+            snprintf(err, err_size, "ndpi_get_config(tls.%s) did not match the requested value", settings[i].param);
+            return false;
+        }
+    }
+    return true;
+}
+
+static bool xbits_remove_normalization_receipt(const struct xbits_config *cfg) {
+    char err[256];
+    if (!xbits_norm_remove_receipt(cfg->normalization_receipt_path, err, sizeof(err))) {
+        fprintf(stderr, "xbits-ndpi-exporter: cannot remove normalization receipt: %s\n", err);
+        return false;
+    }
     return true;
 }
 
@@ -1649,6 +1725,10 @@ int main(int argc, char **argv) {
     xbits_set_string(cfg->instance_id, sizeof(cfg->instance_id), "01");
     xbits_set_string(cfg->capture_point_id, sizeof(cfg->capture_point_id), "cp-review-01");
     xbits_set_string(cfg->socket_dir, sizeof(cfg->socket_dir), "/run/xbits/sockets");
+    xbits_set_string(cfg->normalization_config_path, sizeof(cfg->normalization_config_path),
+                     "/run/xbits/config/ndpi-normalization.conf");
+    xbits_set_string(cfg->normalization_receipt_path, sizeof(cfg->normalization_receipt_path),
+                     "/run/xbits/status/ndpi-normalization.receipt.json");
     cfg->queue_max_bytes = XBITS_DEFAULT_QUEUE_BYTES;
     cfg->queue_max_items = XBITS_DEFAULT_QUEUE_ITEMS;
     cfg->flow_idle_ms = XBITS_DEFAULT_FLOW_IDLE_MS;
@@ -1686,6 +1766,10 @@ int main(int argc, char **argv) {
             if (!xbits_set_string(cfg->socket_dir, sizeof(cfg->socket_dir), argv[++i])) return 2;
         } else if (strcmp(arg, "--status-socket-path") == 0 && i + 1 < argc) {
             if (!xbits_set_string(cfg->status_socket_path, sizeof(cfg->status_socket_path), argv[++i])) return 2;
+        } else if (strcmp(arg, "--normalization-config") == 0 && i + 1 < argc) {
+            if (!xbits_set_string(cfg->normalization_config_path, sizeof(cfg->normalization_config_path), argv[++i])) return 2;
+        } else if (strcmp(arg, "--normalization-receipt") == 0 && i + 1 < argc) {
+            if (!xbits_set_string(cfg->normalization_receipt_path, sizeof(cfg->normalization_receipt_path), argv[++i])) return 2;
         } else if (strcmp(arg, "--gateway-uid") == 0 && i + 1 < argc) {
             char *endptr = NULL;
             unsigned long long value = strtoull(argv[++i], &endptr, 10);
@@ -1722,6 +1806,17 @@ int main(int argc, char **argv) {
         fprintf(stderr, "xbits-ndpi-exporter: socket_dir must be exactly /run/xbits/sockets\n");
         return 2;
     }
+    {
+        char path_err[256];
+        if (!xbits_norm_validate_path(cfg->normalization_config_path, path_err, sizeof(path_err))) {
+            fprintf(stderr, "xbits-ndpi-exporter: invalid normalization config path: %s\n", path_err);
+            return 2;
+        }
+        if (!xbits_norm_validate_path(cfg->normalization_receipt_path, path_err, sizeof(path_err))) {
+            fprintf(stderr, "xbits-ndpi-exporter: invalid normalization receipt path: %s\n", path_err);
+            return 2;
+        }
+    }
     char expected_status[XBITS_MAX_PATH];
     snprintf(expected_status, sizeof(expected_status),
              "/run/xbits/status/ndpi-%s.sock", cfg->instance_id);
@@ -1757,8 +1852,24 @@ int main(int argc, char **argv) {
             exporter.epoch_ms = 1;
         }
     }
+    {
+        char norm_err[256];
+        if (!xbits_norm_remove_receipt(cfg->normalization_receipt_path, norm_err, sizeof(norm_err))) {
+            fprintf(stderr, "xbits-ndpi-exporter: cannot remove stale normalization receipt: %s\n", norm_err);
+            return 1;
+        }
+    }
     if (!xbits_load_provenance_config(cfg)) {
         return 1;
+    }
+
+    struct xbits_norm_config normalization;
+    {
+        char norm_err[256];
+        if (!xbits_norm_load(cfg->normalization_config_path, &normalization, norm_err, sizeof(norm_err))) {
+            fprintf(stderr, "xbits-ndpi-exporter: invalid normalization config: %s\n", norm_err);
+            return 1;
+        }
     }
 
     struct sigaction action;
@@ -1772,10 +1883,21 @@ int main(int argc, char **argv) {
         fprintf(stderr, "xbits-ndpi-exporter: ndpi_init_detection_module failed\n");
         return 1;
     }
+    {
+        char norm_err[256];
+        if (!xbits_configure_ndpi_normalization(exporter.ndpi_str, &normalization, norm_err, sizeof(norm_err))) {
+            fprintf(stderr, "xbits-ndpi-exporter: cannot apply normalization config: %s\n", norm_err);
+            ndpi_exit_detection_module(exporter.ndpi_str);
+            return 1;
+        }
+    }
     if (ndpi_finalize_initialization(exporter.ndpi_str) != 0) {
         fprintf(stderr, "xbits-ndpi-exporter: ndpi_finalize_initialization failed\n");
         ndpi_exit_detection_module(exporter.ndpi_str);
         return 1;
+    }
+    if (normalization.present) {
+        snprintf(cfg->ndpi_config_sha256, sizeof(cfg->ndpi_config_sha256), "%s", normalization.config_sha256);
     }
     exporter.status_fd = xbits_open_status_socket(&exporter);
     if (exporter.status_fd < 0) {
@@ -1784,7 +1906,6 @@ int main(int argc, char **argv) {
         ndpi_exit_detection_module(exporter.ndpi_str);
         return 1;
     }
-
     char errbuf[PCAP_ERRBUF_SIZE];
     memset(errbuf, 0, sizeof(errbuf));
     pcap_t *pcap = NULL;
@@ -1794,11 +1915,51 @@ int main(int argc, char **argv) {
             fprintf(stderr, "xbits-ndpi-exporter: pcap_open_offline(%s): %s\n",
                     cfg->pcap_path, errbuf);
             close(exporter.status_fd);
+            exporter.status_fd = -1;
             unlink(cfg->status_socket_path);
+            (void)xbits_remove_normalization_receipt(cfg);
             ndpi_exit_detection_module(exporter.ndpi_str);
             return 1;
         }
-        exporter.datalink = pcap_datalink(pcap);
+    } else {
+        const char *device = cfg->capture_iface[0] ? cfg->capture_iface : cfg->iface;
+        pcap = pcap_open_live(device, 65535, 1, 100, errbuf);
+        if (pcap == NULL) {
+            fprintf(stderr, "xbits-ndpi-exporter: pcap_open_live(%s): %s\n", device, errbuf);
+            close(exporter.status_fd);
+            exporter.status_fd = -1;
+            unlink(cfg->status_socket_path);
+            (void)xbits_remove_normalization_receipt(cfg);
+            ndpi_exit_detection_module(exporter.ndpi_str);
+            return 1;
+        }
+    }
+    exporter.datalink = pcap_datalink(pcap);
+
+    /* Publish the receipt only once capture is actually open. The gateway
+     * treats it as proof that this process consumed the snapshot, so a failed
+     * pcap open or early startup error must never leave a brief confirmable
+     * receipt behind. */
+    if (normalization.present) {
+        char norm_err[256];
+        if (!xbits_norm_write_receipt(
+                cfg->normalization_receipt_path,
+                &normalization,
+                cfg->exporter_config_sha256,
+                norm_err,
+                sizeof(norm_err))) {
+            fprintf(stderr, "xbits-ndpi-exporter: cannot write normalization receipt: %s\n", norm_err);
+            pcap_close(pcap);
+            close(exporter.status_fd);
+            exporter.status_fd = -1;
+            unlink(cfg->status_socket_path);
+            (void)xbits_remove_normalization_receipt(cfg);
+            ndpi_exit_detection_module(exporter.ndpi_str);
+            return 1;
+        }
+    }
+
+    if (cfg->have_pcap) {
         uint64_t packet_count = 0;
         for (;;) {
             struct pcap_pkthdr *header = NULL;
@@ -1821,19 +1982,7 @@ int main(int argc, char **argv) {
                 break;
             }
         }
-        pcap_close(pcap);
-        xbits_emit_and_clear_flows(&exporter);
     } else {
-        const char *device = cfg->capture_iface[0] ? cfg->capture_iface : cfg->iface;
-        pcap = pcap_open_live(device, 65535, 1, 100, errbuf);
-        if (pcap == NULL) {
-            fprintf(stderr, "xbits-ndpi-exporter: pcap_open_live(%s): %s\n", device, errbuf);
-            close(exporter.status_fd);
-            unlink(cfg->status_socket_path);
-            ndpi_exit_detection_module(exporter.ndpi_str);
-            return 1;
-        }
-        exporter.datalink = pcap_datalink(pcap);
         uint64_t last_scan_ms = 0;
         while (!g_stop_requested) {
             struct pcap_pkthdr *header = NULL;
@@ -1851,9 +2000,9 @@ int main(int argc, char **argv) {
             xbits_serve_status(&exporter);
             xbits_flush_nonblocking(&exporter);
         }
-        pcap_close(pcap);
-        xbits_emit_and_clear_flows(&exporter);
     }
+    pcap_close(pcap);
+    xbits_emit_and_clear_flows(&exporter);
 
     if (cfg->hold_seconds > 0.0 && !g_stop_requested) {
         struct timespec start, now;
@@ -1890,8 +2039,9 @@ int main(int argc, char **argv) {
         exporter.status_fd = -1;
         unlink(cfg->status_socket_path);
     }
+    bool clean = xbits_remove_normalization_receipt(cfg);
     xbits_emit_and_clear_flows(&exporter);
     xbits_queue_drop_all(&exporter, XBITS_DROP_DISCONNECTED);
     ndpi_exit_detection_module(exporter.ndpi_str);
-    return 0;
+    return clean ? 0 : 1;
 }

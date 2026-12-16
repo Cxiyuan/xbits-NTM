@@ -9,9 +9,8 @@ block below, so an endpoint can only be exempted by listing it here.
 - **Status**: resolved in contract 0.3.5 (at that time sha256
   `98fa23c09bd56b093f20adbdc8e929213089e6528ca2261b855be0e1e4142ace`), and
   the operation remains declared in 0.4.0. The pending exemption block below
-  contains only the contract-first v0.4.0 settings operations described in
-  section 6; CI fails if any other undeclared or unexpectedly unimplemented
-  route appears.
+  is empty: every declared route is implemented and CI fails if any pending
+  exemption or undeclared route appears.
 - **Symptom (resolved)**: the endpoint previously answered 200/404 at runtime
   while OpenAPI 0.3.4 (sha256 `4e132e77…`) did not declare it.
 - **Plan and criterion**: contract 0.3.5 declares `POST /v1/recordings/{id}/stop`
@@ -20,12 +19,6 @@ block below, so an endpoint can only be exempted by listing it here.
   version in the same change.
 
 <!-- pending-contract-operations
-GET /v1/settings
-GET /v1/settings/summary
-PUT /v1/settings/platform
-POST /v1/settings/platform/connectivity-test
-PUT /v1/settings/probe-config/{category}
-GET /v1/settings/operations/{operation_id}
 -->
 
 ## 2. Instance lock is not implemented: fanout ids are fixed by profile
@@ -57,8 +50,9 @@ GET /v1/settings/operations/{operation_id}
 ## 3. Kafka producer/consumer does not exist yet (P2)
 
 - **Symptom**: `/v1/capture/capabilities` reports `kafka.raw_packets=false` and
-  `kafka.business_events=false`; there is no broker/topic configuration and no
-  publisher code.
+  `kafka.business_events=false`; there is no Kafka producer/connector or
+  topic/publisher implementation. The 0.4.0 settings API can persist a platform
+  broker target, but it does not make Kafka transport available.
 - **Impact**: item 5 of the functional list cannot be verified.
 - **Temporary mitigation**: none — the capability flags are honest and no data
   is silently dropped, because nothing is sent.
@@ -100,25 +94,47 @@ GET /v1/settings/operations/{operation_id}
   reconfiguration and restart behaviour) before implementation. P2 acceptance
   does not include profile write.
 
-## 6. MySQL settings API is declared in 0.4.0 before runtime implementation
+## 6. MySQL settings API (resolved in 0.4.0 implementation)
 
-- **Status**: contract-first in OpenAPI 0.4.0 (`api/openapi.yaml`, sha256
-  `85abb08e437a137d76535c623550fe217a5ff11947aabd91f55273e0ce6a0096`). The six `/v1/settings`
-  operations are frozen for UI implementation and are also listed in the
-  pending-contract-operations block above so the route/contract gate remains
-  explicit and fail-closed.
-- **Symptom**: the 0.4.0 contract and generated UI types declare the settings
-  snapshot, summary, platform write, connectivity test, probe-config write, and
-  operation poll endpoints, while the current gateway binary does not yet
-  register them.
-- **Impact**: a client built from the frozen contract exists before the
-  gateway handler and MySQL migration land. No existing 0.3.x endpoint changes
-  behaviour.
-- **Temporary mitigation**: the route gate accepts only the exact six pending
-  operations listed in the block and rejects every other declared-but-missing or
-  implemented-but-undeclared route. The same block may not contain stale
-  entries that are both declared and implemented, or absent from both.
-- **Plan and criterion**: the implementation PR registers all six routes, adds
-  the versioned MySQL migrations/store and runtime apply/rollback paths, and
-  removes every settings line from the pending block in the same change. CI
-  must then prove exact OpenAPI/route agreement without an exemption.
+- **Status**: resolved. OpenAPI 0.4.0 (`api/openapi.yaml`, sha256
+  `85abb08e437a137d76535c623550fe217a5ff11947aabd91f55273e0ce6a0096`) declares the six
+  `/v1/settings` operations, and the gateway implements every one of them:
+  `GET /v1/settings`, `GET /v1/settings/summary`,
+  `PUT /v1/settings/platform`,
+  `POST /v1/settings/platform/connectivity-test`,
+  `PUT /v1/settings/probe-config/{category}`, and
+  `GET /v1/settings/operations/{operation_id}`.
+- **Behaviour**: the MySQL-backed store provides versioned migration and seed,
+  transactional desired/applied revisions, field-level HOT, RESTART, and
+  NEXT_RECORDING apply states, idempotent operation replay, bounded Kafka
+  metadata connectivity probes, and read-only non-sensitive system_info.
+- **Gate**: the pending-contract-operations block above is empty. CI parses the
+  literal `/v1/settings` registrations from `internal/api/server.go` and requires
+  an exact match with the frozen six-operation set; any exemption, missing
+  route, or extra route fails the build.
+- **Integration boundary**: platform target writes require a Kafka connector and
+  otherwise finish FAILED with `platform_connector_unavailable` and report
+  platform health `UNKNOWN`; browser cookie sessions require an injected
+  `/v1/ui/session` authenticator and fail closed when it is absent (the current
+  binary authenticates management bearer tokens).
+- **Runtime application and confirmation**: recording TTL settings are installed
+  on `Recorder` for future recordings: a zero TTL selects
+  `default_ttl_seconds`, a request above `max_ttl_seconds` is clamped to that
+  maximum, and already active recordings retain their original limits. The
+  frozen OpenAPI 0.4.0 `RecordingLimit` still requires an explicit
+  `ttl_seconds`, so the default applies to internal `Recorder.Start` callers
+  that pass zero; API callers must continue to supply the field. nDPI
+  normalization is materialized as a canonical snapshot; the exporter applies
+  the three parameters with `ndpi_set_config`, verifies them with
+  `ndpi_get_config`, and writes a strict receipt only after capture opens.
+  `ConfirmRestart` advances only fields whose observed runtime value matches the
+  desired value; unobserved or mismatched fields, including stale nDPI
+  receipts, remain PENDING. Capture HOT watermarks are stored in the gateway
+  policy cache, but no metrics or reconciliation consumer currently reads them;
+  this remains an explicitly registered limitation.
+- **Recovery boundary**: updates complete synchronously in the gateway process
+  after the transactional desired-state write; a process crash after commit can
+  leave an operation PENDING, and no general startup recovery worker repairs
+  interrupted HOT operations. Pending RESTART fields are re-applied from the
+  startup overlay, and `ConfirmRestart` advances them only after the observed
+  runtime value matches.

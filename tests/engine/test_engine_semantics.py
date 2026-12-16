@@ -14,6 +14,7 @@ socket-group setup). These tests cover the stable subset directly in CI:
 from __future__ import annotations
 
 import importlib.util
+import hashlib
 import json
 import shutil
 import subprocess
@@ -269,6 +270,162 @@ int main(void) {
         self.assertNotIn("bool tcp_closed", self.source)
         self.assertNotIn("if (tcp_closed", self.source)
         self.assertIn("flow->tcp_lifecycle", self.source)
+
+
+class NdpiNormalizationContractTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.source = (NDPI / "xbits_ndpi_exporter.c").read_text(encoding="utf-8")
+        cls.header = (NDPI / "xbits_normalization.h").read_text(encoding="utf-8")
+
+    def test_exporter_configures_and_reads_back_before_finalize(self):
+        self.assertIn('#include "xbits_normalization.h"', self.source)
+        configure = self.source.split(
+            "static bool xbits_configure_ndpi_normalization", 1
+        )[1].split("static bool xbits_remove_normalization_receipt", 1)[0]
+        self.assertIn('"metadata.ja3s_fingerprint"', configure)
+        self.assertIn('"metadata.ja4c_fingerprint"', configure)
+        self.assertIn('"max_num_blocks_to_analyze"', configure)
+        self.assertIn('ndpi_set_config(ndpi, "tls"', configure)
+        self.assertIn('ndpi_get_config(ndpi, "tls"', configure)
+        self.assertIn("xbits_norm_write_receipt(", self.source)
+        configure_pos = self.source.index(
+            "xbits_configure_ndpi_normalization(exporter.ndpi_str, &normalization"
+        )
+        finalize_pos = self.source.index("ndpi_finalize_initialization(exporter.ndpi_str)")
+        receipt_pos = self.source.index("xbits_norm_write_receipt(")
+        self.assertLess(configure_pos, finalize_pos)
+        self.assertGreater(receipt_pos, self.source.index("pcap_open_offline("))
+        self.assertGreater(receipt_pos, self.source.index("pcap_open_live("))
+
+    def test_canonical_snapshot_and_receipt_contract_with_c_parser(self):
+        compiler = shutil.which("gcc") or shutil.which("cc")
+        if compiler is None:
+            self.skipTest("C compiler is required for nDPI normalization contract test")
+
+        def encode(ja3s: bool, ja4c: bool, blocks: int) -> tuple[bytes, str]:
+            prefix = (
+                "schema=xbits.ndpi.normalization.v1\n"
+                f"ja3s_fingerprint_enabled={str(ja3s).lower()}\n"
+                f"ja4c_fingerprint_enabled={str(ja4c).lower()}\n"
+                f"tls_max_blocks={blocks}\n"
+            ).encode("utf-8")
+            digest = hashlib.sha256(prefix).hexdigest()
+            return prefix + f"config_sha256={digest}\n".encode("utf-8"), digest
+
+        default_raw, default_digest = encode(True, True, 0)
+        changed_raw, changed_digest = encode(False, True, 32)
+        out_of_range_raw, _ = encode(True, True, 257)
+        self.assertEqual(
+            default_digest,
+            "b1556cad35b780414798d624ff1f5d4fa4765c16369d75f4f3a272ca227cea08",
+        )
+        self.assertEqual(
+            changed_digest,
+            "b69fc9190c353316c20111ff711b1e8598895cff9eead4c62ce92f39ca5e8ebf",
+        )
+        bad_hash_raw = changed_raw.replace(
+            changed_digest.encode("ascii"), b"0" * 64
+        )
+        exporter_digest = "0123456789abcdef" * 4
+
+        harness = r'''
+#define _GNU_SOURCE
+#include <assert.h>
+#include <stdio.h>
+#include <string.h>
+#include "xbits_normalization.h"
+
+int main(int argc, char **argv) {
+    assert(argc == 7);
+    struct xbits_norm_config cfg;
+    struct xbits_norm_config changed;
+    char err[256];
+    char normalized[65];
+
+    assert(xbits_norm_load(argv[1], &cfg, err, sizeof(err)));
+    assert(cfg.present && cfg.ja3s_fingerprint_enabled && cfg.ja4c_fingerprint_enabled);
+    assert(cfg.tls_max_blocks == 0);
+    assert(strcmp(cfg.config_sha256, "b1556cad35b780414798d624ff1f5d4fa4765c16369d75f4f3a272ca227cea08") == 0);
+
+    assert(xbits_norm_load(argv[2], &changed, err, sizeof(err)));
+    assert(changed.present && !changed.ja3s_fingerprint_enabled && changed.ja4c_fingerprint_enabled);
+    assert(changed.tls_max_blocks == 32);
+    assert(strcmp(changed.config_sha256, "b69fc9190c353316c20111ff711b1e8598895cff9eead4c62ce92f39ca5e8ebf") == 0);
+
+    assert(!xbits_norm_load(argv[3], &cfg, err, sizeof(err)));
+    assert(!xbits_norm_load(argv[4], &cfg, err, sizeof(err)));
+    assert(!xbits_norm_load(argv[5], &cfg, err, sizeof(err)));
+
+    assert(xbits_sha256_normalize(" sha256:ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789 \n", normalized));
+    assert(strcmp(normalized, "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789") == 0);
+    assert(!xbits_sha256_normalize("not-a-digest", normalized));
+
+    assert(xbits_norm_write_receipt(argv[6], &changed, "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", err, sizeof(err)));
+    return 0;
+}
+'''
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            default_path = root / "default.conf"
+            changed_path = root / "changed.conf"
+            bad_hash_path = root / "bad-hash.conf"
+            out_of_range_path = root / "out-of-range.conf"
+            symlink_path = root / "symlink.conf"
+            receipt_path = root / "normalization.receipt.json"
+            default_path.write_bytes(default_raw)
+            changed_path.write_bytes(changed_raw)
+            bad_hash_path.write_bytes(bad_hash_raw)
+            out_of_range_path.write_bytes(out_of_range_raw)
+            symlink_path.symlink_to(changed_path)
+
+            source_path = root / "harness.c"
+            binary_path = root / "harness"
+            source_path.write_text(harness, encoding="utf-8")
+            compile_result = subprocess.run(
+                [
+                    compiler,
+                    "-std=c11",
+                    "-Wall",
+                    "-Wextra",
+                    "-Werror=implicit-function-declaration",
+                    f"-I{NDPI}",
+                    str(source_path),
+                    "-o",
+                    str(binary_path),
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(compile_result.returncode, 0, compile_result.stderr)
+            run_result = subprocess.run(
+                [
+                    str(binary_path),
+                    str(default_path),
+                    str(changed_path),
+                    str(bad_hash_path),
+                    str(out_of_range_path),
+                    str(symlink_path),
+                    str(receipt_path),
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(run_result.returncode, 0, run_result.stderr)
+            self.assertEqual(
+                json.loads(receipt_path.read_text(encoding="utf-8")),
+                {
+                    "schema": "xbits.ndpi.normalization.receipt.v1",
+                    "ja3s_fingerprint_enabled": False,
+                    "ja4c_fingerprint_enabled": True,
+                    "tls_max_blocks": 32,
+                    "config_sha256": changed_digest,
+                    "exporter_config_sha256": exporter_digest,
+                },
+            )
 
 
 if __name__ == "__main__":

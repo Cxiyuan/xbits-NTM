@@ -45,6 +45,8 @@ type Recorder struct {
 	maxTasks        int
 	defaultSnaplen  uint32
 	defaultMaxBytes uint64
+	defaultTTL      uint64
+	maxTTL          uint64
 
 	mu    sync.Mutex
 	tasks map[string]*task
@@ -74,6 +76,8 @@ func NewRecorder(dir string, maxConcurrent, maxTasks int, defaultSnaplen uint32,
 		maxTasks:        maxTasks,
 		defaultSnaplen:  defaultSnaplen,
 		defaultMaxBytes: defaultMaxBytes,
+		defaultTTL:      DefaultRecordingTTLSeconds,
+		maxTTL:          DefaultMaxRecordingTTLSeconds,
 		tasks:           make(map[string]*task),
 		now:             func() time.Time { return time.Now().UTC() },
 	}, nil
@@ -84,11 +88,17 @@ func (m *Recorder) Start(id string, limits Limits, compiled *filter.Compiled) (S
 	if id == "" {
 		return Snapshot{}, errors.New("recording id is required")
 	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if limits.TTLSeconds == 0 {
+		limits.TTLSeconds = m.defaultTTL
+	}
+	if limits.TTLSeconds > m.maxTTL {
+		limits.TTLSeconds = m.maxTTL
+	}
 	if err := limits.Validate(); err != nil {
 		return Snapshot{}, err
 	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
 	if _, exists := m.tasks[id]; exists {
 		return Snapshot{}, fmt.Errorf("recording %q already exists", id)
 	}
