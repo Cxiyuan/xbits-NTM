@@ -81,6 +81,8 @@ type SidebandServer struct {
 	cancel    context.CancelFunc
 	wg        sync.WaitGroup
 	mu        sync.Mutex
+	conns     map[*net.UnixConn]struct{}
+	closing   bool
 	requests  int64
 	rejected  int64
 	lastError string
@@ -121,6 +123,10 @@ func (s *SidebandServer) Start(ctx context.Context) error {
 	}
 	listener.SetUnlinkOnClose(true)
 	runCtx, cancel := context.WithCancel(ctx)
+	s.mu.Lock()
+	s.conns = make(map[*net.UnixConn]struct{})
+	s.closing = false
+	s.mu.Unlock()
 	s.listener = listener
 	s.cancel = cancel
 	s.wg.Add(1)
@@ -149,8 +155,29 @@ func (s *SidebandServer) acceptLoop(ctx context.Context) {
 			}
 			return
 		}
-		go s.handleConn(ctx, conn)
+		if !s.registerConn(conn) {
+			_ = conn.Close()
+			return
+		}
+		s.wg.Add(1)
+		go func() {
+			defer s.wg.Done()
+			s.handleConn(ctx, conn)
+		}()
 	}
+}
+
+func (s *SidebandServer) registerConn(conn *net.UnixConn) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closing {
+		return false
+	}
+	if s.conns == nil {
+		s.conns = make(map[*net.UnixConn]struct{})
+	}
+	s.conns[conn] = struct{}{}
+	return true
 }
 
 func peerUID(conn net.Conn) (int, error) {
@@ -182,11 +209,18 @@ func peerUID(conn net.Conn) (int, error) {
 }
 
 func (s *SidebandServer) handleConn(ctx context.Context, conn *net.UnixConn) {
-	defer func() { _ = conn.Close() }()
+	defer func() {
+		s.mu.Lock()
+		delete(s.conns, conn)
+		s.mu.Unlock()
+		_ = conn.Close()
+	}()
 	uid, err := peerUID(conn)
 	if err != nil {
-		s.recordError(err)
-		s.recordSidebandReject("capture_attest_rejected_total", "CAPTURE_ATTEST_REJECTED", "", "", err.Error())
+		if ctx.Err() == nil {
+			s.recordError(err)
+			s.recordSidebandReject("capture_attest_rejected_total", "CAPTURE_ATTEST_REJECTED", "", "", err.Error())
+		}
 		return
 	}
 	if s.opts.TrustedUID >= 0 && uid != s.opts.TrustedUID {
@@ -202,10 +236,9 @@ func (s *SidebandServer) handleConn(ctx context.Context, conn *net.UnixConn) {
 		if ctx.Err() != nil {
 			return
 		}
-		_ = conn.SetReadDeadline(time.Now().Add(30 * time.Second))
 		request, payload, err := decodeSidebandRequest(reader)
 		if err != nil {
-			if !errors.Is(err, io.EOF) && !errors.Is(err, net.ErrClosed) {
+			if ctx.Err() == nil && !errors.Is(err, io.EOF) && !errors.Is(err, net.ErrClosed) {
 				s.recordError(err)
 				s.recordSidebandReject("capture_attest_rejected_total", "CAPTURE_ATTEST_REJECTED", "", "", err.Error())
 			}
@@ -406,12 +439,22 @@ func (s *SidebandServer) Close() error {
 	if s == nil {
 		return nil
 	}
+	s.mu.Lock()
+	s.closing = true
+	conns := make([]*net.UnixConn, 0, len(s.conns))
+	for conn := range s.conns {
+		conns = append(conns, conn)
+	}
+	s.mu.Unlock()
 	if s.cancel != nil {
 		s.cancel()
 	}
 	var err error
 	if s.listener != nil {
 		err = s.listener.Close()
+	}
+	for _, conn := range conns {
+		_ = conn.Close()
 	}
 	s.wg.Wait()
 	return err

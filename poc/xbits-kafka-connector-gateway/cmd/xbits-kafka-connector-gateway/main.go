@@ -1406,6 +1406,11 @@ func (g *gateway) pairAlertCapture(ctx context.Context, binding *routing.SourceB
 	if g.sideband.Connected() {
 		if err := g.sideband.SendRequest(request, payload); err != nil {
 			slog.Warn("sideband capture request send failed", "correlation_id", correlationID, "error", err)
+			if !errors.Is(err, sideband.ErrConnectionChanged) {
+				// Drop the stale transport so the reader loop reconnects instead
+				// of continuing to send requests into a broken connection.
+				_ = g.sideband.Close()
+			}
 		}
 	}
 	timer := time.NewTimer(g.pairer.Window() + 2*time.Millisecond)
