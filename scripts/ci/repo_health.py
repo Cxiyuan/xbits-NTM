@@ -72,6 +72,23 @@ EXPECTED_PERMISSIONS = {"contents": "read"}
 ARTIFACT_NAME = "repo-health-x64-${{ github.sha }}"
 CAPTURE_ARTIFACT_PREFIX = "capture-gateway-linux-amd64-"
 FRONTEND_ARTIFACT_PREFIX = "xbits-ntm-ui-linux-x64-"
+ENGINE_IMAGE_INVENTORY = ROOT / "poc" / "engine-images" / "images.json"
+LEGACY_CAPTURE_IMAGES = (
+    ROOT / "poc" / "capture-gateway" / "deploy" / "images.json"
+)
+LEGACY_BUILD_GUIDE = (
+    ROOT / "poc" / "capture-gateway" / "scripts" / "build" / "接入说明.txt"
+)
+CAPTURE_DEPLOYMENT_GUIDE = (
+    ROOT / "poc" / "capture-gateway" / "deploy" / "DEPLOYMENT.txt"
+)
+CAPTURE_ENGINE_COMPOSE = (
+    ROOT
+    / "poc"
+    / "capture-gateway"
+    / "deploy"
+    / "docker-compose.engines.yml"
+)
 POLICY_JOB = "pr-author-policy"
 HEALTH_JOB = "repository-health"
 TOOL_JOB = "poc-tools"
@@ -688,6 +705,180 @@ def check_artifact_flow(workflow: dict[str, Any]) -> str:
     return (
         "health report and commit-named capture/frontend build artifacts are "
         "uploaded once and retained, plus always() CSP evidence"
+    )
+
+
+def check_capture_artifact_coordinates(
+    workflow: dict[str, Any],
+    *,
+    inventory_path: Path = ENGINE_IMAGE_INVENTORY,
+    legacy_images: Path = LEGACY_CAPTURE_IMAGES,
+    legacy_build_guide: Path = LEGACY_BUILD_GUIDE,
+    deployment_guide: Path = CAPTURE_DEPLOYMENT_GUIDE,
+    engine_compose: Path = CAPTURE_ENGINE_COMPOSE,
+) -> str:
+    if os.path.lexists(legacy_images):
+        raise AssertionError(
+            "retired poc/capture-gateway/deploy/images.json must not exist"
+        )
+    if os.path.lexists(legacy_build_guide):
+        raise AssertionError(
+            "retired poc/capture-gateway/scripts/build/接入说明.txt must not exist"
+        )
+    if not inventory_path.is_file():
+        raise AssertionError("poc/engine-images/images.json is missing")
+    inventory = json.loads(inventory_path.read_text(encoding="utf-8"))
+    if not isinstance(inventory, dict) or inventory.get("local_only") is not True:
+        raise AssertionError(
+            "poc/engine-images/images.json must declare local_only=true"
+        )
+    schema_version = inventory.get("schema_version")
+    if not isinstance(schema_version, int) or schema_version < 4:
+        raise AssertionError(
+            "poc/engine-images/images.json must use schema_version >= 4"
+        )
+    entries = inventory.get("images")
+    if not isinstance(entries, list):
+        raise AssertionError("poc/engine-images/images.json images must be a list")
+    engines = {
+        entry.get("engine")
+        for entry in entries
+        if isinstance(entry, dict)
+    }
+    missing_engines = {"suricata", "zeek", "ndpi"} - engines
+    if missing_engines:
+        raise AssertionError(
+            "poc/engine-images/images.json is missing engines: "
+            + ", ".join(sorted(missing_engines))
+        )
+
+    capture_job = workflow.get("jobs", {}).get(CAPTURE_JOB, {})
+    steps = capture_job.get("steps", []) if isinstance(capture_job, dict) else []
+    packaging = [
+        step
+        for step in steps
+        if isinstance(step, dict)
+        and step.get("name") == "Package capture gateway build artifact"
+    ]
+    if len(packaging) != 1:
+        raise AssertionError(
+            "capture gateway packaging step must exist exactly once"
+        )
+    package_run = str(packaging[0].get("run", ""))
+    required_copy = (
+        "cp ../engine-images/images.json dist/artifact/engine-images.json"
+    )
+    if required_copy not in package_run:
+        raise AssertionError(
+            "capture gateway artifact must package engine-images.json from "
+            "poc/engine-images/images.json"
+        )
+    if re.search(r"(?m)^\s*cp\s+deploy/images\.json\b", package_run):
+        raise AssertionError(
+            "capture gateway packaging still copies retired deploy/images.json"
+        )
+
+    archive_checks = [
+        step
+        for step in steps
+        if isinstance(step, dict)
+        and step.get("name") == "Verify capture gateway archive coordinates"
+    ]
+    if len(archive_checks) != 1:
+        raise AssertionError(
+            "capture gateway archive verification step must exist exactly once"
+        )
+    archive_run = str(archive_checks[0].get("run", ""))
+    for token in (
+        "tarfile.open",
+        "engine-images.json",
+        "DEPLOYMENT.txt",
+        'retired = {"images.json", "接入说明.txt"}',
+        'inventory.get("local_only") is not True',
+        '{"suricata", "zeek", "ndpi"}',
+    ):
+        if token not in archive_run:
+            raise AssertionError(
+                f"capture gateway archive verification is missing {token!r}"
+            )
+
+    capture_uploads = [
+        step
+        for step in _action_steps(workflow, "actions/upload-artifact@")
+        if str((step.get("with") or {}).get("name", "")).startswith(
+            CAPTURE_ARTIFACT_PREFIX
+        )
+    ]
+    if len(capture_uploads) != 1:
+        raise AssertionError("capture gateway upload artifact must exist once")
+    upload_path = str((capture_uploads[0].get("with") or {}).get("path", ""))
+    upload_lines = {line.strip() for line in upload_path.splitlines() if line.strip()}
+    current_upload = (
+        "poc/capture-gateway/dist/artifact/engine-images.json"
+    )
+    retired_upload = "poc/capture-gateway/dist/artifact/images.json"
+    if current_upload not in upload_lines:
+        raise AssertionError(
+            "capture gateway upload is missing dist/artifact/engine-images.json"
+        )
+    if retired_upload in upload_lines:
+        raise AssertionError(
+            "capture gateway upload still includes retired dist/artifact/images.json"
+        )
+
+    deployment_text = deployment_guide.read_text(encoding="utf-8")
+    for required in (
+        "poc/engine-images/images.json",
+        "docker-compose.engines.yml",
+        "LOCAL-STATE.txt",
+    ):
+        if required not in deployment_text:
+            raise AssertionError(
+                f"capture gateway DEPLOYMENT.txt is missing {required!r}"
+            )
+    compose_text = engine_compose.read_text(encoding="utf-8")
+    if "poc/capture-gateway/deploy/images.json" in deployment_text:
+        raise AssertionError(
+            "capture gateway DEPLOYMENT.txt still references retired deploy/images.json"
+        )
+    if "poc/capture-gateway/deploy/images.json" in compose_text:
+        raise AssertionError(
+            "capture gateway compose still references retired deploy/images.json"
+        )
+    return (
+        "capture gateway packages the current local engine-image inventory; "
+        "retired inventory and build guide are absent"
+    )
+
+
+def check_ui_csp_evidence_attempt(workflow: dict[str, Any]) -> str:
+    uploads = [
+        step
+        for step in _action_steps(workflow, "actions/upload-artifact@")
+        if step.get("name") == CSP_EVIDENCE_UPLOAD
+    ]
+    if len(uploads) != 1:
+        raise AssertionError("expected one CSP evidence upload-artifact step")
+    upload_with = uploads[0].get("with") or {}
+    expected_name = (
+        "ui-csp-evidence-${{ github.event.pull_request.head.sha || github.sha }}"
+        "-attempt-${{ github.run_attempt }}"
+    )
+    if upload_with.get("name") != expected_name:
+        raise AssertionError(
+            "CSP evidence artifact must include github.run_attempt to preserve "
+            "evidence from retried runs"
+        )
+    if upload_with.get("if-no-files-found") != "warn":
+        raise AssertionError("CSP evidence artifact must use if-no-files-found: warn")
+    downloads = _action_steps(workflow, "actions/download-artifact@")
+    if any("ui-csp-evidence" in json.dumps(step, sort_keys=True) for step in downloads):
+        raise AssertionError(
+            "CSP evidence artifact has an unexpected downstream download dependency"
+        )
+    return (
+        "CSP evidence artifact names include github.run_attempt and have no "
+        "downstream download dependency"
     )
 
 
@@ -2625,6 +2816,8 @@ def main() -> int:
         ("poc-tools-job", check_poc_tools_job),
         ("no-secrets", check_no_secrets),
         ("artifact-reuse", check_artifact_flow),
+        ("capture-artifact-coordinates", check_capture_artifact_coordinates),
+        ("ui-csp-evidence-attempt", check_ui_csp_evidence_attempt),
         ("ci-gate-job", check_gate),
         ("capture-jobs", check_capture_jobs),
         ("frontend-ui-job", check_frontend_ui_job),
