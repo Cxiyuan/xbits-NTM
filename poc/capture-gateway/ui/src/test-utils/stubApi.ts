@@ -12,6 +12,7 @@ export function errorResponse(
   status: number,
   code: string,
   message: string,
+  details?: unknown,
 ): Response {
   return jsonResponse(status, {
     error: {
@@ -19,6 +20,7 @@ export function errorResponse(
       message,
       request_id: 'test-request',
       timestamp: '2026-12-14T10:00:00Z',
+      ...(details === undefined ? {} : { details }),
     },
   });
 }
@@ -69,6 +71,17 @@ function defaultShellResponse(method: string, path: string): Response | undefine
       ...desiredConfigFixture({ desiredRevision: 1, appliedRevision: 1 }),
       desired_hash: SHELL_HASH,
       applied_hash: SHELL_HASH,
+    });
+  }
+  if (path === '/v1/settings/summary') {
+    return jsonResponse(200, {
+      schema_version: 1,
+      generated_at: '2026-12-14T10:00:00Z',
+      store_state: 'READY',
+      apply_state: 'APPLIED',
+      pending_sections: [],
+      pending_restart_sections: [],
+      failed_sections: [],
     });
   }
   return undefined;

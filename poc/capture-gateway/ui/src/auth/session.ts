@@ -35,7 +35,14 @@ export function createUnauthorizedHandler(
   currentLocation: () => string = () =>
     `${window.location.pathname}${window.location.search}`,
 ): () => void {
+  let handling = false;
   return () => {
+    // Parallel polls can all answer 401; only the first response clears state
+    // and redirects using the original return_to location.
+    if (handling) {
+      return;
+    }
+    handling = true;
     store.clear();
     for (const listener of [...unauthorizedListeners]) {
       listener();

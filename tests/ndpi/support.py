@@ -34,8 +34,8 @@ class ContractFixture:
             reason_registry_sha256=records["reason-codes-v1.json"],
             field_registry_version="xbits.field-registry/" + self.bundle.registries["field"]["registry_version"],
             field_registry_sha256=records["field-registry-v1.json"],
-            risk_bitmap_version="ndpi-risk-v1",
-            model_version="ndpi-model-2026.12",
+            risk_bitmap_version="ndpi-6.0-59bit",
+            model_version="ndpi-6.0-review",
         )
         event_schema = copy.deepcopy(self.bundle.schemas["event"])
         Normalizer._apply_z8_schema_overlay(event_schema)

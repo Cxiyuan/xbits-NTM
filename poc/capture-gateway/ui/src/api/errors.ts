@@ -3,11 +3,27 @@
  * 409/422/501/503) is mapped onto the same shape so components never branch on
  * a raw Response.
  */
+import type { SettingsCategory } from './types';
+
 /** Structured filter semantic-422 locator from the 0.3.5 ErrorEnvelope. */
-export interface ValidationDetails {
+export interface FilterValidationDetails {
   readonly rule_index: number;
   readonly field: string;
 }
+
+/** Structured settings semantic-422 locator from the 0.4.0 ErrorEnvelope. */
+export interface SettingsValidationDetails {
+  readonly category: SettingsCategory;
+  readonly field: string;
+}
+
+/**
+ * The 0.4.0 ErrorEnvelope `details` oneOf has no discriminator; clients
+ * distinguish the shapes by the presence of `rule_index` or `category`.
+ */
+export type ValidationDetails =
+  | FilterValidationDetails
+  | SettingsValidationDetails;
 
 export interface ApiErrorInit {
   readonly status: number;
@@ -22,6 +38,57 @@ export const NETWORK_ERROR_CODE = 'NETWORK_ERROR';
 export const SERVICE_UNAVAILABLE_CODE = 'SERVICE_UNAVAILABLE';
 export const NOT_IMPLEMENTED_CODE = 'NOT_IMPLEMENTED';
 export const RECORDER_UNAVAILABLE_CODE = 'recorder_unavailable';
+
+const SETTINGS_CATEGORY_VALUES = [
+  'platform',
+  'capture',
+  'recording',
+  'filters',
+  'suppression',
+  'normalization',
+] as const;
+
+export function isSettingsCategory(value: unknown): value is SettingsCategory {
+  return (
+    typeof value === 'string' &&
+    (SETTINGS_CATEGORY_VALUES as readonly string[]).includes(value)
+  );
+}
+
+export function isFilterValidationDetails(
+  details: ValidationDetails | null | undefined,
+): details is FilterValidationDetails {
+  return (
+    details !== null &&
+    details !== undefined &&
+    Object.prototype.hasOwnProperty.call(details, 'rule_index')
+  );
+}
+
+export function isSettingsValidationDetails(
+  details: ValidationDetails | null | undefined,
+): details is SettingsValidationDetails {
+  return (
+    details !== null &&
+    details !== undefined &&
+    Object.prototype.hasOwnProperty.call(details, 'category')
+  );
+}
+
+/** Render a settings 422 locator as its `category.field` JSON path. */
+export function formatSettingsValidationPath(
+  details: SettingsValidationDetails,
+): string {
+  return `${details.category}.${details.field}`;
+}
+
+/** Extract the settings-shaped locator from an ApiError when present. */
+export function settingsValidationDetailsFor(
+  error: ApiError | null | undefined,
+): SettingsValidationDetails | undefined {
+  const details = error?.details;
+  return isSettingsValidationDetails(details) ? details : undefined;
+}
 
 export class ApiError extends Error {
   readonly status: number;
@@ -65,26 +132,47 @@ function nonEmptyString(value: unknown): string | null {
 }
 
 /**
- * Validate the optional semantic-validation locator. Anything other than a
- * non-negative integer rule_index plus a non-empty field is dropped; the UI
- * never infers a locator from the human-readable message.
+ * Validate the optional semantic-validation locator. Filter shape requires a
+ * non-negative integer rule_index plus a non-empty field; settings shape
+ * requires a contract category plus a non-empty field. Anything else is
+ * dropped; the UI never infers a locator from the human-readable message.
  */
 export function parseValidationDetails(value: unknown): ValidationDetails | undefined {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) {
     return undefined;
   }
-  const candidate = value as { readonly rule_index?: unknown; readonly field?: unknown };
-  const { rule_index: ruleIndex, field } = candidate;
-  if (
-    typeof ruleIndex !== 'number' ||
-    !Number.isSafeInteger(ruleIndex) ||
-    ruleIndex < 0 ||
-    typeof field !== 'string' ||
-    field.trim() === ''
-  ) {
+  const candidate = value as {
+    readonly rule_index?: unknown;
+    readonly category?: unknown;
+    readonly field?: unknown;
+  };
+  const { field } = candidate;
+  if (typeof field !== 'string' || field.trim() === '') {
     return undefined;
   }
-  return { rule_index: ruleIndex, field };
+  const hasRuleIndex = Object.prototype.hasOwnProperty.call(candidate, 'rule_index');
+  const hasCategory = Object.prototype.hasOwnProperty.call(candidate, 'category');
+  if (hasRuleIndex === hasCategory) {
+    return undefined;
+  }
+  if (hasRuleIndex) {
+    const { rule_index: ruleIndex } = candidate;
+    if (
+      typeof ruleIndex !== 'number' ||
+      !Number.isSafeInteger(ruleIndex) ||
+      ruleIndex < 0
+    ) {
+      return undefined;
+    }
+    return { rule_index: ruleIndex, field };
+  }
+  if (hasCategory) {
+    if (!isSettingsCategory(candidate.category)) {
+      return undefined;
+    }
+    return { category: candidate.category, field };
+  }
+  return undefined;
 }
 
 /** Parse the contract `ErrorEnvelope` (`{error: {code, message, request_id, ...}}`). */
@@ -124,7 +212,11 @@ export function apiErrorFromResponse(
   if (envelope !== null) {
     const { details, ...rest } = envelope;
     const locator =
-      status === 422 && envelope.code === 'invalid_filter' ? details : undefined;
+      status === 422 &&
+      ((envelope.code === 'invalid_filter' && isFilterValidationDetails(details)) ||
+        (envelope.code === 'invalid_settings' && isSettingsValidationDetails(details)))
+        ? details
+        : undefined;
     return new ApiError({
       status,
       ...rest,

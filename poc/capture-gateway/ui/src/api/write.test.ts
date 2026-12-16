@@ -508,3 +508,80 @@ describe('useWriteSubmission', () => {
     expect(sessionStore.getSnapshot().principal).toEqual(SESSION_TEST_DOUBLE.principal);
   });
 });
+
+
+describe('settings write error mapping', () => {
+  it.each([
+    ['settings_store_uninitialized', 409, 'conflict', false, true],
+    ['settings_store_unavailable', 503, 'service_unavailable', true, false],
+    ['connectivity_test_unavailable', 503, 'service_unavailable', false, false],
+    ['settings_write_forbidden', 403, 'forbidden', false, false],
+    ['settings_read_forbidden', 403, 'forbidden', false, false],
+    ['CSRF_INVALID', 403, 'forbidden', false, false],
+    ['idempotency_conflict', 409, 'idempotency_conflict', false, true],
+    ['precondition_failed', 412, 'precondition_failed', false, true],
+    ['invalid_settings', 422, 'validation', false, false],
+    ['settings_operation_not_found', 404, 'not_found', false, true],
+  ] as const)(
+    'maps %s (%i) to %s with retryable=%s refresh=%s',
+    (code, status, kind, retryableSameKey, refresh) => {
+      const info = mapWriteError(apiError(status, code, 'error text'));
+      expect(info.kind).toBe(kind);
+      expect(info.code).toBe(code);
+      expect(info.status).toBe(status);
+      expect(info.retryableSameKey).toBe(retryableSameKey);
+      expect(info.refresh).toBe(refresh);
+      expect(info.message).toBe('error text');
+    },
+  );
+
+  it('keeps settings-specific 403 titles and preserves CSRF generic title', () => {
+    expect(mapWriteError(apiError(403, 'settings_write_forbidden', 'x')).title).toBe(
+      '无权限修改系统设置',
+    );
+    expect(mapWriteError(apiError(403, 'settings_read_forbidden', 'x')).title).toBe(
+      '无权限读取系统设置',
+    );
+    expect(mapWriteError(apiError(403, 'CSRF_INVALID', 'x')).title).toBe(
+      '无权限执行该操作',
+    );
+  });
+
+  it('attaches settings validation details only for 422 invalid_settings with settings shape', () => {
+    const info = mapWriteError(
+      new ApiError({
+        status: 422,
+        code: 'invalid_settings',
+        message: 'capture.ring_mib out of range',
+        requestId: 'req-422',
+        details: { category: 'capture', field: 'ring_mib' },
+      }),
+    );
+    expect(info.kind).toBe('validation');
+    expect(info.details).toEqual({ category: 'capture', field: 'ring_mib' });
+    expect(info.refresh).toBe(false);
+    expect(info.retryableSameKey).toBe(false);
+
+    const wrongShape = mapWriteError(
+      new ApiError({
+        status: 422,
+        code: 'invalid_settings',
+        message: 'bad',
+        requestId: 'req-422b',
+        details: { rule_index: 0, field: 'src_cidrs' },
+      }),
+    );
+    expect(wrongShape).not.toHaveProperty('details');
+
+    const wrongCode = mapWriteError(
+      new ApiError({
+        status: 422,
+        code: 'validation_failed',
+        message: 'bad',
+        requestId: 'req-422c',
+        details: { category: 'capture', field: 'ring_mib' },
+      }),
+    );
+    expect(wrongCode).not.toHaveProperty('details');
+  });
+});

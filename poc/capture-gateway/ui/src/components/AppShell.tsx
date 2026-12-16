@@ -3,10 +3,12 @@ import { useQueryClient } from '@tanstack/react-query';
 import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router';
 import { logout } from '../auth/session';
 import { useSession } from '../auth/useSession';
+import { hasSettingsPermission } from '../auth/permissions';
 import {
   useAppliedConfig,
   useCaptureStatus,
   useDesiredConfig,
+  useSettingsSummary,
 } from '../api/queries';
 import { useGlobalPollingStatus } from '../api/useGlobalPollingStatus';
 import { useVisibilityRefresh } from '../polling';
@@ -51,11 +53,24 @@ export function AppShell() {
   const capture = useCaptureStatus();
   const desired = useDesiredConfig();
   const applied = useAppliedConfig();
+  const settingsSummary = useSettingsSummary(
+    hasSettingsPermission(session.principal, 'settings:read'),
+  );
   const globalStatus = useGlobalPollingStatus();
 
   const activeKey = selectNavKey(location.pathname);
   const pageTitle = selectNavTitle(location.pathname);
   const pending = configPending(desired.data, applied.data);
+  const summary = settingsSummary.data;
+  const settingsPending =
+    summary !== undefined &&
+    summary.store_state === 'READY' &&
+    Array.isArray(summary.pending_sections) &&
+    Array.isArray(summary.pending_restart_sections) &&
+    Array.isArray(summary.failed_sections) &&
+    (summary.pending_sections.length > 0 ||
+      summary.pending_restart_sections.length > 0 ||
+      summary.failed_sections.length > 0);
 
   const handleLogout = (): void => {
     // Local state is cleared even if the DELETE fails; the redirect wins.
@@ -98,6 +113,15 @@ export function AppShell() {
                 data-testid="config-pending-badge"
               >
                 配置待应用
+              </Link>
+            ) : null}
+            {settingsPending ? (
+              <Link
+                to="/settings"
+                className="settings-pending-badge"
+                data-testid="settings-pending-badge"
+              >
+                系统设置待处理
               </Link>
             ) : null}
             <div className="app-shell__identity">

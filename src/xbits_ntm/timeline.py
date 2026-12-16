@@ -375,11 +375,16 @@ def resolve_bucket_disambiguation(
         frame.to_mapping() for frame in selection["candidate_set"]
     ]
     if replay_id is not None:
+        if not isinstance(replay_id, str) or not replay_id:
+            raise ValueError("replay_id must be a non-empty string")
         for candidate in candidate_set:
             fingerprint = candidate.get("frame_fingerprint_sha256")
-            if isinstance(fingerprint, str):
-                logical_frame_key(replay_id, int(candidate["frame"]), fingerprint)
-                candidate["replay_id"] = replay_id
+            if not isinstance(fingerprint, str):
+                raise ValueError(
+                    "replay_id requires frame_fingerprint_sha256 for every candidate frame"
+                )
+            logical_frame_key(replay_id, int(candidate["frame"]), fingerprint)
+            candidate["replay_id"] = replay_id
     return {
         "bucket_ms": bucket_ms,
         "bucket_start_ns": bucket_ms * 1_000_000,
@@ -741,6 +746,8 @@ def _validate_candidate_set(
     if not isinstance(candidate_set, list):
         errors.append("CANDIDATE_SET_INVALID")
         return
+    if not candidate_set and record.get(timestamp_state_key) == "present":
+        errors.append("CANDIDATE_SET_EMPTY")
     flow_key = record.get("flow_key")
     previous_key: tuple[int, int] | None = None
     bucket_ms: int | None = None
@@ -781,6 +788,37 @@ def _validate_candidate_set(
         expected_unique = len(candidate_set) == 1
         if record.get(unique_key) != expected_unique:
             errors.append("CANDIDATE_SET_NOT_PRESERVED")
+    else:
+        if (
+            record.get(first_key) is not None
+            or record.get(last_key) is not None
+            or record.get(unique_key) is not False
+        ):
+            errors.append("CANDIDATE_SET_NOT_PRESERVED")
+
+
+def _validate_last_seen_not_before_capture(
+    record: Mapping[str, Any], errors: list[str]
+) -> None:
+    if record.get("last_seen_state") != "present" or record.get("capture_ts_state") != "present":
+        return
+    last_value = record.get("last_seen_ts_utc_ns")
+    capture_value = record.get("capture_ts_utc_ns")
+    if not isinstance(last_value, str) or not isinstance(capture_value, str):
+        return
+    try:
+        last_ns = parse_utc_ns(last_value)
+        capture_ns = parse_utc_ns(capture_value)
+    except ValueError:
+        return
+    precision = record.get("precision")
+    step_ns = PRECISION_STEP_NS.get(precision if isinstance(precision, str) else "", 1)
+    # last_seen is floored to the engine precision bucket, so the real engine
+    # timestamp may still be inside [last_seen, last_seen + step_ns).  It is
+    # only provably earlier than the capture frame once that whole bucket ends
+    # before capture.
+    if last_ns + step_ns <= capture_ns:
+        errors.append("K2_LAST_SEEN_BEFORE_CAPTURE")
 
 
 def validate_timeline_record(record: Mapping[str, Any], *, allow_synthetic: bool = False) -> tuple[str, ...]:
@@ -865,6 +903,7 @@ def validate_timeline_record(record: Mapping[str, Any], *, allow_synthetic: bool
         unique_key="last_seen_candidate_set_unique",
         errors=errors,
     )
+    _validate_last_seen_not_before_capture(record, errors)
     if record.get("event_source_file") is not None:
         try:
             validate_record_path(

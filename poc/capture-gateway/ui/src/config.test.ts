@@ -37,6 +37,10 @@ describe('navigation', () => {
           { label: '诊断日志', path: '/logs' },
         ],
       },
+      {
+        label: '系统',
+        items: [{ label: '系统设置', path: '/settings' }],
+      },
     ]);
     expect(NAV_ITEMS.map((item) => item.path)).toEqual([
       '/',
@@ -46,6 +50,7 @@ describe('navigation', () => {
       '/feeds',
       '/metrics',
       '/logs',
+      '/settings',
     ]);
   });
 
@@ -60,5 +65,7 @@ describe('navigation', () => {
     expect(selectNavTitle('/recordings')).toBe('临时录制');
     expect(selectNavTitle('/metrics')).toBe('指标诊断');
     expect(selectNavTitle('/logs')).toBe('诊断日志');
+    expect(selectNavKey('/settings')).toBe('settings');
+    expect(selectNavTitle('/settings')).toBe('系统设置');
   });
 });

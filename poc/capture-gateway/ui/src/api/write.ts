@@ -2,6 +2,8 @@ import type { ApiClient, ApiRequestOptions } from './client';
 import {
   ApiError,
   NETWORK_ERROR_CODE,
+  isFilterValidationDetails,
+  isSettingsValidationDetails,
   type ValidationDetails,
 } from './errors';
 
@@ -10,7 +12,7 @@ export interface WriteRequest {
   readonly method: 'POST' | 'PUT' | 'PATCH' | 'DELETE';
   readonly path: string;
   readonly body?: unknown;
-  /** Only set for endpoints that declare If-Match (filters PUT). */
+  /** Only set for endpoints that declare If-Match (filters/settings PUT). */
   readonly ifMatch?: string;
 }
 
@@ -40,7 +42,7 @@ export interface WriteErrorInfo {
   readonly refresh: boolean;
   /** Capability gaps are neutral, not failures. */
   readonly neutral: boolean;
-  /** Valid filter semantic-422 locator; omitted for every other error. */
+  /** Valid semantic-422 locator (filter or settings shape); omitted otherwise. */
   readonly details?: ValidationDetails;
 }
 
@@ -137,6 +139,20 @@ export function mapWriteError(error: ApiError): WriteErrorInfo {
       neutral: true,
     };
   }
+  if (code === 'settings_store_unavailable' || code === 'connectivity_test_unavailable') {
+    return {
+      kind: 'service_unavailable',
+      title: code === 'connectivity_test_unavailable' ? '连通性测试不可用' : '设置存储不可用',
+      code,
+      message: rawMessage,
+      rawMessage,
+      requestId,
+      status: error.status,
+      retryableSameKey: code !== 'connectivity_test_unavailable',
+      refresh: false,
+      neutral: false,
+    };
+  }
   if (error.status === 503 || error.status === 0 || code === NETWORK_ERROR_CODE) {
     return {
       kind: 'service_unavailable',
@@ -148,6 +164,20 @@ export function mapWriteError(error: ApiError): WriteErrorInfo {
       status: error.status,
       retryableSameKey: true,
       refresh: false,
+      neutral: false,
+    };
+  }
+  if (code === 'settings_store_uninitialized') {
+    return {
+      kind: 'conflict',
+      title: '设置存储未初始化，无法写入',
+      code,
+      message: rawMessage,
+      rawMessage,
+      requestId,
+      status: error.status,
+      retryableSameKey: false,
+      refresh: true,
       neutral: false,
     };
   }
@@ -194,6 +224,13 @@ export function mapWriteError(error: ApiError): WriteErrorInfo {
     };
   }
   if (error.status === 422) {
+    const details = error.details;
+    const locator =
+      details !== undefined &&
+      ((code === 'invalid_filter' && isFilterValidationDetails(details)) ||
+        (code === 'invalid_settings' && isSettingsValidationDetails(details)))
+        ? details
+        : undefined;
     return {
       kind: 'validation',
       title: '提交内容无效',
@@ -205,9 +242,21 @@ export function mapWriteError(error: ApiError): WriteErrorInfo {
       retryableSameKey: false,
       refresh: false,
       neutral: false,
-      ...(error.details === undefined || code !== 'invalid_filter'
-        ? {}
-        : { details: error.details }),
+      ...(locator === undefined ? {} : { details: locator }),
+    };
+  }
+  if (code === 'settings_operation_not_found') {
+    return {
+      kind: 'not_found',
+      title: '设置操作不存在或已过期',
+      code,
+      message: rawMessage,
+      rawMessage,
+      requestId,
+      status: error.status,
+      retryableSameKey: false,
+      refresh: true,
+      neutral: false,
     };
   }
   if (error.status === 404) {
@@ -225,9 +274,15 @@ export function mapWriteError(error: ApiError): WriteErrorInfo {
     };
   }
   if (error.status === 403) {
+    const title =
+      code === 'settings_write_forbidden'
+        ? '无权限修改系统设置'
+        : code === 'settings_read_forbidden'
+          ? '无权限读取系统设置'
+          : '无权限执行该操作';
     return {
       kind: 'forbidden',
-      title: '无权限执行该操作',
+      title,
       code,
       message: rawMessage,
       rawMessage,

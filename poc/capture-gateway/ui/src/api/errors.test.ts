@@ -2,10 +2,14 @@ import { describe, expect, it } from 'vitest';
 import {
   ApiError,
   apiErrorFromResponse,
+  formatSettingsValidationPath,
+  isFilterValidationDetails,
   isInvalidComponentError,
+  isSettingsValidationDetails,
   networkApiError,
   parseErrorEnvelope,
   parseValidationDetails,
+  settingsValidationDetailsFor,
 } from './errors';
 
 const ENVELOPE = {
@@ -151,5 +155,93 @@ describe('validator details and invalid_component', () => {
       ),
     ).toBe(false);
     expect(isInvalidComponentError(new Error('invalid_component'))).toBe(false);
+  });
+});
+
+
+describe('settings validation details (0.4.0)', () => {
+  const SETTINGS_422 = {
+    error: {
+      code: 'invalid_settings',
+      message: 'capture.ring_mib is invalid',
+      request_id: 'req-settings-422',
+      timestamp: '2026-12-14T10:00:00Z',
+      details: { category: 'capture', field: 'ring_mib' },
+    },
+  };
+
+  it('parses and retains settings locator only on 422 invalid_settings', () => {
+    expect(parseValidationDetails({ category: 'platform', field: 'kafka_brokers[2]' })).toEqual({
+      category: 'platform',
+      field: 'kafka_brokers[2]',
+    });
+    expect(parseValidationDetails({ category: 'normalization', field: 'ndpi.tls_max_blocks' })).toEqual({
+      category: 'normalization',
+      field: 'ndpi.tls_max_blocks',
+    });
+    const error = apiErrorFromResponse(422, SETTINGS_422);
+    expect(error.code).toBe('invalid_settings');
+    expect(error.details).toEqual({ category: 'capture', field: 'ring_mib' });
+    expect(isSettingsValidationDetails(error.details)).toBe(true);
+    expect(isFilterValidationDetails(error.details)).toBe(false);
+    expect(settingsValidationDetailsFor(error)).toEqual({
+      category: 'capture',
+      field: 'ring_mib',
+    });
+    expect(formatSettingsValidationPath(error.details as never)).toBe('capture.ring_mib');
+    expect(
+      formatSettingsValidationPath({
+        category: 'platform',
+        field: 'kafka_brokers[0]',
+      }),
+    ).toBe('platform.kafka_brokers[0]');
+  });
+
+  it('distinguishes filter vs settings shapes by key presence and validates category enum', () => {
+    const filterShape = { rule_index: 2, field: 'dst_ports' };
+    const settingsShape = { category: 'platform', field: 'kafka_brokers' } as const;
+    expect(parseValidationDetails(filterShape)).toEqual(filterShape);
+    expect(parseValidationDetails(settingsShape)).toEqual(settingsShape);
+    expect(isFilterValidationDetails(filterShape)).toBe(true);
+    expect(isFilterValidationDetails(settingsShape)).toBe(false);
+    expect(isSettingsValidationDetails(settingsShape)).toBe(true);
+    expect(isSettingsValidationDetails(filterShape)).toBe(false);
+    for (const details of [
+      { category: 'unknown', field: 'ring_mib' },
+      { category: null, field: 'ring_mib' },
+      { category: 'capture', field: '' },
+      { category: 'capture', field: 3 },
+      { category: 'capture' },
+      { rule_index: 0, category: 'capture', field: 'ring_mib' },
+    ]) {
+      expect(parseValidationDetails(details)).toBeUndefined();
+    }
+  });
+
+  it('attaches settings details only for matching 422 code/shape and never for other statuses/codes', () => {
+    for (const code of ['invalid_filter', 'validation_failed', 'other_error']) {
+      const error = apiErrorFromResponse(422, {
+        error: { ...SETTINGS_422.error, code },
+      });
+      expect(error).not.toHaveProperty('details');
+    }
+    for (const status of [400, 409, 412, 503]) {
+      expect(apiErrorFromResponse(status, SETTINGS_422)).not.toHaveProperty('details');
+    }
+    const mismatch = apiErrorFromResponse(422, {
+      error: {
+        ...SETTINGS_422.error,
+        details: { rule_index: 0, field: 'src_cidrs' },
+      },
+    });
+    expect(mismatch).not.toHaveProperty('details');
+    const filterMismatch = apiErrorFromResponse(422, {
+      error: {
+        ...SETTINGS_422.error,
+        code: 'invalid_filter',
+        details: { category: 'capture', field: 'ring_mib' },
+      },
+    });
+    expect(filterMismatch).not.toHaveProperty('details');
   });
 });
