@@ -1,0 +1,163 @@
+Kafka Connector Gateway Local State Deployment
+
+Scope
+
+This note covers the persistent local state required by the Kafka connector
+gateway. The gateway build artifact does not carry a live state directory or
+registration sidecar. Preserve the configuration directory, registration
+sidecar, state_root, and epoch_high_water_root across restarts, upgrades, and
+host maintenance.
+
+1. Required persistent layout
+
+Configuration and state are separate, but both must remain on
+host-persistent storage. The configuration file and its parent directory must
+be owned by the gateway runtime UID and kept readable and writable for that UID
+throughout the deployment lifecycle. Do not place the configuration in a
+read-only directory such as a read-only /etc mount.
+
+Use a persistent configuration directory such as:
+
+  /var/lib/xbits-ntm/connector-gateway/config.json
+
+With that path, the gateway creates its registration sidecar at:
+
+  /var/lib/xbits-ntm/connector-gateway/config.json.state-initialized
+
+Keep state_root in a separate persistent directory:
+
+  /var/lib/xbits-ntm/connector-gateway-state
+
+The default epoch high-water directory is also persistent:
+
+  /var/lib/xbits-ntm/connector-gateway-epoch
+
+The configuration directory, state_root, and epoch_high_water_root must be mode
+0700 and owned by the gateway runtime UID. Configuration files, the sidecar,
+and durable state files must be mode 0600. Do not run initialization, reset, or
+the service as different UIDs.
+
+When the gateway runs in a container, bind-mount the persistent host
+directories to the configured paths. Preserve those mounts across restart and
+container recreation. The container writable layer and tmpfs are not durable
+storage.
+
+Set state_root explicitly in the deployed configuration. If it is omitted, the
+gateway derives it as:
+
+  <dirname(epoch_high_water_root)>/connector-gateway-state
+
+Keep state_root distinct from checkpoint_root, ready_root, and
+epoch_high_water_root. state_root must not equal, contain, or be contained by
+those paths. checkpoint_root and ready_root remain the intended tmpfs runtime
+paths.
+
+The repository config.example.json is a template only. It must not contain
+local_state_registered or any registration sidecar. The deployed configuration
+must be materialized separately on the host. Never place a sidecar, live state
+directory, or credentials-bearing configuration in a build artifact or public
+release.
+
+2. First installation
+
+Prepare the persistent directories and actual configuration before first
+start. Run configuration validation as the gateway runtime UID, or as that UID
+inside the container:
+
+  sudo -u <gateway-user> <gateway-binary> --config <persistent-config-path> --check-config
+
+Initialize a fresh installation once:
+
+  sudo -u <gateway-user> <gateway-binary> --config <persistent-config-path> --init-local-state
+
+The command writes the initialization anchor, progress state, audit state, and
+registration sidecar. It refuses to overwrite an existing anchor, sidecar, or
+state trace. Never use --init-local-state to recover an installed gateway.
+
+The gateway runtime UID owns and manages the sidecar. Do not edit, delete,
+rename, copy, or restore the sidecar manually. Do not move the configuration
+file without an approved migration plan because moving it changes the sidecar
+path.
+
+After initialization succeeds, start the gateway normally without
+--init-local-state or --reset-local-state.
+
+3. Missing, corrupt, or unreadable state
+
+After first initialization, missing, truncated, corrupt, inaccessible, or
+replaced state is a loss condition. Normal startup fails closed and must not
+silently behave like a fresh installation. Expect checkpoint_loss,
+prior_tail_unknown, and local_state_loss_alarm signals when prior state cannot
+be established.
+
+Stop the gateway before inspecting or repairing persistent storage. Record the
+previous epoch from the registration sidecar and service logs. Preserve the
+state directory for investigation. Do not remove state files to force startup.
+
+Verify UID and permissions before every reset or recovery start. This release
+stores the sidecar beside the configuration file, and its startup helper can
+treat an unreadable sidecar as absent. Incorrect ownership or permissions are
+therefore an operational fault and must block startup until corrected. A
+follow-up hardening change will move the sidecar inside state_root and make
+sidecar read failures fail closed. Do not relax the ownership or permission
+requirements while that hardening is pending.
+
+4. Confirmed manual reset
+
+Run reset only after an operator confirms that the old state is lost or that
+the probe disk was deliberately replaced. Stop the gateway, use the same
+gateway runtime UID, and keep the configuration directory writable for the
+sidecar update.
+
+For repairable partial loss where prior history still establishes an epoch:
+
+  sudo -u <gateway-user> <gateway-binary> --config <persistent-config-path> \
+    --reset-local-state --confirm-local-state-reset
+
+When all local history and high-water evidence are gone, or when a specific
+new epoch is required, supply a number strictly greater than the prior floor:
+
+  sudo -u <gateway-user> <gateway-binary> --config <persistent-config-path> \
+    --reset-local-state --confirm-local-state-reset --reset-epoch <new-epoch>
+
+The prior floor is the maximum of configured initial_epoch and the sidecar
+last_epoch. The new epoch must also be strictly greater than every observed
+scope epoch. A full-loss replacement must use a strictly higher reset-epoch. A
+later full-loss reset must again exceed the previous actual epoch.
+
+The command validates every configured scope before changing state. A rejected
+call leaves the state directory and registration sidecar unchanged. On success
+it creates new scope epochs, preserves valid audit and outbox progress, backs
+up damaged files using the .corrupt.<unixnano> suffix, repairs missing state,
+updates the sidecar last_epoch, and prints:
+
+  local state reset confirmed: state_root=<path> backups=<n> prior_floor=<n> last_epoch=<n>
+
+Record that output with the maintenance ticket. Verify directory ownership,
+file modes, and mount persistence. Start the gateway normally. Confirm the
+expected epoch and verify that no loss alarm remains.
+
+5. Upgrade and backup checklist
+
+- Stop the service cleanly before replacing the binary.
+- Keep the persistent configuration path, registration sidecar, state_root,
+  and epoch_high_water_root unchanged across the upgrade.
+- Keep the configuration directory, state_root, and epoch_high_water_root on
+  persistent host storage owned by the gateway runtime UID.
+- Back up the configuration and state directories only through an approved
+  internal procedure that preserves modes and ownership.
+- Do not copy a sidecar or older state directory to another host as a recovery
+  shortcut.
+- Treat a restored older state directory as loss until an operator compares
+  epochs and performs the confirmed reset procedure.
+- Do not include configuration, sidecars, or state directories in build
+  artifacts or public releases.
+
+6. Known follow-up
+
+The current release keeps the registration sidecar beside the configuration
+file and does not fail closed when that sidecar cannot be read. A follow-up
+hardening item will move the sidecar under state_root, for example as
+registration.json, and make all sidecar read errors fail closed. Until that
+change is delivered and verified, the UID, writable configuration directory,
+and 0600/0700 permission requirements in this note are mandatory.
