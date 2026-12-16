@@ -42,8 +42,8 @@ class ContractFixture:
             field_registry_version="xbits.field-registry/"
             + self.bundle.registries["field"]["registry_version"],
             field_registry_sha256=self.records["field-registry-v1.json"],
-            risk_bitmap_version="ndpi-risk-v1",
-            model_version="ndpi-model-2026.12",
+            risk_bitmap_version="ndpi-6.0-59bit",
+            model_version="ndpi-6.0-review",
         )
         self.validator = self._load_contract_validator()
         self._overlay_suricata_v07(self.validator)

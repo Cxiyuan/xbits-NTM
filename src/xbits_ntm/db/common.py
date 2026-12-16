@@ -447,13 +447,17 @@ def normalize_redis_error_code(value: Any) -> str | None:
     return None
 
 
+# A fixed, non-identifying prefix (letters and safe separators only, max 8
+# chars) may survive before a terminal mask.  Digits, mixed suffixes and short
+# two-char masks are rejected so a partially recoverable raw key cannot pass
+# as a redaction.
 _REDACTED_KEY_RE = re.compile(
-    r"(?:[A-Za-z0-9_.:/@-]{0,24}(?:\*{2,}|\u2026+)[A-Za-z0-9_.:/@-]{0,8})"
+    r"(?:(?:[A-Za-z][A-Za-z_.:/@-]{0,7})?)(?:\*{3,}|\u2026{1,3})"
 )
 
 
 def is_redacted_key(value: Any) -> bool:
-    """Accept only explicitly masked/placeholder redacted key forms."""
+    """Accept only explicit placeholder or fixed-prefix-plus-terminal-mask forms."""
 
     if not isinstance(value, str):
         return False
@@ -614,9 +618,14 @@ def validate_value(
             health_reasons.append("R_FIELD_ENUM_UNKNOWN")
             return missing_state("not_observed", "R_FIELD_ENUM_UNKNOWN")
         return present_state(value)
-    if name == "mysql.capability_flags" and isinstance(value, int) and not isinstance(value, bool):
-        if value >= 0:
-            return present_state(f"0x{value:x}")
+    if name == "mysql.capability_flags":
+        if isinstance(value, int) and not isinstance(value, bool):
+            if 0 <= value <= 0xFFFFFFFFFFFFFFFF:
+                return present_state(f"0x{value:x}")
+        elif isinstance(value, str):
+            hex_match = re.fullmatch(r"0[xX]([0-9a-fA-F]{1,16})", value)
+            if hex_match is not None:
+                return present_state(f"0x{int(hex_match.group(1), 16):x}")
         health_reasons.append(reason_if_invalid)
         return missing_state("not_observed", reason_if_invalid)
     if not isinstance(value, str) or value == "":
@@ -763,6 +772,9 @@ def _resolve_sql_outcome(
     fields: dict[str, dict[str, Any]],
     values: Mapping[str, Any],
     health: list[str],
+    *,
+    aux_auth_observed: bool = False,
+    aux_auth_success: Any = None,
 ) -> None:
     outcome_name = f"{protocol}.connection_outcome"
     auth_name = f"{protocol}.auth_success"
@@ -770,12 +782,15 @@ def _resolve_sql_outcome(
     auth_present = auth_state is not None and auth_state.get("state") == "present"
     auth_value = auth_state.get("value") if auth_present else None
     auth_malformed = auth_state is not None and not auth_present
+    aux_auth_present = aux_auth_observed and isinstance(aux_auth_success, bool)
+    aux_auth_value = aux_auth_success if aux_auth_present else None
+    aux_auth_malformed = aux_auth_observed and not aux_auth_present
 
     sql_auth_failure = _sql_auth_failure_evidence(protocol, fields)
     has_error = _sql_error_evidence(protocol, fields)
     auth_failed_flag = values.get("auth_failed") is True
 
-    conflict = False
+    conflict = aux_auth_malformed
     if auth_present and auth_value is True and (sql_auth_failure or auth_failed_flag):
         fields[auth_name] = missing_state("not_observed", "R_MALFORMED_RECORD")
         health.append("R_MALFORMED_RECORD")
@@ -783,9 +798,14 @@ def _resolve_sql_outcome(
         auth_value = None
         auth_malformed = True
         conflict = True
+    if aux_auth_present and aux_auth_value is True and (
+        sql_auth_failure or auth_failed_flag
+    ):
+        conflict = True
 
     auth_failure_signal = (
         (auth_present and auth_value is False)
+        or (aux_auth_present and aux_auth_value is False)
         or sql_auth_failure
         or auth_failed_flag
     )
@@ -822,7 +842,12 @@ def _resolve_sql_outcome(
         if conflict or auth_malformed or auth_failure_signal or has_error:
             mark_conflict()
     elif explicit == "auth_failed":
-        if conflict or auth_malformed or (auth_present and auth_value is True):
+        if (
+            conflict
+            or auth_malformed
+            or (auth_present and auth_value is True)
+            or (aux_auth_present and aux_auth_value is True)
+        ):
             mark_conflict()
         else:
             _ensure_sql_auth_success_false(protocol, fields)
@@ -875,6 +900,28 @@ def map_sql_protocol(
             health_reasons=["R_MALFORMED_RECORD"],
             visibility=resolved,
         )
+
+    # mysql has no catalog auth_success field, but an explicit probe-layer
+    # auth_success signal must still drive/validate connection_outcome instead
+    # of being silently dropped and yielding a clean "ok".
+    aux_auth_observed = False
+    aux_auth_success: Any = None
+    if protocol == "mysql":
+        aux_values: list[Any] = []
+        for key in ("auth_success", "mysql.auth_success"):
+            if key in data:
+                aux_values.append(data.pop(key))
+        if aux_values:
+            aux_auth_observed = True
+            first = aux_values[0]
+            if isinstance(first, bool) and all(
+                isinstance(item, bool) and item == first for item in aux_values[1:]
+            ):
+                aux_auth_success = first
+            else:
+                # Invalid or contradictory explicit auth signal fails closed via
+                # the outcome conflict path below.
+                aux_auth_success = None
 
     canonical, raw, refused, dropped = extract_values(protocol, data)
     health: list[str] = []
@@ -950,11 +997,6 @@ def map_sql_protocol(
                 health_reasons=health,
             )
 
-    if protocol == "mysql" and "mysql.capability_flags" in fields:
-        state = fields["mysql.capability_flags"]
-        if state["state"] == "present" and isinstance(state["value"], int) and not isinstance(state["value"], bool):
-            fields["mysql.capability_flags"] = present_state(f"0x{state['value']:x}")
-
     # Raw DB error text is never emitted; PostgreSQL hashes it into the
     # contract field error_message_sha256.
     error_sha_name = f"{protocol}.error_message_sha256"
@@ -965,7 +1007,14 @@ def map_sql_protocol(
 
     # connection_outcome derivation/contradiction validation.
     outcome_name = f"{protocol}.connection_outcome"
-    _resolve_sql_outcome(protocol, fields, data, health)
+    _resolve_sql_outcome(
+        protocol,
+        fields,
+        data,
+        health,
+        aux_auth_observed=aux_auth_observed,
+        aux_auth_success=aux_auth_success,
+    )
 
     if truncated:
         health.append(trunc_reason)

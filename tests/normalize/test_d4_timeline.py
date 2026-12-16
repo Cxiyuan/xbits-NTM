@@ -492,8 +492,6 @@ class D4TimelineTests(unittest.TestCase):
             snapshot_id="stub-mysql-snapshot-1",
         )
         injected_draft = copy.deepcopy(draft)
-        injected_draft["provenance"]["risk_bitmap_version"] = None
-        injected_draft["provenance"]["model_version"] = None
         normalizer = Normalizer(
             self.contract.bundle,
             run_marker=RUN_MARKER,
@@ -506,6 +504,14 @@ class D4TimelineTests(unittest.TestCase):
             snapshot.risk_bitmap_version, event["provenance"]["risk_bitmap_version"]
         )
         self.assertEqual(snapshot.model_version, event["provenance"]["model_version"])
+        for key in ("risk_bitmap_version", "model_version"):
+            with self.subTest(null_provenance=key):
+                nulled = copy.deepcopy(draft)
+                nulled["provenance"][key] = None
+                batch = normalizer.normalize_batch([nulled])
+                self.assertFalse(batch.events)
+                self.assertEqual(1, len(batch.failures))
+                self.assertEqual("E_ENVELOPE_INCOMPLETE", batch.failures[0].code)
         self.assertNotIn("config_sha256", event["provenance"])
         self.assertNotIn("platform_addr", json.dumps(event))
         self.assertNotIn("target_addr", json.dumps(event))
@@ -617,8 +623,6 @@ class D4TimelineTests(unittest.TestCase):
             config_snapshot_provider=lambda: snapshot,
         )
         base_draft = copy.deepcopy(draft)
-        base_draft["provenance"]["risk_bitmap_version"] = None
-        base_draft["provenance"]["model_version"] = None
         event = normalizer.normalize_draft(copy.deepcopy(base_draft))
         self.assertEqual(record.provenance.ndpi_version, event["producer"]["engine_version"])
         self.assertEqual(record.provenance.binary_sha256, event["producer"]["binary_sha256"])
@@ -652,6 +656,8 @@ class D4TimelineTests(unittest.TestCase):
             ("ndpi.exporter.config_sha256", "6" * 64),
             ("ndpi.license.mode", "commercial"),
             ("ndpi.license.sha256", "a" * 64),
+            ("ndpi.risk.bitmap_version", "ndpi-risk-drift"),
+            ("ndpi.risk.model_version", "ndpi-model-drift"),
         )
         for name, value in field_drifts:
             with self.subTest(field=name):
@@ -704,11 +710,116 @@ class D4TimelineTests(unittest.TestCase):
         batch = normalizer.normalize_batch([drift_provenance])
         self.assertFalse(batch.events)
         self.assertEqual("E_AUTHORITY_CONFLICT", batch.failures[0].code)
+        drift_model = copy.deepcopy(base_draft)
+        drift_model["provenance"]["model_version"] = "ndpi-model-drift"
+        batch = normalizer.normalize_batch([drift_model])
+        self.assertFalse(batch.events)
+        self.assertEqual("E_AUTHORITY_CONFLICT", batch.failures[0].code)
+        for key in ("risk_bitmap_version", "model_version"):
+            with self.subTest(null_provenance=key):
+                nulled = copy.deepcopy(base_draft)
+                nulled["provenance"][key] = None
+                batch = normalizer.normalize_batch([nulled])
+                self.assertFalse(batch.events)
+                self.assertEqual(1, len(batch.failures))
+                self.assertEqual("E_ENVELOPE_INCOMPLETE", batch.failures[0].code)
 
         drift_apply = self._snapshot_provenance(record)
         drift_apply["license_mode"] = "commercial"
         with self.assertRaisesRegex(Exception, "E_AUTHORITY_CONFLICT"):
             apply_config_snapshot_to_provenance(drift_apply, snapshot)
+
+    def test_default_path_requires_ndpi_required_fields_and_provenance(self) -> None:
+        record = make_record()
+        draft = build_fact_draft(
+            record,
+            self.contract.binding,
+            run_marker=RUN_MARKER,
+            cid_seed=CID_SEED,
+            liveness_checker=lambda: True,
+        )
+        normalizer = self.normalizer
+        self.assertIsNone(normalizer.config_snapshot_provider)
+        event = normalizer.normalize_draft(copy.deepcopy(draft))
+        normalizer.event_validator.validate(event)
+        required_fields = (
+            "ndpi.engine.version",
+            "ndpi.engine.binary_sha256",
+            "ndpi.config.sha256",
+            "ndpi.exporter.version",
+            "ndpi.exporter.binary_sha256",
+            "ndpi.exporter.config_sha256",
+            "ndpi.license.mode",
+            "ndpi.license.sha256",
+            "ndpi.risk.bitmap_version",
+            "ndpi.risk.model_version",
+        )
+        for name in required_fields:
+            with self.subTest(deleted_field=name):
+                mutated = copy.deepcopy(draft)
+                del mutated["fields"][name]
+                batch = normalizer.normalize_batch([mutated])
+                self.assertFalse(batch.events)
+                self.assertEqual(1, len(batch.failures))
+                self.assertIn(
+                    batch.failures[0].code,
+                    {"E_ENVELOPE_INCOMPLETE", "E_AUTHORITY_CONFLICT"},
+                )
+            with self.subTest(not_observed_field=name):
+                mutated = copy.deepcopy(draft)
+                mutated["fields"][name] = {
+                    "value": None,
+                    "state": "not_observed",
+                    "source": "ndpi",
+                    "derived": False,
+                    "reason_code": "R_ANALYZER_UNAVAILABLE",
+                    "loss_window_pct": None,
+                }
+                batch = normalizer.normalize_batch([mutated])
+                self.assertFalse(batch.events)
+                self.assertEqual(1, len(batch.failures))
+                self.assertIn(
+                    batch.failures[0].code,
+                    {"E_ENVELOPE_INCOMPLETE", "E_AUTHORITY_CONFLICT"},
+                )
+            with self.subTest(empty_present_field=name):
+                mutated = copy.deepcopy(draft)
+                mutated["fields"][name]["value"] = ""
+                batch = normalizer.normalize_batch([mutated])
+                self.assertFalse(batch.events)
+                self.assertEqual(1, len(batch.failures))
+                self.assertIn(
+                    batch.failures[0].code,
+                    {"E_ENVELOPE_INCOMPLETE", "E_AUTHORITY_CONFLICT"},
+                )
+        empty_fields = copy.deepcopy(draft)
+        empty_fields["fields"] = {}
+        batch = normalizer.normalize_batch([empty_fields])
+        self.assertFalse(batch.events)
+        self.assertEqual(1, len(batch.failures))
+        self.assertIn(
+            batch.failures[0].code,
+            {"E_ENVELOPE_INCOMPLETE", "E_AUTHORITY_CONFLICT"},
+        )
+        for key in ("risk_bitmap_version", "model_version"):
+            with self.subTest(null_provenance=key):
+                mutated = copy.deepcopy(draft)
+                mutated["provenance"][key] = None
+                batch = normalizer.normalize_batch([mutated])
+                self.assertFalse(batch.events)
+                self.assertEqual(1, len(batch.failures))
+                self.assertEqual("E_ENVELOPE_INCOMPLETE", batch.failures[0].code)
+        for key, bad in (
+            ("risk_bitmap_version", "WRONG-RISK"),
+            ("model_version", "WRONG-MODEL"),
+        ):
+            with self.subTest(mismatched_provenance=key):
+                mutated = copy.deepcopy(draft)
+                mutated["provenance"][key] = bad
+                batch = normalizer.normalize_batch([mutated])
+                self.assertFalse(batch.events)
+                self.assertEqual(1, len(batch.failures))
+                self.assertEqual("E_AUTHORITY_CONFLICT", batch.failures[0].code)
 
     def test_registry_unified_mapping_states_active_reasons_and_db(self) -> None:
         registry = self.normalizer.registry
@@ -1216,6 +1327,78 @@ class D4TimelineTests(unittest.TestCase):
         validate_record_path("raw//ndpi//flows_k.json")
         with self.assertRaisesRegex(ValueError, "traversal"):
             validate_record_path("raw/../ndpi/flows_k.json")
+
+
+    def test_resolve_bucket_disambiguation_rejects_replay_id_without_fingerprint(self) -> None:
+        vector = vector_by_id(self.vectors, "vec-ndpi-timeline-same-ms-candidate-set")
+        frames = copy.deepcopy(vector["input"]["candidate_frames"])
+        bucket_ms = floor_to_millisecond(parse_utc_ns(frames[0]["capture_ts_utc_ns"]))
+        with self.assertRaisesRegex(ValueError, "frame_fingerprint_sha256"):
+            resolve_bucket_disambiguation(frames, bucket_ms, "flowA", replay_id="replay-1")
+        partial = copy.deepcopy(frames)
+        partial[0]["frame_fingerprint_sha256"] = "a" * 64
+        with self.assertRaisesRegex(ValueError, "frame_fingerprint_sha256"):
+            resolve_bucket_disambiguation(partial, bucket_ms, "flowA", replay_id="replay-1")
+        with self.assertRaisesRegex(ValueError, "replay_id"):
+            resolve_bucket_disambiguation(frames, bucket_ms, "flowA", replay_id="")
+
+    def test_empty_candidate_set_with_present_timestamp_is_rejected(self) -> None:
+        vector = vector_by_id(self.vectors, "vec-ndpi-timeline-same-ms-candidate-set")
+        inp = vector["input"]
+        frames = copy.deepcopy(inp["candidate_frames"])
+        for index, frame in enumerate(frames):
+            frame["frame_fingerprint_sha256"] = f"{index + 1:064x}"
+        record = build_ndpi_timeline_record(
+            first_seen_raw=inp["first_seen_raw"],
+            last_seen_raw=inp["first_seen_raw"],
+            capture_ts_utc_ns=frames[0]["capture_ts_utc_ns"],
+            timestamp_source="SW",
+            tp_status=0x20000000,
+            community_id=CANONICAL_A,
+            canonical_five_tuple=FIVE_TUPLE,
+            event_source_file="raw/ndpi/flows_k.json",
+            candidate_frames=frames,
+            flow_key="flowA",
+            replay_id="replay-1",
+        )
+        self.assertEqual((), validate_timeline_record(record))
+        for keys in (
+            (
+                "candidate_set",
+                "first_candidate",
+                "last_candidate",
+                "candidate_set_unique",
+                "event_ts_state",
+            ),
+            (
+                "last_seen_candidate_set",
+                "last_seen_first_candidate",
+                "last_seen_last_candidate",
+                "last_seen_candidate_set_unique",
+                "last_seen_state",
+            ),
+        ):
+            with self.subTest(candidate_key=keys[0]):
+                mutated = copy.deepcopy(record)
+                self.assertEqual("present", mutated[keys[4]])
+                mutated[keys[0]] = []
+                mutated[keys[1]] = None
+                mutated[keys[2]] = None
+                mutated[keys[3]] = False
+                self.assertIn("CANDIDATE_SET_EMPTY", validate_timeline_record(mutated))
+
+    def test_last_seen_before_capture_is_rejected(self) -> None:
+        record = self._valid_record()
+        self.assertEqual((), validate_timeline_record(record))
+        same_bucket = copy.deepcopy(record)
+        same_bucket["last_seen_ts_utc_ns"] = "2026-12-13T11:00:00.000000000Z"
+        self.assertEqual((), validate_timeline_record(same_bucket))
+        earlier = copy.deepcopy(record)
+        earlier["last_seen_ts_utc_ns"] = "2026-12-13T10:59:59.000000000Z"
+        self.assertIn("K2_LAST_SEEN_BEFORE_CAPTURE", validate_timeline_record(earlier))
+        boundary = copy.deepcopy(record)
+        boundary["last_seen_ts_utc_ns"] = "2026-12-13T10:59:59.000001000Z"
+        self.assertIn("K2_LAST_SEEN_BEFORE_CAPTURE", validate_timeline_record(boundary))
 
 
 if __name__ == "__main__":
