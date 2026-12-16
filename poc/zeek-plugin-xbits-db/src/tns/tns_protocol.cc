@@ -354,7 +354,7 @@ bool ExtractOracleError(const std::uint8_t* data, std::size_t size, OracleError&
         }
         if (!digits || data[pos + 9] != ':') continue;
         const std::size_t msg_len = data[pos - 1];
-        if (msg_len < 9 || pos + msg_len > size) continue;
+        if (msg_len < 9 || pos + msg_len >= size) continue;
         if (data[pos + msg_len] != 0x1d) continue;
         const std::string code(reinterpret_cast<const char*>(data + pos), 9);
         std::size_t text_start = pos + 10;
@@ -365,10 +365,11 @@ bool ExtractOracleError(const std::uint8_t* data, std::size_t size, OracleError&
             out.message_bytes = std::move(msg);
             out.raw_text.assign(reinterpret_cast<const char*>(data + pos), msg_len);
             found = true;
-        } else if (msg != out.message_bytes) {
-            // Identical repeated blocks keep a deterministic error-message hash;
-            // only differing messages make the field ambiguous.
-            out.error_message_conflict = true;
+        } else {
+            // Identical repeated blocks keep deterministic values; differing
+            // codes/messages each fail closed at their own field.
+            if (code != out.code) out.error_code_conflict = true;
+            if (msg != out.message_bytes) out.error_message_conflict = true;
         }
         pos += msg_len; // continue scanning in case of a second error block
     }
@@ -572,27 +573,120 @@ bool ParseOpiBanner(const std::uint8_t* body, std::size_t size, std::string& ban
     return true;
 }
 
-bool SnsHasEncryptionNegotiation(const std::uint8_t* body, std::size_t size) {
-    if (body == nullptr || size < 20) return false;
-    // SNS service parameter records observed on real Oracle 21c wire bytes:
-    //   04 00 05 15 <u16 len?> 00 00 <value ...>
-    // The value starts with a little-endian service type: 0x0001 = none,
-    // 0x000b = native encryption list, 0x0005 = checksum list.
+bool ParseSnsNegotiation(const std::uint8_t* body, std::size_t size,
+                         SnsNegotiationInfo& out) {
+    out = SnsNegotiationInfo{};
+    if (body == nullptr || size < 24) return false;
+    // Real Oracle 21c SNS header: 4-byte zero version, 2-byte big-endian
+    // service count, 2 reserved bytes.  The encryption negotiation exchange
+    // carries four service-parameter records (services == 4).
+    if (body[0] != 0 || body[1] != 0 || body[2] != 0 || body[3] != 0) {
+        return false;
+    }
+    if (body[6] != 0 || body[7] != 0) return false;
+    if (ReadBe16(body + 4) != 4) return false;
     static constexpr std::uint8_t kMagic[4] = {0x04, 0x00, 0x05, 0x15};
-    for (std::size_t i = 0; i + 12 <= size; ++i) {
-        if (body[i] != kMagic[0] || body[i + 1] != kMagic[1] ||
-            body[i + 2] != kMagic[2] || body[i + 3] != kMagic[3]) {
-            continue;
-        }
-        const std::uint8_t* value = body + i + 8;
-        if (i + 10 > size) continue;
-        const std::uint16_t service_type =
-            static_cast<std::uint16_t>(value[0] | (static_cast<std::uint16_t>(value[1]) << 8));
-        if (service_type == 0x000b) {
-            return true;
+    std::vector<std::size_t> magics;
+    for (std::size_t i = 0; i + 8 <= size; ++i) {
+        if (body[i] == kMagic[0] && body[i + 1] == kMagic[1] &&
+            body[i + 2] == kMagic[2] && body[i + 3] == kMagic[3]) {
+            magics.push_back(i);
+            if (magics.size() > 4) return false;
         }
     }
-    return false;
+    if (magics.size() != 4 || magics[0] != 16) return false;
+    for (std::size_t k = 0; k < magics.size(); ++k) {
+        const std::size_t i = magics[k];
+        if (i < 8 || i + 8 > size) return false;
+        if (k == 0) {
+            if (body[i + 4] != 0 || body[i + 5] != 0 ||
+                body[i + 6] != 0 || body[i + 7] != 0) {
+                return false;
+            }
+        } else {
+            if (body[i + 4] != 0x00 || body[i + 5] != 0x10 ||
+                body[i + 6] != 0x00 || body[i + 7] != 0x00) {
+                return false;
+            }
+        }
+        const std::uint8_t* preamble = body + i - 8;
+        if (preamble[4] != 0 || preamble[5] != 0 ||
+            preamble[6] != 0 || preamble[7] != 0) {
+            return false;
+        }
+        if (preamble[1] != 0 || preamble[3] != 0 ||
+            preamble[0] < 1 || preamble[0] > 4 ||
+            preamble[2] < 1 || preamble[2] > 16) {
+            return false;
+        }
+        const std::size_t value_start = i + 8;
+        const std::size_t value_end =
+            (k + 1 < magics.size()) ? (magics[k + 1] - 8) : size;
+        if (value_end <= value_start || value_end > size) return false;
+        const std::size_t value_len = value_end - value_start;
+        if (value_len < 4 || value_len > 4096) return false;
+        const std::uint8_t* value = body + value_start;
+        const std::uint16_t service_type =
+            static_cast<std::uint16_t>(value[0] | (static_cast<std::uint16_t>(value[1]) << 8));
+        switch (service_type) {
+        case 0x0001:
+            // type 0x0001: encryption level/selected algorithm parameter.
+            // Non-zero algorithm byte means real encryption negotiation;
+            // zero means disabled/declined.
+            if (value_len >= 5 && value[2] >= 1 && value[2] <= 8 &&
+                value[3] != 0) {
+                out.has_encryption_params = true;
+            }
+            break;
+        case 0x0002:
+        case 0x0006:
+            if (value_len < 4) return false;
+            break;
+        case 0x0008:
+            if (value_len < 8) return false;
+            break;
+        case 0x000C:
+            if (value_len < 8) return false;
+            break;
+        default:
+            return false;
+        }
+    }
+    out.valid_layout = true;
+    return true;
+}
+
+bool ValidateSnsKeyExchange(const std::uint8_t* body, std::size_t size) {
+    if (body == nullptr || size < 256 || size > 512) return false;
+    // Real 21c services=1 key-exchange SNS body fixed header prefix:
+    //   00000000 0001 0000 0300 0100 0000 0001 0000
+    // followed by the key-exchange public material.
+    if (body[0] != 0 || body[1] != 0 || body[2] != 0 || body[3] != 0) {
+        return false;
+    }
+    if (ReadBe16(body + 4) != 1) return false;
+    if (body[6] != 0 || body[7] != 0) return false;
+    if (body[8] != 0x03 || body[9] != 0x00) return false;
+    if (body[10] != 0x01 || body[11] != 0x00) return false;
+    if (body[12] != 0 || body[13] != 0) return false;
+    if (body[14] != 0 || body[15] != 0x01) return false;
+    if (body[16] != 0 || body[17] != 0) return false;
+    // Reject shape-only constant/zero payloads while accepting real key
+    // exchange material.
+    std::uint8_t first = body[20];
+    bool varied = false;
+    bool nonzero = false;
+    for (std::size_t i = 20; i < size; ++i) {
+        if (body[i] != first) varied = true;
+        if (body[i] != 0) nonzero = true;
+    }
+    return varied && nonzero;
+}
+
+bool SnsHasEncryptionNegotiation(const std::uint8_t* body, std::size_t size) {
+    SnsNegotiationInfo info;
+    return ParseSnsNegotiation(body, size, info) &&
+           info.has_encryption_params;
 }
 
 namespace {
@@ -613,9 +707,6 @@ bool ValidateTlsExtensions(const std::uint8_t* p, std::size_t len) {
 }
 
 bool ValidateTlsClientHello(const std::uint8_t* p, std::size_t len) {
-    // legacy_version(2) + random(32) + session_id_len(1) + session_id
-    // + cipher_suites_len(2) + cipher_suites + compression_len(1)
-    // + compression_methods + optional extensions_len(2) + extensions.
     if (len < 41) return false;
     if (!TlsVersionAllowed(p[0], p[1])) return false;
     std::size_t off = 34;
@@ -650,8 +741,6 @@ bool ValidateTlsClientHello(const std::uint8_t* p, std::size_t len) {
 }
 
 bool ValidateTlsServerHello(const std::uint8_t* p, std::size_t len) {
-    // legacy_version(2) + random(32) + session_id_len(1) + session_id
-    // + cipher_suite(2) + compression_method(1) + optional extensions.
     if (len < 38) return false;
     if (!TlsVersionAllowed(p[0], p[1])) return false;
     std::size_t off = 34;
@@ -661,7 +750,7 @@ bool ValidateTlsServerHello(const std::uint8_t* p, std::size_t len) {
     if (off + 3 > len) return false;
     if (ReadBe16(p + off) == 0) return false;
     off += 2;
-    if (p[off++] != 0) return false; // legacy compression method must be null
+    if (p[off++] != 0) return false;
     if (off < len) {
         if (off + 2 > len) return false;
         const std::size_t ext_len = ReadBe16(p + off);
@@ -673,7 +762,149 @@ bool ValidateTlsServerHello(const std::uint8_t* p, std::size_t len) {
     return off == len;
 }
 
+bool KnownTlsHandshakeType(std::uint8_t type) noexcept {
+    switch (type) {
+    case 0:
+    case 1:
+    case 2:
+    case 4:
+    case 5:
+    case 8:
+    case 11:
+    case 12:
+    case 13:
+    case 14:
+    case 15:
+    case 16:
+    case 20:
+        return true;
+    default:
+        return false;
+    }
+}
+
 } // namespace
+
+void AdvanceTlsRecord(const std::uint8_t* record, std::size_t size,
+                      TlsObservation& state) {
+    if (state.malformed) return;
+    if (record == nullptr || size < 5) {
+        state.incomplete = true;
+        return;
+    }
+    const std::uint8_t rec_type = record[0];
+    if (rec_type < 0x14 || rec_type > 0x17 ||
+        !TlsVersionAllowed(record[1], record[2])) {
+        state.malformed = true;
+        return;
+    }
+    const std::size_t rec_len = ReadBe16(record + 3);
+    if (rec_len > 18432) {
+        state.looks_like_tls = true;
+        state.malformed = true;
+        return;
+    }
+    if (size < 5 + rec_len) {
+        state.looks_like_tls = true;
+        state.incomplete = true;
+        return;
+    }
+    state.looks_like_tls = true;
+    const std::uint8_t* payload = record + 5;
+    if (rec_type == 0x16) { // handshake
+        // Determine whether this record starts with a coherent plaintext
+        // handshake message.  After CCS, a first incoherent handshake record
+        // is the encrypted Finished record in TLS 1.2.
+        std::uint8_t first_type = 0;
+        std::size_t first_len = 0;
+        bool coherent = false;
+        if (rec_len >= 4 && payload[0] <= 20) {
+            first_type = payload[0];
+            first_len = (static_cast<std::size_t>(payload[1]) << 16) |
+                        (static_cast<std::size_t>(payload[2]) << 8) |
+                        payload[3];
+            if (first_len <= rec_len - 4 && KnownTlsHandshakeType(first_type)) {
+                coherent = true;
+            }
+        }
+        if (state.saw_change_cipher_spec && !coherent) {
+            if (rec_len >= 16) {
+                // TLS 1.2 Finished is encrypted under the new cipher state;
+                // its handshake framing is not readable in plaintext.
+                state.saw_finished = true;
+                state.saw_finished_after_ccs = true;
+            } else {
+                state.order_invalid = true;
+            }
+            return;
+        }
+        std::size_t hp = 0;
+        while (hp < rec_len) {
+            if (hp + 4 > rec_len) {
+                state.incomplete = true;
+                break;
+            }
+            const std::uint8_t hs_type = payload[hp];
+            if (!KnownTlsHandshakeType(hs_type)) {
+                state.malformed = true;
+                break;
+            }
+            const std::size_t hs_len =
+                (static_cast<std::size_t>(payload[hp + 1]) << 16) |
+                (static_cast<std::size_t>(payload[hp + 2]) << 8) |
+                payload[hp + 3];
+            if (hp + 4 + hs_len > rec_len) {
+                state.incomplete = true;
+                break;
+            }
+            const std::uint8_t* hs_body = payload + hp + 4;
+            if (hs_type == 1) {
+                if (!ValidateTlsClientHello(hs_body, hs_len)) {
+                    state.malformed = true;
+                    break;
+                }
+                state.saw_client_hello = true;
+            } else if (hs_type == 2) {
+                if (!ValidateTlsServerHello(hs_body, hs_len)) {
+                    state.malformed = true;
+                    break;
+                }
+                state.saw_server_hello = true;
+            } else if (hs_type == 20) {
+                state.saw_finished = true;
+                if (state.saw_change_cipher_spec) {
+                    state.saw_finished_after_ccs = true;
+                } else {
+                    state.order_invalid = true;
+                }
+            }
+            hp += 4 + hs_len;
+        }
+        return;
+    }
+    if (rec_type == 0x14) { // ChangeCipherSpec
+        if (rec_len != 1 || payload[0] != 0x01) {
+            state.malformed = true;
+            return;
+        }
+        if (!(state.saw_client_hello || state.saw_server_hello)) {
+            state.order_invalid = true;
+        }
+        state.saw_change_cipher_spec = true;
+        return;
+    }
+    if (rec_type == 0x17) { // ApplicationData
+        state.saw_application_data = true;
+        if (state.saw_finished_after_ccs) {
+            state.saw_application_data_after_finished = true;
+            state.saw_encrypted_records = true;
+        } else {
+            state.order_invalid = true;
+        }
+        return;
+    }
+    // Alert records (0x15) are not sufficient for any TLS proof state.
+}
 
 TlsObservation InspectTlsBytes(const std::uint8_t* data, std::size_t size) {
     TlsObservation out;
@@ -699,9 +930,7 @@ TlsObservation InspectTlsBytes(const std::uint8_t* data, std::size_t size) {
             out.malformed = true;
             break;
         }
-        const std::uint8_t ver_major = data[off + 1];
-        const std::uint8_t ver_minor = data[off + 2];
-        if (!TlsVersionAllowed(ver_major, ver_minor)) {
+        if (!TlsVersionAllowed(data[off + 1], data[off + 2])) {
             if (!saw_any) return TlsObservation{};
             out.malformed = true;
             break;
@@ -718,47 +947,8 @@ TlsObservation InspectTlsBytes(const std::uint8_t* data, std::size_t size) {
             out.incomplete = true;
             break;
         }
-        const std::uint8_t* payload = data + off + 5;
-        if (rec_type == 0x16) { // handshake
-            std::size_t hp = 0;
-            while (hp < rec_len) {
-                if (hp + 4 > rec_len) {
-                    out.incomplete = true;
-                    break;
-                }
-                const std::uint8_t hs_type = payload[hp];
-                const std::size_t hs_len =
-                    (static_cast<std::size_t>(payload[hp + 1]) << 16) |
-                    (static_cast<std::size_t>(payload[hp + 2]) << 8) |
-                    payload[hp + 3];
-                if (hp + 4 + hs_len > rec_len) {
-                    out.incomplete = true;
-                    break;
-                }
-                const std::uint8_t* hs_body = payload + hp + 4;
-                if (hs_type == 1) {
-                    if (!ValidateTlsClientHello(hs_body, hs_len)) {
-                        out.malformed = true;
-                        break;
-                    }
-                    out.saw_client_hello = true;
-                } else if (hs_type == 2) {
-                    if (!ValidateTlsServerHello(hs_body, hs_len)) {
-                        out.malformed = true;
-                        break;
-                    }
-                    out.saw_server_hello = true;
-                } else if (hs_type == 20) {
-                    out.saw_encrypted_records = true;
-                }
-                hp += 4 + hs_len;
-            }
-            if (out.malformed) break;
-        } else if (rec_type == 0x14) { // ChangeCipherSpec
-            out.saw_encrypted_records = true;
-        } else if (rec_type == 0x17) { // ApplicationData
-            out.saw_encrypted_records = true;
-        }
+        AdvanceTlsRecord(data + off, 5 + rec_len, out);
+        if (out.malformed) break;
         off += 5 + rec_len;
     }
     return out;

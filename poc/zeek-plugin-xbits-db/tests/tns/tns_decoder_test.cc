@@ -103,25 +103,68 @@ Bytes TnsSns(const Bytes& sns_body) {
     return out;
 }
 
-Bytes SnsBody(bool encryption_offer) {
-    Bytes body(32, 0);
-    // Service parameter marker observed in Oracle 21c SNS payloads; value
-    // starts at marker+8 with little-endian service type.
-    body[4] = 0x04; body[5] = 0x00; body[6] = 0x05; body[7] = 0x15;
-    body[8] = 0x00; body[9] = 0x10; body[10] = 0x00; body[11] = 0x00;
-    if (encryption_offer) {
-        body[12] = 0x0b; body[13] = 0x00; body[14] = 0x01; body[15] = 0x11;
-        body[16] = 0x06; body[17] = 0x10; body[18] = 0x0c; body[19] = 0x0f;
+void SnsAppendRecord(Bytes& body, std::uint8_t index, std::uint8_t flag,
+                     bool first, const Bytes& value) {
+    // Preamble observed before each real Oracle 21c SNS service marker.
+    body.push_back(index);
+    body.push_back(0);
+    body.push_back(flag);
+    body.push_back(0);
+    body.insert(body.end(), {0, 0, 0, 0});
+    body.insert(body.end(), {0x04, 0x00, 0x05, 0x15});
+    if (first) {
+        body.insert(body.end(), {0, 0, 0, 0});
     } else {
-        body[12] = 0x01; body[13] = 0x00; body[14] = 0x01; body[15] = 0x00;
+        body.insert(body.end(), {0x00, 0x10, 0x00, 0x00});
     }
+    body.insert(body.end(), value.begin(), value.end());
+}
+
+Bytes SnsBody(bool encryption_offer) {
+    Bytes body{0, 0, 0, 0, 0x00, 0x04, 0x00, 0x00};
+    SnsAppendRecord(body, 4, 3, true,
+                    Bytes{0x08, 0x00, 0x01, 0x00, 0x00, 0x01, 0x24, 0xd9,
+                          0x99, 0x5b, 0x64, 0x00, 0x12, 0x00, 0x01});
+    SnsAppendRecord(body, 1, 3, false,
+                    Bytes{0x02, 0x00, 0x03, 0xe0, 0xe1, 0x00, 0x02, 0x00,
+                          0x06, 0xfc, 0xff, 0x00});
+    if (encryption_offer) {
+        // type 0x0001 with selected non-zero algorithm (AES256 id 0x11).
+        SnsAppendRecord(body, 2, 2, false,
+                        Bytes{0x01, 0x00, 0x01, 0x11, 0x00});
+    } else {
+        // type 0x000c encryption list without active selection.
+        SnsAppendRecord(body, 2, 2, false,
+                        Bytes{0x0c, 0x00, 0x01, 0x00, 0x11, 0x06, 0x10,
+                              0x0c, 0x0f, 0x0a, 0x0b, 0x08, 0x02, 0x01,
+                              0x03, 0x00});
+    }
+    SnsAppendRecord(body, 3, 2, false,
+                    Bytes{0x06, 0x00, 0x01, 0x00, 0x03, 0x01, 0x04, 0x05,
+                          0x06});
+    return body;
+}
+
+Bytes SnsFakeShapeBody() {
+    // Services=4 + magic marker + padding only: no valid encryption params.
+    Bytes body(208, 0);
+    body[5] = 0x04;
+    body[16] = 0x04; body[17] = 0x00; body[18] = 0x05; body[19] = 0x15;
+    body[20] = 0x00; body[21] = 0x10; body[22] = 0x00; body[23] = 0x00;
+    body[24] = 0x01; body[25] = 0x00; body[26] = 0x01; body[27] = 0x11;
     return body;
 }
 
 Bytes SnsKeyExchangeBody() {
-    Bytes body(281, 0x5a);
-    body[0] = 0; body[1] = 0; body[2] = 0; body[3] = 0;
-    body[4] = 0x00; body[5] = 0x01; // real 21c NNE key-exchange services=1 shape
+    // Real Oracle 21c services=1 key-exchange SNS body shape (275 bytes).
+    Bytes body(275, 0);
+    const std::uint8_t header[20] = {
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x03, 0x00,
+        0x01, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x01, 0x67};
+    std::copy(std::begin(header), std::end(header), body.begin());
+    for (std::size_t i = 20; i < body.size(); ++i) {
+        body[i] = static_cast<std::uint8_t>((i * 37u + 11u) & 0xffu);
+    }
     return body;
 }
 
@@ -300,6 +343,27 @@ Bytes TlsShortClientHello() {
 
 Bytes TlsAppData() {
     return TlsRecord(0x17, Bytes{0x11, 0x22, 0x33, 0x44});
+}
+
+Bytes TlsChangeCipherSpec() {
+    return TlsRecord(0x14, Bytes{0x01});
+}
+
+Bytes TlsFinished() {
+    Bytes verify_data(12, 0);
+    return TlsRecord(0x16, TlsHandshake(20, verify_data));
+}
+
+std::vector<std::pair<Direction, Bytes>> TlsFullHandshakeSteps() {
+    return {
+        {Direction::kClientToServer, TlsClientHello()},
+        {Direction::kServerToClient, TlsServerHello()},
+        {Direction::kClientToServer, TlsChangeCipherSpec()},
+        {Direction::kClientToServer, TlsFinished()},
+        {Direction::kServerToClient, TlsChangeCipherSpec()},
+        {Direction::kServerToClient, TlsFinished()},
+        {Direction::kServerToClient, TlsAppData()},
+    };
 }
 
 std::vector<Observation> RunChunks(
@@ -810,15 +874,7 @@ void TestNativeEncryptionAndTlsBlindness() {
     }
     // TCPS/TLS full handshake + app data.
     {
-        const auto obs = RunChunks(
-            {{Direction::kClientToServer, TlsClientHello()},
-             {Direction::kServerToClient,
-              [&] {
-                  Bytes b = TlsServerHello();
-                  const Bytes app = TlsAppData();
-                  b.insert(b.end(), app.begin(), app.end());
-                  return b;
-              }()}});
+        const auto obs = RunChunks(TlsFullHandshakeSteps());
         CheckObservationValidity(obs, "tcps_tls");
         Check(FindAll(obs, RecordKind::kStatement).empty(),
               "TLS flow must not fabricate statements");
@@ -1278,15 +1334,7 @@ void TestOracleV034Whitelist() {
     }
     // TCPS: only tls_negotiated=true + connection_outcome=encrypted present.
     {
-        const auto obs = RunChunks(
-            {{Direction::kClientToServer, TlsClientHello()},
-             {Direction::kServerToClient,
-              [&] {
-                  Bytes b = TlsServerHello();
-                  const Bytes app = TlsAppData();
-                  b.insert(b.end(), app.begin(), app.end());
-                  return b;
-              }()}});
+        const auto obs = RunChunks(TlsFullHandshakeSteps());
         CheckObservationValidity(obs, "v034_tcps");
         const auto* session = FindObs(obs, RecordKind::kSession);
         Check(session != nullptr, "v034 tcps session missing");
@@ -1599,6 +1647,11 @@ void TestOperationalReviewBlockers() {
         const auto same_stmts = FindAll(obs_same, RecordKind::kStatement);
         Check(same_stmts.size() == 1, "multi error identical statement missing");
         if (!same_stmts.empty()) {
+            Check(CellIs(*same_stmts[0], "oracle.error_code",
+                         FieldState::kPresent) &&
+                      CellString(*same_stmts[0], "oracle.error_code") ==
+                          "ORA-00942",
+                  "identical repeated same code stays present");
             Check(CellIs(*same_stmts[0], "oracle.error_message_sha256",
                          FieldState::kPresent),
                   "identical repeated error must keep present hash");
@@ -1646,6 +1699,11 @@ void TestOperationalReviewBlockers() {
         const auto* same_session = FindObs(obs_same, RecordKind::kSession);
         Check(same_session != nullptr, "session multi error identical missing");
         if (same_session != nullptr) {
+            Check(CellIs(*same_session, "oracle.error_code",
+                         FieldState::kPresent) &&
+                      CellString(*same_session, "oracle.error_code") ==
+                          "ORA-01017",
+                  "session identical repeated code stays present");
             Check(CellIs(*same_session, "oracle.error_message_sha256",
                          FieldState::kPresent),
                   "session identical repeated error keeps present hash");
@@ -1753,6 +1811,308 @@ void TestOperationalReviewBlockers() {
     }
 }
 
+void TestQaReviewRound2Blockers() {
+    // 1) ExtractOracleError must not read one byte past the buffer when
+    // pos + msg_len == size (terminator byte absent at the boundary).
+    {
+        Bytes boundary(32, 0);
+        boundary[9] = 22; // msg_len; pos=10 => pos+msg_len==size
+        const char* code = "ORA-00001";
+        std::copy(code, code + 9, boundary.begin() + 10);
+        boundary[19] = ':';
+        OracleError err;
+        Check(!ExtractOracleError(boundary.data(), boundary.size(), err),
+              "0-byte ORA terminator boundary must be rejected without OOB");
+    }
+    // 2) Multiple error blocks: same code is idempotent; differing codes fail
+    // closed for oracle.error_code (independently of error_message_sha256).
+    {
+        OracleError same;
+        Bytes body = MultiErrorBody({"ORA-00001: duplicate key",
+                                     "ORA-00001: duplicate key"});
+        Check(ExtractOracleError(body.data(), body.size(), same),
+              "same-code same-message blocks extract");
+        Check(!same.error_code_conflict && !same.error_message_conflict,
+              "same-code same-message blocks are idempotent");
+
+        OracleError diff_code;
+        body = MultiErrorBody({"ORA-00001: duplicate key",
+                               "ORA-00942: duplicate key"});
+        Check(ExtractOracleError(body.data(), body.size(), diff_code),
+              "diff-code same-message blocks extract first error for comparison");
+        Check(diff_code.error_code_conflict && !diff_code.error_message_conflict,
+              "diff-code same-message must set only error_code conflict");
+
+        OracleError same_code_diff_msg;
+        body = MultiErrorBody({"ORA-00001: first text",
+                               "ORA-00001: second text"});
+        Check(ExtractOracleError(body.data(), body.size(), same_code_diff_msg),
+              "same-code diff-message blocks extract");
+        Check(!same_code_diff_msg.error_code_conflict &&
+                  same_code_diff_msg.error_message_conflict,
+              "same-code diff-message must set only message conflict");
+
+        // Statement path: differing codes with identical message.
+        std::vector<std::pair<Direction, Bytes>> steps;
+        steps.push_back({Direction::kClientToServer,
+                         TnsData(0x03, ExecuteBody(
+                                           6, 0x61,
+                                           "SELECT * FROM app.missing_table"))});
+        steps.push_back({Direction::kServerToClient,
+                         TnsData(0x04, ErrorReturnBody(
+                                           "ORA-00001", "duplicate key\n"))});
+        steps.push_back({Direction::kServerToClient,
+                         TnsData(0x04, ErrorReturnBody(
+                                           "ORA-00942", "duplicate key\n"))});
+        const auto obs = RunChunks(steps);
+        CheckObservationValidity(obs, "statement_diff_code_same_msg");
+        const auto stmts = FindAll(obs, RecordKind::kStatement);
+        Check(stmts.size() == 1, "diff-code same-msg statement missing");
+        if (!stmts.empty()) {
+            Check(CellIs(*stmts[0], "oracle.error_code", FieldState::kNotObserved,
+                         ReasonCode::kFieldDecodeUnsupported),
+                  "diff-code statement error_code decode_unsupported");
+            Check(CellIs(*stmts[0], "oracle.error_message_sha256",
+                         FieldState::kPresent),
+                  "diff-code same-msg keeps deterministic error hash");
+            Check(std::find(stmts[0]->record_reason_codes.begin(),
+                            stmts[0]->record_reason_codes.end(),
+                            ReasonCode::kFieldDecodeUnsupported) !=
+                      stmts[0]->record_reason_codes.end(),
+                  "diff-code statement records decode_unsupported reason");
+        }
+
+        // Statement path: same code repeated with different message.
+        std::vector<std::pair<Direction, Bytes>> steps_msg_diff;
+        steps_msg_diff.push_back({Direction::kClientToServer,
+                                  TnsData(0x03, ExecuteBody(
+                                                   6, 0x61,
+                                                   "SELECT * FROM app.missing_table"))});
+        steps_msg_diff.push_back({Direction::kServerToClient,
+                                  TnsData(0x04, ErrorReturnBody(
+                                                    "ORA-00001", "first text\n"))});
+        steps_msg_diff.push_back({Direction::kServerToClient,
+                                  TnsData(0x04, ErrorReturnBody(
+                                                    "ORA-00001", "second text\n"))});
+        const auto obs_msg_diff = RunChunks(steps_msg_diff);
+        CheckObservationValidity(obs_msg_diff, "statement_same_code_diff_msg");
+        const auto stmts_msg_diff = FindAll(obs_msg_diff, RecordKind::kStatement);
+        Check(stmts_msg_diff.size() == 1,
+              "same-code diff-msg statement missing");
+        if (!stmts_msg_diff.empty()) {
+            Check(CellIs(*stmts_msg_diff[0], "oracle.error_code",
+                         FieldState::kPresent) &&
+                      CellString(*stmts_msg_diff[0], "oracle.error_code") ==
+                          "ORA-00001",
+                  "same-code repeated keeps present error_code");
+            Check(CellIs(*stmts_msg_diff[0], "oracle.error_message_sha256",
+                         FieldState::kNotObserved,
+                         ReasonCode::kFieldDecodeUnsupported),
+                  "same-code diff-msg hash decode_unsupported");
+        }
+
+        // Session auth path: differing codes with identical message.
+        const auto auth_steps = [] {
+            return RunChunks(
+                {{Direction::kServerToClient,
+                  TnsData(0x04, ErrorReturnBody("ORA-01017", "same text\n"))},
+                 {Direction::kServerToClient,
+                  TnsData(0x04, ErrorReturnBody("ORA-00001", "same text\n"))}});
+        }();
+        CheckObservationValidity(auth_steps, "session_auth_diff_code_same_msg");
+        const auto* auth_session = FindObs(auth_steps, RecordKind::kSession);
+        Check(auth_session != nullptr, "session auth diff code missing");
+        if (auth_session != nullptr) {
+            Check(CellIs(*auth_session, "oracle.error_code",
+                         FieldState::kNotObserved,
+                         ReasonCode::kFieldDecodeUnsupported),
+                  "session auth diff-code error_code decode_unsupported");
+            Check(CellIs(*auth_session, "oracle.error_message_sha256",
+                         FieldState::kPresent),
+                  "session auth diff-code same-msg hash present");
+            Check(std::find(auth_session->record_reason_codes.begin(),
+                            auth_session->record_reason_codes.end(),
+                            ReasonCode::kFieldDecodeUnsupported) !=
+                      auth_session->record_reason_codes.end(),
+                  "session auth diff-code records decode_unsupported reason");
+        }
+
+        // Session protocol path: auth server confirmation + two differing codes.
+        std::vector<std::pair<Direction, Bytes>> proto_steps;
+        proto_steps.push_back(
+            {Direction::kServerToClient,
+             TnsData(0x08, ServerOpiBody({{"AUTH_DBNAME", "XEPDB1"}}))});
+        proto_steps.push_back(
+            {Direction::kServerToClient,
+             TnsData(0x04, ErrorReturnBody("ORA-00001", "same text\n"))});
+        proto_steps.push_back(
+            {Direction::kServerToClient,
+             TnsData(0x04, ErrorReturnBody("ORA-00942", "same text\n"))});
+        const auto proto_obs = RunChunks(proto_steps);
+        CheckObservationValidity(proto_obs, "session_protocol_diff_code");
+        const auto* proto_session = FindObs(proto_obs, RecordKind::kSession);
+        Check(proto_session != nullptr, "session protocol diff-code missing");
+        if (proto_session != nullptr) {
+            Check(CellIs(*proto_session, "oracle.error_code",
+                         FieldState::kNotObserved,
+                         ReasonCode::kFieldDecodeUnsupported),
+                  "session protocol diff-code error_code decode_unsupported");
+            Check(CellIs(*proto_session, "oracle.error_phase", FieldState::kPresent) &&
+                      CellString(*proto_session, "oracle.error_phase") == "protocol",
+                  "session protocol diff-code keeps phase");
+            Check(CellIs(*proto_session, "oracle.error_message_sha256",
+                         FieldState::kPresent),
+                  "session protocol diff-code same-msg hash present");
+        }
+    }
+    // 3) TLS proof: CH+SH+AppData without CCS/Finished must stay incomplete,
+    // never tls_negotiated=true/encrypted; one-sided Finished also insufficient.
+    {
+        std::vector<std::pair<Direction, Bytes>> appdata_only;
+        appdata_only.push_back({Direction::kClientToServer, TlsClientHello()});
+        appdata_only.push_back({Direction::kServerToClient, TlsServerHello()});
+        appdata_only.push_back({Direction::kServerToClient, TlsAppData()});
+        const auto obs = RunChunks(appdata_only);
+        CheckObservationValidity(obs, "tls_hello_appdata_no_finished");
+        const auto* session = FindObs(obs, RecordKind::kSession);
+        Check(session != nullptr, "tls no-finished session missing");
+        if (session != nullptr) {
+            Check(session->visibility == Visibility::kTruncated,
+                  "TLS AppData without Finished visibility truncated");
+            Check(CellIs(*session, "oracle.connection_outcome",
+                         FieldState::kPresent) &&
+                      CellString(*session, "oracle.connection_outcome") ==
+                          "incomplete",
+                  "TLS AppData without Finished outcome incomplete");
+            Check(!(CellIs(*session, "oracle.tls_negotiated", FieldState::kPresent) &&
+                    CellString(*session, "oracle.tls_negotiated") == "true"),
+                  "TLS AppData without Finished must not prove tls_negotiated");
+        }
+
+        std::vector<std::pair<Direction, Bytes>> one_sided;
+        one_sided.push_back({Direction::kClientToServer, TlsClientHello()});
+        one_sided.push_back({Direction::kServerToClient, TlsServerHello()});
+        one_sided.push_back({Direction::kClientToServer, TlsChangeCipherSpec()});
+        one_sided.push_back({Direction::kClientToServer, TlsFinished()});
+        one_sided.push_back({Direction::kServerToClient, TlsAppData()});
+        const auto obs_one = RunChunks(one_sided);
+        CheckObservationValidity(obs_one, "tls_one_sided_finished");
+        const auto* one_session = FindObs(obs_one, RecordKind::kSession);
+        Check(one_session != nullptr, "TLS one-sided session missing");
+        if (one_session != nullptr) {
+            Check(one_session->visibility == Visibility::kTruncated,
+                  "TLS one-sided Finished visibility truncated");
+            Check(CellIs(*one_session, "oracle.connection_outcome",
+                         FieldState::kPresent) &&
+                      CellString(*one_session, "oracle.connection_outcome") ==
+                          "incomplete",
+                  "TLS one-sided Finished outcome incomplete");
+            Check(!(CellIs(*one_session, "oracle.tls_negotiated",
+                           FieldState::kPresent) &&
+                    CellString(*one_session, "oracle.tls_negotiated") == "true"),
+                  "TLS one-sided Finished must not prove tls_negotiated");
+        }
+
+        // Finished before CCS is not an ordered CCS+Finished proof.
+        std::vector<std::pair<Direction, Bytes>> wrong_order;
+        wrong_order.push_back({Direction::kClientToServer, TlsClientHello()});
+        wrong_order.push_back({Direction::kServerToClient, TlsServerHello()});
+        wrong_order.push_back({Direction::kClientToServer, TlsFinished()});
+        wrong_order.push_back({Direction::kClientToServer, TlsChangeCipherSpec()});
+        wrong_order.push_back({Direction::kServerToClient, TlsFinished()});
+        wrong_order.push_back({Direction::kServerToClient, TlsChangeCipherSpec()});
+        wrong_order.push_back({Direction::kServerToClient, TlsAppData()});
+        const auto obs_order = RunChunks(wrong_order);
+        CheckObservationValidity(obs_order, "tls_finished_before_ccs");
+        const auto* order_session = FindObs(obs_order, RecordKind::kSession);
+        Check(order_session != nullptr, "TLS wrong-order session missing");
+        if (order_session != nullptr) {
+            Check(order_session->visibility == Visibility::kTruncated,
+                  "TLS Finished-before-CCS visibility truncated");
+            Check(CellIs(*order_session, "oracle.connection_outcome",
+                         FieldState::kPresent) &&
+                      CellString(*order_session, "oracle.connection_outcome") ==
+                          "incomplete",
+                  "TLS Finished-before-CCS outcome incomplete");
+        }
+    }
+    // 4) SNS strict real shape validation: shape-only fake bodies/key exchange
+    // must fail closed even with unknown DATA 0xa5.
+    {
+        SnsNegotiationInfo info;
+        Bytes offer = SnsBody(true);
+        Check(ParseSnsNegotiation(offer.data(), offer.size(), info) &&
+                  info.valid_layout && info.has_encryption_params,
+              "real-shape SNS encryption offer must parse");
+        Bytes clear = SnsBody(false);
+        Check(ParseSnsNegotiation(clear.data(), clear.size(), info) &&
+                  info.valid_layout && !info.has_encryption_params,
+              "real-shape SNS non-encryption offer must have no encryption params");
+        Bytes fake_shape = SnsFakeShapeBody();
+        Check(!ParseSnsNegotiation(fake_shape.data(), fake_shape.size(), info),
+              "shape-only SNS fake body must fail layout parse");
+        Bytes real_kx = SnsKeyExchangeBody();
+        Check(ValidateSnsKeyExchange(real_kx.data(), real_kx.size()),
+              "real-shape SNS key exchange must validate");
+        Bytes old_const_kx(281, 0x5a);
+        old_const_kx[0] = 0; old_const_kx[1] = 0; old_const_kx[2] = 0;
+        old_const_kx[3] = 0; old_const_kx[4] = 0; old_const_kx[5] = 1;
+        Check(!ValidateSnsKeyExchange(old_const_kx.data(), old_const_kx.size()),
+              "constant fake SNS key exchange must fail validation");
+
+        std::vector<std::pair<Direction, Bytes>> spoof_steps;
+        spoof_steps.push_back(
+            {Direction::kClientToServer, TnsSns(SnsFakeShapeBody())});
+        spoof_steps.push_back(
+            {Direction::kServerToClient, TnsSns(SnsFakeShapeBody())});
+        spoof_steps.push_back(
+            {Direction::kClientToServer, TnsSns(SnsKeyExchangeBody())});
+        spoof_steps.push_back(
+            {Direction::kServerToClient,
+             TnsData(0xa5, Bytes{0x13, 0x37, 0x42})});
+        const auto obs = RunChunks(spoof_steps);
+        CheckObservationValidity(obs, "sns_spoof_shape_only");
+        const auto* session = FindObs(obs, RecordKind::kSession);
+        Check(session != nullptr, "SNS spoof session missing");
+        if (session != nullptr) {
+            Check(session->visibility != Visibility::kEncrypted,
+                  "SNS shape-only spoof must not be encrypted");
+            Check(!CellIs(*session, "oracle.native_encryption",
+                          FieldState::kPresent),
+                  "SNS shape-only spoof must not set native_encryption");
+            Check(CellIs(*session, "oracle.connection_outcome",
+                         FieldState::kPresent) &&
+                      CellString(*session, "oracle.connection_outcome") ==
+                          "incomplete",
+                  "SNS shape-only spoof outcome incomplete");
+        }
+
+        // Valid negotiation shapes plus old constant fake key exchange still
+        // fail closed; the key-exchange structure is independently validated.
+        std::vector<std::pair<Direction, Bytes>> spoof_kx_steps;
+        spoof_kx_steps.push_back(
+            {Direction::kClientToServer, TnsSns(SnsBody(true))});
+        spoof_kx_steps.push_back(
+            {Direction::kServerToClient, TnsSns(SnsBody(true))});
+        spoof_kx_steps.push_back(
+            {Direction::kClientToServer, TnsSns(old_const_kx)});
+        spoof_kx_steps.push_back(
+            {Direction::kServerToClient,
+             TnsData(0xa5, Bytes{0x13, 0x37, 0x42})});
+        const auto obs_kx = RunChunks(spoof_kx_steps);
+        CheckObservationValidity(obs_kx, "sns_spoof_const_key_exchange");
+        const auto* kx_session = FindObs(obs_kx, RecordKind::kSession);
+        Check(kx_session != nullptr, "SNS spoof KX session missing");
+        if (kx_session != nullptr) {
+            Check(kx_session->visibility != Visibility::kEncrypted,
+                  "SNS constant fake key exchange must not be encrypted");
+            Check(!CellIs(*kx_session, "oracle.native_encryption",
+                          FieldState::kPresent),
+                  "SNS constant fake key exchange must not set native true");
+        }
+    }
+}
+
 void TestBlindRuntimeGate() {
     const std::string descriptor =
         "(DESCRIPTION=(CONNECT_DATA=(SERVICE_NAME=XEPDB1)(SID=ORCL))"
@@ -1804,6 +2164,7 @@ int main() {
     TestOracleV034Whitelist();
     TestCaptureLossAndHighLengthMalformed();
     TestOperationalReviewBlockers();
+    TestQaReviewRound2Blockers();
     TestBlindRuntimeGate();
     if (g_failures != 0) {
         std::cerr << g_failures << " check(s) failed\n";

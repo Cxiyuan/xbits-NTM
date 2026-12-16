@@ -95,7 +95,9 @@ struct OracleError {
     std::string raw_text;             // transient only; never stored in Observation
     // Multiple valid error blocks are accepted when their message bytes agree
     // (deterministic hash); differing messages fail closed at field level.
+    // Differing ORA codes likewise fail closed for oracle.error_code.
     bool error_message_conflict = false;
+    bool error_code_conflict = false;
 };
 
 struct OpiParamView {
@@ -168,10 +170,22 @@ bool ParseTtcExecuteMessage(const std::uint8_t* body, std::size_t size,
 // matches the Oracle 21c banner response.
 bool ParseOpiBanner(const std::uint8_t* body, std::size_t size, std::string& banner);
 
-// SNS (Secure Network Services) encryption negotiation detector.
-// Looks for the SNS service parameter record structure carrying encryption
-// (0x000b) or checksum (0x0005) algorithm offer records; returns true only
-// when real negotiation wire bytes are present, never from version/port.
+// SNS (Secure Network Services) encryption negotiation parser.
+// Validates the real Oracle 21c SNS service-parameter record layout and
+// reports whether the encryption parameter (service type 0x0001 with a
+// selected non-zero algorithm) is present.  Shape-only payloads fail closed.
+struct SnsNegotiationInfo {
+    bool valid_layout = false;
+    bool has_encryption_params = false;
+};
+
+bool ParseSnsNegotiation(const std::uint8_t* sns_body, std::size_t size,
+                         SnsNegotiationInfo& out);
+
+// Validates the real Oracle 21c services=1 SNS key-exchange body shape.
+bool ValidateSnsKeyExchange(const std::uint8_t* sns_body, std::size_t size);
+
+// Backward-compatible convenience wrapper around ParseSnsNegotiation.
 bool SnsHasEncryptionNegotiation(const std::uint8_t* sns_body, std::size_t size);
 
 // Lightweight TLS record/handshake classifier for TCPS/TCPS-only flows.
@@ -182,7 +196,19 @@ struct TlsObservation {
     bool saw_encrypted_records = false;
     bool malformed = false;
     bool incomplete = false;
+    bool saw_change_cipher_spec = false;
+    bool saw_finished = false;
+    bool saw_finished_after_ccs = false;
+    bool saw_application_data = false;
+    bool saw_application_data_after_finished = false;
+    bool order_invalid = false;
 };
+
+// Processes one complete TLS record (5-byte header + declared payload) into an
+// incremental per-direction state machine.  Records must be supplied in wire
+// order.
+void AdvanceTlsRecord(const std::uint8_t* record, std::size_t size,
+                      TlsObservation& state);
 
 TlsObservation InspectTlsBytes(const std::uint8_t* data, std::size_t size);
 

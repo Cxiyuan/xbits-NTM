@@ -134,7 +134,8 @@ struct StatementState {
     std::uint64_t next_resultset_index = 1;
     bool has_result_set = false;
     bool has_error = false;
-    bool multi_error = false;
+    bool error_code_conflict = false;
+    bool error_message_conflict = false;
     std::string error_code;
     std::string error_phase;
     bool has_error_message = false;
@@ -172,6 +173,7 @@ struct TnsDecoder::Impl {
     static constexpr std::size_t kTlsBufferCap = 65536;
     std::array<std::vector<std::uint8_t>, 2> tls_buf;
     std::array<TlsObservation, 2> tls_state;
+    bool tls_order_invalid = false;
     bool tls_evaluated = false;
 
     bool malformed = false;
@@ -232,6 +234,7 @@ struct TnsDecoder::Impl {
     bool has_session_error = false;
     std::string session_error_phase;
     bool has_session_error_message = false;
+    bool session_error_code_conflict = false;
     bool session_error_message_conflict = false;
     std::vector<std::uint8_t> session_error_message_bytes;
     bool redirect_incomplete = false;
@@ -294,39 +297,11 @@ struct TnsDecoder::Impl {
     }
 
     bool SnsNegotiationComplete() const {
-        // Bidirectional negotiation success (client offer + server positive
-        // acceptance) followed by a verified key-exchange transition in the
-        // client direction.  A bare services=1/body>200 packet or an unknown
-        // DATA payload alone is never sufficient.
+        // Bidirectional negotiation success with parsed real encryption
+        // parameters (client offer + server positive acceptance) followed by
+        // a validated key-exchange transition in the client direction.
         return sns_client_offer && sns_server_accept &&
                sns_client_key_exchange;
-    }
-
-    static bool SnsHasMagic(const std::uint8_t* body, std::size_t size) {
-        if (body == nullptr || size < 12) return false;
-        for (std::size_t i = 0; i + 12 <= size; ++i) {
-            if (body[i] == 0x04 && body[i + 1] == 0x00 &&
-                body[i + 2] == 0x05 && body[i + 3] == 0x15) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    static bool SnsHasMagicServiceType(const std::uint8_t* body,
-                                       std::size_t size,
-                                       std::uint16_t wanted) {
-        if (body == nullptr || size < 12) return false;
-        for (std::size_t i = 0; i + 10 <= size; ++i) {
-            if (body[i] != 0x04 || body[i + 1] != 0x00 ||
-                body[i + 2] != 0x05 || body[i + 3] != 0x15) {
-                continue;
-            }
-            const std::uint16_t service_type = static_cast<std::uint16_t>(
-                body[i + 8] | (static_cast<std::uint16_t>(body[i + 9]) << 8));
-            if (service_type == wanted) return true;
-        }
-        return false;
     }
 
     void NoteCommandCode(std::uint8_t code) {
@@ -477,9 +452,13 @@ struct TnsDecoder::Impl {
                               std::uint64_t ts) {
         auto& st = statements[idx];
         if (st.has_error) {
+            if (err.error_code_conflict ||
+                (!st.error_code.empty() && err.code != st.error_code)) {
+                st.error_code_conflict = true;
+            }
             if (err.error_message_conflict ||
                 err.message_bytes != st.error_message_bytes) {
-                st.multi_error = true;
+                st.error_message_conflict = true;
             }
             return;
         }
@@ -487,23 +466,40 @@ struct TnsDecoder::Impl {
         st.error_code = err.code;
         st.error_phase = "statement";
         st.has_error_message = true;
-        st.multi_error = err.error_message_conflict;
+        st.error_code_conflict = err.error_code_conflict;
+        st.error_message_conflict = err.error_message_conflict;
         st.error_message_bytes = err.message_bytes;
         saw_statement_error = true;
         (void)ts;
         ResolvePending(idx);
     }
 
+    void AttachSessionError(const OracleError& err, const std::string& phase) {
+        if (!has_session_error) {
+            has_session_error = true;
+            session_error_code = err.code;
+            session_error_phase = phase;
+            has_session_error_message = true;
+            session_error_code_conflict = err.error_code_conflict;
+            session_error_message_conflict = err.error_message_conflict;
+            session_error_message_bytes = err.message_bytes;
+            return;
+        }
+        if (err.error_code_conflict ||
+            (!session_error_code.empty() && err.code != session_error_code)) {
+            session_error_code_conflict = true;
+        }
+        if (err.error_message_conflict ||
+            err.message_bytes != session_error_message_bytes) {
+            session_error_message_conflict = true;
+        }
+    }
+
     void AttachAuthError(const OracleError& err) {
         auth_observed = true;
         auth_failed = true;
         auth_success = false;
-        has_session_error = true;
-        session_error_code = err.code;
-        session_error_phase = "auth";
-        has_session_error_message = true;
-        session_error_message_conflict = err.error_message_conflict;
-        session_error_message_bytes = err.message_bytes;
+        AttachSessionError(err, "auth");
     }
 
     void AddResultSet(std::size_t idx, std::uint64_t ts,
@@ -768,12 +764,7 @@ struct TnsDecoder::Impl {
         if (idx.has_value() && *idx < statements.size()) {
             AttachStatementError(*idx, err, ts);
         } else {
-            has_session_error = true;
-            session_error_code = err.code;
-            session_error_phase = "protocol";
-            has_session_error_message = true;
-            session_error_message_conflict = err.error_message_conflict;
-            session_error_message_bytes = err.message_bytes;
+            AttachSessionError(err, "protocol");
         }
         last_request_was_fetch = false;
     }
@@ -788,41 +779,24 @@ struct TnsDecoder::Impl {
             sns_flow_seen = true;
             const std::uint8_t* sns_body = payload + 8;
             const std::size_t sns_body_size = payload_size >= 8 ? payload_size - 8 : 0;
-            const bool has_encryption_params =
-                SnsHasEncryptionNegotiation(sns_body, sns_body_size);
-            const bool real_sns_layout =
-                sns_body_size >= 12 && sns_body[0] == 0 && sns_body[1] == 0 &&
-                sns_body[2] == 0 && sns_body[3] == 0;
-            const std::uint16_t services =
-                sns_body_size >= 6 ? ReadBe16(sns_body + 4) : 0;
+            SnsNegotiationInfo neg;
+            const bool negotiation_valid =
+                ParseSnsNegotiation(sns_body, sns_body_size, neg);
             if (from_client) {
-                if (has_encryption_params ||
-                    (real_sns_layout && services == 4 &&
-                     SnsHasMagicServiceType(sns_body, sns_body_size, 0x0001))) {
+                if (negotiation_valid && neg.has_encryption_params) {
                     sns_client_offer = true;
                 }
-            } else if (sns_client_offer) {
-                // Server must positively carry encryption negotiation
-                // parameters (or a full real 21c SNS negotiation response with
-                // server key-exchange data) after the client offer; a bare
-                // server SNS packet (including a decline) is not acceptance.
-                if (has_encryption_params ||
-                    (real_sns_layout && services == 4 && sns_body_size > 200 &&
-                     SnsHasMagic(sns_body, sns_body_size))) {
-                    sns_server_accept = true;
-                    if (real_sns_layout && sns_body_size > 200) {
-                        sns_server_key_exchange = true;
-                    }
+                if (sns_client_offer &&
+                    ValidateSnsKeyExchange(sns_body, sns_body_size)) {
+                    sns_client_key_exchange = true;
                 }
-            }
-            if (sns_body_size >= 6 && services == 1 && sns_body_size > 200) {
-                // Real 21c key-exchange SNS packet (services=1, dlen=281).
-                // Key-exchange shape alone is not proof of negotiated
-                // encryption; it only counts after the matching directional
-                // negotiation evidence exists.
-                if (from_client) {
-                    if (sns_client_offer) sns_client_key_exchange = true;
-                } else if (sns_server_accept) {
+            } else {
+                if (sns_client_offer && negotiation_valid &&
+                    neg.has_encryption_params) {
+                    sns_server_accept = true;
+                }
+                if (sns_server_accept &&
+                    ValidateSnsKeyExchange(sns_body, sns_body_size)) {
                     sns_server_key_exchange = true;
                 }
             }
@@ -969,19 +943,22 @@ struct TnsDecoder::Impl {
         }
     }
 
-    static void MergeTlsState(TlsObservation& dst, const TlsObservation& src) {
-        dst.looks_like_tls = dst.looks_like_tls || src.looks_like_tls;
-        dst.saw_client_hello = dst.saw_client_hello || src.saw_client_hello;
-        dst.saw_server_hello = dst.saw_server_hello || src.saw_server_hello;
-        dst.saw_encrypted_records =
-            dst.saw_encrypted_records || src.saw_encrypted_records;
-        dst.malformed = dst.malformed || src.malformed;
-        dst.incomplete = dst.incomplete || src.incomplete;
-    }
-
     void DrainTlsBuffer(int di, bool final) {
         auto& buf = tls_buf[di];
         std::size_t consumed = 0;
+        auto ingest_record = [&](const std::uint8_t* record, std::size_t total) {
+            const bool client_hello_before = tls_state[0].saw_client_hello;
+            const bool server_hello_before = tls_state[1].saw_server_hello;
+            AdvanceTlsRecord(record, total, tls_state[di]);
+            if (di == 0 && !client_hello_before &&
+                tls_state[0].saw_client_hello && tls_state[1].saw_server_hello) {
+                tls_order_invalid = true; // ServerHello before ClientHello.
+            }
+            if (di == 1 && !server_hello_before &&
+                tls_state[1].saw_server_hello && !tls_state[0].saw_client_hello) {
+                tls_order_invalid = true; // ServerHello before ClientHello.
+            }
+        };
         while (consumed + 5 <= buf.size()) {
             const std::uint8_t rec_type = buf[consumed];
             const std::uint8_t ver_major = buf[consumed + 1];
@@ -991,12 +968,7 @@ struct TnsDecoder::Impl {
                                    ver_major == 0x03 && ver_minor >= 0x01 &&
                                    ver_minor <= 0x04 && rec_len <= 18432;
             if (!plausible) {
-                const TlsObservation obs = InspectTlsBytes(
-                    buf.data() + consumed, buf.size() - consumed);
-                MergeTlsState(tls_state[di], obs);
-                if (!obs.malformed && !obs.looks_like_tls) {
-                    tls_state[di].malformed = true;
-                }
+                tls_state[di].malformed = true;
                 consumed = buf.size();
                 break;
             }
@@ -1010,20 +982,30 @@ struct TnsDecoder::Impl {
                 if (final) {
                     const TlsObservation obs = InspectTlsBytes(
                         buf.data() + consumed, buf.size() - consumed);
-                    MergeTlsState(tls_state[di], obs);
+                    tls_state[di].looks_like_tls =
+                        tls_state[di].looks_like_tls || obs.looks_like_tls;
+                    tls_state[di].incomplete = true;
+                    if (obs.malformed || !obs.looks_like_tls) {
+                        tls_state[di].malformed = true;
+                    }
                     consumed = buf.size();
                 }
                 break;
             }
-            const TlsObservation obs =
-                InspectTlsBytes(buf.data() + consumed, total);
-            MergeTlsState(tls_state[di], obs);
+            ingest_record(buf.data() + consumed, total);
             consumed += total;
+            if (tls_state[di].malformed) break;
         }
         if (final && consumed < buf.size()) {
             const TlsObservation obs =
                 InspectTlsBytes(buf.data() + consumed, buf.size() - consumed);
-            MergeTlsState(tls_state[di], obs);
+            tls_state[di].looks_like_tls =
+                tls_state[di].looks_like_tls || obs.looks_like_tls;
+            if (obs.malformed || !obs.looks_like_tls) {
+                tls_state[di].malformed = true;
+            } else {
+                tls_state[di].incomplete = true;
+            }
             consumed = buf.size();
         }
         if (consumed > 0) {
@@ -1069,9 +1051,17 @@ struct TnsDecoder::Impl {
             MarkMalformed("tls_malformed_record");
             return;
         }
-        if (c.saw_client_hello && s.saw_server_hello) {
+        const bool handshake_proven =
+            c.saw_client_hello && s.saw_server_hello &&
+            !tls_order_invalid && !c.order_invalid && !s.order_invalid &&
+            c.saw_finished_after_ccs && s.saw_finished_after_ccs;
+        if (handshake_proven) {
             tls_negotiated = true;
-            if (c.saw_encrypted_records || s.saw_encrypted_records) {
+            const bool encrypted_record_proven =
+                (c.saw_application_data_after_finished ||
+                 s.saw_application_data_after_finished) &&
+                (c.saw_encrypted_records || s.saw_encrypted_records);
+            if (encrypted_record_proven) {
                 tls_encrypted = true;
                 encrypted = true;
             } else {
@@ -1168,10 +1158,6 @@ struct TnsDecoder::Impl {
         }
         raw_buf[di].insert(raw_buf[di].end(), bytes.begin(), bytes.end());
         ProcessTnsStream(direction, ts);
-    }
-
-    std::optional<OracleError> ParseRefuseErrorFallback() const {
-        return std::nullopt;
     }
 
     Observation BuildSessionObservation(std::uint64_t ts) {
@@ -1545,9 +1531,18 @@ struct TnsDecoder::Impl {
 
         // session error fields
         if (has_session_error) {
-            push_field(OracleFieldId::error_code,
-                       StringField(OracleFieldId::error_code,
-                                   session_error_code));
+            if (session_error_code_conflict || session_error_code.empty()) {
+                if (session_error_code_conflict) {
+                    AddRecordReason(obs, ReasonCode::kFieldDecodeUnsupported);
+                }
+                push_field(OracleFieldId::error_code,
+                           NotObs(OracleFieldId::error_code,
+                                  ReasonCode::kFieldDecodeUnsupported));
+            } else {
+                push_field(OracleFieldId::error_code,
+                           StringField(OracleFieldId::error_code,
+                                       session_error_code));
+            }
             const std::string phase = session_error_phase;
             if (IsEnumValueAllowed(OracleFieldId::error_phase, phase)) {
                 push_field(OracleFieldId::error_phase,
@@ -1642,10 +1637,14 @@ struct TnsDecoder::Impl {
     void AppendStatementErrorFields(StatementState& st) {
         const std::string code = st.error_code;
         const std::string phase = st.error_phase;
-        if (!code.empty()) {
+        if (!code.empty() && !st.error_code_conflict) {
             st.observation.fields.push_back(
                 StringField(OracleFieldId::error_code, code));
         } else {
+            if (st.error_code_conflict) {
+                AddRecordReason(st.observation,
+                                ReasonCode::kFieldDecodeUnsupported);
+            }
             st.observation.fields.push_back(NotObs(
                 OracleFieldId::error_code, ReasonCode::kFieldDecodeUnsupported));
         }
@@ -1657,7 +1656,7 @@ struct TnsDecoder::Impl {
             st.observation.fields.push_back(NotObs(
                 OracleFieldId::error_phase, ReasonCode::kFieldDecodeUnsupported));
         }
-        if (st.has_error_message && !st.multi_error) {
+        if (st.has_error_message && !st.error_message_conflict) {
             st.observation.fields.push_back(StringField(
                 OracleFieldId::error_message_sha256,
                 Sha256Hex(std::string_view(
@@ -1665,7 +1664,7 @@ struct TnsDecoder::Impl {
                     st.error_message_bytes.size())),
                 WitnessType::kHashOnly, std::string("error-message-v1")));
         } else {
-            if (st.has_error_message && st.multi_error) {
+            if (st.has_error_message && st.error_message_conflict) {
                 AddRecordReason(st.observation,
                                 ReasonCode::kFieldDecodeUnsupported);
             }
