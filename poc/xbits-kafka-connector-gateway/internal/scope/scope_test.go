@@ -30,6 +30,7 @@ func TestSingleActiveConnectionBusyAndStrictSeqCheckpoint(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	initializeTestManager(t, manager)
 	key := testKey()
 	result, err := manager.OpenScope(key, 7, testTime())
 	if err != nil {
@@ -120,6 +121,7 @@ func TestSingleActiveConnectionBusyAndStrictSeqCheckpoint(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	initializeTestManager(t, restarted)
 	reopened, err := restarted.OpenScope(key, 8, testTime())
 	if err != nil {
 		t.Fatal(err)
@@ -142,6 +144,7 @@ func TestCheckpointLossOpensNewEpochAndNeverReusesSeq(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	initializeTestManager(t, manager)
 	key := testKey()
 	if _, err := manager.OpenScope(key, 7, testTime()); err != nil {
 		t.Fatal(err)
@@ -160,12 +163,25 @@ func TestCheckpointLossOpensNewEpochAndNeverReusesSeq(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	initializeTestManager(t, reopened)
 	result, err := reopened.OpenScope(key, 8, testTime())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !result.OpenedNewEpoch || !result.CheckpointLoss || result.Epoch != 8 || result.LastSeq != 0 {
-		t.Fatalf("corrupt checkpoint must open new epoch: %+v", result)
+	if result.OpenedNewEpoch || !result.FailClosed || !result.CheckpointLoss || !result.PriorTailUnknown || result.Epoch != 8 {
+		t.Fatalf("corrupt checkpoint must fail closed with loss events: %+v", result)
+	}
+	if err := reopened.Acquire(key, "conn-1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := reopened.NextSeq(key, "conn-1", testTime()); !errors.Is(err, ErrFailClosed) {
+		t.Fatalf("loss must refuse sending until manual reset, got %v", err)
+	}
+	if err := reopened.Release(key, "conn-1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := reopened.ResetScope(key, 8, testTime()); err != nil {
+		t.Fatalf("manual reset: %v", err)
 	}
 	if err := reopened.Acquire(key, "conn-1"); err != nil {
 		t.Fatal(err)
@@ -182,6 +198,7 @@ func TestCheckpointWriteFailureFailClosesScope(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	initializeTestManager(t, manager)
 	key := testKey()
 	if _, err := manager.OpenScope(key, 7, testTime()); err != nil {
 		t.Fatal(err)
@@ -215,5 +232,15 @@ func TestCheckpointPathRejectsTraversal(t *testing.T) {
 	}
 	if _, err := CheckpointPath("/run/xbits", "suricata", "suri-01", "a/b"); err == nil {
 		t.Fatal("slash stream must be rejected")
+	}
+}
+
+func initializeTestManager(t *testing.T, manager *Manager) {
+	t.Helper()
+	if manager == nil {
+		return
+	}
+	if err := manager.Initialize(testTime()); err != nil {
+		t.Fatalf("initialize test manager: %v", err)
 	}
 }

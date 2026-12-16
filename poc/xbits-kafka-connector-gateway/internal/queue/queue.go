@@ -47,13 +47,15 @@ func DefaultLimits() map[string]Limits {
 // Item is one admitted frame waiting in the in-memory queue. Seq was already
 // allocated at admission; dropping an item never reuses its seq.
 type Item struct {
-	Engine   string
-	Stream   string
-	Priority routing.Priority
-	Seq      int64
-	Topic    string
-	Key      []byte
-	Payload  []byte
+	Engine     string
+	InstanceID string
+	Stream     string
+	Priority   routing.Priority
+	Epoch      int64
+	Seq        int64
+	Topic      string
+	Key        []byte
+	Payload    []byte
 }
 
 // DropKey classifies dropped_total{engine,stream,priority,reason}.

@@ -78,6 +78,7 @@ func readLP(t *testing.T, conn net.Conn, timeout time.Duration) []byte {
 
 func openTestScope(t *testing.T, gw *gateway, binding routing.SourceBinding) {
 	t.Helper()
+	initializeTestGateway(t, gw)
 	if _, err := gw.scopes.OpenScope(scopeKeyForBinding(binding), 7, time.Now().UTC()); err != nil {
 		t.Fatalf("open scope: %v", err)
 	}
@@ -130,7 +131,7 @@ func TestB4B5SuppressAuditAckRejectDropAndControlMetric(t *testing.T) {
 		defer close(handlerDone)
 		_ = gw.handleConnection(context.Background(), &recorderBinding, serverConn)
 	}()
-	auditPayload := []byte(`{"schema":"xbits.suppress_audit.v1","audit_id":"s1-audit-000001","event":"applied","request_id":"11111111-1111-4111-8111-111111111111","outcome":"applied"}`)
+	auditPayload := validAuditPayload("s1-audit-000001", "22222222-2222-4222-8222-222222222222")
 	// Capability declaration is consumed without seq/allocation and ACK mode enabled.
 	if _, err := clientConn.Write(encodeLP([]byte(`{"xbits_suppress_audit_ack_capability":"xbits.suppress_audit.ack.v1"}`))); err != nil {
 		t.Fatal(err)
@@ -269,7 +270,7 @@ func TestB4B5OldClientAndOtherStreamsUnchanged(t *testing.T) {
 	serverConn, clientConn := net.Pipe()
 	done := make(chan struct{})
 	go func() { defer close(done); _ = gw.handleConnection(context.Background(), &auditBinding, serverConn) }()
-	auditPayload := []byte(`{"schema":"xbits.suppress_audit.v1","audit_id":"legacy-1","event":"applied","request_id":"11111111-1111-4111-8111-111111111111","outcome":"applied"}`)
+	auditPayload := validAuditPayload("legacy-1", "22222222-2222-4222-8222-222222222222")
 	if _, err := clientConn.Write(encodeLP(auditPayload)); err != nil {
 		t.Fatal(err)
 	}
@@ -488,6 +489,7 @@ func TestB10SourceStatusPollingAndReadyHealthcheckWired(t *testing.T) {
 	}
 	cfgCopy := cfg
 	gw.producer = newFakeProducer()
+	initializeTestGateway(t, gw)
 	gw.readyHealthcheckInterval = 10 * time.Millisecond
 	gw.sourceStatusInterval = 10 * time.Millisecond
 	ctx, cancel := context.WithCancel(context.Background())

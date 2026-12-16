@@ -159,6 +159,9 @@ func TestAdmissionSeqConsumedOnQueueDropNotReused(t *testing.T) {
 	}
 	key := scope.ScopeKey{ProbeID: "probe-review-01", Iface: "eth0", Engine: "suricata", InstanceID: "suri-01", Stream: "eve"}
 	now := time.Date(2026, 12, 14, 10, 0, 0, 0, time.UTC)
+	if err := scopeManager.Initialize(now); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := scopeManager.OpenScope(key, 7, now); err != nil {
 		t.Fatal(err)
 	}

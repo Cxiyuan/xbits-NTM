@@ -19,6 +19,9 @@ func TestRejectedRawFramesNeverAllocateSeq(t *testing.T) {
 		t.Fatal(err)
 	}
 	now := time.Date(2026, 12, 14, 10, 0, 0, 0, time.UTC)
+	if err := manager.Initialize(now); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := manager.OpenScope(key, 7, now); err != nil {
 		t.Fatal(err)
 	}
@@ -38,6 +41,9 @@ func TestRejectedRawFramesNeverAllocateSeq(t *testing.T) {
 	lpBinding := testBinding(routing.FramingLengthPrefixU32BE)
 	lpKey := scope.ScopeKey{ProbeID: lpBinding.ProbeID, Iface: lpBinding.Iface, Engine: lpBinding.Engine, InstanceID: lpBinding.InstanceID, Stream: lpBinding.Stream}
 	lpManager, _ := scope.NewManager(t.TempDir(), false)
+	if err := lpManager.Initialize(now); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := lpManager.OpenScope(lpKey, 7, now); err != nil {
 		t.Fatal(err)
 	}

@@ -52,6 +52,7 @@ func TestB1LostTruncatedEmptyAndCorruptCheckpointSameInitialEpochOpensNewEpoch(t
 			if err != nil {
 				t.Fatal(err)
 			}
+			initializeTestManager(t, manager)
 			key := testKey()
 			// Consume epoch 7 seq 1 under the production configured InitialEpoch=7.
 			if _, err := manager.OpenScope(key, 7, testTime()); err != nil {
@@ -70,34 +71,41 @@ func TestB1LostTruncatedEmptyAndCorruptCheckpointSameInitialEpochOpensNewEpoch(t
 			if err != nil {
 				t.Fatal(err)
 			}
+
+			initializeTestManager(t, reopened)
 			result, err := reopened.OpenScope(key, 7, testTime())
 			if err != nil {
 				t.Fatalf("open after %s: %v", tc.name, err)
 			}
-			if result.Epoch < 8 || !result.OpenedNewEpoch || !result.CheckpointLoss || !result.PriorTailUnknown {
-				t.Fatalf("%s: expected new epoch >=8 with loss/prior-tail-unknown, got %+v", tc.name, result)
-			}
-			cp, err := LoadCheckpoint(path)
-			if err != nil || cp.Epoch != result.Epoch || cp.LastSeq != 0 {
-				t.Fatalf("%s: new epoch was not persisted: cp=%+v err=%v", tc.name, cp, err)
+			if result.Epoch < 8 || result.OpenedNewEpoch || !result.CheckpointLoss || !result.PriorTailUnknown || !result.FailClosed {
+				t.Fatalf("%s: expected fail-closed loss with epoch >=8, got %+v", tc.name, result)
 			}
 			if err := reopened.Acquire(key, "conn-2"); err != nil {
 				t.Fatal(err)
 			}
-			epoch, seq, err := reopened.NextSeq(key, "conn-2", testTime())
-			if err != nil || epoch != result.Epoch || seq != 1 {
+			if _, _, err := reopened.NextSeq(key, "conn-2", testTime()); !errors.Is(err, ErrFailClosed) {
+				t.Fatalf("%s: loss must refuse send before manual reset, got %v", tc.name, err)
+			}
+			mustEventsContain(t, reopened.Events(), "checkpoint_loss", "prior_tail_unknown", "local_state_loss_alarm")
+			if err := reopened.Release(key, "conn-2"); err != nil {
+				t.Fatal(err)
+			}
+			resetResult, err := reopened.ResetScope(key, 7, testTime())
+			if err != nil {
+				t.Fatalf("%s: reset: %v", tc.name, err)
+			}
+			cp, err := LoadCheckpoint(path)
+			if err != nil || cp.Epoch != resetResult.Epoch || cp.LastSeq != 0 || resetResult.Epoch != 8 {
+				t.Fatalf("%s: new epoch was not persisted after reset: result=%+v cp=%+v err=%v", tc.name, resetResult, cp, err)
+			}
+			if err := reopened.Acquire(key, "conn-3"); err != nil {
+				t.Fatal(err)
+			}
+			epoch, seq, err := reopened.NextSeq(key, "conn-3", testTime())
+			if err != nil || epoch != 8 || seq != 1 {
 				t.Fatalf("%s: next seq reused or wrong: epoch=%d seq=%d err=%v", tc.name, epoch, seq, err)
 			}
-			events := reopened.Events()
-			seen := map[string]bool{}
-			for _, event := range events {
-				seen[event.Event] = true
-			}
-			for _, required := range []string{"checkpoint_loss", "prior_tail_unknown", "epoch_opened"} {
-				if !seen[required] {
-					t.Fatalf("%s: missing structured scope event %s: %+v", tc.name, required, events)
-				}
-			}
+			mustEventsContain(t, reopened.Events(), "epoch_opened", "manual_reset")
 		})
 	}
 }
@@ -139,36 +147,45 @@ func TestB1OpenScopeFailureCleansScopesMap(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	initializeTestManager(t, manager)
 	key := testKey()
 	instanceDir := filepath.Join(root, "suricata", "suri-01")
 	if err := os.MkdirAll(instanceDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	// Replace the instance directory with a file so SaveCheckpoint fails.
+	// Replace the instance directory with a file: local state is corrupt and
+	// must fail closed instead of being silently treated as a fresh scope.
 	if err := os.RemoveAll(instanceDir); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(instanceDir, []byte("blocker"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := manager.OpenScope(key, 7, testTime()); !errors.Is(err, ErrCheckpointWriteFail) {
-		t.Fatalf("expected checkpoint_write_failed, got %v", err)
+	result, err := manager.OpenScope(key, 7, testTime())
+	if err != nil {
+		t.Fatalf("open corrupt state: %v", err)
 	}
-	if _, ok := manager.Status(key); ok {
-		t.Fatal("failed OpenScope left half-initialized scope in map")
+	if !result.FailClosed || !result.CheckpointLoss {
+		t.Fatalf("corrupt local state must fail closed, got %+v", result)
+	}
+	if err := manager.Acquire(key, "c"); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := manager.NextSeq(key, "c", testTime()); !errors.Is(err, ErrFailClosed) {
+		t.Fatalf("fail-closed scope must reject sends, got %v", err)
+	}
+	if err := manager.Release(key, "c"); err != nil {
+		t.Fatal(err)
 	}
 	if err := os.Remove(instanceDir); err != nil {
 		t.Fatal(err)
 	}
-	result, err := manager.OpenScope(key, 7, testTime())
+	resetResult, err := manager.ResetScope(key, 7, testTime())
 	if err != nil {
-		t.Fatalf("reopen after cleanup: %v", err)
+		t.Fatalf("manual reset after cleanup: %v", err)
 	}
-	if result.Resumed {
-		t.Fatalf("reopen returned stale resumed state: %+v", result)
-	}
-	if !result.OpenedNewEpoch || result.Epoch != 8 {
-		t.Fatalf("reopen after failed open must open new epoch 8, got %+v", result)
+	if !resetResult.OpenedNewEpoch || resetResult.Epoch < 7 {
+		t.Fatalf("reset must open a clean new epoch, got %+v", resetResult)
 	}
 }
 
@@ -181,6 +198,7 @@ func TestB2CheckpointWriteFailurePersistsFailClosedAcrossRestartAndNewEpochRecov
 	if err != nil {
 		t.Fatal(err)
 	}
+	initializeTestManager(t, manager)
 	key := testKey()
 	if _, err := manager.OpenScope(key, 7, testTime()); err != nil {
 		t.Fatal(err)
@@ -215,11 +233,12 @@ func TestB2CheckpointWriteFailurePersistsFailClosedAcrossRestartAndNewEpochRecov
 	if err != nil {
 		t.Fatal(err)
 	}
+	initializeTestManager(t, restarted)
 	result, err := restarted.OpenScope(key, 7, testTime())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if result.Epoch != 7 || !result.FailClosed {
+	if result.Epoch != 7 || !result.FailClosed || !result.CheckpointLoss {
 		t.Fatalf("restart must surface persisted fail-closed state: %+v", result)
 	}
 	if err := restarted.Acquire(key, "conn-2"); err != nil {
@@ -234,8 +253,8 @@ func TestB2CheckpointWriteFailurePersistsFailClosedAcrossRestartAndNewEpochRecov
 		t.Fatal(err)
 	}
 	cleanupImmutable()
-	if err := restarted.OpenNewEpoch(key, 8, testTime()); err != nil {
-		t.Fatalf("OpenNewEpoch: %v", err)
+	if _, err := restarted.ResetScope(key, 7, testTime()); err != nil {
+		t.Fatalf("ResetScope: %v", err)
 	}
 	if err := restarted.Acquire(key, "conn-3"); err != nil {
 		t.Fatal(err)
@@ -253,6 +272,7 @@ func TestB2CheckpointWriteFailurePersistsFailClosedAcrossRestartAndNewEpochRecov
 	if err != nil {
 		t.Fatal(err)
 	}
+	initializeTestManager(t, third)
 	resumed, err := third.OpenScope(key, 7, testTime())
 	if err != nil || resumed.Epoch != 8 || resumed.LastSeq != 1 || resumed.FailClosed || resumed.OpenedNewEpoch {
 		t.Fatalf("resume after new epoch: %+v err=%v", resumed, err)
@@ -265,6 +285,7 @@ func TestB2FailClosedEventsExposeWriteFailureAndEpochOpened(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	initializeTestManager(t, manager)
 	key := testKey()
 	if _, err := manager.OpenScope(key, 7, testTime()); err != nil {
 		t.Fatal(err)
