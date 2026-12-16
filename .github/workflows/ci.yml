@@ -974,6 +974,33 @@ jobs:
           PYTHONDONTWRITEBYTECODE: "1"
         run: python3 -B -m unittest discover -s poc/zeek-plugin-xbits-db/tests -p 'test_*.py' -v
 
+      - name: Run TDS decoder tests when present
+        shell: bash
+        run: |
+          set -euo pipefail
+          tds_dir="poc/zeek-plugin-xbits-db/tests/tds"
+          if [[ -d "$tds_dir" ]]; then
+            test -f "$tds_dir/run_tests.sh"
+            bash "$tds_dir/run_tests.sh"
+          else
+            echo "TDS decoder tests not present in this commit; skipped."
+          fi
+
+      - name: Run TNS decoder tests when present
+        shell: bash
+        run: |
+          set -euo pipefail
+          tns_dir="poc/zeek-plugin-xbits-db/tests/tns"
+          if [[ -d "$tns_dir" ]]; then
+            test -f "$tns_dir/CMakeLists.txt"
+            build_dir="${RUNNER_TEMP:-/tmp}/xbits-tns-test-build"
+            cmake -S "$tns_dir" -B "$build_dir"
+            cmake --build "$build_dir" --parallel
+            ctest --test-dir "$build_dir" --output-on-failure
+          else
+            echo "TNS decoder tests not present in this commit; skipped."
+          fi
+
   ci-gate:
     name: CI gate
     needs: [pr-author-policy, repository-health, capture-gateway-p0, capture-gateway-lint, frontend-ui, poc-tools, db-fixtures]

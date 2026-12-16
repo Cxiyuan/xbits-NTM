@@ -953,6 +953,12 @@ def check_db_fixtures_job(workflow: dict[str, Any]) -> str:
     serialized = json.dumps(job, sort_keys=True)
     for required in (
         "python3 -B -m unittest discover -s poc/zeek-plugin-xbits-db/tests",
+        "poc/zeek-plugin-xbits-db/tests/tds",
+        "run_tests.sh",
+        "poc/zeek-plugin-xbits-db/tests/tns",
+        "CMakeLists.txt",
+        "cmake -S",
+        "ctest --test-dir",
         "PYTHONDONTWRITEBYTECODE",
         "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
         "actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0",
@@ -961,7 +967,10 @@ def check_db_fixtures_job(workflow: dict[str, Any]) -> str:
             raise AssertionError(f"db-fixtures is missing {required!r}")
     if "secrets." in serialized:
         raise AssertionError("db-fixtures must not reference secrets")
-    return "DB fixtures job runs the DB fixture and advisory unit tests offline with no secrets"
+    return (
+        "DB fixtures job runs DB fixture and advisory tests plus optional TDS/TNS "
+        "protocol suites when present, offline and with no secrets"
+    )
 
 
 def _check_settings_contract(openapi: dict[str, Any]) -> None:

@@ -70,7 +70,9 @@ class PublicRulesPolicyRepoTests(unittest.TestCase):
             self.rh.DB_FIXTURES_JOB,
             self.ci["jobs"][self.rh.GATE_JOB]["needs"],
         )
-        self.assertIn("DB fixtures", self.rh.check_db_fixtures_job(self.ci))
+        result = self.rh.check_db_fixtures_job(self.ci)
+        self.assertIn("DB fixtures", result)
+        self.assertIn("TDS/TNS", result)
 
     def test_rules_image_workflow_filename_is_rejected(self) -> None:
         workflow = copy.deepcopy(self.template)
