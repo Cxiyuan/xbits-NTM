@@ -432,7 +432,7 @@ export function FiltersPage() {
       try {
         const loaded = await queryClient.fetchQuery<FilterDetail>({
           queryKey: filterDetailQueryKey(filterId),
-          queryFn: ({ signal }) => fetchFilterDetail(filterId, signal),
+          queryFn: () => fetchFilterDetail(filterId),
           staleTime: 0,
         });
         if (requestSeqRef.current !== requestSeq) {
@@ -526,7 +526,7 @@ export function FiltersPage() {
       try {
         return await queryClient.fetchQuery<FilterDetail>({
           queryKey: filterDetailQueryKey(filterId),
-          queryFn: ({ signal }) => fetchFilterDetail(filterId, signal),
+          queryFn: () => fetchFilterDetail(filterId),
           staleTime: 0,
         });
       } catch {

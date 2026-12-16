@@ -61,6 +61,27 @@ describe('createUnauthorizedHandler', () => {
     );
   });
 
+  it('handles concurrent 401s with a single clear and redirect', () => {
+    setLocation('/ui/metrics?foo=bar');
+    const store = new SessionStore();
+    store.setSession(SESSION);
+    const redirect = vi.fn();
+    const cleanup = vi.fn();
+    const unregister = registerUnauthorizedListener(cleanup);
+    const handler = createUnauthorizedHandler(store, redirect);
+
+    handler();
+    handler();
+
+    expect(store.getSnapshot().status).toBe('anonymous');
+    expect(cleanup).toHaveBeenCalledTimes(1);
+    expect(redirect).toHaveBeenCalledTimes(1);
+    expect(redirect).toHaveBeenCalledWith(
+      '/ui/login?return_to=%2Fui%2Fmetrics%3Ffoo%3Dbar',
+    );
+    unregister();
+  });
+
   it('sanitises the current location before redirecting', () => {
     setLocation('/ui/');
     const store = new SessionStore();

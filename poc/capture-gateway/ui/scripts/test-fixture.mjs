@@ -3055,8 +3055,21 @@ async function runAuth401Case(browser, origin, contract, fixtureCase) {
     const sessionResponse = responseLog.find(
       (entry) => entry.key === 'POST /v1/ui/session',
     );
+    const declaredGapKeys = new Set(
+      DECLARED_ENDPOINT_GAP_DEFINITIONS.map(
+        (definition) => `${definition.method} ${definition.path}`,
+      ),
+    );
+    const declaredGapResponses = responseLog.filter(
+      (entry) =>
+        entry.key !== 'POST /v1/ui/session' &&
+        entry.status === 404 &&
+        declaredGapKeys.has(entry.key),
+    );
     const protectedResponses = responseLog.filter(
-      (entry) => entry.key !== 'POST /v1/ui/session',
+      (entry) =>
+        entry.key !== 'POST /v1/ui/session' &&
+        !declaredGapResponses.includes(entry),
     );
     const unauthorizedProtected = protectedResponses.filter(
       (entry) => entry.status === 401,
@@ -3083,6 +3096,10 @@ async function runAuth401Case(browser, origin, contract, fixtureCase) {
       {
         session_response: sessionResponse ?? null,
         protected_statuses: protectedResponses.map((entry) => ({
+          key: entry.key,
+          status: entry.status,
+        })),
+        declared_gap_statuses: declaredGapResponses.map((entry) => ({
           key: entry.key,
           status: entry.status,
         })),
