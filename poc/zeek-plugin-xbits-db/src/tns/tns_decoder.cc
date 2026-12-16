@@ -77,7 +77,7 @@ std::uint16_t ReadBe16(const std::uint8_t* p) noexcept {
 std::uint32_t MaxTnsLengthForType(std::uint8_t type) noexcept {
     // DATA/MARKER carry a 32-bit length in the real 21c profile; control
     // packets are small fixed-layout connection/control records.
-    if (type == kTnsData || type == kTnsMarker) return 1024u * 1024u;
+    if (type == kTnsData || type == kTnsMarker) return 65535u;
     return 16384u;
 }
 
@@ -170,6 +170,7 @@ struct TnsDecoder::Impl {
 
     bool malformed = false;
     bool truncated = false;
+    bool capture_loss = false;
     bool tls_mode = false;
     bool tls_negotiated = false;
     bool tls_encrypted = false;
@@ -1031,13 +1032,17 @@ struct TnsDecoder::Impl {
             OracleFieldId::transaction_status,
         };
 
-        if (malformed) {
+        if (malformed && !capture_loss) {
             obs.visibility = Visibility::kMalformed;
             AddRecordReason(obs, ReasonCode::kMalformedRecord);
             for (auto id : session_fields) {
                 obs.fields.push_back(NotObs(id, ReasonCode::kMalformedRecord));
             }
             return obs;
+        }
+        if (capture_loss) {
+            obs.visibility = Visibility::kCaptureLoss;
+            AddRecordReason(obs, ReasonCode::kCaptureLoss);
         }
 
         if (encrypted) {
@@ -1115,15 +1120,32 @@ struct TnsDecoder::Impl {
         }
 
         if (truncated) {
-            obs.visibility = Visibility::kTruncated;
-            AddRecordReason(obs, ReasonCode::kReassemblyIncomplete);
+            if (!capture_loss) {
+                obs.visibility = Visibility::kTruncated;
+            }
+            if (!capture_loss) {
+                AddRecordReason(obs, ReasonCode::kReassemblyIncomplete);
+            }
+            truncated = true;
         }
 
         const bool encrypted_reason = false;
         (void)encrypted_reason;
 
         auto push_field = [&](OracleFieldId id, FieldCell cell) {
-            if (truncated) {
+            if (capture_loss) {
+                if (cell.state == FieldState::kAbsent) {
+                    cell = NotObs(id, ReasonCode::kCaptureLoss);
+                } else if (cell.state == FieldState::kNotObserved) {
+                    const int cur = cell.reason_code.has_value()
+                                        ? static_cast<int>(*cell.reason_code)
+                                        : 99;
+                    if (!cell.reason_code.has_value() ||
+                        cur >= static_cast<int>(ReasonCode::kCaptureLoss)) {
+                        cell = NotObs(id, ReasonCode::kCaptureLoss);
+                    }
+                }
+            } else if (truncated) {
                 if (cell.state == FieldState::kAbsent) {
                     cell = NotObs(id, ReasonCode::kReassemblyIncomplete);
                 } else if (cell.state == FieldState::kNotObserved) {
@@ -1398,8 +1420,10 @@ struct TnsDecoder::Impl {
 
         // connection_outcome
         std::string outcome;
-        if (truncated) {
-            outcome = "incomplete";
+        if (capture_loss) {
+            outcome.clear();
+        } else if (truncated) {
+            outcome.clear();
         } else if (auth_failed) {
             outcome = "auth_failed";
         } else if (refuse_seen || has_session_error || saw_statement_error) {
@@ -1411,7 +1435,16 @@ struct TnsDecoder::Impl {
         } else if (saw_any_tns) {
             outcome = "incomplete";
         }
-        if (!outcome.empty() && IsEnumValueAllowed(OracleFieldId::connection_outcome, outcome)) {
+        if (capture_loss) {
+            push_field(OracleFieldId::connection_outcome,
+                       NotObs(OracleFieldId::connection_outcome,
+                              ReasonCode::kCaptureLoss));
+        } else if (truncated) {
+            push_field(OracleFieldId::connection_outcome,
+                       NotObs(OracleFieldId::connection_outcome,
+                              ReasonCode::kReassemblyIncomplete));
+        } else if (!outcome.empty() &&
+                   IsEnumValueAllowed(OracleFieldId::connection_outcome, outcome)) {
             push_field(OracleFieldId::connection_outcome,
                        StringField(OracleFieldId::connection_outcome, outcome,
                                    WitnessType::kDerivedProtocolState));
@@ -1595,9 +1628,18 @@ struct TnsDecoder::Impl {
             }
         }
 
-        if (malformed) {
+        if (malformed && !capture_loss) {
             // Fail-closed: do not emit partially decoded statement/result rows
             // for a malformed session; only the malformed session observation.
+            Observation obs = BuildSessionObservation(out_ts);
+            batch.observations.push_back(std::move(obs));
+            return batch;
+        }
+        if (capture_loss) {
+            // Explicit capture-loss evidence ranks above reassembly/malformed:
+            // suppress partial statement/result fabrication and report session
+            // cells with R_CAPTURE_LOSS.  Already-present pre-loss fields stay
+            // safe; connection_outcome is forced not_observed+R_CAPTURE_LOSS.
             Observation obs = BuildSessionObservation(out_ts);
             batch.observations.push_back(std::move(obs));
             return batch;
@@ -1679,6 +1721,13 @@ ObservationBatch TnsDecoder::Feed(Direction direction,
 
 ObservationBatch TnsDecoder::Finish(std::uint64_t capture_ts_ns) {
     return impl_->FinishInner(capture_ts_ns);
+}
+
+void TnsDecoder::NoteCaptureLoss(std::uint64_t capture_ts_ns) {
+    if (impl_->finished) return;
+    impl_->started = true;
+    impl_->capture_loss = true;
+    impl_->TouchTimestamp(capture_ts_ns);
 }
 
 std::unique_ptr<Decoder> TnsDecoder::CreateDefault() {

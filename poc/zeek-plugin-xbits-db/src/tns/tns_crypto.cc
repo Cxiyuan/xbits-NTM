@@ -1,5 +1,9 @@
 #include "tns_crypto.h"
 
+// PRIVATE TEMPORARY implementation of sql-template-v1 / SHA-256 for standalone
+// decoder tests.  Replace with shared PR-1/PR-2 normalization + golden-vector
+// implementation on rebase; do not keep two long-term rule sets.
+
 #include <array>
 #include <cstring>
 #include <vector>

@@ -15,10 +15,10 @@
 #include <vector>
 
 #include "common/observation.h"
-#include "../tns_crypto.h"
-#include "../tns_decoder.h"
-#include "../tns_field_manifest.h"
-#include "../tns_protocol.h"
+#include "tns_crypto.h"
+#include "tns_decoder.h"
+#include "tns_field_manifest.h"
+#include "tns_protocol.h"
 
 namespace {
 
@@ -772,8 +772,9 @@ void TestNativeEncryptionAndTlsBlindness() {
             Check(CellIs(*session, "oracle.tls_negotiated", FieldState::kNotObserved,
                          ReasonCode::kReassemblyIncomplete),
                   "clienthello only tls_negotiated incomplete");
-            Check(CellString(*session, "oracle.connection_outcome") == "incomplete",
-                  "clienthello only outcome incomplete");
+            Check(CellIs(*session, "oracle.connection_outcome", FieldState::kNotObserved,
+                         ReasonCode::kReassemblyIncomplete),
+                  "clienthello only outcome not_observed+reassembly");
             Check(session->visibility == Visibility::kTruncated,
                   "clienthello only visibility truncated");
         }
@@ -823,8 +824,9 @@ void TestMalformedTruncatedFragmentedAndUnsupported() {
         Check(session != nullptr, "truncated session missing");
         if (session != nullptr) {
             Check(session->visibility == Visibility::kTruncated, "truncated visibility");
-            Check(CellString(*session, "oracle.connection_outcome") == "incomplete",
-                  "truncated outcome incomplete");
+            Check(CellIs(*session, "oracle.connection_outcome", FieldState::kNotObserved,
+                         ReasonCode::kReassemblyIncomplete),
+                  "truncated outcome not_observed+reassembly");
             Check(CellIs(*session, "oracle.service_name", FieldState::kNotObserved,
                          ReasonCode::kReassemblyIncomplete),
                   "truncated service_name reassembly");
@@ -1080,6 +1082,70 @@ void TestReal21cFrameShapesAndNegatives() {
     }
 }
 
+void TestCaptureLossAndHighLengthMalformed() {
+    // Gate1 derived malformed_length shape: DATA length high bytes 0x0004 =>
+    // 32-bit TNS length > 65535 cap -> fail closed R_MALFORMED_RECORD.
+    {
+        Bytes bad;
+        U32Be(bad, 0x00040010u);
+        bad.push_back(6);
+        bad.push_back(0x20);
+        U16Be(bad, 0);
+        bad.insert(bad.end(), {0x00, 0x00, 0x01, 0x02, 0x03});
+        const auto obs = RunChunks({{Direction::kClientToServer, bad}});
+        CheckObservationValidity(obs, "malformed_high_length");
+        const auto* session = FindObs(obs, RecordKind::kSession);
+        Check(session != nullptr, "high length session missing");
+        if (session != nullptr) {
+            Check(session->visibility == Visibility::kMalformed,
+                  "high length visibility malformed");
+            Check(CellIs(*session, "oracle.connection_outcome", FieldState::kNotObserved,
+                         ReasonCode::kMalformedRecord),
+                  "high length outcome not_observed+malformed");
+            Check(CellIs(*session, "oracle.service_name", FieldState::kNotObserved,
+                         ReasonCode::kMalformedRecord),
+                  "high length service_name malformed");
+        }
+    }
+    // Gate1 capture_loss_simulated expectation: explicit capture-loss signal
+    // maps connection_outcome to not_observed+R_CAPTURE_LOSS (rank above
+    // reassembly/malformed), and unresolved session cells follow it.
+    {
+        TnsDecoderConfig cfg;
+        cfg.parser_enabled = true;
+        TnsDecoder dec(cfg);
+        std::uint64_t ts = 1766000000000000000ULL;
+        const Bytes connect = ConnectPacket(
+            "(DESCRIPTION=(CONNECT_DATA=(SERVICE_NAME=XEPDB1)(SID=ORCL))"
+            "(ADDRESS=(PROTOCOL=tcp)(HOST=10.0.0.2)(PORT=1521)))");
+        dec.Feed(Direction::kClientToServer, connect, ts + 1000);
+        dec.Feed(Direction::kServerToClient, AcceptPacket(), ts + 2000);
+        dec.Feed(Direction::kClientToServer, TnsData(0x03, ExecuteBody(
+                                                  6, 0x61, "SELECT 1 FROM dual")),
+                 ts + 3000);
+        dec.NoteCaptureLoss(ts + 4000);
+        auto batch = dec.Finish(ts + 5000);
+        const auto& obs = batch.observations;
+        CheckObservationValidity(obs, "capture_loss_signal");
+        Check(FindAll(obs, RecordKind::kStatement).empty(),
+              "capture loss must not fabricate/split partial statement rows");
+        const auto* session = FindObs(obs, RecordKind::kSession);
+        Check(session != nullptr, "capture loss session missing");
+        if (session != nullptr) {
+            Check(session->visibility == Visibility::kCaptureLoss,
+                  "capture loss visibility");
+            Check(CellIs(*session, "oracle.connection_outcome", FieldState::kNotObserved,
+                         ReasonCode::kCaptureLoss),
+                  "capture loss connection_outcome not_observed+capture_loss");
+            Check(CellIs(*session, "oracle.username", FieldState::kNotObserved,
+                         ReasonCode::kAnalyzerRecordMissing),
+                  "capture loss keeps higher-rank record-missing reason");
+            Check(CellIs(*session, "oracle.service_name", FieldState::kPresent),
+                  "capture loss keeps pre-loss decoded service_name");
+        }
+    }
+}
+
 void TestBlindRuntimeGate() {
     const std::string descriptor =
         "(DESCRIPTION=(CONNECT_DATA=(SERVICE_NAME=XEPDB1)(SID=ORCL))"
@@ -1128,6 +1194,7 @@ int main() {
     TestNativeEncryptionAndTlsBlindness();
     TestMalformedTruncatedFragmentedAndUnsupported();
     TestReal21cFrameShapesAndNegatives();
+    TestCaptureLossAndHighLengthMalformed();
     TestBlindRuntimeGate();
     if (g_failures != 0) {
         std::cerr << g_failures << " check(s) failed\n";

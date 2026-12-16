@@ -21,9 +21,11 @@ struct SqlTemplateResult {
     std::string sql_sha256;
 };
 
-// sql-template-v1 per Gate 0 inputs / advisor v0.3.1 final decisions.
-// Input is already decoded Unicode (UTF-8 bytes).  Non-ASCII code points are
-// preserved as UTF-8; all lexical classes are ASCII-only by contract.
+// PRIVATE TEMPORARY normalization helper (sql-template-v1 / error-message-v1
+// byte domain) for standalone decoder tests.  It MUST be replaced by the
+// shared PR-1/PR-2 normalization + golden-vector implementation on rebase;
+// this is not a second long-term rule set.  Input is decoded Unicode UTF-8;
+// non-ASCII code points are preserved; lexical classes are ASCII-only.
 SqlTemplateResult NormalizeSqlTemplateV1(std::string_view utf8_sql);
 
 bool ValidUtf8(std::string_view input) noexcept;

@@ -1,6 +1,8 @@
-// Oracle field manifest bridge generated from the gate-0 overlay v0.3 JSON.
+// Oracle field manifest bridge generated from advisory overlay v0.3.3
+// (sha256 af77a1c0..., Oracle 26/17/9) pending PR-1 formal field_overlay_v0.7_r4.
 // No canonical field names, must flags, or frozen enum values are hand-copied
-// in the decoder: all lookups go through the generated manifest below.
+// in the decoder: all lookups go through the generated manifest below and must
+// be regenerated from PR-1 formal overlay/effective catalog on rebase.
 #pragma once
 
 #include <string>

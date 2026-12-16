@@ -41,6 +41,12 @@ public:
                           std::uint64_t capture_ts_ns) override;
     ObservationBatch Finish(std::uint64_t capture_ts_ns) override;
 
+    // Optional analyzer hook for Zeek TCP capture-loss/gap evidence.  When
+    // called, affected not-observed session fields use R_CAPTURE_LOSS (ranked
+    // above R_REASSEMBLY_INCOMPLETE/R_MALFORMED_RECORD per v0.3.3).  Shared
+    // analyzer calls this when its TCP reassembler reports a packet-loss gap.
+    void NoteCaptureLoss(std::uint64_t capture_ts_ns = 0);
+
     // Factory with the safe blind default; PR-2 wiring may enable parsing only
     // after deployment/Gate acceptance.
     static std::unique_ptr<Decoder> CreateDefault();
