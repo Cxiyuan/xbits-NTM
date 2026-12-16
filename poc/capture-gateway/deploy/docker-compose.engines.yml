@@ -11,10 +11,18 @@
 # Suricata and nDPI digests are pending the owner/PM decision recorded in
 # deploy/images.json; the Zeek upstream digest is verified there. No floating
 # tags and no "latest" are allowed: an unset variable must fail the deployment.
+#
+# Peer-UID contract: each engine instance runs as its dedicated non-zero UID
+# (suricata 1001, zeek 1002, ndpi 1003) matching the gateway binding peer_uid.
+# The numeric host GIDs of the socket groups (xbits-io-<engine>, xbits) must be
+# supplied explicitly; group names inside an image may map to different GIDs.
 services:
   suricata:
     image: ${SURICATA_IMAGE:?SURICATA_IMAGE must be pinned by digest}
     container_name: nsm-suricata
+    user: "${XBITS_SURICATA_UID:-1001}:${XBITS_IO_SURICATA_GID:?XBITS_IO_SURICATA_GID (host gid of xbits-io-suricata) is required}"
+    group_add:
+      - "${XBITS_XBITS_GID:?XBITS_XBITS_GID (host gid of xbits) is required}"
     network_mode: host
     cap_add: [NET_RAW, NET_ADMIN]
     restart: unless-stopped
@@ -31,17 +39,24 @@ services:
   zeek:
     image: ${ZEEK_IMAGE:?ZEEK_IMAGE must be pinned by digest}
     container_name: nsm-zeek
+    user: "${XBITS_ZEEK_UID:-1002}:${XBITS_IO_ZEEK_GID:?XBITS_IO_ZEEK_GID (host gid of xbits-io-zeek) is required}"
+    group_add:
+      - "${XBITS_XBITS_GID:?XBITS_XBITS_GID (host gid of xbits) is required}"
     network_mode: host
     cap_add: [NET_RAW]
     restart: unless-stopped
     command: ["-i", "${CAPTURE_IFACE:-poc1}", "local"]
     volumes:
+      - /run/xbits:/run/xbits
       - /opt/zeek/logs:/opt/zeek/logs
       - /opt/zeek/share/zeek/site:/opt/zeek/share/zeek/site:ro
 
   ndpi:
     image: ${NDPI_IMAGE:?NDPI_IMAGE must be pinned by digest}
     container_name: nsm-ndpi
+    user: "${XBITS_NDPI_UID:-1003}:${XBITS_IO_NDPI_GID:?XBITS_IO_NDPI_GID (host gid of xbits-io-ndpi) is required}"
+    group_add:
+      - "${XBITS_XBITS_GID:?XBITS_XBITS_GID (host gid of xbits) is required}"
     network_mode: host
     cap_add: [NET_RAW]
     restart: unless-stopped

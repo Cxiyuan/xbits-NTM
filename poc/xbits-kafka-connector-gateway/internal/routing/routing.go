@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -165,8 +166,10 @@ func NewTable() *Table {
 	}
 }
 
-// AddBinding registers a protected source binding. Only exact socket path +
-// exact peer UID lookup is supported; no wildcard UID or shared UID.
+// AddBinding registers a protected source binding. Lookup stays exact on
+// socket path + peer UID; one (engine, instance_id) group shares one dedicated
+// non-zero peer_uid across all its streams/sockets, while different engine
+// instances must use distinct UIDs.
 func (t *Table) AddBinding(binding SourceBinding) error {
 	if err := ValidateBinding(binding, t.routes); err != nil {
 		return err
@@ -186,12 +189,61 @@ func (t *Table) AddBinding(binding SourceBinding) error {
 	if _, exists := t.bindings[binding.SocketPath]; exists {
 		return fmt.Errorf("duplicate source binding for socket %s", binding.SocketPath)
 	}
-	for existingPath, existing := range t.bindings {
-		if existingPath != binding.SocketPath && existing.PeerUID == copyBinding.PeerUID {
-			return fmt.Errorf("duplicate peer_uid %d shared by %s and %s", copyBinding.PeerUID, existingPath, binding.SocketPath)
-		}
+	paths := make([]string, 0, len(t.bindings))
+	for existingPath := range t.bindings {
+		paths = append(paths, existingPath)
+	}
+	sort.Strings(paths)
+	allBindings := make([]SourceBinding, 0, len(paths)+1)
+	for _, existingPath := range paths {
+		allBindings = append(allBindings, *t.bindings[existingPath])
+	}
+	allBindings = append(allBindings, copyBinding)
+	if err := ValidatePeerUIDGroups(allBindings); err != nil {
+		return err
 	}
 	t.bindings[binding.SocketPath] = &copyBinding
+	return nil
+}
+
+// PeerUIDGroupLabel renders the instance identity used for peer_uid grouping.
+func PeerUIDGroupLabel(binding SourceBinding) string {
+	return fmt.Sprintf("(engine=%s, instance_id=%s)", binding.Engine, binding.InstanceID)
+}
+
+// ValidatePeerUIDGroups enforces the peer_uid model: every binding in one
+// (engine, instance_id) group shares the same dedicated non-zero UID, and
+// different groups use distinct UIDs. UID 0, wildcards and ranges are rejected.
+func ValidatePeerUIDGroups(bindings []SourceBinding) error {
+	groupUIDs := make(map[string]uint32)
+	groupMembers := make(map[string]string)
+	uidGroups := make(map[uint32]string)
+	uidMembers := make(map[uint32]string)
+	for _, binding := range bindings {
+		label := PeerUIDGroupLabel(binding)
+		if binding.PeerUID == 0 {
+			return &ValidationError{
+				Reason: "peer_uid_invalid",
+				Detail: fmt.Sprintf("peer_uid must be a dedicated non-zero UID for engine group %s (binding %s)", label, binding.SourceID),
+			}
+		}
+		groupKey := binding.Engine + "\x00" + binding.InstanceID
+		if existingUID, exists := groupUIDs[groupKey]; exists {
+			if existingUID != binding.PeerUID {
+				return fmt.Errorf("engine group %s must share one peer_uid: binding %s uses peer_uid %d but binding %s uses peer_uid %d",
+					label, groupMembers[groupKey], existingUID, binding.SourceID, binding.PeerUID)
+			}
+			continue
+		}
+		if ownerLabel, exists := uidGroups[binding.PeerUID]; exists {
+			return fmt.Errorf("peer_uid %d must be unique per engine group: shared by %s (binding %s) and %s (binding %s)",
+				binding.PeerUID, ownerLabel, uidMembers[binding.PeerUID], label, binding.SourceID)
+		}
+		groupUIDs[groupKey] = binding.PeerUID
+		groupMembers[groupKey] = binding.SourceID
+		uidGroups[binding.PeerUID] = label
+		uidMembers[binding.PeerUID] = binding.SourceID
+	}
 	return nil
 }
 
@@ -207,7 +259,10 @@ func ValidateBinding(binding SourceBinding, routes map[string]Route) error {
 		return &ValidationError{Reason: "binding_incomplete", Detail: "required source binding field missing"}
 	}
 	if binding.PeerUID == 0 {
-		return &ValidationError{Reason: "peer_uid_invalid", Detail: "peer_uid must be a dedicated non-zero UID"}
+		return &ValidationError{
+			Reason: "peer_uid_invalid",
+			Detail: fmt.Sprintf("peer_uid must be a dedicated non-zero UID shared by engine group %s", PeerUIDGroupLabel(binding)),
+		}
 	}
 	switch binding.Framing {
 	case FramingNewline, FramingLengthPrefixU32BE, FramingDatagram:

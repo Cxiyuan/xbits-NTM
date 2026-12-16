@@ -24,6 +24,12 @@ def load_gate_script():
 
 
 class SuricataDeployGateTest(unittest.TestCase):
+    def test_deploy_and_fixture_enable_pgsql_app_layer(self) -> None:
+        for path in (DEPLOY, ROOT / "tests" / "suricata" / "fixtures" / "suricata.yaml"):
+            config = yaml.safe_load(path.read_text(encoding="utf-8"))
+            node = config.get("app-layer", {}).get("protocols", {}).get("pgsql", {})
+            self.assertIs(node.get("enabled"), True, str(path))
+
     def test_deploy_config_and_compose_mount_gate(self) -> None:
         module = load_gate_script()
         module.check_suricata_volume()

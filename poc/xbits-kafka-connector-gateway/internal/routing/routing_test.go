@@ -2,6 +2,7 @@ package routing
 
 import (
 	"errors"
+	"strings"
 	"testing"
 )
 
@@ -130,5 +131,78 @@ func TestDeriveInstanceIDStable(t *testing.T) {
 	}
 	if a == "" {
 		t.Fatal("derived instance id must be non-empty")
+	}
+}
+
+func TestPeerUIDGroupSharedAndUniqueRules(t *testing.T) {
+	// Same (engine, instance_id) group shares one UID across streams: pass.
+	table := NewTable()
+	base := testBinding()
+	if err := table.AddBinding(base); err != nil {
+		t.Fatalf("add first binding: %v", err)
+	}
+	sameGroup := base
+	sameGroup.SourceID = "suri-eve-src"
+	sameGroup.Stream = "eve"
+	sameGroup.SocketPath = "/run/xbits/sockets/suricata-suri-01-eve.sock"
+	sameGroup.PeerUID = base.PeerUID
+	if err := table.AddBinding(sameGroup); err != nil {
+		t.Fatalf("same engine instance must share one peer_uid: %v", err)
+	}
+
+	// Same group with a different UID: reject with group/uid detail.
+	tableMismatch := NewTable()
+	if err := tableMismatch.AddBinding(base); err != nil {
+		t.Fatalf("add base binding: %v", err)
+	}
+	conflictingUID := base
+	conflictingUID.SourceID = "suri-eve-bad"
+	conflictingUID.Stream = "eve"
+	conflictingUID.SocketPath = "/run/xbits/sockets/suricata-suri-01-eve.sock"
+	conflictingUID.PeerUID = base.PeerUID + 1
+	if err := tableMismatch.AddBinding(conflictingUID); err == nil {
+		t.Fatal("same engine instance with different peer_uid must fail")
+	} else if !strings.Contains(err.Error(), "(engine=suricata, instance_id=suri-01)") ||
+		!strings.Contains(err.Error(), "peer_uid") {
+		t.Fatalf("same-group mismatch error lacks group/uid detail: %v", err)
+	}
+
+	// Different (engine, instance_id) group reusing a UID: reject.
+	otherGroup := base
+	otherGroup.SourceID = "zeek-meta-src"
+	otherGroup.Engine = "zeek"
+	otherGroup.Stream = "meta"
+	otherGroup.InstanceID = "zeek-01"
+	otherGroup.PayloadSchemaVersion = "zeek.json.v9"
+	otherGroup.Framing = FramingLengthPrefixU32BE
+	otherGroup.SocketPath = "/run/xbits/sockets/zeek-zeek-01-meta.sock"
+	otherGroup.PeerUID = base.PeerUID
+	if err := table.AddBinding(otherGroup); err == nil {
+		t.Fatal("different engine group reusing peer_uid must fail")
+	} else if !strings.Contains(err.Error(), "peer_uid") ||
+		!strings.Contains(err.Error(), "(engine=zeek, instance_id=zeek-01)") {
+		t.Fatalf("cross-group collision error lacks group/uid detail: %v", err)
+	}
+
+	// Different instance of same engine reusing a UID: reject (distinct group).
+	secondInstance := base
+	secondInstance.SourceID = "suri-02-alert"
+	secondInstance.InstanceID = "suri-02"
+	secondInstance.SocketPath = "/run/xbits/sockets/suricata-suri-02-alert.sock"
+	secondInstance.PeerUID = base.PeerUID
+	if err := table.AddBinding(secondInstance); err == nil {
+		t.Fatal("different engine instance reusing peer_uid must fail")
+	}
+
+	// UID 0 is always rejected.
+	zero := base
+	zero.SourceID = "zero-src"
+	zero.InstanceID = "suri-03"
+	zero.SocketPath = "/run/xbits/sockets/suricata-suri-03-alert.sock"
+	zero.PeerUID = 0
+	if err := table.AddBinding(zero); err == nil {
+		t.Fatal("peer_uid 0 must fail")
+	} else if !strings.Contains(err.Error(), "(engine=suricata, instance_id=suri-03)") {
+		t.Fatalf("uid zero error lacks group detail: %v", err)
 	}
 }
