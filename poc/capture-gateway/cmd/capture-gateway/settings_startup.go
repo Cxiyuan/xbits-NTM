@@ -153,7 +153,7 @@ func applySettingsOverlay(cfg config.Config, overlay settings.StartupOverlay) co
 	return cfg
 }
 
-// applyNormalizationStartupOverlay materializes the pending/applied normalization
+// applyNormalizationStartupOverlay materializes a concrete normalization
 // policy before the exporter starts. Apply leaves an unchanged snapshot and its
 // receipt untouched, while a changed snapshot invalidates the old receipt.
 func applyNormalizationStartupOverlay(value *settings.NormalizationSettings, configPath, receiptPath string) error {
@@ -165,6 +165,57 @@ func applyNormalizationStartupOverlay(value *settings.NormalizationSettings, con
 		JA4CFingerprintEnabled: value.Ndpi.JA4CFingerprintEnabled,
 		TLSMaxBlocks:           value.Ndpi.TLSMaxBlocks,
 	})
+}
+
+const (
+	normalizationSourceMySQLOverlay      = "settings_mysql_overlay"
+	normalizationSourceBootstrapDefault  = "settings_bootstrap_default"
+	normalizationSourceBootstrapOverride = "settings_bootstrap_environment"
+)
+
+// resolveNormalizationStartupSettings selects the canonical nDPI normalization
+// policy used to generate the startup snapshot. Precedence is:
+//
+//  1. A ready Settings MySQL startup overlay (applied values plus pending
+//     RESTART values). This preserves the existing snapshot path.
+//  2. The immutable Settings bootstrap values when the MySQL store is not
+//     configured, unavailable, or uninitialized. These start from
+//     settings.DefaultNormalizationSettings() (ja3s=true, ja4c=true,
+//     tls_max_blocks=0) and honor the shared XBITS_NDPI_* env overrides.
+//  3. settings.DefaultNormalizationSettings() as a final defensive fallback.
+//
+// The exporter therefore always receives a canonical snapshot that cannot
+// contradict the effective Settings defaults.
+func resolveNormalizationStartupSettings(overlay *settings.NormalizationSettings, seed settings.BootstrapSeed) (settings.NormalizationSettings, string) {
+	if overlay != nil {
+		return *overlay, normalizationSourceMySQLOverlay
+	}
+	if seed.Effective.Normalization != nil {
+		source := normalizationSourceBootstrapDefault
+		if seed.CategorySources[settings.CategoryNormalization] == settings.SourceEnvironment {
+			source = normalizationSourceBootstrapOverride
+		}
+		return *seed.Effective.Normalization, source
+	}
+	return settings.DefaultNormalizationSettings(), normalizationSourceBootstrapDefault
+}
+
+type normalizationStartupMaterialization struct {
+	Settings settings.NormalizationSettings
+	Source   string
+}
+
+// materializeNormalizationStartupSnapshot always writes the canonical snapshot
+// before the exporter starts, including the no-MySQL default path. Corrupt
+// existing snapshots, symlink targets, or write failures return an error so
+// capture-gateway fails closed instead of starting with a missing or stale
+// normalization configuration.
+func materializeNormalizationStartupSnapshot(overlay *settings.NormalizationSettings, seed settings.BootstrapSeed, configPath, receiptPath string) (normalizationStartupMaterialization, error) {
+	value, source := resolveNormalizationStartupSettings(overlay, seed)
+	if err := applyNormalizationStartupOverlay(&value, configPath, receiptPath); err != nil {
+		return normalizationStartupMaterialization{Settings: value, Source: source}, err
+	}
+	return normalizationStartupMaterialization{Settings: value, Source: source}, nil
 }
 
 func confirmSettingsRestartOnce(ctx context.Context, service *settings.Service) {
