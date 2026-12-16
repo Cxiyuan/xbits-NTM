@@ -936,6 +936,78 @@ bool TlsVersionAllowed(std::uint8_t major, std::uint8_t minor) noexcept {
     return major == 0x03 && minor >= 0x01 && minor <= 0x04;
 }
 
+bool IsTls13CipherSuite(std::uint16_t cipher_suite) noexcept {
+    switch (cipher_suite) {
+    case 0x1301: // TLS_AES_128_GCM_SHA256
+    case 0x1302: // TLS_AES_256_GCM_SHA384
+    case 0x1303: // TLS_CHACHA20_POLY1305_SHA256
+    case 0x1304: // TLS_AES_128_CCM_SHA256
+    case 0x1305: // TLS_AES_128_CCM_8_SHA256
+        return true;
+    default:
+        return false;
+    }
+}
+
+enum class Tls12CipherFamily {
+    kUnknown,
+    kAesGcm,
+    kChaCha20Poly1305,
+    kCbcSha1,
+    kCbcSha256,
+    kCbcSha384,
+};
+
+Tls12CipherFamily ClassifyTls12CipherSuite(
+    std::uint16_t cipher_suite) noexcept {
+    switch (cipher_suite) {
+    // TLS 1.2 AES-GCM suites (8-byte explicit nonce + 16-byte tag).
+    case 0x009C:
+    case 0x009D:
+    case 0x009E:
+    case 0x009F:
+    case 0xC02B:
+    case 0xC02C:
+    case 0xC02F:
+    case 0xC030:
+    case 0xC09C:
+    case 0xC09D:
+    case 0xC09E:
+    case 0xC09F:
+        return Tls12CipherFamily::kAesGcm;
+    // TLS 1.2 ChaCha20-Poly1305 (implicit nonce + 16-byte tag).
+    case 0xCCA8:
+    case 0xCCA9:
+    case 0xCCAA:
+        return Tls12CipherFamily::kChaCha20Poly1305;
+    // TLS 1.2 CBC suites with SHA-1 MAC (20 bytes).
+    case 0x002F:
+    case 0x0035:
+    case 0x003C:
+    case 0xC009:
+    case 0xC00A:
+    case 0xC013:
+    case 0xC014:
+        return Tls12CipherFamily::kCbcSha1;
+    // TLS 1.2 CBC suites with SHA-256 MAC (32 bytes).
+    case 0xC023:
+    case 0xC027:
+        return Tls12CipherFamily::kCbcSha256;
+    // TLS 1.2 CBC suites with SHA-384 MAC (48 bytes).
+    case 0xC024:
+    case 0xC028:
+        return Tls12CipherFamily::kCbcSha384;
+    default:
+        return Tls12CipherFamily::kUnknown;
+    }
+}
+
+bool Tls12CipherSupported(std::uint16_t cipher_suite) noexcept {
+    return !IsTls13CipherSuite(cipher_suite) &&
+           ClassifyTls12CipherSuite(cipher_suite) !=
+               Tls12CipherFamily::kUnknown;
+}
+
 bool ValidateTlsExtensions(const std::uint8_t* p, std::size_t len) {
     std::size_t off = 0;
     while (off < len) {
@@ -1010,15 +1082,27 @@ bool ValidateTlsServerHello(const std::uint8_t* p, std::size_t len,
             const std::uint16_t ext_type = ReadBe16(ext + e);
             const std::size_t elen = ReadBe16(ext + e + 2);
             const std::uint8_t* edata = ext + e + 4;
-            if (ext_type == 0x002B && elen == 2 &&
-                edata[0] == 0x03 && edata[1] == 0x04) {
-                tls13 = true;
+            if (ext_type == 0x002B) {
+                if (elen != 2) return false;
+                if (edata[0] == 0x03 && edata[1] == 0x04) {
+                    tls13 = true;
+                }
             }
             e += 4 + elen;
         }
         off += ext_len;
     }
-    return off == len;
+    if (off != len) return false;
+    // Version/cipher suite must agree: TLS 1.3 suites only with a TLS 1.3
+    // ServerHello (supported_versions=0x0304), and TLS 1.2 only with a
+    // supported TLS 1.2 suite.  Unknown suites fail closed instead of being
+    // treated as generic 12-byte Finished evidence.
+    if (tls13) {
+        if (!IsTls13CipherSuite(selected_cipher)) return false;
+    } else if (!Tls12CipherSupported(selected_cipher)) {
+        return false;
+    }
+    return true;
 }
 
 std::size_t Tls13FinishedVerifyLength(std::uint16_t cipher_suite) noexcept {
@@ -1041,6 +1125,34 @@ std::size_t ExpectedTlsFinishedLength(const TlsObservation& state) noexcept {
     // SHA-384=48); unknown suites fail closed.
     if (state.tls13) return Tls13FinishedVerifyLength(state.selected_cipher);
     return 12;
+}
+
+bool Tls12EncryptedFinishedRecordLengthOk(
+    std::uint16_t cipher_suite, std::size_t rec_len) noexcept {
+    // Without session keys the Finished handshake header is unreadable, but
+    // its TLSCiphertext length is still bound to the negotiated suite:
+    //   Finished plaintext = handshake header(4) + verify_data(12) = 16 bytes.
+    //   AES-GCM: explicit nonce(8) + 16 + tag(16) = exact 40 bytes.
+    //   ChaCha20-Poly1305: implicit nonce + 16 + tag(16) = exact 32 bytes.
+    //   CBC: explicit IV(16) + block-aligned(16 + MAC + padding).
+    switch (ClassifyTls12CipherSuite(cipher_suite)) {
+    case Tls12CipherFamily::kAesGcm:
+        return rec_len == 40;
+    case Tls12CipherFamily::kChaCha20Poly1305:
+        return rec_len == 32;
+    case Tls12CipherFamily::kCbcSha1:
+        // 16 IV + padded(16 + 20 MAC + padding) >= 16 + 48 = 64.
+        return rec_len >= 64 && (rec_len % 16) == 0;
+    case Tls12CipherFamily::kCbcSha256:
+        // 16 IV + padded(16 + 32 MAC + padding) >= 16 + 64 = 80.
+        return rec_len >= 80 && (rec_len % 16) == 0;
+    case Tls12CipherFamily::kCbcSha384:
+        // 16 IV + padded(16 + 48 MAC + padding) >= 16 + 80 = 96.
+        return rec_len >= 96 && (rec_len % 16) == 0;
+    case Tls12CipherFamily::kUnknown:
+    default:
+        return false;
+    }
 }
 
 bool KnownTlsHandshakeType(std::uint8_t type) noexcept {
@@ -1108,20 +1220,72 @@ void AdvanceTlsRecord(const std::uint8_t* record, std::size_t size,
                 coherent = true;
             }
         }
+        if (state.saw_change_cipher_spec && coherent && !state.tls13 &&
+            state.saw_finished_after_ccs && !state.order_invalid &&
+            ((first_type == 1 && state.saw_client_hello) ||
+             (first_type == 2 && state.saw_server_hello))) {
+            // Real Oracle 21c TCPS capture performs TLS 1.2 renegotiation on
+            // the same TCP flow after encrypted application data.  A new
+            // ClientHello/ServerHello in the same direction starts a fresh
+            // handshake generation; old Finished/CCS progress is reset so the
+            // new handshake still needs its own ordered CCS + Finished +
+            // protected AppData evidence.  TLS 1.3 renegotiation is illegal.
+            state.incomplete = false;
+            state.saw_change_cipher_spec = false;
+            state.saw_finished = false;
+            state.saw_finished_after_ccs = false;
+            state.saw_application_data_after_finished = false;
+            state.saw_plaintext_finished = false;
+            state.saw_encrypted_finished = false;
+            state.finished_plaintext_len = 0;
+        }
         if (state.saw_change_cipher_spec && !coherent) {
-            if (rec_len >= 16) {
-                // TLS 1.2/1.3 Finished after CCS is encrypted and its
-                // handshake header is unreadable.  Minimum plausible payload
-                // is verify_data (>=12) plus cipher overhead/MAC/tag (>=4),
-                // so rec_len >= 16 is a conservative lower bound; observed
-                // real 21c AES256-GCM record is 40 bytes.  Never infer
-                // Finished from shorter/empty records.
+            if (state.tls13) {
+                // TLS 1.3 protects all post-ServerHello handshake messages
+                // (including Finished) inside outer application_data (0x17)
+                // records.  An opaque outer handshake (0x16) record after CCS
+                // is not valid TLS 1.3 Finished evidence; fail closed.
+                state.order_invalid = true;
+                return;
+            }
+            if (!state.saw_finished_after_ccs &&
+                Tls12EncryptedFinishedRecordLengthOk(state.selected_cipher,
+                                                     rec_len)) {
+                // TLS 1.2 Finished after CCS is encrypted and its handshake
+                // header is unreadable; require the exact suite-bound
+                // ciphertext length (real 21c AES256-GCM 0xC030 = 40 B).
                 state.saw_finished = true;
                 state.saw_finished_after_ccs = true;
                 state.saw_encrypted_finished = true;
             } else {
+                // Includes empty/truncated records, duplicate opaque records,
+                // arbitrary 16-byte opaque records, mismatched suite lengths,
+                // unknown TLS 1.2 cipher suites and TLS 1.3 0x16.
                 state.order_invalid = true;
             }
+            return;
+        }
+        // Post-CCS coherent handshake records are accepted only as a single
+        // exact-length Finished record (TLS1.2 verify_data=12, TLS1.3
+        // SHA-256=32/SHA-384=48).  Anything else after CCS is out of order.
+        if (state.saw_change_cipher_spec) {
+            const std::size_t expected =
+                ExpectedTlsFinishedLength(state);
+            const bool single_finished =
+                expected != 0 && rec_len == 4 + expected && payload[0] == 20 &&
+                static_cast<std::size_t>(payload[1]) == 0 &&
+                static_cast<std::size_t>(payload[2]) == 0 &&
+                static_cast<std::size_t>(payload[3]) == expected &&
+                !state.saw_finished_after_ccs;
+            if (!single_finished) {
+                state.order_invalid = true;
+                return;
+            }
+            state.saw_finished = true;
+            state.saw_plaintext_finished = true;
+            state.finished_plaintext_len = expected;
+            state.saw_finished_after_ccs = true;
+            state.saw_encrypted_finished = false;
             return;
         }
         std::size_t hp = 0;

@@ -366,20 +366,21 @@ Bytes TlsClientHelloBody() {
     U16Be(body, 0x0303); // legacy_version
     for (int i = 0; i < 32; ++i) body.push_back(static_cast<std::uint8_t>(i));
     body.push_back(0); // session_id length
-    U16Be(body, 4);    // cipher_suites length
+    U16Be(body, 6);    // cipher_suites length
     U16Be(body, 0x1301);
     U16Be(body, 0x1302);
+    U16Be(body, 0xC030); // real Oracle 21c TCPS AES256-GCM suite
     body.push_back(1); // compression_methods length
     body.push_back(0); // null compression
     return body;
 }
 
-Bytes TlsServerHelloBody() {
+Bytes TlsServerHelloBody(std::uint16_t cipher_suite = 0xC030) {
     Bytes body;
     U16Be(body, 0x0303); // legacy_version
     for (int i = 0; i < 32; ++i) body.push_back(static_cast<std::uint8_t>(0x80 + i));
     body.push_back(0); // session_id length
-    U16Be(body, 0x1301); // cipher_suite
+    U16Be(body, cipher_suite); // cipher_suite
     body.push_back(0);   // null compression
     return body;
 }
@@ -390,6 +391,15 @@ Bytes TlsClientHello() {
 
 Bytes TlsServerHello() {
     return TlsRecord(0x16, TlsHandshake(0x02, TlsServerHelloBody()));
+}
+
+Bytes TlsServerHello12(std::uint16_t cipher_suite) {
+    return TlsRecord(0x16, TlsHandshake(0x02, TlsServerHelloBody(cipher_suite)));
+}
+
+Bytes TlsOpaqueHandshake(std::size_t payload_len) {
+    Bytes payload(payload_len, 0x6b);
+    return TlsRecord(0x16, payload);
 }
 
 Bytes TlsShortClientHello() {
@@ -2926,6 +2936,531 @@ void TestQaFinalBlockersABC() {
     }
 }
 
+void TestR3BlockersB11B12AndTlsOpaque() {
+    auto clear_baseline_steps = [] {
+        std::vector<std::pair<Direction, Bytes>> steps;
+        steps.push_back(
+            {Direction::kClientToServer,
+             ConnectPacket(
+                 "(DESCRIPTION=(CONNECT_DATA=(SERVICE_NAME=XEPDB1)(SID=ORCL)"
+                 "(CID=(PROGRAM=sqlplus)(HOST=client01)(USER=oracle)))"
+                 "(ADDRESS=(PROTOCOL=tcp)(HOST=10.0.0.2)(PORT=1521)))")});
+        steps.push_back({Direction::kServerToClient, AcceptPacket()});
+        steps.push_back({Direction::kClientToServer, TnsSns(SnsBody(false))});
+        steps.push_back({Direction::kServerToClient, TnsSns(SnsServerBody(false))});
+        steps.push_back({Direction::kClientToServer,
+                         TnsData(0x01, SetProtocolBody(6))});
+        steps.push_back({Direction::kClientToServer,
+                         TnsData(0x03, ClientAuthBody(
+                                           0x76, "appuser",
+                                           {{"AUTH_TERMINAL", "pts/1"},
+                                            {"AUTH_PROGRAM_NM", "sqlplus"},
+                                            {"AUTH_MACHINE", "client01"}}))});
+        steps.push_back({Direction::kClientToServer,
+                         TnsData(0x03, ClientAuthBody(
+                                           0x73, "appuser",
+                                           {{"AUTH_SESSKEY", "KEY"},
+                                            {"AUTH_PASSWORD", "PASS"}}))});
+        steps.push_back({Direction::kServerToClient,
+                         TnsData(0x08, ServerOpiBody(
+                                           {{"AUTH_DBNAME", "XEPDB1"},
+                                            {"AUTH_SESSION_ID", "4"}}))});
+        return steps;
+    };
+
+    // New blocker: opaque 0x16 handshake records after CCS must not be
+    // accepted as Finished by length alone.  TLS1.3 (0x1301 expects 32)
+    // with a 16/32-byte opaque 0x16 must fail closed, TLS1.2 arbitrary
+    // 16/39-byte records must fail, and only the suite-bound AES-GCM 40-byte
+    // ciphertext record proves encrypted Finished.
+    {
+        for (std::size_t opaque_len : {std::size_t{16}, std::size_t{32}}) {
+            std::vector<std::pair<Direction, Bytes>> steps;
+            steps.push_back({Direction::kClientToServer, TlsClientHello()});
+            steps.push_back(
+                {Direction::kServerToClient, TlsServerHello13(0x1301)});
+            steps.push_back({Direction::kClientToServer, TlsChangeCipherSpec()});
+            steps.push_back({Direction::kClientToServer,
+                             TlsOpaqueHandshake(opaque_len)});
+            steps.push_back({Direction::kServerToClient, TlsChangeCipherSpec()});
+            steps.push_back({Direction::kServerToClient,
+                             TlsOpaqueHandshake(opaque_len)});
+            steps.push_back({Direction::kServerToClient, TlsAppData()});
+            const auto obs = RunChunks(steps);
+            CheckObservationValidity(obs, "tls13_opaque_0x16_rejected");
+            const auto* session = FindObs(obs, RecordKind::kSession);
+            Check(session != nullptr &&
+                      session->visibility != Visibility::kEncrypted &&
+                      !(CellIs(*session, "oracle.tls_negotiated",
+                               FieldState::kPresent) &&
+                        CellString(*session, "oracle.tls_negotiated") == "true") &&
+                      CellString(*session, "oracle.connection_outcome") ==
+                          "incomplete",
+                  "TLS1.3 opaque 0x16 record must stay incomplete, not encrypted");
+        }
+        // TLS1.3 0x1301 with opaque exactly 16 bytes at each side, but one
+        // direction only -> bidirectional CCS/Finished required; still not
+        // encrypted/incomplete.
+        {
+            std::vector<std::pair<Direction, Bytes>> one;
+            one.push_back({Direction::kClientToServer, TlsClientHello()});
+            one.push_back(
+                {Direction::kServerToClient, TlsServerHello13(0x1301)});
+            one.push_back({Direction::kClientToServer, TlsChangeCipherSpec()});
+            one.push_back({Direction::kClientToServer,
+                           TlsOpaqueHandshake(16)});
+            one.push_back({Direction::kServerToClient, TlsChangeCipherSpec()});
+            one.push_back({Direction::kServerToClient, TlsAppData()});
+            const auto obs = RunChunks(one);
+            CheckObservationValidity(obs, "tls13_opaque16_one_sided_rejected");
+            const auto* session = FindObs(obs, RecordKind::kSession);
+            Check(session != nullptr &&
+                      session->visibility != Visibility::kEncrypted &&
+                      CellString(*session, "oracle.connection_outcome") ==
+                          "incomplete",
+                  "TLS1.3 one-sided opaque 16-byte record rejected");
+        }
+        // TLS1.2 selected AES-GCM cipher 0xC030: 16/39-byte opaque rejected,
+        // exact real-shaped 40-byte ciphertext Finished accepted.
+        for (std::size_t bad_len : {std::size_t{16}, std::size_t{32},
+                                    std::size_t{36}, std::size_t{39}}) {
+            std::vector<std::pair<Direction, Bytes>> bad;
+            bad.push_back({Direction::kClientToServer, TlsClientHello()});
+            bad.push_back(
+                {Direction::kServerToClient, TlsServerHello12(0xC030)});
+            bad.push_back({Direction::kClientToServer, TlsChangeCipherSpec()});
+            bad.push_back(
+                {Direction::kClientToServer, TlsOpaqueHandshake(bad_len)});
+            bad.push_back({Direction::kServerToClient, TlsChangeCipherSpec()});
+            bad.push_back(
+                {Direction::kServerToClient, TlsOpaqueHandshake(bad_len)});
+            bad.push_back({Direction::kServerToClient, TlsAppData()});
+            const auto obs_bad = RunChunks(bad);
+            CheckObservationValidity(obs_bad, "tls12_opaque_bad_rejected");
+            const auto* bad_session = FindObs(obs_bad, RecordKind::kSession);
+            Check(bad_session != nullptr &&
+                      bad_session->visibility != Visibility::kEncrypted &&
+                      !(CellIs(*bad_session, "oracle.tls_negotiated",
+                               FieldState::kPresent) &&
+                        CellString(*bad_session, "oracle.tls_negotiated") ==
+                            "true") &&
+                      CellString(*bad_session, "oracle.connection_outcome") ==
+                          "incomplete",
+                  "TLS1.2 non-suite-bound opaque record rejected incomplete");
+        }
+        {
+            std::vector<std::pair<Direction, Bytes>> ok;
+            ok.push_back({Direction::kClientToServer, TlsClientHello()});
+            ok.push_back(
+                {Direction::kServerToClient, TlsServerHello12(0xC030)});
+            ok.push_back({Direction::kClientToServer, TlsChangeCipherSpec()});
+            ok.push_back(
+                {Direction::kClientToServer, TlsOpaqueHandshake(40)});
+            ok.push_back({Direction::kServerToClient, TlsChangeCipherSpec()});
+            ok.push_back(
+                {Direction::kServerToClient, TlsOpaqueHandshake(40)});
+            ok.push_back({Direction::kServerToClient, TlsAppData()});
+            const auto obs_ok = RunChunks(ok);
+            CheckObservationValidity(obs_ok, "tls12_opaque40_valid");
+            const auto* ok_session = FindObs(obs_ok, RecordKind::kSession);
+            Check(ok_session != nullptr &&
+                      ok_session->visibility == Visibility::kEncrypted &&
+                      CellString(*ok_session, "oracle.tls_negotiated") == "true" &&
+                      CellString(*ok_session, "oracle.connection_outcome") ==
+                          "encrypted",
+                  "TLS1.2 AES-GCM 40-byte ciphertext Finished accepted");
+        }
+        // Real 21c TCPS capture shape: TLS1.2 renegotiation on the same TCP
+        // flow (new ClientHello/ServerHello) must still require and accept
+        // fresh bidirectional CCS + 40-byte AES-GCM Finished + AppData.
+        {
+            std::vector<std::pair<Direction, Bytes>> reneg;
+            for (int round = 0; round < 2; ++round) {
+                reneg.push_back({Direction::kClientToServer, TlsClientHello()});
+                reneg.push_back(
+                    {Direction::kServerToClient, TlsServerHello12(0xC030)});
+                reneg.push_back(
+                    {Direction::kClientToServer, TlsChangeCipherSpec()});
+                reneg.push_back(
+                    {Direction::kClientToServer, TlsOpaqueHandshake(40)});
+                reneg.push_back(
+                    {Direction::kServerToClient, TlsChangeCipherSpec()});
+                reneg.push_back(
+                    {Direction::kServerToClient, TlsOpaqueHandshake(40)});
+                reneg.push_back(
+                    {Direction::kClientToServer, TlsAppData()});
+                reneg.push_back(
+                    {Direction::kServerToClient, TlsAppData()});
+            }
+            const auto obs_reneg = RunChunks(reneg);
+            CheckObservationValidity(obs_reneg, "tls12_renegotiation_valid");
+            const auto* reneg_session =
+                FindObs(obs_reneg, RecordKind::kSession);
+            Check(reneg_session != nullptr &&
+                      reneg_session->visibility == Visibility::kEncrypted &&
+                      CellString(*reneg_session, "oracle.tls_negotiated") ==
+                          "true" &&
+                      CellString(*reneg_session, "oracle.connection_outcome") ==
+                          "encrypted",
+                  "TLS1.2 renegotiation encrypted positive preserved");
+        }
+        // Version/cipher mismatch: TLS1.3-only 0x1301 suite in a TLS1.2
+        // (no supported_versions) ServerHello must fail closed malformed.
+        {
+            std::vector<std::pair<Direction, Bytes>> mismatch;
+            mismatch.push_back({Direction::kClientToServer, TlsClientHello()});
+            mismatch.push_back(
+                {Direction::kServerToClient, TlsServerHello12(0x1301)});
+            mismatch.push_back({Direction::kClientToServer,
+                                TlsChangeCipherSpec()});
+            mismatch.push_back({Direction::kClientToServer, TlsFinished()});
+            mismatch.push_back({Direction::kServerToClient,
+                                TlsChangeCipherSpec()});
+            mismatch.push_back({Direction::kServerToClient, TlsFinished()});
+            mismatch.push_back({Direction::kServerToClient, TlsAppData()});
+            const auto obs = RunChunks(mismatch);
+            CheckObservationValidity(obs, "tls12_with_tls13_cipher_rejected");
+            const auto* session = FindObs(obs, RecordKind::kSession);
+            Check(session != nullptr &&
+                      session->visibility != Visibility::kEncrypted &&
+                      !(CellIs(*session, "oracle.tls_negotiated",
+                               FieldState::kPresent) &&
+                        CellString(*session, "oracle.tls_negotiated") == "true"),
+                  "TLS1.2 ServerHello selecting TLS1.3 cipher rejected");
+        }
+        // Empty post-CCS 0x16 record, truncated post-CCS record, and
+        // AppData-before-Finished illegal order.
+        {
+            std::vector<std::pair<Direction, Bytes>> empty_steps;
+            empty_steps.push_back({Direction::kClientToServer, TlsClientHello()});
+            empty_steps.push_back({Direction::kServerToClient, TlsServerHello()});
+            empty_steps.push_back({Direction::kClientToServer, TlsChangeCipherSpec()});
+            empty_steps.push_back({Direction::kClientToServer, TlsRecord(0x16, {})});
+            empty_steps.push_back({Direction::kServerToClient, TlsChangeCipherSpec()});
+            empty_steps.push_back({Direction::kServerToClient, TlsRecord(0x16, {})});
+            empty_steps.push_back({Direction::kServerToClient, TlsAppData()});
+            const auto obs_empty = RunChunks(empty_steps);
+            CheckObservationValidity(obs_empty, "tls_empty_post_ccs");
+            const auto* empty_session =
+                FindObs(obs_empty, RecordKind::kSession);
+            Check(empty_session != nullptr &&
+                      empty_session->visibility != Visibility::kEncrypted &&
+                      CellString(*empty_session, "oracle.connection_outcome") ==
+                          "incomplete",
+                  "empty post-CCS 0x16 record rejected incomplete");
+        }
+        {
+            std::vector<std::pair<Direction, Bytes>> trunc_steps;
+            trunc_steps.push_back({Direction::kClientToServer, TlsClientHello()});
+            trunc_steps.push_back(
+                {Direction::kServerToClient, TlsServerHello12(0xC030)});
+            trunc_steps.push_back(
+                {Direction::kClientToServer, TlsChangeCipherSpec()});
+            Bytes partial = TlsOpaqueHandshake(40);
+            partial.resize(15); // header declares 40, only 10 payload bytes
+            trunc_steps.push_back(
+                {Direction::kClientToServer, partial});
+            trunc_steps.push_back(
+                {Direction::kServerToClient, TlsChangeCipherSpec()});
+            trunc_steps.push_back(
+                {Direction::kServerToClient, TlsOpaqueHandshake(40)});
+            trunc_steps.push_back({Direction::kServerToClient, TlsAppData()});
+            const auto obs_trunc = RunChunks(trunc_steps);
+            CheckObservationValidity(obs_trunc, "tls_truncated_post_ccs");
+            const auto* trunc_session =
+                FindObs(obs_trunc, RecordKind::kSession);
+            Check(trunc_session != nullptr &&
+                      trunc_session->visibility == Visibility::kTruncated &&
+                      CellString(*trunc_session, "oracle.connection_outcome") ==
+                          "incomplete" &&
+                      !(CellIs(*trunc_session, "oracle.tls_negotiated",
+                               FieldState::kPresent) &&
+                        CellString(*trunc_session, "oracle.tls_negotiated") ==
+                            "true"),
+                  "truncated post-CCS record stays truncated/incomplete");
+        }
+        {
+            std::vector<std::pair<Direction, Bytes>> order_steps;
+            order_steps.push_back({Direction::kClientToServer, TlsClientHello()});
+            order_steps.push_back(
+                {Direction::kServerToClient, TlsServerHello12(0xC030)});
+            order_steps.push_back(
+                {Direction::kClientToServer, TlsChangeCipherSpec()});
+            order_steps.push_back(
+                {Direction::kClientToServer, TlsOpaqueHandshake(40)});
+            order_steps.push_back(
+                {Direction::kServerToClient, TlsChangeCipherSpec()});
+            order_steps.push_back({Direction::kServerToClient, TlsAppData()});
+            order_steps.push_back(
+                {Direction::kServerToClient, TlsOpaqueHandshake(40)});
+            order_steps.push_back({Direction::kServerToClient, TlsAppData()});
+            const auto obs_order = RunChunks(order_steps);
+            CheckObservationValidity(obs_order, "tls_appdata_before_finished");
+            const auto* order_session =
+                FindObs(obs_order, RecordKind::kSession);
+            Check(order_session != nullptr &&
+                      order_session->visibility != Visibility::kEncrypted &&
+                      CellString(*order_session, "oracle.connection_outcome") ==
+                          "incomplete",
+                  "AppData before post-CCS Finished rejected incomplete");
+        }
+        {
+            // Both directions CCS + Finished but no post-Finished AppData ->
+            // no encrypted-record evidence, stays incomplete/truncated.
+            std::vector<std::pair<Direction, Bytes>> no_app;
+            no_app.push_back({Direction::kClientToServer, TlsClientHello()});
+            no_app.push_back(
+                {Direction::kServerToClient, TlsServerHello12(0xC030)});
+            no_app.push_back({Direction::kClientToServer, TlsChangeCipherSpec()});
+            no_app.push_back(
+                {Direction::kClientToServer, TlsOpaqueHandshake(40)});
+            no_app.push_back({Direction::kServerToClient, TlsChangeCipherSpec()});
+            no_app.push_back(
+                {Direction::kServerToClient, TlsOpaqueHandshake(40)});
+            const auto obs_no_app = RunChunks(no_app);
+            CheckObservationValidity(obs_no_app, "tls_no_appdata_evidence");
+            const auto* no_app_session =
+                FindObs(obs_no_app, RecordKind::kSession);
+            Check(no_app_session != nullptr &&
+                      no_app_session->visibility != Visibility::kEncrypted &&
+                      CellString(*no_app_session, "oracle.connection_outcome") ==
+                          "incomplete",
+                  "TLS handshake without app data evidence stays incomplete");
+        }
+    }
+    // B11: TLS tail incomplete record upgrades session to truncated fault
+    // while retaining proven encryption state and encrypted-content rank4.
+    {
+        auto steps = TlsFullHandshakeSteps();
+        Bytes partial = TlsAppData();
+        partial.resize(6); // header declares 4-byte payload, only 1 byte present
+        steps.push_back({Direction::kServerToClient, partial});
+        const auto obs = RunChunks(steps);
+        CheckObservationValidity(obs, "b11_tls_tail_incomplete");
+        const auto* session = FindObs(obs, RecordKind::kSession);
+        Check(session != nullptr, "B11 session missing");
+        if (session != nullptr) {
+            Check(session->visibility == Visibility::kTruncated,
+                  "B11 TLS tail incomplete visibility truncated");
+            Check(CellString(*session, "oracle.connection_outcome") ==
+                      "incomplete",
+                  "B11 TLS tail incomplete outcome incomplete");
+            Check(CellIs(*session, "oracle.tls_negotiated", FieldState::kPresent) &&
+                      CellString(*session, "oracle.tls_negotiated") == "true",
+                  "B11 proven tls_negotiated=true retained");
+            Check(CellIs(*session, "oracle.native_encryption",
+                         FieldState::kNotObserved,
+                         ReasonCode::kEncryptedContent),
+                  "B11 encrypted inner field keeps R_ENCRYPTED_CONTENT");
+            int enc_idx = -1, re_idx = -1;
+            for (std::size_t i = 0; i < session->record_reason_codes.size(); ++i) {
+                if (session->record_reason_codes[i] ==
+                    ReasonCode::kEncryptedContent) enc_idx = static_cast<int>(i);
+                if (session->record_reason_codes[i] ==
+                    ReasonCode::kReassemblyIncomplete) re_idx = static_cast<int>(i);
+            }
+            Check(enc_idx >= 0 && re_idx >= 0 && enc_idx < re_idx,
+                  "B11 record reasons sorted encrypted(4) before reassembly(7)");
+        }
+        // Real 21c TCPS tail record shape: 39-byte record header declares
+        // rec_len=34; truncating 1/5/20 bytes from the tail is a session fault.
+        for (std::size_t cut : {std::size_t{1}, std::size_t{5},
+                                std::size_t{20}}) {
+            auto steps_cut = TlsFullHandshakeSteps();
+            Bytes tail = TlsRecord(0x17, Bytes(34, 0x5a));
+            tail.resize(tail.size() - cut);
+            steps_cut.push_back({Direction::kServerToClient, tail});
+            const auto obs_cut = RunChunks(steps_cut);
+            CheckObservationValidity(obs_cut, "b11_tls_tail_39b_cut");
+            const auto* cut_session =
+                FindObs(obs_cut, RecordKind::kSession);
+            Check(cut_session != nullptr, "B11 39B cut session missing");
+            if (cut_session != nullptr) {
+                Check(cut_session->visibility == Visibility::kTruncated,
+                      "B11 39B cut visibility truncated");
+                Check(CellString(*cut_session, "oracle.connection_outcome") ==
+                          "incomplete",
+                      "B11 39B cut outcome incomplete");
+                Check(CellString(*cut_session, "oracle.tls_negotiated") ==
+                          "true",
+                      "B11 39B cut retains tls_negotiated=true");
+                Check(CellIs(*cut_session, "oracle.native_encryption",
+                             FieldState::kNotObserved,
+                             ReasonCode::kEncryptedContent),
+                      "B11 39B cut inner field keeps R_ENCRYPTED_CONTENT");
+                int enc_idx = -1, re_idx = -1;
+                for (std::size_t i = 0;
+                     i < cut_session->record_reason_codes.size(); ++i) {
+                    if (cut_session->record_reason_codes[i] ==
+                        ReasonCode::kEncryptedContent)
+                        enc_idx = static_cast<int>(i);
+                    if (cut_session->record_reason_codes[i] ==
+                        ReasonCode::kReassemblyIncomplete)
+                        re_idx = static_cast<int>(i);
+                }
+                Check(enc_idx >= 0 && re_idx >= 0 && enc_idx < re_idx,
+                      "B11 39B cut reasons encrypted(4) before reassembly(7)");
+            }
+        }
+        // Header truncation tail (<5 bytes) also triggers B11 fault.
+        auto steps_hdr = TlsFullHandshakeSteps();
+        steps_hdr.push_back(
+            {Direction::kServerToClient, Bytes{0x17, 0x03, 0x03}});
+        const auto obs_hdr = RunChunks(steps_hdr);
+        CheckObservationValidity(obs_hdr, "b11_tls_header_tail");
+        const auto* hdr_session = FindObs(obs_hdr, RecordKind::kSession);
+        Check(hdr_session != nullptr &&
+                  hdr_session->visibility == Visibility::kTruncated &&
+                  CellString(*hdr_session, "oracle.connection_outcome") ==
+                      "incomplete",
+              "B11 TLS header tail incomplete -> truncated/incomplete");
+    }
+    // B12: unknown/unsupported TTC token or profile is a protocol fault.
+    {
+        const auto check_fault = [&](const std::vector<std::pair<Direction, Bytes>>& extra,
+                                     const std::string& label) {
+            auto steps = clear_baseline_steps();
+            steps.insert(steps.end(), extra.begin(), extra.end());
+            const auto obs = RunChunks(steps);
+            CheckObservationValidity(obs, label);
+            const auto* session = FindObs(obs, RecordKind::kSession);
+            Check(session != nullptr, label + " session missing");
+            if (session == nullptr) return;
+            Check(session->visibility == Visibility::kMalformed,
+                  label + " visibility malformed");
+            Check(CellIs(*session, "oracle.connection_outcome",
+                         FieldState::kPresent) &&
+                      CellString(*session, "oracle.connection_outcome") ==
+                          "incomplete",
+                  label + " outcome incomplete not ok");
+            Check(CellIs(*session, "oracle.error_phase", FieldState::kPresent) &&
+                      CellString(*session, "oracle.error_phase") == "protocol",
+                  label + " error_phase protocol");
+            Check(std::find(session->record_reason_codes.begin(),
+                            session->record_reason_codes.end(),
+                            ReasonCode::kFieldDecodeUnsupported) !=
+                      session->record_reason_codes.end(),
+                  label + " reasons include R_FIELD_DECODE_UNSUPPORTED");
+            Check(std::is_sorted(
+                      session->record_reason_codes.begin(),
+                      session->record_reason_codes.end(),
+                      [](ReasonCode a, ReasonCode b) {
+                          return ReasonPrecedence(a) < ReasonPrecedence(b);
+                      }),
+                  label + " reasons sorted by precedence");
+            Check(!CellIs(*session, "oracle.tls_negotiated",
+                          FieldState::kPresent),
+                  label + " must not present tls_negotiated=false");
+            Check(!CellIs(*session, "oracle.native_encryption",
+                          FieldState::kPresent),
+                  label + " must not present native_encryption=false");
+            Check(CellIs(*session, "oracle.auth_success", FieldState::kPresent) &&
+                      CellString(*session, "oracle.auth_success") == "true",
+                  label + " earlier auth_success preserved");
+        };
+        // baseline without extra should be ok (no fault)
+        {
+            const auto obs = RunChunks(clear_baseline_steps());
+            CheckObservationValidity(obs, "b12_clear_baseline_complete");
+            const auto* session = FindObs(obs, RecordKind::kSession);
+            Check(session != nullptr &&
+                      CellString(*session, "oracle.connection_outcome") == "ok",
+                  "B12 clear baseline without fault is ok");
+        }
+        // Real 21c clear/auth corpus tokens must stay recognized profile
+        // tokens (not unknown-token faults): data_id 0x00 auth exchange and
+        // client call_id 0x0e cursor-close/end-of-fetch control.
+        {
+            auto steps_known = clear_baseline_steps();
+            steps_known.push_back(
+                {Direction::kClientToServer,
+                 TnsData(0x00, Bytes{0x00, 0x01, 0x54, 0x48})});
+            steps_known.push_back(
+                {Direction::kServerToClient,
+                 TnsData(0x00, Bytes{0x00, 0x00, 0x00})});
+            steps_known.push_back(
+                {Direction::kClientToServer,
+                 TnsData(0x03, Bytes{0x0e, 0x0c})});
+            const auto obs_known = RunChunks(steps_known);
+            CheckObservationValidity(obs_known, "b12_real_known_tokens");
+            const auto* known_session =
+                FindObs(obs_known, RecordKind::kSession);
+            Check(known_session != nullptr &&
+                      known_session->visibility == Visibility::kClear &&
+                      CellString(*known_session, "oracle.connection_outcome") ==
+                          "ok" &&
+                      std::find(known_session->record_reason_codes.begin(),
+                                known_session->record_reason_codes.end(),
+                                ReasonCode::kFieldDecodeUnsupported) ==
+                          known_session->record_reason_codes.end(),
+                  "real 21c data_id 0x00 / call_id 0x0e keep clear/ok");
+        }
+        check_fault(
+            {{Direction::kServerToClient,
+              TnsData(0x99, Bytes{0x01, 0x02})}},
+            "b12_unknown_data_id_0x99");
+        check_fault(
+            {{Direction::kClientToServer,
+              TnsData(0x03, Bytes{0x77, 0x00, 0x00})}},
+            "b12_unknown_call_id_0x77");
+        check_fault(
+            {{Direction::kClientToServer,
+              TnsData(0x03, ExecuteBody(6, 0x63, "SELECT 1 FROM dual"))}},
+            "b12_unsupported_execute_flags_0x63");
+        check_fault(
+            {{Direction::kClientToServer,
+              TnsData(0x01, SetProtocolBody(5))}},
+            "b12_unsupported_setprotocol_v5");
+
+        // Encrypted + decode fault keeps incomplete, retains native=true and
+        // R_ENCRYPTED_CONTENT rank4 ahead of R_FIELD_DECODE_UNSUPPORTED(9).
+        std::vector<std::pair<Direction, Bytes>> enc_steps;
+        enc_steps.push_back(
+            {Direction::kClientToServer,
+             ConnectPacket(
+                 "(DESCRIPTION=(CONNECT_DATA=(SERVICE_NAME=XEPDB1)(SID=ORCL)"
+                 "(CID=(PROGRAM=sqlplus)(HOST=client01)(USER=oracle)))"
+                 "(ADDRESS=(PROTOCOL=tcp)(HOST=10.0.0.2)(PORT=1521)))")});
+        enc_steps.push_back({Direction::kServerToClient, AcceptPacket()});
+        enc_steps.push_back({Direction::kClientToServer, TnsSns(SnsBody(true))});
+        enc_steps.push_back(
+            {Direction::kServerToClient, TnsSns(SnsServerBody(true, true))});
+        enc_steps.push_back(
+            {Direction::kClientToServer, TnsSns(SnsKeyExchangeBody())});
+        enc_steps.push_back(
+            {Direction::kClientToServer,
+             TnsData(0x03, Bytes{0x77, 0x00, 0x00})});
+        enc_steps.push_back(
+            {Direction::kServerToClient, TnsData(0xa5, Bytes{0x13, 0x37})});
+        const auto obs_enc = RunChunks(enc_steps);
+        CheckObservationValidity(obs_enc, "b12_encrypted_decode_fault");
+        const auto* enc_session = FindObs(obs_enc, RecordKind::kSession);
+        Check(enc_session != nullptr, "B12 encrypted fault session missing");
+        if (enc_session != nullptr) {
+            Check(enc_session->visibility == Visibility::kMalformed,
+                  "B12 encrypted+fault visibility malformed (fault wins)");
+            Check(CellString(*enc_session, "oracle.connection_outcome") ==
+                      "incomplete",
+                  "B12 encrypted+fault outcome incomplete");
+            Check(CellString(*enc_session, "oracle.native_encryption") == "true",
+                  "B12 encrypted+fault native_encryption true retained");
+            Check(CellIs(*enc_session, "oracle.auth_mechanism",
+                         FieldState::kNotObserved,
+                         ReasonCode::kEncryptedContent),
+                  "B12 encrypted+fault inner field R_ENCRYPTED_CONTENT rank4");
+            int enc_idx = -1, dec_idx = -1;
+            for (std::size_t i = 0; i < enc_session->record_reason_codes.size(); ++i) {
+                if (enc_session->record_reason_codes[i] ==
+                    ReasonCode::kEncryptedContent) enc_idx = static_cast<int>(i);
+                if (enc_session->record_reason_codes[i] ==
+                    ReasonCode::kFieldDecodeUnsupported) dec_idx = static_cast<int>(i);
+            }
+            Check(enc_idx >= 0 && dec_idx >= 0 && enc_idx < dec_idx,
+                  "B12 encrypted+fault reasons sorted rank4 before rank9");
+        }
+    }
+}
+
 void TestBlindRuntimeGate() {
     const std::string descriptor =
         "(DESCRIPTION=(CONNECT_DATA=(SERVICE_NAME=XEPDB1)(SID=ORCL))"
@@ -2980,6 +3515,7 @@ int main() {
     TestQaReviewRound2Blockers();
     TestAdvisorReviewB1B10AndNs();
     TestQaFinalBlockersABC();
+    TestR3BlockersB11B12AndTlsOpaque();
     TestBlindRuntimeGate();
     if (g_failures != 0) {
         std::cerr << g_failures << " check(s) failed\n";

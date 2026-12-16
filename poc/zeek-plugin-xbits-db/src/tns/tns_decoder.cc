@@ -268,6 +268,10 @@ struct TnsDecoder::Impl {
         }
     }
 
+    bool ProtocolDecodeFault() const {
+        return ttc_unknown_token || ttc_profile_unsupported;
+    }
+
     std::optional<ReasonCode> SessionFaultReason() const {
         std::optional<ReasonCode> reason;
         auto add = [&](ReasonCode candidate) {
@@ -279,6 +283,7 @@ struct TnsDecoder::Impl {
         if (capture_loss) add(ReasonCode::kCaptureLoss);
         if (malformed) add(ReasonCode::kMalformedRecord);
         if (truncated) add(ReasonCode::kReassemblyIncomplete);
+        if (ProtocolDecodeFault()) add(ReasonCode::kFieldDecodeUnsupported);
         return reason;
     }
 
@@ -292,6 +297,7 @@ struct TnsDecoder::Impl {
         case ReasonCode::kCaptureLoss:
             return Visibility::kCaptureLoss;
         case ReasonCode::kMalformedRecord:
+        case ReasonCode::kFieldDecodeUnsupported:
             return Visibility::kMalformed;
         default:
             return Visibility::kTruncated;
@@ -302,6 +308,9 @@ struct TnsDecoder::Impl {
         if (capture_loss) AddRecordReason(obs, ReasonCode::kCaptureLoss);
         if (truncated) AddRecordReason(obs, ReasonCode::kReassemblyIncomplete);
         if (malformed) AddRecordReason(obs, ReasonCode::kMalformedRecord);
+        if (ProtocolDecodeFault()) {
+            AddRecordReason(obs, ReasonCode::kFieldDecodeUnsupported);
+        }
     }
 
     static void SortUniqueReasons(std::vector<ReasonCode>& reasons) {
@@ -647,10 +656,10 @@ struct TnsDecoder::Impl {
                        std::uint64_t ts) {
         if (encrypted) return;
         const bool from_client = (direction == Direction::kClientToServer);
-        if (data_id == 0x01 || data_id == 0x02 || data_id == 0x03 ||
-            data_id == 0x04 || data_id == 0x06 || data_id == 0x08 ||
-            data_id == 0x09 || data_id == 0x0b || data_id == 0x10 ||
-            data_id == 0x11) {
+        if (data_id == 0x00 || data_id == 0x01 || data_id == 0x02 ||
+            data_id == 0x03 || data_id == 0x04 || data_id == 0x06 ||
+            data_id == 0x08 || data_id == 0x09 || data_id == 0x0b ||
+            data_id == 0x10 || data_id == 0x11) {
             saw_plaintext_ttc = true;
         }
         if (ttc_profile_unsupported) {
@@ -662,6 +671,13 @@ struct TnsDecoder::Impl {
             return;
         }
         switch (data_id) {
+        case 0x00:
+            // Real 21c profile auth-phase TTC exchange token observed in the
+            // restricted auth_failure corpus.  Its inner auth payload is not
+            // decoded or retained; auth_mechanism still comes from the 0x73
+            // AUTH_SESSKEY parameter marker.  Recognized profile token, not an
+            // unknown-token protocol fault.
+            break;
         case 0x01: { // Set Protocol
             if (size >= 1 && body[0] != 0) {
                 ttc_version = body[0];
@@ -724,6 +740,13 @@ struct TnsDecoder::Impl {
                 }
             } else if (call_id == 0x05) { // Fetch a Row
                 last_request_was_fetch = true;
+                saw_plaintext_ttc = true;
+            } else if (call_id == 0x0e) {
+                // Real 21c profile cursor-close/end-of-fetch control call
+                // (observed as 03 0e 0c in the restricted clear/cursor/PLSQL
+                // corpus).  It creates no statement/result and is not an
+                // unknown-token protocol fault.
+                last_request_was_fetch = false;
                 saw_plaintext_ttc = true;
             } else {
                 ttc_unknown_token = true;
@@ -868,7 +891,8 @@ struct TnsDecoder::Impl {
         }
         const std::uint8_t data_id = pkt.data_id;
         static const std::set<std::uint8_t> kKnownTtcIds{
-            0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x08, 0x09, 0x0b, 0x10, 0x11};
+            0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06,
+            0x08, 0x09, 0x0b, 0x10, 0x11};
         if (kKnownTtcIds.find(data_id) == kKnownTtcIds.end()) {
             // An unknown DATA data-id is only treated as the encrypted-state
             // transition after verified bidirectional SNS negotiation and
@@ -1128,6 +1152,13 @@ struct TnsDecoder::Impl {
         }
         const TlsObservation& c = tls_state[0];
         const TlsObservation& s = tls_state[1];
+        if (c.incomplete || s.incomplete) {
+            // A tail/record that ends mid-record is a detected truncation /
+            // incomplete reassembly fault even when a full handshake and
+            // encrypted records were already proven.  Do not erase proven
+            // encryption state; fault wins only outcome/visibility/reasons.
+            truncated = true;
+        }
         if (c.malformed || s.malformed) {
             MarkMalformed("tls_malformed_record");
             return;
@@ -1669,6 +1700,37 @@ struct TnsDecoder::Impl {
                            NotObs(OracleFieldId::error_message_sha256,
                                   ReasonCode::kFieldDecodeUnsupported));
             }
+        } else if (ProtocolDecodeFault()) {
+            // Protocol-level decode failure/ambiguous/unsupported token or
+            // profile: outcome becomes incomplete and error_phase=protocol,
+            // with no fabricated error code/message (earlier complete error
+            // fields stay absent if none was observed).  Combined with other
+            // stronger faults, affected error cells take the ranked fault.
+            const bool mixed_fault =
+                fault_reason.has_value() &&
+                *fault_reason != ReasonCode::kFieldDecodeUnsupported;
+            if (mixed_fault) {
+                push_field(OracleFieldId::error_code,
+                           NotObs(OracleFieldId::error_code, *fault_reason));
+                push_field(OracleFieldId::error_message_sha256,
+                           NotObs(OracleFieldId::error_message_sha256,
+                                  *fault_reason));
+            } else {
+                push_field(OracleFieldId::error_code,
+                           Absent(OracleFieldId::error_code));
+                push_field(OracleFieldId::error_message_sha256,
+                           Absent(OracleFieldId::error_message_sha256));
+            }
+            if (!session_error_phase_conflict &&
+                IsEnumValueAllowed(OracleFieldId::error_phase, "protocol")) {
+                push_field(OracleFieldId::error_phase,
+                           StringField(OracleFieldId::error_phase, "protocol",
+                                       WitnessType::kDerivedProtocolState));
+            } else {
+                push_field(OracleFieldId::error_phase,
+                           NotObs(OracleFieldId::error_phase,
+                                  ReasonCode::kFieldDecodeUnsupported));
+            }
         } else if (fault_reason.has_value()) {
             // A malformed/capture-loss/truncated session cannot assert that
             // no error was structurally present; affected error cells carry
@@ -1725,10 +1787,9 @@ struct TnsDecoder::Impl {
             // Prior decoded fields remain present; ensure incomplete outcome is
             // present and record reason is attached above.
         }
-        if (ttc_unknown_token && !truncated) {
-            // Field-level blind spots are already explicit; do not fabricate
-            // anything for unsupported TTC tokens.
-        }
+        // Unknown/unsupported TTC tokens/profile faults are represented via
+        // ranked record reasons (R_FIELD_DECODE_UNSUPPORTED) and outcome
+        // incomplete above; no late mutation of already complete fields.
         FinalizeReasons(obs);
         return obs;
     }
@@ -1912,10 +1973,16 @@ struct TnsDecoder::Impl {
         // PM B7: malformed/capture-loss/truncated sessions still preserve
         // earlier complete statement/result observations; only affected
         // not-observed cells pick up the fault reason by precedence.
+        const bool pure_decode_fault =
+            fault_reason.has_value() &&
+            *fault_reason == ReasonCode::kFieldDecodeUnsupported;
         for (auto& st : statements) {
-            AppendStatementErrorFields(st, fault_reason);
+            AppendStatementErrorFields(
+                st, pure_decode_fault ? std::nullopt : fault_reason);
             if (fault_reason.has_value()) {
-                AddAllFaultReasons(st.observation);
+                if (!pure_decode_fault) {
+                    AddAllFaultReasons(st.observation);
+                }
                 ApplyFaultToNotObserved(st.observation, *fault_reason);
             }
             if (fault_reason.has_value() &&
@@ -1944,7 +2011,9 @@ struct TnsDecoder::Impl {
                   });
         for (auto& rs : results) {
             if (fault_reason.has_value()) {
-                AddAllFaultReasons(rs.observation);
+                if (!pure_decode_fault) {
+                    AddAllFaultReasons(rs.observation);
+                }
                 ApplyFaultToNotObserved(rs.observation, *fault_reason);
             }
             if (truncated && !capture_loss && !malformed) {
