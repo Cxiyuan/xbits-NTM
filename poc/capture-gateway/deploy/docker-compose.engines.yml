@@ -3,14 +3,16 @@
 # gateway's fanout groups (99/23/24), because a shared group would hash-split the
 # stream and leave each engine with ~1/N of the traffic.
 #
-# All three images must be pinned by digest. Set them from images.json:
+# All three images must be pinned by digest. Set them from the current release
+# image inventory (poc/engine-images/images.json or the release manifest):
 #   SURICATA_IMAGE=ghcr.io/<owner>/xbits-ntm/suricata@sha256:<digest>
 #   ZEEK_IMAGE=ghcr.io/<owner>/xbits-ntm/zeek@sha256:<digest>
 #   NDPI_IMAGE=ghcr.io/<owner>/xbits-ntm/ndpi@sha256:<digest>
 #
-# Suricata and nDPI digests are pending the owner/PM decision recorded in
-# deploy/images.json; the Zeek upstream digest is verified there. No floating
-# tags and no "latest" are allowed: an unset variable must fail the deployment.
+# Use the digests pinned in that current inventory. The legacy
+# poc/capture-gateway/deploy/images.json is obsolete and must not be used for
+# deployments. No floating tags and no "latest" are allowed: an unset variable
+# must fail the deployment.
 #
 # Peer-UID contract: each engine process runs as its dedicated non-zero UID
 # (suricata 1001, zeek 1002, ndpi 1003) matching the gateway binding peer_uid.

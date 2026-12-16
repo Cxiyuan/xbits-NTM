@@ -213,6 +213,7 @@ jobs:
           # Operator assets travel with the binary so QA never needs a second
           # download to reproduce the P0 matrix.
           cp deploy/config.example.json dist/artifact/config.example.json
+          cp deploy/DEPLOYMENT.txt dist/artifact/DEPLOYMENT.txt
           cp deploy/docker-compose.engines.yml dist/artifact/docker-compose.engines.yml
           cp deploy/suricata.yaml dist/artifact/suricata.yaml
           cp deploy/release-inventory.json dist/artifact/release-inventory.json
@@ -271,6 +272,7 @@ jobs:
             poc/capture-gateway/dist/capture-gateway-linux-amd64.tar.gz.sha256
             poc/capture-gateway/dist/build-manifest.json
             poc/capture-gateway/dist/artifact/images.json
+            poc/capture-gateway/dist/artifact/DEPLOYMENT.txt
             poc/capture-gateway/dist/artifact/docker-compose.engines.yml
             poc/capture-gateway/dist/artifact/suricata.yaml
             poc/capture-gateway/dist/artifact/release-inventory.json

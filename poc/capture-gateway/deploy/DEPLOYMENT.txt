@@ -39,15 +39,31 @@ Capture/probe deployment closeout notes (196.44 base acceptance, main 1ff7e051)
    Approved license value for nDPI 6.0.0:
      XBITS_LICENSE_SHA256=9ccf26cfe845e0eb8bb58053e47366e7ab6b697ae010f7650978d4b71b7d1fc1
    (sha256 of the nDPI-6.0 COPYING file).
-   The official no-MySQL provisioning implementation (module development) is
-   expected to materialize /run/xbits/config/ndpi-normalization.conf from the
-   immutable bootstrap values: contract defaults ja3s_fingerprint_enabled=true,
-   ja4c_fingerprint_enabled=true, tls_max_blocks=0, optionally overridden by
+   The capture-gateway startup implementation (PR #85) always materializes
+   /run/xbits/config/ndpi-normalization.conf before the exporter/service starts,
+   including deployments with no settings MySQL: no manual snapshot placement
+   is required. Startup precedence is: (1) a ready settings MySQL startup
+   overlay (applied values plus pending RESTART values), then (2) immutable
+   bootstrap defaults from settings.DefaultNormalizationSettings()
+   (ja3s_fingerprint_enabled=true, ja4c_fingerprint_enabled=true,
+   tls_max_blocks=0), optionally overridden by
    XBITS_NDPI_JA3S_FINGERPRINT_ENABLED, XBITS_NDPI_JA4C_FINGERPRINT_ENABLED,
-   and XBITS_NDPI_TLS_MAX_BLOCKS; a ready MySQL settings store's pending/applied
-   normalization overlay takes precedence. The acceptance snapshot with
-   ja3s=false and tls_max_blocks=32 was a temporary override example, not the
-   contract default; do not hand-place it in normal deployments.
+   and XBITS_NDPI_TLS_MAX_BLOCKS, then (3) the same contract defaults as a
+   defensive fallback. The snapshot is written atomically (temp file + rename)
+   with file mode 0644 in a 0755 directory; an unchanged snapshot preserves its
+   receipt, while a changed overlay invalidates the old receipt. A corrupt
+   existing snapshot, a symlink target, or any write failure fails startup
+   closed instead of silently overwriting or continuing with a stale config.
+   The acceptance snapshot with ja3s=false and tls_max_blocks=32 was a temporary
+   override example, not the contract default; do not hand-place it in normal
+   deployments.
+   Expected degradation boundary: when XBITS_SETTINGS_MYSQL_DSN is configured
+   but the settings MySQL store is unreachable at startup and
+   XBITS_SETTINGS_MYSQL_MIGRATE=false, capture-gateway logs
+   settings_store_unavailable and falls back to the bootstrap defaults above
+   (materializing that snapshot). It intentionally does not retain the last
+   MySQL-applied normalization values; preserving those would require a
+   separate local cache design and is not part of this release.
 
 5. queue_full coverage
    The base deployment does not deliberately saturate gateway queues; under
