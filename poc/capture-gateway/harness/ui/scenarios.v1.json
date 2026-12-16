@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "contract_version": "0.4.0",
-  "head_sha": "483757720da21940d87a504a16471292a2fd260d",
+  "head_sha": "aa574a6c70beac9d77fd21b459cebfcc67b7abf3",
   "openapi_sha256": "85abb08e437a137d76535c623550fe217a5ff11947aabd91f55273e0ce6a0096",
   "openapi_source": "contracts/openapi-v0.4.0.yaml",
   "artifact_name_template": "capture-gateway-ui-fixtures-${contract_version}-${head_sha}",
@@ -466,7 +466,7 @@
       }
     },
     "NULL_SELECTED": {
-      "description": "Selected nullable fields across counters, timestamps, revisions, states, recording optional objects and last_error are explicitly null and individually listed in manifest.",
+      "description": "Selected nullable fields across counters, timestamps, revisions, states, recordings, settings errors and nullable read-only system information are explicitly null and individually listed in manifest.",
       "expected_failure": false,
       "negative_condition": null,
       "expected_ui": [
@@ -474,7 +474,8 @@
         "non-null sibling fields stay visible and valid",
         "rule_revision null renders as unknown, not revision 0",
         "unknown resource/clock/reconciliation states stay UNKNOWN and are not hidden",
-        "recording null manifest/artifact/upload objects are not invented"
+        "recording null manifest/artifact/upload objects are not invented",
+        "settings null audit fields, errors and nullable read-only system information stay distinguishable from READY/APPLIED required state"
       ],
       "response_overrides": {
         "GET /v1/recordings": {
@@ -540,6 +541,136 @@
           "endpoint": "GET /v1/ui/overview",
           "path": "clock.state",
           "value": "UNKNOWN"
+        },
+        {
+          "endpoint": "GET /v1/settings",
+          "path": "platform.updated_at",
+          "value": null
+        },
+        {
+          "endpoint": "GET /v1/settings",
+          "path": "platform.updated_by",
+          "value": null
+        },
+        {
+          "endpoint": "GET /v1/settings",
+          "path": "platform.applied_at",
+          "value": null
+        },
+        {
+          "endpoint": "GET /v1/settings",
+          "path": "capture.updated_at",
+          "value": null
+        },
+        {
+          "endpoint": "GET /v1/settings",
+          "path": "capture.updated_by",
+          "value": null
+        },
+        {
+          "endpoint": "GET /v1/settings",
+          "path": "capture.applied_at",
+          "value": null
+        },
+        {
+          "endpoint": "GET /v1/settings",
+          "path": "recording.updated_at",
+          "value": null
+        },
+        {
+          "endpoint": "GET /v1/settings",
+          "path": "recording.updated_by",
+          "value": null
+        },
+        {
+          "endpoint": "GET /v1/settings",
+          "path": "recording.applied_at",
+          "value": null
+        },
+        {
+          "endpoint": "GET /v1/settings",
+          "path": "filters.updated_at",
+          "value": null
+        },
+        {
+          "endpoint": "GET /v1/settings",
+          "path": "filters.updated_by",
+          "value": null
+        },
+        {
+          "endpoint": "GET /v1/settings",
+          "path": "filters.applied_at",
+          "value": null
+        },
+        {
+          "endpoint": "GET /v1/settings",
+          "path": "suppression.updated_at",
+          "value": null
+        },
+        {
+          "endpoint": "GET /v1/settings",
+          "path": "suppression.updated_by",
+          "value": null
+        },
+        {
+          "endpoint": "GET /v1/settings",
+          "path": "suppression.applied_at",
+          "value": null
+        },
+        {
+          "endpoint": "GET /v1/settings",
+          "path": "normalization.updated_at",
+          "value": null
+        },
+        {
+          "endpoint": "GET /v1/settings",
+          "path": "normalization.updated_by",
+          "value": null
+        },
+        {
+          "endpoint": "GET /v1/settings",
+          "path": "normalization.applied_at",
+          "value": null
+        },
+        {
+          "endpoint": "GET /v1/settings",
+          "path": "platform.health.state",
+          "value": "UNKNOWN"
+        },
+        {
+          "endpoint": "GET /v1/settings",
+          "path": "platform.health.checked_at",
+          "value": null
+        },
+        {
+          "endpoint": "GET /v1/settings",
+          "path": "platform.health.latency_ms",
+          "value": null
+        },
+        {
+          "endpoint": "GET /v1/settings",
+          "path": "system_info.capture.probe_id",
+          "value": null
+        },
+        {
+          "endpoint": "GET /v1/settings",
+          "path": "system_info.capture.gateway_id",
+          "value": null
+        },
+        {
+          "endpoint": "GET /v1/settings",
+          "path": "system_info.capture.fanout_profile",
+          "value": null
+        },
+        {
+          "endpoint": "GET /v1/settings",
+          "path": "system_info.engines.ndpi_model_version",
+          "value": null
+        },
+        {
+          "endpoint": "GET /v1/settings",
+          "path": "system_info.rules_image.image",
+          "value": null
         }
       ],
       "null_paths": {
@@ -669,6 +800,59 @@
           "clock.offset_ms",
           "clock.max_error_ms",
           "clock.last_sync_at"
+        ],
+        "GET /v1/settings": [
+          "store.last_error",
+          "platform.last_error",
+          "platform.field_states[0].last_error",
+          "platform.health.last_error",
+          "capture.last_error",
+          "capture.field_states[0].last_error",
+          "capture.field_states[1].last_error",
+          "capture.field_states[2].last_error",
+          "recording.last_error",
+          "recording.field_states[0].last_error",
+          "recording.field_states[1].last_error",
+          "recording.field_states[2].last_error",
+          "recording.field_states[3].last_error",
+          "filters.last_error",
+          "filters.field_states[0].last_error",
+          "suppression.last_error",
+          "suppression.field_states[0].last_error",
+          "suppression.field_states[1].last_error",
+          "suppression.field_states[2].last_error",
+          "suppression.field_states[3].last_error",
+          "normalization.last_error",
+          "normalization.field_states[0].last_error",
+          "normalization.field_states[1].last_error",
+          "normalization.field_states[2].last_error",
+          "system_info.kafka_transport.sasl_configured",
+          "system_info.switches.capture_attestation_enabled",
+          "platform.updated_at",
+          "platform.updated_by",
+          "platform.applied_at",
+          "capture.updated_at",
+          "capture.updated_by",
+          "capture.applied_at",
+          "recording.updated_at",
+          "recording.updated_by",
+          "recording.applied_at",
+          "filters.updated_at",
+          "filters.updated_by",
+          "filters.applied_at",
+          "suppression.updated_at",
+          "suppression.updated_by",
+          "suppression.applied_at",
+          "normalization.updated_at",
+          "normalization.updated_by",
+          "normalization.applied_at",
+          "platform.health.checked_at",
+          "platform.health.latency_ms",
+          "system_info.capture.probe_id",
+          "system_info.capture.gateway_id",
+          "system_info.capture.fanout_profile",
+          "system_info.engines.ndpi_model_version",
+          "system_info.rules_image.image"
         ]
       },
       "declared_conditions": {
@@ -677,14 +861,16 @@
       }
     },
     "STATE_SERVICE_DEGRADED": {
-      "description": "Service is DEGRADED with ready=false and readable reasons; one feed is DEGRADED with backpressure reason.",
+      "description": "Service is DEGRADED with ready=false and readable reasons; one feed is DEGRADED with backpressure reason, while settings show a restart-pending capture change and a failed normalization change.",
       "expected_failure": false,
       "negative_condition": null,
       "expected_ui": [
         "global service state DEGRADED and ready=false are visible at first level",
         "degraded reason is readable from capture.last_error, feed.last_error and overview source_errors",
         "degraded feed row is marked at row level with its reason",
-        "other healthy data remains visible instead of blanking the page"
+        "other healthy data remains visible instead of blanking the page",
+        "settings summary shows pending/restart-pending capture and failed normalization",
+        "settings snapshot marks capture ring_mib PENDING, normalization tls_max_blocks FAILED with the same error as the summary badges"
       ],
       "response_overrides": {
         "GET /v1/capture": {
@@ -775,13 +961,137 @@
               "occurred_at": "2026-12-15T00:00:00Z"
             }
           ]
+        },
+        {
+          "endpoint": "GET /v1/settings",
+          "path": "summary.apply_state",
+          "value": "FAILED"
+        },
+        {
+          "endpoint": "GET /v1/settings",
+          "path": "summary.pending_sections",
+          "value": [
+            "capture"
+          ]
+        },
+        {
+          "endpoint": "GET /v1/settings",
+          "path": "summary.pending_restart_sections",
+          "value": [
+            "capture"
+          ]
+        },
+        {
+          "endpoint": "GET /v1/settings",
+          "path": "summary.failed_sections",
+          "value": [
+            "normalization"
+          ]
+        },
+        {
+          "endpoint": "GET /v1/settings",
+          "path": "capture.desired_revision",
+          "value": 3
+        },
+        {
+          "endpoint": "GET /v1/settings",
+          "path": "capture.apply_state",
+          "value": "PENDING"
+        },
+        {
+          "endpoint": "GET /v1/settings",
+          "path": "capture.desired.ring_mib",
+          "value": 384
+        },
+        {
+          "endpoint": "GET /v1/settings",
+          "path": "capture.field_states[0].apply_state",
+          "value": "PENDING"
+        },
+        {
+          "endpoint": "GET /v1/settings",
+          "path": "normalization.desired_revision",
+          "value": 3
+        },
+        {
+          "endpoint": "GET /v1/settings",
+          "path": "normalization.apply_state",
+          "value": "FAILED"
+        },
+        {
+          "endpoint": "GET /v1/settings",
+          "path": "normalization.desired.ndpi.tls_max_blocks",
+          "value": 32
+        },
+        {
+          "endpoint": "GET /v1/settings",
+          "path": "normalization.field_states[2].apply_state",
+          "value": "FAILED"
+        },
+        {
+          "endpoint": "GET /v1/settings",
+          "path": "normalization.field_states[2].last_error",
+          "value": {
+            "code": "SETTINGS_APPLY_FAILED",
+            "message": "normalization TLS block limit could not be applied",
+            "retryable": true,
+            "occurred_at": "2026-12-15T00:00:00Z"
+          }
+        },
+        {
+          "endpoint": "GET /v1/settings",
+          "path": "normalization.last_error",
+          "value": {
+            "code": "SETTINGS_APPLY_FAILED",
+            "message": "normalization TLS block limit could not be applied",
+            "retryable": true,
+            "occurred_at": "2026-12-15T00:00:00Z"
+          }
+        },
+        {
+          "endpoint": "GET /v1/settings/summary",
+          "path": "apply_state",
+          "value": "FAILED"
+        },
+        {
+          "endpoint": "GET /v1/settings/summary",
+          "path": "pending_sections",
+          "value": [
+            "capture"
+          ]
+        },
+        {
+          "endpoint": "GET /v1/settings/summary",
+          "path": "pending_restart_sections",
+          "value": [
+            "capture"
+          ]
+        },
+        {
+          "endpoint": "GET /v1/settings/summary",
+          "path": "failed_sections",
+          "value": [
+            "normalization"
+          ]
         }
       ],
       "declared_conditions": {
         "service_state": "DEGRADED",
         "ready": false,
         "degraded_feed_id": "suricata",
-        "readable_reason": "capture ring allocation is degraded: one fanout group is not ready"
+        "readable_reason": "capture ring allocation is degraded: one fanout group is not ready",
+        "settings_summary_apply_state": "FAILED",
+        "settings_pending_sections": [
+          "capture"
+        ],
+        "settings_pending_restart_sections": [
+          "capture"
+        ],
+        "settings_failed_sections": [
+          "normalization"
+        ],
+        "settings_capture_ring_mib_apply_state": "PENDING",
+        "settings_normalization_tls_max_blocks_apply_state": "FAILED"
       }
     },
     "STATE_UPLOAD_RETRY": {
@@ -1627,14 +1937,16 @@
       }
     },
     "SERVER_5XX": {
-      "description": "Protected polling endpoints return the declared HTTP 503 ErrorEnvelope; the UI keeps the last successful snapshot and shows the service error.",
+      "description": "Protected endpoints return the declared HTTP 503 ErrorEnvelope while the UI keeps the last successful snapshot; settings store reads return settings_store_unavailable, and the admin session plus connectivity test remain available for the settings drawer.",
       "expected_failure": true,
       "negative_condition": "upstream-service-unavailable-503",
       "expected_ui": [
         "previous successful snapshot remains visible and is not zeroed or cleared",
         "service error and request_id from the declared error body are shown",
         "polling follows the 5/10/30/60 second backoff and does not fabricate success",
-        "exact URL, HTTP 503, error code service_unavailable and declared error body must match; any network error, timeout or other status is a failure, not an expected pass"
+        "settings snapshot and summary return 503 settings_store_unavailable; active probe editing is disabled and stale values remain visible",
+        "admin session remains available and the platform connectivity test returns a successful 200 result without enabling writes",
+        "exact URL, HTTP status, error code and declared error body must match; any network error, timeout or other status is a failure, not an expected pass"
       ],
       "protected_error": {
         "status": 503,
@@ -1650,8 +1962,102 @@
         "http_status": 503,
         "error_code": "service_unavailable",
         "previous_snapshot_source": "HEALTHY",
-        "expected_failure_must_match_declared": true
-      }
+        "expected_failure_must_match_declared": true,
+        "protected_error_exemptions": [
+          "POST /v1/ui/session/renew",
+          "POST /v1/settings/platform/connectivity-test"
+        ],
+        "admin_session_role": "admin",
+        "settings_store_unavailable_paths": [
+          "/v1/settings",
+          "/v1/settings/summary"
+        ],
+        "connectivity_test_http_status": 200,
+        "additional_error_responses": [
+          {
+            "path": "/v1/settings",
+            "status": 503,
+            "error_code": "settings_store_unavailable"
+          },
+          {
+            "path": "/v1/settings/summary",
+            "status": 503,
+            "error_code": "settings_store_unavailable"
+          }
+        ]
+      },
+      "response_overrides": {
+        "POST /v1/ui/session": {
+          "principal": {
+            "id": "admin-fixture-1",
+            "display_name": "Fixture Admin",
+            "role": "admin",
+            "permissions": [
+              "settings:read",
+              "settings:write"
+            ]
+          }
+        },
+        "POST /v1/ui/session/renew": {
+          "principal": {
+            "id": "admin-fixture-1",
+            "display_name": "Fixture Admin",
+            "role": "admin",
+            "permissions": [
+              "settings:read",
+              "settings:write"
+            ]
+          }
+        }
+      },
+      "response_additions": {
+        "POST /v1/settings/platform/connectivity-test": {
+          "status": 200,
+          "body": {
+            "schema_version": 1,
+            "state": "REACHABLE",
+            "checked_at": "2026-12-15T00:00:00Z",
+            "latency_ms": 12,
+            "last_error": null,
+            "results": [
+              {
+                "endpoint": "kafka-1.example:9092",
+                "state": "REACHABLE",
+                "latency_ms": 12,
+                "last_error": null
+              }
+            ]
+          }
+        }
+      },
+      "protected_error_exemptions": [
+        "POST /v1/ui/session/renew",
+        "POST /v1/settings/platform/connectivity-test"
+      ],
+      "error_responses": [
+        {
+          "endpoint": "GET /v1/settings",
+          "status": 503,
+          "code": "settings_store_unavailable",
+          "message": "the settings MySQL store is unavailable",
+          "request_id": "req-fixture-settings-store-unavailable",
+          "timestamp": "2026-12-15T00:00:00Z",
+          "headers": {
+            "Retry-After": "5"
+          }
+        },
+        {
+          "endpoint": "GET /v1/settings/summary",
+          "status": 503,
+          "code": "settings_store_unavailable",
+          "message": "the settings MySQL store is unavailable",
+          "request_id": "req-fixture-settings-summary-unavailable",
+          "timestamp": "2026-12-15T00:00:00Z",
+          "headers": {
+            "Retry-After": "5"
+          }
+        }
+      ]
     },
     "V03_MISSING": {
       "description": "v0.3.3 gap endpoints return the declared 404/501 ErrorEnvelope while all remaining P1 read endpoints stay valid.",

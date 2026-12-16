@@ -1,10 +1,10 @@
 {
   "schema_version": 1,
   "case": "GAPS",
-  "artifact_name": "capture-gateway-ui-fixtures-0.4.0-483757720da21940d87a504a16471292a2fd260d",
+  "artifact_name": "capture-gateway-ui-fixtures-0.4.0-aa574a6c70beac9d77fd21b459cebfcc67b7abf3",
   "contract_version": "0.4.0",
   "openapi_sha256": "85abb08e437a137d76535c623550fe217a5ff11947aabd91f55273e0ce6a0096",
-  "head_sha": "483757720da21940d87a504a16471292a2fd260d",
+  "head_sha": "aa574a6c70beac9d77fd21b459cebfcc67b7abf3",
   "generator_version": "1.0.0",
   "selection": {
     "header": "X-Fixture-Case",
@@ -69,7 +69,7 @@
         "schema_version": 1,
         "service": {
           "version": "0.4.0",
-          "commit": "483757720da21940d87a504a16471292a2fd260d",
+          "commit": "aa574a6c70beac9d77fd21b459cebfcc67b7abf3",
           "state": "RUNNING",
           "ready": true
         },
@@ -819,6 +819,397 @@
         }
       }
     },
+    "GET /v1/settings": {
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "body": {
+        "schema_version": 1,
+        "generated_at": "2026-12-15T00:00:00Z",
+        "store": {
+          "connection_state": "CONNECTED",
+          "state": "READY",
+          "schema_version": 1,
+          "migration_version": 3,
+          "last_error": null
+        },
+        "summary": {
+          "schema_version": 1,
+          "generated_at": "2026-12-15T00:00:00Z",
+          "store_state": "READY",
+          "apply_state": "APPLIED",
+          "pending_sections": [],
+          "pending_restart_sections": [],
+          "failed_sections": []
+        },
+        "system_info": {
+          "bootstrap": {
+            "source": "file",
+            "loaded_at": "2026-12-15T00:00:00Z",
+            "effective_settings": {
+              "platform": {
+                "kafka_brokers": [
+                  "bootstrap-kafka:9092"
+                ]
+              },
+              "capture": {
+                "ring_mib": 128,
+                "warn_percent": 80,
+                "degrade_percent": 90
+              },
+              "recording": {
+                "default_ttl_seconds": 3600,
+                "max_ttl_seconds": 86400,
+                "default_snaplen": 262144,
+                "max_artifact_bytes": 2147483648
+              },
+              "filters": {
+                "max_active_sets": 64
+              },
+              "suppression": {
+                "max_entries": 4096,
+                "clock_skew_seconds": 5,
+                "command_rate_per_second": 20,
+                "command_rate_burst": 100
+              },
+              "normalization": {
+                "ndpi": {
+                  "ja3s_fingerprint_enabled": true,
+                  "ja4c_fingerprint_enabled": true,
+                  "tls_max_blocks": 0
+                }
+              }
+            }
+          },
+          "capture": {
+            "interface": "eth0",
+            "probe_id": "probe-fixture-01",
+            "gateway_id": "gateway-fixture-01",
+            "fanout_profile": "16p",
+            "feeds": [
+              {
+                "feed_id": "suricata",
+                "engine": "suricata",
+                "interface": "eth0",
+                "fanout_id": 99
+              },
+              {
+                "feed_id": "zeek",
+                "engine": "zeek",
+                "interface": "eth0",
+                "fanout_id": 23
+              },
+              {
+                "feed_id": "ndpi",
+                "engine": "ndpi",
+                "interface": "eth0",
+                "fanout_id": 24
+              },
+              {
+                "feed_id": "recorder",
+                "engine": "recorder",
+                "interface": "eth0",
+                "fanout_id": 25
+              }
+            ]
+          },
+          "engines": {
+            "suricata_version": "8.0.8",
+            "zeek_version": "9.0.2",
+            "ndpi_version": "6.0.0",
+            "ndpi_risk_bitmap_version": "2026.01",
+            "ndpi_model_version": "v1.2.3"
+          },
+          "rules_image": {
+            "image": "registry.example/xbits-rules:1.2.3",
+            "version": "1.2.3",
+            "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "source_commit": "abcdef0123456789abcdef0123456789abcdef01",
+            "ruleset_version": "2026.12",
+            "ruleset_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+          },
+          "kafka_transport": {
+            "tls_configured": true,
+            "sasl_configured": null
+          },
+          "switches": {
+            "suppression_enabled": true,
+            "audit_enabled": true,
+            "capture_attestation_enabled": null
+          },
+          "retention": {
+            "recording_default_ttl_seconds": 3600,
+            "recording_max_ttl_seconds": 86400,
+            "pcap_staging_max_bytes": 1073741824,
+            "log_max_retention_seconds": 604800
+          }
+        },
+        "platform": {
+          "desired_revision": 2,
+          "applied_revision": 2,
+          "source": "mysql",
+          "apply_state": "APPLIED",
+          "desired": {
+            "kafka_brokers": [
+              "kafka-1.example:9092"
+            ]
+          },
+          "applied": {
+            "kafka_brokers": [
+              "kafka-1.example:9092"
+            ]
+          },
+          "field_states": [
+            {
+              "field": "kafka_brokers",
+              "apply_mode": "HOT",
+              "apply_state": "APPLIED",
+              "last_error": null
+            }
+          ],
+          "updated_at": "2026-12-15T00:00:00Z",
+          "updated_by": "fixture-admin",
+          "applied_at": "2026-12-15T00:00:00Z",
+          "last_error": null,
+          "default_port": 9092,
+          "health": {
+            "state": "CONNECTED",
+            "checked_at": "2026-12-15T00:00:00Z",
+            "latency_ms": 12,
+            "last_error": null
+          }
+        },
+        "capture": {
+          "desired_revision": 2,
+          "applied_revision": 2,
+          "source": "mysql",
+          "apply_state": "APPLIED",
+          "desired": {
+            "ring_mib": 256,
+            "warn_percent": 80,
+            "degrade_percent": 90
+          },
+          "applied": {
+            "ring_mib": 256,
+            "warn_percent": 80,
+            "degrade_percent": 90
+          },
+          "field_states": [
+            {
+              "field": "ring_mib",
+              "apply_mode": "RESTART",
+              "apply_state": "APPLIED",
+              "last_error": null
+            },
+            {
+              "field": "warn_percent",
+              "apply_mode": "HOT",
+              "apply_state": "APPLIED",
+              "last_error": null
+            },
+            {
+              "field": "degrade_percent",
+              "apply_mode": "HOT",
+              "apply_state": "APPLIED",
+              "last_error": null
+            }
+          ],
+          "updated_at": "2026-12-15T00:00:00Z",
+          "updated_by": "fixture-admin",
+          "applied_at": "2026-12-15T00:00:00Z",
+          "last_error": null
+        },
+        "recording": {
+          "desired_revision": 2,
+          "applied_revision": 2,
+          "source": "mysql",
+          "apply_state": "APPLIED",
+          "desired": {
+            "default_ttl_seconds": 3600,
+            "max_ttl_seconds": 86400,
+            "default_snaplen": 262144,
+            "max_artifact_bytes": 2147483648
+          },
+          "applied": {
+            "default_ttl_seconds": 3600,
+            "max_ttl_seconds": 86400,
+            "default_snaplen": 262144,
+            "max_artifact_bytes": 2147483648
+          },
+          "field_states": [
+            {
+              "field": "default_ttl_seconds",
+              "apply_mode": "NEXT_RECORDING",
+              "apply_state": "APPLIED",
+              "last_error": null
+            },
+            {
+              "field": "max_ttl_seconds",
+              "apply_mode": "NEXT_RECORDING",
+              "apply_state": "APPLIED",
+              "last_error": null
+            },
+            {
+              "field": "default_snaplen",
+              "apply_mode": "NEXT_RECORDING",
+              "apply_state": "APPLIED",
+              "last_error": null
+            },
+            {
+              "field": "max_artifact_bytes",
+              "apply_mode": "NEXT_RECORDING",
+              "apply_state": "APPLIED",
+              "last_error": null
+            }
+          ],
+          "updated_at": "2026-12-15T00:00:00Z",
+          "updated_by": "fixture-admin",
+          "applied_at": "2026-12-15T00:00:00Z",
+          "last_error": null
+        },
+        "filters": {
+          "desired_revision": 2,
+          "applied_revision": 2,
+          "source": "mysql",
+          "apply_state": "APPLIED",
+          "desired": {
+            "max_active_sets": 64
+          },
+          "applied": {
+            "max_active_sets": 64
+          },
+          "field_states": [
+            {
+              "field": "max_active_sets",
+              "apply_mode": "RESTART",
+              "apply_state": "APPLIED",
+              "last_error": null
+            }
+          ],
+          "updated_at": "2026-12-15T00:00:00Z",
+          "updated_by": "fixture-admin",
+          "applied_at": "2026-12-15T00:00:00Z",
+          "last_error": null
+        },
+        "suppression": {
+          "desired_revision": 2,
+          "applied_revision": 2,
+          "source": "mysql",
+          "apply_state": "APPLIED",
+          "desired": {
+            "max_entries": 4096,
+            "clock_skew_seconds": 5,
+            "command_rate_per_second": 20,
+            "command_rate_burst": 100
+          },
+          "applied": {
+            "max_entries": 4096,
+            "clock_skew_seconds": 5,
+            "command_rate_per_second": 20,
+            "command_rate_burst": 100
+          },
+          "field_states": [
+            {
+              "field": "max_entries",
+              "apply_mode": "RESTART",
+              "apply_state": "APPLIED",
+              "last_error": null
+            },
+            {
+              "field": "clock_skew_seconds",
+              "apply_mode": "HOT",
+              "apply_state": "APPLIED",
+              "last_error": null
+            },
+            {
+              "field": "command_rate_per_second",
+              "apply_mode": "HOT",
+              "apply_state": "APPLIED",
+              "last_error": null
+            },
+            {
+              "field": "command_rate_burst",
+              "apply_mode": "HOT",
+              "apply_state": "APPLIED",
+              "last_error": null
+            }
+          ],
+          "updated_at": "2026-12-15T00:00:00Z",
+          "updated_by": "fixture-admin",
+          "applied_at": "2026-12-15T00:00:00Z",
+          "last_error": null
+        },
+        "normalization": {
+          "desired_revision": 2,
+          "applied_revision": 2,
+          "source": "mysql",
+          "apply_state": "APPLIED",
+          "desired": {
+            "ndpi": {
+              "ja3s_fingerprint_enabled": true,
+              "ja4c_fingerprint_enabled": true,
+              "tls_max_blocks": 0
+            }
+          },
+          "applied": {
+            "ndpi": {
+              "ja3s_fingerprint_enabled": true,
+              "ja4c_fingerprint_enabled": true,
+              "tls_max_blocks": 0
+            }
+          },
+          "field_states": [
+            {
+              "field": "ndpi.ja3s_fingerprint_enabled",
+              "apply_mode": "RESTART",
+              "apply_state": "APPLIED",
+              "last_error": null
+            },
+            {
+              "field": "ndpi.ja4c_fingerprint_enabled",
+              "apply_mode": "RESTART",
+              "apply_state": "APPLIED",
+              "last_error": null
+            },
+            {
+              "field": "ndpi.tls_max_blocks",
+              "apply_mode": "RESTART",
+              "apply_state": "APPLIED",
+              "last_error": null
+            }
+          ],
+          "derived": {
+            "ndpi": {
+              "ja4r": "AVAILABLE",
+              "risk_bitmap_version": "2026.01",
+              "model_version": "v1.2.3",
+              "config_sha256": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "exporter_config_sha256": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+            }
+          },
+          "updated_at": "2026-12-15T00:00:00Z",
+          "updated_by": "fixture-admin",
+          "applied_at": "2026-12-15T00:00:00Z",
+          "last_error": null
+        }
+      }
+    },
+    "GET /v1/settings/summary": {
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "body": {
+        "schema_version": 1,
+        "generated_at": "2026-12-15T00:00:00Z",
+        "store_state": "READY",
+        "apply_state": "APPLIED",
+        "pending_sections": [],
+        "pending_restart_sections": [],
+        "failed_sections": []
+      }
+    },
     "GET /v1/ui/overview": {
       "status": 200,
       "headers": {
@@ -829,7 +1220,7 @@
         "generated_at": "2026-12-15T00:00:00Z",
         "service": {
           "version": "0.4.0",
-          "commit": "483757720da21940d87a504a16471292a2fd260d",
+          "commit": "aa574a6c70beac9d77fd21b459cebfcc67b7abf3",
           "state": "RUNNING",
           "ready": true
         },

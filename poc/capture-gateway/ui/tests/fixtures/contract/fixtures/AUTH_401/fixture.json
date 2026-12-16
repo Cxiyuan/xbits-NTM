@@ -1,10 +1,10 @@
 {
   "schema_version": 1,
   "case": "AUTH_401",
-  "artifact_name": "capture-gateway-ui-fixtures-0.4.0-483757720da21940d87a504a16471292a2fd260d",
+  "artifact_name": "capture-gateway-ui-fixtures-0.4.0-aa574a6c70beac9d77fd21b459cebfcc67b7abf3",
   "contract_version": "0.4.0",
   "openapi_sha256": "85abb08e437a137d76535c623550fe217a5ff11947aabd91f55273e0ce6a0096",
-  "head_sha": "483757720da21940d87a504a16471292a2fd260d",
+  "head_sha": "aa574a6c70beac9d77fd21b459cebfcc67b7abf3",
   "generator_version": "1.0.0",
   "selection": {
     "header": "X-Fixture-Case",
@@ -277,6 +277,36 @@
       }
     },
     "GET /v1/recordings/rec-001": {
+      "status": 401,
+      "headers": {
+        "Content-Type": "application/json",
+        "WWW-Authenticate": "Bearer"
+      },
+      "body": {
+        "error": {
+          "code": "unauthorized",
+          "message": "a valid browser session or bearer credential is required",
+          "request_id": "req-fixture-unauthorized-0001",
+          "timestamp": "2026-12-15T00:00:00Z"
+        }
+      }
+    },
+    "GET /v1/settings": {
+      "status": 401,
+      "headers": {
+        "Content-Type": "application/json",
+        "WWW-Authenticate": "Bearer"
+      },
+      "body": {
+        "error": {
+          "code": "unauthorized",
+          "message": "a valid browser session or bearer credential is required",
+          "request_id": "req-fixture-unauthorized-0001",
+          "timestamp": "2026-12-15T00:00:00Z"
+        }
+      }
+    },
+    "GET /v1/settings/summary": {
       "status": 401,
       "headers": {
         "Content-Type": "application/json",
