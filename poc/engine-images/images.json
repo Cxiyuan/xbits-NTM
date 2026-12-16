@@ -2,8 +2,8 @@
   "schema_version": 4,
   "local_only": true,
   "positioning": "engine runtime images, not detection-policy images; the only default rule is the test-only XBITS TEST ICMP (sid 9000001)",
-  "note": "Local images only, never pushed. Frozen delivery images: xbits-zeek:9.0.2=sha256:8926e20072c18e2f3a1de420cfedcde8e14bcd543fd36a764411e202637cd277 (v0.7 Zeek 7-log field completion final; supersedes invalid a51fd12c) and xbits-ndpi:6.0.0=sha256:f0e1f7b23ecbc34afb3dfb59ad6e7cfa9baf85cc603d69b39bded49672a7ceee (unchanged). 9.0.1 rollback-only (not delivery eligible).",
-  "generated_at": "2026-12-15T18:36:00Z",
+  "note": "Local images only, never pushed. Frozen delivery images: xbits-zeek:9.0.2=sha256:8926e20072c18e2f3a1de420cfedcde8e14bcd543fd36a764411e202637cd277 (v0.7 Zeek 7-log field completion final; supersedes invalid a51fd12c) and xbits-ndpi:6.0.0=sha256:bec7d433e7c3a70be1aa81b4be0abde28691ef00c8c99aa54976cec83dddf499 (rebuilt from main 2b4997a with PR #75 exporter normalization support + org.xbits.image.stage=final, supersedes f0e1f7b2). 9.0.1 rollback-only (not delivery eligible).",
+  "generated_at": "2026-12-16T02:10:07Z",
   "images": [
     {
       "engine": "suricata",
@@ -65,14 +65,14 @@
       "version": "6.0.0",
       "image": "xbits-ndpi:6.0.0",
       "tags": {
-        "xbits-ndpi:6.0.0": "sha256:f0e1f7b23ecbc34afb3dfb59ad6e7cfa9baf85cc603d69b39bded49672a7ceee",
-        "xbits-ndpi:6.0.0-exporter": "sha256:f0e1f7b23ecbc34afb3dfb59ad6e7cfa9baf85cc603d69b39bded49672a7ceee",
+        "xbits-ndpi:6.0.0": "sha256:bec7d433e7c3a70be1aa81b4be0abde28691ef00c8c99aa54976cec83dddf499",
+        "xbits-ndpi:6.0.0-exporter": "sha256:bec7d433e7c3a70be1aa81b4be0abde28691ef00c8c99aa54976cec83dddf499",
         "xbits-ndpi:6.0.0-base": "sha256:593c2f75e487e54268756ab10e8a79928019f4b1fd6ded98a59a7e3a3298da3a",
         "xbits-ndpi:6.0.0-1a529339": "sha256:593c2f75e487e54268756ab10e8a79928019f4b1fd6ded98a59a7e3a3298da3a"
       },
-      "image_id": "sha256:f0e1f7b23ecbc34afb3dfb59ad6e7cfa9baf85cc603d69b39bded49672a7ceee",
-      "size_bytes": 38249512,
-      "created": "2026-12-15T23:52:28.977918405+08:00",
+      "image_id": "sha256:bec7d433e7c3a70be1aa81b4be0abde28691ef00c8c99aa54976cec83dddf499",
+      "size_bytes": 38255351,
+      "created": "2026-12-16T10:06:43.630831499+08:00",
       "base_image_id": "sha256:593c2f75e487e54268756ab10e8a79928019f4b1fd6ded98a59a7e3a3298da3a",
       "base_tags": [
         "xbits-ndpi:6.0.0-base",
@@ -88,20 +88,20 @@
         "version": "0.1.0",
         "version_output": "xbits-ndpi-exporter 0.1.0 (nDPI 6.0.0)",
         "transport": "libndpi per-flow callback -> non-blocking AF_UNIX length_prefix_u32be (no file output, no FIFO)",
-        "smoke": "E2E with CI-built gateway artifact: half-close client FIN then server HTTP classified, unknown derived fields consistent, reuse/restart epochs, SIGTERM exit 0",
+        "smoke": "Targeted rebuilt-image smoke: provenance fail-closed; PR #75 normalization snapshot/receipt hashes match; /run/xbits hint and status sockets work; half-close HTTP flow classified; SIGTERM exits 0 and removes receipt/status socket; full v0.7 Zeek final gateway matrix ran on prior nDPI image f0e1f7b2 in delivery manifest",
         "socket_path_pattern": "/run/xbits/sockets/ndpi-<instance_id>-hint.sock",
         "status_socket_path_pattern": "/run/xbits/status/ndpi-<instance_id>.sock",
         "socket_group": "xbits-io-ndpi",
         "status_group": "xbits",
         "so_peercred": "gateway_uid exact UID check on data connect and status accept",
         "default_instance_id": "01",
-        "semantics": "D1 Z8 fields preserved + B5 giveup single source, bidirectional FIN/RST/idle finalize, unknown fields forced consistent with no stale TLS/QUIC, flow_id/epoch semantics"
+        "semantics": "D1 Z8 fields preserved + B5 giveup single source, bidirectional FIN/RST/idle finalize, unknown fields forced consistent with no stale TLS/QUIC, flow_id/epoch semantics; PR #75 normalization snapshot applied/read back and strict receipt written only after capture opens."
       },
       "build_command": "bash poc/engine-images/ndpi/build-ndpi-exporter.sh",
       "dockerfile": "poc/engine-images/ndpi/Dockerfile.ndpi-exporter",
       "build_script": "poc/engine-images/ndpi/build-ndpi-exporter.sh",
-      "build_log": "/root/xbits-engines/evidence/ndpi-600-final-r2-build.log",
-      "smoke_log": "/root/xbits-engines/evidence/pr62-qa-b1b2-e2e.log",
+      "build_log": "/root/xbits-engines/evidence/ndpi-600-settings-r1-build.log",
+      "smoke_log": "/root/xbits-engines/evidence/ndpi-600-settings-r1-smoke.log",
       "labels": {
         "org.opencontainers.image.version": "6.0.0",
         "org.opencontainers.image.revision": "1a5293396337f9a72dfee1fa070b2c4b0a0a3aaf",
@@ -110,21 +110,28 @@
         "org.xbits.image.role": "runtime-engine",
         "org.xbits.rules.policy": "test-only-default",
         "org.xbits.ndpi.exporter": "xbits-ndpi-exporter",
-        "org.xbits.ndpi.exporter.version": "0.1.0"
+        "org.xbits.ndpi.exporter.version": "0.1.0",
+        "org.xbits.image.stage": "final"
       },
       "labels_required_present": true,
-      "assertions_log": "/root/xbits-engines/evidence/ndpi-600-final-r2-assertions.log",
-      "supersedes_image_id": "sha256:a5e915cab8ff6e141dec2faf4b3ead540c93cdd216d13dd3d6ba3804111227e8",
+      "assertions_log": "/root/xbits-engines/evidence/ndpi-600-settings-r1-assertions.log",
+      "supersedes_image_id": "sha256:f0e1f7b23ecbc34afb3dfb59ad6e7cfa9baf85cc603d69b39bded49672a7ceee",
       "delivery_manifest": "poc/zeek-site/delivery-manifest.json",
-      "delivery_manifest_sha256": "8387f2f169a82933ac75fe69c75fc0cd58e09863efc4a01eec90de8e4d47507d",
+      "delivery_manifest_sha256": "b41f717e1d7912a0e34e2e1336bf54a071f5c903e31c859b66cf246b40549664",
       "e2e_report": "/root/xbits-engines/evidence/pr62-qa-b1b2-e2e-report.json",
       "e2e_report_sha256": "88e2b9bd4f8e52631e755225e33c6f3d6a68d44ea3b8811fa334ec27174522e4",
       "supersedes_image_ids": [
+        "sha256:f0e1f7b23ecbc34afb3dfb59ad6e7cfa9baf85cc603d69b39bded49672a7ceee",
         "sha256:a5e915cab8ff6e141dec2faf4b3ead540c93cdd216d13dd3d6ba3804111227e8",
         "sha256:c16b38cc202d836d20078a84ef0896835b1c3c63df9aed4d3f934579577a9556",
         "sha256:cebc939fd4a63cb386facb3fc8db12581167406f0731296181868803f4056664"
       ],
-      "ndpi_z8_base_commit": "1f45778"
+      "ndpi_z8_base_commit": "1f45778",
+      "source_commit": "2b4997a96ebbe2465169e71c2765ed3e87bc74d0",
+      "build_log_sha256": "d4db9e64150870daf99ea0519b81646359b976385cc77dc3474547af4868d274",
+      "smoke_log_sha256": "7f17cdc1f849a7b9f72c4666a5b54f6d2e296a6cc13096f6a5b3816aa9ebc34d",
+      "assertions_log_sha256": "8c639e1764f6c2dd486a66ef18147ba19637ad3a86fc090432fd463b8db1569c",
+      "e2e_report_note": "Full v0.7 Zeek final gateway matrix (delivery manifest gateway_e2e) ran with the prior nDPI image f0e1f7b2; the rebuilt image is covered by the targeted normalization/socket smoke in smoke_log."
     },
     {
       "engine": "zeek",
@@ -376,7 +383,7 @@
       "inventory_json": "poc/zeek-site/inventory.json",
       "inventory_json_sha256": "2e31cf52b0a058248d9aa3220ca27207ffa08229825481f225f0c79ee692b7a0",
       "delivery_manifest": "poc/zeek-site/delivery-manifest.json",
-      "delivery_manifest_sha256": "36e42c146376f3d857cd7ca744d133aa475de3297a0abea7ae0a93dcae8f6a6f",
+      "delivery_manifest_sha256": "b41f717e1d7912a0e34e2e1336bf54a071f5c903e31c859b66cf246b40549664",
       "field_regression_diff": "/root/xbits-engines/evidence/zeek-901-vs-902-field-regression-diff.json",
       "field_regression_diff_sha256": "59a477d3f0288c137a062a2c745feafcc276c8213d3456bc4a04efd6adf41afc",
       "e2e_report": "/root/xbits-engines/evidence/v07-fields-r3-gateway-e2e-report.json",

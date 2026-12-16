@@ -211,7 +211,7 @@ def main() -> int:
         zimg = delivery.get("zeek_image", {})
         expected_zeek = "sha256:8926e20072c18e2f3a1de420cfedcde8e14bcd543fd36a764411e202637cd277"
         old_zeek = "sha256:a51fd12c4e75cda105a4ddb460915cf52ad3bf62637e48a970b3ed9bea9229b6"
-        expected_ndpi = "sha256:f0e1f7b23ecbc34afb3dfb59ad6e7cfa9baf85cc603d69b39bded49672a7ceee"
+        expected_ndpi = "sha256:bec7d433e7c3a70be1aa81b4be0abde28691ef00c8c99aa54976cec83dddf499"
         if zimg.get("image_id") != expected_zeek:
             errors.append(f"delivery manifest zeek image id drifted: {zimg.get('image_id')}")
         if delivery.get("ndpi_image", {}).get("image_id") != expected_ndpi:
