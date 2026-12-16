@@ -624,6 +624,60 @@ describe('SettingsPage operation polling', () => {
     expect(opCalls).toBe(2);
   });
 
+  it('clears a stale operation poll error after manual refresh succeeds while still pending', async () => {
+    let opCalls = 0;
+    stubApi({
+      '/v1/settings': jsonResponse(200, settingsSnapshotFixture()),
+      'PUT /v1/settings/probe-config/capture': jsonResponse(
+        202,
+        settingsOperationFixture({
+          operation_id: 'op-refresh-pending',
+          category: 'capture',
+          state: 'PENDING',
+          desired_revision: 3,
+        }),
+      ),
+      'GET /v1/settings/operations/op-refresh-pending': () => {
+        opCalls += 1;
+        if (opCalls === 1) {
+          return errorResponse(
+            503,
+            'settings_store_unavailable',
+            'operation store down',
+          );
+        }
+        return jsonResponse(
+          200,
+          settingsOperationFixture({
+            operation_id: 'op-refresh-pending',
+            category: 'capture',
+            state: 'APPLYING',
+            desired_revision: 3,
+          }),
+        );
+      },
+    });
+    renderApp('/settings');
+    await openSettingsDrawer('capture');
+    changeInput('setting-warn_percent', '75');
+    vi.useFakeTimers();
+    fireEvent.click(screen.getByTestId('settings-apply'));
+    await flush();
+    await advance(1000);
+    expect(screen.getByTestId('settings-operation-poll-error')).toBeVisible();
+
+    vi.useRealTimers();
+    fireEvent.click(screen.getByTestId('settings-operation-refresh'));
+    await waitFor(() => {
+      expect(screen.getByTestId('settings-operation')).toHaveAttribute(
+        'data-state',
+        'APPLYING',
+      );
+    });
+    expect(screen.queryByTestId('settings-operation-poll-error')).not.toBeInTheDocument();
+    expect(opCalls).toBe(2);
+  });
+
   it('cleans up timers and does not poll after unmount', async () => {
     stubApi({
       '/v1/settings': jsonResponse(200, settingsSnapshotFixture()),

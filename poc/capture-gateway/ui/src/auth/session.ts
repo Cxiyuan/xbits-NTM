@@ -36,6 +36,13 @@ export function createUnauthorizedHandler(
     `${window.location.pathname}${window.location.search}`,
 ): () => void {
   let handling = false;
+  // A fresh login or renewal establishes a new session; allow a later expiry
+  // to redirect again instead of leaving the handler permanently latched.
+  store.subscribe(() => {
+    if (store.getSnapshot().status === 'authenticated') {
+      handling = false;
+    }
+  });
   return () => {
     // Parallel polls can all answer 401; only the first response clears state
     // and redirects using the original return_to location.
@@ -75,9 +82,6 @@ export async function renewSession(): Promise<string | null> {
       if (cause.status === 401 || cause.status === 403) {
         return null;
       }
-    }
-    if (cause instanceof ApiError && cause.status === 403) {
-      return null;
     }
     throw cause;
   }

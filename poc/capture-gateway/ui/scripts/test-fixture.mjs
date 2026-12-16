@@ -773,15 +773,34 @@ async function loginOnPage(
 }
 
 async function waitForShell(page, title) {
-  await page.waitForSelector('[data-testid="shell-page-title"]', {
-    timeout: WAIT_TIMEOUT_MS,
-  });
-  if (title !== undefined) {
-    await waitForText(page, '[data-testid="shell-page-title"]', title, 'shell title');
+  try {
+    await page.waitForSelector('[data-testid="shell-page-title"]', {
+      timeout: WAIT_TIMEOUT_MS,
+    });
+    if (title !== undefined) {
+      await waitForText(page, '[data-testid="shell-page-title"]', title, 'shell title');
+    }
+    await page.waitForSelector('[data-testid="page-layout"]', {
+      timeout: WAIT_TIMEOUT_MS,
+    });
+  } catch (cause) {
+    const diagnostic = await page
+      .evaluate(() => ({
+        url: window.location.href,
+        visibility: document.visibilityState,
+        shellTitle: document.querySelector('[data-testid="shell-page-title"]')?.textContent ?? null,
+        hasLoginPage: document.querySelector('.login-page') !== null,
+        hasShell: document.querySelector('.app-shell') !== null,
+        hasPageLayout: document.querySelector('[data-testid="page-layout"]') !== null,
+        bodyExcerpt: (document.body.textContent ?? '').replace(/\s+/g, ' ').trim().slice(0, 240),
+      }))
+      .catch(() => null);
+    const reason = cause instanceof Error ? cause.message : String(cause);
+    throw new Error(
+      `[waitForShell] title=${JSON.stringify(title)} failed: ${reason}; diagnostic=${JSON.stringify(diagnostic)}`,
+      { cause },
+    );
   }
-  await page.waitForSelector('[data-testid="page-layout"]', {
-    timeout: WAIT_TIMEOUT_MS,
-  });
 }
 
 async function clickSelector(page, selector) {

@@ -2,10 +2,29 @@ export const UI_BASE_PATH = '/ui';
 export const ROUTER_BASENAME = '/ui';
 export const LOGIN_ROUTE = '/login';
 
+const MAX_RETURN_TO_DECODE_DEPTH = 8;
+
+/** Returns true when a candidate layer is not a safe same-origin site path. */
+function isUnsafeReturnTarget(candidate: string): boolean {
+  if (!candidate.startsWith('/')) {
+    return true;
+  }
+  if (candidate.includes('//') || candidate.includes('\\')) {
+    return true;
+  }
+  // eslint-disable-next-line no-control-regex
+  if (/[\u0000-\u001f\u007f]/.test(candidate)) {
+    return true;
+  }
+  return false;
+}
+
 /**
  * Only same-origin, site-relative redirect targets are accepted: the value must
  * start with a single `/` and must not contain `//` (protocol-relative URLs),
- * backslashes, or control characters.
+ * backslashes, or control characters. Every percent-decoded layer is validated
+ * as well (with a bounded depth) so double-encoded or malformed encodings cannot
+ * smuggle a different target, while the original trimmed path is preserved.
  */
 export function sanitizeReturnTo(raw: string | null | undefined): string | null {
   if (typeof raw !== 'string') {
@@ -15,31 +34,23 @@ export function sanitizeReturnTo(raw: string | null | undefined): string | null 
   if (trimmed.length === 0) {
     return null;
   }
-  if (!trimmed.startsWith('/')) {
-    return null;
+  let current = trimmed;
+  for (let depth = 0; depth <= MAX_RETURN_TO_DECODE_DEPTH; depth += 1) {
+    if (isUnsafeReturnTarget(current)) {
+      return null;
+    }
+    let decoded: string;
+    try {
+      decoded = decodeURIComponent(current);
+    } catch {
+      return null;
+    }
+    if (decoded === current) {
+      return trimmed;
+    }
+    current = decoded;
   }
-  if (trimmed.includes('//') || trimmed.includes('\\')) {
-    return null;
-  }
-  // eslint-disable-next-line no-control-regex
-  if (/[\u0000-\u001f\u007f]/.test(trimmed)) {
-    return null;
-  }
-  let decoded: string;
-  try {
-    decoded = decodeURIComponent(trimmed);
-  } catch {
-    return null;
-  }
-  if (
-    decoded.includes('//') ||
-    decoded.includes('\\') ||
-    // eslint-disable-next-line no-control-regex
-    /[\u0000-\u001f\u007f]/.test(decoded)
-  ) {
-    return null;
-  }
-  return trimmed;
+  return null;
 }
 
 /** Build the in-router login target (no basename: the router already has it). */
