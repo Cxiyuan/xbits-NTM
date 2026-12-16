@@ -1,0 +1,1414 @@
+{
+  "schema": "xbits.db-protocol-frame-fixtures/v1",
+  "notice": "PARSER UNIT-TEST FIXTURES ONLY: synthetic protocol frames derived from public wire formats; not real engine acceptance captures. Real pcaps live only under /root/xbits-db-real-corpus/restricted/ and never enter the repo or CI.",
+  "protocol": "mysql",
+  "analyzer_component": "xbits/db/mysql",
+  "source_kind": "synthetic_protocol_frames_unit_test_only",
+  "real_pcap_policy": "real pcaps are restricted to /root/xbits-db-real-corpus/restricted/ and are never committed",
+  "scenarios": [
+    {
+      "case_id": "mysql_clear_handshake_query_resultset",
+      "title": "Handshake v10 + HandshakeResponse41 (auth material discarded) + COM_QUERY resultset",
+      "coverage_tags": [
+        "handshake",
+        "capability",
+        "query",
+        "present",
+        "statement_index",
+        "resultset_index"
+      ],
+      "capture_evidence": "synthetic_protocol_frames_unit_test_only",
+      "frames": [
+        {
+          "direction": "s2c",
+          "capture_ts_ns": 1770000000000000000,
+          "bytes_hex": "490000000a382e342e30004d0000004142434445464748000fa22d02000b001500000000000000000000313233343536373839303132006d7973716c5f6e61746976655f70617373776f726400"
+        },
+        {
+          "direction": "c2s",
+          "capture_ts_ns": 1770000000000001000,
+          "bytes_hex": "6f0000010fa20b00000000012d0000000000000000000000000000000000000000000000616c696365002c58424954535f544553545f4f4e4c595f53454e54494e454c5f4d5953514c5f415554485f4d4154455249414c6170706462006d7973716c5f6e61746976655f70617373776f726400"
+        },
+        {
+          "direction": "s2c",
+          "capture_ts_ns": 1770000000000002000,
+          "bytes_hex": "0700000200000002000000"
+        },
+        {
+          "direction": "c2s",
+          "capture_ts_ns": 1770000000000003000,
+          "bytes_hex": "5e0000000353454c4543542069642046524f4d206163636f756e7473205748455245206e616d65203d202758424954535f544553545f4f4e4c595f53454e54494e454c5f4d5953514c5f53514c5f4c49544552414c2720414e44206964203d203432"
+        },
+        {
+          "direction": "s2c",
+          "capture_ts_ns": 1770000000000004000,
+          "bytes_hex": "0100000101"
+        },
+        {
+          "direction": "s2c",
+          "capture_ts_ns": 1770000000000004001,
+          "bytes_hex": "1c0000020364656600017401740269640269640c21000b000000030000000000"
+        },
+        {
+          "direction": "s2c",
+          "capture_ts_ns": 1770000000000004002,
+          "bytes_hex": "05000003fe00000200"
+        },
+        {
+          "direction": "s2c",
+          "capture_ts_ns": 1770000000000004003,
+          "bytes_hex": "020000040131"
+        },
+        {
+          "direction": "s2c",
+          "capture_ts_ns": 1770000000000004004,
+          "bytes_hex": "05000005fe00000200"
+        }
+      ],
+      "expected_observations": [
+        {
+          "record_kind": "session",
+          "fields": {
+            "mysql.server_version": {
+              "state": "present",
+              "value": "8.4.0",
+              "reason_code": null
+            },
+            "mysql.connection_id": {
+              "state": "present",
+              "value": 77,
+              "reason_code": null
+            },
+            "mysql.capability_flags": {
+              "state": "present",
+              "value": "0xba20f",
+              "reason_code": null
+            },
+            "mysql.ssl_requested": {
+              "state": "present",
+              "value": false,
+              "reason_code": null
+            },
+            "mysql.ssl_negotiated": {
+              "state": "present",
+              "value": false,
+              "reason_code": null
+            },
+            "mysql.auth_plugin": {
+              "state": "present",
+              "value": "mysql_native_password",
+              "reason_code": null
+            },
+            "mysql.username": {
+              "state": "present",
+              "value": "alice",
+              "reason_code": null
+            },
+            "mysql.schema": {
+              "state": "present",
+              "value": "appdb",
+              "reason_code": null
+            },
+            "mysql.auth_success": {
+              "state": "present",
+              "value": true,
+              "reason_code": null
+            },
+            "mysql.connection_outcome": {
+              "state": "present",
+              "value": "ok",
+              "reason_code": null
+            }
+          },
+          "present_witnesses": [
+            "mysql_handshake_plaintext",
+            "mysql_ok_auth"
+          ],
+          "forbidden_tokens": [
+            "XBITS_TEST_ONLY_SENTINEL_MYSQL_AUTH_MATERIAL"
+          ]
+        },
+        {
+          "record_kind": "statement",
+          "fields": {
+            "mysql.command": {
+              "state": "present",
+              "value": "COM_QUERY",
+              "reason_code": null
+            },
+            "mysql.statement_index": {
+              "state": "present",
+              "value": 1,
+              "reason_code": null
+            },
+            "mysql.sql_template": {
+              "state": "present",
+              "value": "SELECT id FROM accounts WHERE name = ? AND id = ?",
+              "reason_code": null
+            },
+            "mysql.sql_sha256": {
+              "state": "present",
+              "value": "6e92258b359aff4399369852bfca6242e5e768a7ac7f956b5ae88b0aed805536",
+              "reason_code": null
+            },
+            "mysql.sql_class": {
+              "state": "present",
+              "value": "select",
+              "reason_code": null
+            },
+            "mysql.resultset_index": {
+              "state": "present",
+              "value": 1,
+              "reason_code": null
+            },
+            "mysql.returned_rows": {
+              "state": "present",
+              "value": 1,
+              "reason_code": null
+            },
+            "mysql.raw_sql_ref": {
+              "state": "not_applicable",
+              "value": null,
+              "reason_code": "R_FIELD_NOT_APPLICABLE"
+            }
+          },
+          "present_witnesses": [
+            "com_query",
+            "resultset_column_count"
+          ],
+          "statement_index": 1,
+          "resultset_index": 1,
+          "forbidden_tokens": [
+            "XBITS_TEST_ONLY_SENTINEL_MYSQL_SQL_LITERAL",
+            "SELECT id FROM accounts WHERE name = 'XBITS_TEST_ONLY_SENTINEL_MYSQL_SQL_LITERAL' AND id = 42"
+          ]
+        }
+      ],
+      "expected_reason_codes": [
+        "R_FIELD_NOT_APPLICABLE"
+      ]
+    },
+    {
+      "case_id": "mysql_ssl_capability_tls_encrypted",
+      "title": "CLIENT_SSL request + real TLS handshake -> ssl_negotiated=true and inner login/query blind",
+      "coverage_tags": [
+        "ssl",
+        "capability",
+        "tls",
+        "encrypted",
+        "present",
+        "not_observed"
+      ],
+      "capture_evidence": "synthetic_protocol_frames_unit_test_only",
+      "frames": [
+        {
+          "direction": "s2c",
+          "capture_ts_ns": 1770000000000000000,
+          "bytes_hex": "490000000a382e342e30004d0000004142434445464748000faa2d02000b001500000000000000000000313233343536373839303132006d7973716c5f6e61746976655f70617373776f726400"
+        },
+        {
+          "direction": "c2s",
+          "capture_ts_ns": 1770000000000001000,
+          "bytes_hex": "200000010faa0b00000000012d0000000000000000000000000000000000000000000000"
+        },
+        {
+          "direction": "c2s",
+          "capture_ts_ns": 1770000000000002000,
+          "bytes_hex": "160301002f0100002b0303000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f000002130101000000"
+        },
+        {
+          "direction": "s2c",
+          "capture_ts_ns": 1770000000000003000,
+          "bytes_hex": "160303002c020000280303202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f001301000000"
+        },
+        {
+          "direction": "c2s",
+          "capture_ts_ns": 1770000000000004000,
+          "bytes_hex": "1703030008454e43424c494e440001"
+        },
+        {
+          "direction": "s2c",
+          "capture_ts_ns": 1770000000000005000,
+          "bytes_hex": "1703030008454e43424c494e440001"
+        }
+      ],
+      "expected_observations": [
+        {
+          "record_kind": "session",
+          "fields": {
+            "mysql.server_version": {
+              "state": "present",
+              "value": "8.4.0",
+              "reason_code": null
+            },
+            "mysql.capability_flags": {
+              "state": "present",
+              "value": "0xbaa0f",
+              "reason_code": null
+            },
+            "mysql.ssl_requested": {
+              "state": "present",
+              "value": true,
+              "reason_code": null
+            },
+            "mysql.ssl_negotiated": {
+              "state": "present",
+              "value": true,
+              "reason_code": null
+            },
+            "mysql.connection_outcome": {
+              "state": "present",
+              "value": "encrypted",
+              "reason_code": null
+            },
+            "mysql.username": {
+              "state": "not_observed",
+              "value": null,
+              "reason_code": "R_ENCRYPTED_CONTENT"
+            },
+            "mysql.auth_plugin": {
+              "state": "not_observed",
+              "value": null,
+              "reason_code": "R_ENCRYPTED_CONTENT"
+            },
+            "mysql.schema": {
+              "state": "not_observed",
+              "value": null,
+              "reason_code": "R_ENCRYPTED_CONTENT"
+            },
+            "mysql.sql_template": {
+              "state": "not_observed",
+              "value": null,
+              "reason_code": "R_ENCRYPTED_CONTENT"
+            },
+            "mysql.sql_sha256": {
+              "state": "not_observed",
+              "value": null,
+              "reason_code": "R_ENCRYPTED_CONTENT"
+            }
+          },
+          "present_witnesses": [
+            "mysql_handshake_plaintext",
+            "mysql_ssl_request",
+            "tls_server_hello"
+          ],
+          "forbidden_tokens": [
+            "ENCBLIND"
+          ]
+        }
+      ],
+      "expected_reason_codes": [
+        "R_ENCRYPTED_CONTENT"
+      ]
+    },
+    {
+      "case_id": "mysql_ssl_request_only_not_encrypted",
+      "title": "CLIENT_SSL capability/request without TLS evidence must not produce outcome=encrypted or ok",
+      "coverage_tags": [
+        "ssl",
+        "capability",
+        "truncated",
+        "not_observed"
+      ],
+      "capture_evidence": "synthetic_protocol_frames_unit_test_only",
+      "frames": [
+        {
+          "direction": "s2c",
+          "capture_ts_ns": 1770000000000000000,
+          "bytes_hex": "490000000a382e342e30004d0000004142434445464748000faa2d02000b001500000000000000000000313233343536373839303132006d7973716c5f6e61746976655f70617373776f726400"
+        },
+        {
+          "direction": "c2s",
+          "capture_ts_ns": 1770000000000001000,
+          "bytes_hex": "200000010faa0b00000000012d0000000000000000000000000000000000000000000000"
+        }
+      ],
+      "expected_observations": [
+        {
+          "record_kind": "session",
+          "fields": {
+            "mysql.capability_flags": {
+              "state": "present",
+              "value": "0xbaa0f",
+              "reason_code": null
+            },
+            "mysql.ssl_requested": {
+              "state": "present",
+              "value": true,
+              "reason_code": null
+            },
+            "mysql.ssl_negotiated": {
+              "state": "not_observed",
+              "value": null,
+              "reason_code": "R_REASSEMBLY_INCOMPLETE"
+            },
+            "mysql.connection_outcome": {
+              "state": "not_observed",
+              "value": null,
+              "reason_code": "R_REASSEMBLY_INCOMPLETE"
+            }
+          },
+          "present_witnesses": [
+            "mysql_ssl_request"
+          ]
+        }
+      ],
+      "expected_reason_codes": [
+        "R_REASSEMBLY_INCOMPLETE"
+      ]
+    },
+    {
+      "case_id": "mysql_auth_failure_errno_sqlstate",
+      "title": "ERR 1045/28000 maps to auth_failed; raw error text only hashed/never emitted",
+      "coverage_tags": [
+        "handshake",
+        "error",
+        "present",
+        "not_observed"
+      ],
+      "capture_evidence": "synthetic_protocol_frames_unit_test_only",
+      "frames": [
+        {
+          "direction": "s2c",
+          "capture_ts_ns": 1770000000000000000,
+          "bytes_hex": "490000000a382e342e30004d0000004142434445464748000fa22d02000b001500000000000000000000313233343536373839303132006d7973716c5f6e61746976655f70617373776f726400"
+        },
+        {
+          "direction": "c2s",
+          "capture_ts_ns": 1770000000000001000,
+          "bytes_hex": "690000010fa20b00000000012d0000000000000000000000000000000000000000000000616c696365002c58424954535f544553545f4f4e4c595f53454e54494e454c5f4d5953514c5f415554485f4d4154455249414c6d7973716c5f6e61746976655f70617373776f726400"
+        },
+        {
+          "direction": "s2c",
+          "capture_ts_ns": 1770000000000002000,
+          "bytes_hex": "58000002ff15042332383030304163636573732064656e69656420666f72207573657220616c696365207573696e672058424954535f544553545f4f4e4c595f53454e54494e454c5f4d5953514c5f415554485f4d4154455249414c"
+        }
+      ],
+      "expected_observations": [
+        {
+          "record_kind": "session",
+          "fields": {
+            "mysql.errno": {
+              "state": "present",
+              "value": 1045,
+              "reason_code": null
+            },
+            "mysql.sqlstate": {
+              "state": "present",
+              "value": "28000",
+              "reason_code": null
+            },
+            "mysql.error_phase": {
+              "state": "present",
+              "value": "auth",
+              "reason_code": null
+            },
+            "mysql.auth_success": {
+              "state": "present",
+              "value": false,
+              "reason_code": null
+            },
+            "mysql.connection_outcome": {
+              "state": "present",
+              "value": "auth_failed",
+              "reason_code": null
+            }
+          },
+          "present_witnesses": [
+            "mysql_err_packet_1045"
+          ],
+          "forbidden_tokens": [
+            "Access denied for user alice using XBITS_TEST_ONLY_SENTINEL_MYSQL_AUTH_MATERIAL",
+            "XBITS_TEST_ONLY_SENTINEL_MYSQL_AUTH_MATERIAL"
+          ]
+        }
+      ],
+      "expected_reason_codes": []
+    },
+    {
+      "case_id": "mysql_multi_statement_query_split",
+      "title": "COM_QUERY multi-statement split quote-aware into statement_index 1..2, no concatenation",
+      "coverage_tags": [
+        "multi_statement",
+        "query",
+        "statement_index",
+        "resultset_index",
+        "present"
+      ],
+      "capture_evidence": "synthetic_protocol_frames_unit_test_only",
+      "frames": [
+        {
+          "direction": "s2c",
+          "capture_ts_ns": 1770000000000000000,
+          "bytes_hex": "490000000a382e342e30004d0000004142434445464748000fa22d02000b001500000000000000000000313233343536373839303132006d7973716c5f6e61746976655f70617373776f726400"
+        },
+        {
+          "direction": "c2s",
+          "capture_ts_ns": 1770000000000001000,
+          "bytes_hex": "470000010fa20b00000000012d0000000000000000000000000000000000000000000000616c6963650004617574686170706462006d7973716c5f6e61746976655f70617373776f726400"
+        },
+        {
+          "direction": "s2c",
+          "capture_ts_ns": 1770000000000002000,
+          "bytes_hex": "0700000200000002000000"
+        },
+        {
+          "direction": "c2s",
+          "capture_ts_ns": 1770000000000003000,
+          "bytes_hex": "3e0000000353454c454354202758424954535f544553545f4f4e4c595f53454e54494e454c5f4d5953514c5f53514c5f4c49544552414c273b2053454c4543542032"
+        },
+        {
+          "direction": "s2c",
+          "capture_ts_ns": 1770000000000004000,
+          "bytes_hex": "0100000101"
+        },
+        {
+          "direction": "s2c",
+          "capture_ts_ns": 1770000000000004001,
+          "bytes_hex": "1c0000020364656600017401740269640269640c21000b000000030000000000"
+        },
+        {
+          "direction": "s2c",
+          "capture_ts_ns": 1770000000000004002,
+          "bytes_hex": "05000003fe00000800"
+        },
+        {
+          "direction": "s2c",
+          "capture_ts_ns": 1770000000000004003,
+          "bytes_hex": "020000040131"
+        },
+        {
+          "direction": "s2c",
+          "capture_ts_ns": 1770000000000004004,
+          "bytes_hex": "05000005fe00000800"
+        },
+        {
+          "direction": "s2c",
+          "capture_ts_ns": 1770000000000004005,
+          "bytes_hex": "0100000601"
+        },
+        {
+          "direction": "s2c",
+          "capture_ts_ns": 1770000000000004006,
+          "bytes_hex": "1c0000070364656600017401740269640269640c21000b000000030000000000"
+        },
+        {
+          "direction": "s2c",
+          "capture_ts_ns": 1770000000000004007,
+          "bytes_hex": "05000008fe00000200"
+        },
+        {
+          "direction": "s2c",
+          "capture_ts_ns": 1770000000000004008,
+          "bytes_hex": "020000090132"
+        },
+        {
+          "direction": "s2c",
+          "capture_ts_ns": 1770000000000004009,
+          "bytes_hex": "0500000afe00000200"
+        }
+      ],
+      "expected_observations": [
+        {
+          "record_kind": "statement",
+          "fields": {
+            "mysql.command": {
+              "state": "present",
+              "value": "COM_QUERY",
+              "reason_code": null
+            },
+            "mysql.statement_index": {
+              "state": "present",
+              "value": 1,
+              "reason_code": null
+            },
+            "mysql.sql_template": {
+              "state": "present",
+              "value": "SELECT ?",
+              "reason_code": null
+            },
+            "mysql.sql_sha256": {
+              "state": "present",
+              "value": "66cbb3a40d4bbd150b75825ad291a6545399f3098fc1079e4d8b5bb061a6a481",
+              "reason_code": null
+            },
+            "mysql.resultset_index": {
+              "state": "present",
+              "value": 1,
+              "reason_code": null
+            }
+          },
+          "present_witnesses": [
+            "query_multi_split"
+          ],
+          "statement_index": 1,
+          "resultset_index": 1,
+          "forbidden_tokens": [
+            "XBITS_TEST_ONLY_SENTINEL_MYSQL_SQL_LITERAL"
+          ]
+        },
+        {
+          "record_kind": "statement",
+          "fields": {
+            "mysql.command": {
+              "state": "present",
+              "value": "COM_QUERY",
+              "reason_code": null
+            },
+            "mysql.statement_index": {
+              "state": "present",
+              "value": 2,
+              "reason_code": null
+            },
+            "mysql.sql_template": {
+              "state": "present",
+              "value": "SELECT ?",
+              "reason_code": null
+            },
+            "mysql.sql_sha256": {
+              "state": "present",
+              "value": "66cbb3a40d4bbd150b75825ad291a6545399f3098fc1079e4d8b5bb061a6a481",
+              "reason_code": null
+            },
+            "mysql.resultset_index": {
+              "state": "present",
+              "value": 1,
+              "reason_code": null
+            }
+          },
+          "present_witnesses": [
+            "query_multi_split"
+          ],
+          "statement_index": 2,
+          "resultset_index": 1,
+          "forbidden_tokens": [
+            "XBITS_TEST_ONLY_SENTINEL_MYSQL_SQL_LITERAL"
+          ]
+        }
+      ],
+      "expected_reason_codes": []
+    },
+    {
+      "case_id": "mysql_multi_resultset_indices",
+      "title": "Multiple result sets keep (statement_index=1, resultset_index=1..2) separately",
+      "coverage_tags": [
+        "query",
+        "multi_resultset",
+        "statement_index",
+        "resultset_index",
+        "present"
+      ],
+      "capture_evidence": "synthetic_protocol_frames_unit_test_only",
+      "frames": [
+        {
+          "direction": "s2c",
+          "capture_ts_ns": 1770000000000000000,
+          "bytes_hex": "490000000a382e342e30004d0000004142434445464748000fa22d02000b001500000000000000000000313233343536373839303132006d7973716c5f6e61746976655f70617373776f726400"
+        },
+        {
+          "direction": "c2s",
+          "capture_ts_ns": 1770000000000001000,
+          "bytes_hex": "470000010fa20b00000000012d0000000000000000000000000000000000000000000000616c6963650004617574686170706462006d7973716c5f6e61746976655f70617373776f726400"
+        },
+        {
+          "direction": "s2c",
+          "capture_ts_ns": 1770000000000002000,
+          "bytes_hex": "0700000200000002000000"
+        },
+        {
+          "direction": "c2s",
+          "capture_ts_ns": 1770000000000003000,
+          "bytes_hex": "100000000343414c4c20705f6f72646572732829"
+        },
+        {
+          "direction": "s2c",
+          "capture_ts_ns": 1770000000000004000,
+          "bytes_hex": "0100000101"
+        },
+        {
+          "direction": "s2c",
+          "capture_ts_ns": 1770000000000004001,
+          "bytes_hex": "1c0000020364656600017401740269640269640c21000b000000030000000000"
+        },
+        {
+          "direction": "s2c",
+          "capture_ts_ns": 1770000000000004002,
+          "bytes_hex": "05000003fe00000800"
+        },
+        {
+          "direction": "s2c",
+          "capture_ts_ns": 1770000000000004003,
+          "bytes_hex": "03000004023130"
+        },
+        {
+          "direction": "s2c",
+          "capture_ts_ns": 1770000000000004004,
+          "bytes_hex": "05000005fe00000800"
+        },
+        {
+          "direction": "s2c",
+          "capture_ts_ns": 1770000000000004005,
+          "bytes_hex": "0100000601"
+        },
+        {
+          "direction": "s2c",
+          "capture_ts_ns": 1770000000000004006,
+          "bytes_hex": "1c0000070364656600017401740269640269640c21000b000000030000000000"
+        },
+        {
+          "direction": "s2c",
+          "capture_ts_ns": 1770000000000004007,
+          "bytes_hex": "05000008fe00000200"
+        },
+        {
+          "direction": "s2c",
+          "capture_ts_ns": 1770000000000004008,
+          "bytes_hex": "03000009023230"
+        },
+        {
+          "direction": "s2c",
+          "capture_ts_ns": 1770000000000004009,
+          "bytes_hex": "0300000a023330"
+        },
+        {
+          "direction": "s2c",
+          "capture_ts_ns": 1770000000000004010,
+          "bytes_hex": "0500000bfe00000200"
+        }
+      ],
+      "expected_observations": [
+        {
+          "record_kind": "statement",
+          "fields": {
+            "mysql.statement_index": {
+              "state": "present",
+              "value": 1,
+              "reason_code": null
+            },
+            "mysql.command": {
+              "state": "present",
+              "value": "COM_QUERY",
+              "reason_code": null
+            },
+            "mysql.resultset_index": {
+              "state": "present",
+              "value": 1,
+              "reason_code": null
+            },
+            "mysql.returned_rows": {
+              "state": "present",
+              "value": 1,
+              "reason_code": null
+            }
+          },
+          "present_witnesses": [
+            "resultset_boundary_eof_more"
+          ],
+          "statement_index": 1,
+          "resultset_index": 1
+        },
+        {
+          "record_kind": "statement",
+          "fields": {
+            "mysql.statement_index": {
+              "state": "present",
+              "value": 1,
+              "reason_code": null
+            },
+            "mysql.command": {
+              "state": "present",
+              "value": "COM_QUERY",
+              "reason_code": null
+            },
+            "mysql.resultset_index": {
+              "state": "present",
+              "value": 2,
+              "reason_code": null
+            },
+            "mysql.returned_rows": {
+              "state": "present",
+              "value": 2,
+              "reason_code": null
+            }
+          },
+          "present_witnesses": [
+            "resultset_boundary_eof_final"
+          ],
+          "statement_index": 1,
+          "resultset_index": 2
+        }
+      ],
+      "expected_reason_codes": []
+    },
+    {
+      "case_id": "mysql_prepare_execute_stmt_id",
+      "title": "COM_STMT_PREPARE and COM_STMT_EXECUTE each get statement_index and share stmt_id; params dropped",
+      "coverage_tags": [
+        "prepare",
+        "execute",
+        "statement_index",
+        "resultset_index",
+        "present"
+      ],
+      "capture_evidence": "synthetic_protocol_frames_unit_test_only",
+      "frames": [
+        {
+          "direction": "s2c",
+          "capture_ts_ns": 1770000000000000000,
+          "bytes_hex": "490000000a382e342e30004d0000004142434445464748000fa22d02000b001500000000000000000000313233343536373839303132006d7973716c5f6e61746976655f70617373776f726400"
+        },
+        {
+          "direction": "c2s",
+          "capture_ts_ns": 1770000000000001000,
+          "bytes_hex": "470000010fa20b00000000012d0000000000000000000000000000000000000000000000616c6963650004617574686170706462006d7973716c5f6e61746976655f70617373776f726400"
+        },
+        {
+          "direction": "s2c",
+          "capture_ts_ns": 1770000000000002000,
+          "bytes_hex": "0700000200000002000000"
+        },
+        {
+          "direction": "c2s",
+          "capture_ts_ns": 1770000000000003000,
+          "bytes_hex": "570000001653454c4543542069642046524f4d207420574845524520746f6b656e203d202758424954535f544553545f4f4e4c595f53454e54494e454c5f4d5953514c5f53514c5f4c49544552414c2720414e44206964203d203f"
+        },
+        {
+          "direction": "s2c",
+          "capture_ts_ns": 1770000000000004000,
+          "bytes_hex": "0c000001002a00000001000100000000"
+        },
+        {
+          "direction": "s2c",
+          "capture_ts_ns": 1770000000000004100,
+          "bytes_hex": "1a000002036465660001740174013f013f0c21000b000000030000000000"
+        },
+        {
+          "direction": "s2c",
+          "capture_ts_ns": 1770000000000004200,
+          "bytes_hex": "05000003fe00000200"
+        },
+        {
+          "direction": "s2c",
+          "capture_ts_ns": 1770000000000004300,
+          "bytes_hex": "1c0000040364656600017401740269640269640c21000b000000030000000000"
+        },
+        {
+          "direction": "s2c",
+          "capture_ts_ns": 1770000000000004400,
+          "bytes_hex": "05000005fe00000200"
+        },
+        {
+          "direction": "c2s",
+          "capture_ts_ns": 1770000000000005000,
+          "bytes_hex": "36000000172a00000000010000000001fe002758424954535f544553545f4f4e4c595f53454e54494e454c5f4d5953514c5f50415353574f5244"
+        },
+        {
+          "direction": "s2c",
+          "capture_ts_ns": 1770000000000006000,
+          "bytes_hex": "0100000101"
+        },
+        {
+          "direction": "s2c",
+          "capture_ts_ns": 1770000000000006001,
+          "bytes_hex": "1c0000020364656600017401740269640269640c21000b000000030000000000"
+        },
+        {
+          "direction": "s2c",
+          "capture_ts_ns": 1770000000000006002,
+          "bytes_hex": "05000003fe00000200"
+        },
+        {
+          "direction": "s2c",
+          "capture_ts_ns": 1770000000000006003,
+          "bytes_hex": "03000004023432"
+        },
+        {
+          "direction": "s2c",
+          "capture_ts_ns": 1770000000000006004,
+          "bytes_hex": "05000005fe00000200"
+        }
+      ],
+      "expected_observations": [
+        {
+          "record_kind": "statement",
+          "fields": {
+            "mysql.command": {
+              "state": "present",
+              "value": "COM_STMT_PREPARE",
+              "reason_code": null
+            },
+            "mysql.stmt_id": {
+              "state": "present",
+              "value": 42,
+              "reason_code": null
+            },
+            "mysql.statement_index": {
+              "state": "present",
+              "value": 1,
+              "reason_code": null
+            },
+            "mysql.sql_template": {
+              "state": "present",
+              "value": "SELECT id FROM t WHERE token = ? AND id = ?",
+              "reason_code": null
+            },
+            "mysql.sql_sha256": {
+              "state": "present",
+              "value": "714c279b6c4b916bd93920c3ac3605ee122e53650f18684ee9694833f936bbe6",
+              "reason_code": null
+            }
+          },
+          "present_witnesses": [
+            "com_stmt_prepare",
+            "prepare_ok_stmt_id"
+          ],
+          "statement_index": 1,
+          "forbidden_tokens": [
+            "XBITS_TEST_ONLY_SENTINEL_MYSQL_SQL_LITERAL"
+          ]
+        },
+        {
+          "record_kind": "statement",
+          "fields": {
+            "mysql.command": {
+              "state": "present",
+              "value": "COM_STMT_EXECUTE",
+              "reason_code": null
+            },
+            "mysql.stmt_id": {
+              "state": "present",
+              "value": 42,
+              "reason_code": null
+            },
+            "mysql.statement_index": {
+              "state": "present",
+              "value": 2,
+              "reason_code": null
+            },
+            "mysql.resultset_index": {
+              "state": "present",
+              "value": 1,
+              "reason_code": null
+            },
+            "mysql.returned_rows": {
+              "state": "present",
+              "value": 1,
+              "reason_code": null
+            }
+          },
+          "present_witnesses": [
+            "com_stmt_execute",
+            "stmt_id_link"
+          ],
+          "statement_index": 2,
+          "resultset_index": 1,
+          "forbidden_tokens": [
+            "XBITS_TEST_ONLY_SENTINEL_MYSQL_PASSWORD"
+          ]
+        }
+      ],
+      "expected_reason_codes": []
+    },
+    {
+      "case_id": "mysql_change_user",
+      "title": "COM_CHANGE_USER updates username/schema and drops auth response",
+      "coverage_tags": [
+        "change_user",
+        "statement_index",
+        "present"
+      ],
+      "capture_evidence": "synthetic_protocol_frames_unit_test_only",
+      "frames": [
+        {
+          "direction": "s2c",
+          "capture_ts_ns": 1770000000000000000,
+          "bytes_hex": "490000000a382e342e30004d0000004142434445464748000fa22d02000b001500000000000000000000313233343536373839303132006d7973716c5f6e61746976655f70617373776f726400"
+        },
+        {
+          "direction": "c2s",
+          "capture_ts_ns": 1770000000000001000,
+          "bytes_hex": "480000010fa20b00000000012d0000000000000000000000000000000000000000000000616c696365000561757468316170706462006d7973716c5f6e61746976655f70617373776f726400"
+        },
+        {
+          "direction": "s2c",
+          "capture_ts_ns": 1770000000000002000,
+          "bytes_hex": "0700000200000002000000"
+        },
+        {
+          "direction": "c2s",
+          "capture_ts_ns": 1770000000000003000,
+          "bytes_hex": "5200000011626f62002c58424954535f544553545f4f4e4c595f53454e54494e454c5f4d5953514c5f415554485f4d4154455249414c6f746865726462002d006d7973716c5f6e61746976655f70617373776f726400"
+        },
+        {
+          "direction": "s2c",
+          "capture_ts_ns": 1770000000000004000,
+          "bytes_hex": "0700000100000002000000"
+        }
+      ],
+      "expected_observations": [
+        {
+          "record_kind": "session",
+          "fields": {
+            "mysql.username": {
+              "state": "present",
+              "value": "bob",
+              "reason_code": null
+            },
+            "mysql.schema": {
+              "state": "present",
+              "value": "otherdb",
+              "reason_code": null
+            },
+            "mysql.auth_success": {
+              "state": "present",
+              "value": true,
+              "reason_code": null
+            },
+            "mysql.connection_outcome": {
+              "state": "present",
+              "value": "ok",
+              "reason_code": null
+            }
+          },
+          "present_witnesses": [
+            "change_user_ok"
+          ],
+          "forbidden_tokens": [
+            "XBITS_TEST_ONLY_SENTINEL_MYSQL_AUTH_MATERIAL"
+          ]
+        },
+        {
+          "record_kind": "statement",
+          "fields": {
+            "mysql.command": {
+              "state": "present",
+              "value": "COM_CHANGE_USER",
+              "reason_code": null
+            },
+            "mysql.statement_index": {
+              "state": "present",
+              "value": 1,
+              "reason_code": null
+            }
+          },
+          "present_witnesses": [
+            "com_change_user"
+          ],
+          "statement_index": 1
+        }
+      ],
+      "expected_reason_codes": []
+    },
+    {
+      "case_id": "mysql_local_infile_requested",
+      "title": "LOAD DATA LOCAL INFILE request sets local_infile_requested without row contents",
+      "coverage_tags": [
+        "query",
+        "local_infile",
+        "statement_index",
+        "present"
+      ],
+      "capture_evidence": "synthetic_protocol_frames_unit_test_only",
+      "frames": [
+        {
+          "direction": "s2c",
+          "capture_ts_ns": 1770000000000000000,
+          "bytes_hex": "490000000a382e342e30004d0000004142434445464748000fa22d02000b001500000000000000000000313233343536373839303132006d7973716c5f6e61746976655f70617373776f726400"
+        },
+        {
+          "direction": "c2s",
+          "capture_ts_ns": 1770000000000001000,
+          "bytes_hex": "470000010fa20b00000000012d0000000000000000000000000000000000000000000000616c6963650004617574686170706462006d7973716c5f6e61746976655f70617373776f726400"
+        },
+        {
+          "direction": "s2c",
+          "capture_ts_ns": 1770000000000002000,
+          "bytes_hex": "0700000200000002000000"
+        },
+        {
+          "direction": "c2s",
+          "capture_ts_ns": 1770000000000003000,
+          "bytes_hex": "31000000034c4f41442044415441204c4f43414c20494e46494c4520272f746d702f782e7478742720494e544f205441424c452074"
+        },
+        {
+          "direction": "s2c",
+          "capture_ts_ns": 1770000000000004000,
+          "bytes_hex": "0b000001fb2f746d702f782e747874"
+        },
+        {
+          "direction": "c2s",
+          "capture_ts_ns": 1770000000000005000,
+          "bytes_hex": "00000002"
+        },
+        {
+          "direction": "s2c",
+          "capture_ts_ns": 1770000000000006000,
+          "bytes_hex": "0700000300000002000000"
+        }
+      ],
+      "expected_observations": [
+        {
+          "record_kind": "statement",
+          "fields": {
+            "mysql.command": {
+              "state": "present",
+              "value": "COM_QUERY",
+              "reason_code": null
+            },
+            "mysql.statement_index": {
+              "state": "present",
+              "value": 1,
+              "reason_code": null
+            },
+            "mysql.local_infile_requested": {
+              "state": "present",
+              "value": true,
+              "reason_code": null
+            },
+            "mysql.sql_template": {
+              "state": "present",
+              "value": "LOAD DATA LOCAL INFILE ? INTO TABLE t",
+              "reason_code": null
+            },
+            "mysql.sql_sha256": {
+              "state": "present",
+              "value": "a1fcefb2e1791d689ff269e8450f0286e3b7a4903f61601d8b82205d4c27e06a",
+              "reason_code": null
+            }
+          },
+          "present_witnesses": [
+            "local_infile_request_packet"
+          ],
+          "statement_index": 1,
+          "forbidden_tokens": [
+            "/tmp/x.txt"
+          ]
+        }
+      ],
+      "expected_reason_codes": []
+    },
+    {
+      "case_id": "mysql_fragmented_handshake_reassembly",
+      "title": "TCP-fragmented handshake response reassembles to valid packet",
+      "coverage_tags": [
+        "fragmented",
+        "handshake",
+        "present"
+      ],
+      "capture_evidence": "synthetic_protocol_frames_unit_test_only",
+      "frames": [
+        {
+          "direction": "s2c",
+          "capture_ts_ns": 1770000000000000000,
+          "bytes_hex": "490000000a382e342e30004d0000004142434445464748000fa22d02000b001500000000000000000000313233343536373839303132006d7973716c5f6e61746976655f70617373776f726400"
+        },
+        {
+          "direction": "c2s",
+          "capture_ts_ns": 1770000000000001000,
+          "bytes_hex": "470000010fa20b00000000012d0000000000000000000000000000000000000000000000616c6963650004617574686170706462006d7973716c5f6e61746976655f70617373776f726400",
+          "fragment_hex": [
+            "4700",
+            "00010fa20b",
+            "00000000012d000000",
+            "0000",
+            "0000000000",
+            "000000000000000000",
+            "0000",
+            "0000616c69",
+            "636500046175746861",
+            "7070",
+            "6462006d79",
+            "73716c5f6e61746976",
+            "655f",
+            "7061737377",
+            "6f726400"
+          ]
+        },
+        {
+          "direction": "s2c",
+          "capture_ts_ns": 1770000000000002000,
+          "bytes_hex": "0700000200000002000000"
+        }
+      ],
+      "expected_observations": [
+        {
+          "record_kind": "session",
+          "fields": {
+            "mysql.server_version": {
+              "state": "present",
+              "value": "8.4.0",
+              "reason_code": null
+            },
+            "mysql.username": {
+              "state": "present",
+              "value": "alice",
+              "reason_code": null
+            },
+            "mysql.auth_success": {
+              "state": "present",
+              "value": true,
+              "reason_code": null
+            }
+          },
+          "present_witnesses": [
+            "tcp_reassembly_complete"
+          ]
+        }
+      ],
+      "expected_reason_codes": []
+    },
+    {
+      "case_id": "mysql_truncated_query_packet",
+      "title": "Truncated COM_QUERY packet gives R_REASSEMBLY_INCOMPLETE",
+      "coverage_tags": [
+        "truncated",
+        "not_observed",
+        "statement_index"
+      ],
+      "capture_evidence": "synthetic_protocol_frames_unit_test_only",
+      "frames": [
+        {
+          "direction": "s2c",
+          "capture_ts_ns": 1770000000000000000,
+          "bytes_hex": "490000000a382e342e30004d0000004142434445464748000fa22d02000b001500000000000000000000313233343536373839303132006d7973716c5f6e61746976655f70617373776f726400"
+        },
+        {
+          "direction": "c2s",
+          "capture_ts_ns": 1770000000000001000,
+          "bytes_hex": "470000010fa20b00000000012d0000000000000000000000000000000000000000000000616c6963650004617574686170706462006d7973716c5f6e61746976655f70617373776f726400"
+        },
+        {
+          "direction": "s2c",
+          "capture_ts_ns": 1770000000000002000,
+          "bytes_hex": "0700000200000002000000"
+        },
+        {
+          "direction": "c2s",
+          "capture_ts_ns": 1770000000000003000,
+          "bytes_hex": "090000000353454c454354"
+        }
+      ],
+      "expected_observations": [
+        {
+          "record_kind": "statement",
+          "fields": {
+            "mysql.statement_index": {
+              "state": "present",
+              "value": 1,
+              "reason_code": null
+            },
+            "mysql.sql_template": {
+              "state": "not_observed",
+              "value": null,
+              "reason_code": "R_REASSEMBLY_INCOMPLETE"
+            },
+            "mysql.sql_sha256": {
+              "state": "not_observed",
+              "value": null,
+              "reason_code": "R_REASSEMBLY_INCOMPLETE"
+            },
+            "mysql.connection_outcome": {
+              "state": "present",
+              "value": "incomplete",
+              "reason_code": null
+            }
+          },
+          "present_witnesses": [
+            "truncated_packet"
+          ],
+          "statement_index": 1
+        }
+      ],
+      "expected_reason_codes": [
+        "R_REASSEMBLY_INCOMPLETE"
+      ]
+    },
+    {
+      "case_id": "mysql_malformed_packet_length",
+      "title": "Packet length larger than captured bytes / malformed header fails closed",
+      "coverage_tags": [
+        "malformed",
+        "not_observed"
+      ],
+      "capture_evidence": "synthetic_protocol_frames_unit_test_only",
+      "frames": [
+        {
+          "direction": "s2c",
+          "capture_ts_ns": 1770000000000000000,
+          "bytes_hex": "ffffff000a424144"
+        }
+      ],
+      "expected_observations": [
+        {
+          "record_kind": "session",
+          "fields": {
+            "mysql.server_version": {
+              "state": "not_observed",
+              "value": null,
+              "reason_code": "R_MALFORMED_RECORD"
+            },
+            "mysql.connection_outcome": {
+              "state": "not_observed",
+              "value": null,
+              "reason_code": "R_MALFORMED_RECORD"
+            }
+          },
+          "present_witnesses": [
+            "malformed_packet_header"
+          ]
+        }
+      ],
+      "expected_reason_codes": [
+        "R_MALFORMED_RECORD"
+      ]
+    },
+    {
+      "case_id": "mysql_no_resultset_structurally_absent",
+      "title": "OK response without resultset proves resultset_index/returned_rows/errno absent + structural reason",
+      "coverage_tags": [
+        "query",
+        "absent",
+        "statement_index",
+        "resultset_index",
+        "present"
+      ],
+      "capture_evidence": "synthetic_protocol_frames_unit_test_only",
+      "frames": [
+        {
+          "direction": "s2c",
+          "capture_ts_ns": 1770000000000000000,
+          "bytes_hex": "490000000a382e342e30004d0000004142434445464748000fa22d02000b001500000000000000000000313233343536373839303132006d7973716c5f6e61746976655f70617373776f726400"
+        },
+        {
+          "direction": "c2s",
+          "capture_ts_ns": 1770000000000001000,
+          "bytes_hex": "470000010fa20b00000000012d0000000000000000000000000000000000000000000000616c6963650004617574686170706462006d7973716c5f6e61746976655f70617373776f726400"
+        },
+        {
+          "direction": "s2c",
+          "capture_ts_ns": 1770000000000002000,
+          "bytes_hex": "0700000200000002000000"
+        },
+        {
+          "direction": "c2s",
+          "capture_ts_ns": 1770000000000003000,
+          "bytes_hex": "0b00000003534554204078203d2031"
+        },
+        {
+          "direction": "s2c",
+          "capture_ts_ns": 1770000000000004000,
+          "bytes_hex": "0700000100000002000000"
+        }
+      ],
+      "expected_observations": [
+        {
+          "record_kind": "statement",
+          "fields": {
+            "mysql.command": {
+              "state": "present",
+              "value": "COM_QUERY",
+              "reason_code": null
+            },
+            "mysql.statement_index": {
+              "state": "present",
+              "value": 1,
+              "reason_code": null
+            },
+            "mysql.sql_template": {
+              "state": "present",
+              "value": "SET @x = ?",
+              "reason_code": null
+            },
+            "mysql.sql_sha256": {
+              "state": "present",
+              "value": "6cbaeb3d0e5c2870b379a8fbe0351aa0d949400c6693f794b293874ae8049eaa",
+              "reason_code": null
+            },
+            "mysql.resultset_index": {
+              "state": "absent",
+              "value": null,
+              "reason_code": "R_FIELD_STRUCTURALLY_ABSENT"
+            },
+            "mysql.returned_rows": {
+              "state": "absent",
+              "value": null,
+              "reason_code": "R_FIELD_STRUCTURALLY_ABSENT"
+            },
+            "mysql.errno": {
+              "state": "absent",
+              "value": null,
+              "reason_code": "R_FIELD_STRUCTURALLY_ABSENT"
+            },
+            "mysql.error_phase": {
+              "state": "absent",
+              "value": null,
+              "reason_code": "R_FIELD_STRUCTURALLY_ABSENT"
+            }
+          },
+          "present_witnesses": [
+            "mysql_ok_no_resultset"
+          ],
+          "statement_index": 1
+        }
+      ],
+      "expected_reason_codes": [
+        "R_FIELD_STRUCTURALLY_ABSENT"
+      ]
+    },
+    {
+      "case_id": "mysql_unknown_command_enum",
+      "title": "Unknown COM_* code yields not_observed + R_FIELD_ENUM_UNKNOWN, never present 'unknown'",
+      "coverage_tags": [
+        "unknown_enum",
+        "not_observed"
+      ],
+      "capture_evidence": "synthetic_protocol_frames_unit_test_only",
+      "frames": [
+        {
+          "direction": "s2c",
+          "capture_ts_ns": 1770000000000000000,
+          "bytes_hex": "490000000a382e342e30004d0000004142434445464748000fa22d02000b001500000000000000000000313233343536373839303132006d7973716c5f6e61746976655f70617373776f726400"
+        },
+        {
+          "direction": "c2s",
+          "capture_ts_ns": 1770000000000001000,
+          "bytes_hex": "470000010fa20b00000000012d0000000000000000000000000000000000000000000000616c6963650004617574686170706462006d7973716c5f6e61746976655f70617373776f726400"
+        },
+        {
+          "direction": "s2c",
+          "capture_ts_ns": 1770000000000002000,
+          "bytes_hex": "0700000200000002000000"
+        },
+        {
+          "direction": "c2s",
+          "capture_ts_ns": 1770000000000003000,
+          "bytes_hex": "09000000fe53454c4543542031"
+        }
+      ],
+      "expected_observations": [
+        {
+          "record_kind": "statement",
+          "fields": {
+            "mysql.command": {
+              "state": "not_observed",
+              "value": null,
+              "reason_code": "R_FIELD_ENUM_UNKNOWN"
+            },
+            "mysql.statement_index": {
+              "state": "present",
+              "value": 1,
+              "reason_code": null
+            }
+          },
+          "present_witnesses": [
+            "unknown_command_byte"
+          ],
+          "statement_index": 1
+        }
+      ],
+      "expected_reason_codes": [
+        "R_FIELD_ENUM_UNKNOWN"
+      ]
+    }
+  ]
+}

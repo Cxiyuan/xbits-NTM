@@ -1,0 +1,1216 @@
+{
+  "schema": "xbits.db-protocol-frame-fixtures/v1",
+  "notice": "PARSER UNIT-TEST FIXTURES ONLY: synthetic protocol frames derived from public wire formats; not real engine acceptance captures. Real pcaps live only under /root/xbits-db-real-corpus/restricted/ and never enter the repo or CI.",
+  "protocol": "postgresql",
+  "analyzer_component": "xbits/db/postgresql",
+  "source_kind": "synthetic_protocol_frames_unit_test_only",
+  "real_pcap_policy": "real pcaps are restricted to /root/xbits-db-real-corpus/restricted/ and are never committed",
+  "scenarios": [
+    {
+      "case_id": "pg_clear_startup_password_auth_simple_query",
+      "title": "StartupMessage + cleartext password auth (sentinel dropped) + Simple Query + DataRow/CommandComplete",
+      "coverage_tags": [
+        "simple_query",
+        "auth_password",
+        "present",
+        "absent",
+        "statement_index",
+        "row_count"
+      ],
+      "capture_evidence": "synthetic_protocol_frames_unit_test_only",
+      "frames": [
+        {
+          "direction": "c2s",
+          "capture_ts_ns": 1770000000000000000,
+          "bytes_hex": "0000004e000300007573657200616c696365006461746162617365006170706462006170706c69636174696f6e5f6e616d65007073716c00636c69656e745f656e636f64696e6700555446380000"
+        },
+        {
+          "direction": "s2c",
+          "capture_ts_ns": 1770000000001000000,
+          "bytes_hex": "520000000800000003"
+        },
+        {
+          "direction": "c2s",
+          "capture_ts_ns": 1770000000002000000,
+          "bytes_hex": "700000002958424954535f544553545f4f4e4c595f53454e54494e454c5f50475f50415353574f524400"
+        },
+        {
+          "direction": "s2c",
+          "capture_ts_ns": 1770000000003000000,
+          "bytes_hex": "520000000800000000"
+        },
+        {
+          "direction": "s2c",
+          "capture_ts_ns": 1770000000004000000,
+          "bytes_hex": "53000000187365727665725f76657273696f6e0031362e3400"
+        },
+        {
+          "direction": "s2c",
+          "capture_ts_ns": 1770000000004100000,
+          "bytes_hex": "5300000019636c69656e745f656e636f64696e67005554463800"
+        },
+        {
+          "direction": "s2c",
+          "capture_ts_ns": 1770000000005000000,
+          "bytes_hex": "4b0000000c000004d20000162e"
+        },
+        {
+          "direction": "s2c",
+          "capture_ts_ns": 1770000000006000000,
+          "bytes_hex": "5a0000000549"
+        },
+        {
+          "direction": "c2s",
+          "capture_ts_ns": 1770000000007000000,
+          "bytes_hex": "510000005b53454c454354202a2046524f4d207573657273205748455245206e616d65203d202758424954535f544553545f4f4e4c595f53454e54494e454c5f50475f53514c5f4c49544552414c2720414e44206964203d20343200"
+        },
+        {
+          "direction": "s2c",
+          "capture_ts_ns": 1770000000008000000,
+          "bytes_hex": "540000001d00016e616d6500000000000000000000000019000000190000"
+        },
+        {
+          "direction": "s2c",
+          "capture_ts_ns": 1770000000008100000,
+          "bytes_hex": "4400000011000100000007626f62726f7731"
+        },
+        {
+          "direction": "s2c",
+          "capture_ts_ns": 1770000000009000000,
+          "bytes_hex": "430000000d53454c454354203100"
+        },
+        {
+          "direction": "s2c",
+          "capture_ts_ns": 1770000000010000000,
+          "bytes_hex": "5a0000000549"
+        }
+      ],
+      "expected_observations": [
+        {
+          "record_kind": "session",
+          "fields": {
+            "postgresql.protocol_version": {
+              "state": "present",
+              "value": "3.0",
+              "reason_code": null
+            },
+            "postgresql.ssl_requested": {
+              "state": "present",
+              "value": false,
+              "reason_code": null
+            },
+            "postgresql.ssl_negotiated": {
+              "state": "present",
+              "value": false,
+              "reason_code": null
+            },
+            "postgresql.database": {
+              "state": "present",
+              "value": "appdb",
+              "reason_code": null
+            },
+            "postgresql.username": {
+              "state": "present",
+              "value": "alice",
+              "reason_code": null
+            },
+            "postgresql.application_name": {
+              "state": "present",
+              "value": "psql",
+              "reason_code": null
+            },
+            "postgresql.client_encoding": {
+              "state": "present",
+              "value": "UTF8",
+              "reason_code": null
+            },
+            "postgresql.auth_mechanism": {
+              "state": "present",
+              "value": "password",
+              "reason_code": null
+            },
+            "postgresql.auth_success": {
+              "state": "present",
+              "value": true,
+              "reason_code": null
+            },
+            "postgresql.server_version": {
+              "state": "present",
+              "value": "16.4",
+              "reason_code": null
+            },
+            "postgresql.connection_outcome": {
+              "state": "present",
+              "value": "ok",
+              "reason_code": null
+            }
+          },
+          "present_witnesses": [
+            "startup_message_plaintext",
+            "authentication_ok",
+            "ready_for_query"
+          ],
+          "forbidden_tokens": [
+            "XBITS_TEST_ONLY_SENTINEL_PG_PASSWORD"
+          ]
+        },
+        {
+          "record_kind": "statement",
+          "fields": {
+            "postgresql.query_kind": {
+              "state": "present",
+              "value": "simple",
+              "reason_code": null
+            },
+            "postgresql.statement_index": {
+              "state": "present",
+              "value": 1,
+              "reason_code": null
+            },
+            "postgresql.sql_template": {
+              "state": "present",
+              "value": "SELECT * FROM users WHERE name = ? AND id = ?",
+              "reason_code": null
+            },
+            "postgresql.sql_sha256": {
+              "state": "present",
+              "value": "549e4919ac78c2352f8b80f11002d6e9bdc01af95baeda01db1a7423f1152f9b",
+              "reason_code": null
+            },
+            "postgresql.command_tag": {
+              "state": "present",
+              "value": "SELECT",
+              "reason_code": null
+            },
+            "postgresql.row_count": {
+              "state": "present",
+              "value": 1,
+              "reason_code": null
+            },
+            "postgresql.transaction_status": {
+              "state": "present",
+              "value": "idle",
+              "reason_code": null
+            },
+            "postgresql.raw_sql_ref": {
+              "state": "not_applicable",
+              "value": null,
+              "reason_code": "R_FIELD_NOT_APPLICABLE"
+            }
+          },
+          "present_witnesses": [
+            "simple_query_Q",
+            "command_complete"
+          ],
+          "statement_index": 1,
+          "forbidden_tokens": [
+            "XBITS_TEST_ONLY_SENTINEL_PG_SQL_LITERAL",
+            "SELECT * FROM users WHERE name = 'XBITS_TEST_ONLY_SENTINEL_PG_SQL_LITERAL' AND id = 42"
+          ]
+        }
+      ],
+      "expected_reason_codes": [
+        "R_FIELD_NOT_APPLICABLE"
+      ]
+    },
+    {
+      "case_id": "pg_extended_query_single_execute",
+      "title": "Extended Query Parse/Bind/Describe/Execute/Sync emits one statement only at Execute",
+      "coverage_tags": [
+        "extended_query",
+        "statement_index",
+        "present"
+      ],
+      "capture_evidence": "synthetic_protocol_frames_unit_test_only",
+      "frames": [
+        {
+          "direction": "c2s",
+          "capture_ts_ns": 1770000000000000000,
+          "bytes_hex": "00000038000300007573657200616c69636500646174616261736500617070646200636c69656e745f656e636f64696e6700555446380000"
+        },
+        {
+          "direction": "s2c",
+          "capture_ts_ns": 1770000000000001000,
+          "bytes_hex": "520000000800000000"
+        },
+        {
+          "direction": "s2c",
+          "capture_ts_ns": 1770000000000002000,
+          "bytes_hex": "5a0000000549"
+        },
+        {
+          "direction": "c2s",
+          "capture_ts_ns": 1770000000000003000,
+          "bytes_hex": "500000006c73746d74310053454c4543542069642046524f4d206163636f756e747320574845524520746f6b656e203d202758424954535f544553545f4f4e4c595f53454e54494e454c5f50475f53514c5f4c49544552414c2720414e44206964203d20243100000100000017"
+        },
+        {
+          "direction": "c2s",
+          "capture_ts_ns": 1770000000000004000,
+          "bytes_hex": "420000002070310073746d74310000010000000100000001000000053132333435"
+        },
+        {
+          "direction": "c2s",
+          "capture_ts_ns": 1770000000000005000,
+          "bytes_hex": "440000000850703100"
+        },
+        {
+          "direction": "c2s",
+          "capture_ts_ns": 1770000000000006000,
+          "bytes_hex": "450000000b70310000000000"
+        },
+        {
+          "direction": "c2s",
+          "capture_ts_ns": 1770000000000007000,
+          "bytes_hex": "5300000004"
+        },
+        {
+          "direction": "s2c",
+          "capture_ts_ns": 1770000000000008000,
+          "bytes_hex": "3100000004"
+        },
+        {
+          "direction": "s2c",
+          "capture_ts_ns": 1770000000000009000,
+          "bytes_hex": "3200000004"
+        },
+        {
+          "direction": "s2c",
+          "capture_ts_ns": 1770000000000010000,
+          "bytes_hex": "540000001b0001696400000000000000000000000017000000040000"
+        },
+        {
+          "direction": "s2c",
+          "capture_ts_ns": 1770000000000011000,
+          "bytes_hex": "430000000d53454c454354203100"
+        },
+        {
+          "direction": "s2c",
+          "capture_ts_ns": 1770000000000012000,
+          "bytes_hex": "5a0000000549"
+        }
+      ],
+      "expected_observations": [
+        {
+          "record_kind": "session",
+          "fields": {
+            "postgresql.auth_success": {
+              "state": "present",
+              "value": true,
+              "reason_code": null
+            },
+            "postgresql.connection_outcome": {
+              "state": "present",
+              "value": "ok",
+              "reason_code": null
+            }
+          },
+          "present_witnesses": [
+            "startup_message_plaintext",
+            "authentication_ok"
+          ]
+        },
+        {
+          "record_kind": "statement",
+          "fields": {
+            "postgresql.query_kind": {
+              "state": "present",
+              "value": "extended",
+              "reason_code": null
+            },
+            "postgresql.statement_index": {
+              "state": "present",
+              "value": 1,
+              "reason_code": null
+            },
+            "postgresql.portal_name": {
+              "state": "present",
+              "value": "p1",
+              "reason_code": null
+            },
+            "postgresql.sql_template": {
+              "state": "present",
+              "value": "SELECT id FROM accounts WHERE token = ? AND id = $1",
+              "reason_code": null
+            },
+            "postgresql.sql_sha256": {
+              "state": "present",
+              "value": "87bd2d3d16eafd0e2cb1c57a0c10f249bd5f3f7b39b3f810fedf08c3106e6807",
+              "reason_code": null
+            },
+            "postgresql.command_tag": {
+              "state": "present",
+              "value": "SELECT",
+              "reason_code": null
+            },
+            "postgresql.row_count": {
+              "state": "present",
+              "value": 1,
+              "reason_code": null
+            }
+          },
+          "present_witnesses": [
+            "parse_message",
+            "bind_message",
+            "execute_message"
+          ],
+          "statement_index": 1,
+          "forbidden_tokens": [
+            "XBITS_TEST_ONLY_SENTINEL_PG_SQL_LITERAL",
+            "12345"
+          ]
+        }
+      ],
+      "expected_reason_codes": []
+    },
+    {
+      "case_id": "pg_copy_from_stdin_counts_only",
+      "title": "COPY FROM STDIN records mode/direction/bytes/rows; COPY payload sentinel never emitted",
+      "coverage_tags": [
+        "copy",
+        "present",
+        "statement_index",
+        "row_count"
+      ],
+      "capture_evidence": "synthetic_protocol_frames_unit_test_only",
+      "frames": [
+        {
+          "direction": "c2s",
+          "capture_ts_ns": 1770000000000000000,
+          "bytes_hex": "00000023000300007573657200616c6963650064617461626173650061707064620000"
+        },
+        {
+          "direction": "s2c",
+          "capture_ts_ns": 1770000000000001000,
+          "bytes_hex": "520000000800000000"
+        },
+        {
+          "direction": "s2c",
+          "capture_ts_ns": 1770000000000002000,
+          "bytes_hex": "5a0000000549"
+        },
+        {
+          "direction": "c2s",
+          "capture_ts_ns": 1770000000000003000,
+          "bytes_hex": "510000001a434f50592075736572732046524f4d20535444494e00"
+        },
+        {
+          "direction": "s2c",
+          "capture_ts_ns": 1770000000000004000,
+          "bytes_hex": "47000000090000010000"
+        },
+        {
+          "direction": "c2s",
+          "capture_ts_ns": 1770000000000005000,
+          "bytes_hex": "640000002b58424954535f544553545f4f4e4c595f53454e54494e454c5f50475f434f50595f524f5709310a"
+        },
+        {
+          "direction": "c2s",
+          "capture_ts_ns": 1770000000000006000,
+          "bytes_hex": "640000000d7365636f6e6409320a"
+        },
+        {
+          "direction": "c2s",
+          "capture_ts_ns": 1770000000000007000,
+          "bytes_hex": "6300000004"
+        },
+        {
+          "direction": "s2c",
+          "capture_ts_ns": 1770000000000008000,
+          "bytes_hex": "430000000b434f5059203200"
+        },
+        {
+          "direction": "s2c",
+          "capture_ts_ns": 1770000000000009000,
+          "bytes_hex": "5a0000000549"
+        }
+      ],
+      "expected_observations": [
+        {
+          "record_kind": "statement",
+          "fields": {
+            "postgresql.query_kind": {
+              "state": "present",
+              "value": "simple",
+              "reason_code": null
+            },
+            "postgresql.statement_index": {
+              "state": "present",
+              "value": 1,
+              "reason_code": null
+            },
+            "postgresql.sql_template": {
+              "state": "present",
+              "value": "COPY users FROM STDIN",
+              "reason_code": null
+            },
+            "postgresql.sql_sha256": {
+              "state": "present",
+              "value": "b653ef1f00145feb3369a6c8ca318b3d878987e86adf1453c4db9a8aa81b9387",
+              "reason_code": null
+            },
+            "postgresql.command_tag": {
+              "state": "present",
+              "value": "COPY",
+              "reason_code": null
+            },
+            "postgresql.copy_mode": {
+              "state": "present",
+              "value": true,
+              "reason_code": null
+            },
+            "postgresql.copy_direction": {
+              "state": "present",
+              "value": "from_client",
+              "reason_code": null
+            },
+            "postgresql.copy_bytes": {
+              "state": "present",
+              "value": 48,
+              "reason_code": null
+            },
+            "postgresql.row_count": {
+              "state": "present",
+              "value": 2,
+              "reason_code": null
+            }
+          },
+          "present_witnesses": [
+            "copy_in_response",
+            "copy_data",
+            "copy_done"
+          ],
+          "statement_index": 1,
+          "forbidden_tokens": [
+            "XBITS_TEST_ONLY_SENTINEL_PG_COPY_ROW",
+            "second\t2"
+          ]
+        }
+      ],
+      "expected_reason_codes": []
+    },
+    {
+      "case_id": "pg_error_response_hash_only",
+      "title": "ErrorResponse keeps sqlstate/error_phase and error_message_sha256 only",
+      "coverage_tags": [
+        "error",
+        "present",
+        "statement_index"
+      ],
+      "capture_evidence": "synthetic_protocol_frames_unit_test_only",
+      "frames": [
+        {
+          "direction": "c2s",
+          "capture_ts_ns": 1770000000000000000,
+          "bytes_hex": "00000023000300007573657200616c6963650064617461626173650061707064620000"
+        },
+        {
+          "direction": "s2c",
+          "capture_ts_ns": 1770000000000001000,
+          "bytes_hex": "520000000800000000"
+        },
+        {
+          "direction": "s2c",
+          "capture_ts_ns": 1770000000000002000,
+          "bytes_hex": "5a0000000549"
+        },
+        {
+          "direction": "c2s",
+          "capture_ts_ns": 1770000000000003000,
+          "bytes_hex": "510000004f53454c454354202a2046524f4d207573657273205748455245206e616d65203d202758424954535f544553545f4f4e4c595f53454e54494e454c5f50475f53514c5f4c49544552414c2700"
+        },
+        {
+          "direction": "s2c",
+          "capture_ts_ns": 1770000000000004000,
+          "bytes_hex": "450000007f534552524f5200564552524f5200433432503031004d72656c6174696f6e202258424954535f544553545f4f4e4c595f53454e54494e454c5f50475f5441424c452220646f6573206e6f742065786973742058424954535f544553545f4f4e4c595f53454e54494e454c5f50475f53514c5f4c49544552414c0000"
+        },
+        {
+          "direction": "s2c",
+          "capture_ts_ns": 1770000000000005000,
+          "bytes_hex": "5a0000000549"
+        }
+      ],
+      "expected_observations": [
+        {
+          "record_kind": "statement",
+          "fields": {
+            "postgresql.statement_index": {
+              "state": "present",
+              "value": 1,
+              "reason_code": null
+            },
+            "postgresql.sql_template": {
+              "state": "present",
+              "value": "SELECT * FROM users WHERE name = ?",
+              "reason_code": null
+            },
+            "postgresql.sql_sha256": {
+              "state": "present",
+              "value": "fbf4d83d9836cf85d01059e679bcbf7dc463eea0579afacc0267f0f8c33640d3",
+              "reason_code": null
+            },
+            "postgresql.sqlstate": {
+              "state": "present",
+              "value": "42P01",
+              "reason_code": null
+            },
+            "postgresql.error_phase": {
+              "state": "present",
+              "value": "statement",
+              "reason_code": null
+            },
+            "postgresql.error_message_sha256": {
+              "state": "present",
+              "value": "706fb040231e49de3812ecf9bc33b9051f17df3da3cc31058727081674899930",
+              "reason_code": null
+            },
+            "postgresql.connection_outcome": {
+              "state": "present",
+              "value": "error",
+              "reason_code": null
+            }
+          },
+          "present_witnesses": [
+            "error_response_C_field",
+            "error_response_M_hashed"
+          ],
+          "statement_index": 1,
+          "forbidden_tokens": [
+            "relation \"XBITS_TEST_ONLY_SENTINEL_PG_TABLE\" does not exist XBITS_TEST_ONLY_SENTINEL_PG_SQL_LITERAL",
+            "XBITS_TEST_ONLY_SENTINEL_PG_TABLE"
+          ]
+        }
+      ],
+      "expected_reason_codes": []
+    },
+    {
+      "case_id": "pg_ssl_request_rejected_then_plaintext",
+      "title": "SSLRequest followed by 'N' proves ssl_negotiated=false; plaintext parsing continues",
+      "coverage_tags": [
+        "ssl",
+        "present",
+        "statement_index"
+      ],
+      "capture_evidence": "synthetic_protocol_frames_unit_test_only",
+      "frames": [
+        {
+          "direction": "c2s",
+          "capture_ts_ns": 1770000000000000000,
+          "bytes_hex": "0000000804d2162f"
+        },
+        {
+          "direction": "s2c",
+          "capture_ts_ns": 1770000000000001000,
+          "bytes_hex": "4e"
+        },
+        {
+          "direction": "c2s",
+          "capture_ts_ns": 1770000000000002000,
+          "bytes_hex": "00000023000300007573657200616c6963650064617461626173650061707064620000"
+        },
+        {
+          "direction": "s2c",
+          "capture_ts_ns": 1770000000000003000,
+          "bytes_hex": "520000000800000000"
+        },
+        {
+          "direction": "c2s",
+          "capture_ts_ns": 1770000000000004000,
+          "bytes_hex": "510000000d53454c454354203100"
+        },
+        {
+          "direction": "s2c",
+          "capture_ts_ns": 1770000000000005000,
+          "bytes_hex": "430000000d53454c454354203100"
+        },
+        {
+          "direction": "s2c",
+          "capture_ts_ns": 1770000000000006000,
+          "bytes_hex": "5a0000000549"
+        }
+      ],
+      "expected_observations": [
+        {
+          "record_kind": "session",
+          "fields": {
+            "postgresql.ssl_requested": {
+              "state": "present",
+              "value": true,
+              "reason_code": null
+            },
+            "postgresql.ssl_negotiated": {
+              "state": "present",
+              "value": false,
+              "reason_code": null
+            },
+            "postgresql.username": {
+              "state": "present",
+              "value": "alice",
+              "reason_code": null
+            },
+            "postgresql.connection_outcome": {
+              "state": "present",
+              "value": "ok",
+              "reason_code": null
+            }
+          },
+          "present_witnesses": [
+            "ssl_request_plaintext",
+            "ssl_reply_N"
+          ]
+        }
+      ],
+      "expected_reason_codes": []
+    },
+    {
+      "case_id": "pg_ssl_negotiated_encrypted_blind",
+      "title": "SSLRequest + 'S' + real TLS handshake records prove encryption; inner fields become R_ENCRYPTED_CONTENT",
+      "coverage_tags": [
+        "tls",
+        "encrypted",
+        "present",
+        "not_observed"
+      ],
+      "capture_evidence": "synthetic_protocol_frames_unit_test_only",
+      "frames": [
+        {
+          "direction": "c2s",
+          "capture_ts_ns": 1770000000000000000,
+          "bytes_hex": "0000000804d2162f"
+        },
+        {
+          "direction": "s2c",
+          "capture_ts_ns": 1770000000000001000,
+          "bytes_hex": "53"
+        },
+        {
+          "direction": "c2s",
+          "capture_ts_ns": 1770000000000002000,
+          "bytes_hex": "160301002f0100002b0303000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f000002130101000000"
+        },
+        {
+          "direction": "s2c",
+          "capture_ts_ns": 1770000000000003000,
+          "bytes_hex": "160303002c020000280303202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f001301000000"
+        },
+        {
+          "direction": "c2s",
+          "capture_ts_ns": 1770000000000004000,
+          "bytes_hex": "1703030008454e43424c494e440001"
+        }
+      ],
+      "expected_observations": [
+        {
+          "record_kind": "session",
+          "fields": {
+            "postgresql.ssl_requested": {
+              "state": "present",
+              "value": true,
+              "reason_code": null
+            },
+            "postgresql.ssl_negotiated": {
+              "state": "present",
+              "value": true,
+              "reason_code": null
+            },
+            "postgresql.connection_outcome": {
+              "state": "present",
+              "value": "encrypted",
+              "reason_code": null
+            },
+            "postgresql.username": {
+              "state": "not_observed",
+              "value": null,
+              "reason_code": "R_ENCRYPTED_CONTENT"
+            },
+            "postgresql.database": {
+              "state": "not_observed",
+              "value": null,
+              "reason_code": "R_ENCRYPTED_CONTENT"
+            },
+            "postgresql.sql_template": {
+              "state": "not_observed",
+              "value": null,
+              "reason_code": "R_ENCRYPTED_CONTENT"
+            },
+            "postgresql.sql_sha256": {
+              "state": "not_observed",
+              "value": null,
+              "reason_code": "R_ENCRYPTED_CONTENT"
+            },
+            "postgresql.row_count": {
+              "state": "not_observed",
+              "value": null,
+              "reason_code": "R_ENCRYPTED_CONTENT"
+            }
+          },
+          "present_witnesses": [
+            "ssl_request",
+            "ssl_reply_S",
+            "tls_server_hello"
+          ],
+          "forbidden_tokens": [
+            "ENCBLIND"
+          ]
+        }
+      ],
+      "expected_reason_codes": [
+        "R_ENCRYPTED_CONTENT"
+      ]
+    },
+    {
+      "case_id": "pg_ssl_request_only_incomplete",
+      "title": "SSLRequest without response stays not_observed+R_REASSEMBLY_INCOMPLETE; not encrypted/ok",
+      "coverage_tags": [
+        "ssl",
+        "truncated",
+        "not_observed"
+      ],
+      "capture_evidence": "synthetic_protocol_frames_unit_test_only",
+      "frames": [
+        {
+          "direction": "c2s",
+          "capture_ts_ns": 1770000000000000000,
+          "bytes_hex": "0000000804d2162f"
+        }
+      ],
+      "expected_observations": [
+        {
+          "record_kind": "session",
+          "fields": {
+            "postgresql.ssl_requested": {
+              "state": "present",
+              "value": true,
+              "reason_code": null
+            },
+            "postgresql.ssl_negotiated": {
+              "state": "not_observed",
+              "value": null,
+              "reason_code": "R_REASSEMBLY_INCOMPLETE"
+            },
+            "postgresql.connection_outcome": {
+              "state": "not_observed",
+              "value": null,
+              "reason_code": "R_REASSEMBLY_INCOMPLETE"
+            }
+          },
+          "present_witnesses": [
+            "ssl_request_plaintext"
+          ]
+        }
+      ],
+      "expected_reason_codes": [
+        "R_REASSEMBLY_INCOMPLETE"
+      ]
+    },
+    {
+      "case_id": "pg_fragmented_tcp_reassembly",
+      "title": "TCP-fragmented StartupMessage + Query reassembles to complete frames",
+      "coverage_tags": [
+        "fragmented",
+        "present",
+        "statement_index"
+      ],
+      "capture_evidence": "synthetic_protocol_frames_unit_test_only",
+      "frames": [
+        {
+          "direction": "c2s",
+          "capture_ts_ns": 1770000000000000000,
+          "bytes_hex": "00000038000300007573657200616c69636500646174616261736500617070646200636c69656e745f656e636f64696e6700555446380000",
+          "fragment_hex": [
+            "0000",
+            "003800",
+            "0300007573",
+            "6572",
+            "00616c",
+            "6963650064",
+            "6174",
+            "616261",
+            "7365006170",
+            "7064",
+            "620063",
+            "6c69656e74",
+            "5f65",
+            "6e636f",
+            "64696e6700",
+            "5554",
+            "463800",
+            "00"
+          ]
+        },
+        {
+          "direction": "c2s",
+          "capture_ts_ns": 1770000000000001000,
+          "bytes_hex": "510000000d53454c454354203100"
+        }
+      ],
+      "expected_observations": [
+        {
+          "record_kind": "statement",
+          "fields": {
+            "postgresql.statement_index": {
+              "state": "present",
+              "value": 1,
+              "reason_code": null
+            },
+            "postgresql.sql_template": {
+              "state": "present",
+              "value": "SELECT ?",
+              "reason_code": null
+            },
+            "postgresql.sql_sha256": {
+              "state": "present",
+              "value": "66cbb3a40d4bbd150b75825ad291a6545399f3098fc1079e4d8b5bb061a6a481",
+              "reason_code": null
+            }
+          },
+          "present_witnesses": [
+            "tcp_reassembly_complete"
+          ],
+          "statement_index": 1
+        }
+      ],
+      "expected_reason_codes": []
+    },
+    {
+      "case_id": "pg_truncated_query_frame",
+      "title": "Truncated frontend message gives R_REASSEMBLY_INCOMPLETE (not malformed, not present)",
+      "coverage_tags": [
+        "truncated",
+        "not_observed"
+      ],
+      "capture_evidence": "synthetic_protocol_frames_unit_test_only",
+      "frames": [
+        {
+          "direction": "c2s",
+          "capture_ts_ns": 1770000000000000000,
+          "bytes_hex": "00000023000300007573657200616c6963650064617461626173650061707064620000"
+        },
+        {
+          "direction": "s2c",
+          "capture_ts_ns": 1770000000000001000,
+          "bytes_hex": "520000000800000000"
+        },
+        {
+          "direction": "s2c",
+          "capture_ts_ns": 1770000000000002000,
+          "bytes_hex": "5a0000000549"
+        },
+        {
+          "direction": "c2s",
+          "capture_ts_ns": 1770000000000003000,
+          "bytes_hex": "510000005b53454c45"
+        }
+      ],
+      "expected_observations": [
+        {
+          "record_kind": "statement",
+          "fields": {
+            "postgresql.statement_index": {
+              "state": "present",
+              "value": 1,
+              "reason_code": null
+            },
+            "postgresql.sql_template": {
+              "state": "not_observed",
+              "value": null,
+              "reason_code": "R_REASSEMBLY_INCOMPLETE"
+            },
+            "postgresql.sql_sha256": {
+              "state": "not_observed",
+              "value": null,
+              "reason_code": "R_REASSEMBLY_INCOMPLETE"
+            },
+            "postgresql.connection_outcome": {
+              "state": "present",
+              "value": "incomplete",
+              "reason_code": null
+            }
+          },
+          "present_witnesses": [
+            "truncated_message"
+          ],
+          "statement_index": 1
+        }
+      ],
+      "expected_reason_codes": [
+        "R_REASSEMBLY_INCOMPLETE"
+      ]
+    },
+    {
+      "case_id": "pg_malformed_length",
+      "title": "Invalid message length bytes fail closed with R_MALFORMED_RECORD",
+      "coverage_tags": [
+        "malformed",
+        "not_observed"
+      ],
+      "capture_evidence": "synthetic_protocol_frames_unit_test_only",
+      "frames": [
+        {
+          "direction": "c2s",
+          "capture_ts_ns": 1770000000000000000,
+          "bytes_hex": "51000000026162"
+        }
+      ],
+      "expected_observations": [
+        {
+          "record_kind": "session",
+          "fields": {
+            "postgresql.protocol_version": {
+              "state": "not_observed",
+              "value": null,
+              "reason_code": "R_MALFORMED_RECORD"
+            },
+            "postgresql.connection_outcome": {
+              "state": "not_observed",
+              "value": null,
+              "reason_code": "R_MALFORMED_RECORD"
+            }
+          },
+          "present_witnesses": [
+            "invalid_message_length"
+          ]
+        }
+      ],
+      "expected_reason_codes": [
+        "R_MALFORMED_RECORD"
+      ]
+    },
+    {
+      "case_id": "pg_unknown_enum_not_present",
+      "title": "Unknown ReadyForQuery enum byte yields not_observed + R_FIELD_ENUM_UNKNOWN, never present 'unknown'",
+      "coverage_tags": [
+        "unknown_enum",
+        "not_observed"
+      ],
+      "capture_evidence": "synthetic_protocol_frames_unit_test_only",
+      "frames": [
+        {
+          "direction": "c2s",
+          "capture_ts_ns": 1770000000000000000,
+          "bytes_hex": "00000023000300007573657200616c6963650064617461626173650061707064620000"
+        },
+        {
+          "direction": "s2c",
+          "capture_ts_ns": 1770000000000001000,
+          "bytes_hex": "520000000800000063"
+        },
+        {
+          "direction": "s2c",
+          "capture_ts_ns": 1770000000000002000,
+          "bytes_hex": "5a0000000558"
+        }
+      ],
+      "expected_observations": [
+        {
+          "record_kind": "session",
+          "fields": {
+            "postgresql.transaction_status": {
+              "state": "not_observed",
+              "value": null,
+              "reason_code": "R_FIELD_ENUM_UNKNOWN"
+            },
+            "postgresql.auth_mechanism": {
+              "state": "not_observed",
+              "value": null,
+              "reason_code": "R_FIELD_ENUM_UNKNOWN"
+            }
+          },
+          "present_witnesses": [
+            "ready_for_query_unknown_status"
+          ]
+        }
+      ],
+      "expected_reason_codes": [
+        "R_FIELD_ENUM_UNKNOWN"
+      ]
+    },
+    {
+      "case_id": "pg_no_resultset_structurally_absent",
+      "title": "Command with no result set has resultset_index absent + R_FIELD_STRUCTURALLY_ABSENT",
+      "coverage_tags": [
+        "absent",
+        "statement_index",
+        "resultset_index"
+      ],
+      "capture_evidence": "synthetic_protocol_frames_unit_test_only",
+      "frames": [
+        {
+          "direction": "c2s",
+          "capture_ts_ns": 1770000000000000000,
+          "bytes_hex": "00000023000300007573657200616c6963650064617461626173650061707064620000"
+        },
+        {
+          "direction": "s2c",
+          "capture_ts_ns": 1770000000000001000,
+          "bytes_hex": "520000000800000000"
+        },
+        {
+          "direction": "c2s",
+          "capture_ts_ns": 1770000000000002000,
+          "bytes_hex": "510000000a424547494e00"
+        },
+        {
+          "direction": "s2c",
+          "capture_ts_ns": 1770000000000003000,
+          "bytes_hex": "430000000a424547494e00"
+        },
+        {
+          "direction": "s2c",
+          "capture_ts_ns": 1770000000000004000,
+          "bytes_hex": "5a0000000554"
+        }
+      ],
+      "expected_observations": [
+        {
+          "record_kind": "statement",
+          "fields": {
+            "postgresql.statement_index": {
+              "state": "present",
+              "value": 1,
+              "reason_code": null
+            },
+            "postgresql.command_tag": {
+              "state": "present",
+              "value": "BEGIN",
+              "reason_code": null
+            },
+            "postgresql.transaction_status": {
+              "state": "present",
+              "value": "in_transaction",
+              "reason_code": null
+            },
+            "postgresql.resultset_index": {
+              "state": "absent",
+              "value": null,
+              "reason_code": "R_FIELD_STRUCTURALLY_ABSENT"
+            },
+            "postgresql.error_phase": {
+              "state": "absent",
+              "value": null,
+              "reason_code": "R_FIELD_STRUCTURALLY_ABSENT"
+            }
+          },
+          "present_witnesses": [
+            "command_complete"
+          ],
+          "statement_index": 1
+        }
+      ],
+      "expected_reason_codes": [
+        "R_FIELD_STRUCTURALLY_ABSENT"
+      ]
+    },
+    {
+      "case_id": "pg_multi_statement_simple_query",
+      "title": "Simple Query with two statements emits statement_index 1 then 2; literals parameterized",
+      "coverage_tags": [
+        "multi_statement",
+        "statement_index",
+        "resultset_index",
+        "present"
+      ],
+      "capture_evidence": "synthetic_protocol_frames_unit_test_only",
+      "frames": [
+        {
+          "direction": "c2s",
+          "capture_ts_ns": 1770000000000000000,
+          "bytes_hex": "00000023000300007573657200616c6963650064617461626173650061707064620000"
+        },
+        {
+          "direction": "s2c",
+          "capture_ts_ns": 1770000000000001000,
+          "bytes_hex": "520000000800000000"
+        },
+        {
+          "direction": "c2s",
+          "capture_ts_ns": 1770000000000002000,
+          "bytes_hex": "510000002d53454c45435420313b2053454c454354202773656e74696e656c5f6d756c7469272046524f4d207400"
+        },
+        {
+          "direction": "s2c",
+          "capture_ts_ns": 1770000000000003000,
+          "bytes_hex": "430000000d53454c454354203100"
+        },
+        {
+          "direction": "s2c",
+          "capture_ts_ns": 1770000000000004000,
+          "bytes_hex": "430000000d53454c454354203100"
+        },
+        {
+          "direction": "s2c",
+          "capture_ts_ns": 1770000000000005000,
+          "bytes_hex": "5a0000000549"
+        }
+      ],
+      "expected_observations": [
+        {
+          "record_kind": "statement",
+          "fields": {
+            "postgresql.statement_index": {
+              "state": "present",
+              "value": 1,
+              "reason_code": null
+            },
+            "postgresql.sql_template": {
+              "state": "present",
+              "value": "SELECT ?",
+              "reason_code": null
+            },
+            "postgresql.sql_sha256": {
+              "state": "present",
+              "value": "66cbb3a40d4bbd150b75825ad291a6545399f3098fc1079e4d8b5bb061a6a481",
+              "reason_code": null
+            },
+            "postgresql.resultset_index": {
+              "state": "present",
+              "value": 1,
+              "reason_code": null
+            }
+          },
+          "present_witnesses": [
+            "simple_query_multi_split"
+          ],
+          "statement_index": 1,
+          "resultset_index": 1,
+          "forbidden_tokens": [
+            "sentinel_multi"
+          ]
+        },
+        {
+          "record_kind": "statement",
+          "fields": {
+            "postgresql.statement_index": {
+              "state": "present",
+              "value": 2,
+              "reason_code": null
+            },
+            "postgresql.sql_template": {
+              "state": "present",
+              "value": "SELECT ? FROM t",
+              "reason_code": null
+            },
+            "postgresql.sql_sha256": {
+              "state": "present",
+              "value": "88788c0f4271215df5c9c8493ed38b88f679255809f08e2fc94b9d85a8e757ba",
+              "reason_code": null
+            },
+            "postgresql.resultset_index": {
+              "state": "present",
+              "value": 1,
+              "reason_code": null
+            }
+          },
+          "present_witnesses": [
+            "simple_query_multi_split"
+          ],
+          "statement_index": 2,
+          "resultset_index": 1,
+          "forbidden_tokens": [
+            "sentinel_multi"
+          ]
+        }
+      ],
+      "expected_reason_codes": []
+    }
+  ]
+}
