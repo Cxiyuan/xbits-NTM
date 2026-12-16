@@ -25,6 +25,7 @@ func TestScopeSerialAndIndependentStreams(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	initializeTestManager(t, manager)
 	alert := ScopeKey{ProbeID: "probe-review-01", Iface: "eth0", Engine: "suricata", InstanceID: "suri-01", Stream: "alert"}
 	eve := ScopeKey{ProbeID: "probe-review-01", Iface: "eth0", Engine: "suricata", InstanceID: "suri-01", Stream: "eve"}
 	now := time.Date(2026, 12, 14, 10, 0, 0, 0, time.UTC)
@@ -115,6 +116,7 @@ func TestScopeFailClosedThenNewEpochRecovery(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	initializeTestManager(t, manager)
 	key := ScopeKey{ProbeID: "probe-review-01", Iface: "eth0", Engine: "zeek", InstanceID: "zeek-01", Stream: "meta"}
 	now := time.Date(2026, 12, 14, 10, 0, 0, 0, time.UTC)
 	if _, err := manager.OpenScope(key, 7, now); err != nil {

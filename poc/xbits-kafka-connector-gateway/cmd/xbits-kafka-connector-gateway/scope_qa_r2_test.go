@@ -40,6 +40,7 @@ func TestB1GatewayRebootFullRootLossAdvancesEpochThroughWiring(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer gw.stop()
+	initializeTestGateway(t, gw)
 	key := scopeKeyForBinding(cfg.Bindings[0])
 	now := time.Date(2026, 12, 14, 10, 0, 1, 0, time.UTC)
 	result, err := gw.scopes.OpenScope(key, cfg.InitialEpoch, now)
@@ -64,8 +65,20 @@ func TestB1GatewayRebootFullRootLossAdvancesEpochThroughWiring(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if result.Resumed || !result.OpenedNewEpoch || !result.CheckpointLoss || !result.PriorTailUnknown || result.Epoch != 8 {
-		t.Fatalf("after full root loss result=%+v want epoch 8 loss/prior-tail-unknown", result)
+	if result.Resumed || result.OpenedNewEpoch || !result.CheckpointLoss || !result.PriorTailUnknown || !result.FailClosed || result.Epoch != 8 {
+		t.Fatalf("after full root loss result=%+v want fail-closed loss/prior-tail-unknown epoch 8", result)
+	}
+	if err := restarted.scopes.Acquire(key, "conn-2"); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := restarted.scopes.NextSeq(key, "conn-2", now); err == nil {
+		t.Fatal("lost local state must refuse sending until manual reset")
+	}
+	if err := restarted.scopes.Release(key, "conn-2"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := restarted.scopes.ResetScope(key, cfg.InitialEpoch, now); err != nil {
+		t.Fatalf("manual reset: %v", err)
 	}
 	if err := restarted.scopes.Acquire(key, "conn-2"); err != nil {
 		t.Fatal(err)

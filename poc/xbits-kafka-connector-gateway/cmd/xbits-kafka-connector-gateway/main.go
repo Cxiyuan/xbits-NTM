@@ -31,6 +31,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/Cxiyuan/xbits-NTM/poc/xbits-kafka-connector-gateway/internal/audit"
 	"github.com/Cxiyuan/xbits-NTM/poc/xbits-kafka-connector-gateway/internal/envelope"
 	"github.com/Cxiyuan/xbits-NTM/poc/xbits-kafka-connector-gateway/internal/ingress"
 	"github.com/Cxiyuan/xbits-NTM/poc/xbits-kafka-connector-gateway/internal/producer"
@@ -40,6 +41,7 @@ import (
 	"github.com/Cxiyuan/xbits-NTM/poc/xbits-kafka-connector-gateway/internal/scope"
 	"github.com/Cxiyuan/xbits-NTM/poc/xbits-kafka-connector-gateway/internal/sideband"
 	"github.com/Cxiyuan/xbits-NTM/poc/xbits-kafka-connector-gateway/internal/sourcestatus"
+	"github.com/Cxiyuan/xbits-NTM/poc/xbits-kafka-connector-gateway/internal/state"
 )
 
 var (
@@ -66,6 +68,8 @@ type Config struct {
 	ReadyRoot               string                   `json:"ready_root"`
 	CheckpointRoot          string                   `json:"checkpoint_root"`
 	EpochHighWaterRoot      string                   `json:"epoch_high_water_root,omitempty"`
+	StateRoot               string                   `json:"state_root,omitempty"`
+	LocalStateRegistered    bool                     `json:"local_state_registered,omitempty"`
 	StatusDir               string                   `json:"status_dir,omitempty"`
 	SuricataEVETypes        []string                 `json:"suricata_eve_types,omitempty"`
 	RequireTmpfs            bool                     `json:"require_tmpfs"`
@@ -208,9 +212,17 @@ func (c *Config) Validate() error {
 	if c.EpochHighWaterRoot == "" {
 		c.EpochHighWaterRoot = scope.DefaultHighWaterRoot
 	}
+	if c.StateRoot == "" {
+		c.StateRoot = filepath.Join(filepath.Dir(c.EpochHighWaterRoot), "connector-gateway-state")
+	}
 	if c.RequireTmpfs && (c.EpochHighWaterRoot == c.CheckpointRoot ||
 		pathWithin(c.CheckpointRoot, c.EpochHighWaterRoot) || pathWithin(c.ReadyRoot, c.EpochHighWaterRoot)) {
 		return fmt.Errorf("epoch_high_water_root %q must be outside tmpfs checkpoint/ready roots", c.EpochHighWaterRoot)
+	}
+	if c.RequireTmpfs && (c.StateRoot == c.CheckpointRoot || c.StateRoot == c.ReadyRoot ||
+		pathWithin(c.CheckpointRoot, c.StateRoot) || pathWithin(c.ReadyRoot, c.StateRoot) ||
+		c.StateRoot == c.EpochHighWaterRoot || pathWithin(c.StateRoot, c.EpochHighWaterRoot) || pathWithin(c.EpochHighWaterRoot, c.StateRoot)) {
+		return fmt.Errorf("state_root %q must be a distinct persistent directory outside tmpfs roots", c.StateRoot)
 	}
 	if c.InitialEpoch < 1 {
 		return errors.New("initial_epoch must be >= 1")
@@ -364,6 +376,9 @@ type gatewayMetrics struct {
 	auditAcceptedTotal        int64
 	auditRejectedTotal        int64
 	auditAckedFalseTotal      int64
+	auditDroppedTotal         int64
+	auditFlushFailedTotal     int64
+	progressWriteFailedTotal  int64
 	controlMetricRejected     int64
 	controlMetricEnqueued     int64
 	readyHealthcheckFailures  int64
@@ -419,6 +434,7 @@ func (m *gatewayMetrics) recordAuditRejected() {
 	m.mu.Lock()
 	m.auditRejectedTotal++
 	m.auditAckedFalseTotal++
+	m.auditDroppedTotal++
 	m.mu.Unlock()
 }
 
@@ -453,8 +469,14 @@ type gateway struct {
 	readyFiles     []string
 	controlBinding *routing.SourceBinding
 
-	auditMu     sync.Mutex
-	auditEvents []map[string]any
+	auditMu         sync.Mutex
+	auditEvents     []map[string]any
+	stateStore      *state.Store
+	stateMu         sync.Mutex
+	stateLoaded     bool
+	auditOutbox     *state.Outbox
+	gatewayAudit    *state.AuditLedger
+	auditStateAlarm string
 
 	shimMu         sync.Mutex
 	lastFrame      map[string]time.Time
@@ -503,9 +525,18 @@ func newGateway(cfg Config) (*gateway, error) {
 	if err != nil {
 		return nil, err
 	}
-	scopes, err := scope.NewManagerWithHighWater(cfg.CheckpointRoot, cfg.RequireTmpfs, cfg.EpochHighWaterRoot)
+	scopes, err := scope.NewManagerWithState(cfg.CheckpointRoot, cfg.RequireTmpfs, cfg.EpochHighWaterRoot, cfg.StateRoot)
 	if err != nil {
 		return nil, err
+	}
+	if cfg.LocalStateRegistered {
+		scopes.SetInitializedHint(true)
+	}
+	stateStore := state.NewStore(cfg.StateRoot)
+	if stateStore.Initialized() {
+		if _, _, _, _, err := stateStore.Open(); err != nil {
+			return nil, fmt.Errorf("persistent local state invalid: %w", err)
+		}
 	}
 	window := time.Duration(cfg.SidebandWindowMS) * time.Millisecond
 	var sidebandClient *sideband.Client
@@ -533,6 +564,7 @@ func newGateway(cfg Config) (*gateway, error) {
 		producer:                  outbound,
 		metrics:                   newGatewayMetrics(),
 		captureAttestationEnabled: attestationEnabled,
+		stateStore:                stateStore,
 		activeSuppressions:        map[string]sideband.ActiveSuppression{},
 		lastFrame:                 map[string]time.Time{},
 		activeConns:               map[string]int{},
@@ -569,6 +601,14 @@ func (g *gateway) recordAuditEvent(event string, fields map[string]any) {
 	for key, value := range fields {
 		record[key] = value
 	}
+	// Operations audit ledger is persistent local state: write+fsync+hash
+	// chain before exposing the event in the in-memory cache.
+	if err := g.persistGatewayAudit(record); err != nil {
+		g.auditMu.Lock()
+		g.auditStateAlarm = err.Error()
+		g.auditMu.Unlock()
+		slog.Error("gateway audit ledger persist failed", "error", err)
+	}
 	g.auditMu.Lock()
 	if len(g.auditEvents) >= 256 {
 		copy(g.auditEvents, g.auditEvents[1:])
@@ -576,6 +616,149 @@ func (g *gateway) recordAuditEvent(event string, fields map[string]any) {
 	}
 	g.auditEvents = append(g.auditEvents, record)
 	g.auditMu.Unlock()
+}
+
+func (g *gateway) ensureStateLoaded() error {
+	if g.stateStore == nil {
+		return nil
+	}
+	g.stateMu.Lock()
+	defer g.stateMu.Unlock()
+	if g.stateLoaded {
+		return nil
+	}
+	if !g.stateStore.Initialized() {
+		return scope.ErrNotInitialized
+	}
+	if err := state.VerifyStateFiles(g.cfg.StateRoot); err != nil {
+		g.auditMu.Lock()
+		g.auditStateAlarm = err.Error()
+		g.auditMu.Unlock()
+		return err
+	}
+	outbox, err := state.OpenOutbox(g.cfg.StateRoot)
+	if err != nil {
+		g.auditMu.Lock()
+		g.auditStateAlarm = err.Error()
+		g.auditMu.Unlock()
+		return err
+	}
+	ledger, err := state.GatewayAuditLedger(g.cfg.StateRoot)
+	if err != nil {
+		g.auditMu.Lock()
+		g.auditStateAlarm = err.Error()
+		g.auditMu.Unlock()
+		return err
+	}
+	g.auditOutbox = outbox
+	g.gatewayAudit = ledger
+	g.stateLoaded = true
+	// Restore bounded recent operation audit events from the durable ledger.
+	var restored []map[string]any
+	entries := ledger.Entries()
+	start := 0
+	if len(entries) > 256 {
+		start = len(entries) - 256
+	}
+	for _, entry := range entries[start:] {
+		var record map[string]any
+		if json.Unmarshal(entry.Payload, &record) == nil {
+			restored = append(restored, record)
+		}
+	}
+	g.auditMu.Lock()
+	if len(restored) > 0 && len(g.auditEvents) == 0 {
+		g.auditEvents = restored
+	}
+	g.auditMu.Unlock()
+	return nil
+}
+
+func (g *gateway) persistGatewayAudit(record map[string]any) error {
+	if g.stateStore == nil || !g.stateStore.Initialized() {
+		return nil
+	}
+	if err := g.ensureStateLoaded(); err != nil {
+		return err
+	}
+	g.stateMu.Lock()
+	ledger := g.gatewayAudit
+	g.stateMu.Unlock()
+	if ledger == nil {
+		return nil
+	}
+	raw, err := json.Marshal(record)
+	if err != nil {
+		return err
+	}
+	_, err = ledger.Append(state.AuditLedgerSchema, time.Now().UTC().Format("2006-01-02T15:04:05.000000Z"), "", "", nil, raw)
+	return err
+}
+
+func (g *gateway) initializeLocalState(now time.Time) error {
+	if g.cfg.StateRoot == "" {
+		return errors.New("state_root is required")
+	}
+	anchor := state.InitAnchor{
+		Schema: state.InitAnchorSchema, ProbeID: g.cfg.ProbeID, Iface: g.cfg.Iface,
+		GatewayInstanceID: g.cfg.GatewayInstanceID, InitialEpoch: g.cfg.InitialEpoch,
+		InitializedAt: now.UTC().Format("2006-01-02T15:04:05.000000Z"),
+	}
+	if err := state.InitializeLocalState(g.cfg.StateRoot, anchor, now); err != nil {
+		return err
+	}
+	return g.ensureStateLoaded()
+}
+
+// validateAuditEvent / ValidateAuditEvent are thin aliases over the single
+// strict validator in internal/audit so no alternate validation path exists in
+// the gateway command either.
+func validateAuditEvent(event audit.Event) error { return audit.ValidateAuditEvent(event) }
+
+// ValidateAuditEvent is the exported alias over the same single validator.
+func ValidateAuditEvent(event audit.Event) error { return audit.ValidateAuditEvent(event) }
+
+func (g *gateway) appendAuditOutbox(binding *routing.SourceBinding, payload []byte, item queue.Item, now time.Time) error {
+	if err := g.ensureStateLoaded(); err != nil {
+		return err
+	}
+	event, err := audit.ParseAndValidate(payload)
+	if err != nil {
+		return err
+	}
+	if err := validateAuditEvent(*event); err != nil {
+		return err
+	}
+	g.stateMu.Lock()
+	outbox := g.auditOutbox
+	g.stateMu.Unlock()
+	if outbox == nil {
+		return fmt.Errorf("%w: audit outbox unavailable", state.ErrStateLoss)
+	}
+	return outbox.Append(event.AuditID, item.Topic, item.Key, item.Payload, now)
+}
+
+// flushAudit publishes pending suppress_audit records to the platform
+// boundary. Cursor/published advance only after a positive producer ACK; a
+// negative ACK leaves the entry pending, counts failed and never fakes success
+// or drops audit.
+func (g *gateway) flushAudit(ctx context.Context) error {
+	if err := g.ensureStateLoaded(); err != nil {
+		return err
+	}
+	g.stateMu.Lock()
+	outbox := g.auditOutbox
+	g.stateMu.Unlock()
+	if outbox == nil {
+		return fmt.Errorf("%w: audit outbox unavailable", state.ErrStateLoss)
+	}
+	_, err := outbox.Flush(ctx, func(entry state.Entry) error {
+		return g.producer.Produce(ctx, producer.Record{
+			Topic: entry.Topic, Key: entry.Key, Value: entry.Payload,
+			IdempotencyKey: entry.IdempotencyKey(),
+		})
+	}, time.Now().UTC())
+	return err
 }
 
 type suppressAuditRecord struct {
@@ -733,19 +916,20 @@ func (g *gateway) start(ctx context.Context) error {
 		g.drainScopeEvents()
 		if err != nil {
 			cancel()
+			if errors.Is(err, scope.ErrNotInitialized) {
+				return fmt.Errorf("open scope %+v: %w (run --init-local-state for fresh install or --reset-local-state after confirmed loss)", key, err)
+			}
 			return fmt.Errorf("open scope %+v: %w", key, err)
 		}
 		if result.FailClosed {
-			g.recordAuditEvent("scope_failclosed_recovery", map[string]any{
+			g.recordAuditEvent("scope_failclosed_alarm", map[string]any{
 				"engine": binding.Engine, "instance_id": binding.InstanceID, "stream": binding.Stream,
-				"previous_epoch": result.Epoch, "new_epoch": result.Epoch + 1,
+				"epoch": result.Epoch, "checkpoint_loss": result.CheckpointLoss,
+				"reason": "local state loss/corruption: refusing send until manual --reset-local-state",
 			})
-			if err := g.scopes.OpenNewEpoch(key, result.Epoch+1, now); err != nil {
-				g.drainScopeEvents()
-				cancel()
-				return fmt.Errorf("open new epoch %d for fail-closed scope %+v: %w", result.Epoch+1, key, err)
-			}
-			g.drainScopeEvents()
+			slog.Error("scope fail-closed alarm; refusing sends until manual reset",
+				"engine", binding.Engine, "instance_id", binding.InstanceID, "stream", binding.Stream,
+				"epoch", result.Epoch)
 		}
 	}
 	if err := g.openControlScope(now); err != nil {
@@ -776,6 +960,7 @@ func (g *gateway) start(ctx context.Context) error {
 	g.startPairerLoops(runCtx)
 	g.startSidebandLoop(runCtx)
 	g.startOutboundWorkers(runCtx)
+	g.startAuditFlushLoop(runCtx)
 	g.startControlMetrics(runCtx)
 	g.startSourceStatusPolling(runCtx)
 
@@ -948,9 +1133,11 @@ func (g *gateway) openControlScope(now time.Time) error {
 		return fmt.Errorf("open gateway control scope: %w", err)
 	}
 	if result.FailClosed {
-		if err := g.scopes.OpenNewEpoch(key, result.Epoch+1, now); err != nil {
-			return fmt.Errorf("open new epoch for fail-closed gateway control scope: %w", err)
-		}
+		g.recordAuditEvent("scope_failclosed_alarm", map[string]any{
+			"engine": key.Engine, "instance_id": key.InstanceID, "stream": key.Stream,
+			"epoch": result.Epoch, "reason": "control_metric scope fail-closed until manual reset",
+		})
+		slog.Error("gateway control scope fail-closed alarm; refusing sends until manual reset")
 	}
 	g.controlBinding = &binding
 	return nil
@@ -1264,6 +1451,19 @@ func (g *gateway) prepareFrame(binding *routing.SourceBinding, frame *ingress.Fr
 		g.metrics.recordRejected("route_missing")
 		return routing.Route{}, 0, 0, time.Time{}, nil, fmt.Errorf("route disappeared for %s/%s", binding.Engine, binding.Stream)
 	}
+	if binding.Engine == "recorder" && binding.Stream == "suppress_audit" {
+		// Strict single-validator publish gate: malformed/invalid audit events
+		// are rejected before any seq allocation and never ACKed/published.
+		if _, err := audit.ParseAndValidate(frame.Payload); err != nil {
+			g.metrics.recordRejected("audit_validation_failed")
+			g.metrics.recordAuditRejected()
+			g.recordAuditEvent("suppress_audit_rejected", map[string]any{
+				"binding": binding.SourceID, "reason": "audit_validation_failed", "detail": err.Error(),
+			})
+			slog.Warn("suppress_audit rejected by strict validator", "binding", binding.SourceID, "error", err)
+			return routing.Route{}, 0, 0, time.Time{}, &admissionResult{Accepted: false, AuditAcked: false, Reason: "audit_validation_failed"}, nil
+		}
+	}
 	// Admission validation before any seq allocation. For payload_encoding=json
 	// this only checks UTF-8 well-formedness and never parses JSON.
 	if err := envelope.ValidateRawPayload(frame.Payload, route.PayloadEncoding); err != nil {
@@ -1307,13 +1507,15 @@ func (g *gateway) finishFrame(binding *routing.SourceBinding, payload []byte, ro
 		return admissionResult{Accepted: false, AuditAcked: false, Epoch: epoch, Seq: seq, Reason: "encode_failed"}, nil
 	}
 	item := queue.Item{
-		Engine:   binding.Engine,
-		Stream:   binding.Stream,
-		Priority: route.Priority,
-		Seq:      seq,
-		Topic:    route.Topic,
-		Key:      producer.PartitionKey(binding.ProbeID, binding.Iface, binding.Engine, binding.Stream),
-		Payload:  encoded,
+		Engine:     binding.Engine,
+		InstanceID: binding.InstanceID,
+		Stream:     binding.Stream,
+		Priority:   route.Priority,
+		Epoch:      epoch,
+		Seq:        seq,
+		Topic:      route.Topic,
+		Key:        producer.PartitionKey(binding.ProbeID, binding.Iface, binding.Engine, binding.Stream),
+		Payload:    encoded,
 	}
 	lane := queue.LaneForBinding(binding.Engine, binding.Stream)
 	accepted, err := g.queues.Enqueue(lane, item)
@@ -1336,6 +1538,21 @@ func (g *gateway) finishFrame(binding *routing.SourceBinding, payload []byte, ro
 		return admissionResult{Accepted: false, AuditAcked: false, Epoch: epoch, Seq: seq, Reason: "queue_full"}, nil
 	}
 	if binding.Engine == "recorder" && binding.Stream == "suppress_audit" {
+		if err := g.appendAuditOutbox(binding, payload, item, now); err != nil {
+			g.metrics.recordRejected("audit_ledger_write_failed")
+			g.metrics.recordAuditRejected()
+			// Roll back the just-enqueued marker so accepted=false leaves no
+			// stale queue item that could be processed later; seq remains
+			// consumed (never reused) and the drop is still counted.
+			g.queues.Remove(lane, item)
+			g.queues.RecordDrop(lane, item, "audit_ledger_write_failed")
+			g.recordAuditEvent("suppress_audit_ledger_failed", map[string]any{
+				"binding": binding.SourceID, "seq": seq, "epoch": epoch,
+				"audit_acked": false, "reason": "audit_ledger_write_failed", "detail": err.Error(),
+			})
+			slog.Error("suppress_audit local ledger write failed; audit_acked=false", "seq", seq, "error", err)
+			return admissionResult{Accepted: false, AuditAcked: false, Epoch: epoch, Seq: seq, Reason: "audit_ledger_write_failed"}, nil
+		}
 		g.metrics.recordAuditAccepted()
 		g.applySuppressAuditToActiveTable(payload)
 		return admissionResult{Accepted: true, AuditAcked: true, Epoch: epoch, Seq: seq}, nil
@@ -1584,6 +1801,23 @@ func (g *gateway) outboundWorker(ctx context.Context, lane string) {
 			}
 			continue
 		}
+		if item.Engine == "recorder" && item.Stream == "suppress_audit" {
+			// Durable audit outbox: only a positive platform ACK advances
+			// cursor/published; negative ACK keeps the entry for retry.
+			if err := g.flushAudit(ctx); err != nil {
+				g.metrics.recordDeliveryFailure(lane)
+				g.metrics.mu.Lock()
+				g.metrics.auditFlushFailedTotal++
+				g.metrics.mu.Unlock()
+				slog.Warn("suppress_audit flush failed; retained for retry",
+					"lane", lane, "seq", item.Seq, "error", err)
+				continue
+			}
+			// flushAudit publishes all pending audit entries in order; the
+			// queued marker item may represent an already flushed entry.
+			g.metrics.recordDelivered(lane)
+			continue
+		}
 		err := g.producer.Produce(ctx, producer.Record{
 			Topic: item.Topic,
 			Key:   item.Key,
@@ -1601,8 +1835,67 @@ func (g *gateway) outboundWorker(ctx context.Context, lane string) {
 				"seq", item.Seq, "topic", item.Topic, "error", err)
 			continue
 		}
+		if g.stateStore != nil && g.stateStore.Initialized() {
+			if err := g.stateStore.RecordProgress(g.cfg.ProbeID, g.cfg.Iface, item.Engine, item.InstanceID, item.Stream, item.Topic, item.Epoch, item.Seq, time.Now().UTC()); err != nil {
+				g.metrics.mu.Lock()
+				g.metrics.progressWriteFailedTotal++
+				g.metrics.mu.Unlock()
+				g.recordAuditEvent("progress_write_failed", map[string]any{
+					"engine": item.Engine, "stream": item.Stream, "seq": item.Seq, "error": err.Error(),
+				})
+			}
+		}
 		g.metrics.recordDelivered(lane)
 	}
+}
+
+func (g *gateway) auditOutboxSnapshot() map[string]any {
+	g.stateMu.Lock()
+	outbox := g.auditOutbox
+	g.stateMu.Unlock()
+	g.auditMu.Lock()
+	alarm := g.auditStateAlarm
+	g.auditMu.Unlock()
+	result := map[string]any{"alarm": alarm}
+	if outbox == nil {
+		return result
+	}
+	stats := outbox.Stats()
+	result["cursor"] = stats.Cursor
+	result["published"] = stats.Published
+	result["failed"] = stats.Failed
+	result["pending"] = outbox.Pending()
+	return result
+}
+
+func (g *gateway) startAuditFlushLoop(ctx context.Context) {
+	g.wg.Add(1)
+	go func() {
+		defer g.wg.Done()
+		ticker := time.NewTicker(25 * time.Millisecond)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				if err := g.ensureStateLoaded(); err != nil {
+					continue
+				}
+				g.stateMu.Lock()
+				outbox := g.auditOutbox
+				g.stateMu.Unlock()
+				if outbox == nil || outbox.Pending() == 0 {
+					continue
+				}
+				if err := g.flushAudit(ctx); err != nil {
+					g.metrics.mu.Lock()
+					g.metrics.auditFlushFailedTotal++
+					g.metrics.mu.Unlock()
+				}
+			}
+		}
+	}()
 }
 
 func (g *gateway) startControlMetrics(ctx context.Context) {
@@ -1685,6 +1978,9 @@ func (g *gateway) emitControlMetric(now time.Time) error {
 	auditAccepted := g.metrics.auditAcceptedTotal
 	auditRejected := g.metrics.auditRejectedTotal
 	auditAckedFalse := g.metrics.auditAckedFalseTotal
+	auditDropped := g.metrics.auditDroppedTotal
+	auditFlushFailed := g.metrics.auditFlushFailedTotal
+	progressWriteFailed := g.metrics.progressWriteFailedTotal
 	controlMetricRejected := g.metrics.controlMetricRejected
 	controlMetricEnqueued := g.metrics.controlMetricEnqueued
 	readyFailures := g.metrics.readyHealthcheckFailures
@@ -1725,6 +2021,11 @@ func (g *gateway) emitControlMetric(now time.Time) error {
 		"audit_rejected_total":               auditRejected,
 		"audit_acked_false_total":            auditAckedFalse,
 		"audit_acked":                        map[string]any{"accepted_total": auditAccepted, "rejected_total": auditRejected, "acked_false_total": auditAckedFalse},
+		"audit_dropped_total":                auditDropped,
+		"audit_flush_failed_total":           auditFlushFailed,
+		"progress_write_failed_total":        progressWriteFailed,
+		"progress":                           g.stateStore.SnapshotProgress(),
+		"audit_outbox":                       g.auditOutboxSnapshot(),
 		"capture_attest":                     captureAttest,
 		"capture_attestation_enabled":        g.captureAttestationEnabled,
 		"capture_attest_pending":             pairerSnapshot.Pending,
@@ -1824,13 +2125,15 @@ func (g *gateway) emitControlMetric(now time.Time) error {
 		return err
 	}
 	accepted, err := g.queues.Enqueue(queue.LaneControl, queue.Item{
-		Engine:   "gateway",
-		Stream:   "control_metric",
-		Priority: route.Priority,
-		Seq:      seq,
-		Topic:    route.Topic,
-		Key:      producer.PartitionKey(binding.ProbeID, binding.Iface, binding.Engine, binding.Stream),
-		Payload:  encoded,
+		Engine:     "gateway",
+		InstanceID: binding.InstanceID,
+		Stream:     "control_metric",
+		Priority:   route.Priority,
+		Epoch:      epoch,
+		Seq:        seq,
+		Topic:      route.Topic,
+		Key:        producer.PartitionKey(binding.ProbeID, binding.Iface, binding.Engine, binding.Stream),
+		Payload:    encoded,
 	})
 	if err != nil || !accepted {
 		g.metrics.mu.Lock()
@@ -2032,12 +2335,96 @@ func main() {
 	}
 }
 
+func registrationSidecarPath(configPath string) string {
+	return configPath + ".state-initialized"
+}
+
+type registrationMarker struct {
+	Schema            string `json:"schema"`
+	ProbeID           string `json:"probe_id"`
+	Iface             string `json:"iface"`
+	GatewayInstanceID string `json:"gateway_instance_id"`
+	LastEpoch         int64  `json:"last_epoch"`
+	RegisteredAt      string `json:"registered_at"`
+}
+
+func writeRegistrationSidecar(configPath, probeID, iface, gatewayID string, lastEpoch int64, now time.Time) error {
+	if lastEpoch < 1 {
+		lastEpoch = 1
+	}
+	record := registrationMarker{
+		Schema: "xbits.local-state.registration.v1", ProbeID: probeID,
+		Iface: iface, GatewayInstanceID: gatewayID,
+		LastEpoch:    lastEpoch,
+		RegisteredAt: now.UTC().Format("2006-01-02T15:04:05.000000Z"),
+	}
+	data, err := json.MarshalIndent(record, "", "  ")
+	if err != nil {
+		return err
+	}
+	data = append(data, '\n')
+	path := registrationSidecarPath(configPath)
+	temp := fmt.Sprintf("%s.tmp.%d", path, time.Now().UnixNano())
+	if err := os.WriteFile(temp, data, 0o600); err != nil {
+		return err
+	}
+	if err := os.Chmod(temp, 0o600); err != nil {
+		_ = os.Remove(temp)
+		return err
+	}
+	if err := os.Rename(temp, path); err != nil {
+		_ = os.Remove(temp)
+		return err
+	}
+	return nil
+}
+
+func readRegistrationSidecar(configPath string) (registrationMarker, bool, error) {
+	if configPath == "" {
+		return registrationMarker{}, false, nil
+	}
+	path := registrationSidecarPath(configPath)
+	info, err := os.Lstat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return registrationMarker{}, false, nil
+	}
+	if err != nil {
+		return registrationMarker{}, false, err
+	}
+	if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+		return registrationMarker{}, true, fmt.Errorf("registration sidecar %s must be a regular non-symlink file", path)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return registrationMarker{}, true, err
+	}
+	var marker registrationMarker
+	decoder := json.NewDecoder(strings.NewReader(string(data)))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&marker); err != nil {
+		return registrationMarker{}, true, fmt.Errorf("decode registration sidecar: %w", err)
+	}
+	if marker.LastEpoch < 0 {
+		return registrationMarker{}, true, fmt.Errorf("registration sidecar last_epoch %d invalid", marker.LastEpoch)
+	}
+	return marker, true, nil
+}
+
+func registrationSidecarExists(configPath string) bool {
+	_, found, err := readRegistrationSidecar(configPath)
+	return err == nil && found
+}
+
 func run() error {
 	flags := flag.NewFlagSet("xbits-kafka-connector-gateway", flag.ContinueOnError)
 	var (
-		configPath  = flags.String("config", "", "path to JSON configuration")
-		checkConfig = flags.Bool("check-config", false, "validate configuration and exit")
-		showVersion = flags.Bool("version", false, "print version and exit")
+		configPath             = flags.String("config", "", "path to JSON configuration")
+		checkConfig            = flags.Bool("check-config", false, "validate configuration and exit")
+		showVersion            = flags.Bool("version", false, "print version and exit")
+		initLocalState         = flags.Bool("init-local-state", false, "fresh-install manual initialization: write local state anchor (required before first start)")
+		resetLocalState        = flags.Bool("reset-local-state", false, "manual confirmed reset after local state loss/corruption: open new epochs and repair state files")
+		confirmLocalStateReset = flags.Bool("confirm-local-state-reset", false, "explicit operator confirmation required together with --reset-local-state")
+		resetEpoch             = flags.Int64("reset-epoch", 0, "operator/platform confirmed new epoch for --reset-local-state after full local state/high-water loss (must be > prior/configured epoch)")
 	)
 	args := os.Args[1:]
 	if err := flags.Parse(args); err != nil {
@@ -2067,6 +2454,131 @@ func run() error {
 		}
 		slog.Info("configuration valid", "bindings", len(validated.Bindings))
 		return nil
+	}
+	if *initLocalState {
+		validated := cfg
+		if err := validated.Validate(); err != nil {
+			return err
+		}
+		now := time.Now().UTC()
+		if _, found, readErr := state.ReadInitAnchor(validated.StateRoot); readErr != nil {
+			return fmt.Errorf("read local state anchor: %w", readErr)
+		} else if found {
+			return errors.New("local state already initialized; use --reset-local-state --confirm-local-state-reset only after confirmed loss/corruption")
+		}
+		if registrationSidecarExists(*configPath) {
+			return errors.New("registration sidecar already exists; refusing --init-local-state overwrite; use --reset-local-state --confirm-local-state-reset")
+		}
+		if traces, traceErr := state.ExistingInitializationTraces(validated.StateRoot); traceErr != nil {
+			return fmt.Errorf("inspect existing local state traces: %w", traceErr)
+		} else if len(traces) > 0 {
+			return fmt.Errorf("existing local state traces %v found without init anchor; refusing --init-local-state overwrite; use --reset-local-state --confirm-local-state-reset", traces)
+		}
+		anchor := state.InitAnchor{
+			Schema: state.InitAnchorSchema, ProbeID: validated.ProbeID, Iface: validated.Iface,
+			GatewayInstanceID: validated.GatewayInstanceID, InitialEpoch: validated.InitialEpoch,
+			InitializedAt: now.Format("2006-01-02T15:04:05.000000Z"),
+		}
+		if err := state.InitializeLocalState(validated.StateRoot, anchor, now); err != nil {
+			return fmt.Errorf("initialize local state: %w", err)
+		}
+		if err := writeRegistrationSidecar(*configPath, validated.ProbeID, validated.Iface, validated.GatewayInstanceID, validated.InitialEpoch, now); err != nil {
+			return fmt.Errorf("write registration marker: %w", err)
+		}
+		_, _ = fmt.Printf("local state initialized: state_root=%s anchor=%s\n", validated.StateRoot, state.InitAnchorPath(validated.StateRoot))
+		return nil
+	}
+	if *resetLocalState {
+		if !*confirmLocalStateReset {
+			return errors.New("--reset-local-state requires explicit --confirm-local-state-reset after confirming local state loss/corruption")
+		}
+		validated := cfg
+		if err := validated.Validate(); err != nil {
+			return err
+		}
+		now := time.Now().UTC()
+		marker, markerFound, markerErr := readRegistrationSidecar(*configPath)
+		if markerErr != nil {
+			return fmt.Errorf("read registration sidecar: %w", markerErr)
+		}
+		floor := validated.InitialEpoch
+		sidecarLastEpoch := int64(0)
+		if markerFound && marker.LastEpoch > sidecarLastEpoch {
+			sidecarLastEpoch = marker.LastEpoch
+		}
+		if sidecarLastEpoch > floor {
+			floor = sidecarLastEpoch
+		}
+		if *resetEpoch > 0 && *resetEpoch <= floor {
+			return fmt.Errorf("--reset-epoch %d must be strictly greater than prior floor %d (configured_initial_epoch=%d, sidecar_last_epoch=%d) after local history loss", *resetEpoch, floor, validated.InitialEpoch, sidecarLastEpoch)
+		}
+		keys := make([]scope.ScopeKey, 0, len(validated.Bindings)+1)
+		for _, binding := range validated.Bindings {
+			keys = append(keys, scope.ScopeKey{
+				ProbeID: binding.ProbeID, Iface: binding.Iface, Engine: binding.Engine,
+				InstanceID: binding.InstanceID, Stream: binding.Stream,
+			})
+		}
+		if validated.ControlMetricIntervalMS > 0 {
+			keys = append(keys, scope.ScopeKey{
+				ProbeID: validated.ProbeID, Iface: validated.Iface, Engine: "gateway",
+				InstanceID: validated.GatewayInstanceID, Stream: "control_metric",
+			})
+		}
+		// Validate every scope before mutating any persistent state (non-atomic
+		// retry bug: a rejected call must leave state/sidecar unchanged).
+		for _, key := range keys {
+			observed, _ := scope.PeekObservedEpoch(validated.CheckpointRoot, validated.EpochHighWaterRoot, validated.StateRoot, key)
+			if *resetEpoch > 0 {
+				if *resetEpoch <= floor || (observed > 0 && *resetEpoch <= observed) {
+					return fmt.Errorf("--reset-epoch %d must be strictly greater than prior floor %d and observed epoch %d for scope %+v", *resetEpoch, floor, observed, key)
+				}
+			} else if observed == 0 {
+				return fmt.Errorf("reset scope %+v: local history lost (observed=0) prior_floor=%d; pass --reset-epoch N with N > %d after confirming local state/high-water loss", key, floor, floor)
+			}
+		}
+		anchor := state.InitAnchor{
+			Schema: state.InitAnchorSchema, ProbeID: validated.ProbeID, Iface: validated.Iface,
+			GatewayInstanceID: validated.GatewayInstanceID, InitialEpoch: validated.InitialEpoch,
+			InitializedAt: now.Format("2006-01-02T15:04:05.000000Z"),
+		}
+		backups, err := state.ResetLocalState(validated.StateRoot, anchor, now)
+		if err != nil {
+			return fmt.Errorf("reset local state files: %w", err)
+		}
+		manager, err := scope.NewManagerWithState(validated.CheckpointRoot, validated.RequireTmpfs, validated.EpochHighWaterRoot, validated.StateRoot)
+		if err != nil {
+			return err
+		}
+		manager.SetPriorEpochFloor(floor)
+		maxEpoch := floor
+		for _, key := range keys {
+			var result scope.ScopeOpenResult
+			var resetErr error
+			if *resetEpoch > 0 {
+				result, resetErr = manager.ResetScopeConfirmed(key, validated.InitialEpoch, *resetEpoch, now)
+			} else {
+				result, resetErr = manager.ResetScope(key, validated.InitialEpoch, now)
+				if errors.Is(resetErr, scope.ErrResetRequiresConfirmedEpoch) {
+					return fmt.Errorf("reset scope %+v: %w; pass --reset-epoch N with N > %d after confirming full local state/high-water loss", key, resetErr, floor)
+				}
+			}
+			if resetErr != nil {
+				return fmt.Errorf("reset scope %+v: %w", key, resetErr)
+			}
+			if result.Epoch > maxEpoch {
+				maxEpoch = result.Epoch
+			}
+			_, _ = fmt.Printf("scope reset: engine=%s instance=%s stream=%s epoch=%d checkpoint_loss=%t lost_high_water=%t prior_floor=%d\n", key.Engine, key.InstanceID, key.Stream, result.Epoch, result.CheckpointLoss, result.PriorTailUnknown, floor)
+		}
+		if err := writeRegistrationSidecar(*configPath, validated.ProbeID, validated.Iface, validated.GatewayInstanceID, maxEpoch, now); err != nil {
+			return fmt.Errorf("write registration marker: %w", err)
+		}
+		_, _ = fmt.Printf("local state reset confirmed: state_root=%s backups=%d prior_floor=%d last_epoch=%d\n", validated.StateRoot, len(backups), floor, maxEpoch)
+		return nil
+	}
+	if registrationSidecarExists(*configPath) {
+		cfg.LocalStateRegistered = true
 	}
 	gw, err := newGateway(cfg)
 	if err != nil {

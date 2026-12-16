@@ -164,7 +164,7 @@ func TestB3RealEVEToKafkaEnvelopeGatewayAssignedFieldsAndCapture(t *testing.T) {
 	// suppression table is populated from the real control stream.
 	recBinding := cfg.Bindings[1]
 	prepareAdmission(t, gw, recBinding, "recorder-conn")
-	appliedAudit := []byte(`{"schema":"xbits.suppress_audit.v1","audit_id":"eeeeeeee-eeee-4eee-8eee-eeeeeeeeee01","event":"applied","outcome_code":"S1_APPLIED","suppression_id":"22222222-2222-4222-8222-222222222222","epoch":7,"seq":101,"reason_code":"R_FALSE_POSITIVE_WEB_SCANNER","sid":9000001,"rev":1,"tuple":{"src_ip":"10.0.0.1","src_port":null,"dst_ip":"192.0.2.2","dst_port":null,"protocol":"icmp"},"outcome":"applied"}`)
+	appliedAudit := []byte(`{"schema":"xbits.suppress_audit.v1","audit_id":"eeeeeeee-eeee-4eee-8eee-eeeeeeeeee01","event":"applied","action":"applied","timestamp":"2026-12-14T10:00:00Z","probe_id":"probe-review-01","iface":"eth0","outcome_code":"S1_APPLIED","audit_receipt":"audit:test:applied","request_id":"11111111-1111-4111-8111-111111111111","suppression_id":"22222222-2222-4222-8222-222222222222","epoch":7,"seq":101,"reason_code":"R_FALSE_POSITIVE_WEB_SCANNER","analysis_conclusion_ref":"conclusion:test","sid":2100101,"rev":1,"tuple":{"src_ip":"10.0.0.1","src_port":null,"dst_ip":"192.0.2.2","dst_port":null,"protocol":"icmp"},"ttl_s":3600,"key_id":"review-key","ruleset_sha256":"75f55ffaaee66346fd2988f66b5d07ecd38475e2a9b217e8927d7fd6a09ef16e","outcome":"applied"}`)
 	if err := gw.admitFrame(ctx, &recBinding, &ingress.Frame{Payload: appliedAudit}, "recorder-conn"); err != nil {
 		t.Fatalf("admit suppress_audit: %v", err)
 	}
@@ -281,6 +281,7 @@ func TestB3PairAlertCaptureDoesNotBlockSourceReadLoop(t *testing.T) {
 	defer gw.stop()
 	binding := cfg.Bindings[0]
 	key := scopeKeyForBinding(binding)
+	initializeTestGateway(t, gw)
 	if _, err := gw.scopes.OpenScope(key, 7, time.Now().UTC()); err != nil {
 		t.Fatal(err)
 	}

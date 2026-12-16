@@ -82,6 +82,7 @@ func TestB4GatewayDataSocketsUseEngineGroups(t *testing.T) {
 		t.Fatalf("newGateway: %v", err)
 	}
 	gw.producer = newFakeProducer()
+	initializeTestGateway(t, gw)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	if err := gw.start(ctx); err != nil {
