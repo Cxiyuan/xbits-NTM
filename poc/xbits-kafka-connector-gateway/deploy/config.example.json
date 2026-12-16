@@ -5,6 +5,7 @@
   "socket_dir": "/run/xbits/sockets",
   "ready_root": "/run/xbits",
   "checkpoint_root": "/run/xbits",
+  "state_root": "/var/lib/xbits-ntm/connector-gateway-state",
   "require_tmpfs": true,
   "initial_epoch": 1,
   "sideband_socket": "/run/xbits/sideband/capture-attest.sock",
