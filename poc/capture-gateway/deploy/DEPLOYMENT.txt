@@ -143,3 +143,5 @@ Capture/probe deployment closeout notes (196.44 base acceptance)
    tests/engine/run_gateway_e2e.py (queue_limits for zeek/ndpi); a live probe
    variant can lower queue_limits in a dedicated gateway configuration and
    replay against a paused Kafka listener.
+
+Kafka connector gateway persistent local state (state_root/registration.json, --init-local-state/--reset-local-state, 0700/0600, fail-closed): see poc/xbits-kafka-connector-gateway/deploy/LOCAL-STATE.txt
