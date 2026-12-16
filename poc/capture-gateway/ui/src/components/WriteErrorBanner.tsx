@@ -41,9 +41,7 @@ export function WriteErrorBanner({
           badge={info.title}
           detail={`${info.title}（${info.code}）`}
         />
-        {info.requestId === null ? null : (
-          <div className="write-error__meta">请求 ID：{info.requestId}</div>
-        )}
+        <ErrorMeta info={info} />
       </div>
     );
   }

@@ -8,6 +8,7 @@ import type { components, operations } from './openapi';
 export type CaptureSnapshot =
   operations['getCapture']['responses'][200]['content']['application/json'];
 export type CaptureStatus = components['schemas']['CaptureStatus'];
+export type UiOverview = components['schemas']['UiOverview'];
 export type Capabilities = components['schemas']['Capabilities'];
 export type CapabilitySource = Capabilities['sources'][number];
 export type AppliedConfig = components['schemas']['AppliedConfig'];
@@ -139,6 +140,7 @@ export interface RecordingList {
 export const API_PATHS = Object.freeze({
   capture: '/v1/capture',
   capabilities: '/v1/capture/capabilities',
+  overview: '/v1/ui/overview',
   appliedConfig: '/v1/config/applied',
   desiredConfig: '/v1/config/desired',
   feeds: '/v1/feeds',

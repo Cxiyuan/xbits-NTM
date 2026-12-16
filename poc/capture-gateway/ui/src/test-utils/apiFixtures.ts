@@ -18,6 +18,7 @@ import type {
   RecordingStatus,
   RecordingUploadStatus,
   ResourceSample,
+  UiOverview,
 } from '../api/types';
 
 const TIMESTAMP = '2026-12-14T10:00:00Z';
@@ -165,6 +166,46 @@ export function metricsFixture(options: MetricsFixtureOptions = {}): Metrics {
       sampled_at: TIMESTAMP,
     },
     feeds: [],
+  };
+}
+
+export interface UiOverviewFixtureOptions {
+  readonly generatedAt?: string;
+  readonly sourceErrors?: NonNullable<UiOverview['source_errors']>;
+  readonly resources?: ResourceSample[];
+  readonly desiredRevision?: number;
+  readonly appliedRevision?: number;
+}
+
+/** Default `/v1/ui/overview` payload with no server-reported source errors. */
+export function uiOverviewFixture(
+  options: UiOverviewFixtureOptions = {},
+): UiOverview {
+  const {
+    generatedAt = TIMESTAMP,
+    sourceErrors = [],
+    resources = [],
+    desiredRevision = 2,
+    appliedRevision = 1,
+  } = options;
+  const capture = captureSnapshotFixture({
+    serviceState: 'RUNNING',
+    ready: true,
+    captureState: 'RUNNING',
+    lastError: null,
+  });
+  const clock = metricsFixture().clock;
+  return {
+    schema_version: 1,
+    generated_at: generatedAt,
+    service: capture.service,
+    capture: capture.capture,
+    resources,
+    clock,
+    desired_config_revision: desiredRevision,
+    applied_config_revision: appliedRevision,
+    active_recordings: [],
+    source_errors: sourceErrors,
   };
 }
 

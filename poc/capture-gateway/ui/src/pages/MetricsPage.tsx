@@ -11,6 +11,12 @@ import { UNKNOWN_LABEL, formatTimestamp } from '../format';
 
 type MetricsFeed = Metrics['feeds'][number];
 
+function textOrUnknown(value: string | null | undefined): string {
+  return value === null || value === undefined || value === ''
+    ? UNKNOWN_LABEL
+    : value;
+}
+
 function CountItem({
   label,
   value,
@@ -25,6 +31,21 @@ function CountItem({
         <UnknownValue value={value} />
       </dd>
     </div>
+  );
+}
+
+function BooleanFlag({ value }: { readonly value: boolean | null | undefined }) {
+  if (value === null || value === undefined) {
+    return (
+      <span className="unknown-value" data-unknown="true">
+        {UNKNOWN_LABEL}
+      </span>
+    );
+  }
+  return (
+    <span className="known-value" data-unknown="false">
+      {value ? 'true' : 'false'}
+    </span>
   );
 }
 
@@ -112,6 +133,29 @@ export const METRICS_FEED_COLUMNS: DataTableColumn<MetricsFeed>[] = [
     width: 210,
     render: (_value, feed) => formatTimestamp(feed.last_packet_at),
   },
+  {
+    key: 'reconciliation_state',
+    title: '对账状态',
+    width: 130,
+    render: (_value, feed) => textOrUnknown(feed.reconciliation?.state),
+  },
+  {
+    key: 'reconciliation_unexplained',
+    title: '对账差额',
+    width: 120,
+    align: 'right',
+    render: (_value, feed) => (
+      <UnknownValue value={feed.reconciliation?.unexplained} />
+    ),
+  },
+  {
+    key: 'reconciliation_counter_reset',
+    title: '计数重置',
+    width: 130,
+    render: (_value, feed) => (
+      <BooleanFlag value={feed.reconciliation?.counter_reset} />
+    ),
+  },
 ];
 
 export const METRICS_FEED_TABLE_WIDTH = METRICS_FEED_COLUMNS.reduce(
@@ -127,6 +171,7 @@ export const METRICS_FEED_TABLE_SCROLL = {
 export function MetricsPage() {
   const metrics = useMetricsSnapshot();
   const capture = metrics.data?.capture;
+  const reconciliation = capture?.reconciliation;
   const continuity = metrics.data?.capture_continuity;
   const continuityCritical =
     continuity === 'GAPS_DETECTED' || continuity === 'UNKNOWN';
@@ -162,10 +207,24 @@ export function MetricsPage() {
 
       <PageSection title="采集计数">
         <dl className="detail-grid">
+          <CountItem
+            label="source_total_frames"
+            value={capture?.source_total_frames}
+          />
           <CountItem label="n_sent" value={capture?.n_sent} />
           <CountItem label="n_received" value={capture?.n_received} />
           <CountItem label="n_ingested" value={capture?.n_ingested} />
           <CountItem label="n_written" value={capture?.n_written} />
+          <CountItem label="filtered_out" value={capture?.filtered_out} />
+          <CountItem
+            label="expected_advanced_by_filter"
+            value={capture?.expected_advanced_by_filter}
+          />
+          <CountItem
+            label="truncated_by_snaplen"
+            value={capture?.truncated_by_snaplen}
+          />
+          <CountItem label="malformed_decode" value={capture?.malformed_decode} />
         </dl>
       </PageSection>
 
@@ -197,8 +256,38 @@ export function MetricsPage() {
         <dl className="detail-grid">
           <CountItem label="missing_seq" value={capture?.missing_seq} />
           <CountItem label="dup_seq" value={capture?.dup_seq} />
+          <CountItem label="missing_frames" value={capture?.missing_frames} />
           <CountItem label="truncated_frames" value={capture?.truncated_frames} />
           <CountItem label="malformed_packets" value={capture?.malformed_packets} />
+        </dl>
+      </PageSection>
+
+      <PageSection title="对账">
+        <dl className="detail-grid">
+          <div>
+            <dt>state</dt>
+            <dd data-testid="reconciliation-state">
+              {textOrUnknown(reconciliation?.state)}
+            </dd>
+          </div>
+          <div>
+            <dt>unexplained</dt>
+            <dd data-testid="reconciliation-unexplained">
+              <UnknownValue value={reconciliation?.unexplained} />
+            </dd>
+          </div>
+          <div>
+            <dt>run_state</dt>
+            <dd data-testid="reconciliation-run-state">
+              {textOrUnknown(reconciliation?.run_state)}
+            </dd>
+          </div>
+          <div>
+            <dt>counter_reset</dt>
+            <dd data-testid="reconciliation-counter-reset">
+              <BooleanFlag value={reconciliation?.counter_reset} />
+            </dd>
+          </div>
         </dl>
       </PageSection>
 

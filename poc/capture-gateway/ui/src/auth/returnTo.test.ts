@@ -41,10 +41,37 @@ describe('sanitizeReturnTo', () => {
 
   it('rejects javascript URLs, encoded tricks and malformed encoding', () => {
     expect(sanitizeReturnTo('javascript:alert(1)')).toBeNull();
+    expect(sanitizeReturnTo('data:text/html,<script>alert(1)</script>')).toBeNull();
+    expect(sanitizeReturnTo('HTTPS://evil.example/x')).toBeNull();
     expect(sanitizeReturnTo('/%2f%2fevil.example/x')).toBeNull();
     expect(sanitizeReturnTo('/ui/%5cevil')).toBeNull();
     expect(sanitizeReturnTo('/ui/%0acapture')).toBeNull();
     expect(sanitizeReturnTo('/ui/%E0%A4%A')).toBeNull();
+    expect(sanitizeReturnTo('/ui/%')).toBeNull();
+    expect(sanitizeReturnTo('/ui/%ZZ')).toBeNull();
+  });
+
+  it('preserves special characters in accepted same-site paths', () => {
+    expect(sanitizeReturnTo('/ui/capture?q=a%20b&tag=x%2By')).toBe(
+      '/ui/capture?q=a%20b&tag=x%2By',
+    );
+    expect(sanitizeReturnTo('/ui/%E4%B8%AD%E6%96%87?x=1')).toBe(
+      '/ui/%E4%B8%AD%E6%96%87?x=1',
+    );
+    expect(sanitizeReturnTo('/ui/capture?q=a+b&sort=asc%2Cdesc#section')).toBe(
+      '/ui/capture?q=a+b&sort=asc%2Cdesc#section',
+    );
+    expect(sanitizeReturnTo('  /ui/capture?tab=1  ')).toBe('/ui/capture?tab=1');
+  });
+
+  it('rejects double-encoded protocol-relative, backslash and control tricks', () => {
+    expect(sanitizeReturnTo('/%252f%252fevil.example/x')).toBeNull();
+    expect(sanitizeReturnTo('/%252F%252Fevil.example/x')).toBeNull();
+    expect(sanitizeReturnTo('/ui/%255cevil.example')).toBeNull();
+    expect(sanitizeReturnTo('/ui/%250acapture')).toBeNull();
+    expect(sanitizeReturnTo('/ui/%252e%252e/%252f%252fevil.example')).toBeNull();
+    expect(sanitizeReturnTo('%252F%252Fevil.example/x')).toBeNull();
+    expect(sanitizeReturnTo('/ui/%2525252f%2525252fevil.example')).toBeNull();
   });
 });
 

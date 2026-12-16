@@ -253,11 +253,11 @@ describe('RecordingsPage', () => {
       expect(within(row).getAllByText('未知')).toHaveLength(2);
       expect(within(row).queryByText('0')).not.toBeInTheDocument();
     }
-    expect(
-      within(rowFor('rec-missing-manifest')).getByTestId(
-        'recording-error-rec-missing-manifest',
-      ),
-    ).toHaveTextContent('manifest was never produced');
+    const manifestError = within(rowFor('rec-missing-manifest')).getByTestId(
+      'recording-error-rec-missing-manifest',
+    );
+    expect(manifestError).toHaveTextContent('录制清单未生成');
+    expect(manifestError).toHaveAttribute('title', 'manifest was never produced');
     expect(
       within(rowFor('rec-missing-fields')).getByTestId(
         'recording-error-rec-missing-fields',
@@ -270,6 +270,28 @@ describe('RecordingsPage', () => {
     expect(
       within(zeroRow).getByTestId('recording-error-rec-zero-counts'),
     ).toHaveTextContent('无');
+  });
+
+  it('renders readable reason text for known raw reason codes while keeping raw evidence', async () => {
+    stubApi({
+      ...recordingShellRoutes(),
+      '/v1/recordings': jsonResponse(
+        200,
+        recordingListFixture([
+          recordingStatusFixture({
+            id: 'rec-code-error',
+            state: 'FAILED',
+            error: 'recorder_unavailable',
+          }),
+        ]),
+      ),
+    });
+    renderApp('/recordings');
+
+    const errorCell = await screen.findByTestId('recording-error-rec-code-error');
+    expect(errorCell).toHaveTextContent('录制未实现（P1）');
+    expect(errorCell).not.toHaveTextContent('recorder_unavailable');
+    expect(errorCell).toHaveAttribute('title', 'recorder_unavailable');
   });
 
   it('renders 501 recorder_unavailable as 能力不可用 with 录制未实现（P1）, not a red failure', async () => {

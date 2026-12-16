@@ -60,6 +60,23 @@ export function formatClockTime(value: string | Date | number | null | undefined
   return `${pad(parsed.getHours())}:${pad(parsed.getMinutes())}:${pad(parsed.getSeconds())}`;
 }
 
+/**
+ * Render a contract `OperationError` (config revision_error/last_error) using
+ * its stable code and message. `null`/absent keeps the caller-provided label
+ * so a known absence ("无") is never confused with an unloaded snapshot.
+ */
+export function formatOperationError(
+  error: { readonly code: string; readonly message: string } | null | undefined,
+  absent: string,
+): string {
+  if (error === null || error === undefined) {
+    return absent;
+  }
+  const code = error.code.trim() === '' ? UNKNOWN_LABEL : error.code;
+  const message = error.message.trim() === '' ? UNKNOWN_LABEL : error.message;
+  return `${code}: ${message}`;
+}
+
 /** Render a contract timestamp (RFC3339, UTC) as `YYYY-MM-DD HH:MM:SS UTC`. */
 export function formatTimestamp(value: string | Date | number | null | undefined): string {
   if (value === null || value === undefined) {

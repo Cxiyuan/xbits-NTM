@@ -5,6 +5,7 @@ import { SESSION_TEST_DOUBLE, renderApp } from '../test-utils/renderApp';
 import { metricsFeedFixture, metricsFixture } from '../test-utils/apiFixtures';
 import { jsonResponse, stubApi } from '../test-utils/stubApi';
 import type { Metrics } from '../api/types';
+
 import {
   METRICS_FEED_COLUMNS,
   METRICS_FEED_TABLE_SCROLL,
@@ -62,12 +63,13 @@ describe('MetricsPage', () => {
     vi.unstubAllGlobals();
   });
 
-  it('shows snapshot semantics, all four capture counts, drops and integrity without trends', async () => {
+  it('shows snapshot semantics, capture counts, missing_frames, drops, integrity and reconciliation without trends', async () => {
     const base = metricsFixture({ continuity: 'GAPS_DETECTED' });
     const metrics: Metrics = {
       ...base,
       capture: {
         ...base.capture,
+        source_total_frames: 128,
         n_sent: 10,
         n_received: 20,
         n_ingested: 19,
@@ -75,12 +77,34 @@ describe('MetricsPage', () => {
         ring_drops: 1,
         feed_queue_drops: 2,
         recorder_drops: 3,
+        filtered_out: 128,
+        expected_advanced_by_filter: 128,
+        missing_frames: 20,
+        truncated_by_snaplen: 4,
+        malformed_decode: 5,
         missing_seq: 4,
         dup_seq: 5,
         truncated_frames: 6,
         malformed_packets: 7,
+        reconciliation: {
+          state: 'mismatch',
+          unexplained: 4,
+          run_state: 'complete',
+          counter_reset: false,
+        },
       },
       component_drops: { ring: 8, feed: 9, recorder: 10, filter: 11 },
+      feeds: [
+        metricsFeedFixture({
+          feed_id: 'suricata',
+          reconciliation: {
+            ...metricsFeedFixture({ feed_id: 'suricata' }).reconciliation!,
+            state: 'mismatch',
+            unexplained: 2,
+            counter_reset: true,
+          },
+        }),
+      ],
     };
     stubApi({ '/v1/metrics': jsonResponse(200, metrics) });
     renderApp('/metrics');
@@ -90,10 +114,15 @@ describe('MetricsPage', () => {
       '2026-12-14 10:00:00 UTC',
     );
 
+    expect(valueFor('采集计数', 'source_total_frames')).toHaveTextContent('128');
     expect(valueFor('采集计数', 'n_sent')).toHaveTextContent('10');
     expect(valueFor('采集计数', 'n_received')).toHaveTextContent('20');
     expect(valueFor('采集计数', 'n_ingested')).toHaveTextContent('19');
     expect(valueFor('采集计数', 'n_written')).toHaveTextContent('18');
+    expect(valueFor('采集计数', 'filtered_out')).toHaveTextContent('128');
+    expect(valueFor('采集计数', 'expected_advanced_by_filter')).toHaveTextContent('128');
+    expect(valueFor('采集计数', 'truncated_by_snaplen')).toHaveTextContent('4');
+    expect(valueFor('采集计数', 'malformed_decode')).toHaveTextContent('5');
 
     expect(valueFor('丢包', 'ring_drops')).toHaveTextContent('1');
     expect(valueFor('丢包', 'feed_queue_drops')).toHaveTextContent('2');
@@ -105,8 +134,23 @@ describe('MetricsPage', () => {
 
     expect(valueFor('完整性', 'missing_seq')).toHaveTextContent('4');
     expect(valueFor('完整性', 'dup_seq')).toHaveTextContent('5');
+    expect(valueFor('完整性', 'missing_frames')).toHaveTextContent('20');
     expect(valueFor('完整性', 'truncated_frames')).toHaveTextContent('6');
     expect(valueFor('完整性', 'malformed_packets')).toHaveTextContent('7');
+
+    expect(screen.getByTestId('reconciliation-state')).toHaveTextContent('mismatch');
+    expect(screen.getByTestId('reconciliation-unexplained')).toHaveTextContent('4');
+    expect(screen.getByTestId('reconciliation-run-state')).toHaveTextContent('complete');
+    expect(screen.getByTestId('reconciliation-counter-reset')).toHaveTextContent('false');
+    expect(
+      within(screen.getByTestId('reconciliation-counter-reset')).getByText('false'),
+    ).toHaveAttribute('data-unknown', 'false');
+
+    const feedRow = document.querySelector<HTMLElement>('[data-row-key="suricata"]');
+    expect(feedRow).not.toBeNull();
+    expect(within(feedRow as HTMLElement).getByText('mismatch')).toBeVisible();
+    expect(within(feedRow as HTMLElement).getAllByText('2').length).toBeGreaterThan(0);
+    expect(within(feedRow as HTMLElement).getByText('true')).toBeVisible();
 
     expect(screen.getByText('GAPS_DETECTED')).toHaveAttribute(
       'data-severity',
@@ -130,8 +174,15 @@ describe('MetricsPage', () => {
         feed_queue_drops: 0,
         missing_seq: null,
         dup_seq: 0,
+        missing_frames: null,
         truncated_frames: null,
         malformed_packets: 0,
+        reconciliation: {
+          state: 'unknown',
+          unexplained: null,
+          run_state: 'complete',
+          counter_reset: false,
+        },
       },
       component_drops: { ring: null, feed: 0, recorder: null, filter: 0 },
       rule_revision: null,
@@ -153,6 +204,7 @@ describe('MetricsPage', () => {
       ['丢包', 'ring_drops'],
       ['丢包', 'component_drops.ring'],
       ['完整性', 'missing_seq'],
+      ['完整性', 'missing_frames'],
       ['完整性', 'truncated_frames'],
       ['配置版本', 'rule_revision'],
       ['配置版本', 'desired_config_revision'],
@@ -160,6 +212,17 @@ describe('MetricsPage', () => {
     ] as const) {
       expect(within(valueFor(section, label)).getByText('未知')).toBeVisible();
     }
+    const unexplained = screen.getByTestId('reconciliation-unexplained');
+    expect(unexplained).toHaveTextContent('未知');
+    expect(within(unexplained).getByText('未知')).toHaveAttribute(
+      'data-unknown',
+      'true',
+    );
+    expect(screen.getByTestId('reconciliation-counter-reset')).toHaveTextContent('false');
+    expect(
+      within(screen.getByTestId('reconciliation-counter-reset')).getByText('false'),
+    ).toHaveAttribute('data-unknown', 'false');
+    expect(screen.getByTestId('reconciliation-run-state')).toHaveTextContent('complete');
 
     for (const [section, label] of [
       ['采集计数', 'n_received'],

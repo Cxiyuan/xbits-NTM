@@ -92,6 +92,43 @@ describe('createUnauthorizedHandler', () => {
     expect(redirect).toHaveBeenCalledWith('/ui/login?return_to=%2Fui%2F');
   });
 
+  it('resets the handling latch after a new session is established', () => {
+    setLocation('/ui/metrics?foo=bar');
+    const store = new SessionStore();
+    store.setSession(SESSION);
+    const redirect = vi.fn();
+    const handler = createUnauthorizedHandler(store, redirect);
+
+    handler();
+    handler();
+    expect(redirect).toHaveBeenCalledTimes(1);
+    expect(redirect).toHaveBeenCalledWith(
+      '/ui/login?return_to=%2Fui%2Fmetrics%3Ffoo%3Dbar',
+    );
+
+    store.setSession(RENEWED_SESSION);
+    setLocation('/ui/capture?feed=9');
+    handler();
+    expect(redirect).toHaveBeenCalledTimes(2);
+    expect(redirect).toHaveBeenLastCalledWith(
+      '/ui/login?return_to=%2Fui%2Fcapture%3Ffeed%3D9',
+    );
+    expect(store.getSnapshot().status).toBe('anonymous');
+  });
+
+  it('does not reset the latch when the first 401 clears the session', () => {
+    const store = new SessionStore();
+    store.setSession(SESSION);
+    const redirect = vi.fn();
+    const handler = createUnauthorizedHandler(store, redirect);
+
+    handler();
+    handler();
+
+    expect(store.getSnapshot().status).toBe('anonymous');
+    expect(redirect).toHaveBeenCalledTimes(1);
+  });
+
   it('clears the query-cache cleanup listeners on 401 and keeps return_to site-relative', () => {
     const store = new SessionStore();
     store.setSession(SESSION);

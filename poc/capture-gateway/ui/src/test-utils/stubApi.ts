@@ -1,5 +1,10 @@
 import { vi } from 'vitest';
-import { appliedConfigFixture, captureSnapshotFixture, desiredConfigFixture } from './apiFixtures';
+import {
+  appliedConfigFixture,
+  captureSnapshotFixture,
+  desiredConfigFixture,
+  uiOverviewFixture,
+} from './apiFixtures';
 
 export function jsonResponse(status: number, body: unknown): Response {
   return new Response(JSON.stringify(body), {
@@ -72,6 +77,9 @@ function defaultShellResponse(method: string, path: string): Response | undefine
       desired_hash: SHELL_HASH,
       applied_hash: SHELL_HASH,
     });
+  }
+  if (path === '/v1/ui/overview') {
+    return jsonResponse(200, uiOverviewFixture());
   }
   if (path === '/v1/settings/summary') {
     return jsonResponse(200, {

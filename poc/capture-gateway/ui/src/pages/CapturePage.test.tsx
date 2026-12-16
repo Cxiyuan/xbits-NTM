@@ -67,14 +67,80 @@ describe('CapturePage', () => {
     expect(screen.getByText('外部原始 BPF')).toBeVisible();
     const recordingPlaceholder = screen
       .getAllByTestId('capability-unavailable')
-      .find((element) => element.textContent?.includes('recorder writer not built'));
+      .find((element) => element.textContent?.includes('录制写入器尚未实现'));
+    expect(recordingPlaceholder).toBeDefined();
     expect(recordingPlaceholder).toHaveTextContent('临时录制');
+    expect(recordingPlaceholder).not.toHaveTextContent('recorder writer not built');
     expect(screen.getAllByText('recorder writer not built').length).toBeGreaterThan(0);
 
     expect(screen.getByText('in_use')).toHaveAttribute('data-severity', 'critical');
     expect(
       screen.getAllByText('PENDING', { selector: '.state-badge' }).length,
     ).toBeGreaterThan(0);
+  });
+
+  it('renders applied revision_error and desired last_error, and shows 无 for null reasons', async () => {
+    const applied = appliedConfigFixture();
+    const desired = desiredConfigFixture();
+    stubApi({
+      ...okCaptureRoutes(),
+      '/v1/config/applied': jsonResponse(200, {
+        ...applied,
+        revision_error: {
+          code: 'apply_failed',
+          message: 'fanout rebind failed',
+          retryable: true,
+          occurred_at: '2026-12-15T00:00:00Z',
+        },
+      }),
+      '/v1/config/desired': jsonResponse(200, {
+        ...desired,
+        last_error: {
+          code: 'validation_failed',
+          message: 'desired revision rejected',
+          retryable: false,
+          occurred_at: '2026-12-15T00:00:01Z',
+        },
+      }),
+    });
+    renderApp('/capture');
+
+    await waitFor(() => {
+      expect(screen.getByTestId('capture-applied-revision-error')).toHaveTextContent(
+        'apply_failed: fanout rebind failed',
+      );
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId('capture-desired-last-error')).toHaveTextContent(
+        'validation_failed: desired revision rejected',
+      );
+    });
+  });
+
+  it('shows 无 for null applied revision_error and desired last_error', async () => {
+    const applied = appliedConfigFixture();
+    const desired = desiredConfigFixture();
+    stubApi({
+      ...okCaptureRoutes(),
+      '/v1/config/applied': jsonResponse(200, {
+        ...applied,
+        revision_error: null,
+      }),
+      '/v1/config/desired': jsonResponse(200, {
+        ...desired,
+        last_error: null,
+      }),
+    });
+    renderApp('/capture');
+
+    await waitFor(() => {
+      expect(screen.getByTestId('capture-applied-revision-error')).toHaveTextContent('无');
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId('capture-desired-last-error')).toHaveTextContent('无');
+    });
+    expect(screen.getByTestId('capture-applied-revision-error')).not.toHaveTextContent('未知');
+    expect(screen.getByTestId('capture-desired-last-error')).not.toHaveTextContent('未知');
   });
 
   it('renders null feed values as unknown, never as zero', async () => {

@@ -1,4 +1,5 @@
 import { Button, Message } from '@arco-design/web-react';
+import type { ReactNode } from 'react';
 import { createContext, useCallback, useContext, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { DataTable, type DataTableColumn } from '../components/DataTable';
@@ -38,14 +39,19 @@ function FanoutCell({ feed }: { readonly feed: FeedStatus }) {
 }
 
 function FailureCell({ feed }: { readonly feed: FeedStatus }) {
-  if (feed.failure === null || feed.failure === undefined) {
-    return <>无</>;
+  let content: ReactNode;
+  if (feed.failure !== null && feed.failure !== undefined) {
+    content = (
+      <>
+        {textOrUnknown(feed.failure.code)}: {textOrUnknown(feed.failure.message)}
+      </>
+    );
+  } else if (typeof feed.last_error === 'string' && feed.last_error.trim() !== '') {
+    content = feed.last_error;
+  } else {
+    content = '无';
   }
-  return (
-    <>
-      {textOrUnknown(feed.failure.code)}: {textOrUnknown(feed.failure.message)}
-    </>
-  );
+  return <span data-testid={`feed-failure-${feed.feed_id}`}>{content}</span>;
 }
 
 interface FeedActionContextValue {
