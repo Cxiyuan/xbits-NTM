@@ -872,7 +872,7 @@ func (t *Table) scopeMatchesLocked(cmdScope Scope) bool {
 	return true
 }
 
-func (t *Table) ensureNow(opts ProcessOptions) time.Time {
+func (t *Table) ensureNowLocked(opts ProcessOptions) time.Time {
 	if opts.Now.IsZero() {
 		return t.nowLocked()
 	}
@@ -993,15 +993,14 @@ func (t *Table) processBusinessFailureForCommandLocked(cmd *Command, outcome Out
 // time/TTL business checks -> scope/epoch security checks -> JCS canonical
 // idempotency/replay rules -> reason-code registry -> op/ledger/capacity.
 func (t *Table) ProcessCommand(raw []byte, opts ProcessOptions) Ack {
-	opts.Now = t.ensureNow(opts)
+	cmd, err := ParseCommand(raw)
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	opts.Now = t.ensureNowLocked(opts)
 	if opts.ClockSkew <= 0 {
 		opts.ClockSkew = t.clockSkew
 	}
-
-	cmd, err := ParseCommand(raw)
 	if err != nil {
-		t.mu.Lock()
-		defer t.mu.Unlock()
 		failureClass := "malformed_frame"
 		var schemaErr *SchemaError
 		if errors.As(err, &schemaErr) {
@@ -1010,9 +1009,6 @@ func (t *Table) ProcessCommand(raw []byte, opts ProcessOptions) Ack {
 		outcome := makeSecurityOutcome("SUP_MALFORMED_FRAME", failureClass)
 		return t.processSecurityFailureLocked(outcome, "", 0, 0, err.Error(), opts.Now)
 	}
-
-	t.mu.Lock()
-	defer t.mu.Unlock()
 
 	if t.ledgerUnavailable {
 		outcome := makeSecurityOutcome("SUP_LEDGER_UNAVAILABLE", "ledger_unavailable")

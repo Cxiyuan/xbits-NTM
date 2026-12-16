@@ -174,6 +174,58 @@ HEALTH_REASON_CODES = frozenset(
     }
 )
 
+# Boolean metadata flags accepted on flat value maps / nested ``flags`` maps.
+# Any non-boolean value (including the string "false") is fail-closed.
+BOOLEAN_FLAG_KEYS = frozenset(
+    {
+        "encrypted",
+        "truncated",
+        "malformed",
+        "capture_loss",
+        "analyzer_available",
+        "protocol_missing",
+        "auth_failed",
+        "auth_observed",
+    }
+)
+
+# Redis error_code is restricted to safe, known protocol prefixes/enums.  Full
+# error text (which may contain usernames/keys/passwords) is never emitted.
+REDIS_ERROR_CODE_WHITELIST = frozenset(
+    {
+        "ERR",
+        "ERR invalid password",
+        "WRONGPASS",
+        "NOAUTH",
+        "NOPERM",
+        "EXECABORT",
+        "BUSY",
+        "BUSYKEY",
+        "BUSYGROUP",
+        "LOADING",
+        "MISCONF",
+        "MASTERDOWN",
+        "READONLY",
+        "NOQUOTA",
+        "CROSSSLOT",
+        "TRYAGAIN",
+        "MOVED",
+        "ASK",
+        "CLUSTERDOWN",
+        "NOSCRIPT",
+        "NOTBUSY",
+        "UNKILLABLE",
+        "WRONGTYPE",
+        "OOM",
+        "NOGROUP",
+        "NOHELLO",
+        "NOPROTO",
+    }
+)
+REDIS_AUTH_FAILURE_ERROR_CODES = frozenset(
+    {"WRONGPASS", "NOAUTH", "ERR invalid password"}
+)
+
 
 @dataclass(frozen=True)
 class DbMapResult:
@@ -255,36 +307,197 @@ def _sha256_text(value: str) -> str:
     return hashlib.sha256(value.encode("utf-8")).hexdigest()
 
 
-def normalize_sql_template(sql: str) -> str:
+class _MalformedSQL(ValueError):
+    """Internal signal that SQL cannot be safely normalized (fail-closed)."""
+
+
+_DOLLAR_TAG_RE = re.compile(r"\$(?:[A-Za-z_][A-Za-z0-9_]*)?\$")
+_NUMERIC_RE = re.compile(
+    r"(?:0x[0-9A-Fa-f]+|(?:\d+\.\d*|\.\d+|\d+))(?:[eE][+-]?\d+)?(?![A-Za-z0-9_$])"
+)
+
+
+def _is_sql_ident_char(ch: str) -> bool:
+    return ch.isalnum() or ch in "_$"
+
+
+def _scan_quoted(sql: str, start: int, quote: str) -> int:
+    """Return index just past a closed quoted token, or raise fail-closed."""
+
+    i = start + 1
+    n = len(sql)
+    while i < n:
+        ch = sql[i]
+        if ch == "\\":
+            if i + 1 >= n:
+                raise _MalformedSQL("unterminated escape")
+            i += 2
+            continue
+        if ch == quote:
+            if i + 1 < n and sql[i + 1] == quote:
+                i += 2
+                continue
+            return i + 1
+        i += 1
+    raise _MalformedSQL("unterminated quoted token")
+
+
+def normalize_sql_template(sql: str) -> str | None:
     """Parameterize SQL literals and collapse whitespace deterministically.
 
-    Single/double-quoted values, PostgreSQL dollar-quoted strings, numeric
-    literals and comments are replaced/removed so PII and literal values never
-    reach ``sql_template`` or its digest.
+    Fail-closed parser: unclosed single/double/backtick quotes, unclosed or
+    nested block comments, PostgreSQL dollar-quotes, MySQL ``#`` comments and
+    otherwise incomplete SQL return ``None`` so no unverified fragment (or its
+    digest) can reach ``sql_template``/``sql_sha256``.  Complete ``--`` line
+    comments and single-level block comments are stripped as before.
     """
 
     if not isinstance(sql, str):
         raise ValueError("SQL text must be a string")
-    text = sql
-    text = re.sub(r"/\*.*?\*/", " ", text, flags=re.DOTALL)
-    text = re.sub(r"--[^\r\n]*", " ", text)
-    text = re.sub(
-        r"\$[A-Za-z_][A-Za-z0-9_]*\$.*?\$[A-Za-z_][A-Za-z0-9_]*\$",
-        "?",
-        text,
-        flags=re.DOTALL,
-    )
-    text = re.sub(r"\$\$.*?\$\$", "?", text, flags=re.DOTALL)
-    text = re.sub(r"(?i)(?<![A-Za-z0-9_])(?:e|n|b|x)?'(?:''|\\.|[^'])*'", "?", text)
-    text = re.sub(r'"(?:""|\\.|[^"])*"', "?", text)
-    text = re.sub(
-        r"(?<![A-Za-z0-9_$])(?:0x[0-9A-Fa-f]+|(?:\d+\.\d*|\.\d+|\d+))(?:[eE][+-]?\d+)?(?![A-Za-z0-9_$])",
-        "?",
-        text,
-    )
+    out: list[str] = []
+    i = 0
+    n = len(sql)
+    try:
+        while i < n:
+            ch = sql[i]
+            nxt = sql[i + 1] if i + 1 < n else ""
+            if (
+                ch in "eEnNbBxX"
+                and nxt == "'"
+                and (i == 0 or not _is_sql_ident_char(sql[i - 1]))
+            ):
+                out.append("?")
+                i = _scan_quoted(sql, i + 1, "'")
+                continue
+            if ch in ("'", '"', "`"):
+                out.append("?")
+                i = _scan_quoted(sql, i, ch)
+                continue
+            if ch == "$":
+                match = _DOLLAR_TAG_RE.match(sql, i)
+                if match:
+                    tag = match.group(0)
+                    end = sql.find(tag, match.end())
+                    if end == -1:
+                        raise _MalformedSQL("unterminated dollar quote")
+                    out.append("?")
+                    i = end + len(tag)
+                    continue
+                out.append(ch)
+                i += 1
+                continue
+            if ch == "-" and nxt == "-":
+                newline = sql.find("\n", i + 2)
+                out.append(" ")
+                i = n if newline == -1 else newline
+                continue
+            if ch == "#":
+                # MySQL hash comments are unsupported by the safe normalizer:
+                # fail-closed instead of risking raw comment text in a template.
+                raise _MalformedSQL("hash comment")
+            if ch == "/" and nxt == "*":
+                j = i + 2
+                closed = False
+                while j < n:
+                    if sql.startswith("/*", j):
+                        raise _MalformedSQL("nested block comment")
+                    if sql.startswith("*/", j):
+                        out.append(" ")
+                        i = j + 2
+                        closed = True
+                        break
+                    j += 1
+                if not closed:
+                    raise _MalformedSQL("unterminated block comment")
+                continue
+            if (ch.isdigit() or (ch == "." and nxt.isdigit())) and (
+                i == 0 or not _is_sql_ident_char(sql[i - 1])
+            ):
+                match = _NUMERIC_RE.match(sql, i)
+                if match:
+                    out.append("?")
+                    i = match.end()
+                    continue
+            out.append(ch)
+            i += 1
+    except _MalformedSQL:
+        return None
+    text = "".join(out)
     text = re.sub(r"\s+", " ", text).strip()
     text = re.sub(r";\s*$", "", text)
+    if not text:
+        return None
     return text
+
+
+def normalize_redis_error_code(value: Any) -> str | None:
+    """Map raw Redis error text to a safe whitelisted code; return None otherwise."""
+
+    if not isinstance(value, str):
+        return None
+    text = value.strip()
+    if not text:
+        return None
+    lowered = text.lower()
+    if lowered.startswith("err invalid password"):
+        return "ERR invalid password"
+    token = re.split(r"[\s:]", text, maxsplit=1)[0].upper()
+    if token in REDIS_ERROR_CODE_WHITELIST:
+        return token
+    return None
+
+
+_REDACTED_KEY_RE = re.compile(
+    r"(?:[A-Za-z0-9_.:/@-]{0,24}(?:\*{2,}|\u2026+)[A-Za-z0-9_.:/@-]{0,8})"
+)
+
+
+def is_redacted_key(value: Any) -> bool:
+    """Accept only explicitly masked/placeholder redacted key forms."""
+
+    if not isinstance(value, str):
+        return False
+    candidate = value.strip()
+    if not candidate or len(candidate) > 128:
+        return False
+    if candidate.lower() in {"redacted", "[redacted]", "<redacted>"}:
+        return True
+    if candidate in {"***", "\u2026"}:
+        return True
+    return _REDACTED_KEY_RE.fullmatch(candidate) is not None
+
+
+def prepare_flag_inputs(
+    values: Mapping[str, Any] | None,
+) -> tuple[dict[str, Any], bool]:
+    """Copy values, merge a nested ``flags`` map, and flag non-boolean flags."""
+
+    if values is None:
+        return {}, False
+    if not isinstance(values, Mapping):
+        raise ValueError("DB values must be an object")
+    data = dict(values)
+    invalid = False
+    if "flags" in data:
+        flags = data.pop("flags")
+        if not isinstance(flags, Mapping):
+            invalid = True
+        else:
+            for key, flag_value in flags.items():
+                if key not in BOOLEAN_FLAG_KEYS:
+                    continue
+                if not isinstance(flag_value, bool):
+                    invalid = True
+                    continue
+                if key in data:
+                    if not isinstance(data[key], bool) or data[key] != flag_value:
+                        invalid = True
+                else:
+                    data[key] = flag_value
+    for key in BOOLEAN_FLAG_KEYS:
+        if key in data and not isinstance(data[key], bool):
+            invalid = True
+    return data, invalid
 
 
 def extract_values(
@@ -364,6 +577,17 @@ def validate_value(
 ) -> dict[str, Any]:
     spec = DB_FIELD_SPECS[name]
     kind = spec["python_kind"]
+    if name == "redis.error_code":
+        canonical_code = normalize_redis_error_code(value)
+        if canonical_code is None:
+            health_reasons.append("R_FIELD_ENUM_UNKNOWN")
+            return missing_state("not_observed", "R_FIELD_ENUM_UNKNOWN")
+        return present_state(canonical_code)
+    if name == "redis.key_redacted":
+        if not is_redacted_key(value):
+            health_reasons.append("R_MALFORMED_RECORD")
+            return missing_state("not_observed", "R_MALFORMED_RECORD")
+        return present_state(_truncate_field(name, value.strip()))
     if kind == "boolean":
         if not isinstance(value, bool):
             health_reasons.append(reason_if_invalid)
@@ -431,6 +655,17 @@ def _result(
     )
 
 
+def malformed_result(protocol: str, *, visibility: str = "malformed") -> DbMapResult:
+    return _result(
+        protocol,
+        fields=all_missing(
+            protocol, state="not_observed", reason_code="R_MALFORMED_RECORD"
+        ),
+        health_reasons=["R_MALFORMED_RECORD"],
+        visibility=visibility,
+    )
+
+
 def blind_result(protocol: str, *, reason: str = "R_ANALYZER_UNAVAILABLE") -> DbMapResult:
     """Return the contract blind state, never a fabricated or clean record."""
 
@@ -451,6 +686,11 @@ def resolve_visibility(
 ) -> str:
     if visibility not in VISIBILITY_STATES:
         raise ValueError(f"unsupported DB visibility {visibility!r}")
+    for key in BOOLEAN_FLAG_KEYS:
+        if key in values and not isinstance(values[key], bool):
+            return "malformed"
+    if not isinstance(analyzer_available, bool):
+        return "malformed"
     if analyzer_available is False or values.get("analyzer_available") is False:
         return "analyzer_unavailable"
     if values.get("malformed") is True:
@@ -462,6 +702,139 @@ def resolve_visibility(
     if visibility == "clear" and values.get("capture_loss") is True:
         return "capture_loss"
     return visibility
+
+
+def _present_field_value(fields: Mapping[str, Mapping[str, Any]], name: str) -> Any:
+    state = fields.get(name)
+    if state is not None and state.get("state") == "present":
+        return state.get("value")
+    return None
+
+
+def _sql_auth_failure_evidence(
+    protocol: str, fields: Mapping[str, Mapping[str, Any]]
+) -> bool:
+    sqlstate = _present_field_value(fields, f"{protocol}.sqlstate")
+    if isinstance(sqlstate, str) and sqlstate.startswith("28"):
+        return True
+    if protocol == "mysql":
+        errno = _present_field_value(fields, "mysql.errno")
+        if isinstance(errno, int) and not isinstance(errno, bool) and errno == 1045:
+            return True
+    return False
+
+
+def _sql_error_evidence(
+    protocol: str, fields: Mapping[str, Mapping[str, Any]]
+) -> bool:
+    sqlstate = _present_field_value(fields, f"{protocol}.sqlstate")
+    if isinstance(sqlstate, str) and sqlstate != "00000":
+        return True
+    if protocol == "mysql":
+        errno = _present_field_value(fields, "mysql.errno")
+        if isinstance(errno, int) and not isinstance(errno, bool) and errno != 0:
+            return True
+    return False
+
+
+def _ensure_sql_auth_success_false(
+    protocol: str, fields: dict[str, dict[str, Any]]
+) -> None:
+    """Derive auth_success=false only when the protocol has that field."""
+
+    auth_name = f"{protocol}.auth_success"
+    if auth_name not in DB_PROTOCOL_FIELDS[protocol]:
+        return
+    state = fields.get(auth_name)
+    if state is None:
+        fields[auth_name] = present_state(False)
+        return
+    if state.get("state") == "present":
+        return
+    if state.get("reason_code") in {
+        "R_FIELD_STRUCTURALLY_ABSENT",
+        "R_ANALYZER_RECORD_MISSING",
+    }:
+        fields[auth_name] = present_state(False)
+
+
+def _resolve_sql_outcome(
+    protocol: str,
+    fields: dict[str, dict[str, Any]],
+    values: Mapping[str, Any],
+    health: list[str],
+) -> None:
+    outcome_name = f"{protocol}.connection_outcome"
+    auth_name = f"{protocol}.auth_success"
+    auth_state = fields.get(auth_name)
+    auth_present = auth_state is not None and auth_state.get("state") == "present"
+    auth_value = auth_state.get("value") if auth_present else None
+    auth_malformed = auth_state is not None and not auth_present
+
+    sql_auth_failure = _sql_auth_failure_evidence(protocol, fields)
+    has_error = _sql_error_evidence(protocol, fields)
+    auth_failed_flag = values.get("auth_failed") is True
+
+    conflict = False
+    if auth_present and auth_value is True and (sql_auth_failure or auth_failed_flag):
+        fields[auth_name] = missing_state("not_observed", "R_MALFORMED_RECORD")
+        health.append("R_MALFORMED_RECORD")
+        auth_present = False
+        auth_value = None
+        auth_malformed = True
+        conflict = True
+
+    auth_failure_signal = (
+        (auth_present and auth_value is False)
+        or sql_auth_failure
+        or auth_failed_flag
+    )
+
+    outcome_supplied = outcome_name in fields
+    outcome_state = fields.get(outcome_name)
+    outcome_present = outcome_state is not None and outcome_state.get("state") == "present"
+    explicit = outcome_state.get("value") if outcome_present else None
+
+    def mark_conflict() -> None:
+        if "R_MALFORMED_RECORD" not in health:
+            health.append("R_MALFORMED_RECORD")
+        fields[outcome_name] = missing_state("not_observed", "R_MALFORMED_RECORD")
+
+    # Explicitly supplied but invalid enum/type outcome already carries its
+    # active reason code; keep it fail-closed without re-deriving.
+    if outcome_supplied and not outcome_present:
+        return
+
+    if not outcome_supplied:
+        if conflict or auth_malformed:
+            mark_conflict()
+            return
+        if auth_failure_signal:
+            fields[outcome_name] = present_state("auth_failed")
+            _ensure_sql_auth_success_false(protocol, fields)
+        elif has_error:
+            fields[outcome_name] = present_state("error")
+        else:
+            fields[outcome_name] = present_state("ok")
+        return
+
+    if explicit == "ok":
+        if conflict or auth_malformed or auth_failure_signal or has_error:
+            mark_conflict()
+    elif explicit == "auth_failed":
+        if conflict or auth_malformed or (auth_present and auth_value is True):
+            mark_conflict()
+        else:
+            _ensure_sql_auth_success_false(protocol, fields)
+    elif explicit == "error":
+        if conflict or auth_malformed:
+            mark_conflict()
+        elif auth_failure_signal:
+            fields[outcome_name] = present_state("auth_failed")
+            _ensure_sql_auth_success_false(protocol, fields)
+    elif explicit == "incomplete":
+        if conflict or auth_malformed or auth_failure_signal:
+            mark_conflict()
 
 
 def map_sql_protocol(
@@ -476,8 +849,14 @@ def map_sql_protocol(
 
     if protocol not in {"postgresql", "mysql"}:
         raise ValueError(f"unsupported SQL protocol {protocol!r}")
-    values = dict(values or {})
-    resolved = resolve_visibility(values, visibility, analyzer_available)
+    data, invalid_flags = prepare_flag_inputs(values)
+    if visibility not in VISIBILITY_STATES:
+        raise ValueError(f"unsupported DB visibility {visibility!r}")
+    if not isinstance(analyzer_available, bool) or not isinstance(protocol_missing, bool):
+        invalid_flags = True
+    if invalid_flags:
+        return malformed_result(protocol)
+    resolved = resolve_visibility(data, visibility, analyzer_available)
     if protocol_missing:
         return _result(
             protocol,
@@ -497,7 +876,7 @@ def map_sql_protocol(
             visibility=resolved,
         )
 
-    canonical, raw, refused, dropped = extract_values(protocol, values)
+    canonical, raw, refused, dropped = extract_values(protocol, data)
     health: list[str] = []
 
     if resolved == "encrypted":
@@ -537,23 +916,39 @@ def map_sql_protocol(
             )
 
     # SQL original-text boundary: only normalized template and digest survive.
+    # Truncated observations never derive a template/digest from a partial SQL
+    # fragment; unclosed/commented SQL fails closed before any output.
     sql_template_name = f"{protocol}.sql_template"
     sql_sha_name = f"{protocol}.sql_sha256"
     sql_template_value: str | None = None
-    if "sql" in raw and isinstance(raw["sql"], str) and raw["sql"].strip():
-        sql_template_value = normalize_sql_template(raw["sql"])
-    elif sql_template_name in fields and fields[sql_template_name]["state"] == "present":
-        sql_template_value = normalize_sql_template(str(fields[sql_template_name]["value"]))
-    if sql_template_value:
-        fields[sql_template_name] = present_state(sql_template_value)
-        fields[sql_sha_name] = present_state(_sha256_text(sql_template_value))
-    elif sql_sha_name in canonical and sql_sha_name not in fields:
-        fields[sql_sha_name] = validate_value(
-            sql_sha_name,
-            canonical[sql_sha_name],
-            reason_if_invalid="R_MALFORMED_RECORD",
-            health_reasons=health,
-        )
+    sql_failed = False
+    if not truncated:
+        if "sql" in raw:
+            raw_sql = raw["sql"]
+            if isinstance(raw_sql, str) and raw_sql.strip():
+                sql_template_value = normalize_sql_template(raw_sql)
+                sql_failed = sql_template_value is None
+            elif raw_sql is not None and not isinstance(raw_sql, str):
+                sql_failed = True
+        elif sql_template_name in fields and fields[sql_template_name]["state"] == "present":
+            sql_template_value = normalize_sql_template(
+                str(fields[sql_template_name]["value"])
+            )
+            sql_failed = sql_template_value is None
+        if sql_failed:
+            health.append("R_MALFORMED_RECORD")
+            fields[sql_template_name] = missing_state("not_observed", "R_MALFORMED_RECORD")
+            fields[sql_sha_name] = missing_state("not_observed", "R_MALFORMED_RECORD")
+        elif sql_template_value:
+            fields[sql_template_name] = present_state(sql_template_value)
+            fields[sql_sha_name] = present_state(_sha256_text(sql_template_value))
+        elif sql_sha_name in canonical and sql_sha_name not in fields:
+            fields[sql_sha_name] = validate_value(
+                sql_sha_name,
+                canonical[sql_sha_name],
+                reason_if_invalid="R_MALFORMED_RECORD",
+                health_reasons=health,
+            )
 
     if protocol == "mysql" and "mysql.capability_flags" in fields:
         state = fields["mysql.capability_flags"]
@@ -568,35 +963,18 @@ def map_sql_protocol(
         if isinstance(raw_error, str) and raw_error != "":
             fields[error_sha_name] = present_state(_sha256_text(raw_error))
 
-    # connection_outcome derivation/validation.
+    # connection_outcome derivation/contradiction validation.
     outcome_name = f"{protocol}.connection_outcome"
-    if outcome_name not in fields:
-        auth_state = fields.get(f"{protocol}.auth_success")
-        auth_success = (
-            auth_state["value"]
-            if auth_state is not None and auth_state["state"] == "present"
-            else None
-        )
-        has_error = False
-        for name in DB_PROTOCOL_FIELDS[protocol]:
-            state = fields.get(name)
-            if state is None or state["state"] != "present":
-                continue
-            if name.endswith(("sqlstate", ".errno")):
-                if name.endswith("sqlstate") and state["value"] == "00000":
-                    continue
-                has_error = True
-        if auth_success is False or values.get("auth_failed") is True:
-            outcome = "auth_failed"
-        elif has_error:
-            outcome = "error"
-        else:
-            outcome = "ok"
-        fields[outcome_name] = present_state(outcome)
+    _resolve_sql_outcome(protocol, fields, data, health)
 
     if truncated:
         health.append(trunc_reason)
         fields[outcome_name] = present_state("incomplete")
+        withheld = {sql_template_name, sql_sha_name}
+        if error_sha_name in DB_FIELD_SPECS:
+            withheld.add(error_sha_name)
+        for name in withheld:
+            fields[name] = missing_state("not_observed", trunc_reason)
         for name in DB_PROTOCOL_FIELDS[protocol]:
             if name == outcome_name:
                 continue
@@ -637,6 +1015,13 @@ def map_values(
     if protocol not in DB_PROTOCOL_SPECS:
         raise ValueError(f"unsupported database protocol {protocol!r}")
     if protocol in BLIND_PROTOCOLS:
+        data, invalid_flags = prepare_flag_inputs(values)
+        if visibility not in VISIBILITY_STATES:
+            raise ValueError(f"unsupported DB visibility {visibility!r}")
+        if not isinstance(analyzer_available, bool) or not isinstance(protocol_missing, bool):
+            invalid_flags = True
+        if invalid_flags:
+            return malformed_result(protocol)
         return blind_result(protocol)
     if protocol == "postgresql":
         from .postgres import map_values as map_postgresql
@@ -664,7 +1049,7 @@ def map_values(
 
 
 def map_observation(observation: Mapping[str, Any]) -> DbMapResult:
-    """Map a structured probe-layer observation object."""
+    """Map a structured probe-layer observation object with strict flags."""
 
     if not isinstance(observation, Mapping):
         raise ValueError("DB observation must be an object")
@@ -674,17 +1059,57 @@ def map_observation(observation: Mapping[str, Any]) -> DbMapResult:
     visibility = observation.get("visibility", "clear")
     if not isinstance(visibility, str) or visibility not in VISIBILITY_STATES:
         raise ValueError(f"unsupported DB visibility {visibility!r}")
-    values = observation.get("fields", {})
-    if values is None:
-        values = {}
-    if not isinstance(values, Mapping):
+    fields = observation.get("fields", {})
+    if fields is None:
+        fields = {}
+    if not isinstance(fields, Mapping):
         raise ValueError("DB observation fields must be an object")
+    values = dict(fields)
+    invalid_flags = False
+
+    flag_maps: list[Mapping[str, Any]] = []
+    if "flags" in observation:
+        nested = observation["flags"]
+        if not isinstance(nested, Mapping):
+            invalid_flags = True
+        else:
+            flag_maps.append(nested)
+    flag_maps.append(
+        {key: observation[key] for key in BOOLEAN_FLAG_KEYS if key in observation}
+    )
+    merged_flags: dict[str, Any] = {}
+    for flag_map in flag_maps:
+        for key, flag_value in flag_map.items():
+            if key not in BOOLEAN_FLAG_KEYS:
+                continue
+            if not isinstance(flag_value, bool):
+                invalid_flags = True
+                continue
+            if key in merged_flags and merged_flags[key] != flag_value:
+                invalid_flags = True
+            merged_flags[key] = flag_value
+    for key, flag_value in merged_flags.items():
+        if key in values:
+            if not isinstance(values[key], bool) or values[key] != flag_value:
+                invalid_flags = True
+        else:
+            values[key] = flag_value
+
+    analyzer_available = values.get("analyzer_available", True)
+    protocol_missing = values.get("protocol_missing", False)
+    if not isinstance(analyzer_available, bool) or not isinstance(protocol_missing, bool):
+        invalid_flags = True
+    prepared, nested_invalid = prepare_flag_inputs(values)
+    if nested_invalid:
+        invalid_flags = True
+    if invalid_flags:
+        return malformed_result(protocol)
     return map_values(
         protocol,
-        values,
+        prepared,
         visibility=visibility,
-        analyzer_available=bool(observation.get("analyzer_available", True)),
-        protocol_missing=bool(observation.get("protocol_missing", False)),
+        analyzer_available=analyzer_available,
+        protocol_missing=protocol_missing,
     )
 
 

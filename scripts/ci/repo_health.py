@@ -1519,14 +1519,36 @@ def _check_settings_contract(openapi: dict[str, Any]) -> None:
         "settings validation details.category",
     )
 
-    pending_text = (ROOT / "poc" / "capture-gateway" / "deploy" / "known-deviations.txt").read_text(encoding="utf-8")
-    pending_block = pending_text.split("<!-- pending-contract-operations", 1)[1].split("-->", 1)[0]
-    pending = {
-        re.sub(r"\{[^}]+\}", "{}", line.strip())
-        for line in pending_block.splitlines()
-        if line.strip().startswith(("GET ", "POST ", "PUT ", "DELETE ", "PATCH "))
-    }
-    expected_pending = {
+def _check_pending_contract_operations(pending_text: str, api_source: str) -> None:
+    """Fail closed unless settings exemptions are empty and routes match 1:1."""
+
+    marker = "<!-- pending-contract-operations"
+    if marker not in pending_text:
+        raise AssertionError("known-deviations.txt is missing pending-contract-operations")
+    remainder = pending_text.split(marker, 1)[1]
+    if "-->" not in remainder:
+        raise AssertionError("pending-contract-operations block is not terminated")
+    pending_block = remainder.split("-->", 1)[0]
+    non_empty = [line.strip() for line in pending_block.splitlines() if line.strip()]
+    if non_empty:
+        raise AssertionError(
+            "pending-contract-operations must be empty once /v1/settings is implemented"
+        )
+
+    implemented: set[str] = set()
+    route_pattern = re.compile(
+        r'HandleFunc\("((?:GET|POST|PUT|DELETE|PATCH))\s+(/v1/settings(?:/[^"]*)?)"'
+    )
+    for raw_line in api_source.splitlines():
+        line = raw_line.split("//", 1)[0]
+        match = route_pattern.search(line)
+        if match is None:
+            continue
+        method, path = match.group(1), match.group(2)
+        normalized_path = re.sub(r"\{[^}]+\}", "{}", path)
+        implemented.add(f"{method} {normalized_path}")
+
+    expected = {
         "GET /v1/settings",
         "GET /v1/settings/summary",
         "PUT /v1/settings/platform",
@@ -1534,9 +1556,11 @@ def _check_settings_contract(openapi: dict[str, Any]) -> None:
         "PUT /v1/settings/probe-config/{}",
         "GET /v1/settings/operations/{}",
     }
-    if pending != expected_pending:
+    if implemented != expected:
+        missing = sorted(expected - implemented)
+        extra = sorted(implemented - expected)
         raise AssertionError(
-            "pending-contract-operations must contain exactly the six v0.4 settings exemptions"
+            f"/v1/settings route set drifted: missing={missing}, extra={extra}"
         )
 
 
@@ -1556,6 +1580,10 @@ def check_capture_contract() -> str:
     if openapi.get("info", {}).get("version") != "0.4.0":
         raise AssertionError("capture gateway OpenAPI must be 0.4.0")
     _check_settings_contract(openapi)
+    _check_pending_contract_operations(
+        (gateway_root / "deploy" / "known-deviations.txt").read_text(encoding="utf-8"),
+        (gateway_root / "internal" / "api" / "server.go").read_text(encoding="utf-8"),
+    )
     paths = openapi.get("paths", {})
     for required_path in (
         "/v1/capture",

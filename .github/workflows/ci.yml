@@ -104,6 +104,20 @@ jobs:
     timeout-minutes: 15
     permissions:
       contents: read
+    services:
+      mysql:
+        image: mysql:8.4.13
+        env:
+          MYSQL_ALLOW_EMPTY_PASSWORD: "yes"
+          MYSQL_DATABASE: xbits_settings_test
+          MYSQL_ROOT_HOST: "%"
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="mysqladmin ping -h 127.0.0.1 -uroot --silent"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=20
     env:
       CGO_ENABLED: "0"
       GOOS: linux
@@ -136,6 +150,9 @@ jobs:
 
       - name: Run capture gateway tests
         working-directory: poc/capture-gateway
+        env:
+          XBITS_TEST_MYSQL_DSN: root@tcp(127.0.0.1:3306)/xbits_settings_test
+          XBITS_REQUIRE_MYSQL_TESTS: "1"
         run: go test -count=1 ./...
 
       - name: Run capture gateway vet

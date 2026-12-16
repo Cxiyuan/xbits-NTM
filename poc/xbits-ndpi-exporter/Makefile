@@ -9,7 +9,7 @@ LDLIBS ?= -lndpi -lpcap -lm -ldl
 
 TARGET := xbits-ndpi-exporter
 
-$(TARGET): xbits_ndpi_exporter.c xbits_flow_lifecycle.h
+$(TARGET): xbits_ndpi_exporter.c xbits_flow_lifecycle.h xbits_sha256.h xbits_normalization.h
 	$(CC) $(CFLAGS) -o $@ $< $(LDFLAGS) $(LDLIBS)
 
 .PHONY: clean

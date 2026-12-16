@@ -209,5 +209,73 @@ class PublicRulesPolicyRepoTests(unittest.TestCase):
                 self.assertFalse(self.rh._is_tracked_rules_payload_path(path))
 
 
+class CaptureSettingsContractRepoTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.rh = load_repo_health()
+        self.pending_text = (
+            ROOT / "poc" / "capture-gateway" / "deploy" / "known-deviations.txt"
+        ).read_text(encoding="utf-8")
+        self.api_source = (
+            ROOT / "poc" / "capture-gateway" / "internal" / "api" / "server.go"
+        ).read_text(encoding="utf-8")
+
+    def test_actual_repository_settings_gate_has_no_exemptions(self) -> None:
+        self.rh._check_pending_contract_operations(
+            self.pending_text, self.api_source
+        )
+
+    def test_non_empty_pending_block_is_rejected(self) -> None:
+        for content in (
+            "GET /v1/settings",
+            "# temporary exemption",
+            "stale pending operation",
+        ):
+            with self.subTest(content=content):
+                mutated = self.pending_text.replace(
+                    "<!-- pending-contract-operations\n",
+                    f"<!-- pending-contract-operations\n{content}\n",
+                    1,
+                )
+                with self.assertRaisesRegex(AssertionError, "must be empty"):
+                    self.rh._check_pending_contract_operations(mutated, self.api_source)
+
+    def test_missing_or_unterminated_pending_block_is_rejected(self) -> None:
+        missing = self.pending_text.replace("<!-- pending-contract-operations", "<!-- removed", 1)
+        with self.assertRaisesRegex(AssertionError, "missing pending-contract-operations"):
+            self.rh._check_pending_contract_operations(missing, self.api_source)
+
+        unterminated = self.pending_text.replace("<!-- pending-contract-operations\n-->", "<!-- pending-contract-operations", 1)
+        with self.assertRaisesRegex(AssertionError, "not terminated"):
+            self.rh._check_pending_contract_operations(unterminated, self.api_source)
+
+    def test_missing_settings_route_is_rejected(self) -> None:
+        mutated = self.api_source.replace(
+            's.mux.HandleFunc("PUT /v1/settings/platform", s.putPlatformSettings)',
+            "",
+            1,
+        )
+        self.assertNotEqual(mutated, self.api_source)
+        with self.assertRaisesRegex(AssertionError, "missing=.*PUT /v1/settings/platform"):
+            self.rh._check_pending_contract_operations(self.pending_text, mutated)
+
+    def test_extra_or_commented_settings_route_is_rejected(self) -> None:
+        extra = self.api_source.replace(
+            's.mux.HandleFunc("GET /v1/settings", s.settingsSnapshot)',
+            's.mux.HandleFunc("GET /v1/settings", s.settingsSnapshot)\n\t'
+            's.mux.HandleFunc("DELETE /v1/settings/platform", s.putPlatformSettings)',
+            1,
+        )
+        with self.assertRaisesRegex(AssertionError, "extra=.*DELETE /v1/settings/platform"):
+            self.rh._check_pending_contract_operations(self.pending_text, extra)
+
+        commented = self.api_source.replace(
+            's.mux.HandleFunc("GET /v1/settings/summary", s.settingsSummary)',
+            '// s.mux.HandleFunc("GET /v1/settings/summary", s.settingsSummary)',
+            1,
+        )
+        with self.assertRaisesRegex(AssertionError, "missing=.*GET /v1/settings/summary"):
+            self.rh._check_pending_contract_operations(self.pending_text, commented)
+
+
 if __name__ == "__main__":
     unittest.main()
