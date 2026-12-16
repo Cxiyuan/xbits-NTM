@@ -1,7 +1,7 @@
 import { Button, Drawer, Message } from '@arco-design/web-react';
 import { createContext, useCallback, useContext, useMemo, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
-import { ApiError, networkApiError } from '../api/errors';
+import { ApiError, isFilterValidationDetails, networkApiError } from '../api/errors';
 import {
   fetchFilterDetail,
   filterDetailQueryKey,
@@ -432,7 +432,7 @@ export function FiltersPage() {
       try {
         const loaded = await queryClient.fetchQuery<FilterDetail>({
           queryKey: filterDetailQueryKey(filterId),
-          queryFn: ({ signal }) => fetchFilterDetail(filterId, signal),
+          queryFn: () => fetchFilterDetail(filterId),
           staleTime: 0,
         });
         if (requestSeqRef.current !== requestSeq) {
@@ -526,7 +526,7 @@ export function FiltersPage() {
       try {
         return await queryClient.fetchQuery<FilterDetail>({
           queryKey: filterDetailQueryKey(filterId),
-          queryFn: ({ signal }) => fetchFilterDetail(filterId, signal),
+          queryFn: () => fetchFilterDetail(filterId),
           staleTime: 0,
         });
       } catch {
@@ -545,7 +545,7 @@ export function FiltersPage() {
       if (info.kind === 'validation') {
         const details = info.details;
         if (
-          details !== undefined &&
+          isFilterValidationDetails(details) &&
           editorRef.current?.focusField(details.rule_index, details.field) === true
         ) {
           return;

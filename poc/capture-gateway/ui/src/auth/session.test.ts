@@ -6,11 +6,16 @@ import {
   renewSession,
   sessionStore,
 } from './session';
-import { SessionStore } from './sessionStore';
+import { SessionStore, type UiSessionPayload } from './sessionStore';
 
-const SESSION = {
+const SESSION: UiSessionPayload = {
   csrf_token: 'csrf-token-value',
-  principal: { id: 'operator-1', display_name: 'Operator One', role: 'operator' },
+  principal: {
+    id: 'operator-1',
+    display_name: 'Operator One',
+    role: 'operator',
+    permissions: ['settings:read'],
+  },
   idle_expires_at: '2026-12-13T18:30:00Z',
   absolute_expires_at: '2026-12-13T22:00:00Z',
 };
@@ -54,6 +59,27 @@ describe('createUnauthorizedHandler', () => {
     expect(redirect).toHaveBeenCalledWith(
       '/ui/login?return_to=%2Fui%2Fcapture%3Ffeed%3D7',
     );
+  });
+
+  it('handles concurrent 401s with a single clear and redirect', () => {
+    setLocation('/ui/metrics?foo=bar');
+    const store = new SessionStore();
+    store.setSession(SESSION);
+    const redirect = vi.fn();
+    const cleanup = vi.fn();
+    const unregister = registerUnauthorizedListener(cleanup);
+    const handler = createUnauthorizedHandler(store, redirect);
+
+    handler();
+    handler();
+
+    expect(store.getSnapshot().status).toBe('anonymous');
+    expect(cleanup).toHaveBeenCalledTimes(1);
+    expect(redirect).toHaveBeenCalledTimes(1);
+    expect(redirect).toHaveBeenCalledWith(
+      '/ui/login?return_to=%2Fui%2Fmetrics%3Ffoo%3Dbar',
+    );
+    unregister();
   });
 
   it('sanitises the current location before redirecting', () => {

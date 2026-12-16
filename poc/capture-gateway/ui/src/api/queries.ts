@@ -7,6 +7,7 @@ import {
   filterDetailPath,
   logsPath,
   recordingDetailPath,
+  settingsOperationPath,
   type AppliedConfig,
   type Capabilities,
   type CaptureSnapshot,
@@ -19,6 +20,9 @@ import {
   type Metrics,
   type RecordingList,
   type RecordingStatus,
+  type SettingsApplyOperation,
+  type SettingsSnapshot,
+  type SettingsSummary,
 } from './types';
 import { usePollingQuery, type PollingQueryResult } from './usePollingQuery';
 import { apiClient } from '../auth/session';
@@ -213,7 +217,7 @@ export function useDiagnosticLogs(params: DiagnosticLogsParams): DiagnosticLogsR
   const options = pollingQueryOptions(POLL_INTERVAL_MS.logs);
   const query = useQuery<LogPage, ApiError>({
     queryKey: ['logs', params.severity, params.component, params.limit],
-    queryFn: ({ signal }) => {
+    queryFn: () => {
       const current =
         cursorRef.current.signature === signature ? cursorRef.current.cursor : undefined;
       return apiClient.request<LogPage>(
@@ -223,7 +227,6 @@ export function useDiagnosticLogs(params: DiagnosticLogsParams): DiagnosticLogsR
           ...(params.component.trim() === '' ? {} : { component: params.component }),
           limit: params.limit,
         }),
-        { signal },
       );
     },
     meta: { polling: true },
@@ -278,5 +281,62 @@ export function useDiagnosticLogs(params: DiagnosticLogsParams): DiagnosticLogsR
     lastSuccessAt:
       query.dataUpdatedAt > 0 ? new Date(query.dataUpdatedAt).toISOString() : null,
     refetch: () => query.refetch().then(() => undefined),
+  };
+}
+
+/** Authoritative settings snapshot fetcher shared by polling and manual refresh. */
+export function fetchSettings(signal?: AbortSignal): Promise<SettingsSnapshot> {
+  return apiClient.request<SettingsSnapshot>(API_PATHS.settings, {
+    ...(signal === undefined ? {} : { signal }),
+  });
+}
+
+export function fetchSettingsOperation(
+  operationId: string,
+  signal?: AbortSignal,
+): Promise<SettingsApplyOperation> {
+  return apiClient.request<SettingsApplyOperation>(
+    settingsOperationPath(operationId),
+    { ...(signal === undefined ? {} : { signal }) },
+  );
+}
+
+export function fetchSettingsSummary(signal?: AbortSignal): Promise<SettingsSummary> {
+  return apiClient.request<SettingsSummary>(API_PATHS.settingsSummary, {
+    ...(signal === undefined ? {} : { signal }),
+  });
+}
+
+/** Full settings snapshot poll: 30 s cadence with the shared retry/STALE rules. */
+export function useSettings(): PollingQueryResult<SettingsSnapshot> {
+  return usePollingQuery<SettingsSnapshot>(
+    ['settings'],
+    API_PATHS.settings,
+    POLL_INTERVAL_MS.settings,
+  );
+}
+
+export interface SettingsSummaryResult {
+  readonly data: SettingsSummary | undefined;
+  readonly isError: boolean;
+}
+
+/**
+ * Silent top-bar summary poll. It intentionally does NOT set
+ * `meta.polling`, never feeds the global STALE bar, and swallows errors so a
+ * missing/failing settings summary cannot add shell noise.
+ */
+export function useSettingsSummary(enabled = true): SettingsSummaryResult {
+  const query = useQuery<SettingsSummary, ApiError>({
+    queryKey: ['settings', 'summary'],
+    queryFn: () => fetchSettingsSummary(),
+    enabled,
+    refetchInterval: POLL_INTERVAL_MS.settingsSummary,
+    refetchIntervalInBackground: false,
+    retry: false,
+  });
+  return {
+    data: query.isError ? undefined : query.data,
+    isError: query.isError,
   };
 }

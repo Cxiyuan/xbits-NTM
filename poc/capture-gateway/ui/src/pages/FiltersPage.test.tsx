@@ -88,7 +88,7 @@ describe('FiltersPage', () => {
     expect(filterCalls.length).toBeGreaterThan(0);
     for (const [input, init] of calls) {
       expect(String(input)).toMatch(
-        /^\/v1\/(filters|capture|config\/(applied|desired))$/,
+        /^\/v1\/(filters|capture|config\/(applied|desired)|settings\/summary)$/,
       );
       expect(init?.method).toBe('GET');
     }

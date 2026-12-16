@@ -1,7 +1,10 @@
+import type { PrincipalRole, SettingsPermission } from '../api/types';
+
 export interface Principal {
   readonly id: string;
   readonly display_name: string;
-  readonly role: string;
+  readonly role: PrincipalRole;
+  readonly permissions: readonly SettingsPermission[];
 }
 
 /** Shape of `POST /v1/ui/session` and `POST /v1/ui/session/renew` (UiSession). */
