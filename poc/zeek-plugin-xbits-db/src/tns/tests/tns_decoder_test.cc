@@ -118,6 +118,13 @@ Bytes SnsBody(bool encryption_offer) {
     return body;
 }
 
+Bytes SnsKeyExchangeBody() {
+    Bytes body(281, 0x5a);
+    body[0] = 0; body[1] = 0; body[2] = 0; body[3] = 0;
+    body[4] = 0x00; body[5] = 0x01; // real 21c NNE key-exchange services=1 shape
+    return body;
+}
+
 Bytes ConnectPacket(const std::string& descriptor) {
     Bytes payload(66, 0);
     auto put16 = [&](std::size_t off, std::uint16_t v) {
@@ -927,6 +934,152 @@ void TestMalformedTruncatedFragmentedAndUnsupported() {
     }
 }
 
+void TestReal21cFrameShapesAndNegatives() {
+    // Real 21c execute flags: 0x21 for DML/DDL/TCL and PL/SQL without binds,
+    // 0x61 for query/fetch SQL, 0x29 for PL/SQL with binds; derive sql/plsql/call
+    // from complete normalized template where 0x21 covers both.
+    {
+        std::vector<std::pair<Direction, Bytes>> steps;
+        steps.push_back({Direction::kClientToServer,
+                         TnsData(0x03, ExecuteBody(
+                                           6, 0x21,
+                                           "CREATE TABLE accounts(id NUMBER, name VARCHAR2(64))"))});
+        steps.push_back({Direction::kServerToClient,
+                         TnsData(0x08, Bytes{0x06, 0x00, 0x64, 0x6c, 0x2d})});
+        steps.push_back({Direction::kClientToServer,
+                         TnsData(0x03, ExecuteBody(
+                                           7, 0x21,
+                                           "INSERT INTO accounts VALUES (1,'alice')"))});
+        steps.push_back({Direction::kServerToClient,
+                         TnsData(0x08, Bytes{0x06, 0x00, 0x64, 0x6c, 0x2d})});
+        steps.push_back({Direction::kClientToServer,
+                         TnsData(0x03, ExecuteBody(8, 0x21, "COMMIT"))});
+        steps.push_back({Direction::kServerToClient,
+                         TnsData(0x08, Bytes{0x06, 0x00, 0x64, 0x6c, 0x2d})});
+        steps.push_back({Direction::kClientToServer,
+                         TnsData(0x03, ExecuteBody(
+                                           9, 0x21, "BEGIN p_ins(2,'bob'); END;"))});
+        steps.push_back({Direction::kServerToClient,
+                         TnsData(0x08, Bytes{0x06, 0x00, 0x64, 0x6c, 0x2d})});
+        const auto obs = RunChunks(steps);
+        CheckObservationValidity(obs, "execute_flags_0x21");
+        const auto stmts = FindAll(obs, RecordKind::kStatement);
+        Check(stmts.size() == 4, "0x21 execute flags must parse 4 statements");
+        if (stmts.size() == 4) {
+            Check(CellString(*stmts[0], "oracle.statement_kind") == "sql" &&
+                      CellString(*stmts[0], "oracle.sql_class") == "ddl" &&
+                      CellString(*stmts[0], "oracle.sql_template") ==
+                          "CREATE TABLE accounts(id NUMBER, name VARCHAR2(?))",
+                  "0x21 CREATE TABLE must be sql/ddl");
+            Check(CellString(*stmts[1], "oracle.sql_class") == "insert",
+                  "0x21 INSERT must be sql/insert");
+            Check(CellString(*stmts[2], "oracle.sql_class") == "tcl" &&
+                      CellString(*stmts[2], "oracle.sql_template") == "COMMIT",
+                  "0x21 COMMIT must be sql/tcl");
+            Check(CellString(*stmts[3], "oracle.statement_kind") == "plsql" &&
+                      CellString(*stmts[3], "oracle.sql_class") == "plsql" &&
+                      CellString(*stmts[3], "oracle.sql_template") ==
+                          "BEGIN p_ins(?,?); END",
+                  "0x21 BEGIN block must be plsql/plsql");
+        }
+    }
+    // Real 21c cursor fetch call (0x5e flags 0x40, zero SQL length) must not
+    // fabricate a new statement_index; result sets stay aligned.
+    {
+        std::vector<std::pair<Direction, Bytes>> steps;
+        steps.push_back({Direction::kClientToServer,
+                         TnsData(0x03, ExecuteBody(6, 0x61, "SELECT id FROM t ORDER BY id"))});
+        steps.push_back({Direction::kServerToClient,
+                         TnsData(0x10, Bytes{0x17, 0x00, 0x00, 0x00, 0x01})});
+        steps.push_back({Direction::kClientToServer,
+                         TnsData(0x03, ExecuteBody(7, 0x40, ""))});
+        steps.push_back({Direction::kServerToClient,
+                         TnsData(0x06, Bytes{0x01, 0x02, 0x03})});
+        steps.push_back({Direction::kClientToServer,
+                         TnsData(0x03, ExecuteBody(8, 0x61, "SELECT COUNT(*) FROM t"))});
+        steps.push_back({Direction::kServerToClient,
+                         TnsData(0x10, Bytes{0x17, 0x00, 0x00, 0x00, 0x02})});
+        const auto obs = RunChunks(steps);
+        CheckObservationValidity(obs, "cursor_fetch_0x40");
+        const auto stmts = FindAll(obs, RecordKind::kStatement);
+        Check(stmts.size() == 2, "cursor fetch 0x40 must not create a statement_index");
+        const auto results = FindAll(obs, RecordKind::kResultSet);
+        Check(results.size() == 2, "two observed result sets expected");
+        if (stmts.size() == 2 && results.size() == 2) {
+            Check(stmts[0]->statement_index == 1 && stmts[1]->statement_index == 2,
+                  "cursor fetch statement indices 1,2");
+            Check(results[0]->statement_index == 1 &&
+                      results[1]->statement_index == 2,
+                  "cursor fetch resultsets aligned to statements 1,2");
+        }
+    }
+    // Negative: unsupported execute opcode fails closed per field.
+    {
+        const auto obs = RunChunks({{Direction::kClientToServer,
+                                     TnsData(0x03, ExecuteBody(6, 0x99, "SELECT 1"))}});
+        CheckObservationValidity(obs, "unsupported_execute_flags");
+        const auto stmts = FindAll(obs, RecordKind::kStatement);
+        Check(stmts.size() == 1, "unsupported execute still occupies statement_index");
+        if (!stmts.empty()) {
+            Check(CellIs(*stmts[0], "oracle.statement_kind", FieldState::kNotObserved,
+                         ReasonCode::kFieldDecodeUnsupported),
+                  "unsupported flag statement_kind decode_unsupported");
+            Check(CellIs(*stmts[0], "oracle.sql_template", FieldState::kNotObserved,
+                         ReasonCode::kFieldDecodeUnsupported),
+                  "unsupported flag sql_template decode_unsupported");
+        }
+    }
+    // Real 21c native-encryption key exchange shape (SNS services=1, 281 bytes)
+    // followed by opaque DATA must prove native_encryption + encrypted blind.
+    {
+        std::vector<std::pair<Direction, Bytes>> steps;
+        steps.push_back({Direction::kClientToServer, TnsSns(SnsBody(false))});
+        steps.push_back({Direction::kServerToClient, TnsSns(SnsBody(false))});
+        steps.push_back({Direction::kClientToServer,
+                         TnsSns(SnsKeyExchangeBody())});
+        steps.push_back({Direction::kServerToClient,
+                         TnsData(0xa5, Bytes{0x13, 0x37, 0x42})});
+        const auto obs = RunChunks(steps);
+        CheckObservationValidity(obs, "native_key_exchange");
+        const auto* session = FindObs(obs, RecordKind::kSession);
+        Check(session != nullptr, "native key exchange session missing");
+        if (session != nullptr) {
+            Check(session->visibility == Visibility::kEncrypted,
+                  "native key exchange visibility encrypted");
+            Check(CellIs(*session, "oracle.native_encryption", FieldState::kPresent) &&
+                      CellString(*session, "oracle.native_encryption") == "true",
+                  "native key exchange native_encryption true");
+            Check(CellIs(*session, "oracle.tls_negotiated", FieldState::kPresent) &&
+                      CellString(*session, "oracle.tls_negotiated") == "false",
+                  "native key exchange tls_negotiated false");
+            Check(CellString(*session, "oracle.connection_outcome") == "encrypted",
+                  "native key exchange outcome encrypted");
+        }
+    }
+    // Negative: encryption offer without opaque data is not proof of encryption.
+    {
+        std::vector<std::pair<Direction, Bytes>> steps;
+        steps.push_back({Direction::kClientToServer,
+                         ConnectPacket(
+                             "(DESCRIPTION=(CONNECT_DATA=(SERVICE_NAME=XEPDB1)(SID=ORCL))"
+                             "(ADDRESS=(PROTOCOL=tcp)(HOST=10.0.0.2)(PORT=1521)))")});
+        steps.push_back({Direction::kServerToClient, AcceptPacket()});
+        steps.push_back({Direction::kClientToServer, TnsSns(SnsBody(true))});
+        steps.push_back({Direction::kServerToClient, TnsSns(SnsBody(false))});
+        const auto obs = RunChunks(steps);
+        CheckObservationValidity(obs, "native_offer_only");
+        const auto* session = FindObs(obs, RecordKind::kSession);
+        Check(session != nullptr, "native offer-only session missing");
+        if (session != nullptr) {
+            Check(CellIs(*session, "oracle.native_encryption", FieldState::kNotObserved,
+                         ReasonCode::kFieldDecodeUnsupported),
+                  "offer without ciphertext must be decode_unsupported, not true");
+            Check(CellString(*session, "oracle.connection_outcome") == "incomplete",
+                  "offer-only outcome incomplete, not encrypted/ok");
+        }
+    }
+}
+
 void TestBlindRuntimeGate() {
     const std::string descriptor =
         "(DESCRIPTION=(CONNECT_DATA=(SERVICE_NAME=XEPDB1)(SID=ORCL))"
@@ -974,6 +1127,7 @@ int main() {
     TestAuthFailureAndRefuseAndRedirect();
     TestNativeEncryptionAndTlsBlindness();
     TestMalformedTruncatedFragmentedAndUnsupported();
+    TestReal21cFrameShapesAndNegatives();
     TestBlindRuntimeGate();
     if (g_failures != 0) {
         std::cerr << g_failures << " check(s) failed\n";

@@ -44,3 +44,19 @@ Interface contract notes:
 - Runtime parser gate default is blind; synthetic unit fixtures explicitly set
   parser_enabled=true and are never QA acceptance evidence.
 - No raw pcap, credentials, real corpus bytes, or .md files are added.
+
+
+Gate1 real-frame alignment (read-only restricted corpus; raw pcap not copied):
+- Aligned against 7 real Oracle 21c Gate1 pcaps (clear auth/SQL/DDL/INSERT/COMMIT/ORA,
+  auth failure, unknown service refuse, cursor/refcurser fetch, PL/SQL procedure,
+  native encryption select, TCPS select).
+- Differences found and fixed after real frames:
+  * execute flags 0x61/0x29/0x21 (0x21 covers DML/DDL/TCL and PL/SQL blocks);
+    statement_kind derived only after complete template normalization.
+  * DML/DDL/TCL execute response Data ID 0x08 resolves pending statement without
+    creating a fake result set (keeps later result sets aligned).
+  * cursor fetch call 0x5e flags 0x40 zero SQL does not create statement_index.
+  * real NNE key exchange SNS packet (services=1, 281 bytes) + opaque DATA proves
+    native_encryption=true without relying on port/version.
+- New shape-based unit tests added; still synthetic protocol-level fixtures, NOT
+  engine replay/QA acceptance evidence.

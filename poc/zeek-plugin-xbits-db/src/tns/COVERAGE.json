@@ -51,14 +51,14 @@
       "overlay_severity": "must",
       "python_kind": "boolean",
       "status": "present_supported",
-      "note": "true only with real SNS encryption-service offer + opaque TTC evidence; false on complete clear SNS + plaintext TTC; unknown -> R_FIELD_DECODE_UNSUPPORTED."
+      "note": "true only with real SNS encryption negotiation (21c SNS encryption-service offer or services=1 281-byte key-exchange SNS packet + server SNS + subsequent opaque DATA); false on complete clear SNS + plaintext TTC; offer without ciphertext / uncertain -> R_FIELD_DECODE_UNSUPPORTED."
     },
     {
       "canonical_name": "oracle.tls_negotiated",
       "overlay_severity": "must",
       "python_kind": "boolean",
       "status": "present_supported",
-      "note": "TLS record ClientHello+ServerHello+encrypted record proof; port never used. ClientHello only -> R_REASSEMBLY_INCOMPLETE."
+      "note": "TLS record ClientHello+ServerHello+encrypted record proof; port never used; ClientHello only -> R_REASSEMBLY_INCOMPLETE; real Gate1 TCPS 2484 capture aligns."
     },
     {
       "canonical_name": "oracle.client_program",
@@ -121,14 +121,14 @@
       "overlay_severity": "must",
       "python_kind": "integer",
       "status": "present_supported",
-      "note": "Client->server execute call 0x5e increments monotonically from 1; truncated request occupies next index with R_REASSEMBLY_INCOMPLETE."
+      "note": "Client->server execute call 0x5e flags 0x61/0x21/0x29 increments monotonically from 1; cursor fetch 0x5e flags 0x40 zero-SQL attaches to active result without new index; truncated request occupies next index with R_REASSEMBLY_INCOMPLETE."
     },
     {
       "canonical_name": "oracle.statement_kind",
       "overlay_severity": "must",
       "python_kind": "enum",
       "status": "present_supported_partial",
-      "note": "TTC v6 execute flag 0x61 -> sql, 0x29 -> plsql; call opcode pending real stored-procedure capture, unknown opcode -> R_FIELD_DECODE_UNSUPPORTED."
+      "note": "Real 21c TTC execute flags mapped: 0x61=SQL query, 0x29=PL/SQL block, 0x21=SQL DML/DDL/TCL or PL/SQL block (derived from complete normalized template BEGIN/DECLARE -> plsql; CALL token -> call; else sql); other opcodes fail closed R_FIELD_DECODE_UNSUPPORTED; stored-procedure anonymous block covered as plsql; CALL form not yet observed on real capture."
     },
     {
       "canonical_name": "oracle.error_phase",
@@ -142,7 +142,7 @@
       "overlay_severity": "must",
       "python_kind": "enum",
       "status": "present_supported",
-      "note": "Deterministic complete-template classifier + TTC kind; unlisted/unknown -> R_FIELD_DECODE_UNSUPPORTED, never keyword fallback for unparsed SQL."
+      "note": "Deterministic complete normalized-template classifier + TTC kind: real 21c select/insert/update/delete/merge, ddl (CREATE/ALTER/DROP/TRUNCATE/RENAME/COMMENT), dcl, tcl (COMMIT/ROLLBACK/SAVEPOINT), plsql, call; unknown/unlisted first token -> R_FIELD_DECODE_UNSUPPORTED."
     },
     {
       "canonical_name": "oracle.client_machine",
@@ -163,7 +163,7 @@
       "overlay_severity": "should",
       "python_kind": "integer",
       "status": "field_blind",
-      "note": "not_observed + R_FIELD_DECODE_UNSUPPORTED; TTC row transfer encoding not converted to counts in first batch (never inferred from lengths)."
+      "note": "not_observed + R_FIELD_DECODE_UNSUPPORTED; TTC row transfer encoding not converted to counts in first batch (never inferred from lengths); real 21c row payloads observed but column/row structured decode deferred to M2."
     },
     {
       "canonical_name": "oracle.server_version",
@@ -191,7 +191,7 @@
       "overlay_severity": "should",
       "python_kind": "integer",
       "status": "present_supported",
-      "note": "Result-set child records carry 1..n for observed result responses; no-result statements do not fabricate a result_set record."
+      "note": "Result-set child records carry 1..n for observed result responses; non-query statements do not fabricate result_set records; cursor fetch 0x40 does not increment statement_index."
     }
   ],
   "reason_codes_used": [
@@ -223,13 +223,35 @@
     }
   ],
   "unverified_boundaries": [
-    "No real Oracle 19c capture executed; 19c profile boundaries retained and unverified.",
-    "Row transfer/row_count and column counts not implemented yet (honest R_FIELD_DECODE_UNSUPPORTED; no length-based inference).",
-    "TTC call opcode for stored procedure/RPC call form not confirmed on real capture; only sql(0x61)/plsql(0x29) mapped; other opcodes fail closed.",
-    "cursor_id and transaction_status are field-level R_FIELD_DECODE_UNSUPPORTED until confirmed stable on real captures.",
+    "No real Oracle 19c capture executed; 21c is first real-version profile, 19c profile fields retained and unverified.",
+    "row_count and column counts not implemented yet (honest R_FIELD_DECODE_UNSUPPORTED; no length inference); real row payloads observed but TTC row transfer decoding is M2.",
+    "TTC CALL/`{call}` stored-procedure call form not yet observed on real capture; PL/SQL procedure CREATE + anonymous BEGIN block covered as sql/plsql; unknown opcodes fail closed.",
+    "cursor_id and transaction_status remain field-level R_FIELD_DECODE_UNSUPPORTED until confirmed stable on real captures.",
     "auth_mechanism closed enum missing in overlay v0.3 JSON; candidate lowercase values o5logon/password used pending PR-1 freeze; unknown auth tokens -> R_FIELD_ENUM_UNKNOWN.",
-    "Proxy/pre-auth packet loss, capture started mid-session, Oracle compression/checksum-only variants, TCPS inside TNS upgrade, and thin-driver TTC connect packets inside connect_data not yet covered.",
+    "Oracle compression/checksum-only, thin-driver TTC connect packet inside connect_data, TNS-level TLS upgrade, mid-session capture start not covered yet.",
     "Raw SQL/cursor row values never emitted; sql-template-v1/error-message-v1 private helpers in src/tns are to be replaced by shared normalization on PR-2 rebase."
   ],
-  "unit_fixture_note": "All tests under src/tns/tests are synthetic protocol-level wire fixtures in Oracle 21c TNS/TTC v6 layout; they are NOT real engine/QA acceptance evidence."
+  "unit_fixture_note": "All tests under src/tns/tests are synthetic protocol-level wire fixtures in Oracle 21c TNS/TTC v6 layout; they are NOT real engine/QA acceptance evidence.",
+  "gate1_real_capture_alignment": {
+    "corpus": "read-only /root/xbits-db-real-corpus/restricted/ (raw pcap never copied into repo/public/CI)",
+    "cases_checked": [
+      "oracle_auth_failure",
+      "oracle_clear_auth_sql_select",
+      "oracle_cursor_multi_resultset",
+      "oracle_native_encryption_select",
+      "oracle_plsql_block_procedure",
+      "oracle_tcps_encrypted_select",
+      "oracle_unknown_service_refuse"
+    ],
+    "findings": [
+      "real 21c execute flags 0x61/0x29/0x21 confirmed; 0x21 covers SQL DML/DDL/TCL and PL/SQL blocks without binds; statement kind derived from complete template, sql_class covers DDL/DML/TCL/PLSQL.",
+      "real 21c DML/DDL/TCL execute responses arrive as Data ID 0x08 non-OPI payloads; decoder resolves pending statement without fabricating result sets, keeping later result sets aligned.",
+      "real 21c cursor fetch call 0x5e flags 0x40 zero SQL length is not a new statement; result set/fetch attribution stays on active statement.",
+      "real 21c native network encryption: SNS 4-service negotiation + services=1 281-byte key-exchange SNS packet + opaque DATA => native_encryption=true, tls_negotiated=false, connection_outcome=encrypted, strict v0.3.3 whitelist only (all other fields R_ENCRYPTED_CONTENT).",
+      "real 21c TCPS 2484: TLS ClientHello/ServerHello/handshake/app data => tls_negotiated=true, connection_outcome=encrypted, inner oracle fields R_ENCRYPTED_CONTENT.",
+      "real 21c auth failure / unknown service refuse / ORA-00942 map to auth_failed / error protocol / error statement with ORA codes and error-message hashes; raw text/password/sentinels dropped."
+    ],
+    "unit_fixture_alignment": "New tests under src/tns/tests cover 0x21/0x40 execute shapes, key-exchange SNS native encryption, TCPS/TLS, offer-without-ciphertext negative, unsupported opcode negative; frames are constructed shape fixtures, not raw pcap copies.",
+    "status": "read-only smoke aligned; still NOT real engine replay/QA verified"
+  }
 }

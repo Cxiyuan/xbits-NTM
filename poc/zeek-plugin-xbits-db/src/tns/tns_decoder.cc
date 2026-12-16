@@ -184,6 +184,7 @@ struct TnsDecoder::Impl {
     bool sns_offer = false;
     bool sns_server_seen = false;
     bool sns_flow_seen = false;
+    bool sns_key_exchange_seen = false;
     bool sns_client_seen = false;
     bool ttc_profile_unsupported = false;
     bool ttc_unknown_token = false;
@@ -295,6 +296,29 @@ struct TnsDecoder::Impl {
         }
     }
 
+    static std::string DeriveStatementKindFromTemplate(
+        std::string_view normalized, TtcExecuteMessage::Kind kind) {
+        if (kind == TtcExecuteMessage::Kind::kPlsql) return "plsql";
+        std::size_t i = 0;
+        while (i < normalized.size() && normalized[i] == ' ') ++i;
+        const std::size_t start = i;
+        while (i < normalized.size() &&
+               ((normalized[i] >= 'A' && normalized[i] <= 'Z') ||
+                (normalized[i] >= 'a' && normalized[i] <= 'z') ||
+                normalized[i] == '_')) {
+            ++i;
+        }
+        std::string token;
+        for (std::size_t k = start; k < i; ++k) {
+            char c = normalized[k];
+            if (c >= 'a' && c <= 'z') c = static_cast<char>(c - 'a' + 'A');
+            token.push_back(c);
+        }
+        if (token == "BEGIN" || token == "DECLARE") return "plsql";
+        if (token == "CALL") return "call";
+        return "sql";
+    }
+
     std::size_t CreateStatement(const Observation& ts_source, std::uint64_t ts,
                                 bool parsed, bool malformed_exec,
                                 TtcExecuteMessage::Kind kind,
@@ -328,16 +352,21 @@ struct TnsDecoder::Impl {
             }
         }
 
+        std::string derived_kind;
         if (parsed && !malformed_exec &&
             (kind == TtcExecuteMessage::Kind::kSql ||
              kind == TtcExecuteMessage::Kind::kPlsql)) {
-            const std::string kind_value =
-                kind == TtcExecuteMessage::Kind::kPlsql ? "plsql" : "sql";
-            if (IsEnumValueAllowed(OracleFieldId::statement_kind, kind_value)) {
+            if (kind == TtcExecuteMessage::Kind::kSql && sql_ok) {
+                derived_kind = DeriveStatementKindFromTemplate(sql_template, kind);
+            } else {
+                derived_kind = kind == TtcExecuteMessage::Kind::kPlsql ? "plsql" : "sql";
+            }
+            if (IsEnumValueAllowed(OracleFieldId::statement_kind, derived_kind)) {
                 st.observation.fields.push_back(
-                    StringField(OracleFieldId::statement_kind, kind_value,
+                    StringField(OracleFieldId::statement_kind, derived_kind,
                                 WitnessType::kWireField));
             } else {
+                derived_kind.clear();
                 st.observation.fields.push_back(NotObs(
                     OracleFieldId::statement_kind,
                     ReasonCode::kFieldDecodeUnsupported));
@@ -366,7 +395,11 @@ struct TnsDecoder::Impl {
 
         if (sql_ok && (kind == TtcExecuteMessage::Kind::kSql ||
                        kind == TtcExecuteMessage::Kind::kPlsql)) {
-            const auto sql_class = ClassifySqlClass(sql_template, kind);
+            auto classify_kind = kind;
+            if (derived_kind == "plsql") {
+                classify_kind = TtcExecuteMessage::Kind::kPlsql;
+            }
+            const auto sql_class = ClassifySqlClass(sql_template, classify_kind);
             if (sql_class.has_value() &&
                 IsEnumValueAllowed(OracleFieldId::sql_class, *sql_class)) {
                 st.observation.fields.push_back(StringField(
@@ -579,6 +612,14 @@ struct TnsDecoder::Impl {
                     ttc_unknown_token = true;
                 }
             } else if (call_id == 0x5e) {
+                if (size >= 275 && body[2] == 0x40 && body[274] == 0) {
+                    // TTC cursor fetch/execute with no statement text: attach
+                    // the fetch to the active cursor/statement result instead
+                    // of fabricating a new statement_index.
+                    last_request_was_fetch = true;
+                    saw_plaintext_ttc = true;
+                    break;
+                }
                 if (ttc_profile_unsupported) {
                     ObservabilityUnsupportedExecute(ts, true);
                     break;
@@ -643,8 +684,18 @@ struct TnsDecoder::Impl {
             }
             break;
         }
-        case 0x08: // Return OPI Parameter / Banner
-            if (!from_client) HandleOpiServerBody(body, size);
+        case 0x08: // Return OPI Parameter / Banner / non-query execute status
+            if (!from_client) {
+                if (!pending_statements.empty()) {
+                    // Real Oracle 21c DML/DDL/TCL execute responses arrive as
+                    // Data ID 0x08 non-OPI payloads (e.g. 06 00 64 6c 2d ...)
+                    // after authentication; complete the oldest pending
+                    // statement without fabricating a result set.
+                    ResolvePending(pending_statements.front());
+                } else {
+                    HandleOpiServerBody(body, size);
+                }
+            }
             break;
         case 0x09: // Function Complete
             if (from_client) break;
@@ -712,6 +763,15 @@ struct TnsDecoder::Impl {
             if (!from_client && !sns_server_seen && !sns_offer) sns_server_seen = true;
             const std::uint8_t* sns_body = payload + 8;
             const std::size_t sns_body_size = payload_size >= 8 ? payload_size - 8 : 0;
+            if (sns_body_size >= 6) {
+                const std::uint16_t services = ReadBe16(sns_body + 4);
+                if (services == 1 && sns_body_size > 200) {
+                    // Real Oracle 21c native-encryption key-exchange SNS
+                    // packet (services=1, dlen=281) after the initial 4-service
+                    // SNS negotiation.  Subsequent DATA is ciphertext.
+                    sns_key_exchange_seen = true;
+                }
+            }
             if (SnsHasEncryptionNegotiation(sns_body, sns_body_size)) {
                 sns_offer = true;
             }
@@ -719,6 +779,14 @@ struct TnsDecoder::Impl {
         }
         if (!pkt.has_data_id) {
             return; // empty DATA packet (e.g. EOF flag only)
+        }
+        // Real Oracle native encryption key exchange followed by a DATA packet
+        // proves the native-encryption session is established and opaque.
+        if (sns_key_exchange_seen) {
+            native_confirmed = true;
+            encrypted = true;
+            saw_encrypted_opaque = true;
+            return;
         }
         // After an encryption offer + server SNS response, any DATA payload
         // whose first byte is not a valid TTC data id is opaque ciphertext.
@@ -1174,7 +1242,8 @@ struct TnsDecoder::Impl {
             push_field(OracleFieldId::native_encryption,
                        BoolField(OracleFieldId::native_encryption, true,
                                  WitnessType::kDerivedProtocolState));
-        } else if (sns_flow_seen && !sns_offer && saw_plaintext_ttc) {
+        } else if (sns_flow_seen && !sns_offer && !sns_key_exchange_seen &&
+                   saw_plaintext_ttc) {
             push_field(OracleFieldId::native_encryption,
                        BoolField(OracleFieldId::native_encryption, false,
                                  WitnessType::kDerivedProtocolState));

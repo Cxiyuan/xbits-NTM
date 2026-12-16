@@ -523,7 +523,9 @@ bool ParseTtcExecuteMessage(const std::uint8_t* body, std::size_t size,
     }
     out.call_seq = body[1];
     const std::uint8_t flags = body[2];
-    if (flags == 0x61) {
+    if (flags == 0x61 || flags == 0x21) {
+        // 0x61 = query/fetch-capable SQL statement; 0x21 = SQL DML/DDL/TCL
+        // and PL/SQL block without bound placeholders (observed on real 21c).
         out.kind = TtcExecuteMessage::Kind::kSql;
     } else if (flags == 0x29) {
         out.kind = TtcExecuteMessage::Kind::kPlsql;
