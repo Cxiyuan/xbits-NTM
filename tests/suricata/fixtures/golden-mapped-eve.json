@@ -244,6 +244,22 @@
           "state": "present",
           "value": "2026-12-14T00:00:00.000003+0000"
         },
+        "signature.rule_id": {
+          "derived": false,
+          "loss_window_pct": null,
+          "reason_code": null,
+          "source": "suricata",
+          "state": "present",
+          "value": 2000001
+        },
+        "signature.signature": {
+          "derived": false,
+          "loss_window_pct": null,
+          "reason_code": null,
+          "source": "suricata",
+          "state": "present",
+          "value": "ET TEST TLS alert"
+        },
         "tls.cipher": {
           "derived": false,
           "loss_window_pct": null,
@@ -426,6 +442,22 @@
           "source": "suricata",
           "state": "present",
           "value": "2026-12-14T00:00:03.000003+0000"
+        },
+        "signature.rule_id": {
+          "derived": false,
+          "loss_window_pct": null,
+          "reason_code": null,
+          "source": "suricata",
+          "state": "present",
+          "value": 2000001
+        },
+        "signature.signature": {
+          "derived": false,
+          "loss_window_pct": null,
+          "reason_code": "R_ANALYZER_RECORD_MISSING",
+          "source": "suricata",
+          "state": "not_observed",
+          "value": null
         }
       },
       "health": {
@@ -572,6 +604,22 @@
           "source": "suricata",
           "state": "present",
           "value": 1
+        },
+        "signature.rule_id": {
+          "derived": false,
+          "loss_window_pct": null,
+          "reason_code": null,
+          "source": "suricata",
+          "state": "present",
+          "value": 9000001
+        },
+        "signature.signature": {
+          "derived": false,
+          "loss_window_pct": null,
+          "reason_code": null,
+          "source": "suricata",
+          "state": "present",
+          "value": "XBITS TEST ICMP"
         }
       },
       "health": {
@@ -718,6 +766,22 @@
           "source": "suricata",
           "state": "present",
           "value": 1
+        },
+        "signature.rule_id": {
+          "derived": false,
+          "loss_window_pct": null,
+          "reason_code": null,
+          "source": "suricata",
+          "state": "present",
+          "value": 9000001
+        },
+        "signature.signature": {
+          "derived": false,
+          "loss_window_pct": null,
+          "reason_code": null,
+          "source": "suricata",
+          "state": "present",
+          "value": "XBITS TEST ICMP"
         }
       },
       "health": {

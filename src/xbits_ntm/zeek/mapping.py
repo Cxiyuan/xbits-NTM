@@ -127,7 +127,10 @@ class MappedRecord:
 
 
 def normalize_log_path(log_path: str) -> str:
-    name = log_path.rsplit("/", 1)[-1]
+    if not isinstance(log_path, str):
+        raise ZeekContractError("Zeek log path must be a string")
+    parts = [part for part in log_path.replace("\\", "/").split("/") if part not in ("", ".")]
+    name = parts[-1] if parts else ""
     if name.endswith(".log"):
         name = name[:-4]
     return name

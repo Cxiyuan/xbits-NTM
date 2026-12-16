@@ -34,9 +34,11 @@ from xbits_ntm.timeline import (
     is_excluded_stats_wallclock,
     parse_utc_ns,
     resolve_bucket_disambiguation,
+    timestamp_source_from_tp_status,
     validate_alignment_key,
     validate_bucket_selection,
     validate_capture_timestamp_source,
+    validate_record_path,
     validate_timeline_record,
 )
 
@@ -443,6 +445,38 @@ class D4TimelineTests(unittest.TestCase):
             ),
         )
 
+    @staticmethod
+    def _snapshot_from_record(record, **overrides):
+        values = {
+            "config_sha256": record.provenance.config_sha256,
+            "exporter_config_sha256": record.provenance.exporter_config_sha256,
+            "risk_bitmap_version": record.provenance.risk_bitmap_version,
+            "model_version": record.provenance.model_version,
+            "ndpi_version": record.provenance.ndpi_version,
+            "binary_sha256": record.provenance.binary_sha256,
+            "exporter_version": record.provenance.exporter_version,
+            "exporter_binary_sha256": record.provenance.exporter_binary_sha256,
+            "license_mode": record.provenance.license_mode,
+            "license_sha256": record.provenance.license_sha256,
+        }
+        values.update(overrides)
+        return values
+
+    @staticmethod
+    def _snapshot_provenance(record) -> dict:
+        return {
+            "ndpi_version": record.provenance.ndpi_version,
+            "binary_sha256": record.provenance.binary_sha256,
+            "config_sha256": record.provenance.config_sha256,
+            "exporter_version": record.provenance.exporter_version,
+            "exporter_binary_sha256": record.provenance.exporter_binary_sha256,
+            "exporter_config_sha256": record.provenance.exporter_config_sha256,
+            "license_mode": record.provenance.license_mode,
+            "license_sha256": record.provenance.license_sha256,
+            "risk_bitmap_version": record.provenance.risk_bitmap_version,
+            "model_version": record.provenance.model_version,
+        }
+
     def test_config_snapshot_injection_and_platform_address_exclusion(self) -> None:
         record = make_record()
         draft = build_fact_draft(
@@ -452,11 +486,9 @@ class D4TimelineTests(unittest.TestCase):
             cid_seed=CID_SEED,
             liveness_checker=lambda: True,
         )
+        snapshot_values = self._snapshot_from_record(record)
         snapshot = ConfigSnapshot(
-            config_sha256=record.provenance.config_sha256,
-            exporter_config_sha256=record.provenance.exporter_config_sha256,
-            risk_bitmap_version=record.provenance.risk_bitmap_version,
-            model_version=record.provenance.model_version,
+            **snapshot_values,
             snapshot_id="stub-mysql-snapshot-1",
         )
         injected_draft = copy.deepcopy(draft)
@@ -476,32 +508,26 @@ class D4TimelineTests(unittest.TestCase):
         self.assertEqual(snapshot.model_version, event["provenance"]["model_version"])
         self.assertNotIn("config_sha256", event["provenance"])
         self.assertNotIn("platform_addr", json.dumps(event))
+        self.assertNotIn("target_addr", json.dumps(event))
 
-        raw_provenance = {
-            "ndpi_version": record.provenance.ndpi_version,
-            "exporter_version": record.provenance.exporter_version,
-        }
+        raw_provenance = self._snapshot_provenance(record)
         filled = apply_config_snapshot_to_provenance(raw_provenance, snapshot)
-        self.assertEqual(snapshot.config_sha256, filled["config_sha256"])
-        self.assertEqual(
-            snapshot.exporter_config_sha256, filled["exporter_config_sha256"]
-        )
-        self.assertEqual(snapshot.risk_bitmap_version, filled["risk_bitmap_version"])
-        self.assertEqual(snapshot.model_version, filled["model_version"])
+        for key in snapshot_values:
+            self.assertEqual(snapshot_values[key], filled[key], key)
         with self.assertRaisesRegex(Exception, "platform address"):
             apply_config_snapshot_to_provenance(
                 raw_provenance, {"platform_addr": "203.0.113.9"}
             )
         with self.assertRaisesRegex(Exception, "platform address"):
-            ConfigSnapshot.from_mapping(
-                {
-                    "config_sha256": snapshot.config_sha256,
-                    "exporter_config_sha256": snapshot.exporter_config_sha256,
-                    "risk_bitmap_version": snapshot.risk_bitmap_version,
-                    "model_version": snapshot.model_version,
-                    "kafka_brokers": ["203.0.113.9:9092"],
-                }
+            apply_config_snapshot_to_provenance(
+                raw_provenance, {"target_addr": "203.0.113.9"}
             )
+        for forbidden in ("platform_addr", "target_addr", "kafka_brokers"):
+            with self.subTest(forbidden=forbidden):
+                with self.assertRaisesRegex(Exception, "platform address|non-provenance"):
+                    ConfigSnapshot.from_mapping(
+                        {**snapshot_values, forbidden: "203.0.113.9"}
+                    )
 
         class StubProvider:
             def current_snapshot(self):
@@ -510,10 +536,9 @@ class D4TimelineTests(unittest.TestCase):
         self.assertEqual(snapshot, resolve_config_snapshot(StubProvider()))
 
         drift = ConfigSnapshot(
-            config_sha256=snapshot.config_sha256,
-            exporter_config_sha256=snapshot.exporter_config_sha256,
-            risk_bitmap_version="ndpi-risk-drift",
-            model_version=snapshot.model_version,
+            **self._snapshot_from_record(
+                record, risk_bitmap_version="ndpi-risk-drift"
+            )
         )
         drift_draft = copy.deepcopy(draft)
         with self.assertRaisesRegex(Exception, "E_AUTHORITY_CONFLICT"):
@@ -528,6 +553,162 @@ class D4TimelineTests(unittest.TestCase):
         # FactDraft schema requires a hash only; snapshot validation fails closed.
         with self.assertRaisesRegex(Exception, "E_AUTHORITY_CONFLICT"):
             normalizer.normalize_draft(bad_producer)
+
+        # Platform addresses in draft provenance fail closed at the event boundary.
+        for forbidden in ("platform_addr", "target_addr"):
+            poisoned = copy.deepcopy(injected_draft)
+            poisoned["provenance"][forbidden] = "203.0.113.9"
+            batch = normalizer.normalize_batch([poisoned])
+            self.assertFalse(batch.events)
+            self.assertEqual(1, len(batch.failures))
+            self.assertEqual("E_AUTHORITY_CONFLICT", batch.failures[0].code)
+
+    def test_config_snapshot_requires_non_empty_identity_fields(self) -> None:
+        record = make_record()
+        base = self._snapshot_from_record(record)
+        self.assertTrue(ConfigSnapshot.from_mapping(base))
+        for field in (
+            "ndpi_version",
+            "binary_sha256",
+            "exporter_version",
+            "exporter_binary_sha256",
+            "license_mode",
+            "license_sha256",
+        ):
+            for bad in (None, "", "   "):
+                with self.subTest(field=field, bad=bad):
+                    invalid = dict(base)
+                    invalid[field] = bad
+                    with self.assertRaises(Exception):
+                        ConfigSnapshot.from_mapping(invalid)
+            missing = dict(base)
+            del missing[field]
+            with self.subTest(field=field, missing=True):
+                with self.assertRaisesRegex(Exception, "missing required fields"):
+                    ConfigSnapshot.from_mapping(missing)
+        for field in (
+            "config_sha256",
+            "exporter_config_sha256",
+            "binary_sha256",
+            "exporter_binary_sha256",
+            "license_sha256",
+        ):
+            invalid = dict(base)
+            invalid[field] = "0" * 64
+            with self.subTest(field=field, zero_hash=True):
+                with self.assertRaises(Exception):
+                    ConfigSnapshot.from_mapping(invalid)
+
+    def test_config_snapshot_version_binary_license_drift_and_missing_fail_closed(self) -> None:
+        record = make_record()
+        draft = build_fact_draft(
+            record,
+            self.contract.binding,
+            run_marker=RUN_MARKER,
+            cid_seed=CID_SEED,
+            liveness_checker=lambda: True,
+        )
+        snapshot_values = self._snapshot_from_record(record)
+        snapshot = ConfigSnapshot(**snapshot_values)
+        normalizer = Normalizer(
+            self.contract.bundle,
+            run_marker=RUN_MARKER,
+            cid_seed=CID_SEED,
+            config_snapshot_provider=lambda: snapshot,
+        )
+        base_draft = copy.deepcopy(draft)
+        base_draft["provenance"]["risk_bitmap_version"] = None
+        base_draft["provenance"]["model_version"] = None
+        event = normalizer.normalize_draft(copy.deepcopy(base_draft))
+        self.assertEqual(record.provenance.ndpi_version, event["producer"]["engine_version"])
+        self.assertEqual(record.provenance.binary_sha256, event["producer"]["binary_sha256"])
+
+        producer_drifts = (
+            ("engine_version", "9.9.9"),
+            ("binary_sha256", "9" * 64),
+            ("config_sha256", "8" * 64),
+            ("exporter_version", "9.9.9"),
+            ("exporter_binary_sha256", "7" * 64),
+            ("exporter_config_sha256", "6" * 64),
+            ("license_mode", "commercial"),
+            ("license_sha256", "a" * 64),
+        )
+        for key, value in producer_drifts:
+            with self.subTest(producer_key=key):
+                mutated = copy.deepcopy(base_draft)
+                mutated["producer"][key] = value
+                batch = normalizer.normalize_batch([mutated])
+                self.assertFalse(batch.events)
+                self.assertEqual(1, len(batch.failures))
+                self.assertEqual("E_AUTHORITY_CONFLICT", batch.failures[0].code)
+                self.assertIn("producer", batch.failures[0].message)
+
+        field_drifts = (
+            ("ndpi.engine.version", "9.9.9"),
+            ("ndpi.engine.binary_sha256", "9" * 64),
+            ("ndpi.config.sha256", "8" * 64),
+            ("ndpi.exporter.version", "9.9.9"),
+            ("ndpi.exporter.binary_sha256", "7" * 64),
+            ("ndpi.exporter.config_sha256", "6" * 64),
+            ("ndpi.license.mode", "commercial"),
+            ("ndpi.license.sha256", "a" * 64),
+        )
+        for name, value in field_drifts:
+            with self.subTest(field=name):
+                mutated = copy.deepcopy(base_draft)
+                mutated["fields"][name]["value"] = value
+                batch = normalizer.normalize_batch([mutated])
+                self.assertFalse(batch.events)
+                self.assertEqual(1, len(batch.failures))
+                self.assertEqual("E_AUTHORITY_CONFLICT", batch.failures[0].code)
+
+        for name in (
+            "ndpi.engine.version",
+            "ndpi.exporter.binary_sha256",
+            "ndpi.license.mode",
+            "ndpi.risk.model_version",
+        ):
+            with self.subTest(deleted_field=name):
+                mutated = copy.deepcopy(base_draft)
+                del mutated["fields"][name]
+                batch = normalizer.normalize_batch([mutated])
+                self.assertFalse(batch.events)
+                self.assertEqual("E_AUTHORITY_CONFLICT", batch.failures[0].code)
+            with self.subTest(non_present_field=name):
+                mutated = copy.deepcopy(base_draft)
+                mutated["fields"][name] = {
+                    "value": None,
+                    "state": "not_observed",
+                    "source": "ndpi",
+                    "derived": False,
+                    "reason_code": "R_ANALYZER_UNAVAILABLE",
+                    "loss_window_pct": None,
+                }
+                batch = normalizer.normalize_batch([mutated])
+                self.assertFalse(batch.events)
+                self.assertEqual("E_AUTHORITY_CONFLICT", batch.failures[0].code)
+
+        empty_fields = copy.deepcopy(base_draft)
+        empty_fields["fields"] = {}
+        batch = normalizer.normalize_batch([empty_fields])
+        self.assertFalse(batch.events)
+        self.assertEqual(1, len(batch.failures))
+
+        missing_provenance = copy.deepcopy(base_draft)
+        del missing_provenance["provenance"]["field_registry_sha256"]
+        with self.assertRaises(Exception):
+            normalizer.normalize_draft(missing_provenance)
+
+        drift_provenance = copy.deepcopy(base_draft)
+        drift_provenance["provenance"]["risk_bitmap_version"] = "ndpi-risk-drift"
+        batch = normalizer.normalize_batch([drift_provenance])
+        self.assertFalse(batch.events)
+        self.assertEqual("E_AUTHORITY_CONFLICT", batch.failures[0].code)
+
+        drift_apply = self._snapshot_provenance(record)
+        drift_apply["license_mode"] = "commercial"
+        with self.assertRaisesRegex(Exception, "E_AUTHORITY_CONFLICT"):
+            apply_config_snapshot_to_provenance(drift_apply, snapshot)
 
     def test_registry_unified_mapping_states_active_reasons_and_db(self) -> None:
         registry = self.normalizer.registry
@@ -632,11 +813,11 @@ class D4TimelineTests(unittest.TestCase):
             registry,
             "db",
             {
-                "postgresql.database": {**present, "source": "platform", "value": "appdb"},
+                "postgresql.database": {**present, "source": "zeek", "value": "appdb"},
                 "redis.command": {
                     "value": None,
                     "state": "not_observed",
-                    "source": "platform",
+                    "source": "zeek",
                     "derived": False,
                     "reason_code": "R_ENCRYPTED_CONTENT",
                     "loss_window_pct": None,
@@ -645,6 +826,36 @@ class D4TimelineTests(unittest.TestCase):
         )
         self.assertEqual("appdb", db_fields["postgresql.database"]["value"])
         self.assertEqual("R_ENCRYPTED_CONTENT", db_fields["redis.command"]["reason_code"])
+        for bad_name in ("postgresql.not_a_field", "redis.bogus"):
+            with self.subTest(field=bad_name):
+                with self.assertRaisesRegex(Exception, "E_FIELD_UNKNOWN"):
+                    normalize_engine_field_states(
+                        registry, "db", {bad_name: {**present, "value": "x"}}
+                    )
+        for source in ("platform",):
+            with self.subTest(source=source, present=True):
+                with self.assertRaisesRegex(Exception, "E_AUTHORITY_CONFLICT"):
+                    normalize_engine_field_states(
+                        registry,
+                        "db",
+                        {"postgresql.database": {**present, "source": source, "value": "appdb"}},
+                    )
+            with self.subTest(source=source, present=False):
+                with self.assertRaisesRegex(Exception, "E_AUTHORITY_CONFLICT"):
+                    normalize_engine_field_states(
+                        registry,
+                        "db",
+                        {
+                            "redis.command": {
+                                "value": None,
+                                "state": "not_observed",
+                                "source": source,
+                                "derived": False,
+                                "reason_code": "R_ENCRYPTED_CONTENT",
+                                "loss_window_pct": None,
+                            }
+                        },
+                    )
         with self.assertRaisesRegex(Exception, "E_FIELD_UNKNOWN"):
             normalize_engine_field_states(
                 registry, "db", {"db.protocol": present}
@@ -672,6 +883,339 @@ class D4TimelineTests(unittest.TestCase):
         failed = normalize_raw_hint(missing["input"]["raw_hint"], provenance=None)
         self.assertEqual("FAIL_CLOSED", failed.status)
         self.assertIsNotNone(failed.reason_code)
+
+
+    def test_db_helper_validates_catalog_field_type_enum_and_source(self) -> None:
+        registry = self.normalizer.registry
+        present = {
+            "value": "x",
+            "state": "present",
+            "source": "zeek",
+            "derived": False,
+            "reason_code": None,
+            "loss_window_pct": None,
+        }
+        health: list[str] = []
+        normalized = normalize_engine_field_states(
+            registry,
+            "db",
+            {
+                "postgresql.query_kind": {**present, "value": "bogus"},
+                "redis.resp_version": {**present, "value": "999"},
+                "mysql.command": {**present, "value": "COM_PING"},
+            },
+            health_reasons=health,
+        )
+        for name in ("postgresql.query_kind", "redis.resp_version"):
+            self.assertEqual("not_observed", normalized[name]["state"], name)
+            self.assertIsNone(normalized[name]["value"], name)
+            self.assertEqual("R_FIELD_ENUM_UNKNOWN", normalized[name]["reason_code"], name)
+        self.assertEqual("present", normalized["mysql.command"]["state"])
+        self.assertIn("R_FIELD_ENUM_UNKNOWN", health)
+        valid = normalize_engine_field_states(
+            registry,
+            "db",
+            {
+                "postgresql.query_kind": {**present, "value": "extended"},
+                "redis.resp_version": {**present, "value": 3},
+            },
+        )
+        self.assertEqual("present", valid["postgresql.query_kind"]["state"])
+        self.assertEqual("present", valid["redis.resp_version"]["state"])
+        with self.assertRaisesRegex(Exception, "E_AUTHORITY_CONFLICT"):
+            normalize_engine_field_states(
+                registry,
+                "db",
+                {"postgresql.row_count": {**present, "value": "not-an-integer"}},
+            )
+        for bad_name in ("postgresql.not_a_field", "redis.bogus"):
+            with self.assertRaisesRegex(Exception, "E_FIELD_UNKNOWN"):
+                normalize_engine_field_states(registry, "db", {bad_name: present})
+        with self.assertRaisesRegex(Exception, "E_AUTHORITY_CONFLICT"):
+            normalize_engine_field_states(
+                registry,
+                "db",
+                {"postgresql.database": {**present, "value": "appdb", "source": "platform"}},
+            )
+
+    def test_db_unknown_enum_draft_degrades_not_observed_and_counts_health(self) -> None:
+        draft = copy.deepcopy(observation_draft())
+        draft["fields"] = {
+            "postgresql.query_kind": {
+                "value": "bogus",
+                "state": "present",
+                "source": "zeek",
+                "derived": False,
+                "reason_code": None,
+                "loss_window_pct": None,
+            },
+            "redis.resp_version": {
+                "value": "999",
+                "state": "present",
+                "source": "zeek",
+                "derived": False,
+                "reason_code": None,
+                "loss_window_pct": None,
+            },
+        }
+        draft["health"]["reason_codes"] = []
+        event = self.normalizer.normalize_draft(draft)
+        self.normalizer.event_validator.validate(event)
+        for name in ("postgresql.query_kind", "redis.resp_version"):
+            self.assertEqual("not_observed", event["fields"][name]["state"], name)
+            self.assertEqual("R_FIELD_ENUM_UNKNOWN", event["fields"][name]["reason_code"], name)
+        self.assertIn("R_FIELD_ENUM_UNKNOWN", event["health"]["reason_codes"])
+        poisoned = copy.deepcopy(draft)
+        poisoned["fields"]["postgresql.query_kind"]["source"] = "platform"
+        batch = self.normalizer.normalize_batch([poisoned])
+        self.assertFalse(batch.events)
+        self.assertEqual("E_AUTHORITY_CONFLICT", batch.failures[0].code)
+
+    def test_tp_status_contract_binding_has_no_private_fallback(self) -> None:
+        record = self._valid_record()
+        self.assertEqual((), validate_timeline_record(record))
+        for tp_status in (None, "delete"):
+            mutated = dict(record)
+            mutated["_derived_tp_status"] = 0x20000000
+            if tp_status == "delete":
+                del mutated["tp_status"]
+            else:
+                mutated["tp_status"] = tp_status
+            self.assertIn("K3_TP_STATUS_MISSING", validate_timeline_record(mutated))
+        for bad_status in (0, 0x0, 0x1):
+            for source in ("SW", "fallback"):
+                with self.subTest(tp_status=bad_status, source=source):
+                    mutated = dict(record)
+                    mutated["timestamp_source"] = source
+                    mutated["tp_status"] = bad_status
+                    errors = validate_timeline_record(mutated)
+                    self.assertTrue(
+                        any(e.startswith("K2_TIMESTAMP_SOURCE_INVALID") for e in errors),
+                        errors,
+                    )
+        phc = dict(record)
+        phc["timestamp_source"] = "SW"
+        phc["tp_status"] = 0x10000000
+        self.assertTrue(
+            any(
+                e.startswith("K2_TIMESTAMP_SOURCE_INVALID")
+                for e in validate_timeline_record(phc)
+            )
+        )
+        conflict = dict(record)
+        conflict["tp_status"] = 0x20000000 | 0x80000000
+        self.assertTrue(
+            any(
+                "conflicting tp_status" in error
+                for error in validate_timeline_record(conflict)
+            )
+        )
+        for bad_status in (-1, 0x1_0000_0000, True, "0x20000000"):
+            mutated = dict(record)
+            mutated["tp_status"] = bad_status
+            self.assertTrue(
+                any(
+                    e.startswith("K2_TIMESTAMP_SOURCE_INVALID")
+                    for e in validate_timeline_record(mutated)
+                )
+            )
+        with self.assertRaises(ValueError):
+            timestamp_source_from_tp_status(0)
+        with self.assertRaises(ValueError):
+            timestamp_source_from_tp_status(0x1)
+        self.assertEqual("HW", timestamp_source_from_tp_status(0x10000000))
+
+    def test_alignment_key_negative_cases_record_and_peer(self) -> None:
+        event = self.normalizer.normalize_draft(observation_draft())
+        tuple_value = event["correlation"]["tuple"]
+        five_tuple = [
+            tuple_value["src_ip"],
+            tuple_value["src_port"],
+            tuple_value["dst_ip"],
+            tuple_value["dst_port"],
+            tuple_value["protocol"],
+        ]
+        community_id = event["correlation"]["community_id"]
+        record = self._valid_record(
+            community_id=community_id,
+            canonical_five_tuple=five_tuple,
+        )
+
+        def errors(item, **kwargs):
+            return validate_alignment_key(
+                item,
+                expected_community_id=community_id,
+                expected_five_tuple=five_tuple,
+                expected_capture_ts_utc_ns=CAPTURE_TS,
+                **kwargs,
+            )
+
+        self.assertEqual((), errors(record))
+        for key, value, code in (
+            ("community_id_state", "missing", "K2_NEG_04_COMMUNITY_ID_MISSING"),
+            ("community_id_reason_code", "R_CAPTURE_LOSS", "K2_NEG_04_COMMUNITY_ID_MISSING"),
+            ("capture_ts_state", "missing", "K2_NEG_06_CROSS_FLOW_REUSE"),
+            ("capture_ts_reason_code", "R_CAPTURE_LOSS", "K2_NEG_06_CROSS_FLOW_REUSE"),
+        ):
+            with self.subTest(record_key=key):
+                mutated = dict(record)
+                mutated[key] = value
+                self.assertIn(code, errors(mutated))
+            with self.subTest(peer_key=key):
+                peer = dict(record)
+                peer[key] = value
+                self.assertIn(code, errors(record, peer_record=peer))
+        for bad_tuple in (
+            None,
+            [],
+            ["10.0.0.10", 54321, "10.0.0.20", 443],
+            ["10.0.0.10", "54321", "10.0.0.20", 443, "tcp"],
+        ):
+            with self.subTest(record_tuple=bad_tuple):
+                mutated = dict(record)
+                mutated["canonical_five_tuple"] = bad_tuple
+                self.assertIn("K2_NEG_05_FIVE_TUPLE_MISMATCH", errors(mutated))
+        peer_missing_tuple = dict(record)
+        del peer_missing_tuple["canonical_five_tuple"]
+        self.assertIn(
+            "K2_NEG_05_FIVE_TUPLE_MISMATCH",
+            errors(record, peer_record=peer_missing_tuple),
+        )
+        peer_wrong_cid = dict(record)
+        peer_wrong_cid["community_id"] = (
+            CANONICAL_B if community_id != CANONICAL_B else CANONICAL_A
+        )
+        self.assertIn(
+            "K2_NEG_05_COMMUNITY_ID_MISMATCH",
+            errors(record, peer_record=peer_wrong_cid),
+        )
+        peer_wrong_capture = dict(record)
+        peer_wrong_capture["capture_ts_utc_ns"] = "2026-12-13T11:00:00.000002000Z"
+        self.assertIn(
+            "K2_NEG_06_CROSS_FLOW_REUSE",
+            errors(record, peer_record=peer_wrong_capture),
+        )
+        peer_wrong_tuple = dict(record)
+        peer_wrong_tuple["canonical_five_tuple"] = [
+            "10.0.0.10",
+            54321,
+            "10.0.0.20",
+            80,
+            "tcp",
+        ]
+        self.assertIn(
+            "K2_NEG_06_CROSS_FLOW_REUSE",
+            errors(record, peer_record=peer_wrong_tuple),
+        )
+
+    def test_derive_alignment_key_requires_timeline_canonical_five_tuple(self) -> None:
+        event = self.normalizer.normalize_draft(observation_draft())
+        tuple_value = event["correlation"]["tuple"]
+        five_tuple = [
+            tuple_value["src_ip"],
+            tuple_value["src_port"],
+            tuple_value["dst_ip"],
+            tuple_value["dst_port"],
+            tuple_value["protocol"],
+        ]
+        record = self._valid_record(
+            community_id=event["correlation"]["community_id"],
+            canonical_five_tuple=five_tuple,
+        )
+        self.assertEqual(
+            "derived_not_event_field",
+            derive_alignment_key_from_event(event, record)["alignment_authority"],
+        )
+        missing = dict(record)
+        del missing["canonical_five_tuple"]
+        for broken in (
+            missing,
+            {**record, "canonical_five_tuple": None},
+            {**record, "canonical_five_tuple": five_tuple[:4]},
+            {**record, "canonical_five_tuple": ["10.0.0.10", 54321, "10.0.0.20", 80, "tcp"]},
+            {**record, "community_id_reason_code": "R_CAPTURE_LOSS"},
+            {**record, "capture_ts_reason_code": "R_CAPTURE_LOSS"},
+        ):
+            with self.subTest(broken=broken.get("canonical_five_tuple")):
+                with self.assertRaisesRegex(Exception, "E_CID_UNRESOLVED"):
+                    derive_alignment_key_from_event(event, broken)
+
+    def test_timeline_time_source_whitelist_rejects_process_aliases(self) -> None:
+        record = self._valid_record()
+        self.assertEqual((), validate_timeline_record(record))
+        for alias in (
+            "process_ts",
+            "delivery_ts",
+            "processing_ts",
+            "gateway_ts",
+            "inferred_event_ts",
+            "worker_clock",
+            "custom_clock",
+        ):
+            for key in ("event_ts_source", "capture_ts_source"):
+                with self.subTest(alias=alias, key=key):
+                    mutated = dict(record)
+                    mutated[key] = alias
+                    self.assertIn(
+                        "K2_NEG_01_PROCESS_TIME_SUBSTITUTION",
+                        validate_timeline_record(mutated),
+                    )
+        for key in ("event_ts_source", "capture_ts_source"):
+            mutated = dict(record)
+            del mutated[key]
+            self.assertIn(
+                "K2_NEG_01_PROCESS_TIME_SUBSTITUTION",
+                validate_timeline_record(mutated),
+            )
+
+    def test_last_seen_candidate_set_validation_and_double_slash_path(self) -> None:
+        vector = vector_by_id(self.vectors, "vec-ndpi-timeline-same-ms-candidate-set")
+        inp = vector["input"]
+        frames = copy.deepcopy(inp["candidate_frames"])
+        for index, frame in enumerate(frames):
+            frame["frame_fingerprint_sha256"] = f"{index + 1:064x}"
+        record = build_ndpi_timeline_record(
+            first_seen_raw=inp["first_seen_raw"],
+            last_seen_raw=inp["first_seen_raw"],
+            capture_ts_utc_ns=frames[0]["capture_ts_utc_ns"],
+            timestamp_source="SW",
+            tp_status=0x20000000,
+            community_id=CANONICAL_A,
+            canonical_five_tuple=FIVE_TUPLE,
+            event_source_file="raw//ndpi//flows_k.json",
+            candidate_frames=frames,
+            flow_key="flowA",
+            replay_id="replay-1",
+        )
+        self.assertEqual("raw/ndpi/flows_k.json", record["event_source_file"])
+        self.assertEqual((), validate_timeline_record(record))
+        self.assertIn("last_seen_candidate_set", record)
+
+        leak = copy.deepcopy(record)
+        leak["last_seen_candidate_set"].append(
+            {
+                "frame": 4,
+                "ts_ns": parse_utc_ns(frames[0]["capture_ts_utc_ns"]),
+                "flow": "flowB",
+            }
+        )
+        self.assertIn(
+            "CANDIDATE_INCLUDES_OTHER_FLOW", validate_timeline_record(leak)
+        )
+        unsorted = copy.deepcopy(record)
+        unsorted["last_seen_candidate_set"].reverse()
+        self.assertIn("CANDIDATE_SET_NOT_SORTED", validate_timeline_record(unsorted))
+        lost = copy.deepcopy(record)
+        lost["last_seen_first_candidate"] = dict(lost["last_seen_candidate_set"][-1])
+        self.assertIn("CANDIDATE_SET_NOT_PRESERVED", validate_timeline_record(lost))
+        outside = copy.deepcopy(record)
+        outside["last_seen_ts_utc_ns"] = "2026-12-13T11:00:05.000000000Z"
+        self.assertIn(
+            "CANDIDATE_OUTSIDE_EVENT_TS_BUCKET", validate_timeline_record(outside)
+        )
+        validate_record_path("raw//ndpi//flows_k.json")
+        with self.assertRaisesRegex(ValueError, "traversal"):
+            validate_record_path("raw/../ndpi/flows_k.json")
 
 
 if __name__ == "__main__":

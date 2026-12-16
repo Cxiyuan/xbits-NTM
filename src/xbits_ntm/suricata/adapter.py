@@ -374,8 +374,9 @@ class SuricataAdapter:
             "R_MALFORMED_RECORD"
             if slice_fact.malformed
             else "R_ENCRYPTED_CONTENT"
-            if slice_fact.encrypted
-            else "R_PAYLOAD_OFF"
+            if slice_fact.encrypted and not slice_fact.has_payload_field
+            else slice_fact.missing_reason
+            or "R_PAYLOAD_OFF"
         )
         self._add_field(fields, PAYLOAD_ORIGIN, slice_fact.origin)
         if slice_fact.encoding is not None:
@@ -389,15 +390,15 @@ class SuricataAdapter:
         if slice_fact.declared_length is not None:
             self._add_field(fields, PAYLOAD_DECLARED_LENGTH, slice_fact.declared_length)
         elif not slice_fact.has_length_field:
-            self._add_nonpresent(fields, PAYLOAD_DECLARED_LENGTH, "not_observed", "R_PAYLOAD_OFF")
+            self._add_nonpresent(
+                fields, PAYLOAD_DECLARED_LENGTH, "not_observed", missing_reason
+            )
         else:
             self._add_nonpresent(fields, PAYLOAD_DECLARED_LENGTH, "not_observed", "R_MALFORMED_RECORD")
         if slice_fact.printable_length is not None:
             self._add_field(fields, PAYLOAD_PRINTABLE_LENGTH, slice_fact.printable_length)
-        elif slice_fact.encrypted:
+        elif slice_fact.encrypted and not slice_fact.has_printable_field:
             self._add_nonpresent(fields, PAYLOAD_PRINTABLE_LENGTH, "not_observed", "R_ENCRYPTED_CONTENT")
-        elif not slice_fact.has_printable_field:
-            self._add_nonpresent(fields, PAYLOAD_PRINTABLE_LENGTH, "not_observed", "R_PAYLOAD_OFF")
         else:
             self._add_nonpresent(fields, PAYLOAD_PRINTABLE_LENGTH, "not_observed", missing_reason)
         if slice_fact.offset is not None and slice_fact.offset_state == "present":
@@ -415,13 +416,20 @@ class SuricataAdapter:
             )
         if slice_fact.malformed:
             self._add_nonpresent(fields, PAYLOAD_TRUNCATED, "not_observed", "R_MALFORMED_RECORD")
+        elif slice_fact.truncated_state == "not_observed":
+            self._add_nonpresent(
+                fields,
+                PAYLOAD_TRUNCATED,
+                "not_observed",
+                slice_fact.truncated_reason_code or missing_reason,
+            )
         else:
             self._add_field(fields, PAYLOAD_TRUNCATED, slice_fact.truncated)
         self._add_field(fields, PAYLOAD_ENCRYPTED, slice_fact.encrypted)
         if slice_fact.stream is not None:
             self._add_field(fields, PAYLOAD_STREAM, slice_fact.stream)
         else:
-            self._add_nonpresent(fields, PAYLOAD_STREAM, "not_observed", "R_PAYLOAD_OFF")
+            self._add_nonpresent(fields, PAYLOAD_STREAM, "not_observed", missing_reason)
         if slice_fact.sha256 is not None:
             self._add_field(
                 fields,
@@ -435,19 +443,25 @@ class SuricataAdapter:
                 hash_reason = "R_MALFORMED_RECORD"
             elif slice_fact.truncated:
                 hash_reason = "R_REASSEMBLY_INCOMPLETE"
+            elif slice_fact.truncated_state == "not_observed":
+                hash_reason = slice_fact.truncated_reason_code or missing_reason
             elif slice_fact.encrypted and not slice_fact.has_payload_field:
                 hash_reason = "R_ENCRYPTED_CONTENT"
             elif not slice_fact.has_payload_field:
-                hash_reason = "R_PAYLOAD_OFF"
+                hash_reason = missing_reason
             else:
                 hash_reason = "R_MALFORMED_RECORD"
             self._add_nonpresent(fields, PAYLOAD_SHA256, "not_observed", hash_reason)
+        printable_too_large = (
+            slice_fact.printable is not None
+            and len(slice_fact.printable) > MAX_PAYLOAD_PRINTABLE_CHARS
+        )
         printable_ok = (
             slice_fact.printable is not None
             and not slice_fact.encrypted
             and not slice_fact.truncated
             and not slice_fact.malformed
-            and len(slice_fact.printable) <= MAX_PAYLOAD_PRINTABLE_CHARS
+            and not printable_too_large
         )
         if printable_ok:
             self._add_field(fields, PAYLOAD_PRINTABLE, slice_fact.printable)
@@ -458,8 +472,12 @@ class SuricataAdapter:
                 printable_reason = "R_ENCRYPTED_CONTENT"
             elif slice_fact.truncated:
                 printable_reason = "R_REASSEMBLY_INCOMPLETE"
+            elif printable_too_large:
+                # Field-size cap is not payload truncation; keep the observed
+                # hash and length intact while omitting the oversized scalar.
+                printable_reason = "R_OBJECT_TRUNCATED"
             elif not slice_fact.has_printable_field:
-                printable_reason = "R_PAYLOAD_OFF"
+                printable_reason = missing_reason
             else:
                 printable_reason = "R_MALFORMED_RECORD"
             self._add_nonpresent(fields, PAYLOAD_PRINTABLE, "not_observed", printable_reason)
@@ -492,16 +510,20 @@ class SuricataAdapter:
                 if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
                     self._add_field(fields, field_name, value)
         slice_fact = parse_payload_slice(eve)
-        if alert is not None and slice_fact.present:
-            # v0.7 canonical signature identity fields accompany the passive
-            # payload-slice facts; legacy alerts without payload keep the
-            # existing provenance.signature projection only.
+        if alert is not None:
+            # B4 / v0.7 PM rule: every Suricata alert emits canonical
+            # signature.rule_id and signature.signature fields, with or
+            # without a payload slice.  Missing EVE fields stay not_observed;
+            # the rule-library identity.message is never used as a present
+            # canonical field backfill.
             sid = alert.get("signature_id")
             if isinstance(sid, int) and not isinstance(sid, bool) and sid > 0:
                 self._add_field(fields, SIGNATURE_RULE_ID, sid)
+            else:
+                self._add_nonpresent(
+                    fields, SIGNATURE_RULE_ID, "not_observed", "R_ANALYZER_RECORD_MISSING"
+                )
             signature = alert.get("signature")
-            if not isinstance(signature, str) or not signature:
-                signature = identity.message if identity is not None else None
             if isinstance(signature, str) and signature:
                 self._add_field(fields, SIGNATURE_SIGNATURE, signature)
             else:
