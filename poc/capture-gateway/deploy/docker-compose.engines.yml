@@ -19,8 +19,9 @@
 # deployments. No floating tags and no "latest" are allowed; an unset variable
 # must fail deployment, and operators must still check the local image_id.
 #
-# Peer-UID contract: each engine process runs as its dedicated non-zero UID
-# (suricata 1001, zeek 1002, ndpi 1003) matching the gateway binding peer_uid.
+# Peer-UID contract: the gateway/capture-gateway runs as UID 1000; each engine
+# process runs as its dedicated non-zero UID (suricata 1001, zeek 1002, ndpi
+# 1003) and checks the gateway peer UID (1000) on its local sockets.
 # Containers start as root with cap_add so Docker grants the network
 # capabilities, then setpriv drops to the dedicated numeric UID/GID while
 # keeping ambient capabilities (Docker's non-root --user clears CapEff). The
@@ -87,6 +88,9 @@ services:
       - /etc/group:/etc/group:ro
       - /opt/zeek/logs:/opt/zeek/logs
       - /opt/zeek/share/zeek/site:/opt/zeek/share/zeek/site:ro
+      # The image does not ship /etc/xbits/zeek-plugin.conf. Generate it with
+      # deploy/render-zeek-config.py and mount it read-only.
+      - /run/xbits/config/zeek-plugin.conf:/etc/xbits/zeek-plugin.conf:ro
 
   ndpi:
     image: ${NDPI_IMAGE:?NDPI_IMAGE must be set to the local inventory image tag}
@@ -112,7 +116,7 @@ services:
         --bounding-set=+net_raw
         /usr/local/bin/xbits-ndpi-exporter
         --iface "${CAPTURE_IFACE:-poc1}"
-        --gateway-uid "${XBITS_GATEWAY_UID:-0}"
+        --gateway-uid "${XBITS_GATEWAY_UID:-1000}"
     # Exporter provenance is fail-closed. Supply the five *SHA256 values from
     # the deployment's image/build approval record; do not invent placeholders.
     environment:

@@ -35,7 +35,8 @@ class NdpiComposeContractTests(unittest.TestCase):
         self.assertIn("setpriv", rendered)
         self.assertIn("/usr/local/bin/xbits-ndpi-exporter", rendered)
         self.assertIn("${CAPTURE_IFACE:-poc1}", rendered)
-        self.assertIn("${XBITS_GATEWAY_UID:-0}", rendered)
+        self.assertIn("${XBITS_GATEWAY_UID:-1000}", rendered)
+        self.assertNotIn("${XBITS_GATEWAY_UID:-0}", rendered)
 
     def test_ndpi_mounts_shared_runtime_tmpfs_only(self) -> None:
         volumes = self.ndpi.get("volumes", [])
