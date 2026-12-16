@@ -466,13 +466,6 @@ func pairGreater(epochA, seqA, epochB, seqB int64) bool {
 	return seqA > seqB
 }
 
-func maxInt64(a, b int64) int64 {
-	if a > b {
-		return a
-	}
-	return b
-}
-
 func (m *Manager) readHighWaterLocked(key ScopeKey) (HighWater, bool, error) {
 	if m.highWaterRoot == "" {
 		return HighWater{}, false, nil

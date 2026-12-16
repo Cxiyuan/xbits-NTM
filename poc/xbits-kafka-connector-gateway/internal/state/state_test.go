@@ -33,11 +33,13 @@ func TestV10LocalStatePersistenceChecksumsAndModes(t *testing.T) {
 		t.Fatalf("state root mode=%v err=%v want 0700", dirInfo, err)
 	}
 	// Tampering with checksummed progress/audit-progress/anchor is detected.
-	for _, path := range []string{
-		filepath.Join(root, "init.anchor"),
-		filepath.Join(root, "progress.json"),
-		filepath.Join(root, "audit-progress.json"),
+	for _, name := range []string{
+		"init.anchor",
+		"progress.json",
+		"audit-progress.json",
 	} {
+		tamperRoot := initTestState(t)
+		path := filepath.Join(tamperRoot, name)
 		data, err := os.ReadFile(path)
 		if err != nil {
 			t.Fatal(err)
@@ -49,14 +51,9 @@ func TestV10LocalStatePersistenceChecksumsAndModes(t *testing.T) {
 		if err := os.WriteFile(path, []byte(tampered), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if err := VerifyStateFiles(root); err == nil {
-			t.Fatalf("tampered %s was not detected", filepath.Base(path))
+		if err := VerifyStateFiles(tamperRoot); err == nil {
+			t.Fatalf("tampered %s was not detected", name)
 		}
-		if err := WriteEnvelope(root, path, "", map[string]any{"restore": true}); err != nil {
-			t.Fatal(err)
-		}
-		// restore was wrong schema; re-run full fresh state for next file.
-		break
 	}
 
 	root = initTestState(t)

@@ -726,6 +726,9 @@ func (g *gateway) appendAuditOutbox(binding *routing.SourceBinding, payload []by
 	if err != nil {
 		return err
 	}
+	if err := validateAuditEvent(*event); err != nil {
+		return err
+	}
 	g.stateMu.Lock()
 	outbox := g.auditOutbox
 	g.stateMu.Unlock()
