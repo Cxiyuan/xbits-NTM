@@ -177,6 +177,9 @@ bool ParseOpiBanner(const std::uint8_t* body, std::size_t size, std::string& ban
 struct SnsNegotiationInfo {
     bool valid_layout = false;
     bool has_encryption_params = false;
+    bool is_client_offer = false;
+    bool is_server_response = false;
+    bool has_server_key_exchange = false;
 };
 
 bool ParseSnsNegotiation(const std::uint8_t* sns_body, std::size_t size,
@@ -202,6 +205,11 @@ struct TlsObservation {
     bool saw_application_data = false;
     bool saw_application_data_after_finished = false;
     bool order_invalid = false;
+    bool tls13 = false;
+    std::uint16_t selected_cipher = 0;
+    bool saw_plaintext_finished = false;
+    bool saw_encrypted_finished = false;
+    std::size_t finished_plaintext_len = 0;
 };
 
 // Processes one complete TLS record (5-byte header + declared payload) into an

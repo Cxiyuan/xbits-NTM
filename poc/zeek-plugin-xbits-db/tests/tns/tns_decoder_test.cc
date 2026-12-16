@@ -122,9 +122,12 @@ void SnsAppendRecord(Bytes& body, std::uint8_t index, std::uint8_t flag,
 
 Bytes SnsBody(bool encryption_offer) {
     Bytes body{0, 0, 0, 0, 0x00, 0x04, 0x00, 0x00};
-    SnsAppendRecord(body, 4, 3, true,
-                    Bytes{0x08, 0x00, 0x01, 0x00, 0x00, 0x01, 0x24, 0xd9,
-                          0x99, 0x5b, 0x64, 0x00, 0x12, 0x00, 0x01});
+    Bytes service8{0x08, 0x00, 0x01, 0x00, 0x00, 0x01,
+                   0x24, 0xd9, 0x99, 0x5b, 0x64, 0x00, 0x12, 0x00,
+                   0x01, 0xde, 0xad, 0xbe, 0xef, 0x00, 0x03, 0x00,
+                   0x00, 0x00, 0x04, 0x00, 0x04, 0x00, 0x01, 0x00,
+                   0x01, 0x00, 0x02, 0x00};
+    SnsAppendRecord(body, 4, 3, true, service8);
     SnsAppendRecord(body, 1, 3, false,
                     Bytes{0x02, 0x00, 0x03, 0xe0, 0xe1, 0x00, 0x02, 0x00,
                           0x06, 0xfc, 0xff, 0x00});
@@ -142,6 +145,59 @@ Bytes SnsBody(bool encryption_offer) {
     SnsAppendRecord(body, 3, 2, false,
                     Bytes{0x06, 0x00, 0x01, 0x00, 0x03, 0x01, 0x04, 0x05,
                           0x06});
+    return body;
+}
+
+Bytes SnsServerBody(bool accept, bool with_key_exchange = false) {
+    Bytes body{0, 0, 0, 0, 0x00, 0x04, 0x00, 0x00};
+    SnsAppendRecord(body, 4, 3, true,
+                    Bytes{0x02, 0x00, 0x06, 0x00, 0x1f, 0x00, 0x0e, 0x00,
+                          0x01, 0xde, 0xad, 0xbe, 0xef, 0x00, 0x03, 0x00,
+                          0x00, 0x00, 0x02, 0x00, 0x04, 0x00, 0x01, 0x00});
+    SnsAppendRecord(body, 1, 2, false,
+                    Bytes{0x02, 0x00, 0x06, 0xfb, 0xff, 0x00});
+    SnsAppendRecord(body, 2, 2, false,
+                    Bytes{0x01, 0x00, 0x02,
+                          static_cast<std::uint8_t>(accept ? 0x11 : 0x00), 0x00});
+    if (!with_key_exchange) {
+        SnsAppendRecord(body, 3, 2, false,
+                        Bytes{0x01, 0x00, 0x02, 0x00});
+        return body;
+    }
+    Bytes kx{0x01, 0x00, 0x02, 0x00};
+    auto append_tlv = [&](std::uint16_t type, const Bytes& data) {
+        U16Be(kx, static_cast<std::uint16_t>(data.size()));
+        U16Be(kx, type);
+        kx.insert(kx.end(), data.begin(), data.end());
+    };
+    append_tlv(3, Bytes{0x08, 0x00});
+    append_tlv(3, Bytes{0x08, 0x00});
+    Bytes zeros(256, 0);
+    zeros[255] = 0x02;
+    append_tlv(1, zeros);
+    Bytes prime(256, 0);
+    const std::uint8_t head[16] = {0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+                                   0xff, 0xff, 0xc9, 0x0f, 0xda, 0xa2,
+                                   0x21, 0x68, 0xc2, 0x34};
+    const std::uint8_t tail[16] = {0x15, 0x72, 0x8e, 0x5a, 0x8a, 0xac,
+                                   0xaa, 0x68, 0xff, 0xff, 0xff, 0xff,
+                                   0xff, 0xff, 0xff, 0xff};
+    std::copy(std::begin(head), std::end(head), prime.begin());
+    std::copy(std::begin(tail), std::end(tail), prime.end() - 16);
+    for (std::size_t i = 16; i < 240; ++i) {
+        if (prime[i] == 0) prime[i] = static_cast<std::uint8_t>(i * 29u + 1u);
+    }
+    append_tlv(1, prime);
+    Bytes pub(256, 0);
+    for (std::size_t i = 0; i < pub.size(); ++i) {
+        pub[i] = static_cast<std::uint8_t>((i * 37u + 13u) & 0xffu);
+    }
+    append_tlv(1, pub);
+    Bytes token(20, 0);
+    const char* msg = "synthetic_token_20b";
+    std::copy(msg, msg + 20, token.begin());
+    append_tlv(1, token);
+    SnsAppendRecord(body, 3, 8, false, kx);
     return body;
 }
 
@@ -349,9 +405,28 @@ Bytes TlsChangeCipherSpec() {
     return TlsRecord(0x14, Bytes{0x01});
 }
 
-Bytes TlsFinished() {
-    Bytes verify_data(12, 0);
+Bytes TlsFinishedWithLength(std::size_t verify_len) {
+    Bytes verify_data(verify_len, 0x5a);
     return TlsRecord(0x16, TlsHandshake(20, verify_data));
+}
+
+Bytes TlsFinished() {
+    return TlsFinishedWithLength(12);
+}
+
+Bytes TlsServerHello13(std::uint16_t cipher_suite) {
+    Bytes body;
+    U16Be(body, 0x0303);
+    for (int i = 0; i < 32; ++i) body.push_back(static_cast<std::uint8_t>(0x40 + i));
+    body.push_back(0);
+    U16Be(body, cipher_suite);
+    body.push_back(0);
+    U16Be(body, 6);        // extensions length
+    U16Be(body, 0x002b);   // supported_versions
+    U16Be(body, 2);
+    body.push_back(0x03);
+    body.push_back(0x04);
+    return TlsRecord(0x16, TlsHandshake(0x02, body));
 }
 
 std::vector<std::pair<Direction, Bytes>> TlsFullHandshakeSteps() {
@@ -559,7 +634,7 @@ void TestClearSessionAuthSqlAndErrors() {
     steps.push_back({C, ConnectPacket(descriptor)});
     steps.push_back({S, AcceptPacket()});
     steps.push_back({C, TnsSns(SnsBody(false))});
-    steps.push_back({S, TnsSns(SnsBody(false))});
+    steps.push_back({S, TnsSns(SnsServerBody(false))});
     steps.push_back({C, TnsData(0x01, SetProtocolBody(6))});
     steps.push_back({S, TnsData(0x01, SetProtocolBody(6))});
     steps.push_back(
@@ -711,7 +786,7 @@ void TestAuthFailureAndRefuseAndRedirect() {
         steps.push_back({Direction::kClientToServer, ConnectPacket(descriptor)});
         steps.push_back({Direction::kServerToClient, AcceptPacket()});
         steps.push_back({Direction::kClientToServer, TnsSns(SnsBody(false))});
-        steps.push_back({Direction::kServerToClient, TnsSns(SnsBody(false))});
+        steps.push_back({Direction::kServerToClient, TnsSns(SnsServerBody(false))});
         steps.push_back({Direction::kClientToServer,
                          TnsData(0x03, ClientAuthBody(0x76, "scott",
                                                       {{"AUTH_TERMINAL", "pts/0"}}))});
@@ -814,7 +889,7 @@ void TestNativeEncryptionAndTlsBlindness() {
                              "(ADDRESS=(PROTOCOL=tcp)(HOST=10.0.0.2)(PORT=1521)))")});
         steps.push_back({Direction::kServerToClient, AcceptPacket()});
         steps.push_back({Direction::kClientToServer, TnsSns(SnsBody(true))});
-        steps.push_back({Direction::kServerToClient, TnsSns(SnsBody(true))});
+        steps.push_back({Direction::kServerToClient, TnsSns(SnsServerBody(true))});
         steps.push_back({Direction::kClientToServer,
                          TnsSns(SnsKeyExchangeBody())});
         steps.push_back({Direction::kServerToClient,
@@ -1183,7 +1258,7 @@ void TestReal21cFrameShapesAndNegatives() {
     {
         std::vector<std::pair<Direction, Bytes>> steps;
         steps.push_back({Direction::kClientToServer, TnsSns(SnsBody(true))});
-        steps.push_back({Direction::kServerToClient, TnsSns(SnsBody(true))});
+        steps.push_back({Direction::kServerToClient, TnsSns(SnsServerBody(true))});
         steps.push_back({Direction::kClientToServer,
                          TnsSns(SnsKeyExchangeBody())});
         steps.push_back({Direction::kServerToClient,
@@ -1222,7 +1297,7 @@ void TestReal21cFrameShapesAndNegatives() {
                              "(ADDRESS=(PROTOCOL=tcp)(HOST=10.0.0.2)(PORT=1521)))")});
         steps.push_back({Direction::kServerToClient, AcceptPacket()});
         steps.push_back({Direction::kClientToServer, TnsSns(SnsBody(true))});
-        steps.push_back({Direction::kServerToClient, TnsSns(SnsBody(false))});
+        steps.push_back({Direction::kServerToClient, TnsSns(SnsServerBody(false))});
         const auto obs = RunChunks(steps);
         CheckObservationValidity(obs, "native_offer_only");
         const auto* session = FindObs(obs, RecordKind::kSession);
@@ -1250,7 +1325,7 @@ void TestOracleV034Whitelist() {
                              "(ADDRESS=(PROTOCOL=tcp)(HOST=127.0.0.1)(PORT=1521)))")});
         steps.push_back({Direction::kServerToClient, AcceptPacket()});
         steps.push_back({Direction::kClientToServer, TnsSns(SnsBody(true))});
-        steps.push_back({Direction::kServerToClient, TnsSns(SnsBody(true))});
+        steps.push_back({Direction::kServerToClient, TnsSns(SnsServerBody(true))});
         steps.push_back({Direction::kClientToServer, TnsSns(SnsKeyExchangeBody())});
         steps.push_back({Direction::kServerToClient, TnsSns(SnsKeyExchangeBody())});
         steps.push_back({Direction::kServerToClient,
@@ -1311,7 +1386,7 @@ void TestOracleV034Whitelist() {
                              "(ADDRESS=(PROTOCOL=tcp)(HOST=10.0.0.2)(PORT=1521)))")});
         steps.push_back({Direction::kServerToClient, AcceptPacket()});
         steps.push_back({Direction::kClientToServer, TnsSns(SnsBody(true))});
-        steps.push_back({Direction::kServerToClient, TnsSns(SnsBody(true))});
+        steps.push_back({Direction::kServerToClient, TnsSns(SnsServerBody(true))});
         steps.push_back({Direction::kClientToServer, TnsSns(SnsKeyExchangeBody())});
         steps.push_back({Direction::kServerToClient, TnsSns(SnsKeyExchangeBody())});
         steps.push_back({Direction::kServerToClient,
@@ -1514,7 +1589,7 @@ void TestOperationalReviewBlockers() {
     {
         std::vector<std::pair<Direction, Bytes>> steps;
         steps.push_back({Direction::kClientToServer, TnsSns(SnsBody(true))});
-        steps.push_back({Direction::kServerToClient, TnsSns(SnsBody(false))});
+        steps.push_back({Direction::kServerToClient, TnsSns(SnsServerBody(false))});
         steps.push_back({Direction::kClientToServer,
                          TnsSns(SnsKeyExchangeBody())});
         steps.push_back({Direction::kServerToClient,
@@ -1555,7 +1630,7 @@ void TestOperationalReviewBlockers() {
     {
         std::vector<std::pair<Direction, Bytes>> steps;
         steps.push_back({Direction::kClientToServer, TnsSns(SnsBody(true))});
-        steps.push_back({Direction::kServerToClient, TnsSns(SnsBody(true))});
+        steps.push_back({Direction::kServerToClient, TnsSns(SnsServerBody(true))});
         steps.push_back({Direction::kClientToServer,
                          TnsSns(SnsKeyExchangeBody())});
         steps.push_back({Direction::kServerToClient,
@@ -2093,7 +2168,7 @@ void TestQaReviewRound2Blockers() {
         spoof_kx_steps.push_back(
             {Direction::kClientToServer, TnsSns(SnsBody(true))});
         spoof_kx_steps.push_back(
-            {Direction::kServerToClient, TnsSns(SnsBody(true))});
+            {Direction::kServerToClient, TnsSns(SnsServerBody(true, true))});
         spoof_kx_steps.push_back(
             {Direction::kClientToServer, TnsSns(old_const_kx)});
         spoof_kx_steps.push_back(
@@ -2168,7 +2243,7 @@ void TestAdvisorReviewB1B10AndNs() {
                                             {"AUTH_TERMINAL", "pts/9"},
                                             {"AUTH_MACHINE", "host9"}}))});
         steps.push_back({Direction::kClientToServer, TnsSns(SnsBody(true))});
-        steps.push_back({Direction::kServerToClient, TnsSns(SnsBody(true))});
+        steps.push_back({Direction::kServerToClient, TnsSns(SnsServerBody(true))});
         steps.push_back({Direction::kClientToServer,
                          TnsSns(SnsKeyExchangeBody())});
         steps.push_back({Direction::kServerToClient,
@@ -2205,7 +2280,7 @@ void TestAdvisorReviewB1B10AndNs() {
             steps.push_back({Direction::kClientToServer, ConnectPacket(descriptor)});
             steps.push_back({Direction::kServerToClient, AcceptPacket()});
             steps.push_back({Direction::kClientToServer, TnsSns(SnsBody(false))});
-            steps.push_back({Direction::kServerToClient, TnsSns(SnsBody(false))});
+            steps.push_back({Direction::kServerToClient, TnsSns(SnsServerBody(false))});
             Bytes partial = TnsData(0x03, ExecuteBody(6, 0x61, "SELECT 1 FROM dual"));
             partial.resize(40);
             steps.push_back({Direction::kClientToServer, partial});
@@ -2242,7 +2317,7 @@ void TestAdvisorReviewB1B10AndNs() {
             steps.push_back({Direction::kClientToServer, ConnectPacket(descriptor)});
             steps.push_back({Direction::kServerToClient, AcceptPacket()});
             steps.push_back({Direction::kClientToServer, TnsSns(SnsBody(true))});
-            steps.push_back({Direction::kServerToClient, TnsSns(SnsBody(true))});
+            steps.push_back({Direction::kServerToClient, TnsSns(SnsServerBody(true))});
             steps.push_back({Direction::kClientToServer,
                              TnsSns(SnsKeyExchangeBody())});
             steps.push_back({Direction::kServerToClient,
@@ -2589,6 +2664,268 @@ void TestAdvisorReviewB1B10AndNs() {
     }
 }
 
+void TestQaFinalBlockersABC() {
+    // A) TLS Finished verify_data length validation (TLS1.2=12,
+    // TLS1.3=SHA256 32/SHA384 48); 0/too-short must not prove encryption.
+    {
+        for (std::size_t bad_len : {std::size_t{0}, std::size_t{1},
+                                    std::size_t{11}, std::size_t{13}}) {
+            std::vector<std::pair<Direction, Bytes>> steps;
+            steps.push_back({Direction::kClientToServer, TlsClientHello()});
+            steps.push_back({Direction::kServerToClient, TlsServerHello()});
+            steps.push_back({Direction::kClientToServer, TlsChangeCipherSpec()});
+            steps.push_back({Direction::kClientToServer,
+                             TlsFinishedWithLength(bad_len)});
+            steps.push_back({Direction::kServerToClient, TlsChangeCipherSpec()});
+            steps.push_back({Direction::kServerToClient,
+                             TlsFinishedWithLength(bad_len)});
+            steps.push_back({Direction::kServerToClient, TlsAppData()});
+            const auto obs = RunChunks(steps);
+            CheckObservationValidity(obs, "tls12_bad_finished_len");
+            const auto* session = FindObs(obs, RecordKind::kSession);
+            Check(session != nullptr, "TLS1.2 bad Finished session missing");
+            if (session != nullptr) {
+                Check(session->visibility == Visibility::kTruncated,
+                      "TLS1.2 bad Finished visibility truncated");
+                Check(CellIs(*session, "oracle.connection_outcome",
+                             FieldState::kPresent) &&
+                          CellString(*session, "oracle.connection_outcome") ==
+                              "incomplete",
+                      "TLS1.2 bad Finished outcome incomplete");
+                Check(!(CellIs(*session, "oracle.tls_negotiated",
+                               FieldState::kPresent) &&
+                        CellString(*session, "oracle.tls_negotiated") == "true"),
+                      "TLS1.2 bad Finished must not prove tls_negotiated");
+            }
+        }
+        // TLS1.2 valid 12-byte Finished positive remains encrypted.
+        {
+            const auto obs = RunChunks(TlsFullHandshakeSteps());
+            CheckObservationValidity(obs, "tls12_valid_finished");
+            const auto* session = FindObs(obs, RecordKind::kSession);
+            Check(session != nullptr &&
+                      session->visibility == Visibility::kEncrypted,
+                  "TLS1.2 valid Finished remains encrypted");
+        }
+        // TLS1.3 SHA-256 cipher 0x1301 requires 32-byte Finished.
+        {
+            std::vector<std::pair<Direction, Bytes>> ok;
+            ok.push_back({Direction::kClientToServer, TlsClientHello()});
+            ok.push_back({Direction::kServerToClient, TlsServerHello13(0x1301)});
+            ok.push_back({Direction::kClientToServer, TlsChangeCipherSpec()});
+            ok.push_back({Direction::kClientToServer, TlsFinishedWithLength(32)});
+            ok.push_back({Direction::kServerToClient, TlsChangeCipherSpec()});
+            ok.push_back({Direction::kServerToClient, TlsFinishedWithLength(32)});
+            ok.push_back({Direction::kServerToClient, TlsAppData()});
+            const auto obs = RunChunks(ok);
+            CheckObservationValidity(obs, "tls13_sha256_valid");
+            const auto* session = FindObs(obs, RecordKind::kSession);
+            Check(session != nullptr &&
+                      session->visibility == Visibility::kEncrypted &&
+                      CellString(*session, "oracle.tls_negotiated") == "true" &&
+                      CellString(*session, "oracle.connection_outcome") ==
+                          "encrypted",
+                  "TLS1.3 SHA256 valid 32-byte Finished encrypted");
+        }
+        for (std::size_t bad_len : {std::size_t{0}, std::size_t{1},
+                                    std::size_t{12}, std::size_t{31}}) {
+            std::vector<std::pair<Direction, Bytes>> bad;
+            bad.push_back({Direction::kClientToServer, TlsClientHello()});
+            bad.push_back({Direction::kServerToClient, TlsServerHello13(0x1301)});
+            bad.push_back({Direction::kClientToServer, TlsChangeCipherSpec()});
+            bad.push_back({Direction::kClientToServer,
+                           TlsFinishedWithLength(bad_len)});
+            bad.push_back({Direction::kServerToClient, TlsChangeCipherSpec()});
+            bad.push_back({Direction::kServerToClient,
+                           TlsFinishedWithLength(bad_len)});
+            bad.push_back({Direction::kServerToClient, TlsAppData()});
+            const auto obs = RunChunks(bad);
+            CheckObservationValidity(obs, "tls13_sha256_bad_finished");
+            const auto* session = FindObs(obs, RecordKind::kSession);
+            Check(session != nullptr &&
+                      session->visibility != Visibility::kEncrypted &&
+                      !(CellIs(*session, "oracle.tls_negotiated",
+                               FieldState::kPresent) &&
+                        CellString(*session, "oracle.tls_negotiated") == "true"),
+                  "TLS1.3 SHA256 bad Finished must not encrypted");
+        }
+        // TLS1.3 SHA-384 cipher 0x1302 requires 48-byte Finished.
+        {
+            std::vector<std::pair<Direction, Bytes>> ok;
+            ok.push_back({Direction::kClientToServer, TlsClientHello()});
+            ok.push_back({Direction::kServerToClient, TlsServerHello13(0x1302)});
+            ok.push_back({Direction::kClientToServer, TlsChangeCipherSpec()});
+            ok.push_back({Direction::kClientToServer, TlsFinishedWithLength(48)});
+            ok.push_back({Direction::kServerToClient, TlsChangeCipherSpec()});
+            ok.push_back({Direction::kServerToClient, TlsFinishedWithLength(48)});
+            ok.push_back({Direction::kServerToClient, TlsAppData()});
+            const auto obs = RunChunks(ok);
+            CheckObservationValidity(obs, "tls13_sha384_valid");
+            const auto* session = FindObs(obs, RecordKind::kSession);
+            Check(session != nullptr &&
+                      session->visibility == Visibility::kEncrypted,
+                  "TLS1.3 SHA384 valid 48-byte Finished encrypted");
+        }
+        {
+            std::vector<std::pair<Direction, Bytes>> bad;
+            bad.push_back({Direction::kClientToServer, TlsClientHello()});
+            bad.push_back({Direction::kServerToClient, TlsServerHello13(0x1302)});
+            bad.push_back({Direction::kClientToServer, TlsChangeCipherSpec()});
+            bad.push_back({Direction::kClientToServer, TlsFinishedWithLength(32)});
+            bad.push_back({Direction::kServerToClient, TlsChangeCipherSpec()});
+            bad.push_back({Direction::kServerToClient, TlsFinishedWithLength(32)});
+            bad.push_back({Direction::kServerToClient, TlsAppData()});
+            const auto obs = RunChunks(bad);
+            CheckObservationValidity(obs, "tls13_sha384_short_finished");
+            const auto* session = FindObs(obs, RecordKind::kSession);
+            Check(session != nullptr &&
+                      session->visibility != Visibility::kEncrypted,
+                  "TLS1.3 SHA384 32-byte Finished must not encrypted");
+        }
+    }
+    // B) Server key exchange is required: offer+accept+client-only KX must
+    // not trigger encrypted.
+    {
+        std::vector<std::pair<Direction, Bytes>> steps;
+        steps.push_back({Direction::kClientToServer, TnsSns(SnsBody(true))});
+        steps.push_back({Direction::kServerToClient, TnsSns(SnsServerBody(true))});
+        steps.push_back({Direction::kClientToServer,
+                         TnsSns(SnsKeyExchangeBody())});
+        steps.push_back({Direction::kServerToClient,
+                         TnsData(0xa5, Bytes{0x13, 0x37, 0x42})});
+        const auto obs = RunChunks(steps);
+        CheckObservationValidity(obs, "sns_missing_server_key_exchange");
+        const auto* session = FindObs(obs, RecordKind::kSession);
+        Check(session != nullptr, "SNS missing server KX session missing");
+        if (session != nullptr) {
+            Check(session->visibility != Visibility::kEncrypted,
+                  "client-only key exchange must not be encrypted");
+            Check(!CellIs(*session, "oracle.native_encryption",
+                          FieldState::kPresent),
+                  "client-only key exchange must not set native true");
+            Check(CellString(*session, "oracle.connection_outcome") ==
+                      "incomplete",
+                  "client-only key exchange outcome incomplete");
+        }
+        // Embedded real server negotiation key-exchange structure is accepted.
+        std::vector<std::pair<Direction, Bytes>> embedded;
+        embedded.push_back({Direction::kClientToServer, TnsSns(SnsBody(true))});
+        embedded.push_back(
+            {Direction::kServerToClient, TnsSns(SnsServerBody(true, true))});
+        embedded.push_back({Direction::kClientToServer,
+                            TnsSns(SnsKeyExchangeBody())});
+        embedded.push_back({Direction::kServerToClient,
+                            TnsData(0xa5, Bytes{0x13, 0x37, 0x42})});
+        const auto obs_embedded = RunChunks(embedded);
+        CheckObservationValidity(obs_embedded, "sns_embedded_server_kx");
+        const auto* emb_session = FindObs(obs_embedded, RecordKind::kSession);
+        Check(emb_session != nullptr &&
+                  emb_session->visibility == Visibility::kEncrypted &&
+                  CellString(*emb_session, "oracle.native_encryption") == "true",
+              "real embedded server KEX + client KX becomes encrypted");
+    }
+    // C) Strict real-shape SNS negotiation/key-exchange validation; arbitrary
+    // shape-only contents fail closed.
+    {
+        SnsNegotiationInfo info;
+        Bytes offer = SnsBody(true);
+        Check(ParseSnsNegotiation(offer.data(), offer.size(), info) &&
+                  info.is_client_offer && info.has_encryption_params,
+              "strict real client offer shape parses");
+        Bytes server = SnsServerBody(true);
+        Check(ParseSnsNegotiation(server.data(), server.size(), info) &&
+                  info.is_server_response && info.has_encryption_params &&
+                  !info.has_server_key_exchange,
+              "strict real server response shape parses");
+        Bytes server_kx = SnsServerBody(true, true);
+        Check(ParseSnsNegotiation(server_kx.data(), server_kx.size(), info) &&
+                  info.is_server_response && info.has_encryption_params &&
+                  info.has_server_key_exchange,
+              "strict real server embedded KX shape parses");
+
+        // Corrupt one strict negotiation field (unknown algorithm id 0xAA).
+        Bytes bad_offer = offer;
+        auto find_magics = [](const Bytes& b) {
+            std::vector<std::size_t> out;
+            for (std::size_t i = 0; i + 4 <= b.size(); ++i) {
+                if (b[i] == 0x04 && b[i + 1] == 0x00 && b[i + 2] == 0x05 &&
+                    b[i + 3] == 0x15) {
+                    out.push_back(i);
+                }
+            }
+            return out;
+        };
+        const auto om = find_magics(bad_offer);
+        Check(om.size() == 4, "client offer magic count");
+        if (om.size() == 4) {
+            bad_offer[om[2] + 8 + 3] = 0xAA;
+            Check(!ParseSnsNegotiation(bad_offer.data(), bad_offer.size(),
+                                       info),
+                  "unknown SNS algorithm parameter rejected");
+        }
+        // Corrupt server embedded key-exchange prime prefix.
+        Bytes bad_server_kx = server_kx;
+        const auto sm = find_magics(bad_server_kx);
+        Check(sm.size() == 4, "server response magic count");
+        if (sm.size() == 4) {
+            const std::size_t last_value = sm[3] + 8;
+            // First TLV header is 4 bytes; TLV2 starts after two 6-byte TLVs.
+            const std::size_t tlv2 = last_value + 4 + 6 + 6;
+            if (tlv2 + 4 + 16 <= bad_server_kx.size()) {
+                bad_server_kx[tlv2 + 4] ^= 0xFF;
+                Check(!ParseSnsNegotiation(bad_server_kx.data(),
+                                           bad_server_kx.size(), info),
+                      "corrupted embedded server KEX prime rejected");
+            }
+        }
+
+        Bytes real_kx = SnsKeyExchangeBody();
+        Check(ValidateSnsKeyExchange(real_kx.data(), real_kx.size()),
+              "real-shape client KX validates");
+        Bytes bad_len = real_kx;
+        bad_len.push_back(0x00);
+        Check(!ValidateSnsKeyExchange(bad_len.data(), bad_len.size()),
+              "wrong-size client KX rejected");
+        Bytes bad_type = real_kx;
+        bad_type[18] = 0x02;
+        Check(!ValidateSnsKeyExchange(bad_type.data(), bad_type.size()),
+              "wrong type byte client KX rejected");
+        Bytes low_entropy(275, 0);
+        std::copy(real_kx.begin(), real_kx.begin() + 18, low_entropy.begin());
+        low_entropy[18] = 0x01;
+        Check(!ValidateSnsKeyExchange(low_entropy.data(), low_entropy.size()),
+              "low-entropy fake client KX rejected");
+
+        // Decoder negative: valid negotiation + arbitrary old-shape KX fails.
+        Bytes old_shape_kx(300, 0);
+        const std::uint8_t old_header[20] = {
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x03, 0x00,
+            0x01, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x01, 0x67};
+        std::copy(std::begin(old_header), std::end(old_header),
+                  old_shape_kx.begin());
+        for (std::size_t i = 20; i < old_shape_kx.size(); ++i) {
+            old_shape_kx[i] = static_cast<std::uint8_t>((i * 17u + 3u) & 0xffu);
+        }
+        std::vector<std::pair<Direction, Bytes>> spoof_steps;
+        spoof_steps.push_back(
+            {Direction::kClientToServer, TnsSns(SnsBody(true))});
+        spoof_steps.push_back(
+            {Direction::kServerToClient, TnsSns(SnsServerBody(true, true))});
+        spoof_steps.push_back(
+            {Direction::kClientToServer, TnsSns(old_shape_kx)});
+        spoof_steps.push_back(
+            {Direction::kServerToClient,
+             TnsData(0xa5, Bytes{0x13, 0x37, 0x42})});
+        const auto obs = RunChunks(spoof_steps);
+        CheckObservationValidity(obs, "sns_c_arbitrary_kx_shape");
+        const auto* session = FindObs(obs, RecordKind::kSession);
+        Check(session != nullptr && session->visibility != Visibility::kEncrypted &&
+                  !CellIs(*session, "oracle.native_encryption",
+                          FieldState::kPresent),
+              "arbitrary old-shape KX contents fail closed");
+    }
+}
+
 void TestBlindRuntimeGate() {
     const std::string descriptor =
         "(DESCRIPTION=(CONNECT_DATA=(SERVICE_NAME=XEPDB1)(SID=ORCL))"
@@ -2642,6 +2979,7 @@ int main() {
     TestOperationalReviewBlockers();
     TestQaReviewRound2Blockers();
     TestAdvisorReviewB1B10AndNs();
+    TestQaFinalBlockersABC();
     TestBlindRuntimeGate();
     if (g_failures != 0) {
         std::cerr << g_failures << " check(s) failed\n";

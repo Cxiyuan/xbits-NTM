@@ -1,6 +1,7 @@
 #include "tns_protocol.h"
 
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <cstring>
 #include <string>
@@ -582,18 +583,208 @@ bool ParseOpiBanner(const std::uint8_t* body, std::size_t size, std::string& ban
     return true;
 }
 
+namespace {
+
+bool IsKnownSnsEncryptionAlg(std::uint8_t alg) noexcept {
+    switch (alg) {
+    case 0x06:
+    case 0x08:
+    case 0x0A:
+    case 0x0B:
+    case 0x0C:
+    case 0x0F:
+    case 0x10:
+    case 0x11:
+        return true;
+    default:
+        return false;
+    }
+}
+
+bool SnsBytesEqual(const std::uint8_t* p, const std::uint8_t* expected,
+                   std::size_t n) noexcept {
+    for (std::size_t i = 0; i < n; ++i) {
+        if (p[i] != expected[i]) return false;
+    }
+    return true;
+}
+
+bool ValidateSnsClientService8(const std::uint8_t* v, std::size_t len) {
+    static constexpr std::uint8_t kPrefix[6] = {0x08, 0x00, 0x01, 0x00, 0x00, 0x01};
+    static constexpr std::uint8_t kTail[20] = {
+        0x01, 0xDE, 0xAD, 0xBE, 0xEF, 0x00, 0x03, 0x00, 0x00, 0x00,
+        0x04, 0x00, 0x04, 0x00, 0x01, 0x00, 0x01, 0x00, 0x02, 0x00};
+    if (len != 34) return false;
+    if (!SnsBytesEqual(v, kPrefix, sizeof(kPrefix))) return false;
+    if (!SnsBytesEqual(v + 14, kTail, sizeof(kTail))) return false;
+    bool session_nonzero = false;
+    for (std::size_t i = 6; i < 14; ++i) {
+        if (v[i] != 0) session_nonzero = true;
+    }
+    return session_nonzero;
+}
+
+bool ValidateSnsClientService2(const std::uint8_t* v, std::size_t len) {
+    static constexpr std::uint8_t kExpected[12] = {
+        0x02, 0x00, 0x03, 0xE0, 0xE1, 0x00,
+        0x02, 0x00, 0x06, 0xFC, 0xFF, 0x00};
+    return len == sizeof(kExpected) &&
+           SnsBytesEqual(v, kExpected, sizeof(kExpected));
+}
+
+bool ValidateSnsClientEncryptionParam(const std::uint8_t* v, std::size_t len,
+                                      bool& has_encryption) {
+    // Client encryption type 0x0001 record: [type][level=1][alg][0].
+    if (len != 5 || v[0] != 0x01 || v[1] != 0x00 || v[2] != 0x01 ||
+        v[4] != 0x00) {
+        return false;
+    }
+    if (!IsKnownSnsEncryptionAlg(v[3])) return false;
+    has_encryption = true;
+    return true;
+}
+
+bool ValidateSnsClientEncryptionList(const std::uint8_t* v, std::size_t len) {
+    // Client clear/default type 0x000c list record (no active selection).
+    static constexpr std::uint8_t kPrefix[4] = {0x0C, 0x00, 0x01, 0x00};
+    static constexpr std::uint8_t kSuffix[4] = {0x02, 0x01, 0x03, 0x00};
+    if (len != 16) return false;
+    if (!SnsBytesEqual(v, kPrefix, sizeof(kPrefix))) return false;
+    if (!SnsBytesEqual(v + 12, kSuffix, sizeof(kSuffix))) return false;
+    for (std::size_t i = 4; i < 12; ++i) {
+        if (!IsKnownSnsEncryptionAlg(v[i])) return false;
+    }
+    return true;
+}
+
+bool ValidateSnsService6(const std::uint8_t* v, std::size_t len) {
+    static constexpr std::uint8_t kExpected[9] = {
+        0x06, 0x00, 0x01, 0x00, 0x03, 0x01, 0x04, 0x05, 0x06};
+    return len == sizeof(kExpected) &&
+           SnsBytesEqual(v, kExpected, sizeof(kExpected));
+}
+
+bool ValidateSnsServerService2a(const std::uint8_t* v, std::size_t len) {
+    static constexpr std::uint8_t kExpected[24] = {
+        0x02, 0x00, 0x06, 0x00, 0x1F, 0x00, 0x0E, 0x00,
+        0x01, 0xDE, 0xAD, 0xBE, 0xEF, 0x00, 0x03, 0x00,
+        0x00, 0x00, 0x02, 0x00, 0x04, 0x00, 0x01, 0x00};
+    return len == sizeof(kExpected) &&
+           SnsBytesEqual(v, kExpected, sizeof(kExpected));
+}
+
+bool ValidateSnsServerService2b(const std::uint8_t* v, std::size_t len) {
+    static constexpr std::uint8_t kExpected[6] = {
+        0x02, 0x00, 0x06, 0xFB, 0xFF, 0x00};
+    return len == sizeof(kExpected) &&
+           SnsBytesEqual(v, kExpected, sizeof(kExpected));
+}
+
+bool ValidateSnsServerEncryptionParam(const std::uint8_t* v, std::size_t len,
+                                      bool& has_encryption) {
+    // Server encryption type 0x0001 record: [type][level=2][alg][0];
+    // algorithm 0 means disabled/declined.
+    if (len != 5 || v[0] != 0x01 || v[1] != 0x00 || v[2] != 0x02 ||
+        v[4] != 0x00) {
+        return false;
+    }
+    if (v[3] == 0) return true;
+    if (!IsKnownSnsEncryptionAlg(v[3])) return false;
+    has_encryption = true;
+    return true;
+}
+
+bool ValidateSnsServerEmbeddedKeyExchange(const std::uint8_t* v,
+                                          std::size_t len) {
+    if (len < 8 || v[0] != 0x01 || v[1] != 0x00 || v[2] != 0x02 ||
+        v[3] != 0x00) {
+        return false;
+    }
+    std::size_t off = 4;
+    int tlv_index = 0;
+    while (off < len) {
+        if (off + 4 > len) return false;
+        const std::size_t item_len = ReadBe16(v + off);
+        const std::uint16_t type = ReadBe16(v + off + 2);
+        if (item_len == 0 || off + 4 + item_len > len) return false;
+        const std::uint8_t* data = v + off + 4;
+        switch (tlv_index) {
+        case 0:
+        case 1: {
+            static constexpr std::uint8_t kParam[2] = {0x08, 0x00};
+            if (item_len != 2 || type != 3 ||
+                !SnsBytesEqual(data, kParam, 2)) {
+                return false;
+            }
+            break;
+        }
+        case 2:
+            // Server KEX parameter block (mostly zero reserved data ending
+            // with a non-zero selector observed on real 21c server response).
+            if (item_len != 256 || type != 1) return false;
+            for (std::size_t i = 0; i < 248; ++i) {
+                if (data[i] != 0) return false;
+            }
+            if (data[255] == 0) return false;
+            break;
+        case 3: {
+            // RFC 3526 2048-bit MODP group (group 14) prime prefix/suffix.
+            static constexpr std::uint8_t kPrimeHead[16] = {
+                0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
+                0xC9, 0x0F, 0xDA, 0xA2, 0x21, 0x68, 0xC2, 0x34};
+            static constexpr std::uint8_t kPrimeTail[16] = {
+                0x15, 0x72, 0x8E, 0x5A, 0x8A, 0xAC, 0xAA, 0x68,
+                0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
+            if (item_len != 256 || type != 1) return false;
+            if (!SnsBytesEqual(data, kPrimeHead, sizeof(kPrimeHead)) ||
+                !SnsBytesEqual(data + 240, kPrimeTail, sizeof(kPrimeTail))) {
+                return false;
+            }
+            break;
+        }
+        case 4: {
+            if (item_len != 256 || type != 1) return false;
+            std::uint8_t distinct[256] = {};
+            for (std::size_t i = 0; i < item_len; ++i) {
+                distinct[data[i]] = 1;
+            }
+            int count = 0;
+            for (std::uint8_t seen : distinct) count += seen;
+            if (count < 32) return false;
+            break;
+        }
+        case 5: {
+            if (item_len != 20 || type != 1) return false;
+            bool nonzero = false;
+            bool varied = false;
+            for (std::size_t i = 0; i < item_len; ++i) {
+                if (data[i] != 0) nonzero = true;
+                if (data[i] != data[0]) varied = true;
+            }
+            if (!nonzero || !varied) return false;
+            break;
+        }
+        default:
+            return false;
+        }
+        off += 4 + item_len;
+        ++tlv_index;
+    }
+    return tlv_index == 6 && off == len;
+}
+
+} // namespace
+
 bool ParseSnsNegotiation(const std::uint8_t* body, std::size_t size,
                          SnsNegotiationInfo& out) {
     out = SnsNegotiationInfo{};
     if (body == nullptr || size < 24) return false;
     // Real Oracle 21c SNS header: 4-byte zero version, 2-byte big-endian
-    // service count, 2 reserved bytes.  The encryption negotiation exchange
-    // carries four service-parameter records (services == 4).
+    // service count, 2 reserved bytes; encryption negotiation uses 4 records.
     if (body[0] != 0 || body[1] != 0 || body[2] != 0 || body[3] != 0) {
         return false;
     }
-    if (body[6] != 0 || body[7] != 0) return false;
-    if (ReadBe16(body + 4) != 4) return false;
+    if (body[6] != 0 || body[7] != 0 || ReadBe16(body + 4) != 4) return false;
     static constexpr std::uint8_t kMagic[4] = {0x04, 0x00, 0x05, 0x15};
     std::vector<std::size_t> magics;
     for (std::size_t i = 0; i + 8 <= size; ++i) {
@@ -604,6 +795,11 @@ bool ParseSnsNegotiation(const std::uint8_t* body, std::size_t size,
         }
     }
     if (magics.size() != 4 || magics[0] != 16) return false;
+    struct ValueView {
+        const std::uint8_t* data;
+        std::size_t len;
+    };
+    std::array<ValueView, 4> values{};
     for (std::size_t k = 0; k < magics.size(); ++k) {
         const std::size_t i = magics[k];
         if (i < 8 || i + 8 > size) return false;
@@ -620,76 +816,112 @@ bool ParseSnsNegotiation(const std::uint8_t* body, std::size_t size,
         }
         const std::uint8_t* preamble = body + i - 8;
         if (preamble[4] != 0 || preamble[5] != 0 ||
-            preamble[6] != 0 || preamble[7] != 0) {
-            return false;
-        }
-        if (preamble[1] != 0 || preamble[3] != 0 ||
+            preamble[6] != 0 || preamble[7] != 0 ||
+            preamble[1] != 0 || preamble[3] != 0 ||
             preamble[0] < 1 || preamble[0] > 4 ||
             preamble[2] < 1 || preamble[2] > 16) {
             return false;
         }
-        const std::size_t value_start = i + 8;
-        const std::size_t value_end =
+        const std::size_t start = i + 8;
+        const std::size_t end =
             (k + 1 < magics.size()) ? (magics[k + 1] - 8) : size;
-        if (value_end <= value_start || value_end > size) return false;
-        const std::size_t value_len = value_end - value_start;
-        if (value_len < 4 || value_len > 4096) return false;
-        const std::uint8_t* value = body + value_start;
-        const std::uint16_t service_type =
-            static_cast<std::uint16_t>(value[0] | (static_cast<std::uint16_t>(value[1]) << 8));
-        switch (service_type) {
-        case 0x0001:
-            // type 0x0001: encryption level/selected algorithm parameter.
-            // Non-zero algorithm byte means real encryption negotiation;
-            // zero means disabled/declined.
-            if (value_len >= 5 && value[2] >= 1 && value[2] <= 8 &&
-                value[3] != 0) {
-                out.has_encryption_params = true;
-            }
-            break;
-        case 0x0002:
-        case 0x0006:
-            if (value_len < 4) return false;
-            break;
-        case 0x0008:
-            if (value_len < 8) return false;
-            break;
-        case 0x000C:
-            if (value_len < 8) return false;
-            break;
-        default:
+        if (end <= start || end > size) return false;
+        values[k] = ValueView{body + start, end - start};
+    }
+    auto type_of = [&](std::size_t k) {
+        return static_cast<std::uint16_t>(
+            values[k].data[0] |
+            (static_cast<std::uint16_t>(values[k].data[1]) << 8));
+    };
+    // Client offer shape: [0x0008, 0x0002, encryption(1|12), 0x0006].
+    if (type_of(0) == 0x0008 && type_of(1) == 0x0002 &&
+        (type_of(2) == 0x0001 || type_of(2) == 0x000C) &&
+        type_of(3) == 0x0006) {
+        if (!ValidateSnsClientService8(values[0].data, values[0].len) ||
+            !ValidateSnsClientService2(values[1].data, values[1].len) ||
+            !ValidateSnsService6(values[3].data, values[3].len)) {
             return false;
         }
+        if (type_of(2) == 0x0001) {
+            bool enc = false;
+            if (!ValidateSnsClientEncryptionParam(values[2].data,
+                                                  values[2].len, enc)) {
+                return false;
+            }
+            out.has_encryption_params = enc;
+        } else {
+            if (!ValidateSnsClientEncryptionList(values[2].data,
+                                                 values[2].len)) {
+                return false;
+            }
+        }
+        out.is_client_offer = true;
+        out.valid_layout = true;
+        return true;
     }
-    out.valid_layout = true;
-    return true;
+    // Server response shape: [0x0002, 0x0002, 0x0001, 0x0001].
+    if (type_of(0) == 0x0002 && type_of(1) == 0x0002 &&
+        type_of(2) == 0x0001 && type_of(3) == 0x0001) {
+        if (!ValidateSnsServerService2a(values[0].data, values[0].len) ||
+            !ValidateSnsServerService2b(values[1].data, values[1].len)) {
+            return false;
+        }
+        bool enc = false;
+        if (!ValidateSnsServerEncryptionParam(values[2].data,
+                                              values[2].len, enc)) {
+            return false;
+        }
+        out.has_encryption_params = enc;
+        // Final server service: either short disable record or full embedded
+        // key-exchange TLV stream observed on real 21c wires.
+        static constexpr std::uint8_t kServerDisable[4] = {
+            0x01, 0x00, 0x02, 0x00};
+        if (values[3].len == 4 &&
+            SnsBytesEqual(values[3].data, kServerDisable, 4)) {
+            out.has_server_key_exchange = false;
+        } else if (ValidateSnsServerEmbeddedKeyExchange(values[3].data,
+                                                         values[3].len)) {
+            out.has_server_key_exchange = true;
+        } else {
+            return false;
+        }
+        out.is_server_response = true;
+        out.valid_layout = true;
+        return true;
+    }
+    return false;
 }
 
 bool ValidateSnsKeyExchange(const std::uint8_t* body, std::size_t size) {
-    if (body == nullptr || size < 256 || size > 512) return false;
-    // Real 21c services=1 key-exchange SNS body fixed header prefix:
+    if (body == nullptr || size != 275) return false;
+    // Real 21c services=1 client key-exchange SNS body fixed 18-byte header:
     //   00000000 0001 0000 0300 0100 0000 0001 0000
-    // followed by the key-exchange public material.
-    if (body[0] != 0 || body[1] != 0 || body[2] != 0 || body[3] != 0) {
-        return false;
-    }
-    if (ReadBe16(body + 4) != 1) return false;
-    if (body[6] != 0 || body[7] != 0) return false;
-    if (body[8] != 0x03 || body[9] != 0x00) return false;
-    if (body[10] != 0x01 || body[11] != 0x00) return false;
-    if (body[12] != 0 || body[13] != 0) return false;
-    if (body[14] != 0 || body[15] != 0x01) return false;
-    if (body[16] != 0 || body[17] != 0) return false;
-    // Reject shape-only constant/zero payloads while accepting real key
-    // exchange material.
-    std::uint8_t first = body[20];
-    bool varied = false;
+    static constexpr std::uint8_t kHeader[18] = {
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x03,
+        0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00};
+    if (!SnsBytesEqual(body, kHeader, sizeof(kHeader))) return false;
+    if (body[18] != 0x01) return false;
+    // Remaining 256 bytes are the client key-exchange material; reject
+    // constant/zero/low-entropy shape-only fillers.
+    std::uint8_t distinct[256] = {};
+    int distinct_count = 0;
     bool nonzero = false;
-    for (std::size_t i = 20; i < size; ++i) {
-        if (body[i] != first) varied = true;
-        if (body[i] != 0) nonzero = true;
+    int zero_run = 0;
+    int max_zero_run = 0;
+    for (std::size_t i = 19; i < size; ++i) {
+        if (!distinct[body[i]]) {
+            distinct[body[i]] = 1;
+            ++distinct_count;
+        }
+        if (body[i] != 0) {
+            nonzero = true;
+            zero_run = 0;
+        } else {
+            ++zero_run;
+            if (zero_run > max_zero_run) max_zero_run = zero_run;
+        }
     }
-    return varied && nonzero;
+    return nonzero && distinct_count >= 32 && max_zero_run <= 4;
 }
 
 bool SnsHasEncryptionNegotiation(const std::uint8_t* body, std::size_t size) {
@@ -749,15 +981,21 @@ bool ValidateTlsClientHello(const std::uint8_t* p, std::size_t len) {
     return off == len;
 }
 
-bool ValidateTlsServerHello(const std::uint8_t* p, std::size_t len) {
+bool ValidateTlsServerHello(const std::uint8_t* p, std::size_t len,
+                            std::uint16_t& selected_cipher,
+                            bool& tls13) {
+    selected_cipher = 0;
+    tls13 = false;
     if (len < 38) return false;
     if (!TlsVersionAllowed(p[0], p[1])) return false;
+    tls13 = (p[0] == 0x03 && p[1] == 0x04);
     std::size_t off = 34;
     const std::size_t session_len = p[off++];
     if (session_len > 32 || off + session_len > len) return false;
     off += session_len;
     if (off + 3 > len) return false;
-    if (ReadBe16(p + off) == 0) return false;
+    selected_cipher = ReadBe16(p + off);
+    if (selected_cipher == 0) return false;
     off += 2;
     if (p[off++] != 0) return false;
     if (off < len) {
@@ -765,10 +1003,44 @@ bool ValidateTlsServerHello(const std::uint8_t* p, std::size_t len) {
         const std::size_t ext_len = ReadBe16(p + off);
         off += 2;
         if (off + ext_len != len) return false;
-        if (!ValidateTlsExtensions(p + off, ext_len)) return false;
+        const std::uint8_t* ext = p + off;
+        if (!ValidateTlsExtensions(ext, ext_len)) return false;
+        std::size_t e = 0;
+        while (e + 4 <= ext_len) {
+            const std::uint16_t ext_type = ReadBe16(ext + e);
+            const std::size_t elen = ReadBe16(ext + e + 2);
+            const std::uint8_t* edata = ext + e + 4;
+            if (ext_type == 0x002B && elen == 2 &&
+                edata[0] == 0x03 && edata[1] == 0x04) {
+                tls13 = true;
+            }
+            e += 4 + elen;
+        }
         off += ext_len;
     }
     return off == len;
+}
+
+std::size_t Tls13FinishedVerifyLength(std::uint16_t cipher_suite) noexcept {
+    switch (cipher_suite) {
+    case 0x1301: // TLS_AES_128_GCM_SHA256
+    case 0x1303: // TLS_CHACHA20_POLY1305_SHA256
+    case 0x1304: // TLS_AES_128_CCM_SHA256
+    case 0x1305: // TLS_AES_128_CCM_8_SHA256
+        return 32;
+    case 0x1302: // TLS_AES_256_GCM_SHA384
+        return 48;
+    default:
+        return 0;
+    }
+}
+
+std::size_t ExpectedTlsFinishedLength(const TlsObservation& state) noexcept {
+    // TLS 1.0-1.2 Finished verify_data is always 12 bytes.  TLS 1.3 uses the
+    // transcript hash length of the selected cipher suite (SHA-256=32,
+    // SHA-384=48); unknown suites fail closed.
+    if (state.tls13) return Tls13FinishedVerifyLength(state.selected_cipher);
+    return 12;
 }
 
 bool KnownTlsHandshakeType(std::uint8_t type) noexcept {
@@ -838,10 +1110,15 @@ void AdvanceTlsRecord(const std::uint8_t* record, std::size_t size,
         }
         if (state.saw_change_cipher_spec && !coherent) {
             if (rec_len >= 16) {
-                // TLS 1.2 Finished is encrypted under the new cipher state;
-                // its handshake framing is not readable in plaintext.
+                // TLS 1.2/1.3 Finished after CCS is encrypted and its
+                // handshake header is unreadable.  Minimum plausible payload
+                // is verify_data (>=12) plus cipher overhead/MAC/tag (>=4),
+                // so rec_len >= 16 is a conservative lower bound; observed
+                // real 21c AES256-GCM record is 40 bytes.  Never infer
+                // Finished from shorter/empty records.
                 state.saw_finished = true;
                 state.saw_finished_after_ccs = true;
+                state.saw_encrypted_finished = true;
             } else {
                 state.order_invalid = true;
             }
@@ -874,17 +1151,30 @@ void AdvanceTlsRecord(const std::uint8_t* record, std::size_t size,
                 }
                 state.saw_client_hello = true;
             } else if (hs_type == 2) {
-                if (!ValidateTlsServerHello(hs_body, hs_len)) {
+                std::uint16_t cipher = 0;
+                bool tls13 = false;
+                if (!ValidateTlsServerHello(hs_body, hs_len, cipher, tls13)) {
                     state.malformed = true;
                     break;
                 }
                 state.saw_server_hello = true;
+                state.selected_cipher = cipher;
+                state.tls13 = tls13;
             } else if (hs_type == 20) {
                 state.saw_finished = true;
-                if (state.saw_change_cipher_spec) {
-                    state.saw_finished_after_ccs = true;
-                } else {
+                state.saw_plaintext_finished = true;
+                state.finished_plaintext_len = hs_len;
+                const std::size_t expected =
+                    ExpectedTlsFinishedLength(state);
+                if (!state.saw_change_cipher_spec) {
                     state.order_invalid = true;
+                } else if (expected == 0 || hs_len != expected) {
+                    // Finished verify_data length is version/cipher bound:
+                    // TLS 1.2 = 12, TLS 1.3 = SHA-256(32)/SHA-384(48).
+                    state.order_invalid = true;
+                } else {
+                    state.saw_finished_after_ccs = true;
+                    state.saw_encrypted_finished = false;
                 }
             }
             hp += 4 + hs_len;

@@ -334,10 +334,25 @@ struct TnsDecoder::Impl {
 
     bool SnsNegotiationComplete() const {
         // Bidirectional negotiation success with parsed real encryption
-        // parameters (client offer + server positive acceptance) followed by
-        // a validated key-exchange transition in the client direction.
+        // parameters (client offer + server positive acceptance) AND verified
+        // key-exchange structure in both directions.
         return sns_client_offer && sns_server_accept &&
-               sns_client_key_exchange;
+               sns_client_key_exchange && sns_server_key_exchange;
+    }
+
+    static std::size_t ExpectedTlsFinishedLen(const TlsObservation& server) {
+        if (!server.tls13) return 12;
+        switch (server.selected_cipher) {
+        case 0x1301:
+        case 0x1303:
+        case 0x1304:
+        case 0x1305:
+            return 32;
+        case 0x1302:
+            return 48;
+        default:
+            return 0;
+        }
     }
 
     void NoteCommandCode(std::uint8_t code) {
@@ -825,7 +840,8 @@ struct TnsDecoder::Impl {
             const bool negotiation_valid =
                 ParseSnsNegotiation(sns_body, sns_body_size, neg);
             if (from_client) {
-                if (negotiation_valid && neg.has_encryption_params) {
+                if (negotiation_valid && neg.is_client_offer &&
+                    neg.has_encryption_params) {
                     sns_client_offer = true;
                 }
                 if (sns_client_offer &&
@@ -834,8 +850,11 @@ struct TnsDecoder::Impl {
                 }
             } else {
                 if (sns_client_offer && negotiation_valid &&
-                    neg.has_encryption_params) {
+                    neg.is_server_response && neg.has_encryption_params) {
                     sns_server_accept = true;
+                    if (neg.has_server_key_exchange) {
+                        sns_server_key_exchange = true;
+                    }
                 }
                 if (sns_server_accept &&
                     ValidateSnsKeyExchange(sns_body, sns_body_size)) {
@@ -1005,6 +1024,13 @@ struct TnsDecoder::Impl {
             const bool client_hello_before = tls_state[0].saw_client_hello;
             const bool server_hello_before = tls_state[1].saw_server_hello;
             AdvanceTlsRecord(record, total, tls_state[di]);
+            if (di == 1 && tls_state[1].selected_cipher != 0) {
+                // Propagate server-selected version/cipher so client-side
+                // Finished verify_data length validation uses the negotiated
+                // TLS version/cipher rather than a local guess.
+                tls_state[0].selected_cipher = tls_state[1].selected_cipher;
+                tls_state[0].tls13 = tls_state[1].tls13;
+            }
             if (di == 0 && !client_hello_before &&
                 tls_state[0].saw_client_hello && tls_state[1].saw_server_hello) {
                 tls_order_invalid = true; // ServerHello before ClientHello.
@@ -1106,10 +1132,23 @@ struct TnsDecoder::Impl {
             MarkMalformed("tls_malformed_record");
             return;
         }
+        const std::size_t expected_finished =
+            ExpectedTlsFinishedLen(s);
+        const bool c_finished_ok =
+            c.saw_finished_after_ccs &&
+            (c.saw_encrypted_finished ||
+             (c.saw_plaintext_finished &&
+              c.finished_plaintext_len == expected_finished));
+        const bool s_finished_ok =
+            s.saw_finished_after_ccs &&
+            (s.saw_encrypted_finished ||
+             (s.saw_plaintext_finished &&
+              s.finished_plaintext_len == expected_finished));
         const bool handshake_proven =
             c.saw_client_hello && s.saw_server_hello &&
+            expected_finished != 0 &&
             !tls_order_invalid && !c.order_invalid && !s.order_invalid &&
-            c.saw_finished_after_ccs && s.saw_finished_after_ccs;
+            c_finished_ok && s_finished_ok;
         if (handshake_proven) {
             tls_negotiated = true;
             const bool encrypted_record_proven =
