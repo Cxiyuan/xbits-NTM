@@ -64,6 +64,14 @@ class PublicRulesPolicyRepoTests(unittest.TestCase):
         )
         self.assertEqual(set(self.ci["jobs"]), set(self.rh.BASELINE_JOBS))
 
+    def test_db_fixtures_job_is_wired_into_ci_gate(self) -> None:
+        self.assertIn(self.rh.DB_FIXTURES_JOB, self.ci["jobs"])
+        self.assertIn(
+            self.rh.DB_FIXTURES_JOB,
+            self.ci["jobs"][self.rh.GATE_JOB]["needs"],
+        )
+        self.assertIn("DB fixtures", self.rh.check_db_fixtures_job(self.ci))
+
     def test_rules_image_workflow_filename_is_rejected(self) -> None:
         workflow = copy.deepcopy(self.template)
         workflows = dict(self.workflows)
