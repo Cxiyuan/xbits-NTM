@@ -1,0 +1,145 @@
+Capture/probe deployment closeout notes (196.44 base acceptance)
+
+1. Host groups and the numeric UID 1000 gateway identity
+   Engine images are local-only (poc/engine-images/images.json,
+   local_only=true; never pushed to GHCR). Set SURICATA_IMAGE,
+   ZEEK_IMAGE and NDPI_IMAGE to the current local delivery tags (for
+   example xbits-suricata:8.0.8, xbits-zeek:9.0.2, xbits-ndpi:6.0.0),
+   then run `docker image inspect --format '{{.Id}}' "$IMAGE"` and confirm
+   the result equals the final image_id recorded in that inventory.
+   - The gateway and capture-gateway run as numeric UID 1000 (for example the
+     existing probe account). Add that account to the shared groups:
+       usermod -aG xbits,xbits-sideband,xbits-io-suricata,xbits-io-zeek,xbits-io-ndpi probe
+   - The nDPI exporter (SO_PEERCRED) and the Zeek plugin config both expect the
+     gateway peer UID to be 1000. docker-compose.engines.yml defaults
+     XBITS_GATEWAY_UID to 1000 and the rendered Zeek config fixes
+     gateway_uid=1000; leave the override unset or set to 1000 for this
+     deployment. Changing it without changing the whole peer-UID contract makes
+     local socket authentication fail.
+   - Engine containers start as root with cap_add, mount /etc/group read-only
+     so image-internal group names resolve to host GIDs, and drop via setpriv
+     to their dedicated UID (suricata 1001, zeek 1002, ndpi 1003) with ambient
+     capabilities. The numeric GIDs used by setpriv come from
+     XBITS_IO_<ENGINE>_GID and XBITS_XBITS_GID; never rely on image-internal
+     group numbers matching the host.
+
+2. Shared /run/xbits tmpfs ownership and modes
+   G_SB=$(getent group xbits-sideband | cut -d: -f3)
+   G_X=$(getent group xbits | cut -d: -f3)
+   install -d -o 1000 -g "$G_SB" -m 0755 /run/xbits
+   install -d -o 1000 -g "$G_SB" -m 0755 /run/xbits/{sockets,ready,ready-tmp,sideband}
+   install -d -o 1000 -g "$G_X"  -m 0775 /run/xbits/{status,config}
+   install -d -o 1000 -g "$G_SB" -m 0770 /run/xbits/recordings
+   install -d -o 0    -g 0       -m 1777 /run/xbits/suricata-logs
+   chown 1000:"$G_SB" /run/xbits
+   Suricata's default-log-dir is /run/xbits/suricata-logs (writable by UID 1001
+   through the 1777 directory); no host /var/log/suricata directory is mounted.
+   The compose file also keeps /opt/xbits/suricata/var on a writable tmpfs
+   (mode 1777) for the image entrypoint's runtime/rule directories.
+
+2a. Zeek plugin configuration (required; the image has no default file)
+   The xbits-zeek:9.0.2 image does not ship /etc/xbits/zeek-plugin.conf, while
+   the compiled plugin always reads that exact path. After section 2 creates
+   /run/xbits/config, generate the file from the unpacked artifact directory
+   (or poc/capture-gateway/deploy in a checkout) before starting Zeek:
+     ./render-zeek-config.py \
+       --probe-id "$PROBE_ID" \
+       --iface "${CAPTURE_IFACE:-poc1}" \
+       --instance-id 01 \
+       --capture-point-id "$CAPTURE_POINT_ID"
+   Defaults are --output /run/xbits/config/zeek-plugin.conf, --iface poc1,
+   --instance-id 01, --queue-max-bytes 16777216, and --queue-max-items 8192.
+   The renderer enforces the plugin instance-id rules, requires probe_id and
+   capture_point_id, and writes the fixed contract: socket_dir
+   /run/xbits/sockets, status_socket_path
+   /run/xbits/status/zeek-<instance_id>.sock, stream_map exactly
+   {weird:weird, xbits_http_raw:raw, *:meta}, and gateway_uid=1000. It writes
+   atomically (temp file + fsync + rename + directory fsync), sets mode 0644,
+   and fails closed on a missing parent, symlink, non-regular output target,
+   invalid input, or write error. The file contains no secrets. Regenerate it
+   whenever probe_id, capture_point_id, iface, or instance_id changes.
+   docker-compose.engines.yml mounts the generated file read-only at the exact
+   path the plugin reads:
+     /run/xbits/config/zeek-plugin.conf:/etc/xbits/zeek-plugin.conf:ro
+   Any 196.44 or external compose override must provide the same schema and
+   read-only target path; do not omit it or rely on an image-default file.
+
+3. Epoch high-water permissions
+   The connector gateway requires /var/lib/xbits-ntm/connector-gateway-epoch
+   to be 0700 directories and 0600 files. Pre-create and repair any existing
+   directories after deployment:
+     install -d -o 1000 -g "$G_SB" -m 0700 /var/lib/xbits-ntm/connector-gateway-epoch
+     chown -R 1000:"$G_SB" /var/lib/xbits-ntm/connector-gateway-epoch
+     find /var/lib/xbits-ntm/connector-gateway-epoch -type d -exec chmod 0700 {} +
+     find /var/lib/xbits-ntm/connector-gateway-epoch -type f -exec chmod 0600 {} +
+
+4. nDPI provenance and normalization snapshot
+   The five provenance SHA-256 values are fail-closed environment inputs.
+   For the current 196.44 image xbits-ndpi:6.0.0
+   (image_id sha256:bec7d433e7c3a70be1aa81b4be0abde28691ef00c8c99aa54976cec83dddf499),
+   the approved build/acceptance record contains these values:
+     XBITS_NDPI_BINARY_SHA256=78ee2eb23565dcc5f09f2d51b2f817d97486945590269986f3fc2369c47669ca
+     XBITS_EXPORTER_BINARY_SHA256=0801b1176aa238630bdaa6f449c4aa183bf23a89bf673acd6d532c469e00a8c2
+     XBITS_EXPORTER_CONFIG_SHA256=029193cd9030d0a9b1927653ab9c14c476c4790c284824f4e360aad64bb27104
+     XBITS_LICENSE_SHA256=9ccf26cfe845e0eb8bb58053e47366e7ab6b697ae010f7650978d4b71b7d1fc1
+   XBITS_NDPI_BINARY_SHA256 covers the linked
+   /opt/xbits/ndpi/lib/libndpi.so.6.0.0 library used by the exporter, not the
+   unused ndpiReader binary. XBITS_LICENSE_SHA256 is the SHA-256 of the
+   nDPI-6.0 COPYING file in the approved source tree.
+   XBITS_EXPORTER_CONFIG_SHA256 is an approved exporter-configuration
+   provenance value from the build/deployment record (not a digest of a file
+   shipped inside the image); for the 196.44 base acceptance record it is the
+   value above and is also carried in the normalization receipt as
+   exporter_config_sha256. After any image replacement, verify the new image_id
+   and obtain all five approved values from that image's build record instead
+   of copying these values blindly.
+   The linked library and exporter binary can be checked against the local image
+   with:
+     docker run --rm --entrypoint sha256sum xbits-ndpi:6.0.0 \
+       /opt/xbits/ndpi/lib/libndpi.so.6.0.0 \
+       /opt/xbits/ndpi/bin/xbits-ndpi-exporter
+   XBITS_NDPI_CONFIG_SHA256 is the embedded config_sha256 of the approved
+   canonical normalization snapshot. The immutable bootstrap defaults
+   (ja3s=true, ja4c=true, tls_max_blocks=0) hash to
+     b1556cad35b780414798d624ff1f5d4fa4765c16369d75f4f3a272ca227cea08
+   while the temporary 196.44 acceptance override (ja3s=false,
+   tls_max_blocks=32) hashed to
+     b69fc9190c353316c20111ff711b1e8598895cff9eead4c62ce92f39ca5e8ebf.
+   Use the config_sha256 value from the snapshot approved for the target
+   deployment; the exporter re-reads and verifies that snapshot line at startup
+   before emitting data.
+   The capture-gateway startup implementation (PR #85) always materializes
+   /run/xbits/config/ndpi-normalization.conf before the exporter/service starts,
+   including deployments with no settings MySQL: no manual snapshot placement
+   is required. Startup precedence is: (1) a ready settings MySQL startup
+   overlay (applied values plus pending RESTART values), then (2) immutable
+   bootstrap defaults from settings.DefaultNormalizationSettings()
+   (ja3s_fingerprint_enabled=true, ja4c_fingerprint_enabled=true,
+   tls_max_blocks=0), optionally overridden by
+   XBITS_NDPI_JA3S_FINGERPRINT_ENABLED, XBITS_NDPI_JA4C_FINGERPRINT_ENABLED,
+   and XBITS_NDPI_TLS_MAX_BLOCKS, then (3) the same contract defaults as a
+   defensive fallback. The snapshot is written atomically (temp file + rename)
+   with file mode 0644 in a 0755 directory; an unchanged snapshot preserves its
+   receipt, while a changed overlay invalidates the old receipt. A corrupt
+   existing snapshot, a symlink target, or any write failure fails startup
+   closed instead of silently overwriting or continuing with a stale config.
+   The acceptance snapshot with ja3s=false and tls_max_blocks=32 was a temporary
+   override example, not the contract default; do not hand-place it in normal
+   deployments.
+   Expected degradation boundary: when XBITS_SETTINGS_MYSQL_DSN is configured
+   but the settings MySQL store is unreachable at startup and
+   XBITS_SETTINGS_MYSQL_MIGRATE=false, capture-gateway logs
+   settings_store_unavailable and falls back to the bootstrap defaults above
+   (materializing that snapshot). It intentionally does not retain the last
+   MySQL-applied normalization values; preserving those would require a
+   separate local cache design and is not part of this release.
+
+5. queue_full coverage
+   The base deployment does not deliberately saturate gateway queues; under
+   default limits the 196.44 run observed no queue_full drops (it did not
+   capture continuous per-second queue depth, so this is not a capacity
+   margin claim). The queue_full path is covered by the gateway Go queue
+   tests and the reduced-limit backpressure variant in
+   tests/engine/run_gateway_e2e.py (queue_limits for zeek/ndpi); a live probe
+   variant can lower queue_limits in a dedicated gateway configuration and
+   replay against a paused Kafka listener.
