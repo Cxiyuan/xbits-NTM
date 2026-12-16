@@ -1,0 +1,1027 @@
+{
+  "schema": "xbits.db-protocol-frame-fixtures/v1",
+  "notice": "PARSER UNIT-TEST FIXTURES ONLY: synthetic protocol frames derived from public wire formats; not real engine acceptance captures. Real pcaps live only under /root/xbits-db-real-corpus/restricted/ and never enter the repo or CI.",
+  "protocol": "oracle",
+  "analyzer_component": "xbits/db/oracle",
+  "source_kind": "synthetic_protocol_frames_unit_test_only",
+  "real_pcap_policy": "real pcaps are restricted to /root/xbits-db-real-corpus/restricted/ and are never committed",
+  "ttc_skeleton_notice": "Oracle TTC upper-layer bytes are a synthetic development skeleton, not real Oracle 21c evidence.",
+  "scenarios": [
+    {
+      "case_id": "oracle_tns_connect_accept_auth_success",
+      "title": "TNS CONNECT/ACCEPT descriptor fields + TTC login (password dropped) auth success",
+      "coverage_tags": [
+        "tns_connect",
+        "accept",
+        "auth",
+        "present",
+        "not_observed"
+      ],
+      "capture_evidence": "synthetic_protocol_frames_unit_test_only",
+      "frames": [
+        {
+          "direction": "c2s",
+          "capture_ts_ns": 1770000000000000000,
+          "bytes_hex": "00f0000001000000013901390000200020000000000000a6004a000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000284445534352495054494f4e3d28414444524553533d2850524f544f434f4c3d5443502928484f53543d3132372e302e302e312928504f52543d31353231292928434f4e4e4543545f444154413d28534552564943455f4e414d453d4f52434c5044423129285349443d4f52434c292850524f4752414d3d73716c706c757329285445524d494e414c3d787465726d29284d414348494e453d636c69656e74686f7374292929"
+        },
+        {
+          "direction": "s2c",
+          "capture_ts_ns": 1770000000000001000,
+          "bytes_hex": "00180000020000000139013900002000200000000000001a"
+        },
+        {
+          "direction": "c2s",
+          "capture_ts_ns": 1770000000000002000,
+          "bytes_hex": "005800000600000000005454430105004755534552000553434f545441555448000870617373776f726450415353002858424954535f544553545f4f4e4c595f53454e54494e454c5f4f5241434c455f50415353574f5244"
+        },
+        {
+          "direction": "s2c",
+          "capture_ts_ns": 1770000000000003000,
+          "bytes_hex": "002b00000600000000005454430106001a4155544800026f6b534552564552000a32312e332e302e302e30"
+        }
+      ],
+      "expected_observations": [
+        {
+          "record_kind": "session",
+          "fields": {
+            "oracle.command_code": {
+              "state": "present",
+              "value": 1,
+              "reason_code": null
+            },
+            "oracle.service_name": {
+              "state": "present",
+              "value": "ORCLPDB1",
+              "reason_code": null
+            },
+            "oracle.sid": {
+              "state": "present",
+              "value": "ORCL",
+              "reason_code": null
+            },
+            "oracle.client_program": {
+              "state": "present",
+              "value": "sqlplus",
+              "reason_code": null
+            },
+            "oracle.terminal": {
+              "state": "present",
+              "value": "xterm",
+              "reason_code": null
+            },
+            "oracle.client_machine": {
+              "state": "present",
+              "value": "clienthost",
+              "reason_code": null
+            },
+            "oracle.username": {
+              "state": "present",
+              "value": "SCOTT",
+              "reason_code": null
+            },
+            "oracle.auth_mechanism": {
+              "state": "present",
+              "value": "password",
+              "reason_code": null
+            },
+            "oracle.auth_success": {
+              "state": "present",
+              "value": true,
+              "reason_code": null
+            },
+            "oracle.native_encryption": {
+              "state": "present",
+              "value": false,
+              "reason_code": null
+            },
+            "oracle.tls_negotiated": {
+              "state": "present",
+              "value": false,
+              "reason_code": null
+            },
+            "oracle.server_version": {
+              "state": "present",
+              "value": "21.3.0.0.0",
+              "reason_code": null
+            },
+            "oracle.connection_outcome": {
+              "state": "present",
+              "value": "ok",
+              "reason_code": null
+            }
+          },
+          "present_witnesses": [
+            "tns_connect_descriptor_plaintext",
+            "ttc_login",
+            "ttc_auth_ok"
+          ],
+          "forbidden_tokens": [
+            "XBITS_TEST_ONLY_SENTINEL_ORACLE_PASSWORD"
+          ]
+        }
+      ],
+      "expected_reason_codes": [],
+      "notes": "Upper TTC layer is a synthetic public-format skeleton for parser unit tests; not real Oracle 21c capture evidence."
+    },
+    {
+      "case_id": "oracle_ttc_execute_fetch_row_count",
+      "title": "TTC execute/fetch exposes sql_template/sql_sha256, statement/resultset indices and row count only",
+      "coverage_tags": [
+        "ttc_execute",
+        "fetch",
+        "present",
+        "statement_index",
+        "resultset_index"
+      ],
+      "capture_evidence": "synthetic_protocol_frames_unit_test_only",
+      "frames": [
+        {
+          "direction": "c2s",
+          "capture_ts_ns": 1770000000000000000,
+          "bytes_hex": "00f0000001000000013901390000200020000000000000a6004a000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000284445534352495054494f4e3d28414444524553533d2850524f544f434f4c3d5443502928484f53543d3132372e302e302e312928504f52543d31353231292928434f4e4e4543545f444154413d28534552564943455f4e414d453d4f52434c5044423129285349443d4f52434c292850524f4752414d3d73716c706c757329285445524d494e414c3d787465726d29284d414348494e453d636c69656e74686f7374292929"
+        },
+        {
+          "direction": "s2c",
+          "capture_ts_ns": 1770000000000001000,
+          "bytes_hex": "00180000020000000139013900002000200000000000001a"
+        },
+        {
+          "direction": "c2s",
+          "capture_ts_ns": 1770000000000002000,
+          "bytes_hex": "005800000600000000005454430105004755534552000553434f545441555448000870617373776f726450415353002858424954535f544553545f4f4e4c595f53454e54494e454c5f4f5241434c455f50415353574f5244"
+        },
+        {
+          "direction": "s2c",
+          "capture_ts_ns": 1770000000000003000,
+          "bytes_hex": "002b00000600000000005454430106001a4155544800026f6b534552564552000a32312e332e302e302e30"
+        },
+        {
+          "direction": "c2s",
+          "capture_ts_ns": 1770000000000004000,
+          "bytes_hex": "00880000060000000000545443010300774b494e44000373716c53514c006253454c4543542069642046524f4d2068722e656d706c6f79656573205748455245206e616d65203d202758424954535f544553545f4f4e4c595f53454e54494e454c5f4f5241434c455f53514c5f4c49544552414c2720414e44206964203d20343253544d54000131"
+        },
+        {
+          "direction": "s2c",
+          "capture_ts_ns": 1770000000000005000,
+          "bytes_hex": "0031000006000000000054544301060020524f5753000130434f4c53000131535441545553000a657865637574655f6f6b"
+        },
+        {
+          "direction": "c2s",
+          "capture_ts_ns": 1770000000000006000,
+          "bytes_hex": "001a000006000000000054544301040009435552534f52000131"
+        },
+        {
+          "direction": "s2c",
+          "capture_ts_ns": 1770000000000007000,
+          "bytes_hex": "008e00000600000000005454430106007d524f5753000132434f4c53000131524f57002a58424954535f544553545f4f4e4c595f53454e54494e454c5f4f5241434c455f524f575f56414c554531524f57002a58424954535f544553545f4f4e4c595f53454e54494e454c5f4f5241434c455f524f575f56414c554532535441545553000966657463685f656f66"
+        }
+      ],
+      "expected_observations": [
+        {
+          "record_kind": "statement",
+          "fields": {
+            "oracle.statement_index": {
+              "state": "present",
+              "value": 1,
+              "reason_code": null
+            },
+            "oracle.statement_kind": {
+              "state": "present",
+              "value": "sql",
+              "reason_code": null
+            },
+            "oracle.sql_class": {
+              "state": "present",
+              "value": "select",
+              "reason_code": null
+            },
+            "oracle.sql_template": {
+              "state": "present",
+              "value": "SELECT id FROM hr.employees WHERE name = ? AND id = ?",
+              "reason_code": null
+            },
+            "oracle.sql_sha256": {
+              "state": "present",
+              "value": "f769e9340b95934b664d46cf864fa57f2b26808f0a93e6f549f508d26891ec35",
+              "reason_code": null
+            },
+            "oracle.resultset_index": {
+              "state": "present",
+              "value": 1,
+              "reason_code": null
+            },
+            "oracle.row_count": {
+              "state": "present",
+              "value": 2,
+              "reason_code": null
+            },
+            "oracle.connection_outcome": {
+              "state": "present",
+              "value": "ok",
+              "reason_code": null
+            }
+          },
+          "present_witnesses": [
+            "ttc_execute_0x03",
+            "ttc_fetch_0x04",
+            "ttc_cursor_rows"
+          ],
+          "statement_index": 1,
+          "resultset_index": 1,
+          "forbidden_tokens": [
+            "XBITS_TEST_ONLY_SENTINEL_ORACLE_SQL_LITERAL",
+            "XBITS_TEST_ONLY_SENTINEL_ORACLE_ROW_VALUE",
+            "SELECT id FROM hr.employees WHERE name = 'XBITS_TEST_ONLY_SENTINEL_ORACLE_SQL_LITERAL' AND id = 42"
+          ]
+        }
+      ],
+      "expected_reason_codes": []
+    },
+    {
+      "case_id": "oracle_plsql_block_and_call_statement_kinds",
+      "title": "PL/SQL block and procedure call each increment statement_index; no result set is structurally absent",
+      "coverage_tags": [
+        "ttc_execute",
+        "plsql",
+        "multi_statement",
+        "statement_index",
+        "absent"
+      ],
+      "capture_evidence": "synthetic_protocol_frames_unit_test_only",
+      "frames": [
+        {
+          "direction": "c2s",
+          "capture_ts_ns": 1770000000000000000,
+          "bytes_hex": "00f0000001000000013901390000200020000000000000a6004a000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000284445534352495054494f4e3d28414444524553533d2850524f544f434f4c3d5443502928484f53543d3132372e302e302e312928504f52543d31353231292928434f4e4e4543545f444154413d28534552564943455f4e414d453d4f52434c5044423129285349443d4f52434c292850524f4752414d3d73716c706c757329285445524d494e414c3d787465726d29284d414348494e453d636c69656e74686f7374292929"
+        },
+        {
+          "direction": "s2c",
+          "capture_ts_ns": 1770000000000001000,
+          "bytes_hex": "00180000020000000139013900002000200000000000001a"
+        },
+        {
+          "direction": "c2s",
+          "capture_ts_ns": 1770000000000002000,
+          "bytes_hex": "005800000600000000005454430105004755534552000553434f545441555448000870617373776f726450415353002858424954535f544553545f4f4e4c595f53454e54494e454c5f4f5241434c455f50415353574f5244"
+        },
+        {
+          "direction": "s2c",
+          "capture_ts_ns": 1770000000000003000,
+          "bytes_hex": "002b00000600000000005454430106001a4155544800026f6b534552564552000a32312e332e302e302e30"
+        },
+        {
+          "direction": "c2s",
+          "capture_ts_ns": 1770000000000004000,
+          "bytes_hex": "007000000600000000005454430103005f4b494e440005706c73716c53514c004f424547494e2064626d735f6f75747075742e7075745f6c696e65282758424954535f544553545f4f4e4c595f53454e54494e454c5f4f5241434c455f53514c5f4c49544552414c27293b20454e443b"
+        },
+        {
+          "direction": "s2c",
+          "capture_ts_ns": 1770000000000005000,
+          "bytes_hex": "0023000006000000000054544301060012535441545553000a657865637574655f6f6b"
+        },
+        {
+          "direction": "c2s",
+          "capture_ts_ns": 1770000000000006000,
+          "bytes_hex": "003b00000600000000005454430103002a4b494e44000463616c6c53514c001b424547494e2068722e706b672e70726f63283a31293b20454e443b"
+        },
+        {
+          "direction": "s2c",
+          "capture_ts_ns": 1770000000000007000,
+          "bytes_hex": "0023000006000000000054544301060012535441545553000a657865637574655f6f6b"
+        }
+      ],
+      "expected_observations": [
+        {
+          "record_kind": "statement",
+          "fields": {
+            "oracle.statement_index": {
+              "state": "present",
+              "value": 1,
+              "reason_code": null
+            },
+            "oracle.statement_kind": {
+              "state": "present",
+              "value": "plsql",
+              "reason_code": null
+            },
+            "oracle.sql_class": {
+              "state": "present",
+              "value": "plsql",
+              "reason_code": null
+            },
+            "oracle.sql_template": {
+              "state": "present",
+              "value": "BEGIN dbms_output.put_line(?); END",
+              "reason_code": null
+            },
+            "oracle.sql_sha256": {
+              "state": "present",
+              "value": "2d31d2581a6b44748e2e1279e71f5f287ab293dd806e48a14c1b6c99c506c501",
+              "reason_code": null
+            },
+            "oracle.resultset_index": {
+              "state": "absent",
+              "value": null,
+              "reason_code": "R_FIELD_STRUCTURALLY_ABSENT"
+            },
+            "oracle.error_phase": {
+              "state": "absent",
+              "value": null,
+              "reason_code": "R_FIELD_STRUCTURALLY_ABSENT"
+            }
+          },
+          "present_witnesses": [
+            "ttc_execute_plsql"
+          ],
+          "statement_index": 1,
+          "forbidden_tokens": [
+            "XBITS_TEST_ONLY_SENTINEL_ORACLE_SQL_LITERAL"
+          ]
+        },
+        {
+          "record_kind": "statement",
+          "fields": {
+            "oracle.statement_index": {
+              "state": "present",
+              "value": 2,
+              "reason_code": null
+            },
+            "oracle.statement_kind": {
+              "state": "present",
+              "value": "call",
+              "reason_code": null
+            },
+            "oracle.sql_class": {
+              "state": "present",
+              "value": "call",
+              "reason_code": null
+            },
+            "oracle.sql_template": {
+              "state": "present",
+              "value": "BEGIN hr.pkg.proc(:?); END",
+              "reason_code": null
+            },
+            "oracle.sql_sha256": {
+              "state": "present",
+              "value": "2dccb1e4c4ef6ec5b79e431e9ef9cd2d5e42e6a0709fa0fa15405b7d61290c54",
+              "reason_code": null
+            }
+          },
+          "present_witnesses": [
+            "ttc_execute_call"
+          ],
+          "statement_index": 2
+        }
+      ],
+      "expected_reason_codes": [
+        "R_FIELD_STRUCTURALLY_ABSENT"
+      ]
+    },
+    {
+      "case_id": "oracle_ora_00942_error_hash_only",
+      "title": "TTC ORA-00942 error keeps code/phase and message SHA-256 only",
+      "coverage_tags": [
+        "ora_error",
+        "ttc_execute",
+        "error",
+        "present",
+        "statement_index"
+      ],
+      "capture_evidence": "synthetic_protocol_frames_unit_test_only",
+      "frames": [
+        {
+          "direction": "c2s",
+          "capture_ts_ns": 1770000000000000000,
+          "bytes_hex": "00f0000001000000013901390000200020000000000000a6004a000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000284445534352495054494f4e3d28414444524553533d2850524f544f434f4c3d5443502928484f53543d3132372e302e302e312928504f52543d31353231292928434f4e4e4543545f444154413d28534552564943455f4e414d453d4f52434c5044423129285349443d4f52434c292850524f4752414d3d73716c706c757329285445524d494e414c3d787465726d29284d414348494e453d636c69656e74686f7374292929"
+        },
+        {
+          "direction": "s2c",
+          "capture_ts_ns": 1770000000000001000,
+          "bytes_hex": "00180000020000000139013900002000200000000000001a"
+        },
+        {
+          "direction": "c2s",
+          "capture_ts_ns": 1770000000000002000,
+          "bytes_hex": "005800000600000000005454430105004755534552000553434f545441555448000870617373776f726450415353002858424954535f544553545f4f4e4c595f53454e54494e454c5f4f5241434c455f50415353574f5244"
+        },
+        {
+          "direction": "s2c",
+          "capture_ts_ns": 1770000000000003000,
+          "bytes_hex": "002b00000600000000005454430106001a4155544800026f6b534552564552000a32312e332e302e302e30"
+        },
+        {
+          "direction": "c2s",
+          "capture_ts_ns": 1770000000000004000,
+          "bytes_hex": "00520000060000000000545443010300414b494e44000373716c53514c003353454c454354202a2046524f4d2058424954535f544553545f4f4e4c595f53454e54494e454c5f4f5241434c455f5441424c45"
+        },
+        {
+          "direction": "s2c",
+          "capture_ts_ns": 1770000000000005000,
+          "bytes_hex": "009e00000600000000005454430107008d434f444500094f52412d30303934324d534700794f52412d30303934323a207461626c65206f72207669657720646f6573206e6f742065786973742058424954535f544553545f4f4e4c595f53454e54494e454c5f4f5241434c455f5441424c452058424954535f544553545f4f4e4c595f53454e54494e454c5f4f5241434c455f53514c5f4c49544552414c"
+        }
+      ],
+      "expected_observations": [
+        {
+          "record_kind": "statement",
+          "fields": {
+            "oracle.statement_index": {
+              "state": "present",
+              "value": 1,
+              "reason_code": null
+            },
+            "oracle.statement_kind": {
+              "state": "present",
+              "value": "sql",
+              "reason_code": null
+            },
+            "oracle.sql_class": {
+              "state": "present",
+              "value": "select",
+              "reason_code": null
+            },
+            "oracle.error_code": {
+              "state": "present",
+              "value": "ORA-00942",
+              "reason_code": null
+            },
+            "oracle.error_phase": {
+              "state": "present",
+              "value": "statement",
+              "reason_code": null
+            },
+            "oracle.error_message_sha256": {
+              "state": "present",
+              "value": "39ef2951d155a5ba68a4bab2fed76c5a59ab989464e539c54122d9084f4c7fec",
+              "reason_code": null
+            },
+            "oracle.connection_outcome": {
+              "state": "present",
+              "value": "error",
+              "reason_code": null
+            }
+          },
+          "present_witnesses": [
+            "ttc_error_0x07"
+          ],
+          "statement_index": 1,
+          "forbidden_tokens": [
+            "XBITS_TEST_ONLY_SENTINEL_ORACLE_SQL_LITERAL",
+            "XBITS_TEST_ONLY_SENTINEL_ORACLE_TABLE",
+            "ORA-00942: table or view does not exist XBITS_TEST_ONLY_SENTINEL_ORACLE_TABLE XBITS_TEST_ONLY_SENTINEL_ORACLE_SQL_LITERAL"
+          ]
+        }
+      ],
+      "expected_reason_codes": []
+    },
+    {
+      "case_id": "oracle_ora_01017_auth_failed",
+      "title": "TTC ORA-01017 maps to auth_failed; credential/error text never emitted",
+      "coverage_tags": [
+        "ora_error",
+        "auth",
+        "error",
+        "present"
+      ],
+      "capture_evidence": "synthetic_protocol_frames_unit_test_only",
+      "frames": [
+        {
+          "direction": "c2s",
+          "capture_ts_ns": 1770000000000000000,
+          "bytes_hex": "00f0000001000000013901390000200020000000000000a6004a000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000284445534352495054494f4e3d28414444524553533d2850524f544f434f4c3d5443502928484f53543d3132372e302e302e312928504f52543d31353231292928434f4e4e4543545f444154413d28534552564943455f4e414d453d4f52434c5044423129285349443d4f52434c292850524f4752414d3d73716c706c757329285445524d494e414c3d787465726d29284d414348494e453d636c69656e74686f7374292929"
+        },
+        {
+          "direction": "s2c",
+          "capture_ts_ns": 1770000000000001000,
+          "bytes_hex": "00180000020000000139013900002000200000000000001a"
+        },
+        {
+          "direction": "c2s",
+          "capture_ts_ns": 1770000000000002000,
+          "bytes_hex": "005800000600000000005454430105004755534552000553434f545441555448000870617373776f726450415353002858424954535f544553545f4f4e4c595f53454e54494e454c5f4f5241434c455f50415353574f5244"
+        },
+        {
+          "direction": "s2c",
+          "capture_ts_ns": 1770000000000003000,
+          "bytes_hex": "006b00000600000000005454430107005a434f444500094f52412d30313031374d534700464f52412d30313031373a20696e76616c69642063726564656e7469616c2058424954535f544553545f4f4e4c595f53454e54494e454c5f4f5241434c455f50415353574f5244"
+        }
+      ],
+      "expected_observations": [
+        {
+          "record_kind": "session",
+          "fields": {
+            "oracle.username": {
+              "state": "present",
+              "value": "SCOTT",
+              "reason_code": null
+            },
+            "oracle.auth_success": {
+              "state": "present",
+              "value": false,
+              "reason_code": null
+            },
+            "oracle.error_code": {
+              "state": "present",
+              "value": "ORA-01017",
+              "reason_code": null
+            },
+            "oracle.error_phase": {
+              "state": "present",
+              "value": "auth",
+              "reason_code": null
+            },
+            "oracle.error_message_sha256": {
+              "state": "present",
+              "value": "f9a9221d4a371dffd28122e55fd7fb856ca4269e439e0660d1bcca59821c4426",
+              "reason_code": null
+            },
+            "oracle.connection_outcome": {
+              "state": "present",
+              "value": "auth_failed",
+              "reason_code": null
+            }
+          },
+          "present_witnesses": [
+            "ttc_auth_error_0x07"
+          ],
+          "forbidden_tokens": [
+            "XBITS_TEST_ONLY_SENTINEL_ORACLE_PASSWORD",
+            "ORA-01017: invalid credential XBITS_TEST_ONLY_SENTINEL_ORACLE_PASSWORD"
+          ]
+        }
+      ],
+      "expected_reason_codes": []
+    },
+    {
+      "case_id": "oracle_native_encryption_blind",
+      "title": "TNS native encryption negotiation proves native_encryption=true; inner auth/SQL blind R_ENCRYPTED_CONTENT",
+      "coverage_tags": [
+        "native_encryption",
+        "encrypted",
+        "present",
+        "not_observed"
+      ],
+      "capture_evidence": "synthetic_protocol_frames_unit_test_only",
+      "frames": [
+        {
+          "direction": "c2s",
+          "capture_ts_ns": 1770000000000000000,
+          "bytes_hex": "00f0000001000000013901390000200020000000000000a6004a000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000284445534352495054494f4e3d28414444524553533d2850524f544f434f4c3d5443502928484f53543d3132372e302e302e312928504f52543d31353231292928434f4e4e4543545f444154413d28534552564943455f4e414d453d4f52434c5044423129285349443d4f52434c292850524f4752414d3d73716c706c757329285445524d494e414c3d787465726d29284d414348494e453d636c69656e74686f7374292929"
+        },
+        {
+          "direction": "s2c",
+          "capture_ts_ns": 1770000000000001000,
+          "bytes_hex": "00180000020000000139013900002000200000000000001a"
+        },
+        {
+          "direction": "c2s",
+          "capture_ts_ns": 1770000000000002000,
+          "bytes_hex": "0036000006000000000054544301080025454e4352595054494f4e00084143434550544544414c474f524954484d0006414553323536"
+        },
+        {
+          "direction": "s2c",
+          "capture_ts_ns": 1770000000000003000,
+          "bytes_hex": "0025000006000000000054544301080014454e4352595054494f4e00084143434550544544"
+        },
+        {
+          "direction": "c2s",
+          "capture_ts_ns": 1770000000000004000,
+          "bytes_hex": "00170000060000001703030008454e43424c494e440001"
+        }
+      ],
+      "expected_observations": [
+        {
+          "record_kind": "session",
+          "fields": {
+            "oracle.command_code": {
+              "state": "present",
+              "value": 1,
+              "reason_code": null
+            },
+            "oracle.service_name": {
+              "state": "present",
+              "value": "ORCLPDB1",
+              "reason_code": null
+            },
+            "oracle.native_encryption": {
+              "state": "present",
+              "value": true,
+              "reason_code": null
+            },
+            "oracle.tls_negotiated": {
+              "state": "present",
+              "value": false,
+              "reason_code": null
+            },
+            "oracle.connection_outcome": {
+              "state": "present",
+              "value": "encrypted",
+              "reason_code": null
+            },
+            "oracle.username": {
+              "state": "not_observed",
+              "value": null,
+              "reason_code": "R_ENCRYPTED_CONTENT"
+            },
+            "oracle.auth_mechanism": {
+              "state": "not_observed",
+              "value": null,
+              "reason_code": "R_ENCRYPTED_CONTENT"
+            },
+            "oracle.sql_template": {
+              "state": "not_observed",
+              "value": null,
+              "reason_code": "R_ENCRYPTED_CONTENT"
+            },
+            "oracle.sql_sha256": {
+              "state": "not_observed",
+              "value": null,
+              "reason_code": "R_ENCRYPTED_CONTENT"
+            }
+          },
+          "present_witnesses": [
+            "tns_connect_plaintext",
+            "ttc_native_encryption_accepted"
+          ],
+          "forbidden_tokens": [
+            "XBITS_TEST_ONLY_SENTINEL_ORACLE_PASSWORD",
+            "ENCBLIND"
+          ]
+        }
+      ],
+      "expected_reason_codes": [
+        "R_ENCRYPTED_CONTENT"
+      ],
+      "notes": "Synthetic TTC negotiation token; real Oracle 21c native encryption must be verified from restricted capture."
+    },
+    {
+      "case_id": "oracle_tcps_tls_first_encrypted",
+      "title": "TCPS TLS handshake proves tls_negotiated=true; TNS/TTC inner fields blind and outcome encrypted",
+      "coverage_tags": [
+        "tcps",
+        "tls",
+        "encrypted",
+        "present",
+        "not_observed"
+      ],
+      "capture_evidence": "synthetic_protocol_frames_unit_test_only",
+      "frames": [
+        {
+          "direction": "c2s",
+          "capture_ts_ns": 1770000000000000000,
+          "bytes_hex": "160301002f0100002b0303000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f000002130101000000"
+        },
+        {
+          "direction": "s2c",
+          "capture_ts_ns": 1770000000000001000,
+          "bytes_hex": "160303002c020000280303202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f001301000000"
+        },
+        {
+          "direction": "c2s",
+          "capture_ts_ns": 1770000000000002000,
+          "bytes_hex": "1703030008454e43424c494e440001"
+        }
+      ],
+      "expected_observations": [
+        {
+          "record_kind": "session",
+          "fields": {
+            "oracle.tls_negotiated": {
+              "state": "present",
+              "value": true,
+              "reason_code": null
+            },
+            "oracle.connection_outcome": {
+              "state": "present",
+              "value": "encrypted",
+              "reason_code": null
+            },
+            "oracle.native_encryption": {
+              "state": "not_observed",
+              "value": null,
+              "reason_code": "R_ENCRYPTED_CONTENT"
+            },
+            "oracle.command_code": {
+              "state": "not_observed",
+              "value": null,
+              "reason_code": "R_ENCRYPTED_CONTENT"
+            },
+            "oracle.service_name": {
+              "state": "not_observed",
+              "value": null,
+              "reason_code": "R_ENCRYPTED_CONTENT"
+            },
+            "oracle.username": {
+              "state": "not_observed",
+              "value": null,
+              "reason_code": "R_ENCRYPTED_CONTENT"
+            },
+            "oracle.sql_template": {
+              "state": "not_observed",
+              "value": null,
+              "reason_code": "R_ENCRYPTED_CONTENT"
+            }
+          },
+          "present_witnesses": [
+            "tls_server_hello_tcps"
+          ],
+          "forbidden_tokens": [
+            "ENCBLIND"
+          ]
+        }
+      ],
+      "expected_reason_codes": [
+        "R_ENCRYPTED_CONTENT"
+      ],
+      "notes": "TCPS fixture is a parser blind-spot unit fixture; Oracle 21c TCPS availability is tracked separately."
+    },
+    {
+      "case_id": "oracle_fragmented_tns_connect_reassembly",
+      "title": "TCP-fragmented TNS CONNECT reassembles before TNS header/descriptor parse",
+      "coverage_tags": [
+        "fragmented",
+        "tns_connect",
+        "present"
+      ],
+      "capture_evidence": "synthetic_protocol_frames_unit_test_only",
+      "frames": [
+        {
+          "direction": "c2s",
+          "capture_ts_ns": 1770000000000000000,
+          "bytes_hex": "00f0000001000000013901390000200020000000000000a6004a000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000284445534352495054494f4e3d28414444524553533d2850524f544f434f4c3d5443502928484f53543d3132372e302e302e312928504f52543d31353231292928434f4e4e4543545f444154413d28534552564943455f4e414d453d4f52434c5044423129285349443d4f52434c292850524f4752414d3d73716c706c757329285445524d494e414c3d787465726d29284d414348494e453d636c69656e74686f7374292929",
+          "fragment_hex": [
+            "00f0",
+            "0000010000",
+            "0001390139000020002000",
+            "0000",
+            "000000a600",
+            "4a00000000000000000000",
+            "0000",
+            "0000000000",
+            "0000000000000000000000",
+            "0000",
+            "0000000000",
+            "0000000000000000000000",
+            "0000",
+            "2844455343",
+            "52495054494f4e3d284144",
+            "4452",
+            "4553533d28",
+            "50524f544f434f4c3d5443",
+            "5029",
+            "28484f5354",
+            "3d3132372e302e302e3129",
+            "2850",
+            "4f52543d31",
+            "353231292928434f4e4e45",
+            "4354",
+            "5f44415441",
+            "3d28534552564943455f4e",
+            "414d",
+            "453d4f5243",
+            "4c5044423129285349443d",
+            "4f52",
+            "434c292850",
+            "524f4752414d3d73716c70",
+            "6c75",
+            "7329285445",
+            "524d494e414c3d78746572",
+            "6d29",
+            "284d414348",
+            "494e453d636c69656e7468",
+            "6f73",
+            "74292929"
+          ]
+        }
+      ],
+      "expected_observations": [
+        {
+          "record_kind": "session",
+          "fields": {
+            "oracle.command_code": {
+              "state": "present",
+              "value": 1,
+              "reason_code": null
+            },
+            "oracle.service_name": {
+              "state": "present",
+              "value": "ORCLPDB1",
+              "reason_code": null
+            },
+            "oracle.sid": {
+              "state": "present",
+              "value": "ORCL",
+              "reason_code": null
+            }
+          },
+          "present_witnesses": [
+            "tcp_reassembly_complete"
+          ]
+        }
+      ],
+      "expected_reason_codes": []
+    },
+    {
+      "case_id": "oracle_truncated_tns_connect",
+      "title": "Truncated TNS packet yields R_REASSEMBLY_INCOMPLETE",
+      "coverage_tags": [
+        "truncated",
+        "not_observed"
+      ],
+      "capture_evidence": "synthetic_protocol_frames_unit_test_only",
+      "frames": [
+        {
+          "direction": "c2s",
+          "capture_ts_ns": 1770000000000000000,
+          "bytes_hex": "00f0000001000000013901390000200020000000"
+        }
+      ],
+      "expected_observations": [
+        {
+          "record_kind": "session",
+          "fields": {
+            "oracle.command_code": {
+              "state": "not_observed",
+              "value": null,
+              "reason_code": "R_REASSEMBLY_INCOMPLETE"
+            },
+            "oracle.service_name": {
+              "state": "not_observed",
+              "value": null,
+              "reason_code": "R_REASSEMBLY_INCOMPLETE"
+            },
+            "oracle.connection_outcome": {
+              "state": "present",
+              "value": "incomplete",
+              "reason_code": null
+            }
+          },
+          "present_witnesses": [
+            "truncated_tns_packet_length"
+          ]
+        }
+      ],
+      "expected_reason_codes": [
+        "R_REASSEMBLY_INCOMPLETE"
+      ]
+    },
+    {
+      "case_id": "oracle_malformed_tns_length",
+      "title": "TNS header length smaller than 8 / invalid packet -> R_MALFORMED_RECORD",
+      "coverage_tags": [
+        "malformed",
+        "not_observed"
+      ],
+      "capture_evidence": "synthetic_protocol_frames_unit_test_only",
+      "frames": [
+        {
+          "direction": "c2s",
+          "capture_ts_ns": 1770000000000000000,
+          "bytes_hex": "0004000001000000"
+        }
+      ],
+      "expected_observations": [
+        {
+          "record_kind": "session",
+          "fields": {
+            "oracle.command_code": {
+              "state": "not_observed",
+              "value": null,
+              "reason_code": "R_MALFORMED_RECORD"
+            },
+            "oracle.connection_outcome": {
+              "state": "not_observed",
+              "value": null,
+              "reason_code": "R_MALFORMED_RECORD"
+            }
+          },
+          "present_witnesses": [
+            "malformed_tns_length"
+          ]
+        }
+      ],
+      "expected_reason_codes": [
+        "R_MALFORMED_RECORD"
+      ]
+    },
+    {
+      "case_id": "oracle_unknown_enum_not_present",
+      "title": "Unknown TTC sql_class/error_phase yields R_FIELD_ENUM_UNKNOWN, never present 'unknown'",
+      "coverage_tags": [
+        "unknown_enum",
+        "ttc_execute",
+        "not_observed"
+      ],
+      "capture_evidence": "synthetic_protocol_frames_unit_test_only",
+      "frames": [
+        {
+          "direction": "c2s",
+          "capture_ts_ns": 1770000000000000000,
+          "bytes_hex": "00f0000001000000013901390000200020000000000000a6004a000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000284445534352495054494f4e3d28414444524553533d2850524f544f434f4c3d5443502928484f53543d3132372e302e302e312928504f52543d31353231292928434f4e4e4543545f444154413d28534552564943455f4e414d453d4f52434c5044423129285349443d4f52434c292850524f4752414d3d73716c706c757329285445524d494e414c3d787465726d29284d414348494e453d636c69656e74686f7374292929"
+        },
+        {
+          "direction": "s2c",
+          "capture_ts_ns": 1770000000000001000,
+          "bytes_hex": "00180000020000000139013900002000200000000000001a"
+        },
+        {
+          "direction": "c2s",
+          "capture_ts_ns": 1770000000000002000,
+          "bytes_hex": "005800000600000000005454430105004755534552000553434f545441555448000870617373776f726450415353002858424954535f544553545f4f4e4c595f53454e54494e454c5f4f5241434c455f50415353574f5244"
+        },
+        {
+          "direction": "s2c",
+          "capture_ts_ns": 1770000000000003000,
+          "bytes_hex": "002b00000600000000005454430106001a4155544800026f6b534552564552000a32312e332e302e302e30"
+        },
+        {
+          "direction": "c2s",
+          "capture_ts_ns": 1770000000000004000,
+          "bytes_hex": "003b00000600000000005454430103002a4b494e44000373716c53514c000e56414355554d20554e4b4e4f574e434c4153530007756e6b6e6f776e"
+        },
+        {
+          "direction": "s2c",
+          "capture_ts_ns": 1770000000000005000,
+          "bytes_hex": "0023000006000000000054544301060012535441545553000a657865637574655f6f6b"
+        }
+      ],
+      "expected_observations": [
+        {
+          "record_kind": "statement",
+          "fields": {
+            "oracle.statement_index": {
+              "state": "present",
+              "value": 1,
+              "reason_code": null
+            },
+            "oracle.sql_class": {
+              "state": "not_observed",
+              "value": null,
+              "reason_code": "R_FIELD_ENUM_UNKNOWN"
+            },
+            "oracle.error_phase": {
+              "state": "not_observed",
+              "value": null,
+              "reason_code": "R_FIELD_ENUM_UNKNOWN"
+            }
+          },
+          "present_witnesses": [
+            "unknown_ttc_enum_token"
+          ],
+          "statement_index": 1
+        }
+      ],
+      "expected_reason_codes": [
+        "R_FIELD_ENUM_UNKNOWN"
+      ]
+    },
+    {
+      "case_id": "oracle_analyzer_unavailable_pre_delivery",
+      "title": "Before Oracle parser delivery all oracle.* stay not_observed + R_ANALYZER_UNAVAILABLE even for clear frames",
+      "coverage_tags": [
+        "analyzer_unavailable",
+        "not_observed"
+      ],
+      "capture_evidence": "synthetic_protocol_frames_unit_test_only",
+      "frames": [
+        {
+          "direction": "c2s",
+          "capture_ts_ns": 1770000000000000000,
+          "bytes_hex": "00f0000001000000013901390000200020000000000000a6004a000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000284445534352495054494f4e3d28414444524553533d2850524f544f434f4c3d5443502928484f53543d3132372e302e302e312928504f52543d31353231292928434f4e4e4543545f444154413d28534552564943455f4e414d453d4f52434c5044423129285349443d4f52434c292850524f4752414d3d73716c706c757329285445524d494e414c3d787465726d29284d414348494e453d636c69656e74686f7374292929"
+        }
+      ],
+      "expected_observations": [
+        {
+          "record_kind": "session",
+          "fields": {
+            "oracle.command_code": {
+              "state": "not_observed",
+              "value": null,
+              "reason_code": "R_ANALYZER_UNAVAILABLE"
+            },
+            "oracle.service_name": {
+              "state": "not_observed",
+              "value": null,
+              "reason_code": "R_ANALYZER_UNAVAILABLE"
+            },
+            "oracle.connection_outcome": {
+              "state": "not_observed",
+              "value": null,
+              "reason_code": "R_ANALYZER_UNAVAILABLE"
+            }
+          },
+          "present_witnesses": [
+            "analyzer_component_not_delivered"
+          ]
+        }
+      ],
+      "expected_reason_codes": [
+        "R_ANALYZER_UNAVAILABLE"
+      ],
+      "context": {
+        "analyzer_available": false,
+        "cause": "not_deployed_or_disabled_or_crashed",
+        "profile_target": "oracle_21c_first_real_corpus_19c_unverified_boundary"
+      }
+    }
+  ]
+}
