@@ -3,7 +3,7 @@
   "version": "0.7.0-batch1-v07-zeek-fields-final",
   "frozen": true,
   "runtime_evidence_claimed": true,
-  "generated_at": "2026-12-15T18:36:00Z",
+  "generated_at": "2026-12-16T02:10:07Z",
   "source_tree": "poc/zeek-site",
   "zeek_image": {
     "tag": "xbits-zeek:9.0.2",
@@ -56,7 +56,7 @@
   },
   "ndpi_image": {
     "tag": "xbits-ndpi:6.0.0",
-    "image_id": "sha256:f0e1f7b23ecbc34afb3dfb59ad6e7cfa9baf85cc603d69b39bded49672a7ceee",
+    "image_id": "sha256:bec7d433e7c3a70be1aa81b4be0abde28691ef00c8c99aa54976cec83dddf499",
     "base_image_id": "sha256:593c2f75e487e54268756ab10e8a79928019f4b1fd6ded98a59a7e3a3298da3a",
     "exporter_version": "0.1.0",
     "exporter_version_output": "xbits-ndpi-exporter 0.1.0 (nDPI 6.0.0)",
@@ -67,8 +67,9 @@
     "status_group": "xbits",
     "socket_mode": "0660",
     "so_peercred": "gateway_uid exact UID check on data connect and status accept",
-    "supersedes": "sha256:460f3bea0df6d617f58b4aa556200f574d920ba59962ef8468879bb1e24c16bb and sha256:a5e915cab8ff6e141dec2faf4b3ead540c93cdd216d13dd3d6ba3804111227e8 (PR #59 builds) are superseded",
-    "semantics": "D1 Z8 fields preserved + B5: giveup is the single finalization source; single-direction FIN is a half-close (wait bidirectional FIN / terminal RST / idle timeout / EOF flush) so a server HTTP response after client FIN is still classified; unknown classification forces application/master_protocol Unknown, category Unspecified, breed Unrated, encrypted false and omits stale TLS/QUIC extensions; TCP 5-tuple reuse creates new flow_id; payload adds instance_id and epoch_ms for restart disambiguation"
+    "supersedes": "sha256:f0e1f7b23ecbc34afb3dfb59ad6e7cfa9baf85cc603d69b39bded49672a7ceee (PR #62 build) is superseded by the PR #75 exporter normalization rebuild; sha256:460f3bea0df6d617f58b4aa556200f574d920ba59962ef8468879bb1e24c16bb and sha256:a5e915cab8ff6e141dec2faf4b3ead540c93cdd216d13dd3d6ba3804111227e8 (PR #59 builds) are also superseded",
+    "semantics": "D1 Z8 fields preserved + B5: giveup is the single finalization source; single-direction FIN is a half-close (wait bidirectional FIN / terminal RST / idle timeout / EOF flush) so a server HTTP response after client FIN is still classified; unknown classification forces application/master_protocol Unknown, category Unspecified, breed Unrated, encrypted false and omits stale TLS/QUIC extensions; TCP 5-tuple reuse creates new flow_id; payload adds instance_id and epoch_ms for restart disambiguation; PR #75 normalization snapshot is applied/read back with ndpi_set_config/ndpi_get_config and the strict receipt is published only after capture opens and removed on clean exit.",
+    "verification": "Rebuilt from main 2b4997a with PR #75 exporter normalization support. Targeted image smoke covers provenance fail-closed, normalization snapshot/receipt hash match, /run/xbits data/status sockets, HTTP half-close classification and SIGTERM exit 0; the full v0.7 Zeek final gateway_e2e below ran with the prior f0e1f7b2 nDPI image."
   },
   "script_sha256_manifest": {
     "path": "poc/zeek-site/script-sha256.json",
@@ -448,17 +449,18 @@
       "v0.7 fields: http.query.names filters credential-like query parameter names while retaining non-secret names; gateway E2E structured_query_token_stripped passes",
       "v0.7 fields: SMB canonical paths smb.mapping.path/smb.file.path single-write without smb.path; legacy v0.6.1 smb.path compatibility preserved",
       "v0.7 fields: notice-free capture_loss stream, weird.protocol, additive structured HTTP metadata, TLS1.3 blind spots, DNS/SMB enum fail-closed covered by unit/static gates"
-    ]
+    ],
+    "image_scope_note": "The v0.7 Zeek final image full gateway matrix ran with the prior xbits-ndpi:6.0.0 image f0e1f7b2; the rebuilt nDPI image bec7d433 is covered by the targeted normalization/socket smoke in build_evidence.ndpi_settings_smoke_log."
   },
   "build_evidence": {
     "zeek_build_log": "/root/xbits-engines/evidence/zeek-902-final-v07-fields-r3-build.log",
     "zeek_build_log_sha256": "7cd4ff07133945222293825856f209b4abccfeb1a970b429f288ca78d3f488ec",
     "zeek_assertions_log": "/root/xbits-engines/evidence/zeek-902-final-v07-fields-r3-assertions.log",
     "zeek_assertions_log_sha256": "f43d9f239b530b58be469a816e1983f152a62cf4af894804cb51d07808c83d13",
-    "ndpi_build_log": "/root/xbits-engines/evidence/ndpi-600-final-r2-build.log",
-    "ndpi_build_log_sha256": "bf507983641c225b696e16c1d0f2b059d4e210c1fdcad542fdb646da9da6b9bc",
-    "ndpi_assertions_log": "/root/xbits-engines/evidence/ndpi-600-final-r2-assertions.log",
-    "ndpi_assertions_log_sha256": "de1fdab680e4686b2c1daf818da081099ac58dc1a992bbe5c9480f6bbc3a44b8",
+    "ndpi_build_log": "/root/xbits-engines/evidence/ndpi-600-settings-r1-build.log",
+    "ndpi_build_log_sha256": "d4db9e64150870daf99ea0519b81646359b976385cc77dc3474547af4868d274",
+    "ndpi_assertions_log": "/root/xbits-engines/evidence/ndpi-600-settings-r1-assertions.log",
+    "ndpi_assertions_log_sha256": "8c639e1764f6c2dd486a66ef18147ba19637ad3a86fc090432fd463b8db1569c",
     "zeek_probe_output": "/root/xbits-engines/evidence/zeek-902-final-v07-fields-r3-inspect.log",
     "zeek_probe_output_sha256": "fa68e2413881cd6001c1da3ec01fdf1c7707e00b1067364a2205a25b6c4d9975",
     "ndpi_probe_output": "/root/xbits-engines/evidence/ndpi-600-final-r2-probe2.out",
@@ -468,7 +470,10 @@
     "e2e_log": "/root/xbits-engines/evidence/pr62-qa-b1b2-e2e.log",
     "e2e_log_sha256": "9c9b5f7c0dde5427aea2c7776854285408e724ff3730d9f1c5a160beb1ff75f0",
     "scope": "final_image_8926e200_v0_7_zeek_fields",
-    "new_image_rebuild_evidence": "pending in pending_image_rebuild.required_evidence"
+    "new_image_rebuild_evidence": "pending in pending_image_rebuild.required_evidence",
+    "ndpi_settings_smoke_log": "/root/xbits-engines/evidence/ndpi-600-settings-r1-smoke.log",
+    "ndpi_settings_smoke_log_sha256": "7f17cdc1f849a7b9f72c4666a5b54f6d2e296a6cc13096f6a5b3816aa9ebc34d",
+    "ndpi_probe_scope": "ndpi_probe_output/frames are historical PR #62 probe evidence on f0e1f7b2; the rebuilt image is covered by ndpi_settings_smoke_log."
   },
   "b1_feasibility": {
     "pure_script_possible": false,
@@ -604,7 +609,6 @@
   "follow_up_non_blocking": {
     "pipelined_http_line_range_overlap": "RawHttpTap line_range is connection-wide; pipelined HTTP transactions may share/overlap raw blocks. Non-blocking known limitation; frozen line_range criteria unchanged.",
     "ndpi_unknown_flow_risk_protocol_by_port": "nDPI unknown-flow risk/protocol_by_port derivation wording remains a follow-up clarification; unknown derived fields are already forced consistent in this release.",
-    "ndpi_image_label_stage_final": "xbits-ndpi:6.0.0 labels lack org.xbits.image.stage=final metadata; requires an nDPI image rebuild if changed, tracked as follow-up/not changed in this PR (image stays f0e1f7b2).",
     "ci_semantic_subset_runtime_behavior": "CI semantic subset is mostly source/static plus pcap generator checks; this PR adds E2E runtime contains_credentials true/false assertions and records expanded runtime coverage for CI as follow-up.",
     "smb_v0_7_registry_versioning": "Formal field-registry change for ^smb\\.mapping\\.path$ / ^smb\\.file\\.path$ remains deferred to the versioned v0.7 bundle; only the v0.7 active overlays changed in this PR while item63-contracts-v0.6.1.tar.gz bytes stay untouched.",
     "first_candidate_build_discarded": "An earlier build candidate cf6f0ec was discarded after gateway E2E exposed credential-like query names in http.query.names; the site script/adapter now filter credential-like query names and final delivery image 8926e200 passed the 142-check E2E. Only 8926e200 is recorded as final."
