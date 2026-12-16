@@ -14,6 +14,7 @@ from xbits_ntm.ndpi.risk import Z8_REASON_CODES
 from xbits_ntm.evidence import EvidenceResolution, validate_projection, validate_true_evidence
 
 from .envelope import (
+    FLOW_EVENT_KINDS,
     build_signature_finding,
     canonical_json_bytes,
     normalize_finding,
@@ -463,17 +464,24 @@ class Normalizer:
             if not isinstance(name, str):
                 raise NormalizationError(E_ENVELOPE_INCOMPLETE, "field names must be strings")
             fields[name] = self.registry.validate_field_state(name, fields_raw[name])
-        provenance = normalize_provenance(draft.get("provenance"), self.bundle, event_kind=event_kind)
-        if engine == "ndpi" and self.config_snapshot_provider is not None:
-            snapshot = resolve_config_snapshot(self.config_snapshot_provider)
-            if snapshot is not None:
-                provenance = self._apply_ndpi_config_snapshot(
-                    provenance,
-                    snapshot,
-                    producer=producer,
-                    fields=fields,
-                    raw_producer=draft.get("producer"),
-                )
+        provenance = normalize_provenance(
+            draft.get("provenance"),
+            self.bundle,
+            event_kind=event_kind,
+            engine=engine,
+        )
+        if engine == "ndpi" and event_kind in FLOW_EVENT_KINDS:
+            if self.config_snapshot_provider is not None:
+                snapshot = resolve_config_snapshot(self.config_snapshot_provider)
+                if snapshot is not None:
+                    provenance = self._apply_ndpi_config_snapshot(
+                        provenance,
+                        snapshot,
+                        producer=producer,
+                        fields=fields,
+                        raw_producer=draft.get("producer"),
+                    )
+            self._validate_ndpi_required_baseline(provenance, fields)
         if event_kind in CONTROL_EVENT_KINDS:
             return self._prepare_control(
                 item,
@@ -578,6 +586,65 @@ class Normalizer:
             evidence=item.evidence,
             issues=list(identity_issues),
         )
+
+    @staticmethod
+    def _validate_ndpi_required_baseline(
+        provenance: Mapping[str, Any],
+        fields: Mapping[str, Mapping[str, Any]],
+    ) -> None:
+        """Fail-closed nDPI required identity fields and provenance consistency.
+
+        This runs on the default path (no config snapshot provider) as well as
+        after provider baseline injection, so a missing D3 wiring can never
+        skip version/binary/license/risk baseline checks.
+        """
+
+        required_fields = (
+            "ndpi.engine.version",
+            "ndpi.engine.binary_sha256",
+            "ndpi.config.sha256",
+            "ndpi.exporter.version",
+            "ndpi.exporter.binary_sha256",
+            "ndpi.exporter.config_sha256",
+            "ndpi.license.mode",
+            "ndpi.license.sha256",
+            "ndpi.risk.bitmap_version",
+            "ndpi.risk.model_version",
+        )
+        for name in required_fields:
+            state = fields.get(name)
+            if state is None:
+                raise NormalizationError(
+                    E_AUTHORITY_CONFLICT,
+                    f"{name} is required for nDPI flow events",
+                )
+            if state.get("state") != "present":
+                raise NormalizationError(
+                    E_AUTHORITY_CONFLICT,
+                    f"{name} state {state.get('state')!r} is not present; nDPI flow events require present",
+                )
+            value = state.get("value")
+            if not isinstance(value, str) or not value.strip():
+                raise NormalizationError(
+                    E_AUTHORITY_CONFLICT,
+                    f"{name} requires a non-empty present value",
+                )
+        for field_name, provenance_key in (
+            ("ndpi.risk.bitmap_version", "risk_bitmap_version"),
+            ("ndpi.risk.model_version", "model_version"),
+        ):
+            field_value = fields[field_name]["value"]
+            provenance_value = provenance.get(provenance_key)
+            if not isinstance(provenance_value, str) or not provenance_value.strip():
+                raise NormalizationError(
+                    E_ENVELOPE_INCOMPLETE,
+                    f"provenance.{provenance_key} is required for nDPI flow events",
+                )
+            if provenance_value != field_value:
+                raise NormalizationError(
+                    E_AUTHORITY_CONFLICT,
+                    f"provenance.{provenance_key} {provenance_value!r} conflicts with {field_name} {field_value!r}",
+                )
 
     @staticmethod
     def _apply_ndpi_config_snapshot(

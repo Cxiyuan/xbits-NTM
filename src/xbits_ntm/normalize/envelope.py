@@ -198,7 +198,11 @@ def _registry_version(registry: Mapping[str, Any], prefix: str) -> str:
 
 
 def normalize_provenance(
-    raw: Any, bundle: ContractBundle, *, event_kind: str
+    raw: Any,
+    bundle: ContractBundle,
+    *,
+    event_kind: str,
+    engine: str | None = None,
 ) -> dict[str, Any]:
     if not isinstance(raw, Mapping):
         raise EnvelopeError(E_ENVELOPE_INCOMPLETE, "provenance must be an object")
@@ -256,10 +260,20 @@ def normalize_provenance(
         or DATE_RE.fullmatch(result["ca_bundle_date"]) is None
     ):
         raise EnvelopeError(E_ENVELOPE_INCOMPLETE, "provenance.ca_bundle_date is invalid")
+    require_risk_baseline = (
+        (engine == "ndpi" and event_kind in FLOW_EVENT_KINDS)
+        or (engine is None and event_kind == "flow_classification")
+    )
     for key in ("risk_bitmap_version", "model_version"):
-        if result[key] is not None and (
-            not isinstance(result[key], str) or not result[key]
-        ):
+        value = result[key]
+        if value is None:
+            if require_risk_baseline:
+                raise EnvelopeError(
+                    E_ENVELOPE_INCOMPLETE,
+                    f"provenance.{key} is required for nDPI flow events",
+                )
+            continue
+        if not isinstance(value, str) or not value:
             raise EnvelopeError(E_ENVELOPE_INCOMPLETE, f"provenance.{key} is invalid")
     if event_kind == "signature_hit":
         if not result["rule_set_id"] or not result["enabled_list_sha256"] or not result["load_set_sha256"]:
