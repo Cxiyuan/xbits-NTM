@@ -144,7 +144,7 @@ std::size_t Utf8ScalarCount(std::string_view input) noexcept {
 
 SqlTemplateResult NormalizeSqlTemplateV1(std::string_view sql) {
     SqlTemplateResult result;
-    if (!ValidUtf8(sql)) {
+    if (!ValidUtf8(sql) || sql.find('\0') != std::string_view::npos) {
         result.status = SqlTemplateStatus::kMalformedRecord;
         return result;
     }

@@ -360,16 +360,16 @@ bool ExtractOracleError(const std::uint8_t* data, std::size_t size, OracleError&
         std::size_t text_start = pos + 10;
         if (text_start < pos + msg_len && data[text_start] == ' ') ++text_start;
         std::vector<std::uint8_t> msg(data + text_start, data + pos + msg_len);
-        // Multiple error blocks are not stitched/picked: fail-closed by keeping
-        // the first but marking raw_text with a duplicate marker prohibited by
-        // caller; here we return failure when a second valid block exists.
-        if (found) {
-            return false;
+        if (!found) {
+            out.code = code;
+            out.message_bytes = std::move(msg);
+            out.raw_text.assign(reinterpret_cast<const char*>(data + pos), msg_len);
+            found = true;
+        } else if (msg != out.message_bytes) {
+            // Identical repeated blocks keep a deterministic error-message hash;
+            // only differing messages make the field ambiguous.
+            out.error_message_conflict = true;
         }
-        out.code = code;
-        out.message_bytes = std::move(msg);
-        out.raw_text.assign(reinterpret_cast<const char*>(data + pos), msg_len);
-        found = true;
         pos += msg_len; // continue scanning in case of a second error block
     }
     return found;
@@ -540,7 +540,10 @@ bool ParseTtcExecuteMessage(const std::uint8_t* body, std::size_t size,
     }
     std::string sql(reinterpret_cast<const char*>(body + 275), sql_len);
     if (!sql.empty() && sql.back() == '\0') sql.pop_back();
-    if (!ValidUtf8(sql)) {
+    // Embedded NUL bytes are not valid SQL text and must fail closed before
+    // normalization/hashing can build a present template (and before any
+    // invalid Observation could be emitted).
+    if (sql.find('\0') != std::string::npos || !ValidUtf8(sql)) {
         out.malformed = true;
         return false;
     }
@@ -592,6 +595,86 @@ bool SnsHasEncryptionNegotiation(const std::uint8_t* body, std::size_t size) {
     return false;
 }
 
+namespace {
+
+bool TlsVersionAllowed(std::uint8_t major, std::uint8_t minor) noexcept {
+    return major == 0x03 && minor >= 0x01 && minor <= 0x04;
+}
+
+bool ValidateTlsExtensions(const std::uint8_t* p, std::size_t len) {
+    std::size_t off = 0;
+    while (off < len) {
+        if (off + 4 > len) return false;
+        const std::size_t ext_len = ReadBe16(p + off + 2);
+        if (off + 4 + ext_len > len) return false;
+        off += 4 + ext_len;
+    }
+    return off == len;
+}
+
+bool ValidateTlsClientHello(const std::uint8_t* p, std::size_t len) {
+    // legacy_version(2) + random(32) + session_id_len(1) + session_id
+    // + cipher_suites_len(2) + cipher_suites + compression_len(1)
+    // + compression_methods + optional extensions_len(2) + extensions.
+    if (len < 41) return false;
+    if (!TlsVersionAllowed(p[0], p[1])) return false;
+    std::size_t off = 34;
+    const std::size_t session_len = p[off++];
+    if (session_len > 32 || off + session_len > len) return false;
+    off += session_len;
+    if (off + 2 > len) return false;
+    const std::size_t cipher_len = ReadBe16(p + off);
+    off += 2;
+    if (cipher_len < 2 || (cipher_len % 2) != 0 || off + cipher_len > len) {
+        return false;
+    }
+    bool has_nonzero_cipher = false;
+    for (std::size_t i = 0; i < cipher_len; i += 2) {
+        if (ReadBe16(p + off + i) != 0) has_nonzero_cipher = true;
+    }
+    if (!has_nonzero_cipher) return false;
+    off += cipher_len;
+    if (off + 1 > len) return false;
+    const std::size_t comp_len = p[off++];
+    if (comp_len < 1 || off + comp_len > len) return false;
+    off += comp_len;
+    if (off < len) {
+        if (off + 2 > len) return false;
+        const std::size_t ext_len = ReadBe16(p + off);
+        off += 2;
+        if (off + ext_len != len) return false;
+        if (!ValidateTlsExtensions(p + off, ext_len)) return false;
+        off += ext_len;
+    }
+    return off == len;
+}
+
+bool ValidateTlsServerHello(const std::uint8_t* p, std::size_t len) {
+    // legacy_version(2) + random(32) + session_id_len(1) + session_id
+    // + cipher_suite(2) + compression_method(1) + optional extensions.
+    if (len < 38) return false;
+    if (!TlsVersionAllowed(p[0], p[1])) return false;
+    std::size_t off = 34;
+    const std::size_t session_len = p[off++];
+    if (session_len > 32 || off + session_len > len) return false;
+    off += session_len;
+    if (off + 3 > len) return false;
+    if (ReadBe16(p + off) == 0) return false;
+    off += 2;
+    if (p[off++] != 0) return false; // legacy compression method must be null
+    if (off < len) {
+        if (off + 2 > len) return false;
+        const std::size_t ext_len = ReadBe16(p + off);
+        off += 2;
+        if (off + ext_len != len) return false;
+        if (!ValidateTlsExtensions(p + off, ext_len)) return false;
+        off += ext_len;
+    }
+    return off == len;
+}
+
+} // namespace
+
 TlsObservation InspectTlsBytes(const std::uint8_t* data, std::size_t size) {
     TlsObservation out;
     if (data == nullptr || size == 0) return out;
@@ -618,14 +701,19 @@ TlsObservation InspectTlsBytes(const std::uint8_t* data, std::size_t size) {
         }
         const std::uint8_t ver_major = data[off + 1];
         const std::uint8_t ver_minor = data[off + 2];
-        if (ver_major != 0x03 || ver_minor > 0x04) {
+        if (!TlsVersionAllowed(ver_major, ver_minor)) {
             if (!saw_any) return TlsObservation{};
+            out.malformed = true;
+            break;
+        }
+        const std::size_t rec_len = ReadBe16(data + off + 3);
+        if (rec_len > 18432) {
+            out.looks_like_tls = true;
             out.malformed = true;
             break;
         }
         saw_any = true;
         out.looks_like_tls = true;
-        const std::size_t rec_len = ReadBe16(data + off + 3);
         if (off + 5 + rec_len > size) {
             out.incomplete = true;
             break;
@@ -633,20 +721,39 @@ TlsObservation InspectTlsBytes(const std::uint8_t* data, std::size_t size) {
         const std::uint8_t* payload = data + off + 5;
         if (rec_type == 0x16) { // handshake
             std::size_t hp = 0;
-            while (hp + 4 <= rec_len) {
+            while (hp < rec_len) {
+                if (hp + 4 > rec_len) {
+                    out.incomplete = true;
+                    break;
+                }
                 const std::uint8_t hs_type = payload[hp];
-                const std::size_t hs_len = (static_cast<std::size_t>(payload[hp + 1]) << 16) |
-                                           (static_cast<std::size_t>(payload[hp + 2]) << 8) |
-                                           payload[hp + 3];
+                const std::size_t hs_len =
+                    (static_cast<std::size_t>(payload[hp + 1]) << 16) |
+                    (static_cast<std::size_t>(payload[hp + 2]) << 8) |
+                    payload[hp + 3];
                 if (hp + 4 + hs_len > rec_len) {
                     out.incomplete = true;
                     break;
                 }
-                if (hs_type == 1) out.saw_client_hello = true;
-                else if (hs_type == 2) out.saw_server_hello = true;
-                else if (hs_type == 20) out.saw_encrypted_records = true;
+                const std::uint8_t* hs_body = payload + hp + 4;
+                if (hs_type == 1) {
+                    if (!ValidateTlsClientHello(hs_body, hs_len)) {
+                        out.malformed = true;
+                        break;
+                    }
+                    out.saw_client_hello = true;
+                } else if (hs_type == 2) {
+                    if (!ValidateTlsServerHello(hs_body, hs_len)) {
+                        out.malformed = true;
+                        break;
+                    }
+                    out.saw_server_hello = true;
+                } else if (hs_type == 20) {
+                    out.saw_encrypted_records = true;
+                }
                 hp += 4 + hs_len;
             }
+            if (out.malformed) break;
         } else if (rec_type == 0x14) { // ChangeCipherSpec
             out.saw_encrypted_records = true;
         } else if (rec_type == 0x17) { // ApplicationData
@@ -659,41 +766,11 @@ TlsObservation InspectTlsBytes(const std::uint8_t* data, std::size_t size) {
 
 std::optional<std::string> ClassifySqlClass(std::string_view normalized_template,
                                             TtcExecuteMessage::Kind kind) {
-    if (kind == TtcExecuteMessage::Kind::kPlsql) {
-        return std::string("plsql");
-    }
-    if (kind != TtcExecuteMessage::Kind::kSql) {
-        return std::nullopt;
-    }
-    std::size_t i = 0;
-    while (i < normalized_template.size() && normalized_template[i] == ' ') ++i;
-    const std::size_t start = i;
-    while (i < normalized_template.size() &&
-           ((normalized_template[i] >= 'A' && normalized_template[i] <= 'Z') ||
-            (normalized_template[i] >= 'a' && normalized_template[i] <= 'z') ||
-            normalized_template[i] == '_')) {
-        ++i;
-    }
-    if (i == start) return std::nullopt;
-    const std::string token = UpperAscii(normalized_template.substr(start, i - start));
-    if (token == "SELECT" || token == "WITH") return std::string("select");
-    if (token == "INSERT") return std::string("insert");
-    if (token == "UPDATE") return std::string("update");
-    if (token == "DELETE") return std::string("delete");
-    if (token == "MERGE") return std::string("merge");
-    if (token == "CREATE" || token == "ALTER" || token == "DROP" ||
-        token == "TRUNCATE" || token == "RENAME" || token == "COMMENT") {
-        return std::string("ddl");
-    }
-    if (token == "GRANT" || token == "REVOKE") return std::string("dcl");
-    if (token == "COMMIT" || token == "ROLLBACK" || token == "SAVEPOINT") {
-        return std::string("tcl");
-    }
-    if (token == "CALL") return std::string("call");
-    if (token == "BEGIN" || token == "DECLARE") return std::string("plsql");
-    if (token == "LOCK" || token == "EXPLAIN" || token == "ANALYZE") {
-        return std::string("other");
-    }
+    // v0.3.4 forbids keyword-only SQL classification.  A complete SQL/PLSQL
+    // parser is required before sql_class can be present; keep the helper
+    // fail-closed until that parser is integrated.
+    (void)normalized_template;
+    (void)kind;
     return std::nullopt;
 }
 

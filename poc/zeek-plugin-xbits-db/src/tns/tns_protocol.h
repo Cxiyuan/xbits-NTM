@@ -93,6 +93,9 @@ struct OracleError {
     std::string code;                 // e.g. ORA-01017
     std::vector<std::uint8_t> message_bytes; // text bytes, without ORA code prefix
     std::string raw_text;             // transient only; never stored in Observation
+    // Multiple valid error blocks are accepted when their message bytes agree
+    // (deterministic hash); differing messages fail closed at field level.
+    bool error_message_conflict = false;
 };
 
 struct OpiParamView {
@@ -183,8 +186,9 @@ struct TlsObservation {
 
 TlsObservation InspectTlsBytes(const std::uint8_t* data, std::size_t size);
 
-// SQL class/kind classifier using a complete normalized sql-template and the
-// TTC statement kind (never a fallback for unparsed input).
+// SQL class classifier placeholder.  v0.3.4 requires a complete SQL/PLSQL
+// parser; until one is integrated this never infers a class from keywords and
+// always returns nullopt (callers emit not_observed+R_FIELD_DECODE_UNSUPPORTED).
 std::optional<std::string> ClassifySqlClass(std::string_view normalized_template,
                                             TtcExecuteMessage::Kind kind);
 

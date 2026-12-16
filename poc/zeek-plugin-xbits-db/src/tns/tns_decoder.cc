@@ -166,7 +166,13 @@ struct TnsDecoder::Impl {
     // Per-direction raw accumulation / TLS vs TNS decision.
     std::array<std::vector<std::uint8_t>, 2> raw_buf;
     std::array<int, 2> stream_mode; // 0 undecided, 1 tns, 2 tls
+    // TLS bytes are drained record-by-record and only an incomplete tail is
+    // retained; the bound caps memory and prevents session-long ciphertext
+    // retention.
+    static constexpr std::size_t kTlsBufferCap = 65536;
     std::array<std::vector<std::uint8_t>, 2> tls_buf;
+    std::array<TlsObservation, 2> tls_state;
+    bool tls_evaluated = false;
 
     bool malformed = false;
     bool truncated = false;
@@ -182,11 +188,11 @@ struct TnsDecoder::Impl {
     bool saw_encrypted_opaque = false;
     bool encrypted = false;
     bool native_confirmed = false;
-    bool sns_offer = false;
-    bool sns_server_seen = false;
     bool sns_flow_seen = false;
-    bool sns_key_exchange_seen = false;
-    bool sns_client_seen = false;
+    bool sns_client_offer = false;
+    bool sns_server_accept = false;
+    bool sns_client_key_exchange = false;
+    bool sns_server_key_exchange = false;
     bool ttc_profile_unsupported = false;
     bool ttc_unknown_token = false;
     int ttc_version = 0;
@@ -226,6 +232,7 @@ struct TnsDecoder::Impl {
     bool has_session_error = false;
     std::string session_error_phase;
     bool has_session_error_message = false;
+    bool session_error_message_conflict = false;
     std::vector<std::uint8_t> session_error_message_bytes;
     bool redirect_incomplete = false;
 
@@ -254,6 +261,72 @@ struct TnsDecoder::Impl {
             malformed = true;
             malformed_detail = detail;
         }
+    }
+
+    std::optional<ReasonCode> SessionFaultReason() const {
+        std::optional<ReasonCode> reason;
+        auto add = [&](ReasonCode candidate) {
+            if (!reason.has_value() ||
+                ReasonPrecedence(candidate) < ReasonPrecedence(*reason)) {
+                reason = candidate;
+            }
+        };
+        if (capture_loss) add(ReasonCode::kCaptureLoss);
+        if (malformed) add(ReasonCode::kMalformedRecord);
+        if (truncated) add(ReasonCode::kReassemblyIncomplete);
+        return reason;
+    }
+
+    Visibility SessionFaultVisibility() const {
+        if (capture_loss) return Visibility::kCaptureLoss;
+        if (malformed) return Visibility::kMalformed;
+        return Visibility::kTruncated;
+    }
+
+    static void ApplyFaultToNotObserved(Observation& obs, ReasonCode fault) {
+        for (auto& cell : obs.fields) {
+            if (cell.state != FieldState::kNotObserved) continue;
+            if (!cell.reason_code.has_value() ||
+                ReasonPrecedence(fault) < ReasonPrecedence(*cell.reason_code)) {
+                cell.reason_code = fault;
+            }
+        }
+    }
+
+    bool SnsNegotiationComplete() const {
+        // Bidirectional negotiation success (client offer + server positive
+        // acceptance) followed by a verified key-exchange transition in the
+        // client direction.  A bare services=1/body>200 packet or an unknown
+        // DATA payload alone is never sufficient.
+        return sns_client_offer && sns_server_accept &&
+               sns_client_key_exchange;
+    }
+
+    static bool SnsHasMagic(const std::uint8_t* body, std::size_t size) {
+        if (body == nullptr || size < 12) return false;
+        for (std::size_t i = 0; i + 12 <= size; ++i) {
+            if (body[i] == 0x04 && body[i + 1] == 0x00 &&
+                body[i + 2] == 0x05 && body[i + 3] == 0x15) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    static bool SnsHasMagicServiceType(const std::uint8_t* body,
+                                       std::size_t size,
+                                       std::uint16_t wanted) {
+        if (body == nullptr || size < 12) return false;
+        for (std::size_t i = 0; i + 10 <= size; ++i) {
+            if (body[i] != 0x04 || body[i + 1] != 0x00 ||
+                body[i + 2] != 0x05 || body[i + 3] != 0x15) {
+                continue;
+            }
+            const std::uint16_t service_type = static_cast<std::uint16_t>(
+                body[i + 8] | (static_cast<std::uint16_t>(body[i + 9]) << 8));
+            if (service_type == wanted) return true;
+        }
+        return false;
     }
 
     void NoteCommandCode(std::uint8_t code) {
@@ -297,29 +370,6 @@ struct TnsDecoder::Impl {
         }
     }
 
-    static std::string DeriveStatementKindFromTemplate(
-        std::string_view normalized, TtcExecuteMessage::Kind kind) {
-        if (kind == TtcExecuteMessage::Kind::kPlsql) return "plsql";
-        std::size_t i = 0;
-        while (i < normalized.size() && normalized[i] == ' ') ++i;
-        const std::size_t start = i;
-        while (i < normalized.size() &&
-               ((normalized[i] >= 'A' && normalized[i] <= 'Z') ||
-                (normalized[i] >= 'a' && normalized[i] <= 'z') ||
-                normalized[i] == '_')) {
-            ++i;
-        }
-        std::string token;
-        for (std::size_t k = start; k < i; ++k) {
-            char c = normalized[k];
-            if (c >= 'a' && c <= 'z') c = static_cast<char>(c - 'a' + 'A');
-            token.push_back(c);
-        }
-        if (token == "BEGIN" || token == "DECLARE") return "plsql";
-        if (token == "CALL") return "call";
-        return "sql";
-    }
-
     std::size_t CreateStatement(const Observation& ts_source, std::uint64_t ts,
                                 bool parsed, bool malformed_exec,
                                 TtcExecuteMessage::Kind kind,
@@ -353,30 +403,19 @@ struct TnsDecoder::Impl {
             }
         }
 
-        std::string derived_kind;
-        if (parsed && !malformed_exec &&
-            (kind == TtcExecuteMessage::Kind::kSql ||
-             kind == TtcExecuteMessage::Kind::kPlsql)) {
-            if (kind == TtcExecuteMessage::Kind::kSql && sql_ok) {
-                derived_kind = DeriveStatementKindFromTemplate(sql_template, kind);
-            } else {
-                derived_kind = kind == TtcExecuteMessage::Kind::kPlsql ? "plsql" : "sql";
-            }
-            if (IsEnumValueAllowed(OracleFieldId::statement_kind, derived_kind)) {
-                st.observation.fields.push_back(
-                    StringField(OracleFieldId::statement_kind, derived_kind,
-                                WitnessType::kWireField));
-            } else {
-                derived_kind.clear();
-                st.observation.fields.push_back(NotObs(
-                    OracleFieldId::statement_kind,
-                    ReasonCode::kFieldDecodeUnsupported));
-            }
-        } else {
-            st.observation.fields.push_back(NotObs(
-                OracleFieldId::statement_kind,
-                malformed_exec ? ReasonCode::kMalformedRecord : sql_reason));
+        if (malformed_exec) {
+            st.observation.visibility = Visibility::kMalformed;
+            AddRecordReason(st.observation, ReasonCode::kMalformedRecord);
         }
+
+        // v0.3.4 requires a complete SQL/PLSQL parser for statement_kind and
+        // sql_class; keyword/TTC-flag heuristics are forbidden.  Both remain
+        // not_observed+R_FIELD_DECODE_UNSUPPORTED until that parser exists.
+        const ReasonCode grammar_reason =
+            malformed_exec ? ReasonCode::kMalformedRecord
+                           : ReasonCode::kFieldDecodeUnsupported;
+        st.observation.fields.push_back(
+            NotObs(OracleFieldId::statement_kind, grammar_reason));
 
         if (sql_ok) {
             st.observation.fields.push_back(StringField(
@@ -394,27 +433,9 @@ struct TnsDecoder::Impl {
                        WitnessType::kHashOnly));
         }
 
-        if (sql_ok && (kind == TtcExecuteMessage::Kind::kSql ||
-                       kind == TtcExecuteMessage::Kind::kPlsql)) {
-            auto classify_kind = kind;
-            if (derived_kind == "plsql") {
-                classify_kind = TtcExecuteMessage::Kind::kPlsql;
-            }
-            const auto sql_class = ClassifySqlClass(sql_template, classify_kind);
-            if (sql_class.has_value() &&
-                IsEnumValueAllowed(OracleFieldId::sql_class, *sql_class)) {
-                st.observation.fields.push_back(StringField(
-                    OracleFieldId::sql_class, *sql_class,
-                    WitnessType::kDerivedProtocolState));
-            } else {
-                st.observation.fields.push_back(NotObs(
-                    OracleFieldId::sql_class,
-                    ReasonCode::kFieldDecodeUnsupported));
-            }
-        } else {
-            st.observation.fields.push_back(NotObs(
-                OracleFieldId::sql_class, sql_reason));
-        }
+        st.observation.fields.push_back(
+            NotObs(OracleFieldId::sql_class,
+                   malformed_exec ? ReasonCode::kMalformedRecord : sql_reason));
 
         st.observation.fields.push_back(
             NotApplicable(OracleFieldId::raw_sql_ref));
@@ -456,13 +477,17 @@ struct TnsDecoder::Impl {
                               std::uint64_t ts) {
         auto& st = statements[idx];
         if (st.has_error) {
-            st.multi_error = true;
+            if (err.error_message_conflict ||
+                err.message_bytes != st.error_message_bytes) {
+                st.multi_error = true;
+            }
             return;
         }
         st.has_error = true;
         st.error_code = err.code;
         st.error_phase = "statement";
         st.has_error_message = true;
+        st.multi_error = err.error_message_conflict;
         st.error_message_bytes = err.message_bytes;
         saw_statement_error = true;
         (void)ts;
@@ -477,6 +502,7 @@ struct TnsDecoder::Impl {
         session_error_code = err.code;
         session_error_phase = "auth";
         has_session_error_message = true;
+        session_error_message_conflict = err.error_message_conflict;
         session_error_message_bytes = err.message_bytes;
     }
 
@@ -746,6 +772,7 @@ struct TnsDecoder::Impl {
             session_error_code = err.code;
             session_error_phase = "protocol";
             has_session_error_message = true;
+            session_error_message_conflict = err.error_message_conflict;
             session_error_message_bytes = err.message_bytes;
         }
         last_request_was_fetch = false;
@@ -759,43 +786,60 @@ struct TnsDecoder::Impl {
         const std::size_t payload_size = pkt.raw_size - 8;
         if (pkt.is_sns) {
             sns_flow_seen = true;
-            if (from_client) sns_client_seen = true;
-            if (!from_client && sns_offer) sns_server_seen = true;
-            if (!from_client && !sns_server_seen && !sns_offer) sns_server_seen = true;
             const std::uint8_t* sns_body = payload + 8;
             const std::size_t sns_body_size = payload_size >= 8 ? payload_size - 8 : 0;
-            if (sns_body_size >= 6) {
-                const std::uint16_t services = ReadBe16(sns_body + 4);
-                if (services == 1 && sns_body_size > 200) {
-                    // Real Oracle 21c native-encryption key-exchange SNS
-                    // packet (services=1, dlen=281) after the initial 4-service
-                    // SNS negotiation.  Subsequent DATA is ciphertext.
-                    sns_key_exchange_seen = true;
+            const bool has_encryption_params =
+                SnsHasEncryptionNegotiation(sns_body, sns_body_size);
+            const bool real_sns_layout =
+                sns_body_size >= 12 && sns_body[0] == 0 && sns_body[1] == 0 &&
+                sns_body[2] == 0 && sns_body[3] == 0;
+            const std::uint16_t services =
+                sns_body_size >= 6 ? ReadBe16(sns_body + 4) : 0;
+            if (from_client) {
+                if (has_encryption_params ||
+                    (real_sns_layout && services == 4 &&
+                     SnsHasMagicServiceType(sns_body, sns_body_size, 0x0001))) {
+                    sns_client_offer = true;
+                }
+            } else if (sns_client_offer) {
+                // Server must positively carry encryption negotiation
+                // parameters (or a full real 21c SNS negotiation response with
+                // server key-exchange data) after the client offer; a bare
+                // server SNS packet (including a decline) is not acceptance.
+                if (has_encryption_params ||
+                    (real_sns_layout && services == 4 && sns_body_size > 200 &&
+                     SnsHasMagic(sns_body, sns_body_size))) {
+                    sns_server_accept = true;
+                    if (real_sns_layout && sns_body_size > 200) {
+                        sns_server_key_exchange = true;
+                    }
                 }
             }
-            if (SnsHasEncryptionNegotiation(sns_body, sns_body_size)) {
-                sns_offer = true;
+            if (sns_body_size >= 6 && services == 1 && sns_body_size > 200) {
+                // Real 21c key-exchange SNS packet (services=1, dlen=281).
+                // Key-exchange shape alone is not proof of negotiated
+                // encryption; it only counts after the matching directional
+                // negotiation evidence exists.
+                if (from_client) {
+                    if (sns_client_offer) sns_client_key_exchange = true;
+                } else if (sns_server_accept) {
+                    sns_server_key_exchange = true;
+                }
             }
             return;
         }
         if (!pkt.has_data_id) {
             return; // empty DATA packet (e.g. EOF flag only)
         }
-        // Real Oracle native encryption key exchange followed by a DATA packet
-        // proves the native-encryption session is established and opaque.
-        if (sns_key_exchange_seen) {
-            native_confirmed = true;
-            encrypted = true;
-            saw_encrypted_opaque = true;
-            return;
-        }
-        // After an encryption offer + server SNS response, any DATA payload
-        // whose first byte is not a valid TTC data id is opaque ciphertext.
         const std::uint8_t data_id = pkt.data_id;
         static const std::set<std::uint8_t> kKnownTtcIds{
             0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x08, 0x09, 0x0b, 0x10, 0x11};
         if (kKnownTtcIds.find(data_id) == kKnownTtcIds.end()) {
-            if (sns_offer && (sns_server_seen || sns_flow_seen)) {
+            // An unknown DATA data-id is only treated as the encrypted-state
+            // transition after verified bidirectional SNS negotiation and
+            // key exchange evidence.  Unknown DATA alone never implies
+            // native encryption.
+            if (SnsNegotiationComplete()) {
                 native_confirmed = true;
                 encrypted = true;
                 saw_encrypted_opaque = true;
@@ -803,9 +847,6 @@ struct TnsDecoder::Impl {
                 ttc_unknown_token = true;
             }
             return;
-        }
-        if (sns_offer && !from_client) {
-            // Server SNS response has already been seen; preserve offer state.
         }
         const std::uint8_t* body = payload + 3; // skip 2-byte flags + data id
         const std::size_t body_size = payload_size - 3;
@@ -858,9 +899,19 @@ struct TnsDecoder::Impl {
             std::string payload(reinterpret_cast<const char*>(pkt.raw_packet + 8),
                                 pkt.raw_size - 8);
             const auto pos = payload.find("ORA-");
-            if (pos != std::string::npos && pos + 9 <= payload.size() &&
-                std::isdigit(static_cast<unsigned char>(payload[pos + 4])) &&
-                payload[pos + 9] == ':') {
+            bool strict_ora_code = false;
+            if (pos != std::string::npos && pos + 10 <= payload.size()) {
+                strict_ora_code = true;
+                for (std::size_t k = 4; k < 9; ++k) {
+                    const char c = payload[pos + k];
+                    if (c < '0' || c > '9') {
+                        strict_ora_code = false;
+                        break;
+                    }
+                }
+                if (payload[pos + 9] != ':') strict_ora_code = false;
+            }
+            if (strict_ora_code) {
                 has_session_error = true;
                 session_error_code = payload.substr(pos, 9);
                 session_error_phase = "protocol";
@@ -918,6 +969,119 @@ struct TnsDecoder::Impl {
         }
     }
 
+    static void MergeTlsState(TlsObservation& dst, const TlsObservation& src) {
+        dst.looks_like_tls = dst.looks_like_tls || src.looks_like_tls;
+        dst.saw_client_hello = dst.saw_client_hello || src.saw_client_hello;
+        dst.saw_server_hello = dst.saw_server_hello || src.saw_server_hello;
+        dst.saw_encrypted_records =
+            dst.saw_encrypted_records || src.saw_encrypted_records;
+        dst.malformed = dst.malformed || src.malformed;
+        dst.incomplete = dst.incomplete || src.incomplete;
+    }
+
+    void DrainTlsBuffer(int di, bool final) {
+        auto& buf = tls_buf[di];
+        std::size_t consumed = 0;
+        while (consumed + 5 <= buf.size()) {
+            const std::uint8_t rec_type = buf[consumed];
+            const std::uint8_t ver_major = buf[consumed + 1];
+            const std::uint8_t ver_minor = buf[consumed + 2];
+            const std::size_t rec_len = ReadBe16(buf.data() + consumed + 3);
+            const bool plausible = rec_type >= 0x14 && rec_type <= 0x17 &&
+                                   ver_major == 0x03 && ver_minor >= 0x01 &&
+                                   ver_minor <= 0x04 && rec_len <= 18432;
+            if (!plausible) {
+                const TlsObservation obs = InspectTlsBytes(
+                    buf.data() + consumed, buf.size() - consumed);
+                MergeTlsState(tls_state[di], obs);
+                if (!obs.malformed && !obs.looks_like_tls) {
+                    tls_state[di].malformed = true;
+                }
+                consumed = buf.size();
+                break;
+            }
+            const std::size_t total = 5 + rec_len;
+            if (total > kTlsBufferCap) {
+                tls_state[di].malformed = true;
+                consumed = buf.size();
+                break;
+            }
+            if (buf.size() - consumed < total) {
+                if (final) {
+                    const TlsObservation obs = InspectTlsBytes(
+                        buf.data() + consumed, buf.size() - consumed);
+                    MergeTlsState(tls_state[di], obs);
+                    consumed = buf.size();
+                }
+                break;
+            }
+            const TlsObservation obs =
+                InspectTlsBytes(buf.data() + consumed, total);
+            MergeTlsState(tls_state[di], obs);
+            consumed += total;
+        }
+        if (final && consumed < buf.size()) {
+            const TlsObservation obs =
+                InspectTlsBytes(buf.data() + consumed, buf.size() - consumed);
+            MergeTlsState(tls_state[di], obs);
+            consumed = buf.size();
+        }
+        if (consumed > 0) {
+            buf.erase(buf.begin(),
+                      buf.begin() + static_cast<std::ptrdiff_t>(consumed));
+        }
+        if (buf.size() > kTlsBufferCap) {
+            tls_state[di].malformed = true;
+            buf.clear();
+        }
+        if (final && buf.empty()) {
+            std::vector<std::uint8_t>().swap(buf);
+        }
+    }
+
+    void AppendTlsBytes(int di, const std::uint8_t* data, std::size_t size) {
+        std::size_t off = 0;
+        while (off < size) {
+            if (tls_buf[di].size() >= kTlsBufferCap) DrainTlsBuffer(di, false);
+            if (tls_buf[di].size() >= kTlsBufferCap) {
+                tls_state[di].malformed = true;
+                tls_buf[di].clear();
+                return;
+            }
+            const std::size_t room = kTlsBufferCap - tls_buf[di].size();
+            const std::size_t take = std::min(room, size - off);
+            tls_buf[di].insert(tls_buf[di].end(), data + off, data + off + take);
+            off += take;
+            DrainTlsBuffer(di, false);
+        }
+    }
+
+    void EvaluateTlsState() {
+        if (tls_evaluated) return;
+        tls_evaluated = true;
+        if (!tls_mode) return;
+        for (int di = 0; di < 2; ++di) {
+            DrainTlsBuffer(di, true);
+        }
+        const TlsObservation& c = tls_state[0];
+        const TlsObservation& s = tls_state[1];
+        if (c.malformed || s.malformed) {
+            MarkMalformed("tls_malformed_record");
+            return;
+        }
+        if (c.saw_client_hello && s.saw_server_hello) {
+            tls_negotiated = true;
+            if (c.saw_encrypted_records || s.saw_encrypted_records) {
+                tls_encrypted = true;
+                encrypted = true;
+            } else {
+                truncated = true;
+            }
+        } else {
+            truncated = true;
+        }
+    }
+
     void ProcessTnsStream(Direction direction, std::uint64_t ts) {
         const int di = direction == Direction::kClientToServer ? 0 : 1;
         auto& buf = raw_buf[di];
@@ -966,41 +1130,44 @@ struct TnsDecoder::Impl {
                         std::uint64_t ts) {
         const int di = direction == Direction::kClientToServer ? 0 : 1;
         if (bytes.empty()) return;
-        raw_buf[di].insert(raw_buf[di].end(), bytes.begin(), bytes.end());
         if (stream_mode[di] == 0) {
-            // Sniff TLS record prefix at stream start; TNS CONNECT starts with
-            // 2-byte/4-byte length, never with a TLS content type 0x14..0x17.
-            if (!raw_buf[di].empty()) {
-                const std::uint8_t b0 = raw_buf[di][0];
-                if (b0 >= 0x14 && b0 <= 0x17) {
-                    if (raw_buf[di].size() < 2) {
-                        return; // wait for version byte before deciding
-                    }
-                    if (raw_buf[di][1] == 0x03) {
-                        stream_mode[di] = 2;
-                        tls_mode = true;
-                        tls_buf[di] = std::move(raw_buf[di]);
-                        raw_buf[di].clear();
-                    } else {
-                        stream_mode[di] = 1;
-                    }
+            if (raw_buf[di].empty()) {
+                if (bytes.size() >= 2) {
+                    const bool tls = bytes[0] >= 0x14 && bytes[0] <= 0x17 &&
+                                     bytes[1] == 0x03;
+                    stream_mode[di] = tls ? 2 : 1;
+                    if (tls) tls_mode = true;
                 } else {
+                    const std::uint8_t b0 = bytes[0];
+                    if (b0 >= 0x14 && b0 <= 0x17) {
+                        raw_buf[di].push_back(b0);
+                        return; // wait for version byte
+                    }
                     stream_mode[di] = 1;
                 }
+            } else {
+                const std::uint8_t b0 = raw_buf[di][0];
+                const bool tls = b0 >= 0x14 && b0 <= 0x17 && bytes[0] == 0x03;
+                if (tls) {
+                    stream_mode[di] = 2;
+                    tls_mode = true;
+                    raw_buf[di].push_back(bytes[0]);
+                    AppendTlsBytes(di, raw_buf[di].data(), raw_buf[di].size());
+                    raw_buf[di].clear();
+                    if (bytes.size() > 1) {
+                        AppendTlsBytes(di, bytes.data() + 1, bytes.size() - 1);
+                    }
+                    return;
+                }
+                stream_mode[di] = 1;
             }
         }
         if (stream_mode[di] == 2) {
-            // tls_buf already received initial bytes; append any newer bytes.
-            if (!raw_buf[di].empty()) {
-                tls_buf[di].insert(tls_buf[di].end(), raw_buf[di].begin(),
-                                   raw_buf[di].end());
-                raw_buf[di].clear();
-            }
+            AppendTlsBytes(di, bytes.data(), bytes.size());
             return;
         }
-        if (stream_mode[di] == 1) {
-            ProcessTnsStream(direction, ts);
-        }
+        raw_buf[di].insert(raw_buf[di].end(), bytes.begin(), bytes.end());
+        ProcessTnsStream(direction, ts);
     }
 
     std::optional<OracleError> ParseRefuseErrorFallback() const {
@@ -1032,17 +1199,17 @@ struct TnsDecoder::Impl {
             OracleFieldId::transaction_status,
         };
 
-        if (malformed && !capture_loss) {
-            obs.visibility = Visibility::kMalformed;
-            AddRecordReason(obs, ReasonCode::kMalformedRecord);
-            for (auto id : session_fields) {
-                obs.fields.push_back(NotObs(id, ReasonCode::kMalformedRecord));
+        EvaluateTlsState();
+        const std::optional<ReasonCode> fault_reason = SessionFaultReason();
+        if (fault_reason.has_value()) {
+            obs.visibility = SessionFaultVisibility();
+            if (capture_loss) {
+                AddRecordReason(obs, ReasonCode::kCaptureLoss);
+            } else if (malformed) {
+                AddRecordReason(obs, ReasonCode::kMalformedRecord);
+            } else if (truncated) {
+                AddRecordReason(obs, ReasonCode::kReassemblyIncomplete);
             }
-            return obs;
-        }
-        if (capture_loss) {
-            obs.visibility = Visibility::kCaptureLoss;
-            AddRecordReason(obs, ReasonCode::kCaptureLoss);
         }
 
         if (encrypted) {
@@ -1141,84 +1308,16 @@ struct TnsDecoder::Impl {
             return obs;
         }
 
-        if (tls_mode) {
-            const std::size_t csize = tls_buf[0].size();
-            const std::size_t ssize = tls_buf[1].size();
-            const TlsObservation c = InspectTlsBytes(tls_buf[0].data(), csize);
-            const TlsObservation s = InspectTlsBytes(tls_buf[1].data(), ssize);
-            if (c.malformed || s.malformed) {
-                MarkMalformed("tls_malformed_record");
-                obs.visibility = Visibility::kMalformed;
-                AddRecordReason(obs, ReasonCode::kMalformedRecord);
-                for (auto id : session_fields) {
-                    obs.fields.push_back(NotObs(id, ReasonCode::kMalformedRecord));
-                }
-                return obs;
-            }
-            if (c.saw_client_hello && s.saw_server_hello) {
-                tls_negotiated = true;
-                if (c.saw_encrypted_records || s.saw_encrypted_records) {
-                    tls_encrypted = true;
-                    encrypted = true;
-                    obs.visibility = Visibility::kEncrypted;
-                    AddRecordReason(obs, ReasonCode::kEncryptedContent);
-                    for (auto id : session_fields) {
-                        if (id == OracleFieldId::connection_outcome) {
-                            obs.fields.push_back(StringField(
-                                id, "encrypted",
-                                WitnessType::kDerivedProtocolState));
-                        } else if (id == OracleFieldId::tls_negotiated) {
-                            obs.fields.push_back(BoolField(id, true));
-                        } else {
-                            obs.fields.push_back(
-                                NotObs(id, ReasonCode::kEncryptedContent));
-                        }
-                    }
-                    return obs;
-                }
-            }
-            // TLS observed but handshake not proven complete/encrypted.
-            truncated = true;
-        }
-
-        if (truncated) {
-            if (!capture_loss) {
-                obs.visibility = Visibility::kTruncated;
-            }
-            if (!capture_loss) {
-                AddRecordReason(obs, ReasonCode::kReassemblyIncomplete);
-            }
-            truncated = true;
-        }
-
         const bool encrypted_reason = false;
         (void)encrypted_reason;
 
         auto push_field = [&](OracleFieldId id, FieldCell cell) {
-            if (capture_loss) {
-                if (cell.state == FieldState::kAbsent) {
-                    cell = NotObs(id, ReasonCode::kCaptureLoss);
-                } else if (cell.state == FieldState::kNotObserved) {
-                    const int cur = cell.reason_code.has_value()
-                                        ? static_cast<int>(*cell.reason_code)
-                                        : 99;
-                    if (!cell.reason_code.has_value() ||
-                        cur >= static_cast<int>(ReasonCode::kCaptureLoss)) {
-                        cell = NotObs(id, ReasonCode::kCaptureLoss);
-                    }
-                }
-            } else if (truncated) {
-                if (cell.state == FieldState::kAbsent) {
-                    cell = NotObs(id, ReasonCode::kReassemblyIncomplete);
-                } else if (cell.state == FieldState::kNotObserved) {
-                    const int cur = cell.reason_code.has_value()
-                                        ? static_cast<int>(*cell.reason_code)
-                                        : 99;
-                    if (cur >= static_cast<int>(ReasonCode::kReassemblyIncomplete) ||
-                        !cell.reason_code.has_value()) {
-                        cell = NotObs(id, ReasonCode::kReassemblyIncomplete);
-                    }
-                }
+            if (fault_reason.has_value() &&
+                cell.state == FieldState::kNotObserved &&
+                (!cell.reason_code.has_value() ||
+                 ReasonPrecedence(*fault_reason) <
+                     ReasonPrecedence(*cell.reason_code))) {
+                cell = NotObs(id, *fault_reason);
             }
             obs.fields.push_back(std::move(cell));
         };
@@ -1322,11 +1421,14 @@ struct TnsDecoder::Impl {
         }
 
         // native_encryption
+        const bool sns_encryption_signal =
+            sns_client_offer || sns_server_accept ||
+            sns_client_key_exchange || sns_server_key_exchange;
         if (native_confirmed) {
             push_field(OracleFieldId::native_encryption,
                        BoolField(OracleFieldId::native_encryption, true,
                                  WitnessType::kDerivedProtocolState));
-        } else if (sns_flow_seen && !sns_offer && !sns_key_exchange_seen &&
+        } else if (sns_flow_seen && !sns_encryption_signal &&
                    saw_plaintext_ttc) {
             push_field(OracleFieldId::native_encryption,
                        BoolField(OracleFieldId::native_encryption, false,
@@ -1335,7 +1437,7 @@ struct TnsDecoder::Impl {
             push_field(OracleFieldId::native_encryption,
                        NotObs(OracleFieldId::native_encryption,
                               ReasonCode::kEncryptedContent));
-        } else if (sns_offer && !native_confirmed) {
+        } else if (sns_encryption_signal && !native_confirmed) {
             push_field(OracleFieldId::native_encryption,
                        NotObs(OracleFieldId::native_encryption,
                               ReasonCode::kFieldDecodeUnsupported));
@@ -1456,7 +1558,7 @@ struct TnsDecoder::Impl {
                            NotObs(OracleFieldId::error_phase,
                                   ReasonCode::kFieldDecodeUnsupported));
             }
-            if (has_session_error_message) {
+            if (has_session_error_message && !session_error_message_conflict) {
                 push_field(OracleFieldId::error_message_sha256,
                            StringField(
                                OracleFieldId::error_message_sha256,
@@ -1467,10 +1569,24 @@ struct TnsDecoder::Impl {
                                WitnessType::kHashOnly,
                                std::string("error-message-v1")));
             } else {
+                if (session_error_message_conflict) {
+                    AddRecordReason(obs, ReasonCode::kFieldDecodeUnsupported);
+                }
                 push_field(OracleFieldId::error_message_sha256,
                            NotObs(OracleFieldId::error_message_sha256,
                                   ReasonCode::kFieldDecodeUnsupported));
             }
+        } else if (fault_reason.has_value()) {
+            // A malformed/capture-loss/truncated session cannot assert that
+            // no error was structurally present; affected error cells carry
+            // the session fault reason instead of absent.
+            push_field(OracleFieldId::error_code,
+                       NotObs(OracleFieldId::error_code, *fault_reason));
+            push_field(OracleFieldId::error_phase,
+                       NotObs(OracleFieldId::error_phase, *fault_reason));
+            push_field(OracleFieldId::error_message_sha256,
+                       NotObs(OracleFieldId::error_message_sha256,
+                              *fault_reason));
         } else {
             push_field(OracleFieldId::error_code,
                        Absent(OracleFieldId::error_code));
@@ -1480,12 +1596,12 @@ struct TnsDecoder::Impl {
                        Absent(OracleFieldId::error_message_sha256));
         }
 
-        // connection_outcome
+        // connection_outcome: PM B7 requires present "incomplete" for
+        // malformed/capture-loss/truncated sessions; affected fields carry
+        // their own reason codes while earlier complete fields stay intact.
         std::string outcome;
-        if (capture_loss) {
-            outcome.clear();
-        } else if (truncated) {
-            outcome.clear();
+        if (fault_reason.has_value()) {
+            outcome = "incomplete";
         } else if (auth_failed) {
             outcome = "auth_failed";
         } else if (refuse_seen || has_session_error || saw_statement_error) {
@@ -1497,16 +1613,8 @@ struct TnsDecoder::Impl {
         } else if (saw_any_tns) {
             outcome = "incomplete";
         }
-        if (capture_loss) {
-            push_field(OracleFieldId::connection_outcome,
-                       NotObs(OracleFieldId::connection_outcome,
-                              ReasonCode::kCaptureLoss));
-        } else if (truncated) {
-            push_field(OracleFieldId::connection_outcome,
-                       NotObs(OracleFieldId::connection_outcome,
-                              ReasonCode::kReassemblyIncomplete));
-        } else if (!outcome.empty() &&
-                   IsEnumValueAllowed(OracleFieldId::connection_outcome, outcome)) {
+        if (!outcome.empty() &&
+            IsEnumValueAllowed(OracleFieldId::connection_outcome, outcome)) {
             push_field(OracleFieldId::connection_outcome,
                        StringField(OracleFieldId::connection_outcome, outcome,
                                    WitnessType::kDerivedProtocolState));
@@ -1557,6 +1665,10 @@ struct TnsDecoder::Impl {
                     st.error_message_bytes.size())),
                 WitnessType::kHashOnly, std::string("error-message-v1")));
         } else {
+            if (st.has_error_message && st.multi_error) {
+                AddRecordReason(st.observation,
+                                ReasonCode::kFieldDecodeUnsupported);
+            }
             st.observation.fields.push_back(NotObs(
                 OracleFieldId::error_message_sha256,
                 ReasonCode::kFieldDecodeUnsupported));
@@ -1669,52 +1781,22 @@ struct TnsDecoder::Impl {
             }
             (void)leftover_any;
         }
-        if (tls_mode) {
-            // Re-evaluate TLS state before building session obs.
-            const auto& cbuf = tls_buf[0];
-            const auto& sbuf = tls_buf[1];
-            const TlsObservation c = InspectTlsBytes(cbuf.data(), cbuf.size());
-            const TlsObservation s = InspectTlsBytes(sbuf.data(), sbuf.size());
-            if (c.malformed || s.malformed) {
-                MarkMalformed("tls_malformed_record");
-            } else if (c.saw_client_hello && s.saw_server_hello &&
-                       (c.saw_encrypted_records || s.saw_encrypted_records)) {
-                tls_negotiated = true;
-                tls_encrypted = true;
-                encrypted = true;
-            } else if (c.saw_client_hello && s.saw_server_hello) {
-                tls_negotiated = true;
-                truncated = true;
-            } else {
-                truncated = true;
-            }
-        }
-
-        if (malformed && !capture_loss) {
-            // Fail-closed: do not emit partially decoded statement/result rows
-            // for a malformed session; only the malformed session observation.
-            Observation obs = BuildSessionObservation(out_ts);
-            batch.observations.push_back(std::move(obs));
-            return batch;
-        }
-        if (capture_loss) {
-            // Explicit capture-loss evidence ranks above reassembly/malformed:
-            // suppress partial statement/result fabrication and report session
-            // cells with R_CAPTURE_LOSS.  Already-present pre-loss fields stay
-            // safe; connection_outcome is forced not_observed+R_CAPTURE_LOSS.
-            Observation obs = BuildSessionObservation(out_ts);
-            batch.observations.push_back(std::move(obs));
-            return batch;
-        }
+        EvaluateTlsState();
+        const std::optional<ReasonCode> fault_reason = SessionFaultReason();
 
         // Statement observations (with statement-level error fields attached).
+        // PM B7: malformed/capture-loss/truncated sessions still preserve
+        // earlier complete statement/result observations; only affected
+        // not-observed cells pick up the fault reason by precedence.
         for (auto& st : statements) {
             if (st.has_error) {
                 AppendStatementErrorFields(st);
             }
-            if (truncated && st.observation.visibility == Visibility::kClear) {
-                // Preserve already-observed statement fields, mark record
-                // incomplete only when nothing was decoded for the statement.
+            if (fault_reason.has_value()) {
+                ApplyFaultToNotObserved(st.observation, *fault_reason);
+            }
+            if (fault_reason.has_value() &&
+                st.observation.visibility == Visibility::kClear) {
                 bool has_present = false;
                 for (const auto& cell : st.observation.fields) {
                     if (cell.state == FieldState::kPresent &&
@@ -1724,9 +1806,8 @@ struct TnsDecoder::Impl {
                     }
                 }
                 if (!has_present) {
-                    st.observation.visibility = Visibility::kTruncated;
-                    AddRecordReason(st.observation,
-                                    ReasonCode::kReassemblyIncomplete);
+                    st.observation.visibility = SessionFaultVisibility();
+                    AddRecordReason(st.observation, *fault_reason);
                 }
             }
             batch.observations.push_back(st.observation);
@@ -1738,7 +1819,10 @@ struct TnsDecoder::Impl {
                       return a.resultset_index < b.resultset_index;
                   });
         for (auto& rs : results) {
-            if (truncated) {
+            if (fault_reason.has_value()) {
+                ApplyFaultToNotObserved(rs.observation, *fault_reason);
+            }
+            if (truncated && !capture_loss && !malformed) {
                 rs.observation.visibility = Visibility::kTruncated;
                 AddRecordReason(rs.observation, ReasonCode::kReassemblyIncomplete);
             }
