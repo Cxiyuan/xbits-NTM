@@ -16,7 +16,9 @@ vars:
     HOME_NET: "any"
   port-groups:
     HTTP_PORTS: "80"
-default-log-dir: /var/log/suricata
+# Writable by the dropped Suricata UID (1001) on the shared /run/xbits tmpfs;
+# no host log directory is mounted (zero-log policy).
+default-log-dir: /run/xbits/suricata-logs
 rule-files: []
 outputs:
   - eve-log:

@@ -42,6 +42,17 @@ class SuricataDeployGateTest(unittest.TestCase):
         self.assertNotIn("pcap-log.use-stream-depth", paths)
         self.assertEqual(module.main(), 0)
 
+    def test_deploy_config_writes_to_non_root_runtime_log_dir(self) -> None:
+        config = yaml.safe_load(DEPLOY.read_text(encoding="utf-8"))
+        self.assertEqual("/run/xbits/suricata-logs", config.get("default-log-dir"))
+        compose = yaml.safe_load(
+            (ROOT / "poc" / "capture-gateway" / "deploy" / "docker-compose.engines.yml").read_text(
+                encoding="utf-8"
+            )
+        )
+        tmpfs = compose["services"]["suricata"].get("tmpfs", [])
+        self.assertIn("/opt/xbits/suricata/var:rw,exec,mode=1777", tmpfs)
+
     def _verify_mutation(self, mutate) -> list[str]:
         config = yaml.safe_load(DEPLOY.read_text(encoding="utf-8"))
         mutated = copy.deepcopy(config)
@@ -157,11 +168,19 @@ class SuricataDeployGateTest(unittest.TestCase):
         module = load_gate_script()
         compose_path = ROOT / "poc" / "capture-gateway" / "deploy" / "docker-compose.engines.yml"
         base = yaml.safe_load(compose_path.read_text(encoding="utf-8"))
+
+        def make_config_rw(volumes: list[object]) -> None:
+            for index, volume in enumerate(volumes):
+                if "/etc/suricata/suricata.yaml" in str(volume):
+                    volumes[index] = "./suricata.yaml:/etc/suricata/suricata.yaml:rw"
+                    return
+            raise AssertionError("test compose is missing the Suricata config mount")
+
         cases = [
             ("duplicate config mount", lambda volumes: volumes.append("./suricata.yaml:/etc/suricata/suricata.yaml:ro")),
             ("masking config file", lambda volumes: volumes.append("./evil.yaml:/etc/suricata/suricata.yaml:ro")),
             ("masking parent directory", lambda volumes: volumes.append("./evil:/etc/suricata:ro")),
-            ("rw config mount", lambda volumes: volumes.__setitem__(1, "./suricata.yaml:/etc/suricata/suricata.yaml:rw")),
+            ("rw config mount", make_config_rw),
             ("missing run/xbits mount", lambda volumes: volumes.__setitem__(slice(None), [v for v in volumes if "/run/xbits" not in str(v)])),
         ]
         for name, mutate in cases:
