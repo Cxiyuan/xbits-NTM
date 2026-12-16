@@ -116,15 +116,53 @@ ownership or permissions are an operational fault and must block startup until
 corrected.
 
 If <state_root>/registration.json itself is corrupt, truncated, or unreadable,
---reset-local-state also fails closed and does not repair or replace the
-sidecar automatically. Recover it from a verified backup that preserves the
-expected UID, mode 0600, identity, and last_epoch; or, after preserving the
-damaged sidecar as evidence and confirming a safe new epoch, have a privileged
-operator/platform administrator move the damaged file aside (for example to
-<state_root>/registration.json.corrupt.<unixnano>) and then run the confirmed
-manual reset with --reset-epoch strictly greater than the prior floor so the
-reset writes a fresh sidecar. Never delete the sidecar merely to bypass the
-fail-closed check.
+normal startup, --init-local-state, and --reset-local-state all fail closed and
+do not repair or replace the sidecar automatically. Do not loop restarting or
+rerunning reset against the damaged sidecar, and never delete it merely to
+bypass the fail-closed check. Stop the gateway and recover with one of these
+explicit operator procedures:
+
+Recovery from a verified backup:
+
+- Stop the gateway and preserve the damaged sidecar as evidence, for example by
+  moving it aside to <state_root>/registration.json.corrupt.<unixnano>.
+- Restore <state_root>/registration.json from a verified backup whose schema,
+  identity (probe_id, iface, gateway_instance_id), and last_epoch match this
+  installation, then set owner <gateway-user>:<gateway-group> and mode 0600
+  inside the 0700 state_root.
+- Verify the restored sidecar with read-only checks, then start the gateway
+  normally or run the confirmed manual reset if other state repair is needed.
+
+Recovery by administrator isolation followed by confirmed reset (no backup):
+
+- Stop the gateway. As an operator/platform administrator with access to the
+  gateway-owned 0700 state_root, preserve the damaged file as evidence by
+  renaming it inside state_root, for example to
+  <state_root>/registration.json.corrupt.<unixnano>. Do not delete the evidence
+  and do not recreate <state_root>/registration.json by hand.
+- Establish the prior epoch floor before choosing the new epoch. If last_epoch
+  cannot be parsed from the damaged sidecar, derive it from service logs, a
+  verified backup, or platform registration records. The new epoch passed to
+  --reset-epoch must be strictly greater than that prior floor, the configured
+  initial_epoch, and every observed scope epoch; never reuse an old epoch or
+  choose a lower number. If the prior floor cannot be established, stop and
+  escalate to the platform owner rather than guessing.
+- With the damaged file isolated (so the sidecar is absent while state traces
+  remain), run the confirmed reset as the gateway runtime UID, supplying an
+  explicit safe epoch, for example:
+
+    sudo -u <gateway-user> <gateway-binary> --config <persistent-config-path> \
+      --reset-local-state --confirm-local-state-reset --reset-epoch <new-epoch>
+
+  The reset validates the epoch floor and every configured scope before
+  changing state, repairs/rebuilds durable state, and writes a fresh
+  <state_root>/registration.json with last_epoch=<new-epoch>. A rejected reset
+  leaves state and the absent/isolated sidecar unchanged.
+- Verify state integrity, confirm <state_root>/registration.json is owned by
+  the gateway runtime UID with mode 0600 in the 0700 state_root and carries the
+  expected identity and last_epoch, keep the .corrupt.<unixnano> evidence with
+  the maintenance record, then start the gateway normally and confirm no loss
+  alarm remains.
 
 4. Confirmed manual reset
 

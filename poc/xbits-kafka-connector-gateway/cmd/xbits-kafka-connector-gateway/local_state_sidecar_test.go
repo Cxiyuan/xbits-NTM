@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -346,6 +347,100 @@ func TestLocalStateSidecarMissingWithTracesFailClosedAndResetRepairs(t *testing.
 	defer gw.stop()
 	if !gw.cfg.LocalStateRegistered {
 		t.Fatal("restart after sidecar repair not registered")
+	}
+}
+
+func TestLocalStateSidecarCorruptRecoveryViaIsolationAndConfirmedReset(t *testing.T) {
+	cfg, configPath := initSidecarStateForTest(t)
+	sidecarPath := registrationSidecarPath(cfg.StateRoot)
+	corrupt := []byte("{corrupt-sidecar-evidence\n")
+	if err := os.WriteFile(sidecarPath, corrupt, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	progressBefore, err := os.ReadFile(state.ProgressPath(cfg.StateRoot))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Normal startup and every reset path fail closed while the sidecar is
+	// corrupt; reset must not auto-repair or mutate state/sidecar.
+	if err := runCLIArgs(t, "--config", configPath); err == nil || !strings.Contains(err.Error(), "registration sidecar fail-closed") {
+		t.Fatalf("normal startup with corrupt sidecar err=%v", err)
+	}
+	if _, err := newGateway(cfg); err == nil || !strings.Contains(err.Error(), "registration sidecar fail-closed") {
+		t.Fatalf("newGateway with corrupt sidecar err=%v", err)
+	}
+	for _, args := range [][]string{
+		{"--config", configPath, "--reset-local-state", "--confirm-local-state-reset"},
+		{"--config", configPath, "--reset-local-state", "--confirm-local-state-reset", "--reset-epoch", "8"},
+	} {
+		if err := runCLIArgs(t, args...); err == nil || !strings.Contains(err.Error(), "registration sidecar fail-closed") {
+			t.Fatalf("reset with corrupt sidecar err=%v", err)
+		}
+		if got, readErr := os.ReadFile(sidecarPath); readErr != nil || !bytes.Equal(got, corrupt) {
+			t.Fatalf("rejected reset mutated corrupt sidecar: got=%q err=%v", got, readErr)
+		}
+		if got, readErr := os.ReadFile(state.ProgressPath(cfg.StateRoot)); readErr != nil || !bytes.Equal(got, progressBefore) {
+			t.Fatalf("rejected reset mutated durable state: err=%v", readErr)
+		}
+	}
+
+	// Operator/administrator preserves the damaged sidecar as evidence by
+	// isolating it inside the gateway-owned 0700 state_root. The sidecar is now
+	// missing while state traces remain.
+	evidencePath := filepath.Join(cfg.StateRoot, "registration.json.corrupt.1700000000000000000")
+	if err := os.Rename(sidecarPath, evidencePath); err != nil {
+		t.Fatalf("isolate corrupt sidecar as privileged operator: %v", err)
+	}
+
+	// Reusing the old/configured floor epoch is rejected and does not recreate
+	// the sidecar or mutate state.
+	if err := runCLIArgs(t, "--config", configPath, "--reset-local-state", "--confirm-local-state-reset", "--reset-epoch", "7"); err == nil ||
+		!strings.Contains(err.Error(), "prior floor 7") {
+		t.Fatalf("reset reusing old epoch after isolation err=%v want floor 7 rejection", err)
+	}
+	if _, statErr := os.Stat(sidecarPath); !os.IsNotExist(statErr) {
+		t.Fatalf("rejected epoch reset recreated sidecar: err=%v", statErr)
+	}
+	if got, readErr := os.ReadFile(state.ProgressPath(cfg.StateRoot)); readErr != nil || !bytes.Equal(got, progressBefore) {
+		t.Fatalf("rejected epoch reset mutated durable state: err=%v", readErr)
+	}
+
+	// Confirmed reset with a strictly higher safe epoch rebuilds state and a
+	// fresh sidecar while preserving the isolated corrupt evidence.
+	if err := runCLIArgs(t, "--config", configPath, "--reset-local-state", "--confirm-local-state-reset", "--reset-epoch", "8"); err != nil {
+		t.Fatalf("confirmed reset after isolating corrupt sidecar: %v", err)
+	}
+	marker, found, err := readRegistrationSidecar(cfg.StateRoot)
+	if err != nil || !found || marker.LastEpoch != 8 {
+		t.Fatalf("rebuilt sidecar marker=%+v found=%v err=%v", marker, found, err)
+	}
+	info, err := os.Stat(sidecarPath)
+	if err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("rebuilt sidecar stat=%v err=%v mode want 0600", info, err)
+	}
+	rootInfo, err := os.Stat(cfg.StateRoot)
+	if err != nil || rootInfo.Mode().Perm() != 0o700 {
+		t.Fatalf("state_root stat=%v err=%v mode want 0700", rootInfo, err)
+	}
+	if err := state.VerifyStateFiles(cfg.StateRoot); err != nil {
+		t.Fatalf("state after recovery reset: %v", err)
+	}
+	if got, err := os.ReadFile(evidencePath); err != nil || !bytes.Equal(got, corrupt) {
+		t.Fatalf("corrupt evidence not preserved: got=%q err=%v", got, err)
+	}
+
+	// Restart succeeds using the rebuilt sidecar and durable state.
+	gw, err := newGateway(cfg)
+	if err != nil {
+		t.Fatalf("restart after corrupt-sidecar isolation reset: %v", err)
+	}
+	defer gw.stop()
+	if !gw.cfg.LocalStateRegistered {
+		t.Fatal("restart did not load rebuilt registration sidecar")
+	}
+	if err := gw.ensureStateLoaded(); err != nil {
+		t.Fatalf("restart load state after recovery: %v", err)
 	}
 }
 
