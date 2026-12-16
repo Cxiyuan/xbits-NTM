@@ -274,54 +274,187 @@ def synthetic_totals(overlay: dict[str, Any]) -> tuple[int, int, int]:
 
 def synthetic_coverage() -> dict[str, Any]:
     fields = []
-    for protocol, entries in SYNTHETIC_FIELDS.items():
+    for entries in SYNTHETIC_FIELDS.values():
         for field in entries:
-            fields.append(
-                {
-                    "canonical_name": field["canonical_name"],
-                    "field_role": "observation",
-                    "delivery_state": "planned",
-                }
-            )
+            entry = copy.deepcopy(field)
+            entry["delivery_state"] = "planned"
+            fields.append(entry)
     return {"schema": "xbits.db-effective-catalog/v0.7-r4-test-synthetic", "fields": fields}
 
 
+def _synthetic_field_cell() -> dict[str, Any]:
+    return {
+        "type": "object",
+        "additionalProperties": False,
+        "required": ["state", "value", "reason_code", "witness_type"],
+        "properties": {
+            "state": {"enum": ["present", "not_observed", "absent", "not_applicable"]},
+            "value": {"type": ["boolean", "integer", "string", "null"]},
+            "reason_code": {"type": ["string", "null"]},
+            "witness_type": {"const": "wire_field"},
+            "source_anchor": {"type": ["string", "null"]},
+            "normalization_version": {"type": ["string", "null"]},
+        },
+        "allOf": [
+            {
+                "oneOf": [
+                    {
+                        "properties": {
+                            "state": {"const": "present"},
+                            "value": {"type": ["boolean", "integer", "string"]},
+                            "reason_code": {"type": "null"},
+                        },
+                        "required": ["state", "value", "reason_code"],
+                    },
+                    {
+                        "properties": {
+                            "state": {"const": "not_observed"},
+                            "value": {"type": "null"},
+                            "reason_code": {
+                                "enum": sorted(validate_coverage.NOT_OBSERVED_REASONS)
+                            },
+                        },
+                        "required": ["state", "value", "reason_code"],
+                    },
+                    {
+                        "properties": {
+                            "state": {"const": "absent"},
+                            "value": {"type": "null"},
+                            "reason_code": {"const": "R_FIELD_STRUCTURALLY_ABSENT"},
+                        },
+                        "required": ["state", "value", "reason_code"],
+                    },
+                    {
+                        "properties": {
+                            "state": {"const": "not_applicable"},
+                            "value": {"type": "null"},
+                            "reason_code": {"const": "R_FIELD_NOT_APPLICABLE"},
+                        },
+                        "required": ["state", "value", "reason_code"],
+                    },
+                ]
+            }
+        ],
+    }
+
+
 def synthetic_schema() -> dict[str, Any]:
+    field_cells = {}
+    for entries in SYNTHETIC_FIELDS.values():
+        for field in entries:
+            field_cells[field["canonical_name"]] = _synthetic_field_cell()
+    fields_by_protocol = {}
+    for protocol, entries in SYNTHETIC_FIELDS.items():
+        fields_by_protocol[protocol] = {
+            "type": "object",
+            "additionalProperties": False,
+            "properties": {
+                field["canonical_name"]: {
+                    "$ref": f"#/$defs/field_cells/{field['canonical_name']}"
+                }
+                for field in entries
+            },
+        }
+    root_oneof = []
+    for protocol in ("postgresql", "mysql", "redis", "mssql", "oracle"):
+        for record_kind in (
+            "db.session",
+            "db.statement",
+            "db.command",
+            "db.result_set",
+        ):
+            root_oneof.append(
+                {
+                    "properties": {
+                        "protocol": {"const": protocol},
+                        "record_kind": {"const": record_kind},
+                        "fields": {
+                            "$ref": f"#/$defs/fields_by_protocol/{protocol}"
+                        },
+                        "db_session": {
+                            "properties": {
+                                "analyzer_component": {
+                                    "const": f"xbits/db/{protocol}"
+                                }
+                            }
+                        },
+                    },
+                    "required": ["protocol", "record_kind", "fields", "db_session"],
+                }
+            )
     return {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "$id": "https://example.invalid/xbits.db-observation/v1",
+        "$id": "urn:xbits:db-observation:v1:test-synthetic",
+        "title": "synthetic test-only observation schema",
         "type": "object",
+        "additionalProperties": False,
+        "required": [
+            "schema",
+            "db_session",
+            "protocol",
+            "record_kind",
+            "capture_ts_ns",
+            "visibility",
+            "fields",
+            "health",
+            "security",
+        ],
         "properties": {
             "schema": {"const": "xbits.db-observation/v1"},
+            "db_session": {"$ref": "#/$defs/db_session"},
             "protocol": {
                 "enum": ["postgresql", "mysql", "redis", "mssql", "oracle"]
             },
             "record_kind": {
-                "enum": ["session", "statement", "command", "result_set"]
+                "enum": ["db.session", "db.statement", "db.command", "db.result_set"]
             },
-            "fields": {
+            "capture_ts_ns": {"$ref": "#/$defs/timestamp_ns"},
+            "visibility": {
+                "enum": [
+                    "clear",
+                    "encrypted",
+                    "truncated",
+                    "capture_loss",
+                    "malformed",
+                    "analyzer_unavailable",
+                ]
+            },
+            "fields": {"type": "object"},
+            "record_reason_codes": {"type": "array"},
+            "health": {"$ref": "#/$defs/health"},
+            "security": {"$ref": "#/$defs/security"},
+            "normalization_versions": {"type": "object"},
+        },
+        "oneOf": root_oneof,
+        "$defs": {
+            "timestamp_ns": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 18446744073709551615,
+            },
+            "fallback": {
                 "type": "object",
-                "properties": {
-                    "state": {
-                        "enum": ["present", "absent", "not_observed", "not_applicable"]
-                    },
-                    "value": {},
-                    "reason_code": {
-                        "enum": sorted(validate_coverage.REGISTERED_REASON_CODES)
-                    },
-                    "postgresql.sql_template": {"type": "string"},
-                    "postgresql.sql_sha256": {"type": "string"},
-                    "mssql.rpc_proc_name": {"type": "string"},
-                    "mssql.rpc_proc_name_sha256": {"type": "string"},
-                    "postgresql.resultset_index": {"type": "integer"},
-                },
                 "additionalProperties": False,
-            },
-            "reason_code": {
-                "enum": sorted(validate_coverage.REGISTERED_REASON_CODES)
+                "required": [
+                    "transport",
+                    "orig_h",
+                    "orig_p",
+                    "resp_h",
+                    "resp_p",
+                    "first_packet_ts_ns",
+                ],
+                "properties": {
+                    "transport": {"const": "tcp"},
+                    "orig_h": {"type": "string"},
+                    "orig_p": {"type": "integer", "minimum": 1, "maximum": 65535},
+                    "resp_h": {"type": "string"},
+                    "resp_p": {"type": "integer", "minimum": 1, "maximum": 65535},
+                    "first_packet_ts_ns": {"$ref": "#/$defs/timestamp_ns"},
+                },
             },
             "db_session": {
                 "type": "object",
+                "additionalProperties": False,
                 "required": [
                     "schema",
                     "engine_id",
@@ -336,28 +469,80 @@ def synthetic_schema() -> dict[str, Any]:
                     "schema": {"const": "xbits.db-session/v1"},
                     "engine_id": {"type": "string"},
                     "capture_scope_id": {"type": "string"},
-                    "analyzer_component": {"type": "string"},
+                    "analyzer_component": {
+                        "enum": [
+                            "xbits/db/postgresql",
+                            "xbits/db/redis",
+                            "xbits/db/mysql",
+                            "xbits/db/mssql",
+                            "xbits/db/oracle",
+                        ]
+                    },
                     "analyzer_version": {"type": "string"},
-                    "session_start_ts_ns": {"type": "integer"},
+                    "session_start_ts_ns": {"$ref": "#/$defs/timestamp_ns"},
                     "method": {"enum": ["uid", "tuple"]},
                     "zeek_uid": {"type": ["string", "null"]},
                     "fallback": {
-                        "type": ["object", "null"],
-                        "properties": {
-                            "transport": {"const": "tcp"},
-                            "orig_h": {"type": "string"},
-                            "orig_p": {"type": "integer"},
-                            "resp_h": {"type": "string"},
-                            "resp_p": {"type": "integer"},
-                            "first_packet_ts_ns": {"type": "integer"},
-                        },
+                        "oneOf": [
+                            {"type": "null"},
+                            {"$ref": "#/$defs/fallback"},
+                        ]
                     },
                     "session_key": {
                         "type": "string",
                         "pattern": "^dbk1:[0-9a-f]{64}$",
                     },
                 },
+                "oneOf": [
+                    {
+                        "properties": {
+                            "method": {"const": "uid"},
+                            "zeek_uid": {"type": "string"},
+                            "fallback": {"type": "null"},
+                        },
+                        "required": ["method", "zeek_uid"],
+                    },
+                    {
+                        "properties": {
+                            "method": {"const": "tuple"},
+                            "zeek_uid": {"type": "null"},
+                            "fallback": {"$ref": "#/$defs/fallback"},
+                        },
+                        "required": ["method", "fallback"],
+                    },
+                ],
             },
+            "health": {
+                "type": "object",
+                "additionalProperties": False,
+                "required": ["primary_reason_code", "reason_codes"],
+                "properties": {
+                    "primary_reason_code": {
+                        "anyOf": [
+                            {"type": "null"},
+                            {"enum": sorted(validate_coverage.NOT_OBSERVED_REASONS)},
+                        ]
+                    },
+                    "reason_codes": {
+                        "type": "array",
+                        "uniqueItems": True,
+                        "items": {
+                            "enum": sorted(validate_coverage.NOT_OBSERVED_REASONS)
+                        },
+                    },
+                },
+            },
+            "security": {
+                "type": "object",
+                "additionalProperties": False,
+                "required": ["contains_raw_payload", "redaction_policy"],
+                "properties": {
+                    "contains_raw_payload": {"const": False},
+                    "redaction_policy": {"const": "xbits.db-safe-observation-v1"},
+                },
+            },
+            "field_cells": field_cells,
+            "fields_by_protocol": fields_by_protocol,
         },
     }
 
@@ -803,7 +988,7 @@ class CoverageValidatorTests(unittest.TestCase):
             path="coverage.json",
         )
         self.assertIn(
-            "verified_without_evidence",
+            "verified_witness_invalid",
             {f["kind"] for f in verified_no_evidence},
         )
         verified_with_evidence = validate_coverage.validate_coverage_map(
@@ -1382,6 +1567,308 @@ class CoverageValidatorTests(unittest.TestCase):
                     kinds = kinds_for(overlay, strict=expected_kind == "predicate_schema")
                     self.assertIn(expected_kind, kinds)
 
+    def test_coverage_strict_columns_and_verified_witness_format(self) -> None:
+        overlay = synthetic_overlay()
+        index = field_index(overlay)
+        base_entries = synthetic_coverage()["fields"]
+        names = [entry["canonical_name"] for entry in base_entries]
+
+        # Fully structured planned coverage passes strict mode.
+        strict_ok = validate_coverage.validate_coverage_map(
+            index,
+            {"fields": copy.deepcopy(base_entries)},
+            path="coverage.json",
+            strict=True,
+        )
+        self.assertEqual([], strict_ok)
+
+        bad_values = (
+            "x",
+            "verified",
+            "todo",
+            "TBD",
+            "n/a",
+            {"foo": "bar"},
+            ["x"],
+            "restricted-pcap:x",
+            "sha256:not-a-hash",
+            {"type": "restricted-pcap", "case_id": "x"},
+        )
+        for bad_witness in bad_values:
+            entries = copy.deepcopy(base_entries)
+            entries[0]["delivery_state"] = "verified"
+            entries[0]["witness"] = bad_witness
+            findings = validate_coverage.validate_coverage_map(
+                index,
+                {"fields": entries},
+                path="coverage.json",
+                strict=True,
+            )
+            with self.subTest(witness=bad_witness):
+                self.assertIn(
+                    "verified_witness_invalid",
+                    {f["kind"] for f in findings},
+                )
+
+        valid_witnesses = (
+            "restricted-pcap:pg_clear_query_01",
+            "pr1-evidence:case/db-001@sha256:" + "a" * 64,
+            "sha256:" + "b" * 64,
+            {"type": "restricted-pcap", "case_id": "pg_clear_query_01", "sha256": "c" * 64},
+            [{"type": "pr1-evidence", "ref": "evidence/case-01", "sha256": "d" * 64}],
+        )
+        for good_witness in valid_witnesses:
+            entries = copy.deepcopy(base_entries)
+            entries[0]["delivery_state"] = "verified"
+            entries[0]["witness"] = good_witness
+            findings = validate_coverage.validate_coverage_map(
+                index,
+                {"fields": entries},
+                path="coverage.json",
+                strict=True,
+            )
+            with self.subTest(valid_witness=good_witness):
+                self.assertNotIn(
+                    "verified_witness_invalid",
+                    {f["kind"] for f in findings},
+                )
+
+        # Minimal entries missing required structured columns rejected in strict mode.
+        entries = copy.deepcopy(base_entries)
+        entries[0] = {
+            "canonical_name": names[0],
+            "field_role": "observation",
+            "delivery_state": "verified",
+            "witness": "x",
+        }
+        findings = validate_coverage.validate_coverage_map(
+            index,
+            {"fields": entries},
+            path="coverage.json",
+            strict=True,
+        )
+        missing_kinds = {f["kind"] for f in findings}
+        self.assertIn("coverage_structured_column_missing", missing_kinds)
+        self.assertIn("verified_witness_invalid", missing_kinds)
+        missing_messages = " ".join(
+            f["message"]
+            for f in findings
+            if f["kind"] == "coverage_structured_column_missing"
+        )
+        for column in (
+            "producer",
+            "output_location",
+            "python_kind",
+            "type",
+            "nullable",
+            "allowed_states",
+            "allowed_reason_codes_per_state",
+            "witness_type",
+            "scope",
+            "applicability_predicate",
+            "sensitivity",
+            "persistence_boundary",
+            "analyzer_version_state",
+        ):
+            self.assertIn(column, missing_messages)
+
+    def test_schema_strict_structure_negative_matrix_and_pr1_binding(self) -> None:
+        # Minimal loose/token-only schema (root no required, fields no
+        # required/additionalProperties, values {}, reason_code unregistered).
+        loose = {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "$id": "urn:xbits:db-observation:v1",
+            "type": "object",
+            "properties": {
+                "schema": {"const": "xbits.db-observation/v1"},
+                "protocol": {"enum": ["postgresql", "mysql", "redis", "mssql", "oracle"]},
+                "record_kind": {
+                    "enum": ["db.session", "db.statement", "db.command", "db.result_set"]
+                },
+                "fields": {
+                    "type": "object",
+                    "properties": {
+                        "state": {
+                            "enum": ["present", "not_observed", "absent", "not_applicable"]
+                        },
+                        "value": {},
+                        "reason_code": {
+                            "enum": sorted(validate_coverage.REGISTERED_REASON_CODES)
+                            + ["R_NOT_REGISTERED"]
+                        },
+                        "sql_template": {},
+                        "sql_sha256": {},
+                        "mssql.rpc_proc_name": {},
+                        "mssql.rpc_proc_name_sha256": {},
+                        "postgresql.resultset_index": {},
+                    },
+                },
+                "db_session": {
+                    "type": "object",
+                    "properties": {"session_key": {"type": "string"}},
+                },
+            },
+        }
+        loose_findings = validate_coverage.validate_schema_payload(loose)
+        loose_kinds = {f["kind"] for f in loose_findings}
+        for expected in (
+            "schema_root_required_missing",
+            "schema_root_additional_properties",
+            "schema_field_cell_missing",
+            "schema_reason_codes_missing",
+            "schema_session_required_missing",
+        ):
+            self.assertIn(expected, loose_kinds)
+
+        def kinds_after(mutator) -> set[str]:
+            schema = copy.deepcopy(synthetic_schema())
+            mutator(schema)
+            return {f["kind"] for f in validate_coverage.validate_schema_payload(schema)}
+
+        def first_cell(schema):
+            return next(iter(schema["$defs"]["field_cells"].values()))
+
+        def remove_required(root):
+            del root["required"]
+
+        def root_addl_true(root):
+            root["additionalProperties"] = True
+
+        def remove_db_required(root):
+            del root["$defs"]["db_session"]["required"]
+
+        def db_addl_true(root):
+            root["$defs"]["db_session"]["additionalProperties"] = True
+
+        def empty_cell_value(root):
+            first_cell(root)["properties"]["value"] = {}
+
+        def present_reason_not_null(root):
+            branch = first_cell(root)["allOf"][0]["oneOf"][0]
+            branch["properties"]["reason_code"] = {"type": ["string", "null"]}
+
+        def unregistered_reason_in_cell(root):
+            branch = first_cell(root)["allOf"][0]["oneOf"][1]
+            branch["properties"]["reason_code"]["enum"] = list(
+                branch["properties"]["reason_code"]["enum"]
+            ) + ["R_NOT_REGISTERED"]
+
+        def remove_all_enum_unknown(root):
+            def strip(obj):
+                if isinstance(obj, dict):
+                    for key, value in obj.items():
+                        if key == "enum" and isinstance(value, list):
+                            obj[key] = [x for x in value if x != "R_FIELD_ENUM_UNKNOWN"]
+                        else:
+                            strip(value)
+                elif isinstance(obj, list):
+                    for item in obj:
+                        strip(item)
+
+            strip(root["$defs"]["field_cells"])
+
+        def health_structural_reason(root):
+            root["$defs"]["health"]["properties"]["reason_codes"]["items"]["enum"] = list(
+                root["$defs"]["health"]["properties"]["reason_codes"]["items"]["enum"]
+            ) + ["R_FIELD_STRUCTURALLY_ABSENT"]
+
+        def unresolved_ref(root):
+            root["properties"]["bad_ref"] = {"$ref": "#/$defs/does_not_exist"}
+
+        def protocol_enum_missing(root):
+            root["properties"]["protocol"]["enum"] = [
+                p for p in root["properties"]["protocol"]["enum"] if p != "oracle"
+            ]
+
+        def security_const_wrong(root):
+            root["$defs"]["security"]["properties"]["contains_raw_payload"][
+                "const"
+            ] = True
+
+        def state_enum_extra(root):
+            first_cell(root)["properties"]["state"]["enum"] = [
+                "present",
+                "not_observed",
+                "absent",
+                "not_applicable",
+                "unknown",
+            ]
+
+        def absent_branch_wrong_reason(root):
+            branches = first_cell(root)["allOf"][0]["oneOf"]
+            for branch in branches:
+                if branch["properties"]["state"].get("const") == "absent":
+                    branch["properties"]["reason_code"] = {
+                        "const": "R_FIELD_NOT_APPLICABLE"
+                    }
+
+        cases = (
+            (remove_required, "schema_root_required_missing"),
+            (root_addl_true, "schema_root_additional_properties"),
+            (remove_db_required, "schema_session_required_missing"),
+            (db_addl_true, "schema_db_session_additional_properties"),
+            (empty_cell_value, "schema_field_cell_missing"),
+            (present_reason_not_null, "schema_field_cell_missing"),
+            (unregistered_reason_in_cell, "schema_reason_codes_missing"),
+            (remove_all_enum_unknown, "schema_reason_codes_missing"),
+            (health_structural_reason, "schema_reason_codes_missing"),
+            (unresolved_ref, "schema_ref_unresolved"),
+            (protocol_enum_missing, "schema_protocol_enum_missing"),
+            (security_const_wrong, "schema_invalid_structure"),
+            (state_enum_extra, "schema_field_state_enum_missing"),
+            (absent_branch_wrong_reason, "schema_reason_codes_missing"),
+        )
+        for mutator, expected_kind in cases:
+            with self.subTest(case=mutator.__name__, expected=expected_kind):
+                self.assertIn(expected_kind, kinds_after(mutator))
+
+        # Schema hash binding to PR-1 PR #98 head: optional path binding until
+        # PR #98 merges into main; enabled automatically when the repo file exists.
+        schema_repo_path = REPO_ROOT / "src/xbits_ntm/db/db_observation_v1.schema.json"
+        self.assertEqual(
+            "1e85ea10ad9d4527d193884587a03d61b676e28d59874259438f54289cc81548",
+            validate_coverage.PR1_OBSERVATION_SCHEMA_SHA256,
+        )
+        if schema_repo_path.is_file():
+            digest = hashlib.sha256(schema_repo_path.read_bytes()).hexdigest()
+            self.assertEqual(validate_coverage.PR1_OBSERVATION_SCHEMA_SHA256, digest)
+            self.assertEqual(
+                [],
+                validate_coverage.validate_schema_payload(
+                    json.loads(schema_repo_path.read_text(encoding="utf-8"))
+                ),
+            )
+        else:
+            pending = validate_coverage.validate_artifacts(
+                overlay=None,
+                coverage=None,
+                schema_path=schema_repo_path,
+                algorithms_path=None,
+                baseline=None,
+                strict_structured=False,
+                expected_totals=None,
+            )
+            self.assertIn(
+                "schema_missing", {f["kind"] for f in pending["findings"]}
+            )
+        # A schema file using the canonical PR-1 filename with wrong content/hash fails binding.
+        with tempfile.TemporaryDirectory() as tmp:
+            wrong_path = Path(tmp) / "db_observation_v1.schema.json"
+            write_json(wrong_path, synthetic_schema())
+            sha_report = validate_coverage.validate_artifacts(
+                overlay=None,
+                coverage=None,
+                schema_path=wrong_path,
+                algorithms_path=None,
+                baseline=None,
+                strict_structured=False,
+                expected_totals=None,
+            )
+            self.assertIn(
+                "schema_sha_mismatch",
+                {f["kind"] for f in sha_report["findings"]},
+            )
+
     def test_schema_and_algorithms_structural_forged_and_missing(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -1461,7 +1948,7 @@ class CoverageValidatorTests(unittest.TestCase):
             half_kinds = {f["kind"] for f in half["findings"]}
             self.assertIn("schema_contract_token_missing", half_kinds)
             self.assertIn("schema_protocol_enum_missing", half_kinds)
-            self.assertIn("schema_field_state_enum_missing", half_kinds)
+            self.assertIn("schema_field_cell_missing", half_kinds)
             self.assertIn("schema_reason_codes_missing", half_kinds)
             self.assertIn("schema_session_required_missing", half_kinds)
             valid_schema = root / "valid_schema.json"

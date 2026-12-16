@@ -26,6 +26,7 @@ import json
 import re
 import sys
 from pathlib import Path
+import re
 from typing import Any, Iterable, Mapping
 
 _TOOLS_DIR = Path(__file__).resolve().parent
@@ -777,151 +778,317 @@ def _verify_session_key_vector(vector: Mapping[str, Any]) -> list[str]:
     return []
 
 
-def _schema_walk(obj: Any, key: str | None = None):
+EXPECTED_RECORD_KINDS = frozenset(
+    {"db.session", "db.statement", "db.command", "db.result_set"}
+)
+EXPECTED_VISIBILITIES = frozenset(
+    {"clear", "encrypted", "truncated", "capture_loss", "malformed", "analyzer_unavailable"}
+)
+EXPECTED_BUNDLE_ANALYZER_COMPONENTS = frozenset(
+    {
+        "xbits/db/postgresql",
+        "xbits/db/redis",
+        "xbits/db/mysql",
+        "xbits/db/mssql",
+        "xbits/db/oracle",
+    }
+)
+PR1_OBSERVATION_SCHEMA_SHA256 = (
+    "1e85ea10ad9d4527d193884587a03d61b676e28d59874259438f54289cc81548"
+)
+
+
+def _schema_pointer_get(root: Any, ref: str) -> tuple[bool, Any]:
+    if not isinstance(ref, str) or not ref.startswith("#/"):
+        return False, None
+    current = root
+    for raw_part in ref[2:].split("/"):
+        part = raw_part.replace("~1", "/").replace("~0", "~")
+        if isinstance(current, Mapping):
+            if part not in current:
+                return False, None
+            current = current[part]
+        elif isinstance(current, list):
+            try:
+                index = int(part)
+            except ValueError:
+                return False, None
+            if index < 0 or index >= len(current):
+                return False, None
+            current = current[index]
+        else:
+            return False, None
+    return True, current
+
+
+def _schema_collect_refs(obj: Any, path: str = "") -> list[tuple[str, str]]:
+    refs: list[tuple[str, str]] = []
     if isinstance(obj, Mapping):
-        for k, v in obj.items():
-            yield k, v
-            yield from _schema_walk(v, str(k))
+        for key, value in obj.items():
+            child = f"{path}/{key}"
+            if key == "$ref":
+                refs.append((child, value))
+            refs.extend(_schema_collect_refs(value, child))
     elif isinstance(obj, list):
-        for item in obj:
-            yield key or "", item
-            yield from _schema_walk(item, key)
+        for idx, item in enumerate(obj):
+            refs.extend(_schema_collect_refs(item, f"{path}/{idx}"))
+    return refs
 
 
-def _schema_collect_enum_sets(payload: Any) -> list[set[str]]:
-    sets: list[set[str]] = []
-    for k, v in _schema_walk(payload):
-        if k == "enum" and isinstance(v, list):
-            values = {str(x) for x in v if isinstance(x, str)}
-            if values:
-                sets.append(values)
-        if k == "const" and isinstance(v, str):
-            sets.append({v})
-    return sets
+def _node_enum_values(node: Any) -> set[str] | None:
+    if not isinstance(node, Mapping):
+        return None
+    values: set[str] = set()
+    found = False
+    enum_value = node.get("enum")
+    if isinstance(enum_value, list):
+        found = True
+        values.update(str(item) for item in enum_value if isinstance(item, str))
+    const_value = node.get("const")
+    if isinstance(const_value, str):
+        found = True
+        values.add(const_value)
+    for combiner in ("anyOf", "oneOf", "allOf"):
+        sub = node.get(combiner)
+        if isinstance(sub, list):
+            for item in sub:
+                sub_values = _node_enum_values(item)
+                if sub_values:
+                    found = True
+                    values.update(sub_values)
+    return values if found else None
 
 
-def _schema_collect_strings(payload: Any) -> set[str]:
-    return {v for _, v in _schema_walk(payload) if isinstance(v, str)}
+def _allows_only_null(node: Any) -> bool:
+    if not isinstance(node, Mapping):
+        return False
+    if "const" in node:
+        return node.get("const") is None
+    enum_value = node.get("enum")
+    if isinstance(enum_value, list):
+        return all(item is None for item in enum_value) and bool(enum_value)
+    type_value = node.get("type")
+    if type_value == "null":
+        return True
+    if isinstance(type_value, list):
+        return bool(type_value) and set(type_value) == {"null"}
+    for combiner in ("oneOf", "anyOf"):
+        sub = node.get(combiner)
+        if isinstance(sub, list) and sub:
+            return all(_allows_only_null(item) for item in sub)
+    ref_value = node.get("$ref")
+    return False if ref_value else False
 
 
-def _schema_properties(payload: Any) -> dict[str, Any]:
-    props: dict[str, Any] = {}
-    for k, v in _schema_walk(payload):
-        if k == "properties" and isinstance(v, Mapping):
-            for name, value in v.items():
-                props.setdefault(str(name), value)
-    return props
+def _present_value_constrained(node: Any) -> bool:
+    if not isinstance(node, Mapping) or not node:
+        return False
+    if "$ref" in node:
+        return True
+    if "const" in node:
+        return node.get("const") is not None
+    if isinstance(node.get("enum"), list):
+        return any(item is not None for item in node["enum"])
+    type_value = node.get("type")
+    if isinstance(type_value, str):
+        if type_value == "null":
+            return False
+        return type_value in {"boolean", "integer", "string", "number"}
+    if isinstance(type_value, list):
+        types = set(type_value)
+        if "null" in types:
+            return False
+        return bool(types & {"boolean", "integer", "string", "number"})
+    for combiner in ("oneOf", "anyOf"):
+        sub = node.get(combiner)
+        if isinstance(sub, list) and sub:
+            return any(_present_value_constrained(item) for item in sub)
+    sub = node.get("allOf")
+    if isinstance(sub, list) and sub:
+        return all(_present_value_constrained(item) for item in sub)
+    return False
 
 
-def _schema_find_mapping(payload: Any, target_key: str) -> Mapping[str, Any] | None:
-    for k, v in _schema_walk(payload):
-        if k == target_key and isinstance(v, Mapping):
-            return v
-    return None
+def _schema_types(node: Any) -> set[str]:
+    if not isinstance(node, Mapping):
+        return set()
+    type_value = node.get("type")
+    if isinstance(type_value, str):
+        return {type_value}
+    if isinstance(type_value, list):
+        return {str(x) for x in type_value if isinstance(x, str)}
+    types: set[str] = set()
+    for combiner in ("anyOf", "oneOf", "allOf"):
+        sub = node.get(combiner)
+        if isinstance(sub, list):
+            for item in sub:
+                types.update(_schema_types(item))
+    return types
+
+
+def _cell_branches(cell: Mapping[str, Any]) -> list[Mapping[str, Any]]:
+    branches: list[Mapping[str, Any]] = []
+    all_of = cell.get("allOf")
+    if isinstance(all_of, list):
+        for item in all_of:
+            if isinstance(item, Mapping) and isinstance(item.get("oneOf"), list):
+                branches.extend(x for x in item["oneOf"] if isinstance(x, Mapping))
+    if not branches and isinstance(cell.get("oneOf"), list):
+        branches.extend(x for x in cell["oneOf"] if isinstance(x, Mapping))
+    return branches
 
 
 def validate_schema_payload(payload: Any) -> list[Finding]:
+    """Strict structural validation of xbits.db-observation/v1 JSON Schema.
+
+    Rejects token-only / loose toy schemas: root required+additionalProperties,
+    resolvable local $refs, field-cell required/additionalProperties/state enum
+    and four-state value/reason-code mutual-exclusion branches, db_session
+    required/oneOf/fallback constraints, health/security shapes, and exact
+    registered DB reason-code sets at the proper schema layers.
+    """
+
     findings: list[Finding] = []
+
+    def err(kind: str, message: str) -> None:
+        findings.append(Finding(kind, message))
+
     if not isinstance(payload, Mapping) or not payload:
         return [Finding("schema_invalid_structure", "observation schema must be a non-empty JSON object")]
 
+    # 1. Root JSON Schema envelope.
     if not isinstance(payload.get("$schema"), str) or not payload.get("$schema", "").startswith("http"):
-        findings.append(
-            Finding("schema_invalid_structure", "schema must declare a JSON Schema $schema URI")
+        err("schema_invalid_structure", "schema must declare a JSON Schema $schema URI")
+    if payload.get("type") != "object":
+        err("schema_invalid_structure", "schema root type must be object")
+    if payload.get("additionalProperties") is not False:
+        err("schema_root_additional_properties", "schema root must set additionalProperties=false")
+    root_required = payload.get("required")
+    required_root_keys = {
+        "schema",
+        "db_session",
+        "protocol",
+        "record_kind",
+        "capture_ts_ns",
+        "visibility",
+        "fields",
+        "health",
+        "security",
+    }
+    if not isinstance(root_required, list):
+        err("schema_root_required_missing", "schema root must declare required list")
+        root_required = []
+    missing_root_required = required_root_keys - set(map(str, root_required))
+    if missing_root_required:
+        err(
+            "schema_root_required_missing",
+            f"schema root required lacks {sorted(missing_root_required)}",
         )
     root_props = payload.get("properties")
     if not isinstance(root_props, Mapping) or not root_props:
-        findings.append(Finding("schema_invalid_structure", "schema root must declare a properties object"))
+        err("schema_invalid_structure", "schema root must declare a non-empty properties object")
         root_props = {}
-    if payload.get("type") not in (None, "object"):
-        findings.append(Finding("schema_invalid_structure", "schema root type must be object"))
-    required_root_props = ("schema", "protocol", "record_kind", "fields", "db_session")
-    for prop in required_root_props:
-        if prop not in root_props:
-            findings.append(
-                Finding(
-                    "schema_required_property_missing",
-                    f"schema root properties lacks required property {prop!r}",
-                )
+    for key in required_root_keys:
+        if key not in root_props:
+            err(
+                "schema_required_property_missing",
+                f"schema root properties lacks required property {key!r}",
             )
 
-    enum_sets = _schema_collect_enum_sets(payload)
-    strings = _schema_collect_strings(payload)
-    props = _schema_properties(payload)
+    # 2. All local $refs must resolve; external refs forbidden.
+    for ref_path, ref in _schema_collect_refs(payload):
+        if not isinstance(ref, str) or not ref.startswith("#/"):
+            err("schema_ref_external", f"schema {ref_path} uses non-local/forbidden $ref {ref!r}")
+            continue
+        ok, _ = _schema_pointer_get(payload, ref)
+        if not ok:
+            err("schema_ref_unresolved", f"schema {ref_path} $ref {ref!r} does not resolve")
+    defs = payload.get("$defs")
+    if not isinstance(defs, Mapping) or not defs:
+        err("schema_defs_missing", "schema must declare non-empty $defs")
+        defs = {}
 
-    # Root schema identifier must be structurally constrained to observation v1.
+    # 3. Root enum/const constraints.
     schema_prop = root_props.get("schema")
-    schema_prop_ok = False
-    if schema_prop is not None:
-        for enum_set in _schema_collect_enum_sets(schema_prop):
-            if "xbits.db-observation/v1" in enum_set:
-                schema_prop_ok = True
-    if not schema_prop_ok:
-        findings.append(
-            Finding(
-                "schema_contract_token_missing",
-                "schema.properties.schema must const/enum constrain xbits.db-observation/v1",
-            )
+    if not isinstance(schema_prop, Mapping) or schema_prop.get("const") != "xbits.db-observation/v1":
+        err(
+            "schema_contract_token_missing",
+            "schema.properties.schema must const constrain xbits.db-observation/v1",
         )
-
-    def enum_contains(prop_name: str, required_values: set[str], kind: str) -> None:
-        prop = root_props.get(prop_name)
-        found = any(required_values.issubset(enum_set) for enum_set in _schema_collect_enum_sets(prop))
-        if not found:
-            findings.append(
-                Finding(kind, f"schema.properties.{prop_name} enum must contain {sorted(required_values)}")
-            )
-
-    enum_contains("protocol", set(PROTOCOLS), "schema_protocol_enum_missing")
-    enum_contains("record_kind", {"session", "statement", "result_set"}, "schema_record_kind_enum_missing")
-    enum_contains("fields", set(STATES), "schema_field_state_enum_missing")
-    # reason code enum must carry all 12 registered DB reason codes.
-    if not any(REGISTERED_REASON_CODES.issubset(enum_set) for enum_set in enum_sets):
-        findings.append(
-            Finding(
-                "schema_reason_codes_missing",
-                "schema must define an enum/const set containing all 12 registered DB reason codes",
-            )
+    protocol_prop = root_props.get("protocol")
+    protocol_values = _node_enum_values(protocol_prop)
+    if protocol_values != set(PROTOCOLS):
+        err(
+            "schema_protocol_enum_missing",
+            f"schema.properties.protocol enum must be exactly {sorted(PROTOCOLS)}",
         )
+    record_kind_prop = root_props.get("record_kind")
+    record_kind_values = _node_enum_values(record_kind_prop)
+    if record_kind_values != set(EXPECTED_RECORD_KINDS):
+        err(
+            "schema_record_kind_enum_missing",
+            f"schema.properties.record_kind enum must be exactly {sorted(EXPECTED_RECORD_KINDS)}",
+        )
+    visibility_prop = root_props.get("visibility")
+    visibility_values = _node_enum_values(visibility_prop)
+    if visibility_values != set(EXPECTED_VISIBILITIES):
+        err(
+            "schema_visibility_enum_missing",
+            f"schema.properties.visibility enum must be exactly {sorted(EXPECTED_VISIBILITIES)}",
+        )
+    fields_prop = root_props.get("fields")
+    if not isinstance(fields_prop, Mapping) or not fields_prop:
+        err("schema_invalid_structure", "schema.properties.fields must be a non-empty schema object")
+    elif not (fields_prop.get("type") == "object" or "$ref" in fields_prop or "allOf" in fields_prop):
+        err("schema_invalid_structure", "schema.properties.fields must be an object schema/ref")
 
-    # Field cell structure must define state/value/reason_code and field names.
-    for required_prop in ("state", "value", "reason_code"):
-        if required_prop not in props:
-            findings.append(
-                Finding(
-                    "schema_field_cell_missing",
-                    f"schema lacks field cell property {required_prop!r}",
-                )
-            )
-    for required_field in (
-        "sql_template",
-        "sql_sha256",
-        "rpc_proc_name",
-        "rpc_proc_name_sha256",
-        "resultset_index",
-    ):
-        if not any(
-            key == required_field or key.endswith("." + required_field)
-            for key in props
-        ):
-            findings.append(
-                Finding(
-                    "schema_required_field_missing",
-                    f"observation schema lacks field/property for {required_field!r}",
-                )
-            )
+    # Resolve root $ref properties to their definitions.
+    def resolve_prop(name: str) -> Mapping[str, Any] | None:
+        node = root_props.get(name)
+        if not isinstance(node, Mapping):
+            return None
+        seen: set[str] = set()
+        while isinstance(node, Mapping) and isinstance(node.get("$ref"), str):
+            ref = str(node["$ref"])
+            if ref in seen:
+                return None
+            seen.add(ref)
+            ok, resolved = _schema_pointer_get(payload, ref)
+            if not ok or not isinstance(resolved, Mapping):
+                return None
+            node = resolved
+        return node
 
-    # db_session block structure and session_key formula constraints.
-    db_session = root_props.get("db_session")
+    # 4. db_session structure, required/additionalProperties, method/fallback coupling.
+    db_session = resolve_prop("db_session")
     if not isinstance(db_session, Mapping):
-        db_session = _schema_find_mapping(payload, "db_session")
-    if not isinstance(db_session, Mapping):
-        findings.append(Finding("schema_session_key_missing", "schema lacks db_session object definition"))
+        err("schema_session_key_missing", "db_session $ref/direct definition missing or unresolved")
     else:
+        if db_session.get("type") != "object":
+            err("schema_invalid_structure", "db_session must have type object")
+        if db_session.get("additionalProperties") is not False:
+            err("schema_db_session_additional_properties", "db_session must set additionalProperties=false")
+        ds_required = db_session.get("required")
+        mandatory_ds = {
+            "schema",
+            "engine_id",
+            "capture_scope_id",
+            "analyzer_component",
+            "analyzer_version",
+            "session_start_ts_ns",
+            "method",
+            "session_key",
+        }
+        if not isinstance(ds_required, list):
+            err("schema_session_required_missing", "db_session must declare required list")
+            ds_required = []
+        missing_ds = mandatory_ds - set(map(str, ds_required))
+        if missing_ds:
+            err("schema_session_required_missing", f"db_session.required lacks {sorted(missing_ds)}")
         ds_props = db_session.get("properties")
         if not isinstance(ds_props, Mapping):
             ds_props = {}
-        required_ds = (
+        for key in (
             "schema",
             "engine_id",
             "capture_scope_id",
@@ -932,87 +1099,366 @@ def validate_schema_payload(payload: Any) -> list[Finding]:
             "zeek_uid",
             "fallback",
             "session_key",
-        )
-        for key in required_ds:
+        ):
             if key not in ds_props:
-                findings.append(
-                    Finding(
-                        "schema_session_key_missing",
-                        f"db_session.properties lacks required key {key!r}",
-                    )
-                )
-        required_list = db_session.get("required")
-        if not isinstance(required_list, list):
-            findings.append(
-                Finding(
-                    "schema_session_required_missing",
-                    "db_session must declare required fields list",
-                )
-            )
-        else:
-            mandatory = {
-                "schema",
-                "engine_id",
-                "capture_scope_id",
-                "analyzer_component",
-                "analyzer_version",
-                "session_start_ts_ns",
-                "method",
-                "session_key",
-            }
-            missing_required = mandatory - set(map(str, required_list))
-            if missing_required:
-                findings.append(
-                    Finding(
-                        "schema_session_required_missing",
-                        f"db_session.required lacks {sorted(missing_required)}",
-                    )
-                )
-        db_session_strings = _schema_collect_strings(db_session)
-        db_session_enums = _schema_collect_enum_sets(db_session)
-        if "xbits.db-session/v1" not in db_session_strings:
-            findings.append(
-                Finding(
-                    "schema_contract_token_missing",
-                    "db_session schema must constrain xbits.db-session/v1",
-                )
-            )
-        if not any({"uid", "tuple"}.issubset(enum_set) for enum_set in db_session_enums):
-            findings.append(
-                Finding(
-                    "schema_session_key_missing",
-                    "db_session.method must enum constrain uid|tuple",
-                )
+                err("schema_session_key_missing", f"db_session.properties lacks required key {key!r}")
+        if not isinstance(ds_props.get("schema"), Mapping) or ds_props.get("schema", {}).get("const") != "xbits.db-session/v1":
+            err("schema_contract_token_missing", "db_session.schema must const constrain xbits.db-session/v1")
+        method_values = _node_enum_values(ds_props.get("method"))
+        if method_values != {"uid", "tuple"}:
+            err("schema_session_key_missing", "db_session.method enum must be exactly uid|tuple")
+        analyzer_values = _node_enum_values(ds_props.get("analyzer_component"))
+        if analyzer_values != set(EXPECTED_BUNDLE_ANALYZER_COMPONENTS):
+            err(
+                "schema_session_key_missing",
+                "db_session.analyzer_component enum must be exactly five analyzer components",
             )
         session_key_schema = ds_props.get("session_key")
         if not isinstance(session_key_schema, Mapping):
-            findings.append(Finding("schema_session_key_missing", "db_session.session_key definition missing"))
+            err("schema_session_key_missing", "db_session.session_key definition missing")
         else:
             sk_text = json.dumps(session_key_schema, ensure_ascii=False)
-            if "dbk1:" not in sk_text and "^dbk1" not in sk_text:
-                findings.append(
-                    Finding(
-                        "schema_session_key_missing",
-                        "db_session.session_key must constrain dbk1: formula format",
-                    )
-                )
-        fallback_schema = ds_props.get("fallback")
-        if isinstance(fallback_schema, Mapping):
-            fb_props = fallback_schema.get("properties")
-            if not isinstance(fb_props, Mapping):
-                fb_props = _schema_properties(fallback_schema)
-            for key in ("transport", "orig_h", "orig_p", "resp_h", "resp_p", "first_packet_ts_ns"):
-                if key not in fb_props:
-                    findings.append(
-                        Finding(
-                            "schema_session_key_missing",
-                            f"db_session.fallback.properties lacks {key!r}",
-                        )
-                    )
-        else:
-            findings.append(
-                Finding("schema_session_key_missing", "db_session.fallback object definition missing")
+            if "^dbk1:" not in sk_text and "dbk1:" not in sk_text:
+                err("schema_session_key_missing", "db_session.session_key must constrain dbk1: format")
+            if session_key_schema.get("pattern") != "^dbk1:[0-9a-f]{64}$":
+                err("schema_session_key_missing", "db_session.session_key pattern must be ^dbk1:[0-9a-f]{64}$")
+        # fallback definition (locally referenced)
+        fallback_ok = False
+        fallback_ref = None
+        fallback_prop = ds_props.get("fallback")
+        if isinstance(fallback_prop, Mapping):
+            for sub in fallback_prop.get("oneOf", []) if isinstance(fallback_prop.get("oneOf"), list) else []:
+                if isinstance(sub, Mapping) and isinstance(sub.get("$ref"), str):
+                    fallback_ref = sub["$ref"]
+            if isinstance(fallback_prop.get("$ref"), str):
+                fallback_ref = fallback_prop["$ref"]
+        if fallback_ref:
+            ok, resolved = _schema_pointer_get(payload, fallback_ref)
+            if ok and isinstance(resolved, Mapping):
+                if resolved.get("type") == "object" and resolved.get("additionalProperties") is False:
+                    fb_props = resolved.get("properties")
+                    fb_req = resolved.get("required")
+                    fb_mandatory = {
+                        "transport",
+                        "orig_h",
+                        "orig_p",
+                        "resp_h",
+                        "resp_p",
+                        "first_packet_ts_ns",
+                    }
+                    if isinstance(fb_props, Mapping) and fb_mandatory.issubset(fb_props) and isinstance(fb_req, list) and fb_mandatory.issubset(set(map(str, fb_req))):
+                        fallback_ok = True
+        if not fallback_ok:
+            err(
+                "schema_session_key_missing",
+                "db_session.fallback must resolve to an object with additionalProperties=false, required/properties transport/orig_h/orig_p/resp_h/resp_p/first_packet_ts_ns",
             )
+        db_oneof = db_session.get("oneOf")
+        if not isinstance(db_oneof, list) or not db_oneof:
+            err("schema_session_required_missing", "db_session must declare oneOf method=uid/tuple branches")
+        else:
+            branch_methods: set[str] = set()
+            for branch in db_oneof:
+                if not isinstance(branch, Mapping):
+                    continue
+                props = branch.get("properties", {})
+                req = branch.get("required", [])
+                if isinstance(props, Mapping) and isinstance(req, list):
+                    m_const = props.get("method", {}).get("const") if isinstance(props.get("method"), Mapping) else None
+                    if m_const in {"uid", "tuple"}:
+                        needed = "zeek_uid" if m_const == "uid" else "fallback"
+                        if "method" in req and needed in req:
+                            branch_methods.add(m_const)
+            if branch_methods != {"uid", "tuple"}:
+                err(
+                    "schema_session_required_missing",
+                    "db_session.oneOf must couple method=uid with zeek_uid and method=tuple with fallback",
+                )
+
+    # 5. health/security structures and reason-code layer restrictions.
+    health = resolve_prop("health")
+    if not isinstance(health, Mapping):
+        err("schema_invalid_structure", "health definition missing/unresolved")
+    else:
+        if health.get("type") != "object" or health.get("additionalProperties") is not False:
+            err("schema_invalid_structure", "health must be object with additionalProperties=false")
+        h_req = health.get("required")
+        if not isinstance(h_req, list) or not {"primary_reason_code", "reason_codes"}.issubset(set(map(str, h_req))):
+            err("schema_required_property_missing", "health.required must include primary_reason_code and reason_codes")
+        h_props = health.get("properties")
+        if not isinstance(h_props, Mapping):
+            h_props = {}
+        rc_prop = h_props.get("reason_codes")
+        items = rc_prop.get("items") if isinstance(rc_prop, Mapping) else None
+        rc_values = _node_enum_values(items)
+        if rc_values != set(NOT_OBSERVED_REASONS):
+            err(
+                "schema_reason_codes_missing",
+                f"health.reason_codes items enum must be exactly the 10 not_observed codes; got {sorted(rc_values) if rc_values else None}",
+            )
+        if not isinstance(rc_prop, Mapping) or rc_prop.get("uniqueItems") is not True:
+            err("schema_reason_codes_missing", "health.reason_codes must set uniqueItems=true")
+        primary_values = _node_enum_values(h_props.get("primary_reason_code"))
+        if primary_values is not None and (
+            not set(NOT_OBSERVED_REASONS).issubset(primary_values)
+            or not primary_values.issubset(set(NOT_OBSERVED_REASONS) | {"null"})
+        ):
+            # primary_reason_code is anyOf null + enum(10)
+            err("schema_reason_codes_missing", "health.primary_reason_code enum must only contain the 10 not_observed codes")
+
+    security = resolve_prop("security")
+    if not isinstance(security, Mapping):
+        err("schema_invalid_structure", "security definition missing/unresolved")
+    else:
+        if security.get("type") != "object" or security.get("additionalProperties") is not False:
+            err("schema_invalid_structure", "security must be object with additionalProperties=false")
+        sec_req = security.get("required")
+        if not isinstance(sec_req, list) or not {"contains_raw_payload", "redaction_policy"}.issubset(set(map(str, sec_req))):
+            err("schema_required_property_missing", "security.required must include contains_raw_payload and redaction_policy")
+        sec_props = security.get("properties")
+        if not isinstance(sec_props, Mapping):
+            sec_props = {}
+        if sec_props.get("contains_raw_payload", {}).get("const") is not False:
+            err("schema_invalid_structure", "security.contains_raw_payload must const false")
+        if sec_props.get("redaction_policy", {}).get("const") != "xbits.db-safe-observation-v1":
+            err("schema_invalid_structure", "security.redaction_policy must const xbits.db-safe-observation-v1")
+
+    # 6. field_cells: structure, four-state branches, value/reason coupling, reason registry completeness.
+    field_cells = defs.get("field_cells")
+    if not isinstance(field_cells, Mapping) or not field_cells:
+        err("schema_field_cell_missing", "schema $defs.field_cells must be a non-empty object")
+        field_cells = {}
+    referenced_reason_codes: set[str] = set()
+    for cell_name, cell in field_cells.items():
+        if not isinstance(cell, Mapping):
+            err("schema_field_cell_missing", f"field cell {cell_name} must be an object")
+            continue
+        if cell.get("type") != "object" or cell.get("additionalProperties") is not False:
+            err(
+                "schema_field_cell_missing",
+                f"field cell {cell_name} must be object with additionalProperties=false",
+            )
+        cell_required = cell.get("required")
+        if not isinstance(cell_required, list) or not {"state", "value", "reason_code", "witness_type"}.issubset(set(map(str, cell_required))):
+            err(
+                "schema_field_cell_missing",
+                f"field cell {cell_name} required must include state/value/reason_code/witness_type",
+            )
+        cprops = cell.get("properties")
+        if not isinstance(cprops, Mapping):
+            err("schema_field_cell_missing", f"field cell {cell_name} lacks properties")
+            continue
+        for key in ("state", "value", "reason_code", "witness_type"):
+            if key not in cprops:
+                err("schema_field_cell_missing", f"field cell {cell_name} properties lacks {key}")
+        state_schema = cprops.get("state")
+        state_values = _node_enum_values(state_schema)
+        if (
+            not state_values
+            or not state_values.issubset(set(STATES))
+            or not {"present", "not_observed"}.issubset(state_values)
+        ):
+            err(
+                "schema_field_state_enum_missing",
+                f"field cell {cell_name} state enum must be subset of four states incl present/not_observed",
+            )
+        if not _present_value_constrained({"type": ["boolean", "integer", "string"]}):
+            pass
+        value_schema = cprops.get("value")
+        if not isinstance(value_schema, Mapping) or not value_schema or not (
+            _schema_types(value_schema) or "const" in value_schema or "enum" in value_schema or "$ref" in value_schema or any(k in value_schema for k in ("oneOf", "anyOf", "allOf"))
+        ):
+            err("schema_field_cell_missing", f"field cell {cell_name} value schema must declare type/const/enum/ref")
+        reason_schema = cprops.get("reason_code")
+        reason_types = _schema_types(reason_schema)
+        if not isinstance(reason_schema, Mapping) or not reason_schema or not {"string", "null"}.issubset(reason_types):
+            err("schema_field_cell_missing", f"field cell {cell_name} reason_code must allow string|null")
+        witness_schema = cprops.get("witness_type")
+        witness_values = _node_enum_values(witness_schema)
+        if not witness_values or not witness_values.issubset(set(WITNESS_TYPES)):
+            err("schema_field_cell_missing", f"field cell {cell_name} witness_type must const/enum registered witness type")
+        branches = _cell_branches(cell)
+        if len(branches) < 2:
+            err("schema_field_cell_missing", f"field cell {cell_name} must define present/not_observed oneOf branches")
+            continue
+        seen_states: set[str] = set()
+        for branch in branches:
+            bprops = branch.get("properties")
+            breq = branch.get("required")
+            if not isinstance(bprops, Mapping) or not isinstance(breq, list):
+                err("schema_field_cell_missing", f"field cell {cell_name} branch lacks properties/required")
+                continue
+            if not {"state", "value", "reason_code"}.issubset(set(map(str, breq))):
+                err(
+                    "schema_field_cell_missing",
+                    f"field cell {cell_name} branch required must couple state/value/reason_code",
+                )
+            state_node = bprops.get("state")
+            state_const = state_node.get("const") if isinstance(state_node, Mapping) else None
+            if state_const not in STATES:
+                err("schema_field_cell_missing", f"field cell {cell_name} branch state const invalid")
+                continue
+            if state_const in seen_states:
+                err("schema_field_cell_missing", f"field cell {cell_name} duplicate branch state {state_const}")
+            seen_states.add(state_const)
+            value_node = bprops.get("value")
+            reason_node = bprops.get("reason_code")
+            if state_const == "present":
+                if not _present_value_constrained(value_node):
+                    err(
+                        "schema_field_cell_missing",
+                        f"field cell {cell_name} present branch value must constrain non-null type/const/enum",
+                    )
+                if not _allows_only_null(reason_node):
+                    err(
+                        "schema_field_cell_missing",
+                        f"field cell {cell_name} present branch reason_code must be null",
+                    )
+            elif state_const == "not_observed":
+                if not _allows_only_null(value_node):
+                    err(
+                        "schema_field_cell_missing",
+                        f"field cell {cell_name} not_observed branch value must be null",
+                    )
+                reason_values = _node_enum_values(reason_node)
+                if not reason_values:
+                    err(
+                        "schema_reason_codes_missing",
+                        f"field cell {cell_name} not_observed branch reason_code must enum registered not_observed codes",
+                    )
+                else:
+                    referenced_reason_codes.update(reason_values)
+                    bad = reason_values - set(NOT_OBSERVED_REASONS)
+                    if bad:
+                        err(
+                            "schema_reason_codes_missing",
+                            f"field cell {cell_name} not_observed branch has non-not_observed/unregistered reason codes {sorted(bad)}",
+                        )
+            elif state_const == "absent":
+                if not _allows_only_null(value_node):
+                    err(
+                        "schema_field_cell_missing",
+                        f"field cell {cell_name} absent branch value must be null",
+                    )
+                reason_values = _node_enum_values(reason_node)
+                if reason_values != {"R_FIELD_STRUCTURALLY_ABSENT"}:
+                    err(
+                        "schema_reason_codes_missing",
+                        f"field cell {cell_name} absent branch reason_code must be R_FIELD_STRUCTURALLY_ABSENT",
+                    )
+                referenced_reason_codes.update(reason_values or set())
+            elif state_const == "not_applicable":
+                if not _allows_only_null(value_node):
+                    err(
+                        "schema_field_cell_missing",
+                        f"field cell {cell_name} not_applicable branch value must be null",
+                    )
+                reason_values = _node_enum_values(reason_node)
+                if reason_values != {"R_FIELD_NOT_APPLICABLE"}:
+                    err(
+                        "schema_reason_codes_missing",
+                        f"field cell {cell_name} not_applicable branch reason_code must be R_FIELD_NOT_APPLICABLE",
+                    )
+                referenced_reason_codes.update(reason_values or set())
+        if not {"present", "not_observed"}.issubset(seen_states):
+            err(
+                "schema_field_cell_missing",
+                f"field cell {cell_name} must cover present and not_observed branches",
+            )
+        if state_values and seen_states != state_values:
+            err(
+                "schema_field_cell_missing",
+                f"field cell {cell_name} branch states {sorted(seen_states)} must equal state enum {sorted(state_values)}",
+            )
+    unknown_reason_codes = referenced_reason_codes - REGISTERED_REASON_CODES
+    if unknown_reason_codes:
+        err(
+            "schema_reason_codes_missing",
+            f"schema uses unregistered reason codes {sorted(unknown_reason_codes)}",
+        )
+    missing_reason_codes = REGISTERED_REASON_CODES - referenced_reason_codes
+    if missing_reason_codes:
+        err(
+            "schema_reason_codes_missing",
+            f"schema field cells are missing registered reason codes {sorted(missing_reason_codes)}",
+        )
+
+    # 7. fields_by_protocol references all field cells per protocol.
+    fields_by_protocol = defs.get("fields_by_protocol")
+    if not isinstance(fields_by_protocol, Mapping) or not fields_by_protocol:
+        err("schema_field_cell_missing", "schema $defs.fields_by_protocol must be a non-empty object")
+    else:
+        if set(fields_by_protocol) != set(PROTOCOLS):
+            err("schema_field_cell_missing", "fields_by_protocol must contain exactly five protocols")
+        referenced_cells: set[str] = set()
+        for proto, proto_schema in fields_by_protocol.items():
+            if not isinstance(proto_schema, Mapping):
+                err("schema_field_cell_missing", f"fields_by_protocol.{proto} must be object")
+                continue
+            if proto_schema.get("type") != "object" or proto_schema.get("additionalProperties") is not False:
+                err("schema_field_cell_missing", f"fields_by_protocol.{proto} must be object with additionalProperties=false")
+            p_props = proto_schema.get("properties")
+            if not isinstance(p_props, Mapping) or not p_props:
+                err("schema_field_cell_missing", f"fields_by_protocol.{proto} must declare non-empty properties")
+                continue
+            for fname, fref in p_props.items():
+                if not isinstance(fref, Mapping) or not isinstance(fref.get("$ref"), str):
+                    err("schema_field_cell_missing", f"fields_by_protocol.{proto}.{fname} must use $ref to field_cells")
+                    continue
+                ref = str(fref["$ref"])
+                expected_prefix = "#/$defs/field_cells/"
+                if not ref.startswith(expected_prefix):
+                    err("schema_field_cell_missing", f"fields_by_protocol.{proto}.{fname} ref must target field_cells")
+                    continue
+                cell_key = ref[len(expected_prefix):]
+                if cell_key not in field_cells:
+                    err("schema_ref_unresolved", f"fields_by_protocol.{proto}.{fname} references missing field cell {cell_key}")
+                referenced_cells.add(cell_key)
+        unreferenced = set(field_cells) - referenced_cells
+        if unreferenced:
+            err(
+                "schema_field_cell_missing",
+                f"field_cells not referenced by fields_by_protocol: {sorted(unreferenced)[:5]}",
+            )
+
+    # 8. Root oneOf branches must cover protocols/record kinds and reference fields_by_protocol.
+    root_oneof = payload.get("oneOf")
+    if not isinstance(root_oneof, list) or not root_oneof:
+        err("schema_invalid_structure", "schema root must declare non-empty oneOf coupling branches")
+    else:
+        seen_protocols: set[str] = set()
+        seen_record_kinds: set[str] = set()
+        for branch in root_oneof:
+            if not isinstance(branch, Mapping):
+                err("schema_invalid_structure", "root oneOf branch must be object")
+                continue
+            bprops = branch.get("properties")
+            if not isinstance(bprops, Mapping):
+                err("schema_invalid_structure", "root oneOf branch lacks properties")
+                continue
+            proto_const = bprops.get("protocol", {}).get("const") if isinstance(bprops.get("protocol"), Mapping) else None
+            kind_const = bprops.get("record_kind", {}).get("const") if isinstance(bprops.get("record_kind"), Mapping) else None
+            if proto_const not in PROTOCOLS:
+                err("schema_invalid_structure", f"root oneOf branch protocol const invalid: {proto_const!r}")
+            else:
+                seen_protocols.add(str(proto_const))
+            if kind_const not in EXPECTED_RECORD_KINDS:
+                err("schema_invalid_structure", f"root oneOf branch record_kind const invalid: {kind_const!r}")
+            else:
+                seen_record_kinds.add(str(kind_const))
+            fields_branch = bprops.get("fields")
+            fields_ref_ok = False
+            if isinstance(fields_branch, Mapping):
+                node_text = json.dumps(fields_branch, ensure_ascii=False)
+                if "#/$defs/fields_by_protocol/" in node_text:
+                    fields_ref_ok = True
+            if not fields_ref_ok:
+                err("schema_invalid_structure", "root oneOf branch fields must reference fields_by_protocol")
+        if seen_protocols != set(PROTOCOLS):
+            err("schema_invalid_structure", "root oneOf branches must cover all five protocols")
+        if seen_record_kinds != set(EXPECTED_RECORD_KINDS):
+            err("schema_invalid_structure", "root oneOf branches must cover all four record kinds")
+
     return findings
 
 def _sql_text_of(vector: Mapping[str, Any]) -> str | None:
@@ -2051,24 +2497,113 @@ def validate_observation_record(record: Mapping[str, Any], fields_by_name: Mappi
             findings.append(Finding("health_reason_codes_incomplete", f"health_reason_codes missing emitted reasons {sorted(missing_health)}", field="health_reason_codes"))
     return findings
 
-def _has_verified_evidence(entry: Mapping[str, Any]) -> bool:
-    for key in (
-        "witness",
-        "witnesses",
-        "evidence",
-        "evidence_ref",
-        "evidence_path",
-        "verified_evidence",
-        "verified_witness",
-        "source_anchor",
-        "provenance",
-    ):
-        value = entry.get(key)
-        if isinstance(value, str) and value.strip():
-            return True
-        if isinstance(value, (list, dict)) and value:
-            return True
+REQUIRED_COVERAGE_COLUMNS = (
+    "canonical_name",
+    "field_role",
+    "producer",
+    "output_location",
+    "python_kind",
+    "type",
+    "nullable",
+    "allowed_states",
+    "allowed_reason_codes_per_state",
+    "witness_type",
+    "scope",
+    "applicability_predicate",
+    "sensitivity",
+    "persistence_boundary",
+    "analyzer_version_state",
+    "delivery_state",
+)
+COVERAGE_EVIDENCE_KEYS = (
+    "witness",
+    "witnesses",
+    "evidence",
+    "evidence_ref",
+    "evidence_path",
+    "verified_evidence",
+    "verified_witness",
+    "evidence_refs",
+)
+_PLACEHOLDER_WITNESS_VALUES = frozenset(
+    {
+        "x",
+        "todo",
+        "tbd",
+        "n/a",
+        "na",
+        "none",
+        "null",
+        "verified",
+        "pass",
+        "ok",
+        "placeholder",
+        "example",
+        "sample",
+        "test",
+        "unknown",
+    }
+)
+_VERIFIED_WITNESS_PATTERNS = (
+    re.compile(r"^restricted-pcap:[A-Za-z0-9][A-Za-z0-9._-]{2,}(?:@sha256:[0-9a-f]{64})?$"),
+    re.compile(r"^pr1-evidence:[A-Za-z0-9][A-Za-z0-9._/-]{2,}(?:@sha256:[0-9a-f]{64})?$"),
+    re.compile(r"^evidence:[A-Za-z0-9][A-Za-z0-9._/-]{2,}$"),
+    re.compile(r"^(?:pcap-sha256|manifest-sha256|sha256):[0-9a-f]{64}$"),
+)
+
+
+def _valid_witness_value(value: Any) -> bool:
+    if isinstance(value, str):
+        candidate = value.strip()
+        if not candidate or candidate.lower() in _PLACEHOLDER_WITNESS_VALUES:
+            return False
+        return any(pattern.fullmatch(candidate) for pattern in _VERIFIED_WITNESS_PATTERNS)
+    if isinstance(value, Mapping):
+        kind = value.get("type", value.get("kind"))
+        if not isinstance(kind, str) or kind not in {
+            "restricted-pcap",
+            "pr1-evidence",
+            "evidence",
+            "pcap-sha256",
+            "manifest-sha256",
+            "sha256",
+        }:
+            return False
+        sha = value.get("sha256")
+        if sha is not None and (
+            not isinstance(sha, str) or re.fullmatch(r"[0-9a-f]{64}", sha) is None
+        ):
+            return False
+        if kind in {"pcap-sha256", "manifest-sha256", "sha256"}:
+            return isinstance(sha, str) and re.fullmatch(r"[0-9a-f]{64}", sha) is not None
+        ref = value.get("ref", value.get("case_id", value.get("id", value.get("path"))))
+        if not isinstance(ref, str):
+            return False
+        candidate = ref.strip()
+        if (
+            len(candidate) < 3
+            or candidate.lower() in _PLACEHOLDER_WITNESS_VALUES
+            or re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._/-]{2,}", candidate) is None
+        ):
+            return False
+        return True
+    if isinstance(value, list):
+        return bool(value) and all(_valid_witness_value(item) for item in value)
     return False
+
+
+def _valid_verified_evidence(entry: Mapping[str, Any]) -> bool:
+    any_present = False
+    for key in COVERAGE_EVIDENCE_KEYS:
+        if key not in entry:
+            continue
+        value = entry.get(key)
+        if value in (None, "", [], {}):
+            continue
+        any_present = True
+        if not _valid_witness_value(value):
+            return False
+    return any_present
 
 
 def validate_coverage_map(
@@ -2076,6 +2611,7 @@ def validate_coverage_map(
     coverage_payload: Any,
     *,
     path: str,
+    strict: bool = False,
 ) -> list[Finding]:
     findings: list[Finding] = []
     entries: dict[str, Mapping[str, Any]] = {}
@@ -2110,6 +2646,35 @@ def validate_coverage_map(
         if name == "db.encrypted":
             findings.append(Finding("forbidden_db_encrypted", "coverage mentions db.encrypted", path=path, field=name))
             continue
+        if strict:
+            missing_columns = [
+                column
+                for column in REQUIRED_COVERAGE_COLUMNS
+                if column not in entry or entry.get(column) is None
+            ]
+            if not any(
+                key in entry for key in ("severity", "overlay_severity", "priority", "overlay_priority")
+            ):
+                missing_columns.append("severity/overlay_severity/priority")
+            for column in missing_columns:
+                findings.append(
+                    Finding(
+                        "coverage_structured_column_missing",
+                        f"coverage entry lacks required structured column {column!r}",
+                        path=path,
+                        field=name,
+                    )
+                )
+            protocol_prefix = name.split(".", 1)[0]
+            if protocol_prefix in PROTOCOLS:
+                findings.extend(
+                    validate_field_entry(
+                        entry,
+                        protocol=protocol_prefix,
+                        path=path,
+                        strict_structured=False,
+                    )
+                )
         if "field_role" in entry and entry.get("field_role") != "observation":
             findings.append(Finding("field_role_non_observation", "field_role must be observation", path=path, field=name))
         state = entry.get("delivery_state", entry.get("status", entry.get("verification_state")))
@@ -2127,11 +2692,11 @@ def validate_coverage_map(
         is_verified = verified_flag or (
             isinstance(state, str) and state.strip().lower() in VERIFIED_STRINGS
         )
-        if is_verified and not _has_verified_evidence(entry):
+        if is_verified and not _valid_verified_evidence(entry):
             findings.append(
                 Finding(
-                    "verified_without_evidence",
-                    "coverage item marked verified must carry witness/evidence reference",
+                    "verified_witness_invalid",
+                    "verified coverage item requires explicitly formatted verifiable witness/evidence (restricted-pcap:<case_id>, pr1-evidence:<ref>, or sha256:<64hex>); untyped/placeholder values rejected",
                     path=path,
                     field=name,
                 )
@@ -2689,7 +3254,12 @@ def validate_artifacts(
             findings.append(Finding("coverage_requires_overlay", "coverage validation requires --overlay", path=str(coverage)))
         else:
             payload = _load_json(coverage)
-            found = validate_coverage_map(overlay_fields, payload, path=str(coverage))
+            found = validate_coverage_map(
+                overlay_fields,
+                payload,
+                path=str(coverage),
+                strict=strict_structured,
+            )
             findings.extend(found)
             # Also reject db.encrypted (keys and nested values) and
             # planned+verified anywhere in coverage.
@@ -2710,6 +3280,16 @@ def validate_artifacts(
             if schema_payload is not None:
                 for hit in _find_db_encrypted_paths(schema_payload):
                     findings.append(Finding("forbidden_db_encrypted", f"observation schema contains db.encrypted at {hit}", path=str(schema_path)))
+                if schema_path.name == "db_observation_v1.schema.json":
+                    actual_schema_sha = _sha256_file(schema_path)
+                    if actual_schema_sha != PR1_OBSERVATION_SCHEMA_SHA256:
+                        findings.append(
+                            Finding(
+                                "schema_sha_mismatch",
+                                f"PR-1 observation schema sha256 {actual_schema_sha} != bound {PR1_OBSERVATION_SCHEMA_SHA256}",
+                                path=str(schema_path),
+                            )
+                        )
                 for finding in validate_schema_payload(schema_payload):
                     finding["path"] = str(schema_path)
                     findings.append(finding)
