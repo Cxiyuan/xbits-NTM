@@ -460,7 +460,7 @@ export function SettingsPage() {
     try {
       await queryClient.fetchQuery<SettingsSnapshot>({
         queryKey: ['settings'],
-        queryFn: () => fetchSettings(),
+        queryFn: ({ signal }) => fetchSettings(signal),
         staleTime: 0,
       });
     } catch {

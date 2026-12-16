@@ -146,7 +146,7 @@ export function RecordingStartDrawer({
       try {
         const detail = await queryClient.fetchQuery<FilterDetail>({
           queryKey: filterDetailQueryKey(filterId),
-          queryFn: () => fetchFilterDetail(filterId),
+          queryFn: ({ signal }) => fetchFilterDetail(filterId, signal),
           staleTime: 0,
         });
         if (filterSeqRef.current !== seq) {

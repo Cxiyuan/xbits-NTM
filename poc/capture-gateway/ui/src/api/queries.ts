@@ -217,7 +217,7 @@ export function useDiagnosticLogs(params: DiagnosticLogsParams): DiagnosticLogsR
   const options = pollingQueryOptions(POLL_INTERVAL_MS.logs);
   const query = useQuery<LogPage, ApiError>({
     queryKey: ['logs', params.severity, params.component, params.limit],
-    queryFn: () => {
+    queryFn: ({ signal }) => {
       const current =
         cursorRef.current.signature === signature ? cursorRef.current.cursor : undefined;
       return apiClient.request<LogPage>(
@@ -227,6 +227,7 @@ export function useDiagnosticLogs(params: DiagnosticLogsParams): DiagnosticLogsR
           ...(params.component.trim() === '' ? {} : { component: params.component }),
           limit: params.limit,
         }),
+        { signal },
       );
     },
     meta: { polling: true },
@@ -329,7 +330,7 @@ export interface SettingsSummaryResult {
 export function useSettingsSummary(enabled = true): SettingsSummaryResult {
   const query = useQuery<SettingsSummary, ApiError>({
     queryKey: ['settings', 'summary'],
-    queryFn: () => fetchSettingsSummary(),
+    queryFn: ({ signal }) => fetchSettingsSummary(signal),
     enabled,
     refetchInterval: POLL_INTERVAL_MS.settingsSummary,
     refetchIntervalInBackground: false,

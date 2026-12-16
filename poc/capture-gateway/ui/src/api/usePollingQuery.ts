@@ -30,7 +30,7 @@ export function usePollingQuery<T>(
   const options = pollingQueryOptions(5_000);
   const query = useQuery<T, ApiError>({
     queryKey,
-    queryFn: () => apiClient.request<T>(path),
+    queryFn: ({ signal }) => apiClient.request<T>(path, { signal }),
     meta: { polling: true },
     enabled,
     ...options,
