@@ -13,8 +13,146 @@
 # a private veth pair that the script creates and deletes.
 #
 # usage: p0-functional-check.sh <capture-gateway-binary> <pcap-to-replay> [workdir]
+
+# Management port helpers. These functions are also sourced by the unit tests,
+# so keep this block side-effect free.
+p0_management_port_ceiling() {
+  local ephemeral_low="${1:-}"
+  local low
+  if [[ ! "$ephemeral_low" =~ ^[0-9]+$ ]]; then
+    return 1
+  fi
+  low=$((10#$ephemeral_low))
+  # Keep a non-empty unprivileged range at 10000..ceiling-1 and never climb
+  # into the kernel's ephemeral range (or above 32768 on wider configurations).
+  if (( low <= 10000 )); then
+    return 1
+  fi
+  if (( low < 32768 )); then
+    printf '%s\n' "$low"
+  else
+    printf '%s\n' 32768
+  fi
+}
+
+port_is_free() {
+  python3 - "$1" <<'PYPORT'
+import socket
+import sys
+
+sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+try:
+    sock.bind(("127.0.0.1", int(sys.argv[1])))
+except OSError:
+    sys.exit(1)
+finally:
+    sock.close()
+PYPORT
+}
+
+next_free_port() {
+  local candidate="$1"
+  local ceiling="$2"
+  local excluded="${3:-}"
+  local candidate_num=10000
+  local ceiling_num
+  local start
+  if [[ ! "$ceiling" =~ ^[0-9]+$ ]]; then
+    return 1
+  fi
+  ceiling_num=$((10#$ceiling))
+  if (( ceiling_num <= 10000 )); then
+    return 1
+  fi
+  if [[ "$candidate" =~ ^[0-9]+$ ]]; then
+    candidate_num=$((10#$candidate))
+  fi
+  if (( candidate_num < 10000 || candidate_num >= ceiling_num )); then
+    candidate_num=10000
+  fi
+  start=$candidate_num
+  while true; do
+    if [[ ":${excluded}:" != *":${candidate_num}:"* ]] && port_is_free "$candidate_num"; then
+      printf '%s\n' "$candidate_num"
+      return 0
+    fi
+    candidate_num=$((candidate_num + 1))
+    if (( candidate_num >= ceiling_num )); then
+      candidate_num=10000
+    fi
+    if (( candidate_num == start )); then
+      return 1
+    fi
+  done
+}
+
+fail() { echo "FAIL: $*" >&2; exit 1; }
+
+print_gateway_log_tail() {
+  local log="${1:-}"
+  local marker
+  if [[ -z "$log" || ! -f "$log" ]]; then
+    return 0
+  fi
+  marker=":${log}:"
+  if [[ ":${PRINTED_GATEWAY_LOGS:-}:" == *"$marker"* ]]; then
+    return 0
+  fi
+  echo "--- gateway log tail: $log ---" >&2
+  tail -n 80 "$log" >&2 || true
+  PRINTED_GATEWAY_LOGS="${PRINTED_GATEWAY_LOGS:-}${marker}"
+}
+
+stop_gateway() {
+  local pid="${1:-}"
+  local attempt
+  if [[ -z "$pid" ]]; then
+    return 0
+  fi
+  if kill -0 "$pid" 2>/dev/null; then
+    kill -TERM "$pid" 2>/dev/null || true
+    for attempt in $(seq 1 20); do
+      if ! kill -0 "$pid" 2>/dev/null; then
+        wait "$pid" 2>/dev/null || true
+        return 0
+      fi
+      sleep 0.1
+    done
+    kill -KILL "$pid" 2>/dev/null || true
+  fi
+  wait "$pid" 2>/dev/null || true
+  return 0
+}
+
+wait_for_gateway() {
+  local port="$1" pid="$2" log="$3"
+  local attempt
+  for attempt in $(seq 1 40); do
+    if ! kill -0 "$pid" 2>/dev/null; then
+      print_gateway_log_tail "$log"
+      fail "gateway exited during startup on port $port"
+    fi
+    if curl -fsS --connect-timeout 1 --max-time 2 "http://127.0.0.1:$port/healthz" >/dev/null 2>&1; then
+      if kill -0 "$pid" 2>/dev/null; then
+        return 0
+      fi
+      print_gateway_log_tail "$log"
+      fail "gateway exited during startup on port $port"
+    fi
+    sleep 0.25
+  done
+  print_gateway_log_tail "$log"
+  ss -Htan "sport = :$port" >&2 2>/dev/null || true
+  fail "gateway never became healthy on port $port"
+}
+
+if [[ "${BASH_SOURCE[0]}" != "$0" ]]; then
+  return 0
+fi
+
 set -euo pipefail
 
+PRINTED_GATEWAY_LOGS=""
 BINARY="${1:-}"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # With no pcap argument the script replays the sample that ships beside it, so a
@@ -27,14 +165,6 @@ if [[ -z "$PCAP" ]]; then
 fi
 PCAP="${PCAP:-$SCRIPT_DIR/sample-64b.pcap}"
 WORKDIR="${3:-/var/tmp/p0-functional-check}"
-# Port and fanout ids are derived from this shell's PID and probed, so two runs
-# never collide; P0_CHECK_PORT stays as an explicit override.
-if [[ -n "${P0_CHECK_PORT:-}" ]]; then
-  PORT="$P0_CHECK_PORT"
-else
-  PORT=$(( 20000 + ($$ % 20000) ))
-  while ss -lnt 2>/dev/null | grep -q ":$PORT "; do PORT=$((PORT+1)); done
-fi
 
 if [[ "$BINARY" == "--help" || "$BINARY" == "-h" ]]; then
   cat <<USAGE
@@ -47,7 +177,8 @@ pcapng input; the format and endianness are detected from the magic, never
 assumed.
 
 environment:
-  P0_CHECK_PORT   management API port (default: derived from PID and probed)
+  P0_CHECK_PORT   management API port (default: selected below the kernel
+                  ephemeral-port range and bind-probed)
 
 modes:
   --count-only    only detect the capture magic/endianness and count frames,
@@ -300,14 +431,24 @@ done
 RECORDING_COPIES=$((3 * RECORDING_COPIES))
 
 cleanup() {
+  local status=$?
+  local log
   set +e
-  if [[ -n "${GATEWAY_PID:-}" ]]; then kill -TERM "$GATEWAY_PID" 2>/dev/null; wait "$GATEWAY_PID" 2>/dev/null; fi
-  ip link del "$TX_IF" 2>/dev/null
-  ip link del "$RX_IF" 2>/dev/null
+  if [[ -n "${GATEWAY_PID:-}" ]]; then
+    stop_gateway "$GATEWAY_PID"
+  fi
+  if (( status != 0 )); then
+    for log in "$WORKDIR"/gateway*.log; do
+      [[ -f "$log" ]] || continue
+      print_gateway_log_tail "$log"
+    done
+  fi
+  ip link del "$TX_IF" 2>/dev/null || true
+  ip link del "$RX_IF" 2>/dev/null || true
+  return "$status"
 }
 trap cleanup EXIT
 
-fail() { echo "FAIL: $*" >&2; exit 1; }
 # Print the resolved expectations up front: the tester must be able to compare the
 # tool output with the numbers stated here without reading the script.
 echo "acceptance: match-nothing -> every engine feed delta=0; match-some(udp:9000) -> frames=$UDP_DST_9000_MATCHED delivered=$MATCH_SOME_DELIVERED filtered_out=$EXPECTED_FILTERED_OUT; recording(all) packets=$((RECORDING_COPIES / 3))"
@@ -317,6 +458,25 @@ if [[ "$COUNT_ONLY" -eq 1 ]]; then
   echo "$PCAP_DESCRIPTION"
   printf '%s\n' "$PCAP_COUNTS" | tail -n +2
   exit 0
+fi
+
+# Port and fanout ids are derived from this shell's PID and probed, so two runs
+# never collide; P0_CHECK_PORT stays as an explicit override for the first
+# instance. Keep selected ports below the kernel ephemeral range so an outbound
+# connection cannot occupy a port that a listener-only socket check would miss.
+EPHEMERAL_LOW="$(sysctl -n net.ipv4.ip_local_port_range 2>/dev/null | awk '{print $1}' || true)"
+PORT_CEILING="$(p0_management_port_ceiling "$EPHEMERAL_LOW")" || {
+  echo "cannot determine a safe management-port ceiling from net.ipv4.ip_local_port_range=${EPHEMERAL_LOW:-<unavailable>}; expected the ephemeral range to start above 10000" >&2
+  exit 2
+}
+if [[ -n "${P0_CHECK_PORT:-}" ]]; then
+  PORT="$P0_CHECK_PORT"
+else
+  candidate=$(( 10000 + ($$ % (PORT_CEILING - 10000)) ))
+  PORT="$(next_free_port "$candidate" "$PORT_CEILING")" || {
+    echo "could not find a free management port in 10000..$((PORT_CEILING - 1))" >&2
+    exit 2
+  }
 fi
 
 echo "binary=$BINARY"
@@ -405,12 +565,7 @@ if curl -fsS "$API/healthz" >/dev/null 2>&1; then
 fi
 "$BINARY" --config "$WORKDIR/config.json" --state-dir "$WORKDIR/state" > "$WORKDIR/gateway.log" 2>&1 &
 GATEWAY_PID=$!
-for _ in $(seq 1 40); do
-  if curl -fsS "$API/healthz" >/dev/null 2>&1; then break; fi
-  kill -0 "$GATEWAY_PID" 2>/dev/null || { cat "$WORKDIR/gateway.log"; fail "gateway exited during startup"; }
-  sleep 0.25
-done
-curl -fsS "$API/healthz" >/dev/null || fail "gateway never became healthy"
+wait_for_gateway "$PORT" "$GATEWAY_PID" "$WORKDIR/gateway.log"
 
 feeds() { curl -fsS "$API/v1/feeds"; }
 metric() { curl -fsS "$API/v1/metrics"; }
@@ -573,8 +728,9 @@ echo "== 8. queue-full drops: the only mechanism that can create a real gap =="
 # Consumers stop reading while the source keeps delivering. The feed queue then
 # fills and frames are dropped, which must be visible as feed_queue_drops, must
 # never be counted as filtered, and must not be described as continuous.
-kill -TERM "$GATEWAY_PID" 2>/dev/null; wait "$GATEWAY_PID" 2>/dev/null
-PORT2=$((PORT+1)); while ss -lnt 2>/dev/null | grep -q ":$PORT2 "; do PORT2=$((PORT2+1)); done
+stop_gateway "$GATEWAY_PID"
+GATEWAY_PID=""
+PORT2="$(next_free_port "$((PORT+1))" "$PORT_CEILING" "$PORT")" || fail "could not find distinct free queue-drop management port below $PORT_CEILING"
 # A deliberately small feed queue makes the overflow deterministic: the point is
 # the drop accounting, not how long it takes to fill 4096 slots.
 python3 - "$WORKDIR/config.json" "$WORKDIR/config-queuedrop.json" "$PORT2" <<'PY'
@@ -591,7 +747,7 @@ GATEWAY_PID=""
 "$BINARY" --config "$WORKDIR/config-queuedrop.json" --state-dir "$WORKDIR/state-queuedrop" --consumer-stop \
   > "$WORKDIR/gateway-queuedrop.log" 2>&1 &
 GATEWAY_PID=$!
-for _ in $(seq 1 40); do curl -fsS "http://127.0.0.1:$PORT2/healthz" >/dev/null 2>&1 && break; sleep 0.25; done
+wait_for_gateway "$PORT2" "$GATEWAY_PID" "$WORKDIR/gateway-queuedrop.log"
 curl -fsS "http://127.0.0.1:$PORT2/v1/metrics" > "$WORKDIR/metrics-qd-before.json"
 tcpreplay -i "$TX_IF" --loop=1 "$PCAP" >/dev/null 2>&1 || fail "tcpreplay failed in the queue-drop step"
 sleep 1
@@ -618,14 +774,15 @@ if holes == 0:
     assert missing_frames == drops, f"with no holes, missing_frames={missing_frames} must equal feed_queue_drops={drops}"
 assert peak > 0, "queue depth never rose above zero"
 PY
-kill -TERM "$GATEWAY_PID" 2>/dev/null; wait "$GATEWAY_PID" 2>/dev/null; GATEWAY_PID=""
+stop_gateway "$GATEWAY_PID"
+GATEWAY_PID=""
 # Restart with reading consumers and prove the drop counters start clean again.
 mkdir -p "$WORKDIR/state-resume"
-s2=$((PORT2+1)); while ss -lnt 2>/dev/null | grep -q ":$s2 "; do s2=$((s2+1)); done
+s2="$(next_free_port "$((PORT2+1))" "$PORT_CEILING" "$PORT:$PORT2")" || fail "could not find distinct free resume management port below $PORT_CEILING"
 sed "s/127.0.0.1:$PORT/127.0.0.1:$s2/" "$WORKDIR/config.json" > "$WORKDIR/config-resume.json"
 "$BINARY" --config "$WORKDIR/config-resume.json" --state-dir "$WORKDIR/state-resume" > "$WORKDIR/gateway-resume.log" 2>&1 &
 GATEWAY_PID=$!
-for _ in $(seq 1 40); do curl -fsS "http://127.0.0.1:$s2/healthz" >/dev/null 2>&1 && break; sleep 0.25; done
+wait_for_gateway "$s2" "$GATEWAY_PID" "$WORKDIR/gateway-resume.log"
 curl -fsS "http://127.0.0.1:$s2/v1/metrics" > "$WORKDIR/metrics-resume.json"
 python3 - "$WORKDIR/metrics-resume.json" <<'PY'
 import json, sys
