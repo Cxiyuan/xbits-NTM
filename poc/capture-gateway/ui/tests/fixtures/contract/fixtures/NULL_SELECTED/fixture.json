@@ -1,0 +1,983 @@
+{
+  "schema_version": 1,
+  "case": "NULL_SELECTED",
+  "artifact_name": "capture-gateway-ui-fixtures-0.4.0-483757720da21940d87a504a16471292a2fd260d",
+  "contract_version": "0.4.0",
+  "openapi_sha256": "85abb08e437a137d76535c623550fe217a5ff11947aabd91f55273e0ce6a0096",
+  "head_sha": "483757720da21940d87a504a16471292a2fd260d",
+  "generator_version": "1.0.0",
+  "selection": {
+    "header": "X-Fixture-Case",
+    "query": "fixture",
+    "value": "NULL_SELECTED",
+    "default": false
+  },
+  "description": "Selected nullable fields across counters, timestamps, revisions, states, recording optional objects and last_error are explicitly null and individually listed in manifest.",
+  "expected_failure": false,
+  "negative_condition": null,
+  "expected_ui": [
+    "every declared null field renders as unknown with its reason, never as 0, empty string or empty array",
+    "non-null sibling fields stay visible and valid",
+    "rule_revision null renders as unknown, not revision 0",
+    "unknown resource/clock/reconciliation states stay UNKNOWN and are not hidden",
+    "recording null manifest/artifact/upload objects are not invented"
+  ],
+  "declared_conditions": {
+    "null_selection": "explicit per-field null list in manifest.fixtures.NULL_SELECTED.declared_null_fields",
+    "non_null_controls_preserved": true
+  },
+  "declared_null_fields": {
+    "GET /v1/capture": [
+      "capture.started_at"
+    ],
+    "GET /v1/config/applied": [
+      "revision_error"
+    ],
+    "GET /v1/config/desired": [
+      "last_error"
+    ],
+    "GET /v1/feeds": [
+      "items[0].last_packet_at",
+      "items[1].last_packet_at",
+      "items[2].last_packet_at",
+      "items[3].last_packet_at"
+    ],
+    "GET /v1/feeds/suricata": [
+      "last_packet_at"
+    ],
+    "GET /v1/feeds/zeek": [
+      "last_packet_at"
+    ],
+    "GET /v1/feeds/ndpi": [
+      "last_packet_at"
+    ],
+    "GET /v1/feeds/recorder": [
+      "last_packet_at"
+    ],
+    "GET /v1/filters": [
+      "items[0].applied_at",
+      "items[0].last_error"
+    ],
+    "GET /v1/filters/filter-allow-web": [
+      "applied_at",
+      "last_error"
+    ],
+    "GET /v1/recordings": [
+      "items[0].updated_at",
+      "items[0].manifest",
+      "items[0].artifact",
+      "items[0].upload"
+    ],
+    "GET /v1/recordings/rec-001": [
+      "updated_at",
+      "manifest",
+      "artifact",
+      "upload"
+    ],
+    "GET /v1/metrics": [
+      "rule_revision",
+      "capture.source_total_frames",
+      "capture.n_sent",
+      "capture.n_received",
+      "capture.n_ingested",
+      "capture.n_written",
+      "capture.ring_drops",
+      "capture.feed_queue_drops",
+      "capture.recorder_drops",
+      "capture.filtered_out",
+      "capture.expected_advanced_by_filter",
+      "capture.missing_frames",
+      "capture.missing_seq",
+      "capture.dup_seq",
+      "capture.truncated_by_snaplen",
+      "capture.malformed_decode",
+      "capture.truncated_frames",
+      "capture.malformed_packets",
+      "capture.reconciliation.unexplained",
+      "component_drops.ring",
+      "component_drops.feed",
+      "component_drops.recorder",
+      "component_drops.filter",
+      "resources[0].current",
+      "resources[0].limit",
+      "resources[0].ratio",
+      "resources[0].sampled_at",
+      "resources[1].current",
+      "resources[1].limit",
+      "resources[1].ratio",
+      "resources[1].sampled_at",
+      "resources[2].current",
+      "resources[2].limit",
+      "resources[2].ratio",
+      "resources[2].sampled_at",
+      "clock.source_type",
+      "clock.stratum",
+      "clock.offset_ms",
+      "clock.max_error_ms",
+      "clock.last_sync_at",
+      "feeds[0].n_received",
+      "feeds[0].n_ingested",
+      "feeds[0].ring_drops",
+      "feeds[0].feed_queue_drops",
+      "feeds[0].drops",
+      "feeds[0].last_packet_at",
+      "feeds[0].reconciliation.unexplained",
+      "feeds[0].reconciliation.sent_sampled_at",
+      "feeds[0].reconciliation.ingested_sampled_at",
+      "feeds[0].reconciliation.sample_interval_ms",
+      "feeds[0].reconciliation.tick_send_rate_fps"
+    ],
+    "GET /v1/logs": [
+      "next_since_seq",
+      "items[0].feed_id",
+      "items[0].recording_id",
+      "items[1].feed_id",
+      "items[1].recording_id"
+    ],
+    "GET /v1/ui/overview": [
+      "capture.started_at",
+      "resources[0].current",
+      "resources[0].limit",
+      "resources[0].ratio",
+      "resources[0].sampled_at",
+      "resources[1].current",
+      "resources[1].limit",
+      "resources[1].ratio",
+      "resources[1].sampled_at",
+      "resources[2].current",
+      "resources[2].limit",
+      "resources[2].ratio",
+      "resources[2].sampled_at",
+      "clock.source_type",
+      "clock.stratum",
+      "clock.offset_ms",
+      "clock.max_error_ms",
+      "clock.last_sync_at"
+    ]
+  },
+  "responses": {
+    "DELETE /v1/ui/session": {
+      "status": 204,
+      "headers": {},
+      "body": null
+    },
+    "GET /healthz": {
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "body": {
+        "status": "ok",
+        "timestamp": "2026-12-15T00:00:00Z"
+      }
+    },
+    "GET /readyz": {
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "body": {
+        "status": "ready",
+        "timestamp": "2026-12-15T00:00:00Z"
+      }
+    },
+    "GET /v1/capture": {
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "body": {
+        "schema_version": 1,
+        "service": {
+          "version": "0.4.0",
+          "commit": "483757720da21940d87a504a16471292a2fd260d",
+          "state": "RUNNING",
+          "ready": true
+        },
+        "capture": {
+          "source": "pcap",
+          "state": "RUNNING",
+          "offered_source": "pcap_file",
+          "interface": "eth0",
+          "ring_mib": 256,
+          "fanout_profile": "real",
+          "requested_profile": "16p",
+          "effective_profile": "16p",
+          "started_at": null
+        },
+        "config_revision": 2,
+        "generated_at": "2026-12-15T00:00:00Z"
+      }
+    },
+    "GET /v1/capture/capabilities": {
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "body": {
+        "schema_version": 1,
+        "sources": [
+          {
+            "name": "disabled",
+            "kind": "control-plane",
+            "available": true,
+            "packet_format": "none"
+          },
+          {
+            "name": "mock",
+            "kind": "synthetic",
+            "available": true,
+            "packet_format": "64-byte deterministic frames"
+          },
+          {
+            "name": "af_packet",
+            "kind": "live",
+            "available": false,
+            "reason": "live capture backend is not implemented in P0",
+            "packet_format": "raw link-layer frames"
+          },
+          {
+            "name": "pcap",
+            "kind": "replay",
+            "available": true,
+            "packet_format": "pcap/pcapng"
+          }
+        ],
+        "fanout": {
+          "mechanism": "Linux PACKET_FANOUT",
+          "per_engine_socket": true,
+          "cross_engine_fanout": false
+        },
+        "filter": {
+          "version": "filter/v1",
+          "raw_bpf_external_api": false,
+          "protocols": [
+            "tcp",
+            "udp",
+            "icmp",
+            "icmpv6"
+          ],
+          "directions": [
+            "forward",
+            "bidirectional"
+          ]
+        },
+        "recording": {
+          "format": "pcapng",
+          "available": true
+        },
+        "metrics": {
+          "unknown_representation": "null"
+        },
+        "kafka": {
+          "capture_metrics_only": true,
+          "raw_packets": false,
+          "business_events": false
+        },
+        "ui": {
+          "embedded": true,
+          "static_base_path": "/ui/",
+          "session_auth": true,
+          "csrf": true,
+          "overview_aggregate": true,
+          "browser_history_samples": 0
+        },
+        "observability": {
+          "resource_watermarks": true,
+          "clock_status": true,
+          "bounded_logs": true,
+          "log_ring_default_entries": 2048,
+          "log_ring_max_entries": 8192,
+          "log_max_retention_seconds": 86400
+        },
+        "downloads": {
+          "local_artifact_ticket": true,
+          "ticket_ttl_seconds": 60,
+          "byte_range": true
+        }
+      }
+    },
+    "GET /v1/config/applied": {
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "body": {
+        "schema_version": 1,
+        "config_revision": 2,
+        "desired_revision": 2,
+        "applied_revision": 2,
+        "desired_hash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "applied_hash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "revision_state": "APPLIED",
+        "fanout_profile": "real",
+        "requested_profile": "16p",
+        "effective_profile": "16p",
+        "effective_profile_source": "explicit-config",
+        "applied_at": "2026-12-15T00:00:00Z",
+        "feeds": [
+          {
+            "feed_id": "suricata",
+            "engine": "suricata",
+            "interface": "eth0",
+            "queue_capacity": 4096,
+            "configured_fanout_id": 99,
+            "fanout_id": 99,
+            "fanout_status": "frozen"
+          },
+          {
+            "feed_id": "zeek",
+            "engine": "zeek",
+            "interface": "eth0",
+            "queue_capacity": 4096,
+            "configured_fanout_id": 23,
+            "fanout_id": 23,
+            "fanout_status": "frozen"
+          },
+          {
+            "feed_id": "ndpi",
+            "engine": "ndpi",
+            "interface": "eth0",
+            "queue_capacity": 4096,
+            "configured_fanout_id": 24,
+            "fanout_id": 24,
+            "fanout_status": "frozen"
+          },
+          {
+            "feed_id": "recorder",
+            "engine": "recorder",
+            "interface": "eth0",
+            "queue_capacity": 4096,
+            "configured_fanout_id": 25,
+            "fanout_id": 25,
+            "fanout_status": "frozen"
+          }
+        ],
+        "revision_error": null
+      }
+    },
+    "GET /v1/config/desired": {
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "body": {
+        "schema_version": 1,
+        "desired_revision": 2,
+        "applied_revision": 2,
+        "desired_hash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "applied_hash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "revision_state": "APPLIED",
+        "updated_at": "2026-12-15T00:00:00Z",
+        "last_error": null,
+        "config": {
+          "fanout_profile": "real",
+          "requested_profile": "16p"
+        }
+      }
+    },
+    "GET /v1/feeds": {
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "body": {
+        "items": [
+          {
+            "feed_id": "suricata",
+            "engine": "suricata",
+            "interface": "eth0",
+            "queue_capacity": 4096,
+            "configured_fanout_id": 99,
+            "fanout_id": 99,
+            "fanout_status": "frozen",
+            "state": "READY",
+            "queue_depth": 0,
+            "drops": 0,
+            "last_packet_at": null,
+            "restart_count": 0,
+            "gap_count": 0
+          },
+          {
+            "feed_id": "zeek",
+            "engine": "zeek",
+            "interface": "eth0",
+            "queue_capacity": 4096,
+            "configured_fanout_id": 23,
+            "fanout_id": 23,
+            "fanout_status": "frozen",
+            "state": "READY",
+            "queue_depth": 0,
+            "drops": 0,
+            "last_packet_at": null,
+            "restart_count": 0,
+            "gap_count": 0
+          },
+          {
+            "feed_id": "ndpi",
+            "engine": "ndpi",
+            "interface": "eth0",
+            "queue_capacity": 4096,
+            "configured_fanout_id": 24,
+            "fanout_id": 24,
+            "fanout_status": "frozen",
+            "state": "READY",
+            "queue_depth": 0,
+            "drops": 0,
+            "last_packet_at": null,
+            "restart_count": 0,
+            "gap_count": 0
+          },
+          {
+            "feed_id": "recorder",
+            "engine": "recorder",
+            "interface": "eth0",
+            "queue_capacity": 4096,
+            "configured_fanout_id": 25,
+            "fanout_id": 25,
+            "fanout_status": "frozen",
+            "state": "READY",
+            "queue_depth": 0,
+            "drops": 0,
+            "last_packet_at": null,
+            "restart_count": 0,
+            "gap_count": 0
+          }
+        ]
+      }
+    },
+    "GET /v1/feeds/ndpi": {
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "body": {
+        "feed_id": "ndpi",
+        "engine": "ndpi",
+        "interface": "eth0",
+        "queue_capacity": 4096,
+        "configured_fanout_id": 24,
+        "fanout_id": 24,
+        "fanout_status": "frozen",
+        "state": "READY",
+        "queue_depth": 0,
+        "drops": 0,
+        "last_packet_at": null,
+        "restart_count": 0,
+        "gap_count": 0
+      }
+    },
+    "GET /v1/feeds/recorder": {
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "body": {
+        "feed_id": "recorder",
+        "engine": "recorder",
+        "interface": "eth0",
+        "queue_capacity": 4096,
+        "configured_fanout_id": 25,
+        "fanout_id": 25,
+        "fanout_status": "frozen",
+        "state": "READY",
+        "queue_depth": 0,
+        "drops": 0,
+        "last_packet_at": null,
+        "restart_count": 0,
+        "gap_count": 0
+      }
+    },
+    "GET /v1/feeds/suricata": {
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "body": {
+        "feed_id": "suricata",
+        "engine": "suricata",
+        "interface": "eth0",
+        "queue_capacity": 4096,
+        "configured_fanout_id": 99,
+        "fanout_id": 99,
+        "fanout_status": "frozen",
+        "state": "READY",
+        "queue_depth": 0,
+        "drops": 0,
+        "last_packet_at": null,
+        "restart_count": 0,
+        "gap_count": 0
+      }
+    },
+    "GET /v1/feeds/zeek": {
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "body": {
+        "feed_id": "zeek",
+        "engine": "zeek",
+        "interface": "eth0",
+        "queue_capacity": 4096,
+        "configured_fanout_id": 23,
+        "fanout_id": 23,
+        "fanout_status": "frozen",
+        "state": "READY",
+        "queue_depth": 0,
+        "drops": 0,
+        "last_packet_at": null,
+        "restart_count": 0,
+        "gap_count": 0
+      }
+    },
+    "GET /v1/filters": {
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "body": {
+        "items": [
+          {
+            "id": "filter-allow-web",
+            "revision": 1,
+            "desired_revision": 1,
+            "applied_revision": 1,
+            "version": "filter/v1",
+            "hash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "desired_hash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "applied_hash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "apply_state": "APPLIED",
+            "interface": "eth0",
+            "rules": 1,
+            "updated_at": "2026-12-15T00:00:00Z",
+            "applied_at": null,
+            "last_error": null
+          }
+        ]
+      }
+    },
+    "GET /v1/filters/filter-allow-web": {
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "body": {
+        "id": "filter-allow-web",
+        "revision": 1,
+        "desired_revision": 1,
+        "applied_revision": 1,
+        "version": "filter/v1",
+        "hash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "desired_hash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "applied_hash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "apply_state": "APPLIED",
+        "interface": "eth0",
+        "rules": 1,
+        "updated_at": "2026-12-15T00:00:00Z",
+        "applied_at": null,
+        "last_error": null,
+        "spec": {
+          "interface": "eth0",
+          "rules": [
+            {
+              "protocols": [
+                "tcp",
+                "udp"
+              ],
+              "src_cidrs": [
+                "10.0.0.0/8"
+              ],
+              "dst_cidrs": [
+                "192.0.2.10/32"
+              ],
+              "src_ports": [
+                "1024-65535"
+              ],
+              "dst_ports": [
+                "443",
+                "8443"
+              ],
+              "direction": "bidirectional",
+              "any_endpoint": false
+            }
+          ]
+        }
+      }
+    },
+    "GET /v1/logs": {
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "body": {
+        "items": [
+          {
+            "seq": 1,
+            "timestamp": "2026-12-15T00:00:00Z",
+            "component": "capture",
+            "severity": "INFO",
+            "code": "capture_started",
+            "message": "capture source started",
+            "request_id": "req-fixture-0001",
+            "feed_id": null,
+            "recording_id": null
+          },
+          {
+            "seq": 2,
+            "timestamp": "2026-12-15T00:00:00Z",
+            "component": "recorder",
+            "severity": "INFO",
+            "code": "recording_completed",
+            "message": "recording rec-001 completed",
+            "request_id": "req-fixture-0002",
+            "feed_id": null,
+            "recording_id": null
+          }
+        ],
+        "next_since_seq": null
+      }
+    },
+    "GET /v1/metrics": {
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "body": {
+        "schema_version": 2,
+        "generated_at": "2026-12-15T00:00:00Z",
+        "monotonic_ns": 123456789000,
+        "snapshot_seq": 42,
+        "sample_kind": "snapshot",
+        "capture": {
+          "run_marker": "fixture-healthy-run-001",
+          "offered_source": "pcap_file",
+          "counter_epoch": 1,
+          "window_started_at": "2026-12-15T00:00:00Z",
+          "source_total_frames": null,
+          "n_sent": null,
+          "n_received": null,
+          "n_ingested": null,
+          "n_written": null,
+          "ring_drops": null,
+          "feed_queue_drops": null,
+          "recorder_drops": null,
+          "filtered_out": null,
+          "expected_advanced_by_filter": null,
+          "missing_frames": null,
+          "missing_seq": null,
+          "dup_seq": null,
+          "truncated_by_snaplen": null,
+          "malformed_decode": null,
+          "truncated_frames": null,
+          "malformed_packets": null,
+          "reconciliation": {
+            "state": "unknown",
+            "unexplained": null,
+            "run_state": "complete",
+            "counter_reset": false
+          }
+        },
+        "component_drops": {
+          "ring": null,
+          "feed": null,
+          "recorder": null,
+          "filter": null
+        },
+        "rule_revision": null,
+        "config_revision": 2,
+        "desired_config_revision": 2,
+        "applied_config_revision": 2,
+        "capture_continuity": "CONTINUOUS",
+        "resources": [
+          {
+            "kind": "memory_bytes",
+            "component": "gateway",
+            "current": null,
+            "limit": null,
+            "ratio": null,
+            "state": "UNKNOWN",
+            "sampled_at": null,
+            "source": "proc"
+          },
+          {
+            "kind": "cpu",
+            "component": "gateway",
+            "current": null,
+            "limit": null,
+            "ratio": null,
+            "state": "UNKNOWN",
+            "sampled_at": null,
+            "source": "proc"
+          },
+          {
+            "kind": "disk_bytes",
+            "component": "gateway",
+            "current": null,
+            "limit": null,
+            "ratio": null,
+            "state": "UNKNOWN",
+            "sampled_at": null,
+            "source": "statfs"
+          }
+        ],
+        "clock": {
+          "state": "UNKNOWN",
+          "source_type": null,
+          "stratum": null,
+          "offset_ms": null,
+          "max_error_ms": null,
+          "last_sync_at": null,
+          "sampled_at": "2026-12-15T00:00:00Z"
+        },
+        "feeds": [
+          {
+            "feed_id": "suricata",
+            "role": "capture",
+            "state": "READY",
+            "counter_epoch": 1,
+            "n_received": null,
+            "n_ingested": null,
+            "ring_drops": null,
+            "feed_queue_drops": null,
+            "reconciliation": {
+              "state": "unknown",
+              "unexplained": null,
+              "counter_reset": false,
+              "sent_sampled_at": null,
+              "ingested_sampled_at": null,
+              "sample_interval_ms": null,
+              "tick_send_rate_fps": null
+            },
+            "queue_depth": 0,
+            "queue_capacity": 4096,
+            "drops": null,
+            "last_packet_at": null,
+            "restart_count": 0,
+            "gap_count": 0
+          },
+          {
+            "feed_id": "zeek",
+            "role": "capture",
+            "state": "READY",
+            "counter_epoch": 1,
+            "n_received": 128,
+            "n_ingested": 128,
+            "ring_drops": 0,
+            "feed_queue_drops": 0,
+            "reconciliation": {
+              "state": "ok",
+              "unexplained": 0,
+              "counter_reset": false,
+              "sent_sampled_at": "2026-12-15T00:00:00Z",
+              "ingested_sampled_at": "2026-12-15T00:00:00Z",
+              "sample_interval_ms": 1000,
+              "tick_send_rate_fps": 1000.0
+            },
+            "queue_depth": 0,
+            "queue_capacity": 4096,
+            "drops": 0,
+            "last_packet_at": "2026-12-15T00:00:00Z",
+            "restart_count": 0,
+            "gap_count": 0
+          },
+          {
+            "feed_id": "ndpi",
+            "role": "capture",
+            "state": "READY",
+            "counter_epoch": 1,
+            "n_received": 128,
+            "n_ingested": 128,
+            "ring_drops": 0,
+            "feed_queue_drops": 0,
+            "reconciliation": {
+              "state": "ok",
+              "unexplained": 0,
+              "counter_reset": false,
+              "sent_sampled_at": "2026-12-15T00:00:00Z",
+              "ingested_sampled_at": "2026-12-15T00:00:00Z",
+              "sample_interval_ms": 1000,
+              "tick_send_rate_fps": 1000.0
+            },
+            "queue_depth": 0,
+            "queue_capacity": 4096,
+            "drops": 0,
+            "last_packet_at": "2026-12-15T00:00:00Z",
+            "restart_count": 0,
+            "gap_count": 0
+          },
+          {
+            "feed_id": "recorder",
+            "role": "recorder",
+            "state": "READY",
+            "counter_epoch": 1,
+            "n_received": 128,
+            "n_ingested": 128,
+            "ring_drops": 0,
+            "feed_queue_drops": 0,
+            "reconciliation": {
+              "state": "ok",
+              "unexplained": 0,
+              "counter_reset": false,
+              "sent_sampled_at": "2026-12-15T00:00:00Z",
+              "ingested_sampled_at": "2026-12-15T00:00:00Z",
+              "sample_interval_ms": 1000,
+              "tick_send_rate_fps": 1000.0
+            },
+            "queue_depth": 0,
+            "queue_capacity": 4096,
+            "drops": 0,
+            "last_packet_at": "2026-12-15T00:00:00Z",
+            "restart_count": 0,
+            "gap_count": 0
+          }
+        ]
+      }
+    },
+    "GET /v1/recordings": {
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "body": {
+        "items": [
+          {
+            "id": "rec-001",
+            "state": "REQUESTED",
+            "revision": 1,
+            "updated_at": null,
+            "manifest": null,
+            "artifact": null,
+            "upload": null
+          }
+        ]
+      }
+    },
+    "GET /v1/recordings/rec-001": {
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "body": {
+        "id": "rec-001",
+        "state": "REQUESTED",
+        "revision": 1,
+        "updated_at": null,
+        "manifest": null,
+        "artifact": null,
+        "upload": null
+      }
+    },
+    "GET /v1/ui/overview": {
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "body": {
+        "schema_version": 1,
+        "generated_at": "2026-12-15T00:00:00Z",
+        "service": {
+          "version": "0.4.0",
+          "commit": "483757720da21940d87a504a16471292a2fd260d",
+          "state": "RUNNING",
+          "ready": true
+        },
+        "capture": {
+          "source": "pcap",
+          "state": "RUNNING",
+          "offered_source": "pcap_file",
+          "interface": "eth0",
+          "ring_mib": 256,
+          "fanout_profile": "real",
+          "requested_profile": "16p",
+          "effective_profile": "16p",
+          "started_at": null
+        },
+        "resources": [
+          {
+            "kind": "memory_bytes",
+            "component": "gateway",
+            "current": null,
+            "limit": null,
+            "ratio": null,
+            "state": "UNKNOWN",
+            "sampled_at": null,
+            "source": "proc"
+          },
+          {
+            "kind": "cpu",
+            "component": "gateway",
+            "current": null,
+            "limit": null,
+            "ratio": null,
+            "state": "UNKNOWN",
+            "sampled_at": null,
+            "source": "proc"
+          },
+          {
+            "kind": "disk_bytes",
+            "component": "gateway",
+            "current": null,
+            "limit": null,
+            "ratio": null,
+            "state": "UNKNOWN",
+            "sampled_at": null,
+            "source": "statfs"
+          }
+        ],
+        "clock": {
+          "state": "UNKNOWN",
+          "source_type": null,
+          "stratum": null,
+          "offset_ms": null,
+          "max_error_ms": null,
+          "last_sync_at": null,
+          "sampled_at": "2026-12-15T00:00:00Z"
+        },
+        "desired_config_revision": 2,
+        "applied_config_revision": 2,
+        "active_recordings": [],
+        "source_errors": []
+      }
+    },
+    "POST /v1/ui/session": {
+      "status": 201,
+      "headers": {
+        "Content-Type": "application/json",
+        "Set-Cookie": "session=fixture; HttpOnly; SameSite=Strict; Path=/"
+      },
+      "body": {
+        "csrf_token": "csrf-fixture-token-0123456789abcdef0123456789abcdef",
+        "principal": {
+          "id": "operator-1",
+          "display_name": "Fixture Operator",
+          "role": "operator",
+          "permissions": [
+            "settings:read"
+          ]
+        },
+        "idle_expires_at": "2026-12-15T00:30:00Z",
+        "absolute_expires_at": "2026-12-15T08:00:00Z"
+      }
+    },
+    "POST /v1/ui/session/renew": {
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/json",
+        "Set-Cookie": "session=fixture; HttpOnly; SameSite=Strict; Path=/"
+      },
+      "body": {
+        "csrf_token": "csrf-fixture-token-0123456789abcdef0123456789abcdef",
+        "principal": {
+          "id": "operator-1",
+          "display_name": "Fixture Operator",
+          "role": "operator",
+          "permissions": [
+            "settings:read"
+          ]
+        },
+        "idle_expires_at": "2026-12-15T00:30:00Z",
+        "absolute_expires_at": "2026-12-15T08:00:00Z"
+      }
+    }
+  }
+}

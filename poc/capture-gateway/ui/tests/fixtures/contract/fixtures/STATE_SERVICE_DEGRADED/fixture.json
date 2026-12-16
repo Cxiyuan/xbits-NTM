@@ -1,0 +1,940 @@
+{
+  "schema_version": 1,
+  "case": "STATE_SERVICE_DEGRADED",
+  "artifact_name": "capture-gateway-ui-fixtures-0.4.0-483757720da21940d87a504a16471292a2fd260d",
+  "contract_version": "0.4.0",
+  "openapi_sha256": "85abb08e437a137d76535c623550fe217a5ff11947aabd91f55273e0ce6a0096",
+  "head_sha": "483757720da21940d87a504a16471292a2fd260d",
+  "generator_version": "1.0.0",
+  "selection": {
+    "header": "X-Fixture-Case",
+    "query": "fixture",
+    "value": "STATE_SERVICE_DEGRADED",
+    "default": false
+  },
+  "description": "Service is DEGRADED with ready=false and readable reasons; one feed is DEGRADED with backpressure reason.",
+  "expected_failure": false,
+  "negative_condition": null,
+  "expected_ui": [
+    "global service state DEGRADED and ready=false are visible at first level",
+    "degraded reason is readable from capture.last_error, feed.last_error and overview source_errors",
+    "degraded feed row is marked at row level with its reason",
+    "other healthy data remains visible instead of blanking the page"
+  ],
+  "declared_conditions": {
+    "service_state": "DEGRADED",
+    "ready": false,
+    "degraded_feed_id": "suricata",
+    "readable_reason": "capture ring allocation is degraded: one fanout group is not ready"
+  },
+  "declared_null_fields": {},
+  "responses": {
+    "DELETE /v1/ui/session": {
+      "status": 204,
+      "headers": {},
+      "body": null
+    },
+    "GET /healthz": {
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "body": {
+        "status": "ok",
+        "timestamp": "2026-12-15T00:00:00Z"
+      }
+    },
+    "GET /readyz": {
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "body": {
+        "status": "ready",
+        "timestamp": "2026-12-15T00:00:00Z"
+      }
+    },
+    "GET /v1/capture": {
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "body": {
+        "schema_version": 1,
+        "service": {
+          "version": "0.4.0",
+          "commit": "483757720da21940d87a504a16471292a2fd260d",
+          "state": "DEGRADED",
+          "ready": false
+        },
+        "capture": {
+          "source": "pcap",
+          "state": "DEGRADED",
+          "offered_source": "pcap_file",
+          "interface": "eth0",
+          "ring_mib": 256,
+          "fanout_profile": "real",
+          "requested_profile": "16p",
+          "effective_profile": "16p",
+          "started_at": "2026-12-15T00:00:00Z",
+          "last_error": "capture ring allocation is degraded: one fanout group is not ready"
+        },
+        "config_revision": 2,
+        "generated_at": "2026-12-15T00:00:00Z"
+      }
+    },
+    "GET /v1/capture/capabilities": {
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "body": {
+        "schema_version": 1,
+        "sources": [
+          {
+            "name": "disabled",
+            "kind": "control-plane",
+            "available": true,
+            "packet_format": "none"
+          },
+          {
+            "name": "mock",
+            "kind": "synthetic",
+            "available": true,
+            "packet_format": "64-byte deterministic frames"
+          },
+          {
+            "name": "af_packet",
+            "kind": "live",
+            "available": false,
+            "reason": "live capture backend is not implemented in P0",
+            "packet_format": "raw link-layer frames"
+          },
+          {
+            "name": "pcap",
+            "kind": "replay",
+            "available": true,
+            "packet_format": "pcap/pcapng"
+          }
+        ],
+        "fanout": {
+          "mechanism": "Linux PACKET_FANOUT",
+          "per_engine_socket": true,
+          "cross_engine_fanout": false
+        },
+        "filter": {
+          "version": "filter/v1",
+          "raw_bpf_external_api": false,
+          "protocols": [
+            "tcp",
+            "udp",
+            "icmp",
+            "icmpv6"
+          ],
+          "directions": [
+            "forward",
+            "bidirectional"
+          ]
+        },
+        "recording": {
+          "format": "pcapng",
+          "available": true
+        },
+        "metrics": {
+          "unknown_representation": "null"
+        },
+        "kafka": {
+          "capture_metrics_only": true,
+          "raw_packets": false,
+          "business_events": false
+        },
+        "ui": {
+          "embedded": true,
+          "static_base_path": "/ui/",
+          "session_auth": true,
+          "csrf": true,
+          "overview_aggregate": true,
+          "browser_history_samples": 0
+        },
+        "observability": {
+          "resource_watermarks": true,
+          "clock_status": true,
+          "bounded_logs": true,
+          "log_ring_default_entries": 2048,
+          "log_ring_max_entries": 8192,
+          "log_max_retention_seconds": 86400
+        },
+        "downloads": {
+          "local_artifact_ticket": true,
+          "ticket_ttl_seconds": 60,
+          "byte_range": true
+        }
+      }
+    },
+    "GET /v1/config/applied": {
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "body": {
+        "schema_version": 1,
+        "config_revision": 2,
+        "desired_revision": 2,
+        "applied_revision": 2,
+        "desired_hash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "applied_hash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "revision_state": "APPLIED",
+        "fanout_profile": "real",
+        "requested_profile": "16p",
+        "effective_profile": "16p",
+        "effective_profile_source": "explicit-config",
+        "applied_at": "2026-12-15T00:00:00Z",
+        "feeds": [
+          {
+            "feed_id": "suricata",
+            "engine": "suricata",
+            "interface": "eth0",
+            "queue_capacity": 4096,
+            "configured_fanout_id": 99,
+            "fanout_id": 99,
+            "fanout_status": "frozen"
+          },
+          {
+            "feed_id": "zeek",
+            "engine": "zeek",
+            "interface": "eth0",
+            "queue_capacity": 4096,
+            "configured_fanout_id": 23,
+            "fanout_id": 23,
+            "fanout_status": "frozen"
+          },
+          {
+            "feed_id": "ndpi",
+            "engine": "ndpi",
+            "interface": "eth0",
+            "queue_capacity": 4096,
+            "configured_fanout_id": 24,
+            "fanout_id": 24,
+            "fanout_status": "frozen"
+          },
+          {
+            "feed_id": "recorder",
+            "engine": "recorder",
+            "interface": "eth0",
+            "queue_capacity": 4096,
+            "configured_fanout_id": 25,
+            "fanout_id": 25,
+            "fanout_status": "frozen"
+          }
+        ],
+        "revision_error": null
+      }
+    },
+    "GET /v1/config/desired": {
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "body": {
+        "schema_version": 1,
+        "desired_revision": 2,
+        "applied_revision": 2,
+        "desired_hash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "applied_hash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "revision_state": "APPLIED",
+        "updated_at": "2026-12-15T00:00:00Z",
+        "last_error": null,
+        "config": {
+          "fanout_profile": "real",
+          "requested_profile": "16p"
+        }
+      }
+    },
+    "GET /v1/feeds": {
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "body": {
+        "items": [
+          {
+            "feed_id": "suricata",
+            "engine": "suricata",
+            "interface": "eth0",
+            "queue_capacity": 4096,
+            "configured_fanout_id": 99,
+            "fanout_id": 99,
+            "fanout_status": "frozen",
+            "state": "DEGRADED",
+            "queue_depth": 5,
+            "drops": 0,
+            "last_packet_at": "2026-12-15T00:00:00Z",
+            "restart_count": 0,
+            "gap_count": 0,
+            "last_error": "consumer backpressure: queue depth 5"
+          },
+          {
+            "feed_id": "zeek",
+            "engine": "zeek",
+            "interface": "eth0",
+            "queue_capacity": 4096,
+            "configured_fanout_id": 23,
+            "fanout_id": 23,
+            "fanout_status": "frozen",
+            "state": "READY",
+            "queue_depth": 0,
+            "drops": 0,
+            "last_packet_at": "2026-12-15T00:00:00Z",
+            "restart_count": 0,
+            "gap_count": 0
+          },
+          {
+            "feed_id": "ndpi",
+            "engine": "ndpi",
+            "interface": "eth0",
+            "queue_capacity": 4096,
+            "configured_fanout_id": 24,
+            "fanout_id": 24,
+            "fanout_status": "frozen",
+            "state": "READY",
+            "queue_depth": 0,
+            "drops": 0,
+            "last_packet_at": "2026-12-15T00:00:00Z",
+            "restart_count": 0,
+            "gap_count": 0
+          },
+          {
+            "feed_id": "recorder",
+            "engine": "recorder",
+            "interface": "eth0",
+            "queue_capacity": 4096,
+            "configured_fanout_id": 25,
+            "fanout_id": 25,
+            "fanout_status": "frozen",
+            "state": "READY",
+            "queue_depth": 0,
+            "drops": 0,
+            "last_packet_at": "2026-12-15T00:00:00Z",
+            "restart_count": 0,
+            "gap_count": 0
+          }
+        ]
+      }
+    },
+    "GET /v1/feeds/ndpi": {
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "body": {
+        "feed_id": "ndpi",
+        "engine": "ndpi",
+        "interface": "eth0",
+        "queue_capacity": 4096,
+        "configured_fanout_id": 24,
+        "fanout_id": 24,
+        "fanout_status": "frozen",
+        "state": "READY",
+        "queue_depth": 0,
+        "drops": 0,
+        "last_packet_at": "2026-12-15T00:00:00Z",
+        "restart_count": 0,
+        "gap_count": 0
+      }
+    },
+    "GET /v1/feeds/recorder": {
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "body": {
+        "feed_id": "recorder",
+        "engine": "recorder",
+        "interface": "eth0",
+        "queue_capacity": 4096,
+        "configured_fanout_id": 25,
+        "fanout_id": 25,
+        "fanout_status": "frozen",
+        "state": "READY",
+        "queue_depth": 0,
+        "drops": 0,
+        "last_packet_at": "2026-12-15T00:00:00Z",
+        "restart_count": 0,
+        "gap_count": 0
+      }
+    },
+    "GET /v1/feeds/suricata": {
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "body": {
+        "feed_id": "suricata",
+        "engine": "suricata",
+        "interface": "eth0",
+        "queue_capacity": 4096,
+        "configured_fanout_id": 99,
+        "fanout_id": 99,
+        "fanout_status": "frozen",
+        "state": "DEGRADED",
+        "queue_depth": 5,
+        "drops": 0,
+        "last_packet_at": "2026-12-15T00:00:00Z",
+        "restart_count": 0,
+        "gap_count": 0,
+        "last_error": "consumer backpressure: queue depth 5"
+      }
+    },
+    "GET /v1/feeds/zeek": {
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "body": {
+        "feed_id": "zeek",
+        "engine": "zeek",
+        "interface": "eth0",
+        "queue_capacity": 4096,
+        "configured_fanout_id": 23,
+        "fanout_id": 23,
+        "fanout_status": "frozen",
+        "state": "READY",
+        "queue_depth": 0,
+        "drops": 0,
+        "last_packet_at": "2026-12-15T00:00:00Z",
+        "restart_count": 0,
+        "gap_count": 0
+      }
+    },
+    "GET /v1/filters": {
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "body": {
+        "items": [
+          {
+            "id": "filter-allow-web",
+            "revision": 1,
+            "desired_revision": 1,
+            "applied_revision": 1,
+            "version": "filter/v1",
+            "hash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "desired_hash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "applied_hash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "apply_state": "APPLIED",
+            "interface": "eth0",
+            "rules": 1,
+            "updated_at": "2026-12-15T00:00:00Z",
+            "applied_at": "2026-12-15T00:00:00Z",
+            "last_error": null
+          }
+        ]
+      }
+    },
+    "GET /v1/filters/filter-allow-web": {
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "body": {
+        "id": "filter-allow-web",
+        "revision": 1,
+        "desired_revision": 1,
+        "applied_revision": 1,
+        "version": "filter/v1",
+        "hash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "desired_hash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "applied_hash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "apply_state": "APPLIED",
+        "interface": "eth0",
+        "rules": 1,
+        "updated_at": "2026-12-15T00:00:00Z",
+        "applied_at": "2026-12-15T00:00:00Z",
+        "last_error": null,
+        "spec": {
+          "interface": "eth0",
+          "rules": [
+            {
+              "protocols": [
+                "tcp",
+                "udp"
+              ],
+              "src_cidrs": [
+                "10.0.0.0/8"
+              ],
+              "dst_cidrs": [
+                "192.0.2.10/32"
+              ],
+              "src_ports": [
+                "1024-65535"
+              ],
+              "dst_ports": [
+                "443",
+                "8443"
+              ],
+              "direction": "bidirectional",
+              "any_endpoint": false
+            }
+          ]
+        }
+      }
+    },
+    "GET /v1/logs": {
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "body": {
+        "items": [
+          {
+            "seq": 1,
+            "timestamp": "2026-12-15T00:00:00Z",
+            "component": "capture",
+            "severity": "WARN",
+            "code": "service_degraded",
+            "message": "capture ring allocation is degraded: one fanout group is not ready",
+            "request_id": "req-fixture-0001",
+            "feed_id": null,
+            "recording_id": null
+          }
+        ],
+        "next_since_seq": 2
+      }
+    },
+    "GET /v1/metrics": {
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "body": {
+        "schema_version": 2,
+        "generated_at": "2026-12-15T00:00:00Z",
+        "monotonic_ns": 123456789000,
+        "snapshot_seq": 42,
+        "sample_kind": "snapshot",
+        "capture": {
+          "run_marker": "fixture-healthy-run-001",
+          "offered_source": "pcap_file",
+          "counter_epoch": 1,
+          "window_started_at": "2026-12-15T00:00:00Z",
+          "source_total_frames": 128,
+          "n_sent": 128,
+          "n_received": 512,
+          "n_ingested": 512,
+          "n_written": 128,
+          "ring_drops": 0,
+          "feed_queue_drops": 0,
+          "recorder_drops": 0,
+          "filtered_out": 128,
+          "expected_advanced_by_filter": 128,
+          "missing_frames": 0,
+          "missing_seq": 0,
+          "dup_seq": 0,
+          "truncated_by_snaplen": 0,
+          "malformed_decode": 0,
+          "truncated_frames": 0,
+          "malformed_packets": 0,
+          "reconciliation": {
+            "state": "ok",
+            "unexplained": 0,
+            "run_state": "complete",
+            "counter_reset": false
+          }
+        },
+        "component_drops": {
+          "ring": 0,
+          "feed": 0,
+          "recorder": 0,
+          "filter": 0
+        },
+        "rule_revision": 1,
+        "config_revision": 2,
+        "desired_config_revision": 2,
+        "applied_config_revision": 2,
+        "capture_continuity": "CONTINUOUS",
+        "resources": [
+          {
+            "kind": "memory_bytes",
+            "component": "gateway",
+            "current": 268435456,
+            "limit": 34359738368,
+            "ratio": 0.0078125,
+            "state": "NORMAL",
+            "sampled_at": "2026-12-15T00:00:00Z",
+            "source": "proc"
+          },
+          {
+            "kind": "cpu",
+            "component": "gateway",
+            "current": 0.05,
+            "limit": 16,
+            "ratio": 0.003125,
+            "state": "NORMAL",
+            "sampled_at": "2026-12-15T00:00:00Z",
+            "source": "proc"
+          },
+          {
+            "kind": "disk_bytes",
+            "component": "gateway",
+            "current": 1073741824,
+            "limit": 214748364800,
+            "ratio": 0.005,
+            "state": "NORMAL",
+            "sampled_at": "2026-12-15T00:00:00Z",
+            "source": "statfs"
+          }
+        ],
+        "clock": {
+          "state": "SYNCED",
+          "source_type": "chrony",
+          "stratum": 2,
+          "offset_ms": 0.5,
+          "max_error_ms": 1.5,
+          "last_sync_at": "2026-12-15T00:00:00Z",
+          "sampled_at": "2026-12-15T00:00:00Z"
+        },
+        "feeds": [
+          {
+            "feed_id": "suricata",
+            "role": "capture",
+            "state": "DEGRADED",
+            "counter_epoch": 1,
+            "n_received": 128,
+            "n_ingested": 128,
+            "ring_drops": 0,
+            "feed_queue_drops": 0,
+            "reconciliation": {
+              "state": "ok",
+              "unexplained": 0,
+              "counter_reset": false,
+              "sent_sampled_at": "2026-12-15T00:00:00Z",
+              "ingested_sampled_at": "2026-12-15T00:00:00Z",
+              "sample_interval_ms": 1000,
+              "tick_send_rate_fps": 1000.0
+            },
+            "queue_depth": 5,
+            "queue_capacity": 4096,
+            "drops": 0,
+            "last_packet_at": "2026-12-15T00:00:00Z",
+            "restart_count": 0,
+            "gap_count": 0
+          },
+          {
+            "feed_id": "zeek",
+            "role": "capture",
+            "state": "READY",
+            "counter_epoch": 1,
+            "n_received": 128,
+            "n_ingested": 128,
+            "ring_drops": 0,
+            "feed_queue_drops": 0,
+            "reconciliation": {
+              "state": "ok",
+              "unexplained": 0,
+              "counter_reset": false,
+              "sent_sampled_at": "2026-12-15T00:00:00Z",
+              "ingested_sampled_at": "2026-12-15T00:00:00Z",
+              "sample_interval_ms": 1000,
+              "tick_send_rate_fps": 1000.0
+            },
+            "queue_depth": 0,
+            "queue_capacity": 4096,
+            "drops": 0,
+            "last_packet_at": "2026-12-15T00:00:00Z",
+            "restart_count": 0,
+            "gap_count": 0
+          },
+          {
+            "feed_id": "ndpi",
+            "role": "capture",
+            "state": "READY",
+            "counter_epoch": 1,
+            "n_received": 128,
+            "n_ingested": 128,
+            "ring_drops": 0,
+            "feed_queue_drops": 0,
+            "reconciliation": {
+              "state": "ok",
+              "unexplained": 0,
+              "counter_reset": false,
+              "sent_sampled_at": "2026-12-15T00:00:00Z",
+              "ingested_sampled_at": "2026-12-15T00:00:00Z",
+              "sample_interval_ms": 1000,
+              "tick_send_rate_fps": 1000.0
+            },
+            "queue_depth": 0,
+            "queue_capacity": 4096,
+            "drops": 0,
+            "last_packet_at": "2026-12-15T00:00:00Z",
+            "restart_count": 0,
+            "gap_count": 0
+          },
+          {
+            "feed_id": "recorder",
+            "role": "recorder",
+            "state": "READY",
+            "counter_epoch": 1,
+            "n_received": 128,
+            "n_ingested": 128,
+            "ring_drops": 0,
+            "feed_queue_drops": 0,
+            "reconciliation": {
+              "state": "ok",
+              "unexplained": 0,
+              "counter_reset": false,
+              "sent_sampled_at": "2026-12-15T00:00:00Z",
+              "ingested_sampled_at": "2026-12-15T00:00:00Z",
+              "sample_interval_ms": 1000,
+              "tick_send_rate_fps": 1000.0
+            },
+            "queue_depth": 0,
+            "queue_capacity": 4096,
+            "drops": 0,
+            "last_packet_at": "2026-12-15T00:00:00Z",
+            "restart_count": 0,
+            "gap_count": 0
+          }
+        ]
+      }
+    },
+    "GET /v1/recordings": {
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "body": {
+        "items": [
+          {
+            "id": "rec-001",
+            "state": "COMPLETED",
+            "revision": 1,
+            "updated_at": "2026-12-15T00:00:00Z",
+            "manifest": {
+              "recording_id": "rec-001",
+              "artifact": "rec-001.pcapng",
+              "format": "pcapng",
+              "bytes": 1048576,
+              "packets": 128,
+              "first_packet": "2026-12-15T00:00:00Z",
+              "last_packet": "2026-12-15T00:00:00Z",
+              "checksum": {
+                "algorithm": "sha256",
+                "value": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+              },
+              "complete": true
+            },
+            "artifact": {
+              "available": true,
+              "size_bytes": 1048576,
+              "sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+              "remote_state": "CONFIRMED"
+            },
+            "upload": {
+              "state": "CONFIRMED",
+              "bytes_total": 1048576,
+              "bytes_confirmed": 1048576,
+              "backlog_bytes": 0,
+              "current_rate_bytes_per_second": 0,
+              "attempts": 1,
+              "next_retry_at": null,
+              "last_error_code": null,
+              "segments": [
+                {
+                  "segment_seq": 0,
+                  "state": "CONFIRMED",
+                  "bytes_total": 1048576,
+                  "bytes_confirmed": 1048576,
+                  "current_rate_bytes_per_second": 0,
+                  "client_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+                  "remote_checksum": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+                  "remote_object_id": "obj-rec-001-0",
+                  "attempts": 1,
+                  "next_retry_at": null,
+                  "last_error_code": null
+                }
+              ]
+            }
+          }
+        ]
+      }
+    },
+    "GET /v1/recordings/rec-001": {
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "body": {
+        "id": "rec-001",
+        "state": "COMPLETED",
+        "revision": 1,
+        "updated_at": "2026-12-15T00:00:00Z",
+        "manifest": {
+          "recording_id": "rec-001",
+          "artifact": "rec-001.pcapng",
+          "format": "pcapng",
+          "bytes": 1048576,
+          "packets": 128,
+          "first_packet": "2026-12-15T00:00:00Z",
+          "last_packet": "2026-12-15T00:00:00Z",
+          "checksum": {
+            "algorithm": "sha256",
+            "value": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+          },
+          "complete": true
+        },
+        "artifact": {
+          "available": true,
+          "size_bytes": 1048576,
+          "sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+          "remote_state": "CONFIRMED"
+        },
+        "upload": {
+          "state": "CONFIRMED",
+          "bytes_total": 1048576,
+          "bytes_confirmed": 1048576,
+          "backlog_bytes": 0,
+          "current_rate_bytes_per_second": 0,
+          "attempts": 1,
+          "next_retry_at": null,
+          "last_error_code": null,
+          "segments": [
+            {
+              "segment_seq": 0,
+              "state": "CONFIRMED",
+              "bytes_total": 1048576,
+              "bytes_confirmed": 1048576,
+              "current_rate_bytes_per_second": 0,
+              "client_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+              "remote_checksum": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+              "remote_object_id": "obj-rec-001-0",
+              "attempts": 1,
+              "next_retry_at": null,
+              "last_error_code": null
+            }
+          ]
+        }
+      }
+    },
+    "GET /v1/ui/overview": {
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "body": {
+        "schema_version": 1,
+        "generated_at": "2026-12-15T00:00:00Z",
+        "service": {
+          "version": "0.4.0",
+          "commit": "483757720da21940d87a504a16471292a2fd260d",
+          "state": "DEGRADED",
+          "ready": false
+        },
+        "capture": {
+          "source": "pcap",
+          "state": "DEGRADED",
+          "offered_source": "pcap_file",
+          "interface": "eth0",
+          "ring_mib": 256,
+          "fanout_profile": "real",
+          "requested_profile": "16p",
+          "effective_profile": "16p",
+          "started_at": "2026-12-15T00:00:00Z",
+          "last_error": "capture ring allocation is degraded: one fanout group is not ready"
+        },
+        "resources": [
+          {
+            "kind": "memory_bytes",
+            "component": "gateway",
+            "current": 268435456,
+            "limit": 34359738368,
+            "ratio": 0.0078125,
+            "state": "NORMAL",
+            "sampled_at": "2026-12-15T00:00:00Z",
+            "source": "proc"
+          },
+          {
+            "kind": "cpu",
+            "component": "gateway",
+            "current": 0.05,
+            "limit": 16,
+            "ratio": 0.003125,
+            "state": "NORMAL",
+            "sampled_at": "2026-12-15T00:00:00Z",
+            "source": "proc"
+          },
+          {
+            "kind": "disk_bytes",
+            "component": "gateway",
+            "current": 1073741824,
+            "limit": 214748364800,
+            "ratio": 0.005,
+            "state": "NORMAL",
+            "sampled_at": "2026-12-15T00:00:00Z",
+            "source": "statfs"
+          }
+        ],
+        "clock": {
+          "state": "SYNCED",
+          "source_type": "chrony",
+          "stratum": 2,
+          "offset_ms": 0.5,
+          "max_error_ms": 1.5,
+          "last_sync_at": "2026-12-15T00:00:00Z",
+          "sampled_at": "2026-12-15T00:00:00Z"
+        },
+        "desired_config_revision": 2,
+        "applied_config_revision": 2,
+        "active_recordings": [],
+        "source_errors": [
+          {
+            "code": "capture_degraded",
+            "message": "capture ring allocation is degraded: one fanout group is not ready",
+            "retryable": true,
+            "occurred_at": "2026-12-15T00:00:00Z"
+          }
+        ]
+      }
+    },
+    "POST /v1/ui/session": {
+      "status": 201,
+      "headers": {
+        "Content-Type": "application/json",
+        "Set-Cookie": "session=fixture; HttpOnly; SameSite=Strict; Path=/"
+      },
+      "body": {
+        "csrf_token": "csrf-fixture-token-0123456789abcdef0123456789abcdef",
+        "principal": {
+          "id": "operator-1",
+          "display_name": "Fixture Operator",
+          "role": "operator",
+          "permissions": [
+            "settings:read"
+          ]
+        },
+        "idle_expires_at": "2026-12-15T00:30:00Z",
+        "absolute_expires_at": "2026-12-15T08:00:00Z"
+      }
+    },
+    "POST /v1/ui/session/renew": {
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/json",
+        "Set-Cookie": "session=fixture; HttpOnly; SameSite=Strict; Path=/"
+      },
+      "body": {
+        "csrf_token": "csrf-fixture-token-0123456789abcdef0123456789abcdef",
+        "principal": {
+          "id": "operator-1",
+          "display_name": "Fixture Operator",
+          "role": "operator",
+          "permissions": [
+            "settings:read"
+          ]
+        },
+        "idle_expires_at": "2026-12-15T00:30:00Z",
+        "absolute_expires_at": "2026-12-15T08:00:00Z"
+      }
+    }
+  }
+}

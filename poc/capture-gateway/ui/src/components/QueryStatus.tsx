@@ -1,10 +1,12 @@
 import type { ApiError } from '../api/errors';
+import {
+  capabilityUnavailableFeature,
+  formatApiError,
+  formatApiErrorDetail,
+  isCapabilityUnavailable,
+} from '../api/errors';
 import type { PollingQueryResult } from '../api/usePollingQuery';
-
-function describeError(error: ApiError): string {
-  const request = error.requestId === null ? '' : `（请求 ${error.requestId}）`;
-  return `${error.code}: ${error.message}${request}`;
-}
+import { CapabilityUnavailable } from './CapabilityUnavailable';
 
 export interface QueryStatusProps {
   readonly query: Pick<
@@ -18,10 +20,26 @@ export interface QueryStatusProps {
   readonly showError?: boolean;
 }
 
+function ErrorNotice({ error }: { readonly error: ApiError }) {
+  if (isCapabilityUnavailable(error)) {
+    return (
+      <CapabilityUnavailable
+        feature={capabilityUnavailableFeature(error)}
+        detail={formatApiErrorDetail(error)}
+      />
+    );
+  }
+  return (
+    <div className="query-error" role="alert">
+      {formatApiError(error)}
+    </div>
+  );
+}
+
 /**
- * Page-level polling status: a STALE banner after the retry ladder is
- * exhausted, plus the readable API error beside it. Existing data stays on
- * screen because the hooks keep the last successful payload.
+ * Page-level error notice after the retry ladder is exhausted. The shell owns
+ * the single global STALE bar; existing data stays on screen because the
+ * hooks keep the last successful payload.
  */
 export function QueryStatus({ query, showError = true }: QueryStatusProps) {
   if (!query.isStale) {
@@ -31,8 +49,6 @@ export function QueryStatus({ query, showError = true }: QueryStatusProps) {
     return null;
   }
   return (
-    <div className="query-error" role="alert">
-      {describeError(query.error)}
-    </div>
+    <ErrorNotice error={query.error} />
   );
 }

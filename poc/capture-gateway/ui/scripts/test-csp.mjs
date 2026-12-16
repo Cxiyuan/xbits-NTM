@@ -624,6 +624,7 @@ const cspReport = {
   table_pages: [],
   overlays: [],
   style_attr_probe: null,
+  assertions: { passed: 0, failed: 0 },
   failures,
 };
 
@@ -652,6 +653,7 @@ function assertNoViolations(label, violations) {
 
 async function writeCspReport() {
   cspReport.generated_at = new Date().toISOString();
+  cspReport.assertions = { passed: passCount, failed: failures.length };
   cspReport.failures = failures.slice();
   // Evidence path: dist/ui-csp-report.json, uploaded with ui-size-report.json.
   const reportPath = path.join(DIST_DIR, 'ui-csp-report.json');
