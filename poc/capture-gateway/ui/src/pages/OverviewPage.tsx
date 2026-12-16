@@ -2,7 +2,7 @@ import type { ReactNode } from 'react';
 import { DataTable, type DataTableColumn } from '../components/DataTable';
 import { PageLayout, PageSection } from '../components/PageLayout';
 import { QueryStatus } from '../components/QueryStatus';
-import { ResourceTable } from '../components/ResourceTable';
+import { ResourceTable, isResourceSampleStale } from '../components/ResourceTable';
 import { StateBadge } from '../components/StateBadge';
 import { RecordingStateBadge } from '../components/RecordingStateBadge';
 import { UnknownValue } from '../components/UnknownValue';
@@ -13,10 +13,15 @@ import {
   useDesiredConfig,
   useFeeds,
   useMetrics,
+  useOverview,
   useRecordings,
 } from '../api/queries';
-import type { FeedStatus, RecordingStatus } from '../api/types';
-import { UNKNOWN_LABEL, formatTimestamp } from '../format';
+import type {
+  FeedStatus,
+  RecordingStatus,
+  ResourceSample,
+} from '../api/types';
+import { UNKNOWN_LABEL, formatOperationError, formatTimestamp } from '../format';
 import { isEffectiveProfileLower, isLegacyProfile } from '../profile';
 import { isActiveRecordingState } from '../recording';
 
@@ -39,16 +44,48 @@ const ACTIVE_RECORDING_COLUMNS: DataTableColumn<RecordingStatus>[] = [
 ];
 
 interface SourceErrorRow {
+  readonly key: string;
   readonly source: string;
   readonly code: string;
   readonly message: string;
+  readonly retryable: boolean | null;
+  readonly occurred_at: string | null;
 }
 
 const SOURCE_ERROR_COLUMNS: DataTableColumn<SourceErrorRow>[] = [
   { key: 'source', title: '数据源', dataIndex: 'source', width: 220 },
   { key: 'code', title: '错误码', dataIndex: 'code', width: 200 },
   { key: 'message', title: '消息', dataIndex: 'message', width: 360 },
+  {
+    key: 'retryable',
+    title: '可重试',
+    width: 100,
+    render: (_value, row) =>
+      row.retryable === null ? UNKNOWN_LABEL : row.retryable ? '是' : '否',
+  },
+  {
+    key: 'occurred_at',
+    title: '发生时间',
+    width: 200,
+    render: (_value, row) => formatTimestamp(row.occurred_at),
+  },
 ];
+
+function latestSampledAt(samples: ReadonlyArray<ResourceSample>): string | null {
+  let latestMs = Number.NEGATIVE_INFINITY;
+  let latest: string | null = null;
+  for (const sample of samples) {
+    if (typeof sample.sampled_at !== 'string') {
+      continue;
+    }
+    const parsed = Date.parse(sample.sampled_at);
+    if (!Number.isNaN(parsed) && parsed > latestMs) {
+      latestMs = parsed;
+      latest = sample.sampled_at;
+    }
+  }
+  return latest;
+}
 
 function textOrUnknown(value: string | null | undefined): string {
   return value === null || value === undefined || value === '' ? UNKNOWN_LABEL : value;
@@ -162,6 +199,7 @@ export function OverviewPage() {
   const recordings = useRecordings();
   const applied = useAppliedConfig();
   const desired = useDesiredConfig();
+  const overview = useOverview();
 
   const service = captureSnapshot.data?.service;
   const capture = captureSnapshot.data?.capture;
@@ -186,21 +224,76 @@ export function OverviewPage() {
   );
   const mostRecentRecording = sortedActiveRecordings[0];
 
-  const sourceErrors = [
-    { source: '/v1/capture', error: captureSnapshot.error },
-    { source: '/v1/metrics', error: metrics.error },
-    { source: '/v1/metrics (clock)', error: clock.error },
-    { source: '/v1/feeds', error: feeds.error },
-    { source: '/v1/recordings', error: recordings.error },
-    { source: '/v1/config/applied', error: applied.error },
-    { source: '/v1/config/desired', error: desired.error },
-  ].flatMap(({ source, error }): SourceErrorRow[] =>
-    error === null
+  const overviewSourceErrors = Array.isArray(overview.data?.source_errors)
+    ? overview.data.source_errors
+    : [];
+  const overviewQueryError =
+    overview.error === null
       ? []
-      : [{ source, code: error.code, message: error.message }],
+      : [
+          {
+            source: '/v1/ui/overview',
+            code: overview.error.code,
+            message: overview.error.message,
+          },
+        ];
+  const derivedSourceErrorRows: SourceErrorRow[] = [
+    ...overviewSourceErrors.map((error, index) => ({
+      key: `overview:${index}:${error.code}`,
+      source: '/v1/ui/overview',
+      code: error.code,
+      message: error.message,
+      retryable: typeof error.retryable === 'boolean' ? error.retryable : null,
+      occurred_at:
+        typeof error.occurred_at === 'string' ? error.occurred_at : null,
+    })),
+    ...[
+      ...overviewQueryError,
+      ...(
+        [
+          { source: '/v1/capture', error: captureSnapshot.error },
+          { source: '/v1/metrics', error: metrics.error },
+          { source: '/v1/metrics (clock)', error: clock.error },
+          { source: '/v1/feeds', error: feeds.error },
+          { source: '/v1/recordings', error: recordings.error },
+          { source: '/v1/config/applied', error: applied.error },
+          { source: '/v1/config/desired', error: desired.error },
+        ] as const
+      ).flatMap(({ source, error }): Array<{
+        source: string;
+        code: string;
+        message: string;
+      }> =>
+        error === null
+          ? []
+          : [{ source, code: error.code, message: error.message }],
+      ),
+    ].map((error, index) => ({
+      key: `query:${index}:${error.source}:${error.code}`,
+      source: error.source,
+      code: error.code,
+      message: error.message,
+      retryable: null,
+      occurred_at: null,
+    })),
+  ];
+
+  const overviewResources = Array.isArray(overview.data?.resources)
+    ? overview.data.resources
+    : [];
+  const metricsResources = Array.isArray(metrics.data?.resources)
+    ? metrics.data.resources
+    : [];
+  const resources = overviewResources.length > 0 ? overviewResources : metricsResources;
+  const resourceReferenceTime =
+    overview.data?.generated_at ?? metrics.data?.generated_at;
+  const staleResources = resources.filter((sample) =>
+    isResourceSampleStale(sample, resourceReferenceTime),
   );
+  const staleLastSampleAt = latestSampledAt(staleResources);
 
   const anySourceLoading =
+    overview.isLoading ||
     captureSnapshot.isLoading ||
     metrics.isLoading ||
     clock.isLoading ||
@@ -213,6 +306,16 @@ export function OverviewPage() {
     <PageLayout
       title="总览"
     >
+      {staleResources.length === 0 ? null : (
+        <div
+          className="attention-banner text-critical"
+          role="alert"
+          data-testid="overview-stale-banner"
+        >
+          STALE：资源采样过期（{staleResources.length} 项），最后成功采样时间{' '}
+          {formatTimestamp(staleLastSampleAt)}
+        </div>
+      )}
       <PageSection title="服务状态">
         <QueryStatus query={captureSnapshot} />
         <dl className="detail-grid">
@@ -356,6 +459,22 @@ export function OverviewPage() {
             <dt>Desired hash</dt>
             <dd>{textOrUnknown(desired.data?.desired_hash)}</dd>
           </div>
+          <div>
+            <dt>revision_error</dt>
+            <dd data-testid="overview-applied-revision-error">
+              {applied.data === undefined
+                ? UNKNOWN_LABEL
+                : formatOperationError(applied.data.revision_error, '无')}
+            </dd>
+          </div>
+          <div>
+            <dt>last_error</dt>
+            <dd data-testid="overview-desired-last-error">
+              {desired.data === undefined
+                ? UNKNOWN_LABEL
+                : formatOperationError(desired.data.last_error, '无')}
+            </dd>
+          </div>
         </dl>
       </PageSection>
 
@@ -465,9 +584,10 @@ export function OverviewPage() {
       <PageSection title="资源水位">
         <QueryStatus query={metrics} showError={false} />
         <ResourceTable
-          resources={Array.isArray(metrics.data?.resources) ? metrics.data.resources : []}
+          resources={resources}
           loading={metrics.isLoading}
           error={metrics.data === undefined ? metrics.error : null}
+          referenceTime={resourceReferenceTime}
         />
       </PageSection>
 
@@ -525,10 +645,10 @@ export function OverviewPage() {
 
       <PageSection title="数据源错误">
         <DataTable<SourceErrorRow>
-          rowKey={(row) => `${row.source}:${row.code}`}
+          rowKey="key"
           columns={SOURCE_ERROR_COLUMNS}
-          data={sourceErrors}
-          loading={anySourceLoading && sourceErrors.length === 0}
+          data={derivedSourceErrorRows}
+          loading={anySourceLoading && derivedSourceErrorRows.length === 0}
           empty="无数据源错误"
         />
       </PageSection>

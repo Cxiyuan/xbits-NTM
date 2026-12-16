@@ -20,7 +20,7 @@ import {
   type WriteRequest,
 } from '../api/write';
 import { UNKNOWN_LABEL, formatTimestamp } from '../format';
-import { isActiveRecordingState, isRecordingState } from '../recording';
+import { isActiveRecordingState, isRecordingState, formatRecordingReason } from '../recording';
 import { DataTable, type DataTableColumn } from './DataTable';
 import { QueryStatus } from './QueryStatus';
 import { RecordingStateBadge } from './RecordingStateBadge';
@@ -42,7 +42,7 @@ function booleanOrUnknown(value: boolean | null | undefined): string {
 }
 
 function errorText(value: string | null | undefined): string {
-  return typeof value === 'string' && value.trim() !== '' ? value : '无';
+  return formatRecordingReason(value);
 }
 
 function uploadAbsentText(upload: RecordingStatus['upload']): string {
@@ -602,6 +602,12 @@ export function RecordingDetailDrawer({
                     errorText(recording.error) === '无' ? undefined : 'text-critical'
                   }
                   data-testid="recording-detail-error-text"
+                  title={
+                    typeof recording.error === 'string' &&
+                    recording.error.trim() !== ''
+                      ? recording.error
+                      : undefined
+                  }
                 >
                   {errorText(recording.error)}
                 </dd>

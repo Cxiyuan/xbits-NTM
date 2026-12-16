@@ -32,7 +32,8 @@ if (container === null) {
 createRoot(container).render(
   <StrictMode>
     <QueryClientProvider client={queryClient}>
-      <BrowserRouter basename={ROUTER_BASENAME}>
+      {/* Avoid startTransition suspension of route changes under concurrent query retries. */}
+      <BrowserRouter basename={ROUTER_BASENAME} useTransitions={false}>
         <App />
       </BrowserRouter>
     </QueryClientProvider>

@@ -4,7 +4,11 @@ import { DataTable, type DataTableColumn } from '../components/DataTable';
 import { PageLayout, PageSection } from '../components/PageLayout';
 import { QueryStatus } from '../components/QueryStatus';
 import { WriteErrorBanner } from '../components/WriteErrorBanner';
-import { isInvalidComponentError, type ApiError } from '../api/errors';
+import {
+  isCapabilityUnavailable,
+  isInvalidComponentError,
+  type ApiError,
+} from '../api/errors';
 import { useDiagnosticLogs } from '../api/queries';
 import type { LogEntry } from '../api/types';
 import type { WriteErrorInfo } from '../api/write';
@@ -189,13 +193,16 @@ export function LogsPage() {
     logs.error !== null &&
     items.length === 0 &&
     !logs.isLoading;
+  const capabilityError =
+    logs.error !== null && isCapabilityUnavailable(logs.error);
+  const showQueryError =
+    validationError === null &&
+    items.length === 0 &&
+    !capabilityError;
 
   return (
     <PageLayout title="诊断日志">
-      <QueryStatus
-        query={logs}
-        showError={validationError === null && items.length === 0}
-      />
+      <QueryStatus query={logs} showError={showQueryError} />
 
       <PageSection title="日志">
         {validationError === null ? null : (

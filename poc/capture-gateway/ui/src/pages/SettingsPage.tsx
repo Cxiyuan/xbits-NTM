@@ -503,9 +503,9 @@ export function SettingsPage() {
           try {
             const updated = await fetchSettingsOperation(operation.operation_id);
             setOperation(updated);
+            setOperationPollError(null);
             if (isTerminalOperationState(updated.state)) {
               setOperationTimedOut(false);
-              setOperationPollError(null);
             }
           } catch (cause) {
             setOperationPollError(

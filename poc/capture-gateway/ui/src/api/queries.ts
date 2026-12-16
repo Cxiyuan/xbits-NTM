@@ -23,10 +23,11 @@ import {
   type SettingsApplyOperation,
   type SettingsSnapshot,
   type SettingsSummary,
+  type UiOverview,
 } from './types';
 import { usePollingQuery, type PollingQueryResult } from './usePollingQuery';
 import { apiClient } from '../auth/session';
-import { isInvalidComponentError, type ApiError } from './errors';
+import { ApiError, isInvalidComponentError, isCapabilityUnavailable } from './errors';
 
 export function filterDetailQueryKey(filterId: string) {
   return ['filters', filterId] as const;
@@ -61,6 +62,15 @@ export function useCapabilities(): PollingQueryResult<Capabilities> {
     ['capture', 'capabilities'],
     API_PATHS.capabilities,
     POLL_INTERVAL_MS.config,
+  );
+}
+
+/** Server-side aggregate snapshot; supplies source_errors and overview resources. */
+export function useOverview(): PollingQueryResult<UiOverview> {
+  return usePollingQuery<UiOverview>(
+    ['ui', 'overview'],
+    API_PATHS.overview,
+    POLL_INTERVAL_MS.overview,
   );
 }
 
@@ -196,6 +206,13 @@ function validCursor(value: unknown): number | undefined {
     : undefined;
 }
 
+function isTerminalLogsError(error: unknown): boolean {
+  if (!(error instanceof ApiError)) {
+    return false;
+  }
+  return isInvalidComponentError(error) || isCapabilityUnavailable(error);
+}
+
 /**
  * P-7 bounded diagnostic logs polling. The initial query and every filter
  * change issue a full query; subsequent 15 s polls reuse the last valid
@@ -233,13 +250,13 @@ export function useDiagnosticLogs(params: DiagnosticLogsParams): DiagnosticLogsR
     refetchIntervalInBackground: options.refetchIntervalInBackground,
     retryDelay: options.retryDelay,
     retry: (failureCount, error) => {
-      if (isInvalidComponentError(error)) {
+      if (isTerminalLogsError(error)) {
         return false;
       }
       return failureCount < options.retry;
     },
     refetchInterval: (current) =>
-      isInvalidComponentError(current.state.error)
+      isTerminalLogsError(current.state.error)
         ? false
         : options.refetchInterval,
   });
@@ -277,7 +294,9 @@ export function useDiagnosticLogs(params: DiagnosticLogsParams): DiagnosticLogsR
     error: query.error ?? null,
     isLoading: query.isLoading,
     isFetching: query.isFetching,
-    isStale: query.isError && !isInvalidComponentError(query.error),
+    isStale:
+      query.isError &&
+      !isTerminalLogsError(query.error),
     lastSuccessAt:
       query.dataUpdatedAt > 0 ? new Date(query.dataUpdatedAt).toISOString() : null,
     refetch: () => query.refetch().then(() => undefined),

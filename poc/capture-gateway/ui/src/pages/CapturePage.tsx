@@ -16,8 +16,13 @@ import type {
   AppliedFeed,
   CapabilitySource,
 } from '../api/types';
-import { UNKNOWN_LABEL, formatTimestamp } from '../format';
+import {
+  UNKNOWN_LABEL,
+  formatOperationError,
+  formatTimestamp,
+} from '../format';
 import { isEffectiveProfileLower, isLegacyProfile } from '../profile';
+import { formatRecordingReason } from '../recording';
 
 function textOrUnknown(value: string | null | undefined): string {
   return value === null || value === undefined || value === '' ? UNKNOWN_LABEL : value;
@@ -298,9 +303,7 @@ export function CapturePage() {
               capabilityData.recording?.reason === undefined ||
               capabilityData.recording?.reason === ''
                 ? 'API 未提供原因'
-                : capabilityData.recording.reason === 'recorder_unavailable'
-                  ? '录制未实现（P1）'
-                  : capabilityData.recording.reason
+                : formatRecordingReason(capabilityData.recording.reason)
             }
           />
         )}
@@ -400,6 +403,14 @@ export function CapturePage() {
             <dt>applied_at</dt>
             <dd>{formatTimestamp(applied.data?.applied_at)}</dd>
           </div>
+          <div>
+            <dt>revision_error</dt>
+            <dd data-testid="capture-applied-revision-error">
+              {applied.data === undefined
+                ? UNKNOWN_LABEL
+                : formatOperationError(applied.data.revision_error, '无')}
+            </dd>
+          </div>
         </dl>
         <DataTable<AppliedFeed>
           rowKey="feed_id"
@@ -458,6 +469,14 @@ export function CapturePage() {
           <div>
             <dt>desired_hash</dt>
             <dd>{textOrUnknown(desired.data?.desired_hash)}</dd>
+          </div>
+          <div>
+            <dt>last_error</dt>
+            <dd data-testid="capture-desired-last-error">
+              {desired.data === undefined
+                ? UNKNOWN_LABEL
+                : formatOperationError(desired.data.last_error, '无')}
+            </dd>
           </div>
         </dl>
         {desired.data === undefined ? (

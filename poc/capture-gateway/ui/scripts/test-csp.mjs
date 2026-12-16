@@ -3353,7 +3353,7 @@ async function main() {
 
     await visitReadOnlyTablePage('/ui/feeds', 'feeds page table', 15);
     await exerciseFeedsAction(page, interactionViolations);
-    await visitReadOnlyTablePage('/ui/metrics', 'metrics page table', 13);
+    await visitReadOnlyTablePage('/ui/metrics', 'metrics page table', 16);
     await visitReadOnlyTablePage('/ui/filters', 'filters page table', 15);
     await exerciseFilterEditor(page, interactionViolations);
     await visitReadOnlyTablePage('/ui/recordings', 'recordings page table', 9);

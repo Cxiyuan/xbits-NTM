@@ -269,6 +269,50 @@ describe('FeedsPage', () => {
       within(rowFor('suricata')).getByText('DEGRADED', { selector: '.state-badge' }),
     ).toHaveAttribute('data-severity', 'critical');
   });
+
+  it('renders feed.last_error when failure is absent and 无 when both are absent', async () => {
+    stubApi({
+      '/v1/feeds': jsonResponse(
+        200,
+        feedListFixture([
+          feedStatusFixture({
+            feed_id: 'ndpi',
+            state: 'STOPPED',
+            failure: null,
+            last_error: 'interface offline: link down',
+          }),
+          feedStatusFixture({
+            feed_id: 'suricata',
+            failure: null,
+            last_error: null as unknown as string,
+          }),
+          feedStatusFixture({
+            feed_id: 'zeek',
+            failure: {
+              code: 'FANOUT_CONFLICT',
+              message: 'fanout id conflict',
+              conflicts: [],
+            },
+            last_error: 'should not shadow structured failure',
+          }),
+        ]),
+      ),
+    });
+    renderApp('/feeds');
+
+    await screen.findByText('ndpi');
+    const ndpiRow = rowFor('ndpi');
+    expect(within(ndpiRow).getByText('interface offline: link down')).toBeVisible();
+    expect(within(ndpiRow).queryByText('无')).not.toBeInTheDocument();
+
+    const suricataRow = rowFor('suricata');
+    expect(within(suricataRow).getByText('无')).toBeVisible();
+
+    const zeekRow = rowFor('zeek');
+    expect(zeekRow).toHaveTextContent('FANOUT_CONFLICT');
+    expect(zeekRow).toHaveTextContent('fanout id conflict');
+    expect(zeekRow).not.toHaveTextContent('should not shadow structured failure');
+  });
 });
 
 function writeErrorEnvelope(
