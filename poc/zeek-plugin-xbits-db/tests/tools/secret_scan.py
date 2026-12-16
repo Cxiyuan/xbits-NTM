@@ -1,22 +1,25 @@
 #!/usr/bin/env python3
-"""Offline secret/redaction release gate for xbits-db changes.
+"""Offline test-side secret/hygiene scanner for xbits-db tests tree.
 
-No network access and no third-party dependencies.  Scans the new
-poc/zeek-plugin-xbits-db and scripts/db trees (or explicit --paths) for:
+ADVISORY SCOPE / LIMITATIONS
+----------------------------
+This is a test-side pattern scanner, not the repository release gate and not a
+proof of absence of sensitive data.  It can detect:
+- known credential signatures by regex (private key blocks, cloud/API/GitHub/
+  Slack/Google tokens, JWT-like blobs, credential assignments/URIs, SQL
+  password clauses);
+- explicit TEST-ONLY sentinel tokens (see prefix constants below), allowing
+  them ONLY under narrow fixture paths and flagging them everywhere else;
+- forbidden files: real pcap/pcapng magic or extensions, key/cert containers,
+  markdown/text documentation files, NUL binary content, files > 1 MiB,
+  symlinks, missing/empty scan targets and zero-file scans.
 
-- tracked-like real secret material (private keys, cloud/API tokens, credential
-  assignments, connection URIs with passwords, JWT-like blobs);
-- diagnostic/log/fixture artifacts that accidentally embed raw DB SQL, raw
-  RESP keys/values/scripts, or real engine output;
-- real packet captures (pcap/pcapng magic or extension) and key containers;
-- large binaries and markdown docs (repo-health compatibility);
-- explicit test-only sentinel tokens anywhere outside the single narrow
-  allowlisted fixture directory.
+It does NOT claim to identify arbitrary raw SQL, RESP payloads, result rows or
+real engine output that lacks an explicit sentinel marker or signature; the
+fixture/redaction tests inject explicit test-only sentinels and assert zero
+hits on sanitized outputs.
 
-Only the exact path prefix
-``poc/zeek-plugin-xbits-db/tests/fixtures/sentinels/`` may contain tokens with
-the explicit ``XBITS_TEST_ONLY_SENTINEL_`` prefix.  Real secrets remain
-forbidden even inside that directory.
+No network access and only Python standard library.
 """
 
 from __future__ import annotations
@@ -25,20 +28,21 @@ import argparse
 import json
 import os
 import re
-import sys
 from pathlib import Path
 from typing import Any, Iterable
 
-DEFAULT_PATHS = ("poc/zeek-plugin-xbits-db", "scripts/db")
 SENTINEL_PREFIX = "XBITS_TEST_ONLY_" + "SENTINEL_"
 SENTINEL_ALLOWLIST_PREFIX = "poc/zeek-plugin-xbits-db/tests/fixtures/sentinels/"
-SENTINEL_ALLOWLIST_FRAME_PREFIX = "poc/zeek-plugin-xbits-db/tests/fixtures/protocol_frames/"
-MAX_FILE_BYTES = 1_048_576  # 1 MiB: no large blobs/binaries in fixtures
+DEFAULT_PATHS = ("poc/zeek-plugin-xbits-db/tests",)
+MAX_FILE_BYTES = 1_048_576  # 1 MiB
 SKIP_DIR_NAMES = {"__pycache__", ".git", ".mypy_cache", ".pytest_cache"}
 SKIP_SUFFIXES = {".pyc", ".pyo"}
 
 FORBIDDEN_SUFFIXES = {
     ".md",
+    ".txt",
+    ".rst",
+    ".adoc",
     ".pcap",
     ".pcapng",
     ".cap",
@@ -65,8 +69,6 @@ PCAP_MAGICS = (
     bytes.fromhex("0a0d0d0a"),
 )
 
-# Patterns are assembled from pieces so this scanner source itself contains no
-# literal credential that could trip the scan.
 _PRIVATE_KEY_HEADER = "-----BEGIN " + r"(?:[A-Z0-9 ]+ )?" + "PRIVATE KEY-----"
 _PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("private_key_block", re.compile(_PRIVATE_KEY_HEADER)),
@@ -75,7 +77,10 @@ _PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("github_pat", re.compile(r"\bgithub_pat_[A-Za-z0-9_]{20,}\b")),
     ("slack_token", re.compile(r"\bxox[baprs]-[A-Za-z0-9-]{10,}\b")),
     ("google_api_key", re.compile(r"\bAIza[0-9A-Za-z_-]{30,}\b")),
-    ("jwt_like", re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b")),
+    (
+        "jwt_like",
+        re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b"),
+    ),
     (
         "credential_assignment",
         re.compile(
@@ -94,7 +99,9 @@ _PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("sql_password_clause", re.compile(r"(?i)\bIDENTIFIED\s+BY\s+[\"'][^\"'\r\n]{4,}[\"']")),
     (
         "sqlserver_password_clause",
-        re.compile(r"(?i)\b(?:CREATE|ALTER)\s+LOGIN\b[^\r\n]*\bPASSWORD\s*=\s*[^\s;\"']{6,}"),
+        re.compile(
+            r"(?i)\b(?:CREATE|ALTER)\s+LOGIN\b[^\r\n]*\bPASSWORD\s*=\s*[^\s;\"']{4,}"
+        ),
     ),
 )
 
@@ -121,30 +128,53 @@ def _relative(root: Path, path: Path) -> str:
         return path.as_posix()
 
 
-def _iter_files(root: Path, targets: Iterable[str]) -> list[tuple[str, Path]]:
+def _resolve_target(root: Path, target: str) -> Path:
+    return (root / target).resolve() if not os.path.isabs(target) else Path(target).resolve()
+
+
+def _iter_target_files(root: Path, target: str) -> tuple[list[tuple[str, Path]], list[dict[str, Any]]]:
+    findings: list[dict[str, Any]] = []
     files: list[tuple[str, Path]] = []
-    for target in targets:
-        candidate = (root / target).resolve() if not os.path.isabs(target) else Path(target).resolve()
-        if not candidate.exists():
-            continue
-        if candidate.is_symlink():
-            files.append((_relative(root, candidate), candidate))
-            continue
-        if candidate.is_file():
-            files.append((_relative(root, candidate), candidate))
-            continue
-        for dirpath, dirnames, filenames in os.walk(candidate, followlinks=False):
-            dirnames[:] = sorted(d for d in dirnames if d not in SKIP_DIR_NAMES)
-            for name in sorted(filenames):
-                path = Path(dirpath) / name
-                if path.suffix in SKIP_SUFFIXES:
-                    continue
-                files.append((_relative(root, path), path))
-    # Deduplicate by path.
-    deduped: dict[str, Path] = {}
-    for rel, path in files:
-        deduped.setdefault(rel, path)
-    return sorted(deduped.items())
+    candidate = _resolve_target(root, target)
+    if not candidate.exists():
+        findings.append(
+            {
+                "path": target,
+                "kind": "target_missing",
+                "message": "scan target does not exist; missing/zero-file targets must fail closed",
+            }
+        )
+        return files, findings
+    if candidate.is_file() or candidate.is_symlink():
+        files.append((_relative(root, candidate), candidate))
+        return files, findings
+    if not candidate.is_dir():
+        findings.append(
+            {
+                "path": target,
+                "kind": "target_not_file_or_dir",
+                "message": "scan target is neither a regular file nor a directory",
+            }
+        )
+        return files, findings
+    target_count = 0
+    for dirpath, dirnames, filenames in os.walk(candidate, followlinks=False):
+        dirnames[:] = sorted(d for d in dirnames if d not in SKIP_DIR_NAMES)
+        for name in sorted(filenames):
+            path = Path(dirpath) / name
+            if path.suffix in SKIP_SUFFIXES:
+                continue
+            files.append((_relative(root, path), path))
+            target_count += 1
+    if target_count == 0:
+        findings.append(
+            {
+                "path": target,
+                "kind": "empty_target",
+                "message": "scan target directory contains zero scannable files; must fail closed",
+            }
+        )
+    return files, findings
 
 
 def _line_col(text: str, index: int) -> tuple[int, int]:
@@ -152,6 +182,10 @@ def _line_col(text: str, index: int) -> tuple[int, int]:
     last_newline = text.rfind("\n", 0, index)
     col = index + 1 if last_newline == -1 else index - last_newline
     return line, col
+
+
+def _is_sentinel_allowlisted(rel: str) -> bool:
+    return rel.startswith(SENTINEL_ALLOWLIST_PREFIX) or rel == SENTINEL_ALLOWLIST_PREFIX.rstrip("/")
 
 
 def scan_file(root: Path, rel: str, path: Path) -> list[dict[str, Any]]:
@@ -166,7 +200,7 @@ def scan_file(root: Path, rel: str, path: Path) -> list[dict[str, Any]]:
         findings.append(item)
 
     if path.is_symlink():
-        add("symlink_forbidden", "symlinks are not allowed in scanned DB fixture/script paths")
+        add("symlink_forbidden", "symlinks are not allowed in scanned DB test fixture/tool paths")
         return findings
     try:
         stat = path.stat()
@@ -174,9 +208,14 @@ def scan_file(root: Path, rel: str, path: Path) -> list[dict[str, Any]]:
         add("stat_error", f"cannot stat file: {exc}")
         return findings
     suffix = path.suffix.lower()
+    basename = path.name.lower()
+    if basename.startswith("readme") and suffix not in FORBIDDEN_SUFFIXES:
+        add("documentation_forbidden", "README/readme development documentation is forbidden in repo test tree")
     if suffix in FORBIDDEN_SUFFIXES:
         if suffix == ".md":
-            add("markdown_forbidden", "markdown documentation must stay local; use .txt or PR description")
+            add("markdown_forbidden", "markdown documentation must stay local; repo keeps no readme/dev docs")
+        elif suffix in {".txt", ".rst", ".adoc"}:
+            add("documentation_forbidden", f"documentation file type {suffix!r} is forbidden in repo test tree")
         elif suffix in {".pcap", ".pcapng", ".cap"}:
             add("real_pcap_forbidden", "packet capture files must stay in restricted corpus, never in repo/CI")
         elif suffix in {".pem", ".key", ".p12", ".pfx", ".jks", ".keystore", ".env"}:
@@ -196,41 +235,24 @@ def scan_file(root: Path, rel: str, path: Path) -> list[dict[str, Any]]:
     if any(raw.startswith(magic) for magic in PCAP_MAGICS):
         add("real_pcap_magic_forbidden", "file starts with pcap/pcapng magic; real captures are restricted")
     if b"\x00" in raw:
-        add("binary_nul_byte_forbidden", "binary/NUL bytes are forbidden in DB fixtures/logs/scripts")
-        # Still scan latin1 text for secrets where possible.
+        add("binary_nul_byte_forbidden", "binary/NUL bytes are forbidden in DB fixtures/logs/tools")
     try:
         text = raw.decode("utf-8")
     except UnicodeDecodeError:
-        add("non_utf8_text_forbidden", "scanned fixture/log/script file must be valid UTF-8 text")
+        add("non_utf8_text_forbidden", "scanned fixture/log/tool file must be valid UTF-8 text")
         text = raw.decode("utf-8", errors="ignore")
 
-    allow_sentinels = (
-        rel.startswith(SENTINEL_ALLOWLIST_PREFIX)
-        or rel == SENTINEL_ALLOWLIST_PREFIX.rstrip("/")
-        or (
-            rel.startswith(SENTINEL_ALLOWLIST_FRAME_PREFIX)
-            and rel.endswith(".json")
-            and "/" not in rel[len(SENTINEL_ALLOWLIST_FRAME_PREFIX):]
-        )
-    )
-
-    # Any test-only sentinel token outside the exact allowlist directory is a finding.
+    allow_sentinels = _is_sentinel_allowlisted(rel)
     for match in _SENTINEL_RE.finditer(text):
         if not allow_sentinels:
             line, col = _line_col(text, match.start())
             add(
                 "test_sentinel_outside_allowlist",
-                "test-only sentinel token appears outside the narrow sentinel fixture directory",
+                "test-only sentinel token appears outside the exact fixtures/sentinels/ path",
                 line=line,
                 col=col,
             )
-
-    # Remove allowlisted sentinel values before generic credential regex matching
-    # so test-only sentinel fixtures do not trip generic assignment rules.
-    scan_text = text
-    if allow_sentinels:
-        scan_text = _SENTINEL_RE.sub("***", text)
-
+    scan_text = _SENTINEL_RE.sub("***", text) if allow_sentinels else text
     for kind, pattern in _PATTERNS:
         for match in pattern.finditer(scan_text):
             if kind == "credential_assignment":
@@ -239,7 +261,6 @@ def scan_file(root: Path, rel: str, path: Path) -> list[dict[str, Any]]:
                     continue
             line, col = _line_col(scan_text, match.start())
             fragment = match.group(0)
-            # Never echo a full suspected secret into the report.
             preview = fragment if len(fragment) <= 32 else fragment[:29] + "..."
             add(f"secret_pattern:{kind}", f"suspected secret material: {preview!r}", line=line, col=col)
     return findings
@@ -247,47 +268,79 @@ def scan_file(root: Path, rel: str, path: Path) -> list[dict[str, Any]]:
 
 def scan_paths(root: Path, targets: Iterable[str]) -> dict[str, Any]:
     root = root.resolve()
-    files = _iter_files(root, targets)
+    targets_list = list(targets)
     findings: list[dict[str, Any]] = []
-    for rel, path in files:
+    deduped: dict[str, Path] = {}
+    if not root.exists():
+        findings.append(
+            {
+                "path": str(root),
+                "kind": "root_missing",
+                "message": "scan root does not exist; must fail closed",
+            }
+        )
+    else:
+        for target in targets_list:
+            files, target_findings = _iter_target_files(root, target)
+            findings.extend(target_findings)
+            for rel, path in files:
+                deduped.setdefault(rel, path)
+    if not deduped:
+        findings.append(
+            {
+                "path": str(root),
+                "kind": "no_files_scanned",
+                "message": "zero files scanned; missing/empty scans must fail closed",
+            }
+        )
+    for rel, path in sorted(deduped.items()):
         findings.extend(scan_file(root, rel, path))
     return {
-        "schema": "xbits.db-secret-scan-report/v1",
+        "schema": "xbits.db-tests-secret-scan-report/v1",
+        "tool_kind": "advisory_test_side_pattern_scanner",
         "status": "pass" if not findings else "fail",
         "root": str(root),
-        "targets": list(targets),
+        "targets": targets_list,
         "allowlist_path_prefix": SENTINEL_ALLOWLIST_PREFIX,
-        "allowlist_frame_json_prefix": SENTINEL_ALLOWLIST_FRAME_PREFIX,
         "allowlist_sentinel_prefix": SENTINEL_PREFIX,
-        "scanned_files": len(files),
-        "scanned_paths": [rel for rel, _ in files],
+        "scanned_files": len(deduped),
+        "scanned_paths": sorted(deduped),
+        "limitations": (
+            "Pattern/sentinel scanner only; does not prove absence of arbitrary raw SQL/RESP "
+            "or real engine output lacking sentinel markers/signatures. Not a release gate."
+        ),
         "findings": findings,
     }
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Offline xbits-db secret/redaction fixture scan gate")
+    parser = argparse.ArgumentParser(
+        description=(
+            "Offline test-side advisory scanner (pattern-based + explicit test-sentinel prefix; "
+            "not a release gate; does not detect arbitrary raw SQL/RESP without sentinel markers)"
+        )
+    )
     parser.add_argument(
         "--root",
-        default=str(Path(__file__).resolve().parents[2]),
-        help="repository root (default: repo root containing scripts/db)",
+        default=str(Path(__file__).resolve().parents[4]),
+        help="repository root (default: repo root containing the plugin tests tree)",
     )
     parser.add_argument(
         "--paths",
         nargs="+",
         default=list(DEFAULT_PATHS),
-        help="relative or absolute paths to scan",
+        help="relative or absolute paths to scan; missing/empty targets fail closed",
     )
     parser.add_argument("--json", action="store_true", help="emit machine-readable JSON report")
-    parser.add_argument("--quiet", action="store_true", help="only print failures/report summary")
     args = parser.parse_args(argv)
     report = scan_paths(Path(args.root), args.paths)
     if args.json:
         print(json.dumps(report, indent=2, ensure_ascii=False, sort_keys=True))
     else:
         print(
-            f"secret-scan: {report['status']} "
-            f"({report['scanned_files']} files scanned, {len(report['findings'])} findings)"
+            f"advisory-secret-scan: {report['status']} "
+            f"({report['scanned_files']} files scanned, {len(report['findings'])} findings; "
+            "pattern/sentinel scope only, not a release gate)"
         )
         for finding in report["findings"]:
             location = finding["path"]

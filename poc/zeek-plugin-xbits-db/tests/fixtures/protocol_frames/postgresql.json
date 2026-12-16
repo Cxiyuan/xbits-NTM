@@ -32,7 +32,7 @@
         {
           "direction": "c2s",
           "capture_ts_ns": 1770000000002000000,
-          "bytes_hex": "700000002958424954535f544553545f4f4e4c595f53454e54494e454c5f50475f50415353574f524400"
+          "bytes_hex": "7000000024464958545552455f504c414345484f4c4445525f50475f50415353574f524400"
         },
         {
           "direction": "s2c",
@@ -62,7 +62,7 @@
         {
           "direction": "c2s",
           "capture_ts_ns": 1770000000007000000,
-          "bytes_hex": "510000005b53454c454354202a2046524f4d207573657273205748455245206e616d65203d202758424954535f544553545f4f4e4c595f53454e54494e454c5f50475f53514c5f4c49544552414c2720414e44206964203d20343200"
+          "bytes_hex": "510000005653454c454354202a2046524f4d207573657273205748455245206e616d65203d2027464958545552455f504c414345484f4c4445525f50475f53514c5f4c49544552414c2720414e44206964203d20343200"
         },
         {
           "direction": "s2c",
@@ -151,7 +151,7 @@
             "ready_for_query"
           ],
           "forbidden_tokens": [
-            "XBITS_TEST_ONLY_SENTINEL_PG_PASSWORD"
+            "FIXTURE_PLACEHOLDER_PG_PASSWORD"
           ]
         },
         {
@@ -204,8 +204,8 @@
           ],
           "statement_index": 1,
           "forbidden_tokens": [
-            "XBITS_TEST_ONLY_SENTINEL_PG_SQL_LITERAL",
-            "SELECT * FROM users WHERE name = 'XBITS_TEST_ONLY_SENTINEL_PG_SQL_LITERAL' AND id = 42"
+            "FIXTURE_PLACEHOLDER_PG_SQL_LITERAL",
+            "SELECT * FROM users WHERE name = 'FIXTURE_PLACEHOLDER_PG_SQL_LITERAL' AND id = 42"
           ]
         }
       ],
@@ -241,7 +241,7 @@
         {
           "direction": "c2s",
           "capture_ts_ns": 1770000000000003000,
-          "bytes_hex": "500000006c73746d74310053454c4543542069642046524f4d206163636f756e747320574845524520746f6b656e203d202758424954535f544553545f4f4e4c595f53454e54494e454c5f50475f53514c5f4c49544552414c2720414e44206964203d20243100000100000017"
+          "bytes_hex": "500000006773746d74310053454c4543542069642046524f4d206163636f756e747320574845524520746f6b656e203d2027464958545552455f504c414345484f4c4445525f50475f53514c5f4c49544552414c2720414e44206964203d20243100000100000017"
         },
         {
           "direction": "c2s",
@@ -355,7 +355,7 @@
           ],
           "statement_index": 1,
           "forbidden_tokens": [
-            "XBITS_TEST_ONLY_SENTINEL_PG_SQL_LITERAL",
+            "FIXTURE_PLACEHOLDER_PG_SQL_LITERAL",
             "12345"
           ]
         }
@@ -401,7 +401,7 @@
         {
           "direction": "c2s",
           "capture_ts_ns": 1770000000000005000,
-          "bytes_hex": "640000002b58424954535f544553545f4f4e4c595f53454e54494e454c5f50475f434f50595f524f5709310a"
+          "bytes_hex": "6400000026464958545552455f504c414345484f4c4445525f50475f434f50595f524f5709310a"
         },
         {
           "direction": "c2s",
@@ -465,7 +465,7 @@
             },
             "postgresql.copy_bytes": {
               "state": "present",
-              "value": 48,
+              "value": 43,
               "reason_code": null
             },
             "postgresql.row_count": {
@@ -481,7 +481,7 @@
           ],
           "statement_index": 1,
           "forbidden_tokens": [
-            "XBITS_TEST_ONLY_SENTINEL_PG_COPY_ROW",
+            "FIXTURE_PLACEHOLDER_PG_COPY_ROW",
             "second\t2"
           ]
         }
@@ -516,12 +516,12 @@
         {
           "direction": "c2s",
           "capture_ts_ns": 1770000000000003000,
-          "bytes_hex": "510000004f53454c454354202a2046524f4d207573657273205748455245206e616d65203d202758424954535f544553545f4f4e4c595f53454e54494e454c5f50475f53514c5f4c49544552414c2700"
+          "bytes_hex": "510000004a53454c454354202a2046524f4d207573657273205748455245206e616d65203d2027464958545552455f504c414345484f4c4445525f50475f53514c5f4c49544552414c2700"
         },
         {
           "direction": "s2c",
           "capture_ts_ns": 1770000000000004000,
-          "bytes_hex": "450000007f534552524f5200564552524f5200433432503031004d72656c6174696f6e202258424954535f544553545f4f4e4c595f53454e54494e454c5f50475f5441424c452220646f6573206e6f742065786973742058424954535f544553545f4f4e4c595f53454e54494e454c5f50475f53514c5f4c49544552414c0000"
+          "bytes_hex": "4500000075534552524f5200564552524f5200433432503031004d72656c6174696f6e2022464958545552455f504c414345484f4c4445525f50475f5441424c452220646f6573206e6f7420657869737420464958545552455f504c414345484f4c4445525f50475f53514c5f4c49544552414c0000"
         },
         {
           "direction": "s2c",
@@ -560,7 +560,7 @@
             },
             "postgresql.error_message_sha256": {
               "state": "present",
-              "value": "706fb040231e49de3812ecf9bc33b9051f17df3da3cc31058727081674899930",
+              "value": "1474ed912bf5afe7f52c40ee7cc15b939220e81b3d3c034f05507e223fb133b5",
               "reason_code": null
             },
             "postgresql.connection_outcome": {
@@ -575,8 +575,8 @@
           ],
           "statement_index": 1,
           "forbidden_tokens": [
-            "relation \"XBITS_TEST_ONLY_SENTINEL_PG_TABLE\" does not exist XBITS_TEST_ONLY_SENTINEL_PG_SQL_LITERAL",
-            "XBITS_TEST_ONLY_SENTINEL_PG_TABLE"
+            "relation \"FIXTURE_PLACEHOLDER_PG_TABLE\" does not exist FIXTURE_PLACEHOLDER_PG_SQL_LITERAL",
+            "FIXTURE_PLACEHOLDER_PG_TABLE"
           ]
         }
       ],
@@ -898,7 +898,7 @@
         {
           "direction": "c2s",
           "capture_ts_ns": 1770000000000003000,
-          "bytes_hex": "510000005b53454c45"
+          "bytes_hex": "510000005653454c45"
         }
       ],
       "expected_observations": [

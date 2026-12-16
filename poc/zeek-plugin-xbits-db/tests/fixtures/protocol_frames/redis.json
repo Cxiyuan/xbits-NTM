@@ -21,12 +21,12 @@
         {
           "direction": "c2s",
           "capture_ts_ns": 1770000000000000000,
-          "bytes_hex": "2a320d0a24330d0a4745540d0a2433370d0a58424954535f544553545f4f4e4c595f53454e54494e454c5f52454449535f4b45595fff000d0a2a330d0a24330d0a5345540d0a2433370d0a58424954535f544553545f4f4e4c595f53454e54494e454c5f52454449535f4b45595fff000d0a2433360d0a58424954535f544553545f4f4e4c595f53454e54494e454c5f52454449535f56414c55450d0a"
+          "bytes_hex": "2a320d0a24330d0a4745540d0a2433320d0a464958545552455f504c414345484f4c4445525f52454449535f4b45595fff000d0a2a330d0a24330d0a5345540d0a2433320d0a464958545552455f504c414345484f4c4445525f52454449535f4b45595fff000d0a2433310d0a464958545552455f504c414345484f4c4445525f52454449535f56414c55450d0a"
         },
         {
           "direction": "s2c",
           "capture_ts_ns": 1770000000000001000,
-          "bytes_hex": "2433360d0a58424954535f544553545f4f4e4c595f53454e54494e454c5f52454449535f56414c55450d0a2b4f4b0d0a"
+          "bytes_hex": "2433310d0a464958545552455f504c414345484f4c4445525f52454449535f56414c55450d0a2b4f4b0d0a"
         }
       ],
       "expected_observations": [
@@ -50,12 +50,12 @@
             },
             "redis.key_bytes": {
               "state": "present",
-              "value": 37,
+              "value": 32,
               "reason_code": null
             },
             "redis.key_sha256": {
               "state": "present",
-              "value": "191b8cc68c2e2f2e25342d7d4f9108d420b3e6d563ceb8da830a48695afc04a6",
+              "value": "9f09e8a776ec7bab44b0176d36f743843e6c382d9edd76877b9d7a7a53d68de0",
               "reason_code": null
             },
             "redis.key_redacted": {
@@ -65,7 +65,7 @@
             },
             "redis.payload_bytes": {
               "state": "present",
-              "value": 37,
+              "value": 32,
               "reason_code": null
             },
             "redis.reply_type": {
@@ -75,7 +75,7 @@
             },
             "redis.reply_payload_bytes": {
               "state": "present",
-              "value": 36,
+              "value": 31,
               "reason_code": null
             },
             "redis.auth_mechanism": {
@@ -110,9 +110,9 @@
           ],
           "pipeline_index": 1,
           "forbidden_tokens": [
-            "XBITS_TEST_ONLY_SENTINEL_REDIS_KEY_ÿ\u0000",
+            "FIXTURE_PLACEHOLDER_REDIS_KEY_ÿ\u0000",
             "SENTINEL_REDIS_KEY",
-            "XBITS_TEST_ONLY_SENTINEL_REDIS_VALUE"
+            "FIXTURE_PLACEHOLDER_REDIS_VALUE"
           ]
         },
         {
@@ -135,17 +135,17 @@
             },
             "redis.key_bytes": {
               "state": "present",
-              "value": 37,
+              "value": 32,
               "reason_code": null
             },
             "redis.key_sha256": {
               "state": "present",
-              "value": "191b8cc68c2e2f2e25342d7d4f9108d420b3e6d563ceb8da830a48695afc04a6",
+              "value": "9f09e8a776ec7bab44b0176d36f743843e6c382d9edd76877b9d7a7a53d68de0",
               "reason_code": null
             },
             "redis.payload_bytes": {
               "state": "present",
-              "value": 73,
+              "value": 63,
               "reason_code": null
             },
             "redis.reply_type": {
@@ -170,9 +170,9 @@
           ],
           "pipeline_index": 2,
           "forbidden_tokens": [
-            "XBITS_TEST_ONLY_SENTINEL_REDIS_KEY_ÿ\u0000",
+            "FIXTURE_PLACEHOLDER_REDIS_KEY_ÿ\u0000",
             "SENTINEL_REDIS_KEY",
-            "XBITS_TEST_ONLY_SENTINEL_REDIS_VALUE"
+            "FIXTURE_PLACEHOLDER_REDIS_VALUE"
           ]
         }
       ],
@@ -195,7 +195,7 @@
         {
           "direction": "c2s",
           "capture_ts_ns": 1770000000000000000,
-          "bytes_hex": "2a350d0a24350d0a48454c4c4f0d0a24310d0a330d0a24340d0a415554480d0a24370d0a64656661756c740d0a2433390d0a58424954535f544553545f4f4e4c595f53454e54494e454c5f52454449535f50415353574f52440d0a"
+          "bytes_hex": "2a350d0a24350d0a48454c4c4f0d0a24310d0a330d0a24340d0a415554480d0a24370d0a64656661756c740d0a2433340d0a464958545552455f504c414345484f4c4445525f52454449535f50415353574f52440d0a"
         },
         {
           "direction": "s2c",
@@ -239,7 +239,7 @@
             },
             "redis.payload_bytes": {
               "state": "present",
-              "value": 51,
+              "value": 46,
               "reason_code": null
             },
             "redis.reply_type": {
@@ -264,7 +264,7 @@
           ],
           "pipeline_index": 1,
           "forbidden_tokens": [
-            "XBITS_TEST_ONLY_SENTINEL_REDIS_PASSWORD"
+            "FIXTURE_PLACEHOLDER_REDIS_PASSWORD"
           ]
         }
       ],
@@ -283,12 +283,12 @@
         {
           "direction": "c2s",
           "capture_ts_ns": 1770000000000000000,
-          "bytes_hex": "2a320d0a24340d0a415554480d0a2433390d0a58424954535f544553545f4f4e4c595f53454e54494e454c5f52454449535f50415353574f52440d0a"
+          "bytes_hex": "2a320d0a24340d0a415554480d0a2433340d0a464958545552455f504c414345484f4c4445525f52454449535f50415353574f52440d0a"
         },
         {
           "direction": "s2c",
           "capture_ts_ns": 1770000000000001000,
-          "bytes_hex": "2d45525220696e76616c69642070617373776f72642058424954535f544553545f4f4e4c595f53454e54494e454c5f52454449535f50415353574f52440d0a"
+          "bytes_hex": "2d45525220696e76616c69642070617373776f726420464958545552455f504c414345484f4c4445525f52454449535f50415353574f52440d0a"
         }
       ],
       "expected_observations": [
@@ -327,7 +327,7 @@
             },
             "redis.error_message_sha256": {
               "state": "present",
-              "value": "17aa9d7a00f162046107329b81f949bc070ffb746116c137d5b61e8f966bcb05",
+              "value": "9be782764a12f532872372417794f1ba6a881f2a46224ba1fde67e8b287f8487",
               "reason_code": null
             },
             "redis.connection_outcome": {
@@ -341,8 +341,8 @@
           ],
           "pipeline_index": 1,
           "forbidden_tokens": [
-            "XBITS_TEST_ONLY_SENTINEL_REDIS_PASSWORD",
-            "ERR invalid password XBITS_TEST_ONLY_SENTINEL_REDIS_PASSWORD"
+            "FIXTURE_PLACEHOLDER_REDIS_PASSWORD",
+            "ERR invalid password FIXTURE_PLACEHOLDER_REDIS_PASSWORD"
           ]
         }
       ],
@@ -1062,7 +1062,7 @@
         {
           "direction": "c2s",
           "capture_ts_ns": 1770000000000000000,
-          "bytes_hex": "2a350d0a24340d0a4556414c0d0a2437330d0a72657475726e2072656469732e63616c6c2827534554272c204b4559535b315d2c202758424954535f544553545f4f4e4c595f53454e54494e454c5f52454449535f56414c554527290d0a24310d0a310d0a2433370d0a58424954535f544553545f4f4e4c595f53454e54494e454c5f52454449535f4b45595fff000d0a2433360d0a58424954535f544553545f4f4e4c595f53454e54494e454c5f52454449535f56414c55450d0a"
+          "bytes_hex": "2a350d0a24340d0a4556414c0d0a2436380d0a72657475726e2072656469732e63616c6c2827534554272c204b4559535b315d2c2027464958545552455f504c414345484f4c4445525f52454449535f56414c554527290d0a24310d0a310d0a2433320d0a464958545552455f504c414345484f4c4445525f52454449535f4b45595fff000d0a2433310d0a464958545552455f504c414345484f4c4445525f52454449535f56414c55450d0a"
         },
         {
           "direction": "s2c",
@@ -1091,22 +1091,22 @@
             },
             "redis.key_bytes": {
               "state": "present",
-              "value": 37,
+              "value": 32,
               "reason_code": null
             },
             "redis.key_sha256": {
               "state": "present",
-              "value": "191b8cc68c2e2f2e25342d7d4f9108d420b3e6d563ceb8da830a48695afc04a6",
+              "value": "9f09e8a776ec7bab44b0176d36f743843e6c382d9edd76877b9d7a7a53d68de0",
               "reason_code": null
             },
             "redis.eval_script_sha256": {
               "state": "present",
-              "value": "8296b5b7a1448eaa9584e647e0a5ac0593af34ed263b5aecaa3b5984d936c3aa",
+              "value": "f0daa9817d5c7b9bb78effcb019e392b549477d470202696f3564f82cbdcda56",
               "reason_code": null
             },
             "redis.payload_bytes": {
               "state": "present",
-              "value": 147,
+              "value": 132,
               "reason_code": null
             },
             "redis.reply_type": {
@@ -1130,8 +1130,8 @@
           ],
           "pipeline_index": 1,
           "forbidden_tokens": [
-            "return redis.call('SET', KEYS[1], 'XBITS_TEST_ONLY_SENTINEL_REDIS_VALUE')",
-            "XBITS_TEST_ONLY_SENTINEL_REDIS_VALUE",
+            "return redis.call('SET', KEYS[1], 'FIXTURE_PLACEHOLDER_REDIS_VALUE')",
+            "FIXTURE_PLACEHOLDER_REDIS_VALUE",
             "SENTINEL_REDIS_KEY"
           ]
         }

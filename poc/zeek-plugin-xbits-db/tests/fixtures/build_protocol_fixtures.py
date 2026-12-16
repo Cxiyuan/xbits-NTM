@@ -41,7 +41,7 @@ NOTICE = (
 )
 SCHEMA = "xbits.db-protocol-frame-fixtures/v1"
 TS0 = 1_770_000_000_000_000_000
-SPFX = "XBITS_TEST_ONLY_" + "SENTINEL_"
+SPFX = "FIXTURE_PLACEHOLDER_"
 
 
 def sha256_utf16le(text: str) -> str:
@@ -3174,8 +3174,8 @@ def build_oracle() -> dict[str, Any]:
                 obs(
                     "session",
                     {
-                        "oracle.command_code": present(1),
-                        "oracle.service_name": present("ORCLPDB1"),
+                        "oracle.command_code": missing("not_observed", "R_ENCRYPTED_CONTENT"),
+                        "oracle.service_name": missing("not_observed", "R_ENCRYPTED_CONTENT"),
                         "oracle.native_encryption": present(True),
                         "oracle.tls_negotiated": present(False),
                         "oracle.connection_outcome": present("encrypted"),

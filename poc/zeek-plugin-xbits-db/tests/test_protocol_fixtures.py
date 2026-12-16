@@ -10,7 +10,15 @@ TESTS_DIR = Path(__file__).resolve().parent
 if str(TESTS_DIR) not in sys.path:
     sys.path.insert(0, str(TESTS_DIR))
 
-from lib.artifacts import field_index, load_overlay  # noqa: E402
+from lib.artifacts import (  # noqa: E402
+    REPO_ROOT,
+    V0_3_3_JSON_SHA256,
+    field_index,
+    load_overlay,
+)
+from lib import normalization as norm  # noqa: E402
+import db_contract_check  # noqa: E402
+import validate_coverage  # noqa: E402
 
 FIXTURE_DIR = TESTS_DIR / "fixtures" / "protocol_frames"
 PROTOCOLS = ("postgresql", "mysql", "redis", "mssql", "oracle")
@@ -290,6 +298,7 @@ class ProtocolFixtureTests(unittest.TestCase):
                 self.assertGreaterEqual(len(doc["scenarios"]), 8)
                 raw = json.dumps(doc)
                 self.assertNotIn("db.encrypted", raw)
+                self.assertNotIn("XBITS_TEST_ONLY_" + "SENTINEL_", raw)
 
     def test_required_scenario_tag_coverage(self) -> None:
         for protocol, doc in self.documents.items():
@@ -321,11 +330,10 @@ class ProtocolFixtureTests(unittest.TestCase):
             for scenario in doc["scenarios"]:
                 context = scenario.get("context", {})
                 analyzer_unavailable = context.get("analyzer_available") is False
-                pending = set(scenario.get("additive_fields_pending_pr1", []))
                 for observation, name, cell in _iter_cells(scenario):
                     with self.subTest(protocol=protocol, case=scenario["case_id"], field=name):
                         self.assertTrue(
-                            name.startswith(protocol + ".") or name in pending,
+                            name.startswith(protocol + "."),
                             f"unexpected field prefix {name}",
                         )
                         state = cell["state"]
@@ -446,24 +454,36 @@ class ProtocolFixtureTests(unittest.TestCase):
                         with self.subTest(protocol=protocol, case=scenario["case_id"], token=token[:24]):
                             self.assertNotIn(token, serialized)
 
-    def test_expected_fields_are_registered_in_machine_overlay(self) -> None:
+    def _overlay_or_assert_strict_checker_fails_closed(self):
         overlay_path, overlay = load_overlay()
         if overlay is None:
-            self.skipTest("PR-1 formal overlay and local advisory overlay v0.3 JSON are absent")
+            report = db_contract_check.run_check(REPO_ROOT)
+            self.assertEqual("fail", report["status"])
+            self.assertIn("pr1_artifact_missing", {f["kind"] for f in report["findings"]})
+            return None, None
+        if overlay_path.name == "db-five-protocol-fields-overlay-v0.3.3.json":
+            import hashlib
+            self.assertEqual(
+                V0_3_3_JSON_SHA256,
+                hashlib.sha256(overlay_path.read_bytes()).hexdigest(),
+            )
+        return overlay_path, overlay
+
+    def test_expected_fields_are_registered_in_machine_overlay(self) -> None:
+        overlay_path, overlay = self._overlay_or_assert_strict_checker_fails_closed()
+        if overlay is None:
+            return
         index = field_index(overlay)
         for protocol, doc in self.documents.items():
             for scenario in doc["scenarios"]:
-                pending = set(scenario.get("additive_fields_pending_pr1", []))
                 for _, name, _ in _iter_cells(scenario):
                     with self.subTest(protocol=protocol, case=scenario["case_id"], field=name):
-                        if name in pending:
-                            continue
                         self.assertIn(name, index, f"{name} not in machine overlay {overlay_path}")
 
     def test_enum_values_are_in_machine_overlay_when_enum_is_frozen(self) -> None:
-        overlay_path, overlay = load_overlay()
+        overlay_path, overlay = self._overlay_or_assert_strict_checker_fails_closed()
         if overlay is None:
-            self.skipTest("PR-1 formal overlay and local advisory overlay v0.3 JSON are absent")
+            return
         index = field_index(overlay)
         for protocol, doc in self.documents.items():
             for scenario in doc["scenarios"]:
@@ -477,6 +497,42 @@ class ProtocolFixtureTests(unittest.TestCase):
                     if isinstance(enum_values, list) and enum_values:
                         with self.subTest(protocol=protocol, case=scenario["case_id"], field=name):
                             self.assertIn(cell["value"], enum_values, f"present enum value not frozen in {overlay_path}")
+
+    def test_observations_pass_machine_catalog_validation_and_encryption_whitelist(self) -> None:
+        overlay_path, overlay = load_overlay()
+        if overlay is None:
+            # Without PR-1/advisory overlay, still validate the hard v0.3.3
+            # encrypted whitelist boundary locally.
+            self._assert_encrypted_whitelist_only()
+            report = db_contract_check.run_check(REPO_ROOT)
+            self.assertEqual("fail", report["status"])
+            return
+        index = field_index(overlay)
+        for protocol, doc in self.documents.items():
+            for scenario in doc["scenarios"]:
+                for idx, observation in enumerate(scenario["expected_observations"]):
+                    record = {"protocol": protocol, "fields": observation["fields"]}
+                    findings = validate_coverage.validate_observation_record(record, index)
+                    with self.subTest(protocol=protocol, case=scenario["case_id"], obs=idx):
+                        self.assertEqual([], findings)
+                        self.assertNotIn(
+                            "encrypted_inner_field_present",
+                            {f["kind"] for f in findings},
+                        )
+
+    def _assert_encrypted_whitelist_only(self) -> None:
+        whitelist = validate_coverage.REQUIRED_PRE_ENCRYPTION_FIELDS
+        for protocol, doc in self.documents.items():
+            for scenario in doc["scenarios"]:
+                for observation in scenario["expected_observations"]:
+                    fields = observation["fields"]
+                    outcome = fields.get(f"{protocol}.connection_outcome", {})
+                    if outcome.get("state") == "present" and outcome.get("value") == "encrypted":
+                        allowed = set(whitelist[protocol]) | {"connection_outcome"}
+                        for name, cell in fields.items():
+                            if cell.get("state") == "present":
+                                local = name.split(".", 1)[1]
+                                self.assertIn(local, allowed, f"{scenario['case_id']} encrypted present {name}")
 
 
 if __name__ == "__main__":

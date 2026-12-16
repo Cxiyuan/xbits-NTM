@@ -38,7 +38,7 @@ PREFIX = "XBITS_TEST_ONLY_" + "SENTINEL_"
 NOTICE = (
     "TEST-ONLY redaction sentinel matrix. All sensitive values use the "
     "XBITS_TEST_ONLY_SENTINEL_ prefix and exist only for zero-hit negative tests. "
-    "This path is narrowly allowlisted by scripts/db/secret_scan.py; no real "
+    "This path is narrowly allowlisted by poc/zeek-plugin-xbits-db/tests/tools/secret_scan.py; no real "
     "credential, real pcap, or engine output belongs here."
 )
 SCHEMA = "xbits.db-redaction-sentinel-matrix/v1"
@@ -562,8 +562,8 @@ def main() -> int:
             },
             [or_pw, or_sql_lit, or_sql, PREFIX + "ORACLE_NATIVE_CIPHERTEXT_12ab"],
             {
-                "oracle.command_code": present(1),
-                "oracle.service_name": present("ORCLPDB1"),
+                "oracle.command_code": missing("not_observed", "R_ENCRYPTED_CONTENT"),
+                "oracle.service_name": missing("not_observed", "R_ENCRYPTED_CONTENT"),
                 "oracle.native_encryption": present(True),
                 "oracle.tls_negotiated": present(False),
                 "oracle.connection_outcome": present("encrypted"),

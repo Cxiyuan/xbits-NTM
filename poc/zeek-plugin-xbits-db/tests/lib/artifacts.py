@@ -1,4 +1,9 @@
-"""Helpers to locate PR-1 artifacts or the advisory overlay v0.3 locally."""
+"""Helpers to locate PR-1 formal artifacts or the frozen v0.3.3 advisory overlay.
+
+No fallback to older v0.3/v0.3.2 (127/90/37 or superseded 130/90/40 copies).
+The local advisory v0.3.3 file is used only when present in the controller
+workspace; repo PR-1 formal artifacts take precedence and are never copied.
+"""
 
 from __future__ import annotations
 
@@ -9,11 +14,10 @@ from pathlib import Path
 from typing import Any
 
 TESTS_DIR = Path(__file__).resolve().parents[1]
-PLUGIN_TESTS_ROOT = TESTS_DIR
+TOOLS_DIR = TESTS_DIR / "tools"
 REPO_ROOT = Path(__file__).resolve().parents[4]
-SCRIPTS_DB = REPO_ROOT / "scripts" / "db"
-if str(SCRIPTS_DB) not in sys.path:
-    sys.path.insert(0, str(SCRIPTS_DB))
+if str(TOOLS_DIR) not in sys.path:
+    sys.path.insert(0, str(TOOLS_DIR))
 
 import validate_coverage  # noqa: E402
 
@@ -23,8 +27,11 @@ OVERLAY_CANDIDATES = (
 )
 LOCAL_ADVISORY_CANDIDATES = (
     Path("/root/xbits-notes/s1-phase2/db-five-protocol-fields-overlay-v0.3.3.json"),
-    Path("/root/xbits-notes/s1-phase2/db-five-protocol-fields-overlay-v0.3.2.json"),
-    Path("/root/xbits-notes/s1-phase2/db-five-protocol-fields-overlay-v0.3.json"),
+)
+V0_3_3_JSON_SHA256 = "af77a1c09c781d22029e8805d9c6904656d99191b82b06ecce994060ce917d9b"
+V0_3_3_MD_SHA256 = "49281371655ecac6457bbbb54a247a6e7de1d4715636ad8abc0cb53b9250dc8e"
+V0_3_3_MD_PATH = Path(
+    "/root/xbits-notes/s1-phase2/db-five-protocol-fields-overlay-v0.3.3.md"
 )
 
 
