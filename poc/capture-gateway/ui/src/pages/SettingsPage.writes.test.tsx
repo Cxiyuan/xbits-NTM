@@ -525,6 +525,119 @@ describe('SettingsPage writes: platform drawer and connectivity', () => {
       );
     },
   );
+
+  it('shows a FAILED platform_connector_unavailable operation and UNKNOWN health honestly after 202', async () => {
+    const connectorError = {
+      code: 'platform_connector_unavailable',
+      message: 'platform Kafka connector is not available',
+      retryable: true,
+      occurred_at: '2026-12-14T10:00:02Z',
+    };
+    const initial = settingsSnapshotFixture();
+    const failed = settingsSnapshotFixture({
+      summary: {
+        ...initial.summary,
+        apply_state: 'FAILED',
+        pending_sections: [],
+        failed_sections: ['platform'],
+      },
+      platform: {
+        ...initial.platform,
+        desired_revision: 3,
+        applied_revision: 2,
+        desired: { kafka_brokers: ['10.0.0.1:9092'] },
+        applied: { kafka_brokers: ['kafka-1.example:9092'] },
+        apply_state: 'FAILED',
+        field_states: [
+          {
+            field: 'kafka_brokers',
+            apply_mode: 'HOT',
+            apply_state: 'FAILED',
+            last_error: connectorError,
+          },
+        ],
+        last_error: connectorError,
+        health: {
+          state: 'UNKNOWN',
+          checked_at: null,
+          latency_ms: null,
+          last_error: null,
+        },
+      },
+    });
+    let settingsGets = 0;
+    stubApi({
+      '/v1/settings': () => {
+        settingsGets += 1;
+        return jsonResponse(200, settingsGets === 1 ? initial : failed);
+      },
+      'PUT /v1/settings/platform': jsonResponse(
+        202,
+        settingsOperationFixture({
+          operation_id: 'op-platform-connector',
+          category: 'platform',
+          state: 'FAILED',
+          requires_restart: false,
+          desired_revision: 3,
+          changed_fields: ['kafka_brokers'],
+          last_error: connectorError,
+        }),
+      ),
+    });
+    renderApp('/settings');
+    await openSettingsDrawer('platform');
+    changeInput('setting-kafka_brokers-0', '10.0.0.1');
+    fireEvent.click(screen.getByTestId('settings-apply'));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('settings-operation')).toHaveAttribute(
+        'data-state',
+        'FAILED',
+      );
+    });
+    expect(screen.queryByTestId('settings-drawer-content')).not.toBeInTheDocument();
+    expect(screen.getByTestId('settings-operation-state')).toHaveTextContent('FAILED');
+    expect(screen.getByTestId('settings-operation-last-error')).toHaveTextContent(
+      'platform_connector_unavailable: platform Kafka connector is not available',
+    );
+    expect(screen.getByTestId('settings-operation-changed-fields')).toHaveTextContent(
+      'kafka_brokers',
+    );
+    expect(screen.getByTestId('settings-operation-requires-restart')).toHaveTextContent(
+      '否',
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId('platform-apply-state')).toHaveTextContent('FAILED');
+    });
+    expect(screen.getByTestId('platform-last-error')).toHaveTextContent(
+      'platform_connector_unavailable: platform Kafka connector is not available',
+    );
+    expect(screen.getByTestId('platform-desired-brokers')).toHaveTextContent(
+      '10.0.0.1:9092',
+    );
+    expect(screen.getByTestId('platform-applied-brokers')).toHaveTextContent(
+      'kafka-1.example:9092',
+    );
+    expect(screen.getByTestId('platform-pending-desired')).toHaveTextContent(
+      '10.0.0.1:9092',
+    );
+    expect(screen.getByTestId('field-state-platform-kafka_brokers')).toHaveAttribute(
+      'data-apply-state',
+      'FAILED',
+    );
+    expect(screen.getByTestId('field-state-platform-kafka_brokers')).toHaveTextContent(
+      'platform_connector_unavailable',
+    );
+    const healthBadge = screen
+      .getByTestId('platform-health-state')
+      .querySelector('.state-badge');
+    expect(healthBadge).toHaveAttribute('data-state', 'UNKNOWN');
+    expect(healthBadge).toHaveAttribute('data-severity', 'critical');
+    expect(healthBadge).not.toHaveClass('state-badge--normal');
+    expect(screen.getByTestId('platform-health-latency')).toHaveTextContent('未知');
+    expect(settingsGets).toBeGreaterThanOrEqual(2);
+  });
 });
 
 describe('SettingsPage writes: probe categories', () => {
