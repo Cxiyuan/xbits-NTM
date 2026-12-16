@@ -301,6 +301,8 @@ type Manager struct {
 	highWaterRoot   string
 	anchorRoot      string
 	initializedHint bool
+	priorEpochFloor int64
+	resetFloors     map[ScopeKey]int64
 	scopes          map[ScopeKey]*scopeState
 	createdDirs     map[string]bool
 
@@ -441,7 +443,7 @@ func newManagerWithRoots(root string, requireTmpfs bool, highWaterRoot, stateRoo
 	if err := os.MkdirAll(root, 0o755); err != nil {
 		return nil, err
 	}
-	return &Manager{root: root, highWaterRoot: highWaterRoot, anchorRoot: stateRoot, scopes: make(map[ScopeKey]*scopeState), createdDirs: make(map[string]bool)}, nil
+	return &Manager{root: root, highWaterRoot: highWaterRoot, anchorRoot: stateRoot, scopes: make(map[ScopeKey]*scopeState), createdDirs: make(map[string]bool), resetFloors: make(map[ScopeKey]int64)}, nil
 }
 
 // ScopeOpenResult reports whether a valid checkpoint was resumed or a new
@@ -505,6 +507,18 @@ func (m *Manager) Initialize(now time.Time) error {
 func (m *Manager) SetInitializedHint(initialized bool) {
 	m.mu.Lock()
 	m.initializedHint = initialized
+	m.mu.Unlock()
+}
+
+// SetPriorEpochFloor records an external prior/actual epoch floor (for
+// example the registration sidecar's last confirmed epoch across a full local
+// state/high-water loss). Confirmed reset must be strictly greater than this
+// floor and than any locally observed epoch.
+func (m *Manager) SetPriorEpochFloor(floor int64) {
+	m.mu.Lock()
+	if floor > m.priorEpochFloor {
+		m.priorEpochFloor = floor
+	}
 	m.mu.Unlock()
 }
 
@@ -696,7 +710,8 @@ func (m *Manager) OpenScope(key ScopeKey, newEpoch int64, now time.Time) (ScopeO
 	}
 	markerAhead := cpValid && markerFound && pairGreater(priorMarker.Epoch, priorMarker.LastSeq, cp.Epoch, cp.LastSeq)
 	hwAhead := cpValid && hwFound && pairGreater(hw.Epoch, hw.LastSeq, cp.Epoch, cp.LastSeq)
-	if cpValid && !markerAhead && !hwAhead {
+	anchorAhead := cpValid && scopeAnchorFound && scopeAnchor.LastEpoch > cp.Epoch
+	if cpValid && !markerAhead && !hwAhead && !anchorAhead {
 		if !markerFound {
 			observed, priorSeq := observedFromState(cpValid, derefCheckpoint(cp), priorMarker, false, hw, hwFound, true, scopeAnchor, 0)
 			return m.lossLocked(scopeSt, key, newEpoch, observed, priorSeq, "scope_marker_missing", now)
@@ -742,6 +757,8 @@ func (m *Manager) OpenScope(key ScopeKey, newEpoch int64, now time.Time) (ScopeO
 		detail = "checkpoint_rollback_marker_ahead"
 	case hwAhead:
 		detail = "checkpoint_rollback_high_water_ahead"
+	case anchorAhead:
+		detail = "scope_anchor_ahead_of_checkpoint"
 	case loadErr == nil && !cpValid:
 		detail = "scope_mismatch"
 	case loadErr != nil && !errors.Is(loadErr, os.ErrNotExist):
@@ -821,6 +838,13 @@ func (m *Manager) resetScope(key ScopeKey, configuredEpoch, confirmedEpoch int64
 		update(anchor.LastEpoch, 0)
 	}
 	historyLost := observed == 0
+	floor := configuredEpoch
+	if m.priorEpochFloor > floor {
+		floor = m.priorEpochFloor
+	}
+	if priorReset := m.resetFloors[key]; priorReset > floor {
+		floor = priorReset
+	}
 	if !confirmed && historyLost {
 		m.recordEventLocked(CheckpointEvent{
 			Event: "lost_high_water", Engine: key.Engine, InstanceID: key.InstanceID, Stream: key.Stream,
@@ -828,9 +852,9 @@ func (m *Manager) resetScope(key ScopeKey, configuredEpoch, confirmedEpoch int64
 		})
 		m.recordEventLocked(CheckpointEvent{
 			Event: "manual_reset_rejected", Engine: key.Engine, InstanceID: key.InstanceID, Stream: key.Stream,
-			Epoch: 0, Detail: fmt.Sprintf("configured epoch %d cannot be reused after full local state loss", configuredEpoch), At: formatUpdatedAt(now),
+			Epoch: 0, Detail: fmt.Sprintf("prior floor %d cannot be reused after full local state loss", floor), At: formatUpdatedAt(now),
 		})
-		return ScopeOpenResult{}, fmt.Errorf("%w: configured=%d observed=0; provide --reset-epoch > %d", ErrResetRequiresConfirmedEpoch, configuredEpoch, configuredEpoch)
+		return ScopeOpenResult{}, fmt.Errorf("%w: configured=%d observed=0 prior_floor=%d; provide --reset-epoch > %d", ErrResetRequiresConfirmedEpoch, configuredEpoch, floor, floor)
 	}
 	candidate := int64(0)
 	lossFact := historyLost
@@ -838,16 +862,20 @@ func (m *Manager) resetScope(key ScopeKey, configuredEpoch, confirmedEpoch int64
 		if confirmedEpoch < 1 {
 			return ScopeOpenResult{}, errors.New("confirmed reset epoch must be >= 1")
 		}
-		if observed > 0 && confirmedEpoch <= observed {
-			return ScopeOpenResult{}, fmt.Errorf("%w: confirmed epoch %d must be > observed epoch %d", ErrResetRequiresConfirmedEpoch, confirmedEpoch, observed)
-		}
-		if observed == 0 && confirmedEpoch <= configuredEpoch {
-			return ScopeOpenResult{}, fmt.Errorf("%w: confirmed epoch %d must be > prior configured epoch %d after full local state loss", ErrResetRequiresConfirmedEpoch, confirmedEpoch, configuredEpoch)
+		if confirmedEpoch <= floor || (observed > 0 && confirmedEpoch <= observed) {
+			return ScopeOpenResult{}, fmt.Errorf("%w: confirmed epoch %d must be > prior floor %d and observed epoch %d after local state loss/rollback", ErrResetRequiresConfirmedEpoch, confirmedEpoch, floor, observed)
 		}
 		candidate = confirmedEpoch
 		lossFact = true
 	} else {
 		candidate = nextOpenEpoch(configuredEpoch, observed, true)
+		externalFloor := m.priorEpochFloor
+		if priorReset := m.resetFloors[key]; priorReset > externalFloor {
+			externalFloor = priorReset
+		}
+		if externalFloor > 0 && candidate <= externalFloor {
+			candidate = externalFloor + 1
+		}
 	}
 	// Ensure manual reset has a valid installation anchor (full state-root loss
 	// or operator-confirmed recovery), and never removes the lost-high-water fact.
@@ -913,6 +941,9 @@ func (m *Manager) resetScope(key ScopeKey, configuredEpoch, confirmedEpoch int64
 		return ScopeOpenResult{}, err
 	}
 	m.scopes[key] = stateObj
+	if candidate > m.resetFloors[key] {
+		m.resetFloors[key] = candidate
+	}
 	m.recordEventLocked(CheckpointEvent{
 		Event: "manual_reset", Engine: key.Engine, InstanceID: key.InstanceID, Stream: key.Stream,
 		Epoch: candidate, PriorEpoch: observed, PriorSeq: priorSeq,
@@ -922,6 +953,51 @@ func (m *Manager) resetScope(key ScopeKey, configuredEpoch, confirmedEpoch int64
 		Epoch: candidate, OpenedNewEpoch: true, CheckpointLoss: lossFact,
 		PriorTailUnknown: lossFact, FailClosed: false,
 	}, nil
+}
+
+// PeekObservedEpoch returns the maximum observed epoch/last_seq for key from
+// local checkpoint/marker/high-water/scope-anchor without mutating any state.
+// It is used by CLI pre-validation before a manual reset touches disk.
+func PeekObservedEpoch(checkpointRoot, highWaterRoot, anchorRoot string, key ScopeKey) (int64, int64) {
+	observed, priorSeq := int64(0), int64(0)
+	if err := key.validate(); err != nil {
+		return 0, 0
+	}
+	update := func(epoch, lastSeq int64) {
+		if epoch < 1 {
+			return
+		}
+		if observed == 0 || pairGreater(epoch, lastSeq, observed, priorSeq) {
+			observed, priorSeq = epoch, lastSeq
+		}
+	}
+	if path, err := CheckpointPath(checkpointRoot, key.Engine, key.InstanceID, key.Stream); err == nil {
+		if cp, loadErr := LoadCheckpoint(path); loadErr == nil {
+			update(cp.Epoch, cp.LastSeq)
+		} else if corrupt := observedCorruptEpoch(path); corrupt > 0 {
+			update(corrupt, 0)
+		}
+	}
+	markerPath := filepath.Join(checkpointRoot, ".scope-state", key.Engine, key.InstanceID, key.Stream+".scope")
+	if data, err := os.ReadFile(markerPath); err == nil {
+		var marker scopeMarker
+		if json.Unmarshal(data, &marker) == nil && marker.Schema == "xbits.seq-scope.marker.v1" && marker.Epoch >= 1 && marker.LastSeq >= 0 {
+			update(marker.Epoch, marker.LastSeq)
+		}
+	}
+	if highWaterRoot != "" {
+		if hw, found, hwErr := LoadHighWater(highWaterRoot, key); hwErr == nil && found {
+			update(hw.Epoch, hw.LastSeq)
+		} else if hwPath, err := HighWaterPath(highWaterRoot, key); err == nil {
+			if corrupt := observedCorruptEpoch(hwPath); corrupt > 0 {
+				update(corrupt, 0)
+			}
+		}
+	}
+	if anchor, found, err := state.ReadScopeAnchor(anchorRoot, key.Engine, key.InstanceID, key.Stream); err == nil && found {
+		update(anchor.LastEpoch, 0)
+	}
+	return observed, priorSeq
 }
 
 func filepathExistsDir(path string) bool {

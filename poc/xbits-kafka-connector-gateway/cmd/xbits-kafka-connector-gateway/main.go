@@ -2339,11 +2339,24 @@ func registrationSidecarPath(configPath string) string {
 	return configPath + ".state-initialized"
 }
 
-func writeRegistrationSidecar(configPath, probeID, iface, gatewayID string, now time.Time) error {
-	record := map[string]any{
-		"schema": "xbits.local-state.registration.v1", "probe_id": probeID,
-		"iface": iface, "gateway_instance_id": gatewayID,
-		"registered_at": now.UTC().Format("2006-01-02T15:04:05.000000Z"),
+type registrationMarker struct {
+	Schema            string `json:"schema"`
+	ProbeID           string `json:"probe_id"`
+	Iface             string `json:"iface"`
+	GatewayInstanceID string `json:"gateway_instance_id"`
+	LastEpoch         int64  `json:"last_epoch"`
+	RegisteredAt      string `json:"registered_at"`
+}
+
+func writeRegistrationSidecar(configPath, probeID, iface, gatewayID string, lastEpoch int64, now time.Time) error {
+	if lastEpoch < 1 {
+		lastEpoch = 1
+	}
+	record := registrationMarker{
+		Schema: "xbits.local-state.registration.v1", ProbeID: probeID,
+		Iface: iface, GatewayInstanceID: gatewayID,
+		LastEpoch:    lastEpoch,
+		RegisteredAt: now.UTC().Format("2006-01-02T15:04:05.000000Z"),
 	}
 	data, err := json.MarshalIndent(record, "", "  ")
 	if err != nil {
@@ -2366,13 +2379,40 @@ func writeRegistrationSidecar(configPath, probeID, iface, gatewayID string, now 
 	return nil
 }
 
-func registrationSidecarExists(configPath string) bool {
+func readRegistrationSidecar(configPath string) (registrationMarker, bool, error) {
 	if configPath == "" {
-		return false
+		return registrationMarker{}, false, nil
 	}
 	path := registrationSidecarPath(configPath)
 	info, err := os.Lstat(path)
-	return err == nil && info.Mode()&os.ModeSymlink == 0 && info.Mode().IsRegular()
+	if errors.Is(err, os.ErrNotExist) {
+		return registrationMarker{}, false, nil
+	}
+	if err != nil {
+		return registrationMarker{}, false, err
+	}
+	if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+		return registrationMarker{}, true, fmt.Errorf("registration sidecar %s must be a regular non-symlink file", path)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return registrationMarker{}, true, err
+	}
+	var marker registrationMarker
+	decoder := json.NewDecoder(strings.NewReader(string(data)))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&marker); err != nil {
+		return registrationMarker{}, true, fmt.Errorf("decode registration sidecar: %w", err)
+	}
+	if marker.LastEpoch < 0 {
+		return registrationMarker{}, true, fmt.Errorf("registration sidecar last_epoch %d invalid", marker.LastEpoch)
+	}
+	return marker, true, nil
+}
+
+func registrationSidecarExists(configPath string) bool {
+	_, found, err := readRegistrationSidecar(configPath)
+	return err == nil && found
 }
 
 func run() error {
@@ -2442,7 +2482,7 @@ func run() error {
 		if err := state.InitializeLocalState(validated.StateRoot, anchor, now); err != nil {
 			return fmt.Errorf("initialize local state: %w", err)
 		}
-		if err := writeRegistrationSidecar(*configPath, validated.ProbeID, validated.Iface, validated.GatewayInstanceID, now); err != nil {
+		if err := writeRegistrationSidecar(*configPath, validated.ProbeID, validated.Iface, validated.GatewayInstanceID, validated.InitialEpoch, now); err != nil {
 			return fmt.Errorf("write registration marker: %w", err)
 		}
 		_, _ = fmt.Printf("local state initialized: state_root=%s anchor=%s\n", validated.StateRoot, state.InitAnchorPath(validated.StateRoot))
@@ -2457,21 +2497,20 @@ func run() error {
 			return err
 		}
 		now := time.Now().UTC()
-		if *resetEpoch > 0 && *resetEpoch <= validated.InitialEpoch {
-			return fmt.Errorf("--reset-epoch %d must be strictly greater than configured/prior epoch %d when local history is lost", *resetEpoch, validated.InitialEpoch)
+		marker, markerFound, markerErr := readRegistrationSidecar(*configPath)
+		if markerErr != nil {
+			return fmt.Errorf("read registration sidecar: %w", markerErr)
 		}
-		anchor := state.InitAnchor{
-			Schema: state.InitAnchorSchema, ProbeID: validated.ProbeID, Iface: validated.Iface,
-			GatewayInstanceID: validated.GatewayInstanceID, InitialEpoch: validated.InitialEpoch,
-			InitializedAt: now.Format("2006-01-02T15:04:05.000000Z"),
+		floor := validated.InitialEpoch
+		sidecarLastEpoch := int64(0)
+		if markerFound && marker.LastEpoch > sidecarLastEpoch {
+			sidecarLastEpoch = marker.LastEpoch
 		}
-		backups, err := state.ResetLocalState(validated.StateRoot, anchor, now)
-		if err != nil {
-			return fmt.Errorf("reset local state files: %w", err)
+		if sidecarLastEpoch > floor {
+			floor = sidecarLastEpoch
 		}
-		manager, err := scope.NewManagerWithState(validated.CheckpointRoot, validated.RequireTmpfs, validated.EpochHighWaterRoot, validated.StateRoot)
-		if err != nil {
-			return err
+		if *resetEpoch > 0 && *resetEpoch <= floor {
+			return fmt.Errorf("--reset-epoch %d must be strictly greater than prior floor %d (configured_initial_epoch=%d, sidecar_last_epoch=%d) after local history loss", *resetEpoch, floor, validated.InitialEpoch, sidecarLastEpoch)
 		}
 		keys := make([]scope.ScopeKey, 0, len(validated.Bindings)+1)
 		for _, binding := range validated.Bindings {
@@ -2486,6 +2525,33 @@ func run() error {
 				InstanceID: validated.GatewayInstanceID, Stream: "control_metric",
 			})
 		}
+		// Validate every scope before mutating any persistent state (non-atomic
+		// retry bug: a rejected call must leave state/sidecar unchanged).
+		for _, key := range keys {
+			observed, _ := scope.PeekObservedEpoch(validated.CheckpointRoot, validated.EpochHighWaterRoot, validated.StateRoot, key)
+			if *resetEpoch > 0 {
+				if *resetEpoch <= floor || (observed > 0 && *resetEpoch <= observed) {
+					return fmt.Errorf("--reset-epoch %d must be strictly greater than prior floor %d and observed epoch %d for scope %+v", *resetEpoch, floor, observed, key)
+				}
+			} else if observed == 0 {
+				return fmt.Errorf("reset scope %+v: local history lost (observed=0) prior_floor=%d; pass --reset-epoch N with N > %d after confirming local state/high-water loss", key, floor, floor)
+			}
+		}
+		anchor := state.InitAnchor{
+			Schema: state.InitAnchorSchema, ProbeID: validated.ProbeID, Iface: validated.Iface,
+			GatewayInstanceID: validated.GatewayInstanceID, InitialEpoch: validated.InitialEpoch,
+			InitializedAt: now.Format("2006-01-02T15:04:05.000000Z"),
+		}
+		backups, err := state.ResetLocalState(validated.StateRoot, anchor, now)
+		if err != nil {
+			return fmt.Errorf("reset local state files: %w", err)
+		}
+		manager, err := scope.NewManagerWithState(validated.CheckpointRoot, validated.RequireTmpfs, validated.EpochHighWaterRoot, validated.StateRoot)
+		if err != nil {
+			return err
+		}
+		manager.SetPriorEpochFloor(floor)
+		maxEpoch := floor
 		for _, key := range keys {
 			var result scope.ScopeOpenResult
 			var resetErr error
@@ -2494,18 +2560,21 @@ func run() error {
 			} else {
 				result, resetErr = manager.ResetScope(key, validated.InitialEpoch, now)
 				if errors.Is(resetErr, scope.ErrResetRequiresConfirmedEpoch) {
-					return fmt.Errorf("reset scope %+v: %w; pass --reset-epoch N with N > %d after confirming full local state/high-water loss", key, resetErr, validated.InitialEpoch)
+					return fmt.Errorf("reset scope %+v: %w; pass --reset-epoch N with N > %d after confirming full local state/high-water loss", key, resetErr, floor)
 				}
 			}
 			if resetErr != nil {
 				return fmt.Errorf("reset scope %+v: %w", key, resetErr)
 			}
-			_, _ = fmt.Printf("scope reset: engine=%s instance=%s stream=%s epoch=%d checkpoint_loss=%t lost_high_water=%t\n", key.Engine, key.InstanceID, key.Stream, result.Epoch, result.CheckpointLoss, result.PriorTailUnknown)
+			if result.Epoch > maxEpoch {
+				maxEpoch = result.Epoch
+			}
+			_, _ = fmt.Printf("scope reset: engine=%s instance=%s stream=%s epoch=%d checkpoint_loss=%t lost_high_water=%t prior_floor=%d\n", key.Engine, key.InstanceID, key.Stream, result.Epoch, result.CheckpointLoss, result.PriorTailUnknown, floor)
 		}
-		if err := writeRegistrationSidecar(*configPath, validated.ProbeID, validated.Iface, validated.GatewayInstanceID, now); err != nil {
+		if err := writeRegistrationSidecar(*configPath, validated.ProbeID, validated.Iface, validated.GatewayInstanceID, maxEpoch, now); err != nil {
 			return fmt.Errorf("write registration marker: %w", err)
 		}
-		_, _ = fmt.Printf("local state reset confirmed: state_root=%s backups=%d\n", validated.StateRoot, len(backups))
+		_, _ = fmt.Printf("local state reset confirmed: state_root=%s backups=%d prior_floor=%d last_epoch=%d\n", validated.StateRoot, len(backups), floor, maxEpoch)
 		return nil
 	}
 	if registrationSidecarExists(*configPath) {

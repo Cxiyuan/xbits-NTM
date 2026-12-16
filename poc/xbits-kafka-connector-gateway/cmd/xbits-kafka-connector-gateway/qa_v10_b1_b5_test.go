@@ -497,9 +497,18 @@ func TestV10B1aCLIFullLossResetRequiresHigherEpoch(t *testing.T) {
 	if err := run(); err == nil {
 		t.Fatal("full-loss reset configured=7 must be rejected without higher --reset-epoch")
 	}
+	if _, err := os.Stat(cfg.StateRoot); !os.IsNotExist(err) {
+		t.Fatalf("rejected reset mutated/recreated StateRoot: err=%v", err)
+	}
+	if marker, found, readErr := readRegistrationSidecar(configPath); readErr != nil || !found || marker.LastEpoch != 7 {
+		t.Fatalf("rejected reset mutated sidecar: marker=%+v found=%v err=%v", marker, found, readErr)
+	}
 	os.Args = []string{"xbits-kafka-connector-gateway", "--config", configPath, "--reset-local-state", "--confirm-local-state-reset", "--reset-epoch", "7"}
 	if err := run(); err == nil {
 		t.Fatal("full-loss reset with --reset-epoch 7 must be rejected")
+	}
+	if _, err := os.Stat(cfg.StateRoot); !os.IsNotExist(err) {
+		t.Fatalf("rejected --reset-epoch 7 mutated/recreated StateRoot: err=%v", err)
 	}
 	os.Args = []string{"xbits-kafka-connector-gateway", "--config", configPath, "--reset-local-state", "--confirm-local-state-reset", "--reset-epoch", "8"}
 	if err := run(); err != nil {
@@ -513,6 +522,53 @@ func TestV10B1aCLIFullLossResetRequiresHigherEpoch(t *testing.T) {
 	anchor, found, err := state.ReadScopeAnchor(cfg.StateRoot, key.Engine, key.InstanceID, key.Stream)
 	if err != nil || !found || !anchor.LostHighWater || anchor.LastEpoch != 8 {
 		t.Fatalf("lost high-water fact missing after full-loss reset: anchor=%+v found=%v err=%v", anchor, found, err)
+	}
+	if marker, found, readErr := readRegistrationSidecar(configPath); readErr != nil || !found || marker.LastEpoch != 8 {
+		t.Fatalf("sidecar did not record last actual epoch 8: marker=%+v found=%v err=%v", marker, found, readErr)
+	}
+	// Simulate Seq 8/1 already sent, then full loss again: resubmitting
+	// --reset-epoch 8 must be rejected with floor 8 and must not mutate state;
+	// only a strictly higher confirmed epoch 9 succeeds.
+	gw2, err := newGateway(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	initializeTestGateway(t, gw2)
+	if _, err := gw2.scopes.OpenScope(key, 7, time.Now().UTC()); err != nil {
+		t.Fatal(err)
+	}
+	if err := gw2.scopes.Acquire(key, "conn-r2"); err != nil {
+		t.Fatal(err)
+	}
+	if epoch, seq, err := gw2.scopes.NextSeq(key, "conn-r2", time.Now().UTC()); err != nil || epoch != 8 || seq != 1 {
+		t.Fatalf("pre-repeat seq epoch=%d seq=%d err=%v", epoch, seq, err)
+	}
+	gw2.stop()
+	for _, dir := range []string{cfg.CheckpointRoot, cfg.EpochHighWaterRoot, cfg.StateRoot} {
+		if err := os.RemoveAll(dir); err != nil {
+			t.Fatal(err)
+		}
+	}
+	os.Args = []string{"xbits-kafka-connector-gateway", "--config", configPath, "--reset-local-state", "--confirm-local-state-reset", "--reset-epoch", "8"}
+	if err := run(); err == nil || !strings.Contains(err.Error(), "prior floor 8") {
+		t.Fatalf("repeat full-loss reset with --reset-epoch 8 err=%v want floor 8 rejection", err)
+	}
+	if _, err := os.Stat(cfg.StateRoot); !os.IsNotExist(err) {
+		t.Fatalf("rejected repeat reset mutated/recreated StateRoot: err=%v", err)
+	}
+	if marker, found, readErr := readRegistrationSidecar(configPath); readErr != nil || !found || marker.LastEpoch != 8 {
+		t.Fatalf("rejected repeat reset changed sidecar: marker=%+v found=%v err=%v", marker, found, readErr)
+	}
+	os.Args = []string{"xbits-kafka-connector-gateway", "--config", configPath, "--reset-local-state", "--confirm-local-state-reset", "--reset-epoch", "9"}
+	if err := run(); err != nil {
+		t.Fatalf("repeat full-loss reset with higher epoch 9: %v", err)
+	}
+	cp9, err := scope.LoadCheckpoint(cpPath)
+	if err != nil || cp9.Epoch != 9 || cp9.LastSeq != 0 {
+		t.Fatalf("repeat reset checkpoint=%+v err=%v want epoch 9 seq 0", cp9, err)
+	}
+	if marker, found, readErr := readRegistrationSidecar(configPath); readErr != nil || !found || marker.LastEpoch != 9 {
+		t.Fatalf("sidecar after repeat reset marker=%+v found=%v err=%v want last_epoch 9", marker, found, readErr)
 	}
 }
 

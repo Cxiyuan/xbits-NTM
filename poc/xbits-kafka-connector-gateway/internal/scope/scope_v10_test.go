@@ -350,3 +350,147 @@ func fileExists(path string) bool {
 	_, err := os.Stat(path)
 	return err == nil
 }
+
+func TestV10NormalRecoveryRejectsAnchorAheadOfCheckpoint(t *testing.T) {
+	now := testTime()
+	root := filepath.Join(t.TempDir(), "run-xbits")
+	hwRoot := newHighWaterRoot(t)
+	stateRoot := filepath.Join(t.TempDir(), "state")
+	manager, err := NewManagerWithState(root, false, hwRoot, stateRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	initializeTestManager(t, manager)
+	key := testKey()
+	if _, err := manager.OpenScope(key, 7, now); err != nil {
+		t.Fatal(err)
+	}
+	if err := manager.Acquire(key, "conn-1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := manager.NextSeq(key, "conn-1", now); err != nil {
+		t.Fatal(err)
+	}
+	cpPath, _ := CheckpointPath(root, "suricata", "suri-01", "alert")
+	oldCP, err := os.ReadFile(cpPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hwPath, _ := HighWaterPath(hwRoot, key)
+	oldHW, err := os.ReadFile(hwPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldMarker, ok := readMarkerFile(t, root)
+	if !ok || oldMarker.Epoch != 7 || oldMarker.LastSeq != 1 {
+		t.Fatalf("old marker=%+v ok=%v", oldMarker, ok)
+	}
+	if err := manager.Release(key, "conn-1"); err != nil {
+		t.Fatal(err)
+	}
+	// Reset advances scope anchor LastEpoch to 8.
+	if _, err := manager.ResetScope(key, 7, now); err != nil {
+		t.Fatal(err)
+	}
+	anchor, found, err := state.ReadScopeAnchor(stateRoot, key.Engine, key.InstanceID, key.Stream)
+	if err != nil || !found || anchor.LastEpoch != 8 {
+		t.Fatalf("anchor=%+v found=%v err=%v", anchor, found, err)
+	}
+	// Roll back old tmpfs checkpoint+marker and high-water bytes to epoch 7
+	// while persistent scope anchor remains LastEpoch=8. Normal recovery must
+	// not resume epoch 7.
+	if err := os.WriteFile(cpPath, oldCP, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(hwPath, oldHW, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, ".scope-state", "suricata", "suri-01", "alert.scope"), []byte(`{"schema":"xbits.seq-scope.marker.v1","epoch":7,"last_seq":1}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	restarted, err := NewManagerWithState(root, false, hwRoot, stateRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := restarted.OpenScope(key, 7, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Resumed || !result.FailClosed || !result.CheckpointLoss || !result.PriorTailUnknown {
+		t.Fatalf("anchor ahead of checkpoint must fail closed as loss, got %+v", result)
+	}
+	mustEventsContain(t, restarted.Events(), "checkpoint_loss", "prior_tail_unknown", "local_state_loss_alarm")
+	if err := restarted.Acquire(key, "conn-2"); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := restarted.NextSeq(key, "conn-2", now); !errors.Is(err, ErrFailClosed) {
+		t.Fatalf("anchor-ahead rollback must refuse sending, got %v", err)
+	}
+}
+
+func TestV10RepeatFullLossResetRejectsPreviousActualEpoch(t *testing.T) {
+	now := testTime()
+	root := filepath.Join(t.TempDir(), "run-xbits")
+	hwRoot := newHighWaterRoot(t)
+	stateRoot := filepath.Join(t.TempDir(), "state")
+	manager, err := NewManagerWithState(root, false, hwRoot, stateRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	initializeTestManager(t, manager)
+	key := testKey()
+	if _, err := manager.OpenScope(key, 7, now); err != nil {
+		t.Fatal(err)
+	}
+	if err := manager.Acquire(key, "conn-1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := manager.NextSeq(key, "conn-1", now); err != nil {
+		t.Fatal(err)
+	}
+	if err := manager.Release(key, "conn-1"); err != nil {
+		t.Fatal(err)
+	}
+	removeAll := func() {
+		for _, dir := range []string{root, hwRoot, stateRoot} {
+			if err := os.RemoveAll(dir); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	removeAll()
+	first, err := manager.ResetScopeConfirmed(key, 7, 8, now)
+	if err != nil || first.Epoch != 8 {
+		t.Fatalf("first full-loss confirmed reset to 8: result=%+v err=%v", first, err)
+	}
+	if err := manager.Acquire(key, "conn-2"); err != nil {
+		t.Fatal(err)
+	}
+	if epoch, seq, err := manager.NextSeq(key, "conn-2", now); err != nil || epoch != 8 || seq != 1 {
+		t.Fatalf("first reset next seq epoch=%d seq=%d err=%v", epoch, seq, err)
+	}
+	if err := manager.Release(key, "conn-2"); err != nil {
+		t.Fatal(err)
+	}
+	removeAll()
+	if _, err := manager.ResetScopeConfirmed(key, 7, 8, now); !errors.Is(err, ErrResetRequiresConfirmedEpoch) {
+		t.Fatalf("repeat full-loss reset with last actual epoch 8 must be rejected, got %v", err)
+	}
+	// New manager with sidecar-equivalent external floor=8 also rejects 8.
+	restarted, err := NewManagerWithState(root, false, hwRoot, stateRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	restarted.SetPriorEpochFloor(8)
+	if _, err := restarted.ResetScopeConfirmed(key, 7, 8, now); !errors.Is(err, ErrResetRequiresConfirmedEpoch) {
+		t.Fatalf("new manager with prior floor 8 must reject confirmed 8, got %v", err)
+	}
+	second, err := restarted.ResetScopeConfirmed(key, 7, 9, now)
+	if err != nil || second.Epoch != 9 || !second.CheckpointLoss || !second.PriorTailUnknown {
+		t.Fatalf("confirmed 9 after repeat loss result=%+v err=%v", second, err)
+	}
+	anchor, found, err := state.ReadScopeAnchor(stateRoot, key.Engine, key.InstanceID, key.Stream)
+	if err != nil || !found || !anchor.LostHighWater || anchor.LastEpoch != 9 {
+		t.Fatalf("repeat-loss anchor=%+v found=%v err=%v", anchor, found, err)
+	}
+}

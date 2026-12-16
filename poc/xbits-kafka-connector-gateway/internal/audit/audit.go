@@ -168,12 +168,21 @@ func unavailableAllowedForAction(action, field string) bool {
 }
 
 func isLegacyR3AppliedSample(event Event) bool {
+	// Exact frozen r3 examples/event-recorder-suppress-audit.json shape/value
+	// whitelist. Any mutated or arbitrary legacy-shaped event goes through the
+	// full strict validator and is rejected.
 	return event.Schema == "" && event.Action == "" && event.Event == "applied" &&
 		event.Outcome == "applied" && event.OutcomeCode == "" && event.Timestamp == "" &&
 		event.At == "" && event.AuditReceipt == "" && event.ProbeID == "" && event.Iface == "" &&
 		event.SID == 0 && event.Rev == 0 && event.RuleGroupID == "" && event.RuleGroupSHA256 == "" &&
 		event.Tuple == nil && event.TTLSeconds == 0 && event.KeyID == "" && event.AnalysisConclusionRef == "" &&
-		event.OverrideReason == "" && event.OverrideInterval == "" && len(event.UnavailableReasons) == 0
+		event.OverrideReason == "" && event.OverrideInterval == "" && len(event.UnavailableReasons) == 0 &&
+		event.AuditID == "eeeeeeee-eeee-4eee-8eee-eeeeeeeeee01" &&
+		event.RequestID == "11111111-1111-4111-8111-111111111111" &&
+		event.SuppressionID == "22222222-2222-4222-8222-222222222222" &&
+		event.Epoch == 7 && event.Seq == 101 &&
+		event.ReasonCode == "R_FALSE_POSITIVE_WEB_SCANNER" &&
+		event.RulesetSHA256 == "75f55ffaaee66346fd2988f66b5d07ecd38475e2a9b217e8927d7fd6a09ef16e"
 }
 
 // validateLegacyR3AppliedSample accepts only the narrow frozen r3 example

@@ -249,3 +249,37 @@ func TestB5RealProducer12EventsAndFrozenR3SamplesPassStrictValidator(t *testing.
 		t.Logf("PASS r3[%d] %s", index+1, item.name)
 	}
 }
+
+func TestV10LegacyR3SampleMutatedFieldsRejected(t *testing.T) {
+	base := Event{
+		Event: "applied", Outcome: "applied",
+		AuditID:       "eeeeeeee-eeee-4eee-8eee-eeeeeeeeee01",
+		RequestID:     "11111111-1111-4111-8111-111111111111",
+		SuppressionID: "22222222-2222-4222-8222-222222222222",
+		Epoch:         7, Seq: 101, ReasonCode: "R_FALSE_POSITIVE_WEB_SCANNER",
+		RulesetSHA256: "75f55ffaaee66346fd2988f66b5d07ecd38475e2a9b217e8927d7fd6a09ef16e",
+	}
+	if err := ValidateAuditEvent(base); err != nil {
+		t.Fatalf("exact legacy r3 sample rejected: %v", err)
+	}
+	mutations := []struct {
+		name string
+		fn   func(*Event)
+	}{
+		{"audit_id", func(e *Event) { e.AuditID = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeee02" }},
+		{"request_id", func(e *Event) { e.RequestID = "11111111-1111-4111-8111-111111111112" }},
+		{"suppression_id", func(e *Event) { e.SuppressionID = "22222222-2222-4222-8222-222222222223" }},
+		{"reason_code", func(e *Event) { e.ReasonCode = "R_SELF_INVENTED" }},
+		{"ruleset_sha256", func(e *Event) { e.RulesetSHA256 = strings.Repeat("b", 64) }},
+		{"epoch", func(e *Event) { e.Epoch = 8 }},
+		{"seq", func(e *Event) { e.Seq = 102 }},
+		{"added_timestamp_like_field", func(e *Event) { e.Schema = "xbits.suppress_audit.v1" }},
+	}
+	for _, tc := range mutations {
+		e := base
+		tc.fn(&e)
+		if err := ValidateAuditEvent(e); err == nil {
+			t.Fatalf("mutated legacy sample %s accepted", tc.name)
+		}
+	}
+}
