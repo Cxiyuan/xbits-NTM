@@ -1,0 +1,46 @@
+xbits-db Oracle TNS/TTC decoder integration notes (PR-5)
+===========================================================
+Branch: feat/db-coverage-oracle-tns, rebased on shared skeleton 73b8a3c.
+Ownership: only poc/zeek-plugin-xbits-db/src/tns/** is added by this worker.
+
+Wired against shared API already:
+- Includes ../analyzer/decoder.h and ../common/observation.h.
+- TnsDecoder derives from xbits::db::Decoder (Feed/Finish return ObservationBatch).
+- Shared CMake auto-discovery src/tns/*.cc already compiles tns_crypto.cc,
+  tns_protocol.cc, tns_decoder.cc into plugin xbits_db and builds cleanly on
+  Zeek 9.0.2 (/opt/xbits/zeek).
+- Observation fields use shared FieldCell factories; ValidateObservation was run
+  on every emitted record in unit tests with zero issues.
+
+What main still needs to wire (PR-2):
+1. DecoderRegistry Register for Protocol::kOracle with component xbits/db/oracle.
+   TnsDecoder::CreateDefault() intentionally returns parser_enabled=false so
+   oracle.* stays not_observed+R_ANALYZER_UNAVAILABLE until deployment/Gate
+   acceptance enables parsing. Provide a deployment/config switch to construct
+   TnsDecoder(TnsDecoderConfig{.parser_enabled=true,...}).
+2. SessionBinding/session_key/engine_id/capture_scope_id are owned by shared
+   analyzer/emitter; decoder emits observations only (no db_session block).
+3. Shared normalization replacement: src/tns/tns_crypto.* has private
+   sql-template-v1 / SHA-256 helpers for standalone tests; replace calls with
+   shared normalization/algorithm utilities on rebase (do not keep two long-term
+   rule sets). error-message-v1 byte domain: Oracle error text bytes excluding
+   the ORA-ddddd prefix; see tns_decoder.cc.
+4. Emitter/log schema/typed log xbits_db_oracle: shared PR-2 owns.
+5. PR-1 effective catalog: auth_mechanism closed enum missing in overlay v0.3;
+   decoder currently emits lowercase candidates o5logon/password (addendum
+   suggestion) and marks unknown token R_FIELD_ENUM_UNKNOWN. Confirm frozen enum
+   names/uppercase vs lowercase on PR-1 rebase.
+6. CMake test hook: standalone tests live in src/tns/tests/CMakeLists.txt; main
+   integration test owner may add a root-level add_subdirectory or copy/move
+   fixture test into tests/oracle/** if desired. This PR keeps tests under
+   src/tns/tests to respect the task scope poc/zeek-plugin-xbits-db/src/tns/**.
+
+Interface contract notes:
+- Feed returns empty and buffers only safe decoded state; Finish returns all
+  observation records (statements, result sets, session). This guarantees
+  statement-level error fields are attached after response correlation and no
+  raw bytes are retained in DTOs. If streaming emission is required before
+  session close, main can request an incremental flush API.
+- Runtime parser gate default is blind; synthetic unit fixtures explicitly set
+  parser_enabled=true and are never QA acceptance evidence.
+- No raw pcap, credentials, real corpus bytes, or .md files are added.

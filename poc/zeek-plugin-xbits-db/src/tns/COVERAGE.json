@@ -1,0 +1,235 @@
+{
+  "schema": "xbits.db-oracle-tns-coverage/v0.1",
+  "profile": "Oracle 21c real-wire first version (gvenzl/oracle-xe:21-slim + SQL*Plus 21.3 aligned); Oracle 19c profile fields retained, 19c real-capture boundary UNVERIFIED",
+  "field_manifest_source": "/root/xbits-notes/s1-phase2/db-five-protocol-fields-overlay-v0.3.json",
+  "field_manifest_source_sha256": "5b418d005669c90ce85b7b8f48e3f8403a78ed390082b2a925fb00fb66f5ca1e",
+  "field_counts": {
+    "total": 26,
+    "must": 17,
+    "should": 9
+  },
+  "machine_read_note": "overlay v0.3 JSON protocol oracle contains 26 fields / 17 must / 9 should (v0.3.1 final confirms 26/17/9); task prose \"25 fields\" is stale and is superseded by machine-read overlay.",
+  "runtime_gate": "TnsDecoderConfig.parser_enabled defaults false; Finish emits all 26 fields not_observed + R_ANALYZER_UNAVAILABLE until deployment/Gate acceptance enables parser.",
+  "fields": [
+    {
+      "canonical_name": "oracle.command_code",
+      "overlay_severity": "must",
+      "python_kind": "integer",
+      "status": "present_supported",
+      "note": "Latest observed TNS packet type (uint8); witness list not exposed in shared DTO."
+    },
+    {
+      "canonical_name": "oracle.service_name",
+      "overlay_severity": "must",
+      "python_kind": "string",
+      "status": "present_supported",
+      "note": "Parsed from TNS CONNECT old-style descriptor CONNECT_DATA/SERVICE_NAME."
+    },
+    {
+      "canonical_name": "oracle.sid",
+      "overlay_severity": "should",
+      "python_kind": "string",
+      "status": "present_supported",
+      "note": "Parsed from CONNECT_DATA/SID when present; absent structurally for service-only descriptor."
+    },
+    {
+      "canonical_name": "oracle.username",
+      "overlay_severity": "must",
+      "python_kind": "string",
+      "status": "present_supported",
+      "note": "TTC auth logon call 0x76/0x73 username field; descriptor direct USER fallback; auth material dropped."
+    },
+    {
+      "canonical_name": "oracle.auth_mechanism",
+      "overlay_severity": "must",
+      "python_kind": "enum",
+      "status": "present_supported_candidate_enum",
+      "note": "o5logon/password from TTC auth parameter name markers only (AUTH_SESSKEY/PBKDF2/AUTH_PASSWORD); closed enum pending PR-1 freeze. Unknown token -> R_FIELD_ENUM_UNKNOWN."
+    },
+    {
+      "canonical_name": "oracle.native_encryption",
+      "overlay_severity": "must",
+      "python_kind": "boolean",
+      "status": "present_supported",
+      "note": "true only with real SNS encryption-service offer + opaque TTC evidence; false on complete clear SNS + plaintext TTC; unknown -> R_FIELD_DECODE_UNSUPPORTED."
+    },
+    {
+      "canonical_name": "oracle.tls_negotiated",
+      "overlay_severity": "must",
+      "python_kind": "boolean",
+      "status": "present_supported",
+      "note": "TLS record ClientHello+ServerHello+encrypted record proof; port never used. ClientHello only -> R_REASSEMBLY_INCOMPLETE."
+    },
+    {
+      "canonical_name": "oracle.client_program",
+      "overlay_severity": "must",
+      "python_kind": "string",
+      "status": "present_supported",
+      "note": "Descriptor CID/PROGRAM, fallback TTC AUTH_PROGRAM_NM; truncated to 256 scalars."
+    },
+    {
+      "canonical_name": "oracle.terminal",
+      "overlay_severity": "should",
+      "python_kind": "string",
+      "status": "present_supported",
+      "note": "TTC AUTH_TERMINAL or descriptor TERMINAL; truncated to 256 scalars."
+    },
+    {
+      "canonical_name": "oracle.sql_template",
+      "overlay_severity": "must",
+      "python_kind": "string",
+      "status": "present_supported",
+      "note": "TTC bundled execute call 0x5e SQL text, normalized with private sql-template-v1 helper (to be replaced by shared normalization on rebase). Literals never emitted."
+    },
+    {
+      "canonical_name": "oracle.sql_sha256",
+      "overlay_severity": "must",
+      "python_kind": "string",
+      "status": "present_supported",
+      "note": "SHA-256 of exact emitted sql_template UTF-8; same state/reason as sql_template."
+    },
+    {
+      "canonical_name": "oracle.raw_sql_ref",
+      "overlay_severity": "should",
+      "python_kind": "string",
+      "status": "not_applicable_default",
+      "note": "Always not_applicable + R_FIELD_NOT_APPLICABLE; raw SQL disabled."
+    },
+    {
+      "canonical_name": "oracle.error_code",
+      "overlay_severity": "must",
+      "python_kind": "string",
+      "status": "present_supported",
+      "note": "Strict TTC Return Status ORA-ddddd block or REFUSE descriptor error; raw error text never emitted."
+    },
+    {
+      "canonical_name": "oracle.connection_outcome",
+      "overlay_severity": "must",
+      "python_kind": "enum",
+      "status": "present_supported",
+      "note": "ok/auth_failed/error/encrypted/incomplete from protocol evidence; malformed stays not_observed+malformed; never ok for blind/encrypted."
+    },
+    {
+      "canonical_name": "oracle.auth_success",
+      "overlay_severity": "must",
+      "python_kind": "boolean",
+      "status": "present_supported",
+      "note": "false on auth ORA error; true on server OPI session confirmation (AUTH_DBNAME/AUTH_SESSION_ID/AUTH_USER_ID); never inferred from TCP/query."
+    },
+    {
+      "canonical_name": "oracle.statement_index",
+      "overlay_severity": "must",
+      "python_kind": "integer",
+      "status": "present_supported",
+      "note": "Client->server execute call 0x5e increments monotonically from 1; truncated request occupies next index with R_REASSEMBLY_INCOMPLETE."
+    },
+    {
+      "canonical_name": "oracle.statement_kind",
+      "overlay_severity": "must",
+      "python_kind": "enum",
+      "status": "present_supported_partial",
+      "note": "TTC v6 execute flag 0x61 -> sql, 0x29 -> plsql; call opcode pending real stored-procedure capture, unknown opcode -> R_FIELD_DECODE_UNSUPPORTED."
+    },
+    {
+      "canonical_name": "oracle.error_phase",
+      "overlay_severity": "must",
+      "python_kind": "enum",
+      "status": "present_supported",
+      "note": "auth|statement|protocol only; no error -> absent; malformed -> R_MALFORMED_RECORD."
+    },
+    {
+      "canonical_name": "oracle.sql_class",
+      "overlay_severity": "must",
+      "python_kind": "enum",
+      "status": "present_supported",
+      "note": "Deterministic complete-template classifier + TTC kind; unlisted/unknown -> R_FIELD_DECODE_UNSUPPORTED, never keyword fallback for unparsed SQL."
+    },
+    {
+      "canonical_name": "oracle.client_machine",
+      "overlay_severity": "must",
+      "python_kind": "string",
+      "status": "present_supported",
+      "note": "Descriptor CID/HOST, fallback TTC AUTH_MACHINE; truncated to 256 scalars."
+    },
+    {
+      "canonical_name": "oracle.error_message_sha256",
+      "overlay_severity": "should",
+      "python_kind": "string",
+      "status": "present_supported",
+      "note": "error-message-v1 over Oracle error text bytes excluding ORA-ddddd prefix; multiple errors fail-closed R_FIELD_DECODE_UNSUPPORTED."
+    },
+    {
+      "canonical_name": "oracle.row_count",
+      "overlay_severity": "should",
+      "python_kind": "integer",
+      "status": "field_blind",
+      "note": "not_observed + R_FIELD_DECODE_UNSUPPORTED; TTC row transfer encoding not converted to counts in first batch (never inferred from lengths)."
+    },
+    {
+      "canonical_name": "oracle.server_version",
+      "overlay_severity": "should",
+      "python_kind": "string",
+      "status": "present_supported",
+      "note": "OPI banner packet parse (real 21c banner response); otherwise not_observed + R_FIELD_DECODE_UNSUPPORTED."
+    },
+    {
+      "canonical_name": "oracle.cursor_id",
+      "overlay_severity": "should",
+      "python_kind": "integer",
+      "status": "field_blind",
+      "note": "not_observed + R_FIELD_DECODE_UNSUPPORTED pending real confirmation of stable cursor id semantics."
+    },
+    {
+      "canonical_name": "oracle.transaction_status",
+      "overlay_severity": "should",
+      "python_kind": "enum",
+      "status": "field_blind",
+      "note": "not_observed + R_FIELD_DECODE_UNSUPPORTED pending real confirmation of TTC transaction status flags."
+    },
+    {
+      "canonical_name": "oracle.resultset_index",
+      "overlay_severity": "should",
+      "python_kind": "integer",
+      "status": "present_supported",
+      "note": "Result-set child records carry 1..n for observed result responses; no-result statements do not fabricate a result_set record."
+    }
+  ],
+  "reason_codes_used": [
+    "R_ANALYZER_UNAVAILABLE",
+    "R_ANALYZER_RECORD_MISSING",
+    "R_ENCRYPTED_CONTENT",
+    "R_REASSEMBLY_INCOMPLETE",
+    "R_MALFORMED_RECORD",
+    "R_FIELD_DECODE_UNSUPPORTED",
+    "R_FIELD_ENUM_UNKNOWN",
+    "R_FIELD_STRUCTURALLY_ABSENT",
+    "R_FIELD_NOT_APPLICABLE"
+  ],
+  "milestones": [
+    {
+      "id": "M1",
+      "status": "delivered_in_this_batch",
+      "scope": "TNS real 21c framing (control 2-byte vs DATA/MARKER 32-bit length), CONNECT/ACCEPT/REFUSE/REDIRECT, connect_data descriptor, SNS/native-encryption evidence, TLS/TCPS blind classification, TTC v6 SetProtocol/auth OPI/logon/bundled execute/Fetch/ReturnStatus/Describe/OPI banner/error blocks, statement_index/resultset_index/error attribution, security sentinel tests, blind runtime gate."
+    },
+    {
+      "id": "M2",
+      "status": "next",
+      "scope": "TTC row transfer parsing for protocol-only row_count and column metadata counts (no length inference); multi-result-set and cursor_id/transaction_status confirmation on real Oracle 21c corpus."
+    },
+    {
+      "id": "M3",
+      "status": "next",
+      "scope": "Stored procedure/RPC call opcode and call shape on real 21c capture; Oracle 19c real corpus verification and explicit 19c/21c semantic diffs; full field-level 25/17? mapping finalize against PR-1 effective catalog and PR-2 emitter/registration."
+    }
+  ],
+  "unverified_boundaries": [
+    "No real Oracle 19c capture executed; 19c profile boundaries retained and unverified.",
+    "Row transfer/row_count and column counts not implemented yet (honest R_FIELD_DECODE_UNSUPPORTED; no length-based inference).",
+    "TTC call opcode for stored procedure/RPC call form not confirmed on real capture; only sql(0x61)/plsql(0x29) mapped; other opcodes fail closed.",
+    "cursor_id and transaction_status are field-level R_FIELD_DECODE_UNSUPPORTED until confirmed stable on real captures.",
+    "auth_mechanism closed enum missing in overlay v0.3 JSON; candidate lowercase values o5logon/password used pending PR-1 freeze; unknown auth tokens -> R_FIELD_ENUM_UNKNOWN.",
+    "Proxy/pre-auth packet loss, capture started mid-session, Oracle compression/checksum-only variants, TCPS inside TNS upgrade, and thin-driver TTC connect packets inside connect_data not yet covered.",
+    "Raw SQL/cursor row values never emitted; sql-template-v1/error-message-v1 private helpers in src/tns are to be replaced by shared normalization on PR-2 rebase."
+  ],
+  "unit_fixture_note": "All tests under src/tns/tests are synthetic protocol-level wire fixtures in Oracle 21c TNS/TTC v6 layout; they are NOT real engine/QA acceptance evidence."
+}
