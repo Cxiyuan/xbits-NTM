@@ -15,6 +15,7 @@ import (
 	"github.com/Cxiyuan/xbits-NTM/poc/xbits-kafka-connector-gateway/internal/ingress"
 	"github.com/Cxiyuan/xbits-NTM/poc/xbits-kafka-connector-gateway/internal/producer"
 	"github.com/Cxiyuan/xbits-NTM/poc/xbits-kafka-connector-gateway/internal/routing"
+	"github.com/Cxiyuan/xbits-NTM/poc/xbits-kafka-connector-gateway/internal/scope"
 	"github.com/Cxiyuan/xbits-NTM/poc/xbits-kafka-connector-gateway/internal/state"
 )
 
@@ -22,6 +23,7 @@ type scriptedProducer struct {
 	mu        sync.Mutex
 	calls     int
 	failCalls map[int]bool
+	attempted []producer.Record
 	delivered []producer.Record
 }
 
@@ -29,6 +31,7 @@ func (p *scriptedProducer) Produce(_ context.Context, records ...producer.Record
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.calls++
+	p.attempted = append(p.attempted, records...)
 	if p.failCalls[p.calls] {
 		return os.ErrDeadlineExceeded
 	}
@@ -48,6 +51,12 @@ func (p *scriptedProducer) snapshot() (int, []producer.Record) {
 	return p.calls, append([]producer.Record(nil), p.delivered...)
 }
 
+func (p *scriptedProducer) attemptedSnapshot() []producer.Record {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return append([]producer.Record(nil), p.attempted...)
+}
+
 func newRecorderGateway(t *testing.T) (Config, *gateway, routing.SourceBinding) {
 	t.Helper()
 	cfg := testConfig(t)
@@ -60,6 +69,9 @@ func newRecorderGateway(t *testing.T) (Config, *gateway, routing.SourceBinding) 
 		Framing:    routing.FramingLengthPrefixU32BE,
 		SocketPath: filepath.Join(cfg.SocketDir, "recorder-rec-01-suppress_audit.sock"), PeerUID: 1001,
 	}}
+	if err := cfg.Validate(); err != nil {
+		t.Fatal(err)
+	}
 	gw, err := newGateway(cfg)
 	if err != nil {
 		t.Fatal(err)
@@ -180,6 +192,14 @@ func TestV10B5FlushAuditPositiveAckOnlyNegativeRetryAndRestart(t *testing.T) {
 	if calls != 2 || len(delivered) != 1 {
 		t.Fatalf("before retry calls=%d delivered=%d", calls, len(delivered))
 	}
+	attemptedAfterRetry := scripted.attemptedSnapshot()
+	if len(attemptedAfterRetry) != 2 || attemptedAfterRetry[0].IdempotencyKey == "" || attemptedAfterRetry[1].IdempotencyKey == "" {
+		t.Fatalf("audit records missing deterministic idempotency key: %+v", attemptedAfterRetry)
+	}
+	if attemptedAfterRetry[0].IdempotencyKey != "audit-outbox:1:audit-v10-a" ||
+		attemptedAfterRetry[1].IdempotencyKey != "audit-outbox:2:audit-v10-b" {
+		t.Fatalf("unexpected idempotency keys: %q %q", attemptedAfterRetry[0].IdempotencyKey, attemptedAfterRetry[1].IdempotencyKey)
+	}
 	firstEvent, err := envelope.ParseEvent(delivered[0].Value)
 	if err != nil || !strings.Contains(firstEvent.Payload, "audit-v10-a") {
 		t.Fatalf("first delivered envelope mismatch: %+v err=%v", firstEvent, err)
@@ -199,6 +219,10 @@ func TestV10B5FlushAuditPositiveAckOnlyNegativeRetryAndRestart(t *testing.T) {
 	secondEvent, _ := envelope.ParseEvent(delivered[1].Value)
 	if !strings.Contains(secondEvent.Payload, "audit-v10-b") {
 		t.Fatalf("second delivered envelope payload=%s", secondEvent.Payload)
+	}
+	attempted := scripted.attemptedSnapshot()
+	if len(attempted) != 3 || attempted[1].IdempotencyKey != attempted[2].IdempotencyKey {
+		t.Fatalf("retry after negative ACK must reuse idempotency key: %+v", attempted)
 	}
 
 	// Add one more pending audit then restart: the durable ledger recovers
@@ -286,6 +310,14 @@ func TestV10B5CorruptLocalStateFailsClosedAndManualResetCLI(t *testing.T) {
 		t.Fatal("missing persistent progress after init must fail closed at startup")
 	}
 	os.Args = []string{"xbits-kafka-connector-gateway", "--config", configPath, "--reset-local-state"}
+	if err := run(); err == nil {
+		t.Fatal("--reset-local-state without explicit confirmation must be rejected")
+	}
+	os.Args = []string{"xbits-kafka-connector-gateway", "--config", configPath, "--reset-local-state", "--confirm-local-state-reset"}
+	if err := run(); err == nil {
+		t.Fatal("full-loss reset without higher confirmed epoch must be rejected")
+	}
+	os.Args = []string{"xbits-kafka-connector-gateway", "--config", configPath, "--reset-local-state", "--confirm-local-state-reset", "--reset-epoch", "8"}
 	if err := run(); err != nil {
 		t.Fatalf("--reset-local-state: %v", err)
 	}
@@ -299,7 +331,280 @@ func TestV10B5CorruptLocalStateFailsClosedAndManualResetCLI(t *testing.T) {
 	defer gw.stop()
 	initializeTestGateway(t, gw)
 	result, err := gw.scopes.OpenScope(scopeKeyForBinding(cfg.Bindings[0]), cfg.InitialEpoch, time.Now().UTC())
-	if err != nil || result.FailClosed {
+	if err != nil || result.FailClosed || result.Epoch != 8 {
 		t.Fatalf("open after manual reset result=%+v err=%v", result, err)
+	}
+}
+
+func writeCLIConfig(t *testing.T, cfg *Config) string {
+	t.Helper()
+	if err := cfg.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "gateway-config.json")
+	data, err := json.Marshal(*cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func TestV10B1bInitRejectsExistingTracesAndResetPreservesAuditProgress(t *testing.T) {
+	cfg := testConfig(t)
+	cfg.ControlMetricIntervalMS = 0
+	cfg.Bindings = []routing.SourceBinding{{
+		SourceID: "recorder-suppress-audit", ProbeID: cfg.ProbeID, Iface: cfg.Iface,
+		Engine: "recorder", Stream: "suppress_audit", PayloadSchemaVersion: "xbits.suppress_audit.v1",
+		InstanceID: "rec-01", CapturePointID: "cp-review-01",
+		Framing:    routing.FramingLengthPrefixU32BE,
+		SocketPath: filepath.Join(cfg.SocketDir, "recorder-rec-01-suppress_audit.sock"), PeerUID: 1001,
+	}}
+	configPath := writeCLIConfig(t, &cfg)
+	oldArgs := os.Args
+	t.Cleanup(func() { os.Args = oldArgs })
+	os.Args = []string{"xbits-kafka-connector-gateway", "--config", configPath, "--init-local-state"}
+	if err := run(); err != nil {
+		t.Fatalf("init: %v", err)
+	}
+	now := time.Now().UTC()
+	gw, err := newGateway(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	initializeTestGateway(t, gw)
+	key := scopeKeyForBinding(cfg.Bindings[0])
+	if _, err := gw.scopes.OpenScope(key, 7, now); err != nil {
+		t.Fatal(err)
+	}
+	if err := gw.scopes.Acquire(key, "conn-1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := gw.scopes.NextSeq(key, "conn-1", now); err != nil {
+		t.Fatal(err)
+	}
+	// Persist progress and one accepted+published audit outbox record.
+	if err := gw.stateStore.RecordProgress(cfg.ProbeID, cfg.Iface, "recorder", "rec-01", "suppress_audit", "xbits.control", 7, 1, now); err != nil {
+		t.Fatal(err)
+	}
+	if err := gw.admitFrame(context.Background(), &cfg.Bindings[0], ingressFrameForTest(validAuditPayload("audit-b1b-1", "22222222-2222-4222-8222-222222222222")), "conn-1"); err != nil {
+		t.Fatal(err)
+	}
+	gw.producer = &scriptedProducer{}
+	if err := gw.flushAudit(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	gw.stop()
+	// Delete only init.anchor: OpenScope must fail closed and --init must not
+	// overwrite progress/audit-progress/outbox.
+	if err := os.Remove(state.InitAnchorPath(cfg.StateRoot)); err != nil {
+		t.Fatal(err)
+	}
+	os.Args = []string{"xbits-kafka-connector-gateway", "--config", configPath, "--init-local-state"}
+	if err := run(); err == nil {
+		t.Fatal("--init-local-state must reject when existing progress/outbox/sidecar traces exist")
+	}
+	apBefore, found, err := state.LoadAuditProgress(cfg.StateRoot)
+	if err != nil || !found || apBefore.Cursor != 1 || apBefore.Published != 1 {
+		t.Fatalf("rejected init changed audit progress: %+v found=%v err=%v", apBefore, found, err)
+	}
+	outboxBefore, err := state.OpenOutbox(cfg.StateRoot)
+	if err != nil || outboxBefore.Pending() != 0 || len(outboxBefore.Entries()) != 1 {
+		t.Fatalf("rejected init changed outbox: pending=%d entries=%d err=%v", outboxBefore.Pending(), len(outboxBefore.Entries()), err)
+	}
+	os.Args = []string{"xbits-kafka-connector-gateway", "--config", configPath, "--reset-local-state"}
+	if err := run(); err == nil {
+		t.Fatal("reset must require explicit --confirm-local-state-reset")
+	}
+	os.Args = []string{"xbits-kafka-connector-gateway", "--config", configPath, "--reset-local-state", "--confirm-local-state-reset"}
+	if err := run(); err != nil {
+		t.Fatalf("confirmed reset with preserved persistent history: %v", err)
+	}
+	if err := state.VerifyStateFiles(cfg.StateRoot); err != nil {
+		t.Fatalf("state after reset: %v", err)
+	}
+	apAfter, found, err := state.LoadAuditProgress(cfg.StateRoot)
+	if err != nil || !found || apAfter.Cursor != 1 || apAfter.Published != 1 {
+		t.Fatalf("reset cleared audit cursor/published: %+v found=%v err=%v", apAfter, found, err)
+	}
+	outboxAfter, err := state.OpenOutbox(cfg.StateRoot)
+	if err != nil || len(outboxAfter.Entries()) != 1 || outboxAfter.Pending() != 0 {
+		t.Fatalf("reset cleared audit outbox: entries=%d pending=%d err=%v", len(outboxAfter.Entries()), outboxAfter.Pending(), err)
+	}
+	progress, found, err := state.LoadProgress(cfg.StateRoot)
+	if err != nil || !found || len(progress.Entries) != 1 || progress.Entries[0].LastSeq != 1 {
+		t.Fatalf("reset cleared progress: %+v found=%v err=%v", progress, found, err)
+	}
+	restarted, err := newGateway(cfg)
+	if err != nil {
+		t.Fatalf("restart after reset: %v", err)
+	}
+	defer restarted.stop()
+	initializeTestGateway(t, restarted)
+	result, err := restarted.scopes.OpenScope(key, 7, time.Now().UTC())
+	if err != nil || result.FailClosed || result.Epoch != 8 || result.LastSeq != 0 {
+		t.Fatalf("restart after reset open=%+v err=%v", result, err)
+	}
+	if err := restarted.scopes.Acquire(key, "conn-2"); err != nil {
+		t.Fatal(err)
+	}
+	if epoch, seq, err := restarted.scopes.NextSeq(key, "conn-2", time.Now().UTC()); err != nil || epoch != 8 || seq != 1 {
+		t.Fatalf("after reset next seq epoch=%d seq=%d err=%v (old epoch 7 reused?)", epoch, seq, err)
+	}
+}
+
+func TestV10B1aCLIFullLossResetRequiresHigherEpoch(t *testing.T) {
+	cfg := testConfig(t)
+	cfg.ControlMetricIntervalMS = 0
+	cfg.Bindings = []routing.SourceBinding{{
+		SourceID: "recorder-suppress-audit", ProbeID: cfg.ProbeID, Iface: cfg.Iface,
+		Engine: "recorder", Stream: "suppress_audit", PayloadSchemaVersion: "xbits.suppress_audit.v1",
+		InstanceID: "rec-01", CapturePointID: "cp-review-01",
+		Framing:    routing.FramingLengthPrefixU32BE,
+		SocketPath: filepath.Join(cfg.SocketDir, "recorder-rec-01-suppress_audit.sock"), PeerUID: 1001,
+	}}
+	configPath := writeCLIConfig(t, &cfg)
+	oldArgs := os.Args
+	t.Cleanup(func() { os.Args = oldArgs })
+	os.Args = []string{"xbits-kafka-connector-gateway", "--config", configPath, "--init-local-state"}
+	if err := run(); err != nil {
+		t.Fatal(err)
+	}
+	gw, err := newGateway(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	initializeTestGateway(t, gw)
+	key := scopeKeyForBinding(cfg.Bindings[0])
+	if _, err := gw.scopes.OpenScope(key, 7, time.Now().UTC()); err != nil {
+		t.Fatal(err)
+	}
+	if err := gw.scopes.Acquire(key, "conn-1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := gw.scopes.NextSeq(key, "conn-1", time.Now().UTC()); err != nil {
+		t.Fatal(err)
+	}
+	gw.stop()
+	for _, dir := range []string{cfg.CheckpointRoot, cfg.EpochHighWaterRoot, cfg.StateRoot} {
+		if err := os.RemoveAll(dir); err != nil {
+			t.Fatal(err)
+		}
+	}
+	os.Args = []string{"xbits-kafka-connector-gateway", "--config", configPath, "--reset-local-state", "--confirm-local-state-reset"}
+	if err := run(); err == nil {
+		t.Fatal("full-loss reset configured=7 must be rejected without higher --reset-epoch")
+	}
+	os.Args = []string{"xbits-kafka-connector-gateway", "--config", configPath, "--reset-local-state", "--confirm-local-state-reset", "--reset-epoch", "7"}
+	if err := run(); err == nil {
+		t.Fatal("full-loss reset with --reset-epoch 7 must be rejected")
+	}
+	os.Args = []string{"xbits-kafka-connector-gateway", "--config", configPath, "--reset-local-state", "--confirm-local-state-reset", "--reset-epoch", "8"}
+	if err := run(); err != nil {
+		t.Fatalf("full-loss confirmed higher epoch reset: %v", err)
+	}
+	cpPath, _ := scope.CheckpointPath(cfg.CheckpointRoot, "recorder", "rec-01", "suppress_audit")
+	cp, err := scope.LoadCheckpoint(cpPath)
+	if err != nil || cp.Epoch != 8 || cp.LastSeq != 0 {
+		t.Fatalf("reset checkpoint=%+v err=%v want epoch 8 seq 0 (old epoch 7/seq1 must not be reused)", cp, err)
+	}
+	anchor, found, err := state.ReadScopeAnchor(cfg.StateRoot, key.Engine, key.InstanceID, key.Stream)
+	if err != nil || !found || !anchor.LostHighWater || anchor.LastEpoch != 8 {
+		t.Fatalf("lost high-water fact missing after full-loss reset: anchor=%+v found=%v err=%v", anchor, found, err)
+	}
+}
+
+func TestV10Minor5AuditLedgerFailureRollsBackQueuedMarker(t *testing.T) {
+	cfg, gw, binding := newRecorderGateway(t)
+	defer gw.stop()
+	key := scopeKeyForBinding(binding)
+	ledgerPath := filepath.Join(cfg.StateRoot, "audit-outbox.jsonl")
+	if err := os.Remove(ledgerPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(ledgerPath, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	server, client := net.Pipe()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_ = gw.handleConnection(context.Background(), &binding, server)
+	}()
+	if _, err := client.Write(encodeLP(ingress.AuditAckCapabilityPayload())); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.Write(encodeLP(validAuditPayload("audit-rollback", "22222222-2222-4222-8222-222222222222"))); err != nil {
+		t.Fatal(err)
+	}
+	payload := readLP(t, client, 2*time.Second)
+	var ack map[string]any
+	if err := json.Unmarshal(payload, &ack); err != nil {
+		t.Fatal(err)
+	}
+	if ack["accepted"] != false || ack["audit_acked"] != false || ack["reason"] != "audit_ledger_write_failed" {
+		t.Fatalf("ledger append failure ACK mismatch: %v", ack)
+	}
+	_ = client.Close()
+	<-done
+	if _, ok := gw.queues.Dequeue("control"); ok {
+		t.Fatal("ledger append failure left a stale queued suppress_audit marker")
+	}
+	if status, _ := gw.scopes.Status(key); status.LastSeq != 1 {
+		t.Fatalf("ledger append failure must keep seq consumed without reuse: %+v", status)
+	}
+	if st := gw.auditOutboxSnapshot(); st["pending"].(int) != 0 || st["cursor"].(uint64) != 0 || st["published"].(uint64) != 0 {
+		t.Fatalf("rejected audit must not enter outbox: %v", st)
+	}
+	// Restore ledger path and confirm a subsequent valid audit gets next seq
+	// and only that audit is flushed with an idempotency key.
+	if err := os.Remove(ledgerPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(ledgerPath, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// In-memory ledger remains empty after failed append; reopen state outbox
+	// by reloading gateway state is not needed because append failed before
+	// adding an entry.
+	server2, client2 := net.Pipe()
+	done2 := make(chan struct{})
+	go func() {
+		defer close(done2)
+		_ = gw.handleConnection(context.Background(), &binding, server2)
+	}()
+	if _, err := client2.Write(encodeLP(ingress.AuditAckCapabilityPayload())); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client2.Write(encodeLP(validAuditPayload("audit-after-rollback", "22222222-2222-4222-8222-222222222223"))); err != nil {
+		t.Fatal(err)
+	}
+	payload2 := readLP(t, client2, 2*time.Second)
+	var ack2 map[string]any
+	if err := json.Unmarshal(payload2, &ack2); err != nil {
+		t.Fatal(err)
+	}
+	if ack2["accepted"] != true || ack2["audit_acked"] != true {
+		t.Fatalf("subsequent audit not accepted: %v", ack2)
+	}
+	if seq, _ := ack2["seq"].(float64); seq != 2 {
+		t.Fatalf("subsequent audit seq=%v want 2 (seq 1 must not be reused)", ack2["seq"])
+	}
+	_ = client2.Close()
+	<-done2
+	marker, ok := gw.queues.Dequeue("control")
+	if !ok || marker.Seq != 2 {
+		t.Fatalf("expected only the accepted audit marker seq=2, got %+v ok=%v", marker, ok)
+	}
+	scripted := &scriptedProducer{}
+	gw.producer = scripted
+	if err := gw.flushAudit(context.Background()); err != nil {
+		t.Fatalf("flush accepted audit: %v", err)
+	}
+	attempted := scripted.attemptedSnapshot()
+	if len(attempted) != 1 || !strings.Contains(string(attempted[0].Value), "audit-after-rollback") || attempted[0].IdempotencyKey == "" {
+		t.Fatalf("flush produced wrong set: %+v", attempted)
 	}
 }

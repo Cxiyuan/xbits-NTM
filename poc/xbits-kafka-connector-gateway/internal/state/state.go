@@ -45,16 +45,19 @@ type InitAnchor struct {
 // checkpoint/high-water/marker for a registered scope is never mistaken for a
 // fresh install.
 type ScopeAnchor struct {
-	Schema       string `json:"schema"`
-	ProbeID      string `json:"probe_id"`
-	Iface        string `json:"iface"`
-	Engine       string `json:"engine"`
-	InstanceID   string `json:"instance_id"`
-	Stream       string `json:"stream"`
-	InitialEpoch int64  `json:"initial_epoch"`
-	LastEpoch    int64  `json:"last_epoch"`
-	RegisteredAt string `json:"registered_at"`
-	UpdatedAt    string `json:"updated_at"`
+	Schema        string `json:"schema"`
+	ProbeID       string `json:"probe_id"`
+	Iface         string `json:"iface"`
+	Engine        string `json:"engine"`
+	InstanceID    string `json:"instance_id"`
+	Stream        string `json:"stream"`
+	InitialEpoch  int64  `json:"initial_epoch"`
+	LastEpoch     int64  `json:"last_epoch"`
+	RegisteredAt  string `json:"registered_at"`
+	UpdatedAt     string `json:"updated_at"`
+	LostHighWater bool   `json:"lost_high_water,omitempty"`
+	LastResetAt   string `json:"last_reset_at,omitempty"`
+	ResetReason   string `json:"reset_reason,omitempty"`
 }
 
 func cleanPart(value string) bool {
@@ -313,6 +316,10 @@ type Entry struct {
 	Payload []byte
 }
 
+func (e Entry) IdempotencyKey() string {
+	return fmt.Sprintf("audit-outbox:%d:%s", e.Index, e.AuditID)
+}
+
 func (l *AuditLedger) Entries() []Entry {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -366,9 +373,44 @@ func (s *Store) Initialized() bool {
 	return err == nil && found
 }
 
+// ExistingInitializationTraces lists any persistent state artifacts that show
+// this installation was already initialized even when init.anchor is missing.
+func ExistingInitializationTraces(root string) ([]string, error) {
+	if root == "" {
+		return nil, errors.New("persistent state root is required")
+	}
+	candidates := []string{
+		InitAnchorPath(root), ProgressPath(root), AuditProgressPath(root),
+		filepath.Join(root, auditOutboxFile), filepath.Join(root, gatewayAuditFile),
+		filepath.Join(root, scopeAnchorDir),
+	}
+	var traces []string
+	for _, path := range candidates {
+		info, err := os.Lstat(path)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return traces, err
+		}
+		if path == filepath.Join(root, scopeAnchorDir) && info.IsDir() {
+			entries, readErr := os.ReadDir(path)
+			if readErr != nil {
+				return traces, readErr
+			}
+			if len(entries) == 0 {
+				continue
+			}
+		}
+		traces = append(traces, filepath.Base(path))
+	}
+	return traces, nil
+}
+
 // Initialize writes the manual fresh-install anchor and empty durable state
 // files. If an anchor already exists it is a no-op (never silently recreates
-// missing files after initialization).
+// missing files after initialization). Any other existing trace is refused so
+// --init-local-state can never reset progress/cursor/outbox after a loss.
 func InitializeLocalState(root string, anchor InitAnchor, now time.Time) error {
 	if root == "" {
 		return errors.New("persistent state root is required")
@@ -377,6 +419,13 @@ func InitializeLocalState(root string, anchor InitAnchor, now time.Time) error {
 		return err
 	} else if found {
 		return nil
+	}
+	traces, err := ExistingInitializationTraces(root)
+	if err != nil {
+		return err
+	}
+	if len(traces) > 0 {
+		return fmt.Errorf("%w: existing traces %v", ErrAlreadyInitialized, traces)
 	}
 	if err := EnsureProtectedDir(root); err != nil {
 		return err
@@ -668,9 +717,13 @@ func (o *Outbox) Append(auditID, topic string, key, payload []byte, now time.Tim
 }
 
 // Flush publishes pending entries in-order to the platform boundary. Only a
-// positive ACK advances cursor/published and persists progress; a negative ACK
-// increments failed, keeps the entry pending for retry and never drops audit.
-func (o *Outbox) Flush(ctx context.Context, produce func(topic string, key, payload []byte) error, now time.Time) (int, error) {
+// positive ACK advances cursor/published; a negative ACK increments failed,
+// keeps the entry pending for retry and never drops audit. A positive ACK is
+// followed by a durable progress write; if that write fails the in-memory
+// cursor still advances so the same process cannot republish it, and every
+// record carries a deterministic idempotency key for restart/dedup at the
+// platform boundary.
+func (o *Outbox) Flush(ctx context.Context, produce func(Entry) error, now time.Time) (int, error) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	entries := o.ledger.Entries()
@@ -680,11 +733,10 @@ func (o *Outbox) Flush(ctx context.Context, produce func(topic string, key, payl
 			return flushed, ctx.Err()
 		}
 		entry := entries[o.progress.Cursor]
-		if err := produce(entry.Topic, entry.Key, entry.Payload); err != nil {
-			// Negative ACK: retain entry, do not advance cursor/published.
+		if err := produce(entry); err != nil {
 			o.progress.Failed++
 			if saveErr := SaveAuditProgressAtomic(o.root, o.progress, now); saveErr != nil {
-				return flushed, saveErr
+				return flushed, fmt.Errorf("%v (also failed to persist failure counter: %w)", err, saveErr)
 			}
 			return flushed, err
 		}
@@ -692,12 +744,15 @@ func (o *Outbox) Flush(ctx context.Context, produce func(topic string, key, payl
 			Schema: AuditProgressSchema, Cursor: o.progress.Cursor + 1,
 			Published: o.progress.Published + 1, Failed: o.progress.Failed,
 		}
-		if err := SaveAuditProgressAtomic(o.root, next, now); err != nil {
-			// Persist failed before advancing in-memory cache: never fake success.
-			return flushed, err
-		}
+		saveErr := SaveAuditProgressAtomic(o.root, next, now)
+		// Positive ACK: advance in-memory cursor even if durable progress write
+		// failed, preventing same-process duplicate publish; idempotency key
+		// protects restart/dedup.
 		o.progress = next
 		flushed++
+		if saveErr != nil {
+			return flushed, fmt.Errorf("audit progress persist failed after positive ACK for %s: %w", entry.IdempotencyKey(), saveErr)
+		}
 	}
 	return flushed, nil
 }

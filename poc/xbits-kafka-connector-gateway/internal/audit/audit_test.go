@@ -1,6 +1,9 @@
 package audit
 
 import (
+	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -8,8 +11,9 @@ import (
 func validEvent() Event {
 	return Event{
 		Schema: SchemaV1, AuditID: "audit-1", Action: "applied", Event: "applied",
-		RequestID: "11111111-1111-4111-8111-111111111111",
-		ProbeID:   "probe-review-01", Iface: "eth0",
+		RequestID:     "11111111-1111-4111-8111-111111111111",
+		SuppressionID: "22222222-2222-4222-8222-222222222222",
+		ProbeID:       "probe-review-01", Iface: "eth0",
 		Outcome: "applied", OutcomeCode: "S1_APPLIED",
 		Timestamp: "2026-12-14T10:00:00Z", AuditReceipt: "audit:test:1",
 		ReasonCode: "R_FALSE_POSITIVE_WEB_SCANNER",
@@ -32,12 +36,16 @@ func TestB5StrictValidatorPositive(t *testing.T) {
 	if err := ValidateAuditEvents([]Event{validEvent()}); err != nil {
 		t.Fatalf("exported snapshot validator rejected valid event: %v", err)
 	}
-	// Active field-scoped reason explicitly satisfies genuinely unavailable fields.
+	// Active field-scoped reason explicitly satisfies genuinely unavailable
+	// fields on non-command events (applied never waives tuple/rule identity).
 	e := validEvent()
+	e.Action, e.Event = "fail_open_cleared", "fail_open_cleared"
+	e.Outcome, e.OutcomeCode = "SUP_MALFORMED_FRAME", "SUP_MALFORMED_FRAME"
+	e.SuppressionID = ""
 	e.Tuple = nil
 	e.UnavailableReasons = map[string]string{"tuple": "R_FIELD_NOT_APPLICABLE"}
 	if err := ValidateAuditEvent(e); err != nil {
-		t.Fatalf("active unavailable reason for tuple rejected: %v", err)
+		t.Fatalf("active unavailable reason for non-command tuple rejected: %v", err)
 	}
 	e = validEvent()
 	e.AuditReceipt = ""
@@ -107,6 +115,30 @@ func TestB5StrictValidatorRejectsAllNegativeCases(t *testing.T) {
 			e.RuleGroupSHA256 = ""
 		}},
 		{"malformed_schema", func(e *Event) { e.Schema = "xbits.suppress_audit.v2" }},
+		{"action_outcome_cross_field_mismatch", func(e *Event) {
+			e.Action, e.Event = "released", "released"
+			e.Outcome, e.OutcomeCode = "rejected", "S1_APPLIED"
+		}},
+		{"applied_empty_tuple", func(e *Event) {
+			e.Tuple = &Tuple{}
+		}},
+		{"applied_forged_ip_tuple", func(e *Event) {
+			e.Tuple = &Tuple{SrcIP: "not-an-ip", DstIP: "10.0.0.20", Protocol: "tcp"}
+		}},
+		{"applied_missing_suppression_id", func(e *Event) { e.SuppressionID = "" }},
+		{"applied_missing_analysis_conclusion_ref", func(e *Event) { e.AnalysisConclusionRef = "" }},
+		{"applied_missing_sid_rev_blanket_unavailable", func(e *Event) {
+			e.SID, e.Rev = 0, 0
+			e.Tuple = &Tuple{SrcIP: "10.0.0.10", DstIP: "10.0.0.20", Protocol: "tcp"}
+			e.UnavailableReasons = map[string]string{
+				"sid": "R_FIELD_NOT_APPLICABLE", "rev": "R_FIELD_NOT_APPLICABLE",
+				"rule_group_id": "R_FIELD_NOT_APPLICABLE", "rule_group_sha256": "R_FIELD_NOT_APPLICABLE",
+			}
+		}},
+		{"applied_missing_tuple_blanket_unavailable", func(e *Event) {
+			e.Tuple = nil
+			e.UnavailableReasons = map[string]string{"tuple": "R_FIELD_NOT_APPLICABLE"}
+		}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -128,7 +160,7 @@ func TestB5StrictValidatorRejectsAllNegativeCases(t *testing.T) {
 }
 
 func TestB5PublishAndMalformedPayloadRejectBeforeAccept(t *testing.T) {
-	base := `{"schema":"xbits.suppress_audit.v1","audit_id":"audit-1","event":"applied","action":"applied","request_id":"11111111-1111-4111-8111-111111111111","probe_id":"probe-review-01","iface":"eth0","outcome":"applied","outcome_code":"S1_APPLIED","timestamp":"2026-12-14T10:00:00Z","audit_receipt":"audit:test:1","reason_code":"R_FALSE_POSITIVE_WEB_SCANNER","sid":2100101,"rev":1,"tuple":{"src_ip":"10.0.0.10","src_port":54321,"dst_ip":"10.0.0.20","dst_port":443,"protocol":"tcp"},"ttl_s":3600,"key_id":"review-key","ruleset_sha256":"` + strings.Repeat("a", 64) + `"}`
+	base := `{"schema":"xbits.suppress_audit.v1","audit_id":"audit-1","event":"applied","action":"applied","request_id":"11111111-1111-4111-8111-111111111111","probe_id":"probe-review-01","iface":"eth0","outcome":"applied","outcome_code":"S1_APPLIED","suppression_id":"22222222-2222-4222-8222-222222222222","analysis_conclusion_ref":"conclusion:test","timestamp":"2026-12-14T10:00:00Z","audit_receipt":"audit:test:1","reason_code":"R_FALSE_POSITIVE_WEB_SCANNER","sid":2100101,"rev":1,"tuple":{"src_ip":"10.0.0.10","src_port":54321,"dst_ip":"10.0.0.20","dst_port":443,"protocol":"tcp"},"ttl_s":3600,"key_id":"review-key","ruleset_sha256":"` + strings.Repeat("a", 64) + `"}`
 	accepted := 0
 	if err := Publish([]byte(base), func(*Event) error { accepted++; return nil }); err != nil || accepted != 1 {
 		t.Fatalf("valid publish failed: err=%v accepted=%d", err, accepted)
@@ -150,5 +182,70 @@ func TestB5PublishAndMalformedPayloadRejectBeforeAccept(t *testing.T) {
 	}
 	if accepted != 0 {
 		t.Fatalf("malformed publish reached accept %d times", accepted)
+	}
+}
+
+func TestB5RealProducer12EventsAndFrozenR3SamplesPassStrictValidator(t *testing.T) {
+	type fixtureEvent struct {
+		name    string
+		payload string
+	}
+	loadFixture := func(name string) []fixtureEvent {
+		t.Helper()
+		data, err := os.ReadFile(filepath.Join("testdata", name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var doc struct {
+			Events []struct {
+				Label   string          `json:"label"`
+				Action  string          `json:"action"`
+				Name    string          `json:"name"`
+				Payload string          `json:"payload"`
+				Event   json.RawMessage `json:"event"`
+			} `json:"events"`
+		}
+		if err := json.Unmarshal(data, &doc); err != nil {
+			t.Fatal(err)
+		}
+		var events []fixtureEvent
+		for _, entry := range doc.Events {
+			ev := fixtureEvent{name: entry.Label}
+			if ev.name == "" {
+				ev.name = entry.Name
+			}
+			if entry.Action != "" {
+				ev.name = ev.name + "/" + entry.Action
+			}
+			switch {
+			case entry.Payload != "":
+				ev.payload = entry.Payload
+			case len(entry.Event) > 0:
+				ev.payload = string(entry.Event)
+			}
+			events = append(events, ev)
+		}
+		return events
+	}
+
+	producerEvents := loadFixture("producer_events.json")
+	if len(producerEvents) != 12 {
+		t.Fatalf("producer fixture events=%d want 12", len(producerEvents))
+	}
+	for index, item := range producerEvents {
+		if _, err := ParseAndValidate([]byte(item.payload)); err != nil {
+			t.Fatalf("producer event %d (%s) rejected: %v\npayload=%s", index, item.name, err, item.payload)
+		}
+		t.Logf("PASS producer[%02d] %s", index+1, item.name)
+	}
+	r3Events := loadFixture("r3_events.json")
+	if len(r3Events) != 2 {
+		t.Fatalf("r3 fixture events=%d want 2", len(r3Events))
+	}
+	for index, item := range r3Events {
+		if _, err := ParseAndValidate([]byte(item.payload)); err != nil {
+			t.Fatalf("frozen r3 sample %d (%s) rejected: %v\npayload=%s", index, item.name, err, item.payload)
+		}
+		t.Logf("PASS r3[%d] %s", index+1, item.name)
 	}
 }

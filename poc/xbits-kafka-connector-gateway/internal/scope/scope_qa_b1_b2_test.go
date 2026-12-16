@@ -180,7 +180,7 @@ func TestB1OpenScopeFailureCleansScopesMap(t *testing.T) {
 	if err := os.Remove(instanceDir); err != nil {
 		t.Fatal(err)
 	}
-	resetResult, err := manager.ResetScope(key, 7, testTime())
+	resetResult, err := manager.ResetScopeConfirmed(key, 7, 8, testTime())
 	if err != nil {
 		t.Fatalf("manual reset after cleanup: %v", err)
 	}

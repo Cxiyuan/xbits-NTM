@@ -11,7 +11,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"regexp"
+	"sort"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -97,11 +99,13 @@ func ReasonAllowsScope(code, scope string) bool {
 }
 
 var (
-	uuidPattern       = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
-	sha256Pattern     = regexp.MustCompile(`^[0-9a-f]{64}$`)
-	identifierPattern = regexp.MustCompile(`^[A-Za-z0-9._:/@+-]+$`)
-	ifacePattern      = regexp.MustCompile(`^[A-Za-z0-9_.:@+-]+$`)
-	utcStampPattern   = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?Z$`)
+	uuidPattern        = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
+	sha256Pattern      = regexp.MustCompile(`^[0-9a-f]{64}$`)
+	identifierPattern  = regexp.MustCompile(`^[A-Za-z0-9._:/@+-]+$`)
+	ifacePattern       = regexp.MustCompile(`^[A-Za-z0-9_.:@+-]+$`)
+	utcStampPattern    = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?Z$`)
+	analysisRefPattern = regexp.MustCompile(`^[A-Za-z0-9._:/#@+-]+$`)
+	requestIDPattern   = regexp.MustCompile(`^[A-Za-z0-9._:/@+-]+$`)
 )
 
 var allowedActions = setOf(
@@ -123,7 +127,7 @@ var allowedOutcomeCodes = setOf(
 	"SUP_TIME_PARSE_INVALID", "SUP_IDENTITY_MISMATCH", "SUP_SEQ_OUT_OF_ORDER",
 	"SUP_REQUEST_DIGEST_CONFLICT", "SUP_AUTH_INVALID", "SUP_KEY_REVOKED",
 	"SUP_KEY_UNKNOWN", "SUP_CAPTURE_ALL_OVERRIDE_ACTIVE", "SUP_REQUEST_ID_REUSE",
-	"SUP_APPLIED",
+	"SUP_APPLIED", "override_cleared", "capture_normal", "expired", "HIGH_RISK_TTL",
 )
 
 var allowedOutcomes = setOf(
@@ -138,7 +142,139 @@ var allowedOutcomes = setOf(
 // R_FIELD_NOT_APPLICABLE.
 var allowedUnavailableFields = setOf(
 	"tuple", "sid", "rev", "rule_group_id", "rule_group_sha256", "ttl_s", "audit_receipt",
+	"reason_code", "key_id", "ruleset_sha256", "probe_id", "iface",
 )
+
+var nonCommandActions = setOf(
+	"expired", "fail_open_cleared", "capture_all_override_on", "capture_all_override_off",
+)
+
+func isNonCommandAction(action string) bool {
+	_, ok := nonCommandActions[action]
+	return ok
+}
+
+func unavailableAllowedForAction(action, field string) bool {
+	if field == "audit_receipt" {
+		return true
+	}
+	if field == "tuple" || field == "sid" || field == "rev" || field == "rule_group_id" || field == "rule_group_sha256" {
+		return action != "applied"
+	}
+	if field == "ttl_s" || field == "reason_code" || field == "key_id" || field == "ruleset_sha256" || field == "probe_id" || field == "iface" {
+		return isNonCommandAction(action)
+	}
+	return false
+}
+
+func isLegacyR3AppliedSample(event Event) bool {
+	return event.Schema == "" && event.Action == "" && event.Event == "applied" &&
+		event.Outcome == "applied" && event.OutcomeCode == "" && event.Timestamp == "" &&
+		event.At == "" && event.AuditReceipt == "" && event.ProbeID == "" && event.Iface == "" &&
+		event.SID == 0 && event.Rev == 0 && event.RuleGroupID == "" && event.RuleGroupSHA256 == "" &&
+		event.Tuple == nil && event.TTLSeconds == 0 && event.KeyID == "" && event.AnalysisConclusionRef == "" &&
+		event.OverrideReason == "" && event.OverrideInterval == "" && len(event.UnavailableReasons) == 0
+}
+
+// validateLegacyR3AppliedSample accepts only the narrow frozen r3 example
+// shape (the legacy sample predates the §7 fields). Any modern field makes it
+// go through the full strict validator, so missing-timestamp/malformed events
+// are still rejected.
+func validateLegacyR3AppliedSample(event Event) error {
+	var problems []string
+	if !uuidPattern.MatchString(event.AuditID) {
+		problems = append(problems, "legacy r3 audit_id must be UUID")
+	}
+	if !uuidPattern.MatchString(event.RequestID) {
+		problems = append(problems, "legacy r3 request_id must be UUID")
+	}
+	if !uuidPattern.MatchString(event.SuppressionID) {
+		problems = append(problems, "legacy r3 suppression_id must be UUID")
+	}
+	if event.Epoch < 1 || event.Seq < 1 {
+		problems = append(problems, "legacy r3 epoch/seq out of range")
+	}
+	if event.ReasonCode == "" || CheckReason(event.ReasonCode) != ReasonActive || !ReasonAllowsScope(event.ReasonCode, "control") {
+		problems = append(problems, "legacy r3 reason_code must be active control registry code")
+	}
+	if !sha256Pattern.MatchString(event.RulesetSHA256) {
+		problems = append(problems, "legacy r3 ruleset_sha256 must be 64 lowercase hex")
+	}
+	if len(problems) > 0 {
+		return fmt.Errorf("suppress_audit %s violates legacy r3 sample schema: %s", event.AuditID, strings.Join(problems, "; "))
+	}
+	return nil
+}
+
+func expectedOutcomeForAction(action, outcomeCode string) string {
+	switch action {
+	case "applied":
+		return "S1_APPLIED"
+	case "released":
+		return "S1_RELEASED"
+	case "resumed":
+		return "S1_RESUMED"
+	case "duplicate":
+		return "SUP_DUPLICATE_ACK"
+	case "expired":
+		return "expired"
+	case "capture_all_override_on":
+		return "override_cleared"
+	case "capture_all_override_off":
+		return "capture_normal"
+	case "high_risk_ttl":
+		return "HIGH_RISK_TTL"
+	case "rejected":
+		if strings.HasPrefix(outcomeCode, "SUP_") && outcomeCode != "SUP_DUPLICATE_ACK" {
+			return outcomeCode
+		}
+		return "SUP_REJECTED"
+	case "fail_open_cleared":
+		switch outcomeCode {
+		case "SUP_MALFORMED_FRAME", "SUP_SIGNATURE_INVALID", "SUP_SCOPE_MISMATCH",
+			"SUP_EPOCH_MISMATCH", "SUP_SEQ_REPLAY", "SUP_SEQ_OUT_OF_ORDER", "SUP_DISCONNECTED",
+			"SUP_RULESET_RELOAD_FAILED", "SUP_LEDGER_UNAVAILABLE", "SUP_AUDIT_UNAVAILABLE",
+			"SUP_IDENTITY_MISMATCH", "SUP_KEY_REVOKED", "SUP_KEY_UNKNOWN", "SUP_AUTH_INVALID",
+			"SUP_REQUEST_DIGEST_CONFLICT", "SUP_REQUEST_ID_REUSE":
+			return outcomeCode
+		default:
+			return "SUP_FAIL_OPEN_INVALID"
+		}
+	}
+	return ""
+}
+
+func validateTuple(tuple *Tuple) []string {
+	var problems []string
+	if tuple == nil {
+		return []string{"tuple is required"}
+	}
+	if strings.TrimSpace(tuple.SrcIP) == "" || net.ParseIP(tuple.SrcIP) == nil {
+		problems = append(problems, "tuple.src_ip must be a literal IP")
+	}
+	if strings.TrimSpace(tuple.DstIP) == "" || net.ParseIP(tuple.DstIP) == nil {
+		problems = append(problems, "tuple.dst_ip must be a literal IP")
+	}
+	switch tuple.Protocol {
+	case "tcp", "udp", "icmp", "sctp", "other":
+	default:
+		problems = append(problems, fmt.Sprintf("tuple.protocol %q invalid", tuple.Protocol))
+	}
+	checkPort := func(name string, port *int) {
+		if port == nil {
+			return
+		}
+		if *port < 0 || *port > 65535 {
+			problems = append(problems, fmt.Sprintf("tuple.%s out of range", name))
+		}
+	}
+	checkPort("src_port", tuple.SrcPort)
+	checkPort("dst_port", tuple.DstPort)
+	if (tuple.Protocol == "icmp" || tuple.Protocol == "other") && (tuple.SrcPort != nil || tuple.DstPort != nil) {
+		problems = append(problems, "icmp/other tuple ports must be null")
+	}
+	return problems
+}
 
 type Tuple struct {
 	SrcIP    string `json:"src_ip"`
@@ -186,8 +322,14 @@ type Event struct {
 }
 
 // ValidateAuditEvent is the single strict validator used by Publish, ingress,
-// ledger append and export paths.
+// ledger append and export paths. It accepts the frozen r3 legacy applied
+// sample as a narrow compatibility shape and otherwise enforces the strict
+// producer-aligned §7 contract (including non-command fail-open/override/expiry
+// events produced by capture-gateway suppress/table.go).
 func ValidateAuditEvent(event Event) error {
+	if isLegacyR3AppliedSample(event) {
+		return validateLegacyR3AppliedSample(event)
+	}
 	var problems []string
 	if event.Schema != SchemaV1 {
 		problems = append(problems, fmt.Sprintf("schema must be %s (got %q)", SchemaV1, event.Schema))
@@ -195,69 +337,20 @@ func ValidateAuditEvent(event Event) error {
 	if strings.TrimSpace(event.AuditID) == "" || len(event.AuditID) > 256 {
 		problems = append(problems, "audit_id is required (1..256)")
 	}
-	if event.Event == "" {
-		problems = append(problems, "event is required")
-	} else if _, ok := allowedActions[event.Event]; !ok {
-		problems = append(problems, fmt.Sprintf("event %q is not an allowed action/event", event.Event))
-	}
 	if event.Action == "" {
 		problems = append(problems, "action is required")
 	} else if _, ok := allowedActions[event.Action]; !ok {
 		problems = append(problems, fmt.Sprintf("action %q is not an allowed action", event.Action))
 	}
-	for field, value := range map[string]string{
-		"request_id": event.RequestID, "probe_id": event.ProbeID, "iface": event.Iface,
-		"outcome": event.Outcome, "outcome_code": event.OutcomeCode,
-		"reason_code": event.ReasonCode, "key_id": event.KeyID,
-		"ruleset_sha256": event.RulesetSHA256, "timestamp": event.Timestamp,
-	} {
-		if strings.TrimSpace(value) == "" {
-			problems = append(problems, field+" is required")
+	nonCommand := isNonCommandAction(event.Action)
+	// Frozen r3 non-command fail-open sample omits event (action is present);
+	// command events still require an explicit event.
+	if event.Event == "" {
+		if !nonCommand || event.Action == "" {
+			problems = append(problems, "event is required")
 		}
-	}
-	if event.RequestID != "" && !uuidPattern.MatchString(event.RequestID) {
-		problems = append(problems, "request_id must be a UUID")
-	}
-	if event.ProbeID != "" && (len(event.ProbeID) > 128 || !identifierPattern.MatchString(event.ProbeID)) {
-		problems = append(problems, "probe_id invalid")
-	}
-	if event.Iface != "" && (len(event.Iface) > 64 || !ifacePattern.MatchString(event.Iface)) {
-		problems = append(problems, "iface invalid")
-	}
-	if event.Timestamp != "" {
-		if !utcStampPattern.MatchString(event.Timestamp) {
-			problems = append(problems, "timestamp must be UTC RFC3339 with trailing Z")
-		} else if parsed, err := time.Parse(time.RFC3339Nano, event.Timestamp); err != nil {
-			problems = append(problems, "timestamp invalid RFC3339")
-		} else if _, offset := parsed.Zone(); offset != 0 {
-			problems = append(problems, "timestamp must be UTC (offset 0)")
-		}
-	}
-	if event.Outcome != "" {
-		if _, codeOK := allowedOutcomeCodes[event.Outcome]; !codeOK {
-			if _, ok := allowedOutcomes[event.Outcome]; !ok {
-				problems = append(problems, fmt.Sprintf("outcome %q is not an allowed outcome", event.Outcome))
-			}
-		}
-	}
-	if event.OutcomeCode != "" {
-		if _, ok := allowedOutcomeCodes[event.OutcomeCode]; !ok {
-			problems = append(problems, fmt.Sprintf("outcome_code %q is not a registered outcome code", event.OutcomeCode))
-		}
-	}
-	if event.ReasonCode != "" {
-		status := CheckReason(event.ReasonCode)
-		if status != ReasonActive {
-			problems = append(problems, fmt.Sprintf("reason_code %q is %s (must be active registry code)", event.ReasonCode, status))
-		} else if !ReasonAllowsScope(event.ReasonCode, "control") {
-			problems = append(problems, fmt.Sprintf("reason_code %q is not allowed in control scope", event.ReasonCode))
-		}
-	}
-	if event.KeyID != "" && (len(event.KeyID) > 128 || !identifierPattern.MatchString(event.KeyID)) {
-		problems = append(problems, "key_id invalid")
-	}
-	if event.RulesetSHA256 != "" && !sha256Pattern.MatchString(event.RulesetSHA256) {
-		problems = append(problems, "ruleset_sha256 must be 64 lowercase hex")
+	} else if _, ok := allowedActions[event.Event]; !ok {
+		problems = append(problems, fmt.Sprintf("event %q is not an allowed action/event", event.Event))
 	}
 
 	unavailable := map[string]bool{}
@@ -266,11 +359,12 @@ func ValidateAuditEvent(event Event) error {
 			problems = append(problems, "unavailable_reasons has empty field name")
 			continue
 		}
-		if _, allowed := allowedUnavailableFields[field]; !allowed {
-			problems = append(problems, fmt.Sprintf("unavailable_reasons[%s] is not an allowed unavailable field (malformed events cannot use blanket R_FIELD_NOT_APPLICABLE)", field))
+		if _, allowed := allowedUnavailableFields[field]; !allowed || !unavailableAllowedForAction(event.Action, field) {
+			problems = append(problems, fmt.Sprintf("unavailable_reasons[%s] is not allowed for action %q (malformed events cannot use blanket R_FIELD_NOT_APPLICABLE)", field, event.Action))
 			continue
 		}
-		if eventHasValue(event, field) {
+		reasonWaiver := field == "reason_code" && event.ReasonCode == code && code == "R_FIELD_NOT_APPLICABLE"
+		if eventHasValue(event, field) && !reasonWaiver {
 			problems = append(problems, fmt.Sprintf("unavailable_reasons[%s] must not accompany a present value", field))
 			continue
 		}
@@ -285,27 +379,122 @@ func ValidateAuditEvent(event Event) error {
 		unavailable[field] = true
 	}
 
-	if event.AuditReceipt == "" && !unavailable["audit_receipt"] {
-		problems = append(problems, "audit_receipt is required or needs an active unavailable_reasons entry")
+	// Core identity/time fields: never waived by unavailable_reasons.
+	if strings.TrimSpace(event.Timestamp) == "" {
+		problems = append(problems, "timestamp is required")
+	} else if !utcStampPattern.MatchString(event.Timestamp) {
+		problems = append(problems, "timestamp must be UTC RFC3339 with trailing Z")
+	} else if parsed, err := time.Parse(time.RFC3339Nano, event.Timestamp); err != nil {
+		problems = append(problems, "timestamp invalid RFC3339")
+	} else if _, offset := parsed.Zone(); offset != 0 {
+		problems = append(problems, "timestamp must be UTC (offset 0)")
 	}
-	if event.TTLSeconds < 0 || (event.TTLSeconds == 0 && !unavailable["ttl_s"]) {
-		problems = append(problems, "ttl_s must be positive or carry an active unavailable_reasons entry")
+	if strings.TrimSpace(event.RequestID) == "" {
+		problems = append(problems, "request_id is required")
+	} else if nonCommand {
+		if len(event.RequestID) > 256 || !requestIDPattern.MatchString(event.RequestID) {
+			problems = append(problems, "request_id invalid identifier")
+		}
+	} else if !uuidPattern.MatchString(event.RequestID) {
+		problems = append(problems, "request_id must be a UUID for command events")
 	}
-	if event.Tuple == nil && !unavailable["tuple"] {
-		problems = append(problems, "tuple is required or needs an active unavailable_reasons entry")
+	if strings.TrimSpace(event.ProbeID) == "" && !unavailable["probe_id"] {
+		problems = append(problems, "probe_id is required")
+	} else if event.ProbeID != "" && (len(event.ProbeID) > 128 || !identifierPattern.MatchString(event.ProbeID)) {
+		problems = append(problems, "probe_id invalid")
 	}
-	if event.Tuple != nil && event.Tuple.Protocol != "" {
-		switch event.Tuple.Protocol {
-		case "tcp", "udp", "icmp", "sctp", "other":
+	if strings.TrimSpace(event.Iface) == "" && !unavailable["iface"] {
+		problems = append(problems, "iface is required")
+	} else if event.Iface != "" && (len(event.Iface) > 64 || !ifacePattern.MatchString(event.Iface)) {
+		problems = append(problems, "iface invalid")
+	}
+
+	if strings.TrimSpace(event.Outcome) == "" {
+		problems = append(problems, "outcome is required")
+	} else if _, codeOK := allowedOutcomeCodes[event.Outcome]; !codeOK {
+		if _, ok := allowedOutcomes[event.Outcome]; !ok {
+			problems = append(problems, fmt.Sprintf("outcome %q is not an allowed outcome", event.Outcome))
+		}
+	}
+	if strings.TrimSpace(event.OutcomeCode) == "" {
+		problems = append(problems, "outcome_code is required")
+	} else if _, ok := allowedOutcomeCodes[event.OutcomeCode]; !ok {
+		problems = append(problems, fmt.Sprintf("outcome_code %q is not a registered outcome code", event.OutcomeCode))
+	} else {
+		expected := expectedOutcomeForAction(event.Action, event.OutcomeCode)
+		if expected == "" || expected == "SUP_REJECTED" || expected == "SUP_FAIL_OPEN_INVALID" || event.OutcomeCode != expected {
+			problems = append(problems, fmt.Sprintf("outcome_code %q is inconsistent with action %q", event.OutcomeCode, event.Action))
+		}
+		switch event.Action {
+		case "applied":
+			if event.Outcome != "S1_APPLIED" && event.Outcome != "applied" {
+				problems = append(problems, fmt.Sprintf("outcome %q is inconsistent with applied action", event.Outcome))
+			}
+		case "released":
+			if event.Outcome != "S1_RELEASED" && event.Outcome != "released" {
+				problems = append(problems, fmt.Sprintf("outcome %q is inconsistent with released action", event.Outcome))
+			}
+		case "resumed":
+			if event.Outcome != "S1_RESUMED" && event.Outcome != "resumed" {
+				problems = append(problems, fmt.Sprintf("outcome %q is inconsistent with resumed action", event.Outcome))
+			}
+		case "duplicate":
+			if event.Outcome != "SUP_DUPLICATE_ACK" && event.Outcome != "duplicate" {
+				problems = append(problems, fmt.Sprintf("outcome %q is inconsistent with duplicate action", event.Outcome))
+			}
+		case "rejected":
+			if event.Outcome != event.OutcomeCode && event.Outcome != "rejected" {
+				problems = append(problems, fmt.Sprintf("outcome %q is inconsistent with rejected/outcome_code %q", event.Outcome, event.OutcomeCode))
+			}
+		case "fail_open_cleared":
+			if event.Outcome != event.OutcomeCode && event.Outcome != "fail_open_cleared" {
+				problems = append(problems, fmt.Sprintf("outcome %q is inconsistent with fail_open_cleared/outcome_code %q", event.Outcome, event.OutcomeCode))
+			}
 		default:
-			problems = append(problems, fmt.Sprintf("tuple.protocol %q invalid", event.Tuple.Protocol))
+			if event.Outcome != event.OutcomeCode && event.Outcome != event.Action {
+				problems = append(problems, fmt.Sprintf("outcome %q is inconsistent with action %q/outcome_code %q", event.Outcome, event.Action, event.OutcomeCode))
+			}
 		}
 	}
 
-	// Rule identity: valid sid/rev pair (both non-zero), or complete
-	// rule_group_id+sha256, or explicit active unavailable reasons for a
-	// complete identity shape. Partial/illegal pairs such as 9000001/0 or 0/1
-	// are always rejected and cannot be waived.
+	// reason_code: command events require an active control-scope code;
+	// non-command events may explicitly carry R_FIELD_NOT_APPLICABLE plus its
+	// unavailable_reasons entry (as produced by capture-gateway table.go).
+	if strings.TrimSpace(event.ReasonCode) == "" {
+		if !unavailable["reason_code"] {
+			problems = append(problems, "reason_code is required")
+		}
+	} else {
+		status := CheckReason(event.ReasonCode)
+		if status != ReasonActive {
+			problems = append(problems, fmt.Sprintf("reason_code %q is %s (must be active registry code)", event.ReasonCode, status))
+		} else if nonCommand && event.ReasonCode == "R_FIELD_NOT_APPLICABLE" && unavailable["reason_code"] {
+			// explicitly unavailable for non-command events
+		} else if !ReasonAllowsScope(event.ReasonCode, "control") {
+			problems = append(problems, fmt.Sprintf("reason_code %q is not allowed in control scope", event.ReasonCode))
+		} else if unavailable["reason_code"] && !nonCommand {
+			problems = append(problems, "reason_code cannot be unavailable for command events")
+		}
+	}
+
+	if strings.TrimSpace(event.KeyID) == "" {
+		if !unavailable["key_id"] {
+			problems = append(problems, "key_id is required")
+		}
+	} else if len(event.KeyID) > 128 || !identifierPattern.MatchString(event.KeyID) {
+		problems = append(problems, "key_id invalid")
+	}
+	if strings.TrimSpace(event.RulesetSHA256) == "" {
+		if !unavailable["ruleset_sha256"] {
+			problems = append(problems, "ruleset_sha256 is required")
+		}
+	} else if !sha256Pattern.MatchString(event.RulesetSHA256) {
+		problems = append(problems, "ruleset_sha256 must be 64 lowercase hex")
+	}
+	if event.AuditReceipt == "" && !unavailable["audit_receipt"] {
+		problems = append(problems, "audit_receipt is required or needs an active unavailable_reasons entry")
+	}
+
 	hasSID := event.SID != 0
 	hasRev := event.Rev != 0
 	if hasSID != hasRev {
@@ -321,15 +510,52 @@ func ValidateAuditEvent(event Event) error {
 	}
 	validTupleIdentity := event.SID != 0 && event.Rev != 0 && !unavailable["sid"] && !unavailable["rev"]
 	validGroupIdentity := hasRuleGroupID && hasRuleGroupSHA && !unavailable["rule_group_id"] && !unavailable["rule_group_sha256"]
-	sidUnavailable := event.SID == 0 && event.Rev == 0 && unavailable["sid"] && unavailable["rev"]
-	groupUnavailable := event.RuleGroupID == "" && event.RuleGroupSHA256 == "" && unavailable["rule_group_id"] && unavailable["rule_group_sha256"]
-	if !validTupleIdentity && !validGroupIdentity && !sidUnavailable && !groupUnavailable {
-		problems = append(problems, "sid+rev or rule_group_id+rule_group_sha256 required (or explicit active unavailable_reasons for a complete identity shape)")
+	if event.Tuple != nil {
+		problems = append(problems, validateTuple(event.Tuple)...)
 	}
-	if hasRuleGroupID && !validGroupIdentity && sidUnavailable {
-		problems = append(problems, "incomplete rule_group identity cannot be waived by sid/rev unavailability")
+
+	if event.Action == "applied" {
+		if event.SuppressionID == "" || !uuidPattern.MatchString(event.SuppressionID) {
+			problems = append(problems, "applied event requires suppression_id UUID")
+		}
+		if strings.TrimSpace(event.AnalysisConclusionRef) == "" || len(event.AnalysisConclusionRef) > 256 || !analysisRefPattern.MatchString(event.AnalysisConclusionRef) {
+			problems = append(problems, "applied event requires analysis_conclusion_ref")
+		}
+		if event.Tuple == nil {
+			problems = append(problems, "applied event requires a valid non-empty tuple")
+		}
+		if unavailable["tuple"] || unavailable["sid"] || unavailable["rev"] || unavailable["rule_group_id"] || unavailable["rule_group_sha256"] {
+			problems = append(problems, "applied event cannot waive tuple/sid/rev/rule identity with unavailable_reasons")
+		}
+		if !validTupleIdentity && !validGroupIdentity {
+			problems = append(problems, "applied event requires valid sid+rev or rule_group identity")
+		}
+		if event.TTLSeconds <= 0 {
+			problems = append(problems, "applied event requires positive ttl_s")
+		}
+	} else if nonCommand {
+		// Non-command events genuinely have no command tuple/rule/TTL; if
+		// present they are still validated above, and explicit unavailable
+		// reasons are validated in the loop.
+		if event.TTLSeconds < 0 {
+			problems = append(problems, "ttl_s must not be negative")
+		}
+	} else {
+		if event.TTLSeconds <= 0 || unavailable["ttl_s"] {
+			problems = append(problems, "ttl_s must be positive for command events")
+		}
+		if event.Tuple == nil && !unavailable["tuple"] {
+			problems = append(problems, "tuple is required or needs an active unavailable_reasons entry")
+		}
+		sidUnavailable := event.SID == 0 && event.Rev == 0 && unavailable["sid"] && unavailable["rev"]
+		groupUnavailable := event.RuleGroupID == "" && event.RuleGroupSHA256 == "" && unavailable["rule_group_id"] && unavailable["rule_group_sha256"]
+		if !validTupleIdentity && !validGroupIdentity && !sidUnavailable && !groupUnavailable {
+			problems = append(problems, "sid+rev or rule_group_id+rule_group_sha256 required (or explicit active unavailable_reasons for a complete identity shape)")
+		}
 	}
+
 	if len(problems) > 0 {
+		sort.Strings(problems)
 		return fmt.Errorf("suppress_audit %s violates strict §7 schema: %s", event.AuditID, strings.Join(problems, "; "))
 	}
 	return nil
@@ -351,6 +577,16 @@ func eventHasValue(event Event, field string) bool {
 		return event.TTLSeconds != 0
 	case "audit_receipt":
 		return event.AuditReceipt != ""
+	case "reason_code":
+		return event.ReasonCode != ""
+	case "key_id":
+		return event.KeyID != ""
+	case "ruleset_sha256":
+		return event.RulesetSHA256 != ""
+	case "probe_id":
+		return event.ProbeID != ""
+	case "iface":
+		return event.Iface != ""
 	default:
 		return false
 	}

@@ -6,6 +6,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/Cxiyuan/xbits-NTM/poc/xbits-kafka-connector-gateway/internal/state"
 )
 
 func TestV10FreshInstallRequiresManualInitialization(t *testing.T) {
@@ -256,4 +258,95 @@ func TestV10HighWaterMissingAndDiskSwapFailClosedUntilManualReset(t *testing.T) 
 			t.Fatalf("after swap reset next seq epoch=%d seq=%d err=%v", epoch, seq, err)
 		}
 	})
+}
+
+func TestV10ResetFullLossRejectsEpochReuseAndRequiresConfirmedHigherEpoch(t *testing.T) {
+	now := testTime()
+	root := filepath.Join(t.TempDir(), "run-xbits")
+	hwRoot := newHighWaterRoot(t)
+	stateRoot := filepath.Join(t.TempDir(), "state")
+	manager, err := NewManagerWithState(root, false, hwRoot, stateRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	initializeTestManager(t, manager)
+	key := testKey()
+	if _, err := manager.OpenScope(key, 7, now); err != nil {
+		t.Fatal(err)
+	}
+	if err := manager.Acquire(key, "conn-1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := manager.NextSeq(key, "conn-1", now); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := manager.NextSeq(key, "conn-1", now); err != nil {
+		t.Fatal(err)
+	}
+	// Full local loss: tmpfs root + high-water root + persistent state root.
+	if err := os.RemoveAll(root); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(hwRoot); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(stateRoot); err != nil {
+		t.Fatal(err)
+	}
+	restarted, err := NewManagerWithState(root, false, hwRoot, stateRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := restarted.ResetScope(key, 7, now); !errors.Is(err, ErrResetRequiresConfirmedEpoch) {
+		t.Fatalf("full-loss reset with configured=7 must be rejected, got %v", err)
+	}
+	mustEventsContain(t, restarted.Events(), "lost_high_water", "manual_reset_rejected")
+	if cpPath, _ := CheckpointPath(root, "suricata", "suri-01", "alert"); fileExists(cpPath) {
+		t.Fatal("rejected reset must not create/reuse epoch 7 checkpoint")
+	}
+	if _, err := restarted.ResetScopeConfirmed(key, 7, 7, now); !errors.Is(err, ErrResetRequiresConfirmedEpoch) {
+		t.Fatalf("confirmed epoch must be strictly > prior configured epoch, got %v", err)
+	}
+	resetResult, err := restarted.ResetScopeConfirmed(key, 7, 8, now)
+	if err != nil {
+		t.Fatalf("confirmed higher epoch reset: %v", err)
+	}
+	if resetResult.Epoch != 8 || !resetResult.OpenedNewEpoch || !resetResult.CheckpointLoss || !resetResult.PriorTailUnknown {
+		t.Fatalf("confirmed reset result=%+v want epoch 8 with loss facts", resetResult)
+	}
+	mustEventsContain(t, restarted.Events(), "lost_high_water", "checkpoint_loss", "prior_tail_unknown", "manual_reset", "epoch_opened")
+	anchor, found, err := state.ReadScopeAnchor(stateRoot, key.Engine, key.InstanceID, key.Stream)
+	if err != nil || !found || !anchor.LostHighWater || anchor.LastEpoch != 8 || anchor.LastResetAt == "" {
+		t.Fatalf("lost high-water fact not persisted in scope anchor: anchor=%+v found=%v err=%v", anchor, found, err)
+	}
+	if err := restarted.Acquire(key, "conn-2"); err != nil {
+		t.Fatal(err)
+	}
+	if epoch, seq, err := restarted.NextSeq(key, "conn-2", now); err != nil || epoch != 8 || seq != 1 {
+		t.Fatalf("confirmed reset next seq epoch=%d seq=%d err=%v", epoch, seq, err)
+	}
+	// Restart after confirmed reset resumes epoch 8 and never reuses 7/seq1.
+	third, err := NewManagerWithState(root, false, hwRoot, stateRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resumed, err := third.OpenScope(key, 7, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !resumed.Resumed || resumed.Epoch != 8 || resumed.LastSeq != 1 || resumed.FailClosed {
+		t.Fatalf("restart after confirmed reset resumed=%+v", resumed)
+	}
+	mustEventsContain(t, third.Events(), "lost_high_water_history")
+	if err := third.Acquire(key, "conn-3"); err != nil {
+		t.Fatal(err)
+	}
+	if epoch, seq, err := third.NextSeq(key, "conn-3", now); err != nil || epoch != 8 || seq != 2 {
+		t.Fatalf("restart after confirmed reset next seq epoch=%d seq=%d err=%v", epoch, seq, err)
+	}
+}
+
+func fileExists(path string) bool {
+	_, err := os.Stat(path)
+	return err == nil
 }

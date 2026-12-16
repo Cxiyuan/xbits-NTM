@@ -752,8 +752,11 @@ func (g *gateway) flushAudit(ctx context.Context) error {
 	if outbox == nil {
 		return fmt.Errorf("%w: audit outbox unavailable", state.ErrStateLoss)
 	}
-	_, err := outbox.Flush(ctx, func(topic string, key, payload []byte) error {
-		return g.producer.Produce(ctx, producer.Record{Topic: topic, Key: key, Value: payload})
+	_, err := outbox.Flush(ctx, func(entry state.Entry) error {
+		return g.producer.Produce(ctx, producer.Record{
+			Topic: entry.Topic, Key: entry.Key, Value: entry.Payload,
+			IdempotencyKey: entry.IdempotencyKey(),
+		})
 	}, time.Now().UTC())
 	return err
 }
@@ -1538,6 +1541,10 @@ func (g *gateway) finishFrame(binding *routing.SourceBinding, payload []byte, ro
 		if err := g.appendAuditOutbox(binding, payload, item, now); err != nil {
 			g.metrics.recordRejected("audit_ledger_write_failed")
 			g.metrics.recordAuditRejected()
+			// Roll back the just-enqueued marker so accepted=false leaves no
+			// stale queue item that could be processed later; seq remains
+			// consumed (never reused) and the drop is still counted.
+			g.queues.Remove(lane, item)
 			g.queues.RecordDrop(lane, item, "audit_ledger_write_failed")
 			g.recordAuditEvent("suppress_audit_ledger_failed", map[string]any{
 				"binding": binding.SourceID, "seq": seq, "epoch": epoch,
@@ -2371,11 +2378,13 @@ func registrationSidecarExists(configPath string) bool {
 func run() error {
 	flags := flag.NewFlagSet("xbits-kafka-connector-gateway", flag.ContinueOnError)
 	var (
-		configPath      = flags.String("config", "", "path to JSON configuration")
-		checkConfig     = flags.Bool("check-config", false, "validate configuration and exit")
-		showVersion     = flags.Bool("version", false, "print version and exit")
-		initLocalState  = flags.Bool("init-local-state", false, "fresh-install manual initialization: write local state anchor (required before first start)")
-		resetLocalState = flags.Bool("reset-local-state", false, "manual confirmed reset after local state loss/corruption: open new epochs (max(observed)+1) and repair state files")
+		configPath             = flags.String("config", "", "path to JSON configuration")
+		checkConfig            = flags.Bool("check-config", false, "validate configuration and exit")
+		showVersion            = flags.Bool("version", false, "print version and exit")
+		initLocalState         = flags.Bool("init-local-state", false, "fresh-install manual initialization: write local state anchor (required before first start)")
+		resetLocalState        = flags.Bool("reset-local-state", false, "manual confirmed reset after local state loss/corruption: open new epochs and repair state files")
+		confirmLocalStateReset = flags.Bool("confirm-local-state-reset", false, "explicit operator confirmation required together with --reset-local-state")
+		resetEpoch             = flags.Int64("reset-epoch", 0, "operator/platform confirmed new epoch for --reset-local-state after full local state/high-water loss (must be > prior/configured epoch)")
 	)
 	args := os.Args[1:]
 	if err := flags.Parse(args); err != nil {
@@ -2415,7 +2424,15 @@ func run() error {
 		if _, found, readErr := state.ReadInitAnchor(validated.StateRoot); readErr != nil {
 			return fmt.Errorf("read local state anchor: %w", readErr)
 		} else if found {
-			return errors.New("local state already initialized; use --reset-local-state only after confirmed loss/corruption")
+			return errors.New("local state already initialized; use --reset-local-state --confirm-local-state-reset only after confirmed loss/corruption")
+		}
+		if registrationSidecarExists(*configPath) {
+			return errors.New("registration sidecar already exists; refusing --init-local-state overwrite; use --reset-local-state --confirm-local-state-reset")
+		}
+		if traces, traceErr := state.ExistingInitializationTraces(validated.StateRoot); traceErr != nil {
+			return fmt.Errorf("inspect existing local state traces: %w", traceErr)
+		} else if len(traces) > 0 {
+			return fmt.Errorf("existing local state traces %v found without init anchor; refusing --init-local-state overwrite; use --reset-local-state --confirm-local-state-reset", traces)
 		}
 		anchor := state.InitAnchor{
 			Schema: state.InitAnchorSchema, ProbeID: validated.ProbeID, Iface: validated.Iface,
@@ -2432,11 +2449,17 @@ func run() error {
 		return nil
 	}
 	if *resetLocalState {
+		if !*confirmLocalStateReset {
+			return errors.New("--reset-local-state requires explicit --confirm-local-state-reset after confirming local state loss/corruption")
+		}
 		validated := cfg
 		if err := validated.Validate(); err != nil {
 			return err
 		}
 		now := time.Now().UTC()
+		if *resetEpoch > 0 && *resetEpoch <= validated.InitialEpoch {
+			return fmt.Errorf("--reset-epoch %d must be strictly greater than configured/prior epoch %d when local history is lost", *resetEpoch, validated.InitialEpoch)
+		}
 		anchor := state.InitAnchor{
 			Schema: state.InitAnchorSchema, ProbeID: validated.ProbeID, Iface: validated.Iface,
 			GatewayInstanceID: validated.GatewayInstanceID, InitialEpoch: validated.InitialEpoch,
@@ -2464,11 +2487,20 @@ func run() error {
 			})
 		}
 		for _, key := range keys {
-			result, resetErr := manager.ResetScope(key, validated.InitialEpoch, now)
+			var result scope.ScopeOpenResult
+			var resetErr error
+			if *resetEpoch > 0 {
+				result, resetErr = manager.ResetScopeConfirmed(key, validated.InitialEpoch, *resetEpoch, now)
+			} else {
+				result, resetErr = manager.ResetScope(key, validated.InitialEpoch, now)
+				if errors.Is(resetErr, scope.ErrResetRequiresConfirmedEpoch) {
+					return fmt.Errorf("reset scope %+v: %w; pass --reset-epoch N with N > %d after confirming full local state/high-water loss", key, resetErr, validated.InitialEpoch)
+				}
+			}
 			if resetErr != nil {
 				return fmt.Errorf("reset scope %+v: %w", key, resetErr)
 			}
-			_, _ = fmt.Printf("scope reset: engine=%s instance=%s stream=%s epoch=%d\n", key.Engine, key.InstanceID, key.Stream, result.Epoch)
+			_, _ = fmt.Printf("scope reset: engine=%s instance=%s stream=%s epoch=%d checkpoint_loss=%t lost_high_water=%t\n", key.Engine, key.InstanceID, key.Stream, result.Epoch, result.CheckpointLoss, result.PriorTailUnknown)
 		}
 		if err := writeRegistrationSidecar(*configPath, validated.ProbeID, validated.Iface, validated.GatewayInstanceID, now); err != nil {
 			return fmt.Errorf("write registration marker: %w", err)

@@ -91,12 +91,12 @@ func TestV10AuditOutboxOnlyPositiveAckAdvancesAndSurvivesRestart(t *testing.T) {
 	var delivered []string
 	failSecond := true
 	attempts := 0
-	produce := func(topic string, key, payload []byte) error {
+	produce := func(entry Entry) error {
 		attempts++
 		if failSecond && attempts == 2 {
 			return errors.New("injected negative ACK")
 		}
-		delivered = append(delivered, string(payload[strings.LastIndex(string(payload), "-")+1:]))
+		delivered = append(delivered, string(entry.Payload[strings.LastIndex(string(entry.Payload), "-")+1:]))
 		return nil
 	}
 	flushed, err := outbox.Flush(context.Background(), produce, testNow())
@@ -200,5 +200,90 @@ func TestV10ProgressPersistsAndRecovers(t *testing.T) {
 	}
 	if len(progress.Entries) != 1 || progress.Entries[0].Epoch != 7 || progress.Entries[0].LastSeq != 2 || progress.Entries[0].DeliveredTotal != 2 {
 		t.Fatalf("progress restart recovery=%+v", progress.Entries)
+	}
+}
+
+func TestV10InitRejectsExistingTracesWithoutAnchor(t *testing.T) {
+	root := initTestState(t)
+	if err := os.Remove(filepath.Join(root, "init.anchor")); err != nil {
+		t.Fatal(err)
+	}
+	anchor := InitAnchor{Schema: InitAnchorSchema, ProbeID: "probe-review-01", Iface: "eth0"}
+	if err := InitializeLocalState(root, anchor, testNow()); !errors.Is(err, ErrAlreadyInitialized) {
+		t.Fatalf("init with existing progress/outbox traces err=%v want ErrAlreadyInitialized", err)
+	}
+	if _, found, err := LoadAuditProgress(root); err != nil || !found {
+		t.Fatalf("accounts must not be overwritten by rejected init: found=%v err=%v", found, err)
+	}
+}
+
+func TestV10OutboxPositiveAckProgressPersistFailureNoSameProcessDuplicateAndIdempotencyKey(t *testing.T) {
+	root := initTestState(t)
+	outbox, err := OpenOutbox(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := outbox.Append("audit-idem-1", "xbits.control", []byte("key"), []byte("payload-1"), testNow()); err != nil {
+		t.Fatal(err)
+	}
+	progressPath := AuditProgressPath(root)
+	originalProgress, err := os.ReadFile(progressPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	calls := 0
+	var firstKey string
+	produce := func(entry Entry) error {
+		calls++
+		if entry.IdempotencyKey() == "" {
+			t.Fatal("outbox entry idempotency key empty")
+		}
+		firstKey = entry.IdempotencyKey()
+		// Make the post-ACK progress persist fail while the producer ack
+		// succeeded, and ensure same-process retry does not republish.
+		if err := os.Remove(progressPath); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Mkdir(progressPath, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		return nil
+	}
+	flushed, err := outbox.Flush(context.Background(), produce, testNow())
+	if err == nil || flushed != 1 {
+		t.Fatalf("positive ACK + progress persist failure flushed=%d err=%v", flushed, err)
+	}
+	if calls != 1 {
+		t.Fatalf("producer calls=%d want 1", calls)
+	}
+	stats := outbox.Stats()
+	if stats.Cursor != 1 || stats.Published != 1 || outbox.Pending() != 0 {
+		t.Fatalf("positive ACK should advance in-memory progress even on persist error: %+v pending=%d", stats, outbox.Pending())
+	}
+	if flushed, err := outbox.Flush(context.Background(), produce, testNow()); err != nil || flushed != 0 || calls != 1 {
+		t.Fatalf("second flush republished after progress persist failure: flushed=%d calls=%d err=%v", flushed, calls, err)
+	}
+	// Restart with durable progress still at cursor=0 retries the entry, but
+	// with the same deterministic idempotency key so the platform can dedup.
+	if err := os.Remove(progressPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(progressPath, originalProgress, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	restarted, err := OpenOutbox(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var retriedKeys []string
+	flushed, err = restarted.Flush(context.Background(), func(entry Entry) error {
+		retriedKeys = append(retriedKeys, entry.IdempotencyKey())
+		return nil
+	}, testNow())
+	if err != nil || flushed != 1 {
+		t.Fatalf("restart retry flushed=%d err=%v", flushed, err)
+	}
+	if len(retriedKeys) != 1 || retriedKeys[0] != firstKey {
+		t.Fatalf("restart retry idempotency key=%v want %q", retriedKeys, firstKey)
 	}
 }

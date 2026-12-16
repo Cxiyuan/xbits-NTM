@@ -29,11 +29,12 @@ const (
 )
 
 var (
-	ErrCorrupt     = errors.New("persistent local state is corrupt")
-	ErrSymlink     = errors.New("persistent local state path must not be a symlink")
-	ErrPermission  = errors.New("persistent local state permissions must be 0700 dir / 0600 file")
-	ErrStateLoss   = errors.New("persistent local state missing after initialization; fail-closed until manual reset")
-	ErrUnsupported = errors.New("unsupported persistent local state schema")
+	ErrCorrupt            = errors.New("persistent local state is corrupt")
+	ErrSymlink            = errors.New("persistent local state path must not be a symlink")
+	ErrPermission         = errors.New("persistent local state permissions must be 0700 dir / 0600 file")
+	ErrStateLoss          = errors.New("persistent local state missing after initialization; fail-closed until manual reset")
+	ErrUnsupported        = errors.New("unsupported persistent local state schema")
+	ErrAlreadyInitialized = errors.New("initialization traces already exist; refusing to overwrite; use explicit manual reset confirmation")
 )
 
 type envelope struct {
