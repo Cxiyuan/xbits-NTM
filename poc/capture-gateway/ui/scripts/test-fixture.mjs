@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-/* global window, document, HTMLElement, HTMLInputElement */
+/* global window, document, HTMLElement */
 /**
  * Drive the production UI bundle against the official UI contract fixture
  * artifact across all P1 pages and all 12 root cases.
@@ -111,6 +111,7 @@ const UI_CONFLICT_NOTES = {
   ],
   V03_MISSING: [
     'FeedsPage 的 restart-feed-* 按钮在能力不可用时仍保持渲染；点击确认后 POST 返回 501，并显示能力未实现中性横幅（非伪造成功）。',
+    'POST /v1/recordings 501 在 V03 capabilities unavailable 时按 TP-UI §4.4 P-4 不渲染发起入口（无法从 UI 触发，由单测覆盖 available=true + POST 501 中性反馈；fixture 已有直接 HTTP 失败探针）。',
   ],
   SERVER_5XX: [
     '当前 UI 在轮询失败后保留上次成功快照并显示 global-stale 与“服务不可用”错误，符合保留旧快照/不伪造成功的断言。',
@@ -828,36 +829,6 @@ async function clickSelector(page, selector) {
   }, selector);
   if (!clicked) {
     throw new Error(`no visible clickable element for selector ${selector}`);
-  }
-}
-
-async function setInputValue(page, selector, value) {
-  await page.waitForSelector(selector, { visible: true, timeout: WAIT_TIMEOUT_MS });
-  const ok = await page.evaluate(
-    (target, wanted) => {
-      const host = document.querySelector(target);
-      const input =
-        host instanceof HTMLInputElement ? host : host?.querySelector('input');
-      if (!(input instanceof HTMLInputElement)) {
-        return false;
-      }
-      const setter = Object.getOwnPropertyDescriptor(
-        HTMLInputElement.prototype,
-        'value',
-      )?.set;
-      if (setter === undefined) {
-        return false;
-      }
-      setter.call(input, wanted);
-      input.dispatchEvent(new Event('input', { bubbles: true }));
-      input.dispatchEvent(new Event('change', { bubbles: true }));
-      return input.value === wanted;
-    },
-    selector,
-    value,
-  );
-  if (!ok) {
-    throw new Error(`failed to set input value for ${selector}`);
   }
 }
 
@@ -2536,7 +2507,7 @@ async function assertLogsPage(a, page, fixtureCase) {
   );
 }
 
-async function runPageCaseHook(a, page, pageKey, fixtureCase, contextState = null) {
+async function runPageCaseHook(a, page, pageKey, fixtureCase) {
   const caseName = fixtureCase.case;
   if (caseName === 'HEALTHY') {
     if (pageKey === 'overview') {
@@ -3442,98 +3413,37 @@ async function runPageCaseHook(a, page, pageKey, fixtureCase, contextState = nul
           : {
               available: node.getAttribute('data-capability-available'),
               rawReason: node.getAttribute('data-raw-reason'),
+              title: node.getAttribute('title'),
             };
       });
       const hasStartButton = await exists(page, '[data-testid="recording-start-open"]');
       a.check(
         'v03.recordings_start_unavailable',
-        capabilityTexts.some(
-          (text) => text.includes('发起录制') && text.includes(readableReason),
-        ) &&
-          hasStartButton &&
+        capabilityTexts.length === 1 &&
+          capabilityTexts.some(
+            (text) =>
+              text.includes('发起录制') &&
+              text.includes(readableReason) &&
+              !text.includes(reason),
+          ) &&
+          !hasStartButton &&
           startAction !== null &&
           startAction.available === 'false' &&
-          startAction.rawReason === reason,
+          startAction.rawReason === reason &&
+          startAction.title === reason,
         {
           feature: '发起录制',
           detail: readableReason,
           raw_reason_attr: reason,
+          raw_reason_title: reason,
           capability_available: 'false',
-          start_button: true,
+          start_button: false,
         },
         {
           capability_texts: capabilityTexts,
           has_start_button: hasStartButton,
           start_action: startAction,
         },
-      );
-
-      await clickSelector(page, '[data-testid="recording-start-open"]');
-      await page.waitForSelector('[data-testid="recording-start-content"]', {
-        timeout: WAIT_TIMEOUT_MS,
-      });
-      const drawerOpened = await exists(page, '[data-testid="recording-start-content"]');
-      a.check(
-        'v03.recordings_start_click_opens_drawer',
-        drawerOpened,
-        true,
-        drawerOpened,
-      );
-      await setInputValue(page, '[data-testid="recording-trigger"]', 'start');
-      await setInputValue(page, '[data-testid="recording-duration-seconds"]', '30');
-      await setInputValue(page, '[data-testid="recording-ttl-seconds"]', '45');
-      await clickSelector(page, '[data-testid="recording-start-submit"]');
-      await page.waitForSelector('[data-testid="recording-write-error"]', {
-        timeout: WAIT_TIMEOUT_MS,
-      });
-      const writeErrorText = await getText(page, '[data-testid="recording-write-error"]');
-      const writeErrorKind = await page.evaluate(() =>
-        document
-          .querySelector('[data-testid="recording-write-error"]')
-          ?.getAttribute('data-error-kind'),
-      );
-      const postError = fixtureCase.responses['POST /v1/recordings'].body.error;
-      const postObserved =
-        contextState !== null &&
-        (contextState.responseLog ?? []).some(
-          (entry) =>
-            entry.key === 'POST /v1/recordings' &&
-            entry.status === 501 &&
-            entry.case === fixtureCase.case,
-        );
-      const pageTextAfterSubmit = await bodyText(page);
-      a.check(
-        'v03.recordings_501_capability_feedback',
-        writeErrorKind === 'capability_unavailable' &&
-          writeErrorText !== null &&
-          writeErrorText.includes('能力不可用') &&
-          writeErrorText.includes('发起录制') &&
-          writeErrorText.includes(`能力不可用（${postError.code}）`) &&
-          writeErrorText.includes(postError.request_id) &&
-          postObserved &&
-          !pageTextAfterSubmit.includes('已受理') &&
-          (await exists(page, '[data-testid="recording-start-content"]')),
-        {
-          error_kind: 'capability_unavailable',
-          badge: '能力不可用',
-          code: postError.code,
-          request_id: postError.request_id,
-          post_status: 501,
-          fake_success: false,
-          drawer_remains_open: true,
-        },
-        {
-          error_kind: writeErrorKind,
-          banner: writeErrorText,
-          post_observed: postObserved,
-          success_toast_present: pageTextAfterSubmit.includes('已受理'),
-          drawer_open: await exists(page, '[data-testid="recording-start-content"]'),
-        },
-      );
-      await clickSelector(page, '[data-testid="recording-start-cancel"]');
-      await page.waitForFunction(
-        () => !document.querySelector('[data-testid="recording-start-content"]'),
-        { timeout: WAIT_TIMEOUT_MS },
       );
     }
     if (pageKey === 'feeds') {
@@ -3702,7 +3612,7 @@ async function runStandardCase(browser, origin, contract, fixtureCase) {
     await waitForShell(page, PAGE_TITLES.overview);
     await waitForPageSettled(page, 'overview');
     await assertOverviewCommon(a, page, fixtureCase);
-    await runPageCaseHook(a, page, 'overview', fixtureCase, contextState);
+    await runPageCaseHook(a, page, 'overview', fixtureCase);
     if (fixtureCase.case === 'V03_MISSING') {
       await page.evaluate(() => {
         window.__fixtureFastRetry = true;
@@ -3720,7 +3630,7 @@ async function runStandardCase(browser, origin, contract, fixtureCase) {
     for (const pageKey of ['capture', 'filters', 'recordings', 'feeds', 'metrics', 'logs']) {
       await navigateSpa(page, pageKey);
       await pageAssertions[pageKey](a, page, fixtureCase);
-      await runPageCaseHook(a, page, pageKey, fixtureCase, contextState);
+      await runPageCaseHook(a, page, pageKey, fixtureCase);
     }
 
     const csp = await readCspState(page);

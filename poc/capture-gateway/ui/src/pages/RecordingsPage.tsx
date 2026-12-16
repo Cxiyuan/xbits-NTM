@@ -291,16 +291,8 @@ export function RecordingsPage() {
 
   let headerAction = null;
   if (recordingCapability !== undefined) {
-    const rawReason = recordingCapability.reason;
-    headerAction = (
-      <div
-        className="recording-start-action"
-        data-testid="recording-start-action"
-        data-capability-available={
-          recordingCapability.available === true ? 'true' : 'false'
-        }
-        data-raw-reason={typeof rawReason === 'string' ? rawReason : undefined}
-      >
+    if (recordingCapability.available === true) {
+      headerAction = (
         <Button
           type="primary"
           htmlType="button"
@@ -309,7 +301,21 @@ export function RecordingsPage() {
         >
           发起录制
         </Button>
-        {recordingCapability.available === true ? null : (
+      );
+    } else {
+      const rawReason = recordingCapability.reason;
+      headerAction = (
+        <div
+          className="recording-start-action"
+          data-testid="recording-start-action"
+          data-capability-available="false"
+          data-raw-reason={typeof rawReason === 'string' ? rawReason : undefined}
+          title={
+            typeof rawReason === 'string' && rawReason.trim() !== ''
+              ? rawReason
+              : undefined
+          }
+        >
           <CapabilityUnavailable
             feature="发起录制"
             detail={
@@ -318,9 +324,9 @@ export function RecordingsPage() {
                 : '未提供原因'
             }
           />
-        )}
-      </div>
-    );
+        </div>
+      );
+    }
   }
 
   return (
