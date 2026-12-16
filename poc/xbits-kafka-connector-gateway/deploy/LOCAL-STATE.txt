@@ -4,25 +4,31 @@ Scope
 
 This note covers the persistent local state required by the Kafka connector
 gateway. The gateway build artifact does not carry a live state directory or
-registration sidecar. Preserve the configuration directory, registration
-sidecar, state_root, and epoch_high_water_root across restarts, upgrades, and
-host maintenance.
+registration sidecar. Preserve the configuration directory, state_root
+(including its registration sidecar), and epoch_high_water_root across restarts,
+upgrades, and host maintenance.
 
 1. Required persistent layout
 
 Configuration and state are separate, but both must remain on
 host-persistent storage. The configuration file and its parent directory must
-be owned by the gateway runtime UID and kept readable and writable for that UID
-throughout the deployment lifecycle. Do not place the configuration in a
-read-only directory such as a read-only /etc mount.
+be owned by the gateway runtime UID (or readable and traversable by that UID)
+throughout the deployment lifecycle. The configuration directory does not need
+to be writable and may be a persistently readable read-only directory; the
+gateway never writes state or the registration sidecar beside the configuration
+file.
 
 Use a persistent configuration directory such as:
 
   /var/lib/xbits-ntm/connector-gateway/config.json
 
-With that path, the gateway creates its registration sidecar at:
+The gateway stores its registration sidecar inside state_root at:
 
-  /var/lib/xbits-ntm/connector-gateway/config.json.state-initialized
+  <state_root>/registration.json
+
+With the example state_root below that is:
+
+  /var/lib/xbits-ntm/connector-gateway-state/registration.json
 
 Keep state_root in a separate persistent directory:
 
@@ -32,10 +38,10 @@ The default epoch high-water directory is also persistent:
 
   /var/lib/xbits-ntm/connector-gateway-epoch
 
-The configuration directory, state_root, and epoch_high_water_root must be mode
-0700 and owned by the gateway runtime UID. Configuration files, the sidecar,
-and durable state files must be mode 0600. Do not run initialization, reset, or
-the service as different UIDs.
+state_root and epoch_high_water_root must be mode 0700 and owned by the
+gateway runtime UID. Configuration files, the registration sidecar, and durable
+state files must be mode 0600. Do not run initialization, reset, or the service
+as different UIDs.
 
 When the gateway runs in a container, bind-mount the persistent host
 directories to the configured paths. Preserve those mounts across restart and
@@ -71,13 +77,15 @@ Initialize a fresh installation once:
   sudo -u <gateway-user> <gateway-binary> --config <persistent-config-path> --init-local-state
 
 The command writes the initialization anchor, progress state, audit state, and
-registration sidecar. It refuses to overwrite an existing anchor, sidecar, or
-state trace. Never use --init-local-state to recover an installed gateway.
+registration sidecar <state_root>/registration.json. It refuses to overwrite an
+existing anchor, sidecar, or state trace. Never use --init-local-state to
+recover an installed gateway.
 
 The gateway runtime UID owns and manages the sidecar. Do not edit, delete,
-rename, copy, or restore the sidecar manually. Do not move the configuration
-file without an approved migration plan because moving it changes the sidecar
-path.
+rename, copy, or restore <state_root>/registration.json manually. A legacy
+sidecar left at <persistent-config-path>.state-initialized from an older
+release is not used silently; follow the explicit migration procedure in
+section 6 before starting the updated gateway.
 
 After initialization succeeds, start the gateway normally without
 --init-local-state or --reset-local-state.
@@ -94,20 +102,25 @@ Stop the gateway before inspecting or repairing persistent storage. Record the
 previous epoch from the registration sidecar and service logs. Preserve the
 state directory for investigation. Do not remove state files to force startup.
 
-Verify UID and permissions before every reset or recovery start. This release
-stores the sidecar beside the configuration file, and its startup helper can
-treat an unreadable sidecar as absent. Incorrect ownership or permissions are
-therefore an operational fault and must block startup until corrected. A
-follow-up hardening change will move the sidecar inside state_root and make
-sidecar read failures fail closed. Do not relax the ownership or permission
-requirements while that hardening is pending.
+Verify UID and permissions before every reset or recovery start. The sidecar is
+stored at <state_root>/registration.json inside the 0700 state_root. Sidecar
+read failures (permission or IO errors), symlinks/wrong modes, corrupt or
+truncated JSON, unknown fields, and invalid content all fail closed on normal
+startup, initialization, and reset; they are never treated as absent. A missing
+sidecar is accepted only for a truly fresh, never-initialized installation with
+no local state traces. If any initialization/state trace exists but the sidecar
+is missing, normal startup and --init-local-state fail closed as
+initialization/state loss and direct the operator to the confirmed manual reset;
+do not delete state files or recreate the sidecar to force startup. Incorrect
+ownership or permissions are an operational fault and must block startup until
+corrected.
 
 4. Confirmed manual reset
 
 Run reset only after an operator confirms that the old state is lost or that
 the probe disk was deliberately replaced. Stop the gateway, use the same
-gateway runtime UID, and keep the configuration directory writable for the
-sidecar update.
+gateway runtime UID, and keep the 0700 state_root writable for the state and
+sidecar update. The configuration directory does not need to be writable.
 
 For repairable partial loss where prior history still establishes an epoch:
 
@@ -129,7 +142,7 @@ The command validates every configured scope before changing state. A rejected
 call leaves the state directory and registration sidecar unchanged. On success
 it creates new scope epochs, preserves valid audit and outbox progress, backs
 up damaged files using the .corrupt.<unixnano> suffix, repairs missing state,
-updates the sidecar last_epoch, and prints:
+updates <state_root>/registration.json last_epoch, and prints:
 
   local state reset confirmed: state_root=<path> backups=<n> prior_floor=<n> last_epoch=<n>
 
@@ -140,10 +153,12 @@ expected epoch and verify that no loss alarm remains.
 5. Upgrade and backup checklist
 
 - Stop the service cleanly before replacing the binary.
-- Keep the persistent configuration path, registration sidecar, state_root,
-  and epoch_high_water_root unchanged across the upgrade.
-- Keep the configuration directory, state_root, and epoch_high_water_root on
-  persistent host storage owned by the gateway runtime UID.
+- Keep the persistent configuration path, state_root (including its
+  registration sidecar), and epoch_high_water_root unchanged across the
+  upgrade.
+- Keep the configuration directory persistently readable and keep state_root
+  and epoch_high_water_root on persistent host storage owned by the gateway
+  runtime UID.
 - Back up the configuration and state directories only through an approved
   internal procedure that preserves modes and ownership.
 - Do not copy a sidecar or older state directory to another host as a recovery
@@ -153,11 +168,31 @@ expected epoch and verify that no loss alarm remains.
 - Do not include configuration, sidecars, or state directories in build
   artifacts or public releases.
 
-6. Known follow-up
+6. Registration sidecar hardening and legacy path migration
 
-The current release keeps the registration sidecar beside the configuration
-file and does not fail closed when that sidecar cannot be read. A follow-up
-hardening item will move the sidecar under state_root, for example as
-registration.json, and make all sidecar read errors fail closed. Until that
-change is delivered and verified, the UID, writable configuration directory,
-and 0600/0700 permission requirements in this note are mandatory.
+The registration sidecar now lives inside state_root as
+<state_root>/registration.json with mode 0600 in a 0700 state_root owned by the
+gateway runtime UID. Sidecar read failures (permission or IO errors), wrong
+modes, symlinks, corrupt or truncated JSON, unknown fields, invalid content,
+and identity mismatches all fail closed on normal startup, --init-local-state,
+and --reset-local-state. A missing sidecar with existing state traces is
+treated as initialization/state loss and requires the confirmed manual reset
+procedure in section 4. The configuration directory no longer needs to be
+writable.
+
+Older releases wrote the sidecar beside the configuration file at
+<config_path>.state-initialized. The gateway does not automatically move or
+ignore that file. If the legacy path exists (whether or not the new sidecar is
+present), startup, initialization, and reset fail closed with migration
+instructions. Stop the gateway and migrate it explicitly as the gateway runtime
+UID before restarting:
+
+  install -d -m 0700 -o <gateway-user> -g <gateway-group> <state_root>
+  mv <persistent-config-path>.state-initialized <state_root>/registration.json
+  chown <gateway-user>:<gateway-group> <state_root>/registration.json
+  chmod 0600 <state_root>/registration.json
+
+Confirm the legacy path no longer exists and that the new sidecar has the same
+UID, mode 0600, expected identity, and last_epoch, then start the gateway
+normally (or rerun the interrupted --init-local-state/--reset-local-state
+command). Do not copy the legacy sidecar back into the configuration directory.

@@ -170,19 +170,50 @@ func unavailableAllowedForAction(action, field string) bool {
 func isLegacyR3AppliedSample(event Event) bool {
 	// Exact frozen r3 examples/event-recorder-suppress-audit.json shape/value
 	// whitelist. Any mutated or arbitrary legacy-shaped event goes through the
-	// full strict validator and is rejected.
+	// full strict validator and is rejected. Every §7-only field (Detail,
+	// Reason, FailureClass, SuppressionIDs, HighRiskTTL, ...) must be absent/
+	// zero, and SuppressionIDs must be nil rather than an explicitly injected
+	// empty slice.
 	return event.Schema == "" && event.Action == "" && event.Event == "applied" &&
 		event.Outcome == "applied" && event.OutcomeCode == "" && event.Timestamp == "" &&
 		event.At == "" && event.AuditReceipt == "" && event.ProbeID == "" && event.Iface == "" &&
 		event.SID == 0 && event.Rev == 0 && event.RuleGroupID == "" && event.RuleGroupSHA256 == "" &&
 		event.Tuple == nil && event.TTLSeconds == 0 && event.KeyID == "" && event.AnalysisConclusionRef == "" &&
-		event.OverrideReason == "" && event.OverrideInterval == "" && len(event.UnavailableReasons) == 0 &&
+		event.OverrideReason == "" && event.OverrideInterval == "" && event.UnavailableReasons == nil &&
+		event.Detail == "" && event.Reason == "" && event.FailureClass == "" &&
+		event.SuppressionIDs == nil && !event.HighRiskTTL &&
 		event.AuditID == "eeeeeeee-eeee-4eee-8eee-eeeeeeeeee01" &&
 		event.RequestID == "11111111-1111-4111-8111-111111111111" &&
 		event.SuppressionID == "22222222-2222-4222-8222-222222222222" &&
 		event.Epoch == 7 && event.Seq == 101 &&
 		event.ReasonCode == "R_FALSE_POSITIVE_WEB_SCANNER" &&
 		event.RulesetSHA256 == "75f55ffaaee66346fd2988f66b5d07ecd38475e2a9b217e8927d7fd6a09ef16e"
+}
+
+// Exact JSON object key whitelist of the frozen legacy r3 applied sample.
+// Presence of any other key (including explicit zero values such as
+// "timestamp":"" or "detail":"" that decode identically to an omitted field)
+// is rejected by ParseAndValidate.
+var legacyR3AppliedKeys = setOf(
+	"audit_id", "event", "request_id", "suppression_id", "epoch", "seq",
+	"ruleset_sha256", "reason_code", "outcome",
+)
+
+func validateLegacyR3AppliedKeys(event Event, payloadKeys map[string]struct{}) error {
+	if payloadKeys == nil {
+		return nil
+	}
+	var unexpected []string
+	for key := range payloadKeys {
+		if _, ok := legacyR3AppliedKeys[key]; !ok {
+			unexpected = append(unexpected, key)
+		}
+	}
+	if len(unexpected) > 0 {
+		sort.Strings(unexpected)
+		return fmt.Errorf("suppress_audit %s violates legacy r3 sample schema: unexpected explicit fields %s", event.AuditID, strings.Join(unexpected, ", "))
+	}
+	return nil
 }
 
 // validateLegacyR3AppliedSample accepts only the narrow frozen r3 example
@@ -336,7 +367,14 @@ type Event struct {
 // producer-aligned §7 contract (including non-command fail-open/override/expiry
 // events produced by capture-gateway suppress/table.go).
 func ValidateAuditEvent(event Event) error {
+	return validateAuditEventWithKeys(event, nil)
+}
+
+func validateAuditEventWithKeys(event Event, payloadKeys map[string]struct{}) error {
 	if isLegacyR3AppliedSample(event) {
+		if err := validateLegacyR3AppliedKeys(event, payloadKeys); err != nil {
+			return err
+		}
 		return validateLegacyR3AppliedSample(event)
 	}
 	var problems []string
@@ -619,14 +657,18 @@ func ValidateAuditEvents(events []Event) error {
 // ParseAndValidate strictly parses one raw suppress_audit JSON payload (no
 // trailing data/unknown fields/invalid UTF-8) and applies the single strict
 // validator. Publish/ingress/import paths all use this entry point.
-func checkDuplicateKeys(payload []byte) error {
+func checkDuplicateKeys(payload []byte) (map[string]struct{}, error) {
 	decoder := json.NewDecoder(bytes.NewReader(payload))
 	token, err := decoder.Token()
 	if err != nil {
-		return err
+		return nil, err
 	}
-	var walk func(first json.Token) error
-	walk = func(first json.Token) error {
+	if delim, ok := token.(json.Delim); !ok || delim != '{' {
+		return nil, errors.New("top-level suppress_audit value must be an object")
+	}
+	topLevelKeys := map[string]struct{}{}
+	var walk func(first json.Token, topLevel bool) error
+	walk = func(first json.Token, topLevel bool) error {
 		switch first {
 		case json.Delim('{'):
 			seen := map[string]bool{}
@@ -643,11 +685,14 @@ func checkDuplicateKeys(payload []byte) error {
 					return fmt.Errorf("duplicate object key %q", key)
 				}
 				seen[key] = true
+				if topLevel {
+					topLevelKeys[key] = struct{}{}
+				}
 				valueToken, err := decoder.Token()
 				if err != nil {
 					return err
 				}
-				if err := walk(valueToken); err != nil {
+				if err := walk(valueToken, false); err != nil {
 					return err
 				}
 			}
@@ -659,7 +704,7 @@ func checkDuplicateKeys(payload []byte) error {
 				if err != nil {
 					return err
 				}
-				if err := walk(valueToken); err != nil {
+				if err := walk(valueToken, false); err != nil {
 					return err
 				}
 			}
@@ -669,14 +714,18 @@ func checkDuplicateKeys(payload []byte) error {
 			return nil
 		}
 	}
-	return walk(token)
+	if err := walk(token, true); err != nil {
+		return nil, err
+	}
+	return topLevelKeys, nil
 }
 
 func ParseAndValidate(payload []byte) (*Event, error) {
 	if len(payload) == 0 || !utf8.Valid(payload) {
 		return nil, errors.New("suppress_audit payload must be valid UTF-8 JSON")
 	}
-	if err := checkDuplicateKeys(payload); err != nil {
+	payloadKeys, err := checkDuplicateKeys(payload)
+	if err != nil {
 		return nil, fmt.Errorf("malformed suppress_audit JSON: %w", err)
 	}
 	var event Event
@@ -692,7 +741,7 @@ func ParseAndValidate(payload []byte) (*Event, error) {
 		}
 		return nil, fmt.Errorf("malformed suppress_audit JSON: trailing data: %w", err)
 	}
-	if err := ValidateAuditEvent(event); err != nil {
+	if err := validateAuditEventWithKeys(event, payloadKeys); err != nil {
 		return nil, err
 	}
 	return &event, nil
