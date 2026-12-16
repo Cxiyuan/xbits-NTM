@@ -13,5 +13,6 @@ redef digest_salt = "xbits-zeek-902-batch1-site";
 # stream is removed in the frozen base/protocols/http/main.zeek override below
 # so it can never leak URI query tokens or Basic username into meta.
 @load ./xbits-weird-only.zeek
+@load ./xbits-capture-loss.zeek
 @load ./xbits-http-raw.zeek
 @load ./xbits-http-structured.zeek

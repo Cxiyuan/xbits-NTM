@@ -1,0 +1,21 @@
+{
+  "v": "xbits.event.v1",
+  "engine": "zeek",
+  "stream": "meta",
+  "payload_schema_version": "zeek.json.v9",
+  "payload_encoding": "json",
+  "payload_bytes": 103,
+  "payload_sha256": "189f7075f8ec0c6496fa0c4e96d1b312862b8fadba2cfc2c26bf319446005271",
+  "epoch": 7,
+  "seq": 2106,
+  "event_id": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbb106",
+  "priority": "normal",
+  "ts": "2026-12-15T10:00:02.000000Z",
+  "probe_id": "probe-review-01",
+  "iface": "eth0",
+  "keys": {
+    "capture_point_id": "cp-review-01",
+    "engine_instance_id": "zeek-01"
+  },
+  "payload": "{\"ts\": 1797242402.6, \"ts_delta\": 60.0, \"peer\": \"zeek-01\", \"gaps\": 5, \"acks\": 1000, \"percent_lost\": 0.5}"
+}

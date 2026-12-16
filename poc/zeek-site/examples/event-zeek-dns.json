@@ -1,0 +1,21 @@
+{
+  "v": "xbits.event.v1",
+  "engine": "zeek",
+  "stream": "meta",
+  "payload_schema_version": "zeek.json.v9",
+  "payload_encoding": "json",
+  "payload_bytes": 385,
+  "payload_sha256": "5b6e0876d93dc2872582af46f662cd9b150ddc460e65be3769cee948bb543d9f",
+  "epoch": 7,
+  "seq": 2104,
+  "event_id": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbb104",
+  "priority": "normal",
+  "ts": "2026-12-15T10:00:02.000000Z",
+  "probe_id": "probe-review-01",
+  "iface": "eth0",
+  "keys": {
+    "capture_point_id": "cp-review-01",
+    "engine_instance_id": "zeek-01"
+  },
+  "payload": "{\"ts\": 1797242402.2, \"uid\": \"CReviewDns0001\", \"id.orig_h\": \"10.0.0.10\", \"id.orig_p\": 5353, \"id.resp_h\": \"10.0.0.53\", \"id.resp_p\": 53, \"proto\": \"udp\", \"trans_id\": 1042, \"query\": \"api.example.test\", \"qclass_name\": \"C_INTERNET\", \"qtype_name\": \"A\", \"rcode_name\": \"NOERROR\", \"AA\": false, \"TC\": false, \"RD\": true, \"RA\": true, \"answers\": [\"api.example.test\", \"198.51.100.30\"], \"TTLs\": [60.0]}"
+}

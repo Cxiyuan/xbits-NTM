@@ -12,6 +12,7 @@ tells callers which claim was actually proven.
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from typing import Any, Iterable, Mapping
 
@@ -47,6 +48,9 @@ class LossBucket:
         return {
             "peer": self.peer,
             "interval": self.interval,
+            "ts": self.interval,
+            "loss": self.computed_pct,
+            "intervals": self.row_count,
             "row_count": self.row_count,
             "gaps": self.gaps,
             "acks": self.acks,
@@ -240,7 +244,15 @@ def evaluate_capture_loss(
             interval_key = format_utc_microseconds(ts)
             if latest_ts is None or float(ts) >= float(latest_ts):
                 latest_ts = ts
-        reported = None if percent is None else float(percent)
+        if percent is None:
+            reported = None
+        else:
+            try:
+                reported = float(percent)
+            except (TypeError, ValueError) as exc:
+                raise ZeekParseError("capture_loss percent_lost must be numeric") from exc
+            if not math.isfinite(reported) or not 0 <= reported <= 100:
+                raise ZeekParseError("capture_loss percent_lost must be in 0..100")
         rows.append((peer_key, interval_key, gaps, acks, reported))
 
     kernel_observed, kernel_loss_pct, kernel_denominator, kernel_authority, kernel_zero_proven = _kernel_view(kernel)

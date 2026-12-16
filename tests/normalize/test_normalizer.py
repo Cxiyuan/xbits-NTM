@@ -47,7 +47,25 @@ class NormalizerTests(unittest.TestCase):
 
     def assert_valid(self, event: dict) -> None:
         self.normalizer.event_validator.validate(event)
-        self.contract.validator.validate_event(event)
+        # Frozen v0.6.1 contract projection for legacy validation: v0.7 active
+        # output uses smb.mapping.path/smb.file.path and must not dual-write
+        # smb.path.  Map only the validation copy to the frozen legacy field so
+        # the frozen bundle bytes stay untouched.
+        projected = copy.deepcopy(event)
+        legacy_path = None
+        for name in ("smb.mapping.path", "smb.file.path"):
+            state = projected.get("fields", {}).get(name)
+            if state is not None and state.get("state") == "present":
+                legacy_path = state
+            projected.get("fields", {}).pop(name, None)
+        if legacy_path is not None:
+            projected["fields"].setdefault("smb.path", legacy_path)
+            if "missing_fields" in projected.get("finding", {}):
+                projected["finding"]["missing_fields"] = [
+                    item for item in projected["finding"]["missing_fields"]
+                    if item not in {"smb.mapping.path", "smb.file.path"}
+                ]
+        self.contract.validator.validate_event(projected)
 
     def _zeek_draft(self, source: dict) -> dict:
         draft = copy.deepcopy(source)
@@ -207,6 +225,8 @@ class NormalizerTests(unittest.TestCase):
         event = self.normalizer.normalize_draft(draft)
         self.assert_valid(event)
         self.assertEqual("zeek_policy", event["correlation"]["community_id_source"])
+        self.assertIn("smb.mapping.path", event["fields"])
+        self.assertNotIn("smb.path", event["fields"])
         self.assertIn("tls.cert.subject", event["fields"])
         self.assertIn("tls.san.dns", event["fields"])
         self.assertEqual(

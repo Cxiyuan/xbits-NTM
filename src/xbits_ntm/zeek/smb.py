@@ -161,7 +161,7 @@ def smb_identity_from_record(
     username = values.get("username")
     if username is not None:
         fields.update(split_smb_username(username, registry))
-    for name in ("path", "service", "share_type", "native_file_system", "action"):
+    for name in ("service", "share_type", "native_file_system", "action"):
         value = values.get(name)
         if value is not None:
             target = f"smb.{name}"

@@ -1,10 +1,10 @@
 {
   "schema": "xbits.zeek-site-inventory/v1",
-  "version": "0.7.0-batch1-review-r6-b1-credentials",
+  "version": "0.7.0-batch1-v07-zeek-fields-r3",
   "zeek_version": "9.0.2",
-  "stage": "final-image-baked",
+  "stage": "site-tree-v07-fields-pending-image-rebuild",
   "delivery_eligible": true,
-  "note": "Final xbits-zeek:9.0.2 delivery tree (B2/B4/B5/B6 round-2): site scripts frozen in-repo under poc/zeek-site and SHA-locked by CI; raw HTTP bytes and raw_ref.line_range come from plugin RawHttpTap raw wire blocks; http.auth.session_id is always null (no Cookie derivation); only valid Basic user:pass tokens contribute non-secret username; default http meta log removed.",
+  "note": "v0.7 Batch 1 Zeek field completion site tree: PR #59/#62 HTTP structured/raw/weird constraints preserved; added notice-free capture_loss stream, additive weird.protocol, additive non-secret HTTP metadata fields; notice remains unloaded; current xbits-zeek:9.0.2 image a51fd12c is stale for this tree and a rebuild is pending owner/coordinator approval (not rebuilt in this PR).",
   "site_root": "/root/xbits-engines/zeek-9.0.2-site",
   "notice": {
     "intent": "unloaded",
@@ -35,7 +35,10 @@
       "id.resp_h",
       "id.resp_p",
       "name",
+      "name_truncated",
+      "protocol",
       "addl",
+      "addl_truncated",
       "source",
       "peer"
     ],
@@ -47,14 +50,36 @@
     "addl_max_bytes_after_escape": 512,
     "escaping": "Zeek builtin escape_string(): non-[32,126] bytes -> \\\\xXX, backslash -> \\\\\\\\; deterministic; truncation recorded via flags",
     "no_dummy_conn_id": true,
-    "addl_preserved_verbatim": true
+    "addl_preserved_verbatim": true,
+    "protocol_policy": "explicit protocol column; derived from source when protocol column absent; missing remains not_observed with active reason",
+    "field_family": {
+      "canonical": [
+        "weird.protocol",
+        "weird.name",
+        "weird.conn_uid"
+      ],
+      "extra_when_present": [
+        "weird.addl",
+        "weird.source",
+        "weird.peer",
+        "weird.name_truncated",
+        "weird.addl_truncated",
+        "weird.ts",
+        "weird.id_orig_h",
+        "weird.id_orig_p",
+        "weird.id_resp_h",
+        "weird.id_resp_p"
+      ],
+      "missing_reason_policy": "missing name -> R_MALFORMED_RECORD; missing conn_uid/protocol -> R_DERIVED_UNAVAILABLE; integrity/parse weirds map health counters only, no finding",
+      "finding_allowed": false
+    }
   },
   "http": {
     "structured": {
       "script": "site/xbits-http-structured.zeek",
       "log_stream_path": "xbits_http_structured",
       "structured_stream": "meta",
-      "shape": "ts,uid,id.orig_h/id.orig_p/id.resp_h/id.resp_p,method,host,uri,status_code,http{version,request_headers[],response_headers[],auth,raw_ref}",
+      "shape": "ts,uid,id.orig_h/id.orig_p/id.resp_h/id.resp_p,method,host,uri,status_code,http{version,trans_depth,uri_path,status_msg,user_agent,referrer,server,request_body_len,response_body_len,orig_mime_types,resp_mime_types,query_names,request_header_names,response_header_names,set_cookie_names,auth_present,auth_length,request_headers[],response_headers[],auth,raw_ref}",
       "credential_headers_omitted": [
         "AUTHORIZATION",
         "PROXY-AUTHORIZATION",
@@ -118,7 +143,27 @@
         "event-zeek-http-structured-empty-block.json": {
           "notional": "status+blank response with no headers, line_range [1,5]"
         }
-      }
+      },
+      "additive_v07_fields": [
+        "trans_depth",
+        "uri_path",
+        "status_msg",
+        "user_agent",
+        "referrer",
+        "server",
+        "request_body_len",
+        "response_body_len",
+        "orig_mime_types",
+        "resp_mime_types",
+        "query_names",
+        "request_header_names",
+        "response_header_names",
+        "set_cookie_names",
+        "auth_present",
+        "auth_length"
+      ],
+      "credential_boundary_unchanged": "credential header values (Authorization/Cookie/Set-Cookie/X-Api-Key/X-Auth-Token etc) remain excluded from structured meta; raw log remains the only plaintext header place; auth.session_id remains always null; header names are non-secret names only and deduped for canonical arrays while request_headers/response_headers keep duplicate entries/order",
+      "query_names_policy": "only non-secret query parameter names; credential-like names filtered in script and adapter; never copies query values"
     },
     "raw": {
       "script": "site/xbits-http-raw.zeek",
@@ -135,7 +180,8 @@
     "site/local.zeek",
     "site/xbits-http-raw.zeek",
     "site/xbits-http-structured.zeek",
-    "site/xbits-weird-only.zeek"
+    "site/xbits-weird-only.zeek",
+    "site/xbits-capture-loss.zeek"
   ],
   "script_sha256_file": "script-sha256.json",
   "script_sha256": {
@@ -156,10 +202,11 @@
     "share/zeek/base/protocols/smtp/entities.zeek": "d2326938c93c1d0af0132fafef014485dd054cf94ff2e028f6be9cf400b52a77",
     "share/zeek/base/protocols/smtp/main.zeek": "f8c87f7b00e1435fd09dca333436bfc9d8b80588cc08f3c1b54465cd4efeae26",
     "share/zeek/base/protocols/ssl/main.zeek": "ebb96716574f362da9795514f46f3a4248370cdbfa84070a27f2cbd33fd750df",
-    "site/local.zeek": "a7fa691d81fe6b59b3dcc8da592b3fe4418c6d06a5426c6abafe57f5741bfe43",
+    "site/local.zeek": "246b6934edbd821d774ddb9a36af7250f4109d66279ad27a74802831efacdffd",
+    "site/xbits-capture-loss.zeek": "908702b1beeae42155690ff91645bb3471b1469dcdaf24168c53f2231d77c1a3",
     "site/xbits-http-raw.zeek": "36182d60160935fd5af7612d50e62def15cbf6229a19dec3c49114e928767bef",
-    "site/xbits-http-structured.zeek": "ab83070b024d2a26b0dacaf923af532d18e292c703e0aaf05f48f5e03272eabe",
-    "site/xbits-weird-only.zeek": "f0b1160435ee923ef335f0d6c6d816c70bf389f38e72a1c07e8dea6c1c5c65cb"
+    "site/xbits-http-structured.zeek": "9a0a295618815b3c7aaa9dd20e9969806f26a07046adc67bb4693d8c89561d2f",
+    "site/xbits-weird-only.zeek": "d8b5a64146f3dc2a80b036bb73282f6861733f3c5a88e4b3148e37872b130748"
   },
   "static_gate": {
     "scope": "site scripts and rewritten base scripts in final startup/load closure",
@@ -184,19 +231,25 @@
     "http_header",
     "http_begin_entity",
     "http_end_entity",
-    "http_entity_data"
+    "http_entity_data",
+    "http_request",
+    "http_reply",
+    "http_message_done",
+    "get_gap_stats",
+    "reading_traces"
   ],
   "runtime_verification": {
     "load_test": {
-      "command": "zeek -e 'print digest_salt;'",
-      "result": "xbits-zeek-902-batch1-site (default startup loads baked share/zeek/site/local.zeek)",
-      "image": "xbits-zeek:9.0.2"
+      "command": "docker run --rm -v poc/zeek-site/site:/opt/xbits/zeek/share/zeek/site:ro --entrypoint sh xbits-zeek:9.0.2 -c \"zeek -e 'print digest_salt; print XbitsWeird::max_name_bytes_after_escape;'\"",
+      "result": "xbits-zeek-902-batch1-site / 128 (syntax load checked against existing 9.0.2 image with updated site mounted; no image rebuild)",
+      "image": "xbits-zeek:9.0.2 (a51fd12c last-built, stale for updated site tree)"
     },
     "notice_framework_loaded_in_bare_mode": false,
     "notice_symbol_absent_runtime": true,
     "final_startup_closure_verified": true,
-    "final_runtime_evidence_claimed": true,
-    "weird_smoke": "net_weird -> zeek-01-weird.sock length_prefix_u32be frame; status offered_total=1 sent_total=1"
+    "final_runtime_evidence_claimed": false,
+    "weird_smoke": "previous PR #62 runtime smoke applied to old tree; updated weird protocol field is static/syntax checked only until image rebuild",
+    "pending_image_rebuild": true
   },
   "final_base_rewrites": [
     "share/zeek/base/frameworks/intel/main.zeek",
@@ -216,5 +269,71 @@
     "share/zeek/base/protocols/smtp/main.zeek",
     "share/zeek/base/protocols/ssl/main.zeek"
   ],
-  "generated_at": "2026-12-15T16:54:02Z"
+  "generated_at": "2026-12-15T18:30:00Z",
+  "capture_loss": {
+    "script": "site/xbits-capture-loss.zeek",
+    "log_stream_path": "capture_loss",
+    "emit_stream": "meta",
+    "notice_framework_loaded": false,
+    "fields": [
+      "ts",
+      "ts_delta",
+      "peer",
+      "gaps",
+      "acks",
+      "percent_lost"
+    ],
+    "canonical_fields": [
+      "capture_loss.peer",
+      "capture_loss.ts",
+      "capture_loss.loss",
+      "capture_loss.intervals",
+      "capture_loss.gaps"
+    ],
+    "bucket_semantics": "(peer, ts interval) buckets; rowwise and weighted reconciliation; zero ACK denominator stays partial/unverifiable; missing/unparseable fields are not_observed with active reason; no notice action"
+  },
+  "log_fields_coverage": {
+    "coverage_doc": "field-coverage-v0.7.json",
+    "coverage_sha256": "164a13ca3b424f4044c909d5519eedd1f004425500168b469b180071c5cc6f25",
+    "logs": [
+      "conn",
+      "http",
+      "tls",
+      "dns",
+      "smb",
+      "capture_loss",
+      "weird"
+    ],
+    "pr59_fields_not_redone": true,
+    "active_reason_codes_only": true,
+    "tls13_blind_spots": {
+      "version_detection": "ssl.version TLSv13/TLSv1.3/TLS1.3/0x0304/772",
+      "missing_cert_san_state": "not_observed + R_ENCRYPTED_CONTENT, never guessed",
+      "next_protocol_state": "not_observed + R_ENCRYPTED_CONTENT when TLS1.3 and absent"
+    },
+    "unknown_enum_policy": "DNS qtype_name/rcode_name and SMB action unknown short names fail closed with R_FIELD_ENUM_UNKNOWN; SMB status unknown keeps R_SMB_UNKNOWN_STATUS",
+    "main_coder_decision": {
+      "decision": "A",
+      "smb_canonical_paths": [
+        "smb.mapping.path",
+        "smb.file.path"
+      ],
+      "registered_in_v07_active_overlays": [
+        "^smb\\.mapping\\.path$",
+        "^smb\\.file\\.path$"
+      ],
+      "domain": "smb",
+      "authoritative_source": "zeek",
+      "compatible_sources": [
+        "zeek",
+        "suricata"
+      ],
+      "single_write": true,
+      "no_dual_write_smb_path": true,
+      "legacy_v06_1_smb_path_compat": true,
+      "formal_versioned_registry_deferred_to_v0_7_bundle": true
+    },
+    "smb_field_decision": "decision A: smb_mapping.path -> smb.mapping.path; smb_files.path -> smb.file.path; v0.7 output never emits smb.path; old v0.6.1 smb.path kept for compatibility validation only"
+  },
+  "notes_smb": "coordinator decision A applied: dual-segment SMB canonical paths registered in v0.7 active overlays, single-write mapping, frozen v0.6.1 smb.path retained for legacy payload compatibility only"
 }
