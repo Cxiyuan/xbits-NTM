@@ -45,6 +45,28 @@ services:
     network_mode: host
     cap_add: [NET_RAW]
     restart: unless-stopped
-    command: ["-i", "${CAPTURE_IFACE:-poc1}", "-q", "-C", "/out/flows.csv"]
+    # Run the first-party raw-hint exporter (never upstream ndpiReader). It
+    # writes ndpi-01-hint/data and status sockets under the shared /run/xbits
+    # tmpfs, and consumes the gateway's normalization snapshot/receipt there.
+    entrypoint: ["/usr/local/bin/xbits-ndpi-exporter"]
+    command:
+      - "--iface"
+      - "${CAPTURE_IFACE:-poc1}"
+      - "--gateway-uid"
+      - "${XBITS_GATEWAY_UID:-0}"
+    # Exporter provenance is fail-closed. Supply the five *SHA256 values from
+    # the deployment's image/build approval record; do not invent placeholders.
+    environment:
+      XBITS_NDPI_VERSION: "${XBITS_NDPI_VERSION:-6.0.0}"
+      XBITS_NDPI_BINARY_SHA256: "${XBITS_NDPI_BINARY_SHA256:?XBITS_NDPI_BINARY_SHA256 is required}"
+      XBITS_NDPI_CONFIG_SHA256: "${XBITS_NDPI_CONFIG_SHA256:?XBITS_NDPI_CONFIG_SHA256 is required}"
+      XBITS_EXPORTER_BINARY_SHA256: "${XBITS_EXPORTER_BINARY_SHA256:?XBITS_EXPORTER_BINARY_SHA256 is required}"
+      XBITS_EXPORTER_CONFIG_SHA256: "${XBITS_EXPORTER_CONFIG_SHA256:?XBITS_EXPORTER_CONFIG_SHA256 is required}"
+      XBITS_LICENSE_MODE: "${XBITS_LICENSE_MODE:-self_use_nonprofit}"
+      XBITS_LICENSE_SHA256: "${XBITS_LICENSE_SHA256:?XBITS_LICENSE_SHA256 is required}"
+      XBITS_RISK_BITMAP_VERSION: "${XBITS_RISK_BITMAP_VERSION:-ndpi-6.0-59bit}"
+      XBITS_MODEL_VERSION: "${XBITS_MODEL_VERSION:-ndpi-6.0-review}"
     volumes:
-      - /var/log/ndpi:/out
+      # Shared tmpfs for raw-hint/status sockets and normalization snapshot /
+      # receipt; no host flow-log directory (zero-log policy).
+      - /run/xbits:/run/xbits
