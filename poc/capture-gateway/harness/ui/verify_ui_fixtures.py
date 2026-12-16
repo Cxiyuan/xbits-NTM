@@ -20,7 +20,7 @@ import yaml
 from jsonschema import Draft202012Validator, FormatChecker, RefResolver
 
 DEFAULT_CONTRACT_VERSION = "0.4.0"
-DEFAULT_HEAD_SHA = "483757720da21940d87a504a16471292a2fd260d"
+DEFAULT_HEAD_SHA = "aa574a6c70beac9d77fd21b459cebfcc67b7abf3"
 DEFAULT_OPENAPI_SHA256 = (
     "85abb08e437a137d76535c623550fe217a5ff11947aabd91f55273e0ce6a0096"
 )

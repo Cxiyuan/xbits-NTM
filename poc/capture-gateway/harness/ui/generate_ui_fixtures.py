@@ -31,7 +31,7 @@ DEFAULT_GENERATOR_VERSION = "1.0.0"
 # CI workflow input so the same generator/scenario source can be re-run for a
 # later frozen head without editing constants.
 DEFAULT_CONTRACT_VERSION = "0.4.0"
-DEFAULT_HEAD_SHA = "483757720da21940d87a504a16471292a2fd260d"
+DEFAULT_HEAD_SHA = "aa574a6c70beac9d77fd21b459cebfcc67b7abf3"
 DEFAULT_OPENAPI_SHA256 = (
     "85abb08e437a137d76535c623550fe217a5ff11947aabd91f55273e0ce6a0096"
 )
@@ -636,7 +636,233 @@ def baseline_ui_session() -> dict[str, Any]:
     }
 
 
-def baseline_responses() -> dict[str, dict[str, Any]]:
+SETTINGS_FIELD_MODES: dict[str, list[tuple[str, str]]] = {
+    "platform": [("kafka_brokers", "HOT")],
+    "capture": [
+        ("ring_mib", "RESTART"),
+        ("warn_percent", "HOT"),
+        ("degrade_percent", "HOT"),
+    ],
+    "recording": [
+        ("default_ttl_seconds", "NEXT_RECORDING"),
+        ("max_ttl_seconds", "NEXT_RECORDING"),
+        ("default_snaplen", "NEXT_RECORDING"),
+        ("max_artifact_bytes", "NEXT_RECORDING"),
+    ],
+    "filters": [("max_active_sets", "RESTART")],
+    "suppression": [
+        ("max_entries", "RESTART"),
+        ("clock_skew_seconds", "HOT"),
+        ("command_rate_per_second", "HOT"),
+        ("command_rate_burst", "HOT"),
+    ],
+    "normalization": [
+        ("ndpi.ja3s_fingerprint_enabled", "RESTART"),
+        ("ndpi.ja4c_fingerprint_enabled", "RESTART"),
+        ("ndpi.tls_max_blocks", "RESTART"),
+    ],
+}
+
+SETTINGS_VALUES: dict[str, dict[str, Any]] = {
+    "platform": {"kafka_brokers": ["kafka-1.example:9092"]},
+    "capture": {"ring_mib": 256, "warn_percent": 80, "degrade_percent": 90},
+    "recording": {
+        "default_ttl_seconds": 3600,
+        "max_ttl_seconds": 86400,
+        "default_snaplen": 262144,
+        "max_artifact_bytes": 2147483648,
+    },
+    "filters": {"max_active_sets": 64},
+    "suppression": {
+        "max_entries": 4096,
+        "clock_skew_seconds": 5,
+        "command_rate_per_second": 20,
+        "command_rate_burst": 100,
+    },
+    "normalization": {
+        "ndpi": {
+            "ja3s_fingerprint_enabled": True,
+            "ja4c_fingerprint_enabled": True,
+            "tls_max_blocks": 0,
+        }
+    },
+}
+
+
+def baseline_settings_field_states(category: str) -> list[dict[str, Any]]:
+    return [
+        {
+            "field": field,
+            "apply_mode": apply_mode,
+            "apply_state": "APPLIED",
+            "last_error": None,
+        }
+        for field, apply_mode in SETTINGS_FIELD_MODES[category]
+    ]
+
+
+def baseline_settings_category(category: str) -> dict[str, Any]:
+    state: dict[str, Any] = {
+        "desired_revision": 2,
+        "applied_revision": 2,
+        "source": "mysql",
+        "apply_state": "APPLIED",
+        "desired": copy.deepcopy(SETTINGS_VALUES[category]),
+        "applied": copy.deepcopy(SETTINGS_VALUES[category]),
+        "field_states": baseline_settings_field_states(category),
+    }
+    if category == "normalization":
+        state["derived"] = {
+            "ndpi": {
+                "ja4r": "AVAILABLE",
+                "risk_bitmap_version": "2026.01",
+                "model_version": "v1.2.3",
+                "config_sha256": HASH_A,
+                "exporter_config_sha256": HASH_B,
+            }
+        }
+    state.update(
+        {
+            "updated_at": T0,
+            "updated_by": "fixture-admin",
+            "applied_at": T0,
+            "last_error": None,
+        }
+    )
+    if category == "platform":
+        state.update(
+            {
+                "default_port": 9092,
+                "health": {
+                    "state": "CONNECTED",
+                    "checked_at": T0,
+                    "latency_ms": 12,
+                    "last_error": None,
+                },
+            }
+        )
+    return state
+
+
+def baseline_settings_summary() -> dict[str, Any]:
+    return {
+        "schema_version": 1,
+        "generated_at": T0,
+        "store_state": "READY",
+        "apply_state": "APPLIED",
+        "pending_sections": [],
+        "pending_restart_sections": [],
+        "failed_sections": [],
+    }
+
+
+def baseline_settings_snapshot() -> dict[str, Any]:
+    bootstrap_effective = {
+        "platform": {"kafka_brokers": ["bootstrap-kafka:9092"]},
+        "capture": {"ring_mib": 128, "warn_percent": 80, "degrade_percent": 90},
+        "recording": {
+            "default_ttl_seconds": 3600,
+            "max_ttl_seconds": 86400,
+            "default_snaplen": 262144,
+            "max_artifact_bytes": 2147483648,
+        },
+        "filters": {"max_active_sets": 64},
+        "suppression": {
+            "max_entries": 4096,
+            "clock_skew_seconds": 5,
+            "command_rate_per_second": 20,
+            "command_rate_burst": 100,
+        },
+        "normalization": {
+            "ndpi": {
+                "ja3s_fingerprint_enabled": True,
+                "ja4c_fingerprint_enabled": True,
+                "tls_max_blocks": 0,
+            }
+        },
+    }
+    return {
+        "schema_version": 1,
+        "generated_at": T0,
+        "store": {
+            "connection_state": "CONNECTED",
+            "state": "READY",
+            "schema_version": 1,
+            "migration_version": 3,
+            "last_error": None,
+        },
+        "summary": baseline_settings_summary(),
+        "system_info": {
+            "bootstrap": {
+                "source": "file",
+                "loaded_at": T0,
+                "effective_settings": bootstrap_effective,
+            },
+            "capture": {
+                "interface": "eth0",
+                "probe_id": "probe-fixture-01",
+                "gateway_id": "gateway-fixture-01",
+                "fanout_profile": "16p",
+                "feeds": [
+                    {
+                        "feed_id": feed_id,
+                        "engine": engine,
+                        "interface": "eth0",
+                        "fanout_id": fanout_id,
+                    }
+                    for feed_id, engine, _role, fanout_id in FEED_SPECS
+                ],
+            },
+            "engines": {
+                "suricata_version": "8.0.8",
+                "zeek_version": "9.0.2",
+                "ndpi_version": "6.0.0",
+                "ndpi_risk_bitmap_version": "2026.01",
+                "ndpi_model_version": "v1.2.3",
+            },
+            "rules_image": {
+                "image": "registry.example/xbits-rules:1.2.3",
+                "version": "1.2.3",
+                "digest": HASH_A,
+                "source_commit": "abcdef0123456789abcdef0123456789abcdef01",
+                "ruleset_version": "2026.12",
+                "ruleset_sha256": SHA_D,
+            },
+            "kafka_transport": {
+                "tls_configured": True,
+                "sasl_configured": None,
+            },
+            "switches": {
+                "suppression_enabled": True,
+                "audit_enabled": True,
+                "capture_attestation_enabled": None,
+            },
+            "retention": {
+                "recording_default_ttl_seconds": 3600,
+                "recording_max_ttl_seconds": 86400,
+                "pcap_staging_max_bytes": 1073741824,
+                "log_max_retention_seconds": 604800,
+            },
+        },
+        "platform": baseline_settings_category("platform"),
+        "capture": baseline_settings_category("capture"),
+        "recording": baseline_settings_category("recording"),
+        "filters": baseline_settings_category("filters"),
+        "suppression": baseline_settings_category("suppression"),
+        "normalization": baseline_settings_category("normalization"),
+    }
+
+
+def scenario_declares_settings(scenario: dict[str, Any]) -> bool:
+    explicit = scenario.get("include_settings")
+    if explicit is not None:
+        return bool(explicit)
+    return "/v1/settings" in json.dumps(
+        scenario.get("cases", {}), ensure_ascii=False, sort_keys=True
+    )
+
+
+def baseline_responses(*, include_settings: bool) -> dict[str, dict[str, Any]]:
     capture_body = {
         "schema_version": 1,
         "service": baseline_service(),
@@ -680,6 +906,13 @@ def baseline_responses() -> dict[str, dict[str, Any]]:
         responses[f"GET /v1/feeds/{feed_id}"] = response(
             200, baseline_feed_status(entry)
         )
+    if include_settings:
+        responses["GET /v1/settings"] = response(
+            200, baseline_settings_snapshot()
+        )
+        responses["GET /v1/settings/summary"] = response(
+            200, baseline_settings_summary()
+        )
     return responses
 
 
@@ -711,7 +944,9 @@ def build_case_fixture(
     *,
     context: dict[str, Any],
 ) -> dict[str, Any]:
-    responses = copy.deepcopy(baseline_responses())
+    responses = copy.deepcopy(
+        baseline_responses(include_settings=bool(context["include_settings"]))
+    )
 
     for endpoint in case.get("remove_responses", []) or []:
         responses.pop(endpoint, None)
@@ -725,6 +960,17 @@ def build_case_fixture(
         if not isinstance(body, dict):
             raise AssertionError(f"{case_name}: override target {endpoint} has non-object body")
         responses[endpoint]["body"] = merge_override(body, override)
+
+    for endpoint, addition in (case.get("response_additions") or {}).items():
+        if endpoint in responses:
+            raise AssertionError(f"{case_name}: duplicate response addition {endpoint}")
+        if not isinstance(addition, dict):
+            raise AssertionError(f"{case_name}: response addition {endpoint} must be an object")
+        responses[endpoint] = response(
+            int(addition["status"]),
+            copy.deepcopy(addition.get("body")),
+            headers=copy.deepcopy(addition.get("headers")),
+        )
 
     for mutation in case.get("mutations", []) or []:
         endpoint = mutation["endpoint"]
@@ -742,11 +988,18 @@ def build_case_fixture(
 
     protected_error = case.get("protected_error")
     if protected_error is not None:
+        exemptions = set(case.get("protected_error_exemptions") or [])
+        unknown_exemptions = exemptions - set(responses)
+        if unknown_exemptions:
+            raise AssertionError(
+                f"{case_name}: protected_error_exemptions reference unknown endpoints: "
+                + ", ".join(sorted(unknown_exemptions))
+            )
         for endpoint in sorted(list(responses.keys())):
             method, path = endpoint.split(" ", 1)
             if not path.startswith("/v1/"):
                 continue
-            if endpoint in PROTECTED_EXEMPT:
+            if endpoint in PROTECTED_EXEMPT or endpoint in exemptions:
                 continue
             apply_error(responses, endpoint, protected_error)
 
@@ -1024,6 +1277,7 @@ def generate(
     context = {
         **meta,
         "selection_config": scenario["selection"],
+        "include_settings": scenario_declares_settings(scenario),
     }
     case_names = meta["fixture_cases"]
 
