@@ -292,6 +292,10 @@ jobs:
           cfg["capture_attestation"]["enabled"] = False
           pathlib.Path("gateway-smoke-config.json").write_text(json.dumps(cfg), encoding="utf-8")
           PY
+          # capture-gateway always materializes the canonical nDPI
+          # normalization snapshot under /run/xbits before startup.
+          sudo install -d -m 0755 /run/xbits
+          sudo install -d -o "$(id -u)" -g "$(id -g)" -m 0755 /run/xbits/config /run/xbits/status
           ./dist/capture-gateway --config gateway-smoke-config.json --listen 127.0.0.1:18081 --source=disabled > gateway-smoke.log 2>&1 &
           gateway_pid=$!
           trap 'kill "$gateway_pid" 2>/dev/null || true; wait "$gateway_pid" 2>/dev/null || true' EXIT
@@ -306,6 +310,12 @@ jobs:
             sleep 1
           done
           curl --fail --silent http://127.0.0.1:18081/readyz >/dev/null
+          test "$(stat -c '%a' /run/xbits/config/ndpi-normalization.conf)" = 644
+          grep -qx 'schema=xbits.ndpi.normalization.v1' /run/xbits/config/ndpi-normalization.conf
+          grep -qx 'ja3s_fingerprint_enabled=true' /run/xbits/config/ndpi-normalization.conf
+          grep -qx 'ja4c_fingerprint_enabled=true' /run/xbits/config/ndpi-normalization.conf
+          grep -qx 'tls_max_blocks=0' /run/xbits/config/ndpi-normalization.conf
+          grep -qx 'config_sha256=b1556cad35b780414798d624ff1f5d4fa4765c16369d75f4f3a272ca227cea08' /run/xbits/config/ndpi-normalization.conf
           curl --fail --silent http://127.0.0.1:18081/v1/capture | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["service"]["state"] == "DISABLED"'
           curl --fail --silent http://127.0.0.1:18081/v1/capture/capabilities | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["fanout"]["cross_engine_fanout"] is False'
           curl --fail --silent http://127.0.0.1:18081/v1/metrics | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["capture"]["n_written"] is None'

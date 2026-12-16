@@ -447,3 +447,291 @@ func TestConfirmSettingsRestartOnce(t *testing.T) {
 		t.Fatalf("confirmed filter state = %+v", snapshot.Filters)
 	}
 }
+
+func TestResolveNormalizationStartupSettingsPriority(t *testing.T) {
+	stamp := time.Date(2026, 12, 16, 0, 0, 0, 0, time.UTC)
+	defaultSeed := settings.ResolveBootstrap(config.Default(), false, stamp, startupLookup(nil))
+	wantDefault := settings.NormalizationSettings{Ndpi: settings.NdpiSettings{
+		JA3SFingerprintEnabled: true,
+		JA4CFingerprintEnabled: true,
+		TLSMaxBlocks:           0,
+	}}
+	if wantDefault != settings.DefaultNormalizationSettings() {
+		t.Fatalf("contract default drifted from Settings default: %+v", wantDefault)
+	}
+
+	got, source := resolveNormalizationStartupSettings(nil, defaultSeed)
+	if got != wantDefault || source != normalizationSourceBootstrapDefault {
+		t.Fatalf("no-MySQL resolution = %+v source=%s, want %+v/%s", got, source, wantDefault, normalizationSourceBootstrapDefault)
+	}
+
+	envSeed := settings.ResolveBootstrap(config.Default(), false, stamp, startupLookup(map[string]string{
+		"XBITS_NDPI_JA3S_FINGERPRINT_ENABLED": "false",
+		"XBITS_NDPI_JA4C_FINGERPRINT_ENABLED": "false",
+		"XBITS_NDPI_TLS_MAX_BLOCKS":           "32",
+	}))
+	wantEnv := settings.NormalizationSettings{Ndpi: settings.NdpiSettings{
+		JA3SFingerprintEnabled: false,
+		JA4CFingerprintEnabled: false,
+		TLSMaxBlocks:           32,
+	}}
+	got, source = resolveNormalizationStartupSettings(nil, envSeed)
+	if got != wantEnv || source != normalizationSourceBootstrapOverride {
+		t.Fatalf("bootstrap env resolution = %+v source=%s, want %+v/%s", got, source, wantEnv, normalizationSourceBootstrapOverride)
+	}
+
+	overlay := &settings.NormalizationSettings{Ndpi: settings.NdpiSettings{
+		JA3SFingerprintEnabled: true,
+		JA4CFingerprintEnabled: false,
+		TLSMaxBlocks:           64,
+	}}
+	got, source = resolveNormalizationStartupSettings(overlay, envSeed)
+	if got != *overlay || source != normalizationSourceMySQLOverlay {
+		t.Fatalf("MySQL overlay resolution = %+v source=%s, want %+v/%s", got, source, *overlay, normalizationSourceMySQLOverlay)
+	}
+
+	got, source = resolveNormalizationStartupSettings(nil, settings.BootstrapSeed{})
+	if got != settings.DefaultNormalizationSettings() || source != normalizationSourceBootstrapDefault {
+		t.Fatalf("empty seed resolution = %+v source=%s", got, source)
+	}
+}
+
+func TestNoMySQLStartupMaterializesDefaultNormalizationSnapshot(t *testing.T) {
+	ctx := context.Background()
+	seed := settings.ResolveBootstrap(config.Default(), false, time.Date(2026, 12, 16, 0, 0, 0, 0, time.UTC), startupLookup(nil))
+	repo, overlay, enabled, err := initSettingsStore(ctx, settingsStartupOptions{}, seed)
+	if err != nil || enabled || repo == nil {
+		t.Fatalf("unconfigured startup = repo:%v enabled:%v err:%v", repo, enabled, err)
+	}
+	_ = repo.Close()
+
+	dir := t.TempDir()
+	configPath := filepath.Join(dir, "run", "config", "ndpi-normalization.conf")
+	receiptPath := filepath.Join(dir, "run", "status", "ndpi-normalization.receipt.json")
+	mat, err := materializeNormalizationStartupSnapshot(overlay.Normalization, seed, configPath, receiptPath)
+	if err != nil {
+		t.Fatalf("materialize no-MySQL default snapshot: %v", err)
+	}
+	if mat.Source != normalizationSourceBootstrapDefault {
+		t.Fatalf("materialized source = %s, want %s", mat.Source, normalizationSourceBootstrapDefault)
+	}
+	if mat.Settings != settings.DefaultNormalizationSettings() {
+		t.Fatalf("materialized settings = %+v, want Settings default %+v", mat.Settings, settings.DefaultNormalizationSettings())
+	}
+
+	wantConfig := ndpinormalization.Config{
+		JA3SFingerprintEnabled: true,
+		JA4CFingerprintEnabled: true,
+		TLSMaxBlocks:           0,
+	}
+	raw, err := os.ReadFile(configPath)
+	if err != nil {
+		t.Fatalf("read generated normalization snapshot: %v", err)
+	}
+	if !bytes.Equal(raw, wantConfig.Encode()) {
+		t.Fatalf("generated snapshot = %q, want %q", raw, wantConfig.Encode())
+	}
+	for _, line := range []string{
+		"schema=xbits.ndpi.normalization.v1\n",
+		"ja3s_fingerprint_enabled=true\n",
+		"ja4c_fingerprint_enabled=true\n",
+		"tls_max_blocks=0\n",
+		"config_sha256=b1556cad35b780414798d624ff1f5d4fa4765c16369d75f4f3a272ca227cea08\n",
+	} {
+		if !strings.Contains(string(raw), line) {
+			t.Fatalf("generated snapshot missing contract line %q: %q", line, raw)
+		}
+	}
+	decoded, digest, err := ndpinormalization.Decode(raw)
+	if err != nil {
+		t.Fatalf("generated snapshot rejected by ndpinormalization parser: %v", err)
+	}
+	if decoded != wantConfig || digest != wantConfig.SHA256() || digest != "b1556cad35b780414798d624ff1f5d4fa4765c16369d75f4f3a272ca227cea08" {
+		t.Fatalf("decoded snapshot = %+v sha=%s, want %+v sha=%s", decoded, digest, wantConfig, wantConfig.SHA256())
+	}
+
+	info, err := os.Lstat(configPath)
+	if err != nil {
+		t.Fatalf("stat generated snapshot: %v", err)
+	}
+	if !info.Mode().IsRegular() || info.Mode().Perm() != 0o644 {
+		t.Fatalf("generated snapshot mode = %v, want regular 0644", info.Mode())
+	}
+	dirInfo, err := os.Stat(filepath.Dir(configPath))
+	if err != nil {
+		t.Fatalf("stat snapshot directory: %v", err)
+	}
+	if dirInfo.Mode().Perm() != 0o755 {
+		t.Fatalf("snapshot directory mode = %v, want 0755", dirInfo.Mode().Perm())
+	}
+	entries, err := os.ReadDir(filepath.Dir(configPath))
+	if err != nil {
+		t.Fatalf("read snapshot directory: %v", err)
+	}
+	if len(entries) != 1 || entries[0].Name() != filepath.Base(configPath) {
+		t.Fatalf("atomic write left extra entries: %+v", entries)
+	}
+	if _, err := os.Stat(receiptPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("no-MySQL startup unexpectedly created receipt: %v", err)
+	}
+}
+
+func TestNoMySQLBootstrapEnvironmentMaterializesNormalizationSnapshot(t *testing.T) {
+	seed := settings.ResolveBootstrap(config.Default(), false, time.Date(2026, 12, 16, 0, 0, 0, 0, time.UTC), startupLookup(map[string]string{
+		"XBITS_NDPI_JA3S_FINGERPRINT_ENABLED": "false",
+		"XBITS_NDPI_JA4C_FINGERPRINT_ENABLED": "true",
+		"XBITS_NDPI_TLS_MAX_BLOCKS":           "32",
+	}))
+	dir := t.TempDir()
+	configPath := filepath.Join(dir, "ndpi-normalization.conf")
+	receiptPath := filepath.Join(dir, "ndpi-normalization.receipt.json")
+	mat, err := materializeNormalizationStartupSnapshot(nil, seed, configPath, receiptPath)
+	if err != nil {
+		t.Fatalf("materialize bootstrap override snapshot: %v", err)
+	}
+	if mat.Source != normalizationSourceBootstrapOverride {
+		t.Fatalf("materialized source = %s, want %s", mat.Source, normalizationSourceBootstrapOverride)
+	}
+	wantConfig := ndpinormalization.Config{
+		JA3SFingerprintEnabled: false,
+		JA4CFingerprintEnabled: true,
+		TLSMaxBlocks:           32,
+	}
+	raw, err := os.ReadFile(configPath)
+	if err != nil {
+		t.Fatalf("read bootstrap override snapshot: %v", err)
+	}
+	if !bytes.Equal(raw, wantConfig.Encode()) {
+		t.Fatalf("bootstrap override snapshot = %q, want %q", raw, wantConfig.Encode())
+	}
+	if mat.Settings.Ndpi != (settings.NdpiSettings{JA3SFingerprintEnabled: false, JA4CFingerprintEnabled: true, TLSMaxBlocks: 32}) {
+		t.Fatalf("materialized settings = %+v", mat.Settings)
+	}
+}
+
+func TestMySQLOverlayNormalizationSnapshotPrecedenceAndReceiptRegression(t *testing.T) {
+	seed := settings.ResolveBootstrap(config.Default(), false, time.Date(2026, 12, 16, 0, 0, 0, 0, time.UTC), startupLookup(nil))
+	overlay := &settings.NormalizationSettings{Ndpi: settings.NdpiSettings{
+		JA3SFingerprintEnabled: false,
+		JA4CFingerprintEnabled: true,
+		TLSMaxBlocks:           32,
+	}}
+	dir := t.TempDir()
+	configPath := filepath.Join(dir, "ndpi-normalization.conf")
+	receiptPath := filepath.Join(dir, "ndpi-normalization.receipt.json")
+	mat, err := materializeNormalizationStartupSnapshot(overlay, seed, configPath, receiptPath)
+	if err != nil {
+		t.Fatalf("materialize MySQL overlay snapshot: %v", err)
+	}
+	if mat.Source != normalizationSourceMySQLOverlay || mat.Settings != *overlay {
+		t.Fatalf("MySQL overlay materialization = %+v", mat)
+	}
+	wantConfig := ndpinormalization.Config{
+		JA3SFingerprintEnabled: false,
+		JA4CFingerprintEnabled: true,
+		TLSMaxBlocks:           32,
+	}
+	raw, err := os.ReadFile(configPath)
+	if err != nil || !bytes.Equal(raw, wantConfig.Encode()) {
+		t.Fatalf("MySQL overlay snapshot = %q err=%v, want %q", raw, err, wantConfig.Encode())
+	}
+	if err := ndpinormalization.WriteReceipt(receiptPath, ndpinormalization.Receipt{
+		Schema:                 ndpinormalization.ReceiptSchema,
+		JA3SFingerprintEnabled: wantConfig.JA3SFingerprintEnabled,
+		JA4CFingerprintEnabled: wantConfig.JA4CFingerprintEnabled,
+		TLSMaxBlocks:           wantConfig.TLSMaxBlocks,
+		ConfigSHA256:           wantConfig.SHA256(),
+		ExporterConfigSHA256:   strings.Repeat("c", 64),
+	}); err != nil {
+		t.Fatalf("write matching overlay receipt: %v", err)
+	}
+	if _, err := materializeNormalizationStartupSnapshot(overlay, seed, configPath, receiptPath); err != nil {
+		t.Fatalf("reapply unchanged MySQL overlay: %v", err)
+	}
+	if _, err := os.Stat(receiptPath); err != nil {
+		t.Fatalf("unchanged MySQL overlay removed receipt: %v", err)
+	}
+}
+
+func TestUnavailableMySQLFallsBackToDefaultNormalizationSnapshot(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	seed := settings.ResolveBootstrap(config.Default(), false, time.Date(2026, 12, 16, 0, 0, 0, 0, time.UTC), startupLookup(nil))
+	dsn := "user:super-secret-password@tcp(127.0.0.1:1)/settings_test?timeout=100ms"
+	repo, overlay, enabled, err := initSettingsStore(ctx, settingsStartupOptions{DSN: dsn, DSNConfigured: true, Migrate: false}, seed)
+	if err != nil || repo == nil || !enabled || !reflect.DeepEqual(overlay, settings.StartupOverlay{}) {
+		t.Fatalf("unavailable store init = repo:%v overlay:%+v enabled:%v err:%v", repo, overlay, enabled, err)
+	}
+	_ = repo.Close()
+
+	dir := t.TempDir()
+	configPath := filepath.Join(dir, "ndpi-normalization.conf")
+	receiptPath := filepath.Join(dir, "ndpi-normalization.receipt.json")
+	mat, err := materializeNormalizationStartupSnapshot(overlay.Normalization, seed, configPath, receiptPath)
+	if err != nil {
+		t.Fatalf("materialize unavailable-MySQL default snapshot: %v", err)
+	}
+	if mat.Source != normalizationSourceBootstrapDefault || mat.Settings != settings.DefaultNormalizationSettings() {
+		t.Fatalf("unavailable-MySQL materialization = %+v", mat)
+	}
+	wantConfig := ndpinormalization.Config{JA3SFingerprintEnabled: true, JA4CFingerprintEnabled: true, TLSMaxBlocks: 0}
+	raw, err := os.ReadFile(configPath)
+	if err != nil || !bytes.Equal(raw, wantConfig.Encode()) {
+		t.Fatalf("unavailable-MySQL snapshot = %q err=%v, want %q", raw, err, wantConfig.Encode())
+	}
+}
+
+func TestMaterializeNormalizationStartupSnapshotFailsClosed(t *testing.T) {
+	seed := settings.ResolveBootstrap(config.Default(), false, time.Date(2026, 12, 16, 0, 0, 0, 0, time.UTC), startupLookup(nil))
+
+	t.Run("write failure on blocked directory", func(t *testing.T) {
+		dir := t.TempDir()
+		blocker := filepath.Join(dir, "config")
+		if err := os.WriteFile(blocker, []byte("not-a-directory"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		configPath := filepath.Join(blocker, "ndpi-normalization.conf")
+		receiptPath := filepath.Join(dir, "ndpi-normalization.receipt.json")
+		if _, err := materializeNormalizationStartupSnapshot(nil, seed, configPath, receiptPath); err == nil {
+			t.Fatal("normalization snapshot write failure was ignored")
+		}
+		if got, err := os.ReadFile(blocker); err != nil || string(got) != "not-a-directory" {
+			t.Fatalf("blocked directory mutated: %q err=%v", got, err)
+		}
+	})
+
+	t.Run("symlink target rejected", func(t *testing.T) {
+		dir := t.TempDir()
+		realPath := filepath.Join(dir, "real.conf")
+		if err := os.WriteFile(realPath, []byte("original"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		linkPath := filepath.Join(dir, "ndpi-normalization.conf")
+		if err := os.Symlink(realPath, linkPath); err != nil {
+			t.Fatal(err)
+		}
+		receiptPath := filepath.Join(dir, "ndpi-normalization.receipt.json")
+		if _, err := materializeNormalizationStartupSnapshot(nil, seed, linkPath, receiptPath); err == nil {
+			t.Fatal("symlink normalization snapshot target was accepted")
+		}
+		if got, err := os.ReadFile(realPath); err != nil || string(got) != "original" {
+			t.Fatalf("symlink target mutated: %q err=%v", got, err)
+		}
+	})
+
+	t.Run("corrupt existing snapshot fails closed", func(t *testing.T) {
+		dir := t.TempDir()
+		configPath := filepath.Join(dir, "ndpi-normalization.conf")
+		corrupt := []byte("schema=corrupt\n")
+		if err := os.WriteFile(configPath, corrupt, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		receiptPath := filepath.Join(dir, "ndpi-normalization.receipt.json")
+		if _, err := materializeNormalizationStartupSnapshot(nil, seed, configPath, receiptPath); err == nil {
+			t.Fatal("corrupt existing normalization snapshot was overwritten")
+		}
+		if got, err := os.ReadFile(configPath); err != nil || !bytes.Equal(got, corrupt) {
+			t.Fatalf("corrupt snapshot mutated: %q err=%v", got, err)
+		}
+	})
+}

@@ -114,13 +114,28 @@ func run() error {
 	if err := cfg.Validate(); err != nil {
 		return err
 	}
-	if err := applyNormalizationStartupOverlay(
+	normalizationStartup, err := materializeNormalizationStartupSnapshot(
 		startupOverlay.Normalization,
+		bootstrapSeed,
 		ndpinormalization.DefaultConfigPath,
 		ndpinormalization.DefaultReceiptPath,
-	); err != nil {
+	)
+	if err != nil {
 		return fmt.Errorf("apply nDPI normalization startup snapshot: %w", err)
 	}
+	slog.Info("nDPI normalization startup snapshot ready",
+		"source", normalizationStartup.Source,
+		"config_path", ndpinormalization.DefaultConfigPath,
+		"receipt_path", ndpinormalization.DefaultReceiptPath,
+		"ja3s_fingerprint_enabled", normalizationStartup.Settings.Ndpi.JA3SFingerprintEnabled,
+		"ja4c_fingerprint_enabled", normalizationStartup.Settings.Ndpi.JA4CFingerprintEnabled,
+		"tls_max_blocks", normalizationStartup.Settings.Ndpi.TLSMaxBlocks,
+		"config_sha256", ndpinormalization.Config{
+			JA3SFingerprintEnabled: normalizationStartup.Settings.Ndpi.JA3SFingerprintEnabled,
+			JA4CFingerprintEnabled: normalizationStartup.Settings.Ndpi.JA4CFingerprintEnabled,
+			TLSMaxBlocks:           normalizationStartup.Settings.Ndpi.TLSMaxBlocks,
+		}.SHA256(),
+	)
 	suppressionTable, err := buildSuppressionTable(cfg)
 	if err != nil {
 		return err
