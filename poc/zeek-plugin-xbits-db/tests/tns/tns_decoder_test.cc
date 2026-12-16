@@ -734,9 +734,16 @@ void TestNativeEncryptionAndTlsBlindness() {
             Check(CellIs(*session, "oracle.client_machine", FieldState::kPresent) &&
                       CellString(*session, "oracle.client_machine") == "client01",
                   "native pre-encryption client_machine preserved");
+            Check(CellIs(*session, "oracle.terminal", FieldState::kAbsent,
+                         ReasonCode::kFieldStructurallyAbsent),
+                  "native missing terminal absent structurally");
+            Check(CellIs(*session, "oracle.command_code", FieldState::kNotObserved,
+                         ReasonCode::kEncryptedContent),
+                  "v0.3.4 command_code excluded from NNE whitelist");
             for (const std::string_view name :
                  {"oracle.auth_mechanism", "oracle.auth_success",
-                  "oracle.server_version"}) {
+                  "oracle.error_code", "oracle.error_phase", "oracle.server_version",
+                  "oracle.transaction_status"}) {
                 Check(CellIs(*session, name, FieldState::kNotObserved,
                              ReasonCode::kEncryptedContent) ||
                           Cell(*session, name) == nullptr,
@@ -775,6 +782,15 @@ void TestNativeEncryptionAndTlsBlindness() {
                   "tcps service_name encrypted_content");
             Check(CellString(*session, "oracle.connection_outcome") == "encrypted",
                   "tcps outcome encrypted");
+            for (const std::string_view name :
+                 {"oracle.command_code", "oracle.service_name", "oracle.sid",
+                  "oracle.username", "oracle.client_program",
+                  "oracle.client_machine", "oracle.terminal"}) {
+                Check(CellIs(*session, name, FieldState::kNotObserved,
+                             ReasonCode::kEncryptedContent),
+                      "TCPS descriptor/command field must be hidden: " +
+                          std::string(name));
+            }
         }
     }
     // TLS ClientHello only (no server response) must not prove encryption.
@@ -1071,6 +1087,12 @@ void TestReal21cFrameShapesAndNegatives() {
                   "native key exchange tls_negotiated false");
             Check(CellString(*session, "oracle.connection_outcome") == "encrypted",
                   "native key exchange outcome encrypted");
+            Check(CellIs(*session, "oracle.command_code", FieldState::kNotObserved,
+                         ReasonCode::kEncryptedContent),
+                  "native key exchange command_code encrypted_content");
+            Check(CellIs(*session, "oracle.service_name", FieldState::kNotObserved,
+                         ReasonCode::kEncryptedContent),
+                  "native key exchange without CONNECT keeps service_name encrypted");
         }
     }
     // Negative: encryption offer without opaque data is not proof of encryption.
@@ -1093,6 +1115,133 @@ void TestReal21cFrameShapesAndNegatives() {
                   "offer without ciphertext must be decode_unsupported, not true");
             Check(CellString(*session, "oracle.connection_outcome") == "incomplete",
                   "offer-only outcome incomplete, not encrypted/ok");
+        }
+    }
+}
+
+void TestOracleV034Whitelist() {
+    // Real Gate1 Oracle 21c NNE shape: plaintext TNS CONNECT descriptor has
+    // SERVICE_NAME + CID PROGRAM/HOST/USER, no SID/TERMINAL; after NNE key
+    // exchange + opaque DATA only the v0.3.4 8-field whitelist may be present.
+    {
+        std::vector<std::pair<Direction, Bytes>> steps;
+        steps.push_back({Direction::kClientToServer,
+                         ConnectPacket(
+                             "(DESCRIPTION=(CONNECT_DATA=(SERVICE_NAME=XEPDB1)"
+                             "(CID=(PROGRAM=sqlplus@nss)(HOST=nss)(USER=oracle)))"
+                             "(ADDRESS=(PROTOCOL=tcp)(HOST=127.0.0.1)(PORT=1521)))")});
+        steps.push_back({Direction::kServerToClient, AcceptPacket()});
+        steps.push_back({Direction::kClientToServer, TnsSns(SnsBody(false))});
+        steps.push_back({Direction::kServerToClient, TnsSns(SnsBody(false))});
+        steps.push_back({Direction::kClientToServer, TnsSns(SnsKeyExchangeBody())});
+        steps.push_back({Direction::kServerToClient,
+                         TnsData(0x76, Bytes{0x13, 0x37, 0x42, 0x99})});
+        const auto obs = RunChunks(steps);
+        CheckObservationValidity(obs, "v034_nne_real_shape");
+        const auto* session = FindObs(obs, RecordKind::kSession);
+        Check(session != nullptr, "v034 NNE session missing");
+        if (session != nullptr) {
+            Check(session->visibility == Visibility::kEncrypted,
+                  "v034 NNE visibility encrypted");
+            Check(CellIs(*session, "oracle.native_encryption", FieldState::kPresent) &&
+                      CellString(*session, "oracle.native_encryption") == "true",
+                  "v034 NNE native_encryption true");
+            Check(CellIs(*session, "oracle.tls_negotiated", FieldState::kPresent) &&
+                      CellString(*session, "oracle.tls_negotiated") == "false",
+                  "v034 NNE tls_negotiated false");
+            Check(CellString(*session, "oracle.connection_outcome") == "encrypted",
+                  "v034 NNE outcome encrypted");
+            Check(CellString(*session, "oracle.service_name") == "XEPDB1",
+                  "v034 NNE service_name XEPDB1");
+            Check(CellString(*session, "oracle.username") == "oracle",
+                  "v034 NNE CONNECT USER username oracle");
+            Check(CellString(*session, "oracle.client_program") == "sqlplus@nss",
+                  "v034 NNE client_program sqlplus@nss");
+            Check(CellString(*session, "oracle.client_machine") == "nss",
+                  "v034 NNE client_machine nss");
+            Check(CellIs(*session, "oracle.sid", FieldState::kAbsent,
+                         ReasonCode::kFieldStructurallyAbsent),
+                  "v034 NNE absent sid structurally absent");
+            Check(CellIs(*session, "oracle.terminal", FieldState::kAbsent,
+                         ReasonCode::kFieldStructurallyAbsent),
+                  "v034 NNE absent terminal structurally absent");
+            Check(CellIs(*session, "oracle.command_code", FieldState::kNotObserved,
+                         ReasonCode::kEncryptedContent),
+                  "v034 command_code excluded from whitelist");
+            for (const std::string_view name :
+                 {"oracle.auth_mechanism", "oracle.auth_success",
+                  "oracle.error_code", "oracle.error_phase",
+                  "oracle.server_version", "oracle.transaction_status"}) {
+                Check(CellIs(*session, name, FieldState::kNotObserved,
+                             ReasonCode::kEncryptedContent),
+                      "v034 NNE inner/non-whitelist encrypted_content: " +
+                          std::string(name));
+            }
+            Check(CellIs(*session, "oracle.auth_success", FieldState::kNotObserved,
+                         ReasonCode::kEncryptedContent),
+                  "v034 username must not infer auth_success");
+        }
+    }
+    // NNE with actual SID/TERMINAL present in CONNECT descriptor may present them.
+    {
+        std::vector<std::pair<Direction, Bytes>> steps;
+        steps.push_back({Direction::kClientToServer,
+                         ConnectPacket(
+                             "(DESCRIPTION=(CONNECT_DATA=(SERVICE_NAME=XEPDB1)(SID=ORCL)"
+                             "(TERMINAL=pts/9)(CID=(PROGRAM=sqlplus)(HOST=client01)(USER=scott)))"
+                             "(ADDRESS=(PROTOCOL=tcp)(HOST=10.0.0.2)(PORT=1521)))")});
+        steps.push_back({Direction::kServerToClient, AcceptPacket()});
+        steps.push_back({Direction::kClientToServer, TnsSns(SnsBody(true))});
+        steps.push_back({Direction::kServerToClient, TnsSns(SnsBody(false))});
+        steps.push_back({Direction::kServerToClient,
+                         TnsData(0xa5, Bytes{0x11, 0x22, 0x33})});
+        const auto obs = RunChunks(steps);
+        CheckObservationValidity(obs, "v034_nne_with_sid_terminal");
+        const auto* session = FindObs(obs, RecordKind::kSession);
+        Check(session != nullptr, "v034 NNE sid/terminal session missing");
+        if (session != nullptr) {
+            Check(CellString(*session, "oracle.sid") == "ORCL",
+                  "v034 present sid preserved");
+            Check(CellString(*session, "oracle.terminal") == "pts/9",
+                  "v034 present terminal preserved");
+            Check(CellString(*session, "oracle.username") == "scott",
+                  "v034 direct CONNECT USER preferred");
+            Check(CellIs(*session, "oracle.command_code", FieldState::kNotObserved,
+                         ReasonCode::kEncryptedContent),
+                  "v034 command_code still encrypted_content");
+        }
+    }
+    // TCPS: only tls_negotiated=true + connection_outcome=encrypted present.
+    {
+        const auto obs = RunChunks(
+            {{Direction::kClientToServer, TlsClientHello()},
+             {Direction::kServerToClient,
+              [&] {
+                  Bytes b = TlsServerHello();
+                  const Bytes app = TlsAppData();
+                  b.insert(b.end(), app.begin(), app.end());
+                  return b;
+              }()}});
+        CheckObservationValidity(obs, "v034_tcps");
+        const auto* session = FindObs(obs, RecordKind::kSession);
+        Check(session != nullptr, "v034 tcps session missing");
+        if (session != nullptr) {
+            Check(CellIs(*session, "oracle.tls_negotiated", FieldState::kPresent) &&
+                      CellString(*session, "oracle.tls_negotiated") == "true",
+                  "v034 tcps tls_negotiated true");
+            Check(CellString(*session, "oracle.connection_outcome") == "encrypted",
+                  "v034 tcps outcome encrypted");
+            Check(CellIs(*session, "oracle.native_encryption", FieldState::kNotObserved,
+                         ReasonCode::kEncryptedContent),
+                  "v034 tcps native_encryption encrypted_content");
+            for (const std::string_view name :
+                 {"oracle.command_code", "oracle.service_name", "oracle.sid",
+                  "oracle.username", "oracle.client_program",
+                  "oracle.client_machine", "oracle.terminal"}) {
+                Check(CellIs(*session, name, FieldState::kNotObserved,
+                             ReasonCode::kEncryptedContent),
+                      "v034 tcps hidden field: " + std::string(name));
+            }
         }
     }
 }
@@ -1209,6 +1358,7 @@ int main() {
     TestNativeEncryptionAndTlsBlindness();
     TestMalformedTruncatedFragmentedAndUnsupported();
     TestReal21cFrameShapesAndNegatives();
+    TestOracleV034Whitelist();
     TestCaptureLossAndHighLengthMalformed();
     TestBlindRuntimeGate();
     if (g_failures != 0) {

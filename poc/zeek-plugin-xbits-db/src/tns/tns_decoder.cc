@@ -1048,21 +1048,23 @@ struct TnsDecoder::Impl {
         if (encrypted) {
             obs.visibility = Visibility::kEncrypted;
             AddRecordReason(obs, ReasonCode::kEncryptedContent);
-            // PM v0.3.4 direction (final whitelist pending): native encryption
-            // (NNE) keeps fields actually observed in the plaintext TNS CONNECT
-            // before the ciphertext boundary (service_name/sid/username/
-            // client_program/terminal/client_machine and outer command_code);
-            // TCPS/TLS keeps only tls_negotiated + connection_outcome=encrypted
-            // and hides all inner TNS/TTC fields.  Keep this switch centralized
-            // so the exact v0.3.4 frozen whitelist can be applied without
-            // rewriting decode logic; do not hardcode v0.3.3 exclusions.
+            // v0.3.4 approved Oracle whitelist:
+            //   [native_encryption, tls_negotiated, service_name, sid,
+            //    username, client_program, client_machine, terminal]
+            // command_code is explicitly NOT whitelisted (R_ENCRYPTED_CONTENT).
+            // NNE: only whitelist fields actually visible in the plaintext TNS
+            // CONNECT descriptor (present when observed, absent structurally
+            // when a complete parsed descriptor omits them).  oracle.username
+            // is the CONNECT USER self-reported observation, never auth_success.
+            // TCPS/TLS: only tls_negotiated=true + connection_outcome=encrypted
+            // are present; every descriptor/inner field is encrypted_content.
             const bool native_nne = native_confirmed && !tls_mode;
             const std::string effective_username =
-                has_username ? username
-                             : ((!auth_observed && descriptor.has_os_user)
-                                    ? descriptor.os_user
-                                    : std::string());
-            const bool has_effective_username = !effective_username.empty();
+                descriptor.has_direct_user
+                    ? descriptor.direct_user
+                    : (descriptor.has_os_user ? descriptor.os_user : std::string());
+            const bool has_effective_username =
+                descriptor.has_descriptor && !effective_username.empty();
             for (auto id : session_fields) {
                 if (id == OracleFieldId::connection_outcome) {
                     obs.fields.push_back(StringField(
@@ -1080,7 +1082,7 @@ struct TnsDecoder::Impl {
                     continue;
                 }
                 if (id == OracleFieldId::native_encryption) {
-                    if (native_confirmed) {
+                    if (native_nne) {
                         obs.fields.push_back(BoolField(
                             id, true, WitnessType::kDerivedProtocolState));
                     } else {
@@ -1089,74 +1091,51 @@ struct TnsDecoder::Impl {
                     continue;
                 }
                 if (native_nne) {
-                    switch (id) {
-                    case OracleFieldId::command_code:
-                        if (has_command_code) {
-                            obs.fields.push_back(UintField(
-                                id, first_command_code));
-                        } else {
+                    auto whitelist_string = [&](bool has_value,
+                                                std::string value) {
+                        if (!descriptor.has_descriptor) {
                             obs.fields.push_back(
                                 NotObs(id, ReasonCode::kEncryptedContent));
-                        }
-                        continue;
-                    case OracleFieldId::service_name:
-                        if (descriptor.has_service_name) {
+                        } else if (has_value) {
                             obs.fields.push_back(StringField(
-                                id, TruncateUtf8(descriptor.service_name, 256)));
+                                id, TruncateUtf8(std::move(value), 256)));
                         } else {
-                            obs.fields.push_back(
-                                NotObs(id, ReasonCode::kEncryptedContent));
+                            obs.fields.push_back(Absent(id));
                         }
+                    };
+                    switch (id) {
+                    case OracleFieldId::service_name:
+                        whitelist_string(descriptor.has_service_name,
+                                         descriptor.service_name);
                         continue;
                     case OracleFieldId::sid:
-                        if (descriptor.has_sid) {
-                            obs.fields.push_back(StringField(
-                                id, TruncateUtf8(descriptor.sid, 256)));
-                        } else {
-                            obs.fields.push_back(
-                                NotObs(id, ReasonCode::kEncryptedContent));
-                        }
+                        whitelist_string(descriptor.has_sid, descriptor.sid);
                         continue;
                     case OracleFieldId::username:
-                        if (has_effective_username) {
-                            obs.fields.push_back(StringField(
-                                id, TruncateUtf8(effective_username, 256)));
-                        } else {
-                            obs.fields.push_back(
-                                NotObs(id, ReasonCode::kEncryptedContent));
-                        }
+                        whitelist_string(has_effective_username,
+                                         effective_username);
                         continue;
                     case OracleFieldId::client_program:
-                        if (has_client_program) {
-                            obs.fields.push_back(StringField(
-                                id, TruncateUtf8(client_program, 256)));
-                        } else {
-                            obs.fields.push_back(
-                                NotObs(id, ReasonCode::kEncryptedContent));
-                        }
+                        whitelist_string(
+                            descriptor.has_descriptor && has_client_program,
+                            client_program);
                         continue;
                     case OracleFieldId::terminal:
-                        if (has_terminal) {
-                            obs.fields.push_back(StringField(
-                                id, TruncateUtf8(terminal, 256)));
-                        } else {
-                            obs.fields.push_back(
-                                NotObs(id, ReasonCode::kEncryptedContent));
-                        }
+                        whitelist_string(
+                            descriptor.has_descriptor && has_terminal,
+                            terminal);
                         continue;
                     case OracleFieldId::client_machine:
-                        if (has_client_machine) {
-                            obs.fields.push_back(StringField(
-                                id, TruncateUtf8(client_machine, 256)));
-                        } else {
-                            obs.fields.push_back(
-                                NotObs(id, ReasonCode::kEncryptedContent));
-                        }
+                        whitelist_string(
+                            descriptor.has_descriptor && has_client_machine,
+                            client_machine);
                         continue;
                     default:
                         break;
                     }
                 }
+                // command_code and all non-whitelisted/inner fields stay
+                // not_observed + R_ENCRYPTED_CONTENT in encrypted sessions.
                 obs.fields.push_back(NotObs(id, ReasonCode::kEncryptedContent));
             }
             return obs;
