@@ -14,10 +14,8 @@
 # inventory entry, for example:
 #   docker image inspect --format '{{.Id}}' "$SURICATA_IMAGE"
 #
-# The legacy
-# poc/capture-gateway/deploy/images.json is obsolete and must not be used for
-# deployments. No floating tags and no "latest" are allowed; an unset variable
-# must fail deployment, and operators must still check the local image_id.
+# No floating tags and no "latest" are allowed; an unset variable must fail
+# deployment, and operators must still check the local image_id.
 #
 # Peer-UID contract: the gateway/capture-gateway runs as UID 1000; each engine
 # process runs as its dedicated non-zero UID (suricata 1001, zeek 1002, ndpi

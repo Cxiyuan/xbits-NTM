@@ -209,6 +209,107 @@ class PublicRulesPolicyRepoTests(unittest.TestCase):
                 self.assertFalse(self.rh._is_tracked_rules_payload_path(path))
 
 
+class CaptureDeploymentCleanupRepoTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.rh = load_repo_health()
+        self.ci = self.rh.load_workflows()[self.rh.CI_WORKFLOW]
+
+    def capture_steps(self, workflow: dict) -> list[dict]:
+        return workflow["jobs"][self.rh.CAPTURE_JOB]["steps"]
+
+    def step(self, workflow: dict, name: str) -> dict:
+        matches = [
+            step
+            for step in self.capture_steps(workflow)
+            if step.get("name") == name
+        ]
+        self.assertEqual(1, len(matches), matches)
+        return matches[0]
+
+    def test_current_capture_coordinates_and_csp_name_pass(self) -> None:
+        self.assertIn(
+            "current local engine-image inventory",
+            self.rh.check_capture_artifact_coordinates(self.ci),
+        )
+        self.assertIn(
+            "github.run_attempt",
+            self.rh.check_ui_csp_evidence_attempt(self.ci),
+        )
+
+    def test_retired_capture_assets_are_rejected(self) -> None:
+        existing = Path(__file__)
+        with self.assertRaisesRegex(AssertionError, "retired"):
+            self.rh.check_capture_artifact_coordinates(
+                self.ci, legacy_images=existing
+            )
+        with self.assertRaisesRegex(AssertionError, "retired"):
+            self.rh.check_capture_artifact_coordinates(
+                self.ci, legacy_build_guide=existing
+            )
+
+    def test_capture_packaging_and_upload_use_engine_images_json(self) -> None:
+        workflow = copy.deepcopy(self.ci)
+        package = self.step(workflow, "Package capture gateway build artifact")
+        package["run"] = package["run"].replace(
+            "cp ../engine-images/images.json dist/artifact/engine-images.json",
+            "cp deploy/images.json dist/artifact/images.json",
+        )
+        with self.assertRaisesRegex(AssertionError, "engine-images|retired"):
+            self.rh.check_capture_artifact_coordinates(workflow)
+
+        workflow = copy.deepcopy(self.ci)
+        uploads = [
+            step
+            for step in self.capture_steps(workflow)
+            if str(step.get("uses", "")).startswith("actions/upload-artifact@")
+            and str(step.get("with", {}).get("name", "")).startswith(
+                self.rh.CAPTURE_ARTIFACT_PREFIX
+            )
+        ]
+        self.assertEqual(1, len(uploads))
+        path = uploads[0]["with"]["path"].splitlines()
+        uploads[0]["with"]["path"] = "\n".join(
+            line
+            for line in path
+            if line.strip()
+            != "poc/capture-gateway/dist/artifact/engine-images.json"
+        )
+        with self.assertRaisesRegex(AssertionError, "engine-images.json"):
+            self.rh.check_capture_artifact_coordinates(workflow)
+
+    def test_capture_archive_verification_is_required(self) -> None:
+        workflow = copy.deepcopy(self.ci)
+        verify = self.step(workflow, "Verify capture gateway archive coordinates")
+        verify["run"] = verify["run"].replace(
+            'retired = {"images.json", "接入说明.txt"}',
+            "retired = set()",
+        )
+        with self.assertRaisesRegex(AssertionError, "retired ="):
+            self.rh.check_capture_artifact_coordinates(workflow)
+
+        workflow = copy.deepcopy(self.ci)
+        workflow["jobs"][self.rh.CAPTURE_JOB]["steps"] = [
+            step
+            for step in self.capture_steps(workflow)
+            if step.get("name") != "Verify capture gateway archive coordinates"
+        ]
+        with self.assertRaisesRegex(AssertionError, "archive verification"):
+            self.rh.check_capture_artifact_coordinates(workflow)
+
+    def test_csp_evidence_upload_requires_attempt_suffix(self) -> None:
+        workflow = copy.deepcopy(self.ci)
+        upload = next(
+            step
+            for step in workflow["jobs"][self.rh.FRONTEND_UI_JOB]["steps"]
+            if step.get("name") == self.rh.CSP_EVIDENCE_UPLOAD
+        )
+        upload["with"]["name"] = (
+            "ui-csp-evidence-${{ github.event.pull_request.head.sha || github.sha }}"
+        )
+        with self.assertRaisesRegex(AssertionError, "github.run_attempt"):
+            self.rh.check_ui_csp_evidence_attempt(workflow)
+
+
 class CaptureSettingsContractRepoTests(unittest.TestCase):
     def setUp(self) -> None:
         self.rh = load_repo_health()

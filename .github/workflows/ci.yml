@@ -218,7 +218,7 @@ jobs:
           cp deploy/render-zeek-config.py dist/artifact/render-zeek-config.py
           cp deploy/suricata.yaml dist/artifact/suricata.yaml
           cp deploy/release-inventory.json dist/artifact/release-inventory.json
-          cp deploy/images.json dist/artifact/images.json
+          cp ../engine-images/images.json dist/artifact/engine-images.json
           cp harness/scripts/p0-functional-check.sh dist/artifact/p0-functional-check.sh
           cp deploy/known-deviations.txt dist/artifact/known-deviations.txt
           cp testdata/fixed-64b.pcap dist/artifact/sample-64b.pcap
@@ -263,6 +263,75 @@ jobs:
             echo "- archive_sha256: \`${archive_sha256}\`"
           } >> "$GITHUB_STEP_SUMMARY"
 
+      - name: Verify capture gateway archive coordinates
+        working-directory: poc/capture-gateway
+        run: |
+          set -euo pipefail
+          python3 - dist/capture-gateway-linux-amd64.tar.gz <<'PY'
+          import json
+          import pathlib
+          import sys
+          import tarfile
+
+          required = {
+              "capture-gateway",
+              "config.example.json",
+              "DEPLOYMENT.txt",
+              "docker-compose.engines.yml",
+              "engine-images.json",
+              "known-deviations.txt",
+              "p0-functional-check.sh",
+              "render-zeek-config.py",
+              "release-inventory.json",
+              "sample-64b.pcap",
+              "sample-mixed-be.pcap",
+              "suricata.yaml",
+          }
+          retired = {"images.json", "接入说明.txt"}
+
+          def normalize(name: str) -> str:
+              while name.startswith("./"):
+                  name = name[2:]
+              return name
+
+          with tarfile.open(sys.argv[1], "r:gz") as archive:
+              files = {
+                  normalize(member.name): member
+                  for member in archive.getmembers()
+                  if member.isfile()
+              }
+              names = set(files)
+              missing = sorted(required - names)
+              if missing:
+                  raise SystemExit(
+                      "capture archive missing: " + ", ".join(missing)
+                  )
+              stale = sorted(
+                  name
+                  for name in names
+                  if pathlib.PurePosixPath(name).name in retired
+              )
+              if stale:
+                  raise SystemExit(
+                      "capture archive contains retired files: "
+                      + ", ".join(stale)
+                  )
+              with archive.extractfile(files["engine-images.json"]) as handle:
+                  inventory = json.load(handle)
+
+          if inventory.get("local_only") is not True:
+              raise SystemExit("engine-images.json must declare local_only=true")
+          engines = {
+              item.get("engine")
+              for item in inventory.get("images", [])
+              if isinstance(item, dict)
+          }
+          if not {"suricata", "zeek", "ndpi"}.issubset(engines):
+              raise SystemExit(
+                  "engine-images.json must include suricata, zeek and ndpi"
+              )
+          PY
+
       - name: Upload capture gateway build artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -273,7 +342,7 @@ jobs:
             poc/capture-gateway/dist/capture-gateway-linux-amd64.tar.gz
             poc/capture-gateway/dist/capture-gateway-linux-amd64.tar.gz.sha256
             poc/capture-gateway/dist/build-manifest.json
-            poc/capture-gateway/dist/artifact/images.json
+            poc/capture-gateway/dist/artifact/engine-images.json
             poc/capture-gateway/dist/artifact/DEPLOYMENT.txt
             poc/capture-gateway/dist/artifact/docker-compose.engines.yml
             poc/capture-gateway/dist/artifact/render-zeek-config.py
@@ -824,7 +893,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: ui-csp-evidence-${{ github.event.pull_request.head.sha || github.sha }}
+          name: ui-csp-evidence-${{ github.event.pull_request.head.sha || github.sha }}-attempt-${{ github.run_attempt }}
           path: |
             poc/capture-gateway/ui/dist/ui-csp-report.json
             poc/capture-gateway/ui/dist/ui-size-report.json
