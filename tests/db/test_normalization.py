@@ -143,6 +143,34 @@ class DatabaseNormalizationTests(unittest.TestCase):
         self.assertFalse(batch.events)
         self.assertEqual(E_FIELD_UNKNOWN, batch.failures[0].code)
 
+    def test_malformed_sql_and_boolean_flags_normalize_fail_closed(self) -> None:
+        malformed_sql = map_values("postgresql", {"sql": "SELECT * FROM t WHERE x='Hunter2"})
+        event = self.normalizer.normalize_draft(
+            self._draft(dict(malformed_sql.fields), malformed_sql.health_reason_codes)
+        )
+        self.normalizer.event_validator.validate(event)
+        self.assertEqual(
+            "not_observed",
+            event["fields"]["postgresql.sql_template"]["state"],
+        )
+        self.assertEqual(
+            "R_MALFORMED_RECORD",
+            event["fields"]["postgresql.sql_template"]["reason_code"],
+        )
+        self.assertIn("R_MALFORMED_RECORD", event["health"]["reason_codes"])
+
+        bad_flags = map_values(
+            "redis", {"encrypted": "false", "truncated": "false", "command": "get"}
+        )
+        event = self.normalizer.normalize_draft(
+            self._draft(dict(bad_flags.fields), bad_flags.health_reason_codes)
+        )
+        self.normalizer.event_validator.validate(event)
+        for state in event["fields"].values():
+            self.assertEqual("not_observed", state["state"])
+            self.assertEqual("R_MALFORMED_RECORD", state["reason_code"])
+        self.assertIn("R_MALFORMED_RECORD", event["health"]["reason_codes"])
+
     def test_unknown_enum_reason_is_accepted_by_normalizer_overlay(self) -> None:
         result = map_values("redis", {"reply_type": "future_reply"})
         event = self.normalizer.normalize_draft(
