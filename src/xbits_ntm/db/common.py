@@ -74,6 +74,7 @@ VISIBILITY_STATES = frozenset(
         "truncated",
         "capture_loss",
         "malformed",
+        "protocol_decode_failure",
         "analyzer_unavailable",
     }
 )
@@ -84,11 +85,38 @@ IMPLEMENTED_PROTOCOLS = frozenset({"postgresql", "redis", "mysql"})
 BLIND_PROTOCOLS = frozenset({"mssql", "oracle"})
 
 PRE_ENCRYPTION_FIELDS: Mapping[str, frozenset[str]] = {
-    "postgresql": frozenset({"postgresql.ssl_requested"}),
-    "redis": frozenset(),
-    "mysql": frozenset({"mysql.ssl_requested", "mysql.capability_flags"}),
-    "mssql": frozenset(),
-    "oracle": frozenset(),
+    "postgresql": frozenset(
+        {"postgresql.ssl_requested", "postgresql.ssl_negotiated"}
+    ),
+    "redis": frozenset({"redis.tls_detected"}),
+    "mysql": frozenset(
+        {
+            "mysql.server_version",
+            "mysql.ssl_requested",
+            "mysql.capability_flags",
+            "mysql.ssl_negotiated",
+        }
+    ),
+    "mssql": frozenset(
+        {
+            "mssql.tds_version",
+            "mssql.prelogin_encryption",
+            "mssql.tls_negotiated",
+            "mssql.session_encryption",
+        }
+    ),
+    "oracle": frozenset(
+        {
+            "oracle.native_encryption",
+            "oracle.tls_negotiated",
+            "oracle.service_name",
+            "oracle.sid",
+            "oracle.username",
+            "oracle.client_program",
+            "oracle.client_machine",
+            "oracle.terminal",
+        }
+    ),
 }
 
 SENSITIVE_INPUT_KEYS = frozenset(
@@ -157,6 +185,7 @@ METADATA_KEYS = frozenset(
         "truncated",
         "malformed",
         "capture_loss",
+        "protocol_decode_failure",
         "auth_failed",
         "auth_observed",
         "protocol_missing",
@@ -193,6 +222,7 @@ BOOLEAN_FLAG_KEYS = frozenset(
         "truncated",
         "malformed",
         "capture_loss",
+        "protocol_decode_failure",
         "analyzer_available",
         "protocol_missing",
         "auth_failed",
@@ -759,6 +789,119 @@ def blind_result(protocol: str, *, reason: str = "R_ANALYZER_UNAVAILABLE") -> Db
     )
 
 
+_FAULT_STATE_REASONS: Mapping[str, str] = {
+    "truncated": "R_REASSEMBLY_INCOMPLETE",
+    "capture_loss": "R_CAPTURE_LOSS",
+    "malformed": "R_MALFORMED_RECORD",
+    "protocol_decode_failure": "R_FIELD_DECODE_UNSUPPORTED",
+}
+_FAULT_REASON_STATES: Mapping[str, str] = {
+    reason: state for state, reason in _FAULT_STATE_REASONS.items()
+}
+_ENCRYPTION_HANDSHAKE_FIELDS: Mapping[str, tuple[str, ...]] = {
+    "postgresql": ("ssl_negotiated",),
+    "redis": ("tls_detected",),
+    "mysql": ("ssl_negotiated",),
+    "mssql": ("tls_negotiated",),
+    "oracle": ("tls_negotiated", "native_encryption"),
+}
+_FAULT_HIDDEN_ENCRYPTION_STATE_FIELDS = frozenset(
+    {
+        "postgresql.ssl_negotiated",
+        "mysql.ssl_negotiated",
+        "mssql.tls_negotiated",
+        "mssql.session_encryption",
+        "redis.tls_detected",
+        "oracle.native_encryption",
+        "oracle.tls_negotiated",
+    }
+)
+
+
+def _input_value(values: Mapping[str, Any], protocol: str, short_name: str) -> Any:
+    for key in (short_name, f"{protocol}.{short_name}"):
+        if key in values:
+            return values[key]
+    return None
+
+
+def fault_reason_codes(
+    values: Mapping[str, Any], visibility: str
+) -> tuple[str, ...]:
+    """Return every active fault reason in the contract's ranked order."""
+
+    reasons: set[str] = set()
+    if visibility in _FAULT_STATE_REASONS:
+        reasons.add(_FAULT_STATE_REASONS[visibility])
+    for flag, reason in _FAULT_STATE_REASONS.items():
+        if values.get(flag) is True:
+            reasons.add(reason)
+    return tuple(sorted(reasons, key=lambda code: _HEALTH_REASON_RANK[code]))
+
+
+def protocol_decode_failure_active(
+    values: Mapping[str, Any], visibility: str
+) -> bool:
+    return (
+        visibility == "protocol_decode_failure"
+        or values.get("protocol_decode_failure") is True
+    )
+
+
+def _encryption_status(
+    protocol: str,
+    values: Mapping[str, Any],
+    visibility: str,
+) -> tuple[bool, bool]:
+    """Return ``(established, contradictory)`` from explicit wire evidence."""
+
+    handshake_true = any(
+        _input_value(values, protocol, field) is True
+        for field in _ENCRYPTION_HANDSHAKE_FIELDS[protocol]
+    )
+    if protocol == "mssql":
+        session_encryption = _input_value(values, protocol, "session_encryption")
+        handshake_true = handshake_true or session_encryption in {
+            "login_only",
+            "full",
+        }
+
+    explicit_encrypted = values.get("encrypted")
+    established = (
+        visibility == "encrypted"
+        or explicit_encrypted is True
+        or handshake_true
+    )
+    contradiction = False
+    if explicit_encrypted is False and (visibility == "encrypted" or handshake_true):
+        contradiction = True
+
+    if established:
+        if protocol in {"postgresql", "mysql"}:
+            contradiction = contradiction or any(
+                _input_value(values, protocol, field) is False
+                for field in ("ssl_requested", "ssl_negotiated")
+            )
+        elif protocol == "redis":
+            contradiction = contradiction or (
+                _input_value(values, protocol, "tls_detected") is False
+            )
+        elif protocol == "mssql":
+            contradiction = contradiction or (
+                _input_value(values, protocol, "tls_negotiated") is False
+                or _input_value(values, protocol, "session_encryption") == "none"
+            )
+        elif protocol == "oracle":
+            contradiction = contradiction or (
+                _input_value(values, protocol, "tls_negotiated") is False
+                and _input_value(values, protocol, "native_encryption") is False
+            )
+
+    if contradiction:
+        return False, True
+    return established, False
+
+
 def resolve_visibility(
     values: Mapping[str, Any],
     visibility: str,
@@ -773,14 +916,11 @@ def resolve_visibility(
         return "malformed"
     if analyzer_available is False or values.get("analyzer_available") is False:
         return "analyzer_unavailable"
-    if values.get("malformed") is True:
-        return "malformed"
-    if visibility == "clear" and values.get("encrypted") is True:
+    faults = fault_reason_codes(values, visibility)
+    if faults:
+        return _FAULT_REASON_STATES[faults[0]]
+    if visibility == "encrypted" or values.get("encrypted") is True:
         return "encrypted"
-    if visibility == "clear" and values.get("truncated") is True:
-        return "truncated"
-    if visibility == "clear" and values.get("capture_loss") is True:
-        return "capture_loss"
     return visibility
 
 
@@ -972,7 +1112,19 @@ def map_sql_protocol(
         )
     if resolved == "analyzer_unavailable":
         return blind_result(protocol)
-    if resolved == "malformed":
+
+    fault_reasons = list(fault_reason_codes(data, visibility))
+    encryption_established, encryption_contradiction = _encryption_status(
+        protocol, data, visibility
+    )
+    if encryption_contradiction:
+        if not fault_reasons:
+            return malformed_result(protocol)
+        fault_reasons.append("R_MALFORMED_RECORD")
+        fault_reasons = sorted(
+            set(fault_reasons), key=lambda code: _HEALTH_REASON_RANK[code]
+        )
+    if resolved == "malformed" and not encryption_established:
         return malformed_result(protocol)
 
     # mysql has no catalog auth_success field, but an explicit probe-layer
@@ -1000,19 +1152,59 @@ def map_sql_protocol(
     canonical, raw, refused, dropped = extract_values(protocol, data)
     health: list[str] = []
 
-    if resolved == "encrypted":
+    if encryption_established:
         allow = PRE_ENCRYPTION_FIELDS[protocol]
+        retained: dict[str, dict[str, Any]] = {}
+        for name in allow.intersection(DB_PROTOCOL_FIELDS[protocol]):
+            if name not in canonical:
+                continue
+            state = validate_value(
+                name,
+                canonical[name],
+                reason_if_invalid="R_MALFORMED_RECORD",
+                health_reasons=health,
+            )
+            retained[name] = state
+            if state.get("reason_code") == "R_MALFORMED_RECORD":
+                fault_reasons.append("R_MALFORMED_RECORD")
+        fault_reasons = sorted(
+            set(fault_reasons), key=lambda code: _HEALTH_REASON_RANK[code]
+        )
+        field_fault_reason = fault_reasons[0] if fault_reasons else None
+
         fields: dict[str, dict[str, Any]] = {}
         for name in DB_PROTOCOL_FIELDS[protocol]:
-            if name in allow and name in canonical:
-                fields[name] = validate_value(
-                    name,
-                    canonical[name],
-                    reason_if_invalid="R_MALFORMED_RECORD",
-                    health_reasons=health,
-                )
+            if name in retained:
+                state = retained[name]
+                if (
+                    field_fault_reason is not None
+                    and name in _FAULT_HIDDEN_ENCRYPTION_STATE_FIELDS
+                    and (
+                        state.get("state") != "present"
+                        or state.get("value") is False
+                        or state.get("value") == "none"
+                    )
+                ):
+                    fields[name] = missing_state(
+                        "not_observed", field_fault_reason
+                    )
+                else:
+                    fields[name] = state
+            elif name in allow:
+                if field_fault_reason is not None:
+                    fields[name] = missing_state(
+                        "not_observed", field_fault_reason
+                    )
+                else:
+                    fields[name] = missing_state(
+                        "absent", "R_FIELD_STRUCTURALLY_ABSENT"
+                    )
             else:
                 fields[name] = missing_state("not_observed", "R_ENCRYPTED_CONTENT")
+        fields[f"{protocol}.connection_outcome"] = present_state(
+            "incomplete" if field_fault_reason is not None else "encrypted"
+        )
+        health.extend(fault_reasons)
         health.append("R_ENCRYPTED_CONTENT")
         return _result(
             protocol,
@@ -1020,11 +1212,15 @@ def map_sql_protocol(
             refused=refused,
             dropped_sensitive=dropped,
             health_reasons=health,
-            visibility=resolved,
+            visibility=(
+                _FAULT_REASON_STATES[field_fault_reason]
+                if field_fault_reason is not None
+                else "encrypted"
+            ),
         )
 
-    truncated = resolved in {"truncated", "capture_loss"}
-    trunc_reason = "R_REASSEMBLY_INCOMPLETE" if resolved == "truncated" else "R_CAPTURE_LOSS"
+    has_fault = bool(fault_reasons)
+    field_fault_reason = fault_reasons[0] if fault_reasons else None
 
     fields = {}
     for name in DB_PROTOCOL_FIELDS[protocol]:
@@ -1043,7 +1239,7 @@ def map_sql_protocol(
     sql_sha_name = f"{protocol}.sql_sha256"
     sql_template_value: str | None = None
     sql_failure_reason: str | None = None
-    if not truncated:
+    if not has_fault:
         if "sql" in raw:
             raw_sql = raw["sql"]
             if isinstance(raw_sql, str):
@@ -1111,20 +1307,48 @@ def map_sql_protocol(
         has_observation=bool(canonical) or bool(raw) or aux_auth_observed,
     )
 
-    if truncated:
-        health.append(trunc_reason)
-        fields[outcome_name] = present_state("incomplete")
+    if has_fault:
+        assert field_fault_reason is not None
+        health.extend(fault_reasons)
         withheld = {sql_template_name, sql_sha_name}
         if error_sha_name in DB_FIELD_SPECS:
             withheld.add(error_sha_name)
         for name in withheld:
-            fields[name] = missing_state("not_observed", trunc_reason)
+            fields[name] = missing_state("not_observed", field_fault_reason)
         for name in DB_PROTOCOL_FIELDS[protocol]:
             if name == outcome_name:
                 continue
             state = fields.get(name)
-            if state is None or state["state"] != "present":
-                fields[name] = missing_state("not_observed", trunc_reason)
+            if (
+                name in _FAULT_HIDDEN_ENCRYPTION_STATE_FIELDS
+                and state is not None
+                and state.get("state") == "present"
+                and (
+                    state.get("value") is False
+                    or state.get("value") == "none"
+                )
+            ):
+                fields[name] = missing_state(
+                    "not_observed", field_fault_reason
+                )
+            elif state is None or state["state"] != "present":
+                fields[name] = missing_state(
+                    "not_observed", field_fault_reason
+                )
+        phase_name = f"{protocol}.error_phase"
+        if (
+            protocol_decode_failure_active(data, visibility)
+            and phase_name in DB_PROTOCOL_FIELDS[protocol]
+        ):
+            phase_state = fields.get(phase_name)
+            if phase_state is None or phase_state.get("state") != "present":
+                fields[phase_name] = present_state("protocol")
+            elif phase_state.get("value") != "protocol":
+                fields[phase_name] = missing_state(
+                    "not_observed", "R_FIELD_DECODE_UNSUPPORTED"
+                )
+                health.append("R_FIELD_DECODE_UNSUPPORTED")
+        fields[outcome_name] = present_state("incomplete")
 
     # Fill structural absence / not-applicable states for complete clear
     # observations; never coerce to empty strings, zeros, or a clean outcome.

@@ -454,6 +454,164 @@ class DbOverlayV07R4VerifierTests(unittest.TestCase):
 
         self._assert_mutation_rejected(relation_removed)
 
+    def test_oracle_fault_encryption_and_multi_error_decision_is_bound(self) -> None:
+        def decision_binding_drift(docs: dict[str, dict[str, Any]]) -> None:
+            docs["overlay"]["approval"][
+                "oracle_fault_encryption_multi_error_decision_sha256"
+            ] = "0" * 64
+            docs["coverage"]["approval"] = copy.deepcopy(
+                docs["overlay"]["approval"]
+            )
+
+        self._assert_mutation_rejected(decision_binding_drift)
+
+        def fault_does_not_win(docs: dict[str, dict[str, Any]]) -> None:
+            policy = docs["overlay"]["policy"][
+                "oracle_fault_encryption_and_multi_error"
+            ]
+            policy["fault_encryption_precedence"][
+                "fault_wins_over_encrypted_outcome"
+            ] = False
+
+        self._assert_mutation_rejected(fault_does_not_win)
+
+        def clienthello_marked_encrypted(docs: dict[str, dict[str, Any]]) -> None:
+            policy = docs["overlay"]["policy"][
+                "oracle_fault_encryption_and_multi_error"
+            ]
+            policy["fault_encryption_precedence"][
+                "incomplete_encryption_evidence_rule"
+            ] = "ClientHello-only may emit R_ENCRYPTED_CONTENT"
+
+        self._assert_mutation_rejected(clienthello_marked_encrypted)
+
+        def error_phase_last_wins(docs: dict[str, dict[str, Any]]) -> None:
+            field = self._coverage_field(docs, "oracle.error_phase")
+            field["multi_error_rule"] = "present the last observed error phase"
+
+        self._assert_mutation_rejected(error_phase_last_wins)
+
+        def message_rule_coupled_to_code(docs: dict[str, dict[str, Any]]) -> None:
+            field = self._coverage_field(docs, "oracle.error_message_sha256")
+            field["derivation"]["per_field_independence"] = (
+                "different error_code changes the message hash outcome"
+            )
+
+        self._assert_mutation_rejected(message_rule_coupled_to_code)
+
+        def parser_gap_heuristic_reopened(docs: dict[str, dict[str, Any]]) -> None:
+            field = self._coverage_field(docs, "oracle.statement_kind")
+            field["derivation"]["keyword_heuristics_forbidden"] = False
+
+        self._assert_mutation_rejected(parser_gap_heuristic_reopened)
+
+        def parser_gap_pre_delivery_reason_drift(
+            docs: dict[str, dict[str, Any]],
+        ) -> None:
+            field = self._coverage_field(docs, "oracle.sql_class")
+            field["pre_delivery_reason"] = "R_ANALYZER_UNAVAILABLE"
+
+        self._assert_mutation_rejected(parser_gap_pre_delivery_reason_drift)
+
+        def nne_command_code_reopened(docs: dict[str, dict[str, Any]]) -> None:
+            relation = next(
+                item
+                for item in docs["schema"]["x-xbits-relations"]
+                if item["id"] == "oracle-fault-encryption-multi-error"
+            )
+            relation["nne_descriptor_only"]["command_code_excluded"] = False
+
+        self._assert_mutation_rejected(nne_command_code_reopened)
+
+        def golden_fixture_drift(docs: dict[str, dict[str, Any]]) -> None:
+            policy = docs["overlay"]["policy"][
+                "oracle_fault_encryption_and_multi_error"
+            ]
+            fixture = next(
+                item
+                for item in policy["golden_fixtures"]
+                if item["id"] == "oracle-clienthello-only-fault"
+            )
+            fixture["r_encrypted_content_forbidden"] = False
+
+        self._assert_mutation_rejected(golden_fixture_drift)
+
+        def relation_removed(docs: dict[str, dict[str, Any]]) -> None:
+            relations = docs["schema"]["x-xbits-relations"]
+            relations[:] = [
+                item
+                for item in relations
+                if item["id"] != "oracle-fault-encryption-multi-error"
+            ]
+
+        self._assert_mutation_rejected(relation_removed)
+
+    def test_protocol_decode_failure_can_never_default_to_ok(self) -> None:
+        def decision_binding_drift(docs: dict[str, dict[str, Any]]) -> None:
+            docs["overlay"]["approval"][
+                "protocol_decode_failure_outcome_decision_sha256"
+            ] = "0" * 64
+            docs["coverage"]["approval"] = copy.deepcopy(
+                docs["overlay"]["approval"]
+            )
+
+        self._assert_mutation_rejected(decision_binding_drift)
+
+        def ambiguous_packet_defaults_to_ok(
+            docs: dict[str, dict[str, Any]],
+        ) -> None:
+            policy = docs["overlay"]["policy"][
+                "protocol_decode_failure_outcome"
+            ]
+            policy["outcome_rules"]["protocol_fault"] = (
+                "connection_outcome=present ok"
+            )
+            docs["coverage"]["policy"] = copy.deepcopy(
+                docs["overlay"]["policy"]
+            )
+
+        self._assert_mutation_rejected(ambiguous_packet_defaults_to_ok)
+
+        def golden_fixture_allows_ok(docs: dict[str, dict[str, Any]]) -> None:
+            policy = docs["overlay"]["policy"][
+                "protocol_decode_failure_outcome"
+            ]
+            fixture = next(
+                item
+                for item in policy["golden_fixtures"]
+                if item["id"] == "tds-0x0f-ambiguous-outcome"
+            )
+            fixture["connection_outcome"]["value"] = "ok"
+            docs["coverage"]["policy"] = copy.deepcopy(
+                docs["overlay"]["policy"]
+            )
+
+        self._assert_mutation_rejected(golden_fixture_allows_ok)
+
+        def outcome_derivation_rule_removed(
+            docs: dict[str, dict[str, Any]],
+        ) -> None:
+            field = self._coverage_field(docs, "postgresql.connection_outcome")
+            field["derivation"].pop("protocol_decode_failure_rule")
+
+        self._assert_mutation_rejected(outcome_derivation_rule_removed)
+
+        def error_phase_rule_removed(docs: dict[str, dict[str, Any]]) -> None:
+            field = self._coverage_field(docs, "postgresql.error_phase")
+            field["derivation"].pop("protocol_decode_failure_rule")
+
+        self._assert_mutation_rejected(error_phase_rule_removed)
+
+        def relation_removed(docs: dict[str, dict[str, Any]]) -> None:
+            relations = docs["schema"]["x-xbits-relations"]
+            relations[:] = [
+                item
+                for item in relations
+                if item["id"] != "protocol-decode-failure-outcome"
+            ]
+
+        self._assert_mutation_rejected(relation_removed)
+
     def test_schema_cells_branches_session_key_health_and_relations(self) -> None:
         def missing_cell(docs: dict[str, dict[str, Any]]) -> None:
             docs["schema"]["$defs"]["field_cells"].pop("postgresql.protocol_version")

@@ -831,6 +831,14 @@ def _validate_db_present_value(
         enum_values = spec.get("enum")
         if not isinstance(enum_values, (list, tuple)) or not enum_values:
             return "R_FIELD_DECODE_UNSUPPORTED"
+        if (
+            name.endswith(".connection_outcome")
+            and value == "encrypted"
+        ):
+            # v0.7-r4 extends the four non-Oracle outcome enums with the
+            # wire-evidenced encrypted value without mutating the frozen v0.7
+            # baseline catalog consumed by the batch-1 runtime.
+            return None
         if name == "redis.resp_version" and isinstance(value, int) and not isinstance(value, bool):
             valid = str(value) in enum_values
         else:

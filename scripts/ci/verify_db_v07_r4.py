@@ -41,6 +41,15 @@ V034_SHA = "dc60f67e9dd60722eebf6c06b087c7b2c43b2a7ccedab1d2554e51941f3f1566"
 V034_MD_SHA = "aa1947b57c45e66decc30918b7bbf66b56937ef3e4b7c6ce3decc4283edb1c09"
 V034_APPROVAL_SHA = "2ea114091b2a90ce432e6afffffc570ef40316f7461a63282e8ec3981b750ded"
 TDS_ERROR_DECISION_SHA = "3115bf8a8c5a833d23033a7a8ce91f309c49284cffc51aecd6c1c500ea12d7ad"
+ORACLE_FAULT_MULTI_ERROR_DECISION_SHA = "4875ae5dff82f3a491aab8c4e143734d0a8c5b3ec73024df5c46d73a1bc76a59"
+PROTOCOL_DECODE_FAILURE_DECISION_SHA = "a993237902244d099e3ff9e4134aa9d688fe4c0ef30249a15b980de22be6d732"
+PROTOCOL_DECODE_FAILURE_RULE = (
+    "protocol-level decode failure or ambiguous packet is a fault: connection_outcome=present incomplete "
+    "(never ok), error_phase=protocol where error fields apply, record/health reasons include "
+    "R_FIELD_DECODE_UNSUPPORTED or the ranked fault reason, and earlier complete fields are preserved; "
+    "a decodable protocol ERROR response is error, auth failure is auth_failed, and ok is allowed only "
+    "after complete decoding with no unresolved protocol fault"
+)
 
 PROTOCOLS = ("postgresql", "redis", "mysql", "mssql", "oracle")
 TARGET_COUNTS = {
@@ -118,6 +127,114 @@ EXPECTED_TDS_ERROR_GOLDEN_FIXTURES = [
     },
 ]
 
+EXPECTED_ORACLE_FAULT_GOLDEN_FIXTURES = [
+    {
+        "id": "oracle-fault-over-encrypted-outcome",
+        "connection_outcome": {"state": "present", "value": "incomplete"},
+        "inner_field_reason": "R_ENCRYPTED_CONTENT",
+        "health_contains": ["R_ENCRYPTED_CONTENT", "R_REASSEMBLY_INCOMPLETE"],
+    },
+    {
+        "id": "oracle-clienthello-only-fault",
+        "encryption_established": False,
+        "connection_outcome": {"state": "present", "value": "incomplete"},
+        "field_reason": "R_REASSEMBLY_INCOMPLETE",
+        "r_encrypted_content_forbidden": True,
+    },
+    {
+        "id": "oracle-complete-clear-false",
+        "connection_complete": True,
+        "encryption_evidence": False,
+        "tls_negotiated": {"state": "present", "value": False},
+        "native_encryption": {"state": "present", "value": False},
+    },
+    {
+        "id": "oracle-ranked-cooccurrence",
+        "evidence": ["R_OBJECT_TRUNCATED", "R_REASSEMBLY_INCOMPLETE", "R_MALFORMED_RECORD"],
+        "selected_field_reason": "R_OBJECT_TRUNCATED",
+        "health_order": ["R_OBJECT_TRUNCATED", "R_REASSEMBLY_INCOMPLETE", "R_MALFORMED_RECORD"],
+    },
+    {
+        "id": "oracle-multi-error-different-code-same-message",
+        "error_code": {"state": "not_observed", "reason": "R_FIELD_DECODE_UNSUPPORTED"},
+        "error_phase": {"state": "present", "value": "statement"},
+        "error_message_sha256": {"state": "present", "value_relation": "identical_raw_bytes"},
+    },
+    {
+        "id": "oracle-multi-error-different-phase",
+        "error_phase": {"state": "not_observed", "reason": "R_FIELD_DECODE_UNSUPPORTED"},
+        "other_error_fields": "independent",
+    },
+    {
+        "id": "oracle-auth-error-no-last-wins",
+        "owning_record": "session/auth",
+        "identical_code": "present",
+        "different_code": "not_observed+R_FIELD_DECODE_UNSUPPORTED",
+    },
+    {
+        "id": "ora-01403-fetch-end-only",
+        "fetch_end_context": "suppress",
+        "non_fetch_0x10_or_0x06": "record real error",
+    },
+    {
+        "id": "oracle-auth-mechanism-unknown",
+        "auth_mechanism": {"state": "not_observed", "reason": "R_FIELD_ENUM_UNKNOWN"},
+    },
+    {
+        "id": "oracle-nne-descriptor-only",
+        "allowed_fields": [
+            "oracle.service_name", "oracle.sid", "oracle.username", "oracle.client_program",
+            "oracle.client_machine", "oracle.terminal",
+        ],
+        "ttc_auth_backfill_forbidden": True,
+        "command_code_present_forbidden": True,
+    },
+    {
+        "id": "oracle-parser-gap-fields",
+        "statement_kind": {"state": "not_observed", "reason": "R_FIELD_DECODE_UNSUPPORTED"},
+        "sql_class": {"state": "not_observed", "reason": "R_FIELD_DECODE_UNSUPPORTED"},
+        "keyword_heuristics_forbidden": True,
+    },
+]
+
+EXPECTED_PROTOCOL_DECODE_GOLDEN_FIXTURES = [
+    {
+        "id": "tds-0x0f-ambiguous-outcome",
+        "connection_outcome": {"state": "present", "value": "incomplete"},
+        "error_phase": "protocol",
+        "reason": "R_FIELD_DECODE_UNSUPPORTED",
+        "parse_as_rpc_batch": False,
+        "preserve_earlier_fields": True,
+    },
+    {
+        "id": "unknown-response-token-outcome",
+        "connection_outcome": {"state": "present", "value": "incomplete"},
+        "error_phase": "protocol",
+        "reason": "R_FIELD_DECODE_UNSUPPORTED",
+        "preserve_earlier_fields": True,
+    },
+    {
+        "id": "decodable-error-response-outcome",
+        "connection_outcome": {"state": "present", "value": "error"},
+        "authentication_failed": False,
+    },
+    {
+        "id": "auth-failure-error-outcome",
+        "connection_outcome": {"state": "present", "value": "auth_failed"},
+        "authentication_failed": True,
+    },
+    {
+        "id": "complete-clean-session-outcome",
+        "connection_outcome": {"state": "present", "value": "ok"},
+        "unresolved_protocol_faults": [],
+    },
+    {
+        "id": "earlier-complete-field-preserved",
+        "connection_outcome": {"state": "present", "value": "incomplete"},
+        "earlier_field": {"state": "present", "value_relation": "exact_observed_value"},
+    },
+]
+
 ALL_STATES = ("present", "not_observed", "absent", "not_applicable")
 REQUIRED_COLUMNS = (
     "canonical_name",
@@ -177,6 +294,8 @@ SOURCE_EXPECTATIONS = {
     "advisor_overlay_v0_3_4_md": (V034_MD_SHA, 38165, 182),
     "advisor_overlay_v0_3_4_approval_record": (V034_APPROVAL_SHA, 4907, 40),
     "tds_error_ownership_0f_pm_decision": (TDS_ERROR_DECISION_SHA, 3812, 25),
+    "oracle_fault_encryption_multi_error_pm_decision": (ORACLE_FAULT_MULTI_ERROR_DECISION_SHA, 5306, 32),
+    "protocol_decode_failure_outcome_pm_decision": (PROTOCOL_DECODE_FAILURE_DECISION_SHA, 1527, 11),
 }
 
 NORMALIZATION_INDEX = {
@@ -274,6 +393,8 @@ def _check_approval(overlay: Mapping[str, Any], coverage: Mapping[str, Any]) -> 
         "advisor_overlay_md_sha256": V034_MD_SHA,
         "v0_3_4_approval_record_sha256": V034_APPROVAL_SHA,
         "tds_error_ownership_0f_decision_sha256": TDS_ERROR_DECISION_SHA,
+        "oracle_fault_encryption_multi_error_decision_sha256": ORACLE_FAULT_MULTI_ERROR_DECISION_SHA,
+        "protocol_decode_failure_outcome_decision_sha256": PROTOCOL_DECODE_FAILURE_DECISION_SHA,
         "advisor_overlay_version": "v0.3.4",
     }
     for key, expected in exact.items():
@@ -301,6 +422,18 @@ def _check_approval(overlay: Mapping[str, Any], coverage: Mapping[str, Any]) -> 
         "PR-1 effective catalog/schema/relations/golden pins"
         in str(approval.get("tds_error_ownership_0f_scope", "")),
         "TDS decision scope binding missing",
+    )
+    require(
+        "PR-1 effective catalog/schema/relations/golden pins"
+        in str(approval.get("oracle_fault_encryption_multi_error_scope", ""))
+        and "PR-1A" in str(approval.get("oracle_fault_encryption_multi_error_scope", "")),
+        "Oracle fault/multi-error decision scope binding missing",
+    )
+    require(
+        "PR-1 relations/golden pins"
+        in str(approval.get("protocol_decode_failure_outcome_scope", ""))
+        and "PR-2" in str(approval.get("protocol_decode_failure_outcome_scope", "")),
+        "protocol decode-failure decision scope binding missing",
     )
 
     versions = approval.get("target_runtime_versions")
@@ -463,6 +596,8 @@ def _check_algorithms(algorithms: Mapping[str, Any]) -> None:
             "advisor_overlay_v0_3_4_sha256": V034_SHA,
             "advisor_overlay_v0_3_4_approval_sha256": V034_APPROVAL_SHA,
             "tds_error_ownership_0f_decision_sha256": TDS_ERROR_DECISION_SHA,
+            "oracle_fault_encryption_multi_error_decision_sha256": ORACLE_FAULT_MULTI_ERROR_DECISION_SHA,
+            "protocol_decode_failure_outcome_decision_sha256": PROTOCOL_DECODE_FAILURE_DECISION_SHA,
         },
         "algorithm approved bindings drifted",
     )
@@ -1143,7 +1278,15 @@ def _check_catalog(overlay: Mapping[str, Any], coverage: Mapping[str, Any], base
         require(str(coverage_field.get("analyzer_version", "")).endswith("-planned-" + protocol), f"{name} planned analyzer version drifted")
         if protocol == "oracle":
             require(coverage_field.get("pre_delivery_state") == "not_observed", f"{name} Oracle pre-delivery state drifted")
-            require(coverage_field.get("pre_delivery_reason") == "R_ANALYZER_UNAVAILABLE", f"{name} Oracle pre-delivery reason drifted")
+            expected_pre_delivery_reason = (
+                "R_FIELD_DECODE_UNSUPPORTED"
+                if name in {"oracle.statement_kind", "oracle.sql_class"}
+                else "R_ANALYZER_UNAVAILABLE"
+            )
+            require(
+                coverage_field.get("pre_delivery_reason") == expected_pre_delivery_reason,
+                f"{name} Oracle pre-delivery reason drifted",
+            )
         else:
             require("pre_delivery_state" not in coverage_field and "pre_delivery_reason" not in coverage_field, f"{name} unexpected pre-delivery override")
 
@@ -1304,6 +1447,130 @@ def _check_special_semantics(overlay: Mapping[str, Any], coverage: Mapping[str, 
         "TDS ownership/0x0F golden fixtures drifted",
     )
 
+    oracle_policy = policy.get("oracle_fault_encryption_and_multi_error")
+    require(isinstance(oracle_policy, dict), "Oracle fault/encryption/multi-error policy missing")
+    require(
+        oracle_policy.get("decision_record_sha256") == ORACLE_FAULT_MULTI_ERROR_DECISION_SHA
+        and oracle_policy.get("status")
+        == "approved_contract_interpretation_without_v0_3_4_byte_change",
+        "Oracle fault/multi-error decision binding drifted",
+    )
+    require(
+        oracle_policy.get("fault_encryption_precedence")
+        == {
+            "fault_reason_codes": [
+                "R_OBJECT_TRUNCATED", "R_CAPTURE_LOSS", "R_REASSEMBLY_INCOMPLETE", "R_MALFORMED_RECORD",
+            ],
+            "connection_outcome_on_fault": {"state": "present", "value": "incomplete"},
+            "fault_wins_over_encrypted_outcome": True,
+            "encrypted_outcome_requires_complete_session": True,
+            "preserve_encryption_state_fields": [
+                "oracle.native_encryption", "oracle.tls_negotiated",
+                "postgresql.ssl_negotiated", "mysql.ssl_negotiated",
+                "mssql.tls_negotiated", "mssql.session_encryption", "redis.tls_detected",
+            ],
+            "inner_hidden_reason_precedence": [
+                "R_ENCRYPTED_CONTENT", "R_OBJECT_TRUNCATED", "R_CAPTURE_LOSS",
+                "R_REASSEMBLY_INCOMPLETE", "R_MALFORMED_RECORD",
+            ],
+            "incomplete_encryption_evidence_rule": "ClientHello-only or unestablished encryption must not emit R_ENCRYPTED_CONTENT; affected fields use the incomplete/fault reason and connection_outcome is incomplete",
+            "false_encryption_value_rule": "tls_negotiated=false or native_encryption=false is present only for a complete clear observation that proves absence; a fault session takes the fault reason",
+            "reason_coexistence_rule": "one ranked reason set drives field and record reasons; smallest rank number wins for a field and health.reason_codes is the deduplicated ranked union of actually emitted reasons",
+        },
+        "Oracle fault-vs-encryption precedence drifted",
+    )
+    require(
+        oracle_policy.get("multi_error_fields")
+        == {
+            "owning_events": ["session auth", "no-result statement", "result-set child"],
+            "per_field_independent": True,
+            "identical_values": "idempotent present",
+            "differing_values": "only that field is not_observed+R_FIELD_DECODE_UNSUPPORTED; never first-wins, last-wins, overwrite, pick, or concatenate",
+            "oracle_fields": ["oracle.error_code", "oracle.error_phase", "oracle.error_message_sha256"],
+            "message_independence": "different code with identical raw message bytes keeps error_message_sha256 present; compare code, phase, and message independently",
+            "session_auth_last_wins_forbidden": True,
+            "ora_01403_rule": "suppress only in a real fetch-end context; never apply a blanket suppression to non-fetch 0x10/0x06 responses",
+            "token_owner_binding": TDS_ERROR_DECISION_SHA,
+        },
+        "Oracle per-field multi-error policy drifted",
+    )
+    require(
+        oracle_policy.get("oracle_auth_mechanism")
+        == {
+            "enum": ["password", "o5logon", "os_auth", "kerberos", "ssl_cert", "external", "other"],
+            "status": "closed_candidate_pending_real_oracle_corpus_confirmation",
+            "unknown_rule": "unknown or unlisted mechanism -> not_observed+R_FIELD_ENUM_UNKNOWN; never fabricate other",
+        },
+        "Oracle auth-mechanism candidate enum drifted",
+    )
+    require(
+        oracle_policy.get("nne_descriptor_only")
+        == {
+            "fields": [
+                "oracle.service_name", "oracle.sid", "oracle.username", "oracle.client_program",
+                "oracle.client_machine", "oracle.terminal",
+            ],
+            "allowed_source": "plaintext TNS CONNECT descriptor actually observed in this session",
+            "missing_value_rule": "missing descriptor fields remain absent or not_observed per four-state rules; never fabricate or backfill from later TTC auth globals",
+            "command_code_excluded": True,
+        },
+        "Oracle NNE descriptor-only rule drifted",
+    )
+    require(
+        oracle_policy.get("parser_gap_fields")
+        == {
+            "fields": ["oracle.statement_kind", "oracle.sql_class"],
+            "state": "not_observed",
+            "reason": "R_FIELD_DECODE_UNSUPPORTED",
+            "rule": "remain not_observed+R_FIELD_DECODE_UNSUPPORTED until a real SQL/PLSQL parser is implemented; keyword heuristics are forbidden",
+            "gap_tracking": ["Gate2", "Gate3"],
+        },
+        "Oracle SQL parser-gap policy drifted",
+    )
+    require(
+        oracle_policy.get("golden_fixtures") == EXPECTED_ORACLE_FAULT_GOLDEN_FIXTURES,
+        "Oracle fault/encryption/multi-error golden fixtures drifted",
+    )
+
+    decode_policy = policy.get("protocol_decode_failure_outcome")
+    require(isinstance(decode_policy, dict), "protocol decode-failure policy missing")
+    require(
+        decode_policy.get("decision_record_sha256")
+        == PROTOCOL_DECODE_FAILURE_DECISION_SHA
+        and decode_policy.get("status")
+        == "approved_contract_interpretation_without_v0_3_4_byte_change"
+        and decode_policy.get("rule") == PROTOCOL_DECODE_FAILURE_RULE,
+        "protocol decode-failure decision binding drifted",
+    )
+    require(
+        decode_policy.get("fault_conditions")
+        == [
+            "ambiguous packet type or framing that cannot be disambiguated (for example TDS 0x0F between rpc_batch and federated_auth)",
+            "unknown or undecodable response token",
+            "unsupported framing or profile that prevents the session content from being fully trusted",
+        ]
+        and decode_policy.get("outcome_rules")
+        == {
+            "protocol_fault": "connection_outcome=present incomplete, never ok",
+            "decodable_protocol_error": "connection_outcome=present error when a decodable driver/server ERROR response is present",
+            "auth_failure": "connection_outcome=present auth_failed when authentication failed",
+            "ok": "connection_outcome=present ok only when decoding is complete and no unresolved protocol fault remains",
+        }
+        and decode_policy.get("fault_effects")
+        == {
+            "error_phase": "protocol where error fields apply",
+            "record_and_health_reasons": "include R_FIELD_DECODE_UNSUPPORTED or the applicable ranked fault reason",
+            "earlier_complete_fields": "preserved",
+            "uncertainty_default": "never ok",
+        },
+        "protocol decode-failure outcome rules drifted",
+    )
+    require(
+        decode_policy.get("golden_fixtures")
+        == EXPECTED_PROTOCOL_DECODE_GOLDEN_FIXTURES,
+        "protocol decode-failure golden fixtures drifted",
+    )
+
     reason_delta = overlay.get("reason_code_delta")
     require(isinstance(reason_delta, dict), "reason_code_delta missing")
     registry = reason_delta.get("full_effective_registry")
@@ -1336,6 +1603,28 @@ def _check_special_semantics(overlay: Mapping[str, Any], coverage: Mapping[str, 
     require(outcome_policy.get("incomplete_reason_codes") == b7_reasons, "B7 incomplete reason set drifted")
     require("affected field cells" in str(outcome_policy.get("incomplete_rule", "")), "B7 affected-field rule missing")
     require("never invent values" in str(outcome_policy.get("incomplete_rule", "")), "B7 sentinel prohibition missing")
+    require(
+        "always emits present incomplete"
+        in str(outcome_policy.get("fault_wins_over_encrypted_outcome", ""))
+        and outcome_policy.get("fault_preserves_encryption_state_fields")
+        == ["tls_negotiated", "native_encryption", "session_encryption"]
+        and outcome_policy.get("inner_hidden_reason_precedence")
+        == [
+            "R_ENCRYPTED_CONTENT",
+            "R_OBJECT_TRUNCATED",
+            "R_CAPTURE_LOSS",
+            "R_REASSEMBLY_INCOMPLETE",
+            "R_MALFORMED_RECORD",
+        ]
+        and "never selects R_ENCRYPTED_CONTENT"
+        in str(outcome_policy.get("incomplete_encryption_evidence", ""))
+        and outcome_policy.get("false_encryption_values_require_complete_clear_absence") is True
+        and "smallest rank number wins"
+        in str(outcome_policy.get("coexisting_fault_reasons", ""))
+        and "login-packet inner fields remain R_ENCRYPTED_CONTENT"
+        in str(outcome_policy.get("mssql_login_only_rule", "")),
+        "fault-vs-encryption outcome policy drifted",
+    )
     for protocol in PROTOCOLS:
         name = f"{protocol}.connection_outcome"
         field = fields.get(name)
@@ -1347,6 +1636,11 @@ def _check_special_semantics(overlay: Mapping[str, Any], coverage: Mapping[str, 
         require(derivation.get("incomplete_value") == "incomplete", f"{name} B7 value missing")
         require(derivation.get("incomplete_reason_codes") == b7_reasons, f"{name} B7 reasons missing")
         require("affected fields are not_observed" in str(derivation.get("incomplete_rule", "")), f"{name} B7 field rule missing")
+        require(
+            derivation.get("protocol_decode_failure_rule")
+            == PROTOCOL_DECODE_FAILURE_RULE,
+            f"{name} protocol decode-failure rule missing",
+        )
 
     expected_pre_encryption = {
         protocol: [f"{protocol}.{short}" for short in PRE_ENCRYPTION_SHORT[protocol]]
@@ -1444,9 +1738,10 @@ def _check_special_semantics(overlay: Mapping[str, Any], coverage: Mapping[str, 
         "mssql.error_phase token-owner enum drifted",
     )
     oracle_multi_error_rule = (
-        "same statement with multiple Oracle error codes: identical ORA-xxxxx values are idempotent present; "
-        "any two observed codes that differ (including the same message text with different codes) emit "
-        "not_observed+R_FIELD_DECODE_UNSUPPORTED; never choose the first, overwrite, or concatenate"
+        "same owning event (session auth, no-result statement, or result-set child) with multiple Oracle error codes: "
+        "identical ORA-xxxxx values are idempotent present; any two observed codes that differ "
+        "(including the same message text with different codes) emit not_observed+R_FIELD_DECODE_UNSUPPORTED; "
+        "never choose the first or last, overwrite, or concatenate"
     )
     oracle_error_code = fields["oracle.error_code"]
     require(
@@ -1455,6 +1750,47 @@ def _check_special_semantics(overlay: Mapping[str, Any], coverage: Mapping[str, 
         == oracle_multi_error_rule,
         "oracle.error_code multi-error fail-closed rule drifted",
     )
+    oracle_error_phase_rule = (
+        "same owning event with multiple Oracle ERROR blocks: all errors with the same "
+        "auth/statement/protocol phase are idempotently present; differing phases emit "
+        "not_observed+R_FIELD_DECODE_UNSUPPORTED; never present unknown and never use first-wins or last-wins"
+    )
+    oracle_error_phase = fields["oracle.error_phase"]
+    require(
+        oracle_error_phase.get("multi_error_rule") == oracle_error_phase_rule
+        and oracle_error_phase.get("derivation", {}).get("multi_error_rule")
+        == oracle_error_phase_rule
+        and oracle_error_phase.get("derivation", {}).get("allowed_values")
+        == ["auth", "statement", "protocol"],
+        "oracle.error_phase multi-error rule drifted",
+    )
+    oracle_message_rule = (
+        "same owning event with multiple Oracle ERROR blocks: compare each message independently from code "
+        "and phase; identical raw message bytes are idempotently present as one hash; differing messages emit "
+        "only this field as not_observed+R_FIELD_DECODE_UNSUPPORTED; never choose first/last, overwrite, "
+        "concatenate, or select"
+    )
+    oracle_error_message = fields["oracle.error_message_sha256"]
+    require(
+        oracle_error_message.get("multi_error_rule") == oracle_message_rule
+        and oracle_error_message.get("derivation", {}).get("multi_error_rule")
+        == oracle_message_rule
+        and "does not change the message hash outcome"
+        in str(oracle_error_message.get("derivation", {}).get("per_field_independence", "")),
+        "oracle.error_message_sha256 independent multi-error rule drifted",
+    )
+    for name in ("oracle.statement_kind", "oracle.sql_class"):
+        require(
+            fields[name].get("derivation")
+            == {
+                "kind": "derived_protocol_state",
+                "implementation_gap": "oracle-sql-plsql-parser-pending",
+                "required_state": "not_observed",
+                "required_reason": "R_FIELD_DECODE_UNSUPPORTED",
+                "keyword_heuristics_forbidden": True,
+            },
+            f"{name} parser-gap derivation drifted",
+        )
 
     sql_batch_predicate = {
         "op": "eq",
@@ -1517,6 +1853,11 @@ def _check_special_semantics(overlay: Mapping[str, Any], coverage: Mapping[str, 
     for name, field in fields.items():
         if name.endswith(".error_phase"):
             require("unknown" not in (field["type"].get("enum") or []), f"{name} must not include unknown enum fallback")
+            require(
+                (field.get("derivation") or {}).get("protocol_decode_failure_rule")
+                == PROTOCOL_DECODE_FAILURE_RULE,
+                f"{name} protocol decode-failure phase rule missing",
+            )
 
     pins = policy.get("appendix_a_implementation_pins")
     require(isinstance(pins, dict), "Appendix A implementation pins missing")
@@ -1535,6 +1876,24 @@ def _check_special_semantics(overlay: Mapping[str, Any], coverage: Mapping[str, 
     require("COM_STMT_PREPARE" in str(pins.get("mysql", {}).get("prepared_statement", "")), "MySQL prepared pin missing")
     require("successful COM_CHANGE_USER" in str(pins.get("mysql", {}).get("change_user", "")), "MySQL change-user pin missing")
     require("client-supplied" in str(pins.get("oracle", {}).get("username_identity", "")), "Oracle username pin missing")
+    oracle_pins = pins.get("oracle", {})
+    require(
+        "connection_outcome=present incomplete"
+        in str(oracle_pins.get("fault_vs_encryption", ""))
+        and "ClientHello-only" in str(oracle_pins.get("fault_vs_encryption", ""))
+        and "compare error_code, error_phase, and error_message_sha256 independently"
+        in str(oracle_pins.get("multi_error_fields", "")),
+        "Oracle fault/encryption and multi-error implementation pins drifted",
+    )
+    require(
+        "password,o5logon,os_auth,kerberos,ssl_cert,external,other"
+        in str(oracle_pins.get("auth_mechanism", ""))
+        and "service_name,sid,username,client_program,client_machine,terminal"
+        in str(oracle_pins.get("nne_descriptor_only", ""))
+        and "statement_kind and sql_class remain not_observed+R_FIELD_DECODE_UNSUPPORTED"
+        in str(oracle_pins.get("parser_gap", "")),
+        "Oracle enum/NNE/parser-gap implementation pins drifted",
+    )
 
 
 def _cell_present_schema(field: Mapping[str, Any]) -> dict[str, Any]:
@@ -1745,7 +2104,9 @@ def _check_schema(schema: Mapping[str, Any], coverage: Mapping[str, Any]) -> Non
         "redis-key-raw-bytes",
         "error-message-raw-bytes",
         "tds-error-token-owner-and-0x0f",
+        "oracle-fault-encryption-multi-error",
         "oracle-error-code-multi-error",
+        "protocol-decode-failure-outcome",
         "health-reason-union",
         "connection-outcome-incomplete-b7",
         "appendix-a-implementation-pins",
@@ -1809,6 +2170,36 @@ def _check_schema(schema: Mapping[str, Any], coverage: Mapping[str, Any]) -> Non
         in str(tds_relation.get("scope_interpretation", "")),
         "TDS schema scope=result interpretation drifted",
     )
+    oracle_fault_relation = relation_by_id["oracle-fault-encryption-multi-error"]
+    oracle_policy = coverage.get("policy", {}).get("oracle_fault_encryption_and_multi_error", {})
+    require(
+        oracle_fault_relation.get("protocol") == "oracle"
+        and oracle_fault_relation.get("decision_record_sha256")
+        == ORACLE_FAULT_MULTI_ERROR_DECISION_SHA
+        and oracle_fault_relation.get("fault_encryption_precedence")
+        == oracle_policy.get("fault_encryption_precedence")
+        and oracle_fault_relation.get("multi_error_fields")
+        == oracle_policy.get("multi_error_fields")
+        and oracle_fault_relation.get("oracle_auth_mechanism")
+        == oracle_policy.get("oracle_auth_mechanism")
+        and oracle_fault_relation.get("nne_descriptor_only")
+        == oracle_policy.get("nne_descriptor_only")
+        and oracle_fault_relation.get("parser_gap_fields")
+        == oracle_policy.get("parser_gap_fields"),
+        "Oracle fault/encryption/multi-error schema relation differs from policy",
+    )
+    oracle_fault_behavior = str(oracle_fault_relation.get("behavior", ""))
+    for required_text in (
+        "fault always wins connection_outcome=present incomplete",
+        "inner hidden fields prefer R_ENCRYPTED_CONTENT",
+        "ClientHello-only",
+        "error_code/error_phase/error_message_sha256 compare independently",
+        "ORA-01403",
+        "auth_mechanism uses the closed candidate enum",
+        "command_code is excluded",
+        "statement_kind/sql_class stay not_observed+R_FIELD_DECODE_UNSUPPORTED",
+    ):
+        require(required_text in oracle_fault_behavior, f"Oracle schema relation missing {required_text}")
     oracle_relation = relation_by_id["oracle-error-code-multi-error"]
     require(
         oracle_relation.get("protocol") == "oracle"
@@ -1824,6 +2215,38 @@ def _check_schema(schema: Mapping[str, Any], coverage: Mapping[str, Any]) -> Non
         and "never choose the first, overwrite, or concatenate" in oracle_relation_rule,
         "Oracle multi-error schema relation rule drifted",
     )
+    decode_relation = relation_by_id["protocol-decode-failure-outcome"]
+    decode_policy = coverage.get("policy", {}).get(
+        "protocol_decode_failure_outcome", {}
+    )
+    require(
+        decode_relation.get("protocols") == list(PROTOCOLS)
+        and decode_relation.get("decision_record_sha256")
+        == PROTOCOL_DECODE_FAILURE_DECISION_SHA
+        and decode_relation.get("fields")
+        == ["*.connection_outcome", "*.error_phase", "mssql.tds_packet_type"]
+        and decode_relation.get("rule") == PROTOCOL_DECODE_FAILURE_RULE
+        and decode_relation.get("outcome_rules")
+        == decode_policy.get("outcome_rules")
+        and decode_relation.get("fault_effects")
+        == decode_policy.get("fault_effects"),
+        "protocol decode-failure schema relation differs from policy",
+    )
+    decode_behavior = str(decode_relation.get("behavior", ""))
+    for required_text in (
+        "connection_outcome=present incomplete",
+        "never ok",
+        "error_phase=protocol",
+        "R_FIELD_DECODE_UNSUPPORTED",
+        "earlier complete fields are preserved",
+        "decodable protocol ERROR response is present error",
+        "auth_failed",
+        "ok requires complete decoding",
+    ):
+        require(
+            required_text in decode_behavior,
+            f"protocol decode-failure schema relation missing {required_text}",
+        )
 
 
 def verify(root: Path | str = ROOT) -> dict[str, Any]:

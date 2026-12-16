@@ -7,18 +7,25 @@ from typing import Any, Mapping
 
 from .common import (
     DB_PROTOCOL_FIELDS,
+    PRE_ENCRYPTION_FIELDS,
     REDIS_AUTH_FAILURE_ERROR_CODES,
     VISIBILITY_STATES,
     DbMapResult,
+    _FAULT_HIDDEN_ENCRYPTION_STATE_FIELDS,
+    _FAULT_REASON_STATES,
+    _HEALTH_REASON_RANK,
+    _encryption_status,
     _result,
     all_missing,
     extract_values,
+    fault_reason_codes,
     is_redacted_key,
     malformed_result,
     map_observation as _map_observation,
     missing_state,
     present_state,
     prepare_flag_inputs,
+    protocol_decode_failure_active,
     resolve_visibility,
     validate_value,
 )
@@ -424,26 +431,95 @@ def map_values(
             health_reasons=["R_ANALYZER_UNAVAILABLE"],
             visibility=resolved,
         )
-    if resolved == "malformed":
+
+    fault_reasons = list(fault_reason_codes(data, visibility))
+    encryption_established, encryption_contradiction = _encryption_status(
+        PROTOCOL, data, visibility
+    )
+    if encryption_contradiction:
+        if not fault_reasons:
+            return malformed_result(PROTOCOL)
+        fault_reasons.append("R_MALFORMED_RECORD")
+        fault_reasons = sorted(
+            set(fault_reasons),
+            key=lambda code: _HEALTH_REASON_RANK[code],
+        )
+    if resolved == "malformed" and not encryption_established:
         return malformed_result(PROTOCOL)
 
     canonical, raw, refused, dropped = extract_values(PROTOCOL, data)
     health: list[str] = []
 
-    if resolved == "encrypted":
+    if encryption_established:
+        allow = PRE_ENCRYPTION_FIELDS[PROTOCOL]
+        retained: dict[str, dict[str, Any]] = {}
+        for name in allow.intersection(DB_PROTOCOL_FIELDS[PROTOCOL]):
+            if name not in canonical:
+                continue
+            state = validate_value(
+                name,
+                canonical[name],
+                reason_if_invalid="R_MALFORMED_RECORD",
+                health_reasons=health,
+            )
+            retained[name] = state
+            if state.get("reason_code") == "R_MALFORMED_RECORD":
+                fault_reasons.append("R_MALFORMED_RECORD")
+        fault_reasons = sorted(
+            set(fault_reasons),
+            key=lambda code: _HEALTH_REASON_RANK[code],
+        )
+        field_fault_reason = fault_reasons[0] if fault_reasons else None
+
+        fields: dict[str, dict[str, Any]] = {}
+        for name in DB_PROTOCOL_FIELDS[PROTOCOL]:
+            if name in retained:
+                state = retained[name]
+                if (
+                    field_fault_reason is not None
+                    and name in _FAULT_HIDDEN_ENCRYPTION_STATE_FIELDS
+                    and (
+                        state.get("state") != "present"
+                        or state.get("value") is False
+                        or state.get("value") == "none"
+                    )
+                ):
+                    fields[name] = missing_state(
+                        "not_observed", field_fault_reason
+                    )
+                else:
+                    fields[name] = state
+            elif name in allow:
+                if field_fault_reason is not None:
+                    fields[name] = missing_state(
+                        "not_observed", field_fault_reason
+                    )
+                else:
+                    fields[name] = missing_state(
+                        "absent", "R_FIELD_STRUCTURALLY_ABSENT"
+                    )
+            else:
+                fields[name] = missing_state("not_observed", "R_ENCRYPTED_CONTENT")
+        fields["redis.connection_outcome"] = present_state(
+            "incomplete" if field_fault_reason is not None else "encrypted"
+        )
+        health.extend(fault_reasons)
+        health.append("R_ENCRYPTED_CONTENT")
         return _result(
             PROTOCOL,
-            fields=all_missing(
-                PROTOCOL, state="not_observed", reason_code="R_ENCRYPTED_CONTENT"
-            ),
+            fields=fields,
             refused=refused,
             dropped_sensitive=dropped,
-            health_reasons=["R_ENCRYPTED_CONTENT"],
-            visibility=resolved,
+            health_reasons=health,
+            visibility=(
+                _FAULT_REASON_STATES[field_fault_reason]
+                if field_fault_reason is not None
+                else "encrypted"
+            ),
         )
 
-    truncated = resolved in {"truncated", "capture_loss"}
-    trunc_reason = "R_REASSEMBLY_INCOMPLETE" if resolved == "truncated" else "R_CAPTURE_LOSS"
+    has_fault = bool(fault_reasons)
+    field_fault_reason = fault_reasons[0] if fault_reasons else None
 
     fields: dict[str, dict[str, Any]] = {}
     for name in DB_PROTOCOL_FIELDS[PROTOCOL]:
@@ -457,8 +533,9 @@ def map_values(
 
     _derive_redis_fields(fields, canonical, raw, health)
 
-    if truncated:
-        health.append(trunc_reason)
+    if has_fault:
+        assert field_fault_reason is not None
+        health.extend(fault_reasons)
         outcome_name = "redis.connection_outcome"
         withheld = {
             "redis.key_sha256",
@@ -467,14 +544,41 @@ def map_values(
             "redis.eval_script_sha256",
         }
         for name in withheld:
-            fields[name] = missing_state("not_observed", trunc_reason)
+            fields[name] = missing_state("not_observed", field_fault_reason)
         fields[outcome_name] = present_state("incomplete")
         for name in DB_PROTOCOL_FIELDS[PROTOCOL]:
             if name == outcome_name:
                 continue
             state = fields.get(name)
-            if state is None or state["state"] != "present":
-                fields[name] = missing_state("not_observed", trunc_reason)
+            if (
+                name in _FAULT_HIDDEN_ENCRYPTION_STATE_FIELDS
+                and state is not None
+                and state.get("state") == "present"
+                and (
+                    state.get("value") is False
+                    or state.get("value") == "none"
+                )
+            ):
+                fields[name] = missing_state(
+                    "not_observed", field_fault_reason
+                )
+            elif state is None or state["state"] != "present":
+                fields[name] = missing_state(
+                    "not_observed", field_fault_reason
+                )
+        phase_name = "redis.error_phase"
+        if (
+            protocol_decode_failure_active(data, visibility)
+            and phase_name in DB_PROTOCOL_FIELDS[PROTOCOL]
+        ):
+            phase_state = fields.get(phase_name)
+            if phase_state is None or phase_state.get("state") != "present":
+                fields[phase_name] = present_state("protocol")
+            elif phase_state.get("value") != "protocol":
+                fields[phase_name] = missing_state(
+                    "not_observed", "R_FIELD_DECODE_UNSUPPORTED"
+                )
+                health.append("R_FIELD_DECODE_UNSUPPORTED")
 
     for name in DB_PROTOCOL_FIELDS[PROTOCOL]:
         if name in fields:

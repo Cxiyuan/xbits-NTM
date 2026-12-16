@@ -84,7 +84,12 @@ class RedisMappingTests(unittest.TestCase):
             visibility="encrypted",
         )
         self.assertEqual(("R_ENCRYPTED_CONTENT",), encrypted.health_reason_codes)
-        for state in encrypted.fields.values():
+        self.assertEqual(
+            "encrypted", encrypted.fields["redis.connection_outcome"]["value"]
+        )
+        for name, state in encrypted.fields.items():
+            if name == "redis.connection_outcome":
+                continue
             self.assertEqual("not_observed", state["state"])
             self.assertEqual("R_ENCRYPTED_CONTENT", state["reason_code"])
 

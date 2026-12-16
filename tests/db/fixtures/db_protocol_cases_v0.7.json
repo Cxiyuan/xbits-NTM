@@ -110,7 +110,8 @@
         "password": "EncryptedPgSecret"
       },
       "expected_present": {
-        "postgresql.ssl_requested": true
+        "postgresql.ssl_requested": true,
+        "postgresql.connection_outcome": "encrypted"
       },
       "expected_missing": {
         "postgresql.database": [
@@ -130,10 +131,6 @@
           "R_ENCRYPTED_CONTENT"
         ],
         "postgresql.command_tag": [
-          "not_observed",
-          "R_ENCRYPTED_CONTENT"
-        ],
-        "postgresql.connection_outcome": [
           "not_observed",
           "R_ENCRYPTED_CONTENT"
         ]
@@ -414,10 +411,6 @@
         "redis.reply_type": [
           "not_observed",
           "R_ENCRYPTED_CONTENT"
-        ],
-        "redis.connection_outcome": [
-          "not_observed",
-          "R_ENCRYPTED_CONTENT"
         ]
       },
       "forbidden_substrings": [
@@ -429,7 +422,10 @@
       ],
       "expected_health": [
         "R_ENCRYPTED_CONTENT"
-      ]
+      ],
+      "expected_present": {
+        "redis.connection_outcome": "encrypted"
+      }
     },
     {
       "case_id": "redis_truncated_pipeline",
@@ -664,14 +660,12 @@
         "password": "EncryptedMysqlSecret"
       },
       "expected_present": {
+        "mysql.server_version": "8.0.36",
         "mysql.capability_flags": "0x800",
-        "mysql.ssl_requested": true
+        "mysql.ssl_requested": true,
+        "mysql.connection_outcome": "encrypted"
       },
       "expected_missing": {
-        "mysql.server_version": [
-          "not_observed",
-          "R_ENCRYPTED_CONTENT"
-        ],
         "mysql.auth_plugin": [
           "not_observed",
           "R_ENCRYPTED_CONTENT"
@@ -689,10 +683,6 @@
           "R_ENCRYPTED_CONTENT"
         ],
         "mysql.command": [
-          "not_observed",
-          "R_ENCRYPTED_CONTENT"
-        ],
-        "mysql.connection_outcome": [
           "not_observed",
           "R_ENCRYPTED_CONTENT"
         ]

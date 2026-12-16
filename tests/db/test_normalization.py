@@ -101,11 +101,14 @@ class DatabaseNormalizationTests(unittest.TestCase):
         )
         self.normalizer.event_validator.validate(event)
         self.assertTrue(event["fields"]["postgresql.ssl_requested"]["value"])
+        self.assertEqual(
+            "encrypted",
+            event["fields"]["postgresql.connection_outcome"]["value"],
+        )
         for name in (
             "postgresql.database",
             "postgresql.username",
             "postgresql.sql_template",
-            "postgresql.connection_outcome",
         ):
             self.assertEqual("not_observed", event["fields"][name]["state"], name)
             self.assertEqual(

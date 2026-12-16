@@ -483,6 +483,8 @@
     "gate0_inputs_sha256": "baa8b7b070b84c57839f4ab13e4d0f9521515812bd52cd2ef062270b00298f39",
     "advisor_overlay_v0_3_4_sha256": "dc60f67e9dd60722eebf6c06b087c7b2c43b2a7ccedab1d2554e51941f3f1566",
     "advisor_overlay_v0_3_4_approval_sha256": "2ea114091b2a90ce432e6afffffc570ef40316f7461a63282e8ec3981b750ded",
-    "tds_error_ownership_0f_decision_sha256": "3115bf8a8c5a833d23033a7a8ce91f309c49284cffc51aecd6c1c500ea12d7ad"
+    "tds_error_ownership_0f_decision_sha256": "3115bf8a8c5a833d23033a7a8ce91f309c49284cffc51aecd6c1c500ea12d7ad",
+    "oracle_fault_encryption_multi_error_decision_sha256": "4875ae5dff82f3a491aab8c4e143734d0a8c5b3ec73024df5c46d73a1bc76a59",
+    "protocol_decode_failure_outcome_decision_sha256": "a993237902244d099e3ff9e4134aa9d688fe4c0ef30249a15b980de22be6d732"
   }
 }

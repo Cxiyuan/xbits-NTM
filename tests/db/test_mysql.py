@@ -87,15 +87,18 @@ class MySQLMappingTests(unittest.TestCase):
             },
             visibility="encrypted",
         )
+        self.assertEqual("8.0.36", encrypted.fields["mysql.server_version"]["value"])
         self.assertTrue(encrypted.fields["mysql.ssl_requested"]["value"])
         self.assertEqual("0x800", encrypted.fields["mysql.capability_flags"]["value"])
+        self.assertEqual(
+            "encrypted",
+            encrypted.fields["mysql.connection_outcome"]["value"],
+        )
         for name in (
-            "mysql.server_version",
             "mysql.auth_plugin",
             "mysql.username",
             "mysql.sql_template",
             "mysql.command",
-            "mysql.connection_outcome",
         ):
             self.assertEqual("not_observed", encrypted.fields[name]["state"], name)
             self.assertEqual("R_ENCRYPTED_CONTENT", encrypted.fields[name]["reason_code"], name)

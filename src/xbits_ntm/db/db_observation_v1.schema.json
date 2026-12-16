@@ -19824,12 +19824,157 @@
       "behavior": "auth ERROR attaches to session with error_phase=auth; no-result SQLBatch/RPC ERROR attaches to statement with error_phase=statement; resultset ERROR attaches to result_set child keyed by (session_key, statement_index, resultset_index) with error_phase=statement; protocol-level error uses error_phase=protocol or fail-closed R_FIELD_DECODE_UNSUPPORTED; severity/state/line follow the same token-owner rule and v0.3.4 scope=result means response/result-phase ownership; multi-error comparison is per-field independent and MsgText hashes raw UTF-16LE; Class>25 is R_MALFORMED_RECORD; unsupported error_line profile is R_FIELD_DECODE_UNSUPPORTED; packet type 0x0F is ambiguous rpc_batch/federated_auth and fails closed as not_observed+R_FIELD_DECODE_UNSUPPORTED without parsing as RPC Batch"
     },
     {
+      "id": "oracle-fault-encryption-multi-error",
+      "protocol": "oracle",
+      "decision_record_sha256": "4875ae5dff82f3a491aab8c4e143734d0a8c5b3ec73024df5c46d73a1bc76a59",
+      "fields": [
+        "oracle.connection_outcome",
+        "oracle.native_encryption",
+        "oracle.tls_negotiated",
+        "oracle.error_code",
+        "oracle.error_phase",
+        "oracle.error_message_sha256",
+        "oracle.auth_mechanism",
+        "oracle.service_name",
+        "oracle.sid",
+        "oracle.username",
+        "oracle.client_program",
+        "oracle.client_machine",
+        "oracle.terminal",
+        "oracle.statement_kind",
+        "oracle.sql_class",
+        "oracle.command_code"
+      ],
+      "fault_encryption_precedence": {
+        "fault_reason_codes": [
+          "R_OBJECT_TRUNCATED",
+          "R_CAPTURE_LOSS",
+          "R_REASSEMBLY_INCOMPLETE",
+          "R_MALFORMED_RECORD"
+        ],
+        "connection_outcome_on_fault": {
+          "state": "present",
+          "value": "incomplete"
+        },
+        "fault_wins_over_encrypted_outcome": true,
+        "encrypted_outcome_requires_complete_session": true,
+        "preserve_encryption_state_fields": [
+          "oracle.native_encryption",
+          "oracle.tls_negotiated",
+          "postgresql.ssl_negotiated",
+          "mysql.ssl_negotiated",
+          "mssql.tls_negotiated",
+          "mssql.session_encryption",
+          "redis.tls_detected"
+        ],
+        "inner_hidden_reason_precedence": [
+          "R_ENCRYPTED_CONTENT",
+          "R_OBJECT_TRUNCATED",
+          "R_CAPTURE_LOSS",
+          "R_REASSEMBLY_INCOMPLETE",
+          "R_MALFORMED_RECORD"
+        ],
+        "incomplete_encryption_evidence_rule": "ClientHello-only or unestablished encryption must not emit R_ENCRYPTED_CONTENT; affected fields use the incomplete/fault reason and connection_outcome is incomplete",
+        "false_encryption_value_rule": "tls_negotiated=false or native_encryption=false is present only for a complete clear observation that proves absence; a fault session takes the fault reason",
+        "reason_coexistence_rule": "one ranked reason set drives field and record reasons; smallest rank number wins for a field and health.reason_codes is the deduplicated ranked union of actually emitted reasons"
+      },
+      "multi_error_fields": {
+        "owning_events": [
+          "session auth",
+          "no-result statement",
+          "result-set child"
+        ],
+        "per_field_independent": true,
+        "identical_values": "idempotent present",
+        "differing_values": "only that field is not_observed+R_FIELD_DECODE_UNSUPPORTED; never first-wins, last-wins, overwrite, pick, or concatenate",
+        "oracle_fields": [
+          "oracle.error_code",
+          "oracle.error_phase",
+          "oracle.error_message_sha256"
+        ],
+        "message_independence": "different code with identical raw message bytes keeps error_message_sha256 present; compare code, phase, and message independently",
+        "session_auth_last_wins_forbidden": true,
+        "ora_01403_rule": "suppress only in a real fetch-end context; never apply a blanket suppression to non-fetch 0x10/0x06 responses",
+        "token_owner_binding": "3115bf8a8c5a833d23033a7a8ce91f309c49284cffc51aecd6c1c500ea12d7ad"
+      },
+      "oracle_auth_mechanism": {
+        "enum": [
+          "password",
+          "o5logon",
+          "os_auth",
+          "kerberos",
+          "ssl_cert",
+          "external",
+          "other"
+        ],
+        "status": "closed_candidate_pending_real_oracle_corpus_confirmation",
+        "unknown_rule": "unknown or unlisted mechanism -> not_observed+R_FIELD_ENUM_UNKNOWN; never fabricate other"
+      },
+      "nne_descriptor_only": {
+        "fields": [
+          "oracle.service_name",
+          "oracle.sid",
+          "oracle.username",
+          "oracle.client_program",
+          "oracle.client_machine",
+          "oracle.terminal"
+        ],
+        "allowed_source": "plaintext TNS CONNECT descriptor actually observed in this session",
+        "missing_value_rule": "missing descriptor fields remain absent or not_observed per four-state rules; never fabricate or backfill from later TTC auth globals",
+        "command_code_excluded": true
+      },
+      "parser_gap_fields": {
+        "fields": [
+          "oracle.statement_kind",
+          "oracle.sql_class"
+        ],
+        "state": "not_observed",
+        "reason": "R_FIELD_DECODE_UNSUPPORTED",
+        "rule": "remain not_observed+R_FIELD_DECODE_UNSUPPORTED until a real SQL/PLSQL parser is implemented; keyword heuristics are forbidden",
+        "gap_tracking": [
+          "Gate2",
+          "Gate3"
+        ]
+      },
+      "behavior": "fault always wins connection_outcome=present incomplete; established encryption state fields remain observed while inner hidden fields prefer R_ENCRYPTED_CONTENT; incomplete encryption evidence such as ClientHello-only must use the fault reason; Oracle error_code/error_phase/error_message_sha256 compare independently per owning event with no first/last wins; error_phase compares identically for MSSQL; ORA-01403 is suppressed only at real fetch end; auth_mechanism uses the closed candidate enum; NNE whitelist fields come only from the observed CONNECT descriptor and command_code is excluded; statement_kind/sql_class stay not_observed+R_FIELD_DECODE_UNSUPPORTED until a real SQL/PLSQL parser exists"
+    },
+    {
       "id": "oracle-error-code-multi-error",
       "protocol": "oracle",
       "fields": [
         "oracle.error_code"
       ],
       "behavior": "same statement with multiple Oracle error codes: identical ORA-xxxxx values are idempotent present; any two observed codes that differ (including the same message text with different codes) emit not_observed+R_FIELD_DECODE_UNSUPPORTED; never choose the first, overwrite, or concatenate"
+    },
+    {
+      "id": "protocol-decode-failure-outcome",
+      "protocols": [
+        "postgresql",
+        "redis",
+        "mysql",
+        "mssql",
+        "oracle"
+      ],
+      "decision_record_sha256": "a993237902244d099e3ff9e4134aa9d688fe4c0ef30249a15b980de22be6d732",
+      "fields": [
+        "*.connection_outcome",
+        "*.error_phase",
+        "mssql.tds_packet_type"
+      ],
+      "rule": "protocol-level decode failure or ambiguous packet is a fault: connection_outcome=present incomplete (never ok), error_phase=protocol where error fields apply, record/health reasons include R_FIELD_DECODE_UNSUPPORTED or the ranked fault reason, and earlier complete fields are preserved; a decodable protocol ERROR response is error, auth failure is auth_failed, and ok is allowed only after complete decoding with no unresolved protocol fault",
+      "outcome_rules": {
+        "protocol_fault": "connection_outcome=present incomplete, never ok",
+        "decodable_protocol_error": "connection_outcome=present error when a decodable driver/server ERROR response is present",
+        "auth_failure": "connection_outcome=present auth_failed when authentication failed",
+        "ok": "connection_outcome=present ok only when decoding is complete and no unresolved protocol fault remains"
+      },
+      "fault_effects": {
+        "error_phase": "protocol where error fields apply",
+        "record_and_health_reasons": "include R_FIELD_DECODE_UNSUPPORTED or the applicable ranked fault reason",
+        "earlier_complete_fields": "preserved",
+        "uncertainty_default": "never ok"
+      },
+      "behavior": "protocol-level decode failure or ambiguous packet is a fault: connection_outcome=present incomplete (never ok); error_phase=protocol where error fields apply; record/health reasons include R_FIELD_DECODE_UNSUPPORTED or the applicable ranked fault reason; earlier complete fields are preserved; a decodable protocol ERROR response is present error unless authentication failed (auth_failed); ok requires complete decoding with no unresolved protocol fault"
     },
     {
       "id": "health-reason-union",
