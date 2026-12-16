@@ -431,4 +431,3 @@ test('non-ERR_ABORTED, non-AUTH_401, unassociated, or non-redirect aborts remain
   assert.equal(sessionPostNotProtected.expectedNavigationAborts.length, 0);
   assert.equal(sessionPostNotProtected.unexpectedNetworkFailures.length, 1);
 });
-
