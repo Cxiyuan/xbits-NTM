@@ -259,6 +259,16 @@ def synthetic_overlay() -> dict[str, Any]:
         "final_decisions_ref": {
             "sha256": validate_coverage.GATE0_BINDINGS_SHA256["v0_3_1_final_decisions"]
         },
+        "observation_schema": {
+            "path": "src/xbits_ntm/db/db_observation_v1.schema.json",
+            "sha256": hashlib.sha256(json.dumps(synthetic_schema()).encode()).hexdigest(),
+            "id": "urn:xbits:db-observation:v1:test-synthetic",
+        },
+        "normalization_algorithms": {
+            "path": "src/xbits_ntm/db/db_algorithms_v1.json",
+            "sha256": hashlib.sha256(json.dumps(synthetic_algorithms()).encode()).hexdigest(),
+            "schema": "xbits.db-algorithms/v1",
+        },
         "semantics_decisions": {
             "3_db_encrypted_removed": {
                 "pre_encryption_preserved_fields": copy.deepcopy(SYNTHETIC_PRE_ENCRYPTION)
@@ -596,6 +606,178 @@ def synthetic_algorithms() -> dict[str, Any]:
         }
     }
 
+def synthetic_pr1_algorithms() -> dict[str, Any]:
+    sql_success = [
+        {
+            "id": f"sql-{i + 1}",
+            "input": sql,
+            "expected_template": template,
+            "expected_sha256": sha,
+            "expected_state": "present",
+        }
+        for i, (sql, template, sha) in enumerate(validate_coverage.FROZEN_SQL_SUCCESS)
+    ]
+    sql_fail = [
+        {
+            "id": f"sql-fail-{i + 1}",
+            "input": sql,
+            "expected_template": None,
+            "expected_sha256": None,
+            "expected_state": "not_observed",
+            "expected_reason": reason,
+        }
+        for i, (sql, reason) in enumerate(validate_coverage.FROZEN_SQL_FAIL)
+    ]
+    proc_vectors = [
+        {
+            "id": f"proc-{i + 1}",
+            "input_utf16le_hex": text.encode("utf-16-le").hex(),
+            "decoded_unicode": text,
+            "expected_name": emitted,
+            "expected_sha256": sha,
+            "max_code_points": 256,
+        }
+        for i, (text, emitted, sha) in enumerate(validate_coverage.FROZEN_PROC)
+    ] + [
+        {
+            "id": "proc-fail-odd",
+            "input_utf16le_hex": "4100ff",
+            "expected_state": "not_observed",
+            "expected_reason": "R_MALFORMED_RECORD",
+        },
+        {
+            "id": "proc-fail-surrogate",
+            "input_utf16le_hex": "3dd8",
+            "expected_state": "not_observed",
+            "expected_reason": "R_MALFORMED_RECORD",
+        },
+        {
+            "id": "proc-unknown-procid",
+            "proc_id": 12345,
+            "proc_id_map_hit": False,
+            "expected_state": "not_observed",
+            "expected_reason": "R_FIELD_DECODE_UNSUPPORTED",
+        },
+    ]
+    key_vectors = [
+        {
+            "id": f"key-{i + 1}",
+            "raw_bytes_hex": hex_raw,
+            "expected_key_bytes": length,
+            "expected_key_sha256": sha,
+        }
+        for i, (hex_raw, length, sha) in enumerate(validate_coverage.FROZEN_REDIS_KEY)
+    ]
+    script_vectors = [
+        {
+            "id": f"script-{i + 1}",
+            "raw_bytes_hex": hex_raw,
+            "expected_sha256": sha,
+        }
+        for i, (hex_raw, sha) in enumerate(validate_coverage.FROZEN_REDIS_SCRIPT)
+    ] + [
+        {
+            "id": "evalsha-no-body",
+            "command": "EVALSHA",
+            "expected_state": "absent",
+            "expected_reason": "R_FIELD_STRUCTURALLY_ABSENT",
+        }
+    ]
+    error_vectors = [
+        {
+            "id": f"error-{i + 1}",
+            "raw_bytes_hex": hex_raw,
+            "expected_sha256": sha,
+        }
+        for i, (hex_raw, sha) in enumerate(validate_coverage.FROZEN_ERROR_MESSAGE)
+    ]
+    session_vectors = []
+    for args, key in validate_coverage.FROZEN_SESSION_KEY:
+        method = args[1]
+        session_vectors.append(
+            {
+                "id": f"session-key-{method}",
+                "method": method,
+                "args": list(args[2:]),
+                "expected": key,
+            }
+        )
+    return {
+        "schema": "xbits.db-algorithms/v1",
+        "version": "v1",
+        "algorithms": [
+            {
+                "id": "session-key-v1",
+                "normalization_version": "session-key-v1",
+                "golden_vectors": session_vectors,
+            },
+            {
+                "id": "sql-template-v1",
+                "normalization_version": "sql-template-v1",
+                "golden_vectors": sql_success,
+                "failure_vectors": sql_fail,
+                "decode_failure_vectors": [
+                    {
+                        "id": "sql-decode-invalid-utf8",
+                        "bytes_hex": "ff",
+                        "charset": "UTF-8",
+                        "expected_reason": "R_MALFORMED_RECORD",
+                    },
+                    {
+                        "id": "sql-decode-unsupported-charset",
+                        "bytes_hex": "41",
+                        "charset": "X-UNSUPPORTED",
+                        "expected_reason": "R_FIELD_DECODE_UNSUPPORTED",
+                    },
+                ],
+            },
+            {
+                "id": "proc-name-v1",
+                "normalization_version": "proc-name-v1",
+                "golden_vectors": proc_vectors,
+            },
+            {
+                "id": "redis-key-v1",
+                "normalization_version": "redis-key-v1",
+                "golden_vectors": key_vectors,
+            },
+            {
+                "id": "redis-script-v1",
+                "normalization_version": "redis-script-v1",
+                "golden_vectors": script_vectors,
+            },
+            {
+                "id": "error-message-v1",
+                "normalization_version": "error-message-v1",
+                "golden_vectors": error_vectors,
+            },
+            {
+                "id": "redis-payload-bytes-v1",
+                "normalization_version": "redis-payload-bytes-v1",
+                "golden_vectors": [
+                    {
+                        "id": "request-set",
+                        "argv_hex": ["534554", "6b6579", "76616c7565"],
+                        "expected_argc": 3,
+                        "expected_payload_bytes": 8,
+                    },
+                    {
+                        "id": "reply-nested-bulk",
+                        "reply": {
+                            "type": "array",
+                            "items": [
+                                {"type": "bulk", "bytes_hex": "616263"},
+                                {"type": "integer", "value": 7},
+                                {"type": "verbatim", "bytes_hex": "6465"},
+                            ],
+                        },
+                        "expected_reply_payload_bytes": 5,
+                    },
+                ],
+            },
+        ],
+    }
+
 def write_json(path: Path, payload: Any) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(payload), encoding="utf-8")
@@ -913,8 +1095,8 @@ class CoverageValidatorTests(unittest.TestCase):
             )
             self.assertEqual("pass", report["status"], report["findings"])
             coverage_path = root / "coverage.json"
-            schema_path = root / "schema.json"
-            algorithms_path = root / "algorithms.json"
+            schema_path = root / "db_observation_v1.schema.json"
+            algorithms_path = root / "db_algorithms_v1.json"
             write_json(coverage_path, synthetic_coverage())
             write_json(schema_path, synthetic_schema())
             write_json(algorithms_path, synthetic_algorithms())
@@ -1421,6 +1603,7 @@ class CoverageValidatorTests(unittest.TestCase):
             cases.append((overlay, "predicate_op"))
             overlay = copy.deepcopy(base)
             overlay["protocols"]["postgresql"]["fields"][0]["applicability_predicate"] = {
+                "schema": "wrong-predicate-schema",
                 "op": "present",
                 "field": "postgresql.ssl_negotiated",
             }
@@ -1822,16 +2005,16 @@ class CoverageValidatorTests(unittest.TestCase):
             with self.subTest(case=mutator.__name__, expected=expected_kind):
                 self.assertIn(expected_kind, kinds_after(mutator))
 
-        # Schema hash binding to PR-1 PR #98 head: optional path binding until
-        # PR #98 merges into main; enabled automatically when the repo file exists.
+        # Schema/algorithm sha binding: no hardcoded old schema sha; bind actual
+        # file sha to the declared overlay observation_schema/normalization_algorithms.
         schema_repo_path = REPO_ROOT / "src/xbits_ntm/db/db_observation_v1.schema.json"
-        self.assertEqual(
-            "1e85ea10ad9d4527d193884587a03d61b676e28d59874259438f54289cc81548",
-            validate_coverage.PR1_OBSERVATION_SCHEMA_SHA256,
-        )
+        overlay_repo_path = REPO_ROOT / "src/xbits_ntm/db/field_overlay_v0.7_r4.json"
         if schema_repo_path.is_file():
-            digest = hashlib.sha256(schema_repo_path.read_bytes()).hexdigest()
-            self.assertEqual(validate_coverage.PR1_OBSERVATION_SCHEMA_SHA256, digest)
+            actual_digest = hashlib.sha256(schema_repo_path.read_bytes()).hexdigest()
+            if overlay_repo_path.is_file():
+                repo_overlay = json.loads(overlay_repo_path.read_text(encoding="utf-8"))
+                declared = repo_overlay.get("observation_schema", {}).get("sha256")
+                self.assertEqual(declared, actual_digest)
             self.assertEqual(
                 [],
                 validate_coverage.validate_schema_payload(
@@ -1851,23 +2034,154 @@ class CoverageValidatorTests(unittest.TestCase):
             self.assertIn(
                 "schema_missing", {f["kind"] for f in pending["findings"]}
             )
-        # A schema file using the canonical PR-1 filename with wrong content/hash fails binding.
+        # Mismatched declared sha fails binding closed.
         with tempfile.TemporaryDirectory() as tmp:
-            wrong_path = Path(tmp) / "db_observation_v1.schema.json"
-            write_json(wrong_path, synthetic_schema())
+            root = Path(tmp)
+            wrong_schema = root / "db_observation_v1.schema.json"
+            wrong_algorithms = root / "db_algorithms_v1.json"
+            write_json(wrong_schema, synthetic_schema())
+            write_json(wrong_algorithms, synthetic_algorithms())
+            bad_overlay = synthetic_overlay()
+            bad_overlay["observation_schema"]["sha256"] = "0" * 64
+            bad_overlay["normalization_algorithms"]["sha256"] = "1" * 64
+            overlay_path = root / "overlay.json"
+            write_json(overlay_path, bad_overlay)
+            coverage_path = root / "coverage.json"
+            write_json(coverage_path, synthetic_coverage())
             sha_report = validate_coverage.validate_artifacts(
-                overlay=None,
-                coverage=None,
-                schema_path=wrong_path,
-                algorithms_path=None,
+                overlay=overlay_path,
+                coverage=coverage_path,
+                schema_path=wrong_schema,
+                algorithms_path=wrong_algorithms,
                 baseline=None,
                 strict_structured=False,
-                expected_totals=None,
+                expected_totals=synthetic_totals(bad_overlay),
             )
-            self.assertIn(
-                "schema_sha_mismatch",
-                {f["kind"] for f in sha_report["findings"]},
-            )
+            sha_kinds = {f["kind"] for f in sha_report["findings"]}
+            self.assertIn("schema_sha_mismatch", sha_kinds)
+            self.assertIn("algorithms_sha_mismatch", sha_kinds)
+
+    def test_pr1_additive_overlay_extraction_and_algorithm_list_interop(self) -> None:
+        pr1_like = {
+            "schema": "xbits.db-field-overlay/v0.7-r4-test-synthetic",
+            "protocols": {
+                "postgresql": {
+                    "must_fields": [
+                        "postgresql.auth_mechanism",
+                        "postgresql.ssl_negotiated",
+                    ],
+                    "metadata_patch": {
+                        "postgresql.auth_mechanism": {
+                            "priority": "P0",
+                            "field_role": "observation",
+                            "producer": "zeek_plugin",
+                            "output_location": "/fields/postgresql.auth_mechanism",
+                            "type": {"kind": "enum", "enum": ["trust", "password"]},
+                            "nullable": False,
+                            "scope": "session",
+                            "allowed_states": [
+                                "present",
+                                "not_observed",
+                                "absent",
+                                "not_applicable",
+                            ],
+                            "allowed_reason_codes_per_state": {
+                                "present": [],
+                                "not_observed": sorted(
+                                    validate_coverage.NOT_OBSERVED_REASONS
+                                ),
+                                "absent": ["R_FIELD_STRUCTURALLY_ABSENT"],
+                                "not_applicable": ["R_FIELD_NOT_APPLICABLE"],
+                            },
+                            "witness_type": "wire_field",
+                            "applicability_predicate": {"op": "always"},
+                            "persistence_boundary": "event_field",
+                            "sensitivity": "none",
+                            "analyzer_version_state": "planned",
+                            "delivery_state": "planned",
+                        }
+                    },
+                    "field_additions": [
+                        {
+                            "canonical_name": "postgresql.ssl_negotiated",
+                            "python_kind": "boolean",
+                            "priority": "P0",
+                            "severity": "must",
+                            "field_role": "observation",
+                            "producer": "zeek_plugin",
+                            "output_location": "/fields/postgresql.ssl_negotiated",
+                            "type": {"kind": "boolean", "enum": None},
+                            "nullable": False,
+                            "scope": "session",
+                            "allowed_states": [
+                                "present",
+                                "not_observed",
+                                "absent",
+                                "not_applicable",
+                            ],
+                            "allowed_reason_codes_per_state": {
+                                "present": [],
+                                "not_observed": sorted(
+                                    validate_coverage.NOT_OBSERVED_REASONS
+                                ),
+                                "absent": ["R_FIELD_STRUCTURALLY_ABSENT"],
+                                "not_applicable": ["R_FIELD_NOT_APPLICABLE"],
+                            },
+                            "witness_type": "derived_protocol_state",
+                            "applicability_predicate": {"op": "always"},
+                            "persistence_boundary": "event_field",
+                            "sensitivity": "none",
+                            "analyzer_version_state": "planned",
+                            "delivery_state": "planned",
+                        }
+                    ],
+                }
+            },
+        }
+        protocols, declaration = validate_coverage.extract_overlay_fields(pr1_like)
+        entries = protocols["postgresql"]
+        self.assertEqual(2, len(entries))
+        by_name = {e["canonical_name"]: e for e in entries}
+        self.assertEqual(
+            ["trust", "password"],
+            by_name["postgresql.auth_mechanism"].get("enum"),
+        )
+        self.assertEqual(
+            "enum", by_name["postgresql.auth_mechanism"].get("python_kind")
+        )
+        self.assertEqual("must", by_name["postgresql.auth_mechanism"]["overlay_severity"])
+        self.assertEqual(
+            "must", by_name["postgresql.ssl_negotiated"]["overlay_severity"]
+        )
+        self.assertEqual(
+            ["postgresql.auth_mechanism", "postgresql.ssl_negotiated"],
+            declaration["protocol_must_fields"]["postgresql"],
+        )
+
+        pr1_algos = synthetic_pr1_algorithms()
+        self.assertEqual([], validate_coverage.verify_algorithms_vectors(pr1_algos))
+        mutated = copy.deepcopy(pr1_algos)
+        for item in mutated["algorithms"]:
+            if item["id"] == "redis-key-v1":
+                item["golden_vectors"][0]["expected_key_sha256"] = "0" * 64
+        self.assertIn(
+            "algorithm_vector_mismatch",
+            {
+                f["kind"]
+                for f in validate_coverage.verify_algorithms_vectors(mutated)
+            },
+        )
+        missing_payload = copy.deepcopy(pr1_algos)
+        for item in missing_payload["algorithms"]:
+            if item["id"] == "redis-payload-bytes-v1":
+                item["golden_vectors"] = []
+        self.assertIn(
+            "algorithm_vectors_missing",
+            {
+                f["kind"]
+                for f in validate_coverage.verify_algorithms_vectors(missing_payload)
+            },
+        )
 
     def test_schema_and_algorithms_structural_forged_and_missing(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

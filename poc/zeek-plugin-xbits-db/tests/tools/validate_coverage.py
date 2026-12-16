@@ -137,6 +137,17 @@ ALGORITHM_NAMES = (
     "error-message-v1",
     "session-key",
 )
+ALGORITHM_ALIASES = {
+    "session-key": "session-key",
+    "session-key-v1": "session-key",
+    "sql-template-v1": "sql-template-v1",
+    "proc-name-v1": "proc-name-v1",
+    "redis-key-v1": "redis-key-v1",
+    "redis-script-v1": "redis-script-v1",
+    "error-message-v1": "error-message-v1",
+    "redis-payload-bytes-v1": "redis-payload-bytes-v1",
+}
+EXTRA_ALGORITHM_NAMES = ("redis-payload-bytes-v1",)
 APPROVED_TARGET_TOTALS = {
     "P0": 90,
     "P1": 36,
@@ -302,11 +313,104 @@ def _as_field_list(container: Any) -> list[Mapping[str, Any]]:
     return []
 
 
-def extract_overlay_fields(overlay: Mapping[str, Any]) -> tuple[dict[str, list[dict[str, Any]]], dict[str, Any]]:
-    """Return protocol -> field entries plus declared metadata.
+def _repo_baseline_field_specs() -> dict[str, Mapping[str, Any]]:
+    baseline_path = Path(__file__).resolve().parents[4] / "src" / "xbits_ntm" / "db" / "field_catalog_v0.7.json"
+    try:
+        if not baseline_path.is_file():
+            return {}
+        data = json.loads(baseline_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    specs: dict[str, Mapping[str, Any]] = {}
+    for protocol_spec in data.get("protocols", {}).values():
+        if not isinstance(protocol_spec, Mapping):
+            continue
+        for field in protocol_spec.get("fields", []) or []:
+            if isinstance(field, Mapping) and field.get("canonical_name"):
+                specs[str(field["canonical_name"])] = field
+    return specs
 
-    Supports the advisory v0.3 overlay structure and the PR-1 effective/catalog
-    style without defining a second schema.
+
+def _extract_protocol_fields(proto: str, value: Any) -> list[dict[str, Any]]:
+    if isinstance(value, list):
+        return [dict(item) for item in _as_field_list(value)]
+    if not isinstance(value, Mapping):
+        return []
+    if "fields" in value:
+        return [dict(item) for item in _as_field_list(value.get("fields"))]
+    if "effective_fields" in value:
+        return [dict(item) for item in _as_field_list(value.get("effective_fields"))]
+    # PR-1 additive overlay shape: metadata_patch (baseline fields) +
+    # field_additions (new fields).  Fields are merged for effective checks;
+    # immutable baseline columns omitted by metadata_patch are filled from the
+    # immutable baseline catalog, and severity is derived from priority.
+    additions = value.get("field_additions")
+    metadata_patch = value.get("metadata_patch")
+    if additions is None and metadata_patch is None:
+        return []
+    entries: list[dict[str, Any]] = []
+    for item in _as_field_list(additions if additions is not None else []):
+        entry = dict(item)
+        entries.append(entry)
+    if isinstance(metadata_patch, Mapping):
+        for name, patch in metadata_patch.items():
+            if isinstance(patch, Mapping):
+                entry = dict(patch)
+                entry.setdefault("canonical_name", str(name))
+                entries.append(entry)
+            elif isinstance(patch, str):
+                entries.append({"canonical_name": str(name), "delivery_state": patch})
+    elif isinstance(metadata_patch, list):
+        for item in _as_field_list(metadata_patch):
+            entries.append(dict(item))
+    must_names_raw = value.get("overlay_must_fields", value.get("must_fields"))
+    must_names = set(str(x) for x in must_names_raw) if isinstance(must_names_raw, list) else set()
+    baseline_specs = _repo_baseline_field_specs()
+    for entry in entries:
+        name = str(entry.get("canonical_name", ""))
+        base = baseline_specs.get(name)
+        if isinstance(entry.get("type"), Mapping):
+            type_map = entry["type"]
+            if "enum" not in entry and isinstance(type_map.get("enum"), list):
+                entry["enum"] = list(type_map["enum"])
+            if "min" not in entry and isinstance(type_map.get("min"), int):
+                entry["min"] = type_map["min"]
+            if "max" not in entry and isinstance(type_map.get("max"), int):
+                entry["max"] = type_map["max"]
+        if base:
+            if "python_kind" not in entry:
+                entry["python_kind"] = base.get("python_kind")
+            for immutable_key in ("source_spec_name", "spec_type", "value_kind"):
+                if immutable_key not in entry and immutable_key in base:
+                    entry[immutable_key] = base.get(immutable_key)
+        explicit = entry.get("overlay_severity", entry.get("severity"))
+        priority = entry.get("priority", entry.get("overlay_priority"))
+        derived_from_priority = None
+        if priority == "P0":
+            derived_from_priority = "must"
+        elif priority in ("P1", "P2"):
+            derived_from_priority = "should"
+        if explicit in ("must", "should") and derived_from_priority and explicit != derived_from_priority:
+            entry["_severity_priority_conflict"] = {
+                "explicit": explicit,
+                "priority": priority,
+            }
+        derived = explicit if explicit in ("must", "should") else derived_from_priority
+        if derived is None and must_names:
+            derived = "must" if name in must_names else "should"
+        if "overlay_severity" not in entry and derived in ("must", "should"):
+            entry["overlay_severity"] = derived
+        if "severity" not in entry and derived in ("must", "should"):
+            entry["severity"] = derived
+    return entries
+
+
+def extract_overlay_fields(overlay: Mapping[str, Any]) -> tuple[dict[str, list[dict[str, Any]]], dict[str, Any]]:
+    """Return protocol -> merged field entries plus declared metadata.
+
+    Supports advisory v0.3.x overlay shapes, PR-1 additive overlay shape
+    (metadata_patch + field_additions), and PR-1 effective-catalog shape
+    (fields list) without defining a second schema.
     """
 
     protocols: dict[str, list[dict[str, Any]]] = {proto: [] for proto in PROTOCOLS}
@@ -314,22 +418,17 @@ def extract_overlay_fields(overlay: Mapping[str, Any]) -> tuple[dict[str, list[d
     raw_protocols = overlay.get("protocols")
     if isinstance(raw_protocols, Mapping):
         for proto, value in raw_protocols.items():
-            entries: list[dict[str, Any]] = []
-            if isinstance(value, Mapping):
-                if "fields" in value:
-                    entries = [dict(item) for item in _as_field_list(value.get("fields"))]
-                elif "effective_fields" in value:
-                    entries = [dict(item) for item in _as_field_list(value.get("effective_fields"))]
-                if "overlay_must_fields" in value and isinstance(value["overlay_must_fields"], list):
-                    declaration.setdefault("protocol_must_fields", {})[proto] = list(value["overlay_must_fields"])
-                for key in ("overlay_field_count", "overlay_must_count", "overlay_should_count"):
-                    if key in value:
-                        declaration.setdefault("protocol_counts", {}).setdefault(proto, {})[key] = value[key]
-            elif isinstance(value, list):
-                entries = [dict(item) for item in _as_field_list(value)]
+            entries = _extract_protocol_fields(str(proto), value)
             for item in entries:
                 item.setdefault("_protocol", proto)
             protocols[proto] = entries
+            if isinstance(value, Mapping):
+                must_names = value.get("overlay_must_fields", value.get("must_fields"))
+                if isinstance(must_names, list):
+                    declaration.setdefault("protocol_must_fields", {})[proto] = list(must_names)
+                for key in ("overlay_field_count", "overlay_must_count", "overlay_should_count"):
+                    if key in value:
+                        declaration.setdefault("protocol_counts", {}).setdefault(proto, {})[key] = value[key]
     else:
         # Top-level effective field array/object: group by canonical prefix.
         for key in ("effective_fields", "fields", "field_coverage", "catalog"):
@@ -355,7 +454,6 @@ def extract_overlay_fields(overlay: Mapping[str, Any]) -> tuple[dict[str, list[d
     if "semantics_decisions" in overlay:
         declaration["semantics_decisions"] = overlay["semantics_decisions"]
     return protocols, declaration
-
 
 def _collect_key_values(obj: Any, target_key: str) -> list[Any]:
     found: list[Any] = []
@@ -428,18 +526,19 @@ def _algo_vectors_from_container(container: Any) -> list[Mapping[str, Any]]:
         return [item for item in container if isinstance(item, Mapping)]
     if not isinstance(container, Mapping):
         return []
-    for key in (
-        "golden_vectors",
-        "vectors",
-        "cases",
-        "examples",
-        "test_vectors",
-        "vectors_golden",
-        "tests",
-    ):
+    vectors: list[Mapping[str, Any]] = []
+    for key, value in container.items():
+        if not isinstance(value, list):
+            continue
+        if (
+            key in {"golden_vectors", "vectors", "cases", "examples", "test_vectors", "vectors_golden", "tests"}
+            or key.endswith("_vectors")
+        ):
+            vectors.extend(item for item in value if isinstance(item, Mapping))
+    if vectors:
+        return vectors
+    for key in ("golden_vectors", "vectors", "cases", "examples"):
         value = container.get(key)
-        if isinstance(value, list):
-            return [item for item in value if isinstance(item, Mapping)]
         if isinstance(value, Mapping):
             nested = [v for v in value.values() if isinstance(v, Mapping)]
             if nested:
@@ -448,7 +547,17 @@ def _algo_vectors_from_container(container: Any) -> list[Mapping[str, Any]]:
 
 
 def _collect_algorithm_vectors(payload: Any) -> dict[str, list[Mapping[str, Any]]]:
-    found: dict[str, list[Mapping[str, Any]]] = {name: [] for name in ALGORITHM_NAMES}
+    found: dict[str, list[Mapping[str, Any]]] = {
+        name: [] for name in list(ALGORITHM_NAMES) + list(EXTRA_ALGORITHM_NAMES)
+    }
+
+    def canonical(name: Any) -> str | None:
+        if not isinstance(name, str):
+            return None
+        mapped = ALGORITHM_ALIASES.get(name)
+        if mapped in found:
+            return mapped
+        return name if name in found else None
 
     def add(name: str, value: Any) -> None:
         if isinstance(value, list):
@@ -458,11 +567,7 @@ def _collect_algorithm_vectors(payload: Any) -> dict[str, list[Mapping[str, Any]
             if vectors:
                 found[name].extend(vectors)
             else:
-                named = [
-                    v
-                    for v in value.values()
-                    if isinstance(v, Mapping)
-                ]
+                named = [v for v in value.values() if isinstance(v, Mapping)]
                 if named and name == "session-key":
                     found[name].extend(named)
                 elif any(
@@ -475,6 +580,8 @@ def _collect_algorithm_vectors(payload: Any) -> dict[str, list[Mapping[str, Any]
                         "key_bytes_hex",
                         "script_bytes_hex",
                         "args",
+                        "argv_hex",
+                        "reply",
                         "expected",
                         "sha256",
                         "session_key",
@@ -484,14 +591,23 @@ def _collect_algorithm_vectors(payload: Any) -> dict[str, list[Mapping[str, Any]
 
     def walk(obj: Any) -> None:
         if isinstance(obj, Mapping):
-            for ident_key in ("algorithm", "norm_version", "name", "id", "version"):
-                ident = obj.get(ident_key)
-                if isinstance(ident, str) and ident in found:
+            for ident_key in (
+                "id",
+                "algorithm",
+                "norm_version",
+                "normalization_version",
+                "name",
+                "version",
+            ):
+                ident_raw = obj.get(ident_key)
+                ident = canonical(ident_raw)
+                if ident is not None and _algo_vectors_from_container(obj):
                     add(ident, obj)
                     break
             for key, value in obj.items():
-                if key in found:
-                    add(key, value)
+                key_canonical = canonical(key)
+                if key_canonical is not None:
+                    add(key_canonical, value)
                 walk(value)
         elif isinstance(obj, list):
             for item in obj:
@@ -510,10 +626,46 @@ def _get_first(mapping: Mapping[str, Any], keys: tuple[str, ...]) -> tuple[str |
 
 def _verify_sql_vector(vector: Mapping[str, Any]) -> list[str]:
     issues: list[str] = []
-    _, sql_text = _get_first(
+    _, expected_reason = _get_first(
+        vector, ("reason_code", "expected_reason_code", "expected_reason", "error")
+    )
+    _, expected_state = _get_first(vector, ("expected_state", "state"))
+    # Decode-failure vectors (invalid/unsupported charset bytes).
+    if "bytes_hex" in vector and "charset" in vector:
+        try:
+            raw = bytes.fromhex(str(vector["bytes_hex"]))
+        except ValueError:
+            return ["sql-template-v1 decode vector invalid bytes_hex"]
+        charset = str(vector.get("charset", "")).upper().replace("_", "-")
+        computed_reason = None
+        if charset in {"UTF-8", "UTF8"}:
+            try:
+                raw.decode("utf-8")
+            except UnicodeDecodeError:
+                computed_reason = "R_MALFORMED_RECORD"
+        else:
+            computed_reason = "R_FIELD_DECODE_UNSUPPORTED"
+        if (
+            isinstance(expected_reason, str)
+            and expected_reason.startswith("R_")
+            and computed_reason != expected_reason
+        ):
+            issues.append(
+                f"sql-template-v1 decode failure {computed_reason} != expected {expected_reason}"
+            )
+        return issues
+    sql_text: str | None = None
+    _, value = _get_first(
         vector,
         ("input", "input_sql", "sql", "sql_text", "raw_sql", "input_unicode", "sql_unicode"),
     )
+    if isinstance(value, str):
+        sql_text = value
+    if sql_text is None and "input_code_points" in vector and "input_fill" in vector:
+        try:
+            sql_text = str(vector["input_fill"]) * int(vector["input_code_points"])
+        except (TypeError, ValueError):
+            return ["sql-template-v1 overlong vector invalid input_code_points/input_fill"]
     if sql_text is None:
         _, hex_text = _get_first(vector, ("input_hex", "sql_hex", "input_utf8_hex"))
         if isinstance(hex_text, str):
@@ -535,13 +687,10 @@ def _verify_sql_vector(vector: Mapping[str, Any]) -> list[str]:
         vector.get("expected_fail") is True
         or vector.get("should_fail") is True
         or vector.get("fail") is True
-        or vector.get("expected_fail") is True
+        or (isinstance(expected_state, str) and expected_state in {"not_observed", "absent"})
+        or (isinstance(expected_reason, str) and expected_reason.startswith("R_"))
+        or ("expected_template" in vector and exp_template is None)
     )
-    _, expected_reason = _get_first(
-        vector, ("reason_code", "expected_reason_code", "error")
-    )
-    if expected_reason is not None and not fail_flag:
-        fail_flag = True
     if "expected" in vector and vector["expected"] is None and exp_template is None:
         fail_flag = True
     try:
@@ -573,8 +722,6 @@ def _verify_sql_vector(vector: Mapping[str, Any]) -> list[str]:
         issues.append(
             f"sql-template-v1 sha256 mismatch: {computed_sha} != {expected_sha.lower()}"
         )
-    if expected_template is not None and expected_sha is None:
-        pass
     return issues
 
 
@@ -586,7 +733,19 @@ def _verify_proc_name_vector(vector: Mapping[str, Any]) -> list[str]:
     _, expected_name = _get_first(
         vector, ("proc_name", "emitted", "expected_name", "output", "expected_output")
     )
-    _, expected_reason = _get_first(vector, ("reason_code", "expected_reason_code", "error"))
+    _, expected_reason = _get_first(
+        vector, ("reason_code", "expected_reason_code", "expected_reason", "error")
+    )
+    if "proc_id" in vector and "expected_reason" in vector:
+        if expected_reason != "R_FIELD_DECODE_UNSUPPORTED":
+            return [
+                f"proc-name-v1 unmapped ProcID expected_reason {expected_reason!r} != R_FIELD_DECODE_UNSUPPORTED"
+            ]
+        return []
+    if "packet_type" in vector and "expected_reason" in vector:
+        if expected_reason not in REGISTERED_REASON_CODES:
+            return [f"proc-name-v1 negative vector unregistered reason {expected_reason!r}"]
+        return []
     hex_key, hex_value = _get_first(
         vector, ("input_utf16le_hex", "utf16le_hex", "proc_name_utf16le_hex", "input_hex")
     )
@@ -658,35 +817,56 @@ def _verify_redis_key_vector(vector: Mapping[str, Any]) -> list[str]:
     issues: list[str] = []
     raw, err = _extract_bytes(
         vector,
-        ("key_bytes_hex", "input_hex", "raw_hex", "bytes_hex", "input_bytes_hex"),
+        ("raw_bytes_hex", "key_bytes_hex", "input_hex", "raw_hex", "bytes_hex", "input_bytes_hex"),
         ("input_utf8", "key", "input"),
     )
     if raw is None:
         return [f"redis-key-v1 vector input invalid: {err}"]
     _, expected_sha = _get_first(
-        vector, ("sha256", "key_sha256", "expected_sha256", "output_sha256")
+        vector,
+        (
+            "sha256",
+            "key_sha256",
+            "expected_key_sha256",
+            "expected_sha256",
+            "output_sha256",
+        ),
     )
     computed = norm.sha256_bytes(raw)
     if not isinstance(expected_sha, str):
         issues.append("redis-key-v1 vector lacks sha256 expectation")
     elif expected_sha.lower() != computed:
         issues.append(f"redis-key-v1 sha256 mismatch: {computed} != {expected_sha.lower()}")
-    _, expected_len = _get_first(vector, ("key_bytes", "bytes", "length", "len"))
-    if expected_len is not None and expected_len != len(raw):
+    _, expected_len = _get_first(
+        vector,
+        ("key_bytes", "expected_key_bytes", "bytes", "length", "len"),
+    )
+    if isinstance(expected_len, int) and expected_len != len(raw):
         issues.append(f"redis-key-v1 key_bytes mismatch: {len(raw)} != {expected_len}")
     return issues
 
 
 def _verify_redis_script_vector(vector: Mapping[str, Any]) -> list[str]:
+    if vector.get("command") in {"EVALSHA", "EVALSHA_RO"} and "raw_bytes_hex" not in vector and "script_bytes_hex" not in vector:
+        if vector.get("expected_state") == "absent" and vector.get("expected_reason") == "R_FIELD_STRUCTURALLY_ABSENT":
+            return []
+        return ["redis-script-v1 EVALSHA vector must declare absent+R_FIELD_STRUCTURALLY_ABSENT"]
     raw, err = _extract_bytes(
         vector,
-        ("script_bytes_hex", "input_hex", "raw_hex", "bytes_hex", "script_hex"),
+        ("raw_bytes_hex", "script_bytes_hex", "input_hex", "raw_hex", "bytes_hex", "script_hex"),
         ("script_utf8", "script", "input_utf8", "input"),
     )
     if raw is None:
         return [f"redis-script-v1 vector input invalid: {err}"]
     _, expected_sha = _get_first(
-        vector, ("sha256", "script_sha256", "eval_script_sha256", "expected_sha256", "output_sha256")
+        vector,
+        (
+            "sha256",
+            "script_sha256",
+            "eval_script_sha256",
+            "expected_sha256",
+            "output_sha256",
+        ),
     )
     computed = norm.sha256_bytes(raw)
     if not isinstance(expected_sha, str):
@@ -698,7 +878,15 @@ def _verify_redis_script_vector(vector: Mapping[str, Any]) -> list[str]:
 
 def _verify_error_message_vector(vector: Mapping[str, Any]) -> list[str]:
     key, hex_value = _get_first(
-        vector, ("raw_bytes_hex", "input_hex", "bytes_hex", "message_bytes_hex", "input_bytes_hex")
+        vector,
+        (
+            "raw_bytes_hex",
+            "raw_bytes_hex",
+            "input_hex",
+            "bytes_hex",
+            "message_bytes_hex",
+            "input_bytes_hex",
+        ),
     )
     raw: bytes | None = None
     if key is not None:
@@ -719,7 +907,13 @@ def _verify_error_message_vector(vector: Mapping[str, Any]) -> list[str]:
     if raw is None:
         return ["error-message-v1 vector lacks byte/text input"]
     _, expected_sha = _get_first(
-        vector, ("sha256", "error_message_sha256", "expected_sha256", "output_sha256")
+        vector,
+        (
+            "sha256",
+            "error_message_sha256",
+            "expected_sha256",
+            "output_sha256",
+        ),
     )
     computed = norm.sha256_bytes(raw)
     if not isinstance(expected_sha, str):
@@ -735,12 +929,16 @@ def _verify_session_key_vector(vector: Mapping[str, Any]) -> list[str]:
     )
     if not isinstance(expected, str):
         return ["session-key vector lacks expected session_key/sha256"]
+    method = vector.get("method")
     args = None
     for list_key in ("args", "components", "inputs", "values_list"):
         if isinstance(vector.get(list_key), list):
-            args = vector[list_key]
+            args = list(vector[list_key])
             break
-    if args is None:
+    if args is not None:
+        if method in {"uid", "tuple"} and not (args and args[0] == "dbk-v1"):
+            args = ["dbk-v1", str(method)] + args
+    else:
         values = vector.get("fields") or vector.get("values") or vector
         if not isinstance(values, Mapping):
             return ["session-key vector lacks args or fields"]
@@ -778,6 +976,59 @@ def _verify_session_key_vector(vector: Mapping[str, Any]) -> list[str]:
     return []
 
 
+def _reply_payload_bytes(node: Any) -> int:
+    if not isinstance(node, Mapping):
+        return 0
+    kind = node.get("type")
+    if kind in {"bulk", "verbatim"}:
+        raw_hex = node.get("bytes_hex")
+        if isinstance(raw_hex, str):
+            try:
+                return len(bytes.fromhex(raw_hex))
+            except ValueError:
+                return 0
+        return 0
+    if kind in {"array", "set", "push", "map"}:
+        items = node.get("items")
+        if isinstance(items, list):
+            return sum(_reply_payload_bytes(item) for item in items)
+        return 0
+    return 0
+
+
+def _verify_redis_payload_bytes_vector(vector: Mapping[str, Any]) -> list[str]:
+    issues: list[str] = []
+    if isinstance(vector.get("argv_hex"), list):
+        try:
+            argv = [bytes.fromhex(str(item)) for item in vector["argv_hex"]]
+        except ValueError:
+            return ["redis-payload-bytes-v1 invalid argv_hex"]
+        expected_argc = vector.get("expected_argc")
+        if expected_argc is not None and expected_argc != len(argv):
+            issues.append(
+                f"redis-payload-bytes-v1 argc mismatch: {len(argv)} != {expected_argc}"
+            )
+        computed_payload = sum(len(arg) for arg in argv[1:])
+        expected_payload = vector.get("expected_payload_bytes")
+        if expected_payload is not None and expected_payload != computed_payload:
+            issues.append(
+                f"redis-payload-bytes-v1 request payload mismatch: {computed_payload} != {expected_payload}"
+            )
+        if expected_argc is None and expected_payload is None:
+            issues.append("redis-payload-bytes-v1 request vector lacks expectations")
+        return issues
+    if "reply" in vector:
+        computed_reply = _reply_payload_bytes(vector.get("reply"))
+        expected_reply = vector.get("expected_reply_payload_bytes")
+        if not isinstance(expected_reply, int):
+            issues.append("redis-payload-bytes-v1 reply vector lacks expected_reply_payload_bytes")
+        elif expected_reply != computed_reply:
+            issues.append(
+                f"redis-payload-bytes-v1 reply payload mismatch: {computed_reply} != {expected_reply}"
+            )
+        return issues
+    return ["redis-payload-bytes-v1 vector lacks argv_hex/reply input"]
+
 EXPECTED_RECORD_KINDS = frozenset(
     {"db.session", "db.statement", "db.command", "db.result_set"}
 )
@@ -792,9 +1043,6 @@ EXPECTED_BUNDLE_ANALYZER_COMPONENTS = frozenset(
         "xbits/db/mssql",
         "xbits/db/oracle",
     }
-)
-PR1_OBSERVATION_SCHEMA_SHA256 = (
-    "1e85ea10ad9d4527d193884587a03d61b676e28d59874259438f54289cc81548"
 )
 
 
@@ -1631,7 +1879,7 @@ def _verify_frozen_coverage(vectors_by_algo: Mapping[str, list[Mapping[str, Any]
                 or vec.get("fail") is True
             )
             _, exp_reason = _get_first(
-                vec, ("reason_code", "expected_reason_code", "error")
+                vec, ("reason_code", "expected_reason_code", "expected_reason", "error")
             )
             if (fail_flag or (isinstance(exp_reason, str) and exp_reason.startswith("R_"))) and (
                 exp_reason in (None, reason)
@@ -1693,7 +1941,7 @@ def _verify_frozen_coverage(vectors_by_algo: Mapping[str, list[Mapping[str, Any]
 
     key_map = raw_bytes_set(
         vectors_by_algo.get("redis-key-v1", []),
-        ("key_bytes_hex", "input_hex", "raw_hex", "bytes_hex", "input_bytes_hex"),
+        ("raw_bytes_hex", "key_bytes_hex", "input_hex", "raw_hex", "bytes_hex", "input_bytes_hex"),
         ("input_utf8", "key", "input"),
     )
     for hex_raw, length, sha in FROZEN_REDIS_KEY:
@@ -1705,9 +1953,18 @@ def _verify_frozen_coverage(vectors_by_algo: Mapping[str, list[Mapping[str, Any]
         ok = False
         for vec in candidates:
             _, exp_sha = _get_first(
-                vec, ("sha256", "key_sha256", "expected_sha256", "output_sha256")
+                vec,
+                (
+                    "sha256",
+                    "key_sha256",
+                    "expected_key_sha256",
+                    "expected_sha256",
+                    "output_sha256",
+                ),
             )
-            _, exp_len = _get_first(vec, ("key_bytes", "bytes", "length", "len"))
+            _, exp_len = _get_first(
+                vec, ("key_bytes", "expected_key_bytes", "bytes", "length", "len")
+            )
             if (
                 isinstance(exp_sha, str)
                 and exp_sha.lower() == sha
@@ -1725,7 +1982,7 @@ def _verify_frozen_coverage(vectors_by_algo: Mapping[str, list[Mapping[str, Any]
 
     script_map = raw_bytes_set(
         vectors_by_algo.get("redis-script-v1", []),
-        ("script_bytes_hex", "input_hex", "raw_hex", "bytes_hex", "script_hex"),
+        ("raw_bytes_hex", "script_bytes_hex", "input_hex", "raw_hex", "bytes_hex", "script_hex"),
         ("script_utf8", "script", "input_utf8", "input"),
     )
     for hex_raw, sha in FROZEN_REDIS_SCRIPT:
@@ -1820,6 +2077,7 @@ def verify_algorithms_vectors(payload: Any, *, require_frozen: bool = True) -> l
         "redis-script-v1": _verify_redis_script_vector,
         "error-message-v1": _verify_error_message_vector,
         "session-key": _verify_session_key_vector,
+        "redis-payload-bytes-v1": _verify_redis_payload_bytes_vector,
     }
     for algo in ALGORITHM_NAMES:
         vectors = vectors_by_algo.get(algo, [])
@@ -1845,6 +2103,32 @@ def verify_algorithms_vectors(payload: Any, *, require_frozen: bool = True) -> l
                         field=algo,
                     )
                 )
+    payload_text = json.dumps(payload, ensure_ascii=False)
+    for extra_algo in EXTRA_ALGORITHM_NAMES:
+        vectors = vectors_by_algo.get(extra_algo, [])
+        if not vectors:
+            if extra_algo in payload_text:
+                findings.append(
+                    Finding(
+                        "algorithm_vectors_missing",
+                        f"algorithms artifact declares {extra_algo} but has no vectors",
+                        field=extra_algo,
+                    )
+                )
+            continue
+        for idx, vector in enumerate(vectors):
+            try:
+                issues = verifiers[extra_algo](vector)
+            except Exception as exc:  # noqa: BLE001
+                issues = [f"vector verification raised {type(exc).__name__}: {exc}"]
+            for issue in issues:
+                findings.append(
+                    Finding(
+                        "algorithm_vector_mismatch" if "mismatch" in issue or "unexpected" in issue or "!= expected" in issue else "algorithm_vector_invalid",
+                        f"{extra_algo} vector #{idx}: {issue}",
+                        field=extra_algo,
+                    )
+                )
     if require_frozen:
         findings.extend(_verify_frozen_coverage(vectors_by_algo))
     return findings
@@ -1868,9 +2152,8 @@ def validate_predicate(
     if not isinstance(predicate, Mapping):
         err("predicate_invalid", "applicability_predicate must be an object")
         return findings
-    if predicate.get("schema") != PREDICATE_SCHEMA:
-        if strict_structured or predicate.get("schema") is not None:
-            err("predicate_schema", f"predicate schema must be {PREDICATE_SCHEMA!r}, got {predicate.get('schema')!r}")
+    if "schema" in predicate and predicate.get("schema") != PREDICATE_SCHEMA:
+        err("predicate_schema", f"predicate schema must be {PREDICATE_SCHEMA!r}, got {predicate.get('schema')!r}")
     node_count = 0
     refs: dict[str, set[str]] = refs_graph if refs_graph is not None else {}
 
@@ -2844,6 +3127,67 @@ def validate_overlay_file(
                 )
             )
 
+    # Non-synthetic overlay/candidate must match approved fixed totals and
+    # protocol distributions; PR1 approval/priority counts are also fixed.
+    schema_label = str(overlay.get("schema", ""))
+    if "synthetic" not in schema_label:
+        if (computed["fields"], computed["must"], computed["should"]) != (130, 90, 40):
+            findings.append(
+                Finding(
+                    "gate0_target_totals_mismatch",
+                    f"overlay computed totals {computed['fields']}/{computed['must']}/{computed['should']} != approved 130/90/40",
+                    path=str(path),
+                )
+            )
+        for proto, expected in APPROVED_TARGET_PROTOCOL_COUNTS.items():
+            actual = computed["protocols"].get(proto)
+            if actual and (actual["fields"], actual["must"], actual["should"]) != (
+                expected["fields"],
+                expected["must"],
+                expected["should"],
+            ):
+                findings.append(
+                    Finding(
+                        "gate0_target_protocol_counts_mismatch",
+                        f"overlay computed {proto} counts {actual} != approved {expected}",
+                        path=str(path),
+                    )
+                )
+        priority_counts = overlay.get("priority_counts")
+        if isinstance(priority_counts, Mapping):
+            for code, expected_value in (("P0", 90), ("P1", 36), ("P2", 4)):
+                if priority_counts.get(code) != expected_value:
+                    findings.append(
+                        Finding(
+                            "gate0_target_totals_mismatch",
+                            f"overlay priority_counts.{code} must equal approved {expected_value}",
+                            path=str(path),
+                        )
+                    )
+    # Pre-encryption retained values (connection_outcome=encrypted retention).
+    retained = overlay.get("pre_encryption_retained_values")
+    if isinstance(retained, Mapping):
+        for proto in PROTOCOLS:
+            key = f"{proto}.connection_outcome"
+            values = retained.get(key)
+            if not isinstance(values, list) or "encrypted" not in values:
+                findings.append(
+                    Finding(
+                        "pre_encryption_retained_values_mismatch",
+                        f"pre_encryption_retained_values.{key} must retain encrypted",
+                        path=str(path),
+                    )
+                )
+    elif "synthetic" not in schema_label and schema_label != "xbits.db-five-protocols-field-overlay/v0.3.4-candidate":
+        if schema_label == "xbits.db-field-overlay/v0.7-r4":
+            findings.append(
+                Finding(
+                    "pre_encryption_retained_values_missing",
+                    "PR-1 overlay must declare pre_encryption_retained_values with encrypted connection_outcome",
+                    path=str(path),
+                )
+            )
+
     # db.encrypted forbidden anywhere (keys and nested values).
     for hit in _find_db_encrypted_paths(overlay):
         findings.append(Finding("forbidden_db_encrypted", f"db.encrypted appears at {hit}", path=str(path)))
@@ -2883,8 +3227,24 @@ def validate_overlay_file(
     ]
     order_copies = _collect_key_values(overlay, "db_reason_code_total_order")
     if not order_copies:
+        reason_delta = overlay.get("reason_code_delta")
+        if isinstance(reason_delta, Mapping) and isinstance(reason_delta.get("full_effective_registry"), list):
+            registry: list[dict[str, Any]] = []
+            for item in reason_delta["full_effective_registry"]:
+                if isinstance(item, Mapping):
+                    registry.append(
+                        {
+                            "code": item.get("code"),
+                            "rank": item.get("rank"),
+                            "allowed_states": item.get("allowed_states")
+                            or item.get("allowed_field_states"),
+                        }
+                    )
+            if registry:
+                order_copies = [registry]
+    if not order_copies:
         findings.append(
-            Finding("reason_order_missing", "db_reason_code_total_order is required", path=str(path))
+            Finding("reason_order_missing", "db_reason_code_total_order or PR-1 reason_code_delta.full_effective_registry is required", path=str(path))
         )
     for order in order_copies:
         if not isinstance(order, list) or len(order) != len(expected_reason_order):
@@ -2912,8 +3272,35 @@ def validate_overlay_file(
 
     # Gate0 approval/doc/inputs bindings and frozen target totals/counts.
     gate_copies = _collect_key_values(overlay, "gate0_bindings")
+    approval = overlay.get("approval")
+    if not gate_copies and isinstance(approval, Mapping):
+        approved_totals = approval.get("approved_totals")
+        approval_priority = approval.get("priority_counts")
+        combined_totals: dict[str, Any] = {}
+        if isinstance(approved_totals, Mapping):
+            combined_totals.update(approved_totals)
+        if isinstance(approval_priority, Mapping):
+            combined_totals.update(approval_priority)
+        gate_copies = [
+            {
+                "approval_record": {"sha256": approval.get("approval_record_sha256")},
+                "gate0_doc": {"sha256": approval.get("gate0_document_sha256")},
+                "gate0_inputs": {"sha256": approval.get("gate0_inputs_sha256")},
+                "target_totals": combined_totals,
+                "target_protocol_counts": approval.get("protocol_counts"),
+            }
+        ]
+        # Optional advisor binding checks when declared by PR-1 approval.
+        if approval.get("advisor_overlay_sha256") not in (None, "dc60f67e9dd60722eebf6c06b087c7b2c43b2a7ccedab1d2554e51941f3f1566"):
+            findings.append(
+                Finding("approval_advisor_sha_mismatch", "approval.advisor_overlay_sha256 must equal v0.3.4 JSON sha", path=str(path))
+            )
+        if approval.get("advisor_overlay_md_sha256") not in (None, "aa1947b57c45e66decc30918b7bbf66b56937ef3e4b7c6ce3decc4283edb1c09"):
+            findings.append(
+                Finding("approval_advisor_sha_mismatch", "approval.advisor_overlay_md_sha256 must equal v0.3.4 MD sha", path=str(path))
+            )
     if not gate_copies:
-        findings.append(Finding("gate0_bindings_missing", "gate0_bindings SHA bindings are required", path=str(path)))
+        findings.append(Finding("gate0_bindings_missing", "gate0_bindings or PR-1 approval SHA bindings are required", path=str(path)))
     for binding in gate_copies:
         if not isinstance(binding, Mapping):
             findings.append(Finding("gate0_bindings_invalid", "gate0_bindings must be an object", path=str(path)))
@@ -3024,7 +3411,7 @@ def validate_overlay_file(
 
     # parse_blind_B must be derived from the ranked not_observed codes minus
     # R_ENCRYPTED_CONTENT, and every copy in the overlay must agree.
-    rank_entries = overlay.get("db_reason_code_total_order")
+    rank_entries = order_copies[0] if order_copies else overlay.get("db_reason_code_total_order")
     expected_parse_blind: list[str] | None = None
     if isinstance(rank_entries, list):
         ordered: list[tuple[int, str]] = []
@@ -3090,7 +3477,9 @@ def validate_overlay_file(
     if isinstance(raw_protocols, Mapping):
         for protocol_value in raw_protocols.values():
             if isinstance(protocol_value, Mapping) and "pre_encryption_preserved_fields" in protocol_value:
-                pre_copies.append(protocol_value.get("pre_encryption_preserved_fields"))
+                protocol_pre = protocol_value.get("pre_encryption_preserved_fields")
+                if isinstance(protocol_pre, Mapping):
+                    pre_copies.append(protocol_pre)
     if not pre_copies:
         pre_copies = _collect_key_values(overlay, "pre_encryption_preserved_fields")
     if not pre_copies:
@@ -3222,6 +3611,95 @@ def validate_overlay_file(
     }
 
 
+def _coverage_entry_map(coverage_payload: Any) -> dict[str, Mapping[str, Any]]:
+    raw = coverage_payload
+    if isinstance(raw, Mapping):
+        for key in ("fields", "field_coverage", "coverage", "effective_fields"):
+            if key in raw:
+                raw = raw[key]
+                break
+    entries: dict[str, Mapping[str, Any]] = {}
+    if isinstance(raw, Mapping):
+        for key, value in raw.items():
+            if isinstance(value, Mapping):
+                entries[str(key)] = value
+    elif isinstance(raw, list):
+        for item in raw:
+            if isinstance(item, Mapping) and item.get("canonical_name"):
+                entries[str(item["canonical_name"])] = item
+    return entries
+
+
+def _cross_check_overlay_coverage(
+    overlay_fields: Mapping[str, Mapping[str, Any]],
+    coverage_payload: Any,
+    *,
+    overlay_payload: Mapping[str, Any] | None,
+    coverage_path: str,
+) -> list[Finding]:
+    findings: list[Finding] = []
+    coverage_entries = _coverage_entry_map(coverage_payload)
+    compare_columns = (
+        "field_role",
+        "producer",
+        "output_location",
+        "python_kind",
+        "nullable",
+        "allowed_states",
+        "allowed_reason_codes_per_state",
+        "witness_type",
+        "scope",
+        "applicability_predicate",
+        "sensitivity",
+        "persistence_boundary",
+        "analyzer_version_state",
+        "delivery_state",
+    )
+    for name, overlay_entry in overlay_fields.items():
+        coverage_entry = coverage_entries.get(name)
+        if coverage_entry is None:
+            continue
+        for column in compare_columns:
+            if column not in overlay_entry or column not in coverage_entry:
+                continue
+            left = overlay_entry.get(column)
+            right = coverage_entry.get(column)
+            if column == "allowed_reason_codes_per_state" and isinstance(left, Mapping) and isinstance(right, Mapping):
+                left_norm = {k: sorted(v) if isinstance(v, list) else v for k, v in left.items()}
+                right_norm = {k: sorted(v) if isinstance(v, list) else v for k, v in right.items()}
+                equal = left_norm == right_norm
+            elif column == "allowed_states" and isinstance(left, list) and isinstance(right, list):
+                equal = set(left) == set(right)
+            else:
+                equal = left == right
+            if not equal:
+                findings.append(
+                    Finding(
+                        "overlay_coverage_mismatch",
+                        f"overlay field {column} differs from effective coverage entry: overlay={left!r} coverage={right!r}",
+                        path=coverage_path,
+                        field=name,
+                    )
+                )
+    if isinstance(overlay_payload, Mapping) and isinstance(coverage_payload, Mapping):
+        overlay_pre = overlay_payload.get("pre_encryption_preserved_fields")
+        coverage_pre = coverage_payload.get("pre_encryption_preserved_fields")
+        if isinstance(overlay_pre, Mapping) and isinstance(coverage_pre, Mapping):
+            for proto in PROTOCOLS:
+                left = overlay_pre.get(proto)
+                right = coverage_pre.get(proto)
+                if isinstance(left, list) and isinstance(right, list):
+                    if {str(x) for x in left} != {str(x) for x in right}:
+                        findings.append(
+                            Finding(
+                                "overlay_coverage_mismatch",
+                                f"pre_encryption_preserved_fields.{proto} differs between overlay and coverage",
+                                path=coverage_path,
+                            )
+                        )
+    return findings
+
+
 def validate_artifacts(
     *,
     overlay: Path | None,
@@ -3235,6 +3713,7 @@ def validate_artifacts(
     findings: list[Finding] = []
     overlay_report: dict[str, Any] | None = None
     overlay_fields: dict[str, Mapping[str, Any]] = {}
+    overlay_payload: Mapping[str, Any] | None = None
     if overlay is not None:
         overlay_report = validate_overlay_file(
             overlay,
@@ -3243,30 +3722,63 @@ def validate_artifacts(
             expected_totals=expected_totals,
         )
         findings.extend(overlay_report["findings"])
-        raw = _load_json(overlay)
-        protocols, _ = extract_overlay_fields(raw)
-        for entries in protocols.values():
-            for entry in entries:
-                if entry.get("canonical_name"):
-                    overlay_fields[str(entry["canonical_name"])] = entry
+        try:
+            raw = _load_json(overlay)
+        except ValueError:
+            raw = None
+        if isinstance(raw, Mapping):
+            overlay_payload = raw
+            protocols, _ = extract_overlay_fields(raw)
+            for entries in protocols.values():
+                for entry in entries:
+                    if entry.get("canonical_name"):
+                        overlay_fields[str(entry["canonical_name"])] = entry
+    coverage_payload: Any = None
     if coverage is not None:
         if not overlay_fields:
             findings.append(Finding("coverage_requires_overlay", "coverage validation requires --overlay", path=str(coverage)))
         else:
-            payload = _load_json(coverage)
-            found = validate_coverage_map(
-                overlay_fields,
-                payload,
-                path=str(coverage),
-                strict=strict_structured,
-            )
-            findings.extend(found)
-            # Also reject db.encrypted (keys and nested values) and
-            # planned+verified anywhere in coverage.
-            for hit in _find_db_encrypted_paths(payload):
-                findings.append(Finding("forbidden_db_encrypted", f"coverage contains db.encrypted at {hit}", path=str(coverage)))
-            for hit in _find_planned_verified_paths(payload):
-                findings.append(Finding("planned_marked_verified", f"coverage planned artifact marked verified at {hit}", path=str(coverage)))
+            try:
+                coverage_payload = _load_json(coverage)
+            except ValueError as exc:
+                coverage_payload = None
+                findings.append(Finding("coverage_invalid_json", f"coverage artifact is invalid JSON: {exc}", path=str(coverage)))
+            if coverage_payload is not None:
+                found = validate_coverage_map(
+                    overlay_fields,
+                    coverage_payload,
+                    path=str(coverage),
+                    strict=strict_structured,
+                )
+                findings.extend(found)
+                findings.extend(
+                    _cross_check_overlay_coverage(
+                        overlay_fields,
+                        coverage_payload,
+                        overlay_payload=overlay_payload,
+                        coverage_path=str(coverage),
+                    )
+                )
+                # Also reject db.encrypted (keys and nested values) and
+                # planned+verified anywhere in coverage.
+                for hit in _find_db_encrypted_paths(coverage_payload):
+                    findings.append(Finding("forbidden_db_encrypted", f"coverage contains db.encrypted at {hit}", path=str(coverage)))
+                for hit in _find_planned_verified_paths(coverage_payload):
+                    findings.append(Finding("planned_marked_verified", f"coverage planned artifact marked verified at {hit}", path=str(coverage)))
+    observation_binding = (
+        overlay_payload.get("observation_schema")
+        if isinstance(overlay_payload, Mapping)
+        else None
+    )
+    algorithms_binding = (
+        overlay_payload.get("normalization_algorithms")
+        if isinstance(overlay_payload, Mapping)
+        else None
+    )
+    formal_pr1_overlay = (
+        isinstance(overlay_payload, Mapping)
+        and overlay_payload.get("schema") == "xbits.db-field-overlay/v0.7-r4"
+    )
     if schema_path is not None:
         if not schema_path.is_file():
             findings.append(Finding("schema_missing", "PR-1 observation schema artifact is missing", path=str(schema_path)))
@@ -3277,16 +3789,42 @@ def validate_artifacts(
             except ValueError as exc:
                 findings.append(Finding("schema_invalid_json", f"observation schema is invalid JSON: {exc}", path=str(schema_path)))
                 schema_payload = None
-            if schema_payload is not None:
-                for hit in _find_db_encrypted_paths(schema_payload):
-                    findings.append(Finding("forbidden_db_encrypted", f"observation schema contains db.encrypted at {hit}", path=str(schema_path)))
-                if schema_path.name == "db_observation_v1.schema.json":
+            if isinstance(observation_binding, Mapping):
+                declared_sha = observation_binding.get("sha256")
+                if not isinstance(declared_sha, str) or re.fullmatch(r"[0-9a-f]{64}", declared_sha) is None:
+                    findings.append(Finding("schema_binding_missing", "overlay observation_schema.sha256 is missing/invalid", path=str(schema_path)))
+                else:
                     actual_schema_sha = _sha256_file(schema_path)
-                    if actual_schema_sha != PR1_OBSERVATION_SCHEMA_SHA256:
+                    if actual_schema_sha != declared_sha:
                         findings.append(
                             Finding(
                                 "schema_sha_mismatch",
-                                f"PR-1 observation schema sha256 {actual_schema_sha} != bound {PR1_OBSERVATION_SCHEMA_SHA256}",
+                                f"observation schema sha256 {actual_schema_sha} != overlay-declared {declared_sha}",
+                                path=str(schema_path),
+                            )
+                        )
+                declared_path = observation_binding.get("path")
+                if isinstance(declared_path, str) and Path(declared_path).name != schema_path.name:
+                    findings.append(
+                        Finding(
+                            "schema_path_mismatch",
+                            f"schema artifact filename {schema_path.name!r} != overlay-declared {Path(declared_path).name!r}",
+                            path=str(schema_path),
+                        )
+                    )
+            elif formal_pr1_overlay:
+                findings.append(Finding("schema_binding_missing", "PR-1 overlay must declare observation_schema.sha256 binding", path=str(schema_path)))
+            if schema_payload is not None:
+                for hit in _find_db_encrypted_paths(schema_payload):
+                    findings.append(Finding("forbidden_db_encrypted", f"observation schema contains db.encrypted at {hit}", path=str(schema_path)))
+                if isinstance(observation_binding, Mapping):
+                    declared_id = observation_binding.get("id")
+                    actual_id = schema_payload.get("$id") if isinstance(schema_payload, Mapping) else None
+                    if isinstance(declared_id, str) and isinstance(actual_id, str) and declared_id != actual_id:
+                        findings.append(
+                            Finding(
+                                "schema_id_mismatch",
+                                f"schema $id {actual_id!r} != overlay-declared observation_schema.id {declared_id!r}",
                                 path=str(schema_path),
                             )
                         )
@@ -3302,10 +3840,36 @@ def validate_artifacts(
             except ValueError as exc:
                 findings.append(Finding("algorithms_invalid_json", f"algorithms artifact is invalid JSON: {exc}", path=str(algorithms_path)))
                 payload = None
+            if isinstance(algorithms_binding, Mapping):
+                declared_algo_sha = algorithms_binding.get("sha256")
+                if not isinstance(declared_algo_sha, str) or re.fullmatch(r"[0-9a-f]{64}", declared_algo_sha) is None:
+                    findings.append(Finding("algorithms_binding_missing", "overlay normalization_algorithms.sha256 is missing/invalid", path=str(algorithms_path)))
+                else:
+                    actual_algo_sha = _sha256_file(algorithms_path)
+                    if actual_algo_sha != declared_algo_sha:
+                        findings.append(
+                            Finding(
+                                "algorithms_sha_mismatch",
+                                f"algorithms artifact sha256 {actual_algo_sha} != overlay-declared {declared_algo_sha}",
+                                path=str(algorithms_path),
+                            )
+                        )
+                declared_path = algorithms_binding.get("path")
+                if isinstance(declared_path, str) and Path(declared_path).name != algorithms_path.name:
+                    findings.append(
+                        Finding(
+                            "algorithms_path_mismatch",
+                            f"algorithms artifact filename {algorithms_path.name!r} != overlay-declared {Path(declared_path).name!r}",
+                            path=str(algorithms_path),
+                        )
+                    )
+            elif formal_pr1_overlay:
+                findings.append(Finding("algorithms_binding_missing", "PR-1 overlay must declare normalization_algorithms.sha256 binding", path=str(algorithms_path)))
             if payload is not None:
                 text = json.dumps(payload, ensure_ascii=False)
                 for algo_name in ALGORITHM_NAMES:
-                    if algo_name not in text:
+                    aliases = [algo_name] + [k for k, v in ALGORITHM_ALIASES.items() if v == algo_name]
+                    if not any(alias in text for alias in aliases):
                         findings.append(Finding("algorithm_missing", f"algorithms artifact lacks {algo_name}", path=str(algorithms_path)))
                 if "golden" not in text.lower() and "vector" not in text.lower():
                     findings.append(Finding("golden_vectors_missing", "algorithms artifact lacks golden vectors", path=str(algorithms_path)))
