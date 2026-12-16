@@ -3,16 +3,21 @@
 # gateway's fanout groups (99/23/24), because a shared group would hash-split the
 # stream and leave each engine with ~1/N of the traffic.
 #
-# All three images must be pinned by digest. Set them from the current release
-# image inventory (poc/engine-images/images.json or the release manifest):
-#   SURICATA_IMAGE=ghcr.io/<owner>/xbits-ntm/suricata@sha256:<digest>
-#   ZEEK_IMAGE=ghcr.io/<owner>/xbits-ntm/zeek@sha256:<digest>
-#   NDPI_IMAGE=ghcr.io/<owner>/xbits-ntm/ndpi@sha256:<digest>
+# All three engine images come from the local delivery inventory
+# (poc/engine-images/images.json; local_only=true, never pushed to GHCR). Set
+# the current local tags:
+#   SURICATA_IMAGE=xbits-suricata:8.0.8
+#   ZEEK_IMAGE=xbits-zeek:9.0.2
+#   NDPI_IMAGE=xbits-ndpi:6.0.0
 #
-# Use the digests pinned in that current inventory. The legacy
+# Before deployment, verify each image's actual image_id matches the final
+# inventory entry, for example:
+#   docker image inspect --format '{{.Id}}' "$SURICATA_IMAGE"
+#
+# The legacy
 # poc/capture-gateway/deploy/images.json is obsolete and must not be used for
-# deployments. No floating tags and no "latest" are allowed: an unset variable
-# must fail the deployment.
+# deployments. No floating tags and no "latest" are allowed; an unset variable
+# must fail deployment, and operators must still check the local image_id.
 #
 # Peer-UID contract: each engine process runs as its dedicated non-zero UID
 # (suricata 1001, zeek 1002, ndpi 1003) matching the gateway binding peer_uid.
@@ -24,7 +29,7 @@
 # (xbits-io-<engine>, xbits) are supplied explicitly.
 services:
   suricata:
-    image: ${SURICATA_IMAGE:?SURICATA_IMAGE must be pinned by digest}
+    image: ${SURICATA_IMAGE:?SURICATA_IMAGE must be set to the local inventory image tag}
     container_name: nsm-suricata
     user: "0:0"
     group_add:
@@ -58,7 +63,7 @@ services:
       - ./suricata.yaml:/etc/suricata/suricata.yaml:ro
 
   zeek:
-    image: ${ZEEK_IMAGE:?ZEEK_IMAGE must be pinned by digest}
+    image: ${ZEEK_IMAGE:?ZEEK_IMAGE must be set to the local inventory image tag}
     container_name: nsm-zeek
     user: "0:0"
     group_add:
@@ -84,7 +89,7 @@ services:
       - /opt/zeek/share/zeek/site:/opt/zeek/share/zeek/site:ro
 
   ndpi:
-    image: ${NDPI_IMAGE:?NDPI_IMAGE must be pinned by digest}
+    image: ${NDPI_IMAGE:?NDPI_IMAGE must be set to the local inventory image tag}
     container_name: nsm-ndpi
     user: "0:0"
     group_add:

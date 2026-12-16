@@ -1,6 +1,12 @@
-Capture/probe deployment closeout notes (196.44 base acceptance, main 1ff7e051)
+Capture/probe deployment closeout notes (196.44 base acceptance)
 
 1. Host groups and the numeric UID 1000 gateway identity
+   Engine images are local-only (poc/engine-images/images.json,
+   local_only=true; never pushed to GHCR). Set SURICATA_IMAGE,
+   ZEEK_IMAGE and NDPI_IMAGE to the current local delivery tags (for
+   example xbits-suricata:8.0.8, xbits-zeek:9.0.2, xbits-ndpi:6.0.0),
+   then run `docker image inspect --format '{{.Id}}' "$IMAGE"` and confirm
+   the result equals the final image_id recorded in that inventory.
    - The gateway and capture-gateway run as numeric UID 1000 (for example the
      existing probe account). Add that account to the shared groups:
        usermod -aG xbits,xbits-sideband,xbits-io-suricata,xbits-io-zeek,xbits-io-ndpi probe
