@@ -37,13 +37,14 @@ const (
 )
 
 var (
-	ErrInvalidWindow    = errors.New("pairing window must be between 10ms and 100ms")
-	identifierPattern   = regexp.MustCompile(`^[A-Za-z0-9._:/@+-]+$`)
-	ifacePattern        = regexp.MustCompile(`^[A-Za-z0-9_.:@+-]+$`)
-	uuidPattern         = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
-	reasonCodePattern   = regexp.MustCompile(`^R_[A-Z0-9_]+$`)
-	utcTimestampPattern = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?Z$`)
-	outcomePattern      = regexp.MustCompile(`^CAPTURE_ATTEST_(?:ACCEPTED|DUPLICATE|ORPHAN|FORGED|REJECTED)$`)
+	ErrInvalidWindow     = errors.New("pairing window must be between 10ms and 100ms")
+	ErrConnectionChanged = errors.New("sideband connection changed")
+	identifierPattern    = regexp.MustCompile(`^[A-Za-z0-9._:/@+-]+$`)
+	ifacePattern         = regexp.MustCompile(`^[A-Za-z0-9_.:@+-]+$`)
+	uuidPattern          = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
+	reasonCodePattern    = regexp.MustCompile(`^R_[A-Z0-9_]+$`)
+	utcTimestampPattern  = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?Z$`)
+	outcomePattern       = regexp.MustCompile(`^CAPTURE_ATTEST_(?:ACCEPTED|DUPLICATE|ORPHAN|FORGED|REJECTED)$`)
 )
 
 // r3 reason registry snapshot (base + reason-codes-batch1-delta r3).
@@ -752,6 +753,10 @@ func (c *Client) Dial(ctx context.Context) error {
 		_ = conn.Close()
 		return err
 	}
+	// Serialize connection replacement with SendRequest so a request can
+	// never be written with a stale transport_connection_id.
+	c.writeMu.Lock()
+	defer c.writeMu.Unlock()
 	c.mu.Lock()
 	old := c.conn
 	c.conn = conn
@@ -798,14 +803,18 @@ func (c *Client) SendRequest(req CaptureRequest, payload []byte) error {
 	if err != nil {
 		return err
 	}
+	c.writeMu.Lock()
+	defer c.writeMu.Unlock()
 	c.mu.Lock()
 	conn := c.conn
+	currentID := c.connectionID
 	c.mu.Unlock()
 	if conn == nil {
 		return errors.New("sideband client is not connected")
 	}
-	c.writeMu.Lock()
-	defer c.writeMu.Unlock()
+	if req.TransportConnectionID != currentID {
+		return fmt.Errorf("%w: request=%q current=%q", ErrConnectionChanged, req.TransportConnectionID, currentID)
+	}
 	_ = conn.SetWriteDeadline(time.Now().Add(time.Second))
 	defer func() { _ = conn.SetWriteDeadline(time.Time{}) }()
 	for len(frame) > 0 {

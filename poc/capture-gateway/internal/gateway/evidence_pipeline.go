@@ -6,7 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net"
+	"net/netip"
 	"strings"
 	"time"
 
@@ -71,6 +71,18 @@ func suppressTupleFromFilter(tuple filter.Tuple) (suppress.Tuple, bool) {
 func evidenceTupleKey(tuple suppress.Tuple) string {
 	encoded, _ := json.Marshal(tuple)
 	return string(encoded)
+}
+
+// canonicalEvidenceIP normalizes one alert address to the same text form used
+// by filter.Tuple (and therefore the recent-frame ring). Suricata EVE emits
+// zero-padded IPv6 literals, while netip.Addr.String() emits the canonical
+// compressed form used by the packet decoder.
+func canonicalEvidenceIP(value string) (string, error) {
+	address, err := netip.ParseAddr(strings.TrimSpace(value))
+	if err != nil || address.Zone() != "" {
+		return "", fmt.Errorf("invalid IPv4/IPv6 address %q", value)
+	}
+	return address.String(), nil
 }
 
 func (g *Gateway) recordRecentEvidenceFrame(iface string, tuple filter.Tuple, frame recording.EvidenceFrame) {
@@ -149,8 +161,13 @@ func parseSuricataAlert(payload []byte) (suppress.Offer, time.Time, error) {
 	if alert.Alert == nil || alert.Alert.SignatureID == 0 {
 		return suppress.Offer{}, time.Time{}, errors.New("suricata alert payload missing alert.signature_id")
 	}
-	if net.ParseIP(alert.SrcIP) == nil || net.ParseIP(alert.DestIP) == nil {
-		return suppress.Offer{}, time.Time{}, errors.New("suricata alert payload has invalid src_ip/dest_ip")
+	srcIP, err := canonicalEvidenceIP(alert.SrcIP)
+	if err != nil {
+		return suppress.Offer{}, time.Time{}, fmt.Errorf("suricata alert payload src_ip: %w", err)
+	}
+	dstIP, err := canonicalEvidenceIP(alert.DestIP)
+	if err != nil {
+		return suppress.Offer{}, time.Time{}, fmt.Errorf("suricata alert payload dest_ip: %w", err)
 	}
 	protocol := strings.ToLower(strings.TrimSpace(alert.Proto))
 	switch protocol {
@@ -161,7 +178,7 @@ func parseSuricataAlert(payload []byte) (suppress.Offer, time.Time, error) {
 		return suppress.Offer{}, time.Time{}, fmt.Errorf("suricata alert payload protocol %q unsupported", alert.Proto)
 	}
 	tuple := suppress.Tuple{
-		SrcIP: alert.SrcIP, DstIP: alert.DestIP, Protocol: suppress.Protocol(protocol),
+		SrcIP: srcIP, DstIP: dstIP, Protocol: suppress.Protocol(protocol),
 	}
 	if protocol == "icmp" || protocol == "other" {
 		if alert.SrcPort != nil || alert.DestPort != nil {
