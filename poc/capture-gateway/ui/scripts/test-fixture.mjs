@@ -70,24 +70,8 @@ const PAGE_TITLES = {
   feeds: '引擎与 Feed',
   metrics: '指标诊断',
   logs: '诊断日志',
+  settings: '系统设置',
 };
-
-/**
- * Contract-declared UI endpoints that the frozen 0.4.0 official fixture artifact
- * does not cover yet. Only an exact method + pathname (and no query string) may
- * enter this narrow gap register; every other missing fixture response remains
- * an unmatched-endpoint failure. These requests still receive the normal 404
- * fixture response and are never treated as hits or fixture-backed successes.
- */
-export const DECLARED_ENDPOINT_GAP_DEFINITIONS = Object.freeze([
-  Object.freeze({
-    method: 'GET',
-    path: '/v1/settings/summary',
-    reason: 'declared-endpoint-gap',
-  }),
-]);
-export const DECLARED_ENDPOINT_GAP_NOTE =
-  '后台 0.4.0 官方 fixture 无 /v1/settings* 运行样例，当前仅登记契约已声明的 GET /v1/settings/summary 缺口；后续 0.4.x 官方 fixture 补 summary/scenarios 后必须移除该豁免。';
 
 /**
  * AUTH_401 logs in with a settings:read session, loads protected pages and
@@ -113,9 +97,7 @@ const UI_CONFLICT_NOTES = {
     'FeedsPage 的 restart-feed-* 按钮在能力不可用时仍保持渲染；点击确认后 POST 返回 501，并显示能力未实现中性横幅（非伪造成功）。',
     'POST /v1/recordings 501 在 V03 capabilities unavailable 时按 TP-UI §4.4 P-4 不渲染发起入口（无法从 UI 触发，由单测覆盖 available=true + POST 501 中性反馈；fixture 已有直接 HTTP 失败探针）。',
   ],
-  SERVER_5XX: [
-    '当前 UI 在轮询失败后保留上次成功快照并显示 global-stale 与“服务不可用”错误，符合保留旧快照/不伪造成功的断言。',
-  ],
+  SERVER_5XX: [],
 };
 
 function nowIso() {
@@ -169,22 +151,6 @@ function send(response, status, body, contentType, extraHeaders = {}) {
   response.end(body);
 }
 
-export function matchDeclaredEndpointGap(method, pathname, search = '') {
-  if (search !== '') {
-    return null;
-  }
-  return (
-    DECLARED_ENDPOINT_GAP_DEFINITIONS.find(
-      (definition) =>
-        definition.method === method && definition.path === pathname,
-    ) ?? null
-  );
-}
-
-export function isDeclaredEndpointGap(method, pathname, search = '') {
-  return matchDeclaredEndpointGap(method, pathname, search) !== null;
-}
-
 export function createFixtureRouter(contract, requestLog) {
   const selection = contract.selection;
   const caseByName = new Map(contract.cases.map((item) => [item.case, item]));
@@ -192,11 +158,6 @@ export function createFixtureRouter(contract, requestLog) {
   return function routeApi(request, response, requestUrl) {
     const method = request.method ?? 'GET';
     const pathname = requestUrl.pathname;
-    const requestQuery =
-      requestUrl.search !== '' ||
-      (typeof request.url === 'string' && request.url.includes('?'))
-        ? '?'
-        : '';
     const probeKind = headerValue(request.headers, FIXTURE_PROBE_HEADER) ?? null;
     const headerRaw = headerValue(request.headers, selection.header);
     const queryRaw = requestUrl.searchParams.get(selection.query);
@@ -244,12 +205,7 @@ export function createFixtureRouter(contract, requestLog) {
     const fixtureCase = caseByName.get(selectedName);
     const fixture = fixtureCase.responses[key];
     if (fixture === undefined) {
-      const declaredGap = matchDeclaredEndpointGap(
-        method,
-        pathname,
-        requestQuery,
-      );
-      entry.reason = declaredGap?.reason ?? 'unmatched-endpoint';
+      entry.reason = 'unmatched-endpoint';
       entry.status = 404;
       requestLog.push(entry);
       send(
@@ -610,6 +566,17 @@ async function installPageHooks(page, contextState, label, selection) {
       probe: null,
       timestamp: nowIso(),
     });
+    if (Array.isArray(contextState.requestDetails)) {
+      contextState.requestDetails.push({
+        method: request.method(),
+        path: requestUrl.pathname,
+        key: `${request.method()} ${requestUrl.pathname}`,
+        case: selected,
+        headers,
+        postData: request.postData() ?? null,
+        timestamp: nowIso(),
+      });
+    }
   });
   page.on('requestfailed', (request) => {
     const requestUrl = new URL(request.url());
@@ -674,6 +641,14 @@ async function installPageHooks(page, contextState, label, selection) {
           ladderSet.has(delay)
         ) {
           window.__fixtureTimeoutDelays.push(delay);
+          const isQueryGcTimer =
+            typeof handler === 'function' &&
+            String(handler).includes('optionalRemove');
+          if (isQueryGcTimer) {
+            // React Query's 60 s gc timer shares the ladder maximum; keep the
+            // real delay so inactive page caches survive the 503 phase.
+            return nativeSetTimeout(handler, delay, ...args);
+          }
           return nativeSetTimeout(handler, fastDelay, ...args);
         }
         return nativeSetTimeout(handler, delay, ...args);
@@ -742,7 +717,8 @@ async function waitForPageSettled(page, label) {
       document.querySelector('[data-testid="page-layout"]') !== null &&
       document.querySelectorAll('[data-testid="data-table-loading"]').length === 0 &&
       document.querySelectorAll('[data-testid="recording-detail-loading"]').length === 0 &&
-      document.querySelectorAll('[data-testid="filter-detail-loading"]').length === 0,
+      document.querySelectorAll('[data-testid="filter-detail-loading"]').length === 0 &&
+      document.querySelectorAll('[data-testid="settings-loading"]').length === 0,
     null,
     `${label} content to settle`,
   );
@@ -840,6 +816,7 @@ const NAV_LINKS = {
   feeds: '/ui/feeds',
   metrics: '/ui/metrics',
   logs: '/ui/logs',
+  settings: '/ui/settings',
 };
 
 async function navigateSpa(page, key) {
@@ -967,7 +944,13 @@ function parseTrailingInteger(text) {
   return match === null ? null : Number(match[1]);
 }
 
-async function assertOverviewCommon(a, page, fixtureCase) {
+async function assertOverviewCommon(a, page, fixtureCase, options = {}) {
+  const sessionBody = fixtureCase.responses['POST /v1/ui/session']?.body;
+  const expectedPrincipal =
+    options.expectedPrincipal ?? {
+      display_name: sessionBody?.principal?.display_name ?? 'Fixture Operator',
+      role: sessionBody?.principal?.role ?? 'operator',
+    };
   const captureResponse = fixtureCase.responses['GET /v1/capture'];
   const capture = captureResponse.body;
   const feedsBody = fixtureCase.responses['GET /v1/feeds'].body;
@@ -989,9 +972,11 @@ async function assertOverviewCommon(a, page, fixtureCase) {
 
   a.check(
     'shell.principal',
-    (await getText(page, '[data-testid="principal-name"]')) === 'Fixture Operator' &&
-      (await getText(page, '[data-testid="principal-role"]')) === 'operator',
-    { display_name: 'Fixture Operator', role: 'operator' },
+    (await getText(page, '[data-testid="principal-name"]')) ===
+      expectedPrincipal.display_name &&
+      (await getText(page, '[data-testid="principal-role"]')) ===
+        expectedPrincipal.role,
+    expectedPrincipal,
     {
       display_name: await getText(page, '[data-testid="principal-name"]'),
       role: await getText(page, '[data-testid="principal-role"]'),
@@ -2507,6 +2492,1626 @@ async function assertLogsPage(a, page, fixtureCase) {
   );
 }
 
+function booleanTextForTest(value) {
+  if (value === null || value === undefined) {
+    return '未知';
+  }
+  return value ? '是' : '否';
+}
+
+function formatSettingsValueForTest(value) {
+  if (value === null || value === undefined) {
+    return '未知';
+  }
+  if (typeof value === 'boolean') {
+    return booleanTextForTest(value);
+  }
+  if (typeof value === 'number') {
+    return Number.isFinite(value) ? String(value) : '未知';
+  }
+  if (typeof value === 'string') {
+    return value === '' ? '未知' : value;
+  }
+  if (Array.isArray(value)) {
+    if (value.length === 0) {
+      return '空';
+    }
+    return value
+      .map((item) =>
+        typeof item === 'string' ? item : formatSettingsValueForTest(item),
+      )
+      .join('、');
+  }
+  return '未知';
+}
+
+function formatUnknownValueForTest(value, format) {
+  if (value === null || value === undefined) {
+    return '未知';
+  }
+  return format === undefined ? String(value) : format(value);
+}
+
+function getSettingsPathValueForTest(source, field) {
+  let current = source;
+  for (const segment of field.split('.')) {
+    if (current === null || current === undefined || typeof current !== 'object') {
+      return undefined;
+    }
+    current = current[segment];
+  }
+  return current;
+}
+
+function displaySettingsValueForTest(value, uninitialized) {
+  if (value === null || value === undefined) {
+    return uninitialized ? '未配置' : '未知';
+  }
+  return formatSettingsValueForTest(value);
+}
+
+function deriveCategoryApplyStateForTest(fieldStates, fallback) {
+  if (Array.isArray(fieldStates) && fieldStates.length > 0) {
+    const states = fieldStates.map((field) => field.apply_state);
+    if (states.includes('FAILED')) {
+      return 'FAILED';
+    }
+    if (states.includes('APPLYING')) {
+      return 'APPLYING';
+    }
+    if (states.includes('PENDING')) {
+      return 'PENDING';
+    }
+    if (states.includes('APPLIED')) {
+      return 'APPLIED';
+    }
+    return 'UNKNOWN';
+  }
+  return fallback ?? 'UNKNOWN';
+}
+
+function platformDesiredDiffersFromAppliedForTest(desired, applied) {
+  if (desired === null || desired === undefined) {
+    return false;
+  }
+  if (applied === null || applied === undefined) {
+    return true;
+  }
+  const desiredBrokers = Array.isArray(desired.kafka_brokers)
+    ? desired.kafka_brokers
+    : [];
+  const appliedBrokers = Array.isArray(applied.kafka_brokers)
+    ? applied.kafka_brokers
+    : [];
+  if (desiredBrokers.length !== appliedBrokers.length) {
+    return true;
+  }
+  return desiredBrokers.some((broker, index) => broker !== appliedBrokers[index]);
+}
+
+function settingsApplyStateSeverityForTest(state) {
+  switch (state) {
+    case 'APPLIED':
+    case 'HOT':
+      return 'normal';
+    case 'PENDING':
+    case 'APPLYING':
+    case 'AWAITING_RESTART':
+    case 'RESTART':
+    case 'NEXT_RECORDING':
+      return 'warning';
+    case 'FAILED':
+    case 'UNKNOWN':
+      return 'critical';
+    case 'SUPERSEDED':
+      return 'neutral';
+    default:
+      return 'neutral';
+  }
+}
+
+function platformHealthSeverityForTest(state) {
+  if (state === 'CONNECTED') {
+    return 'normal';
+  }
+  if (state === 'DEGRADED') {
+    return 'warning';
+  }
+  return 'critical';
+}
+
+function normalizeSettingsStateForTest(value) {
+  const text = (value ?? '').trim();
+  return text.length === 0 ? 'UNKNOWN' : text;
+}
+
+const SETTINGS_PROBE_CATEGORIES = [
+  'capture',
+  'recording',
+  'filters',
+  'suppression',
+  'normalization',
+];
+const SETTINGS_ALL_CATEGORIES = ['platform', ...SETTINGS_PROBE_CATEGORIES];
+
+const SETTINGS_PROBE_FIELDS = {
+  capture: [
+    { field: 'ring_mib', applyMode: 'RESTART' },
+    { field: 'warn_percent', applyMode: 'HOT' },
+    { field: 'degrade_percent', applyMode: 'HOT' },
+  ],
+  recording: [
+    { field: 'default_ttl_seconds', applyMode: 'NEXT_RECORDING' },
+    { field: 'max_ttl_seconds', applyMode: 'NEXT_RECORDING' },
+    { field: 'default_snaplen', applyMode: 'NEXT_RECORDING' },
+    { field: 'max_artifact_bytes', applyMode: 'NEXT_RECORDING' },
+  ],
+  filters: [{ field: 'max_active_sets', applyMode: 'RESTART' }],
+  suppression: [
+    { field: 'max_entries', applyMode: 'RESTART' },
+    { field: 'clock_skew_seconds', applyMode: 'HOT' },
+    { field: 'command_rate_per_second', applyMode: 'HOT' },
+    { field: 'command_rate_burst', applyMode: 'HOT' },
+  ],
+  normalization: [
+    { field: 'ndpi.ja3s_fingerprint_enabled', applyMode: 'RESTART' },
+    { field: 'ndpi.ja4c_fingerprint_enabled', applyMode: 'RESTART' },
+    { field: 'ndpi.tls_max_blocks', applyMode: 'RESTART' },
+  ],
+};
+
+const SETTINGS_BOOTSTRAP_FIELDS = {
+  platform: ['kafka_brokers'],
+  capture: ['ring_mib', 'warn_percent', 'degrade_percent'],
+  recording: [
+    'default_ttl_seconds',
+    'max_ttl_seconds',
+    'default_snaplen',
+    'max_artifact_bytes',
+  ],
+  filters: ['max_active_sets'],
+  suppression: [
+    'max_entries',
+    'clock_skew_seconds',
+    'command_rate_per_second',
+    'command_rate_burst',
+  ],
+  normalization: [
+    'ndpi.ja3s_fingerprint_enabled',
+    'ndpi.ja4c_fingerprint_enabled',
+    'ndpi.tls_max_blocks',
+  ],
+};
+
+async function readElementDetails(page, selector) {
+  return page.evaluate((target) => {
+    const element = document.querySelector(target);
+    if (element === null) {
+      return null;
+    }
+    const style = window.getComputedStyle(element);
+    const rect = element.getBoundingClientRect();
+    return {
+      text: (element.textContent ?? '').replace(/\s+/g, ' ').trim(),
+      rawText: (element.textContent ?? '').trim(),
+      dataState: element.getAttribute('data-state'),
+      dataSeverity: element.getAttribute('data-severity'),
+      dataMode: element.getAttribute('data-mode'),
+      dataBoolean: element.getAttribute('data-boolean'),
+      dataUnknown: element.getAttribute('data-unknown'),
+      dataField: element.getAttribute('data-field'),
+      dataApplyMode: element.getAttribute('data-apply-mode'),
+      dataApplyState: element.getAttribute('data-apply-state'),
+      dataPending: element.getAttribute('data-pending'),
+      disabled:
+        element.disabled === true ||
+        element.getAttribute('aria-disabled') === 'true',
+      visible:
+        rect.width > 0 &&
+        rect.height > 0 &&
+        style.visibility !== 'hidden' &&
+        style.display !== 'none',
+    };
+  }, selector);
+}
+
+async function readSettingsProbeRow(page, testId) {
+  return page.evaluate((target) => {
+    const row = document.querySelector(`[data-testid="${target}"]`);
+    if (row === null) {
+      return null;
+    }
+    const desiredEl = row.querySelector(`[data-testid="${target}-desired"]`);
+    const pendingEl = row.querySelector(`[data-testid="${target}-pending"]`);
+    const appliedEl = row.querySelector(`[data-testid="${target}-applied"]`);
+    const restartEl = row.querySelector(`[data-testid="${target}-restart-pending"]`);
+    const cells = [...row.querySelectorAll('td')].map((cell) =>
+      (cell.textContent ?? '').replace(/\s+/g, ' ').trim(),
+    );
+    return {
+      dataApplyMode: row.getAttribute('data-apply-mode'),
+      dataApplyState: row.getAttribute('data-apply-state'),
+      dataPending: row.getAttribute('data-pending'),
+      desiredText: (desiredEl?.textContent ?? '').trim(),
+      appliedText: (appliedEl?.textContent ?? '').trim(),
+      hasPendingTag: pendingEl !== null,
+      pendingTagText: (pendingEl?.textContent ?? '').trim(),
+      hasRestartPending: restartEl !== null,
+      restartPendingText: (restartEl?.textContent ?? '').trim(),
+      cells,
+    };
+  }, testId);
+}
+
+async function waitForResponseLogEntry(
+  contextState,
+  predicate,
+  label,
+  startIndex = 0,
+) {
+  if (contextState === null || contextState === undefined) {
+    return;
+  }
+  const deadline = Date.now() + WAIT_TIMEOUT_MS;
+  while (Date.now() < deadline) {
+    if ((contextState.responseLog ?? []).slice(startIndex).some(predicate)) {
+      return;
+    }
+    await sleep(50);
+  }
+  throw new Error(`timed out waiting for ${label}`);
+}
+
+function completeKafkaBrokerInputForTest(input, defaultPort = 9092) {
+  if (input.length === 0) {
+    return input;
+  }
+  if (/[\s/@?#%]/.test(input)) {
+    return input;
+  }
+  if (input.startsWith('[')) {
+    const closingBracket = input.indexOf(']');
+    if (closingBracket === -1) {
+      return input;
+    }
+    return input.slice(closingBracket + 1) === ''
+      ? `${input}:${defaultPort}`
+      : input;
+  }
+  const colonCount = input.split(':').length - 1;
+  if (colonCount === 0) {
+    return `${input}:${defaultPort}`;
+  }
+  if (colonCount === 1) {
+    return input;
+  }
+  return `[${input}]:${defaultPort}`;
+}
+
+async function assertSettingsPage(a, page, fixtureCase, contextState = null) {
+  const response = fixtureCase.responses['GET /v1/settings'];
+  if (response === undefined || response === null || response.status !== 200) {
+    a.check(
+      'settings.fixture_response_available',
+      false,
+      { status: 200, body: 'SettingsSnapshot' },
+      response ?? null,
+    );
+    return;
+  }
+  const snapshot = response.body;
+  const summaryResponse = fixtureCase.responses['GET /v1/settings/summary'];
+  const summaryEndpoint =
+    summaryResponse !== undefined && summaryResponse.status === 200
+      ? summaryResponse.body
+      : null;
+  await waitForPageSettled(page, 'settings');
+  await waitForCondition(
+    page,
+    () => document.querySelector('[data-testid="settings-store-state"]') !== null,
+    null,
+    'settings snapshot to render',
+  );
+  await waitForResponseLogEntry(
+    contextState,
+    (entry) =>
+      entry.key === 'GET /v1/settings' &&
+      entry.case === fixtureCase.case &&
+      entry.status === response.status,
+    `${fixtureCase.case} GET /v1/settings response`,
+  );
+  await waitForResponseLogEntry(
+    contextState,
+    (entry) =>
+      entry.key === 'GET /v1/settings/summary' &&
+      entry.case === fixtureCase.case &&
+      entry.status === (summaryResponse?.status ?? 200),
+    `${fixtureCase.case} GET /v1/settings/summary response`,
+  );
+  const settingsResponses = (contextState?.responseLog ?? []).filter(
+    (entry) =>
+      entry.key === 'GET /v1/settings' &&
+      entry.case === fixtureCase.case &&
+      entry.status === response.status,
+  );
+  const summaryResponses = (contextState?.responseLog ?? []).filter(
+    (entry) =>
+      entry.key === 'GET /v1/settings/summary' &&
+      entry.case === fixtureCase.case &&
+      entry.status === (summaryResponse?.status ?? 200),
+  );
+  a.check(
+    'settings.endpoints_hit',
+    settingsResponses.length > 0 && summaryResponses.length > 0,
+    {
+      'GET /v1/settings': response.status,
+      'GET /v1/settings/summary': summaryResponse?.status ?? 200,
+      hits_required: true,
+    },
+    {
+      settings_responses: settingsResponses.length,
+      summary_responses: summaryResponses.length,
+    },
+  );
+
+  const shellTitle = await getText(page, '[data-testid="shell-page-title"]');
+  const pageLayoutTitle = await getText(page, '[data-testid="page-layout"] h3');
+  a.check(
+    'settings.page_title',
+    shellTitle === PAGE_TITLES.settings && pageLayoutTitle === PAGE_TITLES.settings,
+    { shell_title: PAGE_TITLES.settings, page_title: PAGE_TITLES.settings },
+    { shell_title: shellTitle, page_title: pageLayoutTitle },
+  );
+  a.check(
+    'settings.loading_settled_with_snapshot',
+    !(await exists(page, '[data-testid="settings-loading"]')) &&
+      !(await exists(page, '[data-testid="settings-initial-error"]')) &&
+      (await exists(page, '[data-testid="settings-system-info"]')) &&
+      (await exists(page, '[data-testid="settings-uninitialized"]')) ===
+        (snapshot.store?.state === 'UNINITIALIZED'),
+    {
+      loading: false,
+      initial_error: false,
+      system_info: true,
+      uninitialized_banner: snapshot.store?.state === 'UNINITIALIZED',
+    },
+    {
+      loading: await exists(page, '[data-testid="settings-loading"]'),
+      initial_error: await exists(page, '[data-testid="settings-initial-error"]'),
+      system_info: await exists(page, '[data-testid="settings-system-info"]'),
+      uninitialized_banner: await exists(
+        page,
+        '[data-testid="settings-uninitialized"]',
+      ),
+    },
+  );
+
+  const store = snapshot.store ?? {};
+  const storeStateBadge = await readElementDetails(
+    page,
+    '[data-testid="settings-store-state"] [data-state]',
+  );
+  const storeStateText = await getText(page, '[data-testid="settings-store-state"]');
+  const storeConnectionBadge = await readElementDetails(
+    page,
+    '[data-testid="settings-store-connection"] [data-state]',
+  );
+  const storeConnectionState = normalizeSettingsStateForTest(
+    store.connection_state,
+  );
+  const storeMismatches = [];
+  if (
+    storeStateBadge === null ||
+    storeStateBadge.dataState !== store.state ||
+    storeStateText !== store.state ||
+    storeStateBadge.dataSeverity !==
+      (store.state === 'READY' ? 'normal' : 'critical')
+  ) {
+    storeMismatches.push({
+      field: 'store.state',
+      expected: {
+        state: store.state,
+        severity: store.state === 'READY' ? 'normal' : 'critical',
+      },
+      actual: { badge: storeStateBadge, text: storeStateText },
+    });
+  }
+  if (
+    storeConnectionBadge === null ||
+    storeConnectionBadge.dataState !== storeConnectionState ||
+    storeConnectionBadge.dataSeverity !==
+      platformHealthSeverityForTest(storeConnectionState) ||
+    storeConnectionBadge.text !== storeConnectionState
+  ) {
+    storeMismatches.push({
+      field: 'store.connection_state',
+      expected: {
+        state: storeConnectionState,
+        severity: platformHealthSeverityForTest(storeConnectionState),
+      },
+      actual: storeConnectionBadge,
+    });
+  }
+  for (const [field, selector, expected] of [
+    [
+      'store.schema_version',
+      '[data-testid="settings-store-schema-version"]',
+      formatUnknownValueForTest(store.schema_version),
+    ],
+    [
+      'store.migration_version',
+      '[data-testid="settings-store-migration-version"]',
+      formatUnknownValueForTest(store.migration_version),
+    ],
+    [
+      'store.last_error',
+      '[data-testid="settings-store-last-error"]',
+      formatOperationErrorForTest(store.last_error),
+    ],
+  ]) {
+    const actual = await getText(page, selector);
+    if (actual !== expected) {
+      storeMismatches.push({ field, expected, actual });
+    }
+  }
+  a.check(
+    'settings.store_state',
+    storeMismatches.length === 0,
+    {
+      state: store.state,
+      connection_state: storeConnectionState,
+      schema_version: formatUnknownValueForTest(store.schema_version),
+      migration_version: formatUnknownValueForTest(store.migration_version),
+      last_error: formatOperationErrorForTest(store.last_error),
+    },
+    storeMismatches,
+  );
+
+  const summary = snapshot.summary ?? {};
+  const summaryApplyState = normalizeSettingsStateForTest(summary.apply_state);
+  const summaryBadge = await readElementDetails(
+    page,
+    '[data-testid="settings-summary-apply-state"] [data-state]',
+  );
+  a.check(
+    'settings.summary_apply_state',
+    summaryBadge !== null &&
+      summaryBadge.dataState === summaryApplyState &&
+      summaryBadge.text === summaryApplyState &&
+      summaryBadge.dataSeverity ===
+        settingsApplyStateSeverityForTest(summaryApplyState),
+    {
+      state: summaryApplyState,
+      severity: settingsApplyStateSeverityForTest(summaryApplyState),
+    },
+    summaryBadge,
+  );
+
+  const uninitialized = store.state === 'UNINITIALIZED';
+  const platform = snapshot.platform ?? {};
+  const platformApplyState = normalizeSettingsStateForTest(
+    deriveCategoryApplyStateForTest(platform.field_states, platform.apply_state),
+  );
+  const platformApplyBadge = await readElementDetails(
+    page,
+    '[data-testid="platform-apply-state"] [data-state]',
+  );
+  const platformDesiredPending = platformDesiredDiffersFromAppliedForTest(
+    platform.desired,
+    platform.applied,
+  );
+  const platformPendingDetails = await readElementDetails(
+    page,
+    '[data-testid="platform-pending-desired"]',
+  );
+  const platformMismatches = [];
+  if (
+    platformApplyBadge === null ||
+    platformApplyBadge.dataState !== platformApplyState ||
+    platformApplyBadge.text !== platformApplyState ||
+    platformApplyBadge.dataSeverity !==
+      settingsApplyStateSeverityForTest(platformApplyState)
+  ) {
+    platformMismatches.push({
+      field: 'platform.apply_state',
+      expected: {
+        state: platformApplyState,
+        severity: settingsApplyStateSeverityForTest(platformApplyState),
+      },
+      actual: platformApplyBadge,
+    });
+  }
+  for (const [field, selector, expected] of [
+    [
+      'platform.desired_revision',
+      '[data-testid="platform-desired-revision"]',
+      formatUnknownValueForTest(platform.desired_revision),
+    ],
+    [
+      'platform.applied_revision',
+      '[data-testid="platform-applied-revision"]',
+      formatUnknownValueForTest(platform.applied_revision),
+    ],
+    [
+      'platform.source',
+      '[data-testid="platform-source"]',
+      platform.source ?? '未知',
+    ],
+    [
+      'platform.updated_by',
+      '[data-testid="platform-updated-by"]',
+      platform.updated_by ?? '未知',
+    ],
+    [
+      'platform.updated_at',
+      '[data-testid="platform-updated-at"]',
+      formatTimestampForTest(platform.updated_at),
+    ],
+    [
+      'platform.applied_at',
+      '[data-testid="platform-applied-at"]',
+      formatTimestampForTest(platform.applied_at),
+    ],
+    [
+      'platform.last_error',
+      '[data-testid="platform-last-error"]',
+      formatOperationErrorForTest(platform.last_error),
+    ],
+    [
+      'platform.desired.kafka_brokers',
+      '[data-testid="platform-desired-brokers"]',
+      displaySettingsValueForTest(platform.desired?.kafka_brokers, uninitialized),
+    ],
+    [
+      'platform.applied.kafka_brokers',
+      '[data-testid="platform-applied-brokers"]',
+      displaySettingsValueForTest(platform.applied?.kafka_brokers, uninitialized),
+    ],
+  ]) {
+    const actual = await getText(page, selector);
+    if (actual !== expected) {
+      platformMismatches.push({ field, expected, actual });
+    }
+  }
+  if (platformDesiredPending) {
+    const expectedBrokers = displaySettingsValueForTest(
+      platform.desired?.kafka_brokers,
+      false,
+    );
+    if (
+      platformPendingDetails === null ||
+      !platformPendingDetails.text.replace(/\s+/g, '').includes(`${expectedBrokers.replace(/\s+/g, '')}待生效`)
+    ) {
+      platformMismatches.push({
+        field: 'platform.pending_desired',
+        expected: `${expectedBrokers}待生效`,
+        actual: platformPendingDetails,
+      });
+    }
+  } else if (platformPendingDetails !== null) {
+    platformMismatches.push({
+      field: 'platform.pending_desired',
+      expected: null,
+      actual: platformPendingDetails,
+    });
+  }
+  a.check(
+    'settings.platform_values',
+    platformMismatches.length === 0,
+    {
+      apply_state: platformApplyState,
+      desired_revision: formatUnknownValueForTest(platform.desired_revision),
+      applied_revision: formatUnknownValueForTest(platform.applied_revision),
+      source: platform.source ?? '未知',
+      updated_by: platform.updated_by ?? '未知',
+      pending_desired: platformDesiredPending,
+    },
+    platformMismatches,
+  );
+
+  const health = platform.health ?? {};
+  const healthState = normalizeSettingsStateForTest(health.state);
+  const healthContainer = await readElementDetails(page, '[data-testid="platform-health"]');
+  const healthBadge = await readElementDetails(
+    page,
+    '[data-testid="platform-health-state"] [data-state]',
+  );
+  const healthMismatches = [];
+  if (
+    healthContainer === null ||
+    healthContainer.dataState !== health.state ||
+    healthBadge === null ||
+    healthBadge.dataState !== healthState ||
+    healthBadge.text !== healthState ||
+    healthBadge.dataSeverity !== platformHealthSeverityForTest(healthState)
+  ) {
+    healthMismatches.push({
+      field: 'platform.health.state',
+      expected: {
+        container_data_state: health.state,
+        state: healthState,
+        severity: platformHealthSeverityForTest(healthState),
+      },
+      actual: { container: healthContainer, badge: healthBadge },
+    });
+  }
+  for (const [field, selector, expected] of [
+    [
+      'platform.health.checked_at',
+      '[data-testid="platform-health-checked-at"]',
+      formatTimestampForTest(health.checked_at),
+    ],
+    [
+      'platform.health.latency_ms',
+      '[data-testid="platform-health-latency"]',
+      formatUnknownValueForTest(health.latency_ms, (value) => `${value} ms`),
+    ],
+    [
+      'platform.health.last_error',
+      '[data-testid="platform-health-last-error"]',
+      formatOperationErrorForTest(health.last_error),
+    ],
+  ]) {
+    const actual = await getText(page, selector);
+    if (actual !== expected) {
+      healthMismatches.push({ field, expected, actual });
+    }
+  }
+  a.check(
+    'settings.platform_health',
+    healthMismatches.length === 0,
+    {
+      state: healthState,
+      severity: platformHealthSeverityForTest(healthState),
+      checked_at: formatTimestampForTest(health.checked_at),
+      latency_ms: formatUnknownValueForTest(health.latency_ms, (value) => `${value} ms`),
+      last_error: formatOperationErrorForTest(health.last_error),
+    },
+    healthMismatches,
+  );
+
+  const platformFieldStates = Array.isArray(platform.field_states)
+    ? platform.field_states
+    : [];
+  const platformFieldActual = await page.evaluate(() => {
+    const table = document.querySelector('[data-testid="platform-field-states"]');
+    if (table === null) {
+      return null;
+    }
+    return [...table.querySelectorAll('tbody tr')].map((row) => ({
+      testId: row.getAttribute('data-testid'),
+      field: row.getAttribute('data-field'),
+      applyMode: row.getAttribute('data-apply-mode'),
+      applyState: row.getAttribute('data-apply-state'),
+      cells: [...row.querySelectorAll('td')].map((cell) =>
+        (cell.textContent ?? '').replace(/\s+/g, ' ').trim(),
+      ),
+    }));
+  });
+  const platformFieldMismatches = platformFieldActual === null
+    ? [{ expected: platformFieldStates.length, actual: null }]
+    : [];
+  if (platformFieldActual !== null) {
+    if (platformFieldActual.length !== platformFieldStates.length) {
+      platformFieldMismatches.push({
+        expected_count: platformFieldStates.length,
+        actual_count: platformFieldActual.length,
+      });
+    }
+    for (const fieldState of platformFieldStates) {
+      const actual = platformFieldActual.find(
+        (row) => row.field === fieldState.field,
+      );
+      const expected = {
+        testId: `field-state-platform-${fieldState.field}`,
+        field: fieldState.field,
+        applyMode: fieldState.apply_mode,
+        applyState: fieldState.apply_state,
+        lastError: formatOperationErrorForTest(fieldState.last_error),
+      };
+      if (
+        actual === undefined ||
+        actual.testId !== expected.testId ||
+        actual.applyMode !== expected.applyMode ||
+        actual.applyState !== expected.applyState ||
+        actual.cells[0] !== expected.field ||
+        !actual.cells[1].startsWith(normalizeSettingsStateForTest(expected.applyMode)) ||
+        !actual.cells[2].startsWith(normalizeSettingsStateForTest(expected.applyState)) ||
+        actual.cells[3] !== expected.lastError
+      ) {
+        platformFieldMismatches.push({ expected, actual: actual ?? null });
+      }
+    }
+  }
+  a.check(
+    'settings.platform_field_states',
+    platformFieldMismatches.length === 0,
+    platformFieldStates.map((fieldState) => ({
+      field: fieldState.field,
+      apply_mode: fieldState.apply_mode,
+      apply_state: fieldState.apply_state,
+      last_error: formatOperationErrorForTest(fieldState.last_error),
+    })),
+    platformFieldMismatches,
+  );
+
+  for (const category of SETTINGS_PROBE_CATEGORIES) {
+    await clickSelector(page, `[data-testid="settings-tab-${category}"]`);
+    await waitForCondition(
+      page,
+      (target) => {
+        const tab = document.querySelector(`[data-testid="settings-tab-${target}"]`);
+        return (
+          document.querySelector(`[data-testid="settings-panel-${target}"]`) !== null &&
+          tab?.getAttribute('aria-selected') === 'true'
+        );
+      },
+      category,
+      `settings tab ${category} active`,
+    );
+    const state = snapshot[category] ?? {};
+    const fieldStates = Array.isArray(state.field_states)
+      ? state.field_states
+      : [];
+    const applyState = normalizeSettingsStateForTest(
+      deriveCategoryApplyStateForTest(fieldStates, state.apply_state),
+    );
+    const applyBadge = await readElementDetails(
+      page,
+      `[data-testid="probe-apply-state-${category}"] [data-state]`,
+    );
+    const metaMismatches = [];
+    if (
+      applyBadge === null ||
+      applyBadge.dataState !== applyState ||
+      applyBadge.text !== applyState ||
+      applyBadge.dataSeverity !== settingsApplyStateSeverityForTest(applyState)
+    ) {
+      metaMismatches.push({
+        field: 'apply_state',
+        expected: {
+          state: applyState,
+          severity: settingsApplyStateSeverityForTest(applyState),
+        },
+        actual: applyBadge,
+      });
+    }
+    for (const [field, selector, expected] of [
+      [
+        'desired_revision',
+        `[data-testid="probe-desired-revision-${category}"]`,
+        formatUnknownValueForTest(state.desired_revision),
+      ],
+      [
+        'applied_revision',
+        `[data-testid="probe-applied-revision-${category}"]`,
+        formatUnknownValueForTest(state.applied_revision),
+      ],
+      [
+        'source',
+        `[data-testid="probe-source-${category}"]`,
+        state.source ?? '未知',
+      ],
+      [
+        'updated_by',
+        `[data-testid="probe-updated-by-${category}"]`,
+        state.updated_by ?? '未知',
+      ],
+      [
+        'updated_at',
+        `[data-testid="probe-updated-at-${category}"]`,
+        formatTimestampForTest(state.updated_at),
+      ],
+      [
+        'applied_at',
+        `[data-testid="probe-applied-at-${category}"]`,
+        formatTimestampForTest(state.applied_at),
+      ],
+      [
+        'last_error',
+        `[data-testid="probe-last-error-${category}"]`,
+        formatOperationErrorForTest(state.last_error),
+      ],
+    ]) {
+      const actual = await getText(page, selector);
+      if (actual !== expected) {
+        metaMismatches.push({ field, expected, actual });
+      }
+    }
+    a.check(
+      `settings.probe_${category}_meta`,
+      metaMismatches.length === 0,
+      {
+        apply_state: applyState,
+        desired_revision: formatUnknownValueForTest(state.desired_revision),
+        applied_revision: formatUnknownValueForTest(state.applied_revision),
+        source: state.source ?? '未知',
+        updated_by: state.updated_by ?? '未知',
+        updated_at: formatTimestampForTest(state.updated_at),
+        applied_at: formatTimestampForTest(state.applied_at),
+        last_error: formatOperationErrorForTest(state.last_error),
+      },
+      metaMismatches,
+    );
+
+    const specs = SETTINGS_PROBE_FIELDS[category];
+    const fieldNames = specs.map((spec) => spec.field);
+    for (const fieldState of fieldStates) {
+      if (!fieldNames.includes(fieldState.field)) {
+        fieldNames.push(fieldState.field);
+      }
+    }
+    const fieldMismatches = [];
+    for (const fieldName of fieldNames) {
+      const spec = specs.find((item) => item.field === fieldName);
+      const fieldState = fieldStates.find((item) => item.field === fieldName);
+      const fallbackApplyMode =
+        spec?.applyMode ?? fieldState?.apply_mode ?? 'UNKNOWN';
+      const applyMode = normalizeSettingsStateForTest(
+        fieldState?.apply_mode ?? fallbackApplyMode,
+      );
+      const fieldApplyState = normalizeSettingsStateForTest(
+        fieldState?.apply_state ?? 'UNKNOWN',
+      );
+      const desiredRaw = getSettingsPathValueForTest(state.desired, fieldName);
+      const appliedRaw = getSettingsPathValueForTest(state.applied, fieldName);
+      const desiredIsNull = state.desired === null || state.desired === undefined;
+      const appliedIsNull = state.applied === null || state.applied === undefined;
+      const desiredText = desiredIsNull
+        ? '未配置'
+        : desiredRaw === undefined || desiredRaw === null
+          ? '未知'
+          : formatSettingsValueForTest(desiredRaw);
+      const appliedText = appliedIsNull
+        ? '未配置'
+        : appliedRaw === undefined || appliedRaw === null
+          ? '未知'
+          : formatSettingsValueForTest(appliedRaw);
+      const pending =
+        (desiredRaw !== undefined &&
+          (appliedRaw === undefined || desiredRaw !== appliedRaw)) ||
+        fieldApplyState === 'PENDING' ||
+        fieldApplyState === 'APPLYING';
+      const restartPending =
+        applyMode === 'RESTART' &&
+        (fieldApplyState === 'PENDING' || fieldApplyState === 'APPLYING');
+      const expectedLastError =
+        fieldState === undefined
+          ? '未知'
+          : formatOperationErrorForTest(fieldState.last_error);
+      const testId = `probe-field-${category}-${fieldName}`;
+      const row = await readSettingsProbeRow(page, testId);
+      const expected = {
+        dataApplyMode: applyMode,
+        dataApplyState: fieldApplyState,
+        dataPending: pending ? 'true' : 'false',
+        desiredText: `${desiredText}${pending ? '待生效' : ''}`,
+        appliedText,
+        hasPendingTag: pending,
+        hasRestartPending: restartPending,
+        lastError: expectedLastError,
+      };
+      const actual = row === null ? null : {
+        dataApplyMode: row.dataApplyMode,
+        dataApplyState: row.dataApplyState,
+        dataPending: row.dataPending,
+        desiredText: row.desiredText.replace(/\s+/g, ''),
+        appliedText: row.appliedText,
+        hasPendingTag: row.hasPendingTag,
+        hasRestartPending: row.hasRestartPending,
+        lastError: row.cells[5] ?? null,
+      };
+      const ok =
+        row !== null &&
+        row.dataApplyMode === expected.dataApplyMode &&
+        row.dataApplyState === expected.dataApplyState &&
+        row.dataPending === expected.dataPending &&
+        row.desiredText.replace(/\s+/g, '') ===
+          expected.desiredText.replace(/\s+/g, '') &&
+        row.appliedText === expected.appliedText &&
+        row.hasPendingTag === expected.hasPendingTag &&
+        (!pending || row.pendingTagText === '待生效') &&
+        row.hasRestartPending === expected.hasRestartPending &&
+        (!restartPending || row.restartPendingText === '等待重启') &&
+        row.cells.length >= 6 &&
+        row.cells[0] === fieldName &&
+        row.cells[3].replace(/\s+/g, '').startsWith(expected.dataApplyMode) &&
+        row.cells[4] === expected.dataApplyState &&
+        row.cells[5] === expected.lastError;
+      if (!ok) {
+        fieldMismatches.push({
+          field: fieldName,
+          expected,
+          actual: row === null ? null : { ...actual, cells: row.cells },
+        });
+      }
+    }
+    a.check(
+      `settings.probe_${category}_fields`,
+      fieldMismatches.length === 0,
+      fieldNames.map((fieldName) => {
+        const fieldState = fieldStates.find((item) => item.field === fieldName);
+        const spec = specs.find((item) => item.field === fieldName);
+        return {
+          field: fieldName,
+          apply_mode: normalizeSettingsStateForTest(
+            fieldState?.apply_mode ?? spec?.applyMode,
+          ),
+          apply_state: normalizeSettingsStateForTest(
+            fieldState?.apply_state ?? 'UNKNOWN',
+          ),
+        };
+      }),
+      fieldMismatches,
+    );
+
+    if (category === 'normalization') {
+      const derived = snapshot.normalization?.derived?.ndpi ?? {};
+      const derivedMismatches = [];
+      const derivedFields = [
+        ['ja4r', 'normalization-derived-ja4r'],
+        ['risk_bitmap_version', 'normalization-derived-risk-bitmap-version'],
+        ['model_version', 'normalization-derived-model-version'],
+        ['config_sha256', 'normalization-derived-config-sha256'],
+        [
+          'exporter_config_sha256',
+          'normalization-derived-exporter-config-sha256',
+        ],
+      ];
+      if (!(await exists(page, '[data-testid="normalization-derived"]'))) {
+        derivedMismatches.push({ field: 'normalization-derived', expected: true, actual: false });
+      }
+      for (const [field, testId] of derivedFields) {
+        const expected = formatSettingsValueForTest(derived?.[field]);
+        const actual = await getText(page, `[data-testid="${testId}"]`);
+        if (actual !== expected) {
+          derivedMismatches.push({ field, expected, actual });
+        }
+      }
+      a.check(
+        'settings.normalization_derived',
+        derivedMismatches.length === 0,
+        Object.fromEntries(
+          derivedFields.map(([field]) => [
+            field,
+            formatSettingsValueForTest(derived?.[field]),
+          ]),
+        ),
+        derivedMismatches,
+      );
+    }
+  }
+  await clickSelector(page, '[data-testid="settings-tab-capture"]');
+
+  const summaryEndpointExpectedPending =
+    summaryEndpoint !== null &&
+    summaryEndpoint.store_state === 'READY' &&
+    Array.isArray(summaryEndpoint.pending_sections) &&
+    Array.isArray(summaryEndpoint.pending_restart_sections) &&
+    Array.isArray(summaryEndpoint.failed_sections) &&
+    (summaryEndpoint.pending_sections.length > 0 ||
+      summaryEndpoint.pending_restart_sections.length > 0 ||
+      summaryEndpoint.failed_sections.length > 0);
+  const pendingBadge = await readElementDetails(
+    page,
+    '[data-testid="settings-pending-badge"]',
+  );
+  a.check(
+    'settings.summary_pending_badge',
+    summaryEndpointExpectedPending
+      ? pendingBadge !== null && pendingBadge.text === '系统设置待处理'
+      : pendingBadge === null,
+    { pending_badge_visible: summaryEndpointExpectedPending },
+    pendingBadge,
+  );
+
+  if (fixtureCase.case === 'STATE_SERVICE_DEGRADED') {
+    const summaryEndpointBody = summaryEndpoint ?? {};
+    const captureRow = await readSettingsProbeRow(
+      page,
+      'probe-field-capture-ring_mib',
+    );
+    const captureCategoryBadge = await readElementDetails(
+      page,
+      '[data-testid="probe-apply-state-capture"] [data-state]',
+    );
+    await clickSelector(page, '[data-testid="settings-tab-normalization"]');
+    await waitForCondition(
+      page,
+      () => document.querySelector('[data-testid="settings-panel-normalization"]') !== null,
+      null,
+      'normalization panel active',
+    );
+    const normalizationCategoryBadge = await readElementDetails(
+      page,
+      '[data-testid="probe-apply-state-normalization"] [data-state]',
+    );
+    const normalizationLastError = await getText(
+      page,
+      '[data-testid="probe-last-error-normalization"]',
+    );
+    const normalizationRow = await readSettingsProbeRow(
+      page,
+      'probe-field-normalization-ndpi.tls_max_blocks',
+    );
+    const expectedNormalizationError = formatOperationErrorForTest(
+      snapshot.normalization?.last_error,
+    );
+    const expectedFailureMessage =
+      snapshot.normalization?.last_error?.message ?? '';
+    const expectedFailureCode =
+      snapshot.normalization?.last_error?.code ?? '';
+    const pageText = await bodyText(page);
+    const pendingRestartSections = Array.isArray(
+      summaryEndpointBody.pending_restart_sections,
+    )
+      ? summaryEndpointBody.pending_restart_sections
+      : [];
+    const failedSections = Array.isArray(summaryEndpointBody.failed_sections)
+      ? summaryEndpointBody.failed_sections
+      : [];
+    const expectedCapturePending =
+      Array.isArray(summaryEndpointBody.pending_sections) &&
+      summaryEndpointBody.pending_sections.includes('capture');
+    const expectedCaptureDesired = formatSettingsValueForTest(
+      getSettingsPathValueForTest(snapshot.capture?.desired, 'ring_mib'),
+    );
+    const expectedCaptureApplied = formatSettingsValueForTest(
+      getSettingsPathValueForTest(snapshot.capture?.applied, 'ring_mib'),
+    );
+    const normalizationDesiredRaw = getSettingsPathValueForTest(
+      snapshot.normalization?.desired,
+      'ndpi.tls_max_blocks',
+    );
+    const normalizationAppliedRaw = getSettingsPathValueForTest(
+      snapshot.normalization?.applied,
+      'ndpi.tls_max_blocks',
+    );
+    const normalizationTlsFieldState = Array.isArray(
+      snapshot.normalization?.field_states,
+    )
+      ? snapshot.normalization.field_states.find(
+          (fieldState) => fieldState.field === 'ndpi.tls_max_blocks',
+        )
+      : undefined;
+    const expectedNormalizationDesired =
+      formatSettingsValueForTest(normalizationDesiredRaw);
+    const expectedNormalizationApplied =
+      formatSettingsValueForTest(normalizationAppliedRaw);
+    const expectedNormalizationPending =
+      (normalizationDesiredRaw !== undefined &&
+        (normalizationAppliedRaw === undefined ||
+          normalizationDesiredRaw !== normalizationAppliedRaw)) ||
+      normalizationTlsFieldState?.apply_state === 'PENDING' ||
+      normalizationTlsFieldState?.apply_state === 'APPLYING';
+    const expectedNormalizationPendingTag =
+      normalizationTlsFieldState?.apply_state === 'PENDING' ||
+      normalizationTlsFieldState?.apply_state === 'APPLYING';
+    const captureFieldState = Array.isArray(snapshot.capture?.field_states)
+      ? snapshot.capture.field_states.find(
+          (fieldState) => fieldState.field === 'ring_mib',
+        )
+      : undefined;
+    const captureCategoryApplyState = normalizeSettingsStateForTest(
+      snapshot.capture?.apply_state,
+    );
+    const normalizationCategoryApplyState = normalizeSettingsStateForTest(
+      snapshot.normalization?.apply_state,
+    );
+    const declaredConditions = fixtureCase.declared_conditions ?? {};
+    const expectedSummaryPendingSections = Array.isArray(
+      declaredConditions.settings_pending_sections,
+    )
+      ? declaredConditions.settings_pending_sections
+      : summaryEndpointBody.pending_sections ?? [];
+    const expectedSummaryPendingRestartSections = Array.isArray(
+      declaredConditions.settings_pending_restart_sections,
+    )
+      ? declaredConditions.settings_pending_restart_sections
+      : summaryEndpointBody.pending_restart_sections ?? [];
+    const expectedSummaryFailedSections = Array.isArray(
+      declaredConditions.settings_failed_sections,
+    )
+      ? declaredConditions.settings_failed_sections
+      : summaryEndpointBody.failed_sections ?? [];
+    a.check(
+      'settings.service_degraded_snapshot_summary_complement',
+      captureCategoryApplyState === 'PENDING' &&
+        snapshot.capture?.last_error === null &&
+        captureFieldState?.apply_mode === 'RESTART' &&
+        captureFieldState?.apply_state === 'PENDING' &&
+        captureFieldState?.last_error === null &&
+        deriveCategoryApplyStateForTest(
+          snapshot.capture?.field_states,
+          snapshot.capture?.apply_state,
+        ) === 'PENDING' &&
+        captureCategoryBadge !== null &&
+        captureCategoryBadge.dataState === captureCategoryApplyState &&
+        captureCategoryBadge.dataSeverity === 'warning' &&
+        captureRow !== null &&
+        captureRow.dataApplyState === captureFieldState?.apply_state &&
+        normalizationCategoryApplyState === 'FAILED' &&
+        expectedFailureCode.length > 0 &&
+        expectedFailureMessage.length > 0 &&
+        snapshot.normalization?.last_error?.code === expectedFailureCode &&
+        snapshot.normalization?.last_error?.message === expectedFailureMessage &&
+        normalizationTlsFieldState?.apply_mode === 'RESTART' &&
+        normalizationTlsFieldState?.apply_state === 'FAILED' &&
+        normalizationTlsFieldState?.last_error?.code === expectedFailureCode &&
+        normalizationTlsFieldState?.last_error?.message === expectedFailureMessage &&
+        deriveCategoryApplyStateForTest(
+          snapshot.normalization?.field_states,
+          snapshot.normalization?.apply_state,
+        ) === 'FAILED' &&
+        normalizationCategoryBadge !== null &&
+        normalizationCategoryBadge.dataState === normalizationCategoryApplyState &&
+        normalizationCategoryBadge.dataSeverity === 'critical' &&
+        normalizationRow !== null &&
+        normalizationRow.dataApplyState ===
+          normalizationTlsFieldState?.apply_state &&
+        isDeepStrictEqual(snapshot.summary, summaryEndpoint) &&
+        summaryEndpointBody.store_state === snapshot.store?.state &&
+        summaryEndpointBody.apply_state === 'FAILED' &&
+        summaryEndpointBody.apply_state === snapshot.summary?.apply_state &&
+        isDeepStrictEqual(
+          summaryEndpointBody.pending_sections,
+          expectedSummaryPendingSections,
+        ) &&
+        isDeepStrictEqual(
+          summaryEndpointBody.pending_restart_sections,
+          expectedSummaryPendingRestartSections,
+        ) &&
+        isDeepStrictEqual(
+          summaryEndpointBody.failed_sections,
+          expectedSummaryFailedSections,
+        ) &&
+        expectedSummaryPendingSections.includes('capture') &&
+        expectedSummaryPendingRestartSections.includes('capture') &&
+        expectedSummaryFailedSections.includes('normalization') &&
+        captureCategoryApplyState !== 'AWAITING_RESTART' &&
+        normalizationCategoryApplyState !== 'AWAITING_RESTART' &&
+        captureFieldState?.apply_state !== 'AWAITING_RESTART' &&
+        normalizationTlsFieldState?.apply_state !== 'AWAITING_RESTART',
+      {
+        snapshot: {
+          capture_apply_state: captureCategoryApplyState,
+          capture_last_error: snapshot.capture?.last_error ?? null,
+          capture_ring_mib_apply_mode: captureFieldState?.apply_mode ?? null,
+          capture_ring_mib_apply_state: captureFieldState?.apply_state ?? null,
+          normalization_apply_state: normalizationCategoryApplyState,
+          normalization_last_error_code:
+            snapshot.normalization?.last_error?.code ?? null,
+          normalization_tls_max_blocks_apply_mode:
+            normalizationTlsFieldState?.apply_mode ?? null,
+          normalization_tls_max_blocks_apply_state:
+            normalizationTlsFieldState?.apply_state ?? null,
+        },
+        summary: {
+          apply_state: summaryEndpointBody.apply_state ?? null,
+          pending_sections: summaryEndpointBody.pending_sections ?? [],
+          pending_restart_sections:
+            summaryEndpointBody.pending_restart_sections ?? [],
+          failed_sections: summaryEndpointBody.failed_sections ?? [],
+          matches_snapshot_summary: isDeepStrictEqual(
+            snapshot.summary,
+            summaryEndpoint,
+          ),
+        },
+        page: {
+          capture_badge: captureCategoryBadge?.dataState ?? null,
+          capture_row: captureRow?.dataApplyState ?? null,
+          normalization_badge: normalizationCategoryBadge?.dataState ?? null,
+          normalization_row: normalizationRow?.dataApplyState ?? null,
+        },
+      },
+      {
+        snapshot: {
+          capture_apply_state: snapshot.capture?.apply_state ?? null,
+          capture_last_error: snapshot.capture?.last_error ?? null,
+          capture_ring_mib_apply_mode: captureFieldState?.apply_mode ?? null,
+          capture_ring_mib_apply_state: captureFieldState?.apply_state ?? null,
+          normalization_apply_state: snapshot.normalization?.apply_state ?? null,
+          normalization_last_error_code:
+            snapshot.normalization?.last_error?.code ?? null,
+          normalization_tls_max_blocks_apply_mode:
+            normalizationTlsFieldState?.apply_mode ?? null,
+          normalization_tls_max_blocks_apply_state:
+            normalizationTlsFieldState?.apply_state ?? null,
+        },
+        summary: {
+          apply_state: summaryEndpointBody.apply_state ?? null,
+          pending_sections: summaryEndpointBody.pending_sections ?? [],
+          pending_restart_sections:
+            summaryEndpointBody.pending_restart_sections ?? [],
+          failed_sections: summaryEndpointBody.failed_sections ?? [],
+          endpoint_summary: summaryEndpoint,
+          snapshot_summary: snapshot.summary ?? null,
+        },
+        page: {
+          capture_badge: captureCategoryBadge,
+          capture_row: captureRow,
+          normalization_badge: normalizationCategoryBadge,
+          normalization_row: normalizationRow,
+        },
+      },
+    );
+    a.check(
+      'settings.service_degraded_pending_restart_and_failed_details',
+      isDeepStrictEqual(snapshot.summary, summaryEndpoint) &&
+        summaryEndpointExpectedPending &&
+        pendingBadge !== null &&
+        pendingBadge.text === '系统设置待处理' &&
+        summaryEndpointBody.apply_state === 'FAILED' &&
+        expectedCapturePending &&
+        pendingRestartSections.includes('capture') &&
+        failedSections.includes('normalization') &&
+        captureCategoryBadge !== null &&
+        captureCategoryBadge.dataState === 'PENDING' &&
+        captureCategoryBadge.dataSeverity === 'warning' &&
+        captureRow !== null &&
+        captureRow.dataApplyMode === 'RESTART' &&
+        captureRow.dataApplyState === 'PENDING' &&
+        captureRow.dataPending === 'true' &&
+        captureRow.hasRestartPending &&
+        captureRow.restartPendingText === '等待重启' &&
+        captureRow.desiredText.replace(/\s+/g, '') ===
+          `${expectedCaptureDesired}待生效` &&
+        captureRow.appliedText === expectedCaptureApplied &&
+        normalizationCategoryBadge !== null &&
+        normalizationCategoryBadge.dataState === 'FAILED' &&
+        normalizationCategoryBadge.dataSeverity === 'critical' &&
+        normalizationLastError === expectedNormalizationError &&
+        normalizationLastError.includes(expectedFailureCode) &&
+        normalizationLastError.includes(expectedFailureMessage) &&
+        normalizationRow !== null &&
+        normalizationRow.dataApplyMode === 'RESTART' &&
+        normalizationRow.dataApplyState === 'FAILED' &&
+        normalizationRow.dataPending ===
+          (expectedNormalizationPending ? 'true' : 'false') &&
+        normalizationRow.desiredText ===
+          `${expectedNormalizationDesired}${expectedNormalizationPending ? '待生效' : ''}` &&
+        normalizationRow.appliedText === expectedNormalizationApplied &&
+        normalizationRow.hasPendingTag === expectedNormalizationPending &&
+        normalizationRow.hasRestartPending === expectedNormalizationPendingTag &&
+        normalizationRow.cells[5] === expectedNormalizationError &&
+        pageText.includes(expectedFailureCode) &&
+        pageText.includes(expectedFailureMessage),
+      {
+        summary_equal: isDeepStrictEqual(snapshot.summary, summaryEndpoint),
+        pending_badge: pendingBadge?.text ?? null,
+        pending_restart_sections: pendingRestartSections,
+        failed_sections: failedSections,
+        capture_desired: expectedCaptureDesired,
+        capture_applied: expectedCaptureApplied,
+        normalization_desired: expectedNormalizationDesired,
+        normalization_applied: expectedNormalizationApplied,
+        normalization_pending: expectedNormalizationPending,
+      },
+      {
+        capture_category: captureCategoryBadge,
+        capture_row: captureRow,
+        normalization_category: normalizationCategoryBadge,
+        normalization_last_error: normalizationLastError,
+        normalization_row: normalizationRow,
+        page_has_failure_code: pageText.includes(expectedFailureCode),
+        page_has_failure_message: pageText.includes(expectedFailureMessage),
+      },
+    );
+    await clickSelector(page, '[data-testid="settings-tab-capture"]');
+  }
+
+  const systemInfo = snapshot.system_info ?? {};
+  const bootstrap = systemInfo.bootstrap ?? {};
+  const effectiveSettings = bootstrap.effective_settings ?? {};
+  const bootstrapMismatches = [];
+  const bootstrapSource = await getText(page, '[data-testid="system-bootstrap-source"]');
+  if (bootstrapSource !== (bootstrap.source ?? '未知')) {
+    bootstrapMismatches.push({
+      field: 'bootstrap.source',
+      expected: bootstrap.source ?? '未知',
+      actual: bootstrapSource,
+    });
+  }
+  const bootstrapLoadedAt = await getText(
+    page,
+    '[data-testid="system-bootstrap-loaded-at"]',
+  );
+  const expectedBootstrapLoadedAt = formatTimestampForTest(bootstrap.loaded_at);
+  if (bootstrapLoadedAt !== expectedBootstrapLoadedAt) {
+    bootstrapMismatches.push({
+      field: 'bootstrap.loaded_at',
+      expected: expectedBootstrapLoadedAt,
+      actual: bootstrapLoadedAt,
+    });
+  }
+  for (const category of SETTINGS_ALL_CATEGORIES) {
+    const row = await readElementDetails(
+      page,
+      `[data-testid="bootstrap-effective-row-${category}"]`,
+    );
+    if (row === null) {
+      bootstrapMismatches.push({
+        field: `bootstrap.effective_settings.${category}`,
+        expected: 'row rendered',
+        actual: null,
+      });
+      continue;
+    }
+    const value = effectiveSettings[category];
+    const container = await getText(
+      page,
+      `[data-testid="bootstrap-effective-${category}"]`,
+    );
+    if (value === null || value === undefined) {
+      if (container !== '未提供') {
+        bootstrapMismatches.push({
+          field: `bootstrap.effective_settings.${category}`,
+          expected: '未提供',
+          actual: container,
+        });
+      }
+      continue;
+    }
+    for (const field of SETTINGS_BOOTSTRAP_FIELDS[category]) {
+      const expected = formatSettingsValueForTest(
+        getSettingsPathValueForTest(value, field),
+      );
+      const actual = await getText(
+        page,
+        `[data-testid="bootstrap-effective-${category}-${field}"]`,
+      );
+      if (actual !== expected) {
+        bootstrapMismatches.push({
+          field: `bootstrap.effective_settings.${category}.${field}`,
+          expected,
+          actual,
+        });
+      }
+    }
+  }
+  a.check(
+    'settings.system_info_bootstrap',
+    bootstrapMismatches.length === 0,
+    {
+      source: bootstrap.source ?? '未知',
+      loaded_at: formatTimestampForTest(bootstrap.loaded_at),
+    },
+    bootstrapMismatches,
+  );
+
+  const captureInfo = systemInfo.capture ?? {};
+  const captureInfoMismatches = [];
+  for (const [field, testId] of [
+    ['interface', 'system-capture-interface'],
+    ['probe_id', 'system-capture-probe-id'],
+    ['gateway_id', 'system-capture-gateway-id'],
+    ['fanout_profile', 'system-capture-fanout-profile'],
+  ]) {
+    const expected = formatSettingsValueForTest(captureInfo[field]);
+    const actual = await getText(page, `[data-testid="${testId}"]`);
+    if (actual !== expected) {
+      captureInfoMismatches.push({ field: `capture.${field}`, expected, actual });
+    }
+  }
+  const captureFeeds = captureInfo.feeds;
+  if (captureFeeds === null) {
+    const actual = await getText(page, '[data-testid="system-capture-feeds"]');
+    if (actual !== '未知') {
+      captureInfoMismatches.push({
+        field: 'capture.feeds',
+        expected: '未知',
+        actual,
+      });
+    }
+  } else if (Array.isArray(captureFeeds)) {
+    if (captureFeeds.length === 0) {
+      const actual = await getText(page, '[data-testid="system-capture-feeds"]');
+      if (actual !== '空') {
+        captureInfoMismatches.push({
+          field: 'capture.feeds',
+          expected: '空',
+          actual,
+        });
+      }
+    } else {
+      const feedActual = await page.evaluate((count) => {
+        const rows = [];
+        for (let index = 0; index < count; index += 1) {
+          const element = document.querySelector(
+            `[data-testid="system-capture-feed-${index}"]`,
+          );
+          rows.push(
+            element === null
+              ? null
+              : (element.textContent ?? '').replace(/\s+/g, ''),
+          );
+        }
+        return rows;
+      }, captureFeeds.length);
+      const extraFeed = await exists(
+        page,
+        `[data-testid="system-capture-feed-${captureFeeds.length}"]`,
+      );
+      if (extraFeed) {
+        captureInfoMismatches.push({
+          field: 'capture.feeds',
+          expected: captureFeeds.length,
+          actual: 'extra feed row rendered',
+        });
+      }
+      captureFeeds.forEach((feed, index) => {
+        const expectedParts = [
+          `feed_id：${feed.feed_id}`,
+          `engine：${feed.engine}`,
+          `interface：${formatSettingsValueForTest(feed.interface)}`,
+          `fanout_id：${formatUnknownValueForTest(feed.fanout_id)}`,
+        ].map((part) => part.replace(/\s+/g, ''));
+        const actual = feedActual[index];
+        const ok =
+          actual !== null &&
+          actual !== undefined &&
+          expectedParts.every((part) => actual.includes(part));
+        if (!ok) {
+          captureInfoMismatches.push({
+            field: `capture.feeds[${index}]`,
+            expected: expectedParts,
+            actual: actual ?? null,
+          });
+        }
+      });
+    }
+  }
+  a.check(
+    'settings.system_info_capture',
+    captureInfoMismatches.length === 0,
+    {
+      interface: formatSettingsValueForTest(captureInfo.interface),
+      probe_id: formatSettingsValueForTest(captureInfo.probe_id),
+      gateway_id: formatSettingsValueForTest(captureInfo.gateway_id),
+      fanout_profile: formatSettingsValueForTest(captureInfo.fanout_profile),
+      feeds: Array.isArray(captureFeeds) ? captureFeeds.length : captureFeeds,
+    },
+    captureInfoMismatches,
+  );
+
+  const engines = systemInfo.engines ?? {};
+  const engineMismatches = [];
+  for (const [field, testId] of [
+    ['suricata_version', 'system-engines-suricata'],
+    ['zeek_version', 'system-engines-zeek'],
+    ['ndpi_version', 'system-engines-ndpi'],
+    ['ndpi_risk_bitmap_version', 'system-engines-ndpi-risk-bitmap'],
+    ['ndpi_model_version', 'system-engines-ndpi-model'],
+  ]) {
+    const expected = formatSettingsValueForTest(engines[field]);
+    const actual = await getText(page, `[data-testid="${testId}"]`);
+    if (actual !== expected) {
+      engineMismatches.push({ field: `engines.${field}`, expected, actual });
+    }
+  }
+  a.check(
+    'settings.system_info_engines',
+    engineMismatches.length === 0,
+    Object.fromEntries(
+      [
+        'suricata_version',
+        'zeek_version',
+        'ndpi_version',
+        'ndpi_risk_bitmap_version',
+        'ndpi_model_version',
+      ].map((field) => [field, formatSettingsValueForTest(engines[field])]),
+    ),
+    engineMismatches,
+  );
+
+  const rulesImage = systemInfo.rules_image ?? {};
+  const rulesImageMismatches = [];
+  for (const [field, testId] of [
+    ['image', 'system-rules-image-image'],
+    ['version', 'system-rules-image-version'],
+    ['digest', 'system-rules-image-digest'],
+    ['source_commit', 'system-rules-image-source-commit'],
+    ['ruleset_version', 'system-rules-image-ruleset-version'],
+    ['ruleset_sha256', 'system-rules-image-ruleset-sha256'],
+  ]) {
+    const expected = formatSettingsValueForTest(rulesImage[field]);
+    const actual = await getText(page, `[data-testid="${testId}"]`);
+    if (actual !== expected) {
+      rulesImageMismatches.push({
+        field: `rules_image.${field}`,
+        expected,
+        actual,
+      });
+    }
+  }
+  a.check(
+    'settings.system_info_rules_image',
+    rulesImageMismatches.length === 0,
+    Object.fromEntries(
+      [
+        'image',
+        'version',
+        'digest',
+        'source_commit',
+        'ruleset_version',
+        'ruleset_sha256',
+      ].map((field) => [field, formatSettingsValueForTest(rulesImage[field])]),
+    ),
+    rulesImageMismatches,
+  );
+
+  const booleanActual = {};
+  const booleanMismatches = [];
+  const booleanFields = [
+    ['kafka_transport.tls_configured', 'system-kafka-tls-configured', systemInfo.kafka_transport?.tls_configured],
+    ['kafka_transport.sasl_configured', 'system-kafka-sasl-configured', systemInfo.kafka_transport?.sasl_configured],
+    ['switches.suppression_enabled', 'system-switch-suppression', systemInfo.switches?.suppression_enabled],
+    ['switches.audit_enabled', 'system-switch-audit', systemInfo.switches?.audit_enabled],
+    ['switches.capture_attestation_enabled', 'system-switch-capture-attestation', systemInfo.switches?.capture_attestation_enabled],
+  ];
+  for (const [field, testId, value] of booleanFields) {
+    const expectedData =
+      value === null || value === undefined ? 'unknown' : value ? 'true' : 'false';
+    const expectedText = booleanTextForTest(value);
+    const actual = await readElementDetails(
+      page,
+      `[data-testid="${testId}"] [data-boolean]`,
+    );
+    booleanActual[field] = actual === null
+      ? null
+      : { data_boolean: actual.dataBoolean, text: actual.text };
+    if (
+      actual === null ||
+      actual.dataBoolean !== expectedData ||
+      actual.text !== expectedText
+    ) {
+      booleanMismatches.push({
+        field,
+        expected: { data_boolean: expectedData, text: expectedText },
+        actual,
+      });
+    }
+  }
+  a.check(
+    'settings.system_info_booleans',
+    booleanMismatches.length === 0,
+    booleanActual,
+    booleanMismatches,
+  );
+
+  const retention = systemInfo.retention ?? {};
+  const retentionMismatches = [];
+  for (const [field, testId] of [
+    ['recording_default_ttl_seconds', 'system-retention-recording-default-ttl'],
+    ['recording_max_ttl_seconds', 'system-retention-recording-max-ttl'],
+    ['pcap_staging_max_bytes', 'system-retention-pcap-staging-max-bytes'],
+    ['log_max_retention_seconds', 'system-retention-log-max-retention-seconds'],
+  ]) {
+    const expected = formatUnknownValueForTest(retention[field]);
+    const actual = await getText(page, `[data-testid="${testId}"]`);
+    if (actual !== expected) {
+      retentionMismatches.push({
+        field: `retention.${field}`,
+        expected,
+        actual,
+      });
+    }
+  }
+  a.check(
+    'settings.system_info_retention',
+    retentionMismatches.length === 0,
+    Object.fromEntries(
+      [
+        'recording_default_ttl_seconds',
+        'recording_max_ttl_seconds',
+        'pcap_staging_max_bytes',
+        'log_max_retention_seconds',
+      ].map((field) => [field, formatUnknownValueForTest(retention[field])]),
+    ),
+    retentionMismatches,
+  );
+}
+
 async function runPageCaseHook(a, page, pageKey, fixtureCase) {
   const caseName = fixtureCase.case;
   if (caseName === 'HEALTHY') {
@@ -2687,6 +4292,66 @@ async function runPageCaseHook(a, page, pageKey, fixtureCase) {
           counter_reset_data_unknown: 'false',
         },
         { ...reconciliationValues, counter_reset_data_unknown: counterResetUnknown },
+      );
+    }
+    if (pageKey === 'settings') {
+      const settingsBody = fixtureCase.responses['GET /v1/settings'].body;
+      await clickSelector(page, '[data-testid="settings-tab-normalization"]');
+      await waitForCondition(
+        page,
+        () => document.querySelector('[data-testid="settings-panel-normalization"]') !== null,
+        null,
+        'normalization panel active for ZERO',
+      );
+      const tlsRow = await readSettingsProbeRow(
+        page,
+        'probe-field-normalization-ndpi.tls_max_blocks',
+      );
+      const bootstrapTls = await getText(
+        page,
+        '[data-testid="bootstrap-effective-normalization-ndpi.tls_max_blocks"]',
+      );
+      await clickSelector(page, '[data-testid="settings-tab-capture"]');
+      const expectedDesired = formatSettingsValueForTest(
+        getSettingsPathValueForTest(
+          settingsBody.normalization?.desired,
+          'ndpi.tls_max_blocks',
+        ),
+      );
+      const expectedApplied = formatSettingsValueForTest(
+        getSettingsPathValueForTest(
+          settingsBody.normalization?.applied,
+          'ndpi.tls_max_blocks',
+        ),
+      );
+      const expectedBootstrap = formatSettingsValueForTest(
+        getSettingsPathValueForTest(
+          settingsBody.system_info?.bootstrap?.effective_settings?.normalization,
+          'ndpi.tls_max_blocks',
+        ),
+      );
+      a.check(
+        'zero.settings_real_zero_not_unknown',
+        expectedDesired === '0' &&
+          expectedApplied === '0' &&
+          expectedBootstrap === '0' &&
+          tlsRow !== null &&
+          tlsRow.desiredText === '0' &&
+          tlsRow.appliedText === '0' &&
+          tlsRow.dataPending === 'false' &&
+          bootstrapTls === '0' &&
+          !tlsRow.desiredText.includes('未知') &&
+          !tlsRow.appliedText.includes('未知'),
+        {
+          tls_max_blocks_desired: '0',
+          tls_max_blocks_applied: '0',
+          bootstrap_tls_max_blocks: '0',
+          pending: false,
+        },
+        {
+          tls_row: tlsRow,
+          bootstrap_tls: bootstrapTls,
+        },
       );
     }
     if (pageKey === 'logs') {
@@ -2874,6 +4539,137 @@ async function runPageCaseHook(a, page, pageKey, fixtureCase) {
           data_unknown: { unexplained: 'true', counter_reset: 'false' },
         },
         { null_fields: nullFieldValues, reconciliation: reconciliationValues, unknownAttrs },
+      );
+    }
+    if (pageKey === 'settings') {
+      const settingsBody = fixtureCase.responses['GET /v1/settings'].body;
+      const declaredSettingsNulls = Array.isArray(
+        fixtureCase.declared_null_fields?.['GET /v1/settings'],
+      )
+        ? fixtureCase.declared_null_fields['GET /v1/settings']
+        : [];
+      const expectedFields = {
+        'platform-updated-by': settingsBody.platform?.updated_by ?? '未知',
+        'platform-updated-at': formatTimestampForTest(settingsBody.platform?.updated_at),
+        'platform-applied-at': formatTimestampForTest(settingsBody.platform?.applied_at),
+        'platform-health-checked-at': formatTimestampForTest(
+          settingsBody.platform?.health?.checked_at,
+        ),
+        'platform-health-latency': formatUnknownValueForTest(
+          settingsBody.platform?.health?.latency_ms,
+          (value) => `${value} ms`,
+        ),
+        'probe-updated-by-capture': settingsBody.capture?.updated_by ?? '未知',
+        'probe-updated-at-capture': formatTimestampForTest(settingsBody.capture?.updated_at),
+        'probe-applied-at-capture': formatTimestampForTest(settingsBody.capture?.applied_at),
+        'system-capture-probe-id': formatSettingsValueForTest(
+          settingsBody.system_info?.capture?.probe_id,
+        ),
+        'system-capture-gateway-id': formatSettingsValueForTest(
+          settingsBody.system_info?.capture?.gateway_id,
+        ),
+        'system-capture-fanout-profile': formatSettingsValueForTest(
+          settingsBody.system_info?.capture?.fanout_profile,
+        ),
+        'system-engines-ndpi-model': formatSettingsValueForTest(
+          settingsBody.system_info?.engines?.ndpi_model_version,
+        ),
+        'system-rules-image-image': formatSettingsValueForTest(
+          settingsBody.system_info?.rules_image?.image,
+        ),
+      };
+      const fieldActual = {};
+      const mismatches = [];
+      for (const [testId, expected] of Object.entries(expectedFields)) {
+        const actual = await getText(page, `[data-testid="${testId}"]`);
+        fieldActual[testId] = actual;
+        if (actual !== expected || actual !== '未知') {
+          mismatches.push({ field: testId, expected: '未知', actual });
+        }
+      }
+      const healthBadge = await readElementDetails(
+        page,
+        '[data-testid="platform-health-state"] [data-state]',
+      );
+      const latencyUnknown = await readElementDetails(
+        page,
+        '[data-testid="platform-health-latency"] [data-unknown]',
+      );
+      const sasl = await readElementDetails(
+        page,
+        '[data-testid="system-kafka-sasl-configured"] [data-boolean]',
+      );
+      const attestation = await readElementDetails(
+        page,
+        '[data-testid="system-switch-capture-attestation"] [data-boolean]',
+      );
+      if (
+        healthBadge === null ||
+        healthBadge.dataState !== 'UNKNOWN' ||
+        healthBadge.dataSeverity !== 'critical' ||
+        healthBadge.text !== 'UNKNOWN'
+      ) {
+        mismatches.push({
+          field: 'platform-health-state',
+          expected: { state: 'UNKNOWN', severity: 'critical' },
+          actual: healthBadge,
+        });
+      }
+      if (
+        latencyUnknown === null ||
+        latencyUnknown.dataUnknown !== 'true' ||
+        latencyUnknown.text !== '未知'
+      ) {
+        mismatches.push({
+          field: 'platform-health-latency unknown marker',
+          expected: { data_unknown: 'true', text: '未知' },
+          actual: latencyUnknown,
+        });
+      }
+      for (const [field, actual] of [
+        ['system-kafka-sasl-configured', sasl],
+        ['system-switch-capture-attestation', attestation],
+      ]) {
+        if (
+          actual === null ||
+          actual.dataBoolean !== 'unknown' ||
+          actual.text !== '未知'
+        ) {
+          mismatches.push({
+            field,
+            expected: { data_boolean: 'unknown', text: '未知' },
+            actual,
+          });
+        }
+      }
+      a.check(
+        'null_selected.settings_null_fields_unknown',
+        declaredSettingsNulls.length > 0 &&
+          settingsBody.store?.state !== null &&
+          settingsBody.store?.state !== undefined &&
+          settingsBody.summary?.apply_state !== null &&
+          settingsBody.summary?.apply_state !== undefined &&
+          mismatches.length === 0 &&
+          fieldActual['platform-updated-by'] === '未知' &&
+          fieldActual['platform-health-latency'] !== '0 ms' &&
+          fieldActual['platform-updated-at'] !== '1970-01-01 00:00:00 UTC',
+        {
+          declared_null_paths: '>0',
+          required_store_apply_non_null: true,
+          null_fields_render_as: '未知',
+          fabricated_zero_or_false: false,
+        },
+        {
+          mismatches,
+          fields: fieldActual,
+          healthBadge,
+          latencyUnknown,
+          sasl,
+          attestation,
+          declared_null_paths: declaredSettingsNulls.length,
+          store_state: settingsBody.store?.state ?? null,
+          summary_apply_state: settingsBody.summary?.apply_state ?? null,
+        },
       );
     }
     if (pageKey === 'logs') {
@@ -3524,6 +5320,51 @@ async function runPageCaseHook(a, page, pageKey, fixtureCase) {
         { banner_kind: bannerKind, banner_text: bannerText },
       );
     }
+    if (pageKey === 'settings') {
+      const settingsResponse = fixtureCase.responses['GET /v1/settings'];
+      const settingsBody = settingsResponse?.body ?? {};
+      const storeState = await readElementDetails(
+        page,
+        '[data-testid="settings-store-state"] [data-state]',
+      );
+      const captureRow = await readSettingsProbeRow(
+        page,
+        'probe-field-capture-ring_mib',
+      );
+      a.check(
+        'v03.settings_200_rendered',
+        settingsResponse?.status === 200 &&
+          storeState !== null &&
+          storeState.dataState === settingsBody.store?.state &&
+          storeState.text === settingsBody.store?.state &&
+          (await exists(page, '[data-testid="settings-system-info"]')) &&
+          !(await exists(page, '[data-testid="settings-initial-error"]')) &&
+          !(await exists(page, '[data-testid="settings-loading"]')) &&
+          !(await exists(page, '[data-testid="settings-uninitialized"]')) &&
+          captureRow !== null &&
+          captureRow.desiredText ===
+            formatSettingsValueForTest(
+              getSettingsPathValueForTest(settingsBody.capture?.desired, 'ring_mib'),
+            ) &&
+          captureRow.appliedText ===
+            formatSettingsValueForTest(
+              getSettingsPathValueForTest(settingsBody.capture?.applied, 'ring_mib'),
+            ),
+        {
+          settings_status: 200,
+          store_state: settingsBody.store?.state,
+          capture_ring_mib_desired: formatSettingsValueForTest(
+            getSettingsPathValueForTest(settingsBody.capture?.desired, 'ring_mib'),
+          ),
+        },
+        {
+          settings_status: settingsResponse?.status ?? null,
+          store_state: storeState,
+          capture_row: captureRow,
+          has_system_info: await exists(page, '[data-testid="settings-system-info"]'),
+        },
+      );
+    }
     if (pageKey === 'logs') {
       await page.waitForSelector('[data-testid="data-table-unavailable"]', {
         timeout: WAIT_TIMEOUT_MS,
@@ -3595,7 +5436,10 @@ async function runStandardCase(browser, origin, contract, fixtureCase) {
     networkFailures: [],
     httpErrors: [],
     requestLog: [],
+    requestDetails: [],
     responseLog: [],
+    expectedNavigationAborts: [],
+    rawNetworkFailures: [],
   };
   const a = createCaseAssertions();
   const browserContext = await browser.createBrowserContext();
@@ -3626,10 +5470,19 @@ async function runStandardCase(browser, origin, contract, fixtureCase) {
       feeds: assertFeedsPage,
       metrics: assertMetricsPage,
       logs: assertLogsPage,
+      settings: assertSettingsPage,
     };
-    for (const pageKey of ['capture', 'filters', 'recordings', 'feeds', 'metrics', 'logs']) {
+    for (const pageKey of [
+      'capture',
+      'filters',
+      'recordings',
+      'feeds',
+      'metrics',
+      'logs',
+      'settings',
+    ]) {
       await navigateSpa(page, pageKey);
-      await pageAssertions[pageKey](a, page, fixtureCase);
+      await pageAssertions[pageKey](a, page, fixtureCase, contextState);
       await runPageCaseHook(a, page, pageKey, fixtureCase);
     }
 
@@ -3645,6 +5498,18 @@ async function runStandardCase(browser, origin, contract, fixtureCase) {
       contextState.networkFailures.length === 0,
       [],
       contextState.networkFailures,
+    );
+    a.check(
+      'auth.expected_navigation_aborts_zero',
+      contextState.expectedNavigationAborts.length === 0,
+      [],
+      contextState.expectedNavigationAborts,
+    );
+    a.check(
+      'auth.raw_network_failures_zero',
+      contextState.rawNetworkFailures.length === 0,
+      [],
+      contextState.rawNetworkFailures,
     );
     a.check(
       'browser.page_errors',
@@ -3663,7 +5528,16 @@ async function runStandardCase(browser, origin, contract, fixtureCase) {
       summary: a.summary(),
       contextState,
       extra: {
-        pages_visited: ['overview', 'capture', 'filters', 'recordings', 'feeds', 'metrics', 'logs'],
+        pages_visited: [
+          'overview',
+          'capture',
+          'filters',
+          'recordings',
+          'feeds',
+          'metrics',
+          'logs',
+          'settings',
+        ],
       },
     };
   } finally {
@@ -3679,7 +5553,10 @@ async function runAuth401Case(browser, origin, contract, fixtureCase) {
     networkFailures: [],
     httpErrors: [],
     requestLog: [],
+    requestDetails: [],
     responseLog: [],
+    expectedNavigationAborts: [],
+    rawNetworkFailures: [],
   };
   const a = createCaseAssertions();
   const browserContext = await browser.createBrowserContext();
@@ -3756,30 +5633,26 @@ async function runAuth401Case(browser, origin, contract, fixtureCase) {
     const sessionResponse = responseLog.find(
       (entry) => entry.key === 'POST /v1/ui/session',
     );
-    const declaredGapKeys = new Set(
-      DECLARED_ENDPOINT_GAP_DEFINITIONS.map(
-        (definition) => `${definition.method} ${definition.path}`,
-      ),
-    );
-    const declaredGapResponses = responseLog.filter(
-      (entry) =>
-        entry.key !== 'POST /v1/ui/session' &&
-        entry.status === 404 &&
-        declaredGapKeys.has(entry.key),
-    );
     const protectedResponses = responseLog.filter(
-      (entry) =>
-        entry.key !== 'POST /v1/ui/session' &&
-        !declaredGapResponses.includes(entry),
+      (entry) => entry.key !== 'POST /v1/ui/session',
     );
     const unauthorizedProtected = protectedResponses.filter(
       (entry) => entry.status === 401,
     );
+    const expectedSessionStatus =
+      fixtureCase.responses['POST /v1/ui/session']?.status ?? 201;
+    const expectedSessionBody = fixtureCase.responses['POST /v1/ui/session']?.body ?? {};
     a.check(
       'auth.session_post_created_201',
-      sessionResponse?.status === 201,
-      { status: 201 },
-      sessionResponse ?? null,
+      sessionResponse?.status === expectedSessionStatus &&
+        sessionResponse?.status === 201 &&
+        expectedSessionBody.principal?.role !== undefined,
+      { status: 201, principal_present: true },
+      {
+        response: sessionResponse ?? null,
+        expected_status: expectedSessionStatus,
+        declared_principal: expectedSessionBody.principal ?? null,
+      },
     );
     a.check(
       'auth.protected_requests_received_401',
@@ -3800,11 +5673,62 @@ async function runAuth401Case(browser, origin, contract, fixtureCase) {
           key: entry.key,
           status: entry.status,
         })),
-        declared_gap_statuses: declaredGapResponses.map((entry) => ({
-          key: entry.key,
-          status: entry.status,
-        })),
       },
+    );
+    const unprotectedKeys = new Set(['POST /v1/ui/session', 'GET /healthz', 'GET /readyz']);
+    const fixtureProtectedResponses = Object.entries(fixtureCase.responses).filter(
+      ([key]) => !unprotectedKeys.has(key),
+    );
+    const fixtureProtectedFailures = fixtureProtectedResponses
+      .filter(
+        ([, response]) =>
+          response?.status !== fixtureCase.expected_http_status ||
+          response?.body?.error?.code !== fixtureCase.expected_error_code,
+      )
+      .map(([key, response]) => ({
+        key,
+        status: response?.status ?? null,
+        code: response?.body?.error?.code ?? null,
+      }));
+    const fixtureSettingsProtected = ['GET /v1/settings', 'GET /v1/settings/summary'].map(
+      (key) => ({
+        key,
+        status: fixtureCase.responses[key]?.status ?? null,
+        code: fixtureCase.responses[key]?.body?.error?.code ?? null,
+      }),
+    );
+    const observedSettingsProtected = protectedResponses
+      .filter((entry) =>
+        entry.key === 'GET /v1/settings' || entry.key === 'GET /v1/settings/summary',
+      )
+      .map((entry) => ({ key: entry.key, status: entry.status }));
+    a.check(
+      'auth.settings_endpoints_protected_401',
+      fixtureSettingsProtected.every(
+        (entry) =>
+          entry.status === fixtureCase.expected_http_status &&
+          entry.code === fixtureCase.expected_error_code,
+      ) &&
+        observedSettingsProtected.every((entry) => entry.status === 401),
+      {
+        fixture: fixtureSettingsProtected.map((entry) => ({
+          key: entry.key,
+          status: fixtureCase.expected_http_status,
+          code: fixtureCase.expected_error_code,
+        })),
+        observed_status: 401,
+      },
+      { fixture: fixtureSettingsProtected, observed: observedSettingsProtected },
+    );
+    a.check(
+      'auth.all_protected_fixture_responses_401',
+      fixtureProtectedResponses.length > 0 && fixtureProtectedFailures.length === 0,
+      {
+        count: fixtureProtectedResponses.length,
+        status: fixtureCase.expected_http_status,
+        code: fixtureCase.expected_error_code,
+      },
+      { failures: fixtureProtectedFailures },
     );
     const logAtStable = contextState.requestLog?.length ?? 0;
     await sleep(900);
@@ -3833,6 +5757,18 @@ async function runAuth401Case(browser, origin, contract, fixtureCase) {
       contextState.networkFailures.length === 0,
       [],
       contextState.networkFailures,
+    );
+    a.check(
+      'auth.expected_navigation_aborts_zero',
+      contextState.expectedNavigationAborts.length === 0,
+      [],
+      contextState.expectedNavigationAborts,
+    );
+    a.check(
+      'auth.raw_network_failures_zero',
+      contextState.rawNetworkFailures.length === 0,
+      [],
+      contextState.rawNetworkFailures,
     );
     a.check(
       'browser.page_errors',
@@ -3873,7 +5809,10 @@ async function runServer5xxCase(browser, origin, contract, fixtureCase) {
     networkFailures: [],
     httpErrors: [],
     requestLog: [],
+    requestDetails: [],
     responseLog: [],
+    expectedNavigationAborts: [],
+    rawNetworkFailures: [],
   };
   const a = createCaseAssertions();
   const browserContext = await browser.createBrowserContext();
@@ -3881,14 +5820,130 @@ async function runServer5xxCase(browser, origin, contract, fixtureCase) {
   const healthyCase = contract.cases.find((item) => item.case === 'HEALTHY');
   const healthyCapture = healthyCase.responses['GET /v1/capture'].body;
   const healthyFeeds = healthyCase.responses['GET /v1/feeds'].body;
+  const healthySettings = healthyCase.responses['GET /v1/settings'].body;
   const errorEnvelope = fixtureCase.expected_error_body.error;
   const expectedErrorText = `服务不可用：${errorEnvelope.code}: ${errorEnvelope.message}（request_id: ${errorEnvelope.request_id}）`;
+  const settingsFixture = fixtureCase.responses['GET /v1/settings'];
+  const settingsSummaryFixture =
+    fixtureCase.responses['GET /v1/settings/summary'];
+  const settingsErrorEnvelope = settingsFixture.body.error;
+  const expectedSettingsErrorText = `服务不可用：${settingsErrorEnvelope.code}: ${settingsErrorEnvelope.message}（request_id: ${settingsErrorEnvelope.request_id}）`;
+  const sessionFixture = fixtureCase.responses['POST /v1/ui/session'];
+  const expectedSessionBody = sessionFixture.body;
+  const connectivityFixture =
+    fixtureCase.responses['POST /v1/settings/platform/connectivity-test'];
   try {
     await page.setViewport({ width: VIEWPORT_WIDTH, height: VIEWPORT_HEIGHT });
+    await page.setExtraHTTPHeaders({
+      [contract.selection.header]: fixtureCase.case,
+    });
     await installPageHooks(page, contextState, fixtureCase.case, contract.selection);
-    await loginOnPage(page, origin);
+
+    // 1) Log in with X-Fixture-Case: SERVER_5XX so the session comes from the
+    // declared admin response, before switching to HEALTHY for snapshot seeding.
+    await page.goto(`${origin}/ui/login`, {
+      waitUntil: 'domcontentloaded',
+      timeout: NAV_TIMEOUT_MS,
+    });
+    await page.waitForSelector('.login-page', { timeout: WAIT_TIMEOUT_MS });
+    await page.waitForSelector('input[type="password"]', {
+      timeout: WAIT_TIMEOUT_MS,
+    });
+    await page.type('input[type="password"]', 'fixture-operator-token');
+    const sessionResponsePromise = page.waitForResponse(
+      (response) => {
+        const requestUrl = new URL(response.url());
+        return (
+          requestUrl.pathname === '/v1/ui/session' &&
+          response.request().method() === 'POST'
+        );
+      },
+      { timeout: NAV_TIMEOUT_MS },
+    );
+    await page.click('button[type="submit"]');
+    const sessionResponse = await sessionResponsePromise;
+    const sessionStatus = sessionResponse.status();
+    const sessionBody = await sessionResponse.json();
+    const declaredAdminRole =
+      fixtureCase.declared_conditions?.admin_session_role ??
+      expectedSessionBody.principal?.role;
+    const declaredPermissions = Array.isArray(expectedSessionBody.principal?.permissions)
+      ? expectedSessionBody.principal.permissions
+      : [];
+    const sessionPermissions = Array.isArray(sessionBody.principal?.permissions)
+      ? sessionBody.principal.permissions
+      : [];
+    a.check(
+      'server_5xx.admin_session_response',
+      sessionStatus === sessionFixture.status &&
+        sessionStatus === 201 &&
+        isDeepStrictEqual(sessionBody, expectedSessionBody) &&
+        sessionBody.principal?.role === declaredAdminRole &&
+        sessionBody.principal?.role === 'admin' &&
+        declaredPermissions.includes('settings:read') &&
+        declaredPermissions.includes('settings:write') &&
+        sessionPermissions.includes('settings:read') &&
+        sessionPermissions.includes('settings:write'),
+      {
+        status: 201,
+        role: declaredAdminRole,
+        permissions: declaredPermissions,
+        body: expectedSessionBody,
+      },
+      {
+        status: sessionStatus,
+        body: sessionBody,
+      },
+    );
+
+    // 2) Switch to HEALTHY with the same admin session and seed both the
+    // overview and /settings snapshots before returning to SERVER_5XX.
+    await page.setExtraHTTPHeaders({
+      [contract.selection.header]: healthyCase.case,
+    });
     await waitForShell(page, PAGE_TITLES.overview);
+    await page.evaluate(() => {
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    await waitForCondition(
+      page,
+      (expectedState) => {
+        const badge = document.querySelector(
+          '[data-testid="shell-service-state"] [data-state]',
+        );
+        return (
+          badge !== null && badge.getAttribute('data-state') === expectedState
+        );
+      },
+      healthyCapture.service.state,
+      `healthy seed shell service state ${healthyCapture.service.state}`,
+    );
     await waitForPageSettled(page, 'overview');
+    const renderedPrincipalName = await getText(
+      page,
+      '[data-testid="principal-name"]',
+    );
+    const renderedPrincipalRole = await getText(
+      page,
+      '[data-testid="principal-role"]',
+    );
+    a.check(
+      'server_5xx.admin_principal_rendered',
+      renderedPrincipalName === expectedSessionBody.principal.display_name &&
+        renderedPrincipalRole === expectedSessionBody.principal.role,
+      {
+        display_name: expectedSessionBody.principal.display_name,
+        role: expectedSessionBody.principal.role,
+      },
+      { display_name: renderedPrincipalName, role: renderedPrincipalRole },
+    );
+    await assertOverviewCommon(a, page, healthyCase, {
+      expectedPrincipal: {
+        display_name: expectedSessionBody.principal.display_name,
+        role: expectedSessionBody.principal.role,
+      },
+    });
+    await runPageCaseHook(a, page, 'overview', healthyCase);
 
     const healthyService = await readSection(page, '服务状态');
     const healthyCaptureSection = await readSection(page, '采集源');
@@ -3917,14 +5972,612 @@ async function runServer5xxCase(browser, origin, contract, fixtureCase) {
       },
     );
 
+    await navigateSpa(page, 'settings');
+    await page.evaluate(() => {
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    await assertSettingsPage(a, page, healthyCase, contextState);
+    const healthyPlatformEdit = await readElementDetails(
+      page,
+      '[data-testid="edit-settings-platform"]',
+    );
+    const healthyCaptureEdit = await readElementDetails(
+      page,
+      '[data-testid="edit-settings-capture"]',
+    );
+    const settingsShellTitle = await getText(
+      page,
+      '[data-testid="shell-page-title"]',
+    );
+    a.check(
+      'server_5xx.settings_route_accessible_admin',
+      settingsShellTitle === PAGE_TITLES.settings &&
+        (await exists(page, '[data-testid="page-layout"]')) &&
+        !(await exists(page, '.login-page')) &&
+        healthyPlatformEdit !== null &&
+        healthyPlatformEdit.visible &&
+        !healthyPlatformEdit.disabled &&
+        healthyCaptureEdit !== null &&
+        healthyCaptureEdit.visible &&
+        !healthyCaptureEdit.disabled,
+      {
+        shell_title: PAGE_TITLES.settings,
+        admin_edit_controls_enabled: true,
+      },
+      {
+        shell_title: settingsShellTitle,
+        platform_edit: healthyPlatformEdit,
+        capture_edit: healthyCaptureEdit,
+      },
+    );
+
+    // 3) Return to SERVER_5XX and reset the retry/visibility measurement state
+    // so no seed-phase timers or request counters leak into the 503 assertions.
     await page.setExtraHTTPHeaders({
       [contract.selection.header]: fixtureCase.case,
     });
+    const serverPhaseRequestStart = contextState.requestLog.length;
+    const serverPhaseResponseStart = contextState.responseLog.length;
     await page.evaluate(() => {
-      window.__fixtureFastRetry = true;
       window.__fixtureTimeoutDelays = [];
+      window.__fixtureFastRetry = true;
       document.dispatchEvent(new Event('visibilitychange'));
     });
+    await waitForResponseLogEntry(
+      contextState,
+      (entry) =>
+        entry.key === 'GET /v1/settings' &&
+        entry.case === fixtureCase.case &&
+        entry.status === 503,
+      'SERVER_5XX GET /v1/settings 503',
+      serverPhaseResponseStart,
+    );
+    await waitForResponseLogEntry(
+      contextState,
+      (entry) =>
+        entry.key === 'GET /v1/settings/summary' &&
+        entry.case === fixtureCase.case &&
+        entry.status === 503,
+      'SERVER_5XX GET /v1/settings/summary 503',
+      serverPhaseResponseStart,
+    );
+    await waitForCondition(
+      page,
+      (needle) => (document.body.textContent ?? '').includes(needle),
+      expectedSettingsErrorText,
+      'SERVER_5XX settings store unavailable error with request_id',
+    );
+    await waitForCondition(
+      page,
+      () => document.querySelector('[data-testid="global-stale"]') !== null,
+      null,
+      'SERVER_5XX settings global-stale banner',
+    );
+
+    const serverPhaseResponses = contextState.responseLog.slice(
+      serverPhaseResponseStart,
+    );
+    const settingsObserved = serverPhaseResponses.filter(
+      (entry) => entry.key === 'GET /v1/settings',
+    );
+    const summaryObserved = serverPhaseResponses.filter(
+      (entry) => entry.key === 'GET /v1/settings/summary',
+    );
+    a.check(
+      'server_5xx.settings_endpoints_503_store_unavailable',
+      settingsFixture.status === 503 &&
+        settingsFixture.body?.error?.code === 'settings_store_unavailable' &&
+        settingsSummaryFixture.status === 503 &&
+        settingsSummaryFixture.body?.error?.code ===
+          'settings_store_unavailable' &&
+        settingsObserved.length > 0 &&
+        settingsObserved.every(
+          (entry) =>
+            entry.case === fixtureCase.case && entry.status === 503,
+        ) &&
+        summaryObserved.length > 0 &&
+        summaryObserved.every(
+          (entry) =>
+            entry.case === fixtureCase.case && entry.status === 503,
+        ),
+      {
+        settings_fixture: {
+          status: settingsFixture.status,
+          code: settingsFixture.body?.error?.code,
+        },
+        summary_fixture: {
+          status: settingsSummaryFixture.status,
+          code: settingsSummaryFixture.body?.error?.code,
+        },
+        browser_statuses: { settings: 503, summary: 503 },
+      },
+      {
+        settings_fixture: {
+          status: settingsFixture.status,
+          code: settingsFixture.body?.error?.code,
+        },
+        summary_fixture: {
+          status: settingsSummaryFixture.status,
+          code: settingsSummaryFixture.body?.error?.code,
+        },
+        observed_settings: settingsObserved,
+        observed_summary: summaryObserved,
+      },
+    );
+
+    const retainedStoreBadge = await readElementDetails(
+      page,
+      '[data-testid="settings-store-state"] [data-state]',
+    );
+    const retainedStoreConnection = await readElementDetails(
+      page,
+      '[data-testid="settings-store-connection"] [data-state]',
+    );
+    const retainedPlatformDesired = await getText(
+      page,
+      '[data-testid="platform-desired-brokers"]',
+    );
+    const retainedPlatformApplied = await getText(
+      page,
+      '[data-testid="platform-applied-brokers"]',
+    );
+    const retainedPlatformHealth = await readElementDetails(
+      page,
+      '[data-testid="platform-health"]',
+    );
+    const retainedCaptureRow = await readSettingsProbeRow(
+      page,
+      'probe-field-capture-ring_mib',
+    );
+    const retainedSummaryBadge = await readElementDetails(
+      page,
+      '[data-testid="settings-summary-apply-state"] [data-state]',
+    );
+    const retainedShellState = {
+      app_shell: await exists(page, '.app-shell'),
+      page_layout: await exists(page, '[data-testid="page-layout"]'),
+      shell_title: await getText(page, '[data-testid="shell-page-title"]'),
+      principal_name: await getText(page, '[data-testid="principal-name"]'),
+      principal_role: await getText(page, '[data-testid="principal-role"]'),
+    };
+    const retainedNoFakeState = {
+      settings_loading: await exists(page, '[data-testid="settings-loading"]'),
+      settings_initial_error: await exists(
+        page,
+        '[data-testid="settings-initial-error"]',
+      ),
+      settings_uninitialized: await exists(
+        page,
+        '[data-testid="settings-uninitialized"]',
+      ),
+      settings_operation: await exists(page, '[data-testid="settings-operation"]'),
+      settings_write_error: await exists(
+        page,
+        '[data-testid="settings-write-error"]',
+      ),
+      success_message: await exists(page, '.arco-message'),
+    };
+    const expectedHealthyPlatformDesired = displaySettingsValueForTest(
+      healthySettings.platform?.desired?.kafka_brokers,
+      false,
+    );
+    const expectedHealthyPlatformApplied = displaySettingsValueForTest(
+      healthySettings.platform?.applied?.kafka_brokers,
+      false,
+    );
+    const expectedHealthyCaptureDesired = formatSettingsValueForTest(
+      getSettingsPathValueForTest(healthySettings.capture?.desired, 'ring_mib'),
+    );
+    const expectedHealthyCaptureApplied = formatSettingsValueForTest(
+      getSettingsPathValueForTest(healthySettings.capture?.applied, 'ring_mib'),
+    );
+    a.check(
+      'server_5xx.settings_503_old_snapshot_retained',
+      retainedStoreBadge !== null &&
+        retainedStoreBadge.dataState === healthySettings.store?.state &&
+        retainedStoreBadge.text === healthySettings.store?.state &&
+        retainedStoreConnection !== null &&
+        retainedStoreConnection.dataState ===
+          normalizeSettingsStateForTest(healthySettings.store?.connection_state) &&
+        retainedPlatformDesired === expectedHealthyPlatformDesired &&
+        retainedPlatformApplied === expectedHealthyPlatformApplied &&
+        retainedPlatformHealth !== null &&
+        retainedPlatformHealth.dataState === healthySettings.platform?.health?.state &&
+        retainedCaptureRow !== null &&
+        retainedCaptureRow.desiredText === expectedHealthyCaptureDesired &&
+        retainedCaptureRow.appliedText === expectedHealthyCaptureApplied &&
+        retainedSummaryBadge !== null &&
+        retainedSummaryBadge.dataState ===
+          normalizeSettingsStateForTest(healthySettings.summary?.apply_state) &&
+        retainedShellState.app_shell &&
+        retainedShellState.page_layout &&
+        retainedShellState.shell_title === PAGE_TITLES.settings &&
+        retainedShellState.principal_name === expectedSessionBody.principal.display_name &&
+        retainedShellState.principal_role === expectedSessionBody.principal.role &&
+        Object.values(retainedNoFakeState).every((value) => value === false),
+      {
+        store_state: healthySettings.store?.state,
+        platform_desired_brokers: expectedHealthyPlatformDesired,
+        platform_applied_brokers: expectedHealthyPlatformApplied,
+        capture_ring_mib: {
+          desired: expectedHealthyCaptureDesired,
+          applied: expectedHealthyCaptureApplied,
+        },
+        summary_apply_state: healthySettings.summary?.apply_state,
+        shell_intact: true,
+        fake_loading_error_empty_success: false,
+      },
+      {
+        store_badge: retainedStoreBadge,
+        store_connection: retainedStoreConnection,
+        platform_desired: retainedPlatformDesired,
+        platform_applied: retainedPlatformApplied,
+        platform_health: retainedPlatformHealth,
+        capture_row: retainedCaptureRow,
+        summary_badge: retainedSummaryBadge,
+        shell: retainedShellState,
+        fake_state_checks: retainedNoFakeState,
+      },
+    );
+
+    const settingsErrorBodyText = await bodyText(page);
+    a.check(
+      'server_5xx.settings_503_error_visible',
+      settingsErrorBodyText.includes(expectedSettingsErrorText) &&
+        settingsErrorBodyText.includes(settingsErrorEnvelope.request_id) &&
+        settingsErrorBodyText.includes(settingsErrorEnvelope.code) &&
+        settingsErrorBodyText.includes(settingsErrorEnvelope.message) &&
+        (await exists(page, '[data-testid="global-stale"]')) &&
+        (await exists(page, '[data-testid="page-layout"] .query-error[role="alert"]')),
+      {
+        error_text: expectedSettingsErrorText,
+        request_id: settingsErrorEnvelope.request_id,
+        global_stale: true,
+        page_error_alert: true,
+      },
+      {
+        includes_error_text: settingsErrorBodyText.includes(expectedSettingsErrorText),
+        includes_request_id: settingsErrorBodyText.includes(
+          settingsErrorEnvelope.request_id,
+        ),
+        global_stale: await exists(page, '[data-testid="global-stale"]'),
+        page_error_alert: await exists(
+          page,
+          '[data-testid="page-layout"] .query-error[role="alert"]',
+        ),
+      },
+    );
+
+    const probeEditStates = {};
+    for (const category of SETTINGS_PROBE_CATEGORIES) {
+      await clickSelector(page, `[data-testid="settings-tab-${category}"]`);
+      await waitForCondition(
+        page,
+        (target) => {
+          const panel = document.querySelector(
+            `[data-testid="settings-panel-${target}"]`,
+          );
+          const edit = document.querySelector(
+            `[data-testid="edit-settings-${target}"]`,
+          );
+          return panel !== null && edit !== null;
+        },
+        category,
+        `SERVER_5XX settings tab ${category} active`,
+      );
+      probeEditStates[category] = await readElementDetails(
+        page,
+        `[data-testid="edit-settings-${category}"]`,
+      );
+    }
+    await clickSelector(page, '[data-testid="settings-tab-capture"]');
+    a.check(
+      'server_5xx.settings_probe_edit_disabled',
+      SETTINGS_PROBE_CATEGORIES.every((category) => {
+        const edit = probeEditStates[category];
+        return edit !== null && edit.disabled === true && edit.visible === true;
+      }),
+      Object.fromEntries(
+        SETTINGS_PROBE_CATEGORIES.map((category) => [
+          category,
+          { edit_disabled: true, visible: true },
+        ]),
+      ),
+      probeEditStates,
+    );
+
+    const platformEditButton = await readElementDetails(
+      page,
+      '[data-testid="edit-settings-platform"]',
+    );
+    a.check(
+      'server_5xx.settings_platform_edit_enabled',
+      platformEditButton !== null &&
+        platformEditButton.visible &&
+        platformEditButton.disabled === false,
+      { edit_enabled: true, visible: true },
+      platformEditButton,
+    );
+    await clickSelector(page, '[data-testid="edit-settings-platform"]');
+    await waitForCondition(
+      page,
+      () =>
+        document.querySelector('[data-testid="settings-drawer-content"]') !== null &&
+        document.querySelector('[data-testid="settings-platform-form"]') !== null &&
+        document.querySelector('[data-testid="setting-kafka_brokers-0"]') !== null,
+      null,
+      'server_5xx platform drawer open',
+    );
+    const drawerApplyButton = await readElementDetails(
+      page,
+      '[data-testid="settings-apply"]',
+    );
+    const drawerConnectivityButton = await readElementDetails(
+      page,
+      '[data-testid="settings-test-connectivity"]',
+    );
+    const drawerCancelButton = await readElementDetails(
+      page,
+      '[data-testid="settings-cancel"]',
+    );
+    const drawerBrokerInput = await readElementDetails(
+      page,
+      '[data-testid="setting-kafka_brokers-0"]',
+    );
+    const drawerBrokerValue = await page.evaluate(() => {
+      const element = document.querySelector(
+        '[data-testid="setting-kafka_brokers-0"]',
+      );
+      if (element === null) {
+        return null;
+      }
+      return element.tagName === 'INPUT'
+        ? element.value
+        : element.getAttribute('value');
+    });
+    const expectedHealthyBrokers = Array.isArray(
+      healthySettings.platform?.desired?.kafka_brokers,
+    )
+      ? healthySettings.platform.desired.kafka_brokers
+      : [];
+    a.check(
+      'server_5xx.settings_drawer_controls',
+      drawerApplyButton !== null &&
+        drawerApplyButton.disabled === true &&
+        drawerConnectivityButton !== null &&
+        drawerConnectivityButton.disabled === false &&
+        drawerConnectivityButton.visible === true &&
+        drawerCancelButton !== null &&
+        drawerCancelButton.disabled === false &&
+        drawerBrokerInput !== null &&
+        drawerBrokerInput.disabled === false &&
+        drawerBrokerValue === (expectedHealthyBrokers[0] ?? ''),
+      {
+        apply_disabled: true,
+        connectivity_enabled: true,
+        cancel_enabled: true,
+        initial_broker: expectedHealthyBrokers[0] ?? '',
+      },
+      {
+        apply: drawerApplyButton,
+        connectivity: drawerConnectivityButton,
+        cancel: drawerCancelButton,
+        broker_input: drawerBrokerInput,
+        broker_value: drawerBrokerValue,
+      },
+    );
+
+    const connectivityRequestStart = contextState.requestDetails.length;
+    const connectivityResponsePromise = page.waitForResponse(
+      (response) => {
+        const requestUrl = new URL(response.url());
+        return (
+          requestUrl.pathname === '/v1/settings/platform/connectivity-test' &&
+          response.request().method() === 'POST'
+        );
+      },
+      { timeout: WAIT_TIMEOUT_MS },
+    );
+    await clickSelector(page, '[data-testid="settings-test-connectivity"]');
+    const connectivityResponse = await connectivityResponsePromise;
+    const connectivityStatus = connectivityResponse.status();
+    const connectivityBody = await connectivityResponse.json();
+    await waitForCondition(
+      page,
+      () => document.querySelector('[data-testid="settings-connectivity-result"]') !== null,
+      null,
+      'connectivity result visible',
+    );
+    const connectivityResult = await readElementDetails(
+      page,
+      '[data-testid="settings-connectivity-result"]',
+    );
+    const connectivityLatencyText = await getText(
+      page,
+      '[data-testid="connectivity-latency"]',
+    );
+    const connectivityLastErrorText = await getText(
+      page,
+      '[data-testid="connectivity-last-error"]',
+    );
+    const connectivityRows = await page.evaluate(() => {
+      const rows = [];
+      for (const element of document.querySelectorAll(
+        '[data-testid^="connectivity-result-"]',
+      )) {
+        if (element.getAttribute('data-testid') === 'settings-connectivity-result') {
+          continue;
+        }
+        rows.push({
+          testId: element.getAttribute('data-testid'),
+          endpoint: element.getAttribute('data-endpoint'),
+          state: element.getAttribute('data-state'),
+          text: (element.textContent ?? '').replace(/\s+/g, ' ').trim(),
+        });
+      }
+      return rows;
+    });
+    const connectivityRequestDetails = contextState.requestDetails
+      .slice(connectivityRequestStart)
+      .filter(
+        (entry) =>
+          entry.key === 'POST /v1/settings/platform/connectivity-test',
+      );
+    const allPutSettingsRequests = contextState.requestDetails.filter(
+      (entry) =>
+        entry.method === 'PUT' && entry.path.startsWith('/v1/settings/'),
+    );
+    const expectedConnectivityResponseBody = connectivityFixture.body;
+    const defaultPort = healthySettings.platform?.default_port ?? 9092;
+    const expectedConnectivityBrokers = expectedHealthyBrokers.map((broker) =>
+      completeKafkaBrokerInputForTest(String(broker), defaultPort),
+    );
+    let connectivityRequestBody = null;
+    if (connectivityRequestDetails[0]?.postData !== null && connectivityRequestDetails[0]?.postData !== undefined) {
+      try {
+        connectivityRequestBody = JSON.parse(connectivityRequestDetails[0].postData);
+      } catch {
+        connectivityRequestBody = connectivityRequestDetails[0].postData;
+      }
+    }
+    const connectivityHeaders = connectivityRequestDetails[0]?.headers ?? {};
+    a.check(
+      'server_5xx.settings_connectivity_post_only',
+      connectivityRequestDetails.length === 1 &&
+        connectivityRequestDetails[0].case === fixtureCase.case &&
+        connectivityHeaders['x-csrf-token'] === expectedSessionBody.csrf_token &&
+        connectivityHeaders['idempotency-key'] === undefined &&
+        connectivityHeaders['if-match'] === undefined &&
+        isDeepStrictEqual(connectivityRequestBody, {
+          kafka_brokers: expectedConnectivityBrokers,
+        }) &&
+        connectivityStatus === connectivityFixture.status &&
+        connectivityStatus === 200 &&
+        isDeepStrictEqual(connectivityBody, expectedConnectivityResponseBody) &&
+        allPutSettingsRequests.length === 0 &&
+        connectivityRequestDetails.every(
+          (entry) =>
+            entry.method === 'POST' &&
+            entry.path === '/v1/settings/platform/connectivity-test',
+        ),
+      {
+        requests: 1,
+        method: 'POST',
+        path: '/v1/settings/platform/connectivity-test',
+        csrf_header: true,
+        idempotency_key: null,
+        if_match: null,
+        body: { kafka_brokers: expectedConnectivityBrokers },
+        response_status: 200,
+        response_body: expectedConnectivityResponseBody,
+        put_settings_requests: 0,
+      },
+      {
+        requests: connectivityRequestDetails,
+        parsed_body: connectivityRequestBody,
+        headers: connectivityHeaders,
+        response_status: connectivityStatus,
+        response_body: connectivityBody,
+        put_settings_requests: allPutSettingsRequests,
+      },
+    );
+
+    const expectedConnectivityResults = Array.isArray(
+      expectedConnectivityResponseBody.results,
+    )
+      ? expectedConnectivityResponseBody.results
+      : [];
+    const connectivityRowsMatch =
+      connectivityRows.length === expectedConnectivityResults.length &&
+      expectedConnectivityResults.every((item, index) => {
+        const actual = connectivityRows[index];
+        return (
+          actual !== undefined &&
+          actual.testId === `connectivity-result-${index}` &&
+          actual.endpoint === item.endpoint &&
+          actual.state === item.state &&
+          actual.text.includes(item.endpoint) &&
+          actual.text.includes(item.state) &&
+          actual.text.includes(
+            formatUnknownValueForTest(item.latency_ms, (value) => `${value} ms`),
+          )
+        );
+      });
+    const drawerStillOpen = await readElementDetails(
+      page,
+      '[data-testid="settings-drawer-content"]',
+    );
+    const platformFormStillOpen = await readElementDetails(
+      page,
+      '[data-testid="settings-platform-form"]',
+    );
+    a.check(
+      'server_5xx.settings_connectivity_result_visible',
+      connectivityResult !== null &&
+        connectivityResult.visible &&
+        connectivityResult.dataState === expectedConnectivityResponseBody.state &&
+        connectivityLatencyText ===
+          `latency_ms：${formatUnknownValueForTest(
+            expectedConnectivityResponseBody.latency_ms,
+            (value) => `${value} ms`,
+          )}` &&
+        connectivityLastErrorText ===
+          `last_error：${formatOperationErrorForTest(
+            expectedConnectivityResponseBody.last_error,
+          )}` &&
+        connectivityRowsMatch &&
+        drawerStillOpen !== null &&
+        drawerStillOpen.visible &&
+        platformFormStillOpen !== null &&
+        platformFormStillOpen.visible &&
+        allPutSettingsRequests.length === 0,
+      {
+        state: expectedConnectivityResponseBody.state,
+        latency_ms: formatUnknownValueForTest(
+          expectedConnectivityResponseBody.latency_ms,
+          (value) => `${value} ms`,
+        ),
+        last_error: formatOperationErrorForTest(
+          expectedConnectivityResponseBody.last_error,
+        ),
+        results: expectedConnectivityResults,
+        drawer_open: true,
+        put_settings_requests: 0,
+      },
+      {
+        result: connectivityResult,
+        latency_text: connectivityLatencyText,
+        last_error_text: connectivityLastErrorText,
+        rows: connectivityRows,
+        drawer: drawerStillOpen,
+        platform_form: platformFormStillOpen,
+      },
+    );
+
+    await clickSelector(page, '[data-testid="settings-cancel"]');
+    await waitForCondition(
+      page,
+      () => document.querySelector('[data-testid="settings-drawer-content"]') === null,
+      null,
+      'server_5xx platform drawer closed',
+    );
+    a.check(
+      'server_5xx.settings_drawer_closed',
+      !(await exists(page, '[data-testid="settings-drawer-content"]')) &&
+        (await exists(page, '[data-testid="settings-system-info"]')),
+      { drawer_open: false, settings_page_retained: true },
+      {
+        drawer_open: await exists(page, '[data-testid="settings-drawer-content"]'),
+        settings_page_retained: await exists(
+          page,
+          '[data-testid="settings-system-info"]',
+        ),
+      },
+    );
+
+    // 4) Navigate back to the overview under SERVER_5XX and verify the retained
+    // HEALTHY snapshot, error envelope, retry ladder and all 8 stale pages.
+    await navigateSpa(page, 'overview');
     await waitForCondition(
       page,
       (needle) => (document.body.textContent ?? '').includes(needle),
@@ -3999,9 +6652,12 @@ async function runServer5xxCase(browser, origin, contract, fixtureCase) {
         : [],
     );
     const uniqueDelays = [...new Set(observedDelays)].sort((left, right) => left - right);
-    const captureHitsAfter = (contextState.requestLog ?? []).filter(
-      (entry) => entry.case === fixtureCase.case && entry.key === 'GET /v1/capture',
-    ).length;
+    const captureHitsAfter = (contextState.requestLog ?? [])
+      .slice(serverPhaseRequestStart)
+      .filter(
+        (entry) =>
+          entry.case === fixtureCase.case && entry.key === 'GET /v1/capture',
+      ).length;
     a.check(
       'server_5xx.retry_ladder_observed',
       isDeepStrictEqual(uniqueDelays, RETRY_LADDER_MS) &&
@@ -4009,12 +6665,25 @@ async function runServer5xxCase(browser, origin, contract, fixtureCase) {
       {
         unique_delays_ms: RETRY_LADDER_MS,
         min_capture_attempts: RETRY_COUNT_FOR_TEST + 1,
+        measured_only_in_server_5xx_phase: true,
       },
-      { unique_delays_ms: uniqueDelays, capture_attempts: captureHitsAfter },
+      {
+        unique_delays_ms: uniqueDelays,
+        capture_attempts: captureHitsAfter,
+        request_log_start: serverPhaseRequestStart,
+      },
     );
 
     const visited = ['overview'];
-    for (const pageKey of ['capture', 'filters', 'recordings', 'feeds', 'metrics', 'logs']) {
+    for (const pageKey of [
+      'capture',
+      'filters',
+      'recordings',
+      'feeds',
+      'metrics',
+      'logs',
+      'settings',
+    ]) {
       await navigateSpa(page, pageKey);
       visited.push(pageKey);
       await waitForCondition(
@@ -4023,35 +6692,68 @@ async function runServer5xxCase(browser, origin, contract, fixtureCase) {
         null,
         `${pageKey} global-stale under 503`,
       );
+      if (pageKey === 'logs') {
+        await page.waitForSelector('[data-testid="data-table-error"]', {
+          timeout: WAIT_TIMEOUT_MS,
+        });
+        const logsErrorText = await getText(page, '[data-testid="data-table-error"]');
+        a.check(
+          'server_5xx.logs_error_no_fabricated_success',
+          logsErrorText === expectedErrorText &&
+            !(await exists(page, '[data-testid="dt-row"]')) &&
+            !(await exists(page, '[data-testid="data-table-empty"]')),
+          { error_text: expectedErrorText, fake_rows: 0, fake_empty: false },
+          {
+            error_text: logsErrorText,
+            rows: await exists(page, '[data-testid="dt-row"]'),
+            empty: await exists(page, '[data-testid="data-table-empty"]'),
+          },
+        );
+      }
+      if (pageKey === 'settings') {
+        a.check(
+          'server_5xx.settings_still_retains_snapshot_after_page_walk',
+          (await getText(page, '[data-testid="platform-desired-brokers"]')) ===
+            expectedHealthyPlatformDesired &&
+            (await exists(page, '[data-testid="settings-system-info"]')) &&
+            !(await exists(page, '[data-testid="settings-initial-error"]')),
+          {
+            platform_desired_brokers: expectedHealthyPlatformDesired,
+            settings_page_retained: true,
+            initial_error: false,
+          },
+          {
+            platform_desired_brokers: await getText(
+              page,
+              '[data-testid="platform-desired-brokers"]',
+            ),
+            settings_page_retained: await exists(
+              page,
+              '[data-testid="settings-system-info"]',
+            ),
+            initial_error: await exists(
+              page,
+              '[data-testid="settings-initial-error"]',
+            ),
+          },
+        );
+      }
     }
-    await page.waitForSelector('[data-testid="data-table-error"]', {
-      timeout: WAIT_TIMEOUT_MS,
-    });
-    const logsErrorText = await getText(page, '[data-testid="data-table-error"]');
-    a.check(
-      'server_5xx.logs_error_no_fabricated_success',
-      logsErrorText === expectedErrorText &&
-        !(await exists(page, '[data-testid="dt-row"]')) &&
-        !(await exists(page, '[data-testid="data-table-empty"]')),
-      { error_text: expectedErrorText, fake_rows: 0, fake_empty: false },
-      {
-        error_text: logsErrorText,
-        rows: await exists(page, '[data-testid="dt-row"]'),
-        empty: await exists(page, '[data-testid="data-table-empty"]'),
-      },
-    );
 
     const finalDelays = await page.evaluate(() =>
       Array.isArray(window.__fixtureTimeoutDelays)
         ? window.__fixtureTimeoutDelays.slice()
         : [],
     );
+    const finalUniqueDelays = [...new Set(finalDelays)].sort(
+      (left, right) => left - right,
+    );
     a.check(
       'server_5xx.polling_all_pages',
-      visited.length === 7 &&
-        new Set(finalDelays).size === RETRY_LADDER_MS.length,
-      { pages_visited: 7, retry_delays_observed: RETRY_LADDER_MS },
-      { pages_visited: visited, unique_delays: [...new Set(finalDelays)].sort((l, r) => l - r) },
+      visited.length === 8 &&
+        isDeepStrictEqual(finalUniqueDelays, RETRY_LADDER_MS),
+      { pages_visited: 8, retry_delays_observed: RETRY_LADDER_MS },
+      { pages_visited: visited, unique_delays: finalUniqueDelays },
     );
 
     const csp = await readCspState(page);
@@ -4134,56 +6836,15 @@ function mapUnmatchedEntry(entry) {
   };
 }
 
-export function summarizeDeclaredEndpointGapEntries(entries) {
-  const records = entries.map((entry) => ({
-    method: entry.method,
-    path: entry.path,
-    key: entry.key,
-    case: entry.case,
-    source: entry.source,
-    status: entry.status,
-    reason: entry.reason,
-  }));
-  const endpointCounts = new Map();
-  const caseCounts = new Map();
-  for (const record of records) {
-    const endpointKey = `${record.method} ${record.path}`;
-    const endpoint = endpointCounts.get(endpointKey) ?? {
-      method: record.method,
-      path: record.path,
-      key: endpointKey,
-      count: 0,
-    };
-    endpoint.count += 1;
-    endpointCounts.set(endpointKey, endpoint);
-    const caseEntry = caseCounts.get(record.case) ?? {
-      case: record.case,
-      count: 0,
-    };
-    caseEntry.count += 1;
-    caseCounts.set(record.case, caseEntry);
-  }
+function buildDeclaredEndpointGapsReport() {
   return {
-    count: records.length,
-    total: records.length,
-    by_endpoint: [...endpointCounts.values()],
-    by_case: [...caseCounts.values()],
-    entries: records,
-  };
-}
-
-function buildDeclaredEndpointGapsReport(entries) {
-  const summary = summarizeDeclaredEndpointGapEntries(entries);
-  return {
-    ...summary,
-    note: DECLARED_ENDPOINT_GAP_NOTE,
-    allowed_endpoints: DECLARED_ENDPOINT_GAP_DEFINITIONS.map(
-      ({ method, path: endpointPath, reason }) => ({
-        method,
-        path: endpointPath,
-        reason,
-      }),
-    ),
+    count: 0,
+    total: 0,
+    by_endpoint: [],
+    by_case: [],
+    entries: [],
+    note: '0.4.x fixture covers all declared UI endpoints; declared_endpoint_gaps is retained only as an empty compatibility structure.',
+    allowed_endpoints: [],
   };
 }
 
@@ -4195,22 +6856,14 @@ export function summarizeProbeCounts(entries, caseName = null) {
     );
   const hits = browserEntries.filter((entry) => entry.matched === true);
   const misses = browserEntries.filter((entry) => entry.matched !== true);
-  const declaredGapEntries = misses.filter(
-    (entry) => entry.reason === 'declared-endpoint-gap',
-  );
-  const undeclaredMisses = misses.filter(
-    (entry) => entry.reason !== 'declared-endpoint-gap',
-  );
   return {
     total: browserEntries.length,
     hits: hits.length,
     misses: misses.length,
     unmatched: misses.map(mapUnmatchedEntry),
-    undeclared_misses: undeclaredMisses.length,
-    undeclared_unmatched: undeclaredMisses.map(mapUnmatchedEntry),
-    declared_endpoint_gaps: summarizeDeclaredEndpointGapEntries(
-      declaredGapEntries,
-    ),
+    undeclared_misses: misses.length,
+    undeclared_unmatched: misses.map(mapUnmatchedEntry),
+    declared_endpoint_gaps: buildDeclaredEndpointGapsReport(),
   };
 }
 
@@ -4317,6 +6970,7 @@ async function runFixtureBrowser(contract) {
             networkFailures: [],
             httpErrors: [],
             requestLog: [],
+            requestDetails: [],
             responseLog: [],
           },
           extra: { pages_visited: [], execution_error: message },
@@ -4405,9 +7059,7 @@ async function runFixtureBrowser(contract) {
         request_misses: browserRequests.misses,
         unmatched_requests: browserRequests.unmatched,
         undeclared_unmatched_requests: browserRequests.undeclared_unmatched,
-        declared_endpoint_gaps: buildDeclaredEndpointGapsReport(
-          browserRequests.declared_endpoint_gaps.entries,
-        ),
+        declared_endpoint_gaps: buildDeclaredEndpointGapsReport(),
         csp_violations: cspViolations,
         console_csp_errors: contextState.consoleCspErrors ?? [],
         page_errors: contextState.pageErrors ?? [],
@@ -4477,15 +7129,7 @@ async function runFixtureBrowser(contract) {
       case: item.case,
     })),
   );
-  const declaredEndpointGapEntries = caseResults.flatMap((item) =>
-    item.declared_endpoint_gaps.entries.map((entry) => ({
-      ...entry,
-      case: item.case,
-    })),
-  );
-  const declaredEndpointGaps = buildDeclaredEndpointGapsReport(
-    declaredEndpointGapEntries,
-  );
+  const declaredEndpointGaps = buildDeclaredEndpointGapsReport();
   if (failedSelectionProbes.length > 0) {
     failures.push(`selection probes failed: ${failedSelectionProbes.map((p) => p.name).join(', ')}`);
   }
@@ -4524,7 +7168,9 @@ async function runFixtureBrowser(contract) {
     cspViolations.length === 0 &&
     consoleCspErrors.length === 0 &&
     pageErrors.length === 0 &&
-    networkFailures.length === 0;
+    networkFailures.length === 0 &&
+    expectedNavigationAborts.length === 0 &&
+    rawNetworkFailures.length === 0;
 
   const binding = buildContractBinding(contract);
   const report = {
@@ -4694,7 +7340,7 @@ async function main() {
         : null,
       cases: [],
       expected_failure_probes: [],
-      declared_endpoint_gaps: buildDeclaredEndpointGapsReport([]),
+      declared_endpoint_gaps: buildDeclaredEndpointGapsReport(),
       requests: {
         hits: 0,
         misses: 0,

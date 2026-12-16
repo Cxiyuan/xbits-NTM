@@ -1,10 +1,10 @@
 {
   "schema_version": 1,
   "case": "SERVER_5XX",
-  "artifact_name": "capture-gateway-ui-fixtures-0.4.0-483757720da21940d87a504a16471292a2fd260d",
+  "artifact_name": "capture-gateway-ui-fixtures-0.4.0-aa574a6c70beac9d77fd21b459cebfcc67b7abf3",
   "contract_version": "0.4.0",
   "openapi_sha256": "85abb08e437a137d76535c623550fe217a5ff11947aabd91f55273e0ce6a0096",
-  "head_sha": "483757720da21940d87a504a16471292a2fd260d",
+  "head_sha": "aa574a6c70beac9d77fd21b459cebfcc67b7abf3",
   "generator_version": "1.0.0",
   "selection": {
     "header": "X-Fixture-Case",
@@ -12,20 +12,44 @@
     "value": "SERVER_5XX",
     "default": false
   },
-  "description": "Protected polling endpoints return the declared HTTP 503 ErrorEnvelope; the UI keeps the last successful snapshot and shows the service error.",
+  "description": "Protected endpoints return the declared HTTP 503 ErrorEnvelope while the UI keeps the last successful snapshot; settings store reads return settings_store_unavailable, and the admin session plus connectivity test remain available for the settings drawer.",
   "expected_failure": true,
   "negative_condition": "upstream-service-unavailable-503",
   "expected_ui": [
     "previous successful snapshot remains visible and is not zeroed or cleared",
     "service error and request_id from the declared error body are shown",
     "polling follows the 5/10/30/60 second backoff and does not fabricate success",
-    "exact URL, HTTP 503, error code service_unavailable and declared error body must match; any network error, timeout or other status is a failure, not an expected pass"
+    "settings snapshot and summary return 503 settings_store_unavailable; active probe editing is disabled and stale values remain visible",
+    "admin session remains available and the platform connectivity test returns a successful 200 result without enabling writes",
+    "exact URL, HTTP status, error code and declared error body must match; any network error, timeout or other status is a failure, not an expected pass"
   ],
   "declared_conditions": {
     "http_status": 503,
     "error_code": "service_unavailable",
     "previous_snapshot_source": "HEALTHY",
-    "expected_failure_must_match_declared": true
+    "expected_failure_must_match_declared": true,
+    "protected_error_exemptions": [
+      "POST /v1/ui/session/renew",
+      "POST /v1/settings/platform/connectivity-test"
+    ],
+    "admin_session_role": "admin",
+    "settings_store_unavailable_paths": [
+      "/v1/settings",
+      "/v1/settings/summary"
+    ],
+    "connectivity_test_http_status": 200,
+    "additional_error_responses": [
+      {
+        "path": "/v1/settings",
+        "status": 503,
+        "error_code": "settings_store_unavailable"
+      },
+      {
+        "path": "/v1/settings/summary",
+        "status": 503,
+        "error_code": "settings_store_unavailable"
+      }
+    ]
   },
   "declared_null_fields": {},
   "responses": {
@@ -289,6 +313,36 @@
         }
       }
     },
+    "GET /v1/settings": {
+      "status": 503,
+      "headers": {
+        "Content-Type": "application/json",
+        "Retry-After": "5"
+      },
+      "body": {
+        "error": {
+          "code": "settings_store_unavailable",
+          "message": "the settings MySQL store is unavailable",
+          "request_id": "req-fixture-settings-store-unavailable",
+          "timestamp": "2026-12-15T00:00:00Z"
+        }
+      }
+    },
+    "GET /v1/settings/summary": {
+      "status": 503,
+      "headers": {
+        "Content-Type": "application/json",
+        "Retry-After": "5"
+      },
+      "body": {
+        "error": {
+          "code": "settings_store_unavailable",
+          "message": "the settings MySQL store is unavailable",
+          "request_id": "req-fixture-settings-summary-unavailable",
+          "timestamp": "2026-12-15T00:00:00Z"
+        }
+      }
+    },
     "GET /v1/ui/overview": {
       "status": 503,
       "headers": {
@@ -304,6 +358,27 @@
         }
       }
     },
+    "POST /v1/settings/platform/connectivity-test": {
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "body": {
+        "schema_version": 1,
+        "state": "REACHABLE",
+        "checked_at": "2026-12-15T00:00:00Z",
+        "latency_ms": 12,
+        "last_error": null,
+        "results": [
+          {
+            "endpoint": "kafka-1.example:9092",
+            "state": "REACHABLE",
+            "latency_ms": 12,
+            "last_error": null
+          }
+        ]
+      }
+    },
     "POST /v1/ui/session": {
       "status": 201,
       "headers": {
@@ -313,11 +388,12 @@
       "body": {
         "csrf_token": "csrf-fixture-token-0123456789abcdef0123456789abcdef",
         "principal": {
-          "id": "operator-1",
-          "display_name": "Fixture Operator",
-          "role": "operator",
+          "id": "admin-fixture-1",
+          "display_name": "Fixture Admin",
+          "role": "admin",
           "permissions": [
-            "settings:read"
+            "settings:read",
+            "settings:write"
           ]
         },
         "idle_expires_at": "2026-12-15T00:30:00Z",
@@ -325,18 +401,24 @@
       }
     },
     "POST /v1/ui/session/renew": {
-      "status": 503,
+      "status": 200,
       "headers": {
         "Content-Type": "application/json",
-        "Retry-After": "5"
+        "Set-Cookie": "session=fixture; HttpOnly; SameSite=Strict; Path=/"
       },
       "body": {
-        "error": {
-          "code": "service_unavailable",
-          "message": "capture gateway is temporarily unavailable",
-          "request_id": "req-fixture-server-error-0001",
-          "timestamp": "2026-12-15T00:00:00Z"
-        }
+        "csrf_token": "csrf-fixture-token-0123456789abcdef0123456789abcdef",
+        "principal": {
+          "id": "admin-fixture-1",
+          "display_name": "Fixture Admin",
+          "role": "admin",
+          "permissions": [
+            "settings:read",
+            "settings:write"
+          ]
+        },
+        "idle_expires_at": "2026-12-15T00:30:00Z",
+        "absolute_expires_at": "2026-12-15T08:00:00Z"
       }
     }
   }

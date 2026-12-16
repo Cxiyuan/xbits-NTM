@@ -1,17 +1,17 @@
 {
   "schema_version": 1,
-  "artifact_name": "capture-gateway-ui-fixtures-0.4.0-483757720da21940d87a504a16471292a2fd260d",
+  "artifact_name": "capture-gateway-ui-fixtures-0.4.0-aa574a6c70beac9d77fd21b459cebfcc67b7abf3",
   "contract_version": "0.4.0",
   "openapi_sha256": "85abb08e437a137d76535c623550fe217a5ff11947aabd91f55273e0ce6a0096",
-  "head_sha": "483757720da21940d87a504a16471292a2fd260d",
+  "head_sha": "aa574a6c70beac9d77fd21b459cebfcc67b7abf3",
   "generator_name": "capture-gateway-ui-fixtures-generator",
   "generator_version": "1.0.0",
-  "fixture_sha256": "456191e1143c82bd89d20ff7b75f0e0bfc68627328fdf10b726947095adb5a79",
+  "fixture_sha256": "df2eb11ba650af07d27fd7470ddcaf7a99d6284f4a1277017918e660839f0d8f",
   "fixture_sha256_scope": "sha256 of fixtures/index.v1.json, the canonical inventory of the 12 root fixture files",
   "fixture_index": "fixtures/index.v1.json",
   "source_path": "poc/capture-gateway/harness/ui",
   "scenario_manifest": "scenarios.v1.json",
-  "scenario_manifest_sha256": "194223ab51eed0da9ec673975d75e9008719e552499e6477adc4baccee145a19",
+  "scenario_manifest_sha256": "9ec1d56150dd865293efbf85b355bb4dd8d4a58ae4ed074b81c29d1c6e2e670a",
   "openapi_source": "poc/capture-gateway/harness/ui/contracts/openapi-v0.4.0.yaml",
   "consumer": "tester-only",
   "frontend_authored_mocks": "forbidden",
@@ -42,7 +42,7 @@
       "root": "HEALTHY",
       "description": "All P1 required fields are valid, service and feeds are healthy, lists contain valid non-empty data.",
       "fixture_file": "fixtures/HEALTHY/fixture.json",
-      "fixture_sha256": "090d839f5c0534df85a7f8e93ef61010258540aa5da23666c38fa250ada54a10",
+      "fixture_sha256": "4eaf20dd7c9397122416db8c4cde6e681241e406575e273a1d1854e03aaaef35",
       "fixture_url": "/v1/capture?fixture=HEALTHY",
       "selection_method": {
         "header": "X-Fixture-Case",
@@ -68,6 +68,8 @@
         "/v1/metrics",
         "/v1/recordings",
         "/v1/recordings/rec-001",
+        "/v1/settings",
+        "/v1/settings/summary",
         "/v1/ui/overview",
         "/v1/ui/session",
         "/v1/ui/session/renew"
@@ -276,6 +278,26 @@
         },
         {
           "method": "GET",
+          "path": "/v1/settings",
+          "url": "/v1/settings",
+          "selection_query": "fixture=HEALTHY",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/HEALTHY/fixture.json#/responses/GET /v1/settings"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/settings/summary",
+          "url": "/v1/settings/summary",
+          "selection_query": "fixture=HEALTHY",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/HEALTHY/fixture.json#/responses/GET /v1/settings/summary"
+        },
+        {
+          "method": "GET",
           "path": "/v1/ui/overview",
           "url": "/v1/ui/overview",
           "selection_query": "fixture=HEALTHY",
@@ -311,7 +333,7 @@
       "root": "ZERO",
       "description": "Numeric fields that may legally be zero are numeric 0, distinct from null, empty arrays and missing data.",
       "fixture_file": "fixtures/ZERO/fixture.json",
-      "fixture_sha256": "0cdac09b8679f61f0e5e9834446bfbfb8a205ea707770666dd57a9f9ce647475",
+      "fixture_sha256": "221e68f571d3163b5d95b8c2ab8149b323eeec5c079a53a6f07405afbf1afccb",
       "fixture_url": "/v1/capture?fixture=ZERO",
       "selection_method": {
         "header": "X-Fixture-Case",
@@ -337,6 +359,8 @@
         "/v1/metrics",
         "/v1/recordings",
         "/v1/recordings/rec-001",
+        "/v1/settings",
+        "/v1/settings/summary",
         "/v1/ui/overview",
         "/v1/ui/session",
         "/v1/ui/session/renew"
@@ -568,6 +592,26 @@
         },
         {
           "method": "GET",
+          "path": "/v1/settings",
+          "url": "/v1/settings",
+          "selection_query": "fixture=ZERO",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/ZERO/fixture.json#/responses/GET /v1/settings"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/settings/summary",
+          "url": "/v1/settings/summary",
+          "selection_query": "fixture=ZERO",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/ZERO/fixture.json#/responses/GET /v1/settings/summary"
+        },
+        {
+          "method": "GET",
           "path": "/v1/ui/overview",
           "url": "/v1/ui/overview",
           "selection_query": "fixture=ZERO",
@@ -601,9 +645,9 @@
     },
     "NULL_SELECTED": {
       "root": "NULL_SELECTED",
-      "description": "Selected nullable fields across counters, timestamps, revisions, states, recording optional objects and last_error are explicitly null and individually listed in manifest.",
+      "description": "Selected nullable fields across counters, timestamps, revisions, states, recordings, settings errors and nullable read-only system information are explicitly null and individually listed in manifest.",
       "fixture_file": "fixtures/NULL_SELECTED/fixture.json",
-      "fixture_sha256": "72cf9ea10199d08ee5c22ee8795ebb00e55303c39cf0322cce6e23b4c054c44f",
+      "fixture_sha256": "7e0686edaa9b51e74540f92c836df87452efb8ede1f4a4bd57a04a665bf9330c",
       "fixture_url": "/v1/capture?fixture=NULL_SELECTED",
       "selection_method": {
         "header": "X-Fixture-Case",
@@ -629,6 +673,8 @@
         "/v1/metrics",
         "/v1/recordings",
         "/v1/recordings/rec-001",
+        "/v1/settings",
+        "/v1/settings/summary",
         "/v1/ui/overview",
         "/v1/ui/session",
         "/v1/ui/session/renew"
@@ -641,7 +687,8 @@
         "non-null sibling fields stay visible and valid",
         "rule_revision null renders as unknown, not revision 0",
         "unknown resource/clock/reconciliation states stay UNKNOWN and are not hidden",
-        "recording null manifest/artifact/upload objects are not invented"
+        "recording null manifest/artifact/upload objects are not invented",
+        "settings null audit fields, errors and nullable read-only system information stay distinguishable from READY/APPLIED required state"
       ],
       "expected_failure": false,
       "negative_condition": null,
@@ -776,6 +823,59 @@
           "clock.offset_ms",
           "clock.max_error_ms",
           "clock.last_sync_at"
+        ],
+        "GET /v1/settings": [
+          "store.last_error",
+          "platform.last_error",
+          "platform.field_states[0].last_error",
+          "platform.health.last_error",
+          "capture.last_error",
+          "capture.field_states[0].last_error",
+          "capture.field_states[1].last_error",
+          "capture.field_states[2].last_error",
+          "recording.last_error",
+          "recording.field_states[0].last_error",
+          "recording.field_states[1].last_error",
+          "recording.field_states[2].last_error",
+          "recording.field_states[3].last_error",
+          "filters.last_error",
+          "filters.field_states[0].last_error",
+          "suppression.last_error",
+          "suppression.field_states[0].last_error",
+          "suppression.field_states[1].last_error",
+          "suppression.field_states[2].last_error",
+          "suppression.field_states[3].last_error",
+          "normalization.last_error",
+          "normalization.field_states[0].last_error",
+          "normalization.field_states[1].last_error",
+          "normalization.field_states[2].last_error",
+          "system_info.kafka_transport.sasl_configured",
+          "system_info.switches.capture_attestation_enabled",
+          "platform.updated_at",
+          "platform.updated_by",
+          "platform.applied_at",
+          "capture.updated_at",
+          "capture.updated_by",
+          "capture.applied_at",
+          "recording.updated_at",
+          "recording.updated_by",
+          "recording.applied_at",
+          "filters.updated_at",
+          "filters.updated_by",
+          "filters.applied_at",
+          "suppression.updated_at",
+          "suppression.updated_by",
+          "suppression.applied_at",
+          "normalization.updated_at",
+          "normalization.updated_by",
+          "normalization.applied_at",
+          "platform.health.checked_at",
+          "platform.health.latency_ms",
+          "system_info.capture.probe_id",
+          "system_info.capture.gateway_id",
+          "system_info.capture.fanout_profile",
+          "system_info.engines.ndpi_model_version",
+          "system_info.rules_image.image"
         ]
       },
       "requests": [
@@ -961,6 +1061,26 @@
         },
         {
           "method": "GET",
+          "path": "/v1/settings",
+          "url": "/v1/settings",
+          "selection_query": "fixture=NULL_SELECTED",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/NULL_SELECTED/fixture.json#/responses/GET /v1/settings"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/settings/summary",
+          "url": "/v1/settings/summary",
+          "selection_query": "fixture=NULL_SELECTED",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/NULL_SELECTED/fixture.json#/responses/GET /v1/settings/summary"
+        },
+        {
+          "method": "GET",
           "path": "/v1/ui/overview",
           "url": "/v1/ui/overview",
           "selection_query": "fixture=NULL_SELECTED",
@@ -994,9 +1114,9 @@
     },
     "STATE_SERVICE_DEGRADED": {
       "root": "STATE_SERVICE_DEGRADED",
-      "description": "Service is DEGRADED with ready=false and readable reasons; one feed is DEGRADED with backpressure reason.",
+      "description": "Service is DEGRADED with ready=false and readable reasons; one feed is DEGRADED with backpressure reason, while settings show a restart-pending capture change and a failed normalization change.",
       "fixture_file": "fixtures/STATE_SERVICE_DEGRADED/fixture.json",
-      "fixture_sha256": "733ccb51c4d9c3610a26721a86bde3b929b638b5c221000922d905ee5243b6e5",
+      "fixture_sha256": "b04d19ef4418f00631132493a668f2e2fbfd745b10b81a6125f3da9206b26ceb",
       "fixture_url": "/v1/capture?fixture=STATE_SERVICE_DEGRADED",
       "selection_method": {
         "header": "X-Fixture-Case",
@@ -1022,6 +1142,8 @@
         "/v1/metrics",
         "/v1/recordings",
         "/v1/recordings/rec-001",
+        "/v1/settings",
+        "/v1/settings/summary",
         "/v1/ui/overview",
         "/v1/ui/session",
         "/v1/ui/session/renew"
@@ -1033,7 +1155,9 @@
         "global service state DEGRADED and ready=false are visible at first level",
         "degraded reason is readable from capture.last_error, feed.last_error and overview source_errors",
         "degraded feed row is marked at row level with its reason",
-        "other healthy data remains visible instead of blanking the page"
+        "other healthy data remains visible instead of blanking the page",
+        "settings summary shows pending/restart-pending capture and failed normalization",
+        "settings snapshot marks capture ring_mib PENDING, normalization tls_max_blocks FAILED with the same error as the summary badges"
       ],
       "expected_failure": false,
       "negative_condition": null,
@@ -1041,7 +1165,19 @@
         "service_state": "DEGRADED",
         "ready": false,
         "degraded_feed_id": "suricata",
-        "readable_reason": "capture ring allocation is degraded: one fanout group is not ready"
+        "readable_reason": "capture ring allocation is degraded: one fanout group is not ready",
+        "settings_summary_apply_state": "FAILED",
+        "settings_pending_sections": [
+          "capture"
+        ],
+        "settings_pending_restart_sections": [
+          "capture"
+        ],
+        "settings_failed_sections": [
+          "normalization"
+        ],
+        "settings_capture_ring_mib_apply_state": "PENDING",
+        "settings_normalization_tls_max_blocks_apply_state": "FAILED"
       },
       "declared_null_fields": {},
       "requests": [
@@ -1227,6 +1363,26 @@
         },
         {
           "method": "GET",
+          "path": "/v1/settings",
+          "url": "/v1/settings",
+          "selection_query": "fixture=STATE_SERVICE_DEGRADED",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/STATE_SERVICE_DEGRADED/fixture.json#/responses/GET /v1/settings"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/settings/summary",
+          "url": "/v1/settings/summary",
+          "selection_query": "fixture=STATE_SERVICE_DEGRADED",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/STATE_SERVICE_DEGRADED/fixture.json#/responses/GET /v1/settings/summary"
+        },
+        {
+          "method": "GET",
           "path": "/v1/ui/overview",
           "url": "/v1/ui/overview",
           "selection_query": "fixture=STATE_SERVICE_DEGRADED",
@@ -1262,7 +1418,7 @@
       "root": "STATE_UPLOAD_RETRY",
       "description": "Recording upload state is RETRY_WAIT with error code, attempt count, next retry time and backlog; remote fields stay null.",
       "fixture_file": "fixtures/STATE_UPLOAD_RETRY/fixture.json",
-      "fixture_sha256": "b65ac5bfcd7417427b62e236844a3257b7f12c64a695f211fd62fb935867c2fc",
+      "fixture_sha256": "3715a844f01befde67add86a253f673df31c50e01dd10952b35a4e770d940a68",
       "fixture_url": "/v1/capture?fixture=STATE_UPLOAD_RETRY",
       "selection_method": {
         "header": "X-Fixture-Case",
@@ -1288,6 +1444,8 @@
         "/v1/metrics",
         "/v1/recordings",
         "/v1/recordings/rec-001",
+        "/v1/settings",
+        "/v1/settings/summary",
         "/v1/ui/overview",
         "/v1/ui/session",
         "/v1/ui/session/renew"
@@ -1495,6 +1653,26 @@
         },
         {
           "method": "GET",
+          "path": "/v1/settings",
+          "url": "/v1/settings",
+          "selection_query": "fixture=STATE_UPLOAD_RETRY",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/STATE_UPLOAD_RETRY/fixture.json#/responses/GET /v1/settings"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/settings/summary",
+          "url": "/v1/settings/summary",
+          "selection_query": "fixture=STATE_UPLOAD_RETRY",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/STATE_UPLOAD_RETRY/fixture.json#/responses/GET /v1/settings/summary"
+        },
+        {
+          "method": "GET",
           "path": "/v1/ui/overview",
           "url": "/v1/ui/overview",
           "selection_query": "fixture=STATE_UPLOAD_RETRY",
@@ -1530,7 +1708,7 @@
       "root": "STATE_RESOURCE_WATERMARK",
       "description": "Resource samples reach the declared 90% WARN and 95% STOP_NEW watermarks while a normal sample proves both states stay visible.",
       "fixture_file": "fixtures/STATE_RESOURCE_WATERMARK/fixture.json",
-      "fixture_sha256": "8a57302a0cbeb30138c7f92dc40bbc2a2763faedaa2a92b7ef595aae0f104bef",
+      "fixture_sha256": "106bfba85339b7706b813454f58827f11b7821b2cd6d64446e8a44b07249c590",
       "fixture_url": "/v1/capture?fixture=STATE_RESOURCE_WATERMARK",
       "selection_method": {
         "header": "X-Fixture-Case",
@@ -1556,6 +1734,8 @@
         "/v1/metrics",
         "/v1/recordings",
         "/v1/recordings/rec-001",
+        "/v1/settings",
+        "/v1/settings/summary",
         "/v1/ui/overview",
         "/v1/ui/session",
         "/v1/ui/session/renew"
@@ -1783,6 +1963,26 @@
         },
         {
           "method": "GET",
+          "path": "/v1/settings",
+          "url": "/v1/settings",
+          "selection_query": "fixture=STATE_RESOURCE_WATERMARK",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/STATE_RESOURCE_WATERMARK/fixture.json#/responses/GET /v1/settings"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/settings/summary",
+          "url": "/v1/settings/summary",
+          "selection_query": "fixture=STATE_RESOURCE_WATERMARK",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/STATE_RESOURCE_WATERMARK/fixture.json#/responses/GET /v1/settings/summary"
+        },
+        {
+          "method": "GET",
           "path": "/v1/ui/overview",
           "url": "/v1/ui/overview",
           "selection_query": "fixture=STATE_RESOURCE_WATERMARK",
@@ -1818,7 +2018,7 @@
       "root": "STATE_STALE_OFFLINE",
       "description": "Old resource snapshot triggers STALE, ndpi feed is STOPPED/OFFLINE with last successful packet time, and clock is UNSYNCED; reasons and old snapshot remain visible.",
       "fixture_file": "fixtures/STATE_STALE_OFFLINE/fixture.json",
-      "fixture_sha256": "a5948d983439eade28e9351c7981e6394093ec7dfc0a021101fa76e5525e9a7d",
+      "fixture_sha256": "e978d603b6e70e166e86e76a2b2440b5677870bfddfa668d9cad3ecd1a2e8d50",
       "fixture_url": "/v1/capture?fixture=STATE_STALE_OFFLINE",
       "selection_method": {
         "header": "X-Fixture-Case",
@@ -1844,6 +2044,8 @@
         "/v1/metrics",
         "/v1/recordings",
         "/v1/recordings/rec-001",
+        "/v1/settings",
+        "/v1/settings/summary",
         "/v1/ui/overview",
         "/v1/ui/session",
         "/v1/ui/session/renew"
@@ -2054,6 +2256,26 @@
         },
         {
           "method": "GET",
+          "path": "/v1/settings",
+          "url": "/v1/settings",
+          "selection_query": "fixture=STATE_STALE_OFFLINE",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/STATE_STALE_OFFLINE/fixture.json#/responses/GET /v1/settings"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/settings/summary",
+          "url": "/v1/settings/summary",
+          "selection_query": "fixture=STATE_STALE_OFFLINE",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/STATE_STALE_OFFLINE/fixture.json#/responses/GET /v1/settings/summary"
+        },
+        {
+          "method": "GET",
           "path": "/v1/ui/overview",
           "url": "/v1/ui/overview",
           "selection_query": "fixture=STATE_STALE_OFFLINE",
@@ -2089,7 +2311,7 @@
       "root": "GAPS",
       "description": "capture_continuity is GAPS_DETECTED with visible gap, missing and duplicate evidence across capture, feed and log views.",
       "fixture_file": "fixtures/GAPS/fixture.json",
-      "fixture_sha256": "ef9eb5420fbc58883f24b4aa6479e8995138710984e94a1cc6e1254df2fe7568",
+      "fixture_sha256": "7d638287b36190ed1d6bb68da689380aad1bf2e0fda4bee2dabaa85339f8e356",
       "fixture_url": "/v1/capture?fixture=GAPS",
       "selection_method": {
         "header": "X-Fixture-Case",
@@ -2115,6 +2337,8 @@
         "/v1/metrics",
         "/v1/recordings",
         "/v1/recordings/rec-001",
+        "/v1/settings",
+        "/v1/settings/summary",
         "/v1/ui/overview",
         "/v1/ui/session",
         "/v1/ui/session/renew"
@@ -2326,6 +2550,26 @@
         },
         {
           "method": "GET",
+          "path": "/v1/settings",
+          "url": "/v1/settings",
+          "selection_query": "fixture=GAPS",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/GAPS/fixture.json#/responses/GET /v1/settings"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/settings/summary",
+          "url": "/v1/settings/summary",
+          "selection_query": "fixture=GAPS",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/GAPS/fixture.json#/responses/GET /v1/settings/summary"
+        },
+        {
+          "method": "GET",
           "path": "/v1/ui/overview",
           "url": "/v1/ui/overview",
           "selection_query": "fixture=GAPS",
@@ -2361,7 +2605,7 @@
       "root": "EMPTY",
       "description": "P-3, P-4, P-5 and log list endpoints return valid empty arrays and explicit empty states instead of null or errors.",
       "fixture_file": "fixtures/EMPTY/fixture.json",
-      "fixture_sha256": "adf26983ee9476db1c40f35fe00dca212a2d1053c271f58a3404b5fd66e439ca",
+      "fixture_sha256": "f43c6ebca0903632ebf4494ccced7bc5489a117f3b3ef22834df06ad16e243ad",
       "fixture_url": "/v1/capture?fixture=EMPTY",
       "selection_method": {
         "header": "X-Fixture-Case",
@@ -2381,6 +2625,8 @@
         "/v1/logs",
         "/v1/metrics",
         "/v1/recordings",
+        "/v1/settings",
+        "/v1/settings/summary",
         "/v1/ui/overview",
         "/v1/ui/session",
         "/v1/ui/session/renew"
@@ -2532,6 +2778,26 @@
         },
         {
           "method": "GET",
+          "path": "/v1/settings",
+          "url": "/v1/settings",
+          "selection_query": "fixture=EMPTY",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/EMPTY/fixture.json#/responses/GET /v1/settings"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/settings/summary",
+          "url": "/v1/settings/summary",
+          "selection_query": "fixture=EMPTY",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/EMPTY/fixture.json#/responses/GET /v1/settings/summary"
+        },
+        {
+          "method": "GET",
           "path": "/v1/ui/overview",
           "url": "/v1/ui/overview",
           "selection_query": "fixture=EMPTY",
@@ -2567,7 +2833,7 @@
       "root": "AUTH_401",
       "description": "All protected API requests return the declared HTTP 401 ErrorEnvelope and trigger the login redirect flow.",
       "fixture_file": "fixtures/AUTH_401/fixture.json",
-      "fixture_sha256": "300847ec8fdd9bb9ddff7f94bcb4b600620b3dc6b3610f76b409b92f07d9fd2c",
+      "fixture_sha256": "6080ec98154671079edb5c34c97dbf397664156bd2ec88ecad8c7035f3541429",
       "fixture_url": "/v1/capture?fixture=AUTH_401",
       "selection_method": {
         "header": "X-Fixture-Case",
@@ -2593,6 +2859,8 @@
         "/v1/metrics",
         "/v1/recordings",
         "/v1/recordings/rec-001",
+        "/v1/settings",
+        "/v1/settings/summary",
         "/v1/ui/overview",
         "/v1/ui/session",
         "/v1/ui/session/renew"
@@ -2919,6 +3187,40 @@
         },
         {
           "method": "GET",
+          "path": "/v1/settings",
+          "url": "/v1/settings",
+          "selection_query": "fixture=AUTH_401",
+          "expected_http_status": 401,
+          "expected_error_code": "unauthorized",
+          "expected_error_body": {
+            "error": {
+              "code": "unauthorized",
+              "message": "a valid browser session or bearer credential is required",
+              "request_id": "req-fixture-unauthorized-0001",
+              "timestamp": "2026-12-15T00:00:00Z"
+            }
+          },
+          "fixture_pointer": "fixtures/AUTH_401/fixture.json#/responses/GET /v1/settings"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/settings/summary",
+          "url": "/v1/settings/summary",
+          "selection_query": "fixture=AUTH_401",
+          "expected_http_status": 401,
+          "expected_error_code": "unauthorized",
+          "expected_error_body": {
+            "error": {
+              "code": "unauthorized",
+              "message": "a valid browser session or bearer credential is required",
+              "request_id": "req-fixture-unauthorized-0001",
+              "timestamp": "2026-12-15T00:00:00Z"
+            }
+          },
+          "fixture_pointer": "fixtures/AUTH_401/fixture.json#/responses/GET /v1/settings/summary"
+        },
+        {
+          "method": "GET",
           "path": "/v1/ui/overview",
           "url": "/v1/ui/overview",
           "selection_query": "fixture=AUTH_401",
@@ -3221,6 +3523,38 @@
         },
         {
           "method": "GET",
+          "path": "/v1/settings",
+          "url": "/v1/settings",
+          "expected_http_status": 401,
+          "expected_error_code": "unauthorized",
+          "expected_error_body": {
+            "error": {
+              "code": "unauthorized",
+              "message": "a valid browser session or bearer credential is required",
+              "request_id": "req-fixture-unauthorized-0001",
+              "timestamp": "2026-12-15T00:00:00Z"
+            }
+          },
+          "condition": "missing-or-expired-session"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/settings/summary",
+          "url": "/v1/settings/summary",
+          "expected_http_status": 401,
+          "expected_error_code": "unauthorized",
+          "expected_error_body": {
+            "error": {
+              "code": "unauthorized",
+              "message": "a valid browser session or bearer credential is required",
+              "request_id": "req-fixture-unauthorized-0001",
+              "timestamp": "2026-12-15T00:00:00Z"
+            }
+          },
+          "condition": "missing-or-expired-session"
+        },
+        {
+          "method": "GET",
           "path": "/v1/ui/overview",
           "url": "/v1/ui/overview",
           "expected_http_status": 401,
@@ -3255,9 +3589,9 @@
     },
     "SERVER_5XX": {
       "root": "SERVER_5XX",
-      "description": "Protected polling endpoints return the declared HTTP 503 ErrorEnvelope; the UI keeps the last successful snapshot and shows the service error.",
+      "description": "Protected endpoints return the declared HTTP 503 ErrorEnvelope while the UI keeps the last successful snapshot; settings store reads return settings_store_unavailable, and the admin session plus connectivity test remain available for the settings drawer.",
       "fixture_file": "fixtures/SERVER_5XX/fixture.json",
-      "fixture_sha256": "71629bbfd65c7d646c5856b912840745fc8ca349410145922137ab388ceeb865",
+      "fixture_sha256": "3e0baf589f12f640179bb1450c6885ad3b07abfcf6968a05e65a234a63d6e55b",
       "fixture_url": "/v1/capture?fixture=SERVER_5XX",
       "selection_method": {
         "header": "X-Fixture-Case",
@@ -3283,6 +3617,9 @@
         "/v1/metrics",
         "/v1/recordings",
         "/v1/recordings/rec-001",
+        "/v1/settings",
+        "/v1/settings/platform/connectivity-test",
+        "/v1/settings/summary",
         "/v1/ui/overview",
         "/v1/ui/session",
         "/v1/ui/session/renew"
@@ -3301,7 +3638,9 @@
         "previous successful snapshot remains visible and is not zeroed or cleared",
         "service error and request_id from the declared error body are shown",
         "polling follows the 5/10/30/60 second backoff and does not fabricate success",
-        "exact URL, HTTP 503, error code service_unavailable and declared error body must match; any network error, timeout or other status is a failure, not an expected pass"
+        "settings snapshot and summary return 503 settings_store_unavailable; active probe editing is disabled and stale values remain visible",
+        "admin session remains available and the platform connectivity test returns a successful 200 result without enabling writes",
+        "exact URL, HTTP status, error code and declared error body must match; any network error, timeout or other status is a failure, not an expected pass"
       ],
       "expected_failure": true,
       "negative_condition": "upstream-service-unavailable-503",
@@ -3309,7 +3648,29 @@
         "http_status": 503,
         "error_code": "service_unavailable",
         "previous_snapshot_source": "HEALTHY",
-        "expected_failure_must_match_declared": true
+        "expected_failure_must_match_declared": true,
+        "protected_error_exemptions": [
+          "POST /v1/ui/session/renew",
+          "POST /v1/settings/platform/connectivity-test"
+        ],
+        "admin_session_role": "admin",
+        "settings_store_unavailable_paths": [
+          "/v1/settings",
+          "/v1/settings/summary"
+        ],
+        "connectivity_test_http_status": 200,
+        "additional_error_responses": [
+          {
+            "path": "/v1/settings",
+            "status": 503,
+            "error_code": "settings_store_unavailable"
+          },
+          {
+            "path": "/v1/settings/summary",
+            "status": 503,
+            "error_code": "settings_store_unavailable"
+          }
+        ]
       },
       "declared_null_fields": {},
       "requests": [
@@ -3607,6 +3968,40 @@
         },
         {
           "method": "GET",
+          "path": "/v1/settings",
+          "url": "/v1/settings",
+          "selection_query": "fixture=SERVER_5XX",
+          "expected_http_status": 503,
+          "expected_error_code": "settings_store_unavailable",
+          "expected_error_body": {
+            "error": {
+              "code": "settings_store_unavailable",
+              "message": "the settings MySQL store is unavailable",
+              "request_id": "req-fixture-settings-store-unavailable",
+              "timestamp": "2026-12-15T00:00:00Z"
+            }
+          },
+          "fixture_pointer": "fixtures/SERVER_5XX/fixture.json#/responses/GET /v1/settings"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/settings/summary",
+          "url": "/v1/settings/summary",
+          "selection_query": "fixture=SERVER_5XX",
+          "expected_http_status": 503,
+          "expected_error_code": "settings_store_unavailable",
+          "expected_error_body": {
+            "error": {
+              "code": "settings_store_unavailable",
+              "message": "the settings MySQL store is unavailable",
+              "request_id": "req-fixture-settings-summary-unavailable",
+              "timestamp": "2026-12-15T00:00:00Z"
+            }
+          },
+          "fixture_pointer": "fixtures/SERVER_5XX/fixture.json#/responses/GET /v1/settings/summary"
+        },
+        {
+          "method": "GET",
           "path": "/v1/ui/overview",
           "url": "/v1/ui/overview",
           "selection_query": "fixture=SERVER_5XX",
@@ -3624,6 +4019,16 @@
         },
         {
           "method": "POST",
+          "path": "/v1/settings/platform/connectivity-test",
+          "url": "/v1/settings/platform/connectivity-test",
+          "selection_query": "fixture=SERVER_5XX",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/SERVER_5XX/fixture.json#/responses/POST /v1/settings/platform/connectivity-test"
+        },
+        {
+          "method": "POST",
           "path": "/v1/ui/session",
           "url": "/v1/ui/session",
           "selection_query": "fixture=SERVER_5XX",
@@ -3637,16 +4042,9 @@
           "path": "/v1/ui/session/renew",
           "url": "/v1/ui/session/renew",
           "selection_query": "fixture=SERVER_5XX",
-          "expected_http_status": 503,
-          "expected_error_code": "service_unavailable",
-          "expected_error_body": {
-            "error": {
-              "code": "service_unavailable",
-              "message": "capture gateway is temporarily unavailable",
-              "request_id": "req-fixture-server-error-0001",
-              "timestamp": "2026-12-15T00:00:00Z"
-            }
-          },
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
           "fixture_pointer": "fixtures/SERVER_5XX/fixture.json#/responses/POST /v1/ui/session/renew"
         }
       ],
@@ -3909,24 +4307,40 @@
         },
         {
           "method": "GET",
-          "path": "/v1/ui/overview",
-          "url": "/v1/ui/overview",
+          "path": "/v1/settings",
+          "url": "/v1/settings",
           "expected_http_status": 503,
-          "expected_error_code": "service_unavailable",
+          "expected_error_code": "settings_store_unavailable",
           "expected_error_body": {
             "error": {
-              "code": "service_unavailable",
-              "message": "capture gateway is temporarily unavailable",
-              "request_id": "req-fixture-server-error-0001",
+              "code": "settings_store_unavailable",
+              "message": "the settings MySQL store is unavailable",
+              "request_id": "req-fixture-settings-store-unavailable",
               "timestamp": "2026-12-15T00:00:00Z"
             }
           },
           "condition": "upstream-service-unavailable-503"
         },
         {
-          "method": "POST",
-          "path": "/v1/ui/session/renew",
-          "url": "/v1/ui/session/renew",
+          "method": "GET",
+          "path": "/v1/settings/summary",
+          "url": "/v1/settings/summary",
+          "expected_http_status": 503,
+          "expected_error_code": "settings_store_unavailable",
+          "expected_error_body": {
+            "error": {
+              "code": "settings_store_unavailable",
+              "message": "the settings MySQL store is unavailable",
+              "request_id": "req-fixture-settings-summary-unavailable",
+              "timestamp": "2026-12-15T00:00:00Z"
+            }
+          },
+          "condition": "upstream-service-unavailable-503"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/ui/overview",
+          "url": "/v1/ui/overview",
           "expected_http_status": 503,
           "expected_error_code": "service_unavailable",
           "expected_error_body": {
@@ -3945,7 +4359,7 @@
       "root": "V03_MISSING",
       "description": "v0.3.3 gap endpoints return the declared 404/501 ErrorEnvelope while all remaining P1 read endpoints stay valid.",
       "fixture_file": "fixtures/V03_MISSING/fixture.json",
-      "fixture_sha256": "12ae13d4801d93e6fc7885b6f424e3c9d7cc3c327bd4ca095fab0b3236d8fd18",
+      "fixture_sha256": "8150827d114c887ee95aafd863ba83a36234572688906fbcb45a4d1516253bdb",
       "fixture_url": "/v1/capture?fixture=V03_MISSING",
       "selection_method": {
         "header": "X-Fixture-Case",
@@ -3972,6 +4386,8 @@
         "/v1/metrics",
         "/v1/recordings",
         "/v1/recordings/rec-001",
+        "/v1/settings",
+        "/v1/settings/summary",
         "/v1/ui/overview",
         "/v1/ui/session",
         "/v1/ui/session/renew"
@@ -4206,6 +4622,26 @@
           "expected_error_code": null,
           "expected_error_body": null,
           "fixture_pointer": "fixtures/V03_MISSING/fixture.json#/responses/GET /v1/recordings/rec-001"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/settings",
+          "url": "/v1/settings",
+          "selection_query": "fixture=V03_MISSING",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/V03_MISSING/fixture.json#/responses/GET /v1/settings"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/settings/summary",
+          "url": "/v1/settings/summary",
+          "selection_query": "fixture=V03_MISSING",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/V03_MISSING/fixture.json#/responses/GET /v1/settings/summary"
         },
         {
           "method": "GET",
