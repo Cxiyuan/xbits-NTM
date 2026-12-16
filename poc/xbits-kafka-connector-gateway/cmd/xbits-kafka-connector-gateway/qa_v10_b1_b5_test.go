@@ -295,7 +295,7 @@ func TestV10B5CorruptLocalStateFailsClosedAndManualResetCLI(t *testing.T) {
 	if err := state.VerifyStateFiles(cfg.StateRoot); err != nil {
 		t.Fatalf("state after init: %v", err)
 	}
-	if _, err := os.Stat(registrationSidecarPath(configPath)); err != nil {
+	if _, err := os.Stat(registrationSidecarPath(cfg.StateRoot)); err != nil {
 		t.Fatalf("registration sidecar missing: %v", err)
 	}
 	os.Args = []string{"xbits-kafka-connector-gateway", "--config", configPath, "--init-local-state"}
@@ -488,27 +488,44 @@ func TestV10B1aCLIFullLossResetRequiresHigherEpoch(t *testing.T) {
 		t.Fatal(err)
 	}
 	gw.stop()
-	for _, dir := range []string{cfg.CheckpointRoot, cfg.EpochHighWaterRoot, cfg.StateRoot} {
-		if err := os.RemoveAll(dir); err != nil {
+	// Full local-state/high-water loss while the registration sidecar in
+	// state_root survives as the persistent epoch floor anchor.
+	clearStateExceptRegistration := func() {
+		for _, dir := range []string{cfg.CheckpointRoot, cfg.EpochHighWaterRoot} {
+			if err := os.RemoveAll(dir); err != nil {
+				t.Fatal(err)
+			}
+		}
+		entries, err := os.ReadDir(cfg.StateRoot)
+		if err != nil {
 			t.Fatal(err)
 		}
+		for _, entry := range entries {
+			if entry.Name() == registrationSidecarFile {
+				continue
+			}
+			if err := os.RemoveAll(filepath.Join(cfg.StateRoot, entry.Name())); err != nil {
+				t.Fatal(err)
+			}
+		}
 	}
+	clearStateExceptRegistration()
 	os.Args = []string{"xbits-kafka-connector-gateway", "--config", configPath, "--reset-local-state", "--confirm-local-state-reset"}
 	if err := run(); err == nil {
 		t.Fatal("full-loss reset configured=7 must be rejected without higher --reset-epoch")
 	}
-	if _, err := os.Stat(cfg.StateRoot); !os.IsNotExist(err) {
-		t.Fatalf("rejected reset mutated/recreated StateRoot: err=%v", err)
+	if _, err := os.Stat(state.InitAnchorPath(cfg.StateRoot)); !os.IsNotExist(err) {
+		t.Fatalf("rejected reset mutated/recreated init anchor: err=%v", err)
 	}
-	if marker, found, readErr := readRegistrationSidecar(configPath); readErr != nil || !found || marker.LastEpoch != 7 {
+	if marker, found, readErr := readRegistrationSidecar(cfg.StateRoot); readErr != nil || !found || marker.LastEpoch != 7 {
 		t.Fatalf("rejected reset mutated sidecar: marker=%+v found=%v err=%v", marker, found, readErr)
 	}
 	os.Args = []string{"xbits-kafka-connector-gateway", "--config", configPath, "--reset-local-state", "--confirm-local-state-reset", "--reset-epoch", "7"}
 	if err := run(); err == nil {
 		t.Fatal("full-loss reset with --reset-epoch 7 must be rejected")
 	}
-	if _, err := os.Stat(cfg.StateRoot); !os.IsNotExist(err) {
-		t.Fatalf("rejected --reset-epoch 7 mutated/recreated StateRoot: err=%v", err)
+	if _, err := os.Stat(state.InitAnchorPath(cfg.StateRoot)); !os.IsNotExist(err) {
+		t.Fatalf("rejected --reset-epoch 7 mutated/recreated init anchor: err=%v", err)
 	}
 	os.Args = []string{"xbits-kafka-connector-gateway", "--config", configPath, "--reset-local-state", "--confirm-local-state-reset", "--reset-epoch", "8"}
 	if err := run(); err != nil {
@@ -523,7 +540,7 @@ func TestV10B1aCLIFullLossResetRequiresHigherEpoch(t *testing.T) {
 	if err != nil || !found || !anchor.LostHighWater || anchor.LastEpoch != 8 {
 		t.Fatalf("lost high-water fact missing after full-loss reset: anchor=%+v found=%v err=%v", anchor, found, err)
 	}
-	if marker, found, readErr := readRegistrationSidecar(configPath); readErr != nil || !found || marker.LastEpoch != 8 {
+	if marker, found, readErr := readRegistrationSidecar(cfg.StateRoot); readErr != nil || !found || marker.LastEpoch != 8 {
 		t.Fatalf("sidecar did not record last actual epoch 8: marker=%+v found=%v err=%v", marker, found, readErr)
 	}
 	// Simulate Seq 8/1 already sent, then full loss again: resubmitting
@@ -544,19 +561,15 @@ func TestV10B1aCLIFullLossResetRequiresHigherEpoch(t *testing.T) {
 		t.Fatalf("pre-repeat seq epoch=%d seq=%d err=%v", epoch, seq, err)
 	}
 	gw2.stop()
-	for _, dir := range []string{cfg.CheckpointRoot, cfg.EpochHighWaterRoot, cfg.StateRoot} {
-		if err := os.RemoveAll(dir); err != nil {
-			t.Fatal(err)
-		}
-	}
+	clearStateExceptRegistration()
 	os.Args = []string{"xbits-kafka-connector-gateway", "--config", configPath, "--reset-local-state", "--confirm-local-state-reset", "--reset-epoch", "8"}
 	if err := run(); err == nil || !strings.Contains(err.Error(), "prior floor 8") {
 		t.Fatalf("repeat full-loss reset with --reset-epoch 8 err=%v want floor 8 rejection", err)
 	}
-	if _, err := os.Stat(cfg.StateRoot); !os.IsNotExist(err) {
-		t.Fatalf("rejected repeat reset mutated/recreated StateRoot: err=%v", err)
+	if _, err := os.Stat(state.InitAnchorPath(cfg.StateRoot)); !os.IsNotExist(err) {
+		t.Fatalf("rejected repeat reset mutated/recreated init anchor: err=%v", err)
 	}
-	if marker, found, readErr := readRegistrationSidecar(configPath); readErr != nil || !found || marker.LastEpoch != 8 {
+	if marker, found, readErr := readRegistrationSidecar(cfg.StateRoot); readErr != nil || !found || marker.LastEpoch != 8 {
 		t.Fatalf("rejected repeat reset changed sidecar: marker=%+v found=%v err=%v", marker, found, readErr)
 	}
 	os.Args = []string{"xbits-kafka-connector-gateway", "--config", configPath, "--reset-local-state", "--confirm-local-state-reset", "--reset-epoch", "9"}
@@ -567,7 +580,7 @@ func TestV10B1aCLIFullLossResetRequiresHigherEpoch(t *testing.T) {
 	if err != nil || cp9.Epoch != 9 || cp9.LastSeq != 0 {
 		t.Fatalf("repeat reset checkpoint=%+v err=%v want epoch 9 seq 0", cp9, err)
 	}
-	if marker, found, readErr := readRegistrationSidecar(configPath); readErr != nil || !found || marker.LastEpoch != 9 {
+	if marker, found, readErr := readRegistrationSidecar(cfg.StateRoot); readErr != nil || !found || marker.LastEpoch != 9 {
 		t.Fatalf("sidecar after repeat reset marker=%+v found=%v err=%v want last_epoch 9", marker, found, readErr)
 	}
 }

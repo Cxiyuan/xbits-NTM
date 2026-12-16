@@ -515,6 +515,9 @@ func newGateway(cfg Config) (*gateway, error) {
 		cfg.GatewayCapturePointID = cfg.Bindings[0].CapturePointID
 	}
 	cfg.Kafka = cfg.Kafka.Normalize()
+	if err := resolveStartupRegistration(&cfg); err != nil {
+		return nil, err
+	}
 	routingTable := routing.NewTable()
 	for _, binding := range cfg.Bindings {
 		if err := routingTable.AddBinding(binding); err != nil {
@@ -706,6 +709,9 @@ func (g *gateway) initializeLocalState(now time.Time) error {
 	}
 	if err := state.InitializeLocalState(g.cfg.StateRoot, anchor, now); err != nil {
 		return err
+	}
+	if err := writeRegistrationSidecar(g.cfg.StateRoot, g.cfg.ProbeID, g.cfg.Iface, g.cfg.GatewayInstanceID, g.cfg.InitialEpoch, now); err != nil {
+		return fmt.Errorf("write registration sidecar: %w", err)
 	}
 	return g.ensureStateLoaded()
 }
@@ -2335,7 +2341,21 @@ func main() {
 	}
 }
 
-func registrationSidecarPath(configPath string) string {
+const (
+	registrationSidecarFile    = "registration.json"
+	registrationSidecarSchema  = "xbits.local-state.registration.v1"
+	maxRegistrationSidecarSize = 64 << 10
+)
+
+// registrationSidecarPath returns the protected registration sidecar inside
+// state_root. Keeping it in state_root lets the configuration directory remain
+// read-only during normal operation and keeps all local-state anchors under the
+// same 0700/0600 ownership boundary.
+func registrationSidecarPath(stateRoot string) string {
+	return filepath.Join(stateRoot, registrationSidecarFile)
+}
+
+func legacyRegistrationSidecarPath(configPath string) string {
 	return configPath + ".state-initialized"
 }
 
@@ -2348,12 +2368,66 @@ type registrationMarker struct {
 	RegisteredAt      string `json:"registered_at"`
 }
 
-func writeRegistrationSidecar(configPath, probeID, iface, gatewayID string, lastEpoch int64, now time.Time) error {
+func inspectRegistrationStateRoot(stateRoot string) (bool, error) {
+	if stateRoot == "" {
+		return false, errors.New("state_root is required")
+	}
+	info, err := os.Lstat(stateRoot)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		return false, fmt.Errorf("state_root %s must not be a symlink", stateRoot)
+	}
+	if !info.IsDir() {
+		return false, fmt.Errorf("state_root %s must be a directory", stateRoot)
+	}
+	if info.Mode().Perm() != 0o700 {
+		return false, fmt.Errorf("state_root %s mode %04o must be 0700", stateRoot, info.Mode().Perm())
+	}
+	return true, nil
+}
+
+func validateRegistrationMarker(marker registrationMarker) error {
+	if marker.Schema != registrationSidecarSchema {
+		return fmt.Errorf("schema %q must be %s", marker.Schema, registrationSidecarSchema)
+	}
+	if strings.TrimSpace(marker.ProbeID) == "" || strings.TrimSpace(marker.Iface) == "" || strings.TrimSpace(marker.GatewayInstanceID) == "" {
+		return errors.New("probe_id, iface and gateway_instance_id are required")
+	}
+	if marker.LastEpoch < 1 {
+		return fmt.Errorf("last_epoch %d must be >= 1", marker.LastEpoch)
+	}
+	if strings.TrimSpace(marker.RegisteredAt) == "" {
+		return errors.New("registered_at is required")
+	}
+	if _, err := time.Parse(time.RFC3339Nano, marker.RegisteredAt); err != nil {
+		return fmt.Errorf("registered_at invalid RFC3339: %w", err)
+	}
+	return nil
+}
+
+func validateRegistrationMarkerForConfig(marker registrationMarker, cfg Config) error {
+	if marker.ProbeID != cfg.ProbeID || marker.Iface != cfg.Iface || marker.GatewayInstanceID != cfg.GatewayInstanceID {
+		return fmt.Errorf("registration sidecar identity %s/%s/%s does not match configured %s/%s/%s",
+			marker.ProbeID, marker.Iface, marker.GatewayInstanceID,
+			cfg.ProbeID, cfg.Iface, cfg.GatewayInstanceID)
+	}
+	return nil
+}
+
+func writeRegistrationSidecar(stateRoot, probeID, iface, gatewayID string, lastEpoch int64, now time.Time) error {
+	if stateRoot == "" {
+		return errors.New("state_root is required")
+	}
 	if lastEpoch < 1 {
 		lastEpoch = 1
 	}
 	record := registrationMarker{
-		Schema: "xbits.local-state.registration.v1", ProbeID: probeID,
+		Schema: registrationSidecarSchema, ProbeID: probeID,
 		Iface: iface, GatewayInstanceID: gatewayID,
 		LastEpoch:    lastEpoch,
 		RegisteredAt: now.UTC().Format("2006-01-02T15:04:05.000000Z"),
@@ -2363,56 +2437,103 @@ func writeRegistrationSidecar(configPath, probeID, iface, gatewayID string, last
 		return err
 	}
 	data = append(data, '\n')
-	path := registrationSidecarPath(configPath)
-	temp := fmt.Sprintf("%s.tmp.%d", path, time.Now().UnixNano())
-	if err := os.WriteFile(temp, data, 0o600); err != nil {
-		return err
-	}
-	if err := os.Chmod(temp, 0o600); err != nil {
-		_ = os.Remove(temp)
-		return err
-	}
-	if err := os.Rename(temp, path); err != nil {
-		_ = os.Remove(temp)
-		return err
-	}
-	return nil
+	// WriteAtomicFile enforces 0700 state_root, 0600 sidecar, no symlink,
+	// atomic rename and fsync; it never writes beside the configuration file.
+	return state.WriteAtomicFile(stateRoot, registrationSidecarPath(stateRoot), data)
 }
 
-func readRegistrationSidecar(configPath string) (registrationMarker, bool, error) {
-	if configPath == "" {
+// readRegistrationSidecar reads and strictly validates the protected sidecar.
+// Missing is reported as (zero, false, nil) only when the path does not exist.
+// Permission/IO errors, symlinks, wrong modes, corrupt/truncated JSON, unknown
+// fields and invalid values are always returned as errors so every caller can
+// fail closed instead of treating them as absent.
+func readRegistrationSidecar(stateRoot string) (registrationMarker, bool, error) {
+	exists, err := inspectRegistrationStateRoot(stateRoot)
+	if err != nil {
+		return registrationMarker{}, false, err
+	}
+	if !exists {
 		return registrationMarker{}, false, nil
 	}
-	path := registrationSidecarPath(configPath)
-	info, err := os.Lstat(path)
+	path := registrationSidecarPath(stateRoot)
+	data, err := state.ReadProtectedFile(stateRoot, path, maxRegistrationSidecarSize)
 	if errors.Is(err, os.ErrNotExist) {
 		return registrationMarker{}, false, nil
 	}
 	if err != nil {
-		return registrationMarker{}, false, err
-	}
-	if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
-		return registrationMarker{}, true, fmt.Errorf("registration sidecar %s must be a regular non-symlink file", path)
-	}
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return registrationMarker{}, true, err
+		return registrationMarker{}, true, fmt.Errorf("read registration sidecar %s: %w", path, err)
 	}
 	var marker registrationMarker
 	decoder := json.NewDecoder(strings.NewReader(string(data)))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&marker); err != nil {
-		return registrationMarker{}, true, fmt.Errorf("decode registration sidecar: %w", err)
+		return registrationMarker{}, true, fmt.Errorf("decode registration sidecar %s: %w", path, err)
 	}
-	if marker.LastEpoch < 0 {
-		return registrationMarker{}, true, fmt.Errorf("registration sidecar last_epoch %d invalid", marker.LastEpoch)
+	var trailing any
+	if err := decoder.Decode(&trailing); !errors.Is(err, io.EOF) {
+		if err == nil {
+			err = errors.New("trailing data")
+		}
+		return registrationMarker{}, true, fmt.Errorf("decode registration sidecar %s: %w", path, err)
+	}
+	if err := validateRegistrationMarker(marker); err != nil {
+		return registrationMarker{}, true, fmt.Errorf("invalid registration sidecar %s: %w", path, err)
 	}
 	return marker, true, nil
 }
 
-func registrationSidecarExists(configPath string) bool {
-	_, found, err := readRegistrationSidecar(configPath)
-	return err == nil && found
+// rejectLegacyRegistrationSidecar refuses to silently ignore an old-release
+// sidecar at <config_path>.state-initialized. Migration is an explicit
+// operator action (no automatic move) and the legacy path must disappear.
+func rejectLegacyRegistrationSidecar(configPath, stateRoot string) error {
+	if configPath == "" {
+		return errors.New("configuration path is required")
+	}
+	legacyPath := legacyRegistrationSidecarPath(configPath)
+	if _, err := os.Lstat(legacyPath); errors.Is(err, os.ErrNotExist) {
+		return nil
+	} else if err != nil {
+		return fmt.Errorf("inspect legacy registration sidecar %s: %w", legacyPath, err)
+	}
+	newPath := registrationSidecarPath(stateRoot)
+	detail := fmt.Sprintf("legacy registration sidecar %s exists; fail-closed and automatic migration is disabled. Stop the gateway, verify the legacy sidecar, then migrate it explicitly: install -d -m 0700 -o <gateway-user> -g <gateway-group> %s && mv %s %s && chown <gateway-user>:<gateway-group> %s && chmod 0600 %s; remove/archive %s so it no longer exists, then restart.",
+		legacyPath, stateRoot, legacyPath, newPath, newPath, newPath, legacyPath)
+	if _, err := os.Lstat(newPath); err == nil {
+		detail = fmt.Sprintf("legacy registration sidecar %s still exists while new sidecar %s is present; fail-closed. Verify %s is the intended migrated sidecar, then remove/archive %s so only the state_root sidecar remains.",
+			legacyPath, newPath, newPath, legacyPath)
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("inspect registration sidecar %s: %w", newPath, err)
+	}
+	return errors.New(detail)
+}
+
+// resolveStartupRegistration enforces the registration sidecar fail-closed
+// contract for normal startup: read/corruption/invalid-content failures are
+// errors; a missing sidecar is accepted only on a truly fresh installation with
+// no local state traces. Existing traces without a sidecar are state loss and
+// require an explicit manual reset.
+func resolveStartupRegistration(cfg *Config) error {
+	marker, found, err := readRegistrationSidecar(cfg.StateRoot)
+	if err != nil {
+		return fmt.Errorf("registration sidecar fail-closed: %w; confirm loss then run --reset-local-state --confirm-local-state-reset", err)
+	}
+	if found {
+		if err := validateRegistrationMarkerForConfig(marker, *cfg); err != nil {
+			return fmt.Errorf("registration sidecar fail-closed: %w", err)
+		}
+		cfg.LocalStateRegistered = true
+		return nil
+	}
+	traces, traceErr := state.ExistingInitializationTraces(cfg.StateRoot)
+	if traceErr != nil {
+		return fmt.Errorf("inspect local state traces: %w", traceErr)
+	}
+	if len(traces) > 0 {
+		return fmt.Errorf("registration sidecar missing at %s while local state traces %v exist: fail-closed as initialization/state loss; confirm loss then run --reset-local-state --confirm-local-state-reset",
+			registrationSidecarPath(cfg.StateRoot), traces)
+	}
+	cfg.LocalStateRegistered = false
+	return nil
 }
 
 func run() error {
@@ -2460,19 +2581,27 @@ func run() error {
 		if err := validated.Validate(); err != nil {
 			return err
 		}
-		now := time.Now().UTC()
-		if _, found, readErr := state.ReadInitAnchor(validated.StateRoot); readErr != nil {
-			return fmt.Errorf("read local state anchor: %w", readErr)
-		} else if found {
-			return errors.New("local state already initialized; use --reset-local-state --confirm-local-state-reset only after confirmed loss/corruption")
+		if err := rejectLegacyRegistrationSidecar(*configPath, validated.StateRoot); err != nil {
+			return err
 		}
-		if registrationSidecarExists(*configPath) {
+		now := time.Now().UTC()
+		if marker, sidecarFound, sidecarErr := readRegistrationSidecar(validated.StateRoot); sidecarErr != nil {
+			return fmt.Errorf("registration sidecar fail-closed: %w; refusing --init-local-state", sidecarErr)
+		} else if sidecarFound {
+			if err := validateRegistrationMarkerForConfig(marker, validated); err != nil {
+				return fmt.Errorf("registration sidecar fail-closed: %w; refusing --init-local-state", err)
+			}
 			return errors.New("registration sidecar already exists; refusing --init-local-state overwrite; use --reset-local-state --confirm-local-state-reset")
 		}
 		if traces, traceErr := state.ExistingInitializationTraces(validated.StateRoot); traceErr != nil {
 			return fmt.Errorf("inspect existing local state traces: %w", traceErr)
 		} else if len(traces) > 0 {
-			return fmt.Errorf("existing local state traces %v found without init anchor; refusing --init-local-state overwrite; use --reset-local-state --confirm-local-state-reset", traces)
+			return fmt.Errorf("registration sidecar missing at %s while existing local state traces %v found; refusing --init-local-state overwrite; fail-closed as initialization/state loss; use --reset-local-state --confirm-local-state-reset", registrationSidecarPath(validated.StateRoot), traces)
+		}
+		if _, found, readErr := state.ReadInitAnchor(validated.StateRoot); readErr != nil {
+			return fmt.Errorf("read local state anchor: %w", readErr)
+		} else if found {
+			return errors.New("local state already initialized; use --reset-local-state --confirm-local-state-reset only after confirmed loss/corruption")
 		}
 		anchor := state.InitAnchor{
 			Schema: state.InitAnchorSchema, ProbeID: validated.ProbeID, Iface: validated.Iface,
@@ -2482,8 +2611,8 @@ func run() error {
 		if err := state.InitializeLocalState(validated.StateRoot, anchor, now); err != nil {
 			return fmt.Errorf("initialize local state: %w", err)
 		}
-		if err := writeRegistrationSidecar(*configPath, validated.ProbeID, validated.Iface, validated.GatewayInstanceID, validated.InitialEpoch, now); err != nil {
-			return fmt.Errorf("write registration marker: %w", err)
+		if err := writeRegistrationSidecar(validated.StateRoot, validated.ProbeID, validated.Iface, validated.GatewayInstanceID, validated.InitialEpoch, now); err != nil {
+			return fmt.Errorf("write registration sidecar: %w", err)
 		}
 		_, _ = fmt.Printf("local state initialized: state_root=%s anchor=%s\n", validated.StateRoot, state.InitAnchorPath(validated.StateRoot))
 		return nil
@@ -2496,10 +2625,18 @@ func run() error {
 		if err := validated.Validate(); err != nil {
 			return err
 		}
+		if err := rejectLegacyRegistrationSidecar(*configPath, validated.StateRoot); err != nil {
+			return err
+		}
 		now := time.Now().UTC()
-		marker, markerFound, markerErr := readRegistrationSidecar(*configPath)
+		marker, markerFound, markerErr := readRegistrationSidecar(validated.StateRoot)
 		if markerErr != nil {
-			return fmt.Errorf("read registration sidecar: %w", markerErr)
+			return fmt.Errorf("registration sidecar fail-closed: %w; refusing --reset-local-state", markerErr)
+		}
+		if markerFound {
+			if err := validateRegistrationMarkerForConfig(marker, validated); err != nil {
+				return fmt.Errorf("registration sidecar fail-closed: %w; refusing --reset-local-state", err)
+			}
 		}
 		floor := validated.InitialEpoch
 		sidecarLastEpoch := int64(0)
@@ -2571,14 +2708,20 @@ func run() error {
 			}
 			_, _ = fmt.Printf("scope reset: engine=%s instance=%s stream=%s epoch=%d checkpoint_loss=%t lost_high_water=%t prior_floor=%d\n", key.Engine, key.InstanceID, key.Stream, result.Epoch, result.CheckpointLoss, result.PriorTailUnknown, floor)
 		}
-		if err := writeRegistrationSidecar(*configPath, validated.ProbeID, validated.Iface, validated.GatewayInstanceID, maxEpoch, now); err != nil {
-			return fmt.Errorf("write registration marker: %w", err)
+		if err := writeRegistrationSidecar(validated.StateRoot, validated.ProbeID, validated.Iface, validated.GatewayInstanceID, maxEpoch, now); err != nil {
+			return fmt.Errorf("write registration sidecar: %w", err)
 		}
 		_, _ = fmt.Printf("local state reset confirmed: state_root=%s backups=%d prior_floor=%d last_epoch=%d\n", validated.StateRoot, len(backups), floor, maxEpoch)
 		return nil
 	}
-	if registrationSidecarExists(*configPath) {
-		cfg.LocalStateRegistered = true
+	if err := cfg.Validate(); err != nil {
+		return err
+	}
+	if err := rejectLegacyRegistrationSidecar(*configPath, cfg.StateRoot); err != nil {
+		return err
+	}
+	if err := resolveStartupRegistration(&cfg); err != nil {
+		return err
 	}
 	gw, err := newGateway(cfg)
 	if err != nil {

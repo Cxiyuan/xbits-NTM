@@ -274,6 +274,13 @@ func TestV10LegacyR3SampleMutatedFieldsRejected(t *testing.T) {
 		{"epoch", func(e *Event) { e.Epoch = 8 }},
 		{"seq", func(e *Event) { e.Seq = 102 }},
 		{"added_timestamp_like_field", func(e *Event) { e.Schema = "xbits.suppress_audit.v1" }},
+		{"added_detail", func(e *Event) { e.Detail = "injected" }},
+		{"added_reason", func(e *Event) { e.Reason = "injected" }},
+		{"added_failure_class", func(e *Event) { e.FailureClass = "injected" }},
+		{"added_suppression_ids", func(e *Event) { e.SuppressionIDs = []string{"22222222-2222-4222-8222-222222222222"} }},
+		{"added_empty_suppression_ids", func(e *Event) { e.SuppressionIDs = []string{} }},
+		{"added_high_risk_ttl", func(e *Event) { e.HighRiskTTL = true }},
+		{"added_empty_unavailable_reasons", func(e *Event) { e.UnavailableReasons = map[string]string{} }},
 	}
 	for _, tc := range mutations {
 		e := base
@@ -281,5 +288,90 @@ func TestV10LegacyR3SampleMutatedFieldsRejected(t *testing.T) {
 		if err := ValidateAuditEvent(e); err == nil {
 			t.Fatalf("mutated legacy sample %s accepted", tc.name)
 		}
+	}
+}
+
+const frozenLegacyR3AppliedPayload = `{"audit_id": "eeeeeeee-eeee-4eee-8eee-eeeeeeeeee01", "event": "applied", "request_id": "11111111-1111-4111-8111-111111111111", "suppression_id": "22222222-2222-4222-8222-222222222222", "epoch": 7, "seq": 101, "ruleset_sha256": "75f55ffaaee66346fd2988f66b5d07ecd38475e2a9b217e8927d7fd6a09ef16e", "reason_code": "R_FALSE_POSITIVE_WEB_SCANNER", "outcome": "applied"}`
+
+func legacyPayloadWithExtra(extra string) string {
+	return strings.TrimSuffix(frozenLegacyR3AppliedPayload, "}") + "," + extra + "}"
+}
+
+func TestQAProbe524LegacyOmittedKnownFieldsAccepted(t *testing.T) {
+	event, err := ParseAndValidate([]byte(frozenLegacyR3AppliedPayload))
+	if err != nil {
+		t.Fatalf("frozen legacy r3 sample with omitted known fields rejected: %v", err)
+	}
+	if event.Detail != "" || event.Reason != "" || event.FailureClass != "" ||
+		event.SuppressionIDs != nil || event.HighRiskTTL {
+		t.Fatalf("omitted legacy fields decoded with non-zero values: %+v", event)
+	}
+	if err := ValidateAuditEvent(*event); err != nil {
+		t.Fatalf("validated decoded legacy event rejected: %v", err)
+	}
+}
+
+func TestQAProbe524LegacyInjectedKnownFieldsRejected(t *testing.T) {
+	cases := []struct {
+		name  string
+		extra string
+	}{
+		{"detail_value", `"detail":"injected"`},
+		{"detail_zero", `"detail":""`},
+		{"reason_value", `"reason":"injected"`},
+		{"reason_zero", `"reason":""`},
+		{"failure_class_value", `"failure_class":"injected"`},
+		{"failure_class_zero", `"failure_class":""`},
+		{"suppression_ids_value", `"suppression_ids":["22222222-2222-4222-8222-222222222222"]`},
+		{"suppression_ids_zero", `"suppression_ids":[]`},
+		{"high_risk_ttl_true", `"high_risk_ttl":true`},
+		{"high_risk_ttl_zero", `"high_risk_ttl":false`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			payload := legacyPayloadWithExtra(tc.extra)
+			if _, err := ParseAndValidate([]byte(payload)); err == nil {
+				t.Fatalf("injected legacy field %s accepted", tc.name)
+			}
+			if err := Publish([]byte(payload), func(*Event) error { return nil }); err == nil {
+				t.Fatalf("injected legacy field %s reached Publish accept", tc.name)
+			}
+		})
+	}
+}
+
+func TestQAProbe524LegacyExplicitZeroValuesRejected(t *testing.T) {
+	cases := []struct {
+		name  string
+		extra string
+	}{
+		{"schema_zero", `"schema":""`},
+		{"action_zero", `"action":""`},
+		{"outcome_code_zero", `"outcome_code":""`},
+		{"audit_receipt_zero", `"audit_receipt":""`},
+		{"timestamp_zero", `"timestamp":""`},
+		{"at_zero", `"at":""`},
+		{"probe_id_zero", `"probe_id":""`},
+		{"iface_zero", `"iface":""`},
+		{"sid_zero", `"sid":0`},
+		{"rev_zero", `"rev":0`},
+		{"rule_group_id_zero", `"rule_group_id":""`},
+		{"rule_group_sha256_zero", `"rule_group_sha256":""`},
+		{"tuple_null", `"tuple":null`},
+		{"ttl_s_zero", `"ttl_s":0`},
+		{"key_id_zero", `"key_id":""`},
+		{"analysis_conclusion_ref_zero", `"analysis_conclusion_ref":""`},
+		{"override_reason_zero", `"override_reason":""`},
+		{"override_interval_zero", `"override_interval":""`},
+		{"unavailable_reasons_empty", `"unavailable_reasons":{}`},
+		{"unavailable_reasons_null", `"unavailable_reasons":null`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			payload := legacyPayloadWithExtra(tc.extra)
+			if _, err := ParseAndValidate([]byte(payload)); err == nil {
+				t.Fatalf("explicit legacy zero value %s accepted", tc.name)
+			}
+		})
 	}
 }

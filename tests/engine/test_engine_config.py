@@ -1,6 +1,7 @@
 import json
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -58,6 +59,39 @@ class ZeekPluginConfigTest(unittest.TestCase):
     def test_valid_fixed_config_accepted(self):
         result = self.run_config(base_config())
         self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("OK instance_id=01", result.stdout)
+
+    def test_deployment_renderer_output_is_accepted_by_plugin_parser(self):
+        renderer = (
+            ROOT
+            / "poc"
+            / "capture-gateway"
+            / "deploy"
+            / "render-zeek-config.py"
+        )
+        rendered = self.tmp_path / "rendered-zeek-plugin.conf"
+        generated = subprocess.run(
+            [
+                sys.executable,
+                str(renderer),
+                "--probe-id",
+                "probe-review-01",
+                "--iface",
+                "eth0",
+                "--instance-id",
+                "01",
+                "--capture-point-id",
+                "cp-review-01",
+                "--output",
+                str(rendered),
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(0, generated.returncode, generated.stderr)
+        result = subprocess.run([str(self.binary), str(rendered)], capture_output=True, text=True)
+        self.assertEqual(0, result.returncode, result.stderr)
         self.assertIn("OK instance_id=01", result.stdout)
 
     def test_instance_id_prefix_rejected(self):
