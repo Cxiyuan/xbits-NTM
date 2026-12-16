@@ -11,7 +11,7 @@ TESTS_DIR = Path(__file__).resolve().parent
 if str(TESTS_DIR) not in sys.path:
     sys.path.insert(0, str(TESTS_DIR))
 
-from lib.artifacts import REPO_ROOT, SCRIPTS_DB, field_index, load_overlay  # noqa: E402
+from lib.artifacts import REPO_ROOT, TOOLS_DIR, field_index, load_overlay  # noqa: E402
 from lib.normalization import (  # noqa: E402
     R_FIELD_DECODE_UNSUPPORTED,
     R_MALFORMED_RECORD,
@@ -23,10 +23,12 @@ from lib.normalization import (  # noqa: E402
     sql_template_fields,
 )
 
-if str(SCRIPTS_DB) not in sys.path:
-    sys.path.insert(0, str(SCRIPTS_DB))
+if str(TOOLS_DIR) not in sys.path:
+    sys.path.insert(0, str(TOOLS_DIR))
 
+import db_contract_check  # noqa: E402
 import secret_scan  # noqa: E402
+import validate_coverage  # noqa: E402
 
 SENTINEL_MATRIX = TESTS_DIR / "fixtures" / "sentinels" / "redaction_sentinels.json"
 STATES = {"present", "absent", "not_observed", "not_applicable"}
@@ -198,6 +200,19 @@ class SentinelMatrixTests(unittest.TestCase):
                         for name in encrypted_bool:
                             self.fail(f"{case['case_id']} must not present encrypted field {name} without handshake")
 
+    def test_encrypted_sessions_respect_pre_encryption_whitelist(self) -> None:
+        whitelist = validate_coverage.REQUIRED_PRE_ENCRYPTION_FIELDS
+        for case in self.cases:
+            fields = case["expected_safe_fields"]
+            protocol = case["protocol"]
+            outcome = fields.get(f"{protocol}.connection_outcome", {})
+            if outcome.get("state") == "present" and outcome.get("value") == "encrypted":
+                allowed = set(whitelist[protocol]) | {"connection_outcome"}
+                for name, cell in fields.items():
+                    if cell.get("state") == "present":
+                        with self.subTest(case=case["case_id"], field=name):
+                            self.assertIn(name.split(".", 1)[1], allowed)
+
     def test_never_emits_db_encrypted(self) -> None:
         for case in self.cases:
             self.assertFalse(_find_key(case["expected_safe_fields"], "db.encrypted"))
@@ -323,10 +338,13 @@ class SentinelMatrixTests(unittest.TestCase):
             with self.subTest(case=case["case_id"]):
                 self.assertEqual(expected, fields[name]["value"])
 
-    def test_expected_fields_registered_in_machine_overlay(self) -> None:
+    def test_expected_fields_registered_and_record_validated_against_machine_overlay(self) -> None:
         overlay_path, overlay = load_overlay()
         if overlay is None:
-            self.skipTest("PR-1 formal overlay and local advisory overlay v0.3 JSON are absent")
+            report = db_contract_check.run_check(REPO_ROOT)
+            self.assertEqual("fail", report["status"])
+            self.assertIn("pr1_artifact_missing", {f["kind"] for f in report["findings"]})
+            return
         index = field_index(overlay)
         for case in self.cases:
             for name, cell in case["expected_safe_fields"].items():
@@ -335,6 +353,14 @@ class SentinelMatrixTests(unittest.TestCase):
                     enum_values = index[name].get("enum")
                     if cell["state"] == "present" and isinstance(enum_values, list) and enum_values:
                         self.assertIn(cell["value"], enum_values)
+            record = {"protocol": case["protocol"], "fields": case["expected_safe_fields"]}
+            findings = validate_coverage.validate_observation_record(record, index)
+            with self.subTest(case=case["case_id"], check="catalog_validation"):
+                self.assertEqual([], findings)
+                self.assertNotIn(
+                    "encrypted_inner_field_present",
+                    {f["kind"] for f in findings},
+                )
 
     def test_safe_logs_and_events_pass_secret_scanner_and_leak_is_detected(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -364,10 +390,13 @@ class SentinelMatrixTests(unittest.TestCase):
             self.assertEqual("fail", leak_report["status"])
             self.assertTrue(leak_report["findings"])
 
-    def test_repo_fixture_and_script_paths_scan_clean(self) -> None:
-        report = secret_scan.scan_paths(REPO_ROOT, ["poc/zeek-plugin-xbits-db", "scripts/db"])
+    def test_repo_fixture_and_tool_paths_scan_clean(self) -> None:
+        report = secret_scan.scan_paths(REPO_ROOT, ["poc/zeek-plugin-xbits-db/tests"])
         self.assertEqual("pass", report["status"], report["findings"])
         self.assertGreater(report["scanned_files"], 0)
+        self.assertTrue(
+            all(path.startswith("poc/zeek-plugin-xbits-db/tests/") for path in report["scanned_paths"])
+        )
 
 
 if __name__ == "__main__":

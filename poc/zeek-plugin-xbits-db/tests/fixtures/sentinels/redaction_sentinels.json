@@ -1,6 +1,6 @@
 {
   "schema": "xbits.db-redaction-sentinel-matrix/v1",
-  "notice": "TEST-ONLY redaction sentinel matrix. All sensitive values use the XBITS_TEST_ONLY_SENTINEL_ prefix and exist only for zero-hit negative tests. This path is narrowly allowlisted by scripts/db/secret_scan.py; no real credential, real pcap, or engine output belongs here.",
+  "notice": "TEST-ONLY redaction sentinel matrix. All sensitive values use the XBITS_TEST_ONLY_SENTINEL_ prefix and exist only for zero-hit negative tests. This path is narrowly allowlisted by poc/zeek-plugin-xbits-db/tests/tools/secret_scan.py; no real credential, real pcap, or engine output belongs here.",
   "source_kind": "test_only_synthetic_sentinels",
   "allowlist": {
     "path_prefix": "poc/zeek-plugin-xbits-db/tests/fixtures/sentinels/",
@@ -1707,14 +1707,14 @@
       ],
       "expected_safe_fields": {
         "oracle.command_code": {
-          "state": "present",
-          "value": 1,
-          "reason_code": null
+          "state": "not_observed",
+          "value": null,
+          "reason_code": "R_ENCRYPTED_CONTENT"
         },
         "oracle.service_name": {
-          "state": "present",
-          "value": "ORCLPDB1",
-          "reason_code": null
+          "state": "not_observed",
+          "value": null,
+          "reason_code": "R_ENCRYPTED_CONTENT"
         },
         "oracle.native_encryption": {
           "state": "present",
@@ -1760,14 +1760,14 @@
             "schema": "xbits.db-observation/v1",
             "fields": {
               "oracle.command_code": {
-                "state": "present",
-                "value": 1,
-                "reason_code": null
+                "state": "not_observed",
+                "value": null,
+                "reason_code": "R_ENCRYPTED_CONTENT"
               },
               "oracle.service_name": {
-                "state": "present",
-                "value": "ORCLPDB1",
-                "reason_code": null
+                "state": "not_observed",
+                "value": null,
+                "reason_code": "R_ENCRYPTED_CONTENT"
               },
               "oracle.native_encryption": {
                 "state": "present",
