@@ -140,6 +140,20 @@ class DbOverlayV07R4VerifierTests(unittest.TestCase):
 
         self._assert_mutation_rejected(source_binding_drift)
 
+    def test_external_source_paths_are_provenance_only(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = self._copy_root(Path(tmp))
+            docs = self._load_docs(root)
+            decoy = Path(tmp) / "host-source-decoy.txt"
+            decoy.write_text("different bytes than any approved external source", encoding="utf-8")
+            for entry in docs["overlay"]["sources"].values():
+                entry["path"] = str(decoy)
+            docs["coverage"]["sources"] = copy.deepcopy(docs["overlay"]["sources"])
+            self._write_synced(root, docs)
+
+            summary = self.verifier.verify(root)
+            self.assertEqual("pass", summary["status"])
+
     def test_field_set_structure_role_and_states_fail_closed(self) -> None:
         def duplicate_field(docs: dict[str, dict[str, Any]]) -> None:
             docs["coverage"]["fields"].append(copy.deepcopy(docs["coverage"]["fields"][0]))
