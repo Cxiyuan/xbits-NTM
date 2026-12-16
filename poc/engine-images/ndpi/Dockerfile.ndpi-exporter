@@ -21,6 +21,7 @@ ARG BUILT_AT=unknown
 LABEL org.xbits.ndpi.exporter="xbits-ndpi-exporter" \
       org.xbits.ndpi.exporter.version="${EXPORTER_VERSION}" \
       org.xbits.image.role="runtime-engine" \
+      org.xbits.image.stage="final" \
       org.xbits.rules.policy="test-only-default"
 RUN set -eux; \
     getent group xbits-io-ndpi >/dev/null || groupadd --system xbits-io-ndpi; \
