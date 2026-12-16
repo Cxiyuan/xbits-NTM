@@ -89,6 +89,18 @@ export const DECLARED_ENDPOINT_GAP_DEFINITIONS = Object.freeze([
 export const DECLARED_ENDPOINT_GAP_NOTE =
   '后台 0.4.0 官方 fixture 无 /v1/settings* 运行样例，当前仅登记契约已声明的 GET /v1/settings/summary 缺口；后续 0.4.x 官方 fixture 补 summary/scenarios 后必须移除该豁免。';
 
+/**
+ * AUTH_401 logs in with a settings:read session, loads protected pages and
+ * receives 401. The first 401 triggers the expected window.location.assign
+ * redirect to /ui/login, which can abort still-unread responses in Chromium and
+ * surface as requestfailed/net::ERR_ABORTED. Only an ERR_ABORTED for the exact
+ * method+path that already received a recorded 401 in AUTH_401's expected
+ * redirect flow may be classified as an expected navigation abort; everything
+ * else remains an unexpected network failure.
+ */
+export const EXPECTED_NAVIGATION_ABORT_CASE = 'AUTH_401';
+export const EXPECTED_NAVIGATION_ABORT_ERROR = 'net::ERR_ABORTED';
+
 const UI_CONFLICT_NOTES = {
   STATE_SERVICE_DEGRADED: [
     'FeedsPage 行仅渲染 failure 对象，未直接渲染 feed.last_error；/v1/ui/overview source_errors 不直接渲染（Overview 数据源错误仅由查询错误派生），降级原因通过服务状态/采集错误、Capture 启动错误与 Logs 日志可见。',
@@ -3005,13 +3017,15 @@ async function runAuth401Case(browser, origin, contract, fixtureCase) {
 
     const finalPath = `${new URL(page.url()).pathname}${new URL(page.url()).search}`;
     const returnToValue = new URL(page.url()).searchParams.get('return_to');
+    const redirectMatched =
+      finalPath === expectedLoginPath &&
+      returnToValue === returnTo &&
+      returnToValue.startsWith('/') &&
+      !returnToValue.startsWith('//') &&
+      !returnToValue.includes('\\');
     a.check(
       'auth.redirect_exact_return_to',
-      finalPath === expectedLoginPath &&
-        returnToValue === returnTo &&
-        returnToValue.startsWith('/') &&
-        !returnToValue.startsWith('//') &&
-        !returnToValue.includes('\\'),
+      redirectMatched,
       { path: expectedLoginPath, return_to: returnTo },
       { path: finalPath, return_to: returnToValue, full_url: page.url() },
     );
@@ -3116,6 +3130,16 @@ async function runAuth401Case(browser, origin, contract, fixtureCase) {
     );
 
     const csp = await readCspState(page);
+    const navigationAborts = classifyExpectedNavigationAborts({
+      caseName: fixtureCase.case,
+      networkFailures: contextState.networkFailures,
+      responseLog,
+      expectedRedirect: redirectMatched,
+    });
+    contextState.rawNetworkFailures = navigationAborts.rawNetworkFailures;
+    contextState.expectedNavigationAborts =
+      navigationAborts.expectedNavigationAborts;
+    contextState.networkFailures = navigationAborts.unexpectedNetworkFailures;
     a.check('csp.violations', csp.violations.length === 0, [], csp.violations);
     a.check(
       'network.request_failures',
@@ -3146,6 +3170,7 @@ async function runAuth401Case(browser, origin, contract, fixtureCase) {
           to: finalPath,
           return_to: returnToValue,
         },
+        expected_navigation_aborts: contextState.expectedNavigationAborts,
       },
     };
   } finally {
@@ -3502,6 +3527,53 @@ export function summarizeProbeCounts(entries, caseName = null) {
   };
 }
 
+export function classifyExpectedNavigationAborts({
+  caseName,
+  networkFailures = [],
+  responseLog = [],
+  expectedRedirect = false,
+} = {}) {
+  const rawNetworkFailures = networkFailures.map((failure) => ({ ...failure }));
+  const expectedRedirectMatched =
+    caseName === EXPECTED_NAVIGATION_ABORT_CASE && expectedRedirect === true;
+  const unauthorizedResponseKeys = new Set(
+    responseLog
+      .filter(
+        (entry) =>
+          entry?.case === caseName &&
+          entry.status === 401 &&
+          entry.key !== 'POST /v1/ui/session',
+      )
+      .map((entry) => entry.key ?? `${entry.method} ${entry.path}`),
+  );
+  const expectedNavigationAborts = [];
+  const unexpectedNetworkFailures = [];
+  for (const failure of rawNetworkFailures) {
+    const failureKey = `${failure.method} ${failure.path}`;
+    const expected =
+      expectedRedirectMatched &&
+      failure.label === caseName &&
+      failure.error === EXPECTED_NAVIGATION_ABORT_ERROR &&
+      failureKey !== 'POST /v1/ui/session' &&
+      unauthorizedResponseKeys.has(failureKey);
+    if (expected) {
+      expectedNavigationAborts.push({
+        ...failure,
+        classification: 'expected_navigation_abort',
+        associated_response_status: 401,
+        reason: 'AUTH_401 expected 401 redirect navigation abort',
+      });
+    } else {
+      unexpectedNetworkFailures.push(failure);
+    }
+  }
+  return {
+    rawNetworkFailures,
+    expectedNavigationAborts,
+    unexpectedNetworkFailures,
+  };
+}
+
 async function runFixtureBrowser(contract) {
   const distIndex = path.join(DIST_DIR, 'index.html');
   const distInfo = await stat(distIndex).catch(() => null);
@@ -3603,6 +3675,11 @@ async function runFixtureBrowser(contract) {
       }));
       allExpectedFailureProbes.push(...probeRecords);
       const contextState = result.contextState ?? {};
+      const caseNetworkFailures = contextState.networkFailures ?? [];
+      const caseRawNetworkFailures =
+        contextState.rawNetworkFailures ?? caseNetworkFailures;
+      const caseExpectedNavigationAborts =
+        contextState.expectedNavigationAborts ?? [];
       const cspAssertion = result.assertions.find(
         (assertion) => assertion.name === 'csp.violations',
       );
@@ -3647,7 +3724,12 @@ async function runFixtureBrowser(contract) {
         csp_violations: cspViolations,
         console_csp_errors: contextState.consoleCspErrors ?? [],
         page_errors: contextState.pageErrors ?? [],
-        network_failures: contextState.networkFailures ?? [],
+        network_failures: caseNetworkFailures,
+        network_failure_count: caseNetworkFailures.length,
+        expected_navigation_aborts: caseExpectedNavigationAborts,
+        expected_navigation_abort_count: caseExpectedNavigationAborts.length,
+        raw_network_failures: caseRawNetworkFailures,
+        raw_network_failure_count: caseRawNetworkFailures.length,
         http_errors: contextState.httpErrors ?? [],
         ui_conflicts: UI_CONFLICT_NOTES[fixtureCase.case] ?? [],
         pages_visited: result.extra?.pages_visited ?? [],
@@ -3687,7 +3769,18 @@ async function runFixtureBrowser(contract) {
   );
   const consoleCspErrors = caseResults.flatMap((item) => item.console_csp_errors);
   const pageErrors = caseResults.flatMap((item) => item.page_errors);
-  const networkFailures = caseResults.flatMap((item) => item.network_failures);
+  const networkFailures = caseResults.flatMap((item) =>
+    item.network_failures.map((entry) => ({ case: item.case, ...entry })),
+  );
+  const expectedNavigationAborts = caseResults.flatMap((item) =>
+    item.expected_navigation_aborts.map((entry) => ({
+      case: item.case,
+      ...entry,
+    })),
+  );
+  const rawNetworkFailures = caseResults.flatMap((item) =>
+    item.raw_network_failures.map((entry) => ({ case: item.case, ...entry })),
+  );
   const unmatchedRequests = caseResults.flatMap((item) =>
     item.unmatched_requests.map((entry) => ({ ...entry, case: item.case })),
   );
@@ -3815,6 +3908,10 @@ async function runFixtureBrowser(contract) {
       page_error_count: pageErrors.length,
       network_failures: networkFailures,
       network_failure_count: networkFailures.length,
+      expected_navigation_aborts: expectedNavigationAborts,
+      expected_navigation_abort_count: expectedNavigationAborts.length,
+      raw_network_failures: rawNetworkFailures,
+      raw_network_failure_count: rawNetworkFailures.length,
     },
     summary: {
       total_cases: caseResults.length,
@@ -3840,6 +3937,8 @@ async function runFixtureBrowser(contract) {
       console_csp_errors: consoleCspErrors.length,
       page_errors: pageErrors.length,
       network_failures: networkFailures.length,
+      expected_navigation_aborts: expectedNavigationAborts.length,
+      raw_network_failures: rawNetworkFailures.length,
       sha256sums_status: contract.status === 'pass' ? 'pass' : 'fail',
     },
     failures,
@@ -3930,6 +4029,10 @@ async function main() {
         page_error_count: 0,
         network_failures: [],
         network_failure_count: 0,
+        expected_navigation_aborts: [],
+        expected_navigation_abort_count: 0,
+        raw_network_failures: [],
+        raw_network_failure_count: 0,
       },
       summary: {
         total_cases: 0,
@@ -3952,6 +4055,8 @@ async function main() {
         console_csp_errors: 0,
         page_errors: 0,
         network_failures: 0,
+        expected_navigation_aborts: 0,
+        raw_network_failures: 0,
         sha256sums_status: 'fail',
       },
       failures: [message],
@@ -3960,7 +4065,7 @@ async function main() {
   const written = writeReport(report);
   const summary = report.summary;
   console.log(
-    `fixture contract: status=${report.status} cases=${summary.passed_cases}/${summary.total_cases} assertions=${summary.assertions_passed}/${summary.assertions_total} hits=${summary.request_hits} misses=${summary.request_misses} unmatched=${summary.unmatched_requests} undeclared_unmatched=${summary.undeclared_unmatched_requests} declared_endpoint_gaps=${summary.declared_endpoint_gaps} csp_violations=${summary.csp_violations} page_errors=${summary.page_errors} network_failures=${summary.network_failures} expected_failure_probes=${summary.expected_failure_probes_passed}/${summary.expected_failure_probes_total} selection_probes=${summary.selection_probes_passed}/${summary.selection_probes_total}`,
+    `fixture contract: status=${report.status} cases=${summary.passed_cases}/${summary.total_cases} assertions=${summary.assertions_passed}/${summary.assertions_total} hits=${summary.request_hits} misses=${summary.request_misses} unmatched=${summary.unmatched_requests} undeclared_unmatched=${summary.undeclared_unmatched_requests} declared_endpoint_gaps=${summary.declared_endpoint_gaps} csp_violations=${summary.csp_violations} page_errors=${summary.page_errors} network_failures=${summary.network_failures} expected_navigation_aborts=${summary.expected_navigation_aborts} raw_network_failures=${summary.raw_network_failures} expected_failure_probes=${summary.expected_failure_probes_passed}/${summary.expected_failure_probes_total} selection_probes=${summary.selection_probes_passed}/${summary.selection_probes_total}`,
   );
   console.log(`report: ${REPORT_PATH}`);
   if (report.failures.length > 0) {
