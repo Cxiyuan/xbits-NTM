@@ -56,6 +56,13 @@ func TestB4GatewayDataSocketsUseEngineGroups(t *testing.T) {
 			SocketPath: filepath.Join(cfg.SocketDir, "zeek-01-meta.sock"), PeerUID: 1001,
 		},
 		{
+			SourceID: "zeek-raw", ProbeID: cfg.ProbeID, Iface: cfg.Iface,
+			Engine: "zeek", Stream: "raw", PayloadSchemaVersion: "zeek.raw.v9",
+			InstanceID: "01", CapturePointID: "cp-review-01",
+			Framing:    routing.FramingLengthPrefixU32BE,
+			SocketPath: filepath.Join(cfg.SocketDir, "zeek-01-raw.sock"), PeerUID: 1001,
+		},
+		{
 			SourceID: "ndpi-hint", ProbeID: cfg.ProbeID, Iface: cfg.Iface,
 			Engine: "ndpi", Stream: "hint", PayloadSchemaVersion: "ndpi.json.v6",
 			InstanceID: "01", CapturePointID: "cp-review-01",
@@ -84,6 +91,7 @@ func TestB4GatewayDataSocketsUseEngineGroups(t *testing.T) {
 
 	for path, wantGID := range map[string]uint32{
 		filepath.Join(cfg.SocketDir, "zeek-01-meta.sock"):                   zeekGID,
+		filepath.Join(cfg.SocketDir, "zeek-01-raw.sock"):                    zeekGID,
 		filepath.Join(cfg.SocketDir, "ndpi-01-hint.sock"):                   ndpiGID,
 		filepath.Join(cfg.SocketDir, "recorder-rec-01-suppress_audit.sock"): sharedGID,
 	} {

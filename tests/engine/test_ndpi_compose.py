@@ -52,6 +52,33 @@ class NdpiComposeContractTests(unittest.TestCase):
         ):
             self.assertIn(name, env)
 
+    def test_engine_services_use_reference_uid_and_socket_groups(self) -> None:
+        expectations = {
+            "suricata": (
+                "${XBITS_SURICATA_UID:-1001}",
+                "${XBITS_IO_SURICATA_GID:?",
+                "${XBITS_XBITS_GID:?",
+            ),
+            "zeek": (
+                "${XBITS_ZEEK_UID:-1002}",
+                "${XBITS_IO_ZEEK_GID:?",
+                "${XBITS_XBITS_GID:?",
+            ),
+            "ndpi": (
+                "${XBITS_NDPI_UID:-1003}",
+                "${XBITS_IO_NDPI_GID:?",
+                "${XBITS_XBITS_GID:?",
+            ),
+        }
+        for service, (uid, io_gid, xbits_gid) in expectations.items():
+            body = self.compose["services"][service]
+            user = str(body.get("user", ""))
+            self.assertIn(uid, user, service)
+            self.assertIn(io_gid, user, service)
+            groups = " ".join(str(item) for item in body.get("group_add", []))
+            self.assertIn(xbits_gid, groups, service)
+        self.assertIn("/run/xbits:/run/xbits", self.compose["services"]["zeek"].get("volumes", []))
+
 
 if __name__ == "__main__":
     unittest.main()

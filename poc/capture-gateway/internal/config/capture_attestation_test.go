@@ -30,6 +30,10 @@ func TestCaptureAttestationDefaultsEnabledIndependentOfSuppression(t *testing.T)
 		example.CaptureAttestationSocketPath() != DefaultCaptureAttestationSocketPath {
 		t.Fatalf("deploy example capture_attestation=%+v", example.CaptureAttestation)
 	}
+	if example.Suppression.SidebandUID != 1000 || example.CaptureAttestation.UID != 1000 {
+		t.Fatalf("deploy example sideband/capture_attestation UID=%d/%d want 1000/1000",
+			example.Suppression.SidebandUID, example.CaptureAttestation.UID)
+	}
 }
 
 func TestCaptureAttestationConfigLoadDefaultAndExplicitFalse(t *testing.T) {

@@ -106,13 +106,13 @@ func (f *r2FakeRecorder) serve(t *testing.T, listener net.Listener) {
 }
 
 func TestB3RealEVEToKafkaEnvelopeGatewayAssignedFieldsAndCapture(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("SO_PEERCRED exact non-zero UID integration test requires non-root UID")
+	}
 	lines := r2KafkaRealEVEFixture(t)
 	cfg := testConfig(t)
 	cfg.SidebandWindowMS = 50
 	cfg.SidebandUID = uint32(os.Getuid())
-	if cfg.SidebandUID == 0 {
-		cfg.CaptureAttestation.SocketPath = cfg.SidebandSocket
-	}
 	// Source bindings are not dialed in this in-process test; keep their
 	// registered peer UIDs distinct from the real sideband peer UID (the test
 	// runner UID) so config validation cannot collide on CI runners.

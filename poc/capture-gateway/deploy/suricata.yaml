@@ -56,3 +56,8 @@ outputs:
       # produced only by recorder/capture-gateway; Suricata pcap-log is closed.
       enabled: no
       filename: pcap.%n.%t.pcapng
+app-layer:
+  protocols:
+    pgsql:
+      enabled: yes
+      stream-depth: 0

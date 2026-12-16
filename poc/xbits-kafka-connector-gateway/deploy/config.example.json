@@ -1,0 +1,158 @@
+{
+  "schema_version": 1,
+  "probe_id": "probe-nss-01",
+  "iface": "poc1",
+  "socket_dir": "/run/xbits/sockets",
+  "ready_root": "/run/xbits",
+  "checkpoint_root": "/run/xbits",
+  "require_tmpfs": true,
+  "initial_epoch": 1,
+  "sideband_socket": "/run/xbits/sideband/capture-attest.sock",
+  "sideband_uid": 1000,
+  "sideband_window_ms": 50,
+  "recorder_instance_id": "rec-01",
+  "gateway_instance_id": "gw-01",
+  "gateway_capture_point_id": "cp-nss-01",
+  "control_metric_interval_ms": 5000,
+  "queue_limits": {},
+  "kafka": {
+    "brokers": [
+      "127.0.0.1:9092"
+    ]
+  },
+  "bindings": [
+    {
+      "source_id": "suricata-alert",
+      "probe_id": "probe-nss-01",
+      "iface": "poc1",
+      "engine": "suricata",
+      "stream": "alert",
+      "payload_schema_version": "suricata.eve.v8",
+      "instance_id": "01",
+      "capture_point_id": "cp-nss-01",
+      "framing": "newline",
+      "socket_path": "/run/xbits/sockets/suricata-01-alert.sock",
+      "peer_uid": 1001,
+      "payload_encoding": "json",
+      "limits": {
+        "max_payload_bytes": 8388608,
+        "max_frame_bytes": 33554432
+      }
+    },
+    {
+      "source_id": "suricata-eve",
+      "probe_id": "probe-nss-01",
+      "iface": "poc1",
+      "engine": "suricata",
+      "stream": "eve",
+      "payload_schema_version": "suricata.eve.v8",
+      "instance_id": "01",
+      "capture_point_id": "cp-nss-01",
+      "framing": "newline",
+      "socket_path": "/run/xbits/sockets/suricata-01-eve.sock",
+      "peer_uid": 1001,
+      "payload_encoding": "json",
+      "limits": {
+        "max_payload_bytes": 8388608,
+        "max_frame_bytes": 33554432
+      }
+    },
+    {
+      "source_id": "zeek-meta",
+      "probe_id": "probe-nss-01",
+      "iface": "poc1",
+      "engine": "zeek",
+      "stream": "meta",
+      "payload_schema_version": "zeek.json.v9",
+      "instance_id": "01",
+      "capture_point_id": "cp-nss-01",
+      "framing": "length_prefix_u32be",
+      "socket_path": "/run/xbits/sockets/zeek-01-meta.sock",
+      "peer_uid": 1002,
+      "payload_encoding": "json",
+      "limits": {
+        "max_payload_bytes": 8388608,
+        "max_frame_bytes": 33554432
+      }
+    },
+    {
+      "source_id": "zeek-weird",
+      "probe_id": "probe-nss-01",
+      "iface": "poc1",
+      "engine": "zeek",
+      "stream": "weird",
+      "payload_schema_version": "zeek.json.v9",
+      "instance_id": "01",
+      "capture_point_id": "cp-nss-01",
+      "framing": "length_prefix_u32be",
+      "socket_path": "/run/xbits/sockets/zeek-01-weird.sock",
+      "peer_uid": 1002,
+      "payload_encoding": "json",
+      "limits": {
+        "max_payload_bytes": 8388608,
+        "max_frame_bytes": 33554432
+      }
+    },
+    {
+      "source_id": "zeek-raw",
+      "probe_id": "probe-nss-01",
+      "iface": "poc1",
+      "engine": "zeek",
+      "stream": "raw",
+      "payload_schema_version": "zeek.raw.v9",
+      "instance_id": "01",
+      "capture_point_id": "cp-nss-01",
+      "framing": "length_prefix_u32be",
+      "socket_path": "/run/xbits/sockets/zeek-01-raw.sock",
+      "peer_uid": 1002,
+      "payload_encoding": "raw_base64",
+      "limits": {
+        "max_payload_bytes": 8388608,
+        "max_frame_bytes": 33554432
+      }
+    },
+    {
+      "source_id": "ndpi-hint",
+      "probe_id": "probe-nss-01",
+      "iface": "poc1",
+      "engine": "ndpi",
+      "stream": "hint",
+      "payload_schema_version": "ndpi.json.v6",
+      "instance_id": "01",
+      "capture_point_id": "cp-nss-01",
+      "framing": "length_prefix_u32be",
+      "socket_path": "/run/xbits/sockets/ndpi-01-hint.sock",
+      "peer_uid": 1003,
+      "payload_encoding": "json",
+      "limits": {
+        "max_payload_bytes": 8388608,
+        "max_frame_bytes": 33554432
+      }
+    },
+    {
+      "source_id": "recorder-suppress-audit",
+      "probe_id": "probe-nss-01",
+      "iface": "poc1",
+      "engine": "recorder",
+      "stream": "suppress_audit",
+      "payload_schema_version": "xbits.suppress_audit.v1",
+      "instance_id": "rec-01",
+      "capture_point_id": "cp-nss-01",
+      "framing": "length_prefix_u32be",
+      "socket_path": "/run/xbits/sockets/recorder-rec-01-suppress_audit.sock",
+      "peer_uid": 1004,
+      "payload_encoding": "json",
+      "limits": {
+        "max_payload_bytes": 8388608,
+        "max_frame_bytes": 33554432
+      }
+    }
+  ],
+  "capture_attestation": {
+    "enabled": true,
+    "socket_path": "/run/xbits/sideband/capture-attest.sock",
+    "uid": 1000,
+    "recorder_instance_id": "rec-01",
+    "window_ms": 50
+  }
+}
