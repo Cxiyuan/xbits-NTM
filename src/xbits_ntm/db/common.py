@@ -731,6 +731,13 @@ def _result(
     health_reasons: list[str] | tuple[str, ...] = (),
     visibility: str,
 ) -> DbMapResult:
+    # ``protocol_decode_failure`` is an internal fault classifier used while
+    # deriving outcome and reasons.  Persisted observations use the closed
+    # schema visibility enum; malformed is the schema state for a protocol
+    # decode fault, while error_phase/reason_code preserve the exact cause.
+    output_visibility = (
+        "malformed" if visibility == "protocol_decode_failure" else visibility
+    )
     emitted = {
         state.get("reason_code")
         for state in fields.values()
@@ -751,7 +758,7 @@ def _result(
         refused_fields=tuple(dict.fromkeys(refused)),
         dropped_sensitive_keys=tuple(dict.fromkeys(dropped_sensitive)),
         health_reason_codes=health,
-        visibility=visibility,
+        visibility=output_visibility,
     )
 
 

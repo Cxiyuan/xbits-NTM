@@ -227,6 +227,7 @@ class ProtocolDecodeFailureOutcomeTests(unittest.TestCase):
         outcome = result.fields["postgresql.connection_outcome"]
         self.assertEqual("present", outcome["state"])
         self.assertEqual("incomplete", outcome["value"])
+        self.assertEqual("malformed", result.visibility)
         self.assertEqual("alice", result.fields["postgresql.username"]["value"])
         for name in ("postgresql.sql_template", "postgresql.sql_sha256"):
             self.assertEqual("not_observed", result.fields[name]["state"], name)
@@ -273,6 +274,7 @@ class ProtocolDecodeFailureOutcomeTests(unittest.TestCase):
             "incomplete",
             result.fields["postgresql.connection_outcome"]["value"],
         )
+        self.assertEqual("malformed", result.visibility)
         self.assertEqual(
             "R_ENCRYPTED_CONTENT",
             result.fields["postgresql.username"]["reason_code"],
