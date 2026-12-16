@@ -26,16 +26,21 @@ class NdpiComposeContractTests(unittest.TestCase):
         cls.ndpi = cls.compose["services"]["ndpi"]
 
     def test_ndpi_runs_exporter_instead_of_upstream_reader(self) -> None:
-        self.assertEqual(["/usr/local/bin/xbits-ndpi-exporter"], self.ndpi.get("entrypoint"))
-        rendered = " ".join(str(part) for part in self.ndpi.get("command", []))
+        self.assertEqual(["/bin/sh", "-c"], self.ndpi.get("entrypoint"))
+        command = self.ndpi.get("command", "")
+        self.assertEqual(1, len(command), "sh -c must receive one command argument")
+        rendered = " ".join(str(part) for part in command) if isinstance(command, list) else str(command)
         self.assertNotIn("ndpiReader", rendered)
         self.assertNotIn("/out/flows.csv", rendered)
+        self.assertIn("setpriv", rendered)
+        self.assertIn("/usr/local/bin/xbits-ndpi-exporter", rendered)
         self.assertIn("${CAPTURE_IFACE:-poc1}", rendered)
         self.assertIn("${XBITS_GATEWAY_UID:-0}", rendered)
 
     def test_ndpi_mounts_shared_runtime_tmpfs_only(self) -> None:
         volumes = self.ndpi.get("volumes", [])
         self.assertIn("/run/xbits:/run/xbits", volumes)
+        self.assertIn("/etc/group:/etc/group:ro", volumes)
         self.assertFalse(any("/var/log/ndpi" in str(v) or "flow" in str(v).lower() for v in volumes))
 
     def test_ndpi_provenance_environment_fails_closed(self) -> None:
@@ -72,12 +77,27 @@ class NdpiComposeContractTests(unittest.TestCase):
         }
         for service, (uid, io_gid, xbits_gid) in expectations.items():
             body = self.compose["services"][service]
-            user = str(body.get("user", ""))
-            self.assertIn(uid, user, service)
-            self.assertIn(io_gid, user, service)
+            self.assertEqual("0:0", str(body.get("user", "")), service)
+            self.assertEqual(["/bin/sh", "-c"], body.get("entrypoint"), service)
+            command = body.get("command", "")
+            self.assertEqual(1, len(command), service)
+            rendered = " ".join(str(part) for part in command) if isinstance(command, list) else str(command)
+            self.assertIn("setpriv", rendered, service)
+            self.assertIn(f"--reuid=\"{uid}\"", rendered, service)
+            self.assertIn(f"--regid=\"{io_gid}", rendered, service)
+            self.assertIn(io_gid, rendered, service)
+            self.assertIn(xbits_gid, rendered, service)
+            self.assertIn("--ambient-caps=+", rendered, service)
             groups = " ".join(str(item) for item in body.get("group_add", []))
             self.assertIn(xbits_gid, groups, service)
+            volumes = [str(item) for item in body.get("volumes", [])]
+            self.assertIn("/etc/group:/etc/group:ro", volumes, service)
+            self.assertIn("/run/xbits:/run/xbits", volumes, service)
         self.assertIn("/run/xbits:/run/xbits", self.compose["services"]["zeek"].get("volumes", []))
+        for service, caps in {"suricata": ("NET_RAW", "NET_ADMIN"), "zeek": ("NET_RAW",), "ndpi": ("NET_RAW",)}.items():
+            cap_add = self.compose["services"][service].get("cap_add", [])
+            for cap in caps:
+                self.assertIn(cap, cap_add, service)
 
 
 if __name__ == "__main__":

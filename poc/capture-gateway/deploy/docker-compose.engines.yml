@@ -12,25 +12,44 @@
 # deploy/images.json; the Zeek upstream digest is verified there. No floating
 # tags and no "latest" are allowed: an unset variable must fail the deployment.
 #
-# Peer-UID contract: each engine instance runs as its dedicated non-zero UID
+# Peer-UID contract: each engine process runs as its dedicated non-zero UID
 # (suricata 1001, zeek 1002, ndpi 1003) matching the gateway binding peer_uid.
-# The numeric host GIDs of the socket groups (xbits-io-<engine>, xbits) must be
-# supplied explicitly; group names inside an image may map to different GIDs.
+# Containers start as root with cap_add so Docker grants the network
+# capabilities, then setpriv drops to the dedicated numeric UID/GID while
+# keeping ambient capabilities (Docker's non-root --user clears CapEff). The
+# host /etc/group is mounted read-only because image-internal group GIDs can
+# differ from the host; the numeric host GIDs of the socket groups
+# (xbits-io-<engine>, xbits) are supplied explicitly.
 services:
   suricata:
     image: ${SURICATA_IMAGE:?SURICATA_IMAGE must be pinned by digest}
     container_name: nsm-suricata
-    user: "${XBITS_SURICATA_UID:-1001}:${XBITS_IO_SURICATA_GID:?XBITS_IO_SURICATA_GID (host gid of xbits-io-suricata) is required}"
+    user: "0:0"
     group_add:
       - "${XBITS_XBITS_GID:?XBITS_XBITS_GID (host gid of xbits) is required}"
     network_mode: host
     cap_add: [NET_RAW, NET_ADMIN]
     restart: unless-stopped
-    command: ["-i", "${CAPTURE_IFACE:-poc1}"]
+    # Suricata's entrypoint creates runtime/rule directories under its image
+    # prefix; keep them on a writable tmpfs for the dropped UID 1001.
+    tmpfs:
+      - /opt/xbits/suricata/var:rw,exec,mode=1777
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - >-
+        exec setpriv
+        --reuid="${XBITS_SURICATA_UID:-1001}"
+        --regid="${XBITS_IO_SURICATA_GID:?XBITS_IO_SURICATA_GID (host gid of xbits-io-suricata) is required}"
+        --groups="${XBITS_IO_SURICATA_GID:?XBITS_IO_SURICATA_GID (host gid of xbits-io-suricata) is required},${XBITS_XBITS_GID:?XBITS_XBITS_GID (host gid of xbits) is required}"
+        --inh-caps=+net_raw,+net_admin
+        --ambient-caps=+net_raw,+net_admin
+        --bounding-set=+net_raw,+net_admin
+        /usr/local/bin/xbits-entrypoint -i "${CAPTURE_IFACE:-poc1}"
     volumes:
       # r3 dual EVE unix sockets live on the shared /run/xbits tmpfs; no host
       # log directory is mounted (zero-log policy).
       - /run/xbits:/run/xbits
+      - /etc/group:/etc/group:ro
       # r3 single evidence source / K4 static gate: the container must mount the
       # exact deploy/suricata.yaml (dual unix-socket EVE, pcap-log disabled),
       # verified at CI/startup; no extra mount may mask this path.
@@ -39,22 +58,33 @@ services:
   zeek:
     image: ${ZEEK_IMAGE:?ZEEK_IMAGE must be pinned by digest}
     container_name: nsm-zeek
-    user: "${XBITS_ZEEK_UID:-1002}:${XBITS_IO_ZEEK_GID:?XBITS_IO_ZEEK_GID (host gid of xbits-io-zeek) is required}"
+    user: "0:0"
     group_add:
       - "${XBITS_XBITS_GID:?XBITS_XBITS_GID (host gid of xbits) is required}"
     network_mode: host
     cap_add: [NET_RAW]
     restart: unless-stopped
-    command: ["-i", "${CAPTURE_IFACE:-poc1}", "local"]
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - >-
+        exec setpriv
+        --reuid="${XBITS_ZEEK_UID:-1002}"
+        --regid="${XBITS_IO_ZEEK_GID:?XBITS_IO_ZEEK_GID (host gid of xbits-io-zeek) is required}"
+        --groups="${XBITS_IO_ZEEK_GID:?XBITS_IO_ZEEK_GID (host gid of xbits-io-zeek) is required},${XBITS_XBITS_GID:?XBITS_XBITS_GID (host gid of xbits) is required}"
+        --inh-caps=+net_raw
+        --ambient-caps=+net_raw
+        --bounding-set=+net_raw
+        /usr/local/bin/xbits-entrypoint -i "${CAPTURE_IFACE:-poc1}" local
     volumes:
       - /run/xbits:/run/xbits
+      - /etc/group:/etc/group:ro
       - /opt/zeek/logs:/opt/zeek/logs
       - /opt/zeek/share/zeek/site:/opt/zeek/share/zeek/site:ro
 
   ndpi:
     image: ${NDPI_IMAGE:?NDPI_IMAGE must be pinned by digest}
     container_name: nsm-ndpi
-    user: "${XBITS_NDPI_UID:-1003}:${XBITS_IO_NDPI_GID:?XBITS_IO_NDPI_GID (host gid of xbits-io-ndpi) is required}"
+    user: "0:0"
     group_add:
       - "${XBITS_XBITS_GID:?XBITS_XBITS_GID (host gid of xbits) is required}"
     network_mode: host
@@ -63,12 +93,19 @@ services:
     # Run the first-party raw-hint exporter (never upstream ndpiReader). It
     # writes ndpi-01-hint/data and status sockets under the shared /run/xbits
     # tmpfs, and consumes the gateway's normalization snapshot/receipt there.
-    entrypoint: ["/usr/local/bin/xbits-ndpi-exporter"]
+    entrypoint: ["/bin/sh", "-c"]
     command:
-      - "--iface"
-      - "${CAPTURE_IFACE:-poc1}"
-      - "--gateway-uid"
-      - "${XBITS_GATEWAY_UID:-0}"
+      - >-
+        exec setpriv
+        --reuid="${XBITS_NDPI_UID:-1003}"
+        --regid="${XBITS_IO_NDPI_GID:?XBITS_IO_NDPI_GID (host gid of xbits-io-ndpi) is required}"
+        --groups="${XBITS_IO_NDPI_GID:?XBITS_IO_NDPI_GID (host gid of xbits-io-ndpi) is required},${XBITS_XBITS_GID:?XBITS_XBITS_GID (host gid of xbits) is required}"
+        --inh-caps=+net_raw
+        --ambient-caps=+net_raw
+        --bounding-set=+net_raw
+        /usr/local/bin/xbits-ndpi-exporter
+        --iface "${CAPTURE_IFACE:-poc1}"
+        --gateway-uid "${XBITS_GATEWAY_UID:-0}"
     # Exporter provenance is fail-closed. Supply the five *SHA256 values from
     # the deployment's image/build approval record; do not invent placeholders.
     environment:
@@ -85,3 +122,4 @@ services:
       # Shared tmpfs for raw-hint/status sockets and normalization snapshot /
       # receipt; no host flow-log directory (zero-log policy).
       - /run/xbits:/run/xbits
+      - /etc/group:/etc/group:ro

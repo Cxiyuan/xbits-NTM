@@ -1,0 +1,60 @@
+Capture/probe deployment closeout notes (196.44 base acceptance, main 1ff7e051)
+
+1. Host groups and the numeric UID 1000 gateway identity
+   - The gateway and capture-gateway run as numeric UID 1000 (for example the
+     existing probe account). Add that account to the shared groups:
+       usermod -aG xbits,xbits-sideband,xbits-io-suricata,xbits-io-zeek,xbits-io-ndpi probe
+   - Engine containers start as root with cap_add, mount /etc/group read-only
+     so image-internal group names resolve to host GIDs, and drop via setpriv
+     to their dedicated UID (suricata 1001, zeek 1002, ndpi 1003) with ambient
+     capabilities. The numeric GIDs used by setpriv come from
+     XBITS_IO_<ENGINE>_GID and XBITS_XBITS_GID; never rely on image-internal
+     group numbers matching the host.
+
+2. Shared /run/xbits tmpfs ownership and modes
+   G_SB=$(getent group xbits-sideband | cut -d: -f3)
+   G_X=$(getent group xbits | cut -d: -f3)
+   install -d -o 1000 -g "$G_SB" -m 0755 /run/xbits
+   install -d -o 1000 -g "$G_SB" -m 0755 /run/xbits/{sockets,ready,ready-tmp,sideband}
+   install -d -o 1000 -g "$G_X"  -m 0775 /run/xbits/{status,config}
+   install -d -o 1000 -g "$G_SB" -m 0770 /run/xbits/recordings
+   install -d -o 0    -g 0       -m 1777 /run/xbits/suricata-logs
+   chown 1000:"$G_SB" /run/xbits
+   Suricata's default-log-dir is /run/xbits/suricata-logs (writable by UID 1001
+   through the 1777 directory); no host /var/log/suricata directory is mounted.
+   The compose file also keeps /opt/xbits/suricata/var on a writable tmpfs
+   (mode 1777) for the image entrypoint's runtime/rule directories.
+
+3. Epoch high-water permissions
+   The connector gateway requires /var/lib/xbits-ntm/connector-gateway-epoch
+   to be 0700 directories and 0600 files. Pre-create and repair any existing
+   directories after deployment:
+     install -d -o 1000 -g "$G_SB" -m 0700 /var/lib/xbits-ntm/connector-gateway-epoch
+     chown -R 1000:"$G_SB" /var/lib/xbits-ntm/connector-gateway-epoch
+     find /var/lib/xbits-ntm/connector-gateway-epoch -type d -exec chmod 0700 {} +
+     find /var/lib/xbits-ntm/connector-gateway-epoch -type f -exec chmod 0600 {} +
+
+4. nDPI provenance and normalization snapshot
+   The five provenance SHA-256 values are fail-closed environment inputs.
+   Approved license value for nDPI 6.0.0:
+     XBITS_LICENSE_SHA256=9ccf26cfe845e0eb8bb58053e47366e7ab6b697ae010f7650978d4b71b7d1fc1
+   (sha256 of the nDPI-6.0 COPYING file).
+   The official no-MySQL provisioning implementation (module development) is
+   expected to materialize /run/xbits/config/ndpi-normalization.conf from the
+   immutable bootstrap values: contract defaults ja3s_fingerprint_enabled=true,
+   ja4c_fingerprint_enabled=true, tls_max_blocks=0, optionally overridden by
+   XBITS_NDPI_JA3S_FINGERPRINT_ENABLED, XBITS_NDPI_JA4C_FINGERPRINT_ENABLED,
+   and XBITS_NDPI_TLS_MAX_BLOCKS; a ready MySQL settings store's pending/applied
+   normalization overlay takes precedence. The acceptance snapshot with
+   ja3s=false and tls_max_blocks=32 was a temporary override example, not the
+   contract default; do not hand-place it in normal deployments.
+
+5. queue_full coverage
+   The base deployment does not deliberately saturate gateway queues; under
+   default limits the 196.44 run observed no queue_full drops (it did not
+   capture continuous per-second queue depth, so this is not a capacity
+   margin claim). The queue_full path is covered by the gateway Go queue
+   tests and the reduced-limit backpressure variant in
+   tests/engine/run_gateway_e2e.py (queue_limits for zeek/ndpi); a live probe
+   variant can lower queue_limits in a dedicated gateway configuration and
+   replay against a paused Kafka listener.
