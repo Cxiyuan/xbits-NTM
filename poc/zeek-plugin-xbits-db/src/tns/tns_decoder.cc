@@ -264,7 +264,7 @@ struct TnsDecoder::Impl {
 
     void ApplyAuthMessage(const TtcAuthMessage& msg) {
         auth_observed = true;
-        if (msg.username_ok && !has_username) {
+        if (msg.username_ok) {
             username = msg.username;
             has_username = true;
         }
@@ -1048,33 +1048,116 @@ struct TnsDecoder::Impl {
         if (encrypted) {
             obs.visibility = Visibility::kEncrypted;
             AddRecordReason(obs, ReasonCode::kEncryptedContent);
+            // PM v0.3.4 direction (final whitelist pending): native encryption
+            // (NNE) keeps fields actually observed in the plaintext TNS CONNECT
+            // before the ciphertext boundary (service_name/sid/username/
+            // client_program/terminal/client_machine and outer command_code);
+            // TCPS/TLS keeps only tls_negotiated + connection_outcome=encrypted
+            // and hides all inner TNS/TTC fields.  Keep this switch centralized
+            // so the exact v0.3.4 frozen whitelist can be applied without
+            // rewriting decode logic; do not hardcode v0.3.3 exclusions.
+            const bool native_nne = native_confirmed && !tls_mode;
+            const std::string effective_username =
+                has_username ? username
+                             : ((!auth_observed && descriptor.has_os_user)
+                                    ? descriptor.os_user
+                                    : std::string());
+            const bool has_effective_username = !effective_username.empty();
             for (auto id : session_fields) {
-                switch (id) {
-                case OracleFieldId::connection_outcome:
+                if (id == OracleFieldId::connection_outcome) {
                     obs.fields.push_back(StringField(
                         id, "encrypted", WitnessType::kDerivedProtocolState));
-                    break;
-                case OracleFieldId::tls_negotiated:
+                    continue;
+                }
+                if (id == OracleFieldId::tls_negotiated) {
                     if (tls_negotiated) {
                         obs.fields.push_back(BoolField(id, true));
-                    } else if (saw_any_tns) {
+                    } else if (native_nne && saw_any_tns) {
                         obs.fields.push_back(BoolField(id, false));
                     } else {
                         obs.fields.push_back(NotObs(id, ReasonCode::kEncryptedContent));
                     }
-                    break;
-                case OracleFieldId::native_encryption:
+                    continue;
+                }
+                if (id == OracleFieldId::native_encryption) {
                     if (native_confirmed) {
-                        obs.fields.push_back(BoolField(id, true,
-                                                       WitnessType::kDerivedProtocolState));
+                        obs.fields.push_back(BoolField(
+                            id, true, WitnessType::kDerivedProtocolState));
                     } else {
                         obs.fields.push_back(NotObs(id, ReasonCode::kEncryptedContent));
                     }
-                    break;
-                default:
-                    obs.fields.push_back(NotObs(id, ReasonCode::kEncryptedContent));
-                    break;
+                    continue;
                 }
+                if (native_nne) {
+                    switch (id) {
+                    case OracleFieldId::command_code:
+                        if (has_command_code) {
+                            obs.fields.push_back(UintField(
+                                id, first_command_code));
+                        } else {
+                            obs.fields.push_back(
+                                NotObs(id, ReasonCode::kEncryptedContent));
+                        }
+                        continue;
+                    case OracleFieldId::service_name:
+                        if (descriptor.has_service_name) {
+                            obs.fields.push_back(StringField(
+                                id, TruncateUtf8(descriptor.service_name, 256)));
+                        } else {
+                            obs.fields.push_back(
+                                NotObs(id, ReasonCode::kEncryptedContent));
+                        }
+                        continue;
+                    case OracleFieldId::sid:
+                        if (descriptor.has_sid) {
+                            obs.fields.push_back(StringField(
+                                id, TruncateUtf8(descriptor.sid, 256)));
+                        } else {
+                            obs.fields.push_back(
+                                NotObs(id, ReasonCode::kEncryptedContent));
+                        }
+                        continue;
+                    case OracleFieldId::username:
+                        if (has_effective_username) {
+                            obs.fields.push_back(StringField(
+                                id, TruncateUtf8(effective_username, 256)));
+                        } else {
+                            obs.fields.push_back(
+                                NotObs(id, ReasonCode::kEncryptedContent));
+                        }
+                        continue;
+                    case OracleFieldId::client_program:
+                        if (has_client_program) {
+                            obs.fields.push_back(StringField(
+                                id, TruncateUtf8(client_program, 256)));
+                        } else {
+                            obs.fields.push_back(
+                                NotObs(id, ReasonCode::kEncryptedContent));
+                        }
+                        continue;
+                    case OracleFieldId::terminal:
+                        if (has_terminal) {
+                            obs.fields.push_back(StringField(
+                                id, TruncateUtf8(terminal, 256)));
+                        } else {
+                            obs.fields.push_back(
+                                NotObs(id, ReasonCode::kEncryptedContent));
+                        }
+                        continue;
+                    case OracleFieldId::client_machine:
+                        if (has_client_machine) {
+                            obs.fields.push_back(StringField(
+                                id, TruncateUtf8(client_machine, 256)));
+                        } else {
+                            obs.fields.push_back(
+                                NotObs(id, ReasonCode::kEncryptedContent));
+                        }
+                        continue;
+                    default:
+                        break;
+                    }
+                }
+                obs.fields.push_back(NotObs(id, ReasonCode::kEncryptedContent));
             }
             return obs;
         }

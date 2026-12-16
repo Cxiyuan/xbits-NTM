@@ -691,7 +691,8 @@ void TestNativeEncryptionAndTlsBlindness() {
         std::vector<std::pair<Direction, Bytes>> steps;
         steps.push_back({Direction::kClientToServer,
                          ConnectPacket(
-                             "(DESCRIPTION=(CONNECT_DATA=(SERVICE_NAME=XEPDB1)(SID=ORCL))"
+                             "(DESCRIPTION=(CONNECT_DATA=(SERVICE_NAME=XEPDB1)(SID=ORCL)"
+                             "(CID=(PROGRAM=sqlplus)(HOST=client01)(USER=oracle)))"
                              "(ADDRESS=(PROTOCOL=tcp)(HOST=10.0.0.2)(PORT=1521)))")});
         steps.push_back({Direction::kServerToClient, AcceptPacket()});
         steps.push_back({Direction::kClientToServer, TnsSns(SnsBody(true))});
@@ -716,18 +717,32 @@ void TestNativeEncryptionAndTlsBlindness() {
                   "native encryption tls_negotiated false");
             Check(CellString(*session, "oracle.connection_outcome") == "encrypted",
                   "native outcome encrypted");
+            // v0.3.4 direction (pending final whitelist): NNE plaintext TNS
+            // CONNECT fields observed before ciphertext stay present.
+            Check(CellIs(*session, "oracle.service_name", FieldState::kPresent) &&
+                      CellString(*session, "oracle.service_name") == "XEPDB1",
+                  "native pre-encryption service_name preserved");
+            Check(CellIs(*session, "oracle.sid", FieldState::kPresent) &&
+                      CellString(*session, "oracle.sid") == "ORCL",
+                  "native pre-encryption sid preserved");
+            Check(CellIs(*session, "oracle.username", FieldState::kPresent) &&
+                      CellString(*session, "oracle.username") == "oracle",
+                  "native pre-encryption descriptor username preserved");
+            Check(CellIs(*session, "oracle.client_program", FieldState::kPresent) &&
+                      CellString(*session, "oracle.client_program") == "sqlplus",
+                  "native pre-encryption client_program preserved");
+            Check(CellIs(*session, "oracle.client_machine", FieldState::kPresent) &&
+                      CellString(*session, "oracle.client_machine") == "client01",
+                  "native pre-encryption client_machine preserved");
             for (const std::string_view name :
-                 {"oracle.service_name", "oracle.username", "oracle.auth_mechanism",
-                  "oracle.sql_template", "oracle.command_code"}) {
+                 {"oracle.auth_mechanism", "oracle.auth_success",
+                  "oracle.server_version"}) {
                 Check(CellIs(*session, name, FieldState::kNotObserved,
                              ReasonCode::kEncryptedContent) ||
                           Cell(*session, name) == nullptr,
-                      "native encrypted field must be encrypted_content: " +
+                      "inner encrypted field must be encrypted_content: " +
                           std::string(name));
             }
-            Check(CellIs(*session, "oracle.service_name", FieldState::kNotObserved,
-                         ReasonCode::kEncryptedContent),
-                  "native pre-encryption whitelist strict: service_name encrypted");
         }
     }
     // TCPS/TLS full handshake + app data.
