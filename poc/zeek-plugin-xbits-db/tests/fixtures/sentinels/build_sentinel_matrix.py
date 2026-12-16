@@ -750,7 +750,8 @@ def main() -> int:
         )
     )
 
-    # Unknown enum must not be present as "unknown"
+    # Unknown enum must not be present as "unknown"; sqlstate is a 5-char
+    # string (not enum), so test its valid/invalid catalog states separately.
     cases.append(
         case(
             "error_phase_unknown_enum_not_present",
@@ -759,10 +760,35 @@ def main() -> int:
             ["unknown_enum_wire_value"],
             {
                 "postgresql.error_phase": missing("not_observed", "R_FIELD_ENUM_UNKNOWN"),
-                "postgresql.sqlstate": missing("not_observed", "R_FIELD_ENUM_UNKNOWN"),
             },
             witness=["unknown_error_phase_wire_enum"],
-            notes="Unknown enum wire values are not_observed + R_FIELD_ENUM_UNKNOWN with null; never present 'unknown'.",
+            notes="postgresql.error_phase is enum(auth|statement|protocol); unknown wire enum -> not_observed + R_FIELD_ENUM_UNKNOWN + null, never present 'unknown'.",
+        )
+    )
+    cases.append(
+        case(
+            "sqlstate_invalid_string_malformed",
+            "postgresql",
+            {"raw_sqlstate": "INVALID", "raw_error": "bad sqlstate"},
+            ["INVALID"],
+            {
+                "postgresql.sqlstate": missing("not_observed", "R_MALFORMED_RECORD"),
+            },
+            witness=["sqlstate_non_5char_string"],
+            notes="postgresql.sqlstate is a 5-char SQLSTATE string (non-enum); invalid shape uses catalog-allowed not_observed + R_MALFORMED_RECORD.",
+        )
+    )
+    cases.append(
+        case(
+            "sqlstate_valid_string_present",
+            "postgresql",
+            {"raw_sqlstate": "42P01"},
+            [],
+            {
+                "postgresql.sqlstate": present("42P01"),
+            },
+            witness=["sqlstate_5char_wire_value"],
+            notes="Valid 5-char SQLSTATE stays present as a normal non-enum string field.",
         )
     )
 

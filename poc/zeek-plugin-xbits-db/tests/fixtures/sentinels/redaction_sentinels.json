@@ -2530,11 +2530,6 @@
           "state": "not_observed",
           "value": null,
           "reason_code": "R_FIELD_ENUM_UNKNOWN"
-        },
-        "postgresql.sqlstate": {
-          "state": "not_observed",
-          "value": null,
-          "reason_code": "R_FIELD_ENUM_UNKNOWN"
         }
       },
       "expected_safe_logs": [
@@ -2548,17 +2543,87 @@
                 "state": "not_observed",
                 "value": null,
                 "reason_code": "R_FIELD_ENUM_UNKNOWN"
-              },
-              "postgresql.sqlstate": {
-                "state": "not_observed",
-                "value": null,
-                "reason_code": "R_FIELD_ENUM_UNKNOWN"
               }
             }
           }
         }
       ],
-      "notes": "Unknown enum wire values are not_observed + R_FIELD_ENUM_UNKNOWN with null; never present 'unknown'."
+      "notes": "postgresql.error_phase is enum(auth|statement|protocol); unknown wire enum -> not_observed + R_FIELD_ENUM_UNKNOWN + null, never present 'unknown'."
+    },
+    {
+      "case_id": "sqlstate_invalid_string_malformed",
+      "protocol": "postgresql",
+      "sensitivity": "test_only_synthetic_sentinel",
+      "raw_input": {
+        "raw_sqlstate": "INVALID",
+        "raw_error": "bad sqlstate"
+      },
+      "forbidden_sentinel_tokens": [
+        "INVALID"
+      ],
+      "safe_witnesses": [
+        "sqlstate_non_5char_string"
+      ],
+      "expected_safe_fields": {
+        "postgresql.sqlstate": {
+          "state": "not_observed",
+          "value": null,
+          "reason_code": "R_MALFORMED_RECORD"
+        }
+      },
+      "expected_safe_logs": [
+        {
+          "path": "xbits_db_postgresql",
+          "record": {
+            "protocol": "postgresql",
+            "schema": "xbits.db-observation/v1",
+            "fields": {
+              "postgresql.sqlstate": {
+                "state": "not_observed",
+                "value": null,
+                "reason_code": "R_MALFORMED_RECORD"
+              }
+            }
+          }
+        }
+      ],
+      "notes": "postgresql.sqlstate is a 5-char SQLSTATE string (non-enum); invalid shape uses catalog-allowed not_observed + R_MALFORMED_RECORD."
+    },
+    {
+      "case_id": "sqlstate_valid_string_present",
+      "protocol": "postgresql",
+      "sensitivity": "test_only_synthetic_sentinel",
+      "raw_input": {
+        "raw_sqlstate": "42P01"
+      },
+      "forbidden_sentinel_tokens": [],
+      "safe_witnesses": [
+        "sqlstate_5char_wire_value"
+      ],
+      "expected_safe_fields": {
+        "postgresql.sqlstate": {
+          "state": "present",
+          "value": "42P01",
+          "reason_code": null
+        }
+      },
+      "expected_safe_logs": [
+        {
+          "path": "xbits_db_postgresql",
+          "record": {
+            "protocol": "postgresql",
+            "schema": "xbits.db-observation/v1",
+            "fields": {
+              "postgresql.sqlstate": {
+                "state": "present",
+                "value": "42P01",
+                "reason_code": null
+              }
+            }
+          }
+        }
+      ],
+      "notes": "Valid 5-char SQLSTATE stays present as a normal non-enum string field."
     },
     {
       "case_id": "connection_outcome_encrypted_requires_witness",
