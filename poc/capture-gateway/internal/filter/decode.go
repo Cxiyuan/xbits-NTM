@@ -15,6 +15,7 @@ const (
 	protoTCP    = 6
 	protoUDP    = 17
 	protoICMPv6 = 58
+	protoSCTP   = 132
 )
 
 // Decode extracts the filter tuple from one captured Ethernet frame. Short or
@@ -150,7 +151,7 @@ func decodeIPv6(packet []byte, tuple *Tuple) {
 
 func decodeL4(protocol byte, segment []byte, tuple *Tuple) {
 	switch protocol {
-	case protoTCP, protoUDP:
+	case protoTCP, protoUDP, protoSCTP:
 		if len(segment) < 4 {
 			tuple.Truncated = true
 			return
@@ -158,10 +159,13 @@ func decodeL4(protocol byte, segment []byte, tuple *Tuple) {
 		tuple.L4HeaderAvailable = true
 		tuple.SourcePort = binary.BigEndian.Uint16(segment[0:2])
 		tuple.DestPort = binary.BigEndian.Uint16(segment[2:4])
-		if protocol == protoTCP {
+		switch protocol {
+		case protoTCP:
 			tuple.Protocol = "tcp"
-		} else {
+		case protoUDP:
 			tuple.Protocol = "udp"
+		case protoSCTP:
+			tuple.Protocol = "sctp"
 		}
 	case protoICMP, protoICMPv6:
 		if len(segment) < 4 {

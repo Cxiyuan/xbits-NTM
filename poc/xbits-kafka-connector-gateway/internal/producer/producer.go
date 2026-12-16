@@ -128,12 +128,17 @@ func (c Config) Validate() error {
 	return nil
 }
 
+// IdempotencyHeader carries the deterministic outbox idempotency key so the
+// platform/Kafka consumer can deduplicate retries across restarts.
+const IdempotencyHeader = "xbits_idempotency_key"
+
 // Record is one opaque Kafka record. Key carries the r3 partition key
 // (probe_id, iface, engine, stream); Value is the exact encoded envelope.
 type Record struct {
-	Topic string
-	Key   []byte
-	Value []byte
+	Topic          string
+	Key            []byte
+	Value          []byte
+	IdempotencyKey string
 }
 
 // Stats is a read-only delivery health snapshot.
@@ -313,11 +318,17 @@ func (p *KafkaProducer) Produce(ctx context.Context, records ...Record) error {
 			p.recordFailure()
 			return fmt.Errorf("record %d bytes exceeds max_kafka_record_bytes", len(record.Value))
 		}
-		kgRecords = append(kgRecords, &kgo.Record{
+		kgRecord := &kgo.Record{
 			Topic: record.Topic,
 			Key:   append([]byte(nil), record.Key...),
 			Value: append([]byte(nil), record.Value...),
-		})
+		}
+		if record.IdempotencyKey != "" {
+			kgRecord.Headers = append(kgRecord.Headers, kgo.RecordHeader{
+				Key: IdempotencyHeader, Value: []byte(record.IdempotencyKey),
+			})
+		}
+		kgRecords = append(kgRecords, kgRecord)
 	}
 	if p.client == nil {
 		return errors.New("kafka producer is not configured")

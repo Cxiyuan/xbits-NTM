@@ -5,6 +5,7 @@
 package queue
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"sync"
@@ -47,13 +48,15 @@ func DefaultLimits() map[string]Limits {
 // Item is one admitted frame waiting in the in-memory queue. Seq was already
 // allocated at admission; dropping an item never reuses its seq.
 type Item struct {
-	Engine   string
-	Stream   string
-	Priority routing.Priority
-	Seq      int64
-	Topic    string
-	Key      []byte
-	Payload  []byte
+	Engine     string
+	InstanceID string
+	Stream     string
+	Priority   routing.Priority
+	Epoch      int64
+	Seq        int64
+	Topic      string
+	Key        []byte
+	Payload    []byte
 }
 
 // DropKey classifies dropped_total{engine,stream,priority,reason}.
@@ -202,6 +205,29 @@ func oldestLowerPriorityIndex(items []*Item, incomingRank int) int {
 		}
 	}
 	return bestIndex
+}
+
+// Remove rolls back a just-enqueued item by exact visual identity (engine,
+// stream, epoch, seq, payload). It is used when a durable audit ledger append
+// fails after the in-memory marker was queued, preventing a stale accepted
+// marker from being processed while the frame was reported accepted=false.
+func (m *Manager) Remove(lane string, item Item) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	queue, ok := m.lanes[lane]
+	if !ok {
+		return false
+	}
+	for index, candidate := range queue.items {
+		if candidate.Engine == item.Engine && candidate.Stream == item.Stream &&
+			candidate.InstanceID == item.InstanceID && candidate.Epoch == item.Epoch &&
+			candidate.Seq == item.Seq && bytes.Equal(candidate.Payload, item.Payload) {
+			queue.items = append(queue.items[:index], queue.items[index+1:]...)
+			queue.currentBytes -= int64(len(candidate.Payload))
+			return true
+		}
+	}
+	return false
 }
 
 // Dequeue returns the highest-priority oldest item (FIFO within priority).

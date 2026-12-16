@@ -332,7 +332,29 @@ func TestPathWithin(t *testing.T) {
 	}
 }
 
+func validAuditPayload(auditID, suppressionID string) []byte {
+	const sha = "75f55ffaaee66346fd2988f66b5d07ecd38475e2a9b217e8927d7fd6a09ef16e"
+	return []byte(`{"schema":"xbits.suppress_audit.v1","audit_id":"` + auditID + `","event":"applied","action":"applied","request_id":"11111111-1111-4111-8111-111111111111","probe_id":"probe-review-01","iface":"eth0","suppression_id":"` + suppressionID + `","epoch":7,"seq":101,"outcome":"applied","outcome_code":"S1_APPLIED","timestamp":"2026-12-14T10:00:00Z","audit_receipt":"audit:test:` + auditID + `","reason_code":"R_FALSE_POSITIVE_WEB_SCANNER","analysis_conclusion_ref":"conclusion:test","sid":2100101,"rev":1,"rule_group_id":"","rule_group_sha256":"","tuple":{"src_ip":"10.0.0.10","src_port":54321,"dst_ip":"10.0.0.20","dst_port":443,"protocol":"tcp"},"ttl_s":3600,"key_id":"review-key","ruleset_sha256":"` + sha + `"}`)
+}
+
+func initializeTestGateway(t *testing.T, gw *gateway) {
+	t.Helper()
+	if gw == nil || gw.scopes == nil {
+		return
+	}
+	if gw.scopes.IsInitialized() {
+		if err := gw.ensureStateLoaded(); err != nil {
+			t.Fatalf("load gateway local state: %v", err)
+		}
+		return
+	}
+	if err := gw.initializeLocalState(time.Now().UTC()); err != nil {
+		t.Fatalf("initialize gateway local state: %v", err)
+	}
+}
+
 func prepareAdmission(t *testing.T, gw *gateway, binding routing.SourceBinding, connectionID string) {
+	initializeTestGateway(t, gw)
 	t.Helper()
 	key := scopeKeyForBinding(binding)
 	if _, err := gw.scopes.OpenScope(key, 7, time.Now().UTC()); err != nil {
@@ -366,7 +388,7 @@ func TestRecorderSuppressAuditBindingAndEnvelope(t *testing.T) {
 	}
 	defer gw.stop()
 	prepareAdmission(t, gw, cfg.Bindings[0], "recorder-conn")
-	auditPayload := []byte(`{"schema":"xbits.suppress_audit.v1","audit_id":"eeeeeeee-eeee-4eee-8eee-eeeeeeeeee01","event":"applied","suppression_id":"22222222-2222-4222-8222-222222222222","epoch":7,"seq":101,"outcome":"applied"}`)
+	auditPayload := validAuditPayload("eeeeeeee-eeee-4eee-8eee-eeeeeeeeee01", "22222222-2222-4222-8222-222222222222")
 	if err := gw.admitFrame(context.Background(), &cfg.Bindings[0], &ingress.Frame{Payload: auditPayload}, "recorder-conn"); err != nil {
 		t.Fatalf("admit suppress_audit: %v", err)
 	}
@@ -488,6 +510,7 @@ func TestEmitControlMetricAndQueueDoesNotBlock(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer gw.stop()
+	initializeTestGateway(t, gw)
 	if err := gw.openControlScope(time.Now().UTC()); err != nil {
 		t.Fatal(err)
 	}
@@ -565,6 +588,7 @@ func TestGatewayStartServesReadyIngressBusyAndProducesEnvelope(t *testing.T) {
 	}
 	fake := newFakeProducer()
 	gw.producer = fake
+	initializeTestGateway(t, gw)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	if err := gw.start(ctx); err != nil {
@@ -900,6 +924,7 @@ func TestCaptureAttestationEnabledPairsAndAttachesCaptureBlock(t *testing.T) {
 	}
 	fake := newFakeProducer()
 	gw.producer = fake
+	initializeTestGateway(t, gw)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	if err := gw.start(ctx); err != nil {

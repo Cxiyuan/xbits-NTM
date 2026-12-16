@@ -53,6 +53,7 @@ func TestB1RollbackSameEpochAndOldEpochDetectedByMarker(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		initializeTestManager(t, manager)
 		key := testKey()
 		if _, err := manager.OpenScope(key, 7, now); err != nil {
 			t.Fatal(err)
@@ -83,20 +84,37 @@ func TestB1RollbackSameEpochAndOldEpochDetectedByMarker(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		initializeTestManager(t, restarted)
 		result, err := restarted.OpenScope(key, 7, now)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if result.Resumed || !result.OpenedNewEpoch || !result.CheckpointLoss || !result.PriorTailUnknown {
-			t.Fatalf("same-epoch rollback must be treated as loss, got %+v", result)
+		if result.Resumed || result.OpenedNewEpoch || !result.CheckpointLoss || !result.PriorTailUnknown || !result.FailClosed {
+			t.Fatalf("same-epoch rollback must fail closed as loss, got %+v", result)
 		}
-		if result.Epoch != 8 || result.LastSeq != 0 {
-			t.Fatalf("same-epoch rollback epoch=%d last_seq=%d want 8/0", result.Epoch, result.LastSeq)
+		if result.Epoch != 8 {
+			t.Fatalf("same-epoch rollback epoch=%d want 8", result.Epoch)
 		}
-		mustEventsContain(t, restarted.Events(), "checkpoint_loss", "prior_tail_unknown", "epoch_opened")
+		mustEventsContain(t, restarted.Events(), "checkpoint_loss", "prior_tail_unknown", "local_state_loss_alarm")
 		markerAfter, ok := readMarkerFile(t, root)
+		if !ok || markerAfter.Epoch != 7 || markerAfter.LastSeq != 2 {
+			t.Fatalf("rollback loss must not overwrite marker downward/upward before reset: %+v found=%v", markerAfter, ok)
+		}
+		if err := restarted.Acquire(key, "conn-2"); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := restarted.NextSeq(key, "conn-2", now); !errors.Is(err, ErrFailClosed) {
+			t.Fatalf("must refuse send until reset, got %v", err)
+		}
+		if err := restarted.Release(key, "conn-2"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := restarted.ResetScope(key, 7, now); err != nil {
+			t.Fatalf("manual reset: %v", err)
+		}
+		markerAfter, ok = readMarkerFile(t, root)
 		if !ok || markerAfter.Epoch != 8 || markerAfter.LastSeq != 0 {
-			t.Fatalf("marker was written downward after rollback: %+v found=%v", markerAfter, ok)
+			t.Fatalf("marker after reset=%+v found=%v want 8/0", markerAfter, ok)
 		}
 		if err := restarted.Acquire(key, "conn-2"); err != nil {
 			t.Fatal(err)
@@ -113,6 +131,7 @@ func TestB1RollbackSameEpochAndOldEpochDetectedByMarker(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		initializeTestManager(t, manager)
 		key := testKey()
 		if _, err := manager.OpenScope(key, 7, now); err != nil {
 			t.Fatal(err)
@@ -145,20 +164,24 @@ func TestB1RollbackSameEpochAndOldEpochDetectedByMarker(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		initializeTestManager(t, restarted)
 		result, err := restarted.OpenScope(key, 7, now)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if result.Resumed || !result.OpenedNewEpoch || !result.CheckpointLoss || !result.PriorTailUnknown {
-			t.Fatalf("old-epoch rollback must be treated as loss, got %+v", result)
+		if result.Resumed || result.OpenedNewEpoch || !result.CheckpointLoss || !result.PriorTailUnknown || !result.FailClosed {
+			t.Fatalf("old-epoch rollback must fail closed as loss, got %+v", result)
 		}
-		if result.Epoch != 9 || result.LastSeq != 0 {
-			t.Fatalf("old-epoch rollback epoch=%d last_seq=%d want max(configured 7, marker 8)+1=9", result.Epoch, result.LastSeq)
+		if result.Epoch != 9 {
+			t.Fatalf("old-epoch rollback epoch=%d want observed marker 8 + 1 = 9", result.Epoch)
 		}
-		mustEventsContain(t, restarted.Events(), "checkpoint_loss", "prior_tail_unknown", "epoch_opened")
+		mustEventsContain(t, restarted.Events(), "checkpoint_loss", "prior_tail_unknown", "local_state_loss_alarm")
+		if _, err := restarted.ResetScope(key, 7, now); err != nil {
+			t.Fatalf("manual reset: %v", err)
+		}
 		markerAfter, _ := readMarkerFile(t, root)
 		if markerAfter.Epoch != 9 || markerAfter.LastSeq != 0 {
-			t.Fatalf("marker after old-epoch rollback=%+v want epoch 9", markerAfter)
+			t.Fatalf("marker after old-epoch rollback reset=%+v want epoch 9", markerAfter)
 		}
 		if err := restarted.Acquire(key, "conn-2"); err != nil {
 			t.Fatal(err)
@@ -175,6 +198,7 @@ func TestB1RollbackSameEpochAndOldEpochDetectedByMarker(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		initializeTestManager(t, manager)
 		key := testKey()
 		if _, err := manager.OpenScope(key, 7, now); err != nil {
 			t.Fatal(err)
@@ -192,6 +216,7 @@ func TestB1RollbackSameEpochAndOldEpochDetectedByMarker(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		initializeTestManager(t, restarted)
 		result, err := restarted.OpenScope(key, 7, now)
 		if err != nil {
 			t.Fatal(err)
@@ -219,6 +244,7 @@ func TestB1RollbackSameEpochAndOldEpochDetectedByMarker(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		initializeTestManager(t, manager)
 		key := testKey()
 		if _, err := manager.OpenScope(key, 7, now); err != nil {
 			t.Fatal(err)
@@ -240,6 +266,7 @@ func TestB1RollbackSameEpochAndOldEpochDetectedByMarker(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		initializeTestManager(t, restarted)
 		result, err := restarted.OpenScope(key, 7, now)
 		if err != nil {
 			t.Fatal(err)
@@ -262,6 +289,7 @@ func TestB1DoubleLossDirectoryExistsDetectedAndFreshStartPositive(t *testing.T) 
 		if err != nil {
 			t.Fatal(err)
 		}
+		initializeTestManager(t, manager)
 		key := testKey()
 		result, err := manager.OpenScope(key, 7, now)
 		if err != nil {
@@ -284,6 +312,7 @@ func TestB1DoubleLossDirectoryExistsDetectedAndFreshStartPositive(t *testing.T) 
 		if err != nil {
 			t.Fatal(err)
 		}
+		initializeTestManager(t, manager)
 		key := testKey()
 		if _, err := manager.OpenScope(key, 7, now); err != nil {
 			t.Fatal(err)
@@ -309,17 +338,21 @@ func TestB1DoubleLossDirectoryExistsDetectedAndFreshStartPositive(t *testing.T) 
 		if err != nil {
 			t.Fatal(err)
 		}
+		initializeTestManager(t, restarted)
 		result, err := restarted.OpenScope(key, 7, now)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if result.Resumed || !result.OpenedNewEpoch || !result.CheckpointLoss || !result.PriorTailUnknown {
-			t.Fatalf("existing directory with both files missing must be loss, got %+v", result)
+		if result.Resumed || result.OpenedNewEpoch || !result.CheckpointLoss || !result.PriorTailUnknown || !result.FailClosed {
+			t.Fatalf("existing directory with both files missing must fail closed as loss, got %+v", result)
 		}
-		if result.Epoch != 8 || result.LastSeq != 0 {
-			t.Fatalf("double loss must open configured+1=8, got epoch=%d last=%d", result.Epoch, result.LastSeq)
+		if result.Epoch != 8 {
+			t.Fatalf("double loss candidate epoch=%d want 8", result.Epoch)
 		}
-		mustEventsContain(t, restarted.Events(), "checkpoint_loss", "prior_tail_unknown", "epoch_opened")
+		mustEventsContain(t, restarted.Events(), "checkpoint_loss", "prior_tail_unknown", "local_state_loss_alarm")
+		if _, err := restarted.ResetScope(key, 7, now); err != nil {
+			t.Fatalf("manual reset: %v", err)
+		}
 		if err := restarted.Acquire(key, "conn-2"); err != nil {
 			t.Fatal(err)
 		}
@@ -339,6 +372,7 @@ func TestB1HostRebootFullRootLossPersistentHighWaterPreventsReuse(t *testing.T) 
 		if err != nil {
 			t.Fatal(err)
 		}
+		initializeTestManager(t, manager)
 		key := testKey()
 		if _, err := manager.OpenScope(key, 7, now); err != nil {
 			t.Fatal(err)
@@ -397,17 +431,30 @@ func TestB1HostRebootFullRootLossPersistentHighWaterPreventsReuse(t *testing.T) 
 		if err != nil {
 			t.Fatal(err)
 		}
+		initializeTestManager(t, restarted)
 		result, err := restarted.OpenScope(key, 7, now)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if result.Resumed || !result.OpenedNewEpoch || !result.CheckpointLoss || !result.PriorTailUnknown {
-			t.Fatalf("full root loss must be treated as loss via high-water, got %+v", result)
+		if result.Resumed || result.OpenedNewEpoch || !result.CheckpointLoss || !result.PriorTailUnknown || !result.FailClosed {
+			t.Fatalf("full root loss must fail closed as loss via high-water, got %+v", result)
 		}
-		if result.Epoch != 8 || result.LastSeq != 0 {
-			t.Fatalf("full root loss epoch=%d last_seq=%d want 8/0 (never reuse 7/2)", result.Epoch, result.LastSeq)
+		if result.Epoch != 8 {
+			t.Fatalf("full root loss candidate epoch=%d want 8 (never reuse 7/2)", result.Epoch)
 		}
-		mustEventsContain(t, restarted.Events(), "checkpoint_loss", "prior_tail_unknown", "epoch_opened")
+		mustEventsContain(t, restarted.Events(), "checkpoint_loss", "prior_tail_unknown", "local_state_loss_alarm")
+		if err := restarted.Acquire(key, "conn-2"); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := restarted.NextSeq(key, "conn-2", now); !errors.Is(err, ErrFailClosed) {
+			t.Fatalf("full root loss must refuse sends until reset, got %v", err)
+		}
+		if err := restarted.Release(key, "conn-2"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := restarted.ResetScope(key, 7, now); err != nil {
+			t.Fatalf("manual reset: %v", err)
+		}
 		if err := restarted.Acquire(key, "conn-2"); err != nil {
 			t.Fatal(err)
 		}
@@ -428,6 +475,7 @@ func TestB1HostRebootFullRootLossPersistentHighWaterPreventsReuse(t *testing.T) 
 		if err != nil {
 			t.Fatal(err)
 		}
+		initializeTestManager(t, manager)
 		key := testKey()
 		result, err := manager.OpenScope(key, 7, now)
 		if err != nil {
@@ -459,6 +507,7 @@ func TestB1HostRebootFullRootLossPersistentHighWaterPreventsReuse(t *testing.T) 
 		if err != nil {
 			t.Fatal(err)
 		}
+		initializeTestManager(t, manager)
 		key := testKey()
 		if _, err := manager.OpenScope(key, 7, now); err != nil {
 			t.Fatal(err)
@@ -486,14 +535,24 @@ func TestB1HostRebootFullRootLossPersistentHighWaterPreventsReuse(t *testing.T) 
 		if err != nil {
 			t.Fatal(err)
 		}
+		initializeTestManager(t, restarted)
 		result, err := restarted.OpenScope(key, 7, now)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if result.Resumed || !result.OpenedNewEpoch || !result.CheckpointLoss || result.Epoch != 8 {
-			t.Fatalf("rollback below high-water must open new epoch 8, got %+v", result)
+		if result.Resumed || result.OpenedNewEpoch || !result.CheckpointLoss || !result.FailClosed || result.Epoch != 8 {
+			t.Fatalf("rollback below high-water must fail closed with candidate epoch 8, got %+v", result)
 		}
-		mustEventsContain(t, restarted.Events(), "checkpoint_loss", "prior_tail_unknown", "epoch_opened")
+		mustEventsContain(t, restarted.Events(), "checkpoint_loss", "prior_tail_unknown", "local_state_loss_alarm")
+		if _, err := restarted.ResetScope(key, 7, now); err != nil {
+			t.Fatalf("manual reset: %v", err)
+		}
+		if err := restarted.Acquire(key, "conn-2"); err != nil {
+			t.Fatal(err)
+		}
+		if epoch, seq, err := restarted.NextSeq(key, "conn-2", now); err != nil || epoch != 8 || seq != 1 {
+			t.Fatalf("after rollback reset next seq epoch=%d seq=%d err=%v", epoch, seq, err)
+		}
 	})
 }
 
@@ -507,6 +566,7 @@ func TestB1HighWaterCorruptPermissionsSymlinkAndRollbackFailClosed(t *testing.T)
 		if err != nil {
 			t.Fatal(err)
 		}
+		initializeTestManager(t, manager)
 		key = testKey()
 		if _, err := manager.OpenScope(key, 7, now); err != nil {
 			t.Fatal(err)
@@ -567,17 +627,31 @@ func TestB1HighWaterCorruptPermissionsSymlinkAndRollbackFailClosed(t *testing.T)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, err := restarted.OpenScope(key, 7, now); !errors.Is(err, ErrHighWaterUnavailable) {
-				t.Fatalf("corrupt high-water must fail closed with ErrHighWaterUnavailable, got %v", err)
+			initializeTestManager(t, restarted)
+			result, err := restarted.OpenScope(key, 7, now)
+			if err != nil {
+				t.Fatalf("corrupt high-water must fail closed without panicking, got err=%v", err)
+			}
+			if !result.FailClosed || !result.CheckpointLoss || !result.PriorTailUnknown {
+				t.Fatalf("corrupt high-water must fail closed with loss events, got %+v", result)
 			}
 			counters := restarted.Counters()
 			if counters.HighWaterFailedTotal == 0 {
 				t.Fatalf("high-water failure not counted: %+v", counters)
 			}
-			if _, ok := restarted.Status(key); ok {
-				t.Fatal("fail-closed high-water must not register scope")
+			if status, ok := restarted.Status(key); !ok || !status.FailClosed {
+				t.Fatalf("fail-closed high-water scope must be registered fail-closed: ok=%v status=%+v", ok, status)
 			}
-			mustEventsContain(t, restarted.Events(), "high_water_unavailable")
+			mustEventsContain(t, restarted.Events(), "high_water_unavailable", "checkpoint_loss", "prior_tail_unknown", "local_state_loss_alarm")
+			if err := restarted.Acquire(key, "conn-2"); err != nil {
+				t.Fatal(err)
+			}
+			if _, _, err := restarted.NextSeq(key, "conn-2", now); !errors.Is(err, ErrFailClosed) {
+				t.Fatalf("corrupt high-water must refuse sends until reset, got %v", err)
+			}
+			if err := restarted.Release(key, "conn-2"); err != nil {
+				t.Fatal(err)
+			}
 		})
 	}
 
@@ -606,6 +680,7 @@ func TestB1NextSeqMarkerAndHighWaterWriteFailureFailClosedObservable(t *testing.
 		if err != nil {
 			t.Fatal(err)
 		}
+		initializeTestManager(t, manager)
 		key := testKey()
 		if _, err := manager.OpenScope(key, 7, now); err != nil {
 			t.Fatal(err)
@@ -645,9 +720,15 @@ func TestB1NextSeqMarkerAndHighWaterWriteFailureFailClosedObservable(t *testing.
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := restarted.OpenScope(key, 7, now); !errors.Is(err, ErrMarkerWriteFail) {
-			t.Fatalf("restart with marker failure err=%v want ErrMarkerWriteFail", err)
+		initializeTestManager(t, restarted)
+		result, err := restarted.OpenScope(key, 7, now)
+		if err != nil {
+			t.Fatalf("restart with missing/corrupt marker: %v", err)
 		}
+		if !result.FailClosed || !result.CheckpointLoss || !result.PriorTailUnknown {
+			t.Fatalf("restart with missing/corrupt marker must fail closed as loss, got %+v", result)
+		}
+		mustEventsContain(t, restarted.Events(), "checkpoint_loss", "prior_tail_unknown", "local_state_loss_alarm")
 	})
 
 	t.Run("high_water_write_failure", func(t *testing.T) {
@@ -657,6 +738,7 @@ func TestB1NextSeqMarkerAndHighWaterWriteFailureFailClosedObservable(t *testing.
 		if err != nil {
 			t.Fatal(err)
 		}
+		initializeTestManager(t, manager)
 		key := testKey()
 		if _, err := manager.OpenScope(key, 7, now); err != nil {
 			t.Fatal(err)
@@ -694,8 +776,14 @@ func TestB1NextSeqMarkerAndHighWaterWriteFailureFailClosedObservable(t *testing.
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := restarted.OpenScope(key, 7, now); !errors.Is(err, ErrHighWaterUnavailable) {
-			t.Fatalf("restart with corrupt high-water path err=%v want ErrHighWaterUnavailable", err)
+		initializeTestManager(t, restarted)
+		result, err := restarted.OpenScope(key, 7, now)
+		if err != nil {
+			t.Fatalf("restart with corrupt high-water path: %v", err)
 		}
+		if !result.FailClosed || !result.CheckpointLoss || !result.PriorTailUnknown {
+			t.Fatalf("restart with corrupt high-water path must fail closed, got %+v", result)
+		}
+		mustEventsContain(t, restarted.Events(), "high_water_unavailable", "checkpoint_loss", "local_state_loss_alarm")
 	})
 }

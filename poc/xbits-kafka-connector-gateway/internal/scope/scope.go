@@ -15,17 +15,22 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/Cxiyuan/xbits-NTM/poc/xbits-kafka-connector-gateway/internal/state"
 )
 
 const CheckpointSchemaV1 = "xbits.seq-checkpoint.v1"
 
 var (
-	ErrScopeNotFound       = errors.New("scope not registered")
-	ErrBusy                = errors.New("scope already has an active source connection")
-	ErrNotActive           = errors.New("scope has no matching active source connection")
-	ErrFailClosed          = errors.New("scope is fail-closed after checkpoint write failure")
-	ErrCheckpointWriteFail = errors.New("checkpoint_write_failed")
-	ErrInvalidCheckpoint   = errors.New("invalid checkpoint")
+	ErrScopeNotFound               = errors.New("scope not registered")
+	ErrBusy                        = errors.New("scope already has an active source connection")
+	ErrNotActive                   = errors.New("scope has no matching active source connection")
+	ErrFailClosed                  = errors.New("scope is fail-closed after checkpoint write failure")
+	ErrCheckpointWriteFail         = errors.New("checkpoint_write_failed")
+	ErrInvalidCheckpoint           = errors.New("invalid checkpoint")
+	ErrNotInitialized              = errors.New("persistent local state not initialized; manual initialization/platform registration required")
+	ErrStateLoss                   = errors.New("persistent local state loss/corruption; fail-closed until manual reset")
+	ErrResetRequiresConfirmedEpoch = errors.New("local history lost: manual reset requires an operator/platform confirmed epoch strictly greater than prior/configured epoch")
 )
 
 var componentPattern = regexp.MustCompile(`^[A-Za-z0-9._:@+-]+$`)
@@ -291,11 +296,15 @@ type scopeState struct {
 
 // Manager owns all scopes, their active connections and checkpoint state.
 type Manager struct {
-	mu            sync.Mutex
-	root          string
-	highWaterRoot string
-	scopes        map[ScopeKey]*scopeState
-	createdDirs   map[string]bool
+	mu              sync.Mutex
+	root            string
+	highWaterRoot   string
+	anchorRoot      string
+	initializedHint bool
+	priorEpochFloor int64
+	resetFloors     map[ScopeKey]int64
+	scopes          map[ScopeKey]*scopeState
+	createdDirs     map[string]bool
 
 	busyRejectTotal       int64
 	checkpointFailTotal   int64
@@ -388,10 +397,28 @@ func NewManagerWithHighWater(root string, requireTmpfs bool, highWaterRoot strin
 	if highWaterRoot == "" {
 		return nil, errors.New("high-water root is required")
 	}
-	return newManager(root, requireTmpfs, highWaterRoot)
+	return newManagerWithRoots(root, requireTmpfs, highWaterRoot, highWaterRoot)
+}
+
+// NewManagerWithState creates a scope manager whose persistent high-water,
+// initialization anchor and local state root are explicit. stateRoot defaults
+// to highWaterRoot when empty.
+func NewManagerWithState(root string, requireTmpfs bool, highWaterRoot, stateRoot string) (*Manager, error) {
+	if highWaterRoot == "" {
+		return nil, errors.New("high-water root is required")
+	}
+	if stateRoot == "" {
+		stateRoot = highWaterRoot
+	}
+	return newManagerWithRoots(root, requireTmpfs, highWaterRoot, stateRoot)
 }
 
 func newManager(root string, requireTmpfs bool, highWaterRoot string) (*Manager, error) {
+	anchorRoot := filepath.Join(root, ".scope-anchor")
+	return newManagerWithRoots(root, requireTmpfs, highWaterRoot, anchorRoot)
+}
+
+func newManagerWithRoots(root string, requireTmpfs bool, highWaterRoot, stateRoot string) (*Manager, error) {
 	if root == "" {
 		return nil, errors.New("checkpoint root is required")
 	}
@@ -416,7 +443,7 @@ func newManager(root string, requireTmpfs bool, highWaterRoot string) (*Manager,
 	if err := os.MkdirAll(root, 0o755); err != nil {
 		return nil, err
 	}
-	return &Manager{root: root, highWaterRoot: highWaterRoot, scopes: make(map[ScopeKey]*scopeState), createdDirs: make(map[string]bool)}, nil
+	return &Manager{root: root, highWaterRoot: highWaterRoot, anchorRoot: stateRoot, scopes: make(map[ScopeKey]*scopeState), createdDirs: make(map[string]bool), resetFloors: make(map[ScopeKey]int64)}, nil
 }
 
 // ScopeOpenResult reports whether a valid checkpoint was resumed or a new
@@ -442,13 +469,6 @@ func pairGreater(epochA, seqA, epochB, seqB int64) bool {
 	return seqA > seqB
 }
 
-func maxInt64(a, b int64) int64 {
-	if a > b {
-		return a
-	}
-	return b
-}
-
 func (m *Manager) readHighWaterLocked(key ScopeKey) (HighWater, bool, error) {
 	if m.highWaterRoot == "" {
 		return HighWater{}, false, nil
@@ -468,6 +488,115 @@ func (m *Manager) writeHighWaterLocked(key ScopeKey, epoch, lastSeq int64, now t
 	})
 }
 
+// Initialize performs the explicit fresh-install manual initialization /
+// platform registration step. Without it OpenScope returns ErrNotInitialized.
+func (m *Manager) Initialize(now time.Time) error {
+	if m.anchorRoot == "" {
+		return errors.New("persistent state anchor root is required")
+	}
+	anchor := state.InitAnchor{
+		Schema:        state.InitAnchorSchema,
+		InitializedAt: formatUpdatedAt(now),
+	}
+	return state.InitializeLocalState(m.anchorRoot, anchor, now)
+}
+
+// SetInitializedHint records that the installation was already registered by
+// the platform (external proof). A missing local anchor after registration is
+// then treated as local state loss fail-closed instead of a fresh install.
+func (m *Manager) SetInitializedHint(initialized bool) {
+	m.mu.Lock()
+	m.initializedHint = initialized
+	m.mu.Unlock()
+}
+
+// SetPriorEpochFloor records an external prior/actual epoch floor (for
+// example the registration sidecar's last confirmed epoch across a full local
+// state/high-water loss). Confirmed reset must be strictly greater than this
+// floor and than any locally observed epoch.
+func (m *Manager) SetPriorEpochFloor(floor int64) {
+	m.mu.Lock()
+	if floor > m.priorEpochFloor {
+		m.priorEpochFloor = floor
+	}
+	m.mu.Unlock()
+}
+
+func (m *Manager) IsInitialized() bool {
+	if m.anchorRoot == "" {
+		return false
+	}
+	_, found, err := state.ReadInitAnchor(m.anchorRoot)
+	return err == nil && found
+}
+
+func (m *Manager) AnchorRoot() string { return m.anchorRoot }
+
+func (m *Manager) lossLocked(state *scopeState, key ScopeKey, configured, observed, priorSeq int64, detail string, now time.Time) (ScopeOpenResult, error) {
+	candidate := nextOpenEpoch(configured, observed, true)
+	m.checkpointLossTotal++
+	m.recordEventLocked(CheckpointEvent{
+		Event: "checkpoint_loss", Engine: key.Engine, InstanceID: key.InstanceID, Stream: key.Stream,
+		Epoch: candidate, PriorEpoch: observed, PriorSeq: priorSeq,
+		Detail: detail, At: formatUpdatedAt(now),
+	})
+	m.recordEventLocked(CheckpointEvent{
+		Event: "prior_tail_unknown", Engine: key.Engine, InstanceID: key.InstanceID, Stream: key.Stream,
+		Epoch: candidate, PriorEpoch: observed, PriorSeq: priorSeq,
+		Detail: "prior epoch tail is unknown; never backfill zeros", At: formatUpdatedAt(now),
+	})
+	m.recordEventLocked(CheckpointEvent{
+		Event: "local_state_loss_alarm", Engine: key.Engine, InstanceID: key.InstanceID, Stream: key.Stream,
+		Epoch: candidate, PriorEpoch: observed, PriorSeq: priorSeq,
+		Detail: "fail-closed: refuse sending until manual reset (" + detail + ")", At: formatUpdatedAt(now),
+	})
+	state.epoch = candidate
+	state.lastSeq = priorSeq
+	state.failClosed = true
+	m.scopes[key] = state
+	return ScopeOpenResult{
+		Epoch: candidate, LastSeq: priorSeq, Resumed: false,
+		OpenedNewEpoch: false, CheckpointLoss: true, FailClosed: true, PriorTailUnknown: true,
+	}, nil
+}
+
+func derefCheckpoint(cp *Checkpoint) Checkpoint {
+	if cp == nil {
+		return Checkpoint{}
+	}
+	return *cp
+}
+
+func observedFromState(cpValid bool, cp Checkpoint, marker scopeMarker, markerFound bool, hw HighWater, hwFound bool, anchorFound bool, anchor state.ScopeAnchor, corruptEpoch int64) (int64, int64) {
+	observedEpoch := int64(0)
+	priorSeq := int64(0)
+	update := func(epoch, lastSeq int64) {
+		if epoch < 1 {
+			return
+		}
+		if observedEpoch == 0 || pairGreater(epoch, lastSeq, observedEpoch, priorSeq) {
+			observedEpoch = epoch
+			priorSeq = lastSeq
+		}
+	}
+	if markerFound {
+		update(marker.Epoch, marker.LastSeq)
+	}
+	if hwFound {
+		update(hw.Epoch, hw.LastSeq)
+	}
+	if cpValid {
+		update(cp.Epoch, cp.LastSeq)
+	}
+	if anchorFound {
+		update(anchor.LastEpoch, 0)
+	}
+	if corruptEpoch > 0 {
+		update(corruptEpoch, 0)
+	}
+	return observedEpoch, priorSeq
+}
+
 func (m *Manager) OpenScope(key ScopeKey, newEpoch int64, now time.Time) (ScopeOpenResult, error) {
 	if err := key.validate(); err != nil {
 		return ScopeOpenResult{}, err
@@ -483,11 +612,30 @@ func (m *Manager) OpenScope(key ScopeKey, newEpoch int64, now time.Time) (ScopeO
 	defer m.mu.Unlock()
 	if existing, exists := m.scopes[key]; exists {
 		return ScopeOpenResult{
-			Epoch: existing.epoch, LastSeq: existing.lastSeq, Resumed: true,
-			FailClosed: existing.failClosed,
+			Epoch: existing.epoch, LastSeq: existing.lastSeq, Resumed: !existing.failClosed,
+			FailClosed: existing.failClosed, CheckpointLoss: existing.failClosed,
 		}, nil
 	}
-	state := &scopeState{key: key, checkpointPath: path}
+	scopeSt := &scopeState{key: key, checkpointPath: path}
+
+	// Initialization anchor: fresh install must be explicitly initialized or
+	// platform-registered. After initialization a missing/corrupt anchor is
+	// local state loss and fails closed. A missing anchor with leftover local
+	// state (checkpoint/marker/high-water) is also loss, never a fresh install.
+	initMissing := false
+	initDetail := ""
+	if _, initFound, initErr := state.ReadInitAnchor(m.anchorRoot); initErr != nil {
+		initMissing = true
+		initDetail = "init_anchor_corrupt: " + initErr.Error()
+	} else if !initFound {
+		initMissing = true
+		if m.initializedHint {
+			initDetail = "init_anchor_missing_after_platform_registration"
+		} else {
+			initDetail = "init_anchor_missing"
+		}
+	}
+
 	markerPresent := m.failClosedMarkerPresentLocked(key)
 	priorMarker, markerFound, markerCorrupt := m.readScopeMarkerLocked(key)
 	cp, loadErr := LoadCheckpoint(path)
@@ -499,157 +647,357 @@ func (m *Manager) OpenScope(key ScopeKey, newEpoch int64, now time.Time) (ScopeO
 			Event: "high_water_unavailable", Engine: key.Engine, InstanceID: key.InstanceID,
 			Stream: key.Stream, Detail: hwErr.Error(), At: formatUpdatedAt(now),
 		})
-		return ScopeOpenResult{}, fmt.Errorf("%w: %v", ErrHighWaterUnavailable, hwErr)
-	}
-	markerAhead := false
-	hwAhead := false
-	if cpValid {
-		markerAhead = markerFound && !markerCorrupt && pairGreater(priorMarker.Epoch, priorMarker.LastSeq, cp.Epoch, cp.LastSeq)
-		hwAhead = hwFound && pairGreater(hw.Epoch, hw.LastSeq, cp.Epoch, cp.LastSeq)
-		if !markerAhead && !hwAhead {
-			state.epoch = cp.Epoch
-			state.lastSeq = cp.LastSeq
-			state.failClosed = markerPresent
-			// Marker is monotonic non-decreasing: only write upward (or repair a
-			// missing/corrupt marker), never overwrite a higher marker with a lower
-			// checkpoint.
-			if !markerFound || markerCorrupt || pairGreater(cp.Epoch, cp.LastSeq, priorMarker.Epoch, priorMarker.LastSeq) {
-				if err := m.writeScopeMarkerLocked(key, cp.Epoch, cp.LastSeq); err != nil {
-					state.failClosed = true
-					m.markerFailTotal++
-					m.recordEventLocked(CheckpointEvent{
-						Event: "marker_write_failed", Engine: key.Engine, InstanceID: key.InstanceID,
-						Stream: key.Stream, Epoch: cp.Epoch, LastSeq: cp.LastSeq,
-						Detail: err.Error(), At: formatUpdatedAt(now),
-					})
-					return ScopeOpenResult{}, fmt.Errorf("%w: %v", ErrMarkerWriteFail, err)
-				}
-			}
-			if m.highWaterRoot != "" && (!hwFound || pairGreater(cp.Epoch, cp.LastSeq, hw.Epoch, hw.LastSeq)) {
-				if err := m.writeHighWaterLocked(key, cp.Epoch, cp.LastSeq, now); err != nil {
-					state.failClosed = true
-					m.highWaterFailTotal++
-					m.recordEventLocked(CheckpointEvent{
-						Event: "high_water_write_failed", Engine: key.Engine, InstanceID: key.InstanceID,
-						Stream: key.Stream, Epoch: cp.Epoch, LastSeq: cp.LastSeq,
-						Detail: err.Error(), At: formatUpdatedAt(now),
-					})
-					return ScopeOpenResult{}, fmt.Errorf("%w: %v", ErrHighWaterWriteFail, err)
-				}
-			}
-			m.scopes[key] = state
-			if markerPresent {
-				m.recordEventLocked(CheckpointEvent{
-					Event: "checkpoint_failclosed_resumed", Engine: key.Engine, InstanceID: key.InstanceID,
-					Stream: key.Stream, Epoch: cp.Epoch, LastSeq: cp.LastSeq,
-					Detail: "persisted checkpoint write failure marker keeps scope fail-closed until new epoch",
-					At:     formatUpdatedAt(now),
-				})
-			}
-			return ScopeOpenResult{
-				Epoch: state.epoch, LastSeq: state.lastSeq, Resumed: true,
-				FailClosed: markerPresent,
-			}, nil
-		}
-	}
-
-	// Loss/corruption/rollback path. A valid checkpoint that is below the
-	// persisted marker/high-water is a rollback and must never be resumed.
-	rollback := cpValid && (markerAhead || hwAhead)
-	observedEpoch := int64(0)
-	priorSeq := int64(0)
-	updateObserved := func(epoch, lastSeq int64) {
-		if epoch < 1 {
-			return
-		}
-		if observedEpoch == 0 || pairGreater(epoch, lastSeq, observedEpoch, priorSeq) {
-			observedEpoch = epoch
-			priorSeq = lastSeq
-		}
-	}
-	priorState := "missing"
-	if markerFound && !markerCorrupt {
-		updateObserved(priorMarker.Epoch, priorMarker.LastSeq)
-	}
-	if markerCorrupt {
-		priorState = "marker_corrupt"
-	}
-	if hwFound {
-		updateObserved(hw.Epoch, hw.LastSeq)
-	}
-	if loadErr == nil {
-		updateObserved(cp.Epoch, cp.LastSeq)
-		if !cpValid {
-			priorState = "scope_mismatch"
-		} else if markerAhead {
-			priorState = "checkpoint_rollback_marker_ahead"
-		} else if hwAhead {
-			priorState = "checkpoint_rollback_high_water_ahead"
-		}
-	} else if !errors.Is(loadErr, os.ErrNotExist) {
-		if corruptEpoch := observedCorruptEpoch(path); corruptEpoch > 0 {
-			if corruptEpoch > observedEpoch {
-				observedEpoch = corruptEpoch
-				priorSeq = 0
-			}
-		}
-		priorState = "corrupt_or_truncated"
+		observed, priorSeq := observedFromState(cpValid, derefCheckpoint(cp), priorMarker, markerFound && !markerCorrupt, HighWater{}, false, false, state.ScopeAnchor{}, observedCorruptEpoch(path))
+		return m.lossLocked(scopeSt, key, newEpoch, observed, priorSeq, "high_water_unavailable: "+hwErr.Error(), now)
 	}
 	instanceDirExists := false
 	if info, statErr := os.Stat(filepath.Dir(path)); statErr == nil && info.IsDir() {
 		instanceDirExists = true
 	}
-	// Evidence that prior state may have been consumed: a persisted marker,
-	// fail-closed marker, high-water record, corrupt file, or an already
-	// existing checkpoint directory whose files are both gone. A missing file
-	// under an existing checkpoint directory proves this epoch may have been
-	// used and must never be reused.
-	// A checkpoint directory created by this Manager for another stream is not
-	// evidence that this scope existed before; a pre-existing directory is.
 	priorDirExisted := instanceDirExists && !m.createdDirs[filepath.Dir(path)]
 	priorExisted := markerPresent || markerFound || markerCorrupt || hwFound || priorDirExisted ||
-		(loadErr != nil && !errors.Is(loadErr, os.ErrNotExist))
-	checkpointLoss := priorExisted || rollback
-	if priorState == "missing" {
-		switch {
-		case hwFound:
-			priorState = "checkpoint_and_marker_missing_high_water_present"
-		case instanceDirExists:
-			priorState = "directory_exists_without_checkpoint_or_marker"
+		(loadErr != nil && !errors.Is(loadErr, os.ErrNotExist)) || cpValid
+	if initMissing {
+		observed, priorSeq := observedFromState(cpValid, derefCheckpoint(cp), priorMarker, markerFound && !markerCorrupt, hw, hwFound, false, state.ScopeAnchor{}, observedCorruptEpoch(path))
+		if priorExisted || m.initializedHint {
+			return m.lossLocked(scopeSt, key, newEpoch, observed, priorSeq, initDetail+"_with_local_state_evidence", now)
+		}
+		m.recordEventLocked(CheckpointEvent{
+			Event: "state_not_initialized", Engine: key.Engine, InstanceID: key.InstanceID,
+			Stream: key.Stream, Detail: "manual initialization/platform registration required before first start",
+			At: formatUpdatedAt(now),
+		})
+		return ScopeOpenResult{}, ErrNotInitialized
+	}
+	scopeAnchor, scopeAnchorFound, scopeAnchorErr := state.ReadScopeAnchor(m.anchorRoot, key.Engine, key.InstanceID, key.Stream)
+	if scopeAnchorErr != nil {
+		observed, priorSeq := observedFromState(cpValid, derefCheckpoint(cp), priorMarker, markerFound && !markerCorrupt, hw, hwFound, false, state.ScopeAnchor{}, observedCorruptEpoch(path))
+		return m.lossLocked(scopeSt, key, newEpoch, observed, priorSeq, "scope_anchor_corrupt: "+scopeAnchorErr.Error(), now)
+	}
+
+	if !scopeAnchorFound {
+		if priorExisted {
+			observed, priorSeq := observedFromState(cpValid, derefCheckpoint(cp), priorMarker, markerFound && !markerCorrupt, hw, hwFound, false, state.ScopeAnchor{}, observedCorruptEpoch(path))
+			return m.lossLocked(scopeSt, key, newEpoch, observed, priorSeq, "scope_anchor_missing_with_local_state", now)
+		}
+		// Fresh scope registered after manual initialization.
+		anchor := state.ScopeAnchor{
+			Schema: state.ScopeAnchorSchema, ProbeID: key.ProbeID, Iface: key.Iface,
+			Engine: key.Engine, InstanceID: key.InstanceID, Stream: key.Stream,
+			InitialEpoch: newEpoch, LastEpoch: newEpoch,
+			RegisteredAt: formatUpdatedAt(now), UpdatedAt: formatUpdatedAt(now),
+		}
+		if err := state.WriteScopeAnchor(m.anchorRoot, anchor); err != nil {
+			return ScopeOpenResult{}, fmt.Errorf("write scope anchor: %w", err)
+		}
+		dirExistedBefore := filepathExistsDir(filepath.Dir(path))
+		if err := m.openNewEpochLocked(scopeSt, newEpoch, now); err != nil {
+			delete(m.scopes, key)
+			return ScopeOpenResult{}, err
+		}
+		if !dirExistedBefore {
+			m.createdDirs[filepath.Dir(path)] = true
+		}
+		m.scopes[key] = scopeSt
+		return ScopeOpenResult{Epoch: scopeSt.epoch, LastSeq: scopeSt.lastSeq, OpenedNewEpoch: true}, nil
+	}
+
+	// Registered scope: every piece of local state must be present and
+	// consistent. Corruption/missing/rollback is loss -> fail-closed.
+	if markerCorrupt {
+		observed, priorSeq := observedFromState(cpValid, derefCheckpoint(cp), priorMarker, false, hw, hwFound, true, scopeAnchor, observedCorruptEpoch(path))
+		return m.lossLocked(scopeSt, key, newEpoch, observed, priorSeq, "marker_corrupt", now)
+	}
+	markerAhead := cpValid && markerFound && pairGreater(priorMarker.Epoch, priorMarker.LastSeq, cp.Epoch, cp.LastSeq)
+	hwAhead := cpValid && hwFound && pairGreater(hw.Epoch, hw.LastSeq, cp.Epoch, cp.LastSeq)
+	anchorAhead := cpValid && scopeAnchorFound && scopeAnchor.LastEpoch > cp.Epoch
+	if cpValid && !markerAhead && !hwAhead && !anchorAhead {
+		if !markerFound {
+			observed, priorSeq := observedFromState(cpValid, derefCheckpoint(cp), priorMarker, false, hw, hwFound, true, scopeAnchor, 0)
+			return m.lossLocked(scopeSt, key, newEpoch, observed, priorSeq, "scope_marker_missing", now)
+		}
+		if m.highWaterRoot != "" && !hwFound {
+			observed, priorSeq := observedFromState(cpValid, derefCheckpoint(cp), priorMarker, true, hw, false, true, scopeAnchor, 0)
+			return m.lossLocked(scopeSt, key, newEpoch, observed, priorSeq, "high_water_missing", now)
+		}
+		scopeSt.epoch = cp.Epoch
+		scopeSt.lastSeq = cp.LastSeq
+		scopeSt.failClosed = markerPresent
+		if pairGreater(cp.Epoch, cp.LastSeq, priorMarker.Epoch, priorMarker.LastSeq) {
+			if err := m.writeScopeMarkerLocked(key, cp.Epoch, cp.LastSeq); err != nil {
+				scopeSt.failClosed = true
+				m.markerFailTotal++
+				m.recordEventLocked(CheckpointEvent{Event: "marker_write_failed", Engine: key.Engine, InstanceID: key.InstanceID, Stream: key.Stream, Epoch: cp.Epoch, LastSeq: cp.LastSeq, Detail: err.Error(), At: formatUpdatedAt(now)})
+				return ScopeOpenResult{}, fmt.Errorf("%w: %v", ErrMarkerWriteFail, err)
+			}
+		}
+		if m.highWaterRoot != "" && hwFound && pairGreater(cp.Epoch, cp.LastSeq, hw.Epoch, hw.LastSeq) {
+			if err := m.writeHighWaterLocked(key, cp.Epoch, cp.LastSeq, now); err != nil {
+				scopeSt.failClosed = true
+				m.highWaterFailTotal++
+				m.recordEventLocked(CheckpointEvent{Event: "high_water_write_failed", Engine: key.Engine, InstanceID: key.InstanceID, Stream: key.Stream, Epoch: cp.Epoch, LastSeq: cp.LastSeq, Detail: err.Error(), At: formatUpdatedAt(now)})
+				return ScopeOpenResult{}, fmt.Errorf("%w: %v", ErrHighWaterWriteFail, err)
+			}
+		}
+		m.scopes[key] = scopeSt
+		if markerPresent {
+			m.recordEventLocked(CheckpointEvent{Event: "checkpoint_failclosed_resumed", Engine: key.Engine, InstanceID: key.InstanceID, Stream: key.Stream, Epoch: cp.Epoch, LastSeq: cp.LastSeq, Detail: "persisted checkpoint write failure marker keeps scope fail-closed until manual new epoch", At: formatUpdatedAt(now)})
+			m.recordEventLocked(CheckpointEvent{Event: "local_state_loss_alarm", Engine: key.Engine, InstanceID: key.InstanceID, Stream: key.Stream, Epoch: cp.Epoch, LastSeq: cp.LastSeq, Detail: "scope fail-closed until manual reset", At: formatUpdatedAt(now)})
+		}
+		if scopeAnchor.LostHighWater {
+			m.recordEventLocked(CheckpointEvent{Event: "lost_high_water_history", Engine: key.Engine, InstanceID: key.InstanceID, Stream: key.Stream, Epoch: cp.Epoch, LastSeq: cp.LastSeq, Detail: "previous confirmed manual reset recorded lost high-water history", At: formatUpdatedAt(now)})
+		}
+		return ScopeOpenResult{Epoch: scopeSt.epoch, LastSeq: scopeSt.lastSeq, Resumed: true, FailClosed: markerPresent, CheckpointLoss: markerPresent || scopeAnchor.LostHighWater, PriorTailUnknown: markerPresent || scopeAnchor.LostHighWater}, nil
+	}
+
+	observed, priorSeq := observedFromState(cpValid, derefCheckpoint(cp), priorMarker, markerFound, hw, hwFound, true, scopeAnchor, observedCorruptEpoch(path))
+	detail := "local_state_missing_or_corrupt"
+	switch {
+	case markerAhead:
+		detail = "checkpoint_rollback_marker_ahead"
+	case hwAhead:
+		detail = "checkpoint_rollback_high_water_ahead"
+	case anchorAhead:
+		detail = "scope_anchor_ahead_of_checkpoint"
+	case loadErr == nil && !cpValid:
+		detail = "scope_mismatch"
+	case loadErr != nil && !errors.Is(loadErr, os.ErrNotExist):
+		detail = "corrupt_or_truncated_checkpoint"
+	case !markerFound && !hwFound && !markerPresent:
+		detail = "checkpoint_marker_and_high_water_missing"
+	case !markerFound:
+		detail = "scope_marker_missing"
+	case m.highWaterRoot != "" && !hwFound:
+		detail = "high_water_missing"
+	}
+	return m.lossLocked(scopeSt, key, newEpoch, observed, priorSeq, detail, now)
+}
+
+// ResetScope is the explicit manual confirmed reset after local state loss.
+// When persistent history is available it never reuses an observed epoch:
+// the next epoch is max(observed)+1 (configured epoch is only used for a true
+// fresh scope). When all local history/high-water was lost (observed==0), it
+// refuses reset unless the operator/platform supplies a confirmed epoch
+// strictly greater than the prior configured epoch via ResetScopeConfirmed.
+func (m *Manager) ResetScope(key ScopeKey, configuredEpoch int64, now time.Time) (ScopeOpenResult, error) {
+	return m.resetScope(key, configuredEpoch, 0, false, now)
+}
+
+// ResetScopeConfirmed performs the explicit manual/platform-confirmed reset
+// with a new epoch chosen by the operator/platform. After a full local-state
+// loss it must be strictly greater than the prior/configured epoch; the lost
+// high-water fact is recorded in events and persisted in the scope anchor.
+func (m *Manager) ResetScopeConfirmed(key ScopeKey, configuredEpoch, confirmedEpoch int64, now time.Time) (ScopeOpenResult, error) {
+	return m.resetScope(key, configuredEpoch, confirmedEpoch, true, now)
+}
+
+func (m *Manager) resetScope(key ScopeKey, configuredEpoch, confirmedEpoch int64, confirmed bool, now time.Time) (ScopeOpenResult, error) {
+	if err := key.validate(); err != nil {
+		return ScopeOpenResult{}, err
+	}
+	if configuredEpoch < 1 {
+		return ScopeOpenResult{}, errors.New("configured epoch must be >= 1")
+	}
+	path, err := CheckpointPath(m.root, key.Engine, key.InstanceID, key.Stream)
+	if err != nil {
+		return ScopeOpenResult{}, err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if existing, ok := m.scopes[key]; ok && existing.active {
+		return ScopeOpenResult{}, ErrBusy
+	}
+	observed, priorSeq := int64(0), int64(0)
+	update := func(epoch, lastSeq int64) {
+		if epoch < 1 {
+			return
+		}
+		if observed == 0 || pairGreater(epoch, lastSeq, observed, priorSeq) {
+			observed, priorSeq = epoch, lastSeq
 		}
 	}
-	replacementEpoch := nextOpenEpoch(newEpoch, observedEpoch, checkpointLoss)
-	if rollback {
-		// Rollback must always advance beyond both the configured epoch and the
-		// observed marker/high-water epoch.
-		replacementEpoch = maxInt64(newEpoch, observedEpoch) + 1
+	if cp, loadErr := LoadCheckpoint(path); loadErr == nil {
+		update(cp.Epoch, cp.LastSeq)
+	} else if corrupt := observedCorruptEpoch(path); corrupt > 0 {
+		update(corrupt, 0)
 	}
-	if checkpointLoss {
-		m.checkpointLossTotal++
+	if marker, found, corrupt := m.readScopeMarkerLocked(key); found && !corrupt {
+		update(marker.Epoch, marker.LastSeq)
+	}
+	if hw, found, hwErr := m.readHighWaterLocked(key); hwErr == nil && found {
+		update(hw.Epoch, hw.LastSeq)
+	} else if m.highWaterRoot != "" {
+		if hwPath, pathErr := HighWaterPath(m.highWaterRoot, key); pathErr == nil {
+			if corrupt := observedCorruptEpoch(hwPath); corrupt > 0 {
+				update(corrupt, 0)
+			}
+		}
+	}
+	anchor, anchorFound, anchorErr := state.ReadScopeAnchor(m.anchorRoot, key.Engine, key.InstanceID, key.Stream)
+	if anchorErr == nil && anchorFound {
+		update(anchor.LastEpoch, 0)
+	}
+	historyLost := observed == 0
+	floor := configuredEpoch
+	if m.priorEpochFloor > floor {
+		floor = m.priorEpochFloor
+	}
+	if priorReset := m.resetFloors[key]; priorReset > floor {
+		floor = priorReset
+	}
+	if !confirmed && historyLost {
+		m.recordEventLocked(CheckpointEvent{
+			Event: "lost_high_water", Engine: key.Engine, InstanceID: key.InstanceID, Stream: key.Stream,
+			Epoch: 0, Detail: "reset rejected: all local history/high-water lost; operator/platform confirmed epoch required", At: formatUpdatedAt(now),
+		})
+		m.recordEventLocked(CheckpointEvent{
+			Event: "manual_reset_rejected", Engine: key.Engine, InstanceID: key.InstanceID, Stream: key.Stream,
+			Epoch: 0, Detail: fmt.Sprintf("prior floor %d cannot be reused after full local state loss", floor), At: formatUpdatedAt(now),
+		})
+		return ScopeOpenResult{}, fmt.Errorf("%w: configured=%d observed=0 prior_floor=%d; provide --reset-epoch > %d", ErrResetRequiresConfirmedEpoch, configuredEpoch, floor, floor)
+	}
+	candidate := int64(0)
+	lossFact := historyLost
+	if confirmed {
+		if confirmedEpoch < 1 {
+			return ScopeOpenResult{}, errors.New("confirmed reset epoch must be >= 1")
+		}
+		if confirmedEpoch <= floor || (observed > 0 && confirmedEpoch <= observed) {
+			return ScopeOpenResult{}, fmt.Errorf("%w: confirmed epoch %d must be > prior floor %d and observed epoch %d after local state loss/rollback", ErrResetRequiresConfirmedEpoch, confirmedEpoch, floor, observed)
+		}
+		candidate = confirmedEpoch
+		lossFact = true
+	} else {
+		candidate = nextOpenEpoch(configuredEpoch, observed, true)
+		externalFloor := m.priorEpochFloor
+		if priorReset := m.resetFloors[key]; priorReset > externalFloor {
+			externalFloor = priorReset
+		}
+		if externalFloor > 0 && candidate <= externalFloor {
+			candidate = externalFloor + 1
+		}
+	}
+	// Ensure manual reset has a valid installation anchor (full state-root loss
+	// or operator-confirmed recovery), and never removes the lost-high-water fact.
+	if _, found, readErr := state.ReadInitAnchor(m.anchorRoot); readErr != nil || !found {
+		if err := state.WriteInitAnchor(m.anchorRoot, state.InitAnchor{
+			Schema: state.InitAnchorSchema, ProbeID: key.ProbeID, Iface: key.Iface,
+			InitialEpoch: configuredEpoch, InitializedAt: formatUpdatedAt(now),
+		}); err != nil {
+			return ScopeOpenResult{}, fmt.Errorf("write reset init anchor: %w", err)
+		}
+	}
+	// Remove a corrupt high-water file only on explicit manual reset so the
+	// replacement epoch can be persisted monotonically; a valid higher
+	// high-water is never overwritten by a lower epoch.
+	if m.highWaterRoot != "" {
+		if hwPath, pathErr := HighWaterPath(m.highWaterRoot, key); pathErr == nil {
+			if _, _, hwErr := LoadHighWater(m.highWaterRoot, key); hwErr != nil {
+				_ = os.Remove(hwPath)
+			}
+		}
+	}
+	m.removeFailClosedMarkerLocked(key)
+	reason := fmt.Sprintf("manual_reset configured=%d observed=%d next_epoch=%d lost_high_water=%t confirmed=%t", configuredEpoch, observed, candidate, lossFact, confirmed)
+	if confirmed && historyLost {
+		reason = fmt.Sprintf("lost_high_water confirmed reset configured=%d confirmed_epoch=%d", configuredEpoch, candidate)
+	}
+	newAnchor := state.ScopeAnchor{
+		Schema: state.ScopeAnchorSchema, ProbeID: key.ProbeID, Iface: key.Iface,
+		Engine: key.Engine, InstanceID: key.InstanceID, Stream: key.Stream,
+		InitialEpoch: configuredEpoch, LastEpoch: candidate,
+		RegisteredAt: formatUpdatedAt(now), UpdatedAt: formatUpdatedAt(now),
+		LostHighWater: lossFact || (anchorErr == nil && anchorFound && anchor.LostHighWater),
+		LastResetAt:   formatUpdatedAt(now), ResetReason: reason,
+	}
+	if anchorErr == nil && anchorFound {
+		newAnchor.InitialEpoch = anchor.InitialEpoch
+		newAnchor.RegisteredAt = anchor.RegisteredAt
+	}
+	if err := state.WriteScopeAnchor(m.anchorRoot, newAnchor); err != nil {
+		return ScopeOpenResult{}, fmt.Errorf("write reset scope anchor: %w", err)
+	}
+	stateObj, ok := m.scopes[key]
+	if !ok {
+		stateObj = &scopeState{key: key, checkpointPath: path}
+	}
+	stateObj.active = false
+	stateObj.connectionID = ""
+	if lossFact {
+		m.recordEventLocked(CheckpointEvent{
+			Event: "lost_high_water", Engine: key.Engine, InstanceID: key.InstanceID, Stream: key.Stream,
+			Epoch: candidate, PriorEpoch: observed, PriorSeq: priorSeq, Detail: reason, At: formatUpdatedAt(now),
+		})
 		m.recordEventLocked(CheckpointEvent{
 			Event: "checkpoint_loss", Engine: key.Engine, InstanceID: key.InstanceID, Stream: key.Stream,
-			Epoch: replacementEpoch, PriorEpoch: observedEpoch, PriorSeq: priorSeq,
-			Detail: priorState, At: formatUpdatedAt(now),
+			Epoch: candidate, PriorEpoch: observed, PriorSeq: priorSeq, Detail: reason, At: formatUpdatedAt(now),
 		})
 		m.recordEventLocked(CheckpointEvent{
 			Event: "prior_tail_unknown", Engine: key.Engine, InstanceID: key.InstanceID, Stream: key.Stream,
-			Epoch: replacementEpoch, PriorEpoch: observedEpoch, PriorSeq: priorSeq,
-			Detail: "prior epoch tail is unknown; never backfill zeros", At: formatUpdatedAt(now),
+			Epoch: candidate, PriorEpoch: observed, PriorSeq: priorSeq, Detail: "prior epoch tail is unknown; never backfill zeros", At: formatUpdatedAt(now),
 		})
 	}
-	dirExistedBefore := filepathExistsDir(filepath.Dir(path))
-	if err := m.openNewEpochLocked(state, replacementEpoch, now); err != nil {
-		delete(m.scopes, key)
+	if err := m.openNewEpochLocked(stateObj, candidate, now); err != nil {
 		return ScopeOpenResult{}, err
 	}
-	if !dirExistedBefore {
-		m.createdDirs[filepath.Dir(path)] = true
+	m.scopes[key] = stateObj
+	if candidate > m.resetFloors[key] {
+		m.resetFloors[key] = candidate
 	}
-	m.scopes[key] = state
+	m.recordEventLocked(CheckpointEvent{
+		Event: "manual_reset", Engine: key.Engine, InstanceID: key.InstanceID, Stream: key.Stream,
+		Epoch: candidate, PriorEpoch: observed, PriorSeq: priorSeq,
+		Detail: reason, At: formatUpdatedAt(now),
+	})
 	return ScopeOpenResult{
-		Epoch: state.epoch, LastSeq: state.lastSeq,
-		OpenedNewEpoch: true, CheckpointLoss: checkpointLoss, PriorTailUnknown: checkpointLoss,
+		Epoch: candidate, OpenedNewEpoch: true, CheckpointLoss: lossFact,
+		PriorTailUnknown: lossFact, FailClosed: false,
 	}, nil
+}
+
+// PeekObservedEpoch returns the maximum observed epoch/last_seq for key from
+// local checkpoint/marker/high-water/scope-anchor without mutating any state.
+// It is used by CLI pre-validation before a manual reset touches disk.
+func PeekObservedEpoch(checkpointRoot, highWaterRoot, anchorRoot string, key ScopeKey) (int64, int64) {
+	observed, priorSeq := int64(0), int64(0)
+	if err := key.validate(); err != nil {
+		return 0, 0
+	}
+	update := func(epoch, lastSeq int64) {
+		if epoch < 1 {
+			return
+		}
+		if observed == 0 || pairGreater(epoch, lastSeq, observed, priorSeq) {
+			observed, priorSeq = epoch, lastSeq
+		}
+	}
+	if path, err := CheckpointPath(checkpointRoot, key.Engine, key.InstanceID, key.Stream); err == nil {
+		if cp, loadErr := LoadCheckpoint(path); loadErr == nil {
+			update(cp.Epoch, cp.LastSeq)
+		} else if corrupt := observedCorruptEpoch(path); corrupt > 0 {
+			update(corrupt, 0)
+		}
+	}
+	markerPath := filepath.Join(checkpointRoot, ".scope-state", key.Engine, key.InstanceID, key.Stream+".scope")
+	if data, err := os.ReadFile(markerPath); err == nil {
+		var marker scopeMarker
+		if json.Unmarshal(data, &marker) == nil && marker.Schema == "xbits.seq-scope.marker.v1" && marker.Epoch >= 1 && marker.LastSeq >= 0 {
+			update(marker.Epoch, marker.LastSeq)
+		}
+	}
+	if highWaterRoot != "" {
+		if hw, found, hwErr := LoadHighWater(highWaterRoot, key); hwErr == nil && found {
+			update(hw.Epoch, hw.LastSeq)
+		} else if hwPath, err := HighWaterPath(highWaterRoot, key); err == nil {
+			if corrupt := observedCorruptEpoch(hwPath); corrupt > 0 {
+				update(corrupt, 0)
+			}
+		}
+	}
+	if anchor, found, err := state.ReadScopeAnchor(anchorRoot, key.Engine, key.InstanceID, key.Stream); err == nil && found {
+		update(anchor.LastEpoch, 0)
+	}
+	return observed, priorSeq
 }
 
 func filepathExistsDir(path string) bool {
@@ -657,17 +1005,18 @@ func filepathExistsDir(path string) bool {
 	return err == nil && info.IsDir()
 }
 
+// nextOpenEpoch computes a new epoch from observed history. The configured
+// epoch is only a fresh-install/constraint value and never overrides an
+// observed epoch: configured=9/observed=7 must produce max(observed)+1=8.
 func nextOpenEpoch(configured, observed int64, priorExisted bool) int64 {
-	if observed >= configured {
+	_ = priorExisted
+	if observed > 0 {
 		return observed + 1
 	}
-	if observed > 0 {
+	if configured > 0 {
 		return configured
 	}
-	if priorExisted {
-		return configured + 1
-	}
-	return configured
+	return 1
 }
 
 var epochFieldPattern = regexp.MustCompile(`"epoch"\s*:\s*([0-9]+)`)
