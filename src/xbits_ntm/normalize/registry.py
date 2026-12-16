@@ -471,6 +471,31 @@ class FrozenRegistry:
                     pattern=re.compile(pattern_text),
                 )
             )
+        # v0.7 Zeek overlay: weird.*, capture_loss.* and nested HTTP canonical
+        # families from the Batch 1 review draft are unknown to the frozen
+        # v0.6.1 registry.  Keep the frozen bundle untouched and add only these
+        # Zeek-owned families.
+        for pattern_text, domain in (
+            (r"^weird\.[a-z][a-z0-9_]*$", "weird_observation"),
+            (r"^capture_loss\.[a-z][a-z0-9_]*$", "capture_loss_observation"),
+            (r"^http\.[a-z][a-z0-9_]*\.[a-z][a-z0-9_.]*$", "http"),
+            (r"^smb\.mapping\.path$", "smb"),
+            (r"^smb\.file\.path$", "smb"),
+        ):
+            if pattern_text in existing_patterns:
+                continue
+            existing_patterns.add(pattern_text)
+            compatible = ("zeek",) if domain in {"weird_observation", "capture_loss_observation"} else ("zeek", "suricata")
+            rules.append(
+                FieldRule(
+                    name_pattern=pattern_text,
+                    domain=domain,
+                    authoritative_source="zeek",
+                    compatible_sources=compatible,
+                    value_kinds=("scalar", "scalar_array"),
+                    pattern=re.compile(pattern_text),
+                )
+            )
         if not rules:
             raise FieldNormalizationError(E_CONTRACT_INVALID, "field registry has no entries")
         self.fields = tuple(rules)

@@ -1,10 +1,10 @@
 {
   "schema": "xbits.script-sha256/v1",
-  "version": "0.7.0-batch1-review-r6-b1-credentials",
+  "version": "0.7.0-batch1-v07-zeek-fields-r3",
   "zeek_version": "9.0.2",
-  "stage": "final-image-baked",
+  "stage": "site-tree-v07-fields-pending-image-rebuild",
   "paths_relative_to": "poc/zeek-site",
-  "generated_at": "2026-12-15T16:54:02Z",
+  "generated_at": "2026-12-15T18:30:00Z",
   "scripts": [
     {
       "path": "share/zeek/base/frameworks/intel/main.zeek",
@@ -127,9 +127,16 @@
     },
     {
       "path": "site/local.zeek",
-      "sha256": "a7fa691d81fe6b59b3dcc8da592b3fe4418c6d06a5426c6abafe57f5741bfe43",
-      "bytes": 916,
-      "role": "site-entrypoint: loads only xbits site scripts; digest_salt set; no notice loads; raw+structured HTTP separation",
+      "sha256": "246b6934edbd821d774ddb9a36af7250f4109d66279ad27a74802831efacdffd",
+      "bytes": 948,
+      "role": "site-entrypoint: loads weird-only, notice-free capture_loss, raw and structured HTTP site scripts; digest_salt set; no notice loads; raw+structured HTTP separation",
+      "reviewed": true
+    },
+    {
+      "path": "site/xbits-capture-loss.zeek",
+      "sha256": "908702b1beeae42155690ff91645bb3471b1469dcdaf24168c53f2231d77c1a3",
+      "bytes": 1878,
+      "role": "notice-free capture_loss log script (ts/ts_delta/peer/gaps/acks/percent_lost on capture_loss stream); replaces upstream notice-dependent policy/misc/capture-loss.zeek without notice framework/actions",
       "reviewed": true
     },
     {
@@ -141,16 +148,16 @@
     },
     {
       "path": "site/xbits-http-structured.zeek",
-      "sha256": "ab83070b024d2a26b0dacaf923af532d18e292c703e0aaf05f48f5e03272eabe",
-      "bytes": 21860,
-      "role": "structured HTTP metadata on xbits_http_structured -> meta; full credential header name list omitted, original header case, per-header truncation, http.auth, four-state http.raw_ref; raw_ref.contains_credentials is presence-only from actual credential headers/URI credential material",
+      "sha256": "9a0a295618815b3c7aaa9dd20e9969806f26a07046adc67bb4693d8c89561d2f",
+      "bytes": 28289,
+      "role": "structured HTTP metadata on xbits_http_structured -> meta; full credential header name list omitted, original header case, per-header truncation, http.auth, four-state http.raw_ref; raw_ref.contains_credentials presence-only; additive v0.7 non-secret fields without credential values; credential-like query parameter names filtered from query_names",
       "reviewed": true
     },
     {
       "path": "site/xbits-weird-only.zeek",
-      "sha256": "f0b1160435ee923ef335f0d6c6d816c70bf389f38e72a1c07e8dea6c1c5c65cb",
-      "bytes": 4352,
-      "role": "weird-only writer on stream path weird; no notice framework references; no dummy conn_id/uid for flow/net/file weirds; addl preserved verbatim; escaping+truncation flags",
+      "sha256": "d8b5a64146f3dc2a80b036bb73282f6861733f3c5a88e4b3148e37872b130748",
+      "bytes": 4453,
+      "role": "weird-only writer on stream path weird; no notice framework references; no dummy conn_id/uid for flow/net/file weirds; addl preserved verbatim; escaping+truncation flags; additive protocol field derived from source",
       "reviewed": true
     }
   ],

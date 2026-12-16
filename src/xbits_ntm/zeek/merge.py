@@ -48,11 +48,13 @@ class MergeResult:
     inventory_digest: str
     run_marker: str
     epoch: int
+    weird_observations: tuple[MappedRecord, ...] = ()
 
     def to_json(self) -> dict[str, Any]:
         return {
             "sessions": [session.to_json() for session in self.sessions],
             "unmerged": [record.to_json() for record in self.unmerged],
+            "weird_observations": [record.to_json() for record in self.weird_observations],
             "mapping_failures": [record.to_json() for record in self.mapping_failures],
             "parse_health": dict(self.parse_health.group),
             "parse_health_reason_codes": list(self.parse_health.health_reason_codes),
@@ -176,7 +178,14 @@ def merge_log_set(
                 "health": list(mapped.health_reason_codes),
             }
 
+    weird_observations: list[MappedRecord] = []
     for requested_log, logs in log_set.logs.items():
+        if requested_log == "weird":
+            for log in logs:
+                for record in log.records:
+                    mapped = map_record("weird", record, registry)
+                    weird_observations.append(mapped)
+            continue
         if requested_log in {"conn", "capture_loss"}:
             continue
         for log in logs:
@@ -191,6 +200,14 @@ def merge_log_set(
                     continue
                 for name, state in mapped.fields.items():
                     _merge_field(session["fields"], name, state, conflicts)
+                if protocol_log == "x509":
+                    # An x509 record proves certificate visibility; keep the
+                    # frozen scalar-array contract shape by omitting SAN fields
+                    # that the certificate did not contain (PR #59 behavior)
+                    # rather than carrying TLS1.3 blind-spot placeholders.
+                    for name in list(session["fields"]):
+                        if name.startswith("tls.san.") and session["fields"][name].state != "present":
+                            del session["fields"][name]
                 session["protocols"].append(protocol_log)
                 session["health"].extend(mapped.health_reason_codes)
 
@@ -280,6 +297,8 @@ def merge_log_set(
         all_health.append("R_ENGINE_UNAVAILABLE")
     for fact in facts:
         all_health.extend(fact.health_reason_codes)
+    for observation in weird_observations:
+        all_health.extend(observation.health_reason_codes)
     return MergeResult(
         sessions=tuple(facts),
         unmerged=tuple(unmerged),
@@ -292,4 +311,5 @@ def merge_log_set(
         inventory_digest=inventory.digest(),
         run_marker=run_marker,
         epoch=epoch,
+        weird_observations=tuple(weird_observations),
     )

@@ -1,0 +1,21 @@
+{
+  "v": "xbits.event.v1",
+  "engine": "zeek",
+  "stream": "meta",
+  "payload_schema_version": "zeek.json.v9",
+  "payload_encoding": "json",
+  "payload_bytes": 1548,
+  "payload_sha256": "9aae0f30508e0f82246d638536a43d340dac20c38f47d1564e52ec467c227229",
+  "epoch": 7,
+  "seq": 2102,
+  "event_id": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbb102",
+  "priority": "normal",
+  "ts": "2026-12-15T10:00:02.000000Z",
+  "probe_id": "probe-review-01",
+  "iface": "eth0",
+  "keys": {
+    "capture_point_id": "cp-review-01",
+    "engine_instance_id": "zeek-01"
+  },
+  "payload": "{\"ts\": 1797242402.5, \"uid\": \"CReviewHttp0001\", \"id.orig_h\": \"10.0.0.10\", \"id.orig_p\": 54321, \"id.resp_h\": \"10.0.0.20\", \"id.resp_p\": 80, \"method\": \"GET\", \"host\": \"app.example.test\", \"uri\": \"/account\", \"status_code\": 200, \"http\": {\"version\": \"1.1\", \"trans_depth\": 1, \"uri_path\": \"/account\", \"status_msg\": \"OK\", \"user_agent\": \"curl/8.0\", \"referrer\": \"https://ref.example.test/\", \"server\": \"nginx\", \"request_body_len\": 0, \"response_body_len\": 42, \"orig_mime_types\": [\"text/plain\"], \"resp_mime_types\": [\"text/html; charset=utf-8\"], \"query_names\": [\"page\"], \"request_header_names\": [\"Host\", \"User-Agent\", \"Accept\", \"Authorization\"], \"response_header_names\": [\"Content-Type\", \"Content-Length\", \"Server\"], \"set_cookie_names\": [\"sid\"], \"auth_present\": true, \"auth_length\": 35, \"request_headers\": [{\"name\": \"Host\", \"value\": \"app.example.test\", \"truncated\": false, \"truncation_reason\": null}, {\"name\": \"User-Agent\", \"value\": \"curl/8.0\", \"truncated\": false, \"truncation_reason\": null}], \"response_headers\": [{\"name\": \"Content-Type\", \"value\": \"text/html; charset=utf-8\", \"truncated\": false, \"truncation_reason\": null}, {\"name\": \"Content-Length\", \"value\": \"42\", \"truncated\": false, \"truncation_reason\": null}, {\"name\": \"Server\", \"value\": \"nginx\", \"truncated\": false, \"truncation_reason\": null}], \"auth\": {\"scheme\": \"Basic\", \"username\": \"alice\", \"realm\": null, \"session_id\": null, \"cookie_names\": [\"session\"]}, \"raw_ref\": {\"ref_id\": \"raw-http-review-v07\", \"state\": \"present\", \"line_range\": [1, 11], \"contains_credentials\": true, \"sensitivity\": \"restricted_raw\"}}}"
+}

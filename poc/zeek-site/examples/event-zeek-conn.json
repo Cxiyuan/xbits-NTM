@@ -1,0 +1,21 @@
+{
+  "v": "xbits.event.v1",
+  "engine": "zeek",
+  "stream": "meta",
+  "payload_schema_version": "zeek.json.v9",
+  "payload_encoding": "json",
+  "payload_bytes": 494,
+  "payload_sha256": "f335c99fabffe033e2da1391f488088e1f0029f7198dee2dc5144c3b8998ed87",
+  "epoch": 7,
+  "seq": 2101,
+  "event_id": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbb101",
+  "priority": "normal",
+  "ts": "2026-12-15T10:00:02.000000Z",
+  "probe_id": "probe-review-01",
+  "iface": "eth0",
+  "keys": {
+    "capture_point_id": "cp-review-01",
+    "engine_instance_id": "zeek-01"
+  },
+  "payload": "{\"ts\": 1797242402.0, \"uid\": \"CReviewConn0001\", \"id.orig_h\": \"10.0.0.10\", \"id.orig_p\": 54321, \"id.resp_h\": \"10.0.0.20\", \"id.resp_p\": 443, \"proto\": \"tcp\", \"service\": \"ssl\", \"duration\": 0.5, \"orig_bytes\": 1200, \"resp_bytes\": 800, \"conn_state\": \"SF\", \"local_orig\": true, \"local_resp\": false, \"missed_bytes\": 0, \"history\": \"ShADadfF\", \"orig_pkts\": 5, \"orig_ip_bytes\": 1400, \"resp_pkts\": 4, \"resp_ip_bytes\": 1000, \"tunnel_parents\": [], \"ip_proto\": 6, \"community_id\": \"1:AAAAAAAAAAAAAAAAAAAAAAAAAAA=\"}"
+}

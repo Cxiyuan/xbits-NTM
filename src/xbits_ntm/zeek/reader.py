@@ -27,6 +27,7 @@ _DATA_LINE_PATHS = frozenset(
         "ftp",
         "kerberos",
         "capture_loss",
+        "weird",
     }
 )
 _PATH_ALIASES: Mapping[str, tuple[str, ...]] = {
@@ -42,6 +43,7 @@ _PATH_ALIASES: Mapping[str, tuple[str, ...]] = {
     "ftp": ("ftp",),
     "kerberos": ("kerberos",),
     "capture_loss": ("capture_loss",),
+    "weird": ("weird",),
 }
 _INTEGER_TYPES = frozenset({"count", "int", "port"})
 _NUMBER_TYPES = frozenset({"double", "time", "interval"})

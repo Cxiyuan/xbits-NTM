@@ -65,6 +65,9 @@ RUN set -eux; \
     test -f /opt/xbits/zeek/share/zeek/site/xbits-weird-only.zeek; \
     test -f /opt/xbits/zeek/share/zeek/site/xbits-http-structured.zeek; \
     test -f /opt/xbits/zeek/share/zeek/site/xbits-http-raw.zeek; \
+    test -f /opt/xbits/zeek/share/zeek/site/xbits-capture-loss.zeek; \
+    grep -q '\$path="capture_loss"' /opt/xbits/zeek/share/zeek/site/xbits-capture-loss.zeek; \
+    grep -q 'protocol: string &log' /opt/xbits/zeek/share/zeek/site/xbits-weird-only.zeek; \
     test -f /opt/xbits/zeek/share/zeek/base/protocols/http/main.zeek; \
     grep -q '^@load site/local\.zeek$' /opt/xbits/zeek/share/zeek/base/init-default.zeek; \
     ! grep -q 'Log::write(HTTP::LOG' /opt/xbits/zeek/share/zeek/base/protocols/http/main.zeek; \
@@ -73,8 +76,8 @@ RUN --network=none set -eux; \
     v=$(zeek -v 2>&1); echo "$v"; echo "$v" | grep -q 'version 9\.0\.2'; \
     test "$(zeek-config --version)" = "9.0.2"; \
     n=$(find /opt/xbits/zeek/share/zeek -type f -name '*.zeek' | wc -l); \
-    echo "share/zeek .zeek script count: $n (upstream 719 + 3 added xbits site scripts; local.zeek overwritten)"; \
-    test "$n" -eq 722; \
+    echo "share/zeek .zeek script count: $n (upstream 719 + 4 added xbits site scripts; local.zeek overwritten)"; \
+    test "$n" -eq 723; \
     out=$(zeek -e 'print "ok";'); echo "zeek -e output: $out"; test "$out" = "ok"; \
     zeek -N 2>&1 | grep -q '^Xbits::LogWriter '; \
     w=$(zeek -e 'print Log::default_writer;'); echo "default_writer: $w"; \

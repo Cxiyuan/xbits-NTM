@@ -73,6 +73,34 @@ class D4ZeekMappingTests(unittest.TestCase):
         self.assertEqual("conn", normalize_log_path("//logs///conn.log"))
         self.assertEqual("conn", normalize_log_path("logs/./conn.log"))
 
+    def test_v07_smb_dual_segment_paths_validate_through_active_registry(self) -> None:
+        from xbits_ntm.normalize.registry import FrozenRegistry, normalize_engine_field_states
+        from xbits_ntm.zeek.authority import build_field_state
+
+        normalize_registry = FrozenRegistry(self.contract.bundle)
+        field_registry = helpers.field_registry()
+        for name in ("smb.mapping.path", "smb.file.path"):
+            state = build_field_state(
+                field_registry, name, value="\\\\server\\share", source="zeek"
+            ).to_json()
+            normalized = normalize_engine_field_states(
+                normalize_registry, "zeek", {name: state}, default_source="zeek"
+            )
+            self.assertEqual(normalized[name]["state"], "present", name)
+        # Legacy frozen v0.6.1 field name remains valid for old payloads.
+        legacy = {
+            "value": "\\\\server\\share",
+            "state": "present",
+            "source": "zeek",
+            "derived": False,
+            "reason_code": None,
+            "loss_window_pct": None,
+        }
+        normalized = normalize_engine_field_states(
+            normalize_registry, "zeek", {"smb.path": legacy}, default_source="zeek"
+        )
+        self.assertEqual(normalized["smb.path"]["state"], "present")
+
     def test_mapping_table_keeps_canonical_names_and_no_legacy_aliases(self) -> None:
         rows = mapping_table()
         targets = {row["target_field"] for row in rows}
