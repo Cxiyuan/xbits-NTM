@@ -40,6 +40,7 @@ V033_SHA = "af77a1c09c781d22029e8805d9c6904656d99191b82b06ecce994060ce917d9b"
 V034_SHA = "dc60f67e9dd60722eebf6c06b087c7b2c43b2a7ccedab1d2554e51941f3f1566"
 V034_MD_SHA = "aa1947b57c45e66decc30918b7bbf66b56937ef3e4b7c6ce3decc4283edb1c09"
 V034_APPROVAL_SHA = "2ea114091b2a90ce432e6afffffc570ef40316f7461a63282e8ec3981b750ded"
+TDS_ERROR_DECISION_SHA = "3115bf8a8c5a833d23033a7a8ce91f309c49284cffc51aecd6c1c500ea12d7ad"
 
 PROTOCOLS = ("postgresql", "redis", "mysql", "mssql", "oracle")
 TARGET_COUNTS = {
@@ -76,6 +77,46 @@ PARSE_BLIND_CODES = tuple(
     code for code in NOT_OBSERVED_CODES if code != "R_ENCRYPTED_CONTENT"
 )
 HEALTH_CODES = NOT_OBSERVED_CODES
+
+MSSQL_ERROR_FIELDS = (
+    "mssql.error_number",
+    "mssql.error_message_sha256",
+    "mssql.error_phase",
+    "mssql.error_severity",
+    "mssql.error_state",
+    "mssql.error_line",
+)
+
+EXPECTED_TDS_ERROR_GOLDEN_FIXTURES = [
+    {"id": "tds-error-auth-session", "record_kind": "session", "error_phase": "auth", "expected_state": "present"},
+    {"id": "tds-error-statement-no-result", "record_kind": "statement", "error_phase": "statement", "expected_state": "present"},
+    {
+        "id": "tds-error-resultset-child",
+        "record_kind": "result_set",
+        "error_phase": "statement",
+        "expected_event_key": ["session_key", "statement_index", "resultset_index"],
+    },
+    {"id": "tds-error-protocol", "record_kind": "session", "error_phase": "protocol", "expected_state": "present"},
+    {
+        "id": "tds-error-multi-partial-diff",
+        "field_rule": "only differing fields become not_observed+R_FIELD_DECODE_UNSUPPORTED; identical fields remain present",
+    },
+    {
+        "id": "tds-error-severity-over-25",
+        "error_severity": {"state": "not_observed", "reason": "R_MALFORMED_RECORD"},
+        "connection_outcome": {"state": "present", "value": "incomplete"},
+    },
+    {
+        "id": "tds-error-line-profile-unsupported",
+        "error_line": {"state": "not_observed", "reason": "R_FIELD_DECODE_UNSUPPORTED"},
+        "other_error_fields": "independent",
+    },
+    {
+        "id": "tds-packet-type-0x0f-ambiguous",
+        "tds_packet_type": {"state": "not_observed", "reason": "R_FIELD_DECODE_UNSUPPORTED"},
+        "parse_as_rpc_batch": False,
+    },
+]
 
 ALL_STATES = ("present", "not_observed", "absent", "not_applicable")
 REQUIRED_COLUMNS = (
@@ -135,6 +176,7 @@ SOURCE_EXPECTATIONS = {
     "advisor_overlay_v0_3_4_json": (V034_SHA, 168999, 3756),
     "advisor_overlay_v0_3_4_md": (V034_MD_SHA, 38165, 182),
     "advisor_overlay_v0_3_4_approval_record": (V034_APPROVAL_SHA, 4907, 40),
+    "tds_error_ownership_0f_pm_decision": (TDS_ERROR_DECISION_SHA, 3812, 25),
 }
 
 NORMALIZATION_INDEX = {
@@ -213,12 +255,11 @@ def _check_sources(overlay: Mapping[str, Any], coverage: Mapping[str, Any]) -> N
         require(entry.get("sha256") == digest, f"source {key} sha256 drifted")
         require(entry.get("size_bytes") == size, f"source {key} size drifted")
         require(entry.get("lines") == lines, f"source {key} line count drifted")
-        require(isinstance(entry.get("path"), str) and entry["path"], f"source {key} path missing")
+        require("path" not in entry, f"source {key} must not carry a host path")
         require(isinstance(entry.get("role"), str) and entry["role"], f"source {key} role missing")
-        # The note tree is external to the repository and is not a CI input.
-        # Treat its path as provenance metadata only: hosted runners must
-        # never probe or read host filesystem paths.  The exact approved bytes
-        # remain pinned by the embedded digest, size, and line-count bindings.
+        # External notes are not CI inputs.  Their approved bytes are pinned by
+        # embedded digests, sizes, and line counts without host-path metadata.
+    require("/root/" not in json.dumps(sources, sort_keys=True), "sources must not expose host absolute paths")
 
 
 def _check_approval(overlay: Mapping[str, Any], coverage: Mapping[str, Any]) -> None:
@@ -232,6 +273,7 @@ def _check_approval(overlay: Mapping[str, Any], coverage: Mapping[str, Any]) -> 
         "advisor_overlay_sha256": V034_SHA,
         "advisor_overlay_md_sha256": V034_MD_SHA,
         "v0_3_4_approval_record_sha256": V034_APPROVAL_SHA,
+        "tds_error_ownership_0f_decision_sha256": TDS_ERROR_DECISION_SHA,
         "advisor_overlay_version": "v0.3.4",
     }
     for key, expected in exact.items():
@@ -255,6 +297,11 @@ def _check_approval(overlay: Mapping[str, Any], coverage: Mapping[str, Any]) -> 
     require(revision.get("approval_record_sha256") == V034_APPROVAL_SHA, "v0.3.4 revision approval binding missing")
     require(revision.get("revised_whitelist") == list(PRE_ENCRYPTION_SHORT["oracle"]), "Oracle revised whitelist drifted")
     require(revision.get("explicitly_excluded") == ["command_code"], "command_code exclusion drifted")
+    require(
+        "PR-1 effective catalog/schema/relations/golden pins"
+        in str(approval.get("tds_error_ownership_0f_scope", "")),
+        "TDS decision scope binding missing",
+    )
 
     versions = approval.get("target_runtime_versions")
     require(
@@ -415,6 +462,7 @@ def _check_algorithms(algorithms: Mapping[str, Any]) -> None:
             "gate0_inputs_sha256": GATE0_INPUTS_SHA,
             "advisor_overlay_v0_3_4_sha256": V034_SHA,
             "advisor_overlay_v0_3_4_approval_sha256": V034_APPROVAL_SHA,
+            "tds_error_ownership_0f_decision_sha256": TDS_ERROR_DECISION_SHA,
         },
         "algorithm approved bindings drifted",
     )
@@ -531,6 +579,43 @@ def _check_algorithms(algorithms: Mapping[str, Any]) -> None:
         require(reason == vector.get("expected_reason"), f"{vector.get('id')} decode failure mismatch")
 
     proc = by_id["proc-name-v1"]
+    require(
+        "packet type 0x0F is ambiguous" in str(proc.get("input_domain", ""))
+        and "never parsed as RPC Batch" in str(proc.get("input_domain", "")),
+        "proc-name 0x0F input-domain boundary drifted",
+    )
+    require(
+        proc.get("interface_precondition")
+        == {
+            "accepted_packet_types": ["rpc"],
+            "ambiguous_packet_types": {
+                "0x0f": {
+                    "classification": "rpc_batch_or_federated_auth",
+                    "expected_state": "not_observed",
+                    "expected_reason": "R_FIELD_DECODE_UNSUPPORTED",
+                    "parse_as_rpc_batch": False,
+                    "rpc_batch_and_federated_auth_status": "reserved_unemitted_until_verified_discriminator",
+                }
+            },
+            "rule": "parse procedure name only after unambiguous RPC classification",
+        },
+        "proc-name interface precondition drifted",
+    )
+    proc_negative = proc.get("negative_vectors")
+    require(
+        isinstance(proc_negative, list)
+        and proc_negative
+        == [
+            {
+                "id": "proc-packet-type-0x0f-ambiguous",
+                "packet_type": "0x0f",
+                "expected_state": "not_observed",
+                "expected_reason": "R_FIELD_DECODE_UNSUPPORTED",
+                "parse_as_rpc_batch": False,
+            }
+        ],
+        "proc-name 0x0F negative vector drifted",
+    )
     proc_vectors = proc.get("golden_vectors")
     require(isinstance(proc_vectors, list) and len(proc_vectors) == 6, "proc-name vectors missing")
     for vector in proc_vectors:
@@ -598,6 +683,14 @@ def _check_algorithms(algorithms: Mapping[str, Any]) -> None:
     require(
         str(error.get("multi_error_rule", "")).endswith("never concatenate or select"),
         "multi-error rule drifted",
+    )
+    mssql_error_owner = error.get("mssql_token_owner_rule")
+    require(
+        isinstance(mssql_error_owner, dict)
+        and "auth ERROR -> session/auth" in str(mssql_error_owner.get("record_attachment", ""))
+        and "result_set child" in str(mssql_error_owner.get("record_attachment", ""))
+        and "independently" in str(mssql_error_owner.get("message_field_independence", "")),
+        "MSSQL error-message token owner rule drifted",
     )
 
     payload = by_id["redis-payload-bytes-v1"]
@@ -1093,7 +1186,7 @@ def _check_catalog(overlay: Mapping[str, Any], coverage: Mapping[str, Any], base
     sql_predicate = {"op": "eq", "field": "mssql.tds_packet_type", "value": "sql_batch"}
     for name in ("mssql.sql_template", "mssql.sql_sha256", "mssql.sql_class"):
         require(predicates.get(name) == sql_predicate, f"{name} must be applicable only to SQL batch")
-    rpc_predicate = {"op": "in", "field": "mssql.tds_packet_type", "values": ["rpc", "rpc_batch"]}
+    rpc_predicate = {"op": "in", "field": "mssql.tds_packet_type", "values": ["rpc"]}
     for name in ("mssql.rpc_proc_name", "mssql.rpc_proc_name_sha256"):
         require(predicates.get(name) == rpc_predicate, f"{name} must be synchronized to RPC packets")
 
@@ -1101,6 +1194,115 @@ def _check_catalog(overlay: Mapping[str, Any], coverage: Mapping[str, Any], base
 def _check_special_semantics(overlay: Mapping[str, Any], coverage: Mapping[str, Any]) -> None:
     fields = {field["canonical_name"]: field for field in coverage["fields"]}
     policy = overlay["policy"]
+
+    predicate_policy = policy.get("applicability_predicate")
+    require(
+        isinstance(predicate_policy, dict)
+        and "ambiguous TDS 0x0F" in str(predicate_policy.get("mssql_packet_type_0x0f_rule", ""))
+        and "applicable=true" in str(predicate_policy.get("mssql_packet_type_0x0f_rule", ""))
+        and "R_FIELD_DECODE_UNSUPPORTED" in str(predicate_policy.get("mssql_packet_type_0x0f_rule", "")),
+        "MSSQL 0x0F tri-valued predicate pin drifted",
+    )
+    require(
+        "ambiguous packet type 0x0F" in str(policy.get("sql_template", {}).get("mssql_rpc_rule", "")),
+        "MSSQL SQL-batch predicate/0x0F pin drifted",
+    )
+
+    tds_policy = policy.get("tds_error_ownership_and_0x0f")
+    require(isinstance(tds_policy, dict), "TDS error ownership/0x0F policy missing")
+    require(tds_policy.get("decision_record_sha256") == TDS_ERROR_DECISION_SHA, "TDS decision binding drifted")
+    require(
+        tds_policy.get("status") == "approved_contract_interpretation_without_v0_3_4_byte_change",
+        "TDS decision scope/status drifted",
+    )
+    require(tds_policy.get("mssql_error_fields") == list(MSSQL_ERROR_FIELDS), "MSSQL error field ownership set drifted")
+    owner = tds_policy.get("token_owner_rule")
+    require(
+        owner
+        == {
+            "auth_error": {"record_kind": "session", "error_phase": "auth", "example_error_number": 18456},
+            "statement_error_without_result_set": {
+                "record_kind": "statement",
+                "error_phase": "statement",
+                "packets": ["sql_batch", "rpc"],
+            },
+            "resultset_error": {
+                "record_kind": "result_set",
+                "error_phase": "statement",
+                "event_key": ["session_key", "statement_index", "resultset_index"],
+            },
+            "protocol_error": {
+                "error_phase": "protocol",
+                "otherwise": "not_observed+R_FIELD_DECODE_UNSUPPORTED",
+            },
+            "v0_3_4_scope_result_interpretation": "scope=result means response/result-phase ownership; token-owner placement above controls record attachment in the typed observation",
+        },
+        "TDS ERROR token-owner mapping drifted",
+    )
+    packet_0x0f = tds_policy.get("packet_type_0x0f")
+    require(
+        packet_0x0f
+        == {
+            "classification": "ambiguous_between_rpc_batch_and_federated_auth",
+            "field": "mssql.tds_packet_type",
+            "resulting_state": "not_observed",
+            "resulting_reason": "R_FIELD_DECODE_UNSUPPORTED",
+            "payload_rule": "do not parse as RPC Batch; affected payload fields fail closed with not_observed+R_FIELD_DECODE_UNSUPPORTED and never present/guessed",
+            "reserved_unemitted_enum_values": {
+                "rpc_batch": {
+                    "wire_byte": "0x0F",
+                    "status": "reserved_unemitted_until_verified_discriminator",
+                },
+                "federated_auth": {
+                    "wire_byte": "0x0F",
+                    "status": "reserved_unemitted_until_verified_discriminator",
+                },
+            },
+            "gap_id": "mssql_rpc_batch_type15_not_captured",
+            "unknown_registered_type_rule": "unknown/unregistered packet types remain R_FIELD_ENUM_UNKNOWN",
+        },
+        "TDS 0x0F fail-closed policy drifted",
+    )
+    branches = tds_policy.get("ownership_branches")
+    require(isinstance(branches, dict), "TDS ERROR ownership branches missing")
+    expected_required_attachments = {
+        "auth_error": {
+            "record_kind": "session",
+            "error_phase": "auth",
+            "required_record_keys": ["session_key"],
+            "forbidden_record_keys": ["statement_index", "resultset_index"],
+            "forbidden_record_kinds": ["statement", "result_set"],
+        },
+        "statement_error_without_result_set": {
+            "record_kind": "statement",
+            "packet_types": ["sql_batch", "rpc"],
+            "error_phase": "statement",
+            "required_record_keys": ["session_key", "statement_index"],
+            "forbidden_record_keys": ["resultset_index"],
+            "forbidden_record_kinds": ["session", "result_set"],
+        },
+        "resultset_error": {
+            "record_kind": "result_set",
+            "error_phase": "statement",
+            "required_record_keys": ["session_key", "statement_index", "resultset_index"],
+            "forbidden_record_keys": [],
+            "forbidden_record_kinds": ["session", "statement"],
+        },
+    }
+    for branch_name, expected_subset in expected_required_attachments.items():
+        branch = branches.get(branch_name)
+        require(isinstance(branch, dict), f"TDS ownership branch missing: {branch_name}")
+        for key, value in expected_subset.items():
+            require(branch.get(key) == value, f"TDS ownership branch drifted: {branch_name}.{key}")
+        require(
+            branch.get("allowed_error_fields") == list(MSSQL_ERROR_FIELDS)
+            and branch.get("required_field_cells_when_error_token_is_attached") == list(MSSQL_ERROR_FIELDS),
+            f"TDS ownership branch field set drifted: {branch_name}",
+        )
+    require(
+        tds_policy.get("golden_fixtures") == EXPECTED_TDS_ERROR_GOLDEN_FIXTURES,
+        "TDS ownership/0x0F golden fixtures drifted",
+    )
 
     reason_delta = overlay.get("reason_code_delta")
     require(isinstance(reason_delta, dict), "reason_code_delta missing")
@@ -1208,6 +1410,94 @@ def _check_special_semantics(overlay: Mapping[str, Any], coverage: Mapping[str, 
         require(field["allowed_states"] == ["present", "not_observed", "absent"], f"{name} states drifted")
         require(field["normalization_version"] is None, f"{name} must not add a hash normalization")
         require(field["delivery_state"] == "planned_pending_PR4_real_TDS_capture", f"{name} must remain pending PR-4 real TDS evidence")
+
+    expected_record_attachment = {
+        "session_auth": {"record_kind": "session", "error_phase": "auth"},
+        "statement_without_result_set": {"record_kind": "statement", "error_phase": "statement"},
+        "result_set": {"record_kind": "result_set", "error_phase": "statement"},
+        "protocol": {"error_phase": "protocol", "otherwise": "not_observed+R_FIELD_DECODE_UNSUPPORTED"},
+    }
+    for name in MSSQL_ERROR_FIELDS:
+        field = fields[name]
+        require(field.get("scope") == "result", f"{name} v0.3.4 scope=result metadata drifted")
+        derivation = field.get("derivation")
+        require(isinstance(derivation, dict), f"{name} token-owner derivation missing")
+        require(derivation.get("token_owner_rule") == "tds-error-ownership-v1", f"{name} token-owner rule missing")
+        require(derivation.get("record_attachment") == expected_record_attachment, f"{name} record attachment drifted")
+        require(
+            "scope=result is response/result-phase ownership" in str(derivation.get("scope_interpretation", "")),
+            f"{name} scope interpretation missing",
+        )
+    require(
+        "Class>25" in str(fields["mssql.error_severity"].get("derivation", {}).get("profile_rule", ""))
+        and "R_MALFORMED_RECORD" in str(fields["mssql.error_severity"].get("derivation", {}).get("profile_rule", "")),
+        "mssql.error_severity Class>25 rule drifted",
+    )
+    require(
+        "4-byte" in str(fields["mssql.error_line"].get("derivation", {}).get("profile_rule", ""))
+        and "R_FIELD_DECODE_UNSUPPORTED" in str(fields["mssql.error_line"].get("derivation", {}).get("profile_rule", "")),
+        "mssql.error_line profile rule drifted",
+    )
+    require(
+        fields["mssql.error_phase"].get("derivation", {}).get("allowed_values")
+        == ["auth", "statement", "protocol"],
+        "mssql.error_phase token-owner enum drifted",
+    )
+    oracle_multi_error_rule = (
+        "same statement with multiple Oracle error codes: identical ORA-xxxxx values are idempotent present; "
+        "any two observed codes that differ (including the same message text with different codes) emit "
+        "not_observed+R_FIELD_DECODE_UNSUPPORTED; never choose the first, overwrite, or concatenate"
+    )
+    oracle_error_code = fields["oracle.error_code"]
+    require(
+        oracle_error_code.get("multi_error_rule") == oracle_multi_error_rule
+        and oracle_error_code.get("derivation", {}).get("multi_error_rule")
+        == oracle_multi_error_rule,
+        "oracle.error_code multi-error fail-closed rule drifted",
+    )
+
+    sql_batch_predicate = {
+        "op": "eq",
+        "field": "mssql.tds_packet_type",
+        "value": "sql_batch",
+    }
+    for name in ("mssql.sql_template", "mssql.sql_sha256", "mssql.sql_class"):
+        require(fields[name].get("applicability_predicate") == sql_batch_predicate, f"{name} SQL-batch predicate drifted")
+    rpc_predicate = {
+        "op": "in",
+        "field": "mssql.tds_packet_type",
+        "values": ["rpc"],
+    }
+    for name in ("mssql.rpc_proc_name", "mssql.rpc_proc_name_sha256"):
+        require(fields[name].get("applicability_predicate") == rpc_predicate, f"{name} RPC predicate drifted")
+    packet_enum = fields["mssql.tds_packet_type"]["type"].get("enum") or []
+    require(
+        {"rpc_batch", "federated_auth"} <= set(packet_enum),
+        "MSSQL packet-type enum values must remain registered for 0x0F fail-closed policy",
+    )
+    packet_type_derivation = fields["mssql.tds_packet_type"].get("derivation")
+    require(
+        isinstance(packet_type_derivation, dict)
+        and "ambiguous between rpc_batch and federated_auth"
+        in str(packet_type_derivation.get("packet_type_0x0f_rule", ""))
+        and "not_observed+R_FIELD_DECODE_UNSUPPORTED"
+        in str(packet_type_derivation.get("packet_type_0x0f_rule", ""))
+        and "never present rpc_batch/federated_auth"
+        in str(packet_type_derivation.get("packet_type_0x0f_rule", ""))
+        and packet_type_derivation.get("reserved_unemitted_enum_values")
+        == {
+            "rpc_batch": {
+                "wire_byte": "0x0F",
+                "status": "reserved_unemitted_until_verified_discriminator",
+            },
+            "federated_auth": {
+                "wire_byte": "0x0F",
+                "status": "reserved_unemitted_until_verified_discriminator",
+            },
+        }
+        and packet_type_derivation.get("gap_id") == "mssql_rpc_batch_type15_not_captured",
+        "MSSQL packet-type 0x0F field derivation drifted",
+    )
     for name, field in fields.items():
         if name not in expected_error_fields:
             require(field["delivery_state"] == "planned", f"{name} must remain planned")
@@ -1230,6 +1520,15 @@ def _check_special_semantics(overlay: Mapping[str, Any], coverage: Mapping[str, 
 
     pins = policy.get("appendix_a_implementation_pins")
     require(isinstance(pins, dict), "Appendix A implementation pins missing")
+    mssql_pins = pins.get("mssql", {})
+    require("token-owner" in str(mssql_pins.get("error_token_owner", "")).lower() or "ERROR token ownership" in str(mssql_pins.get("error_token_owner", "")), "MSSQL error token-owner pin missing")
+    require(
+        "0x0F" in str(mssql_pins.get("packet_type_0x0f", ""))
+        and "R_FIELD_DECODE_UNSUPPORTED" in str(mssql_pins.get("packet_type_0x0f", ""))
+        and "never guess" in str(mssql_pins.get("packet_type_0x0f", "")),
+        "MSSQL 0x0F fail-closed pin missing",
+    )
+    require("per-field independent" in str(mssql_pins.get("multi_error_fields", "")), "MSSQL per-field error independence pin missing")
     require("DONEINPROC" in str(pins.get("mssql", {}).get("done_rowcount", "")), "DONEINPROC pin missing")
     require("numeric" in str(pins.get("mssql", {}).get("done_status_flags", "")), "uint32 numeric pin missing")
     require("03 00 01" in str(pins.get("mysql", {}).get("com_query_multistatement", "")), "MySQL prefix pin missing")
@@ -1445,6 +1744,8 @@ def _check_schema(schema: Mapping[str, Any], coverage: Mapping[str, Any]) -> Non
         "rpc-proc-name-sha-sync",
         "redis-key-raw-bytes",
         "error-message-raw-bytes",
+        "tds-error-token-owner-and-0x0f",
+        "oracle-error-code-multi-error",
         "health-reason-union",
         "connection-outcome-incomplete-b7",
         "appendix-a-implementation-pins",
@@ -1455,6 +1756,74 @@ def _check_schema(schema: Mapping[str, Any], coverage: Mapping[str, Any]) -> Non
     relation_by_id = {relation["id"]: relation for relation in relations}
     b7_relation = str(relation_by_id["connection-outcome-incomplete-b7"].get("behavior", ""))
     require("value=incomplete" in b7_relation and "not_observed" in b7_relation and "no sentinel values" in b7_relation, "B7 schema relation drifted")
+    tds_relation = relation_by_id["tds-error-token-owner-and-0x0f"]
+    tds_behavior = str(tds_relation.get("behavior", ""))
+    require(tds_relation.get("protocol") == "mssql", "TDS error schema relation protocol drifted")
+    require(
+        set(
+            MSSQL_ERROR_FIELDS
+            + (
+                "mssql.tds_packet_type",
+                "mssql.rpc_proc_name",
+                "mssql.rpc_proc_name_sha256",
+                "mssql.sql_template",
+                "mssql.sql_sha256",
+                "mssql.sql_class",
+            )
+        )
+        <= set(tds_relation.get("fields", [])),
+        "TDS error schema relation field set drifted",
+    )
+    for required_text in (
+        "auth ERROR attaches to session",
+        "no-result SQLBatch/RPC ERROR attaches to statement",
+        "result_set child",
+        "error_phase=protocol",
+        "scope=result means response/result-phase ownership",
+        "per-field independent",
+        "Class>25 is R_MALFORMED_RECORD",
+        "0x0F is ambiguous",
+        "not_observed+R_FIELD_DECODE_UNSUPPORTED",
+    ):
+        require(required_text in tds_behavior, f"TDS schema relation missing {required_text}")
+    tds_relation_policy = coverage.get("policy", {}).get("tds_error_ownership_and_0x0f", {})
+    require(
+        tds_relation.get("ownership_branches") == tds_relation_policy.get("ownership_branches"),
+        "TDS schema ownership branches differ from policy",
+    )
+    require(
+        tds_relation.get("enum_value_rules")
+        == tds_relation_policy.get("packet_type_0x0f", {}).get("reserved_unemitted_enum_values"),
+        "TDS schema 0x0F reserved enum rules differ from policy",
+    )
+    require(
+        "byte 0x0F emits mssql.tds_packet_type=not_observed+R_FIELD_DECODE_UNSUPPORTED"
+        in str(tds_relation.get("packet_type_0x0f_rule", ""))
+        and "reserved_unemitted_until_verified_discriminator"
+        in str(tds_relation.get("packet_type_0x0f_rule", ""))
+        and "affected rpc/sql fields fail closed" in str(tds_relation.get("packet_type_0x0f_rule", "")),
+        "TDS schema 0x0F payload fail-closed rule drifted",
+    )
+    require(
+        "scope=result means response/result-phase ownership"
+        in str(tds_relation.get("scope_interpretation", "")),
+        "TDS schema scope=result interpretation drifted",
+    )
+    oracle_relation = relation_by_id["oracle-error-code-multi-error"]
+    require(
+        oracle_relation.get("protocol") == "oracle"
+        and oracle_relation.get("fields") == ["oracle.error_code"],
+        "Oracle multi-error schema relation target drifted",
+    )
+    oracle_relation_rule = str(oracle_relation.get("behavior", ""))
+    require(
+        "same statement with multiple Oracle error codes" in oracle_relation_rule
+        and "identical ORA-xxxxx values are idempotent present" in oracle_relation_rule
+        and "including the same message text with different codes" in oracle_relation_rule
+        and "not_observed+R_FIELD_DECODE_UNSUPPORTED" in oracle_relation_rule
+        and "never choose the first, overwrite, or concatenate" in oracle_relation_rule,
+        "Oracle multi-error schema relation rule drifted",
+    )
 
 
 def verify(root: Path | str = ROOT) -> dict[str, Any]:

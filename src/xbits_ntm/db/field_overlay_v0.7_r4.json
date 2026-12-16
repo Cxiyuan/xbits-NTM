@@ -43,6 +43,7 @@
     "advisor_overlay_sha256": "dc60f67e9dd60722eebf6c06b087c7b2c43b2a7ccedab1d2554e51941f3f1566",
     "advisor_overlay_md_sha256": "aa1947b57c45e66decc30918b7bbf66b56937ef3e4b7c6ce3decc4283edb1c09",
     "v0_3_4_approval_record_sha256": "2ea114091b2a90ce432e6afffffc570ef40316f7461a63282e8ec3981b750ded",
+    "tds_error_ownership_0f_decision_sha256": "3115bf8a8c5a833d23033a7a8ce91f309c49284cffc51aecd6c1c500ea12d7ad",
     "advisor_overlay_version": "v0.3.4",
     "approved_totals": {
       "fields": 130,
@@ -114,64 +115,63 @@
         "19c_profile": "retained_untested_boundary",
         "23ai": "unverified_fail_closed"
       }
-    }
+    },
+    "tds_error_ownership_0f_scope": "binding interpretation for PR-1 effective catalog/schema/relations/golden pins and PR-2/PR-96 decoder behavior; no v0.3.4 byte or 130/90/40 count change"
   },
   "sources": {
     "gate0_document": {
-      "path": "/root/xbits-notes/s1-phase2/db-coverage-gate0-v0.1.md",
       "sha256": "3f8e571eb3091f4ecb4792ab0055d08fd82971948c39378858b5ae92412bb385",
       "size_bytes": 28986,
       "lines": 179,
       "role": "immutable historical Gate 0 bytes; approval record governs changed totals/version policy"
     },
     "gate0_inputs": {
-      "path": "/root/xbits-notes/s1-phase2/db-coverage-gate0-inputs-v0.1.json",
       "sha256": "baa8b7b070b84c57839f4ab13e4d0f9521515812bd52cd2ef062270b00298f39",
       "size_bytes": 14245,
       "lines": 380,
       "role": "immutable historical Gate 0 machine inputs; approval record governs"
     },
     "approval_record": {
-      "path": "/root/xbits-notes/s1-phase2/db-coverage-gate0-approval-20261217.md",
       "sha256": "5a7588dfdc54d5c857d36936150a4165ff8f6254813172c92a701962da72fb95",
       "size_bytes": 3189,
       "lines": 15,
       "role": "governing approval: 130/90/40 and Oracle 21c first real corpus"
     },
     "advisor_final_decisions_v0_3_1": {
-      "path": "/root/xbits-notes/s1-phase2/db-overlay-v0.3.1-final-decisions-20261217.md",
       "sha256": "961ce0619d369024b7292286cfdedf2ba8e417a750982f33aefc84ddcf6c4f55",
       "size_bytes": 26305,
       "lines": 168,
       "role": "six final semantic decisions carried into v0.3.4"
     },
     "advisor_overlay_v0_3_3_json": {
-      "path": "/root/xbits-notes/s1-phase2/db-five-protocol-fields-overlay-v0.3.3.json",
       "sha256": "af77a1c09c781d22029e8805d9c6904656d99191b82b06ecce994060ce917d9b",
       "size_bytes": 160815,
       "lines": 3651,
       "role": "historical superseded candidate retained unchanged for audit"
     },
     "advisor_overlay_v0_3_4_json": {
-      "path": "/root/xbits-notes/s1-phase2/db-five-protocol-fields-overlay-v0.3.4.json",
       "sha256": "dc60f67e9dd60722eebf6c06b087c7b2c43b2a7ccedab1d2554e51941f3f1566",
       "size_bytes": 168999,
       "lines": 3756,
       "role": "governing additive v0.7-r4 input: 130/90/40 fields plus Oracle pre-encryption whitelist revision"
     },
     "advisor_overlay_v0_3_4_md": {
-      "path": "/root/xbits-notes/s1-phase2/db-five-protocol-fields-overlay-v0.3.4.md",
       "sha256": "aa1947b57c45e66decc30918b7bbf66b56937ef3e4b7c6ce3decc4283edb1c09",
       "size_bytes": 38165,
       "lines": 182,
       "role": "readable v0.3.4 specification and PR-1/QA pin notes"
     },
     "advisor_overlay_v0_3_4_approval_record": {
-      "path": "/root/xbits-notes/s1-phase2/db-overlay-v0.3.4-pm-approval-20261217.md",
       "sha256": "2ea114091b2a90ce432e6afffffc570ef40316f7461a63282e8ec3981b750ded",
       "size_bytes": 4907,
       "lines": 40,
       "role": "PM approval for the v0.3.4 Oracle pre-encryption whitelist revision"
+    },
+    "tds_error_ownership_0f_pm_decision": {
+      "sha256": "3115bf8a8c5a833d23033a7a8ce91f309c49284cffc51aecd6c1c500ea12d7ad",
+      "size_bytes": 3812,
+      "lines": 25,
+      "role": "PM-approved PR-1/PR-2 interpretation of TDS error token ownership and ambiguous packet type 0x0F"
     }
   },
   "totals": {
@@ -285,7 +285,7 @@
   },
   "normalization_algorithms": {
     "path": "src/xbits_ntm/db/db_algorithms_v1.json",
-    "sha256": "06f1abd96ad316cc01c616aa53c18d7bfb13500429c040ba960c90e9fbd573d7",
+    "sha256": "debb542f4f8a56ba3bfca8f69697e18cb7c8793483e0b8180e1db5e17b82b8e3",
     "schema": "xbits.db-algorithms/v1",
     "version": "v1",
     "normalization_version_index": {
@@ -307,7 +307,7 @@
   },
   "observation_schema": {
     "path": "src/xbits_ntm/db/db_observation_v1.schema.json",
-    "sha256": "1e85ea10ad9d4527d193884587a03d61b676e28d59874259438f54289cc81548",
+    "sha256": "06887add22fea35d9f7abb01afeeefe641030db926bcf61e2a89256624e7a712",
     "id": "urn:xbits:db-observation:v1"
   },
   "policy": {
@@ -360,7 +360,8 @@
       "max_nodes": 32,
       "max_string_constant_chars": 128,
       "additional_properties": false,
-      "three_valued_logic": "only false excludes a complete-clear cell from the applicability denominator; unknown is conservatively applicable=true"
+      "three_valued_logic": "only false excludes a complete-clear cell from the applicability denominator; unknown is conservatively applicable=true",
+      "mssql_packet_type_0x0f_rule": "when mssql.tds_packet_type is not_observed (including ambiguous TDS 0x0F), eq/in predicates evaluate unknown; unknown is applicable=true and affected SQL/RPC payload fields must emit not_observed+R_FIELD_DECODE_UNSUPPORTED, never not_applicable or guessed present"
     },
     "enum_unknown": {
       "rule": "present only for decoded wire values in a frozen enum; unknown wire value becomes not_observed + R_FIELD_ENUM_UNKNOWN with value null",
@@ -524,7 +525,7 @@
         "field": "mssql.tds_packet_type",
         "value": "sql_batch"
       },
-      "mssql_rpc_rule": "sql_template/sql_sha256/sql_class are not applicable to RPC/RPC Batch and are never generated from RPC arguments",
+      "mssql_rpc_rule": "sql_template/sql_sha256/sql_class are not applicable to an unambiguous RPC Request; ambiguous packet type 0x0F is fail-closed with not_observed+R_FIELD_DECODE_UNSUPPORTED and must not be parsed as RPC Batch",
       "overlong_rule": "sql_template and sql_sha256 both not_observed+R_FIELD_DECODE_UNSUPPORTED; never emit a partial template or partial hash",
       "sync_rule": "sql_template and sql_sha256 always share state and reason_code"
     },
@@ -535,9 +536,238 @@
       "required_format": "^raw-sql-ref:v1:sha256:[0-9a-f]{64}$",
       "requires_governed_store_before_enable": true
     },
+    "tds_error_ownership_and_0x0f": {
+      "decision_record_sha256": "3115bf8a8c5a833d23033a7a8ce91f309c49284cffc51aecd6c1c500ea12d7ad",
+      "status": "approved_contract_interpretation_without_v0_3_4_byte_change",
+      "mssql_error_fields": [
+        "mssql.error_number",
+        "mssql.error_message_sha256",
+        "mssql.error_phase",
+        "mssql.error_severity",
+        "mssql.error_state",
+        "mssql.error_line"
+      ],
+      "token_owner_rule": {
+        "auth_error": {
+          "record_kind": "session",
+          "error_phase": "auth",
+          "example_error_number": 18456
+        },
+        "statement_error_without_result_set": {
+          "record_kind": "statement",
+          "error_phase": "statement",
+          "packets": [
+            "sql_batch",
+            "rpc"
+          ]
+        },
+        "resultset_error": {
+          "record_kind": "result_set",
+          "error_phase": "statement",
+          "event_key": [
+            "session_key",
+            "statement_index",
+            "resultset_index"
+          ]
+        },
+        "protocol_error": {
+          "error_phase": "protocol",
+          "otherwise": "not_observed+R_FIELD_DECODE_UNSUPPORTED"
+        },
+        "v0_3_4_scope_result_interpretation": "scope=result means response/result-phase ownership; token-owner placement above controls record attachment in the typed observation"
+      },
+      "ownership_branches": {
+        "auth_error": {
+          "record_kind": "session",
+          "condition": "login/auth-phase ERROR token",
+          "error_phase": "auth",
+          "allowed_error_fields": [
+            "mssql.error_number",
+            "mssql.error_message_sha256",
+            "mssql.error_phase",
+            "mssql.error_severity",
+            "mssql.error_state",
+            "mssql.error_line"
+          ],
+          "required_field_cells_when_error_token_is_attached": [
+            "mssql.error_number",
+            "mssql.error_message_sha256",
+            "mssql.error_phase",
+            "mssql.error_severity",
+            "mssql.error_state",
+            "mssql.error_line"
+          ],
+          "required_record_keys": [
+            "session_key"
+          ],
+          "forbidden_record_keys": [
+            "statement_index",
+            "resultset_index"
+          ],
+          "forbidden_record_kinds": [
+            "statement",
+            "result_set"
+          ]
+        },
+        "statement_error_without_result_set": {
+          "record_kind": "statement",
+          "condition": "SQLBatch/RPC ERROR token without a result set",
+          "packet_types": [
+            "sql_batch",
+            "rpc"
+          ],
+          "error_phase": "statement",
+          "allowed_error_fields": [
+            "mssql.error_number",
+            "mssql.error_message_sha256",
+            "mssql.error_phase",
+            "mssql.error_severity",
+            "mssql.error_state",
+            "mssql.error_line"
+          ],
+          "required_field_cells_when_error_token_is_attached": [
+            "mssql.error_number",
+            "mssql.error_message_sha256",
+            "mssql.error_phase",
+            "mssql.error_severity",
+            "mssql.error_state",
+            "mssql.error_line"
+          ],
+          "required_record_keys": [
+            "session_key",
+            "statement_index"
+          ],
+          "forbidden_record_keys": [
+            "resultset_index"
+          ],
+          "forbidden_record_kinds": [
+            "session",
+            "result_set"
+          ]
+        },
+        "resultset_error": {
+          "record_kind": "result_set",
+          "condition": "ERROR token belonging to a result set",
+          "error_phase": "statement",
+          "allowed_error_fields": [
+            "mssql.error_number",
+            "mssql.error_message_sha256",
+            "mssql.error_phase",
+            "mssql.error_severity",
+            "mssql.error_state",
+            "mssql.error_line"
+          ],
+          "required_field_cells_when_error_token_is_attached": [
+            "mssql.error_number",
+            "mssql.error_message_sha256",
+            "mssql.error_phase",
+            "mssql.error_severity",
+            "mssql.error_state",
+            "mssql.error_line"
+          ],
+          "required_record_keys": [
+            "session_key",
+            "statement_index",
+            "resultset_index"
+          ],
+          "forbidden_record_keys": [],
+          "forbidden_record_kinds": [
+            "session",
+            "statement"
+          ]
+        }
+      },
+      "multi_error_rule": "per-field independent comparison: identical values are idempotently present; any field that differs alone becomes not_observed+R_FIELD_DECODE_UNSUPPORTED; never all-or-nothing across error_number/error_message_sha256/error_phase/error_severity/error_state/error_line",
+      "error_message_rule": "hash only MsgText raw UTF-16LE bytes; identical messages remain present, differing messages affect only error_message_sha256",
+      "class_rule": "mssql.error_severity Class>25 is a protocol violation -> not_observed+R_MALFORMED_RECORD; never clamp or silently drop",
+      "line_version_rule": "mssql.error_line is uint32 little-endian only on TDS 7.2+/7.4/8.0 4-byte LineNumber profile; unsupported profile -> not_observed+R_FIELD_DECODE_UNSUPPORTED without guessing width",
+      "packet_type_0x0f": {
+        "classification": "ambiguous_between_rpc_batch_and_federated_auth",
+        "field": "mssql.tds_packet_type",
+        "resulting_state": "not_observed",
+        "resulting_reason": "R_FIELD_DECODE_UNSUPPORTED",
+        "payload_rule": "do not parse as RPC Batch; affected payload fields fail closed with not_observed+R_FIELD_DECODE_UNSUPPORTED and never present/guessed",
+        "reserved_unemitted_enum_values": {
+          "rpc_batch": {
+            "wire_byte": "0x0F",
+            "status": "reserved_unemitted_until_verified_discriminator"
+          },
+          "federated_auth": {
+            "wire_byte": "0x0F",
+            "status": "reserved_unemitted_until_verified_discriminator"
+          }
+        },
+        "gap_id": "mssql_rpc_batch_type15_not_captured",
+        "unknown_registered_type_rule": "unknown/unregistered packet types remain R_FIELD_ENUM_UNKNOWN"
+      },
+      "golden_fixtures": [
+        {
+          "id": "tds-error-auth-session",
+          "record_kind": "session",
+          "error_phase": "auth",
+          "expected_state": "present"
+        },
+        {
+          "id": "tds-error-statement-no-result",
+          "record_kind": "statement",
+          "error_phase": "statement",
+          "expected_state": "present"
+        },
+        {
+          "id": "tds-error-resultset-child",
+          "record_kind": "result_set",
+          "error_phase": "statement",
+          "expected_event_key": [
+            "session_key",
+            "statement_index",
+            "resultset_index"
+          ]
+        },
+        {
+          "id": "tds-error-protocol",
+          "record_kind": "session",
+          "error_phase": "protocol",
+          "expected_state": "present"
+        },
+        {
+          "id": "tds-error-multi-partial-diff",
+          "field_rule": "only differing fields become not_observed+R_FIELD_DECODE_UNSUPPORTED; identical fields remain present"
+        },
+        {
+          "id": "tds-error-severity-over-25",
+          "error_severity": {
+            "state": "not_observed",
+            "reason": "R_MALFORMED_RECORD"
+          },
+          "connection_outcome": {
+            "state": "present",
+            "value": "incomplete"
+          }
+        },
+        {
+          "id": "tds-error-line-profile-unsupported",
+          "error_line": {
+            "state": "not_observed",
+            "reason": "R_FIELD_DECODE_UNSUPPORTED"
+          },
+          "other_error_fields": "independent"
+        },
+        {
+          "id": "tds-packet-type-0x0f-ambiguous",
+          "tds_packet_type": {
+            "state": "not_observed",
+            "reason": "R_FIELD_DECODE_UNSUPPORTED"
+          },
+          "parse_as_rpc_batch": false
+        }
+      ]
+    },
     "appendix_a_implementation_pins": {
       "mssql": {
-        "sql_fields_predicate": "sql_template/sql_sha256/sql_class apply only when mssql.tds_packet_type == sql_batch; RPC and RPC Batch are not_applicable",
+        "sql_fields_predicate": "sql_template/sql_sha256/sql_class apply only when mssql.tds_packet_type == sql_batch; unambiguous RPC Request is not_applicable; ambiguous 0x0F fails closed and is not parsed as RPC Batch",
+        "error_token_owner": "TDS ERROR token ownership: auth ERROR -> session; no-result SQLBatch/RPC ERROR -> statement; resultset ERROR -> result_set child; protocol error -> error_phase=protocol or fail-closed; severity/state/line follow the same owner rule and v0.3.4 scope=result means response/result-phase ownership",
+        "packet_type_0x0f": "0x0F cannot distinguish rpc_batch from federated_auth: tds_packet_type and affected payload fields are not_observed+R_FIELD_DECODE_UNSUPPORTED; never guess or parse as RPC Batch",
+        "multi_error_fields": "per-field independent; differing values alone fail with R_FIELD_DECODE_UNSUPPORTED, identical values remain present, and MsgText hashes original UTF-16LE bytes",
         "done_rowcount": "take the DONEINPROC row count; a later DONEPROC value of zero must not overwrite it",
         "done_status_flags": "emit the uint32 numeric value (for example 17), never a hexadecimal string"
       },
@@ -6909,7 +7139,30 @@
             "op": "always"
           },
           "persistence_boundary": "event_field",
-          "derivation": null,
+          "derivation": {
+            "kind": "wire_field",
+            "token_owner_rule": "tds-error-ownership-v1",
+            "record_attachment": {
+              "session_auth": {
+                "record_kind": "session",
+                "error_phase": "auth"
+              },
+              "statement_without_result_set": {
+                "record_kind": "statement",
+                "error_phase": "statement"
+              },
+              "result_set": {
+                "record_kind": "result_set",
+                "error_phase": "statement"
+              },
+              "protocol": {
+                "error_phase": "protocol",
+                "otherwise": "not_observed+R_FIELD_DECODE_UNSUPPORTED"
+              }
+            },
+            "scope_interpretation": "catalog scope=result is response/result-phase ownership; the token-owner placement rule controls session, statement, or result_set attachment",
+            "multi_error_rule": "per-field independent comparison; identical values remain present, any differing field alone becomes not_observed+R_FIELD_DECODE_UNSUPPORTED"
+          },
           "normalization_version": null,
           "analyzer_version_state": "planned",
           "delivery_state": "planned"
@@ -6976,8 +7229,29 @@
             "algorithm": "error-message-v1",
             "input_bytes_domain": "protocol-defined exact raw error-message payload bytes",
             "encoding": "binary-safe",
-            "multi_error_rule": "multiple distinct messages for one statement/result are not_observed+R_FIELD_DECODE_UNSUPPORTED",
-            "no_partial_hash": true
+            "multi_error_rule": "per-field independent comparison; identical values remain present, any differing field alone becomes not_observed+R_FIELD_DECODE_UNSUPPORTED",
+            "no_partial_hash": true,
+            "token_owner_rule": "tds-error-ownership-v1",
+            "record_attachment": {
+              "session_auth": {
+                "record_kind": "session",
+                "error_phase": "auth"
+              },
+              "statement_without_result_set": {
+                "record_kind": "statement",
+                "error_phase": "statement"
+              },
+              "result_set": {
+                "record_kind": "result_set",
+                "error_phase": "statement"
+              },
+              "protocol": {
+                "error_phase": "protocol",
+                "otherwise": "not_observed+R_FIELD_DECODE_UNSUPPORTED"
+              }
+            },
+            "scope_interpretation": "catalog scope=result is response/result-phase ownership; the token-owner placement rule controls session, statement, or result_set attachment",
+            "message_field_independence": "identical MsgText bytes remain present; differing MsgText affects only error_message_sha256"
           },
           "normalization_version": "error-message-v1",
           "analyzer_version_state": "planned",
@@ -7388,7 +7662,7 @@
           "delivery_state": "planned"
         },
         {
-          "blind_spot_and_boundary": "TDS 包头 type 字节+方向；未登记类型→not_observed+R_FIELD_ENUM_UNKNOWN；加密→not_observed+R_ENCRYPTED_CONTENT；不得归入猜测类别",
+          "blind_spot_and_boundary": "TDS 包头 type 字节+方向；未登记类型→not_observed+R_FIELD_ENUM_UNKNOWN；包类型 0x0F 在 rpc_batch/federated_auth 间不可区分，PM 决定 3115bf8a：not_observed+R_FIELD_DECODE_UNSUPPORTED，禁猜测或按 RPC Batch 解析；加密→not_observed+R_ENCRYPTED_CONTENT",
           "canonical_name": "mssql.tds_packet_type",
           "enum": [
             "sql_batch",
@@ -7475,7 +7749,22 @@
             "op": "always"
           },
           "persistence_boundary": "count_or_code_only",
-          "derivation": null,
+          "derivation": {
+            "kind": "wire_field",
+            "packet_type_0x0f_rule": "0x0F is ambiguous between rpc_batch and federated_auth until a verified discriminator exists; emit not_observed+R_FIELD_DECODE_UNSUPPORTED and never present rpc_batch/federated_auth for this byte",
+            "unknown_enum_rule": "unknown/unregistered packet types remain not_observed+R_FIELD_ENUM_UNKNOWN",
+            "reserved_unemitted_enum_values": {
+              "rpc_batch": {
+                "wire_byte": "0x0F",
+                "status": "reserved_unemitted_until_verified_discriminator"
+              },
+              "federated_auth": {
+                "wire_byte": "0x0F",
+                "status": "reserved_unemitted_until_verified_discriminator"
+              }
+            },
+            "gap_id": "mssql_rpc_batch_type15_not_captured"
+          },
           "normalization_version": null,
           "analyzer_version_state": "planned",
           "delivery_state": "planned"
@@ -7549,7 +7838,7 @@
           "delivery_state": "planned"
         },
         {
-          "blind_spot_and_boundary": "仅 RPC Request(0x03)/RPC Batch(0x0F) procedure name 字段（截断 256）；不解析参数值；NTLM/Kerberos token 不进入；加密/截断→not_observed+原因码",
+          "blind_spot_and_boundary": "仅 TDS RPC Request(0x03) 的 procedure name 字段（截断 256）；TDS 0x0F 在 rpc_batch/federated_auth 间不可区分，PM 决定 3115bf8a：整包 fail-closed not_observed+R_FIELD_DECODE_UNSUPPORTED，禁按 RPC Batch 解析；不解析参数值；NTLM/Kerberos token 不进入；加密/截断→not_observed+原因码",
           "canonical_name": "mssql.rpc_proc_name",
           "encoding": "TDS UTF-16LE -> Unicode; emitted UTF-8",
           "max_chars": 256,
@@ -7607,17 +7896,17 @@
             "op": "in",
             "field": "mssql.tds_packet_type",
             "values": [
-              "rpc",
-              "rpc_batch"
+              "rpc"
             ]
           },
           "persistence_boundary": "identifier_truncate_no_secret",
           "derivation": {
             "kind": "decoded_identifier",
             "algorithm": "proc-name-v1",
-            "input_bytes_domain": "TDS RPC Request(0x03)/RPC Batch(0x0F) UTF-16LE procedure-name bytes",
+            "input_bytes_domain": "TDS RPC Request(0x03) UTF-16LE procedure-name bytes only; ambiguous packet type 0x0F is not parsed as RPC Batch",
             "max_code_points": 256,
-            "sync_state_with": "mssql.rpc_proc_name_sha256"
+            "sync_state_with": "mssql.rpc_proc_name_sha256",
+            "packet_type_0x0f_rule": "not_observed+R_FIELD_DECODE_UNSUPPORTED; never label rpc_batch/federated_auth or guess"
           },
           "normalization_version": "proc-name-v1",
           "analyzer_version_state": "planned",
@@ -7683,8 +7972,7 @@
             "op": "in",
             "field": "mssql.tds_packet_type",
             "values": [
-              "rpc",
-              "rpc_batch"
+              "rpc"
             ]
           },
           "persistence_boundary": "hash_only",
@@ -7695,7 +7983,8 @@
             "byte_domain": "UTF-8 bytes of exact emitted rpc_proc_name",
             "encoding": "UTF-8",
             "sync_state_with": "mssql.rpc_proc_name",
-            "no_partial_hash": true
+            "no_partial_hash": true,
+            "packet_type_0x0f_rule": "both RPC name fields are not_observed+R_FIELD_DECODE_UNSUPPORTED; hash-only output is forbidden"
           },
           "normalization_version": "proc-name-v1",
           "analyzer_version_state": "planned",
@@ -7767,7 +8056,36 @@
             "op": "always"
           },
           "persistence_boundary": "count_or_code_only",
-          "derivation": null,
+          "derivation": {
+            "kind": "wire_field",
+            "token_owner_rule": "tds-error-ownership-v1",
+            "record_attachment": {
+              "session_auth": {
+                "record_kind": "session",
+                "error_phase": "auth"
+              },
+              "statement_without_result_set": {
+                "record_kind": "statement",
+                "error_phase": "statement"
+              },
+              "result_set": {
+                "record_kind": "result_set",
+                "error_phase": "statement"
+              },
+              "protocol": {
+                "error_phase": "protocol",
+                "otherwise": "not_observed+R_FIELD_DECODE_UNSUPPORTED"
+              }
+            },
+            "scope_interpretation": "catalog scope=result is response/result-phase ownership; the token-owner placement rule controls session, statement, or result_set attachment",
+            "multi_error_rule": "per-field independent comparison; identical values remain present, any differing field alone becomes not_observed+R_FIELD_DECODE_UNSUPPORTED",
+            "allowed_values": [
+              "auth",
+              "statement",
+              "protocol"
+            ],
+            "unknown_rule": "never present unknown; protocol phase that cannot be established fails closed with R_FIELD_DECODE_UNSUPPORTED"
+          },
           "normalization_version": null,
           "analyzer_version_state": "planned",
           "delivery_state": "planned"
@@ -8160,7 +8478,31 @@
           "priority": "P1",
           "severity": "should",
           "wire_type": "uint8",
-          "derivation": null,
+          "derivation": {
+            "kind": "wire_field",
+            "token_owner_rule": "tds-error-ownership-v1",
+            "record_attachment": {
+              "session_auth": {
+                "record_kind": "session",
+                "error_phase": "auth"
+              },
+              "statement_without_result_set": {
+                "record_kind": "statement",
+                "error_phase": "statement"
+              },
+              "result_set": {
+                "record_kind": "result_set",
+                "error_phase": "statement"
+              },
+              "protocol": {
+                "error_phase": "protocol",
+                "otherwise": "not_observed+R_FIELD_DECODE_UNSUPPORTED"
+              }
+            },
+            "scope_interpretation": "catalog scope=result is response/result-phase ownership; the token-owner placement rule controls session, statement, or result_set attachment",
+            "multi_error_rule": "per-field independent comparison; identical values remain present, any differing field alone becomes not_observed+R_FIELD_DECODE_UNSUPPORTED",
+            "profile_rule": "uint8 Class 0..25; Class>25 is not_observed+R_MALFORMED_RECORD and never clamped or dropped"
+          },
           "normalization_version": null
         },
         {
@@ -8244,7 +8586,30 @@
           "priority": "P1",
           "severity": "should",
           "wire_type": "uint8",
-          "derivation": null,
+          "derivation": {
+            "kind": "wire_field",
+            "token_owner_rule": "tds-error-ownership-v1",
+            "record_attachment": {
+              "session_auth": {
+                "record_kind": "session",
+                "error_phase": "auth"
+              },
+              "statement_without_result_set": {
+                "record_kind": "statement",
+                "error_phase": "statement"
+              },
+              "result_set": {
+                "record_kind": "result_set",
+                "error_phase": "statement"
+              },
+              "protocol": {
+                "error_phase": "protocol",
+                "otherwise": "not_observed+R_FIELD_DECODE_UNSUPPORTED"
+              }
+            },
+            "scope_interpretation": "catalog scope=result is response/result-phase ownership; the token-owner placement rule controls session, statement, or result_set attachment",
+            "multi_error_rule": "per-field independent comparison; identical values remain present, any differing field alone becomes not_observed+R_FIELD_DECODE_UNSUPPORTED"
+          },
           "normalization_version": null
         },
         {
@@ -8328,7 +8693,31 @@
           "priority": "P1",
           "severity": "should",
           "wire_type": "uint32",
-          "derivation": null,
+          "derivation": {
+            "kind": "wire_field",
+            "token_owner_rule": "tds-error-ownership-v1",
+            "record_attachment": {
+              "session_auth": {
+                "record_kind": "session",
+                "error_phase": "auth"
+              },
+              "statement_without_result_set": {
+                "record_kind": "statement",
+                "error_phase": "statement"
+              },
+              "result_set": {
+                "record_kind": "result_set",
+                "error_phase": "statement"
+              },
+              "protocol": {
+                "error_phase": "protocol",
+                "otherwise": "not_observed+R_FIELD_DECODE_UNSUPPORTED"
+              }
+            },
+            "scope_interpretation": "catalog scope=result is response/result-phase ownership; the token-owner placement rule controls session, statement, or result_set attachment",
+            "multi_error_rule": "per-field independent comparison; identical values remain present, any differing field alone becomes not_observed+R_FIELD_DECODE_UNSUPPORTED",
+            "profile_rule": "uint32 little-endian LineNumber only on TDS 7.2+/7.4/8.0 4-byte profile; unsupported profile is not_observed+R_FIELD_DECODE_UNSUPPORTED"
+          },
           "normalization_version": null
         }
       ],
@@ -9240,8 +9629,12 @@
             "op": "always"
           },
           "persistence_boundary": "event_field",
-          "derivation": null,
+          "derivation": {
+            "kind": "wire_field",
+            "multi_error_rule": "same statement with multiple Oracle error codes: identical ORA-xxxxx values are idempotent present; any two observed codes that differ (including the same message text with different codes) emit not_observed+R_FIELD_DECODE_UNSUPPORTED; never choose the first, overwrite, or concatenate"
+          },
           "normalization_version": null,
+          "multi_error_rule": "same statement with multiple Oracle error codes: identical ORA-xxxxx values are idempotent present; any two observed codes that differ (including the same message text with different codes) emit not_observed+R_FIELD_DECODE_UNSUPPORTED; never choose the first, overwrite, or concatenate",
           "analyzer_version_state": "planned",
           "delivery_state": "planned"
         },

@@ -188,7 +188,7 @@
     {
       "id": "proc-name-v1",
       "normalization_version": "proc-name-v1",
-      "input_domain": "TDS RPC Request(0x03)/RPC Batch(0x0F) UTF-16LE procedure-name bytes",
+      "input_domain": "TDS RPC Request(0x03) UTF-16LE procedure-name bytes; packet type 0x0F is ambiguous and must fail closed with R_FIELD_DECODE_UNSUPPORTED, never parsed as RPC Batch",
       "encoding": "strict UTF-16LE -> Unicode scalar sequence; exact emitted name UTF-8 for SHA-256",
       "max_code_points": 256,
       "sha256": "lowercase_hex(SHA256(UTF8(exact_emitted_rpc_proc_name)))",
@@ -196,6 +196,21 @@
         "mssql.rpc_proc_name",
         "mssql.rpc_proc_name_sha256"
       ],
+      "interface_precondition": {
+        "accepted_packet_types": [
+          "rpc"
+        ],
+        "ambiguous_packet_types": {
+          "0x0f": {
+            "classification": "rpc_batch_or_federated_auth",
+            "expected_state": "not_observed",
+            "expected_reason": "R_FIELD_DECODE_UNSUPPORTED",
+            "parse_as_rpc_batch": false,
+            "rpc_batch_and_federated_auth_status": "reserved_unemitted_until_verified_discriminator"
+          }
+        },
+        "rule": "parse procedure name only after unambiguous RPC classification"
+      },
       "golden_vectors": [
         {
           "id": "proc-1",
@@ -239,6 +254,15 @@
           "proc_id_map_hit": false,
           "expected_state": "not_observed",
           "expected_reason": "R_FIELD_DECODE_UNSUPPORTED"
+        }
+      ],
+      "negative_vectors": [
+        {
+          "id": "proc-packet-type-0x0f-ambiguous",
+          "packet_type": "0x0f",
+          "expected_state": "not_observed",
+          "expected_reason": "R_FIELD_DECODE_UNSUPPORTED",
+          "parse_as_rpc_batch": false
         }
       ]
     },
@@ -328,6 +352,10 @@
         "oracle": "TTC error response raw error text bytes without conversion"
       },
       "multi_error_rule": "multiple distinct messages for one statement/result -> not_observed + R_FIELD_DECODE_UNSUPPORTED; never concatenate or select",
+      "mssql_token_owner_rule": {
+        "record_attachment": "auth ERROR -> session/auth; no-result SQLBatch/RPC ERROR -> statement; resultset ERROR -> result_set child; protocol error -> error_phase=protocol or fail-closed",
+        "message_field_independence": "MsgText is compared independently from error_number/error_phase/error_severity/error_state/error_line; all observed MsgText bytes identical -> present; any differing MsgText -> only error_message_sha256 not_observed + R_FIELD_DECODE_UNSUPPORTED"
+      },
       "golden_vectors": [
         {
           "id": "error-empty",
@@ -454,6 +482,7 @@
     "gate0_document_sha256": "3f8e571eb3091f4ecb4792ab0055d08fd82971948c39378858b5ae92412bb385",
     "gate0_inputs_sha256": "baa8b7b070b84c57839f4ab13e4d0f9521515812bd52cd2ef062270b00298f39",
     "advisor_overlay_v0_3_4_sha256": "dc60f67e9dd60722eebf6c06b087c7b2c43b2a7ccedab1d2554e51941f3f1566",
-    "advisor_overlay_v0_3_4_approval_sha256": "2ea114091b2a90ce432e6afffffc570ef40316f7461a63282e8ec3981b750ded"
+    "advisor_overlay_v0_3_4_approval_sha256": "2ea114091b2a90ce432e6afffffc570ef40316f7461a63282e8ec3981b750ded",
+    "tds_error_ownership_0f_decision_sha256": "3115bf8a8c5a833d23033a7a8ce91f309c49284cffc51aecd6c1c500ea12d7ad"
   }
 }

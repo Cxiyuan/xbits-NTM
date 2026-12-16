@@ -140,19 +140,20 @@ class DbOverlayV07R4VerifierTests(unittest.TestCase):
 
         self._assert_mutation_rejected(source_binding_drift)
 
-    def test_external_source_paths_are_provenance_only(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            root = self._copy_root(Path(tmp))
-            docs = self._load_docs(root)
-            decoy = Path(tmp) / "host-source-decoy.txt"
-            decoy.write_text("different bytes than any approved external source", encoding="utf-8")
-            for entry in docs["overlay"]["sources"].values():
-                entry["path"] = str(decoy)
-            docs["coverage"]["sources"] = copy.deepcopy(docs["overlay"]["sources"])
-            self._write_synced(root, docs)
+    def test_sources_are_host_path_free_and_digest_bound(self) -> None:
+        sources = json.loads(
+            (ROOT / ARTIFACT_PATHS["overlay"]).read_text(encoding="utf-8")
+        )["sources"]
+        self.assertNotIn("/root/", json.dumps(sources, sort_keys=True))
+        self.assertTrue(all("path" not in entry for entry in sources.values()))
 
-            summary = self.verifier.verify(root)
-            self.assertEqual("pass", summary["status"])
+        def host_path_reintroduced(docs: dict[str, dict[str, Any]]) -> None:
+            docs["overlay"]["sources"]["tds_error_ownership_0f_pm_decision"][
+                "path"
+            ] = "/root/xbits-notes/should-not-enter-contract.md"
+            docs["coverage"]["sources"] = copy.deepcopy(docs["overlay"]["sources"])
+
+        self._assert_mutation_rejected(host_path_reintroduced)
 
     def test_field_set_structure_role_and_states_fail_closed(self) -> None:
         def duplicate_field(docs: dict[str, dict[str, Any]]) -> None:
@@ -318,6 +319,140 @@ class DbOverlayV07R4VerifierTests(unittest.TestCase):
             self._coverage_field(docs, "postgresql.protocol_version")["verification_state"] = "verified"
 
         self._assert_mutation_rejected(planned_verified)
+
+    def test_tds_error_ownership_and_0x0f_are_fail_closed(self) -> None:
+        def decision_binding_drift(docs: dict[str, dict[str, Any]]) -> None:
+            docs["overlay"]["approval"]["tds_error_ownership_0f_decision_sha256"] = "0" * 64
+            docs["coverage"]["approval"] = copy.deepcopy(docs["overlay"]["approval"])
+
+        self._assert_mutation_rejected(decision_binding_drift)
+
+        def packet_0x0f_guessed(docs: dict[str, dict[str, Any]]) -> None:
+            proc = next(
+                item
+                for item in docs["algorithms"]["algorithms"]
+                if item["id"] == "proc-name-v1"
+            )
+            proc["interface_precondition"]["ambiguous_packet_types"]["0x0f"][
+                "parse_as_rpc_batch"
+            ] = True
+
+        self._assert_mutation_rejected(packet_0x0f_guessed)
+
+        def token_owner_drift(docs: dict[str, dict[str, Any]]) -> None:
+            field = self._coverage_field(docs, "mssql.error_severity")
+            field["derivation"]["record_attachment"]["session_auth"]["record_kind"] = "statement"
+
+        self._assert_mutation_rejected(token_owner_drift)
+
+        def rpc_batch_predicate_reopened(docs: dict[str, dict[str, Any]]) -> None:
+            field = self._coverage_field(docs, "mssql.rpc_proc_name")
+            field["applicability_predicate"] = {
+                "op": "in",
+                "field": "mssql.tds_packet_type",
+                "values": ["rpc", "rpc_batch"],
+            }
+
+        self._assert_mutation_rejected(rpc_batch_predicate_reopened)
+
+        def auth_error_placed_on_resultset(docs: dict[str, dict[str, Any]]) -> None:
+            schema_relation = next(
+                item
+                for item in docs["schema"]["x-xbits-relations"]
+                if item["id"] == "tds-error-token-owner-and-0x0f"
+            )
+            policy = docs["overlay"]["policy"]["tds_error_ownership_and_0x0f"]
+            schema_relation["ownership_branches"]["auth_error"]["record_kind"] = "result_set"
+            policy["ownership_branches"]["auth_error"]["record_kind"] = "result_set"
+            docs["coverage"]["policy"] = copy.deepcopy(docs["overlay"]["policy"])
+
+        self._assert_mutation_rejected(auth_error_placed_on_resultset)
+
+        def resultset_error_missing_index(docs: dict[str, dict[str, Any]]) -> None:
+            schema_relation = next(
+                item
+                for item in docs["schema"]["x-xbits-relations"]
+                if item["id"] == "tds-error-token-owner-and-0x0f"
+            )
+            policy = docs["overlay"]["policy"]["tds_error_ownership_and_0x0f"]
+            schema_relation["ownership_branches"]["resultset_error"][
+                "required_record_keys"
+            ].remove("resultset_index")
+            policy["ownership_branches"]["resultset_error"][
+                "required_record_keys"
+            ].remove("resultset_index")
+            docs["coverage"]["policy"] = copy.deepcopy(docs["overlay"]["policy"])
+
+        self._assert_mutation_rejected(resultset_error_missing_index)
+
+        def error_phase_mismatch(docs: dict[str, dict[str, Any]]) -> None:
+            schema_relation = next(
+                item
+                for item in docs["schema"]["x-xbits-relations"]
+                if item["id"] == "tds-error-token-owner-and-0x0f"
+            )
+            policy = docs["overlay"]["policy"]["tds_error_ownership_and_0x0f"]
+            schema_relation["ownership_branches"]["resultset_error"]["error_phase"] = "auth"
+            policy["ownership_branches"]["resultset_error"]["error_phase"] = "auth"
+            docs["coverage"]["policy"] = copy.deepcopy(docs["overlay"]["policy"])
+
+        self._assert_mutation_rejected(error_phase_mismatch)
+
+        def reserved_0x0f_enum_made_emittable(docs: dict[str, dict[str, Any]]) -> None:
+            field = self._coverage_field(docs, "mssql.tds_packet_type")
+            field["derivation"]["reserved_unemitted_enum_values"]["rpc_batch"][
+                "status"
+            ] = "emittable"
+
+        self._assert_mutation_rejected(reserved_0x0f_enum_made_emittable)
+
+        def golden_fixture_drift(docs: dict[str, dict[str, Any]]) -> None:
+            policy = docs["overlay"]["policy"]["tds_error_ownership_and_0x0f"]
+            fixture = next(
+                item
+                for item in policy["golden_fixtures"]
+                if item["id"] == "tds-packet-type-0x0f-ambiguous"
+            )
+            fixture["parse_as_rpc_batch"] = True
+            docs["coverage"]["policy"] = copy.deepcopy(docs["overlay"]["policy"])
+
+        self._assert_mutation_rejected(golden_fixture_drift)
+
+        def relation_removed(docs: dict[str, dict[str, Any]]) -> None:
+            relations = docs["schema"]["x-xbits-relations"]
+            relations[:] = [
+                item
+                for item in relations
+                if item["id"] != "tds-error-token-owner-and-0x0f"
+            ]
+
+        self._assert_mutation_rejected(relation_removed)
+
+    def test_oracle_error_code_multi_error_rule_is_fail_closed(self) -> None:
+        def field_rule_removed(docs: dict[str, dict[str, Any]]) -> None:
+            self._coverage_field(docs, "oracle.error_code").pop("multi_error_rule")
+
+        self._assert_mutation_rejected(field_rule_removed)
+
+        def first_error_selection_reopened(docs: dict[str, dict[str, Any]]) -> None:
+            relation = next(
+                item
+                for item in docs["schema"]["x-xbits-relations"]
+                if item["id"] == "oracle-error-code-multi-error"
+            )
+            relation["behavior"] = "emit the first ORA code when multiple errors differ"
+
+        self._assert_mutation_rejected(first_error_selection_reopened)
+
+        def relation_removed(docs: dict[str, dict[str, Any]]) -> None:
+            relations = docs["schema"]["x-xbits-relations"]
+            relations[:] = [
+                item
+                for item in relations
+                if item["id"] != "oracle-error-code-multi-error"
+            ]
+
+        self._assert_mutation_rejected(relation_removed)
 
     def test_schema_cells_branches_session_key_health_and_relations(self) -> None:
         def missing_cell(docs: dict[str, dict[str, Any]]) -> None:

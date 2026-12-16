@@ -19692,6 +19692,146 @@
       "behavior": "binary-safe protocol slice; distinct multi-error messages fail closed"
     },
     {
+      "id": "tds-error-token-owner-and-0x0f",
+      "protocol": "mssql",
+      "fields": [
+        "mssql.error_number",
+        "mssql.error_message_sha256",
+        "mssql.error_phase",
+        "mssql.error_severity",
+        "mssql.error_state",
+        "mssql.error_line",
+        "mssql.tds_packet_type",
+        "mssql.rpc_proc_name",
+        "mssql.rpc_proc_name_sha256",
+        "mssql.sql_template",
+        "mssql.sql_sha256",
+        "mssql.sql_class"
+      ],
+      "scope_interpretation": "v0.3.4 scope=result means response/result-phase ownership; the ownership branch controls whether the record is session, statement, or result_set",
+      "ownership_branches": {
+        "auth_error": {
+          "record_kind": "session",
+          "condition": "login/auth-phase ERROR token",
+          "error_phase": "auth",
+          "allowed_error_fields": [
+            "mssql.error_number",
+            "mssql.error_message_sha256",
+            "mssql.error_phase",
+            "mssql.error_severity",
+            "mssql.error_state",
+            "mssql.error_line"
+          ],
+          "required_field_cells_when_error_token_is_attached": [
+            "mssql.error_number",
+            "mssql.error_message_sha256",
+            "mssql.error_phase",
+            "mssql.error_severity",
+            "mssql.error_state",
+            "mssql.error_line"
+          ],
+          "required_record_keys": [
+            "session_key"
+          ],
+          "forbidden_record_keys": [
+            "statement_index",
+            "resultset_index"
+          ],
+          "forbidden_record_kinds": [
+            "statement",
+            "result_set"
+          ]
+        },
+        "statement_error_without_result_set": {
+          "record_kind": "statement",
+          "condition": "SQLBatch/RPC ERROR token without a result set",
+          "packet_types": [
+            "sql_batch",
+            "rpc"
+          ],
+          "error_phase": "statement",
+          "allowed_error_fields": [
+            "mssql.error_number",
+            "mssql.error_message_sha256",
+            "mssql.error_phase",
+            "mssql.error_severity",
+            "mssql.error_state",
+            "mssql.error_line"
+          ],
+          "required_field_cells_when_error_token_is_attached": [
+            "mssql.error_number",
+            "mssql.error_message_sha256",
+            "mssql.error_phase",
+            "mssql.error_severity",
+            "mssql.error_state",
+            "mssql.error_line"
+          ],
+          "required_record_keys": [
+            "session_key",
+            "statement_index"
+          ],
+          "forbidden_record_keys": [
+            "resultset_index"
+          ],
+          "forbidden_record_kinds": [
+            "session",
+            "result_set"
+          ]
+        },
+        "resultset_error": {
+          "record_kind": "result_set",
+          "condition": "ERROR token belonging to a result set",
+          "error_phase": "statement",
+          "allowed_error_fields": [
+            "mssql.error_number",
+            "mssql.error_message_sha256",
+            "mssql.error_phase",
+            "mssql.error_severity",
+            "mssql.error_state",
+            "mssql.error_line"
+          ],
+          "required_field_cells_when_error_token_is_attached": [
+            "mssql.error_number",
+            "mssql.error_message_sha256",
+            "mssql.error_phase",
+            "mssql.error_severity",
+            "mssql.error_state",
+            "mssql.error_line"
+          ],
+          "required_record_keys": [
+            "session_key",
+            "statement_index",
+            "resultset_index"
+          ],
+          "forbidden_record_keys": [],
+          "forbidden_record_kinds": [
+            "session",
+            "statement"
+          ]
+        }
+      },
+      "enum_value_rules": {
+        "rpc_batch": {
+          "wire_byte": "0x0F",
+          "status": "reserved_unemitted_until_verified_discriminator"
+        },
+        "federated_auth": {
+          "wire_byte": "0x0F",
+          "status": "reserved_unemitted_until_verified_discriminator"
+        }
+      },
+      "packet_type_0x0f_rule": "byte 0x0F emits mssql.tds_packet_type=not_observed+R_FIELD_DECODE_UNSUPPORTED; rpc_batch and federated_auth remain registered enum values but are reserved_unemitted_until_verified_discriminator; never parse payload as RPC Batch; affected rpc/sql fields fail closed with not_observed+R_FIELD_DECODE_UNSUPPORTED",
+      "behavior": "auth ERROR attaches to session with error_phase=auth; no-result SQLBatch/RPC ERROR attaches to statement with error_phase=statement; resultset ERROR attaches to result_set child keyed by (session_key, statement_index, resultset_index) with error_phase=statement; protocol-level error uses error_phase=protocol or fail-closed R_FIELD_DECODE_UNSUPPORTED; severity/state/line follow the same token-owner rule and v0.3.4 scope=result means response/result-phase ownership; multi-error comparison is per-field independent and MsgText hashes raw UTF-16LE; Class>25 is R_MALFORMED_RECORD; unsupported error_line profile is R_FIELD_DECODE_UNSUPPORTED; packet type 0x0F is ambiguous rpc_batch/federated_auth and fails closed as not_observed+R_FIELD_DECODE_UNSUPPORTED without parsing as RPC Batch"
+    },
+    {
+      "id": "oracle-error-code-multi-error",
+      "protocol": "oracle",
+      "fields": [
+        "oracle.error_code"
+      ],
+      "behavior": "same statement with multiple Oracle error codes: identical ORA-xxxxx values are idempotent present; any two observed codes that differ (including the same message text with different codes) emit not_observed+R_FIELD_DECODE_UNSUPPORTED; never choose the first, overwrite, or concatenate"
+    },
+    {
       "id": "health-reason-union",
       "behavior": "computed from emitted not_observed field cells plus record_reason_codes, ordered by precedence"
     },
