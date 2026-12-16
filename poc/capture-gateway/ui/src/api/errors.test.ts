@@ -1,10 +1,16 @@
 import { describe, expect, it } from 'vitest';
 import {
   ApiError,
+  LOGS_UNAVAILABLE_CODE,
+  RECORDER_UNAVAILABLE_CODE,
   apiErrorFromResponse,
+  capabilityUnavailableFeature,
   formatSettingsValidationPath,
+  isCapabilityUnavailable,
   isFilterValidationDetails,
   isInvalidComponentError,
+  isLogsUnavailable,
+  isRecorderUnavailable,
   isSettingsValidationDetails,
   networkApiError,
   parseErrorEnvelope,
@@ -155,6 +161,43 @@ describe('validator details and invalid_component', () => {
       ),
     ).toBe(false);
     expect(isInvalidComponentError(new Error('invalid_component'))).toBe(false);
+  });
+
+  it('treats logs_unavailable 404 as capability unavailable without swallowing 503', () => {
+    const logs = apiErrorFromResponse(404, {
+      error: {
+        code: LOGS_UNAVAILABLE_CODE,
+        message: 'bounded diagnostic logs are not available in v0.3.3',
+        request_id: 'req-logs',
+      },
+    });
+    expect(isCapabilityUnavailable(logs)).toBe(true);
+    expect(isLogsUnavailable(logs)).toBe(true);
+    expect(isRecorderUnavailable(logs)).toBe(false);
+    expect(capabilityUnavailableFeature(logs)).toBe('诊断日志能力不可用');
+
+    const recorder = apiErrorFromResponse(501, {
+      error: {
+        code: RECORDER_UNAVAILABLE_CODE,
+        message: 'temporary recording is not implemented in P0',
+        request_id: 'req-rec',
+      },
+    });
+    expect(isCapabilityUnavailable(recorder)).toBe(true);
+    expect(isRecorderUnavailable(recorder)).toBe(true);
+    expect(isLogsUnavailable(recorder)).toBe(false);
+    expect(capabilityUnavailableFeature(recorder)).toBe('录制未实现（P1）');
+
+    const unavailable = apiErrorFromResponse(503, {
+      error: {
+        code: 'service_unavailable',
+        message: 'capture gateway is temporarily unavailable',
+        request_id: 'req-503',
+      },
+    });
+    expect(isCapabilityUnavailable(unavailable)).toBe(false);
+    expect(isLogsUnavailable(unavailable)).toBe(false);
+    expect(isRecorderUnavailable(unavailable)).toBe(false);
   });
 });
 

@@ -9,6 +9,7 @@ import {
   feedListFixture,
   metricsFixture,
   recordingListFixture,
+  uiOverviewFixture,
 } from '../test-utils/apiFixtures';
 import { errorResponse, jsonResponse, stubApi } from '../test-utils/stubApi';
 
@@ -302,5 +303,192 @@ describe('OverviewPage', () => {
     expect((await screen.findAllByText('/v1/metrics')).length).toBeGreaterThan(0);
     expect(screen.getByText('资源水位')).toBeVisible();
     expect(screen.getByText('时间源')).toBeVisible();
+  });
+
+  it('renders server-reported source_errors from /v1/ui/overview with retryable and occurred_at', async () => {
+    stubApi({
+      ...okOverviewRoutes(),
+      '/v1/ui/overview': jsonResponse(
+        200,
+        uiOverviewFixture({
+          sourceErrors: [
+            {
+              code: 'capture_degraded',
+              message: 'capture ring allocation is degraded',
+              retryable: true,
+              occurred_at: '2026-12-15T00:00:00Z',
+            },
+            {
+              code: 'interface_offline',
+              message: 'capture source offline: interface eth0 link down',
+              retryable: false,
+              occurred_at: '2026-12-14T23:59:00Z',
+            },
+          ],
+        }),
+      ),
+    });
+    renderApp('/');
+
+    expect(await screen.findByText('capture_degraded')).toBeVisible();
+    expect(screen.getByText('capture ring allocation is degraded')).toBeVisible();
+    expect(
+      screen.getByText('capture source offline: interface eth0 link down'),
+    ).toBeVisible();
+    expect(screen.getByText('2026-12-15 00:00:00 UTC')).toBeVisible();
+    expect(screen.queryByText('无数据源错误')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('data-table-error')).not.toBeInTheDocument();
+    const row = screen.getByText('capture_degraded').closest('tr');
+    expect(row).not.toBeNull();
+    expect(within(row as HTMLElement).getByText('是')).toBeVisible();
+    const offlineRow = screen
+      .getByText('interface_offline')
+      .closest('tr');
+    expect(offlineRow).not.toBeNull();
+    expect(within(offlineRow as HTMLElement).getByText('否')).toBeVisible();
+  });
+
+  it('shows an overview query error as a source-error row without dropping loaded data', async () => {
+    stubApi({
+      ...okOverviewRoutes(),
+      '/v1/ui/overview': errorResponse(
+        503,
+        'SERVICE_UNAVAILABLE',
+        'overview unavailable',
+      ),
+    });
+    renderApp('/');
+
+    expect(await screen.findByText('服务状态')).toBeVisible();
+    const errorSection = screen.getByText('数据源错误').closest('section');
+    expect(errorSection).not.toBeNull();
+    await waitFor(() => {
+      expect(
+        within(errorSection as HTMLElement).getByText('/v1/ui/overview'),
+      ).toBeVisible();
+    });
+    expect(
+      within(errorSection as HTMLElement).getByText('SERVICE_UNAVAILABLE'),
+    ).toBeVisible();
+    expect(within(errorSection as HTMLElement).queryByText('无数据源错误')).not.toBeInTheDocument();
+  });
+
+  it('renders config revision_error and last_error values', async () => {
+    const applied = appliedConfigFixture();
+    const desired = desiredConfigFixture();
+    stubApi({
+      ...okOverviewRoutes(),
+      '/v1/config/applied': jsonResponse(200, {
+        ...applied,
+        revision_error: {
+          code: 'apply_failed',
+          message: 'fanout rebind failed',
+          retryable: true,
+          occurred_at: '2026-12-15T00:00:00Z',
+        },
+      }),
+      '/v1/config/desired': jsonResponse(200, {
+        ...desired,
+        last_error: {
+          code: 'validation_failed',
+          message: 'desired revision rejected',
+          retryable: false,
+          occurred_at: '2026-12-15T00:00:01Z',
+        },
+      }),
+    });
+    renderApp('/');
+
+    await waitFor(() => {
+      expect(screen.getByTestId('overview-applied-revision-error')).toHaveTextContent(
+        'apply_failed: fanout rebind failed',
+      );
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId('overview-desired-last-error')).toHaveTextContent(
+        'validation_failed: desired revision rejected',
+      );
+    });
+  });
+
+  it('renders null config revision_error and last_error as 无, not 未知', async () => {
+    const applied = appliedConfigFixture();
+    const desired = desiredConfigFixture();
+    stubApi({
+      ...okOverviewRoutes(),
+      '/v1/config/applied': jsonResponse(200, {
+        ...applied,
+        revision_error: null,
+      }),
+      '/v1/config/desired': jsonResponse(200, {
+        ...desired,
+        last_error: null,
+      }),
+    });
+    renderApp('/');
+
+    await waitFor(() => {
+      expect(screen.getByTestId('overview-applied-revision-error')).toHaveTextContent('无');
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId('overview-desired-last-error')).toHaveTextContent('无');
+    });
+    expect(screen.getByTestId('overview-applied-revision-error')).not.toHaveTextContent('未知');
+    expect(screen.getByTestId('overview-desired-last-error')).not.toHaveTextContent('未知');
+  });
+
+  it('shows a top-level STALE banner with last successful sample time and row-level STALE badges', async () => {
+    const staleResources = metricsFixture().resources.map((sample) => ({
+      ...sample,
+      sampled_at: '2026-12-15T00:00:00Z',
+    }));
+    const metrics = {
+      ...metricsFixture(),
+      generated_at: '2026-12-15T00:02:00Z',
+      resources: staleResources,
+    };
+    stubApi({
+      ...okOverviewRoutes(),
+      '/v1/metrics': jsonResponse(200, metrics),
+      '/v1/ui/overview': jsonResponse(
+        200,
+        uiOverviewFixture({
+          generatedAt: '2026-12-15T00:02:00Z',
+          resources: staleResources,
+        }),
+      ),
+    });
+    renderApp('/');
+
+    const banner = await screen.findByTestId('overview-stale-banner');
+    expect(banner).toHaveTextContent('STALE');
+    expect(banner).toHaveTextContent('2026-12-15 00:00:00 UTC');
+    expect(screen.queryByTestId('global-stale')).not.toBeInTheDocument();
+    expect(
+      await screen.findByTestId('resource-stale-memory_bytes:gateway'),
+    ).toHaveTextContent('STALE');
+  });
+
+  it('does not show a top-level STALE banner for fresh resource samples', async () => {
+    const freshResources = metricsFixture().resources;
+    stubApi({
+      ...okOverviewRoutes(),
+      '/v1/metrics': jsonResponse(
+        200,
+        metricsFixture({ resourceCurrent: 0 }),
+      ),
+      '/v1/ui/overview': jsonResponse(
+        200,
+        uiOverviewFixture({
+          generatedAt: '2026-12-14T10:00:00Z',
+          resources: freshResources,
+        }),
+      ),
+    });
+    renderApp('/');
+
+    expect(await screen.findByText('memory_bytes')).toBeVisible();
+    expect(screen.queryByTestId('overview-stale-banner')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('resource-stale-memory_bytes:gateway')).not.toBeInTheDocument();
   });
 });

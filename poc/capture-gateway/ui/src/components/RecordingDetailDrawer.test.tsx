@@ -816,6 +816,23 @@ describe('RecordingDetailDrawer P-4', () => {
     },
   );
 
+  it('renders recording reason codes as readable copy while retaining the raw reason title', async () => {
+    const failed = recordingStatusFixture({
+      id: 'rec-detail',
+      state: 'FAILED',
+      error: 'recorder_unavailable',
+    });
+    stubApi(baseRoutes(failed));
+    renderApp('/recordings');
+    await openDetail();
+
+    const content = screen.getByTestId('recording-detail-content');
+    const errorText = within(content).getByTestId('recording-detail-error-text');
+    expect(errorText).toHaveTextContent('录制未实现（P1）');
+    expect(errorText).not.toHaveTextContent('recorder_unavailable');
+    expect(errorText).toHaveAttribute('title', 'recorder_unavailable');
+  });
+
   it('renews CSRF once on 403 stop, reuses the same key, keeps the session and updates detail', async () => {
     const activeDetail = recordingStatusFixture({
       id: 'rec-detail',

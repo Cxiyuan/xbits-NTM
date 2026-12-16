@@ -437,4 +437,50 @@ describe('LogsPage P-7', () => {
     expect(String(logsCalls()[1]?.[0])).not.toMatch(/since_seq|null|undefined|NaN/);
     await waitFor(() => expect(screen.getByText('newer log')).toBeVisible());
   });
+
+  it('renders 404 logs_unavailable as a single capability-unavailable placeholder without retries or fake rows', async () => {
+    stubApi({
+      '/v1/logs': () =>
+        jsonResponse(404, {
+          error: {
+            code: 'logs_unavailable',
+            message: 'bounded diagnostic logs are not available in v0.3.3',
+            request_id: 'req-logs-unavailable',
+            timestamp: '2026-12-14T10:00:00Z',
+          },
+        }),
+    });
+    renderApp('/logs');
+
+    const placeholder = await screen.findByTestId('data-table-unavailable');
+    expect(placeholder).toBeVisible();
+    expect(placeholder).toHaveTextContent('诊断日志能力不可用');
+    expect(placeholder).toHaveTextContent(
+      'logs_unavailable: bounded diagnostic logs are not available in v0.3.3（request_id: req-logs-unavailable）',
+    );
+    expect(screen.getAllByTestId('capability-unavailable')).toHaveLength(1);
+    expect(screen.queryByTestId('data-table-error')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('data-table-empty')).not.toBeInTheDocument();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(document.querySelectorAll('[data-row-key]')).toHaveLength(0);
+    expect(screen.queryByText(/数据过期/)).not.toBeInTheDocument();
+    expect(logsCalls()).toHaveLength(1);
+
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    expect(logsCalls()).toHaveLength(1);
+  });
+
+  it('keeps 503 service_unavailable as a generic error rather than a capability placeholder', async () => {
+    stubApi({
+      '/v1/logs': () =>
+        errorResponse(503, 'service_unavailable', 'logs unavailable'),
+    });
+    renderApp('/logs');
+
+    const error = await screen.findByTestId('data-table-error');
+    expect(error).toHaveTextContent('服务不可用：service_unavailable: logs unavailable');
+    expect(error).toHaveTextContent('test-request');
+    expect(screen.queryByTestId('data-table-unavailable')).not.toBeInTheDocument();
+    expect(await screen.findByTestId('stale-banner')).toHaveTextContent('数据过期');
+  });
 });

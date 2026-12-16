@@ -38,6 +38,7 @@ export const NETWORK_ERROR_CODE = 'NETWORK_ERROR';
 export const SERVICE_UNAVAILABLE_CODE = 'SERVICE_UNAVAILABLE';
 export const NOT_IMPLEMENTED_CODE = 'NOT_IMPLEMENTED';
 export const RECORDER_UNAVAILABLE_CODE = 'recorder_unavailable';
+export const LOGS_UNAVAILABLE_CODE = 'logs_unavailable';
 
 const SETTINGS_CATEGORY_VALUES = [
   'platform',
@@ -244,7 +245,8 @@ export function isCapabilityUnavailable(error: ApiError): boolean {
   return (
     error.status === 501 ||
     error.code === NOT_IMPLEMENTED_CODE ||
-    error.code === RECORDER_UNAVAILABLE_CODE
+    error.code === RECORDER_UNAVAILABLE_CODE ||
+    error.code === LOGS_UNAVAILABLE_CODE
   );
 }
 
@@ -255,9 +257,19 @@ export function isRecorderUnavailable(error: ApiError): boolean {
   );
 }
 
+export function isLogsUnavailable(error: ApiError): boolean {
+  return error.code === LOGS_UNAVAILABLE_CODE;
+}
+
 /** Stable Chinese feature label for an unimplemented capability response. */
 export function capabilityUnavailableFeature(error: ApiError): string {
-  return isRecorderUnavailable(error) ? '录制未实现（P1）' : '能力未实现（HTTP 501）';
+  if (isRecorderUnavailable(error)) {
+    return '录制未实现（P1）';
+  }
+  if (isLogsUnavailable(error)) {
+    return '诊断日志能力不可用';
+  }
+  return '能力未实现（HTTP 501）';
 }
 
 /** Detail line keeps the contract code/message and request_id for support. */

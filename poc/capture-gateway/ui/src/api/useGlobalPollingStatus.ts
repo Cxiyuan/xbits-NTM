@@ -1,7 +1,11 @@
 import { useEffect, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import type { QueryClient } from '@tanstack/react-query';
-import { isInvalidComponentError } from './errors';
+import {
+  ApiError,
+  isCapabilityUnavailable,
+  isInvalidComponentError,
+} from './errors';
 
 export interface GlobalPollingStatus {
   readonly stale: boolean;
@@ -19,7 +23,11 @@ function computeGlobalStatus(queryClient: QueryClient): GlobalPollingStatus {
     if (query.state.status !== 'error') {
       continue;
     }
-    if (isInvalidComponentError(query.state.error)) {
+    const error = query.state.error;
+    if (
+      isInvalidComponentError(error) ||
+      (error instanceof ApiError && isCapabilityUnavailable(error))
+    ) {
       continue;
     }
     stale = true;

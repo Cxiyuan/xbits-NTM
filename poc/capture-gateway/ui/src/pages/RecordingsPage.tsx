@@ -16,10 +16,10 @@ import { useCapabilities, useRecordings } from '../api/queries';
 import type { RecordingStatus, RecordingUploadStatus } from '../api/types';
 import { useRecordingDownload } from '../api/useRecordingDownload';
 import { formatTimestamp } from '../format';
-import { isActiveRecordingState } from '../recording';
+import { formatRecordingReason, isActiveRecordingState } from '../recording';
 
 export function recordingErrorText(value: string | null | undefined): string {
-  return typeof value === 'string' && value.trim() !== '' ? value : '无';
+  return formatRecordingReason(value);
 }
 
 interface RecordingRowContextValue {
@@ -191,6 +191,11 @@ export const RECORDING_COLUMNS: DataTableColumn<RecordingStatus>[] = [
         <span
           className={text === '无' ? undefined : 'text-critical'}
           data-testid={`recording-error-${recording.id}`}
+          title={
+            typeof recording.error === 'string' && recording.error.trim() !== ''
+              ? recording.error
+              : undefined
+          }
         >
           {text}
         </span>
@@ -286,8 +291,16 @@ export function RecordingsPage() {
 
   let headerAction = null;
   if (recordingCapability !== undefined) {
-    headerAction =
-      recordingCapability.available === true ? (
+    const rawReason = recordingCapability.reason;
+    headerAction = (
+      <div
+        className="recording-start-action"
+        data-testid="recording-start-action"
+        data-capability-available={
+          recordingCapability.available === true ? 'true' : 'false'
+        }
+        data-raw-reason={typeof rawReason === 'string' ? rawReason : undefined}
+      >
         <Button
           type="primary"
           htmlType="button"
@@ -296,17 +309,18 @@ export function RecordingsPage() {
         >
           发起录制
         </Button>
-      ) : (
-        <CapabilityUnavailable
-          feature="发起录制"
-          detail={
-            typeof recordingCapability.reason === 'string' &&
-            recordingCapability.reason.trim() !== ''
-              ? recordingCapability.reason
-              : '未提供原因'
-          }
-        />
-      );
+        {recordingCapability.available === true ? null : (
+          <CapabilityUnavailable
+            feature="发起录制"
+            detail={
+              typeof rawReason === 'string' && rawReason.trim() !== ''
+                ? formatRecordingReason(rawReason)
+                : '未提供原因'
+            }
+          />
+        )}
+      </div>
+    );
   }
 
   return (

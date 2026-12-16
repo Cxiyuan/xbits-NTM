@@ -48,6 +48,22 @@ function postCalls() {
     .mock.calls.filter(([, init]) => init?.method === 'POST');
 }
 
+function inputByTestId(testId: string): HTMLInputElement {
+  const element = screen.getByTestId(testId);
+  if (element instanceof HTMLInputElement) {
+    return element;
+  }
+  const nested = element.querySelector('input');
+  if (nested instanceof HTMLInputElement) {
+    return nested;
+  }
+  throw new Error(`input for ${testId} is missing`);
+}
+
+function setInput(testId: string, value: string): void {
+  fireEvent.change(inputByTestId(testId), { target: { value } });
+}
+
 describe('RecordingsPage P-4 list, capabilities and entries', () => {
   beforeEach(() => {
     sessionStore.setSession(SESSION_TEST_DOUBLE);
@@ -58,7 +74,7 @@ describe('RecordingsPage P-4 list, capabilities and entries', () => {
     vi.unstubAllGlobals();
   });
 
-  it('hides the start entry while capabilities are loading/unknown and shows a neutral capability badge with reason when unavailable', async () => {
+  it('hides the start entry while capabilities are loading and keeps it clickable with a readable capability badge when unavailable', async () => {
     let resolveCapabilities!: (response: Response) => void;
     const capabilitiesPending = new Promise<Response>((resolve) => {
       resolveCapabilities = resolve;
@@ -84,9 +100,79 @@ describe('RecordingsPage P-4 list, capabilities and entries', () => {
     );
     const unavailable = await screen.findByTestId('capability-unavailable');
     expect(unavailable).toHaveTextContent('发起录制');
-    expect(unavailable).toHaveTextContent('recorder writer not built');
-    expect(screen.queryByTestId('recording-start-open')).not.toBeInTheDocument();
+    expect(unavailable).toHaveTextContent('录制写入器尚未实现');
+    expect(unavailable).not.toHaveTextContent('recorder writer not built');
+    const action = screen.getByTestId('recording-start-action');
+    expect(action).toHaveAttribute('data-capability-available', 'false');
+    expect(action).toHaveAttribute('data-raw-reason', 'recorder writer not built');
+    expect(screen.getByTestId('recording-start-open')).toHaveTextContent('发起录制');
     expect(postCalls()).toHaveLength(0);
+
+    fireEvent.click(screen.getByTestId('recording-start-open'));
+    expect(await screen.findByTestId('recording-start-content')).toBeVisible();
+    expect(postCalls()).toHaveLength(0);
+  });
+
+  it('submits the real POST /v1/recordings request from the unavailable-capability entry and surfaces 501 neutrally', async () => {
+    let postBody: unknown = null;
+    stubApi({
+      '/v1/recordings': jsonResponse(200, recordingListFixture()),
+      '/v1/capture/capabilities': jsonResponse(
+        200,
+        capabilitiesFixture({
+          recordingAvailable: false,
+          recordingReason: 'triggered recording writer is not implemented in P0',
+        }),
+      ),
+      '/v1/filters': jsonResponse(200, { items: [] }),
+      'POST /v1/recordings': ({ init }) => {
+        postBody =
+          typeof init?.body === 'string' ? JSON.parse(init.body) : null;
+        return jsonResponse(501, {
+          error: {
+            code: 'recorder_unavailable',
+            message: 'temporary recording is not implemented in P0',
+            request_id: 'req-v03-recordings-501',
+            timestamp: '2026-12-15T00:00:00Z',
+          },
+        });
+      },
+    });
+    renderApp('/recordings');
+
+    const open = await screen.findByTestId('recording-start-open');
+    expect(open).toBeVisible();
+    expect(screen.getByTestId('capability-unavailable')).toHaveTextContent(
+      '触发式录制尚未实现（P0 能力边界）',
+    );
+    fireEvent.click(open);
+    await screen.findByTestId('recording-start-content');
+    setInput('recording-trigger', 'start');
+    setInput('recording-duration-seconds', '30');
+    setInput('recording-ttl-seconds', '45');
+    fireEvent.click(screen.getByTestId('recording-start-submit'));
+
+    const banner = await screen.findByTestId('recording-write-error');
+    expect(banner).toHaveAttribute('data-error-kind', 'capability_unavailable');
+    const neutral = within(banner).getByTestId('capability-unavailable');
+    expect(neutral).toHaveTextContent('发起录制');
+    expect(neutral).toHaveTextContent('能力不可用');
+    expect(neutral).toHaveTextContent('能力不可用（recorder_unavailable）');
+    expect(banner).toHaveTextContent('请求 ID：req-v03-recordings-501');
+    expect(banner).not.toHaveAttribute('role');
+    expect(screen.queryByText('已受理')).not.toBeInTheDocument();
+    expect(screen.getByTestId('recording-start-content')).toBeVisible();
+    const posts = postCalls();
+    expect(posts).toHaveLength(1);
+    expect(String(posts[0]?.[0])).toBe('/v1/recordings');
+    expect(postBody).toMatchObject({
+      limits: {
+        mode: 'triggered',
+        trigger: 'start',
+        duration_seconds: 30,
+        ttl_seconds: 45,
+      },
+    });
   });
 
   it('shows the start entry only when recording capability is explicitly available', async () => {
@@ -228,7 +314,7 @@ describe('RecordingsPage P-4 list, capabilities and entries', () => {
 
     await screen.findByText('rec-downloadable');
     expect(postCalls()).toHaveLength(0);
-    expect(screen.queryByTestId('recording-start-open')).not.toBeInTheDocument();
+    expect(screen.getByTestId('recording-start-open')).toBeVisible();
     expect(screen.queryByText(/取消/)).not.toBeInTheDocument();
 
     expect(screen.getByTestId('download-recording-rec-downloadable')).toBeVisible();

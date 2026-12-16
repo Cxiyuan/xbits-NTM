@@ -56,3 +56,38 @@ export function recordingStateSeverity(
   }
   return 'warning';
 }
+
+/**
+ * Stable raw recording reason codes / legacy gateway sentences mapped to
+ * user-readable Chinese copy. Unknown free-form messages are kept verbatim so
+ * the UI never invents a diagnosis; callers may still show the raw value as
+ * supporting evidence.
+ */
+const RECORDING_REASON_LABELS: Readonly<Record<string, string>> = Object.freeze({
+  recorder_unavailable: '录制未实现（P1）',
+  recording_unavailable: '录制未实现（P1）',
+  'triggered recording writer is not implemented in P0':
+    '触发式录制尚未实现（P0 能力边界）',
+  'temporary recording is not implemented in P0': '临时录制尚未实现（P0）',
+  'recorder writer not built': '录制写入器尚未实现',
+  'manifest was never produced': '录制清单未生成',
+});
+
+/** Reason-coded values map to readable copy; free-form causes stay verbatim. */
+export function formatRecordingReason(value: string | null | undefined): string {
+  if (typeof value !== 'string' || value.trim() === '') {
+    return '无';
+  }
+  const trimmed = value.trim();
+  return RECORDING_REASON_LABELS[trimmed] ?? trimmed;
+}
+
+/** True when formatting changed the raw reason (used to keep raw evidence). */
+export function hasReadableRecordingReason(
+  value: string | null | undefined,
+): boolean {
+  if (typeof value !== 'string' || value.trim() === '') {
+    return false;
+  }
+  return formatRecordingReason(value) !== value.trim();
+}

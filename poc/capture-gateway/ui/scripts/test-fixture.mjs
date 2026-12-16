@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-/* global window, document, HTMLElement */
+/* global window, document, HTMLElement, HTMLInputElement */
 /**
  * Drive the production UI bundle against the official UI contract fixture
  * artifact across all P1 pages and all 12 root cases.
@@ -102,28 +102,14 @@ export const EXPECTED_NAVIGATION_ABORT_CASE = 'AUTH_401';
 export const EXPECTED_NAVIGATION_ABORT_ERROR = 'net::ERR_ABORTED';
 
 const UI_CONFLICT_NOTES = {
-  STATE_SERVICE_DEGRADED: [
-    'FeedsPage 行仅渲染 failure 对象，未直接渲染 feed.last_error；/v1/ui/overview source_errors 不直接渲染（Overview 数据源错误仅由查询错误派生），降级原因通过服务状态/采集错误、Capture 启动错误与 Logs 日志可见。',
-  ],
-  STATE_STALE_OFFLINE: [
-    '当前 UI 没有顶层 STALE 字段/横幅；资源过期由 MetricsPage 的 ResourceTable 基于 generated_at 以行级 STALE 标记呈现（Overview 的 ResourceTable 未传 referenceTime）。',
-    '当前 UI 在 Overview 以 DEGRADED/UNSYNCED/UNKNOWN 呈现离线状态，未提供顶层 STALE + 最后成功采样时间的一级摘要。',
-    'FeedsPage 行未渲染 ndpi.last_error；离线原因通过 Capture 启动错误、Metrics 连续性 UNKNOWN 与 Logs interface_offline 日志可见。',
-  ],
-  GAPS: [
-    '当前 UI 的 MetricsPage 渲染 missing_seq/dup_seq/truncated_frames/malformed_packets 与每 Feed gap_count，但未渲染 missing_frames 以及 reconciliation state/unexplained/mismatch。',
-    '当前 UI 没有独立 reconciliation 证据区块，连续性以 GAPS_DETECTED 徽标与告警横幅一级呈现。',
-  ],
-  NULL_SELECTED: [
-    '当前 UI 用“未知”区分 null，但未显示 null 原因字段；metrics reconciliation 与部分未渲染字段（如 config revision_error/last_error、reconciliation 明细）无法在 UI 上呈现。',
-  ],
+  STATE_SERVICE_DEGRADED: [],
+  STATE_STALE_OFFLINE: [],
+  GAPS: [],
+  NULL_SELECTED: [],
   ZERO: [
-    '当前 UI 未渲染全部 declared zero_fields：source_total_frames、filtered_out、expected_advanced_by_filter 与 logs.next_since_seq 无对应展示位；可见计数器、丢包、资源、时钟与录制总计均实测为数字 0。',
+    'logs.next_since_seq 是增量轮询游标而非表格展示字段，UI 在后续请求中复用该游标；其余 declared zero_fields 均在页面上实测为真实数字 0/false，而非未知。',
   ],
   V03_MISSING: [
-    'logs 404 logs_unavailable 当前渲染为错误状态（data-table-error / QueryStatus），并非 capability-unavailable 占位；isCapabilityUnavailable 未覆盖 logs_unavailable。',
-    'POST /v1/recordings 501 recorder_unavailable 无法从 UI 触发（capabilities.recording.available=false 时隐藏发起录制按钮），已通过直接 HTTP 探针验证声明失败。',
-    'RecordingsPage 录制能力占位 detail 使用原始 reason（triggered recording writer is not implemented in P0），CapturePage 仅对 recorder_unavailable 映射为“录制未实现（P1）”。',
     'FeedsPage 的 restart-feed-* 按钮在能力不可用时仍保持渲染；点击确认后 POST 返回 501，并显示能力未实现中性横幅（非伪造成功）。',
   ],
   SERVER_5XX: [
@@ -826,6 +812,36 @@ async function clickSelector(page, selector) {
   }
 }
 
+async function setInputValue(page, selector, value) {
+  await page.waitForSelector(selector, { visible: true, timeout: WAIT_TIMEOUT_MS });
+  const ok = await page.evaluate(
+    (target, wanted) => {
+      const host = document.querySelector(target);
+      const input =
+        host instanceof HTMLInputElement ? host : host?.querySelector('input');
+      if (!(input instanceof HTMLInputElement)) {
+        return false;
+      }
+      const setter = Object.getOwnPropertyDescriptor(
+        HTMLInputElement.prototype,
+        'value',
+      )?.set;
+      if (setter === undefined) {
+        return false;
+      }
+      setter.call(input, wanted);
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      input.dispatchEvent(new Event('change', { bubbles: true }));
+      return input.value === wanted;
+    },
+    selector,
+    value,
+  );
+  if (!ok) {
+    throw new Error(`failed to set input value for ${selector}`);
+  }
+}
+
 const NAV_LINKS = {
   overview: '/ui/',
   capture: '/ui/capture',
@@ -873,6 +889,53 @@ function formatTimestampForTest(value) {
   }
   const pad = (number) => String(number).padStart(2, '0');
   return `${date.getUTCFullYear()}-${pad(date.getUTCMonth() + 1)}-${pad(date.getUTCDate())} ${pad(date.getUTCHours())}:${pad(date.getUTCMinutes())}:${pad(date.getUTCSeconds())} UTC`;
+}
+
+function displayTextOrUnknown(value) {
+  return value === null || value === undefined || value === '' ? '未知' : value;
+}
+
+function formatOperationErrorForTest(error) {
+  if (error === null || error === undefined) {
+    return '无';
+  }
+  const code =
+    typeof error.code === 'string' && error.code.trim() !== ''
+      ? error.code
+      : '未知';
+  const message =
+    typeof error.message === 'string' && error.message.trim() !== ''
+      ? error.message
+      : '未知';
+  return `${code}: ${message}`;
+}
+
+const RECORDING_REASON_LABELS_FOR_TEST = {
+  recorder_unavailable: '录制未实现（P1）',
+  recording_unavailable: '录制未实现（P1）',
+  'triggered recording writer is not implemented in P0':
+    '触发式录制尚未实现（P0 能力边界）',
+  'temporary recording is not implemented in P0': '临时录制尚未实现（P0）',
+  'recorder writer not built': '录制写入器尚未实现',
+  'manifest was never produced': '录制清单未生成',
+};
+
+function formatRecordingReasonForTest(value) {
+  if (typeof value !== 'string' || value.trim() === '') {
+    return '无';
+  }
+  const trimmed = value.trim();
+  return RECORDING_REASON_LABELS_FOR_TEST[trimmed] ?? trimmed;
+}
+
+function expectedFeedFailureText(feed) {
+  if (feed.failure !== null && feed.failure !== undefined) {
+    return `${displayTextOrUnknown(feed.failure.code)}: ${displayTextOrUnknown(feed.failure.message)}`;
+  }
+  if (typeof feed.last_error === 'string' && feed.last_error.trim() !== '') {
+    return feed.last_error;
+  }
+  return '无';
 }
 
 async function readSection(page, title) {
@@ -1018,6 +1081,27 @@ async function assertOverviewCommon(a, page, fixtureCase) {
     { desired: expectedDesired, applied: expectedApplied },
     configSection?.text ?? null,
   );
+  const appliedConfigBody = fixtureCase.responses['GET /v1/config/applied'].body;
+  const desiredConfigBody = fixtureCase.responses['GET /v1/config/desired'].body;
+  const expectedAppliedRevisionError = formatOperationErrorForTest(
+    appliedConfigBody.revision_error,
+  );
+  const expectedDesiredLastError = formatOperationErrorForTest(
+    desiredConfigBody.last_error,
+  );
+  a.check(
+    'overview.config_error_fields',
+    rowValue(configSection, 'revision_error') === expectedAppliedRevisionError &&
+      rowValue(configSection, 'last_error') === expectedDesiredLastError,
+    {
+      revision_error: expectedAppliedRevisionError,
+      last_error: expectedDesiredLastError,
+    },
+    {
+      revision_error: rowValue(configSection, 'revision_error'),
+      last_error: rowValue(configSection, 'last_error'),
+    },
+  );
 
   const dropSection = await readSection(page, '丢包汇总');
   const parseDropRow = (label, value) => ({
@@ -1088,15 +1172,93 @@ async function assertOverviewCommon(a, page, fixtureCase) {
     clockSection?.text ?? null,
   );
 
+  const overviewBody = fixtureCase.responses['GET /v1/ui/overview'].body;
+  const sourceErrors = Array.isArray(overviewBody.source_errors)
+    ? overviewBody.source_errors
+    : [];
   const errorSection = await readSection(page, '数据源错误');
-  a.check(
-    'overview.source_errors',
-    errorSection !== null &&
-      errorSection.text.includes('无数据源错误') &&
-      !(await exists(page, '[data-testid="data-table-error"]')),
-    'no source errors when all backing queries succeed (UI derives source errors from query errors)',
-    errorSection?.text ?? null,
-  );
+  if (sourceErrors.length === 0) {
+    a.check(
+      'overview.source_errors',
+      errorSection !== null &&
+        errorSection.text.includes('无数据源错误') &&
+        !(await exists(page, '[data-testid="data-table-error"]')),
+      'no source errors when GET /v1/ui/overview returns none and all backing queries succeed',
+      errorSection?.text ?? null,
+    );
+  } else {
+    await waitForCondition(
+      page,
+      (codes) => {
+        for (const section of document.querySelectorAll('[data-testid="page-section"]')) {
+          const heading = section.querySelector('h5');
+          if ((heading?.textContent ?? '').trim() !== '数据源错误') {
+            continue;
+          }
+          const text = section.textContent ?? '';
+          return codes.every((code) => text.includes(code));
+        }
+        return false;
+      },
+      sourceErrors.map((error) => error.code),
+      'overview source_errors rows',
+    );
+    const sourceErrorRows = await page.evaluate(() => {
+      for (const section of document.querySelectorAll('[data-testid="page-section"]')) {
+        const heading = section.querySelector('h5');
+        if ((heading?.textContent ?? '').trim() === '数据源错误') {
+          return [...section.querySelectorAll('[data-row-key]')].map((row) =>
+            (row.textContent ?? '').replace(/\s+/g, ' ').trim(),
+          );
+        }
+      }
+      return [];
+    });
+    const sourceErrorSectionState = await page.evaluate(() => {
+      for (const section of document.querySelectorAll('[data-testid="page-section"]')) {
+        const heading = section.querySelector('h5');
+        if ((heading?.textContent ?? '').trim() === '数据源错误') {
+          return {
+            hasError: section.querySelector('[data-testid="data-table-error"]') !== null,
+            hasEmpty: section.querySelector('[data-testid="data-table-empty"]') !== null,
+            text: (section.textContent ?? '').replace(/\s+/g, ' ').trim(),
+          };
+        }
+      }
+      return null;
+    });
+    const expectedRows = sourceErrors.map((error) => ({
+      code: error.code,
+      message: error.message,
+      retryable: error.retryable === true ? '是' : error.retryable === false ? '否' : '未知',
+      occurred_at: formatTimestampForTest(error.occurred_at),
+    }));
+    const rowMismatches = expectedRows
+      .map((expectedRow) => {
+        const found = sourceErrorRows.some(
+          (row) =>
+            row.includes(expectedRow.code) &&
+            row.includes(expectedRow.message) &&
+            row.includes(expectedRow.retryable) &&
+            row.includes(expectedRow.occurred_at),
+        );
+        return found ? null : expectedRow;
+      })
+      .filter((item) => item !== null);
+    a.check(
+      'overview.source_errors',
+      errorSection !== null &&
+        sourceErrorSectionState !== null &&
+        !sourceErrorSectionState.text.includes('无数据源错误') &&
+        rowMismatches.length === 0 &&
+        sourceErrorRows.length === sourceErrors.length &&
+        sourceErrorSectionState.hasError === false &&
+        sourceErrorSectionState.hasEmpty === false &&
+        !(await exists(page, '[data-testid="data-table-error"]')),
+      expectedRows,
+      { rows: sourceErrorRows, mismatches: rowMismatches, section: sourceErrorSectionState },
+    );
+  }
   await assertResourceTable(a, page, '资源水位', metricsBody, 'overview');
 }
 
@@ -1159,9 +1321,7 @@ async function assertCapturePage(a, page, fixtureCase) {
     ? '录制能力可用'
     : capabilities.recording?.reason === undefined || capabilities.recording?.reason === ''
       ? 'API 未提供原因'
-      : capabilities.recording?.reason === 'recorder_unavailable'
-        ? '录制未实现（P1）'
-        : capabilities.recording.reason;
+      : formatRecordingReasonForTest(capabilities.recording.reason);
   a.check(
     'capture.source_table',
     sources.length > 0 && sourceChecks.every((item) => item.missing.length === 0),
@@ -1211,6 +1371,23 @@ async function assertCapturePage(a, page, fixtureCase) {
     {
       applied: appliedSection?.text ?? null,
       desired: desiredSection?.text ?? null,
+    },
+  );
+  const expectedAppliedRevisionError = formatOperationErrorForTest(
+    applied.revision_error,
+  );
+  const expectedDesiredLastError = formatOperationErrorForTest(desired.last_error);
+  a.check(
+    'capture.config_error_fields',
+    rowValue(appliedSection, 'revision_error') === expectedAppliedRevisionError &&
+      rowValue(desiredSection, 'last_error') === expectedDesiredLastError,
+    {
+      revision_error: expectedAppliedRevisionError,
+      last_error: expectedDesiredLastError,
+    },
+    {
+      revision_error: rowValue(appliedSection, 'revision_error'),
+      last_error: rowValue(desiredSection, 'last_error'),
     },
   );
 }
@@ -1401,8 +1578,7 @@ async function assertRecordingsPage(a, page, fixtureCase) {
           first.id,
           first.upload.state,
         );
-  const expectedRowError =
-    typeof first.error === 'string' && first.error.trim() !== '' ? first.error : '无';
+  const expectedRowError = formatRecordingReasonForTest(first.error);
   const rowText = await page.evaluate(
     (id) =>
       (
@@ -1462,15 +1638,12 @@ async function assertRecordingsPage(a, page, fixtureCase) {
     detailBase.id === detail.id &&
       detailBase.state.includes(detail.state) &&
       detailBase.updated_at === formatTimestampForTest(detail.updated_at) &&
-      detailBase.error ===
-        (typeof detail.error === 'string' && detail.error.trim() !== ''
-          ? detail.error
-          : '无'),
+      detailBase.error === formatRecordingReasonForTest(detail.error),
     {
       id: detail.id,
       state: detail.state,
       updated_at: formatTimestampForTest(detail.updated_at),
-      error: detail.error ?? '无',
+      error: formatRecordingReasonForTest(detail.error),
     },
     detailBase,
   );
@@ -1732,6 +1905,23 @@ async function assertFeedsPage(a, page, fixtureCase) {
     rows,
   );
 
+  const failureCells = {};
+  for (const feed of items) {
+    failureCells[feed.feed_id] = await getText(
+      page,
+      `[data-testid="feed-failure-${feed.feed_id}"]`,
+    );
+  }
+  const expectedFailures = Object.fromEntries(
+    items.map((feed) => [feed.feed_id, expectedFeedFailureText(feed)]),
+  );
+  a.check(
+    'feeds.failure_column',
+    items.every((feed) => failureCells[feed.feed_id] === expectedFailures[feed.feed_id]),
+    expectedFailures,
+    failureCells,
+  );
+
   const attentionItems = items.filter(
     (feed) =>
       feed.state === 'DEGRADED' ||
@@ -1886,6 +2076,38 @@ async function assertMetricsPage(a, page, fixtureCase) {
     countState,
   );
 
+  const extendedCountState = {
+    source_total_frames: rowValue(countSection, 'source_total_frames'),
+    filtered_out: rowValue(countSection, 'filtered_out'),
+    expected_advanced_by_filter: rowValue(
+      countSection,
+      'expected_advanced_by_filter',
+    ),
+    truncated_by_snaplen: rowValue(countSection, 'truncated_by_snaplen'),
+    malformed_decode: rowValue(countSection, 'malformed_decode'),
+  };
+  a.check(
+    'metrics.capture_extended_counts',
+    extendedCountState.source_total_frames ===
+      displayQuestion(capture.source_total_frames) &&
+      extendedCountState.filtered_out === displayQuestion(capture.filtered_out) &&
+      extendedCountState.expected_advanced_by_filter ===
+        displayQuestion(capture.expected_advanced_by_filter) &&
+      extendedCountState.truncated_by_snaplen ===
+        displayQuestion(capture.truncated_by_snaplen) &&
+      extendedCountState.malformed_decode === displayQuestion(capture.malformed_decode),
+    {
+      source_total_frames: displayQuestion(capture.source_total_frames),
+      filtered_out: displayQuestion(capture.filtered_out),
+      expected_advanced_by_filter: displayQuestion(
+        capture.expected_advanced_by_filter,
+      ),
+      truncated_by_snaplen: displayQuestion(capture.truncated_by_snaplen),
+      malformed_decode: displayQuestion(capture.malformed_decode),
+    },
+    extendedCountState,
+  );
+
   const dropSection = await readSection(page, '丢包');
   const dropState = {
     ring_drops: rowValue(dropSection, 'ring_drops'),
@@ -1938,6 +2160,44 @@ async function assertMetricsPage(a, page, fixtureCase) {
       malformed_packets: displayQuestion(capture.malformed_packets),
     },
     integrityState,
+  );
+  const missingFramesActual = rowValue(integritySection, 'missing_frames');
+  a.check(
+    'metrics.missing_frames',
+    missingFramesActual === displayQuestion(capture.missing_frames),
+    displayQuestion(capture.missing_frames),
+    missingFramesActual,
+  );
+
+  const reconciliation = capture.reconciliation;
+  const reconciliationSection = await readSection(page, '对账');
+  const expectedReconciliation = {
+    state: displayTextOrUnknown(reconciliation?.state),
+    unexplained: displayQuestion(reconciliation?.unexplained),
+    run_state: displayTextOrUnknown(reconciliation?.run_state),
+    counter_reset:
+      reconciliation?.counter_reset === null ||
+      reconciliation?.counter_reset === undefined
+        ? '未知'
+        : reconciliation.counter_reset
+          ? 'true'
+          : 'false',
+  };
+  const actualReconciliation = {
+    state: rowValue(reconciliationSection, 'state'),
+    unexplained: rowValue(reconciliationSection, 'unexplained'),
+    run_state: rowValue(reconciliationSection, 'run_state'),
+    counter_reset: rowValue(reconciliationSection, 'counter_reset'),
+  };
+  a.check(
+    'metrics.reconciliation',
+    reconciliationSection !== null &&
+      actualReconciliation.state === expectedReconciliation.state &&
+      actualReconciliation.unexplained === expectedReconciliation.unexplained &&
+      actualReconciliation.run_state === expectedReconciliation.run_state &&
+      actualReconciliation.counter_reset === expectedReconciliation.counter_reset,
+    expectedReconciliation,
+    actualReconciliation,
   );
 
   const continuitySection = await readSection(page, '连续性');
@@ -2053,6 +2313,55 @@ async function assertMetricsPage(a, page, fixtureCase) {
       { rows: feedRows, mismatches },
     );
   }
+  const feedReconciliationRows = await page.evaluate(() => {
+    for (const section of document.querySelectorAll('[data-testid="page-section"]')) {
+      const heading = section.querySelector('h5');
+      if ((heading?.textContent ?? '').trim() === '逐 Feed') {
+        return [...section.querySelectorAll('[data-row-key]')].map((row) => ({
+          key: row.getAttribute('data-row-key'),
+          text: (row.textContent ?? '').replace(/\s+/g, ' ').trim(),
+        }));
+      }
+    }
+    return [];
+  });
+  const feedReconciliationByKey = new Map(
+    feedReconciliationRows.map((row) => [row.key, row.text]),
+  );
+  const feedReconciliationMismatches = [];
+  const expectedFeedReconciliation = feeds.map((feed) => {
+    const reconciliation = feed.reconciliation;
+    const expected = {
+      feed_id: feed.feed_id,
+      state: displayTextOrUnknown(reconciliation?.state),
+      unexplained: displayQuestion(reconciliation?.unexplained),
+      counter_reset:
+        reconciliation?.counter_reset === null ||
+        reconciliation?.counter_reset === undefined
+          ? '未知'
+          : reconciliation.counter_reset
+            ? 'true'
+            : 'false',
+    };
+    const rowText = feedReconciliationByKey.get(feed.feed_id);
+    if (
+      rowText === undefined ||
+      !rowText.includes(expected.state) ||
+      !rowText.includes(expected.unexplained) ||
+      !rowText.includes(expected.counter_reset)
+    ) {
+      feedReconciliationMismatches.push({ ...expected, row: rowText ?? null });
+    }
+    return expected;
+  });
+  a.check(
+    'metrics.feed_reconciliation',
+    feeds.length === 0 ||
+      (feedReconciliationMismatches.length === 0 &&
+        feedReconciliationRows.length === feeds.length),
+    expectedFeedReconciliation,
+    { rows: feedReconciliationRows, mismatches: feedReconciliationMismatches },
+  );
 }
 
 async function assertLogsPage(a, page, fixtureCase) {
@@ -2061,6 +2370,42 @@ async function assertLogsPage(a, page, fixtureCase) {
   if (response.status >= 400 || body?.error !== undefined) {
     const envelope = body.error;
     const expectedText = `${envelope.code}: ${envelope.message}（request_id: ${envelope.request_id}）`;
+    if (envelope.code === 'logs_unavailable') {
+      await page.waitForSelector('[data-testid="data-table-unavailable"]', {
+        timeout: WAIT_TIMEOUT_MS,
+      });
+      const placeholderText = await getText(page, '[data-testid="data-table-unavailable"]');
+      const capabilityTexts = await getTexts(page, '[data-testid="capability-unavailable"]');
+      a.check(
+        'logs.capability_unavailable',
+        placeholderText !== null &&
+          placeholderText.includes('诊断日志能力不可用') &&
+          placeholderText.includes(expectedText) &&
+          capabilityTexts.length === 1 &&
+          !(await exists(page, '[data-testid="data-table-error"]')) &&
+          !(await exists(page, '[data-testid="data-table-empty"]')) &&
+          !(await exists(page, '[data-testid="dt-row"]')) &&
+          !(await exists(page, '[data-testid="stale-banner"]')),
+        {
+          capability_feature: '诊断日志能力不可用',
+          error_text: expectedText,
+          capability_placeholders: 1,
+          generic_error: false,
+          fake_empty: false,
+          rows: 0,
+          stale_banner: false,
+        },
+        {
+          placeholder_text: placeholderText,
+          capability_count: capabilityTexts.length,
+          has_error: await exists(page, '[data-testid="data-table-error"]'),
+          has_empty: await exists(page, '[data-testid="data-table-empty"]'),
+          has_rows: await exists(page, '[data-testid="dt-row"]'),
+          has_stale_banner: await exists(page, '[data-testid="stale-banner"]'),
+        },
+      );
+      return;
+    }
     await page.waitForSelector('[data-testid="data-table-error"]', {
       timeout: WAIT_TIMEOUT_MS,
     });
@@ -2172,7 +2517,7 @@ async function assertLogsPage(a, page, fixtureCase) {
   );
 }
 
-async function runPageCaseHook(a, page, pageKey, fixtureCase) {
+async function runPageCaseHook(a, page, pageKey, fixtureCase, contextState = null) {
   const caseName = fixtureCase.case;
   if (caseName === 'HEALTHY') {
     if (pageKey === 'overview') {
@@ -2294,6 +2639,64 @@ async function runPageCaseHook(a, page, pageKey, fixtureCase) {
         zeroCounts.known_zero_count > 0 && zeroCounts.unknown_count === 0,
         { known_zero_count: '>0', unknown_count: 0 },
         zeroCounts,
+      );
+      const integritySection = await readSection(page, '完整性');
+      const dropSection = await readSection(page, '丢包');
+      const reconciliationSection = await readSection(page, '对账');
+      const zeroFieldValues = {
+        source_total_frames: rowValue(countSection, 'source_total_frames'),
+        n_sent: rowValue(countSection, 'n_sent'),
+        n_received: rowValue(countSection, 'n_received'),
+        n_ingested: rowValue(countSection, 'n_ingested'),
+        n_written: rowValue(countSection, 'n_written'),
+        filtered_out: rowValue(countSection, 'filtered_out'),
+        expected_advanced_by_filter: rowValue(
+          countSection,
+          'expected_advanced_by_filter',
+        ),
+        truncated_by_snaplen: rowValue(countSection, 'truncated_by_snaplen'),
+        malformed_decode: rowValue(countSection, 'malformed_decode'),
+        ring_drops: rowValue(dropSection, 'ring_drops'),
+        feed_queue_drops: rowValue(dropSection, 'feed_queue_drops'),
+        recorder_drops: rowValue(dropSection, 'recorder_drops'),
+        missing_seq: rowValue(integritySection, 'missing_seq'),
+        dup_seq: rowValue(integritySection, 'dup_seq'),
+        missing_frames: rowValue(integritySection, 'missing_frames'),
+      };
+      a.check(
+        'zero.metrics_new_zero_fields_numeric',
+        Object.values(zeroFieldValues).every((value) => value === '0'),
+        Object.fromEntries(
+          Object.keys(zeroFieldValues).map((label) => [label, '0']),
+        ),
+        zeroFieldValues,
+      );
+      const reconciliationValues = {
+        state: rowValue(reconciliationSection, 'state'),
+        unexplained: rowValue(reconciliationSection, 'unexplained'),
+        run_state: rowValue(reconciliationSection, 'run_state'),
+        counter_reset: rowValue(reconciliationSection, 'counter_reset'),
+      };
+      const counterResetUnknown = await page.evaluate(() =>
+        document
+          .querySelector('[data-testid="reconciliation-counter-reset"] .known-value')
+          ?.getAttribute('data-unknown'),
+      );
+      a.check(
+        'zero.metrics_reconciliation_numeric_false',
+        reconciliationValues.state === 'ok' &&
+          reconciliationValues.unexplained === '0' &&
+          reconciliationValues.run_state === 'complete' &&
+          reconciliationValues.counter_reset === 'false' &&
+          counterResetUnknown === 'false',
+        {
+          state: 'ok',
+          unexplained: '0',
+          run_state: 'complete',
+          counter_reset: 'false',
+          counter_reset_data_unknown: 'false',
+        },
+        { ...reconciliationValues, counter_reset_data_unknown: counterResetUnknown },
       );
     }
     if (pageKey === 'logs') {
@@ -2436,6 +2839,52 @@ async function runPageCaseHook(a, page, pageKey, fixtureCase) {
           feed_rows: feedRowsText,
         },
       );
+      const integritySection = await readSection(page, '完整性');
+      const reconciliationSection = await readSection(page, '对账');
+      const nullFieldValues = {
+        source_total_frames: rowValue(countSection, 'source_total_frames'),
+        filtered_out: rowValue(countSection, 'filtered_out'),
+        expected_advanced_by_filter: rowValue(
+          countSection,
+          'expected_advanced_by_filter',
+        ),
+        truncated_by_snaplen: rowValue(countSection, 'truncated_by_snaplen'),
+        malformed_decode: rowValue(countSection, 'malformed_decode'),
+        missing_frames: rowValue(integritySection, 'missing_frames'),
+      };
+      const reconciliationValues = {
+        state: rowValue(reconciliationSection, 'state'),
+        unexplained: rowValue(reconciliationSection, 'unexplained'),
+        run_state: rowValue(reconciliationSection, 'run_state'),
+        counter_reset: rowValue(reconciliationSection, 'counter_reset'),
+      };
+      const unknownAttrs = await page.evaluate(() => ({
+        unexplained: document
+          .querySelector('[data-testid="reconciliation-unexplained"] .unknown-value')
+          ?.getAttribute('data-unknown'),
+        counter_reset: document
+          .querySelector('[data-testid="reconciliation-counter-reset"] .known-value')
+          ?.getAttribute('data-unknown'),
+      }));
+      a.check(
+        'null_selected.metrics_reconciliation_and_new_fields',
+        Object.values(nullFieldValues).every((value) => value === '未知') &&
+          reconciliationValues.state === 'unknown' &&
+          reconciliationValues.unexplained === '未知' &&
+          reconciliationValues.run_state === 'complete' &&
+          reconciliationValues.counter_reset === 'false' &&
+          unknownAttrs.unexplained === 'true' &&
+          unknownAttrs.counter_reset === 'false',
+        {
+          null_fields: '未知',
+          state: 'unknown',
+          unexplained: '未知',
+          run_state: 'complete',
+          counter_reset: 'false',
+          data_unknown: { unexplained: 'true', counter_reset: 'false' },
+        },
+        { null_fields: nullFieldValues, reconciliation: reconciliationValues, unknownAttrs },
+      );
     }
     if (pageKey === 'logs') {
       const items = fixtureCase.responses['GET /v1/logs'].body.items;
@@ -2458,6 +2907,12 @@ async function runPageCaseHook(a, page, pageKey, fixtureCase) {
       const errorSection = await readSection(page, '数据源错误');
       const serviceSection = await readSection(page, '服务状态');
       const overviewBody = await bodyText(page);
+      const sourceErrors = fixtureCase.responses['GET /v1/ui/overview'].body
+        .source_errors;
+      const expectedSourceErrors = sourceErrors.map((error) => ({
+        code: error.code,
+        message: error.message,
+      }));
       a.check(
         'service_degraded.reason_visible',
         serviceSection !== null &&
@@ -2465,12 +2920,17 @@ async function runPageCaseHook(a, page, pageKey, fixtureCase) {
           serviceSection.text.includes(reason) &&
           overviewBody.includes(reason) &&
           errorSection !== null &&
-          errorSection.text.includes('无数据源错误'),
+          sourceErrors.length > 0 &&
+          sourceErrors.every(
+            (error) =>
+              errorSection.text.includes(error.code) &&
+              errorSection.text.includes(error.message),
+          ) &&
+          !errorSection.text.includes('无数据源错误'),
         {
           state: 'DEGRADED',
           reason,
-          overview_source_errors:
-            '无数据源错误 (UI derives source errors only from query errors)',
+          overview_source_errors: expectedSourceErrors,
         },
         {
           service_section: serviceSection?.text ?? null,
@@ -2561,15 +3021,93 @@ async function runPageCaseHook(a, page, pageKey, fixtureCase) {
         section?.text ?? null,
       );
       a.check(
-        'stale_offline.no_top_level_stale_field',
+        'stale_offline.no_global_stale_banner',
         !(await exists(page, '[data-testid="global-stale"]')),
-        { global_stale_absent_documented_conflict: true },
+        {
+          global_stale_absent: true,
+          note: 'global-stale is reserved for failed polling queries; sample freshness is shown by overview-stale-banner and row-level resource-stale badges',
+        },
         { global_stale: await exists(page, '[data-testid="global-stale"]') },
       );
     }
     if (pageKey === 'overview') {
       const captureSection = await readSection(page, '采集源');
       const metrics = fixtureCase.responses['GET /v1/metrics'].body;
+      const overview = fixtureCase.responses['GET /v1/ui/overview'].body;
+      const overviewResources = Array.isArray(overview.resources)
+        ? overview.resources
+        : metrics.resources;
+      const referenceTime = overview.generated_at ?? metrics.generated_at;
+      const staleResources = overviewResources.filter(
+        (sample) =>
+          typeof sample.sampled_at === 'string' &&
+          referenceTime !== null &&
+          referenceTime !== undefined &&
+          new Date(referenceTime).getTime() - new Date(sample.sampled_at).getTime() >
+            60_000,
+      );
+      const latestSampleAt = staleResources
+        .map((sample) => sample.sampled_at)
+        .filter((value) => typeof value === 'string')
+        .sort()
+        .at(-1);
+      const staleBannerText = await getText(page, '[data-testid="overview-stale-banner"]');
+      const staleBadges = await page.evaluate(() =>
+        [...document.querySelectorAll('[data-testid^="resource-stale-"]')].map(
+          (badge) => ({
+            id: badge.getAttribute('data-testid'),
+            text: (badge.textContent ?? '').trim(),
+          }),
+        ),
+      );
+      const expectedStaleIds = staleResources.map(
+        (sample) => `resource-stale-${sample.kind}:${sample.component}`,
+      );
+      a.check(
+        'stale_offline.overview_top_level_stale_banner',
+        staleResources.length > 0 &&
+          staleBannerText !== null &&
+          staleBannerText.includes('STALE') &&
+          staleBannerText.includes(`${staleResources.length} 项`) &&
+          staleBannerText.includes(formatTimestampForTest(latestSampleAt)) &&
+          staleBadges.length === expectedStaleIds.length &&
+          expectedStaleIds.every((id) =>
+            staleBadges.some((badge) => badge.id === id && badge.text === 'STALE'),
+          ) &&
+          !(await exists(page, '[data-testid="global-stale"]')),
+        {
+          banner_contains: [
+            'STALE',
+            `${staleResources.length} 项`,
+            formatTimestampForTest(latestSampleAt),
+          ],
+          stale_badges: expectedStaleIds,
+          global_stale: false,
+        },
+        {
+          banner: staleBannerText,
+          stale_badges: staleBadges,
+          global_stale: await exists(page, '[data-testid="global-stale"]'),
+        },
+      );
+      const errorSection = await readSection(page, '数据源错误');
+      const sourceErrors = overview.source_errors;
+      a.check(
+        'stale_offline.overview_source_error_visible',
+        errorSection !== null &&
+          sourceErrors.length > 0 &&
+          sourceErrors.every(
+            (error) =>
+              errorSection.text.includes(error.code) &&
+              errorSection.text.includes(error.message),
+          ) &&
+          !errorSection.text.includes('无数据源错误'),
+        sourceErrors.map((error) => ({
+          code: error.code,
+          message: error.message,
+        })),
+        errorSection?.text ?? null,
+      );
       a.check(
         'stale_offline.overview_state',
         captureSection !== null &&
@@ -2592,8 +3130,14 @@ async function runPageCaseHook(a, page, pageKey, fixtureCase) {
       a.check(
         'stale_offline.ndpi_row',
         row.includes('STOPPED') &&
-          row.includes(formatTimestampForTest(ndpi.last_packet_at)),
-        { state: 'STOPPED', last_packet_at: formatTimestampForTest(ndpi.last_packet_at) },
+          row.includes(formatTimestampForTest(ndpi.last_packet_at)) &&
+          typeof ndpi.last_error === 'string' &&
+          row.includes(ndpi.last_error),
+        {
+          state: 'STOPPED',
+          last_packet_at: formatTimestampForTest(ndpi.last_packet_at),
+          last_error: ndpi.last_error,
+        },
         row,
       );
     }
@@ -2680,6 +3224,96 @@ async function runPageCaseHook(a, page, pageKey, fixtureCase) {
           attention: await getText(page, '[data-testid="continuity-attention"]'),
         },
       );
+      const counts = await readSection(page, '采集计数');
+      const reconciliationSection = await readSection(page, '对账');
+      const captureReconciliation = metrics.capture.reconciliation;
+      const expectedReconciliation = {
+        state: displayTextOrUnknown(captureReconciliation?.state),
+        unexplained: displayQuestion(captureReconciliation?.unexplained),
+        run_state: displayTextOrUnknown(captureReconciliation?.run_state),
+        counter_reset:
+          captureReconciliation?.counter_reset === null ||
+          captureReconciliation?.counter_reset === undefined
+            ? '未知'
+            : captureReconciliation.counter_reset
+              ? 'true'
+              : 'false',
+      };
+      const feedReconciliationOk = metrics.feeds.every((feed) => {
+        const row = feedRows.find((item) => item.key === feed.feed_id);
+        if (row === undefined) {
+          return false;
+        }
+        const reconciliation = feed.reconciliation;
+        const expected = [
+          displayTextOrUnknown(reconciliation?.state),
+          displayQuestion(reconciliation?.unexplained),
+          reconciliation?.counter_reset === null ||
+          reconciliation?.counter_reset === undefined
+            ? '未知'
+            : reconciliation.counter_reset
+              ? 'true'
+              : 'false',
+        ];
+        return expected.every((part) => row.text.includes(part));
+      });
+      a.check(
+        'gaps.metrics_reconciliation_evidence',
+        rowValue(integrity, 'missing_frames') ===
+          String(metrics.capture.missing_frames) &&
+          rowValue(counts, 'source_total_frames') ===
+            String(metrics.capture.source_total_frames) &&
+          rowValue(counts, 'filtered_out') ===
+            String(metrics.capture.filtered_out) &&
+          rowValue(counts, 'expected_advanced_by_filter') ===
+            String(metrics.capture.expected_advanced_by_filter) &&
+          rowValue(reconciliationSection, 'state') ===
+            expectedReconciliation.state &&
+          rowValue(reconciliationSection, 'unexplained') ===
+            expectedReconciliation.unexplained &&
+          rowValue(reconciliationSection, 'run_state') ===
+            expectedReconciliation.run_state &&
+          rowValue(reconciliationSection, 'counter_reset') ===
+            expectedReconciliation.counter_reset &&
+          feedReconciliationOk,
+        {
+          missing_frames: String(metrics.capture.missing_frames),
+          source_total_frames: String(metrics.capture.source_total_frames),
+          filtered_out: String(metrics.capture.filtered_out),
+          expected_advanced_by_filter: String(
+            metrics.capture.expected_advanced_by_filter,
+          ),
+          reconciliation: expectedReconciliation,
+          feed_reconciliation: metrics.feeds.map((feed) => ({
+            feed_id: feed.feed_id,
+            state: displayTextOrUnknown(feed.reconciliation?.state),
+            unexplained: displayQuestion(feed.reconciliation?.unexplained),
+            counter_reset:
+              feed.reconciliation?.counter_reset === null ||
+              feed.reconciliation?.counter_reset === undefined
+                ? '未知'
+                : feed.reconciliation.counter_reset
+                  ? 'true'
+                  : 'false',
+          })),
+        },
+        {
+          missing_frames: rowValue(integrity, 'missing_frames'),
+          source_total_frames: rowValue(counts, 'source_total_frames'),
+          filtered_out: rowValue(counts, 'filtered_out'),
+          expected_advanced_by_filter: rowValue(
+            counts,
+            'expected_advanced_by_filter',
+          ),
+          reconciliation: {
+            state: rowValue(reconciliationSection, 'state'),
+            unexplained: rowValue(reconciliationSection, 'unexplained'),
+            run_state: rowValue(reconciliationSection, 'run_state'),
+            counter_reset: rowValue(reconciliationSection, 'counter_reset'),
+          },
+          feed_rows: feedRows,
+        },
+      );
     }
     if (pageKey === 'logs') {
       const text = await bodyText(page);
@@ -2752,6 +3386,7 @@ async function runPageCaseHook(a, page, pageKey, fixtureCase) {
   if (caseName === 'V03_MISSING') {
     const capabilities = fixtureCase.responses['GET /v1/capture/capabilities'].body;
     const reason = capabilities.recording.reason;
+    const readableReason = formatRecordingReasonForTest(reason);
     if (pageKey === 'capture') {
       const boundary = await readSection(page, '能力边界');
       a.check(
@@ -2760,22 +3395,126 @@ async function runPageCaseHook(a, page, pageKey, fixtureCase) {
           boundary.text.includes('临时录制') &&
           boundary.text.includes(reason) &&
           !boundary.text.includes('录制能力可用'),
-        { feature: '临时录制', reason },
+        {
+          feature: '临时录制',
+          raw_reason_field: reason,
+          readable_boundary: readableReason,
+        },
+        boundary?.text ?? null,
+      );
+      a.check(
+        'v03.capture_recording_readable_reason',
+        boundary !== null &&
+          boundary.text.includes(readableReason) &&
+          readableReason !== reason,
+        {
+          readable_boundary: readableReason,
+          raw_reason_field_retained: reason,
+        },
         boundary?.text ?? null,
       );
     }
     if (pageKey === 'recordings') {
       const capabilityTexts = await getTexts(page, '[data-testid="capability-unavailable"]');
+      const startAction = await page.evaluate(() => {
+        const node = document.querySelector('[data-testid="recording-start-action"]');
+        return node === null
+          ? null
+          : {
+              available: node.getAttribute('data-capability-available'),
+              rawReason: node.getAttribute('data-raw-reason'),
+            };
+      });
+      const hasStartButton = await exists(page, '[data-testid="recording-start-open"]');
       a.check(
         'v03.recordings_start_unavailable',
         capabilityTexts.some(
-          (text) => text.includes('发起录制') && text.includes(reason),
-        ) && !(await exists(page, '[data-testid="recording-start-open"]')),
-        { feature: '发起录制', detail: reason, start_button: false },
+          (text) => text.includes('发起录制') && text.includes(readableReason),
+        ) &&
+          hasStartButton &&
+          startAction !== null &&
+          startAction.available === 'false' &&
+          startAction.rawReason === reason,
+        {
+          feature: '发起录制',
+          detail: readableReason,
+          raw_reason_attr: reason,
+          capability_available: 'false',
+          start_button: true,
+        },
         {
           capability_texts: capabilityTexts,
-          has_start_button: await exists(page, '[data-testid="recording-start-open"]'),
+          has_start_button: hasStartButton,
+          start_action: startAction,
         },
+      );
+
+      await clickSelector(page, '[data-testid="recording-start-open"]');
+      await page.waitForSelector('[data-testid="recording-start-content"]', {
+        timeout: WAIT_TIMEOUT_MS,
+      });
+      const drawerOpened = await exists(page, '[data-testid="recording-start-content"]');
+      a.check(
+        'v03.recordings_start_click_opens_drawer',
+        drawerOpened,
+        true,
+        drawerOpened,
+      );
+      await setInputValue(page, '[data-testid="recording-trigger"]', 'start');
+      await setInputValue(page, '[data-testid="recording-duration-seconds"]', '30');
+      await setInputValue(page, '[data-testid="recording-ttl-seconds"]', '45');
+      await clickSelector(page, '[data-testid="recording-start-submit"]');
+      await page.waitForSelector('[data-testid="recording-write-error"]', {
+        timeout: WAIT_TIMEOUT_MS,
+      });
+      const writeErrorText = await getText(page, '[data-testid="recording-write-error"]');
+      const writeErrorKind = await page.evaluate(() =>
+        document
+          .querySelector('[data-testid="recording-write-error"]')
+          ?.getAttribute('data-error-kind'),
+      );
+      const postError = fixtureCase.responses['POST /v1/recordings'].body.error;
+      const postObserved =
+        contextState !== null &&
+        (contextState.responseLog ?? []).some(
+          (entry) =>
+            entry.key === 'POST /v1/recordings' &&
+            entry.status === 501 &&
+            entry.case === fixtureCase.case,
+        );
+      const pageTextAfterSubmit = await bodyText(page);
+      a.check(
+        'v03.recordings_501_capability_feedback',
+        writeErrorKind === 'capability_unavailable' &&
+          writeErrorText !== null &&
+          writeErrorText.includes('能力不可用') &&
+          writeErrorText.includes('发起录制') &&
+          writeErrorText.includes(`能力不可用（${postError.code}）`) &&
+          writeErrorText.includes(postError.request_id) &&
+          postObserved &&
+          !pageTextAfterSubmit.includes('已受理') &&
+          (await exists(page, '[data-testid="recording-start-content"]')),
+        {
+          error_kind: 'capability_unavailable',
+          badge: '能力不可用',
+          code: postError.code,
+          request_id: postError.request_id,
+          post_status: 501,
+          fake_success: false,
+          drawer_remains_open: true,
+        },
+        {
+          error_kind: writeErrorKind,
+          banner: writeErrorText,
+          post_observed: postObserved,
+          success_toast_present: pageTextAfterSubmit.includes('已受理'),
+          drawer_open: await exists(page, '[data-testid="recording-start-content"]'),
+        },
+      );
+      await clickSelector(page, '[data-testid="recording-start-cancel"]');
+      await page.waitForFunction(
+        () => !document.querySelector('[data-testid="recording-start-content"]'),
+        { timeout: WAIT_TIMEOUT_MS },
       );
     }
     if (pageKey === 'feeds') {
@@ -2857,40 +3596,59 @@ async function runPageCaseHook(a, page, pageKey, fixtureCase) {
       );
     }
     if (pageKey === 'logs') {
-      await page.waitForSelector('[data-testid="data-table-error"]', {
+      await page.waitForSelector('[data-testid="data-table-unavailable"]', {
         timeout: WAIT_TIMEOUT_MS,
       });
       const body = fixtureCase.responses['GET /v1/logs'].body;
       const expectedError = `${body.error.code}: ${body.error.message}（request_id: ${body.error.request_id}）`;
-      const errorText = await getText(page, '[data-testid="data-table-error"]');
+      const placeholderText = await getText(page, '[data-testid="data-table-unavailable"]');
+      const capabilityTexts = await getTexts(page, '[data-testid="capability-unavailable"]');
       const bodyTextContent = await bodyText(page);
       a.check(
-        'v03.logs_error_not_fake_empty',
-        errorText === expectedError &&
+        'v03.logs_capability_placeholder_not_fake_empty',
+        placeholderText !== null &&
+          placeholderText.includes('诊断日志能力不可用') &&
+          placeholderText.includes(expectedError) &&
           bodyTextContent.includes(expectedError) &&
+          capabilityTexts.length === 1 &&
+          !(await exists(page, '[data-testid="data-table-error"]')) &&
           !(await exists(page, '[data-testid="data-table-empty"]')) &&
           !(await exists(page, '[data-testid="dt-row"]')),
         {
+          capability_feature: '诊断日志能力不可用',
           error_text: expectedError,
+          capability_placeholders: 1,
+          generic_error: false,
           fake_empty: false,
           rows: 0,
         },
         {
-          data_table_error: errorText,
+          data_table_unavailable: placeholderText,
+          capability_count: capabilityTexts.length,
+          has_generic_error: await exists(page, '[data-testid="data-table-error"]'),
           has_empty: await exists(page, '[data-testid="data-table-empty"]'),
           has_rows: await exists(page, '[data-testid="dt-row"]'),
         },
       );
       a.check(
-        'v03.logs_not_capability_placeholder_conflict',
-        !(await exists(page, '[data-testid="data-table-unavailable"]')),
+        'v03.logs_capability_placeholder_conflict_resolved',
+        (await exists(page, '[data-testid="data-table-unavailable"]')) &&
+          !(await exists(page, '[data-testid="data-table-error"]')) &&
+          !(await exists(page, '[data-testid="stale-banner"]')),
         {
-          observed: 'error state (not capability-unavailable placeholder)',
-          conflict:
-            'isCapabilityUnavailable does not cover logs_unavailable; error state is honest and not fake empty',
+          capability_placeholder: true,
+          generic_error: false,
+          stale_banner: false,
+          conflict_resolved:
+            'logs_unavailable 404 is rendered as the single neutral capability-unavailable placeholder without retry/stale noise',
         },
         {
-          capability_placeholder: await exists(page, '[data-testid="data-table-unavailable"]'),
+          capability_placeholder: await exists(
+            page,
+            '[data-testid="data-table-unavailable"]',
+          ),
+          generic_error: await exists(page, '[data-testid="data-table-error"]'),
+          stale_banner: await exists(page, '[data-testid="stale-banner"]'),
         },
       );
     }
@@ -2925,7 +3683,7 @@ async function runStandardCase(browser, origin, contract, fixtureCase) {
     await waitForShell(page, PAGE_TITLES.overview);
     await waitForPageSettled(page, 'overview');
     await assertOverviewCommon(a, page, fixtureCase);
-    await runPageCaseHook(a, page, 'overview', fixtureCase);
+    await runPageCaseHook(a, page, 'overview', fixtureCase, contextState);
     if (fixtureCase.case === 'V03_MISSING') {
       await page.evaluate(() => {
         window.__fixtureFastRetry = true;
@@ -2943,7 +3701,7 @@ async function runStandardCase(browser, origin, contract, fixtureCase) {
     for (const pageKey of ['capture', 'filters', 'recordings', 'feeds', 'metrics', 'logs']) {
       await navigateSpa(page, pageKey);
       await pageAssertions[pageKey](a, page, fixtureCase);
-      await runPageCaseHook(a, page, pageKey, fixtureCase);
+      await runPageCaseHook(a, page, pageKey, fixtureCase, contextState);
     }
 
     const csp = await readCspState(page);
