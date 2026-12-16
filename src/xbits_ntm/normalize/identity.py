@@ -19,6 +19,7 @@ from .errors import (
 )
 
 COMMUNITY_ID_RE = re.compile(r"^1:[A-Za-z0-9+/]{27}=$")
+UTC_NS_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{9}Z$")
 DIRECTIONS = frozenset({"client_to_server", "server_to_client", "unknown"})
 PROTOCOLS = frozenset({"tcp", "udp", "icmp", "sctp", "other"})
 ENGINE_COMMUNITY_SOURCE = {
@@ -290,3 +291,108 @@ def cid_conflict_message(left_level: str, right_level: str) -> str:
         f"{E_CID_CONFLICT}: overlapping {left_level}/{right_level} facts carry different "
         "canonical Community IDs; both are downgraded"
     )
+
+def canonical_five_tuple_from_mapping(tuple_value: Mapping[str, Any]) -> tuple[Any, ...]:
+    """Return the ordered directed canonical five-tuple without mutating it."""
+
+    required = ("src_ip", "src_port", "dst_ip", "dst_port", "protocol")
+    if not isinstance(tuple_value, Mapping) or any(name not in tuple_value for name in required):
+        raise IdentityNormalizationError(E_CID_UNRESOLVED, "canonical five-tuple is incomplete")
+    return tuple(tuple_value[name] for name in required)
+
+
+def canonical_five_tuple_from_sequence(value: Any) -> tuple[Any, ...]:
+    if not isinstance(value, (list, tuple)) or len(value) != 5:
+        raise IdentityNormalizationError(E_CID_UNRESOLVED, "canonical five-tuple must have five ordered values")
+    normalized = normalize_tuple(
+        {
+            "src_ip": value[0],
+            "src_port": value[1],
+            "dst_ip": value[2],
+            "dst_port": value[3],
+            "protocol": value[4],
+        }
+    )
+    assert normalized is not None
+    return canonical_five_tuple_from_mapping(normalized)
+
+
+def derive_alignment_key(
+    *,
+    community_id: Any,
+    capture_ts_utc_ns: Any,
+    five_tuple: Any,
+) -> dict[str, Any]:
+    """Derive the K2 alignment key: community_id + capture_ts + canonical five-tuple.
+
+    This is a derived value for alignment checks; callers must not write these
+    keys into the frozen ``xbits.event.v1`` event envelope.
+    """
+
+    if not canonical_community_id(community_id):
+        raise IdentityNormalizationError(
+            E_CID_UNRESOLVED, "alignment key requires a canonical Community ID v1"
+        )
+    if not isinstance(capture_ts_utc_ns, str) or UTC_NS_RE.fullmatch(capture_ts_utc_ns) is None:
+        raise IdentityNormalizationError(
+            E_CID_UNRESOLVED, "alignment key requires an authoritative UTC+ns capture_ts"
+        )
+    try:
+        from datetime import datetime, timezone
+
+        datetime.strptime(capture_ts_utc_ns[:19], "%Y-%m-%dT%H:%M:%S").replace(tzinfo=timezone.utc)
+    except ValueError as exc:
+        raise IdentityNormalizationError(
+            E_CID_UNRESOLVED, "alignment key capture_ts is not a valid timestamp"
+        ) from exc
+    if isinstance(five_tuple, Mapping):
+        canonical_tuple = canonical_five_tuple_from_mapping(five_tuple)
+    else:
+        canonical_tuple = canonical_five_tuple_from_sequence(five_tuple)
+    return {
+        "community_id": community_id,
+        "capture_ts_utc_ns": capture_ts_utc_ns,
+        "canonical_five_tuple": list(canonical_tuple),
+        "key": [community_id, capture_ts_utc_ns, list(canonical_tuple)],
+        "alignment_authority": "derived_not_event_field",
+    }
+
+
+def derive_alignment_key_from_event(
+    event: Mapping[str, Any],
+    timeline_record: Mapping[str, Any],
+) -> dict[str, Any]:
+    """Derive alignment keys from a normalized event plus timeline record.
+
+    The event's frozen envelope only supplies community_id and correlation
+    tuple; capture_ts comes from the separate timeline/evidence record layer.
+    """
+
+    if not isinstance(event, Mapping) or not isinstance(timeline_record, Mapping):
+        raise IdentityNormalizationError(E_CID_UNRESOLVED, "event and timeline record must be objects")
+    correlation = event.get("correlation")
+    if not isinstance(correlation, Mapping):
+        raise IdentityNormalizationError(E_CID_UNRESOLVED, "event has no correlation object")
+    community_id = correlation.get("community_id")
+    if timeline_record.get("community_id_state") != "present":
+        raise IdentityNormalizationError(E_CID_UNRESOLVED, "timeline community_id is not present")
+    if timeline_record.get("community_id") != community_id:
+        raise IdentityNormalizationError(
+            E_CID_UNRESOLVED, "timeline community_id differs from event correlation community_id"
+        )
+    if timeline_record.get("capture_ts_state") != "present":
+        raise IdentityNormalizationError(E_CID_UNRESOLVED, "timeline capture_ts is not present")
+    tuple_value = correlation.get("tuple")
+    if not isinstance(tuple_value, Mapping):
+        raise IdentityNormalizationError(E_CID_UNRESOLVED, "event correlation has no tuple")
+    derived = derive_alignment_key(
+        community_id=community_id,
+        capture_ts_utc_ns=timeline_record.get("capture_ts_utc_ns"),
+        five_tuple=tuple_value,
+    )
+    timeline_tuple = timeline_record.get("canonical_five_tuple")
+    if timeline_tuple is not None and canonical_five_tuple_from_sequence(timeline_tuple) != tuple(derived["canonical_five_tuple"]):
+        raise IdentityNormalizationError(
+            E_CID_UNRESOLVED, "timeline canonical five-tuple differs from event correlation tuple"
+        )
+    return derived

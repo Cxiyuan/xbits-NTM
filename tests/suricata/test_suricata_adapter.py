@@ -354,7 +354,19 @@ class SuricataAdapterTests(unittest.TestCase):
         self.assertEqual(1, len(result.observations))
         observation = result.observations[0]
         self.assertEqual(
-            {"tls.sni", "tls.version", "tls.cipher", "tls.ja3", "tls.ja3s", "tls.ja4", "tls.client_alpns", "tls.server_alpns"},
+            {
+                "tls.sni",
+                "tls.version",
+                "tls.cipher",
+                "tls.ja3",
+                "tls.ja3s",
+                "tls.ja4",
+                "tls.client_alpns",
+                "tls.server_alpns",
+                "feature.eve_event_type",
+                "feature.eve_timestamp_raw",
+                "feature.eve_timestamp_offset",
+            },
             set(observation.fields),
         )
         self.assertEqual(["h2"], observation.fields["tls.client_alpns"]["value"])

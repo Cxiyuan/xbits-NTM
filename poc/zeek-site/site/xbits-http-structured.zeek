@@ -9,6 +9,10 @@
 ##!   - preserves original wire header-name casing from the MIME original name;
 ##!   - preserves header order and duplicate names;
 ##!   - redacts credentials and strips URI query strings/userinfo;
+##!   - http.raw_ref.contains_credentials is a presence-only boolean derived
+##!     from actual credential headers (request/response, including interim
+##!     1xx blocks) or credential-bearing URI userinfo/query keys; credential
+##!     values are never copied into the flag or any structured field;
 ##!   - records per-header truncated/truncation_reason, http.auth (scheme,
 ##!     valid non-secret Basic username only, realm, cookie_names) and
 ##!     http.raw_ref with the frozen four-state shape (present|purged|missing|
@@ -45,6 +49,29 @@ export {
 		"X-SESSION-TOKEN",
 		"API-KEY",
 		"APIKEY"
+	} &redef;
+
+	const credential_query_markers: set[string] = {
+		"token",
+		"secret",
+		"password",
+		"passwd",
+		"pwd",
+		"api_key",
+		"api-key",
+		"apikey",
+		"access_key",
+		"access-key",
+		"auth",
+		"authorization",
+		"session",
+		"sessionid",
+		"session_id",
+		"credential",
+		"credentials",
+		"signature",
+		"sig",
+		"key"
 	} &redef;
 
 	const max_header_value_bytes: count = 1024 &redef;
@@ -85,6 +112,7 @@ export {
 		req_block: count;
 		resp_blocks: vector of count;
 		last_response_interim: bool;
+		contains_credentials: bool;
 		emitted: bool;
 	};
 
@@ -126,6 +154,7 @@ function new_txn(): Txn
 	           $req_block=0,
 	           $resp_blocks=vector(),
 	           $last_response_interim=F,
+	           $contains_credentials=F,
 	           $emitted=F);
 	}
 
@@ -215,6 +244,54 @@ function json_nullable(s: string, present: bool): string
 	if ( present )
 		return to_json(s);
 	return "null";
+	}
+
+function uri_contains_credentials(uri: string): bool
+	{
+	# Presence-only detection: authority userinfo (scheme://user:pass@host)
+	# and credential-like query parameter names. Query values are never
+	# copied into structured output or into this boolean.
+	local scheme = strstr(uri, "://");
+	if ( scheme > 0 )
+		{
+		local after = scheme + 3;
+		if ( after <= |uri| )
+			{
+			local remainder = sub_bytes(uri, after, |uri| - after + 1);
+			local at = strstr(remainder, "@");
+			if ( at > 0 )
+				{
+				local slash = strstr(remainder, "/");
+				local qm = strstr(remainder, "?");
+				local auth_end = 0;
+				if ( slash > 0 )
+					auth_end = slash;
+				if ( qm > 0 && (auth_end == 0 || qm < auth_end) )
+					auth_end = qm;
+				if ( auth_end == 0 || at < auth_end )
+					return T;
+				}
+			}
+		}
+	local q = strstr(uri, "?");
+	if ( q == 0 )
+		return F;
+	local query = sub_bytes(uri, q + 1, |uri| - q);
+	local parts = split_string(query, /[&;]/);
+	for ( i in parts )
+		{
+		local pair = strip_ws(parts[i]);
+		if ( pair == "" )
+			next;
+		local eq = strstr(pair, "=");
+		local name = eq > 0 ? strip_ws(sub_bytes(pair, 1, eq - 1)) : pair;
+		name = to_lower(name);
+		if ( name in credential_query_markers )
+			return T;
+		if ( /token|secret|passw|api[-_]?key|auth|session|credential|signature/ in name )
+			return T;
+		}
+	return F;
 	}
 
 function sanitize_uri(uri: string): string
@@ -355,7 +432,8 @@ function build_record_json(c: connection, depth: count, t: Txn): string
 	local raw_state = (XbitsHttpRaw::raw_enabled && has_raw) ? "present" : "not_observed";
 	local line_start: count = has_raw ? ranges[0] : 1;
 	local line_end: count = has_raw ? ranges[1] : 1;
-	local raw_ref = raw_ref_object(ref_id, raw_state, line_start, line_end, T, "");
+	local raw_ref = raw_ref_object(ref_id, raw_state, line_start, line_end,
+	                               t$contains_credentials, "");
 	local out = cat("{\"ts\":", t$ts,
 	                ",\"uid\":", json_str(c$uid),
 	                ",\"id.orig_h\":", json_str(fmt("%s", c$id$orig_h)),
@@ -505,6 +583,7 @@ event http_request(c: connection, method: string, original_URI: string,
 	t$ts = network_time();
 	t$req_block = depth;
 	t$method = escape_string(method);
+	t$contains_credentials = uri_contains_credentials(unescaped_URI);
 	t$uri = escape_string(sanitize_uri(unescaped_URI));
 	t$req_version = version;
 	st$txns[depth] = t;
@@ -572,7 +651,13 @@ event http_all_headers(c: connection, is_orig: bool, hlist: mime_header_list) &p
 		t$resp_blocks += st$resp_block_next;
 		if ( t?$last_response_interim && t$last_response_interim )
 			{
-			# Never mix interim 1xx headers into final response_headers.
+			# Never mix interim 1xx headers into final response_headers; the
+			# presence of a credential header still marks the transaction.
+			for ( k in hlist )
+				{
+				if ( is_credential_header(hlist[k]$original_name) )
+					t$contains_credentials = T;
+				}
 			st$txns[depth] = t;
 			c$xbits_http_structured_state = st;
 			return;
@@ -592,6 +677,7 @@ event http_all_headers(c: connection, is_orig: bool, hlist: mime_header_list) &p
 		local upper = norm_header(original);
 		if ( upper in credential_headers )
 			{
+			t$contains_credentials = T;
 			# Credential headers never enter the structured header arrays; only
 			# non-secret auth metadata is retained. Request Authorization sets
 			# scheme/username; response WWW-Authenticate can add realm only.

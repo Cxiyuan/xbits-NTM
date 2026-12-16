@@ -1,13 +1,13 @@
 {
   "schema": "xbits.zeek-delivery-manifest/v1",
-  "version": "0.7.0-batch1-review-r5-b2b4b5b6",
+  "version": "0.7.0-batch1-review-r6-b1-credentials",
   "frozen": true,
   "runtime_evidence_claimed": true,
-  "generated_at": "2026-12-15T15:52:49Z",
+  "generated_at": "2026-12-15T17:00:53Z",
   "source_tree": "poc/zeek-site",
   "zeek_image": {
     "tag": "xbits-zeek:9.0.2",
-    "image_id": "sha256:39cd3b384bcf70fcb51bebea0ad6d4f237105d24e7b254a6983507e94bf9e7cd",
+    "image_id": "sha256:a51fd12c4e75cda105a4ddb460915cf52ad3bf62637e48a970b3ed9bea9229b6",
     "base_image": "xbits-zeek:9.0.2-base",
     "base_image_id": "sha256:8e1c4b3bda178b4dcd3668167c7bdd275d6259d9f18f47505863ee6d4567a2ff",
     "version_output": "zeek version 9.0.2",
@@ -32,11 +32,12 @@
     },
     "default_http_log": "removed in frozen base/protocols/http/main.zeek override (no active HTTP::LOG stream)",
     "supersedes": [
+      "sha256:39cd3b384bcf70fcb51bebea0ad6d4f237105d24e7b254a6983507e94bf9e7cd",
       "sha256:999b39b17722f4602b07c6efe435722c5172c3b58bdf3d591a4d2417c389660e",
       "sha256:9a416509711683a2e6a79507a6fde1218826097cc07671177a84631ecdf2bce0",
       "sha256:aa5143973d0a1794b0d2173615c729035cf11621845fe2febf3045cf27d4676d"
     ],
-    "supersedes_note": "Previous 460f3bea (PR #59 B1-B7) is superseded by this B2/B4/B5/B6 round-2 rebuild; only the current image_id is frozen delivery evidence."
+    "supersedes_note": "Previous 39cd3b38 (PR #62 round-2 B2/B4/B5/B6) is superseded by this B1 contains_credentials presence-based fix rebuild; older 460f3bea/aa514397/999b39b1/9a416509 are also superseded. Only the current image_id is frozen delivery evidence."
   },
   "ndpi_image": {
     "tag": "xbits-ndpi:6.0.0",
@@ -56,23 +57,23 @@
   },
   "script_sha256_manifest": {
     "path": "poc/zeek-site/script-sha256.json",
-    "sha256": "a34c60cf7354391b900899a0876c7ab38587a198e326faa71f26ec61b2460f27",
+    "sha256": "07864bdd8b6dbf6a7b6b2e8d00de47429d9ed029089c7df47a84a819dcf4fd55",
     "entries": 21
   },
   "inventory": {
     "path": "poc/zeek-site/inventory.json",
-    "sha256": "d47f0d9e70e5260af2eac405206b314b6699a5cd8dfb080ca460b9af9b9df974"
+    "sha256": "36c803222111d1ff6c998784bff3eab14cd0d90d28b7540190b7d551afba6699"
   },
   "sha256sums": {
     "path": "poc/zeek-site/SHA256SUMS",
-    "sha256": "b6f91609324909bcc2383b128fef1e8f27906ba50d51e0862d1e339e4547dc74"
+    "sha256": "cd8a32b17903129ec827e9295ef49691ebe0f44340925f0f6dbb2596babeb5b3"
   },
   "required_reviewed_scripts": {
     "share/zeek/base/init-default.zeek": "cdb6ff4291f03045ccf19ad66700198913cfdb0e83ee1ea60cbe6710b1f1844e",
     "share/zeek/base/protocols/http/main.zeek": "38823cac508db9e0004c1f11a175471ace577262aa3b46e4ff3546d076499b72",
     "site/local.zeek": "a7fa691d81fe6b59b3dcc8da592b3fe4418c6d06a5426c6abafe57f5741bfe43",
     "site/xbits-http-raw.zeek": "36182d60160935fd5af7612d50e62def15cbf6229a19dec3c49114e928767bef",
-    "site/xbits-http-structured.zeek": "7de3b5efaeacea6797059570bf788019f256bc0586e24bcdc9e8a783e94552c1",
+    "site/xbits-http-structured.zeek": "ab83070b024d2a26b0dacaf923af532d18e292c703e0aaf05f48f5e03272eabe",
     "site/xbits-weird-only.zeek": "f0b1160435ee923ef335f0d6c6d816c70bf389f38e72a1c07e8dea6c1c5c65cb"
   },
   "nine_zero_one": {
@@ -392,25 +393,26 @@
     "ndpi_sigterm_exit": 0,
     "gateway_sigterm_exit": 0,
     "gateway_ready_removed": true,
-    "evidence": "/root/xbits-engines/evidence/pr59-r2-e2e-report.json"
+    "evidence": "/root/xbits-engines/evidence/pr62-qa-b1b2-e2e-report.json"
   },
   "gateway_e2e": {
-    "report_path": "/root/xbits-engines/evidence/pr59-r2-e2e-report.json",
-    "report_sha256": "a368116eb3a7004be37f3508d435266a4f7676820624783da7a14ca29cf750fc",
-    "log_path": "/root/xbits-engines/evidence/pr59-r2-e2e.log",
-    "log_sha256": "4c32d6d1dc1bb53ec135acf17162508bd2067b4244098040824ea99c54e1fcd1",
-    "checks": 120,
+    "report_path": "/root/xbits-engines/evidence/pr62-qa-b1b2-e2e-report.json",
+    "report_sha256": "88e2b9bd4f8e52631e755225e33c6f3d6a68d44ea3b8811fa334ec27174522e4",
+    "log_path": "/root/xbits-engines/evidence/pr62-qa-b1b2-e2e.log",
+    "log_sha256": "9c9b5f7c0dde5427aea2c7776854285408e724ff3730d9f1c5a160beb1ff75f0",
+    "checks": 142,
     "status": "pass",
     "gateway_artifact_run_id": 49585110073,
     "gateway_artifact_commit": "46534a8544fe34990f961372f0d16a6fcfddaa0a",
     "gateway_commit": "46534a8544fe34990f961372f0d16a6fcfddaa0a",
     "gateway_binary_sha256": "10db71fd9b5ece2bbdd77396915b11001406d2e1fd2a9c27962a959db324e5f6",
-    "gateway_artifact_note": "CI-built Gateway Artifact from PR #62 run 49585110073 (rebased on main 0d487ce incl #61/#55; ubuntu-24.04, go 1.27.5); gateway runtime source unchanged after this artifact commit (later commits only evidence/manifest updates).",
+    "gateway_artifact_note": "CI-built Gateway Artifact from PR #62 run 49585110073 (commit 46534a8, ubuntu-24.04, go 1.27.5) reused for the B1 re-run; gateway runtime behavior unchanged after that artifact commit (the PR #62 QA B1/B2 follow-up adds only a nil-by-default pairing test seam plus tests).",
     "images": {
-      "xbits-zeek:9.0.2": "sha256:39cd3b384bcf70fcb51bebea0ad6d4f237105d24e7b254a6983507e94bf9e7cd",
+      "xbits-zeek:9.0.2": "sha256:a51fd12c4e75cda105a4ddb460915cf52ad3bf62637e48a970b3ed9bea9229b6",
       "xbits-ndpi:6.0.0": "sha256:f0e1f7b23ecbc34afb3dfb59ad6e7cfa9baf85cc603d69b39bded49672a7ceee"
     },
     "matrix": [
+      "B1 http.raw_ref.contains_credentials presence-only from actual credential headers/URI credential material: /empty false; Authorization/Cookie/X-Api-Key/X-Auth-Token transactions true; query-only access_token true; non-credential /long false",
       "gateway config valid/negative",
       "B2 raw HTTP exact bytes incl folded CRLF/request+status line/terminal blank line; raw is the only credential-bearing stream",
       "B2 structured credential redaction X-Api-Key/X-Auth-Token/Cookie/Set-Cookie/Basic/Bearer/query token incl decoded views",
@@ -430,22 +432,22 @@
     ]
   },
   "build_evidence": {
-    "zeek_build_log": "/root/xbits-engines/evidence/zeek-902-final-r2-build.log",
-    "zeek_build_log_sha256": "24bb04ecb214e4b48839145c3a89aff57e8bb42c23a769e2eec7480b6af7146e",
-    "zeek_assertions_log": "/root/xbits-engines/evidence/zeek-902-final-r2-assertions.log",
-    "zeek_assertions_log_sha256": "bae821370d7ab722fe5ac0c780c5dab629e659f7e7fe89499d7ce13b361d7e2c",
+    "zeek_build_log": "/root/xbits-engines/evidence/zeek-902-final-r3-build.log",
+    "zeek_build_log_sha256": "69ce3f3b8110f72e4753024a0637e42dd65c642fd77e20cab53553117b9cf10a",
+    "zeek_assertions_log": "/root/xbits-engines/evidence/zeek-902-final-r3-assertions.log",
+    "zeek_assertions_log_sha256": "36eae085166177416fd6f0ef6cb5eb34b4e9e86c6c81408f83ee043b5e5ea1e3",
     "ndpi_build_log": "/root/xbits-engines/evidence/ndpi-600-final-r2-build.log",
     "ndpi_build_log_sha256": "bf507983641c225b696e16c1d0f2b059d4e210c1fdcad542fdb646da9da6b9bc",
     "ndpi_assertions_log": "/root/xbits-engines/evidence/ndpi-600-final-r2-assertions.log",
     "ndpi_assertions_log_sha256": "de1fdab680e4686b2c1daf818da081099ac58dc1a992bbe5c9480f6bbc3a44b8",
-    "zeek_probe_output": "/root/xbits-engines/evidence/zeek-902-final-r2-probe.out",
-    "zeek_probe_output_sha256": "5654614ba328c031edc693c89d327dfaa3d917eb807e870f3c93471f0eb17eec",
+    "zeek_probe_output": "/root/xbits-engines/evidence/zeek-902-final-r3-probe.out",
+    "zeek_probe_output_sha256": "6c596c4e16fd9d85228616b83062070d6fc1688aeae8a5b0b071b99137aef314",
     "ndpi_probe_output": "/root/xbits-engines/evidence/ndpi-600-final-r2-probe2.out",
     "ndpi_probe_output_sha256": "a10d05f7df8deb1d60938e8fc6092d1a6cf2ec3266ec4de9dd551ad444944cd9",
     "ndpi_probe_frames": "/root/xbits-engines/evidence/ndpi-600-final-r2-probe2.frames",
     "ndpi_probe_frames_sha256": "9d1622c9d61a4a29312654f0826cd6513208d0f7731de454f2bb5ef202e19c3a",
-    "e2e_log": "/root/xbits-engines/evidence/pr59-r2-e2e.log",
-    "e2e_log_sha256": "4c32d6d1dc1bb53ec135acf17162508bd2067b4244098040824ea99c54e1fcd1"
+    "e2e_log": "/root/xbits-engines/evidence/pr62-qa-b1b2-e2e.log",
+    "e2e_log_sha256": "9c9b5f7c0dde5427aea2c7776854285408e724ff3730d9f1c5a160beb1ff75f0"
   },
   "b1_feasibility": {
     "pure_script_possible": false,
@@ -475,6 +477,13 @@
       "object": "combined raw header blocks for one HTTP transaction on the connection raw stream: request block + interim 1xx response blocks + final response block(s), every physical line including folded continuations, credential headers, request/status lines and terminating blank lines.",
       "source": "Xbits::LogWriter RawHttpTap raises XbitsHttpStructured::xbits_http_raw_block with the real 1-based connection line cursor computed from emitted raw bytes; structured script never infers from parsed header counts.",
       "examples": "poc/zeek-site/examples/event-zeek-http-structured*.json"
+    },
+    "http_raw_ref_contains_credentials": {
+      "decision": "presence_only_from_actual_credential_material",
+      "reason": "http.raw_ref.contains_credentials is true only when actual credential headers (Authorization/Cookie/Set-Cookie/X-Api-Key/X-Auth-Token etc, request/response incl interim 1xx) or credential-bearing URI userinfo/query keys are present; otherwise false (e.g. /empty without credentials). Only presence booleans are recorded; credential values are never copied into the flag or structured output."
+    },
+    "pipelined_http_line_range_note": {
+      "note": "RawHttpTap line_range is a connection-wide raw block span; pipelined HTTP transactions may share/overlap raw blocks. Non-blocking known limitation; frozen line_range criteria unchanged."
     }
   },
   "examples": {
@@ -503,5 +512,11 @@
       "sha256": "e1774f740f027cd1fe33d0dae8439e6c1805ad43e307f30591ea585518d394eb",
       "payload_sha256": "0c37b0f2911d0ad993a8dbfd7260c8925bc39427e2676a7f7dda928a71fe0fd9"
     }
+  },
+  "follow_up_non_blocking": {
+    "pipelined_http_line_range_overlap": "RawHttpTap line_range is connection-wide; pipelined HTTP transactions may share/overlap raw blocks. Non-blocking known limitation; frozen line_range criteria unchanged.",
+    "ndpi_unknown_flow_risk_protocol_by_port": "nDPI unknown-flow risk/protocol_by_port derivation wording remains a follow-up clarification; unknown derived fields are already forced consistent in this release.",
+    "ndpi_image_label_stage_final": "xbits-ndpi:6.0.0 labels lack org.xbits.image.stage=final metadata; requires an nDPI image rebuild if changed, tracked as follow-up/not changed in this PR (image stays f0e1f7b2).",
+    "ci_semantic_subset_runtime_behavior": "CI semantic subset is mostly source/static plus pcap generator checks; this PR adds E2E runtime contains_credentials true/false assertions and records expanded runtime coverage for CI as follow-up."
   }
 }

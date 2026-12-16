@@ -9,6 +9,7 @@ FactDraft object is the adapter-to-normalize boundary defined by
 from __future__ import annotations
 
 import hashlib
+import re
 import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -49,6 +50,52 @@ def sha256_bytes(data: bytes) -> str:
 
 def sha256_text(text: str) -> str:
     return sha256_bytes(text.encode("utf-8"))
+
+
+_OFFSET_SUFFIX_RE = re.compile(r"(Z|[+-]\d{2}:?\d{2})$")
+
+
+@dataclass(frozen=True)
+class EveTimestamp:
+    """One EVE timestamp with its original text and offset preserved.
+
+    ``utc`` is the contract's normalized microsecond UTC form used by
+    ``observed_at``/``evidence_key``; ``raw`` and ``offset`` keep the exact
+    engine text so callers never lose the per-line timezone fact.
+    """
+
+    raw: str
+    offset: str
+    utc: str
+
+    def as_dict(self) -> dict[str, str]:
+        return {"raw": self.raw, "offset": self.offset, "utc": self.utc}
+
+
+def parse_eve_timestamp(value: Any) -> EveTimestamp:
+    """Parse a Suricata EVE timestamp using its actual per-line offset.
+
+    Suricata may emit UTC (``+0000`` on this image) or a local offset such as
+    ``+0800``; neither is assumed.  The raw string and original offset are
+    retained and only the normalized value is converted to UTC.
+    """
+
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError("timestamp must be a non-empty string")
+    raw = value
+    text = value.strip()
+    match = _OFFSET_SUFFIX_RE.search(text)
+    if match is None:
+        raise ValueError(f"timestamp must carry an explicit timezone: {value!r}")
+    suffix = match.group(1)
+    if suffix == "Z":
+        offset = "+0000"
+    elif ":" in suffix:
+        offset = suffix.replace(":", "")
+    else:
+        offset = suffix
+    utc = utc_microseconds(text)
+    return EveTimestamp(raw=raw, offset=offset, utc=utc)
 
 
 def utc_microseconds(value: str) -> str:

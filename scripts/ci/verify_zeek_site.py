@@ -142,7 +142,7 @@ def main() -> int:
         if delivery.get("frozen") is not True:
             errors.append("delivery manifest frozen must be true")
         zimg = delivery.get("zeek_image", {})
-        expected_zeek = "sha256:39cd3b384bcf70fcb51bebea0ad6d4f237105d24e7b254a6983507e94bf9e7cd"
+        expected_zeek = "sha256:a51fd12c4e75cda105a4ddb460915cf52ad3bf62637e48a970b3ed9bea9229b6"
         expected_ndpi = "sha256:f0e1f7b23ecbc34afb3dfb59ad6e7cfa9baf85cc603d69b39bded49672a7ceee"
         if zimg.get("image_id") != expected_zeek:
             errors.append(f"delivery manifest zeek image id drifted: {zimg.get('image_id')}")

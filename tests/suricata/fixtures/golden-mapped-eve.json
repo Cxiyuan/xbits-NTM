@@ -36,6 +36,30 @@
         "run_marker": "offline-m1-20261214"
       },
       "fields": {
+        "feature.eve_event_type": {
+          "derived": false,
+          "loss_window_pct": null,
+          "reason_code": null,
+          "source": "suricata",
+          "state": "present",
+          "value": "tls"
+        },
+        "feature.eve_timestamp_offset": {
+          "derived": false,
+          "loss_window_pct": null,
+          "reason_code": null,
+          "source": "suricata",
+          "state": "present",
+          "value": "+0000"
+        },
+        "feature.eve_timestamp_raw": {
+          "derived": false,
+          "loss_window_pct": null,
+          "reason_code": null,
+          "source": "suricata",
+          "state": "present",
+          "value": "2026-12-14T00:00:01.000003+0000"
+        },
         "tls.cipher": {
           "derived": false,
           "loss_window_pct": null,
@@ -196,6 +220,30 @@
         "run_marker": "offline-m1-20261214"
       },
       "fields": {
+        "feature.eve_event_type": {
+          "derived": false,
+          "loss_window_pct": null,
+          "reason_code": null,
+          "source": "suricata",
+          "state": "present",
+          "value": "alert"
+        },
+        "feature.eve_timestamp_offset": {
+          "derived": false,
+          "loss_window_pct": null,
+          "reason_code": null,
+          "source": "suricata",
+          "state": "present",
+          "value": "+0000"
+        },
+        "feature.eve_timestamp_raw": {
+          "derived": false,
+          "loss_window_pct": null,
+          "reason_code": null,
+          "source": "suricata",
+          "state": "present",
+          "value": "2026-12-14T00:00:00.000003+0000"
+        },
         "tls.cipher": {
           "derived": false,
           "loss_window_pct": null,
@@ -354,7 +402,32 @@
         "local_flow_id": "184469",
         "run_marker": "offline-m1-20261214"
       },
-      "fields": {},
+      "fields": {
+        "feature.eve_event_type": {
+          "derived": false,
+          "loss_window_pct": null,
+          "reason_code": null,
+          "source": "suricata",
+          "state": "present",
+          "value": "alert"
+        },
+        "feature.eve_timestamp_offset": {
+          "derived": false,
+          "loss_window_pct": null,
+          "reason_code": null,
+          "source": "suricata",
+          "state": "present",
+          "value": "+0000"
+        },
+        "feature.eve_timestamp_raw": {
+          "derived": false,
+          "loss_window_pct": null,
+          "reason_code": null,
+          "source": "suricata",
+          "state": "present",
+          "value": "2026-12-14T00:00:03.000003+0000"
+        }
+      },
       "health": {
         "clock_state": "ok",
         "engine_state": "RUNNING",
@@ -443,7 +516,64 @@
         "local_flow_id": "281475676645079",
         "run_marker": "offline-m1-20261214"
       },
-      "fields": {},
+      "fields": {
+        "feature.eve_event_type": {
+          "derived": false,
+          "loss_window_pct": null,
+          "reason_code": null,
+          "source": "suricata",
+          "state": "present",
+          "value": "alert"
+        },
+        "feature.eve_timestamp_offset": {
+          "derived": false,
+          "loss_window_pct": null,
+          "reason_code": null,
+          "source": "suricata",
+          "state": "present",
+          "value": "+0000"
+        },
+        "feature.eve_timestamp_raw": {
+          "derived": false,
+          "loss_window_pct": null,
+          "reason_code": null,
+          "source": "suricata",
+          "state": "present",
+          "value": "2026-12-13T16:09:45.000000+0000"
+        },
+        "feature.flow_bytes_toclient": {
+          "derived": false,
+          "loss_window_pct": null,
+          "reason_code": null,
+          "source": "suricata",
+          "state": "present",
+          "value": 0
+        },
+        "feature.flow_bytes_toserver": {
+          "derived": false,
+          "loss_window_pct": null,
+          "reason_code": null,
+          "source": "suricata",
+          "state": "present",
+          "value": 52
+        },
+        "feature.flow_pkts_toclient": {
+          "derived": false,
+          "loss_window_pct": null,
+          "reason_code": null,
+          "source": "suricata",
+          "state": "present",
+          "value": 0
+        },
+        "feature.flow_pkts_toserver": {
+          "derived": false,
+          "loss_window_pct": null,
+          "reason_code": null,
+          "source": "suricata",
+          "state": "present",
+          "value": 1
+        }
+      },
       "health": {
         "clock_state": "ok",
         "engine_state": "RUNNING",
@@ -532,7 +662,64 @@
         "local_flow_id": "281475676645079",
         "run_marker": "offline-m1-20261214"
       },
-      "fields": {},
+      "fields": {
+        "feature.eve_event_type": {
+          "derived": false,
+          "loss_window_pct": null,
+          "reason_code": null,
+          "source": "suricata",
+          "state": "present",
+          "value": "alert"
+        },
+        "feature.eve_timestamp_offset": {
+          "derived": false,
+          "loss_window_pct": null,
+          "reason_code": null,
+          "source": "suricata",
+          "state": "present",
+          "value": "+0000"
+        },
+        "feature.eve_timestamp_raw": {
+          "derived": false,
+          "loss_window_pct": null,
+          "reason_code": null,
+          "source": "suricata",
+          "state": "present",
+          "value": "2026-12-13T16:09:45.001000+0000"
+        },
+        "feature.flow_bytes_toclient": {
+          "derived": false,
+          "loss_window_pct": null,
+          "reason_code": null,
+          "source": "suricata",
+          "state": "present",
+          "value": 52
+        },
+        "feature.flow_bytes_toserver": {
+          "derived": false,
+          "loss_window_pct": null,
+          "reason_code": null,
+          "source": "suricata",
+          "state": "present",
+          "value": 52
+        },
+        "feature.flow_pkts_toclient": {
+          "derived": false,
+          "loss_window_pct": null,
+          "reason_code": null,
+          "source": "suricata",
+          "state": "present",
+          "value": 1
+        },
+        "feature.flow_pkts_toserver": {
+          "derived": false,
+          "loss_window_pct": null,
+          "reason_code": null,
+          "source": "suricata",
+          "state": "present",
+          "value": 1
+        }
+      },
       "health": {
         "clock_state": "ok",
         "engine_state": "RUNNING",
