@@ -35,6 +35,9 @@ export interface ApiErrorInit {
 
 export const UNEXPECTED_RESPONSE_CODE = 'UNEXPECTED_RESPONSE';
 export const NETWORK_ERROR_CODE = 'NETWORK_ERROR';
+export const SERVICE_UNAVAILABLE_CODE = 'SERVICE_UNAVAILABLE';
+export const NOT_IMPLEMENTED_CODE = 'NOT_IMPLEMENTED';
+export const RECORDER_UNAVAILABLE_CODE = 'recorder_unavailable';
 
 const SETTINGS_CATEGORY_VALUES = [
   'platform',
@@ -231,6 +234,48 @@ export function apiErrorFromResponse(
 export function networkApiError(cause: unknown): ApiError {
   const message = cause instanceof Error && cause.message.length > 0 ? cause.message : '网络请求失败';
   return new ApiError({ status: 0, code: NETWORK_ERROR_CODE, message, requestId: null });
+}
+
+/**
+ * 501 and the recording capability gap are not red failures: the contract
+ * explicitly classifies them as unimplemented capabilities.
+ */
+export function isCapabilityUnavailable(error: ApiError): boolean {
+  return (
+    error.status === 501 ||
+    error.code === NOT_IMPLEMENTED_CODE ||
+    error.code === RECORDER_UNAVAILABLE_CODE
+  );
+}
+
+export function isRecorderUnavailable(error: ApiError): boolean {
+  return (
+    error.code === RECORDER_UNAVAILABLE_CODE ||
+    (error.status === 501 && /recorder/i.test(error.message))
+  );
+}
+
+/** Stable Chinese feature label for an unimplemented capability response. */
+export function capabilityUnavailableFeature(error: ApiError): string {
+  return isRecorderUnavailable(error) ? '录制未实现（P1）' : '能力未实现（HTTP 501）';
+}
+
+/** Detail line keeps the contract code/message and request_id for support. */
+export function formatApiErrorDetail(error: ApiError): string {
+  const request = error.requestId === null ? '' : `（request_id: ${error.requestId}）`;
+  return `${error.code}: ${error.message}${request}`;
+}
+
+/**
+ * Inline error text: 503 is always labelled 服务不可用 and still carries the
+ * request_id; other errors keep the stable `CODE: message` shape.
+ */
+export function formatApiError(error: ApiError): string {
+  const detail = formatApiErrorDetail(error);
+  if (error.status === 503 || error.code === SERVICE_UNAVAILABLE_CODE) {
+    return `服务不可用：${detail}`;
+  }
+  return detail;
 }
 
 /** `/v1/logs?component=` over 64 characters is a terminal 400 validation error. */

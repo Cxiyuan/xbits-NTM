@@ -38,6 +38,14 @@ describe('sanitizeReturnTo', () => {
     expect(sanitizeReturnTo('/ui/\ncapture')).toBeNull();
     expect(sanitizeReturnTo('/ui/\u0000')).toBeNull();
   });
+
+  it('rejects javascript URLs, encoded tricks and malformed encoding', () => {
+    expect(sanitizeReturnTo('javascript:alert(1)')).toBeNull();
+    expect(sanitizeReturnTo('/%2f%2fevil.example/x')).toBeNull();
+    expect(sanitizeReturnTo('/ui/%5cevil')).toBeNull();
+    expect(sanitizeReturnTo('/ui/%0acapture')).toBeNull();
+    expect(sanitizeReturnTo('/ui/%E0%A4%A')).toBeNull();
+  });
 });
 
 describe('login path helpers', () => {

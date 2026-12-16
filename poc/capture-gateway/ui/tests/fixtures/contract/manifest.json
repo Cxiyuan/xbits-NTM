@@ -1,0 +1,4327 @@
+{
+  "schema_version": 1,
+  "artifact_name": "capture-gateway-ui-fixtures-0.4.0-483757720da21940d87a504a16471292a2fd260d",
+  "contract_version": "0.4.0",
+  "openapi_sha256": "85abb08e437a137d76535c623550fe217a5ff11947aabd91f55273e0ce6a0096",
+  "head_sha": "483757720da21940d87a504a16471292a2fd260d",
+  "generator_name": "capture-gateway-ui-fixtures-generator",
+  "generator_version": "1.0.0",
+  "fixture_sha256": "456191e1143c82bd89d20ff7b75f0e0bfc68627328fdf10b726947095adb5a79",
+  "fixture_sha256_scope": "sha256 of fixtures/index.v1.json, the canonical inventory of the 12 root fixture files",
+  "fixture_index": "fixtures/index.v1.json",
+  "source_path": "poc/capture-gateway/harness/ui",
+  "scenario_manifest": "scenarios.v1.json",
+  "scenario_manifest_sha256": "194223ab51eed0da9ec673975d75e9008719e552499e6477adc4baccee145a19",
+  "openapi_source": "poc/capture-gateway/harness/ui/contracts/openapi-v0.4.0.yaml",
+  "consumer": "tester-only",
+  "frontend_authored_mocks": "forbidden",
+  "negative_case_validation": "expected-failure-must-match-declared-condition",
+  "selection": {
+    "header": "X-Fixture-Case",
+    "query": "fixture",
+    "default": "HEALTHY",
+    "representative_url": "/v1/capture?fixture={case}",
+    "fixture_file": "fixtures/{case}/fixture.json"
+  },
+  "fixture_cases": [
+    "HEALTHY",
+    "ZERO",
+    "NULL_SELECTED",
+    "STATE_SERVICE_DEGRADED",
+    "STATE_UPLOAD_RETRY",
+    "STATE_RESOURCE_WATERMARK",
+    "STATE_STALE_OFFLINE",
+    "GAPS",
+    "EMPTY",
+    "AUTH_401",
+    "SERVER_5XX",
+    "V03_MISSING"
+  ],
+  "fixtures": {
+    "HEALTHY": {
+      "root": "HEALTHY",
+      "description": "All P1 required fields are valid, service and feeds are healthy, lists contain valid non-empty data.",
+      "fixture_file": "fixtures/HEALTHY/fixture.json",
+      "fixture_sha256": "090d839f5c0534df85a7f8e93ef61010258540aa5da23666c38fa250ada54a10",
+      "fixture_url": "/v1/capture?fixture=HEALTHY",
+      "selection_method": {
+        "header": "X-Fixture-Case",
+        "query": "fixture",
+        "value": "HEALTHY",
+        "default": true
+      },
+      "urls": [
+        "/healthz",
+        "/readyz",
+        "/v1/capture",
+        "/v1/capture/capabilities",
+        "/v1/config/applied",
+        "/v1/config/desired",
+        "/v1/feeds",
+        "/v1/feeds/ndpi",
+        "/v1/feeds/recorder",
+        "/v1/feeds/suricata",
+        "/v1/feeds/zeek",
+        "/v1/filters",
+        "/v1/filters/filter-allow-web",
+        "/v1/logs",
+        "/v1/metrics",
+        "/v1/recordings",
+        "/v1/recordings/rec-001",
+        "/v1/ui/overview",
+        "/v1/ui/session",
+        "/v1/ui/session/renew"
+      ],
+      "expected_http_status": 200,
+      "expected_error_code": null,
+      "expected_error_body": null,
+      "expected_ui": [
+        "service state RUNNING and ready=true are shown as healthy",
+        "capture source pcap, state RUNNING, real fanout profile, requested/effective profile 16p",
+        "all feeds READY with frozen fanout identifiers",
+        "P-3 filters and P-4 recordings render the valid non-empty lists",
+        "resources are NORMAL and clock is SYNCED",
+        "no DEGRADED, STALE, OFFLINE, GAPS_DETECTED or UNKNOWN is shown"
+      ],
+      "expected_failure": false,
+      "negative_condition": null,
+      "declared_conditions": {
+        "service_state": "RUNNING",
+        "ready": true,
+        "capture_state": "RUNNING",
+        "capture_continuity": "CONTINUOUS",
+        "clock_state": "SYNCED"
+      },
+      "declared_null_fields": {},
+      "requests": [
+        {
+          "method": "DELETE",
+          "path": "/v1/ui/session",
+          "url": "/v1/ui/session",
+          "selection_query": "fixture=HEALTHY",
+          "expected_http_status": 204,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/HEALTHY/fixture.json#/responses/DELETE /v1/ui/session"
+        },
+        {
+          "method": "GET",
+          "path": "/healthz",
+          "url": "/healthz",
+          "selection_query": "fixture=HEALTHY",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/HEALTHY/fixture.json#/responses/GET /healthz"
+        },
+        {
+          "method": "GET",
+          "path": "/readyz",
+          "url": "/readyz",
+          "selection_query": "fixture=HEALTHY",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/HEALTHY/fixture.json#/responses/GET /readyz"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/capture",
+          "url": "/v1/capture",
+          "selection_query": "fixture=HEALTHY",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/HEALTHY/fixture.json#/responses/GET /v1/capture"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/capture/capabilities",
+          "url": "/v1/capture/capabilities",
+          "selection_query": "fixture=HEALTHY",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/HEALTHY/fixture.json#/responses/GET /v1/capture/capabilities"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/config/applied",
+          "url": "/v1/config/applied",
+          "selection_query": "fixture=HEALTHY",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/HEALTHY/fixture.json#/responses/GET /v1/config/applied"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/config/desired",
+          "url": "/v1/config/desired",
+          "selection_query": "fixture=HEALTHY",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/HEALTHY/fixture.json#/responses/GET /v1/config/desired"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/feeds",
+          "url": "/v1/feeds",
+          "selection_query": "fixture=HEALTHY",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/HEALTHY/fixture.json#/responses/GET /v1/feeds"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/feeds/ndpi",
+          "url": "/v1/feeds/ndpi",
+          "selection_query": "fixture=HEALTHY",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/HEALTHY/fixture.json#/responses/GET /v1/feeds/ndpi"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/feeds/recorder",
+          "url": "/v1/feeds/recorder",
+          "selection_query": "fixture=HEALTHY",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/HEALTHY/fixture.json#/responses/GET /v1/feeds/recorder"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/feeds/suricata",
+          "url": "/v1/feeds/suricata",
+          "selection_query": "fixture=HEALTHY",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/HEALTHY/fixture.json#/responses/GET /v1/feeds/suricata"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/feeds/zeek",
+          "url": "/v1/feeds/zeek",
+          "selection_query": "fixture=HEALTHY",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/HEALTHY/fixture.json#/responses/GET /v1/feeds/zeek"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/filters",
+          "url": "/v1/filters",
+          "selection_query": "fixture=HEALTHY",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/HEALTHY/fixture.json#/responses/GET /v1/filters"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/filters/filter-allow-web",
+          "url": "/v1/filters/filter-allow-web",
+          "selection_query": "fixture=HEALTHY",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/HEALTHY/fixture.json#/responses/GET /v1/filters/filter-allow-web"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/logs",
+          "url": "/v1/logs",
+          "selection_query": "fixture=HEALTHY",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/HEALTHY/fixture.json#/responses/GET /v1/logs"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/metrics",
+          "url": "/v1/metrics",
+          "selection_query": "fixture=HEALTHY",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/HEALTHY/fixture.json#/responses/GET /v1/metrics"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/recordings",
+          "url": "/v1/recordings",
+          "selection_query": "fixture=HEALTHY",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/HEALTHY/fixture.json#/responses/GET /v1/recordings"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/recordings/rec-001",
+          "url": "/v1/recordings/rec-001",
+          "selection_query": "fixture=HEALTHY",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/HEALTHY/fixture.json#/responses/GET /v1/recordings/rec-001"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/ui/overview",
+          "url": "/v1/ui/overview",
+          "selection_query": "fixture=HEALTHY",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/HEALTHY/fixture.json#/responses/GET /v1/ui/overview"
+        },
+        {
+          "method": "POST",
+          "path": "/v1/ui/session",
+          "url": "/v1/ui/session",
+          "selection_query": "fixture=HEALTHY",
+          "expected_http_status": 201,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/HEALTHY/fixture.json#/responses/POST /v1/ui/session"
+        },
+        {
+          "method": "POST",
+          "path": "/v1/ui/session/renew",
+          "url": "/v1/ui/session/renew",
+          "selection_query": "fixture=HEALTHY",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/HEALTHY/fixture.json#/responses/POST /v1/ui/session/renew"
+        }
+      ],
+      "expected_failures": []
+    },
+    "ZERO": {
+      "root": "ZERO",
+      "description": "Numeric fields that may legally be zero are numeric 0, distinct from null, empty arrays and missing data.",
+      "fixture_file": "fixtures/ZERO/fixture.json",
+      "fixture_sha256": "0cdac09b8679f61f0e5e9834446bfbfb8a205ea707770666dd57a9f9ce647475",
+      "fixture_url": "/v1/capture?fixture=ZERO",
+      "selection_method": {
+        "header": "X-Fixture-Case",
+        "query": "fixture",
+        "value": "ZERO",
+        "default": false
+      },
+      "urls": [
+        "/healthz",
+        "/readyz",
+        "/v1/capture",
+        "/v1/capture/capabilities",
+        "/v1/config/applied",
+        "/v1/config/desired",
+        "/v1/feeds",
+        "/v1/feeds/ndpi",
+        "/v1/feeds/recorder",
+        "/v1/feeds/suricata",
+        "/v1/feeds/zeek",
+        "/v1/filters",
+        "/v1/filters/filter-allow-web",
+        "/v1/logs",
+        "/v1/metrics",
+        "/v1/recordings",
+        "/v1/recordings/rec-001",
+        "/v1/ui/overview",
+        "/v1/ui/session",
+        "/v1/ui/session/renew"
+      ],
+      "expected_http_status": 200,
+      "expected_error_code": null,
+      "expected_error_body": null,
+      "expected_ui": [
+        "zero counters render as numeric 0",
+        "zero is visually and textually distinct from null/unknown and from empty arrays",
+        "zero-valued byte and packet totals render as 0 without a fake success or fabricated non-zero value",
+        "lists are still non-empty so zero is not confused with EMPTY"
+      ],
+      "expected_failure": false,
+      "negative_condition": null,
+      "declared_conditions": {
+        "zero_fields": [
+          "metrics.capture.source_total_frames",
+          "metrics.capture.n_sent",
+          "metrics.capture.n_received",
+          "metrics.capture.n_ingested",
+          "metrics.capture.n_written",
+          "metrics.capture.ring_drops",
+          "metrics.capture.feed_queue_drops",
+          "metrics.capture.recorder_drops",
+          "metrics.capture.filtered_out",
+          "metrics.capture.expected_advanced_by_filter",
+          "metrics.capture.missing_frames",
+          "metrics.capture.missing_seq",
+          "metrics.capture.dup_seq",
+          "metrics.capture.truncated_by_snaplen",
+          "metrics.capture.malformed_decode",
+          "metrics.component_drops.*",
+          "metrics.resources[*].current",
+          "metrics.resources[*].ratio",
+          "metrics.clock.stratum",
+          "metrics.clock.offset_ms",
+          "metrics.clock.max_error_ms",
+          "recordings.manifest.bytes",
+          "recordings.manifest.packets",
+          "recordings.upload.bytes_total",
+          "recordings.upload.bytes_confirmed",
+          "recordings.upload.backlog_bytes",
+          "recordings.upload.attempts",
+          "logs.next_since_seq"
+        ]
+      },
+      "declared_null_fields": {},
+      "requests": [
+        {
+          "method": "DELETE",
+          "path": "/v1/ui/session",
+          "url": "/v1/ui/session",
+          "selection_query": "fixture=ZERO",
+          "expected_http_status": 204,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/ZERO/fixture.json#/responses/DELETE /v1/ui/session"
+        },
+        {
+          "method": "GET",
+          "path": "/healthz",
+          "url": "/healthz",
+          "selection_query": "fixture=ZERO",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/ZERO/fixture.json#/responses/GET /healthz"
+        },
+        {
+          "method": "GET",
+          "path": "/readyz",
+          "url": "/readyz",
+          "selection_query": "fixture=ZERO",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/ZERO/fixture.json#/responses/GET /readyz"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/capture",
+          "url": "/v1/capture",
+          "selection_query": "fixture=ZERO",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/ZERO/fixture.json#/responses/GET /v1/capture"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/capture/capabilities",
+          "url": "/v1/capture/capabilities",
+          "selection_query": "fixture=ZERO",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/ZERO/fixture.json#/responses/GET /v1/capture/capabilities"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/config/applied",
+          "url": "/v1/config/applied",
+          "selection_query": "fixture=ZERO",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/ZERO/fixture.json#/responses/GET /v1/config/applied"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/config/desired",
+          "url": "/v1/config/desired",
+          "selection_query": "fixture=ZERO",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/ZERO/fixture.json#/responses/GET /v1/config/desired"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/feeds",
+          "url": "/v1/feeds",
+          "selection_query": "fixture=ZERO",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/ZERO/fixture.json#/responses/GET /v1/feeds"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/feeds/ndpi",
+          "url": "/v1/feeds/ndpi",
+          "selection_query": "fixture=ZERO",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/ZERO/fixture.json#/responses/GET /v1/feeds/ndpi"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/feeds/recorder",
+          "url": "/v1/feeds/recorder",
+          "selection_query": "fixture=ZERO",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/ZERO/fixture.json#/responses/GET /v1/feeds/recorder"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/feeds/suricata",
+          "url": "/v1/feeds/suricata",
+          "selection_query": "fixture=ZERO",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/ZERO/fixture.json#/responses/GET /v1/feeds/suricata"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/feeds/zeek",
+          "url": "/v1/feeds/zeek",
+          "selection_query": "fixture=ZERO",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/ZERO/fixture.json#/responses/GET /v1/feeds/zeek"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/filters",
+          "url": "/v1/filters",
+          "selection_query": "fixture=ZERO",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/ZERO/fixture.json#/responses/GET /v1/filters"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/filters/filter-allow-web",
+          "url": "/v1/filters/filter-allow-web",
+          "selection_query": "fixture=ZERO",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/ZERO/fixture.json#/responses/GET /v1/filters/filter-allow-web"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/logs",
+          "url": "/v1/logs",
+          "selection_query": "fixture=ZERO",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/ZERO/fixture.json#/responses/GET /v1/logs"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/metrics",
+          "url": "/v1/metrics",
+          "selection_query": "fixture=ZERO",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/ZERO/fixture.json#/responses/GET /v1/metrics"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/recordings",
+          "url": "/v1/recordings",
+          "selection_query": "fixture=ZERO",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/ZERO/fixture.json#/responses/GET /v1/recordings"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/recordings/rec-001",
+          "url": "/v1/recordings/rec-001",
+          "selection_query": "fixture=ZERO",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/ZERO/fixture.json#/responses/GET /v1/recordings/rec-001"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/ui/overview",
+          "url": "/v1/ui/overview",
+          "selection_query": "fixture=ZERO",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/ZERO/fixture.json#/responses/GET /v1/ui/overview"
+        },
+        {
+          "method": "POST",
+          "path": "/v1/ui/session",
+          "url": "/v1/ui/session",
+          "selection_query": "fixture=ZERO",
+          "expected_http_status": 201,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/ZERO/fixture.json#/responses/POST /v1/ui/session"
+        },
+        {
+          "method": "POST",
+          "path": "/v1/ui/session/renew",
+          "url": "/v1/ui/session/renew",
+          "selection_query": "fixture=ZERO",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/ZERO/fixture.json#/responses/POST /v1/ui/session/renew"
+        }
+      ],
+      "expected_failures": []
+    },
+    "NULL_SELECTED": {
+      "root": "NULL_SELECTED",
+      "description": "Selected nullable fields across counters, timestamps, revisions, states, recording optional objects and last_error are explicitly null and individually listed in manifest.",
+      "fixture_file": "fixtures/NULL_SELECTED/fixture.json",
+      "fixture_sha256": "72cf9ea10199d08ee5c22ee8795ebb00e55303c39cf0322cce6e23b4c054c44f",
+      "fixture_url": "/v1/capture?fixture=NULL_SELECTED",
+      "selection_method": {
+        "header": "X-Fixture-Case",
+        "query": "fixture",
+        "value": "NULL_SELECTED",
+        "default": false
+      },
+      "urls": [
+        "/healthz",
+        "/readyz",
+        "/v1/capture",
+        "/v1/capture/capabilities",
+        "/v1/config/applied",
+        "/v1/config/desired",
+        "/v1/feeds",
+        "/v1/feeds/ndpi",
+        "/v1/feeds/recorder",
+        "/v1/feeds/suricata",
+        "/v1/feeds/zeek",
+        "/v1/filters",
+        "/v1/filters/filter-allow-web",
+        "/v1/logs",
+        "/v1/metrics",
+        "/v1/recordings",
+        "/v1/recordings/rec-001",
+        "/v1/ui/overview",
+        "/v1/ui/session",
+        "/v1/ui/session/renew"
+      ],
+      "expected_http_status": 200,
+      "expected_error_code": null,
+      "expected_error_body": null,
+      "expected_ui": [
+        "every declared null field renders as unknown with its reason, never as 0, empty string or empty array",
+        "non-null sibling fields stay visible and valid",
+        "rule_revision null renders as unknown, not revision 0",
+        "unknown resource/clock/reconciliation states stay UNKNOWN and are not hidden",
+        "recording null manifest/artifact/upload objects are not invented"
+      ],
+      "expected_failure": false,
+      "negative_condition": null,
+      "declared_conditions": {
+        "null_selection": "explicit per-field null list in manifest.fixtures.NULL_SELECTED.declared_null_fields",
+        "non_null_controls_preserved": true
+      },
+      "declared_null_fields": {
+        "GET /v1/capture": [
+          "capture.started_at"
+        ],
+        "GET /v1/config/applied": [
+          "revision_error"
+        ],
+        "GET /v1/config/desired": [
+          "last_error"
+        ],
+        "GET /v1/feeds": [
+          "items[0].last_packet_at",
+          "items[1].last_packet_at",
+          "items[2].last_packet_at",
+          "items[3].last_packet_at"
+        ],
+        "GET /v1/feeds/suricata": [
+          "last_packet_at"
+        ],
+        "GET /v1/feeds/zeek": [
+          "last_packet_at"
+        ],
+        "GET /v1/feeds/ndpi": [
+          "last_packet_at"
+        ],
+        "GET /v1/feeds/recorder": [
+          "last_packet_at"
+        ],
+        "GET /v1/filters": [
+          "items[0].applied_at",
+          "items[0].last_error"
+        ],
+        "GET /v1/filters/filter-allow-web": [
+          "applied_at",
+          "last_error"
+        ],
+        "GET /v1/recordings": [
+          "items[0].updated_at",
+          "items[0].manifest",
+          "items[0].artifact",
+          "items[0].upload"
+        ],
+        "GET /v1/recordings/rec-001": [
+          "updated_at",
+          "manifest",
+          "artifact",
+          "upload"
+        ],
+        "GET /v1/metrics": [
+          "rule_revision",
+          "capture.source_total_frames",
+          "capture.n_sent",
+          "capture.n_received",
+          "capture.n_ingested",
+          "capture.n_written",
+          "capture.ring_drops",
+          "capture.feed_queue_drops",
+          "capture.recorder_drops",
+          "capture.filtered_out",
+          "capture.expected_advanced_by_filter",
+          "capture.missing_frames",
+          "capture.missing_seq",
+          "capture.dup_seq",
+          "capture.truncated_by_snaplen",
+          "capture.malformed_decode",
+          "capture.truncated_frames",
+          "capture.malformed_packets",
+          "capture.reconciliation.unexplained",
+          "component_drops.ring",
+          "component_drops.feed",
+          "component_drops.recorder",
+          "component_drops.filter",
+          "resources[0].current",
+          "resources[0].limit",
+          "resources[0].ratio",
+          "resources[0].sampled_at",
+          "resources[1].current",
+          "resources[1].limit",
+          "resources[1].ratio",
+          "resources[1].sampled_at",
+          "resources[2].current",
+          "resources[2].limit",
+          "resources[2].ratio",
+          "resources[2].sampled_at",
+          "clock.source_type",
+          "clock.stratum",
+          "clock.offset_ms",
+          "clock.max_error_ms",
+          "clock.last_sync_at",
+          "feeds[0].n_received",
+          "feeds[0].n_ingested",
+          "feeds[0].ring_drops",
+          "feeds[0].feed_queue_drops",
+          "feeds[0].drops",
+          "feeds[0].last_packet_at",
+          "feeds[0].reconciliation.unexplained",
+          "feeds[0].reconciliation.sent_sampled_at",
+          "feeds[0].reconciliation.ingested_sampled_at",
+          "feeds[0].reconciliation.sample_interval_ms",
+          "feeds[0].reconciliation.tick_send_rate_fps"
+        ],
+        "GET /v1/logs": [
+          "next_since_seq",
+          "items[0].feed_id",
+          "items[0].recording_id",
+          "items[1].feed_id",
+          "items[1].recording_id"
+        ],
+        "GET /v1/ui/overview": [
+          "capture.started_at",
+          "resources[0].current",
+          "resources[0].limit",
+          "resources[0].ratio",
+          "resources[0].sampled_at",
+          "resources[1].current",
+          "resources[1].limit",
+          "resources[1].ratio",
+          "resources[1].sampled_at",
+          "resources[2].current",
+          "resources[2].limit",
+          "resources[2].ratio",
+          "resources[2].sampled_at",
+          "clock.source_type",
+          "clock.stratum",
+          "clock.offset_ms",
+          "clock.max_error_ms",
+          "clock.last_sync_at"
+        ]
+      },
+      "requests": [
+        {
+          "method": "DELETE",
+          "path": "/v1/ui/session",
+          "url": "/v1/ui/session",
+          "selection_query": "fixture=NULL_SELECTED",
+          "expected_http_status": 204,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/NULL_SELECTED/fixture.json#/responses/DELETE /v1/ui/session"
+        },
+        {
+          "method": "GET",
+          "path": "/healthz",
+          "url": "/healthz",
+          "selection_query": "fixture=NULL_SELECTED",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/NULL_SELECTED/fixture.json#/responses/GET /healthz"
+        },
+        {
+          "method": "GET",
+          "path": "/readyz",
+          "url": "/readyz",
+          "selection_query": "fixture=NULL_SELECTED",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/NULL_SELECTED/fixture.json#/responses/GET /readyz"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/capture",
+          "url": "/v1/capture",
+          "selection_query": "fixture=NULL_SELECTED",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/NULL_SELECTED/fixture.json#/responses/GET /v1/capture"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/capture/capabilities",
+          "url": "/v1/capture/capabilities",
+          "selection_query": "fixture=NULL_SELECTED",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/NULL_SELECTED/fixture.json#/responses/GET /v1/capture/capabilities"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/config/applied",
+          "url": "/v1/config/applied",
+          "selection_query": "fixture=NULL_SELECTED",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/NULL_SELECTED/fixture.json#/responses/GET /v1/config/applied"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/config/desired",
+          "url": "/v1/config/desired",
+          "selection_query": "fixture=NULL_SELECTED",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/NULL_SELECTED/fixture.json#/responses/GET /v1/config/desired"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/feeds",
+          "url": "/v1/feeds",
+          "selection_query": "fixture=NULL_SELECTED",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/NULL_SELECTED/fixture.json#/responses/GET /v1/feeds"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/feeds/ndpi",
+          "url": "/v1/feeds/ndpi",
+          "selection_query": "fixture=NULL_SELECTED",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/NULL_SELECTED/fixture.json#/responses/GET /v1/feeds/ndpi"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/feeds/recorder",
+          "url": "/v1/feeds/recorder",
+          "selection_query": "fixture=NULL_SELECTED",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/NULL_SELECTED/fixture.json#/responses/GET /v1/feeds/recorder"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/feeds/suricata",
+          "url": "/v1/feeds/suricata",
+          "selection_query": "fixture=NULL_SELECTED",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/NULL_SELECTED/fixture.json#/responses/GET /v1/feeds/suricata"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/feeds/zeek",
+          "url": "/v1/feeds/zeek",
+          "selection_query": "fixture=NULL_SELECTED",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/NULL_SELECTED/fixture.json#/responses/GET /v1/feeds/zeek"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/filters",
+          "url": "/v1/filters",
+          "selection_query": "fixture=NULL_SELECTED",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/NULL_SELECTED/fixture.json#/responses/GET /v1/filters"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/filters/filter-allow-web",
+          "url": "/v1/filters/filter-allow-web",
+          "selection_query": "fixture=NULL_SELECTED",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/NULL_SELECTED/fixture.json#/responses/GET /v1/filters/filter-allow-web"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/logs",
+          "url": "/v1/logs",
+          "selection_query": "fixture=NULL_SELECTED",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/NULL_SELECTED/fixture.json#/responses/GET /v1/logs"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/metrics",
+          "url": "/v1/metrics",
+          "selection_query": "fixture=NULL_SELECTED",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/NULL_SELECTED/fixture.json#/responses/GET /v1/metrics"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/recordings",
+          "url": "/v1/recordings",
+          "selection_query": "fixture=NULL_SELECTED",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/NULL_SELECTED/fixture.json#/responses/GET /v1/recordings"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/recordings/rec-001",
+          "url": "/v1/recordings/rec-001",
+          "selection_query": "fixture=NULL_SELECTED",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/NULL_SELECTED/fixture.json#/responses/GET /v1/recordings/rec-001"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/ui/overview",
+          "url": "/v1/ui/overview",
+          "selection_query": "fixture=NULL_SELECTED",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/NULL_SELECTED/fixture.json#/responses/GET /v1/ui/overview"
+        },
+        {
+          "method": "POST",
+          "path": "/v1/ui/session",
+          "url": "/v1/ui/session",
+          "selection_query": "fixture=NULL_SELECTED",
+          "expected_http_status": 201,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/NULL_SELECTED/fixture.json#/responses/POST /v1/ui/session"
+        },
+        {
+          "method": "POST",
+          "path": "/v1/ui/session/renew",
+          "url": "/v1/ui/session/renew",
+          "selection_query": "fixture=NULL_SELECTED",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/NULL_SELECTED/fixture.json#/responses/POST /v1/ui/session/renew"
+        }
+      ],
+      "expected_failures": []
+    },
+    "STATE_SERVICE_DEGRADED": {
+      "root": "STATE_SERVICE_DEGRADED",
+      "description": "Service is DEGRADED with ready=false and readable reasons; one feed is DEGRADED with backpressure reason.",
+      "fixture_file": "fixtures/STATE_SERVICE_DEGRADED/fixture.json",
+      "fixture_sha256": "733ccb51c4d9c3610a26721a86bde3b929b638b5c221000922d905ee5243b6e5",
+      "fixture_url": "/v1/capture?fixture=STATE_SERVICE_DEGRADED",
+      "selection_method": {
+        "header": "X-Fixture-Case",
+        "query": "fixture",
+        "value": "STATE_SERVICE_DEGRADED",
+        "default": false
+      },
+      "urls": [
+        "/healthz",
+        "/readyz",
+        "/v1/capture",
+        "/v1/capture/capabilities",
+        "/v1/config/applied",
+        "/v1/config/desired",
+        "/v1/feeds",
+        "/v1/feeds/ndpi",
+        "/v1/feeds/recorder",
+        "/v1/feeds/suricata",
+        "/v1/feeds/zeek",
+        "/v1/filters",
+        "/v1/filters/filter-allow-web",
+        "/v1/logs",
+        "/v1/metrics",
+        "/v1/recordings",
+        "/v1/recordings/rec-001",
+        "/v1/ui/overview",
+        "/v1/ui/session",
+        "/v1/ui/session/renew"
+      ],
+      "expected_http_status": 200,
+      "expected_error_code": null,
+      "expected_error_body": null,
+      "expected_ui": [
+        "global service state DEGRADED and ready=false are visible at first level",
+        "degraded reason is readable from capture.last_error, feed.last_error and overview source_errors",
+        "degraded feed row is marked at row level with its reason",
+        "other healthy data remains visible instead of blanking the page"
+      ],
+      "expected_failure": false,
+      "negative_condition": null,
+      "declared_conditions": {
+        "service_state": "DEGRADED",
+        "ready": false,
+        "degraded_feed_id": "suricata",
+        "readable_reason": "capture ring allocation is degraded: one fanout group is not ready"
+      },
+      "declared_null_fields": {},
+      "requests": [
+        {
+          "method": "DELETE",
+          "path": "/v1/ui/session",
+          "url": "/v1/ui/session",
+          "selection_query": "fixture=STATE_SERVICE_DEGRADED",
+          "expected_http_status": 204,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/STATE_SERVICE_DEGRADED/fixture.json#/responses/DELETE /v1/ui/session"
+        },
+        {
+          "method": "GET",
+          "path": "/healthz",
+          "url": "/healthz",
+          "selection_query": "fixture=STATE_SERVICE_DEGRADED",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/STATE_SERVICE_DEGRADED/fixture.json#/responses/GET /healthz"
+        },
+        {
+          "method": "GET",
+          "path": "/readyz",
+          "url": "/readyz",
+          "selection_query": "fixture=STATE_SERVICE_DEGRADED",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/STATE_SERVICE_DEGRADED/fixture.json#/responses/GET /readyz"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/capture",
+          "url": "/v1/capture",
+          "selection_query": "fixture=STATE_SERVICE_DEGRADED",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/STATE_SERVICE_DEGRADED/fixture.json#/responses/GET /v1/capture"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/capture/capabilities",
+          "url": "/v1/capture/capabilities",
+          "selection_query": "fixture=STATE_SERVICE_DEGRADED",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/STATE_SERVICE_DEGRADED/fixture.json#/responses/GET /v1/capture/capabilities"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/config/applied",
+          "url": "/v1/config/applied",
+          "selection_query": "fixture=STATE_SERVICE_DEGRADED",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/STATE_SERVICE_DEGRADED/fixture.json#/responses/GET /v1/config/applied"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/config/desired",
+          "url": "/v1/config/desired",
+          "selection_query": "fixture=STATE_SERVICE_DEGRADED",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/STATE_SERVICE_DEGRADED/fixture.json#/responses/GET /v1/config/desired"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/feeds",
+          "url": "/v1/feeds",
+          "selection_query": "fixture=STATE_SERVICE_DEGRADED",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/STATE_SERVICE_DEGRADED/fixture.json#/responses/GET /v1/feeds"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/feeds/ndpi",
+          "url": "/v1/feeds/ndpi",
+          "selection_query": "fixture=STATE_SERVICE_DEGRADED",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/STATE_SERVICE_DEGRADED/fixture.json#/responses/GET /v1/feeds/ndpi"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/feeds/recorder",
+          "url": "/v1/feeds/recorder",
+          "selection_query": "fixture=STATE_SERVICE_DEGRADED",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/STATE_SERVICE_DEGRADED/fixture.json#/responses/GET /v1/feeds/recorder"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/feeds/suricata",
+          "url": "/v1/feeds/suricata",
+          "selection_query": "fixture=STATE_SERVICE_DEGRADED",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/STATE_SERVICE_DEGRADED/fixture.json#/responses/GET /v1/feeds/suricata"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/feeds/zeek",
+          "url": "/v1/feeds/zeek",
+          "selection_query": "fixture=STATE_SERVICE_DEGRADED",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/STATE_SERVICE_DEGRADED/fixture.json#/responses/GET /v1/feeds/zeek"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/filters",
+          "url": "/v1/filters",
+          "selection_query": "fixture=STATE_SERVICE_DEGRADED",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/STATE_SERVICE_DEGRADED/fixture.json#/responses/GET /v1/filters"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/filters/filter-allow-web",
+          "url": "/v1/filters/filter-allow-web",
+          "selection_query": "fixture=STATE_SERVICE_DEGRADED",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/STATE_SERVICE_DEGRADED/fixture.json#/responses/GET /v1/filters/filter-allow-web"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/logs",
+          "url": "/v1/logs",
+          "selection_query": "fixture=STATE_SERVICE_DEGRADED",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/STATE_SERVICE_DEGRADED/fixture.json#/responses/GET /v1/logs"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/metrics",
+          "url": "/v1/metrics",
+          "selection_query": "fixture=STATE_SERVICE_DEGRADED",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/STATE_SERVICE_DEGRADED/fixture.json#/responses/GET /v1/metrics"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/recordings",
+          "url": "/v1/recordings",
+          "selection_query": "fixture=STATE_SERVICE_DEGRADED",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/STATE_SERVICE_DEGRADED/fixture.json#/responses/GET /v1/recordings"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/recordings/rec-001",
+          "url": "/v1/recordings/rec-001",
+          "selection_query": "fixture=STATE_SERVICE_DEGRADED",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/STATE_SERVICE_DEGRADED/fixture.json#/responses/GET /v1/recordings/rec-001"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/ui/overview",
+          "url": "/v1/ui/overview",
+          "selection_query": "fixture=STATE_SERVICE_DEGRADED",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/STATE_SERVICE_DEGRADED/fixture.json#/responses/GET /v1/ui/overview"
+        },
+        {
+          "method": "POST",
+          "path": "/v1/ui/session",
+          "url": "/v1/ui/session",
+          "selection_query": "fixture=STATE_SERVICE_DEGRADED",
+          "expected_http_status": 201,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/STATE_SERVICE_DEGRADED/fixture.json#/responses/POST /v1/ui/session"
+        },
+        {
+          "method": "POST",
+          "path": "/v1/ui/session/renew",
+          "url": "/v1/ui/session/renew",
+          "selection_query": "fixture=STATE_SERVICE_DEGRADED",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/STATE_SERVICE_DEGRADED/fixture.json#/responses/POST /v1/ui/session/renew"
+        }
+      ],
+      "expected_failures": []
+    },
+    "STATE_UPLOAD_RETRY": {
+      "root": "STATE_UPLOAD_RETRY",
+      "description": "Recording upload state is RETRY_WAIT with error code, attempt count, next retry time and backlog; remote fields stay null.",
+      "fixture_file": "fixtures/STATE_UPLOAD_RETRY/fixture.json",
+      "fixture_sha256": "b65ac5bfcd7417427b62e236844a3257b7f12c64a695f211fd62fb935867c2fc",
+      "fixture_url": "/v1/capture?fixture=STATE_UPLOAD_RETRY",
+      "selection_method": {
+        "header": "X-Fixture-Case",
+        "query": "fixture",
+        "value": "STATE_UPLOAD_RETRY",
+        "default": false
+      },
+      "urls": [
+        "/healthz",
+        "/readyz",
+        "/v1/capture",
+        "/v1/capture/capabilities",
+        "/v1/config/applied",
+        "/v1/config/desired",
+        "/v1/feeds",
+        "/v1/feeds/ndpi",
+        "/v1/feeds/recorder",
+        "/v1/feeds/suricata",
+        "/v1/feeds/zeek",
+        "/v1/filters",
+        "/v1/filters/filter-allow-web",
+        "/v1/logs",
+        "/v1/metrics",
+        "/v1/recordings",
+        "/v1/recordings/rec-001",
+        "/v1/ui/overview",
+        "/v1/ui/session",
+        "/v1/ui/session/renew"
+      ],
+      "expected_http_status": 200,
+      "expected_error_code": null,
+      "expected_error_body": null,
+      "expected_ui": [
+        "upload state RETRY_WAIT is shown with warning styling",
+        "bytes_total, bytes_confirmed, backlog_bytes, attempts, next_retry_at and last_error_code are shown from API values",
+        "null remote_checksum and remote_object_id render as unknown, not success or 0",
+        "no fabricated confirmed success or zero backlog is shown"
+      ],
+      "expected_failure": false,
+      "negative_condition": null,
+      "declared_conditions": {
+        "upload_state": "RETRY_WAIT",
+        "last_error_code": "upload_retry_scheduled",
+        "attempts": 4,
+        "next_retry_at": "2026-12-15T00:05:00Z",
+        "remote_checksum": null,
+        "remote_object_id": null
+      },
+      "declared_null_fields": {},
+      "requests": [
+        {
+          "method": "DELETE",
+          "path": "/v1/ui/session",
+          "url": "/v1/ui/session",
+          "selection_query": "fixture=STATE_UPLOAD_RETRY",
+          "expected_http_status": 204,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/STATE_UPLOAD_RETRY/fixture.json#/responses/DELETE /v1/ui/session"
+        },
+        {
+          "method": "GET",
+          "path": "/healthz",
+          "url": "/healthz",
+          "selection_query": "fixture=STATE_UPLOAD_RETRY",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/STATE_UPLOAD_RETRY/fixture.json#/responses/GET /healthz"
+        },
+        {
+          "method": "GET",
+          "path": "/readyz",
+          "url": "/readyz",
+          "selection_query": "fixture=STATE_UPLOAD_RETRY",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/STATE_UPLOAD_RETRY/fixture.json#/responses/GET /readyz"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/capture",
+          "url": "/v1/capture",
+          "selection_query": "fixture=STATE_UPLOAD_RETRY",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/STATE_UPLOAD_RETRY/fixture.json#/responses/GET /v1/capture"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/capture/capabilities",
+          "url": "/v1/capture/capabilities",
+          "selection_query": "fixture=STATE_UPLOAD_RETRY",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/STATE_UPLOAD_RETRY/fixture.json#/responses/GET /v1/capture/capabilities"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/config/applied",
+          "url": "/v1/config/applied",
+          "selection_query": "fixture=STATE_UPLOAD_RETRY",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/STATE_UPLOAD_RETRY/fixture.json#/responses/GET /v1/config/applied"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/config/desired",
+          "url": "/v1/config/desired",
+          "selection_query": "fixture=STATE_UPLOAD_RETRY",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/STATE_UPLOAD_RETRY/fixture.json#/responses/GET /v1/config/desired"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/feeds",
+          "url": "/v1/feeds",
+          "selection_query": "fixture=STATE_UPLOAD_RETRY",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/STATE_UPLOAD_RETRY/fixture.json#/responses/GET /v1/feeds"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/feeds/ndpi",
+          "url": "/v1/feeds/ndpi",
+          "selection_query": "fixture=STATE_UPLOAD_RETRY",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/STATE_UPLOAD_RETRY/fixture.json#/responses/GET /v1/feeds/ndpi"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/feeds/recorder",
+          "url": "/v1/feeds/recorder",
+          "selection_query": "fixture=STATE_UPLOAD_RETRY",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/STATE_UPLOAD_RETRY/fixture.json#/responses/GET /v1/feeds/recorder"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/feeds/suricata",
+          "url": "/v1/feeds/suricata",
+          "selection_query": "fixture=STATE_UPLOAD_RETRY",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/STATE_UPLOAD_RETRY/fixture.json#/responses/GET /v1/feeds/suricata"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/feeds/zeek",
+          "url": "/v1/feeds/zeek",
+          "selection_query": "fixture=STATE_UPLOAD_RETRY",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/STATE_UPLOAD_RETRY/fixture.json#/responses/GET /v1/feeds/zeek"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/filters",
+          "url": "/v1/filters",
+          "selection_query": "fixture=STATE_UPLOAD_RETRY",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/STATE_UPLOAD_RETRY/fixture.json#/responses/GET /v1/filters"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/filters/filter-allow-web",
+          "url": "/v1/filters/filter-allow-web",
+          "selection_query": "fixture=STATE_UPLOAD_RETRY",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/STATE_UPLOAD_RETRY/fixture.json#/responses/GET /v1/filters/filter-allow-web"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/logs",
+          "url": "/v1/logs",
+          "selection_query": "fixture=STATE_UPLOAD_RETRY",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/STATE_UPLOAD_RETRY/fixture.json#/responses/GET /v1/logs"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/metrics",
+          "url": "/v1/metrics",
+          "selection_query": "fixture=STATE_UPLOAD_RETRY",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/STATE_UPLOAD_RETRY/fixture.json#/responses/GET /v1/metrics"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/recordings",
+          "url": "/v1/recordings",
+          "selection_query": "fixture=STATE_UPLOAD_RETRY",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/STATE_UPLOAD_RETRY/fixture.json#/responses/GET /v1/recordings"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/recordings/rec-001",
+          "url": "/v1/recordings/rec-001",
+          "selection_query": "fixture=STATE_UPLOAD_RETRY",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/STATE_UPLOAD_RETRY/fixture.json#/responses/GET /v1/recordings/rec-001"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/ui/overview",
+          "url": "/v1/ui/overview",
+          "selection_query": "fixture=STATE_UPLOAD_RETRY",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/STATE_UPLOAD_RETRY/fixture.json#/responses/GET /v1/ui/overview"
+        },
+        {
+          "method": "POST",
+          "path": "/v1/ui/session",
+          "url": "/v1/ui/session",
+          "selection_query": "fixture=STATE_UPLOAD_RETRY",
+          "expected_http_status": 201,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/STATE_UPLOAD_RETRY/fixture.json#/responses/POST /v1/ui/session"
+        },
+        {
+          "method": "POST",
+          "path": "/v1/ui/session/renew",
+          "url": "/v1/ui/session/renew",
+          "selection_query": "fixture=STATE_UPLOAD_RETRY",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/STATE_UPLOAD_RETRY/fixture.json#/responses/POST /v1/ui/session/renew"
+        }
+      ],
+      "expected_failures": []
+    },
+    "STATE_RESOURCE_WATERMARK": {
+      "root": "STATE_RESOURCE_WATERMARK",
+      "description": "Resource samples reach the declared 90% WARN and 95% STOP_NEW watermarks while a normal sample proves both states stay visible.",
+      "fixture_file": "fixtures/STATE_RESOURCE_WATERMARK/fixture.json",
+      "fixture_sha256": "8a57302a0cbeb30138c7f92dc40bbc2a2763faedaa2a92b7ef595aae0f104bef",
+      "fixture_url": "/v1/capture?fixture=STATE_RESOURCE_WATERMARK",
+      "selection_method": {
+        "header": "X-Fixture-Case",
+        "query": "fixture",
+        "value": "STATE_RESOURCE_WATERMARK",
+        "default": false
+      },
+      "urls": [
+        "/healthz",
+        "/readyz",
+        "/v1/capture",
+        "/v1/capture/capabilities",
+        "/v1/config/applied",
+        "/v1/config/desired",
+        "/v1/feeds",
+        "/v1/feeds/ndpi",
+        "/v1/feeds/recorder",
+        "/v1/feeds/suricata",
+        "/v1/feeds/zeek",
+        "/v1/filters",
+        "/v1/filters/filter-allow-web",
+        "/v1/logs",
+        "/v1/metrics",
+        "/v1/recordings",
+        "/v1/recordings/rec-001",
+        "/v1/ui/overview",
+        "/v1/ui/session",
+        "/v1/ui/session/renew"
+      ],
+      "expected_http_status": 200,
+      "expected_error_code": null,
+      "expected_error_body": null,
+      "expected_ui": [
+        "resource watermark states WARN and STOP_NEW are first-class visible with current, limit and ratio",
+        "normal resource state is also visible",
+        "ratio is shown from API values and not hidden or converted to 0",
+        "sampled_at is visible per resource"
+      ],
+      "expected_failure": false,
+      "negative_condition": null,
+      "declared_conditions": {
+        "watermark_percent": {
+          "warn": 90,
+          "stop_new": 95
+        },
+        "samples": [
+          {
+            "kind": "memory_bytes",
+            "ratio": 0.9375,
+            "state": "WARN"
+          },
+          {
+            "kind": "disk_bytes",
+            "ratio": 0.9,
+            "state": "WARN"
+          },
+          {
+            "kind": "pcap_staging_bytes",
+            "ratio": 0.95,
+            "state": "STOP_NEW"
+          },
+          {
+            "kind": "cpu",
+            "ratio": 0.003125,
+            "state": "NORMAL"
+          }
+        ]
+      },
+      "declared_null_fields": {},
+      "requests": [
+        {
+          "method": "DELETE",
+          "path": "/v1/ui/session",
+          "url": "/v1/ui/session",
+          "selection_query": "fixture=STATE_RESOURCE_WATERMARK",
+          "expected_http_status": 204,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/STATE_RESOURCE_WATERMARK/fixture.json#/responses/DELETE /v1/ui/session"
+        },
+        {
+          "method": "GET",
+          "path": "/healthz",
+          "url": "/healthz",
+          "selection_query": "fixture=STATE_RESOURCE_WATERMARK",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/STATE_RESOURCE_WATERMARK/fixture.json#/responses/GET /healthz"
+        },
+        {
+          "method": "GET",
+          "path": "/readyz",
+          "url": "/readyz",
+          "selection_query": "fixture=STATE_RESOURCE_WATERMARK",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/STATE_RESOURCE_WATERMARK/fixture.json#/responses/GET /readyz"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/capture",
+          "url": "/v1/capture",
+          "selection_query": "fixture=STATE_RESOURCE_WATERMARK",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/STATE_RESOURCE_WATERMARK/fixture.json#/responses/GET /v1/capture"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/capture/capabilities",
+          "url": "/v1/capture/capabilities",
+          "selection_query": "fixture=STATE_RESOURCE_WATERMARK",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/STATE_RESOURCE_WATERMARK/fixture.json#/responses/GET /v1/capture/capabilities"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/config/applied",
+          "url": "/v1/config/applied",
+          "selection_query": "fixture=STATE_RESOURCE_WATERMARK",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/STATE_RESOURCE_WATERMARK/fixture.json#/responses/GET /v1/config/applied"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/config/desired",
+          "url": "/v1/config/desired",
+          "selection_query": "fixture=STATE_RESOURCE_WATERMARK",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/STATE_RESOURCE_WATERMARK/fixture.json#/responses/GET /v1/config/desired"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/feeds",
+          "url": "/v1/feeds",
+          "selection_query": "fixture=STATE_RESOURCE_WATERMARK",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/STATE_RESOURCE_WATERMARK/fixture.json#/responses/GET /v1/feeds"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/feeds/ndpi",
+          "url": "/v1/feeds/ndpi",
+          "selection_query": "fixture=STATE_RESOURCE_WATERMARK",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/STATE_RESOURCE_WATERMARK/fixture.json#/responses/GET /v1/feeds/ndpi"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/feeds/recorder",
+          "url": "/v1/feeds/recorder",
+          "selection_query": "fixture=STATE_RESOURCE_WATERMARK",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/STATE_RESOURCE_WATERMARK/fixture.json#/responses/GET /v1/feeds/recorder"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/feeds/suricata",
+          "url": "/v1/feeds/suricata",
+          "selection_query": "fixture=STATE_RESOURCE_WATERMARK",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/STATE_RESOURCE_WATERMARK/fixture.json#/responses/GET /v1/feeds/suricata"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/feeds/zeek",
+          "url": "/v1/feeds/zeek",
+          "selection_query": "fixture=STATE_RESOURCE_WATERMARK",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/STATE_RESOURCE_WATERMARK/fixture.json#/responses/GET /v1/feeds/zeek"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/filters",
+          "url": "/v1/filters",
+          "selection_query": "fixture=STATE_RESOURCE_WATERMARK",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/STATE_RESOURCE_WATERMARK/fixture.json#/responses/GET /v1/filters"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/filters/filter-allow-web",
+          "url": "/v1/filters/filter-allow-web",
+          "selection_query": "fixture=STATE_RESOURCE_WATERMARK",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/STATE_RESOURCE_WATERMARK/fixture.json#/responses/GET /v1/filters/filter-allow-web"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/logs",
+          "url": "/v1/logs",
+          "selection_query": "fixture=STATE_RESOURCE_WATERMARK",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/STATE_RESOURCE_WATERMARK/fixture.json#/responses/GET /v1/logs"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/metrics",
+          "url": "/v1/metrics",
+          "selection_query": "fixture=STATE_RESOURCE_WATERMARK",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/STATE_RESOURCE_WATERMARK/fixture.json#/responses/GET /v1/metrics"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/recordings",
+          "url": "/v1/recordings",
+          "selection_query": "fixture=STATE_RESOURCE_WATERMARK",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/STATE_RESOURCE_WATERMARK/fixture.json#/responses/GET /v1/recordings"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/recordings/rec-001",
+          "url": "/v1/recordings/rec-001",
+          "selection_query": "fixture=STATE_RESOURCE_WATERMARK",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/STATE_RESOURCE_WATERMARK/fixture.json#/responses/GET /v1/recordings/rec-001"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/ui/overview",
+          "url": "/v1/ui/overview",
+          "selection_query": "fixture=STATE_RESOURCE_WATERMARK",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/STATE_RESOURCE_WATERMARK/fixture.json#/responses/GET /v1/ui/overview"
+        },
+        {
+          "method": "POST",
+          "path": "/v1/ui/session",
+          "url": "/v1/ui/session",
+          "selection_query": "fixture=STATE_RESOURCE_WATERMARK",
+          "expected_http_status": 201,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/STATE_RESOURCE_WATERMARK/fixture.json#/responses/POST /v1/ui/session"
+        },
+        {
+          "method": "POST",
+          "path": "/v1/ui/session/renew",
+          "url": "/v1/ui/session/renew",
+          "selection_query": "fixture=STATE_RESOURCE_WATERMARK",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/STATE_RESOURCE_WATERMARK/fixture.json#/responses/POST /v1/ui/session/renew"
+        }
+      ],
+      "expected_failures": []
+    },
+    "STATE_STALE_OFFLINE": {
+      "root": "STATE_STALE_OFFLINE",
+      "description": "Old resource snapshot triggers STALE, ndpi feed is STOPPED/OFFLINE with last successful packet time, and clock is UNSYNCED; reasons and old snapshot remain visible.",
+      "fixture_file": "fixtures/STATE_STALE_OFFLINE/fixture.json",
+      "fixture_sha256": "a5948d983439eade28e9351c7981e6394093ec7dfc0a021101fa76e5525e9a7d",
+      "fixture_url": "/v1/capture?fixture=STATE_STALE_OFFLINE",
+      "selection_method": {
+        "header": "X-Fixture-Case",
+        "query": "fixture",
+        "value": "STATE_STALE_OFFLINE",
+        "default": false
+      },
+      "urls": [
+        "/healthz",
+        "/readyz",
+        "/v1/capture",
+        "/v1/capture/capabilities",
+        "/v1/config/applied",
+        "/v1/config/desired",
+        "/v1/feeds",
+        "/v1/feeds/ndpi",
+        "/v1/feeds/recorder",
+        "/v1/feeds/suricata",
+        "/v1/feeds/zeek",
+        "/v1/filters",
+        "/v1/filters/filter-allow-web",
+        "/v1/logs",
+        "/v1/metrics",
+        "/v1/recordings",
+        "/v1/recordings/rec-001",
+        "/v1/ui/overview",
+        "/v1/ui/session",
+        "/v1/ui/session/renew"
+      ],
+      "expected_http_status": 200,
+      "expected_error_code": null,
+      "expected_error_body": null,
+      "expected_ui": [
+        "top-level STALE indicator is visible with last successful sample time when resource sample is older than 60 seconds",
+        "latest successful snapshot is retained and not cleared or zeroed while stale",
+        "ndpi feed is visibly marked OFFLINE/STOPPED at row level, not converted to 0 or no data",
+        "last successful packet time and unavailable reason are readable",
+        "UNSYNCED clock state is first-class visible"
+      ],
+      "expected_failure": false,
+      "negative_condition": null,
+      "declared_conditions": {
+        "snapshot_generated_at": "2026-12-15T00:00:00Z",
+        "stale_resource_sampled_at": "2026-12-14T23:58:00Z",
+        "stale_threshold_seconds": 60,
+        "offline_feed_id": "ndpi",
+        "offline_feed_state": "STOPPED",
+        "last_successful_packet_at": "2026-12-14T23:45:00Z",
+        "unavailable_reason": "capture source offline: interface eth0 link down",
+        "clock_state": "UNSYNCED"
+      },
+      "declared_null_fields": {},
+      "requests": [
+        {
+          "method": "DELETE",
+          "path": "/v1/ui/session",
+          "url": "/v1/ui/session",
+          "selection_query": "fixture=STATE_STALE_OFFLINE",
+          "expected_http_status": 204,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/STATE_STALE_OFFLINE/fixture.json#/responses/DELETE /v1/ui/session"
+        },
+        {
+          "method": "GET",
+          "path": "/healthz",
+          "url": "/healthz",
+          "selection_query": "fixture=STATE_STALE_OFFLINE",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/STATE_STALE_OFFLINE/fixture.json#/responses/GET /healthz"
+        },
+        {
+          "method": "GET",
+          "path": "/readyz",
+          "url": "/readyz",
+          "selection_query": "fixture=STATE_STALE_OFFLINE",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/STATE_STALE_OFFLINE/fixture.json#/responses/GET /readyz"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/capture",
+          "url": "/v1/capture",
+          "selection_query": "fixture=STATE_STALE_OFFLINE",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/STATE_STALE_OFFLINE/fixture.json#/responses/GET /v1/capture"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/capture/capabilities",
+          "url": "/v1/capture/capabilities",
+          "selection_query": "fixture=STATE_STALE_OFFLINE",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/STATE_STALE_OFFLINE/fixture.json#/responses/GET /v1/capture/capabilities"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/config/applied",
+          "url": "/v1/config/applied",
+          "selection_query": "fixture=STATE_STALE_OFFLINE",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/STATE_STALE_OFFLINE/fixture.json#/responses/GET /v1/config/applied"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/config/desired",
+          "url": "/v1/config/desired",
+          "selection_query": "fixture=STATE_STALE_OFFLINE",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/STATE_STALE_OFFLINE/fixture.json#/responses/GET /v1/config/desired"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/feeds",
+          "url": "/v1/feeds",
+          "selection_query": "fixture=STATE_STALE_OFFLINE",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/STATE_STALE_OFFLINE/fixture.json#/responses/GET /v1/feeds"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/feeds/ndpi",
+          "url": "/v1/feeds/ndpi",
+          "selection_query": "fixture=STATE_STALE_OFFLINE",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/STATE_STALE_OFFLINE/fixture.json#/responses/GET /v1/feeds/ndpi"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/feeds/recorder",
+          "url": "/v1/feeds/recorder",
+          "selection_query": "fixture=STATE_STALE_OFFLINE",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/STATE_STALE_OFFLINE/fixture.json#/responses/GET /v1/feeds/recorder"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/feeds/suricata",
+          "url": "/v1/feeds/suricata",
+          "selection_query": "fixture=STATE_STALE_OFFLINE",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/STATE_STALE_OFFLINE/fixture.json#/responses/GET /v1/feeds/suricata"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/feeds/zeek",
+          "url": "/v1/feeds/zeek",
+          "selection_query": "fixture=STATE_STALE_OFFLINE",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/STATE_STALE_OFFLINE/fixture.json#/responses/GET /v1/feeds/zeek"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/filters",
+          "url": "/v1/filters",
+          "selection_query": "fixture=STATE_STALE_OFFLINE",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/STATE_STALE_OFFLINE/fixture.json#/responses/GET /v1/filters"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/filters/filter-allow-web",
+          "url": "/v1/filters/filter-allow-web",
+          "selection_query": "fixture=STATE_STALE_OFFLINE",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/STATE_STALE_OFFLINE/fixture.json#/responses/GET /v1/filters/filter-allow-web"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/logs",
+          "url": "/v1/logs",
+          "selection_query": "fixture=STATE_STALE_OFFLINE",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/STATE_STALE_OFFLINE/fixture.json#/responses/GET /v1/logs"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/metrics",
+          "url": "/v1/metrics",
+          "selection_query": "fixture=STATE_STALE_OFFLINE",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/STATE_STALE_OFFLINE/fixture.json#/responses/GET /v1/metrics"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/recordings",
+          "url": "/v1/recordings",
+          "selection_query": "fixture=STATE_STALE_OFFLINE",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/STATE_STALE_OFFLINE/fixture.json#/responses/GET /v1/recordings"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/recordings/rec-001",
+          "url": "/v1/recordings/rec-001",
+          "selection_query": "fixture=STATE_STALE_OFFLINE",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/STATE_STALE_OFFLINE/fixture.json#/responses/GET /v1/recordings/rec-001"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/ui/overview",
+          "url": "/v1/ui/overview",
+          "selection_query": "fixture=STATE_STALE_OFFLINE",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/STATE_STALE_OFFLINE/fixture.json#/responses/GET /v1/ui/overview"
+        },
+        {
+          "method": "POST",
+          "path": "/v1/ui/session",
+          "url": "/v1/ui/session",
+          "selection_query": "fixture=STATE_STALE_OFFLINE",
+          "expected_http_status": 201,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/STATE_STALE_OFFLINE/fixture.json#/responses/POST /v1/ui/session"
+        },
+        {
+          "method": "POST",
+          "path": "/v1/ui/session/renew",
+          "url": "/v1/ui/session/renew",
+          "selection_query": "fixture=STATE_STALE_OFFLINE",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/STATE_STALE_OFFLINE/fixture.json#/responses/POST /v1/ui/session/renew"
+        }
+      ],
+      "expected_failures": []
+    },
+    "GAPS": {
+      "root": "GAPS",
+      "description": "capture_continuity is GAPS_DETECTED with visible gap, missing and duplicate evidence across capture, feed and log views.",
+      "fixture_file": "fixtures/GAPS/fixture.json",
+      "fixture_sha256": "ef9eb5420fbc58883f24b4aa6479e8995138710984e94a1cc6e1254df2fe7568",
+      "fixture_url": "/v1/capture?fixture=GAPS",
+      "selection_method": {
+        "header": "X-Fixture-Case",
+        "query": "fixture",
+        "value": "GAPS",
+        "default": false
+      },
+      "urls": [
+        "/healthz",
+        "/readyz",
+        "/v1/capture",
+        "/v1/capture/capabilities",
+        "/v1/config/applied",
+        "/v1/config/desired",
+        "/v1/feeds",
+        "/v1/feeds/ndpi",
+        "/v1/feeds/recorder",
+        "/v1/feeds/suricata",
+        "/v1/feeds/zeek",
+        "/v1/filters",
+        "/v1/filters/filter-allow-web",
+        "/v1/logs",
+        "/v1/metrics",
+        "/v1/recordings",
+        "/v1/recordings/rec-001",
+        "/v1/ui/overview",
+        "/v1/ui/session",
+        "/v1/ui/session/renew"
+      ],
+      "expected_http_status": 200,
+      "expected_error_code": null,
+      "expected_error_body": null,
+      "expected_ui": [
+        "GAPS_DETECTED is first-class visible on overview and metrics pages",
+        "missing_seq, missing_frames, dup_seq, ring_drops, feed_queue_drops and per-feed gap_count evidence are visible",
+        "mismatch reconciliation evidence is visible",
+        "gap state is not hidden in tooltip or logs only"
+      ],
+      "expected_failure": false,
+      "negative_condition": null,
+      "declared_conditions": {
+        "capture_continuity": "GAPS_DETECTED",
+        "missing_seq": 12,
+        "dup_seq": 3,
+        "ring_drops": 2,
+        "feed_queue_drops": 6,
+        "recorder_drops": 1,
+        "per_feed_gap_count": 2,
+        "reconciliation_state": "mismatch",
+        "unexplained": 4,
+        "missing_frames": 20
+      },
+      "declared_null_fields": {},
+      "requests": [
+        {
+          "method": "DELETE",
+          "path": "/v1/ui/session",
+          "url": "/v1/ui/session",
+          "selection_query": "fixture=GAPS",
+          "expected_http_status": 204,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/GAPS/fixture.json#/responses/DELETE /v1/ui/session"
+        },
+        {
+          "method": "GET",
+          "path": "/healthz",
+          "url": "/healthz",
+          "selection_query": "fixture=GAPS",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/GAPS/fixture.json#/responses/GET /healthz"
+        },
+        {
+          "method": "GET",
+          "path": "/readyz",
+          "url": "/readyz",
+          "selection_query": "fixture=GAPS",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/GAPS/fixture.json#/responses/GET /readyz"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/capture",
+          "url": "/v1/capture",
+          "selection_query": "fixture=GAPS",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/GAPS/fixture.json#/responses/GET /v1/capture"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/capture/capabilities",
+          "url": "/v1/capture/capabilities",
+          "selection_query": "fixture=GAPS",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/GAPS/fixture.json#/responses/GET /v1/capture/capabilities"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/config/applied",
+          "url": "/v1/config/applied",
+          "selection_query": "fixture=GAPS",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/GAPS/fixture.json#/responses/GET /v1/config/applied"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/config/desired",
+          "url": "/v1/config/desired",
+          "selection_query": "fixture=GAPS",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/GAPS/fixture.json#/responses/GET /v1/config/desired"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/feeds",
+          "url": "/v1/feeds",
+          "selection_query": "fixture=GAPS",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/GAPS/fixture.json#/responses/GET /v1/feeds"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/feeds/ndpi",
+          "url": "/v1/feeds/ndpi",
+          "selection_query": "fixture=GAPS",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/GAPS/fixture.json#/responses/GET /v1/feeds/ndpi"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/feeds/recorder",
+          "url": "/v1/feeds/recorder",
+          "selection_query": "fixture=GAPS",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/GAPS/fixture.json#/responses/GET /v1/feeds/recorder"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/feeds/suricata",
+          "url": "/v1/feeds/suricata",
+          "selection_query": "fixture=GAPS",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/GAPS/fixture.json#/responses/GET /v1/feeds/suricata"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/feeds/zeek",
+          "url": "/v1/feeds/zeek",
+          "selection_query": "fixture=GAPS",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/GAPS/fixture.json#/responses/GET /v1/feeds/zeek"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/filters",
+          "url": "/v1/filters",
+          "selection_query": "fixture=GAPS",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/GAPS/fixture.json#/responses/GET /v1/filters"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/filters/filter-allow-web",
+          "url": "/v1/filters/filter-allow-web",
+          "selection_query": "fixture=GAPS",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/GAPS/fixture.json#/responses/GET /v1/filters/filter-allow-web"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/logs",
+          "url": "/v1/logs",
+          "selection_query": "fixture=GAPS",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/GAPS/fixture.json#/responses/GET /v1/logs"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/metrics",
+          "url": "/v1/metrics",
+          "selection_query": "fixture=GAPS",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/GAPS/fixture.json#/responses/GET /v1/metrics"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/recordings",
+          "url": "/v1/recordings",
+          "selection_query": "fixture=GAPS",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/GAPS/fixture.json#/responses/GET /v1/recordings"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/recordings/rec-001",
+          "url": "/v1/recordings/rec-001",
+          "selection_query": "fixture=GAPS",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/GAPS/fixture.json#/responses/GET /v1/recordings/rec-001"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/ui/overview",
+          "url": "/v1/ui/overview",
+          "selection_query": "fixture=GAPS",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/GAPS/fixture.json#/responses/GET /v1/ui/overview"
+        },
+        {
+          "method": "POST",
+          "path": "/v1/ui/session",
+          "url": "/v1/ui/session",
+          "selection_query": "fixture=GAPS",
+          "expected_http_status": 201,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/GAPS/fixture.json#/responses/POST /v1/ui/session"
+        },
+        {
+          "method": "POST",
+          "path": "/v1/ui/session/renew",
+          "url": "/v1/ui/session/renew",
+          "selection_query": "fixture=GAPS",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/GAPS/fixture.json#/responses/POST /v1/ui/session/renew"
+        }
+      ],
+      "expected_failures": []
+    },
+    "EMPTY": {
+      "root": "EMPTY",
+      "description": "P-3, P-4, P-5 and log list endpoints return valid empty arrays and explicit empty states instead of null or errors.",
+      "fixture_file": "fixtures/EMPTY/fixture.json",
+      "fixture_sha256": "adf26983ee9476db1c40f35fe00dca212a2d1053c271f58a3404b5fd66e439ca",
+      "fixture_url": "/v1/capture?fixture=EMPTY",
+      "selection_method": {
+        "header": "X-Fixture-Case",
+        "query": "fixture",
+        "value": "EMPTY",
+        "default": false
+      },
+      "urls": [
+        "/healthz",
+        "/readyz",
+        "/v1/capture",
+        "/v1/capture/capabilities",
+        "/v1/config/applied",
+        "/v1/config/desired",
+        "/v1/feeds",
+        "/v1/filters",
+        "/v1/logs",
+        "/v1/metrics",
+        "/v1/recordings",
+        "/v1/ui/overview",
+        "/v1/ui/session",
+        "/v1/ui/session/renew"
+      ],
+      "expected_http_status": 200,
+      "expected_error_code": null,
+      "expected_error_body": null,
+      "expected_ui": [
+        "P-3 filters, P-4 recordings, P-5 feeds and logs show explicit empty state",
+        "empty lists are JSON [] with HTTP 200, not null and not an error",
+        "other read endpoints stay valid and do not blank the page",
+        "overview active_recordings and metrics feeds are also empty arrays"
+      ],
+      "expected_failure": false,
+      "negative_condition": null,
+      "declared_conditions": {
+        "empty_lists": [
+          "GET /v1/feeds",
+          "GET /v1/filters",
+          "GET /v1/recordings",
+          "GET /v1/logs"
+        ],
+        "empty_embedded_arrays": [
+          "GET /v1/metrics#feeds",
+          "GET /v1/ui/overview#active_recordings"
+        ]
+      },
+      "declared_null_fields": {},
+      "requests": [
+        {
+          "method": "DELETE",
+          "path": "/v1/ui/session",
+          "url": "/v1/ui/session",
+          "selection_query": "fixture=EMPTY",
+          "expected_http_status": 204,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/EMPTY/fixture.json#/responses/DELETE /v1/ui/session"
+        },
+        {
+          "method": "GET",
+          "path": "/healthz",
+          "url": "/healthz",
+          "selection_query": "fixture=EMPTY",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/EMPTY/fixture.json#/responses/GET /healthz"
+        },
+        {
+          "method": "GET",
+          "path": "/readyz",
+          "url": "/readyz",
+          "selection_query": "fixture=EMPTY",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/EMPTY/fixture.json#/responses/GET /readyz"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/capture",
+          "url": "/v1/capture",
+          "selection_query": "fixture=EMPTY",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/EMPTY/fixture.json#/responses/GET /v1/capture"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/capture/capabilities",
+          "url": "/v1/capture/capabilities",
+          "selection_query": "fixture=EMPTY",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/EMPTY/fixture.json#/responses/GET /v1/capture/capabilities"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/config/applied",
+          "url": "/v1/config/applied",
+          "selection_query": "fixture=EMPTY",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/EMPTY/fixture.json#/responses/GET /v1/config/applied"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/config/desired",
+          "url": "/v1/config/desired",
+          "selection_query": "fixture=EMPTY",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/EMPTY/fixture.json#/responses/GET /v1/config/desired"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/feeds",
+          "url": "/v1/feeds",
+          "selection_query": "fixture=EMPTY",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/EMPTY/fixture.json#/responses/GET /v1/feeds"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/filters",
+          "url": "/v1/filters",
+          "selection_query": "fixture=EMPTY",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/EMPTY/fixture.json#/responses/GET /v1/filters"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/logs",
+          "url": "/v1/logs",
+          "selection_query": "fixture=EMPTY",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/EMPTY/fixture.json#/responses/GET /v1/logs"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/metrics",
+          "url": "/v1/metrics",
+          "selection_query": "fixture=EMPTY",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/EMPTY/fixture.json#/responses/GET /v1/metrics"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/recordings",
+          "url": "/v1/recordings",
+          "selection_query": "fixture=EMPTY",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/EMPTY/fixture.json#/responses/GET /v1/recordings"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/ui/overview",
+          "url": "/v1/ui/overview",
+          "selection_query": "fixture=EMPTY",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/EMPTY/fixture.json#/responses/GET /v1/ui/overview"
+        },
+        {
+          "method": "POST",
+          "path": "/v1/ui/session",
+          "url": "/v1/ui/session",
+          "selection_query": "fixture=EMPTY",
+          "expected_http_status": 201,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/EMPTY/fixture.json#/responses/POST /v1/ui/session"
+        },
+        {
+          "method": "POST",
+          "path": "/v1/ui/session/renew",
+          "url": "/v1/ui/session/renew",
+          "selection_query": "fixture=EMPTY",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/EMPTY/fixture.json#/responses/POST /v1/ui/session/renew"
+        }
+      ],
+      "expected_failures": []
+    },
+    "AUTH_401": {
+      "root": "AUTH_401",
+      "description": "All protected API requests return the declared HTTP 401 ErrorEnvelope and trigger the login redirect flow.",
+      "fixture_file": "fixtures/AUTH_401/fixture.json",
+      "fixture_sha256": "300847ec8fdd9bb9ddff7f94bcb4b600620b3dc6b3610f76b409b92f07d9fd2c",
+      "fixture_url": "/v1/capture?fixture=AUTH_401",
+      "selection_method": {
+        "header": "X-Fixture-Case",
+        "query": "fixture",
+        "value": "AUTH_401",
+        "default": false
+      },
+      "urls": [
+        "/healthz",
+        "/readyz",
+        "/v1/capture",
+        "/v1/capture/capabilities",
+        "/v1/config/applied",
+        "/v1/config/desired",
+        "/v1/feeds",
+        "/v1/feeds/ndpi",
+        "/v1/feeds/recorder",
+        "/v1/feeds/suricata",
+        "/v1/feeds/zeek",
+        "/v1/filters",
+        "/v1/filters/filter-allow-web",
+        "/v1/logs",
+        "/v1/metrics",
+        "/v1/recordings",
+        "/v1/recordings/rec-001",
+        "/v1/ui/overview",
+        "/v1/ui/session",
+        "/v1/ui/session/renew"
+      ],
+      "expected_http_status": 401,
+      "expected_error_code": "unauthorized",
+      "expected_error_body": {
+        "error": {
+          "code": "unauthorized",
+          "message": "a valid browser session or bearer credential is required",
+          "request_id": "req-fixture-unauthorized-0001",
+          "timestamp": "2026-12-15T00:00:00Z"
+        }
+      },
+      "expected_ui": [
+        "on HTTP 401 the UI clears browser state and redirects to /ui/login?return_to=<relative current path and query>",
+        "the return_to target is restricted to a safe site-relative path",
+        "the UI does not keep polling or render the previous protected data as fresh",
+        "exact URL, HTTP 401, error code unauthorized and declared error body must match; any network error, timeout or other status is a failure, not an expected pass"
+      ],
+      "expected_failure": true,
+      "negative_condition": "missing-or-expired-session",
+      "declared_conditions": {
+        "http_status": 401,
+        "error_code": "unauthorized",
+        "protected_paths_exclude": [
+          "POST /v1/ui/session"
+        ],
+        "expected_failure_must_match_declared": true
+      },
+      "declared_null_fields": {},
+      "requests": [
+        {
+          "method": "DELETE",
+          "path": "/v1/ui/session",
+          "url": "/v1/ui/session",
+          "selection_query": "fixture=AUTH_401",
+          "expected_http_status": 401,
+          "expected_error_code": "unauthorized",
+          "expected_error_body": {
+            "error": {
+              "code": "unauthorized",
+              "message": "a valid browser session or bearer credential is required",
+              "request_id": "req-fixture-unauthorized-0001",
+              "timestamp": "2026-12-15T00:00:00Z"
+            }
+          },
+          "fixture_pointer": "fixtures/AUTH_401/fixture.json#/responses/DELETE /v1/ui/session"
+        },
+        {
+          "method": "GET",
+          "path": "/healthz",
+          "url": "/healthz",
+          "selection_query": "fixture=AUTH_401",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/AUTH_401/fixture.json#/responses/GET /healthz"
+        },
+        {
+          "method": "GET",
+          "path": "/readyz",
+          "url": "/readyz",
+          "selection_query": "fixture=AUTH_401",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/AUTH_401/fixture.json#/responses/GET /readyz"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/capture",
+          "url": "/v1/capture",
+          "selection_query": "fixture=AUTH_401",
+          "expected_http_status": 401,
+          "expected_error_code": "unauthorized",
+          "expected_error_body": {
+            "error": {
+              "code": "unauthorized",
+              "message": "a valid browser session or bearer credential is required",
+              "request_id": "req-fixture-unauthorized-0001",
+              "timestamp": "2026-12-15T00:00:00Z"
+            }
+          },
+          "fixture_pointer": "fixtures/AUTH_401/fixture.json#/responses/GET /v1/capture"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/capture/capabilities",
+          "url": "/v1/capture/capabilities",
+          "selection_query": "fixture=AUTH_401",
+          "expected_http_status": 401,
+          "expected_error_code": "unauthorized",
+          "expected_error_body": {
+            "error": {
+              "code": "unauthorized",
+              "message": "a valid browser session or bearer credential is required",
+              "request_id": "req-fixture-unauthorized-0001",
+              "timestamp": "2026-12-15T00:00:00Z"
+            }
+          },
+          "fixture_pointer": "fixtures/AUTH_401/fixture.json#/responses/GET /v1/capture/capabilities"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/config/applied",
+          "url": "/v1/config/applied",
+          "selection_query": "fixture=AUTH_401",
+          "expected_http_status": 401,
+          "expected_error_code": "unauthorized",
+          "expected_error_body": {
+            "error": {
+              "code": "unauthorized",
+              "message": "a valid browser session or bearer credential is required",
+              "request_id": "req-fixture-unauthorized-0001",
+              "timestamp": "2026-12-15T00:00:00Z"
+            }
+          },
+          "fixture_pointer": "fixtures/AUTH_401/fixture.json#/responses/GET /v1/config/applied"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/config/desired",
+          "url": "/v1/config/desired",
+          "selection_query": "fixture=AUTH_401",
+          "expected_http_status": 401,
+          "expected_error_code": "unauthorized",
+          "expected_error_body": {
+            "error": {
+              "code": "unauthorized",
+              "message": "a valid browser session or bearer credential is required",
+              "request_id": "req-fixture-unauthorized-0001",
+              "timestamp": "2026-12-15T00:00:00Z"
+            }
+          },
+          "fixture_pointer": "fixtures/AUTH_401/fixture.json#/responses/GET /v1/config/desired"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/feeds",
+          "url": "/v1/feeds",
+          "selection_query": "fixture=AUTH_401",
+          "expected_http_status": 401,
+          "expected_error_code": "unauthorized",
+          "expected_error_body": {
+            "error": {
+              "code": "unauthorized",
+              "message": "a valid browser session or bearer credential is required",
+              "request_id": "req-fixture-unauthorized-0001",
+              "timestamp": "2026-12-15T00:00:00Z"
+            }
+          },
+          "fixture_pointer": "fixtures/AUTH_401/fixture.json#/responses/GET /v1/feeds"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/feeds/ndpi",
+          "url": "/v1/feeds/ndpi",
+          "selection_query": "fixture=AUTH_401",
+          "expected_http_status": 401,
+          "expected_error_code": "unauthorized",
+          "expected_error_body": {
+            "error": {
+              "code": "unauthorized",
+              "message": "a valid browser session or bearer credential is required",
+              "request_id": "req-fixture-unauthorized-0001",
+              "timestamp": "2026-12-15T00:00:00Z"
+            }
+          },
+          "fixture_pointer": "fixtures/AUTH_401/fixture.json#/responses/GET /v1/feeds/ndpi"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/feeds/recorder",
+          "url": "/v1/feeds/recorder",
+          "selection_query": "fixture=AUTH_401",
+          "expected_http_status": 401,
+          "expected_error_code": "unauthorized",
+          "expected_error_body": {
+            "error": {
+              "code": "unauthorized",
+              "message": "a valid browser session or bearer credential is required",
+              "request_id": "req-fixture-unauthorized-0001",
+              "timestamp": "2026-12-15T00:00:00Z"
+            }
+          },
+          "fixture_pointer": "fixtures/AUTH_401/fixture.json#/responses/GET /v1/feeds/recorder"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/feeds/suricata",
+          "url": "/v1/feeds/suricata",
+          "selection_query": "fixture=AUTH_401",
+          "expected_http_status": 401,
+          "expected_error_code": "unauthorized",
+          "expected_error_body": {
+            "error": {
+              "code": "unauthorized",
+              "message": "a valid browser session or bearer credential is required",
+              "request_id": "req-fixture-unauthorized-0001",
+              "timestamp": "2026-12-15T00:00:00Z"
+            }
+          },
+          "fixture_pointer": "fixtures/AUTH_401/fixture.json#/responses/GET /v1/feeds/suricata"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/feeds/zeek",
+          "url": "/v1/feeds/zeek",
+          "selection_query": "fixture=AUTH_401",
+          "expected_http_status": 401,
+          "expected_error_code": "unauthorized",
+          "expected_error_body": {
+            "error": {
+              "code": "unauthorized",
+              "message": "a valid browser session or bearer credential is required",
+              "request_id": "req-fixture-unauthorized-0001",
+              "timestamp": "2026-12-15T00:00:00Z"
+            }
+          },
+          "fixture_pointer": "fixtures/AUTH_401/fixture.json#/responses/GET /v1/feeds/zeek"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/filters",
+          "url": "/v1/filters",
+          "selection_query": "fixture=AUTH_401",
+          "expected_http_status": 401,
+          "expected_error_code": "unauthorized",
+          "expected_error_body": {
+            "error": {
+              "code": "unauthorized",
+              "message": "a valid browser session or bearer credential is required",
+              "request_id": "req-fixture-unauthorized-0001",
+              "timestamp": "2026-12-15T00:00:00Z"
+            }
+          },
+          "fixture_pointer": "fixtures/AUTH_401/fixture.json#/responses/GET /v1/filters"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/filters/filter-allow-web",
+          "url": "/v1/filters/filter-allow-web",
+          "selection_query": "fixture=AUTH_401",
+          "expected_http_status": 401,
+          "expected_error_code": "unauthorized",
+          "expected_error_body": {
+            "error": {
+              "code": "unauthorized",
+              "message": "a valid browser session or bearer credential is required",
+              "request_id": "req-fixture-unauthorized-0001",
+              "timestamp": "2026-12-15T00:00:00Z"
+            }
+          },
+          "fixture_pointer": "fixtures/AUTH_401/fixture.json#/responses/GET /v1/filters/filter-allow-web"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/logs",
+          "url": "/v1/logs",
+          "selection_query": "fixture=AUTH_401",
+          "expected_http_status": 401,
+          "expected_error_code": "unauthorized",
+          "expected_error_body": {
+            "error": {
+              "code": "unauthorized",
+              "message": "a valid browser session or bearer credential is required",
+              "request_id": "req-fixture-unauthorized-0001",
+              "timestamp": "2026-12-15T00:00:00Z"
+            }
+          },
+          "fixture_pointer": "fixtures/AUTH_401/fixture.json#/responses/GET /v1/logs"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/metrics",
+          "url": "/v1/metrics",
+          "selection_query": "fixture=AUTH_401",
+          "expected_http_status": 401,
+          "expected_error_code": "unauthorized",
+          "expected_error_body": {
+            "error": {
+              "code": "unauthorized",
+              "message": "a valid browser session or bearer credential is required",
+              "request_id": "req-fixture-unauthorized-0001",
+              "timestamp": "2026-12-15T00:00:00Z"
+            }
+          },
+          "fixture_pointer": "fixtures/AUTH_401/fixture.json#/responses/GET /v1/metrics"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/recordings",
+          "url": "/v1/recordings",
+          "selection_query": "fixture=AUTH_401",
+          "expected_http_status": 401,
+          "expected_error_code": "unauthorized",
+          "expected_error_body": {
+            "error": {
+              "code": "unauthorized",
+              "message": "a valid browser session or bearer credential is required",
+              "request_id": "req-fixture-unauthorized-0001",
+              "timestamp": "2026-12-15T00:00:00Z"
+            }
+          },
+          "fixture_pointer": "fixtures/AUTH_401/fixture.json#/responses/GET /v1/recordings"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/recordings/rec-001",
+          "url": "/v1/recordings/rec-001",
+          "selection_query": "fixture=AUTH_401",
+          "expected_http_status": 401,
+          "expected_error_code": "unauthorized",
+          "expected_error_body": {
+            "error": {
+              "code": "unauthorized",
+              "message": "a valid browser session or bearer credential is required",
+              "request_id": "req-fixture-unauthorized-0001",
+              "timestamp": "2026-12-15T00:00:00Z"
+            }
+          },
+          "fixture_pointer": "fixtures/AUTH_401/fixture.json#/responses/GET /v1/recordings/rec-001"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/ui/overview",
+          "url": "/v1/ui/overview",
+          "selection_query": "fixture=AUTH_401",
+          "expected_http_status": 401,
+          "expected_error_code": "unauthorized",
+          "expected_error_body": {
+            "error": {
+              "code": "unauthorized",
+              "message": "a valid browser session or bearer credential is required",
+              "request_id": "req-fixture-unauthorized-0001",
+              "timestamp": "2026-12-15T00:00:00Z"
+            }
+          },
+          "fixture_pointer": "fixtures/AUTH_401/fixture.json#/responses/GET /v1/ui/overview"
+        },
+        {
+          "method": "POST",
+          "path": "/v1/ui/session",
+          "url": "/v1/ui/session",
+          "selection_query": "fixture=AUTH_401",
+          "expected_http_status": 201,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/AUTH_401/fixture.json#/responses/POST /v1/ui/session"
+        },
+        {
+          "method": "POST",
+          "path": "/v1/ui/session/renew",
+          "url": "/v1/ui/session/renew",
+          "selection_query": "fixture=AUTH_401",
+          "expected_http_status": 401,
+          "expected_error_code": "unauthorized",
+          "expected_error_body": {
+            "error": {
+              "code": "unauthorized",
+              "message": "a valid browser session or bearer credential is required",
+              "request_id": "req-fixture-unauthorized-0001",
+              "timestamp": "2026-12-15T00:00:00Z"
+            }
+          },
+          "fixture_pointer": "fixtures/AUTH_401/fixture.json#/responses/POST /v1/ui/session/renew"
+        }
+      ],
+      "expected_failures": [
+        {
+          "method": "DELETE",
+          "path": "/v1/ui/session",
+          "url": "/v1/ui/session",
+          "expected_http_status": 401,
+          "expected_error_code": "unauthorized",
+          "expected_error_body": {
+            "error": {
+              "code": "unauthorized",
+              "message": "a valid browser session or bearer credential is required",
+              "request_id": "req-fixture-unauthorized-0001",
+              "timestamp": "2026-12-15T00:00:00Z"
+            }
+          },
+          "condition": "missing-or-expired-session"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/capture",
+          "url": "/v1/capture",
+          "expected_http_status": 401,
+          "expected_error_code": "unauthorized",
+          "expected_error_body": {
+            "error": {
+              "code": "unauthorized",
+              "message": "a valid browser session or bearer credential is required",
+              "request_id": "req-fixture-unauthorized-0001",
+              "timestamp": "2026-12-15T00:00:00Z"
+            }
+          },
+          "condition": "missing-or-expired-session"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/capture/capabilities",
+          "url": "/v1/capture/capabilities",
+          "expected_http_status": 401,
+          "expected_error_code": "unauthorized",
+          "expected_error_body": {
+            "error": {
+              "code": "unauthorized",
+              "message": "a valid browser session or bearer credential is required",
+              "request_id": "req-fixture-unauthorized-0001",
+              "timestamp": "2026-12-15T00:00:00Z"
+            }
+          },
+          "condition": "missing-or-expired-session"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/config/applied",
+          "url": "/v1/config/applied",
+          "expected_http_status": 401,
+          "expected_error_code": "unauthorized",
+          "expected_error_body": {
+            "error": {
+              "code": "unauthorized",
+              "message": "a valid browser session or bearer credential is required",
+              "request_id": "req-fixture-unauthorized-0001",
+              "timestamp": "2026-12-15T00:00:00Z"
+            }
+          },
+          "condition": "missing-or-expired-session"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/config/desired",
+          "url": "/v1/config/desired",
+          "expected_http_status": 401,
+          "expected_error_code": "unauthorized",
+          "expected_error_body": {
+            "error": {
+              "code": "unauthorized",
+              "message": "a valid browser session or bearer credential is required",
+              "request_id": "req-fixture-unauthorized-0001",
+              "timestamp": "2026-12-15T00:00:00Z"
+            }
+          },
+          "condition": "missing-or-expired-session"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/feeds",
+          "url": "/v1/feeds",
+          "expected_http_status": 401,
+          "expected_error_code": "unauthorized",
+          "expected_error_body": {
+            "error": {
+              "code": "unauthorized",
+              "message": "a valid browser session or bearer credential is required",
+              "request_id": "req-fixture-unauthorized-0001",
+              "timestamp": "2026-12-15T00:00:00Z"
+            }
+          },
+          "condition": "missing-or-expired-session"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/feeds/ndpi",
+          "url": "/v1/feeds/ndpi",
+          "expected_http_status": 401,
+          "expected_error_code": "unauthorized",
+          "expected_error_body": {
+            "error": {
+              "code": "unauthorized",
+              "message": "a valid browser session or bearer credential is required",
+              "request_id": "req-fixture-unauthorized-0001",
+              "timestamp": "2026-12-15T00:00:00Z"
+            }
+          },
+          "condition": "missing-or-expired-session"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/feeds/recorder",
+          "url": "/v1/feeds/recorder",
+          "expected_http_status": 401,
+          "expected_error_code": "unauthorized",
+          "expected_error_body": {
+            "error": {
+              "code": "unauthorized",
+              "message": "a valid browser session or bearer credential is required",
+              "request_id": "req-fixture-unauthorized-0001",
+              "timestamp": "2026-12-15T00:00:00Z"
+            }
+          },
+          "condition": "missing-or-expired-session"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/feeds/suricata",
+          "url": "/v1/feeds/suricata",
+          "expected_http_status": 401,
+          "expected_error_code": "unauthorized",
+          "expected_error_body": {
+            "error": {
+              "code": "unauthorized",
+              "message": "a valid browser session or bearer credential is required",
+              "request_id": "req-fixture-unauthorized-0001",
+              "timestamp": "2026-12-15T00:00:00Z"
+            }
+          },
+          "condition": "missing-or-expired-session"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/feeds/zeek",
+          "url": "/v1/feeds/zeek",
+          "expected_http_status": 401,
+          "expected_error_code": "unauthorized",
+          "expected_error_body": {
+            "error": {
+              "code": "unauthorized",
+              "message": "a valid browser session or bearer credential is required",
+              "request_id": "req-fixture-unauthorized-0001",
+              "timestamp": "2026-12-15T00:00:00Z"
+            }
+          },
+          "condition": "missing-or-expired-session"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/filters",
+          "url": "/v1/filters",
+          "expected_http_status": 401,
+          "expected_error_code": "unauthorized",
+          "expected_error_body": {
+            "error": {
+              "code": "unauthorized",
+              "message": "a valid browser session or bearer credential is required",
+              "request_id": "req-fixture-unauthorized-0001",
+              "timestamp": "2026-12-15T00:00:00Z"
+            }
+          },
+          "condition": "missing-or-expired-session"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/filters/filter-allow-web",
+          "url": "/v1/filters/filter-allow-web",
+          "expected_http_status": 401,
+          "expected_error_code": "unauthorized",
+          "expected_error_body": {
+            "error": {
+              "code": "unauthorized",
+              "message": "a valid browser session or bearer credential is required",
+              "request_id": "req-fixture-unauthorized-0001",
+              "timestamp": "2026-12-15T00:00:00Z"
+            }
+          },
+          "condition": "missing-or-expired-session"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/logs",
+          "url": "/v1/logs",
+          "expected_http_status": 401,
+          "expected_error_code": "unauthorized",
+          "expected_error_body": {
+            "error": {
+              "code": "unauthorized",
+              "message": "a valid browser session or bearer credential is required",
+              "request_id": "req-fixture-unauthorized-0001",
+              "timestamp": "2026-12-15T00:00:00Z"
+            }
+          },
+          "condition": "missing-or-expired-session"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/metrics",
+          "url": "/v1/metrics",
+          "expected_http_status": 401,
+          "expected_error_code": "unauthorized",
+          "expected_error_body": {
+            "error": {
+              "code": "unauthorized",
+              "message": "a valid browser session or bearer credential is required",
+              "request_id": "req-fixture-unauthorized-0001",
+              "timestamp": "2026-12-15T00:00:00Z"
+            }
+          },
+          "condition": "missing-or-expired-session"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/recordings",
+          "url": "/v1/recordings",
+          "expected_http_status": 401,
+          "expected_error_code": "unauthorized",
+          "expected_error_body": {
+            "error": {
+              "code": "unauthorized",
+              "message": "a valid browser session or bearer credential is required",
+              "request_id": "req-fixture-unauthorized-0001",
+              "timestamp": "2026-12-15T00:00:00Z"
+            }
+          },
+          "condition": "missing-or-expired-session"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/recordings/rec-001",
+          "url": "/v1/recordings/rec-001",
+          "expected_http_status": 401,
+          "expected_error_code": "unauthorized",
+          "expected_error_body": {
+            "error": {
+              "code": "unauthorized",
+              "message": "a valid browser session or bearer credential is required",
+              "request_id": "req-fixture-unauthorized-0001",
+              "timestamp": "2026-12-15T00:00:00Z"
+            }
+          },
+          "condition": "missing-or-expired-session"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/ui/overview",
+          "url": "/v1/ui/overview",
+          "expected_http_status": 401,
+          "expected_error_code": "unauthorized",
+          "expected_error_body": {
+            "error": {
+              "code": "unauthorized",
+              "message": "a valid browser session or bearer credential is required",
+              "request_id": "req-fixture-unauthorized-0001",
+              "timestamp": "2026-12-15T00:00:00Z"
+            }
+          },
+          "condition": "missing-or-expired-session"
+        },
+        {
+          "method": "POST",
+          "path": "/v1/ui/session/renew",
+          "url": "/v1/ui/session/renew",
+          "expected_http_status": 401,
+          "expected_error_code": "unauthorized",
+          "expected_error_body": {
+            "error": {
+              "code": "unauthorized",
+              "message": "a valid browser session or bearer credential is required",
+              "request_id": "req-fixture-unauthorized-0001",
+              "timestamp": "2026-12-15T00:00:00Z"
+            }
+          },
+          "condition": "missing-or-expired-session"
+        }
+      ]
+    },
+    "SERVER_5XX": {
+      "root": "SERVER_5XX",
+      "description": "Protected polling endpoints return the declared HTTP 503 ErrorEnvelope; the UI keeps the last successful snapshot and shows the service error.",
+      "fixture_file": "fixtures/SERVER_5XX/fixture.json",
+      "fixture_sha256": "71629bbfd65c7d646c5856b912840745fc8ca349410145922137ab388ceeb865",
+      "fixture_url": "/v1/capture?fixture=SERVER_5XX",
+      "selection_method": {
+        "header": "X-Fixture-Case",
+        "query": "fixture",
+        "value": "SERVER_5XX",
+        "default": false
+      },
+      "urls": [
+        "/healthz",
+        "/readyz",
+        "/v1/capture",
+        "/v1/capture/capabilities",
+        "/v1/config/applied",
+        "/v1/config/desired",
+        "/v1/feeds",
+        "/v1/feeds/ndpi",
+        "/v1/feeds/recorder",
+        "/v1/feeds/suricata",
+        "/v1/feeds/zeek",
+        "/v1/filters",
+        "/v1/filters/filter-allow-web",
+        "/v1/logs",
+        "/v1/metrics",
+        "/v1/recordings",
+        "/v1/recordings/rec-001",
+        "/v1/ui/overview",
+        "/v1/ui/session",
+        "/v1/ui/session/renew"
+      ],
+      "expected_http_status": 503,
+      "expected_error_code": "service_unavailable",
+      "expected_error_body": {
+        "error": {
+          "code": "service_unavailable",
+          "message": "capture gateway is temporarily unavailable",
+          "request_id": "req-fixture-server-error-0001",
+          "timestamp": "2026-12-15T00:00:00Z"
+        }
+      },
+      "expected_ui": [
+        "previous successful snapshot remains visible and is not zeroed or cleared",
+        "service error and request_id from the declared error body are shown",
+        "polling follows the 5/10/30/60 second backoff and does not fabricate success",
+        "exact URL, HTTP 503, error code service_unavailable and declared error body must match; any network error, timeout or other status is a failure, not an expected pass"
+      ],
+      "expected_failure": true,
+      "negative_condition": "upstream-service-unavailable-503",
+      "declared_conditions": {
+        "http_status": 503,
+        "error_code": "service_unavailable",
+        "previous_snapshot_source": "HEALTHY",
+        "expected_failure_must_match_declared": true
+      },
+      "declared_null_fields": {},
+      "requests": [
+        {
+          "method": "DELETE",
+          "path": "/v1/ui/session",
+          "url": "/v1/ui/session",
+          "selection_query": "fixture=SERVER_5XX",
+          "expected_http_status": 503,
+          "expected_error_code": "service_unavailable",
+          "expected_error_body": {
+            "error": {
+              "code": "service_unavailable",
+              "message": "capture gateway is temporarily unavailable",
+              "request_id": "req-fixture-server-error-0001",
+              "timestamp": "2026-12-15T00:00:00Z"
+            }
+          },
+          "fixture_pointer": "fixtures/SERVER_5XX/fixture.json#/responses/DELETE /v1/ui/session"
+        },
+        {
+          "method": "GET",
+          "path": "/healthz",
+          "url": "/healthz",
+          "selection_query": "fixture=SERVER_5XX",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/SERVER_5XX/fixture.json#/responses/GET /healthz"
+        },
+        {
+          "method": "GET",
+          "path": "/readyz",
+          "url": "/readyz",
+          "selection_query": "fixture=SERVER_5XX",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/SERVER_5XX/fixture.json#/responses/GET /readyz"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/capture",
+          "url": "/v1/capture",
+          "selection_query": "fixture=SERVER_5XX",
+          "expected_http_status": 503,
+          "expected_error_code": "service_unavailable",
+          "expected_error_body": {
+            "error": {
+              "code": "service_unavailable",
+              "message": "capture gateway is temporarily unavailable",
+              "request_id": "req-fixture-server-error-0001",
+              "timestamp": "2026-12-15T00:00:00Z"
+            }
+          },
+          "fixture_pointer": "fixtures/SERVER_5XX/fixture.json#/responses/GET /v1/capture"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/capture/capabilities",
+          "url": "/v1/capture/capabilities",
+          "selection_query": "fixture=SERVER_5XX",
+          "expected_http_status": 503,
+          "expected_error_code": "service_unavailable",
+          "expected_error_body": {
+            "error": {
+              "code": "service_unavailable",
+              "message": "capture gateway is temporarily unavailable",
+              "request_id": "req-fixture-server-error-0001",
+              "timestamp": "2026-12-15T00:00:00Z"
+            }
+          },
+          "fixture_pointer": "fixtures/SERVER_5XX/fixture.json#/responses/GET /v1/capture/capabilities"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/config/applied",
+          "url": "/v1/config/applied",
+          "selection_query": "fixture=SERVER_5XX",
+          "expected_http_status": 503,
+          "expected_error_code": "service_unavailable",
+          "expected_error_body": {
+            "error": {
+              "code": "service_unavailable",
+              "message": "capture gateway is temporarily unavailable",
+              "request_id": "req-fixture-server-error-0001",
+              "timestamp": "2026-12-15T00:00:00Z"
+            }
+          },
+          "fixture_pointer": "fixtures/SERVER_5XX/fixture.json#/responses/GET /v1/config/applied"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/config/desired",
+          "url": "/v1/config/desired",
+          "selection_query": "fixture=SERVER_5XX",
+          "expected_http_status": 503,
+          "expected_error_code": "service_unavailable",
+          "expected_error_body": {
+            "error": {
+              "code": "service_unavailable",
+              "message": "capture gateway is temporarily unavailable",
+              "request_id": "req-fixture-server-error-0001",
+              "timestamp": "2026-12-15T00:00:00Z"
+            }
+          },
+          "fixture_pointer": "fixtures/SERVER_5XX/fixture.json#/responses/GET /v1/config/desired"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/feeds",
+          "url": "/v1/feeds",
+          "selection_query": "fixture=SERVER_5XX",
+          "expected_http_status": 503,
+          "expected_error_code": "service_unavailable",
+          "expected_error_body": {
+            "error": {
+              "code": "service_unavailable",
+              "message": "capture gateway is temporarily unavailable",
+              "request_id": "req-fixture-server-error-0001",
+              "timestamp": "2026-12-15T00:00:00Z"
+            }
+          },
+          "fixture_pointer": "fixtures/SERVER_5XX/fixture.json#/responses/GET /v1/feeds"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/feeds/ndpi",
+          "url": "/v1/feeds/ndpi",
+          "selection_query": "fixture=SERVER_5XX",
+          "expected_http_status": 503,
+          "expected_error_code": "service_unavailable",
+          "expected_error_body": {
+            "error": {
+              "code": "service_unavailable",
+              "message": "capture gateway is temporarily unavailable",
+              "request_id": "req-fixture-server-error-0001",
+              "timestamp": "2026-12-15T00:00:00Z"
+            }
+          },
+          "fixture_pointer": "fixtures/SERVER_5XX/fixture.json#/responses/GET /v1/feeds/ndpi"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/feeds/recorder",
+          "url": "/v1/feeds/recorder",
+          "selection_query": "fixture=SERVER_5XX",
+          "expected_http_status": 503,
+          "expected_error_code": "service_unavailable",
+          "expected_error_body": {
+            "error": {
+              "code": "service_unavailable",
+              "message": "capture gateway is temporarily unavailable",
+              "request_id": "req-fixture-server-error-0001",
+              "timestamp": "2026-12-15T00:00:00Z"
+            }
+          },
+          "fixture_pointer": "fixtures/SERVER_5XX/fixture.json#/responses/GET /v1/feeds/recorder"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/feeds/suricata",
+          "url": "/v1/feeds/suricata",
+          "selection_query": "fixture=SERVER_5XX",
+          "expected_http_status": 503,
+          "expected_error_code": "service_unavailable",
+          "expected_error_body": {
+            "error": {
+              "code": "service_unavailable",
+              "message": "capture gateway is temporarily unavailable",
+              "request_id": "req-fixture-server-error-0001",
+              "timestamp": "2026-12-15T00:00:00Z"
+            }
+          },
+          "fixture_pointer": "fixtures/SERVER_5XX/fixture.json#/responses/GET /v1/feeds/suricata"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/feeds/zeek",
+          "url": "/v1/feeds/zeek",
+          "selection_query": "fixture=SERVER_5XX",
+          "expected_http_status": 503,
+          "expected_error_code": "service_unavailable",
+          "expected_error_body": {
+            "error": {
+              "code": "service_unavailable",
+              "message": "capture gateway is temporarily unavailable",
+              "request_id": "req-fixture-server-error-0001",
+              "timestamp": "2026-12-15T00:00:00Z"
+            }
+          },
+          "fixture_pointer": "fixtures/SERVER_5XX/fixture.json#/responses/GET /v1/feeds/zeek"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/filters",
+          "url": "/v1/filters",
+          "selection_query": "fixture=SERVER_5XX",
+          "expected_http_status": 503,
+          "expected_error_code": "service_unavailable",
+          "expected_error_body": {
+            "error": {
+              "code": "service_unavailable",
+              "message": "capture gateway is temporarily unavailable",
+              "request_id": "req-fixture-server-error-0001",
+              "timestamp": "2026-12-15T00:00:00Z"
+            }
+          },
+          "fixture_pointer": "fixtures/SERVER_5XX/fixture.json#/responses/GET /v1/filters"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/filters/filter-allow-web",
+          "url": "/v1/filters/filter-allow-web",
+          "selection_query": "fixture=SERVER_5XX",
+          "expected_http_status": 503,
+          "expected_error_code": "service_unavailable",
+          "expected_error_body": {
+            "error": {
+              "code": "service_unavailable",
+              "message": "capture gateway is temporarily unavailable",
+              "request_id": "req-fixture-server-error-0001",
+              "timestamp": "2026-12-15T00:00:00Z"
+            }
+          },
+          "fixture_pointer": "fixtures/SERVER_5XX/fixture.json#/responses/GET /v1/filters/filter-allow-web"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/logs",
+          "url": "/v1/logs",
+          "selection_query": "fixture=SERVER_5XX",
+          "expected_http_status": 503,
+          "expected_error_code": "service_unavailable",
+          "expected_error_body": {
+            "error": {
+              "code": "service_unavailable",
+              "message": "capture gateway is temporarily unavailable",
+              "request_id": "req-fixture-server-error-0001",
+              "timestamp": "2026-12-15T00:00:00Z"
+            }
+          },
+          "fixture_pointer": "fixtures/SERVER_5XX/fixture.json#/responses/GET /v1/logs"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/metrics",
+          "url": "/v1/metrics",
+          "selection_query": "fixture=SERVER_5XX",
+          "expected_http_status": 503,
+          "expected_error_code": "service_unavailable",
+          "expected_error_body": {
+            "error": {
+              "code": "service_unavailable",
+              "message": "capture gateway is temporarily unavailable",
+              "request_id": "req-fixture-server-error-0001",
+              "timestamp": "2026-12-15T00:00:00Z"
+            }
+          },
+          "fixture_pointer": "fixtures/SERVER_5XX/fixture.json#/responses/GET /v1/metrics"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/recordings",
+          "url": "/v1/recordings",
+          "selection_query": "fixture=SERVER_5XX",
+          "expected_http_status": 503,
+          "expected_error_code": "service_unavailable",
+          "expected_error_body": {
+            "error": {
+              "code": "service_unavailable",
+              "message": "capture gateway is temporarily unavailable",
+              "request_id": "req-fixture-server-error-0001",
+              "timestamp": "2026-12-15T00:00:00Z"
+            }
+          },
+          "fixture_pointer": "fixtures/SERVER_5XX/fixture.json#/responses/GET /v1/recordings"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/recordings/rec-001",
+          "url": "/v1/recordings/rec-001",
+          "selection_query": "fixture=SERVER_5XX",
+          "expected_http_status": 503,
+          "expected_error_code": "service_unavailable",
+          "expected_error_body": {
+            "error": {
+              "code": "service_unavailable",
+              "message": "capture gateway is temporarily unavailable",
+              "request_id": "req-fixture-server-error-0001",
+              "timestamp": "2026-12-15T00:00:00Z"
+            }
+          },
+          "fixture_pointer": "fixtures/SERVER_5XX/fixture.json#/responses/GET /v1/recordings/rec-001"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/ui/overview",
+          "url": "/v1/ui/overview",
+          "selection_query": "fixture=SERVER_5XX",
+          "expected_http_status": 503,
+          "expected_error_code": "service_unavailable",
+          "expected_error_body": {
+            "error": {
+              "code": "service_unavailable",
+              "message": "capture gateway is temporarily unavailable",
+              "request_id": "req-fixture-server-error-0001",
+              "timestamp": "2026-12-15T00:00:00Z"
+            }
+          },
+          "fixture_pointer": "fixtures/SERVER_5XX/fixture.json#/responses/GET /v1/ui/overview"
+        },
+        {
+          "method": "POST",
+          "path": "/v1/ui/session",
+          "url": "/v1/ui/session",
+          "selection_query": "fixture=SERVER_5XX",
+          "expected_http_status": 201,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/SERVER_5XX/fixture.json#/responses/POST /v1/ui/session"
+        },
+        {
+          "method": "POST",
+          "path": "/v1/ui/session/renew",
+          "url": "/v1/ui/session/renew",
+          "selection_query": "fixture=SERVER_5XX",
+          "expected_http_status": 503,
+          "expected_error_code": "service_unavailable",
+          "expected_error_body": {
+            "error": {
+              "code": "service_unavailable",
+              "message": "capture gateway is temporarily unavailable",
+              "request_id": "req-fixture-server-error-0001",
+              "timestamp": "2026-12-15T00:00:00Z"
+            }
+          },
+          "fixture_pointer": "fixtures/SERVER_5XX/fixture.json#/responses/POST /v1/ui/session/renew"
+        }
+      ],
+      "expected_failures": [
+        {
+          "method": "DELETE",
+          "path": "/v1/ui/session",
+          "url": "/v1/ui/session",
+          "expected_http_status": 503,
+          "expected_error_code": "service_unavailable",
+          "expected_error_body": {
+            "error": {
+              "code": "service_unavailable",
+              "message": "capture gateway is temporarily unavailable",
+              "request_id": "req-fixture-server-error-0001",
+              "timestamp": "2026-12-15T00:00:00Z"
+            }
+          },
+          "condition": "upstream-service-unavailable-503"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/capture",
+          "url": "/v1/capture",
+          "expected_http_status": 503,
+          "expected_error_code": "service_unavailable",
+          "expected_error_body": {
+            "error": {
+              "code": "service_unavailable",
+              "message": "capture gateway is temporarily unavailable",
+              "request_id": "req-fixture-server-error-0001",
+              "timestamp": "2026-12-15T00:00:00Z"
+            }
+          },
+          "condition": "upstream-service-unavailable-503"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/capture/capabilities",
+          "url": "/v1/capture/capabilities",
+          "expected_http_status": 503,
+          "expected_error_code": "service_unavailable",
+          "expected_error_body": {
+            "error": {
+              "code": "service_unavailable",
+              "message": "capture gateway is temporarily unavailable",
+              "request_id": "req-fixture-server-error-0001",
+              "timestamp": "2026-12-15T00:00:00Z"
+            }
+          },
+          "condition": "upstream-service-unavailable-503"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/config/applied",
+          "url": "/v1/config/applied",
+          "expected_http_status": 503,
+          "expected_error_code": "service_unavailable",
+          "expected_error_body": {
+            "error": {
+              "code": "service_unavailable",
+              "message": "capture gateway is temporarily unavailable",
+              "request_id": "req-fixture-server-error-0001",
+              "timestamp": "2026-12-15T00:00:00Z"
+            }
+          },
+          "condition": "upstream-service-unavailable-503"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/config/desired",
+          "url": "/v1/config/desired",
+          "expected_http_status": 503,
+          "expected_error_code": "service_unavailable",
+          "expected_error_body": {
+            "error": {
+              "code": "service_unavailable",
+              "message": "capture gateway is temporarily unavailable",
+              "request_id": "req-fixture-server-error-0001",
+              "timestamp": "2026-12-15T00:00:00Z"
+            }
+          },
+          "condition": "upstream-service-unavailable-503"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/feeds",
+          "url": "/v1/feeds",
+          "expected_http_status": 503,
+          "expected_error_code": "service_unavailable",
+          "expected_error_body": {
+            "error": {
+              "code": "service_unavailable",
+              "message": "capture gateway is temporarily unavailable",
+              "request_id": "req-fixture-server-error-0001",
+              "timestamp": "2026-12-15T00:00:00Z"
+            }
+          },
+          "condition": "upstream-service-unavailable-503"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/feeds/ndpi",
+          "url": "/v1/feeds/ndpi",
+          "expected_http_status": 503,
+          "expected_error_code": "service_unavailable",
+          "expected_error_body": {
+            "error": {
+              "code": "service_unavailable",
+              "message": "capture gateway is temporarily unavailable",
+              "request_id": "req-fixture-server-error-0001",
+              "timestamp": "2026-12-15T00:00:00Z"
+            }
+          },
+          "condition": "upstream-service-unavailable-503"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/feeds/recorder",
+          "url": "/v1/feeds/recorder",
+          "expected_http_status": 503,
+          "expected_error_code": "service_unavailable",
+          "expected_error_body": {
+            "error": {
+              "code": "service_unavailable",
+              "message": "capture gateway is temporarily unavailable",
+              "request_id": "req-fixture-server-error-0001",
+              "timestamp": "2026-12-15T00:00:00Z"
+            }
+          },
+          "condition": "upstream-service-unavailable-503"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/feeds/suricata",
+          "url": "/v1/feeds/suricata",
+          "expected_http_status": 503,
+          "expected_error_code": "service_unavailable",
+          "expected_error_body": {
+            "error": {
+              "code": "service_unavailable",
+              "message": "capture gateway is temporarily unavailable",
+              "request_id": "req-fixture-server-error-0001",
+              "timestamp": "2026-12-15T00:00:00Z"
+            }
+          },
+          "condition": "upstream-service-unavailable-503"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/feeds/zeek",
+          "url": "/v1/feeds/zeek",
+          "expected_http_status": 503,
+          "expected_error_code": "service_unavailable",
+          "expected_error_body": {
+            "error": {
+              "code": "service_unavailable",
+              "message": "capture gateway is temporarily unavailable",
+              "request_id": "req-fixture-server-error-0001",
+              "timestamp": "2026-12-15T00:00:00Z"
+            }
+          },
+          "condition": "upstream-service-unavailable-503"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/filters",
+          "url": "/v1/filters",
+          "expected_http_status": 503,
+          "expected_error_code": "service_unavailable",
+          "expected_error_body": {
+            "error": {
+              "code": "service_unavailable",
+              "message": "capture gateway is temporarily unavailable",
+              "request_id": "req-fixture-server-error-0001",
+              "timestamp": "2026-12-15T00:00:00Z"
+            }
+          },
+          "condition": "upstream-service-unavailable-503"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/filters/filter-allow-web",
+          "url": "/v1/filters/filter-allow-web",
+          "expected_http_status": 503,
+          "expected_error_code": "service_unavailable",
+          "expected_error_body": {
+            "error": {
+              "code": "service_unavailable",
+              "message": "capture gateway is temporarily unavailable",
+              "request_id": "req-fixture-server-error-0001",
+              "timestamp": "2026-12-15T00:00:00Z"
+            }
+          },
+          "condition": "upstream-service-unavailable-503"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/logs",
+          "url": "/v1/logs",
+          "expected_http_status": 503,
+          "expected_error_code": "service_unavailable",
+          "expected_error_body": {
+            "error": {
+              "code": "service_unavailable",
+              "message": "capture gateway is temporarily unavailable",
+              "request_id": "req-fixture-server-error-0001",
+              "timestamp": "2026-12-15T00:00:00Z"
+            }
+          },
+          "condition": "upstream-service-unavailable-503"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/metrics",
+          "url": "/v1/metrics",
+          "expected_http_status": 503,
+          "expected_error_code": "service_unavailable",
+          "expected_error_body": {
+            "error": {
+              "code": "service_unavailable",
+              "message": "capture gateway is temporarily unavailable",
+              "request_id": "req-fixture-server-error-0001",
+              "timestamp": "2026-12-15T00:00:00Z"
+            }
+          },
+          "condition": "upstream-service-unavailable-503"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/recordings",
+          "url": "/v1/recordings",
+          "expected_http_status": 503,
+          "expected_error_code": "service_unavailable",
+          "expected_error_body": {
+            "error": {
+              "code": "service_unavailable",
+              "message": "capture gateway is temporarily unavailable",
+              "request_id": "req-fixture-server-error-0001",
+              "timestamp": "2026-12-15T00:00:00Z"
+            }
+          },
+          "condition": "upstream-service-unavailable-503"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/recordings/rec-001",
+          "url": "/v1/recordings/rec-001",
+          "expected_http_status": 503,
+          "expected_error_code": "service_unavailable",
+          "expected_error_body": {
+            "error": {
+              "code": "service_unavailable",
+              "message": "capture gateway is temporarily unavailable",
+              "request_id": "req-fixture-server-error-0001",
+              "timestamp": "2026-12-15T00:00:00Z"
+            }
+          },
+          "condition": "upstream-service-unavailable-503"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/ui/overview",
+          "url": "/v1/ui/overview",
+          "expected_http_status": 503,
+          "expected_error_code": "service_unavailable",
+          "expected_error_body": {
+            "error": {
+              "code": "service_unavailable",
+              "message": "capture gateway is temporarily unavailable",
+              "request_id": "req-fixture-server-error-0001",
+              "timestamp": "2026-12-15T00:00:00Z"
+            }
+          },
+          "condition": "upstream-service-unavailable-503"
+        },
+        {
+          "method": "POST",
+          "path": "/v1/ui/session/renew",
+          "url": "/v1/ui/session/renew",
+          "expected_http_status": 503,
+          "expected_error_code": "service_unavailable",
+          "expected_error_body": {
+            "error": {
+              "code": "service_unavailable",
+              "message": "capture gateway is temporarily unavailable",
+              "request_id": "req-fixture-server-error-0001",
+              "timestamp": "2026-12-15T00:00:00Z"
+            }
+          },
+          "condition": "upstream-service-unavailable-503"
+        }
+      ]
+    },
+    "V03_MISSING": {
+      "root": "V03_MISSING",
+      "description": "v0.3.3 gap endpoints return the declared 404/501 ErrorEnvelope while all remaining P1 read endpoints stay valid.",
+      "fixture_file": "fixtures/V03_MISSING/fixture.json",
+      "fixture_sha256": "12ae13d4801d93e6fc7885b6f424e3c9d7cc3c327bd4ca095fab0b3236d8fd18",
+      "fixture_url": "/v1/capture?fixture=V03_MISSING",
+      "selection_method": {
+        "header": "X-Fixture-Case",
+        "query": "fixture",
+        "value": "V03_MISSING",
+        "default": false
+      },
+      "urls": [
+        "/healthz",
+        "/readyz",
+        "/v1/capture",
+        "/v1/capture/capabilities",
+        "/v1/config/applied",
+        "/v1/config/desired",
+        "/v1/feeds",
+        "/v1/feeds/ndpi",
+        "/v1/feeds/recorder",
+        "/v1/feeds/suricata",
+        "/v1/feeds/suricata/restart",
+        "/v1/feeds/zeek",
+        "/v1/filters",
+        "/v1/filters/filter-allow-web",
+        "/v1/logs",
+        "/v1/metrics",
+        "/v1/recordings",
+        "/v1/recordings/rec-001",
+        "/v1/ui/overview",
+        "/v1/ui/session",
+        "/v1/ui/session/renew"
+      ],
+      "expected_http_status": 404,
+      "expected_error_code": "logs_unavailable",
+      "expected_error_body": {
+        "error": {
+          "code": "logs_unavailable",
+          "message": "bounded diagnostic logs are not available in v0.3.3",
+          "request_id": "req-fixture-v03-missing-logs",
+          "timestamp": "2026-12-15T00:00:00Z"
+        }
+      },
+      "expected_ui": [
+        "bounded diagnostic logs entry is marked capability unavailable (v0.3.3 not delivered) and never rendered as a fake empty normal log list",
+        "POST /v1/recordings 501 recorder_unavailable marks recording start capability unavailable rather than a functional failure",
+        "POST /v1/feeds/{feed_id}/restart 501 not_implemented does not render a fake usable restart action",
+        "remaining P1 read data continues to render because individual gaps do not blank the whole page",
+        "exact URL, HTTP status, error code and declared error body must match; any network error, timeout or other status is a failure, not an expected pass"
+      ],
+      "expected_failure": true,
+      "negative_condition": "v0.3.3-gap-endpoints-404-or-501-match-declared",
+      "declared_conditions": {
+        "gap_endpoints": [
+          {
+            "method": "GET",
+            "path": "/v1/logs",
+            "status": 404,
+            "error_code": "logs_unavailable"
+          },
+          {
+            "method": "POST",
+            "path": "/v1/recordings",
+            "status": 501,
+            "error_code": "recorder_unavailable"
+          },
+          {
+            "method": "POST",
+            "path": "/v1/feeds/suricata/restart",
+            "status": 501,
+            "error_code": "not_implemented"
+          }
+        ],
+        "expected_failure_must_match_declared": true
+      },
+      "declared_null_fields": {},
+      "requests": [
+        {
+          "method": "DELETE",
+          "path": "/v1/ui/session",
+          "url": "/v1/ui/session",
+          "selection_query": "fixture=V03_MISSING",
+          "expected_http_status": 204,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/V03_MISSING/fixture.json#/responses/DELETE /v1/ui/session"
+        },
+        {
+          "method": "GET",
+          "path": "/healthz",
+          "url": "/healthz",
+          "selection_query": "fixture=V03_MISSING",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/V03_MISSING/fixture.json#/responses/GET /healthz"
+        },
+        {
+          "method": "GET",
+          "path": "/readyz",
+          "url": "/readyz",
+          "selection_query": "fixture=V03_MISSING",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/V03_MISSING/fixture.json#/responses/GET /readyz"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/capture",
+          "url": "/v1/capture",
+          "selection_query": "fixture=V03_MISSING",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/V03_MISSING/fixture.json#/responses/GET /v1/capture"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/capture/capabilities",
+          "url": "/v1/capture/capabilities",
+          "selection_query": "fixture=V03_MISSING",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/V03_MISSING/fixture.json#/responses/GET /v1/capture/capabilities"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/config/applied",
+          "url": "/v1/config/applied",
+          "selection_query": "fixture=V03_MISSING",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/V03_MISSING/fixture.json#/responses/GET /v1/config/applied"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/config/desired",
+          "url": "/v1/config/desired",
+          "selection_query": "fixture=V03_MISSING",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/V03_MISSING/fixture.json#/responses/GET /v1/config/desired"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/feeds",
+          "url": "/v1/feeds",
+          "selection_query": "fixture=V03_MISSING",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/V03_MISSING/fixture.json#/responses/GET /v1/feeds"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/feeds/ndpi",
+          "url": "/v1/feeds/ndpi",
+          "selection_query": "fixture=V03_MISSING",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/V03_MISSING/fixture.json#/responses/GET /v1/feeds/ndpi"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/feeds/recorder",
+          "url": "/v1/feeds/recorder",
+          "selection_query": "fixture=V03_MISSING",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/V03_MISSING/fixture.json#/responses/GET /v1/feeds/recorder"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/feeds/suricata",
+          "url": "/v1/feeds/suricata",
+          "selection_query": "fixture=V03_MISSING",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/V03_MISSING/fixture.json#/responses/GET /v1/feeds/suricata"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/feeds/zeek",
+          "url": "/v1/feeds/zeek",
+          "selection_query": "fixture=V03_MISSING",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/V03_MISSING/fixture.json#/responses/GET /v1/feeds/zeek"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/filters",
+          "url": "/v1/filters",
+          "selection_query": "fixture=V03_MISSING",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/V03_MISSING/fixture.json#/responses/GET /v1/filters"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/filters/filter-allow-web",
+          "url": "/v1/filters/filter-allow-web",
+          "selection_query": "fixture=V03_MISSING",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/V03_MISSING/fixture.json#/responses/GET /v1/filters/filter-allow-web"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/logs",
+          "url": "/v1/logs",
+          "selection_query": "fixture=V03_MISSING",
+          "expected_http_status": 404,
+          "expected_error_code": "logs_unavailable",
+          "expected_error_body": {
+            "error": {
+              "code": "logs_unavailable",
+              "message": "bounded diagnostic logs are not available in v0.3.3",
+              "request_id": "req-fixture-v03-missing-logs",
+              "timestamp": "2026-12-15T00:00:00Z"
+            }
+          },
+          "fixture_pointer": "fixtures/V03_MISSING/fixture.json#/responses/GET /v1/logs"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/metrics",
+          "url": "/v1/metrics",
+          "selection_query": "fixture=V03_MISSING",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/V03_MISSING/fixture.json#/responses/GET /v1/metrics"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/recordings",
+          "url": "/v1/recordings",
+          "selection_query": "fixture=V03_MISSING",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/V03_MISSING/fixture.json#/responses/GET /v1/recordings"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/recordings/rec-001",
+          "url": "/v1/recordings/rec-001",
+          "selection_query": "fixture=V03_MISSING",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/V03_MISSING/fixture.json#/responses/GET /v1/recordings/rec-001"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/ui/overview",
+          "url": "/v1/ui/overview",
+          "selection_query": "fixture=V03_MISSING",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/V03_MISSING/fixture.json#/responses/GET /v1/ui/overview"
+        },
+        {
+          "method": "POST",
+          "path": "/v1/feeds/suricata/restart",
+          "url": "/v1/feeds/suricata/restart",
+          "selection_query": "fixture=V03_MISSING",
+          "expected_http_status": 501,
+          "expected_error_code": "not_implemented",
+          "expected_error_body": {
+            "error": {
+              "code": "not_implemented",
+              "message": "feed restart is not implemented in P0",
+              "request_id": "req-fixture-v03-missing-restart",
+              "timestamp": "2026-12-15T00:00:00Z"
+            }
+          },
+          "fixture_pointer": "fixtures/V03_MISSING/fixture.json#/responses/POST /v1/feeds/suricata/restart"
+        },
+        {
+          "method": "POST",
+          "path": "/v1/recordings",
+          "url": "/v1/recordings",
+          "selection_query": "fixture=V03_MISSING",
+          "expected_http_status": 501,
+          "expected_error_code": "recorder_unavailable",
+          "expected_error_body": {
+            "error": {
+              "code": "recorder_unavailable",
+              "message": "temporary recording is not implemented in P0",
+              "request_id": "req-fixture-v03-missing-recording",
+              "timestamp": "2026-12-15T00:00:00Z"
+            }
+          },
+          "fixture_pointer": "fixtures/V03_MISSING/fixture.json#/responses/POST /v1/recordings"
+        },
+        {
+          "method": "POST",
+          "path": "/v1/ui/session",
+          "url": "/v1/ui/session",
+          "selection_query": "fixture=V03_MISSING",
+          "expected_http_status": 201,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/V03_MISSING/fixture.json#/responses/POST /v1/ui/session"
+        },
+        {
+          "method": "POST",
+          "path": "/v1/ui/session/renew",
+          "url": "/v1/ui/session/renew",
+          "selection_query": "fixture=V03_MISSING",
+          "expected_http_status": 200,
+          "expected_error_code": null,
+          "expected_error_body": null,
+          "fixture_pointer": "fixtures/V03_MISSING/fixture.json#/responses/POST /v1/ui/session/renew"
+        }
+      ],
+      "expected_failures": [
+        {
+          "method": "GET",
+          "path": "/v1/logs",
+          "url": "/v1/logs",
+          "expected_http_status": 404,
+          "expected_error_code": "logs_unavailable",
+          "expected_error_body": {
+            "error": {
+              "code": "logs_unavailable",
+              "message": "bounded diagnostic logs are not available in v0.3.3",
+              "request_id": "req-fixture-v03-missing-logs",
+              "timestamp": "2026-12-15T00:00:00Z"
+            }
+          },
+          "condition": "v0.3.3-gap-endpoints-404-or-501-match-declared"
+        },
+        {
+          "method": "POST",
+          "path": "/v1/feeds/suricata/restart",
+          "url": "/v1/feeds/suricata/restart",
+          "expected_http_status": 501,
+          "expected_error_code": "not_implemented",
+          "expected_error_body": {
+            "error": {
+              "code": "not_implemented",
+              "message": "feed restart is not implemented in P0",
+              "request_id": "req-fixture-v03-missing-restart",
+              "timestamp": "2026-12-15T00:00:00Z"
+            }
+          },
+          "condition": "v0.3.3-gap-endpoints-404-or-501-match-declared"
+        },
+        {
+          "method": "POST",
+          "path": "/v1/recordings",
+          "url": "/v1/recordings",
+          "expected_http_status": 501,
+          "expected_error_code": "recorder_unavailable",
+          "expected_error_body": {
+            "error": {
+              "code": "recorder_unavailable",
+              "message": "temporary recording is not implemented in P0",
+              "request_id": "req-fixture-v03-missing-recording",
+              "timestamp": "2026-12-15T00:00:00Z"
+            }
+          },
+          "condition": "v0.3.3-gap-endpoints-404-or-501-match-declared"
+        }
+      ]
+    }
+  }
+}

@@ -115,6 +115,28 @@ describe('ApiClient write requests', () => {
     expect(new Headers(retryInit.headers).get('X-CSRF-Token')).toBe('csrf-new');
   });
 
+  it('does not retry or clear the session when renewal fails with 403', async () => {
+    const fetchMock = vi.fn();
+    const renewSession = vi.fn(async () => null);
+    const onUnauthorized = vi.fn();
+    const client = new ApiClient({
+      getCsrfToken: () => 'csrf-stale',
+      renewSession,
+      onUnauthorized,
+      fetchImpl: fetchMock,
+    });
+    fetchMock.mockResolvedValueOnce(jsonResponse(403, CSRF_ERROR));
+
+    await expect(client.request('/v1/ui/session', { method: 'DELETE' })).rejects.toMatchObject({
+      status: 403,
+      code: 'CSRF_INVALID',
+      requestId: 'req-csrf',
+    });
+    expect(renewSession).toHaveBeenCalledTimes(1);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(onUnauthorized).not.toHaveBeenCalled();
+  });
+
   it('does not retry a second 403', async () => {
     const { client, fetchMock, renewSession } = createHarness('csrf-stale');
     fetchMock

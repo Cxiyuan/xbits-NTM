@@ -25,6 +25,20 @@ export function sanitizeReturnTo(raw: string | null | undefined): string | null 
   if (/[\u0000-\u001f\u007f]/.test(trimmed)) {
     return null;
   }
+  let decoded: string;
+  try {
+    decoded = decodeURIComponent(trimmed);
+  } catch {
+    return null;
+  }
+  if (
+    decoded.includes('//') ||
+    decoded.includes('\\') ||
+    // eslint-disable-next-line no-control-regex
+    /[\u0000-\u001f\u007f]/.test(decoded)
+  ) {
+    return null;
+  }
   return trimmed;
 }
 

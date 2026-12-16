@@ -677,6 +677,7 @@ def check_artifact_flow(workflow: dict[str, Any]) -> str:
         "manifest.json",
         "ui-sbom.cdx.json",
         "ui-size-report.json",
+        "ui-fixture-report.json",
     ):
         if required not in frontend_path:
             raise AssertionError(f"frontend build artifact is missing {required}")
@@ -1518,14 +1519,36 @@ def _check_settings_contract(openapi: dict[str, Any]) -> None:
         "settings validation details.category",
     )
 
-    pending_text = (ROOT / "poc" / "capture-gateway" / "deploy" / "known-deviations.txt").read_text(encoding="utf-8")
-    pending_block = pending_text.split("<!-- pending-contract-operations", 1)[1].split("-->", 1)[0]
-    pending = {
-        re.sub(r"\{[^}]+\}", "{}", line.strip())
-        for line in pending_block.splitlines()
-        if line.strip().startswith(("GET ", "POST ", "PUT ", "DELETE ", "PATCH "))
-    }
-    expected_pending = {
+def _check_pending_contract_operations(pending_text: str, api_source: str) -> None:
+    """Fail closed unless settings exemptions are empty and routes match 1:1."""
+
+    marker = "<!-- pending-contract-operations"
+    if marker not in pending_text:
+        raise AssertionError("known-deviations.txt is missing pending-contract-operations")
+    remainder = pending_text.split(marker, 1)[1]
+    if "-->" not in remainder:
+        raise AssertionError("pending-contract-operations block is not terminated")
+    pending_block = remainder.split("-->", 1)[0]
+    non_empty = [line.strip() for line in pending_block.splitlines() if line.strip()]
+    if non_empty:
+        raise AssertionError(
+            "pending-contract-operations must be empty once /v1/settings is implemented"
+        )
+
+    implemented: set[str] = set()
+    route_pattern = re.compile(
+        r'HandleFunc\("((?:GET|POST|PUT|DELETE|PATCH))\s+(/v1/settings(?:/[^"]*)?)"'
+    )
+    for raw_line in api_source.splitlines():
+        line = raw_line.split("//", 1)[0]
+        match = route_pattern.search(line)
+        if match is None:
+            continue
+        method, path = match.group(1), match.group(2)
+        normalized_path = re.sub(r"\{[^}]+\}", "{}", path)
+        implemented.add(f"{method} {normalized_path}")
+
+    expected = {
         "GET /v1/settings",
         "GET /v1/settings/summary",
         "PUT /v1/settings/platform",
@@ -1533,9 +1556,11 @@ def _check_settings_contract(openapi: dict[str, Any]) -> None:
         "PUT /v1/settings/probe-config/{}",
         "GET /v1/settings/operations/{}",
     }
-    if pending != expected_pending:
+    if implemented != expected:
+        missing = sorted(expected - implemented)
+        extra = sorted(implemented - expected)
         raise AssertionError(
-            "pending-contract-operations must contain exactly the six v0.4 settings exemptions"
+            f"/v1/settings route set drifted: missing={missing}, extra={extra}"
         )
 
 
@@ -1555,6 +1580,10 @@ def check_capture_contract() -> str:
     if openapi.get("info", {}).get("version") != "0.4.0":
         raise AssertionError("capture gateway OpenAPI must be 0.4.0")
     _check_settings_contract(openapi)
+    _check_pending_contract_operations(
+        (gateway_root / "deploy" / "known-deviations.txt").read_text(encoding="utf-8"),
+        (gateway_root / "internal" / "api" / "server.go").read_text(encoding="utf-8"),
+    )
     paths = openapi.get("paths", {})
     for required_path in (
         "/v1/capture",
@@ -2174,6 +2203,7 @@ def check_frontend_ui_job(workflow: dict[str, Any]) -> str:
         "npm run gen:api",
         "git diff --exit-code",
         "npm run build",
+        "npm run test:fixture",
         "npm run test:csp",
         "npm run check:size",
         "npm run check:scan",
@@ -2184,6 +2214,7 @@ def check_frontend_ui_job(workflow: dict[str, Any]) -> str:
         "SHA256SUMS",
         "manifest.json",
         "ui-size-report.json",
+        "ui-fixture-report.json",
         "ui-sbom.cdx.json",
         "artifact_digest_payload",
         "artifact-digest",
@@ -2231,6 +2262,11 @@ def check_frontend_ui_job(workflow: dict[str, Any]) -> str:
         "scripts/check-csp-strings.mjs",
         "scripts/check-licenses.mjs",
         "scripts/test-csp.mjs",
+        "scripts/fixture-contract.mjs",
+        "scripts/test-fixture.mjs",
+        "tests/fixture-contract.test.mjs",
+        "tests/fixtures/contract/manifest.json",
+        "tests/fixtures/contract/SHA256SUMS",
         "src/csp-probe/index.html",
         "src/csp-probe/main.tsx",
         "src/csp-probe/probe.css",
@@ -2264,6 +2300,7 @@ def check_frontend_ui_job(workflow: dict[str, Any]) -> str:
         "check:licenses",
         "sbom",
         "test:csp",
+        "test:fixture",
     ):
         if not isinstance(scripts.get(script_name), str):
             raise AssertionError(f"ui/package.json is missing script {script_name!r}")
@@ -2301,6 +2338,8 @@ def check_frontend_ui_job(workflow: dict[str, Any]) -> str:
         raise AssertionError("check-size.mjs must compress the tar stream with gzip -9")
     if "ui-csp-report.json" not in size_script:
         raise AssertionError("check-size.mjs must exclude the CSP evidence report")
+    if "ui-fixture-report.json" not in size_script:
+        raise AssertionError("check-size.mjs must exclude the fixture evidence report")
 
     test_csp_script = (ui_root / "scripts" / "test-csp.mjs").read_text(encoding="utf-8")
     for required in (
@@ -2387,9 +2426,21 @@ def check_frontend_ui_job(workflow: dict[str, Any]) -> str:
     if evidence_step.get("if") != "always()":
         raise AssertionError("CSP evidence upload must run with if: always()")
     evidence_text = json.dumps(evidence_step, sort_keys=True)
-    for required in ("ui-csp-report.json", "ui-size-report.json"):
+    for required in (
+        "ui-csp-report.json",
+        "ui-size-report.json",
+        "ui-fixture-report.json",
+    ):
         if required not in evidence_text:
             raise AssertionError(f"CSP evidence upload is missing {required!r}")
+    main_upload_text = json.dumps(main_uploads[0], sort_keys=True)
+    for required in (
+        "ui-acceptance-report.json",
+        "ui-fixture-report.json",
+        "ui-csp-report.json",
+    ):
+        if required not in main_upload_text:
+            raise AssertionError(f"frontend artifact upload is missing {required!r}")
     upload_id = str(main_uploads[0]["id"])
     digest_steps = [
         step
@@ -2435,6 +2486,75 @@ def check_suricata_static_gate() -> str:
             "suricata service must mount the verified deploy/suricata.yaml read-only"
         )
     return "CI and compose deployment wire the verified deploy/suricata.yaml static gate"
+
+
+def check_ui_contract_fixture_wiring() -> str:
+    ui_root = ROOT / "poc" / "capture-gateway" / "ui"
+    fixture_root = ui_root / "tests" / "fixtures" / "contract"
+    manifest = json.loads(
+        (fixture_root / "manifest.json").read_text(encoding="utf-8")
+    )
+    openapi_path = ROOT / "poc" / "capture-gateway" / "api" / "openapi.yaml"
+    openapi_bytes = openapi_path.read_bytes()
+    openapi_sha256 = hashlib.sha256(openapi_bytes).hexdigest()
+    openapi = yaml.safe_load(openapi_bytes.decode("utf-8"))
+    contract_version = str(openapi.get("info", {}).get("version", ""))
+    if not contract_version:
+        raise AssertionError("tracked OpenAPI is missing info.version")
+    if manifest.get("contract_version") != contract_version:
+        raise AssertionError(
+            "UI contract fixture manifest version does not match tracked OpenAPI"
+        )
+    if manifest.get("openapi_sha256") != openapi_sha256:
+        raise AssertionError(
+            "UI contract fixture manifest openapi_sha256 does not match tracked OpenAPI"
+        )
+    head_sha = str(manifest.get("head_sha", ""))
+    if not re.fullmatch(r"[0-9a-f]{40}", head_sha):
+        raise AssertionError("UI contract fixture manifest head_sha is not 40 hex")
+    expected_name = f"capture-gateway-ui-fixtures-{contract_version}-{head_sha}"
+    if manifest.get("artifact_name") != expected_name:
+        raise AssertionError("UI contract fixture artifact_name does not match binding template")
+    fixture_index = fixture_root / str(manifest.get("fixture_index", ""))
+    if not fixture_index.is_file():
+        raise AssertionError("UI contract fixture index is missing")
+    fixture_sha256 = hashlib.sha256(fixture_index.read_bytes()).hexdigest()
+    if manifest.get("fixture_sha256") != fixture_sha256:
+        raise AssertionError("UI contract fixture manifest fixture_sha256 mismatch")
+    fixture_cases = manifest.get("fixture_cases", [])
+    if len(fixture_cases) != 12 or not isinstance(fixture_cases, list):
+        raise AssertionError("UI contract fixture manifest must declare 12 cases")
+    sums_path = fixture_root / "SHA256SUMS"
+    sums = {}
+    for line in sums_path.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        digest, relative = line.split(None, 1)
+        sums[relative.lstrip("*")] = digest
+    expected_files = {"manifest.json", str(manifest.get("fixture_index", ""))}
+    for case in fixture_cases:
+        expected_files.add(f"fixtures/{case}/fixture.json")
+    if set(sums) != expected_files:
+        raise AssertionError("UI contract fixture SHA256SUMS coverage is incomplete or has extra entries")
+    for relative, digest in sums.items():
+        target = fixture_root / relative
+        if not target.is_file():
+            raise AssertionError(f"UI contract fixture file is missing: {relative}")
+        if hashlib.sha256(target.read_bytes()).hexdigest() != digest:
+            raise AssertionError(f"UI contract fixture SHA256SUMS mismatch: {relative}")
+    for relative in ("scripts/fixture-contract.mjs", "scripts/test-fixture.mjs", "tests/fixture-contract.test.mjs"):
+        if not (ui_root / relative).is_file():
+            raise AssertionError(f"frontend UI fixture file is missing: {relative}")
+    workflow_text = CI_WORKFLOW.read_text(encoding="utf-8")
+    for required in (
+        "npm run test:fixture",
+        "! -name ui-fixture-report.json",
+        "poc/capture-gateway/ui/dist/ui-fixture-report.json",
+    ):
+        if required not in workflow_text:
+            raise AssertionError(f"CI fixture wiring is missing {required!r}")
+    return "UI contract fixture binding, SHA256SUMS coverage, scripts and CI evidence wiring are present"
 
 
 def check_diff_whitespace() -> str:
@@ -2524,6 +2644,7 @@ def main() -> int:
 
     record("capture-contract", check_capture_contract)
     record("suricata-static-gate", check_suricata_static_gate)
+    record("ui-contract-fixture-wiring", check_ui_contract_fixture_wiring)
     record("diff-whitespace", check_diff_whitespace)
 
     status = "pass" if all(item["status"] == "pass" for item in results) else "fail"

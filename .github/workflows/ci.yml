@@ -104,6 +104,20 @@ jobs:
     timeout-minutes: 15
     permissions:
       contents: read
+    services:
+      mysql:
+        image: mysql:8.4.13
+        env:
+          MYSQL_ALLOW_EMPTY_PASSWORD: "yes"
+          MYSQL_DATABASE: xbits_settings_test
+          MYSQL_ROOT_HOST: "%"
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="mysqladmin ping -h 127.0.0.1 -uroot --silent"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=20
     env:
       CGO_ENABLED: "0"
       GOOS: linux
@@ -136,6 +150,9 @@ jobs:
 
       - name: Run capture gateway tests
         working-directory: poc/capture-gateway
+        env:
+          XBITS_TEST_MYSQL_DSN: root@tcp(127.0.0.1:3306)/xbits_settings_test
+          XBITS_REQUIRE_MYSQL_TESTS: "1"
         run: go test -count=1 ./...
 
       - name: Run capture gateway vet
@@ -516,6 +533,12 @@ jobs:
         working-directory: poc/capture-gateway/ui
         run: npm run build
 
+      - name: Run contract fixture browser tests
+        working-directory: poc/capture-gateway/ui
+        env:
+          CHROME_BIN: /usr/bin/google-chrome
+        run: npm run test:fixture
+
       - name: Check CSP-sensitive runtime style writes
         working-directory: poc/capture-gateway/ui
         run: npm run check:csp-strings
@@ -617,19 +640,6 @@ jobs:
                   print("- main chunk gzip -9: WARN not identified")
           PY
 
-      - name: Upload CSP evidence
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: ui-csp-evidence-${{ github.event.pull_request.head.sha || github.sha }}
-          path: |
-            poc/capture-gateway/ui/dist/ui-csp-report.json
-            poc/capture-gateway/ui/dist/ui-size-report.json
-            poc/capture-gateway/ui/csp-probe-evidence/
-            poc/capture-gateway/ui/dist-csp/
-          if-no-files-found: warn
-          retention-days: 30
-
       - name: Generate SBOM
         working-directory: poc/capture-gateway/ui
         run: npm run sbom
@@ -693,6 +703,8 @@ jobs:
             ! -name ui-artifact \
             ! -name ui-size-report.json \
             ! -name ui-csp-report.json \
+            ! -name ui-acceptance-report.json \
+            ! -name ui-fixture-report.json \
             ! -name ui-sbom.cdx.json \
             ! -name SHA256SUMS \
             ! -name manifest.json \
@@ -758,6 +770,7 @@ jobs:
               json.dumps(manifest, indent=2) + "\n", encoding="utf-8"
           )
           PY
+          node scripts/generate-acceptance-report.mjs
           compressed_stream_bytes="$(python3 -c 'import json; print(json.load(open("dist/ui-size-report.json"))["compressed_stream_bytes"])')"
           size_limit_bytes="$(python3 -c 'import json; print(json.load(open("dist/ui-size-report.json"))["limit_bytes"])')"
           size_method="$(python3 -c 'import json; print(json.load(open("dist/ui-size-report.json"))["method"])')"
@@ -770,6 +783,8 @@ jobs:
             echo "- compressed stream: ${compressed_stream_bytes} / ${size_limit_bytes} bytes (${size_method})"
             echo "- artifact_digest_payload: \`${payload_digest}\`"
             echo "- sbom: \`poc/capture-gateway/ui/dist/ui-sbom.cdx.json\`"
+            echo "- acceptance report: \`poc/capture-gateway/ui/dist/ui-acceptance-report.json\`"
+            echo "- fixture report: \`poc/capture-gateway/ui/dist/ui-fixture-report.json\`"
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload frontend build artifact
@@ -785,7 +800,24 @@ jobs:
             poc/capture-gateway/ui/dist/ui-sbom.cdx.json
             poc/capture-gateway/ui/dist/ui-size-report.json
             poc/capture-gateway/ui/dist/ui-csp-report.json
+            poc/capture-gateway/ui/dist/ui-acceptance-report.json
+            poc/capture-gateway/ui/dist/ui-fixture-report.json
           if-no-files-found: error
+          retention-days: 30
+
+      - name: Upload CSP evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ui-csp-evidence-${{ github.event.pull_request.head.sha || github.sha }}
+          path: |
+            poc/capture-gateway/ui/dist/ui-csp-report.json
+            poc/capture-gateway/ui/dist/ui-size-report.json
+            poc/capture-gateway/ui/dist/ui-acceptance-report.json
+            poc/capture-gateway/ui/dist/ui-fixture-report.json
+            poc/capture-gateway/ui/csp-probe-evidence/
+            poc/capture-gateway/ui/dist-csp/
+          if-no-files-found: warn
           retention-days: 30
 
       - name: Record upload artifact digest

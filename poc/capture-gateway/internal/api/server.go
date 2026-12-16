@@ -27,6 +27,7 @@ import (
 	"github.com/Cxiyuan/xbits-NTM/poc/capture-gateway/internal/gateway"
 	"github.com/Cxiyuan/xbits-NTM/poc/capture-gateway/internal/logring"
 	"github.com/Cxiyuan/xbits-NTM/poc/capture-gateway/internal/recording"
+	"github.com/Cxiyuan/xbits-NTM/poc/capture-gateway/internal/settings"
 )
 
 const maxFilterBody = 1 << 20
@@ -57,6 +58,10 @@ type Server struct {
 
 	ticketMu sync.Mutex
 	tickets  map[string]downloadTicket
+
+	settingsMu   sync.RWMutex
+	settingsSvc  SettingsService
+	settingsAuth SettingsSessionAuthenticator
 }
 
 // downloadTicket is a single-use, short-lived authorization to read one
@@ -74,8 +79,66 @@ type idempotentResponse struct {
 }
 
 type errorDetails struct {
-	RuleIndex int    `json:"rule_index"`
-	Field     string `json:"field"`
+	RuleIndex int               `json:"-"`
+	Category  settings.Category `json:"-"`
+	Field     string            `json:"-"`
+}
+
+func (d errorDetails) MarshalJSON() ([]byte, error) {
+	if d.Category != "" {
+		return json.Marshal(struct {
+			Category settings.Category `json:"category"`
+			Field    string            `json:"field"`
+		}{Category: d.Category, Field: d.Field})
+	}
+	return json.Marshal(struct {
+		RuleIndex int    `json:"rule_index"`
+		Field     string `json:"field"`
+	}{RuleIndex: d.RuleIndex, Field: d.Field})
+}
+
+func (d *errorDetails) UnmarshalJSON(data []byte) error {
+	if d == nil {
+		return errors.New("cannot decode error details into nil receiver")
+	}
+	var object map[string]json.RawMessage
+	if err := json.Unmarshal(data, &object); err != nil || object == nil {
+		return errors.New("error details must be a JSON object")
+	}
+	rawField, hasField := object["field"]
+	rawRule, hasRule := object["rule_index"]
+	rawCategory, hasCategory := object["category"]
+	if len(object) != 2 || !hasField || hasRule == hasCategory {
+		return errors.New("error details must contain exactly one locator shape")
+	}
+	var field string
+	if err := json.Unmarshal(rawField, &field); err != nil {
+		return errors.New("error details field must be a string")
+	}
+	if hasRule {
+		var ruleIndex int
+		if err := json.Unmarshal(rawRule, &ruleIndex); err != nil || ruleIndex < 0 {
+			return errors.New("error details rule_index must be a non-negative integer")
+		}
+		*d = errorDetails{RuleIndex: ruleIndex, Field: field}
+		return nil
+	}
+	var category settings.Category
+	if err := json.Unmarshal(rawCategory, &category); err != nil {
+		return errors.New("error details category must be a string")
+	}
+	validCategory := false
+	for _, item := range settings.CategoryOrder {
+		if category == item {
+			validCategory = true
+			break
+		}
+	}
+	if !validCategory {
+		return errors.New("error details category is invalid")
+	}
+	*d = errorDetails{Category: category, Field: field}
+	return nil
 }
 
 type errorBody struct {
@@ -106,6 +169,21 @@ func New(backend Backend, authToken string) *Server {
 	return server
 }
 
+// ConfigureSettings wires the OpenAPI 0.4.0 settings service and the optional
+// cookie-session authenticator. Bearer authentication uses the server token.
+func (s *Server) ConfigureSettings(service SettingsService, authenticator SettingsSessionAuthenticator) {
+	s.settingsMu.Lock()
+	defer s.settingsMu.Unlock()
+	s.settingsSvc = service
+	s.settingsAuth = authenticator
+}
+
+func (s *Server) settingsRuntime() (SettingsService, SettingsSessionAuthenticator) {
+	s.settingsMu.RLock()
+	defer s.settingsMu.RUnlock()
+	return s.settingsSvc, s.settingsAuth
+}
+
 func (s *Server) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
 	requestID := request.Header.Get("X-Request-ID")
 	if requestID == "" || len(requestID) > 128 {
@@ -121,7 +199,8 @@ func (s *Server) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
 	artifactDownload := request.Method == http.MethodGet &&
 		strings.HasSuffix(request.URL.Path, "/artifact") &&
 		request.Header.Get("Artifact-Ticket") != ""
-	if strings.HasPrefix(request.URL.Path, "/v1/") && len(s.token) > 0 && !artifactDownload {
+	if strings.HasPrefix(request.URL.Path, "/v1/") && len(s.token) > 0 &&
+		!artifactDownload && !isSettingsPath(request.URL.Path) {
 		header := request.Header.Get("Authorization")
 		provided := strings.TrimPrefix(header, "Bearer ")
 		if provided == header || subtle.ConstantTimeCompare([]byte(provided), s.token) != 1 {
@@ -153,6 +232,12 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /v1/recordings/{id}/artifact", s.downloadArtifact)
 	s.mux.HandleFunc("GET /v1/logs", s.logs)
 	s.mux.HandleFunc("GET /v1/metrics", s.metrics)
+	s.mux.HandleFunc("GET /v1/settings", s.settingsSnapshot)
+	s.mux.HandleFunc("GET /v1/settings/summary", s.settingsSummary)
+	s.mux.HandleFunc("PUT /v1/settings/platform", s.putPlatformSettings)
+	s.mux.HandleFunc("POST /v1/settings/platform/connectivity-test", s.settingsConnectivityTest)
+	s.mux.HandleFunc("PUT /v1/settings/probe-config/{category}", s.putProbeConfig)
+	s.mux.HandleFunc("GET /v1/settings/operations/{operation_id}", s.settingsOperation)
 }
 
 func (s *Server) health(writer http.ResponseWriter, request *http.Request) {
@@ -334,6 +419,10 @@ func (s *Server) startRecording(writer http.ResponseWriter, request *http.Reques
 	}
 	if payload.Limits.Mode == recording.ModeContinuous {
 		writeError(writer, request, request.Header.Get("X-Request-ID"), http.StatusUnprocessableEntity, "continuous_not_supported", recording.ErrContinuousNotSupported.Error())
+		return
+	}
+	if err := payload.Limits.Validate(); err != nil {
+		writeError(writer, request, request.Header.Get("X-Request-ID"), http.StatusUnprocessableEntity, "invalid_recording", err.Error())
 		return
 	}
 	id := newRecordingID()

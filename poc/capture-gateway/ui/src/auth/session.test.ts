@@ -1,5 +1,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { createUnauthorizedHandler, logout, sessionStore } from './session';
+import {
+  createUnauthorizedHandler,
+  logout,
+  registerUnauthorizedListener,
+  renewSession,
+  sessionStore,
+} from './session';
 import { SessionStore, type UiSessionPayload } from './sessionStore';
 
 const SESSION: UiSessionPayload = {
@@ -63,6 +69,44 @@ describe('createUnauthorizedHandler', () => {
     createUnauthorizedHandler(store, redirect)();
 
     expect(redirect).toHaveBeenCalledWith('/ui/login?return_to=%2Fui%2F');
+  });
+
+  it('clears the query-cache cleanup listeners on 401 and keeps return_to site-relative', () => {
+    const store = new SessionStore();
+    store.setSession(SESSION);
+    const redirect = vi.fn();
+    const cleanup = vi.fn();
+    const unregister = registerUnauthorizedListener(cleanup);
+
+    createUnauthorizedHandler(
+      store,
+      redirect,
+      () => 'https://evil.example/ui/capture?feed=7',
+    )();
+
+    expect(cleanup).toHaveBeenCalledTimes(1);
+    expect(redirect).toHaveBeenCalledWith('/ui/login?return_to=%2Fui%2F');
+    unregister();
+    redirect.mockClear();
+    createUnauthorizedHandler(store, redirect, () => '/ui//evil')();
+    expect(redirect).toHaveBeenCalledWith('/ui/login?return_to=%2Fui%2F');
+  });
+});
+
+describe('renewSession', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    sessionStore.clear();
+  });
+
+  it('keeps the existing session and CSRF token when renewal returns 403', async () => {
+    sessionStore.setSession(SESSION);
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(jsonResponse(403, CSRF_ERROR)));
+
+    await expect(renewSession()).resolves.toBeNull();
+
+    expect(sessionStore.getSnapshot().status).toBe('authenticated');
+    expect(sessionStore.getSnapshot().csrfToken).toBe(SESSION.csrf_token);
   });
 });
 

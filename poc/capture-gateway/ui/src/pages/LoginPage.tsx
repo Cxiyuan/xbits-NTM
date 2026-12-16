@@ -21,7 +21,11 @@ function describeError(error: ApiError): string {
   if (SESSION_ENDPOINT_MISSING_STATUSES.has(error.status)) {
     return `网关未提供会话接口（HTTP ${error.status}）${requestId}`;
   }
-  return `${error.message}（${error.code}）${requestId}`;
+  const prefix =
+    error.status === 503 || error.code === 'SERVICE_UNAVAILABLE'
+      ? '服务不可用：'
+      : '';
+  return `${prefix}${error.message}（${error.code}）${requestId}`;
 }
 
 /**

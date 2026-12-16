@@ -188,6 +188,66 @@ describe('CapturePage', () => {
     expect(screen.getByText('8p')).toBeVisible();
   });
 
+  it('renders recorder_unavailable as 能力不可用 with 录制未实现（P1）, not a red failure', async () => {
+    stubApi({
+      ...okCaptureRoutes(),
+      '/v1/capture/capabilities': jsonResponse(
+        200,
+        capabilitiesFixture({ recordingReason: 'recorder_unavailable' }),
+      ),
+    });
+    renderApp('/capture');
+
+    expect(await screen.findByText('录制未实现（P1）')).toBeVisible();
+    expect(screen.getAllByText('能力不可用').length).toBeGreaterThan(0);
+    expect(screen.getAllByText('临时录制').length).toBeGreaterThan(0);
+    expect(screen.queryByTestId('data-table-error')).not.toBeInTheDocument();
+  });
+
+  it('renders a 501 capabilities response as capability unavailable, not a red failure', async () => {
+    stubApi({
+      ...okCaptureRoutes(),
+      '/v1/capture/capabilities': errorResponse(
+        501,
+        'NOT_IMPLEMENTED',
+        'capabilities not implemented',
+      ),
+    });
+    renderApp('/capture');
+
+    expect(await screen.findByText('ring overflow')).toBeVisible();
+    expect((await screen.findAllByText('能力不可用')).length).toBeGreaterThan(0);
+    expect(screen.getAllByText(/NOT_IMPLEMENTED: capabilities not implemented/).length)
+      .toBeGreaterThan(0);
+    expect(document.querySelector('.query-error')).toBeNull();
+    expect(screen.queryByTestId('data-table-error')).not.toBeInTheDocument();
+  });
+
+  it('shows auto and 16p as raw read-only values with no mutation controls', async () => {
+    stubApi({
+      ...okCaptureRoutes(),
+      '/v1/config/applied': jsonResponse(
+        200,
+        appliedConfigFixture({ requestedProfile: 'auto' as never, effectiveProfile: '16p' }),
+      ),
+    });
+    renderApp('/capture');
+
+    const comparison = await screen.findByTestId('applied-profile-comparison');
+    await waitFor(() =>
+      expect(comparison.textContent).toContain('requested auto / effective 16p'),
+    );
+    expect(screen.getByText('auto')).toBeVisible();
+    expect(screen.getAllByText('16p').length).toBeGreaterThan(0);
+    expect(screen.queryByText(/非当前支持/)).not.toBeInTheDocument();
+    expect(document.querySelectorAll('form, input, select, textarea')).toHaveLength(0);
+    expect(screen.queryByRole('button', { name: /提交|保存|应用|发起|重启|取消/ }))
+      .not.toBeInTheDocument();
+    for (const [, init] of vi.mocked(fetch).mock.calls) {
+      expect(init?.method).toBe('GET');
+    }
+  });
+
   it('isolates a failing capabilities source while capture and config stay visible', async () => {
     stubApi({
       ...okCaptureRoutes(),
@@ -206,6 +266,7 @@ describe('CapturePage', () => {
     expect(
       (await screen.findAllByText(/SERVICE_UNAVAILABLE: capabilities unavailable/)).length,
     ).toBeGreaterThan(0);
+    expect(screen.getAllByText(/服务不可用/).length).toBeGreaterThan(0);
     expect(screen.getByText('能力边界')).toBeVisible();
   });
 

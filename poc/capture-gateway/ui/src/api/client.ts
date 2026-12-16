@@ -104,7 +104,10 @@ export class ApiClient {
 
     const csrfRetryAllowed = isWrite && !alreadyRetriedCsrf && options.csrfRetry !== false;
     if (response.status === 403 && csrfRetryAllowed) {
-      await this.options.renewSession();
+      const renewedToken = await this.options.renewSession();
+      if (renewedToken === null || renewedToken.length === 0) {
+        throw await this.toApiError(response);
+      }
       return this.send(path, options, true);
     }
 

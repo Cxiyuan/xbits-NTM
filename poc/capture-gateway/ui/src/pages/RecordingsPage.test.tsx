@@ -272,6 +272,24 @@ describe('RecordingsPage', () => {
     ).toHaveTextContent('无');
   });
 
+  it('renders 501 recorder_unavailable as 能力不可用 with 录制未实现（P1）, not a red failure', async () => {
+    stubApi({
+      '/v1/recordings': errorResponse(
+        501,
+        'recorder_unavailable',
+        'recording is not implemented yet',
+      ),
+    });
+    renderApp('/recordings');
+
+    expect((await screen.findAllByText('能力不可用')).length).toBeGreaterThan(0);
+    expect(screen.getAllByText('录制未实现（P1）').length).toBeGreaterThan(0);
+    expect(screen.getAllByText(/recorder_unavailable: recording is not implemented yet/).length)
+      .toBeGreaterThan(0);
+    expect(screen.queryByTestId('data-table-error')).not.toBeInTheDocument();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
+
   it('keeps the last data visible through a failed poll and recovers after STALE', async () => {
     const responses = [
       jsonResponse(

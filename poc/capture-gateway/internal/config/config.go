@@ -421,11 +421,20 @@ func (c Config) Validate() error {
 		problems = append(problems, errors.New("limits filter, recording and consumer caps must be >= 1"))
 	}
 
-	if _, err := time.ParseDuration(c.Recording.DefaultTTL); err != nil {
-		problems = append(problems, fmt.Errorf("recording.default_ttl: %w", err))
+	defaultTTL, defaultTTLErr := time.ParseDuration(c.Recording.DefaultTTL)
+	if defaultTTLErr != nil {
+		problems = append(problems, fmt.Errorf("recording.default_ttl: %w", defaultTTLErr))
+	} else if defaultTTL < time.Second || defaultTTL > 604800*time.Second || defaultTTL%time.Second != 0 {
+		problems = append(problems, errors.New("recording.default_ttl must be a whole number of seconds between 1 and 604800"))
 	}
-	if _, err := time.ParseDuration(c.Recording.MaxTTL); err != nil {
-		problems = append(problems, fmt.Errorf("recording.max_ttl: %w", err))
+	maxTTL, maxTTLErr := time.ParseDuration(c.Recording.MaxTTL)
+	if maxTTLErr != nil {
+		problems = append(problems, fmt.Errorf("recording.max_ttl: %w", maxTTLErr))
+	} else if maxTTL < time.Second || maxTTL > 604800*time.Second || maxTTL%time.Second != 0 {
+		problems = append(problems, errors.New("recording.max_ttl must be a whole number of seconds between 1 and 604800"))
+	}
+	if defaultTTLErr == nil && maxTTLErr == nil && defaultTTL > maxTTL {
+		problems = append(problems, errors.New("recording.default_ttl must be less than or equal to recording.max_ttl"))
 	}
 	if c.Recording.MaxConcurrent < 1 || c.Recording.MaxConcurrent > 2 {
 		problems = append(problems, errors.New("recording.max_concurrent must be between 1 and 2"))

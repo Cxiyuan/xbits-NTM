@@ -218,6 +218,40 @@ class SuricataAdapterTests(unittest.TestCase):
             )
             self.assert_schema_valid(hit.to_fact_draft())
 
+    def test_legacy_alerts_without_payload_emit_canonical_signature_fields(self) -> None:
+        # P2 negative/regression: alerts carrying no payload slice (including
+        # the real 8.0.8 excerpt and the fixture alert that omits
+        # alert.signature) still emit canonical signature.rule_id and
+        # signature.signature; missing EVE signature is not backfilled from
+        # the rule library identity.message.
+        real_lines = REAL_EVE_ALERTS.read_text(encoding="utf-8").splitlines()
+        result = self.adapter().map_eve_text(
+            "\n".join(real_lines) + "\n",
+            source="real-suricata-8.0.8-alert-excerpt.jsonl",
+        )
+        self.assertEqual((), result.parse_failures)
+        for hit in result.signature_hits:
+            self.assertEqual(9000001, hit.fields["signature.rule_id"]["value"])
+            self.assertEqual("XBITS TEST ICMP", hit.fields["signature.signature"]["value"])
+            self.assertNotIn("payload.origin", hit.fields)
+            self.assert_schema_valid(hit.to_fact_draft())
+
+        lines = (FIXTURES / "eve.jsonl").read_text(encoding="utf-8").splitlines()
+        missing_signature = json.loads(lines[3])
+        self.assertNotIn("signature", missing_signature["alert"])
+        hit = self.adapter().map_eve_text(
+            lines[3] + "\n", source="missing-eve-signature.jsonl"
+        ).signature_hits[0]
+        self.assertEqual(2000001, hit.fields["signature.rule_id"]["value"])
+        self.assertEqual("not_observed", hit.fields["signature.signature"]["state"])
+        self.assertEqual(
+            "R_ANALYZER_RECORD_MISSING",
+            hit.fields["signature.signature"]["reason_code"],
+        )
+        self.assertIsNone(hit.fields["signature.signature"]["value"])
+        self.assertNotIn("payload.origin", hit.fields)
+        self.assert_schema_valid(hit.to_fact_draft())
+
     def test_alert_with_unknown_or_invalid_direction_is_a_mapping_failure(self) -> None:
         base = {
             "timestamp": "2026-12-14T00:00:00.000003+0000",
@@ -354,7 +388,19 @@ class SuricataAdapterTests(unittest.TestCase):
         self.assertEqual(1, len(result.observations))
         observation = result.observations[0]
         self.assertEqual(
-            {"tls.sni", "tls.version", "tls.cipher", "tls.ja3", "tls.ja3s", "tls.ja4", "tls.client_alpns", "tls.server_alpns"},
+            {
+                "tls.sni",
+                "tls.version",
+                "tls.cipher",
+                "tls.ja3",
+                "tls.ja3s",
+                "tls.ja4",
+                "tls.client_alpns",
+                "tls.server_alpns",
+                "feature.eve_event_type",
+                "feature.eve_timestamp_raw",
+                "feature.eve_timestamp_offset",
+            },
             set(observation.fields),
         )
         self.assertEqual(["h2"], observation.fields["tls.client_alpns"]["value"])
