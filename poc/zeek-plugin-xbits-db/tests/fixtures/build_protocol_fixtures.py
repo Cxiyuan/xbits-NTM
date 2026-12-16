@@ -3154,8 +3154,8 @@ def build_oracle() -> dict[str, Any]:
     # 6. Native encryption negotiation -> encrypted blind, outer fields preserved
     enc_desc = (
         "(DESCRIPTION=(ADDRESS=(PROTOCOL=TCP)(HOST=127.0.0.1)(PORT=1521))"
-        "(CONNECT_DATA=(SERVICE_NAME=ORCLPDB1)(SID=ORCL)(PROGRAM=sqlplus)"
-        "(TERMINAL=xterm)(MACHINE=clienthost)))"
+        "(CONNECT_DATA=(SERVICE_NAME=ORCLPDB1)(SID=ORCL)(USER=SCOTT)"
+        "(PROGRAM=sqlplus)(TERMINAL=xterm)(MACHINE=clienthost)))"
     )
     enc_connect = ttc_payload(0x08, [(b"ENCRYPTION", b"ACCEPTED"), (b"ALGORITHM", b"AES256")])
     cases.append(
@@ -3175,12 +3175,17 @@ def build_oracle() -> dict[str, Any]:
                     "session",
                     {
                         "oracle.command_code": missing("not_observed", "R_ENCRYPTED_CONTENT"),
-                        "oracle.service_name": missing("not_observed", "R_ENCRYPTED_CONTENT"),
+                        "oracle.service_name": present("ORCLPDB1"),
+                        "oracle.sid": present("ORCL"),
+                        "oracle.username": present("SCOTT"),
+                        "oracle.client_program": present("sqlplus"),
+                        "oracle.client_machine": present("clienthost"),
+                        "oracle.terminal": present("xterm"),
                         "oracle.native_encryption": present(True),
                         "oracle.tls_negotiated": present(False),
                         "oracle.connection_outcome": present("encrypted"),
-                        "oracle.username": missing("not_observed", "R_ENCRYPTED_CONTENT"),
                         "oracle.auth_mechanism": missing("not_observed", "R_ENCRYPTED_CONTENT"),
+                        "oracle.auth_success": missing("not_observed", "R_ENCRYPTED_CONTENT"),
                         "oracle.sql_template": missing("not_observed", "R_ENCRYPTED_CONTENT"),
                         "oracle.sql_sha256": missing("not_observed", "R_ENCRYPTED_CONTENT"),
                     },

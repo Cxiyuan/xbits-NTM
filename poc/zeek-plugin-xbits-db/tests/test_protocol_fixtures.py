@@ -12,7 +12,7 @@ if str(TESTS_DIR) not in sys.path:
 
 from lib.artifacts import (  # noqa: E402
     REPO_ROOT,
-    V0_3_3_JSON_SHA256,
+    V0_3_4_JSON_SHA256,
     field_index,
     load_overlay,
 )
@@ -461,10 +461,10 @@ class ProtocolFixtureTests(unittest.TestCase):
             self.assertEqual("fail", report["status"])
             self.assertIn("pr1_artifact_missing", {f["kind"] for f in report["findings"]})
             return None, None
-        if overlay_path.name == "db-five-protocol-fields-overlay-v0.3.3.json":
+        if overlay_path.name == "db-five-protocol-fields-overlay-v0.3.4.json":
             import hashlib
             self.assertEqual(
-                V0_3_3_JSON_SHA256,
+                V0_3_4_JSON_SHA256,
                 hashlib.sha256(overlay_path.read_bytes()).hexdigest(),
             )
         return overlay_path, overlay
@@ -501,7 +501,7 @@ class ProtocolFixtureTests(unittest.TestCase):
     def test_observations_pass_machine_catalog_validation_and_encryption_whitelist(self) -> None:
         overlay_path, overlay = load_overlay()
         if overlay is None:
-            # Without PR-1/advisory overlay, still validate the hard v0.3.3
+            # Without PR-1/advisory overlay, still validate the hard v0.3.4
             # encrypted whitelist boundary locally.
             self._assert_encrypted_whitelist_only()
             report = db_contract_check.run_check(REPO_ROOT)

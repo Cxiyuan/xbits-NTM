@@ -1693,6 +1693,7 @@
         "password": "XBITS_TEST_ONLY_SENTINEL_ORACLE_PASSWORD_5b6c",
         "raw_sql": "SELECT id FROM hr.employees WHERE name = 'XBITS_TEST_ONLY_SENTINEL_ORACLE_SQL_LITERAL_8d7e' AND id = 21",
         "wire_transport": "tns_connect_plaintext_native_encryption_accepted_ciphertext",
+        "connect_descriptor": "(DESCRIPTION=(ADDRESS=(PROTOCOL=TCP)(HOST=127.0.0.1)(PORT=1521))(CONNECT_DATA=(SERVICE_NAME=ORCLPDB1)(SID=ORCL)(USER=SCOTT)(PROGRAM=sqlplus)(TERMINAL=xterm)(MACHINE=clienthost)))",
         "ciphertext": "XBITS_TEST_ONLY_SENTINEL_ORACLE_NATIVE_CIPHERTEXT_12ab"
       },
       "forbidden_sentinel_tokens": [
@@ -1712,9 +1713,34 @@
           "reason_code": "R_ENCRYPTED_CONTENT"
         },
         "oracle.service_name": {
-          "state": "not_observed",
-          "value": null,
-          "reason_code": "R_ENCRYPTED_CONTENT"
+          "state": "present",
+          "value": "ORCLPDB1",
+          "reason_code": null
+        },
+        "oracle.sid": {
+          "state": "present",
+          "value": "ORCL",
+          "reason_code": null
+        },
+        "oracle.username": {
+          "state": "present",
+          "value": "SCOTT",
+          "reason_code": null
+        },
+        "oracle.client_program": {
+          "state": "present",
+          "value": "sqlplus",
+          "reason_code": null
+        },
+        "oracle.client_machine": {
+          "state": "present",
+          "value": "clienthost",
+          "reason_code": null
+        },
+        "oracle.terminal": {
+          "state": "present",
+          "value": "xterm",
+          "reason_code": null
         },
         "oracle.native_encryption": {
           "state": "present",
@@ -1731,12 +1757,12 @@
           "value": "encrypted",
           "reason_code": null
         },
-        "oracle.username": {
+        "oracle.auth_mechanism": {
           "state": "not_observed",
           "value": null,
           "reason_code": "R_ENCRYPTED_CONTENT"
         },
-        "oracle.auth_mechanism": {
+        "oracle.auth_success": {
           "state": "not_observed",
           "value": null,
           "reason_code": "R_ENCRYPTED_CONTENT"
@@ -1765,9 +1791,34 @@
                 "reason_code": "R_ENCRYPTED_CONTENT"
               },
               "oracle.service_name": {
-                "state": "not_observed",
-                "value": null,
-                "reason_code": "R_ENCRYPTED_CONTENT"
+                "state": "present",
+                "value": "ORCLPDB1",
+                "reason_code": null
+              },
+              "oracle.sid": {
+                "state": "present",
+                "value": "ORCL",
+                "reason_code": null
+              },
+              "oracle.username": {
+                "state": "present",
+                "value": "SCOTT",
+                "reason_code": null
+              },
+              "oracle.client_program": {
+                "state": "present",
+                "value": "sqlplus",
+                "reason_code": null
+              },
+              "oracle.client_machine": {
+                "state": "present",
+                "value": "clienthost",
+                "reason_code": null
+              },
+              "oracle.terminal": {
+                "state": "present",
+                "value": "xterm",
+                "reason_code": null
               },
               "oracle.native_encryption": {
                 "state": "present",
@@ -1784,12 +1835,12 @@
                 "value": "encrypted",
                 "reason_code": null
               },
-              "oracle.username": {
+              "oracle.auth_mechanism": {
                 "state": "not_observed",
                 "value": null,
                 "reason_code": "R_ENCRYPTED_CONTENT"
               },
-              "oracle.auth_mechanism": {
+              "oracle.auth_success": {
                 "state": "not_observed",
                 "value": null,
                 "reason_code": "R_ENCRYPTED_CONTENT"
@@ -1840,6 +1891,11 @@
           "value": "encrypted",
           "reason_code": null
         },
+        "oracle.native_encryption": {
+          "state": "not_observed",
+          "value": null,
+          "reason_code": "R_ENCRYPTED_CONTENT"
+        },
         "oracle.command_code": {
           "state": "not_observed",
           "value": null,
@@ -1850,12 +1906,37 @@
           "value": null,
           "reason_code": "R_ENCRYPTED_CONTENT"
         },
+        "oracle.sid": {
+          "state": "not_observed",
+          "value": null,
+          "reason_code": "R_ENCRYPTED_CONTENT"
+        },
         "oracle.username": {
           "state": "not_observed",
           "value": null,
           "reason_code": "R_ENCRYPTED_CONTENT"
         },
+        "oracle.client_program": {
+          "state": "not_observed",
+          "value": null,
+          "reason_code": "R_ENCRYPTED_CONTENT"
+        },
+        "oracle.client_machine": {
+          "state": "not_observed",
+          "value": null,
+          "reason_code": "R_ENCRYPTED_CONTENT"
+        },
+        "oracle.terminal": {
+          "state": "not_observed",
+          "value": null,
+          "reason_code": "R_ENCRYPTED_CONTENT"
+        },
         "oracle.sql_template": {
+          "state": "not_observed",
+          "value": null,
+          "reason_code": "R_ENCRYPTED_CONTENT"
+        },
+        "oracle.sql_sha256": {
           "state": "not_observed",
           "value": null,
           "reason_code": "R_ENCRYPTED_CONTENT"
@@ -1878,6 +1959,11 @@
                 "value": "encrypted",
                 "reason_code": null
               },
+              "oracle.native_encryption": {
+                "state": "not_observed",
+                "value": null,
+                "reason_code": "R_ENCRYPTED_CONTENT"
+              },
               "oracle.command_code": {
                 "state": "not_observed",
                 "value": null,
@@ -1888,12 +1974,37 @@
                 "value": null,
                 "reason_code": "R_ENCRYPTED_CONTENT"
               },
+              "oracle.sid": {
+                "state": "not_observed",
+                "value": null,
+                "reason_code": "R_ENCRYPTED_CONTENT"
+              },
               "oracle.username": {
                 "state": "not_observed",
                 "value": null,
                 "reason_code": "R_ENCRYPTED_CONTENT"
               },
+              "oracle.client_program": {
+                "state": "not_observed",
+                "value": null,
+                "reason_code": "R_ENCRYPTED_CONTENT"
+              },
+              "oracle.client_machine": {
+                "state": "not_observed",
+                "value": null,
+                "reason_code": "R_ENCRYPTED_CONTENT"
+              },
+              "oracle.terminal": {
+                "state": "not_observed",
+                "value": null,
+                "reason_code": "R_ENCRYPTED_CONTENT"
+              },
               "oracle.sql_template": {
+                "state": "not_observed",
+                "value": null,
+                "reason_code": "R_ENCRYPTED_CONTENT"
+              },
+              "oracle.sql_sha256": {
                 "state": "not_observed",
                 "value": null,
                 "reason_code": "R_ENCRYPTED_CONTENT"

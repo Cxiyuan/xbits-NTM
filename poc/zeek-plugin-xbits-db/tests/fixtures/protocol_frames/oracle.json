@@ -565,7 +565,7 @@
         {
           "direction": "c2s",
           "capture_ts_ns": 1770000000000000000,
-          "bytes_hex": "00f0000001000000013901390000200020000000000000a6004a000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000284445534352495054494f4e3d28414444524553533d2850524f544f434f4c3d5443502928484f53543d3132372e302e302e312928504f52543d31353231292928434f4e4e4543545f444154413d28534552564943455f4e414d453d4f52434c5044423129285349443d4f52434c292850524f4752414d3d73716c706c757329285445524d494e414c3d787465726d29284d414348494e453d636c69656e74686f7374292929"
+          "bytes_hex": "00fc000001000000013901390000200020000000000000b2004a000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000284445534352495054494f4e3d28414444524553533d2850524f544f434f4c3d5443502928484f53543d3132372e302e302e312928504f52543d31353231292928434f4e4e4543545f444154413d28534552564943455f4e414d453d4f52434c5044423129285349443d4f52434c2928555345523d53434f5454292850524f4752414d3d73716c706c757329285445524d494e414c3d787465726d29284d414348494e453d636c69656e74686f7374292929"
         },
         {
           "direction": "s2c",
@@ -598,9 +598,34 @@
               "reason_code": "R_ENCRYPTED_CONTENT"
             },
             "oracle.service_name": {
-              "state": "not_observed",
-              "value": null,
-              "reason_code": "R_ENCRYPTED_CONTENT"
+              "state": "present",
+              "value": "ORCLPDB1",
+              "reason_code": null
+            },
+            "oracle.sid": {
+              "state": "present",
+              "value": "ORCL",
+              "reason_code": null
+            },
+            "oracle.username": {
+              "state": "present",
+              "value": "SCOTT",
+              "reason_code": null
+            },
+            "oracle.client_program": {
+              "state": "present",
+              "value": "sqlplus",
+              "reason_code": null
+            },
+            "oracle.client_machine": {
+              "state": "present",
+              "value": "clienthost",
+              "reason_code": null
+            },
+            "oracle.terminal": {
+              "state": "present",
+              "value": "xterm",
+              "reason_code": null
             },
             "oracle.native_encryption": {
               "state": "present",
@@ -617,12 +642,12 @@
               "value": "encrypted",
               "reason_code": null
             },
-            "oracle.username": {
+            "oracle.auth_mechanism": {
               "state": "not_observed",
               "value": null,
               "reason_code": "R_ENCRYPTED_CONTENT"
             },
-            "oracle.auth_mechanism": {
+            "oracle.auth_success": {
               "state": "not_observed",
               "value": null,
               "reason_code": "R_ENCRYPTED_CONTENT"

@@ -558,17 +558,27 @@ def main() -> int:
                 "password": or_pw,
                 "raw_sql": or_sql,
                 "wire_transport": "tns_connect_plaintext_native_encryption_accepted_ciphertext",
+                "connect_descriptor": (
+                    "(DESCRIPTION=(ADDRESS=(PROTOCOL=TCP)(HOST=127.0.0.1)(PORT=1521))"
+                    "(CONNECT_DATA=(SERVICE_NAME=ORCLPDB1)(SID=ORCL)(USER=SCOTT)"
+                    "(PROGRAM=sqlplus)(TERMINAL=xterm)(MACHINE=clienthost)))"
+                ),
                 "ciphertext": PREFIX + "ORACLE_NATIVE_CIPHERTEXT_12ab",
             },
             [or_pw, or_sql_lit, or_sql, PREFIX + "ORACLE_NATIVE_CIPHERTEXT_12ab"],
             {
                 "oracle.command_code": missing("not_observed", "R_ENCRYPTED_CONTENT"),
-                "oracle.service_name": missing("not_observed", "R_ENCRYPTED_CONTENT"),
+                "oracle.service_name": present("ORCLPDB1"),
+                "oracle.sid": present("ORCL"),
+                "oracle.username": present("SCOTT"),
+                "oracle.client_program": present("sqlplus"),
+                "oracle.client_machine": present("clienthost"),
+                "oracle.terminal": present("xterm"),
                 "oracle.native_encryption": present(True),
                 "oracle.tls_negotiated": present(False),
                 "oracle.connection_outcome": present("encrypted"),
-                "oracle.username": missing("not_observed", "R_ENCRYPTED_CONTENT"),
                 "oracle.auth_mechanism": missing("not_observed", "R_ENCRYPTED_CONTENT"),
+                "oracle.auth_success": missing("not_observed", "R_ENCRYPTED_CONTENT"),
                 "oracle.sql_template": missing("not_observed", "R_ENCRYPTED_CONTENT"),
                 "oracle.sql_sha256": missing("not_observed", "R_ENCRYPTED_CONTENT"),
             },
@@ -589,10 +599,16 @@ def main() -> int:
             {
                 "oracle.tls_negotiated": present(True),
                 "oracle.connection_outcome": present("encrypted"),
+                "oracle.native_encryption": missing("not_observed", "R_ENCRYPTED_CONTENT"),
                 "oracle.command_code": missing("not_observed", "R_ENCRYPTED_CONTENT"),
                 "oracle.service_name": missing("not_observed", "R_ENCRYPTED_CONTENT"),
+                "oracle.sid": missing("not_observed", "R_ENCRYPTED_CONTENT"),
                 "oracle.username": missing("not_observed", "R_ENCRYPTED_CONTENT"),
+                "oracle.client_program": missing("not_observed", "R_ENCRYPTED_CONTENT"),
+                "oracle.client_machine": missing("not_observed", "R_ENCRYPTED_CONTENT"),
+                "oracle.terminal": missing("not_observed", "R_ENCRYPTED_CONTENT"),
                 "oracle.sql_template": missing("not_observed", "R_ENCRYPTED_CONTENT"),
+                "oracle.sql_sha256": missing("not_observed", "R_ENCRYPTED_CONTENT"),
             },
             witness=["tls_server_hello_tcps"],
         )

@@ -94,7 +94,18 @@ REQUIRED_PRE_ENCRYPTION_FIELDS = {
     "mssql": frozenset(
         {"tds_version", "prelogin_encryption", "tls_negotiated", "session_encryption"}
     ),
-    "oracle": frozenset({"native_encryption", "tls_negotiated"}),
+    "oracle": frozenset(
+        {
+            "native_encryption",
+            "tls_negotiated",
+            "service_name",
+            "sid",
+            "username",
+            "client_program",
+            "client_machine",
+            "terminal",
+        }
+    ),
 }
 GATE0_BINDINGS_SHA256 = {
     "approval_record": "5a7588dfdc54d5c857d36936150a4165ff8f6254813172c92a701962da72fb95",
@@ -124,6 +135,110 @@ ALGORITHM_NAMES = (
     "redis-script-v1",
     "error-message-v1",
     "session-key",
+)
+APPROVED_TARGET_TOTALS = {
+    "P0": 90,
+    "P1": 36,
+    "P2": 4,
+    "fields": 130,
+    "must_fields": 90,
+    "should_fields": 40,
+}
+APPROVED_TARGET_PROTOCOL_COUNTS = {
+    "postgresql": {"fields": 27, "must": 17, "should": 10},
+    "mysql": {"fields": 26, "must": 20, "should": 6},
+    "redis": {"fields": 21, "must": 16, "should": 5},
+    "mssql": {"fields": 30, "must": 20, "should": 10},
+    "oracle": {"fields": 26, "must": 17, "should": 9},
+}
+# Frozen v0.3.1 section 6.2 / section 5.2 golden constants bound by the strict
+# checker (independent of vectors supplied inside an algorithms artifact).
+FROZEN_SQL_SUCCESS = (
+    (
+        "SELECT * FROM users WHERE id = 42 AND name = 'alice' AND flag = x'deadbeef'",
+        "SELECT * FROM users WHERE id = ? AND name = ? AND flag = ?",
+        "4441a08254cfa81cb8c9cd38aac02ca3e7d33f2b8348b04c41b832ae861c9895",
+    ),
+    (
+        "select  N'Bob' , 3.14e-2 , 0x1F from t /* c */ where a=1 -- tail\n;",
+        "select ? , ? , ? from t where a=?",
+        "ec2a434e41291736b4479119bf90aa3d7d29c723244c45483888d3553930264c",
+    ),
+    (
+        "SELECT $$hello 'x'$$, $tag$body$tag$, \"col\" FROM t;",
+        "SELECT ?, ?, ? FROM t",
+        "b1f1385630b68233093109961abeb18ed981e50cce5fcb93982d5fac641009b9",
+    ),
+    (
+        "SELECT E'it\\'s', b'101', X'0A', .5, 1e+3 FROM t;",
+        "SELECT ?, ?, ?, ?, ? FROM t",
+        "33282032a428991af940574f39c3b160000408634a5ef289e04a8f78f16647c5",
+    ),
+    (
+        "SELECT * FROM t WHERE name = '张三' AND n = 100;",
+        "SELECT * FROM t WHERE name = ? AND n = ?",
+        "daa8b81803f9083d01e8fd69358e73ffda6eaff8d9c69ba64bd5b39e62aabdef",
+    ),
+)
+FROZEN_SQL_FAIL = (
+    ("SELECT 'unterminated", "R_MALFORMED_RECORD"),
+    ("SELECT 1 /* nested /* x */ */", "R_MALFORMED_RECORD"),
+    ("SELECT 1 # comment", "R_MALFORMED_RECORD"),
+    ("   ;  ", "R_MALFORMED_RECORD"),
+)
+FROZEN_PROC = (
+    ("dbo.sp_GetUser", "dbo.sp_GetUser", "28e46086592d18bcbfe96d3ee5dd9d10ef8a86376244877c748ff47ec8628df9"),
+    ("sp_ü", "sp_ü", "5f1e6d70e1ada6fbc1163373d5eebbbdf767ea50c1d508997045b6f4fa929fc0"),
+    ("a" * 257, "a" * 256, "02d7160d77e18c6447be80c2e355c7ed4388545271702c50253b0914c65ce5fe"),
+)
+FROZEN_REDIS_KEY = (
+    ("616263", 3, "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"),
+    ("00ff", 2, "06eb7d6a69ee19e5fbdf749018d3d2abfa04bcbd1365db312eb86dc7169389b8"),
+    ("e4b8ade69687", 6, "72726d8818f693066ceb69afa364218b692e62ea92b385782363780f47529c21"),
+)
+FROZEN_REDIS_SCRIPT = (
+    ("72657475726e2031", "486d9affb60dbb0063b03d8e23a6ccf6364ce203dc3a9f56f20e750eb41ecade"),
+    (
+        "72656469732e63616c6c2822474554222c204b4559535b315d290a00ff",
+        "e0506a33b2b9310d4014364db90f0606926502f4a524ed0524379a14e2c1ec7b",
+    ),
+)
+FROZEN_ERROR_MESSAGE = (
+    ("", "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"),
+    (
+        "70617373776f72642061757468656e7469636174696f6e206661696c656420666f7220757365722022616c69636522",
+        "620bac3660f38a98e1f82fd8c142a0281d206fff5a15c4dc7b4ed59e086d3226",
+    ),
+    (
+        "e99499e8afaf3a20e8afade6b395e99499e8afaf",
+        "0e8c1ad643d42c02c829b2adbcea0b0c8881f3349687acac6fa03d35bb133130",
+    ),
+    (
+        "4c006f00670069006e0020006600610069006c0065006400200066006f00720020007500730065007200200061006c006900630065002e00",
+        "47a41c70bfc704f60675fcf3598ed546817a144077a520c9b9de61a09e513bdf",
+    ),
+)
+FROZEN_SESSION_KEY = (
+    (
+        ["dbk-v1", "uid", "zeek-probe01", "xbits/db/postgresql", "cap-20261217-a", "C1234567890abcdef"],
+        "dbk1:ffa2d3dd8a047caf9c64abe4d3dcbad81ecebd1ef58f91b4f46d6351736891d0",
+    ),
+    (
+        [
+            "dbk-v1",
+            "tuple",
+            "zeek-probe01",
+            "xbits/db/postgresql",
+            "cap-20261217-a",
+            "tcp",
+            "10.0.0.1",
+            54321,
+            "10.0.0.2",
+            5432,
+            1765950000000000000,
+        ],
+        "dbk1:c0c74e014c0b04335adf70027b9ec7c128773eb4696ebb9f9771d607b2820b49",
+    ),
 )
 PREDICATE_SCHEMA = "xbits.db-predicate/v1"
 PREDICATE_OPS = frozenset({"always", "present", "eq", "in", "and", "or", "not"})
@@ -662,93 +777,122 @@ def _verify_session_key_vector(vector: Mapping[str, Any]) -> list[str]:
     return []
 
 
+def _schema_walk(obj: Any, key: str | None = None):
+    if isinstance(obj, Mapping):
+        for k, v in obj.items():
+            yield k, v
+            yield from _schema_walk(v, str(k))
+    elif isinstance(obj, list):
+        for item in obj:
+            yield key or "", item
+            yield from _schema_walk(item, key)
+
+
+def _schema_collect_enum_sets(payload: Any) -> list[set[str]]:
+    sets: list[set[str]] = []
+    for k, v in _schema_walk(payload):
+        if k == "enum" and isinstance(v, list):
+            values = {str(x) for x in v if isinstance(x, str)}
+            if values:
+                sets.append(values)
+        if k == "const" and isinstance(v, str):
+            sets.append({v})
+    return sets
+
+
+def _schema_collect_strings(payload: Any) -> set[str]:
+    return {v for _, v in _schema_walk(payload) if isinstance(v, str)}
+
+
+def _schema_properties(payload: Any) -> dict[str, Any]:
+    props: dict[str, Any] = {}
+    for k, v in _schema_walk(payload):
+        if k == "properties" and isinstance(v, Mapping):
+            for name, value in v.items():
+                props.setdefault(str(name), value)
+    return props
+
+
+def _schema_find_mapping(payload: Any, target_key: str) -> Mapping[str, Any] | None:
+    for k, v in _schema_walk(payload):
+        if k == target_key and isinstance(v, Mapping):
+            return v
+    return None
+
+
 def validate_schema_payload(payload: Any) -> list[Finding]:
     findings: list[Finding] = []
     if not isinstance(payload, Mapping) or not payload:
         return [Finding("schema_invalid_structure", "observation schema must be a non-empty JSON object")]
 
-    schema_keywords = {"$schema", "$id", "id", "properties", "required", "definitions", "$defs", "type", "oneOf", "anyOf", "allOf"}
-    present_keywords = schema_keywords.intersection(payload.keys())
-    if len(present_keywords) < 2:
+    if not isinstance(payload.get("$schema"), str) or not payload.get("$schema", "").startswith("http"):
         findings.append(
-            Finding(
-                "schema_invalid_structure",
-                f"schema lacks JSON-Schema structural keywords (found {sorted(present_keywords)})",
-            )
+            Finding("schema_invalid_structure", "schema must declare a JSON Schema $schema URI")
         )
-    properties = payload.get("properties")
-    defs = payload.get("$defs") or payload.get("definitions")
-    if not isinstance(properties, Mapping) and not isinstance(defs, Mapping):
-        findings.append(Finding("schema_invalid_structure", "schema must declare properties or $defs/definitions object"))
-
-    exact_values: set[str] = set()
-    enum_or_const_values: set[str] = set()
-    property_names: set[str] = set()
-
-    def walk(obj: Any, parent_key: str | None = None) -> None:
-        if isinstance(obj, Mapping):
-            for key, value in obj.items():
-                if isinstance(key, str):
-                    property_names.add(key)
-                if key in {"enum", "const"}:
-                    if isinstance(value, list):
-                        for item in value:
-                            if isinstance(item, str):
-                                exact_values.add(item)
-                                enum_or_const_values.add(item)
-                    elif isinstance(value, str):
-                        exact_values.add(value)
-                        enum_or_const_values.add(value)
-                walk(value, key)
-        elif isinstance(obj, list):
-            for item in obj:
-                walk(item, parent_key)
-        elif isinstance(obj, str):
-            exact_values.add(obj)
-
-    walk(payload)
-    required_exact_strings = (
-        "xbits.db-observation/v1",
-        "xbits.db-session/v1",
-    )
-    for token in required_exact_strings:
-        if token not in exact_values:
-            findings.append(
-                Finding("schema_contract_token_missing", f"observation schema lacks exact contract token {token!r}")
-            )
-    if "session_key" not in exact_values and "session_key" not in property_names:
-        findings.append(
-            Finding("schema_contract_token_missing", "observation schema lacks exact contract token 'session_key'")
-        )
-    required_enum_values = (
-        "R_ENCRYPTED_CONTENT",
-        "R_FIELD_ENUM_UNKNOWN",
-        "R_FIELD_DECODE_UNSUPPORTED",
-    )
-    for token in required_enum_values:
-        if token not in enum_or_const_values:
+    root_props = payload.get("properties")
+    if not isinstance(root_props, Mapping) or not root_props:
+        findings.append(Finding("schema_invalid_structure", "schema root must declare a properties object"))
+        root_props = {}
+    if payload.get("type") not in (None, "object"):
+        findings.append(Finding("schema_invalid_structure", "schema root type must be object"))
+    required_root_props = ("schema", "protocol", "record_kind", "fields", "db_session")
+    for prop in required_root_props:
+        if prop not in root_props:
             findings.append(
                 Finding(
-                    "schema_reason_codes_missing",
-                    f"observation schema lacks reason code {token!r} in an enum/const value",
+                    "schema_required_property_missing",
+                    f"schema root properties lacks required property {prop!r}",
                 )
             )
-    if "db_session" not in property_names and "db_session" not in exact_values:
-        findings.append(Finding("schema_session_key_missing", "observation schema lacks db_session property"))
 
-    # SQL/rpc/resultset/session_key invariants expected in the schema artifact.
-    def contains_key_recursive(obj: Any, target: str) -> bool:
-        if isinstance(obj, Mapping):
-            for key, value in obj.items():
-                if isinstance(key, str) and (key == target or key.endswith("." + target)):
-                    return True
-                if contains_key_recursive(value, target):
-                    return True
-            return False
-        if isinstance(obj, list):
-            return any(contains_key_recursive(v, target) for v in obj)
-        return False
+    enum_sets = _schema_collect_enum_sets(payload)
+    strings = _schema_collect_strings(payload)
+    props = _schema_properties(payload)
 
+    # Root schema identifier must be structurally constrained to observation v1.
+    schema_prop = root_props.get("schema")
+    schema_prop_ok = False
+    if schema_prop is not None:
+        for enum_set in _schema_collect_enum_sets(schema_prop):
+            if "xbits.db-observation/v1" in enum_set:
+                schema_prop_ok = True
+    if not schema_prop_ok:
+        findings.append(
+            Finding(
+                "schema_contract_token_missing",
+                "schema.properties.schema must const/enum constrain xbits.db-observation/v1",
+            )
+        )
+
+    def enum_contains(prop_name: str, required_values: set[str], kind: str) -> None:
+        prop = root_props.get(prop_name)
+        found = any(required_values.issubset(enum_set) for enum_set in _schema_collect_enum_sets(prop))
+        if not found:
+            findings.append(
+                Finding(kind, f"schema.properties.{prop_name} enum must contain {sorted(required_values)}")
+            )
+
+    enum_contains("protocol", set(PROTOCOLS), "schema_protocol_enum_missing")
+    enum_contains("record_kind", {"session", "statement", "result_set"}, "schema_record_kind_enum_missing")
+    enum_contains("fields", set(STATES), "schema_field_state_enum_missing")
+    # reason code enum must carry all 12 registered DB reason codes.
+    if not any(REGISTERED_REASON_CODES.issubset(enum_set) for enum_set in enum_sets):
+        findings.append(
+            Finding(
+                "schema_reason_codes_missing",
+                "schema must define an enum/const set containing all 12 registered DB reason codes",
+            )
+        )
+
+    # Field cell structure must define state/value/reason_code and field names.
+    for required_prop in ("state", "value", "reason_code"):
+        if required_prop not in props:
+            findings.append(
+                Finding(
+                    "schema_field_cell_missing",
+                    f"schema lacks field cell property {required_prop!r}",
+                )
+            )
     for required_field in (
         "sql_template",
         "sql_sha256",
@@ -756,17 +900,471 @@ def validate_schema_payload(payload: Any) -> list[Finding]:
         "rpc_proc_name_sha256",
         "resultset_index",
     ):
-        if required_field not in property_names and not contains_key_recursive(payload, required_field):
+        if not any(
+            key == required_field or key.endswith("." + required_field)
+            for key in props
+        ):
             findings.append(
                 Finding(
                     "schema_required_field_missing",
                     f"observation schema lacks field/property for {required_field!r}",
                 )
             )
+
+    # db_session block structure and session_key formula constraints.
+    db_session = root_props.get("db_session")
+    if not isinstance(db_session, Mapping):
+        db_session = _schema_find_mapping(payload, "db_session")
+    if not isinstance(db_session, Mapping):
+        findings.append(Finding("schema_session_key_missing", "schema lacks db_session object definition"))
+    else:
+        ds_props = db_session.get("properties")
+        if not isinstance(ds_props, Mapping):
+            ds_props = {}
+        required_ds = (
+            "schema",
+            "engine_id",
+            "capture_scope_id",
+            "analyzer_component",
+            "analyzer_version",
+            "session_start_ts_ns",
+            "method",
+            "zeek_uid",
+            "fallback",
+            "session_key",
+        )
+        for key in required_ds:
+            if key not in ds_props:
+                findings.append(
+                    Finding(
+                        "schema_session_key_missing",
+                        f"db_session.properties lacks required key {key!r}",
+                    )
+                )
+        required_list = db_session.get("required")
+        if not isinstance(required_list, list):
+            findings.append(
+                Finding(
+                    "schema_session_required_missing",
+                    "db_session must declare required fields list",
+                )
+            )
+        else:
+            mandatory = {
+                "schema",
+                "engine_id",
+                "capture_scope_id",
+                "analyzer_component",
+                "analyzer_version",
+                "session_start_ts_ns",
+                "method",
+                "session_key",
+            }
+            missing_required = mandatory - set(map(str, required_list))
+            if missing_required:
+                findings.append(
+                    Finding(
+                        "schema_session_required_missing",
+                        f"db_session.required lacks {sorted(missing_required)}",
+                    )
+                )
+        db_session_strings = _schema_collect_strings(db_session)
+        db_session_enums = _schema_collect_enum_sets(db_session)
+        if "xbits.db-session/v1" not in db_session_strings:
+            findings.append(
+                Finding(
+                    "schema_contract_token_missing",
+                    "db_session schema must constrain xbits.db-session/v1",
+                )
+            )
+        if not any({"uid", "tuple"}.issubset(enum_set) for enum_set in db_session_enums):
+            findings.append(
+                Finding(
+                    "schema_session_key_missing",
+                    "db_session.method must enum constrain uid|tuple",
+                )
+            )
+        session_key_schema = ds_props.get("session_key")
+        if not isinstance(session_key_schema, Mapping):
+            findings.append(Finding("schema_session_key_missing", "db_session.session_key definition missing"))
+        else:
+            sk_text = json.dumps(session_key_schema, ensure_ascii=False)
+            if "dbk1:" not in sk_text and "^dbk1" not in sk_text:
+                findings.append(
+                    Finding(
+                        "schema_session_key_missing",
+                        "db_session.session_key must constrain dbk1: formula format",
+                    )
+                )
+        fallback_schema = ds_props.get("fallback")
+        if isinstance(fallback_schema, Mapping):
+            fb_props = fallback_schema.get("properties")
+            if not isinstance(fb_props, Mapping):
+                fb_props = _schema_properties(fallback_schema)
+            for key in ("transport", "orig_h", "orig_p", "resp_h", "resp_p", "first_packet_ts_ns"):
+                if key not in fb_props:
+                    findings.append(
+                        Finding(
+                            "schema_session_key_missing",
+                            f"db_session.fallback.properties lacks {key!r}",
+                        )
+                    )
+        else:
+            findings.append(
+                Finding("schema_session_key_missing", "db_session.fallback object definition missing")
+            )
+    return findings
+
+def _sql_text_of(vector: Mapping[str, Any]) -> str | None:
+    _, value = _get_first(
+        vector,
+        ("input", "input_sql", "sql", "sql_text", "raw_sql", "input_unicode", "sql_unicode"),
+    )
+    if isinstance(value, str):
+        return value
+    _, hex_value = _get_first(vector, ("input_hex", "sql_hex", "input_utf8_hex"))
+    if isinstance(hex_value, str):
+        try:
+            return bytes.fromhex(hex_value).decode("utf-8")
+        except (ValueError, UnicodeDecodeError):
+            return None
+    return None
+
+
+def _proc_text_of(vector: Mapping[str, Any]) -> str | None:
+    _, text = _get_first(
+        vector, ("input", "proc_name_input", "input_text", "name", "text", "unicode")
+    )
+    if isinstance(text, str):
+        return text
+    _, hex_value = _get_first(
+        vector, ("input_utf16le_hex", "utf16le_hex", "proc_name_utf16le_hex", "input_hex")
+    )
+    if isinstance(hex_value, str):
+        try:
+            return bytes.fromhex(hex_value).decode("utf-16-le")
+        except (ValueError, UnicodeDecodeError):
+            return None
+    return None
+
+
+def _frozen_self_check() -> list[Finding]:
+    findings: list[Finding] = []
+    for sql, template, sha in FROZEN_SQL_SUCCESS:
+        try:
+            fields = norm.sql_template_fields(sql)
+            if fields["sql_template"].value != template or fields["sql_sha256"].value != sha:
+                findings.append(
+                    Finding(
+                        "frozen_golden_impl_mismatch",
+                        f"independent sql-template-v1 diverges from frozen vector {sql[:32]!r}",
+                        field="sql-template-v1",
+                    )
+                )
+        except Exception as exc:  # noqa: BLE001
+            findings.append(
+                Finding(
+                    "frozen_golden_impl_mismatch",
+                    f"independent sql-template-v1 raised on frozen vector: {exc}",
+                    field="sql-template-v1",
+                )
+            )
+    for sql, reason in FROZEN_SQL_FAIL:
+        fields = norm.sql_template_fields(sql)
+        if fields["sql_template"].state != "not_observed" or fields["sql_template"].reason_code != reason:
+            findings.append(
+                Finding(
+                    "frozen_golden_impl_mismatch",
+                    f"independent sql-template-v1 fail vector mismatch {sql!r}",
+                    field="sql-template-v1",
+                )
+            )
+    for text, emitted, sha in FROZEN_PROC:
+        result = norm.proc_name_v1(text)
+        if result.value != emitted or norm.sha256_text(str(result.value)) != sha:
+            findings.append(
+                Finding(
+                    "frozen_golden_impl_mismatch",
+                    f"independent proc-name-v1 diverges from frozen vector {text[:24]!r}",
+                    field="proc-name-v1",
+                )
+            )
+    for hex_raw, length, sha in FROZEN_REDIS_KEY:
+        result = norm.redis_key_v1(bytes.fromhex(hex_raw))
+        if result["key_bytes"].value != length or result["key_sha256"].value != sha:
+            findings.append(
+                Finding(
+                    "frozen_golden_impl_mismatch",
+                    f"independent redis-key-v1 diverges on {hex_raw}",
+                    field="redis-key-v1",
+                )
+            )
+    for hex_raw, sha in FROZEN_REDIS_SCRIPT:
+        if norm.sha256_bytes(bytes.fromhex(hex_raw)) != sha:
+            findings.append(
+                Finding(
+                    "frozen_golden_impl_mismatch",
+                    f"independent redis-script-v1 diverges on {hex_raw}",
+                    field="redis-script-v1",
+                )
+            )
+    for hex_raw, sha in FROZEN_ERROR_MESSAGE:
+        if norm.error_message_v1(bytes.fromhex(hex_raw)).value != sha:
+            findings.append(
+                Finding(
+                    "frozen_golden_impl_mismatch",
+                    "independent error-message-v1 diverges from frozen vector",
+                    field="error-message-v1",
+                )
+            )
+    for args, key in FROZEN_SESSION_KEY:
+        if norm.session_key_from_args(args) != key:
+            findings.append(
+                Finding(
+                    "frozen_golden_impl_mismatch",
+                    "independent session-key diverges from frozen vector",
+                    field="session-key",
+                )
+            )
     return findings
 
 
-def verify_algorithms_vectors(payload: Any) -> list[Finding]:
+def _verify_frozen_coverage(vectors_by_algo: Mapping[str, list[Mapping[str, Any]]]) -> list[Finding]:
+    findings: list[Finding] = []
+    findings.extend(_frozen_self_check())
+
+    def missing(algo: str, ident: str) -> None:
+        findings.append(
+            Finding(
+                "frozen_golden_missing",
+                f"algorithms artifact is missing frozen v0.3.1 golden vector {ident}",
+                field=algo,
+            )
+        )
+
+    # sql-template-v1: 5 success + 4 failure frozen vectors.
+    sql_vectors = vectors_by_algo.get("sql-template-v1", [])
+    sql_by_input: dict[str, list[Mapping[str, Any]]] = {}
+    for vec in sql_vectors:
+        text = _sql_text_of(vec)
+        if text is not None:
+            sql_by_input.setdefault(text, []).append(vec)
+    for sql, template, sha in FROZEN_SQL_SUCCESS:
+        candidates = sql_by_input.get(sql, [])
+        if not candidates:
+            missing("sql-template-v1", sql[:40])
+            continue
+        ok = False
+        for vec in candidates:
+            _, exp_template = _get_first(
+                vec, ("template", "sql_template", "expected_template", "output", "expected_output")
+            )
+            _, exp_sha = _get_first(
+                vec, ("sha256", "sql_sha256", "expected_sha256", "output_sha256")
+            )
+            if exp_template == template and isinstance(exp_sha, str) and exp_sha.lower() == sha:
+                ok = True
+        if not ok:
+            findings.append(
+                Finding(
+                    "frozen_golden_mismatch",
+                    f"sql-template-v1 frozen vector {sql[:40]!r} does not carry expected template+sha {sha}",
+                    field="sql-template-v1",
+                )
+            )
+    for sql, reason in FROZEN_SQL_FAIL:
+        candidates = sql_by_input.get(sql, [])
+        if not candidates:
+            missing("sql-template-v1", sql)
+            continue
+        ok = False
+        for vec in candidates:
+            fail_flag = bool(
+                vec.get("expected_fail") is True
+                or vec.get("should_fail") is True
+                or vec.get("fail") is True
+            )
+            _, exp_reason = _get_first(
+                vec, ("reason_code", "expected_reason_code", "error")
+            )
+            if (fail_flag or (isinstance(exp_reason, str) and exp_reason.startswith("R_"))) and (
+                exp_reason in (None, reason)
+            ):
+                ok = True
+        if not ok:
+            findings.append(
+                Finding(
+                    "frozen_golden_mismatch",
+                    f"sql-template-v1 frozen failure vector {sql!r} does not carry expected failure expectation",
+                    field="sql-template-v1",
+                )
+            )
+
+    proc_by_input: dict[str, list[Mapping[str, Any]]] = {}
+    for vec in vectors_by_algo.get("proc-name-v1", []):
+        text = _proc_text_of(vec)
+        if text is not None:
+            proc_by_input.setdefault(text, []).append(vec)
+    for text, emitted, sha in FROZEN_PROC:
+        candidates = proc_by_input.get(text, [])
+        if not candidates:
+            missing("proc-name-v1", text[:40])
+            continue
+        ok = False
+        for vec in candidates:
+            _, exp_sha = _get_first(
+                vec, ("sha256", "proc_name_sha256", "expected_sha256", "output_sha256")
+            )
+            _, exp_name = _get_first(
+                vec, ("proc_name", "emitted", "expected_name", "output", "expected_output")
+            )
+            if (
+                isinstance(exp_sha, str)
+                and exp_sha.lower() == sha
+                and exp_name in (None, emitted)
+            ):
+                ok = True
+        if not ok:
+            findings.append(
+                Finding(
+                    "frozen_golden_mismatch",
+                    f"proc-name-v1 frozen vector {text[:40]!r} does not carry expected sha {sha}",
+                    field="proc-name-v1",
+                )
+            )
+
+    def raw_bytes_set(
+        vectors: list[Mapping[str, Any]],
+        hex_keys: tuple[str, ...],
+        text_keys: tuple[str, ...],
+    ) -> dict[bytes, list[Mapping[str, Any]]]:
+        result: dict[bytes, list[Mapping[str, Any]]] = {}
+        for vec in vectors:
+            raw, _ = _extract_bytes(vec, hex_keys, text_keys)
+            if raw is not None:
+                result.setdefault(raw, []).append(vec)
+        return result
+
+    key_map = raw_bytes_set(
+        vectors_by_algo.get("redis-key-v1", []),
+        ("key_bytes_hex", "input_hex", "raw_hex", "bytes_hex", "input_bytes_hex"),
+        ("input_utf8", "key", "input"),
+    )
+    for hex_raw, length, sha in FROZEN_REDIS_KEY:
+        raw = bytes.fromhex(hex_raw)
+        candidates = key_map.get(raw, [])
+        if not candidates:
+            missing("redis-key-v1", hex_raw)
+            continue
+        ok = False
+        for vec in candidates:
+            _, exp_sha = _get_first(
+                vec, ("sha256", "key_sha256", "expected_sha256", "output_sha256")
+            )
+            _, exp_len = _get_first(vec, ("key_bytes", "bytes", "length", "len"))
+            if (
+                isinstance(exp_sha, str)
+                and exp_sha.lower() == sha
+                and exp_len in (None, length)
+            ):
+                ok = True
+        if not ok:
+            findings.append(
+                Finding(
+                    "frozen_golden_mismatch",
+                    f"redis-key-v1 frozen vector {hex_raw} does not carry expected sha {sha}",
+                    field="redis-key-v1",
+                )
+            )
+
+    script_map = raw_bytes_set(
+        vectors_by_algo.get("redis-script-v1", []),
+        ("script_bytes_hex", "input_hex", "raw_hex", "bytes_hex", "script_hex"),
+        ("script_utf8", "script", "input_utf8", "input"),
+    )
+    for hex_raw, sha in FROZEN_REDIS_SCRIPT:
+        raw = bytes.fromhex(hex_raw)
+        candidates = script_map.get(raw, [])
+        if not candidates:
+            missing("redis-script-v1", hex_raw)
+            continue
+        if not any(
+            isinstance(
+                _get_first(
+                    vec, ("sha256", "script_sha256", "eval_script_sha256", "expected_sha256", "output_sha256")
+                )[1],
+                str,
+            )
+            and str(
+                _get_first(
+                    vec, ("sha256", "script_sha256", "eval_script_sha256", "expected_sha256", "output_sha256")
+                )[1]
+            ).lower()
+            == sha
+            for vec in candidates
+        ):
+            findings.append(
+                Finding(
+                    "frozen_golden_mismatch",
+                    f"redis-script-v1 frozen vector {hex_raw} does not carry expected sha {sha}",
+                    field="redis-script-v1",
+                )
+            )
+
+    err_map = raw_bytes_set(
+        vectors_by_algo.get("error-message-v1", []),
+        ("raw_bytes_hex", "input_hex", "bytes_hex", "message_bytes_hex", "input_bytes_hex"),
+        ("input_utf8", "input", "message", "text"),
+    )
+    # Also accept utf16le text vectors by explicit key.
+    for vec in vectors_by_algo.get("error-message-v1", []):
+        _, text = _get_first(vec, ("input_utf16le", "utf16le_text"))
+        if isinstance(text, str):
+            err_map.setdefault(text.encode("utf-16-le"), []).append(vec)
+    for hex_raw, sha in FROZEN_ERROR_MESSAGE:
+        raw = bytes.fromhex(hex_raw)
+        candidates = err_map.get(raw, [])
+        if not candidates:
+            missing("error-message-v1", hex_raw or "empty")
+            continue
+        if not any(
+            isinstance(
+                _get_first(
+                    vec, ("sha256", "error_message_sha256", "expected_sha256", "output_sha256")
+                )[1],
+                str,
+            )
+            and str(
+                _get_first(
+                    vec, ("sha256", "error_message_sha256", "expected_sha256", "output_sha256")
+                )[1]
+            ).lower()
+            == sha
+            for vec in candidates
+        ):
+            findings.append(
+                Finding(
+                    "frozen_golden_mismatch",
+                    f"error-message-v1 frozen vector {hex_raw[:16]} does not carry expected sha {sha}",
+                    field="error-message-v1",
+                )
+            )
+
+    session_expected: set[str] = set()
+    for vec in vectors_by_algo.get("session-key", []):
+        _, expected = _get_first(
+            vec, ("session_key", "expected_session_key", "expected", "sha256", "expected_sha256")
+        )
+        if isinstance(expected, str):
+            normalized = expected if expected.startswith("dbk1:") else "dbk1:" + expected.lower()
+            session_expected.add(normalized)
+    for _args, key in FROZEN_SESSION_KEY:
+        if key not in session_expected:
+            missing("session-key", key)
+    return findings
+
+
+def verify_algorithms_vectors(payload: Any, *, require_frozen: bool = True) -> list[Finding]:
     findings: list[Finding] = []
     vectors_by_algo = _collect_algorithm_vectors(payload)
     verifiers = {
@@ -801,6 +1399,8 @@ def verify_algorithms_vectors(payload: Any) -> list[Finding]:
                         field=algo,
                     )
                 )
+    if require_frozen:
+        findings.extend(_verify_frozen_coverage(vectors_by_algo))
     return findings
 
 
@@ -1035,6 +1635,42 @@ def validate_field_entry(
                     findings.append(Finding("reason_not_applicable_invalid", "not_applicable only allows R_FIELD_NOT_APPLICABLE", path=path, field=name))
                 if state == "not_observed" and set(reasons) - NOT_OBSERVED_REASONS:
                     findings.append(Finding("reason_not_observed_invalid", "not_observed reason not in registered field-level set", path=path, field=name))
+            if not reason_map:
+                findings.append(
+                    Finding("reason_map_empty", "allowed_reason_codes_per_state must not be empty", path=path, field=name)
+                )
+            if isinstance(allowed_states, list):
+                for state in allowed_states:
+                    if state not in reason_map:
+                        findings.append(
+                            Finding(
+                                "reason_map_state_missing",
+                                f"allowed_reason_codes_per_state lacks list for allowed state {state!r}",
+                                path=path,
+                                field=name,
+                            )
+                        )
+                    elif state != "present":
+                        reasons = reason_map.get(state)
+                        if not isinstance(reasons, list) or not reasons:
+                            findings.append(
+                                Finding(
+                                    "reason_map_state_empty",
+                                    f"allowed_reason_codes_per_state for non-present state {state!r} must be non-empty",
+                                    path=path,
+                                    field=name,
+                                )
+                            )
+                extra_states = set(reason_map) - set(allowed_states)
+                if extra_states:
+                    findings.append(
+                        Finding(
+                            "reason_state_not_allowed",
+                            f"reason map lists states not in allowed_states: {sorted(extra_states)}",
+                            path=path,
+                            field=name,
+                        )
+                    )
 
     for column, allowed in (
         ("producer", PRODUCERS),
@@ -1468,6 +2104,24 @@ def validate_coverage_map(
                 findings.append(Finding("planned_marked_verified", "planned flag conflicts with verified state", path=path, field=name))
         if entry.get("planned") is True and verified_flag:
             findings.append(Finding("planned_marked_verified", "planned flag cannot be verified", path=path, field=name))
+    # Recursively reject nested db.encrypted keys/values and planned+verified
+    # anywhere in the coverage payload, independent of validate_artifacts.
+    for hit in _find_db_encrypted_paths(coverage_payload):
+        findings.append(
+            Finding(
+                "forbidden_db_encrypted",
+                f"coverage contains nested db.encrypted at {hit}",
+                path=path,
+            )
+        )
+    for hit in _find_planned_verified_paths(coverage_payload):
+        findings.append(
+            Finding(
+                "planned_marked_verified",
+                f"coverage contains nested planned+verified flag at {hit}",
+                path=path,
+            )
+        )
     return findings
 
 
@@ -1651,31 +2305,63 @@ def validate_overlay_file(
                     )
                 )
         target_totals = binding.get("target_totals")
-        if isinstance(target_totals, Mapping):
-            if (
-                target_totals.get("fields") != 130
-                or target_totals.get("must_fields") != 90
-                or target_totals.get("should_fields") != 40
-            ):
-                findings.append(
-                    Finding("gate0_target_totals_mismatch", "gate0_bindings.target_totals must be 130/90/40", path=str(path))
+        if not isinstance(target_totals, Mapping):
+            findings.append(
+                Finding(
+                    "gate0_target_totals_missing",
+                    "gate0_bindings.target_totals is required (must equal approved 130/90/40; P0 90/P1 36/P2 4)",
+                    path=str(path),
                 )
-        target_counts = binding.get("target_protocol_counts")
-        if isinstance(target_counts, Mapping):
-            for proto, counts in computed["protocols"].items():
-                declared = target_counts.get(proto)
-                if not isinstance(declared, Mapping) or (
-                    declared.get("fields"),
-                    declared.get("must"),
-                    declared.get("should"),
-                ) != (counts["fields"], counts["must"], counts["should"]):
+            )
+        else:
+            for key, expected_value in APPROVED_TARGET_TOTALS.items():
+                if target_totals.get(key) != expected_value:
                     findings.append(
                         Finding(
-                            "gate0_target_protocol_counts_mismatch",
-                            f"gate0_bindings.target_protocol_counts.{proto} must match computed counts {counts}",
+                            "gate0_target_totals_mismatch",
+                            f"gate0_bindings.target_totals.{key} must equal approved fixed value {expected_value}, got {target_totals.get(key)!r}",
                             path=str(path),
                         )
                     )
+        target_counts = binding.get("target_protocol_counts")
+        if not isinstance(target_counts, Mapping):
+            findings.append(
+                Finding(
+                    "gate0_target_protocol_counts_missing",
+                    "gate0_bindings.target_protocol_counts is required (five approved protocol counts)",
+                    path=str(path),
+                )
+            )
+        else:
+            for proto, expected in APPROVED_TARGET_PROTOCOL_COUNTS.items():
+                declared = target_counts.get(proto)
+                if not isinstance(declared, Mapping):
+                    findings.append(
+                        Finding(
+                            "gate0_target_protocol_counts_mismatch",
+                            f"gate0_bindings.target_protocol_counts.{proto} missing or invalid; expected {expected}",
+                            path=str(path),
+                        )
+                    )
+                    continue
+                for key, expected_value in expected.items():
+                    if declared.get(key) != expected_value:
+                        findings.append(
+                            Finding(
+                                "gate0_target_protocol_counts_mismatch",
+                                f"gate0_bindings.target_protocol_counts.{proto}.{key} must equal approved fixed value {expected_value}, got {declared.get(key)!r}",
+                                path=str(path),
+                            )
+                        )
+            extra_protos = set(target_counts) - set(APPROVED_TARGET_PROTOCOL_COUNTS)
+            if extra_protos:
+                findings.append(
+                    Finding(
+                        "gate0_target_protocol_counts_mismatch",
+                        f"gate0_bindings.target_protocol_counts has unexpected protocols {sorted(extra_protos)}",
+                        path=str(path),
+                    )
+                )
     final_ref = overlay.get("final_decisions_ref")
     if final_ref is not None:
         if not isinstance(final_ref, Mapping) or final_ref.get("sha256") != GATE0_BINDINGS_SHA256["v0_3_1_final_decisions"]:
@@ -1767,7 +2453,21 @@ def validate_overlay_file(
     # Pre-encryption preserved fields are required and must match the frozen
     # five-protocol whitelist (protocol-local or canonical names accepted;
     # connection_outcome=encrypted is an allowed optional entry).
-    pre_copies = _collect_key_values(overlay, "pre_encryption_preserved_fields")
+    pre_copies: list[Any] = []
+    if "pre_encryption_preserved_fields" in overlay:
+        pre_copies.append(overlay.get("pre_encryption_preserved_fields"))
+    semantics = overlay.get("semantics_decisions")
+    if isinstance(semantics, Mapping):
+        removed = semantics.get("3_db_encrypted_removed")
+        if isinstance(removed, Mapping) and "pre_encryption_preserved_fields" in removed:
+            pre_copies.append(removed.get("pre_encryption_preserved_fields"))
+    raw_protocols = overlay.get("protocols")
+    if isinstance(raw_protocols, Mapping):
+        for protocol_value in raw_protocols.values():
+            if isinstance(protocol_value, Mapping) and "pre_encryption_preserved_fields" in protocol_value:
+                pre_copies.append(protocol_value.get("pre_encryption_preserved_fields"))
+    if not pre_copies:
+        pre_copies = _collect_key_values(overlay, "pre_encryption_preserved_fields")
     if not pre_copies:
         findings.append(
             Finding("pre_encryption_missing", "pre_encryption_preserved_fields is required", path=str(path))

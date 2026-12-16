@@ -1,7 +1,7 @@
 """Independent ASCII-strict reference normalizers for xbits-db test fixtures.
 
 Lives in tests/ only; never imported by production/runtime code.  Implements
-the frozen v0.3.1/v0.3.3 specs for fixture expectations and independent golden
+the frozen v0.3.1/v0.3.4 specs for fixture expectations and independent golden
 vector verification:
 
 - sql-template-v1: ASCII-only IDENT=[A-Za-z0-9_$], DIGIT=[0-9],

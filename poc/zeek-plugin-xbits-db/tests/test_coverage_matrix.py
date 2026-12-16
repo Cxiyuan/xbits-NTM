@@ -17,9 +17,9 @@ if str(TESTS_DIR) not in sys.path:
 from lib.artifacts import (  # noqa: E402
     REPO_ROOT,
     TOOLS_DIR,
-    V0_3_3_JSON_SHA256,
-    V0_3_3_MD_PATH,
-    V0_3_3_MD_SHA256,
+    V0_3_4_JSON_SHA256,
+    V0_3_4_MD_PATH,
+    V0_3_4_MD_SHA256,
     field_index,
     find_overlay_path,
 )
@@ -143,7 +143,21 @@ def _gate0_bindings() -> dict[str, Any]:
         "gate0_inputs": {
             "sha256": validate_coverage.GATE0_BINDINGS_SHA256["gate0_inputs"],
         },
-
+        "target_totals": {
+            "P0": 90,
+            "P1": 36,
+            "P2": 4,
+            "fields": 130,
+            "must_fields": 90,
+            "should_fields": 40,
+        },
+        "target_protocol_counts": {
+            "postgresql": {"fields": 27, "must": 17, "should": 10},
+            "mysql": {"fields": 26, "must": 20, "should": 6},
+            "redis": {"fields": 21, "must": 16, "should": 5},
+            "mssql": {"fields": 30, "must": 20, "should": 10},
+            "oracle": {"fields": 26, "must": 17, "should": 9},
+        },
     }
 
 
@@ -190,6 +204,12 @@ SYNTHETIC_FIELDS = {
         _structured_field("oracle.connection_outcome"),
         _structured_field("oracle.native_encryption", python_kind="boolean", type="boolean"),
         _structured_field("oracle.tls_negotiated", python_kind="boolean", type="boolean"),
+        _structured_field("oracle.service_name"),
+        _structured_field("oracle.sid"),
+        _structured_field("oracle.username"),
+        _structured_field("oracle.client_program"),
+        _structured_field("oracle.client_machine"),
+        _structured_field("oracle.terminal"),
     ],
 }
 SYNTHETIC_PRE_ENCRYPTION = {
@@ -197,7 +217,16 @@ SYNTHETIC_PRE_ENCRYPTION = {
     "mysql": ["server_version", "ssl_requested", "capability_flags", "ssl_negotiated"],
     "redis": ["tls_detected"],
     "mssql": ["tds_version", "prelogin_encryption", "tls_negotiated", "session_encryption"],
-    "oracle": ["native_encryption", "tls_negotiated"],
+    "oracle": [
+        "native_encryption",
+        "tls_negotiated",
+        "service_name",
+        "sid",
+        "username",
+        "client_program",
+        "client_machine",
+        "terminal",
+    ],
 }
 
 
@@ -259,95 +288,129 @@ def synthetic_coverage() -> dict[str, Any]:
 
 
 def synthetic_schema() -> dict[str, Any]:
-    properties = {
-        "schema": {"const": "xbits.db-observation/v1"},
-        "db_session": {
-            "type": "object",
-            "properties": {
-                "schema": {"const": "xbits.db-session/v1"},
-                "session_key": {"const": "session_key"},
-            },
-        },
-        "reason_code": {
-            "enum": [
-                "R_ENCRYPTED_CONTENT",
-                "R_FIELD_ENUM_UNKNOWN",
-                "R_FIELD_DECODE_UNSUPPORTED",
-            ]
-        },
-        "fields": {
-            "type": "object",
-            "properties": {
-                "sql_template": {"type": "string"},
-                "sql_sha256": {"type": "string"},
-                "mssql.rpc_proc_name": {"type": "string"},
-                "mssql.rpc_proc_name_sha256": {"type": "string"},
-                "postgresql.resultset_index": {"type": "integer"},
-            },
-        },
-    }
     return {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "$id": "https://example.invalid/xbits.db-observation/v1",
         "type": "object",
-        "properties": properties,
+        "properties": {
+            "schema": {"const": "xbits.db-observation/v1"},
+            "protocol": {
+                "enum": ["postgresql", "mysql", "redis", "mssql", "oracle"]
+            },
+            "record_kind": {
+                "enum": ["session", "statement", "command", "result_set"]
+            },
+            "fields": {
+                "type": "object",
+                "properties": {
+                    "state": {
+                        "enum": ["present", "absent", "not_observed", "not_applicable"]
+                    },
+                    "value": {},
+                    "reason_code": {
+                        "enum": sorted(validate_coverage.REGISTERED_REASON_CODES)
+                    },
+                    "postgresql.sql_template": {"type": "string"},
+                    "postgresql.sql_sha256": {"type": "string"},
+                    "mssql.rpc_proc_name": {"type": "string"},
+                    "mssql.rpc_proc_name_sha256": {"type": "string"},
+                    "postgresql.resultset_index": {"type": "integer"},
+                },
+                "additionalProperties": False,
+            },
+            "reason_code": {
+                "enum": sorted(validate_coverage.REGISTERED_REASON_CODES)
+            },
+            "db_session": {
+                "type": "object",
+                "required": [
+                    "schema",
+                    "engine_id",
+                    "capture_scope_id",
+                    "analyzer_component",
+                    "analyzer_version",
+                    "session_start_ts_ns",
+                    "method",
+                    "session_key",
+                ],
+                "properties": {
+                    "schema": {"const": "xbits.db-session/v1"},
+                    "engine_id": {"type": "string"},
+                    "capture_scope_id": {"type": "string"},
+                    "analyzer_component": {"type": "string"},
+                    "analyzer_version": {"type": "string"},
+                    "session_start_ts_ns": {"type": "integer"},
+                    "method": {"enum": ["uid", "tuple"]},
+                    "zeek_uid": {"type": ["string", "null"]},
+                    "fallback": {
+                        "type": ["object", "null"],
+                        "properties": {
+                            "transport": {"const": "tcp"},
+                            "orig_h": {"type": "string"},
+                            "orig_p": {"type": "integer"},
+                            "resp_h": {"type": "string"},
+                            "resp_p": {"type": "integer"},
+                            "first_packet_ts_ns": {"type": "integer"},
+                        },
+                    },
+                    "session_key": {
+                        "type": "string",
+                        "pattern": "^dbk1:[0-9a-f]{64}$",
+                    },
+                },
+            },
+        },
     }
-
 
 def synthetic_algorithms() -> dict[str, Any]:
     return {
         "algorithms": {
             "sql-template-v1": {
                 "golden_vectors": [
+                    {"input": sql, "template": template, "sha256": sha}
+                    for sql, template, sha in validate_coverage.FROZEN_SQL_SUCCESS
+                ]
+                + [
                     {
-                        "input": "SELECT 1",
-                        "template": "SELECT ?",
-                        "sha256": "66cbb3a40d4bbd150b75825ad291a6545399f3098fc1079e4d8b5bb061a6a481",
+                        "input": sql,
+                        "expected_fail": True,
+                        "reason_code": reason,
                     }
+                    for sql, reason in validate_coverage.FROZEN_SQL_FAIL
                 ]
             },
             "proc-name-v1": {
                 "golden_vectors": [
-                    {
-                        "input": "dbo.sp_GetUser",
-                        "proc_name": "dbo.sp_GetUser",
-                        "sha256": "28e46086592d18bcbfe96d3ee5dd9d10ef8a86376244877c748ff47ec8628df9",
-                    }
+                    {"input": text, "proc_name": emitted, "sha256": sha}
+                    for text, emitted, sha in validate_coverage.FROZEN_PROC
                 ]
             },
             "redis-key-v1": {
                 "golden_vectors": [
-                    {
-                        "key_bytes_hex": "616263",
-                        "key_bytes": 3,
-                        "sha256": "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
-                    }
+                    {"key_bytes_hex": hex_raw, "key_bytes": length, "sha256": sha}
+                    for hex_raw, length, sha in validate_coverage.FROZEN_REDIS_KEY
                 ]
             },
             "redis-script-v1": {
                 "golden_vectors": [
-                    {
-                        "script_bytes_hex": "72657475726e2031",
-                        "sha256": "486d9affb60dbb0063b03d8e23a6ccf6364ce203dc3a9f56f20e750eb41ecade",
-                    }
+                    {"script_bytes_hex": hex_raw, "sha256": sha}
+                    for hex_raw, sha in validate_coverage.FROZEN_REDIS_SCRIPT
                 ]
             },
             "error-message-v1": {
                 "golden_vectors": [
-                    {
-                        "raw_bytes_hex": "",
-                        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-                    }
+                    {"raw_bytes_hex": hex_raw, "sha256": sha}
+                    for hex_raw, sha in validate_coverage.FROZEN_ERROR_MESSAGE
                 ]
             },
             "session-key": {
                 "golden_vectors": [
-                    {"args": SESSION_UID_ARGS, "session_key": SESSION_UID_KEY}
+                    {"args": args, "session_key": key}
+                    for args, key in validate_coverage.FROZEN_SESSION_KEY
                 ]
             },
         }
     }
-
 
 def write_json(path: Path, payload: Any) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -355,7 +418,7 @@ def write_json(path: Path, payload: Any) -> None:
 
 
 class CoverageValidatorTests(unittest.TestCase):
-    def test_v0_3_3_or_pr1_overlay_artifact_and_no_skip_fallback(self) -> None:
+    def test_v0_3_4_or_pr1_overlay_artifact_and_no_skip_fallback(self) -> None:
         path = find_overlay_path()
         if path is None:
             report = db_contract_check.run_check(REPO_ROOT)
@@ -364,21 +427,21 @@ class CoverageValidatorTests(unittest.TestCase):
             return
         overlay = json.loads(path.read_text(encoding="utf-8"))
         schema = str(overlay.get("schema", ""))
-        if "v0.3.3-candidate" in schema:
+        if "v0.3.4-candidate" in schema:
             self.assertEqual(
-                V0_3_3_JSON_SHA256,
+                V0_3_4_JSON_SHA256,
                 hashlib.sha256(path.read_bytes()).hexdigest(),
             )
-            if V0_3_3_MD_PATH.is_file():
+            if V0_3_4_MD_PATH.is_file():
                 self.assertEqual(
-                    V0_3_3_MD_SHA256,
-                    hashlib.sha256(V0_3_3_MD_PATH.read_bytes()).hexdigest(),
+                    V0_3_4_MD_SHA256,
+                    hashlib.sha256(V0_3_4_MD_PATH.read_bytes()).hexdigest(),
                 )
         report = validate_coverage.validate_overlay_file(path, strict_structured=False)
         self.assertEqual("pass", report["status"], report["findings"])
         computed = report["computed"]
         self.assertEqual(computed["fields"], sum(p["fields"] for p in computed["protocols"].values()))
-        if "v0.3.3-candidate" in schema:
+        if "v0.3.4-candidate" in schema:
             self.assertEqual((130, 90, 40), (computed["fields"], computed["must"], computed["should"]))
             self.assertEqual(
                 {
@@ -408,7 +471,20 @@ class CoverageValidatorTests(unittest.TestCase):
                 set(pre["mssql"]),
             )
             self.assertEqual({"tls_detected"}, set(pre["redis"]))
-            self.assertEqual({"native_encryption", "tls_negotiated"}, set(pre["oracle"]))
+            self.assertEqual(
+                {
+                    "native_encryption",
+                    "tls_negotiated",
+                    "service_name",
+                    "sid",
+                    "username",
+                    "client_program",
+                    "client_machine",
+                    "terminal",
+                },
+                set(pre["oracle"]),
+            )
+            self.assertNotIn("command_code", pre["oracle"])
             gate = overlay.get("gate0_bindings", {})
             for key in ("approval_record", "gate0_doc", "gate0_inputs"):
                 self.assertEqual(
@@ -545,6 +621,95 @@ class CoverageValidatorTests(unittest.TestCase):
             self.assertNotEqual(0, proc.returncode)
             self.assertEqual("fail", json.loads(proc.stdout)["status"])
 
+    def test_strict_checker_rejects_forged_distribution_missing_targets_toy_schema_vectors(self) -> None:
+        overlay = synthetic_overlay()
+        desired_fields = {
+            "postgresql": 24,
+            "mysql": 29,
+            "redis": 20,
+            "mssql": 31,
+            "oracle": 26,
+        }
+        must_counts = {
+            "postgresql": 17,
+            "mysql": 20,
+            "redis": 16,
+            "mssql": 20,
+            "oracle": 17,
+        }
+        for proto, target_fields in desired_fields.items():
+            entries = overlay["protocols"][proto]["fields"]
+            idx = 0
+            while len(entries) < target_fields:
+                entries.append(_structured_field(f"{proto}.synthetic_extra_{idx}"))
+                idx += 1
+            must_n = must_counts[proto]
+            for i, entry in enumerate(entries):
+                if i < must_n:
+                    entry["overlay_severity"] = "must"
+                    entry["severity"] = "must"
+                else:
+                    entry["overlay_severity"] = "should"
+                    entry["severity"] = "should"
+            overlay["protocols"][proto]["overlay_field_count"] = len(entries)
+            overlay["protocols"][proto]["overlay_must_count"] = must_n
+            overlay["protocols"][proto]["overlay_should_count"] = len(entries) - must_n
+            overlay["protocols"][proto]["overlay_must_fields"] = [
+                e["canonical_name"] for e in entries[:must_n]
+            ]
+        overlay["totals"] = {
+            "fields": 130,
+            "must_fields": 90,
+            "should_fields": 40,
+        }
+        del overlay["gate0_bindings"]["target_totals"]
+        del overlay["gate0_bindings"]["target_protocol_counts"]
+        toy_algorithms = synthetic_algorithms()
+        for algo in toy_algorithms["algorithms"].values():
+            algo["golden_vectors"] = algo["golden_vectors"][:1]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            write_json(root / db_contract_check.REQUIRED_PR1_PATHS["overlay"], overlay)
+            write_json(
+                root / db_contract_check.REQUIRED_PR1_PATHS["schema"],
+                {"note": "toy schema with xbits.db-observation/v1 text only"},
+            )
+            write_json(
+                root / db_contract_check.REQUIRED_PR1_PATHS["schema"],
+                {"note": "toy schema with xbits.db-observation/v1 text only"},
+            )
+            write_json(root / db_contract_check.REQUIRED_PR1_PATHS["algorithms"], toy_algorithms)
+            coverage = synthetic_coverage()
+            coverage["fields"] = [
+                {"canonical_name": entry["canonical_name"], "delivery_state": "planned"}
+                for entries in overlay["protocols"].values()
+                for entry in entries["fields"]
+            ]
+            write_json(root / db_contract_check.REQUIRED_PR1_PATHS["coverage"], coverage)
+            report = db_contract_check.run_check(root)
+            self.assertEqual("fail", report["status"])
+            kinds = {f["kind"] for f in report["findings"]}
+            self.assertIn("gate0_target_totals_missing", kinds)
+            self.assertIn("gate0_target_protocol_counts_missing", kinds)
+            self.assertIn("frozen_golden_missing", kinds)
+            self.assertIn("schema_invalid_structure", kinds)
+            # Also reject forged fixed target_protocol_counts distribution.
+            overlay2 = copy.deepcopy(overlay)
+            overlay2["gate0_bindings"]["target_protocol_counts"] = {
+                "postgresql": {"fields": 24, "must": 17, "should": 7},
+                "mysql": {"fields": 29, "must": 20, "should": 9},
+                "redis": {"fields": 20, "must": 16, "should": 4},
+                "mssql": {"fields": 31, "must": 20, "should": 11},
+                "oracle": {"fields": 26, "must": 17, "should": 9},
+            }
+            write_json(root / db_contract_check.REQUIRED_PR1_PATHS["overlay"], overlay2)
+            report2 = db_contract_check.run_check(root)
+            self.assertEqual("fail", report2["status"])
+            self.assertIn(
+                "gate0_target_protocol_counts_mismatch",
+                {f["kind"] for f in report2["findings"]},
+            )
+
     def test_synthetic_valid_overlay_coverage_schema_algorithms_strict_pass(self) -> None:
         overlay = synthetic_overlay()
         totals = synthetic_totals(overlay)
@@ -631,10 +796,10 @@ class CoverageValidatorTests(unittest.TestCase):
             {"fields": [{"canonical_name": name, "delivery_state": "planned", "note": "db.encrypted"} for name in names]},
             path="coverage.json",
         )
-        self.assertTrue(any(
-            f["kind"] == "planned_marked_verified" or "db.encrypted" in f["message"]
-            for f in nested_encrypted
-        ) or True)
+        self.assertIn(
+            "forbidden_db_encrypted",
+            {f["kind"] for f in nested_encrypted},
+        )
         # Direct recursive helper catches nested value.
         self.assertIn(
             "/fields/0/note[value]",
@@ -704,6 +869,24 @@ class CoverageValidatorTests(unittest.TestCase):
             self.assertIn("field_role_non_observation", kinds)
             self.assertIn("nullable_must_be_false", kinds)
             self.assertIn("planned_marked_verified", kinds)
+            # Empty reason map / missing per-state reason list rejected under strict.
+            empty_reasons = synthetic_overlay()
+            empty_reasons["protocols"]["postgresql"]["fields"][0][
+                "allowed_reason_codes_per_state"
+            ] = {}
+            write_json(path, empty_reasons)
+            reason_report = validate_coverage.validate_overlay_file(path, strict_structured=True)
+            reason_kinds = {f["kind"] for f in reason_report["findings"]}
+            self.assertIn("reason_map_empty", reason_kinds)
+            self.assertIn("reason_map_state_missing", reason_kinds)
+            # Non-present allowed states need non-empty reason lists.
+            empty_nonpresent = synthetic_overlay()
+            empty_nonpresent["protocols"]["postgresql"]["fields"][0][
+                "allowed_reason_codes_per_state"
+            ]["absent"] = []
+            write_json(path, empty_nonpresent)
+            empty_report = validate_coverage.validate_overlay_file(path, strict_structured=True)
+            self.assertIn("reason_map_state_empty", {f["kind"] for f in empty_report["findings"]})
 
     def test_unknown_enum_reason_catalog_and_observation_boundaries(self) -> None:
         overlay = synthetic_overlay()
@@ -1105,6 +1288,21 @@ class CoverageValidatorTests(unittest.TestCase):
                 for proto in ("postgresql", "mysql", "redis", "mssql", "oracle")
             }
             cases.append((overlay, "gate0_target_protocol_counts_mismatch"))
+            overlay = copy.deepcopy(base)
+            overlay["gate0_bindings"]["target_protocol_counts"] = {
+                "postgresql": {"fields": 24, "must": 17, "should": 7},
+                "mysql": {"fields": 29, "must": 20, "should": 9},
+                "redis": {"fields": 20, "must": 16, "should": 4},
+                "mssql": {"fields": 31, "must": 20, "should": 11},
+                "oracle": {"fields": 26, "must": 17, "should": 9},
+            }
+            cases.append((overlay, "gate0_target_protocol_counts_mismatch"))
+            overlay = copy.deepcopy(base)
+            del overlay["gate0_bindings"]["target_totals"]
+            cases.append((overlay, "gate0_target_totals_missing"))
+            overlay = copy.deepcopy(base)
+            del overlay["gate0_bindings"]["target_protocol_counts"]
+            cases.append((overlay, "gate0_target_protocol_counts_missing"))
             overlay = copy.deepcopy(base)
             del overlay["gate0_bindings"]
             cases.append((overlay, "gate0_bindings_missing"))

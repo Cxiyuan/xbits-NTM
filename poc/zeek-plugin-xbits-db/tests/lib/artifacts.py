@@ -1,7 +1,7 @@
-"""Helpers to locate PR-1 formal artifacts or the frozen v0.3.3 advisory overlay.
+"""Helpers to locate PR-1 formal artifacts or the frozen v0.3.4 advisory overlay.
 
 No fallback to older v0.3/v0.3.2 (127/90/37 or superseded 130/90/40 copies).
-The local advisory v0.3.3 file is used only when present in the controller
+The local advisory v0.3.4 file is used only when present in the controller
 workspace; repo PR-1 formal artifacts take precedence and are never copied.
 """
 
@@ -26,12 +26,12 @@ OVERLAY_CANDIDATES = (
     "poc/zeek-site/field-coverage-db-v0.7-r4.json",
 )
 LOCAL_ADVISORY_CANDIDATES = (
-    Path("/root/xbits-notes/s1-phase2/db-five-protocol-fields-overlay-v0.3.3.json"),
+    Path("/root/xbits-notes/s1-phase2/db-five-protocol-fields-overlay-v0.3.4.json"),
 )
-V0_3_3_JSON_SHA256 = "af77a1c09c781d22029e8805d9c6904656d99191b82b06ecce994060ce917d9b"
-V0_3_3_MD_SHA256 = "49281371655ecac6457bbbb54a247a6e7de1d4715636ad8abc0cb53b9250dc8e"
-V0_3_3_MD_PATH = Path(
-    "/root/xbits-notes/s1-phase2/db-five-protocol-fields-overlay-v0.3.3.md"
+V0_3_4_JSON_SHA256 = "dc60f67e9dd60722eebf6c06b087c7b2c43b2a7ccedab1d2554e51941f3f1566"
+V0_3_4_MD_SHA256 = "aa1947b57c45e66decc30918b7bbf66b56937ef3e4b7c6ce3decc4283edb1c09"
+V0_3_4_MD_PATH = Path(
+    "/root/xbits-notes/s1-phase2/db-five-protocol-fields-overlay-v0.3.4.md"
 )
 
 
