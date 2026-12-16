@@ -37,9 +37,13 @@ func suppressTupleFromFilter(tuple filter.Tuple) (suppress.Tuple, bool) {
 	if tuple.Malformed || tuple.Truncated || !tuple.Source.IsValid() || !tuple.Destination.IsValid() {
 		return suppress.Tuple{}, false
 	}
-	protocol := strings.ToLower(tuple.Protocol)
+	protocol := strings.ToLower(strings.TrimSpace(tuple.Protocol))
 	switch protocol {
 	case "tcp", "udp", "icmp", "sctp", "other":
+	case "icmpv6", "ipv6-icmp":
+		// filter.Decode labels IPv6-ICMP separately; S1 tuple identity uses
+		// the single "icmp" proto with null ports on both frame and EVE sides.
+		protocol = "icmp"
 	default:
 		switch protocol {
 		case "6":
