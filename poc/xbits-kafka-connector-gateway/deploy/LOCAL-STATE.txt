@@ -115,6 +115,17 @@ do not delete state files or recreate the sidecar to force startup. Incorrect
 ownership or permissions are an operational fault and must block startup until
 corrected.
 
+If <state_root>/registration.json itself is corrupt, truncated, or unreadable,
+--reset-local-state also fails closed and does not repair or replace the
+sidecar automatically. Recover it from a verified backup that preserves the
+expected UID, mode 0600, identity, and last_epoch; or, after preserving the
+damaged sidecar as evidence and confirming a safe new epoch, have a privileged
+operator/platform administrator move the damaged file aside (for example to
+<state_root>/registration.json.corrupt.<unixnano>) and then run the confirmed
+manual reset with --reset-epoch strictly greater than the prior floor so the
+reset writes a fresh sidecar. Never delete the sidecar merely to bypass the
+fail-closed check.
+
 4. Confirmed manual reset
 
 Run reset only after an operator confirms that the old state is lost or that
@@ -136,7 +147,11 @@ new epoch is required, supply a number strictly greater than the prior floor:
 The prior floor is the maximum of configured initial_epoch and the sidecar
 last_epoch. The new epoch must also be strictly greater than every observed
 scope epoch. A full-loss replacement must use a strictly higher reset-epoch. A
-later full-loss reset must again exceed the previous actual epoch.
+later full-loss reset must again exceed the previous actual epoch. If
+<state_root>/registration.json is corrupt or unreadable, reset fails closed
+without changing state or repairing the sidecar; follow the sidecar recovery
+path in section 3 first (verified backup, or administrator isolation of the
+damaged file after preserving evidence and confirming the new safe epoch).
 
 The command validates every configured scope before changing state. A rejected
 call leaves the state directory and registration sidecar unchanged. On success
@@ -184,15 +199,40 @@ Older releases wrote the sidecar beside the configuration file at
 <config_path>.state-initialized. The gateway does not automatically move or
 ignore that file. If the legacy path exists (whether or not the new sidecar is
 present), startup, initialization, and reset fail closed with migration
-instructions. Stop the gateway and migrate it explicitly as the gateway runtime
-UID before restarting:
+instructions. Stop the gateway and migrate it explicitly before restarting,
+using the appropriate branch below. Because the configuration directory may be
+read-only, removal of the legacy source file must be performed by an
+operator/platform administrator with sufficient permission, or after approved
+temporary write permission is granted and read-only mode is restored
+immediately after migration. In all cases the resulting
+<state_root>/registration.json must be owned by the gateway runtime UID with
+mode 0600 inside the 0700 state_root.
+
+Case A: <state_root>/registration.json does not exist.
+
+Move the legacy sidecar to the new path (do not copy it over an existing file):
 
   install -d -m 0700 -o <gateway-user> -g <gateway-group> <state_root>
   mv <persistent-config-path>.state-initialized <state_root>/registration.json
   chown <gateway-user>:<gateway-group> <state_root>/registration.json
   chmod 0600 <state_root>/registration.json
 
-Confirm the legacy path no longer exists and that the new sidecar has the same
-UID, mode 0600, expected identity, and last_epoch, then start the gateway
-normally (or rerun the interrupted --init-local-state/--reset-local-state
-command). Do not copy the legacy sidecar back into the configuration directory.
+Verify the moved sidecar has the expected identity and last_epoch and that the
+legacy path no longer exists.
+
+Case B: <state_root>/registration.json already exists.
+
+Do not overwrite the existing <state_root>/registration.json. First validate
+the existing new sidecar's identity, last_epoch, UID, and mode 0600. If it is
+valid and trusted for this installation, archive or remove only the legacy
+<config_path>.state-initialized file (as the privileged operator/platform
+administrator when the configuration directory is read-only; restore read-only
+mode afterward if temporarily changed), leaving the new sidecar untouched. If
+the existing new sidecar is not valid or trusted, follow the sidecar corruption
+recovery path in section 3 instead of overwriting it.
+
+After either branch, confirm the legacy path no longer exists and that
+<state_root>/registration.json has the expected UID, mode 0600, identity, and
+last_epoch, then start the gateway normally (or rerun the interrupted
+--init-local-state/--reset-local-state command). Do not copy the legacy sidecar
+back into the configuration directory.
