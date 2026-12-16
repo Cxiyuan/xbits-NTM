@@ -11,12 +11,13 @@ from copy import deepcopy
 
 from xbits_ntm.contracts import ContractBundle
 from xbits_ntm.ndpi.risk import Z8_REASON_CODES
-from xbits_ntm.db.common import DB_FIELD_PATTERNS
+from xbits_ntm.db.common import DB_FIELD_PATTERNS, DB_FIELD_SPECS
 from xbits_ntm.suricata.fields import SURICATA_V07_FIELD_RULES
 
 from .errors import (
     E_AUTHORITY_CONFLICT,
     E_CONTRACT_INVALID,
+    E_ENVELOPE_INCOMPLETE,
     E_FIELD_UNKNOWN,
     FieldNormalizationError,
 )
@@ -60,6 +61,12 @@ PLATFORM_ADDRESS_KEYS = frozenset(
         "platform_host",
         "platform_url",
         "platform_endpoint",
+        "target_addr",
+        "target_address",
+        "target_ip",
+        "target_host",
+        "target_url",
+        "target_endpoint",
         "broker",
         "brokers",
         "kafka_broker",
@@ -78,56 +85,63 @@ class ConfigSnapshot:
     snapshot provider.  D4 only consumes this injectable value object; it does
     not define or change the D3 storage/API contract.  Platform endpoint
     addresses are intentionally not part of this boundary and must never be
-    copied into nDPI hints or event payloads.
+    copied into nDPI hints or event payloads.  All version/binary/license
+    identity fields are required and non-empty; missing or drifting values
+    fail closed.
     """
 
     config_sha256: str
     exporter_config_sha256: str
     risk_bitmap_version: str
     model_version: str
+    ndpi_version: str
+    binary_sha256: str
+    exporter_version: str
+    exporter_binary_sha256: str
+    license_mode: str
+    license_sha256: str
     snapshot_id: str = "pending-d3-wiring"
-    ndpi_version: str | None = None
-    binary_sha256: str | None = None
-    exporter_version: str | None = None
-    exporter_binary_sha256: str | None = None
-    license_mode: str | None = None
-    license_sha256: str | None = None
     effective_at: str | None = None
     source: str = "mysql_config_snapshot"
 
     def __post_init__(self) -> None:
-        for name in ("config_sha256", "exporter_config_sha256"):
-            value = getattr(self, name)
-            if not isinstance(value, str) or SHA256_RE.fullmatch(value) is None:
-                raise FieldNormalizationError(
-                    E_CONTRACT_INVALID, f"config snapshot {name} must be a nonzero SHA-256"
-                )
-        for name in ("risk_bitmap_version", "model_version", "snapshot_id", "source"):
-            value = getattr(self, name)
-            if not isinstance(value, str) or not value.strip():
-                raise FieldNormalizationError(
-                    E_CONTRACT_INVALID, f"config snapshot {name} is required"
-                )
-        for name in (
+        required_strings = (
+            "config_sha256",
+            "exporter_config_sha256",
+            "risk_bitmap_version",
+            "model_version",
             "ndpi_version",
             "binary_sha256",
             "exporter_version",
             "exporter_binary_sha256",
             "license_mode",
             "license_sha256",
-            "effective_at",
+            "snapshot_id",
+            "source",
+        )
+        for name in required_strings:
+            value = getattr(self, name)
+            if not isinstance(value, str) or not value.strip():
+                raise FieldNormalizationError(
+                    E_CONTRACT_INVALID, f"config snapshot {name} is required and must be non-empty"
+                )
+        for name in (
+            "config_sha256",
+            "exporter_config_sha256",
+            "binary_sha256",
+            "exporter_binary_sha256",
+            "license_sha256",
         ):
             value = getattr(self, name)
-            if value is not None and (not isinstance(value, str) or not value.strip()):
-                raise FieldNormalizationError(
-                    E_CONTRACT_INVALID, f"config snapshot {name} must be a non-empty string or null"
-                )
-        for name in ("binary_sha256", "exporter_binary_sha256", "license_sha256"):
-            value = getattr(self, name)
-            if value is not None and SHA256_RE.fullmatch(value) is None:
+            if SHA256_RE.fullmatch(value) is None:
                 raise FieldNormalizationError(
                     E_CONTRACT_INVALID, f"config snapshot {name} must be a nonzero SHA-256"
                 )
+        value = self.effective_at
+        if value is not None and (not isinstance(value, str) or not value.strip()):
+            raise FieldNormalizationError(
+                E_CONTRACT_INVALID, "config snapshot effective_at must be a non-empty string or null"
+            )
 
     @classmethod
     def from_mapping(cls, raw: Mapping[str, Any]) -> "ConfigSnapshot":
@@ -161,6 +175,24 @@ class ConfigSnapshot:
                 E_AUTHORITY_CONFLICT,
                 "config snapshot carries non-provenance keys: " + ", ".join(unknown),
             )
+        required = (
+            "config_sha256",
+            "exporter_config_sha256",
+            "risk_bitmap_version",
+            "model_version",
+            "ndpi_version",
+            "binary_sha256",
+            "exporter_version",
+            "exporter_binary_sha256",
+            "license_mode",
+            "license_sha256",
+        )
+        missing = [name for name in required if name not in raw]
+        if missing:
+            raise FieldNormalizationError(
+                E_ENVELOPE_INCOMPLETE,
+                "config snapshot is missing required fields: " + ", ".join(missing),
+            )
         try:
             return cls(**{key: raw[key] for key in allowed if key in raw})
         except TypeError as exc:
@@ -172,21 +204,16 @@ class ConfigSnapshot:
             "exporter_config_sha256": self.exporter_config_sha256,
             "risk_bitmap_version": self.risk_bitmap_version,
             "model_version": self.model_version,
-            "effective_at": self.effective_at,
+            "ndpi_version": self.ndpi_version,
+            "binary_sha256": self.binary_sha256,
+            "exporter_version": self.exporter_version,
+            "exporter_binary_sha256": self.exporter_binary_sha256,
+            "license_mode": self.license_mode,
+            "license_sha256": self.license_sha256,
         }
-        for name in (
-            "ndpi_version",
-            "binary_sha256",
-            "exporter_version",
-            "exporter_binary_sha256",
-            "license_mode",
-            "license_sha256",
-        ):
-            value = getattr(self, name)
-            if value is not None:
-                result[name] = value
+        if self.effective_at is not None:
+            result["effective_at"] = self.effective_at
         return result
-
 
 def resolve_config_snapshot(provider: Any) -> ConfigSnapshot | None:
     """Resolve an injectable D3 config snapshot provider.
@@ -251,8 +278,6 @@ def apply_config_snapshot_to_provenance(
         return result
     updates = resolved.provenance_updates()
     for key, value in updates.items():
-        if value is None:
-            continue
         existing = result.get(key)
         if existing is not None and existing != value:
             raise FieldNormalizationError(
@@ -264,7 +289,7 @@ def apply_config_snapshot_to_provenance(
 
 
 def apply_config_snapshot_to_event_provenance(
-    provenance: Mapping[str, Any], snapshot: ConfigSnapshot
+    provenance: Mapping[str, Any], snapshot: ConfigSnapshot | Mapping[str, Any]
 ) -> dict[str, Any]:
     """Apply only event-schema provenance baseline fields from the snapshot.
 
@@ -274,6 +299,18 @@ def apply_config_snapshot_to_event_provenance(
     the snapshot baseline.  This keeps xbits.event.v1 byte-contract unchanged.
     """
 
+    if not isinstance(provenance, Mapping):
+        raise FieldNormalizationError(E_ENVELOPE_INCOMPLETE, "provenance must be an object")
+    forbidden = sorted(PLATFORM_ADDRESS_KEYS & set(provenance))
+    if forbidden:
+        raise FieldNormalizationError(
+            E_AUTHORITY_CONFLICT,
+            "platform address keys must not enter nDPI hint/provenance: " + ", ".join(forbidden),
+        )
+    if isinstance(snapshot, Mapping):
+        snapshot = ConfigSnapshot.from_mapping(snapshot)
+    if not isinstance(snapshot, ConfigSnapshot):
+        raise FieldNormalizationError(E_CONTRACT_INVALID, "snapshot must be ConfigSnapshot or mapping")
     result = dict(provenance)
     for key in ("risk_bitmap_version", "model_version"):
         snapshot_value = getattr(snapshot, key)
@@ -286,8 +323,15 @@ def apply_config_snapshot_to_event_provenance(
         if existing is None:
             result[key] = snapshot_value
     effective_at = snapshot.effective_at
-    if effective_at is not None and result.get("effective_at") is None:
-        result["effective_at"] = effective_at
+    if effective_at is not None:
+        existing = result.get("effective_at")
+        if existing is not None and existing != effective_at:
+            raise FieldNormalizationError(
+                E_AUTHORITY_CONFLICT,
+                f"provenance.effective_at {existing!r} conflicts with config snapshot baseline {effective_at!r}",
+            )
+        if existing is None:
+            result["effective_at"] = effective_at
     return result
 
 
@@ -307,8 +351,7 @@ def canonical_field_name(engine: str, name: str, *, raw_input: bool = False) -> 
             f"{LEGACY_NDPI_FIELD_ALIASES[name]!r}",
         )
     if engine == "db":
-        prefix = name.split(".", 1)[0]
-        if prefix not in DB_FIELD_PREFIXES or "." not in name:
+        if name not in DB_FIELD_SPECS:
             raise FieldNormalizationError(E_FIELD_UNKNOWN, f"DB field {name!r} is not a Z2 canonical name")
     return name
 
@@ -523,6 +566,8 @@ class FrozenRegistry:
         return rule
 
     def validate_field_state(self, name: str, raw: Any) -> dict[str, Any]:
+        if name in DB_FIELD_SPECS:
+            return _validate_db_field_state(self, name, raw)
         rule = self.field_rule(name)
         if not isinstance(raw, Mapping):
             raise FieldNormalizationError(
@@ -714,6 +759,61 @@ class FrozenRegistry:
             )
 
 
+def _validate_db_present_value(name: str, value: Any, spec: Mapping[str, Any]) -> bool:
+    """Validate present DB value type/enum; return True for unknown enum values.
+
+    Unknown enum values are degraded to ``not_observed`` + R_FIELD_ENUM_UNKNOWN
+    by the caller instead of being accepted as present.
+    """
+
+    kind = spec.get("python_kind")
+    if kind == "boolean":
+        if not isinstance(value, bool):
+            raise FieldNormalizationError(
+                E_AUTHORITY_CONFLICT, f"DB field {name!r} requires a boolean value"
+            )
+        return False
+    if kind == "integer":
+        minimum = int(spec["min"])
+        maximum = int(spec["max"])
+        if (
+            not isinstance(value, int)
+            or isinstance(value, bool)
+            or not minimum <= value <= maximum
+        ):
+            raise FieldNormalizationError(
+                E_AUTHORITY_CONFLICT,
+                f"DB field {name!r} requires an integer in {minimum}..{maximum}",
+            )
+        return False
+    if kind == "enum":
+        enum_values = spec.get("enum")
+        if enum_values is None:
+            if not isinstance(value, str) or not value:
+                raise FieldNormalizationError(
+                    E_AUTHORITY_CONFLICT, f"DB field {name!r} requires a non-empty string"
+                )
+            return False
+        if name == "redis.resp_version" and isinstance(value, int) and not isinstance(value, bool):
+            valid = str(value) in enum_values
+        else:
+            valid = isinstance(value, str) and value in enum_values
+        return not valid
+    if kind == "string":
+        if not isinstance(value, str) or not value:
+            raise FieldNormalizationError(
+                E_AUTHORITY_CONFLICT, f"DB field {name!r} requires a non-empty string"
+            )
+        if name.endswith("_sha256") and re.fullmatch(r"[0-9a-f]{64}", value) is None:
+            raise FieldNormalizationError(
+                E_AUTHORITY_CONFLICT, f"DB field {name!r} requires a lowercase SHA-256"
+            )
+        return False
+    raise FieldNormalizationError(
+        E_CONTRACT_INVALID, f"DB field {name!r} has unsupported catalog type {kind!r}"
+    )
+
+
 def _validate_db_field_state(
     registry: FrozenRegistry,
     name: str,
@@ -721,17 +821,24 @@ def _validate_db_field_state(
     *,
     default_source: str | None = None,
 ) -> dict[str, Any]:
-    """Validate a Z2 database field state without inventing contract field names.
+    """Validate a Z2 database field state against DB_FIELD_SPECS and the frozen registry.
 
-    The frozen v0.6.1 field registry predates Z2 database fields and the event
-    schema source enum still lacks a db-parser engine; this helper therefore
-    enforces the same four-state + active-reason rules locally.  Wiring DB
-    events into the frozen event contract remains pending D1 contract revision.
+    DB field names must exist in the v0.7 Z2 catalog; source policy is unified
+    with the frozen-registry draft path (the DB field authority is Zeek, so a
+    platform source is rejected for both present and non-present states).
+    Unknown enum values fail closed as ``not_observed`` + R_FIELD_ENUM_UNKNOWN.
     """
 
+    if name not in DB_FIELD_SPECS:
+        raise FieldNormalizationError(E_FIELD_UNKNOWN, f"DB field {name!r} is not a Z2 canonical name")
+    spec = DB_FIELD_SPECS[name]
+    rule = registry.field_rule(name)
     if not isinstance(raw, Mapping):
         raise FieldNormalizationError(E_AUTHORITY_CONFLICT, f"field {name!r} state must be an object")
-    if set(raw) - FIELD_STATE_ALLOWED or not FIELD_STATE_REQUIRED <= set(raw):
+    required = set(FIELD_STATE_REQUIRED)
+    if default_source is not None:
+        required.discard("source")
+    if set(raw) - FIELD_STATE_ALLOWED or not required <= set(raw):
         raise FieldNormalizationError(
             E_AUTHORITY_CONFLICT, f"field {name!r} state has missing or non-registry keys"
         )
@@ -760,12 +867,14 @@ def _validate_db_field_state(
         raise FieldNormalizationError(
             E_AUTHORITY_CONFLICT, f"field {name!r} has invalid loss_window_pct"
         )
+    value: Any = raw["value"]
     if state == "present":
-        if source == "unknown":
+        if source == "unknown" or source not in rule.compatible_sources:
             raise FieldNormalizationError(
-                E_AUTHORITY_CONFLICT, f"present field {name!r} requires a concrete source"
+                E_AUTHORITY_CONFLICT,
+                f"field {name!r} source {source!r} is not compatible with {rule.domain}",
             )
-        if raw["value"] is None:
+        if value is None:
             raise FieldNormalizationError(
                 E_AUTHORITY_CONFLICT, f"present field {name!r} cannot have a null value"
             )
@@ -773,8 +882,13 @@ def _validate_db_field_state(
             raise FieldNormalizationError(
                 E_AUTHORITY_CONFLICT, f"present field {name!r} cannot carry a reason code"
             )
+        if _validate_db_present_value(name, value, spec):
+            state = "not_observed"
+            value = None
+            reason_code = "R_FIELD_ENUM_UNKNOWN"
+            loss_window_pct = None
     else:
-        if raw["value"] is not None:
+        if value is not None:
             raise FieldNormalizationError(
                 E_AUTHORITY_CONFLICT, f"non-present field {name!r} must have a null value"
             )
@@ -793,6 +907,11 @@ def _validate_db_field_state(
                 E_AUTHORITY_CONFLICT,
                 f"reason {reason_code} cannot be used as a field fallback",
             )
+        if source != "unknown" and source not in rule.compatible_sources:
+            raise FieldNormalizationError(
+                E_AUTHORITY_CONFLICT,
+                f"field {name!r} source {source!r} is not compatible with {rule.domain}",
+            )
         registry._validate_loss_policy(name, reason.loss_window_policy, loss_window_pct)
     if derived:
         derivation_ref = raw.get("derivation_ref")
@@ -805,7 +924,7 @@ def _validate_db_field_state(
                 E_AUTHORITY_CONFLICT, f"derived field {name!r} needs a concrete source"
             )
     result = {
-        "value": raw["value"],
+        "value": value,
         "state": state,
         "source": source,
         "derived": derived,
@@ -816,7 +935,6 @@ def _validate_db_field_state(
         result["derivation_ref"] = raw["derivation_ref"]
     return result
 
-
 def normalize_engine_field_states(
     registry: FrozenRegistry,
     engine: str,
@@ -824,6 +942,7 @@ def normalize_engine_field_states(
     *,
     raw_input: bool = False,
     default_source: str | None = None,
+    health_reasons: list[str] | None = None,
 ) -> dict[str, dict[str, Any]]:
     """Unify Zeek/Suricata/nDPI/DB field mapping and four-state normalization.
 
@@ -846,9 +965,16 @@ def normalize_engine_field_states(
             state_input = dict(raw_state)
             state_input.setdefault("source", default_source)
         if engine == "db":
-            normalized[canonical] = _validate_db_field_state(
+            normalized_state = _validate_db_field_state(
                 registry, canonical, state_input, default_source=None
             )
+            normalized[canonical] = normalized_state
+            if (
+                health_reasons is not None
+                and normalized_state.get("reason_code") == "R_FIELD_ENUM_UNKNOWN"
+                and "R_FIELD_ENUM_UNKNOWN" not in health_reasons
+            ):
+                health_reasons.append("R_FIELD_ENUM_UNKNOWN")
         else:
             normalized[canonical] = registry.validate_field_state(canonical, state_input)
     return normalized

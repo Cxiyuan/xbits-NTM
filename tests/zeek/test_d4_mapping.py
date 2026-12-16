@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 
 from xbits_ntm.normalize.registry import normalize_engine_field_states
-from xbits_ntm.zeek.mapping import map_record, mapping_table
+from xbits_ntm.zeek.mapping import map_record, mapping_table, normalize_log_path
 from xbits_ntm.zeek.reader import read_zeek_log_set
 
 from tests.normalize.support import ContractFixture
@@ -67,6 +67,11 @@ class D4ZeekMappingTests(unittest.TestCase):
                         self.assertIn(state["reason_code"], active_reasons, name)
         for retired in ("R_HEADER_REDACTION_FAILED", "R_FILE_CONTENT_DECISION_PENDING"):
             self.assertNotIn(retired, active_reasons)
+
+    def test_log_path_normalizes_double_slashes(self) -> None:
+        self.assertEqual("conn", normalize_log_path("/logs//conn.log"))
+        self.assertEqual("conn", normalize_log_path("//logs///conn.log"))
+        self.assertEqual("conn", normalize_log_path("logs/./conn.log"))
 
     def test_mapping_table_keeps_canonical_names_and_no_legacy_aliases(self) -> None:
         rows = mapping_table()

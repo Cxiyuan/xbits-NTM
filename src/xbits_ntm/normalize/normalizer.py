@@ -184,6 +184,28 @@ class _Prepared:
     identity_edges: tuple[int, ...] = ()
 
 
+def _health_input_with_field_reasons(
+    raw: Any, fields: Mapping[str, Mapping[str, Any]]
+) -> Any:
+    """Propagate enum-unknown field degradation into health reason counters."""
+
+    if not isinstance(raw, Mapping):
+        return raw
+    if not any(
+        isinstance(state, Mapping) and state.get("reason_code") == "R_FIELD_ENUM_UNKNOWN"
+        for state in fields.values()
+    ):
+        return raw
+    updated = dict(raw)
+    reasons = raw.get("reason_codes")
+    if isinstance(reasons, list):
+        reasons = list(reasons)
+        if "R_FIELD_ENUM_UNKNOWN" not in reasons:
+            reasons.append("R_FIELD_ENUM_UNKNOWN")
+        updated["reason_codes"] = reasons
+    return updated
+
+
 def _evidence_resolution(raw: Any) -> EvidenceResolution | None:
     if raw is None:
         return None
@@ -450,6 +472,7 @@ class Normalizer:
                     snapshot,
                     producer=producer,
                     fields=fields,
+                    raw_producer=draft.get("producer"),
                 )
         if event_kind in CONTROL_EVENT_KINDS:
             return self._prepare_control(
@@ -485,7 +508,7 @@ class Normalizer:
             )
         evidence_status, evidence_ref = self._resolution_status(item.evidence)
         health = normalize_health(
-            draft.get("health"),
+            _health_input_with_field_reasons(draft.get("health"), fields),
             self.registry,
             event_kind=event_kind,
             evidence_status=evidence_status,
@@ -563,25 +586,64 @@ class Normalizer:
         *,
         producer: Mapping[str, Any],
         fields: Mapping[str, Mapping[str, Any]],
+        raw_producer: Any | None = None,
     ) -> dict[str, Any]:
         """Fail-closed D4 baseline injection; D3 provider wiring pending."""
 
-        if producer.get("config_sha256") != snapshot.config_sha256:
-            raise NormalizationError(
-                E_AUTHORITY_CONFLICT,
-                "producer.config_sha256 differs from D3 config snapshot config_sha256",
-            )
+        producer_identity = raw_producer if isinstance(raw_producer, Mapping) else producer
+        expected_producer = {
+            "engine_version": snapshot.ndpi_version,
+            "binary_sha256": snapshot.binary_sha256,
+            "config_sha256": snapshot.config_sha256,
+            "exporter_version": snapshot.exporter_version,
+            "exporter_binary_sha256": snapshot.exporter_binary_sha256,
+            "exporter_config_sha256": snapshot.exporter_config_sha256,
+            "license_mode": snapshot.license_mode,
+            "license_sha256": snapshot.license_sha256,
+        }
+        for key, expected in expected_producer.items():
+            actual = producer_identity.get(key)
+            if not isinstance(actual, str) or not actual:
+                raise NormalizationError(
+                    E_AUTHORITY_CONFLICT,
+                    f"producer.{key} is required to match config snapshot {expected!r}",
+                )
+            if actual != expected:
+                raise NormalizationError(
+                    E_AUTHORITY_CONFLICT,
+                    f"producer.{key} {actual!r} conflicts with config snapshot {expected!r}",
+                )
+        for key in ("engine_version", "binary_sha256", "config_sha256"):
+            if producer.get(key) != producer_identity.get(key):
+                raise NormalizationError(
+                    E_AUTHORITY_CONFLICT,
+                    f"normalized producer.{key} differs from draft producer",
+                )
         updated = apply_config_snapshot_to_event_provenance(provenance, snapshot)
         expected_fields = {
+            "ndpi.engine.version": snapshot.ndpi_version,
+            "ndpi.engine.binary_sha256": snapshot.binary_sha256,
             "ndpi.config.sha256": snapshot.config_sha256,
+            "ndpi.exporter.version": snapshot.exporter_version,
+            "ndpi.exporter.binary_sha256": snapshot.exporter_binary_sha256,
             "ndpi.exporter.config_sha256": snapshot.exporter_config_sha256,
+            "ndpi.license.mode": snapshot.license_mode,
+            "ndpi.license.sha256": snapshot.license_sha256,
             "ndpi.risk.bitmap_version": snapshot.risk_bitmap_version,
             "ndpi.risk.model_version": snapshot.model_version,
         }
         for name, expected in expected_fields.items():
             state = fields.get(name)
-            if state is None or state.get("state") != "present":
-                continue
+            if state is None:
+                raise NormalizationError(
+                    E_AUTHORITY_CONFLICT,
+                    f"{name} is missing from draft fields; config snapshot requires present",
+                )
+            if state.get("state") != "present":
+                raise NormalizationError(
+                    E_AUTHORITY_CONFLICT,
+                    f"{name} state {state.get('state')!r} is not present; config snapshot requires present",
+                )
             if state.get("value") != expected:
                 raise NormalizationError(
                     E_AUTHORITY_CONFLICT,
@@ -639,7 +701,7 @@ class Normalizer:
             )
 
         health = normalize_health(
-            draft.get("health"),
+            _health_input_with_field_reasons(draft.get("health"), fields),
             self.registry,
             event_kind=event_kind,
             evidence_status="not_applicable",

@@ -77,6 +77,34 @@ WALLCLOCK_EXCLUDED_SOURCES = frozenset(
         "processing_completion_timestamp",
     }
 )
+ENGINE_EVENT_TS_SOURCES = {
+    "ndpi": frozenset({"ndpi_first_seen_ms_floor"}),
+    "suricata": frozenset({"suricata_eve_timestamp"}),
+    "zeek": frozenset({"zeek_epoch"}),
+}
+ALLOWED_CAPTURE_TS_SOURCES = frozenset({"pcap_frame"})
+PROCESS_TIME_SOURCE_ALIASES = frozenset(
+    {
+        "process_ts",
+        "processing_ts",
+        "process_ts_utc_ns",
+        "processing_time",
+        "processing_completion",
+        "processing_completion_timestamp",
+        "delivery_ts",
+        "gateway_ts",
+        "inferred_event_ts",
+        "worker_clock",
+        "worker_time",
+        "stats_wallclock",
+    }
+)
+TP_STATUS_SOURCE_MASK = (
+    TP_STATUS_TS_SOFTWARE
+    | TP_STATUS_TS_RAW_HARDWARE
+    | TP_STATUS_TS_SYS_HARDWARE
+    | TP_STATUS_TS_PHCDRIFT
+)
 
 
 @dataclass(frozen=True)
@@ -130,6 +158,8 @@ def timestamp_source_from_tp_status(tp_status: int | None) -> str:
         raise ValueError("tp_status is required to derive timestamp_source")
     if tp_status < 0 or tp_status > 0xFFFFFFFF:
         raise ValueError(f"tp_status is outside the 32-bit mask: {tp_status!r}")
+    if tp_status & TP_STATUS_SOURCE_MASK == 0:
+        raise ValueError(f"tp_status has no known timestamp source bit: 0x{tp_status:x}")
     hw = tp_status & (TP_STATUS_TS_RAW_HARDWARE | TP_STATUS_TS_PHCDRIFT) != 0
     sys_hw = tp_status & TP_STATUS_TS_SYS_HARDWARE != 0
     sw = tp_status & TP_STATUS_TS_SOFTWARE != 0
@@ -142,7 +172,7 @@ def timestamp_source_from_tp_status(tp_status: int | None) -> str:
         return "fallback"
     if sw:
         return "SW"
-    return "fallback"
+    raise ValueError(f"tp_status has no known timestamp source bit: 0x{tp_status:x}")
 
 
 def validate_capture_timestamp_source(timestamp_source: str, tp_status: int | None) -> None:
@@ -153,7 +183,7 @@ def validate_capture_timestamp_source(timestamp_source: str, tp_status: int | No
     derived = timestamp_source_from_tp_status(tp_status)
     if timestamp_source == "HW" and derived != "HW":
         raise ValueError("HW claimed without TPACKET_V3 hardware tp_status bit")
-    if timestamp_source != derived and not (timestamp_source == "fallback" and derived == "fallback"):
+    if timestamp_source != derived:
         raise ValueError(
             f"timestamp_source {timestamp_source} conflicts with tp_status-derived {derived}"
         )
@@ -409,6 +439,23 @@ def _time_state(value: Any, state: Any, reason: Any, allowed: frozenset[str]) ->
     return errors
 
 
+def normalize_record_source_path(source_file: str) -> str:
+    """Normalize relative POSIX source paths by collapsing empty/``.`` segments."""
+
+    if not isinstance(source_file, str) or not source_file:
+        return source_file
+    if source_file.startswith("/") or "\\" in source_file:
+        return source_file
+    parts: list[str] = []
+    for part in source_file.split("/"):
+        if part in ("", "."):
+            continue
+        parts.append(part)
+    if not parts:
+        return source_file
+    return "/".join(parts)
+
+
 def _base_timeline_record(
     *,
     engine: str,
@@ -466,7 +513,11 @@ def _base_timeline_record(
         "community_id_state": "present" if community_id is not None else "unknown",
         "community_id_reason_code": None if community_id is not None else "R_FIELD_STRUCTURALLY_ABSENT",
         "canonical_five_tuple": list(canonical_five_tuple) if canonical_five_tuple is not None else None,
-        "event_source_file": event_source_file,
+        "event_source_file": (
+            normalize_record_source_path(event_source_file)
+            if event_source_file is not None
+            else None
+        ),
     }
 
 
@@ -673,6 +724,65 @@ def build_engine_timeline_record(
     return record
 
 
+def _validate_candidate_set(
+    record: Mapping[str, Any],
+    *,
+    candidate_key: str,
+    timestamp_value_key: str,
+    timestamp_state_key: str,
+    first_key: str,
+    last_key: str,
+    unique_key: str,
+    errors: list[str],
+) -> None:
+    candidate_set = record.get(candidate_key)
+    if candidate_set is None:
+        return
+    if not isinstance(candidate_set, list):
+        errors.append("CANDIDATE_SET_INVALID")
+        return
+    flow_key = record.get("flow_key")
+    previous_key: tuple[int, int] | None = None
+    bucket_ms: int | None = None
+    if record.get(timestamp_state_key) == "present" and isinstance(
+        record.get(timestamp_value_key), str
+    ):
+        try:
+            bucket_ms = parse_utc_ns(str(record[timestamp_value_key])) // 1_000_000
+        except ValueError:
+            bucket_ms = None
+    for item in candidate_set:
+        if not isinstance(item, Mapping):
+            errors.append("CANDIDATE_SET_INVALID")
+            continue
+        if flow_key is not None and item.get("flow") != flow_key:
+            errors.append("CANDIDATE_INCLUDES_OTHER_FLOW")
+        ts_ns = item.get("ts_ns")
+        frame = item.get("frame")
+        if (
+            not isinstance(ts_ns, int)
+            or isinstance(ts_ns, bool)
+            or not isinstance(frame, int)
+            or isinstance(frame, bool)
+        ):
+            errors.append("CANDIDATE_SET_INVALID")
+            continue
+        current_key = (ts_ns, frame)
+        if previous_key is not None and current_key < previous_key:
+            errors.append("CANDIDATE_SET_NOT_SORTED")
+        previous_key = current_key
+        if bucket_ms is not None and not (
+            bucket_ms * 1_000_000 <= ts_ns < (bucket_ms + 1) * 1_000_000
+        ):
+            errors.append("CANDIDATE_OUTSIDE_EVENT_TS_BUCKET")
+    if candidate_set:
+        if record.get(first_key) != candidate_set[0] or record.get(last_key) != candidate_set[-1]:
+            errors.append("CANDIDATE_SET_NOT_PRESERVED")
+        expected_unique = len(candidate_set) == 1
+        if record.get(unique_key) != expected_unique:
+            errors.append("CANDIDATE_SET_NOT_PRESERVED")
+
+
 def validate_timeline_record(record: Mapping[str, Any], *, allow_synthetic: bool = False) -> tuple[str, ...]:
     errors: list[str] = []
     if not isinstance(record, Mapping):
@@ -693,12 +803,23 @@ def validate_timeline_record(record: Mapping[str, Any], *, allow_synthetic: bool
         )
     if record.get("process_ts_participates_in_event_time_consistency") is True:
         errors.append("K2_NEG_01_PROCESS_TIME_SUBSTITUTION")
-    for source_key in ("event_ts_source", "capture_ts_source"):
+    engine_name = str(record.get("engine"))
+    source_rules = (
+        ("event_ts_source", ENGINE_EVENT_TS_SOURCES.get(engine_name, frozenset())),
+        ("capture_ts_source", ALLOWED_CAPTURE_TS_SOURCES),
+    )
+    for source_key, allowed_sources in source_rules:
         value = record.get(source_key)
-        if value in {"process_ts", "delivery_ts"}:
-            errors.append("K2_NEG_01_PROCESS_TIME_SUBSTITUTION")
         if is_excluded_stats_wallclock(value):
             errors.append("K2_NEG_STATS_WALLCLOCK")
+            continue
+        if (
+            not isinstance(value, str)
+            or not value
+            or value in PROCESS_TIME_SOURCE_ALIASES
+            or value not in allowed_sources
+        ):
+            errors.append("K2_NEG_01_PROCESS_TIME_SUBSTITUTION")
     if record.get("engine") in {"ndpi", "suricata", "zeek"} and "precision" in record:
         try:
             validate_precision(
@@ -717,46 +838,33 @@ def validate_timeline_record(record: Mapping[str, Any], *, allow_synthetic: bool
         timestamp_source = record.get("timestamp_source")
         if record.get("hw_claimed_without_tp_status") is True:
             errors.append("K2_TIMESTAMP_SOURCE_INVALID:HW without tp_status")
-        tp_status_present = "tp_status" in record and record.get("tp_status") is not None
-        tp_status = record.get("tp_status") if tp_status_present else record.get("_derived_tp_status")
-        if not tp_status_present and tp_status is None:
+        if "tp_status" not in record or record.get("tp_status") is None:
             errors.append("K3_TP_STATUS_MISSING")
-        try:
-            validate_capture_timestamp_source(str(timestamp_source), tp_status)
-        except ValueError as exc:
-            errors.append(f"K2_TIMESTAMP_SOURCE_INVALID:{exc}")
-    candidate_set = record.get("candidate_set")
-    if candidate_set is not None:
-        if not isinstance(candidate_set, list):
-            errors.append("CANDIDATE_SET_INVALID")
         else:
-            flow_key = record.get("flow_key")
-            previous_key: tuple[int, int] | None = None
-            for item in candidate_set:
-                if not isinstance(item, Mapping):
-                    errors.append("CANDIDATE_SET_INVALID")
-                    continue
-                if flow_key is not None and item.get("flow") != flow_key:
-                    errors.append("CANDIDATE_INCLUDES_OTHER_FLOW")
-                ts_ns = item.get("ts_ns")
-                frame = item.get("frame")
-                if not isinstance(ts_ns, int) or isinstance(ts_ns, bool) or not isinstance(frame, int) or isinstance(frame, bool):
-                    errors.append("CANDIDATE_SET_INVALID")
-                    continue
-                current_key = (ts_ns, frame)
-                if previous_key is not None and current_key < previous_key:
-                    errors.append("CANDIDATE_SET_NOT_SORTED")
-                previous_key = current_key
-                if record.get("event_ts_state") == "present" and isinstance(record.get("event_ts_utc_ns"), str):
-                    bucket_ms = parse_utc_ns(str(record["event_ts_utc_ns"])) // 1_000_000
-                    if not bucket_ms * 1_000_000 <= ts_ns < (bucket_ms + 1) * 1_000_000:
-                        errors.append("CANDIDATE_OUTSIDE_EVENT_TS_BUCKET")
-            if candidate_set:
-                if record.get("first_candidate") != candidate_set[0] or record.get("last_candidate") != candidate_set[-1]:
-                    errors.append("CANDIDATE_SET_NOT_PRESERVED")
-                expected_unique = len(candidate_set) == 1
-                if record.get("candidate_set_unique") != expected_unique:
-                    errors.append("CANDIDATE_SET_NOT_PRESERVED")
+            try:
+                validate_capture_timestamp_source(str(timestamp_source), record.get("tp_status"))
+            except ValueError as exc:
+                errors.append(f"K2_TIMESTAMP_SOURCE_INVALID:{exc}")
+    _validate_candidate_set(
+        record,
+        candidate_key="candidate_set",
+        timestamp_value_key="event_ts_utc_ns",
+        timestamp_state_key="event_ts_state",
+        first_key="first_candidate",
+        last_key="last_candidate",
+        unique_key="candidate_set_unique",
+        errors=errors,
+    )
+    _validate_candidate_set(
+        record,
+        candidate_key="last_seen_candidate_set",
+        timestamp_value_key="last_seen_ts_utc_ns",
+        timestamp_state_key="last_seen_state",
+        first_key="last_seen_first_candidate",
+        last_key="last_seen_last_candidate",
+        unique_key="last_seen_candidate_set_unique",
+        errors=errors,
+    )
     if record.get("event_source_file") is not None:
         try:
             validate_record_path(
@@ -769,20 +877,44 @@ def validate_timeline_record(record: Mapping[str, Any], *, allow_synthetic: bool
 
 
 def validate_record_path(source_file: str, *, allow_synthetic: bool = False) -> None:
-    if not source_file:
+    if not isinstance(source_file, str) or not source_file:
         raise ValueError("event_source_file is required")
     if source_file.startswith("/") or "\\" in source_file:
         raise ValueError("event_source_file must be relative POSIX path")
     parts = source_file.split("/")
     if any(part == ".." for part in parts):
         raise ValueError("event_source_file path traversal rejected")
-    if source_file.startswith("helpers/fixtures/synthetic/"):
+    normalized = normalize_record_source_path(source_file)
+    if not normalized or "\\" in normalized or normalized.startswith("/"):
+        raise ValueError("event_source_file must be relative POSIX path")
+    if any(part in {"", ".", ".."} for part in normalized.split("/")):
+        raise ValueError("event_source_file must be a normalized relative POSIX path")
+    if normalized.startswith("helpers/fixtures/synthetic/"):
         if not allow_synthetic:
             raise ValueError("synthetic source requires --allow-synthetic")
         return
-    if source_file.startswith("raw/"):
+    if normalized.startswith("raw/"):
         return
     raise ValueError(f"event_source_file outside raw/ or synthetic root: {source_file}")
+
+
+def _canonical_alignment_tuple(value: Any) -> tuple[Any, ...] | None:
+    try:
+        from xbits_ntm.normalize.identity import canonical_five_tuple_from_sequence
+
+        return canonical_five_tuple_from_sequence(value)
+    except Exception:
+        return None
+
+
+def _alignment_key_present(
+    record: Mapping[str, Any], value_key: str, state_key: str, reason_key: str
+) -> bool:
+    return (
+        record.get(state_key) == "present"
+        and record.get(value_key) is not None
+        and record.get(reason_key) is None
+    )
 
 
 def validate_alignment_key(
@@ -795,34 +927,66 @@ def validate_alignment_key(
     claimed_flow_key: str | None = None,
     expected_flow_key: str | None = None,
 ) -> tuple[str, ...]:
-    """Validate the K2 alignment key: community_id + capture_ts + five-tuple."""
+    """Validate the K2 alignment key: community_id + capture_ts + five-tuple.
+
+    Both the record and optional peer must carry all three contract keys as
+    present with null reason codes and equal canonical values; any missing,
+    degraded, drifting or non-canonical key fails closed.
+    """
 
     errors: list[str] = []
-    if record.get("community_id_state") != "present" or record.get("community_id") is None:
+    expected_tuple = _canonical_alignment_tuple(expected_five_tuple)
+    record_community_present = _alignment_key_present(
+        record, "community_id", "community_id_state", "community_id_reason_code"
+    )
+    if not record_community_present:
         errors.append("K2_NEG_04_COMMUNITY_ID_MISSING")
-    elif record.get("community_id_reason_code") is not None:
-        errors.append("K2_NEG_04_COMMUNITY_ID_MISSING")
-    if record.get("community_id") != expected_community_id:
+    if record.get("community_id") is not None and record.get("community_id") != expected_community_id:
         errors.append("K2_NEG_05_COMMUNITY_ID_MISMATCH")
-    if peer_record is not None:
-        if peer_record.get("community_id") is not None and peer_record.get("community_id") != record.get("community_id"):
-            errors.append("K2_NEG_05_COMMUNITY_ID_MISMATCH")
-        if record.get("capture_ts_state") != "present" or record.get("capture_ts_utc_ns") != expected_capture_ts_utc_ns:
-            errors.append("K2_NEG_06_CROSS_FLOW_REUSE")
-        if peer_record.get("capture_ts_utc_ns") != record.get("capture_ts_utc_ns"):
-            errors.append("K2_NEG_06_CROSS_FLOW_REUSE")
-        if peer_record.get("canonical_five_tuple") != record.get("canonical_five_tuple"):
-            errors.append("K2_NEG_06_CROSS_FLOW_REUSE")
-    if list(record.get("canonical_five_tuple") or []) != list(expected_five_tuple):
-        errors.append("K2_NEG_05_FIVE_TUPLE_MISMATCH")
-    if record.get("capture_ts_state") != "present" or record.get("capture_ts_utc_ns") != expected_capture_ts_utc_ns:
+    record_capture_present = _alignment_key_present(
+        record, "capture_ts_utc_ns", "capture_ts_state", "capture_ts_reason_code"
+    )
+    if (
+        not record_capture_present
+        or record.get("capture_ts_utc_ns") != expected_capture_ts_utc_ns
+    ):
         errors.append("K2_NEG_06_CROSS_FLOW_REUSE")
+    record_tuple = _canonical_alignment_tuple(record.get("canonical_five_tuple"))
+    if record_tuple is None or expected_tuple is None or record_tuple != expected_tuple:
+        errors.append("K2_NEG_05_FIVE_TUPLE_MISMATCH")
+    if peer_record is not None:
+        peer_community_present = _alignment_key_present(
+            peer_record, "community_id", "community_id_state", "community_id_reason_code"
+        )
+        if not peer_community_present:
+            errors.append("K2_NEG_04_COMMUNITY_ID_MISSING")
+        if peer_record.get("community_id") is not None and (
+            peer_record.get("community_id") != record.get("community_id")
+            or peer_record.get("community_id") != expected_community_id
+        ):
+            errors.append("K2_NEG_05_COMMUNITY_ID_MISMATCH")
+        peer_capture_present = _alignment_key_present(
+            peer_record, "capture_ts_utc_ns", "capture_ts_state", "capture_ts_reason_code"
+        )
+        if (
+            not peer_capture_present
+            or peer_record.get("capture_ts_utc_ns") != record.get("capture_ts_utc_ns")
+            or peer_record.get("capture_ts_utc_ns") != expected_capture_ts_utc_ns
+        ):
+            errors.append("K2_NEG_06_CROSS_FLOW_REUSE")
+        peer_tuple = _canonical_alignment_tuple(peer_record.get("canonical_five_tuple"))
+        if peer_tuple is None:
+            errors.append("K2_NEG_05_FIVE_TUPLE_MISMATCH")
+        else:
+            if record_tuple is not None and peer_tuple != record_tuple:
+                errors.append("K2_NEG_06_CROSS_FLOW_REUSE")
+            if expected_tuple is not None and peer_tuple != expected_tuple:
+                errors.append("K2_NEG_05_FIVE_TUPLE_MISMATCH")
     if claimed_flow_key is not None and record.get("flow_key") not in (None, claimed_flow_key):
         errors.append("K2_NEG_06_CROSS_FLOW_REUSE")
     if expected_flow_key is not None and claimed_flow_key is not None and expected_flow_key != claimed_flow_key:
         errors.append("K2_NEG_06_CROSS_FLOW_REUSE")
     return tuple(dict.fromkeys(errors))
-
 
 def validate_bucket_selection(
     frames: Iterable[FrameTime | Mapping[str, Any]],
