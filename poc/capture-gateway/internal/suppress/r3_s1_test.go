@@ -483,8 +483,21 @@ func TestR3ReasonRegistryMatchesFrozenFiles(t *testing.T) {
 		expectedRetired[code] = struct{}{}
 	}
 	registry := DefaultReasonRegistry()
-	if !reflect.DeepEqual(registry.Active, expectedActive) {
-		t.Fatalf("active reason codes drift:\n got=%v\nwant=%v", registry.Active, expectedActive)
+	if !reflect.DeepEqual(R3ActiveReasonCodes, expectedActive) {
+		t.Fatalf("r3 active reason codes drift:\n got=%v\nwant=%v", R3ActiveReasonCodes, expectedActive)
+	}
+	expectedEffective := map[string]struct{}{}
+	for code := range expectedActive {
+		expectedEffective[code] = struct{}{}
+	}
+	for code := range V07R4AdditiveReasonCodes {
+		expectedEffective[code] = struct{}{}
+	}
+	if !reflect.DeepEqual(registry.Active, expectedEffective) {
+		t.Fatalf("effective active reason codes drift:\n got=%v\nwant=%v", registry.Active, expectedEffective)
+	}
+	if registry.Check("R_FIELD_DECODE_UNSUPPORTED") != ReasonActive {
+		t.Fatal("v0.7-r4 additive reason code R_FIELD_DECODE_UNSUPPORTED must be active")
 	}
 	if !reflect.DeepEqual(registry.Retired, expectedRetired) {
 		t.Fatalf("retired reason codes drift:\n got=%v\nwant=%v", registry.Retired, expectedRetired)

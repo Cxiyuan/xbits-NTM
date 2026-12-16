@@ -89,8 +89,11 @@ class VerifyZeekSiteTests(unittest.TestCase):
         site = self._site()
         for path in sorted(site.rglob("*")):
             if path.is_file():
+                rel = path.relative_to(site).as_posix()
+                if rel == "field-coverage-db-v0.7-r4.json":
+                    continue
                 entries.append(
-                    (path.relative_to(site).as_posix(), hashlib.sha256(path.read_bytes()).hexdigest())
+                    (rel, hashlib.sha256(path.read_bytes()).hexdigest())
                 )
         blob = "".join(f"{rel}\0{digest}\n" for rel, digest in entries).encode("utf-8")
         return hashlib.sha256(blob).hexdigest()

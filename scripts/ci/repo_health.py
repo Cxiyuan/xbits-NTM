@@ -41,6 +41,7 @@ REQUIRED_FILES = (
     "scripts/ci/contract_limitations.py",
     "scripts/ci/create_contract_fixture.py",
     "scripts/ci/verify_contract_package.py",
+    "scripts/ci/verify_db_v07_r4.py",
     "scripts/ci/verify_suricata_deploy.py",
     "scripts/ci/update_m1_evidence.py",
     "tools/tests/test_poc_tools.py",
@@ -56,6 +57,11 @@ REQUIRED_FILES = (
     "src/xbits_ntm/contracts.py",
     "src/xbits_ntm/run_manifest.py",
     "src/xbits_ntm/contract-pin.json",
+    "src/xbits_ntm/db/field_catalog_v0.7.json",
+    "src/xbits_ntm/db/field_overlay_v0.7_r4.json",
+    "src/xbits_ntm/db/db_observation_v1.schema.json",
+    "src/xbits_ntm/db/db_algorithms_v1.json",
+    "poc/zeek-site/field-coverage-db-v0.7-r4.json",
     "src/xbits_ntm/schemas/contract-bundle-manifest-v1.schema.json",
     "src/xbits_ntm/schemas/contract-pin-v1.schema.json",
     "src/xbits_ntm/schemas/run-manifest-v1.schema.json",
@@ -2679,6 +2685,24 @@ def check_suricata_static_gate() -> str:
     return "CI and compose deployment wire the verified deploy/suricata.yaml static gate"
 
 
+def check_db_v07_r4_gate() -> str:
+    workflow = yaml.safe_load(CI_WORKFLOW.read_text(encoding="utf-8"))
+    jobs = workflow.get("jobs") if isinstance(workflow, dict) else None
+    health = jobs.get(HEALTH_JOB) if isinstance(jobs, dict) else None
+    steps = health.get("steps", []) if isinstance(health, dict) else []
+    expected = "python3 -B scripts/ci/verify_db_v07_r4.py"
+    matches = [
+        step
+        for step in steps
+        if isinstance(step, dict) and expected in str(step.get("run", ""))
+    ]
+    if len(matches) != 1:
+        raise AssertionError(
+            "repository-health must run scripts/ci/verify_db_v07_r4.py exactly once"
+        )
+    return "repository-health runs the independent DB v0.7-r4 contract verifier"
+
+
 def check_ui_contract_fixture_wiring() -> str:
     ui_root = ROOT / "poc" / "capture-gateway" / "ui"
     fixture_root = ui_root / "tests" / "fixtures" / "contract"
@@ -2837,6 +2861,7 @@ def main() -> int:
 
     record("capture-contract", check_capture_contract)
     record("suricata-static-gate", check_suricata_static_gate)
+    record("db-v07-r4-gate", check_db_v07_r4_gate)
     record("ui-contract-fixture-wiring", check_ui_contract_fixture_wiring)
     record("diff-whitespace", check_diff_whitespace)
 

@@ -195,16 +195,15 @@
         "sql": "SELECT * FROM secret",
         "connection_outcome": "ok"
       },
+      "expected_present": {
+        "postgresql.connection_outcome": "incomplete"
+      },
       "expected_missing": {
         "postgresql.username": [
           "not_observed",
           "R_MALFORMED_RECORD"
         ],
         "postgresql.sql_template": [
-          "not_observed",
-          "R_MALFORMED_RECORD"
-        ],
-        "postgresql.connection_outcome": [
           "not_observed",
           "R_MALFORMED_RECORD"
         ]
@@ -334,7 +333,7 @@
         "reply_type": "bulk"
       },
       "expected_present": {
-        "redis.resp_version": 3,
+        "redis.resp_version": "3",
         "redis.command": "GET",
         "redis.auth_mechanism": "none",
         "redis.connection_outcome": "ok"
@@ -475,16 +474,15 @@
         "reply_type": "simple",
         "connection_outcome": "ok"
       },
+      "expected_present": {
+        "redis.connection_outcome": "incomplete"
+      },
       "expected_missing": {
         "redis.command": [
           "not_observed",
           "R_MALFORMED_RECORD"
         ],
         "redis.key_sha256": [
-          "not_observed",
-          "R_MALFORMED_RECORD"
-        ],
-        "redis.connection_outcome": [
           "not_observed",
           "R_MALFORMED_RECORD"
         ]
@@ -756,16 +754,15 @@
         "sql": "SELECT 1",
         "connection_outcome": "ok"
       },
+      "expected_present": {
+        "mysql.connection_outcome": "incomplete"
+      },
       "expected_missing": {
         "mysql.username": [
           "not_observed",
           "R_MALFORMED_RECORD"
         ],
         "mysql.sql_template": [
-          "not_observed",
-          "R_MALFORMED_RECORD"
-        ],
-        "mysql.connection_outcome": [
           "not_observed",
           "R_MALFORMED_RECORD"
         ]

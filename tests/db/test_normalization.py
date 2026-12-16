@@ -166,9 +166,15 @@ class DatabaseNormalizationTests(unittest.TestCase):
             self._draft(dict(bad_flags.fields), bad_flags.health_reason_codes)
         )
         self.normalizer.event_validator.validate(event)
-        for state in event["fields"].values():
-            self.assertEqual("not_observed", state["state"])
-            self.assertEqual("R_MALFORMED_RECORD", state["reason_code"])
+        outcome = event["fields"]["redis.connection_outcome"]
+        self.assertEqual("present", outcome["state"])
+        self.assertEqual("incomplete", outcome["value"])
+        self.assertIsNone(outcome["reason_code"])
+        for name, state in event["fields"].items():
+            if name == "redis.connection_outcome":
+                continue
+            self.assertEqual("not_observed", state["state"], name)
+            self.assertEqual("R_MALFORMED_RECORD", state["reason_code"], name)
         self.assertIn("R_MALFORMED_RECORD", event["health"]["reason_codes"])
 
     def test_unknown_enum_reason_is_accepted_by_normalizer_overlay(self) -> None:

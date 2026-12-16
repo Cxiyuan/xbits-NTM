@@ -11,7 +11,12 @@ from copy import deepcopy
 
 from xbits_ntm.contracts import ContractBundle
 from xbits_ntm.ndpi.risk import Z8_REASON_CODES
-from xbits_ntm.db.common import DB_FIELD_PATTERNS, DB_FIELD_SPECS
+from xbits_ntm.db.common import (
+    DB_FIELD_PATTERNS,
+    DB_FIELD_SPECS,
+    RAW_SQL_REF_RE,
+    SQLSTATE_RE,
+)
 from xbits_ntm.suricata.fields import SURICATA_V07_FIELD_RULES
 
 from .errors import (
@@ -533,6 +538,7 @@ class FrozenRegistry:
             "R_FIELD_NOT_APPLICABLE": (("any",), ("not_applicable",), "null_only"),
             "R_FIELD_ENUM_UNKNOWN": (("any",), ("not_observed", "absent"), "null_only"),
             "R_OBJECT_MISSING": (("any",), ("not_observed",), "null_only"),
+            "R_FIELD_DECODE_UNSUPPORTED": (("any",), ("not_observed",), "null_only"),
             # v0.7 Suricata payload field-size cap reason (active overlay;
             # frozen v0.6.1 registry bytes are untouched, same DB/Z8 pattern).
             "R_OBJECT_TRUNCATED": (("any",), ("not_observed",), "null_only"),
@@ -542,7 +548,11 @@ class FrozenRegistry:
                 continue
             reasons[code] = ReasonRule(
                 code=code,
-                applicable_scopes=("finding", "field", "health"),
+                applicable_scopes=(
+                    ("field", "health")
+                    if code == "R_FIELD_DECODE_UNSUPPORTED"
+                    else ("finding", "field", "health")
+                ),
                 allowed_conclusions=tuple(item for item in conclusions if item != "any") or ("UNDETERMINED",),
                 allowed_field_states=field_states,
                 loss_window_policy=loss_policy,
@@ -787,11 +797,14 @@ class FrozenRegistry:
             )
 
 
-def _validate_db_present_value(name: str, value: Any, spec: Mapping[str, Any]) -> bool:
-    """Validate present DB value type/enum; return True for unknown enum values.
+def _validate_db_present_value(
+    name: str, value: Any, spec: Mapping[str, Any]
+) -> str | None:
+    """Validate a present DB value and return a fail-closed downgrade reason.
 
-    Unknown enum values are degraded to ``not_observed`` + R_FIELD_ENUM_UNKNOWN
-    by the caller instead of being accepted as present.
+    Missing enum metadata degrades to ``R_FIELD_DECODE_UNSUPPORTED`` while an
+    unlisted value for a closed enum degrades to ``R_FIELD_ENUM_UNKNOWN``.
+    Structural type/range defects remain authority conflicts.
     """
 
     kind = spec.get("python_kind")
@@ -800,7 +813,7 @@ def _validate_db_present_value(name: str, value: Any, spec: Mapping[str, Any]) -
             raise FieldNormalizationError(
                 E_AUTHORITY_CONFLICT, f"DB field {name!r} requires a boolean value"
             )
-        return False
+        return None
     if kind == "integer":
         minimum = int(spec["min"])
         maximum = int(spec["max"])
@@ -813,20 +826,16 @@ def _validate_db_present_value(name: str, value: Any, spec: Mapping[str, Any]) -
                 E_AUTHORITY_CONFLICT,
                 f"DB field {name!r} requires an integer in {minimum}..{maximum}",
             )
-        return False
+        return None
     if kind == "enum":
         enum_values = spec.get("enum")
-        if enum_values is None:
-            if not isinstance(value, str) or not value:
-                raise FieldNormalizationError(
-                    E_AUTHORITY_CONFLICT, f"DB field {name!r} requires a non-empty string"
-                )
-            return False
+        if not isinstance(enum_values, (list, tuple)) or not enum_values:
+            return "R_FIELD_DECODE_UNSUPPORTED"
         if name == "redis.resp_version" and isinstance(value, int) and not isinstance(value, bool):
             valid = str(value) in enum_values
         else:
             valid = isinstance(value, str) and value in enum_values
-        return not valid
+        return None if valid else "R_FIELD_ENUM_UNKNOWN"
     if kind == "string":
         if not isinstance(value, str) or not value:
             raise FieldNormalizationError(
@@ -836,7 +845,15 @@ def _validate_db_present_value(name: str, value: Any, spec: Mapping[str, Any]) -
             raise FieldNormalizationError(
                 E_AUTHORITY_CONFLICT, f"DB field {name!r} requires a lowercase SHA-256"
             )
-        return False
+        if name.endswith(".sqlstate") and SQLSTATE_RE.fullmatch(value) is None:
+            raise FieldNormalizationError(
+                E_AUTHORITY_CONFLICT, f"DB field {name!r} requires a five-character SQLSTATE"
+            )
+        if name.endswith(".raw_sql_ref") and RAW_SQL_REF_RE.fullmatch(value) is None:
+            raise FieldNormalizationError(
+                E_AUTHORITY_CONFLICT, f"DB field {name!r} has an invalid raw_sql_ref format"
+            )
+        return None
     raise FieldNormalizationError(
         E_CONTRACT_INVALID, f"DB field {name!r} has unsupported catalog type {kind!r}"
     )
@@ -910,11 +927,14 @@ def _validate_db_field_state(
             raise FieldNormalizationError(
                 E_AUTHORITY_CONFLICT, f"present field {name!r} cannot carry a reason code"
             )
-        if _validate_db_present_value(name, value, spec):
+        downgrade_reason = _validate_db_present_value(name, value, spec)
+        if downgrade_reason is not None:
             state = "not_observed"
             value = None
-            reason_code = "R_FIELD_ENUM_UNKNOWN"
+            reason_code = downgrade_reason
             loss_window_pct = None
+        elif name == "redis.resp_version" and isinstance(value, int) and not isinstance(value, bool):
+            value = str(value)
     else:
         if value is not None:
             raise FieldNormalizationError(
@@ -997,12 +1017,13 @@ def normalize_engine_field_states(
                 registry, canonical, state_input, default_source=None
             )
             normalized[canonical] = normalized_state
+            reason_code = normalized_state.get("reason_code")
             if (
                 health_reasons is not None
-                and normalized_state.get("reason_code") == "R_FIELD_ENUM_UNKNOWN"
-                and "R_FIELD_ENUM_UNKNOWN" not in health_reasons
+                and reason_code in {"R_FIELD_ENUM_UNKNOWN", "R_FIELD_DECODE_UNSUPPORTED"}
+                and reason_code not in health_reasons
             ):
-                health_reasons.append("R_FIELD_ENUM_UNKNOWN")
+                health_reasons.append(reason_code)
         else:
             normalized[canonical] = registry.validate_field_state(canonical, state_input)
     return normalized

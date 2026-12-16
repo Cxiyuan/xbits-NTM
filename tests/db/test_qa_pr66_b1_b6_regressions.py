@@ -395,9 +395,16 @@ class B6StrictBooleanFlagTests(unittest.TestCase):
                 result = map_observation(observation)
                 self.assertEqual("malformed", result.visibility)
                 self.assertEqual(("R_MALFORMED_RECORD",), result.health_reason_codes)
-                for state in result.fields.values():
-                    self.assertEqual("not_observed", state["state"])
-                    self.assertEqual("R_MALFORMED_RECORD", state["reason_code"])
+                protocol = observation["protocol"]
+                outcome = result.fields[f"{protocol}.connection_outcome"]
+                self.assertEqual("present", outcome["state"])
+                self.assertEqual("incomplete", outcome["value"])
+                self.assertIsNone(outcome["reason_code"])
+                for name, state in result.fields.items():
+                    if name == f"{protocol}.connection_outcome":
+                        continue
+                    self.assertEqual("not_observed", state["state"], name)
+                    self.assertEqual("R_MALFORMED_RECORD", state["reason_code"], name)
 
     def test_map_values_direct_non_boolean_flags_fail_closed(self) -> None:
         for protocol in ("postgresql", "redis", "mysql"):
@@ -413,8 +420,12 @@ class B6StrictBooleanFlagTests(unittest.TestCase):
                     result = map_values(protocol, {"command": "get", flag: "false"})
                     self.assertEqual("malformed", result.visibility)
                     self.assertIn("R_MALFORMED_RECORD", result.health_reason_codes)
-                    for state in result.fields.values():
-                        self.assertEqual("not_observed", state["state"])
+                    outcome = result.fields[f"{protocol}.connection_outcome"]
+                    self.assertEqual("present", outcome["state"])
+                    self.assertEqual("incomplete", outcome["value"])
+                    for name, state in result.fields.items():
+                        if name != f"{protocol}.connection_outcome":
+                            self.assertEqual("not_observed", state["state"], name)
 
     def test_real_boolean_flags_still_work(self) -> None:
         encrypted = map_observation(

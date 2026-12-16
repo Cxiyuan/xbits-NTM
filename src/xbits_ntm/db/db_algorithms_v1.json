@@ -1,0 +1,459 @@
+{
+  "schema": "xbits.db-algorithms/v1",
+  "version": "v1",
+  "status": "frozen_contract_vectors_pending_runtime_verification",
+  "no_partial_output": true,
+  "algorithms": [
+    {
+      "id": "session-key-v1",
+      "normalization_version": "session-key-v1",
+      "canonical_json": "JSON array, UTF-8, ensure_ascii=false, separators=(',', ':')",
+      "uid_formula": [
+        "dbk-v1",
+        "uid",
+        "engine_id",
+        "analyzer_component",
+        "capture_scope_id",
+        "zeek_uid"
+      ],
+      "tuple_formula": [
+        "dbk-v1",
+        "tuple",
+        "engine_id",
+        "analyzer_component",
+        "capture_scope_id",
+        "transport",
+        "orig_h",
+        "orig_p",
+        "resp_h",
+        "resp_p",
+        "first_packet_ts_ns"
+      ],
+      "emit": "dbk1: + lowercase_hex(SHA256(canonical_json_bytes))",
+      "golden_vectors": [
+        {
+          "id": "session-key-uid",
+          "method": "uid",
+          "args": [
+            "zeek-probe01",
+            "xbits/db/postgresql",
+            "cap-20261217-a",
+            "C1234567890abcdef"
+          ],
+          "expected": "dbk1:ffa2d3dd8a047caf9c64abe4d3dcbad81ecebd1ef58f91b4f46d6351736891d0"
+        },
+        {
+          "id": "session-key-tuple",
+          "method": "tuple",
+          "args": [
+            "zeek-probe01",
+            "xbits/db/postgresql",
+            "cap-20261217-a",
+            "tcp",
+            "10.0.0.1",
+            54321,
+            "10.0.0.2",
+            5432,
+            1765950000000000000
+          ],
+          "expected": "dbk1:c0c74e014c0b04335adf70027b9ec7c128773eb4696ebb9f9771d607b2820b49"
+        }
+      ],
+      "fail_closed": [
+        "missing_or_invalid_engine_id",
+        "missing_or_invalid_capture_scope_id",
+        "missing_or_invalid_analyzer_component",
+        "missing_session_start_ts_ns",
+        "uid_method_missing_zeek_uid",
+        "tuple_method_missing_fallback_or_mismatched_first_packet_ts_ns"
+      ]
+    },
+    {
+      "id": "sql-template-v1",
+      "normalization_version": "sql-template-v1",
+      "input_domain": "SQL payload decoded with negotiated protocol charset to Unicode",
+      "encoding": "protocol charset -> Unicode -> exact emitted template UTF-8 for SHA-256",
+      "ascii_sets": {
+        "IDENT": "[A-Za-z0-9_$]",
+        "DIGIT": "[0-9]",
+        "WS": "[ \\t\\n\\r\\f\\v]"
+      },
+      "introducers": [
+        "E",
+        "e",
+        "N",
+        "n",
+        "B",
+        "b",
+        "X",
+        "x"
+      ],
+      "max_code_points": 4096,
+      "sha256": "lowercase_hex(SHA256(UTF8(exact_emitted_sql_template)))",
+      "golden_vectors": [
+        {
+          "id": "sql-1",
+          "input": "SELECT * FROM users WHERE id = 42 AND name = 'alice' AND flag = x'deadbeef'",
+          "expected_template": "SELECT * FROM users WHERE id = ? AND name = ? AND flag = ?",
+          "expected_sha256": "4441a08254cfa81cb8c9cd38aac02ca3e7d33f2b8348b04c41b832ae861c9895",
+          "expected_state": "present"
+        },
+        {
+          "id": "sql-2",
+          "input": "select  N'Bob' , 3.14e-2 , 0x1F from t /* c */ where a=1 -- tail\n;",
+          "expected_template": "select ? , ? , ? from t where a=?",
+          "expected_sha256": "ec2a434e41291736b4479119bf90aa3d7d29c723244c45483888d3553930264c",
+          "expected_state": "present"
+        },
+        {
+          "id": "sql-3",
+          "input": "SELECT $$hello 'x'$$, $tag$body$tag$, \"col\" FROM t;",
+          "expected_template": "SELECT ?, ?, ? FROM t",
+          "expected_sha256": "b1f1385630b68233093109961abeb18ed981e50cce5fcb93982d5fac641009b9",
+          "expected_state": "present"
+        },
+        {
+          "id": "sql-4",
+          "input": "SELECT E'it\\'s', b'101', X'0A', .5, 1e+3 FROM t;",
+          "expected_template": "SELECT ?, ?, ?, ?, ? FROM t",
+          "expected_sha256": "33282032a428991af940574f39c3b160000408634a5ef289e04a8f78f16647c5",
+          "expected_state": "present"
+        },
+        {
+          "id": "sql-5",
+          "input": "SELECT * FROM t WHERE name = '张三' AND n = 100;",
+          "expected_template": "SELECT * FROM t WHERE name = ? AND n = ?",
+          "expected_sha256": "daa8b81803f9083d01e8fd69358e73ffda6eaff8d9c69ba64bd5b39e62aabdef",
+          "expected_state": "present"
+        }
+      ],
+      "failure_vectors": [
+        {
+          "id": "sql-fail-unterminated",
+          "input": "SELECT 'unterminated",
+          "expected_template": null,
+          "expected_sha256": null,
+          "expected_state": "not_observed",
+          "expected_reason": "R_MALFORMED_RECORD"
+        },
+        {
+          "id": "sql-fail-nested",
+          "input": "SELECT 1 /* nested /* x */ */",
+          "expected_template": null,
+          "expected_sha256": null,
+          "expected_state": "not_observed",
+          "expected_reason": "R_MALFORMED_RECORD"
+        },
+        {
+          "id": "sql-fail-hash",
+          "input": "SELECT 1 # comment",
+          "expected_template": null,
+          "expected_sha256": null,
+          "expected_state": "not_observed",
+          "expected_reason": "R_MALFORMED_RECORD"
+        },
+        {
+          "id": "sql-fail-empty",
+          "input": "   ;  ",
+          "expected_template": null,
+          "expected_sha256": null,
+          "expected_state": "not_observed",
+          "expected_reason": "R_MALFORMED_RECORD"
+        },
+        {
+          "id": "sql-fail-overlong",
+          "input_code_points": 4097,
+          "input_fill": "A",
+          "expected_template": null,
+          "expected_sha256": null,
+          "expected_state": "not_observed",
+          "expected_reason": "R_FIELD_DECODE_UNSUPPORTED"
+        }
+      ],
+      "decode_failure_vectors": [
+        {
+          "id": "sql-decode-invalid-utf8",
+          "bytes_hex": "ff",
+          "charset": "UTF-8",
+          "expected_reason": "R_MALFORMED_RECORD"
+        },
+        {
+          "id": "sql-decode-unsupported-charset",
+          "bytes_hex": "41",
+          "charset": "X-UNSUPPORTED",
+          "expected_reason": "R_FIELD_DECODE_UNSUPPORTED"
+        }
+      ]
+    },
+    {
+      "id": "proc-name-v1",
+      "normalization_version": "proc-name-v1",
+      "input_domain": "TDS RPC Request(0x03)/RPC Batch(0x0F) UTF-16LE procedure-name bytes",
+      "encoding": "strict UTF-16LE -> Unicode scalar sequence; exact emitted name UTF-8 for SHA-256",
+      "max_code_points": 256,
+      "sha256": "lowercase_hex(SHA256(UTF8(exact_emitted_rpc_proc_name)))",
+      "sync_required_with": [
+        "mssql.rpc_proc_name",
+        "mssql.rpc_proc_name_sha256"
+      ],
+      "golden_vectors": [
+        {
+          "id": "proc-1",
+          "input_utf16le_hex": "640062006f002e00730070005f004700650074005500730065007200",
+          "decoded_unicode": "dbo.sp_GetUser",
+          "expected_name": "dbo.sp_GetUser",
+          "expected_sha256": "28e46086592d18bcbfe96d3ee5dd9d10ef8a86376244877c748ff47ec8628df9",
+          "max_code_points": 256
+        },
+        {
+          "id": "proc-2",
+          "input_utf16le_hex": "730070005f00fc00",
+          "decoded_unicode": "sp_ü",
+          "expected_name": "sp_ü",
+          "expected_sha256": "5f1e6d70e1ada6fbc1163373d5eebbbdf767ea50c1d508997045b6f4fa929fc0",
+          "max_code_points": 256
+        },
+        {
+          "id": "proc-3",
+          "input_utf16le_hex": "61006100610061006100610061006100610061006100610061006100610061006100610061006100610061006100610061006100610061006100610061006100610061006100610061006100610061006100610061006100610061006100610061006100610061006100610061006100610061006100610061006100610061006100610061006100610061006100610061006100610061006100610061006100610061006100610061006100610061006100610061006100610061006100610061006100610061006100610061006100610061006100610061006100610061006100610061006100610061006100610061006100610061006100610061006100610061006100610061006100610061006100610061006100610061006100610061006100610061006100610061006100610061006100610061006100610061006100610061006100610061006100610061006100610061006100610061006100610061006100610061006100610061006100610061006100610061006100610061006100610061006100610061006100610061006100610061006100610061006100610061006100610061006100610061006100610061006100610061006100610061006100610061006100610061006100610061006100610061006100610061006100610061006100610061006100610061006100610061006100610061006100",
+          "decoded_unicode": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "expected_name": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "expected_sha256": "02d7160d77e18c6447be80c2e355c7ed4388545271702c50253b0914c65ce5fe",
+          "max_code_points": 256
+        },
+        {
+          "id": "proc-fail-odd",
+          "input_utf16le_hex": "4100ff",
+          "expected_state": "not_observed",
+          "expected_reason": "R_MALFORMED_RECORD"
+        },
+        {
+          "id": "proc-fail-surrogate",
+          "input_utf16le_hex": "3dd8",
+          "expected_state": "not_observed",
+          "expected_reason": "R_MALFORMED_RECORD"
+        },
+        {
+          "id": "proc-unknown-procid",
+          "proc_id": 12345,
+          "proc_id_map_hit": false,
+          "expected_state": "not_observed",
+          "expected_reason": "R_FIELD_DECODE_UNSUPPORTED"
+        }
+      ]
+    },
+    {
+      "id": "redis-key-v1",
+      "normalization_version": "redis-key-v1",
+      "input_domain": "exact raw RESP bulk-string key payload bytes",
+      "encoding": "binary-safe; no decode, normalization, case fold, trim, or truncation",
+      "outputs": [
+        "key_bytes",
+        "key_sha256",
+        "optional key_redacted"
+      ],
+      "sha256": "lowercase_hex(SHA256(exact_raw_key_bytes))",
+      "redacted_policy": {
+        "pattern": "^(?:\\*\\*\\*|\\[redacted\\]|[A-Za-z][A-Za-z_.:/@-]{0,7}(?:\\*{3,}|\\u2026{1,3}))$",
+        "allowed_examples": [
+          "***",
+          "[redacted]",
+          "session:***"
+        ],
+        "rejected_examples": [
+          "abc123",
+          "123:***",
+          "abcdefghij:***"
+        ],
+        "must_not_contain_raw_key": true,
+        "never_hash_input": true
+      },
+      "golden_vectors": [
+        {
+          "id": "key-ascii",
+          "raw_bytes_hex": "616263",
+          "expected_key_bytes": 3,
+          "expected_key_sha256": "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        },
+        {
+          "id": "key-binary",
+          "raw_bytes_hex": "00ff",
+          "expected_key_bytes": 2,
+          "expected_key_sha256": "06eb7d6a69ee19e5fbdf749018d3d2abfa04bcbd1365db312eb86dc7169389b8"
+        },
+        {
+          "id": "key-utf8",
+          "raw_bytes_hex": "e4b8ade69687",
+          "expected_key_bytes": 6,
+          "expected_key_sha256": "72726d8818f693066ceb69afa364218b692e62ea92b385782363780f47529c21"
+        }
+      ]
+    },
+    {
+      "id": "redis-script-v1",
+      "normalization_version": "redis-script-v1",
+      "input_domain": "EVAL/EVAL_RO raw RESP bulk script payload bytes",
+      "encoding": "binary-safe; no decode, normalization, trim, execution, or preprocessing",
+      "sha256": "lowercase_hex(SHA256(exact_raw_script_bytes))",
+      "evalsha_rule": "EVALSHA/EVALSHA_RO without script body -> absent + R_FIELD_STRUCTURALLY_ABSENT; never hash SHA1 again",
+      "golden_vectors": [
+        {
+          "id": "script-ascii",
+          "raw_bytes_hex": "72657475726e2031",
+          "expected_sha256": "486d9affb60dbb0063b03d8e23a6ccf6364ce203dc3a9f56f20e750eb41ecade"
+        },
+        {
+          "id": "script-binary",
+          "raw_bytes_hex": "72656469732e63616c6c2822474554222c204b4559535b315d290a00ff",
+          "expected_sha256": "e0506a33b2b9310d4014364db90f0606926502f4a524ed0524379a14e2c1ec7b"
+        },
+        {
+          "id": "evalsha-no-body",
+          "command": "EVALSHA",
+          "expected_state": "absent",
+          "expected_reason": "R_FIELD_STRUCTURALLY_ABSENT"
+        }
+      ]
+    },
+    {
+      "id": "error-message-v1",
+      "normalization_version": "error-message-v1",
+      "input_domain": "protocol-defined raw error-message payload bytes",
+      "encoding": "binary-safe; no decode, normalization, trim, truncation, or added newline; empty payload is hashable",
+      "sha256": "lowercase_hex(SHA256(exact_raw_error_message_bytes))",
+      "slice_rules": {
+        "postgresql": "ErrorResponse M field payload only",
+        "redis": "simple/blob error payload after removing -, !<len> CRLF prefix and final CRLF",
+        "mssql": "ERROR token 0xAA message-text raw UTF-16LE payload only",
+        "oracle": "TTC error response raw error text bytes without conversion"
+      },
+      "multi_error_rule": "multiple distinct messages for one statement/result -> not_observed + R_FIELD_DECODE_UNSUPPORTED; never concatenate or select",
+      "golden_vectors": [
+        {
+          "id": "error-empty",
+          "raw_bytes_hex": "",
+          "expected_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        {
+          "id": "error-pg-ascii",
+          "raw_bytes_hex": "70617373776f72642061757468656e7469636174696f6e206661696c656420666f7220757365722022616c69636522",
+          "expected_sha256": "620bac3660f38a98e1f82fd8c142a0281d206fff5a15c4dc7b4ed59e086d3226"
+        },
+        {
+          "id": "error-redis-utf8",
+          "raw_bytes_hex": "e99499e8afaf3a20e8afade6b395e99499e8afaf",
+          "expected_sha256": "0e8c1ad643d42c02c829b2adbcea0b0c8881f3349687acac6fa03d35bb133130"
+        },
+        {
+          "id": "error-mssql-utf16le",
+          "raw_bytes_hex": "4c006f00670069006e0020006600610069006c0065006400200066006f00720020007500730065007200200061006c006900630065002e00",
+          "expected_sha256": "47a41c70bfc704f60675fcf3598ed546817a144077a520c9b9de61a09e513bdf"
+        }
+      ]
+    },
+    {
+      "id": "redis-payload-bytes-v1",
+      "normalization_version": "redis-payload-bytes-v1",
+      "request_rule": "sum exact raw payload bytes of argv elements after command name; exclude command name and RESP framing",
+      "reply_rule": "recursively sum bulk/verbatim payload bytes only; simple/error/integer/null/map keys do not add framing or scalar text",
+      "golden_vectors": [
+        {
+          "id": "request-set",
+          "argv_hex": [
+            "534554",
+            "6b6579",
+            "76616c7565"
+          ],
+          "expected_argc": 3,
+          "expected_payload_bytes": 8
+        },
+        {
+          "id": "request-get",
+          "argv_hex": [
+            "474554",
+            "6b6579"
+          ],
+          "expected_argc": 2,
+          "expected_payload_bytes": 3
+        },
+        {
+          "id": "reply-nested-bulk",
+          "reply": {
+            "type": "array",
+            "items": [
+              {
+                "type": "bulk",
+                "bytes_hex": "616263"
+              },
+              {
+                "type": "array",
+                "items": [
+                  {
+                    "type": "integer",
+                    "value": 7
+                  },
+                  {
+                    "type": "verbatim",
+                    "bytes_hex": "6465"
+                  }
+                ]
+              },
+              {
+                "type": "simple",
+                "text": "OK"
+              }
+            ]
+          },
+          "expected_reply_payload_bytes": 5
+        },
+        {
+          "id": "reply-non-payload",
+          "reply": {
+            "type": "array",
+            "items": [
+              {
+                "type": "simple",
+                "text": "OK"
+              },
+              {
+                "type": "error",
+                "text": "ERR x"
+              },
+              {
+                "type": "integer",
+                "value": 9
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "expected_reply_payload_bytes": 0
+        }
+      ]
+    }
+  ],
+  "normalization_version_index": {
+    "*.sql_template": "sql-template-v1",
+    "*.sql_sha256": "sql-template-v1",
+    "mssql.rpc_proc_name": "proc-name-v1",
+    "mssql.rpc_proc_name_sha256": "proc-name-v1",
+    "redis.key_sha256": "redis-key-v1",
+    "redis.key_bytes": "redis-key-v1",
+    "redis.key_redacted": "redis-key-v1",
+    "redis.eval_script_sha256": "redis-script-v1",
+    "postgresql.error_message_sha256": "error-message-v1",
+    "redis.error_message_sha256": "error-message-v1",
+    "mssql.error_message_sha256": "error-message-v1",
+    "oracle.error_message_sha256": "error-message-v1",
+    "redis.payload_bytes": "redis-payload-bytes-v1",
+    "redis.reply_payload_bytes": "redis-payload-bytes-v1"
+  },
+  "approved_bindings": {
+    "gate0_approval_sha256": "5a7588dfdc54d5c857d36936150a4165ff8f6254813172c92a701962da72fb95",
+    "gate0_document_sha256": "3f8e571eb3091f4ecb4792ab0055d08fd82971948c39378858b5ae92412bb385",
+    "gate0_inputs_sha256": "baa8b7b070b84c57839f4ab13e4d0f9521515812bd52cd2ef062270b00298f39",
+    "advisor_overlay_v0_3_4_sha256": "dc60f67e9dd60722eebf6c06b087c7b2c43b2a7ccedab1d2554e51941f3f1566",
+    "advisor_overlay_v0_3_4_approval_sha256": "2ea114091b2a90ce432e6afffffc570ef40316f7461a63282e8ec3981b750ded"
+  }
+}
