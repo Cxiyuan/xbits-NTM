@@ -672,7 +672,7 @@ void TestClearSessionAuthSqlAndErrors() {
                   CellString(s3, "oracle.error_phase") == "statement",
               "stmt3 error_phase statement");
         Check(CellString(s3, "oracle.error_message_sha256") ==
-                  "84abbdc818a509638711992ad04769c93387c71c8b4520ec6f457d09691240b0",
+                  "d7957e62c1bb783022eee8cf48eb8dc9c9939a92d9013809017b0ea1ca937fc3",
               "stmt3 error_message_sha256 mismatch");
     }
     const auto results = FindAll(obs, RecordKind::kResultSet);
@@ -738,7 +738,7 @@ void TestAuthFailureAndRefuseAndRedirect() {
             Check(CellString(*session, "oracle.error_phase") == "auth",
                   "auth error phase");
             Check(CellString(*session, "oracle.error_message_sha256") ==
-                      "a69d73b1e9e6ec3af305570c681daeffa2c559be026798ad4382b16f4fbc1fa2",
+                      "7e42618fe60a00a7f45ceed8b6c9fe088b2f69680fdd25625f0259dd56b8df1f",
                   "auth error message hash");
             Check(CellIs(*session, "oracle.native_encryption", FieldState::kPresent) &&
                       CellString(*session, "oracle.native_encryption") == "false",
@@ -1385,8 +1385,8 @@ void TestCaptureLossAndHighLengthMalformed() {
         }
     }
     // Gate1 capture_loss_simulated expectation: explicit capture-loss signal
-    // maps connection_outcome to not_observed+R_CAPTURE_LOSS (rank above
-    // reassembly/malformed), and unresolved session cells follow it.
+    // keeps connection_outcome=present "incomplete" (PM B7), marks unresolved
+    // cells with R_CAPTURE_LOSS, while preserving earlier complete fields.
     {
         TnsDecoderConfig cfg;
         cfg.parser_enabled = true;
@@ -2113,6 +2113,482 @@ void TestQaReviewRound2Blockers() {
     }
 }
 
+void TestAdvisorReviewB1B10AndNs() {
+    // B1: closed auth_mechanism candidate enum gate.
+    {
+        Check(IsEnumValueAllowed(OracleFieldId::auth_mechanism, "password"),
+              "auth_mechanism password candidate allowed");
+        Check(IsEnumValueAllowed(OracleFieldId::auth_mechanism, "o5logon"),
+              "auth_mechanism o5logon candidate allowed");
+        Check(IsEnumValueAllowed(OracleFieldId::auth_mechanism, "os_auth"),
+              "auth_mechanism os_auth candidate allowed");
+        Check(IsEnumValueAllowed(OracleFieldId::auth_mechanism, "kerberos"),
+              "auth_mechanism kerberos candidate allowed");
+        Check(IsEnumValueAllowed(OracleFieldId::auth_mechanism, "ssl_cert"),
+              "auth_mechanism ssl_cert candidate allowed");
+        Check(IsEnumValueAllowed(OracleFieldId::auth_mechanism, "external"),
+              "auth_mechanism external candidate allowed");
+        Check(IsEnumValueAllowed(OracleFieldId::auth_mechanism, "other"),
+              "auth_mechanism other candidate allowed");
+        Check(!IsEnumValueAllowed(OracleFieldId::auth_mechanism, "bogus"),
+              "auth_mechanism unknown value rejected");
+
+        std::vector<std::pair<Direction, Bytes>> steps;
+        steps.push_back({Direction::kClientToServer,
+                         TnsData(0x03, ClientAuthBody(
+                                           0x76, "u",
+                                           {{"AUTH_KRB5_SERVICE", "x"}}))});
+        const auto obs = RunChunks(steps);
+        CheckObservationValidity(obs, "b1_auth_unknown_enum");
+        const auto* session = FindObs(obs, RecordKind::kSession);
+        Check(session != nullptr, "b1 unknown auth session missing");
+        if (session != nullptr) {
+            Check(CellIs(*session, "oracle.auth_mechanism",
+                         FieldState::kNotObserved,
+                         ReasonCode::kFieldEnumUnknown),
+                  "B1 unknown auth token -> R_FIELD_ENUM_UNKNOWN");
+            Check(!CellIs(*session, "oracle.auth_mechanism",
+                          FieldState::kPresent),
+                  "B1 unknown auth token not present");
+        }
+    }
+    // B2: NNE whitelist source must be CONNECT descriptor snapshot only.
+    {
+        const std::string descriptor_only_service =
+            "(DESCRIPTION=(CONNECT_DATA=(SERVICE_NAME=XEPDB1))"
+            "(ADDRESS=(PROTOCOL=tcp)(HOST=10.0.0.2)(PORT=1521)))";
+        std::vector<std::pair<Direction, Bytes>> steps;
+        steps.push_back({Direction::kClientToServer,
+                         ConnectPacket(descriptor_only_service)});
+        steps.push_back({Direction::kServerToClient, AcceptPacket()});
+        steps.push_back({Direction::kClientToServer,
+                         TnsData(0x03, ClientAuthBody(
+                                           0x76, "authuser",
+                                           {{"AUTH_PROGRAM_NM", "sqlplus"},
+                                            {"AUTH_TERMINAL", "pts/9"},
+                                            {"AUTH_MACHINE", "host9"}}))});
+        steps.push_back({Direction::kClientToServer, TnsSns(SnsBody(true))});
+        steps.push_back({Direction::kServerToClient, TnsSns(SnsBody(true))});
+        steps.push_back({Direction::kClientToServer,
+                         TnsSns(SnsKeyExchangeBody())});
+        steps.push_back({Direction::kServerToClient,
+                         TnsSns(SnsKeyExchangeBody())});
+        steps.push_back({Direction::kServerToClient,
+                         TnsData(0xa5, Bytes{0x13, 0x37, 0x42})});
+        const auto obs = RunChunks(steps);
+        CheckObservationValidity(obs, "b2_nne_descriptor_only_source");
+        const auto* session = FindObs(obs, RecordKind::kSession);
+        Check(session != nullptr && session->visibility == Visibility::kEncrypted,
+              "B2 NNE encrypted session missing");
+        if (session != nullptr) {
+            Check(CellString(*session, "oracle.service_name") == "XEPDB1",
+                  "B2 NNE service_name present from descriptor");
+            for (const std::string_view name :
+                 {"oracle.client_program", "oracle.terminal",
+                  "oracle.client_machine", "oracle.username", "oracle.sid"}) {
+                Check(CellIs(*session, name, FieldState::kAbsent,
+                             ReasonCode::kFieldStructurallyAbsent),
+                      "B2 descriptor-missing whitelist field absent: " +
+                          std::string(name));
+            }
+        }
+    }
+    // B3/B5/B6: fault precedence, derived false suppression, encrypted+fault.
+    {
+        const std::string descriptor =
+            "(DESCRIPTION=(CONNECT_DATA=(SERVICE_NAME=XEPDB1)(SID=ORCL)"
+            "(CID=(PROGRAM=sqlplus)(HOST=client01)(USER=oracle)))"
+            "(ADDRESS=(PROTOCOL=tcp)(HOST=10.0.0.2)(PORT=1521)))";
+        // Complete clear CONNECT + truncated tail: no tls_negotiated=false.
+        {
+            std::vector<std::pair<Direction, Bytes>> steps;
+            steps.push_back({Direction::kClientToServer, ConnectPacket(descriptor)});
+            steps.push_back({Direction::kServerToClient, AcceptPacket()});
+            steps.push_back({Direction::kClientToServer, TnsSns(SnsBody(false))});
+            steps.push_back({Direction::kServerToClient, TnsSns(SnsBody(false))});
+            Bytes partial = TnsData(0x03, ExecuteBody(6, 0x61, "SELECT 1 FROM dual"));
+            partial.resize(40);
+            steps.push_back({Direction::kClientToServer, partial});
+            const auto obs = RunChunks(steps);
+            CheckObservationValidity(obs, "b3_truncated_no_false");
+            const auto* session = FindObs(obs, RecordKind::kSession);
+            Check(session != nullptr && session->visibility == Visibility::kTruncated,
+                  "B3 truncated session visibility");
+            if (session != nullptr) {
+                Check(CellIs(*session, "oracle.tls_negotiated",
+                             FieldState::kNotObserved,
+                             ReasonCode::kReassemblyIncomplete),
+                      "B3 truncated tls_negotiated is not_observed+reassembly");
+                Check(!CellIs(*session, "oracle.tls_negotiated",
+                              FieldState::kPresent),
+                      "B3 truncated must not present tls_negotiated=false");
+                Check(CellIs(*session, "oracle.native_encryption",
+                             FieldState::kNotObserved,
+                             ReasonCode::kReassemblyIncomplete),
+                      "B3 truncated native_encryption is not_observed+reassembly");
+                Check(!CellIs(*session, "oracle.native_encryption",
+                              FieldState::kPresent),
+                      "B3 truncated must not present native_encryption=false");
+                Check(CellString(*session, "oracle.connection_outcome") ==
+                          "incomplete",
+                      "B3 truncated outcome incomplete");
+            }
+        }
+        // NNE encrypted + capture loss: fault wins outcome/visibility; true
+        // encryption state and earlier complete descriptor fields preserved;
+        // tls_negotiated=false suppressed; reasons sorted/deduped.
+        {
+            std::vector<std::pair<Direction, Bytes>> steps;
+            steps.push_back({Direction::kClientToServer, ConnectPacket(descriptor)});
+            steps.push_back({Direction::kServerToClient, AcceptPacket()});
+            steps.push_back({Direction::kClientToServer, TnsSns(SnsBody(true))});
+            steps.push_back({Direction::kServerToClient, TnsSns(SnsBody(true))});
+            steps.push_back({Direction::kClientToServer,
+                             TnsSns(SnsKeyExchangeBody())});
+            steps.push_back({Direction::kServerToClient,
+                             TnsSns(SnsKeyExchangeBody())});
+            steps.push_back({Direction::kServerToClient,
+                             TnsData(0xa5, Bytes{0x13, 0x37, 0x42})});
+            TnsDecoderConfig cfg;
+            cfg.parser_enabled = true;
+            TnsDecoder dec(cfg);
+            std::uint64_t ts = 1766000000000000000ULL;
+            for (const auto& [dir, bytes] : steps) {
+                ts += 1000;
+                dec.Feed(dir, bytes, ts);
+            }
+            dec.NoteCaptureLoss(ts + 1000);
+            const auto batch = dec.Finish(ts + 2000);
+            CheckObservationValidity(batch.observations, "b6_nne_capture_loss");
+            const auto* session = FindObs(batch.observations, RecordKind::kSession);
+            Check(session != nullptr, "B6 NNE capture loss session missing");
+            if (session != nullptr) {
+                Check(session->visibility == Visibility::kCaptureLoss,
+                      "B6 encrypted+capture_loss visibility capture_loss");
+                Check(CellString(*session, "oracle.connection_outcome") ==
+                          "incomplete",
+                      "B6 encrypted+capture_loss outcome incomplete");
+                Check(CellString(*session, "oracle.native_encryption") == "true",
+                      "B6 native_encryption=true preserved");
+                Check(CellIs(*session, "oracle.tls_negotiated",
+                             FieldState::kNotObserved,
+                             ReasonCode::kCaptureLoss),
+                      "B6 encrypted+capture_loss tls_negotiated false suppressed");
+                Check(CellIs(*session, "oracle.service_name", FieldState::kPresent) &&
+                          CellString(*session, "oracle.service_name") == "XEPDB1",
+                      "B6 earlier complete service_name preserved");
+                Check(CellIs(*session, "oracle.auth_mechanism",
+                             FieldState::kNotObserved,
+                             ReasonCode::kEncryptedContent),
+                      "B6 inner field keeps R_ENCRYPTED_CONTENT rank4");
+                int enc_idx = -1, loss_idx = -1;
+                for (std::size_t i = 0; i < session->record_reason_codes.size(); ++i) {
+                    if (session->record_reason_codes[i] ==
+                        ReasonCode::kEncryptedContent) enc_idx = static_cast<int>(i);
+                    if (session->record_reason_codes[i] ==
+                        ReasonCode::kCaptureLoss) loss_idx = static_cast<int>(i);
+                }
+                Check(enc_idx >= 0 && loss_idx >= 0 && enc_idx < loss_idx,
+                      "B6 record reasons sorted/deduped union");
+            }
+        }
+        // B5 ClientHello-only must not use R_ENCRYPTED_CONTENT anywhere.
+        {
+            const auto obs = RunChunks(
+                {{Direction::kClientToServer, TlsClientHello()}});
+            CheckObservationValidity(obs, "b5_clienthello_reasons");
+            const auto* session = FindObs(obs, RecordKind::kSession);
+            Check(session != nullptr && session->visibility == Visibility::kTruncated,
+                  "B5 ClientHello-only session truncated");
+            if (session != nullptr) {
+                for (const std::string_view name :
+                     {"oracle.native_encryption", "oracle.username",
+                      "oracle.auth_mechanism", "oracle.auth_success",
+                      "oracle.tls_negotiated", "oracle.service_name"}) {
+                    Check(CellIs(*session, name, FieldState::kNotObserved,
+                                 ReasonCode::kReassemblyIncomplete),
+                          "B5 ClientHello-only field reassembly: " +
+                              std::string(name));
+                }
+                for (const auto& cell : session->fields) {
+                    Check(!(cell.state == FieldState::kNotObserved &&
+                            cell.reason_code == ReasonCode::kEncryptedContent),
+                          "B5 ClientHello-only must not emit R_ENCRYPTED_CONTENT: " +
+                              cell.canonical_name);
+                }
+                Check(CellString(*session, "oracle.connection_outcome") ==
+                          "incomplete",
+                      "B5 ClientHello-only outcome incomplete");
+            }
+        }
+    }
+    // B4: malformed + truncated co-occurrence uses one ranked reason set.
+    {
+        const Bytes bad{0x00, 0x00, 0x00, 0x04, 0x06, 0x20, 0x00, 0x00,
+                        0x00, 0x00};
+        std::vector<std::pair<Direction, Bytes>> steps;
+        steps.push_back({Direction::kClientToServer, bad});
+        steps.push_back({Direction::kServerToClient, Bytes{0x00, 0x08, 0x01}});
+        const auto obs = RunChunks(steps);
+        CheckObservationValidity(obs, "b4_malformed_truncated");
+        const auto* session = FindObs(obs, RecordKind::kSession);
+        Check(session != nullptr, "B4 session missing");
+        if (session != nullptr) {
+            Check(session->visibility == Visibility::kTruncated,
+                  "B4 malformed+truncated visibility uses min rank truncated");
+            Check(CellString(*session, "oracle.connection_outcome") ==
+                      "incomplete",
+                  "B4 malformed+truncated outcome incomplete");
+            Check(CellIs(*session, "oracle.service_name", FieldState::kNotObserved,
+                         ReasonCode::kReassemblyIncomplete),
+                  "B4 field uses min rank reassembly");
+            Check(CellIs(*session, "oracle.native_encryption",
+                         FieldState::kNotObserved,
+                         ReasonCode::kReassemblyIncomplete),
+                  "B4 native_encryption uses min rank reassembly");
+            int re_idx = -1, mal_idx = -1;
+            for (std::size_t i = 0; i < session->record_reason_codes.size(); ++i) {
+                if (session->record_reason_codes[i] ==
+                    ReasonCode::kReassemblyIncomplete) re_idx = static_cast<int>(i);
+                if (session->record_reason_codes[i] ==
+                    ReasonCode::kMalformedRecord) mal_idx = static_cast<int>(i);
+            }
+            Check(re_idx >= 0 && mal_idx >= 0 && re_idx < mal_idx,
+                  "B4 record reasons include both sorted by rank");
+        }
+    }
+    // B7: non-fetch ORA-01403 on 0x10/0x06 must be recorded as error, not
+    // swallowed into a clean ResultSet.
+    {
+        for (std::uint8_t data_id : {std::uint8_t{0x10}, std::uint8_t{0x06}}) {
+            std::vector<std::pair<Direction, Bytes>> steps;
+            steps.push_back({Direction::kClientToServer,
+                             TnsData(0x03, ExecuteBody(
+                                               6, 0x61, "SELECT 1 FROM dual"))});
+            steps.push_back({Direction::kServerToClient,
+                             TnsData(data_id, ErrorReturnBody(
+                                                  "ORA-01403", "no data found\n"))});
+            const auto obs = RunChunks(steps);
+            CheckObservationValidity(obs, "b7_non_fetch_ora01403");
+            const auto stmts = FindAll(obs, RecordKind::kStatement);
+            Check(stmts.size() == 1, "B7 statement missing");
+            if (!stmts.empty()) {
+                Check(CellIs(*stmts[0], "oracle.error_code", FieldState::kPresent) &&
+                          CellString(*stmts[0], "oracle.error_code") == "ORA-01403",
+                      "B7 non-fetch ORA-01403 attached as statement error");
+                Check(CellIs(*stmts[0], "oracle.error_phase", FieldState::kPresent) &&
+                          CellString(*stmts[0], "oracle.error_phase") == "statement",
+                      "B7 non-fetch error_phase statement");
+                Check(CellIs(*stmts[0], "oracle.error_message_sha256",
+                             FieldState::kPresent),
+                      "B7 non-fetch ORA-01403 hash present");
+            }
+            Check(FindAll(obs, RecordKind::kResultSet).empty(),
+                  "B7 non-fetch ORA-01403 must not fabricate ResultSet");
+            const auto* session = FindObs(obs, RecordKind::kSession);
+            Check(session != nullptr &&
+                      CellString(*session, "oracle.connection_outcome") == "error",
+                  "B7 non-fetch ORA-01403 session outcome error");
+        }
+        // Verified fetch-end context still suppresses ORA-01403.
+        std::vector<std::pair<Direction, Bytes>> fetch_steps;
+        fetch_steps.push_back({Direction::kClientToServer,
+                               TnsData(0x03, ExecuteBody(
+                                                 6, 0x61, "SELECT 1 FROM dual"))});
+        fetch_steps.push_back({Direction::kServerToClient,
+                               TnsData(0x10, Bytes{0x17, 0x00, 0x00, 0x00, 0x01})});
+        fetch_steps.push_back({Direction::kClientToServer,
+                               TnsData(0x03, FetchBody(7))});
+        fetch_steps.push_back({Direction::kServerToClient,
+                               TnsData(0x06, ErrorReturnBody(
+                                                 "ORA-01403", "no data found\n"))});
+        const auto obs_fetch = RunChunks(fetch_steps);
+        CheckObservationValidity(obs_fetch, "b7_fetch_end_ora01403");
+        const auto fetch_stmts = FindAll(obs_fetch, RecordKind::kStatement);
+        Check(!fetch_stmts.empty(), "B7 fetch statement missing");
+        if (!fetch_stmts.empty()) {
+            Check(CellIs(*fetch_stmts[0], "oracle.error_code", FieldState::kAbsent,
+                         ReasonCode::kFieldStructurallyAbsent),
+                  "B7 fetch-end ORA-01403 suppressed");
+        }
+    }
+    // B8/N1: per-field multi-error independence including phase conflict and
+    // successful statement error_* absent cells.
+    {
+        std::vector<std::pair<Direction, Bytes>> steps;
+        steps.push_back({Direction::kServerToClient,
+                         TnsData(0x04, ErrorReturnBody("ORA-01017", "same text\n"))});
+        steps.push_back({Direction::kServerToClient,
+                         TnsData(0x08, ServerOpiBody({{"AUTH_DBNAME", "XEPDB1"}}))});
+        steps.push_back({Direction::kServerToClient,
+                         TnsData(0x04, ErrorReturnBody("ORA-01017", "same text\n"))});
+        const auto obs_phase = RunChunks(steps);
+        CheckObservationValidity(obs_phase, "b8_phase_conflict");
+        const auto* phase_session = FindObs(obs_phase, RecordKind::kSession);
+        Check(phase_session != nullptr, "B8 phase conflict session missing");
+        if (phase_session != nullptr) {
+            Check(CellIs(*phase_session, "oracle.error_code", FieldState::kPresent) &&
+                      CellString(*phase_session, "oracle.error_code") == "ORA-01017",
+                  "B8 same error_code stays present across phase conflict");
+            Check(CellIs(*phase_session, "oracle.error_message_sha256",
+                         FieldState::kPresent),
+                  "B8 same message hash stays present across phase conflict");
+            Check(CellIs(*phase_session, "oracle.error_phase", FieldState::kNotObserved,
+                         ReasonCode::kFieldDecodeUnsupported),
+                  "B8 differing error phases fail closed");
+        }
+        // Successful statement emits explicit error_* absent cells (N1).
+        std::vector<std::pair<Direction, Bytes>> ok_steps;
+        ok_steps.push_back({Direction::kClientToServer,
+                            TnsData(0x03, ExecuteBody(6, 0x61, "SELECT 1 FROM dual"))});
+        ok_steps.push_back({Direction::kServerToClient,
+                            TnsData(0x08, Bytes{0x06, 0x00, 0x64, 0x6c, 0x2d})});
+        const auto obs_ok = RunChunks(ok_steps);
+        CheckObservationValidity(obs_ok, "n1_success_statement_absent");
+        const auto ok_stmts = FindAll(obs_ok, RecordKind::kStatement);
+        Check(ok_stmts.size() == 1, "N1 success statement missing");
+        if (!ok_stmts.empty()) {
+            for (const std::string_view name :
+                 {"oracle.error_code", "oracle.error_phase",
+                  "oracle.error_message_sha256"}) {
+                Check(CellIs(*ok_stmts[0], name, FieldState::kAbsent,
+                             ReasonCode::kFieldStructurallyAbsent),
+                      "N1 success statement error cell absent: " +
+                          std::string(name));
+            }
+        }
+    }
+    // N6: pre-auth non-authentication errors are protocol errors, not auth.
+    {
+        const auto obs = RunChunks(
+            {{Direction::kServerToClient,
+              TnsData(0x04, ErrorReturnBody("ORA-12514", "listener error\n"))}});
+        CheckObservationValidity(obs, "n6_preauth_protocol_error");
+        const auto* session = FindObs(obs, RecordKind::kSession);
+        Check(session != nullptr, "N6 preauth error session missing");
+        if (session != nullptr) {
+            Check(CellIs(*session, "oracle.error_code", FieldState::kPresent) &&
+                      CellString(*session, "oracle.error_code") == "ORA-12514",
+                  "N6 preauth ORA-12514 present");
+            Check(CellIs(*session, "oracle.error_phase", FieldState::kPresent) &&
+                      CellString(*session, "oracle.error_phase") == "protocol",
+                  "N6 preauth non-auth error_phase protocol");
+            Check(CellString(*session, "oracle.connection_outcome") == "error",
+                  "N6 preauth non-auth outcome error not auth_failed");
+        }
+    }
+    // B9/N3/N7: sql-template hex tail IDENT, charset unsupported, >255 SQL,
+    // error-message/REFUSE raw byte slice boundaries.
+    {
+        auto norm = NormalizeSqlTemplateV1("SELECT 0x1G");
+        Check(norm.status == SqlTemplateStatus::kOk &&
+                  norm.sql_template == "SELECT 0x1G",
+              "B9 0x1G not a hex literal");
+        norm = NormalizeSqlTemplateV1("SELECT 0x1_");
+        Check(norm.status == SqlTemplateStatus::kOk &&
+                  norm.sql_template == "SELECT 0x1_",
+              "B9 0x1_ not a hex literal");
+        norm = NormalizeSqlTemplateV1("SELECT 0x1+2");
+        Check(norm.status == SqlTemplateStatus::kOk &&
+                  norm.sql_template == "SELECT ?+?",
+              "B9 0x1+2 numeric literals");
+        norm = NormalizeSqlTemplateV1("SELECT 0x1");
+        Check(norm.status == SqlTemplateStatus::kOk &&
+                  norm.sql_template == "SELECT ?",
+              "B9 0x1 hex literal");
+
+        auto charset = NormalizeSqlTemplateV1("SELECT 1", SqlCharset::kUnsupported);
+        Check(charset.status == SqlTemplateStatus::kDecodeUnsupported &&
+                  charset.sql_template.empty() && charset.sql_sha256.empty(),
+              "B9 unsupported charset decode_unsupported with no partial output");
+        const std::string invalid_utf8("\xff", 1);
+        auto bad_utf8 = NormalizeSqlTemplateV1(invalid_utf8);
+        Check(bad_utf8.status == SqlTemplateStatus::kMalformedRecord &&
+                  bad_utf8.sql_template.empty() && bad_utf8.sql_sha256.empty(),
+              "B9 invalid UTF-8 malformed with no partial output");
+        const std::string huge(4097, 'A');
+        auto huge_res = NormalizeSqlTemplateV1("SELECT " + huge);
+        Check(huge_res.status == SqlTemplateStatus::kDecodeUnsupported &&
+                  huge_res.sql_template.empty() && huge_res.sql_sha256.empty(),
+              "N7 >4096 code points decode_unsupported with no partial output");
+
+        // >255 byte SQL must fail closed, not silently truncate.
+        const std::string long_sql = "SELECT " + std::string(300, 'A');
+        const auto obs_long = RunChunks(
+            {{Direction::kClientToServer,
+              TnsData(0x03, ExecuteBody(6, 0x61, long_sql))}});
+        CheckObservationValidity(obs_long, "b9_long_sql_over_255");
+        const auto long_stmts = FindAll(obs_long, RecordKind::kStatement);
+        Check(long_stmts.size() == 1, "B9 >255 SQL statement missing");
+        if (!long_stmts.empty()) {
+            Check(CellIs(*long_stmts[0], "oracle.sql_template",
+                         FieldState::kNotObserved,
+                         ReasonCode::kFieldDecodeUnsupported),
+                  "B9 >255 SQL sql_template decode_unsupported");
+            Check(CellIs(*long_stmts[0], "oracle.sql_sha256",
+                         FieldState::kNotObserved,
+                         ReasonCode::kFieldDecodeUnsupported),
+                  "B9 >255 SQL sql_sha256 decode_unsupported");
+        }
+
+        // Empty raw error message payload is hashable as empty bytes.
+        Bytes empty_err(24, 0);
+        empty_err.push_back(10);
+        const char* empty_code = "ORA-00001:";
+        empty_err.insert(empty_err.end(), empty_code, empty_code + 10);
+        empty_err.push_back(0x1d);
+        OracleError empty_out;
+        Check(ExtractOracleError(empty_err.data(), empty_err.size(), empty_out),
+              "B9 empty error payload extracts");
+        Check(empty_out.message_bytes.empty(),
+              "B9 empty error payload has zero bytes");
+
+        // Oracle error raw slice keeps leading space/newline exactly.
+        const std::string raw_msg = " message\n";
+        std::vector<std::pair<Direction, Bytes>> err_steps;
+        err_steps.push_back({Direction::kClientToServer,
+                             TnsData(0x03, ExecuteBody(
+                                               6, 0x61, "SELECT * FROM t"))});
+        err_steps.push_back({Direction::kServerToClient,
+                             TnsData(0x04, ErrorReturnBody("ORA-00001", "message\n"))});
+        const auto obs_err = RunChunks(err_steps);
+        CheckObservationValidity(obs_err, "b9_error_slice");
+        const auto err_stmts = FindAll(obs_err, RecordKind::kStatement);
+        Check(err_stmts.size() == 1, "B9 error statement missing");
+        if (!err_stmts.empty()) {
+            Check(CellString(*err_stmts[0], "oracle.error_message_sha256") ==
+                      Sha256Hex(raw_msg),
+                  "B9 Oracle raw error message includes leading space/newline");
+        }
+
+        // REFUSE direct message with ')' is not truncated at first ')'.
+        const std::string refuse_direct = "ORA-12514: message with ) inside";
+        const auto obs_refuse = RunChunks(
+            {{Direction::kServerToClient, RefusePacket(refuse_direct)}});
+        CheckObservationValidity(obs_refuse, "n3_refuse_direct_slice");
+        const auto* refuse_session = FindObs(obs_refuse, RecordKind::kSession);
+        Check(refuse_session != nullptr, "N3 refuse direct session missing");
+        if (refuse_session != nullptr) {
+            Check(CellString(*refuse_session, "oracle.error_message_sha256") ==
+                      Sha256Hex(" message with ) inside"),
+                  "N3 REFUSE raw message keeps inner ')' and leading space");
+        }
+        // Descriptor TEXT with nested parentheses is balanced, not first ')'.
+        const std::string refuse_desc =
+            "(DESCRIPTION=(ERR=12514)(TEXT=ORA-12514: msg (with) parens))";
+        const auto obs_desc = RunChunks(
+            {{Direction::kServerToClient, RefusePacket(refuse_desc)}});
+        CheckObservationValidity(obs_desc, "n3_refuse_text_slice");
+        const auto* desc_session = FindObs(obs_desc, RecordKind::kSession);
+        Check(desc_session != nullptr, "N3 refuse descriptor session missing");
+        if (desc_session != nullptr) {
+            Check(CellString(*desc_session, "oracle.error_message_sha256") ==
+                      Sha256Hex(" msg (with) parens"),
+                  "N3 REFUSE descriptor TEXT balanced slicing");
+        }
+    }
+}
+
 void TestBlindRuntimeGate() {
     const std::string descriptor =
         "(DESCRIPTION=(CONNECT_DATA=(SERVICE_NAME=XEPDB1)(SID=ORCL))"
@@ -2165,6 +2641,7 @@ int main() {
     TestCaptureLossAndHighLengthMalformed();
     TestOperationalReviewBlockers();
     TestQaReviewRound2Blockers();
+    TestAdvisorReviewB1B10AndNs();
     TestBlindRuntimeGate();
     if (g_failures != 0) {
         std::cerr << g_failures << " check(s) failed\n";

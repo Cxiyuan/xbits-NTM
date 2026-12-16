@@ -28,6 +28,15 @@ struct SqlTemplateResult {
 // non-ASCII code points are preserved; lexical classes are ASCII-only.
 SqlTemplateResult NormalizeSqlTemplateV1(std::string_view utf8_sql);
 
+enum class SqlCharset {
+    kUtf8,
+    kUnsupported,
+};
+
+// Charset-aware entry point: unsupported negotiated charsets fail closed as
+// kDecodeUnsupported with no partial template/hash.
+SqlTemplateResult NormalizeSqlTemplateV1(std::string_view bytes, SqlCharset charset);
+
 bool ValidUtf8(std::string_view input) noexcept;
 std::size_t Utf8ScalarCount(std::string_view input) noexcept;
 

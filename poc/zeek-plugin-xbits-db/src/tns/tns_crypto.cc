@@ -142,7 +142,9 @@ std::size_t Utf8ScalarCount(std::string_view input) noexcept {
     return count;
 }
 
-SqlTemplateResult NormalizeSqlTemplateV1(std::string_view sql) {
+namespace {
+
+SqlTemplateResult NormalizeSqlTemplateImpl(std::string_view sql) {
     SqlTemplateResult result;
     if (!ValidUtf8(sql) || sql.find('\0') != std::string_view::npos) {
         result.status = SqlTemplateStatus::kMalformedRecord;
@@ -274,7 +276,11 @@ SqlTemplateResult NormalizeSqlTemplateV1(std::string_view sql) {
                                  (sql[k] >= 'a' && sql[k] <= 'f'))) {
                     ++k;
                 }
-                if (k > i + 2) { j = k; matched = true; }
+                if (k > i + 2 &&
+                    (k >= n || !IsAsciiIdent(static_cast<unsigned char>(sql[k])))) {
+                    j = k;
+                    matched = true;
+                }
             } else {
                 std::size_t k = i;
                 if (sql[k] == '.') {
@@ -339,6 +345,22 @@ SqlTemplateResult NormalizeSqlTemplateV1(std::string_view sql) {
     result.sql_template = collapsed;
     result.sql_sha256 = Sha256Hex(collapsed);
     return result;
+}
+
+} // namespace
+
+SqlTemplateResult NormalizeSqlTemplateV1(std::string_view utf8_sql) {
+    return NormalizeSqlTemplateImpl(utf8_sql);
+}
+
+SqlTemplateResult NormalizeSqlTemplateV1(std::string_view bytes,
+                                         SqlCharset charset) {
+    if (charset != SqlCharset::kUtf8) {
+        SqlTemplateResult result;
+        result.status = SqlTemplateStatus::kDecodeUnsupported;
+        return result;
+    }
+    return NormalizeSqlTemplateImpl(bytes);
 }
 
 } // namespace xbits::db::tns

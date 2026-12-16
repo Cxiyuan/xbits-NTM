@@ -135,6 +135,7 @@ struct StatementState {
     bool has_result_set = false;
     bool has_error = false;
     bool error_code_conflict = false;
+    bool error_phase_conflict = false;
     bool error_message_conflict = false;
     std::string error_code;
     std::string error_phase;
@@ -235,6 +236,7 @@ struct TnsDecoder::Impl {
     std::string session_error_phase;
     bool has_session_error_message = false;
     bool session_error_code_conflict = false;
+    bool session_error_phase_conflict = false;
     bool session_error_message_conflict = false;
     std::vector<std::uint8_t> session_error_message_bytes;
     bool redirect_incomplete = false;
@@ -281,9 +283,37 @@ struct TnsDecoder::Impl {
     }
 
     Visibility SessionFaultVisibility() const {
-        if (capture_loss) return Visibility::kCaptureLoss;
-        if (malformed) return Visibility::kMalformed;
-        return Visibility::kTruncated;
+        const auto reason = SessionFaultReason();
+        if (!reason.has_value()) return Visibility::kClear;
+        switch (*reason) {
+        case ReasonCode::kObjectTruncated:
+        case ReasonCode::kReassemblyIncomplete:
+            return Visibility::kTruncated;
+        case ReasonCode::kCaptureLoss:
+            return Visibility::kCaptureLoss;
+        case ReasonCode::kMalformedRecord:
+            return Visibility::kMalformed;
+        default:
+            return Visibility::kTruncated;
+        }
+    }
+
+    void AddAllFaultReasons(Observation& obs) {
+        if (capture_loss) AddRecordReason(obs, ReasonCode::kCaptureLoss);
+        if (truncated) AddRecordReason(obs, ReasonCode::kReassemblyIncomplete);
+        if (malformed) AddRecordReason(obs, ReasonCode::kMalformedRecord);
+    }
+
+    static void SortUniqueReasons(std::vector<ReasonCode>& reasons) {
+        std::sort(reasons.begin(), reasons.end(),
+                  [](ReasonCode a, ReasonCode b) {
+                      return ReasonPrecedence(a) < ReasonPrecedence(b);
+                  });
+        reasons.erase(std::unique(reasons.begin(), reasons.end()), reasons.end());
+    }
+
+    static void FinalizeReasons(Observation& obs) {
+        SortUniqueReasons(obs.record_reason_codes);
     }
 
     static void ApplyFaultToNotObserved(Observation& obs, ReasonCode fault) {
@@ -294,6 +324,12 @@ struct TnsDecoder::Impl {
                 cell.reason_code = fault;
             }
         }
+    }
+
+    static bool IsAuthFailureCode(const std::string& code) {
+        return code == "ORA-01017" || code == "ORA-01045" ||
+               code == "ORA-28000" || code == "ORA-28001" ||
+               code == "ORA-28002" || code == "ORA-28040";
     }
 
     bool SnsNegotiationComplete() const {
@@ -456,6 +492,9 @@ struct TnsDecoder::Impl {
                 (!st.error_code.empty() && err.code != st.error_code)) {
                 st.error_code_conflict = true;
             }
+            if (!st.error_phase.empty() && st.error_phase != "statement") {
+                st.error_phase_conflict = true;
+            }
             if (err.error_message_conflict ||
                 err.message_bytes != st.error_message_bytes) {
                 st.error_message_conflict = true;
@@ -467,6 +506,7 @@ struct TnsDecoder::Impl {
         st.error_phase = "statement";
         st.has_error_message = true;
         st.error_code_conflict = err.error_code_conflict;
+        st.error_phase_conflict = false;
         st.error_message_conflict = err.error_message_conflict;
         st.error_message_bytes = err.message_bytes;
         saw_statement_error = true;
@@ -481,6 +521,7 @@ struct TnsDecoder::Impl {
             session_error_phase = phase;
             has_session_error_message = true;
             session_error_code_conflict = err.error_code_conflict;
+            session_error_phase_conflict = false;
             session_error_message_conflict = err.error_message_conflict;
             session_error_message_bytes = err.message_bytes;
             return;
@@ -488,6 +529,9 @@ struct TnsDecoder::Impl {
         if (err.error_code_conflict ||
             (!session_error_code.empty() && err.code != session_error_code)) {
             session_error_code_conflict = true;
+        }
+        if (phase != session_error_phase) {
+            session_error_phase_conflict = true;
         }
         if (err.error_message_conflict ||
             err.message_bytes != session_error_message_bytes) {
@@ -681,22 +725,16 @@ struct TnsDecoder::Impl {
         case 0x06: { // Row Transfer Header (continuation rows of an existing result set)
             OracleError err;
             if (ExtractOracleError(body, size, err)) {
-                if (err.code != "ORA-01403") {
-                    HandleErrorResponse(err, ts);
-                }
+                // HandleErrorResponse suppresses ORA-01403 only in verified
+                // fetch-end context; all other errors are recorded.
+                HandleErrorResponse(err, ts);
             }
             last_request_was_fetch = false;
             break;
         }
         case 0x10: { // Describe Information / result response
             OracleError err;
-            bool has_err = ExtractOracleError(body, size, err);
-            if (has_err && err.code == "ORA-01403") {
-                // ORA-01403 is the normal TTC end-of-fetch marker after rows;
-                // do not emit it as a statement error.
-                has_err = false;
-            }
-            if (has_err) {
+            if (ExtractOracleError(body, size, err)) {
                 HandleErrorResponse(err, ts);
                 break;
             }
@@ -757,7 +795,11 @@ struct TnsDecoder::Impl {
             return;
         }
         if (statements.empty() && !auth_server_confirmed) {
-            AttachAuthError(err);
+            if (IsAuthFailureCode(err.code)) {
+                AttachAuthError(err);
+            } else {
+                AttachSessionError(err, "protocol");
+            }
             return;
         }
         const auto idx = SelectPendingStatement();
@@ -886,16 +928,29 @@ struct TnsDecoder::Impl {
                 if (payload[pos + 9] != ':') strict_ora_code = false;
             }
             if (strict_ora_code) {
-                has_session_error = true;
-                session_error_code = payload.substr(pos, 9);
-                session_error_phase = "protocol";
-                std::size_t msg_start = pos + 10;
-                if (msg_start < payload.size() && payload[msg_start] == ' ') ++msg_start;
-                std::size_t msg_end = payload.find(')', msg_start);
-                if (msg_end == std::string::npos) msg_end = payload.size();
-                has_session_error_message = true;
-                session_error_message_bytes.assign(payload.begin() + msg_start,
-                                                    payload.begin() + msg_end);
+                const std::size_t msg_start = pos + 10;
+                std::size_t msg_end = payload.size();
+                const auto text_open = payload.rfind("(TEXT=", pos);
+                if (text_open != std::string::npos && text_open < pos) {
+                    int depth = 0;
+                    for (std::size_t i = text_open; i < payload.size(); ++i) {
+                        if (payload[i] == '(') {
+                            ++depth;
+                        } else if (payload[i] == ')') {
+                            --depth;
+                            if (depth == 0) {
+                                msg_end = i;
+                                break;
+                            }
+                        }
+                    }
+                }
+                if (msg_end < msg_start) msg_end = msg_start;
+                OracleError err;
+                err.code = payload.substr(pos, 9);
+                err.message_bytes.assign(payload.begin() + msg_start,
+                                         payload.begin() + msg_end);
+                AttachSessionError(err, "protocol");
             } else if (const auto close = payload.find("(ERR=");
                        close != std::string::npos) {
                 const auto start = close + 5;
@@ -1189,28 +1244,16 @@ struct TnsDecoder::Impl {
         const std::optional<ReasonCode> fault_reason = SessionFaultReason();
         if (fault_reason.has_value()) {
             obs.visibility = SessionFaultVisibility();
-            if (capture_loss) {
-                AddRecordReason(obs, ReasonCode::kCaptureLoss);
-            } else if (malformed) {
-                AddRecordReason(obs, ReasonCode::kMalformedRecord);
-            } else if (truncated) {
-                AddRecordReason(obs, ReasonCode::kReassemblyIncomplete);
-            }
+            AddAllFaultReasons(obs);
         }
 
         if (encrypted) {
-            obs.visibility = Visibility::kEncrypted;
+            if (!fault_reason.has_value()) {
+                obs.visibility = Visibility::kEncrypted;
+            } else {
+                obs.visibility = SessionFaultVisibility();
+            }
             AddRecordReason(obs, ReasonCode::kEncryptedContent);
-            // v0.3.4 approved Oracle whitelist:
-            //   [native_encryption, tls_negotiated, service_name, sid,
-            //    username, client_program, client_machine, terminal]
-            // command_code is explicitly NOT whitelisted (R_ENCRYPTED_CONTENT).
-            // NNE: only whitelist fields actually visible in the plaintext TNS
-            // CONNECT descriptor (present when observed, absent structurally
-            // when a complete parsed descriptor omits them).  oracle.username
-            // is the CONNECT USER self-reported observation, never auth_success.
-            // TCPS/TLS: only tls_negotiated=true + connection_outcome=encrypted
-            // are present; every descriptor/inner field is encrypted_content.
             const bool native_nne = native_confirmed && !tls_mode;
             const std::string effective_username =
                 descriptor.has_direct_user
@@ -1220,17 +1263,27 @@ struct TnsDecoder::Impl {
                 descriptor.has_descriptor && !effective_username.empty();
             for (auto id : session_fields) {
                 if (id == OracleFieldId::connection_outcome) {
+                    const std::string outcome =
+                        fault_reason.has_value() ? "incomplete" : "encrypted";
                     obs.fields.push_back(StringField(
-                        id, "encrypted", WitnessType::kDerivedProtocolState));
+                        id, outcome, WitnessType::kDerivedProtocolState));
                     continue;
                 }
                 if (id == OracleFieldId::tls_negotiated) {
                     if (tls_negotiated) {
                         obs.fields.push_back(BoolField(id, true));
-                    } else if (native_nne && saw_any_tns) {
-                        obs.fields.push_back(BoolField(id, false));
+                    } else if (native_nne) {
+                        if (fault_reason.has_value()) {
+                            obs.fields.push_back(NotObs(id, *fault_reason));
+                        } else if (saw_any_tns) {
+                            obs.fields.push_back(BoolField(id, false));
+                        } else {
+                            obs.fields.push_back(
+                                NotObs(id, ReasonCode::kEncryptedContent));
+                        }
                     } else {
-                        obs.fields.push_back(NotObs(id, ReasonCode::kEncryptedContent));
+                        obs.fields.push_back(
+                            NotObs(id, ReasonCode::kEncryptedContent));
                     }
                     continue;
                 }
@@ -1239,7 +1292,8 @@ struct TnsDecoder::Impl {
                         obs.fields.push_back(BoolField(
                             id, true, WitnessType::kDerivedProtocolState));
                     } else {
-                        obs.fields.push_back(NotObs(id, ReasonCode::kEncryptedContent));
+                        obs.fields.push_back(
+                            NotObs(id, ReasonCode::kEncryptedContent));
                     }
                     continue;
                 }
@@ -1269,19 +1323,19 @@ struct TnsDecoder::Impl {
                                          effective_username);
                         continue;
                     case OracleFieldId::client_program:
-                        whitelist_string(
-                            descriptor.has_descriptor && has_client_program,
-                            client_program);
+                        whitelist_string(descriptor.has_descriptor &&
+                                             descriptor.has_program,
+                                         descriptor.program);
                         continue;
                     case OracleFieldId::terminal:
-                        whitelist_string(
-                            descriptor.has_descriptor && has_terminal,
-                            terminal);
+                        whitelist_string(descriptor.has_descriptor &&
+                                             descriptor.has_terminal,
+                                         descriptor.terminal);
                         continue;
                     case OracleFieldId::client_machine:
-                        whitelist_string(
-                            descriptor.has_descriptor && has_client_machine,
-                            client_machine);
+                        whitelist_string(descriptor.has_descriptor &&
+                                             descriptor.has_client_machine,
+                                         descriptor.client_machine);
                         continue;
                     default:
                         break;
@@ -1291,12 +1345,15 @@ struct TnsDecoder::Impl {
                 // not_observed + R_ENCRYPTED_CONTENT in encrypted sessions.
                 obs.fields.push_back(NotObs(id, ReasonCode::kEncryptedContent));
             }
+            FinalizeReasons(obs);
             return obs;
         }
 
         const bool encrypted_reason = false;
         (void)encrypted_reason;
 
+        const ReasonCode tls_incomplete_reason =
+            fault_reason.value_or(ReasonCode::kReassemblyIncomplete);
         auto push_field = [&](OracleFieldId id, FieldCell cell) {
             if (fault_reason.has_value() &&
                 cell.state == FieldState::kNotObserved &&
@@ -1362,18 +1419,13 @@ struct TnsDecoder::Impl {
                                    TruncateUtf8(username, 256)));
         } else if (refuse_seen) {
             push_field(OracleFieldId::username, Absent(OracleFieldId::username));
-        } else if (encrypted) {
-            push_field(OracleFieldId::username,
-                       NotObs(OracleFieldId::username,
-                              ReasonCode::kEncryptedContent));
         } else if (auth_observed) {
             push_field(OracleFieldId::username,
                        NotObs(OracleFieldId::username,
                               ReasonCode::kFieldDecodeUnsupported));
         } else if (tls_mode) {
             push_field(OracleFieldId::username,
-                       NotObs(OracleFieldId::username,
-                              ReasonCode::kEncryptedContent));
+                       NotObs(OracleFieldId::username, tls_incomplete_reason));
         } else {
             push_field(OracleFieldId::username,
                        NotObs(OracleFieldId::username,
@@ -1381,12 +1433,13 @@ struct TnsDecoder::Impl {
                                         : ReasonCode::kAnalyzerRecordMissing));
         }
 
-        // auth_mechanism
-        if (has_auth_mech) {
+        // auth_mechanism (all present enum values must pass manifest gate).
+        if (has_auth_mech &&
+            IsEnumValueAllowed(OracleFieldId::auth_mechanism, auth_mech)) {
             push_field(OracleFieldId::auth_mechanism,
                        StringField(OracleFieldId::auth_mechanism, auth_mech,
                                    WitnessType::kWireField));
-        } else if (auth_mech_unknown) {
+        } else if (has_auth_mech || auth_mech_unknown) {
             push_field(OracleFieldId::auth_mechanism,
                        NotObs(OracleFieldId::auth_mechanism,
                               ReasonCode::kFieldEnumUnknown));
@@ -1396,7 +1449,7 @@ struct TnsDecoder::Impl {
         } else if (tls_mode) {
             push_field(OracleFieldId::auth_mechanism,
                        NotObs(OracleFieldId::auth_mechanism,
-                              ReasonCode::kEncryptedContent));
+                              tls_incomplete_reason));
         } else {
             push_field(OracleFieldId::auth_mechanism,
                        NotObs(OracleFieldId::auth_mechanism,
@@ -1406,7 +1459,7 @@ struct TnsDecoder::Impl {
                                                : ReasonCode::kAnalyzerRecordMissing)));
         }
 
-        // native_encryption
+        // native_encryption (derived false only on complete clear evidence).
         const bool sns_encryption_signal =
             sns_client_offer || sns_server_accept ||
             sns_client_key_exchange || sns_server_key_exchange;
@@ -1414,15 +1467,15 @@ struct TnsDecoder::Impl {
             push_field(OracleFieldId::native_encryption,
                        BoolField(OracleFieldId::native_encryption, true,
                                  WitnessType::kDerivedProtocolState));
-        } else if (sns_flow_seen && !sns_encryption_signal &&
-                   saw_plaintext_ttc) {
+        } else if (!fault_reason.has_value() && sns_flow_seen &&
+                   !sns_encryption_signal && saw_plaintext_ttc) {
             push_field(OracleFieldId::native_encryption,
                        BoolField(OracleFieldId::native_encryption, false,
                                  WitnessType::kDerivedProtocolState));
         } else if (tls_mode) {
             push_field(OracleFieldId::native_encryption,
                        NotObs(OracleFieldId::native_encryption,
-                              ReasonCode::kEncryptedContent));
+                              tls_incomplete_reason));
         } else if (sns_encryption_signal && !native_confirmed) {
             push_field(OracleFieldId::native_encryption,
                        NotObs(OracleFieldId::native_encryption,
@@ -1434,19 +1487,21 @@ struct TnsDecoder::Impl {
                                         : ReasonCode::kAnalyzerRecordMissing));
         }
 
-        // tls_negotiated
+        // tls_negotiated (derived false only on complete clear evidence).
         if (tls_negotiated) {
             push_field(OracleFieldId::tls_negotiated,
                        BoolField(OracleFieldId::tls_negotiated, true));
         } else if (tls_mode) {
             push_field(OracleFieldId::tls_negotiated,
                        NotObs(OracleFieldId::tls_negotiated,
-                              truncated ? ReasonCode::kReassemblyIncomplete
-                                        : ReasonCode::kFieldDecodeUnsupported));
-        } else if (saw_any_tns) {
+                              tls_incomplete_reason));
+        } else if (saw_any_tns && !fault_reason.has_value()) {
             push_field(OracleFieldId::tls_negotiated,
                        BoolField(OracleFieldId::tls_negotiated, false,
                                  WitnessType::kDerivedProtocolState));
+        } else if (fault_reason.has_value()) {
+            push_field(OracleFieldId::tls_negotiated,
+                       NotObs(OracleFieldId::tls_negotiated, *fault_reason));
         } else {
             push_field(OracleFieldId::tls_negotiated,
                        NotObs(OracleFieldId::tls_negotiated,
@@ -1517,7 +1572,7 @@ struct TnsDecoder::Impl {
         } else if (tls_mode) {
             push_field(OracleFieldId::auth_success,
                        NotObs(OracleFieldId::auth_success,
-                              ReasonCode::kEncryptedContent));
+                              tls_incomplete_reason));
         } else if (auth_observed) {
             push_field(OracleFieldId::auth_success,
                        NotObs(OracleFieldId::auth_success,
@@ -1544,11 +1599,15 @@ struct TnsDecoder::Impl {
                                        session_error_code));
             }
             const std::string phase = session_error_phase;
-            if (IsEnumValueAllowed(OracleFieldId::error_phase, phase)) {
+            if (!session_error_phase_conflict &&
+                IsEnumValueAllowed(OracleFieldId::error_phase, phase)) {
                 push_field(OracleFieldId::error_phase,
                            StringField(OracleFieldId::error_phase, phase,
                                        WitnessType::kDerivedProtocolState));
             } else {
+                if (session_error_phase_conflict) {
+                    AddRecordReason(obs, ReasonCode::kFieldDecodeUnsupported);
+                }
                 push_field(OracleFieldId::error_phase,
                            NotObs(OracleFieldId::error_phase,
                                   ReasonCode::kFieldDecodeUnsupported));
@@ -1631,10 +1690,32 @@ struct TnsDecoder::Impl {
             // Field-level blind spots are already explicit; do not fabricate
             // anything for unsupported TTC tokens.
         }
+        FinalizeReasons(obs);
         return obs;
     }
 
-    void AppendStatementErrorFields(StatementState& st) {
+    void AppendStatementErrorFields(StatementState& st,
+                                    const std::optional<ReasonCode>& fault) {
+        if (!st.has_error) {
+            std::optional<ReasonCode> absent_reason;
+            if (fault.has_value()) {
+                absent_reason = *fault;
+            } else if (st.observation.visibility == Visibility::kMalformed) {
+                absent_reason = ReasonCode::kMalformedRecord;
+            } else if (st.observation.visibility == Visibility::kTruncated) {
+                absent_reason = ReasonCode::kReassemblyIncomplete;
+            } else if (st.observation.visibility == Visibility::kCaptureLoss) {
+                absent_reason = ReasonCode::kCaptureLoss;
+            }
+            for (auto id : {OracleFieldId::error_code,
+                            OracleFieldId::error_phase,
+                            OracleFieldId::error_message_sha256}) {
+                st.observation.fields.push_back(
+                    absent_reason.has_value() ? NotObs(id, *absent_reason)
+                                              : Absent(id));
+            }
+            return;
+        }
         const std::string code = st.error_code;
         const std::string phase = st.error_phase;
         if (!code.empty() && !st.error_code_conflict) {
@@ -1648,11 +1729,16 @@ struct TnsDecoder::Impl {
             st.observation.fields.push_back(NotObs(
                 OracleFieldId::error_code, ReasonCode::kFieldDecodeUnsupported));
         }
-        if (IsEnumValueAllowed(OracleFieldId::error_phase, phase)) {
+        if (!st.error_phase_conflict &&
+            IsEnumValueAllowed(OracleFieldId::error_phase, phase)) {
             st.observation.fields.push_back(StringField(
                 OracleFieldId::error_phase, phase,
                 WitnessType::kDerivedProtocolState));
         } else {
+            if (st.error_phase_conflict) {
+                AddRecordReason(st.observation,
+                                ReasonCode::kFieldDecodeUnsupported);
+            }
             st.observation.fields.push_back(NotObs(
                 OracleFieldId::error_phase, ReasonCode::kFieldDecodeUnsupported));
         }
@@ -1788,10 +1874,9 @@ struct TnsDecoder::Impl {
         // earlier complete statement/result observations; only affected
         // not-observed cells pick up the fault reason by precedence.
         for (auto& st : statements) {
-            if (st.has_error) {
-                AppendStatementErrorFields(st);
-            }
+            AppendStatementErrorFields(st, fault_reason);
             if (fault_reason.has_value()) {
+                AddAllFaultReasons(st.observation);
                 ApplyFaultToNotObserved(st.observation, *fault_reason);
             }
             if (fault_reason.has_value() &&
@@ -1809,6 +1894,7 @@ struct TnsDecoder::Impl {
                     AddRecordReason(st.observation, *fault_reason);
                 }
             }
+            FinalizeReasons(st.observation);
             batch.observations.push_back(st.observation);
         }
         std::sort(results.begin(), results.end(),
@@ -1819,12 +1905,14 @@ struct TnsDecoder::Impl {
                   });
         for (auto& rs : results) {
             if (fault_reason.has_value()) {
+                AddAllFaultReasons(rs.observation);
                 ApplyFaultToNotObserved(rs.observation, *fault_reason);
             }
             if (truncated && !capture_loss && !malformed) {
                 rs.observation.visibility = Visibility::kTruncated;
                 AddRecordReason(rs.observation, ReasonCode::kReassemblyIncomplete);
             }
+            FinalizeReasons(rs.observation);
             batch.observations.push_back(rs.observation);
         }
         Observation session = BuildSessionObservation(out_ts);

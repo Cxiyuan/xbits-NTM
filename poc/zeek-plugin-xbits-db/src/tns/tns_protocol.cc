@@ -343,7 +343,7 @@ bool ExtractOracleError(const std::uint8_t* data, std::size_t size, OracleError&
     out = OracleError{};
     if (data == nullptr || size < 16) return false;
     bool found = false;
-    for (std::size_t pos = 1; pos + 13 <= size; ++pos) {
+    for (std::size_t pos = 1; pos + 10 <= size; ++pos) {
         if (data[pos] != 'O' || data[pos + 1] != 'R' || data[pos + 2] != 'A' ||
             data[pos + 3] != '-') {
             continue;
@@ -357,8 +357,9 @@ bool ExtractOracleError(const std::uint8_t* data, std::size_t size, OracleError&
         if (msg_len < 9 || pos + msg_len >= size) continue;
         if (data[pos + msg_len] != 0x1d) continue;
         const std::string code(reinterpret_cast<const char*>(data + pos), 9);
-        std::size_t text_start = pos + 10;
-        if (text_start < pos + msg_len && data[text_start] == ' ') ++text_start;
+        // Raw error-message payload bytes after the ORA-ddddd: prefix; no
+        // trim (leading space/newline bytes are part of the exact payload).
+        const std::size_t text_start = pos + 10;
         std::vector<std::uint8_t> msg(data + text_start, data + pos + msg_len);
         if (!found) {
             out.code = code;
@@ -537,6 +538,14 @@ bool ParseTtcExecuteMessage(const std::uint8_t* body, std::size_t size,
     const std::uint8_t sql_len = body[274];
     if (sql_len == 0 || 275u + sql_len > size) {
         out.malformed = true;
+        return false;
+    }
+    // The 21c TTC v6 profile stores a one-byte SQL length.  A payload longer
+    // than 255 bytes cannot be represented without truncation; fail closed as
+    // field-decode-unsupported instead of emitting a partial template/hash.
+    if (size - 275u > 255u) {
+        out.kind = TtcExecuteMessage::Kind::kUnsupported;
+        out.malformed = false;
         return false;
     }
     std::string sql(reinterpret_cast<const char*>(body + 275), sql_len);
