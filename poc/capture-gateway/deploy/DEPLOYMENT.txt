@@ -177,10 +177,14 @@ Kafka connector gateway persistent local state (state_root/registration.json, --
      install -m 0755 xbits-capture-gateway-ready.sh \
        /opt/xbits-ntm/capture-gateway/bin/xbits-capture-gateway-ready.sh
      install -m 0644 docker-compose.engines.yml suricata.yaml \
-       xbits-healthcheck-suricata.sh /opt/xbits-ntm/capture-gateway/
+       xbits-healthcheck-suricata.sh render-zeek-config.py \
+       /opt/xbits-ntm/capture-gateway/
      install -m 0644 capture-gateway.service xbits-engines.service /etc/systemd/system/
      systemctl daemon-reload
      systemctl enable --now capture-gateway.service xbits-engines.service
+     # The connector unit ships in the xbits-kafka-connector-gateway artifact;
+     # enable it as well so all three units start at boot (order in 6.1h).
+     systemctl enable --now xbits-kafka-connector-gateway.service
    The gateway reads /etc/xbits-ntm/capture-gateway/config.json as UID 1000, so
    the directory must be traversable by the xbits-sideband group: install it
    group owned by xbits-sideband (0750) and the file 0640 root:xbits-sideband
@@ -248,3 +252,159 @@ Kafka connector gateway persistent local state (state_root/registration.json, --
      values quoted in section 4 identify the previous images; replace them with
      the values from the new build record (the exporter binary SHA-256 changes
      with this fix) and rerun the section 4 image_id check.
+
+6.1 Migration from the previous layout (once, as root, before the first start)
+   The shipped units use the new /opt/xbits-ntm layout. Probes that already run
+   an older deployment still have /opt/xbits-deploy, /etc/xbits and
+   /var/lib/xbits-ntm/state-acc. Keep that old tree, configuration and state as
+   the rollback source until the joint 196.44 acceptance round is finished; do
+   not delete them while migrating.
+   a) Back up as root to /var/backups/xbits-ntm/<UTC>
+      (UTC=$(date -u +%Y%m%dT%H%M%SZ)):
+        /etc/xbits                                      (if present)
+        /opt/xbits-deploy                                (if present)
+        /var/lib/xbits-ntm/state-acc                     (if present)
+        /var/lib/xbits-ntm/connector-gateway-state       (if present)
+        /etc/xbits/gateway-config.json.state-initialized (old marker, if present)
+        /opt/zeek/logs                                   (if present)
+        sha256sum of the old capture/connector binaries
+      Write /var/backups/xbits-ntm/<UTC>/README.txt with the old unit and
+      container names, listening ports, capture interfaces (poc0/poc1), MTU and
+      the log directory owner/mode. This record must not contain credentials,
+      passwords or packet captures.
+   b) Install the new artifact as in section 6: binaries and compose under
+      /opt/xbits-ntm/{capture-gateway,connector-gateway}/, configuration under
+      /etc/xbits-ntm/{capture-gateway,connector-gateway}/config.json. Directory
+      0750 root:xbits-sideband, configuration file 0640 root:xbits-sideband,
+      env files 0600 root:root (section 6).
+   c) Map the old configuration field by field and record the diff:
+        /etc/xbits/capture-gateway-config.json -> new capture config.json
+        /etc/xbits/gateway-config.json         -> new connector config.json
+      Compare socket_dir, ready_root, checkpoint_root, state_root,
+      epoch_high_water_root, sideband_socket, the management listen address,
+      Kafka brokers and every bindings[].peer_uid. No old path (/etc/xbits,
+      /opt/xbits-deploy, state-acc) may remain in the new configuration.
+   d) engines.env at /etc/xbits-ntm/capture-gateway/engines.env (root:root 0600):
+      SURICATA_IMAGE, ZEEK_IMAGE, NDPI_IMAGE, XBITS_XBITS_GID,
+      XBITS_IO_SURICATA_GID, XBITS_IO_ZEEK_GID, XBITS_IO_NDPI_GID and the five
+      provenance SHA-256 values taken from the current build manifest. No
+      credentials belong in this file.
+   e) Connector local state: follow LOCAL-STATE.txt section 8. Confirm
+      <state_root> is 0700 uid 1000 first. If <state_root>/registration.json is
+      missing while the old /etc/xbits/gateway-config.json.state-initialized
+      marker exists, use Case A (back up, then `mv` the marker; never copy, and
+      the legacy path must disappear or the migration check fails closed). If
+      the registration sidecar already exists, use Case B (verify only, never
+      overwrite). Any identity, epoch, UID or mode mismatch fails closed.
+      --init-local-state is only for a confirmed empty first installation and is
+      never used to recover state.
+   f) capture-gateway state: the unit starts with
+      --state-dir /var/lib/xbits-ntm/capture-gateway. Back up the previous
+      state-acc directory first. If its applied-config.json is compatible, copy
+      it into the new state directory and record the old directory and its
+      sha256 in the backup README; if compatibility is unclear, start with a new
+      empty state and record that decision for re-acceptance. The new directory
+      and files stay uid 1000, group xbits-sideband.
+   g) Install the Suricata static-gate file where the unit points:
+        install -d -m 0755 -o 0 -g 0 /etc/suricata
+        install -m 0644 -o 0 -g 0 suricata.yaml /etc/suricata/suricata.yaml
+      The copy at /opt/xbits-ntm/capture-gateway/suricata.yaml is the compose
+      mount and must be byte identical. Alternatively set XBITS_SURICATA_CONFIG
+      in capture-gateway.env to /opt/xbits-ntm/capture-gateway/suricata.yaml;
+      the unit default stays /etc/suricata/suricata.yaml.
+   h) Do not start anything before 6.2 passes. Start order is connector ->
+      capture-gateway -> engines (xbits-engines.service is ordered after both).
+      If old /opt/xbits-deploy units still exist, disable and mask them
+      (systemctl disable --now <old-unit>; systemctl mask <old-unit>) and keep
+      their files as rollback material; an old unit and a new unit must never run
+      the same gateway at the same time.
+
+6.2 Preflight (root, after 6.1, before the first start)
+   Record PASS/FAIL plus evidence for every item; never attach credentials,
+   passwords or pcaps.
+   1) Units and inputs: /etc/systemd/system/{capture-gateway,xbits-engines,
+      xbits-kafka-connector-gateway}.service exist and
+      `systemd-analyze verify --man=no <unit>` reports no error; these paths
+      exist and are executable/readable respectively:
+        /opt/xbits-ntm/capture-gateway/bin/capture-gateway
+        /opt/xbits-ntm/capture-gateway/docker-compose.engines.yml
+        /etc/xbits-ntm/capture-gateway/config.json
+        /opt/xbits-ntm/connector-gateway/bin/xbits-kafka-connector-gateway
+        /etc/xbits-ntm/connector-gateway/config.json
+   2) Suricata static gate: XBITS_SURICATA_CONFIG resolves to a readable YAML
+      (/etc/suricata/suricata.yaml installed in 6.1g, or the /opt copy through
+      capture-gateway.env); `test -r`; after start the capture-gateway log shows
+      the static gate passed and no fail-closed error.
+   3) Groups: `id -nG 1000` contains xbits, xbits-sideband, xbits-io-suricata,
+      xbits-io-zeek and xbits-io-ndpi, and their numeric GIDs equal
+      engines.env; otherwise `usermod -aG xbits,xbits-sideband,xbits-io-suricata,
+      xbits-io-zeek,xbits-io-ndpi <account>` and restart the units. With a
+      numeric UID 1000 that has no passwd entry, systemd cannot apply those
+      supplementary groups: create the account or add SupplementaryGroups= in a
+      follow-up unit change, and treat this item as FAIL until then.
+   4) Connector state: <state_root>/registration.json exists with mode 0600 uid
+      1000, <state_root> is 0700, the legacy marker is gone, and
+      `xbits-kafka-connector-gateway --config /etc/xbits-ntm/connector-gateway/
+      config.json --check-config` exits 0.
+   5) engines.env: present, all mandatory variables non-empty, and
+      `docker compose -f /opt/xbits-ntm/capture-gateway/docker-compose.engines.yml
+      config` does not fail on ${VAR:?}; every referenced local image ID equals
+      the current manifest (docker image inspect --format '{{.Id}}').
+   6) Zeek plugin config: /run/xbits/config/zeek-plugin.conf exists 0644 with
+      gateway_uid=1000 and the fixed stream_map, and it is recreated after a
+      reboot (tmpfs empty). This head's xbits-engines.service does not render it
+      automatically (follow-up code change): before enabling, run
+        /opt/xbits-ntm/capture-gateway/render-zeek-config.py \
+          --probe-id "$PROBE_ID" --iface "${CAPTURE_IFACE:-poc1}" \
+          --instance-id 01 --capture-point-id "$CAPTURE_POINT_ID"
+      and treat a reboot that needs this manual step as FAIL until the
+      automation lands.
+   7) /opt/zeek/logs: zero-log policy. The compose file in this head still
+      bind-mounts the host /opt/zeek/logs path (follow-up change). Preflight must
+      either chown it so UID 1002 can write
+      (`setpriv --reuid=1002 --regid=1002 --clear-groups touch /opt/zeek/logs/.w`
+      succeeds) or remove that mount; on 196.44 the directory is root:root 0755
+      and fails, and host log retention conflicts with the zero-log policy.
+   8) /run/xbits lifecycle: top level root:root 0755 (never owned by UID 1000),
+      sockets/ready/ready-tmp/sideband 1000:xbits-sideband 0755, status/config
+      1000:xbits 0775, recordings 1000:xbits-sideband 0770, suricata-logs
+      root:root 1777; the units have no RuntimeDirectory=xbits and `systemctl
+      stop` must not delete the shared tree.
+   9) State/registration/epoch ownership: capture state directory and files uid
+      1000 group xbits-sideband, connector state_root and epoch high-water root
+      0700 uid 1000, registration sidecar 0600; the backup directory from 6.1a
+      exists and is readable by root.
+  10) Interfaces and listeners: nothing listens on 8081 and 9092 before start;
+      poc0/poc1 are UP, promiscuous and MTU 65535; ens160/ens192 are untouched
+      (ens192 DOWN in this deployment).
+  11) Integrity: sha256 of the new binaries, scripts, compose and configuration
+      match the artifact manifest; the old binary sha256 is recorded in 6.1a;
+      the three engine images and the DB plugin image IDs/digests match the
+      manifest, not a stale local tag.
+  12) Rollback ready: the old /opt/xbits-deploy tree, /etc/xbits, the 6.1a
+      backups, the old marker backup and the old binary sha256 are all present
+      and readable, and the 6.3 rollback commands are known to the operator.
+
+   After the first start and after a reboot, additionally record:
+   - `systemctl is-enabled` and `is-active` for the three units (capture-gateway,
+     xbits-engines, xbits-kafka-connector-gateway);
+   - a reboot with no manual step: three containers
+     `docker inspect --format '{{.Name}} {{.State.Health.Status}}'` = healthy,
+     `curl -fsS http://127.0.0.1:8081/readyz` = 200, ready files complete under
+     /run/xbits/ready/;
+   - nDPI idle stop: `docker stop nsm-ndpi` exits 0 inside stop_grace_period
+     20s, the status socket and normalization receipt are removed, and a restart
+     works;
+   - connector and capture-gateway `kill -9` are followed by an automatic
+     Restart=always within a few seconds (a manual kill is not a substitute for
+     this acceptance).
+
+6.3 Rollback
+   Until the joint acceptance round finishes, rollback is: stop the new units
+   (`systemctl stop xbits-engines capture-gateway xbits-kafka-connector-gateway`),
+   restore the old configuration and state from /var/backups/xbits-ntm/<UTC>
+   (stopping the services first, never overwriting a running state directory),
+   then start the old binaries/units again and unmask them if they were masked in
+   6.1h. Keep every backup and the old /opt/xbits-deploy, /etc/xbits, state-acc
+   and marker copies in place until the joint round is accepted; do not delete
+   the new tree either, so the forward migration can be repeated.
