@@ -1,8 +1,9 @@
 [Unit]
 Description=xbits Kafka connector gateway (data plane)
 Documentation=file:/opt/xbits-ntm/connector-gateway/LOCAL-STATE.txt
-After=network-online.target
+After=network-online.target xbits-preflight.service
 Wants=network-online.target
+Requires=xbits-preflight.service
 Before=xbits-engines.service
 StartLimitIntervalSec=60
 StartLimitBurst=10
@@ -17,16 +18,18 @@ Group=xbits-sideband
 # xbits-io-* groups; explicit entries also cover an account without a passwd
 # entry (B3).
 SupplementaryGroups=xbits xbits-sideband xbits-io-suricata xbits-io-zeek xbits-io-ndpi
+# connector-gateway.env is root:root 0600, but a mis-created file must not inject
+# loader hooks into the root ExecStartPre steps (N1, advisor round 3).
+UnsetEnvironment=LD_PRELOAD LD_LIBRARY_PATH LD_AUDIT PYTHONPATH
 # No RuntimeDirectory=xbits: systemd would own /run/xbits as UID 1000 and the
 # root ExecStartPre steps below could be redirected through a symlink planted
 # in it. /run/xbits stays root:root 0755 and is created by root with a guard.
 # state_root and the epoch high-water root are persistent (StateDirectory),
 # see LOCAL-STATE.txt.
-ExecStartPre=+/bin/sh -c 'set -eu; for d in /run /run/xbits; do if [ -L "$d" ]; then echo "xbits-kafka-connector-gateway: refusing symlinked runtime path $d" >&2; exit 1; fi; done; install -d -o 0 -g 0 -m 0755 /run/xbits'
-ExecStartPre=+/bin/sh -c 'set -eu; for d in /run/xbits/sockets /run/xbits/ready /run/xbits/ready-tmp /run/xbits/sideband /run/xbits/status /run/xbits/config; do if [ -L "$d" ]; then echo "xbits-kafka-connector-gateway: refusing symlinked runtime path $d" >&2; exit 1; fi; done; install -d -o 1000 -g xbits-sideband -m 0755 /run/xbits/sockets /run/xbits/ready /run/xbits/ready-tmp /run/xbits/sideband; install -d -o 1000 -g xbits -m 0775 /run/xbits/status /run/xbits/config'
-# Fail closed before any socket: registration sidecar/state_root permissions,
-# the legacy /etc/xbits marker and the group contract (B1/B3/B4).
-ExecStartPre=+/opt/xbits-ntm/bin/xbits-deploy-preflight.sh --connector
+ExecStartPre=+/bin/sh -c 'set -eu; for d in /run /run/xbits; do if [ -L "$d" ]; then echo "xbits-kafka-connector-gateway: refusing symlinked runtime path $d" >&2; exit 1; fi; done; /usr/bin/install -d -o 0 -g 0 -m 0755 /run/xbits'
+ExecStartPre=+/bin/sh -c 'set -eu; for d in /run/xbits/sockets /run/xbits/ready /run/xbits/ready-tmp /run/xbits/sideband /run/xbits/status /run/xbits/config; do if [ -L "$d" ]; then echo "xbits-kafka-connector-gateway: refusing symlinked runtime path $d" >&2; exit 1; fi; done; /usr/bin/install -d -o 1000 -g xbits-sideband -m 0755 /run/xbits/sockets /run/xbits/ready /run/xbits/ready-tmp /run/xbits/sideband; /usr/bin/install -d -o 1000 -g xbits -m 0775 /run/xbits/status /run/xbits/config'
+# Validation runs in xbits-preflight.service (root, no EnvironmentFile), which
+# this unit Requires/After: no EnvironmentFile of this unit can influence it.
 # Pure validation: does not create state, sockets or a Kafka client.
 ExecStartPre=/opt/xbits-ntm/connector-gateway/bin/xbits-kafka-connector-gateway --config /etc/xbits-ntm/connector-gateway/config.json --check-config
 ExecStart=/opt/xbits-ntm/connector-gateway/bin/xbits-kafka-connector-gateway --config /etc/xbits-ntm/connector-gateway/config.json

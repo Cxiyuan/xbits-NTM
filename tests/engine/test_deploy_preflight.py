@@ -30,6 +30,7 @@ SCRIPT = ROOT / "poc" / "capture-gateway" / "deploy" / "xbits-deploy-preflight.s
 UID = os.getuid()
 GID = os.getgid()
 GROUP = grp.getgrgid(GID).gr_name
+EXPECTED_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 REGISTRATION_SCHEMA = "xbits.local-state.registration.v1"
 DB_TAG = "xbits-zeek-db:0.7.0"
 SHARED_ZEEK_ID = "sha256:zeekdb-approved"
@@ -248,8 +249,10 @@ class PreflightTests(unittest.TestCase):
             str(self.docker),
             *extra,
         ]
+        # The script refuses to run with a PATH other than the fixed one the
+        # xbits-preflight.service unit sets.
         env = {
-            "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+            "PATH": EXPECTED_PATH,
             "XBITS_TEST_DOCKER_LOG": str(self.docker_log),
             "XBITS_TEST_DOCKER_IDS": str(self.docker_ids),
         }
@@ -406,7 +409,7 @@ class PreflightTests(unittest.TestCase):
         ):
             self.assertIn(needle, result.stdout)
         log = self.docker_log.read_text(encoding="utf-8")
-        self.assertIn("--env-file", log)
+        self.assertIn(f"--env-file {self.engines_env}", log)
         self.assertIn("image inspect", log)
 
     def test_engines_fails_when_env_is_writable(self) -> None:
@@ -536,6 +539,42 @@ class PreflightTests(unittest.TestCase):
         self.assertEqual(1, result.returncode)
         self.assertIn("Actions build pending", result.stderr)
 
+    # --- environment hardening ------------------------------------------
+    def test_fails_with_an_untrusted_path(self) -> None:
+        result = self.run_preflight(
+            "--capture", env_extra={"PATH": "/tmp/attacker-bin:/usr/bin:/bin"}
+        )
+        self.assertEqual(1, result.returncode)
+        self.assertIn("FAIL PATH", result.stderr)
+        self.assertIn("xbits-preflight.service", result.stderr)
+
+    def test_fails_with_a_loader_hook_in_the_environment(self) -> None:
+        for variable in ("LD_PRELOAD", "LD_LIBRARY_PATH", "LD_AUDIT", "PYTHONPATH"):
+            with self.subTest(variable=variable):
+                result = self.run_preflight(
+                    "--capture", env_extra={variable: "/tmp/attacker"}
+                )
+                self.assertEqual(1, result.returncode)
+                self.assertIn(f"FAIL {variable} is set", result.stderr)
+
+    def test_engines_fails_when_env_file_sets_path(self) -> None:
+        self.write_engines_env(PATH="/tmp/attacker-bin:/usr/bin:/bin")
+        result = self.run_preflight("--engines")
+        self.assertEqual(1, result.returncode)
+        self.assertIn("process-control variables", result.stderr)
+
+    def test_engines_fails_when_env_file_redirects_engines_env(self) -> None:
+        self.write_engines_env(ENGINES_ENV="/tmp/attacker.env")
+        result = self.run_preflight("--engines")
+        self.assertEqual(1, result.returncode)
+        self.assertIn("ENGINES_ENV", result.stderr)
+
+    def test_capture_fails_when_env_file_sets_loader_hook(self) -> None:
+        write_file(self.capture_env, "LD_PRELOAD=/tmp/attacker.so\n", 0o600)
+        result = self.run_preflight("--capture")
+        self.assertEqual(1, result.returncode)
+        self.assertIn("process-control variables", result.stderr)
+
     # --- misc ------------------------------------------------------------
     def test_all_fails_when_one_component_fails(self) -> None:
         (self.connector_state / "registration.json").unlink()
@@ -553,6 +592,7 @@ class PreflightTests(unittest.TestCase):
             ["sh", str(SCRIPT), "--capture", "--test-uid", str(UID)],
             capture_output=True,
             text=True,
+            env={"PATH": EXPECTED_PATH},
             check=False,
         )
         self.assertEqual(2, result.returncode)

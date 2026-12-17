@@ -207,11 +207,13 @@ Kafka connector gateway persistent local state (state_root/registration.json, --
      # /opt copy above is the compose mount and must stay byte identical):
      install -d -m 0755 -o 0 -g 0 /etc/suricata
      install -m 0644 -o 0 -g 0 suricata.yaml /etc/suricata/suricata.yaml
-     install -m 0644 capture-gateway.service xbits-engines.service /etc/systemd/system/
+     install -m 0644 capture-gateway.service xbits-engines.service \
+       xbits-preflight.service /etc/systemd/system/
      systemctl daemon-reload
-     # Every item must PASS before enabling: the units run the same preflight as
-     # ExecStartPre and fail closed on a missing state/marker/env input.
-     /opt/xbits-ntm/bin/xbits-deploy-preflight.sh --all
+     # Validation is a dedicated root oneshot unit with no EnvironmentFile and a
+     # fixed PATH; the three main units Require/After it, so it runs before them
+     # on every start. Run it once now:
+     systemctl start xbits-preflight.service
      systemctl enable --now capture-gateway.service xbits-engines.service
      # The connector unit ships in the xbits-kafka-connector-gateway artifact;
      # enable it as well so all three units start at boot (order in 6.1h).
@@ -234,11 +236,15 @@ Kafka connector gateway persistent local state (state_root/registration.json, --
      section 2 leaf directories with their owners and modes. Re-running them on
      every start (Restart=always) is safe; if an unexpected symlink is ever
      found the unit fails closed instead of chowning the target. The unit keeps
-     SupplementaryGroups=xbits xbits-sideband xbits-io-{suricata,zeek,ndpi}, and
-     its ExecStartPre runs xbits-deploy-preflight.sh --capture (new-layout
-     paths, the Suricata gate YAML, the renderer, group existence - membership
-     is the unit's SupplementaryGroups= - and the capture state directory when
-     it already exists).
+     SupplementaryGroups=xbits xbits-sideband xbits-io-{suricata,zeek,ndpi} and
+     no longer runs the preflight inline: it Requires/After
+     xbits-preflight.service (root, no EnvironmentFile, fixed PATH), which
+     validates the new-layout paths, the Suricata gate YAML, the renderer,
+     group existence - membership is the unit's SupplementaryGroups= - and the
+     capture
+     state directory when it already exists. The root ExecStartPre steps call
+     /usr/bin/install explicitly, and UnsetEnvironment clears LD_PRELOAD,
+     LD_LIBRARY_PATH, LD_AUDIT and PYTHONPATH for the whole unit.
      ExecStartPost runs xbits-capture-gateway-ready.sh, which polls the existing
      GET /readyz (default http://127.0.0.1:8081/readyz; override
      XBITS_CAPTURE_GATEWAY_READY_URL in capture-gateway.env when the management
@@ -249,30 +255,27 @@ Kafka connector gateway persistent local state (state_root/registration.json, --
      /opt/xbits-ntm/capture-gateway/docker-compose.engines.yml up -d and
      ExecStop=... down. The compose path is fixed in the root-owned unit argv;
      engines.env cannot redirect it or any preflight validation root. It is
-     ordered After and Requires capture-gateway.service and
-     xbits-kafka-connector-gateway.service (network-online.target, docker
-     required) and WantedBy=multi-user.target: if the capture control plane or
-     the connector fails, the engines do not start (data-plane fail-closed).
-     Readiness is owned by the capture /readyz ExecStartPost and the connector
-     ready-file ExecStartPost, so the unit adds no extra wait. Its ExecStartPre
-     steps:
-       * xbits-deploy-preflight.sh --engines: engines.env present, root:root
-         0600, every mandatory value non-empty, every configured image tag
-         present in the shipped engine-images.json and its local
-         `docker image inspect --format '{{.Id}}'` matching that manifest entry,
-         the DB plugin image (DB_PLUGIN_IMAGE) registered as the manifest
-         db_plugin entry AND resolving to the same image ID as ZEEK_IMAGE (the
-         compose Zeek service only expands ${ZEEK_IMAGE}, so a different DB
-         plugin image would never run), root:root 0600 for engines.env (uid, gid
-         and mode),
-         and `docker compose --env-file /etc/xbits-ntm/capture-gateway/engines.env
-         -f /opt/xbits-ntm/capture-gateway/docker-compose.engines.yml config -q`
-         passing, so `enable --now` reports the missing value instead of a
-         compose ${VAR:?} error;
-       * re-render /run/xbits/config-root/zeek-plugin.conf (root-owned directory)
-         with render-zeek-config.py from XBITS_PROBE_ID/
-         XBITS_CAPTURE_POINT_ID (both from engines.env), because /run is tmpfs
-         and a manual render does not survive a reboot (P6).
+     ordered After and Requires capture-gateway.service,
+     xbits-kafka-connector-gateway.service and xbits-preflight.service
+     (network-online.target, docker required) and WantedBy=multi-user.target: if
+     the capture control plane or the connector fails, the engines do not start
+     (data-plane fail-closed). Readiness is owned by the capture /readyz
+     ExecStartPost and the connector ready-file ExecStartPost, so the unit adds
+     no extra wait. Validation is not run inline: xbits-preflight.service
+     (root, no EnvironmentFile, fixed PATH) checks engines.env as root:root 0600,
+     every mandatory value, every image tag against engine-images.json
+     (including the DB plugin image, which must resolve to the same image ID as
+     ZEEK_IMAGE) and `docker compose --env-file $ENGINES_ENV -f ... config -q`.
+     The unit sets Environment=ENGINES_ENV=/etc/xbits-ntm/capture-gateway/
+     engines.env and the compose up/down commands use `--env-file ${ENGINES_ENV}`,
+     so a stray project `.env` is ignored; engines.env may not define
+     PATH/LD_*/PYTHONPATH/ENGINES_ENV/XBITS_PREFLIGHT_* (the preflight rejects
+     those keys). The only inline ExecStartPre re-renders
+     /run/xbits/config-root/zeek-plugin.conf (root-owned directory) with
+     /usr/bin/python3 render-zeek-config.py from XBITS_PROBE_ID/
+     XBITS_CAPTURE_POINT_ID, because /run is tmpfs and a manual render does not
+     survive a reboot (P6). UnsetEnvironment clears LD_PRELOAD,
+     LD_LIBRARY_PATH, LD_AUDIT and PYTHONPATH for the whole unit.
      engines.env is mandatory (EnvironmentFile, root:root 0600) and is created
      from the packaged engines.env.example. The compose file keeps the same
      services and still fails closed when SURICATA_IMAGE, ZEEK_IMAGE,
@@ -365,7 +368,9 @@ Kafka connector gateway persistent local state (state_root/registration.json, --
       plugin image: the preflight requires the `docker image inspect --format
       '{{.Id}}'` result of ZEEK_IMAGE and DB_PLUGIN_IMAGE to be identical (the
       tags may differ, the image ID may not). No credentials belong in this
-      file.
+      file, and it must not define PATH, LD_PRELOAD, LD_LIBRARY_PATH, LD_AUDIT,
+      PYTHONPATH, ENGINES_ENV or XBITS_PREFLIGHT_* (xbits-preflight.service
+      rejects those keys before any unit starts).
    e) Connector local state: follow LOCAL-STATE.txt section 8. Confirm
       <state_root> is 0700 uid 1000 first. If <state_root>/registration.json is
       missing while the old /etc/xbits/gateway-config.json.state-initialized
@@ -400,7 +405,7 @@ Kafka connector gateway persistent local state (state_root/registration.json, --
    Record PASS/FAIL plus evidence for every item; never attach credentials,
    passwords or pcaps.
    1) Units and inputs: /etc/systemd/system/{capture-gateway,xbits-engines,
-      xbits-kafka-connector-gateway}.service exist and
+      xbits-kafka-connector-gateway,xbits-preflight}.service exist and
       `systemd-analyze verify --man=no <unit>` reports no error; these paths
       exist and are executable/readable respectively:
         /opt/xbits-ntm/bin/xbits-deploy-preflight.sh
@@ -409,8 +414,13 @@ Kafka connector gateway persistent local state (state_root/registration.json, --
         /etc/xbits-ntm/capture-gateway/config.json
         /opt/xbits-ntm/connector-gateway/bin/xbits-kafka-connector-gateway
         /etc/xbits-ntm/connector-gateway/config.json
-      Run /opt/xbits-ntm/bin/xbits-deploy-preflight.sh --all; every item must be
-      PASS (the same script runs as the unit ExecStartPre and is fail-closed).
+      Run `systemctl start xbits-preflight.service` (a root oneshot with no
+      EnvironmentFile and the fixed PATH /usr/local/sbin:/usr/local/bin:/usr/sbin:
+      /usr/bin:/sbin:/bin); every item must be PASS. For a manual run use
+      `env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+      /opt/xbits-ntm/bin/xbits-deploy-preflight.sh --all`. The script refuses to
+      run with any other PATH or with LD_PRELOAD/LD_LIBRARY_PATH/LD_AUDIT/
+      PYTHONPATH set, and the three main units Require/After the preflight unit.
       The script also fails when a new configuration still references a legacy
       path (/etc/xbits/, /opt/xbits-deploy or state-acc), so a half-finished
       field mapping cannot reach a running unit. It statically checks
@@ -448,9 +458,11 @@ Kafka connector gateway persistent local state (state_root/registration.json, --
       (docker image inspect --format '{{.Id}}'). It also requires the
       ZEEK_IMAGE and DB_PLUGIN_IMAGE image IDs to be equal (tags may differ),
       because the compose Zeek service is started from ${ZEEK_IMAGE} only. The
-      preflight performs the permission, env and image-identity checks itself,
-      and neither the env file nor the process environment can change those
-      validation roots.
+      preflight performs the permission, env and image-identity checks itself;
+      engines.env may not define PATH/LD_*/PYTHONPATH/ENGINES_ENV/
+      XBITS_PREFLIGHT_*, and neither the env file nor the process environment
+      can change the validation roots because the preflight runs in its own
+      unit without an EnvironmentFile.
    6) Zeek plugin config: /run/xbits/config-root/zeek-plugin.conf exists 0644
       in the root:root 0755 directory (UID 1000 cannot swap the file or a parent
       for a symlink) with

@@ -1,8 +1,9 @@
 [Unit]
 Description=Unified capture gateway (P0 control plane)
 Documentation=file:/opt/xbits-ntm/capture-gateway/DEPLOYMENT.txt
-After=network-online.target
+After=network-online.target xbits-preflight.service
 Wants=network-online.target
+Requires=xbits-preflight.service
 Before=xbits-engines.service
 StartLimitIntervalSec=60
 StartLimitBurst=10
@@ -20,6 +21,10 @@ Group=xbits-sideband
 # sockets are group owned by xbits/xbits-io-*, and explicit groups also cover a
 # UID 1000 without a passwd entry (P3).
 SupplementaryGroups=xbits xbits-sideband xbits-io-suricata xbits-io-zeek xbits-io-ndpi
+# EnvironmentFile= is under /etc but a mis-created env file (wrong mode/group)
+# must not smuggle loader hooks into the root ExecStartPre steps. systemd applies
+# UnsetEnvironment= to every process of the unit after EnvironmentFile= is read.
+UnsetEnvironment=LD_PRELOAD LD_LIBRARY_PATH LD_AUDIT PYTHONPATH
 # Only the gateway's own private runtime dir is managed here. The shared
 # /run/xbits tmpfs tree is deliberately NOT a RuntimeDirectory: systemd would
 # own its top level as User= (and recursively chown an existing tree back to
@@ -34,11 +39,10 @@ RuntimeDirectoryPreserve=yes
 # UIDs can no longer modify /run/xbits, so the leaf installs cannot be tricked
 # into following an attacker-supplied link (CWE-59). Restart=always re-runs
 # these steps, so the guard is required, not cosmetic.
-ExecStartPre=+/bin/sh -c 'set -eu; for d in /run /run/xbits; do if [ -L "$d" ]; then echo "xbits: refusing symlinked runtime path $d" >&2; exit 1; fi; done; install -d -o 0 -g 0 -m 0755 /run/xbits'
-ExecStartPre=+/bin/sh -c 'set -eu; for d in /run/xbits/sockets /run/xbits/ready /run/xbits/ready-tmp /run/xbits/sideband /run/xbits/status /run/xbits/config /run/xbits/config-root /run/xbits/recordings /run/xbits/suricata-logs; do if [ -L "$d" ]; then echo "xbits: refusing symlinked runtime path $d" >&2; exit 1; fi; done; install -d -o 1000 -g xbits-sideband -m 0755 /run/xbits/sockets /run/xbits/ready /run/xbits/ready-tmp /run/xbits/sideband; install -d -o 1000 -g xbits -m 0775 /run/xbits/status /run/xbits/config; install -d -o 1000 -g xbits-sideband -m 0770 /run/xbits/recordings; install -d -o 0 -g 0 -m 755 /run/xbits/config-root; install -d -o 0 -g 0 -m 1777 /run/xbits/suricata-logs'
-# Fail closed before the binary starts: new-layout paths, the Suricata static
-# gate YAML, the renderer and the UID 1000 group contract (B1/B2/B3/B4).
-ExecStartPre=/opt/xbits-ntm/bin/xbits-deploy-preflight.sh --capture
+ExecStartPre=+/bin/sh -c 'set -eu; for d in /run /run/xbits; do if [ -L "$d" ]; then echo "xbits: refusing symlinked runtime path $d" >&2; exit 1; fi; done; /usr/bin/install -d -o 0 -g 0 -m 0755 /run/xbits'
+ExecStartPre=+/bin/sh -c 'set -eu; for d in /run/xbits/sockets /run/xbits/ready /run/xbits/ready-tmp /run/xbits/sideband /run/xbits/status /run/xbits/config /run/xbits/config-root /run/xbits/recordings /run/xbits/suricata-logs; do if [ -L "$d" ]; then echo "xbits: refusing symlinked runtime path $d" >&2; exit 1; fi; done; /usr/bin/install -d -o 1000 -g xbits-sideband -m 0755 /run/xbits/sockets /run/xbits/ready /run/xbits/ready-tmp /run/xbits/sideband; /usr/bin/install -d -o 1000 -g xbits -m 0775 /run/xbits/status /run/xbits/config; /usr/bin/install -d -o 1000 -g xbits-sideband -m 0770 /run/xbits/recordings; /usr/bin/install -d -o 0 -g 0 -m 755 /run/xbits/config-root; /usr/bin/install -d -o 0 -g 0 -m 1777 /run/xbits/suricata-logs'
+# Validation runs in xbits-preflight.service (root, no EnvironmentFile), which
+# this unit Requires/After: no EnvironmentFile of this unit can influence it.
 ExecStart=/opt/xbits-ntm/capture-gateway/bin/capture-gateway --config /etc/xbits-ntm/capture-gateway/config.json --state-dir /var/lib/xbits-ntm/capture-gateway
 # Polls the existing GET /readyz endpoint; a gateway that never becomes ready
 # fails this unit instead of sitting "active" with a dead control plane.

@@ -1,0 +1,20 @@
+[Unit]
+Description=xbits deployment preflight (root, no EnvironmentFile)
+Documentation=file:/opt/xbits-ntm/capture-gateway/DEPLOYMENT.txt
+After=local-fs.target
+Before=capture-gateway.service xbits-kafka-connector-gateway.service xbits-engines.service
+
+[Service]
+# Validation gate only: no EnvironmentFile is loaded, so no env file can change
+# PATH, loader hooks or anything the checks read. The script additionally
+# refuses to run unless PATH is exactly the value below and no LD_* variable is
+# present. It is a oneshot without RemainAfterExit=, so each start of a
+# dependent unit re-validates the current files.
+Type=oneshot
+User=root
+Group=root
+Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+Environment=LC_ALL=C
+UnsetEnvironment=LD_PRELOAD LD_LIBRARY_PATH LD_AUDIT PYTHONPATH ENGINES_ENV
+ExecStart=/opt/xbits-ntm/bin/xbits-deploy-preflight.sh --all
+TimeoutStartSec=120s

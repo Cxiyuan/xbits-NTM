@@ -231,6 +231,7 @@ jobs:
           # operator never needs the source tree to enable boot/health checks.
           cp deploy/capture-gateway.service dist/artifact/capture-gateway.service
           cp deploy/xbits-engines.service dist/artifact/xbits-engines.service
+          cp deploy/xbits-preflight.service dist/artifact/xbits-preflight.service
           cp deploy/xbits-capture-gateway-ready.sh dist/artifact/xbits-capture-gateway-ready.sh
           cp deploy/xbits-healthcheck-status-socket.sh dist/artifact/xbits-healthcheck-status-socket.sh
           cp deploy/xbits-healthcheck-suricata.sh dist/artifact/xbits-healthcheck-suricata.sh
@@ -308,6 +309,7 @@ jobs:
               "suricata.yaml",
               "capture-gateway.service",
               "xbits-engines.service",
+              "xbits-preflight.service",
               "xbits-capture-gateway-ready.sh",
               "xbits-healthcheck-status-socket.sh",
               "xbits-healthcheck-suricata.sh",
@@ -383,6 +385,7 @@ jobs:
             poc/capture-gateway/dist/artifact/sample-mixed-be.pcap
             poc/capture-gateway/dist/artifact/capture-gateway.service
             poc/capture-gateway/dist/artifact/xbits-engines.service
+            poc/capture-gateway/dist/artifact/xbits-preflight.service
             poc/capture-gateway/dist/artifact/xbits-capture-gateway-ready.sh
             poc/capture-gateway/dist/artifact/xbits-healthcheck-status-socket.sh
             poc/capture-gateway/dist/artifact/xbits-healthcheck-suricata.sh

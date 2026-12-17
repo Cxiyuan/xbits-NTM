@@ -18,6 +18,23 @@
 # which the shipped units never pass.
 set -u
 
+# The unit runs this script with a fixed, root-owned PATH and no
+# EnvironmentFile. If the environment was tampered with (e.g. through an env
+# file or an inherited loader hook) the checks below would use attacker tools,
+# so refuse to run before touching any external command.
+EXPECTED_PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+if [ "${PATH:-}" != "$EXPECTED_PATH" ]; then
+    echo "FAIL PATH '${PATH:-}' is not the fixed preflight PATH $EXPECTED_PATH; run the xbits-preflight.service unit (or env -i PATH=$EXPECTED_PATH $0 --all)" >&2
+    exit 1
+fi
+for loader_var in LD_PRELOAD LD_LIBRARY_PATH LD_AUDIT PYTHONPATH; do
+    eval "loader_value=\${$loader_var:-}"
+    if [ -n "$loader_value" ]; then
+        echo "FAIL $loader_var is set in the preflight environment; the unit unsets loader hooks and refuses to validate with them present" >&2
+        exit 1
+    fi
+done
+
 MODE=""
 TEST_ROOT=""
 TEST_UID=""
@@ -134,13 +151,13 @@ else
         *) echo "--test-root must be an absolute path" >&2; exit 2 ;;
     esac
     MODE=${MODE:---all}
-    UID_EXPECTED=${TEST_UID:-$(id -u)}
-    ROOT_UID=${TEST_UID:-$(id -u)}
-    ROOT_GID=${TEST_GID:-$(id -g)}
-    GROUPS=${TEST_GROUPS:-$(id -gn)}
+    UID_EXPECTED=${TEST_UID:-$(/usr/bin/id -u)}
+    ROOT_UID=${TEST_UID:-$(/usr/bin/id -u)}
+    ROOT_GID=${TEST_GID:-$(/usr/bin/id -g)}
+    GROUPS=${TEST_GROUPS:-$(/usr/bin/id -gn)}
     DOCKER_BIN=${TEST_DOCKER:-$PRODUCTION_DOCKER}
     CONFIG_ROOT=$TEST_ROOT/etc/xbits-ntm
-    CONFIG_GROUP=${TEST_GROUP_NAME:-$(id -gn)}
+    CONFIG_GROUP=${TEST_GROUP_NAME:-$(/usr/bin/id -gn)}
     PARENT_STATE=$TEST_ROOT/var/lib/xbits-ntm
     RUNTIME_CONFIG_ROOT=$TEST_ROOT/run/xbits/config-root
     CAPTURE_BIN=$TEST_ROOT/opt/xbits-ntm/capture-gateway/bin/capture-gateway
@@ -161,7 +178,7 @@ fi
 # --------------------------------------------------------------------------
 # EnvironmentFile hardening: no validation root may come from the environment.
 # --------------------------------------------------------------------------
-injected=$(env | sed -n 's/^\(XBITS_PREFLIGHT_[A-Za-z0-9_]*\)=.*/\1/p')
+injected=$(/usr/bin/printenv | /usr/bin/sed -n 's/^\(XBITS_PREFLIGHT_[A-Za-z0-9_]*\)=.*/\1/p')
 for name in $injected; do
     fail_check "$name is set in the environment; the units load EnvironmentFile as root and it must not be able to change preflight validation roots or disable checks"
 done
@@ -195,10 +212,10 @@ need_dir_mode_owner() {
         fail_check "$label: directory $path is missing"
         return
     fi
-    actual_mode=$(stat -c '%a' "$path" 2>/dev/null || echo '?')
-    actual_owner=$(stat -c '%u' "$path" 2>/dev/null || echo '?')
-    actual_group=$(stat -c '%g' "$path" 2>/dev/null || echo '?')
-    actual_group_name=$(stat -c '%G' "$path" 2>/dev/null || echo '?')
+    actual_mode=$(/usr/bin/stat -c '%a' "$path" 2>/dev/null || echo '?')
+    actual_owner=$(/usr/bin/stat -c '%u' "$path" 2>/dev/null || echo '?')
+    actual_group=$(/usr/bin/stat -c '%g' "$path" 2>/dev/null || echo '?')
+    actual_group_name=$(/usr/bin/stat -c '%G' "$path" 2>/dev/null || echo '?')
     owner_ok=0
     group_ok=0
     [ "$actual_mode" = "$mode" ] && [ "$actual_owner" = "$owner" ] && owner_ok=1
@@ -233,10 +250,10 @@ need_file_mode_owner() {
         fail_check "$label: file $path is missing"
         return
     fi
-    actual_mode=$(stat -c '%a' "$path" 2>/dev/null || echo '?')
-    actual_owner=$(stat -c '%u' "$path" 2>/dev/null || echo '?')
-    actual_group=$(stat -c '%g' "$path" 2>/dev/null || echo '?')
-    actual_group_name=$(stat -c '%G' "$path" 2>/dev/null || echo '?')
+    actual_mode=$(/usr/bin/stat -c '%a' "$path" 2>/dev/null || echo '?')
+    actual_owner=$(/usr/bin/stat -c '%u' "$path" 2>/dev/null || echo '?')
+    actual_group=$(/usr/bin/stat -c '%g' "$path" 2>/dev/null || echo '?')
+    actual_group_name=$(/usr/bin/stat -c '%G' "$path" 2>/dev/null || echo '?')
     mode_ok=0
     owner_ok=0
     group_ok=0
@@ -268,7 +285,7 @@ check_no_legacy_paths() {
     config=$2
     found=0
     for token in '/etc/xbits/' '/opt/xbits-deploy' 'state-acc'; do
-        if grep -qF "$token" "$config" 2>/dev/null; then
+        if /usr/bin/grep -qF "$token" "$config" 2>/dev/null; then
             fail_check "$label config $config still references the legacy path $token; complete the section 6.1 field mapping"
             found=1
         fi
@@ -288,11 +305,25 @@ check_parent_state_dir() {
     fi
 }
 
+check_env_file_keys() {
+    label=$1
+    file=$2
+    bad=$(/usr/bin/grep -nE '^(PATH|LD_PRELOAD|LD_LIBRARY_PATH|LD_AUDIT|PYTHONPATH|ENGINES_ENV)=' "$file" 2>/dev/null || true)
+    if [ -n "$bad" ]; then
+        fail_check "$label $file must not define process-control variables (PATH/LD_*/PYTHONPATH/ENGINES_ENV): $bad"
+    else
+        pass "$label env file defines no process-control variables"
+    fi
+    if /usr/bin/grep -q '^XBITS_PREFLIGHT_' "$file" 2>/dev/null; then
+        fail_check "$label $file declares an XBITS_PREFLIGHT_* variable"
+    fi
+}
+
 check_groups() {
     # Group membership is applied by the units' SupplementaryGroups=; the
     # preflight only proves that the groups exist (R5).
     for group in $GROUPS; do
-        if getent group "$group" >/dev/null 2>&1; then
+        if /usr/bin/getent group "$group" >/dev/null 2>&1; then
             pass "group $group exists"
         else
             fail_check "group $group is missing (create it before starting the units)"
@@ -303,7 +334,7 @@ check_groups() {
 check_registration() {
     registration=$1
     config=$2
-    result=$(python3 - "$registration" "$config" <<'PY' 2>&1
+    result=$(/usr/bin/python3 - "$registration" "$config" <<'PY' 2>&1
 import json
 import sys
 from datetime import datetime
@@ -390,11 +421,11 @@ check_image_manifest() {
         fail_check "docker is not available at $DOCKER_BIN; cannot verify image IDs against $IMAGE_MANIFEST"
         return
     fi
-    report=$(mktemp) || {
+    report=$(/usr/bin/mktemp) || {
         fail_check "cannot create a temporary file for the image identity report"
         return
     }
-    if python3 - "$ENGINES_ENV" "$IMAGE_MANIFEST" "$DOCKER_BIN" "$@" >"$report" 2>&1 <<'PY'
+    if /usr/bin/python3 - "$ENGINES_ENV" "$IMAGE_MANIFEST" "$DOCKER_BIN" "$@" >"$report" 2>&1 <<'PY'
 import json
 import subprocess
 import sys
@@ -512,7 +543,7 @@ PY
         done < "$report"
         fail=1
     fi
-    rm -f "$report"
+    /usr/bin/rm -f "$report"
 }
 
 check_images() {
@@ -544,6 +575,7 @@ preflight_capture() {
     check_no_legacy_paths "capture" "$CAPTURE_CONFIG"
     if [ -e "$CAPTURE_ENV" ]; then
         need_file_mode_owner "capture env" "$CAPTURE_ENV" 600 "$ROOT_UID" "$ROOT_GID"
+        check_env_file_keys "capture" "$CAPTURE_ENV"
     else
         pass "optional $CAPTURE_ENV absent (unit Environment= defaults apply)"
     fi
@@ -567,10 +599,11 @@ preflight_connector() {
     check_no_legacy_paths "connector" "$CONNECTOR_CONFIG"
     if [ -e "$CONNECTOR_ENV" ]; then
         need_file_mode_owner "connector env" "$CONNECTOR_ENV" 600 "$ROOT_UID" "$ROOT_GID"
+        check_env_file_keys "connector" "$CONNECTOR_ENV"
     else
         pass "optional $CONNECTOR_ENV absent (unit Environment= defaults apply)"
     fi
-    state_root=$(python3 - "$CONNECTOR_CONFIG" <<'PY' 2>/dev/null
+    state_root=$(/usr/bin/python3 - "$CONNECTOR_CONFIG" <<'PY' 2>/dev/null
 import json
 import sys
 
@@ -583,8 +616,8 @@ PY
     if [ -z "$state_root" ]; then
         fail_check "cannot read state_root/epoch_high_water_root from $CONNECTOR_CONFIG"
     else
-        state_dir=$(printf '%s\n' "$state_root" | sed -n '1p')
-        epoch_dir=$(printf '%s\n' "$state_root" | sed -n '2p')
+        state_dir=$(printf '%s\n' "$state_root" | /usr/bin/sed -n '1p')
+        epoch_dir=$(printf '%s\n' "$state_root" | /usr/bin/sed -n '2p')
         if [ -z "$state_dir" ]; then
             fail_check "connector config has no state_root"
         else
@@ -625,11 +658,9 @@ preflight_engines() {
         # Read by systemd as root through EnvironmentFile and overriding the
         # unit's Environment=, so it must be root:root 0600 (uid, gid, mode).
         need_file_mode_owner "engines env" "$ENGINES_ENV" 600 "$ROOT_UID" "$ROOT_GID"
-        if grep -q '^XBITS_PREFLIGHT_' "$ENGINES_ENV" 2>/dev/null; then
-            fail_check "engines.env declares an XBITS_PREFLIGHT_* variable; the env file must not change preflight validation roots or disable checks"
-        fi
+        check_env_file_keys "engines" "$ENGINES_ENV"
         for key in $ENGINE_ENV_KEYS; do
-            value=$(sed -n "s/^$key=//p" "$ENGINES_ENV" | tail -n 1)
+            value=$(/usr/bin/sed -n "s/^$key=//p" "$ENGINES_ENV" | /usr/bin/tail -n 1)
             if [ -n "$value" ]; then
                 pass "engines.env $key is set"
             else
@@ -658,13 +689,13 @@ preflight_db() {
     need_file "$ENGINES_ENV"
     if [ -f "$ENGINES_ENV" ]; then
         need_file_mode_owner "engines env" "$ENGINES_ENV" 600 "$ROOT_UID" "$ROOT_GID"
-        value=$(sed -n 's/^DB_PLUGIN_IMAGE=//p' "$ENGINES_ENV" | tail -n 1)
+        value=$(/usr/bin/sed -n 's/^DB_PLUGIN_IMAGE=//p' "$ENGINES_ENV" | /usr/bin/tail -n 1)
         if [ -n "$value" ]; then
             pass "engines.env DB_PLUGIN_IMAGE is set"
         else
             fail_check "engines.env DB_PLUGIN_IMAGE is empty or missing; register the approved DB plugin image tag from the Actions build"
         fi
-        zeek_value=$(sed -n 's/^ZEEK_IMAGE=//p' "$ENGINES_ENV" | tail -n 1)
+        zeek_value=$(/usr/bin/sed -n 's/^ZEEK_IMAGE=//p' "$ENGINES_ENV" | /usr/bin/tail -n 1)
         if [ -n "$zeek_value" ]; then
             pass "engines.env ZEEK_IMAGE is set"
         else

@@ -297,12 +297,15 @@ this note. Install them (paths match the unit):
   fi
   install -m 0644 LOCAL-STATE.txt /opt/xbits-ntm/connector-gateway/LOCAL-STATE.txt
   install -m 0644 xbits-kafka-connector-gateway.service /etc/systemd/system/
+  # The root preflight oneshot (no EnvironmentFile) and its script ship in both
+  # artifacts; the connector unit Requires/After it.
+  install -m 0644 xbits-preflight.service /etc/systemd/system/
   # The shared read-only preflight ships in both artifacts; install it once:
   install -d -m 0755 /opt/xbits-ntm/bin
   install -m 0755 xbits-deploy-preflight.sh \
     /opt/xbits-ntm/bin/xbits-deploy-preflight.sh
   systemctl daemon-reload
-  /opt/xbits-ntm/bin/xbits-deploy-preflight.sh --connector
+  systemctl start xbits-preflight.service
   systemctl enable --now xbits-kafka-connector-gateway.service
 
 Unit behavior:
@@ -333,10 +336,12 @@ Unit behavior:
     checks independent of a passwd entry for UID 1000. The preflight therefore
     only proves that those groups exist (R5); `usermod -aG` remains the operator
     aid for manual runs.
-  - ExecStartPre runs xbits-deploy-preflight.sh --connector first: static
-    /etc/xbits-ntm permissions (0750 root:xbits-sideband, config 0640) and
-    connector-gateway.env as root:root 0600, the /var/lib/xbits-ntm parent as
-    root:root 0755, state_root/epoch-root 0700 uid 1000, registration sidecar 0600
+  - Validation is not inline: the unit Requires/After xbits-preflight.service
+    (root, no EnvironmentFile, fixed PATH), which checks static /etc/xbits-ntm
+    permissions (0750 root:xbits-sideband, config 0640), connector-gateway.env as
+    root:root 0600 with no PATH/LD_*/PYTHONPATH/ENGINES_ENV/XBITS_PREFLIGHT_*
+    keys, the /var/lib/xbits-ntm parent as root:root 0755, state_root/epoch-root
+    0700 uid 1000, registration sidecar 0600
     uid 1000 with schema xbits.local-state.registration.v1, non-empty
     probe_id/iface/gateway_instance_id/registered_at (RFC3339), last_epoch >= 1
     and identity matching the connector config, the legacy /etc/xbits marker

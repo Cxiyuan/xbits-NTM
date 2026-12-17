@@ -24,8 +24,10 @@ COMPOSE = DEPLOY / "docker-compose.engines.yml"
 UNITS = {
     "capture-gateway": DEPLOY / "capture-gateway.service",
     "xbits-engines": DEPLOY / "xbits-engines.service",
+    "xbits-preflight": DEPLOY / "xbits-preflight.service",
     "xbits-kafka-connector-gateway": KAFKA_DEPLOY / "xbits-kafka-connector-gateway.service",
 }
+MAIN_UNITS = ("capture-gateway", "xbits-engines", "xbits-kafka-connector-gateway")
 SCRIPTS = (
     DEPLOY / "xbits-healthcheck-status-socket.sh",
     DEPLOY / "xbits-healthcheck-suricata.sh",
@@ -65,7 +67,7 @@ def install_commands(script: str) -> list[tuple[str, list[str]]]:
     commands = []
     for segment in script.split(";"):
         tokens = segment.strip().split()
-        if len(tokens) < 3 or tokens[0] != "install" or tokens[1] != "-d":
+        if len(tokens) < 3 or tokens[0] not in ("install", "/usr/bin/install") or tokens[1] != "-d":
             continue
         owner = "0"
         targets = []
@@ -132,14 +134,18 @@ class UnitFileTests(unittest.TestCase):
             "xbits-io-ndpi",
         ):
             self.assertIn(group, groups)
-        # Manual mkdir dependency replaced by root-side ExecStartPre entries plus
-        # the shared read-only preflight (B1/B2/B3/B4).
+        # Validation lives in xbits-preflight.service (no EnvironmentFile), which
+        # this unit requires; it must not run it inline any more (structural fix).
         pres = unit_values(text, "ExecStartPre")
         self.assertTrue(pres)
         joined = "\n".join(pres)
-        self.assertIn("/opt/xbits-ntm/bin/xbits-deploy-preflight.sh --capture", pres)
+        self.assertFalse(any("xbits-deploy-preflight.sh" in item for item in pres), pres)
+        self.assertIn("xbits-preflight.service", unit_values(text, "Requires")[0].split())
+        self.assertIn("xbits-preflight.service", unit_values(text, "After")[0].split())
         root_steps = [item for item in pres if item.startswith("+")]
         self.assertEqual(2, len(root_steps), root_steps)
+        for item in root_steps:
+            self.assertIn("/usr/bin/install", item)
         for path in (
             "/run/xbits/sockets",
             "/run/xbits/status",
@@ -157,12 +163,22 @@ class UnitFileTests(unittest.TestCase):
         # The compose path is fixed in the root-owned unit argv; EnvironmentFile
         # must not be able to redirect it (ops final review).
         self.assertEqual(
-            ["/usr/bin/docker compose -f /opt/xbits-ntm/capture-gateway/docker-compose.engines.yml up -d"],
+            [
+                "/usr/bin/docker compose --env-file ${ENGINES_ENV} -f "
+                "/opt/xbits-ntm/capture-gateway/docker-compose.engines.yml up -d"
+            ],
             unit_values(text, "ExecStart"),
         )
         self.assertEqual(
-            ["/usr/bin/docker compose -f /opt/xbits-ntm/capture-gateway/docker-compose.engines.yml down"],
+            [
+                "/usr/bin/docker compose --env-file ${ENGINES_ENV} -f "
+                "/opt/xbits-ntm/capture-gateway/docker-compose.engines.yml down"
+            ],
             unit_values(text, "ExecStop"),
+        )
+        self.assertIn(
+            "ENGINES_ENV=/etc/xbits-ntm/capture-gateway/engines.env",
+            unit_values(text, "Environment"),
         )
         self.assertNotIn("${XBITS_ENGINE_COMPOSE}", text)
         self.assertFalse(
@@ -186,6 +202,7 @@ class UnitFileTests(unittest.TestCase):
             "docker.service",
             "capture-gateway.service",
             "xbits-kafka-connector-gateway.service",
+            "xbits-preflight.service",
         ):
             self.assertIn(dependency, requires)
         wants = unit_values(text, "Wants")[0].split()
@@ -195,16 +212,16 @@ class UnitFileTests(unittest.TestCase):
         self.assertEqual(["multi-user.target"], unit_values(text, "WantedBy"))
         # Stopping this unit must never delete the tmpfs the containers mount.
         self.assertFalse(unit_values(text, "RuntimeDirectory"))
-        # Preflight + reboot-safe Zeek config render before compose (B5/P6).
+        # Preflight runs in xbits-preflight.service; the engine unit only renders
+        # the reboot-safe Zeek config before compose (B5/P6).
         pres = unit_values(text, "ExecStartPre")
-        self.assertIn(
-            "+/opt/xbits-ntm/bin/xbits-deploy-preflight.sh --engines", pres
-        )
+        self.assertFalse(any("xbits-deploy-preflight.sh" in item for item in pres), pres)
         render = [item for item in pres if "render-zeek-config.py" in item]
         self.assertEqual(1, len(render), pres)
         self.assertIn("/run/xbits/config-root/zeek-plugin.conf", render[0])
         self.assertIn("XBITS_PROBE_ID", render[0])
         self.assertIn("XBITS_CAPTURE_POINT_ID", render[0])
+        self.assertIn("/usr/bin/python3", render[0])
 
     def test_kafka_connector_gateway_unit(self) -> None:
         text = self.texts["xbits-kafka-connector-gateway"]
@@ -228,7 +245,9 @@ class UnitFileTests(unittest.TestCase):
             self.assertIn(group, groups)
         pre = "\n".join(unit_values(text, "ExecStartPre"))
         self.assertIn("--check-config", pre)
-        self.assertIn("/opt/xbits-ntm/bin/xbits-deploy-preflight.sh --connector", pre)
+        self.assertNotIn("xbits-deploy-preflight.sh", pre)
+        self.assertIn("xbits-preflight.service", unit_values(text, "Requires")[0].split())
+        self.assertIn("xbits-preflight.service", unit_values(text, "After")[0].split())
         # Comments may explain why initialization is manual; the executed
         # command lines must never auto-initialize or reset local state.
         executed = "\n".join(
@@ -241,6 +260,77 @@ class UnitFileTests(unittest.TestCase):
         self.assertIn("xbits-ntm/connector-gateway-state", state_dirs)
         self.assertIn("xbits-ntm/connector-gateway-epoch", state_dirs)
         self.assertEqual(["0700"], unit_values(text, "StateDirectoryMode"))
+
+
+class LoaderHardeningTests(unittest.TestCase):
+    """N1 (advisor round 3): a mis-created EnvironmentFile must not inject
+    loader hooks into the root ExecStartPre steps, and compose must ignore a
+    stray project .env."""
+
+    UNSET_VARS = ("LD_PRELOAD", "LD_LIBRARY_PATH", "LD_AUDIT", "PYTHONPATH")
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.texts = {name: path.read_text(encoding="utf-8") for name, path in UNITS.items()}
+
+    def test_every_unit_unsets_loader_variables(self) -> None:
+        for name, text in self.texts.items():
+            with self.subTest(unit=name):
+                values = unit_values(text, "UnsetEnvironment")
+                self.assertEqual(1, len(values), values)
+                tokens = values[0].split()
+                for variable in self.UNSET_VARS:
+                    self.assertIn(variable, tokens)
+                # UnsetEnvironment must apply to the whole unit (Service section),
+                # not only to a single command line.
+                self.assertIn("\nUnsetEnvironment=", "\n" + text)
+
+    def test_engines_compose_uses_the_fixed_env_file(self) -> None:
+        text = self.texts["xbits-engines"]
+        for command in unit_values(text, "ExecStart") + unit_values(text, "ExecStop"):
+            self.assertIn("--env-file ${ENGINES_ENV}", command)
+
+
+class PreflightUnitTests(unittest.TestCase):
+    """Structural fix: validation runs in a dedicated root oneshot unit that loads
+    no EnvironmentFile, so an env file cannot change PATH, loader hooks or tools
+    before the checks run."""
+
+    PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.preflight = UNITS["xbits-preflight"].read_text(encoding="utf-8")
+        cls.main = {name: UNITS[name].read_text(encoding="utf-8") for name in MAIN_UNITS}
+
+    def test_preflight_unit_loads_no_environment_file(self) -> None:
+        self.assertFalse(unit_values(self.preflight, "EnvironmentFile"))
+        self.assertEqual(["oneshot"], unit_values(self.preflight, "Type"))
+        self.assertEqual(["root"], unit_values(self.preflight, "User"))
+        # No [Install]: it is pulled in by the main units and re-runs per start.
+        self.assertNotIn("[Install]", self.preflight)
+
+    def test_preflight_unit_has_fixed_path_and_absolute_exec_start(self) -> None:
+        self.assertIn(f"PATH={self.PATH}", unit_values(self.preflight, "Environment"))
+        start = unit_values(self.preflight, "ExecStart")
+        self.assertEqual(1, len(start))
+        self.assertTrue(start[0].startswith("/opt/xbits-ntm/bin/xbits-deploy-preflight.sh"))
+        self.assertIn("--all", start[0])
+        tokens = unit_values(self.preflight, "UnsetEnvironment")[0].split()
+        for variable in ("LD_PRELOAD", "LD_LIBRARY_PATH", "LD_AUDIT", "PYTHONPATH"):
+            self.assertIn(variable, tokens)
+
+    def test_main_units_require_the_preflight_unit_and_do_not_run_it_inline(self) -> None:
+        for name, text in self.main.items():
+            with self.subTest(unit=name):
+                self.assertIn("xbits-preflight.service", unit_values(text, "Requires")[0].split())
+                self.assertIn("xbits-preflight.service", unit_values(text, "After")[0].split())
+                self.assertFalse(
+                    any(
+                        "xbits-deploy-preflight.sh" in item
+                        for item in unit_values(text, "ExecStartPre")
+                    )
+                )
 
 
 class StateDirectoryLayoutTests(unittest.TestCase):
@@ -300,7 +390,9 @@ class RootExecStartPreSecurityTests(unittest.TestCase):
         for name, text in self.texts.items():
             with self.subTest(unit=name):
                 scripts = exec_pre_scripts(text)
-                self.assertTrue(scripts, f"{name} needs privileged runtime-dir steps")
+                # The preflight oneshot has no privileged runtime-dir step.
+                if not scripts:
+                    continue
                 for script in scripts:
                     commands = install_commands(script)
                     if not commands:
@@ -326,7 +418,8 @@ class RootExecStartPreSecurityTests(unittest.TestCase):
                     for owner, targets in install_commands(script):
                         for target in targets:
                             owners[target] = owner
-                self.assertTrue(owners, f"{name} creates no runtime directories")
+                if not owners:
+                    continue
                 for target in owners:
                     parent = str(Path(target).parent)
                     if parent in ("/", "/run"):
@@ -458,6 +551,7 @@ class PackagingTests(unittest.TestCase):
         for name in (
             "capture-gateway.service",
             "xbits-engines.service",
+            "xbits-preflight.service",
             "xbits-capture-gateway-ready.sh",
             "xbits-healthcheck-status-socket.sh",
             "xbits-healthcheck-suricata.sh",
@@ -470,6 +564,7 @@ class PackagingTests(unittest.TestCase):
                 self.assertIn(f"dist/artifact/{name}", workflow)
         self.assertIn('"capture-gateway.service",', workflow)
         self.assertIn('"xbits-engines.service",', workflow)
+        self.assertIn('"xbits-preflight.service",', workflow)
         self.assertIn('"xbits-deploy-preflight.sh",', workflow)
         self.assertIn('"engines.env.example",', workflow)
         self.assertIn('"capture-gateway.env.example",', workflow)
@@ -486,14 +581,14 @@ class PackagingTests(unittest.TestCase):
             with self.subTest(name=name):
                 self.assertIn(f"cp deploy/{name} dist/artifact/{name}", workflow)
                 self.assertIn(f"./{name}", workflow)
-        # The preflight has a single source in the capture deploy tree and is
-        # packaged into both artifacts.
-        self.assertIn(
-            "cp ../capture-gateway/deploy/xbits-deploy-preflight.sh "
-            "dist/artifact/xbits-deploy-preflight.sh",
-            workflow,
-        )
-        self.assertIn("./xbits-deploy-preflight.sh", workflow)
+        # The preflight script and unit have a single source in the capture
+        # deploy tree and are packaged into both artifacts.
+        for name in ("xbits-deploy-preflight.sh", "xbits-preflight.service"):
+            self.assertIn(
+                f"cp ../capture-gateway/deploy/{name} dist/artifact/{name}",
+                workflow,
+            )
+            self.assertIn(f"./{name}", workflow)
 
     def test_engine_images_manifest_declares_pending_db_plugin_entry(self) -> None:
         manifest = json.loads(
@@ -516,13 +611,16 @@ class PackagingTests(unittest.TestCase):
         text = (DEPLOY / "engines.env.example").read_text(encoding="utf-8")
         self.assertIn("DB_PLUGIN_IMAGE=", text)
 
-    def test_engines_unit_hardcodes_compose_path(self) -> None:
+    def test_engines_unit_hardcodes_compose_path_and_env_file(self) -> None:
         text = (DEPLOY / "xbits-engines.service").read_text(encoding="utf-8")
         self.assertNotIn("${XBITS_ENGINE_COMPOSE}", text)
         self.assertIn(
-            "ExecStart=/usr/bin/docker compose -f "
+            "ExecStart=/usr/bin/docker compose --env-file ${ENGINES_ENV} -f "
             "/opt/xbits-ntm/capture-gateway/docker-compose.engines.yml up -d",
             text,
+        )
+        self.assertIn(
+            "Environment=ENGINES_ENV=/etc/xbits-ntm/capture-gateway/engines.env", text
         )
 
     def test_deployment_texts_document_enable_steps(self) -> None:
