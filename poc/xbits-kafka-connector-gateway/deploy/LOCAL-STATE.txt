@@ -288,8 +288,13 @@ this note. Install them (paths match the unit):
   install -d -m 0750 -o 0 -g xbits-sideband /etc/xbits-ntm/connector-gateway
   install -m 0640 -o 0 -g xbits-sideband config.example.json \
     /etc/xbits-ntm/connector-gateway/config.json
-  install -m 0600 -o 0 -g 0 connector-gateway.env \
-    /etc/xbits-ntm/connector-gateway/connector-gateway.env
+  # Create the optional env file from the packaged example only when the target
+  # does not exist yet (never overwrite a filled deployment file), then fill it
+  # from the deployment secret store. It must stay root:root 0600.
+  if [ ! -e /etc/xbits-ntm/connector-gateway/connector-gateway.env ]; then
+    install -m 0600 -o 0 -g 0 connector-gateway.env.example \
+      /etc/xbits-ntm/connector-gateway/connector-gateway.env
+  fi
   install -m 0644 LOCAL-STATE.txt /opt/xbits-ntm/connector-gateway/LOCAL-STATE.txt
   install -m 0644 xbits-kafka-connector-gateway.service /etc/systemd/system/
   # The shared read-only preflight ships in both artifacts; install it once:
@@ -321,15 +326,21 @@ Unit behavior:
     The configuration directory may stay read-only for UID 1000.
   - SupplementaryGroups=xbits xbits-sideband xbits-io-{suricata,zeek,ndpi}
     makes socket group ownership (ApplySocketGroupOwnership) and the connect
-    checks independent of a passwd entry for UID 1000.
+    checks independent of a passwd entry for UID 1000. The preflight therefore
+    only proves that those groups exist (R5); `usermod -aG` remains the operator
+    aid for manual runs.
   - ExecStartPre runs xbits-deploy-preflight.sh --connector first: config
     readability, state_root/epoch-root 0700 uid 1000, registration sidecar 0600
-    uid 1000, the legacy /etc/xbits marker absent and group membership. It then
-    runs --check-config (pure validation; it creates no state, sockets or Kafka
-    client). The unit never runs --init-local-state or --reset-local-state: the
-    first install remains the manual, confirmed step described above, and a
-    missing registration sidecar fails closed and is visible in journalctl
-    instead of silently creating new local state.
+    uid 1000 with schema xbits.local-state.registration.v1, non-empty
+    probe_id/iface/gateway_instance_id/registered_at (RFC3339), last_epoch >= 1
+    and identity matching the connector config, the legacy /etc/xbits marker
+    absent, and group existence. It then runs --check-config (pure validation;
+    it creates no state, sockets or Kafka client). The unit never runs
+    --init-local-state or --reset-local-state: the first install remains the
+    manual, confirmed step described above, and a missing registration sidecar
+    fails closed and is visible in journalctl instead of silently creating new
+    local state. The preflight has no skip switch: XBITS_PREFLIGHT_SKIP_*
+    variables are rejected even when they arrive through an EnvironmentFile.
   - ExecStartPost runs xbits-connector-gateway-ready.sh, which waits up to 30 s
     for the existing xbits.socket_ready.v1 markers and applies the same checks as
     internal/ready.Healthcheck() (gateway_pid alive, socket inode matches the
@@ -407,11 +418,15 @@ items and prints PASS/FAIL for each)
   [ ] connector-gateway.env exists root:root 0600 (EnvironmentFile is read by
       root and overrides the unit Environment=)
   [ ] <state_root> 0700 uid 1000 and the epoch high-water root 0700 uid 1000
-  [ ] <state_root>/registration.json 0600 uid 1000 (Case B), or moved by Case A
+  [ ] <state_root>/registration.json 0600 uid 1000 (Case B), or moved by Case A,
+      with schema xbits.local-state.registration.v1, non-empty
+      probe_id/iface/gateway_instance_id/registered_at, last_epoch >= 1 and the
+      identity matching config.json
   [ ] legacy /etc/xbits/gateway-config.json.state-initialized backed up and gone
   [ ] --check-config exits 0
   [ ] /run/xbits/ready exists 0755 1000:xbits-sideband and uid 1000 can write it
       (tmpfs, recreated by the root ExecStartPre steps after a reboot)
-  [ ] id -nG 1000 contains xbits, xbits-sideband and
-      xbits-io-{suricata,zeek,ndpi} (socket group ownership and connect checks)
+  [ ] the groups xbits, xbits-sideband and xbits-io-{suricata,zeek,ndpi} exist
+      (membership comes from the unit SupplementaryGroups=; use usermod -aG only
+      for manual runs)
   [ ] rollback material from DEPLOYMENT.txt 6.1a is present and readable

@@ -1,11 +1,14 @@
 [Unit]
 Description=xbits engine containers (suricata, zeek, ndpi) via docker compose
 Documentation=file:/opt/xbits-ntm/capture-gateway/DEPLOYMENT.txt
-Requires=docker.service
-# Boot closure: the engines need the capture control plane and the connector
-# data plane, and both are ordered ahead of this unit.
+# Data-plane fail-closed (PM ruling R6): if the capture control plane or the
+# connector fails, the engine containers must not start either. Requires= also
+# propagates a stop of either dependency to this unit, and After= enforces the
+# start order; readiness is owned by capture /readyz ExecStartPost and by the
+# connector ready-file ExecStartPost, so no extra wait is added here.
+Requires=docker.service capture-gateway.service xbits-kafka-connector-gateway.service
 After=docker.service network-online.target capture-gateway.service xbits-kafka-connector-gateway.service
-Wants=network-online.target capture-gateway.service xbits-kafka-connector-gateway.service
+Wants=network-online.target
 StartLimitIntervalSec=60
 StartLimitBurst=10
 

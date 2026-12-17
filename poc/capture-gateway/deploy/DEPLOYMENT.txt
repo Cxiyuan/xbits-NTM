@@ -170,17 +170,20 @@ Kafka connector gateway persistent local state (state_root/registration.json, --
      install -d -m 0750 -o 0 -g xbits-sideband /etc/xbits-ntm /etc/xbits-ntm/capture-gateway
      install -m 0640 -o 0 -g xbits-sideband config.example.json \
        /etc/xbits-ntm/capture-gateway/config.json
-     # engines.env starts from the packaged template (no credentials in it) and
-     # must be filled in before the engines unit passes its preflight:
-     install -m 0600 -o 0 -g 0 engines.env.example \
-       /etc/xbits-ntm/capture-gateway/engines.env
-     install -m 0600 -o 0 -g 0 capture-gateway.env \
-       /etc/xbits-ntm/capture-gateway/capture-gateway.env
+     # env files are created from the packaged examples only when the target
+     # does not exist yet (never overwrite a filled deployment file), and the
+     # operator fills them in before the units pass their preflight:
+     for f in engines.env capture-gateway.env; do
+       if [ ! -e "/etc/xbits-ntm/capture-gateway/$f" ]; then
+         install -m 0600 -o 0 -g 0 "$f.example" \
+           "/etc/xbits-ntm/capture-gateway/$f"
+       fi
+     done
      install -m 0755 capture-gateway /opt/xbits-ntm/capture-gateway/bin/capture-gateway
      install -m 0755 xbits-capture-gateway-ready.sh \
        /opt/xbits-ntm/capture-gateway/bin/xbits-capture-gateway-ready.sh
      install -m 0644 docker-compose.engines.yml suricata.yaml \
-       xbits-healthcheck-suricata.sh render-zeek-config.py \
+       xbits-healthcheck-suricata.sh render-zeek-config.py engine-images.json \
        /opt/xbits-ntm/capture-gateway/
      # capture-gateway.service keeps XBITS_SURICATA_CONFIG=/etc/suricata/suricata.yaml
      # and fails closed when that gate file is missing, so install it here (the
@@ -216,8 +219,9 @@ Kafka connector gateway persistent local state (state_root/registration.json, --
      found the unit fails closed instead of chowning the target. The unit keeps
      SupplementaryGroups=xbits xbits-sideband xbits-io-{suricata,zeek,ndpi}, and
      its ExecStartPre runs xbits-deploy-preflight.sh --capture (new-layout
-     paths, the Suricata gate YAML, the renderer, group membership and the
-     capture state directory when it already exists).
+     paths, the Suricata gate YAML, the renderer, group existence - membership
+     is the unit's SupplementaryGroups= - and the capture state directory when
+     it already exists).
      ExecStartPost runs xbits-capture-gateway-ready.sh, which polls the existing
      GET /readyz (default http://127.0.0.1:8081/readyz; override
      XBITS_CAPTURE_GATEWAY_READY_URL in capture-gateway.env when the management
@@ -228,11 +232,18 @@ Kafka connector gateway persistent local state (state_root/registration.json, --
      ${XBITS_ENGINE_COMPOSE} up -d (Environment= default is
      /opt/xbits-ntm/capture-gateway/docker-compose.engines.yml) and
      ExecStop=... down, so the compose path comes from one variable. It is
-     ordered After and Wants capture-gateway.service and
+     ordered After and Requires capture-gateway.service and
      xbits-kafka-connector-gateway.service (network-online.target, docker
-     required) and WantedBy=multi-user.target. Its ExecStartPre steps:
-       * xbits-deploy-preflight.sh --engines: engines.env present with every
-         mandatory value non-empty and `docker compose -f $XBITS_ENGINE_COMPOSE
+     required) and WantedBy=multi-user.target: if the capture control plane or
+     the connector fails, the engines do not start (data-plane fail-closed).
+     Readiness is owned by the capture /readyz ExecStartPost and the connector
+     ready-file ExecStartPost, so the unit adds no extra wait. Its ExecStartPre
+     steps:
+       * xbits-deploy-preflight.sh --engines: engines.env present, root:root
+         0600, every mandatory value non-empty, every configured image tag
+         present in the shipped engine-images.json and its local
+         `docker image inspect --format '{{.Id}}'` matching that manifest entry,
+         and `docker compose --env-file $ENGINES_ENV -f $XBITS_ENGINE_COMPOSE
          config -q` passing, so `enable --now` reports the missing value instead
          of a compose ${VAR:?} error;
        * re-render /run/xbits/config/zeek-plugin.conf with
@@ -264,9 +275,12 @@ Kafka connector gateway persistent local state (state_root/registration.json, --
      by the connector gateway ingress, and Suricata connects as a client, so the
      probe requires: the PID 1 AF_PACKET capture handle, a live connector
      ingress listener per EVE path whose xbits.socket_ready.v1 record matches the
-     current socket inode, and a connected (St=03) EVE client socket owned by
-     PID 1 (output is being written into a live consumer). "Up" no longer means
-     healthy; use `docker compose ps` or docker inspect for the health status.
+     current socket inode, and an accepted (St=03) writer socket on that path
+     (the connector is receiving EVE for the stream). Suricata's own connecting
+     socket is deliberately not looked up in /proc/net/unix: an unbound client
+     socket has no path row there, so that check can never pass. "Up" no longer
+     means healthy; use `docker compose ps` or docker inspect for the health
+     status.
    - nDPI graceful stop: with the rebuilt exporter image, `docker compose stop`
      or `systemctl stop xbits-engines` sends SIGTERM and the process leaves its
      live read within milliseconds even on an idle link, then runs the normal
@@ -373,20 +387,27 @@ Kafka connector gateway persistent local state (state_root/registration.json, --
       (/etc/suricata/suricata.yaml installed in 6.1g, or the /opt copy through
       capture-gateway.env); `test -r`; after start the capture-gateway log shows
       the static gate passed and no fail-closed error.
-   3) Groups: `id -nG 1000` contains xbits, xbits-sideband, xbits-io-suricata,
-      xbits-io-zeek and xbits-io-ndpi, and their numeric GIDs equal
-      engines.env; otherwise `usermod -aG xbits,xbits-sideband,xbits-io-suricata,
-      xbits-io-zeek,xbits-io-ndpi <account>` and restart the units. The units
-      also set SupplementaryGroups= for those groups, so a numeric UID 1000
-      without a passwd entry still gets them (P3).
+   3) Groups: xbits, xbits-sideband, xbits-io-suricata, xbits-io-zeek and
+      xbits-io-ndpi exist, and their numeric GIDs equal engines.env. Group
+      membership is owned by the units' SupplementaryGroups=, so the preflight
+      only checks existence (R5). For manual runs/debugging, adding the account
+      with `usermod -aG xbits,xbits-sideband,xbits-io-suricata,xbits-io-zeek,
+      xbits-io-ndpi <account>` is still the supported operator aid.
    4) Connector state: <state_root>/registration.json exists with mode 0600 uid
-      1000, <state_root> is 0700, the legacy marker is gone, and
-      `xbits-kafka-connector-gateway --config /etc/xbits-ntm/connector-gateway/
-      config.json --check-config` exits 0.
-   5) engines.env: present, all mandatory variables non-empty, and
-      `docker compose -f /opt/xbits-ntm/capture-gateway/docker-compose.engines.yml
-      config` does not fail on ${VAR:?}; every referenced local image ID equals
-      the current manifest (docker image inspect --format '{{.Id}}').
+      1000, <state_root> is 0700, the legacy marker is gone, and the sidecar has
+      schema xbits.local-state.registration.v1, a non-empty probe_id/iface/
+      gateway_instance_id/registered_at (RFC3339), last_epoch >= 1, and the
+      probe_id/iface/gateway_instance_id match the connector config (default
+      gateway_instance_id is gateway-01). The preflight validates all of this
+      and then runs `--check-config`.
+   5) engines.env: present as root:root 0600 (it is read by root and overrides
+      the unit Environment=), all mandatory variables non-empty, and
+      `docker compose --env-file /etc/xbits-ntm/capture-gateway/engines.env -f
+      /opt/xbits-ntm/capture-gateway/docker-compose.engines.yml config` does not
+      fail on ${VAR:?}; every referenced local image ID equals the entry in
+      /opt/xbits-ntm/capture-gateway/engine-images.json
+      (docker image inspect --format '{{.Id}}'). The preflight performs the
+      permission, env and image-identity checks itself.
    6) Zeek plugin config: /run/xbits/config/zeek-plugin.conf exists 0644 with
       gateway_uid=1000 and the fixed stream_map. xbits-engines.service re-renders
       it from XBITS_PROBE_ID/XBITS_CAPTURE_POINT_ID (engines.env) on every start,

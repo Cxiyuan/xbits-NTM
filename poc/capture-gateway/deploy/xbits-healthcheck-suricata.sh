@@ -12,11 +12,12 @@
 #      /run/xbits/ready/suricata-<instance>-<stream>.ready is a
 #      xbits.socket_ready.v1 record whose socket_path/socket_inode match the
 #      current file;
-#   3. a writer is attached to each EVE channel: the accepted side of the
-#      listener carries the EVE path with St=03, and PID 1 itself owns at least
-#      one connected AF_UNIX stream socket per EVE path (the connecting side has
-#      no path in /proc/net/unix, so it is counted through /proc/1/fd instead of
-#      guessed from the path rows).
+#   3. a writer is attached to each EVE channel: the accepted (server side)
+#      socket of the connector listener carries the EVE path in /proc/net/unix
+#      with St=03, so the connector is receiving EVE records for that stream.
+#      Suricata's own connecting socket must NOT be looked up there: the kernel
+#      does not register an unbound client socket under the pathname, so any
+#      client-row based check is a guaranteed false negative (R1).
 # No new EVE field, no unix-command socket, no write into the EVE stream.
 #
 # Env overrides (defaults match docker-compose.engines.yml; the test suite
@@ -68,7 +69,6 @@ fi
 
 
 # 2 + 3. Connector ingress alive and a writer attached, per EVE path.
-expected_connections=0
 for glob in $eve_globs; do
     checked=0
     for sock in $glob; do
@@ -107,35 +107,11 @@ for glob in $eve_globs; do
             echo "healthcheck: no writer attached to EVE ingress $sock" >&2
             exit 1
         fi
-        expected_connections=$((expected_connections + 1))
     done
     if [ "$checked" -ne 1 ]; then
         echo "healthcheck: no EVE socket matching ${glob}" >&2
         exit 1
     fi
 done
-
-# 3b. The connecting side of a unix socket has no path in /proc/net/unix, so the
-#     per-path rows above cannot prove that Suricata itself is the writer. Count
-#     the connected stream sockets actually owned by PID 1 (one per EVE output)
-#     and require at least as many as there are EVE paths.
-connected_owned=0
-for fd in "$fd_dir"/*; do
-    [ -L "$fd" ] || continue
-    link=$(readlink "$fd" 2>/dev/null) || continue
-    case "$link" in
-        'socket:['*) ;;
-        *) continue ;;
-    esac
-    inode=${link#socket:[}
-    inode=${inode%]}
-    if awk -v inode="$inode" '$7 == inode && $5 == "0001" && $6 == "03" { found = 1 } END { exit !found }' "$unix_table"; then
-        connected_owned=$((connected_owned + 1))
-    fi
-done
-if [ "$connected_owned" -lt "$expected_connections" ]; then
-    echo "healthcheck: pid ${pid} owns ${connected_owned} connected unix sockets, expected at least ${expected_connections} EVE writers" >&2
-    exit 1
-fi
 
 exit 0

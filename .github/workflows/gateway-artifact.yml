@@ -83,6 +83,7 @@ jobs:
           cp deploy/xbits-connector-gateway-ready.sh dist/artifact/xbits-connector-gateway-ready.sh
           cp deploy/config.example.json dist/artifact/config.example.json
           cp deploy/LOCAL-STATE.txt dist/artifact/LOCAL-STATE.txt
+          cp deploy/connector-gateway.env.example dist/artifact/connector-gateway.env.example
           # The connector unit runs the shared read-only preflight, which ships
           # in both artifacts (same file, one source).
           cp ../capture-gateway/deploy/xbits-deploy-preflight.sh dist/artifact/xbits-deploy-preflight.sh
@@ -129,7 +130,7 @@ jobs:
           (cd dist/artifact && sha256sum xbits-kafka-connector-gateway build-manifest.json \
             xbits-kafka-connector-gateway.service xbits-connector-gateway-ready.sh \
             config.example.json LOCAL-STATE.txt \
-            xbits-deploy-preflight.sh > SHA256SUMS)
+            xbits-deploy-preflight.sh connector-gateway.env.example > SHA256SUMS)
           tar -czf "dist/${archive_name}" -C dist/artifact .
           archive_sha256="$(sha256sum "dist/${archive_name}" | awk '{print $1}')"
           printf '%s  %s\n' "$archive_sha256" "$archive_name" \
@@ -210,6 +211,7 @@ jobs:
           grep -qx './config.example.json' dist/artifact-list.txt
           grep -qx './LOCAL-STATE.txt' dist/artifact-list.txt
           grep -qx './xbits-deploy-preflight.sh' dist/artifact-list.txt
+          grep -qx './connector-gateway.env.example' dist/artifact-list.txt
           python3 - "$archive_name" <<'PY'
           import hashlib
           import json
@@ -264,5 +266,6 @@ jobs:
             poc/xbits-kafka-connector-gateway/dist/artifact/config.example.json
             poc/xbits-kafka-connector-gateway/dist/artifact/LOCAL-STATE.txt
             poc/xbits-kafka-connector-gateway/dist/artifact/xbits-deploy-preflight.sh
+            poc/xbits-kafka-connector-gateway/dist/artifact/connector-gateway.env.example
           if-no-files-found: error
           retention-days: 14

@@ -170,6 +170,7 @@ class UnitFileTests(unittest.TestCase):
             ],
         )
         after = unit_values(text, "After")[0].split()
+        requires = unit_values(text, "Requires")[0].split()
         for dependency in (
             "docker.service",
             "network-online.target",
@@ -177,10 +178,18 @@ class UnitFileTests(unittest.TestCase):
             "xbits-kafka-connector-gateway.service",
         ):
             self.assertIn(dependency, after)
+        # R6: data-plane fail-closed. The engines must not start when capture or
+        # the connector fails, so both are hard dependencies, not Wants.
+        for dependency in (
+            "docker.service",
+            "capture-gateway.service",
+            "xbits-kafka-connector-gateway.service",
+        ):
+            self.assertIn(dependency, requires)
         wants = unit_values(text, "Wants")[0].split()
         self.assertIn("network-online.target", wants)
-        self.assertIn("capture-gateway.service", wants)
-        self.assertIn("xbits-kafka-connector-gateway.service", wants)
+        self.assertNotIn("capture-gateway.service", wants)
+        self.assertNotIn("xbits-kafka-connector-gateway.service", wants)
         self.assertEqual(["multi-user.target"], unit_values(text, "WantedBy"))
         # Stopping this unit must never delete the tmpfs the containers mount.
         self.assertFalse(unit_values(text, "RuntimeDirectory"))
@@ -420,6 +429,7 @@ class PackagingTests(unittest.TestCase):
             "xbits-healthcheck-suricata.sh",
             "xbits-deploy-preflight.sh",
             "engines.env.example",
+            "capture-gateway.env.example",
         ):
             with self.subTest(name=name):
                 self.assertIn(f"cp deploy/{name} dist/artifact/{name}", workflow)
@@ -428,6 +438,7 @@ class PackagingTests(unittest.TestCase):
         self.assertIn('"xbits-engines.service",', workflow)
         self.assertIn('"xbits-deploy-preflight.sh",', workflow)
         self.assertIn('"engines.env.example",', workflow)
+        self.assertIn('"capture-gateway.env.example",', workflow)
 
     def test_kafka_workflow_packages_unit_and_probe(self) -> None:
         workflow = KAFKA_WORKFLOW.read_text(encoding="utf-8")
@@ -436,6 +447,7 @@ class PackagingTests(unittest.TestCase):
             "xbits-connector-gateway-ready.sh",
             "config.example.json",
             "LOCAL-STATE.txt",
+            "connector-gateway.env.example",
         ):
             with self.subTest(name=name):
                 self.assertIn(f"cp deploy/{name} dist/artifact/{name}", workflow)
@@ -465,7 +477,11 @@ class PackagingTests(unittest.TestCase):
         self.assertIn(
             "install -d -m 0750 -o 0 -g xbits-sideband /etc/xbits-ntm", deployment
         )
-        self.assertIn("install -m 0600 -o 0 -g 0 engines.env.example", deployment)
+        self.assertIn("engines.env capture-gateway.env", deployment)
+        self.assertIn("engine-images.json", deployment)
+        self.assertIn("root:root 0600", deployment)
+        self.assertIn("group existence", deployment)
+        self.assertIn("engine-images.json", deployment)
         # B2: the unit gate path and the installed path must agree, not just be
         # documented in prose.
         self.assertIn("XBITS_SURICATA_CONFIG=/etc/suricata/suricata.yaml", deployment)
@@ -487,7 +503,9 @@ class PackagingTests(unittest.TestCase):
             "install -d -m 0750 -o 0 -g xbits-sideband /etc/xbits-ntm/connector-gateway",
             local_state,
         )
-        self.assertIn("install -m 0600 -o 0 -g 0 connector-gateway.env", local_state)
+        self.assertIn("connector-gateway.env.example", local_state)
+        self.assertIn("xbits.local-state.registration.v1", local_state)
+        self.assertIn("SupplementaryGroups", local_state)
 
 
 if __name__ == "__main__":
