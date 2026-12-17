@@ -90,6 +90,9 @@ repository.
    leaves in StateDirectory= (systemd creates the intermediate parent as
    root:root 0755), so UID 1000 cannot swap a leaf for a symlink that systemd
    would recursively chown on the next start (B3).
+   The preflight also rejects a state leaf that is a symbolic link (defense in
+   depth for B3/NB-3), and the same mode/owner/not-a-symlink check applies to
+   the config files, env files, registration sidecar and config-root.
    Field check before the first start and after any suspicious stop:
      stat -c '%a %u %g' /var/lib/xbits-ntm      # expect 755 0 0
    If it reports a UID 1000 owner, the window was already open: immediately
@@ -373,8 +376,10 @@ Kafka connector gateway persistent local state (state_root/registration.json, --
       tags may differ, the image ID may not). No credentials belong in this
       file, and it must not define PATH, LD_PRELOAD, LD_LIBRARY_PATH, LD_AUDIT,
       PYTHONPATH, ENGINES_ENV or XBITS_PREFLIGHT_* (xbits-preflight.service
-      rejects those keys before any unit starts, including lines with leading
-      whitespace, because systemd EnvironmentFile accepts that prefix).
+      rejects those keys before any unit starts; keys are normalized first, so
+      leading whitespace, an optional 'export ' prefix that docker compose
+      accepts, and duplicate keys all fail closed because systemd/compose would
+      otherwise apply a value the check never saw).
    e) Connector local state: follow LOCAL-STATE.txt section 8. Confirm
       <state_root> is 0700 uid 1000 first. If <state_root>/registration.json is
       missing while the old /etc/xbits/gateway-config.json.state-initialized
@@ -467,7 +472,8 @@ Kafka connector gateway persistent local state (state_root/registration.json, --
       because the compose Zeek service is started from ${ZEEK_IMAGE} only. The
       preflight performs the permission, env and image-identity checks itself;
       engines.env may not define PATH/LD_*/PYTHONPATH/ENGINES_ENV/
-      XBITS_PREFLIGHT_* (leading whitespace included), and neither the env file
+      XBITS_PREFLIGHT_* and must not repeat a key (leading whitespace and an
+      'export ' prefix are normalized before matching), and neither the env file
       nor the process environment
       can change the validation roots because the preflight runs in its own
       unit without an EnvironmentFile.

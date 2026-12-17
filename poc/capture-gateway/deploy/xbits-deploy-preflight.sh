@@ -208,6 +208,10 @@ need_dir_mode_owner() {
     mode=$3
     owner=$4
     group=${5:--}
+    if [ -L "$path" ]; then
+        fail_check "$label: directory $path must not be a symbolic link"
+        return
+    fi
     if [ ! -d "$path" ]; then
         fail_check "$label: directory $path is missing"
         return
@@ -246,6 +250,10 @@ need_file_mode_owner() {
     mode=$3
     owner=$4
     group=${5:--}
+    if [ -L "$path" ]; then
+        fail_check "$label: file $path must not be a symbolic link"
+        return
+    fi
     if [ ! -f "$path" ]; then
         fail_check "$label: file $path is missing"
         return
@@ -308,19 +316,68 @@ check_parent_state_dir() {
 check_env_file_keys() {
     label=$1
     file=$2
-    # systemd EnvironmentFile accepts leading whitespace before KEY=value, and
-    # so does docker compose --env-file. Strip it in the match, otherwise
-    # " PATH=/tmp/attacker-bin" or a tab-prefixed ENGINES_ENV would slip past the
-    # static gate while systemd still applies it.
-    bad=$(/usr/bin/grep -nE '^[[:space:]]*(PATH|LD_PRELOAD|LD_LIBRARY_PATH|LD_AUDIT|PYTHONPATH|ENGINES_ENV)[[:space:]]*=' "$file" 2>/dev/null || true)
-    if [ -n "$bad" ]; then
-        fail_check "$label $file must not define process-control variables (PATH/LD_*/PYTHONPATH/ENGINES_ENV, leading whitespace included): $bad"
+    # Normalize the way systemd EnvironmentFile and docker compose --env-file
+    # read keys: leading whitespace is ignored, an optional "export " prefix is
+    # ignored by compose, and a later duplicate wins (systemd). Dangerous keys,
+    # XBITS_PREFLIGHT_* and any duplicate key fail closed before a unit starts.
+    report=$(/usr/bin/mktemp) || {
+        fail_check "$label env: cannot create a temporary file for the key report"
+        return
+    }
+    if /usr/bin/python3 - "$file" >"$report" 2>&1 <<'PY'
+import re
+import sys
+
+path = sys.argv[1]
+dangerous = {
+    "PATH",
+    "LD_PRELOAD",
+    "LD_LIBRARY_PATH",
+    "LD_AUDIT",
+    "PYTHONPATH",
+    "ENGINES_ENV",
+}
+key_pattern = re.compile(r"^[ \t]*(export[ \t]+)?([A-Za-z_][A-Za-z0-9_]*)[ \t]*=")
+seen = {}
+errors = []
+try:
+    with open(path, "r", encoding="utf-8", errors="replace") as handle:
+        lines = handle.read().splitlines()
+except OSError as exc:
+    print(f"ERR cannot read {path}: {exc}")
+    sys.exit(1)
+for number, line in enumerate(lines, 1):
+    match = key_pattern.match(line)
+    if not match:
+        continue
+    key = match.group(2)
+    if key in seen:
+        errors.append(
+            f"duplicate key {key} at line {number} (first set at line {seen[key]}); "
+            "systemd uses the last value and docker compose may resolve a different one"
+        )
+    else:
+        seen[key] = number
+    if key in dangerous:
+        errors.append(f"forbidden process-control key {key} at line {number}")
+    if key.startswith("XBITS_PREFLIGHT_"):
+        errors.append(f"forbidden XBITS_PREFLIGHT_ key {key} at line {number}")
+for message in errors:
+    print(f"ERR {message}")
+sys.exit(1 if errors else 0)
+PY
+    then
+        pass "$label env file defines no control/duplicate keys"
     else
-        pass "$label env file defines no process-control variables"
+        while IFS= read -r line; do
+            case "$line" in
+                ERR\ *) fail_check "$label env: ${line#ERR }" ;;
+                *) printf '%s\n' "$line" ;;
+            esac
+        done < "$report"
+        fail=1
     fi
-    if /usr/bin/grep -qE '^[[:space:]]*XBITS_PREFLIGHT_[A-Za-z0-9_]*[[:space:]]*=' "$file" 2>/dev/null; then
-        fail_check "$label $file declares an XBITS_PREFLIGHT_* variable (leading whitespace included)"
-    fi
+    /usr/bin/rm -f "$report"
 }
 
 check_groups() {

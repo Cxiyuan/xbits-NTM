@@ -342,7 +342,9 @@ Unit behavior:
     checks static /etc/xbits-ntm
     permissions (0750 root:xbits-sideband, config 0640), connector-gateway.env as
     root:root 0600 with no PATH/LD_*/PYTHONPATH/ENGINES_ENV/XBITS_PREFLIGHT_*
-    keys (leading whitespace included), the /var/lib/xbits-ntm parent as
+    keys and no duplicate keys (leading whitespace and an 'export ' prefix are
+    normalized before matching), no symlinked state leaf, the /var/lib/xbits-ntm
+    parent as
     root:root 0755, state_root/epoch-root
     0700 uid 1000, registration sidecar 0600
     uid 1000 with schema xbits.local-state.registration.v1, non-empty

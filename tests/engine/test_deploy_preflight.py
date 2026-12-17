@@ -609,7 +609,7 @@ class PreflightTests(unittest.TestCase):
         self.write_engines_env(PATH="/tmp/attacker-bin:/usr/bin:/bin")
         result = self.run_preflight("--engines")
         self.assertEqual(1, result.returncode)
-        self.assertIn("process-control variables", result.stderr)
+        self.assertIn("forbidden process-control key", result.stderr)
 
     def test_engines_fails_when_env_file_redirects_engines_env(self) -> None:
         self.write_engines_env(ENGINES_ENV="/tmp/attacker.env")
@@ -621,7 +621,7 @@ class PreflightTests(unittest.TestCase):
         write_file(self.capture_env, "LD_PRELOAD=/tmp/attacker.so\n", 0o600)
         result = self.run_preflight("--capture")
         self.assertEqual(1, result.returncode)
-        self.assertIn("process-control variables", result.stderr)
+        self.assertIn("forbidden process-control key", result.stderr)
 
     def test_env_file_leading_whitespace_control_keys_are_rejected(self) -> None:
         # systemd EnvironmentFile accepts leading whitespace before KEY=value, so
@@ -640,7 +640,7 @@ class PreflightTests(unittest.TestCase):
                     handle.write(line + "\n")
                 result = self.run_preflight("--engines")
                 self.assertEqual(1, result.returncode)
-                self.assertRegex(result.stderr, "process-control variables|XBITS_PREFLIGHT_")
+                self.assertRegex(result.stderr, "forbidden process-control key|forbidden XBITS_PREFLIGHT_ key")
 
         capture_lines = (" PATH=/tmp/attacker-bin", "\tLD_PRELOAD=/tmp/x.so")
         for line in capture_lines:
@@ -648,7 +648,7 @@ class PreflightTests(unittest.TestCase):
                 write_file(self.capture_env, line + "\n", 0o600)
                 result = self.run_preflight("--capture")
                 self.assertEqual(1, result.returncode)
-                self.assertIn("process-control variables", result.stderr)
+                self.assertIn("forbidden process-control key", result.stderr)
 
         connector_lines = (" ENGINES_ENV=/tmp/evil.env", "\tPATH=/tmp/attacker-bin")
         for line in connector_lines:
@@ -656,7 +656,63 @@ class PreflightTests(unittest.TestCase):
                 write_file(self.connector_env, line + "\n", 0o600)
                 result = self.run_preflight("--connector")
                 self.assertEqual(1, result.returncode)
-                self.assertIn("process-control variables", result.stderr)
+                self.assertIn("forbidden process-control key", result.stderr)
+
+    def test_env_file_export_prefixed_and_duplicate_keys_are_rejected(self) -> None:
+        # docker compose 2.40.3 strips an "export " prefix (systemd does not) and
+        # systemd lets a later duplicate win; the static gate must normalize both
+        # before judging the key. Without it a line like
+        # "  export ZEEK_IMAGE=<unapproved>" or a second XBITS_PROBE_ID would
+        # pass the checks while the runtime used the other value.
+        cases = (
+            ("engines.env", "  export ZEEK_IMAGE=xbits-zeek:9.9.9", "duplicate key ZEEK_IMAGE"),
+            ("engines.env", "\tLD_PRELOAD=", "forbidden process-control key LD_PRELOAD"),
+            ("engines.env", "  XBITS_PROBE_ID=probe-other", "duplicate key XBITS_PROBE_ID"),
+            ("engines.env", " export ENGINES_ENV=/tmp/evil.env", "forbidden process-control key ENGINES_ENV"),
+            ("capture-gateway.env", "\texport ENGINES_ENV=/tmp/evil.env", "forbidden process-control key ENGINES_ENV"),
+            ("capture-gateway.env", " XBITS_CAPTURE_GATEWAY_READY_URL=http://a\n XBITS_CAPTURE_GATEWAY_READY_URL=http://b", "duplicate key XBITS_CAPTURE_GATEWAY_READY_URL"),
+            ("connector-gateway.env", "  export PATH=/tmp/attacker-bin", "forbidden process-control key PATH"),
+            ("connector-gateway.env", " XBITS_KAFKA_SASL_USERNAME=a\n  export XBITS_KAFKA_SASL_USERNAME=b", "duplicate key XBITS_KAFKA_SASL_USERNAME"),
+        )
+        for name, body, expected in cases:
+            with self.subTest(file=name, body=body):
+                if name == "engines.env":
+                    self.write_engines_env()
+                    with open(self.engines_env, "a", encoding="utf-8") as handle:
+                        handle.write(body + "\n")
+                    result = self.run_preflight("--engines")
+                elif name == "capture-gateway.env":
+                    write_file(self.capture_env, body + "\n", 0o600)
+                    result = self.run_preflight("--capture")
+                else:
+                    write_file(self.connector_env, body + "\n", 0o600)
+                    result = self.run_preflight("--connector")
+                self.assertEqual(1, result.returncode, result.stdout + result.stderr)
+                self.assertIn(expected, result.stderr)
+
+    def test_state_leaf_symlink_is_rejected(self) -> None:
+        # NB-3 depth: even with a compliant parent, a leaf that is a symlink must
+        # fail closed instead of being chowned/followed later.
+        import shutil
+
+        other = self.root / "state" / "elsewhere"
+        make_dir(other, 0o700)
+        shutil.rmtree(self.capture_state)
+        self.capture_state.symlink_to(other)
+        result = self.run_preflight("--capture")
+        self.assertEqual(1, result.returncode)
+        self.assertIn("must not be a symbolic link", result.stderr)
+
+    def test_zeek_config_root_symlink_is_rejected(self) -> None:
+        import shutil
+
+        other = self.root / "run" / "elsewhere"
+        make_dir(other, 0o755)
+        shutil.rmtree(self.config_root)
+        self.config_root.symlink_to(other)
+        result = self.run_preflight("--engines")
+        self.assertEqual(1, result.returncode)
+        self.assertIn("must not be a symbolic link", result.stderr)
 
     # --- misc ------------------------------------------------------------
     def test_all_fails_when_one_component_fails(self) -> None:
