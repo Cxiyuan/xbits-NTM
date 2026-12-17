@@ -101,6 +101,18 @@ class EngineImageWorkflowTests(unittest.TestCase):
             with self.subTest(required=required):
                 self.assertIn(required, serialized)
 
+        aggregate = self.workflow["jobs"]["engine-images-manifest"]
+        setup_python = next(
+            step
+            for step in aggregate["steps"]
+            if str(step.get("uses", "")).startswith("actions/setup-python@")
+        )
+        self.assertNotIn(
+            "cache",
+            setup_python.get("with", {}),
+            "setup-python rejects a literal cache: false value",
+        )
+
     def test_dockerfiles_are_self_contained_and_do_not_use_local_base_images(self) -> None:
         dockerfiles = {
             "suricata": ROOT / "poc/engine-images/suricata/Dockerfile",
