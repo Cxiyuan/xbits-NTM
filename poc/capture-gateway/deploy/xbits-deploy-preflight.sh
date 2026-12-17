@@ -308,14 +308,18 @@ check_parent_state_dir() {
 check_env_file_keys() {
     label=$1
     file=$2
-    bad=$(/usr/bin/grep -nE '^(PATH|LD_PRELOAD|LD_LIBRARY_PATH|LD_AUDIT|PYTHONPATH|ENGINES_ENV)=' "$file" 2>/dev/null || true)
+    # systemd EnvironmentFile accepts leading whitespace before KEY=value, and
+    # so does docker compose --env-file. Strip it in the match, otherwise
+    # " PATH=/tmp/attacker-bin" or a tab-prefixed ENGINES_ENV would slip past the
+    # static gate while systemd still applies it.
+    bad=$(/usr/bin/grep -nE '^[[:space:]]*(PATH|LD_PRELOAD|LD_LIBRARY_PATH|LD_AUDIT|PYTHONPATH|ENGINES_ENV)[[:space:]]*=' "$file" 2>/dev/null || true)
     if [ -n "$bad" ]; then
-        fail_check "$label $file must not define process-control variables (PATH/LD_*/PYTHONPATH/ENGINES_ENV): $bad"
+        fail_check "$label $file must not define process-control variables (PATH/LD_*/PYTHONPATH/ENGINES_ENV, leading whitespace included): $bad"
     else
         pass "$label env file defines no process-control variables"
     fi
-    if /usr/bin/grep -q '^XBITS_PREFLIGHT_' "$file" 2>/dev/null; then
-        fail_check "$label $file declares an XBITS_PREFLIGHT_* variable"
+    if /usr/bin/grep -qE '^[[:space:]]*XBITS_PREFLIGHT_[A-Za-z0-9_]*[[:space:]]*=' "$file" 2>/dev/null; then
+        fail_check "$label $file declares an XBITS_PREFLIGHT_* variable (leading whitespace included)"
     fi
 }
 

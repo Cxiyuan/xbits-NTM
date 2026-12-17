@@ -373,7 +373,8 @@ Kafka connector gateway persistent local state (state_root/registration.json, --
       tags may differ, the image ID may not). No credentials belong in this
       file, and it must not define PATH, LD_PRELOAD, LD_LIBRARY_PATH, LD_AUDIT,
       PYTHONPATH, ENGINES_ENV or XBITS_PREFLIGHT_* (xbits-preflight.service
-      rejects those keys before any unit starts).
+      rejects those keys before any unit starts, including lines with leading
+      whitespace, because systemd EnvironmentFile accepts that prefix).
    e) Connector local state: follow LOCAL-STATE.txt section 8. Confirm
       <state_root> is 0700 uid 1000 first. If <state_root>/registration.json is
       missing while the old /etc/xbits/gateway-config.json.state-initialized
@@ -466,7 +467,8 @@ Kafka connector gateway persistent local state (state_root/registration.json, --
       because the compose Zeek service is started from ${ZEEK_IMAGE} only. The
       preflight performs the permission, env and image-identity checks itself;
       engines.env may not define PATH/LD_*/PYTHONPATH/ENGINES_ENV/
-      XBITS_PREFLIGHT_*, and neither the env file nor the process environment
+      XBITS_PREFLIGHT_* (leading whitespace included), and neither the env file
+      nor the process environment
       can change the validation roots because the preflight runs in its own
       unit without an EnvironmentFile.
    6) Zeek plugin config: /run/xbits/config-root/zeek-plugin.conf exists 0644

@@ -623,6 +623,41 @@ class PreflightTests(unittest.TestCase):
         self.assertEqual(1, result.returncode)
         self.assertIn("process-control variables", result.stderr)
 
+    def test_env_file_leading_whitespace_control_keys_are_rejected(self) -> None:
+        # systemd EnvironmentFile accepts leading whitespace before KEY=value, so
+        # these lines really reach the unit environment; the static key checker
+        # must strip the prefix and fail closed in all three env files.
+        eng_lines = (
+            " PATH=/tmp/attacker-bin",
+            "\tENGINES_ENV=/tmp/evil.env",
+            " LD_PRELOAD=/tmp/x.so",
+            " XBITS_PREFLIGHT_SKIP_COMPOSE=1",
+        )
+        for line in eng_lines:
+            with self.subTest(file="engines.env", line=line):
+                self.write_engines_env()
+                with open(self.engines_env, "a", encoding="utf-8") as handle:
+                    handle.write(line + "\n")
+                result = self.run_preflight("--engines")
+                self.assertEqual(1, result.returncode)
+                self.assertRegex(result.stderr, "process-control variables|XBITS_PREFLIGHT_")
+
+        capture_lines = (" PATH=/tmp/attacker-bin", "\tLD_PRELOAD=/tmp/x.so")
+        for line in capture_lines:
+            with self.subTest(file="capture-gateway.env", line=line):
+                write_file(self.capture_env, line + "\n", 0o600)
+                result = self.run_preflight("--capture")
+                self.assertEqual(1, result.returncode)
+                self.assertIn("process-control variables", result.stderr)
+
+        connector_lines = (" ENGINES_ENV=/tmp/evil.env", "\tPATH=/tmp/attacker-bin")
+        for line in connector_lines:
+            with self.subTest(file="connector-gateway.env", line=line):
+                write_file(self.connector_env, line + "\n", 0o600)
+                result = self.run_preflight("--connector")
+                self.assertEqual(1, result.returncode)
+                self.assertIn("process-control variables", result.stderr)
+
     # --- misc ------------------------------------------------------------
     def test_all_fails_when_one_component_fails(self) -> None:
         (self.connector_state / "registration.json").unlink()
