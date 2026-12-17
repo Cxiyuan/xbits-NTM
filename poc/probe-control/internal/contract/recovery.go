@@ -210,6 +210,12 @@ func ParseEvidenceManifestBytes(raw []byte) (EvidenceManifest, string, *Validati
 }
 
 func ValidateRecoveryReceiptBinding(receipt RecoveryReceipt, manifest *EvidenceManifest, manifestRawSHA string) *ValidationError {
+	if receipt.PreviousIdentityEpoch != nil && receipt.EvidencePath == nil && receipt.EvidenceManifestSHA256 == nil {
+		return fail(ERR_INCOMPLETE_INITIALIZATION, "recovery_receipt.evidence")
+	}
+	if receipt.IntegrityVerified && receipt.PreviousIdentityEpoch == nil {
+		return fail(ERR_INCOMPLETE_INITIALIZATION, "recovery_receipt.integrity_verified")
+	}
 	if receipt.EvidencePath == nil {
 		if manifest != nil || receipt.EvidenceManifestSHA256 != nil {
 			return fail(ERR_INCOMPLETE_INITIALIZATION, "recovery_receipt.evidence")
@@ -222,6 +228,9 @@ func ValidateRecoveryReceiptBinding(receipt RecoveryReceipt, manifest *EvidenceM
 	}
 	if receipt.ReinitTxID != manifest.ReinitTxID {
 		return fail(ERR_INCOMPLETE_INITIALIZATION, "recovery_receipt.reinit_txid")
+	}
+	if receipt.IntegrityVerified != manifest.IntegrityVerified {
+		return fail(ERR_INCOMPLETE_INITIALIZATION, "recovery_receipt.integrity_verified")
 	}
 	if (receipt.PreviousIdentityEpoch == nil) != (manifest.PreviousIdentityEpoch == nil) {
 		return fail(ERR_INCOMPLETE_INITIALIZATION, "recovery_receipt.previous_identity_epoch")

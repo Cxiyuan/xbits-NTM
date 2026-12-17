@@ -325,6 +325,8 @@ func ParseOutboxFileValue(v Value, integrityKey []byte) (OutboxFile, *Validation
 		}
 	} else if firstAttempt == nil || lastAttempt == nil {
 		return OutboxFile{}, fail(ERR_SCHEMA, "outbox.attempts")
+	} else if lastAttempt.Before(*firstAttempt) {
+		return OutboxFile{}, fail(ERR_SCHEMA, "outbox.last_attempt_at")
 	}
 	lastError, err := nullableStringField(fields, "last_error_code", "outbox")
 	if err != nil || (lastError != nil && !isFrozenErrorCode(*lastError)) {

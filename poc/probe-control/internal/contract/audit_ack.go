@@ -41,10 +41,10 @@ func ParseAuditAckValue(v Value) (AuditAck, *ValidationError) {
 		"generated_at", "expires_at", "signature",
 	})
 	if err != nil {
-		return AuditAck{}, err
+		return AuditAck{}, normalizeAuditAckError(err)
 	}
 	if err := requireSchema(fields, SchemaAuditAck, "audit_ack"); err != nil {
-		return AuditAck{}, err
+		return AuditAck{}, normalizeAuditAckError(err)
 	}
 	probeID, err := stringField(fields, "probe_id", "audit_ack")
 	if err != nil || !isProbeID(probeID) {
@@ -64,11 +64,11 @@ func ParseAuditAckValue(v Value) (AuditAck, *ValidationError) {
 	}
 	accepted, err := boolField(fields, "accepted", "audit_ack")
 	if err != nil {
-		return AuditAck{}, err
+		return AuditAck{}, normalizeAuditAckError(err)
 	}
 	retryable, err := boolField(fields, "retryable", "audit_ack")
 	if err != nil {
-		return AuditAck{}, err
+		return AuditAck{}, normalizeAuditAckError(err)
 	}
 	ackSeq, err := intField(fields, "ack_seq", "audit_ack")
 	if err != nil || ackSeq < 1 {
@@ -99,7 +99,7 @@ func ParseAuditAckValue(v Value) (AuditAck, *ValidationError) {
 	}
 	generated, err := parseUTC(generatedText, "audit_ack.generated_at")
 	if err != nil {
-		return AuditAck{}, err
+		return AuditAck{}, normalizeAuditAckError(err)
 	}
 	expiresText, err := stringField(fields, "expires_at", "audit_ack")
 	if err != nil {
@@ -107,7 +107,7 @@ func ParseAuditAckValue(v Value) (AuditAck, *ValidationError) {
 	}
 	expires, err := parseUTC(expiresText, "audit_ack.expires_at")
 	if err != nil {
-		return AuditAck{}, err
+		return AuditAck{}, normalizeAuditAckError(err)
 	}
 	window := expires.Sub(generated)
 	if window < time.Second || window > 300*time.Second {
@@ -126,7 +126,7 @@ func ParseAuditAckValue(v Value) (AuditAck, *ValidationError) {
 	}
 	digest, hashErr := AckFieldsDigest(v.WithoutKeys("signature"))
 	if hashErr != nil {
-		return AuditAck{}, hashErr
+		return AuditAck{}, normalizeAuditAckError(hashErr)
 	}
 	return AuditAck{
 		Schema: SchemaAuditAck, ProbeID: probeID, IdentityEpoch: epoch, BatchID: batchID,
@@ -141,7 +141,7 @@ func ParseAuditAckValue(v Value) (AuditAck, *ValidationError) {
 func ValidateAuditAck(raw []byte, keys Keyring, now time.Time) (AuditAck, *ValidationError) {
 	v, err := ParseStrictJSON(raw, SmallParseLimits)
 	if err != nil {
-		return AuditAck{}, err
+		return AuditAck{}, normalizeAuditAckError(err)
 	}
 	sig, generated, sigErr := extractEnvelopeSignature(v)
 	if sigErr != nil {
@@ -152,7 +152,7 @@ func ValidateAuditAck(raw []byte, keys Keyring, now time.Time) (AuditAck, *Valid
 	}
 	ack, err := ParseAuditAckValue(v)
 	if err != nil {
-		return AuditAck{}, err
+		return AuditAck{}, normalizeAuditAckError(err)
 	}
 	if ack.GeneratedAt.After(now.Add(5 * time.Second)) {
 		return AuditAck{}, fail(ERR_AUDIT_ACK_SIGNATURE, "audit_ack.generated_at")
@@ -161,6 +161,16 @@ func ValidateAuditAck(raw []byte, keys Keyring, now time.Time) (AuditAck, *Valid
 		return AuditAck{}, fail(ERR_AUDIT_ACK_SIGNATURE, "audit_ack.expires_at")
 	}
 	return ack, nil
+}
+
+// ParseAuditAckValue reports every request/format/authentication error as
+// ERR_AUDIT_ACK_SIGNATURE. Resource-limit failures retain ERR_LIMIT, and
+// semantically contradictory negative-ACK flags remain ERR_AUDIT_ACK_MISMATCH.
+func normalizeAuditAckError(err *ValidationError) *ValidationError {
+	if err == nil || err.Code == ERR_AUDIT_ACK_SIGNATURE || err.Code == ERR_AUDIT_ACK_MISMATCH || err.Code == ERR_LIMIT {
+		return err
+	}
+	return fail(ERR_AUDIT_ACK_SIGNATURE, err.Field)
 }
 
 type AuditBatchRef struct {

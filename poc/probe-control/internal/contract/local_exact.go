@@ -118,6 +118,9 @@ func ParseIdentityValue(v Value, integrityKey []byte) (Identity, *ValidationErro
 	if err != nil {
 		return Identity{}, err
 	}
+	if resetGen == 0 && !clean {
+		return Identity{}, fail(ERR_SCHEMA, "identity.reset_cleanup_complete")
+	}
 	keyGen, err := intField(fields, "key_generation", "identity")
 	if err != nil || keyGen < 1 {
 		return Identity{}, fail(ERR_SCHEMA, "identity.key_generation")
@@ -254,6 +257,9 @@ func ParseProgressValue(v Value, integrityKey []byte) (Progress, *ValidationErro
 	clean, err := boolField(fields, "reset_cleanup_complete", "progress")
 	if err != nil {
 		return Progress{}, err
+	}
+	if resetGen == 0 && !clean {
+		return Progress{}, fail(ERR_SCHEMA, "progress.reset_cleanup_complete")
 	}
 	keyGen, err := intField(fields, "key_generation", "progress")
 	if err != nil || keyGen < 1 {

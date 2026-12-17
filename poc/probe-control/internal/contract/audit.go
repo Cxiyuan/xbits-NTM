@@ -323,8 +323,13 @@ func validateAuditPayload(t string, v Value, seq int64) *ValidationError {
 		if err := nonnegativeIntField(fields, "record_count", "payload"); err != nil {
 			return err
 		}
+		recordCount, _ := intField(fields, "record_count", "payload")
 		if err := nonnegativeIntField(fields, "active_rule_count", "payload"); err != nil {
 			return err
+		}
+		activeCount, _ := intField(fields, "active_rule_count", "payload")
+		if recordCount > 1024 || activeCount > recordCount {
+			return fail(ERR_SCHEMA, "payload.active_rule_count")
 		}
 		if err := componentField(fields, "component", "payload"); err != nil {
 			return err
@@ -633,6 +638,11 @@ func validateAuditPayload(t string, v Value, seq int64) *ValidationError {
 		if err := nonnegativeIntField(fields, "last_seq", "payload"); err != nil {
 			return err
 		}
+		firstSeq, _ := intField(fields, "first_seq", "payload")
+		lastSeq, _ := intField(fields, "last_seq", "payload")
+		if lastSeq < firstSeq {
+			return fail(ERR_SCHEMA, "payload.last_seq")
+		}
 		if err := positiveIntField(fields, "ack_seq", "payload"); err != nil {
 			return err
 		}
@@ -677,6 +687,11 @@ func validateAuditPayload(t string, v Value, seq int64) *ValidationError {
 		}
 		if err := nonnegativeIntField(fields, "acked_last_seq", "payload"); err != nil {
 			return err
+		}
+		firstSeq, _ := intField(fields, "first_seq", "payload")
+		ackedLastSeq, _ := intField(fields, "acked_last_seq", "payload")
+		if ackedLastSeq < firstSeq {
+			return fail(ERR_SCHEMA, "payload.acked_last_seq")
 		}
 		if err := positiveIntField(fields, "ack_seq", "payload"); err != nil {
 			return err

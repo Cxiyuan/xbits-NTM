@@ -187,11 +187,11 @@ const (
 func ValidateRecordSignaturePolicy(c Command, history History, localStateRevision int64, keys Keyring, now time.Time) (RecordSignatureMode, *ValidationError) {
 	hist, known := history.Lookup(c.CommandID)
 	if !known {
-		if c.Revision <= localStateRevision {
-			return "", fail(ERR_REVISION_ROLLBACK, "record.revision")
-		}
 		if err := c.VerifyNewRecordSignature(keys, now); err != nil {
 			return "", err
+		}
+		if c.Revision <= localStateRevision {
+			return "", fail(ERR_REVISION_ROLLBACK, "record.revision")
 		}
 		return RecordSignatureNew, nil
 	}
@@ -218,6 +218,9 @@ func ValidateRecordSignaturePolicy(c Command, history History, localStateRevisio
 		}
 		return RecordSignatureCarryForward, nil
 	default:
+		if err := c.VerifyNewRecordSignature(keys, now); err != nil {
+			return "", err
+		}
 		if c.Revision <= localStateRevision {
 			return "", fail(ERR_REVISION_ROLLBACK, "record.revision")
 		}
@@ -226,9 +229,6 @@ func ValidateRecordSignaturePolicy(c Command, history History, localStateRevisio
 		}
 		if hist.TerminalStatus == TerminalCleared {
 			return "", fail(ERR_COMMAND_ID_REUSE, "record.command_id")
-		}
-		if err := c.VerifyNewRecordSignature(keys, now); err != nil {
-			return "", err
 		}
 		return RecordSignatureNew, nil
 	}
