@@ -270,6 +270,7 @@ class EngineImageWorkflowTests(unittest.TestCase):
         ):
             with self.subTest(required=required):
                 self.assertIn(required, verify["run"])
+        self.assertIn("import os", verify["run"])
 
     def test_dockerfiles_are_self_contained_and_do_not_use_local_base_images(self) -> None:
         dockerfiles = {

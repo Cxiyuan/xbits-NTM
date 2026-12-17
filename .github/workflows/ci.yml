@@ -392,6 +392,7 @@ jobs:
           set -euo pipefail
           python3 - dist/capture-gateway-linux-amd64.tar.gz <<'PY'
           import json
+          import os
           import pathlib
           import sys
           import tarfile
