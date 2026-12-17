@@ -805,21 +805,20 @@ class PreflightTests(unittest.TestCase):
                 self.assertEqual(1, result.returncode)
                 self.assertIn("forbidden process-control key", result.stderr)
 
-    def test_env_file_export_prefixed_and_duplicate_keys_are_rejected(self) -> None:
-        # docker compose 2.40.3 strips an "export " prefix (systemd does not) and
-        # systemd lets a later duplicate win; the static gate must normalize both
-        # before judging the key. Without it a line like
-        # "  export ZEEK_IMAGE=<unapproved>" or a second XBITS_PROBE_ID would
-        # pass the checks while the runtime used the other value.
+    def test_env_file_duplicate_and_whitespace_prefixed_keys_are_rejected(self) -> None:
+        # systemd accepts leading whitespace and lets a later duplicate win, so a
+        # whitespace-prefixed control key or a second line for a mandatory key
+        # must fail closed: otherwise "  ZEEK_IMAGE=<unapproved>" appended after
+        # the approved line would be the value the unit and compose actually use.
         cases = (
-            ("engines.env", "  export ZEEK_IMAGE=xbits-zeek:9.9.9", "duplicate key ZEEK_IMAGE"),
+            ("engines.env", "  ZEEK_IMAGE=xbits-zeek:9.9.9", "duplicate key ZEEK_IMAGE"),
             ("engines.env", "\tLD_PRELOAD=", "forbidden process-control key LD_PRELOAD"),
             ("engines.env", "  XBITS_PROBE_ID=probe-other", "duplicate key XBITS_PROBE_ID"),
-            ("engines.env", " export ENGINES_ENV=/tmp/evil.env", "forbidden process-control key ENGINES_ENV"),
-            ("capture-gateway.env", "\texport ENGINES_ENV=/tmp/evil.env", "forbidden process-control key ENGINES_ENV"),
+            ("engines.env", "  ENGINES_ENV=/tmp/evil.env", "forbidden process-control key ENGINES_ENV"),
+            ("capture-gateway.env", "\tENGINES_ENV=/tmp/evil.env", "forbidden process-control key ENGINES_ENV"),
             ("capture-gateway.env", " XBITS_CAPTURE_GATEWAY_READY_URL=http://a\n XBITS_CAPTURE_GATEWAY_READY_URL=http://b", "duplicate key XBITS_CAPTURE_GATEWAY_READY_URL"),
-            ("connector-gateway.env", "  export PATH=/tmp/attacker-bin", "forbidden process-control key PATH"),
-            ("connector-gateway.env", " XBITS_KAFKA_SASL_USERNAME=a\n  export XBITS_KAFKA_SASL_USERNAME=b", "duplicate key XBITS_KAFKA_SASL_USERNAME"),
+            ("connector-gateway.env", "  PATH=/tmp/attacker-bin", "forbidden process-control key PATH"),
+            ("connector-gateway.env", " XBITS_KAFKA_SASL_USERNAME=a\n  XBITS_KAFKA_SASL_USERNAME=b", "duplicate key XBITS_KAFKA_SASL_USERNAME"),
         )
         for name, body, expected in cases:
             with self.subTest(file=name, body=body):
@@ -836,6 +835,82 @@ class PreflightTests(unittest.TestCase):
                     result = self.run_preflight("--connector")
                 self.assertEqual(1, result.returncode, result.stdout + result.stderr)
                 self.assertIn(expected, result.stderr)
+
+    def test_env_file_export_prefix_fails_closed_for_every_key(self) -> None:
+        # NB-1b residual: docker compose --env-file strips an "export " prefix,
+        # systemd EnvironmentFile does not, so the line becomes a plain, unmatched
+        # entry for the unit. "export CAPTURE_IFACE=poc0" therefore leaves the
+        # renderer on the poc1 default while compose starts the containers with
+        # poc0, and the resolved-config comparison cannot see it because compose
+        # and the certified view agree. The prefix must fail closed for optional
+        # keys too, not only for dangerous or duplicated ones.
+        cases = (
+            ("engines.env", "export CAPTURE_IFACE=poc0"),
+            ("engines.env", "  export XBITS_ZEEK_INSTANCE_ID=02"),
+            ("engines.env", "\texport XBITS_PROBE_ID=probe-other"),
+            ("engines.env", f"  export ZEEK_IMAGE={TAGS['zeek']}-evil"),
+            ("capture-gateway.env", "export XBITS_CAPTURE_GATEWAY_READY_URL=http://evil"),
+            ("connector-gateway.env", "  export XBITS_KAFKA_SASL_USERNAME=attacker"),
+        )
+        for name, line in cases:
+            with self.subTest(file=name, line=line):
+                if name == "engines.env":
+                    self.write_engines_env()
+                    with open(self.engines_env, "a", encoding="utf-8") as handle:
+                        handle.write(line + "\n")
+                    result = self.run_preflight("--engines")
+                elif name == "capture-gateway.env":
+                    write_file(self.capture_env, line + "\n", 0o600)
+                    result = self.run_preflight("--capture")
+                else:
+                    write_file(self.connector_env, line + "\n", 0o600)
+                    result = self.run_preflight("--connector")
+                self.assertEqual(1, result.returncode, result.stdout + result.stderr)
+                self.assertIn("uses an 'export ' prefix", result.stderr)
+
+    def test_compose_strips_the_export_prefix_while_systemd_does_not(self) -> None:
+        # NB-1b residual premise, checked against the real compose plugin:
+        # compose resolves "export CAPTURE_IFACE=poc0" to poc0 while systemd
+        # EnvironmentFile keeps the unit default, which is exactly why the
+        # preflight has to reject the prefix instead of certifying the line.
+        if shutil.which("docker") is None:
+            self.skipTest("docker CLI is required for docker compose config rendering")
+        version = subprocess.run(
+            ["docker", "compose", "version"], capture_output=True, text=True, check=False
+        )
+        if version.returncode != 0:
+            self.skipTest("docker compose plugin is required for config rendering")
+        body = "\n".join(f"{key}={value}" for key, value in self.engines_values().items())
+        body += "\nexport CAPTURE_IFACE=poc0\n"
+        write_file(self.engines_env, body, 0o600)
+        rendered = subprocess.run(
+            [
+                "docker",
+                "compose",
+                "--env-file",
+                str(self.engines_env),
+                "-f",
+                str(COMPOSE),
+                "config",
+                "--format",
+                "json",
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+            env={"PATH": EXPECTED_PATH, "HOME": str(self.root)},
+        )
+        self.assertEqual(0, rendered.returncode, rendered.stderr)
+        config = json.loads(rendered.stdout)
+        for service in ("suricata", "zeek", "ndpi"):
+            command = " ".join(str(part) for part in config["services"][service]["command"])
+            self.assertIn("poc0", command, service)
+        self.assertNotIn("poc1", " ".join(
+            str(part) for part in config["services"]["suricata"]["command"]
+        ))
+        result = self.run_preflight("--engines")
+        self.assertEqual(1, result.returncode)
+        self.assertIn("uses an 'export ' prefix", result.stderr)
 
     # --- NB-1b: "KEY: value" and resolved compose identities ---------------
     def test_env_file_colon_separator_fails_closed_in_every_env_file(self) -> None:

@@ -380,10 +380,12 @@ Kafka connector gateway persistent local state (state_root/registration.json, --
       file, and it must not define PATH, LD_PRELOAD, LD_LIBRARY_PATH, LD_AUDIT,
       PYTHONPATH, ENGINES_ENV or XBITS_PREFLIGHT_* (xbits-preflight.service
       rejects those keys before any unit starts; keys are normalized first, so
-      leading whitespace, an optional 'export ' prefix that docker compose
-      accepts, a ':' separator that only docker compose accepts, and duplicate
-      keys all fail closed because systemd/compose would otherwise apply a value
-      the check never saw).
+      leading whitespace is accepted like systemd, while an 'export ' prefix, a
+      ':' separator that only docker compose accepts, and duplicate keys all
+      fail closed because systemd/compose would otherwise apply a value the
+      check never saw: systemd EnvironmentFile does not strip 'export ', so
+      "export CAPTURE_IFACE=poc0" leaves the unit on its default while compose
+      would start the containers with poc0).
    e) Connector local state: follow LOCAL-STATE.txt section 8. Confirm
       <state_root> is 0700 uid 1000 first. If <state_root>/registration.json is
       missing while the old /etc/xbits/gateway-config.json.state-initialized
@@ -479,10 +481,12 @@ Kafka connector gateway persistent local state (state_root/registration.json, --
       because the compose Zeek service is started from ${ZEEK_IMAGE} only. The
       preflight performs the permission, env and image-identity checks itself;
       engines.env may not define PATH/LD_*/PYTHONPATH/ENGINES_ENV/
-      XBITS_PREFLIGHT_* and must not repeat a key; only "KEY=value" lines are
-      certifiable (leading whitespace and an 'export ' prefix are normalized
-      before matching, while a ':' separator is rejected because docker compose
-      --env-file would otherwise resolve a value no unit ever sees), and neither
+      XBITS_PREFLIGHT_* and must not repeat a key; only "KEY=value" lines with
+      leading whitespace are certifiable (an 'export ' prefix is rejected
+      because systemd EnvironmentFile does not strip it, so the unit would keep
+      its default while compose resolved the exported value, and a ':'
+      separator is rejected because docker compose --env-file would otherwise
+      resolve a value no unit ever sees), and neither
       the env file nor the process environment
       can change the validation roots because the preflight runs in its own
       unit without an EnvironmentFile.

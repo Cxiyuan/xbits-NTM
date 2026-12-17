@@ -317,17 +317,20 @@ check_env_file_keys() {
     label=$1
     file=$2
     # Normalize the way systemd EnvironmentFile and docker compose --env-file
-    # read keys: leading whitespace is ignored, an optional "export " prefix is
-    # ignored by compose, and a later duplicate wins (systemd). Dangerous keys,
-    # XBITS_PREFLIGHT_* and any duplicate key fail closed before a unit starts.
+    # read keys: leading whitespace is ignored and a later duplicate wins
+    # (systemd). Dangerous keys, XBITS_PREFLIGHT_* and any duplicate key fail
+    # closed before a unit starts.
     #
     # NB-1b: docker compose --env-file also accepts "KEY: value" (with leading
     # whitespace and/or an "export " prefix), while systemd EnvironmentFile does
     # not. A line like "ZEEK_IMAGE: evil" therefore overrides an approved
     # "ZEEK_IMAGE=<tag>" line for compose but is invisible to the systemd view,
     # so the gate can no longer certify which value a unit loads: any ":"
-    # separator fails closed here. The resolved-config cross-check in
-    # check_compose_env keeps the same guarantee if the gate is ever bypassed.
+    # separator fails closed here. The same holds for an "export " prefix, which
+    # compose strips and systemd keeps as a plain, unmatched line: with
+    # "export CAPTURE_IFACE=poc0" the renderer/unit still see the default while
+    # the container is started with poc0. The resolved-config cross-check in
+    # check_compose_env keeps both guarantees if the gate is ever bypassed.
     report=$(/usr/bin/mktemp) || {
         fail_check "$label env: cannot create a temporary file for the key report"
         return
@@ -359,6 +362,12 @@ for number, line in enumerate(lines, 1):
     if not match:
         continue
     key = match.group(2)
+    if match.group(1):
+        errors.append(
+            f"key {key} at line {number} uses an 'export ' prefix; docker compose "
+            "--env-file strips it but systemd EnvironmentFile does not, so the unit "
+            "ignores the line while compose still applies it (use KEY=value)"
+        )
     if match.group(3) != "=":
         errors.append(
             f"key {key} at line {number} uses ':' as its separator; docker compose "
@@ -512,11 +521,13 @@ import sys
 
 env_path, config_path = sys.argv[1], sys.argv[2]
 
-# Exactly the lines the key gate certifies: "=" separators only, an optional
-# "export " prefix, leading whitespace, and the last value wins (the systemd
-# EnvironmentFile view). A ":" line is rejected by the gate above; it must never
-# be accepted here either, or this cross-check would certify compose's value.
-certified = re.compile(r"^[ \t]*(?:export[ \t]+)?([A-Za-z_][A-Za-z0-9_]*)[ \t]*=")
+# Exactly the lines the key gate certifies: "=" separators only, no "export "
+# prefix, leading whitespace, and the last value wins (the systemd
+# EnvironmentFile view). A ":" line or an "export " line is rejected by the
+# gate above; neither may be accepted here either, or this cross-check would
+# certify a value systemd never loads (compose strips "export ", the unit does
+# not, so "export CAPTURE_IFACE=poc0" leaves the unit on the default).
+certified = re.compile(r"^[ \t]*([A-Za-z_][A-Za-z0-9_]*)[ \t]*=")
 defaults = {
     "CAPTURE_IFACE": "poc1",
     "XBITS_GATEWAY_UID": "1000",
