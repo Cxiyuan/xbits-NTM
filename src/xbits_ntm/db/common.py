@@ -74,6 +74,7 @@ VISIBILITY_STATES = frozenset(
         "truncated",
         "capture_loss",
         "malformed",
+        "protocol_decode_failure",
         "analyzer_unavailable",
     }
 )
@@ -84,11 +85,38 @@ IMPLEMENTED_PROTOCOLS = frozenset({"postgresql", "redis", "mysql"})
 BLIND_PROTOCOLS = frozenset({"mssql", "oracle"})
 
 PRE_ENCRYPTION_FIELDS: Mapping[str, frozenset[str]] = {
-    "postgresql": frozenset({"postgresql.ssl_requested"}),
-    "redis": frozenset(),
-    "mysql": frozenset({"mysql.ssl_requested", "mysql.capability_flags"}),
-    "mssql": frozenset(),
-    "oracle": frozenset(),
+    "postgresql": frozenset(
+        {"postgresql.ssl_requested", "postgresql.ssl_negotiated"}
+    ),
+    "redis": frozenset({"redis.tls_detected"}),
+    "mysql": frozenset(
+        {
+            "mysql.server_version",
+            "mysql.ssl_requested",
+            "mysql.capability_flags",
+            "mysql.ssl_negotiated",
+        }
+    ),
+    "mssql": frozenset(
+        {
+            "mssql.tds_version",
+            "mssql.prelogin_encryption",
+            "mssql.tls_negotiated",
+            "mssql.session_encryption",
+        }
+    ),
+    "oracle": frozenset(
+        {
+            "oracle.native_encryption",
+            "oracle.tls_negotiated",
+            "oracle.service_name",
+            "oracle.sid",
+            "oracle.username",
+            "oracle.client_program",
+            "oracle.client_machine",
+            "oracle.terminal",
+        }
+    ),
 }
 
 SENSITIVE_INPUT_KEYS = frozenset(
@@ -157,22 +185,34 @@ METADATA_KEYS = frozenset(
         "truncated",
         "malformed",
         "capture_loss",
+        "protocol_decode_failure",
         "auth_failed",
         "auth_observed",
         "protocol_missing",
     }
 )
-HEALTH_REASON_CODES = frozenset(
-    {
-        "R_ANALYZER_UNAVAILABLE",
-        "R_ANALYZER_RECORD_MISSING",
-        "R_ENCRYPTED_CONTENT",
-        "R_REASSEMBLY_INCOMPLETE",
-        "R_CAPTURE_LOSS",
-        "R_MALFORMED_RECORD",
-        "R_FIELD_ENUM_UNKNOWN",
-    }
+HEALTH_REASON_PRIORITY: tuple[str, ...] = (
+    "R_ANALYZER_UNAVAILABLE",
+    "R_ANALYZER_RECORD_MISSING",
+    "R_OBJECT_MISSING",
+    "R_ENCRYPTED_CONTENT",
+    "R_OBJECT_TRUNCATED",
+    "R_CAPTURE_LOSS",
+    "R_REASSEMBLY_INCOMPLETE",
+    "R_MALFORMED_RECORD",
+    "R_FIELD_DECODE_UNSUPPORTED",
+    "R_FIELD_ENUM_UNKNOWN",
+    "R_FIELD_STRUCTURALLY_ABSENT",
+    "R_FIELD_NOT_APPLICABLE",
 )
+NOT_OBSERVED_REASON_PRIORITY: tuple[str, ...] = HEALTH_REASON_PRIORITY[:10]
+HEALTH_REASON_CODES = frozenset(NOT_OBSERVED_REASON_PRIORITY)
+_HEALTH_REASON_RANK = {
+    code: rank for rank, code in enumerate(NOT_OBSERVED_REASON_PRIORITY)
+}
+
+SQLSTATE_RE = re.compile(r"^[0-9A-Z]{5}$")
+RAW_SQL_REF_RE = re.compile(r"^raw-sql-ref:v1:sha256:[0-9a-f]{64}$")
 
 # Boolean metadata flags accepted on flat value maps / nested ``flags`` maps.
 # Any non-boolean value (including the string "false") is fail-closed.
@@ -182,6 +222,7 @@ BOOLEAN_FLAG_KEYS = frozenset(
         "truncated",
         "malformed",
         "capture_loss",
+        "protocol_decode_failure",
         "analyzer_available",
         "protocol_missing",
         "auth_failed",
@@ -311,14 +352,18 @@ class _MalformedSQL(ValueError):
     """Internal signal that SQL cannot be safely normalized (fail-closed)."""
 
 
-_DOLLAR_TAG_RE = re.compile(r"\$(?:[A-Za-z_][A-Za-z0-9_]*)?\$")
-_NUMERIC_RE = re.compile(
-    r"(?:0x[0-9A-Fa-f]+|(?:\d+\.\d*|\.\d+|\d+))(?:[eE][+-]?\d+)?(?![A-Za-z0-9_$])"
+_SQL_IDENT_CHARS = frozenset(
+    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_$"
 )
-
-
-def _is_sql_ident_char(ch: str) -> bool:
-    return ch.isalnum() or ch in "_$"
+_SQL_DIGIT_CHARS = frozenset("0123456789")
+_SQL_WS_CHARS = frozenset(" \t\n\r\f\v")
+_SQL_INTRODUCERS = frozenset("EeNnBbXx")
+_DOLLAR_TAG_RE = re.compile(r"\$(?:[A-Za-z_][A-Za-z0-9_]*)?\$", re.ASCII)
+_HEX_NUMERIC_RE = re.compile(r"0x[0-9A-Fa-f]+", re.ASCII)
+_DEC_NUMERIC_RE = re.compile(
+    r"(?:[0-9]+\.[0-9]*|\.[0-9]+|[0-9]+)(?:[eE][+-]?[0-9]+)?",
+    re.ASCII,
+)
 
 
 def _scan_quoted(sql: str, start: int, quote: str) -> int:
@@ -342,18 +387,9 @@ def _scan_quoted(sql: str, start: int, quote: str) -> int:
     raise _MalformedSQL("unterminated quoted token")
 
 
-def normalize_sql_template(sql: str) -> str | None:
-    """Parameterize SQL literals and collapse whitespace deterministically.
+def _normalize_sql_template(sql: str) -> tuple[str | None, str | None]:
+    """Implement sql-template-v1 and return ``(template, failure_reason)``."""
 
-    Fail-closed parser: unclosed single/double/backtick quotes, unclosed or
-    nested block comments, PostgreSQL dollar-quotes, MySQL ``#`` comments and
-    otherwise incomplete SQL return ``None`` so no unverified fragment (or its
-    digest) can reach ``sql_template``/``sql_sha256``.  Complete ``--`` line
-    comments and single-level block comments are stripped as before.
-    """
-
-    if not isinstance(sql, str):
-        raise ValueError("SQL text must be a string")
     out: list[str] = []
     i = 0
     n = len(sql)
@@ -361,17 +397,18 @@ def normalize_sql_template(sql: str) -> str | None:
         while i < n:
             ch = sql[i]
             nxt = sql[i + 1] if i + 1 < n else ""
+            prev = sql[i - 1] if i else None
             if (
-                ch in "eEnNbBxX"
+                ch in _SQL_INTRODUCERS
                 and nxt == "'"
-                and (i == 0 or not _is_sql_ident_char(sql[i - 1]))
+                and (prev is None or prev not in _SQL_IDENT_CHARS)
             ):
-                out.append("?")
                 i = _scan_quoted(sql, i + 1, "'")
+                out.append("?")
                 continue
             if ch in ("'", '"', "`"):
-                out.append("?")
                 i = _scan_quoted(sql, i, ch)
+                out.append("?")
                 continue
             if ch == "$":
                 match = _DOLLAR_TAG_RE.match(sql, i)
@@ -392,8 +429,6 @@ def normalize_sql_template(sql: str) -> str | None:
                 i = n if newline == -1 else newline
                 continue
             if ch == "#":
-                # MySQL hash comments are unsupported by the safe normalizer:
-                # fail-closed instead of risking raw comment text in a template.
                 raise _MalformedSQL("hash comment")
             if ch == "/" and nxt == "*":
                 j = i + 2
@@ -410,24 +445,53 @@ def normalize_sql_template(sql: str) -> str | None:
                 if not closed:
                     raise _MalformedSQL("unterminated block comment")
                 continue
-            if (ch.isdigit() or (ch == "." and nxt.isdigit())) and (
-                i == 0 or not _is_sql_ident_char(sql[i - 1])
-            ):
-                match = _NUMERIC_RE.match(sql, i)
-                if match:
-                    out.append("?")
-                    i = match.end()
-                    continue
+            if (
+                ch in _SQL_DIGIT_CHARS
+                or (ch == "." and nxt in _SQL_DIGIT_CHARS)
+            ) and (prev is None or prev not in _SQL_IDENT_CHARS):
+                if ch == "0" and nxt == "x":
+                    match = _HEX_NUMERIC_RE.match(sql, i)
+                else:
+                    match = _DEC_NUMERIC_RE.match(sql, i)
+                if match is not None:
+                    end = match.end()
+                    after = sql[end] if end < n else None
+                    if after is None or after not in _SQL_IDENT_CHARS:
+                        out.append("?")
+                        i = end
+                        continue
             out.append(ch)
             i += 1
     except _MalformedSQL:
-        return None
-    text = "".join(out)
-    text = re.sub(r"\s+", " ", text).strip()
-    text = re.sub(r";\s*$", "", text)
+        return None, "R_MALFORMED_RECORD"
+
+    collapsed: list[str] = []
+    previous_ws = False
+    for ch in out:
+        if ch in _SQL_WS_CHARS:
+            if not previous_ws:
+                collapsed.append(" ")
+            previous_ws = True
+        else:
+            collapsed.append(ch)
+            previous_ws = False
+    text = "".join(collapsed).strip(" ")
+    if text.endswith(";"):
+        text = text[:-1].rstrip(" ")
     if not text:
-        return None
-    return text
+        return None, "R_MALFORMED_RECORD"
+    if len(text) > 4096:
+        return None, "R_FIELD_DECODE_UNSUPPORTED"
+    return text, None
+
+
+def normalize_sql_template(sql: str) -> str | None:
+    """Return the sql-template-v1 template, or ``None`` on any failure."""
+
+    if not isinstance(sql, str):
+        raise ValueError("SQL text must be a string")
+    template, _ = _normalize_sql_template(sql)
+    return template
 
 
 def normalize_redis_error_code(value: Any) -> str | None:
@@ -608,10 +672,13 @@ def validate_value(
             return missing_state("not_observed", reason_if_invalid)
         return present_state(value)
     if kind == "enum":
-        enum_values = spec["enum"]
+        enum_values = spec.get("enum")
+        if not isinstance(enum_values, (list, tuple)) or not enum_values:
+            health_reasons.append("R_FIELD_DECODE_UNSUPPORTED")
+            return missing_state("not_observed", "R_FIELD_DECODE_UNSUPPORTED")
         if name == "redis.resp_version" and isinstance(value, int) and not isinstance(value, bool):
             if str(value) in enum_values:
-                return present_state(value)
+                return present_state(str(value))
             health_reasons.append("R_FIELD_ENUM_UNKNOWN")
             return missing_state("not_observed", "R_FIELD_ENUM_UNKNOWN")
         if not isinstance(value, str) or value not in enum_values:
@@ -631,6 +698,21 @@ def validate_value(
     if not isinstance(value, str) or value == "":
         health_reasons.append(reason_if_invalid)
         return missing_state("not_observed", reason_if_invalid)
+    if name.endswith(".sqlstate"):
+        if SQLSTATE_RE.fullmatch(value) is None:
+            health_reasons.append(reason_if_invalid)
+            return missing_state("not_observed", reason_if_invalid)
+        return present_state(value)
+    if name.endswith(".raw_sql_ref"):
+        if RAW_SQL_REF_RE.fullmatch(value) is None:
+            health_reasons.append(reason_if_invalid)
+            return missing_state("not_observed", reason_if_invalid)
+        return present_state(value)
+    if name.endswith(".sql_template"):
+        # The mapper normalizes this value through sql-template-v1.  Keep the
+        # raw candidate intact so an overlong normalized result fails as
+        # R_FIELD_DECODE_UNSUPPORTED instead of being silently truncated.
+        return present_state(value)
     value = _truncate_field(name, value)
     if name.endswith("_sha256") and re.fullmatch(r"[0-9a-f]{64}", value) is None:
         health_reasons.append(reason_if_invalid)
@@ -649,8 +731,24 @@ def _result(
     health_reasons: list[str] | tuple[str, ...] = (),
     visibility: str,
 ) -> DbMapResult:
+    # ``protocol_decode_failure`` is an internal fault classifier used while
+    # deriving outcome and reasons.  Persisted observations use the closed
+    # schema visibility enum; malformed is the schema state for a protocol
+    # decode fault, while error_phase/reason_code preserve the exact cause.
+    output_visibility = (
+        "malformed" if visibility == "protocol_decode_failure" else visibility
+    )
+    emitted = {
+        state.get("reason_code")
+        for state in fields.values()
+        if state.get("state") == "not_observed"
+        and state.get("reason_code") in HEALTH_REASON_CODES
+    }
     health = tuple(
-        dict.fromkeys(code for code in health_reasons if code in HEALTH_REASON_CODES)
+        sorted(
+            (set(health_reasons) | emitted) & HEALTH_REASON_CODES,
+            key=lambda code: _HEALTH_REASON_RANK[code],
+        )
     )
     return DbMapResult(
         protocol=protocol,
@@ -660,16 +758,26 @@ def _result(
         refused_fields=tuple(dict.fromkeys(refused)),
         dropped_sensitive_keys=tuple(dict.fromkeys(dropped_sensitive)),
         health_reason_codes=health,
-        visibility=visibility,
+        visibility=output_visibility,
     )
 
 
 def malformed_result(protocol: str, *, visibility: str = "malformed") -> DbMapResult:
+    # MSSQL/Oracle are not delivered in this batch.  Their ranked
+    # analyzer-unavailable evidence outranks malformed-record evidence, so
+    # even malformed wrapper input must stay fully blind for those protocols.
+    if protocol in BLIND_PROTOCOLS:
+        return blind_result(protocol)
+    fields = all_missing(
+        protocol, state="not_observed", reason_code="R_MALFORMED_RECORD"
+    )
+    # B7: when the final outcome cannot be proven because the record is
+    # malformed, the outcome cell still records that defined state.  All
+    # affected payload/field cells stay null and fail closed.
+    fields[f"{protocol}.connection_outcome"] = present_state("incomplete")
     return _result(
         protocol,
-        fields=all_missing(
-            protocol, state="not_observed", reason_code="R_MALFORMED_RECORD"
-        ),
+        fields=fields,
         health_reasons=["R_MALFORMED_RECORD"],
         visibility=visibility,
     )
@@ -688,6 +796,119 @@ def blind_result(protocol: str, *, reason: str = "R_ANALYZER_UNAVAILABLE") -> Db
     )
 
 
+_FAULT_STATE_REASONS: Mapping[str, str] = {
+    "truncated": "R_REASSEMBLY_INCOMPLETE",
+    "capture_loss": "R_CAPTURE_LOSS",
+    "malformed": "R_MALFORMED_RECORD",
+    "protocol_decode_failure": "R_FIELD_DECODE_UNSUPPORTED",
+}
+_FAULT_REASON_STATES: Mapping[str, str] = {
+    reason: state for state, reason in _FAULT_STATE_REASONS.items()
+}
+_ENCRYPTION_HANDSHAKE_FIELDS: Mapping[str, tuple[str, ...]] = {
+    "postgresql": ("ssl_negotiated",),
+    "redis": ("tls_detected",),
+    "mysql": ("ssl_negotiated",),
+    "mssql": ("tls_negotiated",),
+    "oracle": ("tls_negotiated", "native_encryption"),
+}
+_FAULT_HIDDEN_ENCRYPTION_STATE_FIELDS = frozenset(
+    {
+        "postgresql.ssl_negotiated",
+        "mysql.ssl_negotiated",
+        "mssql.tls_negotiated",
+        "mssql.session_encryption",
+        "redis.tls_detected",
+        "oracle.native_encryption",
+        "oracle.tls_negotiated",
+    }
+)
+
+
+def _input_value(values: Mapping[str, Any], protocol: str, short_name: str) -> Any:
+    for key in (short_name, f"{protocol}.{short_name}"):
+        if key in values:
+            return values[key]
+    return None
+
+
+def fault_reason_codes(
+    values: Mapping[str, Any], visibility: str
+) -> tuple[str, ...]:
+    """Return every active fault reason in the contract's ranked order."""
+
+    reasons: set[str] = set()
+    if visibility in _FAULT_STATE_REASONS:
+        reasons.add(_FAULT_STATE_REASONS[visibility])
+    for flag, reason in _FAULT_STATE_REASONS.items():
+        if values.get(flag) is True:
+            reasons.add(reason)
+    return tuple(sorted(reasons, key=lambda code: _HEALTH_REASON_RANK[code]))
+
+
+def protocol_decode_failure_active(
+    values: Mapping[str, Any], visibility: str
+) -> bool:
+    return (
+        visibility == "protocol_decode_failure"
+        or values.get("protocol_decode_failure") is True
+    )
+
+
+def _encryption_status(
+    protocol: str,
+    values: Mapping[str, Any],
+    visibility: str,
+) -> tuple[bool, bool]:
+    """Return ``(established, contradictory)`` from explicit wire evidence."""
+
+    handshake_true = any(
+        _input_value(values, protocol, field) is True
+        for field in _ENCRYPTION_HANDSHAKE_FIELDS[protocol]
+    )
+    if protocol == "mssql":
+        session_encryption = _input_value(values, protocol, "session_encryption")
+        handshake_true = handshake_true or session_encryption in {
+            "login_only",
+            "full",
+        }
+
+    explicit_encrypted = values.get("encrypted")
+    established = (
+        visibility == "encrypted"
+        or explicit_encrypted is True
+        or handshake_true
+    )
+    contradiction = False
+    if explicit_encrypted is False and (visibility == "encrypted" or handshake_true):
+        contradiction = True
+
+    if established:
+        if protocol in {"postgresql", "mysql"}:
+            contradiction = contradiction or any(
+                _input_value(values, protocol, field) is False
+                for field in ("ssl_requested", "ssl_negotiated")
+            )
+        elif protocol == "redis":
+            contradiction = contradiction or (
+                _input_value(values, protocol, "tls_detected") is False
+            )
+        elif protocol == "mssql":
+            contradiction = contradiction or (
+                _input_value(values, protocol, "tls_negotiated") is False
+                or _input_value(values, protocol, "session_encryption") == "none"
+            )
+        elif protocol == "oracle":
+            contradiction = contradiction or (
+                _input_value(values, protocol, "tls_negotiated") is False
+                and _input_value(values, protocol, "native_encryption") is False
+            )
+
+    if contradiction:
+        return False, True
+    return established, False
+
+
 def resolve_visibility(
     values: Mapping[str, Any],
     visibility: str,
@@ -702,14 +923,11 @@ def resolve_visibility(
         return "malformed"
     if analyzer_available is False or values.get("analyzer_available") is False:
         return "analyzer_unavailable"
-    if values.get("malformed") is True:
-        return "malformed"
-    if visibility == "clear" and values.get("encrypted") is True:
+    faults = fault_reason_codes(values, visibility)
+    if faults:
+        return _FAULT_REASON_STATES[faults[0]]
+    if visibility == "encrypted" or values.get("encrypted") is True:
         return "encrypted"
-    if visibility == "clear" and values.get("truncated") is True:
-        return "truncated"
-    if visibility == "clear" and values.get("capture_loss") is True:
-        return "capture_loss"
     return visibility
 
 
@@ -775,6 +993,7 @@ def _resolve_sql_outcome(
     *,
     aux_auth_observed: bool = False,
     aux_auth_success: Any = None,
+    has_observation: bool = True,
 ) -> None:
     outcome_name = f"{protocol}.connection_outcome"
     auth_name = f"{protocol}.auth_success"
@@ -826,6 +1045,13 @@ def _resolve_sql_outcome(
         return
 
     if not outcome_supplied:
+        if not has_observation:
+            fields[outcome_name] = missing_state(
+                "not_observed", "R_ANALYZER_RECORD_MISSING"
+            )
+            if "R_ANALYZER_RECORD_MISSING" not in health:
+                health.append("R_ANALYZER_RECORD_MISSING")
+            return
         if conflict or auth_malformed:
             mark_conflict()
             return
@@ -893,13 +1119,20 @@ def map_sql_protocol(
         )
     if resolved == "analyzer_unavailable":
         return blind_result(protocol)
-    if resolved == "malformed":
-        return _result(
-            protocol,
-            fields=all_missing(protocol, state="not_observed", reason_code="R_MALFORMED_RECORD"),
-            health_reasons=["R_MALFORMED_RECORD"],
-            visibility=resolved,
+
+    fault_reasons = list(fault_reason_codes(data, visibility))
+    encryption_established, encryption_contradiction = _encryption_status(
+        protocol, data, visibility
+    )
+    if encryption_contradiction:
+        if not fault_reasons:
+            return malformed_result(protocol)
+        fault_reasons.append("R_MALFORMED_RECORD")
+        fault_reasons = sorted(
+            set(fault_reasons), key=lambda code: _HEALTH_REASON_RANK[code]
         )
+    if resolved == "malformed" and not encryption_established:
+        return malformed_result(protocol)
 
     # mysql has no catalog auth_success field, but an explicit probe-layer
     # auth_success signal must still drive/validate connection_outcome instead
@@ -926,19 +1159,59 @@ def map_sql_protocol(
     canonical, raw, refused, dropped = extract_values(protocol, data)
     health: list[str] = []
 
-    if resolved == "encrypted":
+    if encryption_established:
         allow = PRE_ENCRYPTION_FIELDS[protocol]
+        retained: dict[str, dict[str, Any]] = {}
+        for name in allow.intersection(DB_PROTOCOL_FIELDS[protocol]):
+            if name not in canonical:
+                continue
+            state = validate_value(
+                name,
+                canonical[name],
+                reason_if_invalid="R_MALFORMED_RECORD",
+                health_reasons=health,
+            )
+            retained[name] = state
+            if state.get("reason_code") == "R_MALFORMED_RECORD":
+                fault_reasons.append("R_MALFORMED_RECORD")
+        fault_reasons = sorted(
+            set(fault_reasons), key=lambda code: _HEALTH_REASON_RANK[code]
+        )
+        field_fault_reason = fault_reasons[0] if fault_reasons else None
+
         fields: dict[str, dict[str, Any]] = {}
         for name in DB_PROTOCOL_FIELDS[protocol]:
-            if name in allow and name in canonical:
-                fields[name] = validate_value(
-                    name,
-                    canonical[name],
-                    reason_if_invalid="R_MALFORMED_RECORD",
-                    health_reasons=health,
-                )
+            if name in retained:
+                state = retained[name]
+                if (
+                    field_fault_reason is not None
+                    and name in _FAULT_HIDDEN_ENCRYPTION_STATE_FIELDS
+                    and (
+                        state.get("state") != "present"
+                        or state.get("value") is False
+                        or state.get("value") == "none"
+                    )
+                ):
+                    fields[name] = missing_state(
+                        "not_observed", field_fault_reason
+                    )
+                else:
+                    fields[name] = state
+            elif name in allow:
+                if field_fault_reason is not None:
+                    fields[name] = missing_state(
+                        "not_observed", field_fault_reason
+                    )
+                else:
+                    fields[name] = missing_state(
+                        "absent", "R_FIELD_STRUCTURALLY_ABSENT"
+                    )
             else:
                 fields[name] = missing_state("not_observed", "R_ENCRYPTED_CONTENT")
+        fields[f"{protocol}.connection_outcome"] = present_state(
+            "incomplete" if field_fault_reason is not None else "encrypted"
+        )
+        health.extend(fault_reasons)
         health.append("R_ENCRYPTED_CONTENT")
         return _result(
             protocol,
@@ -946,11 +1219,15 @@ def map_sql_protocol(
             refused=refused,
             dropped_sensitive=dropped,
             health_reasons=health,
-            visibility=resolved,
+            visibility=(
+                _FAULT_REASON_STATES[field_fault_reason]
+                if field_fault_reason is not None
+                else "encrypted"
+            ),
         )
 
-    truncated = resolved in {"truncated", "capture_loss"}
-    trunc_reason = "R_REASSEMBLY_INCOMPLETE" if resolved == "truncated" else "R_CAPTURE_LOSS"
+    has_fault = bool(fault_reasons)
+    field_fault_reason = fault_reasons[0] if fault_reasons else None
 
     fields = {}
     for name in DB_PROTOCOL_FIELDS[protocol]:
@@ -968,42 +1245,62 @@ def map_sql_protocol(
     sql_template_name = f"{protocol}.sql_template"
     sql_sha_name = f"{protocol}.sql_sha256"
     sql_template_value: str | None = None
-    sql_failed = False
-    if not truncated:
+    sql_failure_reason: str | None = None
+    if not has_fault:
         if "sql" in raw:
             raw_sql = raw["sql"]
-            if isinstance(raw_sql, str) and raw_sql.strip():
-                sql_template_value = normalize_sql_template(raw_sql)
-                sql_failed = sql_template_value is None
-            elif raw_sql is not None and not isinstance(raw_sql, str):
-                sql_failed = True
-        elif sql_template_name in fields and fields[sql_template_name]["state"] == "present":
-            sql_template_value = normalize_sql_template(
-                str(fields[sql_template_name]["value"])
+            if isinstance(raw_sql, str):
+                sql_template_value, sql_failure_reason = _normalize_sql_template(raw_sql)
+            else:
+                sql_failure_reason = "R_MALFORMED_RECORD"
+        elif sql_template_name in canonical:
+            template_state = fields.get(sql_template_name)
+            if template_state is not None and template_state.get("state") == "present":
+                sql_template_value, sql_failure_reason = _normalize_sql_template(
+                    str(template_state["value"])
+                )
+            elif template_state is not None:
+                sql_failure_reason = (
+                    template_state.get("reason_code") or "R_MALFORMED_RECORD"
+                )
+        elif sql_sha_name in canonical:
+            sha_state = fields.get(sql_sha_name)
+            if sha_state is not None and sha_state.get("state") != "present":
+                sql_failure_reason = (
+                    sha_state.get("reason_code") or "R_MALFORMED_RECORD"
+                )
+            else:
+                sql_failure_reason = "R_ANALYZER_RECORD_MISSING"
+        if sql_failure_reason is not None:
+            health.append(sql_failure_reason)
+            fields[sql_template_name] = missing_state(
+                "not_observed", sql_failure_reason
             )
-            sql_failed = sql_template_value is None
-        if sql_failed:
-            health.append("R_MALFORMED_RECORD")
-            fields[sql_template_name] = missing_state("not_observed", "R_MALFORMED_RECORD")
-            fields[sql_sha_name] = missing_state("not_observed", "R_MALFORMED_RECORD")
-        elif sql_template_value:
+            fields[sql_sha_name] = missing_state("not_observed", sql_failure_reason)
+        elif sql_template_value is not None:
             fields[sql_template_name] = present_state(sql_template_value)
             fields[sql_sha_name] = present_state(_sha256_text(sql_template_value))
-        elif sql_sha_name in canonical and sql_sha_name not in fields:
-            fields[sql_sha_name] = validate_value(
-                sql_sha_name,
-                canonical[sql_sha_name],
-                reason_if_invalid="R_MALFORMED_RECORD",
-                health_reasons=health,
-            )
 
     # Raw DB error text is never emitted; PostgreSQL hashes it into the
     # contract field error_message_sha256.
     error_sha_name = f"{protocol}.error_message_sha256"
     if error_sha_name in DB_FIELD_SPECS and "error_message" in raw:
         raw_error = raw["error_message"]
-        if isinstance(raw_error, str) and raw_error != "":
-            fields[error_sha_name] = present_state(_sha256_text(raw_error))
+        if isinstance(raw_error, str):
+            error_bytes = raw_error.encode("utf-8")
+        elif isinstance(raw_error, bytes):
+            error_bytes = raw_error
+        else:
+            error_bytes = None
+        if error_bytes is None:
+            health.append("R_MALFORMED_RECORD")
+            fields[error_sha_name] = missing_state(
+                "not_observed", "R_MALFORMED_RECORD"
+            )
+        else:
+            fields[error_sha_name] = present_state(
+                hashlib.sha256(error_bytes).hexdigest()
+            )
 
     # connection_outcome derivation/contradiction validation.
     outcome_name = f"{protocol}.connection_outcome"
@@ -1014,22 +1311,51 @@ def map_sql_protocol(
         health,
         aux_auth_observed=aux_auth_observed,
         aux_auth_success=aux_auth_success,
+        has_observation=bool(canonical) or bool(raw) or aux_auth_observed,
     )
 
-    if truncated:
-        health.append(trunc_reason)
-        fields[outcome_name] = present_state("incomplete")
+    if has_fault:
+        assert field_fault_reason is not None
+        health.extend(fault_reasons)
         withheld = {sql_template_name, sql_sha_name}
         if error_sha_name in DB_FIELD_SPECS:
             withheld.add(error_sha_name)
         for name in withheld:
-            fields[name] = missing_state("not_observed", trunc_reason)
+            fields[name] = missing_state("not_observed", field_fault_reason)
         for name in DB_PROTOCOL_FIELDS[protocol]:
             if name == outcome_name:
                 continue
             state = fields.get(name)
-            if state is None or state["state"] != "present":
-                fields[name] = missing_state("not_observed", trunc_reason)
+            if (
+                name in _FAULT_HIDDEN_ENCRYPTION_STATE_FIELDS
+                and state is not None
+                and state.get("state") == "present"
+                and (
+                    state.get("value") is False
+                    or state.get("value") == "none"
+                )
+            ):
+                fields[name] = missing_state(
+                    "not_observed", field_fault_reason
+                )
+            elif state is None or state["state"] != "present":
+                fields[name] = missing_state(
+                    "not_observed", field_fault_reason
+                )
+        phase_name = f"{protocol}.error_phase"
+        if (
+            protocol_decode_failure_active(data, visibility)
+            and phase_name in DB_PROTOCOL_FIELDS[protocol]
+        ):
+            phase_state = fields.get(phase_name)
+            if phase_state is None or phase_state.get("state") != "present":
+                fields[phase_name] = present_state("protocol")
+            elif phase_state.get("value") != "protocol":
+                fields[phase_name] = missing_state(
+                    "not_observed", "R_FIELD_DECODE_UNSUPPORTED"
+                )
+                health.append("R_FIELD_DECODE_UNSUPPORTED")
+        fields[outcome_name] = present_state("incomplete")
 
     # Fill structural absence / not-applicable states for complete clear
     # observations; never coerce to empty strings, zeros, or a clean outcome.

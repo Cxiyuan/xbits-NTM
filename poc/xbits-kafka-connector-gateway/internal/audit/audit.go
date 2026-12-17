@@ -61,6 +61,7 @@ var activeRegistry = map[string]ReasonCode{
 	"R_C20_ENCRYPTED_NOT_APPLICABLE":            {ReasonActive, setOf("control")},
 	"R_C20_ANALYZER_UNAVAILABLE_NOT_APPLICABLE": {ReasonActive, setOf("control")},
 	"R_FIELD_ENUM_UNKNOWN":                      {ReasonActive, setOf("field")},
+	"R_FIELD_DECODE_UNSUPPORTED":                 {ReasonActive, setOf("field", "health")},
 	"R_FALSE_POSITIVE_WEB_SCANNER":              {ReasonActive, setOf("control", "evidence")},
 }
 

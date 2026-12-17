@@ -16,9 +16,9 @@ const (
 	ReasonUnknown ReasonStatus = "unknown"
 )
 
-// DefaultActiveReasonCodes is the r3 active registry snapshot (base active
+// R3ActiveReasonCodes is the frozen r3 active registry snapshot (base active
 // minus retired + r3 additions). Keep in sync with the r3 package.
-var DefaultActiveReasonCodes = map[string]struct{}{
+var R3ActiveReasonCodes = map[string]struct{}{
 	"R_PROTOCOL_OUT_OF_SCOPE":                   {},
 	"R_PROTOCOL_DEFERRED":                       {},
 	"R_ANALYZER_UNAVAILABLE":                    {},
@@ -43,6 +43,28 @@ var DefaultActiveReasonCodes = map[string]struct{}{
 	"R_C20_ANALYZER_UNAVAILABLE_NOT_APPLICABLE": {},
 	"R_FIELD_ENUM_UNKNOWN":                      {},
 	"R_FALSE_POSITIVE_WEB_SCANNER":              {},
+}
+
+// V07R4AdditiveReasonCodes is the DB coverage overlay registration delta.
+var V07R4AdditiveReasonCodes = map[string]struct{}{
+	"R_FIELD_DECODE_UNSUPPORTED": {},
+}
+
+// DefaultActiveReasonCodes is the effective active registry (frozen r3 plus
+// additive v0.7-r4 registrations).
+var DefaultActiveReasonCodes = mergeActiveReasonCodes(
+	R3ActiveReasonCodes,
+	V07R4AdditiveReasonCodes,
+)
+
+func mergeActiveReasonCodes(groups ...map[string]struct{}) map[string]struct{} {
+	merged := map[string]struct{}{}
+	for _, group := range groups {
+		for code := range group {
+			merged[code] = struct{}{}
+		}
+	}
+	return merged
 }
 
 // RetiredReasonCodes is the r3 retired set (rejected as business rejection).

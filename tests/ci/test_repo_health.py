@@ -3,6 +3,7 @@ from __future__ import annotations
 import copy
 import importlib.util
 import os
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -376,6 +377,44 @@ class CaptureSettingsContractRepoTests(unittest.TestCase):
         )
         with self.assertRaisesRegex(AssertionError, "missing=.*GET /v1/settings/summary"):
             self.rh._check_pending_contract_operations(self.pending_text, commented)
+
+
+class DbOverlayV07R4GateRepoTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.rh = load_repo_health()
+
+    def test_repository_health_runs_db_contract_verifier(self) -> None:
+        self.rh.check_db_v07_r4_gate()
+
+    def test_missing_or_duplicate_db_contract_verifier_step_is_rejected(self) -> None:
+        source = self.rh.CI_WORKFLOW.read_text(encoding="utf-8")
+        command = "python3 -B scripts/ci/verify_db_v07_r4.py"
+        missing_workflow = yaml.safe_load(source)
+        step = next(
+            item
+            for item in missing_workflow["jobs"][self.rh.HEALTH_JOB]["steps"]
+            if command in str(item.get("run", ""))
+        )
+        step["run"] = "python3 -B scripts/ci/noop.py"
+        duplicate_workflow = yaml.safe_load(source)
+        duplicate_workflow["jobs"][self.rh.HEALTH_JOB]["steps"].append(
+            {"name": "Duplicate DB verifier", "run": command}
+        )
+        cases = {
+            "missing": yaml.safe_dump(missing_workflow, sort_keys=False),
+            "duplicate": yaml.safe_dump(duplicate_workflow, sort_keys=False),
+        }
+        for name, mutated in cases.items():
+            with self.subTest(case=name), tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp) / "ci.yml"
+                path.write_text(mutated, encoding="utf-8")
+                original = self.rh.CI_WORKFLOW
+                self.rh.CI_WORKFLOW = path
+                try:
+                    with self.assertRaisesRegex(AssertionError, r"verify_db_v07_r4\.py"):
+                        self.rh.check_db_v07_r4_gate()
+                finally:
+                    self.rh.CI_WORKFLOW = original
 
 
 if __name__ == "__main__":

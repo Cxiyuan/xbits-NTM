@@ -10,6 +10,7 @@ from typing import Any, Iterable, Mapping
 from jsonschema import Draft202012Validator, FormatChecker
 
 from xbits_ntm.contracts import ContractBundle
+from xbits_ntm.db.common import DB_FIELD_SPECS, NOT_OBSERVED_REASON_PRIORITY
 from xbits_ntm.ndpi.risk import Z8_REASON_CODES
 from xbits_ntm.evidence import EvidenceResolution, validate_projection, validate_true_evidence
 
@@ -188,22 +189,30 @@ class _Prepared:
 def _health_input_with_field_reasons(
     raw: Any, fields: Mapping[str, Mapping[str, Any]]
 ) -> Any:
-    """Propagate enum-unknown field degradation into health reason counters."""
+    """Union emitted DB field reasons into health in contract precedence order."""
 
     if not isinstance(raw, Mapping):
         return raw
-    if not any(
-        isinstance(state, Mapping) and state.get("reason_code") == "R_FIELD_ENUM_UNKNOWN"
-        for state in fields.values()
-    ):
+    emitted = {
+        state.get("reason_code")
+        for name, state in fields.items()
+        if name in DB_FIELD_SPECS
+        and isinstance(state, Mapping)
+        and state.get("state") == "not_observed"
+        and state.get("reason_code") in NOT_OBSERVED_REASON_PRIORITY
+    }
+    if not emitted:
         return raw
     updated = dict(raw)
     reasons = raw.get("reason_codes")
     if isinstance(reasons, list):
-        reasons = list(reasons)
-        if "R_FIELD_ENUM_UNKNOWN" not in reasons:
-            reasons.append("R_FIELD_ENUM_UNKNOWN")
-        updated["reason_codes"] = reasons
+        existing = [code for code in reasons if isinstance(code, str)]
+        merged = set(existing) | emitted
+        ordered = [
+            code for code in NOT_OBSERVED_REASON_PRIORITY if code in merged
+        ]
+        ordered.extend(code for code in existing if code not in ordered)
+        updated["reason_codes"] = ordered
     return updated
 
 

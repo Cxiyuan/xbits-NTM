@@ -13,6 +13,9 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 SITE = ROOT / "poc" / "zeek-site"
+# Contract metadata lives next to the Zeek site so it can be reviewed with the
+# contract, but it is never baked into or deployed as part of the frozen site.
+CONTRACT_METADATA_FILE = Path("field-coverage-db-v0.7-r4.json")
 
 REQUIRED_SITE = {
     "site/local.zeek",
@@ -75,6 +78,8 @@ def _site_tree_digest(site: Path) -> tuple[str, int]:
     for path in sorted(site.rglob("*")):
         if path.is_file():
             rel = path.relative_to(site).as_posix()
+            if Path(rel) == CONTRACT_METADATA_FILE:
+                continue
             entries.append((rel, hashlib.sha256(path.read_bytes()).hexdigest()))
     blob = "".join(f"{rel}\0{digest}\n" for rel, digest in entries).encode("utf-8")
     return hashlib.sha256(blob).hexdigest(), len(entries)
@@ -85,6 +90,8 @@ def _sha256sum_tree_output(site: Path) -> str:
     for path in sorted(site.rglob("*")):
         if path.is_file():
             rel = path.relative_to(site).as_posix()
+            if Path(rel) == CONTRACT_METADATA_FILE:
+                continue
             lines.append(f"{hashlib.sha256(path.read_bytes()).hexdigest()}  {rel}")
     lines.sort(key=lambda line: line.split("  ", 1)[1])
     return "\n".join(lines) + "\n"

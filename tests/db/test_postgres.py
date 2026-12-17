@@ -95,7 +95,15 @@ class PostgreSQLMappingTests(unittest.TestCase):
             visibility="encrypted",
         )
         self.assertTrue(encrypted.fields["postgresql.ssl_requested"]["value"])
-        for name in ("postgresql.username", "postgresql.sql_template", "postgresql.connection_outcome"):
+        self.assertEqual(
+            "encrypted",
+            encrypted.fields["postgresql.connection_outcome"]["value"],
+        )
+        self.assertEqual(
+            "present",
+            encrypted.fields["postgresql.connection_outcome"]["state"],
+        )
+        for name in ("postgresql.username", "postgresql.sql_template"):
             self.assertEqual("not_observed", encrypted.fields[name]["state"])
             self.assertEqual("R_ENCRYPTED_CONTENT", encrypted.fields[name]["reason_code"])
         self.assertEqual(("R_ENCRYPTED_CONTENT",), encrypted.health_reason_codes)

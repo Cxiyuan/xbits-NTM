@@ -1033,6 +1033,7 @@ class D4TimelineTests(unittest.TestCase):
         )
         self.assertEqual("present", valid["postgresql.query_kind"]["state"])
         self.assertEqual("present", valid["redis.resp_version"]["state"])
+        self.assertEqual("3", valid["redis.resp_version"]["value"])
         with self.assertRaisesRegex(Exception, "E_AUTHORITY_CONFLICT"):
             normalize_engine_field_states(
                 registry,
@@ -1048,6 +1049,41 @@ class D4TimelineTests(unittest.TestCase):
                 "db",
                 {"postgresql.database": {**present, "value": "appdb", "source": "platform"}},
             )
+
+    def test_db_missing_enum_and_invalid_reference_values_fail_closed(self) -> None:
+        registry = self.normalizer.registry
+        present = {
+            "value": "password",
+            "state": "present",
+            "source": "zeek",
+            "derived": False,
+            "reason_code": None,
+            "loss_window_pct": None,
+        }
+        health: list[str] = []
+        normalized = normalize_engine_field_states(
+            registry,
+            "db",
+            {"oracle.auth_mechanism": present},
+            health_reasons=health,
+        )
+        state = normalized["oracle.auth_mechanism"]
+        self.assertEqual("not_observed", state["state"])
+        self.assertIsNone(state["value"])
+        self.assertEqual("R_FIELD_DECODE_UNSUPPORTED", state["reason_code"])
+        self.assertEqual(["R_FIELD_DECODE_UNSUPPORTED"], health)
+
+        for name, bad_value in (
+            ("mysql.sqlstate", "28p01"),
+            ("postgresql.raw_sql_ref", "raw-sql-ref:v1:sha256:" + "A" * 64),
+        ):
+            with self.subTest(name=name):
+                with self.assertRaisesRegex(Exception, "E_AUTHORITY_CONFLICT"):
+                    normalize_engine_field_states(
+                        registry,
+                        "db",
+                        {name: {**present, "value": bad_value}},
+                    )
 
     def test_db_unknown_enum_draft_degrades_not_observed_and_counts_health(self) -> None:
         draft = copy.deepcopy(observation_draft())
@@ -1081,6 +1117,41 @@ class D4TimelineTests(unittest.TestCase):
         batch = self.normalizer.normalize_batch([poisoned])
         self.assertFalse(batch.events)
         self.assertEqual("E_AUTHORITY_CONFLICT", batch.failures[0].code)
+
+    def test_db_degraded_field_reasons_are_unioned_and_precedence_sorted_in_health(self) -> None:
+        draft = copy.deepcopy(observation_draft())
+        draft["fields"] = {
+            "oracle.auth_mechanism": {
+                "value": "password",
+                "state": "present",
+                "source": "zeek",
+                "derived": False,
+                "reason_code": None,
+                "loss_window_pct": None,
+            },
+            "postgresql.query_kind": {
+                "value": "bogus",
+                "state": "present",
+                "source": "zeek",
+                "derived": False,
+                "reason_code": None,
+                "loss_window_pct": None,
+            },
+        }
+        draft["health"]["reason_codes"] = [
+            "R_FIELD_ENUM_UNKNOWN",
+            "R_ANALYZER_RECORD_MISSING",
+            "R_FIELD_ENUM_UNKNOWN",
+        ]
+        event = self.normalizer.normalize_draft(draft)
+        self.assertEqual(
+            [
+                "R_ANALYZER_RECORD_MISSING",
+                "R_FIELD_DECODE_UNSUPPORTED",
+                "R_FIELD_ENUM_UNKNOWN",
+            ],
+            event["health"]["reason_codes"],
+        )
 
     def test_tp_status_contract_binding_has_no_private_fallback(self) -> None:
         record = self._valid_record()
