@@ -1241,6 +1241,123 @@ void test_mysql_empty_identity_fields_still_emit() {
     }
 }
 
+std::string change_user_args(const std::string& user, const std::string& db,
+                             bool has_db,
+                             const std::string& auth =
+                                 "S3CR3T_CHANGE_USER_AUTH") {
+    std::string args;
+    args += cstr(user);
+    args.push_back(static_cast<char>(auth.size()));
+    args += auth;
+    if (has_db) args += cstr(db);
+    args += le16(0x0021);
+    args += cstr("mysql_native_password");
+    return args;
+}
+
+void assert_all_emitted(const std::vector<Observation>& observations,
+                        std::int64_t ts) {
+    const auto built = xbits::db::BuildUidSession(
+        "engine-1", "scope-1",
+        std::string(xbits::db::AnalyzerComponent(xbits::db::Protocol::kMysql)),
+        "0.1.0", "C1234567890abcdef", ts);
+    std::size_t emitted = 0;
+    xbits::db::ValidatingJsonEmitter emitter(
+        [&](xbits::db::Protocol, std::string_view) {
+            ++emitted;
+            return true;
+        });
+    const auto result = emitter.Emit(built.binding, observations);
+    CHECK(result.status == xbits::db::EmitStatus::kEmitted);
+    CHECK(result.emitted_count == observations.size());
+    CHECK(emitted == result.emitted_count);
+    for (const auto& o : observations) {
+        CHECK(xbits::db::ValidateObservation(o).empty());
+    }
+}
+
+void test_mysql_empty_identity_transitions() {
+    // An empty greeting server_version is a field the server sent with an
+    // empty value: absent, not an analyzer record that never arrived.
+    {
+        Harness h;
+        h.feed(Direction::kServerToClient,
+               greeting("", 42, kCaps, "caching_sha2_password"));
+        h.feed(Direction::kClientToServer,
+               handshake_response("alice", "appdb", "caching_sha2_password",
+                                  "S3CR3T_EMPTY_GREETING_VERSION"));
+        h.feed(Direction::kServerToClient, ok_packet(0, 0x0002, 2));
+        h.finish();
+        const auto* s = find_obs(h.observations, RecordKind::kSession);
+        CHECK(s != nullptr);
+        CHECK(is_state(*s, "mysql.server_version", FieldState::kAbsent));
+        CHECK(!is_reason(*s, "mysql.server_version",
+                         "R_ANALYZER_RECORD_MISSING"));
+        std::string str;
+        CHECK(get_str(*s, "mysql.username", str) && str == "alice");
+        CHECK(get_str(*s, "mysql.schema", str) && str == "appdb");
+        assert_all_emitted(h.observations, h.ts);
+    }
+
+    // COM_CHANGE_USER with an empty user name and an empty database name is an
+    // identity reset: both must become absent instead of keeping the previous
+    // login's user/schema, which would misattribute later statements.
+    {
+        Harness h;
+        feed_handshake_ok(h, "alice", "appdb");
+        h.feed(Direction::kClientToServer,
+               command_packet(17, change_user_args("", "", true)));
+        h.feed(Direction::kServerToClient, ok_packet(0, 0x0002, 2));
+        h.feed(Direction::kClientToServer, command_packet(3, "SELECT 1"));
+        h.feed(Direction::kServerToClient, ok_packet(0, 0x0002, 1));
+        h.finish();
+        const auto* s = find_obs(h.observations, RecordKind::kSession);
+        CHECK(s != nullptr);
+        CHECK(is_state(*s, "mysql.username", FieldState::kAbsent));
+        CHECK(is_state(*s, "mysql.schema", FieldState::kAbsent));
+        std::string str;
+        CHECK(!get_str(*s, "mysql.username", str));
+        CHECK(!get_str(*s, "mysql.schema", str));
+        const auto* st1 = find_obs(h.observations, RecordKind::kStatement, 1);
+        CHECK(st1 != nullptr);
+        CHECK(get_str(*st1, "mysql.command", str) && str == "COM_CHANGE_USER");
+        assert_all_emitted(h.observations, h.ts);
+    }
+
+    // Empty user name but a real database: the user becomes anonymous while the
+    // named schema is adopted.
+    {
+        Harness h;
+        feed_handshake_ok(h, "alice", "appdb");
+        h.feed(Direction::kClientToServer,
+               command_packet(17, change_user_args("", "newdb", true)));
+        h.feed(Direction::kServerToClient, ok_packet(0, 0x0002, 2));
+        h.finish();
+        const auto* s = find_obs(h.observations, RecordKind::kSession);
+        CHECK(s != nullptr);
+        CHECK(is_state(*s, "mysql.username", FieldState::kAbsent));
+        std::string str;
+        CHECK(get_str(*s, "mysql.schema", str) && str == "newdb");
+        assert_all_emitted(h.observations, h.ts);
+    }
+
+    // Empty COM_INIT_DB (the server accepts it) clears the default schema
+    // instead of leaving the previously selected database in place.
+    {
+        Harness h;
+        feed_handshake_ok(h, "alice", "appdb");
+        h.feed(Direction::kClientToServer, command_packet(2));
+        h.feed(Direction::kServerToClient, ok_packet(0, 0x0002, 1));
+        h.finish();
+        const auto* s = find_obs(h.observations, RecordKind::kSession);
+        CHECK(s != nullptr);
+        CHECK(is_state(*s, "mysql.schema", FieldState::kAbsent));
+        std::string str;
+        CHECK(get_str(*s, "mysql.username", str) && str == "alice");
+        assert_all_emitted(h.observations, h.ts);
+    }
+}
+
 void test_mysql_fault_preservation_and_multi_error() {
     // B3: malformed packet after completed statement preserves early fields.
     Harness h;
@@ -1967,6 +2084,8 @@ int main() {
          test_mysql_invalid_auth_plugin_still_emits},
         {"empty_identity_fields_still_emit",
          test_mysql_empty_identity_fields_still_emit},
+        {"empty_identity_transitions",
+         test_mysql_empty_identity_transitions},
         {"change_user_charset_atomic",
          test_mysql_change_user_charset_atomic},
         {"fault_preservation_and_multi_error",

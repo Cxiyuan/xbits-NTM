@@ -899,10 +899,13 @@ void Decoder::parse_greeting(const std::string& payload) {
         return;
     }
     std::string version;
-    if (!read_cstring(payload, offset, version) || version.empty()) {
+    if (!read_cstring(payload, offset, version)) {
         { malformed_ = true; client_buf_.clear(); server_buf_.clear(); }
         return;
     }
+    // An empty server_version is a legal wire value (the field is present with
+    // an empty value); it is recorded as an absent cell after the rest of the
+    // greeting parses, not as a malformed greeting.
     if (offset + 4 + 8 + 1 + 2 > payload.size()) {
         { malformed_ = true; client_buf_.clear(); server_buf_.clear(); }
         return;
@@ -962,10 +965,12 @@ void Decoder::parse_greeting(const std::string& payload) {
     }
     greeting_seen_ = true;
     server_version_ = stored_text(version, text_charset_, 128);
-    // An empty greeting version is a legal (if degenerate) wire value, but the
-    // contract requires non-empty string cells, so it is recorded as absent
-    // rather than forcing the emitter to reject the whole batch.
+    // An empty greeting version is a legal (if degenerate) wire value: the
+    // server did send a field, so it is structurally absent rather than
+    // unobserved.  The contract's string cells are non-empty, so a present
+    // empty cell would make the emitter reject the whole batch.
     server_version_present_ = !server_version_.empty();
+    server_version_empty_ = !server_version_present_;
     capability_flags_ = caps;
     capability_present_ = true;
     connection_id_ = conn_id;
@@ -1488,10 +1493,12 @@ void Decoder::handle_client_command(const std::string& payload) {
         cmd.command_name = command;
         cmd.is_change_user = true;
         cmd.pending_username = stored_text(uname, change_charset, 4096);
-        // An empty user name is the protocol spelling of an anonymous login
-        // and the contract's string cells are non-empty, so it maps to absent
-        // instead of a present empty cell the emitter would reject.
+        // An empty user name is the protocol spelling of an anonymous login.
+        // It still clears the identity, so the wire form is remembered
+        // separately from "is this cell printable": the OK commit always
+        // applies it and derives absence from the empty value.
         cmd.pending_username_present = !cmd.pending_username.empty();
+        cmd.has_schema = has_schema;
         if (has_schema) {
             cmd.pending_schema = stored_text(new_schema, change_charset, 4096);
         }
@@ -1714,9 +1721,11 @@ void Decoder::handle_server_packet(const std::string& payload) {
             cmd.in_transaction = (status & SERVER_STATUS_IN_TRANS) != 0;
             in_transaction_known_ = true;
             in_transaction_ = cmd.in_transaction;
-            if (cmd.is_init_db && !cmd.pending_schema.empty()) {
+            if (cmd.is_init_db) {
+                // COM_INIT_DB always replaces the default schema, including an
+                // empty database name, which means "no default schema".
                 schema_ = cmd.pending_schema;
-                schema_present_ = true;
+                schema_present_ = !schema_.empty();
             }
             if (cmd.result_sets.empty()) {
                 PendingResultSet rs;
@@ -1909,13 +1918,15 @@ void Decoder::handle_auth_packet(const std::string& payload) {
         auth_phase_active_ = false;
         if (change_user) {
             PendingCommand& cmd = pending_.front();
-            if (cmd.pending_username_present) {
-                username_ = cmd.pending_username;
-                username_present_ = !username_.empty();
-            }
-            if (!cmd.pending_schema.empty()) {
+            // COM_CHANGE_USER always replaces the identity: an empty user name
+            // means anonymous and an empty database name means no default
+            // schema.  Keeping the previous value would attribute later
+            // statements to the old user/schema.
+            username_ = cmd.pending_username;
+            username_present_ = !username_.empty();
+            if (cmd.has_schema) {
                 schema_ = cmd.pending_schema;
-                schema_present_ = true;
+                schema_present_ = !schema_.empty();
             }
             if (cmd.pending_plugin_present) {
                 auth_plugin_ = cmd.pending_auth_plugin;
@@ -2129,6 +2140,10 @@ Observation Decoder::build_session_observation(std::int64_t ts) const {
 
     if (server_version_present_) {
         put(obs, "mysql.server_version", present_string(server_version_));
+    } else if (server_version_empty_) {
+        // The greeting carried the field with an empty value: absent, not an
+        // analyzer record that never arrived.
+        set_absent_local("mysql.server_version");
     } else if (fault_flag) {
         unobserved("mysql.server_version", fault);
     } else {

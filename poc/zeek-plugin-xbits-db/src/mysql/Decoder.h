@@ -95,6 +95,10 @@ class Decoder final : public xbits::db::Decoder {
         std::string pending_schema;
         std::string pending_username;
         std::string pending_auth_plugin;
+        // Wire-form flag: COM_CHANGE_USER carries a database field only when the
+        // packet includes it, which is independent of whether its value is a
+        // printable string (an empty value clears the schema).
+        bool has_schema = false;
         bool pending_username_present = false;
         bool pending_plugin_present = false;
         bool pending_charset_present = false;
@@ -194,6 +198,9 @@ class Decoder final : public xbits::db::Decoder {
 
     bool greeting_seen_ = false;
     bool server_version_present_ = false;
+    // The greeting carried server_version with an empty value (legal on the
+    // wire, but a non-empty cell is required by the contract).
+    bool server_version_empty_ = false;
     std::string server_version_;
     bool capability_present_ = false;
     std::uint32_t capability_flags_ = 0;
