@@ -1,0 +1,1538 @@
+{
+  "schema": "xbits.db-protocol-frame-fixtures/v1",
+  "notice": "PARSER UNIT-TEST FIXTURES ONLY: synthetic protocol frames derived from public wire formats; not real engine acceptance captures. Real pcaps live only under /root/xbits-db-real-corpus/restricted/ and never enter the repo or CI.",
+  "protocol": "mssql",
+  "analyzer_component": "xbits/db/mssql",
+  "source_kind": "synthetic_protocol_frames_unit_test_only",
+  "real_pcap_policy": "real pcaps are restricted to /root/xbits-db-real-corpus/restricted/ and are never committed",
+  "scenarios": [
+    {
+      "case_id": "mssql_prelogin_login7_sqlbatch",
+      "title": "PreLogin plaintext + Login7 SQL auth (password dropped) + SQLBatch UTF-16LE + resultset",
+      "coverage_tags": [
+        "prelogin",
+        "login7",
+        "sqlbatch",
+        "present",
+        "statement_index",
+        "resultset_index"
+      ],
+      "capture_evidence": "synthetic_protocol_frames_unit_test_only",
+      "frames": [
+        {
+          "direction": "c2s",
+          "capture_ts_ns": 1770000000000000000,
+          "bytes_hex": "1201001e0000010000000f00060100150001ff000000000f0007d0000003"
+        },
+        {
+          "direction": "s2c",
+          "capture_ts_ns": 1770000000000001000,
+          "bytes_hex": "0401001e0000010000000f00060100150001ff000000000f0007d0000000"
+        },
+        {
+          "direction": "c2s",
+          "capture_ts_ns": 1770000000000002000,
+          "bytes_hex": "100100ca00000100c2000000040000740010000007000000d2040000000000000000000000000000090400005e000a00720002007600110098000600a4000600b0000000b0000000b0000000b0000600000000000000c2000000c2000000c20000000000000063006c00690065006e00740068006f007300740073006100c13120e0f080f150a061b191f1215161e1f18050719090b06150a0b19090d05180e1730071006c0063006d006400730071006c007300720076006d0061007300740065007200000000000000"
+        },
+        {
+          "direction": "s2c",
+          "capture_ts_ns": 1770000000000003000,
+          "bytes_hex": "0401004200000100ad2e000174000004144d006900630072006f0073006f00660074002000530051004c002000530065007200760065007200fd0000000000000000"
+        },
+        {
+          "direction": "c2s",
+          "capture_ts_ns": 1770000000000004000,
+          "bytes_hex": "010100d80000010016000000120000000200010000000000000000000000530045004c004500430054002000690064002000460052004f004d002000640062006f002e006100630063006f0075006e007400730020005700480045005200450020006e0061006d00650020003d0020004e00270046004900580054005500520045005f0050004c0041004300450048004f004c004400450052005f004d005300530051004c005f00530051004c005f004c00490054004500520041004c002700200041004e00440020006900640020003d00200034003200"
+        },
+        {
+          "direction": "s2c",
+          "capture_ts_ns": 1770000000000005000,
+          "bytes_hex": "0401002500000100810100000000000000380269006400d101000000fd1000000001000000"
+        }
+      ],
+      "expected_observations": [
+        {
+          "record_kind": "session",
+          "fields": {
+            "mssql.tds_version": {
+              "state": "present",
+              "value": "7.4",
+              "reason_code": null
+            },
+            "mssql.prelogin_encryption": {
+              "state": "present",
+              "value": "ENCRYPT_REQ",
+              "reason_code": null
+            },
+            "mssql.auth_mechanism": {
+              "state": "present",
+              "value": "sql",
+              "reason_code": null
+            },
+            "mssql.username": {
+              "state": "present",
+              "value": "sa",
+              "reason_code": null
+            },
+            "mssql.database": {
+              "state": "present",
+              "value": "master",
+              "reason_code": null
+            },
+            "mssql.client_hostname": {
+              "state": "present",
+              "value": "clienthost",
+              "reason_code": null
+            },
+            "mssql.program_name": {
+              "state": "present",
+              "value": "sqlcmd",
+              "reason_code": null
+            },
+            "mssql.auth_success": {
+              "state": "present",
+              "value": true,
+              "reason_code": null
+            },
+            "mssql.tls_negotiated": {
+              "state": "present",
+              "value": false,
+              "reason_code": null
+            },
+            "mssql.session_encryption": {
+              "state": "present",
+              "value": "none",
+              "reason_code": null
+            },
+            "mssql.connection_outcome": {
+              "state": "present",
+              "value": "ok",
+              "reason_code": null
+            }
+          },
+          "present_witnesses": [
+            "prelogin_plaintext",
+            "login7_plaintext",
+            "login_ack"
+          ],
+          "forbidden_tokens": [
+            "FIXTURE_PLACEHOLDER_MSSQL_PASSWORD"
+          ]
+        },
+        {
+          "record_kind": "statement",
+          "fields": {
+            "mssql.tds_packet_type": {
+              "state": "present",
+              "value": "sql_batch",
+              "reason_code": null
+            },
+            "mssql.statement_index": {
+              "state": "present",
+              "value": 1,
+              "reason_code": null
+            },
+            "mssql.sql_template": {
+              "state": "present",
+              "value": "SELECT id FROM dbo.accounts WHERE name = ? AND id = ?",
+              "reason_code": null
+            },
+            "mssql.sql_sha256": {
+              "state": "present",
+              "value": "89e232934c5e3fe8bea25258cfd7fc1c6ab0c22d8aaa4650e716189f37f24bf3",
+              "reason_code": null
+            },
+            "mssql.sql_class": {
+              "state": "present",
+              "value": "select",
+              "reason_code": null
+            },
+            "mssql.resultset_index": {
+              "state": "present",
+              "value": 1,
+              "reason_code": null
+            },
+            "mssql.result_column_count": {
+              "state": "present",
+              "value": 1,
+              "reason_code": null
+            },
+            "mssql.done_rowcount": {
+              "state": "present",
+              "value": 1,
+              "reason_code": null
+            },
+            "mssql.done_status_flags": {
+              "state": "present",
+              "value": 16,
+              "reason_code": null
+            },
+            "mssql.raw_sql_ref": {
+              "state": "not_applicable",
+              "value": null,
+              "reason_code": "R_FIELD_NOT_APPLICABLE"
+            }
+          },
+          "present_witnesses": [
+            "tds_sql_batch_0x01",
+            "tds_colmetadata",
+            "tds_done"
+          ],
+          "statement_index": 1,
+          "resultset_index": 1,
+          "forbidden_tokens": [
+            "FIXTURE_PLACEHOLDER_MSSQL_SQL_LITERAL",
+            "SELECT id FROM dbo.accounts WHERE name = N'FIXTURE_PLACEHOLDER_MSSQL_SQL_LITERAL' AND id = 42"
+          ]
+        }
+      ],
+      "expected_reason_codes": [
+        "R_FIELD_NOT_APPLICABLE"
+      ]
+    },
+    {
+      "case_id": "mssql_ntlm_username_decode_unsupported",
+      "title": "NTLM Login7: username not_observed+R_FIELD_DECODE_UNSUPPORTED; auth_mechanism/auth_success still present",
+      "coverage_tags": [
+        "login7",
+        "ntlm",
+        "not_observed",
+        "present"
+      ],
+      "capture_evidence": "synthetic_protocol_frames_unit_test_only",
+      "frames": [
+        {
+          "direction": "c2s",
+          "capture_ts_ns": 1770000000000000000,
+          "bytes_hex": "1201001e0000010000000f00060100150001ff000000000f0007d0000000"
+        },
+        {
+          "direction": "s2c",
+          "capture_ts_ns": 1770000000000001000,
+          "bytes_hex": "0401001e0000010000000f00060100150001ff000000000f0007d0000000"
+        },
+        {
+          "direction": "c2s",
+          "capture_ts_ns": 1770000000000002000,
+          "bytes_hex": "100100df00000100d7000000040000740010000007000000d2040000000000000080000000000000090400005e0004006600000066001100880003008e0006009a0000009a0000009a0000009a000600000000000000ac002b00d7000000d70000000000000068006f0073007400c13120e0f080f150a061b191f1215161e1f18050719090b06150a0b19090d05180e1610070007000730071006c007300720076006d00610073007400650072000000000000004e544c4d53535000464958545552455f504c414345484f4c4445525f4d5353514c5f415554485f53535049"
+        },
+        {
+          "direction": "s2c",
+          "capture_ts_ns": 1770000000000003000,
+          "bytes_hex": "0401004200000100ad2e000174000004144d006900630072006f0073006f00660074002000530051004c002000530065007200760065007200fd0000000000000000"
+        }
+      ],
+      "expected_observations": [
+        {
+          "record_kind": "session",
+          "fields": {
+            "mssql.auth_mechanism": {
+              "state": "present",
+              "value": "ntlm",
+              "reason_code": null
+            },
+            "mssql.auth_success": {
+              "state": "present",
+              "value": true,
+              "reason_code": null
+            },
+            "mssql.username": {
+              "state": "not_observed",
+              "value": null,
+              "reason_code": "R_FIELD_DECODE_UNSUPPORTED"
+            },
+            "mssql.database": {
+              "state": "present",
+              "value": "master",
+              "reason_code": null
+            },
+            "mssql.connection_outcome": {
+              "state": "present",
+              "value": "ok",
+              "reason_code": null
+            }
+          },
+          "present_witnesses": [
+            "login7_integrated_security_sspi",
+            "login_ack"
+          ],
+          "forbidden_tokens": [
+            "FIXTURE_PLACEHOLDER_MSSQL_AUTH_SSPI"
+          ]
+        }
+      ],
+      "expected_reason_codes": [
+        "R_FIELD_DECODE_UNSUPPORTED"
+      ]
+    },
+    {
+      "case_id": "mssql_kerberos_username_decode_unsupported",
+      "title": "Kerberos Login7: username not_observed+R_FIELD_DECODE_UNSUPPORTED; auth fields still present",
+      "coverage_tags": [
+        "login7",
+        "kerberos",
+        "not_observed",
+        "present"
+      ],
+      "capture_evidence": "synthetic_protocol_frames_unit_test_only",
+      "frames": [
+        {
+          "direction": "c2s",
+          "capture_ts_ns": 1770000000000000000,
+          "bytes_hex": "1201001e0000010000000f00060100150001ff000000000f0007d0000000"
+        },
+        {
+          "direction": "s2c",
+          "capture_ts_ns": 1770000000000001000,
+          "bytes_hex": "0401001e0000010000000f00060100150001ff000000000f0007d0000000"
+        },
+        {
+          "direction": "c2s",
+          "capture_ts_ns": 1770000000000002000,
+          "bytes_hex": "100100e200000100da000000040000740010000007000000d2040000000000000080000000000000090400005e0004006600000066001100880003008e0006009a0000009a0000009a0000009a000600000000000000ac002e00da000000da0000000000000068006f0073007400c13120e0f080f150a061b191f1215161e1f18050719090b06150a0b19090d05180e1610070007000730071006c007300720076006d00610073007400650072000000000000004b52425f41505f52455100464958545552455f504c414345484f4c4445525f4d5353514c5f415554485f53535049"
+        },
+        {
+          "direction": "s2c",
+          "capture_ts_ns": 1770000000000003000,
+          "bytes_hex": "0401004200000100ad2e000174000004144d006900630072006f0073006f00660074002000530051004c002000530065007200760065007200fd0000000000000000"
+        }
+      ],
+      "expected_observations": [
+        {
+          "record_kind": "session",
+          "fields": {
+            "mssql.auth_mechanism": {
+              "state": "present",
+              "value": "kerberos",
+              "reason_code": null
+            },
+            "mssql.auth_success": {
+              "state": "present",
+              "value": true,
+              "reason_code": null
+            },
+            "mssql.username": {
+              "state": "not_observed",
+              "value": null,
+              "reason_code": "R_FIELD_DECODE_UNSUPPORTED"
+            },
+            "mssql.connection_outcome": {
+              "state": "present",
+              "value": "ok",
+              "reason_code": null
+            }
+          },
+          "present_witnesses": [
+            "login7_integrated_security_sspi",
+            "login_ack"
+          ],
+          "forbidden_tokens": [
+            "FIXTURE_PLACEHOLDER_MSSQL_AUTH_SSPI"
+          ]
+        }
+      ],
+      "expected_reason_codes": [
+        "R_FIELD_DECODE_UNSUPPORTED"
+      ]
+    },
+    {
+      "case_id": "mssql_login_error_severity_state_line",
+      "title": "ERROR token exposes number/severity/state/line + message hash only; auth_failed outcome",
+      "coverage_tags": [
+        "login7",
+        "error",
+        "present",
+        "not_observed"
+      ],
+      "capture_evidence": "synthetic_protocol_frames_unit_test_only",
+      "frames": [
+        {
+          "direction": "c2s",
+          "capture_ts_ns": 1770000000000000000,
+          "bytes_hex": "1201001e0000010000000f00060100150001ff000000000f0007d0000000"
+        },
+        {
+          "direction": "s2c",
+          "capture_ts_ns": 1770000000000001000,
+          "bytes_hex": "0401001e0000010000000f00060100150001ff000000000f0007d0000000"
+        },
+        {
+          "direction": "c2s",
+          "capture_ts_ns": 1770000000000002000,
+          "bytes_hex": "100100be00000100b6000000040000740010000007000000d2040000000000000000000000000000090400005e000400660002006a0011008c00060098000600a4000000a4000000a4000000a4000600000000000000b6000000b6000000b60000000000000068006f007300740073006100c13120e0f080f150a061b191f1215161e1f18050719090b06150a0b19090d05180e1730071006c0063006d006400730071006c007300720076006d0061007300740065007200000000000000"
+        },
+        {
+          "direction": "s2c",
+          "capture_ts_ns": 1770000000000003000,
+          "bytes_hex": "0401008c00000100aa780018480000010e2f004c006f00670069006e0020006600610069006c0065006400200046004900580054005500520045005f0050004c0041004300450048004f004c004400450052005f004d005300530051004c005f00500041005300530057004f005200440006730071006c0073007200760000dc0f0000fd0200000000000000"
+        }
+      ],
+      "expected_observations": [
+        {
+          "record_kind": "session",
+          "fields": {
+            "mssql.error_number": {
+              "state": "present",
+              "value": 18456,
+              "reason_code": null
+            },
+            "mssql.error_severity": {
+              "state": "present",
+              "value": 14,
+              "reason_code": null
+            },
+            "mssql.error_state": {
+              "state": "present",
+              "value": 1,
+              "reason_code": null
+            },
+            "mssql.error_line": {
+              "state": "present",
+              "value": 4060,
+              "reason_code": null
+            },
+            "mssql.error_phase": {
+              "state": "present",
+              "value": "auth",
+              "reason_code": null
+            },
+            "mssql.error_message_sha256": {
+              "state": "present",
+              "value": "a2e492cac3808cecb64dfd4f8180954b9a9f5a678637ebc0928f2c25e5bf0c4b",
+              "reason_code": null
+            },
+            "mssql.auth_success": {
+              "state": "present",
+              "value": false,
+              "reason_code": null
+            },
+            "mssql.connection_outcome": {
+              "state": "present",
+              "value": "auth_failed",
+              "reason_code": null
+            }
+          },
+          "present_witnesses": [
+            "tds_error_token_0xAA"
+          ],
+          "forbidden_tokens": [
+            "FIXTURE_PLACEHOLDER_MSSQL_PASSWORD",
+            "Login failed FIXTURE_PLACEHOLDER_MSSQL_PASSWORD"
+          ]
+        }
+      ],
+      "expected_reason_codes": []
+    },
+    {
+      "case_id": "mssql_sqlbatch_error_token",
+      "title": "SQLBatch ERROR token keeps number/severity/state/line and message hash; raw SQL/error dropped",
+      "coverage_tags": [
+        "sqlbatch",
+        "error",
+        "present"
+      ],
+      "capture_evidence": "synthetic_protocol_frames_unit_test_only",
+      "frames": [
+        {
+          "direction": "c2s",
+          "capture_ts_ns": 1770000000000000000,
+          "bytes_hex": "1201001e0000010000000f00060100150001ff000000000f0007d0000000"
+        },
+        {
+          "direction": "s2c",
+          "capture_ts_ns": 1770000000000001000,
+          "bytes_hex": "0401001e0000010000000f00060100150001ff000000000f0007d0000000"
+        },
+        {
+          "direction": "c2s",
+          "capture_ts_ns": 1770000000000002000,
+          "bytes_hex": "1001009e0000010096000000040000740010000007000000d2040000000000000000000000000000090400005e000400660002006a0001006c00060078000600840000008400000084000000840006000000000000009600000096000000960000000000000068006f007300740073006100a2d2730071006c0063006d006400730071006c007300720076006d0061007300740065007200000000000000"
+        },
+        {
+          "direction": "s2c",
+          "capture_ts_ns": 1770000000000003000,
+          "bytes_hex": "0401004200000100ad2e000174000004144d006900630072006f0073006f00660074002000530051004c002000530065007200760065007200fd0000000000000000"
+        },
+        {
+          "direction": "c2s",
+          "capture_ts_ns": 1770000000000004000,
+          "bytes_hex": "010100b00000010016000000120000000200010000000000000000000000530045004c0045004300540020002a002000460052004f004d0020007500730065007200730020005700480045005200450020006e0061006d00650020003d0020004e00270046004900580054005500520045005f0050004c0041004300450048004f004c004400450052005f004d005300530051004c005f00530051004c005f004c00490054004500520041004c002700"
+        },
+        {
+          "direction": "s2c",
+          "capture_ts_ns": 1770000000000005000,
+          "bytes_hex": "040100e400000100aad000d000000001105b0049006e00760061006c006900640020006f0062006a0065006300740020006e0061006d0065002000270046004900580054005500520045005f0050004c0041004300450048004f004c004400450052005f004d005300530051004c005f005400410042004c0045002700200046004900580054005500520045005f0050004c0041004300450048004f004c004400450052005f004d005300530051004c005f00530051004c005f004c00490054004500520041004c0006730071006c007300720076000007000000fd0200000000000000"
+        }
+      ],
+      "expected_observations": [
+        {
+          "record_kind": "statement",
+          "fields": {
+            "mssql.tds_packet_type": {
+              "state": "present",
+              "value": "sql_batch",
+              "reason_code": null
+            },
+            "mssql.statement_index": {
+              "state": "present",
+              "value": 1,
+              "reason_code": null
+            },
+            "mssql.sql_template": {
+              "state": "present",
+              "value": "SELECT * FROM users WHERE name = ?",
+              "reason_code": null
+            },
+            "mssql.sql_sha256": {
+              "state": "present",
+              "value": "fbf4d83d9836cf85d01059e679bcbf7dc463eea0579afacc0267f0f8c33640d3",
+              "reason_code": null
+            },
+            "mssql.error_number": {
+              "state": "present",
+              "value": 208,
+              "reason_code": null
+            },
+            "mssql.error_severity": {
+              "state": "present",
+              "value": 16,
+              "reason_code": null
+            },
+            "mssql.error_state": {
+              "state": "present",
+              "value": 1,
+              "reason_code": null
+            },
+            "mssql.error_line": {
+              "state": "present",
+              "value": 7,
+              "reason_code": null
+            },
+            "mssql.error_phase": {
+              "state": "present",
+              "value": "statement",
+              "reason_code": null
+            },
+            "mssql.error_message_sha256": {
+              "state": "present",
+              "value": "9abc17097eed6917a6969eed6e54baa3ddb77fc2b60f7151b01e8a9d369e917e",
+              "reason_code": null
+            },
+            "mssql.connection_outcome": {
+              "state": "present",
+              "value": "error",
+              "reason_code": null
+            }
+          },
+          "present_witnesses": [
+            "tds_sql_batch_0x01",
+            "tds_error_token_0xAA"
+          ],
+          "statement_index": 1,
+          "forbidden_tokens": [
+            "FIXTURE_PLACEHOLDER_MSSQL_SQL_LITERAL",
+            "FIXTURE_PLACEHOLDER_MSSQL_TABLE",
+            "Invalid object name 'FIXTURE_PLACEHOLDER_MSSQL_TABLE' FIXTURE_PLACEHOLDER_MSSQL_SQL_LITERAL"
+          ]
+        }
+      ],
+      "expected_reason_codes": []
+    },
+    {
+      "case_id": "mssql_rpc_proc_name_truncation_hash",
+      "title": "TDS RPC Request exposes proc-name-v1 (<=256 code points) + SHA-256; parameter values dropped",
+      "coverage_tags": [
+        "rpc",
+        "present",
+        "statement_index"
+      ],
+      "capture_evidence": "synthetic_protocol_frames_unit_test_only",
+      "frames": [
+        {
+          "direction": "c2s",
+          "capture_ts_ns": 1770000000000000000,
+          "bytes_hex": "1201001e0000010000000f00060100150001ff000000000f0007d0000000"
+        },
+        {
+          "direction": "s2c",
+          "capture_ts_ns": 1770000000000001000,
+          "bytes_hex": "0401001e0000010000000f00060100150001ff000000000f0007d0000000"
+        },
+        {
+          "direction": "c2s",
+          "capture_ts_ns": 1770000000000002000,
+          "bytes_hex": "100100980000010090000000040000740010000007000000d2040000000000000000000000000000090400005e000400660002006a0001006c000300720006007e0000007e0000007e0000007e0006000000000000009000000090000000900000000000000068006f007300740073006100a2d2610070007000730071006c007300720076006d0061007300740065007200000000000000"
+        },
+        {
+          "direction": "s2c",
+          "capture_ts_ns": 1770000000000003000,
+          "bytes_hex": "0401004200000100ad2e000174000004144d006900630072006f0073006f00660074002000530051004c002000530065007200760065007200fd0000000000000000"
+        },
+        {
+          "direction": "c2s",
+          "capture_ts_ns": 1770000000000004000,
+          "bytes_hex": "0301007500000100160000001200000002000100000000000000000000000d730070005f006500780065006300750074006500730071006c00000073656e74696e656c5f706172616d5f76616c75655f464958545552455f504c414345484f4c4445525f4d5353514c5f53514c5f4c49544552414c"
+        },
+        {
+          "direction": "s2c",
+          "capture_ts_ns": 1770000000000005000,
+          "bytes_hex": "0401002500000100810100000000000000380269006400d101000000fd1000000001000000"
+        },
+        {
+          "direction": "c2s",
+          "capture_ts_ns": 1770000000000006000,
+          "bytes_hex": "0301007800000100160000001200000002000100000000000000000000000b780070005f0063006d0064007300680065006c006c00000077686f616d692073656e74696e656c5f706172616d5f76616c75655f464958545552455f504c414345484f4c4445525f4d5353514c5f53514c5f4c49544552414c"
+        },
+        {
+          "direction": "s2c",
+          "capture_ts_ns": 1770000000000007000,
+          "bytes_hex": "040100270000010081010000000000000038036f0075007400d102000000fd1000000001000000"
+        },
+        {
+          "direction": "c2s",
+          "capture_ts_ns": 1770000000000008000,
+          "bytes_hex": "030102910000010016000000120000000200010000000000000000000000ff3701580042004900540053005f00500052004f0043005f004100410041004100410041004100410041004100410041004100410041004100410041004100410041004100410041004100410041004100410041004100410041004100410041004100410041004100410041004100410041004100410041004100410041004100410041004100410041004100410041004100410041004100410041004100410041004100410041004100410041004100410041004100410041004100410041004100410041004100410041004100410041004100410041004100410041004100410041004100410041004100410041004100410041004100410041004100410041004100410041004100410041004100410041004100410041004100410041004100410041004100410041004100410041004100410041004100410041004100410041004100410041004100410041004100410041004100410041004100410041004100410041004100410041004100410041004100410041004100410041004100410041004100410041004100410041004100410041004100410041004100410041004100410041004100410041004100410041004100410041004100410041004100410041004100410041004100410041004100410041004100410041004100410041004100410041004100410041004100410041004100410041004100410041004100410041004100410041004100410041004100410041004100410041004100410041004100410041004100410041004100410041004100410041004100410041004100410041004100410041004100410041004100410041004100410041004100410041004100410041000000"
+        },
+        {
+          "direction": "s2c",
+          "capture_ts_ns": 1770000000000009000,
+          "bytes_hex": "0401001100000100fd0000000000000000"
+        }
+      ],
+      "expected_observations": [
+        {
+          "record_kind": "statement",
+          "fields": {
+            "mssql.tds_packet_type": {
+              "state": "present",
+              "value": "rpc",
+              "reason_code": null
+            },
+            "mssql.statement_index": {
+              "state": "present",
+              "value": 1,
+              "reason_code": null
+            },
+            "mssql.rpc_proc_name": {
+              "state": "present",
+              "value": "sp_executesql",
+              "reason_code": null
+            },
+            "mssql.rpc_proc_name_sha256": {
+              "state": "present",
+              "value": "14f57d17388e6b55b6c58e1c05b96387796b900b047efe3175c0485ca907a4b8",
+              "reason_code": null
+            },
+            "mssql.sql_template": {
+              "state": "not_observed",
+              "value": null,
+              "reason_code": "R_FIELD_DECODE_UNSUPPORTED"
+            },
+            "mssql.sql_sha256": {
+              "state": "not_observed",
+              "value": null,
+              "reason_code": "R_FIELD_DECODE_UNSUPPORTED"
+            }
+          },
+          "present_witnesses": [
+            "tds_rpc_0x03",
+            "proc_name_utf16le"
+          ],
+          "statement_index": 1,
+          "forbidden_tokens": [
+            "sentinel_param_value_FIXTURE_PLACEHOLDER_MSSQL_SQL_LITERAL",
+            "FIXTURE_PLACEHOLDER_MSSQL_SQL_LITERAL"
+          ]
+        },
+        {
+          "record_kind": "statement",
+          "fields": {
+            "mssql.tds_packet_type": {
+              "state": "present",
+              "value": "rpc",
+              "reason_code": null
+            },
+            "mssql.statement_index": {
+              "state": "present",
+              "value": 2,
+              "reason_code": null
+            },
+            "mssql.rpc_proc_name": {
+              "state": "present",
+              "value": "xp_cmdshell",
+              "reason_code": null
+            },
+            "mssql.rpc_proc_name_sha256": {
+              "state": "present",
+              "value": "64cf11b48971567cfbca8cc9f2cfc97d054f5ca6bd9229c6592723f723f69338",
+              "reason_code": null
+            }
+          },
+          "present_witnesses": [
+            "tds_rpc_0x03",
+            "proc_name_utf16le"
+          ],
+          "statement_index": 2,
+          "forbidden_tokens": [
+            "sentinel_param_value_FIXTURE_PLACEHOLDER_MSSQL_SQL_LITERAL"
+          ]
+        },
+        {
+          "record_kind": "statement",
+          "fields": {
+            "mssql.tds_packet_type": {
+              "state": "present",
+              "value": "rpc",
+              "reason_code": null
+            },
+            "mssql.statement_index": {
+              "state": "present",
+              "value": 3,
+              "reason_code": null
+            },
+            "mssql.rpc_proc_name": {
+              "state": "present",
+              "value": "XBITS_PROC_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+              "reason_code": null
+            },
+            "mssql.rpc_proc_name_sha256": {
+              "state": "present",
+              "value": "c878538d171beca0332d3e3b6f369a5c630ec34b25ac19514efd9eccbd42ef2a",
+              "reason_code": null
+            }
+          },
+          "present_witnesses": [
+            "tds_rpc_0x03",
+            "proc_name_truncated_256"
+          ],
+          "statement_index": 3,
+          "forbidden_tokens": [
+            "XBITS_PROC_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+          ]
+        }
+      ],
+      "expected_reason_codes": [
+        "R_FIELD_DECODE_UNSUPPORTED"
+      ]
+    },
+    {
+      "case_id": "mssql_rpc_procid_unmapped",
+      "title": "RPC ProcID without frozen name mapping -> not_observed + R_FIELD_DECODE_UNSUPPORTED",
+      "coverage_tags": [
+        "rpc",
+        "not_observed"
+      ],
+      "capture_evidence": "synthetic_protocol_frames_unit_test_only",
+      "frames": [
+        {
+          "direction": "c2s",
+          "capture_ts_ns": 1770000000000000000,
+          "bytes_hex": "1201001e0000010000000f00060100150001ff000000000f0007d0000000"
+        },
+        {
+          "direction": "s2c",
+          "capture_ts_ns": 1770000000000001000,
+          "bytes_hex": "0401001e0000010000000f00060100150001ff000000000f0007d0000000"
+        },
+        {
+          "direction": "c2s",
+          "capture_ts_ns": 1770000000000002000,
+          "bytes_hex": "100100980000010090000000040000740010000007000000d2040000000000000000000000000000090400005e000400660002006a0001006c000300720006007e0000007e0000007e0000007e0006000000000000009000000090000000900000000000000068006f007300740073006100a2d2610070007000730071006c007300720076006d0061007300740065007200000000000000"
+        },
+        {
+          "direction": "s2c",
+          "capture_ts_ns": 1770000000000003000,
+          "bytes_hex": "0401004200000100ad2e000174000004144d006900630072006f0073006f00660074002000530051004c002000530065007200760065007200fd0000000000000000"
+        },
+        {
+          "direction": "c2s",
+          "capture_ts_ns": 1770000000000004000,
+          "bytes_hex": "030100240000010016000000120000000200010000000000000000000000ffffe7030000"
+        },
+        {
+          "direction": "s2c",
+          "capture_ts_ns": 1770000000000005000,
+          "bytes_hex": "0401001100000100fd0000000000000000"
+        }
+      ],
+      "expected_observations": [
+        {
+          "record_kind": "statement",
+          "fields": {
+            "mssql.tds_packet_type": {
+              "state": "present",
+              "value": "rpc",
+              "reason_code": null
+            },
+            "mssql.statement_index": {
+              "state": "present",
+              "value": 1,
+              "reason_code": null
+            },
+            "mssql.rpc_proc_name": {
+              "state": "not_observed",
+              "value": null,
+              "reason_code": "R_FIELD_DECODE_UNSUPPORTED"
+            },
+            "mssql.rpc_proc_name_sha256": {
+              "state": "not_observed",
+              "value": null,
+              "reason_code": "R_FIELD_DECODE_UNSUPPORTED"
+            }
+          },
+          "present_witnesses": [
+            "tds_rpc_procid_only"
+          ],
+          "statement_index": 1
+        }
+      ],
+      "expected_reason_codes": [
+        "R_FIELD_DECODE_UNSUPPORTED"
+      ]
+    },
+    {
+      "case_id": "mssql_multi_resultset_statement_indices",
+      "title": "DONE(DONE_MORE) boundaries keep (statement_index, resultset_index) separate, no aggregation",
+      "coverage_tags": [
+        "sqlbatch",
+        "multi_resultset",
+        "multi_statement",
+        "statement_index",
+        "resultset_index",
+        "present"
+      ],
+      "capture_evidence": "synthetic_protocol_frames_unit_test_only",
+      "frames": [
+        {
+          "direction": "c2s",
+          "capture_ts_ns": 1770000000000000000,
+          "bytes_hex": "1201001e0000010000000f00060100150001ff000000000f0007d0000000"
+        },
+        {
+          "direction": "s2c",
+          "capture_ts_ns": 1770000000000001000,
+          "bytes_hex": "0401001e0000010000000f00060100150001ff000000000f0007d0000000"
+        },
+        {
+          "direction": "c2s",
+          "capture_ts_ns": 1770000000000002000,
+          "bytes_hex": "100100980000010090000000040000740010000007000000d2040000000000000000000000000000090400005e000400660002006a0001006c000300720006007e0000007e0000007e0000007e0006000000000000009000000090000000900000000000000068006f007300740073006100a2d2610070007000730071006c007300720076006d0061007300740065007200000000000000"
+        },
+        {
+          "direction": "s2c",
+          "capture_ts_ns": 1770000000000003000,
+          "bytes_hex": "0401004200000100ad2e000174000004144d006900630072006f0073006f00660074002000530051004c002000530065007200760065007200fd0000000000000000"
+        },
+        {
+          "direction": "c2s",
+          "capture_ts_ns": 1770000000000004000,
+          "bytes_hex": "010100420000010016000000120000000200010000000000000000000000530045004c00450043005400200031003b002000530045004c0045004300540020003200"
+        },
+        {
+          "direction": "s2c",
+          "capture_ts_ns": 1770000000000005000,
+          "bytes_hex": "0401004b00000100810100000000000000380269006400d101000000fd110000000100000081010000000000000038046e0061006d006500d102000000d103000000fd1000000002000000"
+        }
+      ],
+      "expected_observations": [
+        {
+          "record_kind": "statement",
+          "fields": {
+            "mssql.tds_packet_type": {
+              "state": "present",
+              "value": "sql_batch",
+              "reason_code": null
+            },
+            "mssql.statement_index": {
+              "state": "present",
+              "value": 1,
+              "reason_code": null
+            },
+            "mssql.resultset_index": {
+              "state": "present",
+              "value": 1,
+              "reason_code": null
+            },
+            "mssql.result_column_count": {
+              "state": "present",
+              "value": 1,
+              "reason_code": null
+            },
+            "mssql.done_rowcount": {
+              "state": "present",
+              "value": 1,
+              "reason_code": null
+            }
+          },
+          "present_witnesses": [
+            "tds_done_more_boundary"
+          ],
+          "statement_index": 1,
+          "resultset_index": 1
+        },
+        {
+          "record_kind": "statement",
+          "fields": {
+            "mssql.tds_packet_type": {
+              "state": "present",
+              "value": "sql_batch",
+              "reason_code": null
+            },
+            "mssql.statement_index": {
+              "state": "present",
+              "value": 1,
+              "reason_code": null
+            },
+            "mssql.resultset_index": {
+              "state": "present",
+              "value": 2,
+              "reason_code": null
+            },
+            "mssql.result_column_count": {
+              "state": "present",
+              "value": 1,
+              "reason_code": null
+            },
+            "mssql.done_rowcount": {
+              "state": "present",
+              "value": 2,
+              "reason_code": null
+            }
+          },
+          "present_witnesses": [
+            "tds_done_final_boundary"
+          ],
+          "statement_index": 1,
+          "resultset_index": 2
+        },
+        {
+          "record_kind": "statement",
+          "fields": {
+            "mssql.statement_index": {
+              "state": "present",
+              "value": 2,
+              "reason_code": null
+            },
+            "mssql.sql_template": {
+              "state": "present",
+              "value": "SELECT ?",
+              "reason_code": null
+            },
+            "mssql.sql_sha256": {
+              "state": "present",
+              "value": "66cbb3a40d4bbd150b75825ad291a6545399f3098fc1079e4d8b5bb061a6a481",
+              "reason_code": null
+            }
+          },
+          "present_witnesses": [
+            "sql_batch_multi_statement_done_aligned"
+          ],
+          "statement_index": 2
+        }
+      ],
+      "expected_reason_codes": []
+    },
+    {
+      "case_id": "mssql_tds74_tls_login_only_encrypted",
+      "title": "TDS 7.4 PreLogin plaintext + TLS handshake proves tls_negotiated/login_only; login fields blind",
+      "coverage_tags": [
+        "prelogin",
+        "tls",
+        "encrypted",
+        "present",
+        "not_observed"
+      ],
+      "capture_evidence": "synthetic_protocol_frames_unit_test_only",
+      "frames": [
+        {
+          "direction": "c2s",
+          "capture_ts_ns": 1770000000000000000,
+          "bytes_hex": "1201001e0000010000000f00060100150001ff000000000f0007d0000001"
+        },
+        {
+          "direction": "s2c",
+          "capture_ts_ns": 1770000000000001000,
+          "bytes_hex": "0401001e0000010000000f00060100150001ff000000000f0007d0000001"
+        },
+        {
+          "direction": "c2s",
+          "capture_ts_ns": 1770000000000002000,
+          "bytes_hex": "1201003c00000100160301002f0100002b0303000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f000002130101000000"
+        },
+        {
+          "direction": "s2c",
+          "capture_ts_ns": 1770000000000003000,
+          "bytes_hex": "0401003900000100160303002c020000280303202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f001301000000"
+        },
+        {
+          "direction": "c2s",
+          "capture_ts_ns": 1770000000000004000,
+          "bytes_hex": "10010017000001001703030008454e43424c494e440001"
+        },
+        {
+          "direction": "s2c",
+          "capture_ts_ns": 1770000000000005000,
+          "bytes_hex": "04010017000001001703030008454e43424c494e440001"
+        }
+      ],
+      "expected_observations": [
+        {
+          "record_kind": "session",
+          "fields": {
+            "mssql.tds_version": {
+              "state": "present",
+              "value": "7.4",
+              "reason_code": null
+            },
+            "mssql.prelogin_encryption": {
+              "state": "present",
+              "value": "ENCRYPT_ON",
+              "reason_code": null
+            },
+            "mssql.tls_negotiated": {
+              "state": "present",
+              "value": true,
+              "reason_code": null
+            },
+            "mssql.session_encryption": {
+              "state": "present",
+              "value": "login_only",
+              "reason_code": null
+            },
+            "mssql.connection_outcome": {
+              "state": "present",
+              "value": "encrypted",
+              "reason_code": null
+            },
+            "mssql.auth_mechanism": {
+              "state": "not_observed",
+              "value": null,
+              "reason_code": "R_ENCRYPTED_CONTENT"
+            },
+            "mssql.username": {
+              "state": "not_observed",
+              "value": null,
+              "reason_code": "R_ENCRYPTED_CONTENT"
+            },
+            "mssql.database": {
+              "state": "not_observed",
+              "value": null,
+              "reason_code": "R_ENCRYPTED_CONTENT"
+            }
+          },
+          "present_witnesses": [
+            "prelogin_plaintext",
+            "tls_server_hello"
+          ],
+          "forbidden_tokens": [
+            "ENCBLIND"
+          ]
+        }
+      ],
+      "expected_reason_codes": [
+        "R_ENCRYPTED_CONTENT"
+      ]
+    },
+    {
+      "case_id": "mssql_tds8_strict_tls_first",
+      "title": "TDS 8 strict TLS has no plaintext PreLogin; handshake proves full encryption and prelogin fields blind",
+      "coverage_tags": [
+        "tls",
+        "tds8",
+        "encrypted",
+        "present",
+        "not_observed"
+      ],
+      "capture_evidence": "synthetic_protocol_frames_unit_test_only",
+      "frames": [
+        {
+          "direction": "c2s",
+          "capture_ts_ns": 1770000000000000000,
+          "bytes_hex": "160301002f0100002b0303000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f000002130101000000"
+        },
+        {
+          "direction": "s2c",
+          "capture_ts_ns": 1770000000000001000,
+          "bytes_hex": "160303002c020000280303202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f001301000000"
+        },
+        {
+          "direction": "c2s",
+          "capture_ts_ns": 1770000000000002000,
+          "bytes_hex": "1703030008454e43424c494e440001"
+        }
+      ],
+      "expected_observations": [
+        {
+          "record_kind": "session",
+          "fields": {
+            "mssql.tls_negotiated": {
+              "state": "present",
+              "value": true,
+              "reason_code": null
+            },
+            "mssql.session_encryption": {
+              "state": "present",
+              "value": "full",
+              "reason_code": null
+            },
+            "mssql.connection_outcome": {
+              "state": "present",
+              "value": "encrypted",
+              "reason_code": null
+            },
+            "mssql.tds_version": {
+              "state": "not_observed",
+              "value": null,
+              "reason_code": "R_ENCRYPTED_CONTENT"
+            },
+            "mssql.prelogin_encryption": {
+              "state": "not_observed",
+              "value": null,
+              "reason_code": "R_ENCRYPTED_CONTENT"
+            },
+            "mssql.username": {
+              "state": "not_observed",
+              "value": null,
+              "reason_code": "R_ENCRYPTED_CONTENT"
+            },
+            "mssql.sql_template": {
+              "state": "not_observed",
+              "value": null,
+              "reason_code": "R_ENCRYPTED_CONTENT"
+            }
+          },
+          "present_witnesses": [
+            "tls_server_hello_tds8"
+          ],
+          "forbidden_tokens": [
+            "ENCBLIND"
+          ]
+        }
+      ],
+      "expected_reason_codes": [
+        "R_ENCRYPTED_CONTENT"
+      ]
+    },
+    {
+      "case_id": "mssql_prelogin_encrypt_req_only_not_encrypted",
+      "title": "PreLogin ENCRYPT_REQ alone does not prove encryption or ok",
+      "coverage_tags": [
+        "prelogin",
+        "truncated",
+        "not_observed"
+      ],
+      "capture_evidence": "synthetic_protocol_frames_unit_test_only",
+      "frames": [
+        {
+          "direction": "c2s",
+          "capture_ts_ns": 1770000000000000000,
+          "bytes_hex": "1201001e0000010000000f00060100150001ff000000000f0007d0000003"
+        }
+      ],
+      "expected_observations": [
+        {
+          "record_kind": "session",
+          "fields": {
+            "mssql.prelogin_encryption": {
+              "state": "present",
+              "value": "ENCRYPT_REQ",
+              "reason_code": null
+            },
+            "mssql.tls_negotiated": {
+              "state": "not_observed",
+              "value": null,
+              "reason_code": "R_REASSEMBLY_INCOMPLETE"
+            },
+            "mssql.connection_outcome": {
+              "state": "not_observed",
+              "value": null,
+              "reason_code": "R_REASSEMBLY_INCOMPLETE"
+            }
+          },
+          "present_witnesses": [
+            "prelogin_encrypt_option_only"
+          ]
+        }
+      ],
+      "expected_reason_codes": [
+        "R_REASSEMBLY_INCOMPLETE"
+      ]
+    },
+    {
+      "case_id": "mssql_fragmented_login7_reassembly",
+      "title": "TCP-fragmented Login7 reassembles before TDS message parsing",
+      "coverage_tags": [
+        "fragmented",
+        "login7",
+        "present"
+      ],
+      "capture_evidence": "synthetic_protocol_frames_unit_test_only",
+      "frames": [
+        {
+          "direction": "c2s",
+          "capture_ts_ns": 1770000000000000000,
+          "bytes_hex": "1201001e0000010000000f00060100150001ff000000000f0007d0000000"
+        },
+        {
+          "direction": "s2c",
+          "capture_ts_ns": 1770000000000001000,
+          "bytes_hex": "0401001e0000010000000f00060100150001ff000000000f0007d0000000"
+        },
+        {
+          "direction": "c2s",
+          "capture_ts_ns": 1770000000000002000,
+          "bytes_hex": "100100be00000100b6000000040000740010000007000000d2040000000000000000000000000000090400005e000400660002006a0011008c00060098000600a4000000a4000000a4000000a4000600000000000000b6000000b6000000b60000000000000068006f007300740073006100c13120e0f080f150a061b191f1215161e1f18050719090b06150a0b19090d05180e1730071006c0063006d006400730071006c007300720076006d0061007300740065007200000000000000",
+          "fragment_hex": [
+            "100100",
+            "be00000100b600",
+            "00000400007400100000070000",
+            "00d204",
+            "00000000000000",
+            "00000000000000090400005e00",
+            "040066",
+            "0002006a001100",
+            "8c00060098000600a4000000a4",
+            "000000",
+            "a4000000a40006",
+            "00000000000000b6000000b600",
+            "0000b6",
+            "00000000000000",
+            "68006f007300740073006100c1",
+            "3120e0",
+            "f080f150a061b1",
+            "91f1215161e1f18050719090b0",
+            "6150a0",
+            "b19090d05180e1",
+            "730071006c0063006d00640073",
+            "007100",
+            "6c007300720076",
+            "006d0061007300740065007200",
+            "000000",
+            "000000"
+          ]
+        },
+        {
+          "direction": "s2c",
+          "capture_ts_ns": 1770000000000003000,
+          "bytes_hex": "0401004200000100ad2e000174000004144d006900630072006f0073006f00660074002000530051004c002000530065007200760065007200fd0000000000000000"
+        }
+      ],
+      "expected_observations": [
+        {
+          "record_kind": "session",
+          "fields": {
+            "mssql.auth_mechanism": {
+              "state": "present",
+              "value": "sql",
+              "reason_code": null
+            },
+            "mssql.username": {
+              "state": "present",
+              "value": "sa",
+              "reason_code": null
+            },
+            "mssql.auth_success": {
+              "state": "present",
+              "value": true,
+              "reason_code": null
+            }
+          },
+          "present_witnesses": [
+            "tcp_reassembly_complete"
+          ],
+          "forbidden_tokens": [
+            "FIXTURE_PLACEHOLDER_MSSQL_PASSWORD"
+          ]
+        }
+      ],
+      "expected_reason_codes": []
+    },
+    {
+      "case_id": "mssql_truncated_tds_packet",
+      "title": "Truncated SQLBatch TDS packet yields R_REASSEMBLY_INCOMPLETE",
+      "coverage_tags": [
+        "truncated",
+        "not_observed"
+      ],
+      "capture_evidence": "synthetic_protocol_frames_unit_test_only",
+      "frames": [
+        {
+          "direction": "c2s",
+          "capture_ts_ns": 1770000000000000000,
+          "bytes_hex": "1201001e0000010000000f00060100150001ff000000000f0007d0000000"
+        },
+        {
+          "direction": "s2c",
+          "capture_ts_ns": 1770000000000001000,
+          "bytes_hex": "0401001e0000010000000f00060100150001ff000000000f0007d0000000"
+        },
+        {
+          "direction": "c2s",
+          "capture_ts_ns": 1770000000000002000,
+          "bytes_hex": "100100980000010090000000040000740010000007000000d2040000000000000000000000000000090400005e000400660002006a0001006c000300720006007e0000007e0000007e0000007e0006000000000000009000000090000000900000000000000068006f007300740073006100a2d2610070007000730071006c007300720076006d0061007300740065007200000000000000"
+        },
+        {
+          "direction": "s2c",
+          "capture_ts_ns": 1770000000000003000,
+          "bytes_hex": "0401004200000100ad2e000174000004144d006900630072006f0073006f00660074002000530051004c002000530065007200760065007200fd0000000000000000"
+        },
+        {
+          "direction": "c2s",
+          "capture_ts_ns": 1770000000000004000,
+          "bytes_hex": "010100d80000010016000000120000000200010000000000000000000000530045004c004500430054002000690064002000460052004f004d002000640062006f002e006100630063006f0075006e007400730020005700480045005200450020006e0061006d00650020003d0020004e00270046004900580054005500520045005f0050004c0041004300450048004f004c004400450052005f004d005300530051004c005f00530051004c005f004c00490054004500520041004c002700200041004e00440020006900640020003d0020"
+        }
+      ],
+      "expected_observations": [
+        {
+          "record_kind": "statement",
+          "fields": {
+            "mssql.statement_index": {
+              "state": "present",
+              "value": 1,
+              "reason_code": null
+            },
+            "mssql.sql_template": {
+              "state": "not_observed",
+              "value": null,
+              "reason_code": "R_REASSEMBLY_INCOMPLETE"
+            },
+            "mssql.sql_sha256": {
+              "state": "not_observed",
+              "value": null,
+              "reason_code": "R_REASSEMBLY_INCOMPLETE"
+            },
+            "mssql.connection_outcome": {
+              "state": "present",
+              "value": "incomplete",
+              "reason_code": null
+            }
+          },
+          "present_witnesses": [
+            "truncated_tds_message"
+          ],
+          "statement_index": 1
+        }
+      ],
+      "expected_reason_codes": [
+        "R_REASSEMBLY_INCOMPLETE"
+      ]
+    },
+    {
+      "case_id": "mssql_malformed_tds_header",
+      "title": "Invalid TDS packet length (<8 or beyond frame) -> R_MALFORMED_RECORD",
+      "coverage_tags": [
+        "malformed",
+        "not_observed"
+      ],
+      "capture_evidence": "synthetic_protocol_frames_unit_test_only",
+      "frames": [
+        {
+          "direction": "c2s",
+          "capture_ts_ns": 1770000000000000000,
+          "bytes_hex": "0101000400000100"
+        }
+      ],
+      "expected_observations": [
+        {
+          "record_kind": "session",
+          "fields": {
+            "mssql.tds_version": {
+              "state": "not_observed",
+              "value": null,
+              "reason_code": "R_MALFORMED_RECORD"
+            },
+            "mssql.connection_outcome": {
+              "state": "not_observed",
+              "value": null,
+              "reason_code": "R_MALFORMED_RECORD"
+            }
+          },
+          "present_witnesses": [
+            "malformed_tds_length"
+          ]
+        }
+      ],
+      "expected_reason_codes": [
+        "R_MALFORMED_RECORD"
+      ]
+    },
+    {
+      "case_id": "mssql_unknown_enum_not_present",
+      "title": "Unknown prelogin encryption byte / error_phase yields R_FIELD_ENUM_UNKNOWN, never 'unknown'",
+      "coverage_tags": [
+        "unknown_enum",
+        "not_observed"
+      ],
+      "capture_evidence": "synthetic_protocol_frames_unit_test_only",
+      "frames": [
+        {
+          "direction": "c2s",
+          "capture_ts_ns": 1770000000000000000,
+          "bytes_hex": "1201001e0000010000000f00060100150001ff000000000f0007d000007f"
+        }
+      ],
+      "expected_observations": [
+        {
+          "record_kind": "session",
+          "fields": {
+            "mssql.prelogin_encryption": {
+              "state": "not_observed",
+              "value": null,
+              "reason_code": "R_FIELD_ENUM_UNKNOWN"
+            },
+            "mssql.error_phase": {
+              "state": "not_observed",
+              "value": null,
+              "reason_code": "R_FIELD_ENUM_UNKNOWN"
+            }
+          },
+          "present_witnesses": [
+            "unknown_prelogin_encryption_byte"
+          ]
+        }
+      ],
+      "expected_reason_codes": [
+        "R_FIELD_ENUM_UNKNOWN"
+      ]
+    },
+    {
+      "case_id": "mssql_no_resultset_structurally_absent",
+      "title": "Response with no COLMETADATA proves resultset_index/result_column_count structurally absent",
+      "coverage_tags": [
+        "sqlbatch",
+        "absent",
+        "statement_index",
+        "resultset_index"
+      ],
+      "capture_evidence": "synthetic_protocol_frames_unit_test_only",
+      "frames": [
+        {
+          "direction": "c2s",
+          "capture_ts_ns": 1770000000000000000,
+          "bytes_hex": "1201001e0000010000000f00060100150001ff000000000f0007d0000000"
+        },
+        {
+          "direction": "s2c",
+          "capture_ts_ns": 1770000000000001000,
+          "bytes_hex": "0401001e0000010000000f00060100150001ff000000000f0007d0000000"
+        },
+        {
+          "direction": "c2s",
+          "capture_ts_ns": 1770000000000002000,
+          "bytes_hex": "100100980000010090000000040000740010000007000000d2040000000000000000000000000000090400005e000400660002006a0001006c000300720006007e0000007e0000007e0000007e0006000000000000009000000090000000900000000000000068006f007300740073006100a2d2610070007000730071006c007300720076006d0061007300740065007200000000000000"
+        },
+        {
+          "direction": "s2c",
+          "capture_ts_ns": 1770000000000003000,
+          "bytes_hex": "0401004200000100ad2e000174000004144d006900630072006f0073006f00660074002000530051004c002000530065007200760065007200fd0000000000000000"
+        },
+        {
+          "direction": "c2s",
+          "capture_ts_ns": 1770000000000004000,
+          "bytes_hex": "0101003a000001001600000012000000020001000000000000000000000053004500540020004e004f0043004f0055004e00540020004f004e00"
+        },
+        {
+          "direction": "s2c",
+          "capture_ts_ns": 1770000000000005000,
+          "bytes_hex": "0401001100000100fd0000000000000000"
+        }
+      ],
+      "expected_observations": [
+        {
+          "record_kind": "statement",
+          "fields": {
+            "mssql.tds_packet_type": {
+              "state": "present",
+              "value": "sql_batch",
+              "reason_code": null
+            },
+            "mssql.statement_index": {
+              "state": "present",
+              "value": 1,
+              "reason_code": null
+            },
+            "mssql.resultset_index": {
+              "state": "absent",
+              "value": null,
+              "reason_code": "R_FIELD_STRUCTURALLY_ABSENT"
+            },
+            "mssql.result_column_count": {
+              "state": "absent",
+              "value": null,
+              "reason_code": "R_FIELD_STRUCTURALLY_ABSENT"
+            },
+            "mssql.error_number": {
+              "state": "absent",
+              "value": null,
+              "reason_code": "R_FIELD_STRUCTURALLY_ABSENT"
+            },
+            "mssql.error_severity": {
+              "state": "absent",
+              "value": null,
+              "reason_code": "R_FIELD_STRUCTURALLY_ABSENT"
+            },
+            "mssql.error_state": {
+              "state": "absent",
+              "value": null,
+              "reason_code": "R_FIELD_STRUCTURALLY_ABSENT"
+            },
+            "mssql.error_line": {
+              "state": "absent",
+              "value": null,
+              "reason_code": "R_FIELD_STRUCTURALLY_ABSENT"
+            }
+          },
+          "present_witnesses": [
+            "tds_done_no_colmetadata"
+          ],
+          "statement_index": 1
+        }
+      ],
+      "expected_reason_codes": [
+        "R_FIELD_STRUCTURALLY_ABSENT"
+      ]
+    },
+    {
+      "case_id": "mssql_analyzer_unavailable_blind",
+      "title": "Analyzer not deployed/disabled/crashed -> all fields not_observed + R_ANALYZER_UNAVAILABLE",
+      "coverage_tags": [
+        "analyzer_unavailable",
+        "not_observed"
+      ],
+      "capture_evidence": "synthetic_protocol_frames_unit_test_only",
+      "frames": [],
+      "expected_observations": [
+        {
+          "record_kind": "session",
+          "fields": {
+            "mssql.tds_version": {
+              "state": "not_observed",
+              "value": null,
+              "reason_code": "R_ANALYZER_UNAVAILABLE"
+            },
+            "mssql.connection_outcome": {
+              "state": "not_observed",
+              "value": null,
+              "reason_code": "R_ANALYZER_UNAVAILABLE"
+            },
+            "mssql.username": {
+              "state": "not_observed",
+              "value": null,
+              "reason_code": "R_ANALYZER_UNAVAILABLE"
+            }
+          },
+          "present_witnesses": [
+            "analyzer_component_absent_or_crashed"
+          ]
+        }
+      ],
+      "expected_reason_codes": [
+        "R_ANALYZER_UNAVAILABLE"
+      ],
+      "context": {
+        "analyzer_available": false,
+        "cause": "component_not_deployed_or_crashed"
+      }
+    }
+  ]
+}

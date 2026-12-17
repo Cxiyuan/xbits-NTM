@@ -952,9 +952,58 @@ jobs:
       - name: Run PoC tool unit tests
         run: python -m unittest discover -s tools/tests -t . -v
 
+  db-fixtures:
+    name: DB fixtures
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12.8"
+
+      - name: Run DB fixture and advisory tests
+        env:
+          PYTHONDONTWRITEBYTECODE: "1"
+        run: python3 -B -m unittest discover -s poc/zeek-plugin-xbits-db/tests -p 'test_*.py' -v
+
+      - name: Run TDS decoder tests when present
+        shell: bash
+        run: |
+          set -euo pipefail
+          tds_dir="poc/zeek-plugin-xbits-db/tests/tds"
+          if [[ -d "$tds_dir" ]]; then
+            test -f "$tds_dir/run_tests.sh"
+            bash "$tds_dir/run_tests.sh"
+          else
+            echo "TDS decoder tests not present in this commit; skipped."
+          fi
+
+      - name: Run TNS decoder tests when present
+        shell: bash
+        run: |
+          set -euo pipefail
+          tns_dir="poc/zeek-plugin-xbits-db/tests/tns"
+          if [[ -d "$tns_dir" ]]; then
+            test -f "$tns_dir/CMakeLists.txt"
+            build_dir="${RUNNER_TEMP:-/tmp}/xbits-tns-test-build"
+            cmake -S "$tns_dir" -B "$build_dir"
+            cmake --build "$build_dir" --parallel
+            ctest --test-dir "$build_dir" --output-on-failure
+          else
+            echo "TNS decoder tests not present in this commit; skipped."
+          fi
+
   ci-gate:
     name: CI gate
-    needs: [pr-author-policy, repository-health, capture-gateway-p0, capture-gateway-lint, frontend-ui, poc-tools]
+    needs: [pr-author-policy, repository-health, capture-gateway-p0, capture-gateway-lint, frontend-ui, poc-tools, db-fixtures]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 3
@@ -971,6 +1020,7 @@ jobs:
           LINT_RESULT: ${{ needs.capture-gateway-lint.result }}
           FRONTEND_RESULT: ${{ needs.frontend-ui.result }}
           TOOLS_RESULT: ${{ needs.poc-tools.result }}
+          DB_FIXTURES_RESULT: ${{ needs.db-fixtures.result }}
         run: |
           set -euo pipefail
           echo "event=$EVENT_NAME"
@@ -980,6 +1030,7 @@ jobs:
           echo "capture-gateway-lint=$LINT_RESULT"
           echo "frontend-ui=$FRONTEND_RESULT"
           echo "poc-tools=$TOOLS_RESULT"
+          echo "db-fixtures=$DB_FIXTURES_RESULT"
           if [[ "$HEALTH_RESULT" != "success" ]]; then
             echo "::error::repository-health must succeed."
             exit 1
@@ -998,6 +1049,10 @@ jobs:
           fi
           if [[ "$TOOLS_RESULT" != "success" ]]; then
             echo "::error::poc-tools must succeed."
+            exit 1
+          fi
+          if [[ "$DB_FIXTURES_RESULT" != "success" ]]; then
+            echo "::error::db-fixtures must succeed."
             exit 1
           fi
           if [[ "$EVENT_NAME" == "pull_request" ]]; then
@@ -1055,6 +1110,7 @@ jobs:
               "capture-jobs",
               "frontend-ui-job",
               "poc-tools-job",
+              "db-fixtures-job",
           }
           passed_checks = {
               item.get("name")

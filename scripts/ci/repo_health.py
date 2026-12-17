@@ -98,6 +98,7 @@ CAPTURE_ENGINE_COMPOSE = (
 POLICY_JOB = "pr-author-policy"
 HEALTH_JOB = "repository-health"
 TOOL_JOB = "poc-tools"
+DB_FIXTURES_JOB = "db-fixtures"
 GATE_JOB = "ci-gate"
 CAPTURE_JOB = "capture-gateway-p0"
 CAPTURE_LINT_JOB = "capture-gateway-lint"
@@ -129,6 +130,7 @@ BASELINE_JOBS = frozenset(
         CAPTURE_LINT_JOB,
         FRONTEND_UI_JOB,
         TOOL_JOB,
+        DB_FIXTURES_JOB,
     }
 )
 FORBIDDEN_WORKFLOW_TOKENS = (
@@ -902,13 +904,18 @@ def check_gate(workflow: dict[str, Any]) -> str:
         CAPTURE_LINT_JOB,
         FRONTEND_UI_JOB,
         TOOL_JOB,
+        DB_FIXTURES_JOB,
     }:
         raise AssertionError(
-            "ci-gate must need policy, health, capture, capture-lint, frontend and poc-tools jobs"
+            "ci-gate must need policy, health, capture, capture-lint, frontend, poc-tools and db-fixtures jobs"
         )
     if gate.get("if") != "always()":
         raise AssertionError("ci-gate must use if: always() to report failures")
-    return "CI gate requires the policy, health, capture, capture-lint, frontend and poc-tools jobs"
+    serialized = json.dumps(gate, sort_keys=True)
+    for required in (DB_FIXTURES_JOB, "DB_FIXTURES_RESULT"):
+        if required not in serialized:
+            raise AssertionError(f"ci-gate does not enforce {required}")
+    return "CI gate requires the policy, health, capture, capture-lint, frontend, poc-tools and db-fixtures jobs"
 
 
 def check_poc_tools_job(workflow: dict[str, Any]) -> str:
@@ -928,6 +935,42 @@ def check_poc_tools_job(workflow: dict[str, Any]) -> str:
     if "secrets." in serialized:
         raise AssertionError("poc-tools must not reference secrets")
     return "poc-tools runs the pinned unit tests with no secrets"
+
+
+def check_db_fixtures_job(workflow: dict[str, Any]) -> str:
+    jobs = workflow.get("jobs", {})
+    job = jobs.get(DB_FIXTURES_JOB)
+    if not isinstance(job, dict):
+        raise AssertionError(f"missing job: {DB_FIXTURES_JOB}")
+    if job.get("name") != "DB fixtures":
+        raise AssertionError("db-fixtures must be named 'DB fixtures'")
+    if job.get("runs-on") != EXPECTED_RUNNER:
+        raise AssertionError(f"db-fixtures must use {EXPECTED_RUNNER}")
+    if job.get("permissions") != EXPECTED_PERMISSIONS:
+        raise AssertionError("db-fixtures must use contents: read")
+    if str(job.get("timeout-minutes")) != "10":
+        raise AssertionError("db-fixtures must have a 10 minute timeout")
+    serialized = json.dumps(job, sort_keys=True)
+    for required in (
+        "python3 -B -m unittest discover -s poc/zeek-plugin-xbits-db/tests",
+        "poc/zeek-plugin-xbits-db/tests/tds",
+        "run_tests.sh",
+        "poc/zeek-plugin-xbits-db/tests/tns",
+        "CMakeLists.txt",
+        "cmake -S",
+        "ctest --test-dir",
+        "PYTHONDONTWRITEBYTECODE",
+        "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+        "actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0",
+    ):
+        if required not in serialized:
+            raise AssertionError(f"db-fixtures is missing {required!r}")
+    if "secrets." in serialized:
+        raise AssertionError("db-fixtures must not reference secrets")
+    return (
+        "DB fixtures job runs DB fixture and advisory tests plus optional TDS/TNS "
+        "protocol suites when present, offline and with no secrets"
+    )
 
 
 def _check_settings_contract(openapi: dict[str, Any]) -> None:
@@ -2838,6 +2881,7 @@ def main() -> int:
         ("x64-only", check_x64_only),
         ("author-policy-job", check_author_policy),
         ("poc-tools-job", check_poc_tools_job),
+        ("db-fixtures-job", check_db_fixtures_job),
         ("no-secrets", check_no_secrets),
         ("artifact-reuse", check_artifact_flow),
         ("capture-artifact-coordinates", check_capture_artifact_coordinates),

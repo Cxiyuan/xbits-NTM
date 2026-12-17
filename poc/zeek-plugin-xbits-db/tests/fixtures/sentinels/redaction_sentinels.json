@@ -1,0 +1,2680 @@
+{
+  "schema": "xbits.db-redaction-sentinel-matrix/v1",
+  "notice": "TEST-ONLY redaction sentinel matrix. All sensitive values use the XBITS_TEST_ONLY_SENTINEL_ prefix and exist only for zero-hit negative tests. This path is narrowly allowlisted by poc/zeek-plugin-xbits-db/tests/tools/secret_scan.py; no real credential, real pcap, or engine output belongs here.",
+  "source_kind": "test_only_synthetic_sentinels",
+  "allowlist": {
+    "path_prefix": "poc/zeek-plugin-xbits-db/tests/fixtures/sentinels/",
+    "sentinel_token_prefix": "XBITS_TEST_ONLY_SENTINEL_",
+    "rules": [
+      "only files under the exact fixture path may contain test-only sentinel tokens",
+      "real credentials/keys/pcaps are forbidden even in this path",
+      "safe outputs/logs/events must contain zero sentinel hits"
+    ]
+  },
+  "forbidden_field_names": [
+    "db.encrypted"
+  ],
+  "cases": [
+    {
+      "case_id": "pg_clear_sql_redaction",
+      "protocol": "postgresql",
+      "sensitivity": "test_only_synthetic_sentinel",
+      "raw_input": {
+        "password": "XBITS_TEST_ONLY_SENTINEL_PG_PASSWORD_4d7a",
+        "auth_material": "XBITS_TEST_ONLY_SENTINEL_PG_SCRAM_CLIENT_PROOF_91ce",
+        "raw_sql": "SELECT id, name FROM users WHERE name = 'XBITS_TEST_ONLY_SENTINEL_PG_SQL_LITERAL_77b1' AND token = 4242",
+        "result_row_value": "XBITS_TEST_ONLY_SENTINEL_PG_RESULT_ROW_VALUE_8a2f",
+        "raw_error": "ERROR: relation \"XBITS_TEST_ONLY_SENTINEL_PG_SQL_LITERAL_77b1\" does not exist (XBITS_TEST_ONLY_SENTINEL_PG_ERROR_TEXT_bb31)",
+        "wire_transport": "plaintext_tcp"
+      },
+      "forbidden_sentinel_tokens": [
+        "XBITS_TEST_ONLY_SENTINEL_PG_PASSWORD_4d7a",
+        "XBITS_TEST_ONLY_SENTINEL_PG_SCRAM_CLIENT_PROOF_91ce",
+        "XBITS_TEST_ONLY_SENTINEL_PG_SQL_LITERAL_77b1",
+        "SELECT id, name FROM users WHERE name = 'XBITS_TEST_ONLY_SENTINEL_PG_SQL_LITERAL_77b1' AND token = 4242",
+        "XBITS_TEST_ONLY_SENTINEL_PG_RESULT_ROW_VALUE_8a2f",
+        "ERROR: relation \"XBITS_TEST_ONLY_SENTINEL_PG_SQL_LITERAL_77b1\" does not exist (XBITS_TEST_ONLY_SENTINEL_PG_ERROR_TEXT_bb31)",
+        "XBITS_TEST_ONLY_SENTINEL_PG_ERROR_TEXT_bb31"
+      ],
+      "safe_witnesses": [
+        "plaintext_sql_batch_hash_before_emit"
+      ],
+      "expected_safe_fields": {
+        "postgresql.sql_template": {
+          "state": "present",
+          "value": "SELECT id, name FROM users WHERE name = ? AND token = ?",
+          "reason_code": null
+        },
+        "postgresql.sql_sha256": {
+          "state": "present",
+          "value": "8f8a75f4757716f136ddae844c35d24f51405127acf1225cf5290d541e142dbc",
+          "reason_code": null
+        },
+        "postgresql.row_count": {
+          "state": "present",
+          "value": 1,
+          "reason_code": null
+        },
+        "postgresql.error_message_sha256": {
+          "state": "present",
+          "value": "62ffdcfd58fbd6902369f5b1a3882f9daf6c5f85a2394952397c4a22e0bf20e3",
+          "reason_code": null
+        },
+        "postgresql.connection_outcome": {
+          "state": "present",
+          "value": "ok",
+          "reason_code": null
+        },
+        "postgresql.raw_sql_ref": {
+          "state": "not_applicable",
+          "value": null,
+          "reason_code": "R_FIELD_NOT_APPLICABLE"
+        }
+      },
+      "expected_safe_logs": [
+        {
+          "path": "xbits_db_postgresql",
+          "record": {
+            "protocol": "postgresql",
+            "schema": "xbits.db-observation/v1",
+            "fields": {
+              "postgresql.sql_template": {
+                "state": "present",
+                "value": "SELECT id, name FROM users WHERE name = ? AND token = ?",
+                "reason_code": null
+              },
+              "postgresql.sql_sha256": {
+                "state": "present",
+                "value": "8f8a75f4757716f136ddae844c35d24f51405127acf1225cf5290d541e142dbc",
+                "reason_code": null
+              },
+              "postgresql.row_count": {
+                "state": "present",
+                "value": 1,
+                "reason_code": null
+              },
+              "postgresql.error_message_sha256": {
+                "state": "present",
+                "value": "62ffdcfd58fbd6902369f5b1a3882f9daf6c5f85a2394952397c4a22e0bf20e3",
+                "reason_code": null
+              },
+              "postgresql.connection_outcome": {
+                "state": "present",
+                "value": "ok",
+                "reason_code": null
+              },
+              "postgresql.raw_sql_ref": {
+                "state": "not_applicable",
+                "value": null,
+                "reason_code": "R_FIELD_NOT_APPLICABLE"
+              }
+            }
+          }
+        }
+      ],
+      "notes": ""
+    },
+    {
+      "case_id": "pg_ssl_requested_only_not_encrypted",
+      "protocol": "postgresql",
+      "sensitivity": "test_only_synthetic_sentinel",
+      "raw_input": {
+        "raw_sql": "SELECT id, name FROM users WHERE name = 'XBITS_TEST_ONLY_SENTINEL_PG_SQL_LITERAL_77b1' AND token = 4242",
+        "wire_transport": "ssl_request_without_server_reply"
+      },
+      "forbidden_sentinel_tokens": [
+        "XBITS_TEST_ONLY_SENTINEL_PG_SQL_LITERAL_77b1",
+        "SELECT id, name FROM users WHERE name = 'XBITS_TEST_ONLY_SENTINEL_PG_SQL_LITERAL_77b1' AND token = 4242"
+      ],
+      "safe_witnesses": [
+        "ssl_request_plaintext_only"
+      ],
+      "expected_safe_fields": {
+        "postgresql.ssl_requested": {
+          "state": "present",
+          "value": true,
+          "reason_code": null
+        },
+        "postgresql.ssl_negotiated": {
+          "state": "not_observed",
+          "value": null,
+          "reason_code": "R_REASSEMBLY_INCOMPLETE"
+        },
+        "postgresql.connection_outcome": {
+          "state": "not_observed",
+          "value": null,
+          "reason_code": "R_REASSEMBLY_INCOMPLETE"
+        },
+        "postgresql.sql_template": {
+          "state": "not_observed",
+          "value": null,
+          "reason_code": "R_REASSEMBLY_INCOMPLETE"
+        },
+        "postgresql.sql_sha256": {
+          "state": "not_observed",
+          "value": null,
+          "reason_code": "R_REASSEMBLY_INCOMPLETE"
+        }
+      },
+      "expected_safe_logs": [
+        {
+          "path": "xbits_db_postgresql",
+          "record": {
+            "protocol": "postgresql",
+            "schema": "xbits.db-observation/v1",
+            "fields": {
+              "postgresql.ssl_requested": {
+                "state": "present",
+                "value": true,
+                "reason_code": null
+              },
+              "postgresql.ssl_negotiated": {
+                "state": "not_observed",
+                "value": null,
+                "reason_code": "R_REASSEMBLY_INCOMPLETE"
+              },
+              "postgresql.connection_outcome": {
+                "state": "not_observed",
+                "value": null,
+                "reason_code": "R_REASSEMBLY_INCOMPLETE"
+              },
+              "postgresql.sql_template": {
+                "state": "not_observed",
+                "value": null,
+                "reason_code": "R_REASSEMBLY_INCOMPLETE"
+              },
+              "postgresql.sql_sha256": {
+                "state": "not_observed",
+                "value": null,
+                "reason_code": "R_REASSEMBLY_INCOMPLETE"
+              }
+            }
+          }
+        }
+      ],
+      "notes": "Request/capability/port alone never establishes encrypted; outcome must not be ok/encrypted."
+    },
+    {
+      "case_id": "pg_ssl_negotiated_encrypted_witness",
+      "protocol": "postgresql",
+      "sensitivity": "test_only_synthetic_sentinel",
+      "raw_input": {
+        "password": "XBITS_TEST_ONLY_SENTINEL_PG_PASSWORD_4d7a",
+        "raw_sql": "SELECT id, name FROM users WHERE name = 'XBITS_TEST_ONLY_SENTINEL_PG_SQL_LITERAL_77b1' AND token = 4242",
+        "wire_transport": "ssl_request_S_plus_tls_client_hello_server_hello",
+        "ciphertext": "XBITS_TEST_ONLY_SENTINEL_PG_TLS_CIPHERTEXT_0f0f"
+      },
+      "forbidden_sentinel_tokens": [
+        "XBITS_TEST_ONLY_SENTINEL_PG_PASSWORD_4d7a",
+        "XBITS_TEST_ONLY_SENTINEL_PG_SQL_LITERAL_77b1",
+        "SELECT id, name FROM users WHERE name = 'XBITS_TEST_ONLY_SENTINEL_PG_SQL_LITERAL_77b1' AND token = 4242",
+        "XBITS_TEST_ONLY_SENTINEL_PG_TLS_CIPHERTEXT_0f0f"
+      ],
+      "safe_witnesses": [
+        "ssl_reply_S",
+        "tls_server_hello"
+      ],
+      "expected_safe_fields": {
+        "postgresql.ssl_requested": {
+          "state": "present",
+          "value": true,
+          "reason_code": null
+        },
+        "postgresql.ssl_negotiated": {
+          "state": "present",
+          "value": true,
+          "reason_code": null
+        },
+        "postgresql.connection_outcome": {
+          "state": "present",
+          "value": "encrypted",
+          "reason_code": null
+        },
+        "postgresql.username": {
+          "state": "not_observed",
+          "value": null,
+          "reason_code": "R_ENCRYPTED_CONTENT"
+        },
+        "postgresql.sql_template": {
+          "state": "not_observed",
+          "value": null,
+          "reason_code": "R_ENCRYPTED_CONTENT"
+        },
+        "postgresql.sql_sha256": {
+          "state": "not_observed",
+          "value": null,
+          "reason_code": "R_ENCRYPTED_CONTENT"
+        },
+        "postgresql.error_message_sha256": {
+          "state": "not_observed",
+          "value": null,
+          "reason_code": "R_ENCRYPTED_CONTENT"
+        }
+      },
+      "expected_safe_logs": [
+        {
+          "path": "xbits_db_postgresql",
+          "record": {
+            "protocol": "postgresql",
+            "schema": "xbits.db-observation/v1",
+            "fields": {
+              "postgresql.ssl_requested": {
+                "state": "present",
+                "value": true,
+                "reason_code": null
+              },
+              "postgresql.ssl_negotiated": {
+                "state": "present",
+                "value": true,
+                "reason_code": null
+              },
+              "postgresql.connection_outcome": {
+                "state": "present",
+                "value": "encrypted",
+                "reason_code": null
+              },
+              "postgresql.username": {
+                "state": "not_observed",
+                "value": null,
+                "reason_code": "R_ENCRYPTED_CONTENT"
+              },
+              "postgresql.sql_template": {
+                "state": "not_observed",
+                "value": null,
+                "reason_code": "R_ENCRYPTED_CONTENT"
+              },
+              "postgresql.sql_sha256": {
+                "state": "not_observed",
+                "value": null,
+                "reason_code": "R_ENCRYPTED_CONTENT"
+              },
+              "postgresql.error_message_sha256": {
+                "state": "not_observed",
+                "value": null,
+                "reason_code": "R_ENCRYPTED_CONTENT"
+              }
+            }
+          }
+        }
+      ],
+      "notes": "Pre-encryption whitelist retains only ssl_requested/ssl_negotiated/outcome=encrypted."
+    },
+    {
+      "case_id": "mysql_clear_sql_auth_redaction",
+      "protocol": "mysql",
+      "sensitivity": "test_only_synthetic_sentinel",
+      "raw_input": {
+        "password": "XBITS_TEST_ONLY_SENTINEL_MYSQL_PASSWORD_2c9e",
+        "auth_material": "XBITS_TEST_ONLY_SENTINEL_MYSQL_AUTH_RESPONSE_6b70",
+        "raw_sql": "SELECT id FROM accounts WHERE email = 'XBITS_TEST_ONLY_SENTINEL_MYSQL_SQL_LITERAL_3ad8' AND id = 9",
+        "result_row_value": "XBITS_TEST_ONLY_SENTINEL_MYSQL_RESULT_ROW_VALUE_c114",
+        "raw_error": "Access denied for user alice (XBITS_TEST_ONLY_SENTINEL_MYSQL_ERROR_TEXT_50aa)",
+        "wire_transport": "plaintext_tcp"
+      },
+      "forbidden_sentinel_tokens": [
+        "XBITS_TEST_ONLY_SENTINEL_MYSQL_PASSWORD_2c9e",
+        "XBITS_TEST_ONLY_SENTINEL_MYSQL_AUTH_RESPONSE_6b70",
+        "XBITS_TEST_ONLY_SENTINEL_MYSQL_SQL_LITERAL_3ad8",
+        "SELECT id FROM accounts WHERE email = 'XBITS_TEST_ONLY_SENTINEL_MYSQL_SQL_LITERAL_3ad8' AND id = 9",
+        "XBITS_TEST_ONLY_SENTINEL_MYSQL_RESULT_ROW_VALUE_c114",
+        "Access denied for user alice (XBITS_TEST_ONLY_SENTINEL_MYSQL_ERROR_TEXT_50aa)",
+        "XBITS_TEST_ONLY_SENTINEL_MYSQL_ERROR_TEXT_50aa"
+      ],
+      "safe_witnesses": [
+        "com_query_literal_parameterized_before_emit"
+      ],
+      "expected_safe_fields": {
+        "mysql.sql_template": {
+          "state": "present",
+          "value": "SELECT id FROM accounts WHERE email = ? AND id = ?",
+          "reason_code": null
+        },
+        "mysql.sql_sha256": {
+          "state": "present",
+          "value": "3fe847af719bbee09f7cfd787993ad3dab33f9189b495435f4c1698d701c024e",
+          "reason_code": null
+        },
+        "mysql.returned_rows": {
+          "state": "present",
+          "value": 1,
+          "reason_code": null
+        },
+        "mysql.errno": {
+          "state": "present",
+          "value": 1045,
+          "reason_code": null
+        },
+        "mysql.sqlstate": {
+          "state": "present",
+          "value": "28000",
+          "reason_code": null
+        },
+        "mysql.auth_success": {
+          "state": "present",
+          "value": false,
+          "reason_code": null
+        },
+        "mysql.connection_outcome": {
+          "state": "present",
+          "value": "auth_failed",
+          "reason_code": null
+        }
+      },
+      "expected_safe_logs": [
+        {
+          "path": "xbits_db_mysql",
+          "record": {
+            "protocol": "mysql",
+            "schema": "xbits.db-observation/v1",
+            "fields": {
+              "mysql.sql_template": {
+                "state": "present",
+                "value": "SELECT id FROM accounts WHERE email = ? AND id = ?",
+                "reason_code": null
+              },
+              "mysql.sql_sha256": {
+                "state": "present",
+                "value": "3fe847af719bbee09f7cfd787993ad3dab33f9189b495435f4c1698d701c024e",
+                "reason_code": null
+              },
+              "mysql.returned_rows": {
+                "state": "present",
+                "value": 1,
+                "reason_code": null
+              },
+              "mysql.errno": {
+                "state": "present",
+                "value": 1045,
+                "reason_code": null
+              },
+              "mysql.sqlstate": {
+                "state": "present",
+                "value": "28000",
+                "reason_code": null
+              },
+              "mysql.auth_success": {
+                "state": "present",
+                "value": false,
+                "reason_code": null
+              },
+              "mysql.connection_outcome": {
+                "state": "present",
+                "value": "auth_failed",
+                "reason_code": null
+              }
+            }
+          }
+        }
+      ],
+      "notes": ""
+    },
+    {
+      "case_id": "mysql_ssl_requested_only_not_encrypted",
+      "protocol": "mysql",
+      "sensitivity": "test_only_synthetic_sentinel",
+      "raw_input": {
+        "auth_material": "XBITS_TEST_ONLY_SENTINEL_MYSQL_AUTH_RESPONSE_6b70",
+        "raw_sql": "SELECT id FROM accounts WHERE email = 'XBITS_TEST_ONLY_SENTINEL_MYSQL_SQL_LITERAL_3ad8' AND id = 9",
+        "wire_transport": "server_greeting_plus_client_ssl_request_no_tls_handshake"
+      },
+      "forbidden_sentinel_tokens": [
+        "XBITS_TEST_ONLY_SENTINEL_MYSQL_AUTH_RESPONSE_6b70",
+        "XBITS_TEST_ONLY_SENTINEL_MYSQL_SQL_LITERAL_3ad8",
+        "SELECT id FROM accounts WHERE email = 'XBITS_TEST_ONLY_SENTINEL_MYSQL_SQL_LITERAL_3ad8' AND id = 9"
+      ],
+      "safe_witnesses": [
+        "mysql_handshake_plaintext",
+        "mysql_ssl_request"
+      ],
+      "expected_safe_fields": {
+        "mysql.server_version": {
+          "state": "present",
+          "value": "8.4.0",
+          "reason_code": null
+        },
+        "mysql.capability_flags": {
+          "state": "present",
+          "value": "0x800000",
+          "reason_code": null
+        },
+        "mysql.ssl_requested": {
+          "state": "present",
+          "value": true,
+          "reason_code": null
+        },
+        "mysql.ssl_negotiated": {
+          "state": "not_observed",
+          "value": null,
+          "reason_code": "R_REASSEMBLY_INCOMPLETE"
+        },
+        "mysql.connection_outcome": {
+          "state": "not_observed",
+          "value": null,
+          "reason_code": "R_REASSEMBLY_INCOMPLETE"
+        },
+        "mysql.username": {
+          "state": "not_observed",
+          "value": null,
+          "reason_code": "R_REASSEMBLY_INCOMPLETE"
+        }
+      },
+      "expected_safe_logs": [
+        {
+          "path": "xbits_db_mysql",
+          "record": {
+            "protocol": "mysql",
+            "schema": "xbits.db-observation/v1",
+            "fields": {
+              "mysql.server_version": {
+                "state": "present",
+                "value": "8.4.0",
+                "reason_code": null
+              },
+              "mysql.capability_flags": {
+                "state": "present",
+                "value": "0x800000",
+                "reason_code": null
+              },
+              "mysql.ssl_requested": {
+                "state": "present",
+                "value": true,
+                "reason_code": null
+              },
+              "mysql.ssl_negotiated": {
+                "state": "not_observed",
+                "value": null,
+                "reason_code": "R_REASSEMBLY_INCOMPLETE"
+              },
+              "mysql.connection_outcome": {
+                "state": "not_observed",
+                "value": null,
+                "reason_code": "R_REASSEMBLY_INCOMPLETE"
+              },
+              "mysql.username": {
+                "state": "not_observed",
+                "value": null,
+                "reason_code": "R_REASSEMBLY_INCOMPLETE"
+              }
+            }
+          }
+        }
+      ],
+      "notes": "CLIENT_SSL/capability alone is not proof of negotiated TLS."
+    },
+    {
+      "case_id": "mysql_ssl_negotiated_encrypted_witness",
+      "protocol": "mysql",
+      "sensitivity": "test_only_synthetic_sentinel",
+      "raw_input": {
+        "password": "XBITS_TEST_ONLY_SENTINEL_MYSQL_PASSWORD_2c9e",
+        "auth_material": "XBITS_TEST_ONLY_SENTINEL_MYSQL_AUTH_RESPONSE_6b70",
+        "raw_sql": "SELECT id FROM accounts WHERE email = 'XBITS_TEST_ONLY_SENTINEL_MYSQL_SQL_LITERAL_3ad8' AND id = 9",
+        "wire_transport": "handshake_plus_ssl_request_plus_tls_hello",
+        "ciphertext": "XBITS_TEST_ONLY_SENTINEL_MYSQL_TLS_CIPHERTEXT_4e1a"
+      },
+      "forbidden_sentinel_tokens": [
+        "XBITS_TEST_ONLY_SENTINEL_MYSQL_PASSWORD_2c9e",
+        "XBITS_TEST_ONLY_SENTINEL_MYSQL_AUTH_RESPONSE_6b70",
+        "XBITS_TEST_ONLY_SENTINEL_MYSQL_SQL_LITERAL_3ad8",
+        "SELECT id FROM accounts WHERE email = 'XBITS_TEST_ONLY_SENTINEL_MYSQL_SQL_LITERAL_3ad8' AND id = 9",
+        "XBITS_TEST_ONLY_SENTINEL_MYSQL_TLS_CIPHERTEXT_4e1a"
+      ],
+      "safe_witnesses": [
+        "mysql_handshake_plaintext",
+        "mysql_ssl_request",
+        "tls_server_hello"
+      ],
+      "expected_safe_fields": {
+        "mysql.server_version": {
+          "state": "present",
+          "value": "8.4.0",
+          "reason_code": null
+        },
+        "mysql.capability_flags": {
+          "state": "present",
+          "value": "0x800000",
+          "reason_code": null
+        },
+        "mysql.ssl_requested": {
+          "state": "present",
+          "value": true,
+          "reason_code": null
+        },
+        "mysql.ssl_negotiated": {
+          "state": "present",
+          "value": true,
+          "reason_code": null
+        },
+        "mysql.connection_outcome": {
+          "state": "present",
+          "value": "encrypted",
+          "reason_code": null
+        },
+        "mysql.username": {
+          "state": "not_observed",
+          "value": null,
+          "reason_code": "R_ENCRYPTED_CONTENT"
+        },
+        "mysql.auth_plugin": {
+          "state": "not_observed",
+          "value": null,
+          "reason_code": "R_ENCRYPTED_CONTENT"
+        },
+        "mysql.sql_template": {
+          "state": "not_observed",
+          "value": null,
+          "reason_code": "R_ENCRYPTED_CONTENT"
+        },
+        "mysql.sql_sha256": {
+          "state": "not_observed",
+          "value": null,
+          "reason_code": "R_ENCRYPTED_CONTENT"
+        }
+      },
+      "expected_safe_logs": [
+        {
+          "path": "xbits_db_mysql",
+          "record": {
+            "protocol": "mysql",
+            "schema": "xbits.db-observation/v1",
+            "fields": {
+              "mysql.server_version": {
+                "state": "present",
+                "value": "8.4.0",
+                "reason_code": null
+              },
+              "mysql.capability_flags": {
+                "state": "present",
+                "value": "0x800000",
+                "reason_code": null
+              },
+              "mysql.ssl_requested": {
+                "state": "present",
+                "value": true,
+                "reason_code": null
+              },
+              "mysql.ssl_negotiated": {
+                "state": "present",
+                "value": true,
+                "reason_code": null
+              },
+              "mysql.connection_outcome": {
+                "state": "present",
+                "value": "encrypted",
+                "reason_code": null
+              },
+              "mysql.username": {
+                "state": "not_observed",
+                "value": null,
+                "reason_code": "R_ENCRYPTED_CONTENT"
+              },
+              "mysql.auth_plugin": {
+                "state": "not_observed",
+                "value": null,
+                "reason_code": "R_ENCRYPTED_CONTENT"
+              },
+              "mysql.sql_template": {
+                "state": "not_observed",
+                "value": null,
+                "reason_code": "R_ENCRYPTED_CONTENT"
+              },
+              "mysql.sql_sha256": {
+                "state": "not_observed",
+                "value": null,
+                "reason_code": "R_ENCRYPTED_CONTENT"
+              }
+            }
+          }
+        }
+      ],
+      "notes": ""
+    },
+    {
+      "case_id": "redis_resp2_clear_key_value_script_drop",
+      "protocol": "redis",
+      "sensitivity": "test_only_synthetic_sentinel",
+      "raw_input": {
+        "password": "XBITS_TEST_ONLY_SENTINEL_REDIS_PASSWORD_9c21",
+        "auth_material": "XBITS_TEST_ONLY_SENTINEL_REDIS_PASSWORD_9c21",
+        "raw_key_bytes_hex": "58424954535f544553545f4f4e4c595f53454e54494e454c5f52454449535f4b45595fff00",
+        "raw_value": "XBITS_TEST_ONLY_SENTINEL_REDIS_VALUE_f01d",
+        "eval_script": "return redis.call('SET', KEYS[1], 'XBITS_TEST_ONLY_SENTINEL_REDIS_SCRIPT_LITERAL_33dd')",
+        "raw_error": "WRONGPASS invalid password XBITS_TEST_ONLY_SENTINEL_REDIS_PASSWORD_9c21 XBITS_TEST_ONLY_SENTINEL_REDIS_ERROR_TEXT_fe42",
+        "wire_transport": "plaintext_tcp"
+      },
+      "forbidden_sentinel_tokens": [
+        "XBITS_TEST_ONLY_SENTINEL_REDIS_PASSWORD_9c21",
+        "XBITS_TEST_ONLY_SENTINEL_REDIS_KEY_ÿ\u0000",
+        "XBITS_TEST_ONLY_SENTINEL_REDIS_KEY_",
+        "XBITS_TEST_ONLY_SENTINEL_REDIS_VALUE_f01d",
+        "return redis.call('SET', KEYS[1], 'XBITS_TEST_ONLY_SENTINEL_REDIS_SCRIPT_LITERAL_33dd')",
+        "XBITS_TEST_ONLY_SENTINEL_REDIS_SCRIPT_LITERAL_33dd",
+        "WRONGPASS invalid password XBITS_TEST_ONLY_SENTINEL_REDIS_PASSWORD_9c21 XBITS_TEST_ONLY_SENTINEL_REDIS_ERROR_TEXT_fe42",
+        "XBITS_TEST_ONLY_SENTINEL_REDIS_ERROR_TEXT_fe42"
+      ],
+      "safe_witnesses": [
+        "resp_raw_key_bytes_hash_before_emit",
+        "resp_error_raw_bytes_hash"
+      ],
+      "expected_safe_fields": {
+        "redis.key_bytes": {
+          "state": "present",
+          "value": 37,
+          "reason_code": null
+        },
+        "redis.key_sha256": {
+          "state": "present",
+          "value": "191b8cc68c2e2f2e25342d7d4f9108d420b3e6d563ceb8da830a48695afc04a6",
+          "reason_code": null
+        },
+        "redis.key_redacted": {
+          "state": "present",
+          "value": "XBITS***",
+          "reason_code": null
+        },
+        "redis.payload_bytes": {
+          "state": "present",
+          "value": 78,
+          "reason_code": null
+        },
+        "redis.reply_payload_bytes": {
+          "state": "present",
+          "value": 41,
+          "reason_code": null
+        },
+        "redis.eval_script_sha256": {
+          "state": "present",
+          "value": "39798d5f27bd5d1a61e0f4e2437f55d7bf95d4da7db10bb7e3350d6a54d85d1c",
+          "reason_code": null
+        },
+        "redis.error_code": {
+          "state": "present",
+          "value": "WRONGPASS",
+          "reason_code": null
+        },
+        "redis.error_message_sha256": {
+          "state": "present",
+          "value": "ce61d9a8fae22beb921ba722c507cfcca719a37c1ff9dcb5875d4a172d96e48a",
+          "reason_code": null
+        },
+        "redis.connection_outcome": {
+          "state": "present",
+          "value": "auth_failed",
+          "reason_code": null
+        }
+      },
+      "expected_safe_logs": [
+        {
+          "path": "xbits_db_redis",
+          "record": {
+            "protocol": "redis",
+            "schema": "xbits.db-observation/v1",
+            "fields": {
+              "redis.key_bytes": {
+                "state": "present",
+                "value": 37,
+                "reason_code": null
+              },
+              "redis.key_sha256": {
+                "state": "present",
+                "value": "191b8cc68c2e2f2e25342d7d4f9108d420b3e6d563ceb8da830a48695afc04a6",
+                "reason_code": null
+              },
+              "redis.key_redacted": {
+                "state": "present",
+                "value": "XBITS***",
+                "reason_code": null
+              },
+              "redis.payload_bytes": {
+                "state": "present",
+                "value": 78,
+                "reason_code": null
+              },
+              "redis.reply_payload_bytes": {
+                "state": "present",
+                "value": 41,
+                "reason_code": null
+              },
+              "redis.eval_script_sha256": {
+                "state": "present",
+                "value": "39798d5f27bd5d1a61e0f4e2437f55d7bf95d4da7db10bb7e3350d6a54d85d1c",
+                "reason_code": null
+              },
+              "redis.error_code": {
+                "state": "present",
+                "value": "WRONGPASS",
+                "reason_code": null
+              },
+              "redis.error_message_sha256": {
+                "state": "present",
+                "value": "ce61d9a8fae22beb921ba722c507cfcca719a37c1ff9dcb5875d4a172d96e48a",
+                "reason_code": null
+              },
+              "redis.connection_outcome": {
+                "state": "present",
+                "value": "auth_failed",
+                "reason_code": null
+              }
+            }
+          }
+        }
+      ],
+      "notes": "key_sha256 is SHA-256 of exact raw RESP bulk bytes (binary-safe, includes 0xff/0x00)."
+    },
+    {
+      "case_id": "redis_tls_detected_encrypted_witness",
+      "protocol": "redis",
+      "sensitivity": "test_only_synthetic_sentinel",
+      "raw_input": {
+        "password": "XBITS_TEST_ONLY_SENTINEL_REDIS_PASSWORD_9c21",
+        "raw_key_bytes_hex": "58424954535f544553545f4f4e4c595f53454e54494e454c5f52454449535f4b45595fff00",
+        "raw_value": "XBITS_TEST_ONLY_SENTINEL_REDIS_VALUE_f01d",
+        "wire_transport": "tls_client_hello_server_hello",
+        "ciphertext": "XBITS_TEST_ONLY_SENTINEL_REDIS_TLS_CIPHERTEXT_1b6b"
+      },
+      "forbidden_sentinel_tokens": [
+        "XBITS_TEST_ONLY_SENTINEL_REDIS_PASSWORD_9c21",
+        "XBITS_TEST_ONLY_SENTINEL_REDIS_KEY_ÿ\u0000",
+        "XBITS_TEST_ONLY_SENTINEL_REDIS_KEY_",
+        "XBITS_TEST_ONLY_SENTINEL_REDIS_VALUE_f01d",
+        "XBITS_TEST_ONLY_SENTINEL_REDIS_TLS_CIPHERTEXT_1b6b"
+      ],
+      "safe_witnesses": [
+        "tls_server_hello"
+      ],
+      "expected_safe_fields": {
+        "redis.tls_detected": {
+          "state": "present",
+          "value": true,
+          "reason_code": null
+        },
+        "redis.connection_outcome": {
+          "state": "present",
+          "value": "encrypted",
+          "reason_code": null
+        },
+        "redis.command": {
+          "state": "not_observed",
+          "value": null,
+          "reason_code": "R_ENCRYPTED_CONTENT"
+        },
+        "redis.key_sha256": {
+          "state": "not_observed",
+          "value": null,
+          "reason_code": "R_ENCRYPTED_CONTENT"
+        },
+        "redis.reply_type": {
+          "state": "not_observed",
+          "value": null,
+          "reason_code": "R_ENCRYPTED_CONTENT"
+        },
+        "redis.resp_version": {
+          "state": "not_observed",
+          "value": null,
+          "reason_code": "R_ENCRYPTED_CONTENT"
+        }
+      },
+      "expected_safe_logs": [
+        {
+          "path": "xbits_db_redis",
+          "record": {
+            "protocol": "redis",
+            "schema": "xbits.db-observation/v1",
+            "fields": {
+              "redis.tls_detected": {
+                "state": "present",
+                "value": true,
+                "reason_code": null
+              },
+              "redis.connection_outcome": {
+                "state": "present",
+                "value": "encrypted",
+                "reason_code": null
+              },
+              "redis.command": {
+                "state": "not_observed",
+                "value": null,
+                "reason_code": "R_ENCRYPTED_CONTENT"
+              },
+              "redis.key_sha256": {
+                "state": "not_observed",
+                "value": null,
+                "reason_code": "R_ENCRYPTED_CONTENT"
+              },
+              "redis.reply_type": {
+                "state": "not_observed",
+                "value": null,
+                "reason_code": "R_ENCRYPTED_CONTENT"
+              },
+              "redis.resp_version": {
+                "state": "not_observed",
+                "value": null,
+                "reason_code": "R_ENCRYPTED_CONTENT"
+              }
+            }
+          }
+        }
+      ],
+      "notes": ""
+    },
+    {
+      "case_id": "redis_evalsha_without_script_absent",
+      "protocol": "redis",
+      "sensitivity": "test_only_synthetic_sentinel",
+      "raw_input": {
+        "command": "EVALSHA",
+        "sha1": "0000000000000000000000000000000000000000",
+        "wire_transport": "resp_array_evalsha_no_script_body"
+      },
+      "forbidden_sentinel_tokens": [],
+      "safe_witnesses": [
+        "resp_evalsha_has_no_script_payload"
+      ],
+      "expected_safe_fields": {
+        "redis.command": {
+          "state": "present",
+          "value": "EVALSHA",
+          "reason_code": null
+        },
+        "redis.eval_script_sha256": {
+          "state": "absent",
+          "value": null,
+          "reason_code": "R_FIELD_STRUCTURALLY_ABSENT"
+        },
+        "redis.reply_type": {
+          "state": "present",
+          "value": "integer",
+          "reason_code": null
+        },
+        "redis.connection_outcome": {
+          "state": "present",
+          "value": "ok",
+          "reason_code": null
+        }
+      },
+      "expected_safe_logs": [
+        {
+          "path": "xbits_db_redis",
+          "record": {
+            "protocol": "redis",
+            "schema": "xbits.db-observation/v1",
+            "fields": {
+              "redis.command": {
+                "state": "present",
+                "value": "EVALSHA",
+                "reason_code": null
+              },
+              "redis.eval_script_sha256": {
+                "state": "absent",
+                "value": null,
+                "reason_code": "R_FIELD_STRUCTURALLY_ABSENT"
+              },
+              "redis.reply_type": {
+                "state": "present",
+                "value": "integer",
+                "reason_code": null
+              },
+              "redis.connection_outcome": {
+                "state": "present",
+                "value": "ok",
+                "reason_code": null
+              }
+            }
+          }
+        }
+      ],
+      "notes": "EVALSHA/EVALSHA_RO without script body is absent + R_FIELD_STRUCTURALLY_ABSENT; do not rehash SHA1 or guess script."
+    },
+    {
+      "case_id": "redis_port_only_not_evidence",
+      "protocol": "redis",
+      "sensitivity": "test_only_synthetic_sentinel",
+      "raw_input": {
+        "wire_transport": "no_packets_captured",
+        "transport_port": 6379
+      },
+      "forbidden_sentinel_tokens": [],
+      "safe_witnesses": [],
+      "expected_safe_fields": {
+        "redis.tls_detected": {
+          "state": "not_observed",
+          "value": null,
+          "reason_code": "R_ANALYZER_RECORD_MISSING"
+        },
+        "redis.connection_outcome": {
+          "state": "not_observed",
+          "value": null,
+          "reason_code": "R_ANALYZER_RECORD_MISSING"
+        },
+        "redis.command": {
+          "state": "not_observed",
+          "value": null,
+          "reason_code": "R_ANALYZER_RECORD_MISSING"
+        }
+      },
+      "expected_safe_logs": [
+        {
+          "path": "xbits_db_redis",
+          "record": {
+            "protocol": "redis",
+            "schema": "xbits.db-observation/v1",
+            "fields": {
+              "redis.tls_detected": {
+                "state": "not_observed",
+                "value": null,
+                "reason_code": "R_ANALYZER_RECORD_MISSING"
+              },
+              "redis.connection_outcome": {
+                "state": "not_observed",
+                "value": null,
+                "reason_code": "R_ANALYZER_RECORD_MISSING"
+              },
+              "redis.command": {
+                "state": "not_observed",
+                "value": null,
+                "reason_code": "R_ANALYZER_RECORD_MISSING"
+              }
+            }
+          }
+        }
+      ],
+      "notes": "Port 6379 alone must not create present encrypted/tls_detected/ok fields."
+    },
+    {
+      "case_id": "mssql_sql_utf16le_template_redaction",
+      "protocol": "mssql",
+      "sensitivity": "test_only_synthetic_sentinel",
+      "raw_input": {
+        "password": "XBITS_TEST_ONLY_SENTINEL_MSSQL_PASSWORD_7f2e",
+        "raw_sql_utf16le_hex": "530045004c004500430054002000690064002000460052004f004d002000640062006f002e006100630063006f0075006e007400730020005700480045005200450020006e0061006d00650020003d0020004e002700580042004900540053005f0054004500530054005f004f004e004c0059005f00530045004e00540049004e0045004c005f004d005300530051004c005f00530051004c005f004c00490054004500520041004c005f0065003500610031002700200041004e00440020006900640020003d00200037003700",
+        "raw_sql_text": "SELECT id FROM dbo.accounts WHERE name = N'XBITS_TEST_ONLY_SENTINEL_MSSQL_SQL_LITERAL_e5a1' AND id = 77",
+        "result_row_value": "XBITS_TEST_ONLY_SENTINEL_MSSQL_RESULT_ROW_VALUE_ab39",
+        "raw_error": "Invalid object name 'XBITS_TEST_ONLY_SENTINEL_MSSQL_ERROR_TEXT_d04c'",
+        "wire_transport": "tds7.4_plaintext_prelogin_login7_sqlbatch"
+      },
+      "forbidden_sentinel_tokens": [
+        "XBITS_TEST_ONLY_SENTINEL_MSSQL_PASSWORD_7f2e",
+        "XBITS_TEST_ONLY_SENTINEL_MSSQL_SQL_LITERAL_e5a1",
+        "SELECT id FROM dbo.accounts WHERE name = N'XBITS_TEST_ONLY_SENTINEL_MSSQL_SQL_LITERAL_e5a1' AND id = 77",
+        "XBITS_TEST_ONLY_SENTINEL_MSSQL_RESULT_ROW_VALUE_ab39",
+        "Invalid object name 'XBITS_TEST_ONLY_SENTINEL_MSSQL_ERROR_TEXT_d04c'",
+        "XBITS_TEST_ONLY_SENTINEL_MSSQL_ERROR_TEXT_d04c"
+      ],
+      "safe_witnesses": [
+        "tds_sqlbatch_utf16le_decoded_then_parameterized",
+        "tds_error_message_hashed"
+      ],
+      "expected_safe_fields": {
+        "mssql.sql_template": {
+          "state": "present",
+          "value": "SELECT id FROM dbo.accounts WHERE name = ? AND id = ?",
+          "reason_code": null
+        },
+        "mssql.sql_sha256": {
+          "state": "present",
+          "value": "89e232934c5e3fe8bea25258cfd7fc1c6ab0c22d8aaa4650e716189f37f24bf3",
+          "reason_code": null
+        },
+        "mssql.error_message_sha256": {
+          "state": "present",
+          "value": "fadbf9d02cb87c3af57ee4acb1f05659c151afe39e52f76a0e65e0a32a0124ee",
+          "reason_code": null
+        },
+        "mssql.done_rowcount": {
+          "state": "present",
+          "value": 1,
+          "reason_code": null
+        },
+        "mssql.connection_outcome": {
+          "state": "present",
+          "value": "ok",
+          "reason_code": null
+        },
+        "mssql.session_encryption": {
+          "state": "present",
+          "value": "none",
+          "reason_code": null
+        }
+      },
+      "expected_safe_logs": [
+        {
+          "path": "xbits_db_mssql",
+          "record": {
+            "protocol": "mssql",
+            "schema": "xbits.db-observation/v1",
+            "fields": {
+              "mssql.sql_template": {
+                "state": "present",
+                "value": "SELECT id FROM dbo.accounts WHERE name = ? AND id = ?",
+                "reason_code": null
+              },
+              "mssql.sql_sha256": {
+                "state": "present",
+                "value": "89e232934c5e3fe8bea25258cfd7fc1c6ab0c22d8aaa4650e716189f37f24bf3",
+                "reason_code": null
+              },
+              "mssql.error_message_sha256": {
+                "state": "present",
+                "value": "fadbf9d02cb87c3af57ee4acb1f05659c151afe39e52f76a0e65e0a32a0124ee",
+                "reason_code": null
+              },
+              "mssql.done_rowcount": {
+                "state": "present",
+                "value": 1,
+                "reason_code": null
+              },
+              "mssql.connection_outcome": {
+                "state": "present",
+                "value": "ok",
+                "reason_code": null
+              },
+              "mssql.session_encryption": {
+                "state": "present",
+                "value": "none",
+                "reason_code": null
+              }
+            }
+          }
+        }
+      ],
+      "notes": "TDS Unicode SQL is decoded from UTF-16LE before sql-template-v1 and UTF-8 SHA-256; MSSQL error_message_sha256 hashes raw UTF-16LE ERROR message payload bytes per error-message-v1."
+    },
+    {
+      "case_id": "mssql_error_token_severity_state_line_redaction",
+      "protocol": "mssql",
+      "sensitivity": "test_only_synthetic_sentinel",
+      "raw_input": {
+        "raw_error_utf16le_hex": "49006e00760061006c006900640020006f0062006a0065006300740020006e0061006d00650020002700580042004900540053005f0054004500530054005f004f004e004c0059005f00530045004e00540049004e0045004c005f004d005300530051004c005f004500520052004f0052005f0054004500580054005f0064003000340063002700",
+        "raw_error": "Invalid object name 'XBITS_TEST_ONLY_SENTINEL_MSSQL_ERROR_TEXT_d04c'",
+        "error_number": 208,
+        "error_severity": 16,
+        "error_state": 1,
+        "error_line": 7,
+        "wire_transport": "tds74_plaintext_sqlbatch_error_token_0xaa"
+      },
+      "forbidden_sentinel_tokens": [
+        "Invalid object name 'XBITS_TEST_ONLY_SENTINEL_MSSQL_ERROR_TEXT_d04c'",
+        "XBITS_TEST_ONLY_SENTINEL_MSSQL_ERROR_TEXT_d04c"
+      ],
+      "safe_witnesses": [
+        "tds_error_token_0xAA",
+        "error_message_hash_utf16le_only"
+      ],
+      "expected_safe_fields": {
+        "mssql.error_number": {
+          "state": "present",
+          "value": 208,
+          "reason_code": null
+        },
+        "mssql.error_severity": {
+          "state": "present",
+          "value": 16,
+          "reason_code": null
+        },
+        "mssql.error_state": {
+          "state": "present",
+          "value": 1,
+          "reason_code": null
+        },
+        "mssql.error_line": {
+          "state": "present",
+          "value": 7,
+          "reason_code": null
+        },
+        "mssql.error_phase": {
+          "state": "present",
+          "value": "statement",
+          "reason_code": null
+        },
+        "mssql.error_message_sha256": {
+          "state": "present",
+          "value": "fadbf9d02cb87c3af57ee4acb1f05659c151afe39e52f76a0e65e0a32a0124ee",
+          "reason_code": null
+        },
+        "mssql.connection_outcome": {
+          "state": "present",
+          "value": "error",
+          "reason_code": null
+        }
+      },
+      "expected_safe_logs": [
+        {
+          "path": "xbits_db_mssql",
+          "record": {
+            "protocol": "mssql",
+            "schema": "xbits.db-observation/v1",
+            "fields": {
+              "mssql.error_number": {
+                "state": "present",
+                "value": 208,
+                "reason_code": null
+              },
+              "mssql.error_severity": {
+                "state": "present",
+                "value": 16,
+                "reason_code": null
+              },
+              "mssql.error_state": {
+                "state": "present",
+                "value": 1,
+                "reason_code": null
+              },
+              "mssql.error_line": {
+                "state": "present",
+                "value": 7,
+                "reason_code": null
+              },
+              "mssql.error_phase": {
+                "state": "present",
+                "value": "statement",
+                "reason_code": null
+              },
+              "mssql.error_message_sha256": {
+                "state": "present",
+                "value": "fadbf9d02cb87c3af57ee4acb1f05659c151afe39e52f76a0e65e0a32a0124ee",
+                "reason_code": null
+              },
+              "mssql.connection_outcome": {
+                "state": "present",
+                "value": "error",
+                "reason_code": null
+              }
+            }
+          }
+        }
+      ],
+      "notes": "error_severity/error_state/error_line are independent P1 overlay fields; raw ERROR MsgText UTF-16LE bytes are only hashed for error_message_sha256 and never emitted."
+    },
+    {
+      "case_id": "mssql_ntlm_kerberos_username_decode_unsupported",
+      "protocol": "mssql",
+      "sensitivity": "test_only_synthetic_sentinel",
+      "raw_input": {
+        "auth_material_ntlm": "XBITS_TEST_ONLY_SENTINEL_MSSQL_NTLM_TOKEN_a1b2",
+        "auth_material_kerberos": "XBITS_TEST_ONLY_SENTINEL_MSSQL_KERBEROS_TOKEN_c3d4",
+        "wire_transport": "tds7.4_login7_integrated_security"
+      },
+      "forbidden_sentinel_tokens": [
+        "XBITS_TEST_ONLY_SENTINEL_MSSQL_NTLM_TOKEN_a1b2",
+        "XBITS_TEST_ONLY_SENTINEL_MSSQL_KERBEROS_TOKEN_c3d4"
+      ],
+      "safe_witnesses": [
+        "login7_sspi_ntlm_token"
+      ],
+      "expected_safe_fields": {
+        "mssql.auth_mechanism": {
+          "state": "present",
+          "value": "ntlm",
+          "reason_code": null
+        },
+        "mssql.auth_success": {
+          "state": "present",
+          "value": true,
+          "reason_code": null
+        },
+        "mssql.username": {
+          "state": "not_observed",
+          "value": null,
+          "reason_code": "R_FIELD_DECODE_UNSUPPORTED"
+        },
+        "mssql.connection_outcome": {
+          "state": "present",
+          "value": "ok",
+          "reason_code": null
+        }
+      },
+      "expected_safe_logs": [
+        {
+          "path": "xbits_db_mssql",
+          "record": {
+            "protocol": "mssql",
+            "schema": "xbits.db-observation/v1",
+            "fields": {
+              "mssql.auth_mechanism": {
+                "state": "present",
+                "value": "ntlm",
+                "reason_code": null
+              },
+              "mssql.auth_success": {
+                "state": "present",
+                "value": true,
+                "reason_code": null
+              },
+              "mssql.username": {
+                "state": "not_observed",
+                "value": null,
+                "reason_code": "R_FIELD_DECODE_UNSUPPORTED"
+              },
+              "mssql.connection_outcome": {
+                "state": "present",
+                "value": "ok",
+                "reason_code": null
+              }
+            }
+          }
+        }
+      ],
+      "notes": "Healthy parser with opaque NTLM/Kerberos token uses field-level R_FIELD_DECODE_UNSUPPORTED, never R_ANALYZER_UNAVAILABLE."
+    },
+    {
+      "case_id": "mssql_kerberos_username_decode_unsupported",
+      "protocol": "mssql",
+      "sensitivity": "test_only_synthetic_sentinel",
+      "raw_input": {
+        "auth_material_kerberos": "XBITS_TEST_ONLY_SENTINEL_MSSQL_KERBEROS_TOKEN_c3d4",
+        "wire_transport": "tds7.4_login7_integrated_security"
+      },
+      "forbidden_sentinel_tokens": [
+        "XBITS_TEST_ONLY_SENTINEL_MSSQL_KERBEROS_TOKEN_c3d4"
+      ],
+      "safe_witnesses": [
+        "login7_sspi_kerberos_token"
+      ],
+      "expected_safe_fields": {
+        "mssql.auth_mechanism": {
+          "state": "present",
+          "value": "kerberos",
+          "reason_code": null
+        },
+        "mssql.auth_success": {
+          "state": "present",
+          "value": true,
+          "reason_code": null
+        },
+        "mssql.username": {
+          "state": "not_observed",
+          "value": null,
+          "reason_code": "R_FIELD_DECODE_UNSUPPORTED"
+        },
+        "mssql.connection_outcome": {
+          "state": "present",
+          "value": "ok",
+          "reason_code": null
+        }
+      },
+      "expected_safe_logs": [
+        {
+          "path": "xbits_db_mssql",
+          "record": {
+            "protocol": "mssql",
+            "schema": "xbits.db-observation/v1",
+            "fields": {
+              "mssql.auth_mechanism": {
+                "state": "present",
+                "value": "kerberos",
+                "reason_code": null
+              },
+              "mssql.auth_success": {
+                "state": "present",
+                "value": true,
+                "reason_code": null
+              },
+              "mssql.username": {
+                "state": "not_observed",
+                "value": null,
+                "reason_code": "R_FIELD_DECODE_UNSUPPORTED"
+              },
+              "mssql.connection_outcome": {
+                "state": "present",
+                "value": "ok",
+                "reason_code": null
+              }
+            }
+          }
+        }
+      ],
+      "notes": ""
+    },
+    {
+      "case_id": "mssql_prelogin_encrypt_req_only_not_encrypted",
+      "protocol": "mssql",
+      "sensitivity": "test_only_synthetic_sentinel",
+      "raw_input": {
+        "raw_sql": "SELECT id FROM dbo.accounts WHERE name = N'XBITS_TEST_ONLY_SENTINEL_MSSQL_SQL_LITERAL_e5a1' AND id = 77",
+        "wire_transport": "prelogin_encryption_req_only_no_tls_handshake"
+      },
+      "forbidden_sentinel_tokens": [
+        "XBITS_TEST_ONLY_SENTINEL_MSSQL_SQL_LITERAL_e5a1",
+        "SELECT id FROM dbo.accounts WHERE name = N'XBITS_TEST_ONLY_SENTINEL_MSSQL_SQL_LITERAL_e5a1' AND id = 77"
+      ],
+      "safe_witnesses": [
+        "prelogin_plaintext_encryption_option"
+      ],
+      "expected_safe_fields": {
+        "mssql.prelogin_encryption": {
+          "state": "present",
+          "value": "ENCRYPT_REQ",
+          "reason_code": null
+        },
+        "mssql.tls_negotiated": {
+          "state": "not_observed",
+          "value": null,
+          "reason_code": "R_REASSEMBLY_INCOMPLETE"
+        },
+        "mssql.session_encryption": {
+          "state": "not_observed",
+          "value": null,
+          "reason_code": "R_REASSEMBLY_INCOMPLETE"
+        },
+        "mssql.connection_outcome": {
+          "state": "not_observed",
+          "value": null,
+          "reason_code": "R_REASSEMBLY_INCOMPLETE"
+        }
+      },
+      "expected_safe_logs": [
+        {
+          "path": "xbits_db_mssql",
+          "record": {
+            "protocol": "mssql",
+            "schema": "xbits.db-observation/v1",
+            "fields": {
+              "mssql.prelogin_encryption": {
+                "state": "present",
+                "value": "ENCRYPT_REQ",
+                "reason_code": null
+              },
+              "mssql.tls_negotiated": {
+                "state": "not_observed",
+                "value": null,
+                "reason_code": "R_REASSEMBLY_INCOMPLETE"
+              },
+              "mssql.session_encryption": {
+                "state": "not_observed",
+                "value": null,
+                "reason_code": "R_REASSEMBLY_INCOMPLETE"
+              },
+              "mssql.connection_outcome": {
+                "state": "not_observed",
+                "value": null,
+                "reason_code": "R_REASSEMBLY_INCOMPLETE"
+              }
+            }
+          }
+        }
+      ],
+      "notes": "PRELOGIN option alone cannot prove TLS, login_only/full, or ok."
+    },
+    {
+      "case_id": "mssql_tds74_login_only_tls_witness",
+      "protocol": "mssql",
+      "sensitivity": "test_only_synthetic_sentinel",
+      "raw_input": {
+        "password": "XBITS_TEST_ONLY_SENTINEL_MSSQL_PASSWORD_7f2e",
+        "raw_sql": "SELECT id FROM dbo.accounts WHERE name = N'XBITS_TEST_ONLY_SENTINEL_MSSQL_SQL_LITERAL_e5a1' AND id = 77",
+        "wire_transport": "prelogin_plaintext_plus_tls_handshake_login_packet_encrypted",
+        "ciphertext": "XBITS_TEST_ONLY_SENTINEL_MSSQL_TLS_CIPHERTEXT_90cd"
+      },
+      "forbidden_sentinel_tokens": [
+        "XBITS_TEST_ONLY_SENTINEL_MSSQL_PASSWORD_7f2e",
+        "XBITS_TEST_ONLY_SENTINEL_MSSQL_SQL_LITERAL_e5a1",
+        "SELECT id FROM dbo.accounts WHERE name = N'XBITS_TEST_ONLY_SENTINEL_MSSQL_SQL_LITERAL_e5a1' AND id = 77",
+        "XBITS_TEST_ONLY_SENTINEL_MSSQL_TLS_CIPHERTEXT_90cd"
+      ],
+      "safe_witnesses": [
+        "prelogin_plaintext",
+        "tls_server_hello",
+        "login_only_encrypted_login7"
+      ],
+      "expected_safe_fields": {
+        "mssql.tds_version": {
+          "state": "present",
+          "value": "7.4",
+          "reason_code": null
+        },
+        "mssql.prelogin_encryption": {
+          "state": "present",
+          "value": "ENCRYPT_ON",
+          "reason_code": null
+        },
+        "mssql.tls_negotiated": {
+          "state": "present",
+          "value": true,
+          "reason_code": null
+        },
+        "mssql.session_encryption": {
+          "state": "present",
+          "value": "login_only",
+          "reason_code": null
+        },
+        "mssql.connection_outcome": {
+          "state": "present",
+          "value": "encrypted",
+          "reason_code": null
+        },
+        "mssql.username": {
+          "state": "not_observed",
+          "value": null,
+          "reason_code": "R_ENCRYPTED_CONTENT"
+        },
+        "mssql.sql_template": {
+          "state": "not_observed",
+          "value": null,
+          "reason_code": "R_ENCRYPTED_CONTENT"
+        },
+        "mssql.sql_sha256": {
+          "state": "not_observed",
+          "value": null,
+          "reason_code": "R_ENCRYPTED_CONTENT"
+        }
+      },
+      "expected_safe_logs": [
+        {
+          "path": "xbits_db_mssql",
+          "record": {
+            "protocol": "mssql",
+            "schema": "xbits.db-observation/v1",
+            "fields": {
+              "mssql.tds_version": {
+                "state": "present",
+                "value": "7.4",
+                "reason_code": null
+              },
+              "mssql.prelogin_encryption": {
+                "state": "present",
+                "value": "ENCRYPT_ON",
+                "reason_code": null
+              },
+              "mssql.tls_negotiated": {
+                "state": "present",
+                "value": true,
+                "reason_code": null
+              },
+              "mssql.session_encryption": {
+                "state": "present",
+                "value": "login_only",
+                "reason_code": null
+              },
+              "mssql.connection_outcome": {
+                "state": "present",
+                "value": "encrypted",
+                "reason_code": null
+              },
+              "mssql.username": {
+                "state": "not_observed",
+                "value": null,
+                "reason_code": "R_ENCRYPTED_CONTENT"
+              },
+              "mssql.sql_template": {
+                "state": "not_observed",
+                "value": null,
+                "reason_code": "R_ENCRYPTED_CONTENT"
+              },
+              "mssql.sql_sha256": {
+                "state": "not_observed",
+                "value": null,
+                "reason_code": "R_ENCRYPTED_CONTENT"
+              }
+            }
+          }
+        }
+      ],
+      "notes": ""
+    },
+    {
+      "case_id": "mssql_analyzer_unavailable_only_when_not_deployed",
+      "protocol": "mssql",
+      "sensitivity": "test_only_synthetic_sentinel",
+      "raw_input": {
+        "analyzer_component": "xbits/db/mssql",
+        "analyzer_state": "not_deployed_or_crashed"
+      },
+      "forbidden_sentinel_tokens": [],
+      "safe_witnesses": [
+        "analyzer_component_unavailable"
+      ],
+      "expected_safe_fields": {
+        "mssql.username": {
+          "state": "not_observed",
+          "value": null,
+          "reason_code": "R_ANALYZER_UNAVAILABLE"
+        },
+        "mssql.connection_outcome": {
+          "state": "not_observed",
+          "value": null,
+          "reason_code": "R_ANALYZER_UNAVAILABLE"
+        },
+        "mssql.auth_mechanism": {
+          "state": "not_observed",
+          "value": null,
+          "reason_code": "R_ANALYZER_UNAVAILABLE"
+        }
+      },
+      "expected_safe_logs": [
+        {
+          "path": "xbits_db_mssql",
+          "record": {
+            "protocol": "mssql",
+            "schema": "xbits.db-observation/v1",
+            "fields": {
+              "mssql.username": {
+                "state": "not_observed",
+                "value": null,
+                "reason_code": "R_ANALYZER_UNAVAILABLE"
+              },
+              "mssql.connection_outcome": {
+                "state": "not_observed",
+                "value": null,
+                "reason_code": "R_ANALYZER_UNAVAILABLE"
+              },
+              "mssql.auth_mechanism": {
+                "state": "not_observed",
+                "value": null,
+                "reason_code": "R_ANALYZER_UNAVAILABLE"
+              }
+            }
+          }
+        }
+      ],
+      "notes": "R_ANALYZER_UNAVAILABLE is only for not deployed/disabled/crashed component, not NTLM decode gaps."
+    },
+    {
+      "case_id": "oracle_ttc_sql_error_redaction",
+      "protocol": "oracle",
+      "sensitivity": "test_only_synthetic_sentinel",
+      "raw_input": {
+        "password": "XBITS_TEST_ONLY_SENTINEL_ORACLE_PASSWORD_5b6c",
+        "raw_sql": "SELECT id FROM hr.employees WHERE name = 'XBITS_TEST_ONLY_SENTINEL_ORACLE_SQL_LITERAL_8d7e' AND id = 21",
+        "result_row_value": "XBITS_TEST_ONLY_SENTINEL_ORACLE_RESULT_ROW_VALUE_2f91",
+        "raw_error": "ORA-00942: table or view does not exist XBITS_TEST_ONLY_SENTINEL_ORACLE_ERROR_TEXT_6a30",
+        "wire_transport": "tns_connect_data_ttc_plaintext"
+      },
+      "forbidden_sentinel_tokens": [
+        "XBITS_TEST_ONLY_SENTINEL_ORACLE_PASSWORD_5b6c",
+        "XBITS_TEST_ONLY_SENTINEL_ORACLE_SQL_LITERAL_8d7e",
+        "SELECT id FROM hr.employees WHERE name = 'XBITS_TEST_ONLY_SENTINEL_ORACLE_SQL_LITERAL_8d7e' AND id = 21",
+        "XBITS_TEST_ONLY_SENTINEL_ORACLE_RESULT_ROW_VALUE_2f91",
+        "ORA-00942: table or view does not exist XBITS_TEST_ONLY_SENTINEL_ORACLE_ERROR_TEXT_6a30",
+        "XBITS_TEST_ONLY_SENTINEL_ORACLE_ERROR_TEXT_6a30"
+      ],
+      "safe_witnesses": [
+        "tns_plaintext_ttc_sql_hash_before_emit"
+      ],
+      "expected_safe_fields": {
+        "oracle.sql_template": {
+          "state": "present",
+          "value": "SELECT id FROM hr.employees WHERE name = ? AND id = ?",
+          "reason_code": null
+        },
+        "oracle.sql_sha256": {
+          "state": "present",
+          "value": "f769e9340b95934b664d46cf864fa57f2b26808f0a93e6f549f508d26891ec35",
+          "reason_code": null
+        },
+        "oracle.error_code": {
+          "state": "present",
+          "value": "ORA-00942",
+          "reason_code": null
+        },
+        "oracle.error_phase": {
+          "state": "present",
+          "value": "statement",
+          "reason_code": null
+        },
+        "oracle.error_message_sha256": {
+          "state": "present",
+          "value": "82a59f09c14ae4a9329eba3135a22ba4f911c88f859f7dc170dd434579b56450",
+          "reason_code": null
+        },
+        "oracle.row_count": {
+          "state": "present",
+          "value": 2,
+          "reason_code": null
+        },
+        "oracle.connection_outcome": {
+          "state": "present",
+          "value": "error",
+          "reason_code": null
+        },
+        "oracle.raw_sql_ref": {
+          "state": "not_applicable",
+          "value": null,
+          "reason_code": "R_FIELD_NOT_APPLICABLE"
+        }
+      },
+      "expected_safe_logs": [
+        {
+          "path": "xbits_db_oracle",
+          "record": {
+            "protocol": "oracle",
+            "schema": "xbits.db-observation/v1",
+            "fields": {
+              "oracle.sql_template": {
+                "state": "present",
+                "value": "SELECT id FROM hr.employees WHERE name = ? AND id = ?",
+                "reason_code": null
+              },
+              "oracle.sql_sha256": {
+                "state": "present",
+                "value": "f769e9340b95934b664d46cf864fa57f2b26808f0a93e6f549f508d26891ec35",
+                "reason_code": null
+              },
+              "oracle.error_code": {
+                "state": "present",
+                "value": "ORA-00942",
+                "reason_code": null
+              },
+              "oracle.error_phase": {
+                "state": "present",
+                "value": "statement",
+                "reason_code": null
+              },
+              "oracle.error_message_sha256": {
+                "state": "present",
+                "value": "82a59f09c14ae4a9329eba3135a22ba4f911c88f859f7dc170dd434579b56450",
+                "reason_code": null
+              },
+              "oracle.row_count": {
+                "state": "present",
+                "value": 2,
+                "reason_code": null
+              },
+              "oracle.connection_outcome": {
+                "state": "present",
+                "value": "error",
+                "reason_code": null
+              },
+              "oracle.raw_sql_ref": {
+                "state": "not_applicable",
+                "value": null,
+                "reason_code": "R_FIELD_NOT_APPLICABLE"
+              }
+            }
+          }
+        }
+      ],
+      "notes": ""
+    },
+    {
+      "case_id": "oracle_native_encryption_witness",
+      "protocol": "oracle",
+      "sensitivity": "test_only_synthetic_sentinel",
+      "raw_input": {
+        "password": "XBITS_TEST_ONLY_SENTINEL_ORACLE_PASSWORD_5b6c",
+        "raw_sql": "SELECT id FROM hr.employees WHERE name = 'XBITS_TEST_ONLY_SENTINEL_ORACLE_SQL_LITERAL_8d7e' AND id = 21",
+        "wire_transport": "tns_connect_plaintext_native_encryption_accepted_ciphertext",
+        "connect_descriptor": "(DESCRIPTION=(ADDRESS=(PROTOCOL=TCP)(HOST=127.0.0.1)(PORT=1521))(CONNECT_DATA=(SERVICE_NAME=ORCLPDB1)(SID=ORCL)(USER=SCOTT)(PROGRAM=sqlplus)(TERMINAL=xterm)(MACHINE=clienthost)))",
+        "ciphertext": "XBITS_TEST_ONLY_SENTINEL_ORACLE_NATIVE_CIPHERTEXT_12ab"
+      },
+      "forbidden_sentinel_tokens": [
+        "XBITS_TEST_ONLY_SENTINEL_ORACLE_PASSWORD_5b6c",
+        "XBITS_TEST_ONLY_SENTINEL_ORACLE_SQL_LITERAL_8d7e",
+        "SELECT id FROM hr.employees WHERE name = 'XBITS_TEST_ONLY_SENTINEL_ORACLE_SQL_LITERAL_8d7e' AND id = 21",
+        "XBITS_TEST_ONLY_SENTINEL_ORACLE_NATIVE_CIPHERTEXT_12ab"
+      ],
+      "safe_witnesses": [
+        "tns_connect_plaintext",
+        "ttc_native_encryption_accepted"
+      ],
+      "expected_safe_fields": {
+        "oracle.command_code": {
+          "state": "not_observed",
+          "value": null,
+          "reason_code": "R_ENCRYPTED_CONTENT"
+        },
+        "oracle.service_name": {
+          "state": "present",
+          "value": "ORCLPDB1",
+          "reason_code": null
+        },
+        "oracle.sid": {
+          "state": "present",
+          "value": "ORCL",
+          "reason_code": null
+        },
+        "oracle.username": {
+          "state": "present",
+          "value": "SCOTT",
+          "reason_code": null
+        },
+        "oracle.client_program": {
+          "state": "present",
+          "value": "sqlplus",
+          "reason_code": null
+        },
+        "oracle.client_machine": {
+          "state": "present",
+          "value": "clienthost",
+          "reason_code": null
+        },
+        "oracle.terminal": {
+          "state": "present",
+          "value": "xterm",
+          "reason_code": null
+        },
+        "oracle.native_encryption": {
+          "state": "present",
+          "value": true,
+          "reason_code": null
+        },
+        "oracle.tls_negotiated": {
+          "state": "present",
+          "value": false,
+          "reason_code": null
+        },
+        "oracle.connection_outcome": {
+          "state": "present",
+          "value": "encrypted",
+          "reason_code": null
+        },
+        "oracle.auth_mechanism": {
+          "state": "not_observed",
+          "value": null,
+          "reason_code": "R_ENCRYPTED_CONTENT"
+        },
+        "oracle.auth_success": {
+          "state": "not_observed",
+          "value": null,
+          "reason_code": "R_ENCRYPTED_CONTENT"
+        },
+        "oracle.sql_template": {
+          "state": "not_observed",
+          "value": null,
+          "reason_code": "R_ENCRYPTED_CONTENT"
+        },
+        "oracle.sql_sha256": {
+          "state": "not_observed",
+          "value": null,
+          "reason_code": "R_ENCRYPTED_CONTENT"
+        }
+      },
+      "expected_safe_logs": [
+        {
+          "path": "xbits_db_oracle",
+          "record": {
+            "protocol": "oracle",
+            "schema": "xbits.db-observation/v1",
+            "fields": {
+              "oracle.command_code": {
+                "state": "not_observed",
+                "value": null,
+                "reason_code": "R_ENCRYPTED_CONTENT"
+              },
+              "oracle.service_name": {
+                "state": "present",
+                "value": "ORCLPDB1",
+                "reason_code": null
+              },
+              "oracle.sid": {
+                "state": "present",
+                "value": "ORCL",
+                "reason_code": null
+              },
+              "oracle.username": {
+                "state": "present",
+                "value": "SCOTT",
+                "reason_code": null
+              },
+              "oracle.client_program": {
+                "state": "present",
+                "value": "sqlplus",
+                "reason_code": null
+              },
+              "oracle.client_machine": {
+                "state": "present",
+                "value": "clienthost",
+                "reason_code": null
+              },
+              "oracle.terminal": {
+                "state": "present",
+                "value": "xterm",
+                "reason_code": null
+              },
+              "oracle.native_encryption": {
+                "state": "present",
+                "value": true,
+                "reason_code": null
+              },
+              "oracle.tls_negotiated": {
+                "state": "present",
+                "value": false,
+                "reason_code": null
+              },
+              "oracle.connection_outcome": {
+                "state": "present",
+                "value": "encrypted",
+                "reason_code": null
+              },
+              "oracle.auth_mechanism": {
+                "state": "not_observed",
+                "value": null,
+                "reason_code": "R_ENCRYPTED_CONTENT"
+              },
+              "oracle.auth_success": {
+                "state": "not_observed",
+                "value": null,
+                "reason_code": "R_ENCRYPTED_CONTENT"
+              },
+              "oracle.sql_template": {
+                "state": "not_observed",
+                "value": null,
+                "reason_code": "R_ENCRYPTED_CONTENT"
+              },
+              "oracle.sql_sha256": {
+                "state": "not_observed",
+                "value": null,
+                "reason_code": "R_ENCRYPTED_CONTENT"
+              }
+            }
+          }
+        }
+      ],
+      "notes": ""
+    },
+    {
+      "case_id": "oracle_tcps_tls_witness",
+      "protocol": "oracle",
+      "sensitivity": "test_only_synthetic_sentinel",
+      "raw_input": {
+        "password": "XBITS_TEST_ONLY_SENTINEL_ORACLE_PASSWORD_5b6c",
+        "raw_sql": "SELECT id FROM hr.employees WHERE name = 'XBITS_TEST_ONLY_SENTINEL_ORACLE_SQL_LITERAL_8d7e' AND id = 21",
+        "wire_transport": "tls_client_hello_server_hello_tcps",
+        "ciphertext": "XBITS_TEST_ONLY_SENTINEL_ORACLE_TCPS_CIPHERTEXT_44aa"
+      },
+      "forbidden_sentinel_tokens": [
+        "XBITS_TEST_ONLY_SENTINEL_ORACLE_PASSWORD_5b6c",
+        "XBITS_TEST_ONLY_SENTINEL_ORACLE_SQL_LITERAL_8d7e",
+        "SELECT id FROM hr.employees WHERE name = 'XBITS_TEST_ONLY_SENTINEL_ORACLE_SQL_LITERAL_8d7e' AND id = 21",
+        "XBITS_TEST_ONLY_SENTINEL_ORACLE_TCPS_CIPHERTEXT_44aa"
+      ],
+      "safe_witnesses": [
+        "tls_server_hello_tcps"
+      ],
+      "expected_safe_fields": {
+        "oracle.tls_negotiated": {
+          "state": "present",
+          "value": true,
+          "reason_code": null
+        },
+        "oracle.connection_outcome": {
+          "state": "present",
+          "value": "encrypted",
+          "reason_code": null
+        },
+        "oracle.native_encryption": {
+          "state": "not_observed",
+          "value": null,
+          "reason_code": "R_ENCRYPTED_CONTENT"
+        },
+        "oracle.command_code": {
+          "state": "not_observed",
+          "value": null,
+          "reason_code": "R_ENCRYPTED_CONTENT"
+        },
+        "oracle.service_name": {
+          "state": "not_observed",
+          "value": null,
+          "reason_code": "R_ENCRYPTED_CONTENT"
+        },
+        "oracle.sid": {
+          "state": "not_observed",
+          "value": null,
+          "reason_code": "R_ENCRYPTED_CONTENT"
+        },
+        "oracle.username": {
+          "state": "not_observed",
+          "value": null,
+          "reason_code": "R_ENCRYPTED_CONTENT"
+        },
+        "oracle.client_program": {
+          "state": "not_observed",
+          "value": null,
+          "reason_code": "R_ENCRYPTED_CONTENT"
+        },
+        "oracle.client_machine": {
+          "state": "not_observed",
+          "value": null,
+          "reason_code": "R_ENCRYPTED_CONTENT"
+        },
+        "oracle.terminal": {
+          "state": "not_observed",
+          "value": null,
+          "reason_code": "R_ENCRYPTED_CONTENT"
+        },
+        "oracle.sql_template": {
+          "state": "not_observed",
+          "value": null,
+          "reason_code": "R_ENCRYPTED_CONTENT"
+        },
+        "oracle.sql_sha256": {
+          "state": "not_observed",
+          "value": null,
+          "reason_code": "R_ENCRYPTED_CONTENT"
+        }
+      },
+      "expected_safe_logs": [
+        {
+          "path": "xbits_db_oracle",
+          "record": {
+            "protocol": "oracle",
+            "schema": "xbits.db-observation/v1",
+            "fields": {
+              "oracle.tls_negotiated": {
+                "state": "present",
+                "value": true,
+                "reason_code": null
+              },
+              "oracle.connection_outcome": {
+                "state": "present",
+                "value": "encrypted",
+                "reason_code": null
+              },
+              "oracle.native_encryption": {
+                "state": "not_observed",
+                "value": null,
+                "reason_code": "R_ENCRYPTED_CONTENT"
+              },
+              "oracle.command_code": {
+                "state": "not_observed",
+                "value": null,
+                "reason_code": "R_ENCRYPTED_CONTENT"
+              },
+              "oracle.service_name": {
+                "state": "not_observed",
+                "value": null,
+                "reason_code": "R_ENCRYPTED_CONTENT"
+              },
+              "oracle.sid": {
+                "state": "not_observed",
+                "value": null,
+                "reason_code": "R_ENCRYPTED_CONTENT"
+              },
+              "oracle.username": {
+                "state": "not_observed",
+                "value": null,
+                "reason_code": "R_ENCRYPTED_CONTENT"
+              },
+              "oracle.client_program": {
+                "state": "not_observed",
+                "value": null,
+                "reason_code": "R_ENCRYPTED_CONTENT"
+              },
+              "oracle.client_machine": {
+                "state": "not_observed",
+                "value": null,
+                "reason_code": "R_ENCRYPTED_CONTENT"
+              },
+              "oracle.terminal": {
+                "state": "not_observed",
+                "value": null,
+                "reason_code": "R_ENCRYPTED_CONTENT"
+              },
+              "oracle.sql_template": {
+                "state": "not_observed",
+                "value": null,
+                "reason_code": "R_ENCRYPTED_CONTENT"
+              },
+              "oracle.sql_sha256": {
+                "state": "not_observed",
+                "value": null,
+                "reason_code": "R_ENCRYPTED_CONTENT"
+              }
+            }
+          }
+        }
+      ],
+      "notes": ""
+    },
+    {
+      "case_id": "oracle_analyzer_unavailable_pre_delivery",
+      "protocol": "oracle",
+      "sensitivity": "test_only_synthetic_sentinel",
+      "raw_input": {
+        "password": "XBITS_TEST_ONLY_SENTINEL_ORACLE_PASSWORD_5b6c",
+        "raw_sql": "SELECT id FROM hr.employees WHERE name = 'XBITS_TEST_ONLY_SENTINEL_ORACLE_SQL_LITERAL_8d7e' AND id = 21",
+        "analyzer_state": "not_delivered_or_disabled_or_crashed"
+      },
+      "forbidden_sentinel_tokens": [
+        "XBITS_TEST_ONLY_SENTINEL_ORACLE_PASSWORD_5b6c",
+        "XBITS_TEST_ONLY_SENTINEL_ORACLE_SQL_LITERAL_8d7e",
+        "SELECT id FROM hr.employees WHERE name = 'XBITS_TEST_ONLY_SENTINEL_ORACLE_SQL_LITERAL_8d7e' AND id = 21"
+      ],
+      "safe_witnesses": [
+        "analyzer_component_not_delivered"
+      ],
+      "expected_safe_fields": {
+        "oracle.command_code": {
+          "state": "not_observed",
+          "value": null,
+          "reason_code": "R_ANALYZER_UNAVAILABLE"
+        },
+        "oracle.username": {
+          "state": "not_observed",
+          "value": null,
+          "reason_code": "R_ANALYZER_UNAVAILABLE"
+        },
+        "oracle.sql_template": {
+          "state": "not_observed",
+          "value": null,
+          "reason_code": "R_ANALYZER_UNAVAILABLE"
+        },
+        "oracle.connection_outcome": {
+          "state": "not_observed",
+          "value": null,
+          "reason_code": "R_ANALYZER_UNAVAILABLE"
+        }
+      },
+      "expected_safe_logs": [
+        {
+          "path": "xbits_db_oracle",
+          "record": {
+            "protocol": "oracle",
+            "schema": "xbits.db-observation/v1",
+            "fields": {
+              "oracle.command_code": {
+                "state": "not_observed",
+                "value": null,
+                "reason_code": "R_ANALYZER_UNAVAILABLE"
+              },
+              "oracle.username": {
+                "state": "not_observed",
+                "value": null,
+                "reason_code": "R_ANALYZER_UNAVAILABLE"
+              },
+              "oracle.sql_template": {
+                "state": "not_observed",
+                "value": null,
+                "reason_code": "R_ANALYZER_UNAVAILABLE"
+              },
+              "oracle.connection_outcome": {
+                "state": "not_observed",
+                "value": null,
+                "reason_code": "R_ANALYZER_UNAVAILABLE"
+              }
+            }
+          }
+        }
+      ],
+      "notes": ""
+    },
+    {
+      "case_id": "oracle_auth_failure_error_redaction",
+      "protocol": "oracle",
+      "sensitivity": "test_only_synthetic_sentinel",
+      "raw_input": {
+        "password": "XBITS_TEST_ONLY_SENTINEL_ORACLE_PASSWORD_5b6c",
+        "raw_error": "ORA-01017: invalid credential XBITS_TEST_ONLY_SENTINEL_ORACLE_PASSWORD_5b6c",
+        "wire_transport": "tns_ttc_auth_error"
+      },
+      "forbidden_sentinel_tokens": [
+        "XBITS_TEST_ONLY_SENTINEL_ORACLE_PASSWORD_5b6c",
+        "ORA-01017: invalid credential XBITS_TEST_ONLY_SENTINEL_ORACLE_PASSWORD_5b6c",
+        "XBITS_TEST_ONLY_SENTINEL_ORACLE_PASSWORD_5b6c"
+      ],
+      "safe_witnesses": [
+        "ttc_auth_error_0x07"
+      ],
+      "expected_safe_fields": {
+        "oracle.error_code": {
+          "state": "present",
+          "value": "ORA-01017",
+          "reason_code": null
+        },
+        "oracle.error_phase": {
+          "state": "present",
+          "value": "auth",
+          "reason_code": null
+        },
+        "oracle.error_message_sha256": {
+          "state": "present",
+          "value": "e1c8dceef7ab3283ea5e2e8ceed1f200308409288421b93fe6c7660d60f0fec8",
+          "reason_code": null
+        },
+        "oracle.auth_success": {
+          "state": "present",
+          "value": false,
+          "reason_code": null
+        },
+        "oracle.connection_outcome": {
+          "state": "present",
+          "value": "auth_failed",
+          "reason_code": null
+        }
+      },
+      "expected_safe_logs": [
+        {
+          "path": "xbits_db_oracle",
+          "record": {
+            "protocol": "oracle",
+            "schema": "xbits.db-observation/v1",
+            "fields": {
+              "oracle.error_code": {
+                "state": "present",
+                "value": "ORA-01017",
+                "reason_code": null
+              },
+              "oracle.error_phase": {
+                "state": "present",
+                "value": "auth",
+                "reason_code": null
+              },
+              "oracle.error_message_sha256": {
+                "state": "present",
+                "value": "e1c8dceef7ab3283ea5e2e8ceed1f200308409288421b93fe6c7660d60f0fec8",
+                "reason_code": null
+              },
+              "oracle.auth_success": {
+                "state": "present",
+                "value": false,
+                "reason_code": null
+              },
+              "oracle.connection_outcome": {
+                "state": "present",
+                "value": "auth_failed",
+                "reason_code": null
+              }
+            }
+          }
+        }
+      ],
+      "notes": ""
+    },
+    {
+      "case_id": "sql_template_overlong_4096_fail_closed",
+      "protocol": "postgresql",
+      "sensitivity": "test_only_synthetic_sentinel",
+      "raw_input": {
+        "raw_sql": "SELECT aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "limit_unicode_scalars": 4096
+      },
+      "forbidden_sentinel_tokens": [
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      ],
+      "safe_witnesses": [
+        "normalized_length_exceeds_4096"
+      ],
+      "expected_safe_fields": {
+        "postgresql.sql_template": {
+          "state": "not_observed",
+          "value": null,
+          "reason_code": "R_FIELD_DECODE_UNSUPPORTED"
+        },
+        "postgresql.sql_sha256": {
+          "state": "not_observed",
+          "value": null,
+          "reason_code": "R_FIELD_DECODE_UNSUPPORTED"
+        }
+      },
+      "expected_safe_logs": [
+        {
+          "path": "xbits_db_postgresql",
+          "record": {
+            "protocol": "postgresql",
+            "schema": "xbits.db-observation/v1",
+            "fields": {
+              "postgresql.sql_template": {
+                "state": "not_observed",
+                "value": null,
+                "reason_code": "R_FIELD_DECODE_UNSUPPORTED"
+              },
+              "postgresql.sql_sha256": {
+                "state": "not_observed",
+                "value": null,
+                "reason_code": "R_FIELD_DECODE_UNSUPPORTED"
+              }
+            }
+          }
+        }
+      ],
+      "notes": "Overlong template and hash are both not_observed + R_FIELD_DECODE_UNSUPPORTED; no partial hash."
+    },
+    {
+      "case_id": "sql_template_malformed_unterminated_quote",
+      "protocol": "postgresql",
+      "sensitivity": "test_only_synthetic_sentinel",
+      "raw_input": {
+        "raw_sql": "SELECT 'unterminated"
+      },
+      "forbidden_sentinel_tokens": [
+        "SELECT 'unterminated",
+        "unterminated"
+      ],
+      "safe_witnesses": [
+        "sql_template_fail_closed"
+      ],
+      "expected_safe_fields": {
+        "postgresql.sql_template": {
+          "state": "not_observed",
+          "value": null,
+          "reason_code": "R_MALFORMED_RECORD"
+        },
+        "postgresql.sql_sha256": {
+          "state": "not_observed",
+          "value": null,
+          "reason_code": "R_MALFORMED_RECORD"
+        }
+      },
+      "expected_safe_logs": [
+        {
+          "path": "xbits_db_postgresql",
+          "record": {
+            "protocol": "postgresql",
+            "schema": "xbits.db-observation/v1",
+            "fields": {
+              "postgresql.sql_template": {
+                "state": "not_observed",
+                "value": null,
+                "reason_code": "R_MALFORMED_RECORD"
+              },
+              "postgresql.sql_sha256": {
+                "state": "not_observed",
+                "value": null,
+                "reason_code": "R_MALFORMED_RECORD"
+              }
+            }
+          }
+        }
+      ],
+      "notes": "Malformed SQL yields no template/hash fragment."
+    },
+    {
+      "case_id": "sql_template_malformed_hash_comment",
+      "protocol": "postgresql",
+      "sensitivity": "test_only_synthetic_sentinel",
+      "raw_input": {
+        "raw_sql": "SELECT 1 # hidden"
+      },
+      "forbidden_sentinel_tokens": [
+        "SELECT 1 # hidden",
+        "# hidden"
+      ],
+      "safe_witnesses": [
+        "sql_template_fail_closed"
+      ],
+      "expected_safe_fields": {
+        "postgresql.sql_template": {
+          "state": "not_observed",
+          "value": null,
+          "reason_code": "R_MALFORMED_RECORD"
+        },
+        "postgresql.sql_sha256": {
+          "state": "not_observed",
+          "value": null,
+          "reason_code": "R_MALFORMED_RECORD"
+        }
+      },
+      "expected_safe_logs": [
+        {
+          "path": "xbits_db_postgresql",
+          "record": {
+            "protocol": "postgresql",
+            "schema": "xbits.db-observation/v1",
+            "fields": {
+              "postgresql.sql_template": {
+                "state": "not_observed",
+                "value": null,
+                "reason_code": "R_MALFORMED_RECORD"
+              },
+              "postgresql.sql_sha256": {
+                "state": "not_observed",
+                "value": null,
+                "reason_code": "R_MALFORMED_RECORD"
+              }
+            }
+          }
+        }
+      ],
+      "notes": "Malformed SQL yields no template/hash fragment."
+    },
+    {
+      "case_id": "sql_template_malformed_nested_block_comment",
+      "protocol": "postgresql",
+      "sensitivity": "test_only_synthetic_sentinel",
+      "raw_input": {
+        "raw_sql": "SELECT /* nested /* comment */ 1"
+      },
+      "forbidden_sentinel_tokens": [
+        "SELECT /* nested /* comment */ 1",
+        "/*"
+      ],
+      "safe_witnesses": [
+        "sql_template_fail_closed"
+      ],
+      "expected_safe_fields": {
+        "postgresql.sql_template": {
+          "state": "not_observed",
+          "value": null,
+          "reason_code": "R_MALFORMED_RECORD"
+        },
+        "postgresql.sql_sha256": {
+          "state": "not_observed",
+          "value": null,
+          "reason_code": "R_MALFORMED_RECORD"
+        }
+      },
+      "expected_safe_logs": [
+        {
+          "path": "xbits_db_postgresql",
+          "record": {
+            "protocol": "postgresql",
+            "schema": "xbits.db-observation/v1",
+            "fields": {
+              "postgresql.sql_template": {
+                "state": "not_observed",
+                "value": null,
+                "reason_code": "R_MALFORMED_RECORD"
+              },
+              "postgresql.sql_sha256": {
+                "state": "not_observed",
+                "value": null,
+                "reason_code": "R_MALFORMED_RECORD"
+              }
+            }
+          }
+        }
+      ],
+      "notes": "Malformed SQL yields no template/hash fragment."
+    },
+    {
+      "case_id": "proc_name_v1_truncate_256_sha",
+      "protocol": "mssql",
+      "sensitivity": "test_only_synthetic_sentinel",
+      "raw_input": {
+        "raw_proc_name": "P_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+        "rpc_proc_name": "P_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+        "raw_proc_name_utf16le_hex": "50005f0078007800780078007800780078007800780078007800780078007800780078007800780078007800780078007800780078007800780078007800780078007800780078007800780078007800780078007800780078007800780078007800780078007800780078007800780078007800780078007800780078007800780078007800780078007800780078007800780078007800780078007800780078007800780078007800780078007800780078007800780078007800780078007800780078007800780078007800780078007800780078007800780078007800780078007800780078007800780078007800780078007800780078007800780078007800780078007800780078007800780078007800780078007800780078007800780078007800780078007800780078007800780078007800780078007800780078007800780078007800780078007800780078007800780078007800780078007800780078007800780078007800780078007800780078007800780078007800780078007800780078007800780078007800780078007800780078007800780078007800780078007800780078007800780078007800780078007800780078007800780078007800780078007800780078007800780078007800780078007800780078007800780078007800780078007800780078007800780078007800780078007800780078007800780078007800780078007800780078007800780078007800780078007800780078007800780078007800780078007800780078007800780078007800780078007800780078007800780078007800",
+        "encoding": "utf-16-le"
+      },
+      "forbidden_sentinel_tokens": [
+        "P_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+      ],
+      "safe_witnesses": [
+        "proc_name_v1_truncate_256"
+      ],
+      "expected_safe_fields": {
+        "mssql.rpc_proc_name": {
+          "state": "present",
+          "value": "P_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+          "reason_code": null
+        },
+        "mssql.rpc_proc_name_sha256": {
+          "state": "present",
+          "value": "2c4732a2e64fb43b04a29162b6d25fc973a3f2c7fab8598bf62ec27c2482914a",
+          "reason_code": null
+        }
+      },
+      "expected_safe_logs": [
+        {
+          "path": "xbits_db_mssql",
+          "record": {
+            "protocol": "mssql",
+            "schema": "xbits.db-observation/v1",
+            "fields": {
+              "mssql.rpc_proc_name": {
+                "state": "present",
+                "value": "P_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                "reason_code": null
+              },
+              "mssql.rpc_proc_name_sha256": {
+                "state": "present",
+                "value": "2c4732a2e64fb43b04a29162b6d25fc973a3f2c7fab8598bf62ec27c2482914a",
+                "reason_code": null
+              }
+            }
+          }
+        }
+      ],
+      "notes": "SHA-256 is over UTF-8 bytes of the truncated emitted proc name, not the original full input."
+    },
+    {
+      "case_id": "proc_name_v1_odd_utf16le_and_surrogate_malformed",
+      "protocol": "mssql",
+      "sensitivity": "test_only_synthetic_sentinel",
+      "raw_input": {
+        "raw_proc_name_utf16le_hex": "7300700000",
+        "surrogate_hex": "00d84100"
+      },
+      "forbidden_sentinel_tokens": [],
+      "safe_witnesses": [
+        "odd_utf16le_length",
+        "unpaired_surrogate"
+      ],
+      "expected_safe_fields": {
+        "mssql.rpc_proc_name": {
+          "state": "not_observed",
+          "value": null,
+          "reason_code": "R_MALFORMED_RECORD"
+        },
+        "mssql.rpc_proc_name_sha256": {
+          "state": "not_observed",
+          "value": null,
+          "reason_code": "R_MALFORMED_RECORD"
+        }
+      },
+      "expected_safe_logs": [
+        {
+          "path": "xbits_db_mssql",
+          "record": {
+            "protocol": "mssql",
+            "schema": "xbits.db-observation/v1",
+            "fields": {
+              "mssql.rpc_proc_name": {
+                "state": "not_observed",
+                "value": null,
+                "reason_code": "R_MALFORMED_RECORD"
+              },
+              "mssql.rpc_proc_name_sha256": {
+                "state": "not_observed",
+                "value": null,
+                "reason_code": "R_MALFORMED_RECORD"
+              }
+            }
+          }
+        }
+      ],
+      "notes": ""
+    },
+    {
+      "case_id": "proc_id_unmapped_decode_unsupported",
+      "protocol": "mssql",
+      "sensitivity": "test_only_synthetic_sentinel",
+      "raw_input": {
+        "proc_id": 999,
+        "proc_name": ""
+      },
+      "forbidden_sentinel_tokens": [],
+      "safe_witnesses": [
+        "tds_rpc_procid_without_frozen_name"
+      ],
+      "expected_safe_fields": {
+        "mssql.rpc_proc_name": {
+          "state": "not_observed",
+          "value": null,
+          "reason_code": "R_FIELD_DECODE_UNSUPPORTED"
+        },
+        "mssql.rpc_proc_name_sha256": {
+          "state": "not_observed",
+          "value": null,
+          "reason_code": "R_FIELD_DECODE_UNSUPPORTED"
+        }
+      },
+      "expected_safe_logs": [
+        {
+          "path": "xbits_db_mssql",
+          "record": {
+            "protocol": "mssql",
+            "schema": "xbits.db-observation/v1",
+            "fields": {
+              "mssql.rpc_proc_name": {
+                "state": "not_observed",
+                "value": null,
+                "reason_code": "R_FIELD_DECODE_UNSUPPORTED"
+              },
+              "mssql.rpc_proc_name_sha256": {
+                "state": "not_observed",
+                "value": null,
+                "reason_code": "R_FIELD_DECODE_UNSUPPORTED"
+              }
+            }
+          }
+        }
+      ],
+      "notes": ""
+    },
+    {
+      "case_id": "error_phase_unknown_enum_not_present",
+      "protocol": "postgresql",
+      "sensitivity": "test_only_synthetic_sentinel",
+      "raw_input": {
+        "raw_error_phase": "unknown",
+        "unknown_enum_wire_value": "X"
+      },
+      "forbidden_sentinel_tokens": [
+        "unknown_enum_wire_value"
+      ],
+      "safe_witnesses": [
+        "unknown_error_phase_wire_enum"
+      ],
+      "expected_safe_fields": {
+        "postgresql.error_phase": {
+          "state": "not_observed",
+          "value": null,
+          "reason_code": "R_FIELD_ENUM_UNKNOWN"
+        }
+      },
+      "expected_safe_logs": [
+        {
+          "path": "xbits_db_postgresql",
+          "record": {
+            "protocol": "postgresql",
+            "schema": "xbits.db-observation/v1",
+            "fields": {
+              "postgresql.error_phase": {
+                "state": "not_observed",
+                "value": null,
+                "reason_code": "R_FIELD_ENUM_UNKNOWN"
+              }
+            }
+          }
+        }
+      ],
+      "notes": "postgresql.error_phase is enum(auth|statement|protocol); unknown wire enum -> not_observed + R_FIELD_ENUM_UNKNOWN + null, never present 'unknown'."
+    },
+    {
+      "case_id": "sqlstate_invalid_string_malformed",
+      "protocol": "postgresql",
+      "sensitivity": "test_only_synthetic_sentinel",
+      "raw_input": {
+        "raw_sqlstate": "INVALID",
+        "raw_error": "bad sqlstate"
+      },
+      "forbidden_sentinel_tokens": [
+        "INVALID"
+      ],
+      "safe_witnesses": [
+        "sqlstate_non_5char_string"
+      ],
+      "expected_safe_fields": {
+        "postgresql.sqlstate": {
+          "state": "not_observed",
+          "value": null,
+          "reason_code": "R_MALFORMED_RECORD"
+        }
+      },
+      "expected_safe_logs": [
+        {
+          "path": "xbits_db_postgresql",
+          "record": {
+            "protocol": "postgresql",
+            "schema": "xbits.db-observation/v1",
+            "fields": {
+              "postgresql.sqlstate": {
+                "state": "not_observed",
+                "value": null,
+                "reason_code": "R_MALFORMED_RECORD"
+              }
+            }
+          }
+        }
+      ],
+      "notes": "postgresql.sqlstate is a 5-char SQLSTATE string (non-enum); invalid shape uses catalog-allowed not_observed + R_MALFORMED_RECORD."
+    },
+    {
+      "case_id": "sqlstate_valid_string_present",
+      "protocol": "postgresql",
+      "sensitivity": "test_only_synthetic_sentinel",
+      "raw_input": {
+        "raw_sqlstate": "42P01"
+      },
+      "forbidden_sentinel_tokens": [],
+      "safe_witnesses": [
+        "sqlstate_5char_wire_value"
+      ],
+      "expected_safe_fields": {
+        "postgresql.sqlstate": {
+          "state": "present",
+          "value": "42P01",
+          "reason_code": null
+        }
+      },
+      "expected_safe_logs": [
+        {
+          "path": "xbits_db_postgresql",
+          "record": {
+            "protocol": "postgresql",
+            "schema": "xbits.db-observation/v1",
+            "fields": {
+              "postgresql.sqlstate": {
+                "state": "present",
+                "value": "42P01",
+                "reason_code": null
+              }
+            }
+          }
+        }
+      ],
+      "notes": "Valid 5-char SQLSTATE stays present as a normal non-enum string field."
+    },
+    {
+      "case_id": "connection_outcome_encrypted_requires_witness",
+      "protocol": "postgresql",
+      "sensitivity": "test_only_synthetic_sentinel",
+      "raw_input": {
+        "raw_sql": "SELECT id, name FROM users WHERE name = 'XBITS_TEST_ONLY_SENTINEL_PG_SQL_LITERAL_77b1' AND token = 4242",
+        "wire_transport": "request_or_port_only",
+        "port": 5432
+      },
+      "forbidden_sentinel_tokens": [
+        "XBITS_TEST_ONLY_SENTINEL_PG_SQL_LITERAL_77b1",
+        "SELECT id, name FROM users WHERE name = 'XBITS_TEST_ONLY_SENTINEL_PG_SQL_LITERAL_77b1' AND token = 4242"
+      ],
+      "safe_witnesses": [
+        "request_only_no_tls_server_hello"
+      ],
+      "expected_safe_fields": {
+        "postgresql.connection_outcome": {
+          "state": "not_observed",
+          "value": null,
+          "reason_code": "R_REASSEMBLY_INCOMPLETE"
+        },
+        "postgresql.ssl_negotiated": {
+          "state": "not_observed",
+          "value": null,
+          "reason_code": "R_REASSEMBLY_INCOMPLETE"
+        }
+      },
+      "expected_safe_logs": [
+        {
+          "path": "xbits_db_postgresql",
+          "record": {
+            "protocol": "postgresql",
+            "schema": "xbits.db-observation/v1",
+            "fields": {
+              "postgresql.connection_outcome": {
+                "state": "not_observed",
+                "value": null,
+                "reason_code": "R_REASSEMBLY_INCOMPLETE"
+              },
+              "postgresql.ssl_negotiated": {
+                "state": "not_observed",
+                "value": null,
+                "reason_code": "R_REASSEMBLY_INCOMPLETE"
+              }
+            }
+          }
+        }
+      ],
+      "notes": "Encrypted outcome requires real handshake/frame evidence; port/SSLRequest/capability alone insufficient."
+    }
+  ]
+}

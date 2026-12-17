@@ -1,0 +1,1589 @@
+{
+  "schema": "xbits.db-protocol-frame-fixtures/v1",
+  "notice": "PARSER UNIT-TEST FIXTURES ONLY: synthetic protocol frames derived from public wire formats; not real engine acceptance captures. Real pcaps live only under /root/xbits-db-real-corpus/restricted/ and never enter the repo or CI.",
+  "protocol": "redis",
+  "analyzer_component": "xbits/db/redis",
+  "source_kind": "synthetic_protocol_frames_unit_test_only",
+  "real_pcap_policy": "real pcaps are restricted to /root/xbits-db-real-corpus/restricted/ and are never committed",
+  "scenarios": [
+    {
+      "case_id": "redis_resp2_get_set_binary_key",
+      "title": "RESP2 GET/SET pipeline: raw binary key hashed, value discarded, replies counted",
+      "coverage_tags": [
+        "resp2",
+        "pipeline",
+        "present",
+        "absent",
+        "pipeline_index"
+      ],
+      "capture_evidence": "synthetic_protocol_frames_unit_test_only",
+      "frames": [
+        {
+          "direction": "c2s",
+          "capture_ts_ns": 1770000000000000000,
+          "bytes_hex": "2a320d0a24330d0a4745540d0a2433320d0a464958545552455f504c414345484f4c4445525f52454449535f4b45595fff000d0a2a330d0a24330d0a5345540d0a2433320d0a464958545552455f504c414345484f4c4445525f52454449535f4b45595fff000d0a2433310d0a464958545552455f504c414345484f4c4445525f52454449535f56414c55450d0a"
+        },
+        {
+          "direction": "s2c",
+          "capture_ts_ns": 1770000000000001000,
+          "bytes_hex": "2433310d0a464958545552455f504c414345484f4c4445525f52454449535f56414c55450d0a2b4f4b0d0a"
+        }
+      ],
+      "expected_observations": [
+        {
+          "record_kind": "command",
+          "fields": {
+            "redis.resp_version": {
+              "state": "present",
+              "value": "2",
+              "reason_code": null
+            },
+            "redis.command": {
+              "state": "present",
+              "value": "GET",
+              "reason_code": null
+            },
+            "redis.argc": {
+              "state": "present",
+              "value": 2,
+              "reason_code": null
+            },
+            "redis.key_bytes": {
+              "state": "present",
+              "value": 32,
+              "reason_code": null
+            },
+            "redis.key_sha256": {
+              "state": "present",
+              "value": "9f09e8a776ec7bab44b0176d36f743843e6c382d9edd76877b9d7a7a53d68de0",
+              "reason_code": null
+            },
+            "redis.key_redacted": {
+              "state": "present",
+              "value": "XBITS***",
+              "reason_code": null
+            },
+            "redis.payload_bytes": {
+              "state": "present",
+              "value": 32,
+              "reason_code": null
+            },
+            "redis.reply_type": {
+              "state": "present",
+              "value": "bulk",
+              "reason_code": null
+            },
+            "redis.reply_payload_bytes": {
+              "state": "present",
+              "value": 31,
+              "reason_code": null
+            },
+            "redis.auth_mechanism": {
+              "state": "present",
+              "value": "none",
+              "reason_code": null
+            },
+            "redis.auth_success": {
+              "state": "absent",
+              "value": null,
+              "reason_code": "R_FIELD_STRUCTURALLY_ABSENT"
+            },
+            "redis.error_code": {
+              "state": "absent",
+              "value": null,
+              "reason_code": "R_FIELD_STRUCTURALLY_ABSENT"
+            },
+            "redis.error_phase": {
+              "state": "absent",
+              "value": null,
+              "reason_code": "R_FIELD_STRUCTURALLY_ABSENT"
+            },
+            "redis.connection_outcome": {
+              "state": "present",
+              "value": "ok",
+              "reason_code": null
+            }
+          },
+          "present_witnesses": [
+            "resp_bulk_request",
+            "resp_bulk_reply"
+          ],
+          "pipeline_index": 1,
+          "forbidden_tokens": [
+            "FIXTURE_PLACEHOLDER_REDIS_KEY_ÿ\u0000",
+            "SENTINEL_REDIS_KEY",
+            "FIXTURE_PLACEHOLDER_REDIS_VALUE"
+          ]
+        },
+        {
+          "record_kind": "command",
+          "fields": {
+            "redis.resp_version": {
+              "state": "present",
+              "value": "2",
+              "reason_code": null
+            },
+            "redis.command": {
+              "state": "present",
+              "value": "SET",
+              "reason_code": null
+            },
+            "redis.argc": {
+              "state": "present",
+              "value": 3,
+              "reason_code": null
+            },
+            "redis.key_bytes": {
+              "state": "present",
+              "value": 32,
+              "reason_code": null
+            },
+            "redis.key_sha256": {
+              "state": "present",
+              "value": "9f09e8a776ec7bab44b0176d36f743843e6c382d9edd76877b9d7a7a53d68de0",
+              "reason_code": null
+            },
+            "redis.payload_bytes": {
+              "state": "present",
+              "value": 63,
+              "reason_code": null
+            },
+            "redis.reply_type": {
+              "state": "present",
+              "value": "simple",
+              "reason_code": null
+            },
+            "redis.reply_payload_bytes": {
+              "state": "present",
+              "value": 0,
+              "reason_code": null
+            },
+            "redis.connection_outcome": {
+              "state": "present",
+              "value": "ok",
+              "reason_code": null
+            }
+          },
+          "present_witnesses": [
+            "resp_bulk_request",
+            "resp_simple_reply"
+          ],
+          "pipeline_index": 2,
+          "forbidden_tokens": [
+            "FIXTURE_PLACEHOLDER_REDIS_KEY_ÿ\u0000",
+            "SENTINEL_REDIS_KEY",
+            "FIXTURE_PLACEHOLDER_REDIS_VALUE"
+          ]
+        }
+      ],
+      "expected_reason_codes": [
+        "R_FIELD_STRUCTURALLY_ABSENT"
+      ]
+    },
+    {
+      "case_id": "redis_resp3_hello_acl_auth",
+      "title": "HELLO 3 AUTH maps to resp_version=3, auth_mechanism=acl, username/auth_success present; password dropped",
+      "coverage_tags": [
+        "resp3",
+        "acl_hello_auth",
+        "present",
+        "pipeline_index",
+        "reply_type"
+      ],
+      "capture_evidence": "synthetic_protocol_frames_unit_test_only",
+      "frames": [
+        {
+          "direction": "c2s",
+          "capture_ts_ns": 1770000000000000000,
+          "bytes_hex": "2a350d0a24350d0a48454c4c4f0d0a24310d0a330d0a24340d0a415554480d0a24370d0a64656661756c740d0a2433340d0a464958545552455f504c414345484f4c4445525f52454449535f50415353574f52440d0a"
+        },
+        {
+          "direction": "s2c",
+          "capture_ts_ns": 1770000000000001000,
+          "bytes_hex": "25330d0a24360d0a7365727665720d0a24350d0a72656469730d0a24350d0a70726f746f0d0a3a330d0a24340d0a726f6c650d0a24360d0a6d61737465720d0a"
+        }
+      ],
+      "expected_observations": [
+        {
+          "record_kind": "command",
+          "fields": {
+            "redis.resp_version": {
+              "state": "present",
+              "value": "3",
+              "reason_code": null
+            },
+            "redis.command": {
+              "state": "present",
+              "value": "HELLO",
+              "reason_code": null
+            },
+            "redis.subcommand": {
+              "state": "present",
+              "value": "AUTH",
+              "reason_code": null
+            },
+            "redis.username": {
+              "state": "present",
+              "value": "default",
+              "reason_code": null
+            },
+            "redis.auth_mechanism": {
+              "state": "present",
+              "value": "acl",
+              "reason_code": null
+            },
+            "redis.auth_success": {
+              "state": "present",
+              "value": true,
+              "reason_code": null
+            },
+            "redis.payload_bytes": {
+              "state": "present",
+              "value": 46,
+              "reason_code": null
+            },
+            "redis.reply_type": {
+              "state": "present",
+              "value": "map",
+              "reason_code": null
+            },
+            "redis.reply_payload_bytes": {
+              "state": "present",
+              "value": 26,
+              "reason_code": null
+            },
+            "redis.connection_outcome": {
+              "state": "present",
+              "value": "ok",
+              "reason_code": null
+            }
+          },
+          "present_witnesses": [
+            "resp3_hello_map",
+            "hello_auth_ok"
+          ],
+          "pipeline_index": 1,
+          "forbidden_tokens": [
+            "FIXTURE_PLACEHOLDER_REDIS_PASSWORD"
+          ]
+        }
+      ],
+      "expected_reason_codes": []
+    },
+    {
+      "case_id": "redis_auth_failure_error_hash",
+      "title": "AUTH failure maps WRONGPASS/auth_failed and stores only error_message_sha256/error_code",
+      "coverage_tags": [
+        "error",
+        "present",
+        "not_observed"
+      ],
+      "capture_evidence": "synthetic_protocol_frames_unit_test_only",
+      "frames": [
+        {
+          "direction": "c2s",
+          "capture_ts_ns": 1770000000000000000,
+          "bytes_hex": "2a320d0a24340d0a415554480d0a2433340d0a464958545552455f504c414345484f4c4445525f52454449535f50415353574f52440d0a"
+        },
+        {
+          "direction": "s2c",
+          "capture_ts_ns": 1770000000000001000,
+          "bytes_hex": "2d45525220696e76616c69642070617373776f726420464958545552455f504c414345484f4c4445525f52454449535f50415353574f52440d0a"
+        }
+      ],
+      "expected_observations": [
+        {
+          "record_kind": "command",
+          "fields": {
+            "redis.command": {
+              "state": "present",
+              "value": "AUTH",
+              "reason_code": null
+            },
+            "redis.auth_mechanism": {
+              "state": "present",
+              "value": "auth",
+              "reason_code": null
+            },
+            "redis.auth_success": {
+              "state": "present",
+              "value": false,
+              "reason_code": null
+            },
+            "redis.reply_type": {
+              "state": "present",
+              "value": "error",
+              "reason_code": null
+            },
+            "redis.error_code": {
+              "state": "present",
+              "value": "WRONGPASS",
+              "reason_code": null
+            },
+            "redis.error_phase": {
+              "state": "present",
+              "value": "auth",
+              "reason_code": null
+            },
+            "redis.error_message_sha256": {
+              "state": "present",
+              "value": "9be782764a12f532872372417794f1ba6a881f2a46224ba1fde67e8b287f8487",
+              "reason_code": null
+            },
+            "redis.connection_outcome": {
+              "state": "present",
+              "value": "auth_failed",
+              "reason_code": null
+            }
+          },
+          "present_witnesses": [
+            "resp_error_reply"
+          ],
+          "pipeline_index": 1,
+          "forbidden_tokens": [
+            "FIXTURE_PLACEHOLDER_REDIS_PASSWORD",
+            "ERR invalid password FIXTURE_PLACEHOLDER_REDIS_PASSWORD"
+          ]
+        }
+      ],
+      "expected_reason_codes": []
+    },
+    {
+      "case_id": "redis_resp3_reply_types",
+      "title": "RESP3 reply type coverage: simple/error/integer/bulk/array/null/boolean/double/big_number/bulk_error/verbatim/map/set/push",
+      "coverage_tags": [
+        "resp3",
+        "reply_types",
+        "pipeline",
+        "present",
+        "pipeline_index"
+      ],
+      "capture_evidence": "synthetic_protocol_frames_unit_test_only",
+      "frames": [
+        {
+          "direction": "c2s",
+          "capture_ts_ns": 1770000000000000000,
+          "bytes_hex": "2a310d0a24340d0a50494e470d0a2a320d0a24330d0a4745540d0a24310d0a6b0d0a2a310d0a24340d0a494e43520d0a2a340d0a24360d0a4c52414e47450d0a24370d0a6c6973746b65790d0a24310d0a300d0a24320d0a2d310d0a2a320d0a24370d0a4745544e554c4c0d0a24310d0a6b0d0a2a310d0a24360d0a4558495354530d0a2a310d0a24360d0a5a53434f52450d0a2a310d0a24330d0a4249470d0a2a330d0a24340d0a4556414c0d0a24380d0a72657475726e20310d0a24310d0a300d0a2a310d0a24350d0a44454255470d0a2a310d0a24380d0a564552424154494d0d0a2a320d0a24370d0a48474554414c4c0d0a24370d0a686173686b65790d0a2a320d0a24380d0a534d454d424552530d0a24360d0a7365746b65790d0a2a310d0a24330d0a5355420d0a"
+        },
+        {
+          "direction": "s2c",
+          "capture_ts_ns": 1770000000000001000,
+          "bytes_hex": "2b4f4b0d0a24320d0a76310d0a3a310d0a2a320d0a24310d0a610d0a24320d0a62630d0a5f0d0a23740d0a2c312e350d0a2831323334353637383930313233343536373839300d0a24320d0a76320d0a2132300d0a53594e54415820696e76616c6964206572726f720d0a3d31350d0a7478743a68656c6c6f20776f726c640d0a25310d0a24310d0a6b0d0a24310d0a760d0a7e320d0a24310d0a610d0a24310d0a620d0a3e330d0a24370d0a6d6573736167650d0a24340d0a6368616e0d0a24370d0a7061796c6f61640d0a"
+        }
+      ],
+      "expected_observations": [
+        {
+          "record_kind": "command",
+          "fields": {
+            "redis.resp_version": {
+              "state": "present",
+              "value": "3",
+              "reason_code": null
+            },
+            "redis.command": {
+              "state": "present",
+              "value": "PING",
+              "reason_code": null
+            },
+            "redis.argc": {
+              "state": "present",
+              "value": 1,
+              "reason_code": null
+            },
+            "redis.payload_bytes": {
+              "state": "present",
+              "value": 0,
+              "reason_code": null
+            },
+            "redis.reply_type": {
+              "state": "present",
+              "value": "simple",
+              "reason_code": null
+            },
+            "redis.reply_payload_bytes": {
+              "state": "present",
+              "value": 0,
+              "reason_code": null
+            },
+            "redis.connection_outcome": {
+              "state": "present",
+              "value": "ok",
+              "reason_code": null
+            }
+          },
+          "present_witnesses": [
+            "resp3_reply_type_simple"
+          ],
+          "pipeline_index": 1,
+          "forbidden_tokens": [
+            "SYNTAX invalid error"
+          ]
+        },
+        {
+          "record_kind": "command",
+          "fields": {
+            "redis.resp_version": {
+              "state": "present",
+              "value": "3",
+              "reason_code": null
+            },
+            "redis.command": {
+              "state": "present",
+              "value": "GET",
+              "reason_code": null
+            },
+            "redis.argc": {
+              "state": "present",
+              "value": 2,
+              "reason_code": null
+            },
+            "redis.payload_bytes": {
+              "state": "present",
+              "value": 1,
+              "reason_code": null
+            },
+            "redis.reply_type": {
+              "state": "present",
+              "value": "bulk",
+              "reason_code": null
+            },
+            "redis.reply_payload_bytes": {
+              "state": "present",
+              "value": 2,
+              "reason_code": null
+            },
+            "redis.connection_outcome": {
+              "state": "present",
+              "value": "ok",
+              "reason_code": null
+            }
+          },
+          "present_witnesses": [
+            "resp3_reply_type_bulk"
+          ],
+          "pipeline_index": 2,
+          "forbidden_tokens": [
+            "SYNTAX invalid error"
+          ]
+        },
+        {
+          "record_kind": "command",
+          "fields": {
+            "redis.resp_version": {
+              "state": "present",
+              "value": "3",
+              "reason_code": null
+            },
+            "redis.command": {
+              "state": "present",
+              "value": "INCR",
+              "reason_code": null
+            },
+            "redis.argc": {
+              "state": "present",
+              "value": 1,
+              "reason_code": null
+            },
+            "redis.payload_bytes": {
+              "state": "present",
+              "value": 0,
+              "reason_code": null
+            },
+            "redis.reply_type": {
+              "state": "present",
+              "value": "integer",
+              "reason_code": null
+            },
+            "redis.reply_payload_bytes": {
+              "state": "present",
+              "value": 0,
+              "reason_code": null
+            },
+            "redis.connection_outcome": {
+              "state": "present",
+              "value": "ok",
+              "reason_code": null
+            }
+          },
+          "present_witnesses": [
+            "resp3_reply_type_integer"
+          ],
+          "pipeline_index": 3,
+          "forbidden_tokens": [
+            "SYNTAX invalid error"
+          ]
+        },
+        {
+          "record_kind": "command",
+          "fields": {
+            "redis.resp_version": {
+              "state": "present",
+              "value": "3",
+              "reason_code": null
+            },
+            "redis.command": {
+              "state": "present",
+              "value": "LRANGE",
+              "reason_code": null
+            },
+            "redis.argc": {
+              "state": "present",
+              "value": 4,
+              "reason_code": null
+            },
+            "redis.payload_bytes": {
+              "state": "present",
+              "value": 10,
+              "reason_code": null
+            },
+            "redis.reply_type": {
+              "state": "present",
+              "value": "array",
+              "reason_code": null
+            },
+            "redis.reply_payload_bytes": {
+              "state": "present",
+              "value": 3,
+              "reason_code": null
+            },
+            "redis.connection_outcome": {
+              "state": "present",
+              "value": "ok",
+              "reason_code": null
+            }
+          },
+          "present_witnesses": [
+            "resp3_reply_type_array"
+          ],
+          "pipeline_index": 4,
+          "forbidden_tokens": [
+            "SYNTAX invalid error"
+          ]
+        },
+        {
+          "record_kind": "command",
+          "fields": {
+            "redis.resp_version": {
+              "state": "present",
+              "value": "3",
+              "reason_code": null
+            },
+            "redis.command": {
+              "state": "present",
+              "value": "GETNULL",
+              "reason_code": null
+            },
+            "redis.argc": {
+              "state": "present",
+              "value": 2,
+              "reason_code": null
+            },
+            "redis.payload_bytes": {
+              "state": "present",
+              "value": 1,
+              "reason_code": null
+            },
+            "redis.reply_type": {
+              "state": "present",
+              "value": "null",
+              "reason_code": null
+            },
+            "redis.reply_payload_bytes": {
+              "state": "present",
+              "value": 0,
+              "reason_code": null
+            },
+            "redis.connection_outcome": {
+              "state": "present",
+              "value": "ok",
+              "reason_code": null
+            }
+          },
+          "present_witnesses": [
+            "resp3_reply_type_null"
+          ],
+          "pipeline_index": 5,
+          "forbidden_tokens": [
+            "SYNTAX invalid error"
+          ]
+        },
+        {
+          "record_kind": "command",
+          "fields": {
+            "redis.resp_version": {
+              "state": "present",
+              "value": "3",
+              "reason_code": null
+            },
+            "redis.command": {
+              "state": "present",
+              "value": "EXISTS",
+              "reason_code": null
+            },
+            "redis.argc": {
+              "state": "present",
+              "value": 1,
+              "reason_code": null
+            },
+            "redis.payload_bytes": {
+              "state": "present",
+              "value": 0,
+              "reason_code": null
+            },
+            "redis.reply_type": {
+              "state": "present",
+              "value": "boolean",
+              "reason_code": null
+            },
+            "redis.reply_payload_bytes": {
+              "state": "present",
+              "value": 0,
+              "reason_code": null
+            },
+            "redis.connection_outcome": {
+              "state": "present",
+              "value": "ok",
+              "reason_code": null
+            }
+          },
+          "present_witnesses": [
+            "resp3_reply_type_boolean"
+          ],
+          "pipeline_index": 6,
+          "forbidden_tokens": [
+            "SYNTAX invalid error"
+          ]
+        },
+        {
+          "record_kind": "command",
+          "fields": {
+            "redis.resp_version": {
+              "state": "present",
+              "value": "3",
+              "reason_code": null
+            },
+            "redis.command": {
+              "state": "present",
+              "value": "ZSCORE",
+              "reason_code": null
+            },
+            "redis.argc": {
+              "state": "present",
+              "value": 1,
+              "reason_code": null
+            },
+            "redis.payload_bytes": {
+              "state": "present",
+              "value": 0,
+              "reason_code": null
+            },
+            "redis.reply_type": {
+              "state": "present",
+              "value": "double",
+              "reason_code": null
+            },
+            "redis.reply_payload_bytes": {
+              "state": "present",
+              "value": 0,
+              "reason_code": null
+            },
+            "redis.connection_outcome": {
+              "state": "present",
+              "value": "ok",
+              "reason_code": null
+            }
+          },
+          "present_witnesses": [
+            "resp3_reply_type_double"
+          ],
+          "pipeline_index": 7,
+          "forbidden_tokens": [
+            "SYNTAX invalid error"
+          ]
+        },
+        {
+          "record_kind": "command",
+          "fields": {
+            "redis.resp_version": {
+              "state": "present",
+              "value": "3",
+              "reason_code": null
+            },
+            "redis.command": {
+              "state": "present",
+              "value": "BIG",
+              "reason_code": null
+            },
+            "redis.argc": {
+              "state": "present",
+              "value": 1,
+              "reason_code": null
+            },
+            "redis.payload_bytes": {
+              "state": "present",
+              "value": 0,
+              "reason_code": null
+            },
+            "redis.reply_type": {
+              "state": "present",
+              "value": "big_number",
+              "reason_code": null
+            },
+            "redis.reply_payload_bytes": {
+              "state": "present",
+              "value": 0,
+              "reason_code": null
+            },
+            "redis.connection_outcome": {
+              "state": "present",
+              "value": "ok",
+              "reason_code": null
+            }
+          },
+          "present_witnesses": [
+            "resp3_reply_type_big_number"
+          ],
+          "pipeline_index": 8,
+          "forbidden_tokens": [
+            "SYNTAX invalid error"
+          ]
+        },
+        {
+          "record_kind": "command",
+          "fields": {
+            "redis.resp_version": {
+              "state": "present",
+              "value": "3",
+              "reason_code": null
+            },
+            "redis.command": {
+              "state": "present",
+              "value": "EVAL",
+              "reason_code": null
+            },
+            "redis.argc": {
+              "state": "present",
+              "value": 3,
+              "reason_code": null
+            },
+            "redis.payload_bytes": {
+              "state": "present",
+              "value": 9,
+              "reason_code": null
+            },
+            "redis.reply_type": {
+              "state": "present",
+              "value": "bulk",
+              "reason_code": null
+            },
+            "redis.reply_payload_bytes": {
+              "state": "present",
+              "value": 2,
+              "reason_code": null
+            },
+            "redis.connection_outcome": {
+              "state": "present",
+              "value": "ok",
+              "reason_code": null
+            }
+          },
+          "present_witnesses": [
+            "resp3_reply_type_bulk"
+          ],
+          "pipeline_index": 9,
+          "forbidden_tokens": [
+            "SYNTAX invalid error"
+          ]
+        },
+        {
+          "record_kind": "command",
+          "fields": {
+            "redis.resp_version": {
+              "state": "present",
+              "value": "3",
+              "reason_code": null
+            },
+            "redis.command": {
+              "state": "present",
+              "value": "DEBUG",
+              "reason_code": null
+            },
+            "redis.argc": {
+              "state": "present",
+              "value": 1,
+              "reason_code": null
+            },
+            "redis.payload_bytes": {
+              "state": "present",
+              "value": 0,
+              "reason_code": null
+            },
+            "redis.reply_type": {
+              "state": "present",
+              "value": "bulk_error",
+              "reason_code": null
+            },
+            "redis.reply_payload_bytes": {
+              "state": "present",
+              "value": 0,
+              "reason_code": null
+            },
+            "redis.error_code": {
+              "state": "present",
+              "value": "ERR",
+              "reason_code": null
+            },
+            "redis.error_phase": {
+              "state": "present",
+              "value": "statement",
+              "reason_code": null
+            },
+            "redis.error_message_sha256": {
+              "state": "present",
+              "value": "69da5be9a2c43d0ce16bfcae5a52940feca84964d64be00a3b50a9668ac815fd",
+              "reason_code": null
+            },
+            "redis.connection_outcome": {
+              "state": "present",
+              "value": "error",
+              "reason_code": null
+            }
+          },
+          "present_witnesses": [
+            "resp3_reply_type_bulk_error"
+          ],
+          "pipeline_index": 10,
+          "forbidden_tokens": [
+            "SYNTAX invalid error"
+          ]
+        },
+        {
+          "record_kind": "command",
+          "fields": {
+            "redis.resp_version": {
+              "state": "present",
+              "value": "3",
+              "reason_code": null
+            },
+            "redis.command": {
+              "state": "present",
+              "value": "VERBATIM",
+              "reason_code": null
+            },
+            "redis.argc": {
+              "state": "present",
+              "value": 1,
+              "reason_code": null
+            },
+            "redis.payload_bytes": {
+              "state": "present",
+              "value": 0,
+              "reason_code": null
+            },
+            "redis.reply_type": {
+              "state": "present",
+              "value": "verbatim",
+              "reason_code": null
+            },
+            "redis.reply_payload_bytes": {
+              "state": "present",
+              "value": 11,
+              "reason_code": null
+            },
+            "redis.connection_outcome": {
+              "state": "present",
+              "value": "ok",
+              "reason_code": null
+            }
+          },
+          "present_witnesses": [
+            "resp3_reply_type_verbatim"
+          ],
+          "pipeline_index": 11,
+          "forbidden_tokens": [
+            "SYNTAX invalid error"
+          ]
+        },
+        {
+          "record_kind": "command",
+          "fields": {
+            "redis.resp_version": {
+              "state": "present",
+              "value": "3",
+              "reason_code": null
+            },
+            "redis.command": {
+              "state": "present",
+              "value": "HGETALL",
+              "reason_code": null
+            },
+            "redis.argc": {
+              "state": "present",
+              "value": 2,
+              "reason_code": null
+            },
+            "redis.payload_bytes": {
+              "state": "present",
+              "value": 7,
+              "reason_code": null
+            },
+            "redis.reply_type": {
+              "state": "present",
+              "value": "map",
+              "reason_code": null
+            },
+            "redis.reply_payload_bytes": {
+              "state": "present",
+              "value": 2,
+              "reason_code": null
+            },
+            "redis.connection_outcome": {
+              "state": "present",
+              "value": "ok",
+              "reason_code": null
+            }
+          },
+          "present_witnesses": [
+            "resp3_reply_type_map"
+          ],
+          "pipeline_index": 12,
+          "forbidden_tokens": [
+            "SYNTAX invalid error"
+          ]
+        },
+        {
+          "record_kind": "command",
+          "fields": {
+            "redis.resp_version": {
+              "state": "present",
+              "value": "3",
+              "reason_code": null
+            },
+            "redis.command": {
+              "state": "present",
+              "value": "SMEMBERS",
+              "reason_code": null
+            },
+            "redis.argc": {
+              "state": "present",
+              "value": 2,
+              "reason_code": null
+            },
+            "redis.payload_bytes": {
+              "state": "present",
+              "value": 6,
+              "reason_code": null
+            },
+            "redis.reply_type": {
+              "state": "present",
+              "value": "set",
+              "reason_code": null
+            },
+            "redis.reply_payload_bytes": {
+              "state": "present",
+              "value": 2,
+              "reason_code": null
+            },
+            "redis.connection_outcome": {
+              "state": "present",
+              "value": "ok",
+              "reason_code": null
+            }
+          },
+          "present_witnesses": [
+            "resp3_reply_type_set"
+          ],
+          "pipeline_index": 13,
+          "forbidden_tokens": [
+            "SYNTAX invalid error"
+          ]
+        },
+        {
+          "record_kind": "command",
+          "fields": {
+            "redis.resp_version": {
+              "state": "present",
+              "value": "3",
+              "reason_code": null
+            },
+            "redis.command": {
+              "state": "present",
+              "value": "SUB",
+              "reason_code": null
+            },
+            "redis.argc": {
+              "state": "present",
+              "value": 1,
+              "reason_code": null
+            },
+            "redis.payload_bytes": {
+              "state": "present",
+              "value": 0,
+              "reason_code": null
+            },
+            "redis.reply_type": {
+              "state": "present",
+              "value": "push",
+              "reason_code": null
+            },
+            "redis.reply_payload_bytes": {
+              "state": "present",
+              "value": 18,
+              "reason_code": null
+            },
+            "redis.connection_outcome": {
+              "state": "present",
+              "value": "ok",
+              "reason_code": null
+            }
+          },
+          "present_witnesses": [
+            "resp3_reply_type_push"
+          ],
+          "pipeline_index": 14,
+          "forbidden_tokens": [
+            "SYNTAX invalid error"
+          ]
+        }
+      ],
+      "expected_reason_codes": []
+    },
+    {
+      "case_id": "redis_eval_pipeline_script_hash",
+      "title": "EVAL script hashed from exact raw bytes; pipeline_index and payload_bytes kept, script/key/value dropped",
+      "coverage_tags": [
+        "resp2",
+        "pipeline",
+        "present",
+        "pipeline_index"
+      ],
+      "capture_evidence": "synthetic_protocol_frames_unit_test_only",
+      "frames": [
+        {
+          "direction": "c2s",
+          "capture_ts_ns": 1770000000000000000,
+          "bytes_hex": "2a350d0a24340d0a4556414c0d0a2436380d0a72657475726e2072656469732e63616c6c2827534554272c204b4559535b315d2c2027464958545552455f504c414345484f4c4445525f52454449535f56414c554527290d0a24310d0a310d0a2433320d0a464958545552455f504c414345484f4c4445525f52454449535f4b45595fff000d0a2433310d0a464958545552455f504c414345484f4c4445525f52454449535f56414c55450d0a"
+        },
+        {
+          "direction": "s2c",
+          "capture_ts_ns": 1770000000000001000,
+          "bytes_hex": "24320d0a4f4b0d0a"
+        }
+      ],
+      "expected_observations": [
+        {
+          "record_kind": "command",
+          "fields": {
+            "redis.command": {
+              "state": "present",
+              "value": "EVAL",
+              "reason_code": null
+            },
+            "redis.argc": {
+              "state": "present",
+              "value": 5,
+              "reason_code": null
+            },
+            "redis.pipeline_index": {
+              "state": "present",
+              "value": 1,
+              "reason_code": null
+            },
+            "redis.key_bytes": {
+              "state": "present",
+              "value": 32,
+              "reason_code": null
+            },
+            "redis.key_sha256": {
+              "state": "present",
+              "value": "9f09e8a776ec7bab44b0176d36f743843e6c382d9edd76877b9d7a7a53d68de0",
+              "reason_code": null
+            },
+            "redis.eval_script_sha256": {
+              "state": "present",
+              "value": "f0daa9817d5c7b9bb78effcb019e392b549477d470202696f3564f82cbdcda56",
+              "reason_code": null
+            },
+            "redis.payload_bytes": {
+              "state": "present",
+              "value": 132,
+              "reason_code": null
+            },
+            "redis.reply_type": {
+              "state": "present",
+              "value": "bulk",
+              "reason_code": null
+            },
+            "redis.reply_payload_bytes": {
+              "state": "present",
+              "value": 2,
+              "reason_code": null
+            },
+            "redis.connection_outcome": {
+              "state": "present",
+              "value": "ok",
+              "reason_code": null
+            }
+          },
+          "present_witnesses": [
+            "eval_raw_script_hash"
+          ],
+          "pipeline_index": 1,
+          "forbidden_tokens": [
+            "return redis.call('SET', KEYS[1], 'FIXTURE_PLACEHOLDER_REDIS_VALUE')",
+            "FIXTURE_PLACEHOLDER_REDIS_VALUE",
+            "SENTINEL_REDIS_KEY"
+          ]
+        }
+      ],
+      "expected_reason_codes": []
+    },
+    {
+      "case_id": "redis_fragmented_tcp_reassembly",
+      "title": "TCP-fragmented RESP command reassembles before RESP parsing",
+      "coverage_tags": [
+        "fragmented",
+        "present",
+        "pipeline_index"
+      ],
+      "capture_evidence": "synthetic_protocol_frames_unit_test_only",
+      "frames": [
+        {
+          "direction": "c2s",
+          "capture_ts_ns": 1770000000000000000,
+          "bytes_hex": "2a320d0a24330d0a4745540d0a24370d0a667261676b65790d0a",
+          "fragment_hex": [
+            "2a",
+            "320d",
+            "0a2433",
+            "0d",
+            "0a47",
+            "45540d",
+            "0a",
+            "2437",
+            "0d0a66",
+            "72",
+            "6167",
+            "6b6579",
+            "0d",
+            "0a"
+          ]
+        },
+        {
+          "direction": "s2c",
+          "capture_ts_ns": 1770000000000001000,
+          "bytes_hex": "24390d0a6672616776616c75650d0a"
+        }
+      ],
+      "expected_observations": [
+        {
+          "record_kind": "command",
+          "fields": {
+            "redis.command": {
+              "state": "present",
+              "value": "GET",
+              "reason_code": null
+            },
+            "redis.key_bytes": {
+              "state": "present",
+              "value": 7,
+              "reason_code": null
+            },
+            "redis.key_sha256": {
+              "state": "present",
+              "value": "cfeca3d44d7c33d840e02f1a71a07b60c396a0427758c900913043436cb529dd",
+              "reason_code": null
+            },
+            "redis.reply_type": {
+              "state": "present",
+              "value": "bulk",
+              "reason_code": null
+            },
+            "redis.connection_outcome": {
+              "state": "present",
+              "value": "ok",
+              "reason_code": null
+            }
+          },
+          "present_witnesses": [
+            "tcp_reassembly_complete"
+          ],
+          "pipeline_index": 1,
+          "forbidden_tokens": [
+            "fragkey",
+            "fragvalue"
+          ]
+        }
+      ],
+      "expected_reason_codes": []
+    },
+    {
+      "case_id": "redis_truncated_pipeline_incomplete",
+      "title": "Truncated next command occupies next pipeline_index with R_REASSEMBLY_INCOMPLETE; earlier intact",
+      "coverage_tags": [
+        "truncated",
+        "pipeline",
+        "not_observed",
+        "pipeline_index"
+      ],
+      "capture_evidence": "synthetic_protocol_frames_unit_test_only",
+      "frames": [
+        {
+          "direction": "c2s",
+          "capture_ts_ns": 1770000000000000000,
+          "bytes_hex": "2a320d0a24330d0a4745540d0a24380d0a66697273746b65790d0a2a320d0a24330d0a4745540d0a24390d0a7365636f6e646b65"
+        },
+        {
+          "direction": "s2c",
+          "capture_ts_ns": 1770000000000001000,
+          "bytes_hex": "24380d0a666972737476616c0d0a"
+        }
+      ],
+      "expected_observations": [
+        {
+          "record_kind": "command",
+          "fields": {
+            "redis.command": {
+              "state": "present",
+              "value": "GET",
+              "reason_code": null
+            },
+            "redis.key_sha256": {
+              "state": "present",
+              "value": "a16b47e0612858f2835d70b0ca5438fd35ec63af284f80a29224be5490987c1a",
+              "reason_code": null
+            },
+            "redis.reply_type": {
+              "state": "present",
+              "value": "bulk",
+              "reason_code": null
+            },
+            "redis.connection_outcome": {
+              "state": "present",
+              "value": "ok",
+              "reason_code": null
+            }
+          },
+          "present_witnesses": [
+            "resp_command_complete"
+          ],
+          "pipeline_index": 1,
+          "forbidden_tokens": [
+            "firstkey",
+            "firstval"
+          ]
+        },
+        {
+          "record_kind": "command",
+          "fields": {
+            "redis.command": {
+              "state": "present",
+              "value": "GET",
+              "reason_code": null
+            },
+            "redis.key_sha256": {
+              "state": "not_observed",
+              "value": null,
+              "reason_code": "R_REASSEMBLY_INCOMPLETE"
+            },
+            "redis.reply_type": {
+              "state": "not_observed",
+              "value": null,
+              "reason_code": "R_REASSEMBLY_INCOMPLETE"
+            },
+            "redis.connection_outcome": {
+              "state": "present",
+              "value": "incomplete",
+              "reason_code": null
+            }
+          },
+          "present_witnesses": [
+            "truncated_resp_command"
+          ],
+          "pipeline_index": 2,
+          "forbidden_tokens": [
+            "secondkey"
+          ]
+        }
+      ],
+      "expected_reason_codes": [
+        "R_REASSEMBLY_INCOMPLETE"
+      ]
+    },
+    {
+      "case_id": "redis_malformed_resp",
+      "title": "Malformed RESP framing yields R_MALFORMED_RECORD",
+      "coverage_tags": [
+        "malformed",
+        "not_observed"
+      ],
+      "capture_evidence": "synthetic_protocol_frames_unit_test_only",
+      "frames": [
+        {
+          "direction": "c2s",
+          "capture_ts_ns": 1770000000000000000,
+          "bytes_hex": "2a780d0a24330d0a4745540d0a"
+        }
+      ],
+      "expected_observations": [
+        {
+          "record_kind": "command",
+          "fields": {
+            "redis.resp_version": {
+              "state": "not_observed",
+              "value": null,
+              "reason_code": "R_MALFORMED_RECORD"
+            },
+            "redis.command": {
+              "state": "not_observed",
+              "value": null,
+              "reason_code": "R_MALFORMED_RECORD"
+            },
+            "redis.connection_outcome": {
+              "state": "not_observed",
+              "value": null,
+              "reason_code": "R_MALFORMED_RECORD"
+            }
+          },
+          "present_witnesses": [
+            "malformed_resp_array_header"
+          ]
+        }
+      ],
+      "expected_reason_codes": [
+        "R_MALFORMED_RECORD"
+      ]
+    },
+    {
+      "case_id": "redis_unknown_reply_type_enum",
+      "title": "Unknown RESP3 reply type byte yields not_observed + R_FIELD_ENUM_UNKNOWN",
+      "coverage_tags": [
+        "unknown_enum",
+        "not_observed"
+      ],
+      "capture_evidence": "synthetic_protocol_frames_unit_test_only",
+      "frames": [
+        {
+          "direction": "c2s",
+          "capture_ts_ns": 1770000000000000000,
+          "bytes_hex": "2a310d0a24340d0a50494e470d0a"
+        },
+        {
+          "direction": "s2c",
+          "capture_ts_ns": 1770000000000001000,
+          "bytes_hex": "3f756e6b6e6f776e0d0a"
+        }
+      ],
+      "expected_observations": [
+        {
+          "record_kind": "command",
+          "fields": {
+            "redis.command": {
+              "state": "present",
+              "value": "PING",
+              "reason_code": null
+            },
+            "redis.reply_type": {
+              "state": "not_observed",
+              "value": null,
+              "reason_code": "R_FIELD_ENUM_UNKNOWN"
+            }
+          },
+          "present_witnesses": [
+            "unknown_resp_type_byte"
+          ],
+          "pipeline_index": 1
+        }
+      ],
+      "expected_reason_codes": [
+        "R_FIELD_ENUM_UNKNOWN"
+      ]
+    },
+    {
+      "case_id": "redis_tls_detected_encrypted_blind",
+      "title": "TLS handshake records prove tls_detected=true and outcome=encrypted; RESP inner content blind",
+      "coverage_tags": [
+        "tls",
+        "encrypted",
+        "present",
+        "not_observed"
+      ],
+      "capture_evidence": "synthetic_protocol_frames_unit_test_only",
+      "frames": [
+        {
+          "direction": "c2s",
+          "capture_ts_ns": 1770000000000000000,
+          "bytes_hex": "160301002f0100002b0303000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f000002130101000000"
+        },
+        {
+          "direction": "s2c",
+          "capture_ts_ns": 1770000000000001000,
+          "bytes_hex": "160303002c020000280303202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f001301000000"
+        },
+        {
+          "direction": "c2s",
+          "capture_ts_ns": 1770000000000002000,
+          "bytes_hex": "1703030008454e43424c494e440001"
+        }
+      ],
+      "expected_observations": [
+        {
+          "record_kind": "session",
+          "fields": {
+            "redis.tls_detected": {
+              "state": "present",
+              "value": true,
+              "reason_code": null
+            },
+            "redis.connection_outcome": {
+              "state": "present",
+              "value": "encrypted",
+              "reason_code": null
+            },
+            "redis.resp_version": {
+              "state": "not_observed",
+              "value": null,
+              "reason_code": "R_ENCRYPTED_CONTENT"
+            },
+            "redis.command": {
+              "state": "not_observed",
+              "value": null,
+              "reason_code": "R_ENCRYPTED_CONTENT"
+            },
+            "redis.key_sha256": {
+              "state": "not_observed",
+              "value": null,
+              "reason_code": "R_ENCRYPTED_CONTENT"
+            },
+            "redis.reply_type": {
+              "state": "not_observed",
+              "value": null,
+              "reason_code": "R_ENCRYPTED_CONTENT"
+            }
+          },
+          "present_witnesses": [
+            "tls_server_hello"
+          ],
+          "forbidden_tokens": [
+            "ENCBLIND"
+          ]
+        }
+      ],
+      "expected_reason_codes": [
+        "R_ENCRYPTED_CONTENT"
+      ]
+    },
+    {
+      "case_id": "redis_port_only_no_tls_evidence",
+      "title": "Port 6379 alone proves nothing: no present tls_detected/encrypted or ok",
+      "coverage_tags": [
+        "port_only_negative",
+        "not_observed"
+      ],
+      "capture_evidence": "synthetic_protocol_frames_unit_test_only",
+      "frames": [],
+      "expected_observations": [
+        {
+          "record_kind": "session",
+          "fields": {
+            "redis.tls_detected": {
+              "state": "not_observed",
+              "value": null,
+              "reason_code": "R_ANALYZER_RECORD_MISSING"
+            },
+            "redis.connection_outcome": {
+              "state": "not_observed",
+              "value": null,
+              "reason_code": "R_ANALYZER_RECORD_MISSING"
+            },
+            "redis.command": {
+              "state": "not_observed",
+              "value": null,
+              "reason_code": "R_ANALYZER_RECORD_MISSING"
+            }
+          },
+          "present_witnesses": []
+        }
+      ],
+      "expected_reason_codes": [
+        "R_ANALYZER_RECORD_MISSING"
+      ],
+      "context": {
+        "port": 6379,
+        "port_is_evidence_only": true,
+        "note": "port metadata is not encryption or protocol evidence"
+      }
+    },
+    {
+      "case_id": "redis_no_auth_structural_absent",
+      "title": "Clear session with no AUTH has auth_success/error fields absent + structural reason",
+      "coverage_tags": [
+        "absent",
+        "present",
+        "pipeline_index"
+      ],
+      "capture_evidence": "synthetic_protocol_frames_unit_test_only",
+      "frames": [
+        {
+          "direction": "c2s",
+          "capture_ts_ns": 1770000000000000000,
+          "bytes_hex": "2a310d0a24340d0a50494e470d0a"
+        },
+        {
+          "direction": "s2c",
+          "capture_ts_ns": 1770000000000001000,
+          "bytes_hex": "2b504f4e470d0a"
+        }
+      ],
+      "expected_observations": [
+        {
+          "record_kind": "command",
+          "fields": {
+            "redis.command": {
+              "state": "present",
+              "value": "PING",
+              "reason_code": null
+            },
+            "redis.auth_mechanism": {
+              "state": "present",
+              "value": "none",
+              "reason_code": null
+            },
+            "redis.auth_success": {
+              "state": "absent",
+              "value": null,
+              "reason_code": "R_FIELD_STRUCTURALLY_ABSENT"
+            },
+            "redis.error_code": {
+              "state": "absent",
+              "value": null,
+              "reason_code": "R_FIELD_STRUCTURALLY_ABSENT"
+            },
+            "redis.error_phase": {
+              "state": "absent",
+              "value": null,
+              "reason_code": "R_FIELD_STRUCTURALLY_ABSENT"
+            },
+            "redis.reply_type": {
+              "state": "present",
+              "value": "simple",
+              "reason_code": null
+            },
+            "redis.connection_outcome": {
+              "state": "present",
+              "value": "ok",
+              "reason_code": null
+            }
+          },
+          "present_witnesses": [
+            "resp_simple_ok"
+          ],
+          "pipeline_index": 1
+        }
+      ],
+      "expected_reason_codes": [
+        "R_FIELD_STRUCTURALLY_ABSENT"
+      ]
+    }
+  ]
+}
