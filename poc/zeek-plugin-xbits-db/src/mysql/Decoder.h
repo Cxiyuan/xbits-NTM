@@ -97,6 +97,8 @@ class Decoder final : public xbits::db::Decoder {
         std::string pending_auth_plugin;
         bool pending_username_present = false;
         bool pending_plugin_present = false;
+        bool pending_charset_present = false;
+        CharsetFamily pending_charset = CharsetFamily::kUtf8;
         RespPhase phase = RespPhase::AwaitFirst;
         std::uint32_t params_remaining = 0;
         std::uint32_t columns_remaining = 0;

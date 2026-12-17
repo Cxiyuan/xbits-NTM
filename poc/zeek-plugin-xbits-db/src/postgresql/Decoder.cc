@@ -128,6 +128,33 @@ std::string trim_ascii(const std::string& s) {
     return s.substr(begin, end - begin);
 }
 
+std::optional<std::string> transaction_command_tag(const std::string& sql) {
+    const std::string trimmed = trim_ascii(sql);
+    if (trimmed.empty()) return std::nullopt;
+    std::size_t end = 0;
+    while (end < trimmed.size() && trimmed[end] != ' ' &&
+           trimmed[end] != '\t' && trimmed[end] != '\n' &&
+           trimmed[end] != '\r') {
+        ++end;
+    }
+    std::string word = trimmed.substr(0, end);
+    for (char& c : word) {
+        c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+    }
+    if (word == "BEGIN" || word == "COMMIT" || word == "ROLLBACK" ||
+        word == "START") {
+        return word;
+    }
+    return std::nullopt;
+}
+
+std::string command_tag_from_payload(const std::string& payload) {
+    const std::size_t nul = payload.find('\0');
+    const std::string tag = payload.substr(0, nul);
+    const std::size_t end = tag.find(' ');
+    return end == std::string::npos ? tag : tag.substr(0, end);
+}
+
 void finalize_one(Observation& obs) {
     if (obs.capture_ts_ns == 0) obs.capture_ts_ns = 1;
     FinalizeObservation(obs);
@@ -1109,6 +1136,26 @@ void Decoder::handle_backend_frame(char type, const std::string& payload,
             gap_response_active_ = false;
         }
         return;
+    }
+    if (capture_loss_ && !pending_.empty()) {
+        const auto expected =
+            transaction_command_tag(pending_.front().sql_template);
+        if (expected.has_value()) {
+            bool unassociated = false;
+            if (type == 'T' || type == 'D') {
+                // BEGIN/COMMIT/ROLLBACK/START never return rows.  A stale
+                // response cannot prove it belongs to the pending statement.
+                unassociated = true;
+            } else if (type == 'C') {
+                unassociated = command_tag_from_payload(payload) != *expected;
+            } else if (type == 'I') {
+                unassociated = true;
+            }
+            if (unassociated) {
+                gap_response_active_ = true;
+                return;
+            }
+        }
     }
     if (capture_loss_ && pending_.empty() && completed_.empty() &&
         startup_done_ && (auth_ok_seen_ || auth_result_known_) &&

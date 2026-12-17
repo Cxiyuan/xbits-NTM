@@ -968,6 +968,98 @@ void test_mysql_latin1_charset_and_caching_sha2_auth_failure() {
     }
 }
 
+void test_mysql_cp1252_latin1_mapping() {
+    const std::vector<std::pair<std::string, std::string>> mappings = {
+        {std::string(1, '\x80'), "\xe2\x82\xac"},
+        {std::string(1, '\x82'), "\xe2\x80\x9a"},
+        {std::string(1, '\x8a'), "\xc5\xa0"},
+        {std::string(1, '\x9f'), "\xc5\xb8"},
+    };
+    for (const auto& [byte, utf8] : mappings) {
+        Harness h;
+        h.feed(Direction::kServerToClient,
+               greeting("8.4.13", 42, kCaps, "caching_sha2_password", 0xff));
+        h.feed(Direction::kClientToServer,
+               handshake_response("u" + byte, "s" + byte,
+                                  "caching_sha2_password", "secret", kCaps,
+                                  0x08));
+        h.feed(Direction::kServerToClient, ok_packet(0, 0x0002, 2));
+        h.finish();
+        const auto* sess = find_obs(h.observations, RecordKind::kSession);
+        CHECK(sess != nullptr);
+        std::string str;
+        CHECK(get_str(*sess, "mysql.username", str) && str == "u" + utf8);
+        CHECK(get_str(*sess, "mysql.schema", str) && str == "s" + utf8);
+        CHECK(all_observation_text_valid(h.observations));
+        for (const auto& o : h.observations) {
+            CHECK(xbits::db::ValidateObservation(o).empty());
+        }
+    }
+}
+
+void test_mysql_change_user_charset_atomic() {
+    auto change_args = [](const std::string& user, const std::string& schema,
+                          std::uint16_t charset) {
+        std::string args = cstr(user);
+        const std::string auth = "S3CR3T_CHANGE_CHARSET_AUTH";
+        args.push_back(static_cast<char>(auth.size()));
+        args += auth;
+        args += cstr(schema);
+        args += le16(charset);
+        args += cstr("caching_sha2_password");
+        return args;
+    };
+
+    // UTF-8 session switches to latin1 after COM_CHANGE_USER OK; the new
+    // username/schema and subsequent SQL must use the new charset.
+    Harness ok;
+    feed_handshake_ok(ok, "alice", "appdb");
+    ok.feed(Direction::kClientToServer,
+            command_packet(17, change_args("jos\xe9", "caf\xe9", 0x0008)));
+    ok.feed(Direction::kServerToClient, ok_packet(0, 0x0002, 2));
+    ok.feed(Direction::kClientToServer,
+            command_packet(3, "SELECT * FROM caf\xe9 WHERE name='Jos\xe9'"));
+    ok.feed(Direction::kServerToClient, ok_packet(0, 0x0002, 1));
+    ok.finish();
+
+    std::string str;
+    const auto* s = find_obs(ok.observations, RecordKind::kSession);
+    CHECK(s != nullptr);
+    CHECK(get_str(*s, "mysql.username", str) && str == "jos\xc3\xa9");
+    CHECK(get_str(*s, "mysql.schema", str) && str == "caf\xc3\xa9");
+    const auto* q = find_obs(ok.observations, RecordKind::kStatement, 2);
+    CHECK(q != nullptr);
+    CHECK(get_str(*q, "mysql.sql_template", str) &&
+          str == "SELECT * FROM caf\xc3\xa9 WHERE name=?");
+    CHECK(all_observation_text_valid(ok.observations));
+
+    // A failed change must not mutate the old session charset or identity.
+    Harness failed;
+    feed_handshake_ok(failed, "alice", "appdb");
+    failed.feed(Direction::kClientToServer,
+                command_packet(17, change_args("jos\xe9", "caf\xe9", 0x0008)));
+    failed.feed(Direction::kServerToClient,
+                err_packet(1045, "28000", "Access denied S3CR3T_CHANGE_FAIL",
+                           2));
+    failed.feed(Direction::kClientToServer,
+                command_packet(3, "SELECT * FROM caf\xc3\xa9 WHERE name='Jos\xc3\xa9'"));
+    failed.feed(Direction::kServerToClient, ok_packet(0, 0x0002, 1));
+    failed.finish();
+
+    const auto* fs = find_obs(failed.observations, RecordKind::kSession);
+    CHECK(fs != nullptr);
+    CHECK(get_str(*fs, "mysql.username", str) && str == "alice");
+    CHECK(get_str(*fs, "mysql.schema", str) && str == "appdb");
+    const auto* fq = find_obs(failed.observations, RecordKind::kStatement, 2);
+    CHECK(fq != nullptr);
+    CHECK(get_str(*fq, "mysql.sql_template", str) &&
+          str == "SELECT * FROM caf\xc3\xa9 WHERE name=?");
+    CHECK(get_str(*fs, "mysql.connection_outcome", str) &&
+          str == "auth_failed");
+    CHECK(dump_observations(failed.observations).find("S3CR3T_CHANGE_FAIL") ==
+          std::string::npos);
+}
+
 void test_mysql_fault_preservation_and_multi_error() {
     // B3: malformed packet after completed statement preserves early fields.
     Harness h;
@@ -1689,6 +1781,9 @@ int main() {
          test_mysql_auth_failure_and_statement_error},
         {"latin1_charset_and_caching_sha2",
          test_mysql_latin1_charset_and_caching_sha2_auth_failure},
+        {"cp1252_latin1_mapping", test_mysql_cp1252_latin1_mapping},
+        {"change_user_charset_atomic",
+         test_mysql_change_user_charset_atomic},
         {"fault_preservation_and_multi_error",
          test_mysql_fault_preservation_and_multi_error},
         {"ssl_request_and_tls_blind", test_mysql_ssl_request_and_tls_blind},

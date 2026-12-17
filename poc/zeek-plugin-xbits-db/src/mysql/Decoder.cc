@@ -37,16 +37,31 @@ CharsetFamily mysql_charset_family(std::uint8_t charset) {
 }
 
 std::string latin1_to_utf8(std::string_view input) {
-    std::string output;
-    output.reserve(input.size());
+    // MySQL's latin1 is Windows-1252: 0x80-0x9f are CP1252 code points, and
+    // 0xa0-0xff are the same code points as ISO-8859-1.  The five undefined
+    // CP1252 positions map to their matching control code point so every byte
+    // remains losslessly representable.
+    static constexpr char32_t kCp1252[32] = {
+        U'\u20ac', U'\u0081', U'\u201a', U'\u0192',
+        U'\u201e', U'\u2026', U'\u2020', U'\u2021',
+        U'\u02c6', U'\u2030', U'\u0160', U'\u2039',
+        U'\u0152', U'\u008d', U'\u017d', U'\u008f',
+        U'\u0090', U'\u2018', U'\u2019', U'\u201c',
+        U'\u201d', U'\u2022', U'\u2013', U'\u2014',
+        U'\u02dc', U'\u2122', U'\u0161', U'\u203a',
+        U'\u0153', U'\u009d', U'\u017e', U'\u0178',
+    };
+    std::u32string codepoints;
+    codepoints.reserve(input.size());
     for (const unsigned char byte : input) {
-        if (byte < 0x80) {
-            output.push_back(static_cast<char>(byte));
+        if (byte >= 0x80 && byte < 0xa0) {
+            codepoints.push_back(kCp1252[byte - 0x80]);
         } else {
-            output.push_back(static_cast<char>(0xc0u | (byte >> 6)));
-            output.push_back(static_cast<char>(0x80u | (byte & 0x3fu)));
+            codepoints.push_back(static_cast<char32_t>(byte));
         }
     }
+    std::string output;
+    EncodeUtf8(codepoints, &output);
     return output;
 }
 
@@ -1380,6 +1395,8 @@ void Decoder::handle_client_command(const std::string& payload) {
     }
     if (opcode == 17) { // COM_CHANGE_USER
         std::size_t offset = 0;
+        CharsetFamily change_charset = text_charset_;
+        bool change_charset_present = false;
         std::string uname;
         if (!read_cstring(args, offset, uname)) {
             { malformed_ = true; client_buf_.clear(); server_buf_.clear(); }
@@ -1402,7 +1419,15 @@ void Decoder::handle_client_command(const std::string& payload) {
             has_schema = true;
         }
         if (client_protocol_41_ && offset + 2 <= args.size()) {
-            offset += 2; // charset
+            const auto charset_id = le16(
+                reinterpret_cast<const std::uint8_t*>(args.data() + offset));
+            offset += 2;
+            change_charset_present = true;
+            change_charset =
+                charset_id <= 0xffu
+                    ? mysql_charset_family(
+                          static_cast<std::uint8_t>(charset_id))
+                    : CharsetFamily::kUnsupported;
         }
         std::string plugin;
         bool has_plugin = false;
@@ -1432,11 +1457,13 @@ void Decoder::handle_client_command(const std::string& payload) {
         cmd.statement_index = ++statement_index_next_;
         cmd.command_name = command;
         cmd.is_change_user = true;
-        cmd.pending_username = stored_text(uname, text_charset_, 4096);
+        cmd.pending_username = stored_text(uname, change_charset, 4096);
         cmd.pending_username_present = true;
         if (has_schema) {
-            cmd.pending_schema = stored_text(new_schema, text_charset_, 4096);
+            cmd.pending_schema = stored_text(new_schema, change_charset, 4096);
         }
+        cmd.pending_charset_present = change_charset_present;
+        cmd.pending_charset = change_charset;
         if (has_plugin && !plugin.empty()) {
             cmd.pending_auth_plugin = TruncateUtf8Codepoints(plugin, 128);
             cmd.pending_plugin_present = true;
@@ -1860,6 +1887,9 @@ void Decoder::handle_auth_packet(const std::string& payload) {
                 auth_plugin_ = cmd.pending_auth_plugin;
                 auth_plugin_present_ = true;
             }
+            if (cmd.pending_charset_present) {
+                text_charset_ = cmd.pending_charset;
+            }
             cmd.affected_rows_present = true;
             cmd.affected_rows = affected;
             cmd.in_transaction_known = true;
@@ -1889,6 +1919,10 @@ void Decoder::handle_auth_packet(const std::string& payload) {
         session_error_blocks_.push_back(block);
         auth_result_known_ = true;
         auth_success_ = false;
+        // A failed COM_CHANGE_USER leaves the old authenticated session
+        // usable; a failed initial login remains in auth phase so repeated
+        // auth errors still merge as auth evidence.
+        if (change_user) auth_phase_active_ = false;
         const bool auth_failure =
             err == 1045 || sqlstate.rfind("28", 0) == 0;
         if (auth_failure) auth_failed_seen_ = true;

@@ -1170,6 +1170,43 @@ void test_postgresql_capture_loss_orphan_response_not_rebound() {
     CHECK(get_str(*rst, "postgresql.command_tag", s) && s == "BEGIN");
     CHECK(find_obs(reordered.observations, RecordKind::kResultSet, 1, 1) ==
           nullptr);
+
+    // New request is queued before the stale response arrives.  The stale
+    // SELECT response must not become BEGIN's command tag or result child.
+    Harness stale;
+    feed_startup_and_auth_ok(stale);
+    stale.decoder.NotifyCaptureLoss(stale.ts);
+    stale.feed(Direction::kClientToServer, pg_msg('Q', cstr("BEGIN")));
+    stale.feed(Direction::kServerToClient, row_description(2));
+    stale.feed(Direction::kServerToClient,
+               data_row({std::string("1"), std::string("alice")}) +
+                   command_complete("SELECT 1") + ready_for_query('I'));
+    stale.feed(Direction::kServerToClient, command_complete("BEGIN"));
+    stale.feed(Direction::kServerToClient, ready_for_query('T'));
+    stale.finish();
+    const auto* sst =
+        find_obs(stale.observations, RecordKind::kStatement, 1);
+    CHECK(sst != nullptr);
+    CHECK(get_str(*sst, "postgresql.sql_template", s) && s == "BEGIN");
+    CHECK(get_str(*sst, "postgresql.command_tag", s) && s == "BEGIN");
+    CHECK(find_obs(stale.observations, RecordKind::kResultSet, 1, 1) ==
+          nullptr);
+
+    // A genuine post-loss BEGIN response remains accepted.
+    Harness normal;
+    feed_startup_and_auth_ok(normal);
+    normal.decoder.NotifyCaptureLoss(normal.ts);
+    normal.feed(Direction::kClientToServer, pg_msg('Q', cstr("BEGIN")));
+    normal.feed(Direction::kServerToClient, command_complete("BEGIN"));
+    normal.feed(Direction::kServerToClient, ready_for_query('T'));
+    normal.finish();
+    const auto* nst =
+        find_obs(normal.observations, RecordKind::kStatement, 1);
+    CHECK(nst != nullptr);
+    CHECK(get_str(*nst, "postgresql.sql_template", s) && s == "BEGIN");
+    CHECK(get_str(*nst, "postgresql.command_tag", s) && s == "BEGIN");
+    CHECK(find_obs(normal.observations, RecordKind::kResultSet, 1, 1) ==
+          nullptr);
 }
 
 void test_postgresql_fault_preservation_and_multi_error() {
