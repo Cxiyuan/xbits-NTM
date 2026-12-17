@@ -28,6 +28,7 @@ ROOT = Path(__file__).resolve().parents[2]
 CI_WORKFLOW = ROOT / ".github" / "workflows" / "ci.yml"
 WORKFLOW_DIR = CI_WORKFLOW.parent
 RULES_IMAGE_WORKFLOW = WORKFLOW_DIR / "rules-image.yml"
+DB_IMAGE_WORKFLOW = WORKFLOW_DIR / "db-plugin-image.yml"
 REPORT_PATH = ROOT / "ci-artifacts" / "repo-health.json"
 CONTRACT_FIXTURE = "tests/fixtures/item63-contracts-v0.6.1.tar.gz"
 
@@ -42,6 +43,7 @@ REQUIRED_FILES = (
     "scripts/ci/create_contract_fixture.py",
     "scripts/ci/verify_contract_package.py",
     "scripts/ci/verify_db_v07_r4.py",
+    "scripts/ci/release_db_plugin_image.py",
     "scripts/ci/verify_suricata_deploy.py",
     "scripts/ci/update_m1_evidence.py",
     "tools/tests/test_poc_tools.py",
@@ -62,9 +64,11 @@ REQUIRED_FILES = (
     "src/xbits_ntm/db/db_observation_v1.schema.json",
     "src/xbits_ntm/db/db_algorithms_v1.json",
     "poc/zeek-plugin-xbits-db/CMakeLists.txt",
+    "poc/engine-images/db/Dockerfile",
     "poc/zeek-site/field-coverage-db-v0.7-r4.json",
     "src/xbits_ntm/schemas/contract-bundle-manifest-v1.schema.json",
     "src/xbits_ntm/schemas/contract-pin-v1.schema.json",
+    "src/xbits_ntm/schemas/db-plugin-image-release-v1.schema.json",
     "src/xbits_ntm/schemas/run-manifest-v1.schema.json",
     "src/xbits_ntm/schemas/run-snapshot-v1.schema.json",
     "tests/fixtures/run-manifest-offline.json",
@@ -72,6 +76,7 @@ REQUIRED_FILES = (
     CONTRACT_FIXTURE,
     "tests/fixtures/item63-contract-attestation.json",
     "tests/test_contracts.py",
+    "tests/test_db_plugin_image_release.py",
     "tests/test_run_manifest.py",
 )
 EXPECTED_RUNNER = "ubuntu-24.04"
@@ -408,7 +413,11 @@ def check_no_fake_build_release(
                         f"token {token!r}"
                     )
             for action in FORBIDDEN_RELEASE_ACTIONS:
-                if action in serialized:
+                allowed_db_image_build = (
+                    path == DB_IMAGE_WORKFLOW
+                    and action == "docker/build-push-action"
+                )
+                if action in serialized and not allowed_db_image_build:
                     raise AssertionError(
                         f"{relative}:{job_name} uses forbidden release action "
                         f"{action!r}"
@@ -441,6 +450,134 @@ def check_no_fake_build_release(
     return (
         "no fake ISO build/release jobs, tag triggers, ISO artifacts, unpinned "
         "actions, non-x64 runners, or repository secret references"
+    )
+
+
+def check_db_plugin_image_workflow(
+    workflows: dict[Path, dict[str, Any]],
+) -> str:
+    workflow = workflows.get(DB_IMAGE_WORKFLOW)
+    relative = DB_IMAGE_WORKFLOW.relative_to(ROOT)
+    if not isinstance(workflow, dict):
+        raise AssertionError(f"missing workflow: {relative}")
+    triggers = workflow.get("on")
+    if not isinstance(triggers, dict):
+        raise AssertionError(f"{relative} must declare an on mapping")
+    if "workflow_dispatch" not in triggers:
+        raise AssertionError(f"{relative} must remain manually dispatchable")
+    for event_name in ("pull_request", "push"):
+        event = triggers.get(event_name)
+        if not isinstance(event, dict) or event.get("branches") != ["main"]:
+            raise AssertionError(f"{relative}:{event_name} must target branches: [main]")
+        paths = event.get("paths")
+        if not isinstance(paths, list) or not {
+            "poc/engine-images/db/**",
+            "poc/zeek-plugin-xbits-db/**",
+            "scripts/ci/release_db_plugin_image.py",
+        }.issubset(set(paths)):
+            raise AssertionError(f"{relative}:{event_name} path filters are incomplete")
+    if "tags" in json.dumps(triggers, sort_keys=True):
+        raise AssertionError(f"{relative} must not define a tag trigger")
+    if workflow.get("permissions") != EXPECTED_PERMISSIONS:
+        raise AssertionError(f"{relative} permissions must be contents: read")
+    if _permissions_request_package_write(workflow.get("permissions")):
+        raise AssertionError(f"{relative} must not request packages: write")
+
+    jobs = workflow.get("jobs")
+    if not isinstance(jobs, dict) or set(jobs) != {"image"}:
+        raise AssertionError(f"{relative} must contain exactly the image job")
+    job = jobs["image"]
+    if not isinstance(job, dict):
+        raise AssertionError(f"{relative}:image must be a mapping")
+    if job.get("name") != "Build final image artifact":
+        raise AssertionError(f"{relative}:image has an unexpected name")
+    if job.get("runs-on") != EXPECTED_RUNNER:
+        raise AssertionError(f"{relative}:image must use runs-on: {EXPECTED_RUNNER}")
+    if job.get("timeout-minutes") != "90":
+        raise AssertionError(f"{relative}:image must have timeout-minutes: 90")
+    if job.get("permissions") != EXPECTED_PERMISSIONS:
+        raise AssertionError(f"{relative}:image permissions must be contents: read")
+    serialized_job = json.dumps(job, sort_keys=True)
+    serialized_lower = serialized_job.lower()
+    for forbidden in (
+        "secrets.",
+        "secrets[",
+        "packages: write",
+        "docker push",
+        "ghcr.io",
+        "docker/login-action",
+    ):
+        if forbidden in serialized_lower:
+            raise AssertionError(f"{relative}:image contains forbidden token {forbidden!r}")
+
+    steps = job.get("steps")
+    if not isinstance(steps, list) or not steps:
+        raise AssertionError(f"{relative}:image must define build steps")
+    builds = [
+        step
+        for step in steps
+        if str(step.get("uses", "")).startswith("docker/build-push-action@")
+    ]
+    if len(builds) != 1:
+        raise AssertionError(f"{relative}:image must invoke docker/build-push-action once")
+    if builds[0].get("id") != "build":
+        raise AssertionError(f"{relative}: build action must have id build")
+    with_values = builds[0].get("with")
+    if not isinstance(with_values, dict):
+        raise AssertionError(f"{relative}: build action must define with values")
+    expected = {
+        "context": ".",
+        "file": "poc/engine-images/db/Dockerfile",
+        "platforms": "linux/amd64",
+        "push": "false",
+        "load": "true",
+        "tags": "xbits-zeek-db:${{ steps.provenance.outputs.source_commit }}",
+        "provenance": "false",
+        "sbom": "false",
+    }
+    for key, value in expected.items():
+        if with_values.get(key) != value:
+            raise AssertionError(
+                f"{relative}: build input {key} must be {value!r}"
+            )
+    build_args = str(with_values.get("build-args", ""))
+    for required in (
+        "VERSION=9.0.2",
+        "REVISION=98e0626d6dd9cc2169adce66628d49f88e523cc5",
+        "SOURCE_SHA256=6436585307912d539ebc57b6bc78e579bc8c5bbed189b56c87ad8f24010a316a",
+        "BUILT_AT=1970-01-01T00:00:00Z",
+    ):
+        if required not in build_args:
+            raise AssertionError(f"{relative}: build args omit {required!r}")
+    if '"SOURCE_DATE_EPOCH": "0"' not in serialized_job:
+        raise AssertionError(
+            f"{relative}:image must pin SOURCE_DATE_EPOCH=0 for DB/Zeek image identity parity"
+        )
+
+    serialized_steps = json.dumps(steps, sort_keys=True)
+    for required in (
+        "scripts/ci/release_db_plugin_image.py collect",
+        "scripts/ci/release_db_plugin_image.py verify",
+        "actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0",
+        "ci/requirements.txt",
+        "apt-get install -y --no-install-recommends zstd",
+        "zstd -t",
+        "zstd -dc",
+        "| docker load",
+        "loaded_id=",
+        "docker image inspect --format",
+        "sha256sum -c SHA256SUMS",
+        "xbits-zeek-db-image-${{ steps.provenance.outputs.source_commit }}",
+        "image-release.json",
+        "runtime-files.json",
+        "deb-packages.txt",
+    ):
+        if required not in serialized_steps:
+            raise AssertionError(f"{relative}: image workflow omits {required!r}")
+    return (
+        "DB plugin image workflow builds linux/amd64 only on GitHub runners, "
+        "loads without registry push, verifies runtime closure, and publishes a "
+        "digest-bound Actions artifact"
     )
 
 
@@ -3177,9 +3314,14 @@ def main() -> int:
             record(name, partial(check, workflow))
     if workflows is None:
         record("no-fake-build-release", _fail_unparsed_workflow)
+        record("db-plugin-image-workflow", _fail_unparsed_workflow)
         record("public-rules-exposure", _fail_unparsed_workflow)
     else:
         record("no-fake-build-release", partial(check_no_fake_build_release, workflows))
+        record(
+            "db-plugin-image-workflow",
+            partial(check_db_plugin_image_workflow, workflows),
+        )
         record("public-rules-exposure", partial(check_no_public_rules_exposure, workflows))
     record("no-tracked-rules-payload", check_no_tracked_rules_payload)
 

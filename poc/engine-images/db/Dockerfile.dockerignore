@@ -1,0 +1,8 @@
+*
+!poc/
+!poc/zeek-plugin-xbits-db/
+!poc/zeek-plugin-xbits-db/**
+!poc/zeek-plugin-xbits-logwriter/
+!poc/zeek-plugin-xbits-logwriter/**
+!poc/zeek-site/
+!poc/zeek-site/**

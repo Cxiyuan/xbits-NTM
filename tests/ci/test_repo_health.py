@@ -544,6 +544,93 @@ class CaptureSettingsContractRepoTests(unittest.TestCase):
             self.rh._check_pending_contract_operations(self.pending_text, commented)
 
 
+class DbPluginImageCiRepoTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.rh = load_repo_health()
+        self.workflows = self.rh.load_workflows()
+        self.workflow = self.workflows[self.rh.DB_IMAGE_WORKFLOW]
+
+    def test_actual_db_plugin_image_workflow_is_digest_bound_artifact(self) -> None:
+        result = self.rh.check_db_plugin_image_workflow(self.workflows)
+        self.assertIn("digest-bound Actions artifact", result)
+        self.assertIn(
+            "no fake ISO build/release jobs",
+            self.rh.check_no_fake_build_release(self.workflows),
+        )
+
+    def test_db_plugin_image_workflow_rejects_registry_push_and_missing_evidence(self) -> None:
+        build_push = copy.deepcopy(self.workflows)
+        build_steps = build_push[self.rh.DB_IMAGE_WORKFLOW]["jobs"]["image"]["steps"]
+        build = next(step for step in build_steps if step.get("id") == "build")
+        build["with"]["push"] = "true"
+
+        registry_permission = copy.deepcopy(self.workflows)
+        registry_permission[self.rh.DB_IMAGE_WORKFLOW]["permissions"] = {
+            "contents": "read",
+            "packages": "write",
+        }
+
+        missing_manifest = copy.deepcopy(self.workflows)
+        for step in missing_manifest[self.rh.DB_IMAGE_WORKFLOW]["jobs"]["image"]["steps"]:
+            if "run" in step:
+                step["run"] = step["run"].replace(
+                    "runtime-files.json", "redacted-evidence.txt"
+                )
+
+        missing_verify = copy.deepcopy(self.workflows)
+        steps = missing_verify[self.rh.DB_IMAGE_WORKFLOW]["jobs"]["image"]["steps"]
+        missing_verify[self.rh.DB_IMAGE_WORKFLOW]["jobs"]["image"]["steps"] = [
+            step
+            for step in steps
+            if "release_db_plugin_image.py verify" not in str(step.get("run", ""))
+        ]
+
+        missing_archive_roundtrip = copy.deepcopy(self.workflows)
+        steps = missing_archive_roundtrip[self.rh.DB_IMAGE_WORKFLOW]["jobs"]["image"][
+            "steps"
+        ]
+        missing_archive_roundtrip[self.rh.DB_IMAGE_WORKFLOW]["jobs"]["image"][
+            "steps"
+        ] = [
+            step
+            for step in steps
+            if step.get("name") != "Round-trip the delivery archive and bind its image ID"
+        ]
+
+        missing_pinned_python = copy.deepcopy(self.workflows)
+        steps = missing_pinned_python[self.rh.DB_IMAGE_WORKFLOW]["jobs"]["image"][
+            "steps"
+        ]
+        missing_pinned_python[self.rh.DB_IMAGE_WORKFLOW]["jobs"]["image"][
+            "steps"
+        ] = [
+            step
+            for step in steps
+            if not str(step.get("uses", "")).startswith("actions/setup-python@")
+        ]
+
+        cases = (
+            ("registry push", build_push, "push must be 'false'"),
+            ("package write", registry_permission, "permissions must be contents: read"),
+            ("missing runtime manifest", missing_manifest, "runtime-files.json"),
+            ("missing verifier", missing_verify, "release_db_plugin_image.py collect"),
+            ("missing archive round-trip", missing_archive_roundtrip, "zstd -t"),
+            ("missing pinned Python", missing_pinned_python, "setup-python@"),
+        )
+        for name, workflows, pattern in cases:
+            with self.subTest(name=name):
+                with self.assertRaisesRegex(AssertionError, pattern):
+                    self.rh.check_db_plugin_image_workflow(workflows)
+
+    def test_other_workflow_cannot_reuse_the_db_image_build_action(self) -> None:
+        workflows = dict(self.workflows)
+        workflows[self.rh.WORKFLOW_DIR / "renamed-image.yml"] = copy.deepcopy(
+            self.workflow
+        )
+        with self.assertRaisesRegex(AssertionError, "forbidden release action"):
+            self.rh.check_no_fake_build_release(workflows)
+
+
 class DbRuntimeCiRepoTests(unittest.TestCase):
     def setUp(self) -> None:
         self.rh = load_repo_health()
