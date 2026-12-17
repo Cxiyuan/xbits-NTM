@@ -164,6 +164,38 @@ class SecretScanAndCheckerTests(unittest.TestCase):
                 3,
             )
 
+    def test_cmake_lists_exemption_still_scans_all_content(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            proto = root / "poc/zeek-plugin-xbits-db/tests/oracle"
+            proto.mkdir(parents=True)
+            cmake = proto / "CMakeLists.txt"
+            cmake.write_text("cmake_minimum_required(VERSION 3.15)\n", encoding="utf-8")
+            clean = self._scan(root, ["poc"])
+            self.assertEqual("pass", clean["status"], clean["findings"])
+            self.assertGreater(clean["scanned_files"], 0)
+
+            cmake.write_text(
+                "add_executable(x main.cc)\nset(X \"" + _sentinel("IN_CMAKE") + "\")\n",
+                encoding="utf-8",
+            )
+            sentinel_report = self._scan(root, ["poc"])
+            self.assertEqual("fail", sentinel_report["status"])
+            self.assertIn("test_sentinel_outside_allowlist", self._kinds(sentinel_report))
+            self.assertNotIn("documentation_forbidden", self._kinds(sentinel_report))
+
+            cmake.write_text("# " + _private_key_blob(), encoding="utf-8")
+            secret_report = self._scan(root, ["poc"])
+            self.assertEqual("fail", secret_report["status"])
+            self.assertIn("secret_pattern:private_key_block", self._kinds(secret_report))
+            self.assertNotIn("documentation_forbidden", self._kinds(secret_report))
+
+            cmake.write_text("cmake_minimum_required(VERSION 3.15)\n", encoding="utf-8")
+            (proto / "notes.txt").write_text("doc\n", encoding="utf-8")
+            other_txt = self._scan(root, ["poc"])
+            self.assertEqual("fail", other_txt["status"])
+            self.assertIn("documentation_forbidden", self._kinds(other_txt))
+
     def test_missing_and_zero_file_targets_fail_closed(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

@@ -215,7 +215,10 @@ def scan_file(root: Path, rel: str, path: Path) -> list[dict[str, Any]]:
         if suffix == ".md":
             add("markdown_forbidden", "markdown documentation must stay local; repo keeps no readme/dev docs")
         elif suffix in {".txt", ".rst", ".adoc"}:
-            add("documentation_forbidden", f"documentation file type {suffix!r} is forbidden in repo test tree")
+            # CMakeLists.txt is build configuration, not documentation; exempt
+            # only the exact basename while still running every content check.
+            if path.name != "CMakeLists.txt":
+                add("documentation_forbidden", f"documentation file type {suffix!r} is forbidden in repo test tree")
         elif suffix in {".pcap", ".pcapng", ".cap"}:
             add("real_pcap_forbidden", "packet capture files must stay in restricted corpus, never in repo/CI")
         elif suffix in {".pem", ".key", ".p12", ".pfx", ".jks", ".keystore", ".env"}:
