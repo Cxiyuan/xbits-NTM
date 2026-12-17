@@ -497,6 +497,13 @@ def check_engine_image_release_workflow(
             raise AssertionError(
                 f"engine-images.yml {trigger_name} trigger must watch engine-image inputs"
             )
+        if not {
+            "poc/zeek-plugin-xbits-db/**",
+            "poc/zeek-plugin-xbits-logwriter/**",
+        }.issubset(set(paths)):
+            raise AssertionError(
+                f"engine-images.yml {trigger_name} trigger must watch both Zeek plugin inputs"
+            )
 
     jobs = workflow.get("jobs")
     expected_jobs = {"validate", "engine-image", "engine-images-manifest"}
@@ -1113,7 +1120,10 @@ def check_capture_artifact_coordinates(
         "release_archive_bytes",
         "actual_aggregate_digest",
         'inventory.get("derived_from_aggregate")',
-        '"capture-preflight-enrichment-v1"',
+        '"capture-preflight-enrichment-v2"',
+        'installed {engine} entry differs from aggregate images.json',
+        'DB plugin image is not the immutable Zeek deployment image',
+        'DB plugin build provenance is incomplete or bound to another run',
         '{"suricata", "zeek", "ndpi"}',
     ):
         if token not in archive_run:

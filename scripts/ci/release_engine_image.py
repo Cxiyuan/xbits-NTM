@@ -36,6 +36,7 @@ SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 COMMIT_RE = re.compile(r"^[0-9a-f]{40}$")
 DIGEST_RE = re.compile(r"^sha256:([0-9a-f]{64})$")
 PLATFORM = {"os": "linux", "architecture": "amd64"}
+DB_IMAGE_WORKFLOW = ".github/workflows/db-plugin-image.yml"
 EPHEMERAL_RUNTIME_PATHS = frozenset(
     {
         "dev",
@@ -773,6 +774,73 @@ def _validate_artifact_metadata(
         raise ReleaseEvidenceError("engine image artifact head differs from the requested commit")
 
 
+def _validate_db_plugin_entry(entry: dict[str, Any]) -> dict[str, Any]:
+    """Validate the immutable final DB image registered from its Actions build."""
+    if entry.get("engine") != "db_plugin":
+        raise ReleaseEvidenceError("DB plugin entry has an unexpected engine")
+    if entry.get("pending_actions_build") is True:
+        raise ReleaseEvidenceError("DB plugin image Actions build is still pending")
+    if entry.get("delivery_eligible") is not True:
+        raise ReleaseEvidenceError("DB plugin image is not delivery eligible")
+    source_commit = entry.get("source_commit")
+    if not isinstance(source_commit, str) or COMMIT_RE.fullmatch(source_commit) is None:
+        raise ReleaseEvidenceError("DB plugin image source commit is invalid")
+    tag = entry.get("image")
+    image_id = entry.get("image_id")
+    expected_tag = f"xbits-zeek-db:{source_commit}"
+    if tag != expected_tag:
+        raise ReleaseEvidenceError("DB plugin image tag is not bound to its source commit")
+    if not isinstance(image_id, str) or DIGEST_RE.fullmatch(image_id) is None:
+        raise ReleaseEvidenceError("DB plugin image id is invalid")
+    tags = entry.get("tags")
+    if tags != {tag: image_id}:
+        raise ReleaseEvidenceError("DB plugin image tags do not bind the immutable image id")
+    source_tree = entry.get("source_tree")
+    if not isinstance(source_tree, str) or COMMIT_RE.fullmatch(source_tree) is None:
+        raise ReleaseEvidenceError("DB plugin image source tree is invalid")
+
+    build = entry.get("build")
+    if not isinstance(build, dict):
+        raise ReleaseEvidenceError("DB plugin image build evidence is missing")
+    if build.get("source") != "github_actions" or build.get("workflow") != DB_IMAGE_WORKFLOW:
+        raise ReleaseEvidenceError("DB plugin image is not bound to its GitHub Actions workflow")
+    if build.get("head_sha") != source_commit:
+        raise ReleaseEvidenceError("DB plugin image Actions head differs from its source commit")
+    run_id = build.get("run_id")
+    if isinstance(run_id, bool) or not isinstance(run_id, (str, int)) or not str(run_id).isdigit():
+        raise ReleaseEvidenceError("DB plugin image run id is invalid")
+    repository = os.environ.get("GITHUB_REPOSITORY", "Cxiyuan/xbits-NTM")
+    expected_run_url = f"https://github.com/{repository}/actions/runs/{run_id}"
+    if build.get("run_url") != expected_run_url:
+        raise ReleaseEvidenceError("DB plugin image run URL is not the current repository run")
+    artifact_id = build.get("artifact_id")
+    if (
+        isinstance(artifact_id, bool)
+        or not isinstance(artifact_id, (str, int))
+        or not str(artifact_id).isdigit()
+    ):
+        raise ReleaseEvidenceError("DB plugin image artifact id is invalid")
+    expected_artifact_name = f"xbits-zeek-db-image-{source_commit}"
+    if build.get("artifact_name") != expected_artifact_name:
+        raise ReleaseEvidenceError("DB plugin image artifact name is invalid")
+    for field in (
+        "artifact_digest",
+        "archive_sha256",
+        "image_release_sha256",
+        "runtime_manifest_sha256",
+        "packages_manifest_sha256",
+    ):
+        if field == "artifact_digest":
+            if not isinstance(build.get(field), str) or DIGEST_RE.fullmatch(build[field]) is None:
+                raise ReleaseEvidenceError(f"DB plugin image {field} is invalid")
+        elif not isinstance(build.get(field), str) or SHA256_RE.fullmatch(build[field]) is None:
+            raise ReleaseEvidenceError(f"DB plugin image {field} is invalid")
+    expected_archive = f"xbits-zeek-db-{source_commit}.docker.tar.zst"
+    if build.get("archive_name") != expected_archive:
+        raise ReleaseEvidenceError("DB plugin image archive name is invalid")
+    return entry
+
+
 def build_preflight_manifest(
     document: dict[str, Any],
     *,
@@ -869,6 +937,24 @@ def build_preflight_manifest(
         base_images = base_document.get("images")
         if not isinstance(base_images, list):
             raise ReleaseEvidenceError("base engine inventory images must be a list")
+        db_entries = [
+            item
+            for item in base_images
+            if isinstance(item, dict) and item.get("engine") == "db_plugin"
+        ]
+        if supplied_release_inputs:
+            if len(db_entries) != 1:
+                raise ReleaseEvidenceError(
+                    "base inventory must contain exactly one final DB plugin entry"
+                )
+            db_entry = _validate_db_plugin_entry(db_entries[0])
+            zeek_entries = [item for item in converted if item.get("engine") == "zeek"]
+            if len(zeek_entries) != 1:
+                raise ReleaseEvidenceError("preflight manifest must contain exactly one Zeek entry")
+            if db_entry["image_id"] != zeek_entries[0]["image_id"]:
+                raise ReleaseEvidenceError(
+                    "DB plugin image id differs from the Zeek deployment image id"
+                )
         for item in base_images:
             if not isinstance(item, dict) or item.get("engine") in ENGINES:
                 continue
@@ -985,7 +1071,7 @@ def build_preflight_manifest(
         result["base_inventory"] = base_metadata
     if aggregate_engine_metadata is not None:
         result["derived_from_aggregate"] = {
-            "transformation": "capture-preflight-enrichment-v1",
+            "transformation": "capture-preflight-enrichment-v2",
             "engine_images": {
                 "name": "engine-images.json",
                 "sha256": aggregate_engine_metadata["sha256"],

@@ -278,7 +278,7 @@ class EngineImageWorkflowTests(unittest.TestCase):
             "aggregate_artifact",
             "workflow_run",
             "derived_from_aggregate",
-            "capture-preflight-enrichment-v1",
+            "capture-preflight-enrichment-v2",
         ):
             with self.subTest(required=required):
                 self.assertIn(required, verify["run"])

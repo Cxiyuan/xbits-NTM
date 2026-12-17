@@ -1,6 +1,8 @@
 # syntax=docker/dockerfile:1.7
-# xbits-zeek:9.0.2 release image. Zeek and the first-party log writer are
-# compiled from pinned inputs without a pre-existing local base image.
+# xbits-zeek:9.0.2 release image. Zeek, the first-party log writer, and the
+# database protocol plugin are compiled from pinned inputs without a pre-existing
+# local base image. The DB-plugin release workflow builds this same definition
+# so one immutable image ID can serve both ZEEK_IMAGE and DB_PLUGIN_IMAGE.
 FROM ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391 AS zeek-build
 
 ARG VERSION=9.0.2
@@ -41,21 +43,32 @@ FROM zeek-build AS plugin-build
 
 ARG VERSION=9.0.2
 COPY poc/zeek-plugin-xbits-logwriter /src/zeek-plugin
+COPY poc/zeek-plugin-xbits-db /src/xbits-db
 RUN set -eux; \
     test "$(/opt/xbits/zeek/bin/zeek-config --version)" = "${VERSION}"; \
     cmake -S /src/zeek-plugin -B /tmp/plugin-build \
       -DZEEK_ROOT=/opt/xbits/zeek -DCMAKE_BUILD_TYPE=RelWithDebInfo; \
     cmake --build /tmp/plugin-build -j"$(nproc)"; \
-    DESTDIR=/tmp/plugin-install cmake --install /tmp/plugin-build; \
-    test -f /tmp/plugin-install/opt/xbits/zeek/lib/zeek/plugins/xbits_logwriter/__zeek_plugin__; \
+    DESTDIR=/tmp/xbits-logwriter-install cmake --install /tmp/plugin-build; \
+    writer_marker="$(find /tmp/xbits-logwriter-install -name __zeek_plugin__ -print -quit)"; \
+    test -n "$writer_marker"; \
+    writer_dir="$(dirname "$writer_marker")"; \
     rm -rf /opt/xbits/zeek/lib/zeek/plugins/xbits-logwriter; \
-    cp -a /tmp/plugin-install/opt/xbits/zeek/lib/zeek/plugins/xbits_logwriter \
-      /opt/xbits/zeek/lib/zeek/plugins/xbits-logwriter; \
+    cp -a "$writer_dir" /opt/xbits/zeek/lib/zeek/plugins/xbits-logwriter; \
     test -f /opt/xbits/zeek/lib/zeek/plugins/xbits-logwriter/scripts/__load__.zeek; \
     grep -q 'Log::WRITER_XBITSLOGWRITER' \
       /opt/xbits/zeek/lib/zeek/plugins/xbits-logwriter/scripts/__load__.zeek; \
+    cmake -S /src/xbits-db -B /tmp/xbits-db-build \
+      -DZEEK_ROOT=/opt/xbits/zeek -DCMAKE_BUILD_TYPE=Release; \
+    cmake --build /tmp/xbits-db-build --parallel "$(nproc)"; \
+    DESTDIR=/tmp/xbits-db-install cmake --install /tmp/xbits-db-build; \
+    db_marker="$(find /tmp/xbits-db-install -name __zeek_plugin__ -print -quit)"; \
+    test -n "$db_marker"; \
+    db_dir="$(dirname "$db_marker")"; \
+    cp -a "$db_dir" /opt/xbits/zeek/lib/zeek/plugins/xbits-db; \
     ls -l /opt/xbits/zeek/lib/zeek/plugins/xbits-logwriter \
-      /opt/xbits/zeek/lib/zeek/plugins/xbits-logwriter/lib
+      /opt/xbits/zeek/lib/zeek/plugins/xbits-logwriter/lib \
+      /opt/xbits/zeek/lib/zeek/plugins/xbits-db
 
 FROM ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391 AS runtime
 
@@ -75,6 +88,8 @@ LABEL org.opencontainers.image.title="xbits-zeek" \
       org.xbits.image.role="runtime-engine" \
       org.xbits.image.stage="final" \
       org.xbits.image.delivery_eligible="true" \
+      org.xbits.image.protocols="postgresql,mysql,redis,mssql,oracle" \
+      org.xbits.image.capture_logs="xbits_db_postgresql,xbits_db_mysql,xbits_db_redis,xbits_db_mssql,xbits_db_oracle" \
       org.xbits.zeek.plugin="xbits-logwriter" \
       org.xbits.zeek.plugin.version="${PLUGIN_VERSION}" \
       org.xbits.zeek.site.frozen="poc/zeek-site" \
@@ -117,7 +132,7 @@ RUN set -eux; \
     ! grep -q 'Log::write(HTTP::LOG' /opt/xbits/zeek/share/zeek/base/protocols/http/main.zeek; \
     ! grep -q 'Log::create_stream(HTTP::LOG' /opt/xbits/zeek/share/zeek/base/protocols/http/main.zeek
 
-RUN set -eux; \
+RUN --network=none set -eux; \
     v=$(zeek -v 2>&1); echo "$v"; echo "$v" | grep -q 'version 9\.0\.2'; \
     test "$(zeek-config --version)" = "9.0.2"; \
     n=$(find /opt/xbits/zeek/share/zeek -type f -name '*.zeek' | wc -l); \
@@ -125,6 +140,9 @@ RUN set -eux; \
     test "$n" -eq 723; \
     out=$(zeek -e 'print "ok";'); echo "zeek -e output: $out"; test "$out" = "ok"; \
     zeek -N 2>&1 | grep -q '^Xbits::LogWriter '; \
+    zeek -N 2>&1 | grep -q '^Xbits::DB '; \
+    zeek -e 'event zeek_init() &priority=-20 { assert XbitsDB::LOG_POSTGRESQL in Log::active_streams; assert XbitsDB::LOG_MYSQL in Log::active_streams; assert XbitsDB::LOG_REDIS in Log::active_streams; assert XbitsDB::LOG_MSSQL in Log::active_streams; assert XbitsDB::LOG_ORACLE in Log::active_streams; assert PostgreSQL::LOG !in Log::active_streams; assert mysql::LOG !in Log::active_streams; assert Redis::LOG !in Log::active_streams; print "xbits-db-container-contract: PASS"; }' \
+      | grep -q 'xbits-db-container-contract: PASS'; \
     w=$(zeek -e 'print Log::default_writer;'); echo "default_writer: $w"; \
     test "$w" = "Log::WRITER_XBITSLOGWRITER"; \
     salt=$(zeek -e 'print digest_salt;'); echo "default startup digest_salt: $salt"; \
@@ -144,6 +162,8 @@ RUN set -eux; \
     test -f /opt/xbits/zeek/lib/zeek/plugins/xbits-logwriter/__zeek_plugin__; \
     test -f /opt/xbits/zeek/lib/zeek/plugins/xbits-logwriter/scripts/__load__.zeek; \
     test -f /opt/xbits/zeek/lib/zeek/plugins/xbits-logwriter/lib/xbits-logwriter.linux-x86_64.so; \
+    test -f /opt/xbits/zeek/lib/zeek/plugins/xbits-db/__zeek_plugin__; \
+    find /opt/xbits/zeek/lib/zeek/plugins/xbits-db -type f -name '*.so' | grep -q .; \
     ! grep -RnE 'base/frameworks/notice|Notice::|notice\.log|NOTICE\(' \
       /opt/xbits/zeek/share/zeek/site; \
     ! grep -RnE 'base/frameworks/notice|Notice::|notice\.log|NOTICE\(' \

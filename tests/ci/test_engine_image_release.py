@@ -301,6 +301,7 @@ class EngineImageReleaseEvidenceTests(unittest.TestCase):
 
     def test_preflight_manifest_binds_actions_run_artifact_and_inherited_db_entry(self) -> None:
         commit = "c" * 40
+        db_commit = "b" * 40
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             incoming = root / "incoming"
@@ -324,10 +325,28 @@ class EngineImageReleaseEvidenceTests(unittest.TestCase):
                             },
                             {
                                 "engine": "db_plugin",
-                                "image": "xbits-zeek-db:0.7.0",
-                                "image_id": "sha256:" + "a" * 64,
+                                "delivery_eligible": True,
+                                "image": f"xbits-zeek-db:{db_commit}",
+                                "image_id": "sha256:" + "5" * 64,
                                 "tags": {
-                                    "xbits-zeek-db:0.7.0": "sha256:" + "a" * 64
+                                    f"xbits-zeek-db:{db_commit}": "sha256:" + "5" * 64
+                                },
+                                "source_commit": db_commit,
+                                "source_tree": "e" * 40,
+                                "build": {
+                                    "source": "github_actions",
+                                    "workflow": ".github/workflows/db-plugin-image.yml",
+                                    "head_sha": db_commit,
+                                    "run_id": "789",
+                                    "artifact_id": "987",
+                                    "run_url": "https://github.com/Cxiyuan/xbits-NTM/actions/runs/789",
+                                    "artifact_name": f"xbits-zeek-db-image-{db_commit}",
+                                    "artifact_digest": "sha256:" + "f" * 64,
+                                    "archive_name": f"xbits-zeek-db-{db_commit}.docker.tar.zst",
+                                    "archive_sha256": "1" * 64,
+                                    "image_release_sha256": "2" * 64,
+                                    "runtime_manifest_sha256": "3" * 64,
+                                    "packages_manifest_sha256": "4" * 64,
                                 },
                             },
                         ],
@@ -365,10 +384,32 @@ class EngineImageReleaseEvidenceTests(unittest.TestCase):
                 base_inventory_path=base_path,
                 aggregate_engine_images_path=output / "engine-images.json",
             )
+            changed_base = json.loads(base_path.read_text(encoding="utf-8"))
+            db_entry = next(
+                item
+                for item in changed_base["images"]
+                if item["engine"] == "db_plugin"
+            )
+            db_entry["image_id"] = "sha256:" + "a" * 64
+            db_entry["tags"][db_entry["image"]] = db_entry["image_id"]
+            base_path.write_text(json.dumps(changed_base) + "\n", encoding="utf-8")
+            with self.assertRaisesRegex(
+                self.module.ReleaseEvidenceError,
+                "DB plugin image id differs from the Zeek deployment image id",
+            ):
+                self.module.build_preflight_manifest(
+                    aggregate,
+                    source_manifest_sha256=source_manifest_sha256,
+                    expected_commit=commit,
+                    run_metadata=run,
+                    artifact_metadata=artifact,
+                    base_inventory_path=base_path,
+                    aggregate_engine_images_path=output / "engine-images.json",
+                )
         self.assertEqual(456, preflight["aggregate_artifact"]["id"])
         self.assertEqual(int(aggregate["run_id"]), preflight["workflow_run"]["id"])
         self.assertEqual(
-            "capture-preflight-enrichment-v1",
+            "capture-preflight-enrichment-v2",
             preflight["derived_from_aggregate"]["transformation"],
         )
         self.assertEqual(
@@ -378,6 +419,9 @@ class EngineImageReleaseEvidenceTests(unittest.TestCase):
         engines = [item["engine"] for item in preflight["images"]]
         self.assertEqual(1, engines.count("db_plugin"))
         self.assertEqual(1, engines.count("suricata"))
+        db_plugin = next(item for item in preflight["images"] if item["engine"] == "db_plugin")
+        self.assertEqual(db_commit, db_plugin["source_commit"])
+        self.assertEqual(f"xbits-zeek-db:{db_commit}", db_plugin["image"])
         suricata = next(item for item in preflight["images"] if item["engine"] == "suricata")
         self.assertNotEqual("xbits-suricata:old", suricata["image"])
 

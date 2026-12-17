@@ -5,6 +5,7 @@ on:
     paths:
       - ".github/workflows/engine-images.yml"
       - "poc/engine-images/**"
+      - "poc/zeek-plugin-xbits-db/**"
       - "poc/zeek-plugin-xbits-logwriter/**"
       - "poc/zeek-site/**"
       - "poc/xbits-ndpi-exporter/**"
@@ -16,6 +17,7 @@ on:
     paths:
       - ".github/workflows/engine-images.yml"
       - "poc/engine-images/**"
+      - "poc/zeek-plugin-xbits-db/**"
       - "poc/zeek-plugin-xbits-logwriter/**"
       - "poc/zeek-site/**"
       - "poc/xbits-ndpi-exporter/**"
@@ -123,10 +125,11 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          built_at="$(git show -s --format=%cI "$BUILD_SHA")"
-          source_date_epoch="$(git show -s --format=%ct "$BUILD_SHA")"
-          printf 'built_at=%s\n' "$built_at" >> "$GITHUB_OUTPUT"
-          printf 'SOURCE_DATE_EPOCH=%s\n' "$source_date_epoch" >> "$GITHUB_ENV"
+          # The generic Zeek image and the independent DB-plugin image build
+          # must be bit-identical so one immutable ID can serve both runtime
+          # roles. A fixed timestamp removes the only run-specific config byte.
+          printf 'built_at=%s\n' '1970-01-01T00:00:00Z' >> "$GITHUB_OUTPUT"
+          printf 'SOURCE_DATE_EPOCH=%s\n' '0' >> "$GITHUB_ENV"
 
       - name: Free runner disk space for source builds
         shell: bash
@@ -183,7 +186,9 @@ jobs:
             zeek -v
             test "$(zeek-config --version)" = "9.0.2"
             zeek -N | grep -q "^Xbits::LogWriter "
+            zeek -N | grep -q "^Xbits::DB "
             test "$(zeek -e "print Log::default_writer;")" = "Log::WRITER_XBITSLOGWRITER"
+            zeek -e "event zeek_init() &priority=-20 { assert XbitsDB::LOG_POSTGRESQL in Log::active_streams; assert XbitsDB::LOG_MYSQL in Log::active_streams; assert XbitsDB::LOG_REDIS in Log::active_streams; assert XbitsDB::LOG_MSSQL in Log::active_streams; assert XbitsDB::LOG_ORACLE in Log::active_streams; print \"xbits-db-container-contract: PASS\"; }" | grep -q "xbits-db-container-contract: PASS"
             test "$(zeek -e "print \"ok\";")" = "ok"
           '
 

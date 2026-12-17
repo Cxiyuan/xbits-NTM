@@ -444,6 +444,7 @@ jobs:
           import json
           import os
           import pathlib
+          import subprocess
           import sys
           import tarfile
           import zipfile
@@ -574,12 +575,135 @@ jobs:
                   raise SystemExit("packaged source differs from raw aggregate source")
               derived = inventory.get("derived_from_aggregate") or {}
               derived_engine = derived.get("engine_images") or {}
-              if derived.get("transformation") != "capture-preflight-enrichment-v1":
+              if derived.get("transformation") != "capture-preflight-enrichment-v2":
                   raise SystemExit("release manifest lacks the aggregate derivation contract")
               if derived_engine.get("name") != "engine-images.json" or derived_engine.get(
                   "sha256"
               ) != hashlib.sha256(aggregate_engine_bytes).hexdigest():
                   raise SystemExit("aggregate engine-images.json derivation digest mismatch")
+              aggregate_engine_inventory = json.loads(aggregate_engine_bytes)
+              aggregate_images_by_engine = {
+                  item.get("engine"): item
+                  for item in aggregate_engine_inventory.get("images", [])
+                  if isinstance(item, dict)
+              }
+              installed_images_by_engine = {}
+              for item in inventory.get("images", []):
+                  if isinstance(item, dict) and item.get("engine") in {
+                      "suricata",
+                      "zeek",
+                      "ndpi",
+                  }:
+                      installed_images_by_engine.setdefault(item["engine"], []).append(item)
+              for engine in ("suricata", "zeek", "ndpi"):
+                  aggregate_entry = aggregate_images_by_engine.get(engine)
+                  aggregate_image = (
+                      aggregate_entry.get("image")
+                      if isinstance(aggregate_entry, dict)
+                      else None
+                  )
+                  installed_entries = installed_images_by_engine.get(engine, [])
+                  if not isinstance(aggregate_image, dict) or len(installed_entries) != 1:
+                      raise SystemExit(
+                          f"aggregate/installed {engine} image coordinate count is invalid"
+                      )
+                  expected_coordinates = {
+                      "version": aggregate_entry.get("version"),
+                      "image": aggregate_image.get("tag"),
+                      "image_id": aggregate_image.get("image_id"),
+                      "manifest_digest": aggregate_image.get("manifest_digest"),
+                      "config_digest": aggregate_image.get("config_digest"),
+                      "oci_index_digest": aggregate_image.get("oci_index_digest"),
+                  }
+                  actual_coordinates = {
+                      key: installed_entries[0].get(key)
+                      for key in expected_coordinates
+                  }
+                  if actual_coordinates != expected_coordinates:
+                      raise SystemExit(
+                          f"installed {engine} entry differs from aggregate images.json"
+                      )
+              db_entries = [
+                  item
+                  for item in inventory.get("images", [])
+                  if isinstance(item, dict) and item.get("engine") == "db_plugin"
+              ]
+              if len(db_entries) != 1:
+                  raise SystemExit(
+                      "release manifest must contain exactly one final DB plugin entry"
+                  )
+              db_entry = db_entries[0]
+              db_source_commit = db_entry.get("source_commit")
+              if (
+                  not isinstance(db_source_commit, str)
+                  or len(db_source_commit) != 40
+                  or any(ch not in "0123456789abcdef" for ch in db_source_commit)
+              ):
+                  raise SystemExit("DB plugin source commit is invalid")
+              db_source_tree = db_entry.get("source_tree")
+              if (
+                  not isinstance(db_source_tree, str)
+                  or len(db_source_tree) != 40
+                  or any(ch not in "0123456789abcdef" for ch in db_source_tree)
+              ):
+                  raise SystemExit("DB plugin source tree is invalid")
+              if subprocess.run(
+                  ["git", "merge-base", "--is-ancestor", db_source_commit, inventory["head_sha"]],
+                  check=False,
+              ).returncode:
+                  raise SystemExit(
+                      "DB plugin source commit is not an ancestor of the release head"
+                  )
+              expected_db_tag = f"xbits-zeek-db:{db_source_commit}"
+              db_id = db_entry.get("image_id")
+              if (
+                  db_entry.get("delivery_eligible") is not True
+                  or db_entry.get("pending_actions_build") is True
+                  or db_entry.get("image") != expected_db_tag
+                  or db_entry.get("tags") != {expected_db_tag: db_id}
+                  or db_id != installed_images_by_engine["zeek"][0].get("image_id")
+              ):
+                  raise SystemExit(
+                      "DB plugin image is not the immutable Zeek deployment image"
+                  )
+              db_build = db_entry.get("build") or {}
+              db_run_id = db_build.get("run_id")
+              db_artifact_id = db_build.get("artifact_id")
+              expected_db_run_url = (
+                  f"https://github.com/{os.environ.get('GITHUB_REPOSITORY', 'Cxiyuan/xbits-NTM')}"
+                  f"/actions/runs/{db_run_id}"
+              )
+              if (
+                  db_build.get("source") != "github_actions"
+                  or db_build.get("workflow") != ".github/workflows/db-plugin-image.yml"
+                  or db_build.get("head_sha") != db_source_commit
+                  or not str(db_run_id).isdigit()
+                  or not str(db_artifact_id).isdigit()
+                  or db_build.get("run_url") != expected_db_run_url
+                  or db_build.get("artifact_name")
+                  != f"xbits-zeek-db-image-{db_source_commit}"
+                  or db_build.get("archive_name")
+                  != f"xbits-zeek-db-{db_source_commit}.docker.tar.zst"
+              ):
+                  raise SystemExit(
+                      "DB plugin build provenance is incomplete or bound to another run"
+                  )
+              for field in (
+                  "archive_sha256",
+                  "image_release_sha256",
+                  "runtime_manifest_sha256",
+                  "packages_manifest_sha256",
+              ):
+                  value = db_build.get(field)
+                  if not isinstance(value, str) or len(value) != 64:
+                      raise SystemExit(f"DB plugin {field} is invalid")
+              artifact_digest = db_build.get("artifact_digest")
+              if (
+                  not isinstance(artifact_digest, str)
+                  or not artifact_digest.startswith("sha256:")
+                  or len(artifact_digest) != 71
+              ):
+                  raise SystemExit("DB plugin artifact digest is invalid")
           else:
               if inventory.get("local_only") is not True:
                   raise SystemExit("PR engine-images.json must declare local_only=true")
