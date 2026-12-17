@@ -471,7 +471,10 @@ def check_engine_image_release_workflow(
     if workflow is None:
         raise AssertionError(".github/workflows/engine-images.yml is missing")
     if workflow.get("permissions") != EXPECTED_PERMISSIONS:
-        raise AssertionError("engine-images.yml top-level permissions must be contents: read")
+        raise AssertionError(
+            "engine-images.yml top-level permissions must be exactly contents: read; "
+            f"got {workflow.get('permissions')!r}"
+        )
 
     triggers = workflow.get("on")
     if not isinstance(triggers, dict):
@@ -505,6 +508,11 @@ def check_engine_image_release_workflow(
         if not isinstance(job, dict) or job.get("runs-on") != EXPECTED_RUNNER:
             raise AssertionError(
                 f"engine-images.yml:{job_name} must use runs-on: {EXPECTED_RUNNER}"
+            )
+        if job.get("permissions") != EXPECTED_PERMISSIONS:
+            raise AssertionError(
+                f"engine-images.yml:{job_name} permissions must be exactly "
+                f"contents: read; got {job.get('permissions')!r}"
             )
     validate_condition = str(jobs["validate"].get("if", "")).lower()
     if (
@@ -543,6 +551,31 @@ def check_engine_image_release_workflow(
     steps = matrix_job.get("steps")
     if not isinstance(steps, list):
         raise AssertionError("engine-image steps must be a list")
+    all_steps = _iter_steps(workflow)
+    buildx_steps = [
+        step
+        for step in all_steps
+        if str(step.get("uses", "")).startswith("docker/setup-buildx-action")
+    ]
+    if len(buildx_steps) != 1:
+        raise AssertionError(
+            "engine-images.yml must contain exactly one docker/setup-buildx-action step"
+        )
+    if buildx_steps[0].get("uses") != ENGINE_RELEASE_BUILDX_ACTION:
+        raise AssertionError("engine-image must use the pinned setup-buildx action")
+
+    build_steps = [
+        step
+        for step in all_steps
+        if str(step.get("uses", "")).startswith("docker/build-push-action")
+    ]
+    if len(build_steps) != 1:
+        raise AssertionError(
+            "engine-images.yml must contain exactly one docker/build-push-action step"
+        )
+    if build_steps[0].get("uses") != ENGINE_RELEASE_BUILD_ACTION:
+        raise AssertionError("engine-image must use the approved pinned build-push action")
+
     by_name = {
         str(step.get("name")): step
         for step in steps
@@ -555,6 +588,31 @@ def check_engine_image_release_workflow(
     if build.get("uses") != ENGINE_RELEASE_BUILD_ACTION:
         raise AssertionError("engine-image must use the approved pinned build-push action")
     build_with = build.get("with") or {}
+    if not isinstance(build_with, dict):
+        raise AssertionError("engine-image build inputs must be a mapping")
+    expected_build_keys = {
+        "context",
+        "file",
+        "platforms",
+        "tags",
+        "build-args",
+        "cache-from",
+        "cache-to",
+        "load",
+        "outputs",
+        "provenance",
+        "sbom",
+    }
+    unexpected_build_keys = sorted(set(build_with) - expected_build_keys)
+    if unexpected_build_keys:
+        raise AssertionError(
+            "engine-image build has unapproved inputs: "
+            + ", ".join(map(str, unexpected_build_keys))
+        )
+    if "push" in json.dumps(build_with, sort_keys=True).lower():
+        raise AssertionError(
+            "engine-image build must not contain any push input or push intent"
+        )
     expected_inputs = {
         "platforms": "linux/amd64",
         "load": "true",

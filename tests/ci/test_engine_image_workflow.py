@@ -50,6 +50,98 @@ class EngineImageWorkflowTests(unittest.TestCase):
         ):
             self.rh.check_no_fake_build_release(unapproved)
 
+    def test_every_release_job_requires_exact_contents_read_permission(self) -> None:
+        job_names = ("validate", "engine-image", "engine-images-manifest")
+        for job_name in job_names:
+            self.assertEqual(
+                self.workflow["jobs"][job_name].get("permissions"),
+                self.rh.EXPECTED_PERMISSIONS,
+            )
+
+        for job_name in job_names:
+            for permission_name in ("contents", "actions", "id-token"):
+                with self.subTest(job=job_name, permission=permission_name):
+                    mutated = copy.deepcopy(self.workflows)
+                    mutated[self.rh.ENGINE_IMAGE_WORKFLOW]["jobs"][job_name][
+                        "permissions"
+                    ] = {
+                        **self.rh.EXPECTED_PERMISSIONS,
+                        permission_name: "write",
+                    }
+                    with self.assertRaisesRegex(
+                        AssertionError,
+                        rf"engine-images\.yml:{re.escape(job_name)} permissions "
+                        r"must be exactly contents: read",
+                    ):
+                        self.rh.check_engine_image_release_workflow(mutated)
+
+        for job_name in job_names:
+            with self.subTest(job=job_name, permission="missing"):
+                mutated = copy.deepcopy(self.workflows)
+                mutated[self.rh.ENGINE_IMAGE_WORKFLOW]["jobs"][job_name].pop(
+                    "permissions"
+                )
+                with self.assertRaisesRegex(
+                    AssertionError,
+                    rf"engine-images\.yml:{re.escape(job_name)} permissions "
+                    r"must be exactly contents: read",
+                ):
+                    self.rh.check_engine_image_release_workflow(mutated)
+
+    def test_release_workflow_rejects_push_intent_and_duplicate_actions(self) -> None:
+        matrix_steps = self.workflow["jobs"]["engine-image"]["steps"]
+        build = next(
+            step
+            for step in matrix_steps
+            if step.get("uses") == self.rh.ENGINE_RELEASE_BUILD_ACTION
+        )
+
+        pushed = copy.deepcopy(self.workflows)
+        pushed_build = next(
+            step
+            for step in pushed[self.rh.ENGINE_IMAGE_WORKFLOW]["jobs"]["engine-image"][
+                "steps"
+            ]
+            if step.get("uses") == self.rh.ENGINE_RELEASE_BUILD_ACTION
+        )
+        pushed_build["with"]["push"] = "true"
+        with self.assertRaisesRegex(AssertionError, r"push"):
+            self.rh.check_engine_image_release_workflow(pushed)
+
+        duplicate_build = copy.deepcopy(self.workflows)
+        duplicate_build[self.rh.ENGINE_IMAGE_WORKFLOW]["jobs"]["validate"][
+            "steps"
+        ].append(
+            {
+                "name": "Unexpected second build",
+                "uses": self.rh.ENGINE_RELEASE_BUILD_ACTION,
+            }
+        )
+        with self.assertRaisesRegex(
+            AssertionError, r"exactly one docker/build-push-action step"
+        ):
+            self.rh.check_engine_image_release_workflow(duplicate_build)
+
+        duplicate_buildx = copy.deepcopy(self.workflows)
+        duplicate_buildx[self.rh.ENGINE_IMAGE_WORKFLOW]["jobs"]["validate"][
+            "steps"
+        ].append(
+            {
+                "name": "Unexpected second Buildx setup",
+                "uses": self.rh.ENGINE_RELEASE_BUILDX_ACTION,
+            }
+        )
+        with self.assertRaisesRegex(
+            AssertionError, r"exactly one docker/setup-buildx-action step"
+        ):
+            self.rh.check_engine_image_release_workflow(duplicate_buildx)
+
+        self.assertEqual(
+            build.get("with", {}).get("load"),
+            "true",
+            "the approved local build must remain load-only",
+        )
+
     def test_engine_matrix_pins_source_commit_tree_hash_and_versions(self) -> None:
         matrix = self.workflow["jobs"]["engine-image"]["strategy"]["matrix"]["include"]
         expected = {
