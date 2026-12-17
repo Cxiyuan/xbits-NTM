@@ -1141,19 +1141,25 @@ void Decoder::handle_backend_frame(char type, const std::string& payload,
         const auto expected =
             transaction_command_tag(pending_.front().sql_template);
         if (expected.has_value()) {
-            bool unassociated = false;
-            if (type == 'T' || type == 'D') {
-                // BEGIN/COMMIT/ROLLBACK/START never return rows.  A stale
-                // response cannot prove it belongs to the pending statement.
-                unassociated = true;
-            } else if (type == 'C') {
-                unassociated = command_tag_from_payload(payload) != *expected;
-            } else if (type == 'I') {
-                unassociated = true;
-            }
-            if (unassociated) {
-                gap_response_active_ = true;
-                return;
+            // BEGIN/COMMIT/ROLLBACK/START never return rows, so only a
+            // CommandComplete carrying exactly the expected command tag can
+            // positively prove it belongs to the pending transaction
+            // statement across the loss.  Every other response-bearing frame
+            // (ErrorResponse included) may still be the tail of the lost
+            // generation, so it gaps/resyncs to its own ReadyForQuery instead
+            // of being bound to the new request.
+            const bool response_bearing =
+                type == 'T' || type == 'D' || type == 'C' || type == 'E' ||
+                type == 'I' || type == 'G' || type == 'H' || type == 'W' ||
+                type == 'd' || type == 'c' || type == 'f';
+            if (response_bearing) {
+                const bool expected_complete =
+                    type == 'C' &&
+                    command_tag_from_payload(payload) == *expected;
+                if (!expected_complete) {
+                    gap_response_active_ = true;
+                    return;
+                }
             }
         }
     }

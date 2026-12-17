@@ -1214,6 +1214,56 @@ void test_postgresql_capture_loss_orphan_response_not_rebound() {
     CHECK(find_obs(queued.observations, RecordKind::kResultSet, 1, 1) ==
           nullptr);
 
+    // Stale ErrorResponse: the error of the lost SELECT (SQLSTATE 22012)
+    // arrives after the new BEGIN is queued.  It cannot be positively
+    // attributed to BEGIN, so it must gap/resync to its own ReadyForQuery and
+    // leave the genuine BEGIN CommandComplete to complete the statement.
+    Harness stale_error;
+    feed_startup_and_auth_ok(stale_error);
+    stale_error.decoder.NotifyCaptureLoss(stale_error.ts);
+    stale_error.feed(Direction::kClientToServer, pg_msg('Q', cstr("BEGIN")));
+    stale_error.feed(Direction::kServerToClient,
+                     error_response({{'S', "ERROR"},
+                                     {'C', "22012"},
+                                     {'M', "division by zero"}}));
+    stale_error.feed(Direction::kServerToClient, ready_for_query('I'));
+    stale_error.feed(Direction::kServerToClient, command_complete("BEGIN"));
+    stale_error.feed(Direction::kServerToClient, ready_for_query('T'));
+    stale_error.finish();
+    const auto* est =
+        find_obs(stale_error.observations, RecordKind::kStatement, 1);
+    CHECK(est != nullptr);
+    CHECK(get_str(*est, "postgresql.sql_template", s) && s == "BEGIN");
+    CHECK(get_str(*est, "postgresql.command_tag", s) && s == "BEGIN");
+    // The stale 22012 must not be rebound to BEGIN.
+    CHECK(!get_str(*est, "postgresql.sqlstate", s));
+    std::string est_phase;
+    CHECK(!get_str(*est, "postgresql.error_phase", est_phase) ||
+          est_phase != "statement");
+    CHECK(find_obs(stale_error.observations, RecordKind::kResultSet, 1, 1) ==
+          nullptr);
+    const auto* es = find_obs(stale_error.observations, RecordKind::kSession);
+    CHECK(es != nullptr);
+    CHECK(get_str(*es, "postgresql.connection_outcome", s) &&
+          s == "incomplete");
+    CHECK(!get_str(*es, "postgresql.sqlstate", s));
+
+    // Genuine post-loss BEGIN response: nothing stale precedes it, so the
+    // positive CommandComplete path still completes the new statement.
+    Harness after_gap;
+    feed_startup_and_auth_ok(after_gap);
+    after_gap.decoder.NotifyCaptureLoss(after_gap.ts);
+    after_gap.feed(Direction::kClientToServer, pg_msg('Q', cstr("BEGIN")));
+    after_gap.feed(Direction::kServerToClient, command_complete("BEGIN"));
+    after_gap.feed(Direction::kServerToClient, ready_for_query('T'));
+    after_gap.finish();
+    const auto* gst = find_obs(after_gap.observations, RecordKind::kStatement, 1);
+    CHECK(gst != nullptr);
+    CHECK(get_str(*gst, "postgresql.sql_template", s) && s == "BEGIN");
+    CHECK(get_str(*gst, "postgresql.command_tag", s) && s == "BEGIN");
+    CHECK(find_obs(after_gap.observations, RecordKind::kResultSet, 1, 1) ==
+          nullptr);
+
     // A genuine post-loss BEGIN response remains accepted.
     Harness normal;
     feed_startup_and_auth_ok(normal);
