@@ -195,6 +195,40 @@ class PublicRulesPolicyRepoTests(unittest.TestCase):
                     with self.assertRaises(AssertionError):
                         self.rh.check_db_fixtures_job(workflow)
 
+    def test_db_fixtures_run_blocks_reject_shell_bypass_variants(self) -> None:
+        variants = {
+            "or-colon": lambda run: run + "\n|| :",
+            "newline-or-true": lambda run: run + "\n||true",
+            "or-newline-true": lambda run: run + "\n||\ntrue",
+            "or-tab-true": lambda run: run + "\n||\ttrue",
+            "double-space-exit": lambda run: run + "\nexit  0",
+            "bang-prefix": lambda run: "! " + run,
+        }
+        for name in self.rh._expected_db_fixture_runs():
+            for label, mutate in variants.items():
+                with self.subTest(step=name, variant=label):
+                    workflow = copy.deepcopy(self.ci)
+                    step = next(
+                        item
+                        for item in workflow["jobs"][
+                            self.rh.DB_FIXTURES_JOB
+                        ]["steps"]
+                        if item.get("name") == name
+                    )
+                    step["run"] = mutate(step["run"])
+                    with self.assertRaisesRegex(AssertionError, "fail-closed"):
+                        self.rh.check_db_fixtures_job(workflow)
+
+    def test_db_fixtures_rejects_job_level_bypasses(self) -> None:
+        for key in ("if", "continue-on-error"):
+            with self.subTest(key=key):
+                workflow = copy.deepcopy(self.ci)
+                workflow["jobs"][self.rh.DB_FIXTURES_JOB][key] = "false"
+                with self.assertRaisesRegex(
+                    AssertionError, "job must not use"
+                ):
+                    self.rh.check_db_fixtures_job(workflow)
+
     def test_rules_image_workflow_filename_is_rejected(self) -> None:
         workflow = copy.deepcopy(self.template)
         workflows = dict(self.workflows)

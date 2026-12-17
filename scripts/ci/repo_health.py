@@ -1112,6 +1112,43 @@ def _expected_protocol_run(protocol: str) -> str:
     )
 
 
+def _expected_db_fixture_runs() -> dict[str, str]:
+    return {
+        "Run DB fixture and advisory tests": (
+            "python3 -B -m unittest discover -s "
+            "poc/zeek-plugin-xbits-db/tests -p 'test_*.py' -v"
+        ),
+        "Run TDS decoder tests when present": (
+            "set -euo pipefail\n"
+            'tds_dir="poc/zeek-plugin-xbits-db/tests/tds"\n'
+            'if [[ -d "$tds_dir" ]]; then\n'
+            '  test -f "$tds_dir/run_tests.sh"\n'
+            '  bash "$tds_dir/run_tests.sh"\n'
+            "else\n"
+            '  echo "TDS decoder tests not present in this commit; skipped."\n'
+            "fi"
+        ),
+        "Run TNS decoder tests when present": (
+            "set -euo pipefail\n"
+            'tns_dir="poc/zeek-plugin-xbits-db/tests/tns"\n'
+            'if [[ -d "$tns_dir" ]]; then\n'
+            '  test -f "$tns_dir/CMakeLists.txt"\n'
+            '  build_dir="${RUNNER_TEMP:-/tmp}/xbits-tns-test-build"\n'
+            '  cmake -S "$tns_dir" -B "$build_dir"\n'
+            '  cmake --build "$build_dir" --parallel\n'
+            '  ctest --test-dir "$build_dir" --output-on-failure\n'
+            "else\n"
+            '  echo "TNS decoder tests not present in this commit; skipped."\n'
+            "fi"
+        ),
+        "Run PostgreSQL decoder tests when present": _expected_protocol_run(
+            "postgresql"
+        ),
+        "Run MySQL decoder tests when present": _expected_protocol_run("mysql"),
+        "Run Redis decoder tests when present": _expected_protocol_run("redis"),
+    }
+
+
 def check_db_fixtures_job(workflow: dict[str, Any]) -> str:
     jobs = workflow.get("jobs", {})
     job = jobs.get(DB_FIXTURES_JOB)
@@ -1125,6 +1162,12 @@ def check_db_fixtures_job(workflow: dict[str, Any]) -> str:
         raise AssertionError("db-fixtures must use contents: read")
     if str(job.get("timeout-minutes")) != "10":
         raise AssertionError("db-fixtures must have a 10 minute timeout")
+    if "if" in job:
+        raise AssertionError("db-fixtures job must not use an if condition")
+    if "continue-on-error" in job:
+        raise AssertionError(
+            "db-fixtures job must not use continue-on-error"
+        )
 
     steps = job.get("steps")
     if not isinstance(steps, list) or not steps:
@@ -1156,6 +1199,28 @@ def check_db_fixtures_job(workflow: dict[str, Any]) -> str:
                     f"db-fixtures step must not swallow failures with {token!r}"
                 )
 
+    expected_runs = _expected_db_fixture_runs()
+    run_steps = [
+        step for step in steps if isinstance(step, dict) and "run" in step
+    ]
+    run_step_names = [step.get("name") for step in run_steps]
+    if (
+        len(run_step_names) != len(expected_runs)
+        or set(run_step_names) != set(expected_runs)
+    ):
+        raise AssertionError(
+            "db-fixtures must define exactly the six expected run steps"
+        )
+    for step in run_steps:
+        step_name = step.get("name")
+        actual = _normalized_run_text(step.get("run"))
+        expected = _normalized_run_text(expected_runs[step_name])
+        if actual != expected:
+            raise AssertionError(
+                f"db-fixtures {step_name!r} must match the exact fail-closed "
+                "run block"
+            )
+
     serialized = json.dumps(job, sort_keys=True)
     for required in (
         "python3 -B -m unittest discover -s poc/zeek-plugin-xbits-db/tests",
@@ -1178,31 +1243,6 @@ def check_db_fixtures_job(workflow: dict[str, Any]) -> str:
         if required not in serialized:
             raise AssertionError(f"db-fixtures is missing {required!r}")
 
-    for protocol in ("postgresql", "mysql", "redis"):
-        step_name = {
-            "postgresql": "Run PostgreSQL decoder tests when present",
-            "mysql": "Run MySQL decoder tests when present",
-            "redis": "Run Redis decoder tests when present",
-        }[protocol]
-        step = next(
-            (
-                item
-                for item in steps
-                if isinstance(item, dict) and item.get("name") == step_name
-            ),
-            None,
-        )
-        if step is None:
-            raise AssertionError(
-                f"db-fixtures is missing conditional {protocol} decoder tests"
-            )
-        actual = _normalized_run_text(step.get("run"))
-        expected = _normalized_run_text(_expected_protocol_run(protocol))
-        if actual != expected:
-            raise AssertionError(
-                f"db-fixtures {protocol} step must match the exact fail-closed "
-                "run_tests.sh command block"
-            )
     if "secrets." in serialized:
         raise AssertionError("db-fixtures must not reference secrets")
     return (
