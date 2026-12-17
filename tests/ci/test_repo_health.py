@@ -109,6 +109,92 @@ class PublicRulesPolicyRepoTests(unittest.TestCase):
                 with self.assertRaisesRegex(AssertionError, "fail-closed"):
                     self.rh.check_db_fixtures_job(workflow)
 
+    def _db_fixtures_step(self, name: str) -> dict:
+        return next(
+            step
+            for step in self.ci["jobs"][self.rh.DB_FIXTURES_JOB]["steps"]
+            if step.get("name") == name
+        )
+
+    def test_db_fixtures_every_step_is_unconditional(self) -> None:
+        workflow = copy.deepcopy(self.ci)
+        for step in workflow["jobs"][self.rh.DB_FIXTURES_JOB]["steps"]:
+            if "run" not in step:
+                continue
+            with self.subTest(step=step.get("name")):
+                step["if"] = "false"
+                with self.assertRaises(AssertionError):
+                    self.rh.check_db_fixtures_job(workflow)
+                del step["if"]
+
+                step["continue-on-error"] = "true"
+                with self.assertRaises(AssertionError):
+                    self.rh.check_db_fixtures_job(workflow)
+                del step["continue-on-error"]
+
+    def test_db_fixtures_rejects_error_swallowing_mutations(self) -> None:
+        names = {
+            "postgresql": "Run PostgreSQL decoder tests when present",
+            "mysql": "Run MySQL decoder tests when present",
+            "redis": "Run Redis decoder tests when present",
+        }
+        for protocol, name in names.items():
+            for suffix in ("\n|| true", "\nexit 0"):
+                with self.subTest(protocol=protocol, suffix=suffix):
+                    workflow = copy.deepcopy(self.ci)
+                    step = next(
+                        item
+                        for item in workflow["jobs"][
+                            self.rh.DB_FIXTURES_JOB
+                        ]["steps"]
+                        if item.get("name") == name
+                    )
+                    step["run"] = step["run"] + suffix
+                    with self.assertRaises(AssertionError):
+                        self.rh.check_db_fixtures_job(workflow)
+
+            with self.subTest(protocol=protocol, suffix="set +e"):
+                workflow = copy.deepcopy(self.ci)
+                step = next(
+                    item
+                    for item in workflow["jobs"][self.rh.DB_FIXTURES_JOB][
+                        "steps"
+                    ]
+                    if item.get("name") == name
+                )
+                step["run"] = step["run"].replace(
+                    "set -euo pipefail", "set +e"
+                )
+                with self.assertRaises(AssertionError):
+                    self.rh.check_db_fixtures_job(workflow)
+
+    def test_db_fixtures_unittest_and_tns_steps_are_hardened(self) -> None:
+        for name in (
+            "Run DB fixture and advisory tests",
+            "Run TNS decoder tests when present",
+        ):
+            for mutation in ("|| true", "set +e", "exit 0"):
+                with self.subTest(step=name, mutation=mutation):
+                    workflow = copy.deepcopy(self.ci)
+                    step = next(
+                        item
+                        for item in workflow["jobs"][
+                            self.rh.DB_FIXTURES_JOB
+                        ]["steps"]
+                        if item.get("name") == name
+                    )
+                    if mutation == "set +e":
+                        if "set -euo pipefail" in step["run"]:
+                            step["run"] = step["run"].replace(
+                                "set -euo pipefail", "set +e"
+                            )
+                        else:
+                            step["run"] = "set +e\n" + step["run"]
+                    else:
+                        step["run"] = step["run"] + "\n" + mutation
+                    with self.assertRaises(AssertionError):
+                        self.rh.check_db_fixtures_job(workflow)
+
     def test_rules_image_workflow_filename_is_rejected(self) -> None:
         workflow = copy.deepcopy(self.template)
         workflows = dict(self.workflows)

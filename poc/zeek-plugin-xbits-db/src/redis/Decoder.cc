@@ -243,6 +243,7 @@ std::vector<ReasonCode> Decoder::active_fault_reasons() const {
     if (tls_reassembly_ || truncated_) reasons.push_back(ReasonCode::kReassemblyIncomplete);
     if (malformed_) reasons.push_back(ReasonCode::kMalformedRecord);
     if (protocol_fault_) reasons.push_back(ReasonCode::kFieldDecodeUnsupported);
+    if (text_fault_reason_.has_value()) reasons.push_back(*text_fault_reason_);
     std::sort(reasons.begin(), reasons.end(), [](ReasonCode left, ReasonCode right) {
         return ReasonPrecedence(left) < ReasonPrecedence(right);
     });
@@ -256,6 +257,75 @@ std::optional<ReasonCode> Decoder::primary_fault_reason() const {
     return reasons.front();
 }
 
+void Decoder::sanitize_text_fields(Observation& obs) {
+    const ReasonCode reason = text_charset_unsupported_
+                                  ? ReasonCode::kFieldDecodeUnsupported
+                                  : ReasonCode::kMalformedRecord;
+    bool changed = false;
+    for (auto& cell : obs.fields) {
+        if (cell.state != FieldState::kPresent || !cell.value.has_value()) continue;
+        const auto* text = std::get_if<std::string>(&*cell.value);
+        if (text == nullptr) continue;
+        if (!text_charset_unsupported_ && IsValidUtf8(*text)) continue;
+        cell.state = FieldState::kNotObserved;
+        cell.value.reset();
+        cell.reason_code = reason;
+        cell.normalization_version.reset();
+        changed = true;
+    }
+    if (!changed) return;
+    add_reason(obs, reason);
+    if (!text_fault_reason_.has_value() ||
+        ReasonPrecedence(reason) < ReasonPrecedence(*text_fault_reason_)) {
+        text_fault_reason_ = reason;
+    }
+    if (obs.record_kind == RecordKind::kSession) {
+        const std::string outcome =
+            std::string(ToString(obs.protocol)) + ".connection_outcome";
+        bool found = false;
+        for (auto& cell : obs.fields) {
+            if (cell.canonical_name == outcome) {
+                cell = FieldCell::PresentString(
+                    outcome, "incomplete", WitnessType::kDerivedProtocolState);
+                found = true;
+                break;
+            }
+        }
+        if (!found) {
+            obs.fields.push_back(FieldCell::PresentString(
+                outcome, "incomplete", WitnessType::kDerivedProtocolState));
+        }
+        // A text fault discovered after the session was built is still fault
+        // evidence: a present negative encryption state would contradict it.
+        const std::string prefix =
+            std::string(ToString(obs.protocol)) + ".";
+        for (auto& cell : obs.fields) {
+            if (cell.state != FieldState::kPresent || !cell.value.has_value()) {
+                continue;
+            }
+            if (cell.canonical_name.rfind(prefix, 0) != 0) {
+                continue;
+            }
+            const std::string suffix = cell.canonical_name.substr(prefix.size());
+            bool negative = false;
+            if (const auto* boolean = std::get_if<bool>(&*cell.value)) {
+                negative = !*boolean &&
+                           (suffix == "ssl_negotiated" ||
+                            suffix == "tls_detected" ||
+                            suffix == "tls_negotiated");
+            } else if (const auto* text = std::get_if<std::string>(&*cell.value)) {
+                negative = suffix == "session_encryption" && *text == "none";
+            }
+            if (negative) {
+                cell.state = FieldState::kNotObserved;
+                cell.value.reset();
+                cell.reason_code = reason;
+                cell.normalization_version.reset();
+            }
+        }
+    }
+}
+
 ObservationBatch Decoder::Feed(Direction direction,
                                std::span<const std::uint8_t> bytes,
                                std::uint64_t capture_ts_ns) {
@@ -264,6 +334,7 @@ ObservationBatch Decoder::Feed(Direction direction,
     ObservationBatch batch;
     batch.observations.reserve(local.size());
     for (auto& item : local) {
+        sanitize_text_fields(item);
         finalize_one(item);
         batch.observations.push_back(std::move(item));
     }
@@ -291,6 +362,7 @@ ObservationBatch Decoder::Finish(std::uint64_t capture_ts_ns) {
     ObservationBatch batch;
     batch.observations.reserve(local.size());
     for (auto& item : local) {
+        sanitize_text_fields(item);
         finalize_one(item);
         batch.observations.push_back(std::move(item));
     }

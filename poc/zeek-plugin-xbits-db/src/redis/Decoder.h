@@ -133,6 +133,7 @@ class Decoder final : public xbits::db::Decoder {
     static const char* key_arg_kind(const std::string& command);
 
     std::vector<ReasonCode> active_fault_reasons() const;
+    void sanitize_text_fields(Observation& obs);
     std::optional<ReasonCode> primary_fault_reason() const;
     void update_tls_faults();
 
@@ -169,6 +170,8 @@ class Decoder final : public xbits::db::Decoder {
     std::uint32_t pipeline_index_next_ = 0;
     std::deque<PendingCommand> pending_;
     std::vector<Observation> out_;
+    bool text_charset_unsupported_ = false;
+    std::optional<ReasonCode> text_fault_reason_;
 };
 
 } // namespace xbits::db::redis

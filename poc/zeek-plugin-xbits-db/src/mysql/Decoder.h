@@ -174,6 +174,7 @@ class Decoder final : public xbits::db::Decoder {
     static bool is_valid_sqlstate(const std::string& value);
 
     std::vector<ReasonCode> active_fault_reasons() const;
+    void sanitize_text_fields(Observation& obs);
     std::optional<ReasonCode> primary_fault_reason() const;
     void update_tls_faults();
 
@@ -229,6 +230,8 @@ class Decoder final : public xbits::db::Decoder {
     bool local_infile_active_ = false;
 
     std::uint32_t statement_index_next_ = 0;
+    bool text_charset_unsupported_ = false;
+    std::optional<ReasonCode> text_fault_reason_;
     bool auth_phase_initial_ = true;
     std::deque<PendingCommand> pending_;
     std::deque<std::string> orphan_server_packets_;

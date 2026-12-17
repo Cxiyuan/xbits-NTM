@@ -337,6 +337,19 @@ void TestFaultAndOutcome() {
            "faulted session without incomplete outcome accepted");
 }
 
+void TestEmitterInvalidUtf8Defense() {
+    const auto binding = Binding(Protocol::kRedis);
+    auto observation = RedisSession(binding);
+    observation.fields.push_back(FieldCell::PresentString(
+        "redis.username", std::string("bad\xff", 4), WitnessType::kWireField));
+    FinalizeObservation(observation);
+    const auto serialized = SerializeObservation(observation);
+    Expect(serialized.find(std::string("\xff", 1)) == std::string::npos,
+           "serializer leaked a raw invalid UTF-8 byte");
+    Expect(serialized.find("\\u00ff") != std::string::npos,
+           "serializer did not escape an invalid UTF-8 byte");
+}
+
 void TestEmitterAtomicBatch() {
     const auto binding = Binding(Protocol::kRedis);
     std::vector<std::string> written;
@@ -447,5 +460,6 @@ int main() {
     TestMssqlErrorOwnership();
     TestFaultAndOutcome();
     TestEmitterAtomicBatch();
+    TestEmitterInvalidUtf8Defense();
     return failures == 0 ? 0 : 1;
 }

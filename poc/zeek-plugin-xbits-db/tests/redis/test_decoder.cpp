@@ -236,6 +236,21 @@ bool get_str(const Observation& o, const std::string& name, std::string& out) {
     return true;
 }
 
+bool all_observation_text_valid(const std::vector<Observation>& obs) {
+    for (const auto& o : obs) {
+        for (const auto& cell : o.fields) {
+            if (cell.state != FieldState::kPresent || !cell.value.has_value()) {
+                continue;
+            }
+            const auto* text = std::get_if<std::string>(&*cell.value);
+            if (text != nullptr && !xbits::db::IsValidUtf8(*text)) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
 std::string dump_observations(const std::vector<Observation>& obs) {
     std::string out;
     for (const auto& o : obs) {
@@ -1272,6 +1287,33 @@ void test_redis_registry_and_external_faults() {
                     es->record_reason_codes.end(),
                     xbits::db::ReasonCode::kMalformedRecord) !=
           es->record_reason_codes.end());
+    // Invalid UTF-8 in ACL username: field fails closed, never present.
+    const std::vector<std::string> invalid_utf8 = {
+        std::string("\x80", 1),
+        std::string("\xc3", 1),
+        std::string("\xed\xa0\x80", 3),
+        std::string("\xc0\xaf", 2),
+        std::string("\xff", 1),
+    };
+    for (const auto& suffix : invalid_utf8) {
+        Harness bad_utf8;
+        bad_utf8.feed(Direction::kClientToServer,
+                      command({"HELLO", "3", "AUTH", "bad" + suffix,
+                               "secret"}));
+        bad_utf8.feed(Direction::kServerToClient, simple("OK"));
+        bad_utf8.finish();
+        const auto* bu =
+            find_obs(bad_utf8.observations, RecordKind::kSession);
+        CHECK(bu != nullptr);
+        CHECK(is_reason(*bu, "redis.username", "R_MALFORMED_RECORD"));
+        CHECK(get_str(*bu, "redis.connection_outcome", s) &&
+              s == "incomplete");
+        CHECK(all_observation_text_valid(bad_utf8.observations));
+        for (const auto& o : bad_utf8.observations) {
+            CHECK(xbits::db::ValidateObservation(o).empty());
+        }
+    }
+
 }
 } // namespace
 

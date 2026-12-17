@@ -122,6 +122,7 @@ class Decoder final : public xbits::db::Decoder {
         const std::string& sql, bool& ok);
 
     std::vector<ReasonCode> active_fault_reasons() const;
+    void sanitize_text_fields(Observation& obs);
     bool has_fault() const noexcept;
     std::optional<ReasonCode> primary_fault_reason() const;
     void update_tls_faults();
@@ -188,6 +189,8 @@ class Decoder final : public xbits::db::Decoder {
 
     bool finished_ = false;
     std::vector<Observation> out_;
+    bool text_charset_unsupported_ = false;
+    std::optional<ReasonCode> text_fault_reason_;
 };
 
 } // namespace xbits::db::postgresql

@@ -339,6 +339,21 @@ bool get_str(const Observation& o, const std::string& name, std::string& out) {
     return true;
 }
 
+bool all_observation_text_valid(const std::vector<Observation>& obs) {
+    for (const auto& o : obs) {
+        for (const auto& cell : o.fields) {
+            if (cell.state != FieldState::kPresent || !cell.value.has_value()) {
+                continue;
+            }
+            const auto* text = std::get_if<std::string>(&*cell.value);
+            if (text != nullptr && !xbits::db::IsValidUtf8(*text)) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
 std::string dump_observations(const std::vector<Observation>& obs) {
     std::string out;
     for (const auto& o : obs) {
@@ -1508,6 +1523,58 @@ void test_mysql_registry_and_external_faults() {
                     es->record_reason_codes.end(),
                     xbits::db::ReasonCode::kMalformedRecord) !=
           es->record_reason_codes.end());
+    // Invalid UTF-8 in greeting server_version: field fails closed.
+    const std::vector<std::string> invalid_utf8 = {
+        std::string("\x80", 1),
+        std::string("\xc3", 1),
+        std::string("\xed\xa0\x80", 3),
+        std::string("\xc0\xaf", 2),
+        std::string("\xff", 1),
+    };
+    for (const auto& suffix : invalid_utf8) {
+        Harness bad_utf8;
+        bad_utf8.feed(Direction::kServerToClient,
+                      greeting("8.0." + suffix, 42, kCaps,
+                               "caching_sha2_password"));
+        bad_utf8.feed(Direction::kClientToServer,
+                      handshake_response("alice", "appdb",
+                                         "caching_sha2_password", "secret"));
+        bad_utf8.feed(Direction::kServerToClient, ok_packet(0, 0x0002, 2));
+        bad_utf8.finish();
+        const auto* bv =
+            find_obs(bad_utf8.observations, RecordKind::kSession);
+        CHECK(bv != nullptr);
+        CHECK(is_reason(*bv, "mysql.server_version", "R_MALFORMED_RECORD"));
+        CHECK(get_str(*bv, "mysql.connection_outcome", s) &&
+              s == "incomplete");
+        CHECK(all_observation_text_valid(bad_utf8.observations));
+        for (const auto& o : bad_utf8.observations) {
+            CHECK(xbits::db::ValidateObservation(o).empty());
+        }
+    }
+
+    // Unsupported negotiated client charset in HandshakeResponse41.
+    Harness bad_charset;
+    bad_charset.feed(Direction::kServerToClient,
+                     greeting("8.0.36", 42, kCaps,
+                              "caching_sha2_password"));
+    std::string resp = handshake_response(
+        "alice", "appdb", "caching_sha2_password", "secret");
+    CHECK(resp.size() > 12);
+    resp[4 + 8] = static_cast<char>(0x3f); // binary collation, unsupported
+    bad_charset.feed(Direction::kClientToServer, resp);
+    bad_charset.feed(Direction::kServerToClient, ok_packet(0, 0x0002, 2));
+    bad_charset.finish();
+    const auto* bcs = find_obs(bad_charset.observations, RecordKind::kSession);
+    CHECK(bcs != nullptr);
+    CHECK(is_reason(*bcs, "mysql.server_version",
+                    "R_FIELD_DECODE_UNSUPPORTED"));
+    CHECK(get_str(*bcs, "mysql.connection_outcome", s) && s == "incomplete");
+    CHECK(all_observation_text_valid(bad_charset.observations));
+    for (const auto& o : bad_charset.observations) {
+        CHECK(xbits::db::ValidateObservation(o).empty());
+    }
+
 }
 } // namespace
 
