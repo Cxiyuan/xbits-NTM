@@ -230,6 +230,9 @@ class DbPluginImageReleaseTests(unittest.TestCase):
             "ADD --checksum=sha256:6436585307912d539ebc57b6bc78e579bc8c5bbed189b56c87ad8f24010a316a",
             dockerfile,
         )
+        # Flex 2.6 no longer installs FlexLexer.h through the main package on
+        # Ubuntu 24.04; Zeek's bundled Spicy configure step requires libfl-dev.
+        self.assertIn(" file flex libfl-dev ", dockerfile)
         self.assertIn("xbits-db", dockerfile)
         self.assertIn("xbits-logwriter", dockerfile)
         self.assertIn("--network=none", dockerfile)

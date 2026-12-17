@@ -10,7 +10,7 @@ ARG ZEEK_SOURCE_SHA256=6436585307912d539ebc57b6bc78e579bc8c5bbed189b56c87ad8f240
 ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
-      bison build-essential ca-certificates cmake curl file flex \
+      bison build-essential ca-certificates cmake curl file flex libfl-dev \
       libcurl4-openssl-dev libdbus-1-dev libkrb5-dev libmaxminddb-dev \
       libncurses-dev libpcap-dev libssl-dev libzmq3-dev python3 python3-dev \
       swig zlib1g-dev \
