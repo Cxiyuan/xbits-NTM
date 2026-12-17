@@ -320,6 +320,31 @@ class PreflightUnitTests(unittest.TestCase):
         for variable in ("LD_PRELOAD", "LD_LIBRARY_PATH", "LD_AUDIT", "PYTHONPATH"):
             self.assertIn(variable, tokens)
 
+    def test_preflight_unit_depends_on_docker_and_orders_before_main_units(self) -> None:
+        requires = unit_values(self.preflight, "Requires")[0].split()
+        after = unit_values(self.preflight, "After")[0].split()
+        self.assertIn("docker.service", requires)
+        self.assertIn("docker.service", after)
+        before = unit_values(self.preflight, "Before")[0].split()
+        for unit in (
+            "capture-gateway.service",
+            "xbits-kafka-connector-gateway.service",
+            "xbits-engines.service",
+        ):
+            self.assertIn(unit, before)
+
+    def test_preflight_unit_creates_the_tmpfs_render_dir_before_checks(self) -> None:
+        # /run/xbits is empty after a reboot while the engine checks require
+        # /run/xbits/config-root, and the main units' ExecStartPre runs later.
+        pres = unit_values(self.preflight, "ExecStartPre")
+        self.assertEqual(1, len(pres), pres)
+        step = pres[0]
+        self.assertTrue(step.startswith("+"), step)
+        for path in ("/run/xbits", "/run/xbits/config-root"):
+            self.assertIn(path, step)
+            self.assertIn(f"/usr/bin/install -d -o 0 -g 0 -m 0755 {path}", step)
+        self.assertIn('[ -L "$d" ]', step)
+
     def test_main_units_require_the_preflight_unit_and_do_not_run_it_inline(self) -> None:
         for name, text in self.main.items():
             with self.subTest(unit=name):

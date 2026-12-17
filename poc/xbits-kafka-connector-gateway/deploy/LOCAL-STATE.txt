@@ -337,7 +337,9 @@ Unit behavior:
     only proves that those groups exist (R5); `usermod -aG` remains the operator
     aid for manual runs.
   - Validation is not inline: the unit Requires/After xbits-preflight.service
-    (root, no EnvironmentFile, fixed PATH), which checks static /etc/xbits-ntm
+    (root, no EnvironmentFile, fixed PATH, Requires/After docker.service, and a
+    root ExecStartPre that recreates /run/xbits + /run/xbits/config-root), which
+    checks static /etc/xbits-ntm
     permissions (0750 root:xbits-sideband, config 0640), connector-gateway.env as
     root:root 0600 with no PATH/LD_*/PYTHONPATH/ENGINES_ENV/XBITS_PREFLIGHT_*
     keys, the /var/lib/xbits-ntm parent as root:root 0755, state_root/epoch-root

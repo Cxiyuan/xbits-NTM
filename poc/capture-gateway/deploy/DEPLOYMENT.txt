@@ -211,8 +211,11 @@ Kafka connector gateway persistent local state (state_root/registration.json, --
        xbits-preflight.service /etc/systemd/system/
      systemctl daemon-reload
      # Validation is a dedicated root oneshot unit with no EnvironmentFile and a
-     # fixed PATH; the three main units Require/After it, so it runs before them
-     # on every start. Run it once now:
+     # fixed PATH; it Requires/After docker.service (the checks call docker
+     # image inspect/compose) and its root ExecStartPre recreates the tmpfs
+     # /run/xbits and the root-owned /run/xbits/config-root before the checks.
+     # The three main units Require/After it, so it runs before them on every
+     # start. Run it once now:
      systemctl start xbits-preflight.service
      systemctl enable --now capture-gateway.service xbits-engines.service
      # The connector unit ships in the xbits-kafka-connector-gateway artifact;
@@ -415,8 +418,11 @@ Kafka connector gateway persistent local state (state_root/registration.json, --
         /opt/xbits-ntm/connector-gateway/bin/xbits-kafka-connector-gateway
         /etc/xbits-ntm/connector-gateway/config.json
       Run `systemctl start xbits-preflight.service` (a root oneshot with no
-      EnvironmentFile and the fixed PATH /usr/local/sbin:/usr/local/bin:/usr/sbin:
-      /usr/bin:/sbin:/bin); every item must be PASS. For a manual run use
+      EnvironmentFile, Requires/After docker.service, and the fixed PATH
+      /usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin; its root
+      ExecStartPre creates /run/xbits and /run/xbits/config-root 0755 root:root
+      because /run is empty after a reboot); every item must be PASS. For a
+      manual run use
       `env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
       /opt/xbits-ntm/bin/xbits-deploy-preflight.sh --all`. The script refuses to
       run with any other PATH or with LD_PRELOAD/LD_LIBRARY_PATH/LD_AUDIT/
@@ -476,7 +482,10 @@ Kafka connector gateway persistent local state (state_root/registration.json, --
       host log retention). Preflight confirms the host directory is not mounted
       into the container (`docker inspect nsm-zeek` shows no /opt/zeek/logs bind
       after start).
-   8) /run/xbits lifecycle: top level root:root 0755 (never owned by UID 1000),
+   8) /run/xbits lifecycle: xbits-preflight.service recreates the tmpfs tree and
+      /run/xbits/config-root (root:root 0755) before its checks, so a fresh boot
+      does not depend on the main units' later ExecStartPre; top level is
+      root:root 0755 (never owned by UID 1000),
       sockets/ready/ready-tmp/sideband 1000:xbits-sideband 0755, status/config
       1000:xbits 0775, recordings 1000:xbits-sideband 0770, suricata-logs
       root:root 1777; the units have no RuntimeDirectory=xbits and `systemctl

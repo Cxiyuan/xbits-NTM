@@ -1,7 +1,10 @@
 [Unit]
 Description=xbits deployment preflight (root, no EnvironmentFile)
 Documentation=file:/opt/xbits-ntm/capture-gateway/DEPLOYMENT.txt
-After=local-fs.target
+# The checks call docker image inspect and docker compose config, so Docker must
+# be ready; the three main units are ordered after this gate.
+Requires=docker.service
+After=local-fs.target docker.service
 Before=capture-gateway.service xbits-kafka-connector-gateway.service xbits-engines.service
 
 [Service]
@@ -16,5 +19,10 @@ Group=root
 Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 Environment=LC_ALL=C
 UnsetEnvironment=LD_PRELOAD LD_LIBRARY_PATH LD_AUDIT PYTHONPATH ENGINES_ENV
+# /run/xbits is tmpfs and empty after a reboot, while the checks require
+# /run/xbits/config-root. Create the shared tree and the root-owned render
+# directory here (root, symlink-guarded) because the main units' own
+# ExecStartPre steps run later.
+ExecStartPre=+/bin/sh -c 'set -eu; for d in /run /run/xbits; do if [ -L "$d" ]; then echo "xbits-preflight: refusing symlinked runtime path $d" >&2; exit 1; fi; done; /usr/bin/install -d -o 0 -g 0 -m 0755 /run/xbits; for d in /run/xbits/config-root; do if [ -L "$d" ]; then echo "xbits-preflight: refusing symlinked runtime path $d" >&2; exit 1; fi; done; /usr/bin/install -d -o 0 -g 0 -m 0755 /run/xbits/config-root'
 ExecStart=/opt/xbits-ntm/bin/xbits-deploy-preflight.sh --all
 TimeoutStartSec=120s

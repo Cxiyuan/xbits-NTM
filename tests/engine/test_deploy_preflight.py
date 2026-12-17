@@ -395,6 +395,54 @@ class PreflightTests(unittest.TestCase):
         self.assertEqual(1, result.returncode)
         self.assertIn("connector env", result.stderr)
 
+    # --- fresh boot ------------------------------------------------------
+    def run_preflight_unit_bootstrap(self) -> None:
+        """Run the preflight unit's root ExecStartPre against the test root.
+
+        The real unit creates /run/xbits and /run/xbits/config-root before the
+        script runs; the test substitutes the temp root and the current uid/gid
+        (CI cannot create root-owned directories) and keeps the symlink guard.
+        """
+        unit = (ROOT / "poc" / "capture-gateway" / "deploy" / "xbits-preflight.service").read_text(
+            encoding="utf-8"
+        )
+        step = next(
+            line for line in unit.splitlines() if line.startswith("ExecStartPre=+")
+        )[len("ExecStartPre=+") :]
+        script = step[step.index("-c ") + 3 :].strip()
+        if script.startswith("'") and script.endswith("'"):
+            script = script[1:-1]
+        script = script.replace("/run/xbits", f"{self.root}/run/xbits")
+        script = script.replace("-o 0 -g 0", f"-o {UID} -g {GID}")
+        subprocess.run(
+            ["/bin/sh", "-c", script],
+            check=True,
+            env={"PATH": EXPECTED_PATH},
+            capture_output=True,
+            text=True,
+        )
+
+    def test_fresh_boot_preflight_creates_the_render_dir_itself(self) -> None:
+        # Fresh tmpfs: no /run/xbits/config-root exists, the script fails, the
+        # preflight unit's ExecStartPre creates the root-owned tree, then it
+        # passes. This is the boot path on 196.44 after a reboot.
+        import shutil
+
+        shutil.rmtree(self.config_root, ignore_errors=True)
+        missing = self.run_preflight("--engines")
+        self.assertEqual(1, missing.returncode)
+        self.assertIn("zeek config root", missing.stderr)
+
+        self.run_preflight_unit_bootstrap()
+        self.assertTrue(self.config_root.is_dir())
+        self.assertEqual(0o755, self.config_root.stat().st_mode & 0o777)
+        self.assertEqual(UID, self.config_root.stat().st_uid)
+        self.assertEqual(GID, self.config_root.stat().st_gid)
+
+        result = self.run_preflight("--engines")
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertIn("zeek config root", result.stdout)
+
     # --- engines ---------------------------------------------------------
     def test_engines_passes_with_complete_env_and_images(self) -> None:
         result = self.run_preflight("--engines")
