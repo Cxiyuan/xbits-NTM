@@ -247,12 +247,12 @@ class EngineImageWorkflowTests(unittest.TestCase):
         )
         package_run = package["run"]
         for required in (
-            "cp ../engine-images/images.json dist/artifact/engine-images-source.json",
+            "cp ../engine-images/images.json dist/artifact/engine-images-base.json",
             "release_engine_image.py preflight",
             "--aggregate-images dist/engine-images-release/images.json",
             "--run-metadata dist/engine-images-release/run.json",
             "--artifact-metadata dist/engine-images-release/artifact.json",
-            "--base-inventory dist/artifact/engine-images-source.json",
+            "--base-inventory dist/artifact/engine-images-base.json",
         ):
             with self.subTest(required=required):
                 self.assertIn(required, package_run)
@@ -264,6 +264,10 @@ class EngineImageWorkflowTests(unittest.TestCase):
         )
         for required in (
             "engine-images-source.json",
+            "engine-images-base.json",
+            "hashlib.sha256(source_bytes)",
+            "hashlib.sha256(base_bytes)",
+            'inventory.get("base_inventory")',
             "evidence_source",
             "aggregate_artifact",
             "workflow_run",

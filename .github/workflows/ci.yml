@@ -309,7 +309,7 @@ jobs:
           cp deploy/render-zeek-config.py dist/artifact/render-zeek-config.py
           cp deploy/suricata.yaml dist/artifact/suricata.yaml
           cp deploy/release-inventory.json dist/artifact/release-inventory.json
-          cp ../engine-images/images.json dist/artifact/engine-images-source.json
+          cp ../engine-images/images.json dist/artifact/engine-images-base.json
           if [ -n "$ENGINE_IMAGES_RUN_ID" ]; then
             python3 ../../scripts/ci/release_engine_image.py preflight \
               --aggregate-images dist/engine-images-release/images.json \
@@ -317,11 +317,13 @@ jobs:
               --expected-commit "$BUILD_SHA" \
               --run-metadata dist/engine-images-release/run.json \
               --artifact-metadata dist/engine-images-release/artifact.json \
-              --base-inventory dist/artifact/engine-images-source.json
+              --base-inventory dist/artifact/engine-images-base.json
             cp dist/engine-images-release/images.json \
               dist/artifact/engine-images-source.json
           else
-            cp dist/artifact/engine-images-source.json \
+            cp dist/artifact/engine-images-base.json \
+              dist/artifact/engine-images-source.json
+            cp dist/artifact/engine-images-base.json \
               dist/artifact/engine-images.json
           fi
           cp harness/scripts/p0-functional-check.sh dist/artifact/p0-functional-check.sh
@@ -391,6 +393,7 @@ jobs:
         run: |
           set -euo pipefail
           python3 - dist/capture-gateway-linux-amd64.tar.gz <<'PY'
+          import hashlib
           import json
           import os
           import pathlib
@@ -404,6 +407,7 @@ jobs:
               "docker-compose.engines.yml",
               "engine-images.json",
               "engine-images-source.json",
+              "engine-images-base.json",
               "known-deviations.txt",
               "p0-functional-check.sh",
               "render-zeek-config.py",
@@ -453,7 +457,11 @@ jobs:
               with archive.extractfile(files["engine-images.json"]) as handle:
                   inventory = json.load(handle)
               with archive.extractfile(files["engine-images-source.json"]) as handle:
-                  source_inventory = json.load(handle)
+                  source_bytes = handle.read()
+              source_inventory = json.loads(source_bytes)
+              with archive.extractfile(files["engine-images-base.json"]) as handle:
+                  base_bytes = handle.read()
+              base_inventory = json.loads(base_bytes)
 
           if os.environ.get("ENGINE_IMAGES_RUN_ID"):
               if inventory.get("local_only") is not False:
@@ -470,6 +478,16 @@ jobs:
                   raise SystemExit("release manifest is not bound to the requested run")
               if source_inventory.get("evidence_source") != "github_actions":
                   raise SystemExit("engine-images-source.json is not the aggregate evidence")
+              source_manifest = inventory.get("source_manifest") or {}
+              if source_manifest.get("sha256") != hashlib.sha256(source_bytes).hexdigest():
+                  raise SystemExit("engine-images-source.json digest mismatch")
+              base_manifest = inventory.get("base_inventory") or {}
+              if base_manifest.get("name") != "engine-images-base.json":
+                  raise SystemExit("release manifest does not bind the packaged base inventory")
+              if base_manifest.get("sha256") != hashlib.sha256(base_bytes).hexdigest():
+                  raise SystemExit("engine-images-base.json digest mismatch")
+              if base_inventory.get("local_only") is not True:
+                  raise SystemExit("engine-images-base.json is not the tracked local inventory")
           else:
               if inventory.get("local_only") is not True:
                   raise SystemExit("PR engine-images.json must declare local_only=true")
@@ -498,6 +516,7 @@ jobs:
             poc/capture-gateway/dist/build-manifest.json
             poc/capture-gateway/dist/artifact/engine-images.json
             poc/capture-gateway/dist/artifact/engine-images-source.json
+            poc/capture-gateway/dist/artifact/engine-images-base.json
             poc/capture-gateway/dist/artifact/DEPLOYMENT.txt
             poc/capture-gateway/dist/artifact/docker-compose.engines.yml
             poc/capture-gateway/dist/artifact/render-zeek-config.py

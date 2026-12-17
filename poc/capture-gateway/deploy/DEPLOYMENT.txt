@@ -13,8 +13,10 @@ downloads that run's aggregate artifact, verifies its digest/head/run binding,
 replaces the three stale local engine entries with the Actions image IDs, keeps
 non-engine entries such as db_plugin from the tracked inventory, and records
 the aggregate artifact id/digest in engine-images.json. The raw aggregate is
-shipped as engine-images-source.json for audit. Do not treat a pull-request CI
-artifact without this dispatch step as final B/196.44 engine evidence.
+shipped as engine-images-source.json for audit; the original tracked inventory
+is shipped separately as engine-images-base.json so inherited non-engine entries
+remain hash-verifiable. Do not treat a pull-request CI artifact without this
+dispatch step as final B/196.44 engine evidence.
 
 1. Host groups and the numeric UID 1000 gateway identity
    Engine images are local-only (poc/engine-images/images.json in the repository,
