@@ -5,6 +5,7 @@
 #include <map>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "Config.h"
@@ -25,6 +26,21 @@ struct SourceCounters {
 
     SourceCounters();
 };
+
+inline bool IsStructuredJsonWrapperPath(std::string_view path) noexcept {
+    return path == "xbits_http_structured" ||
+           path == "xbits-http-structured" ||
+           path == "xbits_db_postgresql" ||
+           path == "xbits_db_mysql" ||
+           path == "xbits_db_redis" ||
+           path == "xbits_db_mssql" ||
+           path == "xbits_db_oracle" ||
+           path == "xbits-db-postgresql" ||
+           path == "xbits-db-mysql" ||
+           path == "xbits-db-redis" ||
+           path == "xbits-db-mssql" ||
+           path == "xbits-db-oracle";
+}
 
 struct StreamState;
 

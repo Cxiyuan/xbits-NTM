@@ -127,7 +127,10 @@ class MySQLMappingTests(unittest.TestCase):
             visibility="malformed",
         )
         self.assertEqual("R_MALFORMED_RECORD", malformed.health_reason_codes[0])
-        self.assertEqual("not_observed", malformed.fields["mysql.username"]["state"])
+        self.assertEqual("present", malformed.fields["mysql.server_version"]["state"])
+        self.assertEqual("guessed", malformed.fields["mysql.username"]["value"])
+        self.assertEqual("incomplete", malformed.fields["mysql.connection_outcome"]["value"])
+        self.assertNotIn("SELECT 1", json.dumps(malformed.to_json()))
 
         unavailable = map_values("mysql", {"server_version": "8.0.36"}, analyzer_available=False)
         for state in unavailable.fields.values():

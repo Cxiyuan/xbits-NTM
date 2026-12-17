@@ -10,6 +10,8 @@ from tests.normalize.support import (
     observation_draft,
 )
 from xbits_ntm.db import map_values
+from xbits_ntm.db.common import ANALYZER_COMPONENTS, DB_FIELD_SPECS
+from xbits_ntm.db.session import build_tuple_session, build_uid_session
 from xbits_ntm.normalize import E_FIELD_UNKNOWN, Normalizer
 
 
@@ -39,6 +41,19 @@ class DatabaseNormalizationTests(unittest.TestCase):
         draft["correlation"]["community_id_source"] = "zeek_policy"
         draft["correlation"]["instance_id"] = "zeek-1"
         draft["fields"] = fields
+        protocols = {
+            name.split(".", 1)[0] for name in fields if name in DB_FIELD_SPECS
+        }
+        if len(protocols) == 1:
+            protocol = next(iter(protocols))
+            draft["db_session"] = build_uid_session(
+                engine_id="zeek-1",
+                capture_scope_id="scope-1",
+                analyzer_component=ANALYZER_COMPONENTS[protocol],
+                analyzer_version="test-1",
+                zeek_uid="C1234567890abcdef",
+                session_start_ts_ns=100,
+            )
         draft["raw_ref"]["source_path"] = "postgresql.log"
         draft["raw_ref"]["record_line"] = 3
         draft["raw_ref"]["raw_sha256"] = "3" * 64
@@ -146,6 +161,13 @@ class DatabaseNormalizationTests(unittest.TestCase):
         self.assertFalse(batch.events)
         self.assertEqual(E_FIELD_UNKNOWN, batch.failures[0].code)
 
+    def test_non_string_field_names_fail_before_sorting(self) -> None:
+        result = map_values("postgresql", {"connection_outcome": "ok"})
+        draft = self._draft(dict(result.fields), result.health_reason_codes)
+        draft["fields"][1] = copy.deepcopy(next(iter(draft["fields"].values())))
+        with self.assertRaisesRegex(Exception, "field names must be strings"):
+            self.normalizer.normalize_draft(draft)
+
     def test_malformed_sql_and_boolean_flags_normalize_fail_closed(self) -> None:
         malformed_sql = map_values("postgresql", {"sql": "SELECT * FROM t WHERE x='Hunter2"})
         event = self.normalizer.normalize_draft(
@@ -191,6 +213,104 @@ class DatabaseNormalizationTests(unittest.TestCase):
             event["fields"]["redis.reply_type"]["reason_code"],
         )
         self.assertIn("R_FIELD_ENUM_UNKNOWN", event["health"]["reason_codes"])
+
+    def test_db_session_binding_is_required_and_bound_to_producer(self) -> None:
+        result = map_values("postgresql", {"connection_outcome": "ok"})
+        draft = self._draft(dict(result.fields), result.health_reason_codes)
+        missing = copy.deepcopy(draft)
+        missing.pop("db_session")
+        with self.assertRaisesRegex(Exception, "E_ENVELOPE_INCOMPLETE"):
+            self.normalizer.normalize_draft(missing)
+
+        wrong_engine = copy.deepcopy(draft)
+        wrong_engine["db_session"]["engine_id"] = "other-engine"
+        with self.assertRaisesRegex(Exception, "E_AUTHORITY_CONFLICT"):
+            self.normalizer.normalize_draft(wrong_engine)
+
+        wrong_protocol = copy.deepcopy(draft)
+        wrong_protocol["db_session"] = build_uid_session(
+            engine_id="zeek-1",
+            capture_scope_id="scope-1",
+            analyzer_component=ANALYZER_COMPONENTS["mysql"],
+            analyzer_version="test-1",
+            zeek_uid="C1234567890abcdef",
+            session_start_ts_ns=100,
+        )
+        with self.assertRaisesRegex(Exception, "E_AUTHORITY_CONFLICT"):
+            self.normalizer.normalize_draft(wrong_protocol)
+
+        mixed = copy.deepcopy(draft)
+        mysql = map_values("mysql", {"connection_outcome": "ok"})
+        mixed["fields"].update(mysql.fields)
+        with self.assertRaisesRegex(Exception, "E_AUTHORITY_CONFLICT"):
+            self.normalizer.normalize_draft(mixed)
+
+    def test_db_session_binding_is_rejected_on_non_db_events(self) -> None:
+        draft = self._draft({})
+        draft["db_session"] = build_uid_session(
+            engine_id="zeek-1",
+            capture_scope_id="scope-1",
+            analyzer_component=ANALYZER_COMPONENTS["postgresql"],
+            analyzer_version="test-1",
+            zeek_uid="C1234567890abcdef",
+            session_start_ts_ns=100,
+        )
+        with self.assertRaisesRegex(Exception, "E_AUTHORITY_CONFLICT"):
+            self.normalizer.normalize_draft(draft)
+
+    def test_db_session_batch_conflict_fails_closed(self) -> None:
+        result = map_values("postgresql", {"connection_outcome": "ok"})
+        first = self._draft(dict(result.fields), result.health_reason_codes)
+        second = copy.deepcopy(first)
+        second["draft_id"] = "00000000-0000-4000-8000-00000000d002"
+        second["db_session"]["analyzer_version"] = "test-2"
+        batch = self.normalizer.normalize_batch([first, second])
+        self.assertEqual((), batch.events)
+        self.assertEqual(2, len(batch.failures))
+        self.assertTrue(
+            all(failure.code == "E_AUTHORITY_CONFLICT" for failure in batch.failures)
+        )
+
+        for method in ("uid", "tuple"):
+            drafts = []
+            for index, scope in enumerate(("scope-1", "scope-2"), start=1):
+                draft = self._draft(dict(result.fields), result.health_reason_codes)
+                draft["draft_id"] = f"00000000-0000-4000-8000-00000000d10{index}"
+                if method == "uid":
+                    draft["db_session"] = build_uid_session(
+                        engine_id="zeek-1",
+                        capture_scope_id=scope,
+                        analyzer_component=ANALYZER_COMPONENTS["postgresql"],
+                        analyzer_version="test-1",
+                        zeek_uid="C1234567890abcdef",
+                        session_start_ts_ns=100,
+                    )
+                else:
+                    draft["db_session"] = build_tuple_session(
+                        engine_id="zeek-1",
+                        capture_scope_id=scope,
+                        analyzer_component=ANALYZER_COMPONENTS["postgresql"],
+                        analyzer_version="test-1",
+                        transport="tcp",
+                        orig_h="10.0.0.1",
+                        orig_p=50000,
+                        resp_h="10.0.0.2",
+                        resp_p=5432,
+                        first_packet_ts_ns=100,
+                    )
+                drafts.append(draft)
+            natural_conflict = self.normalizer.normalize_batch(drafts)
+            self.assertEqual((), natural_conflict.events, method)
+            self.assertEqual(2, len(natural_conflict.failures), method)
+            self.assertTrue(
+                all(
+                    failure.code == "E_AUTHORITY_CONFLICT"
+                    and "one natural session identity maps to multiple session_keys"
+                    in failure.message
+                    for failure in natural_conflict.failures
+                ),
+                method,
+            )
 
 
 if __name__ == "__main__":

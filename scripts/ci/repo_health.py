@@ -61,6 +61,7 @@ REQUIRED_FILES = (
     "src/xbits_ntm/db/field_overlay_v0.7_r4.json",
     "src/xbits_ntm/db/db_observation_v1.schema.json",
     "src/xbits_ntm/db/db_algorithms_v1.json",
+    "poc/zeek-plugin-xbits-db/CMakeLists.txt",
     "poc/zeek-site/field-coverage-db-v0.7-r4.json",
     "src/xbits_ntm/schemas/contract-bundle-manifest-v1.schema.json",
     "src/xbits_ntm/schemas/contract-pin-v1.schema.json",
@@ -99,6 +100,7 @@ POLICY_JOB = "pr-author-policy"
 HEALTH_JOB = "repository-health"
 TOOL_JOB = "poc-tools"
 DB_FIXTURES_JOB = "db-fixtures"
+DB_RUNTIME_JOB = "db-runtime"
 GATE_JOB = "ci-gate"
 CAPTURE_JOB = "capture-gateway-p0"
 CAPTURE_LINT_JOB = "capture-gateway-lint"
@@ -131,7 +133,16 @@ BASELINE_JOBS = frozenset(
         FRONTEND_UI_JOB,
         TOOL_JOB,
         DB_FIXTURES_JOB,
+        DB_RUNTIME_JOB,
     }
+)
+DB_RUNTIME_CTEST_NAMES = (
+    "xbits_db_interface_test",
+    "xbits_db_shared_runtime_test",
+    "xbits_db_tls_state_machine_test",
+    "xbits_db_emitter_test",
+    "xbits_db_session_runtime_test",
+    "xbits_db_tcp_header_test",
 )
 FORBIDDEN_WORKFLOW_TOKENS = (
     "xorriso",
@@ -905,17 +916,153 @@ def check_gate(workflow: dict[str, Any]) -> str:
         FRONTEND_UI_JOB,
         TOOL_JOB,
         DB_FIXTURES_JOB,
+        DB_RUNTIME_JOB,
     }:
         raise AssertionError(
-            "ci-gate must need policy, health, capture, capture-lint, frontend, poc-tools and db-fixtures jobs"
+            "ci-gate must need policy, health, capture, capture-lint, frontend, "
+            "poc-tools, db-fixtures and db-runtime jobs"
         )
     if gate.get("if") != "always()":
         raise AssertionError("ci-gate must use if: always() to report failures")
-    serialized = json.dumps(gate, sort_keys=True)
-    for required in (DB_FIXTURES_JOB, "DB_FIXTURES_RESULT"):
-        if required not in serialized:
+    gate_serialized = json.dumps(gate, sort_keys=True)
+    for required in (
+        DB_FIXTURES_JOB,
+        "DB_FIXTURES_RESULT",
+        "needs.db-fixtures.result",
+        "db-fixtures must succeed",
+        "db-fixtures-job",
+        "needs.db-runtime.result",
+        "db-runtime must succeed",
+        "db-runtime-job",
+    ):
+        if required not in gate_serialized:
             raise AssertionError(f"ci-gate does not enforce {required}")
-    return "CI gate requires the policy, health, capture, capture-lint, frontend, poc-tools and db-fixtures jobs"
+    return (
+        "CI gate requires the policy, health, capture, capture-lint, frontend, "
+        "poc-tools, db-fixtures and db-runtime jobs"
+    )
+
+
+def check_db_runtime_job(workflow: dict[str, Any]) -> str:
+    jobs = workflow.get("jobs", {})
+    job = jobs.get(DB_RUNTIME_JOB)
+    if not isinstance(job, dict):
+        raise AssertionError(f"missing job: {DB_RUNTIME_JOB}")
+    if job.get("name") != "DB runtime C++":
+        raise AssertionError("db-runtime must be named 'DB runtime C++'")
+    if job.get("runs-on") != EXPECTED_RUNNER:
+        raise AssertionError(f"db-runtime must use runs-on: {EXPECTED_RUNNER}")
+    if str(job.get("timeout-minutes")) != "10":
+        raise AssertionError("db-runtime must have timeout-minutes: 10")
+    if job.get("permissions") != EXPECTED_PERMISSIONS:
+        raise AssertionError(
+            "db-runtime permissions must be exactly contents: read"
+        )
+
+    steps = job.get("steps")
+    if not isinstance(steps, list) or not steps:
+        raise AssertionError("db-runtime must define build and test steps")
+    for step in steps:
+        if not isinstance(step, dict):
+            raise AssertionError("db-runtime steps must be mappings")
+        if step.get("if") or step.get("continue-on-error"):
+            raise AssertionError(
+                "db-runtime build and test steps must run unconditionally"
+            )
+
+    checkouts = [
+        step
+        for step in steps
+        if str(step.get("uses", "")).startswith("actions/checkout@")
+    ]
+    if len(checkouts) != 1:
+        raise AssertionError("db-runtime must check out the repository exactly once")
+    checkout_ref = str(checkouts[0].get("uses", ""))
+    if PINNED_ACTION.fullmatch(checkout_ref) is None:
+        raise AssertionError("db-runtime checkout action must be SHA-pinned")
+    checkout_with = checkouts[0].get("with") or {}
+    if str(checkout_with.get("persist-credentials", "")).lower() != "false":
+        raise AssertionError("db-runtime checkout must disable credential persistence")
+
+    run_steps = [str(step.get("run", "")) for step in steps if step.get("run")]
+    configure_runs = [
+        run for run in run_steps if "cmake -S poc/zeek-plugin-xbits-db" in run
+    ]
+    if len(configure_runs) != 1:
+        raise AssertionError(
+            "db-runtime must configure poc/zeek-plugin-xbits-db exactly once"
+        )
+    configure = configure_runs[0]
+    for required in (
+        "-DXBITS_DB_STANDALONE=ON",
+        "-DBUILD_TESTING=ON",
+        "-DCMAKE_BUILD_TYPE=Release",
+        "set -euo pipefail",
+    ):
+        if required not in configure:
+            raise AssertionError(
+                f"db-runtime CMake configure is missing {required!r}"
+            )
+
+    if not any(
+        "cmake --build" in run and "--parallel" in run for run in run_steps
+    ):
+        raise AssertionError("db-runtime must build the shared C++ targets")
+
+    registration_runs = [
+        run
+        for run in run_steps
+        if "ctest --test-dir" in run and " -N" in run
+    ]
+    if len(registration_runs) != 1:
+        raise AssertionError(
+            "db-runtime must inspect registered CTests with ctest -N"
+        )
+    registration = registration_runs[0]
+    for required in ("registered=", "grep -Eq", "set -euo pipefail"):
+        if required not in registration:
+            raise AssertionError(
+                f"db-runtime CTest registration check is missing {required!r}"
+            )
+    for test_name in DB_RUNTIME_CTEST_NAMES:
+        if test_name not in registration:
+            raise AssertionError(
+                f"db-runtime CTest registration check omits {test_name}"
+            )
+
+    if not any(
+        "ctest --test-dir" in run
+        and "--output-on-failure" in run
+        and "--no-tests=error" in run
+        for run in run_steps
+    ):
+        raise AssertionError(
+            "db-runtime must run CTests fail-closed with --no-tests=error"
+        )
+
+    cmake_path = ROOT / "poc" / "zeek-plugin-xbits-db" / "CMakeLists.txt"
+    if not cmake_path.is_file():
+        raise AssertionError("poc/zeek-plugin-xbits-db/CMakeLists.txt is missing")
+    cmake_text = cmake_path.read_text(encoding="utf-8")
+    for required in ("option(XBITS_DB_STANDALONE", "include(CTest)"):
+        if required not in cmake_text:
+            raise AssertionError(
+                f"shared C++ CMake entrypoint is missing {required!r}"
+            )
+    for test_name in DB_RUNTIME_CTEST_NAMES:
+        registration = f"add_test(NAME {test_name} COMMAND {test_name})"
+        if registration not in cmake_text:
+            raise AssertionError(
+                f"shared C++ CMake entrypoint omits {test_name}"
+            )
+
+    serialized = json.dumps(job, sort_keys=True)
+    if "secrets." in serialized or "secrets[" in serialized:
+        raise AssertionError("db-runtime must not reference repository secrets")
+    return (
+        "db-runtime builds standalone shared C++ runtime and runs all six "
+        "registered CTests fail-closed"
+    )
 
 
 def check_poc_tools_job(workflow: dict[str, Any]) -> str:
@@ -2882,6 +3029,7 @@ def main() -> int:
         ("author-policy-job", check_author_policy),
         ("poc-tools-job", check_poc_tools_job),
         ("db-fixtures-job", check_db_fixtures_job),
+        ("db-runtime-job", check_db_runtime_job),
         ("no-secrets", check_no_secrets),
         ("artifact-reuse", check_artifact_flow),
         ("capture-artifact-coordinates", check_capture_artifact_coordinates),

@@ -17,6 +17,7 @@ Security boundary enforced here:
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
 import re
@@ -24,11 +25,149 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Mapping
 
-CATALOG_PATH = Path(__file__).with_name("field_catalog_v0.7.json")
-CATALOG = json.loads(CATALOG_PATH.read_text(encoding="utf-8"))
+BASELINE_CATALOG_PATH = Path(__file__).with_name("field_catalog_v0.7.json")
+OVERLAY_PATH = Path(__file__).with_name("field_overlay_v0.7_r4.json")
+BASELINE_CATALOG_BYTES = BASELINE_CATALOG_PATH.read_bytes()
+BASELINE_CATALOG_SHA256 = hashlib.sha256(BASELINE_CATALOG_BYTES).hexdigest()
+BASELINE_CATALOG = json.loads(BASELINE_CATALOG_BYTES)
+OVERLAY = json.loads(OVERLAY_PATH.read_text(encoding="utf-8"))
+EXPECTED_BASELINE_SHA256 = (
+    "c64f58dc0365f50db83d7739340dd9ef308a84648c39a076441857d1330a683f"
+)
+if BASELINE_CATALOG_SHA256 != EXPECTED_BASELINE_SHA256:
+    raise ValueError("frozen DB baseline catalog SHA-256 drift")
+if OVERLAY.get("base_catalog_sha256") != EXPECTED_BASELINE_SHA256:
+    raise ValueError("DB overlay no longer binds the frozen baseline catalog")
+
+
+def _field_runtime_metadata(
+    protocol: str, protocol_overlay: Mapping[str, Any], field: dict[str, Any]
+) -> dict[str, Any]:
+    """Add the planned effective-catalog metadata without inventing evidence."""
+
+    field["analyzer_component"] = str(protocol_overlay["analyzer_component"])
+    field["analyzer_version"] = (
+        f"0.1-{protocol_overlay['analyzer_version_state']}-{protocol}"
+    )
+    field["source_anchor"] = str(protocol_overlay["source_anchor"])
+    field["source_anchor_state"] = str(protocol_overlay["source_anchor_state"])
+    field["implementation_state"] = "planned"
+    field["verification_state"] = "not_verified"
+    field["evidence_refs"] = []
+    if protocol == "oracle":
+        field["pre_delivery_state"] = "not_observed"
+        field["pre_delivery_reason"] = (
+            "R_FIELD_DECODE_UNSUPPORTED"
+            if field["canonical_name"] in {"oracle.statement_kind", "oracle.sql_class"}
+            else "R_ANALYZER_UNAVAILABLE"
+        )
+    return field
+
+
+def _build_effective_catalog() -> tuple[dict[str, Any], list[dict[str, Any]], dict[str, Any]]:
+    baseline_protocols = BASELINE_CATALOG.get("protocols")
+    overlay_protocols = OVERLAY.get("protocols")
+    if not isinstance(baseline_protocols, dict) or not isinstance(overlay_protocols, dict):
+        raise ValueError("DB baseline/overlay protocols are missing")
+    if list(baseline_protocols) != list(overlay_protocols):
+        raise ValueError("DB baseline/overlay protocol order drifted")
+
+    effective_protocols: dict[str, Any] = {}
+    effective_fields: list[dict[str, Any]] = []
+    for protocol, base_spec in baseline_protocols.items():
+        op = overlay_protocols[protocol]
+        base_fields = base_spec.get("fields")
+        patch = op.get("metadata_patch")
+        additions = op.get("field_additions")
+        if not isinstance(base_fields, list) or not isinstance(patch, dict) or not isinstance(additions, list):
+            raise ValueError(f"DB overlay structure drift for {protocol}")
+        base_by_name = {field["canonical_name"]: field for field in base_fields}
+        if list(patch) != list(base_by_name):
+            raise ValueError(f"DB metadata_patch order/coverage drift for {protocol}")
+
+        protocol_fields: list[dict[str, Any]] = []
+        for base_name, base_field in base_by_name.items():
+            merged = copy.deepcopy(base_field)
+            changes = patch[base_name]
+            if not isinstance(changes, dict):
+                raise ValueError(f"DB metadata patch is not an object for {base_name}")
+            merged.update(copy.deepcopy(changes))
+            merged["baseline_severity"] = base_field.get("severity")
+            merged["severity"] = "must" if merged.get("priority") == "P0" else "should"
+            protocol_fields.append(_field_runtime_metadata(protocol, op, merged))
+
+        for addition in additions:
+            merged = copy.deepcopy(addition)
+            merged["severity"] = "must" if merged.get("priority") == "P0" else "should"
+            merged.pop("baseline_severity", None)
+            protocol_fields.append(_field_runtime_metadata(protocol, op, merged))
+
+        field_names = [field["canonical_name"] for field in protocol_fields]
+        must_fields = [
+            field["canonical_name"]
+            for field in protocol_fields
+            if field["severity"] == "must"
+        ]
+        should_fields = [
+            field["canonical_name"]
+            for field in protocol_fields
+            if field["severity"] == "should"
+        ]
+        effective_protocol = copy.deepcopy(op)
+        effective_protocol.update(
+            {
+                "fields": protocol_fields,
+                "contract_event_fields": field_names,
+                "must_fields": must_fields,
+                "should_fields": should_fields,
+                "field_count": len(protocol_fields),
+                "must_count": len(must_fields),
+                "should_count": len(should_fields),
+                "analyzer_version": f"0.1-{op['analyzer_version_state']}-{protocol}",
+            }
+        )
+        effective_protocols[protocol] = effective_protocol
+        effective_fields.extend(copy.deepcopy(protocol_fields))
+
+    totals = copy.deepcopy(OVERLAY["totals"])
+    catalog = {
+        "schema": "xbits.db-protocol-fields/v0.7-r4",
+        "version": OVERLAY["version"],
+        "status": OVERLAY["status"],
+        # Keep the historical source object available to callers that audit
+        # the immutable baseline inputs; all counts below are effective r4.
+        "source": copy.deepcopy(BASELINE_CATALOG["source"]),
+        "overlay": {
+            "schema": OVERLAY["schema"],
+            "version": OVERLAY["version"],
+            "approval": copy.deepcopy(OVERLAY.get("approval")),
+            "sources": copy.deepcopy(OVERLAY.get("sources")),
+            "policy": copy.deepcopy(OVERLAY.get("policy")),
+            "parse_blind_B": copy.deepcopy(OVERLAY.get("parse_blind_B")),
+            "pre_encryption_preserved_fields": copy.deepcopy(
+                OVERLAY.get("pre_encryption_preserved_fields")
+            ),
+        },
+        "totals": {
+            "protocols": len(effective_protocols),
+            "fields": len(effective_fields),
+            "must_fields": int(totals["must_fields"]),
+            "should_fields": int(totals["should_fields"]),
+            "base_fields": int(totals["base_fields"]),
+            "base_must_fields": int(totals["base_must_fields"]),
+            "field_additions": int(totals["field_additions"]),
+        },
+        "protocols": effective_protocols,
+        "fields": effective_fields,
+    }
+    return catalog, effective_fields, effective_protocols
+
+
+CATALOG, _EFFECTIVE_FIELDS, _EFFECTIVE_PROTOCOLS = _build_effective_catalog()
 CATALOG_SCHEMA = str(CATALOG["schema"])
 TOTAL_FIELDS = int(CATALOG["totals"]["fields"])
 TOTAL_MUST_FIELDS = int(CATALOG["totals"]["must_fields"])
+TOTAL_SHOULD_FIELDS = int(CATALOG["totals"]["should_fields"])
 
 DB_PROTOCOL_NAMES: tuple[str, ...] = tuple(CATALOG["protocols"].keys())
 DB_PROTOCOL_SPECS: Mapping[str, Mapping[str, Any]] = CATALOG["protocols"]
@@ -39,6 +178,9 @@ DB_PROTOCOL_FIELDS: Mapping[str, tuple[str, ...]] = {
 DB_MUST_FIELDS: Mapping[str, tuple[str, ...]] = {
     protocol: tuple(spec["must_fields"]) for protocol, spec in DB_PROTOCOL_SPECS.items()
 }
+DB_SHOULD_FIELDS: Mapping[str, tuple[str, ...]] = {
+    protocol: tuple(spec["should_fields"]) for protocol, spec in DB_PROTOCOL_SPECS.items()
+}
 DB_FIELD_SPECS: dict[str, Mapping[str, Any]] = {
     field["canonical_name"]: field
     for spec in DB_PROTOCOL_SPECS.values()
@@ -46,9 +188,25 @@ DB_FIELD_SPECS: dict[str, Mapping[str, Any]] = {
 }
 ALL_DB_FIELDS: tuple[str, ...] = tuple(DB_FIELD_SPECS.keys())
 DB_ENUM_FAMILIES: Mapping[str, tuple[str, ...]] = {
-    name: tuple(field["enum"])
+    name: tuple(str(value) for value in field["type"]["enum"])
     for name, field in DB_FIELD_SPECS.items()
-    if isinstance(field.get("enum"), list)
+    if isinstance(field.get("type"), Mapping)
+    and isinstance(field["type"].get("enum"), list)
+}
+DB_FIELD_ALLOWED_STATES: Mapping[str, frozenset[str]] = {
+    name: frozenset(field.get("allowed_states", ()))
+    for name, field in DB_FIELD_SPECS.items()
+}
+DB_FIELD_ALLOWED_REASONS: Mapping[str, Mapping[str, tuple[str, ...]]] = {
+    name: {
+        state: tuple(reasons)
+        for state, reasons in (field.get("allowed_reason_codes_per_state") or {}).items()
+    }
+    for name, field in DB_FIELD_SPECS.items()
+}
+DB_FIELD_PREDICATES: Mapping[str, Mapping[str, Any]] = {
+    name: dict(field.get("applicability_predicate") or {"op": "always"})
+    for name, field in DB_FIELD_SPECS.items()
 }
 
 # Exact canonical-name matcher generated from the catalog; normalization uses
@@ -74,10 +232,12 @@ VISIBILITY_STATES = frozenset(
         "truncated",
         "capture_loss",
         "malformed",
-        "protocol_decode_failure",
         "analyzer_unavailable",
     }
 )
+# Internal mapper input only; it is normalized to persisted visibility
+# ``malformed`` and must never be serialized as a wire visibility value.
+INTERNAL_VISIBILITY_STATES = VISIBILITY_STATES | {"protocol_decode_failure"}
 
 # This batch implements probe-layer parsers only for PostgreSQL, Redis, MySQL.
 # MSSQL/TDS and Oracle/TNS have no delivered parser and stay blind.
@@ -85,39 +245,14 @@ IMPLEMENTED_PROTOCOLS = frozenset({"postgresql", "redis", "mysql"})
 BLIND_PROTOCOLS = frozenset({"mssql", "oracle"})
 
 PRE_ENCRYPTION_FIELDS: Mapping[str, frozenset[str]] = {
-    "postgresql": frozenset(
-        {"postgresql.ssl_requested", "postgresql.ssl_negotiated"}
-    ),
-    "redis": frozenset({"redis.tls_detected"}),
-    "mysql": frozenset(
-        {
-            "mysql.server_version",
-            "mysql.ssl_requested",
-            "mysql.capability_flags",
-            "mysql.ssl_negotiated",
-        }
-    ),
-    "mssql": frozenset(
-        {
-            "mssql.tds_version",
-            "mssql.prelogin_encryption",
-            "mssql.tls_negotiated",
-            "mssql.session_encryption",
-        }
-    ),
-    "oracle": frozenset(
-        {
-            "oracle.native_encryption",
-            "oracle.tls_negotiated",
-            "oracle.service_name",
-            "oracle.sid",
-            "oracle.username",
-            "oracle.client_program",
-            "oracle.client_machine",
-            "oracle.terminal",
-        }
-    ),
+    protocol: frozenset(
+        name
+        for name in OVERLAY["pre_encryption_preserved_fields"][protocol]
+        if name in DB_FIELD_SPECS
+    )
+    for protocol in DB_PROTOCOL_NAMES
 }
+PARSE_BLIND_B: tuple[str, ...] = tuple(OVERLAY["parse_blind_B"])
 
 SENSITIVE_INPUT_KEYS = frozenset(
     {
@@ -293,14 +428,62 @@ class DbMapResult:
 
 
 def validate_catalog() -> None:
-    if len(DB_PROTOCOL_SPECS) != int(CATALOG["totals"]["protocols"]):
+    expected_protocol_counts = {
+        "postgresql": (27, 17, 10),
+        "redis": (21, 16, 5),
+        "mysql": (26, 20, 6),
+        "mssql": (30, 20, 10),
+        "oracle": (26, 17, 9),
+    }
+    if tuple(DB_PROTOCOL_NAMES) != tuple(expected_protocol_counts):
+        raise ValueError("DB protocol order drift")
+    if len(DB_PROTOCOL_SPECS) != 5:
         raise ValueError("DB protocol catalog protocol count drift")
+    if TOTAL_FIELDS != 130 or TOTAL_MUST_FIELDS != 90 or TOTAL_SHOULD_FIELDS != 40:
+        raise ValueError("DB effective catalog totals drift")
     if len(DB_FIELD_SPECS) != TOTAL_FIELDS:
         raise ValueError("DB protocol catalog field count drift")
+    if (
+        int(BASELINE_CATALOG["totals"]["fields"]) != 80
+        or int(BASELINE_CATALOG["totals"]["must_fields"]) != 34
+        or len(BASELINE_CATALOG["totals"]) != 3
+    ):
+        raise ValueError("DB frozen baseline totals drift")
+    if len(DB_PROTOCOL_NAMES) != int(CATALOG["totals"]["protocols"]):
+        raise ValueError("DB protocol total drift")
     field_count = sum(len(spec["fields"]) for spec in DB_PROTOCOL_SPECS.values())
     must_count = sum(len(spec["must_fields"]) for spec in DB_PROTOCOL_SPECS.values())
-    if field_count != TOTAL_FIELDS or must_count != TOTAL_MUST_FIELDS:
+    should_count = sum(len(spec["should_fields"]) for spec in DB_PROTOCOL_SPECS.values())
+    if (
+        field_count != TOTAL_FIELDS
+        or must_count != TOTAL_MUST_FIELDS
+        or should_count != TOTAL_SHOULD_FIELDS
+    ):
         raise ValueError("DB protocol catalog totals drift")
+    if len(DB_FIELD_SPECS) != len(set(DB_FIELD_SPECS)):
+        raise ValueError("DB protocol catalog has duplicate fields")
+
+    valid_states = {"present", "not_observed", "absent", "not_applicable"}
+    allowed_predicate_ops = {"always", "present", "eq", "in", "and", "or", "not"}
+    required_columns = {
+        "canonical_name",
+        "field_role",
+        "producer",
+        "output_location",
+        "type",
+        "nullable",
+        "allowed_states",
+        "allowed_reason_codes_per_state",
+        "witness_type",
+        "scope",
+        "applicability_predicate",
+        "sensitivity",
+        "persistence_boundary",
+        "derivation",
+        "normalization_version",
+        "analyzer_version_state",
+        "delivery_state",
+    }
     for protocol, spec in DB_PROTOCOL_SPECS.items():
         canonical = [field["canonical_name"] for field in spec["fields"]]
         if canonical != list(spec["contract_event_fields"]):
@@ -309,8 +492,75 @@ def validate_catalog() -> None:
             raise ValueError(f"{protocol} field count drift")
         if len(spec["must_fields"]) != int(spec["must_count"]):
             raise ValueError(f"{protocol} must count drift")
-        if not set(spec["must_fields"]) <= set(canonical):
-            raise ValueError(f"{protocol} must field not in contract events")
+        if len(spec["should_fields"]) != int(spec["should_count"]):
+            raise ValueError(f"{protocol} should count drift")
+        expected = expected_protocol_counts[protocol]
+        if (len(canonical), len(spec["must_fields"]), len(spec["should_fields"])) != expected:
+            raise ValueError(f"{protocol} effective counts drifted")
+        if set(spec["must_fields"]) | set(spec["should_fields"]) != set(canonical):
+            raise ValueError(f"{protocol} severity partition drift")
+        if set(spec["must_fields"]) & set(spec["should_fields"]):
+            raise ValueError(f"{protocol} severity overlap")
+        for field in spec["fields"]:
+            name = field["canonical_name"]
+            if not name.startswith(protocol + "."):
+                raise ValueError(f"cross-protocol field {name} in {protocol}")
+            missing = required_columns - set(field)
+            if missing:
+                raise ValueError(f"field {name} missing structured columns: {sorted(missing)}")
+            type_spec = field["type"]
+            if not isinstance(type_spec, Mapping) or type_spec.get("kind") not in {
+                "string",
+                "integer",
+                "enum",
+                "boolean",
+            }:
+                raise ValueError(f"field {name} has malformed type")
+            states = field["allowed_states"]
+            if not isinstance(states, list) or not set(states) <= valid_states:
+                raise ValueError(f"field {name} has invalid allowed_states")
+            reasons_by_state = field["allowed_reason_codes_per_state"]
+            if not isinstance(reasons_by_state, Mapping) or set(reasons_by_state) != set(states):
+                raise ValueError(f"field {name} reason-state map drift")
+            if reasons_by_state.get("present") != []:
+                raise ValueError(f"field {name} present state must carry no reason")
+            if "not_observed" in reasons_by_state and not set(
+                reasons_by_state["not_observed"]
+            ) <= HEALTH_REASON_CODES:
+                raise ValueError(f"field {name} has unknown not_observed reason")
+            if "absent" in reasons_by_state and set(reasons_by_state["absent"]) != {
+                "R_FIELD_STRUCTURALLY_ABSENT"
+            }:
+                raise ValueError(f"field {name} absent reason drift")
+            if "not_applicable" in reasons_by_state and set(
+                reasons_by_state["not_applicable"]
+            ) != {"R_FIELD_NOT_APPLICABLE"}:
+                raise ValueError(f"field {name} not_applicable reason drift")
+            predicate = field["applicability_predicate"]
+            if not isinstance(predicate, Mapping) or predicate.get("op") not in allowed_predicate_ops:
+                raise ValueError(f"field {name} predicate is malformed")
+
+    expected_blind = [
+        "R_ANALYZER_UNAVAILABLE",
+        "R_ANALYZER_RECORD_MISSING",
+        "R_OBJECT_MISSING",
+        "R_OBJECT_TRUNCATED",
+        "R_CAPTURE_LOSS",
+        "R_REASSEMBLY_INCOMPLETE",
+        "R_MALFORMED_RECORD",
+        "R_FIELD_DECODE_UNSUPPORTED",
+        "R_FIELD_ENUM_UNKNOWN",
+    ]
+    if list(PARSE_BLIND_B) != expected_blind:
+        raise ValueError("DB parse_blind_B must contain the ranked nine reasons")
+    if "R_ENCRYPTED_CONTENT" in PARSE_BLIND_B:
+        raise ValueError("DB parse_blind_B must exclude R_ENCRYPTED_CONTENT")
+    for protocol, names in PRE_ENCRYPTION_FIELDS.items():
+        overlay_names = set(OVERLAY["pre_encryption_preserved_fields"][protocol])
+        if set(names) != overlay_names or not set(names) <= set(DB_PROTOCOL_FIELDS[protocol]):
+            raise ValueError(f"{protocol} pre-encryption whitelist drift")
+    if "oracle.command_code" in PRE_ENCRYPTION_FIELDS["oracle"]:
+        raise ValueError("oracle.command_code must remain excluded from pre-encryption whitelist")
 
 
 validate_catalog()
@@ -346,6 +596,16 @@ def all_missing(protocol: str, *, state: str, reason_code: str) -> dict[str, dic
 
 def _sha256_text(value: str) -> str:
     return hashlib.sha256(value.encode("utf-8")).hexdigest()
+
+
+def _has_valid_unicode_scalars(value: str) -> bool:
+    """Return True only for well-formed Unicode scalar sequences."""
+
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
 
 
 class _MalformedSQL(ValueError):
@@ -389,6 +649,13 @@ def _scan_quoted(sql: str, start: int, quote: str) -> int:
 
 def _normalize_sql_template(sql: str) -> tuple[str | None, str | None]:
     """Implement sql-template-v1 and return ``(template, failure_reason)``."""
+
+    if (
+        not isinstance(sql, str)
+        or "\x00" in sql
+        or not _has_valid_unicode_scalars(sql)
+    ):
+        return None, "R_MALFORMED_RECORD"
 
     out: list[str] = []
     i = 0
@@ -494,6 +761,23 @@ def normalize_sql_template(sql: str) -> str | None:
     return template
 
 
+def normalize_rpc_proc_name(name: str) -> str | None:
+    """Return the proc-name-v1 emitted name, or ``None`` on failure.
+
+    The wire decoder applies this to strict UTF-16LE code units.  Observation
+    validation also re-applies it to the already emitted UTF-8 string so a
+    decoder cannot bypass the shared normalization contract.
+    """
+
+    if not isinstance(name, str) or not name or "\x00" in name:
+        return None
+    try:
+        name.encode("utf-8")
+    except UnicodeEncodeError:
+        return None
+    return name[:256]
+
+
 def normalize_redis_error_code(value: Any) -> str | None:
     """Map raw Redis error text to a safe whitelisted code; return None otherwise."""
 
@@ -511,13 +795,13 @@ def normalize_redis_error_code(value: Any) -> str | None:
     return None
 
 
-# A fixed, non-identifying prefix (letters and safe separators only, max 8
-# chars) may survive before a terminal mask.  Digits, mixed suffixes and short
-# two-char masks are rejected so a partially recoverable raw key cannot pass
-# as a redaction.
-_REDACTED_KEY_RE = re.compile(
-    r"(?:(?:[A-Za-z][A-Za-z_.:/@-]{0,7})?)(?:\*{3,}|\u2026{1,3})"
-)
+# The exact redacted-key expression is carried by the effective catalog.  It
+# deliberately has no free-standing "redacted" or "<redacted>" aliases.
+_FIELD_PATTERN_RE: dict[str, re.Pattern[str]] = {
+    name: re.compile(str(field["type"]["pattern"]))
+    for name, field in DB_FIELD_SPECS.items()
+    if isinstance(field.get("type"), Mapping) and field["type"].get("pattern")
+}
 
 
 def is_redacted_key(value: Any) -> bool:
@@ -525,14 +809,10 @@ def is_redacted_key(value: Any) -> bool:
 
     if not isinstance(value, str):
         return False
-    candidate = value.strip()
-    if not candidate or len(candidate) > 128:
+    pattern = _FIELD_PATTERN_RE.get("redis.key_redacted")
+    if pattern is None:
         return False
-    if candidate.lower() in {"redacted", "[redacted]", "<redacted>"}:
-        return True
-    if candidate in {"***", "\u2026"}:
-        return True
-    return _REDACTED_KEY_RE.fullmatch(candidate) is not None
+    return pattern.fullmatch(value) is not None
 
 
 def prepare_flag_inputs(
@@ -568,6 +848,22 @@ def prepare_flag_inputs(
     return data, invalid
 
 
+def _safe_refused_key(key: Any) -> str:
+    """Return a printable, UTF-8-safe diagnostic label without emitting raw input."""
+
+    if isinstance(key, str):
+        try:
+            key.encode("utf-8")
+        except UnicodeEncodeError:
+            return key.encode("utf-8", "backslashreplace").decode("ascii")
+        return key
+    try:
+        text = str(key)
+    except Exception:
+        return f"<{type(key).__name__}>"
+    return text.encode("utf-8", "backslashreplace").decode("ascii")
+
+
 def extract_values(
     protocol: str,
     values: Mapping[str, Any],
@@ -582,7 +878,10 @@ def extract_values(
 
     for key, value in values.items():
         if not isinstance(key, str):
-            refused.append(str(key))
+            refused.append(_safe_refused_key(key))
+            continue
+        if not _has_valid_unicode_scalars(key):
+            refused.append(_safe_refused_key(key))
             continue
         if key in METADATA_KEYS:
             continue
@@ -629,11 +928,145 @@ def extract_values(
     return canonical, raw, refused, dropped_sensitive
 
 
-def _truncate_field(name: str, value: str) -> str:
-    limit = DB_FIELD_SPECS[name].get("max_chars")
-    if isinstance(limit, int) and len(value) > limit:
-        return value[:limit]
-    return value
+def field_type_spec(name: str) -> Mapping[str, Any]:
+    """Return the structured type definition for one effective catalog field."""
+
+    return DB_FIELD_SPECS[name]["type"]
+
+
+def field_enum_values(name: str) -> tuple[str, ...]:
+    """Return normalized string enum values, or empty for a non-enum field."""
+
+    spec = field_type_spec(name)
+    values = spec.get("enum")
+    if not isinstance(values, list):
+        return ()
+    return tuple(str(value) for value in values)
+
+
+def field_allowed_states(name: str) -> frozenset[str]:
+    return DB_FIELD_ALLOWED_STATES[name]
+
+
+def field_allowed_reasons(name: str, state: str) -> tuple[str, ...]:
+    return DB_FIELD_ALLOWED_REASONS[name].get(state, ())
+
+
+def field_predicate(name: str) -> Mapping[str, Any]:
+    return DB_FIELD_PREDICATES[name]
+
+
+def validate_present_value(
+    name: str,
+    value: Any,
+    *,
+    strict: bool = True,
+    truncate_identifier: bool = False,
+) -> tuple[Any | None, str | None]:
+    """Validate/normalize one present value against the effective catalog.
+
+    ``strict=True`` is the observation-schema path: values must already be in
+    their emitted form.  ``strict=False`` preserves the older flat mapper's
+    documented ingest conveniences (integer capability flags and RESP
+    versions, plus raw Redis error-code reduction).  No invalid value is
+    repaired into a fabricated present value.
+    """
+
+    spec = DB_FIELD_SPECS[name]
+    type_spec = spec.get("type")
+    if not isinstance(type_spec, Mapping):
+        return None, "R_FIELD_DECODE_UNSUPPORTED"
+    kind = type_spec.get("kind") or spec.get("python_kind")
+
+    if not strict and name == "redis.error_code":
+        canonical_code = normalize_redis_error_code(value)
+        if canonical_code is None:
+            return None, "R_FIELD_ENUM_UNKNOWN"
+        return canonical_code, None
+
+    if not strict and name == "mysql.capability_flags":
+        if isinstance(value, int) and not isinstance(value, bool):
+            if 0 <= value <= 0xFFFFFFFFFFFFFFFF:
+                return f"0x{value:x}", None
+        elif isinstance(value, str):
+            hex_match = re.fullmatch(r"0[xX]([0-9a-fA-F]{1,16})", value)
+            if hex_match is not None:
+                return f"0x{int(hex_match.group(1), 16):x}", None
+        return None, "R_MALFORMED_RECORD"
+
+    if not strict and name in {"redis.command", "redis.subcommand"} and isinstance(value, str):
+        value = value.upper()
+
+    if kind == "boolean":
+        if not isinstance(value, bool):
+            return None, "R_MALFORMED_RECORD"
+        return value, None
+
+    if kind == "integer":
+        if not isinstance(value, int) or isinstance(value, bool):
+            return None, "R_MALFORMED_RECORD"
+        range_spec = type_spec.get("range")
+        if isinstance(range_spec, Mapping):
+            minimum = range_spec.get("minimum")
+            maximum = range_spec.get("maximum")
+            if minimum is not None and value < int(minimum):
+                return None, "R_MALFORMED_RECORD"
+            if maximum is not None and value > int(maximum):
+                return None, "R_MALFORMED_RECORD"
+        return value, None
+
+    if kind == "enum":
+        enum_values = field_enum_values(name)
+        if not enum_values:
+            return None, "R_FIELD_DECODE_UNSUPPORTED"
+        candidate = value
+        if (
+            not strict
+            and name == "redis.resp_version"
+            and isinstance(candidate, int)
+            and not isinstance(candidate, bool)
+        ):
+            candidate = str(candidate)
+        if isinstance(candidate, str) and (
+            not candidate
+            or "\x00" in candidate
+            or not _has_valid_unicode_scalars(candidate)
+        ):
+            return None, "R_MALFORMED_RECORD"
+        if not isinstance(candidate, str) or candidate not in enum_values:
+            return None, "R_FIELD_ENUM_UNKNOWN"
+        return candidate, None
+
+    if (
+        not isinstance(value, str)
+        or value == ""
+        or "\x00" in value
+        or not _has_valid_unicode_scalars(value)
+    ):
+        return None, "R_MALFORMED_RECORD"
+
+    min_chars = type_spec.get("min_chars")
+    max_chars = type_spec.get("max_chars")
+    if truncate_identifier and (
+        spec.get("persistence_boundary") == "identifier_truncate_no_secret"
+        and isinstance(max_chars, int)
+    ):
+        value = value[:max_chars]
+        if value == "":
+            return None, "R_MALFORMED_RECORD"
+    char_count = len(value)
+    if isinstance(min_chars, int) and char_count < min_chars:
+        return None, "R_MALFORMED_RECORD"
+    if isinstance(max_chars, int) and char_count > max_chars:
+        return None, "R_MALFORMED_RECORD"
+    if char_count > 4096:
+        return None, "R_FIELD_DECODE_UNSUPPORTED"
+    pattern = _FIELD_PATTERN_RE.get(name)
+    if pattern is not None and pattern.fullmatch(value) is None:
+        if name == "redis.error_code":
+            return None, "R_FIELD_ENUM_UNKNOWN"
+        return None, "R_MALFORMED_RECORD"
+    return value, None
 
 
 def validate_value(
@@ -643,83 +1076,34 @@ def validate_value(
     reason_if_invalid: str,
     health_reasons: list[str],
 ) -> dict[str, Any]:
-    spec = DB_FIELD_SPECS[name]
-    kind = spec["python_kind"]
-    if name == "redis.error_code":
-        canonical_code = normalize_redis_error_code(value)
-        if canonical_code is None:
-            health_reasons.append("R_FIELD_ENUM_UNKNOWN")
-            return missing_state("not_observed", "R_FIELD_ENUM_UNKNOWN")
-        return present_state(canonical_code)
-    if name == "redis.key_redacted":
-        if not is_redacted_key(value):
-            health_reasons.append("R_MALFORMED_RECORD")
-            return missing_state("not_observed", "R_MALFORMED_RECORD")
-        return present_state(_truncate_field(name, value.strip()))
-    if kind == "boolean":
-        if not isinstance(value, bool):
-            health_reasons.append(reason_if_invalid)
-            return missing_state("not_observed", reason_if_invalid)
-        return present_state(value)
-    if kind == "integer":
-        if (
-            not isinstance(value, int)
-            or isinstance(value, bool)
-            or value < int(spec["min"])
-            or value > int(spec["max"])
-        ):
-            health_reasons.append(reason_if_invalid)
-            return missing_state("not_observed", reason_if_invalid)
-        return present_state(value)
-    if kind == "enum":
-        enum_values = spec.get("enum")
-        if not isinstance(enum_values, (list, tuple)) or not enum_values:
-            health_reasons.append("R_FIELD_DECODE_UNSUPPORTED")
-            return missing_state("not_observed", "R_FIELD_DECODE_UNSUPPORTED")
-        if name == "redis.resp_version" and isinstance(value, int) and not isinstance(value, bool):
-            if str(value) in enum_values:
-                return present_state(str(value))
-            health_reasons.append("R_FIELD_ENUM_UNKNOWN")
-            return missing_state("not_observed", "R_FIELD_ENUM_UNKNOWN")
-        if not isinstance(value, str) or value not in enum_values:
-            health_reasons.append("R_FIELD_ENUM_UNKNOWN")
-            return missing_state("not_observed", "R_FIELD_ENUM_UNKNOWN")
-        return present_state(value)
-    if name == "mysql.capability_flags":
-        if isinstance(value, int) and not isinstance(value, bool):
-            if 0 <= value <= 0xFFFFFFFFFFFFFFFF:
-                return present_state(f"0x{value:x}")
-        elif isinstance(value, str):
-            hex_match = re.fullmatch(r"0[xX]([0-9a-fA-F]{1,16})", value)
-            if hex_match is not None:
-                return present_state(f"0x{int(hex_match.group(1), 16):x}")
-        health_reasons.append(reason_if_invalid)
-        return missing_state("not_observed", reason_if_invalid)
-    if not isinstance(value, str) or value == "":
-        health_reasons.append(reason_if_invalid)
-        return missing_state("not_observed", reason_if_invalid)
-    if name.endswith(".sqlstate"):
-        if SQLSTATE_RE.fullmatch(value) is None:
-            health_reasons.append(reason_if_invalid)
-            return missing_state("not_observed", reason_if_invalid)
-        return present_state(value)
-    if name.endswith(".raw_sql_ref"):
-        if RAW_SQL_REF_RE.fullmatch(value) is None:
-            health_reasons.append(reason_if_invalid)
-            return missing_state("not_observed", reason_if_invalid)
-        return present_state(value)
     if name.endswith(".sql_template"):
         # The mapper normalizes this value through sql-template-v1.  Keep the
         # raw candidate intact so an overlong normalized result fails as
         # R_FIELD_DECODE_UNSUPPORTED instead of being silently truncated.
+        if (
+            not isinstance(value, str)
+            or value == ""
+            or "\x00" in value
+            or not _has_valid_unicode_scalars(value)
+        ):
+            health_reasons.append(reason_if_invalid)
+            return missing_state("not_observed", reason_if_invalid)
         return present_state(value)
-    value = _truncate_field(name, value)
-    if name.endswith("_sha256") and re.fullmatch(r"[0-9a-f]{64}", value) is None:
-        health_reasons.append(reason_if_invalid)
-        return missing_state("not_observed", reason_if_invalid)
-    if len(value) > 4096:
-        value = value[:4096]
-    return present_state(value)
+    normalized, reason = validate_present_value(
+        name,
+        value,
+        strict=False,
+        truncate_identifier=True,
+    )
+    if reason is not None:
+        effective_reason = (
+            reason
+            if reason in {"R_FIELD_ENUM_UNKNOWN", "R_FIELD_DECODE_UNSUPPORTED"}
+            else reason_if_invalid
+        )
+        health_reasons.append(effective_reason)
+        return missing_state("not_observed", effective_reason)
+    return present_state(normalized)
 
 
 def _result(
@@ -803,7 +1187,12 @@ _FAULT_STATE_REASONS: Mapping[str, str] = {
     "protocol_decode_failure": "R_FIELD_DECODE_UNSUPPORTED",
 }
 _FAULT_REASON_STATES: Mapping[str, str] = {
-    reason: state for state, reason in _FAULT_STATE_REASONS.items()
+    "R_REASSEMBLY_INCOMPLETE": "truncated",
+    "R_CAPTURE_LOSS": "capture_loss",
+    "R_MALFORMED_RECORD": "malformed",
+    # A protocol decode failure is persisted as malformed; the internal
+    # classifier is carried by the specific reason code, not by visibility.
+    "R_FIELD_DECODE_UNSUPPORTED": "malformed",
 }
 _ENCRYPTION_HANDSHAKE_FIELDS: Mapping[str, tuple[str, ...]] = {
     "postgresql": ("ssl_negotiated",),
@@ -914,7 +1303,7 @@ def resolve_visibility(
     visibility: str,
     analyzer_available: bool,
 ) -> str:
-    if visibility not in VISIBILITY_STATES:
+    if visibility not in INTERNAL_VISIBILITY_STATES:
         raise ValueError(f"unsupported DB visibility {visibility!r}")
     for key in BOOLEAN_FLAG_KEYS:
         if key in values and not isinstance(values[key], bool):
@@ -928,7 +1317,7 @@ def resolve_visibility(
         return _FAULT_REASON_STATES[faults[0]]
     if visibility == "encrypted" or values.get("encrypted") is True:
         return "encrypted"
-    return visibility
+    return visibility if visibility in VISIBILITY_STATES else "malformed"
 
 
 def _present_field_value(fields: Mapping[str, Mapping[str, Any]], name: str) -> Any:
@@ -1101,7 +1490,7 @@ def map_sql_protocol(
     if protocol not in {"postgresql", "mysql"}:
         raise ValueError(f"unsupported SQL protocol {protocol!r}")
     data, invalid_flags = prepare_flag_inputs(values)
-    if visibility not in VISIBILITY_STATES:
+    if visibility not in INTERNAL_VISIBILITY_STATES:
         raise ValueError(f"unsupported DB visibility {visibility!r}")
     if not isinstance(analyzer_available, bool) or not isinstance(protocol_missing, bool):
         invalid_flags = True
@@ -1131,31 +1520,6 @@ def map_sql_protocol(
         fault_reasons = sorted(
             set(fault_reasons), key=lambda code: _HEALTH_REASON_RANK[code]
         )
-    if resolved == "malformed" and not encryption_established:
-        return malformed_result(protocol)
-
-    # mysql has no catalog auth_success field, but an explicit probe-layer
-    # auth_success signal must still drive/validate connection_outcome instead
-    # of being silently dropped and yielding a clean "ok".
-    aux_auth_observed = False
-    aux_auth_success: Any = None
-    if protocol == "mysql":
-        aux_values: list[Any] = []
-        for key in ("auth_success", "mysql.auth_success"):
-            if key in data:
-                aux_values.append(data.pop(key))
-        if aux_values:
-            aux_auth_observed = True
-            first = aux_values[0]
-            if isinstance(first, bool) and all(
-                isinstance(item, bool) and item == first for item in aux_values[1:]
-            ):
-                aux_auth_success = first
-            else:
-                # Invalid or contradictory explicit auth signal fails closed via
-                # the outcome conflict path below.
-                aux_auth_success = None
-
     canonical, raw, refused, dropped = extract_values(protocol, data)
     health: list[str] = []
 
@@ -1198,14 +1562,13 @@ def map_sql_protocol(
                 else:
                     fields[name] = state
             elif name in allow:
-                if field_fault_reason is not None:
-                    fields[name] = missing_state(
-                        "not_observed", field_fault_reason
-                    )
-                else:
-                    fields[name] = missing_state(
-                        "absent", "R_FIELD_STRUCTURALLY_ABSENT"
-                    )
+                # A flat encrypted observation does not tell us whether the
+                # whitelist descriptor was fully parsed.  Never claim a field
+                # is structurally absent when only "not observed" is known.
+                fields[name] = missing_state(
+                    "not_observed",
+                    field_fault_reason or "R_ENCRYPTED_CONTENT",
+                )
             else:
                 fields[name] = missing_state("not_observed", "R_ENCRYPTED_CONTENT")
         fields[f"{protocol}.connection_outcome"] = present_state(
@@ -1287,7 +1650,10 @@ def map_sql_protocol(
     if error_sha_name in DB_FIELD_SPECS and "error_message" in raw:
         raw_error = raw["error_message"]
         if isinstance(raw_error, str):
-            error_bytes = raw_error.encode("utf-8")
+            try:
+                error_bytes = raw_error.encode("utf-8")
+            except UnicodeEncodeError:
+                error_bytes = None
         elif isinstance(raw_error, bytes):
             error_bytes = raw_error
         else:
@@ -1309,14 +1675,16 @@ def map_sql_protocol(
         fields,
         data,
         health,
-        aux_auth_observed=aux_auth_observed,
-        aux_auth_success=aux_auth_success,
-        has_observation=bool(canonical) or bool(raw) or aux_auth_observed,
+        has_observation=bool(canonical) or bool(raw),
     )
 
     if has_fault:
         assert field_fault_reason is not None
-        health.extend(fault_reasons)
+        # A wire fault makes the outcome incomplete and overwrites every
+        # unresolved payload cell with the highest-precedence fault reason.
+        # Drop derivation-only health reasons that no longer belong to an
+        # emitted cell; retained present fields remain intact.
+        health[:] = list(fault_reasons)
         withheld = {sql_template_name, sql_sha_name}
         if error_sha_name in DB_FIELD_SPECS:
             withheld.add(error_sha_name)
@@ -1391,7 +1759,7 @@ def map_values(
         raise ValueError(f"unsupported database protocol {protocol!r}")
     if protocol in BLIND_PROTOCOLS:
         data, invalid_flags = prepare_flag_inputs(values)
-        if visibility not in VISIBILITY_STATES:
+        if visibility not in INTERNAL_VISIBILITY_STATES:
             raise ValueError(f"unsupported DB visibility {visibility!r}")
         if not isinstance(analyzer_available, bool) or not isinstance(protocol_missing, bool):
             invalid_flags = True
@@ -1432,7 +1800,7 @@ def map_observation(observation: Mapping[str, Any]) -> DbMapResult:
     if not isinstance(protocol, str) or protocol not in DB_PROTOCOL_SPECS:
         raise ValueError(f"unsupported database protocol {protocol!r}")
     visibility = observation.get("visibility", "clear")
-    if not isinstance(visibility, str) or visibility not in VISIBILITY_STATES:
+    if not isinstance(visibility, str) or visibility not in INTERNAL_VISIBILITY_STATES:
         raise ValueError(f"unsupported DB visibility {visibility!r}")
     fields = observation.get("fields", {})
     if fields is None:

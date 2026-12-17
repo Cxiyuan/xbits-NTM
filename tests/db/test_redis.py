@@ -21,7 +21,7 @@ class RedisMappingTests(unittest.TestCase):
                 "key": "session:alice@example.test",
                 "payload_bytes": 32,
                 "reply_type": "simple",
-                "pipeline_index": 0,
+                "pipeline_index": 1,
                 "password": "SuperSecretRedis123",
             },
         )
@@ -29,6 +29,7 @@ class RedisMappingTests(unittest.TestCase):
         self.assertEqual("present", result.fields["redis.key_sha256"]["state"])
         self.assertEqual("present", result.fields["redis.key_bytes"]["state"])
         self.assertEqual("ok", result.fields["redis.connection_outcome"]["value"])
+        self.assertEqual(1, result.fields["redis.pipeline_index"]["value"])
         self.assertEqual("absent", result.fields["redis.error_code"]["state"])
         self.assertEqual(
             "R_FIELD_STRUCTURALLY_ABSENT", result.fields["redis.error_code"]["reason_code"]
@@ -111,7 +112,10 @@ class RedisMappingTests(unittest.TestCase):
             visibility="malformed",
         )
         self.assertEqual("R_MALFORMED_RECORD", malformed.health_reason_codes[0])
-        self.assertEqual("not_observed", malformed.fields["redis.command"]["state"])
+        self.assertEqual("SET", malformed.fields["redis.command"]["value"])
+        self.assertEqual(3, malformed.fields["redis.argc"]["value"])
+        self.assertEqual("incomplete", malformed.fields["redis.connection_outcome"]["value"])
+        self.assertEqual("not_observed", malformed.fields["redis.key_sha256"]["state"])
         self.assertNotIn("bad-key", json.dumps(malformed.to_json()))
 
         unavailable = map_values("redis", {"command": "get"}, analyzer_available=False)

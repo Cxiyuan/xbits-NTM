@@ -352,11 +352,30 @@ class B5RedisErrorCodeAndKeyRedactionTests(unittest.TestCase):
         )
         self.assertNotIn("rawkey123", json.dumps(embedded.to_json()))
 
-        for masked in ("***", "sess***", "session:****", "[redacted]"):
+        for masked in (
+            "***",
+            "sess***",
+            "Abcdefgh***",
+            "session:****",
+            "[redacted]",
+        ):
             with self.subTest(masked=masked):
                 ok = map_values("redis", {"command": "get", "key_redacted": masked})
                 self.assertEqual("present", ok.fields["redis.key_redacted"]["state"])
                 self.assertEqual(masked, ok.fields["redis.key_redacted"]["value"])
+
+        for masked in ("AbcdefghX***", "Abcdefghi***"):
+            with self.subTest(masked=masked):
+                rejected = map_values(
+                    "redis", {"command": "get", "key_redacted": masked}
+                )
+                self.assertEqual(
+                    "not_observed", rejected.fields["redis.key_redacted"]["state"]
+                )
+                self.assertEqual(
+                    "R_MALFORMED_RECORD",
+                    rejected.fields["redis.key_redacted"]["reason_code"],
+                )
 
 
 class B6StrictBooleanFlagTests(unittest.TestCase):

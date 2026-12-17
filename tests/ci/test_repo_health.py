@@ -389,6 +389,90 @@ class CaptureSettingsContractRepoTests(unittest.TestCase):
             self.rh._check_pending_contract_operations(self.pending_text, commented)
 
 
+class DbRuntimeCiRepoTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.rh = load_repo_health()
+        self.ci = self.rh.load_workflows()[self.rh.CI_WORKFLOW]
+
+    def test_actual_repository_wires_shared_cpp_runtime(self) -> None:
+        self.assertIn(
+            "six registered CTests",
+            self.rh.check_db_runtime_job(self.ci),
+        )
+        self.assertIn(
+            "db-runtime jobs",
+            self.rh.check_gate(self.ci),
+        )
+
+    def test_missing_or_broken_cpp_runtime_wiring_is_rejected(self) -> None:
+        missing_job = copy.deepcopy(self.ci)
+        del missing_job["jobs"][self.rh.DB_RUNTIME_JOB]
+
+        missing_standalone = copy.deepcopy(self.ci)
+        for step in missing_standalone["jobs"][self.rh.DB_RUNTIME_JOB]["steps"]:
+            if "run" in step:
+                step["run"] = step["run"].replace(
+                    "-DXBITS_DB_STANDALONE=ON", "-DXBITS_DB_STANDALONE=OFF"
+                )
+
+        missing_test_registration = copy.deepcopy(self.ci)
+        for step in missing_test_registration["jobs"][self.rh.DB_RUNTIME_JOB]["steps"]:
+            if "ctest --test-dir" in str(step.get("run", "")) and " -N" in str(
+                step.get("run", "")
+            ):
+                step["run"] = step["run"].replace(
+                    "xbits_db_tcp_header_test", "xbits_db_removed_test"
+                )
+
+        missing_fail_closed = copy.deepcopy(self.ci)
+        for step in missing_fail_closed["jobs"][self.rh.DB_RUNTIME_JOB]["steps"]:
+            if "--no-tests=error" in str(step.get("run", "")):
+                step["run"] = step["run"].replace("--no-tests=error", "")
+
+        missing_configure = copy.deepcopy(self.ci)
+        job = missing_configure["jobs"][self.rh.DB_RUNTIME_JOB]
+        job["steps"] = [
+            step
+            for step in job["steps"]
+            if "cmake -S poc/zeek-plugin-xbits-db"
+            not in str(step.get("run", ""))
+        ]
+
+        cases = (
+            ("missing job", missing_job, "missing job"),
+            ("missing standalone", missing_standalone, "XBITS_DB_STANDALONE=ON"),
+            (
+                "missing test registration",
+                missing_test_registration,
+                "omits xbits_db_tcp_header_test",
+            ),
+            ("missing fail-closed ctest", missing_fail_closed, "no-tests=error"),
+            ("missing configure", missing_configure, "configure poc/zeek-plugin-xbits-db"),
+        )
+        for name, mutated, pattern in cases:
+            with self.subTest(name=name):
+                with self.assertRaisesRegex(AssertionError, pattern):
+                    self.rh.check_db_runtime_job(mutated)
+
+    def test_ci_gate_rejects_missing_cpp_runtime_dependency(self) -> None:
+        missing_need = copy.deepcopy(self.ci)
+        gate = missing_need["jobs"][self.rh.GATE_JOB]
+        gate["needs"] = [
+            item for item in gate["needs"] if item != self.rh.DB_RUNTIME_JOB
+        ]
+        with self.assertRaisesRegex(AssertionError, "db-runtime jobs"):
+            self.rh.check_gate(missing_need)
+
+        missing_result_check = copy.deepcopy(self.ci)
+        gate = missing_result_check["jobs"][self.rh.GATE_JOB]
+        for step in gate["steps"]:
+            env = step.get("env")
+            if isinstance(env, dict):
+                env.pop("DB_RUNTIME_RESULT", None)
+        with self.assertRaisesRegex(AssertionError, r"needs\.db-runtime\.result"):
+            self.rh.check_gate(missing_result_check)
+
+
 class DbOverlayV07R4GateRepoTests(unittest.TestCase):
     def setUp(self) -> None:
         self.rh = load_repo_health()

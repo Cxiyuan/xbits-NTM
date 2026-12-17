@@ -634,10 +634,10 @@ bool XbitsLogWriter::DoInit(const WriterInfo& info, int num_fields,
         return false;
     }
     stream_ = runtime.GetStream(stream_name_, cfg);
-    // site/xbits-http-structured.zeek serializes the nested structured record
-    // with to_json() into one "json" string column; unwrap it so the meta
-    // stream receives the exact nested JSON object (not a JSON string wrapper).
-    structured_json_wrapper_ = path == "xbits_http_structured" || path == "xbits-http-structured";
+    // Structured HTTP and database logs serialize the complete nested record
+    // into one "json" string column. Unwrap it so the meta stream receives the
+    // exact JSON object (not a JSON string wrapper).
+    structured_json_wrapper_ = IsStructuredJsonWrapperPath(path);
     delete formatter_;
     formatter_ = new zeek::threading::formatter::JSON(
         this, zeek::threading::formatter::JSON::TS_EPOCH,

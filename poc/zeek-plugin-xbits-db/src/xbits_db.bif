@@ -1,0 +1,3 @@
+## Emitted only after the shared ValidatingJsonEmitter accepts a complete
+## observation batch. The script bridge routes it to the matching typed log.
+event xbits_db_observation%(protocol: string, json: string%);

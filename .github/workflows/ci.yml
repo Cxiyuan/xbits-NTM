@@ -1001,9 +1001,62 @@ jobs:
             echo "TNS decoder tests not present in this commit; skipped."
           fi
 
+  db-runtime:
+    name: DB runtime C++
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Configure shared C++ runtime
+        shell: bash
+        run: |
+          set -euo pipefail
+          cmake -S poc/zeek-plugin-xbits-db -B "$RUNNER_TEMP/xbits-db-cpp-build" \
+            -DXBITS_DB_STANDALONE=ON \
+            -DBUILD_TESTING=ON \
+            -DCMAKE_BUILD_TYPE=Release
+
+      - name: Build shared C++ runtime and tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          cmake --build "$RUNNER_TEMP/xbits-db-cpp-build" --parallel 2
+
+      - name: Verify all shared C++ CTests are registered
+        shell: bash
+        run: |
+          set -euo pipefail
+          expected=(
+            xbits_db_interface_test
+            xbits_db_shared_runtime_test
+            xbits_db_tls_state_machine_test
+            xbits_db_emitter_test
+            xbits_db_session_runtime_test
+            xbits_db_tcp_header_test
+          )
+          registered="$(ctest --test-dir "$RUNNER_TEMP/xbits-db-cpp-build" -N)"
+          for test_name in "${expected[@]}"; do
+            grep -Eq "Test[[:space:]]+#[0-9]+:[[:space:]]+${test_name}$" <<<"$registered"
+          done
+
+      - name: Run shared C++ runtime CTests
+        shell: bash
+        run: |
+          set -euo pipefail
+          ctest --test-dir "$RUNNER_TEMP/xbits-db-cpp-build" \
+            --output-on-failure --no-tests=error
+
   ci-gate:
     name: CI gate
-    needs: [pr-author-policy, repository-health, capture-gateway-p0, capture-gateway-lint, frontend-ui, poc-tools, db-fixtures]
+    needs: [pr-author-policy, repository-health, capture-gateway-p0, capture-gateway-lint, frontend-ui, poc-tools, db-fixtures, db-runtime]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 3
@@ -1021,6 +1074,7 @@ jobs:
           FRONTEND_RESULT: ${{ needs.frontend-ui.result }}
           TOOLS_RESULT: ${{ needs.poc-tools.result }}
           DB_FIXTURES_RESULT: ${{ needs.db-fixtures.result }}
+          DB_RUNTIME_RESULT: ${{ needs.db-runtime.result }}
         run: |
           set -euo pipefail
           echo "event=$EVENT_NAME"
@@ -1031,6 +1085,7 @@ jobs:
           echo "frontend-ui=$FRONTEND_RESULT"
           echo "poc-tools=$TOOLS_RESULT"
           echo "db-fixtures=$DB_FIXTURES_RESULT"
+          echo "db-runtime=$DB_RUNTIME_RESULT"
           if [[ "$HEALTH_RESULT" != "success" ]]; then
             echo "::error::repository-health must succeed."
             exit 1
@@ -1053,6 +1108,10 @@ jobs:
           fi
           if [[ "$DB_FIXTURES_RESULT" != "success" ]]; then
             echo "::error::db-fixtures must succeed."
+            exit 1
+          fi
+          if [[ "$DB_RUNTIME_RESULT" != "success" ]]; then
+            echo "::error::db-runtime must succeed."
             exit 1
           fi
           if [[ "$EVENT_NAME" == "pull_request" ]]; then
@@ -1111,6 +1170,7 @@ jobs:
               "frontend-ui-job",
               "poc-tools-job",
               "db-fixtures-job",
+              "db-runtime-job",
           }
           passed_checks = {
               item.get("name")
