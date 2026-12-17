@@ -290,8 +290,8 @@ jobs:
           case "$artifact_id" in
             ''|*[!0-9]*) echo "aggregate artifact id is not numeric" >&2; exit 1;;
           esac
-          gh api --output dist/engine-images-release/engine-images-artifact.zip \
-            "repos/$REPOSITORY/actions/artifacts/$artifact_id/zip"
+          gh api "repos/$REPOSITORY/actions/artifacts/$artifact_id/zip" \
+            > dist/engine-images-release/engine-images-artifact.zip
           python3 - dist/engine-images-release <<'PY'
           import hashlib
           import json

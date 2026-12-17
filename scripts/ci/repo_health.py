@@ -1029,7 +1029,7 @@ def check_capture_artifact_coordinates(
     release_download_run = str(release_downloads[0].get("run", ""))
     for required in (
         "actions/artifacts/$artifact_id/zip",
-        "--output dist/engine-images-release/engine-images-artifact.zip",
+        "> dist/engine-images-release/engine-images-artifact.zip",
         'artifact_name = f"engine-images-linux-amd64-{expected_commit}"',
         "actions/runs/{run_id}",
         "zipfile.ZipFile",
