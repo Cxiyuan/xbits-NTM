@@ -1,0 +1,95 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://xbits.local/schemas/db-plugin-image-release-v1.schema.json",
+  "title": "xbits DB plugin image release manifest v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "source", "image", "zeek", "plugins", "runtime", "verification"],
+  "properties": {
+    "schema": {"const": "xbits.db-plugin-image-release/v1"},
+    "source": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["repository", "commit", "tree", "workflow_run_id", "workflow_run_attempt", "workflow_run_url", "built_at"],
+      "properties": {
+        "repository": {"type": "string", "minLength": 1},
+        "commit": {"type": "string", "pattern": "^[0-9a-f]{40}$"},
+        "tree": {"type": "string", "pattern": "^[0-9a-f]{40}$"},
+        "workflow_run_id": {"type": "string", "minLength": 1},
+        "workflow_run_attempt": {"type": "string", "minLength": 1},
+        "workflow_run_url": {"type": "string", "format": "uri"},
+        "built_at": {"type": "string", "format": "date-time"}
+      }
+    },
+    "image": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["reference", "image_id", "content_digest", "created", "size_bytes", "platform", "rootfs_layer_digests", "archive", "archive_sha256", "load_command"],
+      "properties": {
+        "reference": {"type": "string", "minLength": 1},
+        "image_id": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+        "content_digest": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+        "created": {"type": "string", "minLength": 1},
+        "size_bytes": {"type": "integer", "minimum": 1},
+        "platform": {"const": "linux/amd64"},
+        "rootfs_layer_digests": {"type": "array", "minItems": 1, "items": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"}},
+        "archive": {"type": "string", "pattern": "^[A-Za-z0-9._-]+\\.docker\\.tar\\.zst$"},
+        "archive_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+        "load_command": {"type": "string", "minLength": 1}
+      }
+    },
+    "zeek": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["version", "source_url", "source_sha256"],
+      "properties": {
+        "version": {"const": "9.0.2"},
+        "source_url": {"type": "string", "format": "uri"},
+        "source_sha256": {"const": "6436585307912d539ebc57b6bc78e579bc8c5bbed189b56c87ad8f24010a316a"}
+      }
+    },
+    "plugins": {
+      "type": "array",
+      "minItems": 2,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name", "path"],
+        "properties": {
+          "name": {"enum": ["Xbits::DB", "Xbits::LogWriter"]},
+          "path": {"type": "string", "pattern": "^/opt/xbits/zeek/lib/zeek/plugins/"},
+          "protocols": {"type": "array", "items": {"enum": ["postgresql", "mysql", "redis", "mssql", "oracle"]}}
+        }
+      }
+    },
+    "runtime": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["entrypoint", "working_dir", "user", "environment", "files_manifest", "files_manifest_sha256", "file_count", "tree_sha256", "packages_manifest", "packages_manifest_sha256", "required_mounts"],
+      "properties": {
+        "entrypoint": {"type": "array", "minItems": 1, "items": {"type": "string"}},
+        "working_dir": {"type": "string", "minLength": 1},
+        "user": {"type": "string", "minLength": 1},
+        "environment": {"type": "array", "items": {"type": "string"}},
+        "files_manifest": {"const": "runtime-files.json"},
+        "files_manifest_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+        "file_count": {"type": "integer", "minimum": 1},
+        "tree_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+        "packages_manifest": {"const": "deb-packages.txt"},
+        "packages_manifest_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+        "required_mounts": {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1}}
+      }
+    },
+    "verification": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["container_build_assertions", "plugin_registration", "log_streams", "notice_framework_loaded"],
+      "properties": {
+        "container_build_assertions": {"const": "pass"},
+        "plugin_registration": {"type": "array", "contains": {"const": "Xbits::DB"}},
+        "log_streams": {"type": "array", "minItems": 5, "items": {"type": "string", "pattern": "^xbits_db_(postgresql|mysql|redis|mssql|oracle)$"}},
+        "notice_framework_loaded": {"const": false}
+      }
+    }
+  }
+}

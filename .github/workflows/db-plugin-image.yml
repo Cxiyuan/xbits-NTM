@@ -1,0 +1,227 @@
+name: DB plugin final image
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - .github/workflows/db-plugin-image.yml
+      - poc/engine-images/db/**
+      - poc/zeek-plugin-xbits-db/**
+      - poc/zeek-plugin-xbits-logwriter/**
+      - poc/zeek-site/**
+      - scripts/ci/release_db_plugin_image.py
+      - src/xbits_ntm/schemas/db-plugin-image-release-v1.schema.json
+      - tests/test_db_plugin_image_release.py
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/db-plugin-image.yml
+      - poc/engine-images/db/**
+      - poc/zeek-plugin-xbits-db/**
+      - poc/zeek-plugin-xbits-logwriter/**
+      - poc/zeek-site/**
+      - scripts/ci/release_db_plugin_image.py
+      - src/xbits_ntm/schemas/db-plugin-image-release-v1.schema.json
+      - tests/test_db_plugin_image_release.py
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: db-plugin-image-${{ github.workflow }}-${{ github.ref }}-${{ github.event.pull_request.head.sha || github.sha }}
+  cancel-in-progress: true
+
+jobs:
+  image:
+    name: Build final image artifact
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    steps:
+      - name: Require pull request author Cxiyuan
+        if: github.event_name == 'pull_request'
+        shell: bash
+        env:
+          PR_AUTHOR: ${{ github.event.pull_request.user.login }}
+        run: |
+          set -euo pipefail
+          test "$(printf '%s' "$PR_AUTHOR" | tr '[:upper:]' '[:lower:]')" = "cxiyuan"
+
+      - name: Check out exact source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Capture reproducible source provenance
+        id: provenance
+        shell: bash
+        run: |
+          set -euo pipefail
+          source_commit="$(git rev-parse HEAD)"
+          source_tree="$(git rev-parse HEAD^{tree})"
+          source_epoch="$(git show -s --format=%ct HEAD)"
+          built_at="$(date -u -d "@${source_epoch}" +%Y-%m-%dT%H:%M:%SZ)"
+          plugin_version="$(tr -d '[:space:]' < poc/zeek-plugin-xbits-db/VERSION)"
+          test -n "$source_commit" && test -n "$source_tree" && test -n "$plugin_version"
+          {
+            echo "source_commit=$source_commit"
+            echo "source_tree=$source_tree"
+            echo "built_at=$built_at"
+            echo "plugin_version=$plugin_version"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12.8"
+          cache: pip
+          cache-dependency-path: ci/requirements.txt
+
+      - name: Install pinned verification tooling
+        run: python -m pip install --disable-pip-version-check -r ci/requirements.txt
+
+      - name: Verify source contracts before image build
+        env:
+          PYTHONPATH: src
+          PYTHONDONTWRITEBYTECODE: "1"
+        run: |
+          set -euo pipefail
+          python3 -B scripts/ci/verify_db_v07_r4.py
+          python3 -B scripts/ci/verify_zeek_site.py --pre-build
+          python3 -B -m unittest discover -s tests -p 'test_db_plugin_image_release.py' -v
+          python3 -B -m unittest discover -s poc/zeek-plugin-xbits-db/tests -p 'test_*.py' -v
+
+      - name: Set up Buildx
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+
+      - name: Install delivery archive tooling
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends zstd
+
+      - name: Build and load final image
+        id: build
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
+        with:
+          context: .
+          file: poc/engine-images/db/Dockerfile
+          platforms: linux/amd64
+          push: false
+          load: true
+          tags: xbits-zeek-db:${{ steps.provenance.outputs.source_commit }}
+          build-args: |
+            XBITS_SOURCE_COMMIT=${{ steps.provenance.outputs.source_commit }}
+            XBITS_SOURCE_TREE=${{ steps.provenance.outputs.source_tree }}
+            XBITS_BUILT_AT=${{ steps.provenance.outputs.built_at }}
+            XBITS_PLUGIN_VERSION=${{ steps.provenance.outputs.plugin_version }}
+            ZEEK_VERSION=9.0.2
+            ZEEK_SOURCE_SHA256=6436585307912d539ebc57b6bc78e579bc8c5bbed189b56c87ad8f24010a316a
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+          provenance: false
+          sbom: false
+
+      - name: Exercise the loaded final image
+        shell: bash
+        env:
+          IMAGE_REF: xbits-zeek-db:${{ steps.provenance.outputs.source_commit }}
+        run: |
+          set -euo pipefail
+          docker run --rm --network=none --entrypoint /bin/sh "$IMAGE_REF" -c '
+            set -eu
+            test "$(zeek -v 2>&1)" = "zeek version 9.0.2"
+            test "$(zeek-config --version)" = "9.0.2"
+            zeek -N 2>&1 | grep -q "^Xbits::DB "
+            zeek -N 2>&1 | grep -q "^Xbits::LogWriter "
+            zeek -e "assert XbitsDB::LOG_POSTGRESQL in Log::active_streams; assert XbitsDB::LOG_MYSQL in Log::active_streams; assert XbitsDB::LOG_REDIS in Log::active_streams; assert XbitsDB::LOG_MSSQL in Log::active_streams; assert XbitsDB::LOG_ORACLE in Log::active_streams; print \"xbits-db-image-smoke: PASS\";" | grep -q "xbits-db-image-smoke: PASS"
+            test "$(zeek -e "print Log::default_writer;")" = "Log::WRITER_XBITSLOGWRITER"
+            ! zeek -e "print Notice::Info;" >/dev/null 2>&1
+          '
+
+      - name: Save and compress the exact image
+        id: archive
+        shell: bash
+        env:
+          IMAGE_REF: xbits-zeek-db:${{ steps.provenance.outputs.source_commit }}
+          IMAGE_ID: ${{ steps.build.outputs.imageid }}
+        run: |
+          set -euo pipefail
+          test "${IMAGE_ID#sha256:}" != "$IMAGE_ID"
+          artifact="xbits-zeek-db-${{ steps.provenance.outputs.source_commit }}.docker.tar.zst"
+          mkdir -p "$GITHUB_WORKSPACE/dist"
+          docker save --output "$RUNNER_TEMP/xbits-zeek-db.docker.tar" "$IMAGE_REF"
+          zstd -9 -T0 --no-progress "$RUNNER_TEMP/xbits-zeek-db.docker.tar" \
+            -o "$GITHUB_WORKSPACE/dist/$artifact"
+          echo "artifact=$artifact" >> "$GITHUB_OUTPUT"
+
+      - name: Round-trip the delivery archive and bind its image ID
+        shell: bash
+        env:
+          IMAGE_REF: xbits-zeek-db:${{ steps.provenance.outputs.source_commit }}
+          IMAGE_ID: ${{ steps.build.outputs.imageid }}
+          ARTIFACT: ${{ steps.archive.outputs.artifact }}
+        run: |
+          set -euo pipefail
+          archive="$GITHUB_WORKSPACE/dist/$ARTIFACT"
+          zstd -t "$archive"
+          docker image rm "$IMAGE_REF"
+          zstd -dc "$archive" | docker load
+          loaded_id="$(docker image inspect --format '{{.Id}}' "$IMAGE_REF")"
+          test "$loaded_id" = "$IMAGE_ID"
+
+      - name: Generate runtime file closure and image identity
+        shell: bash
+        env:
+          IMAGE_REF: xbits-zeek-db:${{ steps.provenance.outputs.source_commit }}
+          IMAGE_ID: ${{ steps.build.outputs.imageid }}
+          ARTIFACT: ${{ steps.archive.outputs.artifact }}
+        run: |
+          set -euo pipefail
+          python3 -B scripts/ci/release_db_plugin_image.py collect \
+            --image-ref "$IMAGE_REF" \
+            --image-id "$IMAGE_ID" \
+            --archive "$GITHUB_WORKSPACE/dist/$ARTIFACT" \
+            --output-dir "$GITHUB_WORKSPACE/dist" \
+            --repository "${{ github.repository }}" \
+            --source-commit "${{ steps.provenance.outputs.source_commit }}" \
+            --source-tree "${{ steps.provenance.outputs.source_tree }}" \
+            --workflow-run-id "${{ github.run_id }}" \
+            --workflow-run-attempt "${{ github.run_attempt }}" \
+            --workflow-run-url "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}" \
+            --built-at "${{ steps.provenance.outputs.built_at }}" \
+            --zeek-source-sha256 "6436585307912d539ebc57b6bc78e579bc8c5bbed189b56c87ad8f24010a316a"
+          python3 -B scripts/ci/release_db_plugin_image.py verify --bundle-dir "$GITHUB_WORKSPACE/dist"
+          cd "$GITHUB_WORKSPACE/dist"
+          sha256sum image-release.json runtime-files.json deb-packages.txt "$ARTIFACT" > SHA256SUMS
+          sha256sum -c SHA256SUMS
+
+      - name: Publish image delivery artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: xbits-zeek-db-image-${{ steps.provenance.outputs.source_commit }}
+          path: dist/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 30
+
+      - name: Record image identity
+        shell: bash
+        env:
+          IMAGE_ID: ${{ steps.build.outputs.imageid }}
+          ARTIFACT: ${{ steps.archive.outputs.artifact }}
+        run: |
+          set -euo pipefail
+          archive_sha="$(sha256sum "$GITHUB_WORKSPACE/dist/$ARTIFACT" | awk '{print $1}')"
+          {
+            echo "## DB plugin final image artifact"
+            echo "- image reference: \`xbits-zeek-db:${{ steps.provenance.outputs.source_commit }}\`"
+            echo "- image ID/content digest: \`$IMAGE_ID\`"
+            echo "- archive: \`$ARTIFACT\`"
+            echo "- archive SHA-256: \`$archive_sha\`"
+            echo "- load: \`zstd -d $ARTIFACT -c | docker load\`"
+          } >> "$GITHUB_STEP_SUMMARY"

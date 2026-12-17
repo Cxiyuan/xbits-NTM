@@ -52,7 +52,16 @@ class RunManifestTests(unittest.TestCase):
 
     def test_tracked_schemas_are_draft_2020_12(self) -> None:
         paths = sorted((ROOT / "src" / "xbits_ntm" / "schemas").glob("*.json"))
-        self.assertEqual(4, len(paths))
+        self.assertEqual(
+            {
+                "contract-bundle-manifest-v1.schema.json",
+                "contract-pin-v1.schema.json",
+                "db-plugin-image-release-v1.schema.json",
+                "run-manifest-v1.schema.json",
+                "run-snapshot-v1.schema.json",
+            },
+            {path.name for path in paths},
+        )
         for path in paths:
             with self.subTest(path=path.name):
                 Draft202012Validator.check_schema(json.loads(path.read_text(encoding="utf-8")))
