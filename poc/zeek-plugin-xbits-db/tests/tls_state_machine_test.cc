@@ -241,6 +241,99 @@ void TestTls12Positive() {
     CompleteTls12(compat, 0xc030, 0x0301);
     Expect(compat.Snapshot().encrypted,
            "initial CH record version 0x0301 rejected");
+
+    // Bidirectional CCS + Finished are required, but only one direction needs
+    // to emit a post-Finished protected record to establish encryption.
+    TlsStateMachine one_sided;
+    FeedChunked(one_sided, Direction::kClientToServer,
+                ClientHelloRecord(0x0303, 0x0303, {0xc030}));
+    FeedChunked(one_sided, Direction::kServerToClient,
+                ServerHelloRecord(0x0303, 0x0303, 0xc030));
+    FeedChunked(one_sided, Direction::kClientToServer, Ccs());
+    FeedChunked(one_sided, Direction::kClientToServer, Outer(0x16, 40, 0x21));
+    FeedChunked(one_sided, Direction::kServerToClient, Ccs());
+    FeedChunked(one_sided, Direction::kServerToClient, Outer(0x16, 40, 0x31));
+    const auto before_protected = one_sided.Snapshot();
+    Expect(!before_protected.encrypted && !before_protected.faulted(),
+           "handshake without protected record already claimed encryption");
+    FeedChunked(one_sided, Direction::kServerToClient, Outer(0x17, 98, 0x42));
+    const auto after_protected = one_sided.Snapshot();
+    Expect(after_protected.encrypted && after_protected.tls_negotiated &&
+               !after_protected.faulted(),
+           "one-sided post-Finished protected record did not establish encryption");
+}
+
+void TestClientCcsBeforeServerHello() {
+    // A client CCS before a TLS 1.2 ServerHello is invalid and must never
+    // promote the handshake to encrypted/negotiated.
+    TlsStateMachine tls12;
+    FeedChunked(tls12, Direction::kClientToServer,
+                ClientHelloRecord(0x0303, 0x0303, {0xc030, 0xc02f}));
+    FeedChunked(tls12, Direction::kClientToServer, Ccs());
+    FeedChunked(tls12, Direction::kServerToClient,
+                ServerHelloRecord(0x0303, 0x0303, 0xc030));
+    FeedChunked(tls12, Direction::kClientToServer, Outer(0x16, 40, 0x21));
+    FeedChunked(tls12, Direction::kServerToClient, Ccs());
+    FeedChunked(tls12, Direction::kServerToClient, Outer(0x16, 40, 0x31));
+    FeedChunked(tls12, Direction::kClientToServer, Outer(0x17, 98, 0x41));
+    const auto invalid_tls12 = tls12.Snapshot();
+    Expect(!invalid_tls12.encrypted,
+           "early client CCS with TLS 1.2 ServerHello presented encrypted");
+    Expect(!invalid_tls12.tls_negotiated,
+           "early client CCS with TLS 1.2 ServerHello presented negotiated");
+    Expect(!invalid_tls12.ever_encrypted,
+           "early client CCS with TLS 1.2 ServerHello set ever_encrypted");
+    Expect(invalid_tls12.negotiated_version == 0 &&
+               invalid_tls12.cipher_suite == 0,
+           "rejected TLS 1.2 early-CCS ServerHello leaked negotiation state");
+    Expect(invalid_tls12.primary_fault == TlsFault::kMalformed,
+           "early client CCS with TLS 1.2 ServerHello must be malformed");
+    tls12.Finish(1200);
+    const auto invalid_tls12_finished = tls12.Snapshot();
+    Expect(invalid_tls12_finished.faults ==
+               std::vector<TlsFault>{TlsFault::kReassemblyIncomplete,
+                                     TlsFault::kMalformed},
+           "malformed early CCS at Finish lost ranked reassembly+malformed faults");
+    Expect(invalid_tls12_finished.primary_fault ==
+               TlsFault::kReassemblyIncomplete,
+           "malformed early CCS at Finish did not use the highest-ranked primary fault");
+
+    // The same client CCS order is legal for TLS 1.3 middlebox
+    // compatibility when the final ServerHello selects TLS 1.3.
+    TlsStateMachine tls13;
+    FeedChunked(tls13, Direction::kClientToServer,
+                ClientHelloRecord(0x0301, 0x0303, {0x1301}, {0x0304}));
+    FeedChunked(tls13, Direction::kClientToServer, Ccs());
+    FeedChunked(tls13, Direction::kServerToClient,
+                ServerHelloRecord(0x0303, 0x0303, 0x1301, 0x0304));
+    FeedChunked(tls13, Direction::kServerToClient, Ccs());
+    FeedChunked(tls13, Direction::kServerToClient, Outer(0x17, 53, 0x10));
+    FeedChunked(tls13, Direction::kClientToServer, Outer(0x17, 53, 0x20));
+    FeedChunked(tls13, Direction::kServerToClient, Outer(0x17, 60, 0x30));
+    const auto valid_tls13 = tls13.Snapshot();
+    Expect(valid_tls13.encrypted && valid_tls13.tls_negotiated &&
+               valid_tls13.tls13,
+           "TLS 1.3 compatibility client CCS before ServerHello was rejected");
+    Expect(!valid_tls13.faulted(),
+           "valid TLS 1.3 compatibility client CCS produced a fault");
+
+    // A renegotiation generation resets the per-generation CCS tracking.  An
+    // early client CCS in the new TLS 1.2 generation is still malformed.
+    TlsStateMachine renegotiation;
+    CompleteTls12(renegotiation, 0xc030);
+    FeedChunked(renegotiation, Direction::kClientToServer,
+                ClientHelloRecord(0x0303, 0x0303, {0xc030}));
+    FeedChunked(renegotiation, Direction::kClientToServer, Ccs());
+    FeedChunked(renegotiation, Direction::kServerToClient,
+                ServerHelloRecord(0x0303, 0x0303, 0xc030));
+    const auto bad_renegotiation = renegotiation.Snapshot();
+    Expect(!bad_renegotiation.encrypted &&
+               !bad_renegotiation.tls_negotiated,
+           "early client CCS in TLS 1.2 renegotiation promoted encryption");
+    Expect(bad_renegotiation.primary_fault == TlsFault::kMalformed,
+           "early client CCS in TLS 1.2 renegotiation must be malformed");
+    Expect(bad_renegotiation.generation == 2,
+           "early client CCS renegotiation generation mismatch");
 }
 
 void TestTls12Renegotiation() {
@@ -878,6 +971,28 @@ void TestCaptureLossAndTruncation() {
     Expect(snapshot.primary_fault == TlsFault::kCaptureLoss,
            "capture loss primary fault mismatch");
 
+    TlsStateMachine malformed;
+    CompleteTls12(malformed, 0xc030);
+    malformed.NotifyMalformed(1250);
+    malformed.NotifyMalformed(1260);
+    const auto malformed_snapshot = malformed.Snapshot();
+    Expect(!malformed_snapshot.encrypted,
+           "transport malformed fault kept clean encrypted state");
+    Expect(malformed_snapshot.tls_negotiated &&
+               malformed_snapshot.ever_encrypted,
+           "transport malformed fault discarded established TLS negotiation");
+    Expect(malformed_snapshot.primary_fault == TlsFault::kMalformed,
+           "transport malformed primary fault mismatch");
+    malformed.NotifyCaptureLoss(1270);
+    malformed.Finish(1280);
+    const auto ranked = malformed.Snapshot();
+    Expect(ranked.faults ==
+               std::vector<TlsFault>{TlsFault::kCaptureLoss,
+                                     TlsFault::kMalformed},
+           "combined capture-loss+malformed faults were not rank ordered");
+    Expect(ranked.primary_fault == TlsFault::kCaptureLoss,
+           "capture loss did not outrank malformed after transport faults");
+
     TlsStateMachine finished;
     CompleteTls12(finished, 0xc030);
     finished.Finish(1050);
@@ -935,6 +1050,7 @@ void TestCaptureLossAndTruncation() {
 
 int main() {
     TestTls12Positive();
+    TestClientCcsBeforeServerHello();
     TestTls12Renegotiation();
     TestTls13WireShapes();
     TestTls12CipherSuiteFinishedBounds();

@@ -66,6 +66,11 @@ public:
     // Idempotent capture-loss notification from the shared TCP reassembler.
     void NotifyCaptureLoss(std::uint64_t capture_ts_ns);
 
+    // Idempotent transport/header-malformed notification from the shared
+    // analyzer fault boundary.  It records R_MALFORMED_RECORD (rank 8)
+    // without erasing earlier capture-loss evidence or complete observations.
+    void NotifyMalformed(std::uint64_t capture_ts_ns);
+
     // End-of-flow notification.  Complete-looking partial records or an
     // unfinished handshake generation become R_REASSEMBLY_INCOMPLETE.
     void Finish(std::uint64_t capture_ts_ns);

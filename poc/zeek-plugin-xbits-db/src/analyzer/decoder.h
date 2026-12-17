@@ -36,6 +36,16 @@ public:
     // connection_outcome=present incomplete.  The analyzer calls this at most
     // once per session before Finish().
     virtual void NotifyCaptureLoss(std::uint64_t capture_ts_ns) = 0;
+
+    // Called by the shared analyzer/transport fault boundary when a packet
+    // has a malformed protocol header (for example an invalid TCP data offset,
+    // length overrun, or Zeek SkipReason::BadProtoHeader).  Decoders retain
+    // earlier complete observations, mark affected unfinished fields with
+    // R_MALFORMED_RECORD (rank 8), and finish with connection_outcome=present
+    // incomplete.  If capture loss was also reported for the same session,
+    // the higher-precedence capture-loss reason (rank 6) must be preserved.
+    // The analyzer calls this at most once per session before Finish().
+    virtual void NotifyMalformed(std::uint64_t capture_ts_ns) = 0;
     virtual ObservationBatch Finish(std::uint64_t capture_ts_ns) = 0;
 };
 

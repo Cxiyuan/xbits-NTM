@@ -23,6 +23,7 @@ public:
         return {};
     }
     void NotifyCaptureLoss(std::uint64_t) override {}
+    void NotifyMalformed(std::uint64_t) override {}
     ObservationBatch Finish(std::uint64_t) override { return {}; }
 };
 

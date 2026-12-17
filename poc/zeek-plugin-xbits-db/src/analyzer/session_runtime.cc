@@ -52,6 +52,15 @@ void SessionRuntime::NoteCaptureLoss(std::uint64_t capture_ts_ns) {
     NotifyDecoderOnce(capture_ts_ns);
 }
 
+void SessionRuntime::NoteMalformed(std::uint64_t capture_ts_ns) {
+    if (finished_ || malformed_notified_ || decoder_ == nullptr ||
+        capture_ts_ns == 0) {
+        return;
+    }
+    malformed_notified_ = true;
+    decoder_->NotifyMalformed(capture_ts_ns);
+}
+
 void SessionRuntime::EmitBatch(ObservationBatch batch) {
     if (batch.empty() || emission_disabled_) {
         return;

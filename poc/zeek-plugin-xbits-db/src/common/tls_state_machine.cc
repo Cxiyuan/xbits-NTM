@@ -562,6 +562,15 @@ bool TlsStateMachine::HandleServerHello(
             return false;
         }
     }
+    // TLS 1.3 compatibility CCS may be sent by the client after its first
+    // ClientHello and before ServerHello.  A TLS 1.2 ServerHello cannot use
+    // that compatibility path: in TLS 1.2 the client CCS must follow the
+    // ServerHello.  Reject the earlier client CCS when this ServerHello fixes
+    // the generation to TLS 1.2.
+    if (!parsed.tls13 && directions_[0].ccs_seen) {
+        Fail(TlsFault::kMalformed);
+        return false;
+    }
     sh_seen_ = true;
     tls13_ = parsed.tls13;
     selected_cipher_suite_ = parsed.cipher_suite;
@@ -755,6 +764,9 @@ bool TlsStateMachine::ProcessApplicationData(
             return false;
         }
         if (both_finished_) {
+            // Once both CCS/Finished flights are present, a post-Finished
+            // protected record from either direction establishes encryption;
+            // a reciprocal protected record is not required.
             protected_data_seen_ = true;
             encrypted_established_ = true;
             ever_encrypted_ = true;
@@ -791,6 +803,8 @@ bool TlsStateMachine::ProcessApplicationData(
         Fail(TlsFault::kMalformed);
         return false;
     }
+    // After bidirectional CCS + Finished, at least one post-Finished protected
+    // record in either direction is sufficient to establish encryption.
     protected_data_seen_ = true;
     encrypted_established_ = true;
     ever_encrypted_ = true;
@@ -903,6 +917,16 @@ void TlsStateMachine::NotifyCaptureLoss(std::uint64_t capture_ts_ns) {
         first_fault_ts_ns_ = capture_ts_ns;
     }
     Fail(TlsFault::kCaptureLoss);
+}
+
+void TlsStateMachine::NotifyMalformed(std::uint64_t capture_ts_ns) {
+    if (finished_ || non_tls_) {
+        return;
+    }
+    if (first_fault_ts_ns_ == 0) {
+        first_fault_ts_ns_ = capture_ts_ns;
+    }
+    Fail(TlsFault::kMalformed);
 }
 
 void TlsStateMachine::Finish(std::uint64_t capture_ts_ns) {

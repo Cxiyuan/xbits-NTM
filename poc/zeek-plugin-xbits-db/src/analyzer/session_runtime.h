@@ -28,10 +28,12 @@ public:
     void Feed(const TcpPacket& packet,
               std::span<const std::uint8_t> payload);
     void NoteCaptureLoss(std::uint64_t capture_ts_ns);
+    void NoteMalformed(std::uint64_t capture_ts_ns);
     void Finish(std::uint64_t capture_ts_ns);
 
     bool HasDecoder() const noexcept { return decoder_ != nullptr; }
     bool CaptureLossNotified() const noexcept { return capture_loss_notified_; }
+    bool MalformedNotified() const noexcept { return malformed_notified_; }
     bool Finished() const noexcept { return finished_; }
     std::size_t FeedCount() const noexcept { return decoder_feed_count_; }
     std::size_t RejectedBatchCount() const noexcept {
@@ -51,6 +53,7 @@ private:
     bool session_valid_ = false;
     bool decoder_compatible_ = false;
     bool capture_loss_notified_ = false;
+    bool malformed_notified_ = false;
     bool emission_disabled_ = false;
     bool finished_ = false;
     std::size_t decoder_feed_count_ = 0;

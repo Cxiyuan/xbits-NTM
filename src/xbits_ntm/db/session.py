@@ -83,7 +83,7 @@ def validate_session_binding(
     }
     extra = sorted(set(binding) - allowed)
     if extra:
-        raise SessionBindingError("db_session carries non-contract keys: " + ", ".join(extra))
+        raise SessionBindingError("db_session carries non-contract keys")
     if binding.get("schema") != DB_SESSION_SCHEMA:
         raise SessionBindingError("db_session/schema must equal xbits.db-session/v1")
     engine_id = binding.get("engine_id")
@@ -225,10 +225,10 @@ def compute_session_key(binding: Mapping[str, Any]) -> str:
             separators=(",", ":"),
             allow_nan=False,
         ).encode("utf-8")
-    except (TypeError, ValueError, UnicodeError, RecursionError) as exc:
+    except (TypeError, ValueError, UnicodeError, RecursionError):
         raise SessionBindingError(
             "session key input is not safe canonical JSON"
-        ) from exc
+        ) from None
     return SESSION_KEY_PREFIX + hashlib.sha256(encoded).hexdigest()
 
 

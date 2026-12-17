@@ -62,10 +62,10 @@ class DBAdapterError(ValueError):
 def _require_utf8_scalar(value: str, *, label: str) -> None:
     try:
         value.encode("utf-8")
-    except UnicodeEncodeError as exc:
+    except UnicodeEncodeError:
         raise DBAdapterError(
             "E_MALFORMED_RECORD", f"{label} contains an invalid Unicode scalar sequence"
-        ) from exc
+        ) from None
 
 
 def _json_compatible_copy(
@@ -112,12 +112,12 @@ def _json_compatible_copy(
                 )
                 for index, item in enumerate(value)
             ]
-        except (TypeError, ValueError, RecursionError) as exc:
-            if isinstance(exc, DBAdapterError):
-                raise
+        except DBAdapterError:
+            raise
+        except (TypeError, ValueError, RecursionError):
             raise DBAdapterError(
-                "E_MALFORMED_RECORD", f"{path} is not JSON-compatible: {exc}"
-            ) from exc
+                "E_MALFORMED_RECORD", f"{path} is not JSON-compatible"
+            ) from None
         finally:
             seen.remove(identity)
     if isinstance(value, Mapping):
@@ -130,7 +130,7 @@ def _json_compatible_copy(
         seen.add(identity)
         try:
             result: dict[str, Any] = {}
-            for key, item in value.items():
+            for entry_index, (key, item) in enumerate(value.items()):
                 if not isinstance(key, str):
                     raise DBAdapterError(
                         "E_MALFORMED_RECORD", f"{path} contains a non-string object key"
@@ -138,21 +138,23 @@ def _json_compatible_copy(
                 _require_utf8_scalar(key, label=f"{path} object key")
                 result[str(key)] = _json_compatible_copy(
                     item,
-                    path=f"{path}/{key}",
+                    # Untrusted object keys are never echoed in diagnostics.
+                    # A positional pointer still identifies the failing value.
+                    path=f"{path}/{entry_index}",
                     active=seen,
                     depth=depth + 1,
                 )
             return result
         except DBAdapterError:
             raise
-        except (TypeError, ValueError, RecursionError) as exc:
+        except (TypeError, ValueError, RecursionError):
             raise DBAdapterError(
-                "E_MALFORMED_RECORD", f"{path} is not JSON-compatible: {exc}"
-            ) from exc
+                "E_MALFORMED_RECORD", f"{path} is not JSON-compatible"
+            ) from None
         finally:
             seen.remove(identity)
     raise DBAdapterError(
-        "E_MALFORMED_RECORD", f"{path} contains unsupported JSON value type {type(value).__name__}"
+        "E_MALFORMED_RECORD", f"{path} contains an unsupported JSON value type"
     )
 
 
@@ -169,11 +171,11 @@ def _checked_canary_sentinels(sentinels: Sequence[str]) -> tuple[str, ...]:
             )
         try:
             sentinel.encode("utf-8")
-        except UnicodeEncodeError as exc:
+        except UnicodeEncodeError:
             raise DBAdapterError(
                 "E_CONTRACT_INVALID",
                 "canary sentinel contains an invalid Unicode scalar sequence",
-            ) from exc
+            ) from None
         if sentinel not in result:
             result.append(sentinel)
     return tuple(result)
@@ -203,10 +205,10 @@ class DBAdapterContext:
             if isinstance(value, str):
                 try:
                     value.encode("utf-8")
-                except UnicodeEncodeError as exc:
+                except UnicodeEncodeError:
                     raise DBAdapterError(
                         "E_CONTRACT_INVALID", f"{name} contains an invalid Unicode scalar sequence"
-                    ) from exc
+                    ) from None
         if (
             not isinstance(self.cid_seed, int)
             or isinstance(self.cid_seed, bool)
@@ -233,16 +235,20 @@ class DBAdapterContext:
         checked_versions: dict[str, str] = {}
         for protocol, version in self.analyzer_versions.items():
             if not isinstance(protocol, str) or protocol not in ANALYZER_COMPONENTS:
-                raise DBAdapterError("E_CONTRACT_INVALID", f"unknown protocol in analyzer_versions: {protocol!r}")
+                raise DBAdapterError(
+                    "E_CONTRACT_INVALID", "unknown protocol in analyzer_versions"
+                )
             if not isinstance(version, str) or not version or len(version) > 128:
-                raise DBAdapterError("E_CONTRACT_INVALID", f"invalid analyzer version for {protocol}")
+                raise DBAdapterError(
+                    "E_CONTRACT_INVALID", "invalid analyzer version for protocol"
+                )
             try:
                 version.encode("utf-8")
-            except UnicodeEncodeError as exc:
+            except UnicodeEncodeError:
                 raise DBAdapterError(
                     "E_CONTRACT_INVALID",
-                    f"analyzer version for {protocol} contains an invalid Unicode scalar sequence",
-                ) from exc
+                    "analyzer version contains an invalid Unicode scalar sequence",
+                ) from None
             checked_versions[str(protocol)] = version
         if isinstance(self.canary_sentinels, str) or not isinstance(self.canary_sentinels, (tuple, list)):
             raise DBAdapterError("E_CONTRACT_INVALID", "canary_sentinels must be a sequence of strings")
@@ -252,11 +258,11 @@ class DBAdapterContext:
                 raise DBAdapterError("E_CONTRACT_INVALID", "canary sentinel must be a non-empty string")
             try:
                 sentinel.encode("utf-8")
-            except UnicodeEncodeError as exc:
+            except UnicodeEncodeError:
                 raise DBAdapterError(
                     "E_CONTRACT_INVALID",
                     "canary sentinel contains an invalid Unicode scalar sequence",
-                ) from exc
+                ) from None
             if sentinel not in sentinels:
                 sentinels.append(sentinel)
         object.__setattr__(self, "analyzer_versions", checked_versions)
@@ -367,10 +373,10 @@ def _safe_source_label(source: str | Path) -> str:
     try:
         raw_path = path.as_posix()
         raw_path.encode("utf-8")
-    except (TypeError, ValueError, UnicodeEncodeError) as exc:
+    except (TypeError, ValueError, UnicodeEncodeError):
         raise DBAdapterError(
             "E_CONTRACT_INVALID", "source_path contains an invalid Unicode scalar sequence"
-        ) from exc
+        ) from None
     if "\x00" in raw_path:
         raise DBAdapterError("E_CONTRACT_INVALID", "source_path contains a NUL byte")
     if path.is_absolute():
@@ -453,14 +459,14 @@ def _reject_duplicate_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     result: dict[str, Any] = {}
     for key, value in pairs:
         if key in result:
-            raise DBAdapterError("E_MALFORMED_RECORD", f"duplicate JSON object key {key!r}")
+            raise DBAdapterError("E_MALFORMED_RECORD", "duplicate JSON object key")
         result[key] = value
     return result
 
 
 def _reject_json_constant(token: str) -> None:
     raise DBAdapterError(
-        "E_MALFORMED_RECORD", f"non-standard JSON constant {token!r} is forbidden"
+        "E_MALFORMED_RECORD", "non-standard JSON constant is forbidden"
     )
 
 
@@ -477,18 +483,16 @@ def _json_loads_strict(text: str) -> Any:
         )
     except DBAdapterError:
         raise
-    except json.JSONDecodeError as exc:
-        raise DBAdapterError("E_MALFORMED_RECORD", f"invalid JSON: {exc}") from exc
-    except (ValueError, UnicodeError, RecursionError) as exc:
-        raise DBAdapterError("E_MALFORMED_RECORD", f"invalid JSON: {exc}") from exc
+    except (json.JSONDecodeError, ValueError, UnicodeError, RecursionError):
+        raise DBAdapterError("E_MALFORMED_RECORD", "invalid JSON") from None
     try:
         return _json_compatible_copy(value)
     except DBAdapterError:
         raise
-    except (TypeError, ValueError, RecursionError) as exc:
+    except (TypeError, ValueError, RecursionError):
         raise DBAdapterError(
-            "E_MALFORMED_RECORD", f"invalid JSON value: {exc}"
-        ) from exc
+            "E_MALFORMED_RECORD", "invalid JSON value"
+        ) from None
 
 
 def _parse_wrapper_or_observation(text: str) -> dict[str, Any]:
@@ -517,14 +521,16 @@ def decode_typed_log_line(line: bytes | bytearray | str) -> dict[str, Any]:
         payload = bytes(line).rstrip(b"\r\n")
         try:
             text = payload.decode("utf-8")
-        except UnicodeDecodeError as exc:
-            raise DBAdapterError("E_MALFORMED_RECORD", f"invalid UTF-8: {exc}") from exc
+        except UnicodeDecodeError:
+            raise DBAdapterError("E_MALFORMED_RECORD", "invalid UTF-8") from None
     elif isinstance(line, str):
         text = line.rstrip("\r\n")
         try:
             text.encode("utf-8")
-        except UnicodeEncodeError as exc:
-            raise DBAdapterError("E_MALFORMED_RECORD", f"invalid Unicode scalar sequence: {exc}") from exc
+        except UnicodeEncodeError:
+            raise DBAdapterError(
+                "E_MALFORMED_RECORD", "invalid Unicode scalar sequence"
+            ) from None
     else:
         raise DBAdapterError("E_MALFORMED_RECORD", "typed log line must be bytes or str")
     if not text.strip():
@@ -570,7 +576,7 @@ def read_typed_log_bytes(
         decoded_text: str | None = None
         try:
             decoded_text = payload.decode("utf-8")
-        except UnicodeDecodeError as exc:
+        except UnicodeDecodeError:
             hit = _first_canary_hit(payload, None, sentinels)
             if hit is not None:
                 canary_hits += 1
@@ -584,7 +590,7 @@ def read_typed_log_bytes(
                 failures.append(
                     DBAdapterFailure(
                         source, line_no, start_offset, "E_MALFORMED_RECORD",
-                        f"invalid UTF-8: {exc}", raw_sha256=raw_sha,
+                        "invalid UTF-8", raw_sha256=raw_sha,
                     )
                 )
             continue
@@ -646,8 +652,10 @@ def read_typed_log_text(
         raise DBAdapterError("E_CONTRACT_INVALID", "typed log text must be str")
     try:
         data = text.encode("utf-8")
-    except UnicodeEncodeError as exc:
-        raise DBAdapterError("E_MALFORMED_RECORD", f"invalid Unicode scalar sequence: {exc}") from exc
+    except UnicodeEncodeError:
+        raise DBAdapterError(
+            "E_MALFORMED_RECORD", "invalid Unicode scalar sequence"
+        ) from None
     return read_typed_log_bytes(data, source_path=source_path, canary_sentinels=canary_sentinels)
 
 
@@ -660,8 +668,8 @@ def read_typed_log_file(
     source = Path(path)
     try:
         data = source.read_bytes()
-    except (OSError, TypeError, ValueError) as exc:
-        raise DBAdapterError("E_ENVELOPE_INCOMPLETE", f"cannot read typed log: {exc}") from exc
+    except (OSError, TypeError, ValueError):
+        raise DBAdapterError("E_ENVELOPE_INCOMPLETE", "cannot read typed log") from None
     return read_typed_log_bytes(
         data, source_path=source.as_posix(), canary_sentinels=canary_sentinels
     )
@@ -827,7 +835,7 @@ def compute_blind_metrics(
             raise DBAdapterError("E_CONTRACT_INVALID", "observations must be mappings")
         protocol = observation.get("protocol")
         if protocol not in DB_PROTOCOL_NAMES:
-            raise DBAdapterError("E_CONTRACT_INVALID", f"unsupported protocol {protocol!r}")
+            raise DBAdapterError("E_CONTRACT_INVALID", "unsupported DB protocol")
         session = observation.get("db_session")
         if not isinstance(session, Mapping):
             raise DBAdapterError("E_CONTRACT_INVALID", "observation is missing db_session")
@@ -1224,7 +1232,7 @@ class DBAdapter:
                 record_line,
                 byte_offset,
                 "E_CONTRACT_INVALID",
-                f"unsupported DB protocol {protocol_raw!r}",
+                "unsupported DB protocol",
                 protocol=protocol,
                 session_key=claimed_key,
                 raw_sha256=raw_sha256,
@@ -1237,10 +1245,10 @@ class DBAdapter:
                 protocol=protocol,
                 require_session_key=True,
             )
-        except SessionBindingError as exc:
+        except SessionBindingError:
             return None, DBAdapterFailure(
                 source_path, record_line, byte_offset, "E_MALFORMED_RECORD",
-                f"db_session identity invalid: {exc}", protocol=protocol,
+                "db_session identity is invalid", protocol=protocol,
                 session_key=claimed_key, identity_invalid=True, raw_sha256=raw_sha256,
             )
 
@@ -1264,7 +1272,7 @@ class DBAdapter:
         if log_protocol is not None and protocol != log_protocol:
             return None, DBAdapterFailure(
                 source_path, record_line, byte_offset, "E_AUTHORITY_CONFLICT",
-                f"observation protocol {protocol!r} does not match typed log {log_protocol!r}",
+                "observation protocol does not match typed log protocol",
                 protocol=protocol, session_key=binding["session_key"], raw_sha256=raw_sha256,
             )
         issues = validate_observation(raw_observation)
@@ -1302,9 +1310,7 @@ class DBAdapter:
         source_sentinels = self.context.canary_sentinels
         normalized_window = _normalized_window(window)
         if log_protocol is not None and log_protocol not in DB_PROTOCOL_NAMES:
-            raise DBAdapterError(
-                "E_CONTRACT_INVALID", f"unsupported log_protocol {log_protocol!r}"
-            )
+            raise DBAdapterError("E_CONTRACT_INVALID", "unsupported log_protocol")
 
         for obs, source, line, offset, raw_sha, raw_text in candidates:
             hit = _first_canary_hit(raw_text.encode("utf-8"), raw_text, source_sentinels)
@@ -1555,14 +1561,14 @@ class DBAdapter:
                 continue
             try:
                 emitted_event = _json_compatible_copy(event)
-            except DBAdapterError as exc:
+            except DBAdapterError:
                 failures.append(
                     DBAdapterFailure(
                         candidate.source_path,
                         candidate.record_line,
                         candidate.byte_offset,
                         "E_CONTRACT_INVALID",
-                        f"normalized event is not safe JSON: {exc.message}",
+                        "normalized event is not safe JSON",
                         protocol=candidate.protocol,
                         session_key=candidate.session_key,
                         raw_sha256=candidate.raw_sha256,
@@ -1672,7 +1678,9 @@ class DBAdapter:
         for name in sorted(raw_fields):
             cell = raw_fields[name]
             if not isinstance(cell, Mapping):
-                raise DBAdapterError("E_CONTRACT_INVALID", f"field {name!r} is not an object")
+                raise DBAdapterError(
+                    "E_CONTRACT_INVALID", "observation field cell is not an object"
+                )
             fields[name] = {
                 "value": copy.deepcopy(cell.get("value")),
                 "state": cell.get("state"),
@@ -1804,7 +1812,7 @@ class DBAdapter:
                 message = (
                     exc.message
                     if isinstance(exc, DBAdapterError)
-                    else f"observation is not safe JSON: {exc}"
+                    else "observation is not safe JSON"
                 )
                 initial_failures.append(
                     DBAdapterFailure(
@@ -2030,8 +2038,10 @@ class DBAdapter:
         elif isinstance(line, str):
             try:
                 raw_bytes = line.encode("utf-8")
-            except UnicodeEncodeError as exc:
-                raise DBAdapterError("E_MALFORMED_RECORD", f"invalid Unicode scalar sequence: {exc}") from exc
+            except UnicodeEncodeError:
+                raise DBAdapterError(
+                    "E_MALFORMED_RECORD", "invalid Unicode scalar sequence"
+                ) from None
         else:
             raise DBAdapterError("E_MALFORMED_RECORD", "typed log line must be bytes or str")
         if _first_canary_hit(
@@ -2044,8 +2054,8 @@ class DBAdapter:
         payload = bytes(raw_bytes).rstrip(b"\r\n")
         try:
             decoded_text = payload.decode("utf-8")
-        except UnicodeDecodeError as exc:
-            raise DBAdapterError("E_MALFORMED_RECORD", f"invalid UTF-8: {exc}") from exc
+        except UnicodeDecodeError:
+            raise DBAdapterError("E_MALFORMED_RECORD", "invalid UTF-8") from None
         observation = decode_typed_log_line(decoded_text)
         return self.process_observation(
             observation,

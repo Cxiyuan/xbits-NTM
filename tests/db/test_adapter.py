@@ -831,6 +831,101 @@ class DBAdapterTests(unittest.TestCase):
         self.assertEqual("E_CONTRACT_INVALID", rejected.failures[0].code)
         self.assertIn("pipeline_index", rejected.failures[0].message)
 
+    def test_failure_diagnostics_never_echo_observation_contents(self) -> None:
+        sentinels = (
+            "sql-secret-a71e",
+            "password-b92f",
+            "row-secret-c13d",
+            "error-original-d54c",
+        )
+        secret_sql = "SELECT '" + sentinels[0] + "'"
+        secret_user = sentinels[1]
+        secret_row = sentinels[2]
+        secret_error = sentinels[3]
+
+        invalid = _ok_observation()
+        invalid["fields"]["postgresql.connection_outcome"] = present(
+            "postgresql.connection_outcome", "invalid-" + sentinels[1]
+        )
+        invalid["fields"]["postgresql.database"] = present(
+            "postgresql.database", secret_row
+        )
+        invalid["fields"]["postgresql.username"] = present(
+            "postgresql.username", secret_user
+        )
+        invalid["fields"]["postgresql.sql_template"] = present(
+            "postgresql.sql_template", secret_sql
+        )
+        invalid["fields"]["postgresql.sql_sha256"] = present(
+            "postgresql.sql_sha256",
+            hashlib.sha256(secret_sql.encode("utf-8")).hexdigest(),
+        )
+        invalid["fields"]["postgresql.command_tag"] = present(
+            "postgresql.command_tag", secret_error
+        )
+        invalid = finalize_observation(invalid)
+
+        batch = self.adapter.process_observations([invalid])
+        self.assertEqual(1, len(batch.failures))
+        failure = batch.failures[0]
+        self.assertEqual("E_CONTRACT_INVALID", failure.code)
+        rendered = json.dumps(failure.as_dict(), ensure_ascii=False)
+        for sentinel in sentinels:
+            self.assertNotIn(sentinel, rendered)
+
+        with self.assertRaises(DBAdapterError) as raised:
+            self.adapter.process_observation(invalid)
+        self.assertEqual("E_CONTRACT_INVALID", raised.exception.code)
+        for sentinel in sentinels:
+            self.assertNotIn(sentinel, str(raised.exception))
+
+        unknown_key = _ok_observation()
+        unknown_key["fields"][secret_user] = {
+            "state": "present",
+            "value": secret_sql,
+            "reason_code": None,
+            "witness_type": "wire_field",
+        }
+        unknown_failure = self.adapter.process_observations([unknown_key]).failures[0]
+        self.assertEqual("E_CONTRACT_INVALID", unknown_failure.code)
+        self.assertNotIn(secret_user, json.dumps(unknown_failure.as_dict(), ensure_ascii=False))
+
+        unsupported = _ok_observation()
+        unsupported["protocol"] = secret_user
+        unsupported_failure = self.adapter.process_observations([unsupported]).failures[0]
+        self.assertEqual("E_CONTRACT_INVALID", unsupported_failure.code)
+        self.assertNotIn(secret_user, unsupported_failure.message)
+
+        with self.assertRaises(DBAdapterError) as log_protocol_failure:
+            self.adapter.process_observations(
+                [_ok_observation()], log_protocol=secret_user
+            )
+        self.assertEqual("E_CONTRACT_INVALID", log_protocol_failure.exception.code)
+        self.assertNotIn(secret_user, str(log_protocol_failure.exception))
+
+        for raw in (
+            '{"' + secret_user + '":1,"' + secret_user + '":2}',
+            '{"token":"' + secret_sql + '"',
+            '{"token":"' + secret_error + '","bad":NaN}',
+        ):
+            with self.subTest(raw=raw[:40]):
+                with self.assertRaises(DBAdapterError) as decode_failure:
+                    decode_typed_log_line(raw)
+                for sentinel in sentinels:
+                    self.assertNotIn(sentinel, str(decode_failure.exception))
+
+        with self.assertRaises(DBAdapterError) as utf8_failure:
+            decode_typed_log_line(
+                b'{"token":"' + secret_error.encode("utf-8") + b'","x":\xff}'
+            )
+        self.assertNotIn(secret_error, str(utf8_failure.exception))
+
+        read = read_typed_log_bytes(
+            ('{"' + secret_user + '":1,"' + secret_user + '":2}\n').encode("utf-8")
+        )
+        self.assertEqual(1, len(read.failures))
+        self.assertNotIn(secret_user, read.failures[0].message)
+
 
 if __name__ == "__main__":
     unittest.main()

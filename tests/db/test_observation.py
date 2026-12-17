@@ -912,6 +912,58 @@ class ObservationContractTests(unittest.TestCase):
         zone["db_session"] = tuple_binding
         self.assertInvalid(zone, "valid IP text")
 
+    def test_diagnostics_never_echo_observation_contents(self) -> None:
+        sentinel = "SQL-secret-7c2f-user-password-row-error-original"
+        value = observation(
+            "postgresql",
+            fields={
+                "postgresql.connection_outcome": present(
+                    "postgresql.connection_outcome", "invalid-" + sentinel
+                ),
+                "postgresql.database": present("postgresql.database", sentinel),
+                "postgresql.username": present("postgresql.username", sentinel),
+                "postgresql.sql_template": present(
+                    "postgresql.sql_template", "SELECT '" + sentinel + "'"
+                ),
+                "postgresql.error_message_sha256": present(
+                    "postgresql.error_message_sha256", "a" * 64
+                ),
+                "unexpected-" + sentinel: {
+                    "state": "present",
+                    "value": sentinel,
+                    "reason_code": None,
+                    "witness_type": "wire_field",
+                },
+            },
+            finalize=False,
+        )
+        issues = validate_observation(value)
+        rendered = "\n".join(issues)
+        self.assertTrue(issues)
+        self.assertNotIn(sentinel, rendered)
+        self.assertIn("fields/postgresql.connection_outcome/value", rendered)
+
+        with self.assertRaises(DBObservationError) as serialized:
+            observation_to_json(value)
+        self.assertNotIn(sentinel, str(serialized.exception))
+
+        with self.assertRaises(DBObservationError) as parsed:
+            parse_observation(json.dumps(value, ensure_ascii=False))
+        self.assertNotIn(sentinel, str(parsed.exception))
+
+        for payload in (
+            '{"' + sentinel + '":1,"' + sentinel + '":2}',
+            '{"secret":"' + sentinel + '"',
+        ):
+            with self.subTest(payload=payload[:40]):
+                with self.assertRaises(DBObservationError) as failure:
+                    parse_observation(payload)
+                self.assertNotIn(sentinel, str(failure.exception))
+
+        with self.assertRaises(ValueError) as merged:
+            merge_multi_error_fields((sentinel,), [])
+        self.assertNotIn(sentinel, str(merged.exception))
+
     def test_malformed_shapes_and_strict_json_never_raise(self) -> None:
         base = observation(
             "postgresql",

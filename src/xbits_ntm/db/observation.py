@@ -6,6 +6,7 @@ import copy
 import hashlib
 import json
 import math
+import re
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
@@ -37,6 +38,76 @@ _SCHEMA_VALIDATOR = Draft202012Validator(
     OBSERVATION_SCHEMA,
     format_checker=FormatChecker(),
 )
+
+
+def _collect_schema_properties(node: Any, out: set[str]) -> None:
+    if isinstance(node, Mapping):
+        properties = node.get("properties")
+        if isinstance(properties, Mapping):
+            out.update(key for key in properties if isinstance(key, str))
+        for child in node.values():
+            _collect_schema_properties(child, out)
+    elif isinstance(node, list):
+        for child in node:
+            _collect_schema_properties(child, out)
+
+
+_SAFE_POINTER_SEGMENTS: set[str] = set(DB_FIELD_SPECS)
+_collect_schema_properties(OBSERVATION_SCHEMA, _SAFE_POINTER_SEGMENTS)
+_SAFE_SCHEMA_KEYWORD_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_-]{0,63}$")
+_SCHEMA_VALIDATOR_MESSAGES: Mapping[str, str] = {
+    "additionalProperties": "object contains an unexpected property",
+    "allOf": "value does not satisfy every required schema branch",
+    "anyOf": "value does not match any allowed schema branch",
+    "const": "value does not match the required constant",
+    "enum": "value is not in the allowed enum",
+    "exclusiveMaximum": "number violates the exclusive maximum",
+    "exclusiveMinimum": "number violates the exclusive minimum",
+    "format": "string does not match the required format",
+    "items": "array item violates the required schema",
+    "maxItems": "array has too many items",
+    "maxLength": "string is longer than allowed",
+    "maximum": "number exceeds the allowed maximum",
+    "minItems": "array has too few items",
+    "minLength": "string is shorter than allowed",
+    "minimum": "number is below the allowed minimum",
+    "multipleOf": "number does not satisfy the required multiple",
+    "oneOf": "value does not match exactly one allowed schema branch",
+    "pattern": "string does not match the required pattern",
+    "required": "object is missing a required property",
+    "type": "value has an invalid JSON type",
+    "uniqueItems": "array items must be unique",
+}
+
+
+def _safe_pointer(path: Sequence[Any]) -> str:
+    """Render a JSON pointer without ever echoing untrusted instance data."""
+
+    segments: list[str] = []
+    for part in path:
+        if isinstance(part, int) and not isinstance(part, bool):
+            segments.append(str(part))
+        elif isinstance(part, str) and part in _SAFE_POINTER_SEGMENTS:
+            segments.append(part)
+        else:
+            segments.append("<redacted>")
+    return "/".join(segments) if segments else "<root>"
+
+
+def _safe_field_path(name: str) -> str:
+    return f"fields/{name}" if name in DB_FIELD_SPECS else "fields/<redacted>"
+
+
+def _schema_validator_message(validator: Any) -> str:
+    if isinstance(validator, str):
+        fixed = _SCHEMA_VALIDATOR_MESSAGES.get(validator)
+        if fixed is not None:
+            return fixed
+        if _SAFE_SCHEMA_KEYWORD_RE.fullmatch(validator):
+            return f"value violates schema constraint {validator}"
+    return "value violates the required schema constraint"
+
+
 _REASON_RANK = {
     reason: rank for rank, reason in enumerate(NOT_OBSERVED_REASON_PRIORITY)
 }
@@ -174,10 +245,10 @@ def _add(issues: list[str], path: str, message: str) -> None:
 def _require_unicode_scalar(value: str, *, label: str) -> None:
     try:
         value.encode("utf-8")
-    except UnicodeEncodeError as exc:
+    except UnicodeEncodeError:
         raise DBObservationError(
             (f"{label}: contains an invalid Unicode scalar sequence",)
-        ) from exc
+        ) from None
 
 
 def _json_safe_copy(
@@ -234,9 +305,12 @@ def _json_safe_copy(
                         (f"{path}: object keys must be strings",)
                     )
                 _require_unicode_scalar(key, label=f"{path} object key")
+                safe_segment = (
+                    key if key in _SAFE_POINTER_SEGMENTS else "<redacted>"
+                )
                 result[key] = _json_safe_copy(
                     item,
-                    path=f"{path}/{key}",
+                    path=f"{path}/{safe_segment}",
                     active=seen,
                     depth=depth + 1,
                 )
@@ -244,7 +318,7 @@ def _json_safe_copy(
         finally:
             seen.remove(identity)
     raise DBObservationError(
-        (f"{path}: unsupported JSON value type {type(value).__name__}",)
+        (f"{path}: unsupported JSON value type",)
     )
 
 
@@ -355,19 +429,23 @@ def _validate_schema(observation: Mapping[str, Any]) -> list[str]:
         errors = sorted(
             _SCHEMA_VALIDATOR.iter_errors(observation),
             key=lambda error: (
-                tuple(
-                    (type(part).__name__, str(part))
-                    for part in error.absolute_path
-                ),
-                error.message,
+                _safe_pointer(error.absolute_path),
+                error.validator if isinstance(error.validator, str) else "",
+                tuple(str(part) for part in error.schema_path),
             ),
         )
-    except (TypeError, ValueError, KeyError, RecursionError, UnicodeError) as exc:
-        _add(issues, "<root>", f"observation cannot be schema-validated safely: {exc}")
+    except (TypeError, ValueError, KeyError, RecursionError, UnicodeError):
+        _add(issues, "<root>", "observation cannot be schema-validated safely")
         return issues
     for error in errors:
-        path = "/".join(str(part) for part in error.absolute_path) or "<root>"
-        _add(issues, path, error.message)
+        # jsonschema's ``error.message`` can embed the full instance repr
+        # (notably for oneOf/anyOf). Emit only a fixed constraint diagnostic
+        # and a pointer restricted to schema-defined segments.
+        _add(
+            issues,
+            _safe_pointer(error.absolute_path),
+            _schema_validator_message(error.validator),
+        )
     return issues
 
 
@@ -377,7 +455,7 @@ def _validate_cell(
     cell: Mapping[str, Any],
     issues: list[str],
 ) -> None:
-    path = f"fields/{name}"
+    path = _safe_field_path(name)
     if name not in DB_FIELD_SPECS:
         _add(issues, path, "field is not in the effective catalog")
         return
@@ -565,7 +643,7 @@ def _validate_hash_pair(
                 f"{plain_name} must equal the exact proc-name-v1 output",
             )
     else:
-        _add(issues, "fields", f"unknown normalization requirement {normalization!r}")
+        _add(issues, "fields", "field normalization requirement is not supported")
     actual = hashlib.sha256(plain_bytes).hexdigest()
     if actual != hash_value:
         _add(issues, "fields", f"{hash_name} must equal SHA-256 of emitted {plain_name}")
@@ -607,7 +685,7 @@ def merge_multi_error_fields(
     names = list(dict.fromkeys(field_names))
     for name in names:
         if name not in DB_FIELD_SPECS:
-            raise ValueError(f"unknown DB field {name!r}")
+            raise ValueError("unknown DB field")
     block_list = list(blocks)
     merged: dict[str, dict[str, Any]] = {}
     for name in names:
@@ -945,11 +1023,12 @@ def _validate_encrypted_fields(
     for name, cell in fields.items():
         if not isinstance(cell, Mapping) or name in whitelist:
             continue
+        field_path = _safe_field_path(name)
         state = cell.get("state")
         if state == "present":
             _add(
                 issues,
-                f"fields/{name}",
+                field_path,
                 "non-whitelisted field cannot be present in an encrypted session",
             )
             continue
@@ -964,13 +1043,13 @@ def _validate_encrypted_fields(
             ):
                 _add(
                     issues,
-                    f"fields/{name}",
+                    field_path,
                     "hidden inner field must use R_ENCRYPTED_CONTENT unless a higher-precedence pre-delivery reason applies",
                 )
         else:
             _add(
                 issues,
-                f"fields/{name}",
+                field_path,
                 "hidden inner field must be not_observed rather than absent/not_applicable",
             )
 
@@ -1275,6 +1354,7 @@ def _validate_record_scope(
         if spec is None:
             continue
         scope = spec.get("scope")
+        field_path = _safe_field_path(name)
         if record_kind == "db.session":
             if scope == "session":
                 continue
@@ -1282,7 +1362,7 @@ def _validate_record_scope(
                 continue
             _add(
                 issues,
-                f"fields/{name}",
+                field_path,
                 "session record may contain session-scoped fields and auth/protocol error response cells only",
             )
         elif isinstance(record_kind, str) and record_kind in {
@@ -1299,7 +1379,7 @@ def _validate_record_scope(
                 continue
             _add(
                 issues,
-                f"fields/{name}",
+                field_path,
                 "statement record may contain statement-scoped fields and no-result-set error response cells only",
             )
         elif record_kind == "db.result_set":
@@ -1307,7 +1387,7 @@ def _validate_record_scope(
                 continue
             _add(
                 issues,
-                f"fields/{name}",
+                field_path,
                 "result-set record may contain result-scoped fields and its record key only",
             )
 
@@ -1381,21 +1461,22 @@ def _validate_semantics(observation: Mapping[str, Any]) -> list[str]:
         if not isinstance(name, str):
             _add(issues, "fields", "field names must be strings")
             continue
+        field_path = _safe_field_path(name)
         if not isinstance(cell, Mapping):
-            _add(issues, f"fields/{name}", "field cell must be an object")
+            _add(issues, field_path, "field cell must be an object")
             continue
         _validate_cell(protocol, name, cell, issues)
         predicate = DB_FIELD_PREDICATES.get(name)
         if predicate and predicate.get("op") != "always":
             truth = _predicate_truth(observation, predicate)
             if truth is False and cell.get("state") != "not_applicable":
-                _add(issues, f"fields/{name}", "must be not_applicable when its predicate is false")
+                _add(issues, field_path, "must be not_applicable when its predicate is false")
             if truth is True and cell.get("state") == "not_applicable":
-                _add(issues, f"fields/{name}", "cannot be not_applicable unless its predicate is false")
+                _add(issues, field_path, "cannot be not_applicable unless its predicate is false")
             if truth is None and cell.get("state") != "not_observed":
                 _add(
                     issues,
-                    f"fields/{name}",
+                    field_path,
                     "must be not_observed when its applicability predicate is unknown",
                 )
 
@@ -1442,7 +1523,7 @@ def _validate_semantics(observation: Mapping[str, Any]) -> list[str]:
         _add(
             issues,
             "record_kind",
-            f"{protocol} does not allow record_kind={record_kind!r}",
+            f"{protocol} does not allow the requested record_kind",
         )
     child_indices = {
         "statement": _present_int(fields.get(f"{protocol}.statement_index")),
@@ -1501,11 +1582,11 @@ def validate_observation(observation: Mapping[str, Any]) -> tuple[str, ...]:
     issues = _validate_schema(observation)
     try:
         issues.extend(_validate_semantics(observation))
-    except (TypeError, ValueError, KeyError, OverflowError, RecursionError, UnicodeError) as exc:
+    except (TypeError, ValueError, KeyError, OverflowError, RecursionError, UnicodeError):
         _add(
             issues,
             "<root>",
-            f"observation cannot be semantically validated safely: {exc}",
+            "observation cannot be semantically validated safely",
         )
     # Preserve order while removing duplicate messages raised by overlapping
     # schema and semantic checks.
@@ -1526,10 +1607,10 @@ def finalize_observation(observation: Mapping[str, Any]) -> dict[str, Any]:
         raise DBObservationError(("<root>: observation must be an object",))
     try:
         result = copy.deepcopy(dict(observation))
-    except (TypeError, ValueError, RecursionError) as exc:
+    except (TypeError, ValueError, RecursionError):
         raise DBObservationError(
-            (f"<root>: observation cannot be copied safely: {exc}",)
-        ) from exc
+            ("<root>: observation cannot be copied safely",)
+        ) from None
     raw_record = result.get("record_reason_codes", [])
     valid_record = [
         reason
@@ -1560,14 +1641,14 @@ def _reject_duplicate_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     result: dict[str, Any] = {}
     for key, value in pairs:
         if key in result:
-            raise DBObservationError((f"<root>: duplicate JSON object key {key!r}",))
+            raise DBObservationError(("<root>: duplicate JSON object key",))
         result[key] = value
     return result
 
 
 def _reject_json_constant(token: str) -> None:
     raise DBObservationError(
-        (f"<root>: non-standard JSON constant {token!r} is forbidden",)
+        ("<root>: non-standard JSON constant is forbidden",)
     )
 
 
@@ -1577,8 +1658,8 @@ def parse_observation(payload: str | bytes | bytearray) -> dict[str, Any]:
     if isinstance(payload, (bytes, bytearray)):
         try:
             text = bytes(payload).decode("utf-8")
-        except UnicodeDecodeError as exc:
-            raise DBObservationError((f"<root>: invalid UTF-8: {exc}",)) from exc
+        except UnicodeDecodeError:
+            raise DBObservationError(("<root>: invalid UTF-8",)) from None
     elif isinstance(payload, str):
         text = payload
     else:
@@ -1591,10 +1672,10 @@ def parse_observation(payload: str | bytes | bytearray) -> dict[str, Any]:
         )
     except DBObservationError:
         raise
-    except json.JSONDecodeError as exc:
-        raise DBObservationError((f"<root>: invalid JSON: {exc}",)) from exc
-    except (ValueError, UnicodeError, RecursionError) as exc:
-        raise DBObservationError((f"<root>: invalid JSON: {exc}",)) from exc
+    except json.JSONDecodeError:
+        raise DBObservationError(("<root>: invalid JSON",)) from None
+    except (ValueError, UnicodeError, RecursionError):
+        raise DBObservationError(("<root>: invalid JSON",)) from None
     decoded = _json_safe_copy(decoded)
     if not isinstance(decoded, Mapping):
         raise DBObservationError(("<root>: observation must be a JSON object",))

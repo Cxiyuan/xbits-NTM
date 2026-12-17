@@ -801,7 +801,14 @@ int main(int argc, char** argv) {
               << "\",\"cipher_suite\":\"0x"
               << std::hex << snapshot.cipher_suite << std::dec
               << "\",\"generation\":" << snapshot.generation
-              << ",\"fault\":\""
+              << ",\"faults\":[";
+    for (std::size_t i = 0; i < snapshot.faults.size(); ++i) {
+        if (i != 0) {
+            std::cout << ",";
+        }
+        std::cout << "\"" << xbits::db::ToString(snapshot.faults[i]) << "\"";
+    }
+    std::cout << "],\"fault\":\""
               << xbits::db::ToString(snapshot.primary_fault)
               << "\",\"fault_count\":" << snapshot.faults.size()
               << "}\n";

@@ -1,6 +1,7 @@
 #include <cstdint>
 #include <iostream>
 #include <memory>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -43,12 +44,14 @@ public:
                 std::vector<std::uint64_t>* loss_events,
                 bool invalid_feed = false,
                 bool emit_feed = true,
-                std::vector<std::string>* event_order = nullptr)
+                std::vector<std::string>* event_order = nullptr,
+                std::vector<std::uint64_t>* malformed_events = nullptr)
         : received_(received),
           loss_events_(loss_events),
           invalid_feed_(invalid_feed),
           emit_feed_(emit_feed),
-          event_order_(event_order) {}
+          event_order_(event_order),
+          malformed_events_(malformed_events) {}
 
     std::string_view protocol_name() const noexcept override { return "redis"; }
     std::string_view analyzer_version() const noexcept override { return "test-1"; }
@@ -84,22 +87,41 @@ public:
         loss_events_->push_back(capture_ts_ns);
     }
 
+    void NotifyMalformed(std::uint64_t capture_ts_ns) override {
+        if (event_order_ != nullptr) {
+            event_order_->push_back("malformed");
+        }
+        if (malformed_events_ != nullptr) {
+            malformed_events_->push_back(capture_ts_ns);
+        }
+    }
+
     ObservationBatch Finish(std::uint64_t capture_ts_ns) override {
         if (event_order_ != nullptr) {
             event_order_->push_back("finish");
         }
         ++finish_calls_;
-        if (loss_events_->empty()) {
+        std::optional<ReasonCode> fault_reason;
+        Visibility fault_visibility = Visibility::kClear;
+        if (!loss_events_->empty()) {
+            fault_reason = ReasonCode::kCaptureLoss;
+            fault_visibility = Visibility::kCaptureLoss;
+        } else if (malformed_events_ != nullptr &&
+                   !malformed_events_->empty()) {
+            fault_reason = ReasonCode::kMalformedRecord;
+            fault_visibility = Visibility::kMalformed;
+        }
+        if (!fault_reason.has_value()) {
             return {};
         }
         Observation observation = FakeObservation(RecordKind::kSession,
                                                   capture_ts_ns);
-        observation.visibility = Visibility::kCaptureLoss;
+        observation.visibility = fault_visibility;
         observation.fields = {
             FieldCell::PresentString("redis.connection_outcome", "incomplete",
                                      WitnessType::kDerivedProtocolState),
             FieldCell::NotObserved("redis.auth_mechanism",
-                                   ReasonCode::kCaptureLoss),
+                                   *fault_reason),
         };
         FinalizeObservation(observation);
         ObservationBatch batch;
@@ -115,6 +137,7 @@ private:
     bool invalid_feed_ = false;
     bool emit_feed_ = true;
     std::vector<std::string>* event_order_ = nullptr;
+    std::vector<std::uint64_t>* malformed_events_ = nullptr;
     int feed_calls_ = 0;
     int finish_calls_ = 0;
 };
@@ -275,6 +298,83 @@ void TestCompletePrefixPrecedesCaptureLossNotification() {
            "capture-loss finish did not emit incomplete outcome");
 }
 
+void TestMalformedFaultPreservesEarlierRecords() {
+    std::string received;
+    std::vector<std::uint64_t> loss;
+    std::vector<std::uint64_t> malformed;
+    std::vector<std::string> events;
+    std::vector<std::string> records;
+    ValidatingJsonEmitter emitter([&](Protocol, std::string_view record) {
+        records.emplace_back(record);
+        return true;
+    });
+    SessionRuntime runtime(
+        Binding(),
+        FourTuple{"tcp", "10.0.0.1", 50009, "10.0.0.2", 6379},
+        std::make_unique<FakeDecoder>(&received, &loss, false, true, &events,
+                                      &malformed),
+        emitter);
+
+    runtime.Feed(TcpPacket{Direction::kClientToServer, 10, false, false,
+                           false, false, 150},
+                 Bytes("GET"));
+    runtime.NoteMalformed(151);
+    runtime.NoteMalformed(152);
+    runtime.Finish(160);
+
+    Expect(malformed == std::vector<std::uint64_t>{151},
+           "malformed notification was not once-only");
+    Expect(loss.empty(),
+           "malformed notification generated capture loss");
+    Expect(events == std::vector<std::string>{"feed", "malformed", "finish"},
+           "malformed notification order did not follow feed then finish");
+    Expect(records.size() == 2,
+           "per-malformed notification destroyed the earlier complete record");
+    if (records.size() == 2) {
+        Expect(records.front().find("\"redis.command\"") != std::string::npos,
+               "complete command preceded malformed fault was lost");
+        Expect(records.back().find("\"value\":\"incomplete\"") !=
+                   std::string::npos,
+               "malformed finish did not emit incomplete outcome");
+        Expect(records.back().find("\"R_MALFORMED_RECORD\"") !=
+                   std::string::npos,
+               "malformed finish did not carry R_MALFORMED_RECORD");
+        Expect(records.back().find("\"visibility\":\"malformed\"") !=
+                   std::string::npos,
+               "malformed finish did not carry malformed visibility");
+    }
+    runtime.NoteMalformed(170);
+    Expect(malformed.size() == 1,
+           "post-Finish malformed notification reached the decoder");
+}
+
+void TestCaptureLossOutranksMalformedInRuntime() {
+    std::string received;
+    std::vector<std::uint64_t> loss;
+    std::vector<std::uint64_t> malformed;
+    std::vector<std::string> records;
+    ValidatingJsonEmitter emitter([&](Protocol, std::string_view record) {
+        records.emplace_back(record);
+        return true;
+    });
+    SessionRuntime runtime(
+        Binding(),
+        FourTuple{"tcp", "10.0.0.1", 50010, "10.0.0.2", 6379},
+        std::make_unique<FakeDecoder>(&received, &loss, false, true, nullptr,
+                                      &malformed),
+        emitter);
+
+    runtime.NoteMalformed(150);
+    runtime.NoteCaptureLoss(151);
+    runtime.Finish(160);
+    Expect(malformed == std::vector<std::uint64_t>{150} &&
+               loss == std::vector<std::uint64_t>{151},
+           "combined ranked fault notifications were not delivered once");
+    Expect(records.size() == 1 &&
+               records.back().find("\"R_CAPTURE_LOSS\"") != std::string::npos,
+           "capture loss did not outrank malformed fault in the decoder");
+}
+
 void TestMissingDecoderAndInvalidBatch() {
     std::vector<std::string> records;
     ValidatingJsonEmitter emitter([&](Protocol, std::string_view record) {
@@ -337,6 +437,8 @@ int main() {
     TestUnresolvedReassemblyCaptureLoss();
     TestExternalTruncationNotification();
     TestCompletePrefixPrecedesCaptureLossNotification();
+    TestMalformedFaultPreservesEarlierRecords();
+    TestCaptureLossOutranksMalformedInRuntime();
     TestMissingDecoderAndInvalidBatch();
     TestEmptyBatchDoesNotWrite();
     if (failures != 0) {
