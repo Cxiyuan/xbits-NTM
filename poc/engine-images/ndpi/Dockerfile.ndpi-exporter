@@ -28,6 +28,15 @@ RUN set -eux; \
     getent group xbits >/dev/null || groupadd --system xbits; \
     getent group xbits-io-ndpi; getent group xbits
 COPY --from=exporter-build /src/exporter/xbits-ndpi-exporter /opt/xbits/ndpi/bin/xbits-ndpi-exporter
+# Runtime healthcheck: PID 1 AF_PACKET handle + a live status listener owned by
+# PID 1 (a stale socket file after SIGKILL is rejected). Shared with Zeek from
+# the deploy directory so the image and the compose deployment cannot drift.
+COPY poc/capture-gateway/deploy/xbits-healthcheck-status-socket.sh /usr/local/bin/xbits-healthcheck-status-socket
+RUN --network=none set -eux; \
+    chmod 0755 /usr/local/bin/xbits-healthcheck-status-socket; \
+    /bin/sh -n /usr/local/bin/xbits-healthcheck-status-socket
+HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=3 \
+    CMD ["/bin/sh", "/usr/local/bin/xbits-healthcheck-status-socket"]
 RUN --network=none set -eux; \
     chmod 0755 /opt/xbits/ndpi/bin/xbits-ndpi-exporter; \
     ln -sfn /opt/xbits/ndpi/bin/xbits-ndpi-exporter /usr/local/bin/xbits-ndpi-exporter; \

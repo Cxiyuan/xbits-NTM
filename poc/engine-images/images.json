@@ -430,6 +430,24 @@
       },
       "evidence_closure": "poc/engine-images/zeek/evidence-closure.json",
       "evidence_closure_sha256": "3d3f76596cebe0a022955c402bd4b1deb47c271a76f03a5e31b8a89247e0a58c"
+    },
+    {
+      "engine": "db_plugin",
+      "version": "pending",
+      "stage": "pending_actions_build",
+      "delivery_eligible": false,
+      "internal_only": true,
+      "image": null,
+      "tags": {},
+      "image_id": null,
+      "runtime_env_key": "DB_PLUGIN_IMAGE",
+      "pending_actions_build": true,
+      "note": "Final Zeek image that carries the xbits-db plugin (DB typed logs) and its site/plugin scripts. Its immutable tag, image_id/digest, build commit and script SHA are registered only by the GitHub Actions build after the runtime PRs merge; preflight fails closed until this entry carries the approved id. The old base acceptance image 311a4e00 and the nDPI image bec7d433 are not DB plugin images and must never be used here.",
+      "requires": [
+        "xbits-db plugin compiled against Zeek 9.0.2",
+        "xbits_logwriter plugin",
+        "DB site scripts and field coverage overlay"
+      ]
     }
   ]
 }

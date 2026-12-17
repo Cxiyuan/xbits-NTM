@@ -188,9 +188,22 @@ struct xbits_exporter {
 
 static volatile sig_atomic_t g_stop_requested = 0;
 
+/* Set only while a live capture handle is open (and cleared again before
+ * pcap_close), so the async-signal handler can interrupt a blocked
+ * pcap_next_ex() without ever touching a closed handle. pcap_breakloop() is
+ * documented as safe to call from a signal handler: it only sets a flag on the
+ * handle and wakes a Linux interface read blocked in poll(2). An idle link
+ * otherwise never returns from pcap_next_ex() and SIGTERM only surfaces after
+ * Docker's 10 s grace period expires (SIGKILL/exit 137). */
+static pcap_t *volatile g_signal_pcap = NULL;
+
 static void xbits_signal_handler(int signum) {
+    pcap_t *handle = g_signal_pcap;
     (void)signum;
     g_stop_requested = 1;
+    if (handle != NULL) {
+        pcap_breakloop(handle);
+    }
 }
 
 /* ------------------------------------------------------------------------- */
@@ -1984,6 +1997,10 @@ int main(int argc, char **argv) {
         }
     } else {
         uint64_t last_scan_ms = 0;
+        /* Publish the live handle for the signal handler; cleared before the
+         * close below so a late SIGTERM never calls pcap_breakloop on a freed
+         * pcap_t. */
+        g_signal_pcap = pcap;
         while (!g_stop_requested) {
             struct pcap_pkthdr *header = NULL;
             const u_char *packet = NULL;
@@ -1996,10 +2013,23 @@ int main(int argc, char **argv) {
                     xbits_expire_idle_flows(&exporter, now_ms);
                     last_scan_ms = now_ms;
                 }
+            } else if (rc == PCAP_ERROR_BREAK) {
+                /* Only pcap_breakloop() from the SIGTERM/SIGINT handler returns
+                 * PCAP_ERROR_BREAK; a read timeout returns 0. Leave through the
+                 * normal cleanup either way. */
+                break;
+            } else if (rc < 0) {
+                fprintf(stderr, "xbits-ndpi-exporter: pcap_next_ex: %s\n",
+                        pcap_geterr(pcap));
+                break;
             }
             xbits_serve_status(&exporter);
             xbits_flush_nonblocking(&exporter);
+            if (g_stop_requested) {
+                break;
+            }
         }
+        g_signal_pcap = NULL;
     }
     pcap_close(pcap);
     xbits_emit_and_clear_flows(&exporter);

@@ -274,3 +274,176 @@ After either branch, confirm the legacy path no longer exists and that
 last_epoch, then start the gateway normally (or rerun the interrupted
 --init-local-state/--reset-local-state command). Do not copy the legacy sidecar
 back into the configuration directory.
+
+7. Supervisor: systemd unit, boot start and health probe
+
+The build artifact now carries xbits-kafka-connector-gateway.service and
+xbits-connector-gateway-ready.sh next to the binary, config.example.json and
+this note. Install them (paths match the unit):
+  install -d -m 0755 /opt/xbits-ntm/connector-gateway/bin
+  install -m 0755 xbits-kafka-connector-gateway \
+    /opt/xbits-ntm/connector-gateway/bin/xbits-kafka-connector-gateway
+  install -m 0755 xbits-connector-gateway-ready.sh \
+    /opt/xbits-ntm/connector-gateway/bin/xbits-connector-gateway-ready.sh
+  install -d -m 0750 -o 0 -g xbits-sideband /etc/xbits-ntm/connector-gateway
+  install -m 0640 -o 0 -g xbits-sideband config.example.json \
+    /etc/xbits-ntm/connector-gateway/config.json
+  # Create the optional env file from the packaged example only when the target
+  # does not exist yet (never overwrite a filled deployment file), then fill it
+  # from the deployment secret store. It must stay root:root 0600.
+  if [ ! -e /etc/xbits-ntm/connector-gateway/connector-gateway.env ]; then
+    install -m 0600 -o 0 -g 0 connector-gateway.env.example \
+      /etc/xbits-ntm/connector-gateway/connector-gateway.env
+  fi
+  install -m 0644 LOCAL-STATE.txt /opt/xbits-ntm/connector-gateway/LOCAL-STATE.txt
+  install -m 0644 xbits-kafka-connector-gateway.service /etc/systemd/system/
+  # The root preflight oneshot (no EnvironmentFile) and its script ship in both
+  # artifacts; the connector unit Requires/After it.
+  install -m 0644 xbits-preflight.service /etc/systemd/system/
+  # The shared read-only preflight ships in both artifacts; install it once:
+  install -d -m 0755 /opt/xbits-ntm/bin
+  install -m 0755 xbits-deploy-preflight.sh \
+    /opt/xbits-ntm/bin/xbits-deploy-preflight.sh
+  systemctl daemon-reload
+  systemctl start xbits-preflight.service
+  systemctl enable --now xbits-kafka-connector-gateway.service
+
+Unit behavior:
+  - Type=simple, User=1000 (same gateway peer-UID contract as the engines),
+    Group=xbits-sideband, Restart=always, RestartSec=2s; WantedBy=multi-user.target
+    so a reboot starts the data-plane gateway without manual commands.
+  - It does not use RuntimeDirectory=xbits: /run/xbits must stay root:root 0755
+    so UID 1000 cannot plant symlinks that the root ExecStartPre steps follow.
+    The root steps reject symlinked paths (`[ -L "$d" ] && exit 1`), create
+    /run/xbits as root and then the ready/status/sockets/sideband
+    subdirectories with the deployment owners/modes. Engine containers
+    bind-mount /run/xbits, so it must survive a gateway restart (it does; it is
+    tmpfs and is recreated, never removed by this unit).
+  - The configuration directory must be traversable by xbits-sideband (0750
+    root:xbits-sideband) and config.json 0640 root:xbits-sideband. The
+    EnvironmentFile (connector-gateway.env) is read by systemd as root and
+    overrides the unit's Environment=, so it must be root:root 0600.
+  - StateDirectory lists only the leaves
+    (xbits-ntm/connector-gateway-state xbits-ntm/connector-gateway-epoch).
+    systemd creates the shared parent /var/lib/xbits-ntm as root:root 0755 and
+    it must never be chowned to UID 1000: a UID 1000 owned parent would let the
+    gateway replace a leaf with a symlink that systemd recursively chowns on the
+    next start (B3). The leaves themselves are mode 0700 owned by UID 1000,
+    matching section 1. The configuration directory may stay read-only for
+    UID 1000.
+  - SupplementaryGroups=xbits xbits-sideband xbits-io-{suricata,zeek,ndpi}
+    makes socket group ownership (ApplySocketGroupOwnership) and the connect
+    checks independent of a passwd entry for UID 1000. The preflight therefore
+    only proves that those groups exist (R5); `usermod -aG` remains the operator
+    aid for manual runs.
+  - Validation is not inline: the unit Requires/After xbits-preflight.service
+    (root, no EnvironmentFile, fixed PATH, Requires/After docker.service, and a
+    root ExecStartPre that recreates /run/xbits + /run/xbits/config-root), which
+    checks static /etc/xbits-ntm
+    permissions (0750 root:xbits-sideband, config 0640), connector-gateway.env as
+    root:root 0600 with no PATH/LD_*/PYTHONPATH/ENGINES_ENV/XBITS_PREFLIGHT_*
+    keys and no duplicate keys (leading whitespace is accepted like systemd; an
+    'export ' prefix that only docker compose strips is rejected), no symlinked
+    state leaf, the /var/lib/xbits-ntm
+    parent as
+    root:root 0755, state_root/epoch-root
+    0700 uid 1000, registration sidecar 0600
+    uid 1000 with schema xbits.local-state.registration.v1, non-empty
+    probe_id/iface/gateway_instance_id/registered_at (RFC3339), last_epoch >= 1
+    and identity matching the connector config, the legacy /etc/xbits marker
+    absent, and group existence. It then runs --check-config (pure validation;
+    it creates no state, sockets or Kafka client). The unit never runs
+    --init-local-state or --reset-local-state: the first install remains the
+    manual, confirmed step described above, and a missing registration sidecar
+    fails closed and is visible in journalctl instead of silently creating new
+    local state. The preflight has no skip switch: XBITS_PREFLIGHT_SKIP_*
+    variables are rejected even when they arrive through an EnvironmentFile.
+  - ExecStartPost runs xbits-connector-gateway-ready.sh, which waits up to 30 s
+    for the existing xbits.socket_ready.v1 markers and applies the same checks as
+    internal/ready.Healthcheck() (gateway_pid alive, socket inode matches the
+    ready file). A gateway that never binds its data sockets fails the unit
+    instead of staying "active" but not forwarding.
+
+Verification:
+  /opt/xbits-ntm/bin/xbits-deploy-preflight.sh --connector
+  systemctl is-enabled xbits-kafka-connector-gateway.service
+  systemctl is-active  xbits-kafka-connector-gateway.service
+  journalctl -u xbits-kafka-connector-gateway.service -b
+  /opt/xbits-ntm/connector-gateway/bin/xbits-connector-gateway-ready.sh --timeout 5
+  kill -9 <gateway_pid>; systemctl is-active xbits-kafka-connector-gateway.service
+(expect an automatic restart within a few seconds, ready markers rewritten, no
+epoch rollback and no local-state loss warning).
+
+8. Migration from the old /etc/xbits marker and the connector preflight
+
+The old file /etc/xbits/gateway-config.json.state-initialized is only a marker
+next to the old configuration file. The new configuration keeps its local state
+under <state_root> (the state_root value in the new config.json), and the only
+accepted registration sidecar is <state_root>/registration.json. Migration
+means moving that marker into the sidecar contract once; it never means copying
+the old file and leaving the legacy path behind, because the fail-closed check
+in section 6 rejects a legacy sidecar while the new one exists.
+
+Prerequisites (root):
+  STATE_ROOT="<state_root from /etc/xbits-ntm/connector-gateway/config.json>"
+  BACKUP="/var/backups/xbits-ntm/$(date -u +%Y%m%dT%H%M%SZ)"
+  install -d -m 0700 "$BACKUP"
+  test -d "$STATE_ROOT" || \
+    install -d -m 0700 -o 1000 -g xbits-sideband "$STATE_ROOT"
+  if [ -e /etc/xbits/gateway-config.json.state-initialized ]; then
+    cp -a /etc/xbits/gateway-config.json.state-initialized "$BACKUP/"
+  fi
+
+Case A: <state_root>/registration.json missing and the old marker exists
+  # 1. The backup from the prerequisites holds the only copy of the old marker.
+  # 2. Move, do not copy: the legacy path must disappear.
+  mv /etc/xbits/gateway-config.json.state-initialized \
+     "$STATE_ROOT/registration.json"
+  chown 1000:xbits-sideband "$STATE_ROOT/registration.json"
+  chmod 0600 "$STATE_ROOT/registration.json"
+  test ! -e /etc/xbits/gateway-config.json.state-initialized
+  # 3. Validate the contract without creating sockets or a Kafka client.
+  /opt/xbits-ntm/connector-gateway/bin/xbits-kafka-connector-gateway \
+    --config /etc/xbits-ntm/connector-gateway/config.json --check-config
+  # 4. Record the sidecar identity, last_epoch, UID, group and mode in the
+  #    acceptance log; compare them with the old deployment record.
+
+Case B: <state_root>/registration.json already exists
+  Do not overwrite it and do not run --init-local-state. Verify only:
+    stat -c '%a %u %g %n' "$STATE_ROOT" "$STATE_ROOT/registration.json"
+    # state_root 0700 uid 1000; registration sidecar 0600 uid 1000
+    /opt/xbits-ntm/connector-gateway/bin/xbits-kafka-connector-gateway \
+      --config /etc/xbits-ntm/connector-gateway/config.json --check-config
+  If the sidecar identity or last_epoch does not match this probe, or the UID /
+  mode is wrong, fail closed and follow section 3; do not rebuild the sidecar by
+  hand.
+
+Fail-closed rules
+  - registration sidecar missing, corrupt, or UID/mode/schema/identity mismatch:
+    the gateway exits; stop the unit and investigate instead of recreating it.
+  - never delete the state directory, never edit the sidecar by hand, and never
+    use --init-local-state or --reset-local-state to recover an unknown state.
+    --init-local-state is only for a confirmed empty first installation;
+    --reset-local-state needs the operator/platform confirmed new epoch.
+  - once Case A moved the marker, the legacy path must not exist again.
+
+Connector preflight (before `systemctl enable --now`, PASS/FAIL plus evidence;
+`/opt/xbits-ntm/bin/xbits-deploy-preflight.sh --connector` covers the first nine
+items and prints PASS/FAIL for each)
+  [ ] /etc/xbits-ntm/connector-gateway/config.json readable by uid 1000
+      (directory 0750 root:xbits-sideband, file 0640 root:xbits-sideband)
+  [ ] connector-gateway.env exists root:root 0600 (EnvironmentFile is read by
+      root and overrides the unit Environment=)
+  [ ] <state_root> 0700 uid 1000 and the epoch high-water root 0700 uid 1000
+  [ ] <state_root>/registration.json 0600 uid 1000 (Case B), or moved by Case A,
+      with schema xbits.local-state.registration.v1, non-empty
+      probe_id/iface/gateway_instance_id/registered_at, last_epoch >= 1 and the
+      identity matching config.json
+  [ ] legacy /etc/xbits/gateway-config.json.state-initialized backed up and gone
+  [ ] --check-config exits 0
+  [ ] /run/xbits/ready exists 0755 1000:xbits-sideband and uid 1000 can write it
+      (tmpfs, recreated by the root ExecStartPre steps after a reboot)
+  [ ] the groups xbits, xbits-sideband and xbits-io-{suricata,zeek,ndpi} exist
+      (membership comes from the unit SupplementaryGroups=; use usermod -aG only
+      for manual runs)
+  [ ] rollback material from DEPLOYMENT.txt 6.1a is present and readable

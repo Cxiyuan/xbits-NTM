@@ -1,28 +1,74 @@
 [Unit]
 Description=Unified capture gateway (P0 control plane)
-Documentation=file:/opt/xbits-ntm/capture-gateway/README.md
-After=network-online.target
+Documentation=file:/opt/xbits-ntm/capture-gateway/DEPLOYMENT.txt
+After=network-online.target xbits-preflight.service
 Wants=network-online.target
+Requires=xbits-preflight.service
+Before=xbits-engines.service
+StartLimitIntervalSec=60
+StartLimitBurst=10
 
 [Service]
 Type=simple
-User=ntm-capture
-Group=ntm-capture
+# UID 1000 is the gateway identity fixed by the local-socket peer-UID contract:
+# every engine status/data socket authenticates SO_PEERCRED == 1000, and
+# DEPLOYMENT.txt section 1 documents the UID 1000 probe account. The account
+# must also belong to xbits and the xbits-io-<engine> groups (systemd
+# initializes supplementary groups from the /etc/group membership).
+User=1000
+Group=xbits-sideband
+# Deterministic socket access for the peer-UID contract: engine data/status
+# sockets are group owned by xbits/xbits-io-*, and explicit groups also cover a
+# UID 1000 without a passwd entry (P3).
+SupplementaryGroups=xbits xbits-sideband xbits-io-suricata xbits-io-zeek xbits-io-ndpi
+# EnvironmentFile= is under /etc but a mis-created env file (wrong mode/group)
+# must not smuggle loader hooks into the root ExecStartPre steps. systemd applies
+# UnsetEnvironment= to every process of the unit after EnvironmentFile= is read.
+UnsetEnvironment=LD_PRELOAD LD_LIBRARY_PATH LD_AUDIT PYTHONPATH
+# Only the gateway's own private runtime dir is managed here. The shared
+# /run/xbits tmpfs tree is deliberately NOT a RuntimeDirectory: systemd would
+# own its top level as User= (and recursively chown an existing tree back to
+# UID 1000), which would let the unprivileged gateway plant symlinks that the
+# root ExecStartPre steps below would follow. /run/xbits stays root:root 0755
+# and is created by root, so UID 1000 can never redirect those steps.
+RuntimeDirectory=xbits-ntm/capture-gateway
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
+# Root-side creation of the shared tree. Every path is rejected if it is a
+# symlink first, then the top level is rootified; after that the unprivileged
+# UIDs can no longer modify /run/xbits, so the leaf installs cannot be tricked
+# into following an attacker-supplied link (CWE-59). Restart=always re-runs
+# these steps, so the guard is required, not cosmetic.
+ExecStartPre=+/bin/sh -c 'set -eu; for d in /run /run/xbits; do if [ -L "$d" ]; then echo "xbits: refusing symlinked runtime path $d" >&2; exit 1; fi; done; /usr/bin/install -d -o 0 -g 0 -m 0755 /run/xbits'
+ExecStartPre=+/bin/sh -c 'set -eu; for d in /run/xbits/sockets /run/xbits/ready /run/xbits/ready-tmp /run/xbits/sideband /run/xbits/status /run/xbits/config /run/xbits/config-root /run/xbits/recordings /run/xbits/suricata-logs; do if [ -L "$d" ]; then echo "xbits: refusing symlinked runtime path $d" >&2; exit 1; fi; done; /usr/bin/install -d -o 1000 -g xbits-sideband -m 0755 /run/xbits/sockets /run/xbits/ready /run/xbits/ready-tmp /run/xbits/sideband; /usr/bin/install -d -o 1000 -g xbits -m 0775 /run/xbits/status /run/xbits/config; /usr/bin/install -d -o 1000 -g xbits-sideband -m 0770 /run/xbits/recordings; /usr/bin/install -d -o 0 -g 0 -m 755 /run/xbits/config-root; /usr/bin/install -d -o 0 -g 0 -m 1777 /run/xbits/suricata-logs'
+# Validation runs in xbits-preflight.service (root, no EnvironmentFile), which
+# this unit Requires/After: no EnvironmentFile of this unit can influence it.
 ExecStart=/opt/xbits-ntm/capture-gateway/bin/capture-gateway --config /etc/xbits-ntm/capture-gateway/config.json --state-dir /var/lib/xbits-ntm/capture-gateway
+# Polls the existing GET /readyz endpoint; a gateway that never becomes ready
+# fails this unit instead of sitting "active" with a dead control plane.
+ExecStartPost=/opt/xbits-ntm/capture-gateway/bin/xbits-capture-gateway-ready.sh
+# EnvironmentFile is read by systemd (root) before the service drops to UID
+# 1000 and overrides the Environment= defaults below, so it must stay
+# root:root 0600 (DEPLOYMENT.txt section 6).
 EnvironmentFile=-/etc/xbits-ntm/capture-gateway/capture-gateway.env
 Environment=XBITS_SURICATA_CONFIG=/etc/suricata/suricata.yaml
+Environment=XBITS_CAPTURE_GATEWAY_READY_URL=http://127.0.0.1:8081/readyz
+Environment=XBITS_CAPTURE_GATEWAY_READY_TIMEOUT=15
 AmbientCapabilities=CAP_NET_RAW CAP_NET_ADMIN
 CapabilityBoundingSet=CAP_NET_RAW CAP_NET_ADMIN
 NoNewPrivileges=true
 ProtectSystem=strict
 ProtectHome=true
 PrivateTmp=true
-RuntimeDirectory=xbits-ntm/capture-gateway
-StateDirectory=xbits-ntm xbits-ntm/capture-gateway
+# Only the leaf: systemd creates the /var/lib/xbits-ntm parent as root:root
+# 0755. Listing the shared parent would hand it to User= and let UID 1000 swap a
+# leaf for a symlink that systemd recursively chowns on the next start.
+StateDirectory=xbits-ntm/capture-gateway
 StateDirectoryMode=0700
 ReadWritePaths=/var/lib/xbits-ntm /var/lib/xbits-ntm/capture-gateway /run/xbits-ntm/capture-gateway /run/xbits
-Restart=on-failure
+Restart=always
 RestartSec=2s
+TimeoutStartSec=45s
 TimeoutStopSec=15s
 
 [Install]

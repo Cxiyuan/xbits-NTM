@@ -1,0 +1,61 @@
+[Unit]
+Description=xbits Kafka connector gateway (data plane)
+Documentation=file:/opt/xbits-ntm/connector-gateway/LOCAL-STATE.txt
+After=network-online.target xbits-preflight.service
+Wants=network-online.target
+Requires=xbits-preflight.service
+Before=xbits-engines.service
+StartLimitIntervalSec=60
+StartLimitBurst=10
+
+[Service]
+Type=simple
+# Same UID 1000 gateway identity as the engines' SO_PEERCRED contract; the
+# account's supplementary groups (xbits, xbits-io-*) provide socket access.
+User=1000
+Group=xbits-sideband
+# Socket group ownership (ApplySocketGroupOwnership) and connect checks need the
+# xbits-io-* groups; explicit entries also cover an account without a passwd
+# entry (B3).
+SupplementaryGroups=xbits xbits-sideband xbits-io-suricata xbits-io-zeek xbits-io-ndpi
+# connector-gateway.env is root:root 0600, but a mis-created file must not inject
+# loader hooks into the root ExecStartPre steps (N1, advisor round 3).
+UnsetEnvironment=LD_PRELOAD LD_LIBRARY_PATH LD_AUDIT PYTHONPATH
+# No RuntimeDirectory=xbits: systemd would own /run/xbits as UID 1000 and the
+# root ExecStartPre steps below could be redirected through a symlink planted
+# in it. /run/xbits stays root:root 0755 and is created by root with a guard.
+# state_root and the epoch high-water root are persistent (StateDirectory),
+# see LOCAL-STATE.txt.
+ExecStartPre=+/bin/sh -c 'set -eu; for d in /run /run/xbits; do if [ -L "$d" ]; then echo "xbits-kafka-connector-gateway: refusing symlinked runtime path $d" >&2; exit 1; fi; done; /usr/bin/install -d -o 0 -g 0 -m 0755 /run/xbits'
+ExecStartPre=+/bin/sh -c 'set -eu; for d in /run/xbits/sockets /run/xbits/ready /run/xbits/ready-tmp /run/xbits/sideband /run/xbits/status /run/xbits/config; do if [ -L "$d" ]; then echo "xbits-kafka-connector-gateway: refusing symlinked runtime path $d" >&2; exit 1; fi; done; /usr/bin/install -d -o 1000 -g xbits-sideband -m 0755 /run/xbits/sockets /run/xbits/ready /run/xbits/ready-tmp /run/xbits/sideband; /usr/bin/install -d -o 1000 -g xbits -m 0775 /run/xbits/status /run/xbits/config'
+# Validation runs in xbits-preflight.service (root, no EnvironmentFile), which
+# this unit Requires/After: no EnvironmentFile of this unit can influence it.
+# Pure validation: does not create state, sockets or a Kafka client.
+ExecStartPre=/opt/xbits-ntm/connector-gateway/bin/xbits-kafka-connector-gateway --config /etc/xbits-ntm/connector-gateway/config.json --check-config
+ExecStart=/opt/xbits-ntm/connector-gateway/bin/xbits-kafka-connector-gateway --config /etc/xbits-ntm/connector-gateway/config.json
+# Waits for the xbits.socket_ready.v1 markers and applies the same pid/inode
+# checks as internal/ready.Healthcheck(); a gateway that never binds its data
+# sockets fails the unit instead of sitting "active" but not forwarding.
+ExecStartPost=/opt/xbits-ntm/connector-gateway/bin/xbits-connector-gateway-ready.sh --timeout 30
+# Read by systemd (root) before the drop to UID 1000 and overrides the unit's
+# Environment=; keep it root:root 0600 (LOCAL-STATE.txt section 4).
+EnvironmentFile=-/etc/xbits-ntm/connector-gateway/connector-gateway.env
+# Leaves only: /var/lib/xbits-ntm stays root:root 0755 and is created by
+# systemd as the intermediate directory, never chowned to UID 1000 (B3).
+StateDirectory=xbits-ntm/connector-gateway-state xbits-ntm/connector-gateway-epoch
+StateDirectoryMode=0700
+ReadWritePaths=/var/lib/xbits-ntm /run/xbits
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+# Do not auto-run --init-local-state: first install is a manual, confirmed step
+# (LOCAL-STATE.txt). A missing registration sidecar therefore fails closed and
+# is visible in journalctl instead of silently creating new local state.
+Restart=always
+RestartSec=2s
+TimeoutStartSec=60s
+TimeoutStopSec=30s
+
+[Install]
+WantedBy=multi-user.target

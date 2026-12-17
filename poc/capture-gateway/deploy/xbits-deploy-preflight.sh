@@ -1,0 +1,1018 @@
+#!/bin/sh
+# xbits deployment preflight: read-only, fail-closed checks for one component.
+#
+# It never creates, moves or chmods anything. Every FAIL prints the reason on
+# stderr and the script exits 1, so a systemd ExecStartPre or a manual run stops
+# the deployment instead of starting with a missing state, a legacy marker, an
+# incomplete engines.env, a writable env file, or an image that is not the
+# approved one.
+#
+# Usage: xbits-deploy-preflight.sh [--capture|--connector|--engines|--db|--all]
+#
+# Validation roots are FIXED. The units load their EnvironmentFile as root, so
+# an env file must never be able to change what is validated or where it is
+# found: every XBITS_PREFLIGHT_* variable in the environment is rejected, and
+# the compose path, preflight binaries and manifest are hardcoded below. The
+# only way to point the checks at a temporary tree is the explicit test-only
+# command line (--test-root/--test-uid/--test-gid/--test-groups/--test-docker),
+# which the shipped units never pass.
+set -u
+
+# The unit runs this script with a fixed, root-owned PATH and no
+# EnvironmentFile. If the environment was tampered with (e.g. through an env
+# file or an inherited loader hook) the checks below would use attacker tools,
+# so refuse to run before touching any external command.
+EXPECTED_PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+if [ "${PATH:-}" != "$EXPECTED_PATH" ]; then
+    echo "FAIL PATH '${PATH:-}' is not the fixed preflight PATH $EXPECTED_PATH; run the xbits-preflight.service unit (or env -i PATH=$EXPECTED_PATH $0 --all)" >&2
+    exit 1
+fi
+for loader_var in LD_PRELOAD LD_LIBRARY_PATH LD_AUDIT PYTHONPATH; do
+    eval "loader_value=\${$loader_var:-}"
+    if [ -n "$loader_value" ]; then
+        echo "FAIL $loader_var is set in the preflight environment; the unit unsets loader hooks and refuses to validate with them present" >&2
+        exit 1
+    fi
+done
+
+MODE=""
+TEST_ROOT=""
+TEST_UID=""
+TEST_GID=""
+TEST_GROUPS=""
+TEST_GROUP_NAME=""
+TEST_DOCKER=""
+PRODUCTION_UID=1000
+PRODUCTION_ROOT_UID=0
+PRODUCTION_ROOT_GID=0
+PRODUCTION_GROUPS="xbits xbits-sideband xbits-io-suricata xbits-io-zeek xbits-io-ndpi"
+PRODUCTION_DOCKER=/usr/bin/docker
+ENGINE_ENV_KEYS="SURICATA_IMAGE ZEEK_IMAGE NDPI_IMAGE DB_PLUGIN_IMAGE XBITS_XBITS_GID XBITS_IO_SURICATA_GID XBITS_IO_ZEEK_GID XBITS_IO_NDPI_GID XBITS_NDPI_BINARY_SHA256 XBITS_NDPI_CONFIG_SHA256 XBITS_EXPORTER_BINARY_SHA256 XBITS_EXPORTER_CONFIG_SHA256 XBITS_LICENSE_SHA256 XBITS_PROBE_ID XBITS_CAPTURE_POINT_ID"
+
+fail=0
+
+usage() {
+    echo "usage: $0 [--capture|--connector|--engines|--db|--all]" >&2
+    echo "       test-only: --test-root DIR [--test-uid UID] [--test-gid GID] [--test-groups \"g1 g2\"] [--test-group-name NAME] [--test-docker PATH]" >&2
+}
+
+pass() {
+    printf 'PASS %s\n' "$*"
+}
+
+fail_check() {
+    printf 'FAIL %s\n' "$*" >&2
+    fail=1
+}
+
+# --------------------------------------------------------------------------
+# Argument parsing. Unit invocations only pass the component flag.
+# --------------------------------------------------------------------------
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        --capture|--connector|--engines|--db|--all)
+            [ -z "$MODE" ] || { usage; exit 2; }
+            MODE=$1
+            shift
+            ;;
+        --test-root)
+            [ "$#" -ge 2 ] || { usage; exit 2; }
+            TEST_ROOT=$2
+            shift 2
+            ;;
+        --test-uid)
+            [ "$#" -ge 2 ] || { usage; exit 2; }
+            TEST_UID=$2
+            shift 2
+            ;;
+        --test-gid)
+            [ "$#" -ge 2 ] || { usage; exit 2; }
+            TEST_GID=$2
+            shift 2
+            ;;
+        --test-groups)
+            [ "$#" -ge 2 ] || { usage; exit 2; }
+            TEST_GROUPS=$2
+            shift 2
+            ;;
+        --test-docker)
+            [ "$#" -ge 2 ] || { usage; exit 2; }
+            TEST_DOCKER=$2
+            shift 2
+            ;;
+        --test-group-name)
+            [ "$#" -ge 2 ] || { usage; exit 2; }
+            TEST_GROUP_NAME=$2
+            shift 2
+            ;;
+        --help|-h)
+            usage
+            exit 0
+            ;;
+        *)
+            usage
+            exit 2
+            ;;
+    esac
+done
+
+if [ -z "$TEST_ROOT" ]; then
+    if [ -n "$TEST_UID$TEST_GID$TEST_GROUPS$TEST_GROUP_NAME$TEST_DOCKER" ]; then
+        echo "--test-* flags require --test-root" >&2
+        usage
+        exit 2
+    fi
+    MODE=${MODE:---all}
+    UID_EXPECTED=$PRODUCTION_UID
+    ROOT_UID=$PRODUCTION_ROOT_UID
+    ROOT_GID=$PRODUCTION_ROOT_GID
+    GROUPS=$PRODUCTION_GROUPS
+    DOCKER_BIN=$PRODUCTION_DOCKER
+    CONFIG_ROOT=/etc/xbits-ntm
+    CONFIG_GROUP=xbits-sideband
+    PARENT_STATE=/var/lib/xbits-ntm
+    RUNTIME_CONFIG_ROOT=/run/xbits/config-root
+    CAPTURE_BIN=/opt/xbits-ntm/capture-gateway/bin/capture-gateway
+    CAPTURE_CONFIG=/etc/xbits-ntm/capture-gateway/config.json
+    CAPTURE_ENV=/etc/xbits-ntm/capture-gateway/capture-gateway.env
+    CAPTURE_STATE=/var/lib/xbits-ntm/capture-gateway
+    COMPOSE=/opt/xbits-ntm/capture-gateway/docker-compose.engines.yml
+    RENDERER=/opt/xbits-ntm/capture-gateway/render-zeek-config.py
+    IMAGE_MANIFEST=/opt/xbits-ntm/capture-gateway/engine-images.json
+    SURICATA_CONFIG=/etc/suricata/suricata.yaml
+    CONNECTOR_BIN=/opt/xbits-ntm/connector-gateway/bin/xbits-kafka-connector-gateway
+    CONNECTOR_CONFIG=/etc/xbits-ntm/connector-gateway/config.json
+    CONNECTOR_ENV=/etc/xbits-ntm/connector-gateway/connector-gateway.env
+    ENGINES_ENV=/etc/xbits-ntm/capture-gateway/engines.env
+    LEGACY_MARKER=/etc/xbits/gateway-config.json.state-initialized
+else
+    case "$TEST_ROOT" in
+        /*) ;;
+        *) echo "--test-root must be an absolute path" >&2; exit 2 ;;
+    esac
+    MODE=${MODE:---all}
+    UID_EXPECTED=${TEST_UID:-$(/usr/bin/id -u)}
+    ROOT_UID=${TEST_UID:-$(/usr/bin/id -u)}
+    ROOT_GID=${TEST_GID:-$(/usr/bin/id -g)}
+    GROUPS=${TEST_GROUPS:-$(/usr/bin/id -gn)}
+    DOCKER_BIN=${TEST_DOCKER:-$PRODUCTION_DOCKER}
+    CONFIG_ROOT=$TEST_ROOT/etc/xbits-ntm
+    CONFIG_GROUP=${TEST_GROUP_NAME:-$(/usr/bin/id -gn)}
+    PARENT_STATE=$TEST_ROOT/var/lib/xbits-ntm
+    RUNTIME_CONFIG_ROOT=$TEST_ROOT/run/xbits/config-root
+    CAPTURE_BIN=$TEST_ROOT/opt/xbits-ntm/capture-gateway/bin/capture-gateway
+    CAPTURE_CONFIG=$TEST_ROOT/etc/xbits-ntm/capture-gateway/config.json
+    CAPTURE_ENV=$TEST_ROOT/etc/xbits-ntm/capture-gateway/capture-gateway.env
+    CAPTURE_STATE=$TEST_ROOT/var/lib/xbits-ntm/capture-gateway
+    COMPOSE=$TEST_ROOT/opt/xbits-ntm/capture-gateway/docker-compose.engines.yml
+    RENDERER=$TEST_ROOT/opt/xbits-ntm/capture-gateway/render-zeek-config.py
+    IMAGE_MANIFEST=$TEST_ROOT/opt/xbits-ntm/capture-gateway/engine-images.json
+    SURICATA_CONFIG=$TEST_ROOT/etc/suricata/suricata.yaml
+    CONNECTOR_BIN=$TEST_ROOT/opt/xbits-ntm/connector-gateway/bin/xbits-kafka-connector-gateway
+    CONNECTOR_CONFIG=$TEST_ROOT/etc/xbits-ntm/connector-gateway/config.json
+    CONNECTOR_ENV=$TEST_ROOT/etc/xbits-ntm/connector-gateway/connector-gateway.env
+    ENGINES_ENV=$TEST_ROOT/etc/xbits-ntm/capture-gateway/engines.env
+    LEGACY_MARKER=$TEST_ROOT/etc/xbits/gateway-config.json.state-initialized
+fi
+
+# --------------------------------------------------------------------------
+# EnvironmentFile hardening: no validation root may come from the environment.
+# --------------------------------------------------------------------------
+injected=$(/usr/bin/printenv | /usr/bin/sed -n 's/^\(XBITS_PREFLIGHT_[A-Za-z0-9_]*\)=.*/\1/p')
+for name in $injected; do
+    fail_check "$name is set in the environment; the units load EnvironmentFile as root and it must not be able to change preflight validation roots or disable checks"
+done
+
+# --------------------------------------------------------------------------
+# Check helpers
+# --------------------------------------------------------------------------
+need_file() {
+    if [ -r "$1" ]; then
+        pass "file $1"
+    else
+        fail_check "missing or unreadable file $1"
+    fi
+}
+
+need_exec() {
+    if [ -x "$1" ]; then
+        pass "executable $1"
+    else
+        fail_check "missing or not executable $1"
+    fi
+}
+
+need_dir_mode_owner() {
+    label=$1
+    path=$2
+    mode=$3
+    owner=$4
+    group=${5:--}
+    if [ -L "$path" ]; then
+        fail_check "$label: directory $path must not be a symbolic link"
+        return
+    fi
+    if [ ! -d "$path" ]; then
+        fail_check "$label: directory $path is missing"
+        return
+    fi
+    actual_mode=$(/usr/bin/stat -c '%a' "$path" 2>/dev/null || echo '?')
+    actual_owner=$(/usr/bin/stat -c '%u' "$path" 2>/dev/null || echo '?')
+    actual_group=$(/usr/bin/stat -c '%g' "$path" 2>/dev/null || echo '?')
+    actual_group_name=$(/usr/bin/stat -c '%G' "$path" 2>/dev/null || echo '?')
+    owner_ok=0
+    group_ok=0
+    [ "$actual_mode" = "$mode" ] && [ "$actual_owner" = "$owner" ] && owner_ok=1
+    if [ "$group" = "-" ]; then
+        group_ok=1
+    else
+        case "$group" in
+            *[!0-9]*)
+                [ "$actual_group_name" = "$group" ] && group_ok=1
+                ;;
+            *)
+                [ "$actual_group" = "$group" ] && group_ok=1
+                ;;
+        esac
+    fi
+    if [ "$owner_ok" -eq 1 ] && [ "$group_ok" -eq 1 ]; then
+        pass "$label: $path mode $actual_mode uid $actual_owner gid $actual_group_name"
+    else
+        expected="mode $mode uid $owner"
+        [ "$group" = "-" ] || expected="$expected gid $group"
+        fail_check "$label: $path is mode $actual_mode uid $actual_owner gid $actual_group_name, expected $expected"
+    fi
+}
+
+need_file_mode_owner() {
+    label=$1
+    path=$2
+    mode=$3
+    owner=$4
+    group=${5:--}
+    if [ -L "$path" ]; then
+        fail_check "$label: file $path must not be a symbolic link"
+        return
+    fi
+    if [ ! -f "$path" ]; then
+        fail_check "$label: file $path is missing"
+        return
+    fi
+    actual_mode=$(/usr/bin/stat -c '%a' "$path" 2>/dev/null || echo '?')
+    actual_owner=$(/usr/bin/stat -c '%u' "$path" 2>/dev/null || echo '?')
+    actual_group=$(/usr/bin/stat -c '%g' "$path" 2>/dev/null || echo '?')
+    actual_group_name=$(/usr/bin/stat -c '%G' "$path" 2>/dev/null || echo '?')
+    mode_ok=0
+    owner_ok=0
+    group_ok=0
+    [ "$actual_mode" = "$mode" ] && mode_ok=1
+    [ "$actual_owner" = "$owner" ] && owner_ok=1
+    if [ "$group" = "-" ]; then
+        group_ok=1
+    else
+        case "$group" in
+            *[!0-9]*)
+                [ "$actual_group_name" = "$group" ] && group_ok=1
+                ;;
+            *)
+                [ "$actual_group" = "$group" ] && group_ok=1
+                ;;
+        esac
+    fi
+    if [ "$mode_ok" -eq 1 ] && [ "$owner_ok" -eq 1 ] && [ "$group_ok" -eq 1 ]; then
+        pass "$label: $path mode $actual_mode uid $actual_owner gid $actual_group"
+    else
+        expected="mode $mode uid $owner"
+        [ "$group" = "-" ] || expected="$expected gid $group"
+        fail_check "$label: $path is mode $actual_mode uid $actual_owner gid $actual_group, expected $expected"
+    fi
+}
+
+check_no_legacy_paths() {
+    label=$1
+    config=$2
+    found=0
+    for token in '/etc/xbits/' '/opt/xbits-deploy' 'state-acc'; do
+        if /usr/bin/grep -qF "$token" "$config" 2>/dev/null; then
+            fail_check "$label config $config still references the legacy path $token; complete the section 6.1 field mapping"
+            found=1
+        fi
+    done
+    [ "$found" -eq 0 ] && pass "$label config has no legacy path reference"
+}
+
+check_parent_state_dir() {
+    # B3: /var/lib/xbits-ntm must stay root:root 0755. If it is owned by UID
+    # 1000 the window is already open: systemd would recursively chown a leaf
+    # target through a symlink. The preflight only reports it; fixing it is a
+    # privileged operator step (DEPLOYMENT.txt 6.2).
+    if [ -d "$PARENT_STATE" ]; then
+        need_dir_mode_owner "state parent" "$PARENT_STATE" 755 "$ROOT_UID" "$ROOT_GID"
+    else
+        pass "state parent $PARENT_STATE absent; systemd creates it as root:root 0755"
+    fi
+}
+
+check_env_file_keys() {
+    label=$1
+    file=$2
+    # Normalize the way systemd EnvironmentFile and docker compose --env-file
+    # read keys: leading whitespace is ignored and a later duplicate wins
+    # (systemd). Dangerous keys, XBITS_PREFLIGHT_* and any duplicate key fail
+    # closed before a unit starts.
+    #
+    # NB-1b: docker compose --env-file also accepts "KEY: value" (with leading
+    # whitespace and/or an "export " prefix), while systemd EnvironmentFile does
+    # not. A line like "ZEEK_IMAGE: evil" therefore overrides an approved
+    # "ZEEK_IMAGE=<tag>" line for compose but is invisible to the systemd view,
+    # so the gate can no longer certify which value a unit loads: any ":"
+    # separator fails closed here. The same holds for an "export " prefix, which
+    # compose strips and systemd keeps as a plain, unmatched line: with
+    # "export CAPTURE_IFACE=poc0" the renderer/unit still see the default while
+    # the container is started with poc0. The resolved-config cross-check in
+    # check_compose_env keeps both guarantees if the gate is ever bypassed.
+    report=$(/usr/bin/mktemp) || {
+        fail_check "$label env: cannot create a temporary file for the key report"
+        return
+    }
+    if /usr/bin/python3 - "$file" >"$report" 2>&1 <<'PY'
+import re
+import sys
+
+path = sys.argv[1]
+dangerous = {
+    "PATH",
+    "LD_PRELOAD",
+    "LD_LIBRARY_PATH",
+    "LD_AUDIT",
+    "PYTHONPATH",
+    "ENGINES_ENV",
+}
+key_pattern = re.compile(r"^[ \t]*(export[ \t]+)?([A-Za-z_][A-Za-z0-9_]*)[ \t]*([:=])")
+seen = {}
+errors = []
+try:
+    with open(path, "r", encoding="utf-8", errors="replace") as handle:
+        lines = handle.read().splitlines()
+except OSError as exc:
+    print(f"ERR cannot read {path}: {exc}")
+    sys.exit(1)
+for number, line in enumerate(lines, 1):
+    match = key_pattern.match(line)
+    if not match:
+        continue
+    key = match.group(2)
+    if match.group(1):
+        errors.append(
+            f"key {key} at line {number} uses an 'export ' prefix; docker compose "
+            "--env-file strips it but systemd EnvironmentFile does not, so the unit "
+            "ignores the line while compose still applies it (use KEY=value)"
+        )
+    if match.group(3) != "=":
+        errors.append(
+            f"key {key} at line {number} uses ':' as its separator; docker compose "
+            "--env-file accepts it but systemd EnvironmentFile does not, so the "
+            "value a unit loads cannot be certified (use KEY=value)"
+        )
+    if key in seen:
+        errors.append(
+            f"duplicate key {key} at line {number} (first set at line {seen[key]}); "
+            "systemd uses the last value and docker compose may resolve a different one"
+        )
+    else:
+        seen[key] = number
+    if key in dangerous:
+        errors.append(f"forbidden process-control key {key} at line {number}")
+    if key.startswith("XBITS_PREFLIGHT_"):
+        errors.append(f"forbidden XBITS_PREFLIGHT_ key {key} at line {number}")
+for message in errors:
+    print(f"ERR {message}")
+sys.exit(1 if errors else 0)
+PY
+    then
+        pass "$label env file defines no control/duplicate keys"
+    else
+        while IFS= read -r line; do
+            case "$line" in
+                ERR\ *) fail_check "$label env: ${line#ERR }" ;;
+                *) printf '%s\n' "$line" ;;
+            esac
+        done < "$report"
+        fail=1
+    fi
+    /usr/bin/rm -f "$report"
+}
+
+check_groups() {
+    # Group membership is applied by the units' SupplementaryGroups=; the
+    # preflight only proves that the groups exist (R5).
+    for group in $GROUPS; do
+        if /usr/bin/getent group "$group" >/dev/null 2>&1; then
+            pass "group $group exists"
+        else
+            fail_check "group $group is missing (create it before starting the units)"
+        fi
+    done
+}
+
+check_registration() {
+    registration=$1
+    config=$2
+    result=$(/usr/bin/python3 - "$registration" "$config" <<'PY' 2>&1
+import json
+import sys
+from datetime import datetime
+
+sidecar_path, config_path = sys.argv[1], sys.argv[2]
+
+
+def err(message):
+    print(f"ERR {message}")
+    sys.exit(1)
+
+
+try:
+    with open(sidecar_path, "r", encoding="utf-8") as handle:
+        sidecar = json.load(handle)
+except (OSError, ValueError) as exc:
+    err(f"cannot read registration sidecar: {exc}")
+
+if sidecar.get("schema") != "xbits.local-state.registration.v1":
+    err(f"schema {sidecar.get('schema')!r} must be xbits.local-state.registration.v1")
+for key in ("probe_id", "iface", "gateway_instance_id"):
+    value = sidecar.get(key)
+    if not isinstance(value, str) or not value.strip():
+        err(f"{key} is required and must be a non-empty string")
+epoch = sidecar.get("last_epoch")
+if not isinstance(epoch, int) or isinstance(epoch, bool) or epoch < 1:
+    err(f"last_epoch {epoch!r} must be an integer >= 1")
+registered_at = sidecar.get("registered_at")
+if not isinstance(registered_at, str) or not registered_at.strip():
+    err("registered_at is required")
+try:
+    datetime.fromisoformat(registered_at.replace("Z", "+00:00"))
+except ValueError as exc:
+    err(f"registered_at is not RFC3339: {exc}")
+
+try:
+    with open(config_path, "r", encoding="utf-8") as handle:
+        config = json.load(handle)
+except (OSError, ValueError) as exc:
+    err(f"cannot read connector config: {exc}")
+
+expected_gateway = config.get("gateway_instance_id") or "gateway-01"
+actual = (
+    sidecar.get("probe_id"),
+    sidecar.get("iface"),
+    sidecar.get("gateway_instance_id"),
+)
+expected = (config.get("probe_id"), config.get("iface"), expected_gateway)
+if actual != expected:
+    err(
+        "registration identity "
+        f"(probe_id={actual[0]!r}, iface={actual[1]!r}, gateway_instance_id={actual[2]!r}) "
+        f"does not match the connector config "
+        f"(probe_id={expected[0]!r}, iface={expected[1]!r}, gateway_instance_id={expected[2]!r})"
+    )
+print(f"OK last_epoch={epoch}")
+PY
+    )
+    case "$result" in
+        OK*) pass "connector registration valid ($result)" ;;
+        *) fail_check "connector registration ${result#ERR }" ;;
+    esac
+}
+
+check_compose_env() {
+    if [ ! -x "$DOCKER_BIN" ]; then
+        fail_check "docker is not available at $DOCKER_BIN; the engine unit cannot start containers"
+        return
+    fi
+    config_json=$(/usr/bin/mktemp) || {
+        fail_check "cannot create a temporary file for the resolved compose config"
+        return
+    }
+    report=$(/usr/bin/mktemp) || {
+        /usr/bin/rm -f "$config_json"
+        fail_check "cannot create a temporary file for the compose identity report"
+        return
+    }
+    # The engines unit loads engines.env through EnvironmentFile but the path is
+    # fixed; a manual --all run passes the same file explicitly (R3). --format
+    # json (not -q) is required: the resolved document is what the containers
+    # actually run, so every value below can be compared with the one the
+    # preflight certified.
+    if "$DOCKER_BIN" compose --env-file "$ENGINES_ENV" -f "$COMPOSE" config --format json >"$config_json" 2>/dev/null; then
+        pass "docker compose config parses with $ENGINES_ENV"
+    else
+        fail_check "docker compose --env-file $ENGINES_ENV -f $COMPOSE config failed (incomplete or invalid engines.env?)"
+        /usr/bin/rm -f "$config_json" "$report"
+        return
+    fi
+    # NB-1b: compose --env-file resolves its own view of the file (it accepts
+    # "KEY: value", strips quotes and later lines win). Read the certified file
+    # with the systemd view only and compare it with the services, commands,
+    # group_add and environment that compose actually resolved, so a value the
+    # preflight never saw cannot reach a container.
+    if /usr/bin/python3 - "$ENGINES_ENV" "$config_json" >"$report" 2>&1 <<'PY'
+import json
+import re
+import sys
+
+env_path, config_path = sys.argv[1], sys.argv[2]
+
+# Exactly the lines the key gate certifies: "=" separators only, no "export "
+# prefix, leading whitespace, and the last value wins (the systemd
+# EnvironmentFile view). A ":" line or an "export " line is rejected by the
+# gate above; neither may be accepted here either, or this cross-check would
+# certify a value systemd never loads (compose strips "export ", the unit does
+# not, so "export CAPTURE_IFACE=poc0" leaves the unit on the default).
+certified = re.compile(r"^[ \t]*([A-Za-z_][A-Za-z0-9_]*)[ \t]*=")
+defaults = {
+    "CAPTURE_IFACE": "poc1",
+    "XBITS_GATEWAY_UID": "1000",
+    "XBITS_SURICATA_UID": "1001",
+    "XBITS_ZEEK_UID": "1002",
+    "XBITS_NDPI_UID": "1003",
+}
+values = {}
+try:
+    with open(env_path, "r", encoding="utf-8", errors="replace") as handle:
+        for line in handle.read().splitlines():
+            match = certified.match(line)
+            if not match:
+                continue
+            raw = line[match.end():].strip()
+            if len(raw) >= 2 and raw[0] == raw[-1] and raw[0] in "\"'":
+                raw = raw[1:-1]
+            values[match.group(1)] = raw
+except OSError as exc:
+    print(f"ERR cannot read {env_path}: {exc}")
+    sys.exit(1)
+try:
+    with open(config_path, "r", encoding="utf-8") as handle:
+        config = json.load(handle)
+except (OSError, ValueError) as exc:
+    print(f"ERR cannot read the resolved compose config: {exc}")
+    sys.exit(1)
+services = config.get("services")
+if not isinstance(services, dict):
+    print("ERR the resolved compose config has no services section")
+    sys.exit(1)
+
+errors = []
+
+
+def expected(key):
+    return values.get(key, defaults.get(key, ""))
+
+
+def check_equal(label, actual, wanted):
+    if actual != wanted:
+        errors.append(
+            f"{label} resolves to {actual!r} but the certified engines.env value is "
+            f"{wanted!r}; docker compose would deploy a value the preflight never verified"
+        )
+
+
+# R3/R6-DB: the image each service really starts must be the tag whose image id
+# was checked against engine-images.json above (DB_PLUGIN_IMAGE only counts when
+# it is the ZEEK_IMAGE that compose expands).
+for name, key in (("suricata", "SURICATA_IMAGE"), ("zeek", "ZEEK_IMAGE"), ("ndpi", "NDPI_IMAGE")):
+    service = services.get(name)
+    if not isinstance(service, dict):
+        errors.append(f"the resolved compose config has no {name} service")
+        continue
+    check_equal(f"compose {name} service image", service.get("image"), expected(key))
+
+
+def command_text(name):
+    service = services.get(name)
+    if not isinstance(service, dict):
+        return None
+    value = service.get("command")
+    if isinstance(value, list):
+        return " ".join(str(part) for part in value)
+    if value is None:
+        return ""
+    return str(value)
+
+
+def grab(text, pattern):
+    match = re.search(pattern, text)
+    return match.group(1) if match else None
+
+
+# The host UIDs/GIDs, the capture interface and the gateway peer UID are all
+# interpolated from engines.env; compare the resolved setpriv argv and the
+# group_add entry with the certified values.
+setpriv = {
+    "suricata": ("XBITS_SURICATA_UID", "XBITS_IO_SURICATA_GID"),
+    "zeek": ("XBITS_ZEEK_UID", "XBITS_IO_ZEEK_GID"),
+    "ndpi": ("XBITS_NDPI_UID", "XBITS_IO_NDPI_GID"),
+}
+for name, (uid_key, gid_key) in setpriv.items():
+    text = command_text(name)
+    if text is None:
+        continue
+    check_equal(
+        f"compose {name} command --reuid",
+        grab(text, r'--reuid="?([^"\s]+)"?'),
+        expected(uid_key),
+    )
+    check_equal(
+        f"compose {name} command --regid",
+        grab(text, r'--regid="?([^"\s]+)"?'),
+        expected(gid_key),
+    )
+    check_equal(
+        f"compose {name} command --groups",
+        grab(text, r'--groups="?([^"\s]+)"?'),
+        f"{expected(gid_key)},{expected('XBITS_XBITS_GID')}",
+    )
+    service = services[name]
+    group_add = service.get("group_add") or []
+    check_equal(
+        f"compose {name} group_add",
+        str(group_add[0]) if group_add else None,
+        expected("XBITS_XBITS_GID"),
+    )
+    if name == "ndpi":
+        check_equal(
+            f"compose {name} command --iface",
+            grab(text, r'--iface "?([^"\s]+)"?'),
+            expected("CAPTURE_IFACE"),
+        )
+        check_equal(
+            f"compose {name} command --gateway-uid",
+            grab(text, r'--gateway-uid "?([^"\s]+)"?'),
+            expected("XBITS_GATEWAY_UID"),
+        )
+    else:
+        # The bare -i flag; the lookbehind keeps --inh-caps from matching.
+        check_equal(
+            f"compose {name} command -i",
+            grab(text, r'(?<!\S)-i "?([^"\s]+)"?'),
+            expected("CAPTURE_IFACE"),
+        )
+
+# R6-DB provenance: the exporter reads these from the container environment.
+ndpi = services.get("ndpi")
+if isinstance(ndpi, dict):
+    environment = ndpi.get("environment") or {}
+    if isinstance(environment, list):
+        pairs = dict(item.split("=", 1) for item in environment if "=" in str(item))
+    elif isinstance(environment, dict):
+        pairs = {str(key): str(value) for key, value in environment.items()}
+    else:
+        pairs = {}
+    for key in (
+        "XBITS_NDPI_BINARY_SHA256",
+        "XBITS_NDPI_CONFIG_SHA256",
+        "XBITS_EXPORTER_BINARY_SHA256",
+        "XBITS_EXPORTER_CONFIG_SHA256",
+        "XBITS_LICENSE_SHA256",
+    ):
+        check_equal(f"compose ndpi environment {key}", pairs.get(key), expected(key))
+
+for message in errors:
+    print(f"ERR {message}")
+if errors:
+    sys.exit(1)
+print("OK every resolved compose image, uid/gid, interface and provenance value matches the certified engines.env")
+sys.exit(0)
+PY
+    then
+        while IFS= read -r line; do
+            case "$line" in
+                OK\ *) pass "${line#OK }" ;;
+                ERR\ *) fail_check "${line#ERR }" ;;
+                *) printf '%s\n' "$line" ;;
+            esac
+        done < "$report"
+    else
+        while IFS= read -r line; do
+            case "$line" in
+                OK\ *) pass "${line#OK }" ;;
+                ERR\ *) fail_check "${line#ERR }" ;;
+                *) printf '%s\n' "$line" ;;
+            esac
+        done < "$report"
+        fail=1
+    fi
+    /usr/bin/rm -f "$config_json" "$report"
+}
+
+check_image_manifest() {
+    # Args are engine:ENV_KEY pairs. Every pair is mandatory: the DB plugin is
+    # never skipped (R6-DB), and a missing manifest entry or tag fails closed
+    # until the Actions build registers the approved immutable image id.
+    if [ ! -x "$DOCKER_BIN" ]; then
+        fail_check "docker is not available at $DOCKER_BIN; cannot verify image IDs against $IMAGE_MANIFEST"
+        return
+    fi
+    report=$(/usr/bin/mktemp) || {
+        fail_check "cannot create a temporary file for the image identity report"
+        return
+    }
+    if /usr/bin/python3 - "$ENGINES_ENV" "$IMAGE_MANIFEST" "$DOCKER_BIN" "$@" >"$report" 2>&1 <<'PY'
+import json
+import subprocess
+import sys
+
+env_path, manifest_path, docker_bin = sys.argv[1], sys.argv[2], sys.argv[3]
+pairs = [item.split(":", 1) for item in sys.argv[4:]]
+values = {}
+try:
+    with open(env_path, "r", encoding="utf-8") as handle:
+        for line in handle:
+            line = line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            key, value = line.split("=", 1)
+            values[key.strip()] = value.strip()
+except OSError as exc:
+    print(f"ERR cannot read {env_path}: {exc}")
+    sys.exit(1)
+try:
+    with open(manifest_path, "r", encoding="utf-8") as handle:
+        manifest = json.load(handle)
+except (OSError, ValueError) as exc:
+    print(f"ERR cannot read {manifest_path}: {exc}")
+    sys.exit(1)
+
+by_engine = {}
+for item in manifest.get("images", []):
+    if isinstance(item, dict):
+        by_engine.setdefault(item.get("engine"), []).append(item)
+
+failed = False
+verified_ids = {}
+for engine, key in pairs:
+    tag = values.get(key, "")
+    if not tag:
+        print(f"ERR engines.env {key} is empty; cannot verify the image identity")
+        failed = True
+        continue
+    entries = by_engine.get(engine, [])
+    if not entries:
+        print(f"ERR {manifest_path} has no {engine} entry; register the approved image after the Actions build")
+        failed = True
+        continue
+    expected = None
+    pending = False
+    for item in entries:
+        tags = item.get("tags") or {}
+        if tag in tags:
+            expected = tags[tag]
+            break
+        if tag in (item.get("image"), item.get("image_id")):
+            expected = item.get("image_id")
+            break
+        if item.get("pending_actions_build"):
+            pending = True
+    if not expected:
+        if pending:
+            print(
+                f"ERR {engine} image {key}={tag} is not registered as an approved image id in "
+                f"{manifest_path} (Actions build pending; old IDs are void)"
+            )
+        else:
+            print(f"ERR {manifest_path} has no approved entry for {engine} {key}={tag}")
+        failed = True
+        continue
+    try:
+        actual = subprocess.check_output(
+            [docker_bin, "image", "inspect", "--format", "{{.Id}}", tag],
+            text=True,
+            stderr=subprocess.DEVNULL,
+        ).strip()
+    except Exception as exc:  # noqa: BLE001 - report the docker failure verbatim
+        print(f"ERR docker image inspect {tag} failed: {exc}")
+        failed = True
+        continue
+    if actual != expected:
+        print(
+            f"ERR {engine} image {tag} id {actual} does not match the approved manifest entry {expected}"
+        )
+        failed = True
+    else:
+        verified_ids[engine] = actual
+        print(f"OK {engine} image {tag} id matches the approved manifest")
+
+# R6-DB runtime: the compose file starts the Zeek service with ${ZEEK_IMAGE}
+# only, so a DB_PLUGIN_IMAGE tag that passes its own manifest check is useless
+# unless it resolves to the same image ID (tags may differ, the ID may not).
+if "zeek" in verified_ids and "db_plugin" in verified_ids:
+    if verified_ids["zeek"] != verified_ids["db_plugin"]:
+        print(
+            "ERR DB_PLUGIN_IMAGE id "
+            f"{verified_ids['db_plugin']} does not match ZEEK_IMAGE id "
+            f"{verified_ids['zeek']}; docker-compose.engines.yml runs "
+            "${ZEEK_IMAGE}, so both keys must resolve to the same image ID "
+            "(the tags may differ)"
+        )
+        failed = True
+sys.exit(1 if failed else 0)
+PY
+    then
+        while IFS= read -r line; do
+            case "$line" in
+                OK\ *) pass "${line#OK }" ;;
+                ERR\ *) fail_check "${line#ERR }" ;;
+                *) printf '%s\n' "$line" ;;
+            esac
+        done < "$report"
+    else
+        while IFS= read -r line; do
+            case "$line" in
+                ERR\ *) fail_check "${line#ERR }" ;;
+                OK\ *) pass "${line#OK }" ;;
+                *) printf '%s\n' "$line" ;;
+            esac
+        done < "$report"
+        fail=1
+    fi
+    /usr/bin/rm -f "$report"
+}
+
+check_images() {
+    # The DB plugin image is part of every engines check: DB typed logs come
+    # from that image, so it must never be silently skipped (R6-DB).
+    check_image_manifest \
+        "suricata:SURICATA_IMAGE" \
+        "zeek:ZEEK_IMAGE" \
+        "ndpi:NDPI_IMAGE" \
+        "db_plugin:DB_PLUGIN_IMAGE"
+}
+
+check_db_plugin() {
+    # Compare against the Zeek runtime image as well: the compose file only
+    # expands ${ZEEK_IMAGE}, so the DB plugin tag only matters if it is the same
+    # image ID (R6-DB runtime, PM option 1).
+    check_image_manifest "zeek:ZEEK_IMAGE" "db_plugin:DB_PLUGIN_IMAGE"
+}
+
+# --------------------------------------------------------------------------
+# Component checks
+# --------------------------------------------------------------------------
+preflight_capture() {
+    echo "# capture-gateway"
+    need_exec "$CAPTURE_BIN"
+    need_dir_mode_owner "config root" "$CONFIG_ROOT" 750 "$ROOT_UID" "$CONFIG_GROUP"
+    need_dir_mode_owner "capture config dir" "$CONFIG_ROOT/capture-gateway" 750 "$ROOT_UID" "$CONFIG_GROUP"
+    need_file_mode_owner "capture config" "$CAPTURE_CONFIG" 640 "$ROOT_UID" "$CONFIG_GROUP"
+    check_no_legacy_paths "capture" "$CAPTURE_CONFIG"
+    if [ -e "$CAPTURE_ENV" ]; then
+        need_file_mode_owner "capture env" "$CAPTURE_ENV" 600 "$ROOT_UID" "$ROOT_GID"
+        check_env_file_keys "capture" "$CAPTURE_ENV"
+    else
+        pass "optional $CAPTURE_ENV absent (unit Environment= defaults apply)"
+    fi
+    need_file "$SURICATA_CONFIG"
+    need_file "$RENDERER"
+    if [ -d "$CAPTURE_STATE" ]; then
+        need_dir_mode_owner "capture state" "$CAPTURE_STATE" 700 "$UID_EXPECTED"
+    else
+        pass "capture state $CAPTURE_STATE absent; a new empty state will be created (record this decision)"
+    fi
+    check_parent_state_dir
+    check_groups
+}
+
+preflight_connector() {
+    echo "# kafka connector gateway"
+    need_exec "$CONNECTOR_BIN"
+    need_dir_mode_owner "config root" "$CONFIG_ROOT" 750 "$ROOT_UID" "$CONFIG_GROUP"
+    need_dir_mode_owner "connector config dir" "$CONFIG_ROOT/connector-gateway" 750 "$ROOT_UID" "$CONFIG_GROUP"
+    need_file_mode_owner "connector config" "$CONNECTOR_CONFIG" 640 "$ROOT_UID" "$CONFIG_GROUP"
+    check_no_legacy_paths "connector" "$CONNECTOR_CONFIG"
+    if [ -e "$CONNECTOR_ENV" ]; then
+        need_file_mode_owner "connector env" "$CONNECTOR_ENV" 600 "$ROOT_UID" "$ROOT_GID"
+        check_env_file_keys "connector" "$CONNECTOR_ENV"
+    else
+        pass "optional $CONNECTOR_ENV absent (unit Environment= defaults apply)"
+    fi
+    state_root=$(/usr/bin/python3 - "$CONNECTOR_CONFIG" <<'PY' 2>/dev/null
+import json
+import sys
+
+with open(sys.argv[1], "r", encoding="utf-8") as handle:
+    config = json.load(handle)
+print(config.get("state_root", ""))
+print(config.get("epoch_high_water_root", ""))
+PY
+    )
+    if [ -z "$state_root" ]; then
+        fail_check "cannot read state_root/epoch_high_water_root from $CONNECTOR_CONFIG"
+    else
+        state_dir=$(printf '%s\n' "$state_root" | /usr/bin/sed -n '1p')
+        epoch_dir=$(printf '%s\n' "$state_root" | /usr/bin/sed -n '2p')
+        if [ -z "$state_dir" ]; then
+            fail_check "connector config has no state_root"
+        else
+            need_dir_mode_owner "connector state_root" "$state_dir" 700 "$UID_EXPECTED"
+            registration="$state_dir/registration.json"
+            if [ -f "$registration" ]; then
+                need_file_mode_owner "connector registration" "$registration" 600 "$UID_EXPECTED"
+                check_registration "$registration" "$CONNECTOR_CONFIG"
+            else
+                fail_check "connector registration $registration is missing; run LOCAL-STATE.txt section 8 Case A (legacy marker migration) or the confirmed --init-local-state first installation, never recover by hand"
+            fi
+        fi
+        if [ -n "$epoch_dir" ] && [ "$epoch_dir" != "null" ]; then
+            need_dir_mode_owner "connector epoch high-water root" "$epoch_dir" 700 "$UID_EXPECTED"
+        fi
+    fi
+    if [ -e "$LEGACY_MARKER" ]; then
+        fail_check "legacy marker $LEGACY_MARKER still exists; migrate it with LOCAL-STATE.txt section 8 Case A (backup, mv, never copy) before starting"
+    else
+        pass "legacy marker $LEGACY_MARKER is absent"
+    fi
+    if "$CONNECTOR_BIN" --config "$CONNECTOR_CONFIG" --check-config >/dev/null 2>&1; then
+        pass "connector --check-config"
+    else
+        fail_check "connector --check-config failed for $CONNECTOR_CONFIG"
+    fi
+    check_parent_state_dir
+    check_groups
+}
+
+preflight_engines() {
+    echo "# xbits engines"
+    need_file "$COMPOSE"
+    need_file "$RENDERER"
+    need_file "$IMAGE_MANIFEST"
+    need_file "$ENGINES_ENV"
+    if [ -f "$ENGINES_ENV" ]; then
+        # Read by systemd as root through EnvironmentFile and overriding the
+        # unit's Environment=, so it must be root:root 0600 (uid, gid, mode).
+        need_file_mode_owner "engines env" "$ENGINES_ENV" 600 "$ROOT_UID" "$ROOT_GID"
+        check_env_file_keys "engines" "$ENGINES_ENV"
+        for key in $ENGINE_ENV_KEYS; do
+            value=$(/usr/bin/sed -n "s/^$key=//p" "$ENGINES_ENV" | /usr/bin/tail -n 1)
+            if [ -n "$value" ]; then
+                pass "engines.env $key is set"
+            else
+                fail_check "engines.env $key is empty or missing (see DEPLOYMENT.txt section 6; do not invent image tags or provenance digests)"
+            fi
+        done
+        check_images
+        check_compose_env
+    fi
+    check_parent_state_dir
+    # N2: the rendered Zeek config must live in a root-owned directory so the
+    # UID 1000 gateway cannot swap it for a symlink to another root-readable
+    # file that the compose `:ro` bind would dereference.
+    need_dir_mode_owner "zeek config root" "$RUNTIME_CONFIG_ROOT" 755 "$ROOT_UID" "$ROOT_GID"
+    rendered="$RUNTIME_CONFIG_ROOT/zeek-plugin.conf"
+    if [ -e "$rendered" ]; then
+        need_file_mode_owner "zeek config" "$rendered" 644 "$ROOT_UID" "$ROOT_GID"
+    else
+        pass "zeek config $rendered absent; xbits-engines.service renders it before compose"
+    fi
+}
+
+preflight_db() {
+    echo "# zeek xbits-db plugin image"
+    need_file "$IMAGE_MANIFEST"
+    need_file "$ENGINES_ENV"
+    if [ -f "$ENGINES_ENV" ]; then
+        need_file_mode_owner "engines env" "$ENGINES_ENV" 600 "$ROOT_UID" "$ROOT_GID"
+        value=$(/usr/bin/sed -n 's/^DB_PLUGIN_IMAGE=//p' "$ENGINES_ENV" | /usr/bin/tail -n 1)
+        if [ -n "$value" ]; then
+            pass "engines.env DB_PLUGIN_IMAGE is set"
+        else
+            fail_check "engines.env DB_PLUGIN_IMAGE is empty or missing; register the approved DB plugin image tag from the Actions build"
+        fi
+        zeek_value=$(/usr/bin/sed -n 's/^ZEEK_IMAGE=//p' "$ENGINES_ENV" | /usr/bin/tail -n 1)
+        if [ -n "$zeek_value" ]; then
+            pass "engines.env ZEEK_IMAGE is set"
+        else
+            fail_check "engines.env ZEEK_IMAGE is empty or missing; the DB plugin image must be the Zeek runtime image and cannot be compared"
+        fi
+        check_db_plugin
+    fi
+}
+
+case "$MODE" in
+    --capture) preflight_capture ;;
+    --connector) preflight_connector ;;
+    --engines) preflight_engines ;;
+    --db) preflight_db ;;
+    --all)
+        preflight_connector
+        preflight_capture
+        preflight_engines
+        ;;
+    *)
+        usage
+        exit 2
+        ;;
+esac
+
+if [ "$fail" -ne 0 ]; then
+    echo "preflight FAILED: fix every FAIL above before starting the unit" >&2
+    exit 1
+fi
+echo "preflight ok ($MODE)"

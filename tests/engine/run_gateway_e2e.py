@@ -590,7 +590,7 @@ def main() -> int:
 
     tmp = Path(tempfile.mkdtemp(prefix="xbits-e2e-"))
     clean_runtime()
-    for name in ("e2e-zeek-live", "e2e-zeek-backpressure", "e2e-zeek-disconnect", "e2e-ndpi-live"):
+    for name in ("e2e-zeek-live", "e2e-zeek-backpressure", "e2e-zeek-disconnect", "e2e-ndpi-live", "e2e-ndpi-idle"):
         docker_rm(name)
 
     cfg = gateway_config()
@@ -1079,6 +1079,36 @@ def main() -> int:
         check("ndpi_graceful_stop_sigterm_exit0", r.stdout.strip() == "0", r.stdout.strip())
         docker_rm("e2e-ndpi-live")
 
+        # ---- live idle interface: SIGTERM must not wait for a packet ----
+        # Regression for the runtime gap: the live pcap_next_ex() blocked on an
+        # idle link, so a plain stop waited the full 10 s grace period and then
+        # SIGKILLed the process (exit 137) leaving the status socket behind.
+        # The interruptible live read must exit 0 well inside 10 s and still run
+        # the normal cleanup. This case requires the rebuilt exporter image
+        # (GitHub Actions build); the offline --hold-seconds case above is
+        # unchanged and keeps passing on the previous image.
+        r = run(["docker", "run", "-d", "--name", "e2e-ndpi-idle", "--network", "none",
+                 *_engine_user_args(NDPI_IMAGE, NDPI_UID, "xbits-io-ndpi"),
+                 "--entrypoint", "xbits-ndpi-exporter",
+                 "-v", f"{RUN_DIR}:{RUN_DIR}",
+                 *NDPI_ENV_ARGS,
+                 NDPI_IMAGE, "--gateway-uid", "0", "--iface", "lo"])
+        check("ndpi_idle_live_started", r.returncode == 0, r.stderr)
+        ok = wait_for(lambda: (STATUS_DIR / "ndpi-01.sock").exists(), timeout=8)
+        check("ndpi_idle_live_status_socket_created", ok, str(STATUS_DIR / "ndpi-01.sock"))
+        started = time.monotonic()
+        run(["docker", "stop", "-t", "10", "e2e-ndpi-idle"])
+        elapsed = time.monotonic() - started
+        r = run(["docker", "inspect", "--format", "{{.State.ExitCode}}", "e2e-ndpi-idle"])
+        check("ndpi_idle_sigterm_exit0", r.stdout.strip() == "0", r.stdout.strip())
+        check("ndpi_idle_sigterm_within_grace", elapsed < 10.0, f"{elapsed:.2f}s")
+        check("ndpi_idle_status_socket_removed", not (STATUS_DIR / "ndpi-01.sock").exists(),
+              "status socket unlinked on graceful stop")
+        check("ndpi_idle_receipt_removed",
+              not (STATUS_DIR / "ndpi-normalization.receipt.json").exists(),
+              "normalization receipt removed on graceful stop")
+        docker_rm("e2e-ndpi-idle")
+
         # ---- B5 four-state raw_ref helper shape (Zeek script unit check) ----
         rr_script = tmp / "rawref.zeek"
         rr_script.write_text(
@@ -1115,7 +1145,7 @@ def main() -> int:
             except subprocess.TimeoutExpired:
                 gw.kill()
         gw_fh.close()
-        for name in ("e2e-zeek-live", "e2e-zeek-backpressure", "e2e-zeek-disconnect", "e2e-ndpi-live"):
+        for name in ("e2e-zeek-live", "e2e-zeek-backpressure", "e2e-zeek-disconnect", "e2e-ndpi-live", "e2e-ndpi-idle"):
             docker_rm(name)
 
     results["status"] = "pass"
