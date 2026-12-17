@@ -35,7 +35,7 @@ RuntimeDirectoryPreserve=yes
 # into following an attacker-supplied link (CWE-59). Restart=always re-runs
 # these steps, so the guard is required, not cosmetic.
 ExecStartPre=+/bin/sh -c 'set -eu; for d in /run /run/xbits; do if [ -L "$d" ]; then echo "xbits: refusing symlinked runtime path $d" >&2; exit 1; fi; done; install -d -o 0 -g 0 -m 0755 /run/xbits'
-ExecStartPre=+/bin/sh -c 'set -eu; for d in /run/xbits/sockets /run/xbits/ready /run/xbits/ready-tmp /run/xbits/sideband /run/xbits/status /run/xbits/config /run/xbits/recordings /run/xbits/suricata-logs; do if [ -L "$d" ]; then echo "xbits: refusing symlinked runtime path $d" >&2; exit 1; fi; done; install -d -o 1000 -g xbits-sideband -m 0755 /run/xbits/sockets /run/xbits/ready /run/xbits/ready-tmp /run/xbits/sideband; install -d -o 1000 -g xbits -m 0775 /run/xbits/status /run/xbits/config; install -d -o 1000 -g xbits-sideband -m 0770 /run/xbits/recordings; install -d -o 0 -g 0 -m 1777 /run/xbits/suricata-logs'
+ExecStartPre=+/bin/sh -c 'set -eu; for d in /run/xbits/sockets /run/xbits/ready /run/xbits/ready-tmp /run/xbits/sideband /run/xbits/status /run/xbits/config /run/xbits/config-root /run/xbits/recordings /run/xbits/suricata-logs; do if [ -L "$d" ]; then echo "xbits: refusing symlinked runtime path $d" >&2; exit 1; fi; done; install -d -o 1000 -g xbits-sideband -m 0755 /run/xbits/sockets /run/xbits/ready /run/xbits/ready-tmp /run/xbits/sideband; install -d -o 1000 -g xbits -m 0775 /run/xbits/status /run/xbits/config; install -d -o 1000 -g xbits-sideband -m 0770 /run/xbits/recordings; install -d -o 0 -g 0 -m 755 /run/xbits/config-root; install -d -o 0 -g 0 -m 1777 /run/xbits/suricata-logs'
 # Fail closed before the binary starts: new-layout paths, the Suricata static
 # gate YAML, the renderer and the UID 1000 group contract (B1/B2/B3/B4).
 ExecStartPre=/opt/xbits-ntm/bin/xbits-deploy-preflight.sh --capture
@@ -56,7 +56,10 @@ NoNewPrivileges=true
 ProtectSystem=strict
 ProtectHome=true
 PrivateTmp=true
-StateDirectory=xbits-ntm xbits-ntm/capture-gateway
+# Only the leaf: systemd creates the /var/lib/xbits-ntm parent as root:root
+# 0755. Listing the shared parent would hand it to User= and let UID 1000 swap a
+# leaf for a symlink that systemd recursively chowns on the next start.
+StateDirectory=xbits-ntm/capture-gateway
 StateDirectoryMode=0700
 ReadWritePaths=/var/lib/xbits-ntm /var/lib/xbits-ntm/capture-gateway /run/xbits-ntm/capture-gateway /run/xbits
 Restart=always

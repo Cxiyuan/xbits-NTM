@@ -20,21 +20,23 @@ Type=oneshot
 RemainAfterExit=yes
 WorkingDirectory=/opt/xbits-ntm/capture-gateway
 EnvironmentFile=-/etc/xbits-ntm/capture-gateway/engines.env
-Environment=XBITS_ENGINE_COMPOSE=/opt/xbits-ntm/capture-gateway/docker-compose.engines.yml
 # This unit must never remove /run/xbits when it stops (capture-gateway and the
 # running containers keep using it), so there is no RuntimeDirectory at all.
 # The shared tree is created by root with a symlink guard instead: /run/xbits
 # stays root:root 0755 (never owned by UID 1000), so a compromised engine or
 # gateway cannot redirect the root install steps through a symbolic link.
 ExecStartPre=+/bin/sh -c 'set -eu; for d in /run /run/xbits; do if [ -L "$d" ]; then echo "xbits-engines: refusing symlinked runtime path $d" >&2; exit 1; fi; done; install -d -o 0 -g 0 -m 0755 /run/xbits'
-ExecStartPre=+/bin/sh -c 'set -eu; for d in /run/xbits/sockets /run/xbits/ready /run/xbits/ready-tmp /run/xbits/sideband /run/xbits/status /run/xbits/config /run/xbits/recordings /run/xbits/suricata-logs; do if [ -L "$d" ]; then echo "xbits-engines: refusing symlinked runtime path $d" >&2; exit 1; fi; done; install -d -o 1000 -g xbits-sideband -m 0755 /run/xbits/sockets /run/xbits/ready /run/xbits/ready-tmp /run/xbits/sideband; install -d -o 1000 -g xbits -m 0775 /run/xbits/status /run/xbits/config; install -d -o 1000 -g xbits-sideband -m 0770 /run/xbits/recordings; install -d -o 0 -g 0 -m 1777 /run/xbits/suricata-logs'
+ExecStartPre=+/bin/sh -c 'set -eu; for d in /run/xbits/sockets /run/xbits/ready /run/xbits/ready-tmp /run/xbits/sideband /run/xbits/status /run/xbits/config /run/xbits/config-root /run/xbits/recordings /run/xbits/suricata-logs; do if [ -L "$d" ]; then echo "xbits-engines: refusing symlinked runtime path $d" >&2; exit 1; fi; done; install -d -o 1000 -g xbits-sideband -m 0755 /run/xbits/sockets /run/xbits/ready /run/xbits/ready-tmp /run/xbits/sideband; install -d -o 1000 -g xbits -m 0775 /run/xbits/status /run/xbits/config; install -d -o 1000 -g xbits-sideband -m 0770 /run/xbits/recordings; install -d -o 0 -g 0 -m 755 /run/xbits/config-root; install -d -o 0 -g 0 -m 1777 /run/xbits/suricata-logs'
 # engines.env is mandatory and fail-closed; /run/xbits is tmpfs, so the Zeek
 # plugin config is re-rendered on every boot instead of relying on a manual
 # step (P6).
 ExecStartPre=+/opt/xbits-ntm/bin/xbits-deploy-preflight.sh --engines
-ExecStartPre=+/bin/sh -c 'set -eu; : "${XBITS_PROBE_ID:?XBITS_PROBE_ID must be set in engines.env}"; : "${XBITS_CAPTURE_POINT_ID:?XBITS_CAPTURE_POINT_ID must be set in engines.env}"; exec python3 /opt/xbits-ntm/capture-gateway/render-zeek-config.py --probe-id "$XBITS_PROBE_ID" --iface "${CAPTURE_IFACE:-poc1}" --instance-id "${XBITS_ZEEK_INSTANCE_ID:-01}" --capture-point-id "$XBITS_CAPTURE_POINT_ID" --output /run/xbits/config/zeek-plugin.conf'
-ExecStart=/usr/bin/docker compose -f ${XBITS_ENGINE_COMPOSE} up -d
-ExecStop=/usr/bin/docker compose -f ${XBITS_ENGINE_COMPOSE} down
+ExecStartPre=+/bin/sh -c 'set -eu; : "${XBITS_PROBE_ID:?XBITS_PROBE_ID must be set in engines.env}"; : "${XBITS_CAPTURE_POINT_ID:?XBITS_CAPTURE_POINT_ID must be set in engines.env}"; exec python3 /opt/xbits-ntm/capture-gateway/render-zeek-config.py --probe-id "$XBITS_PROBE_ID" --iface "${CAPTURE_IFACE:-poc1}" --instance-id "${XBITS_ZEEK_INSTANCE_ID:-01}" --capture-point-id "$XBITS_CAPTURE_POINT_ID" --output /run/xbits/config-root/zeek-plugin.conf'
+# The compose path is fixed in the unit (root-owned argv) and cannot be changed
+# by engines.env: EnvironmentFile must not be able to redirect the root compose
+# invocation or the preflight validation root (ops final review).
+ExecStart=/usr/bin/docker compose -f /opt/xbits-ntm/capture-gateway/docker-compose.engines.yml up -d
+ExecStop=/usr/bin/docker compose -f /opt/xbits-ntm/capture-gateway/docker-compose.engines.yml down
 TimeoutStartSec=300s
 TimeoutStopSec=120s
 

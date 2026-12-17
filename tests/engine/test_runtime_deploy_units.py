@@ -7,6 +7,7 @@ artifact/workflow packaging that ships them.
 """
 from __future__ import annotations
 
+import json
 import subprocess
 import unittest
 from pathlib import Path
@@ -153,21 +154,22 @@ class UnitFileTests(unittest.TestCase):
         text = self.texts["xbits-engines"]
         self.assertEqual(["oneshot"], unit_values(text, "Type"))
         self.assertEqual(["yes"], unit_values(text, "RemainAfterExit"))
+        # The compose path is fixed in the root-owned unit argv; EnvironmentFile
+        # must not be able to redirect it (ops final review).
         self.assertEqual(
-            ["/usr/bin/docker compose -f ${XBITS_ENGINE_COMPOSE} up -d"],
+            ["/usr/bin/docker compose -f /opt/xbits-ntm/capture-gateway/docker-compose.engines.yml up -d"],
             unit_values(text, "ExecStart"),
         )
         self.assertEqual(
-            ["/usr/bin/docker compose -f ${XBITS_ENGINE_COMPOSE} down"],
+            ["/usr/bin/docker compose -f /opt/xbits-ntm/capture-gateway/docker-compose.engines.yml down"],
             unit_values(text, "ExecStop"),
         )
-        self.assertEqual(
-            ["XBITS_ENGINE_COMPOSE=/opt/xbits-ntm/capture-gateway/docker-compose.engines.yml"],
-            [
-                item
+        self.assertNotIn("${XBITS_ENGINE_COMPOSE}", text)
+        self.assertFalse(
+            any(
+                item.startswith("XBITS_ENGINE_COMPOSE=")
                 for item in unit_values(text, "Environment")
-                if item.startswith("XBITS_ENGINE_COMPOSE=")
-            ],
+            )
         )
         after = unit_values(text, "After")[0].split()
         requires = unit_values(text, "Requires")[0].split()
@@ -200,7 +202,7 @@ class UnitFileTests(unittest.TestCase):
         )
         render = [item for item in pres if "render-zeek-config.py" in item]
         self.assertEqual(1, len(render), pres)
-        self.assertIn("/run/xbits/config/zeek-plugin.conf", render[0])
+        self.assertIn("/run/xbits/config-root/zeek-plugin.conf", render[0])
         self.assertIn("XBITS_PROBE_ID", render[0])
         self.assertIn("XBITS_CAPTURE_POINT_ID", render[0])
 
@@ -239,6 +241,38 @@ class UnitFileTests(unittest.TestCase):
         self.assertIn("xbits-ntm/connector-gateway-state", state_dirs)
         self.assertIn("xbits-ntm/connector-gateway-epoch", state_dirs)
         self.assertEqual(["0700"], unit_values(text, "StateDirectoryMode"))
+
+
+class StateDirectoryLayoutTests(unittest.TestCase):
+    """B3: StateDirectory may only list leaves; the shared parent
+    /var/lib/xbits-ntm must stay root:root 0755 and is never chowned to User=."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.texts = {name: path.read_text(encoding="utf-8") for name, path in UNITS.items()}
+
+    def test_state_directories_are_leaves_only(self) -> None:
+        for name, text in self.texts.items():
+            with self.subTest(unit=name):
+                listed = []
+                for value in unit_values(text, "StateDirectory"):
+                    listed.extend(value.split())
+                if not listed:
+                    continue
+                self.assertNotIn("xbits-ntm", listed)
+                for first in listed:
+                    for second in listed:
+                        if first == second:
+                            continue
+                        self.assertFalse(
+                            second.startswith(first + "/"),
+                            f"{name}: StateDirectory lists both {first} and its child {second}",
+                        )
+
+    def test_state_parent_is_documented_as_root_owned(self) -> None:
+        deployment = (DEPLOY / "DEPLOYMENT.txt").read_text(encoding="utf-8")
+        self.assertIn("stat -c '%a %u %g' /var/lib/xbits-ntm", deployment)
+        self.assertIn("root:root 0755", deployment)
 
 
 class RootExecStartPreSecurityTests(unittest.TestCase):
@@ -415,7 +449,7 @@ class ImageAndComposeHealthTests(unittest.TestCase):
             "zero-log policy: /opt/zeek/logs must not be a host bind mount",
         )
         self.assertIn("/opt/zeek/logs:rw,mode=1777", zeek.get("tmpfs", []))
-        self.assertIn("/run/xbits/config/zeek-plugin.conf:/etc/xbits/zeek-plugin.conf:ro", volumes)
+        self.assertIn("/run/xbits/config-root/zeek-plugin.conf:/etc/xbits/zeek-plugin.conf:ro", volumes)
 
 
 class PackagingTests(unittest.TestCase):
@@ -461,6 +495,36 @@ class PackagingTests(unittest.TestCase):
         )
         self.assertIn("./xbits-deploy-preflight.sh", workflow)
 
+    def test_engine_images_manifest_declares_pending_db_plugin_entry(self) -> None:
+        manifest = json.loads(
+            (ROOT / "poc" / "engine-images" / "images.json").read_text(encoding="utf-8")
+        )
+        entries = [
+            item for item in manifest["images"] if item.get("engine") == "db_plugin"
+        ]
+        self.assertEqual(1, len(entries), entries)
+        entry = entries[0]
+        # The immutable DB plugin id comes from the Actions build; the repository
+        # keeps an explicit pending entry so the preflight fails closed instead of
+        # silently skipping the DB image (R6-DB).
+        self.assertIs(True, entry.get("pending_actions_build"))
+        self.assertIsNone(entry.get("image_id"))
+        self.assertEqual({}, entry.get("tags"))
+        self.assertEqual("DB_PLUGIN_IMAGE", entry.get("runtime_env_key"))
+
+    def test_engines_env_example_lists_db_plugin_image(self) -> None:
+        text = (DEPLOY / "engines.env.example").read_text(encoding="utf-8")
+        self.assertIn("DB_PLUGIN_IMAGE=", text)
+
+    def test_engines_unit_hardcodes_compose_path(self) -> None:
+        text = (DEPLOY / "xbits-engines.service").read_text(encoding="utf-8")
+        self.assertNotIn("${XBITS_ENGINE_COMPOSE}", text)
+        self.assertIn(
+            "ExecStart=/usr/bin/docker compose -f "
+            "/opt/xbits-ntm/capture-gateway/docker-compose.engines.yml up -d",
+            text,
+        )
+
     def test_deployment_texts_document_enable_steps(self) -> None:
         deployment = (DEPLOY / "DEPLOYMENT.txt").read_text(encoding="utf-8")
         self.assertIn("systemctl daemon-reload", deployment)
@@ -494,6 +558,9 @@ class PackagingTests(unittest.TestCase):
             deployment,
         )
         self.assertIn("xbits-deploy-preflight.sh --all", deployment)
+        self.assertIn("stat -c '%a %u %g' /var/lib/xbits-ntm", deployment)
+        self.assertIn("/run/xbits/config-root/zeek-plugin.conf", deployment)
+        self.assertIn("DB_PLUGIN_IMAGE", deployment)
         local_state = (KAFKA_DEPLOY / "LOCAL-STATE.txt").read_text(encoding="utf-8")
         self.assertIn("systemctl daemon-reload", local_state)
         self.assertIn(

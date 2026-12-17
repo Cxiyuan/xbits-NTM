@@ -109,7 +109,7 @@ services:
       - /opt/zeek/share/zeek/site:/opt/zeek/share/zeek/site:ro
       # The image does not ship /etc/xbits/zeek-plugin.conf. Generate it with
       # deploy/render-zeek-config.py and mount it read-only.
-      - /run/xbits/config/zeek-plugin.conf:/etc/xbits/zeek-plugin.conf:ro
+      - /run/xbits/config-root/zeek-plugin.conf:/etc/xbits/zeek-plugin.conf:ro
 
   ndpi:
     image: ${NDPI_IMAGE:?NDPI_IMAGE must be set to the local inventory image tag}

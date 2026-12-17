@@ -18,7 +18,7 @@ DEFAULT_QUEUE_MAX_ITEMS = 8_192
 MAX_SAFE_INTEGER = 9_007_199_254_740_991
 GATEWAY_UID = 1000
 SOCKET_DIR = "/run/xbits/sockets"
-DEFAULT_OUTPUT = "/run/xbits/config/zeek-plugin.conf"
+DEFAULT_OUTPUT = "/run/xbits/config-root/zeek-plugin.conf"
 STREAM_MAP = {"weird": "weird", "xbits_http_raw": "raw", "*": "meta"}
 
 

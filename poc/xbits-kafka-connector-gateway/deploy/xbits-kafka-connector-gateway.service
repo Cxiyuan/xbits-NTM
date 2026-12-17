@@ -37,7 +37,9 @@ ExecStartPost=/opt/xbits-ntm/connector-gateway/bin/xbits-connector-gateway-ready
 # Read by systemd (root) before the drop to UID 1000 and overrides the unit's
 # Environment=; keep it root:root 0600 (LOCAL-STATE.txt section 4).
 EnvironmentFile=-/etc/xbits-ntm/connector-gateway/connector-gateway.env
-StateDirectory=xbits-ntm xbits-ntm/connector-gateway-state xbits-ntm/connector-gateway-epoch
+# Leaves only: /var/lib/xbits-ntm stays root:root 0755 and is created by
+# systemd as the intermediate directory, never chowned to UID 1000 (B3).
+StateDirectory=xbits-ntm/connector-gateway-state xbits-ntm/connector-gateway-epoch
 StateDirectoryMode=0700
 ReadWritePaths=/var/lib/xbits-ntm /run/xbits
 NoNewPrivileges=true

@@ -320,17 +320,23 @@ Unit behavior:
     root:xbits-sideband) and config.json 0640 root:xbits-sideband. The
     EnvironmentFile (connector-gateway.env) is read by systemd as root and
     overrides the unit's Environment=, so it must be root:root 0600.
-  - StateDirectory=xbits-ntm xbits-ntm/connector-gateway-state
-    xbits-ntm/connector-gateway-epoch creates and repairs state_root and the
-    epoch high-water root with mode 0700 owned by UID 1000, matching section 1.
-    The configuration directory may stay read-only for UID 1000.
+  - StateDirectory lists only the leaves
+    (xbits-ntm/connector-gateway-state xbits-ntm/connector-gateway-epoch).
+    systemd creates the shared parent /var/lib/xbits-ntm as root:root 0755 and
+    it must never be chowned to UID 1000: a UID 1000 owned parent would let the
+    gateway replace a leaf with a symlink that systemd recursively chowns on the
+    next start (B3). The leaves themselves are mode 0700 owned by UID 1000,
+    matching section 1. The configuration directory may stay read-only for
+    UID 1000.
   - SupplementaryGroups=xbits xbits-sideband xbits-io-{suricata,zeek,ndpi}
     makes socket group ownership (ApplySocketGroupOwnership) and the connect
     checks independent of a passwd entry for UID 1000. The preflight therefore
     only proves that those groups exist (R5); `usermod -aG` remains the operator
     aid for manual runs.
-  - ExecStartPre runs xbits-deploy-preflight.sh --connector first: config
-    readability, state_root/epoch-root 0700 uid 1000, registration sidecar 0600
+  - ExecStartPre runs xbits-deploy-preflight.sh --connector first: static
+    /etc/xbits-ntm permissions (0750 root:xbits-sideband, config 0640) and
+    connector-gateway.env as root:root 0600, the /var/lib/xbits-ntm parent as
+    root:root 0755, state_root/epoch-root 0700 uid 1000, registration sidecar 0600
     uid 1000 with schema xbits.local-state.registration.v1, non-empty
     probe_id/iface/gateway_instance_id/registered_at (RFC3339), last_epoch >= 1
     and identity matching the connector config, the legacy /etc/xbits marker

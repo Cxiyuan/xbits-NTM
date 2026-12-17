@@ -1,11 +1,18 @@
-"""Functional tests for the read-only deployment preflight (B1/B4/R2/R3/R5).
+"""Functional tests for the read-only deployment preflight.
 
-The script is the fail-closed gate behind the units' ExecStartPre, so it is
-exercised with real files and a fake docker/connector binary instead of the
-real /etc and /var layout. Covered: missing/legacy state, registration schema
-and identity (R2), compose interpolation through --env-file (R3), group
-existence only (R5), engines.env root:root 0600 (ops review) and the rejection
-of XBITS_PREFLIGHT_SKIP_* bypass variables.
+The script is the fail-closed gate behind the units' ExecStartPre. Its
+validation roots are fixed in production; the tests use the explicit
+command-line test entry (--test-root/--test-uid/--test-gid/--test-groups/
+--test-group-name/--test-docker) and never an environment override, because the
+units load EnvironmentFile as root and an env file must not be able to change
+what is validated.
+
+Covered: capture/connector/engines state, registration schema and identity
+(R2), --env-file compose interpolation (R3), group existence only (R5),
+root:root 0600 env files with mode/uid/gid negatives, static /etc config
+permissions (N1), the state-parent check (B3), the root-owned Zeek config dir
+(N2), the DB plugin image (R6-DB), and rejection of any XBITS_PREFLIGHT_*
+injection from the process environment or an env file.
 """
 from __future__ import annotations
 
@@ -21,8 +28,11 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "poc" / "capture-gateway" / "deploy" / "xbits-deploy-preflight.sh"
 UID = os.getuid()
-OWNED_GROUP = grp.getgrgid(os.getgid()).gr_name
+GID = os.getgid()
+GROUP = grp.getgrgid(GID).gr_name
 REGISTRATION_SCHEMA = "xbits.local-state.registration.v1"
+DB_TAG = "xbits-zeek-db:0.7.0"
+DB_ID = "sha256:db-approved"
 TAGS = {
     "suricata": "xbits-suricata:8.0.8",
     "zeek": "xbits-zeek:9.0.2",
@@ -47,41 +57,66 @@ class PreflightTests(unittest.TestCase):
     def setUp(self) -> None:
         self._temp = tempfile.TemporaryDirectory()
         self.root = Path(self._temp.name)
-        self.bin_dir = self.root / "fakebin"
-        self.bin_dir.mkdir()
         self.docker_log = self.root / "docker.log"
         self.docker_ids = self.root / "docker-ids.txt"
-        self.env = {
-            "PATH": f"{self.bin_dir}:{os.environ.get('PATH', '/usr/bin:/bin')}",
-            "XBITS_PREFLIGHT_UID": str(UID),
-            "XBITS_PREFLIGHT_ROOT_UID": str(UID),
-            "XBITS_PREFLIGHT_GROUPS": OWNED_GROUP,
-            "XBITS_TEST_DOCKER_LOG": str(self.docker_log),
-            "XBITS_TEST_DOCKER_IDS": str(self.docker_ids),
-        }
-        self.env.update(self.engines_manifest_files())
 
-    def tearDown(self) -> None:
-        self._temp.cleanup()
-
-    # --- helpers ---------------------------------------------------------
-    def engines_manifest_files(self) -> dict[str, str]:
-        manifest = {"local_only": True, "images": []}
-        ids = []
-        for engine, tag in TAGS.items():
-            image_id = f"sha256:{engine}-approved"
-            manifest["images"].append(
-                {"engine": engine, "tags": {tag: image_id}, "image_id": image_id}
-            )
-            ids.append(f"{tag}={image_id}")
-        manifest_path = write_file(
-            self.root / "manifest" / "engine-images.json",
-            json.dumps(manifest, indent=2),
-            0o644,
+        self.capture_bin = self.root / "opt/xbits-ntm/capture-gateway/bin/capture-gateway"
+        self.compose = self.root / "opt/xbits-ntm/capture-gateway/docker-compose.engines.yml"
+        self.renderer = self.root / "opt/xbits-ntm/capture-gateway/render-zeek-config.py"
+        self.manifest = self.root / "opt/xbits-ntm/capture-gateway/engine-images.json"
+        self.connector_bin = (
+            self.root / "opt/xbits-ntm/connector-gateway/bin/xbits-kafka-connector-gateway"
         )
-        self.docker_ids.write_text("\n".join(ids) + "\n", encoding="utf-8")
-        fake = self.bin_dir / "docker"
-        fake.write_text(
+        self.etc = self.root / "etc/xbits-ntm"
+        self.capture_dir = self.etc / "capture-gateway"
+        self.connector_dir = self.etc / "connector-gateway"
+        self.capture_config = self.capture_dir / "config.json"
+        self.capture_env = self.capture_dir / "capture-gateway.env"
+        self.engines_env = self.capture_dir / "engines.env"
+        self.connector_config = self.connector_dir / "config.json"
+        self.connector_env = self.connector_dir / "connector-gateway.env"
+        self.suricata = self.root / "etc/suricata/suricata.yaml"
+        self.state_parent = self.root / "var/lib/xbits-ntm"
+        self.capture_state = self.state_parent / "capture-gateway"
+        self.connector_state = self.state_parent / "connector-gateway-state"
+        self.epoch_root = self.state_parent / "connector-gateway-epoch"
+        self.config_root = self.root / "run/xbits/config-root"
+        self.legacy = self.root / "etc/xbits/gateway-config.json.state-initialized"
+        self.docker = self.root / "testbin/docker"
+
+        # Static /etc layout: dirs 0750 root:<config group>, config 0640.
+        make_dir(self.etc, 0o750)
+        make_dir(self.capture_dir, 0o750)
+        make_dir(self.connector_dir, 0o750)
+        write_file(self.capture_config, "{}\n", 0o640)
+        write_file(self.connector_config, json.dumps(self.connector_config_body()), 0o640)
+        # State parent must stay root-owned 0755 (B3); leaves are 0700.
+        make_dir(self.state_parent, 0o755)
+        make_dir(self.capture_state, 0o700)
+        make_dir(self.connector_state, 0o700)
+        make_dir(self.epoch_root, 0o700)
+        write_file(self.connector_state / "registration.json", json.dumps(self.registration()) + "\n", 0o600)
+        # Root-owned runtime dir for the rendered Zeek config (N2).
+        make_dir(self.config_root, 0o755)
+        # Binaries and assets.
+        write_file(self.capture_bin, "#!/bin/sh\nexit 0\n", 0o755)
+        write_file(self.compose, "services: {}\n", 0o644)
+        write_file(self.renderer, "", 0o644)
+        write_file(
+            self.connector_bin,
+            "#!/bin/sh\nexit 0\n",
+            0o755,
+        )
+        write_file(self.suricata, "outputs: []\n", 0o644)
+        write_file(
+            self.engines_env,
+            "\n".join(f"{key}={value}" for key, value in self.engines_values().items()) + "\n",
+            0o600,
+        )
+        self.write_manifest()
+        fake = self.docker
+        write_file(
+            fake,
             "#!/bin/sh\n"
             'printf "%s\\n" "$*" >> "$XBITS_TEST_DOCKER_LOG"\n'
             'case "$1" in\n'
@@ -97,99 +132,26 @@ class PreflightTests(unittest.TestCase):
             "    exit 0;;\n"
             "esac\n"
             "exit 1\n",
-            encoding="utf-8",
-        )
-        fake.chmod(0o755)
-        return {"XBITS_PREFLIGHT_IMAGE_MANIFEST": str(manifest_path)}
-
-    def run_preflight(self, mode: str, **overrides: str) -> subprocess.CompletedProcess[str]:
-        env = dict(self.env)
-        env.update(overrides)
-        return subprocess.run(
-            ["sh", str(SCRIPT), mode],
-            capture_output=True,
-            text=True,
-            env=env,
-            check=False,
+            0o755,
         )
 
-    # --- capture ---------------------------------------------------------
-    def capture_fixture(self) -> dict[str, str]:
-        return {
-            "XBITS_PREFLIGHT_CAPTURE_BIN": str(
-                write_file(self.root / "bin" / "capture-gateway", mode=0o755)
-            ),
-            "XBITS_PREFLIGHT_CAPTURE_CONFIG": str(
-                write_file(self.root / "etc" / "capture.json", "{}")
-            ),
-            "XBITS_PREFLIGHT_SURICATA_CONFIG": str(
-                write_file(self.root / "etc" / "suricata.yaml", "outputs: []\n")
-            ),
-            "XBITS_PREFLIGHT_RENDERER": str(
-                write_file(self.root / "render-zeek-config.py", "")
-            ),
-            "XBITS_PREFLIGHT_CAPTURE_STATE": str(
-                make_dir(self.root / "state" / "capture", 0o700)
-            ),
+    def tearDown(self) -> None:
+        self._temp.cleanup()
+
+    # --- fixtures --------------------------------------------------------
+    def connector_config_body(self, **overrides: object) -> dict[str, object]:
+        body = {
+            "probe_id": "probe-r2-01",
+            "iface": "poc1",
+            "gateway_instance_id": "gateway-01",
+            "state_root": str(self.connector_state),
+            "epoch_high_water_root": str(self.epoch_root),
         }
+        body.update(overrides)
+        return body
 
-    def test_capture_passes_with_complete_new_layout(self) -> None:
-        result = self.run_preflight("--capture", **self.capture_fixture())
-        self.assertEqual(0, result.returncode, result.stderr)
-        self.assertIn("preflight ok", result.stdout)
-        self.assertIn("group", result.stdout)
-
-    def test_capture_fails_when_new_layout_binary_is_missing(self) -> None:
-        fixture = self.capture_fixture()
-        Path(fixture["XBITS_PREFLIGHT_CAPTURE_BIN"]).unlink()
-        result = self.run_preflight("--capture", **fixture)
-        self.assertEqual(1, result.returncode)
-        self.assertIn("FAIL", result.stderr)
-        self.assertIn("capture-gateway", result.stderr)
-
-    def test_capture_fails_when_config_keeps_a_legacy_path(self) -> None:
-        fixture = self.capture_fixture()
-        Path(fixture["XBITS_PREFLIGHT_CAPTURE_CONFIG"]).write_text(
-            '{"recording": {"directory": "/var/lib/xbits-ntm/state-acc"}}\n',
-            encoding="utf-8",
-        )
-        result = self.run_preflight("--capture", **fixture)
-        self.assertEqual(1, result.returncode)
-        self.assertIn("legacy path", result.stderr)
-
-    def test_capture_fails_on_wrong_state_mode(self) -> None:
-        fixture = self.capture_fixture()
-        Path(fixture["XBITS_PREFLIGHT_CAPTURE_STATE"]).chmod(0o755)
-        result = self.run_preflight("--capture", **fixture)
-        self.assertEqual(1, result.returncode)
-        self.assertIn("expected mode 700", result.stderr)
-
-    def test_capture_fails_when_a_socket_group_is_missing(self) -> None:
-        result = self.run_preflight(
-            "--capture",
-            XBITS_PREFLIGHT_GROUPS="xbits-missing-group-r5",
-            **self.capture_fixture(),
-        )
-        self.assertEqual(1, result.returncode)
-        self.assertIn("group xbits-missing-group-r5 is missing", result.stderr)
-
-    # --- connector -------------------------------------------------------
-    def connector_config(self) -> Path:
-        return write_file(
-            self.root / "etc" / "connector.json",
-            json.dumps(
-                {
-                    "probe_id": "probe-r2-01",
-                    "iface": "poc1",
-                    "gateway_instance_id": "gateway-01",
-                    "state_root": str(self.root / "state" / "connector"),
-                    "epoch_high_water_root": str(self.root / "state" / "epoch"),
-                }
-            ),
-        )
-
-    def registration_payload(self, **overrides: object) -> dict[str, object]:
-        payload = {
+    def registration(self, **overrides: object) -> dict[str, object]:
+        body = {
             "schema": REGISTRATION_SCHEMA,
             "probe_id": "probe-r2-01",
             "iface": "poc1",
@@ -197,94 +159,15 @@ class PreflightTests(unittest.TestCase):
             "last_epoch": 1,
             "registered_at": "2026-12-17T00:00:00.000000Z",
         }
-        payload.update(overrides)
-        return payload
+        body.update(overrides)
+        return body
 
-    def connector_fixture(self, registration: dict[str, object] | None = None) -> dict[str, str]:
-        state_root = make_dir(self.root / "state" / "connector", 0o700)
-        make_dir(self.root / "state" / "epoch", 0o700)
-        write_file(
-            state_root / "registration.json",
-            json.dumps(registration if registration is not None else self.registration_payload())
-            + "\n",
-            0o600,
-        )
-        fake = self.bin_dir / "connector"
-        fake.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
-        fake.chmod(0o755)
-        return {
-            "XBITS_PREFLIGHT_CONNECTOR_BIN": str(fake),
-            "XBITS_PREFLIGHT_CONNECTOR_CONFIG": str(self.connector_config()),
-            "XBITS_PREFLIGHT_LEGACY_MARKER": str(self.root / "legacy.marker"),
-        }
-
-    def test_connector_passes_with_valid_registration(self) -> None:
-        result = self.run_preflight("--connector", **self.connector_fixture())
-        self.assertEqual(0, result.returncode, result.stderr)
-        self.assertIn("connector registration valid", result.stdout)
-        self.assertIn("legacy marker", result.stdout)
-
-    def test_connector_fails_on_empty_registration_object(self) -> None:
-        result = self.run_preflight("--connector", **self.connector_fixture({}))
-        self.assertEqual(1, result.returncode)
-        self.assertIn("registration", result.stderr)
-        self.assertIn("schema", result.stderr)
-
-    def test_connector_fails_on_registration_identity_mismatch(self) -> None:
-        result = self.run_preflight(
-            "--connector",
-            **self.connector_fixture(self.registration_payload(probe_id="probe-other")),
-        )
-        self.assertEqual(1, result.returncode)
-        self.assertIn("does not match", result.stderr)
-
-    def test_connector_fails_when_last_epoch_is_invalid(self) -> None:
-        result = self.run_preflight(
-            "--connector",
-            **self.connector_fixture(self.registration_payload(last_epoch=0)),
-        )
-        self.assertEqual(1, result.returncode)
-        self.assertIn("last_epoch", result.stderr)
-
-    def test_connector_fails_when_registration_is_missing(self) -> None:
-        fixture = self.connector_fixture()
-        (Path(fixture["XBITS_PREFLIGHT_CONNECTOR_CONFIG"]).parent / "unused").exists()
-        (self.root / "state" / "connector" / "registration.json").unlink()
-        result = self.run_preflight("--connector", **fixture)
-        self.assertEqual(1, result.returncode)
-        self.assertIn("registration", result.stderr)
-        self.assertIn("Case A", result.stderr)
-
-    def test_connector_fails_when_legacy_marker_still_exists(self) -> None:
-        fixture = self.connector_fixture()
-        write_file(Path(fixture["XBITS_PREFLIGHT_LEGACY_MARKER"]))
-        result = self.run_preflight("--connector", **fixture)
-        self.assertEqual(1, result.returncode)
-        self.assertIn("legacy marker", result.stderr)
-        self.assertIn("Case A", result.stderr)
-
-    def test_connector_fails_on_wrong_state_root_mode(self) -> None:
-        fixture = self.connector_fixture()
-        (self.root / "state" / "connector").chmod(0o755)
-        result = self.run_preflight("--connector", **fixture)
-        self.assertEqual(1, result.returncode)
-        self.assertIn("expected mode 700", result.stderr)
-
-    def test_connector_fails_on_wrong_connector_env_mode(self) -> None:
-        fixture = self.connector_fixture()
-        env_file = write_file(self.root / "etc" / "connector.env", "X=y\n", 0o644)
-        result = self.run_preflight(
-            "--connector", XBITS_PREFLIGHT_CONNECTOR_ENV=str(env_file), **fixture
-        )
-        self.assertEqual(1, result.returncode)
-        self.assertIn("expected mode 600", result.stderr)
-
-    # --- engines ---------------------------------------------------------
-    def engines_env(self, **overrides: str) -> Path:
+    def engines_values(self, **overrides: str) -> dict[str, str]:
         values = {
             "SURICATA_IMAGE": TAGS["suricata"],
             "ZEEK_IMAGE": TAGS["zeek"],
             "NDPI_IMAGE": TAGS["ndpi"],
+            "DB_PLUGIN_IMAGE": DB_TAG,
             "XBITS_XBITS_GID": "987",
             "XBITS_IO_SURICATA_GID": "985",
             "XBITS_IO_ZEEK_GID": "984",
@@ -298,121 +181,352 @@ class PreflightTests(unittest.TestCase):
             "XBITS_CAPTURE_POINT_ID": "cp-r2-01",
         }
         values.update(overrides)
-        body = "\n".join(f"{key}={value}" for key, value in values.items()) + "\n"
-        return write_file(self.root / "etc" / "engines.env", body, 0o600)
+        return values
 
-    def engines_fixture(self, env_file: Path | None = None) -> dict[str, str]:
-        return {
-            "XBITS_PREFLIGHT_COMPOSE": str(
-                write_file(self.root / "compose" / "docker-compose.engines.yml", "services: {}\n")
-            ),
-            "XBITS_PREFLIGHT_RENDERER": str(
-                write_file(self.root / "render-zeek-config.py", "")
-            ),
-            "XBITS_PREFLIGHT_ENGINES_ENV": str(env_file or self.engines_env()),
+    def write_manifest(
+        self,
+        *,
+        include_db: bool = True,
+        db_registered: bool = True,
+    ) -> None:
+        images = []
+        ids = []
+        for engine, tag in TAGS.items():
+            image_id = f"sha256:{engine}-approved"
+            images.append({"engine": engine, "tags": {tag: image_id}, "image_id": image_id})
+            ids.append(f"{tag}={image_id}")
+        if include_db:
+            if db_registered:
+                images.append(
+                    {
+                        "engine": "db_plugin",
+                        "image": DB_TAG,
+                        "tags": {DB_TAG: DB_ID},
+                        "image_id": DB_ID,
+                    }
+                )
+                ids.append(f"{DB_TAG}={DB_ID}")
+            else:
+                images.append(
+                    {
+                        "engine": "db_plugin",
+                        "image": None,
+                        "tags": {},
+                        "image_id": None,
+                        "pending_actions_build": True,
+                    }
+                )
+        write_file(self.manifest, json.dumps({"local_only": True, "images": images}, indent=2))
+        write_file(self.docker_ids, "\n".join(ids) + "\n", 0o644)
+
+    def write_engines_env(self, **overrides: str) -> None:
+        body = "\n".join(f"{key}={value}" for key, value in self.engines_values(**overrides).items())
+        write_file(self.engines_env, body + "\n", 0o600)
+
+    def run_preflight(
+        self,
+        mode: str,
+        *extra: str,
+        env_extra: dict[str, str] | None = None,
+    ) -> subprocess.CompletedProcess[str]:
+        args = [
+            "sh",
+            str(SCRIPT),
+            mode,
+            "--test-root",
+            str(self.root),
+            "--test-uid",
+            str(UID),
+            "--test-gid",
+            str(GID),
+            "--test-groups",
+            GROUP,
+            "--test-group-name",
+            GROUP,
+            "--test-docker",
+            str(self.docker),
+            *extra,
+        ]
+        env = {
+            "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+            "XBITS_TEST_DOCKER_LOG": str(self.docker_log),
+            "XBITS_TEST_DOCKER_IDS": str(self.docker_ids),
         }
+        if env_extra:
+            env.update(env_extra)
+        return subprocess.run(args, capture_output=True, text=True, env=env, check=False)
 
-    def test_engines_passes_with_complete_env_and_matching_images(self) -> None:
-        result = self.run_preflight("--engines", **self.engines_fixture())
+    # --- capture ---------------------------------------------------------
+    def test_capture_passes_with_complete_layout(self) -> None:
+        result = self.run_preflight("--capture")
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertIn("preflight ok", result.stdout)
+        self.assertIn("capture config", result.stdout)
+        self.assertIn("state parent", result.stdout)
+
+    def test_capture_fails_when_binary_is_missing(self) -> None:
+        self.capture_bin.unlink()
+        result = self.run_preflight("--capture")
+        self.assertEqual(1, result.returncode)
+        self.assertIn("capture-gateway", result.stderr)
+
+    def test_capture_fails_on_world_readable_config(self) -> None:
+        self.capture_config.chmod(0o644)
+        result = self.run_preflight("--capture")
+        self.assertEqual(1, result.returncode)
+        self.assertIn("capture config", result.stderr)
+        self.assertIn("expected mode 640", result.stderr)
+
+    def test_capture_fails_when_config_owner_is_not_root(self) -> None:
+        result = self.run_preflight("--capture", "--test-uid", str(UID + 1))
+        self.assertEqual(1, result.returncode)
+        self.assertIn("capture config", result.stderr)
+
+    def test_capture_fails_when_config_group_is_wrong(self) -> None:
+        result = self.run_preflight("--capture", "--test-group-name", "not-the-config-group")
+        self.assertEqual(1, result.returncode)
+        self.assertIn("capture config", result.stderr)
+
+    def test_capture_fails_on_world_readable_env_file(self) -> None:
+        write_file(self.capture_env, "X=y\n", 0o644)
+        result = self.run_preflight("--capture")
+        self.assertEqual(1, result.returncode)
+        self.assertIn("capture env", result.stderr)
+        self.assertIn("expected mode 600", result.stderr)
+
+    def test_capture_fails_when_env_gid_is_not_root(self) -> None:
+        write_file(self.capture_env, "X=y\n", 0o600)
+        result = self.run_preflight("--capture", "--test-gid", str(GID + 1))
+        self.assertEqual(1, result.returncode)
+        self.assertIn("capture env", result.stderr)
+
+    def test_capture_fails_when_a_socket_group_is_missing(self) -> None:
+        result = self.run_preflight("--capture", "--test-groups", "xbits-missing-group-r5")
+        self.assertEqual(1, result.returncode)
+        self.assertIn("group xbits-missing-group-r5 is missing", result.stderr)
+
+    def test_capture_fails_when_config_keeps_a_legacy_path(self) -> None:
+        write_file(self.capture_config, '{"recording": {"directory": "/var/lib/xbits-ntm/state-acc"}}\n', 0o640)
+        result = self.run_preflight("--capture")
+        self.assertEqual(1, result.returncode)
+        self.assertIn("legacy path", result.stderr)
+
+    def test_capture_fails_when_state_parent_is_group_writable(self) -> None:
+        self.state_parent.chmod(0o775)
+        result = self.run_preflight("--capture")
+        self.assertEqual(1, result.returncode)
+        self.assertIn("state parent", result.stderr)
+        self.assertIn("expected mode 755", result.stderr)
+
+    def test_capture_fails_on_wrong_state_mode(self) -> None:
+        self.capture_state.chmod(0o755)
+        result = self.run_preflight("--capture")
+        self.assertEqual(1, result.returncode)
+        self.assertIn("expected mode 700", result.stderr)
+
+    # --- connector -------------------------------------------------------
+    def test_connector_passes_with_valid_registration(self) -> None:
+        result = self.run_preflight("--connector")
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertIn("connector registration valid", result.stdout)
+        self.assertIn("legacy marker", result.stdout)
+
+    def test_connector_fails_on_empty_registration_object(self) -> None:
+        write_file(
+            self.connector_state / "registration.json", "{}\n", 0o600
+        )
+        result = self.run_preflight("--connector")
+        self.assertEqual(1, result.returncode)
+        self.assertIn("schema", result.stderr)
+
+    def test_connector_fails_on_registration_identity_mismatch(self) -> None:
+        write_file(
+            self.connector_state / "registration.json",
+            json.dumps(self.registration(probe_id="probe-other")) + "\n",
+            0o600,
+        )
+        result = self.run_preflight("--connector")
+        self.assertEqual(1, result.returncode)
+        self.assertIn("does not match", result.stderr)
+
+    def test_connector_fails_when_last_epoch_is_invalid(self) -> None:
+        write_file(
+            self.connector_state / "registration.json",
+            json.dumps(self.registration(last_epoch=0)) + "\n",
+            0o600,
+        )
+        result = self.run_preflight("--connector")
+        self.assertEqual(1, result.returncode)
+        self.assertIn("last_epoch", result.stderr)
+
+    def test_connector_fails_when_registration_is_missing(self) -> None:
+        (self.connector_state / "registration.json").unlink()
+        result = self.run_preflight("--connector")
+        self.assertEqual(1, result.returncode)
+        self.assertIn("registration", result.stderr)
+        self.assertIn("Case A", result.stderr)
+
+    def test_connector_fails_when_legacy_marker_still_exists(self) -> None:
+        write_file(self.legacy)
+        result = self.run_preflight("--connector")
+        self.assertEqual(1, result.returncode)
+        self.assertIn("legacy marker", result.stderr)
+        self.assertIn("Case A", result.stderr)
+
+    def test_connector_fails_on_wrong_state_root_mode(self) -> None:
+        self.connector_state.chmod(0o755)
+        result = self.run_preflight("--connector")
+        self.assertEqual(1, result.returncode)
+        self.assertIn("expected mode 700", result.stderr)
+
+    def test_connector_fails_on_world_readable_config(self) -> None:
+        self.connector_config.chmod(0o644)
+        result = self.run_preflight("--connector")
+        self.assertEqual(1, result.returncode)
+        self.assertIn("connector config", result.stderr)
+
+    def test_connector_fails_on_world_readable_env_file(self) -> None:
+        write_file(self.connector_env, "X=y\n", 0o644)
+        result = self.run_preflight("--connector")
+        self.assertEqual(1, result.returncode)
+        self.assertIn("connector env", result.stderr)
+
+    # --- engines ---------------------------------------------------------
+    def test_engines_passes_with_complete_env_and_images(self) -> None:
+        result = self.run_preflight("--engines")
         self.assertEqual(0, result.returncode, result.stderr)
         for needle in (
             "engines env",
-            "engines.env SURICATA_IMAGE is set",
+            "engines.env DB_PLUGIN_IMAGE is set",
+            "db_plugin image",
             "id matches the approved manifest",
             "docker compose config parses",
+            "zeek config root",
         ):
             self.assertIn(needle, result.stdout)
         log = self.docker_log.read_text(encoding="utf-8")
         self.assertIn("--env-file", log)
-        self.assertIn("config -q", log)
+        self.assertIn("image inspect", log)
 
     def test_engines_fails_when_env_is_writable(self) -> None:
-        env_file = self.engines_env()
-        env_file.chmod(0o666)
-        result = self.run_preflight("--engines", **self.engines_fixture(env_file))
+        self.engines_env.chmod(0o666)
+        result = self.run_preflight("--engines")
         self.assertEqual(1, result.returncode)
         self.assertIn("expected mode 600", result.stderr)
 
-    def test_engines_fails_when_env_owner_is_not_root(self) -> None:
-        result = self.run_preflight(
-            "--engines",
-            XBITS_PREFLIGHT_ROOT_UID=str(UID + 1),
-            **self.engines_fixture(),
-        )
+    def test_engines_fails_when_env_gid_is_not_root(self) -> None:
+        result = self.run_preflight("--engines", "--test-gid", str(GID + 1))
         self.assertEqual(1, result.returncode)
-        self.assertIn(f"expected mode 600 uid {UID + 1}", result.stderr)
+        self.assertIn("engines env", result.stderr)
 
-    def test_engines_fails_when_a_manifest_value_is_empty(self) -> None:
-        env_file = self.engines_env(SURICATA_IMAGE="")
-        result = self.run_preflight("--engines", **self.engines_fixture(env_file))
+    def test_engines_fails_when_db_plugin_image_is_missing(self) -> None:
+        self.write_engines_env(DB_PLUGIN_IMAGE="")
+        result = self.run_preflight("--engines")
         self.assertEqual(1, result.returncode)
-        self.assertIn("SURICATA_IMAGE is empty or missing", result.stderr)
+        self.assertIn("DB_PLUGIN_IMAGE is empty or missing", result.stderr)
 
-    def test_engines_fails_when_image_id_differs_from_manifest(self) -> None:
-        self.docker_ids.write_text(
+    def test_engines_fails_when_db_plugin_tag_is_not_in_manifest(self) -> None:
+        self.write_engines_env(DB_PLUGIN_IMAGE="xbits-zeek-db:9.9.9")
+        result = self.run_preflight("--engines")
+        self.assertEqual(1, result.returncode)
+        self.assertIn("no approved entry for db_plugin", result.stderr)
+
+    def test_engines_fails_when_db_plugin_id_differs_from_manifest(self) -> None:
+        write_file(
+            self.docker_ids,
             "\n".join(
-                f"{tag}=sha256:unexpected" if engine == "zeek" else f"{tag}=sha256:{engine}-approved"
-                for engine, tag in TAGS.items()
+                [f"{tag}=sha256:{engine}-approved" for engine, tag in TAGS.items()]
+                + [f"{DB_TAG}=sha256:unexpected"]
             )
             + "\n",
-            encoding="utf-8",
+            0o644,
         )
-        result = self.run_preflight("--engines", **self.engines_fixture())
+        result = self.run_preflight("--engines")
         self.assertEqual(1, result.returncode)
+        self.assertIn("db_plugin image", result.stderr)
         self.assertIn("does not match the approved manifest", result.stderr)
 
-    def test_engines_fails_when_tag_is_not_in_the_manifest(self) -> None:
-        env_file = self.engines_env(NDPI_IMAGE="xbits-ndpi:9.9.9")
-        result = self.run_preflight("--engines", **self.engines_fixture(env_file))
+    def test_engines_fails_when_manifest_has_no_db_entry(self) -> None:
+        self.write_manifest(include_db=False)
+        result = self.run_preflight("--engines")
         self.assertEqual(1, result.returncode)
-        self.assertIn("no approved entry", result.stderr)
+        self.assertIn("has no db_plugin entry", result.stderr)
 
     def test_engines_fails_when_compose_config_fails(self) -> None:
-        result = self.run_preflight(
-            "--engines", DOCKER_FAKE_COMPOSE_RC="1", **self.engines_fixture()
-        )
+        result = self.run_preflight("--engines", env_extra={"DOCKER_FAKE_COMPOSE_RC": "1"})
         self.assertEqual(1, result.returncode)
         self.assertIn("docker compose", result.stderr)
 
-    def test_engines_fails_when_env_file_declares_a_skip_variable(self) -> None:
-        env_file = self.engines_env(XBITS_PREFLIGHT_SKIP_COMPOSE="1")
-        result = self.run_preflight("--engines", **self.engines_fixture(env_file))
+    def test_engines_fails_when_env_file_injects_a_preflight_variable(self) -> None:
+        write_file(
+            self.engines_env,
+            "XBITS_PREFLIGHT_SKIP_COMPOSE=1\n"
+            + "\n".join(f"{key}={value}" for key, value in self.engines_values().items())
+            + "\n",
+            0o600,
+        )
+        result = self.run_preflight("--engines")
         self.assertEqual(1, result.returncode)
-        self.assertIn("bypass variable", result.stderr)
+        self.assertIn("XBITS_PREFLIGHT_", result.stderr)
 
-    def test_fails_when_process_env_carries_a_skip_variable(self) -> None:
-        # systemd loads EnvironmentFile into the preflight process, so a skip
-        # variable that reaches the process environment must fail closed too.
+    def test_engines_fails_when_process_env_injects_a_preflight_variable(self) -> None:
         result = self.run_preflight(
-            "--engines", XBITS_PREFLIGHT_SKIP_COMPOSE="1", **self.engines_fixture()
+            "--engines", env_extra={"XBITS_PREFLIGHT_IMAGE_MANIFEST": "/tmp/attacker.json"}
         )
         self.assertEqual(1, result.returncode)
-        self.assertIn("skip/bypass variables are not supported", result.stderr)
+        self.assertIn("XBITS_PREFLIGHT_IMAGE_MANIFEST is set in the environment", result.stderr)
 
-    def test_engines_fails_when_engines_env_is_missing(self) -> None:
-        fixture = self.engines_fixture()
-        Path(fixture["XBITS_PREFLIGHT_ENGINES_ENV"]).unlink()
-        result = self.run_preflight("--engines", **fixture)
+    def test_engines_fails_when_zeek_config_root_is_not_root_owned(self) -> None:
+        self.config_root.chmod(0o777)
+        result = self.run_preflight("--engines")
         self.assertEqual(1, result.returncode)
-        self.assertIn("engines.env", result.stderr)
+        self.assertIn("zeek config root", result.stderr)
+
+    def test_engines_fails_when_state_parent_is_not_root_owned(self) -> None:
+        self.state_parent.chmod(0o777)
+        result = self.run_preflight("--engines")
+        self.assertEqual(1, result.returncode)
+        self.assertIn("state parent", result.stderr)
+
+    # --- db mode ---------------------------------------------------------
+    def test_db_mode_passes_with_registered_entry(self) -> None:
+        result = self.run_preflight("--db")
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertIn("db_plugin image", result.stdout)
+
+    def test_db_mode_fails_without_a_manifest_entry(self) -> None:
+        self.write_manifest(include_db=False)
+        result = self.run_preflight("--db")
+        self.assertEqual(1, result.returncode)
+        self.assertIn("has no db_plugin entry", result.stderr)
+
+    def test_db_mode_fails_when_the_entry_is_pending(self) -> None:
+        self.write_manifest(db_registered=False)
+        result = self.run_preflight("--db")
+        self.assertEqual(1, result.returncode)
+        self.assertIn("Actions build pending", result.stderr)
 
     # --- misc ------------------------------------------------------------
+    def test_all_fails_when_one_component_fails(self) -> None:
+        (self.connector_state / "registration.json").unlink()
+        result = self.run_preflight("--all")
+        self.assertEqual(1, result.returncode)
+        self.assertIn("registration", result.stderr)
+
     def test_bad_mode_is_rejected(self) -> None:
         result = self.run_preflight("--nonsense")
         self.assertEqual(2, result.returncode)
         self.assertIn("usage", result.stderr)
 
-    def test_all_fails_when_one_component_fails(self) -> None:
-        env = dict(self.env)
-        env.update(self.capture_fixture())
-        env.update(self.engines_fixture())
-        env.update(self.connector_fixture())
-        (self.root / "state" / "connector" / "registration.json").unlink()
+    def test_test_flags_require_test_root(self) -> None:
         result = subprocess.run(
-            ["sh", str(SCRIPT), "--all"], capture_output=True, text=True, env=env, check=False
+            ["sh", str(SCRIPT), "--capture", "--test-uid", str(UID)],
+            capture_output=True,
+            text=True,
+            check=False,
         )
-        self.assertEqual(1, result.returncode)
-        self.assertIn("registration", result.stderr)
+        self.assertEqual(2, result.returncode)
+        self.assertIn("require --test-root", result.stderr)
 
     def test_script_is_executable(self) -> None:
         self.assertTrue(SCRIPT.stat().st_mode & stat.S_IXUSR, SCRIPT)

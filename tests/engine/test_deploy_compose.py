@@ -307,7 +307,7 @@ class EngineComposeDeploymentTests(unittest.TestCase):
 
     def test_zeek_plugin_config_is_mounted_read_only_from_runtime_config(self) -> None:
         volumes = [str(volume) for volume in self.compose["services"]["zeek"]["volumes"]]
-        expected = "/run/xbits/config/zeek-plugin.conf:/etc/xbits/zeek-plugin.conf:ro"
+        expected = "/run/xbits/config-root/zeek-plugin.conf:/etc/xbits/zeek-plugin.conf:ro"
         self.assertIn(expected, volumes)
         matching = [volume for volume in volumes if ":/etc/xbits/zeek-plugin.conf" in volume]
         self.assertEqual([expected], matching)
@@ -315,7 +315,7 @@ class EngineComposeDeploymentTests(unittest.TestCase):
     def test_documentation_covers_uid_generation_mount_and_provenance(self) -> None:
         for required in (
             "render-zeek-config.py",
-            "/run/xbits/config/zeek-plugin.conf:/etc/xbits/zeek-plugin.conf:ro",
+            "/run/xbits/config-root/zeek-plugin.conf:/etc/xbits/zeek-plugin.conf:ro",
             "XBITS_GATEWAY_UID",
             "gateway_uid=1000",
             "XBITS_NDPI_BINARY_SHA256",
@@ -394,7 +394,7 @@ class EngineComposeDeploymentTests(unittest.TestCase):
         self.assertEqual(1, len(matching))
         volume = matching[0]
         self.assertEqual("bind", volume.get("type"))
-        self.assertEqual("/run/xbits/config/zeek-plugin.conf", volume.get("source"))
+        self.assertEqual("/run/xbits/config-root/zeek-plugin.conf", volume.get("source"))
         self.assertIs(True, volume.get("read_only"))
 
 

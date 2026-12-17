@@ -4,37 +4,40 @@
 # It never creates, moves or chmods anything. Every FAIL prints the reason on
 # stderr and the script exits 1, so a systemd ExecStartPre or a manual run stops
 # the deployment instead of starting with a missing state, a legacy marker, an
-# incomplete engines.env or an image that is not the approved one.
+# incomplete engines.env, a writable env file, or an image that is not the
+# approved one.
 #
-# Usage: xbits-deploy-preflight.sh [--capture|--connector|--engines|--all]
+# Usage: xbits-deploy-preflight.sh [--capture|--connector|--engines|--db|--all]
 #
-# There is deliberately NO skip/bypass switch. XBITS_PREFLIGHT_SKIP_* variables
-# are rejected even when they arrive through an EnvironmentFile, because the
-# engines unit loads all of engines.env into this process: a writable env file
-# must not be able to turn the preflight off.
-#
-# Paths can be overridden through XBITS_PREFLIGHT_* variables (used by the unit
-# tests); the defaults match DEPLOYMENT.txt section 6.
+# Validation roots are FIXED. The units load their EnvironmentFile as root, so
+# an env file must never be able to change what is validated or where it is
+# found: every XBITS_PREFLIGHT_* variable in the environment is rejected, and
+# the compose path, preflight binaries and manifest are hardcoded below. The
+# only way to point the checks at a temporary tree is the explicit test-only
+# command line (--test-root/--test-uid/--test-gid/--test-groups/--test-docker),
+# which the shipped units never pass.
 set -u
 
-UID_EXPECTED="${XBITS_PREFLIGHT_UID:-1000}"
-ROOT_UID="${XBITS_PREFLIGHT_ROOT_UID:-0}"
-LEGACY_MARKER="${XBITS_PREFLIGHT_LEGACY_MARKER:-/etc/xbits/gateway-config.json.state-initialized}"
-CAPTURE_BIN="${XBITS_PREFLIGHT_CAPTURE_BIN:-/opt/xbits-ntm/capture-gateway/bin/capture-gateway}"
-CAPTURE_CONFIG="${XBITS_PREFLIGHT_CAPTURE_CONFIG:-/etc/xbits-ntm/capture-gateway/config.json}"
-CAPTURE_STATE="${XBITS_PREFLIGHT_CAPTURE_STATE:-/var/lib/xbits-ntm/capture-gateway}"
-COMPOSE="${XBITS_PREFLIGHT_COMPOSE:-${XBITS_ENGINE_COMPOSE:-/opt/xbits-ntm/capture-gateway/docker-compose.engines.yml}}"
-RENDERER="${XBITS_PREFLIGHT_RENDERER:-/opt/xbits-ntm/capture-gateway/render-zeek-config.py}"
-IMAGE_MANIFEST="${XBITS_PREFLIGHT_IMAGE_MANIFEST:-/opt/xbits-ntm/capture-gateway/engine-images.json}"
-SURICATA_CONFIG="${XBITS_PREFLIGHT_SURICATA_CONFIG:-${XBITS_SURICATA_CONFIG:-/etc/suricata/suricata.yaml}}"
-CONNECTOR_BIN="${XBITS_PREFLIGHT_CONNECTOR_BIN:-/opt/xbits-ntm/connector-gateway/bin/xbits-kafka-connector-gateway}"
-CONNECTOR_CONFIG="${XBITS_PREFLIGHT_CONNECTOR_CONFIG:-/etc/xbits-ntm/connector-gateway/config.json}"
-CONNECTOR_ENV="${XBITS_PREFLIGHT_CONNECTOR_ENV:-/etc/xbits-ntm/connector-gateway/connector-gateway.env}"
-ENGINES_ENV="${XBITS_PREFLIGHT_ENGINES_ENV:-/etc/xbits-ntm/capture-gateway/engines.env}"
-GROUPS="${XBITS_PREFLIGHT_GROUPS:-xbits xbits-sideband xbits-io-suricata xbits-io-zeek xbits-io-ndpi}"
-ENGINE_ENV_KEYS="SURICATA_IMAGE ZEEK_IMAGE NDPI_IMAGE XBITS_XBITS_GID XBITS_IO_SURICATA_GID XBITS_IO_ZEEK_GID XBITS_IO_NDPI_GID XBITS_NDPI_BINARY_SHA256 XBITS_NDPI_CONFIG_SHA256 XBITS_EXPORTER_BINARY_SHA256 XBITS_EXPORTER_CONFIG_SHA256 XBITS_LICENSE_SHA256 XBITS_PROBE_ID XBITS_CAPTURE_POINT_ID"
+MODE=""
+TEST_ROOT=""
+TEST_UID=""
+TEST_GID=""
+TEST_GROUPS=""
+TEST_GROUP_NAME=""
+TEST_DOCKER=""
+PRODUCTION_UID=1000
+PRODUCTION_ROOT_UID=0
+PRODUCTION_ROOT_GID=0
+PRODUCTION_GROUPS="xbits xbits-sideband xbits-io-suricata xbits-io-zeek xbits-io-ndpi"
+PRODUCTION_DOCKER=/usr/bin/docker
+ENGINE_ENV_KEYS="SURICATA_IMAGE ZEEK_IMAGE NDPI_IMAGE DB_PLUGIN_IMAGE XBITS_XBITS_GID XBITS_IO_SURICATA_GID XBITS_IO_ZEEK_GID XBITS_IO_NDPI_GID XBITS_NDPI_BINARY_SHA256 XBITS_NDPI_CONFIG_SHA256 XBITS_EXPORTER_BINARY_SHA256 XBITS_EXPORTER_CONFIG_SHA256 XBITS_LICENSE_SHA256 XBITS_PROBE_ID XBITS_CAPTURE_POINT_ID"
 
 fail=0
+
+usage() {
+    echo "usage: $0 [--capture|--connector|--engines|--db|--all]" >&2
+    echo "       test-only: --test-root DIR [--test-uid UID] [--test-gid GID] [--test-groups \"g1 g2\"] [--test-group-name NAME] [--test-docker PATH]" >&2
+}
 
 pass() {
     printf 'PASS %s\n' "$*"
@@ -45,6 +48,127 @@ fail_check() {
     fail=1
 }
 
+# --------------------------------------------------------------------------
+# Argument parsing. Unit invocations only pass the component flag.
+# --------------------------------------------------------------------------
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        --capture|--connector|--engines|--db|--all)
+            [ -z "$MODE" ] || { usage; exit 2; }
+            MODE=$1
+            shift
+            ;;
+        --test-root)
+            [ "$#" -ge 2 ] || { usage; exit 2; }
+            TEST_ROOT=$2
+            shift 2
+            ;;
+        --test-uid)
+            [ "$#" -ge 2 ] || { usage; exit 2; }
+            TEST_UID=$2
+            shift 2
+            ;;
+        --test-gid)
+            [ "$#" -ge 2 ] || { usage; exit 2; }
+            TEST_GID=$2
+            shift 2
+            ;;
+        --test-groups)
+            [ "$#" -ge 2 ] || { usage; exit 2; }
+            TEST_GROUPS=$2
+            shift 2
+            ;;
+        --test-docker)
+            [ "$#" -ge 2 ] || { usage; exit 2; }
+            TEST_DOCKER=$2
+            shift 2
+            ;;
+        --test-group-name)
+            [ "$#" -ge 2 ] || { usage; exit 2; }
+            TEST_GROUP_NAME=$2
+            shift 2
+            ;;
+        --help|-h)
+            usage
+            exit 0
+            ;;
+        *)
+            usage
+            exit 2
+            ;;
+    esac
+done
+
+if [ -z "$TEST_ROOT" ]; then
+    if [ -n "$TEST_UID$TEST_GID$TEST_GROUPS$TEST_GROUP_NAME$TEST_DOCKER" ]; then
+        echo "--test-* flags require --test-root" >&2
+        usage
+        exit 2
+    fi
+    MODE=${MODE:---all}
+    UID_EXPECTED=$PRODUCTION_UID
+    ROOT_UID=$PRODUCTION_ROOT_UID
+    ROOT_GID=$PRODUCTION_ROOT_GID
+    GROUPS=$PRODUCTION_GROUPS
+    DOCKER_BIN=$PRODUCTION_DOCKER
+    CONFIG_ROOT=/etc/xbits-ntm
+    CONFIG_GROUP=xbits-sideband
+    PARENT_STATE=/var/lib/xbits-ntm
+    RUNTIME_CONFIG_ROOT=/run/xbits/config-root
+    CAPTURE_BIN=/opt/xbits-ntm/capture-gateway/bin/capture-gateway
+    CAPTURE_CONFIG=/etc/xbits-ntm/capture-gateway/config.json
+    CAPTURE_ENV=/etc/xbits-ntm/capture-gateway/capture-gateway.env
+    CAPTURE_STATE=/var/lib/xbits-ntm/capture-gateway
+    COMPOSE=/opt/xbits-ntm/capture-gateway/docker-compose.engines.yml
+    RENDERER=/opt/xbits-ntm/capture-gateway/render-zeek-config.py
+    IMAGE_MANIFEST=/opt/xbits-ntm/capture-gateway/engine-images.json
+    SURICATA_CONFIG=/etc/suricata/suricata.yaml
+    CONNECTOR_BIN=/opt/xbits-ntm/connector-gateway/bin/xbits-kafka-connector-gateway
+    CONNECTOR_CONFIG=/etc/xbits-ntm/connector-gateway/config.json
+    CONNECTOR_ENV=/etc/xbits-ntm/connector-gateway/connector-gateway.env
+    ENGINES_ENV=/etc/xbits-ntm/capture-gateway/engines.env
+    LEGACY_MARKER=/etc/xbits/gateway-config.json.state-initialized
+else
+    case "$TEST_ROOT" in
+        /*) ;;
+        *) echo "--test-root must be an absolute path" >&2; exit 2 ;;
+    esac
+    MODE=${MODE:---all}
+    UID_EXPECTED=${TEST_UID:-$(id -u)}
+    ROOT_UID=${TEST_UID:-$(id -u)}
+    ROOT_GID=${TEST_GID:-$(id -g)}
+    GROUPS=${TEST_GROUPS:-$(id -gn)}
+    DOCKER_BIN=${TEST_DOCKER:-$PRODUCTION_DOCKER}
+    CONFIG_ROOT=$TEST_ROOT/etc/xbits-ntm
+    CONFIG_GROUP=${TEST_GROUP_NAME:-$(id -gn)}
+    PARENT_STATE=$TEST_ROOT/var/lib/xbits-ntm
+    RUNTIME_CONFIG_ROOT=$TEST_ROOT/run/xbits/config-root
+    CAPTURE_BIN=$TEST_ROOT/opt/xbits-ntm/capture-gateway/bin/capture-gateway
+    CAPTURE_CONFIG=$TEST_ROOT/etc/xbits-ntm/capture-gateway/config.json
+    CAPTURE_ENV=$TEST_ROOT/etc/xbits-ntm/capture-gateway/capture-gateway.env
+    CAPTURE_STATE=$TEST_ROOT/var/lib/xbits-ntm/capture-gateway
+    COMPOSE=$TEST_ROOT/opt/xbits-ntm/capture-gateway/docker-compose.engines.yml
+    RENDERER=$TEST_ROOT/opt/xbits-ntm/capture-gateway/render-zeek-config.py
+    IMAGE_MANIFEST=$TEST_ROOT/opt/xbits-ntm/capture-gateway/engine-images.json
+    SURICATA_CONFIG=$TEST_ROOT/etc/suricata/suricata.yaml
+    CONNECTOR_BIN=$TEST_ROOT/opt/xbits-ntm/connector-gateway/bin/xbits-kafka-connector-gateway
+    CONNECTOR_CONFIG=$TEST_ROOT/etc/xbits-ntm/connector-gateway/config.json
+    CONNECTOR_ENV=$TEST_ROOT/etc/xbits-ntm/connector-gateway/connector-gateway.env
+    ENGINES_ENV=$TEST_ROOT/etc/xbits-ntm/capture-gateway/engines.env
+    LEGACY_MARKER=$TEST_ROOT/etc/xbits/gateway-config.json.state-initialized
+fi
+
+# --------------------------------------------------------------------------
+# EnvironmentFile hardening: no validation root may come from the environment.
+# --------------------------------------------------------------------------
+injected=$(env | sed -n 's/^\(XBITS_PREFLIGHT_[A-Za-z0-9_]*\)=.*/\1/p')
+for name in $injected; do
+    fail_check "$name is set in the environment; the units load EnvironmentFile as root and it must not be able to change preflight validation roots or disable checks"
+done
+
+# --------------------------------------------------------------------------
+# Check helpers
+# --------------------------------------------------------------------------
 need_file() {
     if [ -r "$1" ]; then
         pass "file $1"
@@ -66,16 +190,36 @@ need_dir_mode_owner() {
     path=$2
     mode=$3
     owner=$4
+    group=${5:--}
     if [ ! -d "$path" ]; then
         fail_check "$label: directory $path is missing"
         return
     fi
     actual_mode=$(stat -c '%a' "$path" 2>/dev/null || echo '?')
     actual_owner=$(stat -c '%u' "$path" 2>/dev/null || echo '?')
-    if [ "$actual_mode" = "$mode" ] && [ "$actual_owner" = "$owner" ]; then
-        pass "$label: $path mode $actual_mode uid $actual_owner"
+    actual_group=$(stat -c '%g' "$path" 2>/dev/null || echo '?')
+    actual_group_name=$(stat -c '%G' "$path" 2>/dev/null || echo '?')
+    owner_ok=0
+    group_ok=0
+    [ "$actual_mode" = "$mode" ] && [ "$actual_owner" = "$owner" ] && owner_ok=1
+    if [ "$group" = "-" ]; then
+        group_ok=1
     else
-        fail_check "$label: $path is mode $actual_mode uid $actual_owner, expected mode $mode uid $owner"
+        case "$group" in
+            *[!0-9]*)
+                [ "$actual_group_name" = "$group" ] && group_ok=1
+                ;;
+            *)
+                [ "$actual_group" = "$group" ] && group_ok=1
+                ;;
+        esac
+    fi
+    if [ "$owner_ok" -eq 1 ] && [ "$group_ok" -eq 1 ]; then
+        pass "$label: $path mode $actual_mode uid $actual_owner gid $actual_group_name"
+    else
+        expected="mode $mode uid $owner"
+        [ "$group" = "-" ] || expected="$expected gid $group"
+        fail_check "$label: $path is mode $actual_mode uid $actual_owner gid $actual_group_name, expected $expected"
     fi
 }
 
@@ -84,28 +228,39 @@ need_file_mode_owner() {
     path=$2
     mode=$3
     owner=$4
+    group=${5:--}
     if [ ! -f "$path" ]; then
         fail_check "$label: file $path is missing"
         return
     fi
     actual_mode=$(stat -c '%a' "$path" 2>/dev/null || echo '?')
     actual_owner=$(stat -c '%u' "$path" 2>/dev/null || echo '?')
-    if [ "$actual_mode" = "$mode" ] && [ "$actual_owner" = "$owner" ]; then
-        pass "$label: $path mode $actual_mode uid $actual_owner"
+    actual_group=$(stat -c '%g' "$path" 2>/dev/null || echo '?')
+    actual_group_name=$(stat -c '%G' "$path" 2>/dev/null || echo '?')
+    mode_ok=0
+    owner_ok=0
+    group_ok=0
+    [ "$actual_mode" = "$mode" ] && mode_ok=1
+    [ "$actual_owner" = "$owner" ] && owner_ok=1
+    if [ "$group" = "-" ]; then
+        group_ok=1
     else
-        fail_check "$label: $path is mode $actual_mode uid $actual_owner, expected mode $mode uid $owner"
+        case "$group" in
+            *[!0-9]*)
+                [ "$actual_group_name" = "$group" ] && group_ok=1
+                ;;
+            *)
+                [ "$actual_group" = "$group" ] && group_ok=1
+                ;;
+        esac
     fi
-}
-
-reject_bypass_variables() {
-    # These are not configuration: the units load engines.env into the whole
-    # process, so any bypass must fail closed instead of disabling checks.
-    for name in XBITS_PREFLIGHT_SKIP_GROUPS XBITS_PREFLIGHT_SKIP_CHECK_CONFIG XBITS_PREFLIGHT_SKIP_COMPOSE; do
-        eval "value=\${$name:-}"
-        if [ -n "$value" ]; then
-            fail_check "$name is set ($value); preflight skip/bypass variables are not supported, remove it from the environment/EnvironmentFile"
-        fi
-    done
+    if [ "$mode_ok" -eq 1 ] && [ "$owner_ok" -eq 1 ] && [ "$group_ok" -eq 1 ]; then
+        pass "$label: $path mode $actual_mode uid $actual_owner gid $actual_group"
+    else
+        expected="mode $mode uid $owner"
+        [ "$group" = "-" ] || expected="$expected gid $group"
+        fail_check "$label: $path is mode $actual_mode uid $actual_owner gid $actual_group, expected $expected"
+    fi
 }
 
 check_no_legacy_paths() {
@@ -121,9 +276,21 @@ check_no_legacy_paths() {
     [ "$found" -eq 0 ] && pass "$label config has no legacy path reference"
 }
 
+check_parent_state_dir() {
+    # B3: /var/lib/xbits-ntm must stay root:root 0755. If it is owned by UID
+    # 1000 the window is already open: systemd would recursively chown a leaf
+    # target through a symlink. The preflight only reports it; fixing it is a
+    # privileged operator step (DEPLOYMENT.txt 6.2).
+    if [ -d "$PARENT_STATE" ]; then
+        need_dir_mode_owner "state parent" "$PARENT_STATE" 755 "$ROOT_UID" "$ROOT_GID"
+    else
+        pass "state parent $PARENT_STATE absent; systemd creates it as root:root 0755"
+    fi
+}
+
 check_groups() {
     # Group membership is applied by the units' SupplementaryGroups=; the
-    # preflight only proves the groups exist so the unit can start (R5).
+    # preflight only proves that the groups exist (R5).
     for group in $GROUPS; do
         if getent group "$group" >/dev/null 2>&1; then
             pass "group $group exists"
@@ -202,34 +369,38 @@ PY
 }
 
 check_compose_env() {
-    if ! command -v docker >/dev/null 2>&1; then
-        fail_check "docker is not available; the engine unit cannot start containers"
+    if [ ! -x "$DOCKER_BIN" ]; then
+        fail_check "docker is not available at $DOCKER_BIN; the engine unit cannot start containers"
         return
     fi
-    # The engines unit loads engines.env through EnvironmentFile, but a manual
-    # `--all` run must work without exporting it, so pass it explicitly (R3).
-    if docker compose --env-file "$ENGINES_ENV" -f "$COMPOSE" config -q >/dev/null 2>&1; then
+    # The engines unit loads engines.env through EnvironmentFile but the path is
+    # fixed; a manual --all run passes the same file explicitly (R3).
+    if "$DOCKER_BIN" compose --env-file "$ENGINES_ENV" -f "$COMPOSE" config -q >/dev/null 2>&1; then
         pass "docker compose config parses with $ENGINES_ENV"
     else
         fail_check "docker compose --env-file $ENGINES_ENV -f $COMPOSE config failed (incomplete or invalid engines.env?)"
     fi
 }
 
-check_images() {
-    if ! command -v docker >/dev/null 2>&1; then
-        fail_check "docker is not available; cannot verify image IDs against $IMAGE_MANIFEST"
+check_image_manifest() {
+    # Args are engine:ENV_KEY pairs. Every pair is mandatory: the DB plugin is
+    # never skipped (R6-DB), and a missing manifest entry or tag fails closed
+    # until the Actions build registers the approved immutable image id.
+    if [ ! -x "$DOCKER_BIN" ]; then
+        fail_check "docker is not available at $DOCKER_BIN; cannot verify image IDs against $IMAGE_MANIFEST"
         return
     fi
     report=$(mktemp) || {
         fail_check "cannot create a temporary file for the image identity report"
         return
     }
-    if python3 - "$ENGINES_ENV" "$IMAGE_MANIFEST" >"$report" 2>&1 <<'PY'
+    if python3 - "$ENGINES_ENV" "$IMAGE_MANIFEST" "$DOCKER_BIN" "$@" >"$report" 2>&1 <<'PY'
 import json
 import subprocess
 import sys
 
-env_path, manifest_path = sys.argv[1], sys.argv[2]
+env_path, manifest_path, docker_bin = sys.argv[1], sys.argv[2], sys.argv[3]
+pairs = [item.split(":", 1) for item in sys.argv[4:]]
 values = {}
 try:
     with open(env_path, "r", encoding="utf-8") as handle:
@@ -255,18 +426,20 @@ for item in manifest.get("images", []):
         by_engine.setdefault(item.get("engine"), []).append(item)
 
 failed = False
-for engine, key in (
-    ("suricata", "SURICATA_IMAGE"),
-    ("zeek", "ZEEK_IMAGE"),
-    ("ndpi", "NDPI_IMAGE"),
-):
+for engine, key in pairs:
     tag = values.get(key, "")
     if not tag:
         print(f"ERR engines.env {key} is empty; cannot verify the image identity")
         failed = True
         continue
+    entries = by_engine.get(engine, [])
+    if not entries:
+        print(f"ERR {manifest_path} has no {engine} entry; register the approved image after the Actions build")
+        failed = True
+        continue
     expected = None
-    for item in by_engine.get(engine, []):
+    pending = False
+    for item in entries:
         tags = item.get("tags") or {}
         if tag in tags:
             expected = tags[tag]
@@ -274,13 +447,21 @@ for engine, key in (
         if tag in (item.get("image"), item.get("image_id")):
             expected = item.get("image_id")
             break
+        if item.get("pending_actions_build"):
+            pending = True
     if not expected:
-        print(f"ERR {manifest_path} has no approved entry for {key}={tag}")
+        if pending:
+            print(
+                f"ERR {engine} image {key}={tag} is not registered as an approved image id in "
+                f"{manifest_path} (Actions build pending; old IDs are void)"
+            )
+        else:
+            print(f"ERR {manifest_path} has no approved entry for {engine} {key}={tag}")
         failed = True
         continue
     try:
         actual = subprocess.check_output(
-            ["docker", "image", "inspect", "--format", "{{.Id}}", tag],
+            [docker_bin, "image", "inspect", "--format", "{{.Id}}", tag],
             text=True,
             stderr=subprocess.DEVNULL,
         ).strip()
@@ -290,11 +471,11 @@ for engine, key in (
         continue
     if actual != expected:
         print(
-            f"ERR image {tag} id {actual} does not match the approved manifest entry {expected}"
+            f"ERR {engine} image {tag} id {actual} does not match the approved manifest entry {expected}"
         )
         failed = True
     else:
-        print(f"OK image {tag} id matches the approved manifest")
+        print(f"OK {engine} image {tag} id matches the approved manifest")
 sys.exit(1 if failed else 0)
 PY
     then
@@ -318,11 +499,35 @@ PY
     rm -f "$report"
 }
 
+check_images() {
+    # The DB plugin image is part of every engines check: DB typed logs come
+    # from that image, so it must never be silently skipped (R6-DB).
+    check_image_manifest \
+        "suricata:SURICATA_IMAGE" \
+        "zeek:ZEEK_IMAGE" \
+        "ndpi:NDPI_IMAGE" \
+        "db_plugin:DB_PLUGIN_IMAGE"
+}
+
+check_db_plugin() {
+    check_image_manifest "db_plugin:DB_PLUGIN_IMAGE"
+}
+
+# --------------------------------------------------------------------------
+# Component checks
+# --------------------------------------------------------------------------
 preflight_capture() {
     echo "# capture-gateway"
     need_exec "$CAPTURE_BIN"
-    need_file "$CAPTURE_CONFIG"
+    need_dir_mode_owner "config root" "$CONFIG_ROOT" 750 "$ROOT_UID" "$CONFIG_GROUP"
+    need_dir_mode_owner "capture config dir" "$CONFIG_ROOT/capture-gateway" 750 "$ROOT_UID" "$CONFIG_GROUP"
+    need_file_mode_owner "capture config" "$CAPTURE_CONFIG" 640 "$ROOT_UID" "$CONFIG_GROUP"
     check_no_legacy_paths "capture" "$CAPTURE_CONFIG"
+    if [ -e "$CAPTURE_ENV" ]; then
+        need_file_mode_owner "capture env" "$CAPTURE_ENV" 600 "$ROOT_UID" "$ROOT_GID"
+    else
+        pass "optional $CAPTURE_ENV absent (unit Environment= defaults apply)"
+    fi
     need_file "$SURICATA_CONFIG"
     need_file "$RENDERER"
     if [ -d "$CAPTURE_STATE" ]; then
@@ -330,23 +535,23 @@ preflight_capture() {
     else
         pass "capture state $CAPTURE_STATE absent; a new empty state will be created (record this decision)"
     fi
+    check_parent_state_dir
     check_groups
 }
 
 preflight_connector() {
     echo "# kafka connector gateway"
     need_exec "$CONNECTOR_BIN"
-    need_file "$CONNECTOR_CONFIG"
+    need_dir_mode_owner "config root" "$CONFIG_ROOT" 750 "$ROOT_UID" "$CONFIG_GROUP"
+    need_dir_mode_owner "connector config dir" "$CONFIG_ROOT/connector-gateway" 750 "$ROOT_UID" "$CONFIG_GROUP"
+    need_file_mode_owner "connector config" "$CONNECTOR_CONFIG" 640 "$ROOT_UID" "$CONFIG_GROUP"
     check_no_legacy_paths "connector" "$CONNECTOR_CONFIG"
     if [ -e "$CONNECTOR_ENV" ]; then
-        need_file_mode_owner "connector env" "$CONNECTOR_ENV" 600 "$ROOT_UID"
+        need_file_mode_owner "connector env" "$CONNECTOR_ENV" 600 "$ROOT_UID" "$ROOT_GID"
     else
         pass "optional $CONNECTOR_ENV absent (unit Environment= defaults apply)"
     fi
-    state_root="${XBITS_PREFLIGHT_STATE_ROOT:-}"
-    epoch_root="${XBITS_PREFLIGHT_EPOCH_ROOT:-}"
-    if [ -z "$state_root" ] || [ -z "$epoch_root" ]; then
-        parsed=$(python3 - "$CONNECTOR_CONFIG" <<'PY' 2>/dev/null
+    state_root=$(python3 - "$CONNECTOR_CONFIG" <<'PY' 2>/dev/null
 import json
 import sys
 
@@ -355,28 +560,27 @@ with open(sys.argv[1], "r", encoding="utf-8") as handle:
 print(config.get("state_root", ""))
 print(config.get("epoch_high_water_root", ""))
 PY
-        )
-        if [ -z "$parsed" ]; then
-            fail_check "cannot read state_root/epoch_high_water_root from $CONNECTOR_CONFIG"
-            return
-        fi
-        state_root=$(printf '%s\n' "$parsed" | sed -n '1p')
-        [ -n "$epoch_root" ] || epoch_root=$(printf '%s\n' "$parsed" | sed -n '2p')
-    fi
+    )
     if [ -z "$state_root" ]; then
-        fail_check "connector config has no state_root"
+        fail_check "cannot read state_root/epoch_high_water_root from $CONNECTOR_CONFIG"
     else
-        need_dir_mode_owner "connector state_root" "$state_root" 700 "$UID_EXPECTED"
-        registration="$state_root/registration.json"
-        if [ -f "$registration" ]; then
-            need_file_mode_owner "connector registration" "$registration" 600 "$UID_EXPECTED"
-            check_registration "$registration" "$CONNECTOR_CONFIG"
+        state_dir=$(printf '%s\n' "$state_root" | sed -n '1p')
+        epoch_dir=$(printf '%s\n' "$state_root" | sed -n '2p')
+        if [ -z "$state_dir" ]; then
+            fail_check "connector config has no state_root"
         else
-            fail_check "connector registration $registration is missing; run LOCAL-STATE.txt section 8 Case A (legacy marker migration) or the confirmed --init-local-state first installation, never recover by hand"
+            need_dir_mode_owner "connector state_root" "$state_dir" 700 "$UID_EXPECTED"
+            registration="$state_dir/registration.json"
+            if [ -f "$registration" ]; then
+                need_file_mode_owner "connector registration" "$registration" 600 "$UID_EXPECTED"
+                check_registration "$registration" "$CONNECTOR_CONFIG"
+            else
+                fail_check "connector registration $registration is missing; run LOCAL-STATE.txt section 8 Case A (legacy marker migration) or the confirmed --init-local-state first installation, never recover by hand"
+            fi
         fi
-    fi
-    if [ -n "$epoch_root" ] && [ "$epoch_root" != "null" ]; then
-        need_dir_mode_owner "connector epoch high-water root" "$epoch_root" 700 "$UID_EXPECTED"
+        if [ -n "$epoch_dir" ] && [ "$epoch_dir" != "null" ]; then
+            need_dir_mode_owner "connector epoch high-water root" "$epoch_dir" 700 "$UID_EXPECTED"
+        fi
     fi
     if [ -e "$LEGACY_MARKER" ]; then
         fail_check "legacy marker $LEGACY_MARKER still exists; migrate it with LOCAL-STATE.txt section 8 Case A (backup, mv, never copy) before starting"
@@ -388,6 +592,7 @@ PY
     else
         fail_check "connector --check-config failed for $CONNECTOR_CONFIG"
     fi
+    check_parent_state_dir
     check_groups
 }
 
@@ -399,10 +604,10 @@ preflight_engines() {
     need_file "$ENGINES_ENV"
     if [ -f "$ENGINES_ENV" ]; then
         # Read by systemd as root through EnvironmentFile and overriding the
-        # unit's Environment=, so it must not be writable by anyone else.
-        need_file_mode_owner "engines env" "$ENGINES_ENV" 600 "$ROOT_UID"
-        if grep -q '^XBITS_PREFLIGHT_SKIP_' "$ENGINES_ENV" 2>/dev/null; then
-            fail_check "engines.env declares an XBITS_PREFLIGHT_SKIP_* bypass variable; remove it (the unit loads this file into the preflight process)"
+        # unit's Environment=, so it must be root:root 0600 (uid, gid, mode).
+        need_file_mode_owner "engines env" "$ENGINES_ENV" 600 "$ROOT_UID" "$ROOT_GID"
+        if grep -q '^XBITS_PREFLIGHT_' "$ENGINES_ENV" 2>/dev/null; then
+            fail_check "engines.env declares an XBITS_PREFLIGHT_* variable; the env file must not change preflight validation roots or disable checks"
         fi
         for key in $ENGINE_ENV_KEYS; do
             value=$(sed -n "s/^$key=//p" "$ENGINES_ENV" | tail -n 1)
@@ -415,28 +620,47 @@ preflight_engines() {
         check_images
         check_compose_env
     fi
+    check_parent_state_dir
+    # N2: the rendered Zeek config must live in a root-owned directory so the
+    # UID 1000 gateway cannot swap it for a symlink to another root-readable
+    # file that the compose `:ro` bind would dereference.
+    need_dir_mode_owner "zeek config root" "$RUNTIME_CONFIG_ROOT" 755 "$ROOT_UID" "$ROOT_GID"
+    rendered="$RUNTIME_CONFIG_ROOT/zeek-plugin.conf"
+    if [ -e "$rendered" ]; then
+        need_file_mode_owner "zeek config" "$rendered" 644 "$ROOT_UID" "$ROOT_GID"
+    else
+        pass "zeek config $rendered absent; xbits-engines.service renders it before compose"
+    fi
 }
 
-mode="--all"
-if [ "$#" -gt 0 ]; then
-    mode=$1
-fi
-reject_bypass_variables
-case "$mode" in
+preflight_db() {
+    echo "# zeek xbits-db plugin image"
+    need_file "$IMAGE_MANIFEST"
+    need_file "$ENGINES_ENV"
+    if [ -f "$ENGINES_ENV" ]; then
+        need_file_mode_owner "engines env" "$ENGINES_ENV" 600 "$ROOT_UID" "$ROOT_GID"
+        value=$(sed -n 's/^DB_PLUGIN_IMAGE=//p' "$ENGINES_ENV" | tail -n 1)
+        if [ -n "$value" ]; then
+            pass "engines.env DB_PLUGIN_IMAGE is set"
+        else
+            fail_check "engines.env DB_PLUGIN_IMAGE is empty or missing; register the approved DB plugin image tag from the Actions build"
+        fi
+        check_db_plugin
+    fi
+}
+
+case "$MODE" in
     --capture) preflight_capture ;;
     --connector) preflight_connector ;;
     --engines) preflight_engines ;;
+    --db) preflight_db ;;
     --all)
         preflight_connector
         preflight_capture
         preflight_engines
         ;;
-    --help|-h)
-        echo "usage: $0 [--capture|--connector|--engines|--all]"
-        exit 0
-        ;;
     *)
-        echo "usage: $0 [--capture|--connector|--engines|--all]" >&2
+        usage
         exit 2
         ;;
 esac
@@ -445,4 +669,4 @@ if [ "$fail" -ne 0 ]; then
     echo "preflight FAILED: fix every FAIL above before starting the unit" >&2
     exit 1
 fi
-echo "preflight ok ($mode)"
+echo "preflight ok ($MODE)"
