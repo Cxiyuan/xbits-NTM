@@ -271,12 +271,15 @@ Kafka connector gateway persistent local state (state_root/registration.json, --
      (root, no EnvironmentFile, fixed PATH) checks engines.env as root:root 0600,
      every mandatory value, every image tag against engine-images.json
      (including the DB plugin image, which must resolve to the same image ID as
-     ZEEK_IMAGE) and `docker compose --env-file $ENGINES_ENV -f ... config -q`.
+     ZEEK_IMAGE) and `docker compose --env-file $ENGINES_ENV -f ... config
+     --format json`, then compares every resolved service image, --reuid/
+     --regid/--groups, CAPTURE_IFACE and the ndpi provenance environment with
+     the certified engines.env values (NB-1b).
      The unit sets Environment=ENGINES_ENV=/etc/xbits-ntm/capture-gateway/
      engines.env and the compose up/down commands use `--env-file ${ENGINES_ENV}`,
      so a stray project `.env` is ignored; engines.env may not define
      PATH/LD_*/PYTHONPATH/ENGINES_ENV/XBITS_PREFLIGHT_* (the preflight rejects
-     those keys). The only inline ExecStartPre re-renders
+     those keys), and the key gate certifies only "KEY=value" lines. The only inline ExecStartPre re-renders
      /run/xbits/config-root/zeek-plugin.conf (root-owned directory) with
      /usr/bin/python3 render-zeek-config.py from XBITS_PROBE_ID/
      XBITS_CAPTURE_POINT_ID, because /run is tmpfs and a manual render does not
@@ -378,8 +381,9 @@ Kafka connector gateway persistent local state (state_root/registration.json, --
       PYTHONPATH, ENGINES_ENV or XBITS_PREFLIGHT_* (xbits-preflight.service
       rejects those keys before any unit starts; keys are normalized first, so
       leading whitespace, an optional 'export ' prefix that docker compose
-      accepts, and duplicate keys all fail closed because systemd/compose would
-      otherwise apply a value the check never saw).
+      accepts, a ':' separator that only docker compose accepts, and duplicate
+      keys all fail closed because systemd/compose would otherwise apply a value
+      the check never saw).
    e) Connector local state: follow LOCAL-STATE.txt section 8. Confirm
       <state_root> is 0700 uid 1000 first. If <state_root>/registration.json is
       missing while the old /etc/xbits/gateway-config.json.state-initialized
@@ -463,8 +467,11 @@ Kafka connector gateway persistent local state (state_root/registration.json, --
       root and overrides the unit Environment=), all mandatory variables
       non-empty including DB_PLUGIN_IMAGE, and
       `docker compose --env-file /etc/xbits-ntm/capture-gateway/engines.env -f
-      /opt/xbits-ntm/capture-gateway/docker-compose.engines.yml config` does not
-      fail on ${VAR:?}; every referenced local image ID - SURICATA_IMAGE,
+      /opt/xbits-ntm/capture-gateway/docker-compose.engines.yml config
+      --format json` does not fail on ${VAR:?}, and every value in that resolved
+      document - each service image, the setpriv --reuid/--regid/--groups,
+      CAPTURE_IFACE and the ndpi provenance environment - equals the value the
+      preflight certified; every referenced local image ID - SURICATA_IMAGE,
       ZEEK_IMAGE, NDPI_IMAGE and DB_PLUGIN_IMAGE - equals the entry in
       /opt/xbits-ntm/capture-gateway/engine-images.json
       (docker image inspect --format '{{.Id}}'). It also requires the
@@ -472,9 +479,11 @@ Kafka connector gateway persistent local state (state_root/registration.json, --
       because the compose Zeek service is started from ${ZEEK_IMAGE} only. The
       preflight performs the permission, env and image-identity checks itself;
       engines.env may not define PATH/LD_*/PYTHONPATH/ENGINES_ENV/
-      XBITS_PREFLIGHT_* and must not repeat a key (leading whitespace and an
-      'export ' prefix are normalized before matching), and neither the env file
-      nor the process environment
+      XBITS_PREFLIGHT_* and must not repeat a key; only "KEY=value" lines are
+      certifiable (leading whitespace and an 'export ' prefix are normalized
+      before matching, while a ':' separator is rejected because docker compose
+      --env-file would otherwise resolve a value no unit ever sees), and neither
+      the env file nor the process environment
       can change the validation roots because the preflight runs in its own
       unit without an EnvironmentFile.
    6) Zeek plugin config: /run/xbits/config-root/zeek-plugin.conf exists 0644

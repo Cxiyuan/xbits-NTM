@@ -11,14 +11,18 @@ Covered: capture/connector/engines state, registration schema and identity
 (R2), --env-file compose interpolation (R3), group existence only (R5),
 root:root 0600 env files with mode/uid/gid negatives, static /etc config
 permissions (N1), the state-parent check (B3), the root-owned Zeek config dir
-(N2), the DB plugin image (R6-DB), and rejection of any XBITS_PREFLIGHT_*
-injection from the process environment or an env file.
+(N2), the DB plugin image (R6-DB), rejection of any XBITS_PREFLIGHT_* injection
+from the process environment or an env file, and NB-1b: the "KEY: value" form
+docker compose --env-file accepts (but systemd does not) fails closed, and the
+resolved compose images/uids/gids/interface/provenance values must equal the
+certified engines.env.
 """
 from __future__ import annotations
 
 import grp
 import json
 import os
+import shutil
 import stat
 import subprocess
 import tempfile
@@ -27,6 +31,137 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "poc" / "capture-gateway" / "deploy" / "xbits-deploy-preflight.sh"
+COMPOSE = ROOT / "poc" / "capture-gateway" / "deploy" / "docker-compose.engines.yml"
+COMPOSE_DOUBLE = r'''
+"""Minimal ``docker compose config --format json`` double for the preflight tests.
+
+The preflight tests drive xbits-deploy-preflight.sh through ``--test-docker`` so
+the checks stay hermetic: no daemon, no images, no containers. NB-1b compares
+the *resolved* compose services against the certified engines.env, so the fake
+docker has to render the real compose file the way `docker compose --env-file`
+does for the forms the gate cares about:
+
+* ``KEY=value`` and ``KEY: value`` both set a variable (a later line wins),
+* leading whitespace and an optional ``export `` prefix are ignored,
+* surrounding quotes are stripped from the value,
+* ``${VAR:?message}``, ``${VAR:-default}``, ``${VAR+alt}``, ``${VAR}`` and
+  ``$VAR`` are interpolated from that file only.
+
+Only the fields the preflight inspects are projected (image, entrypoint,
+command, environment, group_add); everything else is dropped. The renderer is
+test tooling, never installed on a probe.
+"""
+from __future__ import annotations
+
+import json
+import re
+import sys
+
+import yaml
+
+ASSIGNMENT = re.compile(r"^[ \t]*(?:export[ \t]+)?([A-Za-z_][A-Za-z0-9_]*)[ \t]*([:=])(.*)$")
+VARIABLE = re.compile(
+    r"\$\{([A-Za-z_][A-Za-z0-9_]*)(?::?([-+?])([^}]*))?\}|\$([A-Za-z_][A-Za-z0-9_]*)"
+)
+PROJECTED = ("image", "entrypoint", "command", "environment", "group_add")
+
+
+def parse_args(argv: list[str]) -> tuple[str | None, str | None, bool]:
+    env_file = None
+    compose = None
+    as_json = False
+    index = 0
+    while index < len(argv):
+        arg = argv[index]
+        if arg == "--env-file":
+            env_file = argv[index + 1]
+            index += 2
+            continue
+        if arg in ("-f", "--file"):
+            compose = argv[index + 1]
+            index += 2
+            continue
+        if arg == "--format":
+            as_json = argv[index + 1] == "json"
+            index += 2
+            continue
+        index += 1
+    return env_file, compose, as_json
+
+
+def load_env(path: str) -> dict[str, str]:
+    values: dict[str, str] = {}
+    with open(path, "r", encoding="utf-8", errors="replace") as handle:
+        for line in handle.read().splitlines():
+            match = ASSIGNMENT.match(line)
+            if not match:
+                continue
+            value = match.group(3).strip()
+            if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+                value = value[1:-1]
+            values[match.group(1)] = value
+    return values
+
+
+def substitute(value: object, values: dict[str, str]) -> object:
+    if not isinstance(value, str):
+        return value
+
+    def replace(match: re.Match[str]) -> str:
+        key = match.group(1) or match.group(4)
+        if match.group(4):
+            return values.get(key, "")
+        operator = match.group(2)
+        argument = match.group(3) or ""
+        present = key in values
+        if operator == "?":
+            if not values.get(key):
+                raise SystemExit(
+                    f"required variable {key} is missing a value: {argument}"
+                )
+            return values[key]
+        if operator == "-":
+            return values.get(key) or argument
+        if operator == "+":
+            return argument if present else ""
+        return values.get(key, "")
+
+    return VARIABLE.sub(replace, value)
+
+
+def walk(node: object, values: dict[str, str]) -> object:
+    if isinstance(node, dict):
+        return {key: walk(item, values) for key, item in node.items()}
+    if isinstance(node, list):
+        return [walk(item, values) for item in node]
+    return substitute(node, values)
+
+
+def main(argv: list[str]) -> int:
+    env_file, compose, as_json = parse_args(argv)
+    if env_file is None or compose is None:
+        print("fake compose: --env-file and -f are required", file=sys.stderr)
+        return 9
+    values = load_env(env_file)
+    with open(compose, "r", encoding="utf-8") as handle:
+        document = yaml.safe_load(handle) or {}
+    if not as_json:
+        return 0
+    services: dict[str, dict[str, object]] = {}
+    for name, service in (document.get("services") or {}).items():
+        if not isinstance(service, dict):
+            continue
+        resolved = walk(service, values)
+        services[str(name)] = {
+            field: resolved[field] for field in PROJECTED if field in resolved
+        }
+    print(json.dumps({"services": services}))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
+'''
 UID = os.getuid()
 GID = os.getgid()
 GROUP = grp.getgrgid(GID).gr_name
@@ -101,7 +236,10 @@ class PreflightTests(unittest.TestCase):
         make_dir(self.config_root, 0o755)
         # Binaries and assets.
         write_file(self.capture_bin, "#!/bin/sh\nexit 0\n", 0o755)
-        write_file(self.compose, "services: {}\n", 0o644)
+        # The real compose contract: the preflight compares the resolved services
+        # (NB-1b) and the fake docker renders this file, so the fixture must be
+        # the shipped one, not a stub.
+        write_file(self.compose, COMPOSE.read_text(encoding="utf-8"), 0o644)
         write_file(self.renderer, "", 0o644)
         write_file(
             self.connector_bin,
@@ -115,6 +253,8 @@ class PreflightTests(unittest.TestCase):
             0o600,
         )
         self.write_manifest()
+        self.compose_double = self.root / "testbin/compose-double.py"
+        write_file(self.compose_double, COMPOSE_DOUBLE, 0o644)
         fake = self.docker
         write_file(
             fake,
@@ -122,9 +262,15 @@ class PreflightTests(unittest.TestCase):
             'printf "%s\\n" "$*" >> "$XBITS_TEST_DOCKER_LOG"\n'
             'case "$1" in\n'
             "  compose)\n"
-            '    case "$*" in *--env-file*) exit "${DOCKER_FAKE_COMPOSE_RC:-0}";;\n'
+            '    case "$*" in *--env-file*) ;;\n'
             '    *) echo "fake docker: compose without --env-file" >&2; exit 9;;\n'
-            "    esac;;\n"
+            "    esac\n"
+            '    [ "${DOCKER_FAKE_COMPOSE_RC:-0}" = "0" ] || exit "${DOCKER_FAKE_COMPOSE_RC}"\n'
+            '    if [ -n "${XBITS_TEST_COMPOSE_JSON:-}" ]; then\n'
+            '      /bin/cat "$XBITS_TEST_COMPOSE_JSON"\n'
+            "      exit 0\n"
+            "    fi\n"
+            f'    exec python3 -B "{self.compose_double}" "$@";;\n'
             "  image)\n"
             '    tag="$5"\n'
             '    id=$(sed -n "s/^$tag=//p" "$XBITS_TEST_DOCKER_IDS" | head -n 1)\n'
@@ -453,6 +599,7 @@ class PreflightTests(unittest.TestCase):
             "db_plugin image",
             "id matches the approved manifest",
             "docker compose config parses",
+            "matches the certified engines.env",
             "zeek config root",
         ):
             self.assertIn(needle, result.stdout)
@@ -689,6 +836,155 @@ class PreflightTests(unittest.TestCase):
                     result = self.run_preflight("--connector")
                 self.assertEqual(1, result.returncode, result.stdout + result.stderr)
                 self.assertIn(expected, result.stderr)
+
+    # --- NB-1b: "KEY: value" and resolved compose identities ---------------
+    def test_env_file_colon_separator_fails_closed_in_every_env_file(self) -> None:
+        # docker compose --env-file accepts "KEY: value" (with leading whitespace
+        # and an optional "export " prefix) while systemd EnvironmentFile does
+        # not, so "ZEEK_IMAGE: evil" after "ZEEK_IMAGE=<approved>" would make
+        # compose start one image and the unit load another. The gate must
+        # reject the separator itself, not just an approved duplicate.
+        cases = (
+            ("engines.env", f"ZEEK_IMAGE: {TAGS['zeek']}-evil"),
+            ("engines.env", f"  ZEEK_IMAGE: {TAGS['zeek']}-evil"),
+            ("engines.env", f"\texport ZEEK_IMAGE: {TAGS['zeek']}-evil"),
+            ("engines.env", "CAPTURE_IFACE: eth9"),
+            ("capture-gateway.env", "XBITS_CAPTURE_GATEWAY_READY_URL: http://evil"),
+            ("connector-gateway.env", "XBITS_KAFKA_SASL_USERNAME: attacker"),
+        )
+        for name, body in cases:
+            with self.subTest(file=name, body=body):
+                if name == "engines.env":
+                    self.write_engines_env()
+                    with open(self.engines_env, "a", encoding="utf-8") as handle:
+                        handle.write(body + "\n")
+                    result = self.run_preflight("--engines")
+                elif name == "capture-gateway.env":
+                    write_file(self.capture_env, body + "\n", 0o600)
+                    result = self.run_preflight("--capture")
+                else:
+                    write_file(self.connector_env, body + "\n", 0o600)
+                    result = self.run_preflight("--connector")
+                self.assertEqual(1, result.returncode, result.stdout + result.stderr)
+                self.assertIn("uses ':' as its separator", result.stderr)
+
+    def test_compose_accepts_the_colon_form_so_the_gate_must_reject_it(self) -> None:
+        # NB-1b premise, checked against the real compose plugin: a ":" line
+        # overrides the approved "=" line for compose, which is exactly why the
+        # preflight has to fail closed on that file.
+        if shutil.which("docker") is None:
+            self.skipTest("docker CLI is required for docker compose config rendering")
+        version = subprocess.run(
+            ["docker", "compose", "version"], capture_output=True, text=True, check=False
+        )
+        if version.returncode != 0:
+            self.skipTest("docker compose plugin is required for config rendering")
+        body = "\n".join(f"{key}={value}" for key, value in self.engines_values().items())
+        body += f"\n  export ZEEK_IMAGE: {TAGS['zeek']}-evil\n"
+        write_file(self.engines_env, body, 0o600)
+        rendered = subprocess.run(
+            [
+                "docker",
+                "compose",
+                "--env-file",
+                str(self.engines_env),
+                "-f",
+                str(COMPOSE),
+                "config",
+                "--format",
+                "json",
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+            env={"PATH": EXPECTED_PATH, "HOME": str(self.root)},
+        )
+        self.assertEqual(0, rendered.returncode, rendered.stderr)
+        self.assertEqual(
+            f"{TAGS['zeek']}-evil",
+            json.loads(rendered.stdout)["services"]["zeek"]["image"],
+        )
+        result = self.run_preflight("--engines")
+        self.assertEqual(1, result.returncode)
+        self.assertIn("uses ':' as its separator", result.stderr)
+
+    def write_compose_json(self, mutate) -> None:
+        """Write a resolved compose document derived from the shipped contract."""
+        resolved = subprocess.run(
+            [
+                "python3",
+                "-B",
+                str(self.compose_double),
+                "--env-file",
+                str(self.engines_env),
+                "-f",
+                str(self.compose),
+                "config",
+                "--format",
+                "json",
+            ],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        config = json.loads(resolved.stdout)
+        mutate(config)
+        path = self.root / "compose-resolved.json"
+        write_file(path, json.dumps(config), 0o644)
+        return path
+
+    def test_engines_fails_when_compose_resolves_a_different_service_image(self) -> None:
+        # a+b layering: even when the gate is bypassed, the image the container
+        # really starts must be the tag whose image id the manifest check
+        # approved.
+        def mutate(config: dict) -> None:
+            config["services"]["zeek"]["image"] = f"{TAGS['zeek']}-evil"
+
+        path = self.write_compose_json(mutate)
+        result = self.run_preflight(
+            "--engines", env_extra={"XBITS_TEST_COMPOSE_JSON": str(path)}
+        )
+        self.assertEqual(1, result.returncode, result.stdout + result.stderr)
+        self.assertIn("compose zeek service image", result.stderr)
+        self.assertIn("the preflight never verified", result.stderr)
+
+    def test_engines_fails_when_compose_resolves_a_different_interface_or_uid(self) -> None:
+        cases = (
+            ("suricata", '--inh-caps=+net_raw,+net_admin -i "eth9"', "compose suricata command -i"),
+            ("zeek", '--reuid="4444"', "compose zeek command --reuid"),
+            ("ndpi", '--gateway-uid "4242"', "compose ndpi command --gateway-uid"),
+        )
+        for name, rewrite, expected in cases:
+            with self.subTest(service=name):
+                def mutate(config: dict, name=name, rewrite=rewrite) -> None:
+                    service = config["services"][name]
+                    command = " ".join(str(part) for part in service["command"])
+                    if name == "suricata":
+                        command = command.replace('-i "poc1"', rewrite)
+                    elif name == "zeek":
+                        command = command.replace('--reuid="1002"', rewrite)
+                    else:
+                        command = command.replace('--gateway-uid "1000"', rewrite)
+                    service["command"] = [command]
+
+                path = self.write_compose_json(mutate)
+                result = self.run_preflight(
+                    "--engines", env_extra={"XBITS_TEST_COMPOSE_JSON": str(path)}
+                )
+                self.assertEqual(1, result.returncode, result.stdout + result.stderr)
+                self.assertIn(expected, result.stderr)
+
+    def test_engines_fails_when_compose_resolves_a_different_provenance_value(self) -> None:
+        def mutate(config: dict) -> None:
+            environment = config["services"]["ndpi"]["environment"]
+            environment["XBITS_NDPI_BINARY_SHA256"] = "f" * 64
+
+        path = self.write_compose_json(mutate)
+        result = self.run_preflight(
+            "--engines", env_extra={"XBITS_TEST_COMPOSE_JSON": str(path)}
+        )
+        self.assertEqual(1, result.returncode, result.stdout + result.stderr)
+        self.assertIn("compose ndpi environment XBITS_NDPI_BINARY_SHA256", result.stderr)
 
     def test_state_leaf_symlink_is_rejected(self) -> None:
         # NB-3 depth: even with a compliant parent, a leaf that is a symlink must

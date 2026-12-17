@@ -320,6 +320,14 @@ check_env_file_keys() {
     # read keys: leading whitespace is ignored, an optional "export " prefix is
     # ignored by compose, and a later duplicate wins (systemd). Dangerous keys,
     # XBITS_PREFLIGHT_* and any duplicate key fail closed before a unit starts.
+    #
+    # NB-1b: docker compose --env-file also accepts "KEY: value" (with leading
+    # whitespace and/or an "export " prefix), while systemd EnvironmentFile does
+    # not. A line like "ZEEK_IMAGE: evil" therefore overrides an approved
+    # "ZEEK_IMAGE=<tag>" line for compose but is invisible to the systemd view,
+    # so the gate can no longer certify which value a unit loads: any ":"
+    # separator fails closed here. The resolved-config cross-check in
+    # check_compose_env keeps the same guarantee if the gate is ever bypassed.
     report=$(/usr/bin/mktemp) || {
         fail_check "$label env: cannot create a temporary file for the key report"
         return
@@ -337,7 +345,7 @@ dangerous = {
     "PYTHONPATH",
     "ENGINES_ENV",
 }
-key_pattern = re.compile(r"^[ \t]*(export[ \t]+)?([A-Za-z_][A-Za-z0-9_]*)[ \t]*=")
+key_pattern = re.compile(r"^[ \t]*(export[ \t]+)?([A-Za-z_][A-Za-z0-9_]*)[ \t]*([:=])")
 seen = {}
 errors = []
 try:
@@ -351,6 +359,12 @@ for number, line in enumerate(lines, 1):
     if not match:
         continue
     key = match.group(2)
+    if match.group(3) != "=":
+        errors.append(
+            f"key {key} at line {number} uses ':' as its separator; docker compose "
+            "--env-file accepts it but systemd EnvironmentFile does not, so the "
+            "value a unit loads cannot be certified (use KEY=value)"
+        )
     if key in seen:
         errors.append(
             f"duplicate key {key} at line {number} (first set at line {seen[key]}); "
@@ -465,13 +479,217 @@ check_compose_env() {
         fail_check "docker is not available at $DOCKER_BIN; the engine unit cannot start containers"
         return
     fi
+    config_json=$(/usr/bin/mktemp) || {
+        fail_check "cannot create a temporary file for the resolved compose config"
+        return
+    }
+    report=$(/usr/bin/mktemp) || {
+        /usr/bin/rm -f "$config_json"
+        fail_check "cannot create a temporary file for the compose identity report"
+        return
+    }
     # The engines unit loads engines.env through EnvironmentFile but the path is
-    # fixed; a manual --all run passes the same file explicitly (R3).
-    if "$DOCKER_BIN" compose --env-file "$ENGINES_ENV" -f "$COMPOSE" config -q >/dev/null 2>&1; then
+    # fixed; a manual --all run passes the same file explicitly (R3). --format
+    # json (not -q) is required: the resolved document is what the containers
+    # actually run, so every value below can be compared with the one the
+    # preflight certified.
+    if "$DOCKER_BIN" compose --env-file "$ENGINES_ENV" -f "$COMPOSE" config --format json >"$config_json" 2>/dev/null; then
         pass "docker compose config parses with $ENGINES_ENV"
     else
         fail_check "docker compose --env-file $ENGINES_ENV -f $COMPOSE config failed (incomplete or invalid engines.env?)"
+        /usr/bin/rm -f "$config_json" "$report"
+        return
     fi
+    # NB-1b: compose --env-file resolves its own view of the file (it accepts
+    # "KEY: value", strips quotes and later lines win). Read the certified file
+    # with the systemd view only and compare it with the services, commands,
+    # group_add and environment that compose actually resolved, so a value the
+    # preflight never saw cannot reach a container.
+    if /usr/bin/python3 - "$ENGINES_ENV" "$config_json" >"$report" 2>&1 <<'PY'
+import json
+import re
+import sys
+
+env_path, config_path = sys.argv[1], sys.argv[2]
+
+# Exactly the lines the key gate certifies: "=" separators only, an optional
+# "export " prefix, leading whitespace, and the last value wins (the systemd
+# EnvironmentFile view). A ":" line is rejected by the gate above; it must never
+# be accepted here either, or this cross-check would certify compose's value.
+certified = re.compile(r"^[ \t]*(?:export[ \t]+)?([A-Za-z_][A-Za-z0-9_]*)[ \t]*=")
+defaults = {
+    "CAPTURE_IFACE": "poc1",
+    "XBITS_GATEWAY_UID": "1000",
+    "XBITS_SURICATA_UID": "1001",
+    "XBITS_ZEEK_UID": "1002",
+    "XBITS_NDPI_UID": "1003",
+}
+values = {}
+try:
+    with open(env_path, "r", encoding="utf-8", errors="replace") as handle:
+        for line in handle.read().splitlines():
+            match = certified.match(line)
+            if not match:
+                continue
+            raw = line[match.end():].strip()
+            if len(raw) >= 2 and raw[0] == raw[-1] and raw[0] in "\"'":
+                raw = raw[1:-1]
+            values[match.group(1)] = raw
+except OSError as exc:
+    print(f"ERR cannot read {env_path}: {exc}")
+    sys.exit(1)
+try:
+    with open(config_path, "r", encoding="utf-8") as handle:
+        config = json.load(handle)
+except (OSError, ValueError) as exc:
+    print(f"ERR cannot read the resolved compose config: {exc}")
+    sys.exit(1)
+services = config.get("services")
+if not isinstance(services, dict):
+    print("ERR the resolved compose config has no services section")
+    sys.exit(1)
+
+errors = []
+
+
+def expected(key):
+    return values.get(key, defaults.get(key, ""))
+
+
+def check_equal(label, actual, wanted):
+    if actual != wanted:
+        errors.append(
+            f"{label} resolves to {actual!r} but the certified engines.env value is "
+            f"{wanted!r}; docker compose would deploy a value the preflight never verified"
+        )
+
+
+# R3/R6-DB: the image each service really starts must be the tag whose image id
+# was checked against engine-images.json above (DB_PLUGIN_IMAGE only counts when
+# it is the ZEEK_IMAGE that compose expands).
+for name, key in (("suricata", "SURICATA_IMAGE"), ("zeek", "ZEEK_IMAGE"), ("ndpi", "NDPI_IMAGE")):
+    service = services.get(name)
+    if not isinstance(service, dict):
+        errors.append(f"the resolved compose config has no {name} service")
+        continue
+    check_equal(f"compose {name} service image", service.get("image"), expected(key))
+
+
+def command_text(name):
+    service = services.get(name)
+    if not isinstance(service, dict):
+        return None
+    value = service.get("command")
+    if isinstance(value, list):
+        return " ".join(str(part) for part in value)
+    if value is None:
+        return ""
+    return str(value)
+
+
+def grab(text, pattern):
+    match = re.search(pattern, text)
+    return match.group(1) if match else None
+
+
+# The host UIDs/GIDs, the capture interface and the gateway peer UID are all
+# interpolated from engines.env; compare the resolved setpriv argv and the
+# group_add entry with the certified values.
+setpriv = {
+    "suricata": ("XBITS_SURICATA_UID", "XBITS_IO_SURICATA_GID"),
+    "zeek": ("XBITS_ZEEK_UID", "XBITS_IO_ZEEK_GID"),
+    "ndpi": ("XBITS_NDPI_UID", "XBITS_IO_NDPI_GID"),
+}
+for name, (uid_key, gid_key) in setpriv.items():
+    text = command_text(name)
+    if text is None:
+        continue
+    check_equal(
+        f"compose {name} command --reuid",
+        grab(text, r'--reuid="?([^"\s]+)"?'),
+        expected(uid_key),
+    )
+    check_equal(
+        f"compose {name} command --regid",
+        grab(text, r'--regid="?([^"\s]+)"?'),
+        expected(gid_key),
+    )
+    check_equal(
+        f"compose {name} command --groups",
+        grab(text, r'--groups="?([^"\s]+)"?'),
+        f"{expected(gid_key)},{expected('XBITS_XBITS_GID')}",
+    )
+    service = services[name]
+    group_add = service.get("group_add") or []
+    check_equal(
+        f"compose {name} group_add",
+        str(group_add[0]) if group_add else None,
+        expected("XBITS_XBITS_GID"),
+    )
+    if name == "ndpi":
+        check_equal(
+            f"compose {name} command --iface",
+            grab(text, r'--iface "?([^"\s]+)"?'),
+            expected("CAPTURE_IFACE"),
+        )
+        check_equal(
+            f"compose {name} command --gateway-uid",
+            grab(text, r'--gateway-uid "?([^"\s]+)"?'),
+            expected("XBITS_GATEWAY_UID"),
+        )
+    else:
+        # The bare -i flag; the lookbehind keeps --inh-caps from matching.
+        check_equal(
+            f"compose {name} command -i",
+            grab(text, r'(?<!\S)-i "?([^"\s]+)"?'),
+            expected("CAPTURE_IFACE"),
+        )
+
+# R6-DB provenance: the exporter reads these from the container environment.
+ndpi = services.get("ndpi")
+if isinstance(ndpi, dict):
+    environment = ndpi.get("environment") or {}
+    if isinstance(environment, list):
+        pairs = dict(item.split("=", 1) for item in environment if "=" in str(item))
+    elif isinstance(environment, dict):
+        pairs = {str(key): str(value) for key, value in environment.items()}
+    else:
+        pairs = {}
+    for key in (
+        "XBITS_NDPI_BINARY_SHA256",
+        "XBITS_NDPI_CONFIG_SHA256",
+        "XBITS_EXPORTER_BINARY_SHA256",
+        "XBITS_EXPORTER_CONFIG_SHA256",
+        "XBITS_LICENSE_SHA256",
+    ):
+        check_equal(f"compose ndpi environment {key}", pairs.get(key), expected(key))
+
+for message in errors:
+    print(f"ERR {message}")
+if errors:
+    sys.exit(1)
+print("OK every resolved compose image, uid/gid, interface and provenance value matches the certified engines.env")
+sys.exit(0)
+PY
+    then
+        while IFS= read -r line; do
+            case "$line" in
+                OK\ *) pass "${line#OK }" ;;
+                ERR\ *) fail_check "${line#ERR }" ;;
+                *) printf '%s\n' "$line" ;;
+            esac
+        done < "$report"
+    else
+        while IFS= read -r line; do
+            case "$line" in
+                OK\ *) pass "${line#OK }" ;;
+                ERR\ *) fail_check "${line#ERR }" ;;
+                *) printf '%s\n' "$line" ;;
+            esac
+        done < "$report"
+        fail=1
+    fi
+    /usr/bin/rm -f "$config_json" "$report"
 }
 
 check_image_manifest() {
