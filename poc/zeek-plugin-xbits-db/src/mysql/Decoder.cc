@@ -2096,6 +2096,12 @@ Observation Decoder::build_session_observation(std::int64_t ts) const {
     if (enc_established) {
         if (server_version_present_) {
             put(obs, "mysql.server_version", present_string(server_version_));
+        } else if (server_version_empty_) {
+            // The greeting was fully witnessed before TLS was negotiated and it
+            // carried server_version with an empty value: the value is known to
+            // be empty, so encryption cannot have erased it.  Structurally
+            // absent, never R_ENCRYPTED_CONTENT.
+            put(obs, "mysql.server_version", absent_field());
         } else {
             put(obs, "mysql.server_version",
                 not_observed_field(ReasonCode::kEncryptedContent));

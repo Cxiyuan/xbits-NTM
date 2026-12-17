@@ -420,9 +420,10 @@ std::string minimal_server_hello_body() {
     return b;
 }
 
-void feed_mysql_tls_full(Harness& h) {
+void feed_mysql_tls_full(Harness& h,
+                         const std::string& server_version = "8.0.36") {
     h.feed(Direction::kServerToClient,
-           greeting("8.0.36", 42, kCaps | 0x00000800u,
+           greeting(server_version, 42, kCaps | 0x00000800u,
                     "caching_sha2_password"));
     h.feed(Direction::kClientToServer, ssl_request_packet());
     h.feed(Direction::kClientToServer,
@@ -1653,6 +1654,34 @@ void test_mysql_ssl_request_and_tls_blind() {
     CHECK(is_reason(*fs, "mysql.schema", "R_ENCRYPTED_CONTENT"));
     CHECK(dump_observations(full.observations).find("S3CR3T_MYSQL_ENCRYPTED") ==
           std::string::npos);
+
+    // Composite ordering: empty greeting server_version (as witnessed by the
+    // full pre-TLS greeting) followed by SSLRequest and a complete TLS
+    // handshake.  The empty version is a fact learned before encryption, so it
+    // stays structurally absent instead of being erased as encrypted content.
+    {
+        Harness full_empty_version;
+        feed_mysql_tls_full(full_empty_version, "");
+        full_empty_version.finish();
+        const auto* fev =
+            find_obs(full_empty_version.observations, RecordKind::kSession);
+        CHECK(fev != nullptr);
+        CHECK(get_str(*fev, "mysql.connection_outcome", str) &&
+              str == "encrypted");
+        CHECK(is_state(*fev, "mysql.server_version", FieldState::kAbsent));
+        CHECK(is_reason(*fev, "mysql.server_version",
+                        "R_FIELD_STRUCTURALLY_ABSENT"));
+        CHECK(!is_reason(*fev, "mysql.server_version",
+                         "R_ENCRYPTED_CONTENT"));
+        CHECK(get_bool(*fev, "mysql.ssl_requested", b) && b == true);
+        CHECK(get_bool(*fev, "mysql.ssl_negotiated", b) && b == true);
+        CHECK(is_reason(*fev, "mysql.username", "R_ENCRYPTED_CONTENT"));
+        CHECK(is_reason(*fev, "mysql.schema", "R_ENCRYPTED_CONTENT"));
+        CHECK(dump_observations(full_empty_version.observations)
+                  .find("S3CR3T_MYSQL_ENCRYPTED") == std::string::npos);
+        assert_all_emitted(full_empty_version.observations,
+                           full_empty_version.ts);
+    }
 
     // B-R1: 0x0300/0x0304/0x0305 record versions rejected; established TLS
     // fields preserved, outcome incomplete malformed, sorted reasons.
