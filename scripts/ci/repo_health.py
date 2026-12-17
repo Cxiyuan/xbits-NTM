@@ -1084,6 +1084,71 @@ def check_poc_tools_job(workflow: dict[str, Any]) -> str:
     return "poc-tools runs the pinned unit tests with no secrets"
 
 
+def _normalized_run_text(value: object) -> str:
+    text = str(value or "").replace("\r\n", "\n")
+    return "\n".join(line.rstrip() for line in text.strip().splitlines())
+
+
+def _expected_protocol_run(protocol: str) -> str:
+    var = {
+        "postgresql": "pg_dir",
+        "mysql": "mysql_dir",
+        "redis": "redis_dir",
+    }[protocol]
+    label = {
+        "postgresql": "PostgreSQL",
+        "mysql": "MySQL",
+        "redis": "Redis",
+    }[protocol]
+    return (
+        "set -euo pipefail\n"
+        f'{var}="poc/zeek-plugin-xbits-db/tests/{protocol}"\n'
+        f'if [[ -d "${var}" ]]; then\n'
+        f'  test -f "${var}/run_tests.sh"\n'
+        f'  bash "${var}/run_tests.sh"\n'
+        "else\n"
+        f'  echo "{label} decoder tests not present in this commit; skipped."\n'
+        "fi"
+    )
+
+
+def _expected_db_fixture_runs() -> dict[str, str]:
+    return {
+        "Run DB fixture and advisory tests": (
+            "python3 -B -m unittest discover -s "
+            "poc/zeek-plugin-xbits-db/tests -p 'test_*.py' -v"
+        ),
+        "Run TDS decoder tests when present": (
+            "set -euo pipefail\n"
+            'tds_dir="poc/zeek-plugin-xbits-db/tests/tds"\n'
+            'if [[ -d "$tds_dir" ]]; then\n'
+            '  test -f "$tds_dir/run_tests.sh"\n'
+            '  bash "$tds_dir/run_tests.sh"\n'
+            "else\n"
+            '  echo "TDS decoder tests not present in this commit; skipped."\n'
+            "fi"
+        ),
+        "Run TNS decoder tests when present": (
+            "set -euo pipefail\n"
+            'tns_dir="poc/zeek-plugin-xbits-db/tests/tns"\n'
+            'if [[ -d "$tns_dir" ]]; then\n'
+            '  test -f "$tns_dir/CMakeLists.txt"\n'
+            '  build_dir="${RUNNER_TEMP:-/tmp}/xbits-tns-test-build"\n'
+            '  cmake -S "$tns_dir" -B "$build_dir"\n'
+            '  cmake --build "$build_dir" --parallel\n'
+            '  ctest --test-dir "$build_dir" --output-on-failure\n'
+            "else\n"
+            '  echo "TNS decoder tests not present in this commit; skipped."\n'
+            "fi"
+        ),
+        "Run PostgreSQL decoder tests when present": _expected_protocol_run(
+            "postgresql"
+        ),
+        "Run MySQL decoder tests when present": _expected_protocol_run("mysql"),
+        "Run Redis decoder tests when present": _expected_protocol_run("redis"),
+    }
+
+
 def check_db_fixtures_job(workflow: dict[str, Any]) -> str:
     jobs = workflow.get("jobs", {})
     job = jobs.get(DB_FIXTURES_JOB)
@@ -1097,12 +1162,77 @@ def check_db_fixtures_job(workflow: dict[str, Any]) -> str:
         raise AssertionError("db-fixtures must use contents: read")
     if str(job.get("timeout-minutes")) != "10":
         raise AssertionError("db-fixtures must have a 10 minute timeout")
+    if "if" in job:
+        raise AssertionError("db-fixtures job must not use an if condition")
+    if "continue-on-error" in job:
+        raise AssertionError(
+            "db-fixtures job must not use continue-on-error"
+        )
+
+    steps = job.get("steps")
+    if not isinstance(steps, list) or not steps:
+        raise AssertionError("db-fixtures must define build and test steps")
+
+    # Every db-fixtures step, including unittest/CMake/CTest and the three
+    # protocol steps, must be unconditional and must not swallow failures.
+    forbidden_run_tokens = (
+        "|| true",
+        "set +e",
+        "set +o errexit",
+        "exit 0",
+    )
+    for step in steps:
+        if not isinstance(step, dict):
+            raise AssertionError("db-fixtures steps must be mappings")
+        if "if" in step:
+            raise AssertionError(
+                "db-fixtures steps must not use an if condition"
+            )
+        if "continue-on-error" in step:
+            raise AssertionError(
+                "db-fixtures steps must not use continue-on-error"
+            )
+        run = _normalized_run_text(step.get("run", ""))
+        for token in forbidden_run_tokens:
+            if token in run:
+                raise AssertionError(
+                    f"db-fixtures step must not swallow failures with {token!r}"
+                )
+
+    expected_runs = _expected_db_fixture_runs()
+    run_steps = [
+        step for step in steps if isinstance(step, dict) and "run" in step
+    ]
+    run_step_names = [step.get("name") for step in run_steps]
+    if (
+        len(run_step_names) != len(expected_runs)
+        or set(run_step_names) != set(expected_runs)
+    ):
+        raise AssertionError(
+            "db-fixtures must define exactly the six expected run steps"
+        )
+    for step in run_steps:
+        step_name = step.get("name")
+        actual = _normalized_run_text(step.get("run"))
+        expected = _normalized_run_text(expected_runs[step_name])
+        if actual != expected:
+            raise AssertionError(
+                f"db-fixtures {step_name!r} must match the exact fail-closed "
+                "run block"
+            )
+
     serialized = json.dumps(job, sort_keys=True)
     for required in (
         "python3 -B -m unittest discover -s poc/zeek-plugin-xbits-db/tests",
         "poc/zeek-plugin-xbits-db/tests/tds",
         "run_tests.sh",
         "poc/zeek-plugin-xbits-db/tests/tns",
+        "poc/zeek-plugin-xbits-db/tests/postgresql",
+        "poc/zeek-plugin-xbits-db/tests/mysql",
+        "poc/zeek-plugin-xbits-db/tests/redis",
+        "PostgreSQL decoder tests not present in this commit; skipped.",
+        "MySQL decoder tests not present in this commit; skipped.",
+        "Redis decoder tests not present in this commit; skipped.",
         "CMakeLists.txt",
         "cmake -S",
         "ctest --test-dir",
@@ -1112,11 +1242,13 @@ def check_db_fixtures_job(workflow: dict[str, Any]) -> str:
     ):
         if required not in serialized:
             raise AssertionError(f"db-fixtures is missing {required!r}")
+
     if "secrets." in serialized:
         raise AssertionError("db-fixtures must not reference secrets")
     return (
-        "DB fixtures job runs DB fixture and advisory tests plus optional TDS/TNS "
-        "protocol suites when present, offline and with no secrets"
+        "DB fixtures job runs DB fixture and advisory tests plus optional "
+        "TDS/TNS and PostgreSQL/MySQL/Redis protocol suites when present, "
+        "offline, unconditionally, and with no secrets"
     )
 
 

@@ -1,5 +1,7 @@
 #include "log/emitter.h"
 
+#include "common/unicode.h"
+
 #include <algorithm>
 #include <array>
 #include <charconv>
@@ -13,6 +15,10 @@ namespace xbits::db {
 namespace {
 
 void AppendEscaped(std::string_view value, std::string* output) {
+    // Decoders reject invalid UTF-8 before emitting, but keep the JSON
+    // encoder fail-closed as a second boundary: never write a raw invalid
+    // byte sequence into the observation stream.
+    const bool valid_utf8 = IsValidUtf8(value);
     output->push_back('"');
     for (const unsigned char c : value) {
         switch (c) {
@@ -24,7 +30,7 @@ void AppendEscaped(std::string_view value, std::string* output) {
         case '\r': output->append("\\r"); break;
         case '\t': output->append("\\t"); break;
         default:
-            if (c < 0x20) {
+            if (c < 0x20 || (!valid_utf8 && c >= 0x80)) {
                 constexpr char kHex[] = "0123456789abcdef";
                 output->append("\\u00");
                 output->push_back(kHex[(c >> 4) & 0x0f]);
