@@ -191,35 +191,6 @@ bool ValidateSnsKeyExchange(const std::uint8_t* sns_body, std::size_t size);
 // Backward-compatible convenience wrapper around ParseSnsNegotiation.
 bool SnsHasEncryptionNegotiation(const std::uint8_t* sns_body, std::size_t size);
 
-// Lightweight TLS record/handshake classifier for TCPS/TCPS-only flows.
-struct TlsObservation {
-    bool looks_like_tls = false;
-    bool saw_client_hello = false;
-    bool saw_server_hello = false;
-    bool saw_encrypted_records = false;
-    bool malformed = false;
-    bool incomplete = false;
-    bool saw_change_cipher_spec = false;
-    bool saw_finished = false;
-    bool saw_finished_after_ccs = false;
-    bool saw_application_data = false;
-    bool saw_application_data_after_finished = false;
-    bool order_invalid = false;
-    bool tls13 = false;
-    std::uint16_t selected_cipher = 0;
-    bool saw_plaintext_finished = false;
-    bool saw_encrypted_finished = false;
-    std::size_t finished_plaintext_len = 0;
-};
-
-// Processes one complete TLS record (5-byte header + declared payload) into an
-// incremental per-direction state machine.  Records must be supplied in wire
-// order.
-void AdvanceTlsRecord(const std::uint8_t* record, std::size_t size,
-                      TlsObservation& state);
-
-TlsObservation InspectTlsBytes(const std::uint8_t* data, std::size_t size);
-
 // SQL class classifier placeholder.  v0.3.4 requires a complete SQL/PLSQL
 // parser; until one is integrated this never infers a class from keywords and
 // always returns nullopt (callers emit not_observed+R_FIELD_DECODE_UNSUPPORTED).

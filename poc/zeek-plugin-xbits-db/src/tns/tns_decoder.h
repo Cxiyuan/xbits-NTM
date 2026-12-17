@@ -41,11 +41,12 @@ public:
                           std::uint64_t capture_ts_ns) override;
     ObservationBatch Finish(std::uint64_t capture_ts_ns) override;
 
-    // Optional analyzer hook for Zeek TCP capture-loss/gap evidence.  When
-    // called, affected not-observed session fields use R_CAPTURE_LOSS (ranked
-    // above R_REASSEMBLY_INCOMPLETE/R_MALFORMED_RECORD per v0.3.3).  Shared
-    // analyzer calls this when its TCP reassembler reports a packet-loss gap.
-    void NoteCaptureLoss(std::uint64_t capture_ts_ns = 0);
+    // Shared analyzer/transport fault hooks.  Both are idempotent, retain
+    // earlier complete observations, and forward synchronously to the shared
+    // TLS state machine when the flow is TLS.  Fault evidence drives
+    // connection_outcome=present "incomplete" with ranked reasons.
+    void NotifyCaptureLoss(std::uint64_t capture_ts_ns) override;
+    void NotifyMalformed(std::uint64_t capture_ts_ns) override;
 
     // Factory with the safe blind default; PR-2 wiring may enable parsing only
     // after deployment/Gate acceptance.
