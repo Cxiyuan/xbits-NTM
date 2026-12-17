@@ -426,6 +426,7 @@ for item in manifest.get("images", []):
         by_engine.setdefault(item.get("engine"), []).append(item)
 
 failed = False
+verified_ids = {}
 for engine, key in pairs:
     tag = values.get(key, "")
     if not tag:
@@ -475,7 +476,22 @@ for engine, key in pairs:
         )
         failed = True
     else:
+        verified_ids[engine] = actual
         print(f"OK {engine} image {tag} id matches the approved manifest")
+
+# R6-DB runtime: the compose file starts the Zeek service with ${ZEEK_IMAGE}
+# only, so a DB_PLUGIN_IMAGE tag that passes its own manifest check is useless
+# unless it resolves to the same image ID (tags may differ, the ID may not).
+if "zeek" in verified_ids and "db_plugin" in verified_ids:
+    if verified_ids["zeek"] != verified_ids["db_plugin"]:
+        print(
+            "ERR DB_PLUGIN_IMAGE id "
+            f"{verified_ids['db_plugin']} does not match ZEEK_IMAGE id "
+            f"{verified_ids['zeek']}; docker-compose.engines.yml runs "
+            "${ZEEK_IMAGE}, so both keys must resolve to the same image ID "
+            "(the tags may differ)"
+        )
+        failed = True
 sys.exit(1 if failed else 0)
 PY
     then
@@ -510,7 +526,10 @@ check_images() {
 }
 
 check_db_plugin() {
-    check_image_manifest "db_plugin:DB_PLUGIN_IMAGE"
+    # Compare against the Zeek runtime image as well: the compose file only
+    # expands ${ZEEK_IMAGE}, so the DB plugin tag only matters if it is the same
+    # image ID (R6-DB runtime, PM option 1).
+    check_image_manifest "zeek:ZEEK_IMAGE" "db_plugin:DB_PLUGIN_IMAGE"
 }
 
 # --------------------------------------------------------------------------
@@ -644,6 +663,12 @@ preflight_db() {
             pass "engines.env DB_PLUGIN_IMAGE is set"
         else
             fail_check "engines.env DB_PLUGIN_IMAGE is empty or missing; register the approved DB plugin image tag from the Actions build"
+        fi
+        zeek_value=$(sed -n 's/^ZEEK_IMAGE=//p' "$ENGINES_ENV" | tail -n 1)
+        if [ -n "$zeek_value" ]; then
+            pass "engines.env ZEEK_IMAGE is set"
+        else
+            fail_check "engines.env ZEEK_IMAGE is empty or missing; the DB plugin image must be the Zeek runtime image and cannot be compared"
         fi
         check_db_plugin
     fi

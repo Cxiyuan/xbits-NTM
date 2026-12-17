@@ -32,7 +32,7 @@ GID = os.getgid()
 GROUP = grp.getgrgid(GID).gr_name
 REGISTRATION_SCHEMA = "xbits.local-state.registration.v1"
 DB_TAG = "xbits-zeek-db:0.7.0"
-DB_ID = "sha256:db-approved"
+SHARED_ZEEK_ID = "sha256:zeekdb-approved"
 TAGS = {
     "suricata": "xbits-suricata:8.0.8",
     "zeek": "xbits-zeek:9.0.2",
@@ -188,11 +188,12 @@ class PreflightTests(unittest.TestCase):
         *,
         include_db: bool = True,
         db_registered: bool = True,
+        db_id: str = SHARED_ZEEK_ID,
     ) -> None:
         images = []
         ids = []
         for engine, tag in TAGS.items():
-            image_id = f"sha256:{engine}-approved"
+            image_id = SHARED_ZEEK_ID if engine == "zeek" else f"sha256:{engine}-approved"
             images.append({"engine": engine, "tags": {tag: image_id}, "image_id": image_id})
             ids.append(f"{tag}={image_id}")
         if include_db:
@@ -201,11 +202,11 @@ class PreflightTests(unittest.TestCase):
                     {
                         "engine": "db_plugin",
                         "image": DB_TAG,
-                        "tags": {DB_TAG: DB_ID},
-                        "image_id": DB_ID,
+                        "tags": {DB_TAG: db_id},
+                        "image_id": db_id,
                     }
                 )
-                ids.append(f"{DB_TAG}={DB_ID}")
+                ids.append(f"{DB_TAG}={db_id}")
             else:
                 images.append(
                     {
@@ -435,8 +436,12 @@ class PreflightTests(unittest.TestCase):
         write_file(
             self.docker_ids,
             "\n".join(
-                [f"{tag}=sha256:{engine}-approved" for engine, tag in TAGS.items()]
-                + [f"{DB_TAG}=sha256:unexpected"]
+                [
+                    f"{TAGS['suricata']}=sha256:suricata-approved",
+                    f"{TAGS['zeek']}={SHARED_ZEEK_ID}",
+                    f"{TAGS['ndpi']}=sha256:ndpi-approved",
+                    f"{DB_TAG}=sha256:unexpected",
+                ]
             )
             + "\n",
             0o644,
@@ -445,6 +450,24 @@ class PreflightTests(unittest.TestCase):
         self.assertEqual(1, result.returncode)
         self.assertIn("db_plugin image", result.stderr)
         self.assertIn("does not match the approved manifest", result.stderr)
+
+    def test_engines_fails_when_db_plugin_id_differs_from_zeek_image(self) -> None:
+        # Both tags match their own manifest entries, but the DB plugin image is
+        # a different image ID than the Zeek runtime image that compose starts.
+        self.write_manifest(db_id="sha256:db-approved-other")
+        result = self.run_preflight("--engines")
+        self.assertEqual(1, result.returncode)
+        self.assertIn("DB_PLUGIN_IMAGE id", result.stderr)
+        self.assertIn("does not match ZEEK_IMAGE id", result.stderr)
+
+    def test_engines_accepts_same_image_id_with_different_tags(self) -> None:
+        # Default fixture: ZEEK_IMAGE and DB_PLUGIN_IMAGE are different tags that
+        # resolve to the same image ID, which is the supported layout.
+        self.assertNotEqual(TAGS["zeek"], DB_TAG)
+        result = self.run_preflight("--engines")
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertIn("db_plugin image", result.stdout)
+        self.assertIn("zeek image", result.stdout)
 
     def test_engines_fails_when_manifest_has_no_db_entry(self) -> None:
         self.write_manifest(include_db=False)
@@ -493,6 +516,13 @@ class PreflightTests(unittest.TestCase):
         result = self.run_preflight("--db")
         self.assertEqual(0, result.returncode, result.stderr)
         self.assertIn("db_plugin image", result.stdout)
+        self.assertIn("engines.env ZEEK_IMAGE is set", result.stdout)
+
+    def test_db_mode_fails_when_db_id_differs_from_zeek_image(self) -> None:
+        self.write_manifest(db_id="sha256:db-approved-other")
+        result = self.run_preflight("--db")
+        self.assertEqual(1, result.returncode)
+        self.assertIn("does not match ZEEK_IMAGE id", result.stderr)
 
     def test_db_mode_fails_without_a_manifest_entry(self) -> None:
         self.write_manifest(include_db=False)

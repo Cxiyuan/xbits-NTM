@@ -261,7 +261,10 @@ Kafka connector gateway persistent local state (state_root/registration.json, --
          present in the shipped engine-images.json and its local
          `docker image inspect --format '{{.Id}}'` matching that manifest entry,
          the DB plugin image (DB_PLUGIN_IMAGE) registered as the manifest
-         db_plugin entry, root:root 0600 for engines.env (uid, gid and mode),
+         db_plugin entry AND resolving to the same image ID as ZEEK_IMAGE (the
+         compose Zeek service only expands ${ZEEK_IMAGE}, so a different DB
+         plugin image would never run), root:root 0600 for engines.env (uid, gid
+         and mode),
          and `docker compose --env-file /etc/xbits-ntm/capture-gateway/engines.env
          -f /opt/xbits-ntm/capture-gateway/docker-compose.engines.yml config -q`
          passing, so `enable --now` reports the missing value instead of a
@@ -357,7 +360,12 @@ Kafka connector gateway persistent local state (state_root/registration.json, --
       XBITS_CAPTURE_POINT_ID. DB_PLUGIN_IMAGE is the final Zeek image that
       carries the xbits-db plugin (DB typed logs) and must resolve through the
       manifest db_plugin entry; until the Actions build registers that immutable
-      id the preflight fails closed. No credentials belong in this file.
+      id the preflight fails closed. docker-compose.engines.yml starts the Zeek
+      service with ${ZEEK_IMAGE} only, so ZEEK_IMAGE must point at that same DB
+      plugin image: the preflight requires the `docker image inspect --format
+      '{{.Id}}'` result of ZEEK_IMAGE and DB_PLUGIN_IMAGE to be identical (the
+      tags may differ, the image ID may not). No credentials belong in this
+      file.
    e) Connector local state: follow LOCAL-STATE.txt section 8. Confirm
       <state_root> is 0700 uid 1000 first. If <state_root>/registration.json is
       missing while the old /etc/xbits/gateway-config.json.state-initialized
@@ -437,9 +445,12 @@ Kafka connector gateway persistent local state (state_root/registration.json, --
       fail on ${VAR:?}; every referenced local image ID - SURICATA_IMAGE,
       ZEEK_IMAGE, NDPI_IMAGE and DB_PLUGIN_IMAGE - equals the entry in
       /opt/xbits-ntm/capture-gateway/engine-images.json
-      (docker image inspect --format '{{.Id}}'). The preflight performs the
-      permission, env and image-identity checks itself, and neither the env file
-      nor the process environment can change those validation roots.
+      (docker image inspect --format '{{.Id}}'). It also requires the
+      ZEEK_IMAGE and DB_PLUGIN_IMAGE image IDs to be equal (tags may differ),
+      because the compose Zeek service is started from ${ZEEK_IMAGE} only. The
+      preflight performs the permission, env and image-identity checks itself,
+      and neither the env file nor the process environment can change those
+      validation roots.
    6) Zeek plugin config: /run/xbits/config-root/zeek-plugin.conf exists 0644
       in the root:root 0755 directory (UID 1000 cannot swap the file or a parent
       for a symlink) with
