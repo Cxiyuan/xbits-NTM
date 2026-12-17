@@ -2,7 +2,7 @@
 # xbits-suricata:8.0.8 release image. This Dockerfile is self-contained: it
 # downloads the pinned upstream source inside the GitHub-hosted builder and
 # verifies its SHA-256 before compiling.
-FROM ubuntu:24.04 AS build
+FROM ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391 AS build
 
 ARG VERSION=8.0.8
 ARG REVISION=89d2ac5e371873c32c8acbd7a02170a99c39bb0c
@@ -50,7 +50,7 @@ RUN CFLAGS="-O2 -g0" ./configure \
  && v="$(/opt/xbits/suricata/bin/suricata -V 2>&1 || true)"; \
     echo "$v"; echo "$v" | grep -Fq "version ${VERSION}"
 
-FROM ubuntu:24.04 AS runtime
+FROM ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391 AS runtime
 
 ARG VERSION=8.0.8
 ARG REVISION=89d2ac5e371873c32c8acbd7a02170a99c39bb0c
@@ -72,8 +72,8 @@ LABEL org.opencontainers.image.title="xbits-suricata" \
 ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
-      libpcap0.8 libyaml-0-2 zlib1g liblz4-1 libjansson4 libmagic1 \
-      libnetfilter-queue1 libnfnetlink0 ca-certificates util-linux \
+      libpcap0.8t64 libyaml-0-2 zlib1g liblz4-1 libjansson4 libmagic1t64 \
+      libpcre2-8-0 libnetfilter-queue1 libnfnetlink0 ca-certificates util-linux \
  && rm -rf /var/lib/apt/lists/* \
  && getent group xbits-io-suricata >/dev/null || groupadd --system xbits-io-suricata; \
     getent group xbits >/dev/null || groupadd --system xbits

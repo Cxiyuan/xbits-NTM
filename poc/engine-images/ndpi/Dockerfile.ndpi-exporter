@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1.7
 # xbits-ndpi:6.0.0 release image. The nDPI source and first-party exporter are
 # compiled from pinned inputs without a pre-existing local base image.
-FROM ubuntu:24.04 AS ndpi-build
+FROM ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391 AS ndpi-build
 
 ARG VERSION=6.0.0
 ARG REVISION=1a5293396337f9a72dfee1fa070b2c4b0a0a3aaf
@@ -46,7 +46,7 @@ RUN make -C /src/exporter NDPI_PREFIX=/opt/xbits/ndpi \
       /src/exporter/xbits-ndpi-exporter --version | tee /tmp/version.txt \
  && grep -Fq "nDPI ${VERSION}" /tmp/version.txt
 
-FROM ubuntu:24.04 AS runtime
+FROM ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391 AS runtime
 
 ARG VERSION=6.0.0
 ARG REVISION=1a5293396337f9a72dfee1fa070b2c4b0a0a3aaf
@@ -71,7 +71,7 @@ LABEL org.opencontainers.image.title="xbits-ndpi" \
 ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
-      libpcap0.8 libjson-c5 libnuma1 ca-certificates util-linux \
+      libpcap0.8t64 libjson-c5 libnuma1 ca-certificates util-linux \
  && rm -rf /var/lib/apt/lists/* \
  && getent group xbits-io-ndpi >/dev/null || groupadd --system xbits-io-ndpi; \
     getent group xbits >/dev/null || groupadd --system xbits

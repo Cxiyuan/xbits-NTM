@@ -110,7 +110,11 @@ class EngineImageWorkflowTests(unittest.TestCase):
         for engine, path in dockerfiles.items():
             with self.subTest(engine=engine):
                 text = path.read_text(encoding="utf-8")
-                self.assertIn("FROM ubuntu:24.04", text)
+                self.assertIn(
+                    "FROM ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391",
+                    text,
+                )
+                self.assertNotRegex(text, r"(?m)^FROM ubuntu:24\.04(?:\s|$)")
                 self.assertNotRegex(text, r"(?m)^FROM xbits-")
                 self.assertNotIn("COPY vendor/", text)
                 self.assertIn("curl --fail --location", text)

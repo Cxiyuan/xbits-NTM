@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1.7
 # xbits-zeek:9.0.2 release image. Zeek and the first-party log writer are
 # compiled from pinned inputs without a pre-existing local base image.
-FROM ubuntu:24.04 AS zeek-build
+FROM ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391 AS zeek-build
 
 ARG VERSION=9.0.2
 ARG REVISION=98e0626d6dd9cc2169adce66628d49f88e523cc5
@@ -57,7 +57,7 @@ RUN set -eux; \
     ls -l /opt/xbits/zeek/lib/zeek/plugins/xbits-logwriter \
       /opt/xbits/zeek/lib/zeek/plugins/xbits-logwriter/lib
 
-FROM ubuntu:24.04 AS runtime
+FROM ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391 AS runtime
 
 ARG VERSION=9.0.2
 ARG REVISION=98e0626d6dd9cc2169adce66628d49f88e523cc5
@@ -83,7 +83,7 @@ LABEL org.opencontainers.image.title="xbits-zeek" \
 ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
-      libpcap0.8 libssl3 zlib1g libzmq5 python3 ca-certificates \
+      libpcap0.8t64 libssl3t64 zlib1g libzmq5 python3 ca-certificates \
       libmaxminddb0 libkrb5-3 libdbus-1-3 libstdc++6 util-linux \
  && rm -rf /var/lib/apt/lists/* \
  && getent group xbits-io-zeek >/dev/null || groupadd --system xbits-io-zeek; \
