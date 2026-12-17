@@ -73,6 +73,41 @@ class PublicRulesPolicyRepoTests(unittest.TestCase):
         result = self.rh.check_db_fixtures_job(self.ci)
         self.assertIn("DB fixtures", result)
         self.assertIn("TDS/TNS", result)
+        self.assertIn("PostgreSQL/MySQL/Redis", result)
+
+    def test_db_fixtures_protocol_steps_must_remain_fail_closed(self) -> None:
+        for protocol in ("postgresql", "mysql", "redis"):
+            with self.subTest(protocol=protocol):
+                workflow = copy.deepcopy(self.ci)
+                name = {
+                    "postgresql": "Run PostgreSQL decoder tests when present",
+                    "mysql": "Run MySQL decoder tests when present",
+                    "redis": "Run Redis decoder tests when present",
+                }[protocol]
+                workflow["jobs"][self.rh.DB_FIXTURES_JOB]["steps"] = [
+                    step
+                    for step in workflow["jobs"][self.rh.DB_FIXTURES_JOB]["steps"]
+                    if step.get("name") != name
+                ]
+                with self.assertRaises(AssertionError):
+                    self.rh.check_db_fixtures_job(workflow)
+
+                workflow = copy.deepcopy(self.ci)
+                step = next(
+                    step
+                    for step in workflow["jobs"][self.rh.DB_FIXTURES_JOB]["steps"]
+                    if step.get("name") == name
+                )
+                var = {
+                    "postgresql": "pg_dir",
+                    "mysql": "mysql_dir",
+                    "redis": "redis_dir",
+                }[protocol]
+                step["run"] = step["run"].replace(
+                    f'bash "${var}/run_tests.sh"', "true"
+                )
+                with self.assertRaisesRegex(AssertionError, "fail-closed"):
+                    self.rh.check_db_fixtures_job(workflow)
 
     def test_rules_image_workflow_filename_is_rejected(self) -> None:
         workflow = copy.deepcopy(self.template)

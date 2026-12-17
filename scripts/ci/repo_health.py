@@ -1103,6 +1103,12 @@ def check_db_fixtures_job(workflow: dict[str, Any]) -> str:
         "poc/zeek-plugin-xbits-db/tests/tds",
         "run_tests.sh",
         "poc/zeek-plugin-xbits-db/tests/tns",
+        "poc/zeek-plugin-xbits-db/tests/postgresql",
+        "poc/zeek-plugin-xbits-db/tests/mysql",
+        "poc/zeek-plugin-xbits-db/tests/redis",
+        "PostgreSQL decoder tests not present in this commit; skipped.",
+        "MySQL decoder tests not present in this commit; skipped.",
+        "Redis decoder tests not present in this commit; skipped.",
         "CMakeLists.txt",
         "cmake -S",
         "ctest --test-dir",
@@ -1112,11 +1118,40 @@ def check_db_fixtures_job(workflow: dict[str, Any]) -> str:
     ):
         if required not in serialized:
             raise AssertionError(f"db-fixtures is missing {required!r}")
+    for protocol in ("postgresql", "mysql", "redis"):
+        step_name = {
+            "postgresql": "Run PostgreSQL decoder tests when present",
+            "mysql": "Run MySQL decoder tests when present",
+            "redis": "Run Redis decoder tests when present",
+        }[protocol]
+        step = next(
+            (
+                item
+                for item in job.get("steps", [])
+                if isinstance(item, dict) and item.get("name") == step_name
+            ),
+            None,
+        )
+        if step is None:
+            raise AssertionError(
+                f"db-fixtures is missing conditional {protocol} decoder tests"
+            )
+        run = str(step.get("run", ""))
+        var = {"postgresql": "pg_dir", "mysql": "mysql_dir", "redis": "redis_dir"}[protocol]
+        if (
+            f"poc/zeek-plugin-xbits-db/tests/{protocol}" not in run
+            or "[[ -d" not in run
+            or f'bash "${var}/run_tests.sh"' not in run
+        ):
+            raise AssertionError(
+                f"db-fixtures {protocol} step must run run_tests.sh fail-closed when present"
+            )
     if "secrets." in serialized:
         raise AssertionError("db-fixtures must not reference secrets")
     return (
-        "DB fixtures job runs DB fixture and advisory tests plus optional TDS/TNS "
-        "protocol suites when present, offline and with no secrets"
+        "DB fixtures job runs DB fixture and advisory tests plus optional "
+        "TDS/TNS and PostgreSQL/MySQL/Redis protocol suites when present, "
+        "offline and with no secrets"
     )
 
 

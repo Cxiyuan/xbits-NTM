@@ -1034,6 +1034,42 @@ jobs:
             echo "TNS decoder tests not present in this commit; skipped."
           fi
 
+      - name: Run PostgreSQL decoder tests when present
+        shell: bash
+        run: |
+          set -euo pipefail
+          pg_dir="poc/zeek-plugin-xbits-db/tests/postgresql"
+          if [[ -d "$pg_dir" ]]; then
+            test -f "$pg_dir/run_tests.sh"
+            bash "$pg_dir/run_tests.sh"
+          else
+            echo "PostgreSQL decoder tests not present in this commit; skipped."
+          fi
+
+      - name: Run MySQL decoder tests when present
+        shell: bash
+        run: |
+          set -euo pipefail
+          mysql_dir="poc/zeek-plugin-xbits-db/tests/mysql"
+          if [[ -d "$mysql_dir" ]]; then
+            test -f "$mysql_dir/run_tests.sh"
+            bash "$mysql_dir/run_tests.sh"
+          else
+            echo "MySQL decoder tests not present in this commit; skipped."
+          fi
+
+      - name: Run Redis decoder tests when present
+        shell: bash
+        run: |
+          set -euo pipefail
+          redis_dir="poc/zeek-plugin-xbits-db/tests/redis"
+          if [[ -d "$redis_dir" ]]; then
+            test -f "$redis_dir/run_tests.sh"
+            bash "$redis_dir/run_tests.sh"
+          else
+            echo "Redis decoder tests not present in this commit; skipped."
+          fi
+
   db-runtime:
     name: DB runtime C++
     runs-on: ubuntu-24.04
