@@ -37,6 +37,8 @@ jobs:
     name: Build final image artifact
     runs-on: ubuntu-24.04
     timeout-minutes: 90
+    env:
+      SOURCE_DATE_EPOCH: "0"
     permissions:
       contents: read
     steps:
@@ -115,12 +117,11 @@ jobs:
           load: true
           tags: xbits-zeek-db:${{ steps.provenance.outputs.source_commit }}
           build-args: |
-            XBITS_SOURCE_COMMIT=${{ steps.provenance.outputs.source_commit }}
-            XBITS_SOURCE_TREE=${{ steps.provenance.outputs.source_tree }}
-            XBITS_BUILT_AT=${{ steps.provenance.outputs.built_at }}
-            XBITS_PLUGIN_VERSION=${{ steps.provenance.outputs.plugin_version }}
-            ZEEK_VERSION=9.0.2
-            ZEEK_SOURCE_SHA256=6436585307912d539ebc57b6bc78e579bc8c5bbed189b56c87ad8f24010a316a
+            VERSION=9.0.2
+            REVISION=98e0626d6dd9cc2169adce66628d49f88e523cc5
+            SOURCE_URL=https://github.com/zeek/zeek/releases/download/v9.0.2/zeek-9.0.2.tar.gz
+            SOURCE_SHA256=6436585307912d539ebc57b6bc78e579bc8c5bbed189b56c87ad8f24010a316a
+            BUILT_AT=1970-01-01T00:00:00Z
           cache-from: type=gha
           cache-to: type=gha,mode=max
           provenance: false

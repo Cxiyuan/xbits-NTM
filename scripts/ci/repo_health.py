@@ -542,14 +542,17 @@ def check_db_plugin_image_workflow(
             )
     build_args = str(with_values.get("build-args", ""))
     for required in (
-        "ZEEK_VERSION=9.0.2",
-        "ZEEK_SOURCE_SHA256=6436585307912d539ebc57b6bc78e579bc8c5bbed189b56c87ad8f24010a316a",
-        "XBITS_SOURCE_COMMIT=",
-        "XBITS_SOURCE_TREE=",
-        "XBITS_BUILT_AT=",
+        "VERSION=9.0.2",
+        "REVISION=98e0626d6dd9cc2169adce66628d49f88e523cc5",
+        "SOURCE_SHA256=6436585307912d539ebc57b6bc78e579bc8c5bbed189b56c87ad8f24010a316a",
+        "BUILT_AT=1970-01-01T00:00:00Z",
     ):
         if required not in build_args:
             raise AssertionError(f"{relative}: build args omit {required!r}")
+    if '"SOURCE_DATE_EPOCH": "0"' not in serialized_job:
+        raise AssertionError(
+            f"{relative}:image must pin SOURCE_DATE_EPOCH=0 for DB/Zeek image identity parity"
+        )
 
     serialized_steps = json.dumps(steps, sort_keys=True)
     for required in (
