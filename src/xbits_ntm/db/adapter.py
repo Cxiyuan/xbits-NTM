@@ -1233,7 +1233,7 @@ class DBAdapter:
                 byte_offset,
                 "E_CONTRACT_INVALID",
                 "unsupported DB protocol",
-                protocol=protocol,
+                protocol=None,
                 session_key=claimed_key,
                 raw_sha256=raw_sha256,
             )

@@ -964,6 +964,30 @@ class ObservationContractTests(unittest.TestCase):
             merge_multi_error_fields((sentinel,), [])
         self.assertNotIn(sentinel, str(merged.exception))
 
+        encrypted_unknown = observation(
+            "postgresql",
+            fields={
+                "postgresql.connection_outcome": present(
+                    "postgresql.connection_outcome", "ok"
+                ),
+                "encrypted-" + sentinel: {
+                    "state": "not_observed",
+                    "value": None,
+                    "reason_code": "R_ENCRYPTED_CONTENT",
+                    "witness_type": "wire_field",
+                },
+            },
+            finalize=False,
+        )
+        encrypted_issues = validate_observation(encrypted_unknown)
+        encrypted_rendered = "\n".join(encrypted_issues)
+        self.assertIn("fields/<redacted>", encrypted_rendered)
+        self.assertIn(
+            "R_ENCRYPTED_CONTENT requires established wire encryption evidence",
+            encrypted_rendered,
+        )
+        self.assertNotIn(sentinel, encrypted_rendered)
+
     def test_malformed_shapes_and_strict_json_never_raise(self) -> None:
         base = observation(
             "postgresql",

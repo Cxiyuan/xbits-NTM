@@ -894,7 +894,28 @@ class DBAdapterTests(unittest.TestCase):
         unsupported["protocol"] = secret_user
         unsupported_failure = self.adapter.process_observations([unsupported]).failures[0]
         self.assertEqual("E_CONTRACT_INVALID", unsupported_failure.code)
-        self.assertNotIn(secret_user, unsupported_failure.message)
+        self.assertIsNone(unsupported_failure.protocol)
+        self.assertNotIn(
+            secret_user,
+            json.dumps(unsupported_failure.as_dict(), ensure_ascii=False),
+        )
+
+        encrypted_unknown = _ok_observation()
+        encrypted_unknown["fields"]["encrypted-" + secret_user] = {
+            "state": "not_observed",
+            "value": None,
+            "reason_code": "R_ENCRYPTED_CONTENT",
+            "witness_type": "wire_field",
+        }
+        encrypted_failure = self.adapter.process_observations(
+            [encrypted_unknown]
+        ).failures[0]
+        self.assertEqual("E_CONTRACT_INVALID", encrypted_failure.code)
+        self.assertIn("fields/<redacted>", encrypted_failure.message)
+        self.assertNotIn(
+            secret_user,
+            json.dumps(encrypted_failure.as_dict(), ensure_ascii=False),
+        )
 
         with self.assertRaises(DBAdapterError) as log_protocol_failure:
             self.adapter.process_observations(

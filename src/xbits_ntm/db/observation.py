@@ -996,7 +996,7 @@ def _validate_encrypted_fields(
             ):
                 _add(
                     issues,
-                    f"fields/{name}",
+                    _safe_field_path(name),
                     "R_ENCRYPTED_CONTENT requires established wire encryption evidence",
                 )
         return
