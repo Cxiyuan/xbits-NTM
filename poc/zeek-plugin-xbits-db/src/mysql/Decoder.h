@@ -23,6 +23,8 @@
 
 namespace xbits::db::mysql {
 
+enum class CharsetFamily { kUtf8, kLatin1, kUnsupported };
+
 class Decoder final : public xbits::db::Decoder {
   public:
     Decoder();
@@ -230,7 +232,7 @@ class Decoder final : public xbits::db::Decoder {
     bool local_infile_active_ = false;
 
     std::uint32_t statement_index_next_ = 0;
-    bool text_charset_unsupported_ = false;
+    CharsetFamily text_charset_ = CharsetFamily::kUtf8;
     std::optional<ReasonCode> text_fault_reason_;
     bool auth_phase_initial_ = true;
     std::deque<PendingCommand> pending_;

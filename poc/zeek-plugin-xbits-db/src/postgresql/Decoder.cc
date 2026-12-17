@@ -442,6 +442,11 @@ void Decoder::NotifyCaptureLoss(std::uint64_t capture_ts_ns) {
         return;
     }
     capture_loss_ = true;
+    // Any response already queued belongs to a request whose capture is no
+    // longer trustworthy.  Discard the rest of its response batch instead of
+    // binding it to a later request.
+    gap_response_active_ = !orphan_server_frames_.empty();
+    orphan_server_frames_.clear();
     if (capture_ts_ns != 0) {
         last_ts_ns_ = static_cast<std::int64_t>(capture_ts_ns);
     }
@@ -455,6 +460,8 @@ void Decoder::NotifyMalformed(std::uint64_t capture_ts_ns) {
         return;
     }
     malformed_ = true;
+    gap_response_active_ = false;
+    orphan_server_frames_.clear();
     if (capture_ts_ns != 0) {
         last_ts_ns_ = static_cast<std::int64_t>(capture_ts_ns);
     }
@@ -1094,6 +1101,23 @@ void Decoder::queue_extended_execute(const std::string& portal) {
 
 void Decoder::handle_backend_frame(char type, const std::string& payload,
                                    std::int64_t /*ts*/) {
+    if (gap_response_active_) {
+        // A response batch from the lost capture cannot be correlated with
+        // any statement index.  Drop every frame through ReadyForQuery rather
+        // than allowing a later request to inherit its rows or command tag.
+        if (type == 'Z') {
+            gap_response_active_ = false;
+        }
+        return;
+    }
+    if (capture_loss_ && pending_.empty() && completed_.empty() &&
+        startup_done_ && (auth_ok_seen_ || auth_result_known_) &&
+        (type == 'T' || type == 'D' || type == 'C' || type == 'E' ||
+         type == 'I' || type == 'G' || type == 'H' || type == 'W' ||
+         type == 'd' || type == 'c' || type == 'f')) {
+        gap_response_active_ = true;
+        return;
+    }
     if (pending_.empty() && completed_.empty() && startup_done_ &&
         (auth_ok_seen_ || auth_result_known_) &&
         (type == 'T' || type == 'D' || type == 'C' || type == 'E' ||

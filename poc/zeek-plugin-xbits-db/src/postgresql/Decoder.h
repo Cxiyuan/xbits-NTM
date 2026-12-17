@@ -135,6 +135,7 @@ class Decoder final : public xbits::db::Decoder {
     bool cancelled_ = false;
     bool protocol_fault_ = false;
     bool capture_loss_ = false;
+    bool gap_response_active_ = false;
     bool truncated_ = false;
     bool tls_reassembly_ = false;
     TlsStateMachine tls_;

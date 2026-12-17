@@ -1097,6 +1097,81 @@ void test_postgresql_fragmentation_truncation_malformed() {
           ls->record_reason_codes.end());
 }
 
+void test_postgresql_capture_loss_orphan_response_not_rebound() {
+    auto lost_response = [] {
+        return row_description(2) +
+               data_row({std::string("1"), std::string("alice")}) +
+               command_complete("SELECT 1") + ready_for_query('I');
+    };
+
+    // Response to a request whose bytes were lost arrives before the next
+    // request.  It must not be queued and later rebound to BEGIN.
+    Harness h;
+    feed_startup_and_auth_ok(h);
+    h.feed(Direction::kClientToServer,
+           pg_msg('Q', cstr("CREATE TABLE t(id int)")));
+    h.feed(Direction::kServerToClient, command_complete("CREATE TABLE"));
+    h.feed(Direction::kServerToClient, ready_for_query('I'));
+    h.feed(Direction::kClientToServer,
+           pg_msg('Q', cstr("INSERT INTO t VALUES (1)")));
+    h.feed(Direction::kServerToClient, command_complete("INSERT 0 1"));
+    h.feed(Direction::kServerToClient, ready_for_query('I'));
+    h.decoder.NotifyCaptureLoss(h.ts);
+    h.feed(Direction::kServerToClient, lost_response());
+    h.feed(Direction::kClientToServer, pg_msg('Q', cstr("BEGIN")));
+    h.feed(Direction::kServerToClient, command_complete("BEGIN"));
+    h.feed(Direction::kServerToClient, ready_for_query('T'));
+    h.finish();
+
+    std::string s;
+    const auto* st3 = find_obs(h.observations, RecordKind::kStatement, 3);
+    CHECK(st3 != nullptr);
+    CHECK(get_str(*st3, "postgresql.sql_template", s) && s == "BEGIN");
+    CHECK(get_str(*st3, "postgresql.command_tag", s) && s == "BEGIN");
+    CHECK(find_obs(h.observations, RecordKind::kResultSet, 3, 1) == nullptr);
+    const auto* sess = find_obs(h.observations, RecordKind::kSession);
+    CHECK(sess != nullptr);
+    CHECK(get_str(*sess, "postgresql.connection_outcome", s) &&
+          s == "incomplete");
+
+    // Lost request: a response with no request at all must not create a
+    // phantom statement or result child.
+    Harness missing;
+    feed_startup_and_auth_ok(missing);
+    missing.decoder.NotifyCaptureLoss(missing.ts);
+    missing.feed(Direction::kServerToClient, lost_response());
+    missing.finish();
+    CHECK(find_obs(missing.observations, RecordKind::kStatement, 1) == nullptr);
+    CHECK(find_obs(missing.observations, RecordKind::kResultSet, 1, 1) ==
+          nullptr);
+    const auto* ms = find_obs(missing.observations, RecordKind::kSession);
+    CHECK(ms != nullptr);
+    CHECK(get_str(*ms, "postgresql.connection_outcome", s) &&
+          s == "incomplete");
+
+    // Out-of-order response frames: a row description starts the orphan
+    // response before BEGIN is queued; its remaining rows/command tag must
+    // still be discarded rather than attached to BEGIN.
+    Harness reordered;
+    feed_startup_and_auth_ok(reordered);
+    reordered.decoder.NotifyCaptureLoss(reordered.ts);
+    reordered.feed(Direction::kServerToClient, row_description(2));
+    reordered.feed(Direction::kClientToServer, pg_msg('Q', cstr("BEGIN")));
+    reordered.feed(Direction::kServerToClient,
+                   data_row({std::string("1"), std::string("alice")}) +
+                       command_complete("SELECT 1") + ready_for_query('I'));
+    reordered.feed(Direction::kServerToClient, command_complete("BEGIN"));
+    reordered.feed(Direction::kServerToClient, ready_for_query('T'));
+    reordered.finish();
+    const auto* rst =
+        find_obs(reordered.observations, RecordKind::kStatement, 1);
+    CHECK(rst != nullptr);
+    CHECK(get_str(*rst, "postgresql.sql_template", s) && s == "BEGIN");
+    CHECK(get_str(*rst, "postgresql.command_tag", s) && s == "BEGIN");
+    CHECK(find_obs(reordered.observations, RecordKind::kResultSet, 1, 1) ==
+          nullptr);
+}
+
 void test_postgresql_fault_preservation_and_multi_error() {
     // B3: malformed frame after a completed statement must preserve the
     // completed statement and early complete session fields.
@@ -1444,6 +1519,8 @@ int main() {
          test_postgresql_fragmentation_truncation_malformed},
         {"fault_preservation_and_multi_error",
          test_postgresql_fault_preservation_and_multi_error},
+        {"capture_loss_orphan_response",
+         test_postgresql_capture_loss_orphan_response_not_rebound},
         {"enums_auth_mechanisms_and_overlong",
          test_postgresql_enums_auth_mechanisms_and_overlong},
         {"registry_and_external_faults",

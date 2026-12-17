@@ -14,17 +14,73 @@ namespace xbits::db::mysql {
 
 namespace {
 
-bool is_supported_mysql_charset(std::uint8_t charset) {
-    // Known UTF-8 / utf8mb4 collation ids used by supported profiles.
+enum class TextDecodeStatus { kOk, kMalformed, kUnsupported };
+
+CharsetFamily mysql_charset_family(std::uint8_t charset) {
     switch (charset) {
     case 0x21: // utf8_general_ci
     case 0x2d: // utf8mb4_general_ci
-    case 0x2f: // utf8mb4_0900_bin
+    case 0x2e: // utf8mb4_bin
+    case 0x53: // utf8_bin
+    case 0xc0: // utf8_unicode_ci
+    case 0xe0: // utf8mb4_unicode_ci
     case 0xff: // utf8mb4_0900_ai_ci
-        return true;
+        return CharsetFamily::kUtf8;
+    case 0x08: // latin1_swedish_ci
+    case 0x2f: // latin1_bin
+        return CharsetFamily::kLatin1;
     default:
-        return false;
+        // Includes 0x3f (binary) and every collation without an explicit
+        // byte-to-UTF-8 rule in this decoder.
+        return CharsetFamily::kUnsupported;
     }
+}
+
+std::string latin1_to_utf8(std::string_view input) {
+    std::string output;
+    output.reserve(input.size());
+    for (const unsigned char byte : input) {
+        if (byte < 0x80) {
+            output.push_back(static_cast<char>(byte));
+        } else {
+            output.push_back(static_cast<char>(0xc0u | (byte >> 6)));
+            output.push_back(static_cast<char>(0x80u | (byte & 0x3fu)));
+        }
+    }
+    return output;
+}
+
+TextDecodeStatus decode_mysql_text(std::string_view input,
+                                   CharsetFamily family,
+                                   std::string& output) {
+    switch (family) {
+    case CharsetFamily::kUtf8:
+        if (!IsValidUtf8(input)) return TextDecodeStatus::kMalformed;
+        output.assign(input);
+        return TextDecodeStatus::kOk;
+    case CharsetFamily::kLatin1:
+        output = latin1_to_utf8(input);
+        return TextDecodeStatus::kOk;
+    case CharsetFamily::kUnsupported:
+        output.clear();
+        return TextDecodeStatus::kUnsupported;
+    }
+    return TextDecodeStatus::kUnsupported;
+}
+
+std::string stored_text(std::string_view input, CharsetFamily family,
+                        std::size_t maximum) {
+    std::string decoded;
+    if (decode_mysql_text(input, family, decoded) == TextDecodeStatus::kOk) {
+        return TruncateUtf8Codepoints(decoded, maximum);
+    }
+    // Keep bytes for the field-level gate so it can report the precise reason.
+    return TruncateUtf8Codepoints(input, maximum);
+}
+
+bool is_free_text_field(std::string_view name) {
+    return name == "mysql.server_version" || name == "mysql.username" ||
+           name == "mysql.schema" || name == "mysql.sql_template";
 }
 
 void put(Observation& obs, const std::string& name, FieldCell cell) {
@@ -320,15 +376,17 @@ std::optional<ReasonCode> Decoder::primary_fault_reason() const {
 }
 
 void Decoder::sanitize_text_fields(Observation& obs) {
-    const ReasonCode reason = text_charset_unsupported_
+    const bool unsupported = text_charset_ == CharsetFamily::kUnsupported;
+    const ReasonCode reason = unsupported
                                   ? ReasonCode::kFieldDecodeUnsupported
                                   : ReasonCode::kMalformedRecord;
     bool changed = false;
     for (auto& cell : obs.fields) {
         if (cell.state != FieldState::kPresent || !cell.value.has_value()) continue;
+        if (!is_free_text_field(cell.canonical_name)) continue;
         const auto* text = std::get_if<std::string>(&*cell.value);
         if (text == nullptr) continue;
-        if (!text_charset_unsupported_ && IsValidUtf8(*text)) continue;
+        if (!unsupported && IsValidUtf8(*text)) continue;
         cell.state = FieldState::kNotObserved;
         cell.value.reset();
         cell.reason_code = reason;
@@ -830,9 +888,7 @@ void Decoder::parse_greeting(const std::string& payload) {
     }
     const std::uint8_t greeting_charset = payload[offset];
     offset += 1; // charset
-    if (!is_supported_mysql_charset(greeting_charset)) {
-        text_charset_unsupported_ = true;
-    }
+    text_charset_ = mysql_charset_family(greeting_charset);
     offset += 2; // status flags
     const std::uint16_t cap_upper =
         le16(reinterpret_cast<const std::uint8_t*>(payload.data() + offset));
@@ -871,7 +927,7 @@ void Decoder::parse_greeting(const std::string& payload) {
         return;
     }
     greeting_seen_ = true;
-    server_version_ = TruncateUtf8Codepoints(version, 128);
+    server_version_ = stored_text(version, text_charset_, 128);
     server_version_present_ = true;
     capability_flags_ = caps;
     capability_present_ = true;
@@ -887,7 +943,7 @@ void Decoder::parse_handshake_response(const std::string& payload) {
     const auto* p = reinterpret_cast<const std::uint8_t*>(payload.data());
     const std::uint32_t flags = le32(p);
     const std::uint8_t client_charset = p[8];
-    text_charset_unsupported_ = !is_supported_mysql_charset(client_charset);
+    text_charset_ = mysql_charset_family(client_charset);
     client_capabilities_ = flags;
     client_protocol_41_ = (flags & CLIENT_PROTOCOL_41) != 0;
     client_deprecate_eof_ = (flags & CLIENT_DEPRECATE_EOF) != 0;
@@ -905,7 +961,7 @@ void Decoder::parse_handshake_response(const std::string& payload) {
         { malformed_ = true; client_buf_.clear(); server_buf_.clear(); }
         return;
     }
-    username_ = TruncateUtf8Codepoints(uname, 4096);
+    username_ = stored_text(uname, text_charset_, 4096);
     username_present_ = true;
     // Authentication response is credential material: parse length and skip.
     if ((flags & CLIENT_PLUGIN_AUTH_LENENC_CLIENT_DATA) != 0) {
@@ -941,7 +997,7 @@ void Decoder::parse_handshake_response(const std::string& payload) {
             return;
         }
         schema_present_ = true;
-        schema_ = TruncateUtf8Codepoints(db, 4096);
+        schema_ = stored_text(db, text_charset_, 4096);
     }
     if ((flags & CLIENT_PLUGIN_AUTH) != 0) {
         std::string plugin;
@@ -1068,7 +1124,21 @@ Decoder::PendingCommand Decoder::make_sql_command(const std::string& command,
         cmd.sql_class_unsupported = true;
         return cmd;
     }
-    const std::string trimmed = trim_ascii(sql);
+    std::string decoded_sql;
+    const auto decode_status =
+        decode_mysql_text(sql, text_charset_, decoded_sql);
+    if (decode_status != TextDecodeStatus::kOk) {
+        cmd.sql_ok = false;
+        cmd.sql_missing_reason =
+            decode_status == TextDecodeStatus::kUnsupported
+                ? ReasonCode::kFieldDecodeUnsupported
+                : ReasonCode::kMalformedRecord;
+        cmd.sql_missing_decode_unsupported =
+            decode_status == TextDecodeStatus::kUnsupported;
+        cmd.sql_class_unsupported = true;
+        return cmd;
+    }
+    const std::string trimmed = trim_ascii(decoded_sql);
     const auto normalized = NormalizeSqlTemplateUtf8(trimmed);
     if (normalized.status == AlgorithmStatus::kOk) {
         cmd.sql_ok = true;
@@ -1302,7 +1372,7 @@ void Decoder::handle_client_command(const std::string& payload) {
         cmd.statement_index = ++statement_index_next_;
         cmd.command_name = command;
         cmd.is_init_db = true;
-        cmd.pending_schema = TruncateUtf8Codepoints(args, 4096);
+        cmd.pending_schema = stored_text(args, text_charset_, 4096);
         cmd.schema_present = schema_present_;
         cmd.schema = schema_;
         pending_.push_back(std::move(cmd));
@@ -1362,10 +1432,10 @@ void Decoder::handle_client_command(const std::string& payload) {
         cmd.statement_index = ++statement_index_next_;
         cmd.command_name = command;
         cmd.is_change_user = true;
-        cmd.pending_username = TruncateUtf8Codepoints(uname, 4096);
+        cmd.pending_username = stored_text(uname, text_charset_, 4096);
         cmd.pending_username_present = true;
         if (has_schema) {
-            cmd.pending_schema = TruncateUtf8Codepoints(new_schema, 4096);
+            cmd.pending_schema = stored_text(new_schema, text_charset_, 4096);
         }
         if (has_plugin && !plugin.empty()) {
             cmd.pending_auth_plugin = TruncateUtf8Codepoints(plugin, 128);

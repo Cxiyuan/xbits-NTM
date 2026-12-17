@@ -106,7 +106,8 @@ constexpr std::uint32_t kCaps =
 
 std::string greeting(const std::string& version, std::uint32_t conn_id,
                      std::uint32_t caps,
-                     const std::string& plugin = "caching_sha2_password") {
+                     const std::string& plugin = "caching_sha2_password",
+                     std::uint8_t charset = 0x21) {
     std::string payload;
     payload.push_back(0x0a);
     payload += cstr(version);
@@ -114,7 +115,7 @@ std::string greeting(const std::string& version, std::uint32_t conn_id,
     payload += std::string(8, '\x31'); // auth-plugin-data-part-1 (discard)
     payload.push_back('\0');
     payload += le16(static_cast<std::uint16_t>(caps & 0xffffu));
-    payload.push_back(0x21); // utf8mb4 charset
+    payload.push_back(static_cast<char>(charset));
     payload += le16(0x0002); // status
     payload += le16(static_cast<std::uint16_t>((caps >> 16) & 0xffffu));
     payload.push_back(21); // auth plugin data len
@@ -128,11 +129,12 @@ std::string handshake_response(const std::string& user,
                                const std::string& schema,
                                const std::string& plugin,
                                const std::string& auth_sentinel,
-                               std::uint32_t caps = kCaps) {
+                               std::uint32_t caps = kCaps,
+                               std::uint8_t charset = 0x21) {
     std::string payload;
     payload += le32(caps);
     payload += le32(0x01000000u); // max packet
-    payload.push_back(0x21);
+    payload.push_back(static_cast<char>(charset));
     payload += std::string(23, '\0');
     payload += cstr(user);
     payload.push_back(static_cast<char>(auth_sentinel.size()));
@@ -884,6 +886,88 @@ void test_mysql_auth_failure_and_statement_error() {
           std::string::npos);
 }
 
+void test_mysql_latin1_charset_and_caching_sha2_auth_failure() {
+    // Real 8.4 handshakes negotiate server charset 0xff and client charset
+    // 0x08 (latin1_swedish_ci).  The full caching_sha2 flow includes
+    // AuthMoreData, client continuation, an RSA-key AuthMoreData packet, and
+    // the encrypted client response before the final authentication error.
+    Harness h;
+    h.feed(Direction::kServerToClient,
+           greeting("8.4.13", 11, kCaps, "caching_sha2_password", 0xff));
+    h.feed(Direction::kClientToServer,
+           handshake_response("jos\xe9", "caf\xe9", "caching_sha2_password",
+                              "S3CR3T_LATIN1_AUTH", kCaps, 0x08));
+    h.feed(Direction::kServerToClient,
+           packet(std::string("\x01\x04", 2), 2));
+    h.feed(Direction::kClientToServer, packet(std::string("\x02", 1), 3));
+    h.feed(Direction::kServerToClient,
+           packet(std::string("\x01--BEGIN PUBLIC KEY--S3CR3T_RSA", 31), 4));
+    h.feed(Direction::kClientToServer,
+           packet("S3CR3T_LATIN1_ENCRYPTED_AUTH", 5));
+    h.feed(Direction::kServerToClient,
+           err_packet(1045, "28000", "Access denied S3CR3T_LATIN1_ERROR",
+                      6));
+    h.finish();
+
+    std::string str;
+    bool b = false;
+    std::uint64_t u = 0;
+    const auto* s = find_obs(h.observations, RecordKind::kSession);
+    CHECK(s != nullptr);
+    CHECK(get_str(*s, "mysql.server_version", str) && str == "8.4.13");
+    CHECK(get_str(*s, "mysql.auth_plugin", str) &&
+          str == "caching_sha2_password");
+    CHECK(get_str(*s, "mysql.username", str) && str == "jos\xc3\xa9");
+    CHECK(get_str(*s, "mysql.schema", str) && str == "caf\xc3\xa9");
+    CHECK(get_bool(*s, "mysql.auth_success", b) && b == false);
+    CHECK(get_uint(*s, "mysql.errno", u) && u == 1045);
+    CHECK(get_str(*s, "mysql.sqlstate", str) && str == "28000");
+    CHECK(get_str(*s, "mysql.error_phase", str) && str == "auth");
+    CHECK(get_str(*s, "mysql.connection_outcome", str) &&
+          str == "auth_failed");
+    CHECK(all_observation_text_valid(h.observations));
+    for (const auto& o : h.observations) {
+        CHECK(xbits::db::ValidateObservation(o).empty());
+    }
+    const std::string dump = dump_observations(h.observations);
+    for (const char* forbidden : {"S3CR3T_LATIN1_AUTH",
+                                  "S3CR3T_LATIN1_ENCRYPTED_AUTH",
+                                  "S3CR3T_LATIN1_ERROR",
+                                  "S3CR3T_RSA"}) {
+        CHECK(dump.find(forbidden) == std::string::npos);
+    }
+
+    // Latin1 free text, including SQL, is converted to UTF-8 before
+    // normalization and hashing rather than rejected.
+    Harness q;
+    q.feed(Direction::kServerToClient,
+           greeting("8.4.13", 12, kCaps, "caching_sha2_password", 0xff));
+    q.feed(Direction::kClientToServer,
+           handshake_response("appuser", "caf\xe9", "caching_sha2_password",
+                              "secret", kCaps, 0x08));
+    q.feed(Direction::kServerToClient, ok_packet(0, 0x0002, 2));
+    q.feed(Direction::kClientToServer,
+           command_packet(3, "SELECT * FROM caf\xe9 WHERE name='Jos\xe9'"));
+    q.feed(Direction::kServerToClient, ok_packet(0, 0x0002, 1));
+    q.finish();
+
+    const auto* qs = find_obs(q.observations, RecordKind::kSession);
+    const auto* st = find_obs(q.observations, RecordKind::kStatement, 1);
+    CHECK(qs != nullptr && st != nullptr);
+    CHECK(get_str(*qs, "mysql.schema", str) && str == "caf\xc3\xa9");
+    const std::string expected_template =
+        "SELECT * FROM caf\xc3\xa9 WHERE name=?";
+    CHECK(get_str(*st, "mysql.command", str) && str == "COM_QUERY");
+    CHECK(get_str(*st, "mysql.sql_template", str) &&
+          str == expected_template);
+    CHECK(get_str(*st, "mysql.sql_sha256", str) &&
+          str == xbits::db::Sha256Hex(expected_template));
+    CHECK(all_observation_text_valid(q.observations));
+    for (const auto& o : q.observations) {
+        CHECK(xbits::db::ValidateObservation(o).empty());
+    }
+}
+
 void test_mysql_fault_preservation_and_multi_error() {
     // B3: malformed packet after completed statement preserves early fields.
     Harness h;
@@ -1564,12 +1648,24 @@ void test_mysql_registry_and_external_faults() {
     resp[4 + 8] = static_cast<char>(0x3f); // binary collation, unsupported
     bad_charset.feed(Direction::kClientToServer, resp);
     bad_charset.feed(Direction::kServerToClient, ok_packet(0, 0x0002, 2));
+    bad_charset.feed(Direction::kClientToServer, command_packet(3, "SELECT 1"));
+    bad_charset.feed(Direction::kServerToClient, ok_packet(0, 0x0002, 1));
     bad_charset.finish();
     const auto* bcs = find_obs(bad_charset.observations, RecordKind::kSession);
     CHECK(bcs != nullptr);
     CHECK(is_reason(*bcs, "mysql.server_version",
                     "R_FIELD_DECODE_UNSUPPORTED"));
     CHECK(get_str(*bcs, "mysql.connection_outcome", s) && s == "incomplete");
+    CHECK(get_str(*bcs, "mysql.auth_plugin", s) &&
+          s == "caching_sha2_password");
+    CHECK(is_reason(*bcs, "mysql.username", "R_FIELD_DECODE_UNSUPPORTED"));
+    CHECK(is_reason(*bcs, "mysql.schema", "R_FIELD_DECODE_UNSUPPORTED"));
+    const auto* bad_stmt =
+        find_obs(bad_charset.observations, RecordKind::kStatement, 1);
+    CHECK(bad_stmt != nullptr);
+    CHECK(get_str(*bad_stmt, "mysql.command", s) && s == "COM_QUERY");
+    CHECK(is_reason(*bad_stmt, "mysql.sql_template",
+                    "R_FIELD_DECODE_UNSUPPORTED"));
     CHECK(all_observation_text_valid(bad_charset.observations));
     for (const auto& o : bad_charset.observations) {
         CHECK(xbits::db::ValidateObservation(o).empty());
@@ -1591,6 +1687,8 @@ int main() {
          test_mysql_wire_attrs_auth_switch_and_capture_loss},
         {"auth_failure_and_statement_error",
          test_mysql_auth_failure_and_statement_error},
+        {"latin1_charset_and_caching_sha2",
+         test_mysql_latin1_charset_and_caching_sha2_auth_failure},
         {"fault_preservation_and_multi_error",
          test_mysql_fault_preservation_and_multi_error},
         {"ssl_request_and_tls_blind", test_mysql_ssl_request_and_tls_blind},
