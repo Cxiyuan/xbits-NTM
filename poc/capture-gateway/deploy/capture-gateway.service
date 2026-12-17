@@ -11,30 +11,34 @@ StartLimitBurst=10
 Type=simple
 # UID 1000 is the gateway identity fixed by the local-socket peer-UID contract:
 # every engine status/data socket authenticates SO_PEERCRED == 1000, and
-# DEPLOYMENT.txt section 1 documents the UID 1000 probe account. The primary
-# group owns /run/xbits; the account must also belong to xbits and the
-# xbits-io-<engine> groups (systemd initializes supplementary groups from the
-# account's /etc/group membership).
+# DEPLOYMENT.txt section 1 documents the UID 1000 probe account. The account
+# must also belong to xbits and the xbits-io-<engine> groups (systemd
+# initializes supplementary groups from the /etc/group membership).
 User=1000
 Group=xbits-sideband
-# Boot-time lifecycle of the shared /run/xbits tmpfs tree. Engine containers
-# bind-mount this directory, so it must survive a capture-gateway restart
-# (RuntimeDirectoryPreserve avoids deleting the mounted tree on stop).
-RuntimeDirectory=xbits xbits-ntm/capture-gateway
-RuntimeDirectoryMode=0755
+# Only the gateway's own private runtime dir is managed here. The shared
+# /run/xbits tmpfs tree is deliberately NOT a RuntimeDirectory: systemd would
+# own its top level as User= (and recursively chown an existing tree back to
+# UID 1000), which would let the unprivileged gateway plant symlinks that the
+# root ExecStartPre steps below would follow. /run/xbits stays root:root 0755
+# and is created by root, so UID 1000 can never redirect those steps.
+RuntimeDirectory=xbits-ntm/capture-gateway
+RuntimeDirectoryMode=0700
 RuntimeDirectoryPreserve=yes
-# The subdirectories replace the manual "install -d" paragraph of
-# DEPLOYMENT.txt section 2; the "+" prefix runs these lines as root (needed for
-# the root:root 1777 suricata-logs directory) while the service itself stays
-# UID 1000. Owners/groups come from the deployment group contract.
-ExecStartPre=+/usr/bin/install -d -o 1000 -g xbits-sideband -m 0755 /run/xbits/sockets /run/xbits/ready /run/xbits/ready-tmp /run/xbits/sideband
-ExecStartPre=+/usr/bin/install -d -o 1000 -g xbits -m 0775 /run/xbits/status /run/xbits/config
-ExecStartPre=+/usr/bin/install -d -o 1000 -g xbits-sideband -m 0770 /run/xbits/recordings
-ExecStartPre=+/usr/bin/install -d -o 0 -g 0 -m 1777 /run/xbits/suricata-logs
+# Root-side creation of the shared tree. Every path is rejected if it is a
+# symlink first, then the top level is rootified; after that the unprivileged
+# UIDs can no longer modify /run/xbits, so the leaf installs cannot be tricked
+# into following an attacker-supplied link (CWE-59). Restart=always re-runs
+# these steps, so the guard is required, not cosmetic.
+ExecStartPre=+/bin/sh -c 'set -eu; for d in /run /run/xbits; do if [ -L "$d" ]; then echo "xbits: refusing symlinked runtime path $d" >&2; exit 1; fi; done; install -d -o 0 -g 0 -m 0755 /run/xbits'
+ExecStartPre=+/bin/sh -c 'set -eu; for d in /run/xbits/sockets /run/xbits/ready /run/xbits/ready-tmp /run/xbits/sideband /run/xbits/status /run/xbits/config /run/xbits/recordings /run/xbits/suricata-logs; do if [ -L "$d" ]; then echo "xbits: refusing symlinked runtime path $d" >&2; exit 1; fi; done; install -d -o 1000 -g xbits-sideband -m 0755 /run/xbits/sockets /run/xbits/ready /run/xbits/ready-tmp /run/xbits/sideband; install -d -o 1000 -g xbits -m 0775 /run/xbits/status /run/xbits/config; install -d -o 1000 -g xbits-sideband -m 0770 /run/xbits/recordings; install -d -o 0 -g 0 -m 1777 /run/xbits/suricata-logs'
 ExecStart=/opt/xbits-ntm/capture-gateway/bin/capture-gateway --config /etc/xbits-ntm/capture-gateway/config.json --state-dir /var/lib/xbits-ntm/capture-gateway
 # Polls the existing GET /readyz endpoint; a gateway that never becomes ready
 # fails this unit instead of sitting "active" with a dead control plane.
 ExecStartPost=/opt/xbits-ntm/capture-gateway/bin/xbits-capture-gateway-ready.sh
+# EnvironmentFile is read by systemd (root) before the service drops to UID
+# 1000 and overrides the Environment= defaults below, so it must stay
+# root:root 0600 (DEPLOYMENT.txt section 6).
 EnvironmentFile=-/etc/xbits-ntm/capture-gateway/capture-gateway.env
 Environment=XBITS_SURICATA_CONFIG=/etc/suricata/suricata.yaml
 Environment=XBITS_CAPTURE_GATEWAY_READY_URL=http://127.0.0.1:8081/readyz

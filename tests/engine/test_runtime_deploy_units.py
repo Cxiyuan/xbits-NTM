@@ -42,6 +42,65 @@ def unit_values(text: str, key: str) -> list[str]:
     ]
 
 
+def exec_pre_scripts(text: str) -> list[str]:
+    """Return the shell bodies of the privileged `ExecStartPre=+` commands."""
+    scripts = []
+    for value in unit_values(text, "ExecStartPre"):
+        if not value.startswith("+"):
+            continue
+        marker = "-c "
+        index = value.find(marker)
+        if index == -1:
+            continue
+        script = value[index + len(marker):].strip()
+        if script.startswith("'") and script.endswith("'"):
+            script = script[1:-1]
+        scripts.append(script)
+    return scripts
+
+
+def install_commands(script: str) -> list[tuple[str, list[str]]]:
+    """Parse `install -d ...` invocations into (owner, target paths)."""
+    commands = []
+    for segment in script.split(";"):
+        tokens = segment.strip().split()
+        if len(tokens) < 3 or tokens[0] != "install" or tokens[1] != "-d":
+            continue
+        owner = "0"
+        targets = []
+        index = 2
+        while index < len(tokens):
+            token = tokens[index]
+            if token == "-o":
+                owner = tokens[index + 1]
+                index += 2
+            elif token in ("-g", "-m"):
+                index += 2
+            elif token.startswith("-"):
+                index += 1
+            else:
+                targets.append(token)
+                index += 1
+        commands.append((owner, targets))
+    return commands
+
+
+def guard_lists(script: str) -> list[set[str]]:
+    """Return the path sets of `for d in ...; do` symlink guards."""
+    guards = []
+    marker = "for d in "
+    start = 0
+    while True:
+        index = script.find(marker, start)
+        if index == -1:
+            return guards
+        end = script.find("; do", index)
+        if end == -1:
+            return guards
+        guards.append(set(script[index + len(marker):end].split()))
+        start = end
+
+
 class UnitFileTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
@@ -52,7 +111,11 @@ class UnitFileTests(unittest.TestCase):
         self.assertEqual(["1000"], unit_values(text, "User"))
         self.assertEqual(["xbits-sideband"], unit_values(text, "Group"))
         self.assertEqual(["always"], unit_values(text, "Restart"))
-        self.assertIn("xbits", unit_values(text, "RuntimeDirectory")[0].split())
+        # /run/xbits must never be a RuntimeDirectory (see the security test).
+        runtime_dirs = unit_values(text, "RuntimeDirectory")[0].split()
+        self.assertNotIn("xbits", runtime_dirs)
+        self.assertIn("xbits-ntm/capture-gateway", runtime_dirs)
+        self.assertEqual(["0700"], unit_values(text, "RuntimeDirectoryMode"))
         self.assertEqual(["yes"], unit_values(text, "RuntimeDirectoryPreserve"))
         self.assertEqual(["multi-user.target"], unit_values(text, "WantedBy"))
         starts = unit_values(text, "ExecStart")
@@ -98,7 +161,9 @@ class UnitFileTests(unittest.TestCase):
         text = self.texts["xbits-kafka-connector-gateway"]
         self.assertEqual(["1000"], unit_values(text, "User"))
         self.assertEqual(["always"], unit_values(text, "Restart"))
-        self.assertIn("xbits", unit_values(text, "RuntimeDirectory")[0].split())
+        # The shared /run/xbits tree is created by root, never by systemd as
+        # User= (that would let UID 1000 plant symlinks for root install steps).
+        self.assertFalse(unit_values(text, "RuntimeDirectory"))
         self.assertEqual(["multi-user.target"], unit_values(text, "WantedBy"))
         start = unit_values(text, "ExecStart")[0]
         self.assertIn("/opt/xbits-ntm/connector-gateway/bin/xbits-kafka-connector-gateway", start)
@@ -117,6 +182,71 @@ class UnitFileTests(unittest.TestCase):
         self.assertIn("xbits-ntm/connector-gateway-state", state_dirs)
         self.assertIn("xbits-ntm/connector-gateway-epoch", state_dirs)
         self.assertEqual(["0700"], unit_values(text, "StateDirectoryMode"))
+
+
+class RootExecStartPreSecurityTests(unittest.TestCase):
+    """Regression guard for the review finding: a root `ExecStartPre=+ install
+    -d` must not follow a symbolic link planted by the service user, so no unit
+    may give /run/xbits to User= and every install target needs a symlink guard
+    and a parent that root owns."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.texts = {name: path.read_text(encoding="utf-8") for name, path in UNITS.items()}
+
+    def test_shared_runtime_tree_is_not_a_runtime_directory(self) -> None:
+        for name, text in self.texts.items():
+            with self.subTest(unit=name):
+                for value in unit_values(text, "RuntimeDirectory"):
+                    self.assertNotIn(
+                        "xbits",
+                        value.split(),
+                        "RuntimeDirectory=xbits hands /run/xbits to User= and "
+                        "systemd re-chowns it on every start",
+                    )
+
+    def test_every_root_install_has_a_symlink_guard(self) -> None:
+        for name, text in self.texts.items():
+            with self.subTest(unit=name):
+                scripts = exec_pre_scripts(text)
+                self.assertTrue(scripts, f"{name} needs privileged runtime-dir steps")
+                for script in scripts:
+                    self.assertIn('[ -L "$d" ]', script)
+                    self.assertIn("exit 1", script)
+                    guards = guard_lists(script)
+                    self.assertTrue(guards, script)
+                    for _owner, targets in install_commands(script):
+                        for target in targets:
+                            self.assertTrue(
+                                any(target in guard for guard in guards),
+                                f"{name}: {target} is installed without a symlink guard",
+                            )
+
+    def test_install_parent_is_root_owned_not_user_writable(self) -> None:
+        for name, text in self.texts.items():
+            with self.subTest(unit=name):
+                user = unit_values(text, "User")
+                user = user[0] if user else "0"
+                owners: dict[str, str] = {}
+                for script in exec_pre_scripts(text):
+                    for owner, targets in install_commands(script):
+                        for target in targets:
+                            owners[target] = owner
+                self.assertTrue(owners, f"{name} creates no runtime directories")
+                for target in owners:
+                    parent = str(Path(target).parent)
+                    if parent in ("/", "/run"):
+                        continue
+                    self.assertIn(parent, owners, f"{name}: parent {parent} is not created by root")
+                    self.assertEqual(
+                        "0", owners[parent],
+                        f"{name}: parent {parent} must be root owned (got {owners[parent]})",
+                    )
+                    if user != "0":
+                        self.assertNotEqual(
+                            user, owners[parent],
+                            f"{name}: {target} is installed below {parent}, which User={user} can modify",
+                        )
 
 
 class HealthProbeTests(unittest.TestCase):
@@ -249,11 +379,25 @@ class PackagingTests(unittest.TestCase):
             deployment,
         )
         self.assertIn("xbits-healthcheck-suricata.sh", deployment)
+        # /run/xbits stays root owned and the /etc config tree is traversable by
+        # the gateway group; env files are root:root 0600 (EnvironmentFile is
+        # read by root and overrides Environment=).
+        self.assertIn("install -d -o 0    -g 0       -m 0755 /run/xbits", deployment)
+        self.assertIn("rm -rf /run/xbits", deployment)
+        self.assertIn(
+            "install -d -m 0750 -o 0 -g xbits-sideband /etc/xbits-ntm", deployment
+        )
+        self.assertIn("install -m 0600 -o 0 -g 0 engines.env", deployment)
         local_state = (KAFKA_DEPLOY / "LOCAL-STATE.txt").read_text(encoding="utf-8")
         self.assertIn("systemctl daemon-reload", local_state)
         self.assertIn(
             "systemctl enable --now xbits-kafka-connector-gateway.service", local_state
         )
+        self.assertIn(
+            "install -d -m 0750 -o 0 -g xbits-sideband /etc/xbits-ntm/connector-gateway",
+            local_state,
+        )
+        self.assertIn("install -m 0600 -o 0 -g 0 connector-gateway.env", local_state)
 
 
 if __name__ == "__main__":

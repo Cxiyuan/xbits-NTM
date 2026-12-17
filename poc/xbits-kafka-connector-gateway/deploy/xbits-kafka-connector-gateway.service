@@ -13,14 +13,13 @@ Type=simple
 # account's supplementary groups (xbits, xbits-io-*) provide socket access.
 User=1000
 Group=xbits-sideband
-# Readiness markers live on the shared /run/xbits tmpfs; state_root and the
-# epoch high-water root are persistent and must survive restarts (see
-# LOCAL-STATE.txt). systemd creates/repairs them with 0700 owned by UID 1000.
-RuntimeDirectory=xbits
-RuntimeDirectoryMode=0755
-RuntimeDirectoryPreserve=yes
-ExecStartPre=+/usr/bin/install -d -o 1000 -g xbits-sideband -m 0755 /run/xbits/sockets /run/xbits/ready /run/xbits/ready-tmp /run/xbits/sideband
-ExecStartPre=+/usr/bin/install -d -o 1000 -g xbits -m 0775 /run/xbits/status /run/xbits/config
+# No RuntimeDirectory=xbits: systemd would own /run/xbits as UID 1000 and the
+# root ExecStartPre steps below could be redirected through a symlink planted
+# in it. /run/xbits stays root:root 0755 and is created by root with a guard.
+# state_root and the epoch high-water root are persistent (StateDirectory),
+# see LOCAL-STATE.txt.
+ExecStartPre=+/bin/sh -c 'set -eu; for d in /run /run/xbits; do if [ -L "$d" ]; then echo "xbits-kafka-connector-gateway: refusing symlinked runtime path $d" >&2; exit 1; fi; done; install -d -o 0 -g 0 -m 0755 /run/xbits'
+ExecStartPre=+/bin/sh -c 'set -eu; for d in /run/xbits/sockets /run/xbits/ready /run/xbits/ready-tmp /run/xbits/sideband /run/xbits/status /run/xbits/config; do if [ -L "$d" ]; then echo "xbits-kafka-connector-gateway: refusing symlinked runtime path $d" >&2; exit 1; fi; done; install -d -o 1000 -g xbits-sideband -m 0755 /run/xbits/sockets /run/xbits/ready /run/xbits/ready-tmp /run/xbits/sideband; install -d -o 1000 -g xbits -m 0775 /run/xbits/status /run/xbits/config'
 # Pure validation: does not create state, sockets or a Kafka client.
 ExecStartPre=/opt/xbits-ntm/connector-gateway/bin/xbits-kafka-connector-gateway --config /etc/xbits-ntm/connector-gateway/config.json --check-config
 ExecStart=/opt/xbits-ntm/connector-gateway/bin/xbits-kafka-connector-gateway --config /etc/xbits-ntm/connector-gateway/config.json
@@ -28,6 +27,8 @@ ExecStart=/opt/xbits-ntm/connector-gateway/bin/xbits-kafka-connector-gateway --c
 # checks as internal/ready.Healthcheck(); a gateway that never binds its data
 # sockets fails the unit instead of sitting "active" but not forwarding.
 ExecStartPost=/opt/xbits-ntm/connector-gateway/bin/xbits-connector-gateway-ready.sh --timeout 30
+# Read by systemd (root) before the drop to UID 1000 and overrides the unit's
+# Environment=; keep it root:root 0600 (LOCAL-STATE.txt section 4).
 EnvironmentFile=-/etc/xbits-ntm/connector-gateway/connector-gateway.env
 StateDirectory=xbits-ntm xbits-ntm/connector-gateway-state xbits-ntm/connector-gateway-epoch
 StateDirectoryMode=0700

@@ -16,13 +16,13 @@ RemainAfterExit=yes
 WorkingDirectory=/opt/xbits-ntm/capture-gateway
 EnvironmentFile=-/etc/xbits-ntm/capture-gateway/engines.env
 Environment=XBITS_ENGINE_COMPOSE=/opt/xbits-ntm/capture-gateway/docker-compose.engines.yml
-# No RuntimeDirectory here: this unit must not remove /run/xbits when it stops
-# (capture-gateway and the running containers keep using it). The required
-# directories are created idempotently instead; suricata-logs stays root:root
-# 1777 for the UID 1001 Suricata process.
-ExecStartPre=+/usr/bin/install -d -o 1000 -g xbits-sideband -m 0755 /run/xbits/sockets /run/xbits/ready /run/xbits/ready-tmp /run/xbits/sideband
-ExecStartPre=+/usr/bin/install -d -o 1000 -g xbits -m 0775 /run/xbits/status /run/xbits/config
-ExecStartPre=+/usr/bin/install -d -o 0 -g 0 -m 1777 /run/xbits/suricata-logs
+# This unit must never remove /run/xbits when it stops (capture-gateway and the
+# running containers keep using it), so there is no RuntimeDirectory at all.
+# The shared tree is created by root with a symlink guard instead: /run/xbits
+# stays root:root 0755 (never owned by UID 1000), so a compromised engine or
+# gateway cannot redirect the root install steps through a symbolic link.
+ExecStartPre=+/bin/sh -c 'set -eu; for d in /run /run/xbits; do if [ -L "$d" ]; then echo "xbits-engines: refusing symlinked runtime path $d" >&2; exit 1; fi; done; install -d -o 0 -g 0 -m 0755 /run/xbits'
+ExecStartPre=+/bin/sh -c 'set -eu; for d in /run/xbits/sockets /run/xbits/ready /run/xbits/ready-tmp /run/xbits/sideband /run/xbits/status /run/xbits/config /run/xbits/recordings /run/xbits/suricata-logs; do if [ -L "$d" ]; then echo "xbits-engines: refusing symlinked runtime path $d" >&2; exit 1; fi; done; install -d -o 1000 -g xbits-sideband -m 0755 /run/xbits/sockets /run/xbits/ready /run/xbits/ready-tmp /run/xbits/sideband; install -d -o 1000 -g xbits -m 0775 /run/xbits/status /run/xbits/config; install -d -o 1000 -g xbits-sideband -m 0770 /run/xbits/recordings; install -d -o 0 -g 0 -m 1777 /run/xbits/suricata-logs'
 ExecStart=/usr/bin/docker compose -f /opt/xbits-ntm/capture-gateway/docker-compose.engines.yml up -d
 ExecStop=/usr/bin/docker compose -f /opt/xbits-ntm/capture-gateway/docker-compose.engines.yml down
 TimeoutStartSec=300s

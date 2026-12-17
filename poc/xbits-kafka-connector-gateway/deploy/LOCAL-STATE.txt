@@ -285,9 +285,11 @@ this note. Install them (paths match the unit):
     /opt/xbits-ntm/connector-gateway/bin/xbits-kafka-connector-gateway
   install -m 0755 xbits-connector-gateway-ready.sh \
     /opt/xbits-ntm/connector-gateway/bin/xbits-connector-gateway-ready.sh
-  install -d -m 0750 /etc/xbits-ntm/connector-gateway
-  install -m 0640 -g xbits-sideband config.example.json \
+  install -d -m 0750 -o 0 -g xbits-sideband /etc/xbits-ntm/connector-gateway
+  install -m 0640 -o 0 -g xbits-sideband config.example.json \
     /etc/xbits-ntm/connector-gateway/config.json
+  install -m 0600 -o 0 -g 0 connector-gateway.env \
+    /etc/xbits-ntm/connector-gateway/connector-gateway.env
   install -m 0644 LOCAL-STATE.txt /opt/xbits-ntm/connector-gateway/LOCAL-STATE.txt
   install -m 0644 xbits-kafka-connector-gateway.service /etc/systemd/system/
   systemctl daemon-reload
@@ -297,9 +299,17 @@ Unit behavior:
   - Type=simple, User=1000 (same gateway peer-UID contract as the engines),
     Group=xbits-sideband, Restart=always, RestartSec=2s; WantedBy=multi-user.target
     so a reboot starts the data-plane gateway without manual commands.
-  - RuntimeDirectory=xbits with RuntimeDirectoryPreserve=yes keeps /run/xbits
-    across gateway restarts (engine containers bind-mount it), and the unit also
-    creates the ready/status subdirectories with the deployment owners/modes.
+  - It does not use RuntimeDirectory=xbits: /run/xbits must stay root:root 0755
+    so UID 1000 cannot plant symlinks that the root ExecStartPre steps follow.
+    The root steps reject symlinked paths (`[ -L "$d" ] && exit 1`), create
+    /run/xbits as root and then the ready/status/sockets/sideband
+    subdirectories with the deployment owners/modes. Engine containers
+    bind-mount /run/xbits, so it must survive a gateway restart (it does; it is
+    tmpfs and is recreated, never removed by this unit).
+  - The configuration directory must be traversable by xbits-sideband (0750
+    root:xbits-sideband) and config.json 0640 root:xbits-sideband. The
+    EnvironmentFile (connector-gateway.env) is read by systemd as root and
+    overrides the unit's Environment=, so it must be root:root 0600.
   - StateDirectory=xbits-ntm xbits-ntm/connector-gateway-state
     xbits-ntm/connector-gateway-epoch creates and repairs state_root and the
     epoch high-water root with mode 0700 owned by UID 1000, matching section 1.

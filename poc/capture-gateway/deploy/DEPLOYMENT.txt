@@ -31,12 +31,23 @@ repository.
 2. Shared /run/xbits tmpfs ownership and modes
    G_SB=$(getent group xbits-sideband | cut -d: -f3)
    G_X=$(getent group xbits | cut -d: -f3)
-   install -d -o 1000 -g "$G_SB" -m 0755 /run/xbits
+   # The top level must stay root:root 0755. Never chown it to UID 1000: the
+   # units recreate it as root and a UID 1000 owned parent would let the
+   # gateway plant a symlink that a root install step follows (local privilege
+   # escalation). Only the leaf directories are gateway/engine owned.
+   [ -L /run/xbits ] && { echo "refusing symlinked /run/xbits" >&2; exit 1; }
+   install -d -o 0    -g 0       -m 0755 /run/xbits
    install -d -o 1000 -g "$G_SB" -m 0755 /run/xbits/{sockets,ready,ready-tmp,sideband}
    install -d -o 1000 -g "$G_X"  -m 0775 /run/xbits/{status,config}
    install -d -o 1000 -g "$G_SB" -m 0770 /run/xbits/recordings
    install -d -o 0    -g 0       -m 1777 /run/xbits/suricata-logs
-   chown 1000:"$G_SB" /run/xbits
+   The shipped units do this automatically as root with an explicit
+   `[ -L "$d" ] && exit 1` guard on every path, so the manual paragraph is only
+   needed on a host that does not use them. Migrating from an earlier
+   deployment where /run/xbits was owned by UID 1000: stop the units, run
+   `rm -rf /run/xbits` once (it is tmpfs, it holds no data), then start them
+   again; a reboot also clears it. Leaving a UID 1000 owned /run/xbits in place
+   makes the root steps fail closed instead of following attacker symlinks.
    Suricata's default-log-dir is /run/xbits/suricata-logs (writable by UID 1001
    through the 1777 directory); no host /var/log/suricata directory is mounted.
    The compose file also keeps /opt/xbits/suricata/var on a writable tmpfs
@@ -155,9 +166,13 @@ Kafka connector gateway persistent local state (state_root/registration.json, --
    The capture artifact ships the units and probes; no source tree is needed on
    the probe. From the unpacked artifact directory:
      install -d -m 0755 /opt/xbits-ntm/capture-gateway/bin
-     install -d -m 0750 /etc/xbits-ntm /etc/xbits-ntm/capture-gateway
-     install -m 0640 -g xbits-sideband config.example.json \
+     install -d -m 0750 -o 0 -g xbits-sideband /etc/xbits-ntm /etc/xbits-ntm/capture-gateway
+     install -m 0640 -o 0 -g xbits-sideband config.example.json \
        /etc/xbits-ntm/capture-gateway/config.json
+     install -m 0600 -o 0 -g 0 engines.env \
+       /etc/xbits-ntm/capture-gateway/engines.env
+     install -m 0600 -o 0 -g 0 capture-gateway.env \
+       /etc/xbits-ntm/capture-gateway/capture-gateway.env
      install -m 0755 capture-gateway /opt/xbits-ntm/capture-gateway/bin/capture-gateway
      install -m 0755 xbits-capture-gateway-ready.sh \
        /opt/xbits-ntm/capture-gateway/bin/xbits-capture-gateway-ready.sh
@@ -167,17 +182,23 @@ Kafka connector gateway persistent local state (state_root/registration.json, --
      systemctl daemon-reload
      systemctl enable --now capture-gateway.service xbits-engines.service
    The gateway reads /etc/xbits-ntm/capture-gateway/config.json as UID 1000, so
-   keep it group-readable (xbits-sideband) or owned by UID 1000; engines.env
-   supplies the compose variables and capture-gateway.env the optional overrides.
+   the directory must be traversable by the xbits-sideband group: install it
+   group owned by xbits-sideband (0750) and the file 0640 root:xbits-sideband
+   (or 0700/1000 owned if the whole tree belongs to the gateway account).
+   engines.env supplies the compose variables (images, host GIDs, provenance
+   SHA-256) and capture-gateway.env the optional overrides; both are read by
+   systemd as root before the drop to UID 1000, and EnvironmentFile= overrides
+   the Environment= defaults, so they must be root:root 0600. A writable env
+   file means control over the root-visible compose inputs.
    - capture-gateway.service runs as numeric UID 1000 (the socket peer-UID
-     contract, section 1) with Group=xbits-sideband and Restart=always. It owns
-     /run/xbits through RuntimeDirectory=xbits plus RuntimeDirectoryPreserve=yes,
-     so the shared tmpfs tree survives a gateway restart while engine containers
-     keep their mounts. ExecStartPre=+ install -d recreates
-     sockets/ready/ready-tmp/sideband/status/config/recordings/suricata-logs with
-     the section 2 owners and modes at every boot; the manual mkdir paragraph is
-     now only needed on a host that does not use these units (and those modes are
-     already applied by ExecStartPre, so rerunning them is harmless).
+     contract, section 1) with Group=xbits-sideband and Restart=always. It does
+     NOT declare RuntimeDirectory=xbits: the shared tree must stay root:root
+     0755 so the unprivileged UID 1000 cannot plant symlinks that the root
+     ExecStartPre steps would follow. The root steps guard every path with
+     `[ -L "$d" ] && exit 1`, create /run/xbits as root, and only then create the
+     section 2 leaf directories with their owners and modes. Re-running them on
+     every start (Restart=always) is safe; if an unexpected symlink is ever
+     found the unit fails closed instead of chowning the target.
      ExecStartPost runs xbits-capture-gateway-ready.sh, which polls the existing
      GET /readyz (default http://127.0.0.1:8081/readyz; override
      XBITS_CAPTURE_GATEWAY_READY_URL in capture-gateway.env when the management

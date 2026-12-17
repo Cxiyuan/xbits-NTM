@@ -2014,8 +2014,9 @@ int main(int argc, char **argv) {
                     last_scan_ms = now_ms;
                 }
             } else if (rc == PCAP_ERROR_BREAK) {
-                /* pcap_breakloop() from the SIGTERM/SIGINT handler, or a
-                 * bounded read timeout: leave through the normal cleanup. */
+                /* Only pcap_breakloop() from the SIGTERM/SIGINT handler returns
+                 * PCAP_ERROR_BREAK; a read timeout returns 0. Leave through the
+                 * normal cleanup either way. */
                 break;
             } else if (rc < 0) {
                 fprintf(stderr, "xbits-ndpi-exporter: pcap_next_ex: %s\n",
