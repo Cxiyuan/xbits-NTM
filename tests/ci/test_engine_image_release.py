@@ -353,6 +353,9 @@ class EngineImageReleaseEvidenceTests(unittest.TestCase):
                 "archive_download_url": "https://api.github.com/example/artifact.zip",
                 "workflow_run": {"id": int(aggregate["run_id"]), "head_sha": commit},
             }
+            aggregate_engine_sha256 = self.module.sha256_file(
+                output / "engine-images.json"
+            )
             preflight = self.module.build_preflight_manifest(
                 aggregate,
                 source_manifest_sha256=source_manifest_sha256,
@@ -360,9 +363,18 @@ class EngineImageReleaseEvidenceTests(unittest.TestCase):
                 run_metadata=run,
                 artifact_metadata=artifact,
                 base_inventory_path=base_path,
+                aggregate_engine_images_path=output / "engine-images.json",
             )
         self.assertEqual(456, preflight["aggregate_artifact"]["id"])
         self.assertEqual(int(aggregate["run_id"]), preflight["workflow_run"]["id"])
+        self.assertEqual(
+            "capture-preflight-enrichment-v1",
+            preflight["derived_from_aggregate"]["transformation"],
+        )
+        self.assertEqual(
+            aggregate_engine_sha256,
+            preflight["derived_from_aggregate"]["engine_images"]["sha256"],
+        )
         engines = [item["engine"] for item in preflight["images"]]
         self.assertEqual(1, engines.count("db_plugin"))
         self.assertEqual(1, engines.count("suricata"))
@@ -377,6 +389,8 @@ class EngineImageReleaseEvidenceTests(unittest.TestCase):
                 expected_commit=commit,
                 run_metadata=run,
                 artifact_metadata=artifact,
+                base_inventory_path=base_path,
+                aggregate_engine_images_path=output / "engine-images.json",
             )
 
 

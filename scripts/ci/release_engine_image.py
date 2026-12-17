@@ -781,6 +781,7 @@ def build_preflight_manifest(
     run_metadata: dict[str, Any] | None = None,
     artifact_metadata: dict[str, Any] | None = None,
     base_inventory_path: Path | None = None,
+    aggregate_engine_images_path: Path | None = None,
 ) -> dict[str, Any]:
     """Convert aggregate evidence into the capture preflight inventory shape."""
     if COMMIT_RE.fullmatch(expected_commit) is None:
@@ -795,11 +796,23 @@ def build_preflight_manifest(
         raise ReleaseEvidenceError("aggregate images.json head differs from --expected-commit")
     if SHA256_RE.fullmatch(source_manifest_sha256) is None:
         raise ReleaseEvidenceError("aggregate images.json SHA-256 is invalid")
-    if (run_metadata is None) != (artifact_metadata is None):
+    release_inputs = (
+        run_metadata,
+        artifact_metadata,
+        base_inventory_path,
+        aggregate_engine_images_path,
+    )
+    supplied_release_inputs = sum(value is not None for value in release_inputs)
+    if supplied_release_inputs not in (0, len(release_inputs)):
         raise ReleaseEvidenceError(
-            "run metadata and artifact metadata must be supplied together"
+            "run metadata, artifact metadata, base inventory, and aggregate "
+            "engine manifest must be supplied together"
         )
-    if run_metadata is not None and artifact_metadata is not None:
+    if supplied_release_inputs:
+        assert run_metadata is not None
+        assert artifact_metadata is not None
+        assert base_inventory_path is not None
+        assert aggregate_engine_images_path is not None
         _validate_run_metadata(run_metadata, document)
         _validate_artifact_metadata(artifact_metadata, document, expected_commit)
 
@@ -862,8 +875,78 @@ def build_preflight_manifest(
             converted.append({**item, "inherited_from": "base_inventory"})
         base_metadata = {
             "name": base_inventory_path.name,
+            "packaged_name": "engine-images-base.json",
             "sha256": sha256_file(base_inventory_path),
             "engine_entries_replaced": sorted(ENGINES),
+        }
+
+    aggregate_engine_metadata: dict[str, str] | None = None
+    if aggregate_engine_images_path is not None:
+        aggregate_engine_document = _load_json_object(aggregate_engine_images_path)
+        if aggregate_engine_document.get("schema_version") != PREFLIGHT_SCHEMA_VERSION:
+            raise ReleaseEvidenceError(
+                "aggregate engine-images.json has an unsupported schema"
+            )
+        if (
+            aggregate_engine_document.get("status") != "pass"
+            or aggregate_engine_document.get("local_only") is not False
+            or aggregate_engine_document.get("evidence_source") != "github_actions"
+        ):
+            raise ReleaseEvidenceError(
+                "aggregate engine-images.json is not successful Actions evidence"
+            )
+        for field in ("head_sha", "run_id", "run_attempt", "run_url"):
+            if aggregate_engine_document.get(field) != document.get(field):
+                raise ReleaseEvidenceError(
+                    f"aggregate engine-images.json {field} differs from images.json"
+                )
+        aggregate_source = aggregate_engine_document.get("source_manifest")
+        if not isinstance(aggregate_source, dict) or aggregate_source.get(
+            "sha256"
+        ) != source_manifest_sha256:
+            raise ReleaseEvidenceError(
+                "aggregate engine-images.json source digest differs from images.json"
+            )
+        aggregate_engine_images = aggregate_engine_document.get("images")
+        if not isinstance(aggregate_engine_images, list):
+            raise ReleaseEvidenceError(
+                "aggregate engine-images.json images must be a list"
+            )
+        aggregate_by_engine: dict[str, dict[str, Any]] = {}
+        source_by_engine: dict[str, dict[str, Any]] = {}
+        for entry in aggregate_images:
+            source_by_engine[entry["engine"]] = entry
+        for entry in aggregate_engine_images:
+            if not isinstance(entry, dict) or entry.get("engine") not in ENGINES:
+                raise ReleaseEvidenceError(
+                    "aggregate engine-images.json has an unexpected engine"
+                )
+            if entry["engine"] in aggregate_by_engine:
+                raise ReleaseEvidenceError(
+                    f"aggregate engine-images.json duplicates {entry['engine']}"
+                )
+            aggregate_by_engine[entry["engine"]] = entry
+        if set(aggregate_by_engine) != set(ENGINES):
+            raise ReleaseEvidenceError(
+                "aggregate engine-images.json must contain exactly the three engines"
+            )
+        for engine in ENGINES:
+            source_image = source_by_engine[engine].get("image")
+            if not isinstance(source_image, dict):
+                raise ReleaseEvidenceError(
+                    f"aggregate {engine} image coordinates must be an object"
+                )
+            engine_image = aggregate_by_engine[engine]
+            if (
+                engine_image.get("image") != source_image.get("tag")
+                or engine_image.get("image_id") != source_image.get("image_id")
+            ):
+                raise ReleaseEvidenceError(
+                    f"aggregate {engine} image differs between manifests"
+                )
+        aggregate_engine_metadata = {
+            "name": aggregate_engine_images_path.name,
+            "sha256": sha256_file(aggregate_engine_images_path),
         }
 
     result: dict[str, Any] = {
@@ -878,6 +961,7 @@ def build_preflight_manifest(
         "run_url": document["run_url"],
         "source_manifest": {
             "name": "images.json",
+            "packaged_name": "engine-images-source.json",
             "sha256": source_manifest_sha256,
         },
         "images": sorted(converted, key=lambda item: str(item.get("engine"))),
@@ -893,11 +977,20 @@ def build_preflight_manifest(
         result["aggregate_artifact"] = {
             "id": artifact_metadata["id"],
             "name": artifact_metadata["name"],
+            "packaged_name": "engine-images-artifact.zip",
             "digest": artifact_metadata["digest"],
             "archive_download_url": artifact_metadata.get("archive_download_url"),
         }
     if base_metadata is not None:
         result["base_inventory"] = base_metadata
+    if aggregate_engine_metadata is not None:
+        result["derived_from_aggregate"] = {
+            "transformation": "capture-preflight-enrichment-v1",
+            "engine_images": {
+                "name": "engine-images.json",
+                "sha256": aggregate_engine_metadata["sha256"],
+            },
+        }
     return result
 
 
@@ -930,6 +1023,7 @@ def build_parser() -> argparse.ArgumentParser:
     preflight_parser.add_argument("--run-metadata", type=Path)
     preflight_parser.add_argument("--artifact-metadata", type=Path)
     preflight_parser.add_argument("--base-inventory", type=Path)
+    preflight_parser.add_argument("--aggregate-engine-images", type=Path)
     return parser
 
 
@@ -965,6 +1059,11 @@ def main(argv: Iterable[str] | None = None) -> int:
                 base_inventory_path=(
                     args.base_inventory.resolve()
                     if args.base_inventory is not None
+                    else None
+                ),
+                aggregate_engine_images_path=(
+                    args.aggregate_engine_images.resolve()
+                    if args.aggregate_engine_images is not None
                     else None
                 ),
             )

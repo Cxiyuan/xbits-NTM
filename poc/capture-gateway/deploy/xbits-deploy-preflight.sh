@@ -745,51 +745,247 @@ if not isinstance(manifest, dict) or not isinstance(manifest.get("images"), list
     print(f"ERR {manifest_path} must contain an images list")
     sys.exit(1)
 
-# Actions provenance is optional for the historical local-only inventory, but
-# once present it must remain internally consistent. The release assembler
-# enriches this structure with the exact run and aggregate artifact coordinates.
-if manifest.get("evidence_source") == "github_actions":
-    import re
+# The historical inventory remains a local-only input. Any Actions marker makes
+# the complete evidence contract mandatory, so deleting evidence_source cannot
+# turn provenance verification into a silent no-op.
+import hashlib
+import re
+import zipfile
+from pathlib import Path
 
-    provenance_errors = []
+actions_markers = {
+    "head_sha",
+    "run_id",
+    "run_attempt",
+    "run_url",
+    "workflow_run",
+    "source_manifest",
+    "aggregate_artifact",
+    "base_inventory",
+    "derived_from_aggregate",
+    "evidence_source",
+}
+actions_intent = manifest.get("local_only") is False or any(
+    field in manifest for field in actions_markers
+)
+local_inventory = manifest.get("local_only") is True and not any(
+    field in manifest for field in actions_markers
+)
+provenance_errors = []
+
+
+def sha256_bytes(value):
+    return hashlib.sha256(value).hexdigest()
+
+
+def sha256_path(path):
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def evidence_object(name):
+    value = manifest.get(name)
+    if not isinstance(value, dict):
+        provenance_errors.append(f"{name} metadata is missing")
+        return None
+    return value
+
+
+if not actions_intent and not local_inventory:
+    provenance_errors.append(
+        "manifest must declare local_only=true or complete GitHub Actions provenance"
+    )
+
+if actions_intent:
+    if manifest.get("evidence_source") != "github_actions":
+        provenance_errors.append("evidence_source must be github_actions")
     if manifest.get("status") != "pass" or manifest.get("local_only") is not False:
         provenance_errors.append("status must be pass and local_only must be false")
-    if not isinstance(manifest.get("head_sha"), str) or re.fullmatch(
-        r"[0-9a-f]{40}", manifest.get("head_sha", "")
-    ) is None:
+
+    head_sha = manifest.get("head_sha")
+    if not isinstance(head_sha, str) or re.fullmatch(r"[0-9a-f]{40}", head_sha) is None:
         provenance_errors.append("head_sha must be a full lowercase commit SHA")
-    if not str(manifest.get("run_id", "")).isdigit():
+        head_sha = None
+    run_id = manifest.get("run_id")
+    if isinstance(run_id, bool) or not isinstance(run_id, (str, int)) or not str(
+        run_id
+    ).isdigit():
         provenance_errors.append("run_id must be numeric")
+        run_id = None
+    run_attempt = manifest.get("run_attempt")
+    if isinstance(run_attempt, bool) or not isinstance(run_attempt, int) or run_attempt < 1:
+        provenance_errors.append("run_attempt must be a positive integer")
+        run_attempt = None
     run_url = manifest.get("run_url")
-    if not isinstance(run_url, str) or not re.fullmatch(
-        r"https://github\.com/[^/]+/[^/]+/actions/runs/[0-9]+", run_url
-    ):
+    run_url_match = (
+        re.fullmatch(
+            r"https://github\.com/[^/]+/[^/]+/actions/runs/[0-9]+", run_url
+        )
+        if isinstance(run_url, str)
+        else None
+    )
+    if run_url_match is None:
         provenance_errors.append("run_url must identify a GitHub Actions run")
-    source_manifest = manifest.get("source_manifest")
-    if not isinstance(source_manifest, dict):
-        provenance_errors.append("source_manifest metadata is missing")
-    else:
+        run_url = None
+    elif run_id is not None and run_url.rsplit("/", 1)[-1] != str(run_id):
+        provenance_errors.append("run_url id must match run_id")
+
+    workflow_run = evidence_object("workflow_run")
+    if workflow_run is not None:
+        if (
+            run_id is None
+            or str(workflow_run.get("id")) != str(run_id)
+            or workflow_run.get("attempt") != run_attempt
+            or workflow_run.get("head_sha") != head_sha
+            or workflow_run.get("url") != run_url
+            or workflow_run.get("path") != ".github/workflows/engine-images.yml"
+        ):
+            provenance_errors.append("workflow_run does not match the manifest coordinates")
+
+    source_manifest = evidence_object("source_manifest")
+    source_sha = None
+    if source_manifest is not None:
         if source_manifest.get("name") != "images.json":
             provenance_errors.append("source_manifest.name must be images.json")
-        if not isinstance(source_manifest.get("sha256"), str) or re.fullmatch(
-            r"[0-9a-f]{64}", source_manifest.get("sha256", "")
+        if source_manifest.get("packaged_name") != "engine-images-source.json":
+            provenance_errors.append(
+                "source_manifest.packaged_name must be engine-images-source.json"
+            )
+        source_sha = source_manifest.get("sha256")
+        if not isinstance(source_sha, str) or re.fullmatch(
+            r"[0-9a-f]{64}", source_sha
         ) is None:
             provenance_errors.append("source_manifest.sha256 is invalid")
-    if "aggregate_artifact" in manifest:
-        aggregate_artifact = manifest.get("aggregate_artifact")
-        if not isinstance(aggregate_artifact, dict):
-            provenance_errors.append("aggregate_artifact must be an object")
+            source_sha = None
+
+    base_inventory = evidence_object("base_inventory")
+    base_sha = None
+    if base_inventory is not None:
+        if base_inventory.get("name") != "engine-images-base.json":
+            provenance_errors.append("base_inventory.name must be engine-images-base.json")
+        if base_inventory.get("packaged_name") != "engine-images-base.json":
+            provenance_errors.append(
+                "base_inventory.packaged_name must be engine-images-base.json"
+            )
+        base_sha = base_inventory.get("sha256")
+        if not isinstance(base_sha, str) or re.fullmatch(r"[0-9a-f]{64}", base_sha) is None:
+            provenance_errors.append("base_inventory.sha256 is invalid")
+            base_sha = None
+
+    aggregate_artifact = evidence_object("aggregate_artifact")
+    aggregate_sha = None
+    if aggregate_artifact is not None:
+        if not str(aggregate_artifact.get("id", "")).isdigit():
+            provenance_errors.append("aggregate_artifact.id must be numeric")
+        expected_artifact_name = (
+            f"engine-images-linux-amd64-{head_sha}" if head_sha else None
+        )
+        if aggregate_artifact.get("name") != expected_artifact_name:
+            provenance_errors.append("aggregate_artifact.name does not match head_sha")
+        if aggregate_artifact.get("packaged_name") != "engine-images-artifact.zip":
+            provenance_errors.append(
+                "aggregate_artifact.packaged_name must be engine-images-artifact.zip"
+            )
+        aggregate_digest = aggregate_artifact.get("digest")
+        if not isinstance(aggregate_digest, str) or re.fullmatch(
+            r"sha256:[0-9a-f]{64}", aggregate_digest
+        ) is None:
+            provenance_errors.append("aggregate_artifact.digest is invalid")
         else:
-            if not str(aggregate_artifact.get("id", "")).isdigit():
-                provenance_errors.append("aggregate_artifact.id must be numeric")
-            if not isinstance(aggregate_artifact.get("digest"), str) or re.fullmatch(
-                r"sha256:[0-9a-f]{64}", aggregate_artifact.get("digest", "")
+            aggregate_sha = aggregate_digest.removeprefix("sha256:")
+
+    derived = evidence_object("derived_from_aggregate")
+    derived_sha = None
+    if derived is not None:
+        if derived.get("transformation") != "capture-preflight-enrichment-v1":
+            provenance_errors.append("derived_from_aggregate.transformation is invalid")
+        engine_images = derived.get("engine_images")
+        if not isinstance(engine_images, dict):
+            provenance_errors.append("derived_from_aggregate.engine_images is missing")
+        else:
+            if engine_images.get("name") != "engine-images.json":
+                provenance_errors.append(
+                    "derived_from_aggregate.engine_images.name must be engine-images.json"
+                )
+            derived_sha = engine_images.get("sha256")
+            if not isinstance(derived_sha, str) or re.fullmatch(
+                r"[0-9a-f]{64}", derived_sha
             ) is None:
-                provenance_errors.append("aggregate_artifact.digest is invalid")
-    if provenance_errors:
-        for error in provenance_errors:
-            print(f"ERR {manifest_path} provenance: {error}")
-        sys.exit(1)
+                provenance_errors.append(
+                    "derived_from_aggregate.engine_images.sha256 is invalid"
+                )
+                derived_sha = None
+
+    manifest_dir = Path(manifest_path).resolve().parent
+    source_path = manifest_dir / "engine-images-source.json"
+    base_path = manifest_dir / "engine-images-base.json"
+    aggregate_path = manifest_dir / "engine-images-artifact.zip"
+    for path in (source_path, base_path, aggregate_path):
+        if not path.is_file() or path.is_symlink():
+            provenance_errors.append(f"required evidence file is missing: {path.name}")
+
+    if source_path.is_file() and not source_path.is_symlink() and source_sha is not None:
+        if sha256_path(source_path) != source_sha:
+            provenance_errors.append("engine-images-source.json sha256 mismatch")
+    if base_path.is_file() and not base_path.is_symlink() and base_sha is not None:
+        if sha256_path(base_path) != base_sha:
+            provenance_errors.append("engine-images-base.json sha256 mismatch")
+        else:
+            try:
+                base_document = json.loads(base_path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                provenance_errors.append("engine-images-base.json is not valid JSON")
+            else:
+                if not isinstance(base_document, dict) or base_document.get(
+                    "local_only"
+                ) is not True:
+                    provenance_errors.append(
+                        "engine-images-base.json must be a local-only inventory"
+                    )
+    if aggregate_path.is_file() and not aggregate_path.is_symlink() and aggregate_sha is not None:
+        if sha256_path(aggregate_path) != aggregate_sha:
+            provenance_errors.append("engine-images-artifact.zip sha256 mismatch")
+        elif source_sha is not None and derived_sha is not None:
+            try:
+                with zipfile.ZipFile(aggregate_path) as archive:
+                    members = [
+                        item.filename for item in archive.infolist() if not item.is_dir()
+                    ]
+                    required_members = {
+                        "images.json",
+                        "images-actions.json",
+                        "engine-images.json",
+                        "SHA256SUMS",
+                    }
+                    if len(members) != len(set(members)) or set(members) != required_members:
+                        provenance_errors.append(
+                            "aggregate artifact member set is not sealed"
+                        )
+                    else:
+                        aggregate_source = archive.read("images.json")
+                        aggregate_engine_images = archive.read("engine-images.json")
+                        if sha256_bytes(aggregate_source) != source_sha:
+                            provenance_errors.append(
+                                "aggregate images.json differs from packaged source"
+                            )
+                        if source_path.read_bytes() != aggregate_source:
+                            provenance_errors.append(
+                                "packaged source bytes differ from aggregate images.json"
+                            )
+                        if sha256_bytes(aggregate_engine_images) != derived_sha:
+                            provenance_errors.append(
+                                "aggregate engine-images.json derivation sha256 mismatch"
+                            )
+            except (OSError, zipfile.BadZipFile, RuntimeError):
+                provenance_errors.append("engine-images-artifact.zip is not a valid archive")
+
+if provenance_errors:
+    for error in provenance_errors:
+        print(f"ERR {manifest_path} provenance: {error}")
+    sys.exit(1)
 
 by_engine = {}
 for item in manifest.get("images", []):

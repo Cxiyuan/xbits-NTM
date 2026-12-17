@@ -230,11 +230,13 @@ class EngineImageWorkflowTests(unittest.TestCase):
             "github.event_name == 'workflow_dispatch'", download.get("if")
         )
         for required in (
-            "gh run download",
-            "engine-images-linux-amd64-${BUILD_SHA}",
+            "actions/artifacts/$artifact_id/zip",
+            "--output dist/engine-images-release/engine-images-artifact.zip",
+            'artifact_name = f"engine-images-linux-amd64-{expected_commit}"',
             "actions/runs/{run_id}",
             "head_sha",
             "artifact digest",
+            "zipfile.ZipFile",
             "sha256sum -c SHA256SUMS",
         ):
             with self.subTest(required=required):
@@ -253,6 +255,8 @@ class EngineImageWorkflowTests(unittest.TestCase):
             "--run-metadata dist/engine-images-release/run.json",
             "--artifact-metadata dist/engine-images-release/artifact.json",
             "--base-inventory dist/artifact/engine-images-base.json",
+            "--aggregate-engine-images dist/engine-images-release/engine-images.json",
+            "engine-images-artifact.zip",
         ):
             with self.subTest(required=required):
                 self.assertIn(required, package_run)
@@ -265,12 +269,16 @@ class EngineImageWorkflowTests(unittest.TestCase):
         for required in (
             "engine-images-source.json",
             "engine-images-base.json",
+            "engine-images-artifact.zip",
             "hashlib.sha256(source_bytes)",
             "hashlib.sha256(base_bytes)",
+            "release_archive_bytes",
             'inventory.get("base_inventory")',
             "evidence_source",
             "aggregate_artifact",
             "workflow_run",
+            "derived_from_aggregate",
+            "capture-preflight-enrichment-v1",
         ):
             with self.subTest(required=required):
                 self.assertIn(required, verify["run"])

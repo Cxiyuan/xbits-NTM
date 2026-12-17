@@ -225,10 +225,6 @@ jobs:
             ''|*[!0-9]*) echo "engine_images_run_id must be numeric" >&2; exit 1;;
           esac
           mkdir -p dist/engine-images-release
-          gh run download "$ENGINE_IMAGES_RUN_ID" \
-            --repo "$REPOSITORY" \
-            --name "engine-images-linux-amd64-${BUILD_SHA}" \
-            --dir dist/engine-images-release
           python3 - "$REPOSITORY" "$ENGINE_IMAGES_RUN_ID" "$BUILD_SHA" <<'PY'
           import json
           import os
@@ -286,6 +282,54 @@ jobs:
           output.joinpath("artifact.json").write_text(
               json.dumps(artifact, indent=2, sort_keys=True) + "\n", encoding="utf-8"
           )
+          output.joinpath("artifact-id.txt").write_text(
+              str(artifact["id"]) + "\n", encoding="ascii"
+          )
+          PY
+          artifact_id="$(cat dist/engine-images-release/artifact-id.txt)"
+          case "$artifact_id" in
+            ''|*[!0-9]*) echo "aggregate artifact id is not numeric" >&2; exit 1;;
+          esac
+          gh api --output dist/engine-images-release/engine-images-artifact.zip \
+            "repos/$REPOSITORY/actions/artifacts/$artifact_id/zip"
+          python3 - dist/engine-images-release <<'PY'
+          import hashlib
+          import json
+          import pathlib
+          import sys
+          import zipfile
+
+          output = pathlib.Path(sys.argv[1])
+          artifact = json.loads((output / "artifact.json").read_text(encoding="utf-8"))
+          archive_path = output / "engine-images-artifact.zip"
+
+          def file_digest(path: pathlib.Path) -> str:
+              value = hashlib.sha256()
+              with path.open("rb") as handle:
+                  for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+                      value.update(chunk)
+              return "sha256:" + value.hexdigest()
+
+          actual = file_digest(archive_path)
+          if actual != artifact.get("digest"):
+              raise SystemExit(
+                  f"aggregate artifact digest mismatch: expected {artifact.get('digest')}, got {actual}"
+              )
+
+          required = {
+              "images.json",
+              "images-actions.json",
+              "engine-images.json",
+              "SHA256SUMS",
+          }
+          with zipfile.ZipFile(archive_path) as archive:
+              names = [item.filename for item in archive.infolist() if not item.is_dir()]
+              if len(names) != len(set(names)) or set(names) != required:
+                  raise SystemExit(
+                      "aggregate artifact members differ from the sealed manifest set"
+                  )
+              for name in sorted(required):
+                  output.joinpath(name).write_bytes(archive.read(name))
           PY
           (cd dist/engine-images-release && sha256sum -c SHA256SUMS)
 
@@ -317,9 +361,12 @@ jobs:
               --expected-commit "$BUILD_SHA" \
               --run-metadata dist/engine-images-release/run.json \
               --artifact-metadata dist/engine-images-release/artifact.json \
-              --base-inventory dist/artifact/engine-images-base.json
+              --base-inventory dist/artifact/engine-images-base.json \
+              --aggregate-engine-images dist/engine-images-release/engine-images.json
             cp dist/engine-images-release/images.json \
               dist/artifact/engine-images-source.json
+            cp dist/engine-images-release/engine-images-artifact.zip \
+              dist/artifact/engine-images-artifact.zip
           else
             cp dist/artifact/engine-images-base.json \
               dist/artifact/engine-images-source.json
@@ -399,6 +446,7 @@ jobs:
           import pathlib
           import sys
           import tarfile
+          import zipfile
 
           required = {
               "capture-gateway",
@@ -462,6 +510,11 @@ jobs:
               with archive.extractfile(files["engine-images-base.json"]) as handle:
                   base_bytes = handle.read()
               base_inventory = json.loads(base_bytes)
+              release_archive_bytes = None
+              if os.environ.get("ENGINE_IMAGES_RUN_ID"):
+                  release_archive_bytes = archive.extractfile(
+                      files["engine-images-artifact.zip"]
+                  ).read()
 
           if os.environ.get("ENGINE_IMAGES_RUN_ID"):
               if inventory.get("local_only") is not False:
@@ -479,15 +532,54 @@ jobs:
               if source_inventory.get("evidence_source") != "github_actions":
                   raise SystemExit("engine-images-source.json is not the aggregate evidence")
               source_manifest = inventory.get("source_manifest") or {}
+              if source_manifest.get("packaged_name") != "engine-images-source.json":
+                  raise SystemExit("release manifest does not bind the packaged source manifest")
               if source_manifest.get("sha256") != hashlib.sha256(source_bytes).hexdigest():
                   raise SystemExit("engine-images-source.json digest mismatch")
               base_manifest = inventory.get("base_inventory") or {}
               if base_manifest.get("name") != "engine-images-base.json":
                   raise SystemExit("release manifest does not bind the packaged base inventory")
+              if base_manifest.get("packaged_name") != "engine-images-base.json":
+                  raise SystemExit("release manifest does not bind the packaged base filename")
               if base_manifest.get("sha256") != hashlib.sha256(base_bytes).hexdigest():
                   raise SystemExit("engine-images-base.json digest mismatch")
               if base_inventory.get("local_only") is not True:
                   raise SystemExit("engine-images-base.json is not the tracked local inventory")
+              if aggregate.get("packaged_name") != "engine-images-artifact.zip":
+                  raise SystemExit("release manifest does not bind the raw aggregate archive")
+              actual_aggregate_digest = "sha256:" + hashlib.sha256(
+                  release_archive_bytes
+              ).hexdigest()
+              if aggregate.get("digest") != actual_aggregate_digest:
+                  raise SystemExit("raw aggregate artifact digest mismatch")
+              with zipfile.ZipFile(
+                  pathlib.Path("dist/artifact/engine-images-artifact.zip")
+              ) as aggregate_archive:
+                  aggregate_names = {
+                      item.filename for item in aggregate_archive.infolist()
+                      if not item.is_dir()
+                  }
+                  if aggregate_names != {
+                      "images.json",
+                      "images-actions.json",
+                      "engine-images.json",
+                      "SHA256SUMS",
+                  }:
+                      raise SystemExit("raw aggregate artifact member set is not sealed")
+                  aggregate_source_bytes = aggregate_archive.read(
+                      source_manifest["name"]
+                  )
+                  aggregate_engine_bytes = aggregate_archive.read("engine-images.json")
+              if aggregate_source_bytes != source_bytes:
+                  raise SystemExit("packaged source differs from raw aggregate source")
+              derived = inventory.get("derived_from_aggregate") or {}
+              derived_engine = derived.get("engine_images") or {}
+              if derived.get("transformation") != "capture-preflight-enrichment-v1":
+                  raise SystemExit("release manifest lacks the aggregate derivation contract")
+              if derived_engine.get("name") != "engine-images.json" or derived_engine.get(
+                  "sha256"
+              ) != hashlib.sha256(aggregate_engine_bytes).hexdigest():
+                  raise SystemExit("aggregate engine-images.json derivation digest mismatch")
           else:
               if inventory.get("local_only") is not True:
                   raise SystemExit("PR engine-images.json must declare local_only=true")
@@ -517,6 +609,7 @@ jobs:
             poc/capture-gateway/dist/artifact/engine-images.json
             poc/capture-gateway/dist/artifact/engine-images-source.json
             poc/capture-gateway/dist/artifact/engine-images-base.json
+            poc/capture-gateway/dist/artifact/engine-images-artifact.zip
             poc/capture-gateway/dist/artifact/DEPLOYMENT.txt
             poc/capture-gateway/dist/artifact/docker-compose.engines.yml
             poc/capture-gateway/dist/artifact/render-zeek-config.py

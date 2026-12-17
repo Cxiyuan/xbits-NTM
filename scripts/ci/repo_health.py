@@ -1028,9 +1028,11 @@ def check_capture_artifact_coordinates(
         )
     release_download_run = str(release_downloads[0].get("run", ""))
     for required in (
-        "gh run download",
-        "--name \"engine-images-linux-amd64-${BUILD_SHA}\"",
+        "actions/artifacts/$artifact_id/zip",
+        "--output dist/engine-images-release/engine-images-artifact.zip",
+        'artifact_name = f"engine-images-linux-amd64-{expected_commit}"',
         "actions/runs/{run_id}",
+        "zipfile.ZipFile",
     ):
         if required not in release_download_run:
             raise AssertionError(
@@ -1069,6 +1071,8 @@ def check_capture_artifact_coordinates(
         "--run-metadata dist/engine-images-release/run.json",
         "--artifact-metadata dist/engine-images-release/artifact.json",
         "--base-inventory dist/artifact/engine-images-base.json",
+        "--aggregate-engine-images dist/engine-images-release/engine-images.json",
+        "cp dist/engine-images-release/engine-images-artifact.zip",
     ):
         if required not in package_run:
             raise AssertionError(
@@ -1095,6 +1099,7 @@ def check_capture_artifact_coordinates(
         "engine-images.json",
         "engine-images-source.json",
         "engine-images-base.json",
+        "engine-images-artifact.zip",
         "import hashlib",
         "DEPLOYMENT.txt",
         'retired = {"images.json", "接入说明.txt"}',
@@ -1105,6 +1110,10 @@ def check_capture_artifact_coordinates(
         'inventory.get("base_inventory")',
         'hashlib.sha256(source_bytes)',
         'hashlib.sha256(base_bytes)',
+        "release_archive_bytes",
+        "actual_aggregate_digest",
+        'inventory.get("derived_from_aggregate")',
+        '"capture-preflight-enrichment-v1"',
         '{"suricata", "zeek", "ndpi"}',
     ):
         if token not in archive_run:
@@ -1130,6 +1139,9 @@ def check_capture_artifact_coordinates(
         "poc/capture-gateway/dist/artifact/engine-images-source.json"
     )
     base_upload = "poc/capture-gateway/dist/artifact/engine-images-base.json"
+    aggregate_upload = (
+        "poc/capture-gateway/dist/artifact/engine-images-artifact.zip"
+    )
     retired_upload = "poc/capture-gateway/dist/artifact/images.json"
     if current_upload not in upload_lines:
         raise AssertionError(
@@ -1142,6 +1154,10 @@ def check_capture_artifact_coordinates(
     if base_upload not in upload_lines:
         raise AssertionError(
             "capture gateway upload is missing dist/artifact/engine-images-base.json"
+        )
+    if aggregate_upload not in upload_lines:
+        raise AssertionError(
+            "capture gateway upload is missing dist/artifact/engine-images-artifact.zip"
         )
     if retired_upload in upload_lines:
         raise AssertionError(

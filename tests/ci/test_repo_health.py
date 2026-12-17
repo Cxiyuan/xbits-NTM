@@ -424,6 +424,15 @@ class CaptureDeploymentCleanupRepoTests(unittest.TestCase):
             self.rh.check_capture_artifact_coordinates(workflow)
 
         workflow = copy.deepcopy(self.ci)
+        package = self.step(workflow, "Package capture gateway build artifact")
+        package["run"] = package["run"].replace(
+            "--aggregate-engine-images dist/engine-images-release/engine-images.json",
+            "",
+        )
+        with self.assertRaisesRegex(AssertionError, "aggregate-engine-images"):
+            self.rh.check_capture_artifact_coordinates(workflow)
+
+        workflow = copy.deepcopy(self.ci)
         uploads = [
             step
             for step in self.capture_steps(workflow)
@@ -479,6 +488,25 @@ class CaptureDeploymentCleanupRepoTests(unittest.TestCase):
             != "poc/capture-gateway/dist/artifact/engine-images-base.json"
         )
         with self.assertRaisesRegex(AssertionError, "engine-images-base.json"):
+            self.rh.check_capture_artifact_coordinates(workflow)
+
+        workflow = copy.deepcopy(self.ci)
+        uploads = [
+            step
+            for step in self.capture_steps(workflow)
+            if str(step.get("uses", "")).startswith("actions/upload-artifact@")
+            and str(step.get("with", {}).get("name", "")).startswith(
+                self.rh.CAPTURE_ARTIFACT_PREFIX
+            )
+        ]
+        self.assertEqual(1, len(uploads))
+        uploads[0]["with"]["path"] = "\n".join(
+            line
+            for line in uploads[0]["with"]["path"].splitlines()
+            if line.strip()
+            != "poc/capture-gateway/dist/artifact/engine-images-artifact.zip"
+        )
+        with self.assertRaisesRegex(AssertionError, "engine-images-artifact.zip"):
             self.rh.check_capture_artifact_coordinates(workflow)
 
     def test_capture_archive_verification_is_required(self) -> None:
