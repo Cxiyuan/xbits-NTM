@@ -9,7 +9,7 @@ from .common import (
     DB_PROTOCOL_FIELDS,
     PRE_ENCRYPTION_FIELDS,
     REDIS_AUTH_FAILURE_ERROR_CODES,
-    VISIBILITY_STATES,
+    INTERNAL_VISIBILITY_STATES,
     DbMapResult,
     _FAULT_HIDDEN_ENCRYPTION_STATE_FIELDS,
     _FAULT_REASON_STATES,
@@ -39,6 +39,14 @@ def _sha256_bytes(data: bytes) -> str:
 
 def _sha256_text(value: str) -> str:
     return hashlib.sha256(value.encode("utf-8")).hexdigest()
+
+
+def _valid_unicode_scalars(value: str) -> bool:
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
 
 
 def _raw_key_text(raw: Mapping[str, Any]) -> str | None:
@@ -71,8 +79,12 @@ def _derive_redis_fields(
     # Raw key/script/auth values are hashed or dropped; never emitted.
     if "key" in raw:
         raw_key = raw["key"]
-        if isinstance(raw_key, (str, bytes)):
-            data = raw_key.encode("utf-8") if isinstance(raw_key, str) else raw_key
+        data: bytes | None = None
+        if isinstance(raw_key, str) and _valid_unicode_scalars(raw_key):
+            data = raw_key.encode("utf-8")
+        elif isinstance(raw_key, bytes):
+            data = raw_key
+        if data is not None:
             raw_key_text = (
                 raw_key.decode("utf-8", "replace")
                 if isinstance(raw_key, bytes)
@@ -90,7 +102,7 @@ def _derive_redis_fields(
             health_reasons.append("R_MALFORMED_RECORD")
     if "eval_script" in raw:
         raw_script = raw["eval_script"]
-        if isinstance(raw_script, str):
+        if isinstance(raw_script, str) and _valid_unicode_scalars(raw_script):
             fields["redis.eval_script_sha256"] = present_state(
                 _sha256_text(raw_script)
             )
@@ -406,7 +418,7 @@ def map_values(
     protocol_missing: bool = False,
 ) -> DbMapResult:
     data, invalid_flags = prepare_flag_inputs(values)
-    if visibility not in VISIBILITY_STATES:
+    if visibility not in INTERNAL_VISIBILITY_STATES:
         raise ValueError(f"unsupported DB visibility {visibility!r}")
     if not isinstance(analyzer_available, bool) or not isinstance(protocol_missing, bool):
         invalid_flags = True
@@ -444,9 +456,6 @@ def map_values(
             set(fault_reasons),
             key=lambda code: _HEALTH_REASON_RANK[code],
         )
-    if resolved == "malformed" and not encryption_established:
-        return malformed_result(PROTOCOL)
-
     canonical, raw, refused, dropped = extract_values(PROTOCOL, data)
     health: list[str] = []
 
@@ -490,14 +499,10 @@ def map_values(
                 else:
                     fields[name] = state
             elif name in allow:
-                if field_fault_reason is not None:
-                    fields[name] = missing_state(
-                        "not_observed", field_fault_reason
-                    )
-                else:
-                    fields[name] = missing_state(
-                        "absent", "R_FIELD_STRUCTURALLY_ABSENT"
-                    )
+                fields[name] = missing_state(
+                    "not_observed",
+                    field_fault_reason or "R_ENCRYPTED_CONTENT",
+                )
             else:
                 fields[name] = missing_state("not_observed", "R_ENCRYPTED_CONTENT")
         fields["redis.connection_outcome"] = present_state(
@@ -535,7 +540,9 @@ def map_values(
 
     if has_fault:
         assert field_fault_reason is not None
-        health.extend(fault_reasons)
+        # Fault handling replaces all unresolved cells with the ranked fault
+        # reason below, so derivation-only reasons must not remain in health.
+        health[:] = list(fault_reasons)
         outcome_name = "redis.connection_outcome"
         withheld = {
             "redis.key_sha256",

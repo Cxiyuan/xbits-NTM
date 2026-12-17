@@ -6,7 +6,12 @@ import unittest
 from pathlib import Path
 
 from xbits_ntm.db import DB_PROTOCOL_FIELDS, map_values
-from xbits_ntm.db.common import PRE_ENCRYPTION_FIELDS, validate_value
+from xbits_ntm.db.common import (
+    PRE_ENCRYPTION_FIELDS,
+    normalize_sql_template,
+    validate_present_value,
+    validate_value,
+)
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -300,7 +305,66 @@ class ProtocolDecodeFailureOutcomeTests(unittest.TestCase):
 
 
 class ValueValidationFailClosedTests(unittest.TestCase):
-    def test_missing_enum_metadata_degrades_without_key_error(self) -> None:
+    def test_invalid_unicode_scalars_and_nul_are_fail_closed(self) -> None:
+        for field_name in (
+            "postgresql.database",
+            "postgresql.error_phase",
+            "oracle.auth_mechanism",
+        ):
+            for value in ("sp_\ud800", "sp_\x00x"):
+                with self.subTest(field_name=field_name, value=repr(value)):
+                    self.assertEqual(
+                        (None, "R_MALFORMED_RECORD"),
+                        validate_present_value(field_name, value),
+                    )
+
+        for sql in ("SELECT \ud800 FROM t", "SELECT \x00 FROM t"):
+            with self.subTest(sql=repr(sql)):
+                self.assertIsNone(normalize_sql_template(sql))
+
+        for values, expected_fields in (
+            (
+                {"database": "sp_\ud800"},
+                ("postgresql.database",),
+            ),
+            (
+                {"sql": "SELECT \ud800 FROM t"},
+                ("postgresql.sql_template", "postgresql.sql_sha256"),
+            ),
+            (
+                {"sql": "SELECT \x00 FROM t"},
+                ("postgresql.sql_template", "postgresql.sql_sha256"),
+            ),
+            (
+                {"error_message": "err_\ud800"},
+                ("postgresql.error_message_sha256",),
+            ),
+        ):
+            with self.subTest(values=repr(values)):
+                result = map_values("postgresql", values)
+                self.assertIn("R_MALFORMED_RECORD", result.health_reason_codes)
+                for name in expected_fields:
+                    state = result.fields[name]
+                    self.assertEqual("not_observed", state["state"], name)
+                    self.assertIsNone(state["value"], name)
+                    self.assertEqual(
+                        "R_MALFORMED_RECORD", state["reason_code"], name
+                    )
+                json.dumps(result.to_json(), ensure_ascii=False)
+
+        for values, expected_field in (
+            ({"key": "k_\ud800"}, "redis.key_sha256"),
+            ({"eval_script": "return 1 \ud800"}, "redis.eval_script_sha256"),
+        ):
+            with self.subTest(redis_values=repr(values)):
+                result = map_values("redis", values)
+                state = result.fields[expected_field]
+                self.assertEqual("not_observed", state["state"])
+                self.assertEqual("R_MALFORMED_RECORD", state["reason_code"])
+                self.assertIn("R_MALFORMED_RECORD", result.health_reason_codes)
+                json.dumps(result.to_json(), ensure_ascii=False)
+
+    def test_closed_oracle_enum_present_value_validates(self) -> None:
         health: list[str] = []
         state = validate_value(
             "oracle.auth_mechanism",
@@ -308,10 +372,10 @@ class ValueValidationFailClosedTests(unittest.TestCase):
             reason_if_invalid="R_MALFORMED_RECORD",
             health_reasons=health,
         )
-        self.assertEqual("not_observed", state["state"])
-        self.assertIsNone(state["value"])
-        self.assertEqual("R_FIELD_DECODE_UNSUPPORTED", state["reason_code"])
-        self.assertEqual(["R_FIELD_DECODE_UNSUPPORTED"], health)
+        self.assertEqual("present", state["state"])
+        self.assertEqual("password", state["value"])
+        self.assertIsNone(state["reason_code"])
+        self.assertEqual([], health)
 
     def test_sqlstate_and_raw_sql_ref_are_strictly_validated(self) -> None:
         for value in ("28p01", "28P0", "28P011", "28P0!", ""):

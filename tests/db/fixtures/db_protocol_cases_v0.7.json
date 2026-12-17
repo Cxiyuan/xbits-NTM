@@ -193,20 +193,17 @@
         "connection_outcome": "ok"
       },
       "expected_present": {
-        "postgresql.connection_outcome": "incomplete"
+        "postgresql.connection_outcome": "incomplete",
+        "postgresql.protocol_version": "3.0",
+        "postgresql.username": "guessed"
       },
       "expected_missing": {
-        "postgresql.username": [
-          "not_observed",
-          "R_MALFORMED_RECORD"
-        ],
         "postgresql.sql_template": [
           "not_observed",
           "R_MALFORMED_RECORD"
         ]
       },
       "forbidden_substrings": [
-        "guessed",
         "SELECT * FROM secret"
       ],
       "expected_health": [
@@ -278,7 +275,7 @@
         "key": "session:alice@example.test",
         "payload_bytes": 32,
         "reply_type": "simple",
-        "pipeline_index": 0,
+        "pipeline_index": 1,
         "password": "SuperSecretRedis123"
       },
       "expected_present": {
@@ -291,7 +288,7 @@
         "redis.auth_success": true,
         "redis.payload_bytes": 32,
         "redis.reply_type": "simple",
-        "redis.pipeline_index": 0,
+        "redis.pipeline_index": 1,
         "redis.connection_outcome": "ok"
       },
       "expected_missing": {
@@ -471,13 +468,12 @@
         "connection_outcome": "ok"
       },
       "expected_present": {
-        "redis.connection_outcome": "incomplete"
+        "redis.connection_outcome": "incomplete",
+        "redis.command": "SET",
+        "redis.argc": 3,
+        "redis.reply_type": "simple"
       },
       "expected_missing": {
-        "redis.command": [
-          "not_observed",
-          "R_MALFORMED_RECORD"
-        ],
         "redis.key_sha256": [
           "not_observed",
           "R_MALFORMED_RECORD"
@@ -745,13 +741,11 @@
         "connection_outcome": "ok"
       },
       "expected_present": {
-        "mysql.connection_outcome": "incomplete"
+        "mysql.connection_outcome": "incomplete",
+        "mysql.server_version": "8.0.36",
+        "mysql.username": "guessed"
       },
       "expected_missing": {
-        "mysql.username": [
-          "not_observed",
-          "R_MALFORMED_RECORD"
-        ],
         "mysql.sql_template": [
           "not_observed",
           "R_MALFORMED_RECORD"

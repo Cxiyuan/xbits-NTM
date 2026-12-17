@@ -17,6 +17,7 @@ from xbits_ntm.db import (
     IMPLEMENTED_PROTOCOLS,
     TOTAL_FIELDS,
     TOTAL_MUST_FIELDS,
+    TOTAL_SHOULD_FIELDS,
     map_observation,
     map_values,
 )
@@ -32,20 +33,21 @@ class DatabaseCatalogTests(unittest.TestCase):
 
     def test_catalog_counts_come_from_machine_manifest(self) -> None:
         validate_catalog()
-        self.assertEqual(80, TOTAL_FIELDS)
-        self.assertEqual(34, TOTAL_MUST_FIELDS)
+        self.assertEqual(130, TOTAL_FIELDS)
+        self.assertEqual(90, TOTAL_MUST_FIELDS)
+        self.assertEqual(40, TOTAL_SHOULD_FIELDS)
         self.assertEqual(5, len(DB_PROTOCOL_NAMES))
-        self.assertEqual(80, len(ALL_DB_FIELDS))
-        self.assertEqual(80, len(DB_FIELD_SPECS))
-        self.assertEqual(80, sum(len(fields) for fields in DB_PROTOCOL_FIELDS.values()))
-        self.assertEqual(34, sum(len(fields) for fields in DB_MUST_FIELDS.values()))
-        self.assertEqual([18, 17, 16, 15, 14], [
+        self.assertEqual(130, len(ALL_DB_FIELDS))
+        self.assertEqual(130, len(DB_FIELD_SPECS))
+        self.assertEqual(130, sum(len(fields) for fields in DB_PROTOCOL_FIELDS.values()))
+        self.assertEqual(90, sum(len(fields) for fields in DB_MUST_FIELDS.values()))
+        self.assertEqual([27, 21, 26, 30, 26], [
             len(DB_PROTOCOL_FIELDS[name]) for name in DB_PROTOCOL_NAMES
         ])
-        self.assertEqual([11, 6, 9, 6, 2], [
+        self.assertEqual([17, 16, 20, 20, 17], [
             len(DB_MUST_FIELDS[name]) for name in DB_PROTOCOL_NAMES
         ])
-        self.assertEqual(80, len(DB_FIELD_PATTERNS[0].strip("^$").split("|")))
+        self.assertEqual(130, len(DB_FIELD_PATTERNS[0].strip("^$").split("|")))
         self.assertIn("redis.auth_success", DB_PROTOCOL_FIELDS["redis"])
         self.assertIn("postgresql.error_message_sha256", DB_PROTOCOL_FIELDS["postgresql"])
         self.assertNotIn("postgresql.error_message", DB_PROTOCOL_FIELDS["postgresql"])

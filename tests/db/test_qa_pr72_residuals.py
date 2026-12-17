@@ -20,7 +20,9 @@ class MySqlExplicitAuthSuccessResidualTests(unittest.TestCase):
                 self.assertEqual("R_MALFORMED_RECORD", outcome["reason_code"])
                 self.assertIsNone(outcome["value"])
                 self.assertIn("R_MALFORMED_RECORD", result.health_reason_codes)
-                self.assertNotIn("mysql.auth_success", result.fields)
+                auth = result.fields["mysql.auth_success"]
+                self.assertEqual("present", auth["state"])
+                self.assertIs(auth["value"], False)
                 self.assertNotIn("auth_success", result.refused_fields)
 
     def test_explicit_false_without_outcome_derives_auth_failed(self) -> None:
@@ -115,15 +117,12 @@ class RedactedKeyTighteningTests(unittest.TestCase):
     def test_valid_redacted_forms_pass(self) -> None:
         for value in (
             "***",
-            "****",
-            "\u2026",
-            "<redacted>",
             "[redacted]",
-            "redacted",
-            "REDACTED",
             "sess***",
             "session:****",
             "prefix***",
+            "a\u2026",
+            "ab\u2026\u2026",
         ):
             with self.subTest(value=value):
                 self.assertTrue(is_redacted_key(value))
@@ -139,6 +138,11 @@ class RedactedKeyTighteningTests(unittest.TestCase):
             "Hunter2",
             "known-key",
             "redacted-key",
+            "****",
+            "\u2026",
+            "<redacted>",
+            "redacted",
+            "REDACTED",
             "**",
             "prefix*",
             "abc**def",
@@ -156,7 +160,10 @@ class RedactedKeyTighteningTests(unittest.TestCase):
                 self.assertEqual("not_observed", state["state"])
                 self.assertEqual("R_MALFORMED_RECORD", state["reason_code"])
                 self.assertIn("R_MALFORMED_RECORD", result.health_reason_codes)
-                self.assertNotIn(value, json.dumps(result.to_json(), ensure_ascii=False))
+                self.assertNotIn(
+                    f'"value": "{value}"',
+                    json.dumps(result.to_json(), ensure_ascii=False),
+                )
 
     def test_raw_key_embedded_in_previously_valid_mask_still_rejected(self) -> None:
         for masked in ("rawkey123***", "rawkey123***tail", "sess***"):

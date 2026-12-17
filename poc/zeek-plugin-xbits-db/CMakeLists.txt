@@ -40,12 +40,23 @@ file(GLOB XBITS_DB_PROTOCOL_SOURCES CONFIGURE_DEPENDS
 set(XBITS_DB_COMMON_SOURCES
     src/Plugin.cc
     src/common/observation.cc
+    src/common/field_catalog.cc
+    src/common/sha256.cc
+    src/common/unicode.cc
+    src/common/algorithms.cc
+    src/common/session.cc
+    src/common/tls_state_machine.cc
     src/analyzer/decoder.cc
     src/analyzer/registry.cc
-    src/log/emitter.cc)
+    src/analyzer/session_runtime.cc
+    src/analyzer/session_analyzer.cc
+    src/transport/tcp_causal_reassembler.cc
+    src/log/emitter.cc
+    src/log/zeek_log_sink.cc)
 
 zeek_plugin_begin(xbits db)
 zeek_plugin_cc(${XBITS_DB_COMMON_SOURCES} ${XBITS_DB_PROTOCOL_SOURCES})
+zeek_plugin_bif(src/xbits_db.bif)
 zeek_plugin_scripts(scripts/__load__.zeek scripts/__preload__.zeek)
 zeek_plugin_dist_files(VERSION)
 zeek_plugin_end()
@@ -55,10 +66,86 @@ if (BUILD_TESTING)
     add_executable(xbits_db_interface_test
         tests/interface_contract_test.cc
         src/common/observation.cc
+        src/common/field_catalog.cc
+        src/common/sha256.cc
+        src/common/unicode.cc
+        src/common/algorithms.cc
+        src/common/session.cc
+        src/common/tls_state_machine.cc
         src/analyzer/decoder.cc
         src/analyzer/registry.cc
+        src/transport/tcp_causal_reassembler.cc
         src/log/emitter.cc)
     target_compile_features(xbits_db_interface_test PRIVATE cxx_std_20)
     target_include_directories(xbits_db_interface_test PRIVATE src)
     add_test(NAME xbits_db_interface_test COMMAND xbits_db_interface_test)
+
+    add_executable(xbits_db_shared_runtime_test
+        tests/shared_runtime_test.cc
+        src/common/observation.cc
+        src/common/field_catalog.cc
+        src/common/sha256.cc
+        src/common/unicode.cc
+        src/common/algorithms.cc
+        src/common/session.cc
+        src/common/tls_state_machine.cc
+        src/transport/tcp_causal_reassembler.cc)
+    target_compile_features(xbits_db_shared_runtime_test PRIVATE cxx_std_20)
+    target_include_directories(xbits_db_shared_runtime_test PRIVATE src)
+    add_test(NAME xbits_db_shared_runtime_test COMMAND xbits_db_shared_runtime_test)
+
+    add_executable(xbits_db_tls_state_machine_test
+        tests/tls_state_machine_test.cc
+        src/common/tls_state_machine.cc)
+    target_compile_features(xbits_db_tls_state_machine_test PRIVATE cxx_std_20)
+    target_include_directories(xbits_db_tls_state_machine_test PRIVATE src)
+    add_test(NAME xbits_db_tls_state_machine_test COMMAND xbits_db_tls_state_machine_test)
+
+    # Explicit local replay tool for restricted real captures.  It intentionally
+    # has no CTest registration or embedded host path: the caller supplies the
+    # pcap path, ports, prefix lengths and expected TLS snapshot.
+    add_executable(xbits_db_tls_pcap_replay
+        tools/tls_pcap_replay.cc
+        src/common/tls_state_machine.cc
+        src/transport/tcp_causal_reassembler.cc)
+    target_compile_features(xbits_db_tls_pcap_replay PRIVATE cxx_std_20)
+    target_include_directories(xbits_db_tls_pcap_replay PRIVATE src)
+
+    add_executable(xbits_db_emitter_test
+        tests/emitter_test.cc
+        src/common/observation.cc
+        src/common/field_catalog.cc
+        src/common/sha256.cc
+        src/common/unicode.cc
+        src/common/algorithms.cc
+        src/common/session.cc
+        src/common/tls_state_machine.cc
+        src/log/emitter.cc)
+    target_compile_features(xbits_db_emitter_test PRIVATE cxx_std_20)
+    target_include_directories(xbits_db_emitter_test PRIVATE src)
+    add_test(NAME xbits_db_emitter_test COMMAND xbits_db_emitter_test)
+
+    add_executable(xbits_db_session_runtime_test
+        tests/session_runtime_test.cc
+        src/common/observation.cc
+        src/common/field_catalog.cc
+        src/common/sha256.cc
+        src/common/unicode.cc
+        src/common/algorithms.cc
+        src/common/session.cc
+        src/analyzer/session_runtime.cc
+        src/transport/tcp_causal_reassembler.cc
+        src/log/emitter.cc)
+    target_compile_features(xbits_db_session_runtime_test PRIVATE cxx_std_20)
+    target_include_directories(xbits_db_session_runtime_test PRIVATE src)
+    add_test(NAME xbits_db_session_runtime_test COMMAND xbits_db_session_runtime_test)
+
+    add_test(
+        NAME xbits_db_script_contract_test
+        COMMAND ${CMAKE_COMMAND} -E env
+                "ZEEK_PLUGIN_PATH=${CMAKE_BINARY_DIR}"
+                "${ZEEK_ROOT}/bin/zeek"
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/scripts_contract_test.zeek")
+    set_tests_properties(xbits_db_script_contract_test PROPERTIES
+        PASS_REGULAR_EXPRESSION "xbits-db-script-contract: PASS")
 endif()

@@ -1,1 +1,1 @@
-##! xbits-db plugin preload script (no log families yet).
+##! xbits-db plugin preload script.

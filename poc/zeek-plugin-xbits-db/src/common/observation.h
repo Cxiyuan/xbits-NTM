@@ -7,7 +7,9 @@
 #pragma once
 
 #include <cstdint>
+#include <map>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <variant>
@@ -17,6 +19,8 @@ namespace xbits::db {
 
 inline constexpr std::string_view kObservationSchema = "xbits.db-observation/v1";
 inline constexpr std::string_view kDbSessionSchema = "xbits.db-session/v1";
+inline constexpr std::string_view kRedactionPolicy =
+    "xbits.db-safe-observation-v1";
 
 enum class Protocol {
     kPostgresql,
@@ -77,6 +81,21 @@ enum class ReasonCode {
     kFieldNotApplicable,
 };
 
+// Closed shared reason set for a missing session/record segment.  These map
+// one-to-one to the ten not-observed reasons in contract precedence order.
+enum class SessionMissingReason {
+    kAnalyzerUnavailable,
+    kAnalyzerRecordMissing,
+    kObjectMissing,
+    kEncryptedContent,
+    kObjectTruncated,
+    kCaptureLoss,
+    kReassemblyIncomplete,
+    kMalformedRecord,
+    kFieldDecodeUnsupported,
+    kFieldEnumUnknown,
+};
+
 using FieldValue = std::variant<bool, std::int64_t, std::uint64_t, std::string>;
 
 std::string_view ToString(Protocol protocol) noexcept;
@@ -86,9 +105,14 @@ std::string_view ToString(Visibility visibility) noexcept;
 std::string_view ToString(FieldState state) noexcept;
 std::string_view ToString(WitnessType witness) noexcept;
 std::string_view ToString(ReasonCode reason) noexcept;
+std::string_view ToString(SessionMissingReason reason) noexcept;
 std::optional<Protocol> ParseProtocol(std::string_view value) noexcept;
 std::optional<ReasonCode> ParseReasonCode(std::string_view value) noexcept;
+ReasonCode ToReasonCode(SessionMissingReason reason) noexcept;
+std::optional<SessionMissingReason> ToSessionMissingReason(
+    ReasonCode reason) noexcept;
 int ReasonPrecedence(ReasonCode reason) noexcept;
+bool IsHealthReason(ReasonCode reason) noexcept;
 bool IsNotObservedReason(ReasonCode reason) noexcept;
 bool IsAbsentOrNotApplicable(ReasonCode reason) noexcept;
 bool IsParseBlindReason(ReasonCode reason) noexcept;
@@ -137,39 +161,6 @@ struct ValidationIssue {
     std::string message;
 };
 
-struct Observation {
-    std::string schema{kObservationSchema};
-    Protocol protocol = Protocol::kPostgresql;
-    RecordKind record_kind = RecordKind::kSession;
-    std::uint64_t capture_ts_ns = 0;
-    Visibility visibility = Visibility::kClear;
-    std::string analyzer_component;
-    std::string analyzer_version;
-
-    // Convenience mirrors for record keys.  The matching canonical field cell
-    // remains authoritative in fields and must agree when these are present.
-    std::optional<std::uint64_t> statement_index;
-    std::optional<std::uint64_t> pipeline_index;
-    std::optional<std::uint64_t> resultset_index;
-
-    std::vector<FieldCell> fields;
-    std::vector<ReasonCode> record_reason_codes;
-};
-
-struct ObservationBatch {
-    std::vector<Observation> observations;
-
-    bool empty() const noexcept { return observations.empty(); }
-    std::size_t size() const noexcept { return observations.size(); }
-};
-
-bool IsForbiddenRawFieldName(std::string_view canonical_name) noexcept;
-std::vector<ValidationIssue> ValidateFieldCell(const FieldCell& cell,
-                                               Protocol expected_protocol,
-                                               std::string_view path_prefix);
-std::vector<ValidationIssue> ValidateObservation(const Observation& observation);
-std::vector<ReasonCode> ComputeRecordReasonCodes(const Observation& observation);
-
 enum class SessionMethod {
     kUid,
     kTuple,
@@ -197,6 +188,66 @@ struct SessionBinding {
     std::string session_key;
 };
 
+struct Health {
+    std::optional<ReasonCode> primary_reason_code;
+    std::vector<ReasonCode> reason_codes;
+    std::optional<double> capture_loss_pct;
+};
+
+struct Security {
+    bool contains_raw_payload = false;
+    std::string redaction_policy{kRedactionPolicy};
+};
+
+struct Observation {
+    std::string schema{kObservationSchema};
+    // Decoders may leave this unbound; the shared emitter copies/validates the
+    // supplied SessionBinding before any record is written.
+    std::optional<SessionBinding> db_session;
+    Protocol protocol = Protocol::kPostgresql;
+    RecordKind record_kind = RecordKind::kSession;
+    std::uint64_t capture_ts_ns = 0;
+    Visibility visibility = Visibility::kClear;
+    std::string analyzer_component;
+    std::string analyzer_version;
+
+    // Convenience mirrors for record keys.  The matching canonical field cell
+    // remains authoritative in fields and must agree when these are present.
+    std::optional<std::uint64_t> statement_index;
+    std::optional<std::uint64_t> pipeline_index;
+    std::optional<std::uint64_t> resultset_index;
+
+    std::vector<FieldCell> fields;
+    std::vector<ReasonCode> record_reason_codes;
+    Health health;
+    Security security;
+    std::map<std::string, std::string> normalization_versions;
+};
+
+struct ObservationBatch {
+    std::vector<Observation> observations;
+
+    bool empty() const noexcept { return observations.empty(); }
+    std::size_t size() const noexcept { return observations.size(); }
+};
+
+bool IsForbiddenRawFieldName(std::string_view canonical_name) noexcept;
+std::vector<ValidationIssue> ValidateFieldCell(const FieldCell& cell,
+                                               Protocol expected_protocol,
+                                               std::string_view path_prefix);
+std::vector<ValidationIssue> ValidateObservation(const Observation& observation);
+std::vector<ReasonCode> ComputeRecordReasonCodes(const Observation& observation);
+std::vector<ReasonCode> ComputeParseBlindReasons(const Observation& observation);
+Health ComputeHealth(const Observation& observation);
+// Merge repeated error observations one field at a time.  Identical present
+// values remain present; any value difference, missing cell, or mixed state
+// fails only that field closed.  The lowest-rank fault/pre-delivery/encryption
+// reason is retained when present, otherwise conflict emits
+// R_FIELD_DECODE_UNSUPPORTED.
+std::vector<FieldCell> MergeMultiErrorFields(
+    std::span<const std::string_view> field_names,
+    std::span<const std::vector<FieldCell>> blocks);
+void FinalizeObservation(Observation& observation);
 std::vector<ValidationIssue> ValidateSessionBinding(const SessionBinding& binding);
 
 } // namespace xbits::db

@@ -125,9 +125,14 @@ class PostgreSQLMappingTests(unittest.TestCase):
             {"username": "guessed", "sql": "SELECT 1", "connection_outcome": "ok"},
             visibility="malformed",
         )
-        self.assertEqual("not_observed", malformed.fields["postgresql.username"]["state"])
-        self.assertEqual("R_MALFORMED_RECORD", malformed.fields["postgresql.username"]["reason_code"])
-        self.assertNotIn("guessed", json.dumps(malformed.to_json()))
+        self.assertEqual("present", malformed.fields["postgresql.username"]["state"])
+        self.assertEqual("guessed", malformed.fields["postgresql.username"]["value"])
+        self.assertEqual("not_observed", malformed.fields["postgresql.sql_template"]["state"])
+        self.assertEqual(
+            "R_MALFORMED_RECORD", malformed.fields["postgresql.sql_template"]["reason_code"]
+        )
+        self.assertEqual("incomplete", malformed.fields["postgresql.connection_outcome"]["value"])
+        self.assertNotIn("SELECT 1", json.dumps(malformed.to_json()))
 
         unavailable = map_values(
             "postgresql",

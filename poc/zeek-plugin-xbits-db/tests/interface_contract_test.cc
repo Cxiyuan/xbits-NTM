@@ -8,6 +8,7 @@
 #include "analyzer/decoder.h"
 #include "analyzer/registry.h"
 #include "common/observation.h"
+#include "common/session.h"
 #include "log/emitter.h"
 
 namespace {
@@ -21,6 +22,7 @@ public:
     ObservationBatch Feed(Direction, std::span<const std::uint8_t>, std::uint64_t) override {
         return {};
     }
+    void NotifyCaptureLoss(std::uint64_t) override {}
     ObservationBatch Finish(std::uint64_t) override { return {}; }
 };
 
@@ -62,6 +64,15 @@ int main() {
     observation.fields.push_back(
         FieldCell::PresentUint("postgresql.statement_index", 1));
     observation.statement_index = 1;
+    const auto session = BuildUidSession("engine-1",
+                                         "scope-1",
+                                         "xbits/db/postgresql",
+                                         "test-1",
+                                         "C123",
+                                         123);
+    ok &= Check(session.ok(), "session key build failed");
+    observation.db_session = session.binding;
+    FinalizeObservation(observation);
     const auto issues = ValidateObservation(observation);
     ok &= Check(issues.empty(), "valid observation rejected");
 
@@ -85,16 +96,8 @@ int main() {
                     "dummy decoder returned records");
     }
 
-    SessionBinding binding;
-    binding.engine_id = "engine-1";
-    binding.capture_scope_id = "scope-1";
-    binding.analyzer_component = "xbits/db/postgresql";
-    binding.analyzer_version = "test-1";
-    binding.session_start_ts_ns = 123;
-    binding.method = SessionMethod::kUid;
-    binding.zeek_uid = "C123";
-    binding.session_key = "dbk1:" + std::string(64, 'a');
-    ok &= Check(ValidateSessionBinding(binding).empty(), "valid session rejected");
+    ok &= Check(ValidateSessionBinding(session.binding).empty(),
+                "valid session rejected");
 
     return ok ? 0 : 1;
 }

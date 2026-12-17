@@ -13,6 +13,8 @@ import unittest
 from pathlib import Path
 
 from xbits_ntm.normalize.identity import derive_alignment_key_from_event
+from xbits_ntm.db.common import ANALYZER_COMPONENTS
+from xbits_ntm.db.session import build_uid_session
 from xbits_ntm.normalize.normalizer import Normalizer
 from xbits_ntm.normalize.registry import (
     ConfigSnapshot,
@@ -99,6 +101,35 @@ class D4TimelineTests(unittest.TestCase):
         )
         kwargs.update(overrides)
         return build_ndpi_timeline_record(**kwargs)
+
+    def _db_draft(
+        self,
+        protocol: str,
+        fields: dict,
+        health_reasons: list[str] | tuple[str, ...] = (),
+    ) -> dict:
+        draft = copy.deepcopy(observation_draft())
+        draft["event_kind"] = "protocol_observation"
+        draft["producer"] = {
+            "engine": "zeek",
+            "engine_version": "9.0.2",
+            "instance_id": "zeek-1",
+            "binary_sha256": "1" * 64,
+            "config_sha256": "2" * 64,
+        }
+        draft["correlation"]["community_id_source"] = "zeek_policy"
+        draft["correlation"]["instance_id"] = "zeek-1"
+        draft["fields"] = copy.deepcopy(fields)
+        draft["db_session"] = build_uid_session(
+            engine_id="zeek-1",
+            capture_scope_id="scope-1",
+            analyzer_component=ANALYZER_COMPONENTS[protocol],
+            analyzer_version="test-1",
+            zeek_uid="C1234567890abcdef",
+            session_start_ts_ns=100,
+        )
+        draft["health"]["reason_codes"] = list(health_reasons)
+        return draft
 
     def test_event_v1_envelope_keeps_no_timeline_fields(self) -> None:
         event = self.normalizer.normalize_draft(observation_draft())
@@ -1050,7 +1081,7 @@ class D4TimelineTests(unittest.TestCase):
                 {"postgresql.database": {**present, "value": "appdb", "source": "platform"}},
             )
 
-    def test_db_missing_enum_and_invalid_reference_values_fail_closed(self) -> None:
+    def test_db_enum_and_invalid_reference_values_fail_closed(self) -> None:
         registry = self.normalizer.registry
         present = {
             "value": "password",
@@ -1068,10 +1099,21 @@ class D4TimelineTests(unittest.TestCase):
             health_reasons=health,
         )
         state = normalized["oracle.auth_mechanism"]
-        self.assertEqual("not_observed", state["state"])
-        self.assertIsNone(state["value"])
-        self.assertEqual("R_FIELD_DECODE_UNSUPPORTED", state["reason_code"])
-        self.assertEqual(["R_FIELD_DECODE_UNSUPPORTED"], health)
+        self.assertEqual("present", state["state"])
+        self.assertEqual("password", state["value"])
+        self.assertIsNone(state["reason_code"])
+        self.assertEqual([], health)
+
+        unknown = normalize_engine_field_states(
+            registry,
+            "db",
+            {"oracle.auth_mechanism": {**present, "value": "future_auth"}},
+            health_reasons=health,
+        )["oracle.auth_mechanism"]
+        self.assertEqual("not_observed", unknown["state"])
+        self.assertIsNone(unknown["value"])
+        self.assertEqual("R_FIELD_ENUM_UNKNOWN", unknown["reason_code"])
+        self.assertEqual(["R_FIELD_ENUM_UNKNOWN"], health)
 
         for name, bad_value in (
             ("mysql.sqlstate", "28p01"),
@@ -1086,49 +1128,45 @@ class D4TimelineTests(unittest.TestCase):
                     )
 
     def test_db_unknown_enum_draft_degrades_not_observed_and_counts_health(self) -> None:
-        draft = copy.deepcopy(observation_draft())
-        draft["fields"] = {
-            "postgresql.query_kind": {
-                "value": "bogus",
-                "state": "present",
-                "source": "zeek",
-                "derived": False,
-                "reason_code": None,
-                "loss_window_pct": None,
-            },
-            "redis.resp_version": {
-                "value": "999",
-                "state": "present",
-                "source": "zeek",
-                "derived": False,
-                "reason_code": None,
-                "loss_window_pct": None,
-            },
+        cell = {
+            "value": None,
+            "state": "present",
+            "source": "zeek",
+            "derived": False,
+            "reason_code": None,
+            "loss_window_pct": None,
         }
-        draft["health"]["reason_codes"] = []
-        event = self.normalizer.normalize_draft(draft)
-        self.normalizer.event_validator.validate(event)
-        for name in ("postgresql.query_kind", "redis.resp_version"):
-            self.assertEqual("not_observed", event["fields"][name]["state"], name)
-            self.assertEqual("R_FIELD_ENUM_UNKNOWN", event["fields"][name]["reason_code"], name)
-        self.assertIn("R_FIELD_ENUM_UNKNOWN", event["health"]["reason_codes"])
-        poisoned = copy.deepcopy(draft)
+        for protocol, name, bad_value in (
+            ("postgresql", "postgresql.query_kind", "bogus"),
+            ("redis", "redis.resp_version", "999"),
+        ):
+            with self.subTest(name=name):
+                draft = self._db_draft(
+                    protocol,
+                    {name: {**cell, "value": bad_value}},
+                )
+                event = self.normalizer.normalize_draft(draft)
+                self.normalizer.event_validator.validate(event)
+                self.assertEqual("not_observed", event["fields"][name]["state"], name)
+                self.assertEqual(
+                    "R_FIELD_ENUM_UNKNOWN",
+                    event["fields"][name]["reason_code"],
+                    name,
+                )
+                self.assertIn("R_FIELD_ENUM_UNKNOWN", event["health"]["reason_codes"])
+        poisoned = self._db_draft(
+            "postgresql",
+            {"postgresql.query_kind": {**cell, "value": "bogus"}},
+        )
         poisoned["fields"]["postgresql.query_kind"]["source"] = "platform"
         batch = self.normalizer.normalize_batch([poisoned])
         self.assertFalse(batch.events)
         self.assertEqual("E_AUTHORITY_CONFLICT", batch.failures[0].code)
 
     def test_db_degraded_field_reasons_are_unioned_and_precedence_sorted_in_health(self) -> None:
-        draft = copy.deepcopy(observation_draft())
-        draft["fields"] = {
-            "oracle.auth_mechanism": {
-                "value": "password",
-                "state": "present",
-                "source": "zeek",
-                "derived": False,
-                "reason_code": None,
-                "loss_window_pct": None,
-            },
+        draft = self._db_draft(
+            "postgresql",
+            {
             "postgresql.query_kind": {
                 "value": "bogus",
                 "state": "present",
@@ -1137,17 +1175,17 @@ class D4TimelineTests(unittest.TestCase):
                 "reason_code": None,
                 "loss_window_pct": None,
             },
-        }
-        draft["health"]["reason_codes"] = [
-            "R_FIELD_ENUM_UNKNOWN",
-            "R_ANALYZER_RECORD_MISSING",
-            "R_FIELD_ENUM_UNKNOWN",
-        ]
+            },
+            [
+                "R_FIELD_ENUM_UNKNOWN",
+                "R_ANALYZER_RECORD_MISSING",
+                "R_FIELD_ENUM_UNKNOWN",
+            ],
+        )
         event = self.normalizer.normalize_draft(draft)
         self.assertEqual(
             [
                 "R_ANALYZER_RECORD_MISSING",
-                "R_FIELD_DECODE_UNSUPPORTED",
                 "R_FIELD_ENUM_UNKNOWN",
             ],
             event["health"]["reason_codes"],

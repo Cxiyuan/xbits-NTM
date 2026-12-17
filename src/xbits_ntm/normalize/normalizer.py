@@ -11,6 +11,8 @@ from jsonschema import Draft202012Validator, FormatChecker
 
 from xbits_ntm.contracts import ContractBundle
 from xbits_ntm.db.common import DB_FIELD_SPECS, NOT_OBSERVED_REASON_PRIORITY
+from xbits_ntm.db.observation import OBSERVATION_SCHEMA
+from xbits_ntm.db.session import SessionBindingError, validate_session_binding
 from xbits_ntm.ndpi.risk import Z8_REASON_CODES
 from xbits_ntm.evidence import EvidenceResolution, validate_projection, validate_true_evidence
 
@@ -180,6 +182,7 @@ class _Prepared:
     identity: IdentityResult | None
     finding: Mapping[str, Any] | None
     evidence: EvidenceResolution | None
+    db_session: Mapping[str, Any] | None = None
     issues: list[str] = field(default_factory=list)
     final_correlation: Mapping[str, Any] | None = None
     final_evidence_key: Mapping[str, Any] | None = None
@@ -259,11 +262,14 @@ class Normalizer:
         self.registry = FrozenRegistry(bundle)
         event_schema = copy.deepcopy(bundle.schemas["event"])
         self._apply_z8_schema_overlay(event_schema)
+        self._apply_db_session_schema_overlay(event_schema, fact_draft=False)
         self.event_validator = Draft202012Validator(
             event_schema, format_checker=FormatChecker()
         )
+        draft_schema = copy.deepcopy(bundle.schemas["module_objects"])
+        self._apply_db_session_schema_overlay(draft_schema, fact_draft=True)
         self.draft_validator = Draft202012Validator(
-            bundle.schemas["module_objects"], format_checker=FormatChecker()
+            draft_schema, format_checker=FormatChecker()
         )
 
     @staticmethod
@@ -303,6 +309,61 @@ class Normalizer:
                 reason_prop = props.get("reason_code")
                 if isinstance(reason_prop, dict) and reason_prop.get("type") == "null":
                     reason_prop["type"] = ["string", "null"]
+
+    @staticmethod
+    def _apply_db_session_schema_overlay(
+        schema: dict[str, Any], *, fact_draft: bool
+    ) -> None:
+        """Add optional ``db_session`` to in-memory draft/event schemas.
+
+        The frozen module/event schemas are never mutated on disk.  The
+        definition is copied from ``xbits.db-observation/v1`` under a private
+        prefix so its local ``$ref`` values cannot collide with frozen schema
+        definitions.
+        """
+
+        source_defs = OBSERVATION_SCHEMA.get("$defs")
+        if not isinstance(source_defs, Mapping):
+            raise NormalizationError(E_CONTRACT_INVALID, "DB observation schema $defs missing")
+        target_defs = schema.setdefault("$defs", {})
+        if not isinstance(target_defs, dict):
+            raise NormalizationError(E_CONTRACT_INVALID, "schema $defs must be an object")
+        needed = ("event_id", "timestamp_ns", "ip_text", "fallback", "db_session")
+        prefix = "xbits_db_"
+
+        def rewrite_refs(value: Any) -> Any:
+            if isinstance(value, dict):
+                return {key: rewrite_refs(item) for key, item in value.items()}
+            if isinstance(value, list):
+                return [rewrite_refs(item) for item in value]
+            if isinstance(value, str) and value.startswith("#/$defs/"):
+                name = value[len("#/$defs/") :]
+                if name in needed:
+                    return "#/$defs/" + prefix + name
+            return value
+
+        for name in needed:
+            definition = source_defs.get(name)
+            if not isinstance(definition, Mapping):
+                raise NormalizationError(
+                    E_CONTRACT_INVALID, f"DB observation schema $defs/{name} missing"
+                )
+            target_defs[prefix + name] = rewrite_refs(copy.deepcopy(dict(definition)))
+
+        if fact_draft:
+            draft_def = target_defs.get("factDraft")
+            properties = (
+                draft_def.get("properties") if isinstance(draft_def, dict) else None
+            )
+            if not isinstance(properties, dict):
+                raise NormalizationError(
+                    E_CONTRACT_INVALID, "module_objects factDraft.properties missing"
+                )
+        else:
+            properties = schema.get("properties")
+            if not isinstance(properties, dict):
+                raise NormalizationError(E_CONTRACT_INVALID, "event schema properties missing")
+        properties["db_session"] = {"$ref": "#/$defs/" + prefix + "db_session"}
 
     @classmethod
     def from_contract_bundle(
@@ -406,6 +467,8 @@ class Normalizer:
                 )
 
         if prepared:
+            self._enforce_db_session_batch_consistency(prepared, failures)
+        if prepared:
             self._recompute_identity(prepared, conflicts)
             groups = self._identity_groups(prepared)
             field_views = self._merge_authority(groups, conflicts, prepared)
@@ -468,11 +531,17 @@ class Normalizer:
         fields_raw = draft.get("fields")
         if not isinstance(fields_raw, Mapping):
             raise NormalizationError(E_ENVELOPE_INCOMPLETE, "fields must be an object")
+        if any(not isinstance(name, str) for name in fields_raw):
+            raise NormalizationError(E_ENVELOPE_INCOMPLETE, "field names must be strings")
         fields: dict[str, Mapping[str, Any]] = {}
         for name in sorted(fields_raw):
-            if not isinstance(name, str):
-                raise NormalizationError(E_ENVELOPE_INCOMPLETE, "field names must be strings")
             fields[name] = self.registry.validate_field_state(name, fields_raw[name])
+        db_session = self._prepare_db_session(
+            draft=draft,
+            fields=fields,
+            producer=producer,
+            engine=engine,
+        )
         provenance = normalize_provenance(
             draft.get("provenance"),
             self.bundle,
@@ -593,8 +662,151 @@ class Normalizer:
             ),
             finding=finding,
             evidence=item.evidence,
+            db_session=db_session,
             issues=list(identity_issues),
         )
+
+    @staticmethod
+    def _prepare_db_session(
+        *,
+        draft: Mapping[str, Any],
+        fields: Mapping[str, Mapping[str, Any]],
+        producer: Mapping[str, Any],
+        engine: str,
+    ) -> Mapping[str, Any] | None:
+        """Validate the DB session binding for DB observation drafts."""
+
+        protocols = sorted(
+            {name.split(".", 1)[0] for name in fields if name in DB_FIELD_SPECS}
+        )
+        has_binding = "db_session" in draft
+        if not protocols:
+            if has_binding:
+                raise NormalizationError(
+                    E_AUTHORITY_CONFLICT,
+                    "db_session is only allowed on events carrying DB protocol fields",
+                )
+            return None
+        if len(protocols) != 1:
+            raise NormalizationError(
+                E_AUTHORITY_CONFLICT,
+                "one event cannot mix DB protocol fields from multiple protocols",
+            )
+        if not has_binding or draft.get("db_session") is None:
+            raise NormalizationError(
+                E_ENVELOPE_INCOMPLETE,
+                "DB observation events require db_session",
+            )
+        if engine != "zeek":
+            raise NormalizationError(
+                E_AUTHORITY_CONFLICT,
+                "DB observation events must be produced by the Zeek engine",
+            )
+        if draft.get("event_kind") in CONTROL_EVENT_KINDS:
+            raise NormalizationError(
+                E_AUTHORITY_CONFLICT,
+                "DB protocol fields are forbidden on control/health events",
+            )
+        raw_binding = draft.get("db_session")
+        try:
+            binding = validate_session_binding(
+                raw_binding,  # type: ignore[arg-type]
+                protocol=protocols[0],
+                require_session_key=True,
+            )
+        except SessionBindingError as exc:
+            raise NormalizationError(E_AUTHORITY_CONFLICT, str(exc)) from exc
+        if binding["engine_id"] != producer.get("instance_id"):
+            raise NormalizationError(
+                E_AUTHORITY_CONFLICT,
+                "db_session/engine_id must equal producer.instance_id",
+            )
+        # validator normalizes UID fallback to None and tuple zeek_uid to None
+        if raw_binding.get("fallback") != binding.get("fallback") or raw_binding.get(
+            "zeek_uid"
+        ) != binding.get("zeek_uid"):
+            raise NormalizationError(
+                E_AUTHORITY_CONFLICT,
+                "db_session carries non-canonical method-specific identity fields",
+            )
+        return binding
+
+    @staticmethod
+    def _enforce_db_session_batch_consistency(
+        prepared: list[_Prepared], failures: list[NormalizationFailure]
+    ) -> None:
+        """Reject one key with different bindings or one identity with two keys."""
+
+        def natural_identities(
+            binding: Mapping[str, Any],
+        ) -> tuple[tuple[Any, ...], ...]:
+            if binding.get("method") == "uid" and isinstance(binding.get("zeek_uid"), str):
+                return (("uid", binding["zeek_uid"]),)
+            fallback = binding.get("fallback")
+            if binding.get("method") == "tuple" and isinstance(fallback, Mapping):
+                return (
+                    (
+                        "tuple",
+                        fallback.get("transport"),
+                        fallback.get("orig_h"),
+                        fallback.get("orig_p"),
+                        fallback.get("resp_h"),
+                        fallback.get("resp_p"),
+                        fallback.get("first_packet_ts_ns"),
+                    ),
+                )
+            return ()
+
+        by_key: dict[str, list[_Prepared]] = {}
+        identity_keys: dict[tuple[Any, ...], set[str]] = {}
+        for item in prepared:
+            if item.db_session is None:
+                continue
+            key = str(item.db_session["session_key"])
+            by_key.setdefault(key, []).append(item)
+            for identity in natural_identities(item.db_session):
+                identity_keys.setdefault(identity, set()).add(key)
+        conflicting: set[str] = set()
+        for key, items in by_key.items():
+            bindings = {canonical_json_bytes(item.db_session) for item in items}
+            if len(bindings) > 1:
+                conflicting.add(key)
+        conflicting_identities = {
+            identity for identity, keys in identity_keys.items() if len(keys) > 1
+        }
+        if not conflicting and not conflicting_identities:
+            return
+        retained: list[_Prepared] = []
+        for item in prepared:
+            key = (
+                str(item.db_session["session_key"])
+                if item.db_session is not None
+                else None
+            )
+            identity_conflict = False
+            if item.db_session is not None:
+                identity_conflict = any(
+                    identity in conflicting_identities
+                    for identity in natural_identities(item.db_session)
+                )
+            if key in conflicting or identity_conflict:
+                message = (
+                    f"db_session binding for session_key {key} conflicts within the batch"
+                    if key in conflicting
+                    else "one natural session identity maps to multiple session_keys within the batch"
+                )
+                failures.append(
+                    NormalizationFailure(
+                        E_AUTHORITY_CONFLICT,
+                        message,
+                        item.draft_id,
+                        item.engine,
+                        item.raw_ref,
+                    )
+                )
+            else:
+                retained.append(item)
+        prepared[:] = retained
 
     @staticmethod
     def _validate_ndpi_required_baseline(
@@ -804,6 +1016,7 @@ class Normalizer:
             identity=None,
             finding=finding,
             evidence=None,
+            db_session=None,
         )
 
     @staticmethod
@@ -1098,6 +1311,8 @@ class Normalizer:
             "health": health,
             "raw_ref": dict(item.raw_ref),
         }
+        if item.db_session is not None:
+            event["db_session"] = dict(item.db_session)
         errors = sorted(self.event_validator.iter_errors(event), key=lambda error: list(error.path))
         if errors:
             raise NormalizationError(E_ENVELOPE_INCOMPLETE, schema_error_message(errors[0]))
