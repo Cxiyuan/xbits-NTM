@@ -205,6 +205,72 @@ class EngineImageWorkflowTests(unittest.TestCase):
             "setup-python rejects a literal cache: false value",
         )
 
+    def test_capture_release_dispatch_consumes_completed_engine_artifact(self) -> None:
+        ci = self.workflows[self.rh.CI_WORKFLOW]
+        dispatch = ci["on"]["workflow_dispatch"]
+        self.assertEqual(
+            "string",
+            dispatch["inputs"]["engine_images_run_id"]["type"],
+        )
+        self.assertTrue(dispatch["inputs"]["engine_images_run_id"]["required"])
+
+        capture = ci["jobs"][self.rh.CAPTURE_JOB]
+        self.assertEqual(
+            {"contents": "read", "actions": "read"},
+            capture["permissions"],
+        )
+        steps = capture["steps"]
+        download = next(
+            step
+            for step in steps
+            if step.get("name") == "Download and validate completed Engine Images run"
+        )
+        serialized_download = download["run"]
+        self.assertEqual(
+            "github.event_name == 'workflow_dispatch'", download.get("if")
+        )
+        for required in (
+            "gh run download",
+            "engine-images-linux-amd64-${BUILD_SHA}",
+            "actions/runs/{run_id}",
+            "head_sha",
+            "artifact digest",
+            "sha256sum -c SHA256SUMS",
+        ):
+            with self.subTest(required=required):
+                self.assertIn(required, serialized_download)
+
+        package = next(
+            step
+            for step in steps
+            if step.get("name") == "Package capture gateway build artifact"
+        )
+        package_run = package["run"]
+        for required in (
+            "cp ../engine-images/images.json dist/artifact/engine-images-source.json",
+            "release_engine_image.py preflight",
+            "--aggregate-images dist/engine-images-release/images.json",
+            "--run-metadata dist/engine-images-release/run.json",
+            "--artifact-metadata dist/engine-images-release/artifact.json",
+            "--base-inventory dist/artifact/engine-images-source.json",
+        ):
+            with self.subTest(required=required):
+                self.assertIn(required, package_run)
+
+        verify = next(
+            step
+            for step in steps
+            if step.get("name") == "Verify capture gateway archive coordinates"
+        )
+        for required in (
+            "engine-images-source.json",
+            "evidence_source",
+            "aggregate_artifact",
+            "workflow_run",
+        ):
+            with self.subTest(required=required):
+                self.assertIn(required, verify["run"])
+
     def test_dockerfiles_are_self_contained_and_do_not_use_local_base_images(self) -> None:
         dockerfiles = {
             "suricata": ROOT / "poc/engine-images/suricata/Dockerfile",

@@ -82,6 +82,7 @@ REQUIRED_FILES = (
 )
 EXPECTED_RUNNER = "ubuntu-24.04"
 EXPECTED_PERMISSIONS = {"contents": "read"}
+CAPTURE_RELEASE_PERMISSIONS = {"contents": "read", "actions": "read"}
 ARTIFACT_NAME = "repo-health-x64-${{ github.sha }}"
 CAPTURE_ARTIFACT_PREFIX = "capture-gateway-linux-amd64-"
 FRONTEND_ARTIFACT_PREFIX = "xbits-ntm-ui-linux-x64-"
@@ -1000,6 +1001,49 @@ def check_capture_artifact_coordinates(
 
     capture_job = workflow.get("jobs", {}).get(CAPTURE_JOB, {})
     steps = capture_job.get("steps", []) if isinstance(capture_job, dict) else []
+    triggers = workflow.get("on", {})
+    dispatch = triggers.get("workflow_dispatch") if isinstance(triggers, dict) else None
+    run_input = (
+        ((dispatch or {}).get("inputs") or {}).get("engine_images_run_id")
+        if isinstance(dispatch, dict)
+        else None
+    )
+    if (
+        not isinstance(run_input, dict)
+        or str(run_input.get("required", "")).lower() != "true"
+        or run_input.get("type") != "string"
+    ):
+        raise AssertionError(
+            "ci.yml workflow_dispatch must require string input engine_images_run_id"
+        )
+    release_downloads = [
+        step
+        for step in steps
+        if isinstance(step, dict)
+        and step.get("name") == "Download and validate completed Engine Images run"
+    ]
+    if len(release_downloads) != 1:
+        raise AssertionError(
+            "capture release must download one completed Engine Images run"
+        )
+    release_download_run = str(release_downloads[0].get("run", ""))
+    for required in (
+        "gh run download",
+        "--name \"engine-images-linux-amd64-${BUILD_SHA}\"",
+        "actions/runs/{run_id}",
+    ):
+        if required not in release_download_run:
+            raise AssertionError(
+                f"capture release download is missing {required!r}"
+            )
+    if (
+        "head_sha" not in release_download_run
+        or "artifact digest" not in release_download_run
+        or ".github/workflows/engine-images.yml" not in release_download_run
+    ):
+        raise AssertionError(
+            "capture release download must validate workflow path, head SHA, and artifact digest"
+        )
     packaging = [
         step
         for step in steps
@@ -1012,13 +1056,24 @@ def check_capture_artifact_coordinates(
         )
     package_run = str(packaging[0].get("run", ""))
     required_copy = (
-        "cp ../engine-images/images.json dist/artifact/engine-images.json"
+        "cp ../engine-images/images.json dist/artifact/engine-images-source.json"
     )
     if required_copy not in package_run:
         raise AssertionError(
-            "capture gateway artifact must package engine-images.json from "
+            "capture gateway artifact must package engine-images-source.json from "
             "poc/engine-images/images.json"
         )
+    for required in (
+        "release_engine_image.py preflight",
+        "--aggregate-images dist/engine-images-release/images.json",
+        "--run-metadata dist/engine-images-release/run.json",
+        "--artifact-metadata dist/engine-images-release/artifact.json",
+        "--base-inventory dist/artifact/engine-images-source.json",
+    ):
+        if required not in package_run:
+            raise AssertionError(
+                f"capture gateway release assembly is missing {required!r}"
+            )
     if re.search(r"(?m)^\s*cp\s+deploy/images\.json\b", package_run):
         raise AssertionError(
             "capture gateway packaging still copies retired deploy/images.json"
@@ -1038,9 +1093,13 @@ def check_capture_artifact_coordinates(
     for token in (
         "tarfile.open",
         "engine-images.json",
+        "engine-images-source.json",
         "DEPLOYMENT.txt",
         'retired = {"images.json", "接入说明.txt"}',
-        'inventory.get("local_only") is not True',
+        'inventory.get("local_only") is not False',
+        'inventory.get("evidence_source") != "github_actions"',
+        'inventory.get("aggregate_artifact")',
+        'inventory.get("workflow_run")',
         '{"suricata", "zeek", "ndpi"}',
     ):
         if token not in archive_run:
@@ -1062,10 +1121,17 @@ def check_capture_artifact_coordinates(
     current_upload = (
         "poc/capture-gateway/dist/artifact/engine-images.json"
     )
+    source_upload = (
+        "poc/capture-gateway/dist/artifact/engine-images-source.json"
+    )
     retired_upload = "poc/capture-gateway/dist/artifact/images.json"
     if current_upload not in upload_lines:
         raise AssertionError(
             "capture gateway upload is missing dist/artifact/engine-images.json"
+        )
+    if source_upload not in upload_lines:
+        raise AssertionError(
+            "capture gateway upload is missing dist/artifact/engine-images-source.json"
         )
     if retired_upload in upload_lines:
         raise AssertionError(
@@ -1092,8 +1158,9 @@ def check_capture_artifact_coordinates(
             "capture gateway compose still references retired deploy/images.json"
         )
     return (
-        "capture gateway packages the current local engine-image inventory; "
-        "retired inventory and build guide are absent"
+        "capture gateway packages a local inventory for PR CI and can rebuild it "
+        "from a completed Engine Images aggregate artifact for release; retired "
+        "inventory and build guide are absent"
     )
 
 
@@ -2811,7 +2878,12 @@ def check_capture_jobs(workflow: dict[str, Any]) -> str:
             raise AssertionError(f"{job_name} must be named {expected_name!r}")
         if job.get("runs-on") != EXPECTED_RUNNER:
             raise AssertionError(f"{job_name} must use {EXPECTED_RUNNER}")
-        if job.get("permissions") != EXPECTED_PERMISSIONS:
+        if job_name == CAPTURE_JOB:
+            if job.get("permissions") != CAPTURE_RELEASE_PERMISSIONS:
+                raise AssertionError(
+                    f"{job_name} must use contents: read and actions: read"
+                )
+        elif job.get("permissions") != EXPECTED_PERMISSIONS:
             raise AssertionError(f"{job_name} must use contents: read")
 
     capture = json.dumps(jobs[CAPTURE_JOB], sort_keys=True)

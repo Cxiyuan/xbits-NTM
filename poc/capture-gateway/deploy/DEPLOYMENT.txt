@@ -5,6 +5,17 @@ image inventory (repository source poc/engine-images/images.json; packaged in
 this artifact as engine-images.json). Development history stays outside the
 repository.
 
+The ordinary pull-request capture artifact remains reproducible from the
+tracked local inventory. A final release bundle is assembled from the completed
+Engine Images workflow instead: dispatch CI with engine_images_run_id set to a
+successful run whose head equals the capture build commit. The release bundle
+downloads that run's aggregate artifact, verifies its digest/head/run binding,
+replaces the three stale local engine entries with the Actions image IDs, keeps
+non-engine entries such as db_plugin from the tracked inventory, and records
+the aggregate artifact id/digest in engine-images.json. The raw aggregate is
+shipped as engine-images-source.json for audit. Do not treat a pull-request CI
+artifact without this dispatch step as final B/196.44 engine evidence.
+
 1. Host groups and the numeric UID 1000 gateway identity
    Engine images are local-only (poc/engine-images/images.json in the repository,
    packaged as engine-images.json; local_only=true; never pushed to GHCR).

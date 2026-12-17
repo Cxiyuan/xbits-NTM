@@ -394,7 +394,7 @@ class CaptureDeploymentCleanupRepoTests(unittest.TestCase):
 
     def test_current_capture_coordinates_and_csp_name_pass(self) -> None:
         self.assertIn(
-            "current local engine-image inventory",
+            "can rebuild it from a completed Engine Images aggregate artifact",
             self.rh.check_capture_artifact_coordinates(self.ci),
         )
         self.assertIn(
@@ -417,8 +417,8 @@ class CaptureDeploymentCleanupRepoTests(unittest.TestCase):
         workflow = copy.deepcopy(self.ci)
         package = self.step(workflow, "Package capture gateway build artifact")
         package["run"] = package["run"].replace(
-            "cp ../engine-images/images.json dist/artifact/engine-images.json",
-            "cp deploy/images.json dist/artifact/images.json",
+            "cp ../engine-images/images.json dist/artifact/engine-images-source.json",
+            "cp deploy/images.json dist/artifact/engine-images-source.json",
         )
         with self.assertRaisesRegex(AssertionError, "engine-images|retired"):
             self.rh.check_capture_artifact_coordinates(workflow)
@@ -443,6 +443,25 @@ class CaptureDeploymentCleanupRepoTests(unittest.TestCase):
         with self.assertRaisesRegex(AssertionError, "engine-images.json"):
             self.rh.check_capture_artifact_coordinates(workflow)
 
+        workflow = copy.deepcopy(self.ci)
+        uploads = [
+            step
+            for step in self.capture_steps(workflow)
+            if str(step.get("uses", "")).startswith("actions/upload-artifact@")
+            and str(step.get("with", {}).get("name", "")).startswith(
+                self.rh.CAPTURE_ARTIFACT_PREFIX
+            )
+        ]
+        self.assertEqual(1, len(uploads))
+        uploads[0]["with"]["path"] = "\n".join(
+            line
+            for line in uploads[0]["with"]["path"].splitlines()
+            if line.strip()
+            != "poc/capture-gateway/dist/artifact/engine-images-source.json"
+        )
+        with self.assertRaisesRegex(AssertionError, "engine-images-source.json"):
+            self.rh.check_capture_artifact_coordinates(workflow)
+
     def test_capture_archive_verification_is_required(self) -> None:
         workflow = copy.deepcopy(self.ci)
         verify = self.step(workflow, "Verify capture gateway archive coordinates")
@@ -461,6 +480,32 @@ class CaptureDeploymentCleanupRepoTests(unittest.TestCase):
         ]
         with self.assertRaisesRegex(AssertionError, "archive verification"):
             self.rh.check_capture_artifact_coordinates(workflow)
+
+    def test_capture_release_assembly_is_wired_fail_closed(self) -> None:
+        workflow = copy.deepcopy(self.ci)
+        workflow["jobs"][self.rh.CAPTURE_JOB]["steps"] = [
+            step
+            for step in self.capture_steps(workflow)
+            if step.get("name") != "Download and validate completed Engine Images run"
+        ]
+        with self.assertRaisesRegex(AssertionError, "Engine Images run"):
+            self.rh.check_capture_artifact_coordinates(workflow)
+
+        workflow = copy.deepcopy(self.ci)
+        package = self.step(workflow, "Package capture gateway build artifact")
+        package["run"] = package["run"].replace(
+            "release_engine_image.py preflight",
+            "release_engine_image.py noop",
+        )
+        with self.assertRaisesRegex(AssertionError, "release assembly"):
+            self.rh.check_capture_artifact_coordinates(workflow)
+
+        workflow = copy.deepcopy(self.ci)
+        workflow["jobs"][self.rh.CAPTURE_JOB]["permissions"] = {
+            "contents": "read"
+        }
+        with self.assertRaisesRegex(AssertionError, "contents: read and actions: read"):
+            self.rh.check_capture_jobs(workflow)
 
     def test_csp_evidence_upload_requires_attempt_suffix(self) -> None:
         workflow = copy.deepcopy(self.ci)

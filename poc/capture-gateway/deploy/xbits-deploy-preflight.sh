@@ -741,6 +741,56 @@ except (OSError, ValueError) as exc:
     print(f"ERR cannot read {manifest_path}: {exc}")
     sys.exit(1)
 
+if not isinstance(manifest, dict) or not isinstance(manifest.get("images"), list):
+    print(f"ERR {manifest_path} must contain an images list")
+    sys.exit(1)
+
+# Actions provenance is optional for the historical local-only inventory, but
+# once present it must remain internally consistent. The release assembler
+# enriches this structure with the exact run and aggregate artifact coordinates.
+if manifest.get("evidence_source") == "github_actions":
+    import re
+
+    provenance_errors = []
+    if manifest.get("status") != "pass" or manifest.get("local_only") is not False:
+        provenance_errors.append("status must be pass and local_only must be false")
+    if not isinstance(manifest.get("head_sha"), str) or re.fullmatch(
+        r"[0-9a-f]{40}", manifest.get("head_sha", "")
+    ) is None:
+        provenance_errors.append("head_sha must be a full lowercase commit SHA")
+    if not str(manifest.get("run_id", "")).isdigit():
+        provenance_errors.append("run_id must be numeric")
+    run_url = manifest.get("run_url")
+    if not isinstance(run_url, str) or not re.fullmatch(
+        r"https://github\.com/[^/]+/[^/]+/actions/runs/[0-9]+", run_url
+    ):
+        provenance_errors.append("run_url must identify a GitHub Actions run")
+    source_manifest = manifest.get("source_manifest")
+    if not isinstance(source_manifest, dict):
+        provenance_errors.append("source_manifest metadata is missing")
+    else:
+        if source_manifest.get("name") != "images.json":
+            provenance_errors.append("source_manifest.name must be images.json")
+        if not isinstance(source_manifest.get("sha256"), str) or re.fullmatch(
+            r"[0-9a-f]{64}", source_manifest.get("sha256", "")
+        ) is None:
+            provenance_errors.append("source_manifest.sha256 is invalid")
+    if "aggregate_artifact" in manifest:
+        aggregate_artifact = manifest.get("aggregate_artifact")
+        if not isinstance(aggregate_artifact, dict):
+            provenance_errors.append("aggregate_artifact must be an object")
+        else:
+            if not str(aggregate_artifact.get("id", "")).isdigit():
+                provenance_errors.append("aggregate_artifact.id must be numeric")
+            if not isinstance(aggregate_artifact.get("digest"), str) or re.fullmatch(
+                r"sha256:[0-9a-f]{64}", aggregate_artifact.get("digest", "")
+            ) is None:
+                provenance_errors.append("aggregate_artifact.digest is invalid")
+    if provenance_errors:
+        for error in provenance_errors:
+            print(f"ERR {manifest_path} provenance: {error}")
+        sys.exit(1)
+
 by_engine = {}
 for item in manifest.get("images", []):
     if isinstance(item, dict):
@@ -766,7 +816,15 @@ for engine, key in pairs:
         if tag in tags:
             expected = tags[tag]
             break
-        if tag in (item.get("image"), item.get("image_id")):
+        image_record = item.get("image")
+        if isinstance(image_record, dict):
+            if tag == image_record.get("tag"):
+                expected = image_record.get("image_id")
+                break
+        elif tag == image_record:
+            expected = item.get("image_id")
+            break
+        if tag == item.get("image_id"):
             expected = item.get("image_id")
             break
         if item.get("pending_actions_build"):

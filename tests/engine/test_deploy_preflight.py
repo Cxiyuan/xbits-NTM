@@ -19,6 +19,7 @@ certified engines.env.
 """
 from __future__ import annotations
 
+import copy
 import grp
 import json
 import os
@@ -367,6 +368,55 @@ class PreflightTests(unittest.TestCase):
         write_file(self.manifest, json.dumps({"local_only": True, "images": images}, indent=2))
         write_file(self.docker_ids, "\n".join(ids) + "\n", 0o644)
 
+    def write_aggregate_manifest(self, *, db_id: str = SHARED_ZEEK_ID) -> None:
+        images = []
+        ids = []
+        for engine, tag in TAGS.items():
+            image_id = SHARED_ZEEK_ID if engine == "zeek" else f"sha256:{engine}-approved"
+            images.append(
+                {
+                    "engine": engine,
+                    "version": {
+                        "suricata": "8.0.8",
+                        "zeek": "9.0.2",
+                        "ndpi": "6.0.0",
+                    }[engine],
+                    "image": {
+                        "tag": tag,
+                        "image_id": image_id,
+                        "manifest_digest": "sha256:" + "1" * 64,
+                        "config_digest": "sha256:" + "2" * 64,
+                        "oci_index_digest": "sha256:" + "3" * 64,
+                    },
+                }
+            )
+            ids.append(f"{tag}={image_id}")
+        images.append(
+            {
+                "engine": "db_plugin",
+                "image": {"tag": DB_TAG, "image_id": db_id},
+            }
+        )
+        ids.append(f"{DB_TAG}={db_id}")
+        document = {
+            "schema_version": 1,
+            "status": "pass",
+            "local_only": False,
+            "evidence_source": "github_actions",
+            "head_sha": "a" * 40,
+            "run_id": "123",
+            "run_attempt": 1,
+            "run_url": "https://github.com/Cxiyuan/xbits-NTM/actions/runs/123",
+            "source_manifest": {"name": "images.json", "sha256": "b" * 64},
+            "aggregate_artifact": {
+                "id": 456,
+                "digest": "sha256:" + "c" * 64,
+            },
+            "images": images,
+        }
+        write_file(self.manifest, json.dumps(document, indent=2), 0o644)
+        write_file(self.docker_ids, "\n".join(ids) + "\n", 0o644)
+
     def write_engines_env(self, **overrides: str) -> None:
         body = "\n".join(f"{key}={value}" for key, value in self.engines_values(**overrides).items())
         write_file(self.engines_env, body + "\n", 0o600)
@@ -666,6 +716,41 @@ class PreflightTests(unittest.TestCase):
         self.assertEqual(0, result.returncode, result.stderr)
         self.assertIn("db_plugin image", result.stdout)
         self.assertIn("zeek image", result.stdout)
+
+    def test_engines_accepts_aggregate_nested_image_coordinates(self) -> None:
+        self.write_aggregate_manifest()
+        result = self.run_preflight("--engines")
+        self.assertEqual(0, result.returncode, result.stderr)
+        values = self.engines_values()
+        for key in (
+            "SURICATA_IMAGE",
+            "ZEEK_IMAGE",
+            "NDPI_IMAGE",
+            "DB_PLUGIN_IMAGE",
+        ):
+            self.assertIn(values[key], result.stdout)
+        self.assertIn("zeek image", result.stdout)
+        self.assertIn("db_plugin image", result.stdout)
+
+    def test_engines_rejects_aggregate_nested_image_id_drift(self) -> None:
+        self.write_aggregate_manifest()
+        document = json.loads(self.manifest.read_text(encoding="utf-8"))
+        changed = copy.deepcopy(document)
+        zeek = next(item for item in changed["images"] if item["engine"] == "zeek")
+        zeek["image"]["image_id"] = "sha256:tampered"
+        write_file(self.manifest, json.dumps(changed, indent=2), 0o644)
+        result = self.run_preflight("--engines")
+        self.assertEqual(1, result.returncode)
+        self.assertIn("does not match the approved manifest", result.stderr)
+
+    def test_engines_rejects_invalid_actions_provenance(self) -> None:
+        self.write_aggregate_manifest()
+        document = json.loads(self.manifest.read_text(encoding="utf-8"))
+        document["source_manifest"]["sha256"] = "not-a-digest"
+        write_file(self.manifest, json.dumps(document, indent=2), 0o644)
+        result = self.run_preflight("--engines")
+        self.assertEqual(1, result.returncode)
+        self.assertIn("source_manifest.sha256 is invalid", result.stderr)
 
     def test_engines_fails_when_manifest_has_no_db_entry(self) -> None:
         self.write_manifest(include_db=False)

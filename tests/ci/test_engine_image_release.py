@@ -150,6 +150,7 @@ def make_release_record(
             "run_url": "https://github.com/Cxiyuan/xbits-NTM/actions/runs/123",
         },
         "image": {
+            "tag": f"xbits-{engine}:{version}-{commit}",
             "image_id": "sha256:" + "5" * 64,
             "manifest_digest": "sha256:" + "6" * 64,
             "config_digest": "sha256:" + "5" * 64,
@@ -241,6 +242,33 @@ class EngineImageReleaseEvidenceTests(unittest.TestCase):
                 images_path.read_bytes(),
                 (output / "images-actions.json").read_bytes(),
             )
+            preflight = json.loads(
+                (output / "engine-images.json").read_text(encoding="utf-8")
+            )
+            self.assertFalse(preflight["local_only"])
+            self.assertEqual("github_actions", preflight["evidence_source"])
+            self.assertEqual(
+                {"ndpi", "suricata", "zeek"},
+                {item["engine"] for item in preflight["images"]},
+            )
+            self.assertEqual(
+                sorted(
+                    {
+                        "images.json",
+                        "images-actions.json",
+                        "engine-images.json",
+                    }
+                ),
+                sorted(
+                    line.split()[-1]
+                    for line in (output / "SHA256SUMS")
+                    .read_text(encoding="utf-8")
+                    .splitlines()
+                ),
+            )
+            for item in preflight["images"]:
+                tag = item["image"]
+                self.assertEqual({tag: item["image_id"]}, item["tags"])
 
             changed = incoming / "zeek" / "zeek.oci.tar"
             changed.write_bytes(b"tampered")
@@ -270,6 +298,86 @@ class EngineImageReleaseEvidenceTests(unittest.TestCase):
             record_path.write_text(json.dumps(record) + "\n", encoding="utf-8")
             with self.assertRaisesRegex(self.module.ReleaseEvidenceError, "multiple workflow runs"):
                 self.module.aggregate_release_dirs(incoming, root / "mixed", commit)
+
+    def test_preflight_manifest_binds_actions_run_artifact_and_inherited_db_entry(self) -> None:
+        commit = "c" * 40
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            incoming = root / "incoming"
+            for engine, version in self.module.ENGINES.items():
+                make_release_record(incoming / engine, self.module, engine, version, commit)
+            output = root / "aggregate"
+            images_path = self.module.aggregate_release_dirs(incoming, output, commit)
+            aggregate = json.loads(images_path.read_text(encoding="utf-8"))
+            source_manifest_sha256 = self.module.sha256_file(images_path)
+            base_path = root / "base-images.json"
+            base_path.write_text(
+                json.dumps(
+                    {
+                        "local_only": True,
+                        "images": [
+                            {
+                                "engine": "suricata",
+                                "image": "xbits-suricata:old",
+                                "image_id": "sha256:" + "9" * 64,
+                                "tags": {"xbits-suricata:old": "sha256:" + "9" * 64},
+                            },
+                            {
+                                "engine": "db_plugin",
+                                "image": "xbits-zeek-db:0.7.0",
+                                "image_id": "sha256:" + "a" * 64,
+                                "tags": {
+                                    "xbits-zeek-db:0.7.0": "sha256:" + "a" * 64
+                                },
+                            },
+                        ],
+                    }
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            run = {
+                "id": int(aggregate["run_id"]),
+                "run_attempt": aggregate["run_attempt"],
+                "head_sha": commit,
+                "html_url": aggregate["run_url"],
+                "path": ".github/workflows/engine-images.yml",
+                "status": "completed",
+                "conclusion": "success",
+            }
+            artifact = {
+                "id": 456,
+                "name": f"engine-images-linux-amd64-{commit}",
+                "digest": "sha256:" + "d" * 64,
+                "expired": False,
+                "archive_download_url": "https://api.github.com/example/artifact.zip",
+                "workflow_run": {"id": int(aggregate["run_id"]), "head_sha": commit},
+            }
+            preflight = self.module.build_preflight_manifest(
+                aggregate,
+                source_manifest_sha256=source_manifest_sha256,
+                expected_commit=commit,
+                run_metadata=run,
+                artifact_metadata=artifact,
+                base_inventory_path=base_path,
+            )
+        self.assertEqual(456, preflight["aggregate_artifact"]["id"])
+        self.assertEqual(int(aggregate["run_id"]), preflight["workflow_run"]["id"])
+        engines = [item["engine"] for item in preflight["images"]]
+        self.assertEqual(1, engines.count("db_plugin"))
+        self.assertEqual(1, engines.count("suricata"))
+        suricata = next(item for item in preflight["images"] if item["engine"] == "suricata")
+        self.assertNotEqual("xbits-suricata:old", suricata["image"])
+
+        artifact["digest"] = "not-a-digest"
+        with self.assertRaisesRegex(self.module.ReleaseEvidenceError, "artifact digest"):
+            self.module.build_preflight_manifest(
+                aggregate,
+                source_manifest_sha256=source_manifest_sha256,
+                expected_commit=commit,
+                run_metadata=run,
+                artifact_metadata=artifact,
+            )
 
 
 if __name__ == "__main__":
