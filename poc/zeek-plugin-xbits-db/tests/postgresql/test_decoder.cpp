@@ -1192,6 +1192,28 @@ void test_postgresql_capture_loss_orphan_response_not_rebound() {
     CHECK(find_obs(stale.observations, RecordKind::kResultSet, 1, 1) ==
           nullptr);
 
+    // An orphan batch already queued before the loss is cleared, and the
+    // remaining terminal frames cannot be attached to the next request.
+    Harness queued;
+    feed_startup_and_auth_ok(queued);
+    queued.feed(Direction::kServerToClient, row_description(2));
+    queued.feed(Direction::kServerToClient,
+                data_row({std::string("1"), std::string("alice")}) +
+                    command_complete("SELECT 1"));
+    queued.decoder.NotifyCaptureLoss(queued.ts);
+    queued.feed(Direction::kServerToClient, ready_for_query('I'));
+    queued.feed(Direction::kClientToServer, pg_msg('Q', cstr("BEGIN")));
+    queued.feed(Direction::kServerToClient, command_complete("BEGIN"));
+    queued.feed(Direction::kServerToClient, ready_for_query('T'));
+    queued.finish();
+    const auto* qst =
+        find_obs(queued.observations, RecordKind::kStatement, 1);
+    CHECK(qst != nullptr);
+    CHECK(get_str(*qst, "postgresql.sql_template", s) && s == "BEGIN");
+    CHECK(get_str(*qst, "postgresql.command_tag", s) && s == "BEGIN");
+    CHECK(find_obs(queued.observations, RecordKind::kResultSet, 1, 1) ==
+          nullptr);
+
     // A genuine post-loss BEGIN response remains accepted.
     Harness normal;
     feed_startup_and_auth_ok(normal);

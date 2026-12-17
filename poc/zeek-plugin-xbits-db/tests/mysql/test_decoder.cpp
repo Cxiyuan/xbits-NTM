@@ -16,8 +16,10 @@
 #include "analyzer/registry.h"
 
 #include "common/algorithms.h"
+#include "common/session.h"
 #include "common/sha256.h"
 #include "common/unicode.h"
+#include "log/emitter.h"
 
 using xbits::db::Direction;
 using xbits::db::FieldState;
@@ -1060,6 +1062,43 @@ void test_mysql_change_user_charset_atomic() {
           std::string::npos);
 }
 
+void test_mysql_invalid_auth_plugin_still_emits() {
+    Harness h;
+    h.feed(Direction::kServerToClient,
+           greeting("8.4.13", 42, kCaps, "caching_sha2_password"));
+    h.feed(Direction::kClientToServer,
+           handshake_response("alice", "appdb", std::string("\xff\xfe", 2),
+                              "secret"));
+    h.feed(Direction::kServerToClient,
+           err_packet(1045, "28000", "Access denied S3CR3T_PLUGIN_PROBE", 2));
+    h.finish();
+
+    const auto* s = find_obs(h.observations, RecordKind::kSession);
+    CHECK(s != nullptr);
+    CHECK(is_reason(*s, "mysql.auth_plugin", "R_MALFORMED_RECORD"));
+    CHECK(all_observation_text_valid(h.observations));
+    for (const auto& o : h.observations) {
+        CHECK(xbits::db::ValidateObservation(o).empty());
+    }
+    CHECK(dump_observations(h.observations).find("S3CR3T_PLUGIN_PROBE") ==
+          std::string::npos);
+
+    const auto built = xbits::db::BuildUidSession(
+        "engine-1", "scope-1",
+        std::string(xbits::db::AnalyzerComponent(xbits::db::Protocol::kMysql)),
+        "0.1.0", "C1234567890abcdef", h.ts);
+    std::size_t emitted = 0;
+    xbits::db::ValidatingJsonEmitter emitter(
+        [&](xbits::db::Protocol, std::string_view) {
+            ++emitted;
+            return true;
+        });
+    const auto result = emitter.Emit(built.binding, h.observations);
+    CHECK(result.status == xbits::db::EmitStatus::kEmitted);
+    CHECK(result.emitted_count == h.observations.size());
+    CHECK(emitted == result.emitted_count);
+}
+
 void test_mysql_fault_preservation_and_multi_error() {
     // B3: malformed packet after completed statement preserves early fields.
     Harness h;
@@ -1782,6 +1821,8 @@ int main() {
         {"latin1_charset_and_caching_sha2",
          test_mysql_latin1_charset_and_caching_sha2_auth_failure},
         {"cp1252_latin1_mapping", test_mysql_cp1252_latin1_mapping},
+        {"invalid_auth_plugin_still_emits",
+         test_mysql_invalid_auth_plugin_still_emits},
         {"change_user_charset_atomic",
          test_mysql_change_user_charset_atomic},
         {"fault_preservation_and_multi_error",

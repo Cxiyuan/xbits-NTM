@@ -392,23 +392,34 @@ std::optional<ReasonCode> Decoder::primary_fault_reason() const {
 
 void Decoder::sanitize_text_fields(Observation& obs) {
     const bool unsupported = text_charset_ == CharsetFamily::kUnsupported;
-    const ReasonCode reason = unsupported
-                                  ? ReasonCode::kFieldDecodeUnsupported
-                                  : ReasonCode::kMalformedRecord;
     bool changed = false;
+    std::optional<ReasonCode> fault_reason;
     for (auto& cell : obs.fields) {
         if (cell.state != FieldState::kPresent || !cell.value.has_value()) continue;
-        if (!is_free_text_field(cell.canonical_name)) continue;
         const auto* text = std::get_if<std::string>(&*cell.value);
         if (text == nullptr) continue;
-        if (!unsupported && IsValidUtf8(*text)) continue;
+        ReasonCode cell_reason;
+        if (!IsValidUtf8(*text)) {
+            // UTF-8 validity applies to protocol strings too: an invalid
+            // plugin name must not make the whole observation batch vanish.
+            cell_reason = ReasonCode::kMalformedRecord;
+        } else if (is_free_text_field(cell.canonical_name) && unsupported) {
+            cell_reason = ReasonCode::kFieldDecodeUnsupported;
+        } else {
+            continue;
+        }
         cell.state = FieldState::kNotObserved;
         cell.value.reset();
-        cell.reason_code = reason;
+        cell.reason_code = cell_reason;
         cell.normalization_version.reset();
         changed = true;
+        if (!fault_reason.has_value() ||
+            ReasonPrecedence(cell_reason) < ReasonPrecedence(*fault_reason)) {
+            fault_reason = cell_reason;
+        }
     }
-    if (!changed) return;
+    if (!changed || !fault_reason.has_value()) return;
+    const ReasonCode reason = *fault_reason;
     add_reason(obs, reason);
     if (!text_fault_reason_.has_value() ||
         ReasonPrecedence(reason) < ReasonPrecedence(*text_fault_reason_)) {

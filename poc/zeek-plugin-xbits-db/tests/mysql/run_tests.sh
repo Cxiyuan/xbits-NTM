@@ -20,6 +20,7 @@ g++ -std=c++20 -O2 -Wall -Wextra -Werror \
   "$PLUGIN_ROOT/src/common/tls_state_machine.cc" \
   "$PLUGIN_ROOT/src/analyzer/decoder.cc" \
   "$PLUGIN_ROOT/src/analyzer/registry.cc" \
+  "$PLUGIN_ROOT/src/log/emitter.cc" \
   "$PLUGIN_ROOT/src/postgresql/Decoder.cc" \
   "$PLUGIN_ROOT/src/mysql/Decoder.cc" \
   "$PLUGIN_ROOT/src/redis/Decoder.cc" \
