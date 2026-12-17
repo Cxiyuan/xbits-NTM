@@ -1,0 +1,127 @@
+from __future__ import annotations
+
+import copy
+import importlib.util
+import re
+import unittest
+from pathlib import Path
+
+import yaml
+
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+def load_repo_health():
+    path = ROOT / "scripts" / "ci" / "repo_health.py"
+    spec = importlib.util.spec_from_file_location("repo_health_engine_test", path)
+    if spec is None or spec.loader is None:
+        raise AssertionError("cannot load repo_health.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+class EngineImageWorkflowTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.rh = load_repo_health()
+        self.workflows = self.rh.load_workflows()
+        self.workflow = self.workflows[self.rh.ENGINE_IMAGE_WORKFLOW]
+
+    def test_release_workflow_is_the_only_approved_build_push_exception(self) -> None:
+        self.assertIn(
+            "three pinned linux/amd64 engines",
+            self.rh.check_engine_image_release_workflow(self.workflows),
+        )
+        self.assertIn(
+            "no fake ISO build/release jobs",
+            self.rh.check_no_fake_build_release(self.workflows),
+        )
+
+        unapproved = copy.deepcopy(self.rh.load_workflows())
+        unapproved[self.rh.CI_WORKFLOW]["jobs"]["capture-gateway-p0"]["steps"].append(
+            {
+                "name": "Unapproved image build",
+                "uses": self.rh.ENGINE_RELEASE_BUILD_ACTION,
+            }
+        )
+        with self.assertRaisesRegex(
+            AssertionError, "forbidden release action 'docker/build-push-action'"
+        ):
+            self.rh.check_no_fake_build_release(unapproved)
+
+    def test_engine_matrix_pins_source_commit_tree_hash_and_versions(self) -> None:
+        matrix = self.workflow["jobs"]["engine-image"]["strategy"]["matrix"]["include"]
+        expected = {
+            "suricata": (
+                "8.0.8",
+                "89d2ac5e371873c32c8acbd7a02170a99c39bb0c",
+                "33e7a9e8d78cd3df8f75f090458c9c28ceca9c70",
+                "bb56bbaeb4da81b4c90e61148f93b789ea924412207388bc9cba0a7ac6a24a8f",
+            ),
+            "zeek": (
+                "9.0.2",
+                "98e0626d6dd9cc2169adce66628d49f88e523cc5",
+                "c6aaa55f1859366522dddcfdce60d9807827ef03",
+                "6436585307912d539ebc57b6bc78e579bc8c5bbed189b56c87ad8f24010a316a",
+            ),
+            "ndpi": (
+                "6.0.0",
+                "1a5293396337f9a72dfee1fa070b2c4b0a0a3aaf",
+                "d37d5ede0d31b44c13fdc861f6f232a10f5821fe",
+                "21fc40cab5505942c0b21d9bbaf73e9adf8162ddfe782e4cd072cab855a2eda9",
+            ),
+        }
+        actual = {
+            item["engine"]: (
+                item["version"],
+                item["source_revision"],
+                item["source_tree"],
+                item["source_sha256"],
+            )
+            for item in matrix
+        }
+        self.assertEqual(actual, expected)
+
+    def test_release_workflow_builds_oci_smokes_and_uploads_evidence(self) -> None:
+        serialized = yaml.safe_dump(self.workflow, sort_keys=True)
+        for required in (
+            "type=oci,dest=",
+            "platforms: linux/amd64",
+            "load: 'true'",
+            "zstd -dc",
+            "cmp -",
+            "Smoke-test Suricata runtime and rule load",
+            "Smoke-test Zeek runtime and plugin",
+            "Smoke-test nDPI exporter runtime",
+            "release_engine_image.py aggregate",
+            "retention-days: '30'",
+            "engine-images-linux-amd64-${{ env.BUILD_SHA }}",
+        ):
+            with self.subTest(required=required):
+                self.assertIn(required, serialized)
+
+    def test_dockerfiles_are_self_contained_and_do_not_use_local_base_images(self) -> None:
+        dockerfiles = {
+            "suricata": ROOT / "poc/engine-images/suricata/Dockerfile",
+            "zeek": ROOT / "poc/engine-images/zeek/Dockerfile.zeek-902",
+            "ndpi": ROOT / "poc/engine-images/ndpi/Dockerfile.ndpi-exporter",
+        }
+        for engine, path in dockerfiles.items():
+            with self.subTest(engine=engine):
+                text = path.read_text(encoding="utf-8")
+                self.assertIn("FROM ubuntu:24.04", text)
+                self.assertNotRegex(text, r"(?m)^FROM xbits-")
+                self.assertNotIn("COPY vendor/", text)
+                self.assertIn("curl --fail --location", text)
+                self.assertIn("SOURCE_SHA256", text)
+                self.assertIn("sha256sum -c -", text)
+                self.assertIn('org.xbits.image.delivery_eligible="true"', text)
+                self.assertIsNone(
+                    re.search(r"/root/(?:xbits-engines|orca)/", text),
+                    "Dockerfile must not depend on host-only paths",
+                )
+
+
+if __name__ == "__main__":
+    unittest.main()

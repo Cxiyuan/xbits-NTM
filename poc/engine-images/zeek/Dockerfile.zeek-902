@@ -1,18 +1,47 @@
-# xbits-zeek:9.0.2 final delivery image (local only, never pushed).
-# Built from the pinned xbits-zeek:9.0.2-base integration image and the frozen
-# in-repo plugin (poc/zeek-plugin-xbits-logwriter) + site tree (poc/zeek-site).
-FROM ubuntu:24.04 AS plugin-build
+# syntax=docker/dockerfile:1.7
+# xbits-zeek:9.0.2 release image. Zeek and the first-party log writer are
+# compiled from pinned inputs without a pre-existing local base image.
+FROM ubuntu:24.04 AS zeek-build
+
 ARG VERSION=9.0.2
-ARG REVISION=unknown
+ARG REVISION=98e0626d6dd9cc2169adce66628d49f88e523cc5
+ARG SOURCE_SHA256=6436585307912d539ebc57b6bc78e579bc8c5bbed189b56c87ad8f24010a316a
+ARG SOURCE_URL=https://github.com/zeek/zeek/releases/download/v9.0.2/zeek-9.0.2.tar.gz
+
 ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update \
- && apt-get install -y --no-install-recommends gcc g++ make cmake \
-      libpcap-dev libssl-dev zlib1g-dev libzmq3-dev libmaxminddb-dev \
-      libkrb5-dev file binutils \
+ && apt-get install -y --no-install-recommends \
+      ca-certificates curl gcc g++ make cmake bison flex libfl-dev swig \
+      python3 python3-dev libpcap-dev libssl-dev zlib1g-dev libzmq3-dev \
+      libmaxminddb-dev libkrb5-dev libreadline-dev git file binutils \
  && rm -rf /var/lib/apt/lists/*
-COPY --from=xbits-zeek:9.0.2-base /opt/xbits/zeek /opt/xbits/zeek
+
+WORKDIR /src
+RUN set -eux; \
+    curl --fail --location --retry 5 --retry-all-errors \
+      --output zeek.tar.gz "${SOURCE_URL}"; \
+    echo "${SOURCE_SHA256}  zeek.tar.gz" | sha256sum -c -; \
+    test "$(stat -c %s zeek.tar.gz)" = 101218327; \
+    tar -xzf zeek.tar.gz; \
+    test "$(tr -d '[:space:]' < /src/zeek-9.0.2/VERSION)" = "${VERSION}"
+
+WORKDIR /src/zeek-9.0.2
+RUN CFLAGS="-O2 -g0" CXXFLAGS="-O2 -g0" ./configure \
+      --prefix=/opt/xbits/zeek \
+      --disable-broker-tests \
+      --disable-python \
+      --disable-btest \
+ && make -j"$(nproc)" \
+ && make install \
+ && strip --strip-unneeded /opt/xbits/zeek/bin/zeek \
+ && /opt/xbits/zeek/bin/zeek -v 2>&1 | grep -Fq "version ${VERSION}" \
+ && test "$(/opt/xbits/zeek/bin/zeek-config --version)" = "${VERSION}"
+
+FROM zeek-build AS plugin-build
+
+ARG VERSION=9.0.2
 COPY poc/zeek-plugin-xbits-logwriter /src/zeek-plugin
-RUN --network=none set -eux; \
+RUN set -eux; \
     test "$(/opt/xbits/zeek/bin/zeek-config --version)" = "${VERSION}"; \
     cmake -S /src/zeek-plugin -B /tmp/plugin-build \
       -DZEEK_ROOT=/opt/xbits/zeek -DCMAKE_BUILD_TYPE=RelWithDebInfo; \
@@ -26,15 +55,17 @@ RUN --network=none set -eux; \
     grep -q 'Log::WRITER_XBITSLOGWRITER' \
       /opt/xbits/zeek/lib/zeek/plugins/xbits-logwriter/scripts/__load__.zeek; \
     ls -l /opt/xbits/zeek/lib/zeek/plugins/xbits-logwriter \
-          /opt/xbits/zeek/lib/zeek/plugins/xbits-logwriter/lib
+      /opt/xbits/zeek/lib/zeek/plugins/xbits-logwriter/lib
 
-FROM xbits-zeek:9.0.2-base
+FROM ubuntu:24.04 AS runtime
+
 ARG VERSION=9.0.2
 ARG REVISION=98e0626d6dd9cc2169adce66628d49f88e523cc5
 ARG SOURCE_SHA256=6436585307912d539ebc57b6bc78e579bc8c5bbed189b56c87ad8f24010a316a
 ARG SOURCE_URL=https://github.com/zeek/zeek/releases/download/v9.0.2/zeek-9.0.2.tar.gz
 ARG BUILT_AT=unknown
 ARG PLUGIN_VERSION=0.1.0
+
 LABEL org.opencontainers.image.title="xbits-zeek" \
       org.opencontainers.image.version="${VERSION}" \
       org.opencontainers.image.revision="${REVISION}" \
@@ -48,13 +79,26 @@ LABEL org.opencontainers.image.title="xbits-zeek" \
       org.xbits.zeek.plugin.version="${PLUGIN_VERSION}" \
       org.xbits.zeek.site.frozen="poc/zeek-site" \
       org.xbits.rules.policy="test-only-default"
-# Dedicated engine I/O group (data sockets) and gateway status group.
-RUN set -eux; \
-    getent group xbits-io-zeek >/dev/null || groupadd --system xbits-io-zeek; \
-    getent group xbits >/dev/null || groupadd --system xbits; \
-    getent group xbits-io-zeek; getent group xbits
-COPY --from=plugin-build /opt/xbits/zeek/lib/zeek/plugins/xbits-logwriter \
-     /opt/xbits/zeek/lib/zeek/plugins/xbits-logwriter
+
+ENV DEBIAN_FRONTEND=noninteractive
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends \
+      libpcap0.8 libssl3 zlib1g libzmq5 python3 ca-certificates \
+      libmaxminddb0 libkrb5-3 libdbus-1-3 libstdc++6 util-linux \
+ && rm -rf /var/lib/apt/lists/* \
+ && getent group xbits-io-zeek >/dev/null || groupadd --system xbits-io-zeek; \
+    getent group xbits >/dev/null || groupadd --system xbits
+
+COPY --from=plugin-build /opt/xbits/zeek /opt/xbits/zeek
+ENV PATH=/opt/xbits/zeek/bin:$PATH \
+    ZEEK_PLUGIN_PATH=/opt/xbits/zeek/lib/zeek/plugins \
+    LD_LIBRARY_PATH=/opt/xbits/zeek/lib
+RUN ln -sfn /opt/xbits/zeek/bin/zeek /usr/local/bin/zeek \
+ && mkdir -p /opt/zeek/logs \
+ && printf '#!/bin/sh\nmkdir -p /opt/zeek/logs 2>/dev/null || true\nexec zeek "$@"\n' \
+      > /usr/local/bin/xbits-entrypoint \
+ && chmod 0755 /usr/local/bin/xbits-entrypoint
+
 COPY poc/zeek-site /opt/xbits/zeek/xbits-site
 RUN set -eux; \
     cp -a /opt/xbits/zeek/xbits-site/share/zeek/. /opt/xbits/zeek/share/zeek/; \
@@ -72,7 +116,8 @@ RUN set -eux; \
     grep -q '^@load site/local\.zeek$' /opt/xbits/zeek/share/zeek/base/init-default.zeek; \
     ! grep -q 'Log::write(HTTP::LOG' /opt/xbits/zeek/share/zeek/base/protocols/http/main.zeek; \
     ! grep -q 'Log::create_stream(HTTP::LOG' /opt/xbits/zeek/share/zeek/base/protocols/http/main.zeek
-RUN --network=none set -eux; \
+
+RUN set -eux; \
     v=$(zeek -v 2>&1); echo "$v"; echo "$v" | grep -q 'version 9\.0\.2'; \
     test "$(zeek-config --version)" = "9.0.2"; \
     n=$(find /opt/xbits/zeek/share/zeek -type f -name '*.zeek' | wc -l); \
@@ -95,16 +140,16 @@ RUN --network=none set -eux; \
     fi; \
     echo "notice symbol absent at runtime"; \
     ! grep -nE 'misc/capture-loss|frameworks/software/vulnerable|protocols/.*/detect|@load-sigs .*detect' \
-       /opt/xbits/zeek/share/zeek/site/local.zeek; \
+      /opt/xbits/zeek/share/zeek/site/local.zeek; \
     test -f /opt/xbits/zeek/lib/zeek/plugins/xbits-logwriter/__zeek_plugin__; \
     test -f /opt/xbits/zeek/lib/zeek/plugins/xbits-logwriter/scripts/__load__.zeek; \
     test -f /opt/xbits/zeek/lib/zeek/plugins/xbits-logwriter/lib/xbits-logwriter.linux-x86_64.so; \
     ! grep -RnE 'base/frameworks/notice|Notice::|notice\.log|NOTICE\(' \
-       /opt/xbits/zeek/share/zeek/site; \
+      /opt/xbits/zeek/share/zeek/site; \
     ! grep -RnE 'base/frameworks/notice|Notice::|notice\.log|NOTICE\(' \
-       /opt/xbits/zeek/xbits-site/site /opt/xbits/zeek/xbits-site/share; \
+      /opt/xbits/zeek/xbits-site/site /opt/xbits/zeek/xbits-site/share; \
     ! grep -RnE 'base/frameworks/notice|Notice::|notice\.log|NOTICE\(' \
-       /opt/xbits/zeek/share/zeek/base --exclude-dir=notice; \
+      /opt/xbits/zeek/share/zeek/base --exclude-dir=notice; \
     getent group xbits-io-zeek >/dev/null; getent group xbits >/dev/null; \
     python3 - <<'PY'
 import hashlib, json, pathlib, sys
@@ -145,13 +190,13 @@ for entry in doc["scripts"]:
     verified += 1
 print("script-sha256 verified:", verified, "manifest entries; installed site+base closure verified")
 PY
+
 WORKDIR /opt/zeek/logs
-# Runtime healthcheck: PID 1 AF_PACKET handle + a live status listener owned by
-# PID 1 (a stale socket file after SIGKILL is rejected). Shared with the nDPI
-# exporter from the deploy directory so image and compose cannot drift.
 COPY poc/capture-gateway/deploy/xbits-healthcheck-status-socket.sh /usr/local/bin/xbits-healthcheck-status-socket
-RUN --network=none set -eux; \
-    chmod 0755 /usr/local/bin/xbits-healthcheck-status-socket; \
-    /bin/sh -n /usr/local/bin/xbits-healthcheck-status-socket
+RUN chmod 0755 /usr/local/bin/xbits-healthcheck-status-socket \
+ && /bin/sh -n /usr/local/bin/xbits-healthcheck-status-socket
+
 HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=3 \
     CMD ["/bin/sh", "/usr/local/bin/xbits-healthcheck-status-socket"]
+
+ENTRYPOINT ["/usr/local/bin/xbits-entrypoint"]

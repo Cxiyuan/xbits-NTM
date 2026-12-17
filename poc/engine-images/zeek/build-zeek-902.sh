@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
-# Build the final xbits-zeek:9.0.2 delivery image from the repository tree.
+# Build the self-contained xbits-zeek:9.0.2 image from the repository tree.
+# CI uses the GitHub Actions OCI release workflow; this script is a developer
+# convenience and consumes the same pinned public source definition.
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 BUILT_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
@@ -9,7 +11,7 @@ URL="https://github.com/zeek/zeek/releases/download/v9.0.2/zeek-9.0.2.tar.gz"
 REVISION="98e0626d6dd9cc2169adce66628d49f88e523cc5"
 PLUGIN_VERSION="$(tr -d '[:space:]' < "$ROOT/poc/zeek-plugin-xbits-logwriter/VERSION")"
 python3 "$ROOT/scripts/ci/verify_zeek_site.py" --pre-build
-docker build --network=host \
+docker build \
   --build-arg VERSION="$VERSION" \
   --build-arg REVISION="$REVISION" \
   --build-arg SOURCE_SHA256="$SHA" \

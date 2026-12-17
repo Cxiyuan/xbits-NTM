@@ -1,0 +1,339 @@
+name: Engine Images
+
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/engine-images.yml"
+      - "poc/engine-images/**"
+      - "poc/zeek-plugin-xbits-logwriter/**"
+      - "poc/zeek-site/**"
+      - "poc/xbits-ndpi-exporter/**"
+      - "poc/capture-gateway/deploy/xbits-healthcheck-*.sh"
+      - "scripts/ci/release_engine_image.py"
+      - "tests/ci/test_engine_image_*.py"
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/engine-images.yml"
+      - "poc/engine-images/**"
+      - "poc/zeek-plugin-xbits-logwriter/**"
+      - "poc/zeek-site/**"
+      - "poc/xbits-ndpi-exporter/**"
+      - "poc/capture-gateway/deploy/xbits-healthcheck-*.sh"
+      - "scripts/ci/release_engine_image.py"
+      - "tests/ci/test_engine_image_*.py"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: engine-images-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  BUILD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+  DOCKER_BUILDKIT: "1"
+  DOCKER_DEFAULT_PLATFORM: linux/amd64
+
+jobs:
+  validate:
+    name: Engine release validation
+    if: github.event_name != 'pull_request' || github.event.pull_request.user.login == 'Cxiyuan'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.BUILD_SHA }}
+          persist-credentials: false
+          fetch-depth: 1
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12.8"
+          cache: pip
+          cache-dependency-path: ci/requirements.txt
+
+      - name: Install pinned validation tooling
+        run: python -m pip install --disable-pip-version-check -r ci/requirements.txt
+
+      - name: Validate release evidence and workflow contracts
+        env:
+          PYTHONDONTWRITEBYTECODE: "1"
+        run: |
+          set -euo pipefail
+          python3 -B -m unittest -v \
+            tests.ci.test_engine_image_release \
+            tests.ci.test_engine_image_workflow
+          python3 -B scripts/ci/repo_health.py
+
+  engine-image:
+    name: Engine image ${{ matrix.engine }} ${{ matrix.version }}
+    needs: validate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - engine: suricata
+            version: 8.0.8
+            dockerfile: poc/engine-images/suricata/Dockerfile
+            source_repository: OISF/suricata
+            source_revision: 89d2ac5e371873c32c8acbd7a02170a99c39bb0c
+            source_tree: 33e7a9e8d78cd3df8f75f090458c9c28ceca9c70
+            source_url: https://www.openinfosecfoundation.org/download/suricata-8.0.8.tar.gz
+            source_sha256: bb56bbaeb4da81b4c90e61148f93b789ea924412207388bc9cba0a7ac6a24a8f
+          - engine: zeek
+            version: 9.0.2
+            dockerfile: poc/engine-images/zeek/Dockerfile.zeek-902
+            source_repository: zeek/zeek
+            source_revision: 98e0626d6dd9cc2169adce66628d49f88e523cc5
+            source_tree: c6aaa55f1859366522dddcfdce60d9807827ef03
+            source_url: https://github.com/zeek/zeek/releases/download/v9.0.2/zeek-9.0.2.tar.gz
+            source_sha256: 6436585307912d539ebc57b6bc78e579bc8c5bbed189b56c87ad8f24010a316a
+          - engine: ndpi
+            version: 6.0.0
+            dockerfile: poc/engine-images/ndpi/Dockerfile.ndpi-exporter
+            source_repository: ntop/nDPI
+            source_revision: 1a5293396337f9a72dfee1fa070b2c4b0a0a3aaf
+            source_tree: d37d5ede0d31b44c13fdc861f6f232a10f5821fe
+            source_url: https://github.com/ntop/nDPI/archive/refs/tags/6.0.tar.gz
+            source_sha256: 21fc40cab5505942c0b21d9bbaf73e9adf8162ddfe782e4cd072cab855a2eda9
+    env:
+      IMAGE: xbits-${{ matrix.engine }}:${{ matrix.version }}-${{ github.event.pull_request.head.sha || github.sha }}
+      ARTIFACT_NAME: xbits-engine-${{ matrix.engine }}-${{ matrix.version }}-linux-amd64-${{ github.event.pull_request.head.sha || github.sha }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.BUILD_SHA }}
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Record deterministic build timestamp
+        id: build-time
+        shell: bash
+        run: |
+          set -euo pipefail
+          built_at="$(git show -s --format=%cI "$BUILD_SHA")"
+          source_date_epoch="$(git show -s --format=%ct "$BUILD_SHA")"
+          printf 'built_at=%s\n' "$built_at" >> "$GITHUB_OUTPUT"
+          printf 'SOURCE_DATE_EPOCH=%s\n' "$source_date_epoch" >> "$GITHUB_ENV"
+
+      - name: Free runner disk space for source builds
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h /
+
+      - name: Install archive verification tooling
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends zstd
+
+      - name: Configure Buildx
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+
+      - name: Build and load pinned OCI image
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
+        with:
+          context: .
+          file: ${{ matrix.dockerfile }}
+          platforms: linux/amd64
+          tags: ${{ env.IMAGE }}
+          build-args: |
+            VERSION=${{ matrix.version }}
+            REVISION=${{ matrix.source_revision }}
+            SOURCE_URL=${{ matrix.source_url }}
+            SOURCE_SHA256=${{ matrix.source_sha256 }}
+            BUILT_AT=${{ steps.build-time.outputs.built_at }}
+          cache-from: type=gha,scope=xbits-engine-${{ matrix.engine }}
+          cache-to: type=gha,mode=max,scope=xbits-engine-${{ matrix.engine }}
+          load: true
+          outputs: type=oci,dest=dist/image.oci.tar
+          provenance: false
+          sbom: false
+
+      - name: Smoke-test Suricata runtime and rule load
+        if: matrix.engine == 'suricata'
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker run --rm --network=none "$IMAGE" -V
+          docker run --rm --network=none "$IMAGE" -T
+
+      - name: Smoke-test Zeek runtime and plugin
+        if: matrix.engine == 'zeek'
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker run --rm --network=none --entrypoint /bin/sh "$IMAGE" -c '
+            set -eu
+            zeek -v
+            test "$(zeek-config --version)" = "9.0.2"
+            zeek -N | grep -q "^Xbits::LogWriter "
+            test "$(zeek -e "print Log::default_writer;")" = "Log::WRITER_XBITSLOGWRITER"
+            test "$(zeek -e "print \"ok\";")" = "ok"
+          '
+
+      - name: Smoke-test nDPI exporter runtime
+        if: matrix.engine == 'ndpi'
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker run --rm --network=none --entrypoint /bin/sh "$IMAGE" -c '
+            set -eu
+            xbits-ndpi-exporter --version | grep -F "nDPI 6.0.0"
+            test -x /opt/xbits/ndpi/bin/xbits-ndpi-exporter
+            ldd /opt/xbits/ndpi/bin/xbits-ndpi-exporter | grep -F libndpi
+          '
+
+      - name: Materialize and round-trip zstd OCI artifact
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p release
+          archive="release/${ARTIFACT_NAME}.oci.tar"
+          mv dist/image.oci.tar "$archive"
+          zstd -T0 -19 --long=27 -o "${archive}.zst" "$archive"
+          zstd -dc "${archive}.zst" | cmp - "$archive"
+          sha256sum "$archive" "${archive}.zst"
+
+      - name: Generate image release evidence
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 scripts/ci/release_engine_image.py inspect \
+            --engine "${{ matrix.engine }}" \
+            --version "${{ matrix.version }}" \
+            --commit "$BUILD_SHA" \
+            --image "$IMAGE" \
+            --oci-archive "release/${ARTIFACT_NAME}.oci.tar" \
+            --output-dir release \
+            --source-repository "${{ matrix.source_repository }}" \
+            --source-revision "${{ matrix.source_revision }}" \
+            --source-tree "${{ matrix.source_tree }}" \
+            --source-url "${{ matrix.source_url }}" \
+            --source-sha256 "${{ matrix.source_sha256 }}"
+
+      - name: Verify release evidence checksums
+        working-directory: release
+        shell: bash
+        run: |
+          set -euo pipefail
+          sha256sum -c SHA256SUMS
+          python3 - <<'PY'
+          import json
+          import pathlib
+          document = json.loads(pathlib.Path("image-release.json").read_text(encoding="utf-8"))
+          assert document["status"] == "pass"
+          assert document["build"]["source"] == "github_actions"
+          assert document["image"]["manifest_digest"].startswith("sha256:")
+          assert document["image"]["image_id"].startswith("sha256:")
+          assert document["runtime_inventory"]["file_count"] > 0
+          assert document["debian_packages"]["package_count"] >= 20
+          PY
+
+      - name: Upload engine image OCI and provenance
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: engine-image-${{ matrix.engine }}-linux-amd64-${{ env.BUILD_SHA }}
+          path: release/
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Publish matrix coordinates in the step summary
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY' >> "$GITHUB_STEP_SUMMARY"
+          import json
+          import pathlib
+          record = json.loads(pathlib.Path("release/image-release.json").read_text(encoding="utf-8"))
+          print(f"## {record['artifact_name']}")
+          print()
+          print(f"- image ID: `{record['image']['image_id']}`")
+          print(f"- OCI manifest digest: `{record['image']['manifest_digest']}`")
+          print(f"- OCI config digest: `{record['image']['config_digest']}`")
+          print(f"- runtime tree digest: `{record['runtime_inventory']['tree_digest']}`")
+          for artifact in record["artifacts"]:
+              print(f"- {artifact['name']}: `sha256:{artifact['sha256']}`")
+          PY
+
+  engine-images-manifest:
+    name: Engine images manifest
+    needs: engine-image
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.BUILD_SHA }}
+          persist-credentials: false
+          fetch-depth: 1
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12.8"
+          cache: false
+
+      - name: Download all matrix release artifacts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: engine-image-*-linux-amd64-${{ env.BUILD_SHA }}
+          path: incoming
+          merge-multiple: false
+
+      - name: Aggregate authoritative images.json provenance
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 scripts/ci/release_engine_image.py aggregate \
+            --input-root incoming \
+            --output-dir release \
+            --expected-commit "$BUILD_SHA"
+          cd release
+          sha256sum -c SHA256SUMS
+
+      - name: Upload aggregate images.json provenance
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: engine-images-linux-amd64-${{ env.BUILD_SHA }}
+          path: release/
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Publish aggregate coordinates in the step summary
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY' >> "$GITHUB_STEP_SUMMARY"
+          import json
+          import pathlib
+          document = json.loads(pathlib.Path("release/images.json").read_text(encoding="utf-8"))
+          print("## Engine images Actions provenance")
+          print()
+          print(f"- head: `{document['head_sha']}`")
+          print(f"- run: {document['run_url']} attempt {document['run_attempt']}")
+          for image in document["images"]:
+              print(
+                  f"- {image['engine']} {image['version']}: "
+                  f"id `{image['image']['image_id']}`, "
+                  f"manifest `{image['image']['manifest_digest']}`"
+              )
+          PY

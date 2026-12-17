@@ -1,0 +1,770 @@
+#!/usr/bin/env python3
+"""Create and aggregate GitHub Actions engine-image release evidence.
+
+The release workflow builds one image per matrix job and then calls ``inspect``.
+The aggregate job downloads those artifacts and calls ``aggregate``. All evidence
+is derived from the OCI layout, the loaded image, and the container filesystem;
+none of the displayed digests are caller-supplied.
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import re
+import shutil
+import stat
+import subprocess
+import sys
+import tarfile
+import tempfile
+from datetime import datetime, timezone
+from pathlib import Path, PurePosixPath
+from typing import Any, Iterable
+
+
+SCHEMA_VERSION = 1
+ENGINES = {
+    "suricata": "8.0.8",
+    "zeek": "9.0.2",
+    "ndpi": "6.0.0",
+}
+SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+COMMIT_RE = re.compile(r"^[0-9a-f]{40}$")
+DIGEST_RE = re.compile(r"^sha256:([0-9a-f]{64})$")
+PLATFORM = {"os": "linux", "architecture": "amd64"}
+EPHEMERAL_RUNTIME_PATHS = frozenset(
+    {
+        "dev",
+        "proc",
+        "sys",
+        "etc/hostname",
+        "etc/hosts",
+        "etc/resolv.conf",
+    }
+)
+
+
+class ReleaseEvidenceError(RuntimeError):
+    """Raised when image release evidence is incomplete or inconsistent."""
+
+
+def utc_now() -> str:
+    return datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace(
+        "+00:00", "Z"
+    )
+
+
+def sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def canonical_bytes(value: Any) -> bytes:
+    return json.dumps(value, sort_keys=True, separators=(",", ":")).encode("utf-8")
+
+
+def write_json(path: Path, value: Any) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(value, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+
+
+def _digest_hex(value: str, field: str) -> str:
+    match = DIGEST_RE.fullmatch(value)
+    if match is None:
+        raise ReleaseEvidenceError(f"{field} must be a sha256 digest: {value!r}")
+    return match.group(1)
+
+
+def _verify_descriptor_bytes(data: bytes, descriptor: dict[str, Any], field: str) -> str:
+    digest_value = descriptor.get("digest")
+    if not isinstance(digest_value, str):
+        raise ReleaseEvidenceError(f"{field}.digest is missing")
+    expected = _digest_hex(digest_value, f"{field}.digest")
+    actual = hashlib.sha256(data).hexdigest()
+    if actual != expected:
+        raise ReleaseEvidenceError(
+            f"{field} digest mismatch: expected {expected}, got {actual}"
+        )
+    size = descriptor.get("size")
+    if not isinstance(size, int) or size < 0 or size != len(data):
+        raise ReleaseEvidenceError(
+            f"{field} size mismatch: descriptor={size!r}, actual={len(data)}"
+        )
+    return digest_value
+
+
+def _read_tar_file(archive: tarfile.TarFile, name: str) -> bytes:
+    try:
+        member = archive.getmember(name)
+    except KeyError as exc:
+        raise ReleaseEvidenceError(f"OCI archive is missing {name}") from exc
+    if not member.isfile():
+        raise ReleaseEvidenceError(f"OCI archive member {name} is not a regular file")
+    handle = archive.extractfile(member)
+    if handle is None:
+        raise ReleaseEvidenceError(f"cannot read OCI archive member {name}")
+    return handle.read()
+
+
+def inspect_oci_layout(path: Path) -> dict[str, Any]:
+    """Verify one platform image and return descriptor/config metadata."""
+    result: dict[str, Any] = {"archive": path.name, "archive_sha256": sha256_file(path)}
+    try:
+        archive = tarfile.open(path, "r:*")
+    except (OSError, tarfile.TarError) as exc:
+        raise ReleaseEvidenceError(f"cannot open OCI archive {path}: {exc}") from exc
+
+    with archive:
+        index_bytes = _read_tar_file(archive, "index.json")
+        try:
+            index = json.loads(index_bytes)
+        except json.JSONDecodeError as exc:
+            raise ReleaseEvidenceError("OCI index.json is invalid JSON") from exc
+        if index.get("schemaVersion") != 2 or not isinstance(index.get("manifests"), list):
+            raise ReleaseEvidenceError("OCI index.json has an unsupported schema")
+        result["oci_index_digest"] = "sha256:" + hashlib.sha256(index_bytes).hexdigest()
+
+        selected: dict[str, Any] | None = None
+        candidates: list[dict[str, Any]] = []
+        for descriptor in index["manifests"]:
+            if not isinstance(descriptor, dict):
+                continue
+            platform = descriptor.get("platform")
+            if isinstance(platform, dict) and (
+                platform.get("os"),
+                platform.get("architecture"),
+            ) == (PLATFORM["os"], PLATFORM["architecture"]):
+                candidates.append(descriptor)
+        if len(candidates) == 1:
+            selected = candidates[0]
+        elif len(index["manifests"]) == 1 and isinstance(index["manifests"][0], dict):
+            selected = index["manifests"][0]
+        if selected is None:
+            raise ReleaseEvidenceError(
+                "OCI archive must contain exactly one linux/amd64 image manifest"
+            )
+
+        manifest_hex = _digest_hex(str(selected.get("digest", "")), "OCI image digest")
+        manifest_bytes = _read_tar_file(archive, f"blobs/sha256/{manifest_hex}")
+        manifest_digest = _verify_descriptor_bytes(manifest_bytes, selected, "OCI image")
+        try:
+            manifest = json.loads(manifest_bytes)
+        except json.JSONDecodeError as exc:
+            raise ReleaseEvidenceError("OCI image manifest is invalid JSON") from exc
+        if manifest.get("schemaVersion") != 2:
+            raise ReleaseEvidenceError("OCI image manifest has an unsupported schema")
+        config_descriptor = manifest.get("config")
+        if not isinstance(config_descriptor, dict):
+            raise ReleaseEvidenceError("OCI image manifest is missing config")
+        config_hex = _digest_hex(
+            str(config_descriptor.get("digest", "")), "OCI config digest"
+        )
+        config_bytes = _read_tar_file(archive, f"blobs/sha256/{config_hex}")
+        config_digest = _verify_descriptor_bytes(
+            config_bytes, config_descriptor, "OCI config"
+        )
+        try:
+            config = json.loads(config_bytes)
+        except json.JSONDecodeError as exc:
+            raise ReleaseEvidenceError("OCI config is invalid JSON") from exc
+
+        layers: list[dict[str, Any]] = []
+        for position, descriptor in enumerate(manifest.get("layers", [])):
+            if not isinstance(descriptor, dict):
+                raise ReleaseEvidenceError(f"OCI layer {position} is not an object")
+            layer_hex = _digest_hex(
+                str(descriptor.get("digest", "")), f"OCI layer {position} digest"
+            )
+            layer_bytes = _read_tar_file(archive, f"blobs/sha256/{layer_hex}")
+            layer_digest = _verify_descriptor_bytes(
+                layer_bytes, descriptor, f"OCI layer {position}"
+            )
+            layers.append(
+                {
+                    "position": position,
+                    "digest": layer_digest,
+                    "size": len(layer_bytes),
+                    "media_type": descriptor.get("mediaType"),
+                }
+            )
+
+    os_name = config.get("os")
+    architecture = config.get("architecture")
+    if os_name != PLATFORM["os"] or architecture != PLATFORM["architecture"]:
+        raise ReleaseEvidenceError(
+            f"OCI config platform is {os_name}/{architecture}, expected linux/amd64"
+        )
+    result.update(
+        {
+            "manifest_digest": manifest_digest,
+            "config_digest": config_digest,
+            "layers": layers,
+            "rootfs_diff_ids": list((config.get("rootfs") or {}).get("diff_ids", [])),
+            "labels": dict((config.get("config") or {}).get("Labels") or {}),
+            "platform": dict(PLATFORM),
+        }
+    )
+    return result
+
+
+def _docker_json(*args: str) -> Any:
+    process = subprocess.run(
+        ["docker", *args],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    if process.returncode != 0:
+        detail = (process.stderr or process.stdout).strip()
+        raise ReleaseEvidenceError(f"docker {' '.join(args)} failed: {detail}")
+    try:
+        return json.loads(process.stdout)
+    except json.JSONDecodeError as exc:
+        raise ReleaseEvidenceError(f"docker {' '.join(args)} returned invalid JSON") from exc
+
+
+def inspect_loaded_image(image: str) -> dict[str, Any]:
+    values = _docker_json("image", "inspect", image)
+    if not isinstance(values, list) or len(values) != 1 or not isinstance(values[0], dict):
+        raise ReleaseEvidenceError(f"docker image inspect did not return one image for {image}")
+    value = values[0]
+    image_id = value.get("Id")
+    if not isinstance(image_id, str) or DIGEST_RE.fullmatch(image_id) is None:
+        raise ReleaseEvidenceError("docker image inspect did not return a sha256 image ID")
+    config = value.get("Config") or {}
+    rootfs = value.get("RootFS") or {}
+    return {
+        "tag": image,
+        "image_id": image_id,
+        "size_bytes": int(value.get("Size") or 0),
+        "architecture": value.get("Architecture"),
+        "os": value.get("Os"),
+        "repo_digests": list(value.get("RepoDigests") or []),
+        "labels": dict(config.get("Labels") or {}),
+        "rootfs_diff_ids": list(rootfs.get("Layers") or []),
+    }
+
+
+def _normalize_member_name(name: str) -> str:
+    normalized = name.replace("\\", "/")
+    while normalized.startswith("./"):
+        normalized = normalized[2:]
+    path = PurePosixPath(normalized)
+    if path.is_absolute() or ".." in path.parts:
+        raise ReleaseEvidenceError(f"unsafe member path from docker export: {name!r}")
+    return str(path)
+
+
+def _excluded_runtime_path(name: str) -> bool:
+    return any(name == item or name.startswith(item + "/") for item in EPHEMERAL_RUNTIME_PATHS)
+
+
+def inspect_runtime_files(image: str) -> tuple[dict[str, Any], str]:
+    create = subprocess.run(
+        ["docker", "create", image],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    if create.returncode != 0:
+        raise ReleaseEvidenceError(
+            "docker create failed while inventorying runtime files: "
+            + (create.stderr or create.stdout).strip()
+        )
+    container_id = create.stdout.strip()
+    if not container_id:
+        raise ReleaseEvidenceError("docker create returned an empty container ID")
+
+    entries: list[dict[str, Any]] = []
+    process: subprocess.Popen[bytes] | None = None
+    try:
+        process = subprocess.Popen(
+            ["docker", "export", container_id],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+        assert process.stdout is not None
+        with tarfile.open(fileobj=process.stdout, mode="r|") as export:
+            for member in export:
+                name = _normalize_member_name(member.name)
+                if not name or _excluded_runtime_path(name):
+                    continue
+                entry: dict[str, Any] = {
+                    "path": "/" + name,
+                    "mode": format(stat.S_IMODE(member.mode), "04o"),
+                    "uid": member.uid,
+                    "gid": member.gid,
+                }
+                if member.isdir():
+                    entry["kind"] = "directory"
+                elif member.issym():
+                    entry["kind"] = "symlink"
+                    entry["link_target"] = member.linkname
+                elif member.islnk():
+                    entry["kind"] = "hardlink"
+                    entry["link_target"] = "/" + _normalize_member_name(member.linkname)
+                elif member.isfile():
+                    handle = export.extractfile(member)
+                    if handle is None:
+                        raise ReleaseEvidenceError(f"cannot read exported file {name}")
+                    digest = hashlib.sha256()
+                    size = 0
+                    for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+                        size += len(chunk)
+                        digest.update(chunk)
+                    entry.update(
+                        {
+                            "kind": "file",
+                            "size": size,
+                            "sha256": digest.hexdigest(),
+                        }
+                    )
+                else:
+                    entry["kind"] = "special"
+                entries.append(entry)
+        stderr = process.stderr.read().decode("utf-8", "replace") if process.stderr else ""
+        if process.wait() != 0:
+            raise ReleaseEvidenceError(f"docker export failed: {stderr.strip()}")
+    finally:
+        if process is not None and process.poll() is None:
+            process.kill()
+            process.wait()
+        subprocess.run(
+            ["docker", "rm", "-f", container_id],
+            check=False,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+
+    entries.sort(key=lambda item: item["path"])
+    tree = hashlib.sha256()
+    for entry in entries:
+        tree.update(
+            canonical_bytes(
+                {
+                    key: entry.get(key)
+                    for key in (
+                        "path",
+                        "kind",
+                        "mode",
+                        "uid",
+                        "gid",
+                        "size",
+                        "sha256",
+                        "link_target",
+                    )
+                }
+            )
+        )
+        tree.update(b"\n")
+    tree_digest = "sha256:" + tree.hexdigest()
+    return (
+        {
+            "scope": "merged container rootfs; dev/proc/sys and Docker-generated resolv/hosts files excluded",
+            "file_count": len(entries),
+            "tree_digest": tree_digest,
+            "files": entries,
+        },
+        tree_digest,
+    )
+
+
+def inspect_debian_packages(image: str) -> bytes:
+    command = (
+        "LC_ALL=C dpkg-query -W -f='${binary:Package}\\t${Version}\\t${Architecture}\\n' "
+        "| LC_ALL=C sort"
+    )
+    process = subprocess.run(
+        ["docker", "run", "--rm", "--network=none", "--entrypoint", "/bin/sh", image, "-c", command],
+        check=False,
+        capture_output=True,
+    )
+    if process.returncode != 0:
+        raise ReleaseEvidenceError(
+            "dpkg-query failed in the runtime image: "
+            + process.stderr.decode("utf-8", "replace").strip()
+        )
+    lines = [line for line in process.stdout.splitlines() if line.strip()]
+    if len(lines) < 20:
+        raise ReleaseEvidenceError(
+            f"dpkg inventory returned only {len(lines)} packages; expected at least 20"
+        )
+    return b"\n".join(lines) + b"\n"
+
+
+def _github_provenance(expected_commit: str) -> dict[str, Any]:
+    required = (
+        "GITHUB_REPOSITORY",
+        "GITHUB_RUN_ID",
+        "GITHUB_RUN_ATTEMPT",
+        "GITHUB_SERVER_URL",
+        "GITHUB_WORKFLOW_REF",
+        "GITHUB_EVENT_NAME",
+        "GITHUB_REF",
+    )
+    missing = [name for name in required if not os.environ.get(name)]
+    if missing:
+        raise ReleaseEvidenceError(
+            "missing GitHub Actions provenance environment: " + ", ".join(missing)
+        )
+    repository = os.environ["GITHUB_REPOSITORY"]
+    server = os.environ["GITHUB_SERVER_URL"].rstrip("/")
+    run_id = os.environ["GITHUB_RUN_ID"]
+    try:
+        attempt = int(os.environ["GITHUB_RUN_ATTEMPT"])
+    except ValueError as exc:
+        raise ReleaseEvidenceError("GITHUB_RUN_ATTEMPT must be an integer") from exc
+    return {
+        "source": "github_actions",
+        "repository": repository,
+        "workflow_ref": os.environ["GITHUB_WORKFLOW_REF"],
+        "event_name": os.environ["GITHUB_EVENT_NAME"],
+        "ref": os.environ["GITHUB_REF"],
+        "head_sha": expected_commit,
+        "run_id": run_id,
+        "run_attempt": attempt,
+        "run_url": f"{server}/{repository}/actions/runs/{run_id}",
+    }
+
+
+def _validate_source_inputs(args: argparse.Namespace) -> None:
+    if args.engine not in ENGINES:
+        raise ReleaseEvidenceError(f"unsupported engine: {args.engine}")
+    if args.version != ENGINES[args.engine]:
+        raise ReleaseEvidenceError(
+            f"{args.engine} version must be {ENGINES[args.engine]}, got {args.version}"
+        )
+    if COMMIT_RE.fullmatch(args.commit) is None:
+        raise ReleaseEvidenceError("--commit must be a full 40-character lowercase SHA")
+    if COMMIT_RE.fullmatch(args.source_revision) is None:
+        raise ReleaseEvidenceError(
+            "--source-revision must be a full 40-character lowercase SHA"
+        )
+    if COMMIT_RE.fullmatch(args.source_tree) is None:
+        raise ReleaseEvidenceError("--source-tree must be a full 40-character lowercase SHA")
+    if SHA256_RE.fullmatch(args.source_sha256) is None:
+        raise ReleaseEvidenceError("--source-sha256 must be 64 lowercase hex characters")
+
+
+def _validate_labels(
+    labels: dict[str, Any],
+    engine: str,
+    version: str,
+    source_url: str,
+    source_sha256: str,
+    source_revision: str,
+) -> None:
+    required = {
+        "org.opencontainers.image.version": version,
+        "org.opencontainers.image.revision": source_revision,
+        "org.opencontainers.image.source.url": source_url,
+        "org.opencontainers.image.source.sha256": source_sha256,
+        "org.xbits.image.role": "runtime-engine",
+        "org.xbits.image.stage": "final",
+        "org.xbits.image.delivery_eligible": "true",
+    }
+    mismatches = [
+        f"{key}={labels.get(key)!r} expected {value!r}"
+        for key, value in required.items()
+        if labels.get(key) != value
+    ]
+    if labels.get("org.opencontainers.image.title") != f"xbits-{engine}":
+        mismatches.append("org.opencontainers.image.title does not match the engine")
+    if mismatches:
+        raise ReleaseEvidenceError("image labels do not match release inputs: " + "; ".join(mismatches))
+
+
+def create_release_evidence(args: argparse.Namespace) -> Path:
+    _validate_source_inputs(args)
+    output_dir = args.output_dir.resolve()
+    oci_archive = args.oci_archive.resolve()
+    if not oci_archive.is_file():
+        raise ReleaseEvidenceError(f"OCI archive does not exist: {oci_archive}")
+    output_dir.mkdir(parents=True, exist_ok=True)
+
+    oci = inspect_oci_layout(oci_archive)
+    loaded = inspect_loaded_image(args.image)
+    _validate_labels(
+        loaded["labels"],
+        args.engine,
+        args.version,
+        args.source_url,
+        args.source_sha256,
+        args.source_revision,
+    )
+    if loaded["os"] != "linux" or loaded["architecture"] != "amd64":
+        raise ReleaseEvidenceError("loaded image is not linux/amd64")
+    if loaded["image_id"] != oci["config_digest"]:
+        raise ReleaseEvidenceError(
+            "loaded image ID differs from the OCI config digest: "
+            f"{loaded['image_id']} != {oci['config_digest']}"
+        )
+    if loaded["rootfs_diff_ids"] != oci["rootfs_diff_ids"]:
+        raise ReleaseEvidenceError("loaded rootfs diff IDs differ from the OCI config")
+    if not oci["layers"] or len(oci["layers"]) != len(oci["rootfs_diff_ids"]):
+        raise ReleaseEvidenceError("OCI layer count is zero or differs from rootfs diff IDs")
+
+    runtime, _ = inspect_runtime_files(args.image)
+    deb_packages = inspect_debian_packages(args.image)
+    runtime_path = output_dir / f"xbits-{args.engine}-runtime-files.json"
+    deb_path = output_dir / f"xbits-{args.engine}-deb-packages.txt"
+    write_json(
+        runtime_path,
+        {
+            "schema_version": SCHEMA_VERSION,
+            "engine": args.engine,
+            "version": args.version,
+            "image_id": loaded["image_id"],
+            **runtime,
+        },
+    )
+    deb_path.write_bytes(deb_packages)
+
+    artifact_name = (
+        f"xbits-engine-{args.engine}-{args.version}-linux-amd64-{args.commit}"
+    )
+    source = {
+        "repository": args.source_repository,
+        "revision": args.source_revision,
+        "tree": args.source_tree,
+        "url": args.source_url,
+        "sha256": args.source_sha256,
+    }
+    artifact_paths = (oci_archive, runtime_path, deb_path)
+    artifacts = [
+        {
+            "name": path.name,
+            "sha256": sha256_file(path),
+            "size_bytes": path.stat().st_size,
+        }
+        for path in artifact_paths
+    ]
+    for compressed in (oci_archive.with_suffix(oci_archive.suffix + ".zst"), Path(str(oci_archive) + ".zst")):
+        if compressed.is_file():
+            artifacts.append(
+                {
+                    "name": compressed.name,
+                    "sha256": sha256_file(compressed),
+                    "size_bytes": compressed.stat().st_size,
+                    "compression": "zstd",
+                }
+            )
+            break
+
+    document = {
+        "schema_version": SCHEMA_VERSION,
+        "status": "pass",
+        "created_at": utc_now(),
+        "artifact_name": artifact_name,
+        "engine": args.engine,
+        "version": args.version,
+        "platform": dict(PLATFORM),
+        "source": source,
+        "build": _github_provenance(args.commit),
+        "image": {
+            **loaded,
+            "manifest_digest": oci["manifest_digest"],
+            "config_digest": oci["config_digest"],
+            "oci_index_digest": oci["oci_index_digest"],
+            "rootfs_diff_ids": oci["rootfs_diff_ids"],
+            "layers": oci["layers"],
+        },
+        "runtime_inventory": {
+            "file": runtime_path.name,
+            "sha256": sha256_file(runtime_path),
+            "file_count": runtime["file_count"],
+            "tree_digest": runtime["tree_digest"],
+        },
+        "debian_packages": {
+            "file": deb_path.name,
+            "sha256": sha256_file(deb_path),
+            "package_count": len(deb_packages.splitlines()),
+        },
+        "artifacts": artifacts,
+    }
+    release_path = output_dir / "image-release.json"
+    write_json(release_path, document)
+
+    checksum_path = output_dir / "SHA256SUMS"
+    checksum_lines = []
+    for path in sorted((*artifact_paths, release_path), key=lambda item: item.name):
+        checksum_lines.append(f"{sha256_file(path)}  {path.name}\n")
+    checksum_path.write_text("".join(checksum_lines), encoding="utf-8")
+    return release_path
+
+
+def _load_json_object(path: Path) -> dict[str, Any]:
+    try:
+        value = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise ReleaseEvidenceError(f"cannot load {path}: {exc}") from exc
+    if not isinstance(value, dict):
+        raise ReleaseEvidenceError(f"{path} must contain a JSON object")
+    return value
+
+
+def _verified_artifact_entries(release_dir: Path, document: dict[str, Any]) -> list[dict[str, Any]]:
+    entries = document.get("artifacts")
+    if not isinstance(entries, list) or not entries:
+        raise ReleaseEvidenceError("image-release.json artifacts must be a non-empty list")
+    verified: list[dict[str, Any]] = []
+    for entry in entries:
+        if not isinstance(entry, dict):
+            raise ReleaseEvidenceError("image-release.json artifact entry must be an object")
+        name = entry.get("name")
+        expected = entry.get("sha256")
+        expected_size = entry.get("size_bytes")
+        if not isinstance(name, str) or not name or PurePosixPath(name).name != name:
+            raise ReleaseEvidenceError(f"unsafe artifact name: {name!r}")
+        if not isinstance(expected, str) or SHA256_RE.fullmatch(expected) is None:
+            raise ReleaseEvidenceError(f"invalid artifact SHA-256 for {name}")
+        path = release_dir / name
+        if not path.is_file():
+            raise ReleaseEvidenceError(f"release artifact is missing: {path}")
+        actual_size = path.stat().st_size
+        if not isinstance(expected_size, int) or expected_size != actual_size:
+            raise ReleaseEvidenceError(f"release artifact size changed: {name}")
+        actual = sha256_file(path)
+        if actual != expected:
+            raise ReleaseEvidenceError(f"release artifact digest changed: {name}")
+        verified.append({**entry, "verified": True})
+    return verified
+
+
+def aggregate_release_dirs(input_root: Path, output_dir: Path, expected_commit: str) -> Path:
+    if COMMIT_RE.fullmatch(expected_commit) is None:
+        raise ReleaseEvidenceError("--expected-commit must be a full 40-character SHA")
+    release_paths = sorted(input_root.rglob("image-release.json"))
+    if not release_paths:
+        raise ReleaseEvidenceError("no image-release.json files were downloaded")
+
+    images: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    run_coordinates: set[tuple[str, int, str]] = set()
+    for release_path in release_paths:
+        release_dir = release_path.parent
+        document = _load_json_object(release_path)
+        if document.get("schema_version") != SCHEMA_VERSION or document.get("status") != "pass":
+            raise ReleaseEvidenceError(f"unsupported or failing release record: {release_path}")
+        engine = document.get("engine")
+        version = document.get("version")
+        if engine not in ENGINES or version != ENGINES[engine]:
+            raise ReleaseEvidenceError(f"unexpected engine/version in {release_path}")
+        if engine in seen:
+            raise ReleaseEvidenceError(f"duplicate engine release record: {engine}")
+        seen.add(engine)
+        build = document.get("build") or {}
+        if build.get("head_sha") != expected_commit:
+            raise ReleaseEvidenceError(
+                f"{engine} build head {build.get('head_sha')!r} differs from {expected_commit}"
+            )
+        run_coordinates.add(
+            (
+                str(build.get("run_id")),
+                int(build.get("run_attempt")),
+                str(build.get("repository")),
+            )
+        )
+        verified_artifacts = _verified_artifact_entries(release_dir, document)
+        images.append(
+            {
+                "engine": engine,
+                "version": version,
+                "artifact_name": document["artifact_name"],
+                "platform": document["platform"],
+                "source": document["source"],
+                "build": build,
+                "image": document["image"],
+                "runtime_inventory": document["runtime_inventory"],
+                "debian_packages": document["debian_packages"],
+                "artifacts": verified_artifacts,
+                "evidence_record": {
+                    "path": str(release_path.relative_to(input_root)),
+                    "sha256": sha256_file(release_path),
+                },
+            }
+        )
+    missing = sorted(set(ENGINES) - seen)
+    if missing:
+        raise ReleaseEvidenceError("missing engine release records: " + ", ".join(missing))
+    if len(run_coordinates) != 1:
+        raise ReleaseEvidenceError("engine release records span multiple workflow runs")
+
+    output_dir.mkdir(parents=True, exist_ok=True)
+    run_id, run_attempt, repository = next(iter(run_coordinates))
+    server = os.environ.get("GITHUB_SERVER_URL", "https://github.com").rstrip("/")
+    document = {
+        "schema_version": SCHEMA_VERSION,
+        "status": "pass",
+        "generated_at": utc_now(),
+        "local_only": False,
+        "evidence_source": "github_actions",
+        "head_sha": expected_commit,
+        "run_id": run_id,
+        "run_attempt": run_attempt,
+        "run_url": f"{server}/{repository}/actions/runs/{run_id}",
+        "images": sorted(images, key=lambda item: item["engine"]),
+    }
+    images_path = output_dir / "images.json"
+    alias_path = output_dir / "images-actions.json"
+    write_json(images_path, document)
+    shutil.copyfile(images_path, alias_path)
+    checksum_path = output_dir / "SHA256SUMS"
+    checksum_path.write_text(
+        "".join(
+            f"{sha256_file(path)}  {path.name}\n" for path in (images_path, alias_path)
+        ),
+        encoding="utf-8",
+    )
+    return images_path
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(description=__doc__)
+    subparsers = parser.add_subparsers(dest="command", required=True)
+
+    inspect_parser = subparsers.add_parser("inspect")
+    inspect_parser.add_argument("--engine", choices=sorted(ENGINES), required=True)
+    inspect_parser.add_argument("--version", required=True)
+    inspect_parser.add_argument("--commit", required=True)
+    inspect_parser.add_argument("--image", required=True)
+    inspect_parser.add_argument("--oci-archive", type=Path, required=True)
+    inspect_parser.add_argument("--output-dir", type=Path, required=True)
+    inspect_parser.add_argument("--source-repository", required=True)
+    inspect_parser.add_argument("--source-revision", required=True)
+    inspect_parser.add_argument("--source-tree", required=True)
+    inspect_parser.add_argument("--source-url", required=True)
+    inspect_parser.add_argument("--source-sha256", required=True)
+
+    aggregate_parser = subparsers.add_parser("aggregate")
+    aggregate_parser.add_argument("--input-root", type=Path, required=True)
+    aggregate_parser.add_argument("--output-dir", type=Path, required=True)
+    aggregate_parser.add_argument("--expected-commit", required=True)
+    return parser
+
+
+def main(argv: Iterable[str] | None = None) -> int:
+    args = build_parser().parse_args(list(argv) if argv is not None else None)
+    try:
+        if args.command == "inspect":
+            create_release_evidence(args)
+        else:
+            aggregate_release_dirs(
+                args.input_root.resolve(),
+                args.output_dir.resolve(),
+                args.expected_commit,
+            )
+    except ReleaseEvidenceError as exc:
+        print(f"release evidence error: {exc}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

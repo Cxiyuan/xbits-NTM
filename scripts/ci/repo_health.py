@@ -28,15 +28,18 @@ ROOT = Path(__file__).resolve().parents[2]
 CI_WORKFLOW = ROOT / ".github" / "workflows" / "ci.yml"
 WORKFLOW_DIR = CI_WORKFLOW.parent
 RULES_IMAGE_WORKFLOW = WORKFLOW_DIR / "rules-image.yml"
+ENGINE_IMAGE_WORKFLOW = WORKFLOW_DIR / "engine-images.yml"
 REPORT_PATH = ROOT / "ci-artifacts" / "repo-health.json"
 CONTRACT_FIXTURE = "tests/fixtures/item63-contracts-v0.6.1.tar.gz"
 
 REQUIRED_FILES = (
     ".gitignore",
     ".github/workflows/ci.yml",
+    ".github/workflows/engine-images.yml",
     "ci/requirements.txt",
     "ci/requirements-poc.txt",
     "scripts/ci/repo_health.py",
+    "scripts/ci/release_engine_image.py",
     "scripts/ci/contract_archive.py",
     "scripts/ci/contract_limitations.py",
     "scripts/ci/create_contract_fixture.py",
@@ -62,6 +65,9 @@ REQUIRED_FILES = (
     "src/xbits_ntm/db/db_observation_v1.schema.json",
     "src/xbits_ntm/db/db_algorithms_v1.json",
     "poc/zeek-plugin-xbits-db/CMakeLists.txt",
+    "poc/engine-images/suricata/Dockerfile",
+    "poc/engine-images/zeek/Dockerfile.zeek-902",
+    "poc/engine-images/ndpi/Dockerfile.ndpi-exporter",
     "poc/zeek-site/field-coverage-db-v0.7-r4.json",
     "src/xbits_ntm/schemas/contract-bundle-manifest-v1.schema.json",
     "src/xbits_ntm/schemas/contract-pin-v1.schema.json",
@@ -173,6 +179,12 @@ FORBIDDEN_RELEASE_ACTIONS = (
     "docker/login-action",
     "redhat-actions/buildah-build",
     "redhat-actions/push-to-registry",
+)
+ENGINE_RELEASE_BUILD_ACTION = (
+    "docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8"
+)
+ENGINE_RELEASE_BUILDX_ACTION = (
+    "docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f"
 )
 ISO_MARKERS = ("xbits-ntm-platform-", "xbits-ntm-probe-", ".iso")
 
@@ -370,6 +382,7 @@ def check_no_fake_build_release(
 ) -> str:
     for path, workflow in workflows.items():
         relative = path.relative_to(ROOT)
+        engine_release = path == ENGINE_IMAGE_WORKFLOW
         triggers = workflow.get("on")
         if isinstance(triggers, dict):
             if "release" in triggers:
@@ -407,7 +420,14 @@ def check_no_fake_build_release(
                         f"{relative}:{job_name} contains forbidden build/release "
                         f"token {token!r}"
                     )
-            for action in FORBIDDEN_RELEASE_ACTIONS:
+            forbidden_actions = FORBIDDEN_RELEASE_ACTIONS
+            if engine_release:
+                forbidden_actions = tuple(
+                    action
+                    for action in FORBIDDEN_RELEASE_ACTIONS
+                    if not action.startswith("docker/build-push-action")
+                )
+            for action in forbidden_actions:
                 if action in serialized:
                     raise AssertionError(
                         f"{relative}:{job_name} uses forbidden release action "
@@ -441,6 +461,155 @@ def check_no_fake_build_release(
     return (
         "no fake ISO build/release jobs, tag triggers, ISO artifacts, unpinned "
         "actions, non-x64 runners, or repository secret references"
+    )
+
+
+def check_engine_image_release_workflow(
+    workflows: dict[Path, dict[str, Any]],
+) -> str:
+    workflow = workflows.get(ENGINE_IMAGE_WORKFLOW)
+    if workflow is None:
+        raise AssertionError(".github/workflows/engine-images.yml is missing")
+    if workflow.get("permissions") != EXPECTED_PERMISSIONS:
+        raise AssertionError("engine-images.yml top-level permissions must be contents: read")
+
+    triggers = workflow.get("on")
+    if not isinstance(triggers, dict):
+        raise AssertionError("engine-images.yml must declare an on mapping")
+    for required in ("pull_request", "push", "workflow_dispatch"):
+        if required not in triggers:
+            raise AssertionError(f"engine-images.yml is missing the {required} trigger")
+    pull = triggers.get("pull_request")
+    push = triggers.get("push")
+    if not isinstance(pull, dict):
+        raise AssertionError("engine-images.yml pull_request trigger must be a mapping")
+    if not isinstance(push, dict) or push.get("branches") != ["main"]:
+        raise AssertionError("engine-images.yml push trigger must target main")
+    for trigger_name, trigger in (("pull_request", pull), ("push", push)):
+        paths = trigger.get("paths")
+        if not isinstance(paths, list) or not any(
+            str(item).startswith("poc/engine-images/") for item in paths
+        ):
+            raise AssertionError(
+                f"engine-images.yml {trigger_name} trigger must watch engine-image inputs"
+            )
+
+    jobs = workflow.get("jobs")
+    expected_jobs = {"validate", "engine-image", "engine-images-manifest"}
+    if not isinstance(jobs, dict) or set(jobs) != expected_jobs:
+        raise AssertionError(
+            "engine-images.yml jobs must be exactly validate, engine-image, and "
+            "engine-images-manifest"
+        )
+    for job_name, job in jobs.items():
+        if not isinstance(job, dict) or job.get("runs-on") != EXPECTED_RUNNER:
+            raise AssertionError(
+                f"engine-images.yml:{job_name} must use runs-on: {EXPECTED_RUNNER}"
+            )
+    validate_condition = str(jobs["validate"].get("if", "")).lower()
+    if (
+        "github.event_name != 'pull_request'" not in validate_condition
+        or "github.event.pull_request.user.login == 'cxiyuan'" not in validate_condition
+    ):
+        raise AssertionError(
+            "engine release jobs must run only for non-PR events or pull requests by Cxiyuan"
+        )
+
+    matrix_job = jobs["engine-image"]
+    matrix = ((matrix_job.get("strategy") or {}).get("matrix") or {}).get("include")
+    if not isinstance(matrix, list):
+        raise AssertionError("engine-image matrix include list is missing")
+    expected_engines = {"suricata": "8.0.8", "zeek": "9.0.2", "ndpi": "6.0.0"}
+    actual_engines = {
+        str(entry.get("engine")): str(entry.get("version"))
+        for entry in matrix
+        if isinstance(entry, dict)
+    }
+    if actual_engines != expected_engines:
+        raise AssertionError(
+            "engine-image matrix must pin suricata 8.0.8, zeek 9.0.2, and ndpi 6.0.0"
+        )
+    for entry in matrix:
+        for field in ("source_revision", "source_tree"):
+            if re.fullmatch(r"[0-9a-f]{40}", str(entry.get(field, ""))) is None:
+                raise AssertionError(f"engine matrix {field} must be a full git SHA")
+        if re.fullmatch(r"[0-9a-f]{64}", str(entry.get("source_sha256", ""))) is None:
+            raise AssertionError("engine matrix source_sha256 must be a full SHA-256")
+        if not str(entry.get("source_url", "")).startswith("https://"):
+            raise AssertionError("engine matrix source_url must use HTTPS")
+        if not str(entry.get("dockerfile", "")).startswith("poc/engine-images/"):
+            raise AssertionError("engine matrix dockerfile must live under poc/engine-images")
+
+    steps = matrix_job.get("steps")
+    if not isinstance(steps, list):
+        raise AssertionError("engine-image steps must be a list")
+    by_name = {
+        str(step.get("name")): step
+        for step in steps
+        if isinstance(step, dict) and step.get("name")
+    }
+    buildx = by_name.get("Configure Buildx") or {}
+    if buildx.get("uses") != ENGINE_RELEASE_BUILDX_ACTION:
+        raise AssertionError("engine-image must use the pinned setup-buildx action")
+    build = by_name.get("Build and load pinned OCI image") or {}
+    if build.get("uses") != ENGINE_RELEASE_BUILD_ACTION:
+        raise AssertionError("engine-image must use the approved pinned build-push action")
+    build_with = build.get("with") or {}
+    expected_inputs = {
+        "platforms": "linux/amd64",
+        "load": "true",
+        "provenance": "false",
+        "sbom": "false",
+    }
+    for key, expected in expected_inputs.items():
+        if str(build_with.get(key)) != expected:
+            raise AssertionError(f"engine-image build input {key} must be {expected}")
+    if "type=oci,dest=" not in str(build_with.get("outputs", "")):
+        raise AssertionError("engine-image build must export an OCI layout archive")
+    build_args = str(build_with.get("build-args", ""))
+    for field in ("VERSION=", "REVISION=", "SOURCE_URL=", "SOURCE_SHA256=", "BUILT_AT="):
+        if field not in build_args:
+            raise AssertionError(f"engine-image build-args is missing {field}")
+
+    uploads = [
+        step
+        for step in steps
+        if isinstance(step, dict)
+        and str(step.get("uses", "")).startswith("actions/upload-artifact@")
+    ]
+    if len(uploads) != 1:
+        raise AssertionError("engine-image must upload exactly one release artifact")
+    upload_with = uploads[0].get("with") or {}
+    if upload_with.get("if-no-files-found") != "error":
+        raise AssertionError("engine-image artifact upload must fail when evidence is missing")
+    if str(upload_with.get("retention-days")) != "30":
+        raise AssertionError("engine-image artifact retention-days must be 30")
+
+    aggregate = jobs["engine-images-manifest"]
+    aggregate_steps = aggregate.get("steps")
+    if not isinstance(aggregate_steps, list):
+        raise AssertionError("engine-images-manifest steps must be a list")
+    downloads = [
+        step
+        for step in aggregate_steps
+        if isinstance(step, dict)
+        and str(step.get("uses", "")).startswith("actions/download-artifact@")
+    ]
+    if len(downloads) != 1:
+        raise AssertionError("engine-images-manifest must download the matrix artifacts once")
+    download_with = downloads[0].get("with") or {}
+    if download_with.get("merge-multiple") != "false":
+        raise AssertionError("engine-image artifacts must retain their matrix directory names")
+    aggregate_runs = "\n".join(
+        str(step.get("run", ""))
+        for step in aggregate_steps
+        if isinstance(step, dict)
+    )
+    if "release_engine_image.py aggregate" not in aggregate_runs:
+        raise AssertionError("engine-images-manifest must invoke the aggregate evidence command")
+    return (
+        "three pinned linux/amd64 engines build real OCI artifacts, smoke-test, "
+        "inventory runtime/package contents, and aggregate images.json provenance"
     )
 
 
@@ -3177,9 +3346,14 @@ def main() -> int:
             record(name, partial(check, workflow))
     if workflows is None:
         record("no-fake-build-release", _fail_unparsed_workflow)
+        record("engine-image-release-workflow", _fail_unparsed_workflow)
         record("public-rules-exposure", _fail_unparsed_workflow)
     else:
         record("no-fake-build-release", partial(check_no_fake_build_release, workflows))
+        record(
+            "engine-image-release-workflow",
+            partial(check_engine_image_release_workflow, workflows),
+        )
         record("public-rules-exposure", partial(check_no_public_rules_exposure, workflows))
     record("no-tracked-rules-payload", check_no_tracked_rules_payload)
 

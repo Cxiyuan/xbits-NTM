@@ -3,6 +3,12 @@
   "local_only": true,
   "positioning": "engine runtime images, not detection-policy images; the only default rule is the test-only XBITS TEST ICMP (sid 9000001)",
   "note": "Local images only, never pushed. Frozen delivery images: xbits-zeek:9.0.2=sha256:311a4e0095b5973a2513461c3b1bc0f4413a286469dbf85ba5edcd98fa7aa254 (v0.7 Zeek 7-log field completion final r4 baked final manifest; supersedes invalid 8926e200, 4b58aeb8 pre-#76 manifest and a51fd12c) and xbits-ndpi:6.0.0=sha256:bec7d433e7c3a70be1aa81b4be0abde28691ef00c8c99aa54976cec83dddf499 (rebuilt from main 2b4997a with PR #75 exporter normalization support + org.xbits.image.stage=final, supersedes f0e1f7b2). 9.0.1 rollback-only (not delivery eligible).",
+  "actions_release": {
+    "workflow": ".github/workflows/engine-images.yml",
+    "artifact_prefix": "engine-images-linux-amd64-",
+    "authoritative_output": "images.json inside the aggregate Actions artifact; its local_only field is false and each image contains verified OCI, runtime, package, and run provenance",
+    "tracked_inventory_note": "This tracked file remains the local developer inventory; it is not evidence of an Actions build until the aggregate artifact names this repository head"
+  },
   "generated_at": "2026-12-16T03:29:58Z",
   "images": [
     {
