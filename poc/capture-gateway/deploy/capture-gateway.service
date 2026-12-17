@@ -16,6 +16,10 @@ Type=simple
 # initializes supplementary groups from the /etc/group membership).
 User=1000
 Group=xbits-sideband
+# Deterministic socket access for the peer-UID contract: engine data/status
+# sockets are group owned by xbits/xbits-io-*, and explicit groups also cover a
+# UID 1000 without a passwd entry (P3).
+SupplementaryGroups=xbits xbits-sideband xbits-io-suricata xbits-io-zeek xbits-io-ndpi
 # Only the gateway's own private runtime dir is managed here. The shared
 # /run/xbits tmpfs tree is deliberately NOT a RuntimeDirectory: systemd would
 # own its top level as User= (and recursively chown an existing tree back to
@@ -32,6 +36,9 @@ RuntimeDirectoryPreserve=yes
 # these steps, so the guard is required, not cosmetic.
 ExecStartPre=+/bin/sh -c 'set -eu; for d in /run /run/xbits; do if [ -L "$d" ]; then echo "xbits: refusing symlinked runtime path $d" >&2; exit 1; fi; done; install -d -o 0 -g 0 -m 0755 /run/xbits'
 ExecStartPre=+/bin/sh -c 'set -eu; for d in /run/xbits/sockets /run/xbits/ready /run/xbits/ready-tmp /run/xbits/sideband /run/xbits/status /run/xbits/config /run/xbits/recordings /run/xbits/suricata-logs; do if [ -L "$d" ]; then echo "xbits: refusing symlinked runtime path $d" >&2; exit 1; fi; done; install -d -o 1000 -g xbits-sideband -m 0755 /run/xbits/sockets /run/xbits/ready /run/xbits/ready-tmp /run/xbits/sideband; install -d -o 1000 -g xbits -m 0775 /run/xbits/status /run/xbits/config; install -d -o 1000 -g xbits-sideband -m 0770 /run/xbits/recordings; install -d -o 0 -g 0 -m 1777 /run/xbits/suricata-logs'
+# Fail closed before the binary starts: new-layout paths, the Suricata static
+# gate YAML, the renderer and the UID 1000 group contract (B1/B2/B3/B4).
+ExecStartPre=/opt/xbits-ntm/bin/xbits-deploy-preflight.sh --capture
 ExecStart=/opt/xbits-ntm/capture-gateway/bin/capture-gateway --config /etc/xbits-ntm/capture-gateway/config.json --state-dir /var/lib/xbits-ntm/capture-gateway
 # Polls the existing GET /readyz endpoint; a gateway that never becomes ready
 # fails this unit instead of sitting "active" with a dead control plane.

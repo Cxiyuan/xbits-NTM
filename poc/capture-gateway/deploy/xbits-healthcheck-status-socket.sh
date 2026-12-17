@@ -31,7 +31,7 @@ fi
 # 1. AF_PACKET handle owned by the engine PID.
 af_packet=0
 for fd in "$fd_dir"/*; do
-    [ -e "$fd" ] || continue
+    [ -L "$fd" ] || continue
     link=$(readlink "$fd" 2>/dev/null) || continue
     case "$link" in
         'socket:['*) ;;

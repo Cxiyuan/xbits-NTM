@@ -13,6 +13,10 @@ Type=simple
 # account's supplementary groups (xbits, xbits-io-*) provide socket access.
 User=1000
 Group=xbits-sideband
+# Socket group ownership (ApplySocketGroupOwnership) and connect checks need the
+# xbits-io-* groups; explicit entries also cover an account without a passwd
+# entry (B3).
+SupplementaryGroups=xbits xbits-sideband xbits-io-suricata xbits-io-zeek xbits-io-ndpi
 # No RuntimeDirectory=xbits: systemd would own /run/xbits as UID 1000 and the
 # root ExecStartPre steps below could be redirected through a symlink planted
 # in it. /run/xbits stays root:root 0755 and is created by root with a guard.
@@ -20,6 +24,9 @@ Group=xbits-sideband
 # see LOCAL-STATE.txt.
 ExecStartPre=+/bin/sh -c 'set -eu; for d in /run /run/xbits; do if [ -L "$d" ]; then echo "xbits-kafka-connector-gateway: refusing symlinked runtime path $d" >&2; exit 1; fi; done; install -d -o 0 -g 0 -m 0755 /run/xbits'
 ExecStartPre=+/bin/sh -c 'set -eu; for d in /run/xbits/sockets /run/xbits/ready /run/xbits/ready-tmp /run/xbits/sideband /run/xbits/status /run/xbits/config; do if [ -L "$d" ]; then echo "xbits-kafka-connector-gateway: refusing symlinked runtime path $d" >&2; exit 1; fi; done; install -d -o 1000 -g xbits-sideband -m 0755 /run/xbits/sockets /run/xbits/ready /run/xbits/ready-tmp /run/xbits/sideband; install -d -o 1000 -g xbits -m 0775 /run/xbits/status /run/xbits/config'
+# Fail closed before any socket: registration sidecar/state_root permissions,
+# the legacy /etc/xbits marker and the group contract (B1/B3/B4).
+ExecStartPre=+/opt/xbits-ntm/bin/xbits-deploy-preflight.sh --connector
 # Pure validation: does not create state, sockets or a Kafka client.
 ExecStartPre=/opt/xbits-ntm/connector-gateway/bin/xbits-kafka-connector-gateway --config /etc/xbits-ntm/connector-gateway/config.json --check-config
 ExecStart=/opt/xbits-ntm/connector-gateway/bin/xbits-kafka-connector-gateway --config /etc/xbits-ntm/connector-gateway/config.json

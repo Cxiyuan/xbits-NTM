@@ -122,11 +122,23 @@ class UnitFileTests(unittest.TestCase):
         self.assertEqual(1, len(starts))
         self.assertIn("/opt/xbits-ntm/capture-gateway/bin/capture-gateway", starts[0])
         self.assertIn("--config /etc/xbits-ntm/capture-gateway/config.json", starts[0])
-        # Manual mkdir dependency replaced by root-side ExecStartPre entries.
+        groups = unit_values(text, "SupplementaryGroups")[0].split()
+        for group in (
+            "xbits",
+            "xbits-sideband",
+            "xbits-io-suricata",
+            "xbits-io-zeek",
+            "xbits-io-ndpi",
+        ):
+            self.assertIn(group, groups)
+        # Manual mkdir dependency replaced by root-side ExecStartPre entries plus
+        # the shared read-only preflight (B1/B2/B3/B4).
         pres = unit_values(text, "ExecStartPre")
         self.assertTrue(pres)
-        self.assertTrue(all(item.startswith("+") for item in pres), pres)
         joined = "\n".join(pres)
+        self.assertIn("/opt/xbits-ntm/bin/xbits-deploy-preflight.sh --capture", pres)
+        root_steps = [item for item in pres if item.startswith("+")]
+        self.assertEqual(2, len(root_steps), root_steps)
         for path in (
             "/run/xbits/sockets",
             "/run/xbits/status",
@@ -142,20 +154,46 @@ class UnitFileTests(unittest.TestCase):
         self.assertEqual(["oneshot"], unit_values(text, "Type"))
         self.assertEqual(["yes"], unit_values(text, "RemainAfterExit"))
         self.assertEqual(
-            ["/usr/bin/docker compose -f /opt/xbits-ntm/capture-gateway/docker-compose.engines.yml up -d"],
+            ["/usr/bin/docker compose -f ${XBITS_ENGINE_COMPOSE} up -d"],
             unit_values(text, "ExecStart"),
         )
         self.assertEqual(
-            ["/usr/bin/docker compose -f /opt/xbits-ntm/capture-gateway/docker-compose.engines.yml down"],
+            ["/usr/bin/docker compose -f ${XBITS_ENGINE_COMPOSE} down"],
             unit_values(text, "ExecStop"),
         )
+        self.assertEqual(
+            ["XBITS_ENGINE_COMPOSE=/opt/xbits-ntm/capture-gateway/docker-compose.engines.yml"],
+            [
+                item
+                for item in unit_values(text, "Environment")
+                if item.startswith("XBITS_ENGINE_COMPOSE=")
+            ],
+        )
         after = unit_values(text, "After")[0].split()
-        for dependency in ("docker.service", "network-online.target", "capture-gateway.service"):
+        for dependency in (
+            "docker.service",
+            "network-online.target",
+            "capture-gateway.service",
+            "xbits-kafka-connector-gateway.service",
+        ):
             self.assertIn(dependency, after)
-        self.assertIn("network-online.target", unit_values(text, "Wants")[0].split())
+        wants = unit_values(text, "Wants")[0].split()
+        self.assertIn("network-online.target", wants)
+        self.assertIn("capture-gateway.service", wants)
+        self.assertIn("xbits-kafka-connector-gateway.service", wants)
         self.assertEqual(["multi-user.target"], unit_values(text, "WantedBy"))
         # Stopping this unit must never delete the tmpfs the containers mount.
         self.assertFalse(unit_values(text, "RuntimeDirectory"))
+        # Preflight + reboot-safe Zeek config render before compose (B5/P6).
+        pres = unit_values(text, "ExecStartPre")
+        self.assertIn(
+            "+/opt/xbits-ntm/bin/xbits-deploy-preflight.sh --engines", pres
+        )
+        render = [item for item in pres if "render-zeek-config.py" in item]
+        self.assertEqual(1, len(render), pres)
+        self.assertIn("/run/xbits/config/zeek-plugin.conf", render[0])
+        self.assertIn("XBITS_PROBE_ID", render[0])
+        self.assertIn("XBITS_CAPTURE_POINT_ID", render[0])
 
     def test_kafka_connector_gateway_unit(self) -> None:
         text = self.texts["xbits-kafka-connector-gateway"]
@@ -168,8 +206,18 @@ class UnitFileTests(unittest.TestCase):
         start = unit_values(text, "ExecStart")[0]
         self.assertIn("/opt/xbits-ntm/connector-gateway/bin/xbits-kafka-connector-gateway", start)
         self.assertIn("--config /etc/xbits-ntm/connector-gateway/config.json", start)
+        groups = unit_values(text, "SupplementaryGroups")[0].split()
+        for group in (
+            "xbits",
+            "xbits-sideband",
+            "xbits-io-suricata",
+            "xbits-io-zeek",
+            "xbits-io-ndpi",
+        ):
+            self.assertIn(group, groups)
         pre = "\n".join(unit_values(text, "ExecStartPre"))
         self.assertIn("--check-config", pre)
+        self.assertIn("/opt/xbits-ntm/bin/xbits-deploy-preflight.sh --connector", pre)
         # Comments may explain why initialization is manual; the executed
         # command lines must never auto-initialize or reset local state.
         executed = "\n".join(
@@ -211,11 +259,14 @@ class RootExecStartPreSecurityTests(unittest.TestCase):
                 scripts = exec_pre_scripts(text)
                 self.assertTrue(scripts, f"{name} needs privileged runtime-dir steps")
                 for script in scripts:
+                    commands = install_commands(script)
+                    if not commands:
+                        continue
                     self.assertIn('[ -L "$d" ]', script)
                     self.assertIn("exit 1", script)
                     guards = guard_lists(script)
                     self.assertTrue(guards, script)
-                    for _owner, targets in install_commands(script):
+                    for _owner, targets in commands:
                         for target in targets:
                             self.assertTrue(
                                 any(target in guard for guard in guards),
@@ -268,15 +319,20 @@ class HealthProbeTests(unittest.TestCase):
         # Must not rely on a bare file-existence check (stale after SIGKILL).
         self.assertNotIn("[ -S \"$sock\" ] && exit 0", text)
 
-    def test_suricata_probe_uses_eve_sockets_without_unix_command(self) -> None:
+    def test_suricata_probe_uses_capture_and_connector_readiness(self) -> None:
         text = (DEPLOY / "xbits-healthcheck-suricata.sh").read_text(encoding="utf-8")
         self.assertIn("suricata-*-eve.sock", text)
         self.assertIn("suricata-*-alert.sock", text)
         self.assertIn("/proc/net/packet", text)
-        # Freshness is scoped to the EVE socket paths: accepted stream sockets
-        # keep the listener path with St=03, so unrelated connected sockets in
-        # the process cannot fake EVE delivery.
+        # The EVE write path is: connector ingress owns the listening socket,
+        # Suricata connects as a client. The probe must check that readiness
+        # record (socket_ready.v1 + inode) and the connected client socket, and
+        # must NOT require Suricata PID 1 to own the listening socket (B6).
+        self.assertIn("xbits.socket_ready.v1", text)
+        self.assertIn("socket_inode", text)
+        self.assertIn('$4 == "00010000"', text)  # connector listener is alive
         self.assertIn('$8 == path && $5 == "0001" && $6 == "03"', text)
+        self.assertNotIn("listener owned by PID 1", text)
         # Comments may name suricatasc/unix-command as rejected options; only
         # executed lines matter.
         executed = "\n".join(
@@ -342,6 +398,16 @@ class ImageAndComposeHealthTests(unittest.TestCase):
     def test_ndpi_stop_grace_period_covers_drain(self) -> None:
         self.assertEqual("20s", self.compose["services"]["ndpi"]["stop_grace_period"])
 
+    def test_zeek_has_no_host_log_bind_mount(self) -> None:
+        zeek = self.compose["services"]["zeek"]
+        volumes = [str(item) for item in zeek.get("volumes", [])]
+        self.assertFalse(
+            any("/opt/zeek/logs" in item for item in volumes),
+            "zero-log policy: /opt/zeek/logs must not be a host bind mount",
+        )
+        self.assertIn("/opt/zeek/logs:rw,mode=1777", zeek.get("tmpfs", []))
+        self.assertIn("/run/xbits/config/zeek-plugin.conf:/etc/xbits/zeek-plugin.conf:ro", volumes)
+
 
 class PackagingTests(unittest.TestCase):
     def test_capture_workflow_packages_units_and_probes(self) -> None:
@@ -352,12 +418,16 @@ class PackagingTests(unittest.TestCase):
             "xbits-capture-gateway-ready.sh",
             "xbits-healthcheck-status-socket.sh",
             "xbits-healthcheck-suricata.sh",
+            "xbits-deploy-preflight.sh",
+            "engines.env.example",
         ):
             with self.subTest(name=name):
                 self.assertIn(f"cp deploy/{name} dist/artifact/{name}", workflow)
                 self.assertIn(f"dist/artifact/{name}", workflow)
         self.assertIn('"capture-gateway.service",', workflow)
         self.assertIn('"xbits-engines.service",', workflow)
+        self.assertIn('"xbits-deploy-preflight.sh",', workflow)
+        self.assertIn('"engines.env.example",', workflow)
 
     def test_kafka_workflow_packages_unit_and_probe(self) -> None:
         workflow = KAFKA_WORKFLOW.read_text(encoding="utf-8")
@@ -370,6 +440,14 @@ class PackagingTests(unittest.TestCase):
             with self.subTest(name=name):
                 self.assertIn(f"cp deploy/{name} dist/artifact/{name}", workflow)
                 self.assertIn(f"./{name}", workflow)
+        # The preflight has a single source in the capture deploy tree and is
+        # packaged into both artifacts.
+        self.assertIn(
+            "cp ../capture-gateway/deploy/xbits-deploy-preflight.sh "
+            "dist/artifact/xbits-deploy-preflight.sh",
+            workflow,
+        )
+        self.assertIn("./xbits-deploy-preflight.sh", workflow)
 
     def test_deployment_texts_document_enable_steps(self) -> None:
         deployment = (DEPLOY / "DEPLOYMENT.txt").read_text(encoding="utf-8")
@@ -387,7 +465,19 @@ class PackagingTests(unittest.TestCase):
         self.assertIn(
             "install -d -m 0750 -o 0 -g xbits-sideband /etc/xbits-ntm", deployment
         )
-        self.assertIn("install -m 0600 -o 0 -g 0 engines.env", deployment)
+        self.assertIn("install -m 0600 -o 0 -g 0 engines.env.example", deployment)
+        # B2: the unit gate path and the installed path must agree, not just be
+        # documented in prose.
+        self.assertIn("XBITS_SURICATA_CONFIG=/etc/suricata/suricata.yaml", deployment)
+        self.assertIn(
+            "install -m 0644 -o 0 -g 0 suricata.yaml /etc/suricata/suricata.yaml",
+            deployment,
+        )
+        self.assertIn(
+            "install -m 0755 xbits-deploy-preflight.sh /opt/xbits-ntm/bin/xbits-deploy-preflight.sh",
+            deployment,
+        )
+        self.assertIn("xbits-deploy-preflight.sh --all", deployment)
         local_state = (KAFKA_DEPLOY / "LOCAL-STATE.txt").read_text(encoding="utf-8")
         self.assertIn("systemctl daemon-reload", local_state)
         self.assertIn(

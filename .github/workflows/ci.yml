@@ -234,9 +234,12 @@ jobs:
           cp deploy/xbits-capture-gateway-ready.sh dist/artifact/xbits-capture-gateway-ready.sh
           cp deploy/xbits-healthcheck-status-socket.sh dist/artifact/xbits-healthcheck-status-socket.sh
           cp deploy/xbits-healthcheck-suricata.sh dist/artifact/xbits-healthcheck-suricata.sh
+          cp deploy/xbits-deploy-preflight.sh dist/artifact/xbits-deploy-preflight.sh
+          cp deploy/engines.env.example dist/artifact/engines.env.example
           chmod 0755 dist/artifact/xbits-capture-gateway-ready.sh \
             dist/artifact/xbits-healthcheck-status-socket.sh \
-            dist/artifact/xbits-healthcheck-suricata.sh
+            dist/artifact/xbits-healthcheck-suricata.sh \
+            dist/artifact/xbits-deploy-preflight.sh
           cp testdata/fixed-64b.pcap dist/artifact/sample-64b.pcap
           cp testdata/mixed-5tuple-be.pcap dist/artifact/sample-mixed-be.pcap
           chmod +x dist/artifact/p0-functional-check.sh
@@ -307,6 +310,8 @@ jobs:
               "xbits-capture-gateway-ready.sh",
               "xbits-healthcheck-status-socket.sh",
               "xbits-healthcheck-suricata.sh",
+              "xbits-deploy-preflight.sh",
+              "engines.env.example",
           }
           retired = {"images.json", "接入说明.txt"}
 
@@ -379,6 +384,8 @@ jobs:
             poc/capture-gateway/dist/artifact/xbits-capture-gateway-ready.sh
             poc/capture-gateway/dist/artifact/xbits-healthcheck-status-socket.sh
             poc/capture-gateway/dist/artifact/xbits-healthcheck-suricata.sh
+            poc/capture-gateway/dist/artifact/xbits-deploy-preflight.sh
+            poc/capture-gateway/dist/artifact/engines.env.example
           if-no-files-found: error
           retention-days: 14
 

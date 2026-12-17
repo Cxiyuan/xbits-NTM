@@ -2,15 +2,17 @@
 Description=xbits engine containers (suricata, zeek, ndpi) via docker compose
 Documentation=file:/opt/xbits-ntm/capture-gateway/DEPLOYMENT.txt
 Requires=docker.service
-After=docker.service network-online.target capture-gateway.service
-Wants=network-online.target
+# Boot closure: the engines need the capture control plane and the connector
+# data plane, and both are ordered ahead of this unit.
+After=docker.service network-online.target capture-gateway.service xbits-kafka-connector-gateway.service
+Wants=network-online.target capture-gateway.service xbits-kafka-connector-gateway.service
 StartLimitIntervalSec=60
 StartLimitBurst=10
 
 [Service]
 # compose is treated as a single oneshot unit: "up -d" at boot, "down" on stop.
-# The compose file itself is unchanged (same services, mounts and fail-closed
-# image/provenance variables); it is not edited here.
+# Same services and fail-closed image/provenance variables; the Zeek log
+# directory is an ephemeral tmpfs inside the container (zero-log policy).
 Type=oneshot
 RemainAfterExit=yes
 WorkingDirectory=/opt/xbits-ntm/capture-gateway
@@ -23,8 +25,13 @@ Environment=XBITS_ENGINE_COMPOSE=/opt/xbits-ntm/capture-gateway/docker-compose.e
 # gateway cannot redirect the root install steps through a symbolic link.
 ExecStartPre=+/bin/sh -c 'set -eu; for d in /run /run/xbits; do if [ -L "$d" ]; then echo "xbits-engines: refusing symlinked runtime path $d" >&2; exit 1; fi; done; install -d -o 0 -g 0 -m 0755 /run/xbits'
 ExecStartPre=+/bin/sh -c 'set -eu; for d in /run/xbits/sockets /run/xbits/ready /run/xbits/ready-tmp /run/xbits/sideband /run/xbits/status /run/xbits/config /run/xbits/recordings /run/xbits/suricata-logs; do if [ -L "$d" ]; then echo "xbits-engines: refusing symlinked runtime path $d" >&2; exit 1; fi; done; install -d -o 1000 -g xbits-sideband -m 0755 /run/xbits/sockets /run/xbits/ready /run/xbits/ready-tmp /run/xbits/sideband; install -d -o 1000 -g xbits -m 0775 /run/xbits/status /run/xbits/config; install -d -o 1000 -g xbits-sideband -m 0770 /run/xbits/recordings; install -d -o 0 -g 0 -m 1777 /run/xbits/suricata-logs'
-ExecStart=/usr/bin/docker compose -f /opt/xbits-ntm/capture-gateway/docker-compose.engines.yml up -d
-ExecStop=/usr/bin/docker compose -f /opt/xbits-ntm/capture-gateway/docker-compose.engines.yml down
+# engines.env is mandatory and fail-closed; /run/xbits is tmpfs, so the Zeek
+# plugin config is re-rendered on every boot instead of relying on a manual
+# step (P6).
+ExecStartPre=+/opt/xbits-ntm/bin/xbits-deploy-preflight.sh --engines
+ExecStartPre=+/bin/sh -c 'set -eu; : "${XBITS_PROBE_ID:?XBITS_PROBE_ID must be set in engines.env}"; : "${XBITS_CAPTURE_POINT_ID:?XBITS_CAPTURE_POINT_ID must be set in engines.env}"; exec python3 /opt/xbits-ntm/capture-gateway/render-zeek-config.py --probe-id "$XBITS_PROBE_ID" --iface "${CAPTURE_IFACE:-poc1}" --instance-id "${XBITS_ZEEK_INSTANCE_ID:-01}" --capture-point-id "$XBITS_CAPTURE_POINT_ID" --output /run/xbits/config/zeek-plugin.conf'
+ExecStart=/usr/bin/docker compose -f ${XBITS_ENGINE_COMPOSE} up -d
+ExecStop=/usr/bin/docker compose -f ${XBITS_ENGINE_COMPOSE} down
 TimeoutStartSec=300s
 TimeoutStopSec=120s
 

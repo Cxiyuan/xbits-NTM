@@ -165,11 +165,14 @@ Kafka connector gateway persistent local state (state_root/registration.json, --
 6. systemd units, boot start and runtime health
    The capture artifact ships the units and probes; no source tree is needed on
    the probe. From the unpacked artifact directory:
-     install -d -m 0755 /opt/xbits-ntm/capture-gateway/bin
+     install -d -m 0755 /opt/xbits-ntm/bin /opt/xbits-ntm/capture-gateway/bin
+     install -m 0755 xbits-deploy-preflight.sh /opt/xbits-ntm/bin/xbits-deploy-preflight.sh
      install -d -m 0750 -o 0 -g xbits-sideband /etc/xbits-ntm /etc/xbits-ntm/capture-gateway
      install -m 0640 -o 0 -g xbits-sideband config.example.json \
        /etc/xbits-ntm/capture-gateway/config.json
-     install -m 0600 -o 0 -g 0 engines.env \
+     # engines.env starts from the packaged template (no credentials in it) and
+     # must be filled in before the engines unit passes its preflight:
+     install -m 0600 -o 0 -g 0 engines.env.example \
        /etc/xbits-ntm/capture-gateway/engines.env
      install -m 0600 -o 0 -g 0 capture-gateway.env \
        /etc/xbits-ntm/capture-gateway/capture-gateway.env
@@ -179,8 +182,16 @@ Kafka connector gateway persistent local state (state_root/registration.json, --
      install -m 0644 docker-compose.engines.yml suricata.yaml \
        xbits-healthcheck-suricata.sh render-zeek-config.py \
        /opt/xbits-ntm/capture-gateway/
+     # capture-gateway.service keeps XBITS_SURICATA_CONFIG=/etc/suricata/suricata.yaml
+     # and fails closed when that gate file is missing, so install it here (the
+     # /opt copy above is the compose mount and must stay byte identical):
+     install -d -m 0755 -o 0 -g 0 /etc/suricata
+     install -m 0644 -o 0 -g 0 suricata.yaml /etc/suricata/suricata.yaml
      install -m 0644 capture-gateway.service xbits-engines.service /etc/systemd/system/
      systemctl daemon-reload
+     # Every item must PASS before enabling: the units run the same preflight as
+     # ExecStartPre and fail closed on a missing state/marker/env input.
+     /opt/xbits-ntm/bin/xbits-deploy-preflight.sh --all
      systemctl enable --now capture-gateway.service xbits-engines.service
      # The connector unit ships in the xbits-kafka-connector-gateway artifact;
      # enable it as well so all three units start at boot (order in 6.1h).
@@ -202,7 +213,11 @@ Kafka connector gateway persistent local state (state_root/registration.json, --
      `[ -L "$d" ] && exit 1`, create /run/xbits as root, and only then create the
      section 2 leaf directories with their owners and modes. Re-running them on
      every start (Restart=always) is safe; if an unexpected symlink is ever
-     found the unit fails closed instead of chowning the target.
+     found the unit fails closed instead of chowning the target. The unit keeps
+     SupplementaryGroups=xbits xbits-sideband xbits-io-{suricata,zeek,ndpi}, and
+     its ExecStartPre runs xbits-deploy-preflight.sh --capture (new-layout
+     paths, the Suricata gate YAML, the renderer, group membership and the
+     capture state directory when it already exists).
      ExecStartPost runs xbits-capture-gateway-ready.sh, which polls the existing
      GET /readyz (default http://127.0.0.1:8081/readyz; override
      XBITS_CAPTURE_GATEWAY_READY_URL in capture-gateway.env when the management
@@ -210,14 +225,25 @@ Kafka connector gateway persistent local state (state_root/registration.json, --
      instead of staying "active" with a dead control plane.
    - xbits-engines.service is a oneshot wrapper: Type=oneshot,
      RemainAfterExit=yes, ExecStart=/usr/bin/docker compose -f
-     /opt/xbits-ntm/capture-gateway/docker-compose.engines.yml up -d,
-     ExecStop=... down, After=docker.service network-online.target
-     capture-gateway.service, WantedBy=multi-user.target. The compose file
-     semantics are unchanged; it still fails closed when SURICATA_IMAGE,
-     ZEEK_IMAGE, NDPI_IMAGE, XBITS_*_GID or the provenance SHA-256 values are
-     missing. Put those variables in
-     /etc/xbits-ntm/capture-gateway/engines.env (EnvironmentFile). The unit
-     intentionally has no RuntimeDirectory so stopping it never removes
+     ${XBITS_ENGINE_COMPOSE} up -d (Environment= default is
+     /opt/xbits-ntm/capture-gateway/docker-compose.engines.yml) and
+     ExecStop=... down, so the compose path comes from one variable. It is
+     ordered After and Wants capture-gateway.service and
+     xbits-kafka-connector-gateway.service (network-online.target, docker
+     required) and WantedBy=multi-user.target. Its ExecStartPre steps:
+       * xbits-deploy-preflight.sh --engines: engines.env present with every
+         mandatory value non-empty and `docker compose -f $XBITS_ENGINE_COMPOSE
+         config -q` passing, so `enable --now` reports the missing value instead
+         of a compose ${VAR:?} error;
+       * re-render /run/xbits/config/zeek-plugin.conf with
+         render-zeek-config.py from XBITS_PROBE_ID/ XBITS_CAPTURE_POINT_ID
+         (both from engines.env), because /run is tmpfs and a manual render does
+         not survive a reboot (P6).
+     engines.env is mandatory (EnvironmentFile, root:root 0600) and is created
+     from the packaged engines.env.example. The compose file keeps the same
+     services and still fails closed when SURICATA_IMAGE, ZEEK_IMAGE,
+     NDPI_IMAGE, XBITS_*_GID or the provenance SHA-256 values are missing. The
+     unit intentionally has no RuntimeDirectory so stopping it never removes
      /run/xbits while the containers are still using it.
    - Boot/restart acceptance (no manual step after a reboot):
        systemctl is-enabled capture-gateway.service xbits-engines.service
@@ -234,10 +260,13 @@ Kafka connector gateway persistent local state (state_root/registration.json, --
      status socket file left by SIGKILL is rejected. Suricata has no
      repository-built image and no unix-command socket (deploy/suricata.yaml
      stays unchanged), so its compose service mounts
-     xbits-healthcheck-suricata.sh, which requires the PID 1 AF_PACKET handle,
-     both dual-EVE unix_stream listeners owned by PID 1 and a connected EVE
-     consumer (output freshness). "Up" no longer means healthy; use
-     `docker compose ps` or docker inspect for the health status.
+     xbits-healthcheck-suricata.sh. The EVE sockets are created and listened on
+     by the connector gateway ingress, and Suricata connects as a client, so the
+     probe requires: the PID 1 AF_PACKET capture handle, a live connector
+     ingress listener per EVE path whose xbits.socket_ready.v1 record matches the
+     current socket inode, and a connected (St=03) EVE client socket owned by
+     PID 1 (output is being written into a live consumer). "Up" no longer means
+     healthy; use `docker compose ps` or docker inspect for the health status.
    - nDPI graceful stop: with the rebuilt exporter image, `docker compose stop`
      or `systemctl stop xbits-engines` sends SIGTERM and the process leaves its
      live read within milliseconds even on an idle link, then runs the normal
@@ -283,11 +312,14 @@ Kafka connector gateway persistent local state (state_root/registration.json, --
       Compare socket_dir, ready_root, checkpoint_root, state_root,
       epoch_high_water_root, sideband_socket, the management listen address,
       Kafka brokers and every bindings[].peer_uid. No old path (/etc/xbits,
-      /opt/xbits-deploy, state-acc) may remain in the new configuration.
-   d) engines.env at /etc/xbits-ntm/capture-gateway/engines.env (root:root 0600):
+      /opt/xbits-deploy, state-acc) may remain in the new configuration;
+      xbits-deploy-preflight.sh fails closed if one does.
+   d) engines.env at /etc/xbits-ntm/capture-gateway/engines.env (root:root
+      0600, created from the packaged engines.env.example):
       SURICATA_IMAGE, ZEEK_IMAGE, NDPI_IMAGE, XBITS_XBITS_GID,
-      XBITS_IO_SURICATA_GID, XBITS_IO_ZEEK_GID, XBITS_IO_NDPI_GID and the five
-      provenance SHA-256 values taken from the current build manifest. No
+      XBITS_IO_SURICATA_GID, XBITS_IO_ZEEK_GID, XBITS_IO_NDPI_GID, the five
+      provenance SHA-256 values taken from the current build manifest, and the
+      Zeek render inputs XBITS_PROBE_ID and XBITS_CAPTURE_POINT_ID. No
       credentials belong in this file.
    e) Connector local state: follow LOCAL-STATE.txt section 8. Confirm
       <state_root> is 0700 uid 1000 first. If <state_root>/registration.json is
@@ -326,11 +358,17 @@ Kafka connector gateway persistent local state (state_root/registration.json, --
       xbits-kafka-connector-gateway}.service exist and
       `systemd-analyze verify --man=no <unit>` reports no error; these paths
       exist and are executable/readable respectively:
+        /opt/xbits-ntm/bin/xbits-deploy-preflight.sh
         /opt/xbits-ntm/capture-gateway/bin/capture-gateway
         /opt/xbits-ntm/capture-gateway/docker-compose.engines.yml
         /etc/xbits-ntm/capture-gateway/config.json
         /opt/xbits-ntm/connector-gateway/bin/xbits-kafka-connector-gateway
         /etc/xbits-ntm/connector-gateway/config.json
+      Run /opt/xbits-ntm/bin/xbits-deploy-preflight.sh --all; every item must be
+      PASS (the same script runs as the unit ExecStartPre and is fail-closed).
+      The script also fails when a new configuration still references a legacy
+      path (/etc/xbits/, /opt/xbits-deploy or state-acc), so a half-finished
+      field mapping cannot reach a running unit.
    2) Suricata static gate: XBITS_SURICATA_CONFIG resolves to a readable YAML
       (/etc/suricata/suricata.yaml installed in 6.1g, or the /opt copy through
       capture-gateway.env); `test -r`; after start the capture-gateway log shows
@@ -338,10 +376,9 @@ Kafka connector gateway persistent local state (state_root/registration.json, --
    3) Groups: `id -nG 1000` contains xbits, xbits-sideband, xbits-io-suricata,
       xbits-io-zeek and xbits-io-ndpi, and their numeric GIDs equal
       engines.env; otherwise `usermod -aG xbits,xbits-sideband,xbits-io-suricata,
-      xbits-io-zeek,xbits-io-ndpi <account>` and restart the units. With a
-      numeric UID 1000 that has no passwd entry, systemd cannot apply those
-      supplementary groups: create the account or add SupplementaryGroups= in a
-      follow-up unit change, and treat this item as FAIL until then.
+      xbits-io-zeek,xbits-io-ndpi <account>` and restart the units. The units
+      also set SupplementaryGroups= for those groups, so a numeric UID 1000
+      without a passwd entry still gets them (P3).
    4) Connector state: <state_root>/registration.json exists with mode 0600 uid
       1000, <state_root> is 0700, the legacy marker is gone, and
       `xbits-kafka-connector-gateway --config /etc/xbits-ntm/connector-gateway/
@@ -351,20 +388,16 @@ Kafka connector gateway persistent local state (state_root/registration.json, --
       config` does not fail on ${VAR:?}; every referenced local image ID equals
       the current manifest (docker image inspect --format '{{.Id}}').
    6) Zeek plugin config: /run/xbits/config/zeek-plugin.conf exists 0644 with
-      gateway_uid=1000 and the fixed stream_map, and it is recreated after a
-      reboot (tmpfs empty). This head's xbits-engines.service does not render it
-      automatically (follow-up code change): before enabling, run
-        /opt/xbits-ntm/capture-gateway/render-zeek-config.py \
-          --probe-id "$PROBE_ID" --iface "${CAPTURE_IFACE:-poc1}" \
-          --instance-id 01 --capture-point-id "$CAPTURE_POINT_ID"
-      and treat a reboot that needs this manual step as FAIL until the
-      automation lands.
-   7) /opt/zeek/logs: zero-log policy. The compose file in this head still
-      bind-mounts the host /opt/zeek/logs path (follow-up change). Preflight must
-      either chown it so UID 1002 can write
-      (`setpriv --reuid=1002 --regid=1002 --clear-groups touch /opt/zeek/logs/.w`
-      succeeds) or remove that mount; on 196.44 the directory is root:root 0755
-      and fails, and host log retention conflicts with the zero-log policy.
+      gateway_uid=1000 and the fixed stream_map. xbits-engines.service re-renders
+      it from XBITS_PROBE_ID/XBITS_CAPTURE_POINT_ID (engines.env) on every start,
+      so a fresh boot recreates it without a manual step; verify after the test
+      reboot, and running render-zeek-config.py by hand is only a diagnostic.
+   7) /opt/zeek/logs: zero-log policy is enforced by the compose file, which no
+      longer bind-mounts the host path and instead gives the container an
+      ephemeral `tmpfs: /opt/zeek/logs:rw,mode=1777` (writable by UID 1002, no
+      host log retention). Preflight confirms the host directory is not mounted
+      into the container (`docker inspect nsm-zeek` shows no /opt/zeek/logs bind
+      after start).
    8) /run/xbits lifecycle: top level root:root 0755 (never owned by UID 1000),
       sockets/ready/ready-tmp/sideband 1000:xbits-sideband 0755, status/config
       1000:xbits 0775, recordings 1000:xbits-sideband 0770, suricata-logs

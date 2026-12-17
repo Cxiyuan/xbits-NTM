@@ -97,10 +97,15 @@ services:
     # handle + a live status listener owned by PID 1. Not duplicated here so a
     # rebuilt image (Actions only) is the single source; stale socket files are
     # rejected by the script.
+    # Zero-log policy: no host log directory is mounted. The image WORKDIR is a
+    # writable tmpfs (ephemeral, memory only) so Zeek keeps a usable working
+    # directory without leaving logs on the probe (196.44 had a root:root 0755
+    # /opt/zeek/logs bind that UID 1002 could not write).
+    tmpfs:
+      - /opt/zeek/logs:rw,mode=1777
     volumes:
       - /run/xbits:/run/xbits
       - /etc/group:/etc/group:ro
-      - /opt/zeek/logs:/opt/zeek/logs
       - /opt/zeek/share/zeek/site:/opt/zeek/share/zeek/site:ro
       # The image does not ship /etc/xbits/zeek-plugin.conf. Generate it with
       # deploy/render-zeek-config.py and mount it read-only.
