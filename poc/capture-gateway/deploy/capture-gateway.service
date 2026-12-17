@@ -1,28 +1,56 @@
 [Unit]
 Description=Unified capture gateway (P0 control plane)
-Documentation=file:/opt/xbits-ntm/capture-gateway/README.md
+Documentation=file:/opt/xbits-ntm/capture-gateway/DEPLOYMENT.txt
 After=network-online.target
 Wants=network-online.target
+Before=xbits-engines.service
+StartLimitIntervalSec=60
+StartLimitBurst=10
 
 [Service]
 Type=simple
-User=ntm-capture
-Group=ntm-capture
+# UID 1000 is the gateway identity fixed by the local-socket peer-UID contract:
+# every engine status/data socket authenticates SO_PEERCRED == 1000, and
+# DEPLOYMENT.txt section 1 documents the UID 1000 probe account. The primary
+# group owns /run/xbits; the account must also belong to xbits and the
+# xbits-io-<engine> groups (systemd initializes supplementary groups from the
+# account's /etc/group membership).
+User=1000
+Group=xbits-sideband
+# Boot-time lifecycle of the shared /run/xbits tmpfs tree. Engine containers
+# bind-mount this directory, so it must survive a capture-gateway restart
+# (RuntimeDirectoryPreserve avoids deleting the mounted tree on stop).
+RuntimeDirectory=xbits xbits-ntm/capture-gateway
+RuntimeDirectoryMode=0755
+RuntimeDirectoryPreserve=yes
+# The subdirectories replace the manual "install -d" paragraph of
+# DEPLOYMENT.txt section 2; the "+" prefix runs these lines as root (needed for
+# the root:root 1777 suricata-logs directory) while the service itself stays
+# UID 1000. Owners/groups come from the deployment group contract.
+ExecStartPre=+/usr/bin/install -d -o 1000 -g xbits-sideband -m 0755 /run/xbits/sockets /run/xbits/ready /run/xbits/ready-tmp /run/xbits/sideband
+ExecStartPre=+/usr/bin/install -d -o 1000 -g xbits -m 0775 /run/xbits/status /run/xbits/config
+ExecStartPre=+/usr/bin/install -d -o 1000 -g xbits-sideband -m 0770 /run/xbits/recordings
+ExecStartPre=+/usr/bin/install -d -o 0 -g 0 -m 1777 /run/xbits/suricata-logs
 ExecStart=/opt/xbits-ntm/capture-gateway/bin/capture-gateway --config /etc/xbits-ntm/capture-gateway/config.json --state-dir /var/lib/xbits-ntm/capture-gateway
+# Polls the existing GET /readyz endpoint; a gateway that never becomes ready
+# fails this unit instead of sitting "active" with a dead control plane.
+ExecStartPost=/opt/xbits-ntm/capture-gateway/bin/xbits-capture-gateway-ready.sh
 EnvironmentFile=-/etc/xbits-ntm/capture-gateway/capture-gateway.env
 Environment=XBITS_SURICATA_CONFIG=/etc/suricata/suricata.yaml
+Environment=XBITS_CAPTURE_GATEWAY_READY_URL=http://127.0.0.1:8081/readyz
+Environment=XBITS_CAPTURE_GATEWAY_READY_TIMEOUT=15
 AmbientCapabilities=CAP_NET_RAW CAP_NET_ADMIN
 CapabilityBoundingSet=CAP_NET_RAW CAP_NET_ADMIN
 NoNewPrivileges=true
 ProtectSystem=strict
 ProtectHome=true
 PrivateTmp=true
-RuntimeDirectory=xbits-ntm/capture-gateway
 StateDirectory=xbits-ntm xbits-ntm/capture-gateway
 StateDirectoryMode=0700
 ReadWritePaths=/var/lib/xbits-ntm /var/lib/xbits-ntm/capture-gateway /run/xbits-ntm/capture-gateway /run/xbits
-Restart=on-failure
+Restart=always
 RestartSec=2s
+TimeoutStartSec=45s
 TimeoutStopSec=15s
 
 [Install]

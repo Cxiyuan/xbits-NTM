@@ -1,0 +1,48 @@
+[Unit]
+Description=xbits Kafka connector gateway (data plane)
+Documentation=file:/opt/xbits-ntm/connector-gateway/LOCAL-STATE.txt
+After=network-online.target
+Wants=network-online.target
+Before=xbits-engines.service
+StartLimitIntervalSec=60
+StartLimitBurst=10
+
+[Service]
+Type=simple
+# Same UID 1000 gateway identity as the engines' SO_PEERCRED contract; the
+# account's supplementary groups (xbits, xbits-io-*) provide socket access.
+User=1000
+Group=xbits-sideband
+# Readiness markers live on the shared /run/xbits tmpfs; state_root and the
+# epoch high-water root are persistent and must survive restarts (see
+# LOCAL-STATE.txt). systemd creates/repairs them with 0700 owned by UID 1000.
+RuntimeDirectory=xbits
+RuntimeDirectoryMode=0755
+RuntimeDirectoryPreserve=yes
+ExecStartPre=+/usr/bin/install -d -o 1000 -g xbits-sideband -m 0755 /run/xbits/sockets /run/xbits/ready /run/xbits/ready-tmp /run/xbits/sideband
+ExecStartPre=+/usr/bin/install -d -o 1000 -g xbits -m 0775 /run/xbits/status /run/xbits/config
+# Pure validation: does not create state, sockets or a Kafka client.
+ExecStartPre=/opt/xbits-ntm/connector-gateway/bin/xbits-kafka-connector-gateway --config /etc/xbits-ntm/connector-gateway/config.json --check-config
+ExecStart=/opt/xbits-ntm/connector-gateway/bin/xbits-kafka-connector-gateway --config /etc/xbits-ntm/connector-gateway/config.json
+# Waits for the xbits.socket_ready.v1 markers and applies the same pid/inode
+# checks as internal/ready.Healthcheck(); a gateway that never binds its data
+# sockets fails the unit instead of sitting "active" but not forwarding.
+ExecStartPost=/opt/xbits-ntm/connector-gateway/bin/xbits-connector-gateway-ready.sh --timeout 30
+EnvironmentFile=-/etc/xbits-ntm/connector-gateway/connector-gateway.env
+StateDirectory=xbits-ntm xbits-ntm/connector-gateway-state xbits-ntm/connector-gateway-epoch
+StateDirectoryMode=0700
+ReadWritePaths=/var/lib/xbits-ntm /run/xbits
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+# Do not auto-run --init-local-state: first install is a manual, confirmed step
+# (LOCAL-STATE.txt). A missing registration sidecar therefore fails closed and
+# is visible in journalctl instead of silently creating new local state.
+Restart=always
+RestartSec=2s
+TimeoutStartSec=60s
+TimeoutStopSec=30s
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,32 @@
+[Unit]
+Description=xbits engine containers (suricata, zeek, ndpi) via docker compose
+Documentation=file:/opt/xbits-ntm/capture-gateway/DEPLOYMENT.txt
+Requires=docker.service
+After=docker.service network-online.target capture-gateway.service
+Wants=network-online.target
+StartLimitIntervalSec=60
+StartLimitBurst=10
+
+[Service]
+# compose is treated as a single oneshot unit: "up -d" at boot, "down" on stop.
+# The compose file itself is unchanged (same services, mounts and fail-closed
+# image/provenance variables); it is not edited here.
+Type=oneshot
+RemainAfterExit=yes
+WorkingDirectory=/opt/xbits-ntm/capture-gateway
+EnvironmentFile=-/etc/xbits-ntm/capture-gateway/engines.env
+Environment=XBITS_ENGINE_COMPOSE=/opt/xbits-ntm/capture-gateway/docker-compose.engines.yml
+# No RuntimeDirectory here: this unit must not remove /run/xbits when it stops
+# (capture-gateway and the running containers keep using it). The required
+# directories are created idempotently instead; suricata-logs stays root:root
+# 1777 for the UID 1001 Suricata process.
+ExecStartPre=+/usr/bin/install -d -o 1000 -g xbits-sideband -m 0755 /run/xbits/sockets /run/xbits/ready /run/xbits/ready-tmp /run/xbits/sideband
+ExecStartPre=+/usr/bin/install -d -o 1000 -g xbits -m 0775 /run/xbits/status /run/xbits/config
+ExecStartPre=+/usr/bin/install -d -o 0 -g 0 -m 1777 /run/xbits/suricata-logs
+ExecStart=/usr/bin/docker compose -f /opt/xbits-ntm/capture-gateway/docker-compose.engines.yml up -d
+ExecStop=/usr/bin/docker compose -f /opt/xbits-ntm/capture-gateway/docker-compose.engines.yml down
+TimeoutStartSec=300s
+TimeoutStopSec=120s
+
+[Install]
+WantedBy=multi-user.target

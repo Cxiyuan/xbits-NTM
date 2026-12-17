@@ -51,11 +51,23 @@ services:
         --ambient-caps=+net_raw,+net_admin
         --bounding-set=+net_raw,+net_admin
         /usr/local/bin/xbits-entrypoint -i "${CAPTURE_IFACE:-poc1}"
+    # Suricata has no repo-built image and no unix-command socket (the K4
+    # single-evidence-source gate keeps deploy/suricata.yaml unchanged), so the
+    # runtime probe lives here: PID 1 AF_PACKET handle + both dual-EVE
+    # unix_stream outputs live in PID 1 + a connected EVE consumer. The script
+    # is mounted read-only from the deploy/artifact root.
+    healthcheck:
+      test: ["CMD", "/bin/sh", "/usr/local/bin/xbits-healthcheck-suricata"]
+      interval: 30s
+      timeout: 5s
+      start_period: 30s
+      retries: 3
     volumes:
       # r3 dual EVE unix sockets live on the shared /run/xbits tmpfs; no host
       # log directory is mounted (zero-log policy).
       - /run/xbits:/run/xbits
       - /etc/group:/etc/group:ro
+      - ./xbits-healthcheck-suricata.sh:/usr/local/bin/xbits-healthcheck-suricata:ro
       # r3 single evidence source / K4 static gate: the container must mount the
       # exact deploy/suricata.yaml (dual unix-socket EVE, pcap-log disabled),
       # verified at CI/startup; no extra mount may mask this path.
@@ -81,6 +93,10 @@ services:
         --ambient-caps=+net_raw
         --bounding-set=+net_raw
         /usr/local/bin/xbits-entrypoint -i "${CAPTURE_IFACE:-poc1}" local
+    # HEALTHCHECK comes from the image (Dockerfile.zeek-902): PID 1 AF_PACKET
+    # handle + a live status listener owned by PID 1. Not duplicated here so a
+    # rebuilt image (Actions only) is the single source; stale socket files are
+    # rejected by the script.
     volumes:
       - /run/xbits:/run/xbits
       - /etc/group:/etc/group:ro
@@ -99,6 +115,12 @@ services:
     network_mode: host
     cap_add: [NET_RAW]
     restart: unless-stopped
+    # 20s > the exporter's bounded 2s socket drain so a SIGTERM stop cannot fall
+    # through to SIGKILL/exit 137 once the interruptible live read is in the
+    # image. This is a safety net, not the fix.
+    stop_grace_period: 20s
+    # HEALTHCHECK comes from the image (Dockerfile.ndpi-exporter): PID 1
+    # AF_PACKET handle + live status listener; not duplicated here.
     # Run the first-party raw-hint exporter (never upstream ndpiReader). It
     # writes ndpi-01-hint/data and status sockets under the shared /run/xbits
     # tmpfs, and consumes the gateway's normalization snapshot/receipt there.

@@ -76,6 +76,14 @@ jobs:
           mkdir -p dist/artifact
           cp dist/xbits-kafka-connector-gateway dist/artifact/xbits-kafka-connector-gateway
           chmod 755 dist/artifact/xbits-kafka-connector-gateway
+          # Operator assets: systemd unit, readiness probe, config example and
+          # local-state notes travel with the binary so the data-plane gateway
+          # can be enabled at boot without the source tree.
+          cp deploy/xbits-kafka-connector-gateway.service dist/artifact/xbits-kafka-connector-gateway.service
+          cp deploy/xbits-connector-gateway-ready.sh dist/artifact/xbits-connector-gateway-ready.sh
+          cp deploy/config.example.json dist/artifact/config.example.json
+          cp deploy/LOCAL-STATE.txt dist/artifact/LOCAL-STATE.txt
+          chmod 755 dist/artifact/xbits-connector-gateway-ready.sh
 
           # The manifest inside the archive cannot contain the archive's own
           # digest (that would be self-referential); the authoritative digest
@@ -115,7 +123,9 @@ jobs:
           )
           PY
 
-          (cd dist/artifact && sha256sum xbits-kafka-connector-gateway build-manifest.json > SHA256SUMS)
+          (cd dist/artifact && sha256sum xbits-kafka-connector-gateway build-manifest.json \
+            xbits-kafka-connector-gateway.service xbits-connector-gateway-ready.sh \
+            config.example.json LOCAL-STATE.txt > SHA256SUMS)
           tar -czf "dist/${archive_name}" -C dist/artifact .
           archive_sha256="$(sha256sum "dist/${archive_name}" | awk '{print $1}')"
           printf '%s  %s\n' "$archive_sha256" "$archive_name" \
@@ -191,6 +201,10 @@ jobs:
           grep -qx './xbits-kafka-connector-gateway' dist/artifact-list.txt
           grep -qx './build-manifest.json' dist/artifact-list.txt
           grep -qx './SHA256SUMS' dist/artifact-list.txt
+          grep -qx './xbits-kafka-connector-gateway.service' dist/artifact-list.txt
+          grep -qx './xbits-connector-gateway-ready.sh' dist/artifact-list.txt
+          grep -qx './config.example.json' dist/artifact-list.txt
+          grep -qx './LOCAL-STATE.txt' dist/artifact-list.txt
           python3 - "$archive_name" <<'PY'
           import hashlib
           import json
@@ -240,5 +254,9 @@ jobs:
             poc/xbits-kafka-connector-gateway/dist/xbits-kafka-connector-gateway-linux-amd64-${{ github.event.pull_request.head.sha || github.sha }}.tar.gz
             poc/xbits-kafka-connector-gateway/dist/xbits-kafka-connector-gateway-linux-amd64-${{ github.event.pull_request.head.sha || github.sha }}.tar.gz.sha256
             poc/xbits-kafka-connector-gateway/dist/build-manifest.json
+            poc/xbits-kafka-connector-gateway/dist/artifact/xbits-kafka-connector-gateway.service
+            poc/xbits-kafka-connector-gateway/dist/artifact/xbits-connector-gateway-ready.sh
+            poc/xbits-kafka-connector-gateway/dist/artifact/config.example.json
+            poc/xbits-kafka-connector-gateway/dist/artifact/LOCAL-STATE.txt
           if-no-files-found: error
           retention-days: 14

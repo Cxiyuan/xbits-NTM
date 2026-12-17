@@ -274,3 +274,52 @@ After either branch, confirm the legacy path no longer exists and that
 last_epoch, then start the gateway normally (or rerun the interrupted
 --init-local-state/--reset-local-state command). Do not copy the legacy sidecar
 back into the configuration directory.
+
+4. Supervisor: systemd unit, boot start and health probe
+
+The build artifact now carries xbits-kafka-connector-gateway.service and
+xbits-connector-gateway-ready.sh next to the binary, config.example.json and
+this note. Install them (paths match the unit):
+  install -d -m 0755 /opt/xbits-ntm/connector-gateway/bin
+  install -m 0755 xbits-kafka-connector-gateway \
+    /opt/xbits-ntm/connector-gateway/bin/xbits-kafka-connector-gateway
+  install -m 0755 xbits-connector-gateway-ready.sh \
+    /opt/xbits-ntm/connector-gateway/bin/xbits-connector-gateway-ready.sh
+  install -d -m 0750 /etc/xbits-ntm/connector-gateway
+  install -m 0640 -g xbits-sideband config.example.json \
+    /etc/xbits-ntm/connector-gateway/config.json
+  install -m 0644 LOCAL-STATE.txt /opt/xbits-ntm/connector-gateway/LOCAL-STATE.txt
+  install -m 0644 xbits-kafka-connector-gateway.service /etc/systemd/system/
+  systemctl daemon-reload
+  systemctl enable --now xbits-kafka-connector-gateway.service
+
+Unit behavior:
+  - Type=simple, User=1000 (same gateway peer-UID contract as the engines),
+    Group=xbits-sideband, Restart=always, RestartSec=2s; WantedBy=multi-user.target
+    so a reboot starts the data-plane gateway without manual commands.
+  - RuntimeDirectory=xbits with RuntimeDirectoryPreserve=yes keeps /run/xbits
+    across gateway restarts (engine containers bind-mount it), and the unit also
+    creates the ready/status subdirectories with the deployment owners/modes.
+  - StateDirectory=xbits-ntm xbits-ntm/connector-gateway-state
+    xbits-ntm/connector-gateway-epoch creates and repairs state_root and the
+    epoch high-water root with mode 0700 owned by UID 1000, matching section 1.
+    The configuration directory may stay read-only for UID 1000.
+  - ExecStartPre runs --check-config (pure validation; it creates no state,
+    sockets or Kafka client). The unit never runs --init-local-state or
+    --reset-local-state: the first install remains the manual, confirmed step
+    described above, and a missing registration sidecar fails closed and is
+    visible in journalctl instead of silently creating new local state.
+  - ExecStartPost runs xbits-connector-gateway-ready.sh, which waits up to 30 s
+    for the existing xbits.socket_ready.v1 markers and applies the same checks as
+    internal/ready.Healthcheck() (gateway_pid alive, socket inode matches the
+    ready file). A gateway that never binds its data sockets fails the unit
+    instead of staying "active" but not forwarding.
+
+Verification:
+  systemctl is-enabled xbits-kafka-connector-gateway.service
+  systemctl is-active  xbits-kafka-connector-gateway.service
+  journalctl -u xbits-kafka-connector-gateway.service -b
+  /opt/xbits-ntm/connector-gateway/bin/xbits-connector-gateway-ready.sh --timeout 5
+  kill -9 <gateway_pid>; systemctl is-active xbits-kafka-connector-gateway.service
+(expect an automatic restart within a few seconds, ready markers rewritten, no
+epoch rollback and no local-state loss warning).

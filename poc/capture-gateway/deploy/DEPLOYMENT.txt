@@ -150,3 +150,80 @@ repository.
    replay against a paused Kafka listener.
 
 Kafka connector gateway persistent local state (state_root/registration.json, --init-local-state/--reset-local-state, 0700/0600, fail-closed): see poc/xbits-kafka-connector-gateway/deploy/LOCAL-STATE.txt
+
+6. systemd units, boot start and runtime health
+   The capture artifact ships the units and probes; no source tree is needed on
+   the probe. From the unpacked artifact directory:
+     install -d -m 0755 /opt/xbits-ntm/capture-gateway/bin
+     install -d -m 0750 /etc/xbits-ntm /etc/xbits-ntm/capture-gateway
+     install -m 0640 -g xbits-sideband config.example.json \
+       /etc/xbits-ntm/capture-gateway/config.json
+     install -m 0755 capture-gateway /opt/xbits-ntm/capture-gateway/bin/capture-gateway
+     install -m 0755 xbits-capture-gateway-ready.sh \
+       /opt/xbits-ntm/capture-gateway/bin/xbits-capture-gateway-ready.sh
+     install -m 0644 docker-compose.engines.yml suricata.yaml \
+       xbits-healthcheck-suricata.sh /opt/xbits-ntm/capture-gateway/
+     install -m 0644 capture-gateway.service xbits-engines.service /etc/systemd/system/
+     systemctl daemon-reload
+     systemctl enable --now capture-gateway.service xbits-engines.service
+   The gateway reads /etc/xbits-ntm/capture-gateway/config.json as UID 1000, so
+   keep it group-readable (xbits-sideband) or owned by UID 1000; engines.env
+   supplies the compose variables and capture-gateway.env the optional overrides.
+   - capture-gateway.service runs as numeric UID 1000 (the socket peer-UID
+     contract, section 1) with Group=xbits-sideband and Restart=always. It owns
+     /run/xbits through RuntimeDirectory=xbits plus RuntimeDirectoryPreserve=yes,
+     so the shared tmpfs tree survives a gateway restart while engine containers
+     keep their mounts. ExecStartPre=+ install -d recreates
+     sockets/ready/ready-tmp/sideband/status/config/recordings/suricata-logs with
+     the section 2 owners and modes at every boot; the manual mkdir paragraph is
+     now only needed on a host that does not use these units (and those modes are
+     already applied by ExecStartPre, so rerunning them is harmless).
+     ExecStartPost runs xbits-capture-gateway-ready.sh, which polls the existing
+     GET /readyz (default http://127.0.0.1:8081/readyz; override
+     XBITS_CAPTURE_GATEWAY_READY_URL in capture-gateway.env when the management
+     listen address differs). A gateway that never becomes ready fails the unit
+     instead of staying "active" with a dead control plane.
+   - xbits-engines.service is a oneshot wrapper: Type=oneshot,
+     RemainAfterExit=yes, ExecStart=/usr/bin/docker compose -f
+     /opt/xbits-ntm/capture-gateway/docker-compose.engines.yml up -d,
+     ExecStop=... down, After=docker.service network-online.target
+     capture-gateway.service, WantedBy=multi-user.target. The compose file
+     semantics are unchanged; it still fails closed when SURICATA_IMAGE,
+     ZEEK_IMAGE, NDPI_IMAGE, XBITS_*_GID or the provenance SHA-256 values are
+     missing. Put those variables in
+     /etc/xbits-ntm/capture-gateway/engines.env (EnvironmentFile). The unit
+     intentionally has no RuntimeDirectory so stopping it never removes
+     /run/xbits while the containers are still using it.
+   - Boot/restart acceptance (no manual step after a reboot):
+       systemctl is-enabled capture-gateway.service xbits-engines.service
+       systemctl is-active  capture-gateway.service xbits-engines.service
+       docker compose -f /opt/xbits-ntm/capture-gateway/docker-compose.engines.yml ps
+       docker inspect --format '{{.Name}} {{.State.Health.Status}}' \
+         nsm-suricata nsm-zeek nsm-ndpi
+     A kill -9 of the gateway PID must be followed by a systemd restart within a
+     few seconds; /run/xbits and the ready/status sockets are recreated.
+   - Container health: the nDPI exporter and Zeek images carry a HEALTHCHECK
+     (poc/engine-images/ndpi/Dockerfile.ndpi-exporter,
+     poc/engine-images/zeek/Dockerfile.zeek-902) that requires PID 1 to still own
+     an AF_PACKET socket and a live status listener owned by PID 1; a stale
+     status socket file left by SIGKILL is rejected. Suricata has no
+     repository-built image and no unix-command socket (deploy/suricata.yaml
+     stays unchanged), so its compose service mounts
+     xbits-healthcheck-suricata.sh, which requires the PID 1 AF_PACKET handle,
+     both dual-EVE unix_stream listeners owned by PID 1 and a connected EVE
+     consumer (output freshness). "Up" no longer means healthy; use
+     `docker compose ps` or docker inspect for the health status.
+   - nDPI graceful stop: with the rebuilt exporter image, `docker compose stop`
+     or `systemctl stop xbits-engines` sends SIGTERM and the process leaves its
+     live read within milliseconds even on an idle link, then runs the normal
+     cleanup (pcap_close, emit/clear flows, bounded 2 s drain, close data socket,
+     unlink status socket, remove normalization receipt,
+     ndpi_exit_detection_module) and exits 0. The compose service also sets
+     stop_grace_period: 20s so the drain fits inside the stop window.
+   - Image identity: the exporter SIGTERM fix and the ndpi/zeek HEALTHCHECK
+     directives require rebuilt xbits-ndpi:6.0.0 and xbits-zeek:9.0.2 images.
+     Those images are built only by the GitHub Actions pipeline, not locally and
+     not in this artifact. Until the new build lands, the image_id/provenance
+     values quoted in section 4 identify the previous images; replace them with
+     the values from the new build record (the exporter binary SHA-256 changes
+     with this fix) and rerun the section 4 image_id check.
