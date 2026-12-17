@@ -1099,6 +1099,148 @@ void test_mysql_invalid_auth_plugin_still_emits() {
     CHECK(emitted == result.emitted_count);
 }
 
+void test_mysql_empty_identity_fields_still_emit() {
+    // B1b: an empty user name and an empty database name are legal on the
+    // wire (anonymous login, no default schema).  They must map to absent so
+    // the batch still emits; a present empty cell would be rejected by the
+    // catalog validator and hide the whole authentication evidence.
+    auto emit_obs = [](const std::vector<Observation>& observations,
+                       std::int64_t ts) {
+        const auto built = xbits::db::BuildUidSession(
+            "engine-1", "scope-1",
+            std::string(
+                xbits::db::AnalyzerComponent(xbits::db::Protocol::kMysql)),
+            "0.1.0", "C1234567890abcdef", ts);
+        std::size_t emitted = 0;
+        xbits::db::ValidatingJsonEmitter emitter(
+            [&](xbits::db::Protocol, std::string_view) {
+                ++emitted;
+                return true;
+            });
+        const auto result = emitter.Emit(built.binding, observations);
+        CHECK(result.status == xbits::db::EmitStatus::kEmitted);
+        CHECK(result.emitted_count == observations.size());
+        CHECK(emitted == result.emitted_count);
+        for (const auto& o : observations) {
+            CHECK(xbits::db::ValidateObservation(o).empty());
+        }
+    };
+
+    // Empty user name plus a failed authentication: the 1045 evidence must
+    // stay visible instead of the session being rejected.
+    {
+        Harness h;
+        h.feed(Direction::kServerToClient,
+               greeting("8.4.13", 42, kCaps, "caching_sha2_password"));
+        h.feed(Direction::kClientToServer,
+               handshake_response("", "appdb", "caching_sha2_password",
+                                  "S3CR3T_MYSQL_EMPTY_USER", kCaps));
+        h.feed(Direction::kServerToClient,
+               err_packet(1045, "28000",
+                          "Access denied for user ''@'localhost'", 2));
+        h.finish();
+        const auto* s = find_obs(h.observations, RecordKind::kSession);
+        CHECK(s != nullptr);
+        CHECK(is_state(*s, "mysql.username", FieldState::kAbsent));
+        std::string str;
+        std::uint64_t u = 0;
+        CHECK(get_uint(*s, "mysql.errno", u) && u == 1045);
+        CHECK(get_str(*s, "mysql.sqlstate", str) && str == "28000");
+        CHECK(get_str(*s, "mysql.error_phase", str) && str == "auth");
+        CHECK(get_str(*s, "mysql.connection_outcome", str) &&
+              str == "auth_failed");
+        CHECK(dump_observations(h.observations).find(
+                  "S3CR3T_MYSQL_EMPTY_USER") == std::string::npos);
+        emit_obs(h.observations, h.ts);
+    }
+
+    // Empty user name plus a successful authentication: every record of the
+    // session still emits and the session stays complete evidence.
+    {
+        Harness h;
+        h.feed(Direction::kServerToClient,
+               greeting("8.4.13", 42, kCaps, "caching_sha2_password"));
+        h.feed(Direction::kClientToServer,
+               handshake_response("", "appdb", "caching_sha2_password",
+                                  "S3CR3T_MYSQL_EMPTY_USER", kCaps));
+        h.feed(Direction::kServerToClient, ok_packet(0, 0x0002, 2));
+        h.feed(Direction::kClientToServer, command_packet(0x03, "SELECT 1"));
+        h.feed(Direction::kServerToClient, resultset(0x0002, {"1"}));
+        h.finish();
+        CHECK(h.observations.size() >= 3);
+        const auto* s = find_obs(h.observations, RecordKind::kSession);
+        CHECK(s != nullptr);
+        CHECK(is_state(*s, "mysql.username", FieldState::kAbsent));
+        bool ok = false;
+        CHECK(get_bool(*s, "mysql.auth_success", ok) && ok == true);
+        std::string str;
+        CHECK(get_str(*s, "mysql.schema", str) && str == "appdb");
+        emit_obs(h.observations, h.ts);
+    }
+
+    // Empty database name with CLIENT_CONNECT_WITH_DB: no default schema is
+    // absent, not a present empty string.
+    {
+        Harness h;
+        h.feed(Direction::kServerToClient,
+               greeting("8.4.13", 42, kCaps, "caching_sha2_password"));
+        h.feed(Direction::kClientToServer,
+               handshake_response("alice", "", "caching_sha2_password",
+                                  "S3CR3T_MYSQL_EMPTY_SCHEMA", kCaps));
+        h.feed(Direction::kServerToClient,
+               err_packet(1045, "28000", "Access denied", 2));
+        h.finish();
+        const auto* s = find_obs(h.observations, RecordKind::kSession);
+        CHECK(s != nullptr);
+        CHECK(is_state(*s, "mysql.schema", FieldState::kAbsent));
+        std::string str;
+        CHECK(get_str(*s, "mysql.username", str) && str == "alice");
+        CHECK(get_str(*s, "mysql.sqlstate", str) && str == "28000");
+        emit_obs(h.observations, h.ts);
+    }
+
+    // Both empty at once with a successful authentication.
+    {
+        Harness h;
+        h.feed(Direction::kServerToClient,
+               greeting("8.4.13", 42, kCaps, "caching_sha2_password"));
+        h.feed(Direction::kClientToServer,
+               handshake_response("", "", "caching_sha2_password",
+                                  "S3CR3T_MYSQL_EMPTY_BOTH", kCaps));
+        h.feed(Direction::kServerToClient, ok_packet(0, 0x0002, 2));
+        h.finish();
+        const auto* s = find_obs(h.observations, RecordKind::kSession);
+        CHECK(s != nullptr);
+        CHECK(is_state(*s, "mysql.username", FieldState::kAbsent));
+        CHECK(is_state(*s, "mysql.schema", FieldState::kAbsent));
+        emit_obs(h.observations, h.ts);
+    }
+
+    // N1: free text under an unsupported charset (0x3f) is always
+    // decode-unsupported, even when its bytes are invalid UTF-8, so an
+    // attacker cannot steer the reported reason code by choosing bytes.
+    {
+        Harness h;
+        h.feed(Direction::kServerToClient,
+               greeting("8.4.13", 42, kCaps, "caching_sha2_password"));
+        h.feed(Direction::kClientToServer,
+               handshake_response("al\xff" "ice", "appdb",
+                                  "caching_sha2_password", "S3CR3T_N1",
+                                  kCaps, 0x3f));
+        h.feed(Direction::kServerToClient,
+               err_packet(1045, "28000", "Access denied", 2));
+        h.finish();
+        const auto* s = find_obs(h.observations, RecordKind::kSession);
+        CHECK(s != nullptr);
+        CHECK(is_reason(*s, "mysql.username", "R_FIELD_DECODE_UNSUPPORTED"));
+        CHECK(!is_reason(*s, "mysql.username", "R_MALFORMED_RECORD"));
+        CHECK(is_reason(*s, "mysql.schema", "R_FIELD_DECODE_UNSUPPORTED"));
+        std::string str;
+        CHECK(get_str(*s, "mysql.sqlstate", str) && str == "28000");
+        emit_obs(h.observations, h.ts);
+    }
+}
+
 void test_mysql_fault_preservation_and_multi_error() {
     // B3: malformed packet after completed statement preserves early fields.
     Harness h;
@@ -1823,6 +1965,8 @@ int main() {
         {"cp1252_latin1_mapping", test_mysql_cp1252_latin1_mapping},
         {"invalid_auth_plugin_still_emits",
          test_mysql_invalid_auth_plugin_still_emits},
+        {"empty_identity_fields_still_emit",
+         test_mysql_empty_identity_fields_still_emit},
         {"change_user_charset_atomic",
          test_mysql_change_user_charset_atomic},
         {"fault_preservation_and_multi_error",

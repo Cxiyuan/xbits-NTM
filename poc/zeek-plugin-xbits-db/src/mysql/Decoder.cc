@@ -399,12 +399,20 @@ void Decoder::sanitize_text_fields(Observation& obs) {
         const auto* text = std::get_if<std::string>(&*cell.value);
         if (text == nullptr) continue;
         ReasonCode cell_reason;
-        if (!IsValidUtf8(*text)) {
-            // UTF-8 validity applies to protocol strings too: an invalid
-            // plugin name must not make the whole observation batch vanish.
-            cell_reason = ReasonCode::kMalformedRecord;
-        } else if (is_free_text_field(cell.canonical_name) && unsupported) {
+        if (is_free_text_field(cell.canonical_name) && unsupported) {
+            // Free text under an unsupported charset is always
+            // decode-unsupported, whatever its bytes look like, so an
+            // attacker cannot steer the reported reason code by picking
+            // invalid byte sequences inside that text.
             cell_reason = ReasonCode::kFieldDecodeUnsupported;
+        } else if (text->empty() || text->find('\0') != std::string::npos) {
+            // UTF-8 validity applies to protocol strings too, and the
+            // contract's string cells are non-empty without NUL.  Recording
+            // the cell as not_observed keeps the rest of the batch emittable
+            // instead of letting one cell reject all of it.
+            cell_reason = ReasonCode::kMalformedRecord;
+        } else if (!IsValidUtf8(*text)) {
+            cell_reason = ReasonCode::kMalformedRecord;
         } else {
             continue;
         }
@@ -954,7 +962,10 @@ void Decoder::parse_greeting(const std::string& payload) {
     }
     greeting_seen_ = true;
     server_version_ = stored_text(version, text_charset_, 128);
-    server_version_present_ = true;
+    // An empty greeting version is a legal (if degenerate) wire value, but the
+    // contract requires non-empty string cells, so it is recorded as absent
+    // rather than forcing the emitter to reject the whole batch.
+    server_version_present_ = !server_version_.empty();
     capability_flags_ = caps;
     capability_present_ = true;
     connection_id_ = conn_id;
@@ -988,7 +999,11 @@ void Decoder::parse_handshake_response(const std::string& payload) {
         return;
     }
     username_ = stored_text(uname, text_charset_, 4096);
-    username_present_ = true;
+    // An empty user name is the protocol spelling of an anonymous login.  The
+    // contract's string cells are non-empty, so it is recorded as absent: a
+    // present empty cell would make the emitter reject the whole batch and
+    // hide the authentication evidence for anonymous scans.
+    username_present_ = !username_.empty();
     // Authentication response is credential material: parse length and skip.
     if ((flags & CLIENT_PLUGIN_AUTH_LENENC_CLIENT_DATA) != 0) {
         std::uint64_t alen = 0;
@@ -1022,8 +1037,10 @@ void Decoder::parse_handshake_response(const std::string& payload) {
             { malformed_ = true; client_buf_.clear(); server_buf_.clear(); }
             return;
         }
-        schema_present_ = true;
         schema_ = stored_text(db, text_charset_, 4096);
+        // CLIENT_CONNECT_WITH_DB with an empty database name means "no default
+        // schema"; absent, never a present empty cell.
+        schema_present_ = !schema_.empty();
     }
     if ((flags & CLIENT_PLUGIN_AUTH) != 0) {
         std::string plugin;
@@ -1399,6 +1416,8 @@ void Decoder::handle_client_command(const std::string& payload) {
         cmd.command_name = command;
         cmd.is_init_db = true;
         cmd.pending_schema = stored_text(args, text_charset_, 4096);
+        // A commit for COM_INIT_DB happens only for a non-empty database name
+        // (see the OK path), so an empty name stays absent end to end.
         cmd.schema_present = schema_present_;
         cmd.schema = schema_;
         pending_.push_back(std::move(cmd));
@@ -1469,7 +1488,10 @@ void Decoder::handle_client_command(const std::string& payload) {
         cmd.command_name = command;
         cmd.is_change_user = true;
         cmd.pending_username = stored_text(uname, change_charset, 4096);
-        cmd.pending_username_present = true;
+        // An empty user name is the protocol spelling of an anonymous login
+        // and the contract's string cells are non-empty, so it maps to absent
+        // instead of a present empty cell the emitter would reject.
+        cmd.pending_username_present = !cmd.pending_username.empty();
         if (has_schema) {
             cmd.pending_schema = stored_text(new_schema, change_charset, 4096);
         }
@@ -1479,7 +1501,8 @@ void Decoder::handle_client_command(const std::string& payload) {
             cmd.pending_auth_plugin = TruncateUtf8Codepoints(plugin, 128);
             cmd.pending_plugin_present = true;
         }
-        cmd.schema_present = has_schema ? true : schema_present_;
+        cmd.schema_present = has_schema ? !cmd.pending_schema.empty()
+                                       : schema_present_;
         cmd.schema = has_schema ? cmd.pending_schema : schema_;
         pending_.push_back(std::move(cmd));
         auth_phase_active_ = true;
@@ -1888,7 +1911,7 @@ void Decoder::handle_auth_packet(const std::string& payload) {
             PendingCommand& cmd = pending_.front();
             if (cmd.pending_username_present) {
                 username_ = cmd.pending_username;
-                username_present_ = true;
+                username_present_ = !username_.empty();
             }
             if (!cmd.pending_schema.empty()) {
                 schema_ = cmd.pending_schema;
