@@ -236,6 +236,12 @@ class DbPluginImageReleaseTests(unittest.TestCase):
         self.assertIn("xbits-db", dockerfile)
         self.assertIn("xbits-logwriter", dockerfile)
         self.assertIn("--network=none", dockerfile)
+        # Log streams are created in zeek_init at priority 5. A top-level
+        # assertion observes the pre-init state and fails before registration.
+        self.assertIn("zeek -e 'event zeek_init() &priority=-20 {", dockerfile)
+        self.assertIn(
+            'print "xbits-db-container-contract: PASS"; }', dockerfile
+        )
         self.assertIn('db_marker="$(find /tmp/xbits-db-install', dockerfile)
         self.assertIn('test -n "$db_marker"', dockerfile)
         self.assertIn('writer_marker="$(find /tmp/xbits-logwriter-install', dockerfile)
@@ -248,6 +254,12 @@ class DbPluginImageReleaseTests(unittest.TestCase):
         self.assertEqual(build["with"]["load"], "true")
         self.assertEqual(build["with"]["platforms"], "linux/amd64")
         self.assertEqual(workflow["permissions"], {"contents": "read"})
+        smoke = next(
+            step
+            for step in job["steps"]
+            if step.get("name") == "Exercise the loaded final image"
+        )
+        self.assertIn("event zeek_init() &priority=-20 {", smoke["run"])
         serialized = json.dumps(workflow, sort_keys=True).lower()
         self.assertNotIn("packages: write", serialized)
         self.assertNotIn("secrets.", serialized)

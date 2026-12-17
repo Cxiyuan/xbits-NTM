@@ -138,7 +138,10 @@ jobs:
             test "$(zeek-config --version)" = "9.0.2"
             zeek -N 2>&1 | grep -q "^Xbits::DB "
             zeek -N 2>&1 | grep -q "^Xbits::LogWriter "
-            zeek -e "assert XbitsDB::LOG_POSTGRESQL in Log::active_streams; assert XbitsDB::LOG_MYSQL in Log::active_streams; assert XbitsDB::LOG_REDIS in Log::active_streams; assert XbitsDB::LOG_MSSQL in Log::active_streams; assert XbitsDB::LOG_ORACLE in Log::active_streams; print \"xbits-db-image-smoke: PASS\";" | grep -q "xbits-db-image-smoke: PASS"
+            # The plugin creates its streams during zeek_init. Top-level
+            # assertions execute before those handlers and can never prove
+            # the initialized container contract.
+            zeek -e "event zeek_init() &priority=-20 { assert XbitsDB::LOG_POSTGRESQL in Log::active_streams; assert XbitsDB::LOG_MYSQL in Log::active_streams; assert XbitsDB::LOG_REDIS in Log::active_streams; assert XbitsDB::LOG_MSSQL in Log::active_streams; assert XbitsDB::LOG_ORACLE in Log::active_streams; print \"xbits-db-image-smoke: PASS\"; }" | grep -q "xbits-db-image-smoke: PASS"
             test "$(zeek -e "print Log::default_writer;")" = "Log::WRITER_XBITSLOGWRITER"
             ! zeek -e "print Notice::Info;" >/dev/null 2>&1
           '

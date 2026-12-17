@@ -111,12 +111,15 @@ LABEL org.opencontainers.image.title="xbits-zeek-db" \
       org.xbits.image.delivery_eligible="true" \
       org.xbits.image.protocols="postgresql,mysql,redis,mssql,oracle" \
       org.xbits.image.capture_logs="xbits_db_postgresql,xbits_db_mysql,xbits_db_redis,xbits_db_mssql,xbits_db_oracle"
+# Stream registration happens in zeek_init at priority 5. Keep the probe in
+# the latest init handler used by the repository contract test so assertions
+# observe initialized state rather than the top-level scope.
 RUN --network=none set -eux; \
     test "$(zeek -v 2>&1)" = "zeek version ${ZEEK_VERSION}"; \
     test "$(zeek-config --version)" = "${ZEEK_VERSION}"; \
     zeek -N 2>&1 | grep -q '^Xbits::DB '; \
     zeek -N 2>&1 | grep -q '^Xbits::LogWriter '; \
-    zeek -e 'assert XbitsDB::engine_id == ""; assert XbitsDB::capture_scope_id == ""; assert XbitsDB::LOG_POSTGRESQL in Log::active_streams; assert XbitsDB::LOG_MYSQL in Log::active_streams; assert XbitsDB::LOG_REDIS in Log::active_streams; assert XbitsDB::LOG_MSSQL in Log::active_streams; assert XbitsDB::LOG_ORACLE in Log::active_streams; assert PostgreSQL::LOG !in Log::active_streams; assert mysql::LOG !in Log::active_streams; assert Redis::LOG !in Log::active_streams; print "xbits-db-container-contract: PASS";' \
+    zeek -e 'event zeek_init() &priority=-20 { assert XbitsDB::engine_id == ""; assert XbitsDB::capture_scope_id == ""; assert XbitsDB::LOG_POSTGRESQL in Log::active_streams; assert XbitsDB::LOG_MYSQL in Log::active_streams; assert XbitsDB::LOG_REDIS in Log::active_streams; assert XbitsDB::LOG_MSSQL in Log::active_streams; assert XbitsDB::LOG_ORACLE in Log::active_streams; assert PostgreSQL::LOG !in Log::active_streams; assert mysql::LOG !in Log::active_streams; assert Redis::LOG !in Log::active_streams; print "xbits-db-container-contract: PASS"; }' \
       | grep -q 'xbits-db-container-contract: PASS'; \
     test "$(zeek -e 'print Log::default_writer;')" = "Log::WRITER_XBITSLOGWRITER"; \
     if zeek -e 'print Notice::Info;' >/tmp/notice.out 2>&1; then \
