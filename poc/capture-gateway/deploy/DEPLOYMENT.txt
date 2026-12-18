@@ -583,9 +583,12 @@ Web console identity
 Credential/state binding (state.json schema 2)
   state.json carries account.admin_hash_sha256: the SHA-256 of the exact
   admin.pbkdf2 file bytes, line ending included, re-read after the write. Every
-  writer that replaces admin.pbkdf2 (first seed, auth-reset, a committed
-  password change, and the rollback restore) records the digest in the same
-  state write as the rest of the commit. The same value is the helper wire code
+  writer that commits a new admin.pbkdf2 (first seed, auth-reset and a committed
+  password change) records the digest in the same state write as the rest of the
+  commit. A rollback restore writes no state at all: it writes the previous
+  bytes back and proves that their digest equals the binding already recorded in
+  the unchanged previousState, together with the full previous state, the old
+  admin password and the root snapshot. The same value is the helper wire code
   E_ADMIN_HASH_BINDING_MISMATCH, whose gateway answer is 503
   console_auth_unavailable (no "password unchanged" claim); it is also the audit
   reason code. Status, login, the password-change replay/current-password
@@ -674,52 +677,54 @@ Recovery
     /opt/xbits-ntm/capture-gateway/bin/capture-gateway console-helper --status --json
   E_ADMIN_HASH_BINDING_MISMATCH means the state document and admin.pbkdf2 do not
   come from the same commit (typically a failed commit whose rollback could not
-  be proven). Back up the whole directory before touching it:
+  be proven). The pair fails closed: login, password change, token settle and
+  SSH re-authentication are refused, and `--offline auth-reset` is refused with
+  the same code (it runs through the same binding check and never force-rebinds).
+  A reset or a hand-edited state.json is NOT a recovery for this condition.
+
+  Always stop the units and back up the whole directory before touching it:
+    systemctl stop capture-gateway
     install -d -m 700 /var/backups/xbits-ntm
     cp -a /var/lib/xbits-ntm/console /var/backups/xbits-ntm/console-$(date -u +%Y%m%dT%H%M%SZ)
-  1) Restore a consistent backup pair. Stop the services, copy state.json AND
-     admin.pbkdf2 from the same backup timestamp back together (never one of
-     them alone, or the binding will not match), then start the units. This
-     keeps the existing admin password and the recorded session_epoch.
-  2) Without such a pair, reset offline (supported path):
+
+  Recovery is exactly one of two procedures. Never restore or remove only one of
+  state.json and admin.pbkdf2: each alone leaves the pair unbound.
+
+  1) Restore a backup pair taken at the same time. Copy state.json AND
+     admin.pbkdf2 from the same backup timestamp back together (both files,
+     while no helper is running), then start the units. This keeps the
+     backed-up admin password and the recorded session_epoch and is the only
+     way to preserve them.
+
+  2) If no consistent backup pair exists, re-initialize: move BOTH account
+     documents (and the one-time token documents/hash files) aside, then seed.
+     Order matters: stop the units, force the closed SSH baseline, move the
+     files, seed, verify, start.
        systemctl stop capture-gateway
-       printf 'NewBootstrapPass-123\n' | \
-         /opt/xbits-ntm/capture-gateway/bin/capture-gateway console-helper \
-           --offline auth-reset --principal admin --json
-       systemctl start capture-gateway
-     auth-reset REPLACES the admin password with the value on stdin, sets
-     must_change=true, returns the account to UNCOMMISSIONED (a fresh one-time
-     token is delivered on the console/fallback), bumps session_epoch by 1 (all
-     browser sessions die) and rewrites schema 2 with the new binding. The old
-     admin password no longer works.
-  3) Manual repair, only when you have positively decided to keep the credential
-     that the live admin.pbkdf2 currently holds (it keeps that password and does
-     not bump session_epoch):
-       systemctl stop capture-gateway
-       python3 - <<'PY'
-       import hashlib, json, pathlib
-       d = pathlib.Path('/var/lib/xbits-ntm/console')
-       digest = hashlib.sha256((d / 'admin.pbkdf2').read_bytes()).hexdigest()
-       state = json.loads((d / 'state.json').read_text())
-       state['schema_version'] = 2
-       state['account']['admin_hash_sha256'] = digest
-       (d / 'state.json').write_text(json.dumps(state, indent=2) + '\n')
-       PY
-       chmod 600 /var/lib/xbits-ntm/console/state.json
-       systemctl start capture-gateway
-     If you are not certain which credential the file holds, use auth-reset
-     instead.
-  4) Re-seed only when both state.json and admin.pbkdf2 are unrecoverable/corrupt
-     and no consistent backup pair exists. Move the account files aside but keep
-     root-audit.jsonl so the root audit chain survives, then seed:
+       /opt/xbits-ntm/capture-gateway/bin/capture-gateway console-helper --offline ssh-boot-guard
        ts=$(date -u +%Y%m%dT%H%M%SZ)
        mkdir -p /var/backups/xbits-ntm/console-$ts
        cd /var/lib/xbits-ntm/console && \
          mv state.json admin.pbkdf2 bootstrap-token.json /var/backups/xbits-ntm/console-$ts/ 2>/dev/null || true
+       rm -f /var/lib/xbits-ntm/installer/web-admin-bootstrap-token.txt
        printf 'NewBootstrapPass-123\n' | \
          /opt/xbits-ntm/capture-gateway/bin/capture-gateway console-helper \
-           --offline auth-seed --principal admin --source recovery
-     auth-seed creates the factory bootstrap account (password from stdin),
-     password_revision 1, session_epoch 1 and a fresh one-time token.
-  Decision order: consistent backup pair first, otherwise auth-reset (fully
-  supported, keeps the audit chain), otherwise re-seed.
+           --offline auth-seed --principal admin --source recovery --json
+       systemctl start capture-gateway
+     Keep root-audit.jsonl in place so the root audit chain survives. auth-seed
+     creates the factory bootstrap account (password from stdin),
+     password_revision 1, session_epoch 1 and a fresh one-time token; the old
+     admin password, the browser sessions and the recorded SSH window do not
+     carry over. The operator must complete the token-gated first password
+     change again.
+     Risk: the account is re-initialized and any pending SSH maintenance window
+     is lost. Do this only when no consistent backup pair exists.
+
+  `--offline auth-reset` remains a supported recovery only for a consistent
+  pair (for example a forgotten admin password): it REPLACES the admin password,
+  re-enters UNCOMMISSIONED and bumps session_epoch. It cannot repair a binding
+  mismatch and is refused with E_ADMIN_HASH_BINDING_MISMATCH.
+
+  Decision order: consistent backup pair first, otherwise move-both-files and
+  auth-seed. Never edit state.json by hand and never remove only one of the
+  pair.

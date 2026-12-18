@@ -150,8 +150,11 @@ block below, so an endpoint can only be exempted by listing it here.
 - **Credential/state binding (state.json schema 2)**: `state.json` records
   `account.admin_hash_sha256`, the SHA-256 of the exact `admin.pbkdf2` bytes
   (including the line ending, re-read after the write) in the same state write
-  as every hash replacement (seed, auth-reset, committed password change and the
-  rollback restore). One locked loader reads the state document and the raw hash
+  as every committed hash replacement (seed, auth-reset and a committed password
+  change). A rollback restore writes no state at all: it puts the previous bytes
+  back and proves their digest equals the binding already recorded in the
+  unchanged previousState, together with the full previous state, the old admin
+  password and the root snapshot. One locked loader reads the state document and the raw hash
   bytes and refuses status, login, password-change replay/current-password
   checks, SSH re-authentication, token settle and the seed/reset writers when the
   recorded digest is missing, malformed or not the actual one: the answer is 503
@@ -166,10 +169,12 @@ block below, so an endpoint can only be exempted by listing it here.
   empty/wrong-shape field, or a schema-2 document without it, is corrupt and
   fails closed. **Downgrade is not supported**: older binaries reject the
   unknown field (`DisallowUnknownFields`), so the upgrade is forward-only and a
-  binary rollback needs the matching state backup. Recovery procedures (restore a
-  consistent backup pair, otherwise `--offline auth-reset` keeping the audit
-  chain, otherwise re-seed) and the session_epoch/kept-password consequences are
-  in DEPLOYMENT section 14.
+  binary rollback needs the matching state backup. Recovery is exactly one of
+  two procedures: restore `state.json` **and** `admin.pbkdf2` from the same
+  backup timestamp, or move both files (plus the bootstrap-token documents) away
+  and `--offline auth-seed`; `--offline auth-reset` cannot repair a mismatch and
+  is refused with `E_ADMIN_HASH_BINDING_MISMATCH`. The operational order, risks
+  and the session_epoch/kept-password consequences are in DEPLOYMENT section 14.
 - **Bootstrap token**: firstboot writes a one-time 32-byte CSPRNG token to
   `/dev/console` (then `/dev/tty1`, then the root-only fallback
   `/var/lib/xbits-ntm/installer/web-admin-bootstrap-token.txt`). Only
@@ -289,11 +294,12 @@ block below, so an endpoint can only be exempted by listing it here.
   600k work factor is used instead of Argon2id to avoid a new vendored
   dependency; the `pbkdf2_sha256$<iterations>$` prefix is versioned so a later
   algorithm change can migrate without ambiguity.
-- **Recovery**: an uncommissioned or locked-out appliance is recovered from the
-  physical console with
+- **Recovery**: an uncommissioned or locked-out appliance with a consistent
+  credential/state pair is recovered from the physical console with
   `capture-gateway console-helper --offline auth-reset --principal admin`
   (password on stdin), which re-issues a bootstrap token and re-enters
   UNCOMMISSIONED state. An unproven credential/state binding (state and hash from
-  different commits) fails closed and is recovered the same way or by restoring
-  a consistent backup pair; see DEPLOYMENT section 14. Never seed a default
-  account silently during an upgrade.
+  different commits) cannot be repaired by a reset: `auth-reset` is refused with
+  `E_ADMIN_HASH_BINDING_MISMATCH`, and recovery is a same-time backup pair or a
+  move-both-files-and-seed as described in DEPLOYMENT section 14. Never seed a
+  default account silently during an upgrade.

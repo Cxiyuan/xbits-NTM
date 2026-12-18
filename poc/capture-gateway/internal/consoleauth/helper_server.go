@@ -836,6 +836,15 @@ func (s *HelperServer) authReset(request Request, peerUID uint32) Response {
 	// single-use token, delivered before the reset commits.
 	status, err := s.Vault.ResetPassword(payload.Principal, payload.Password, s.deliverBootstrapToken)
 	if err != nil {
+		// A reset runs through the consistent loader first, so a half-committed
+		// credential/state pair is refused with the dedicated binding code. A
+		// reset never force-rebinds: repairing the pair needs the explicit
+		// backup-pair restore or the move-both-files-and-seed recovery, not an
+		// offline reset that would hide the mismatch behind E_INTERNAL.
+		if errors.Is(err, ErrAccountStateInconsistent) {
+			s.auditBestEffort("console.auth_reset", "failed", payload.Principal, request.RequestID, peerUID, map[string]any{"reason_code": CodeAdminHashBindingMismatch})
+			return s.failure(CodeAdminHashBindingMismatch, "console account state is inconsistent", &request, peerUID)
+		}
 		s.auditBestEffort("console.auth_reset", "failed", payload.Principal, request.RequestID, peerUID, map[string]any{"reason_code": CodeInternal})
 		return s.failure(CodeInternal, "console account could not be reset", &request, peerUID)
 	}
