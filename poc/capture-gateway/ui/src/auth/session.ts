@@ -15,16 +15,32 @@ export const defaultRedirect: RedirectFn = (url) => {
   window.location.assign(url);
 };
 
+/**
+ * Cleanup that must run whenever the current page's data is no longer usable:
+ * a 401 session expiry or a global forced-password-change redirect. The main
+ * entry point clears the React Query cache so old page data cannot be reused.
+ */
 const unauthorizedListeners = new Set<() => void>();
 
-/**
- * Register cleanup that must run on 401 (for example clearing the React Query
- * cache so previously fetched sensitive responses cannot be reused).
- */
+/** Register cleanup for 401 expiry and forced-password-change page switches. */
 export function registerUnauthorizedListener(listener: () => void): () => void {
   unauthorizedListeners.add(listener);
   return () => {
     unauthorizedListeners.delete(listener);
+  };
+}
+
+/**
+ * Mark the current session as requiring a password change, clear page data,
+ * and let `RequireSession` navigate to the change-password page. The session
+ * itself (CSRF token and principal) is preserved.
+ */
+export function createPasswordChangeRequiredHandler(store: SessionStore): () => void {
+  return () => {
+    store.markPasswordChangeRequired();
+    for (const listener of [...unauthorizedListeners]) {
+      listener();
+    }
   };
 }
 
@@ -91,13 +107,14 @@ export const apiClient = new ApiClient({
   getCsrfToken: () => sessionStore.getSnapshot().csrfToken,
   renewSession,
   onUnauthorized: createUnauthorizedHandler(sessionStore, defaultRedirect),
+  onPasswordChangeRequired: createPasswordChangeRequiredHandler(sessionStore),
 });
 
-/** Exchange the operator bearer token for a browser session cookie. */
-export async function login(token: string): Promise<void> {
+/** Exchange the operator username/password for a browser session cookie. */
+export async function login(username: string, password: string): Promise<void> {
   const payload = await apiClient.request<UiSessionPayload>(UI_SESSION_PATH, {
     method: 'POST',
-    headers: { Authorization: `Bearer ${token}` },
+    body: { username, password },
     csrfRetry: false,
   });
   sessionStore.setSession(payload);

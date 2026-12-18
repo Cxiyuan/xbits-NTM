@@ -120,6 +120,16 @@ function resolveDistPath(distDir, urlPath) {
   return absolutePath;
 }
 
+/**
+ * ISO Phase 1 endpoints live outside the 0.4.1 scenario fixture set. The UI
+ * probes them to decide whether to render the capability-unavailable branch, so
+ * their deliberate 404 is recorded as a declared gap instead of an undeclared
+ * unmatched request; drop an entry once the fixture carries it.
+ */
+const DECLARED_CAPABILITY_GAP_ENDPOINTS = new Set([
+  'GET /v1/system/ssh-maintenance',
+]);
+
 function isApiPath(pathname) {
   return (
     pathname === '/healthz' ||
@@ -204,6 +214,51 @@ export function createFixtureRouter(contract, requestLog) {
 
     const fixtureCase = caseByName.get(selectedName);
     const fixture = fixtureCase.responses[key];
+    if (fixture === undefined && DECLARED_CAPABILITY_GAP_ENDPOINTS.has(key)) {
+      // The declared-failure cases still assert that every protected request
+      // returns their declared status. Mirror the envelope of another protected
+      // endpoint in that case instead of short-circuiting with the 404 probe.
+      const declaredStatus =
+        fixtureCase.expected_failure === true
+          ? fixtureCase.declared_conditions?.http_status
+          : undefined;
+      if (typeof declaredStatus === 'number' && declaredStatus !== 404) {
+        const prototype = Object.values(fixtureCase.responses).find(
+          (candidate) =>
+            candidate?.status === declaredStatus &&
+            typeof candidate.body?.error?.code === 'string',
+        );
+        if (prototype !== undefined) {
+          entry.reason = 'declared-capability-gap';
+          entry.status = declaredStatus;
+          entry.matched = true;
+          requestLog.push(entry);
+          send(
+            response,
+            declaredStatus,
+            JSON.stringify(prototype.body),
+            prototype.headers?.['Content-Type'] ?? 'application/json; charset=utf-8',
+          );
+          return;
+        }
+      }
+      entry.reason = 'declared-capability-gap';
+      entry.status = 404;
+      entry.matched = true;
+      requestLog.push(entry);
+      send(
+        response,
+        404,
+        JSON.stringify({
+          error: {
+            code: 'fixture_endpoint_not_frozen',
+            message: `${key} is not frozen in the fixture contract yet`,
+          },
+        }),
+        'application/json; charset=utf-8',
+      );
+      return;
+    }
     if (fixture === undefined) {
       entry.reason = 'unmatched-endpoint';
       entry.status = 404;
@@ -736,7 +791,8 @@ async function loginOnPage(
   });
   await page.waitForSelector('.login-page', { timeout: WAIT_TIMEOUT_MS });
   await page.waitForSelector('input[type="password"]', { timeout: WAIT_TIMEOUT_MS });
-  await page.type('input[type="password"]', 'fixture-operator-token');
+  await page.type('input[autocomplete="username"]', 'fixture-operator');
+  await page.type('input[type="password"]', 'fixture-operator-password');
   const navigation = waitForNavigation
     ? page.waitForNavigation({
         waitUntil: 'domcontentloaded',
@@ -5849,7 +5905,8 @@ async function runServer5xxCase(browser, origin, contract, fixtureCase) {
     await page.waitForSelector('input[type="password"]', {
       timeout: WAIT_TIMEOUT_MS,
     });
-    await page.type('input[type="password"]', 'fixture-operator-token');
+    await page.type('input[autocomplete="username"]', 'fixture-operator');
+    await page.type('input[type="password"]', 'fixture-operator-password');
     const sessionResponsePromise = page.waitForResponse(
       (response) => {
         const requestUrl = new URL(response.url());

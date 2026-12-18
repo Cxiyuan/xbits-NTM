@@ -3258,7 +3258,8 @@ async function main() {
     }
 
     // 2. Log in through the real form, then exercise an authenticated page.
-    await page.type('input[type="password"]', 'csp-test-token');
+    await page.type('input[autocomplete="username"]', 'csp-test-user');
+    await page.type('input[type="password"]', 'csp-test-password');
     await page.keyboard.press('Enter');
     await page.waitForSelector('.app-shell', { timeout: 15_000 });
     pass('login submits and the authenticated layout renders');

@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  createPasswordChangeRequiredHandler,
   createUnauthorizedHandler,
   logout,
   registerUnauthorizedListener,
@@ -148,6 +149,37 @@ describe('createUnauthorizedHandler', () => {
     redirect.mockClear();
     createUnauthorizedHandler(store, redirect, () => '/ui//evil')();
     expect(redirect).toHaveBeenCalledWith('/ui/login?return_to=%2Fui%2F');
+  });
+});
+
+describe('createPasswordChangeRequiredHandler', () => {
+  it('marks the session forced, preserves credentials, and resets page data', () => {
+    const store = new SessionStore();
+    store.setSession(SESSION);
+    const cleanup = vi.fn();
+    const unregister = registerUnauthorizedListener(cleanup);
+
+    createPasswordChangeRequiredHandler(store)();
+
+    expect(store.getSnapshot().status).toBe('authenticated');
+    expect(store.getSnapshot().passwordChangeRequired).toBe(true);
+    expect(store.getSnapshot().csrfToken).toBe(SESSION.csrf_token);
+    expect(store.getSnapshot().principal).toEqual(SESSION.principal);
+    expect(cleanup).toHaveBeenCalledTimes(1);
+    unregister();
+  });
+
+  it('does not clear or redirect an anonymous session', () => {
+    const store = new SessionStore();
+    const cleanup = vi.fn();
+    const unregister = registerUnauthorizedListener(cleanup);
+
+    createPasswordChangeRequiredHandler(store)();
+
+    expect(store.getSnapshot().status).toBe('anonymous');
+    expect(store.getSnapshot().passwordChangeRequired).toBe(false);
+    expect(cleanup).toHaveBeenCalledTimes(1);
+    unregister();
   });
 });
 

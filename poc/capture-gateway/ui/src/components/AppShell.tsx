@@ -43,18 +43,26 @@ function configPending(
   return revisionMismatch || hashMismatch;
 }
 
-/** Left navigation + top bar shell shared by every authenticated route. */
+/**
+ * Authenticated shell. While a bootstrap-password change is outstanding the
+ * navigation, header polling and protected queries are all disabled, but the
+ * content subtree stays mounted so the change-password success notice survives
+ * the transition back to the full shell.
+ */
 export function AppShell() {
+  const session = useSession();
+  const passwordOnly =
+    session.status === 'authenticated' && session.passwordChangeRequired;
+
   const location = useLocation();
   const navigate = useNavigate();
-  const session = useSession();
   const queryClient = useQueryClient();
   useVisibilityRefresh(queryClient);
-  const capture = useCaptureStatus();
-  const desired = useDesiredConfig();
-  const applied = useAppliedConfig();
+  const capture = useCaptureStatus(!passwordOnly);
+  const desired = useDesiredConfig(!passwordOnly);
+  const applied = useAppliedConfig(!passwordOnly);
   const settingsSummary = useSettingsSummary(
-    hasSettingsPermission(session.principal, 'settings:read'),
+    !passwordOnly && hasSettingsPermission(session.principal, 'settings:read'),
   );
   const globalStatus = useGlobalPollingStatus();
 
@@ -82,65 +90,86 @@ export function AppShell() {
   };
 
   return (
-    <div className="app-shell">
-      <aside className="app-shell__sider">
-        <div className="app-shell__brand">探针控制台</div>
-        <Menu mode="vertical" selectedKeys={[activeKey]}>
-          {NAV_GROUPS.map((group) => (
-            <Menu.ItemGroup key={group.key} title={group.label}>
-              {group.items.map((item) => (
-                <Menu.Item key={item.key}>
-                  <NavLink to={item.path}>{item.label}</NavLink>
-                </Menu.Item>
-              ))}
-            </Menu.ItemGroup>
-          ))}
-        </Menu>
-      </aside>
-      <div className="app-shell__main">
-        <header className="app-shell__header">
-          <span className="app-shell__page-title" data-testid="shell-page-title">
-            {pageTitle}
-          </span>
-          <div className="app-shell__topbar-right">
-            <span className="app-shell__service" data-testid="shell-service-state">
-              <StateBadge state={capture.data?.service?.state} />
+    <div
+      className={
+        passwordOnly ? 'app-shell app-shell--password-only' : 'app-shell'
+      }
+    >
+      {passwordOnly ? null : (
+        <aside className="app-shell__sider" key="sider">
+          <div className="app-shell__brand">探针控制台</div>
+          <Menu mode="vertical" selectedKeys={[activeKey]}>
+            {NAV_GROUPS.map((group) => (
+              <Menu.ItemGroup key={group.key} title={group.label}>
+                {group.items.map((item) => (
+                  <Menu.Item key={item.key}>
+                    <NavLink to={item.path}>{item.label}</NavLink>
+                  </Menu.Item>
+                ))}
+              </Menu.ItemGroup>
+            ))}
+          </Menu>
+        </aside>
+      )}
+      <div className="app-shell__main" key="main">
+        {passwordOnly ? null : (
+          <header className="app-shell__header" key="header">
+            <span className="app-shell__page-title" data-testid="shell-page-title">
+              {pageTitle}
             </span>
-            {pending ? (
-              <Link
-                to="/capture"
-                className="config-pending-badge"
-                data-testid="config-pending-badge"
-              >
-                配置待应用
-              </Link>
-            ) : null}
-            {settingsPending ? (
-              <Link
-                to="/settings"
-                className="settings-pending-badge"
-                data-testid="settings-pending-badge"
-              >
-                系统设置待处理
-              </Link>
-            ) : null}
-            <div className="app-shell__identity">
-              <span data-testid="principal-name">{session.principal?.display_name ?? '未知'}</span>
-              <span className="app-shell__role" data-testid="principal-role">
-                {session.principal?.role ?? ''}
+            <div className="app-shell__topbar-right">
+              <span className="app-shell__service" data-testid="shell-service-state">
+                <StateBadge state={capture.data?.service?.state} />
               </span>
-              <Button size="small" onClick={handleLogout}>
-                退出登录
-              </Button>
+              {pending ? (
+                <Link
+                  to="/capture"
+                  className="config-pending-badge"
+                  data-testid="config-pending-badge"
+                >
+                  配置待应用
+                </Link>
+              ) : null}
+              {settingsPending ? (
+                <Link
+                  to="/settings"
+                  className="settings-pending-badge"
+                  data-testid="settings-pending-badge"
+                >
+                  系统设置待处理
+                </Link>
+              ) : null}
+              <div className="app-shell__identity">
+                <span data-testid="principal-name">
+                  {session.principal?.display_name ?? '未知'}
+                </span>
+                <span className="app-shell__role" data-testid="principal-role">
+                  {session.principal?.role ?? ''}
+                </span>
+                <Link
+                  to="/change-password"
+                  className="app-shell__account-link"
+                  data-testid="account-change-password"
+                >
+                  修改密码
+                </Link>
+                <Button size="small" onClick={handleLogout}>
+                  退出登录
+                </Button>
+              </div>
             </div>
-          </div>
-        </header>
-        {globalStatus.stale ? (
-          <div className="app-shell__global-stale" data-testid="global-stale">
+          </header>
+        )}
+        {!passwordOnly && globalStatus.stale ? (
+          <div
+            className="app-shell__global-stale"
+            data-testid="global-stale"
+            key="stale"
+          >
             <StaleBanner lastSuccessAt={globalStatus.lastSuccessAt} />
           </div>
         ) : null}
-        <main className="app-shell__content">
+        <main className="app-shell__content" key="content">
           <Outlet />
         </main>
       </div>
