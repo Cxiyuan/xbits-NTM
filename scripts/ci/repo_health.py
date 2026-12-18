@@ -2485,7 +2485,7 @@ def _check_settings_contract(openapi: dict[str, Any]) -> None:
         if platform_policy.get(key) != expected:
             raise AssertionError(f"platform.{key} must be {expected!r}")
     expected_modes = {
-        "platform": {"kafka_brokers": "HOT"},
+        "platform": {"kafka_brokers": "HOT", "platform_ip": "HOT"},
         "capture": {
             "ring_mib": "RESTART",
             "warn_percent": "HOT",
@@ -3264,12 +3264,12 @@ def _assert_regular_file(path: Path, label: str) -> None:
 
 
 def _assert_ui_contract_copy(server: Path, frozen: Path) -> None:
-    """The frozen 0.4.2 UI contract must be the exact server contract bytes."""
+    """The frozen 0.4.3 UI contract must be the exact server contract bytes."""
     _assert_regular_file(server, "server OpenAPI contract")
     _assert_regular_file(frozen, "frozen UI contract copy")
     if frozen.read_bytes() != server.read_bytes():
         raise AssertionError(
-            "the frozen 0.4.2 UI contract must be byte-identical to "
+            "the frozen 0.4.3 UI contract must be byte-identical to "
             "poc/capture-gateway/api/openapi.yaml"
         )
 
@@ -3277,9 +3277,9 @@ def _assert_ui_contract_copy(server: Path, frozen: Path) -> None:
 def check_ui_contract_copy() -> str:
     gateway_root = ROOT / "poc" / "capture-gateway"
     server = gateway_root / "api" / "openapi.yaml"
-    frozen = gateway_root / "harness" / "ui" / "contracts" / "openapi-v0.4.2.yaml"
+    frozen = gateway_root / "harness" / "ui" / "contracts" / "openapi-v0.4.3.yaml"
     _assert_ui_contract_copy(server, frozen)
-    return "the frozen 0.4.2 UI contract is byte-identical to the server OpenAPI"
+    return "the frozen 0.4.3 UI contract is byte-identical to the server OpenAPI"
 
 
 def _ui_fixture_input_defaults(workflow: dict[str, Any]) -> dict[str, str]:
@@ -3438,7 +3438,7 @@ def check_ui_artifact_contract_pin() -> str:
     known = {
         "0.4.0": hashlib.sha256(frozen_040.read_bytes()).hexdigest(),
         "0.4.1": hashlib.sha256(frozen_041.read_bytes()).hexdigest(),
-        "0.4.2": hashlib.sha256(server.read_bytes()).hexdigest(),
+        "0.4.3": hashlib.sha256(server.read_bytes()).hexdigest(),
     }
     version, digest = version_match.group(1), digest_match.group(1)
     manifest_version, manifest_digest = manifest_match.group(1), manifest_match.group(2)
@@ -3452,7 +3452,7 @@ def check_ui_artifact_contract_pin() -> str:
     )
     if expected_check not in workflow_text:
         raise AssertionError(
-            "the UI artifact contract check must hash the frozen 0.4.1 file, not the additive 0.4.2 source"
+            "the UI artifact contract check must hash the frozen 0.4.1 file, not the additive 0.4.3 source"
         )
     return "UI artifact contract pin binds 0.4.1 to the frozen 0.4.1 OpenAPI hash"
 
@@ -3470,8 +3470,8 @@ def check_capture_contract() -> str:
     )
     if not isinstance(openapi, dict) or openapi.get("openapi") != "3.1.0":
         raise AssertionError("capture gateway OpenAPI must be 3.1.0")
-    if openapi.get("info", {}).get("version") != "0.4.2":
-        raise AssertionError("capture gateway OpenAPI must be 0.4.2")
+    if openapi.get("info", {}).get("version") != "0.4.3":
+        raise AssertionError("capture gateway OpenAPI must be 0.4.3")
     _check_settings_contract(openapi)
     _check_pending_contract_operations(
         (gateway_root / "deploy" / "known-deviations.txt").read_text(encoding="utf-8"),
@@ -4148,7 +4148,7 @@ def check_frontend_ui_job(workflow: dict[str, Any]) -> str:
         )
 
     # The UI types are generated from the FROZEN 0.4.1 UI contract copy
-    # (npm run gen:api:frozen), never from the additive 0.4.2 server contract, so
+    # (npm run gen:api:frozen), never from the additive 0.4.3 server contract, so
     # the frontend job must carry the frozen 0.4.1 file's hash. Pinning the live
     # server hash here would make every additive server contract edit look like a
     # frontend drift.
@@ -4466,9 +4466,9 @@ def check_ui_contract_fixture_wiring() -> str:
         (fixture_root / "manifest.json").read_text(encoding="utf-8")
     )
     # The checked-in 0.4.1 UI fixture chain is bound to the frozen 0.4.1 UI
-    # contract copy, not to the additive 0.4.2 server contract. The artifact was
+    # contract copy, not to the additive 0.4.3 server contract. The artifact was
     # produced by the official generator; fixture bytes must never be authored
-    # locally and the backend PR must not regenerate them for 0.4.2.
+    # locally and the backend PR must not regenerate them for 0.4.3.
     openapi_path = (
         ROOT / "poc" / "capture-gateway" / "harness" / "ui" / "contracts" / "openapi-v0.4.1.yaml"
     )

@@ -140,7 +140,7 @@ export function platformStateFixture(
       last_error: null,
     },
     platform_tls_bound: false,
-    platform_ip: null,
+    bound_platform_ip: null,
     platform_tls_leaf_sha256: null,
     platform_tls_spki_sha256: null,
     platform_tls_serial_number: null,

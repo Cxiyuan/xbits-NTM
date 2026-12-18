@@ -10,11 +10,12 @@ import (
 	"time"
 
 	"github.com/Cxiyuan/xbits-NTM/poc/capture-gateway/internal/platformtrust"
+	"github.com/Cxiyuan/xbits-NTM/poc/capture-gateway/internal/settings"
 )
 
 type platformTrustStub struct {
 	probeFn  func(ctx context.Context, rawIP string, port int, actor, requestID string) (platformtrust.SanitizedProbe, error)
-	bindFn   func(ctx context.Context, probeID, platformIP, actor, requestID string) (platformtrust.Status, error)
+	bindFn   func(ctx context.Context, probeID, platformIP, savedPlatformIP, actor, requestID string) (platformtrust.Status, error)
 	revokeFn func(ctx context.Context, actor, requestID string) error
 }
 
@@ -22,8 +23,8 @@ func (s *platformTrustStub) Probe(ctx context.Context, rawIP string, port int, a
 	return s.probeFn(ctx, rawIP, port, actor, requestID)
 }
 
-func (s *platformTrustStub) Bind(ctx context.Context, probeID, platformIP, actor, requestID string) (platformtrust.Status, error) {
-	return s.bindFn(ctx, probeID, platformIP, actor, requestID)
+func (s *platformTrustStub) Bind(ctx context.Context, probeID, platformIP, savedPlatformIP, actor, requestID string) (platformtrust.Status, error) {
+	return s.bindFn(ctx, probeID, platformIP, savedPlatformIP, actor, requestID)
 }
 
 func (s *platformTrustStub) Revoke(ctx context.Context, actor, requestID string) error {
@@ -33,7 +34,17 @@ func (s *platformTrustStub) Revoke(ctx context.Context, actor, requestID string)
 func platformTrustServer(t *testing.T, stub *platformTrustStub) *Server {
 	t.Helper()
 	server := New(nil, "test-token")
-	server.ConfigureSettings(&settingsStubService{}, nil)
+	server.ConfigureSettings(&settingsStubService{
+		snapshotFn: func(context.Context) (settings.SettingsSnapshot, error) {
+			return settings.SettingsSnapshot{
+				Platform: settings.PlatformSettingsState{
+					CategoryState: settings.CategoryState[settings.PlatformSettings]{
+						Desired: &settings.PlatformSettings{KafkaBrokers: []string{"172.16.196.77:9094"}, PlatformIP: "172.16.196.77"},
+					},
+				},
+			}, nil
+		},
+	}, nil)
 	server.ConfigurePlatformTrust(stub)
 	return server
 }
@@ -48,7 +59,7 @@ func TestPlatformTrustProbeEndpoint(t *testing.T) {
 	now := time.Date(2026, 12, 19, 0, 0, 0, 0, time.UTC)
 	stub := &platformTrustStub{
 		probeFn: func(_ context.Context, rawIP string, port int, actor, requestID string) (platformtrust.SanitizedProbe, error) {
-			if rawIP != "172.16.196.77" || port != 9094 || actor == "" {
+			if rawIP != "172.16.196.77" || port != 0 || actor == "" {
 				t.Fatalf("probe args = %q %d %q", rawIP, port, actor)
 			}
 			return platformtrust.SanitizedProbe{
@@ -74,7 +85,7 @@ func TestPlatformTrustProbeEndpoint(t *testing.T) {
 func TestPlatformTrustBindRejectsClientSuppliedPin(t *testing.T) {
 	bindCalled := false
 	stub := &platformTrustStub{
-		bindFn: func(context.Context, string, string, string, string) (platformtrust.Status, error) {
+		bindFn: func(context.Context, string, string, string, string, string) (platformtrust.Status, error) {
 			bindCalled = true
 			return platformtrust.Status{}, nil
 		},
@@ -98,7 +109,7 @@ func TestPlatformTrustBindRejectsClientSuppliedPin(t *testing.T) {
 
 func TestPlatformTrustBindAndRevokeOutcomes(t *testing.T) {
 	stub := &platformTrustStub{
-		bindFn: func(context.Context, string, string, string, string) (platformtrust.Status, error) {
+		bindFn: func(context.Context, string, string, string, string, string) (platformtrust.Status, error) {
 			return platformtrust.Status{PlatformIP: "172.16.196.77"}, nil
 		},
 		revokeFn: func(context.Context, string, string) error { return nil },
@@ -128,7 +139,7 @@ func TestPlatformTrustBindAndRevokeOutcomes(t *testing.T) {
 		{errInvalidPlatformIP{}, http.StatusUnprocessableEntity, "invalid_platform_ip"},
 	} {
 		failing := &platformTrustStub{
-			bindFn: func(context.Context, string, string, string, string) (platformtrust.Status, error) {
+			bindFn: func(context.Context, string, string, string, string, string) (platformtrust.Status, error) {
 				return platformtrust.Status{}, testCase.err
 			},
 		}

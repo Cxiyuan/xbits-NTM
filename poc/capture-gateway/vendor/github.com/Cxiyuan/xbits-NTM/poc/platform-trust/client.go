@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -31,6 +32,100 @@ func NewHTTPTransport(verifier *Verifier) *http.Transport {
 	}
 }
 
+// NewHTTPTransportForReloading is the generation-aware transport. Its dial path
+// always uses the current pin, and every live connection is tracked by the
+// reloading verifier so a revoke or rebind closes it.
+func NewHTTPTransportForReloading(reloading *ReloadingVerifier) *http.Transport {
+	return &http.Transport{
+		Proxy:                 nil,
+		DialTLSContext:        reloading.DialContext,
+		TLSClientConfig:       reloading.TLSConfig(),
+		TLSHandshakeTimeout:   10 * time.Second,
+		ResponseHeaderTimeout: 30 * time.Second,
+		IdleConnTimeout:       90 * time.Second,
+		MaxIdleConns:          16,
+	}
+}
+
+// GenerationHTTPClient is an HTTP client that follows the trust generation. On
+// a revoke or rebind the tracked live connections are closed (cancelling
+// in-flight requests) and idle pool connections are dropped; the next request
+// is rebuilt with the current pin.
+type GenerationHTTPClient struct {
+	reloading *ReloadingVerifier
+
+	mu        sync.Mutex
+	client    *http.Client
+	cancelSub func()
+	closed    bool
+}
+
+// NewGenerationHTTPClient returns a client bound to the reloading verifier.
+func NewGenerationHTTPClient(reloading *ReloadingVerifier) *GenerationHTTPClient {
+	client := &GenerationHTTPClient{reloading: reloading}
+	client.cancelSub = reloading.Subscribe(func(uint64) { client.invalidate() })
+	return client
+}
+
+func (c *GenerationHTTPClient) invalidate() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.client != nil {
+		if transport, ok := c.client.Transport.(*http.Transport); ok {
+			transport.CloseIdleConnections()
+		}
+		// The old *http.Client pointer may still be in flight; its tracked
+		// connections have already been closed by the verifier. The next
+		// Client() call uses a transport built for the new generation.
+		c.client = nil
+	}
+}
+
+// Client returns the current pinned client, rebuilding the transport after a
+// generation change.
+func (c *GenerationHTTPClient) Client() *http.Client {
+	if c == nil {
+		return nil
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.closed {
+		return nil
+	}
+	if c.client == nil {
+		c.client = &http.Client{
+			Transport: NewHTTPTransportForReloading(c.reloading),
+			Timeout:   60 * time.Second,
+			CheckRedirect: func(*http.Request, []*http.Request) error {
+				return errors.New("platform HTTP redirects are refused")
+			},
+		}
+	}
+	return c.client
+}
+
+// Close unsubscribes and drops idle connections.
+func (c *GenerationHTTPClient) Close() {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	c.closed = true
+	if c.client != nil {
+		if transport, ok := c.client.Transport.(*http.Transport); ok {
+			transport.CloseIdleConnections()
+		}
+	}
+	c.client = nil
+	cancel := c.cancelSub
+	c.cancelSub = nil
+	c.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	c.reloading.Close()
+}
+
 // NewHTTPClient returns a bounded HTTP client whose only egress path is the
 // platform verifier.
 func NewHTTPClient(verifier *Verifier) *http.Client {
@@ -48,8 +143,9 @@ func NewHTTPClient(verifier *Verifier) *http.Client {
 // uses the same verifier as Kafka and object storage; there is no second trust
 // path.
 type PlatformAPIClient struct {
-	baseURL string
-	client  *http.Client
+	baseURL    string
+	client     *http.Client
+	generation *GenerationHTTPClient
 }
 
 // NewPlatformAPIClient validates that the base URL is HTTPS and returns a
@@ -59,6 +155,34 @@ func NewPlatformAPIClient(baseURL string, verifier *Verifier) (*PlatformAPIClien
 	if verifier == nil {
 		return nil, ErrNoTrust
 	}
+	parsed, err := validatePlatformBaseURL(baseURL)
+	if err != nil {
+		return nil, err
+	}
+	return &PlatformAPIClient{baseURL: strings.TrimRight(parsed.String(), "/"), client: NewHTTPClient(verifier)}, nil
+}
+
+// NewReloadingPlatformAPIClient is the generation-aware platform API client.
+// The base URL validation is identical; the transport follows rebinds and
+// closes in-flight connections on revoke.
+func NewReloadingPlatformAPIClient(baseURL string, reloading *ReloadingVerifier) (*PlatformAPIClient, error) {
+	if reloading == nil {
+		return nil, ErrNoTrust
+	}
+	parsed, err := validatePlatformBaseURL(baseURL)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := reloading.Current(); err != nil {
+		return nil, err
+	}
+	return &PlatformAPIClient{
+		baseURL:    strings.TrimRight(parsed.String(), "/"),
+		generation: NewGenerationHTTPClient(reloading),
+	}, nil
+}
+
+func validatePlatformBaseURL(baseURL string) (*url.URL, error) {
 	parsed, err := url.Parse(strings.TrimSpace(baseURL))
 	if err != nil {
 		return nil, fmt.Errorf("platform API base URL: %w", err)
@@ -72,7 +196,7 @@ func NewPlatformAPIClient(baseURL string, verifier *Verifier) (*PlatformAPIClien
 	if parsed.Host == "" {
 		return nil, errors.New("platform API base URL must include a host")
 	}
-	return &PlatformAPIClient{baseURL: strings.TrimRight(parsed.String(), "/"), client: NewHTTPClient(verifier)}, nil
+	return parsed, nil
 }
 
 // BaseURL returns the validated platform API base URL.
@@ -89,7 +213,18 @@ func (c *PlatformAPIClient) Client() *http.Client {
 	if c == nil {
 		return nil
 	}
+	if c.generation != nil {
+		return c.generation.Client()
+	}
 	return c.client
+}
+
+// Close releases the generation subscription for a reloading client.
+func (c *PlatformAPIClient) Close() {
+	if c == nil || c.generation == nil {
+		return
+	}
+	c.generation.Close()
 }
 
 // ObjectInfo describes one stored object.
@@ -113,8 +248,9 @@ type ObjectStore interface {
 // deferred: PutObject returns ErrUploadDeferred after validating its arguments
 // and the endpoint binding.
 type MinIOClient struct {
-	endpoint string
-	client   *http.Client
+	endpoint   string
+	client     *http.Client
+	generation *GenerationHTTPClient
 }
 
 // NewMinIOClient validates a MinIO endpoint (host:port, no scheme, no
@@ -138,6 +274,52 @@ func NewMinIOClient(endpoint string, verifier *Verifier) (*MinIOClient, error) {
 		return nil, fmt.Errorf("MinIO endpoint is not the bound platform: %w", err)
 	}
 	return &MinIOClient{endpoint: endpoint, client: NewHTTPClient(verifier)}, nil
+}
+
+// NewReloadingMinIOClient is the generation-aware MinIO client. A revoke or
+// rebind closes its pool and in-flight requests; the next use rebuilds it with
+// the current pin.
+func NewReloadingMinIOClient(endpoint string, reloading *ReloadingVerifier) (*MinIOClient, error) {
+	if reloading == nil {
+		return nil, ErrNoTrust
+	}
+	if err := validateMinIOEndpoint(endpoint); err != nil {
+		return nil, err
+	}
+	if err := reloading.CheckEndpoint(context.Background(), endpoint); err != nil {
+		return nil, fmt.Errorf("MinIO endpoint is not the bound platform: %w", err)
+	}
+	return &MinIOClient{endpoint: endpoint, generation: NewGenerationHTTPClient(reloading)}, nil
+}
+
+func validateMinIOEndpoint(endpoint string) error {
+	if strings.Contains(endpoint, "://") {
+		return errors.New("MinIO endpoint must be host:port without a scheme")
+	}
+	if strings.ContainsAny(endpoint, "/?#@") {
+		return errors.New("MinIO endpoint must not carry a path, query, or credentials")
+	}
+	return nil
+}
+
+// Close releases the generation subscription.
+func (c *MinIOClient) Close() {
+	if c == nil || c.generation == nil {
+		return
+	}
+	c.generation.Close()
+}
+
+// HTTPClient returns the current pinned HTTP client (generation-aware when the
+// reloading constructor was used).
+func (c *MinIOClient) HTTPClient() *http.Client {
+	if c == nil {
+		return nil
+	}
+	if c.generation != nil {
+		return c.generation.Client()
+	}
+	return c.client
 }
 
 // PathStyle reports that the future MinIO implementation must use path-style

@@ -31,12 +31,20 @@ const (
 
 	// ProbeTTL bounds how long a captured certificate may be confirmed.
 	ProbeTTL = 10 * time.Minute
+
+	// ProbeMinInterval bounds how often a probe may be started. The target is
+	// restricted to the saved platform IP, so this is a confirmation-flow
+	// guard rather than the only protection.
+	ProbeMinInterval = 2 * time.Second
 )
 
 var (
 	// ErrProbeNotFound means the confirmation refers to an unknown or expired
 	// probe observation.
 	ErrProbeNotFound = errors.New("platform trust probe not found or expired")
+	// ErrProbeRateLimited means probes are arriving faster than the operator
+	// confirmation flow allows.
+	ErrProbeRateLimited = errors.New("platform trust probe rate limit exceeded")
 	// ErrProbeMismatch means the confirmed platform IP differs from the probe.
 	ErrProbeMismatch = errors.New("platform trust probe platform_ip mismatch")
 	// ErrIntentRejected means the binding intent could not be written.
@@ -95,6 +103,11 @@ type Status struct {
 	Actor        string
 	ProbePort    int
 	LastError    string
+	// ApplyResult is the root-written last-apply result (read-only).
+	ApplyOutcome      string
+	ApplyReason       string
+	ApplyAt           time.Time
+	ApplyIntentSHA256 string
 }
 
 type observation struct {
@@ -123,9 +136,11 @@ type Service struct {
 	auditor    Auditor
 	now        func() time.Time
 
-	mu      sync.Mutex
-	pending map[string]observation
-	lastErr string
+	mu          sync.Mutex
+	pending     map[string]observation
+	lastProbe   time.Time
+	lastErr     string
+	lastApplied string
 }
 
 // NewService validates the fixed paths and returns the trust service.
@@ -166,6 +181,12 @@ func NewService(options Options) (*Service, error) {
 // unbound rather than as an error so settings can render the fail-closed state.
 func (s *Service) Status() Status {
 	status := Status{ProbePort: s.probePort}
+	if result, ok := s.applyResult(); ok {
+		status.ApplyOutcome = result.Outcome
+		status.ApplyReason = result.Reason
+		status.ApplyAt = result.AppliedAt
+		status.ApplyIntentSHA256 = result.IntentSHA256
+	}
 	trust, err := platform.Load(s.trustPath)
 	if err != nil {
 		if !errors.Is(err, platform.ErrNoTrust) {
@@ -173,6 +194,7 @@ func (s *Service) Status() Status {
 			s.lastErr = err.Error()
 			s.mu.Unlock()
 		}
+		s.recordApplyResult(status.ApplyOutcome, status.ApplyIntentSHA256)
 		return status
 	}
 	status = Status{
@@ -188,7 +210,63 @@ func (s *Service) Status() Status {
 		Actor:        trust.Actor,
 		ProbePort:    s.probePort,
 	}
+	s.recordApplyResult(status.ApplyOutcome, status.ApplyIntentSHA256)
 	return status
+}
+
+func (s *Service) applyResult() (platform.ApplyResult, bool) {
+	result, err := platform.ReadApplyResult(platform.LastApplyFile)
+	if err != nil {
+		return platform.ApplyResult{}, false
+	}
+	return result, true
+}
+
+// recordApplyResult appends platform_trust_apply_result once per distinct root
+// result. The root result is authoritative for the ledger outcome; a missing or
+// failed result write is never reported as success.
+func (s *Service) recordApplyResult(outcome, intentSHA string) {
+	if outcome == "" {
+		return
+	}
+	key := outcome + ":" + intentSHA
+	s.mu.Lock()
+	if s.lastApplied == key {
+		s.mu.Unlock()
+		return
+	}
+	s.lastApplied = key
+	s.mu.Unlock()
+	_ = s.audit(AuditEvent{Action: "platform_trust_apply_result", Outcome: outcome, Actor: "root-apply", Details: map[string]any{"intent_sha256": intentSHA}})
+}
+
+// PlatformIPChanged records a saved platform-target change and revokes the old
+// trust before the new target can be probed. The revoke intent makes the old
+// trust invalid as soon as the root helper applies it; until then the gateway
+// refuses probes against the old target because the saved target already moved.
+func (s *Service) PlatformIPChanged(ctx context.Context, actor, oldIP, newIP string) error {
+	if strings.TrimSpace(actor) == "" {
+		actor = "unknown"
+	}
+	if err := s.audit(AuditEvent{
+		Action: "platform_trust_ip_changed", Outcome: "succeeded", Actor: actor,
+		Details: map[string]any{"old_platform_ip": oldIP, "new_platform_ip": newIP},
+	}); err != nil {
+		return fmt.Errorf("platform trust audit unavailable: %w", err)
+	}
+	if oldIP == "" || oldIP == newIP {
+		return nil
+	}
+	if err := s.writeIntent(ctx, platform.Intent{
+		SchemaVersion: platform.IntentSchemaVersion,
+		Action:        platform.ActionRevoke,
+		RequestedAt:   s.now().UTC(),
+		Actor:         actor,
+	}); err != nil {
+		_ = s.audit(AuditEvent{Action: "platform_trust_ip_changed", Outcome: "rejected", ReasonCode: "revoke_intent_failed", Actor: actor, Details: map[string]any{"old_platform_ip": oldIP, "new_platform_ip": newIP}})
+		return err
+	}
+	return nil
 }
 
 // Probe captures the platform certificate on the isolated probe connection.
@@ -213,6 +291,14 @@ func (s *Service) Probe(ctx context.Context, rawIP string, port int, actor, requ
 		return SanitizedProbe{}, fmt.Errorf("platform certificate probe failed: %w", err)
 	}
 	now := s.now().UTC()
+	s.mu.Lock()
+	if !s.lastProbe.IsZero() && now.Sub(s.lastProbe) < ProbeMinInterval {
+		s.mu.Unlock()
+		_ = s.audit(AuditEvent{Action: "platform_trust_probe", Outcome: "rejected", ReasonCode: "rate_limited", Actor: actor, RequestID: requestID})
+		return SanitizedProbe{}, ErrProbeRateLimited
+	}
+	s.lastProbe = now
+	s.mu.Unlock()
 	trust, err := platform.New(ip, cert, now, actor)
 	if err != nil {
 		_ = s.audit(AuditEvent{Action: "platform_trust_probe", Outcome: "rejected", ReasonCode: "certificate_rejected", Actor: actor, RequestID: requestID, Details: map[string]any{"platform_ip": ip, "port": port}})
@@ -272,10 +358,10 @@ func (s *Service) Probe(ctx context.Context, rawIP string, port int, actor, requ
 // apply helper. The active trust is not modified here. When the platform IP
 // changes, a revoke intent is written first so the old trust is invalidated
 // before the new one can become active.
-func (s *Service) Bind(ctx context.Context, probeID, platformIP, actor, requestID string) (Status, error) {
+func (s *Service) Bind(ctx context.Context, probeID, platformIP, savedPlatformIP, actor, requestID string) (Status, error) {
 	ip, err := platform.NormalizePlatformIP(platformIP)
 	if err != nil {
-		_ = s.audit(AuditEvent{Action: "platform_trust_bound", Outcome: "rejected", ReasonCode: "invalid_platform_ip", Actor: actor, RequestID: requestID})
+		_ = s.audit(AuditEvent{Action: "bind_requested", Outcome: "rejected", ReasonCode: "invalid_platform_ip", Actor: actor, RequestID: requestID})
 		return Status{}, err
 	}
 	s.mu.Lock()
@@ -286,26 +372,26 @@ func (s *Service) Bind(ctx context.Context, probeID, platformIP, actor, requestI
 	}
 	s.mu.Unlock()
 	if !ok {
-		_ = s.audit(AuditEvent{Action: "platform_trust_bound", Outcome: "rejected", ReasonCode: "probe_expired", Actor: actor, RequestID: requestID})
+		_ = s.audit(AuditEvent{Action: "bind_requested", Outcome: "rejected", ReasonCode: "probe_expired", Actor: actor, RequestID: requestID})
 		return Status{}, ErrProbeNotFound
 	}
 	if item.trust.PlatformIP != ip {
-		_ = s.audit(AuditEvent{Action: "platform_trust_bound", Outcome: "rejected", ReasonCode: "probe_mismatch", Actor: actor, RequestID: requestID})
+		_ = s.audit(AuditEvent{Action: "bind_requested", Outcome: "rejected", ReasonCode: "probe_mismatch", Actor: actor, RequestID: requestID, Details: map[string]any{"request_platform_ip": ip, "probe_platform_ip": item.trust.PlatformIP, "saved_platform_ip": savedPlatformIP}})
+		return Status{}, ErrProbeMismatch
+	}
+	if normalizedSaved, savedErr := platform.NormalizePlatformIP(savedPlatformIP); savedErr != nil || normalizedSaved != ip {
+		_ = s.audit(AuditEvent{Action: "bind_requested", Outcome: "rejected", ReasonCode: "saved_platform_mismatch", Actor: actor, RequestID: requestID, Details: map[string]any{"request_platform_ip": ip, "probe_platform_ip": item.trust.PlatformIP, "saved_platform_ip": savedPlatformIP}})
 		return Status{}, ErrProbeMismatch
 	}
 	existing := s.Status()
 	changed := existing.Bound && existing.PlatformIP != ip
 	trust := item.trust
 	trust.Actor = actor
-	action := "platform_trust_bound"
-	if changed {
-		action = "platform_trust_changed"
-	}
 	// The audit record is written before the intent, so a privileged trust
 	// change can never be queued without an fsynced record.
 	if err := s.audit(AuditEvent{
-		Action: action, Outcome: "succeeded", Actor: actor, RequestID: requestID,
-		Details: map[string]any{"platform_ip": ip, "previous_platform_ip": existing.PlatformIP, "leaf_sha256": trust.LeafSHA256, "spki_sha256": trust.SPKISHA256},
+		Action: "bind_requested", Outcome: "accepted", Actor: actor, RequestID: requestID,
+		Details: map[string]any{"platform_ip": ip, "saved_platform_ip": savedPlatformIP, "previous_platform_ip": existing.PlatformIP, "leaf_sha256": trust.LeafSHA256, "spki_sha256": trust.SPKISHA256},
 	}); err != nil {
 		return Status{}, fmt.Errorf("platform trust audit unavailable: %w", err)
 	}
@@ -327,7 +413,7 @@ func (s *Service) Bind(ctx context.Context, probeID, platformIP, actor, requestI
 		RequestedAt:   s.now().UTC(),
 		Actor:         actor,
 	}, platform.WriteOptions{Mode: 0o660, UID: os.Getuid(), GID: os.Getgid()}); err != nil {
-		_ = s.audit(AuditEvent{Action: action, Outcome: "rejected", ReasonCode: "intent_write_failed", Actor: actor, RequestID: requestID})
+		_ = s.audit(AuditEvent{Action: "bind_requested", Outcome: "rejected", ReasonCode: "intent_write_failed", Actor: actor, RequestID: requestID})
 		return Status{}, fmt.Errorf("%w: %v", ErrIntentRejected, err)
 	}
 	s.mu.Lock()
@@ -341,7 +427,7 @@ func (s *Service) Bind(ctx context.Context, probeID, platformIP, actor, requestI
 // Revoke writes a revoke intent. Every platform egress fails closed as soon as
 // the root helper removes the trust record.
 func (s *Service) Revoke(ctx context.Context, actor, requestID string) error {
-	if err := s.audit(AuditEvent{Action: "platform_trust_bound", Outcome: "succeeded", ReasonCode: "revoked", Actor: actor, RequestID: requestID}); err != nil {
+	if err := s.audit(AuditEvent{Action: "revoke_requested", Outcome: "accepted", ReasonCode: "revoked", Actor: actor, RequestID: requestID}); err != nil {
 		return fmt.Errorf("platform trust audit unavailable: %w", err)
 	}
 	if err := s.writeIntent(ctx, platform.Intent{
@@ -350,7 +436,7 @@ func (s *Service) Revoke(ctx context.Context, actor, requestID string) error {
 		RequestedAt:   s.now().UTC(),
 		Actor:         actor,
 	}); err != nil {
-		_ = s.audit(AuditEvent{Action: "platform_trust_bound", Outcome: "rejected", ReasonCode: "revoke_intent_failed", Actor: actor, RequestID: requestID})
+		_ = s.audit(AuditEvent{Action: "bind_requested", Outcome: "rejected", ReasonCode: "revoke_intent_failed", Actor: actor, RequestID: requestID})
 		return err
 	}
 	return nil

@@ -383,3 +383,128 @@ func TestReloadingVerifierFailsClosedOnRevokeAndFollowsRebind(t *testing.T) {
 		t.Fatalf("old endpoint error = %v, want ErrRemoteIPMismatch", err)
 	}
 }
+
+func TestReloadingVerifierGenerationAndSubscribers(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "trust.json")
+	_, certA := mustCert(t, certOptions{})
+	trustA := mustTrust(t, certA)
+	if err := WriteAtomic(path, trustA, WriteOptions{Mode: 0o600, UID: os.Getuid(), GID: os.Getgid()}); err != nil {
+		t.Fatalf("write A: %v", err)
+	}
+	reloading, err := NewReloadingVerifier(path)
+	if err != nil {
+		t.Fatalf("reloading: %v", err)
+	}
+	defer reloading.Close()
+	generations := make(chan uint64, 8)
+	cancel := reloading.Subscribe(func(generation uint64) { generations <- generation })
+	defer cancel()
+	initial := reloading.Generation()
+
+	if err := os.Remove(path); err != nil {
+		t.Fatalf("remove: %v", err)
+	}
+	revoked := reloading.Generation()
+	if revoked <= initial {
+		t.Fatalf("generation did not advance on revoke: %d -> %d", initial, revoked)
+	}
+	select {
+	case got := <-generations:
+		if got != revoked {
+			t.Fatalf("subscriber generation = %d, want %d", got, revoked)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("subscriber was not notified on revoke")
+	}
+
+	_, certB := mustCert(t, certOptions{})
+	trustB := mustTrust(t, certB)
+	if err := WriteAtomic(path, trustB, WriteOptions{Mode: 0o600, UID: os.Getuid(), GID: os.Getgid()}); err != nil {
+		t.Fatalf("write B: %v", err)
+	}
+	rebound := reloading.Generation()
+	if rebound <= revoked {
+		t.Fatalf("generation did not advance on rebind: %d -> %d", revoked, rebound)
+	}
+	select {
+	case got := <-generations:
+		if got != rebound {
+			t.Fatalf("subscriber generation = %d, want %d", got, rebound)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("subscriber was not notified on rebind")
+	}
+	if err := reloading.CheckEndpoint(context.Background(), testPlatformIP+":9092"); err != nil {
+		t.Fatalf("rebound endpoint: %v", err)
+	}
+}
+
+func TestReloadingVerifierClosesLiveConnectionsOnRevoke(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "trust.json")
+	serverCert, cert := mustCert(t, certOptions{})
+	trust := mustTrust(t, cert)
+	if err := WriteAtomic(path, trust, WriteOptions{Mode: 0o600, UID: os.Getuid(), GID: os.Getgid()}); err != nil {
+		t.Fatalf("write trust: %v", err)
+	}
+	reloading, err := NewReloadingVerifier(path)
+	if err != nil {
+		t.Fatalf("reloading: %v", err)
+	}
+	defer reloading.Close()
+
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	defer func() { _ = listener.Close() }()
+	serverDone := make(chan struct{})
+	go func() {
+		defer close(serverDone)
+		connection, err := listener.Accept()
+		if err != nil {
+			return
+		}
+		defer func() { _ = connection.Close() }()
+		server := tls.Server(connection, &tls.Config{
+			MinVersion:   tls.VersionTLS12,
+			Certificates: []tls.Certificate{serverCert},
+		})
+		if err := server.Handshake(); err != nil {
+			return
+		}
+		buffer := make([]byte, 1)
+		_, _ = server.Read(buffer)
+	}()
+	reloading.mu.Lock()
+	reloading.current.dial = func(ctx context.Context, network, _ string) (net.Conn, error) {
+		var dialer net.Dialer
+		connection, err := dialer.DialContext(ctx, "tcp", listener.Addr().String())
+		if err != nil {
+			return nil, err
+		}
+		return &remoteConn{Conn: connection, remote: fixedAddr(testPlatformIP + ":9092")}, nil
+	}
+	reloading.mu.Unlock()
+
+	connection, err := reloading.DialContext(context.Background(), "tcp", testPlatformIP+":9092")
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	defer func() { _ = connection.Close() }()
+	if err := os.Remove(path); err != nil {
+		t.Fatalf("remove trust: %v", err)
+	}
+	_ = reloading.Generation() // force the same refresh the watcher performs
+	// A closed tracked connection reports "use of closed network connection"
+	// even for SetDeadline; that is already proof of the fail-closed revoke.
+	if err := connection.SetDeadline(time.Now().Add(500 * time.Millisecond)); err == nil {
+		if _, err := connection.Write([]byte("x")); err == nil {
+			if _, readErr := connection.Read(make([]byte, 1)); readErr == nil {
+				t.Fatal("live connection still carries data after revoke")
+			}
+		}
+	}
+	<-serverDone
+}

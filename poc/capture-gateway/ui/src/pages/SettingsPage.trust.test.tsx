@@ -13,7 +13,8 @@ function boundSnapshot() {
   return settingsSnapshotFixture({
     platform: platformStateFixture({
       platform_tls_bound: true,
-      platform_ip: '172.16.196.77',
+      bound_platform_ip: '172.16.196.77',
+      desired: { kafka_brokers: ['172.16.196.77:9094'], platform_ip: '172.16.196.77' } as never,
       platform_tls_leaf_sha256: LEAF,
       platform_tls_spki_sha256: LEAF,
       platform_tls_serial_number: '1f2e3d',
@@ -86,6 +87,7 @@ describe('SettingsPage platform trust', () => {
     renderApp('/settings');
     await screen.findByTestId('platform-trust');
 
+    expect(screen.getByTestId('platform-trust-target')).toHaveTextContent('172.16.196.77');
     fireEvent.click(screen.getByTestId('platform-trust-probe'));
     await screen.findByTestId('platform-trust-probe-result');
     expect(screen.getByTestId('platform-trust-probe-ca-warning')).toBeVisible();

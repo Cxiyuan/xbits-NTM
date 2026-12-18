@@ -78,7 +78,7 @@ func TestUninitializedSnapshotAndWrites(t *testing.T) {
 	if snapshot.Platform.Desired != nil || snapshot.Platform.Applied != nil || snapshot.Platform.DesiredRevision != nil || snapshot.Platform.AppliedRevision != nil || snapshot.Platform.Source != nil {
 		t.Fatalf("uninitialized platform fields must be null: %+v", snapshot.Platform)
 	}
-	if len(snapshot.Platform.FieldStates) != 1 || snapshot.Platform.FieldStates[0].ApplyState != ApplyUnknown {
+	if len(snapshot.Platform.FieldStates) != 2 || snapshot.Platform.FieldStates[0].ApplyState != ApplyUnknown || snapshot.Platform.FieldStates[1].ApplyState != ApplyUnknown {
 		t.Fatalf("platform field states = %+v", snapshot.Platform.FieldStates)
 	}
 	if snapshot.Normalization.Derived.Ndpi.Ja4r != nil || snapshot.Normalization.Derived.Ndpi.ConfigSHA256 != nil {

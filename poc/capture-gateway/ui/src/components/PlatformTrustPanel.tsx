@@ -1,4 +1,4 @@
-import { Button, Input, Message } from '@arco-design/web-react';
+import { Button, Message } from '@arco-design/web-react';
 import { useCallback, useState } from 'react';
 import { apiClient } from '../auth/session';
 import { ApiError, networkApiError } from '../api/errors';
@@ -26,6 +26,17 @@ function errorText(cause: unknown): string {
 }
 
 /**
+ * savedPlatformTarget returns the already-saved platform IP. The bound trust is
+ * authoritative; otherwise the first saved Kafka broker must be a literal IP.
+ * The UI never lets an operator type an arbitrary probe target.
+ */
+function savedPlatformTarget(platform: PlatformSettingsState): string {
+  const desired = platform.desired as { platform_ip?: string } | null | undefined;
+  const applied = platform.applied as { platform_ip?: string } | null | undefined;
+  return desired?.platform_ip ?? applied?.platform_ip ?? '';
+}
+
+/**
  * Platform egress trust: read-only projection plus the operator-confirmed
  * probe/bind/revoke actions. It deliberately offers no pin input and no
  * skip-verification switch; the gateway captures the certificate itself and a
@@ -37,7 +48,6 @@ export function PlatformTrustPanel({
   disabled,
   onRefreshSettings,
 }: PlatformTrustPanelProps) {
-  const [platformIP, setPlatformIP] = useState(platform.platform_ip ?? '');
   const [probe, setProbe] = useState<PlatformTrustProbe | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -58,10 +68,11 @@ export function PlatformTrustPanel({
     [],
   );
 
+  const savedTarget = savedPlatformTarget(platform);
   const handleProbe = useCallback((): void => {
-    const candidate = platformIP.trim();
+    const candidate = savedTarget.trim();
     if (candidate === '') {
-      setError('platform_ip 必填；必须是平台 IP 字面量，不接受主机名');
+      setError('尚未保存平台 IP；请先保存平台 Kafka 目标（字面 IP），再获取证书');
       return;
     }
     void run(async () => {
@@ -72,7 +83,7 @@ export function PlatformTrustPanel({
       setProbe(result);
       setStatus('已获取证书，请核对 SAN/指纹/有效期后确认绑定');
     });
-  }, [platformIP, run]);
+  }, [savedTarget, run]);
 
   const handleBind = useCallback((): void => {
     if (probe === null) {
@@ -122,7 +133,7 @@ export function PlatformTrustPanel({
       <dl className="detail-grid settings-meta">
         <div>
           <dt>platform_ip</dt>
-          <dd data-testid="platform-trust-ip">{platform.platform_ip ?? '未绑定'}</dd>
+          <dd data-testid="platform-trust-ip">{platform.bound_platform_ip ?? '未绑定'}</dd>
         </div>
         <div>
           <dt>叶子 DER SHA-256</dt>
@@ -165,6 +176,14 @@ export function PlatformTrustPanel({
           </dd>
         </div>
         <div>
+          <dt>已保存 platform_ip（可写）</dt>
+          <dd data-testid="platform-trust-saved-ip">{savedTarget === '' ? '未配置（需在设置中保存）' : savedTarget}</dd>
+        </div>
+        <div>
+          <dt>bound_platform_ip（只读）</dt>
+          <dd data-testid="platform-trust-bound-ip">{platform.bound_platform_ip ?? '未绑定'}</dd>
+        </div>
+        <div>
           <dt>绑定人</dt>
           <dd data-testid="platform-trust-actor">
             {platform.platform_tls_actor ?? '未绑定'}
@@ -198,20 +217,14 @@ export function PlatformTrustPanel({
 
       {canWrite ? (
         <div className="platform-trust__actions">
-          <label>
-            平台 IP
-            <Input
-              value={platformIP}
-              onChange={setPlatformIP}
-              placeholder="172.16.196.77"
-              data-testid="platform-trust-ip-input"
-            />
-          </label>
+          <span className="settings-hint" data-testid="platform-trust-target">
+            探测目标（只读，取自已保存平台目标）：{savedTarget === '' ? '未保存' : savedTarget}
+          </span>
           <Button
             type="primary"
             size="small"
             loading={busy}
-            disabled={disabled || busy}
+            disabled={disabled || busy || savedTarget === ''}
             onClick={handleProbe}
             data-testid="platform-trust-probe"
           >

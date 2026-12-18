@@ -4,14 +4,20 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/tls"
 	"encoding/binary"
 	"errors"
 	"io"
 	"math"
 	"net"
+	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
+
+	gatewaytrust "github.com/Cxiyuan/xbits-NTM/poc/capture-gateway/internal/platformtrust"
+	platformtrust "github.com/Cxiyuan/xbits-NTM/poc/platform-trust"
 )
 
 const (
@@ -20,26 +26,30 @@ const (
 	maxKafkaArrayLength      = 65536
 )
 
-// KafkaConnectivityTester performs a bounded Kafka Metadata v1 handshake. It
-// never performs an HTTP request, follows no redirect, and never persists the
-// candidate target.
+// KafkaConnectivityTester performs a bounded reachability test over the unified
+// platform TLS trust. When a trust record is bound it dials with the pinned leaf
+// and then performs a Kafka Metadata v1 handshake over that TLS connection. When
+// no trust is bound it only completes a TLS handshake and captures the
+// certificate (the same isolated probe as the binding UI): it never sends a
+// plaintext Kafka protocol frame. It never performs an HTTP request, follows no
+// redirect, and never persists the candidate target.
 type KafkaConnectivityTester struct {
 	Timeout     time.Duration
-	Dialer      func(context.Context, string, string) (net.Conn, error)
+	TrustPath   string
 	Now         func() time.Time
 	ClientID    string
 	correlation atomic.Uint32
 }
 
-func NewKafkaConnectivityTester(timeout time.Duration) *KafkaConnectivityTester {
+func NewKafkaConnectivityTester(timeout time.Duration, trustPath string) *KafkaConnectivityTester {
 	if timeout <= 0 {
 		timeout = defaultKafkaProbeTimeout
 	}
 	return &KafkaConnectivityTester{
-		Timeout:  timeout,
-		Dialer:   (&net.Dialer{Timeout: timeout}).DialContext,
-		Now:      func() time.Time { return time.Now().UTC() },
-		ClientID: "xbits-capture-gateway",
+		Timeout:   timeout,
+		TrustPath: trustPath,
+		Now:       func() time.Time { return time.Now().UTC() },
+		ClientID:  "xbits-capture-gateway",
 	}
 }
 
@@ -85,13 +95,6 @@ func (t *KafkaConnectivityTester) timeout() time.Duration {
 	return defaultKafkaProbeTimeout
 }
 
-func (t *KafkaConnectivityTester) dial(ctx context.Context, endpoint string) (net.Conn, error) {
-	if t.Dialer != nil {
-		return t.Dialer(ctx, "tcp", endpoint)
-	}
-	return (&net.Dialer{Timeout: t.timeout()}).DialContext(ctx, "tcp", endpoint)
-}
-
 type kafkaProbeError struct {
 	code      string
 	message   string
@@ -104,9 +107,26 @@ func (t *KafkaConnectivityTester) probe(parent context.Context, endpoint string)
 	timeout := t.timeout()
 	ctx, cancel := context.WithTimeout(parent, timeout)
 	defer cancel()
-	conn, err := t.dial(ctx, endpoint)
+
+	trust, err := platformtrust.Load(t.TrustPath)
 	if err != nil {
-		return classifyKafkaTransportError(err, parent)
+		if errors.Is(err, platformtrust.ErrNoTrust) {
+			// Unbound: TLS handshake/certificate capture only. No Kafka bytes
+			// are ever written before a pinned trust record exists.
+			if probeErr := t.probeCertificate(ctx, endpoint); probeErr != nil {
+				return classifyKafkaTLSFailure(probeErr, parent, t.now())
+			}
+			return nil
+		}
+		return &kafkaProbeError{code: "platform_trust_unavailable", message: "platform trust record is invalid; platform egress is fail-closed", retryable: false}
+	}
+	verifier, err := platformtrust.NewVerifier(trust)
+	if err != nil {
+		return &kafkaProbeError{code: "platform_trust_unavailable", message: "platform trust record is invalid; platform egress is fail-closed", retryable: false}
+	}
+	conn, err := verifier.DialContext(ctx, "tcp", endpoint)
+	if err != nil {
+		return classifyKafkaTLSFailure(err, parent, t.now())
 	}
 	defer func() { _ = conn.Close() }()
 	deadline := time.Now().Add(timeout)
@@ -147,6 +167,30 @@ func (t *KafkaConnectivityTester) probe(parent context.Context, endpoint string)
 		return &kafkaProbeError{code: "kafka_invalid_response", message: "Kafka broker returned an invalid metadata response", retryable: false}
 	}
 	return nil
+}
+
+// probeCertificate performs the isolated TLS handshake/certificate capture used
+// while no trust is bound. It is the same probe as the binding UI and never
+// sends an application byte.
+func (t *KafkaConnectivityTester) probeCertificate(ctx context.Context, endpoint string) error {
+	host, portText, err := net.SplitHostPort(endpoint)
+	if err != nil {
+		return err
+	}
+	port, err := strconv.Atoi(portText)
+	if err != nil || port < 1 || port > 65535 {
+		return errors.New("endpoint port must be 1..65535")
+	}
+	ip := net.ParseIP(host)
+	if ip == nil {
+		addresses, lookupErr := net.LookupIP(host)
+		if lookupErr != nil || len(addresses) == 0 {
+			return errors.New("endpoint host could not be resolved for the TLS certificate probe")
+		}
+		ip = addresses[0]
+	}
+	_, err = gatewaytrust.ProbeCertificate(ctx, ip.String(), port)
+	return err
 }
 
 func (t *KafkaConnectivityTester) clientID() string {
@@ -321,6 +365,22 @@ func parseMetadataV1Response(body []byte, expectedCorrelation int32) error {
 		return errors.New("kafka metadata response has trailing bytes")
 	}
 	return nil
+}
+
+// classifyKafkaTLSFailure maps a TLS trust/probe failure without ever falling
+// back to plaintext or an unverified Kafka handshake.
+func classifyKafkaTLSFailure(err error, parent context.Context, _ time.Time) error {
+	if classified := classifyKafkaTransportError(err, parent); classified != nil {
+		var probe *kafkaProbeError
+		if errors.As(classified, &probe) && probe.code != "kafka_connect_failed" {
+			return classified
+		}
+	}
+	var verification *tls.CertificateVerificationError
+	if errors.As(err, &verification) || strings.Contains(err.Error(), "tls:") || strings.Contains(err.Error(), "x509:") {
+		return &kafkaProbeError{code: "kafka_tls_handshake_failed", message: "Kafka TLS handshake or platform trust verification failed", retryable: false}
+	}
+	return &kafkaProbeError{code: "kafka_connect_failed", message: "Kafka TLS endpoint connection failed", retryable: true}
 }
 
 func classifyKafkaTransportError(err error, parent context.Context) error {

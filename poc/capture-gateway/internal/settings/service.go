@@ -107,6 +107,22 @@ func (s *Service) Close() error {
 	return s.repo.Close()
 }
 
+func (s *Service) currentDesiredPlatformIP(ctx context.Context) string {
+	state, err := s.repo.ReadState(ctx)
+	if err != nil || !state.Ready {
+		return ""
+	}
+	record, ok := state.Categories[CategoryPlatform]
+	if !ok || len(record.DesiredJSON) == 0 {
+		return ""
+	}
+	var value PlatformSettings
+	if err := json.Unmarshal([]byte(record.DesiredJSON), &value); err != nil {
+		return ""
+	}
+	return value.PlatformIP
+}
+
 func (s *Service) timestamp() time.Time {
 	return s.now().UTC().Truncate(time.Microsecond)
 }
@@ -290,6 +306,14 @@ func (s *Service) Update(ctx context.Context, request UpdateRequest) (SettingsAp
 	}
 	requestValues := parsed.Values
 	requestHash := requestDigest(request.Category, requestValues)
+	// PUT is a full replacement, but an omitted platform_ip means "not
+	// provided", not "clear": preserve the saved target unless the caller
+	// explicitly sends an empty string (which revokes trust like any change).
+	if request.Category == CategoryPlatform {
+		if _, provided := requestValues["platform_ip"]; !provided {
+			requestValues["platform_ip"] = s.currentDesiredPlatformIP(ctx)
+		}
+	}
 	if requestHash == "" {
 		return SettingsApplyOperation{}, ErrInvalidRequest
 	}
@@ -348,6 +372,19 @@ func (s *Service) Update(ctx context.Context, request UpdateRequest) (SettingsAp
 		}
 		desiredChanged := !equalObjects(requestValues, currentDesired)
 		changed := diffFields(spec, requestValues, currentApplied)
+		if request.Category == CategoryPlatform {
+			if platformIP, _ := requestValues["platform_ip"].(string); platformIP == "" {
+				if currentApplied == nil || fieldValue(currentApplied, "platform_ip") == nil || fieldValue(currentApplied, "platform_ip") == "" {
+					filtered := changed[:0]
+					for _, field := range changed {
+						if field != "platform_ip" {
+							filtered = append(filtered, field)
+						}
+					}
+					changed = filtered
+				}
+			}
+		}
 		changedSet := make(map[string]struct{}, len(changed))
 		for _, field := range changed {
 			changedSet[field] = struct{}{}
@@ -407,7 +444,7 @@ func (s *Service) Update(ctx context.Context, request UpdateRequest) (SettingsAp
 			if err := tx.InsertOperation(ctx, operation); err != nil {
 				return err
 			}
-			staged = &stagedUpdate{operation: operation, immediate: true}
+			staged = &stagedUpdate{operation: operation, immediate: true, principal: request.Principal, currentDesired: currentDesired}
 			return nil
 		}
 
@@ -459,7 +496,7 @@ func (s *Service) Update(ctx context.Context, request UpdateRequest) (SettingsAp
 			if err := tx.InsertOperation(ctx, operation); err != nil {
 				return err
 			}
-			staged = &stagedUpdate{operation: operation, immediate: true}
+			staged = &stagedUpdate{operation: operation, immediate: true, principal: request.Principal, currentDesired: currentDesired}
 			return nil
 		}
 
@@ -520,6 +557,8 @@ func (s *Service) Update(ctx context.Context, request UpdateRequest) (SettingsAp
 		}
 		staged = &stagedUpdate{
 			operation:      operation,
+			principal:      request.Principal,
+			currentDesired: currentDesired,
 			record:         record,
 			requestValues:  requestValues,
 			currentApplied: currentApplied,
@@ -546,6 +585,8 @@ func (s *Service) Update(ctx context.Context, request UpdateRequest) (SettingsAp
 
 type stagedUpdate struct {
 	immediate      bool
+	principal      Principal
+	currentDesired map[string]any
 	operation      operationRecord
 	record         categoryRecord
 	requestValues  map[string]any
@@ -587,6 +628,21 @@ func (s *Service) finishUpdate(ctx context.Context, staged stagedUpdate) (Settin
 		var value PlatformSettings
 		if err := decodeTypedInto(staged.requestValues, &value); err != nil {
 			return SettingsApplyOperation{}, ErrInvalidRequest
+		}
+		oldIP := ""
+		if staged.currentDesired != nil {
+			var current PlatformSettings
+			if err := decodeTypedInto(staged.currentDesired, &current); err == nil {
+				oldIP = current.PlatformIP
+			}
+		}
+		if value.PlatformIP != oldIP {
+			if err := runtime.PlatformIPChanged(ctx, staged.principal, oldIP, value.PlatformIP); err != nil {
+				operationErr := runtimeOperationError(err, s.timestamp())
+				failures["platform_ip"] = operationErr
+			} else {
+				appliedFields["platform_ip"] = struct{}{}
+			}
 		}
 		applyMode(ApplyHot, func(ctx context.Context) error {
 			return runtime.ApplyPlatform(ctx, append([]string(nil), value.KafkaBrokers...))
@@ -670,6 +726,40 @@ func (s *Service) finishUpdate(ctx context.Context, staged stagedUpdate) (Settin
 	}
 
 	record := staged.record
+	for key, value := range finalApplied {
+		if value == nil {
+			delete(finalApplied, key)
+		}
+	}
+	if staged.operation.Category == CategoryPlatform {
+		if finalApplied == nil {
+			finalApplied = make(map[string]any)
+		}
+		if _, exists := finalApplied["platform_ip"]; !exists {
+			finalApplied["platform_ip"] = ""
+		}
+		if equalJSONValue(fieldValue(staged.requestValues, "platform_ip"), fieldValue(finalApplied, "platform_ip")) {
+			if _, failed := failures["platform_ip"]; !failed {
+				appliedFields["platform_ip"] = struct{}{}
+				for index := range finalFields {
+					if finalFields[index].Field == "platform_ip" {
+						finalFields[index].ApplyState = ApplyApplied
+						finalFields[index].LastError = nil
+					}
+				}
+			}
+		}
+		allApplied = true
+		for _, field := range finalFields {
+			if field.Field == "platform_ip" {
+				continue
+			}
+			if field.ApplyState != ApplyApplied {
+				allApplied = false
+				break
+			}
+		}
+	}
 	if finalApplied != nil && (staged.currentApplied != nil || allApplied) {
 		encoded, err := encodeJSONObject(finalApplied)
 		if err != nil {
@@ -1566,7 +1656,7 @@ func sanitizeNormalizationDerived(value NormalizationDerived) NormalizationDeriv
 func (s *Service) applyPlatformTrust(ctx context.Context, state *PlatformSettingsState) {
 	status := s.currentRuntime().PlatformTrust(ctx)
 	state.PlatformTrustBound = status.Bound
-	state.PlatformIP = sanitizeOptionalBoundedString(status.PlatformIP, 64)
+	state.BoundPlatformIP = sanitizeOptionalBoundedString(status.PlatformIP, 64)
 	state.PlatformTLSLeafSHA256 = sanitizeLowerHex(status.LeafSHA256, 64)
 	state.PlatformTLSSPKISHA256 = sanitizeLowerHex(status.SPKISHA256, 64)
 	state.PlatformTLSSerialNumber = sanitizeOptionalBoundedString(status.SerialNumber, 128)

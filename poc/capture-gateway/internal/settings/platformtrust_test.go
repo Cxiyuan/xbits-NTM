@@ -33,8 +33,8 @@ func TestPlatformSnapshotProjectsReadOnlyTrust(t *testing.T) {
 	if !platform.PlatformTrustBound {
 		t.Fatal("bound trust was not projected")
 	}
-	if platform.PlatformIP == nil || *platform.PlatformIP != ip {
-		t.Fatalf("platform_ip = %v", platform.PlatformIP)
+	if platform.BoundPlatformIP == nil || *platform.BoundPlatformIP != ip {
+		t.Fatalf("bound_platform_ip = %v", platform.BoundPlatformIP)
 	}
 	if platform.PlatformTLSLeafSHA256 == nil || *platform.PlatformTLSLeafSHA256 != leaf {
 		t.Fatalf("leaf = %v", platform.PlatformTLSLeafSHA256)
@@ -60,10 +60,57 @@ func TestPlatformSnapshotUnboundTrustStaysNull(t *testing.T) {
 		t.Fatalf("snapshot: %v", err)
 	}
 	platform := snapshot.Platform
-	if platform.PlatformTrustBound || platform.PlatformIP != nil || platform.PlatformTLSLeafSHA256 != nil {
+	if platform.PlatformTrustBound || platform.BoundPlatformIP != nil || platform.PlatformTLSLeafSHA256 != nil {
 		t.Fatalf("unbound trust projection = %+v", platform)
 	}
 	if platform.PlatformTLSProbePort != 9094 {
 		t.Fatalf("default probe port = %d", platform.PlatformTLSProbePort)
+	}
+}
+
+func TestPlatformIPValidationAndPreserveOnOmit(t *testing.T) {
+	for _, invalid := range []string{"platform.example", "172.16.196.77:9094", "[2001:db8::1]", "127.0.0.1", "169.254.1.1", "224.0.0.1", "0.0.0.0", "::1"} {
+		if issue := validatePlatformIPv4(invalid); issue == "" {
+			t.Fatalf("invalid platform_ip %q was accepted", invalid)
+		}
+	}
+	for _, valid := range []string{"172.16.196.77", "2001:db8::1"} {
+		if issue := validatePlatformIPv4(valid); issue != "" {
+			t.Fatalf("valid platform_ip %q rejected: %s", valid, issue)
+		}
+	}
+
+	var oldIP, newIP string
+	service, _ := newSeededSettingsService(t, Hooks{
+		ApplyPlatformFunc: func(context.Context, []string) error { return nil },
+		PlatformIPChangedFunc: func(_ context.Context, _ Principal, old, next string) error {
+			oldIP, newIP = old, next
+			return nil
+		},
+	}, nil)
+	ctx := context.Background()
+	if _, err := service.Update(ctx, settingsUpdateRequest(t, CategoryPlatform, `{"kafka_brokers":["10.0.0.1"],"platform_ip":"172.16.196.77"}`, "ip-set-1", 1)); err != nil {
+		t.Fatalf("set platform_ip: %v", err)
+	}
+	if oldIP != "" || newIP != "172.16.196.77" {
+		t.Fatalf("IP change hook old=%q new=%q", oldIP, newIP)
+	}
+	// A PUT without platform_ip preserves the saved value.
+	if _, err := service.Update(ctx, settingsUpdateRequest(t, CategoryPlatform, `{"kafka_brokers":["10.0.0.2"]}`, "ip-preserve-2", 2)); err != nil {
+		t.Fatalf("preserve platform_ip: %v", err)
+	}
+	snapshot, err := service.Snapshot(ctx)
+	if err != nil {
+		t.Fatalf("snapshot: %v", err)
+	}
+	if snapshot.Platform.Desired == nil || snapshot.Platform.Desired.PlatformIP != "172.16.196.77" {
+		t.Fatalf("desired platform_ip was not preserved: %+v", snapshot.Platform.Desired)
+	}
+	// Explicit clear is a trust-invalidating change.
+	if _, err := service.Update(ctx, settingsUpdateRequest(t, CategoryPlatform, `{"kafka_brokers":["10.0.0.2"],"platform_ip":""}`, "ip-clear-3", 3)); err != nil {
+		t.Fatalf("clear platform_ip: %v", err)
+	}
+	if oldIP != "172.16.196.77" || newIP != "" {
+		t.Fatalf("IP clear hook old=%q new=%q", oldIP, newIP)
 	}
 }

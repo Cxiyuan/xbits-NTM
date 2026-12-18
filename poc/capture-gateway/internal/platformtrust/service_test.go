@@ -115,7 +115,7 @@ func TestProbeAndBindWritesIntentNotTrust(t *testing.T) {
 		t.Fatal("probe must not claim a verified chain")
 	}
 
-	status, err := service.Bind(context.Background(), probe.ProbeID, testPlatformIP, "operator", "req-2")
+	status, err := service.Bind(context.Background(), probe.ProbeID, testPlatformIP, testPlatformIP, "operator", "req-2")
 	if err != nil {
 		t.Fatalf("bind: %v", err)
 	}
@@ -129,7 +129,7 @@ func TestProbeAndBindWritesIntentNotTrust(t *testing.T) {
 	if _, err := os.Stat(service.trustPath); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("gateway wrote the active trust record: %v", err)
 	}
-	if len(auditor.events) < 2 || auditor.events[0].Action != "platform_trust_probe" || auditor.events[len(auditor.events)-1].Action != "platform_trust_bound" {
+	if len(auditor.events) < 2 || auditor.events[0].Action != "platform_trust_probe" || auditor.events[len(auditor.events)-1].Action != "bind_requested" {
 		t.Fatalf("audit events = %+v", auditor.events)
 	}
 }
@@ -138,14 +138,14 @@ func TestBindRejectsUnknownAndMismatchedProbe(t *testing.T) {
 	now := time.Now().UTC()
 	cert, _ := testCert(t, testPlatformIP, false, now.Add(-time.Hour), now.Add(90*24*time.Hour))
 	service, auditor := newTestService(t, cert)
-	if _, err := service.Bind(context.Background(), "probe-unknown", testPlatformIP, "operator", "req-1"); !errors.Is(err, ErrProbeNotFound) {
+	if _, err := service.Bind(context.Background(), "probe-unknown", testPlatformIP, testPlatformIP, "operator", "req-1"); !errors.Is(err, ErrProbeNotFound) {
 		t.Fatalf("unknown probe error = %v", err)
 	}
 	probe, err := service.Probe(context.Background(), testPlatformIP, 9094, "operator", "req-2")
 	if err != nil {
 		t.Fatalf("probe: %v", err)
 	}
-	if _, err := service.Bind(context.Background(), probe.ProbeID, "172.16.196.78", "operator", "req-3"); !errors.Is(err, ErrProbeMismatch) {
+	if _, err := service.Bind(context.Background(), probe.ProbeID, "172.16.196.78", "172.16.196.78", "operator", "req-3"); !errors.Is(err, ErrProbeMismatch) {
 		t.Fatalf("mismatch error = %v", err)
 	}
 	rejected := 0
@@ -178,7 +178,7 @@ func TestBindRejectsExpiredProbe(t *testing.T) {
 		t.Fatalf("probe: %v", err)
 	}
 	clock = now.Add(ProbeTTL + time.Minute)
-	if _, err := service.Bind(context.Background(), probe.ProbeID, testPlatformIP, "operator", "req-2"); !errors.Is(err, ErrProbeNotFound) {
+	if _, err := service.Bind(context.Background(), probe.ProbeID, testPlatformIP, testPlatformIP, "operator", "req-2"); !errors.Is(err, ErrProbeNotFound) {
 		t.Fatalf("expired probe error = %v", err)
 	}
 }
@@ -292,4 +292,16 @@ func TestProbeViewIsSerializableWithoutSecrets(t *testing.T) {
 
 func fmtSscanf(value string, port *int) (int, error) {
 	return fmt.Sscanf(value, "%d", port)
+}
+
+func TestProbeRateLimit(t *testing.T) {
+	now := time.Now().UTC()
+	cert, _ := testCert(t, testPlatformIP, false, now.Add(-time.Hour), now.Add(90*24*time.Hour))
+	service, _ := newTestService(t, cert)
+	if _, err := service.Probe(context.Background(), testPlatformIP, 9094, "operator", "req-1"); err != nil {
+		t.Fatalf("first probe: %v", err)
+	}
+	if _, err := service.Probe(context.Background(), testPlatformIP, 9094, "operator", "req-2"); !errors.Is(err, ErrProbeRateLimited) {
+		t.Fatalf("second probe error = %v, want ErrProbeRateLimited", err)
+	}
 }

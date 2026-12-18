@@ -48,6 +48,16 @@ const (
 	// TrustGroup owns the active trust record; the gateway reads it through its
 	// supplementary group membership.
 	TrustGroup = "xbits-sideband"
+
+	// IntentGroup is the dedicated writer group for apply.json. It is granted
+	// only to the capture-gateway unit (SupplementaryGroups), never to the
+	// connector or another data-plane process, and its /etc/group member list
+	// must stay empty. The gateway cannot rotate trust without the root helper.
+	IntentGroup = "xbits-platform-trust"
+
+	// LastApplyFile is the root-written apply result. The gateway group can read
+	// it but never write it.
+	LastApplyFile = IntentDir + "/last-apply.json"
 )
 
 var (
@@ -440,8 +450,9 @@ func normalizePlatformIP(value string) (string, error) {
 	if addr.Zone() != "" {
 		return "", errors.New("platform_ip must not carry an IPv6 zone")
 	}
-	if addr.IsUnspecified() || addr.IsMulticast() || addr.IsLoopback() {
-		return "", errors.New("platform_ip must be a routable unicast platform address")
+	if addr.IsUnspecified() || addr.IsMulticast() || addr.IsLoopback() ||
+		addr.IsLinkLocalUnicast() || addr.IsLinkLocalMulticast() || addr.IsInterfaceLocalMulticast() {
+		return "", errors.New("platform_ip must be a routable unicast platform address (loopback, link-local and multicast are refused)")
 	}
 	if addr.Is4In6() {
 		addr = addr.Unmap()

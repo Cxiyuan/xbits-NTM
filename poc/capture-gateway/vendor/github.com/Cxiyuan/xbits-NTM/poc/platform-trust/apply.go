@@ -33,7 +33,11 @@ type ApplyOptions struct {
 	GID int
 	// DryRun validates and plans without touching the filesystem.
 	DryRun bool
-	// Now is injectable for tests.
+	// IntentBytes is the root-side secure reader (dirfd + openat O_NOFOLLOW).
+	// When set it replaces the plain path read.
+	IntentBytes func() ([]byte, error)
+	// Now is injectable for tests. Production defaults to time.Now: the stale
+	// intent and certificate-window checks are never optional.
 	Now func() time.Time
 }
 
@@ -52,22 +56,33 @@ func ApplyIntent(options ApplyOptions) (ApplyOutcome, error) {
 	if err := validateIntentFile(options.IntentPath); err != nil {
 		return "", err
 	}
-	data, err := os.ReadFile(options.IntentPath)
-	if err != nil {
-		return "", fmt.Errorf("read platform trust intent: %w", err)
+	var data []byte
+	if options.IntentBytes != nil {
+		secure, secureErr := options.IntentBytes()
+		if secureErr != nil {
+			return "", secureErr
+		}
+		data = secure
+	} else {
+		plain, readErr := os.ReadFile(options.IntentPath)
+		if readErr != nil {
+			return "", fmt.Errorf("read platform trust intent: %w", readErr)
+		}
+		data = plain
 	}
 	intent, err := DecodeIntent(data)
 	if err != nil {
 		return "", err
 	}
+	now := time.Now().UTC()
 	if options.Now != nil {
-		now := options.Now().UTC()
-		if now.After(intent.RequestedAt.Add(24 * time.Hour)) {
-			return "", errors.New("platform trust intent is older than 24 hours; request a fresh probe")
-		}
-		if intent.Trust != nil && !intent.Trust.ValidNow(now) {
-			return "", ErrTrustExpired
-		}
+		now = options.Now().UTC()
+	}
+	if now.After(intent.RequestedAt.Add(24 * time.Hour)) {
+		return "", errors.New("platform trust intent is older than 24 hours; request a fresh probe")
+	}
+	if intent.Trust != nil && !intent.Trust.ValidNow(now) {
+		return "", ErrTrustExpired
 	}
 	writeOptions := WriteOptions{Mode: options.Mode, UID: options.UID, GID: options.GID}
 

@@ -97,6 +97,7 @@ export type PlatformSettingsInput = components['schemas']['PlatformSettingsInput
  */
 export interface PlatformTrustProjection {
   readonly platform_tls_bound?: boolean;
+  readonly bound_platform_ip?: string | null;
   readonly platform_ip?: string | null;
   readonly platform_tls_leaf_sha256?: string | null;
   readonly platform_tls_spki_sha256?: string | null;
@@ -135,6 +136,7 @@ export interface PlatformTrustProbe {
 
 export interface PlatformTrustAccepted {
   readonly state: 'PENDING_APPLY';
+  readonly bound_platform_ip?: string | null;
   readonly platform_ip?: string | null;
 }
 export type PlatformHealth = components['schemas']['PlatformHealth'];

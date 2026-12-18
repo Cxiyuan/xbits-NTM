@@ -268,7 +268,7 @@ func run() error {
 		NormalizationDerivedFunc: service.NormalizationDerivedInfo,
 		SystemInfoValue:          settings.RuntimeInfoFromConfig(cfg, os.LookupEnv),
 		PlatformTrustFunc:        func() settings.PlatformTrustStatus { return platformTrustStatus(trustService.Status()) },
-	}, settings.NewKafkaConnectivityTester(2*time.Second))
+	}, settings.NewKafkaConnectivityTester(2*time.Second, platformtrust.TrustPathDefault))
 	defer func() { _ = settingsService.Close() }()
 	if settingsStoreEnabled {
 		startSettingsRestartConfirmation(rootContext, settingsService)

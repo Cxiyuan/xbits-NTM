@@ -5,7 +5,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"strings"
 
@@ -17,7 +19,7 @@ import (
 // gateway captured itself.
 type platformTrustService interface {
 	Probe(ctx context.Context, rawIP string, port int, actor, requestID string) (platformtrust.SanitizedProbe, error)
-	Bind(ctx context.Context, probeID, platformIP, actor, requestID string) (platformtrust.Status, error)
+	Bind(ctx context.Context, probeID, platformIP, savedPlatformIP, actor, requestID string) (platformtrust.Status, error)
 	Revoke(ctx context.Context, actor, requestID string) error
 }
 
@@ -57,7 +59,10 @@ func (s *Server) platformTrustProbe(writer http.ResponseWriter, request *http.Re
 	if !ok {
 		return
 	}
-	_ = service
+	if service == nil {
+		writeError(writer, request, request.Header.Get("X-Request-ID"), http.StatusServiceUnavailable, "platform_trust_unavailable", "settings store is unavailable; the saved platform target cannot be read")
+		return
+	}
 	trust := s.platformTrustRuntime()
 	if trust == nil {
 		writeError(writer, request, request.Header.Get("X-Request-ID"), http.StatusServiceUnavailable, "platform_trust_unavailable", "platform trust service is unavailable")
@@ -76,7 +81,18 @@ func (s *Server) platformTrustProbe(writer http.ResponseWriter, request *http.Re
 		writeError(writer, request, request.Header.Get("X-Request-ID"), http.StatusBadRequest, "invalid_request", "platform_ip is required")
 		return
 	}
-	probe, err := trust.Probe(request.Context(), payload.PlatformIP, payload.Port, identity.principal.ID, request.Header.Get("X-Request-ID"))
+	savedIP, err := savedPlatformIP(request.Context(), service)
+	if err != nil {
+		writeError(writer, request, request.Header.Get("X-Request-ID"), http.StatusUnprocessableEntity, "platform_trust_target_missing", err.Error())
+		return
+	}
+	if strings.TrimSpace(payload.PlatformIP) != savedIP {
+		writeError(writer, request, request.Header.Get("X-Request-ID"), http.StatusUnprocessableEntity, "platform_trust_target_mismatch", "platform_ip must equal the saved platform target; update the platform Kafka target first")
+		return
+	}
+	// The probe port is fixed by the packaged configuration; a request cannot
+	// turn the probe into an arbitrary port scanner.
+	probe, err := trust.Probe(request.Context(), savedIP, 0, identity.principal.ID, request.Header.Get("X-Request-ID"))
 	if err != nil {
 		writePlatformTrustError(writer, request, err)
 		return
@@ -109,7 +125,21 @@ func (s *Server) platformTrustBind(writer http.ResponseWriter, request *http.Req
 		writeError(writer, request, request.Header.Get("X-Request-ID"), http.StatusBadRequest, "invalid_request", "probe_id and platform_ip are required")
 		return
 	}
-	status, err := trust.Bind(request.Context(), payload.ProbeID, payload.PlatformIP, identity.principal.ID, request.Header.Get("X-Request-ID"))
+	service, _ := s.settingsRuntime()
+	if service == nil {
+		writeError(writer, request, request.Header.Get("X-Request-ID"), http.StatusServiceUnavailable, "platform_trust_unavailable", "settings store is unavailable; the saved platform target cannot be read")
+		return
+	}
+	savedIP, err := savedPlatformIP(request.Context(), service)
+	if err != nil {
+		writeError(writer, request, request.Header.Get("X-Request-ID"), http.StatusUnprocessableEntity, "platform_trust_target_missing", err.Error())
+		return
+	}
+	if strings.TrimSpace(payload.PlatformIP) != savedIP {
+		writeError(writer, request, request.Header.Get("X-Request-ID"), http.StatusConflict, "platform_trust_target_mismatch", "request platform_ip must equal the saved settings.platform_ip and the probed IP")
+		return
+	}
+	status, err := trust.Bind(request.Context(), payload.ProbeID, payload.PlatformIP, savedIP, identity.principal.ID, request.Header.Get("X-Request-ID"))
 	if err != nil {
 		writePlatformTrustError(writer, request, err)
 		return
@@ -150,11 +180,37 @@ func decodeStrictPlatformTrustBody(body []byte, destination any) error {
 	return nil
 }
 
+// savedPlatformIP returns the platform IP already saved in settings. The bound
+// trust wins; otherwise the first saved Kafka broker must be a literal IP. The
+// probe never dials a caller-supplied address.
+func savedPlatformIP(ctx context.Context, service SettingsService) (string, error) {
+	snapshot, err := service.Snapshot(ctx)
+	if err != nil {
+		return "", fmt.Errorf("read saved platform target: %w", err)
+	}
+	saved := ""
+	if snapshot.Platform.Desired != nil {
+		saved = strings.TrimSpace(snapshot.Platform.Desired.PlatformIP)
+	}
+	if saved == "" && snapshot.Platform.Applied != nil {
+		saved = strings.TrimSpace(snapshot.Platform.Applied.PlatformIP)
+	}
+	if saved == "" {
+		return "", errors.New("no saved platform_ip: save the platform IP in settings before probing the certificate")
+	}
+	if net.ParseIP(saved) == nil {
+		return "", errors.New("the saved platform_ip must be a literal IP address")
+	}
+	return saved, nil
+}
+
 func writePlatformTrustError(writer http.ResponseWriter, request *http.Request, err error) {
 	requestID := request.Header.Get("X-Request-ID")
 	switch {
 	case errors.Is(err, platformtrust.ErrProbeNotFound):
 		writeError(writer, request, requestID, http.StatusNotFound, "platform_trust_probe_not_found", "the probe is unknown or expired; capture the certificate again")
+	case errors.Is(err, platformtrust.ErrProbeRateLimited):
+		writeError(writer, request, requestID, http.StatusTooManyRequests, "platform_trust_probe_rate_limited", "probe rate limit exceeded; wait before requesting another certificate")
 	case errors.Is(err, platformtrust.ErrProbeMismatch):
 		writeError(writer, request, requestID, http.StatusConflict, "platform_trust_probe_mismatch", "the confirmed platform_ip does not match the captured certificate")
 	case errors.Is(err, platformtrust.ErrIntentRejected):

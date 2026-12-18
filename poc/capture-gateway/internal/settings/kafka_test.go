@@ -3,14 +3,26 @@ package settings
 import (
 	"bytes"
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/binary"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
+	"math/big"
 	"net"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	platformtrust "github.com/Cxiyuan/xbits-NTM/poc/platform-trust"
 )
 
 func metadataV1ResponseBody(correlation int32, brokerCount int32, brokers []byte, controller int32, topicCount int32, topics []byte) []byte {
@@ -57,26 +69,106 @@ type kafkaTestServer struct {
 	result  <-chan error
 }
 
-// startKafkaTestServer accepts one connection, validates the framed Metadata
-// v1 request, then delegates the response to respond. The handler receives the
-// parsed correlation id so correlation-mismatch cases can be exercised.
-func startKafkaTestServer(t *testing.T, respond func(net.Conn, int32) error) kafkaTestServer {
+func localTestIP(t *testing.T) string {
 	t.Helper()
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	interfaces, err := net.Interfaces()
+	if err != nil {
+		t.Skipf("list interfaces: %v", err)
+	}
+	for _, iface := range interfaces {
+		if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 {
+			continue
+		}
+		addresses, err := iface.Addrs()
+		if err != nil {
+			continue
+		}
+		for _, address := range addresses {
+			ipnet, ok := address.(*net.IPNet)
+			if !ok {
+				continue
+			}
+			ip := ipnet.IP.To4()
+			if ip == nil || ip.IsLoopback() || ip.IsLinkLocalUnicast() {
+				continue
+			}
+			return ip.String()
+		}
+	}
+	t.Skip("no non-loopback IPv4 address available for the TLS fixture")
+	return ""
+}
+
+func testCertificate(t *testing.T, ip string, serialOffset int64) (tls.Certificate, *x509.Certificate) {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatalf("generate key: %v", err)
+	}
+	now := time.Now().UTC()
+	template := &x509.Certificate{
+		SerialNumber:          big.NewInt(now.UnixNano() + serialOffset),
+		Subject:               pkix.Name{CommonName: ip},
+		NotBefore:             now.Add(-time.Hour),
+		NotAfter:              now.Add(24 * time.Hour),
+		KeyUsage:              x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		BasicConstraintsValid: true,
+		IPAddresses:           []net.IP{net.ParseIP(ip)},
+	}
+	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
+	if err != nil {
+		t.Fatalf("create certificate: %v", err)
+	}
+	cert, err := x509.ParseCertificate(der)
+	if err != nil {
+		t.Fatalf("parse certificate: %v", err)
+	}
+	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key, Leaf: cert}, cert
+}
+
+func testTrustPath(t *testing.T, ip string, cert *x509.Certificate) string {
+	t.Helper()
+	trust, err := platformtrust.New(ip, cert, time.Now().UTC(), "settings-test")
+	if err != nil {
+		t.Fatalf("trust: %v", err)
+	}
+	path := filepath.Join(t.TempDir(), "trust.json")
+	if err := platformtrust.WriteAtomic(path, trust, platformtrust.WriteOptions{Mode: 0o600, UID: os.Getuid(), GID: os.Getgid()}); err != nil {
+		t.Fatalf("write trust: %v", err)
+	}
+	return path
+}
+
+func pemForTest(cert *x509.Certificate) []byte {
+	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: cert.Raw})
+}
+
+// startKafkaTestServer accepts one TLS connection with the supplied certificate,
+// validates the framed Metadata v1 request, then delegates the response.
+func startKafkaTestServer(t *testing.T, ip string, certificate tls.Certificate, respond func(net.Conn, int32) error) kafkaTestServer {
+	t.Helper()
+	listener, err := net.Listen("tcp", net.JoinHostPort(ip, "0"))
 	if err != nil {
 		t.Fatalf("listen fake Kafka: %v", err)
 	}
 	t.Cleanup(func() { _ = listener.Close() })
 	result := make(chan error, 1)
 	go func() {
-		conn, err := listener.Accept()
+		raw, err := listener.Accept()
 		if err != nil {
 			result <- fmt.Errorf("accept: %w", err)
 			return
 		}
-		defer func() { _ = conn.Close() }()
+		defer func() { _ = raw.Close() }()
+		server := tls.Server(raw, &tls.Config{MinVersion: tls.VersionTLS12, Certificates: []tls.Certificate{certificate}})
+		if err := server.Handshake(); err != nil {
+			result <- fmt.Errorf("TLS handshake: %w", err)
+			return
+		}
+		defer func() { _ = server.Close() }()
 		var sizeBytes [4]byte
-		if _, err := io.ReadFull(conn, sizeBytes[:]); err != nil {
+		if _, err := io.ReadFull(server, sizeBytes[:]); err != nil {
 			result <- fmt.Errorf("read request size: %w", err)
 			return
 		}
@@ -86,7 +178,7 @@ func startKafkaTestServer(t *testing.T, respond func(net.Conn, int32) error) kaf
 			return
 		}
 		request := make([]byte, int(size))
-		if _, err := io.ReadFull(conn, request); err != nil {
+		if _, err := io.ReadFull(server, request); err != nil {
 			result <- fmt.Errorf("read request body: %w", err)
 			return
 		}
@@ -104,7 +196,63 @@ func startKafkaTestServer(t *testing.T, respond func(net.Conn, int32) error) kaf
 			return
 		}
 		correlation := int32(binary.BigEndian.Uint32(request[4:8]))
-		result <- respond(conn, correlation)
+		result <- respond(server, correlation)
+	}()
+	return kafkaTestServer{address: listener.Addr().String(), result: result}
+}
+
+// startTLSOnlyServer accepts one TLS connection and runs handler after the
+// handshake; it never parses a Kafka frame.
+func startTLSOnlyServer(t *testing.T, ip string, certificate tls.Certificate, handler func(net.Conn) error) kafkaTestServer {
+	t.Helper()
+	listener, err := net.Listen("tcp", net.JoinHostPort(ip, "0"))
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	t.Cleanup(func() { _ = listener.Close() })
+	result := make(chan error, 1)
+	go func() {
+		raw, err := listener.Accept()
+		if err != nil {
+			result <- fmt.Errorf("accept: %w", err)
+			return
+		}
+		defer func() { _ = raw.Close() }()
+		server := tls.Server(raw, &tls.Config{MinVersion: tls.VersionTLS12, Certificates: []tls.Certificate{certificate}})
+		if err := server.Handshake(); err != nil {
+			result <- fmt.Errorf("TLS handshake: %w", err)
+			return
+		}
+		result <- handler(server)
+	}()
+	return kafkaTestServer{address: listener.Addr().String(), result: result}
+}
+
+// startPlaintextServer accepts one plaintext connection and records whether the
+// client sent anything.
+func startPlaintextServer(t *testing.T, ip string) kafkaTestServer {
+	t.Helper()
+	listener, err := net.Listen("tcp", net.JoinHostPort(ip, "0"))
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	t.Cleanup(func() { _ = listener.Close() })
+	result := make(chan error, 1)
+	go func() {
+		connection, err := listener.Accept()
+		if err != nil {
+			result <- fmt.Errorf("accept: %w", err)
+			return
+		}
+		defer func() { _ = connection.Close() }()
+		_ = connection.SetReadDeadline(time.Now().Add(time.Second))
+		buffer := make([]byte, 64)
+		n, _ := connection.Read(buffer)
+		if n == 0 {
+			result <- errors.New("plaintext server received no bytes")
+			return
+		}
+		result <- nil
 	}()
 	return kafkaTestServer{address: listener.Addr().String(), result: result}
 }
@@ -217,11 +365,14 @@ func TestParseMetadataV1ResponseRejectsMalformedBodies(t *testing.T) {
 }
 
 func TestKafkaConnectivityTesterReachableHandshake(t *testing.T) {
-	server := startKafkaTestServer(t, func(conn net.Conn, correlation int32) error {
+	ip := localTestIP(t)
+	certificate, cert := testCertificate(t, ip, 0)
+	trustPath := testTrustPath(t, ip, cert)
+	server := startKafkaTestServer(t, ip, certificate, func(conn net.Conn, correlation int32) error {
 		_, err := conn.Write(frameKafkaResponse(metadataV1Response(correlation, 9092)))
 		return err
 	})
-	tester := NewKafkaConnectivityTester(2 * time.Second)
+	tester := NewKafkaConnectivityTester(2*time.Second, trustPath)
 	tester.ClientID = "xbits-settings-test"
 	results := tester.Test(context.Background(), []string{server.address})
 	waitKafkaServer(t, server)
@@ -234,6 +385,9 @@ func TestKafkaConnectivityTesterReachableHandshake(t *testing.T) {
 }
 
 func TestKafkaConnectivityTesterClassifiesTransportAndProtocolFailures(t *testing.T) {
+	ip := localTestIP(t)
+	certificate, cert := testCertificate(t, ip, 0)
+	trustPath := testTrustPath(t, ip, cert)
 	tests := []struct {
 		name          string
 		respond       func(net.Conn, int32) error
@@ -299,13 +453,10 @@ func TestKafkaConnectivityTesterClassifiesTransportAndProtocolFailures(t *testin
 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			server := startKafkaTestServer(t, test.respond)
-			tester := NewKafkaConnectivityTester(50 * time.Millisecond)
+			server := startKafkaTestServer(t, ip, certificate, test.respond)
+			tester := NewKafkaConnectivityTester(50*time.Millisecond, trustPath)
 			results := tester.Test(context.Background(), []string{server.address})
 			if test.wantTimeout {
-				// Closing the listener unblocks the responder only after the probe
-				// deadline expires; do not require the helper goroutine to report
-				// success for this intentional timeout case.
 				select {
 				case err := <-server.result:
 					if err != nil {
@@ -327,15 +478,100 @@ func TestKafkaConnectivityTesterClassifiesTransportAndProtocolFailures(t *testin
 	}
 }
 
+func TestKafkaConnectivityTesterUnboundOnlyCapturesCertificate(t *testing.T) {
+	ip := localTestIP(t)
+	certificate, _ := testCertificate(t, ip, 0)
+	missingTrust := filepath.Join(t.TempDir(), "missing.json")
+	server := startTLSOnlyServer(t, ip, certificate, func(conn net.Conn) error {
+		_ = conn.SetReadDeadline(time.Now().Add(500 * time.Millisecond))
+		buffer := make([]byte, 1)
+		n, _ := conn.Read(buffer)
+		if n > 0 {
+			return fmt.Errorf("received %d application bytes before trust was bound", n)
+		}
+		return nil
+	})
+	tester := NewKafkaConnectivityTester(2*time.Second, missingTrust)
+	results := tester.Test(context.Background(), []string{server.address})
+	select {
+	case err := <-server.result:
+		if err != nil {
+			t.Fatalf("unbound TLS probe sent application data: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for the unbound TLS probe server")
+	}
+	if len(results) != 1 || results[0].State != ConnectivityReachable {
+		t.Fatalf("unbound TLS probe result = %+v", results)
+	}
+}
+
+func TestKafkaConnectivityTesterRejectsPlaintextRegardlessOfTrust(t *testing.T) {
+	ip := localTestIP(t)
+	_, cert := testCertificate(t, ip, 0)
+	trustPath := testTrustPath(t, ip, cert)
+	for _, test := range []struct {
+		name string
+		path string
+	}{
+		{name: "unbound", path: filepath.Join(t.TempDir(), "missing.json")},
+		{name: "bound", path: trustPath},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			server := startPlaintextServer(t, ip)
+			tester := NewKafkaConnectivityTester(time.Second, test.path)
+			results := tester.Test(context.Background(), []string{server.address})
+			select {
+			case err := <-server.result:
+				if err != nil {
+					t.Fatalf("plaintext server: %v", err)
+				}
+			case <-time.After(2 * time.Second):
+				t.Fatal("plaintext server did not receive the TLS probe")
+			}
+			if len(results) != 1 || results[0].State != ConnectivityUnreachable || results[0].LastError == nil {
+				t.Fatalf("plaintext result = %+v", results)
+			}
+		})
+	}
+}
+
+func TestKafkaConnectivityTesterRejectsWrongPin(t *testing.T) {
+	ip := localTestIP(t)
+	trustedCertificate, trustedCert := testCertificate(t, ip, 0)
+	trustPath := testTrustPath(t, ip, trustedCert)
+	serverCertificate, _ := testCertificate(t, ip, 1)
+	server := startTLSOnlyServer(t, ip, serverCertificate, func(conn net.Conn) error {
+		_ = conn.SetReadDeadline(time.Now().Add(500 * time.Millisecond))
+		buffer := make([]byte, 1)
+		_, _ = conn.Read(buffer)
+		return nil
+	})
+	_ = trustedCertificate
+	tester := NewKafkaConnectivityTester(2*time.Second, trustPath)
+	results := tester.Test(context.Background(), []string{server.address})
+	select {
+	case <-server.result:
+	case <-time.After(2 * time.Second):
+		t.Fatal("wrong-pin server did not finish")
+	}
+	if len(results) != 1 || results[0].State != ConnectivityUnreachable || results[0].LastError == nil {
+		t.Fatalf("wrong-pin result = %+v", results)
+	}
+	if results[0].LastError.Code != "kafka_tls_handshake_failed" {
+		t.Fatalf("wrong-pin error code = %q", results[0].LastError.Code)
+	}
+}
+
 func TestKafkaConnectivityTesterHandlesPreCanceledContext(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	tester := NewKafkaConnectivityTester(20 * time.Millisecond)
+	tester := NewKafkaConnectivityTester(20*time.Millisecond, filepath.Join(t.TempDir(), "missing.json"))
 	results := tester.Test(ctx, []string{"127.0.0.1:1"})
 	if len(results) != 1 || results[0].State != ConnectivityUnreachable || results[0].LastError == nil {
 		t.Fatalf("canceled probe results = %+v", results)
 	}
-	if results[0].LastError.Code != "kafka_handshake_failed" && results[0].LastError.Code != "kafka_connect_failed" {
+	if results[0].LastError.Code != "kafka_handshake_failed" && results[0].LastError.Code != "kafka_connect_failed" && results[0].LastError.Code != "kafka_tls_handshake_failed" {
 		t.Fatalf("canceled error code = %q", results[0].LastError.Code)
 	}
 }

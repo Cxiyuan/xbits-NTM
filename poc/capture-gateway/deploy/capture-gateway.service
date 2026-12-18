@@ -20,7 +20,7 @@ Group=xbits-sideband
 # Deterministic socket access for the peer-UID contract: engine data/status
 # sockets are group owned by xbits/xbits-io-*, and explicit groups also cover a
 # UID 1000 without a passwd entry (P3).
-SupplementaryGroups=xbits xbits-sideband xbits-admin xbits-io-suricata xbits-io-zeek xbits-io-ndpi
+SupplementaryGroups=xbits xbits-sideband xbits-admin xbits-io-suricata xbits-io-zeek xbits-io-ndpi xbits-platform-trust
 # EnvironmentFile= is under /etc but a mis-created env file (wrong mode/group)
 # must not smuggle loader hooks into the root ExecStartPre steps. systemd applies
 # UnsetEnvironment= to every process of the unit after EnvironmentFile= is read.

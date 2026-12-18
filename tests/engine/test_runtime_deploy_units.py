@@ -740,7 +740,7 @@ class PlatformTrustDeployUnitTests(unittest.TestCase):
             "d /etc/xbits-ntm/platform-trust 0750 root xbits-sideband -", text
         )
         self.assertIn(
-            "d /var/lib/xbits-ntm/platform-trust 2770 root xbits-sideband -", text
+            "d /var/lib/xbits-ntm/platform-trust 2770 root xbits-platform-trust -", text
         )
 
     def test_preflight_validates_trust_paths_when_present(self) -> None:

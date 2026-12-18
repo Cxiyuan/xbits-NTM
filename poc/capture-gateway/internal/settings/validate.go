@@ -193,12 +193,17 @@ func ParsePlatformInput(body []byte) (ParsedInput, *InputError) {
 	if shapeErr != nil {
 		return ParsedInput{}, shapeErr
 	}
-	if len(object) != 1 {
-		return ParsedInput{}, invalidRequest("platform settings must contain exactly kafka_brokers")
+	if len(object) < 1 || len(object) > 2 {
+		return ParsedInput{}, invalidRequest("platform settings must contain kafka_brokers and optionally platform_ip")
 	}
 	rawBrokers, exists := object["kafka_brokers"]
 	if !exists {
 		return ParsedInput{}, invalidRequest("kafka_brokers is required")
+	}
+	for key := range object {
+		if key != "kafka_brokers" && key != "platform_ip" {
+			return ParsedInput{}, invalidRequest("platform settings may only contain kafka_brokers and platform_ip")
+		}
 	}
 	brokers, shapeErr := decodeStringArray(rawBrokers, "kafka_brokers")
 	if shapeErr != nil {
@@ -212,7 +217,38 @@ func ParsePlatformInput(body []byte) (ParsedInput, *InputError) {
 	for index := range normalized {
 		brokerValues[index] = normalized[index]
 	}
-	return ParsedInput{Category: CategoryPlatform, Values: map[string]any{"kafka_brokers": brokerValues}}, nil
+	values := map[string]any{"kafka_brokers": brokerValues}
+	if rawIP, hasIP := object["platform_ip"]; hasIP {
+		var platformIP string
+		if err := json.Unmarshal(rawIP, &platformIP); err != nil {
+			return ParsedInput{}, invalidRequest("platform_ip must be a string")
+		}
+		platformIP = strings.TrimSpace(platformIP)
+		if platformIP != "" {
+			if issue := validatePlatformIPv4(platformIP); issue != "" {
+				return ParsedInput{}, settingsValidationError(CategoryPlatform, []fieldIssue{{Field: "platform_ip", Message: issue}})
+			}
+		}
+		values["platform_ip"] = platformIP
+	}
+	return ParsedInput{Category: CategoryPlatform, Values: values}, nil
+}
+
+// validatePlatformIPv4 accepts only a bare, routable IPv4 or IPv6 literal: no
+// port, brackets, zone, hostname, loopback, link-local, multicast or
+// unspecified address.
+func validatePlatformIPv4(value string) string {
+	if strings.ContainsAny(value, "[]/%") {
+		return "must be a bare IP literal without a port, brackets or zone"
+	}
+	parsed, err := netip.ParseAddr(value)
+	if err != nil {
+		return "must be an IPv4 or IPv6 literal"
+	}
+	if parsed.IsUnspecified() || parsed.IsLoopback() || parsed.IsMulticast() || parsed.IsLinkLocalUnicast() {
+		return "must be a routable unicast platform address"
+	}
+	return ""
 }
 
 func ParseProbeConfigInput(category Category, body []byte) (ParsedInput, *InputError) {

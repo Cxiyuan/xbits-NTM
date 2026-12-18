@@ -158,6 +158,10 @@ type SettingsSummary struct {
 
 type PlatformSettings struct {
 	KafkaBrokers []string `json:"kafka_brokers"`
+	// PlatformIP is the saved platform target (pure IPv4 literal, no port). It
+	// gates the certificate probe and is HOT-applied; changing it revokes the
+	// old platform trust before a new certificate can be bound.
+	PlatformIP string `json:"platform_ip"`
 }
 
 type CaptureSettings struct {
@@ -235,7 +239,7 @@ type PlatformSettingsState struct {
 	// root-owned trust record. They are never accepted in a settings write and
 	// there is no skip-verification switch.
 	PlatformTrustBound      bool       `json:"platform_tls_bound"`
-	PlatformIP              *string    `json:"platform_ip"`
+	BoundPlatformIP         *string    `json:"bound_platform_ip"`
 	PlatformTLSLeafSHA256   *string    `json:"platform_tls_leaf_sha256"`
 	PlatformTLSSPKISHA256   *string    `json:"platform_tls_spki_sha256"`
 	PlatformTLSSerialNumber *string    `json:"platform_tls_serial_number"`

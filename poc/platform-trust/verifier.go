@@ -137,52 +137,147 @@ func (v *Verifier) VerifyPeer(state tls.ConnectionState, remote net.Addr) error 
 }
 
 // ReloadingVerifier follows the root-owned trust record across rebinds. Every
-// new egress connection re-reads the record, so a revoke makes all platform
-// egress fail closed immediately and a new binding takes effect without a
-// process restart. A missing or malformed record is never cached as trusted.
+// new egress connection re-reads the record, and a background watcher closes
+// every tracked live connection when the record is revoked or rebound. Callers
+// that pool connections subscribe to the generation and rebuild their client on
+// change, so an old TLS session can never keep carrying data after a revoke.
 type ReloadingVerifier struct {
 	path string
-	mu   sync.RWMutex
-	// current is nil while no valid trust record is bound.
-	current *Verifier
+
+	mu             sync.RWMutex
+	current        *Verifier
+	generation     uint64
+	subscribers    map[uint64]func(uint64)
+	nextSubscriber uint64
+	connections    map[net.Conn]struct{}
+
+	stop      chan struct{}
+	closeOnce sync.Once
+	// dial is an optional test seam copied into new Verifiers.
+	dial func(context.Context, string, string) (net.Conn, error)
 }
 
-// NewReloadingVerifier requires a valid record at startup; afterwards each new
-// connection reloads the record.
+// NewReloadingVerifier requires a valid record at startup; afterwards a watcher
+// re-reads the record and every change invalidates live connections.
 func NewReloadingVerifier(path string) (*ReloadingVerifier, error) {
-	reloading := &ReloadingVerifier{path: path}
+	reloading := &ReloadingVerifier{
+		path:        path,
+		subscribers: make(map[uint64]func(uint64)),
+		connections: make(map[net.Conn]struct{}),
+		stop:        make(chan struct{}),
+	}
 	if err := reloading.refresh(); err != nil {
 		return nil, err
 	}
+	go reloading.watch()
 	return reloading, nil
+}
+
+// watch polls the trust record. The interval is short enough that a revoke or
+// rebind closes live connections without waiting for the next dial; the apply
+// helper itself is asynchronous, so this is the earliest point a running
+// process can observe the change.
+func (r *ReloadingVerifier) watch() {
+	ticker := time.NewTicker(time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-r.stop:
+			return
+		case <-ticker.C:
+			_ = r.refresh()
+		}
+	}
+}
+
+// Close stops the watcher and closes every tracked connection.
+func (r *ReloadingVerifier) Close() {
+	r.closeOnce.Do(func() {
+		close(r.stop)
+		r.mu.Lock()
+		connections := make([]net.Conn, 0, len(r.connections))
+		for connection := range r.connections {
+			connections = append(connections, connection)
+		}
+		r.connections = make(map[net.Conn]struct{})
+		r.mu.Unlock()
+		for _, connection := range connections {
+			_ = connection.Close()
+		}
+	})
 }
 
 func (r *ReloadingVerifier) refresh() error {
 	trust, err := Load(r.path)
-	if err != nil {
-		r.mu.Lock()
-		r.current = nil
-		r.mu.Unlock()
-		return err
-	}
-	r.mu.RLock()
-	existing := r.current
-	stale := existing == nil || !existing.Trust().SamePeer(trust)
-	r.mu.RUnlock()
-	if !stale {
-		return nil
-	}
-	verifier, err := NewVerifier(trust)
-	if err != nil {
-		r.mu.Lock()
-		r.current = nil
-		r.mu.Unlock()
-		return err
+	var next *Verifier
+	if err == nil {
+		next, err = NewVerifier(trust)
+		if err != nil {
+			next = nil
+		}
 	}
 	r.mu.Lock()
-	r.current = verifier
+	changed := false
+	switch {
+	case r.current == nil && next == nil:
+		changed = false
+	case r.current == nil || next == nil:
+		changed = true
+	case !r.current.Trust().SamePeer(next.Trust()):
+		changed = true
+	}
+	if !changed {
+		r.mu.Unlock()
+		return err
+	}
+	r.current = next
+	r.generation++
+	generation := r.generation
+	connections := make([]net.Conn, 0, len(r.connections))
+	for connection := range r.connections {
+		connections = append(connections, connection)
+	}
+	r.connections = make(map[net.Conn]struct{})
+	subscribers := make([]func(uint64), 0, len(r.subscribers))
+	for _, subscriber := range r.subscribers {
+		subscribers = append(subscribers, subscriber)
+	}
 	r.mu.Unlock()
-	return nil
+	// Closing first guarantees that a subscriber rebuilding a client cannot
+	// observe a live old connection.
+	for _, connection := range connections {
+		_ = connection.Close()
+	}
+	for _, subscriber := range subscribers {
+		subscriber(generation)
+	}
+	return err
+}
+
+// Generation returns the current trust generation, refreshing first.
+func (r *ReloadingVerifier) Generation() uint64 {
+	_ = r.refresh()
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.generation
+}
+
+// Subscribe registers a callback invoked with the new generation whenever the
+// trust record changes or is revoked. The returned function unsubscribes.
+func (r *ReloadingVerifier) Subscribe(callback func(uint64)) func() {
+	if callback == nil {
+		return func() {}
+	}
+	r.mu.Lock()
+	id := r.nextSubscriber
+	r.nextSubscriber++
+	r.subscribers[id] = callback
+	r.mu.Unlock()
+	return func() {
+		r.mu.Lock()
+		delete(r.subscribers, id)
+		r.mu.Unlock()
+	}
 }
 
 // Current returns the active verifier, or ErrNoTrust when the record is absent.
@@ -198,6 +293,19 @@ func (r *ReloadingVerifier) Current() (*Verifier, error) {
 	return r.current, nil
 }
 
+// snapshot returns the current verifier and generation, refreshing first.
+func (r *ReloadingVerifier) snapshot() (*Verifier, uint64, error) {
+	if err := r.refresh(); err != nil {
+		return nil, 0, err
+	}
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	if r.current == nil {
+		return nil, r.generation, ErrNoTrust
+	}
+	return r.current, r.generation, nil
+}
+
 // CheckEndpoint validates the endpoint against the current record.
 func (r *ReloadingVerifier) CheckEndpoint(ctx context.Context, addr string) error {
 	verifier, err := r.Current()
@@ -207,13 +315,38 @@ func (r *ReloadingVerifier) CheckEndpoint(ctx context.Context, addr string) erro
 	return verifier.CheckEndpoint(ctx, addr)
 }
 
-// DialContext reloads the record, then dials with the current pin.
+// DialContext reloads the record, then dials with the current pin. The returned
+// connection is tracked so a revoke or rebind can close it.
 func (r *ReloadingVerifier) DialContext(ctx context.Context, network, addr string) (net.Conn, error) {
-	verifier, err := r.Current()
+	verifier, generation, err := r.snapshot()
 	if err != nil {
 		return nil, err
 	}
-	return verifier.DialContext(ctx, network, addr)
+	connection, err := verifier.DialContext(ctx, network, addr)
+	if err != nil {
+		return nil, err
+	}
+	r.mu.Lock()
+	if r.generation != generation || r.current != verifier {
+		r.mu.Unlock()
+		_ = connection.Close()
+		return nil, ErrNoTrust
+	}
+	r.connections[connection] = struct{}{}
+	r.mu.Unlock()
+	return &trackedConn{Conn: connection, owner: r}, nil
+}
+
+type trackedConn struct {
+	net.Conn
+	owner *ReloadingVerifier
+}
+
+func (c *trackedConn) Close() error {
+	c.owner.mu.Lock()
+	delete(c.owner.connections, c.Conn)
+	c.owner.mu.Unlock()
+	return c.Conn.Close()
 }
 
 // TLSConfig returns the current configuration. The dial path always reloads, so

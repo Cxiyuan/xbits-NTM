@@ -202,3 +202,79 @@ func TestPlatformTrustIsMandatoryForKafka(t *testing.T) {
 		t.Fatal("empty broker was accepted")
 	}
 }
+
+func writeRotatedTrust(t *testing.T, path string) {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatalf("generate key: %v", err)
+	}
+	now := time.Now().UTC()
+	template := &x509.Certificate{
+		SerialNumber:          big.NewInt(now.UnixNano() + 1),
+		Subject:               pkix.Name{CommonName: testPlatformIP},
+		NotBefore:             now.Add(-time.Hour),
+		NotAfter:              now.Add(90 * 24 * time.Hour),
+		KeyUsage:              x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		BasicConstraintsValid: true,
+		IPAddresses:           []net.IP{net.ParseIP(testPlatformIP)},
+	}
+	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
+	if err != nil {
+		t.Fatalf("create rotated certificate: %v", err)
+	}
+	cert, err := x509.ParseCertificate(der)
+	if err != nil {
+		t.Fatalf("parse rotated certificate: %v", err)
+	}
+	trust, err := platformtrust.New(testPlatformIP, cert, now, "test-operator")
+	if err != nil {
+		t.Fatalf("rotated trust: %v", err)
+	}
+	if err := platformtrust.WriteAtomic(path, trust, platformtrust.WriteOptions{Mode: 0o600, UID: os.Getuid(), GID: os.Getgid()}); err != nil {
+		t.Fatalf("write rotated trust: %v", err)
+	}
+}
+
+func TestProducerRebuildsClientOnTrustGeneration(t *testing.T) {
+	path := testTrustFile(t)
+	verifier, err := platformtrust.NewReloadingVerifier(path)
+	if err != nil {
+		t.Fatalf("reloading verifier: %v", err)
+	}
+	defer verifier.Close()
+	cfg := Config{Brokers: []string{testPlatformIP + ":9092"}}
+	p, err := NewKafkaProducerWithVerifier(cfg, verifier)
+	if err != nil {
+		t.Fatalf("producer: %v", err)
+	}
+	defer func() { _ = p.Close() }()
+
+	writeRotatedTrust(t, path)
+	_ = verifier.Generation()
+	p.clientMu.Lock()
+	nilClient := p.client == nil
+	stale := p.stale
+	p.clientMu.Unlock()
+	if !nilClient || !stale {
+		t.Fatalf("client was not closed on rebind: nil=%v stale=%v", nilClient, stale)
+	}
+	if _, err := p.ensureClient(context.Background()); err != nil {
+		t.Fatalf("rebuild after rebind: %v", err)
+	}
+	p.clientMu.Lock()
+	rebuilds := p.rebuilds
+	p.clientMu.Unlock()
+	if rebuilds != 1 {
+		t.Fatalf("client rebuilds = %d, want 1", rebuilds)
+	}
+
+	if err := os.Remove(path); err != nil {
+		t.Fatalf("remove trust: %v", err)
+	}
+	_ = verifier.Generation()
+	if _, err := p.ensureClient(context.Background()); !errors.Is(err, platformtrust.ErrNoTrust) {
+		t.Fatalf("rebuild after revoke error = %v, want ErrNoTrust", err)
+	}
+}

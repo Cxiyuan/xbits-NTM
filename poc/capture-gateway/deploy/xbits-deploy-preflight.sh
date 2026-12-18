@@ -138,6 +138,9 @@ if [ -z "$TEST_ROOT" ]; then
     CAPTURE_STATE=/var/lib/xbits-ntm/capture-gateway
     PLATFORM_TRUST_DIR=/etc/xbits-ntm/platform-trust
     PLATFORM_INTENT_DIR=/var/lib/xbits-ntm/platform-trust
+    PLATFORM_INTENT_GROUP=xbits-platform-trust
+    PLATFORM_CAPTURE_UNIT=/etc/systemd/system/capture-gateway.service
+    PLATFORM_CONNECTOR_UNIT=/etc/systemd/system/xbits-kafka-connector-gateway.service
     COMPOSE=/opt/xbits-ntm/capture-gateway/docker-compose.engines.yml
     RENDERER=/opt/xbits-ntm/capture-gateway/render-zeek-config.py
     IMAGE_MANIFEST=/opt/xbits-ntm/capture-gateway/engine-images.json
@@ -168,6 +171,9 @@ else
     CAPTURE_STATE=$TEST_ROOT/var/lib/xbits-ntm/capture-gateway
     PLATFORM_TRUST_DIR=$TEST_ROOT/etc/xbits-ntm/platform-trust
     PLATFORM_INTENT_DIR=$TEST_ROOT/var/lib/xbits-ntm/platform-trust
+    PLATFORM_INTENT_GROUP=xbits-platform-trust
+    PLATFORM_CAPTURE_UNIT=$TEST_ROOT/etc/systemd/system/capture-gateway.service
+    PLATFORM_CONNECTOR_UNIT=$TEST_ROOT/etc/systemd/system/xbits-kafka-connector-gateway.service
     COMPOSE=$TEST_ROOT/opt/xbits-ntm/capture-gateway/docker-compose.engines.yml
     RENDERER=$TEST_ROOT/opt/xbits-ntm/capture-gateway/render-zeek-config.py
     IMAGE_MANIFEST=$TEST_ROOT/opt/xbits-ntm/capture-gateway/engine-images.json
@@ -1383,6 +1389,29 @@ check_platform_trust() {
         fi
     else
         pass "$label intent dir $PLATFORM_INTENT_DIR absent"
+    fi
+    # The dedicated intent group is granted only to capture-gateway via
+    # SupplementaryGroups; its /etc/group member list must stay empty so the
+    # connector (same UID 1000) never inherits write access.
+    group_members=$(/usr/bin/getent group "$PLATFORM_INTENT_GROUP" 2>/dev/null | /usr/bin/cut -d: -f4)
+    if [ -z "$group_members" ]; then
+        pass "$label intent group $PLATFORM_INTENT_GROUP has no /etc/group members"
+    else
+        fail_check "$label intent group $PLATFORM_INTENT_GROUP must have an empty member list, got '$group_members'"
+    fi
+    if [ -f "$PLATFORM_CAPTURE_UNIT" ]; then
+        if /usr/bin/grep -q '^SupplementaryGroups=.*xbits-platform-trust' "$PLATFORM_CAPTURE_UNIT"; then
+            pass "$label capture-gateway unit is granted the intent group"
+        else
+            fail_check "$label capture-gateway unit must list xbits-platform-trust in SupplementaryGroups"
+        fi
+    fi
+    if [ -f "$PLATFORM_CONNECTOR_UNIT" ]; then
+        if /usr/bin/grep -q '^SupplementaryGroups=.*xbits-platform-trust' "$PLATFORM_CONNECTOR_UNIT"; then
+            fail_check "$label connector unit must not list the intent group"
+        else
+            pass "$label connector unit is not granted the intent group"
+        fi
     fi
 }
 

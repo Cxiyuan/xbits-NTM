@@ -171,3 +171,48 @@ func TestApplyDryRunDoesNotWrite(t *testing.T) {
 		t.Fatalf("dry run wrote trust: %v", err)
 	}
 }
+
+func TestApplyProductionDefaultRejectsStaleIntent(t *testing.T) {
+	dir := t.TempDir()
+	trustPath := filepath.Join(dir, "trust.json")
+	_, cert := mustCert(t, certOptions{})
+	trust := mustTrust(t, cert)
+	stale := testIntent(t, ActionBind, &trust)
+	stale.RequestedAt = time.Now().Add(-25 * time.Hour)
+	intentPath := writeTestIntent(t, dir, stale)
+	// No Now override: this is the production root-helper path.
+	if _, err := ApplyIntent(ApplyOptions{
+		IntentPath: intentPath, TrustPath: trustPath, Mode: 0o640, UID: os.Getuid(), GID: os.Getgid(),
+	}); err == nil {
+		t.Fatal("stale intent was applied on the production default clock")
+	}
+	if _, err := os.Stat(trustPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("stale production intent wrote a trust: %v", err)
+	}
+}
+
+func TestApplyProductionDefaultRejectsExpiredCertificate(t *testing.T) {
+	dir := t.TempDir()
+	now := time.Now().UTC()
+	_, cert := mustCert(t, certOptions{
+		notBefore: now.Add(-48 * time.Hour),
+		notAfter:  now.Add(-24 * time.Hour),
+	})
+	// Build the record while it is still inside its window, then move the
+	// production clock past it.
+	boundAt := now.Add(-36 * time.Hour)
+	trust, err := New(testPlatformIP, cert, boundAt, "test-operator")
+	if err != nil {
+		t.Fatalf("trust: %v", err)
+	}
+	intentPath := writeTestIntent(t, dir, testIntent(t, ActionBind, &trust))
+	trustPath := filepath.Join(dir, "trust.json")
+	if _, err := ApplyIntent(ApplyOptions{
+		IntentPath: intentPath, TrustPath: trustPath, Mode: 0o640, UID: os.Getuid(), GID: os.Getgid(),
+	}); !errors.Is(err, ErrTrustExpired) {
+		t.Fatalf("expired production intent error = %v, want ErrTrustExpired", err)
+	}
+	if _, err := os.Stat(trustPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expired production intent wrote a trust: %v", err)
+	}
+}

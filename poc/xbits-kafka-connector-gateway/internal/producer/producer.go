@@ -166,7 +166,15 @@ type HealthProbe interface {
 
 // KafkaProducer is the real franz-go backed producer.
 type KafkaProducer struct {
-	client         *kgo.Client
+	cfg         Config
+	verifier    PlatformVerifier
+	clientMu    sync.Mutex
+	client      *kgo.Client
+	stale       bool
+	closed      bool
+	rebuilds    uint64
+	unsubscribe func()
+
 	produceTimeout time.Duration
 	maxAttempts    int
 	allowedTopics  map[string]struct{}
@@ -175,6 +183,13 @@ type KafkaProducer struct {
 	failed         uint64
 	retries        uint64
 	state          string
+}
+
+// generationSource is implemented by platformtrust.ReloadingVerifier. The
+// producer closes and rebuilds its kgo client on every trust generation change
+// so an existing broker connection can never outlive a revoke or rebind.
+type generationSource interface {
+	Subscribe(func(uint64)) func()
 }
 
 type producerHook struct{ producer *KafkaProducer }
@@ -249,8 +264,63 @@ func NewKafkaProducerWithVerifier(cfg Config, verifier PlatformVerifier) (*Kafka
 	if err != nil {
 		return nil, fmt.Errorf("create kafka client: %w", err)
 	}
+	kafkaProducer.cfg = cfg
+	kafkaProducer.verifier = verifier
 	kafkaProducer.client = client
+	if source, ok := verifier.(generationSource); ok {
+		kafkaProducer.unsubscribe = source.Subscribe(func(uint64) { kafkaProducer.invalidateClient() })
+	}
 	return kafkaProducer, nil
+}
+
+func (p *KafkaProducer) invalidateClient() {
+	p.clientMu.Lock()
+	p.stale = true
+	client := p.client
+	p.client = nil
+	p.clientMu.Unlock()
+	if client != nil {
+		client.Close()
+	}
+}
+
+// ensureClient returns a client built for the current trust generation,
+// rebuilding after a revoke/rebind. It fails closed while the trust record is
+// unbound or no longer authorises the configured brokers.
+func (p *KafkaProducer) ensureClient(ctx context.Context) (*kgo.Client, error) {
+	p.clientMu.Lock()
+	defer p.clientMu.Unlock()
+	if p.closed {
+		return nil, errors.New("kafka producer is closed")
+	}
+	if p.verifier == nil || len(p.cfg.Brokers) == 0 {
+		return nil, errors.New("kafka producer is not configured")
+	}
+	if p.client != nil && !p.stale {
+		return p.client, nil
+	}
+	if p.client != nil {
+		p.client.Close()
+		p.client = nil
+	}
+	for _, broker := range p.cfg.Brokers {
+		if err := p.verifier.CheckEndpoint(ctx, broker); err != nil {
+			return nil, err
+		}
+	}
+	opts, err := buildClientOptions(p.cfg, p.verifier)
+	if err != nil {
+		return nil, err
+	}
+	opts = append(opts, kgo.WithHooks(&producerHook{producer: p}))
+	client, err := kgo.NewClient(opts...)
+	if err != nil {
+		return nil, fmt.Errorf("create kafka client: %w", err)
+	}
+	p.client = client
+	p.stale = false
+	p.rebuilds++
+	return client, nil
 }
 
 // buildClientOptions assembles the franz-go options for the protected producer.
@@ -342,8 +412,10 @@ func (p *KafkaProducer) Produce(ctx context.Context, records ...Record) error {
 		}
 		kgRecords = append(kgRecords, kgRecord)
 	}
-	if p.client == nil {
-		return errors.New("kafka producer is not configured")
+	client, err := p.ensureClient(ctx)
+	if err != nil {
+		p.recordFailure()
+		return err
 	}
 	timeout := p.produceTimeout
 	if timeout <= 0 {
@@ -351,7 +423,7 @@ func (p *KafkaProducer) Produce(ctx context.Context, records ...Record) error {
 	}
 	produceCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	results := p.client.ProduceSync(produceCtx, kgRecords...)
+	results := client.ProduceSync(produceCtx, kgRecords...)
 	if err := results.FirstErr(); err != nil {
 		p.recordFailure()
 		return err
@@ -379,13 +451,18 @@ func (p *KafkaProducer) recordRetry() {
 // Probe performs a real broker connectivity check. Only a successful probe
 // (or a successful produce) moves state to ok; construction never presets ok.
 func (p *KafkaProducer) Probe(ctx context.Context) error {
-	if p == nil || p.client == nil {
+	if p == nil {
 		return errors.New("kafka producer is not configured")
 	}
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	if err := p.client.Ping(ctx); err != nil {
+	client, err := p.ensureClient(ctx)
+	if err != nil {
+		p.recordFailure()
+		return err
+	}
+	if err := client.Ping(ctx); err != nil {
 		p.recordFailure()
 		return err
 	}
@@ -411,10 +488,21 @@ func (p *KafkaProducer) Stats() Stats {
 
 // Close flushes and closes the Kafka client.
 func (p *KafkaProducer) Close() error {
-	if p == nil || p.client == nil {
+	if p == nil {
 		return nil
 	}
-	p.client.Close()
+	if p.unsubscribe != nil {
+		p.unsubscribe()
+		p.unsubscribe = nil
+	}
+	p.clientMu.Lock()
+	p.closed = true
+	client := p.client
+	p.client = nil
+	p.clientMu.Unlock()
+	if client != nil {
+		client.Close()
+	}
 	return nil
 }
 

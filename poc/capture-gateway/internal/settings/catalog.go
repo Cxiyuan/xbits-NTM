@@ -26,7 +26,7 @@ type CategorySpec struct {
 var categorySpecs = map[Category]CategorySpec{
 	CategoryPlatform: {
 		Category: CategoryPlatform,
-		Fields:   []FieldSpec{{Field: "kafka_brokers", Mode: ApplyHot}},
+		Fields:   []FieldSpec{{Field: "kafka_brokers", Mode: ApplyHot}, {Field: "platform_ip", Mode: ApplyHot}},
 	},
 	CategoryCapture: {
 		Category: CategoryCapture,
@@ -474,7 +474,21 @@ func validateStoredCategory(category Category, raw []byte) (map[string]any, erro
 		return nil, ErrStoreUnavailable
 	}
 	stored, err := decodeStrictJSONObject(trimmed)
-	if err != nil || stored == nil || !equalObjects(stored, parsed.Values) {
+	if err != nil || stored == nil {
+		return nil, ErrStoreUnavailable
+	}
+	if category == CategoryPlatform {
+		if value, exists := stored["platform_ip"]; exists && value == nil {
+			delete(stored, "platform_ip")
+		}
+		if _, exists := stored["platform_ip"]; !exists {
+			stored["platform_ip"] = ""
+		}
+		if _, exists := parsed.Values["platform_ip"]; !exists {
+			parsed.Values["platform_ip"] = ""
+		}
+	}
+	if !equalObjects(stored, parsed.Values) {
 		return nil, ErrStoreUnavailable
 	}
 	return parsed.Values, nil

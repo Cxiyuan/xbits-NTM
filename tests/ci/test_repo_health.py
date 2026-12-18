@@ -1423,7 +1423,7 @@ class UiArtifactContractPinRepoTests(unittest.TestCase):
             "0.4.1": hashlib.sha256(
                 (contracts / "openapi-v0.4.1.yaml").read_bytes()
             ).hexdigest(),
-            "0.4.2": hashlib.sha256(server.read_bytes()).hexdigest(),
+            "0.4.3": hashlib.sha256(server.read_bytes()).hexdigest(),
         }
 
     def test_repository_pin_passes(self) -> None:
@@ -1448,7 +1448,7 @@ class UiArtifactContractPinRepoTests(unittest.TestCase):
 
 
 class UiContractFrozenCopyRepoTests(unittest.TestCase):
-    """The 0.4.2 UI contract copy must preserve the server bytes exactly."""
+    """The 0.4.3 UI contract copy must preserve the server bytes exactly."""
 
     def setUp(self) -> None:
         self.rh = load_repo_health()
@@ -1460,7 +1460,7 @@ class UiContractFrozenCopyRepoTests(unittest.TestCase):
             / "harness"
             / "ui"
             / "contracts"
-            / "openapi-v0.4.2.yaml"
+            / "openapi-v0.4.3.yaml"
         )
 
     def test_repository_copy_is_byte_identical(self) -> None:

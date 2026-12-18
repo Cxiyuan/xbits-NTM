@@ -818,10 +818,12 @@ omits them.
 
    1. Install ownership and modes (tmpfiles.d/xbits-platform-trust.conf):
         d /etc/xbits-ntm/platform-trust 0750 root xbits-sideband -
-        d /var/lib/xbits-ntm/platform-trust 2770 root xbits-sideband -
-      The setgid bit on the intent directory keeps the xbits-sideband group on
-      apply.json. The gateway may read the active trust and write only the
-      intent; root alone writes trust.json.
+        d /var/lib/xbits-ntm/platform-trust 2770 root xbits-platform-trust -
+      The setgid bit keeps the dedicated intent group on apply.json. Keep the
+      /etc/group member list of xbits-platform-trust empty and grant it only to
+      the capture-gateway unit via SupplementaryGroups; the connector unit must
+      not list it. The root helper accepts only a regular nlink=1 mode 0660 file
+      in that group (dirfd+openat O_NOFOLLOW), and writes trust.json as root.
    2. Install and enable the apply units:
         install -m 0644 systemd/xbits-platform-trust-apply.path \
           /etc/systemd/system/xbits-platform-trust-apply.path
@@ -833,7 +835,9 @@ omits them.
         systemctl enable --now xbits-platform-trust-apply.path
       The .path unit starts the oneshot applier whenever apply.json changes.
       The applier validates the intent, rejects a stale (> 24 h) or malformed
-      intent, and writes trust.json atomically (0640 root:xbits-sideband).
+      intent, writes trust.json atomically (0640 root:xbits-sideband), and
+      records last-apply.json (0640 root:xbits-sideband) with outcome, reason,
+      time and intent SHA-256. A failed result write never rolls back trust.
    3. Bind from the Web UI (Settings -> platform -> 平台出站 TLS 信任):
       enter the platform IP, click 获取证书, compare the SAN, leaf DER SHA-256,
       SPKI SHA-256, serial number and validity with the platform change record,
@@ -856,6 +860,10 @@ omits them.
       The preflight checks directory/file modes when the trust paths exist. A
       missing trust record is a valid fail-closed state, not a deployment error.
    7. The probe uses XBITS_PLATFORM_TLS_PROBE_PORT (default 9094) only to
-      capture the certificate. Do not treat a plaintext endpoint as TLS
-      evidence: the owner has not yet finalised the Kafka TLS port/advertised
-      address, and that end-to-end test remains paused (known-deviations 16).
+      capture the certificate. The platform endpoint 172.16.196.77:9094 now
+      serves TLS 1.3, and PR #116 records a pinned Kafka produce/consume
+      round-trip plus wrong-IP, wrong-pin and plaintext negatives. Never treat
+      an unverified plaintext endpoint as TLS evidence (known-deviations 16).
+      Trust changes are watched by generation: a revoke or rebind closes live
+      TLS connections, and the Kafka/HTTP/MinIO clients rebuild before their
+      next use, so no old session keeps carrying data.
