@@ -805,3 +805,74 @@ delete the six removed suppression keys `suppression.listen`,
 fails closed with a message naming the first unknown field; it never silently
 ignores these transport credentials. `deploy/config.example.json` already
 omits them.
+
+S1 probe control identity (outbound-only Ed25519)
+-------------------------------------------------
+The S1 control plane is probe -> platform only. There is no inbound S1
+suppression listener, no client certificate/mTLS and no shared HMAC secret.
+Ed25519 command signatures on received commands are unchanged.
+
+Local layout (root-owned, directory 0700, files 0600):
+  /var/lib/xbits-ntm/control/probe-ed25519.key
+  /var/lib/xbits-ntm/control/probe-binding.json
+  /var/lib/xbits-ntm/control/probe-request-seq.json
+  /var/lib/xbits-ntm/control/enrollment-token.json
+  /var/lib/xbits-ntm/control/probe-identity-audit.jsonl
+  /var/lib/xbits-ntm/installer/probe-enrollment-token.txt (plaintext fallback only)
+
+First bind:
+  1) Generate the local key (never copy a key from the image or another probe):
+       /opt/xbits-ntm/probe-control/bin/probe-enroll keygen --dir /var/lib/xbits-ntm/control
+     The command prints only key_id and the public key.
+  2) On the physical console, issue a single-use token on demand:
+       /opt/xbits-ntm/probe-control/bin/probe-enroll token \
+         --dir /var/lib/xbits-ntm/control --binding-epoch 1
+     The token has a 900s TTL and is delivered to /dev/console, then /dev/tty1,
+     then the 0600 fallback. Do not pre-generate it during image build.
+  3) Enroll with the platform HTTPS address, pinned SPKI SHA-256 and CA:
+       printf '%s\n' "$TOKEN" | /opt/xbits-ntm/probe-control/bin/probe-enroll \
+         enroll --dir /var/lib/xbits-ntm/control \
+         --url https://<platform>/v1/probe-control/v1 \
+         --probe-id <probe> --probe-version <version> \
+         --pin-sha256 <64 hex> --ca-file /etc/xbits-ntm/platform-ca.pem
+     The token is read from stdin, never argv. A pending response remains
+     pending; a rejected response is not approval. The fallback token file is
+     removed after approved enrollment.
+  4) Check the last valid binding:
+       /opt/xbits-ntm/probe-control/bin/probe-enroll status \
+         --dir /var/lib/xbits-ntm/control
+
+Every control request is signed over:
+  v1\nMETHOD\npath?query\nprobe_id\nkey_id\ntimestamp\nrequest_seq\nsha256(body)
+and carries X-Xbits-Probe-Id, X-Xbits-Key-Id, X-Xbits-Timestamp,
+X-Xbits-Request-Seq and X-Xbits-Signature. The frozen prefix is
+/v1/probe-control/v1 (no reverse-proxy rewrite).
+
+Operational rules:
+  - request_seq is persisted with fsync before send; a write failure means the
+    request is not sent. Never edit or reset the sequence file by hand.
+  - The timestamp window is +/-300s; the persisted sequence, not the clock, is
+    the primary replay boundary. A platform restart must not replay an old seq.
+  - A missing/malformed TLS pin, SPKI mismatch or non-HTTPS URL fails closed.
+    There is no plaintext/insecure/HTTP fallback.
+  - Rotation uses a new key and a higher binding_epoch. The old key stays valid
+    for at least 30 days or until the new key's first successful request,
+    whichever is earlier. Re-enroll from the console.
+  - Revocation is driven only by a platform-signed object with two distinct
+    approvers and a valid time window. It stops the control plane only; packet
+    capture and the local identity audit continue. 401/403 are unsigned signals:
+    they fail only the current request and must not be treated as revocation.
+  - The platform API must be reachable only from the firewall source or the
+    platform internal/loopback address until ACLs are in place. Direct access
+    from a non-firewall source is a known external limitation, not a probe
+    fallback.
+  - Audit event names are enrollment.token_issued, enrollment.token_consumed,
+    probe.enrolled, probe.auth_ok, probe.auth_failed, probe.replay,
+    probe.rejected, probe.key_rotated and probe.key_revoked. The ledger never
+    stores the token, private key, signature bytes or request body.
+
+Troubleshooting: a corrupt key/binding/sequence file fails closed; restore the
+last known-good root-only files from backup rather than loosening permissions.
+A local audit mismatch must be investigated and the ledger preserved. The full
+contract, AC-01..AC-24 and R1..R18/N1..N15 matrices are in
+poc/probe-control/S1-CONTROL-TRANSPORT.txt.

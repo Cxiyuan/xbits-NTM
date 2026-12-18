@@ -1,0 +1,269 @@
+package probeid
+
+import (
+	"bytes"
+	"context"
+	"crypto/tls"
+	"io"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+)
+
+const (
+	ControlEndpoint = "/control"
+	EnrollEndpoint  = "/enroll"
+)
+
+// ClientConfig builds an outbound-only control client. TLSConfig is mandatory
+// and must be produced by PinnedTLSConfig.
+type ClientConfig struct {
+	BaseURL   string
+	TLSConfig *tls.Config
+	Key       KeyPair
+	Binding   Binding
+	Seq       SeqStoreAPI
+	Audit     *AuditLog
+	MaxBody   int64
+	Clock     func() time.Time
+	Timeout   time.Duration
+}
+
+// Client sends signed GET/POST requests to the fixed control prefix. It never
+// opens a listener and never falls back to HTTP or a shared secret.
+type Client struct {
+	baseURL *url.URL
+	http    *http.Client
+	key     KeyPair
+	seq     SeqStoreAPI
+	audit   *AuditLog
+	maxBody int64
+	clock   func() time.Time
+	mu      sync.Mutex
+	binding Binding
+}
+
+// NewClient validates the configuration and builds the pinned HTTPS client.
+func NewClient(cfg ClientConfig) (*Client, error) {
+	if cfg.TLSConfig == nil {
+		return nil, fail(CodeTLSRequired, "tls")
+	}
+	base, err := ParseHTTPSBaseURL(cfg.BaseURL)
+	if err != nil {
+		return nil, err
+	}
+	if cfg.Seq == nil {
+		return nil, fail(CodeConfig, "seq")
+	}
+	if !cfg.Binding.Approved() {
+		return nil, fail(CodeCredentialPending, "binding")
+	}
+	if cfg.Key.KeyID() != cfg.Binding.KeyID {
+		return nil, fail(CodeKeyIDMismatch, "key_id")
+	}
+	timeout := cfg.Timeout
+	if timeout <= 0 {
+		timeout = 15 * time.Second
+	}
+	maxBody := cfg.MaxBody
+	if maxBody <= 0 {
+		maxBody = 1 << 20
+	}
+	transport := &http.Transport{
+		Proxy:               nil,
+		TLSClientConfig:     cfg.TLSConfig,
+		ForceAttemptHTTP2:   true,
+		MaxIdleConns:        8,
+		IdleConnTimeout:     30 * time.Second,
+		TLSHandshakeTimeout: 10 * time.Second,
+	}
+	hc := &http.Client{
+		Transport: transport,
+		Timeout:   timeout,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+	clock := cfg.Clock
+	if clock == nil {
+		clock = time.Now
+	}
+	return &Client{
+		baseURL: base,
+		http:    hc,
+		key:     cfg.Key,
+		seq:     cfg.Seq,
+		audit:   cfg.Audit,
+		maxBody: maxBody,
+		clock:   clock,
+		binding: cfg.Binding,
+	}, nil
+}
+
+// Binding returns a copy of the current, last-known binding. A failed
+// unsigned 401/403 never changes it.
+func (c *Client) Binding() Binding {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.binding
+}
+
+// InstallBinding replaces the binding only after a signed rotation/approval
+// path has succeeded. It is never called from a 401/403 handler.
+func (c *Client) InstallBinding(b Binding) error {
+	if !b.Approved() {
+		return fail(CodeCredentialPending, "binding")
+	}
+	if c.key.KeyID() != b.KeyID {
+		return fail(CodeKeyIDMismatch, "key_id")
+	}
+	if err := b.Validate(); err != nil {
+		return err
+	}
+	c.mu.Lock()
+	c.binding = b
+	c.mu.Unlock()
+	return nil
+}
+
+// HTTPError is a non-2xx response. For 401/403 it is an unsigned signal: it
+// fails this request only, increments backoff/alerting externally and never
+// clears pending state or infers revocation.
+type HTTPError struct {
+	Status     int
+	Code       Code
+	Detail     string
+	RetryAfter time.Duration
+	Body       string
+}
+
+func (e *HTTPError) Error() string {
+	if e == nil {
+		return ""
+	}
+	if e.Detail != "" {
+		return string(e.Code) + ": " + e.Detail
+	}
+	return string(e.Code)
+}
+
+// Unwrap lets CodeOf see the typed code.
+func (e *HTTPError) Unwrap() error {
+	if e == nil {
+		return nil
+	}
+	return &Error{Code: e.Code, Field: "http", Detail: e.Detail}
+}
+
+// Do signs and sends one request. It reserves the durable sequence before
+// signing; if that fails nothing is sent.
+func (c *Client) Do(ctx context.Context, method, endpoint, rawQuery string, body []byte) ([]byte, error) {
+	if c == nil || c.http == nil || c.baseURL == nil {
+		return nil, fail(CodeConfig, "client")
+	}
+	if int64(len(body)) > c.maxBody {
+		return nil, fail(CodeBodyTooLarge, "body")
+	}
+	path, err := JoinControlPath(endpoint, rawQuery)
+	if err != nil {
+		return nil, err
+	}
+	c.mu.Lock()
+	binding := c.binding
+	c.mu.Unlock()
+	signer, err := NewSigner(c.key, binding, c.seq, c.clock)
+	if err != nil {
+		c.record(AuditAuthFailed, binding, string(CodeOf(err)))
+		return nil, err
+	}
+	headers, err := signer.Sign(method, path, body)
+	if err != nil {
+		c.record(AuditAuthFailed, binding, string(CodeOf(err)))
+		return nil, err
+	}
+	full := c.baseURL.String()
+	u, err := url.Parse(full)
+	if err != nil {
+		return nil, failWrap(CodeConfig, "base_url", err)
+	}
+	u.Path = path
+	if i := strings.IndexByte(path, '?'); i >= 0 {
+		u.Path = path[:i]
+		u.RawQuery = path[i+1:]
+	}
+	req, err := http.NewRequestWithContext(ctx, method, u.String(), bytes.NewReader(body))
+	if err != nil {
+		return nil, failWrap(CodeConfig, "request", err)
+	}
+	headers.Set(req.Header)
+	req.Header.Set("Accept", "application/json")
+	if len(body) > 0 {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	resp, err := c.http.Do(req)
+	if err != nil {
+		c.record(AuditAuthFailed, binding, "transport")
+		return nil, failWrap(CodePlatformError, "transport", err)
+	}
+	defer resp.Body.Close()
+	data, readErr := io.ReadAll(io.LimitReader(resp.Body, c.maxBody+1))
+	if readErr != nil {
+		return nil, failWrap(CodePlatformError, "read", readErr)
+	}
+	if int64(len(data)) > c.maxBody {
+		return nil, fail(CodeBodyTooLarge, "response")
+	}
+	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+		c.record(AuditAuthOK, binding, "control")
+		return data, nil
+	}
+	httpErr := &HTTPError{Status: resp.StatusCode, Body: string(data)}
+	if ra := resp.Header.Get("Retry-After"); ra != "" {
+		if secs, err := strconv.Atoi(ra); err == nil && secs >= 0 {
+			httpErr.RetryAfter = time.Duration(secs) * time.Second
+		}
+	}
+	switch resp.StatusCode {
+	case http.StatusUnauthorized:
+		// E-1: unsigned signal. This request fails; pending/approved state and
+		// the local audit entries stay exactly as they were.
+		httpErr.Code = CodeAuthSignal
+		httpErr.Detail = "http_401_unsigned"
+	case http.StatusForbidden:
+		httpErr.Code = CodeAuthSignal
+		httpErr.Detail = "http_403_unsigned"
+	case http.StatusTooManyRequests:
+		httpErr.Code = CodeRateLimited
+		httpErr.Detail = "http_429"
+	case http.StatusRequestEntityTooLarge:
+		httpErr.Code = CodeBodyTooLarge
+		httpErr.Detail = "http_413"
+	default:
+		httpErr.Code = CodePlatformError
+		httpErr.Detail = "http_status"
+	}
+	c.record(AuditAuthFailed, binding, httpErr.Detail)
+	return nil, httpErr
+}
+
+// DoJSON sends a request and strictly parses a successful JSON response.
+func (c *Client) DoJSON(ctx context.Context, method, endpoint, rawQuery string, body []byte, dst any) error {
+	data, err := c.Do(ctx, method, endpoint, rawQuery, body)
+	if err != nil {
+		return err
+	}
+	if len(data) == 0 {
+		return fail(CodeStrictParse, "body")
+	}
+	return decodeStrictJSON(data, int(c.maxBody), dst)
+}
+
+func (c *Client) record(eventType string, binding Binding, reason string) {
+	if c.audit == nil {
+		return
+	}
+	c.audit.Record(eventType, binding.ProbeID, binding.KeyID, reason, "", c.clock().UTC())
+}

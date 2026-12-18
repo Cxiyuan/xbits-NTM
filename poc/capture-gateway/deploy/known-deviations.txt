@@ -373,3 +373,47 @@ block below, so an endpoint can only be exempted by listing it here.
   ProcessCommand/FailOpen remain deliberately unexposed until the identity PR
   wires an authenticated transport; the management API still requires an
   explicit non-loopback TLS/auth deployment story.
+
+## 16. S1 probe control identity is outbound Ed25519; platform API and firewall ACL are external
+
+- **Status**: S1 transport split. This branch adds the probe-side outbound
+  identity only. It does not open an inbound suppression listener, does not
+  ship mTLS/client certificates or a shared HMAC secret, and does not change
+  PR #113. Ed25519 command signatures on received commands remain untouched.
+- **Behaviour**: the probe generates its Ed25519 key locally at
+  `/var/lib/xbits-ntm/control/probe-ed25519.key` (root 0600, never in
+  argv/env/log/ISO image). A single-use 32-byte enrollment token (43 base64url
+  characters, TTL 900s, `sha256-v1$...` only at rest, delivered
+  `/dev/console` -> `/dev/tty1` -> root-only fallback 0600) binds the public
+  key to `probe_id`/`key_id`; the token is generated on demand, not baked into
+  an image. Every control request is signed over
+  `v1\nMETHOD\npath?query\nprobe_id\nkey_id\ntimestamp\nrequest_seq\nsha256(body)`
+  with the five `X-Xbits-*` headers. `request_seq` is a durable, fsynced
+  high-water written before send; a write failure means no request is sent.
+  The time window is +/-300s as a secondary check. TLS is pinned by SHA-256
+  SPKI and fails closed; there is no plaintext or HMAC fallback. Rotation keeps
+  the old key usable for at least 30 days or until the new key's first
+  successful request, whichever comes first. Revocation only stops the control
+  plane; capture continues and the local identity audit stays intact. 401/403
+  are unsigned signals: they fail the current request and drive backoff, never
+  clear pending/approved state or imply revocation. Revocation is driven only
+  by a platform-signed object with two distinct approvers.
+- **Path**: `/v1/probe-control/v1` is frozen for the client, mock, tests and
+  documentation; no reverse-proxy rewrite is part of the contract.
+- **Firewall source limitation (E-3)**: the platform control API is an external
+  dependency and is not implemented or exposed by this repository. Until
+  platform ACLs land, it must be bound only to the firewall source or the
+  platform internal/loopback address; direct connections from a non-firewall
+  source are rejected by that firewall/ACL. The probe side opens no inbound S1
+  listener at all. The reference verifier supports an explicit allowed-source
+  prefix list so the negative case is testable.
+- **Impact**: without the platform enroll/control service, the probe cannot
+  complete enrollment or pull control objects. The probe does not silently
+  degrade to plaintext, mTLS, HMAC or an inbound listener; capture and local
+  audit keep running.
+- **Plan and criterion**: the platform API (enroll, approval, control, signed
+  revocation, restart-safe sequence high-water) is delivered separately. The S1
+  branch acceptance is `go test -race ./...` in `poc/probe-control`, including
+  AC-01..AC-24 and the R1..R18/N1..N15 matrices in
+  `poc/probe-control/S1-CONTROL-TRANSPORT.txt`; a live platform reachability
+  test is required before the control plane is advertised as available.

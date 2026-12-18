@@ -1,0 +1,126 @@
+package probeid
+
+import (
+	"testing"
+	"time"
+)
+
+func approvedBinding(t *testing.T, probeID string, epoch int64, at time.Time) (KeyPair, Binding) {
+	t.Helper()
+	kp, err := GenerateKeyPair()
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := NewBinding(probeID, kp, epoch, at)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.Status = BindingApproved
+	b.ApprovedAt = formatTimestamp(at)
+	if err := b.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	return kp, b
+}
+
+func TestRotationOverlapAtLeast30Days(t *testing.T) {
+	_, previous := approvedBinding(t, "probe-1", 1, testNow)
+	_, next := approvedBinding(t, "probe-1", 2, testNow.Add(time.Minute))
+	plan, err := NewRotationPlan(previous, next, testNow.Add(time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantOverlap := testNow.Add(MinRotationOverlap)
+	if !plan.OverlapEnd.Equal(wantOverlap) {
+		t.Fatalf("overlap = %s, want %s", plan.OverlapEnd, wantOverlap)
+	}
+	firstSuccess := testNow.Add(time.Hour)
+	if got := plan.EndRotationEarly(firstSuccess); !got.Equal(firstSuccess) {
+		t.Fatalf("first-success end = %s, want %s", got, firstSuccess)
+	}
+	if got := plan.EndRotationEarly(time.Time{}); !got.Equal(wantOverlap) {
+		t.Fatalf("no-first-success end = %s, want %s", got, wantOverlap)
+	}
+	rotated, err := ApplyRotation(plan, firstSuccess)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rotated.RetireAfter != formatTimestamp(firstSuccess) {
+		t.Fatalf("retire_after = %s", rotated.RetireAfter)
+	}
+	if rotated.CanUse(firstSuccess.Add(time.Second)) {
+		t.Fatal("retired previous key still usable")
+	}
+	if !next.CanUse(firstSuccess.Add(time.Second)) {
+		t.Fatal("new key not usable")
+	}
+}
+
+func TestRotationRejectsSameKeyAndOlderEpoch(t *testing.T) {
+	_, previous := approvedBinding(t, "probe-1", 2, testNow)
+	if _, err := NewRotationPlan(previous, previous, testNow); CodeOf(err) != CodeRotationInvalid {
+		t.Fatalf("same key code = %q", CodeOf(err))
+	}
+	_, older := approvedBinding(t, "probe-1", 1, testNow)
+	if _, err := NewRotationPlan(previous, older, testNow); CodeOf(err) != CodeRotationInvalid {
+		t.Fatalf("older epoch code = %q", CodeOf(err))
+	}
+}
+
+func revocationPayload() RevocationRequest {
+	return RevocationRequest{
+		Schema:           SchemaRevocation,
+		ProbeID:          "probe-1",
+		KeyID:            "key-1",
+		ReasonCode:       "key_compromise",
+		RequestedBy:      "operator-a",
+		ApprovedBy:       "operator-b",
+		RequestedAt:      formatTimestamp(testNow.Add(-time.Minute)),
+		ApprovedAt:       formatTimestamp(testNow),
+		EndRotationEarly: true,
+	}
+}
+
+func TestSignedRevocationRequiresDualApproval(t *testing.T) {
+	payload := revocationPayload()
+	payload.ApprovedBy = payload.RequestedBy
+	if err := payload.Validate(testNow, 300*time.Second); CodeOf(err) != CodeRevocationInvalid {
+		t.Fatalf("same approver code = %q", CodeOf(err))
+	}
+	payload = revocationPayload()
+	payload.ReasonCode = "made_up"
+	if err := payload.Validate(testNow, 300*time.Second); CodeOf(err) != CodeRevocationInvalid {
+		t.Fatalf("reason code = %q", CodeOf(err))
+	}
+}
+
+func TestSignedRevocationVerifyAndApply(t *testing.T) {
+	platformKey, err := GenerateKeyPair()
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload := revocationPayload()
+	_, binding := approvedBinding(t, "probe-1", 1, testNow)
+	payload.KeyID = binding.KeyID
+	signed, err := SignRevocation(platformKey.PrivateKey(), payload, testNow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	verified, err := VerifySignedRevocation(signed, platformKey.PublicKey(), testNow, 300*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	revoked, err := ApplyRevocation(binding, verified, testNow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if revoked.Status != BindingRevoked || revoked.RevokedAt == "" {
+		t.Fatalf("revoked = %+v", revoked)
+	}
+	// Tampering the signed payload must be rejected: only a signed revocation
+	// object can drive revocation.
+	signed.Payload.ReasonCode = "operator_request"
+	if _, err := VerifySignedRevocation(signed, platformKey.PublicKey(), testNow, 300*time.Second); CodeOf(err) != CodeSignatureInvalid {
+		t.Fatalf("tamper code = %q", CodeOf(err))
+	}
+}

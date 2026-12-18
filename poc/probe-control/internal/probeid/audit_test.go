@@ -1,0 +1,65 @@
+package probeid
+
+import (
+	"bytes"
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+func TestAuditChainAppendAndRead(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "probe-identity-audit.jsonl")
+	l, err := OpenAuditLog(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := l.Append(AuditEvent{OccurredAt: formatTimestamp(testNow), Type: AuditTokenIssued, ProbeID: "probe-1", KeyID: "key-1", Reason: "issue", RemoteIP: "10.0.0.1"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.Append(AuditEvent{OccurredAt: formatTimestamp(testNow), Type: AuditEnrolled, ProbeID: "probe-1", KeyID: "key-1", Reason: "approved"}); err != nil {
+		t.Fatal(err)
+	}
+	events, last, err := l.ReadAll()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(events) != 2 || events[0].Seq != 1 || events[1].Seq != 2 {
+		t.Fatalf("events = %+v", events)
+	}
+	if events[1].PrevHash != events[0].EntryHash || last != events[1].EntryHash {
+		t.Fatal("chain linkage broken")
+	}
+	raw, _ := os.ReadFile(path)
+	for _, forbidden := range []string{"BEGIN PRIVATE KEY", "X-Xbits-Signature", "sha256-v1$"} {
+		if bytes.Contains(raw, []byte(forbidden)) {
+			t.Fatalf("audit contains secret marker %q", forbidden)
+		}
+	}
+}
+
+func TestAuditDetectsTamper(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "probe-identity-audit.jsonl")
+	l, err := OpenAuditLog(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := l.Append(AuditEvent{OccurredAt: formatTimestamp(testNow), Type: AuditAuthOK, ProbeID: "probe-1", KeyID: "key-1"}); err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := os.ReadFile(path)
+	tampered := bytes.Replace(raw, []byte(`"reason":""`), []byte(`"reason":"x"`), 1)
+	if bytes.Equal(raw, tampered) {
+		// reason is omitted when empty; append an event with a reason to tamper.
+		if err := l.Append(AuditEvent{OccurredAt: formatTimestamp(testNow), Type: AuditAuthOK, ProbeID: "probe-1", KeyID: "key-1", Reason: "ok"}); err != nil {
+			t.Fatal(err)
+		}
+		raw, _ = os.ReadFile(path)
+		tampered = bytes.Replace(raw, []byte(`"reason":"ok"`), []byte(`"reason":"no"`), 1)
+	}
+	if err := os.WriteFile(path, tampered, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := l.ReadAll(); CodeOf(err) != CodeAuditFailed {
+		t.Fatalf("tamper code = %q", CodeOf(err))
+	}
+}

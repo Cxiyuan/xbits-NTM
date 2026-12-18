@@ -1,0 +1,347 @@
+S1 PROBE CONTROL TRANSPORT AND CLIENT IDENTITY (Ed25519 PER-REQUEST)
+
+Status: implementation contract for branch feat/s1-probe-identity, based on
+main 4ea03ca. This chapter supersedes the earlier inbound-mTLS and shared-HMAC
+proposals for the S1 probe control plane. Ed25519 command signatures remain
+unchanged. This chapter does not modify PR #113; the S1 transport is
+implemented independently and can be rebased later.
+
+1. DIRECTION AND ENDPOINTS
+
+The probe is a client only. It opens no inbound S1 listener, ships no server
+certificate, private certificate key or client CA, and accepts no shared HMAC
+secret. There is exactly one direction: probe -> platform over HTTPS.
+
+  POST https://<platform>/v1/probe-control/v1/enroll
+  GET  https://<platform>/v1/probe-control/v1/control
+  POST https://<platform>/v1/probe-control/v1/control
+
+The path prefix /v1/probe-control/v1 is frozen end to end: probe client, mock
+platform, OpenAPI dependency, tests and documentation all use it. A reverse
+proxy rewrite is not part of the contract.
+
+Discovery is out of scope. The platform address, pinned TLS public key and CA
+are provisioned by the operator. A missing pin, a non-HTTPS URL, a userinfo
+component or any path other than the frozen prefix is a hard configuration
+error, never a plaintext fallback.
+
+2. LOCAL KEY AND BINDING
+
+The probe generates the Ed25519 key pair locally on first use. The private key
+is raw 64 bytes at /var/lib/xbits-ntm/control/probe-ed25519.key, directory 0700
+and file 0600, root-owned, single link, never a symlink. The private key is
+never placed in argv, environment variables, logs, audit records, the ISO
+image or an enrollment request. Atomic writes use temp -> fsync -> rename ->
+fsync(parent); a wrong mode or wrong owner fails closed. An existing key is
+never overwritten.
+
+The public key is 32 bytes, base64 standard on the wire. key_id is the
+lowercase SHA-256 hex of the raw public key; public_key_sha256 is the same
+value. The root-only local binding record is
+/var/lib/xbits-ntm/control/probe-binding.json:
+
+  schema             xbits.probe-control.probe-binding.v1
+  probe_id           operator/platform identifier
+  key_id             SHA-256 hex of public_key
+  public_key         base64 raw Ed25519 public key
+  public_key_sha256  same as key_id
+  status             pending | approved | rejected | revoked
+  binding_epoch      monotonically increasing enrollment epoch
+  enrolled_at        RFC3339 UTC seconds
+  approved_at        required for approved/revoked
+  expires_at         optional binding expiry
+  retire_after       optional rotation overlap end
+  revoked_at         required for revoked
+
+Only public material is persisted. The private key is a separate 0600 file.
+
+3. ENROLLMENT TOKEN
+
+The ISO/installer binds each device with a locally generated, single-use
+enrollment token. A token is never pre-generated or burned into an image.
+
+  bytes            32 CSPRNG bytes
+  encoding         base64url without padding, exactly 43 characters
+  TTL              900 seconds (15 minutes)
+  use              single use
+  at rest          /var/lib/xbits-ntm/control/enrollment-token.json, 0600 root
+  stored value     sha256-v1$<64 lowercase hex> only
+  record fields    schema, sha256, created_at, expires_at, used, binding_epoch
+  delivery order   /dev/console -> /dev/tty1 ->
+                   /var/lib/xbits-ntm/installer/probe-enrollment-token.txt (0600)
+  success          fallback plaintext file is removed after enrollment
+  re-issue         overwrites the record and immediately invalidates the old token
+
+The plaintext token is written once to the active console. It is never logged,
+audited, returned by an API or included in an artifact. Token generation is on
+demand at first "bind platform"/first network use, not during an unattended
+image build.
+
+4. ENROLLMENT API (PLATFORM DEPENDENCY)
+
+The platform control API is a separate external dependency and is not
+implemented in this repository. The probe calls it; the platform owns approval,
+storage and its own firewall/ACL.
+
+Request body (exact fields):
+
+  {"token":"<43 chars>","probe_id":"...","key_id":"<64 hex>",
+   "public_key":"<base64 raw 32B>","probe_version":"...","binding_epoch":1}
+
+The platform validates the token (single use, unexpired, matching epoch), may
+apply human approval, stores only the public key, and returns:
+
+  {"probe_id":"...","key_id":"...","status":"approved|pending|rejected",
+   "approved_at":"...","expires_at":"..."}
+
+Errors:
+
+  401 enrollment_token_invalid | enrollment_token_expired | enrollment_token_used
+  409 probe_already_enrolled
+  403 approval_pending | approval_rejected
+
+A pending or rejected response never becomes an approval and never signs a
+control request. 401/403 from enrollment are unsigned transport signals; they
+do not revoke an existing approved binding.
+
+5. PER-REQUEST SIGNATURE
+
+Every control request carries exactly these five headers:
+
+  X-Xbits-Probe-Id
+  X-Xbits-Key-Id
+  X-Xbits-Timestamp
+  X-Xbits-Request-Seq
+  X-Xbits-Signature      base64 standard Ed25519 signature
+
+The signed canonical string is exactly (eight lines, LF separators, no trailing
+LF):
+
+  v1
+  METHOD
+  path?query
+  probe_id
+  key_id
+  timestamp
+  request_seq
+  sha256(body)
+
+In escaped form:
+
+  v1\nMETHOD\npath?query\nprobe_id\nkey_id\ntimestamp\nrequest_seq\nsha256(body)
+
+Rules:
+  - METHOD is uppercase GET or POST.
+  - path?query starts with / and is the exact request target; no scheme/host.
+  - timestamp is RFC3339 UTC at second precision, for example
+    2026-12-19T03:05:43Z.
+  - request_seq is decimal, at least 1, no sign, no leading zero.
+  - sha256(body) is lowercase hex over the exact body bytes; the empty body is
+    e3b0c442...b855.
+  - The signature is Ed25519 over the UTF-8 canonical bytes, base64 standard.
+
+Ed25519 signatures on received control commands are unchanged and remain
+verified by the existing frozen command/keyring contract.
+
+6. REPLAY PROTECTION: PERSISTED REQUEST_SEQ HIGH-WATER
+
+The probe persists the next request_seq in
+/var/lib/xbits-ntm/control/probe-request-seq.json (0600) before signing or
+sending. The record is:
+
+  {"schema":"xbits.probe-control.request-seq.v1","probe_id":"...","request_seq":N}
+
+Write sequence: same-directory temp -> fsync -> rename -> fsync(parent), under a
+cross-process flock. Any read/validation/write failure returns no sequence and
+the request is not signed and not sent (fail closed). A crash after the durable
+write leaves a gap, never a reuse.
+
+The platform keeps its own durable high-water per probe/key. A request is
+rejected when request_seq <= high-water. The high-water is advanced only after
+the signature and endpoint checks pass, so an unauthenticated request cannot
+consume a sequence. A platform process restart loads the durable high-water:
+replaying a previously accepted request after restart must fail.
+
+Auxiliary time window: |now - timestamp| <= 300 seconds. The persisted sequence
+is primary; the time window is secondary and does not replace it.
+
+Fixed verification order (first failure wins):
+  TLS -> size -> credential state -> time/seq -> body hash -> signature ->
+  rate limit -> endpoint authorization -> strict parse
+
+7. TLS
+
+The client requires HTTPS with normal certificate-chain verification and a
+SHA-256 SPKI pin. The pin is mandatory; an empty/malformed pin or a nil TLS
+configuration is a hard error. A certificate whose SPKI differs from the pin is
+rejected. Insecure skip-verify, redirect following and plaintext fallback are
+never used. Redirects are not followed because the enrollment token must never
+be forwarded to another origin.
+
+8. ROTATION
+
+Rotation is a new enrollment with a higher binding_epoch and a new locally
+generated key. The old key remains usable for at least 30 days (overlap), or
+until the new key's first successful signed request, whichever comes first.
+The old key's retire_after is set to that earlier boundary. Console re-enroll
+is supported: a new token, a new key pair and a higher binding_epoch. A pending
+or failed rotation leaves the last valid binding intact and keeps the old key
+usable until its boundary.
+
+9. REVOCATION AND 401/403 SEMANTICS
+
+Revocation is driven only by a platform-signed revocation object (Ed25519 over
+the revocation payload with its own time window). Emergency revocation requires
+two distinct approvers, an approver timestamp not before the request time, and
+a reason code from:
+
+  key_compromise, device_lost, device_stolen, operator_request,
+  rotation_complete, decommission
+
+The payload names probe_id, key_id, requested_by, approved_by, requested_at,
+approved_at and end_rotation_early. The platform signature is verified before
+any local state change.
+
+401 and 403 are unsigned signals. They fail only the current request and drive
+backoff/alerting. They must not clear an approved or pending verified state, and
+they must not be interpreted as revocation. Only not-yet-sent outbound requests
+may be dropped from the local queue. A revocation stops the control plane only:
+packet capture continues, the local identity audit ledger is retained and no
+capture or audit data is deleted.
+
+10. RATE, SIZE AND STRICT PARSE
+
+The control endpoint is rate limited after successful authentication (default
+120 requests per key per minute; a 429 carries Retry-After). Body/response
+limits and the frozen control parse limits are enforced before the expensive
+path. The final step is strict JSON: unknown fields, trailing data and invalid
+bodies are rejected. A parse failure is never counted as an authenticated
+mutation; the sequence has already been consumed, so the request cannot be
+replayed.
+
+11. AUDIT
+
+The local identity audit is an append-only, fsynced, SHA-256 hash-chained JSONL
+ledger at /var/lib/xbits-ntm/control/probe-identity-audit.jsonl (0600). Event
+types:
+
+  enrollment.token_issued
+  enrollment.token_consumed
+  probe.enrolled
+  probe.auth_ok
+  probe.auth_failed
+  probe.replay
+  probe.rejected
+  probe.key_rotated
+  probe.key_revoked
+
+Each event carries seq, event_id, occurred_at, type, probe_id, key_id, reason,
+remote_ip, prev_hash and entry_hash. The ledger never contains the token,
+private key, signature bytes or request body. It is independent of the frozen
+control audit batch; a revocation or transport failure does not delete it.
+
+12. LISTENING SURFACE AND FIREWALL SOURCE LIMIT (E-3, KNOWN DEVIATION)
+
+The probe opens no S1 inbound listener at all. The platform control API must be
+bound/ACL-restricted to the firewall source or the platform internal/loopback
+address until platform ACLs are in place. Direct connections from a
+non-firewall source are rejected by the platform firewall/ACL. The reference
+verifier in this branch also supports an explicit allowed-source prefix list
+(loopback/internal) so a mock/test platform can prove the negative case. The
+platform API, its public exposure and its ACL are recorded as external
+dependencies; this repository does not claim they are shipped here.
+
+13. COMPATIBILITY AND NON-GOALS
+
+  - No mTLS, no client certificate, no client-CA registry, no server cert/key.
+  - No HMAC shared secret and no per-probe HMAC bearer.
+  - No inbound S1 HTTP listener on port 8443.
+  - No plaintext or "insecure" debug mode.
+  - No firmware/ISO pre-generated device key or token.
+  - PR #113 remains untouched; the split is independent. The capture gateway
+    keeps its non-transport S1 behavior (command parsing/Ed25519 verification,
+    table/TTL/override runtime and local audit) while this branch owns the
+    outbound identity transport.
+
+14. ACCEPTANCE MATRIX (AC-01 .. AC-24)
+
+AC-01  Local Ed25519 key generation; private file 0600 root-only.
+AC-02  Token is 32 CSPRNG bytes -> 43 base64url chars, TTL 900s, single use,
+       hash-only at rest.
+AC-03  Delivery order /dev/console -> /dev/tty1 -> fallback 0600.
+AC-04  Enrollment uploads only the public key; approval binds probe_id/key_id.
+AC-05  Pending/rejected never signs or sends a control request.
+AC-06  Canonical string is the exact eight lines above.
+AC-07  Five frozen headers and a valid base64 Ed25519 signature.
+AC-08  request_seq is durably persisted before signing/sending.
+AC-09  Sequence read/write/validation failure returns no signature (fail closed).
+AC-10  Timestamp outside +/-300s is rejected.
+AC-11  Platform restart cannot replay a previously accepted sequence.
+AC-12  Fixed verification order; TLS failure wins over size/credential faults.
+AC-13  Missing/malformed TLS pin or SPKI mismatch fails closed.
+AC-14  No HTTP/plaintext fallback and no redirect-following.
+AC-15  Wrong key_id, wrong probe_id, bad signature, wrong seq, clock skew.
+AC-16  Rate limit after authentication; 429 has Retry-After.
+AC-17  Body/response size limits enforced before parsing.
+AC-18  Strict JSON parse is the last verification step.
+AC-19  Rotation overlap is at least 30 days.
+AC-20  Console re-enroll uses a new key and higher binding_epoch; first new-key
+       success may end the old overlap early.
+AC-21  Revocation stops control only; capture continues and local audit remains.
+AC-22  Revocation requires a signed object with two distinct approvers.
+AC-23  401/403 are unsigned signals: this request fails, state stays, no revoke.
+AC-24  Path prefix is exactly /v1/probe-control/v1; non-firewall source direct
+       connections are rejected by source policy/firewall.
+
+15. ADVISOR REQUIREMENTS R1..R18
+
+R1  TLS pin is mandatory and fail-closed.
+R2  Local key is root-only 0600 and never leaves the machine.
+R3  Public key enrollment uses a single-use token and human/API approval.
+R4  Canonical signature binds method, path?query, probe_id, key_id, time,
+    sequence and body hash.
+R5  request_seq high-water is persisted atomically with fsync before send.
+R6  Sequence write failure means no send (fail closed).
+R7  +/-300s time window is secondary to the persisted sequence.
+R8  Platform restart cannot replay an accepted request.
+R9  Rotation overlap is at least 30 days.
+R10 Console re-enroll creates a new key and binding epoch.
+R11 Revocation stops only the control plane; capture and audit continue.
+R12 Failure keeps the last valid key; no cleartext or HMAC downgrade.
+R13 Verification order is TLS -> size -> credential -> time/seq -> body hash ->
+    signature -> rate -> endpoint -> strict parse.
+R14 Rate limiting is after authentication and returns 429/Retry-After.
+R15 Body/response size limits are enforced.
+R16 Parsing is strict and last.
+R17 Audit records auth/replay/rotation/revocation without secrets.
+R18 Concurrent requests get unique durable sequences; a sequence is never reused.
+
+16. NEGATIVE MATRIX N1..N15
+
+N1   Wrong enrollment token.
+N2   Expired enrollment token.
+N3   Reused enrollment token.
+N4   Wrong binding_epoch.
+N5   Malformed/wrong public key.
+N6   Pending or rejected approval.
+N7   Wrong key_id or probe_id.
+N8   Replayed/old request_seq.
+N9   Timestamp outside the 300s window.
+N10  Platform restart then replay.
+N11  Request after signed revocation.
+N12  Missing TLS.
+N13  Certificate/SPKI pin mismatch.
+N14  Plaintext or redirect downgrade attempt.
+N15  Concurrent requests with the same sequence; only one may commit.
+
+17. TEST AND EVIDENCE LOCATIONS
+
+Go package: poc/probe-control/internal/probeid
+CLI:        poc/probe-control/cmd/probe-enroll
+Tests:      internal/probeid/*_test.go, including
+            TestAcceptanceAC01ToAC24, the verifier negative matrix,
+            sequence restart/concurrency, token single-use/expiry and
+            TLS/client 401/403 state retention.
+
+CI runs the existing probe-control job: gofmt, go build ./..., go vet ./...,
+go test -count=1 ./... and go test -count=1 -race ./....
