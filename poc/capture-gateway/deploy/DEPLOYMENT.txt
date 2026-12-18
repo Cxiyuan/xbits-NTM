@@ -685,13 +685,22 @@ Recovery
   0) Stop the writers and force the SSH baseline before copying anything:
        systemctl stop capture-gateway xbits-console-helper.socket xbits-console-ssh-expiry.timer
        /opt/xbits-ntm/capture-gateway/bin/capture-gateway console-helper --offline ssh-boot-guard
-     ssh-boot-guard reads state.json with LoadState, not the consistent loader, so
-     a binding mismatch cannot make it refuse: even on a mismatch it still forces
-     the SSH baseline instead of failing the recovery, and it never authenticates
-     or settles the account. An unreadable, closed, expired or pending document is
-     forced closed; a readable document that still records an active window is
-     enforced open, which is why path 1 runs it again after the restore so the
-     process matches the restored document.
+     ssh-boot-guard proves the credential/state pair first (LoadConsistentAccount:
+     state.json and the raw admin.pbkdf2 bytes under the same lock). Any binding
+     mismatch, missing/malformed binding, legacy or unbound document, unsupported
+     schema or unreadable state forces the closed baseline (four sshd gates no,
+     root locked), is audited with E_ADMIN_HASH_BINDING_MISMATCH (or the generic
+     state code for corruption) and makes the unit exit non-zero, so sshd does not
+     start; it never authenticates, never settles the token, never repairs the
+     pairing and never writes state. Only a proven pair whose document records an
+     active, non-expired, non-rolled-back, non-pending window is enforced open;
+     everything else is closed. A non-zero exit from this command on an unproven
+     pair is expected: the closed baseline has already been enforced. Path 1 runs
+     it again after the restore so the process matches the restored document; the
+     guard only enforces the sshd policy, so restoring the console documents does
+     not restore /etc/shadow — if root was locked during the incident, open a new
+     window (authenticated PUT /v1/system/ssh-maintenance) after starting the
+     units.
      Then back up the whole directory before touching it:
        install -d -m 700 /var/backups/xbits-ntm
        cp -a /var/lib/xbits-ntm/console /var/backups/xbits-ntm/console-$(date -u +%Y%m%dT%H%M%SZ)

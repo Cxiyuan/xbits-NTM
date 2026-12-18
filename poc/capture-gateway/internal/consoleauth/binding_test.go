@@ -726,28 +726,46 @@ func TestSSHWindowSweepsCloseWithoutAuthenticatingOnMismatch(t *testing.T) {
 		t.Fatalf("the sweep must not settle the token on a mismatched pair, got %v", err)
 	}
 
-	// An expired window is still settled closed by reconcile and the boot guard,
-	// with the credential, the binding and the token left untouched.
+	// Reconcile still settles the expired window closed on a mismatched pair,
+	// leaving the credential and binding untouched.
 	setSSHWindow(t, vault, false, -time.Minute)
-	for _, sweep := range []struct {
-		name string
-		verb string
-	}{{"reconcile", VerbOfflineReconcile}, {"boot guard", VerbSSHBootGuard}} {
-		response := server.dispatch(context.Background(), Request{Version: 1, Verb: sweep.verb}, 0)
-		if !response.OK {
-			t.Fatalf("%s must still close the expired window on a mismatched pair: %+v", sweep.name, response)
-		}
-		swept, err := vault.Store.LoadState()
-		if err != nil {
-			t.Fatal(err)
-		}
-		if swept.SSH.Enabled || swept.SSH.Pending() {
-			t.Fatalf("%s must leave the window closed: %+v", sweep.name, swept.SSH)
-		}
-		requireHashBytes(t, vault, beforeHash)
-		if !sameStringPointer(swept.Account.AdminHashSHA256, beforeState.Account.AdminHashSHA256) {
-			t.Fatalf("%s must not rewrite the hash binding", sweep.name)
-		}
+	if response := server.dispatch(context.Background(), Request{Version: 1, Verb: VerbOfflineReconcile}, 0); !response.OK {
+		t.Fatalf("reconcile must still settle the expired window closed: %+v", response)
+	}
+	swept, err = vault.Store.LoadState()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if swept.SSH.Enabled || swept.SSH.Pending() {
+		t.Fatalf("reconcile must leave the window closed: %+v", swept.SSH)
+	}
+	requireHashBytes(t, vault, beforeHash)
+	if !sameStringPointer(swept.Account.AdminHashSHA256, beforeState.Account.AdminHashSHA256) {
+		t.Fatal("reconcile must not rewrite the hash binding")
+	}
+
+	// The boot guard refuses a mismatched pair with the binding code (non-zero
+	// exit) while still forcing the closed host baseline; it writes no state.
+	setSSHWindow(t, vault, true, time.Hour)
+	host.sshCalls = nil
+	host.locks = 0
+	response := server.dispatch(context.Background(), Request{Version: 1, Verb: VerbSSHBootGuard}, 0)
+	if response.OK || response.Code != CodeAdminHashBindingMismatch {
+		t.Fatalf("the boot guard must fail closed on a mismatched pair: %+v", response)
+	}
+	if len(host.sshCalls) != 1 || host.sshCalls[0] != false || host.locks != 1 {
+		t.Fatalf("the boot guard must enforce the closed baseline: calls=%v locks=%d", host.sshCalls, host.locks)
+	}
+	unwritten, err := vault.Store.LoadState()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !unwritten.SSH.Enabled {
+		t.Fatal("a mismatched boot guard must not rewrite state")
+	}
+	requireHashBytes(t, vault, beforeHash)
+	if !sameStringPointer(unwritten.Account.AdminHashSHA256, beforeState.Account.AdminHashSHA256) {
+		t.Fatal("the boot guard must not rewrite the hash binding")
 	}
 	if err := vault.SettleBootstrapToken(); !errors.Is(err, ErrAccountStateInconsistent) {
 		t.Fatalf("the sweeps must not settle the token, got %v", err)

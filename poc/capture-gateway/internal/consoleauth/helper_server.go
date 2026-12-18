@@ -655,19 +655,49 @@ func (s *HelperServer) reconcile(ctx context.Context, request Request, peerUID u
 	return response
 }
 
-// bootGuard enforces the closed baseline before sshd starts. A missing, corrupt,
-// expired, clock-rolled-back or interrupted (pending) state and any error all
-// end closed; when the closed baseline cannot be enforced the unit exits
-// non-zero, and ssh.service has Requires=/After= on this unit so sshd does not
-// start at all.
+// bootGuard enforces the SSH baseline before sshd starts. Before reading the
+// SSH document it proves the credential/state pair with the same locked loader
+// as every authorization path: any error (missing/malformed/mismatched binding,
+// unreadable document, unsupported schema) forces the closed baseline, is
+// audited and answers non-OK so the systemd unit exits non-zero and sshd does
+// not start at all. A legacy or unbound document is never migrated or repaired
+// here: only a proven pair may be evaluated for an open window, and only an
+// active, non-expired, non-rolled-back, non-pending window is enforced open.
+// The failure path never writes state, never rebinds, never bumps the revision,
+// never touches TokenSettlePending, never authenticates and never settles the
+// token.
 func (s *HelperServer) bootGuard(ctx context.Context, request Request, peerUID uint32) Response {
 	now := s.now()
 	var response Response
 	lockErr := s.Vault.Store.WithLock(func() error {
-		state, stateErr := s.Vault.Store.LoadState()
-		rollback := stateErr == nil && state.SSH.Enabled && state.SSH.OpenedAt != nil &&
+		raw, rawErr := s.Vault.Store.LoadState()
+		if rawErr != nil {
+			response = s.bootGuardFailClosed(ctx, &request, peerUID, CodeState, "state_unreadable", now)
+			return nil
+		}
+		uninitialized := raw.Account.Principal.ID == "" &&
+			raw.Account.PasswordRevision == 0 &&
+			!raw.Account.Commissioned &&
+			raw.Account.AdminHashSHA256 == nil
+		if !raw.hasWellFormedBinding() && !uninitialized {
+			// A legacy (schema 1) or unbound document is not proof: it must not
+			// be migrated into an open window here.
+			response = s.bootGuardFailClosed(ctx, &request, peerUID, CodeState, "binding_missing", now)
+			return nil
+		}
+		snapshot, loadErr := s.Vault.Store.LoadConsistentAccount()
+		if loadErr != nil {
+			trigger := "state_unreadable"
+			if errors.Is(loadErr, ErrAccountStateInconsistent) {
+				trigger = "binding_mismatch"
+			}
+			response = s.bootGuardFailClosed(ctx, &request, peerUID, consoleStateFailureCode(loadErr), trigger, now)
+			return nil
+		}
+		state := snapshot.State
+		rollback := state.SSH.Enabled && state.SSH.OpenedAt != nil &&
 			now.Before(state.SSH.OpenedAt.Add(-5*time.Minute))
-		if stateErr == nil && !state.SSH.Pending() && state.SSH.Active(now) && !rollback {
+		if !state.SSH.Pending() && state.SSH.Active(now) && !rollback {
 			if err := s.Host.ApplySSHD(ctx, true); err != nil {
 				// A failed open must be rolled back to closed; a rollback that
 				// itself fails keeps the unit failing so sshd never starts.
@@ -687,7 +717,9 @@ func (s *HelperServer) bootGuard(ctx context.Context, request Request, peerUID u
 			response = s.failure(CodeSSH, "could not enforce the closed baseline at boot", &request, peerUID)
 			return nil
 		}
-		if stateErr == nil && (state.SSH.Enabled || state.SSH.Pending()) {
+		if state.SSH.Enabled || state.SSH.Pending() {
+			// The document is consistent, so updating only the SSH section keeps
+			// the account binding intact in the same state write.
 			expiredAt := state.SSH.ExpiresAt
 			openedBy := state.SSH.OpenedBy
 			pendingOpen := state.SSH.EnablePending
@@ -721,20 +753,44 @@ func (s *HelperServer) bootGuard(ctx context.Context, request Request, peerUID u
 			response = s.successWithReceipt(&request, state.SSH.Status(now), receipt)
 			return nil
 		}
-		status := SSHStatus{ServerTime: now.UTC(), RootPasswordLogin: false}
-		if stateErr == nil {
-			status = state.SSH.Status(now)
-		}
 		if _, auditErr := s.audit("console.ssh_boot_guard", "succeeded", "system", "", peerUID, map[string]any{"trigger": "boot", "window": "closed"}); auditErr != nil {
 			response = s.auditFailure(&request, peerUID)
 			return nil
 		}
-		response = s.success(&request, status)
+		response = s.success(&request, state.SSH.Status(now))
 		return nil
 	})
 	if lockErr != nil {
 		return s.failure(CodeState, "console state lock failed", &request, peerUID)
 	}
+	return response
+}
+
+// bootGuardFailClosed forces the closed baseline for a pair that cannot be
+// proven, records the refusal and answers non-OK so the boot-guard unit exits
+// non-zero and ssh.service (Requires=/After=) never starts sshd. It closes
+// before it audits, never writes state, never repairs the pairing, never
+// authenticates and never settles the token.
+func (s *HelperServer) bootGuardFailClosed(ctx context.Context, request *Request, peerUID uint32, code, trigger string, now time.Time) Response {
+	if err := s.closeWindow(ctx); err != nil {
+		s.auditBestEffort("console.ssh_boot_guard", "failed", "system", "", peerUID, map[string]any{
+			"trigger": trigger, "window": "close_failed", "reason_code": CodeSSH, "root_locked": true,
+		})
+		return s.failure(CodeSSH, "could not enforce the closed baseline at boot", request, peerUID)
+	}
+	receipt, auditErr := s.audit("console.ssh_boot_guard", "failed", "system", "", peerUID, map[string]any{
+		"trigger": trigger, "window": "closed", "reason_code": code,
+		"root_locked": true, "root_password_retained": false,
+	})
+	if auditErr != nil {
+		return s.auditFailure(request, peerUID)
+	}
+	message := "console account state is inconsistent; the closed baseline was enforced"
+	if code == CodeState {
+		message = "console state is not provable; the closed baseline was enforced"
+	}
+	response := s.failure(code, message, request, peerUID)
+	response.Receipt = receipt
 	return response
 }
 

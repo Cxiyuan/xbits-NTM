@@ -458,6 +458,18 @@ func (s *StateStore) Status() (HelperStatus, error) {
 	return result, err
 }
 
+// hasWellFormedBinding reports whether the document is the current schema with a
+// syntactically valid binding. It does not prove the digest matches the file; the
+// boot guard uses it to refuse a legacy/unbound document *before* the loader is
+// allowed to migrate it.
+func (state ConsoleState) hasWellFormedBinding() bool {
+	if state.SchemaVersion != AccountSchemaVersion {
+		return false
+	}
+	expected := state.Account.AdminHashSHA256
+	return expected != nil && len(*expected) == sha256.Size*2 && isLowerHex(*expected)
+}
+
 // requireAccountBinding fails closed when the state binding does not match the
 // exact bytes of the stored admin hash. A nil binding is only accepted for a
 // legacy document (schema 1); the schema-2 loader refuses it before this point.
