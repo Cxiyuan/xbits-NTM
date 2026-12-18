@@ -879,6 +879,18 @@ func TestReadLocalFileSizeCap(t *testing.T) {
 		t.Fatalf("parent-dir small file limits = %d/%d",
 			contract.LocalFileMaxBytes(contract.InitSwapFileName), contract.LocalFileMaxBytes(contract.RecoveryTxnFileName))
 	}
+	// The audit log is never truncated, so it must not share the 4 MiB
+	// single-document cap and must cover at least the control-directory quota.
+	auditBudget := contract.LocalFileMaxBytes(contract.LocalAuditLogFile)
+	if auditBudget == contract.MaxLocalFileBytes {
+		t.Fatalf("audit budget = %d, must not be the 4 MiB document cap", auditBudget)
+	}
+	if contract.MaxControlDirBytes < 256*1024*1024 {
+		t.Fatalf("control dir quota = %d, want >= 256 MiB", contract.MaxControlDirBytes)
+	}
+	if auditBudget < contract.MaxControlDirBytes {
+		t.Fatalf("audit budget = %d, want >= control dir quota %d", auditBudget, contract.MaxControlDirBytes)
+	}
 	if contract.LocalFileMaxBytes("future.json") != contract.MaxLocalFileBytes {
 		t.Fatalf("unknown name limit = %d", contract.LocalFileMaxBytes("future.json"))
 	}

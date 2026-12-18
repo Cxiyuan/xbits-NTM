@@ -6,17 +6,24 @@ import "io"
 //
 // P1 already pins the parse limits of each document class (SmallParseLimits
 // 32 KiB for identity/keyring-style files, DefaultParseLimits 4 MiB for state
-// and history) and the A8 rule that integrity.key is exactly 32 bytes. The
-// store layer's protected reader (ReadProtectedFile) must apply these budgets
-// before parsing, so an oversized file fails closed with an exact contract
-// error instead of being read into memory or truncated silently.
+// and history), the A8 rule that integrity.key is exactly 32 bytes, and the §9
+// control-directory quota. The store layer's protected reader
+// (ReadProtectedFile) must apply these budgets before parsing, so an oversized
+// file fails closed with an exact contract error instead of being read into
+// memory or truncated silently.
 const (
-	// MaxLocalFileBytes is the default per-file read budget and equals the
-	// frozen DefaultParseLimits.MaxBytes.
+	// MaxLocalFileBytes is the default per-file read budget for ordinary
+	// documents and equals the frozen DefaultParseLimits.MaxBytes. It is NOT the
+	// audit-log budget: audit.jsonl is never truncated.
 	MaxLocalFileBytes int64 = 4 * 1024 * 1024
 	// MaxLocalSmallFileBytes matches SmallParseLimits and covers the small
 	// live documents (identity, progress, keyring, and the transaction files).
 	MaxLocalSmallFileBytes int64 = 32 * 1024
+	// MaxControlDirBytes is the frozen control-directory quota (§9 L815).
+	// audit.jsonl is exempt from the 4 MiB document cap: the audit chain is
+	// never truncated (L606/L666) and the whole chain is verified at start, so
+	// its budget is the directory quota rather than a single-document limit.
+	MaxControlDirBytes int64 = 256 * 1024 * 1024
 )
 
 // LocalFileMaxBytes returns the read budget for a protected local file. Known
@@ -24,6 +31,11 @@ const (
 // MaxLocalFileBytes so a new file can never be unbounded by accident. Parent
 // directory items are addressed by their base name (InitSwapFileName,
 // RecoveryTxnFileName).
+//
+// audit.jsonl is special: it returns MaxControlDirBytes because the audit log
+// must be read as a whole chain (never truncated) and must not be treated as a
+// small JSON document or handed a 4 MiB budget. The store still owns streaming
+// and memory strategy; this budget is the hard upper bound, not a target.
 func LocalFileMaxBytes(name string) int64 {
 	switch name {
 	case LocalIdentityFile, LocalProgressFile, LocalKeyringFile, LocalAckTxnFile,
@@ -32,6 +44,8 @@ func LocalFileMaxBytes(name string) int64 {
 		return MaxLocalSmallFileBytes
 	case LocalIntegrityKeyFile:
 		return IntegrityKeySize
+	case LocalAuditLogFile:
+		return MaxControlDirBytes
 	default:
 		return MaxLocalFileBytes
 	}
@@ -71,6 +85,10 @@ func ValidateLocalFileSize(name string, size, maxBytes int64) *ValidationError {
 // apply LocalFileMaxBytes itself) right after opening the protected file. Read
 // errors from r are returned unchanged so the store can map its own I/O
 // sentinels.
+//
+// LocalAuditLogFile uses the control-directory quota as its budget because the
+// audit chain is never truncated; the store must read it through the whole-chain
+// audit reader (ParseAuditLines/streaming), not treat it as a small document.
 func ReadLocalFile(name string, r io.Reader, maxBytes int64) ([]byte, error) {
 	if r == nil {
 		return nil, fail(ERR_SCHEMA, "local_file."+name)
