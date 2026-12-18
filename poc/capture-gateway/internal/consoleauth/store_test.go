@@ -237,7 +237,7 @@ func TestSSHEnableDisableIdempotencyAndExpiry(t *testing.T) {
 	}
 
 	enable := func(hours int) Response {
-		raw, _ := json.Marshal(SSHEnablePayload{AdminPassword: "correct-horse-battery", Hours: hours, Actor: "admin"})
+		raw, _ := json.Marshal(SSHEnablePayload{AdminPassword: "correct-horse-battery", Hours: &hours, Actor: "admin"})
 		return server.dispatch(context.Background(), Request{Version: 1, Verb: VerbSSHEnable, Payload: raw}, 1000)
 	}
 	first := enable(24)

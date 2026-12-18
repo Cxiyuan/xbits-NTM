@@ -40,8 +40,8 @@ func (p *probeBackend) ChangePassword(_ context.Context, _ ChangePasswordPayload
 
 func (p *probeBackend) SetSSH(_ context.Context, enabled bool, payload any) (SSHStatus, error) {
 	p.setSSHCalls++
-	if typed, ok := payload.(SSHEnablePayload); ok {
-		p.lastHours = typed.Hours
+	if typed, ok := payload.(SSHEnablePayload); ok && typed.Hours != nil {
+		p.lastHours = *typed.Hours
 	}
 	if p.onSetSSH != nil {
 		p.onSetSSH()
@@ -429,12 +429,13 @@ func TestSSHEnableRejectsOutOfRangeHours(t *testing.T) {
 		t.Fatalf("commission failed: %+v", response)
 	}
 
-	enable := func(hours int) Response {
+	enable := func(hours *int) Response {
 		raw, _ := json.Marshal(SSHEnablePayload{AdminPassword: "correct-horse-battery", Hours: hours, Actor: "admin"})
 		return server.dispatch(context.Background(), Request{Version: 1, Verb: VerbSSHEnable, Payload: raw}, 1000)
 	}
-	for _, hours := range []int{25, 100, -1} {
-		if response := enable(hours); response.OK || response.Code != CodeInvalidHours {
+	for _, hours := range []int{25, 100, -1, 0} {
+		value := hours
+		if response := enable(&value); response.OK || response.Code != CodeInvalidHours {
 			t.Fatalf("hours=%d must be refused with %s, got %+v", hours, CodeInvalidHours, response)
 		}
 	}
@@ -449,7 +450,7 @@ func TestSSHEnableRejectsOutOfRangeHours(t *testing.T) {
 		t.Fatal("a rejected window must not be persisted")
 	}
 
-	opened := enable(0)
+	opened := enable(nil)
 	if !opened.OK {
 		t.Fatalf("an omitted hours field must use the 24h default: %+v", opened)
 	}

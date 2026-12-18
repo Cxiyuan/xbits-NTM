@@ -745,7 +745,11 @@ func (v *Vault) settleBootstrapTokenLocked(state *ConsoleState, now time.Time) e
 			return saveErr
 		}
 	}
-	_ = os.Remove(InstallerBootstrapFallbackPath)
+	if removeErr := os.Remove(InstallerBootstrapFallbackPath); removeErr != nil && !errors.Is(removeErr, os.ErrNotExist) {
+		// The committed change is not affected; a stale root-only fallback token
+		// file is a cleanup failure, so it is surfaced instead of swallowed.
+		slog.Warn("installer bootstrap-token fallback could not be removed", "error", removeErr)
+	}
 	state.Account.TokenSettlePending = false
 	if saveErr := v.Store.SaveState(*state); saveErr != nil {
 		// The token is already marked/removed; leaving the flag set only makes the

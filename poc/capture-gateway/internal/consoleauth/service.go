@@ -384,7 +384,7 @@ func (s *Service) SetSSH(ctx context.Context, actor, requestID string, enabled b
 	var payload any = SSHDisablePayload{Actor: actor, RequestID: requestID}
 	action := "console.ssh_disable"
 	if enabled {
-		payload = SSHEnablePayload{AdminPassword: adminPassword, Hours: hours, Actor: actor, RequestID: requestID}
+		payload = SSHEnablePayload{AdminPassword: adminPassword, Hours: &hours, Actor: actor, RequestID: requestID}
 		action = "console.ssh_enable"
 	}
 	// Intent first: an ssh window that cannot be recorded in the gateway ledger

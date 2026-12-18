@@ -278,10 +278,9 @@ func (s *HelperServer) sshEnable(ctx context.Context, request Request, peerUID u
 	if len(payload.AdminPassword) == 0 {
 		return s.failure(CodeValidation, "admin_password is required to open root SSH", &request, peerUID)
 	}
-	hours := payload.Hours
-	if hours == 0 {
-		// The protocol default: an omitted hours field means the full 24h window.
-		hours = 24
+	hours := 24
+	if payload.Hours != nil {
+		hours = *payload.Hours
 	}
 	if hours < 1 || hours > 24 {
 		// Never silently replace an out-of-range request with a different window:

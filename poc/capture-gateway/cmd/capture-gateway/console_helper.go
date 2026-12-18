@@ -140,15 +140,23 @@ func serveConsoleHelperSocket(ctx context.Context, server *consoleauth.HelperSer
 }
 
 func systemdConnection() (net.Conn, error) {
-	file := os.NewFile(3, "systemd-console-helper")
-	if file == nil {
-		return nil, errors.New("systemd socket-activation file descriptor 3 is missing")
+	// Accept=yes normally passes the accepted connection as fd 3, but with an
+	// explicit StandardInput=socket/StandardOutput=socket some systemd versions
+	// hand it over only as stdin/stdout. Try both so the shipped unit works on
+	// either layout (the container gate hit the stdin-only one).
+	candidates := []*os.File{os.NewFile(3, "systemd-console-helper"), os.Stdin}
+	var lastErr error
+	for _, candidate := range candidates {
+		if candidate == nil {
+			continue
+		}
+		conn, err := net.FileConn(candidate)
+		if err == nil {
+			return conn, nil
+		}
+		lastErr = err
 	}
-	conn, err := net.FileConn(file)
-	if err != nil {
-		return nil, fmt.Errorf("adopt systemd console helper connection: %w", err)
-	}
-	return conn, nil
+	return nil, fmt.Errorf("adopt systemd console helper connection: %w", lastErr)
 }
 
 func signalContext() (context.Context, context.CancelFunc) {

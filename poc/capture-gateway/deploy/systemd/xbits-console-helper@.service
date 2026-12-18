@@ -21,9 +21,12 @@ ProtectHome=yes
 ProtectSystem=strict
 # chpasswd needs /etc/shadow + /etc/passwd + /etc/.pwd.lock and sshd reads the
 # rest of /etc, so the whole /etc tree is writable for this root-only oneshot
-# instead of a hand-maintained file list that silently rots. The sshd drop-in
-# and the console state are the only other writable paths.
-ReadWritePaths=/etc /var/lib/xbits-ntm/console /run/xbits/console
+# instead of a hand-maintained file list that silently rots. The sshd drop-in,
+# the console state and the installer bootstrap-token fallback (removed once the
+# token is consumed) are the only other writable paths; without the installer
+# path the successful first change cannot delete the fallback copy and a stale
+# token file survives.
+ReadWritePaths=/etc /var/lib/xbits-ntm/console /var/lib/xbits-ntm/installer /run/xbits/console
 RestrictAddressFamilies=AF_UNIX
 RestrictNamespaces=yes
 RestrictRealtime=yes

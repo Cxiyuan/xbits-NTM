@@ -110,9 +110,13 @@ type ChangePasswordPayload struct {
 // window is fixed to 1..24 hours.
 type SSHEnablePayload struct {
 	AdminPassword string `json:"admin_password"`
-	Hours         int    `json:"hours,omitempty"`
-	Actor         string `json:"actor,omitempty"`
-	RequestID     string `json:"request_id,omitempty"`
+	// Hours is the requested window length. It is a pointer so an explicitly
+	// sent 0 is distinguishable from an omitted field: the contract range is
+	// 1..24, an omitted value means the 24h default, and an explicit
+	// out-of-range value is refused instead of silently replaced.
+	Hours     *int   `json:"hours,omitempty"`
+	Actor     string `json:"actor,omitempty"`
+	RequestID string `json:"request_id,omitempty"`
 }
 
 // SSHDisablePayload is the disable payload. Closing never needs a password.
