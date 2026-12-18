@@ -81,6 +81,7 @@ RUN apt-get update \
 COPY --from=build /opt/xbits/suricata /opt/xbits/suricata
 COPY poc/engine-images/suricata/entrypoint-suricata.sh /usr/local/bin/xbits-entrypoint
 COPY poc/engine-images/suricata/xbits-test.rules /opt/xbits/suricata/etc/suricata/rules/xbits-test.rules
+COPY poc/capture-gateway/deploy/suricata.yaml /opt/xbits/suricata/etc/suricata/deploy-validation.yaml
 COPY poc/capture-gateway/deploy/xbits-healthcheck-suricata.sh /usr/local/bin/xbits-healthcheck-suricata
 COPY poc/engine-images/README.xbits /README.xbits
 
@@ -94,6 +95,10 @@ RUN set -eux; \
       /opt/xbits/suricata/var/lib/suricata/rules/suricata.rules; \
     test -s /opt/xbits/suricata/var/lib/suricata/rules/suricata.rules; \
     suricata -V 2>&1 | grep -Fq "version ${VERSION}"; \
+    mkdir -p /run/xbits/suricata-logs; \
+    suricata -T -c /opt/xbits/suricata/etc/suricata/deploy-validation.yaml -l /tmp >/tmp/suricata-config-test.log 2>&1; \
+    grep -Fq "Configuration provided was successfully loaded" /tmp/suricata-config-test.log; \
+    rm -f /opt/xbits/suricata/etc/suricata/deploy-validation.yaml /tmp/suricata-config-test.log; \
     getent group xbits-io-suricata >/dev/null; getent group xbits >/dev/null
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=3 \

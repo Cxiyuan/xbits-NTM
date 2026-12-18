@@ -1368,6 +1368,102 @@ preflight_capture() {
     check_groups
 }
 
+check_connector_uid_contract() {
+    # Peer-UID grouping is part of the local-socket trust boundary: one
+    # dedicated non-zero UID per (engine, instance_id) shared by all of its
+    # streams/sockets, distinct across engine groups, and never equal to the
+    # sideband/capture-attestation UID.
+    report=$(/usr/bin/mktemp) || {
+        fail_check "cannot create a temporary file for the connector UID report"
+        return
+    }
+    if /usr/bin/python3 - "$CONNECTOR_CONFIG" >"$report" 2>&1 <<'PY'
+import json
+import sys
+
+try:
+    with open(sys.argv[1], "r", encoding="utf-8") as handle:
+        config = json.load(handle)
+except (OSError, ValueError) as exc:
+    print(f"ERR cannot read connector config: {exc}")
+    sys.exit(1)
+
+bindings = config.get("bindings")
+if not isinstance(bindings, list) or not bindings:
+    print("ERR connector bindings must be a non-empty list")
+    sys.exit(1)
+sideband_uid = config.get("sideband_uid")
+if isinstance(sideband_uid, bool) or not isinstance(sideband_uid, int) or sideband_uid <= 0:
+    print("ERR sideband_uid must be a dedicated non-zero integer UID")
+    sys.exit(1)
+attestation = config.get("capture_attestation") or {}
+effective_sideband_uid = sideband_uid
+if isinstance(attestation, dict) and (
+    attestation.get("socket_path")
+    or attestation.get("recorder_instance_id")
+    or attestation.get("trusted_uid") is not None
+):
+    trusted = attestation.get("trusted_uid")
+    if isinstance(trusted, int) and not isinstance(trusted, bool):
+        effective_sideband_uid = trusted
+    else:
+        effective_sideband_uid = attestation.get("uid", 0)
+    if not isinstance(effective_sideband_uid, int) or isinstance(effective_sideband_uid, bool) or effective_sideband_uid <= 0:
+        print("ERR capture_attestation.uid/trusted_uid must be a dedicated non-zero UID")
+        sys.exit(1)
+
+groups = {}
+uids = {}
+for index, binding in enumerate(bindings):
+    if not isinstance(binding, dict):
+        print(f"ERR binding {index} is not an object")
+        sys.exit(1)
+    engine = str(binding.get("engine", ""))
+    instance = str(binding.get("instance_id", ""))
+    peer_uid = binding.get("peer_uid")
+    if not engine or not instance:
+        print(f"ERR binding {index} is missing engine/instance_id")
+        sys.exit(1)
+    if not isinstance(peer_uid, int) or isinstance(peer_uid, bool) or peer_uid <= 0:
+        print(f"ERR binding {binding.get('source_id', index)} peer_uid must be a dedicated non-zero UID")
+        sys.exit(1)
+    group = (engine, instance)
+    label = f"(engine={engine}, instance_id={instance})"
+    if group in groups and groups[group] != peer_uid:
+        print(f"ERR engine group {label} must share one peer_uid")
+        sys.exit(1)
+    if group not in groups:
+        if peer_uid in uids:
+            print(f"ERR peer_uid {peer_uid} is shared by {uids[peer_uid]} and {label}; every engine group needs its own UID")
+            sys.exit(1)
+        groups[group] = peer_uid
+        uids[peer_uid] = label
+    if peer_uid == effective_sideband_uid:
+        print(f"ERR sideband_uid {effective_sideband_uid} must differ from engine group {label} peer_uid")
+        sys.exit(1)
+print(f"OK connector peer_uid groups={len(groups)} bindings={len(bindings)} sideband_uid={effective_sideband_uid}")
+PY
+    then
+        while IFS= read -r line; do
+            case "$line" in
+                OK\ *) pass "${line#OK }" ;;
+                ERR\ *) fail_check "${line#ERR }" ;;
+                *) printf '%s\n' "$line" ;;
+            esac
+        done < "$report"
+    else
+        while IFS= read -r line; do
+            case "$line" in
+                ERR\ *) fail_check "${line#ERR }" ;;
+                OK\ *) pass "${line#OK }" ;;
+                *) printf '%s\n' "$line" ;;
+            esac
+        done < "$report"
+        fail=1
+    fi
+    /usr/bin/rm -f "$report"
+}
+
 preflight_connector() {
     echo "# kafka connector gateway"
     need_exec "$CONNECTOR_BIN"
@@ -1417,6 +1513,7 @@ PY
     else
         pass "legacy marker $LEGACY_MARKER is absent"
     fi
+    check_connector_uid_contract
     if "$CONNECTOR_BIN" --config "$CONNECTOR_CONFIG" --check-config >/dev/null 2>&1; then
         pass "connector --check-config"
     else

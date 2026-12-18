@@ -11,48 +11,12 @@ from .errors import ConfigVerificationError
 from .types import ConfigCheck, ConfigVerification
 
 
-# Frozen r3 EVE non-alert canonical type list (17 types). The canonical list is
-# the contract vocabulary (event_type / frozen manifest names); Suricata 8.0.8
-# uses different output module keys for three of them. The static gate maps the
-# canonical names 1:1 to the real config keys without relaxing set equality.
-SURICATA_EVE_NON_ALERT_TYPES = (
-    "anomaly",
-    "dns",
-    "fileinfo",
-    "flow",
-    "ftp",
-    "http",
-    "http2",
-    "ikev2",
-    "kerberos",
-    "mqtt",
-    "pgsql",
-    "quic",
-    "rdp",
-    "smb",
-    "smtp",
-    "ssh",
-    "tls",
-)
+# Frozen r3 EVE alert-only contract: Suricata emits one alert EVE block to a
+# Unix socket. The second non-alert EVE output is intentionally removed so the
+# platform has one Suricata evidence source (alert) and no xbits.suri.eve path.
+SURICATA_EVE_ALERT_TYPES = ("alert",)
 
-# Canonical manifest name -> Suricata 8.0.8 eve-log config module key.
-# `files` emits event_type `fileinfo`, `ike` replaces deprecated `ikev2`, and
-# `krb5` is the config key for canonical kerberos. The other 14 keys are
-# identical (http2 stays http2 even though its EVE header shares http object).
-SURICATA_EVE_CONFIG_KEY_MAP = {
-    "fileinfo": "files",
-    "ikev2": "ike",
-    "kerberos": "krb5",
-}
-
-# Deprecated/broken config keys that must be rejected with an actionable error.
-SURICATA_EVE_DEPRECATED_CONFIG_KEYS = {
-    "ikev2": "ike",
-    "fileinfo": "files",
-    "kerberos": "krb5",
-}
-
-# r3 dual-EVE outputs must be Unix sockets, never local files.
+# r3 EVE output must be a Unix socket, never a local file.
 SURICATA_EVE_SOCKET_FILETYPES = ("unix_stream", "unix_dgram")
 
 # Top-level keys that can override/mask the verified outputs or inject hidden
@@ -70,10 +34,24 @@ SURICATA_CONFIG_FORBIDDEN_TOP_LEVEL_KEYS = (
 )
 
 
-def suricata_eve_config_keys() -> tuple[str, ...]:
-    """Return the frozen manifest mapped to real Suricata 8.0.8 config keys."""
+class _StrictSafeLoader(yaml.SafeLoader):
+    """SafeLoader that rejects duplicate mapping keys at every level."""
 
-    return tuple(SURICATA_EVE_CONFIG_KEY_MAP.get(name, name) for name in SURICATA_EVE_NON_ALERT_TYPES)
+
+def _construct_mapping(loader: _StrictSafeLoader, node, deep=False):
+    mapping: dict[Any, Any] = {}
+    for key_node, value_node in node.value:
+        key = loader.construct_object(key_node, deep=deep)
+        if key in mapping:
+            raise ConfigVerificationError(f"duplicate YAML key {key!r} is rejected")
+        mapping[key] = loader.construct_object(value_node, deep=deep)
+    return mapping
+
+
+_StrictSafeLoader.add_constructor(
+    yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG,
+    _construct_mapping,
+)
 
 
 def _as_bool(value: Any) -> bool | None:
@@ -96,6 +74,23 @@ def _as_cid_seed(value: Any) -> int | None:
     if 0 <= value <= 65535:
         return value
     return None
+
+
+def _find_nested_outputs(config: Mapping[str, Any], path: str = "") -> list[str]:
+    """Return every outputs key that is not the single top-level key."""
+
+    found: list[str] = []
+    for key, value in config.items():
+        child = f"{path}.{key}" if path else str(key)
+        if key == "outputs" and path:
+            found.append(child)
+        if isinstance(value, Mapping):
+            found.extend(_find_nested_outputs(value, child))
+        elif isinstance(value, list):
+            for index, item in enumerate(value):
+                if isinstance(item, Mapping):
+                    found.extend(_find_nested_outputs(item, f"{child}[{index}]"))
+    return found
 
 
 def _output_blocks(config: Mapping[str, Any], name: str) -> tuple[Mapping[str, Any], ...]:
@@ -151,31 +146,18 @@ def _block_community_id(block: Mapping[str, Any]) -> bool:
     return _as_bool(block.get("community-id")) is True
 
 
-def _seed_actual(blocks: tuple[Mapping[str, Any], ...]) -> Any:
-    if not blocks:
-        return None
-    raw_values = [block.get("community-id-seed") for block in blocks]
-    if len(raw_values) == 1:
-        return raw_values[0]
-    parsed = {_as_cid_seed(value) for value in raw_values}
-    if len(parsed) == 1:
-        return raw_values[0]
-    return raw_values
-
-
 def verify_suricata_config(
     config: Mapping[str, Any],
     *,
     source: str = "<memory>",
     expected_cid_seed: int | None = None,
 ) -> ConfigVerification:
-    """Check the r3 dual-EVE and closed pcap-log static contract.
+    """Check the r3 alert-only EVE and closed pcap-log static contract.
 
-    The alert output must contain only ``types: [alert]``. The non-alert EVE
-    output must explicitly enumerate exactly the frozen 17 non-alert types,
-    expressed with the real Suricata 8.0.8 config keys (``files``/``ike``/
-    ``krb5`` for canonical ``fileinfo``/``ikev2``/``kerberos``). ``pcap-log``
-    must be explicitly disabled; legacy pcap-log tuning fields are not required.
+    Exactly one top-level ``eve-log`` output is allowed and it must contain only
+    ``types: [alert]``. ``pcap-log`` must be explicitly disabled. Suricata must
+    not emit a second non-alert EVE block. Nested ``logging.outputs``, duplicate
+    YAML keys and non-top-level outputs are rejected by the strict parser.
     """
 
     if expected_cid_seed is not None:
@@ -185,6 +167,7 @@ def verify_suricata_config(
         expected_cid_seed = validated_seed
 
     override_keys = [key for key in SURICATA_CONFIG_FORBIDDEN_TOP_LEVEL_KEYS if key in config]
+    nested_outputs = _find_nested_outputs(config)
 
     pcap_blocks = _output_blocks(config, "pcap-log")
     eve_blocks = _output_blocks(config, "eve-log")
@@ -194,38 +177,23 @@ def verify_suricata_config(
         raw_enabled = pcap_blocks[0].get("enabled")
         pcap_enabled = _as_bool(raw_enabled) if raw_enabled is not None else None
 
-    alert_blocks = [block for block in eve_blocks if "alert" in _block_types(block)]
-    non_alert_blocks = [block for block in eve_blocks if block not in alert_blocks]
-
     alert_types: list[str] = []
     alert_filetype = ""
     alert_filename = ""
-    if len(alert_blocks) == 1:
-        alert_types = _block_types(alert_blocks[0])
-        alert_filetype = _block_filetype(alert_blocks[0])
-        alert_filename = _block_filename(alert_blocks[0])
+    if len(eve_blocks) == 1:
+        alert_types = _block_types(eve_blocks[0])
+        alert_filetype = _block_filetype(eve_blocks[0])
+        alert_filename = _block_filename(eve_blocks[0])
 
-    expected_eve_keys = sorted(suricata_eve_config_keys())
-    eve_types: list[str] = []
-    eve_filetype = ""
-    eve_filename = ""
-    if len(non_alert_blocks) == 1:
-        eve_types = _block_types(non_alert_blocks[0])
-        eve_filetype = _block_filetype(non_alert_blocks[0])
-        eve_filename = _block_filename(non_alert_blocks[0])
-
-    alert_filetype_ok = len(alert_blocks) == 1 and alert_filetype in SURICATA_EVE_SOCKET_FILETYPES
-    eve_filetype_ok = len(non_alert_blocks) == 1 and eve_filetype in SURICATA_EVE_SOCKET_FILETYPES
-    alert_filename_ok = len(alert_blocks) == 1 and _valid_eve_socket_filename(alert_filename)
-    eve_filename_ok = len(non_alert_blocks) == 1 and _valid_eve_socket_filename(eve_filename)
-    filenames_distinct = bool(alert_filename) and bool(eve_filename) and alert_filename != eve_filename
+    alert_filetype_ok = len(eve_blocks) == 1 and alert_filetype in SURICATA_EVE_SOCKET_FILETYPES
+    alert_filename_ok = len(eve_blocks) == 1 and _valid_eve_socket_filename(alert_filename)
 
     enabled_ok = bool(eve_blocks) and all(_block_enabled(block) for block in eve_blocks)
     enabled_actual = enabled_ok
     community_ok = bool(eve_blocks) and all(_block_community_id(block) for block in eve_blocks)
     community_actual = community_ok
 
-    raw_seed_actual = _seed_actual(eve_blocks)
+    raw_seed_actual = eve_blocks[0].get("community-id-seed") if len(eve_blocks) == 1 else None
     if not eve_blocks:
         seed_ok = False
     else:
@@ -249,6 +217,12 @@ def verify_suricata_config(
             override_keys,
             not override_keys,
         ),
+        ConfigCheck(
+            "config.outputs",
+            "top-level outputs block sequence",
+            sorted(nested_outputs),
+            not nested_outputs,
+        ),
         ConfigCheck("pcap-log.count", 1, len(pcap_blocks), len(pcap_blocks) == 1),
         ConfigCheck(
             "pcap-log.enabled",
@@ -256,24 +230,17 @@ def verify_suricata_config(
             pcap_enabled,
             len(pcap_blocks) == 1 and pcap_enabled is False,
         ),
-        ConfigCheck("eve-log.outputs", 2, len(eve_blocks), len(eve_blocks) == 2),
         ConfigCheck(
-            "eve-log.alert.count",
+            "eve-log.outputs",
             1,
-            len(alert_blocks),
-            len(alert_blocks) == 1,
-        ),
-        ConfigCheck(
-            "eve-log.eve.count",
-            1,
-            len(non_alert_blocks),
-            len(non_alert_blocks) == 1,
+            len(eve_blocks),
+            len(eve_blocks) == 1,
         ),
         ConfigCheck(
             "eve-log.alert.types",
-            ["alert"],
+            list(SURICATA_EVE_ALERT_TYPES),
             alert_types,
-            len(alert_blocks) == 1 and alert_types == ["alert"],
+            len(eve_blocks) == 1 and alert_types == list(SURICATA_EVE_ALERT_TYPES),
         ),
         ConfigCheck(
             "eve-log.alert.filetype",
@@ -286,30 +253,6 @@ def verify_suricata_config(
             "unix socket path (*.sock)",
             alert_filename,
             alert_filename_ok,
-        ),
-        ConfigCheck(
-            "eve-log.eve.types",
-            expected_eve_keys,
-            sorted(eve_types),
-            len(non_alert_blocks) == 1 and sorted(eve_types) == expected_eve_keys,
-        ),
-        ConfigCheck(
-            "eve-log.eve.filetype",
-            list(SURICATA_EVE_SOCKET_FILETYPES),
-            eve_filetype,
-            eve_filetype_ok,
-        ),
-        ConfigCheck(
-            "eve-log.eve.filename",
-            "unix socket path (*.sock)",
-            eve_filename,
-            eve_filename_ok,
-        ),
-        ConfigCheck(
-            "eve-log.filenames.distinct",
-            True,
-            filenames_distinct,
-            filenames_distinct,
         ),
         ConfigCheck("eve-log.enabled", True, enabled_actual, enabled_ok),
         ConfigCheck("eve-log.community-id", True, community_actual, community_ok),
@@ -325,7 +268,9 @@ def parse_suricata_config_text(
     expected_cid_seed: int | None = None,
 ) -> ConfigVerification:
     try:
-        config = yaml.safe_load(text)
+        config = yaml.load(text, Loader=_StrictSafeLoader)
+    except ConfigVerificationError:
+        raise
     except yaml.YAMLError as exc:
         raise ConfigVerificationError(f"cannot parse Suricata configuration: {exc}") from exc
     if not isinstance(config, dict):

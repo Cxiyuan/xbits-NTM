@@ -335,15 +335,16 @@ Kafka connector gateway persistent local state (state_root/registration.json, --
      (poc/engine-images/ndpi/Dockerfile.ndpi-exporter,
      poc/engine-images/zeek/Dockerfile.zeek-902) that requires PID 1 to still own
      an AF_PACKET socket and a live status listener owned by PID 1; a stale
-     status socket file left by SIGKILL is rejected. Suricata has no
+     status socket file left by SIGKILL is rejected. Suricata has a pinned
      repository-built image and no unix-command socket (deploy/suricata.yaml
-     stays unchanged), so its compose service mounts
-     xbits-healthcheck-suricata.sh. The EVE sockets are created and listened on
-     by the connector gateway ingress, and Suricata connects as a client, so the
-     probe requires: the PID 1 AF_PACKET capture handle, a live connector
-     ingress listener per EVE path whose xbits.socket_ready.v1 record matches the
-     current socket inode, and an accepted (St=03) writer socket on that path
-     (the connector is receiving EVE for the stream). Suricata's own connecting
+     stays the alert-only template), so its compose service mounts
+     xbits-healthcheck-suricata.sh. The single alert EVE unix socket is created
+     and listened on by the connector gateway ingress, and Suricata connects as
+     a client, so the probe requires: the PID 1 AF_PACKET capture handle, a live
+     connector ingress listener for the alert EVE path whose
+     xbits.socket_ready.v1 record matches the current socket inode, and an
+     accepted (St=03) writer socket on that path (the connector is receiving
+     the alert EVE stream). Suricata's own connecting
      socket is deliberately not looked up in /proc/net/unix: an unbound client
      socket has no path row there, so that check can never pass. "Up" no longer
      means healthy; use `docker compose ps` or docker inspect for the health

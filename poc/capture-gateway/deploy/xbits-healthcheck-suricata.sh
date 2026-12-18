@@ -1,18 +1,18 @@
 #!/bin/sh
 # Runtime healthcheck for the Suricata engine container.
 #
-# The dual-EVE unix_stream paths are created and listened on by the connector
+# The alert-only EVE unix_stream path is created and listened on by the connector
 # gateway ingress (it owns the xbits.socket_ready.v1 files); Suricata connects
 # to them as a client. Suricata therefore never owns a listening EVE socket, so
 # looking for one in /proc/1/fd is a guaranteed false negative. This script uses
 # facts that actually exist in the deployment:
 #   1. PID 1 still owns an AF_PACKET socket (the capture handle is open);
-#   2. for both EVE paths the connector ingress is alive: the path has a
+#   2. for the alert EVE path the connector ingress is alive: the path has a
 #      listening AF_UNIX entry in /proc/net/unix and its ready file
 #      /run/xbits/ready/suricata-<instance>-<stream>.ready is a
 #      xbits.socket_ready.v1 record whose socket_path/socket_inode match the
 #      current file;
-#   3. a writer is attached to each EVE channel: the accepted (server side)
+#   3. a writer is attached to the alert EVE channel: the accepted (server side)
 #      socket of the connector listener carries the EVE path in /proc/net/unix
 #      with St=03, so the connector is receiving EVE records for that stream.
 #      Suricata's own connecting socket must NOT be looked up there: the kernel
@@ -24,7 +24,7 @@
 # points the proc tables and fixtures at temporary directories):
 #   XBITS_HC_PID            default 1
 #   XBITS_HC_FD_DIR         default /proc/1/fd
-#   XBITS_HC_EVE_GLOBS      default "/run/xbits/sockets/suricata-*-eve.sock /run/xbits/sockets/suricata-*-alert.sock"
+#   XBITS_HC_EVE_GLOBS      default "/run/xbits/sockets/suricata-*-alert.sock"
 #   XBITS_HC_READY_DIR      default /run/xbits/ready
 #   XBITS_HC_UNIX_TABLE     default /proc/net/unix
 #   XBITS_HC_PACKET_TABLE   default /proc/net/packet
@@ -32,7 +32,7 @@ set -eu
 
 pid="${XBITS_HC_PID:-1}"
 fd_dir="${XBITS_HC_FD_DIR:-/proc/${pid}/fd}"
-eve_globs="${XBITS_HC_EVE_GLOBS:-/run/xbits/sockets/suricata-*-eve.sock /run/xbits/sockets/suricata-*-alert.sock}"
+eve_globs="${XBITS_HC_EVE_GLOBS:-/run/xbits/sockets/suricata-*-alert.sock}"
 ready_dir="${XBITS_HC_READY_DIR:-/run/xbits/ready}"
 unix_table="${XBITS_HC_UNIX_TABLE:-/proc/net/unix}"
 packet_table="${XBITS_HC_PACKET_TABLE:-/proc/net/packet}"

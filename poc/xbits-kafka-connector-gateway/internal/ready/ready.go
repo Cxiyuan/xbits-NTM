@@ -42,7 +42,7 @@ var (
 )
 
 var readyAllowedStreams = map[string]map[string]struct{}{
-	"suricata": {"alert": {}, "eve": {}},
+	"suricata": {"alert": {}},
 	"zeek":     {"meta": {}, "weird": {}, "raw": {}},
 	"ndpi":     {"hint": {}},
 	"recorder": {"suppress_audit": {}},

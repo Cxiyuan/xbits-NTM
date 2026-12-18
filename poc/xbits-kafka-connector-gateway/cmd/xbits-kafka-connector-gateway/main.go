@@ -165,7 +165,7 @@ func DefaultConfig() Config {
 		CheckpointRoot:          "/run/xbits",
 		EpochHighWaterRoot:      scope.DefaultHighWaterRoot,
 		StatusDir:               "/run/xbits/status",
-		SuricataEVETypes:        append([]string(nil), routing.SuricataEVENonAlertTypes...),
+		SuricataEVETypes:        append([]string(nil), routing.SuricataEVEAlertTypes...),
 		RequireTmpfs:            true,
 		InitialEpoch:            1,
 		SidebandSocket:          "/run/xbits/sideband/capture-attest.sock",
@@ -280,7 +280,7 @@ func (c *Config) Validate() error {
 		return errors.New("sideband_uid must be a dedicated non-zero UID")
 	}
 	if c.SuricataEVETypes == nil {
-		c.SuricataEVETypes = append([]string(nil), routing.SuricataEVENonAlertTypes...)
+		c.SuricataEVETypes = append([]string(nil), routing.SuricataEVEAlertTypes...)
 	} else if err := routing.ValidateSuricataEVETypes(c.SuricataEVETypes); err != nil {
 		return fmt.Errorf("suricata_eve_types startup drift guard failed: %w", err)
 	}

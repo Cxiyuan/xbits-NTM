@@ -113,7 +113,7 @@ def check_suricata_volume(compose_path: Path | None = None) -> None:
         )
     if not has_run_xbits:
         raise AssertionError(
-            "suricata service must mount /run/xbits for the dual EVE unix sockets"
+            "suricata service must mount /run/xbits for the alert EVE unix socket"
         )
 
 
@@ -134,8 +134,8 @@ def main() -> int:
     print(
         "suricata static gate: OK "
         f"deploy={DEPLOY_CONFIG} compose={COMPOSE.name} "
-        "dual-eve unix-socket alert+17-non-alert config-key mapped set equality "
-        "no local file / no top-level override / no masked mount "
+        "single alert-only unix-socket eve-log "
+        "no second eve-log / no local file / no top-level override / no masked mount "
         "pcap-log.enabled=false eve.community-id=true seed=4919"
     )
     return 0

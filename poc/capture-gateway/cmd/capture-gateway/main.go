@@ -398,7 +398,7 @@ func runSuricataStaticGate(explicitPath string) error {
 			"pcap_log_enabled", gate.PcapEnabled,
 			"cid_seed", gate.EveCIDSeed,
 			"alert_types", gate.AlertTypes,
-			"eve_types", gate.EveTypes)
+			"alert_filename", gate.AlertFilename)
 		return nil
 	}
 	if explicit {

@@ -296,6 +296,16 @@ class PreflightTests(unittest.TestCase):
             "gateway_instance_id": "gateway-01",
             "state_root": str(self.connector_state),
             "epoch_high_water_root": str(self.epoch_root),
+            "sideband_uid": 1000,
+            "bindings": [
+                {
+                    "source_id": "suricata-alert",
+                    "engine": "suricata",
+                    "instance_id": "01",
+                    "stream": "alert",
+                    "peer_uid": 1001,
+                }
+            ],
         }
         body.update(overrides)
         return body
@@ -759,6 +769,54 @@ class PreflightTests(unittest.TestCase):
         self.assertEqual(0, result.returncode, result.stderr)
         self.assertIn("connector registration valid", result.stdout)
         self.assertIn("legacy marker", result.stdout)
+
+    def test_connector_rejects_peer_uid_group_violations(self) -> None:
+        cases = [
+            (
+                "same group split UID",
+                lambda body: body["bindings"].append(
+                    {
+                        "source_id": "suricata-alert-2",
+                        "engine": "suricata",
+                        "instance_id": "01",
+                        "stream": "alert",
+                        "peer_uid": 1002,
+                    }
+                ),
+                "must share one peer_uid",
+            ),
+            (
+                "cross group shared UID",
+                lambda body: body["bindings"].append(
+                    {
+                        "source_id": "zeek-meta",
+                        "engine": "zeek",
+                        "instance_id": "01",
+                        "stream": "meta",
+                        "peer_uid": 1001,
+                    }
+                ),
+                "every engine group needs its own UID",
+            ),
+            (
+                "sideband UID reused",
+                lambda body: body.__setitem__("sideband_uid", 1001),
+                "must differ from engine group",
+            ),
+            (
+                "zero peer UID",
+                lambda body: body["bindings"][0].__setitem__("peer_uid", 0),
+                "dedicated non-zero UID",
+            ),
+        ]
+        for name, mutate, needle in cases:
+            with self.subTest(name=name):
+                body = self.connector_config_body()
+                mutate(body)
+                write_file(self.connector_config, json.dumps(body) + "\n", 0o640)
+                result = self.run_preflight("--connector")
+                self.assertEqual(1, result.returncode, name)
+                self.assertIn(needle, result.stderr, name)
 
     def test_connector_fails_on_empty_registration_object(self) -> None:
         write_file(

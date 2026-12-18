@@ -156,7 +156,6 @@ func TestDeploymentBaselineConfigValidates(t *testing.T) {
 	}
 	specs := []bindingSpec{
 		{"suricata", "alert", "suricata.eve.v8", "newline", "json", "01"},
-		{"suricata", "eve", "suricata.eve.v8", "newline", "json", "01"},
 		{"zeek", "meta", "zeek.json.v9", "length_prefix_u32be", "json", "01"},
 		{"zeek", "weird", "zeek.json.v9", "length_prefix_u32be", "json", "01"},
 		{"zeek", "raw", "zeek.raw.v9", "length_prefix_u32be", "raw_base64", "01"},
@@ -248,8 +247,8 @@ func TestGatewayDeployExampleConfigValidatesReferenceUIDs(t *testing.T) {
 		}
 		seenGroups[group] = true
 	}
-	if len(seenGroups) != 4 || len(cfg.Bindings) != 7 {
-		t.Fatalf("example groups=%d bindings=%d want 4 groups/7 bindings", len(seenGroups), len(cfg.Bindings))
+	if len(seenGroups) != 4 || len(cfg.Bindings) != 6 {
+		t.Fatalf("example groups=%d bindings=%d want 4 groups/6 bindings", len(seenGroups), len(cfg.Bindings))
 	}
 }
 
@@ -257,40 +256,40 @@ func TestPeerUIDGroupValidationPositiveAndNegative(t *testing.T) {
 	cfg := testConfig(t)
 	cfg.SidebandUID = 1000
 	cfg.Bindings[0].PeerUID = 1001
-	sameGroup := cfg.Bindings[0]
-	sameGroup.SourceID = "suri-eve-src"
-	sameGroup.Stream = "eve"
-	sameGroup.SocketPath = filepath.Join(cfg.SocketDir, "suricata-suri-01-eve.sock")
-	sameGroup.PeerUID = 1001
-	cfg.Bindings = append(cfg.Bindings, sameGroup)
 	if err := cfg.Validate(); err != nil {
+		t.Fatalf("valid single-group config must pass: %v", err)
+	}
+	// The routing model still requires one UID across every stream/socket of
+	// the same (engine, instance_id) group; the deploy has only alert now, so
+	// validate the group invariant directly with a second validated binding.
+	sameGroup := cfg.Bindings[0]
+	sameGroup.SourceID = "suri-alert-secondary-src"
+	sameGroup.SocketPath = filepath.Join(cfg.SocketDir, "suricata-suri-01-alert-secondary.sock")
+	sameGroup.PeerUID = 1001
+	if err := routing.ValidatePeerUIDGroups([]routing.SourceBinding{cfg.Bindings[0], sameGroup}); err != nil {
 		t.Fatalf("same engine instance sharing one peer_uid must pass: %v", err)
 	}
-
-	diffUID := cfg
-	diffUID.Bindings = append([]routing.SourceBinding(nil), cfg.Bindings...)
-	diffUID.Bindings[1].PeerUID = 1003
-	if err := diffUID.Validate(); err == nil ||
+	conflictingUID := sameGroup
+	conflictingUID.SourceID = "suri-alert-bad-src"
+	conflictingUID.PeerUID = 1003
+	if err := routing.ValidatePeerUIDGroups([]routing.SourceBinding{cfg.Bindings[0], conflictingUID}); err == nil ||
 		!strings.Contains(err.Error(), "(engine=suricata, instance_id=suri-01)") ||
 		!strings.Contains(err.Error(), "peer_uid") {
 		t.Fatalf("same group different peer_uid must fail with group/uid detail, got %v", err)
 	}
-
-	crossGroup := cfg
-	crossGroup.Bindings = append([]routing.SourceBinding(nil), cfg.Bindings[:1]...)
-	crossGroup.Bindings = append(crossGroup.Bindings, routing.SourceBinding{
+	crossGroup := routing.SourceBinding{
 		SourceID: "zeek-meta-src", ProbeID: cfg.ProbeID, Iface: cfg.Iface,
 		Engine: "zeek", Stream: "meta", PayloadSchemaVersion: "zeek.json.v9",
 		InstanceID: "zeek-01", CapturePointID: "cp-review-01",
 		Framing:    routing.FramingLengthPrefixU32BE,
 		SocketPath: filepath.Join(cfg.SocketDir, "zeek-zeek-01-meta.sock"),
 		PeerUID:    1001,
-	})
-	if err := crossGroup.Validate(); err == nil || !strings.Contains(err.Error(), "peer_uid") ||
+	}
+	if err := routing.ValidatePeerUIDGroups([]routing.SourceBinding{cfg.Bindings[0], crossGroup}); err == nil ||
+		!strings.Contains(err.Error(), "peer_uid") ||
 		!strings.Contains(err.Error(), "(engine=zeek, instance_id=zeek-01)") {
 		t.Fatalf("cross-group peer_uid reuse must fail, got %v", err)
 	}
-
 	sidebandConflict := cfg
 	sidebandConflict.SidebandUID = 1001
 	if err := sidebandConflict.Validate(); err == nil ||
@@ -298,13 +297,11 @@ func TestPeerUIDGroupValidationPositiveAndNegative(t *testing.T) {
 		!strings.Contains(err.Error(), "(engine=suricata, instance_id=suri-01)") {
 		t.Fatalf("sideband_uid equal to engine group UID must fail, got %v", err)
 	}
-
 	zeroSideband := cfg
 	zeroSideband.SidebandUID = 0
 	if err := zeroSideband.Validate(); err == nil || !strings.Contains(err.Error(), "sideband_uid") {
 		t.Fatalf("sideband_uid=0 must fail, got %v", err)
 	}
-
 	// A configured capture_attestation block with omitted/zero uid must not
 	// bypass the non-zero sideband_uid rule.
 	configuredZeroUID := cfg
@@ -317,6 +314,19 @@ func TestPeerUIDGroupValidationPositiveAndNegative(t *testing.T) {
 	}
 	if err := configuredZeroUID.Validate(); err == nil || !strings.Contains(err.Error(), "sideband_uid") {
 		t.Fatalf("configured capture_attestation with uid=0 must fail as non-zero sideband_uid, got %v", err)
+	}
+	// The effective capture-attestation UID is also part of the sideband
+	// identity and must differ from every engine group peer_uid.
+	attestConflict := cfg
+	attestConflict.SidebandUID = 1000
+	attestConflict.CaptureAttestation = CaptureAttestationConfig{
+		Enabled:            true,
+		SocketPath:         cfg.SidebandSocket,
+		UID:                1001,
+		RecorderInstanceID: "rec-01",
+	}
+	if err := attestConflict.Validate(); err == nil || !strings.Contains(err.Error(), "sideband_uid") {
+		t.Fatalf("capture_attestation uid equal to engine group UID must fail, got %v", err)
 	}
 }
 

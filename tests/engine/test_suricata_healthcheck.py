@@ -1,6 +1,6 @@
 """Functional tests for the Suricata runtime healthcheck (B6/R1).
 
-The EVE unix_stream paths are listened on by the connector gateway ingress and
+The alert-only EVE unix_stream path is listened on by the connector gateway ingress and
 Suricata connects as a client. The tests therefore build the real kernel
 topology with actual AF_UNIX sockets (bind/listen/connect/accept) and read the
 real /proc/net/unix, instead of hand-writing client rows that the kernel never
@@ -105,10 +105,7 @@ class SuricataHealthcheckTests(unittest.TestCase):
         self.write_ready(stream)
 
     def run_probe(self) -> subprocess.CompletedProcess[str]:
-        globs = " ".join(
-            str(self.sock_dir / pattern)
-            for pattern in ("suricata-*-eve.sock", "suricata-*-alert.sock")
-        )
+        globs = str(self.sock_dir / "suricata-*-alert.sock")
         env = {
             "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
             "XBITS_HC_PID": "1",
@@ -125,28 +122,24 @@ class SuricataHealthcheckTests(unittest.TestCase):
 
     # --- positive -------------------------------------------------------
     def test_positive_real_listener_and_accepted_writer(self) -> None:
-        self.build_stream("eve")
         self.build_stream("alert")
         result = self.run_probe()
         self.assertEqual(0, result.returncode, result.stderr)
 
     # --- topology negatives --------------------------------------------
     def test_negative_listener_without_accepting_writer(self) -> None:
-        self.build_stream("eve", connect=False)
-        self.build_stream("alert")
+        self.build_stream("alert", connect=False)
         result = self.run_probe()
         self.assertEqual(1, result.returncode)
         self.assertIn("no writer attached", result.stderr)
 
     def test_negative_bound_socket_that_never_listens(self) -> None:
-        self.build_stream("eve", listen=False, connect=False)
-        self.build_stream("alert")
+        self.build_stream("alert", listen=False, connect=False)
         result = self.run_probe()
         self.assertEqual(1, result.returncode)
         self.assertIn("no listening connector ingress", result.stderr)
 
     def test_negative_writer_on_a_different_path_is_not_enough(self) -> None:
-        self.build_stream("eve")
         # alert has a listener but no accepted writer; put an accepted writer on
         # an unrelated path and make sure it cannot satisfy the alert check.
         _, alert_listener = self.bind_stream("alert", listen=True)
@@ -167,7 +160,6 @@ class SuricataHealthcheckTests(unittest.TestCase):
         self.assertIn("no writer attached", result.stderr)
 
     def test_negative_missing_ready_record(self) -> None:
-        self.build_stream("eve")
         self.build_stream("alert")
         (self.ready_dir / "suricata-01-alert.ready").unlink()
         result = self.run_probe()
@@ -175,15 +167,13 @@ class SuricataHealthcheckTests(unittest.TestCase):
         self.assertIn("ready record", result.stderr)
 
     def test_negative_ready_inode_mismatch(self) -> None:
-        self.build_stream("eve")
         self.build_stream("alert")
-        self.write_ready("eve", inode=1)
+        self.write_ready("alert", inode=1)
         result = self.run_probe()
         self.assertEqual(1, result.returncode)
         self.assertIn("does not match", result.stderr)
 
     def test_negative_no_af_packet_handle(self) -> None:
-        self.build_stream("eve")
         self.build_stream("alert")
         (self.fd_dir / "3").unlink()
         result = self.run_probe()
@@ -194,16 +184,16 @@ class SuricataHealthcheckTests(unittest.TestCase):
     def test_unbound_client_socket_has_no_proc_net_unix_row(self) -> None:
         # This is why a client-row based check can never work: the kernel does
         # not register the connecting side under the pathname.
-        self.stream = "eve"
-        _, listener = self.bind_stream("eve", listen=True)
+        self.stream = "alert"
+        _, listener = self.bind_stream("alert", listen=True)
         assert listener is not None
         client = socket.socket(socket.AF_UNIX)
-        client.connect(str(self.paths["eve"]))
+        client.connect(str(self.paths["alert"]))
         self.keep(client)
         accepted, _ = listener.accept()
         self.keep(accepted)
         client_inode = os.fstat(client.fileno()).st_ino
-        path = str(self.paths["eve"])
+        path = str(self.paths["alert"])
         rows = [row.split() for row in Path("/proc/net/unix").read_text(encoding="utf-8").splitlines()[1:]]
         client_rows = [row for row in rows if len(row) > 6 and row[6] == str(client_inode)]
         # The kernel may list the connected client, but never under the EVE

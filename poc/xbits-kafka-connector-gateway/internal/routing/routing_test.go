@@ -33,7 +33,6 @@ func TestDefaultRoutingMapping(t *testing.T) {
 		restricted            bool
 	}{
 		{"suricata", "alert", "xbits.suri.alert", PriorityHigh, "json", "data", false},
-		{"suricata", "eve", "xbits.suri.eve", PriorityNormal, "json", "data", false},
 		{"zeek", "meta", "xbits.zeek.meta", PriorityNormal, "json", "data", false},
 		{"zeek", "weird", "xbits.zeek.meta", PriorityNormal, "json", "data", false},
 		{"zeek", "raw", "xbits.raw.zeek", PriorityNormal, "raw_base64", "data", true},
@@ -63,6 +62,9 @@ func TestDefaultRoutingMapping(t *testing.T) {
 	}
 	if _, ok := table.LookupRoute("suricata", "meta"); ok {
 		t.Fatal("suricata/meta must not be allowed")
+	}
+	if _, ok := table.LookupRoute("suricata", "eve"); ok {
+		t.Fatal("suricata/eve must not be allowed after the second EVE removal")
 	}
 }
 
@@ -142,9 +144,9 @@ func TestPeerUIDGroupSharedAndUniqueRules(t *testing.T) {
 		t.Fatalf("add first binding: %v", err)
 	}
 	sameGroup := base
-	sameGroup.SourceID = "suri-eve-src"
-	sameGroup.Stream = "eve"
-	sameGroup.SocketPath = "/run/xbits/sockets/suricata-suri-01-eve.sock"
+	sameGroup.SourceID = "suri-alert-secondary-src"
+	sameGroup.Stream = "alert"
+	sameGroup.SocketPath = "/run/xbits/sockets/suricata-suri-01-alert-secondary.sock"
 	sameGroup.PeerUID = base.PeerUID
 	if err := table.AddBinding(sameGroup); err != nil {
 		t.Fatalf("same engine instance must share one peer_uid: %v", err)
@@ -156,9 +158,9 @@ func TestPeerUIDGroupSharedAndUniqueRules(t *testing.T) {
 		t.Fatalf("add base binding: %v", err)
 	}
 	conflictingUID := base
-	conflictingUID.SourceID = "suri-eve-bad"
-	conflictingUID.Stream = "eve"
-	conflictingUID.SocketPath = "/run/xbits/sockets/suricata-suri-01-eve.sock"
+	conflictingUID.SourceID = "suri-alert-bad"
+	conflictingUID.Stream = "alert"
+	conflictingUID.SocketPath = "/run/xbits/sockets/suricata-suri-01-alert-bad.sock"
 	conflictingUID.PeerUID = base.PeerUID + 1
 	if err := tableMismatch.AddBinding(conflictingUID); err == nil {
 		t.Fatal("same engine instance with different peer_uid must fail")

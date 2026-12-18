@@ -1,0 +1,35 @@
+PASS image_present_xbits-suricata_8.0.8: xbits-suricata:8.0.8
+PASS gateway_init_local_state: local state initialized: state_root=/tmp/xbits-suri-e2e-state anchor=/tmp/xbits-suri-e2e-state/init.anchor
+
+PASS gateway_ready_alert
+PASS gateway_ready_recorder
+PASS no_second_eve_socket
+PASS suricata_alert_run: Notice: suricata: This is Suricata version 8.0.8 RELEASE running in USER mode
+Info: cpu: CPUs/cores online: 32
+Info: suricata: Setting engine mode to IDS mode by default
+Notice: pgsql: Protocol detector and parser enabled by default for PGSQL.
+Info: suricata: No 'host-mode': suricata is in IDS mode, using default setting 'sniffer-only'
+Notice: stream-tcp: stream.reassembly.depth set to unlimited by default
+Info: logopenfile: eve-log output device (unix_stream) initialized: /run/xbits/sockets/suricata-01-alert.sock
+Warning: counters: stats are enabled but no loggers are active
+Info: detect: 1 rule files processed. 1 rules successfully loaded, 0 rules failed, 0 rules skipped
+Info: threshold-config: Threshold config parsed: 0 rule(s) found
+Info: detect: 1 signatures processed. 1 are IP-only rules, 0 are inspecting packet payload, 0 inspect application layer, 0 are decoder event only
+Info: pcap: Starting file run for /pcap/alert.pcap
+Info: pcap: pcap file /pcap/alert.pcap end of file reached (pcap err code 0)
+Notice: threads: Threads created -> RX: 1 W: 32 FM: 1 FR: 1   Engine started.
+Notice: suricata: Signal Received.  Stopping engine.
+Info: suricata: time elapsed 0.249s
+Notice: pcap: read 1 file, 1 packets, 91 bytes
+
+PASS suricata_alert_in_kafka: count=5
+PASS suricata_alert_eve_shape: {"timestamp":"2026-12-18T17:00:29.000000+0000","flow_id":1407374888855228,"pcap_cnt":1,"event_type":"alert","src_ip":"10.0.0.1","src_port":40000,"dest_ip":"10.0.0.2","dest_port":80,"proto":"TCP","ip_v
+PASS suricata_seq_started: {"epoch": 7, "seq": 1}
+PASS recorder_audit_ack_present: 000000807b22736368656d61223a2278626974732e73757070726573735f61756469745f61636b2e7631222c2261756469745f61636b6564223a747275652c226163636570746564223a747275652c2265706f6368223a372c22736571223a312c226174223a22323032362d31322d31385431373a30343a33372e3133313331325a227d
+PASS recorder_audit_accepted: {"schema": "xbits.suppress_audit_ack.v1", "audit_acked": true, "accepted": true, "epoch": 7, "seq": 1, "at": "2026-12-18T17:04:37.131312Z"}
+PASS recorder_audit_in_kafka: count=4
+PASS negative_ack_audit_accepted_locally: {"schema": "xbits.suppress_audit_ack.v1", "audit_acked": true, "accepted": true, "epoch": 7, "seq": 2, "at": "2026-12-18T17:04:43.013539Z"}
+PASS negative_ack_keeps_pending: {"pending": 1, "progress": {"schema": "xbits.connector-gateway.audit-progress.v1", "cursor": 1, "published": 1, "failed": 1, "updated_at": "2026-12-18T17:04:43.011945Z"}}
+PASS negative_ack_retried_after_restart: {"schema": "xbits.connector-gateway.audit-progress.v1", "cursor": 2, "published": 2, "failed": 2, "updated_at": "2026-12-18T17:04:46.077655Z"}
+PASS highwater_preserved_after_restart: {"schema_version": 1, "probe_id": "probe-suri-e2e-01", "iface": "eth0", "engine": "suricata", "instance_id": "01", "stream": "alert", "epoch": 7, "last_seq": 1, "updated_at": "2026-12-18T17:04:33.043777Z"}
+report /root/orca/workspaces/xbits-NTM/koi/tests/engine/evidence/suricata-alert-e2e-20261219/report.json

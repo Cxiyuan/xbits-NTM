@@ -121,7 +121,6 @@ func DefaultRoutes() map[string]Route {
 	}
 	ingestRole := []string{"platform_ingest_service"}
 	add("suricata", "alert", Route{Topic: "xbits.suri.alert", Priority: PriorityHigh, PayloadEncoding: "json", PayloadSchemaPrefix: "suricata.eve", KnownMajorVersions: []int{8}, QueueLane: "data", RetentionClass: "security_event", ConsumerRoles: ingestRole})
-	add("suricata", "eve", Route{Topic: "xbits.suri.eve", Priority: PriorityNormal, PayloadEncoding: "json", PayloadSchemaPrefix: "suricata.eve", KnownMajorVersions: []int{8}, QueueLane: "data", RetentionClass: "metadata_standard", ConsumerRoles: ingestRole})
 	add("zeek", "meta", Route{Topic: "xbits.zeek.meta", Priority: PriorityNormal, PayloadEncoding: "json", PayloadSchemaPrefix: "zeek.json", KnownMajorVersions: []int{9}, QueueLane: "data", RetentionClass: "metadata_standard", ConsumerRoles: ingestRole})
 	add("zeek", "weird", Route{Topic: "xbits.zeek.meta", Priority: PriorityNormal, PayloadEncoding: "json", PayloadSchemaPrefix: "zeek.json", KnownMajorVersions: []int{9}, QueueLane: "data", RetentionClass: "metadata_standard", ConsumerRoles: ingestRole})
 	add("zeek", "raw", Route{Topic: "xbits.raw.zeek", Priority: PriorityNormal, PayloadEncoding: "raw_base64", PayloadSchemaPrefix: "zeek.raw", KnownMajorVersions: []int{9}, Restricted: true, QueueLane: "data", RetentionClass: "raw_credential_log", ConsumerRoles: []string{"platform_analysis_service", "security_admin_via_audited_service"}, DirectAnalystLLM: false})
@@ -136,7 +135,6 @@ func DefaultRoutes() map[string]Route {
 func DefaultTopicAllowlist() map[string]struct{} {
 	topics := []string{
 		"xbits.suri.alert",
-		"xbits.suri.eve",
 		"xbits.zeek.meta",
 		"xbits.ndpi.hint",
 		"xbits.raw.zeek",
@@ -352,29 +350,26 @@ func (t *Table) AllowsTopic(topic string) bool {
 	return ok
 }
 
-// SuricataEVENonAlertTypes is the frozen r3 non-alert EVE type set (17 types)
-// for the eve socket drift guard (set equality; fail-closed on any difference).
-var SuricataEVENonAlertTypes = []string{
-	"anomaly", "dns", "fileinfo", "flow", "ftp", "http", "http2", "ikev2",
-	"kerberos", "mqtt", "pgsql", "quic", "rdp", "smb", "smtp", "ssh", "tls",
-}
+// SuricataEVEAlertTypes is the frozen r3 alert-only EVE type set. The second
+// non-alert EVE output and xbits.suri.eve are intentionally removed.
+var SuricataEVEAlertTypes = []string{"alert"}
 
-// ValidateSuricataEVETypes enforces r3 set equality against the frozen list.
+// ValidateSuricataEVETypes enforces alert-only set equality.
 func ValidateSuricataEVETypes(types []string) error {
-	if len(types) != len(SuricataEVENonAlertTypes) {
-		return fmt.Errorf("suricata eve socket types count=%d want %d", len(types), len(SuricataEVENonAlertTypes))
+	if len(types) != len(SuricataEVEAlertTypes) {
+		return fmt.Errorf("suricata eve socket types count=%d want %d (alert only)", len(types), len(SuricataEVEAlertTypes))
 	}
 	seen := make(map[string]struct{}, len(types))
 	for _, value := range types {
 		seen[value] = struct{}{}
 	}
-	for _, required := range SuricataEVENonAlertTypes {
+	for _, required := range SuricataEVEAlertTypes {
 		if _, ok := seen[required]; !ok {
 			return fmt.Errorf("suricata eve socket missing type %q", required)
 		}
 	}
-	if len(seen) != len(SuricataEVENonAlertTypes) {
-		return fmt.Errorf("suricata eve socket has duplicate/unregistered type")
+	if len(seen) != len(SuricataEVEAlertTypes) {
+		return fmt.Errorf("suricata eve socket has duplicate/unregistered type (alert only)")
 	}
 	return nil
 }

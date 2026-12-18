@@ -63,19 +63,19 @@ func TestB9CaptureNullAndNonObjectRejected(t *testing.T) {
 		t.Fatalf("valid capture object rejected: %v", err)
 	}
 	// Non-alert routes still forbid capture even when null.
-	eve := buildTestInput("suricata", "eve")
-	eve.Payload = []byte(`{"event_type":"eve"}`)
-	eveEvent, err := Build(eve)
+	meta := buildTestInput("zeek", "meta")
+	meta.Payload = []byte(`{"event_type":"meta"}`)
+	metaEvent, err := Build(meta)
 	if err != nil {
 		t.Fatal(err)
 	}
-	eveEncoded, _ := Encode(eveEvent)
-	var eveTop map[string]any
-	_ = json.Unmarshal(eveEncoded, &eveTop)
-	eveTop["capture"] = nil
-	data, _ = json.Marshal(eveTop)
+	metaEncoded, _ := Encode(metaEvent)
+	var metaTop map[string]any
+	_ = json.Unmarshal(metaEncoded, &metaTop)
+	metaTop["capture"] = nil
+	data, _ = json.Marshal(metaTop)
 	if _, err := ParseEvent(data); err == nil {
-		t.Fatal("capture:null on suricata/eve must be rejected")
+		t.Fatal("capture:null on zeek/meta must be rejected")
 	}
 }
 
@@ -93,7 +93,16 @@ func TestR3EventExamplesAndSchemaNegatives(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := ParseEvent(data); err != nil {
+		_, err = ParseEvent(data)
+		if filepath.Base(path) == "event-suricata-eve.json" {
+			// The second Suricata EVE stream/topic was removed; the frozen
+			// contract example is intentionally no longer allowlisted.
+			if err == nil || !strings.Contains(err.Error(), "allowlisted") {
+				t.Fatalf("removed suricata/eve example must be rejected by allowlist, got %v", err)
+			}
+			continue
+		}
+		if err != nil {
 			t.Fatalf("%s rejected: %v", filepath.Base(path), err)
 		}
 	}
@@ -142,7 +151,7 @@ func TestR3EventExamplesAndSchemaNegatives(t *testing.T) {
 	}
 	// Payload byte-exactness: malformed/incorrect payload bytes or sha fail.
 	var ev map[string]any
-	exampleData, _ := os.ReadFile(filepath.Join(r3, "examples", "event-suricata-eve.json"))
+	exampleData, _ := os.ReadFile(filepath.Join(r3, "examples", "event-zeek-meta.json"))
 	_ = json.Unmarshal(exampleData, &ev)
 	ev["payload_bytes"] = float64(1)
 	mutated, _ := json.Marshal(ev)

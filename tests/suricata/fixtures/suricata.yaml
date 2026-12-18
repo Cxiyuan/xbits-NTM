@@ -9,35 +9,6 @@ outputs:
       community-id-seed: 4919
       types:
         - alert
-  - eve-log:
-      enabled: yes
-      filetype: unix_stream
-      filename: /run/xbits/sockets/suricata-01-eve.sock
-      community-id: true
-      community-id-seed: 4919
-      types:
-        - anomaly
-        - dns
-        - files
-        - flow
-        - ftp
-        - http
-        - http2
-        - ike
-        - krb5
-        - mqtt
-        - pgsql
-        - quic
-        - rdp
-        - smb
-        - smtp
-        - ssh
-        - tls
   - pcap-log:
       enabled: no
       filename: pcap.%n.pcapng
-app-layer:
-  protocols:
-    pgsql:
-      enabled: yes
-      stream-depth: 0

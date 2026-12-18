@@ -99,15 +99,15 @@ func (c Config) CaptureAttestationSocketPath() string {
 	return ""
 }
 
-// CaptureAttestationUID returns the effective trusted recorder UID.
+// CaptureAttestationUID returns the explicitly configured trusted recorder
+// UID. There is deliberately no fallback to suppression.sideband_uid: a missing
+// capture-attestation UID must fail closed in Validate instead of silently
+// borrowing a different subsystem's identity.
 func (c Config) CaptureAttestationUID() int {
-	if c.CaptureAttestation.configured() {
-		if c.CaptureAttestation.TrustedUID != nil {
-			return *c.CaptureAttestation.TrustedUID
-		}
-		return c.CaptureAttestation.UID
+	if c.CaptureAttestation.TrustedUID != nil {
+		return *c.CaptureAttestation.TrustedUID
 	}
-	return c.Suppression.SidebandUID
+	return c.CaptureAttestation.UID
 }
 
 // CaptureAttestationRecorderInstanceID returns the effective recorder id.
@@ -283,6 +283,7 @@ func Default() Config {
 		},
 		CaptureAttestation: CaptureAttestationConfig{
 			Enabled: true,
+			UID:     1000,
 		},
 	}
 }
@@ -455,14 +456,17 @@ func (c Config) Validate() error {
 	if socket := c.CaptureAttestationSocketPath(); len(socket) > 107 {
 		problems = append(problems, errors.New("capture_attestation.socket_path exceeds AF_UNIX path length"))
 	}
-	if c.CaptureAttestation.TrustedUID != nil && *c.CaptureAttestation.TrustedUID < 0 {
-		problems = append(problems, errors.New("capture_attestation.trusted_uid must be >= 0"))
+	if c.CaptureAttestation.TrustedUID != nil && *c.CaptureAttestation.TrustedUID <= 0 {
+		problems = append(problems, errors.New("capture_attestation.trusted_uid must be a dedicated non-zero UID"))
 	}
 	if c.CaptureAttestation.UID < 0 {
 		problems = append(problems, errors.New("capture_attestation.uid must be >= 0"))
 	}
 	if c.CaptureAttestation.Enabled && strings.TrimSpace(c.CaptureAttestationSocketPath()) == "" {
 		problems = append(problems, errors.New("capture_attestation.socket_path is required when capture_attestation.enabled"))
+	}
+	if c.CaptureAttestation.Enabled && c.CaptureAttestation.TrustedUID == nil && c.CaptureAttestation.UID == 0 {
+		problems = append(problems, errors.New("capture_attestation.uid or trusted_uid is required when capture_attestation.enabled (no suppression.sideband_uid fallback)"))
 	}
 
 	return errors.Join(problems...)

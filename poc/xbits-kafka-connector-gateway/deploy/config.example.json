@@ -41,24 +41,6 @@
       }
     },
     {
-      "source_id": "suricata-eve",
-      "probe_id": "probe-nss-01",
-      "iface": "poc1",
-      "engine": "suricata",
-      "stream": "eve",
-      "payload_schema_version": "suricata.eve.v8",
-      "instance_id": "01",
-      "capture_point_id": "cp-nss-01",
-      "framing": "newline",
-      "socket_path": "/run/xbits/sockets/suricata-01-eve.sock",
-      "peer_uid": 1001,
-      "payload_encoding": "json",
-      "limits": {
-        "max_payload_bytes": 8388608,
-        "max_frame_bytes": 33554432
-      }
-    },
-    {
       "source_id": "zeek-meta",
       "probe_id": "probe-nss-01",
       "iface": "poc1",
