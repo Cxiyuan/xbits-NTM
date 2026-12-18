@@ -296,7 +296,7 @@ func TestSettingsAuthorizationCookieCSRFAndPermissions(t *testing.T) {
 	multipleAuth.Header.Set("Cookie", "ntm_session=read-session")
 	beforeAuthCalls := authCalls
 	multipleAuthResponse := serveSettingsRequest(server, multipleAuth)
-	requireSettingsErrorCode(t, multipleAuthResponse, http.StatusUnauthorized, "unauthorized")
+	requireSettingsErrorCode(t, multipleAuthResponse, http.StatusBadRequest, "credential_conflict")
 	if authCalls != beforeAuthCalls {
 		t.Fatalf("multiple Authorization headers fell back to cookie auth: calls=%d", authCalls-beforeAuthCalls)
 	}
@@ -306,9 +306,9 @@ func TestSettingsAuthorizationCookieCSRFAndPermissions(t *testing.T) {
 	invalidBearerWithCookie.Header.Set("Cookie", "ntm_session=read-session")
 	beforeAuthCalls = authCalls
 	invalidBearerResponse := serveSettingsRequest(server, invalidBearerWithCookie)
-	requireSettingsErrorCode(t, invalidBearerResponse, http.StatusUnauthorized, "unauthorized")
+	requireSettingsErrorCode(t, invalidBearerResponse, http.StatusBadRequest, "credential_conflict")
 	if authCalls != beforeAuthCalls {
-		t.Fatal("invalid bearer fell back to cookie auth")
+		t.Fatal("mixed bearer and cookie credentials fell back to cookie auth")
 	}
 
 	bearer := serveSettingsRequest(server, settingsAPIRequest(http.MethodGet, "/v1/settings", ""))

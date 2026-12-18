@@ -2963,10 +2963,20 @@ def _check_settings_contract(openapi: dict[str, Any]) -> None:
     if required_sets != {
         frozenset({"rule_index", "field"}),
         frozenset({"category", "field"}),
+        frozenset({"field"}),
+        frozenset({"state_may_have_changed", "reconcile"}),
     }:
         raise AssertionError("ErrorEnvelope details oneOf shapes drifted")
     if any(item.get("additionalProperties") is not False for item in variants):
         raise AssertionError("ErrorEnvelope details variants must reject extra keys")
+    indeterminate = next(
+        item for item in variants if "reconcile" in item.get("required", [])
+    )
+    changed = indeterminate.get("properties", {}).get("state_may_have_changed", {})
+    if changed.get("const") is not True or changed.get("type") != "boolean":
+        raise AssertionError(
+            "audit_indeterminate details.state_may_have_changed must be const true"
+        )
     settings_variant = next(
         item for item in variants if "category" in item.get("required", [])
     )
@@ -3021,6 +3031,279 @@ def _check_pending_contract_operations(pending_text: str, api_source: str) -> No
         )
 
 
+def _check_system_route_set(api_source: str) -> None:
+    """Fail closed unless the /v1/system namespace is exactly the SSH window."""
+    route_pattern = re.compile(
+        r'HandleFunc\("((?:GET|POST|PUT|DELETE|PATCH))\s+(/v1/system(?:/[^"]*)?)"'
+    )
+    implemented: set[str] = set()
+    for raw_line in api_source.splitlines():
+        line = raw_line.split("//", 1)[0]
+        match = route_pattern.search(line)
+        if match is None:
+            continue
+        method, path = match.group(1), match.group(2)
+        implemented.add(f"{method} {re.sub(r'{[^}]+}', '{}', path)}")
+    expected = {
+        "GET /v1/system/ssh-maintenance",
+        "PUT /v1/system/ssh-maintenance",
+    }
+    if implemented != expected:
+        missing = sorted(expected - implemented)
+        extra = sorted(implemented - expected)
+        raise AssertionError(
+            f"/v1/system route set drifted: missing={missing}, extra={extra}"
+        )
+
+
+def _check_console_auth_error_codes(openapi: dict[str, Any], gateway_root: Path) -> None:
+    """Fail closed unless the console auth error codes stay distinguishable.
+
+    The Web UI only ends the session on 401 ``invalid_credentials``. A failed
+    password change (401 ``invalid_current_password``) and a failed SSH
+    re-authentication (401 ``invalid_admin_password``) must therefore be
+    contractually distinct, and the password change must stay replayable through
+    the mandatory Idempotency-Key (400 ``idempotency_key_required``,
+    409 ``idempotency_key_conflict``).
+    """
+    paths = openapi.get("paths", {})
+    password = paths.get("/v1/ui/password", {}).get("post", {})
+    header_names = {
+        parameter.get("name")
+        for parameter in password.get("parameters", [])
+        if parameter.get("in") == "header"
+    }
+    if "Idempotency-Key" not in header_names:
+        raise AssertionError(
+            "/v1/ui/password must require the Idempotency-Key header"
+        )
+    password_responses = password.get("responses", {})
+    required_codes = {
+        "400": ("idempotency_key_required", "idempotency_key_invalid"),
+        "401": ("invalid_current_password",),
+        "409": ("idempotency_key_conflict",),
+    }
+    for status, codes in required_codes.items():
+        description = str(password_responses.get(status, {}).get("description", ""))
+        for code in codes:
+            if code not in description:
+                raise AssertionError(
+                    f"/v1/ui/password {status} must document {code} (got {description!r})"
+                )
+    # Only a committed 2xx may be replayed: a cached 5xx would pin a transient
+    # root_password_rotation_failed to the key and make every retry fail.
+    for status in ("200", "503"):
+        description = str(password_responses.get(status, {}).get("description", ""))
+        if "record" not in description.lower():
+            raise AssertionError(
+                f"/v1/ui/password {status} must state whether the response is recorded"
+            )
+    if "never" not in str(password_responses.get("503", {}).get("description", "")).lower():
+        raise AssertionError(
+            "/v1/ui/password 503 must state that a 5xx is never recorded (retry re-executes)"
+        )
+    ssh_responses = (
+        paths.get("/v1/system/ssh-maintenance", {}).get("put", {}).get("responses", {})
+    )
+    ssh_401 = str(ssh_responses.get("401", {}).get("description", ""))
+    if "invalid_admin_password" not in ssh_401:
+        raise AssertionError(
+            "PUT /v1/system/ssh-maintenance 401 must document invalid_admin_password"
+        )
+    if "401" not in ssh_401 or "session" not in ssh_401:
+        raise AssertionError(
+            "invalid_admin_password must be documented as a 401 that keeps the session"
+        )
+    policy = (gateway_root / "internal" / "consoleauth" / "policy.go").read_text(
+        encoding="utf-8"
+    )
+    for code in ("invalid_current_password", "invalid_admin_password"):
+        if code not in policy:
+            raise AssertionError(f"console auth error code {code} is missing from policy.go")
+    api_sources = "\n".join(
+        path.read_text(encoding="utf-8")
+        for path in sorted((gateway_root / "internal" / "api").glob("*.go"))
+        if not path.name.endswith("_test.go")
+    )
+    for code in ("idempotency_key_conflict", "idempotency_key_required"):
+        if code not in api_sources:
+            raise AssertionError(f"{code} is missing from the management API")
+    # The handler must refuse to record a non-2xx against the key.
+    if "status < http.StatusOK || status > 299" not in api_sources:
+        raise AssertionError(
+            "the password handler must record only a 2xx idempotent result"
+        )
+
+
+def _check_console_audit_and_ssh_contract(openapi: dict[str, Any], gateway_root: Path) -> None:
+    """Fail closed unless the console audit and ssh window contract matches code.
+
+    Blocker 1: the gateway writes an intent record before the privileged action
+    and answers audit_indeterminate (state_may_have_changed) when only the
+    result record fails, so the contract must never claim an unconditional
+    "state unchanged" for those 503s. Blocker 5: hours is 1..24 in the contract,
+    validated by the handler and refused (never silently replaced) by the
+    helper; SshMaintenanceState requires revision/disable_pending.
+    """
+    paths = openapi.get("paths", {})
+    password = paths.get("/v1/ui/password", {}).get("post", {})
+    password_503 = str(password.get("responses", {}).get("503", {}).get("description", ""))
+    # root_password_rotation_failed is only legal after a *verified* rollback;
+    # an unproven rollback must be documented as the independent
+    # root_rotation_indeterminate answer instead.
+    for token in (
+        "audit_unavailable",
+        "audit_indeterminate",
+        "state_may_have_changed",
+        "root_password_rotation_failed",
+        "root_rotation_indeterminate",
+    ):
+        if token not in password_503:
+            raise AssertionError(
+                f"/v1/ui/password 503 must document {token!r} (got {password_503!r})"
+            )
+    password_description = str(password.get("description", ""))
+    if "expires_at is left unchanged" not in password_description:
+        raise AssertionError(
+            "/v1/ui/password must state that an active window keeps expires_at unchanged"
+        )
+    for stale in ("window is closed", "root is locked\n"):
+        if stale in password_description:
+            raise AssertionError(
+                f"/v1/ui/password description still claims {stale!r}"
+            )
+
+    ssh_put = paths.get("/v1/system/ssh-maintenance", {}).get("put", {})
+    ssh_503 = str(ssh_put.get("responses", {}).get("503", {}).get("description", ""))
+    if "; state unchanged" in ssh_503:
+        raise AssertionError(
+            "PUT /v1/system/ssh-maintenance must not claim an unconditional state"
+        )
+    for token in ("ssh_control_unavailable", "audit_unavailable", "audit_indeterminate"):
+        if token not in ssh_503:
+            raise AssertionError(
+                f"PUT /v1/system/ssh-maintenance 503 must document {token!r}"
+            )
+    ssh_400 = str(ssh_put.get("responses", {}).get("400", {}).get("description", ""))
+    if "invalid_hours" not in ssh_400:
+        raise AssertionError("PUT /v1/system/ssh-maintenance 400 must document invalid_hours")
+
+    ssh_input = openapi.get("components", {}).get("schemas", {}).get("SshMaintenanceInput", {})
+    hours = ssh_input.get("properties", {}).get("hours", {})
+    if hours.get("minimum") != 1 or hours.get("maximum") != 24:
+        raise AssertionError("SshMaintenanceInput.hours must stay bounded to 1..24")
+    ssh_state = openapi.get("components", {}).get("schemas", {}).get("SshMaintenanceState", {})
+    required = set(ssh_state.get("required", []))
+    for field in ("revision", "disable_pending"):
+        if field not in required:
+            raise AssertionError(f"SshMaintenanceState.required is missing {field}")
+
+    service_source = (gateway_root / "internal" / "consoleauth" / "service.go").read_text(
+        encoding="utf-8"
+    )
+    intent_position = service_source.find('if intentErr := s.recordAudit(')
+    for call in ("s.backend.ChangePassword(", "s.backend.SetSSH("):
+        call_position = service_source.find(call)
+        if call_position < 0:
+            raise AssertionError(f"{call} is missing from service.go")
+        if intent_position < 0 or intent_position > call_position:
+            raise AssertionError(
+                f"{call} must be preceded by a durable gateway intent record"
+            )
+    if "ErrAuditIndeterminate(" not in service_source:
+        raise AssertionError(
+            "service.go must answer audit_indeterminate when only the result record fails"
+        )
+    if "NewNopLedger()" in service_source:
+        raise AssertionError("the console service must not fall back to a Nop ledger")
+
+    wiring = gateway_root / "cmd" / "capture-gateway" / "console_wiring.go"
+    if "NewNopLedger" in wiring.read_text(encoding="utf-8"):
+        raise AssertionError("production console wiring must never use the Nop ledger")
+
+    api_sources = "\n".join(
+        path.read_text(encoding="utf-8")
+        for path in sorted((gateway_root / "internal" / "api").glob("*.go"))
+        if not path.name.endswith("_test.go")
+    )
+    for token in ("invalid_hours", "state_may_have_changed"):
+        if token not in api_sources:
+            raise AssertionError(f"{token} is missing from the management API")
+    policy_source = (
+        gateway_root / "internal" / "consoleauth" / "policy.go"
+    ).read_text(encoding="utf-8")
+    for token in ("audit_indeterminate", "audit_unavailable", "state_may_have_changed", "root_rotation_indeterminate"):
+        if token not in policy_source:
+            raise AssertionError(f"{token} is missing from consoleauth/policy.go")
+
+    helper_source = (gateway_root / "internal" / "consoleauth" / "helper_server.go").read_text(
+        encoding="utf-8"
+    )
+    if "CodeInvalidHours" not in helper_source:
+        raise AssertionError("the helper must refuse an out-of-range hours value")
+    if re.search(r"if hours < 1 \|\| hours > 24 \{\s*hours = 24", helper_source):
+        raise AssertionError("the helper must not silently coerce hours to 24")
+
+
+def _assert_ui_artifact_contract_pin(
+    version: str, openapi_sha256: str, known: dict[str, str]
+) -> None:
+    """The packaged UI artifact's contract version must carry its own hash."""
+    if version not in known:
+        raise AssertionError(f"UI artifact contract version {version!r} has no pinned hash")
+    if openapi_sha256 != known[version]:
+        raise AssertionError(
+            f"UI artifact contract {version} must pin {known[version]}, got {openapi_sha256}"
+        )
+
+
+def check_ui_artifact_contract_pin() -> str:
+    """Blockers 4: a 0.4.0 artifact must never carry the 0.4.1 contract hash."""
+    workflow_text = CI_WORKFLOW.read_text(encoding="utf-8")
+    version_match = re.search(r'^\s*contract_version="([^"]+)"', workflow_text, re.MULTILINE)
+    digest_match = re.search(
+        r'^\s*contract_sha256="([0-9a-f]{64})"', workflow_text, re.MULTILINE
+    )
+    manifest_match = re.search(
+        r'"version": "([^"]+)",\s*\n\s*"openapi_sha256": "([0-9a-f]{64})"',
+        workflow_text,
+    )
+    if version_match is None or digest_match is None or manifest_match is None:
+        raise AssertionError(
+            "the UI artifact package step must pin contract_version/contract_sha256 "
+            "and repeat them in the manifest"
+        )
+    frozen = (
+        ROOT
+        / "poc"
+        / "capture-gateway"
+        / "harness"
+        / "ui"
+        / "contracts"
+        / "openapi-v0.4.0.yaml"
+    )
+    server = ROOT / "poc" / "capture-gateway" / "api" / "openapi.yaml"
+    known = {
+        "0.4.0": hashlib.sha256(frozen.read_bytes()).hexdigest(),
+        "0.4.1": hashlib.sha256(server.read_bytes()).hexdigest(),
+    }
+    version, digest = version_match.group(1), digest_match.group(1)
+    manifest_version, manifest_digest = manifest_match.group(1), manifest_match.group(2)
+    _assert_ui_artifact_contract_pin(version, digest, known)
+    if (manifest_version, manifest_digest) != (version, digest):
+        raise AssertionError(
+            "the UI artifact manifest contract block disagrees with the package step pins"
+        )
+    expected_check = (
+        'openapi_sha256="$(sha256sum ../harness/ui/contracts/openapi-v0.4.0.yaml'
+    )
+    if expected_check not in workflow_text:
+        raise AssertionError(
+            "the UI artifact contract check must hash the frozen 0.4.0 file, not the 0.4.1 source"
+        )
+    return "UI artifact contract pin binds 0.4.0 to the frozen 0.4.0 OpenAPI hash (with negative test)"
+
+
 def check_capture_contract() -> str:
     gateway_root = ROOT / "poc" / "capture-gateway"
     go_mod = (gateway_root / "go.mod").read_text(encoding="utf-8")
@@ -3034,13 +3317,18 @@ def check_capture_contract() -> str:
     )
     if not isinstance(openapi, dict) or openapi.get("openapi") != "3.1.0":
         raise AssertionError("capture gateway OpenAPI must be 3.1.0")
-    if openapi.get("info", {}).get("version") != "0.4.0":
-        raise AssertionError("capture gateway OpenAPI must be 0.4.0")
+    if openapi.get("info", {}).get("version") != "0.4.1":
+        raise AssertionError("capture gateway OpenAPI must be 0.4.1")
     _check_settings_contract(openapi)
     _check_pending_contract_operations(
         (gateway_root / "deploy" / "known-deviations.txt").read_text(encoding="utf-8"),
         (gateway_root / "internal" / "api" / "server.go").read_text(encoding="utf-8"),
     )
+    _check_system_route_set(
+        (gateway_root / "internal" / "api" / "server.go").read_text(encoding="utf-8")
+    )
+    _check_console_auth_error_codes(openapi, gateway_root)
+    _check_console_audit_and_ssh_contract(openapi, gateway_root)
     paths = openapi.get("paths", {})
     for required_path in (
         "/v1/capture",
@@ -3062,6 +3350,8 @@ def check_capture_contract() -> str:
         "/v1/logs",
         "/v1/ui/session",
         "/v1/ui/session/renew",
+        "/v1/ui/password",
+        "/v1/system/ssh-maintenance",
         "/v1/ui/overview",
         "/healthz",
         "/readyz",
@@ -3701,13 +3991,26 @@ def check_frontend_ui_job(workflow: dict[str, Any]) -> str:
             "frontend-ui must regenerate the API types and fail on a git diff"
         )
 
-    openapi_sha256 = hashlib.sha256(
-        (ROOT / "poc" / "capture-gateway" / "api" / "openapi.yaml").read_bytes()
+    # The UI types are generated from the FROZEN 0.4.0 UI contract copy
+    # (npm run gen:api:frozen), never from the additive 0.4.1 server contract, so
+    # the frontend job must carry the frozen file's hash. Pinning the live
+    # server hash here would make every additive server contract edit look like a
+    # frontend drift.
+    frozen_openapi_sha256 = hashlib.sha256(
+        (
+            ROOT
+            / "poc"
+            / "capture-gateway"
+            / "harness"
+            / "ui"
+            / "contracts"
+            / "openapi-v0.4.0.yaml"
+        ).read_bytes()
     ).hexdigest()
-    if openapi_sha256 not in serialized:
+    if frozen_openapi_sha256 not in serialized:
         raise AssertionError(
-            "frontend-ui manifest must pin the frozen OpenAPI sha256 "
-            f"{openapi_sha256}"
+            "frontend-ui job must pin the frozen 0.4.0 OpenAPI sha256 "
+            f"{frozen_openapi_sha256}"
         )
 
     ui_root = ROOT / "poc" / "capture-gateway" / "ui"
@@ -3974,7 +4277,13 @@ def check_ui_contract_fixture_wiring() -> str:
     manifest = json.loads(
         (fixture_root / "manifest.json").read_text(encoding="utf-8")
     )
-    openapi_path = ROOT / "poc" / "capture-gateway" / "api" / "openapi.yaml"
+    # The checked-in 0.4.0 UI fixture chain stays bound to the frozen 0.4.0 UI
+    # contract copy, not to the additive 0.4.1 server contract. The backend PR
+    # must not regenerate those fixtures; ops re-runs the official generator for
+    # 0.4.1 after merge.
+    openapi_path = (
+        ROOT / "poc" / "capture-gateway" / "harness" / "ui" / "contracts" / "openapi-v0.4.0.yaml"
+    )
     openapi_bytes = openapi_path.read_bytes()
     openapi_sha256 = hashlib.sha256(openapi_bytes).hexdigest()
     openapi = yaml.safe_load(openapi_bytes.decode("utf-8"))
@@ -4146,6 +4455,7 @@ def main() -> int:
     record("suricata-static-gate", check_suricata_static_gate)
     record("db-v07-r4-gate", check_db_v07_r4_gate)
     record("ui-contract-fixture-wiring", check_ui_contract_fixture_wiring)
+    record("ui-artifact-contract-pin", check_ui_artifact_contract_pin)
     record("diff-whitespace", check_diff_whitespace)
 
     status = "pass" if all(item["status"] == "pass" for item in results) else "fail"

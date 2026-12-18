@@ -568,3 +568,191 @@ Kafka connector gateway persistent local state (state_root/registration.json, --
    6.1h. Keep every backup and the old /opt/xbits-deploy, /etc/xbits, state-acc
    and marker copies in place until the joint round is accepted; do not delete
    the new tree either, so the forward migration can be repeated.
+
+===============================================================================
+14. Console account and SSH maintenance (ISO Phase 1)
+===============================================================================
+
+Web console identity
+  The Web principal is "admin" and is NOT an OS account. Its password hash is
+  stored only in /var/lib/xbits-ntm/console/admin.pbkdf2 (0600 root:root,
+  pbkdf2_sha256$<iterations>$<salt>$<key>). The OS "probe" account is a separate
+  identity and is never used for SSH. The bootstrap value admin/xbitprobe is
+  only delivered by ISO firstboot and must be changed on first login.
+
+Credential/state binding (state.json schema 2)
+  state.json carries account.admin_hash_sha256: the SHA-256 of the exact
+  admin.pbkdf2 file bytes, line ending included, re-read after the write. Every
+  writer that commits a new admin.pbkdf2 (first seed, auth-reset and a committed
+  password change) records the digest in the same state write as the rest of the
+  commit. A rollback restore writes no state at all: it writes the previous
+  bytes back and proves that their digest equals the binding already recorded in
+  the unchanged previousState, together with the full previous state, the old
+  admin password and the root snapshot. The same value is the helper wire code
+  E_ADMIN_HASH_BINDING_MISMATCH, whose gateway answer is 503
+  console_auth_unavailable (no "password unchanged" claim); it is also the audit
+  reason code. Status, login, the password-change replay/current-password
+  checks, the SSH re-authentication, the single-use token settle and the
+  seed/reset writers all read the pair through one consistent loader: the state
+  document and the raw admin hash bytes are read under the same flock, without
+  trimming, and the recorded digest must equal the actual one. This proves that
+  the stored credential and the account state come from the same commit; it is
+  not a tamper-detection scheme and cannot defend against root rewriting both
+  files.
+  A missing/malformed/mismatched binding fails closed on every one of those
+  paths (503 console_auth_unavailable; the token settle never burns the token).
+  state.json schema 1 (the field absent) is the only legacy shape: it is upgraded
+  once under the state lock by writing the digest of the hash bytes on disk,
+  bumping the schema to 2 and re-reading to prove the migration changed nothing
+  else. Until that migration succeeds, password/hash changes, token settles and
+  SSH re-authentication are refused. A present but empty, short or non-lowercase
+  hex field is corrupt, not legacy, and fails closed, exactly like a schema-2
+  document without the field.
+  Downgrade is not supported: an older binary loads state.json with
+  unknown-field rejection, so it cannot read a schema-2 document. Upgrade is
+  forward-only; a binary rollback requires restoring the matching state backup
+  together with the old binary.
+
+Bootstrap token
+  First boot writes a single-use 32-byte token to /dev/console (then /dev/tty1,
+  then /var/lib/xbits-ntm/installer/web-admin-bootstrap-token.txt, 0600 root).
+  Only its versioned SHA-256 hash is stored in bootstrap-token.json (72h, used
+  flag). The token is required for the first password change and is not logged,
+  audited or included in any artifact. /dev/console and /dev/tty1 must be real
+  active terminals; the token is delivered inside the state lock and strictly
+  before the account is committed, so a failed delivery leaves no account and a
+  retry is a clean first seed. `console-helper --offline auth-reset` re-issues a
+  fresh token and returns the account to UNCOMMISSIONED the same way.
+
+SSH maintenance window
+  GET/PUT /v1/system/ssh-maintenance expose a fixed <=24h root password login
+  window. Opening re-authenticates the admin password, derives
+  root = admin_password + ".xbit@probe" and writes
+  /etc/ssh/sshd_config.d/00-xbits-maintenance.conf. A password change while the
+  window is open re-derives root and keeps expires_at unchanged; with the window
+  closed or expired it leaves root locked and only updates the admin password. Closing, expiry, the boot
+  guard and any failure both restore the four "no" gates and lock root with
+  passwd -l root. The gateway process is not the timer:
+  xbits-console-ssh-expiry.timer runs every minute and
+  xbits-console-ssh-boot-guard.service runs before ssh.service. The guard is
+  wired with Requires=/After= through
+  ssh.service.d/10-xbits-console-guard.conf, so a guard failure keeps sshd from
+  starting; a window is only opened while the timer is both enabled and active.
+  The open/close transaction persists enable_pending/disable_pending before the
+  first privileged step, so a crash is settled closed by the timer or the next
+  boot. Units and the helper socket are installed from
+  poc/capture-gateway/deploy/systemd; the gateway needs the xbits-admin
+  supplementary group to reach the 0660 socket (tmpfiles.d/xbits-console.conf
+  creates /run/xbits/console as 0750 root:xbits-admin). The root audit ledger
+  is appended under an exclusive file flock with chain verification and fails
+  closed: a privileged action without its fsynced record is refused.
+
+Console error codes
+  POST /v1/ui/session: 401 invalid_credentials (unknown user and wrong password
+  are indistinguishable) and 429 too_many_attempts with Retry-After equal to
+  error.retry_after_seconds. POST /v1/ui/password: mandatory Idempotency-Key
+  (400 idempotency_key_required, 400 idempotency_key_invalid above 128
+  characters). Only a committed 2xx is recorded: same key + same credential body
+  replays the recorded result without rotating root again; after a 4xx or 5xx
+  the same key re-executes the transaction (root is already rolled back and the
+  admin hash unchanged, so a transient 503 root_password_rotation_failed is
+  never replayed); same key + different body is 409 idempotency_key_conflict.
+  A failed change is answered 503 root_password_rotation_failed only after the
+  complete pre-change state.json, the exact previous admin.pbkdf2 bytes (with
+  the binding recorded for them), the previous admin password (re-verified) and
+  (with an active window) root's shadow credential are all re-read and proven;
+  when any of those cannot be proven the answer is the independent 503
+  root_rotation_indeterminate with details.state_may_have_changed=true and
+  details.reconcile, and it is never recorded against the Idempotency-Key
+  either. A state write that fails after its rename may already record the
+  change (commissioned, must_change, password_revision, session_epoch,
+  last_change_request_id), and the credential/state pair then fails closed until
+  it is recovered offline; a failed request never writes state as a repair.
+  A wrong current password or bootstrap token is 401 invalid_current_password. PUT /v1/system/ssh-maintenance: a wrong admin
+  re-authentication password is 401 invalid_admin_password. Only
+  invalid_credentials ends the browser session; the two form codes keep it.
+
+Recovery
+  Diagnose (root):
+    /opt/xbits-ntm/capture-gateway/bin/capture-gateway console-helper --status --json
+  E_ADMIN_HASH_BINDING_MISMATCH means the state document and admin.pbkdf2 do not
+  come from the same commit (typically a failed commit whose rollback could not
+  be proven). The pair fails closed: login, password change, token settle and
+  SSH re-authentication are refused, and `--offline auth-reset` is refused with
+  the same code (it runs through the same binding check and never force-rebinds).
+  A reset or a hand-edited state.json is NOT a recovery for this condition.
+
+  0) Stop the writers and force the SSH baseline before copying anything:
+       systemctl stop capture-gateway xbits-console-helper.socket xbits-console-ssh-expiry.timer
+       /opt/xbits-ntm/capture-gateway/bin/capture-gateway console-helper --offline ssh-boot-guard
+     ssh-boot-guard proves the credential/state pair first (LoadConsistentAccount:
+     state.json and the raw admin.pbkdf2 bytes under the same lock). Any binding
+     mismatch, missing/malformed binding, legacy or unbound document, unsupported
+     schema or unreadable state forces the closed baseline (four sshd gates no,
+     root locked), is audited with E_ADMIN_HASH_BINDING_MISMATCH (or the generic
+     state code for corruption) and makes the unit exit non-zero, so sshd does not
+     start; it never authenticates, never settles the token, never repairs the
+     pairing and never writes state. Only a proven pair whose document records an
+     active, non-expired, non-rolled-back, non-pending window is enforced open;
+     everything else is closed. A non-zero exit from this command on an unproven
+     pair is expected: the closed baseline has already been enforced. Path 1 runs
+     it again after the restore so the process matches the restored document; the
+     guard only enforces the sshd policy, so restoring the console documents does
+     not restore /etc/shadow — if root was locked during the incident, open a new
+     window (authenticated PUT /v1/system/ssh-maintenance) after starting the
+     units.
+     Then back up the whole directory before touching it:
+       install -d -m 700 /var/backups/xbits-ntm
+       cp -a /var/lib/xbits-ntm/console /var/backups/xbits-ntm/console-$(date -u +%Y%m%dT%H%M%SZ)
+
+  Recovery is exactly one of two procedures. Never restore or remove only one of
+  state.json and admin.pbkdf2: each alone leaves the pair unbound.
+
+  1) Restore a backup pair taken at the same time.
+     Copy state.json AND admin.pbkdf2 from the same backup timestamp back
+     together, with the units still stopped. Restoring the files does not itself
+     reopen sshd, so run the boot guard again before starting anything: it
+     reconciles sshd/drop-in with the restored document (an active recorded
+     window is enforced open, a closed/expired one closed), so the state and the
+     process never disagree. Then start the units:
+       cp <backup-dir>/state.json <backup-dir>/admin.pbkdf2 /var/lib/xbits-ntm/console/
+       chmod 600 /var/lib/xbits-ntm/console/state.json /var/lib/xbits-ntm/console/admin.pbkdf2
+       /opt/xbits-ntm/capture-gateway/bin/capture-gateway console-helper --offline ssh-boot-guard
+       systemctl start xbits-console-helper.socket
+       systemctl start xbits-console-ssh-expiry.timer
+       systemctl start capture-gateway
+     This keeps the backed-up admin password and the recorded session_epoch and is
+     the only way to preserve them.
+
+  2) If no consistent backup pair exists, re-initialize: move BOTH account
+     documents (and the one-time token documents/hash files) aside, then seed.
+     Order matters: the units are already stopped and the SSH baseline forced
+     closed by step 0; move the files, seed, verify, then start the units.
+       ts=$(date -u +%Y%m%dT%H%M%SZ)
+       mkdir -p /var/backups/xbits-ntm/console-$ts
+       cd /var/lib/xbits-ntm/console && \
+         mv state.json admin.pbkdf2 bootstrap-token.json /var/backups/xbits-ntm/console-$ts/ 2>/dev/null || true
+       rm -f /var/lib/xbits-ntm/installer/web-admin-bootstrap-token.txt
+       printf 'NewBootstrapPass-123\n' | \
+         /opt/xbits-ntm/capture-gateway/bin/capture-gateway console-helper \
+           --offline auth-seed --principal admin --source recovery --json
+       systemctl start xbits-console-helper.socket
+       systemctl start xbits-console-ssh-expiry.timer
+       systemctl start capture-gateway
+     Keep root-audit.jsonl in place so the root audit chain survives. auth-seed
+     creates the factory bootstrap account (password from stdin),
+     password_revision 1, session_epoch 1 and a fresh one-time token; the old
+     admin password, the browser sessions and the recorded SSH window do not
+     carry over. The operator must complete the token-gated first password
+     change again.
+     Risk: the account is re-initialized and any pending SSH maintenance window
+     is lost. Do this only when no consistent backup pair exists.
+
+  `--offline auth-reset` remains a supported recovery only for a consistent
+  pair (for example a forgotten admin password): it REPLACES the admin password,
+  re-enters UNCOMMISSIONED and bumps session_epoch. It cannot repair a binding
+  mismatch and is refused with E_ADMIN_HASH_BINDING_MISMATCH.
+
+  Decision order: consistent backup pair first, otherwise move-both-files and
+  auth-seed. Never edit state.json by hand and never remove only one of the
+  pair.

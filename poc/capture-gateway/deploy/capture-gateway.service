@@ -20,7 +20,7 @@ Group=xbits-sideband
 # Deterministic socket access for the peer-UID contract: engine data/status
 # sockets are group owned by xbits/xbits-io-*, and explicit groups also cover a
 # UID 1000 without a passwd entry (P3).
-SupplementaryGroups=xbits xbits-sideband xbits-io-suricata xbits-io-zeek xbits-io-ndpi
+SupplementaryGroups=xbits xbits-sideband xbits-admin xbits-io-suricata xbits-io-zeek xbits-io-ndpi
 # EnvironmentFile= is under /etc but a mis-created env file (wrong mode/group)
 # must not smuggle loader hooks into the root ExecStartPre steps. systemd applies
 # UnsetEnvironment= to every process of the unit after EnvironmentFile= is read.
@@ -54,9 +54,17 @@ EnvironmentFile=-/etc/xbits-ntm/capture-gateway/capture-gateway.env
 Environment=XBITS_SURICATA_CONFIG=/etc/suricata/suricata.yaml
 Environment=XBITS_CAPTURE_GATEWAY_READY_URL=http://127.0.0.1:8081/readyz
 Environment=XBITS_CAPTURE_GATEWAY_READY_TIMEOUT=15
+# ISO Phase 1 console account/SSH maintenance boundary. Credential checks and
+# privileged host actions are delegated to the root console helper socket.
+Environment=XBITS_CONSOLE_STATE_DIR=/var/lib/xbits-ntm/console
+Environment=XBITS_CONSOLE_HELPER_SOCKET=/run/xbits/console/control.sock
+Environment=XBITS_CONSOLE_AUDIT_LEDGER=/var/lib/xbits-ntm/capture-gateway/console-audit.jsonl
 AmbientCapabilities=CAP_NET_RAW CAP_NET_ADMIN
 CapabilityBoundingSet=CAP_NET_RAW CAP_NET_ADMIN
 NoNewPrivileges=true
+# Passwords and the derived root credential live briefly in memory only; never
+# let a crash write them to a core file.
+LimitCORE=0
 ProtectSystem=strict
 ProtectHome=true
 PrivateTmp=true

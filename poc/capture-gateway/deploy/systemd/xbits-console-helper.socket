@@ -1,0 +1,17 @@
+[Unit]
+Description=xbits probe console root helper socket
+Documentation=file:/opt/xbits-ntm/capture-gateway/DEPLOYMENT.txt
+
+[Socket]
+# The 0660 root:xbits-admin socket is the first gate; the helper re-checks
+# SO_PEERCRED on the accepted fd and trusts only UID 0 and the gateway UID.
+ListenStream=/run/xbits/console/control.sock
+SocketMode=0660
+SocketUser=root
+SocketGroup=xbits-admin
+DirectoryMode=0750
+Accept=yes
+MaxConnections=16
+
+[Install]
+WantedBy=sockets.target

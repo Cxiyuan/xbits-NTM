@@ -97,7 +97,7 @@ block below, so an endpoint can only be exempted by listing it here.
 ## 6. MySQL settings API (resolved in 0.4.0 implementation)
 
 - **Status**: resolved. OpenAPI 0.4.0 (`api/openapi.yaml`, sha256
-  `85abb08e437a137d76535c623550fe217a5ff11947aabd91f55273e0ce6a0096`) declares the six
+  `ae169b0a831a5b5a3bec55f7c8be8b1d3a859e29801acb0d5d3860bc526c82be`) declares the six
   `/v1/settings` operations, and the gateway implements every one of them:
   `GET /v1/settings`, `GET /v1/settings/summary`,
   `PUT /v1/settings/platform`,
@@ -114,9 +114,9 @@ block below, so an endpoint can only be exempted by listing it here.
   route, or extra route fails the build.
 - **Integration boundary**: platform target writes require a Kafka connector and
   otherwise finish FAILED with `platform_connector_unavailable` and report
-  platform health `UNKNOWN`; browser cookie sessions require an injected
-  `/v1/ui/session` authenticator and fail closed when it is absent (the current
-  binary authenticates management bearer tokens).
+  platform health `UNKNOWN`; browser cookie sessions are issued by
+  `/v1/ui/session` (ISO Phase 1 console account) and cover every `/v1/*`
+  endpoint, while the bearer token remains the script/API credential.
 - **Runtime application and confirmation**: recording TTL settings are installed
   on `Recorder` for future recordings: a zero TTL selects
   `default_ttl_seconds`, a request above `max_ttl_seconds` is clamped to that
@@ -138,3 +138,168 @@ block below, so an endpoint can only be exempted by listing it here.
   interrupted HOT operations. Pending RESTART fields are re-applied from the
   startup overlay, and `ConfirmRestart` advances them only after the observed
   runtime value matches.
+
+## 7. ISO Phase 1 console account, root SSH maintenance and bootstrap token
+
+- **Account model**: the Web principal is `admin` and is not an OS account. The
+  password hash lives only in `/var/lib/xbits-ntm/console/admin.pbkdf2`
+  (`pbkdf2_sha256$<iterations>$<salt>$<key>`, 0600 root:root); the OS `probe`
+  account is a separate identity and is never an SSH principal. The bootstrap
+  value `admin/xbitprobe` is delivered only through ISO documentation/firstboot
+  and is never hinted in the UI.
+- **Credential/state binding (state.json schema 2)**: `state.json` records
+  `account.admin_hash_sha256`, the SHA-256 of the exact `admin.pbkdf2` bytes
+  (including the line ending, re-read after the write) in the same state write
+  as every committed hash replacement (seed, auth-reset and a committed password
+  change). A rollback restore writes no state at all: it puts the previous bytes
+  back and proves their digest equals the binding already recorded in the
+  unchanged previousState, together with the full previous state, the old admin
+  password and the root snapshot. One locked loader reads the state document and the raw hash
+  bytes and refuses status, login, password-change replay/current-password
+  checks, SSH re-authentication, token settle and the seed/reset writers when the
+  recorded digest is missing, malformed or not the actual one: the answer is 503
+  `console_auth_unavailable` with helper/audit code
+  `E_ADMIN_HASH_BINDING_MISMATCH`, never "password unchanged". This proves that
+  the stored credential and the state come from the same commit; it is not
+  tamper detection and does not defend against root rewriting both files. A
+  schema-1 document with the field absent is the only legacy shape and is
+  migrated once under the state lock (write the actual digest, bump the schema,
+  re-read and prove nothing else changed); until that succeeds no password/hash
+  change, token settle or SSH re-authentication runs. A present but
+  empty/wrong-shape field, or a schema-2 document without it, is corrupt and
+  fails closed. **Downgrade is not supported**: older binaries reject the
+  unknown field (`DisallowUnknownFields`), so the upgrade is forward-only and a
+  binary rollback needs the matching state backup. Recovery is exactly one of
+  two procedures: restore `state.json` **and** `admin.pbkdf2` from the same
+  backup timestamp, or move both files (plus the bootstrap-token documents) away
+  and `--offline auth-seed`; `--offline auth-reset` cannot repair a mismatch and
+  is refused with `E_ADMIN_HASH_BINDING_MISMATCH`. The operational order, risks
+  and the session_epoch/kept-password consequences are in DEPLOYMENT section 14.
+- **Bootstrap token**: firstboot writes a one-time 32-byte CSPRNG token to
+  `/dev/console` (then `/dev/tty1`, then the root-only fallback
+  `/var/lib/xbits-ntm/installer/web-admin-bootstrap-token.txt`). Only
+  `bootstrap-token.json` (`sha256-v1$<hex>`, 0600, `used`, 72h) is persisted;
+  the plaintext token is never logged, audited, returned by an API or included
+  in artifacts. Until the token-gated password change succeeds the account is
+  UNCOMMISSIONED and `ssh-enable`/`rotate-root-password` are refused with
+  `E_MUST_CHANGE`. Delivery happens inside the state flock and **before** the
+  seed/reset commits: a console that cannot be written as an active terminal
+  (TCGETS) leaves no account behind, so a retry is a clean first seed and no
+  plaintext token is ever stranded. `auth-reset` returns the account to
+  UNCOMMISSIONED and re-issues a fresh token the same way.
+- **Root credential lifecycle**: root is locked by default. `root` is created
+  only inside the `ssh-enable` transaction (admin password re-authentication +
+  `chpasswd` + `sshd -t`/`sshd -T` + reload) with
+  `root = admin_password + ".xbit@probe"`. A password change re-derives root in
+  the same flock/txn only while the window is active, keeps `expires_at`
+  unchanged and reports `root_password_rotated=true`; with a closed or expired
+  window it does not touch root and reports `root_password_rotated=false` with
+  `root_password_rotated_at=null`. `disable`, expiry, the boot guard and
+  any failure path run `passwd -l root` and leave
+  `/etc/ssh/sshd_config.d/00-xbits-maintenance.conf` with
+  `PermitRootLogin no` / `PasswordAuthentication no` /
+  `KbdInteractiveAuthentication no` / `ChallengeResponseAuthentication no`.
+  The window is fixed to at most 24h; re-enabling while active never extends
+  `expires_at`, while re-enabling after a close or expiry computes a fresh
+  window. The 1-minute `xbits-console-ssh-expiry.timer` and the
+  `xbits-console-ssh-boot-guard.service` close the window independently of the
+  gateway process. `ssh-enable` persists `enable_pending=true` before the first
+  privileged step and `disable_pending=true` before a close, so an interrupted
+  transition is settled closed by the reconciler and the boot guard instead of
+  leaving `enabled=false` in state while sshd is open; a rollback error is never
+  dropped. `ssh.service` carries `Requires=/After=` on the boot guard
+  (`ssh.service.d/10-xbits-console-guard.conf`), so a guard that cannot enforce
+  the closed baseline keeps sshd from starting at all, and a window may only be
+  opened while the expiry timer is both `enabled` and `active`.
+- **State, locks and audit**: every state read-modify-write (verify, change,
+  ssh-enable/disable, reconcile, boot guard, seed/reset, offline expire) runs
+  under the same `state.lock` flock and re-reads the state inside it, so no
+  stale snapshot can overwrite a newer `session_epoch` or window. An unreadable
+  or corrupt state is treated as *closed* (the window is locked and the admin
+  verbs answer `E_STATE`). The root-owned `root-audit.jsonl` is fsynced per
+  record, appended under an exclusive file flock that re-reads and re-verifies
+  the whole chain (dense `ledger_seq`, `prev_sha256`, recomputed
+  `entry_sha256`), and a broken chain or a write failure **aborts** the action:
+  no privileged step runs and no success is reported without its record. The
+  gateway-side console ledger has no no-op fallback either: a process without a
+  durable ledger answers `503 audit_unavailable` *before* the helper is called
+  (the state is provably unchanged), and if only the result record fails after
+  a privileged call it answers `503 audit_indeterminate` with
+  `details.state_may_have_changed=true` plus the read-only reconcile
+  procedure (`POST /v1/ui/session` with the new password and
+  `GET /v1/system/ssh-maintenance`), never a false "state unchanged". A failed
+  password change is `503 root_password_rotation_failed` only after the helper
+  re-read the restored admin hash and root shadow credential and proved both;
+  if the rollback cannot be proven the answer is the independent
+  `503 root_rotation_indeterminate` with the same `state_may_have_changed`
+  locator and it is never recorded as a success. The
+  gateway always appends and fsyncs an `intent` record before the privileged
+  call. `failed_attempts` and `locked_until` are
+  helper-internal and are never serialised to the UID 1000 gateway.
+- **Deliberate deviations**: (1) the managed drop-in is `00-` so cloud-init's
+  `50-cloud-init.conf` cannot override the first-occurrence sshd keyword;
+  (2) `PUT /v1/system/ssh-maintenance` keeps the frozen `{"enabled":bool}` body
+  and adds an optional `admin_password` that is mandatory when opening the
+  window (the workspace frozen body had no re-authentication field; the
+  consultant B2 decision requires it, so the UI must prompt for the admin
+  password before enabling); (3) a cookie session and the bearer token are
+  mutually exclusive: sending both is `400 credential_conflict`; (4) while the
+  account is UNCOMMISSIONED the forced-change gate also blocks the bearer; (5)
+  error codes are form-addressable: an unknown user or wrong password is
+  `401 invalid_credentials` (the only code the UI treats as a dead session), a
+  wrong current password or bootstrap token is `401 invalid_current_password`,
+  and a wrong ssh-enable re-authentication password is
+  `401 invalid_admin_password`; the session stays valid in both form cases; (6)
+  `POST /v1/ui/password` requires `Idempotency-Key`: a missing key is
+  `400 idempotency_key_required` (`400 idempotency_key_invalid` above 128
+  characters). Only a committed 2xx is recorded: the same key with the same
+  normalised credential body replays that recorded result without rotating root
+  again, while the same body after a 4xx/5xx re-executes the transaction (the
+  helper rolled root and the admin hash back, or the change already committed
+  and is replayed by the helper's request id, so a transient failure can never
+  become a permanent one). A different body under an already-recorded key is
+  `409 idempotency_key_conflict`; only a digest of the normalised credential
+  fields is kept. Because the committed change revokes the session it was made
+  with, `POST /v1/ui/password` alone also accepts a retry *before* session
+  authentication when that (revoked) cookie carries the exact recorded
+  key/body pair; only the byte-identical recorded 2xx is returned, no new
+  mutation can start, CSRF is not required for that replay-only path, and the
+  cache is in-memory per gateway process (after a restart the operator logs in
+  with the new password). A committed first change whose single-use token
+  cleanup fails is a success, not a 503: the pending settle is retried
+  idempotently by the same-key replay and the helper status verb and can never
+  undo the committed password; (7) a bearer request is
+  refused with the helper's status instead of bypassing the account view, so an
+  unreadable state answers `503`, never `200`; (8) `hours` on
+  `PUT /v1/system/ssh-maintenance` is a real 1..24 contract: an explicit value
+  outside the range is `400 invalid_hours` in the handler and `E_INVALID_HOURS`
+  in the helper (never silently replaced by 24), while an omitted value keeps
+  the 24h default; (9) a password change while the SSH window is active
+  re-derives root from the new password and keeps `expires_at` unchanged (the
+  window is never extended), and with no active window root stays locked until
+  the next ssh-enable; (10) `root_password_rotation_failed` is only returned
+  after the complete pre-change state, the exact previous hash bytes with their
+  binding, the previous admin password and root's credential are all re-read and
+  proven; otherwise the answer is `root_rotation_indeterminate` with
+  `state_may_have_changed=true` and a failed request never writes state as a
+  repair.
+- **Residual risks (accepted for Phase 1)**: anyone who can reach the login page
+  before the first change can take over with the documented bootstrap password;
+  the fixed root suffix means two probes with the same admin password derive the
+  same root credential, so admin password strength is the real boundary; a
+  compromised gateway plus a captured admin password can open the SSH window
+  because the re-authentication password crosses the AF_UNIX socket; the
+  gateway-side audit ledger is owned by UID 1000 and can be rewritten, so the
+  root-owned `root-audit.jsonl` is authoritative. PBKDF2-HMAC-SHA256 with a
+  600k work factor is used instead of Argon2id to avoid a new vendored
+  dependency; the `pbkdf2_sha256$<iterations>$` prefix is versioned so a later
+  algorithm change can migrate without ambiguity.
+- **Recovery**: an uncommissioned or locked-out appliance with a consistent
+  credential/state pair is recovered from the physical console with
+  `capture-gateway console-helper --offline auth-reset --principal admin`
+  (password on stdin), which re-issues a bootstrap token and re-enters
+  UNCOMMISSIONED state. An unproven credential/state binding (state and hash from
+  different commits) cannot be repaired by a reset: `auth-reset` is refused with
+  `E_ADMIN_HASH_BINDING_MISMATCH`, and recovery is a same-time backup pair or a
+  move-both-files-and-seed as described in DEPLOYMENT section 14. Never seed a
+  default account silently during an upgrade.

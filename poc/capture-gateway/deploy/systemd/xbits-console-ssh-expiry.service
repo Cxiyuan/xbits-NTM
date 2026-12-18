@@ -1,0 +1,28 @@
+[Unit]
+Description=xbits probe console SSH maintenance expiry
+Documentation=file:/opt/xbits-ntm/capture-gateway/DEPLOYMENT.txt
+After=time-sync.target
+
+[Service]
+Type=oneshot
+ExecStart=/opt/xbits-ntm/capture-gateway/bin/capture-gateway console-helper --offline offline-reconcile
+SyslogIdentifier=xbits-console-control
+User=root
+Group=root
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectHome=yes
+ProtectSystem=strict
+# /etc carries the sshd drop-in, shadow/passwd and the pwd lock; the console
+# state is the only other writable path.
+ReadWritePaths=/etc /var/lib/xbits-ntm/console
+RestrictAddressFamilies=AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallFilter=@system-service
+UMask=0077
+LimitCORE=0
+TimeoutStartSec=30s

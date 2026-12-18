@@ -8,7 +8,6 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
-	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -62,6 +61,14 @@ type Server struct {
 	settingsMu   sync.RWMutex
 	settingsSvc  SettingsService
 	settingsAuth SettingsSessionAuthenticator
+
+	consoleMu  sync.RWMutex
+	consoleSvc ConsoleService
+
+	// passwordReplays stores the rotated session token of a successful
+	// POST /v1/ui/password keyed by its Idempotency-Key, so a replay can re-issue
+	// the same cookie without rotating root a second time.
+	passwordReplays map[string]string
 }
 
 // downloadTicket is a single-use, short-lived authorization to read one
@@ -82,9 +89,27 @@ type errorDetails struct {
 	RuleIndex int               `json:"-"`
 	Category  settings.Category `json:"-"`
 	Field     string            `json:"-"`
+	// FieldOnly renders the {field} shape used by password-policy 422 errors.
+	FieldOnly bool `json:"-"`
+	// Indeterminate renders the audit_indeterminate locator:
+	// {state_may_have_changed, reconcile}. It is only emitted for a 503 whose
+	// privileged action may already be committed.
+	Indeterminate bool   `json:"-"`
+	Reconcile     string `json:"-"`
 }
 
 func (d errorDetails) MarshalJSON() ([]byte, error) {
+	if d.Indeterminate {
+		return json.Marshal(struct {
+			StateMayHaveChanged bool   `json:"state_may_have_changed"`
+			Reconcile           string `json:"reconcile"`
+		}{StateMayHaveChanged: true, Reconcile: d.Reconcile})
+	}
+	if d.FieldOnly {
+		return json.Marshal(struct {
+			Field string `json:"field"`
+		}{Field: d.Field})
+	}
 	if d.Category != "" {
 		return json.Marshal(struct {
 			Category settings.Category `json:"category"`
@@ -108,6 +133,28 @@ func (d *errorDetails) UnmarshalJSON(data []byte) error {
 	rawField, hasField := object["field"]
 	rawRule, hasRule := object["rule_index"]
 	rawCategory, hasCategory := object["category"]
+	rawChanged, hasChanged := object["state_may_have_changed"]
+	rawReconcile, hasReconcile := object["reconcile"]
+	if len(object) == 2 && hasChanged && hasReconcile && !hasField && !hasRule && !hasCategory {
+		var changed bool
+		var reconcile string
+		if err := json.Unmarshal(rawChanged, &changed); err != nil || !changed {
+			return errors.New("error details state_may_have_changed must be true")
+		}
+		if err := json.Unmarshal(rawReconcile, &reconcile); err != nil || reconcile == "" {
+			return errors.New("error details reconcile must be a non-empty string")
+		}
+		*d = errorDetails{Indeterminate: true, Reconcile: reconcile}
+		return nil
+	}
+	if len(object) == 1 && hasField {
+		var field string
+		if err := json.Unmarshal(rawField, &field); err != nil || field == "" {
+			return errors.New("error details field must be a non-empty string")
+		}
+		*d = errorDetails{Field: field, FieldOnly: true}
+		return nil
+	}
 	if len(object) != 2 || !hasField || hasRule == hasCategory {
 		return errors.New("error details must contain exactly one locator shape")
 	}
@@ -147,6 +194,8 @@ type errorBody struct {
 	RequestID string        `json:"request_id"`
 	Timestamp string        `json:"timestamp"`
 	Details   *errorDetails `json:"details,omitempty"`
+	// RetryAfterSeconds is only present on 429 rate-limit responses.
+	RetryAfterSeconds int `json:"retry_after_seconds,omitempty"`
 }
 
 type errorEnvelope struct {
@@ -159,11 +208,12 @@ type itemsResponse[T any] struct {
 
 func New(backend Backend, authToken string) *Server {
 	server := &Server{
-		backend:     backend,
-		token:       []byte(authToken),
-		mux:         http.NewServeMux(),
-		idempotency: make(map[string]idempotentResponse),
-		tickets:     make(map[string]downloadTicket),
+		backend:         backend,
+		token:           []byte(authToken),
+		mux:             http.NewServeMux(),
+		idempotency:     make(map[string]idempotentResponse),
+		tickets:         make(map[string]downloadTicket),
+		passwordReplays: make(map[string]string),
 	}
 	server.routes()
 	return server
@@ -193,20 +243,8 @@ func (s *Server) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
 	writer.Header().Set("X-Request-ID", requestID)
 	writer.Header().Set("Cache-Control", "no-store")
 
-	// The artifact endpoint is authorised by its single-use ticket, matching the
-	// frozen contract's artifactTicket security scheme; it must not also demand
-	// the management bearer token.
-	artifactDownload := request.Method == http.MethodGet &&
-		strings.HasSuffix(request.URL.Path, "/artifact") &&
-		request.Header.Get("Artifact-Ticket") != ""
-	if strings.HasPrefix(request.URL.Path, "/v1/") && len(s.token) > 0 &&
-		!artifactDownload && !isSettingsPath(request.URL.Path) {
-		header := request.Header.Get("Authorization")
-		provided := strings.TrimPrefix(header, "Bearer ")
-		if provided == header || subtle.ConstantTimeCompare([]byte(provided), s.token) != 1 {
-			writeError(writer, request, requestID, http.StatusUnauthorized, "unauthorized", "a valid bearer token is required")
-			return
-		}
+	if !s.authorizeV1Request(writer, request, requestID) {
+		return
 	}
 	s.mux.ServeHTTP(writer, request)
 }
@@ -238,6 +276,12 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /v1/settings/platform/connectivity-test", s.settingsConnectivityTest)
 	s.mux.HandleFunc("PUT /v1/settings/probe-config/{category}", s.putProbeConfig)
 	s.mux.HandleFunc("GET /v1/settings/operations/{operation_id}", s.settingsOperation)
+	s.mux.HandleFunc("POST /v1/ui/session", s.createUiSession)
+	s.mux.HandleFunc("DELETE /v1/ui/session", s.deleteUiSession)
+	s.mux.HandleFunc("POST /v1/ui/session/renew", s.renewUiSession)
+	s.mux.HandleFunc("POST /v1/ui/password", s.changeUiPassword)
+	s.mux.HandleFunc("GET /v1/system/ssh-maintenance", s.getSSHMaintenance)
+	s.mux.HandleFunc("PUT /v1/system/ssh-maintenance", s.putSSHMaintenance)
 }
 
 func (s *Server) health(writer http.ResponseWriter, request *http.Request) {

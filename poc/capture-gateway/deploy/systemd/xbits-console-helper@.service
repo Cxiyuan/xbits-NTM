@@ -1,0 +1,39 @@
+[Unit]
+Description=xbits probe console root helper (socket-activated)
+Documentation=file:/opt/xbits-ntm/capture-gateway/DEPLOYMENT.txt
+Requires=xbits-console-helper.socket
+
+[Service]
+Type=oneshot
+# The helper is the same binary as the gateway; it dispatches on the
+# console-helper subcommand before any gateway flag is parsed.
+ExecStart=/opt/xbits-ntm/capture-gateway/bin/capture-gateway console-helper --socket
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+SyslogIdentifier=xbits-console-control
+User=root
+Group=root
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectHome=yes
+ProtectSystem=strict
+# chpasswd needs /etc/shadow + /etc/passwd + /etc/.pwd.lock and sshd reads the
+# rest of /etc, so the whole /etc tree is writable for this root-only oneshot
+# instead of a hand-maintained file list that silently rots. The sshd drop-in,
+# the console state and the installer bootstrap-token fallback (removed once the
+# token is consumed) are the only other writable paths; without the installer
+# path the successful first change cannot delete the fallback copy and a stale
+# token file survives.
+ReadWritePaths=/etc /var/lib/xbits-ntm/console /var/lib/xbits-ntm/installer /run/xbits/console
+RestrictAddressFamilies=AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallFilter=@system-service
+UMask=0077
+LimitCORE=0
+TimeoutStartSec=10s
+TimeoutStopSec=5s

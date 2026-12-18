@@ -12,6 +12,9 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/Cxiyuan/xbits-NTM/poc/capture-gateway/internal/consoleauth"
 )
 
 // openapiRequiredFields reads the required list of a schema straight from the
@@ -268,5 +271,45 @@ func TestRecordingStatusCarriesContractArtifactFields(t *testing.T) {
 	}
 	if artifact["available"] != false || artifact["size_bytes"] != nil || artifact["sha256"] != nil {
 		t.Fatalf("active recording artifact must be honest about unknown values: %s", getResponse.Body.String())
+	}
+}
+
+// Blocker 5: the frozen SshMaintenanceState.required list must match what the
+// gateway actually serialises, so revision/disable_pending cannot silently drop
+// out of the response.
+func TestSshMaintenanceStateCarriesEveryContractField(t *testing.T) {
+	required := openapiRequiredFields(t, "SshMaintenanceState")
+	if len(required) < 9 {
+		t.Fatalf("parsed required fields look wrong: %v", required)
+	}
+	expires := time.Now().UTC().Add(time.Hour)
+	opened := time.Now().UTC()
+	status := consoleauth.SSHStatus{
+		Enabled: true, RootPasswordLogin: true, ExpiresAt: &expires, OpenedAt: &opened,
+		ServerTime: time.Now().UTC(), Revision: 2, DisablePending: false,
+	}
+	encoded, err := json.Marshal(status)
+	if err != nil {
+		t.Fatalf("marshal status: %v", err)
+	}
+	var payload map[string]any
+	if err := json.Unmarshal(encoded, &payload); err != nil {
+		t.Fatalf("decode status: %v", err)
+	}
+	for _, field := range required {
+		if _, exists := payload[field]; !exists {
+			t.Fatalf("SSHStatus is missing required field %q: %s", field, encoded)
+		}
+	}
+	for _, field := range []string{"revision", "disable_pending"} {
+		found := false
+		for _, requiredField := range required {
+			if requiredField == field {
+				found = true
+			}
+		}
+		if !found {
+			t.Fatalf("SshMaintenanceState.required must list %q: %v", field, required)
+		}
 	}
 }
