@@ -56,6 +56,21 @@ describe('LoginPage', () => {
     expect(init.credentials).toBe('same-origin');
   });
 
+  it('stays on the login page when the session omits password_change_required', async () => {
+    const { password_change_required: _flag, ...incomplete } = SESSION_TEST_DOUBLE;
+    const fetchMock = vi.fn().mockResolvedValue(jsonResponse(201, incomplete));
+    vi.stubGlobal('fetch', fetchMock);
+    const { router } = renderApp('/login');
+
+    await submitLogin('operator', 'correct horse battery');
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'password_change_required',
+    );
+    expect(router.state.location.pathname).toBe('/login');
+    expect(sessionStore.getSnapshot().status).toBe('anonymous');
+  });
+
   it('renders username/password fields without any default-credential hint', () => {
     renderApp('/login');
 

@@ -19,6 +19,7 @@ const SESSION: UiSessionPayload = {
   },
   idle_expires_at: '2026-12-13T18:30:00Z',
   absolute_expires_at: '2026-12-13T22:00:00Z',
+  password_change_required: false,
 };
 
 const RENEWED_SESSION = { ...SESSION, csrf_token: 'csrf-renewed-value' };
@@ -187,6 +188,21 @@ describe('renewSession', () => {
   afterEach(() => {
     vi.unstubAllGlobals();
     sessionStore.clear();
+  });
+
+  it('rejects a renewal without password_change_required and keeps the old session', async () => {
+    sessionStore.setSession(SESSION);
+    const { password_change_required: _flag, ...withoutFlag } = SESSION;
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(jsonResponse(200, withoutFlag)));
+
+    await expect(renewSession()).rejects.toMatchObject({
+      code: 'UNEXPECTED_RESPONSE',
+      message: '续期响应缺少 password_change_required，本地会话未更新',
+    });
+
+    expect(sessionStore.getSnapshot().status).toBe('authenticated');
+    expect(sessionStore.getSnapshot().csrfToken).toBe(SESSION.csrf_token);
+    expect(sessionStore.getSnapshot().principal).toEqual(SESSION.principal);
   });
 
   it('keeps the current CSRF token when renewal omits it', async () => {

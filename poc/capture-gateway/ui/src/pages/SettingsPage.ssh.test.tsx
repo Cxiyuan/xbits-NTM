@@ -76,7 +76,16 @@ describe('SettingsPage SSH maintenance', () => {
     stubApi({
       '/v1/settings': jsonResponse(200, settingsSnapshotFixture()),
       'GET /v1/system/ssh-maintenance': jsonResponse(200, sshStatus()),
-      'PUT /v1/system/ssh-maintenance': new Response(null, { status: 204 }),
+      'PUT /v1/system/ssh-maintenance': jsonResponse(
+        200,
+        sshStatus({
+          enabled: true,
+          root_password_login: true,
+          expires_at: '2026-12-18T11:00:00Z',
+          opened_at: '2026-12-18T10:00:00Z',
+          opened_by: 'admin-1',
+        }),
+      ),
     });
     renderApp('/settings');
     await waitForSshSection();
@@ -116,7 +125,7 @@ describe('SettingsPage SSH maintenance', () => {
     stubApi({
       '/v1/settings': jsonResponse(200, settingsSnapshotFixture()),
       'GET /v1/system/ssh-maintenance': jsonResponse(200, sshStatus()),
-      'PUT /v1/system/ssh-maintenance': new Response(null, { status: 204 }),
+      'PUT /v1/system/ssh-maintenance': jsonResponse(200, sshStatus()),
     });
     renderApp('/settings');
     await waitForSshSection();
@@ -158,11 +167,12 @@ describe('SettingsPage SSH maintenance', () => {
   });
 
   it('clears the admin password from the DOM after a successful open', async () => {
-    let enabled = false;
     stubApi({
       '/v1/settings': jsonResponse(200, settingsSnapshotFixture()),
-      'GET /v1/system/ssh-maintenance': () =>
-        jsonResponse(
+      'GET /v1/system/ssh-maintenance': jsonResponse(200, sshStatus()),
+      'PUT /v1/system/ssh-maintenance': ({ init }) => {
+        const enabled = (JSON.parse(String(init?.body)) as { enabled: boolean }).enabled;
+        return jsonResponse(
           200,
           sshStatus({
             enabled,
@@ -171,10 +181,7 @@ describe('SettingsPage SSH maintenance', () => {
             opened_at: enabled ? '2026-12-18T10:00:00Z' : null,
             opened_by: enabled ? 'admin-1' : null,
           }),
-        ),
-      'PUT /v1/system/ssh-maintenance': ({ init }) => {
-        enabled = (JSON.parse(String(init?.body)) as { enabled: boolean }).enabled;
-        return new Response(null, { status: 204 });
+        );
       },
     });
     renderApp('/settings');
@@ -236,7 +243,7 @@ describe('SettingsPage SSH maintenance', () => {
     stubApi({
       '/v1/settings': jsonResponse(200, settingsSnapshotFixture()),
       'GET /v1/system/ssh-maintenance': jsonResponse(200, sshStatus()),
-      'PUT /v1/system/ssh-maintenance': new Response(null, { status: 204 }),
+      'PUT /v1/system/ssh-maintenance': jsonResponse(200, sshStatus()),
     });
     renderApp('/settings');
     await waitForSshSection();
@@ -284,24 +291,21 @@ describe('SettingsPage SSH maintenance', () => {
 
   it('does not issue a second enable and keeps the original server expiry', async () => {
     const expiresAt = '2026-12-18T11:00:00Z';
-    let enabled = false;
     stubApi({
       '/v1/settings': jsonResponse(200, settingsSnapshotFixture()),
-      'GET /v1/system/ssh-maintenance': () =>
-        jsonResponse(
-          200,
-          sshStatus({
-            enabled,
-            root_password_login: enabled,
-            expires_at: enabled ? expiresAt : null,
-            opened_at: enabled ? '2026-12-18T10:00:00Z' : null,
-            opened_by: enabled ? 'admin-1' : null,
-          }),
-        ),
+      'GET /v1/system/ssh-maintenance': jsonResponse(200, sshStatus()),
       'PUT /v1/system/ssh-maintenance': ({ init }) => {
         const body = JSON.parse(String(init?.body)) as { enabled: boolean };
-        enabled = body.enabled;
-        return new Response(null, { status: 204 });
+        return jsonResponse(
+          200,
+          sshStatus({
+            enabled: body.enabled,
+            root_password_login: body.enabled,
+            expires_at: body.enabled ? expiresAt : null,
+            opened_at: body.enabled ? '2026-12-18T10:00:00Z' : null,
+            opened_by: body.enabled ? 'admin-1' : null,
+          }),
+        );
       },
     });
     renderApp('/settings');
@@ -395,25 +399,31 @@ describe('SettingsPage SSH maintenance', () => {
   });
 
 
-  it('closes immediately and takes the resulting state from the next GET', async () => {
-    let enabled = true;
+  it('takes the post-close state from the PUT response without another GET', async () => {
     stubApi({
       '/v1/settings': jsonResponse(200, settingsSnapshotFixture()),
-      'GET /v1/system/ssh-maintenance': () =>
-        jsonResponse(
-          200,
-          sshStatus({
-            enabled,
-            root_password_login: enabled,
-            expires_at: enabled ? '2026-12-18T11:00:00Z' : null,
-            opened_at: enabled ? '2026-12-18T10:00:00Z' : null,
-            opened_by: 'admin-1',
-          }),
-        ),
+      'GET /v1/system/ssh-maintenance': jsonResponse(
+        200,
+        sshStatus({
+          enabled: true,
+          root_password_login: true,
+          expires_at: '2026-12-18T11:00:00Z',
+          opened_at: '2026-12-18T10:00:00Z',
+          opened_by: 'admin-1',
+        }),
+      ),
       'PUT /v1/system/ssh-maintenance': ({ init }) => {
         const body = JSON.parse(String(init?.body)) as { enabled: boolean };
-        enabled = body.enabled;
-        return new Response(null, { status: 204 });
+        return jsonResponse(
+          200,
+          sshStatus({
+            enabled: body.enabled,
+            root_password_login: body.enabled,
+            expires_at: body.enabled ? '2026-12-18T11:00:00Z' : null,
+            opened_at: '2026-12-18T10:00:00Z',
+            opened_by: 'admin-1',
+          }),
+        );
       },
     });
     renderApp('/settings');
@@ -443,10 +453,41 @@ describe('SettingsPage SSH maintenance', () => {
         '已关闭',
       );
     });
+    expect(fetchCalls('/v1/system/ssh-maintenance', 'GET')).toHaveLength(1);
     expect(screen.queryByText(/操作中|待生效/)).not.toBeInTheDocument();
   });
 
-  it('shows a write error banner when the toggle request fails', async () => {
+  it('shows a write error banner when the close request fails', async () => {
+    stubApi({
+      '/v1/settings': jsonResponse(200, settingsSnapshotFixture()),
+      'GET /v1/system/ssh-maintenance': jsonResponse(
+        200,
+        sshStatus({
+          enabled: true,
+          root_password_login: true,
+          expires_at: '2026-12-18T11:00:00Z',
+          opened_at: '2026-12-18T10:00:00Z',
+          opened_by: 'admin-1',
+        }),
+      ),
+      'PUT /v1/system/ssh-maintenance': errorResponse(
+        503,
+        'SERVICE_UNAVAILABLE',
+        'ssh maintenance write failed',
+      ),
+    });
+    renderApp('/settings');
+    await waitForSshSection();
+
+    fireEvent.click(await screen.findByTestId('ssh-maintenance-switch'));
+
+    const banner = await screen.findByTestId('ssh-maintenance-write-error');
+    expect(banner).toHaveTextContent('服务不可用');
+    expect(banner).toHaveTextContent('SERVICE_UNAVAILABLE');
+    expect(screen.getByTestId('ssh-maintenance-state')).toHaveTextContent('已开启');
+  });
+
+  it('asks for the admin password again after a 503 instead of replaying it', async () => {
     stubApi({
       '/v1/settings': jsonResponse(200, settingsSnapshotFixture()),
       'GET /v1/system/ssh-maintenance': jsonResponse(200, sshStatus()),
@@ -463,7 +504,14 @@ describe('SettingsPage SSH maintenance', () => {
     await confirmOpen();
 
     const banner = await screen.findByTestId('ssh-maintenance-write-error');
-    expect(banner).toHaveTextContent('服务不可用');
-    expect(banner).toHaveTextContent('SERVICE_UNAVAILABLE');
+    expect(banner).toHaveTextContent('请重新输入管理员密码后重试');
+    expect(banner).not.toHaveTextContent('admin-password');
+    expect(screen.queryByRole('button', { name: '重试' })).not.toBeInTheDocument();
+    expect(fetchCalls('/v1/system/ssh-maintenance', 'PUT')).toHaveLength(1);
+    expect(screen.getByTestId('ssh-maintenance-state')).toHaveTextContent('已关闭');
+    expect(screen.getByTestId('ssh-maintenance-switch')).toHaveAttribute(
+      'aria-checked',
+      'false',
+    );
   });
 });

@@ -150,6 +150,27 @@ function jsonResponseBody(body) {
   return body === null || body === undefined ? null : JSON.stringify(body);
 }
 
+/**
+ * Contract 0.4.1 makes UiSession.password_change_required required; the frozen
+ * 0.4.0 fixture artifact predates the field. Complete only the session envelope
+ * here so the pinned artifact stays byte-identical. Remove this shim together
+ * with DECLARED_CAPABILITY_GAP_ENDPOINTS when the 0.4.1 artifact lands.
+ */
+function completeSessionBody(key, body) {
+  if (
+    (key === 'POST /v1/ui/session' || key === 'POST /v1/ui/session/renew') &&
+    body !== null &&
+    typeof body === 'object' &&
+    !Array.isArray(body) &&
+    (Object.prototype.hasOwnProperty.call(body, 'csrf_token') ||
+      Object.prototype.hasOwnProperty.call(body, 'principal')) &&
+    typeof body.password_change_required !== 'boolean'
+  ) {
+    return { ...body, password_change_required: false };
+  }
+  return body;
+}
+
 function send(response, status, body, contentType, extraHeaders = {}) {
   response.writeHead(status, {
     'Content-Type': contentType,
@@ -277,7 +298,7 @@ export function createFixtureRouter(contract, requestLog) {
       return;
     }
 
-    const body = jsonResponseBody(fixture.body);
+    const body = jsonResponseBody(completeSessionBody(key, fixture.body));
     entry.status = fixture.status;
     entry.matched = true;
     requestLog.push(entry);
@@ -5934,7 +5955,10 @@ async function runServer5xxCase(browser, origin, contract, fixtureCase) {
       'server_5xx.admin_session_response',
       sessionStatus === sessionFixture.status &&
         sessionStatus === 201 &&
-        isDeepStrictEqual(sessionBody, expectedSessionBody) &&
+        isDeepStrictEqual(
+          sessionBody,
+          completeSessionBody('POST /v1/ui/session', expectedSessionBody),
+        ) &&
         sessionBody.principal?.role === declaredAdminRole &&
         sessionBody.principal?.role === 'admin' &&
         declaredPermissions.includes('settings:read') &&

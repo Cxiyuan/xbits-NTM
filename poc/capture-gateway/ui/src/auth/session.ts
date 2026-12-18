@@ -101,6 +101,16 @@ export async function renewSession(): Promise<string | null> {
         requestId: null,
       });
     }
+    if (typeof payload.password_change_required !== 'boolean') {
+      // A renewal that omits the required flag is incomplete. Keep the old
+      // session rather than treating the account as commissioned.
+      throw new ApiError({
+        status: 200,
+        code: UNEXPECTED_RESPONSE_CODE,
+        message: '续期响应缺少 password_change_required，本地会话未更新',
+        requestId: null,
+      });
+    }
     const csrfToken = hasCsrf ? payload.csrf_token : current.csrfToken;
     const principal = hasPrincipal ? payload.principal : current.principal;
     if (csrfToken === null || csrfToken.length === 0 || principal === null) {
@@ -115,6 +125,7 @@ export async function renewSession(): Promise<string | null> {
       ...payload,
       csrf_token: csrfToken,
       principal,
+      password_change_required: payload.password_change_required,
     });
     return csrfToken;
   } catch (cause) {

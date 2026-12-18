@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Input, Message, Switch } from '@arco-design/web-react';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import type { ApiError } from '../api/errors';
 import { fetchSshMaintenance } from '../api/queries';
 import {
@@ -53,7 +53,8 @@ function DetailItem({
  * confirms the automatic close.
  */
 export function SshMaintenanceSection({ canWrite }: SshMaintenanceSectionProps) {
-  const write = useWriteSubmission<void>();
+  const queryClient = useQueryClient();
+  const write = useWriteSubmission<SshMaintenanceStatus>();
   const [now, setNow] = useState(0);
   const refreshedExpiryRef = useRef<string | null>(null);
   const [writeError, setWriteError] = useState<WriteErrorInfo | null>(null);
@@ -131,6 +132,7 @@ export function SshMaintenanceSection({ canWrite }: SshMaintenanceSectionProps) 
     const body: SshMaintenanceUpdate = nextEnabled
       ? { enabled: true, admin_password: adminPassword }
       : { enabled: false };
+    const redactFields = nextEnabled ? (['admin_password'] as const) : [];
     // The credential is single-use for this request: never keep it in state or
     // in the popover after the submission starts.
     setAdminPassword('');
@@ -141,14 +143,22 @@ export function SshMaintenanceSection({ canWrite }: SshMaintenanceSectionProps) 
         path: SSH_MAINTENANCE_PATH,
         body,
         authFailure: 'form',
+        redactFields,
       },
       {
-        onSuccess: () => {
+        onSuccess: (data) => {
+          // The 200 body is the authoritative post-transition state; do not
+          // infer the new switch position locally or from a second GET.
+          const parsed = parseSshMaintenanceStatus(data);
+          if (parsed === null) {
+            void query.refetch();
+          } else {
+            queryClient.setQueryData(['settings', 'ssh-maintenance'], parsed);
+          }
           Message.success('已提交');
           setAdminPassword('');
           setAdminPasswordError(null);
           write.reset();
-          void query.refetch();
         },
         onError: (error, info) => {
           if (
@@ -166,6 +176,17 @@ export function SshMaintenanceSection({ canWrite }: SshMaintenanceSectionProps) 
           if (isCapabilityMissing(error)) {
             setWriteCapabilityError(error);
             void query.refetch();
+            return;
+          }
+          if (nextEnabled && info.retryableSameKey) {
+            // The credential is gone from retained state, so a blind retry
+            // cannot succeed. Ask for it again instead of replaying.
+            setWriteError({
+              ...info,
+              title: '请重新输入管理员密码后重试',
+              message: '请重新输入管理员密码后重试',
+              retryableSameKey: false,
+            });
             return;
           }
           setWriteError(info);
@@ -346,10 +367,18 @@ export function SshMaintenanceSection({ canWrite }: SshMaintenanceSectionProps) 
                   writeError.retryableSameKey
                     ? () => {
                         void write.retry({
-                          onSuccess: () => {
+                          onSuccess: (data) => {
+                            const parsed = parseSshMaintenanceStatus(data);
+                            if (parsed === null) {
+                              void query.refetch();
+                            } else {
+                              queryClient.setQueryData(
+                                ['settings', 'ssh-maintenance'],
+                                parsed,
+                              );
+                            }
                             Message.success('已提交');
                             write.reset();
-                            void query.refetch();
                           },
                           onError: (error, info) => {
                             if (isCapabilityMissing(error)) {

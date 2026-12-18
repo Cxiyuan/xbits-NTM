@@ -154,6 +154,7 @@ describe('ChangePasswordPage', () => {
     expect(new Headers(init.headers).get('X-CSRF-Token')).toBe(
       FORCED_SESSION.csrf_token,
     );
+    expect(new Headers(init.headers).get('Idempotency-Key')).toBeTruthy();
 
     fireEvent.click(screen.getByTestId('password-change-return'));
     await waitFor(() => {
@@ -219,6 +220,30 @@ describe('ChangePasswordPage', () => {
       const item = screen.getByTestId('password-new').closest('.arco-form-item');
       expect(item).toHaveTextContent('新密码不符合要求');
     });
+  });
+
+  it('surfaces a 409 idempotency conflict once without retrying', async () => {
+    sessionStore.setSession(FORCED_SESSION);
+    const fetchMock = vi.fn().mockResolvedValue(
+      errorResponse(409, 'idempotency_key_conflict', 'key reused for another request'),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+    renderApp('/change-password');
+
+    fill('当前密码', 'current-password');
+    fill('新密码', 'a-new-password-123');
+    fill('确认新密码', 'a-new-password-123');
+    submit();
+
+    expect(await screen.findByTestId('password-change-error')).toHaveTextContent(
+      '提交冲突，请重新提交',
+    );
+    const calls = fetchMock.mock.calls.filter(
+      ([input, init]) =>
+        String(input) === '/v1/ui/password' && init?.method === 'POST',
+    );
+    expect(calls).toHaveLength(1);
+    expect(sessionStore.getSnapshot().passwordChangeRequired).toBe(true);
   });
 
   it('keeps the session and never claims rotation when root rotation fails with 503', async () => {

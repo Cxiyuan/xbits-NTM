@@ -1,4 +1,5 @@
 import { ApiError, UNEXPECTED_RESPONSE_CODE } from '../api/errors';
+import { createIdempotencyKey } from '../api/write';
 import { apiClient, sessionStore } from './session';
 import type { UiSessionPayload } from './sessionStore';
 
@@ -104,6 +105,12 @@ export function describePasswordChangeError(
   if (error.code === 'root_password_rotation_failed') {
     return { kind: 'error', message: '改密失败，请重试' };
   }
+  if (error.status === 409) {
+    return {
+      kind: 'error',
+      message: '提交冲突，请重新提交',
+    };
+  }
   if (error.status === 503 || error.code === 'SERVICE_UNAVAILABLE') {
     return {
       kind: 'error',
@@ -141,10 +148,14 @@ export async function changePassword(
   bootstrapToken?: string,
 ): Promise<PasswordChangeResponse> {
   const token = bootstrapToken?.trim() ?? '';
+  // The password itself must never enter a retained key/fingerprint. A fresh
+  // key per submission avoids replaying a stale key after the form is edited.
+  const idempotencyKey = createIdempotencyKey();
   const response = await apiClient.requestWithStatus<PasswordChangeResponse>(
     UI_PASSWORD_PATH,
     {
       method: 'POST',
+      headers: { 'Idempotency-Key': idempotencyKey },
       body: {
         current_password: currentPassword,
         new_password: newPassword,

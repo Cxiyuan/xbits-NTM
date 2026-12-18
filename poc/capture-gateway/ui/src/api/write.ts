@@ -16,7 +16,15 @@ export interface WriteRequest {
   readonly ifMatch?: string;
   /** Credential-checking writes keep the user on the page after a 401. */
   readonly authFailure?: 'global' | 'form';
+  /**
+   * Top-level body fields that must never be retained in state/refs or folded
+   * into the Idempotency-Key fingerprint (for example `admin_password`).
+   */
+  readonly redactFields?: readonly string[];
 }
+
+/** Fixed placeholder for redacted body fields; never contains the value. */
+export const REDACTED_FIELD_VALUE = '<redacted>';
 
 export type WriteErrorKind =
   | 'service_unavailable'
@@ -75,11 +83,35 @@ function canonicalValue(value: unknown): unknown {
   return value;
 }
 
+/**
+ * Return a copy safe to keep in React state or refs. Only the named top-level
+ * fields are replaced; every other value is preserved verbatim.
+ */
+export function redactWriteRequest(request: WriteRequest): WriteRequest {
+  const fields = request.redactFields ?? [];
+  if (fields.length === 0 || request.body === undefined) {
+    return request;
+  }
+  if (request.body === null || typeof request.body !== 'object' || Array.isArray(request.body)) {
+    return request;
+  }
+  const body: Record<string, unknown> = {
+    ...(request.body as Record<string, unknown>),
+  };
+  for (const field of fields) {
+    if (Object.prototype.hasOwnProperty.call(body, field)) {
+      body[field] = REDACTED_FIELD_VALUE;
+    }
+  }
+  return { ...request, body };
+}
+
 export function writeRequestFingerprint(request: WriteRequest): string {
+  const retained = redactWriteRequest(request);
   return JSON.stringify({
     method: request.method.toUpperCase(),
     path: request.path,
-    body: request.body === undefined ? null : canonicalValue(request.body),
+    body: retained.body === undefined ? null : canonicalValue(retained.body),
     ifMatch: request.ifMatch === undefined ? null : request.ifMatch,
   });
 }

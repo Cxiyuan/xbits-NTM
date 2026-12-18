@@ -15,10 +15,10 @@ export interface UiSessionPayload {
   readonly absolute_expires_at: string;
   /**
    * ISO Phase 1: true when the account still uses its bootstrap password.
-   * Missing is treated as false, matching the frozen session contract's
-   * additive-field rule.
+   * Contract 0.4.1 makes this required; a missing/non-boolean value is an
+   * incomplete session response, never a silent "false".
    */
-  readonly password_change_required?: boolean;
+  readonly password_change_required: boolean;
 }
 
 export type SessionStatus = 'anonymous' | 'authenticated';
@@ -66,13 +66,16 @@ export class SessionStore {
     if (typeof payload.principal?.id !== 'string' || payload.principal.id.length === 0) {
       throw new Error('session payload is missing principal.id');
     }
+    if (typeof payload.password_change_required !== 'boolean') {
+      throw new Error('session payload is missing password_change_required');
+    }
     this.snapshot = {
       status: 'authenticated',
       csrfToken: payload.csrf_token,
       principal: payload.principal,
       idleExpiresAt: payload.idle_expires_at,
       absoluteExpiresAt: payload.absolute_expires_at,
-      passwordChangeRequired: payload.password_change_required === true,
+      passwordChangeRequired: payload.password_change_required,
     };
     this.emit();
   }
