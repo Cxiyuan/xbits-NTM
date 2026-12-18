@@ -126,8 +126,16 @@ const (
 	PlatformSigningKeysBootstrapFileMode = 0o644
 )
 
-// Runtime directory (tmpfs). Directory 0750 owned by xbits-probe-admin, sockets
-// 0660, and the verified-state mirror 0640 readable by the same group.
+// Runtime directory (tmpfs). The directory is
+// xbits-probe-control:xbits-probe-admin 0750; L169 fixes the directory group
+// while L807 only fixes the socket/verified-state groups. admin.sock is the
+// xbits-probe-admin group, gateway.sock and verified-state.json are the
+// xbits-capture-gateway group. gateway still needs traverse-only access to the
+// 0750 directory, granted by the POSIX ACL below (no read/write, no admin.sock
+// access); if ACLs are unacceptable the documented fallback is adding the
+// gateway service account to xbits-probe-admin (broader). P2 must cover this
+// with a real connect test: gateway connects to gateway.sock but not
+// admin.sock.
 const (
 	FixedRuntimeDir = "/run/xbits-probe-control"
 
@@ -143,12 +151,13 @@ const (
 	RuntimeSocketMode        = 0o660
 	RuntimeVerifiedStateMode = 0o640
 
-	// RuntimeDirGroup owns the runtime directory and admin.sock. The frozen
-	// tree gives gateway.sock the xbits-capture-gateway group.
+	RuntimeDirOwner           = "xbits-probe-control"
 	RuntimeDirGroup           = "xbits-probe-admin"
+	RuntimeGatewayTraverseACL = "g:xbits-capture-gateway:--x"
+
 	RuntimeAdminSocketGroup   = "xbits-probe-admin"
 	RuntimeGatewaySocketGroup = "xbits-capture-gateway"
-	RuntimeVerifiedStateGroup = "xbits-probe-admin"
+	RuntimeVerifiedStateGroup = "xbits-capture-gateway"
 )
 
 // LocalMACFileNames returns the twelve A4 live file names in a stable order.

@@ -780,13 +780,15 @@ func TestLocalFileNamesMatchFrozenA4(t *testing.T) {
 	if contract.RuntimeDirMode != 0o750 || contract.RuntimeSocketMode != 0o660 || contract.RuntimeVerifiedStateMode != 0o640 {
 		t.Fatalf("runtime modes = %#o/%#o/%#o", contract.RuntimeDirMode, contract.RuntimeSocketMode, contract.RuntimeVerifiedStateMode)
 	}
-	if contract.RuntimeDirGroup != "xbits-probe-admin" ||
+	if contract.RuntimeDirOwner != "xbits-probe-control" ||
+		contract.RuntimeDirGroup != "xbits-probe-admin" ||
+		contract.RuntimeGatewayTraverseACL != "g:xbits-capture-gateway:--x" ||
 		contract.RuntimeAdminSocketGroup != "xbits-probe-admin" ||
 		contract.RuntimeGatewaySocketGroup != "xbits-capture-gateway" ||
-		contract.RuntimeVerifiedStateGroup != "xbits-probe-admin" {
-		t.Fatalf("runtime groups = %q/%q/%q/%q",
-			contract.RuntimeDirGroup, contract.RuntimeAdminSocketGroup,
-			contract.RuntimeGatewaySocketGroup, contract.RuntimeVerifiedStateGroup)
+		contract.RuntimeVerifiedStateGroup != "xbits-capture-gateway" {
+		t.Fatalf("runtime ownership = %q:%q acl=%q groups=%q/%q/%q",
+			contract.RuntimeDirOwner, contract.RuntimeDirGroup, contract.RuntimeGatewayTraverseACL,
+			contract.RuntimeAdminSocketGroup, contract.RuntimeGatewaySocketGroup, contract.RuntimeVerifiedStateGroup)
 	}
 
 	// Permissions frozen together with the names.
