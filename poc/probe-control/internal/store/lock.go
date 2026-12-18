@@ -16,7 +16,7 @@ type instanceLock struct {
 }
 
 func acquireInstanceLock(root string, fs *rawFS) (*instanceLock, error) {
-	path := filepath.Join(root, "lock")
+	path := filepath.Join(root, FileNameLock)
 	if err := fs.checkpoint(OpOpen, Before, path); err != nil {
 		return nil, err
 	}

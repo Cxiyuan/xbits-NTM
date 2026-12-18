@@ -17,6 +17,11 @@ type Options struct {
 	// Fault injects crashes/failures at storage operation boundaries. It is
 	// nil in production.
 	Fault FaultInjector
+	// IntegrityKey is the single-epoch local integrity key (A8). It must be
+	// exactly 32 bytes when present; a nil key means the probe is not
+	// initialized yet. Production must supply it from a protected source;
+	// there is no environment or config fallback.
+	IntegrityKey []byte
 }
 
 // Store owns the protected state directory and the OS lifecycle lock. The
@@ -28,6 +33,8 @@ type Store struct {
 	root string
 	fs   *rawFS
 	lock *instanceLock
+	// integrityKey is immutable after Open for the lifetime of one epoch.
+	integrityKey []byte
 }
 
 // Open creates the protected root directory if absent (0700), validates no
@@ -36,6 +43,13 @@ type Store struct {
 func Open(opts Options) (*Store, error) {
 	if opts.Root == "" {
 		return nil, &OpError{Op: "open", Err: ErrPathEscape}
+	}
+	// Validate the A8 key before touching the filesystem so a bad key never
+	// leaves a half-configured directory behind.
+	if len(opts.IntegrityKey) != 0 {
+		if verr := ValidateIntegrityKey(opts.IntegrityKey); verr != nil {
+			return nil, verr
+		}
 	}
 	root, err := filepath.Abs(opts.Root)
 	if err != nil {
@@ -61,7 +75,11 @@ func Open(opts Options) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Store{root: root, fs: fs, lock: lock}, nil
+	var key []byte
+	if len(opts.IntegrityKey) != 0 {
+		key = append([]byte(nil), opts.IntegrityKey...)
+	}
+	return &Store{root: root, fs: fs, lock: lock, integrityKey: key}, nil
 }
 
 // Close releases the lifecycle lock and is idempotent.
@@ -80,4 +98,19 @@ func (s *Store) Root() string {
 		return ""
 	}
 	return s.root
+}
+
+// path joins a frozen local file name onto the protected state directory.
+func (s *Store) path(name string) string {
+	return filepath.Join(s.root, name)
+}
+
+// IntegrityKey returns a copy of the epoch integrity key held by the store. The
+// copy is empty for an uninitialized probe; callers must not treat an empty
+// key as permission to operate without one.
+func (s *Store) IntegrityKey() []byte {
+	if s == nil || len(s.integrityKey) == 0 {
+		return nil
+	}
+	return append([]byte(nil), s.integrityKey...)
 }
