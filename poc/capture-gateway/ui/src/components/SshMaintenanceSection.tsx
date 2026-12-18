@@ -140,6 +140,7 @@ export function SshMaintenanceSection({ canWrite }: SshMaintenanceSectionProps) 
         method: 'PUT',
         path: SSH_MAINTENANCE_PATH,
         body,
+        authFailure: 'form',
       },
       {
         onSuccess: () => {
@@ -150,6 +151,18 @@ export function SshMaintenanceSection({ canWrite }: SshMaintenanceSectionProps) 
           void query.refetch();
         },
         onError: (error, info) => {
+          if (
+            error.status === 401 &&
+            (error.code === 'invalid_admin_password' ||
+              error.code === 'invalid_credentials')
+          ) {
+            // Re-authentication failed: keep the popover open, keep the
+            // authoritative switch state, and show the error under the input.
+            setAdminPasswordError('管理员密码不正确');
+            setWriteError(null);
+            setWriteCapabilityError(null);
+            return;
+          }
           if (isCapabilityMissing(error)) {
             setWriteCapabilityError(error);
             void query.refetch();

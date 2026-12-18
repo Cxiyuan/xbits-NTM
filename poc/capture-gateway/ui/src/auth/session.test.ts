@@ -189,6 +189,48 @@ describe('renewSession', () => {
     sessionStore.clear();
   });
 
+  it('keeps the current CSRF token when renewal omits it', async () => {
+    sessionStore.setSession(SESSION);
+    const { csrf_token: _csrf, ...withoutCsrf } = SESSION;
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(jsonResponse(200, withoutCsrf)));
+
+    await expect(renewSession()).resolves.toBe(SESSION.csrf_token);
+
+    expect(sessionStore.getSnapshot().status).toBe('authenticated');
+    expect(sessionStore.getSnapshot().csrfToken).toBe(SESSION.csrf_token);
+    expect(sessionStore.getSnapshot().principal).toEqual(SESSION.principal);
+  });
+
+  it('keeps the current principal when renewal omits it', async () => {
+    sessionStore.setSession(SESSION);
+    const { principal: _principal, ...withoutPrincipal } = SESSION;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue(
+        jsonResponse(200, { ...withoutPrincipal, csrf_token: 'csrf-renewed-value' }),
+      ),
+    );
+
+    await expect(renewSession()).resolves.toBe('csrf-renewed-value');
+
+    expect(sessionStore.getSnapshot().status).toBe('authenticated');
+    expect(sessionStore.getSnapshot().csrfToken).toBe('csrf-renewed-value');
+    expect(sessionStore.getSnapshot().principal).toEqual(SESSION.principal);
+  });
+
+  it('rejects a renewal that omits both CSRF and principal without clearing state', async () => {
+    sessionStore.setSession(SESSION);
+    const { csrf_token: _csrf, principal: _principal, ...rest } = SESSION;
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(jsonResponse(200, rest)));
+
+    await expect(renewSession()).rejects.toMatchObject({
+      code: 'UNEXPECTED_RESPONSE',
+    });
+
+    expect(sessionStore.getSnapshot().status).toBe('authenticated');
+    expect(sessionStore.getSnapshot().csrfToken).toBe(SESSION.csrf_token);
+  });
+
   it('keeps the existing session and CSRF token when renewal returns 403', async () => {
     sessionStore.setSession(SESSION);
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(jsonResponse(403, CSRF_ERROR)));

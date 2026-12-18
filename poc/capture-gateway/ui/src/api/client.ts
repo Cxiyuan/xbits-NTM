@@ -8,6 +8,12 @@ import {
 
 export type HttpMethod = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
 export type FetchLike = (input: string, init?: RequestInit) => Promise<Response>;
+/**
+ * A 401 is normally a session expiry (`global`: clear state and redirect).
+ * Credential-checking endpoints opt into `form`: surface the rejection inline
+ * and keep the session, because the user can retry without logging in again.
+ */
+export type AuthFailureMode = 'global' | 'form';
 
 export interface ApiRequestOptions {
   readonly method?: HttpMethod;
@@ -20,6 +26,8 @@ export interface ApiRequestOptions {
    * never trigger a renewal loop.
    */
   readonly csrfRetry?: boolean;
+  /** Defaults to `global`; use `form` for login/password/re-authentication. */
+  readonly authFailure?: AuthFailureMode;
 }
 
 export interface ApiClientOptions {
@@ -120,9 +128,10 @@ export class ApiClient {
 
     if (response.status === 401) {
       const error = await this.toApiError(response);
-      // A rejected current password / bootstrap token is a form error on the
-      // change-password page, not a session expiry.
-      if (error.code !== INVALID_CURRENT_PASSWORD_CODE) {
+      // Form endpoints (login, password change, SSH re-authentication) show the
+      // rejection inline. Everywhere else a 401 means the session expired.
+      const formFailure = options.authFailure === 'form';
+      if (!formFailure && error.code !== INVALID_CURRENT_PASSWORD_CODE) {
         this.options.onUnauthorized();
       }
       throw error;

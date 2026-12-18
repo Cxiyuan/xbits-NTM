@@ -9,8 +9,7 @@ import type { UiSessionPayload } from './sessionStore';
  */
 export const UI_PASSWORD_PATH = '/v1/ui/password';
 
-/** Client-side validation only; the value must never be rendered as a hint. */
-export const DEFAULT_BOOTSTRAP_PASSWORD = 'xbitprobe';
+/** Local validation mirrors the length/confirmation rules only. */
 export const MIN_PASSWORD_LENGTH = 12;
 
 export interface PasswordChangeRequest {
@@ -79,7 +78,12 @@ export function describePasswordChangeError(
   if (error.status === 422) {
     const field = passwordValidationField(error);
     if (field === 'new_password') {
-      return { kind: 'validation', message: '新密码不符合要求', field };
+      const message = error.message.trim();
+      return {
+        kind: 'validation',
+        message: message === '' ? '新密码不符合要求' : message,
+        field,
+      };
     }
     if (field === 'current_password') {
       return { kind: 'validation', message: '当前密码不符合要求', field };
@@ -91,7 +95,7 @@ export function describePasswordChangeError(
       kind: 'invalid_current_password',
       message: forced
         ? '当前密码或 bootstrap 令牌不正确'
-        : '当前密码错误',
+        : '当前密码不正确',
     };
   }
   if (error.status === 403) {
@@ -114,9 +118,6 @@ export function validateNewPassword(
   newPassword: string,
   confirmPassword: string,
 ): string | null {
-  if (newPassword === DEFAULT_BOOTSTRAP_PASSWORD) {
-    return '新密码不得使用初始密码';
-  }
   if (newPassword.length < MIN_PASSWORD_LENGTH) {
     return `新密码长度至少 ${MIN_PASSWORD_LENGTH} 位`;
   }
@@ -150,6 +151,7 @@ export async function changePassword(
         ...(token === '' ? {} : { bootstrap_token: token }),
       } satisfies PasswordChangeRequest,
       csrfRetry: true,
+      authFailure: 'form',
     },
   );
   const payload = response.body;

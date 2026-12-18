@@ -34,10 +34,16 @@ function describeError(error: ApiError): string {
       ? `尝试过多${requestId}`
       : `尝试过多，请 ${seconds} 秒后重试${requestId}`;
   }
-  const prefix =
-    error.status === 503 || error.code === 'SERVICE_UNAVAILABLE'
-      ? '服务不可用：'
-      : '';
+  if (error.status === 503) {
+    if (error.code === 'console_uninitialized') {
+      return `控制台尚未初始化${requestId}`;
+    }
+    if (error.code === 'console_auth_unavailable') {
+      return `认证服务不可用${requestId}`;
+    }
+    return `服务不可用：${error.message}（${error.code}）${requestId}`;
+  }
+  const prefix = error.code === 'SERVICE_UNAVAILABLE' ? '服务不可用：' : '';
   return `${prefix}${error.message}（${error.code}）${requestId}`;
 }
 

@@ -3,10 +3,14 @@ import { fireEvent, screen, waitFor } from '@testing-library/react';
 import { sessionStore } from '../auth/session';
 import { SESSION_TEST_DOUBLE, renderApp } from '../test-utils/renderApp';
 
-function jsonResponse(status: number, body: unknown): Response {
+function jsonResponse(
+  status: number,
+  body: unknown,
+  headers: Record<string, string> = {},
+): Response {
   return new Response(JSON.stringify(body), {
     status,
-    headers: { 'content-type': 'application/json' },
+    headers: { 'content-type': 'application/json', ...headers },
   });
 }
 
@@ -24,6 +28,7 @@ describe('LoginPage', () => {
   afterEach(() => {
     sessionStore.clear();
     vi.unstubAllGlobals();
+    vi.restoreAllMocks();
   });
 
   it('exchanges username/password, stores the session, and follows return_to', async () => {
@@ -126,6 +131,36 @@ describe('LoginPage', () => {
     },
   );
 
+  it('shows a 401 credential rejection inline without a global logout', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(
+      jsonResponse(401, {
+        error: {
+          code: 'invalid_credentials',
+          message: 'invalid username or password',
+          request_id: 'req-login-401',
+          timestamp: '2026-12-13T18:00:00Z',
+        },
+      }),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+    const { router, queryClient } = renderApp(
+      '/login?return_to=%2Fui%2Fcapture',
+    );
+    queryClient.setQueryData(['marker'], 'keep');
+    const clear = vi.spyOn(sessionStore, 'clear');
+
+    await submitLogin('operator', 'wrong-password');
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      '用户名或密码错误',
+    );
+    expect(router.state.location.pathname).toBe('/login');
+    expect(router.state.location.search).toBe('?return_to=%2Fui%2Fcapture');
+    expect(sessionStore.getSnapshot().status).toBe('anonymous');
+    expect(queryClient.getQueryData(['marker'])).toBe('keep');
+    expect(clear).not.toHaveBeenCalled();
+  });
+
   it('labels 503 as service unavailable and keeps the request id', async () => {
     const fetchMock = vi.fn().mockResolvedValue(
       jsonResponse(503, {
@@ -148,6 +183,30 @@ describe('LoginPage', () => {
     expect(alert).toHaveTextContent('req-login-1');
   });
 
+  it.each([
+    ['console_uninitialized', '控制台尚未初始化'],
+    ['console_auth_unavailable', '认证服务不可用'],
+  ])('maps 503 %s to its own message', async (code, expected) => {
+    const fetchMock = vi.fn().mockResolvedValue(
+      jsonResponse(503, {
+        error: {
+          code,
+          message: 'console unavailable',
+          request_id: `req-${code}`,
+          timestamp: '2026-12-13T18:00:00Z',
+        },
+      }),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+    renderApp('/login');
+
+    await submitLogin('operator', 'password');
+
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent(expected);
+    expect(alert).not.toHaveTextContent('服务不可用：');
+  });
+
   it('renders the 429 retry hint with the server-provided seconds', async () => {
     const fetchMock = vi.fn().mockResolvedValue(
       jsonResponse(429, {
@@ -167,6 +226,57 @@ describe('LoginPage', () => {
 
     const alert = await screen.findByRole('alert');
     expect(alert).toHaveTextContent('尝试过多，请 30 秒后重试');
+  });
+
+  it('prefers the Retry-After header when the body has no seconds', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(
+      jsonResponse(
+        429,
+        {
+          error: {
+            code: 'RATE_LIMITED',
+            message: 'too many attempts',
+            request_id: 'req-429-header',
+            timestamp: '2026-12-13T18:00:00Z',
+          },
+        },
+        { 'retry-after': '45' },
+      ),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+    renderApp('/login');
+
+    await submitLogin('operator', 'password');
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      '尝试过多，请 45 秒后重试',
+    );
+  });
+
+  it('prefers the Retry-After header over the body seconds', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(
+      jsonResponse(
+        429,
+        {
+          error: {
+            code: 'RATE_LIMITED',
+            message: 'too many attempts',
+            request_id: 'req-429-both',
+            retry_after_seconds: 30,
+            timestamp: '2026-12-13T18:00:00Z',
+          },
+        },
+        { 'retry-after': '10' },
+      ),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+    renderApp('/login');
+
+    await submitLogin('operator', 'password');
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      '尝试过多，请 10 秒后重试',
+    );
   });
 
   it('omits the countdown when a 429 response carries no seconds', async () => {

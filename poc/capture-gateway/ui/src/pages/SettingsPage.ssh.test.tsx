@@ -195,6 +195,43 @@ describe('SettingsPage SSH maintenance', () => {
     expect(document.body.textContent ?? '').not.toContain('admin-password');
   });
 
+  it.each(['invalid_admin_password', 'invalid_credentials'])(
+    'shows the admin-password 401 (%s) under the input without closing the popover',
+    async (code) => {
+      stubApi({
+        '/v1/settings': jsonResponse(200, settingsSnapshotFixture()),
+        'GET /v1/system/ssh-maintenance': jsonResponse(200, sshStatus()),
+        'PUT /v1/system/ssh-maintenance': errorResponse(
+          401,
+          code,
+          'admin credential rejected',
+        ),
+      });
+      const { router, queryClient } = renderApp('/settings');
+      queryClient.setQueryData(['marker'], 'keep');
+      await waitForSshSection();
+
+      fireEvent.click(await screen.findByTestId('ssh-maintenance-switch'));
+      await confirmOpen('wrong-admin-password');
+
+      expect(
+        await screen.findByTestId('ssh-maintenance-admin-password-error'),
+      ).toHaveTextContent('管理员密码不正确');
+      expect(screen.getByTestId('ssh-maintenance-admin-password')).toHaveValue('');
+      expect(screen.getByTestId('ssh-maintenance-state')).toHaveTextContent(
+        '已关闭',
+      );
+      expect(screen.getByTestId('ssh-maintenance-switch')).toHaveAttribute(
+        'aria-checked',
+        'false',
+      );
+      expect(screen.queryByTestId('ssh-maintenance-write-error')).not.toBeInTheDocument();
+      expect(router.state.location.pathname).toBe('/settings');
+      expect(sessionStore.getSnapshot().csrfToken).toBe(ADMIN_SESSION.csrf_token);
+      expect(queryClient.getQueryData(['marker'])).toBe('keep');
+    },
+  );
+
   it('clears the admin password when the confirmation is cancelled', async () => {
     stubApi({
       '/v1/settings': jsonResponse(200, settingsSnapshotFixture()),

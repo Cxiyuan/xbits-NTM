@@ -1,5 +1,5 @@
 import { ApiClient } from '../api/client';
-import { ApiError } from '../api/errors';
+import { ApiError, UNEXPECTED_RESPONSE_CODE } from '../api/errors';
 import { loginBrowserPath, sanitizeReturnTo } from './returnTo';
 import { SessionStore, type UiSessionPayload } from './sessionStore';
 
@@ -85,8 +85,38 @@ export async function renewSession(): Promise<string | null> {
       method: 'POST',
       csrfRetry: false,
     });
-    sessionStore.setSession(payload);
-    return payload.csrf_token;
+    // Renewal is additive: a missing CSRF token keeps the current one, and a
+    // missing principal keeps the current principal. Only a response with
+    // neither is unusable.
+    const current = sessionStore.getSnapshot();
+    const hasCsrf =
+      typeof payload.csrf_token === 'string' && payload.csrf_token.length > 0;
+    const hasPrincipal =
+      typeof payload.principal?.id === 'string' && payload.principal.id.length > 0;
+    if (!hasCsrf && !hasPrincipal) {
+      throw new ApiError({
+        status: 200,
+        code: UNEXPECTED_RESPONSE_CODE,
+        message: '续期响应不完整，本地会话未更新',
+        requestId: null,
+      });
+    }
+    const csrfToken = hasCsrf ? payload.csrf_token : current.csrfToken;
+    const principal = hasPrincipal ? payload.principal : current.principal;
+    if (csrfToken === null || csrfToken.length === 0 || principal === null) {
+      throw new ApiError({
+        status: 200,
+        code: UNEXPECTED_RESPONSE_CODE,
+        message: '续期响应不完整，本地会话未更新',
+        requestId: null,
+      });
+    }
+    sessionStore.setSession({
+      ...payload,
+      csrf_token: csrfToken,
+      principal,
+    });
+    return csrfToken;
   } catch (cause) {
     // 401 means the session expired and is already being cleared/redirected.
     // A 403 CSRF rejection does not revoke an otherwise valid session: keep it
@@ -116,6 +146,7 @@ export async function login(username: string, password: string): Promise<void> {
     method: 'POST',
     body: { username, password },
     csrfRetry: false,
+    authFailure: 'form',
   });
   sessionStore.setSession(payload);
 }

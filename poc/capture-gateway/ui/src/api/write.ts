@@ -14,6 +14,8 @@ export interface WriteRequest {
   readonly body?: unknown;
   /** Only set for endpoints that declare If-Match (filters/settings PUT). */
   readonly ifMatch?: string;
+  /** Credential-checking writes keep the user on the page after a 401. */
+  readonly authFailure?: 'global' | 'form';
 }
 
 export type WriteErrorKind =
@@ -340,6 +342,9 @@ export async function sendWrite<T>(
     headers,
     ...(request.body === undefined ? {} : { body: request.body }),
     ...(signal === undefined ? {} : { signal }),
+    ...(request.authFailure === undefined
+      ? {}
+      : { authFailure: request.authFailure }),
   };
   try {
     const data = await client.request<T>(request.path, init);

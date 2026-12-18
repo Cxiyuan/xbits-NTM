@@ -287,7 +287,7 @@ export function apiErrorFromResponse(
         (envelope.code === 'invalid_settings' && isSettingsValidationDetails(details)))
         ? details
         : undefined;
-    const hint = retryAfterSeconds ?? headerSeconds;
+    const hint = headerSeconds ?? retryAfterSeconds;
     return new ApiError({
       status,
       ...rest,

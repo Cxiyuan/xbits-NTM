@@ -255,6 +255,31 @@ describe('ApiClient failure mapping', () => {
     expect(onUnauthorized).toHaveBeenCalledTimes(1);
   });
 
+  it('keeps the session on a form-scoped 401 for any error code', async () => {
+    const { client, fetchMock, onUnauthorized } = createHarness();
+    fetchMock.mockResolvedValueOnce(
+      jsonResponse(401, {
+        error: {
+          code: 'invalid_credentials',
+          message: 'invalid credentials',
+          request_id: 'req-401-form',
+          timestamp: '2026-12-18T10:00:00Z',
+        },
+      }),
+    );
+
+    const error = await client
+      .request('/v1/ui/session', {
+        method: 'POST',
+        body: { username: 'operator', password: 'wrong' },
+        authFailure: 'form',
+      })
+      .catch((cause: unknown) => cause);
+    expect((error as ApiError).status).toBe(401);
+    expect((error as ApiError).code).toBe('invalid_credentials');
+    expect(onUnauthorized).not.toHaveBeenCalled();
+  });
+
   it.each([
     [409, 'CONFLICT'],
     [422, 'UNPROCESSABLE_ENTITY'],

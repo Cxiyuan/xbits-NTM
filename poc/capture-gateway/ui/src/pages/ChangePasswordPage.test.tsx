@@ -72,7 +72,6 @@ describe('ChangePasswordPage', () => {
 
   it.each([
     ['current-password', 'short', 'short', '至少 12 位'],
-    ['current-password', 'xbitprobe', 'xbitprobe', '不得使用初始密码'],
     [
       'same-password-123',
       'same-password-123',
@@ -188,9 +187,38 @@ describe('ChangePasswordPage', () => {
 
     await waitFor(() => {
       const item = screen.getByTestId('password-new').closest('.arco-form-item');
-      expect(item).toHaveTextContent('新密码不符合要求');
+      expect(item).toHaveTextContent('new password rejected by policy');
     });
     expect(screen.queryByTestId('password-change-error')).not.toBeInTheDocument();
+  });
+
+  it('falls back to the short 422 copy when the server message is blank', async () => {
+    sessionStore.setSession(FORCED_SESSION);
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue(
+        jsonResponse(422, {
+          error: {
+            code: 'invalid_password',
+            message: '   ',
+            request_id: 'req-password-422-blank',
+            details: { field: 'new_password' },
+            timestamp: '2026-12-18T10:00:00Z',
+          },
+        }),
+      ),
+    );
+    renderApp('/change-password');
+
+    fill('当前密码', 'current-password');
+    fill('新密码', 'a-new-password-123');
+    fill('确认新密码', 'a-new-password-123');
+    submit();
+
+    await waitFor(() => {
+      const item = screen.getByTestId('password-new').closest('.arco-form-item');
+      expect(item).toHaveTextContent('新密码不符合要求');
+    });
   });
 
   it('keeps the session and never claims rotation when root rotation fails with 503', async () => {
@@ -368,7 +396,8 @@ describe('ChangePasswordPage', () => {
         errorResponse(401, 'invalid_current_password', 'current password is wrong'),
       ),
     );
-    renderApp('/change-password');
+    const { router, queryClient } = renderApp('/change-password');
+    queryClient.setQueryData(['marker'], 'keep');
 
     fill('当前密码', 'current-password');
     fill('新密码', 'a-new-password-123');
@@ -378,6 +407,11 @@ describe('ChangePasswordPage', () => {
     expect(await screen.findByTestId('password-change-error')).toHaveTextContent(
       '当前密码或 bootstrap 令牌不正确',
     );
+    expect(router.state.location.pathname).toBe('/change-password');
+    expect(queryClient.getQueryData(['marker'])).toBe('keep');
+    expect(screen.queryByTestId('password-change-success')).not.toBeInTheDocument();
+    expect(sessionStore.getSnapshot().passwordChangeRequired).toBe(true);
+    expect(sessionStore.getSnapshot().csrfToken).toBe(FORCED_SESSION.csrf_token);
   });
 
   it('hides and omits the bootstrap token for a normal password change', async () => {
@@ -412,6 +446,70 @@ describe('ChangePasswordPage', () => {
       current_password: 'current-password',
       new_password: 'a-new-password-123',
     });
+  });
+
+  it('shows the normal-mode 401 copy inline without navigating', async () => {
+    sessionStore.setSession(SESSION_TEST_DOUBLE);
+    stubApi({
+      'POST /v1/ui/password': errorResponse(
+        401,
+        'invalid_current_password',
+        'current password is wrong',
+      ),
+    });
+    const { router, queryClient } = renderApp('/change-password');
+    queryClient.setQueryData(['marker'], 'keep');
+
+    fill('当前密码', 'current-password');
+    fill('新密码', 'a-new-password-123');
+    fill('确认新密码', 'a-new-password-123');
+    submit();
+
+    expect(await screen.findByTestId('password-change-error')).toHaveTextContent(
+      '当前密码不正确',
+    );
+    expect(router.state.location.pathname).toBe('/change-password');
+    expect(sessionStore.getSnapshot().csrfToken).toBe(SESSION_TEST_DOUBLE.csrf_token);
+    expect(queryClient.getQueryData(['marker'])).toBe('keep');
+  });
+
+  it('ignores a duplicate submit while the first request is in flight', async () => {
+    sessionStore.setSession(FORCED_SESSION);
+    let resolveRequest: ((response: Response) => void) | undefined;
+    const fetchMock = vi.fn(
+      (_input: RequestInfo | URL, _init?: RequestInit) =>
+        new Promise<Response>((resolve) => {
+          resolveRequest = resolve;
+        }),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+    renderApp('/change-password');
+
+    fill('当前密码', 'current-password');
+    fill('新密码', 'a-new-password-123');
+    fill('确认新密码', 'a-new-password-123');
+    const passwordCalls = () =>
+      fetchMock.mock.calls.filter(
+        ([input, init]) =>
+          String(input) === '/v1/ui/password' && init?.method === 'POST',
+      );
+
+    submit();
+    await waitFor(() => {
+      expect(passwordCalls()).toHaveLength(1);
+    });
+    submit();
+    expect(passwordCalls()).toHaveLength(1);
+
+    resolveRequest?.(
+      jsonResponse(200, {
+        password_changed_at: '2026-12-18T10:00:00Z',
+        root_password_rotated_at: '2026-12-18T10:00:01Z',
+        root_password_rotated: true,
+        session: { ...SESSION_TEST_DOUBLE, password_change_required: false },
+      }),
+    );
+    await screen.findByTestId('password-change-success');
   });
 
   it('turns a global 403 password_change_required into the forced change page', async () => {

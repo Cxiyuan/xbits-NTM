@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Alert, Button, Form, Input, Space } from '@arco-design/web-react';
 import { useNavigate, useSearchParams } from 'react-router';
 import { ApiError } from '../api/errors';
@@ -39,6 +39,7 @@ export function ChangePasswordPage() {
   const [error, setError] = useState<PasswordChangeError | null>(null);
   const [success, setSuccess] = useState<PasswordChangeSuccess | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const inFlightRef = useRef(false);
 
   const returnTo = sanitizeReturnTo(searchParams.get('return_to')) ?? `${UI_BASE_PATH}/`;
   const forced = session.passwordChangeRequired;
@@ -56,6 +57,11 @@ export function ChangePasswordPage() {
   }, [navigate, returnTo, success]);
 
   const handleSubmit = async (values: ChangePasswordFormValues): Promise<void> => {
+    // The button is disabled while submitting, but a double click can land
+    // before React re-renders; ignore the duplicate request outright.
+    if (inFlightRef.current) {
+      return;
+    }
     setError(null);
     form.setFields({
       currentPassword: { error: undefined },
@@ -70,6 +76,7 @@ export function ChangePasswordPage() {
       setError({ kind: 'error', message: validation });
       return;
     }
+    inFlightRef.current = true;
     setSubmitting(true);
     try {
       const payload = await changePassword(
@@ -98,6 +105,7 @@ export function ChangePasswordPage() {
         setError({ kind: 'error', message: '改密失败，请重试' });
       }
     } finally {
+      inFlightRef.current = false;
       setSubmitting(false);
     }
   };
