@@ -31,9 +31,9 @@ DEFAULT_GENERATOR_VERSION = "1.0.0"
 # CI workflow input so the same generator/scenario source can be re-run for a
 # later frozen head without editing constants.
 DEFAULT_CONTRACT_VERSION = "0.4.0"
-DEFAULT_HEAD_SHA = "aa574a6c70beac9d77fd21b459cebfcc67b7abf3"
+DEFAULT_HEAD_SHA = "032e2b465e72054bbfb9c9ca042805cd5a9bbc8a"
 DEFAULT_OPENAPI_SHA256 = (
-    "85abb08e437a137d76535c623550fe217a5ff11947aabd91f55273e0ce6a0096"
+    "ae169b0a831a5b5a3bec55f7c8be8b1d3a859e29801acb0d5d3860bc526c82be"
 )
 DEFAULT_FIXTURE_CASES = [
     "HEALTHY",
@@ -633,6 +633,7 @@ def baseline_ui_session() -> dict[str, Any]:
         },
         "idle_expires_at": "2026-12-15T00:30:00Z",
         "absolute_expires_at": "2026-12-15T08:00:00Z",
+        "password_change_required": False,
     }
 
 
@@ -890,7 +891,7 @@ def baseline_responses(*, include_settings: bool) -> dict[str, dict[str, Any]]:
         "GET /v1/logs": response(200, baseline_logs()),
         "GET /v1/ui/overview": response(200, baseline_overview()),
         "POST /v1/ui/session": response(
-            201,
+            200,
             baseline_ui_session(),
             headers={"Set-Cookie": "session=fixture; HttpOnly; SameSite=Strict; Path=/"},
         ),

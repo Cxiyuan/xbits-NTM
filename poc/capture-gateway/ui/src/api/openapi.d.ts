@@ -521,6 +521,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/ui/password": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Change the console password (cookie session + CSRF)
+         * @description Requires the browser session and X-CSRF-Token; a bearer token is rejected. The first change is gated by the one-time ISO bootstrap token. The root credential is only created by ssh-enable, never by this call; an open SSH maintenance window is closed and root is locked.
+         */
+        post: operations["changeUiPassword"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/ui/session": {
         parameters: {
             query?: never;
@@ -530,7 +550,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Exchange the configured bearer credential for a browser session */
+        /**
+         * Exchange the console username/password for a browser session
+         * @description ISO Phase 1 console login. The bootstrap admin/xbitprobe credential is only seeded by the ISO firstboot path and is never hinted on the login page. While password_change_required is true only the session, renew, logout and password endpoints are usable. The bearer token is reserved for scripts and API clients and is never exchanged here.
+         */
         post: operations["createUiSession"];
         /** Revoke the current browser session */
         delete: operations["deleteUiSession"];
@@ -550,6 +573,30 @@ export interface paths {
         put?: never;
         /** Renew a browser session without exceeding its absolute lifetime */
         post: operations["renewUiSession"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/system/ssh-maintenance": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read the root SSH maintenance window
+         * @description status is authoritative: server_time, expires_at and root_password_login come from the root helper, never from a local timer. operator may read; bearer or cookie session with settings:read.
+         */
+        get: operations["getSshMaintenance"];
+        /**
+         * Open or close the 24h root SSH maintenance window
+         * @description Requires a browser admin session (bearer is rejected), CSRF and settings:write. Opening requires the admin password re-authentication and creates root's credential; closing locks root. Re-enabling while active is idempotent and never extends expires_at; after a manual close or an expiry a new window of at most 24h is computed. A failure returns 503 and leaves the persisted state unchanged.
+         */
+        put: operations["putSshMaintenance"];
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -1091,6 +1138,48 @@ export interface components {
             };
             idle_expires_at: components["schemas"]["Timestamp"];
             absolute_expires_at: components["schemas"]["Timestamp"];
+            /** @description True while the account still uses the ISO bootstrap password and the first token-gated password change is outstanding. */
+            password_change_required: boolean;
+        };
+        UiLoginRequest: {
+            username: string;
+            password: string;
+        };
+        PasswordChangeRequest: {
+            current_password: string;
+            new_password: string;
+            /** @description Required only for the first change while UNCOMMISSIONED. */
+            bootstrap_token?: string;
+        };
+        PasswordChangeResponse: {
+            password_changed_at: components["schemas"]["Timestamp"];
+            /**
+             * Format: date-time
+             * @description Timestamp of the last root credential creation, or null when no SSH maintenance window has been opened (root is locked).
+             */
+            root_password_rotated_at: string | null;
+            session: components["schemas"]["UiSession"];
+        };
+        SshMaintenanceState: {
+            enabled: boolean;
+            root_password_login: boolean;
+            /** Format: date-time */
+            expires_at: string | null;
+            /** Format: date-time */
+            opened_at: string | null;
+            opened_by: string | null;
+            /** Format: date-time */
+            last_auto_disabled_at: string | null;
+            server_time: components["schemas"]["Timestamp"];
+            revision?: number;
+            disable_pending?: boolean;
+        };
+        SshMaintenanceInput: {
+            enabled: boolean;
+            /** @description Required when enabled=true to re-authenticate the admin. */
+            admin_password?: string;
+            /** @default 24 */
+            hours: number;
         };
         ArtifactDownloadTicket: {
             ticket: string;
@@ -1124,11 +1213,16 @@ export interface components {
                 message: string;
                 request_id: string;
                 timestamp: components["schemas"]["Timestamp"];
+                /** @description Present only on 429 too_many_attempts responses. The Retry-After header carries the same value. */
+                retry_after_seconds?: number;
                 /** @description Optional structured semantic-validation locator. Present only on filter or settings semantic 422 responses that identify one field; omitted for other errors and for spec-level failures. No discriminator is used: clients distinguish the shapes by the presence of rule_index or category. The message field remains the complete human-readable error. When several settings fields are invalid, details identifies the first failure in canonical schema order; message describes all failures. */
                 details?: {
                     /** @description Zero-based index into FilterSpec.rules. */
                     rule_index: number;
                     /** @description Rule field name, for example src_cidrs, dst_ports, or direction. */
+                    field: string;
+                } | {
+                    /** @description Single field locator used by password-policy 422 responses (for example new_password). */
                     field: string;
                 } | {
                     category: components["schemas"]["SettingsCategory"];
@@ -2570,6 +2664,68 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
         };
     };
+    changeUiPassword: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PasswordChangeRequest"];
+            };
+        };
+        responses: {
+            /** @description Password committed. session is the refreshed UiSession with a new CSRF token and password_change_required=false. */
+            200: {
+                headers: {
+                    "Set-Cookie"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PasswordChangeResponse"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            /** @description invalid_current_password or invalid bootstrap token */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description CSRF_INVALID, password_change_required or console_session_required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description weak_password with details.field=new_password */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description root_password_rotation_failed or console_auth_unavailable; the admin password is unchanged */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
     createUiSession: {
         parameters: {
             query?: never;
@@ -2577,10 +2733,14 @@ export interface operations {
             path?: never;
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UiLoginRequest"];
+            };
+        };
         responses: {
             /** @description Browser session created; the cookie is set with HttpOnly and SameSite=Strict */
-            201: {
+            200: {
                 headers: {
                     "Set-Cookie"?: string;
                     [name: string]: unknown;
@@ -2589,7 +2749,44 @@ export interface operations {
                     "application/json": components["schemas"]["UiSession"];
                 };
             };
-            401: components["responses"]["Unauthorized"];
+            400: components["responses"]["BadRequest"];
+            /** @description invalid_credentials (unknown user or wrong password are indistinguishable) */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description account_unavailable */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description too_many_attempts with retry_after_seconds */
+            429: {
+                headers: {
+                    "Retry-After"?: number;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description console_uninitialized or console_auth_unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
         };
     };
     deleteUiSession: {
@@ -2633,6 +2830,75 @@ export interface operations {
             };
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
+        };
+    };
+    getSshMaintenance: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Current SSH maintenance window */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SshMaintenanceState"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            /** @description ssh_control_unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    putSshMaintenance: {
+        parameters: {
+            query?: never;
+            header: {
+                "Idempotency-Key": string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SshMaintenanceInput"];
+            };
+        };
+        responses: {
+            /** @description Current SSH maintenance window after the transition */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SshMaintenanceState"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            /** @description ssh_control_unavailable; state unchanged */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
         };
     };
     getUiOverview: {

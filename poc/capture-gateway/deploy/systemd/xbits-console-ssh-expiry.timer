@@ -1,0 +1,16 @@
+[Unit]
+Description=xbits probe console SSH maintenance expiry timer (1 minute)
+Documentation=file:/opt/xbits-ntm/capture-gateway/DEPLOYMENT.txt
+
+[Timer]
+# Closes the root SSH window on every minute, survives a reboot and catches up
+# a missed run. The gateway process is not involved: a crashed gateway cannot
+# leave root SSH open.
+OnBootSec=45s
+OnUnitActiveSec=60s
+AccuracySec=1s
+Persistent=true
+Unit=xbits-console-ssh-expiry.service
+
+[Install]
+WantedBy=timers.target

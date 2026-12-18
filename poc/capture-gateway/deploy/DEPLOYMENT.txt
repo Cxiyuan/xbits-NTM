@@ -568,3 +568,40 @@ Kafka connector gateway persistent local state (state_root/registration.json, --
    6.1h. Keep every backup and the old /opt/xbits-deploy, /etc/xbits, state-acc
    and marker copies in place until the joint round is accepted; do not delete
    the new tree either, so the forward migration can be repeated.
+
+===============================================================================
+14. Console account and SSH maintenance (ISO Phase 1)
+===============================================================================
+
+Web console identity
+  The Web principal is "admin" and is NOT an OS account. Its password hash is
+  stored only in /var/lib/xbits-ntm/console/admin.pbkdf2 (0600 root:root,
+  pbkdf2_sha256$<iterations>$<salt>$<key>). The OS "probe" account is a separate
+  identity and is never used for SSH. The bootstrap value admin/xbitprobe is
+  only delivered by ISO firstboot and must be changed on first login.
+
+Bootstrap token
+  First boot writes a single-use 32-byte token to /dev/console (then /dev/tty1,
+  then /var/lib/xbits-ntm/installer/web-admin-bootstrap-token.txt, 0600 root).
+  Only its versioned SHA-256 hash is stored in bootstrap-token.json (72h, used
+  flag). The token is required for the first password change and is not logged,
+  audited or included in any artifact.
+
+SSH maintenance window
+  GET/PUT /v1/system/ssh-maintenance expose a fixed <=24h root password login
+  window. Opening re-authenticates the admin password, derives
+  root = admin_password + ".xbit@probe" and writes
+  /etc/ssh/sshd_config.d/00-xbits-maintenance.conf. Closing, expiry, the boot
+  guard and any failure both restore the four "no" gates and lock root with
+  passwd -l root. The gateway process is not the timer:
+  xbits-console-ssh-expiry.timer runs every minute and
+  xbits-console-ssh-boot-guard.service runs before ssh.service. Units and the
+  helper socket are installed from poc/capture-gateway/deploy/systemd; the
+  gateway needs the xbits-admin supplementary group to reach the 0660 socket.
+
+Recovery
+  Console recovery (physical access): run
+    /opt/xbits-ntm/capture-gateway/bin/capture-gateway console-helper \
+      --offline auth-reset --principal admin
+  and type the new bootstrap password on stdin. This returns the account to the
+  UNCOMMISSIONED state and requires a new first password change.

@@ -1,0 +1,707 @@
+package consoleauth
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"syscall"
+	"time"
+)
+
+// Console state file layout (root-owned, 0700 directory):
+//
+//	state.json     0600  account metadata + SSH maintenance window (atomic)
+//	admin.pbkdf2   0600  pbkdf2_sha256$600000$salt_b64$key_b64
+//	state.lock     0600  flock for every read-modify-write
+//
+// Root's own password hash stays in /etc/shadow only; it is never copied here.
+const (
+	StateFileName     = "state.json"
+	AdminHashFileName = "admin.pbkdf2"
+	stateLockFileName = "state.lock"
+)
+
+var (
+	ErrNotInitialized          = errors.New("console account store is not initialized")
+	ErrAlreadySeeded           = errors.New("console account store is already seeded")
+	ErrStorePermissions        = errors.New("console account store permissions are invalid")
+	ErrAccountLocked           = errors.New("console account is temporarily locked")
+	ErrRevisionConflict        = errors.New("console account revision conflict")
+	ErrRootRotationFailedValue = ErrRootRotationFailed
+)
+
+// AccountPrincipal is the single Web console principal. It is deliberately not
+// the OS probe account: the OS probe credential is a separate identity and is
+// never an SSH principal.
+type AccountPrincipal struct {
+	ID          string `json:"id"`
+	DisplayName string `json:"display_name"`
+	Role        string `json:"role"`
+}
+
+// AccountMetadata is the non-secret part of the account state.
+type AccountMetadata struct {
+	Principal             AccountPrincipal `json:"principal"`
+	MustChange            bool             `json:"must_change_password"`
+	PasswordRevision      int64            `json:"password_revision"`
+	PasswordChangedAt     *time.Time       `json:"password_changed_at,omitempty"`
+	RootPasswordRotatedAt *time.Time       `json:"root_password_rotated_at,omitempty"`
+	SessionEpoch          int64            `json:"session_epoch"`
+	CreatedAt             time.Time        `json:"created_at"`
+	SeededAt              time.Time        `json:"seeded_at"`
+	SeedSource            string           `json:"seed_source,omitempty"`
+	FailedAttempts        int              `json:"failed_attempts"`
+	LockedUntil           *time.Time       `json:"locked_until,omitempty"`
+	LastChangeRequestID   string           `json:"last_change_request_id,omitempty"`
+	LastChangeChangedAt   *time.Time       `json:"last_change_changed_at,omitempty"`
+	LastChangeRotatedAt   *time.Time       `json:"last_change_rotated_at,omitempty"`
+	// Commissioned flips to true when the first token-gated password change
+	// succeeds; before that the account is UNCOMMISSIONED and every mutating
+	// verb except the token-gated password change is refused.
+	Commissioned bool `json:"commissioned"`
+}
+
+// ConsoleState is the single atomic state.json document (account + SSH window).
+type ConsoleState struct {
+	SchemaVersion int                 `json:"schema_version"`
+	Account       AccountMetadata     `json:"account"`
+	SSH           SSHMaintenanceState `json:"ssh"`
+}
+
+// AccountStatus is the non-secret account view.
+type AccountStatus struct {
+	Initialized           bool       `json:"initialized"`
+	Principal             string     `json:"principal"`
+	DisplayName           string     `json:"display_name"`
+	Role                  string     `json:"role"`
+	MustChange            bool       `json:"must_change_password"`
+	PasswordRevision      int64      `json:"password_revision"`
+	PasswordChangedAt     *time.Time `json:"password_changed_at,omitempty"`
+	RootPasswordRotatedAt *time.Time `json:"root_password_rotated_at,omitempty"`
+	SessionEpoch          int64      `json:"session_epoch"`
+	FailedAttempts        int        `json:"failed_attempts"`
+	LockedUntil           *time.Time `json:"locked_until,omitempty"`
+	Commissioned          bool       `json:"commissioned"`
+	BootstrapRequired     bool       `json:"bootstrap_required"`
+}
+
+func (state ConsoleState) AccountStatus(initialized bool) AccountStatus {
+	return AccountStatus{
+		Initialized:           initialized,
+		Principal:             state.Account.Principal.ID,
+		DisplayName:           state.Account.Principal.DisplayName,
+		Role:                  state.Account.Principal.Role,
+		MustChange:            state.Account.MustChange,
+		PasswordRevision:      state.Account.PasswordRevision,
+		PasswordChangedAt:     state.Account.PasswordChangedAt,
+		RootPasswordRotatedAt: state.Account.RootPasswordRotatedAt,
+		SessionEpoch:          state.Account.SessionEpoch,
+		FailedAttempts:        state.Account.FailedAttempts,
+		LockedUntil:           state.Account.LockedUntil,
+		Commissioned:          state.Account.Commissioned,
+		BootstrapRequired:     !state.Account.Commissioned,
+	}
+}
+
+// HelperStatus is the `status` verb payload: both account and SSH window.
+type HelperStatus struct {
+	Account AccountStatus `json:"account"`
+	SSH     SSHStatus     `json:"ssh"`
+}
+
+// StateStore owns the root-only console state directory.
+type StateStore struct {
+	Dir        string
+	Iterations int64
+	Now        func() time.Time
+}
+
+// NewStateStore returns a store rooted at dir with the default PBKDF2 work factor.
+func NewStateStore(dir string) *StateStore {
+	return &StateStore{Dir: dir, Iterations: DefaultPasswordIterations, Now: time.Now}
+}
+
+func (s *StateStore) now() time.Time {
+	if s.Now != nil {
+		return s.Now().UTC()
+	}
+	return time.Now().UTC()
+}
+
+func (s *StateStore) iterationCount() int64 {
+	if s.Iterations > 0 {
+		return s.Iterations
+	}
+	return DefaultPasswordIterations
+}
+
+// EnsureDir creates and verifies the 0700 console directory.
+func (s *StateStore) EnsureDir() error {
+	if s.Dir == "" {
+		return errors.New("console state directory is not configured")
+	}
+	if err := os.MkdirAll(s.Dir, 0o700); err != nil {
+		return fmt.Errorf("create console state directory: %w", err)
+	}
+	info, err := os.Lstat(s.Dir)
+	if err != nil {
+		return err
+	}
+	if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+		return ErrStorePermissions
+	}
+	if info.Mode().Perm()&0o077 != 0 {
+		if err := os.Chmod(s.Dir, 0o700); err != nil {
+			return ErrStorePermissions
+		}
+	}
+	return nil
+}
+
+// WithLock runs fn under the exclusive state flock.
+func (s *StateStore) WithLock(fn func() error) error {
+	if err := s.EnsureDir(); err != nil {
+		return err
+	}
+	file, err := os.OpenFile(filepath.Join(s.Dir, stateLockFileName), os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = file.Close() }()
+	if err := syscall.Flock(int(file.Fd()), syscall.LOCK_EX); err != nil {
+		return err
+	}
+	defer func() { _ = syscall.Flock(int(file.Fd()), syscall.LOCK_UN) }()
+	return fn()
+}
+
+// LoadState reads state.json, defaulting to the disabled baseline when absent.
+func (s *StateStore) LoadState() (ConsoleState, error) {
+	path := filepath.Join(s.Dir, StateFileName)
+	info, err := os.Lstat(path)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return ConsoleState{SchemaVersion: AccountSchemaVersion}, nil
+		}
+		return ConsoleState{}, err
+	}
+	if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() || info.Mode().Perm()&0o077 != 0 {
+		return ConsoleState{}, ErrStorePermissions
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return ConsoleState{}, err
+	}
+	var state ConsoleState
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&state); err != nil {
+		return ConsoleState{}, fmt.Errorf("decode console state: %w", err)
+	}
+	if err := ensureNoTrailing(decoder); err != nil {
+		return ConsoleState{}, err
+	}
+	if state.SchemaVersion == 0 {
+		state.SchemaVersion = AccountSchemaVersion
+	}
+	if state.SchemaVersion != AccountSchemaVersion {
+		return ConsoleState{}, errors.New("console state schema is unsupported")
+	}
+	return state, nil
+}
+
+// SaveState persists state.json atomically as 0600.
+func (s *StateStore) SaveState(state ConsoleState) error {
+	if state.SchemaVersion == 0 {
+		state.SchemaVersion = AccountSchemaVersion
+	}
+	payload, err := json.MarshalIndent(state, "", "  ")
+	if err != nil {
+		return err
+	}
+	return writeFileAtomic(s.Dir, StateFileName, append(payload, '\n'), 0o600)
+}
+
+// LoadPassword reads admin.pbkdf2. ErrNotInitialized means no account exists.
+func (s *StateStore) LoadPassword() (PasswordRecord, error) {
+	path := filepath.Join(s.Dir, AdminHashFileName)
+	info, err := os.Lstat(path)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return PasswordRecord{}, ErrNotInitialized
+		}
+		return PasswordRecord{}, err
+	}
+	if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() || info.Mode().Perm()&0o077 != 0 {
+		return PasswordRecord{}, ErrStorePermissions
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return PasswordRecord{}, err
+	}
+	return ParsePasswordLine(string(raw))
+}
+
+// SavePassword writes admin.pbkdf2 as 0600 in the frozen line format.
+func (s *StateStore) SavePassword(record PasswordRecord) error {
+	line, err := record.Line()
+	if err != nil {
+		return err
+	}
+	return writeFileAtomic(s.Dir, AdminHashFileName, []byte(line+"\n"), 0o600)
+}
+
+// AccountStatus returns the current account status.
+func (s *StateStore) AccountStatus() (AccountStatus, error) {
+	state, err := s.LoadState()
+	if err != nil {
+		return AccountStatus{}, err
+	}
+	if _, err := s.LoadPassword(); err != nil {
+		if errors.Is(err, ErrNotInitialized) {
+			return AccountStatus{Initialized: false}, nil
+		}
+		return AccountStatus{}, err
+	}
+	return state.AccountStatus(true), nil
+}
+
+// Status returns the `status` verb payload.
+func (s *StateStore) Status() (HelperStatus, error) {
+	state, err := s.LoadState()
+	if err != nil {
+		return HelperStatus{}, err
+	}
+	account := AccountStatus{Initialized: false}
+	if _, err := s.LoadPassword(); err == nil {
+		account = state.AccountStatus(true)
+	} else if !errors.Is(err, ErrNotInitialized) {
+		return HelperStatus{}, err
+	}
+	return HelperStatus{Account: account, SSH: state.SSH.Status(s.now())}, nil
+}
+
+// SeedResult carries the one-time bootstrap token back to the offline caller.
+type SeedResult struct {
+	Status         AccountStatus
+	BootstrapToken string
+}
+
+// Seed creates the account with the bootstrap password and must_change=true. It
+// returns the one-time bootstrap token that must be delivered on /dev/console
+// and consumed by the first password change.
+func (v *Vault) Seed(principalID, password, source string) (SeedResult, error) {
+	var result SeedResult
+	err := v.Store.WithLock(func() error {
+		if _, err := v.Store.LoadPassword(); err == nil {
+			return ErrAlreadySeeded
+		} else if !errors.Is(err, ErrNotInitialized) {
+			return err
+		}
+		if err := validateSeedPassword(password); err != nil {
+			return err
+		}
+		now := v.Store.now()
+		record, err := NewPasswordRecord(password, v.Store.iterationCount(), 1)
+		if err != nil {
+			return err
+		}
+		bootstrapToken, err := newBootstrapToken()
+		if err != nil {
+			return err
+		}
+		state, err := v.Store.LoadState()
+		if err != nil {
+			return err
+		}
+		state.Account = AccountMetadata{
+			Principal: AccountPrincipal{
+				ID:          principalID,
+				DisplayName: PrincipalAdminDisplayName,
+				Role:        PrincipalAdminRole,
+			},
+			MustChange:       true,
+			PasswordRevision: 1,
+			SessionEpoch:     1,
+			CreatedAt:        now,
+			SeededAt:         now,
+			SeedSource:       source,
+		}
+		if err := v.Store.SavePassword(record); err != nil {
+			return err
+		}
+		if err := v.Store.SaveBootstrapToken(NewBootstrapTokenState(bootstrapToken, now)); err != nil {
+			_ = os.Remove(filepath.Join(v.Store.Dir, AdminHashFileName))
+			return err
+		}
+		if err := v.Store.SaveState(state); err != nil {
+			_ = os.Remove(filepath.Join(v.Store.Dir, AdminHashFileName))
+			return err
+		}
+		result.Status = state.AccountStatus(true)
+		result.BootstrapToken = bootstrapToken
+		return nil
+	})
+	return result, err
+}
+
+// ResetPassword replaces the password and forces a change on next login.
+func (v *Vault) ResetPassword(principalID, password string) (AccountStatus, error) {
+	var status AccountStatus
+	err := v.Store.WithLock(func() error {
+		state, err := v.Store.LoadState()
+		if err != nil {
+			return err
+		}
+		record, err := NewPasswordRecord(password, v.Store.iterationCount(), state.Account.PasswordRevision+1)
+		if err != nil {
+			return err
+		}
+		state.Account.MustChange = true
+		state.Account.PasswordRevision = record.Revision
+		state.Account.SessionEpoch++
+		state.Account.FailedAttempts = 0
+		state.Account.LockedUntil = nil
+		state.Account.PasswordChangedAt = nil
+		state.Account.RootPasswordRotatedAt = nil
+		if state.Account.Principal.ID == "" {
+			state.Account.Principal = AccountPrincipal{ID: principalID, DisplayName: PrincipalAdminDisplayName, Role: PrincipalAdminRole}
+		}
+		if err := v.Store.SavePassword(record); err != nil {
+			return err
+		}
+		if err := v.Store.SaveState(state); err != nil {
+			return err
+		}
+		status = state.AccountStatus(true)
+		return nil
+	})
+	return status, err
+}
+
+// VerifyResult is the outcome of a credential check.
+type VerifyResult struct {
+	Status            AccountStatus
+	Match             bool
+	Locked            bool
+	RetryAfterSeconds int
+}
+
+// Vault layers the frozen policy (lockout, password rules) over the store.
+type Vault struct {
+	Store             *StateStore
+	MaxFailedAttempts int
+	Lockout           time.Duration
+}
+
+// NewVault returns a vault using the frozen 5-failure/300s policy defaults.
+func NewVault(store *StateStore) *Vault {
+	return &Vault{Store: store, MaxFailedAttempts: DefaultMaxFailedAttempts, Lockout: DefaultLockoutDuration}
+}
+
+func (v *Vault) maxFailed() int {
+	if v.MaxFailedAttempts > 0 {
+		return v.MaxFailedAttempts
+	}
+	return DefaultMaxFailedAttempts
+}
+
+func (v *Vault) lockout() time.Duration {
+	if v.Lockout > 0 {
+		return v.Lockout
+	}
+	return DefaultLockoutDuration
+}
+
+// Verify checks a login credential and persists failures/lockout.
+func (v *Vault) Verify(username, password string) (VerifyResult, error) {
+	var result VerifyResult
+	err := v.Store.WithLock(func() error {
+		state, err := v.Store.LoadState()
+		if err != nil {
+			return err
+		}
+		record, err := v.Store.LoadPassword()
+		if err != nil {
+			return err
+		}
+		now := v.Store.now()
+		result.Status = state.AccountStatus(true)
+		if state.Account.LockedUntil != nil && now.Before(*state.Account.LockedUntil) {
+			result.Locked = true
+			result.RetryAfterSeconds = retryAfterSeconds(now, *state.Account.LockedUntil)
+			return ErrAccountLocked
+		}
+		if username != state.Account.Principal.ID || !record.Verify(password) {
+			state.Account.FailedAttempts++
+			if state.Account.FailedAttempts >= v.maxFailed() {
+				until := now.Add(v.lockout())
+				state.Account.LockedUntil = &until
+				_ = v.Store.SaveState(state)
+				result.Locked = true
+				result.RetryAfterSeconds = retryAfterSeconds(now, until)
+				result.Status = state.AccountStatus(true)
+				return ErrAccountLocked
+			}
+			_ = v.Store.SaveState(state)
+			result.Status = state.AccountStatus(true)
+			return errors.New("invalid credentials")
+		}
+		state.Account.FailedAttempts = 0
+		state.Account.LockedUntil = nil
+		if err := v.Store.SaveState(state); err != nil {
+			return err
+		}
+		result.Match = true
+		result.Status = state.AccountStatus(true)
+		return nil
+	})
+	return result, err
+}
+
+// ChangeRequest is the frozen POST /v1/ui/password payload plus session context.
+type ChangeRequest struct {
+	Username         string
+	CurrentPassword  string
+	NewPassword      string
+	BootstrapToken   string
+	ExpectedRevision int64
+	RequestID        string
+}
+
+// ChangeResult carries only timestamps and revisions, never secrets.
+type ChangeResult struct {
+	PasswordChangedAt     time.Time  `json:"password_changed_at"`
+	RootPasswordRotatedAt *time.Time `json:"root_password_rotated_at"`
+	PasswordRevision      int64      `json:"password_revision"`
+	SessionEpoch          int64      `json:"session_epoch"`
+}
+
+// Host performs the privileged actions of the root console helper. Production
+// uses SystemHost; tests inject a fake.
+type Host interface {
+	RotateRootPassword(ctx context.Context, derivedPassword string) error
+	LockRootPassword(ctx context.Context) error
+	ApplySSHD(ctx context.Context, enabled bool) error
+	SSHTimerActive(ctx context.Context) (bool, error)
+}
+
+// ChangePassword rotates root first and only then commits the new admin hash.
+// Any failure leaves the admin password unchanged and rolls root back.
+func (v *Vault) ChangePassword(ctx context.Context, req ChangeRequest, host Host) (ChangeResult, error) {
+	var result ChangeResult
+	err := v.Store.WithLock(func() error {
+		state, err := v.Store.LoadState()
+		if err != nil {
+			return err
+		}
+		record, err := v.Store.LoadPassword()
+		if err != nil {
+			return err
+		}
+		now := v.Store.now()
+		if state.Account.LockedUntil != nil && now.Before(*state.Account.LockedUntil) {
+			return ErrAccountLocked
+		}
+		if req.RequestID != "" && state.Account.LastChangeRequestID == req.RequestID && record.Verify(req.NewPassword) {
+			result = resultFromState(state)
+			return nil
+		}
+		if req.ExpectedRevision > 0 && req.ExpectedRevision != state.Account.PasswordRevision {
+			return ErrRevisionConflict
+		}
+		if req.Username != state.Account.Principal.ID || !record.Verify(req.CurrentPassword) {
+			return errInvalidCurrentPassword
+		}
+		var bootstrapDoc BootstrapTokenState
+		if !state.Account.Commissioned {
+			// First password change is gated by the one-time console token. A
+			// missing/incorrect/expired/used token is indistinguishable from a
+			// bad password so the account state is never disclosed.
+			doc, err := v.Store.LoadBootstrapToken()
+			if err != nil {
+				return ErrBootstrapTokenRequired
+			}
+			if !doc.Active(now) || !constantTimeHashEqual(doc.TokenHash, HashToken(req.BootstrapToken)) {
+				return ErrBootstrapTokenRequired
+			}
+			bootstrapDoc = doc
+		}
+		if err := ValidateNewPassword(req.NewPassword, req.CurrentPassword); err != nil {
+			return err
+		}
+		changed := now
+		next, err := NewPasswordRecord(req.NewPassword, v.Store.iterationCount(), state.Account.PasswordRevision+1)
+		if err != nil {
+			return fmt.Errorf("%w: could not derive password record", ErrRootRotationFailed)
+		}
+		if err := v.Store.SavePassword(next); err != nil {
+			return fmt.Errorf("%w: account write failed", ErrRootRotationFailed)
+		}
+		wasMustChange := state.Account.MustChange
+		state.Account.MustChange = false
+		state.Account.PasswordRevision = next.Revision
+		state.Account.PasswordChangedAt = &changed
+		state.Account.SessionEpoch++
+		state.Account.FailedAttempts = 0
+		state.Account.LockedUntil = nil
+		state.Account.LastChangeRequestID = req.RequestID
+		state.Account.LastChangeChangedAt = &changed
+		if !state.Account.Commissioned {
+			state.Account.Commissioned = true
+			state.Account.MustChange = false
+		}
+		_ = wasMustChange
+		if state.SSH.Active(now) {
+			// C1: the root credential only exists inside an ssh-enable
+			// transaction. A password change closes the window and locks root
+			// instead of silently re-deriving a new root credential.
+			if err := host.ApplySSHD(ctx, false); err != nil {
+				_ = v.Store.SavePassword(record)
+				return fmt.Errorf("%w: could not close the ssh window", ErrRootRotationFailed)
+			}
+			if err := host.LockRootPassword(ctx); err != nil {
+				_ = v.Store.SavePassword(record)
+				return fmt.Errorf("%w: could not lock root", ErrRootRotationFailed)
+			}
+			state.SSH.Enabled = false
+			state.SSH.OpenedAt = nil
+			state.SSH.ExpiresAt = nil
+			state.SSH.OpenedBy = ""
+			state.SSH.Revision++
+		}
+		if err := v.Store.SaveState(state); err != nil {
+			// Restore the previous hash so the admin password is unchanged.
+			_ = v.Store.SavePassword(record)
+			return fmt.Errorf("%w: account write failed", ErrRootRotationFailed)
+		}
+		if state.Account.Commissioned && bootstrapDoc.TokenHash != "" {
+			// Same flock/txn: mark the one-time token used and drop the fallback
+			// copy only after the new password and the commissioned state commit.
+			consumed := now
+			bootstrapDoc.Used = true
+			bootstrapDoc.UsedAt = &consumed
+			if err := v.Store.SaveBootstrapToken(bootstrapDoc); err != nil {
+				return fmt.Errorf("%w: bootstrap token could not be marked used", ErrRootRotationFailed)
+			}
+			_ = os.Remove(InstallerBootstrapFallbackPath)
+		}
+		result = resultFromState(state)
+		return nil
+	})
+	return result, err
+}
+
+// ErrRootRotationFailed maps every password-change host failure to the frozen
+// 503 root_password_rotation_failed response.
+var ErrRootRotationFailed = errors.New("root password rotation failed")
+
+func resultFromState(state ConsoleState) ChangeResult {
+	result := ChangeResult{
+		PasswordRevision: state.Account.PasswordRevision,
+		SessionEpoch:     state.Account.SessionEpoch,
+	}
+	if state.Account.PasswordChangedAt != nil {
+		result.PasswordChangedAt = *state.Account.PasswordChangedAt
+	}
+	result.RootPasswordRotatedAt = state.Account.RootPasswordRotatedAt
+	if state.Account.LastChangeChangedAt != nil {
+		result.PasswordChangedAt = *state.Account.LastChangeChangedAt
+	}
+	if state.Account.LastChangeRotatedAt != nil {
+		result.RootPasswordRotatedAt = state.Account.LastChangeRotatedAt
+	}
+	return result
+}
+
+func retryAfterSeconds(now, until time.Time) int {
+	remaining := until.Sub(now)
+	if remaining <= 0 {
+		return 0
+	}
+	return int((remaining + time.Second - 1) / time.Second)
+}
+
+// bytesReader and ensureNoTrailing are shared strict-JSON helpers.
+func bytesReader(raw []byte) *bytes.Reader { return bytes.NewReader(raw) }
+
+func ensureNoTrailing(decoder *json.Decoder) error {
+	var extra any
+	if err := decoder.Decode(&extra); err != io.EOF {
+		if err == nil {
+			return errors.New("trailing JSON value")
+		}
+		return err
+	}
+	return nil
+}
+
+// writeFileAtomic writes payload with mode under dir using temp -> fsync ->
+// rename -> fsync(dir).
+func writeFileAtomic(dir, name string, payload []byte, mode os.FileMode) error {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	path := filepath.Join(dir, name)
+	temp, err := os.OpenFile(path+".tmp", os.O_CREATE|os.O_TRUNC|os.O_WRONLY, mode)
+	if err != nil {
+		return err
+	}
+	if _, err := temp.Write(payload); err != nil {
+		_ = temp.Close()
+		_ = os.Remove(temp.Name())
+		return err
+	}
+	if err := temp.Sync(); err != nil {
+		_ = temp.Close()
+		_ = os.Remove(temp.Name())
+		return err
+	}
+	if err := temp.Close(); err != nil {
+		_ = os.Remove(temp.Name())
+		return err
+	}
+	if err := os.Rename(temp.Name(), path); err != nil {
+		_ = os.Remove(temp.Name())
+		return err
+	}
+	handle, err := os.Open(dir)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = handle.Close() }()
+	return handle.Sync()
+}
+
+// BootstrapTokenTTL bounds how long the first-boot console token stays valid.
+const BootstrapTokenTTL = 72 * time.Hour
+
+// ErrBootstrapTokenRequired is returned when the first password change does not
+// carry the valid one-time console token.
+var ErrBootstrapTokenRequired = errors.New("bootstrap token is required")
+
+// errInvalidCurrentPassword is the internal sentinel for a failed current check.
+var errInvalidCurrentPassword = errors.New("invalid current password")
+
+func newBootstrapToken() (string, error) {
+	return randomToken(32)
+}
+
+// validateSeedPassword accepts the short bootstrap value while still rejecting
+// control characters and ':' (which would corrupt the chpasswd line format).
+func validateSeedPassword(password string) error {
+	if len(password) == 0 || len(password) > MaxPasswordBytes {
+		return errors.New("seed password length is invalid")
+	}
+	for _, r := range password {
+		if r < 0x20 || r == 0x7f || r == ':' {
+			return errors.New("seed password contains an invalid character")
+		}
+	}
+	return nil
+}

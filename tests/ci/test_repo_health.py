@@ -1217,3 +1217,34 @@ class ProbeControlCiRepoTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ConsoleSystemRouteRepoTests(unittest.TestCase):
+    """Positive/negative coverage for the /v1/system frozen route set."""
+
+    def setUp(self) -> None:
+        self.rh = load_repo_health()
+
+    def test_declared_route_set_passes(self) -> None:
+        source = (
+            's.mux.HandleFunc("GET /v1/system/ssh-maintenance", s.getSSHMaintenance)\n'
+            's.mux.HandleFunc("PUT /v1/system/ssh-maintenance", s.putSSHMaintenance)\n'
+        )
+        self.rh._check_system_route_set(source)
+
+    def test_missing_route_is_rejected(self) -> None:
+        with self.assertRaises(AssertionError) as raised:
+            self.rh._check_system_route_set(
+                's.mux.HandleFunc("GET /v1/system/ssh-maintenance", s.getSSHMaintenance)\n'
+            )
+        self.assertIn("missing", str(raised.exception))
+
+    def test_extra_route_is_rejected(self) -> None:
+        source = (
+            's.mux.HandleFunc("GET /v1/system/ssh-maintenance", s.getSSHMaintenance)\n'
+            's.mux.HandleFunc("PUT /v1/system/ssh-maintenance", s.putSSHMaintenance)\n'
+            's.mux.HandleFunc("POST /v1/system/reboot", s.reboot)\n'
+        )
+        with self.assertRaises(AssertionError) as raised:
+            self.rh._check_system_route_set(source)
+        self.assertIn("extra", str(raised.exception))

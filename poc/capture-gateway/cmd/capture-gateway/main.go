@@ -29,6 +29,15 @@ var (
 )
 
 func main() {
+	// console-helper is the root-owned privileged entry point of the same
+	// binary; it is dispatched before the gateway flag set is parsed.
+	if len(os.Args) > 1 && os.Args[1] == "console-helper" {
+		if err := runConsoleHelper(os.Args[2:]); err != nil {
+			fmt.Fprintln(os.Stderr, "console-helper:", err)
+			os.Exit(1)
+		}
+		return
+	}
 	if err := run(); err != nil {
 		slog.Error("capture gateway exited", "error", err)
 		os.Exit(1)
@@ -276,8 +285,10 @@ func run() error {
 		}
 	}()
 
+	consoleService := buildConsoleService(rootContext, logger)
 	handler := api.New(service, token)
-	handler.ConfigureSettings(settingsService, nil)
+	handler.ConfigureSettings(settingsService, api.ConsoleSettingsAuthenticator(consoleService))
+	handler.ConfigureConsole(consoleService)
 	httpServer := &http.Server{
 		Addr:              cfg.Management.Listen,
 		Handler:           handler,

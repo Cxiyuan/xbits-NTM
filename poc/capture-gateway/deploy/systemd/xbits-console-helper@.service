@@ -1,0 +1,34 @@
+[Unit]
+Description=xbits probe console root helper (socket-activated)
+Documentation=file:/opt/xbits-ntm/capture-gateway/DEPLOYMENT.txt
+Requires=xbits-console-helper.socket
+
+[Service]
+Type=oneshot
+# The helper is the same binary as the gateway; it dispatches on the
+# console-helper subcommand before any gateway flag is parsed.
+ExecStart=/opt/xbits-ntm/capture-gateway/bin/capture-gateway console-helper --socket
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+SyslogIdentifier=xbits-console-control
+User=root
+Group=root
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectHome=yes
+ProtectSystem=strict
+# chpasswd needs /etc/shadow + /etc/passwd + /etc/.pwd.lock; the sshd drop-in and
+# the console state are the only other writable paths.
+ReadWritePaths=/etc/ssh/sshd_config.d /etc/shadow /etc/passwd /etc/.pwd.lock /var/lib/xbits-ntm/console /run/xbits/console
+RestrictAddressFamilies=AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallFilter=@system-service
+UMask=0077
+LimitCORE=0
+TimeoutStartSec=10s
+TimeoutStopSec=5s

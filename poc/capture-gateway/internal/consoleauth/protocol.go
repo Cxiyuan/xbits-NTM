@@ -1,0 +1,244 @@
+package consoleauth
+
+import (
+	"encoding/binary"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"time"
+)
+
+const (
+	// HelperProtocolVersion is the frozen wire version. A single JSON frame per
+	// connection is at most 4096 bytes and must carry version 1.
+	HelperProtocolVersion = 1
+	// MaxHelperFrame bounds a single length-prefixed helper message.
+	MaxHelperFrame = 4096
+	// HelperTimeout bounds one helper exchange, including the privileged action.
+	HelperTimeout = 5 * time.Second
+)
+
+// Fixed helper verbs. The helper accepts no shell, no arbitrary command and no
+// path argument.
+const (
+	VerbStatus                  = "status"
+	VerbAuthVerify              = "auth-verify"
+	VerbChangePassword          = "change-password"
+	VerbBootstrapChangePassword = "bootstrap-change-password"
+	VerbSSHEnable               = "ssh-enable"
+	VerbDisable                 = "disable"
+	VerbRotateRootPassword      = "rotate-root-password"
+	VerbOfflineReconcile        = "offline-reconcile"
+	VerbSSHBootGuard            = "ssh-boot-guard"
+	// Offline/root-only verbs.
+	VerbAuthSeed  = "auth-seed"
+	VerbAuthReset = "auth-reset"
+)
+
+// Stable helper result codes (ISO frozen E_* mapping).
+const (
+	CodeOK         = "OK"
+	CodeProtocol   = "E_PROTOCOL"
+	CodePeer       = "E_PEER"
+	CodeOperation  = "E_OPERATION"
+	CodeValidation = "E_VALIDATION"
+	CodeAuth       = "E_AUTH"
+	CodeMustChange = "E_MUST_CHANGE"
+	CodeState      = "E_STATE"
+	CodeSSH        = "E_SSH"
+	CodeInternal   = "E_INTERNAL"
+)
+
+// Request is one helper call.
+type Request struct {
+	Version   int             `json:"version"`
+	Verb      string          `json:"verb"`
+	RequestID string          `json:"request_id,omitempty"`
+	Payload   json.RawMessage `json:"payload,omitempty"`
+}
+
+// Response is one helper result.
+type Response struct {
+	Version           int             `json:"version"`
+	OK                bool            `json:"ok"`
+	Code              string          `json:"code"`
+	Message           string          `json:"message,omitempty"`
+	RequestID         string          `json:"request_id,omitempty"`
+	Receipt           string          `json:"receipt,omitempty"`
+	RetryAfterSeconds int             `json:"retry_after_seconds,omitempty"`
+	Data              json.RawMessage `json:"data,omitempty"`
+}
+
+// VerifyPayload is the auth-verify request payload.
+type VerifyPayload struct {
+	Username string `json:"username"`
+	Password string `json:"password"`
+	SourceIP string `json:"source_ip,omitempty"`
+}
+
+// ChangePasswordPayload is the change-password request payload. In must_change
+// state BootstrapToken is mandatory; the token is verified against its stored
+// hash and consumed exactly once.
+type ChangePasswordPayload struct {
+	Username         string `json:"username"`
+	CurrentPassword  string `json:"current_password"`
+	NewPassword      string `json:"new_password"`
+	BootstrapToken   string `json:"bootstrap_token,omitempty"`
+	ExpectedRevision int64  `json:"expected_revision,omitempty"`
+	RequestID        string `json:"request_id,omitempty"`
+}
+
+// SSHEnablePayload is the ssh-enable request payload. Opening root SSH always
+// requires the admin password so the helper re-authenticates the caller; the
+// window is fixed to 1..24 hours.
+type SSHEnablePayload struct {
+	AdminPassword string `json:"admin_password"`
+	Hours         int    `json:"hours,omitempty"`
+	Actor         string `json:"actor,omitempty"`
+	RequestID     string `json:"request_id,omitempty"`
+}
+
+// SSHDisablePayload is the disable payload. Closing never needs a password.
+type SSHDisablePayload struct {
+	Actor     string `json:"actor,omitempty"`
+	Reason    string `json:"reason,omitempty"`
+	RequestID string `json:"request_id,omitempty"`
+}
+
+// SeedPayload is the root/offline auth-seed, auth-reset and rotate payload.
+type SeedPayload struct {
+	Principal string `json:"principal,omitempty"`
+	Password  string `json:"password"`
+	Source    string `json:"source,omitempty"`
+}
+
+// WriteFrame writes a u32be length prefix plus payload.
+func WriteFrame(writer io.Writer, payload []byte) error {
+	if len(payload) > MaxHelperFrame {
+		return fmt.Errorf("helper frame is %d bytes, limit is %d", len(payload), MaxHelperFrame)
+	}
+	var header [4]byte
+	binary.BigEndian.PutUint32(header[:], uint32(len(payload)))
+	if _, err := writer.Write(header[:]); err != nil {
+		return err
+	}
+	_, err := writer.Write(payload)
+	return err
+}
+
+// ReadFrame reads one length-prefixed payload, rejecting oversize frames.
+func ReadFrame(reader io.Reader) ([]byte, error) {
+	var header [4]byte
+	if _, err := io.ReadFull(reader, header[:]); err != nil {
+		return nil, err
+	}
+	size := binary.BigEndian.Uint32(header[:])
+	if size == 0 || size > MaxHelperFrame {
+		return nil, fmt.Errorf("helper frame size %d is invalid", size)
+	}
+	payload := make([]byte, size)
+	if _, err := io.ReadFull(reader, payload); err != nil {
+		return nil, err
+	}
+	return payload, nil
+}
+
+// DecodeRequest strictly decodes a helper request: version 1, no unknown
+// fields, no trailing data and no duplicate top-level keys.
+func DecodeRequest(payload []byte) (Request, error) {
+	if err := rejectDuplicateTopLevelKeys(payload); err != nil {
+		return Request{}, err
+	}
+	var request Request
+	decoder := json.NewDecoder(bytesReader(payload))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&request); err != nil {
+		return Request{}, err
+	}
+	if err := ensureNoTrailing(decoder); err != nil {
+		return Request{}, err
+	}
+	if request.Version != HelperProtocolVersion {
+		return Request{}, errors.New("unsupported helper protocol version")
+	}
+	if request.RequestID != "" && !ValidRequestID(request.RequestID) {
+		return Request{}, errors.New("request_id is invalid")
+	}
+	return request, nil
+}
+
+// EncodeResponse marshals a helper response.
+func EncodeResponse(response Response) ([]byte, error) {
+	response.Version = HelperProtocolVersion
+	if response.Code == "" {
+		if response.OK {
+			response.Code = CodeOK
+		} else {
+			response.Code = CodeProtocol
+		}
+	}
+	return json.Marshal(response)
+}
+
+// ErrorFromResponse maps a helper failure code onto the frozen HTTP API error.
+func ErrorFromResponse(response Response) *Error {
+	switch response.Code {
+	case CodeOK:
+		return nil
+	case CodeProtocol, CodeOperation:
+		return newError(http.StatusBadRequest, "invalid_request", "console helper rejected the request")
+	case CodePeer:
+		return newError(http.StatusForbidden, "forbidden", "console helper rejected the caller")
+	case CodeValidation:
+		return ErrWeakPassword("rejected by the console policy")
+	case CodeAuth:
+		return newError(http.StatusUnauthorized, "invalid_credentials", "username or password is incorrect")
+	case CodeMustChange:
+		return newError(http.StatusForbidden, "password_change_required", "the bootstrap password must be changed before using this endpoint")
+	case CodeState:
+		return ErrSSHControlUnavailable("console state could not be written; state was not changed")
+	case CodeSSH:
+		return ErrSSHControlUnavailable("ssh maintenance control is unavailable; state was not changed")
+	case CodeInternal:
+		return newError(http.StatusInternalServerError, "internal_error", "console helper failed")
+	default:
+		return newError(http.StatusBadRequest, "invalid_request", "console helper rejected the request")
+	}
+}
+
+// rejectDuplicateTopLevelKeys rejects a JSON object that repeats a top-level
+// key. encoding/json silently keeps the last value otherwise, which is unsafe
+// for an authorization protocol.
+func rejectDuplicateTopLevelKeys(payload []byte) error {
+	decoder := json.NewDecoder(bytesReader(payload))
+	token, err := decoder.Token()
+	if err != nil {
+		return err
+	}
+	if delim, ok := token.(json.Delim); !ok || delim != '{' {
+		return errors.New("helper frame must be a JSON object")
+	}
+	seen := make(map[string]struct{})
+	for decoder.More() {
+		keyToken, err := decoder.Token()
+		if err != nil {
+			return err
+		}
+		key, ok := keyToken.(string)
+		if !ok {
+			return errors.New("helper frame has a non-string key")
+		}
+		if _, duplicate := seen[key]; duplicate {
+			return fmt.Errorf("helper frame repeats key %q", key)
+		}
+		seen[key] = struct{}{}
+		var skipped json.RawMessage
+		if err := decoder.Decode(&skipped); err != nil {
+			return err
+		}
+	}
+	_, err = decoder.Token()
+	return err
+}

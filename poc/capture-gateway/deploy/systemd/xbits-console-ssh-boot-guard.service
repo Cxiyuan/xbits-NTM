@@ -1,0 +1,26 @@
+[Unit]
+Description=xbits probe console sshd boot guard
+Documentation=file:/opt/xbits-ntm/capture-gateway/DEPLOYMENT.txt
+Before=ssh.service
+Wants=ssh.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/opt/xbits-ntm/capture-gateway/bin/capture-gateway console-helper --offline ssh-boot-guard
+SyslogIdentifier=xbits-console-control
+User=root
+Group=root
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectHome=yes
+ProtectSystem=strict
+ReadWritePaths=/etc/ssh/sshd_config.d /etc/shadow /etc/passwd /etc/.pwd.lock /var/lib/xbits-ntm/console
+RestrictAddressFamilies=AF_UNIX
+UMask=0077
+LimitCORE=0
+TimeoutStartSec=30s
+
+[Install]
+WantedBy=ssh.service

@@ -2963,6 +2963,7 @@ def _check_settings_contract(openapi: dict[str, Any]) -> None:
     if required_sets != {
         frozenset({"rule_index", "field"}),
         frozenset({"category", "field"}),
+        frozenset({"field"}),
     }:
         raise AssertionError("ErrorEnvelope details oneOf shapes drifted")
     if any(item.get("additionalProperties") is not False for item in variants):
@@ -3021,6 +3022,31 @@ def _check_pending_contract_operations(pending_text: str, api_source: str) -> No
         )
 
 
+def _check_system_route_set(api_source: str) -> None:
+    """Fail closed unless the /v1/system namespace is exactly the SSH window."""
+    route_pattern = re.compile(
+        r'HandleFunc\("((?:GET|POST|PUT|DELETE|PATCH))\s+(/v1/system(?:/[^"]*)?)"'
+    )
+    implemented: set[str] = set()
+    for raw_line in api_source.splitlines():
+        line = raw_line.split("//", 1)[0]
+        match = route_pattern.search(line)
+        if match is None:
+            continue
+        method, path = match.group(1), match.group(2)
+        implemented.add(f"{method} {re.sub(r'{[^}]+}', '{}', path)}")
+    expected = {
+        "GET /v1/system/ssh-maintenance",
+        "PUT /v1/system/ssh-maintenance",
+    }
+    if implemented != expected:
+        missing = sorted(expected - implemented)
+        extra = sorted(implemented - expected)
+        raise AssertionError(
+            f"/v1/system route set drifted: missing={missing}, extra={extra}"
+        )
+
+
 def check_capture_contract() -> str:
     gateway_root = ROOT / "poc" / "capture-gateway"
     go_mod = (gateway_root / "go.mod").read_text(encoding="utf-8")
@@ -3040,6 +3066,9 @@ def check_capture_contract() -> str:
     _check_pending_contract_operations(
         (gateway_root / "deploy" / "known-deviations.txt").read_text(encoding="utf-8"),
         (gateway_root / "internal" / "api" / "server.go").read_text(encoding="utf-8"),
+    )
+    _check_system_route_set(
+        (gateway_root / "internal" / "api" / "server.go").read_text(encoding="utf-8")
     )
     paths = openapi.get("paths", {})
     for required_path in (
@@ -3062,6 +3091,8 @@ def check_capture_contract() -> str:
         "/v1/logs",
         "/v1/ui/session",
         "/v1/ui/session/renew",
+        "/v1/ui/password",
+        "/v1/system/ssh-maintenance",
         "/v1/ui/overview",
         "/healthz",
         "/readyz",

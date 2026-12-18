@@ -1,0 +1,362 @@
+package api
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/Cxiyuan/xbits-NTM/poc/capture-gateway/internal/consoleauth"
+)
+
+type fakeConsole struct {
+	sessions       map[string]consoleauth.Session
+	loginResult    consoleauth.LoginResult
+	loginErr       *consoleauth.Error
+	changeErr      *consoleauth.Error
+	sshStatus      consoleauth.SSHStatus
+	sshErr         *consoleauth.Error
+	lastSSHEnabled *bool
+	lastAdminPass  string
+	lastRequestID  string
+	accountStatus  consoleauth.AccountStatus
+	changeCalls    int
+	lastBootstrap  string
+}
+
+func (f *fakeConsole) Login(_ context.Context, _, _, sourceIP string) (consoleauth.LoginResult, *consoleauth.Error) {
+	if f.loginErr != nil {
+		return consoleauth.LoginResult{}, f.loginErr
+	}
+	result := f.loginResult
+	if result.Session.Token == "" {
+		result = consoleauth.LoginResult{Session: consoleauth.Session{
+			Token: "session-token", CSRF: "csrf-token", PrincipalID: "admin", DisplayName: "Probe Administrator",
+			Role: "admin", Permissions: []string{consoleauth.PermissionSettingsRead, consoleauth.PermissionSettingsWrite},
+			IdleExpiresAt: time.Now().Add(time.Hour), AbsoluteExpiresAt: time.Now().Add(8 * time.Hour),
+		}}
+	}
+	return result, nil
+}
+
+func (f *fakeConsole) AuthenticateSession(_ context.Context, token string) (consoleauth.Session, *consoleauth.Error) {
+	session, ok := f.sessions[token]
+	if !ok {
+		return consoleauth.Session{}, consoleauth.ErrUnauthorized()
+	}
+	return session, nil
+}
+
+func (f *fakeConsole) RenewSession(token string) (consoleauth.Session, *consoleauth.Error) {
+	session, ok := f.sessions[token]
+	if !ok {
+		return consoleauth.Session{}, consoleauth.ErrUnauthorized()
+	}
+	session.CSRF = "csrf-renewed"
+	return session, nil
+}
+
+func (f *fakeConsole) Logout(string) {}
+
+func (f *fakeConsole) ChangePassword(_ context.Context, current consoleauth.Session, _, newPassword, bootstrapToken, requestID string) (consoleauth.PasswordChangeResult, *consoleauth.Error) {
+	f.changeCalls++
+	f.lastRequestID = requestID
+	f.lastBootstrap = bootstrapToken
+	if f.changeErr != nil {
+		return consoleauth.PasswordChangeResult{}, f.changeErr
+	}
+	changed := time.Now().UTC()
+	return consoleauth.PasswordChangeResult{
+		PasswordChangedAt: changed,
+		Session: consoleauth.Session{
+			Token: "rotated-token", CSRF: "rotated-csrf", PrincipalID: current.PrincipalID, Role: current.Role,
+			Permissions:   []string{consoleauth.PermissionSettingsRead, consoleauth.PermissionSettingsWrite},
+			IdleExpiresAt: time.Now().Add(time.Hour), AbsoluteExpiresAt: time.Now().Add(8 * time.Hour),
+		},
+		PasswordRevision: 2,
+		SessionEpoch:     2,
+	}, nil
+}
+
+func (f *fakeConsole) AccountStatus(context.Context) (consoleauth.AccountStatus, *consoleauth.Error) {
+	return f.accountStatus, nil
+}
+
+func (f *fakeConsole) SSHStatus(context.Context) (consoleauth.SSHStatus, *consoleauth.Error) {
+	if f.sshErr != nil {
+		return consoleauth.SSHStatus{}, f.sshErr
+	}
+	return f.sshStatus, nil
+}
+
+func (f *fakeConsole) SetSSH(_ context.Context, _, requestID string, enabled bool, adminPassword string, _ int) (consoleauth.SSHStatus, *consoleauth.Error) {
+	f.lastSSHEnabled = &enabled
+	f.lastRequestID = requestID
+	f.lastAdminPass = adminPassword
+	if f.sshErr != nil {
+		return consoleauth.SSHStatus{}, f.sshErr
+	}
+	return f.sshStatus, nil
+}
+
+func consoleTestServer(t *testing.T, console *fakeConsole) *Server {
+	t.Helper()
+	server, _ := testServer()
+	server.ConfigureConsole(console)
+	return server
+}
+
+func consoleSession(mustChange bool) consoleauth.Session {
+	permissions := []string{consoleauth.PermissionSettingsRead, consoleauth.PermissionSettingsWrite}
+	if mustChange {
+		permissions = []string{consoleauth.PermissionSettingsRead}
+	}
+	return consoleauth.Session{
+		Token: "session-token", CSRF: "csrf-token", PrincipalID: "admin", DisplayName: "Probe Administrator",
+		Role: "admin", Permissions: permissions, PasswordChangeRequired: mustChange,
+		IdleExpiresAt: time.Now().Add(time.Hour), AbsoluteExpiresAt: time.Now().Add(8 * time.Hour),
+	}
+}
+
+func serveConsole(server *Server, request *http.Request) *httptest.ResponseRecorder {
+	recorder := httptest.NewRecorder()
+	server.ServeHTTP(recorder, request)
+	return recorder
+}
+
+func TestUiSessionLoginContract(t *testing.T) {
+	console := &fakeConsole{}
+	server := consoleTestServer(t, console)
+
+	body := bytes.NewBufferString(`{"username":"admin","password":"xbitprobe"}`)
+	request := httptest.NewRequest(http.MethodPost, "/v1/ui/session", body)
+	request.Header.Set("X-Request-ID", "req-login")
+	response := serveConsole(server, request)
+	if response.Code != http.StatusOK {
+		t.Fatalf("login status = %d body=%s", response.Code, response.Body.String())
+	}
+	cookies := response.Result().Cookies()
+	if len(cookies) != 1 || cookies[0].Name != "ntm_session" || !cookies[0].HttpOnly || cookies[0].SameSite != http.SameSiteStrictMode {
+		t.Fatalf("session cookie = %+v", cookies)
+	}
+	var payload uiSessionResponse
+	if err := json.Unmarshal(response.Body.Bytes(), &payload); err != nil {
+		t.Fatal(err)
+	}
+	if payload.CSRFToken != "csrf-token" || payload.Principal.ID != "admin" || payload.PasswordChangeRequired {
+		t.Fatalf("session payload = %+v", payload)
+	}
+
+	// 401 and 429 mappings.
+	console.loginErr = &consoleauth.Error{Status: http.StatusUnauthorized, Code: "invalid_credentials", Message: "bad"}
+	unauthorized := serveConsole(server, httptest.NewRequest(http.MethodPost, "/v1/ui/session", bytes.NewBufferString(`{"username":"admin","password":"x"}`)))
+	if unauthorized.Code != http.StatusUnauthorized || !strings.Contains(unauthorized.Body.String(), `"invalid_credentials"`) {
+		t.Fatalf("401 = %d %s", unauthorized.Code, unauthorized.Body.String())
+	}
+	console.loginErr = &consoleauth.Error{Status: http.StatusTooManyRequests, Code: "too_many_attempts", Message: "locked", RetryAfterSeconds: 300}
+	limited := serveConsole(server, httptest.NewRequest(http.MethodPost, "/v1/ui/session", bytes.NewBufferString(`{"username":"admin","password":"x"}`)))
+	if limited.Code != http.StatusTooManyRequests || limited.Header().Get("Retry-After") != "300" ||
+		!strings.Contains(limited.Body.String(), `"retry_after_seconds":300`) {
+		t.Fatalf("429 = %d %s", limited.Code, limited.Body.String())
+	}
+}
+
+func TestUnifiedCookieSessionBearerConflictAndCsrf(t *testing.T) {
+	console := &fakeConsole{sessions: map[string]consoleauth.Session{"session-token": consoleSession(false)}}
+	server := consoleTestServer(t, console)
+
+	cookieRead := httptest.NewRequest(http.MethodGet, "/v1/capture", nil)
+	cookieRead.Header.Set("Cookie", "ntm_session=session-token")
+	if response := serveConsole(server, cookieRead); response.Code != http.StatusOK {
+		t.Fatalf("cookie session must cover /v1/capture: %d %s", response.Code, response.Body.String())
+	}
+
+	mixed := httptest.NewRequest(http.MethodGet, "/v1/capture", nil)
+	mixed.Header.Set("Authorization", "Bearer test-token")
+	mixed.Header.Set("Cookie", "ntm_session=session-token")
+	if response := serveConsole(server, mixed); response.Code != http.StatusBadRequest ||
+		!strings.Contains(response.Body.String(), "credential_conflict") {
+		t.Fatalf("mixed credentials = %d %s", response.Code, response.Body.String())
+	}
+
+	missingCSRF := httptest.NewRequest(http.MethodPut, "/v1/filters/f1", bytes.NewBufferString(`{"rules":[]}`))
+	missingCSRF.Header.Set("Cookie", "ntm_session=session-token")
+	missingCSRF.Header.Set("Idempotency-Key", "key-1")
+	if response := serveConsole(server, missingCSRF); response.Code != http.StatusForbidden ||
+		!strings.Contains(response.Body.String(), "CSRF_INVALID") {
+		t.Fatalf("cookie mutation without CSRF = %d %s", response.Code, response.Body.String())
+	}
+}
+
+func TestForcedPasswordChangeGate(t *testing.T) {
+	session := consoleSession(true)
+	console := &fakeConsole{
+		sessions:      map[string]consoleauth.Session{"session-token": session},
+		accountStatus: consoleauth.AccountStatus{MustChange: true},
+	}
+	server := consoleTestServer(t, console)
+
+	for _, target := range []string{"/v1/capture", "/v1/settings", "/v1/system/ssh-maintenance"} {
+		request := httptest.NewRequest(http.MethodGet, target, nil)
+		request.Header.Set("Cookie", "ntm_session=session-token")
+		response := serveConsole(server, request)
+		if response.Code != http.StatusForbidden || !strings.Contains(response.Body.String(), "password_change_required") {
+			t.Fatalf("%s during must_change = %d %s", target, response.Code, response.Body.String())
+		}
+	}
+
+	// The bearer must not bypass the gate either.
+	console.accountStatus = consoleauth.AccountStatus{MustChange: true}
+	bearer := httptest.NewRequest(http.MethodGet, "/v1/capture", nil)
+	bearer.Header.Set("Authorization", "Bearer test-token")
+	if response := serveConsole(server, bearer); response.Code != http.StatusForbidden {
+		t.Fatalf("bearer bypassed must_change: %d", response.Code)
+	}
+
+	// logout and renewal remain available.
+	renew := httptest.NewRequest(http.MethodPost, "/v1/ui/session/renew", nil)
+	renew.Header.Set("Cookie", "ntm_session=session-token")
+	renew.Header.Set("X-CSRF-Token", "csrf-token")
+	if response := serveConsole(server, renew); response.Code != http.StatusOK {
+		t.Fatalf("renew during must_change = %d %s", response.Code, response.Body.String())
+	}
+}
+
+func TestPasswordChangeContract(t *testing.T) {
+	console := &fakeConsole{sessions: map[string]consoleauth.Session{"session-token": consoleSession(true)}}
+	server := consoleTestServer(t, console)
+
+	request := httptest.NewRequest(http.MethodPost, "/v1/ui/password", bytes.NewBufferString(
+		`{"current_password":"xbitprobe","new_password":"correct-horse-battery","bootstrap_token":"tok"}`))
+	request.Header.Set("Cookie", "ntm_session=session-token")
+	request.Header.Set("X-CSRF-Token", "csrf-token")
+	request.Header.Set("Idempotency-Key", "change-1")
+	response := serveConsole(server, request)
+	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `"session"`) {
+		t.Fatalf("change password = %d %s", response.Code, response.Body.String())
+	}
+	if console.lastBootstrap != "tok" || console.lastRequestID != "change-1" {
+		t.Fatalf("bootstrap token/request id not forwarded: %q %q", console.lastBootstrap, console.lastRequestID)
+	}
+	if cookies := response.Result().Cookies(); len(cookies) != 1 || cookies[0].Value != "rotated-token" {
+		t.Fatalf("rotated cookie = %+v", cookies)
+	}
+
+	// Bearer cannot change the password.
+	bearer := httptest.NewRequest(http.MethodPost, "/v1/ui/password", bytes.NewBufferString(`{"current_password":"a","new_password":"b"}`))
+	bearer.Header.Set("Authorization", "Bearer test-token")
+	if response := serveConsole(server, bearer); response.Code != http.StatusForbidden {
+		t.Fatalf("bearer password change = %d", response.Code)
+	}
+
+	// 422 weak_password carries details.field=new_password.
+	console.changeErr = consoleauth.ErrWeakPassword("too short")
+	weak := httptest.NewRequest(http.MethodPost, "/v1/ui/password", bytes.NewBufferString(`{"current_password":"a","new_password":"b"}`))
+	weak.Header.Set("Cookie", "ntm_session=session-token")
+	weak.Header.Set("X-CSRF-Token", "csrf-token")
+	weakResponse := serveConsole(server, weak)
+	if weakResponse.Code != http.StatusUnprocessableEntity || !strings.Contains(weakResponse.Body.String(), `"field":"new_password"`) {
+		t.Fatalf("weak password = %d %s", weakResponse.Code, weakResponse.Body.String())
+	}
+	// 503 root rotation failure.
+	console.changeErr = &consoleauth.Error{Status: http.StatusServiceUnavailable, Code: "root_password_rotation_failed", Message: "failed"}
+	broken := httptest.NewRequest(http.MethodPost, "/v1/ui/password", bytes.NewBufferString(`{"current_password":"a","new_password":"b"}`))
+	broken.Header.Set("Cookie", "ntm_session=session-token")
+	broken.Header.Set("X-CSRF-Token", "csrf-token")
+	if response := serveConsole(server, broken); response.Code != http.StatusServiceUnavailable ||
+		!strings.Contains(response.Body.String(), "root_password_rotation_failed") {
+		t.Fatalf("root rotation failure = %d %s", response.Code, response.Body.String())
+	}
+}
+
+func TestSSHMaintenanceAccessMatrix(t *testing.T) {
+	expires := time.Now().Add(2 * time.Hour).UTC()
+	console := &fakeConsole{
+		sessions: map[string]consoleauth.Session{
+			"session-token": consoleSession(false),
+			"operator-token": {
+				Token: "operator-token", CSRF: "csrf-token", PrincipalID: "operator", Role: "operator",
+				Permissions:   []string{consoleauth.PermissionSettingsRead},
+				IdleExpiresAt: time.Now().Add(time.Hour), AbsoluteExpiresAt: time.Now().Add(8 * time.Hour),
+			},
+		},
+		sshStatus: consoleauth.SSHStatus{Enabled: true, RootPasswordLogin: true, ExpiresAt: &expires, ServerTime: time.Now().UTC(), Revision: 1},
+	}
+	server := consoleTestServer(t, console)
+
+	// Route exists for both directions.
+	notFound := httptest.NewRequest(http.MethodPost, "/v1/system/ssh-maintenance", nil)
+	notFound.Header.Set("Authorization", "Bearer test-token")
+	_ = serveConsole(server, notFound)
+
+	read := httptest.NewRequest(http.MethodGet, "/v1/system/ssh-maintenance", nil)
+	read.Header.Set("Authorization", "Bearer test-token")
+	if response := serveConsole(server, read); response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `"server_time"`) {
+		t.Fatalf("operator/bearer read = %d %s", response.Code, response.Body.String())
+	}
+	operatorRead := httptest.NewRequest(http.MethodGet, "/v1/system/ssh-maintenance", nil)
+	operatorRead.Header.Set("Cookie", "ntm_session=operator-token")
+	if response := serveConsole(server, operatorRead); response.Code != http.StatusOK {
+		t.Fatalf("operator cookie read = %d %s", response.Code, response.Body.String())
+	}
+
+	// operator cannot write
+	operatorWrite := httptest.NewRequest(http.MethodPut, "/v1/system/ssh-maintenance", bytes.NewBufferString(`{"enabled":false}`))
+	operatorWrite.Header.Set("Cookie", "ntm_session=operator-token")
+	operatorWrite.Header.Set("X-CSRF-Token", "csrf-token")
+	operatorWrite.Header.Set("Idempotency-Key", "ssh-1")
+	if response := serveConsole(server, operatorWrite); response.Code != http.StatusForbidden {
+		t.Fatalf("operator write = %d %s", response.Code, response.Body.String())
+	}
+
+	// bearer cannot write
+	bearerWrite := httptest.NewRequest(http.MethodPut, "/v1/system/ssh-maintenance", bytes.NewBufferString(`{"enabled":false}`))
+	bearerWrite.Header.Set("Authorization", "Bearer test-token")
+	bearerWrite.Header.Set("Idempotency-Key", "ssh-1")
+	if response := serveConsole(server, bearerWrite); response.Code != http.StatusForbidden ||
+		!strings.Contains(response.Body.String(), "console_session_required") {
+		t.Fatalf("bearer write = %d %s", response.Code, response.Body.String())
+	}
+
+	// admin write requires Idempotency-Key
+	missingKey := httptest.NewRequest(http.MethodPut, "/v1/system/ssh-maintenance", bytes.NewBufferString(`{"enabled":false}`))
+	missingKey.Header.Set("Cookie", "ntm_session=session-token")
+	missingKey.Header.Set("X-CSRF-Token", "csrf-token")
+	if response := serveConsole(server, missingKey); response.Code != http.StatusBadRequest {
+		t.Fatalf("missing idempotency key = %d %s", response.Code, response.Body.String())
+	}
+
+	// enable requires the admin password re-authentication
+	noPassword := httptest.NewRequest(http.MethodPut, "/v1/system/ssh-maintenance", bytes.NewBufferString(`{"enabled":true}`))
+	noPassword.Header.Set("Cookie", "ntm_session=session-token")
+	noPassword.Header.Set("X-CSRF-Token", "csrf-token")
+	noPassword.Header.Set("Idempotency-Key", "ssh-2")
+	if response := serveConsole(server, noPassword); response.Code != http.StatusBadRequest {
+		t.Fatalf("enable without admin_password = %d %s", response.Code, response.Body.String())
+	}
+
+	enable := httptest.NewRequest(http.MethodPut, "/v1/system/ssh-maintenance", bytes.NewBufferString(`{"enabled":true,"admin_password":"correct-horse-battery"}`))
+	enable.Header.Set("Cookie", "ntm_session=session-token")
+	enable.Header.Set("X-CSRF-Token", "csrf-token")
+	enable.Header.Set("Idempotency-Key", "ssh-3")
+	if response := serveConsole(server, enable); response.Code != http.StatusOK {
+		t.Fatalf("admin enable = %d %s", response.Code, response.Body.String())
+	}
+	if console.lastAdminPass != "correct-horse-battery" || console.lastSSHEnabled == nil || !*console.lastSSHEnabled {
+		t.Fatalf("enable not forwarded: %+v %v", console.lastAdminPass, console.lastSSHEnabled)
+	}
+
+	// helper failure maps to 503 and never fakes a state change.
+	console.sshErr = consoleauth.ErrSSHControlUnavailable("down")
+	failing := httptest.NewRequest(http.MethodPut, "/v1/system/ssh-maintenance", bytes.NewBufferString(`{"enabled":false}`))
+	failing.Header.Set("Cookie", "ntm_session=session-token")
+	failing.Header.Set("X-CSRF-Token", "csrf-token")
+	failing.Header.Set("Idempotency-Key", "ssh-4")
+	if response := serveConsole(server, failing); response.Code != http.StatusServiceUnavailable {
+		t.Fatalf("helper failure = %d %s", response.Code, response.Body.String())
+	}
+}

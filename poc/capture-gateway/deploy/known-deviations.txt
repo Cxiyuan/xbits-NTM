@@ -97,7 +97,7 @@ block below, so an endpoint can only be exempted by listing it here.
 ## 6. MySQL settings API (resolved in 0.4.0 implementation)
 
 - **Status**: resolved. OpenAPI 0.4.0 (`api/openapi.yaml`, sha256
-  `85abb08e437a137d76535c623550fe217a5ff11947aabd91f55273e0ce6a0096`) declares the six
+  `ae169b0a831a5b5a3bec55f7c8be8b1d3a859e29801acb0d5d3860bc526c82be`) declares the six
   `/v1/settings` operations, and the gateway implements every one of them:
   `GET /v1/settings`, `GET /v1/settings/summary`,
   `PUT /v1/settings/platform`,
@@ -114,9 +114,9 @@ block below, so an endpoint can only be exempted by listing it here.
   route, or extra route fails the build.
 - **Integration boundary**: platform target writes require a Kafka connector and
   otherwise finish FAILED with `platform_connector_unavailable` and report
-  platform health `UNKNOWN`; browser cookie sessions require an injected
-  `/v1/ui/session` authenticator and fail closed when it is absent (the current
-  binary authenticates management bearer tokens).
+  platform health `UNKNOWN`; browser cookie sessions are issued by
+  `/v1/ui/session` (ISO Phase 1 console account) and cover every `/v1/*`
+  endpoint, while the bearer token remains the script/API credential.
 - **Runtime application and confirmation**: recording TTL settings are installed
   on `Recorder` for future recordings: a zero TTL selects
   `default_ttl_seconds`, a request above `max_ttl_seconds` is clamped to that
@@ -138,3 +138,59 @@ block below, so an endpoint can only be exempted by listing it here.
   interrupted HOT operations. Pending RESTART fields are re-applied from the
   startup overlay, and `ConfirmRestart` advances them only after the observed
   runtime value matches.
+
+## 7. ISO Phase 1 console account, root SSH maintenance and bootstrap token
+
+- **Account model**: the Web principal is `admin` and is not an OS account. The
+  password hash lives only in `/var/lib/xbits-ntm/console/admin.pbkdf2`
+  (`pbkdf2_sha256$<iterations>$<salt>$<key>`, 0600 root:root); the OS `probe`
+  account is a separate identity and is never an SSH principal. The bootstrap
+  value `admin/xbitprobe` is delivered only through ISO documentation/firstboot
+  and is never hinted in the UI.
+- **Bootstrap token**: firstboot writes a one-time 32-byte CSPRNG token to
+  `/dev/console` (then `/dev/tty1`, then the root-only fallback
+  `/var/lib/xbits-ntm/installer/web-admin-bootstrap-token.txt`). Only
+  `bootstrap-token.json` (`sha256-v1$<hex>`, 0600, `used`, 72h) is persisted;
+  the plaintext token is never logged, audited, returned by an API or included
+  in artifacts. Until the token-gated password change succeeds the account is
+  UNCOMMISSIONED and `ssh-enable`/`rotate-root-password` are refused with
+  `E_MUST_CHANGE`.
+- **Root credential lifecycle**: root is locked by default. `root` is created
+  only inside the `ssh-enable` transaction (admin password re-authentication +
+  `chpasswd` + `sshd -t`/`sshd -T` + reload) with
+  `root = admin_password + ".xbit@probe"`. `disable`, expiry, the boot guard and
+  any failure path run `passwd -l root` and leave
+  `/etc/ssh/sshd_config.d/00-xbits-maintenance.conf` with
+  `PermitRootLogin no` / `PasswordAuthentication no` /
+  `KbdInteractiveAuthentication no` / `ChallengeResponseAuthentication no`.
+  The window is fixed to at most 24h; re-enabling while active never extends
+  `expires_at`, while re-enabling after a close or expiry computes a fresh
+  window. The 1-minute `xbits-console-ssh-expiry.timer` and the
+  `xbits-console-ssh-boot-guard.service` close the window independently of the
+  gateway process.
+- **Deliberate deviations**: (1) the managed drop-in is `00-` so cloud-init's
+  `50-cloud-init.conf` cannot override the first-occurrence sshd keyword;
+  (2) `PUT /v1/system/ssh-maintenance` keeps the frozen `{"enabled":bool}` body
+  and adds an optional `admin_password` that is mandatory when opening the
+  window (the workspace frozen body had no re-authentication field; the
+  consultant B2 decision requires it, so the UI must prompt for the admin
+  password before enabling); (3) a cookie session and the bearer token are
+  mutually exclusive: sending both is `400 credential_conflict`; (4) while the
+  account is UNCOMMISSIONED the forced-change gate also blocks the bearer.
+- **Residual risks (accepted for Phase 1)**: anyone who can reach the login page
+  before the first change can take over with the documented bootstrap password;
+  the fixed root suffix means two probes with the same admin password derive the
+  same root credential, so admin password strength is the real boundary; a
+  compromised gateway plus a captured admin password can open the SSH window
+  because the re-authentication password crosses the AF_UNIX socket; the
+  gateway-side audit ledger is owned by UID 1000 and can be rewritten, so the
+  root-owned `root-audit.jsonl` is authoritative. PBKDF2-HMAC-SHA256 with a
+  600k work factor is used instead of Argon2id to avoid a new vendored
+  dependency; the `pbkdf2_sha256$<iterations>$` prefix is versioned so a later
+  algorithm change can migrate without ambiguity.
+- **Recovery**: an uncommissioned or locked-out appliance is recovered from the
+  physical console with
+  `capture-gateway console-helper --offline auth-reset --principal admin`
+  (password on stdin), which re-issues a bootstrap token and re-enters
+  UNCOMMISSIONED state. Never seed a default account silently during an
+  upgrade.
