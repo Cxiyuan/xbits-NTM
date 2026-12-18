@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"sort"
@@ -41,8 +42,9 @@ func (s *Store) RecoverStartup(ctx context.Context) (RecoverResult, error) {
 			return result, verr
 		}
 		result.Trace = append(result.Trace, stage)
-		if result.FreshInstall {
-			// A never-initialized probe has nothing to recover; the trace still
+		if result.FreshInstall || result.RecoveryPending {
+			// A never-initialized probe (empty directory, or a valid receipt-only
+			// directory waiting for init) has nothing to recover; the trace still
 			// proves the A6 order, but deferred stages must not claim Ready.
 			result.Deferred = append(result.Deferred, stage)
 			continue
@@ -50,7 +52,7 @@ func (s *Store) RecoverStartup(ctx context.Context) (RecoverResult, error) {
 		verr, deferred := s.runRecoveryStage(ctx, stage, &result)
 		if deferred {
 			result.Deferred = append(result.Deferred, stage)
-			if !result.FreshInstall {
+			if !result.FreshInstall && !result.RecoveryPending {
 				// Unimplemented stage: fail closed. It must not look like a
 				// completed recovery to the caller/status/sync paths.
 				verr = failClosedDeferredStage(stage)
@@ -117,6 +119,9 @@ type RecoverResult struct {
 	// probe is not ready and, for an initialized probe, recovery failed closed.
 	Deferred []RecoveryStage
 	// Ready is true only when every stage completed and nothing failed closed.
+	// It is false for fresh/receipt-only directories because later stages stay
+	// deferred; the init gate must use FinalState==UNINITIALIZED (+ this
+	// RecoveryPending flag), never Ready alone.
 	Ready bool
 	// RootReinitRequired is set when A8/init residue handling applies: evidence
 	// collection plus root reinitialization, never in-place repair.
@@ -124,9 +129,14 @@ type RecoverResult struct {
 	// IntegrityKeyAvailable reports that a disk-backed 32-byte epoch key was
 	// validated.
 	IntegrityKeyAvailable bool
-	// FreshInstall marks a probe with no identity, no key and no residue:
-	// recovery is a no-op with state UNINITIALIZED and no error.
+	// FreshInstall marks a probe with an empty directory (only the lifecycle
+	// lock): recovery is a no-op with state UNINITIALIZED and no error.
 	FreshInstall bool
+	// RecoveryPending marks a directory that contains exactly one valid
+	// recovery-receipt.json and therefore waits for init (frozen §6.2: state
+	// UNINITIALIZED, status may carry recovery_pending=true). Recovery is a
+	// no-op with no error, but the probe is not a fresh install.
+	RecoveryPending bool
 	// InitSwapWindow records the init-swap crash window when a swap record is
 	// present in the parent directory. The skeleton identifies the window and
 	// then fails closed because resuming the swap is not implemented yet.
@@ -229,8 +239,10 @@ func (s *Store) recoveryStageLayout(_ context.Context, result *RecoverResult) (*
 		return bridgeErrorDetail(contract.ERR_DISK_INTEGRITY, "store.parent", "PARENT_NOT_A_DIRECTORY"), false
 	}
 	// Production (Owner.Enforce) additionally requires the fixed parent to be
-	// root:root. Tests stay hermetic because they do not enforce ownership.
-	if verr := verifyParentProtection(info, 0, 0, s.fs.owner.Enforce); verr != nil {
+	// root-owned. The parent group is not frozen (implementation note): the
+	// security property is that the parent is never group/world writable, which
+	// is enforced regardless of Owner.Enforce.
+	if verr := verifyParentProtection(info, 0, s.fs.owner.Enforce); verr != nil {
 		return verr, false
 	}
 
@@ -301,20 +313,41 @@ func (s *Store) recoveryStageIdentityAndKey(_ context.Context, result *RecoverRe
 			result.RootReinitRequired = true
 			return incompleteIdentityFailure("store.init_swap", "INIT_SWAP_PENDING"), false
 		}
-		leftover, leftoverErr := s.anyProtectedItemPresent()
-		if leftoverErr != nil {
-			return leftoverErr, false
+		// Enumerate the protected directory ignoring only the always-present
+		// lifecycle lock. A fixed allow-list of names is wrong: a receipt-only
+		// directory is a valid pre-init state, while evidence/ or any unknown
+		// entry is residue (frozen §6.2 L639).
+		state, stateErr := s.inspectStateDir()
+		if stateErr != nil {
+			return stateErr, false
 		}
-		if leftover {
-			// Frozen L644 row: identity missing but key/state/txn residue exists
-			// is INCOMPLETE_INITIALIZATION, not INTEGRITY_KEY_UNAVAILABLE.
+		switch state {
+		case stateDirEmpty:
+			result.FinalState = contract.StatusUninitialized
+			result.FreshInstall = true
+			return nil, false
+		case stateDirReceiptOnly:
+			if verr := s.validatePendingRecoveryReceipt(); verr != nil {
+				result.FinalState = contract.StatusResetRequired
+				result.RootReinitRequired = true
+				return verr, false
+			}
+			// Frozen §6.2: a valid receipt-only directory is UNINITIALIZED and
+			// waits for init. It must short-circuit like a fresh install so the
+			// later (still unimplemented) stages cannot turn init into a
+			// root-reinit loop; it is not a fresh install and needs no reinit.
+			result.FinalState = contract.StatusUninitialized
+			result.RecoveryPending = true
+			result.RootReinitRequired = false
+			return nil, false
+		default:
+			// Frozen L644 row: identity missing with any residue (key, state,
+			// audit, txn, staging, evidence/, unknown file) is
+			// INCOMPLETE_INITIALIZATION, not INTEGRITY_KEY_UNAVAILABLE.
 			result.FinalState = contract.StatusResetRequired
 			result.RootReinitRequired = true
 			return incompleteIdentityFailure("identity", "IDENTITY_MISSING_WITH_RESIDUE"), false
 		}
-		result.FinalState = contract.StatusUninitialized
-		result.FreshInstall = true
-		return nil, true
 	}
 
 	result.IntegrityKeyAvailable = true
@@ -351,9 +384,106 @@ func (s *Store) recoveryStageIdentityAndKey(_ context.Context, result *RecoverRe
 	return nil, false
 }
 
-// verifyParentProtection enforces the fixed parent directory rule: it must never
-// be group/world writable, and in production (checkOwner) must be root:root.
-func verifyParentProtection(info os.FileInfo, wantUID, wantGID int, checkOwner bool) *contract.ValidationError {
+// stateDirState classifies the protected directory when neither identity nor
+// key is present.
+type stateDirState int
+
+const (
+	// stateDirEmpty means only the lifecycle lock exists.
+	stateDirEmpty stateDirState = iota
+	// stateDirReceiptOnly means exactly one recovery-receipt.json exists.
+	stateDirReceiptOnly
+	// stateDirResidue means any other file or directory exists.
+	stateDirResidue
+)
+
+// inspectStateDir enumerates the protected directory, ignoring only the
+// lifecycle lock. Everything else counts: a temporary file, evidence/, an
+// unknown name, or a receipt plus any other entry is residue.
+func (s *Store) inspectStateDir() (stateDirState, *contract.ValidationError) {
+	entries, err := os.ReadDir(s.root)
+	if err != nil {
+		return stateDirResidue, mapStoreError(&OpError{Op: "read-dir", Path: s.root, Err: err})
+	}
+	names := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		if entry.Name() == FileNameLock {
+			continue
+		}
+		names = append(names, entry.Name())
+	}
+	switch {
+	case len(names) == 0:
+		return stateDirEmpty, nil
+	case len(names) == 1 && names[0] == FileNameRecoveryReceipt:
+		return stateDirReceiptOnly, nil
+	default:
+		return stateDirResidue, nil
+	}
+}
+
+// validatePendingRecoveryReceipt validates the single receipt of a receipt-only
+// directory: protected-file metadata first (0600, regular, no link, owner),
+// then strict JSON and the frozen receipt parser (which enforces schema, null
+// groupings and the fixed evidence root). Manifest/evidence byte cross-check is
+// an explicit P1B gate; a malformed path/schema is never accepted here.
+func (s *Store) validatePendingRecoveryReceipt() *contract.ValidationError {
+	path := s.path(FileNameRecoveryReceipt)
+	if _, err := s.fs.VerifyProtectedFile(path); err != nil {
+		return incompleteIdentityFailure("recovery_receipt", "RECEIPT_PROTECTION")
+	}
+	data, err := s.fs.ReadProtectedFile(path)
+	if err != nil {
+		return incompleteIdentityFailure("recovery_receipt", "RECEIPT_UNREADABLE")
+	}
+	v, verr := contract.ParseStrictJSON(data, contract.SmallParseLimits)
+	if verr != nil {
+		return incompleteIdentityFailure("recovery_receipt", "RECEIPT_INVALID")
+	}
+	receipt, verr := contract.ParseRecoveryReceiptValue(v)
+	if verr != nil {
+		return incompleteIdentityFailure("recovery_receipt", "RECEIPT_INVALID")
+	}
+	if receipt.EvidencePath != nil {
+		if verr := verifyEvidencePathNoSymlink(*receipt.EvidencePath); verr != nil {
+			return verr
+		}
+	}
+	return nil
+}
+
+// verifyEvidencePathNoSymlink confirms that an existing evidence path below the
+// frozen evidence root has no symlink component. Missing components are left to
+// the P1B manifest/evidence cross-check.
+func verifyEvidencePathNoSymlink(path string) *contract.ValidationError {
+	root := contract.FixedEvidenceRoot
+	if path != root && !strings.HasPrefix(path, root+"/") {
+		return incompleteIdentityFailure("recovery_receipt.evidence_path", "RECEIPT_EVIDENCE_PATH")
+	}
+	cur := string(os.PathSeparator)
+	for _, part := range strings.Split(strings.TrimPrefix(path, string(os.PathSeparator)), string(os.PathSeparator)) {
+		if part == "" {
+			continue
+		}
+		cur = filepath.Join(cur, part)
+		info, err := os.Lstat(cur)
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				return nil
+			}
+			return incompleteIdentityFailure("recovery_receipt.evidence_path", "RECEIPT_EVIDENCE_PATH")
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			return incompleteIdentityFailure("recovery_receipt.evidence_path", "RECEIPT_EVIDENCE_SYMLINK")
+		}
+	}
+	return nil
+}
+
+// verifyParentProtection enforces the parent directory rule: it must never be
+// group/world writable, and in production (checkOwner) must be root-owned. The
+// parent group is not frozen; group-writability is the security-relevant check.
+func verifyParentProtection(info os.FileInfo, wantUID int, checkOwner bool) *contract.ValidationError {
 	if info.Mode().Perm()&0o022 != 0 {
 		return bridgeErrorDetail(contract.ERR_DISK_INTEGRITY, "store.parent", "PARENT_GROUP_OR_WORLD_WRITABLE")
 	}
@@ -364,7 +494,7 @@ func verifyParentProtection(info os.FileInfo, wantUID, wantGID int, checkOwner b
 	if !ok {
 		return bridgeErrorDetail(contract.ERR_DISK_INTEGRITY, "store.parent", "PARENT_METADATA")
 	}
-	if int(st.Uid) != wantUID || int(st.Gid) != wantGID {
+	if int(st.Uid) != wantUID {
 		return bridgeErrorDetail(contract.ERR_DISK_INTEGRITY, "store.parent", "PARENT_NOT_ROOT_OWNED")
 	}
 	return nil
@@ -382,6 +512,12 @@ func scanSwapSiblings(parent string) (staging, prev, unexpected []string, err er
 	for _, entry := range entries {
 		name := entry.Name()
 		if name == FileNameInitSwap {
+			continue
+		}
+		// Atomic-write leftovers next to the swap record (for example
+		// .probe-control-init-swap.json.tmp-<16hex>) are not staging siblings.
+		// Cleanup stays a P1B recovery step; the scan must not misclassify them.
+		if tempFilePattern.MatchString(name) {
 			continue
 		}
 		switch {

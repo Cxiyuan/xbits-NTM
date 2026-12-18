@@ -4,7 +4,6 @@ import (
 	"crypto/rand"
 	"errors"
 	"os"
-	"path/filepath"
 
 	"github.com/Cxiyuan/xbits-NTM/poc/probe-control/internal/contract"
 )
@@ -87,41 +86,6 @@ func (s *Store) protectedFileExists(name string) (bool, *contract.ValidationErro
 		return false, nil
 	}
 	return false, mapStoreError(err)
-}
-
-// anyProtectedItemPresent reports whether any protected document other than the
-// always-present lock exists. Protection metadata is not validated here on
-// purpose: an unsafe leftover still means the probe is not a fresh install.
-// Parent siblings (init-swap record, recovery transaction) count too. Paths
-// are derived from the store's own parent so custom test roots stay hermetic.
-func (s *Store) anyProtectedItemPresent() (bool, *contract.ValidationError) {
-	names := append(LocalFileNames(), SpecialFileNames()...)
-	for _, name := range names {
-		if name == FileNameLock {
-			continue
-		}
-		present, err := pathPresent(s.path(name))
-		if err != nil {
-			return false, err
-		}
-		if present {
-			return true, nil
-		}
-	}
-	parent := filepath.Dir(s.root)
-	for _, path := range []string{
-		filepath.Join(parent, FileNameInitSwap),
-		filepath.Join(parent, recoveryTxnName),
-	} {
-		present, err := pathPresent(path)
-		if err != nil {
-			return false, err
-		}
-		if present {
-			return true, nil
-		}
-	}
-	return false, nil
 }
 
 // pathPresent reports plain existence without validating protection metadata.

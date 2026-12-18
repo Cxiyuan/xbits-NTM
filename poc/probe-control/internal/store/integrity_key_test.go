@@ -97,12 +97,25 @@ func TestVerifyParentProtection(t *testing.T) {
 	if err != nil {
 		t.Fatalf("lstat: %v", err)
 	}
-	if verr := verifyParentProtection(info, os.Getuid(), os.Getgid(), true); verr != nil {
+	if verr := verifyParentProtection(info, os.Getuid(), true); verr != nil {
 		t.Fatalf("0755 parent owned by the current user: %v", verr)
 	}
 	// Wrong owner is rejected in production mode.
-	if verr := verifyParentProtection(info, os.Getuid()+4242, os.Getgid(), true); verr == nil {
+	if verr := verifyParentProtection(info, os.Getuid()+4242, true); verr == nil {
 		t.Fatal("wrong parent owner must be rejected")
+	}
+	// The parent group is not frozen: a different (non-writable) group is fine.
+	if err := os.Chown(dir, os.Getuid(), os.Getgid()+4242); err != nil {
+		// Non-root users cannot change to an arbitrary group; skip this sub-case.
+		_ = err
+	} else {
+		info, err = os.Lstat(dir)
+		if err != nil {
+			t.Fatalf("lstat: %v", err)
+		}
+		if verr := verifyParentProtection(info, os.Getuid(), true); verr != nil {
+			t.Fatalf("0755 parent with a non-frozen group: %v", verr)
+		}
 	}
 	if err := os.Chmod(dir, 0o775); err != nil {
 		t.Fatalf("chmod: %v", err)
@@ -112,7 +125,7 @@ func TestVerifyParentProtection(t *testing.T) {
 		t.Fatalf("lstat: %v", err)
 	}
 	// Group/world writable is rejected even without ownership enforcement.
-	if verr := verifyParentProtection(info, os.Getuid(), os.Getgid(), false); verr == nil {
+	if verr := verifyParentProtection(info, os.Getuid(), false); verr == nil {
 		t.Fatal("group-writable parent must be rejected")
 	}
 }

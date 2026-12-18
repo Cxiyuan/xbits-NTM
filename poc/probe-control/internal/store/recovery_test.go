@@ -34,8 +34,12 @@ func TestRecoverStartupFreshInstallIsUninitialized(t *testing.T) {
 	if result.Ready {
 		t.Fatal("a fresh install with deferred stages must not be Ready")
 	}
+	if result.RecoveryPending {
+		t.Fatal("fresh install must not be recovery-pending")
+	}
 	assertTrace(t, result.Trace, RecoveryStageOrder())
-	assertTrace(t, result.Deferred, RecoveryStageOrder()[2:])
+	// IDENTITY_AND_KEY is implemented; only AUDIT_CHAIN onward is deferred.
+	assertTrace(t, result.Deferred, RecoveryStageOrder()[3:])
 }
 
 func TestRecoverStartupDiskKeyWithoutIdentityIsIncomplete(t *testing.T) {
@@ -255,6 +259,167 @@ func TestRecoverStartupTamperedIdentityMACIsA8Failure(t *testing.T) {
 	}
 	if result.Ready || result.FreshInstall {
 		t.Fatalf("tampered identity must not be ready/fresh: %+v", result)
+	}
+	assertTrace(t, result.Trace, RecoveryStageOrder()[:3])
+}
+
+// writeGoldenRecoveryReceipt writes the frozen golden receipt as canonical
+// JCS+LF into the protected directory.
+func writeGoldenRecoveryReceipt(t *testing.T, s *Store, mutate func(contract.Value) contract.Value) {
+	t.Helper()
+	v := goldenValue(t, "recovery", "receipt")
+	if mutate != nil {
+		v = mutate(v)
+	}
+	raw, verr := contract.Canonicalize(v)
+	if verr != nil {
+		t.Fatalf("canonicalize receipt: %v", verr)
+	}
+	if err := os.WriteFile(s.path(FileNameRecoveryReceipt), append(raw, '\n'), 0o600); err != nil {
+		t.Fatalf("write receipt: %v", err)
+	}
+}
+
+func TestRecoverStartupReceiptOnlyIsRecoveryPending(t *testing.T) {
+	s := openTestStore(t, nil)
+	writeGoldenRecoveryReceipt(t, s, nil)
+
+	result, err := s.RecoverStartup(context.Background())
+	if err != nil {
+		t.Fatalf("receipt-only recovery must not fail: %v", err)
+	}
+	if result.FinalState != contract.StatusUninitialized {
+		t.Fatalf("final state = %q, want UNINITIALIZED", result.FinalState)
+	}
+	if !result.RecoveryPending {
+		t.Fatal("a valid receipt-only directory must be RecoveryPending")
+	}
+	if result.RootReinitRequired {
+		t.Fatal("receipt-only must not require root reinit (init loop)")
+	}
+	if result.FreshInstall {
+		t.Fatal("receipt-only is not a fresh install")
+	}
+	if result.Ready {
+		t.Fatal("receipt-only with deferred stages must not be Ready")
+	}
+	if result.IntegrityKeyAvailable {
+		t.Fatal("receipt-only has no integrity key yet")
+	}
+	assertTrace(t, result.Trace, RecoveryStageOrder())
+	assertTrace(t, result.Deferred, RecoveryStageOrder()[3:])
+}
+
+func TestRecoverStartupBadReceiptIsIncomplete(t *testing.T) {
+	s := openTestStore(t, nil)
+	writeGoldenRecoveryReceipt(t, s, func(v contract.Value) contract.Value {
+		return v.WithField("schema", contract.StringValue("xbits.probe-control.recovery-receipt.v0"))
+	})
+	result, err := s.RecoverStartup(context.Background())
+	if errorCodeOf(err) != contract.ERR_INCOMPLETE_INITIALIZATION {
+		t.Fatalf("bad receipt error = %v, want ERR_INCOMPLETE_INITIALIZATION", err)
+	}
+	if result.FinalState != contract.StatusResetRequired || !result.RootReinitRequired {
+		t.Fatalf("bad receipt result = %+v", result)
+	}
+	if result.RecoveryPending || result.FreshInstall {
+		t.Fatalf("bad receipt must not be pending/fresh: %+v", result)
+	}
+	assertTrace(t, result.Trace, RecoveryStageOrder()[:3])
+}
+
+func TestRecoverStartupReceiptWithResidueIsIncomplete(t *testing.T) {
+	s := openTestStore(t, nil)
+	writeGoldenRecoveryReceipt(t, s, nil)
+	if err := os.WriteFile(s.path(FileNameStateFile), []byte("{}\n"), 0o600); err != nil {
+		t.Fatalf("write state.json: %v", err)
+	}
+	result, err := s.RecoverStartup(context.Background())
+	if errorCodeOf(err) != contract.ERR_INCOMPLETE_INITIALIZATION {
+		t.Fatalf("receipt+residue error = %v, want ERR_INCOMPLETE_INITIALIZATION", err)
+	}
+	if result.FinalState != contract.StatusResetRequired || !result.RootReinitRequired {
+		t.Fatalf("receipt+residue result = %+v", result)
+	}
+	if result.RecoveryPending || result.FreshInstall {
+		t.Fatalf("receipt+residue must not be pending/fresh: %+v", result)
+	}
+}
+
+func TestRecoverStartupEvidenceOnlyIsIncomplete(t *testing.T) {
+	s := openTestStore(t, nil)
+	if err := os.Mkdir(s.path(EvidenceDirName), 0o700); err != nil {
+		t.Fatalf("mkdir evidence: %v", err)
+	}
+	result, err := s.RecoverStartup(context.Background())
+	if errorCodeOf(err) != contract.ERR_INCOMPLETE_INITIALIZATION {
+		t.Fatalf("evidence-only error = %v, want ERR_INCOMPLETE_INITIALIZATION", err)
+	}
+	if result.FinalState != contract.StatusResetRequired || !result.RootReinitRequired {
+		t.Fatalf("evidence-only result = %+v", result)
+	}
+	if result.FreshInstall {
+		t.Fatal("evidence-only must never be a fresh install")
+	}
+}
+
+func TestRecoverStartupUnknownFileIsIncomplete(t *testing.T) {
+	s := openTestStore(t, nil)
+	if err := os.WriteFile(s.path("unknown.bin"), []byte("x"), 0o600); err != nil {
+		t.Fatalf("write unknown file: %v", err)
+	}
+	result, err := s.RecoverStartup(context.Background())
+	if errorCodeOf(err) != contract.ERR_INCOMPLETE_INITIALIZATION {
+		t.Fatalf("unknown file error = %v, want ERR_INCOMPLETE_INITIALIZATION", err)
+	}
+	if result.FreshInstall || !result.RootReinitRequired {
+		t.Fatalf("unknown file result = %+v", result)
+	}
+}
+
+func TestRecoverStartupReceiptLooseModeIsIncomplete(t *testing.T) {
+	s := openTestStore(t, nil)
+	writeGoldenRecoveryReceipt(t, s, nil)
+	if err := os.Chmod(s.path(FileNameRecoveryReceipt), 0o644); err != nil {
+		t.Fatalf("chmod receipt: %v", err)
+	}
+	result, err := s.RecoverStartup(context.Background())
+	if errorCodeOf(err) != contract.ERR_INCOMPLETE_INITIALIZATION {
+		t.Fatalf("loose receipt error = %v, want ERR_INCOMPLETE_INITIALIZATION", err)
+	}
+	if result.FinalState != contract.StatusResetRequired || !result.RootReinitRequired {
+		t.Fatalf("loose receipt result = %+v", result)
+	}
+	if result.RecoveryPending {
+		t.Fatal("a loose receipt must not be treated as valid")
+	}
+}
+
+func TestRecoverStartupIgnoresParentSwapTempFile(t *testing.T) {
+	s := openTestStore(t, nil)
+	parent := filepath.Dir(s.root)
+	swapID := "abababab-abab-4bab-8bab-abababababab"
+	stagingName, err := initStagingName(swapID)
+	if err != nil {
+		t.Fatalf("initStagingName: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(parent, FileNameInitSwap), []byte("{}\n"), 0o600); err != nil {
+		t.Fatalf("write swap: %v", err)
+	}
+	if err := os.Mkdir(filepath.Join(parent, stagingName), 0o700); err != nil {
+		t.Fatalf("mkdir staging: %v", err)
+	}
+	// Atomic-write leftover next to the swap record must not be mistaken for a
+	// staging sibling (would otherwise fail with BAD_INIT_SWAP_TREE).
+	if err := os.WriteFile(filepath.Join(parent, FileNameInitSwap+".tmp-0123456789abcdef"), []byte("x"), 0o600); err != nil {
+		t.Fatalf("write temp: %v", err)
+	}
+	result, err := s.RecoverStartup(context.Background())
+	if errorCodeOf(err) != contract.ERR_INCOMPLETE_INITIALIZATION {
+		t.Fatalf("swap temp error = %v, want ERR_INCOMPLETE_INITIALIZATION", err)
+	}
+	if result.InitSwapWindow != InitSwapBeforeFirstRename {
+		t.Fatalf("InitSwapWindow = %q, want BEFORE_FIRST_RENAME (temp file ignored)", result.InitSwapWindow)
 	}
 	assertTrace(t, result.Trace, RecoveryStageOrder()[:3])
 }
