@@ -777,7 +777,6 @@ Recovery
   Decision order: consistent backup pair first, otherwise move-both-files and
   auth-seed. Never edit state.json by hand and never remove only one of the
   pair.
-=======
 
 Identity-pair recovery (connector gateway): a missing/stale
 `.checkpoint-identity` link is repaired automatically on start or offline with
