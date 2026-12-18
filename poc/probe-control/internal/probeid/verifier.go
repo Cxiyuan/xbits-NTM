@@ -184,7 +184,7 @@ func (v *Verifier) Verify(req Request) (VerifiedRequest, error) {
 	//    Same seq + same request digest is an idempotent retry (N16); same seq
 	//    with a different digest is 409 with next_request_seq.
 	digest := requestDigest(canonical)
-	idempotent, err := v.HighWater.Commit(seq, digest)
+	idempotent, err := v.HighWater.Commit(headers.KeyID, seq, digest)
 	if err != nil {
 		if auditErr := v.recordReject(err, req); auditErr != nil {
 			return VerifiedRequest{}, auditErr

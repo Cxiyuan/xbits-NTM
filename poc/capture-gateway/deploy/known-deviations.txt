@@ -396,10 +396,15 @@ block below, so an endpoint can only be exempted by listing it here.
   (`poc/platform-trust`) merges, #117 carries the only local leaf-DER
   implementation; after #116 merges it imports `platformtrust.LeafSHA256` and
   deletes the local function. Rotation keeps
-  the old key usable for a 30-day hard overlap measured from rotation time, or
-  until the new key's first successful request, whichever comes first. If the
-  new key never succeeds within 30 days, the old key retires at the cap (never
-  at now) and the new key returns to re-enroll. Revocation only stops the control
+  the old key usable for a 30-day hard overlap measured from
+  rotation_started_at, or until a platform-signed ACK (echoing the new key_id,
+  plus a platform-accepted new-key request when the ACK is approval-only)
+  commits the new key, whichever comes first. Commit is a one-way door: the
+  platform no longer accepts the old key and there is no automatic fallback;
+  recovery is an operator re-approval of the old key on the platform. If the
+  window expires without commit, the pending new key is destroyed, the platform
+  upload must be abandoned/cancelled and the state returns to stable with the
+  old key still signing; a late approval cannot change the state machine. Revocation only stops the control
   plane; capture continues and the local identity audit stays intact. 401/403
   are unsigned signals: they fail the current request and drive backoff, never
   clear pending/approved state or imply revocation. Revocation is driven only

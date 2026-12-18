@@ -53,49 +53,6 @@ func (p RotationPlan) EndRotationEarly(firstSuccess time.Time) time.Time {
 	return p.OverlapEnd
 }
 
-// RotationOutcome is the settled state after a rotation window. ReEnrollRequired
-// means the new key never signed successfully before the 30-day hard cap; the
-// old key retires at the cap (never at now) and the new key returns to pending
-// so the console must re-enroll it.
-type RotationOutcome struct {
-	Previous         Binding
-	Next             Binding
-	ReEnrollRequired bool
-}
-
-// Settle applies the rotation window at now. A first success inside the
-// window retires the old key immediately; no success by the cap retires the old
-// key at the cap and returns the new key to re-enroll; before the cap the old
-// key's planned retire_after is the cap. It never writes retire_after=now just
-// because the old key was approved long ago.
-func (p RotationPlan) Settle(now, firstSuccess time.Time) (RotationOutcome, error) {
-	if p.Previous.KeyID == p.Next.KeyID {
-		return RotationOutcome{}, fail(CodeRotationInvalid, "key_id")
-	}
-	end := p.OverlapEnd
-	success := !firstSuccess.IsZero() && !firstSuccess.After(end)
-	if success {
-		end = firstSuccess
-	}
-	previous := p.Previous
-	previous.RetireAfter = formatTimestamp(end)
-	next := p.Next
-	reEnroll := false
-	if !success && !now.Before(p.OverlapEnd) {
-		reEnroll = true
-		next.Status = BindingPending
-		next.ApprovedAt = ""
-		next.ExpiresAt = ""
-	}
-	if err := previous.Validate(); err != nil {
-		return RotationOutcome{}, err
-	}
-	if err := next.Validate(); err != nil {
-		return RotationOutcome{}, err
-	}
-	return RotationOutcome{Previous: previous, Next: next, ReEnrollRequired: reEnroll}, nil
-}
-
 // ApplyRotation writes retire_after on the previous binding. It leaves the new
 // binding approved. Settle is the full expiry/re-enroll-aware path.
 func ApplyRotation(p RotationPlan, firstSuccess time.Time) (Binding, error) {

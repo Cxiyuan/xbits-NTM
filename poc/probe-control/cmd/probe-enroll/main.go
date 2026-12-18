@@ -123,6 +123,12 @@ func runEnroll(args []string) error {
 	if err := requireRoot(); err != nil {
 		return err
 	}
+	return enrollCommand(args, nil)
+}
+
+// enrollCommand is the CLI body minus the root gate so the real production path
+// can be exercised by the append-failure integration test.
+func enrollCommand(args []string, beforeEnroll func() error) error {
 	fs := flag.NewFlagSet("enroll", flag.ContinueOnError)
 	dir := fs.String("dir", probeid.DefaultControlDir, "root-only control directory")
 	rawURL := fs.String("url", "", "platform HTTPS base URL")
@@ -177,6 +183,11 @@ func runEnroll(args []string) error {
 	audit, err := probeid.OpenAuditLog(paths.Audit)
 	if err != nil {
 		return err
+	}
+	if beforeEnroll != nil {
+		if err := beforeEnroll(); err != nil {
+			return err
+		}
 	}
 	req := probeid.EnrollmentRequest{
 		Token: token, ProbeID: binding.ProbeID, KeyID: binding.KeyID,

@@ -21,21 +21,22 @@ const (
 // can query the local ledger without exposing tokens, private keys or
 // signatures.
 const (
-	AuditTokenIssued   = "enrollment.token_issued"
-	AuditTokenConsumed = "enrollment.token_consumed"
-	AuditEnrolled      = "probe.enrolled"
-	AuditAuthOK        = "probe.auth_ok"
-	AuditAuthFailed    = "probe.auth_failed"
-	AuditReplay        = "probe.replay"
-	AuditRejected      = "probe.rejected"
-	AuditKeyRotated    = "probe.key_rotated"
-	AuditKeyRevoked    = "probe.key_revoked"
+	AuditTokenIssued     = "enrollment.token_issued"
+	AuditTokenConsumed   = "enrollment.token_consumed"
+	AuditEnrolled        = "probe.enrolled"
+	AuditAuthOK          = "probe.auth_ok"
+	AuditAuthFailed      = "probe.auth_failed"
+	AuditReplay          = "probe.replay"
+	AuditRejected        = "probe.rejected"
+	AuditKeyRotated      = "probe.key_rotated"
+	AuditKeyRevoked      = "probe.key_revoked"
+	AuditRotationExpired = "probe.rotation_expired"
 )
 
 var auditEventTypes = map[string]struct{}{
 	AuditTokenIssued: {}, AuditTokenConsumed: {}, AuditEnrolled: {},
 	AuditAuthOK: {}, AuditAuthFailed: {}, AuditReplay: {}, AuditRejected: {},
-	AuditKeyRotated: {}, AuditKeyRevoked: {},
+	AuditKeyRotated: {}, AuditKeyRevoked: {}, AuditRotationExpired: {},
 }
 
 // AuditEvent is one local identity audit record. It contains no token,

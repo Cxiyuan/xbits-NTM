@@ -177,11 +177,14 @@ replaying a previously accepted request after restart must fail.
 Auxiliary time window: |now - timestamp| <= 300 seconds. The persisted sequence
 is primary; the time window is secondary and does not replace it.
 
-Idempotency/N16: the same request_seq with the same canonical request digest is
-an idempotent retry and returns the prior receipt without executing the request
-again. The same request_seq with a different digest is 409 with
-next_request_seq. The client durably advances its high-water to that value and
-retries exactly once; an older seq is still a replay rejection.
+Idempotency/N16: the global durable high-water is checked first across all
+keys. Only the same key_id + same request_seq + same canonical request digest
+is an idempotent retry and returns the prior receipt without executing again.
+A different key reusing that seq is a monotonicity violation, not an idempotent
+retry; a different digest for the same key is also 409 with next_request_seq.
+key_id is part of the signed canonical bytes. The client durably advances its
+high-water to next_request_seq and retries exactly once; an older seq is still
+a replay rejection.
 
 Fixed verification order (first failure wins):
   TLS -> size -> credential state -> time/seq -> body hash -> signature ->
@@ -207,13 +210,21 @@ There is no SPKI pin path in probeid.
 
 Rotation is a new enrollment with a higher binding_epoch and a new locally
 generated key. The old key remains usable for a 30-day hard overlap measured from the
-rotation time, or until the new key's first successful signed request,
-whichever comes first. A key approved more than 30 days before the rotation
-still gets the full 30-day post-rotation overlap; retire_after is never
-silently reduced to now. The old key's retire_after is set to that earlier
-boundary. If the new key never signs successfully within 30 days, at the cap
-the old key retires at the cap (not at now) and the new key returns to pending
-so the console must re-enroll it. Console re-enroll
+rotation_started_at (the new key installation/rotation start), or until the new
+key is committed, whichever comes first. A key approved more than 30 days
+before the rotation still gets the full 30-day post-rotation window;
+retire_after is never silently reduced to now. The phase machine is
+stable(old signs) -> rotating(new uploaded/pending, old still signs) ->
+committed(new signs; the platform no longer accepts the old key). Commit
+requires a platform-signed ACK that echoes the new key_id; an approval-only ACK
+also requires one platform-accepted new-key request as switch evidence. The
+commit is persisted before old-key signing stops, is a one-way door, and has no
+automatic fallback: recovery is an operator re-approval of the old key on the
+platform. If the 30-day window expires without commit, the pending new key is
+destroyed, the platform upload is abandoned/cancelled and the local state
+returns to stable with the old key still signing; a late approval cannot change
+the state machine. Re-enroll is required only if the old key itself is unusable.
+Console re-enroll
 is supported: a new token, a new key pair and a higher binding_epoch. A pending
 or failed rotation leaves the last valid binding intact and keeps the old key
 usable until its boundary.
@@ -256,7 +267,10 @@ replayed.
 The local identity audit is an append-only, fsynced, SHA-256 hash-chained JSONL
 ledger at /var/lib/xbits-ntm/control/probe-identity-audit.jsonl (0600). Audit is
 fail-closed: a required append failure (disk full, broken chain, symlink) makes
-the enrollment/authentication/command path fail instead of continuing. Event
+the enrollment/authentication/command path fail instead of continuing. Rotation
+expiry records probe.rotation_expired as the alert signal; the local rotation
+record is persisted before the event so a late platform approval cannot revive
+the destroyed pending key. Event
 types:
 
   enrollment.token_issued
@@ -266,8 +280,9 @@ types:
   probe.auth_failed
   probe.replay
   probe.rejected
-  probe.key_rotated
-  probe.key_revoked
+  probe.rotation_expired
+  probe.key_rotated      reserved for control-API wiring (not emitted here)
+  probe.key_revoked      reserved for control-API wiring (not emitted here)
 
 Each event carries seq, event_id, occurred_at, type, probe_id, key_id, reason,
 remote_ip, prev_hash and entry_hash. The ledger never contains the token,
@@ -319,9 +334,10 @@ AC-16  Rate limit after authentication; 429 has Retry-After.
 AC-17  Body/response size limits enforced before parsing.
 AC-18  Strict JSON parse is the last verification step.
 AC-19  Rotation overlap is at least 30 days.
-AC-20  Console re-enroll uses a new key and higher binding_epoch; first new-key
-       success may end the old overlap early; no success within 30 days retires
-       the old key at the cap and returns the new key to re-enroll.
+AC-20  Console re-enroll uses a new key and higher binding_epoch; a signed
+       installed ACK (or approval plus platform-accepted new-key request)
+       commits the new key; expiry without commit destroys the pending new key,
+       abandons the platform upload and returns to stable with the old key.
 AC-21  Revocation stops control only; capture continues and local audit remains.
 AC-22  Revocation requires a signed object with two distinct approvers.
 AC-23  401/403 are unsigned signals: this request fails, state stays, no revoke.
@@ -368,8 +384,9 @@ N12  Missing TLS.
 N13  Certificate/leaf-DER pin mismatch.
 N14  Plaintext or redirect downgrade attempt.
 N15  Concurrent requests with the same sequence; only one may commit.
-N16  Same sequence + same digest is an idempotent retry (positive); the same
-     sequence with a different digest returns 409 next_request_seq (negative).
+N16  Global high-water first: same key + same seq + same digest is an
+     idempotent retry (positive); a cross-key reuse of the same seq or a
+     different digest returns 409 next_request_seq (negative).
 
 17. TEST AND EVIDENCE LOCATIONS
 
@@ -377,12 +394,17 @@ Go package: poc/probe-control/internal/probeid
 CLI:        poc/probe-control/cmd/probe-enroll
 Tests:      internal/probeid/*_test.go, including
             TestAcceptanceAC01ToAC24, the verifier negative matrix,
-            sequence restart/concurrency and N16 idempotent/409 retry,
-            token single-use/expiry/concurrent double-spend, audit
-            fail-closed, rotation 31-day-old-key overlap, duplicate-JSON
-            rejection, TTY fallback and TLS/client 401/403 state retention.
-            TestLeafDERPinMatchesPlatformTrustGoldenVectors uses the same
-            certificate fixture and positive/negative pin vectors as #116.
+            sequence restart/concurrency, cross-key seq rejection and N16
+            same-key idempotent/409 retry, token single-use/expiry/concurrent
+            double-spend, audit fail-closed, rotation 31-day-old-key overlap,
+            D-a expiry-to-stable/late-ACK rejection, D-b rollback tolerance and
+            in-process monotonic window, D-d signed installed ACK/switch
+            evidence, duplicate-JSON rejection, TTY fallback and TLS/client
+            401/403 state retention. TestLeafDERPinMatchesPlatformTrustGoldenVectors
+            uses the same certificate fixture and positive/negative pin vectors
+            as #116. cmd/probe-enroll/enroll_test.go drives the real enroll CLI
+            path with an injected audit append failure and asserts state is
+            unchanged.
 
 CI runs the existing probe-control job: gofmt, go build ./..., go vet ./...,
 go test -count=1 ./... and go test -count=1 -race ./....

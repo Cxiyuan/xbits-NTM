@@ -33,6 +33,7 @@ func TestControlTransportContractDocument(t *testing.T) {
 		"R18",
 		"N15",
 		"firewall source",
+		"probe.rotation_expired",
 	} {
 		if !strings.Contains(text, required) {
 			t.Fatalf("contract chapter is missing %q", required)

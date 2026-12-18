@@ -135,3 +135,25 @@ func TestSeqReadRejectsSymlink(t *testing.T) {
 		t.Fatalf("symlink code = %q", CodeOf(err))
 	}
 }
+
+func TestSeqGlobalHighWaterAndKeyScopedIdempotency(t *testing.T) {
+	s := testSeqStore(t)
+	if idem, err := s.Commit("old-key", 1, "digest-old"); err != nil || idem {
+		t.Fatalf("first commit = %v, %v", idem, err)
+	}
+	if idem, err := s.Commit("old-key", 1, "digest-old"); err != nil || !idem {
+		t.Fatalf("same key/seq/digest = %v, %v", idem, err)
+	}
+	if _, err := s.Commit("old-key", 1, "different"); CodeOf(err) != CodeSeqConflict {
+		t.Fatalf("same key/different digest code = %q", CodeOf(err))
+	}
+	if _, err := s.Commit("new-key", 1, "digest-new"); CodeOf(err) != CodeSeqConflict {
+		t.Fatalf("cross-key same seq code = %q", CodeOf(err))
+	}
+	if idem, err := s.Commit("new-key", 2, "digest-new"); err != nil || idem {
+		t.Fatalf("new key next seq = %v, %v", idem, err)
+	}
+	if _, err := s.Commit("old-key", 1, "digest-old"); CodeOf(err) != CodeSeqReplay {
+		t.Fatalf("old replay code = %q", CodeOf(err))
+	}
+}

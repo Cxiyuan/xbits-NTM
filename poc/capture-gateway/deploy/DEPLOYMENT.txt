@@ -860,11 +860,16 @@ Operational rules:
     implementation; after #116 merges it imports that package and deletes the
     local function.
   - Rotation uses a new key and a higher binding_epoch. The old key stays valid
-    for a 30-day hard overlap measured from rotation time, or until the new
-    key's first successful request, whichever is earlier; a key approved more
-    than 30 days ago still gets the full post-rotation 30 days. If the new key
-    never signs successfully within 30 days, the old key retires at the cap
-    (never at now) and the new key returns to pending for console re-enroll.
+    for a 30-day hard overlap measured from rotation_started_at, or until a
+    platform-signed ACK echoing the new key_id commits the new key, whichever
+    is earlier. An approval-only ACK also needs one platform-accepted new-key
+    request as switch evidence. Commit persists before old signing stops and
+    is a one-way door: the platform no longer accepts the old key and there is
+    no automatic fallback; recovery is an operator re-approval of the old key
+    on the platform. If the window expires without commit, the pending new key
+    is destroyed, the platform upload must be abandoned/cancelled and the state
+    returns to stable with the old key still signing; a late approval must not
+    change the state machine. Re-enroll only if the old key itself is unusable.
   - Revocation is driven only by a platform-signed object with two distinct
     approvers and a valid time window. It stops the control plane only; packet
     capture and the local identity audit continue. 401/403 are unsigned signals:
@@ -878,7 +883,9 @@ Operational rules:
     fallback.
   - Audit event names are enrollment.token_issued, enrollment.token_consumed,
     probe.enrolled, probe.auth_ok, probe.auth_failed, probe.replay,
-    probe.rejected, probe.key_rotated and probe.key_revoked. The ledger never
+    probe.rejected, probe.rotation_expired and the reserved key_rotated/key_revoked
+    events (the latter two are emitted only when the control API wiring lands).
+    The ledger never
     stores the token, private key, signature bytes or request body.
 
 Troubleshooting: a corrupt key/binding/sequence file fails closed; restore the
