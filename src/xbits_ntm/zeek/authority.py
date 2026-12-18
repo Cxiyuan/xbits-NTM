@@ -171,7 +171,20 @@ class FieldRegistry:
                     required_scope=entry.get("required_scope"),
                 )
             )
+        # v0.6.2 TLS authority overlay: nDPI owns ja3/ja3s/ja4/client_alpns;
+        # Zeek contributes negotiated ALPN and may fill fingerprints only as a
+        # compatible source. The removed server_alpns field is not registered.
+        tls_overlay = (
+            (r"^tls\.(ja3|ja3s|ja4|client_alpns)$", "tls_fingerprint", "ndpi", ("ndpi", "suricata"), ("scalar", "scalar_array")),
+            (r"^tls\.negotiated_alpn$", "tls_handshake", "ndpi", ("ndpi", "zeek", "suricata"), ("scalar",)),
+        )
+        fields = [entry for entry in fields if entry.pattern != r"^tls\.(ja3|ja3s|ja4|client_alpns|server_alpns)$"]
         existing_patterns = {entry.pattern for entry in fields}
+        for pattern, domain, authority, compatible, kinds in tls_overlay:
+            if pattern in existing_patterns:
+                continue
+            fields.append(FieldAuthority(pattern=pattern, domain=domain, authoritative_source=authority, compatible_sources=compatible, value_kinds=kinds, required_scope="p0-v1"))
+            existing_patterns.add(pattern)
         for pattern, domain in _ZEEK_V07_FIELD_OVERLAY:
             if pattern in existing_patterns:
                 continue
@@ -291,9 +304,12 @@ def build_field_state(
 
     if state == "present":
         if source != entry.authoritative_source and authority_available:
-            raise ZeekContractError(
-                f"E_AUTHORITY_CONFLICT: {name} authoritative source is {entry.authoritative_source!r}"
-            )
+            # nDPI is the preferred negotiated-ALPN source; Zeek ssl may
+            # supplement it when nDPI has no value for the flow.
+            if not (name == "tls.negotiated_alpn" and source == "zeek"):
+                raise ZeekContractError(
+                    f"E_AUTHORITY_CONFLICT: {name} authoritative source is {entry.authoritative_source!r}"
+                )
         _validate_present_value(name, value, entry.value_kinds)
         if reason_code is not None:
             raise ZeekContractError(f"{name} present value cannot carry a reason code")

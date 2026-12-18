@@ -23,9 +23,9 @@ from xbits_ntm.contracts import DEFAULT_CONTRACT_PIN_PATH, build_contract_manife
 
 
 ROOT = Path(__file__).resolve().parents[1]
-ARCHIVE = ROOT / "tests/fixtures/item63-contracts-v0.6.1.tar.gz"
+ARCHIVE = ROOT / "tests/fixtures/item63-contracts-v0.6.2.tar.gz"
 ATTESTATION = ROOT / "tests/fixtures/item63-contract-attestation.json"
-TAR_DIGEST = "21b297309f0b3b990592a24ac2b65aa73deefa3130d6db1c53fdd58184f790d3"
+TAR_DIGEST = "9b4c9047b9ed1dc686596ccea37409aa9f7e73f530eb291c6355f8330f93d37a"
 TAR_SIZE = 798720
 
 
@@ -38,7 +38,7 @@ class ContractAttestationTests(unittest.TestCase):
     def _generator_inputs(self, temporary_path: Path, limitations: list[dict[str, str]]) -> tuple[Path, ...]:
         with tarfile.open(ARCHIVE, mode="r:gz") as archive:
             archive.extractall(temporary_path, filter="data")
-        bundle = temporary_path / "item63-contracts-v0.6.1"
+        bundle = temporary_path / "item63-contracts-v0.6.2"
         manifest_value = build_contract_manifest(bundle, expected_pin=DEFAULT_CONTRACT_PIN_PATH)
         manifest = temporary_path / "contract-bundle-manifest.json"
         manifest.write_text(json.dumps(manifest_value, sort_keys=True), encoding="utf-8")
@@ -105,7 +105,7 @@ class ContractAttestationTests(unittest.TestCase):
             path = Path(temporary) / "attestation.json"
             path.write_text(json.dumps(attestation), encoding="utf-8")
             digest = verify_contract_package(ARCHIVE, DEFAULT_CONTRACT_PIN_PATH, path)
-        self.assertEqual(digest, "a352184b176f4f889348c0495b123100f6e505d267df068f147cdd78e61ab8f5")
+        self.assertEqual(digest, "48c3a3a2dacf11dbf5ee271e3e4335526cc22676f38a28bf7a6394e923327511")
 
     def test_missing_required_limitation_is_rejected(self) -> None:
         limitations = self._limitations()[1:]
@@ -145,7 +145,7 @@ class ContractAttestationTests(unittest.TestCase):
             path = Path(temporary) / "attestation.json"
             path.write_text(json.dumps(attestation), encoding="utf-8")
             digest = verify_contract_package(ARCHIVE, DEFAULT_CONTRACT_PIN_PATH, path)
-        self.assertEqual(digest, "a352184b176f4f889348c0495b123100f6e505d267df068f147cdd78e61ab8f5")
+        self.assertEqual(digest, "48c3a3a2dacf11dbf5ee271e3e4335526cc22676f38a28bf7a6394e923327511")
 
     def test_attestation_binds_the_uncompressed_tar_stream(self) -> None:
         attestation = json.loads(ATTESTATION.read_text(encoding="utf-8"))
@@ -274,7 +274,7 @@ class ContractAttestationTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             path = Path(temporary) / "alternate.tar.gz"
             path.write_bytes(alternate_archive)
-            self.assertEqual(hashlib.sha256(alternate_archive).hexdigest(), "022be9a0cb735f19af5abd03e2dfb5801bdf27df1ef3a328be25bb255ca32b67")
+            self.assertEqual(hashlib.sha256(alternate_archive).hexdigest(), "000793e766050580ac6e45ef45f707e1891347db0b7d2850fb62ce8538528a69")
             self.assertEqual(uncompressed_tar_metadata(path), (TAR_DIGEST, TAR_SIZE))
             with self.assertRaisesRegex(RuntimeError, "archive digest differs"):
                 verify_contract_package(path, DEFAULT_CONTRACT_PIN_PATH, ATTESTATION)

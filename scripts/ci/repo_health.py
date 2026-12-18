@@ -33,7 +33,7 @@ RULES_IMAGE_WORKFLOW = WORKFLOW_DIR / "rules-image.yml"
 ENGINE_IMAGE_WORKFLOW = WORKFLOW_DIR / "engine-images.yml"
 PROBE_ISO_RELEASE_WORKFLOW = WORKFLOW_DIR / "probe-iso-release.yml"
 REPORT_PATH = ROOT / "ci-artifacts" / "repo-health.json"
-CONTRACT_FIXTURE = "tests/fixtures/item63-contracts-v0.6.1.tar.gz"
+CONTRACT_FIXTURE = "tests/fixtures/item63-contracts-v0.6.2.tar.gz"
 
 REQUIRED_FILES = (
     ".gitignore",

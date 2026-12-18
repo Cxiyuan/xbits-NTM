@@ -29,7 +29,8 @@ class AuthorityMappingTests(unittest.TestCase):
             ssl_log = log_set.logs["ssl"][0]
             ssl = map_record("ssl", ssl_log.records[0], self.registry)
             self.assertEqual(ssl.fields["tls.sni"].value, "server.example")
-            self.assertEqual(ssl.fields["tls.next_protocol"].value, "h2")
+            self.assertEqual(ssl.fields["tls.negotiated_alpn"].value, "h2")
+            self.assertNotIn("tls.next_protocol", ssl.fields)
             self.assertEqual(ssl.fields["tls.established"].value, True)
             x509 = map_record("x509", log_set.logs["x509"][0].records[0], self.registry)
             self.assertEqual(x509.fields["tls.cert.subject"].value, "/CN=server.example")
@@ -86,7 +87,7 @@ class AuthorityMappingTests(unittest.TestCase):
 
     def test_mapping_table_and_path_normalization(self) -> None:
         rows = mapping_table()
-        self.assertTrue(any(row["target_field"] == "tls.next_protocol" for row in rows))
+        self.assertTrue(any(row["target_field"] == "tls.negotiated_alpn" for row in rows))
         self.assertTrue(any(row["target_field"] == "kerberos.client" for row in rows))
         targets = {row["target_field"] for row in rows}
         self.assertIn("smb.mapping.path", targets)

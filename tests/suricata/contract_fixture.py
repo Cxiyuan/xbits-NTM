@@ -11,8 +11,8 @@ from typing import Any
 from xbits_ntm.suricata import ContractIdentity, contract_identity_from_bytes
 
 ROOT = Path(__file__).resolve().parents[2]
-ARCHIVE = ROOT / "tests/fixtures/item63-contracts-v0.6.1.tar.gz"
-ARCHIVE_ROOT = "item63-contracts-v0.6.1"
+ARCHIVE = ROOT / "tests/fixtures/item63-contracts-v0.6.2.tar.gz"
+ARCHIVE_ROOT = "item63-contracts-v0.6.2"
 
 
 @lru_cache(maxsize=None)

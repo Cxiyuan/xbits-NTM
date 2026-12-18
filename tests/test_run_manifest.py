@@ -110,10 +110,10 @@ class RunManifestTests(unittest.TestCase):
     def test_policy_reason_literals_match_registry_derived_projection(self) -> None:
         with tempfile.TemporaryDirectory(prefix="xbits-contract-fixture-") as temporary:
             root = Path(temporary)
-            with tarfile.open(FIXTURES / "item63-contracts-v0.6.1.tar.gz", mode="r:gz") as archive:
+            with tarfile.open(FIXTURES / "item63-contracts-v0.6.2.tar.gz", mode="r:gz") as archive:
                 archive.extractall(root, filter="data")
             contract_manifest = build_contract_manifest(
-                root / "item63-contracts-v0.6.1",
+                root / "item63-contracts-v0.6.2",
                 expected_pin=DEFAULT_CONTRACT_PIN_PATH,
             )
         manifest = copy.deepcopy(self.offline)

@@ -97,7 +97,7 @@ def verify_contract_package(archive_path: Path, pin: Path, attestation: Path | N
     with tempfile.TemporaryDirectory(prefix="xbits-contract-archive-") as temporary:
         root = Path(temporary)
         _extract_safely(archive_path, root)
-        bundle = root / "item63-contracts-v0.6.1"
+        bundle = root / "item63-contracts-v0.6.2"
         manifest = build_contract_manifest(bundle, expected_pin=pin)
         if attestation is not None:
             _verify_attestation(archive_path, pin, attestation, manifest)

@@ -37,7 +37,7 @@ _MAPPINGS: Mapping[str, tuple[tuple[str, str], ...]] = {
         ("server_name", "tls.sni"),
         ("version", "tls.version"),
         ("cipher", "tls.cipher"),
-        ("next_protocol", "tls.next_protocol"),
+        ("next_protocol", "tls.negotiated_alpn"),
         ("established", "tls.established"),
         ("resumed", "tls.resumed"),
     ),
@@ -122,9 +122,10 @@ _MAPPINGS: Mapping[str, tuple[tuple[str, str], ...]] = {
     ),
 }
 
-# These are explicitly Suricata-owned.  Seeing them in Zeek is not an error in
-# the log, but the adapter must never promote them to authoritative fields.
-_SURICATA_OWNED = {
+# nDPI owns canonical TLS fingerprints/client ALPNs; Zeek only contributes the
+# negotiated single ALPN. Seeing these in Zeek is not an error in the log, but
+# the adapter must never promote them to authoritative fields.
+_NON_ZEEK_AUTHORITY = {
     "ssl": ("ja3", "ja3s", "ja4", "client_alpns", "server_alpns", "client_alpn", "server_alpn"),
 }
 
@@ -325,7 +326,7 @@ def mapping_table() -> list[dict[str, str]]:
 def refused_authority_fields(log_path: str, record: ZeekRecord) -> tuple[str, ...]:
     normalized = normalize_log_path(log_path)
     refused = []
-    for name in _SURICATA_OWNED.get(normalized, ()):
+    for name in _NON_ZEEK_AUTHORITY.get(normalized, ()):
         if record.get(name) is not None:
             refused.append(name)
     return tuple(refused)
@@ -366,7 +367,7 @@ def _non_present(
             loss_window_pct=None if tls13 else loss_window_pct,
         )
     if target.startswith("tls."):
-        if normalized == "ssl" and record is not None and _is_tls13(record.get("version")) and target == "tls.next_protocol":
+        if normalized == "ssl" and record is not None and _is_tls13(record.get("version")) and target == "tls.negotiated_alpn":
             return build_field_state(
                 registry, target, state="not_observed", source="zeek", reason_code="R_ENCRYPTED_CONTENT"
             )
@@ -1126,10 +1127,10 @@ def map_record(
                     source="zeek",
                     reason_code=cert_reason,
                 )
-        if tls13 and "tls.next_protocol" not in fields:
-            fields["tls.next_protocol"] = build_field_state(
+        if tls13 and "tls.negotiated_alpn" not in fields:
+            fields["tls.negotiated_alpn"] = build_field_state(
                 registry,
-                "tls.next_protocol",
+                "tls.negotiated_alpn",
                 state="not_observed",
                 source="zeek",
                 reason_code="R_ENCRYPTED_CONTENT",

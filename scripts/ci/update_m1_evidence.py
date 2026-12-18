@@ -204,22 +204,22 @@ def main() -> int:
     parser.add_argument(
         "--archive",
         type=Path,
-        default=ROOT / "tests/fixtures/item63-contracts-v0.6.1.tar.gz",
+        default=ROOT / "tests/fixtures/item63-contracts-v0.6.2.tar.gz",
     )
     parser.add_argument(
         "--sha256sums",
         type=Path,
-        default=ROOT / "local-docs/research/item63-contracts-v0.6.1-engine-health/SHA256SUMS",
+        default=ROOT / "local-docs/research/item63-contracts-v0.6.2-engine-health/SHA256SUMS",
     )
     parser.add_argument(
         "--ground-truth",
         type=Path,
-        default=ROOT / "local-docs/research/item63-contracts-v0.6.1-engine-health/artifacts/gt-expected-133.json",
+        default=ROOT / "local-docs/research/item63-contracts-v0.6.2-engine-health/artifacts/gt-expected-133.json",
     )
     parser.add_argument(
         "--scenario-manifest",
         type=Path,
-        default=ROOT / "local-docs/research/item63-contracts-v0.6.1-engine-health/artifacts/scenario-manifest.json",
+        default=ROOT / "local-docs/research/item63-contracts-v0.6.2-engine-health/artifacts/scenario-manifest.json",
     )
     parser.add_argument(
         "--attestation",

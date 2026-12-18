@@ -303,3 +303,38 @@ block below, so an endpoint can only be exempted by listing it here.
   `E_ADMIN_HASH_BINDING_MISMATCH`, and recovery is a same-time backup pair or a
   move-both-files-and-seed as described in DEPLOYMENT section 14. Never seed a
   default account silently during an upgrade.
+
+## 13. TLS JA3 canonical field is a recorded gap
+
+- **Status**: accepted gap in contract package `v0.6.2` (field registry v1.2.0).
+- **Symptom**: `tls.ja3` has no authoritative nDPI 6.0 exporter source after the
+  second Suricata EVE output was removed. nDPI emits `ja3_server` as
+  `ndpi.tls.ja3s` and `ja4_client` as `ndpi.tls.ja4`; it does not serialize JA3.
+- **Behaviour**: nDPI maps `tls.ja3s`, `tls.ja4`, `tls.client_alpns`, and
+  `tls.negotiated_alpn` from their real nDPI fields. `tls.ja3` is always
+  `not_observed` with an active reason code and is never filled from another
+  hash or from the internal `ja4_ndpi_client`/raw hint fields.
+  `tls.server_alpns` is removed; negotiated ALPN is the single
+  `tls.negotiated_alpn` value (nDPI preferred, Zeek `next_protocol` as a
+  compatible supplement).
+- **Mitigation**: consumers must treat `tls.ja3` as unavailable rather than
+  infer it. Tests assert the gap and the absence of `tls.server_alpns`.
+- **Plan and criterion**: a future nDPI exporter revision that serializes a real
+  JA3 client value may add the field with a new contract revision and
+  attestation; until then the gap remains explicit.
+
+## 14. nDPI LGPL/GPL distribution and linking obligations
+
+- **Status**: open legal/release risk, tracked separately from the TLS change.
+- **Symptom**: the nDPI-derived exporter and images are distributed under
+  LGPL/GPL-family terms; the exact linking, notice, source-offer and image
+  redistribution obligations depend on the final packaging/distribution model.
+- **Impact**: release approval must not assume the same license posture as the
+  first-party gateway code. The risk is recorded here so it is not hidden inside
+  the TLS authority change or the Suricata EVE removal.
+- **Mitigation**: preserve the upstream license text and notices in the image,
+  publish the corresponding source/offer required by the selected LGPL/GPL
+  option, and have release/legal review the final artifact before distribution.
+- **Plan and criterion**: a license review record names the exact nDPI version,
+  license text, linking mode, source offer location, and image redistribution
+  decision; the release gate refuses an artifact without that record.

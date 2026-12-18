@@ -492,6 +492,30 @@ class FieldRegistryIndex:
                 continue
             seen_patterns.add(pattern)
             self._rules.append((re.compile(pattern), entry))
+        # v0.6.2 TLS authority overlay: nDPI owns canonical ja3/ja3s/ja4 and
+        # client_alpns; negotiated ALPN is a single value from nDPI/Zeek.
+        # Suricata remains a compatible alert-evidence source, not authority.
+        tls_overlay = (
+            (r"^tls\.(ja3|ja3s|ja4|client_alpns)$", "tls_fingerprint", "ndpi", ["ndpi", "suricata"], ["scalar", "scalar_array"]),
+            (r"^tls\.negotiated_alpn$", "tls_handshake", "ndpi", ["ndpi", "zeek", "suricata"], ["scalar"]),
+        )
+        self._rules = [
+            (pattern, entry)
+            for pattern, entry in self._rules
+            if pattern.pattern != r"^tls\.(ja3|ja3s|ja4|client_alpns|server_alpns)$"
+        ]
+        for pattern, domain, authority, compatible, kinds in tls_overlay:
+            if pattern in seen_patterns:
+                continue
+            seen_patterns.add(pattern)
+            self._rules.append((re.compile(pattern), {
+                "name_pattern": pattern,
+                "domain": domain,
+                "authoritative_source": authority,
+                "compatible_sources": compatible,
+                "value_kinds": kinds,
+                "required_scope": "p0-v1",
+            }))
         self._reason_codes: frozenset[str] | None = None
         self._reason_field_states: dict[str, frozenset[str]] | None = None
         if reason_registry is not None:
@@ -627,17 +651,25 @@ class FieldRegistryIndex:
 
 
 def assert_tls_fingerprint_authority(field_name: str, source: str) -> None:
-    """TLS fingerprints are Suricata-only in contract v1."""
+    """Enforce the v0.6.2 TLS authority boundary.
+
+    nDPI is authoritative for canonical ja3/ja3s/ja4/client_alpns; Suricata is
+    only a compatible alert-evidence source. Negotiated ALPN is a single value
+    from nDPI/Zeek/Suricata evidence. ``tls.server_alpns`` is removed.
+    """
 
     fingerprints = {
         "tls.ja3",
         "tls.ja3s",
         "tls.ja4",
         "tls.client_alpns",
-        "tls.server_alpns",
     }
-    if field_name in fingerprints and source != "suricata":
-        raise FieldAuthorityError(f"{field_name} is authoritative only from Suricata, not {source!r}")
+    if field_name in fingerprints and source not in {"ndpi", "suricata"}:
+        raise FieldAuthorityError(f"{field_name} is authoritative from nDPI (Suricata compatible only), not {source!r}")
+    if field_name == "tls.negotiated_alpn" and source not in {"ndpi", "zeek", "suricata"}:
+        raise FieldAuthorityError(f"{field_name} accepts nDPI/Zeek/Suricata evidence, not {source!r}")
+    if field_name == "tls.server_alpns":
+        raise FieldAuthorityError("tls.server_alpns is removed; use tls.negotiated_alpn")
 
 
 def assert_evidence_authority(field_name: str, source: str) -> None:

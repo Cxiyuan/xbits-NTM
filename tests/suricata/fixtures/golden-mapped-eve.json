@@ -102,15 +102,13 @@
           "state": "present",
           "value": "ja4-second-hash"
         },
-        "tls.server_alpns": {
+        "tls.negotiated_alpn": {
           "derived": false,
           "loss_window_pct": null,
           "reason_code": null,
           "source": "suricata",
           "state": "present",
-          "value": [
-            "h2"
-          ]
+          "value": "h2"
         },
         "tls.sni": {
           "derived": false,
@@ -156,8 +154,8 @@
         "ca_bundle_date": null,
         "effective_at": null,
         "enabled_list_sha256": "99bab35b8dfbdb8457c4defce813cb2814b2f16a5bce815e4b4968abf5f5b464",
-        "field_registry_sha256": "671a4e978c36a6b36635b2c3b1b12821db923fba9df6333f229a465d1301a862",
-        "field_registry_version": "xbits.field-registry/v1.1.0",
+        "field_registry_sha256": "3f2314a585c338bcab19c7d49fcfd4744a9018bb16aa56464445839b29a26a8f",
+        "field_registry_version": "xbits.field-registry/v1.2.0",
         "load_set_sha256": "08cb75ec2bab0aa66e9efe1da6ff60bb8015e5061729d442d8366d11da84ad4e",
         "model_version": null,
         "reason_registry_sha256": "d84bc8084254680245db1212075dbea7271f23c52440a810ac7b6c3bdbe6b3b1",
@@ -303,15 +301,13 @@
           "state": "present",
           "value": "ja4-test-hash"
         },
-        "tls.server_alpns": {
+        "tls.negotiated_alpn": {
           "derived": false,
           "loss_window_pct": null,
           "reason_code": null,
           "source": "suricata",
           "state": "present",
-          "value": [
-            "h2"
-          ]
+          "value": "h2"
         },
         "tls.sni": {
           "derived": false,
@@ -357,8 +353,8 @@
         "ca_bundle_date": null,
         "effective_at": null,
         "enabled_list_sha256": "99bab35b8dfbdb8457c4defce813cb2814b2f16a5bce815e4b4968abf5f5b464",
-        "field_registry_sha256": "671a4e978c36a6b36635b2c3b1b12821db923fba9df6333f229a465d1301a862",
-        "field_registry_version": "xbits.field-registry/v1.1.0",
+        "field_registry_sha256": "3f2314a585c338bcab19c7d49fcfd4744a9018bb16aa56464445839b29a26a8f",
+        "field_registry_version": "xbits.field-registry/v1.2.0",
         "load_set_sha256": "08cb75ec2bab0aa66e9efe1da6ff60bb8015e5061729d442d8366d11da84ad4e",
         "model_version": null,
         "reason_registry_sha256": "d84bc8084254680245db1212075dbea7271f23c52440a810ac7b6c3bdbe6b3b1",
@@ -487,8 +483,8 @@
         "ca_bundle_date": null,
         "effective_at": null,
         "enabled_list_sha256": "99bab35b8dfbdb8457c4defce813cb2814b2f16a5bce815e4b4968abf5f5b464",
-        "field_registry_sha256": "671a4e978c36a6b36635b2c3b1b12821db923fba9df6333f229a465d1301a862",
-        "field_registry_version": "xbits.field-registry/v1.1.0",
+        "field_registry_sha256": "3f2314a585c338bcab19c7d49fcfd4744a9018bb16aa56464445839b29a26a8f",
+        "field_registry_version": "xbits.field-registry/v1.2.0",
         "load_set_sha256": "08cb75ec2bab0aa66e9efe1da6ff60bb8015e5061729d442d8366d11da84ad4e",
         "model_version": null,
         "reason_registry_sha256": "d84bc8084254680245db1212075dbea7271f23c52440a810ac7b6c3bdbe6b3b1",
@@ -649,8 +645,8 @@
         "ca_bundle_date": null,
         "effective_at": null,
         "enabled_list_sha256": "99bab35b8dfbdb8457c4defce813cb2814b2f16a5bce815e4b4968abf5f5b464",
-        "field_registry_sha256": "671a4e978c36a6b36635b2c3b1b12821db923fba9df6333f229a465d1301a862",
-        "field_registry_version": "xbits.field-registry/v1.1.0",
+        "field_registry_sha256": "3f2314a585c338bcab19c7d49fcfd4744a9018bb16aa56464445839b29a26a8f",
+        "field_registry_version": "xbits.field-registry/v1.2.0",
         "load_set_sha256": "08cb75ec2bab0aa66e9efe1da6ff60bb8015e5061729d442d8366d11da84ad4e",
         "model_version": null,
         "reason_registry_sha256": "d84bc8084254680245db1212075dbea7271f23c52440a810ac7b6c3bdbe6b3b1",
@@ -811,8 +807,8 @@
         "ca_bundle_date": null,
         "effective_at": null,
         "enabled_list_sha256": "99bab35b8dfbdb8457c4defce813cb2814b2f16a5bce815e4b4968abf5f5b464",
-        "field_registry_sha256": "671a4e978c36a6b36635b2c3b1b12821db923fba9df6333f229a465d1301a862",
-        "field_registry_version": "xbits.field-registry/v1.1.0",
+        "field_registry_sha256": "3f2314a585c338bcab19c7d49fcfd4744a9018bb16aa56464445839b29a26a8f",
+        "field_registry_version": "xbits.field-registry/v1.2.0",
         "load_set_sha256": "08cb75ec2bab0aa66e9efe1da6ff60bb8015e5061729d442d8366d11da84ad4e",
         "model_version": null,
         "reason_registry_sha256": "d84bc8084254680245db1212075dbea7271f23c52440a810ac7b6c3bdbe6b3b1",
