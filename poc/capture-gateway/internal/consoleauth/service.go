@@ -164,7 +164,7 @@ func (s *Service) Login(ctx context.Context, username, password, sourceIP string
 	outcome, err := s.backend.Verify(ctx, VerifyPayload{Username: username, Password: password, SourceIP: sourceIP})
 	if err != nil {
 		mapped := asConsoleError(err)
-		s.recordAudit(AuditEvent{
+		_ = s.recordAudit(AuditEvent{
 			Actor:      AuditActor{Principal: username, SourceIP: sourceIP},
 			Action:     loginAction(mapped),
 			Target:     "console-session",
