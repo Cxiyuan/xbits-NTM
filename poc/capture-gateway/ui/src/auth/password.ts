@@ -70,6 +70,14 @@ export function describePasswordChangeError(
   error: ApiError,
   forced = false,
 ): PasswordChangeError {
+  if (error.code === UNEXPECTED_RESPONSE_CODE) {
+    // A 200 with a malformed body is not a success: the session was not
+    // replaced, so never suggest that the password change was applied.
+    return {
+      kind: 'error',
+      message: '改密响应不完整，请刷新后重新登录确认',
+    };
+  }
   if (error.status === 404 || error.status === 501) {
     return {
       kind: 'capability_unavailable',
@@ -204,6 +212,48 @@ export class PasswordIdempotencyKey {
   }
 }
 
+function isParseableTimestamp(value: unknown): value is string {
+  return (
+    typeof value === 'string' &&
+    value.trim() !== '' &&
+    Number.isFinite(Date.parse(value))
+  );
+}
+
+/**
+ * Contract 0.4.1 committed response. Every key is required, the timestamps
+ * must be parseable, and the rotated flag must agree with the rotated-at
+ * value; a malformed 200 must never be treated as success.
+ */
+export function validatePasswordChangeResponse(
+  payload: unknown,
+): payload is PasswordChangeResponse {
+  if (payload === null || typeof payload !== 'object') {
+    return false;
+  }
+  const record = payload as Record<string, unknown>;
+  if (!isParseableTimestamp(record.password_changed_at)) {
+    return false;
+  }
+  if (!Object.prototype.hasOwnProperty.call(record, 'root_password_rotated_at')) {
+    return false;
+  }
+  const rotated = record.root_password_rotated;
+  if (typeof rotated !== 'boolean') {
+    return false;
+  }
+  const rotatedAt = record.root_password_rotated_at;
+  if (rotated) {
+    if (!isParseableTimestamp(rotatedAt)) {
+      return false;
+    }
+  } else if (rotatedAt !== null) {
+    return false;
+  }
+  const session = record.session;
+  return session !== null && typeof session === 'object';
+}
+
 export async function changePassword(
   currentPassword: string,
   newPassword: string,
@@ -226,21 +276,15 @@ export async function changePassword(
     },
   );
   const payload = response.body;
-  if (
-    response.status !== 200 ||
-    payload === null ||
-    typeof payload !== 'object' ||
-    typeof payload.root_password_rotated !== 'boolean' ||
-    payload.session === undefined ||
-    payload.session === null
-  ) {
-    // A 200 with a session is a committed password change. The rotated boolean
-    // only selects the success copy; a missing session means the response is
-    // incomplete and the local session must not be replaced.
+  if (response.status !== 200 || !validatePasswordChangeResponse(payload)) {
+    // A 200 with a session is a committed password change, but only when the
+    // whole shape is valid. Never replace the local session from a partial
+    // body: the caller keeps the old session and shows an incomplete-response
+    // error instead of success copy.
     throw new ApiError({
-      status: 200,
+      status: response.status,
       code: UNEXPECTED_RESPONSE_CODE,
-      message: '改密响应不完整，本地会话未更新',
+      message: '改密响应不完整，请刷新后重新登录确认',
       requestId: null,
     });
   }

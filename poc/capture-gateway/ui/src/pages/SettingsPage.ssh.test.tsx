@@ -260,11 +260,19 @@ describe('SettingsPage SSH maintenance', () => {
     changeInput('ssh-maintenance-admin-password', 'admin-password');
     expect(password).toHaveValue('admin-password');
     fireEvent.click(screen.getByRole('button', { name: '取消' }));
+    await waitFor(() => {
+      expect(
+        screen.queryByTestId('ssh-maintenance-admin-password'),
+      ).not.toBeInTheDocument();
+    });
 
     fireEvent.click(await screen.findByTestId('ssh-maintenance-switch'));
     expect(await screen.findByTestId('ssh-maintenance-admin-password')).toHaveValue(
       '',
     );
+    expect(
+      screen.queryByTestId('ssh-maintenance-admin-password-error'),
+    ).not.toBeInTheDocument();
     expect(fetchCalls('/v1/system/ssh-maintenance', 'PUT')).toHaveLength(0);
   });
 
@@ -494,7 +502,7 @@ describe('SettingsPage SSH maintenance', () => {
     expect(screen.getByTestId('ssh-maintenance-state')).toHaveTextContent('已开启');
   });
 
-  it('asks for the admin password again after a 503 instead of replaying it', async () => {
+  it('keeps the confirmation open and asks for the password again after a 503', async () => {
     stubApi({
       '/v1/settings': jsonResponse(200, settingsSnapshotFixture()),
       'GET /v1/system/ssh-maintenance': jsonResponse(200, sshStatus()),
@@ -510,15 +518,52 @@ describe('SettingsPage SSH maintenance', () => {
     fireEvent.click(await screen.findByTestId('ssh-maintenance-switch'));
     await confirmOpen();
 
-    const banner = await screen.findByTestId('ssh-maintenance-write-error');
-    expect(banner).toHaveTextContent('请重新输入管理员密码后重试');
-    expect(banner).not.toHaveTextContent('admin-password');
-    expect(screen.queryByRole('button', { name: '重试' })).not.toBeInTheDocument();
+    const inline = await screen.findByTestId(
+      'ssh-maintenance-admin-password-error',
+    );
+    expect(inline).toHaveTextContent('请重新输入管理员密码后重试');
+    expect(screen.getByTestId('ssh-maintenance-admin-password')).toHaveValue('');
+    expect(screen.getByRole('button', { name: '确认' })).toBeInTheDocument();
+    expect(
+      screen.queryByTestId('ssh-maintenance-write-error'),
+    ).not.toBeInTheDocument();
     expect(fetchCalls('/v1/system/ssh-maintenance', 'PUT')).toHaveLength(1);
-    expect(screen.getByTestId('ssh-maintenance-state')).toHaveTextContent('已关闭');
+    expect(screen.getByTestId('ssh-maintenance-state')).toHaveTextContent(
+      '已关闭',
+    );
     expect(screen.getByTestId('ssh-maintenance-switch')).toHaveAttribute(
       'aria-checked',
       'false',
+    );
+  });
+
+  it('keeps the confirmation open for other failures and shows the inline error', async () => {
+    stubApi({
+      '/v1/settings': jsonResponse(200, settingsSnapshotFixture()),
+      'GET /v1/system/ssh-maintenance': jsonResponse(200, sshStatus()),
+      'PUT /v1/system/ssh-maintenance': errorResponse(
+        500,
+        'INTERNAL_ERROR',
+        'ssh maintenance write exploded',
+      ),
+    });
+    renderApp('/settings');
+    await waitForSshSection();
+
+    fireEvent.click(await screen.findByTestId('ssh-maintenance-switch'));
+    await confirmOpen();
+
+    const inline = await screen.findByTestId(
+      'ssh-maintenance-admin-password-error',
+    );
+    expect(inline).not.toBeEmptyDOMElement();
+    expect(screen.getByTestId('ssh-maintenance-admin-password')).toHaveValue('');
+    expect(
+      screen.queryByTestId('ssh-maintenance-write-error'),
+    ).not.toBeInTheDocument();
+    expect(fetchCalls('/v1/system/ssh-maintenance', 'PUT')).toHaveLength(1);
+    expect(screen.getByTestId('ssh-maintenance-state')).toHaveTextContent(
+      '已关闭',
     );
   });
 });

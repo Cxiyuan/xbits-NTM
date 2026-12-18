@@ -63,6 +63,7 @@ export function SshMaintenanceSection({ canWrite }: SshMaintenanceSectionProps) 
   );
   const [adminPassword, setAdminPassword] = useState('');
   const [adminPasswordError, setAdminPasswordError] = useState<string | null>(null);
+  const [confirmOpen, setConfirmOpen] = useState(false);
 
   const query = useQuery<SshMaintenanceStatus, ApiError>({
     queryKey: ['settings', 'ssh-maintenance'],
@@ -122,7 +123,7 @@ export function SshMaintenanceSection({ canWrite }: SshMaintenanceSectionProps) 
 
   const submitting = write.state.status === 'submitting';
 
-  const submit = (nextEnabled: boolean): void => {
+  const submit = async (nextEnabled: boolean): Promise<boolean> => {
     setWriteError(null);
     setWriteCapabilityError(null);
     if (!nextEnabled) {
@@ -137,7 +138,7 @@ export function SshMaintenanceSection({ canWrite }: SshMaintenanceSectionProps) 
     // in the popover after the submission starts.
     setAdminPassword('');
     setAdminPasswordError(null);
-    void write.submit(
+    const data = await write.submit(
       {
         method: 'PUT',
         path: SSH_MAINTENANCE_PATH,
@@ -146,10 +147,10 @@ export function SshMaintenanceSection({ canWrite }: SshMaintenanceSectionProps) 
         redactFields,
       },
       {
-        onSuccess: (data) => {
+        onSuccess: (result) => {
           // The 200 body is the authoritative post-transition state; do not
           // infer the new switch position locally or from a second GET.
-          const parsed = parseSshMaintenanceStatus(data);
+          const parsed = parseSshMaintenanceStatus(result);
           if (parsed === null) {
             void query.refetch();
           } else {
@@ -161,31 +162,40 @@ export function SshMaintenanceSection({ canWrite }: SshMaintenanceSectionProps) 
           write.reset();
         },
         onError: (error, info) => {
-          if (
-            error.code === 'invalid_admin_password' ||
-            error.code === 'invalid_credentials'
-          ) {
-            // Re-authentication failed: keep the popover open, keep the
-            // authoritative switch state, and show the error under the input.
-            setAdminPasswordError('管理员密码不正确');
-            setWriteError(null);
-            setWriteCapabilityError(null);
+          if (nextEnabled) {
+            // Re-authentication failed or the write was rejected: keep the
+            // confirmation open so the inline reason stays visible. The
+            // credential itself is already gone from state.
+            if (
+              error.code === 'invalid_admin_password' ||
+              error.code === 'invalid_credentials'
+            ) {
+              setAdminPasswordError('管理员密码不正确');
+              return;
+            }
+            if (
+              error.status === 503 ||
+              error.code === 'ssh_control_unavailable' ||
+              error.code === 'SERVICE_UNAVAILABLE'
+            ) {
+              setAdminPasswordError('请重新输入管理员密码后重试');
+              return;
+            }
+            if (isCapabilityMissing(error)) {
+              setWriteCapabilityError(error);
+              setAdminPasswordError(
+                `网关未提供 SSH 维护接口（HTTP ${error.status}）`,
+              );
+              void query.refetch();
+              return;
+            }
+            setAdminPasswordError(info.message);
             return;
           }
+          // Closing needs no credential, so it keeps the shared error banner.
           if (isCapabilityMissing(error)) {
             setWriteCapabilityError(error);
             void query.refetch();
-            return;
-          }
-          if (nextEnabled && info.retryableSameKey) {
-            // The credential is gone from retained state, so a blind retry
-            // cannot succeed. Ask for it again instead of replaying.
-            setWriteError({
-              ...info,
-              title: '请重新输入管理员密码后重试',
-              message: '请重新输入管理员密码后重试',
-              retryableSameKey: false,
-            });
             return;
           }
           setWriteError(info);
@@ -195,6 +205,7 @@ export function SshMaintenanceSection({ canWrite }: SshMaintenanceSectionProps) 
         },
       },
     );
+    return data !== undefined;
   };
 
   const loadError = query.error;
@@ -258,18 +269,27 @@ export function SshMaintenanceSection({ canWrite }: SshMaintenanceSectionProps) 
               {canWrite ? (
                 <ConfirmAction
                   title="临时开启 root 密码登录，最长 24 小时，到期自动关闭"
-                  onConfirm={() => {
+                  popupVisible={confirmOpen}
+                  onVisibleChange={(visible) => {
+                    setConfirmOpen(visible);
+                    if (!visible) {
+                      setAdminPassword('');
+                      setAdminPasswordError(null);
+                    }
+                  }}
+                  confirmLoading={submitting}
+                  onConfirm={async () => {
                     if (adminPassword.trim() === '') {
                       setAdminPasswordError('请输入管理员密码');
-                      return;
+                      return false;
                     }
-                    submit(true);
+                    return submit(true);
                   }}
                   onCancel={() => {
                     setAdminPassword('');
                     setAdminPasswordError(null);
                   }}
-                  disabled={submitting || status.enabled}
+                  disabled={status.enabled}
                   content={
                     <div className="ssh-maintenance__confirm">
                       <Input.Password

@@ -11,6 +11,16 @@ const FORCED_SESSION: UiSessionPayload = {
   password_change_required: true,
 };
 
+/** Minimal committed 0.4.1 response used as the valid baseline in shape tests. */
+function validPasswordBody(): Record<string, unknown> {
+  return {
+    password_changed_at: '2026-12-18T10:00:00Z',
+    root_password_rotated_at: '2026-12-18T10:00:01Z',
+    root_password_rotated: true,
+    session: { ...SESSION_TEST_DOUBLE, password_change_required: false },
+  };
+}
+
 function fill(label: string, value: string): void {
   fireEvent.change(screen.getByLabelText(label), { target: { value } });
 }
@@ -610,6 +620,115 @@ describe('ChangePasswordPage', () => {
     expect(sessionStore.getSnapshot().passwordChangeRequired).toBe(true);
     expect(sessionStore.getSnapshot().csrfToken).toBe(FORCED_SESSION.csrf_token);
   });
+
+  it.each([
+    [
+      'missing password_changed_at',
+      () => {
+        const body = validPasswordBody();
+        delete body.password_changed_at;
+        return body;
+      },
+    ],
+    ['numeric password_changed_at', () => ({ ...validPasswordBody(), password_changed_at: 123 })],
+    ['empty password_changed_at', () => ({ ...validPasswordBody(), password_changed_at: '' })],
+    [
+      'missing root_password_rotated_at key',
+      () => {
+        const body = validPasswordBody();
+        delete body.root_password_rotated_at;
+        return body;
+      },
+    ],
+    [
+      'wrong root_password_rotated_at type',
+      () => ({ ...validPasswordBody(), root_password_rotated_at: 42 }),
+    ],
+    [
+      'rotated true with a null rotated_at',
+      () => ({
+        ...validPasswordBody(),
+        root_password_rotated: true,
+        root_password_rotated_at: null,
+      }),
+    ],
+    [
+      'rotated false with a rotated_at string',
+      () => ({
+        ...validPasswordBody(),
+        root_password_rotated: false,
+        root_password_rotated_at: '2026-12-18T10:00:01Z',
+      }),
+    ],
+    [
+      'rotated true with an empty rotated_at',
+      () => ({
+        ...validPasswordBody(),
+        root_password_rotated: true,
+        root_password_rotated_at: '',
+      }),
+    ],
+  ])(
+    'rejects an incomplete 200 (%s) without touching the session or claiming success',
+    async (_name, makeBody) => {
+      sessionStore.setSession(FORCED_SESSION);
+      const fetchMock = vi
+        .fn()
+        .mockResolvedValueOnce(jsonResponse(200, makeBody()))
+        .mockResolvedValueOnce(
+          jsonResponse(200, {
+            ...validPasswordBody(),
+            session: {
+              ...SESSION_TEST_DOUBLE,
+              csrf_token: 'csrf-good-body-0123456789',
+              password_change_required: false,
+            },
+          }),
+        );
+      vi.stubGlobal('fetch', fetchMock);
+      renderApp('/change-password');
+
+      fill('当前密码', 'current-password');
+      fill('新密码', 'a-new-password-123');
+      fill('确认新密码', 'a-new-password-123');
+      submit();
+
+      const error = await screen.findByTestId('password-change-error');
+      expect(error).toHaveTextContent('改密响应不完整，请刷新后重新登录确认');
+      expect(screen.queryByTestId('password-change-success')).not.toBeInTheDocument();
+      expect(document.body.textContent ?? '').not.toContain('已重算');
+      expect(sessionStore.getSnapshot().csrfToken).toBe(FORCED_SESSION.csrf_token);
+      expect(sessionStore.getSnapshot().passwordChangeRequired).toBe(true);
+
+      // A malformed 200 is a definite outcome for key purposes: the next
+      // submit is a new intent with a fresh key.
+      const passwordCalls = () =>
+        fetchMock.mock.calls.filter(
+          ([input, init]) =>
+            String(input) === '/v1/ui/password' && init?.method === 'POST',
+        ) as [string, RequestInit][];
+      const firstCall = passwordCalls()[0];
+      if (firstCall === undefined) {
+        throw new Error('missing first password call');
+      }
+      const firstKey = new Headers(firstCall[1].headers).get('Idempotency-Key');
+
+      submit();
+      expect(await screen.findByTestId('password-change-success')).toBeInTheDocument();
+      const calls = passwordCalls();
+      expect(calls).toHaveLength(2);
+      const retry = calls[1];
+      if (retry === undefined) {
+        throw new Error('missing retry call');
+      }
+      expect(new Headers(retry[1].headers).get('Idempotency-Key')).not.toBe(
+        firstKey,
+      );
+      expect(sessionStore.getSnapshot().csrfToken).toBe(
+        'csrf-good-body-0123456789',
+      );
+    },
+  );
 
   it('accepts only HTTP 200 as password-change success', async () => {
     sessionStore.setSession(FORCED_SESSION);
