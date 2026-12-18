@@ -1,0 +1,102 @@
+name: Publish Probe ISO Release
+
+on:
+  push:
+    tags:
+      - "probe-iso-v*"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: probe-iso-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    name: Prepare Probe ISO release assets
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12.8"
+
+      - name: Prepare digest-bound release assets
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_REPOSITORY: ${{ github.repository }}
+          RELEASE_REF: ${{ github.ref }}
+          RELEASE_HEAD_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
+            /opt/hostedtoolcache/CodeQL /usr/local/share/boost
+          sudo docker image prune --all --force >/dev/null 2>&1 || true
+          df -h /
+          python3 scripts/ci/publish_probe_iso_release.py prepare \
+            --repository "$RELEASE_REPOSITORY" \
+            --ref "$RELEASE_REF" \
+            --head-sha "$RELEASE_HEAD_SHA" \
+            --work-dir "$RUNNER_TEMP/probe-iso-release-work" \
+            --output-dir "$RUNNER_TEMP/probe-iso-release-assets"
+
+      - name: Upload prepared release assets
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: probe-iso-release-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/probe-iso-release-assets/
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+
+  publish:
+    name: Publish Probe ISO release
+    needs: prepare
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: write
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12.8"
+
+      - name: Download prepared release assets
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: probe-iso-release-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/probe-iso-release-assets
+
+      - name: Create or finalize the immutable release
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          RELEASE_REPOSITORY: ${{ github.repository }}
+          RELEASE_REF: ${{ github.ref }}
+          RELEASE_HEAD_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          python3 scripts/ci/publish_probe_iso_release.py publish \
+            --repository "$RELEASE_REPOSITORY" \
+            --ref "$RELEASE_REF" \
+            --head-sha "$RELEASE_HEAD_SHA" \
+            --assets-dir "$RUNNER_TEMP/probe-iso-release-assets"

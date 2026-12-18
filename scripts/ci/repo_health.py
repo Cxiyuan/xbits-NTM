@@ -29,6 +29,7 @@ CI_WORKFLOW = ROOT / ".github" / "workflows" / "ci.yml"
 WORKFLOW_DIR = CI_WORKFLOW.parent
 RULES_IMAGE_WORKFLOW = WORKFLOW_DIR / "rules-image.yml"
 ENGINE_IMAGE_WORKFLOW = WORKFLOW_DIR / "engine-images.yml"
+PROBE_ISO_RELEASE_WORKFLOW = WORKFLOW_DIR / "probe-iso-release.yml"
 REPORT_PATH = ROOT / "ci-artifacts" / "repo-health.json"
 CONTRACT_FIXTURE = "tests/fixtures/item63-contracts-v0.6.1.tar.gz"
 
@@ -36,10 +37,12 @@ REQUIRED_FILES = (
     ".gitignore",
     ".github/workflows/ci.yml",
     ".github/workflows/engine-images.yml",
+    ".github/workflows/probe-iso-release.yml",
     "ci/requirements.txt",
     "ci/requirements-poc.txt",
     "scripts/ci/repo_health.py",
     "scripts/ci/release_engine_image.py",
+    "scripts/ci/publish_probe_iso_release.py",
     "scripts/ci/contract_archive.py",
     "scripts/ci/contract_limitations.py",
     "scripts/ci/create_contract_fixture.py",
@@ -80,10 +83,13 @@ REQUIRED_FILES = (
     "tests/fixtures/item63-contract-attestation.json",
     "tests/test_contracts.py",
     "tests/test_run_manifest.py",
+    "tests/ci/test_probe_iso_release.py",
 )
 EXPECTED_RUNNER = "ubuntu-24.04"
 EXPECTED_PERMISSIONS = {"contents": "read"}
 CAPTURE_RELEASE_PERMISSIONS = {"contents": "read", "actions": "read"}
+PROBE_RELEASE_PREPARE_PERMISSIONS = {"contents": "read", "actions": "read"}
+PROBE_RELEASE_PUBLISH_PERMISSIONS = {"contents": "write"}
 ARTIFACT_NAME = "repo-health-x64-${{ github.sha }}"
 CAPTURE_ARTIFACT_PREFIX = "capture-gateway-linux-amd64-"
 FRONTEND_ARTIFACT_PREFIX = "xbits-ntm-ui-linux-x64-"
@@ -193,6 +199,18 @@ ENGINE_RELEASE_BUILD_ACTION = (
 )
 ENGINE_RELEASE_BUILDX_ACTION = (
     "docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f"
+)
+PROBE_RELEASE_CHECKOUT_ACTION = (
+    "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1"
+)
+PROBE_RELEASE_SETUP_PYTHON_ACTION = (
+    "actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0"
+)
+PROBE_RELEASE_UPLOAD_ARTIFACT_ACTION = (
+    "actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9"
+)
+PROBE_RELEASE_DOWNLOAD_ARTIFACT_ACTION = (
+    "actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333"
 )
 ISO_MARKERS = ("xbits-ntm-platform-", "xbits-ntm-probe-", ".iso")
 
@@ -340,6 +358,45 @@ def check_no_placeholder_artifacts() -> str:
     return "no tracked ISO, disk image, or binary archive placeholders"
 
 
+class UniqueKeyBaseLoader(yaml.BaseLoader):
+    """BaseLoader that rejects duplicate mapping keys instead of overwriting them."""
+
+    def construct_mapping(self, node: yaml.Node, deep: bool = False) -> dict[str, Any]:
+        if not isinstance(node, yaml.MappingNode):
+            raise yaml.constructor.ConstructorError(
+                None, None, "expected a mapping node", node.start_mark
+            )
+        mapping: dict[str, Any] = {}
+        for key_node, value_node in node.value:
+            key = self.construct_object(key_node, deep=deep)
+            if not isinstance(key, str):
+                raise yaml.constructor.ConstructorError(
+                    "while constructing a mapping",
+                    node.start_mark,
+                    "found a non-string key",
+                    key_node.start_mark,
+                )
+            if key in mapping:
+                raise yaml.constructor.ConstructorError(
+                    "while constructing a mapping",
+                    node.start_mark,
+                    f"found duplicate key {key!r}",
+                    key_node.start_mark,
+                )
+            mapping[key] = self.construct_object(value_node, deep=deep)
+        return mapping
+
+
+def parse_workflow_text(text: str, source: str) -> dict[str, Any]:
+    try:
+        data = yaml.load(text, Loader=UniqueKeyBaseLoader)
+    except yaml.YAMLError as exc:
+        raise AssertionError(f"{source} is not valid YAML: {exc}") from exc
+    if not isinstance(data, dict):
+        raise AssertionError(f"{source} is not a YAML mapping")
+    return data
+
+
 def load_workflows() -> dict[Path, dict[str, Any]]:
     workflow_files = sorted(WORKFLOW_DIR.glob("*.yml")) + sorted(
         WORKFLOW_DIR.glob("*.yaml")
@@ -352,10 +409,7 @@ def load_workflows() -> dict[Path, dict[str, Any]]:
         text = path.read_text(encoding="utf-8")
         if "\t" in text:
             raise AssertionError(f"{path.relative_to(ROOT)} contains tab characters")
-        data = yaml.load(text, Loader=yaml.BaseLoader)
-        if not isinstance(data, dict):
-            raise AssertionError(f"{path.relative_to(ROOT)} is not a YAML mapping")
-        parsed[path] = data
+        parsed[path] = parse_workflow_text(text, str(path.relative_to(ROOT)))
 
     return parsed
 
@@ -366,6 +420,17 @@ def _permissions_request_package_write(permissions: Any) -> bool:
     if not isinstance(permissions, dict):
         return False
     return str(permissions.get("packages", "")).strip().lower() in {"write", "admin"}
+
+
+def _permissions_have_write(permissions: Any) -> bool:
+    if isinstance(permissions, str):
+        return permissions.strip().lower() in {"write-all", "write", "admin"}
+    if not isinstance(permissions, dict):
+        return False
+    return any(
+        str(value).strip().lower() in {"write", "write-all", "admin"}
+        for value in permissions.values()
+    )
 
 
 def _is_tracked_rules_payload_path(relative_path: str) -> bool:
@@ -391,6 +456,7 @@ def check_no_fake_build_release(
     for path, workflow in workflows.items():
         relative = path.relative_to(ROOT)
         engine_release = path == ENGINE_IMAGE_WORKFLOW
+        probe_release = path == PROBE_ISO_RELEASE_WORKFLOW
         triggers = workflow.get("on")
         if isinstance(triggers, dict):
             if "release" in triggers:
@@ -399,7 +465,7 @@ def check_no_fake_build_release(
                     "ISO tooling exists"
                 )
             push = triggers.get("push")
-            if isinstance(push, dict) and "tags" in push:
+            if isinstance(push, dict) and "tags" in push and not probe_release:
                 raise AssertionError(
                     f"{relative} must not trigger on tag pushes before real ISO "
                     "tooling exists"
@@ -422,7 +488,8 @@ def check_no_fake_build_release(
                     f"{relative}:{job_name} must use runs-on: {EXPECTED_RUNNER}"
                 )
             serialized = json.dumps(job, sort_keys=True).lower()
-            for token in FORBIDDEN_WORKFLOW_TOKENS:
+            forbidden_tokens = () if probe_release else FORBIDDEN_WORKFLOW_TOKENS
+            for token in forbidden_tokens:
                 if token in serialized:
                     raise AssertionError(
                         f"{relative}:{job_name} contains forbidden build/release "
@@ -441,7 +508,7 @@ def check_no_fake_build_release(
                         f"{relative}:{job_name} uses forbidden release action "
                         f"{action!r}"
                     )
-            for marker in ISO_MARKERS:
+            for marker in ISO_MARKERS if not probe_release else ():
                 if marker in serialized:
                     raise AssertionError(
                         f"{relative}:{job_name} references ISO artifact marker "
@@ -467,8 +534,271 @@ def check_no_fake_build_release(
             f"exists; found {sorted(ci_jobs) if isinstance(ci_jobs, dict) else ci_jobs}"
         )
     return (
-        "no fake ISO build/release jobs, tag triggers, ISO artifacts, unpinned "
-        "actions, non-x64 runners, or repository secret references"
+        "no fake ISO build/release jobs outside the exact publisher whitelist, "
+        "unapproved tag triggers, ISO artifacts, unpinned actions, non-x64 "
+        "runners, or repository secret references"
+    )
+
+
+def check_global_workflow_permissions(
+    workflows: dict[Path, dict[str, Any]],
+) -> str:
+    write_jobs: list[str] = []
+    for path, workflow in workflows.items():
+        relative = path.relative_to(ROOT).as_posix()
+        top_level = workflow.get("permissions")
+        if top_level != EXPECTED_PERMISSIONS:
+            raise AssertionError(
+                f"{relative} workflow permissions must be exactly "
+                f"{EXPECTED_PERMISSIONS}"
+            )
+        jobs = workflow.get("jobs", {})
+        if not isinstance(jobs, dict):
+            raise AssertionError(f"{relative} jobs must be a mapping")
+        for job_name, job in jobs.items():
+            if not isinstance(job, dict):
+                continue
+            effective = job.get("permissions", top_level)
+            if not _permissions_have_write(effective):
+                continue
+            label = f"{relative}:{job_name}"
+            write_jobs.append(label)
+            if (
+                path != PROBE_ISO_RELEASE_WORKFLOW
+                or job_name != "publish"
+                or effective != PROBE_RELEASE_PUBLISH_PERMISSIONS
+            ):
+                raise AssertionError(
+                    f"{label} is the only job allowed any write permission and must "
+                    f"be exactly {PROBE_RELEASE_PUBLISH_PERMISSIONS}"
+                )
+    expected = [
+        f"{PROBE_ISO_RELEASE_WORKFLOW.relative_to(ROOT).as_posix()}:publish"
+    ]
+    if write_jobs != expected:
+        raise AssertionError(
+            f"repository must have exactly one write job {expected}, found {write_jobs}"
+        )
+    return "only probe-iso-release.yml:publish has write permission; every job is read-only"
+
+
+def _normalized_workflow_run(value: Any, field: str) -> str:
+    if not isinstance(value, str) or not value.strip():
+        raise AssertionError(f"probe-iso-release.yml {field} must be a shell block")
+    return " ".join(value.replace("\\\n", " ").split())
+
+
+def check_probe_iso_release_workflow(
+    workflows: dict[Path, dict[str, Any]],
+) -> str:
+    """Verify the sole write-capable publisher remains tag-only and narrow."""
+    workflow = workflows.get(PROBE_ISO_RELEASE_WORKFLOW)
+    if workflow is None:
+        raise AssertionError(".github/workflows/probe-iso-release.yml is missing")
+    if set(workflow) != {"name", "on", "permissions", "concurrency", "jobs"}:
+        raise AssertionError(
+            "probe-iso-release.yml may define only name, on, permissions, "
+            "concurrency, and jobs"
+        )
+    if workflow.get("name") != "Publish Probe ISO Release":
+        raise AssertionError("probe-iso-release.yml name must be Publish Probe ISO Release")
+    if workflow.get("permissions") != EXPECTED_PERMISSIONS:
+        raise AssertionError("probe-iso-release.yml must be contents:read at workflow level")
+    triggers = workflow.get("on")
+    if not isinstance(triggers, dict) or set(triggers) != {"push"}:
+        raise AssertionError("probe-iso-release.yml must have push as its only trigger")
+    if triggers.get("push") != {"tags": ["probe-iso-v*"]}:
+        raise AssertionError(
+            "probe-iso-release.yml must push only on tags matching probe-iso-v*"
+        )
+    if workflow.get("concurrency") != {
+        "group": "probe-iso-release-${{ github.ref }}",
+        "cancel-in-progress": "false",
+    }:
+        raise AssertionError("probe-iso-release.yml must serialize releases without cancellation")
+
+    jobs = workflow.get("jobs")
+    if not isinstance(jobs, dict) or set(jobs) != {"prepare", "publish"}:
+        raise AssertionError("probe-iso-release.yml jobs must be exactly prepare and publish")
+    prepare = jobs["prepare"]
+    publish = jobs["publish"]
+    if set(prepare) != {"name", "runs-on", "timeout-minutes", "permissions", "steps"}:
+        raise AssertionError("probe-iso-release.yml:prepare has unexpected keys")
+    if set(publish) != {
+        "name",
+        "needs",
+        "runs-on",
+        "timeout-minutes",
+        "permissions",
+        "steps",
+    }:
+        raise AssertionError("probe-iso-release.yml:publish has unexpected keys")
+    for job_name in ("prepare", "publish"):
+        if jobs[job_name].get("runs-on") != EXPECTED_RUNNER:
+            raise AssertionError(
+                f"probe-iso-release.yml:{job_name} must use runs-on: {EXPECTED_RUNNER}"
+            )
+    if prepare.get("permissions") != PROBE_RELEASE_PREPARE_PERMISSIONS:
+        raise AssertionError(
+            "probe-iso-release.yml:prepare permissions must be exactly "
+            f"{PROBE_RELEASE_PREPARE_PERMISSIONS}"
+        )
+    if publish.get("permissions") != PROBE_RELEASE_PUBLISH_PERMISSIONS:
+        raise AssertionError(
+            "probe-iso-release.yml:publish permissions must be exactly contents:write"
+        )
+    if publish.get("needs") != "prepare":
+        raise AssertionError("probe-iso-release.yml:publish must need prepare")
+    expected_timeouts = {"prepare": "90", "publish": "60"}
+    for job_name, timeout in expected_timeouts.items():
+        if jobs[job_name].get("timeout-minutes") != timeout:
+            raise AssertionError(
+                f"probe-iso-release.yml:{job_name} timeout-minutes must be {timeout}"
+            )
+
+    prepare_steps = prepare.get("steps")
+    publish_steps = publish.get("steps")
+    if not isinstance(prepare_steps, list) or len(prepare_steps) != 4:
+        raise AssertionError("probe-iso-release.yml:prepare must have exactly four steps")
+    if not isinstance(publish_steps, list) or len(publish_steps) != 4:
+        raise AssertionError("probe-iso-release.yml:publish must have exactly four steps")
+
+    def checkout_step(step: dict[str, Any], label: str) -> None:
+        if set(step) != {"name", "uses", "with"}:
+            raise AssertionError(f"probe-iso-release.yml {label} checkout has unexpected keys")
+        if step.get("uses") != PROBE_RELEASE_CHECKOUT_ACTION:
+            raise AssertionError(f"probe-iso-release.yml {label} checkout must use the pinned action")
+        if step.get("with") != {
+            "ref": "${{ github.sha }}",
+            "persist-credentials": "false",
+        }:
+            raise AssertionError(f"probe-iso-release.yml {label} checkout is not digest-bound")
+
+    def setup_python_step(step: dict[str, Any], label: str) -> None:
+        if set(step) != {"name", "uses", "with"}:
+            raise AssertionError(f"probe-iso-release.yml {label} setup-python has unexpected keys")
+        if step.get("uses") != PROBE_RELEASE_SETUP_PYTHON_ACTION:
+            raise AssertionError(
+                f"probe-iso-release.yml {label} setup-python must use the pinned action"
+            )
+        if step.get("with") != {"python-version": "3.12.8"}:
+            raise AssertionError("probe-iso-release.yml Python version must be exactly 3.12.8")
+
+    for job_name, steps in (("prepare", prepare_steps), ("publish", publish_steps)):
+        for index, step in enumerate(steps):
+            if not isinstance(step, dict):
+                raise AssertionError(f"probe-iso-release.yml:{job_name}[{index}] must be a mapping")
+            if set(step) & {"if", "continue-on-error", "working-directory", "timeout-minutes"}:
+                raise AssertionError(
+                    f"probe-iso-release.yml:{job_name}[{index}] cannot override execution"
+                )
+    checkout_step(prepare_steps[0], "prepare[0]")
+    checkout_step(publish_steps[0], "publish[0]")
+    setup_python_step(prepare_steps[1], "prepare[1]")
+    setup_python_step(publish_steps[1], "publish[1]")
+
+    prepare_command = prepare_steps[2]
+    if set(prepare_command) != {"name", "shell", "env", "run"}:
+        raise AssertionError("probe-iso-release.yml prepare command has unexpected keys")
+    if prepare_command.get("shell") != "bash":
+        raise AssertionError("probe-iso-release.yml prepare command must use bash")
+    if prepare_command.get("env") != {
+        "GH_TOKEN": "${{ github.token }}",
+        "RELEASE_REPOSITORY": "${{ github.repository }}",
+        "RELEASE_REF": "${{ github.ref }}",
+        "RELEASE_HEAD_SHA": "${{ github.sha }}",
+    }:
+        raise AssertionError("probe-iso-release.yml prepare environment must be exact")
+    prepare_run = _normalized_workflow_run(prepare_command.get("run"), "prepare run")
+    expected_prepare_run = _normalized_workflow_run('''set -euo pipefail
+sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \\
+  /opt/hostedtoolcache/CodeQL /usr/local/share/boost
+sudo docker image prune --all --force >/dev/null 2>&1 || true
+df -h /
+python3 scripts/ci/publish_probe_iso_release.py prepare \\
+  --repository "$RELEASE_REPOSITORY" \\
+  --ref "$RELEASE_REF" \\
+  --head-sha "$RELEASE_HEAD_SHA" \\
+  --work-dir "$RUNNER_TEMP/probe-iso-release-work" \\
+  --output-dir "$RUNNER_TEMP/probe-iso-release-assets"''', "expected prepare run")
+    if prepare_run != expected_prepare_run:
+        raise AssertionError("probe-iso-release.yml prepare command drifted from the fixed invocation")
+
+    upload = prepare_steps[3]
+    if set(upload) != {"name", "uses", "with"}:
+        raise AssertionError("probe-iso-release.yml upload step has unexpected keys")
+    if upload.get("uses") != PROBE_RELEASE_UPLOAD_ARTIFACT_ACTION:
+        raise AssertionError("probe-iso-release.yml upload artifact action is not the allowed pin")
+    if upload.get("with") != {
+        "name": "probe-iso-release-${{ github.run_id }}-${{ github.run_attempt }}",
+        "path": "${{ runner.temp }}/probe-iso-release-assets/",
+        "if-no-files-found": "error",
+        "retention-days": "1",
+        "compression-level": "0",
+    }:
+        raise AssertionError("probe-iso-release.yml upload configuration is not the fixed same-run artifact")
+
+    download = publish_steps[2]
+    if set(download) != {"name", "uses", "with"}:
+        raise AssertionError("probe-iso-release.yml download step has unexpected keys")
+    if download.get("uses") != PROBE_RELEASE_DOWNLOAD_ARTIFACT_ACTION:
+        raise AssertionError("probe-iso-release.yml download artifact action is not the allowed pin")
+    if download.get("with") != {
+        "name": "probe-iso-release-${{ github.run_id }}-${{ github.run_attempt }}",
+        "path": "${{ runner.temp }}/probe-iso-release-assets",
+    }:
+        raise AssertionError(
+            "probe-iso-release.yml publish must download only the named same-run artifact"
+        )
+
+    publish_command = publish_steps[3]
+    if set(publish_command) != {"name", "shell", "env", "run"}:
+        raise AssertionError("probe-iso-release.yml publish command has unexpected keys")
+    if publish_command.get("shell") != "bash":
+        raise AssertionError("probe-iso-release.yml publish command must use bash")
+    if publish_command.get("env") != {
+        "GITHUB_TOKEN": "${{ github.token }}",
+        "RELEASE_REPOSITORY": "${{ github.repository }}",
+        "RELEASE_REF": "${{ github.ref }}",
+        "RELEASE_HEAD_SHA": "${{ github.sha }}",
+    }:
+        raise AssertionError("probe-iso-release.yml publish environment must be exact")
+    publish_run = _normalized_workflow_run(publish_command.get("run"), "publish run")
+    expected_publish_run = _normalized_workflow_run('''set -euo pipefail
+python3 scripts/ci/publish_probe_iso_release.py publish \\
+  --repository "$RELEASE_REPOSITORY" \\
+  --ref "$RELEASE_REF" \
+  --head-sha "$RELEASE_HEAD_SHA" \
+  --assets-dir "$RUNNER_TEMP/probe-iso-release-assets"''', "expected publish run")
+    if publish_run != expected_publish_run:
+        raise AssertionError("probe-iso-release.yml publish command drifted from the fixed invocation")
+
+    serialized = json.dumps(workflow, sort_keys=True).lower()
+    if re.search(r"\bsecrets\s*[.\[]", serialized):
+        raise AssertionError("probe-iso-release.yml must not reference repository secrets")
+    if "github-token" in json.dumps(download, sort_keys=True):
+        raise AssertionError("publish artifact download must not pass a cross-run github-token")
+    for token in (
+        "docker push",
+        "podman push",
+        "ghcr.io",
+        "skopeo",
+        "registry",
+        "write-all",
+        "pull_request",
+        "workflow_run",
+        "workflow_dispatch",
+    ):
+        if token in serialized:
+            raise AssertionError(f"probe-iso-release.yml contains forbidden token {token!r}")
+    for step in prepare_steps + publish_steps:
+        if "uses" in step and PINNED_ACTION.fullmatch(str(step["uses"])) is None:
+            raise AssertionError(
+                f"probe-iso-release.yml action is not pinned to a full commit SHA: {step['uses']}"
+            )
+    return (
+        "Probe ISO release is push-tag-only, prepare is read-only with actions:read, "
+        "and publish is the sole contents:write job using only a same-run artifact"
     )
 
 
@@ -3791,13 +4121,23 @@ def main() -> int:
             record(name, partial(check, workflow))
     if workflows is None:
         record("no-fake-build-release", _fail_unparsed_workflow)
+        record("global-workflow-permissions", _fail_unparsed_workflow)
         record("engine-image-release-workflow", _fail_unparsed_workflow)
+        record("probe-iso-release-workflow", _fail_unparsed_workflow)
         record("public-rules-exposure", _fail_unparsed_workflow)
     else:
         record("no-fake-build-release", partial(check_no_fake_build_release, workflows))
         record(
+            "global-workflow-permissions",
+            partial(check_global_workflow_permissions, workflows),
+        )
+        record(
             "engine-image-release-workflow",
             partial(check_engine_image_release_workflow, workflows),
+        )
+        record(
+            "probe-iso-release-workflow",
+            partial(check_probe_iso_release_workflow, workflows),
         )
         record("public-rules-exposure", partial(check_no_public_rules_exposure, workflows))
     record("no-tracked-rules-payload", check_no_tracked_rules_payload)
