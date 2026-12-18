@@ -2,6 +2,7 @@ package probeid
 
 import (
 	"crypto/ed25519"
+	"crypto/x509"
 	"net/http"
 	"path/filepath"
 	"testing"
@@ -58,6 +59,12 @@ func signedHeader(t *testing.T, kp KeyPair, b Binding, method, path string, ts t
 	return header
 }
 
+func (f fixture) requestAt(t *testing.T, method, path string, ts time.Time, seq uint64, body []byte) Request {
+	t.Helper()
+	h := signedHeader(t, f.kp, f.binding, method, path, ts, seq, body)
+	return Request{Method: method, PathAndQuery: path, Header: h, Body: body, TLS: true, RemoteIP: "10.0.0.1"}
+}
+
 func testVerifier(b Binding, seq SeqHighWater, now time.Time) *Verifier {
 	pub, _ := b.PublicKeyRaw()
 	return &Verifier{
@@ -72,4 +79,13 @@ func testVerifier(b Binding, seq SeqHighWater, now time.Time) *Verifier {
 			return path == BaseControlPath+"/control"
 		},
 	}
+}
+
+func leafDERPin(t *testing.T, cert *x509.Certificate) string {
+	t.Helper()
+	pin, err := LeafDERSHA256(cert)
+	if err != nil {
+		t.Fatalf("LeafDERSHA256: %v", err)
+	}
+	return pin
 }

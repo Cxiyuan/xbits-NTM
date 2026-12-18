@@ -55,6 +55,12 @@ value. The root-only local binding record is
 
 Only public material is persisted. The private key is a separate 0600 file.
 
+An unsigned 200 enrollment response never mutates the local binding. Pending and
+rejected responses cannot overwrite an approved binding or clear approved_at;
+the last valid binding stays in place. Only a signed control object may change
+the local binding; this PR ships that library contract and tests, not the
+control-API production entry.
+
 3. ENROLLMENT TOKEN
 
 The ISO/installer binds each device with a locally generated, single-use
@@ -75,12 +81,18 @@ enrollment token. A token is never pre-generated or burned into an image.
 The plaintext token is written once to the active console. It is never logged,
 audited, returned by an API or included in an artifact. Token generation is on
 demand at first "bind platform"/first network use, not during an unattended
-image build.
+image build. On an approved enrollment the local token is consumed in the same
+success path (single-use and 900s expiry checked under the token lock) and
+the enrollment.token_consumed event is persisted before the token is marked
+used; an audit failure leaves the token unused and fails closed.
 
 4. ENROLLMENT API (PLATFORM DEPENDENCY)
 
 The platform control API is a separate external dependency and is not
-implemented in this repository. The probe calls it; the platform owns approval,
+implemented in this repository. Signed revocation and rotation have library
+paths and tests here, but their production control-API entry is deferred to the
+control-API wiring item; the acceptance record must not mark that production
+entry as passed. The probe calls it; the platform owns approval,
 storage and its own firewall/ACL.
 
 Request body (exact fields):
@@ -165,6 +177,12 @@ replaying a previously accepted request after restart must fail.
 Auxiliary time window: |now - timestamp| <= 300 seconds. The persisted sequence
 is primary; the time window is secondary and does not replace it.
 
+Idempotency/N16: the same request_seq with the same canonical request digest is
+an idempotent retry and returns the prior receipt without executing the request
+again. The same request_seq with a different digest is 409 with
+next_request_seq. The client durably advances its high-water to that value and
+retries exactly once; an older seq is still a replay rejection.
+
 Fixed verification order (first failure wins):
   TLS -> size -> credential state -> time/seq -> body hash -> signature ->
   rate limit -> endpoint authorization -> strict parse
@@ -172,18 +190,28 @@ Fixed verification order (first failure wins):
 7. TLS
 
 The client requires HTTPS with normal certificate-chain verification and a
-SHA-256 SPKI pin. The pin is mandatory; an empty/malformed pin or a nil TLS
-configuration is a hard error. A certificate whose SPKI differs from the pin is
-rejected. Insecure skip-verify, redirect following and plaintext fallback are
-never used. Redirects are not followed because the enrollment token must never
-be forwarded to another origin.
+SHA-256 pin over the leaf certificate DER bytes (`cert.Raw`). The pin is
+mandatory; an empty/malformed pin or a nil TLS configuration is a hard error.
+A certificate whose leaf DER differs from the pin is rejected; SPKI, SNI and
+hostname are never substituted for the pin. Insecure skip-verify, redirect
+following and plaintext fallback are never used. Redirects are not followed
+because the enrollment token must never be forwarded to another origin.
+
+Transition note: PR #116 (`poc/platform-trust`) owns the single leaf-DER pin
+implementation (`platformtrust.LeafSHA256`). Until #116 merges, this branch
+contains the only local implementation (`LeafDERSHA256`); after #116 merges,
+this branch is rebased and imports that package, deleting the local function.
+There is no SPKI pin path in probeid.
 
 8. ROTATION
 
 Rotation is a new enrollment with a higher binding_epoch and a new locally
-generated key. The old key remains usable for at least 30 days (overlap), or
-until the new key's first successful signed request, whichever comes first.
-The old key's retire_after is set to that earlier boundary. Console re-enroll
+generated key. The old key remains usable for a 30-day hard overlap measured from the
+rotation time, or until the new key's first successful signed request,
+whichever comes first. A key approved more than 30 days before the rotation
+still gets the full 30-day post-rotation overlap; retire_after is never
+silently reduced to now. The old key's retire_after is set to that earlier
+boundary. Console re-enroll
 is supported: a new token, a new key pair and a higher binding_epoch. A pending
 or failed rotation leaves the last valid binding intact and keeps the old key
 usable until its boundary.
@@ -200,7 +228,9 @@ a reason code from:
 
 The payload names probe_id, key_id, requested_by, approved_by, requested_at,
 approved_at and end_rotation_early. The platform signature is verified before
-any local state change.
+any local state change. The production control-API entry for signed revocation
+and rotation is a separate wiring item; this PR provides only the library path
+and tests and does not claim that production entry as delivered.
 
 401 and 403 are unsigned signals. They fail only the current request and drive
 backoff/alerting. They must not clear an approved or pending verified state, and
@@ -222,7 +252,9 @@ replayed.
 11. AUDIT
 
 The local identity audit is an append-only, fsynced, SHA-256 hash-chained JSONL
-ledger at /var/lib/xbits-ntm/control/probe-identity-audit.jsonl (0600). Event
+ledger at /var/lib/xbits-ntm/control/probe-identity-audit.jsonl (0600). Audit is
+fail-closed: a required append failure (disk full, broken chain, symlink) makes
+the enrollment/authentication/command path fail instead of continuing. Event
 types:
 
   enrollment.token_issued
@@ -278,7 +310,7 @@ AC-09  Sequence read/write/validation failure returns no signature (fail closed)
 AC-10  Timestamp outside +/-300s is rejected.
 AC-11  Platform restart cannot replay a previously accepted sequence.
 AC-12  Fixed verification order; TLS failure wins over size/credential faults.
-AC-13  Missing/malformed TLS pin or SPKI mismatch fails closed.
+AC-13  Missing/malformed TLS leaf-DER pin or leaf-DER mismatch fails closed.
 AC-14  No HTTP/plaintext fallback and no redirect-following.
 AC-15  Wrong key_id, wrong probe_id, bad signature, wrong seq, clock skew.
 AC-16  Rate limit after authentication; 429 has Retry-After.
@@ -316,7 +348,7 @@ R16 Parsing is strict and last.
 R17 Audit records auth/replay/rotation/revocation without secrets.
 R18 Concurrent requests get unique durable sequences; a sequence is never reused.
 
-16. NEGATIVE MATRIX N1..N15
+16. NEGATIVE MATRIX N1..N16
 
 N1   Wrong enrollment token.
 N2   Expired enrollment token.
@@ -330,9 +362,11 @@ N9   Timestamp outside the 300s window.
 N10  Platform restart then replay.
 N11  Request after signed revocation.
 N12  Missing TLS.
-N13  Certificate/SPKI pin mismatch.
+N13  Certificate/leaf-DER pin mismatch.
 N14  Plaintext or redirect downgrade attempt.
 N15  Concurrent requests with the same sequence; only one may commit.
+N16  Same sequence + same digest is an idempotent retry (positive); the same
+     sequence with a different digest returns 409 next_request_seq (negative).
 
 17. TEST AND EVIDENCE LOCATIONS
 
@@ -340,8 +374,12 @@ Go package: poc/probe-control/internal/probeid
 CLI:        poc/probe-control/cmd/probe-enroll
 Tests:      internal/probeid/*_test.go, including
             TestAcceptanceAC01ToAC24, the verifier negative matrix,
-            sequence restart/concurrency, token single-use/expiry and
-            TLS/client 401/403 state retention.
+            sequence restart/concurrency and N16 idempotent/409 retry,
+            token single-use/expiry/concurrent double-spend, audit
+            fail-closed, rotation 31-day-old-key overlap, duplicate-JSON
+            rejection, TTY fallback and TLS/client 401/403 state retention.
+            TestLeafDERPinMatchesPlatformTrustGoldenVectors uses the same
+            certificate fixture and positive/negative pin vectors as #116.
 
 CI runs the existing probe-control job: gofmt, go build ./..., go vet ./...,
 go test -count=1 ./... and go test -count=1 -race ./....

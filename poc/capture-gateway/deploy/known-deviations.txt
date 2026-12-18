@@ -390,14 +390,21 @@ block below, so an endpoint can only be exempted by listing it here.
   `v1\nMETHOD\npath?query\nprobe_id\nkey_id\ntimestamp\nrequest_seq\nsha256(body)`
   with the five `X-Xbits-*` headers. `request_seq` is a durable, fsynced
   high-water written before send; a write failure means no request is sent.
-  The time window is +/-300s as a secondary check. TLS is pinned by SHA-256
-  SPKI and fails closed; there is no plaintext or HMAC fallback. Rotation keeps
-  the old key usable for at least 30 days or until the new key's first
-  successful request, whichever comes first. Revocation only stops the control
+  The time window is +/-300s as a secondary check. TLS is pinned by the SHA-256
+  of the leaf certificate DER bytes (`cert.Raw`) and fails closed; there is no
+  plaintext or HMAC fallback and no SPKI/SNI/hostname substitution. Until #116
+  (`poc/platform-trust`) merges, #117 carries the only local leaf-DER
+  implementation; after #116 merges it imports `platformtrust.LeafSHA256` and
+  deletes the local function. Rotation keeps
+  the old key usable for a 30-day hard overlap measured from rotation time, or
+  until the new key's first successful request, whichever comes first. Revocation only stops the control
   plane; capture continues and the local identity audit stays intact. 401/403
   are unsigned signals: they fail the current request and drive backoff, never
   clear pending/approved state or imply revocation. Revocation is driven only
-  by a platform-signed object with two distinct approvers.
+  by a platform-signed object with two distinct approvers. The production
+  control-API entry for signed revocation and rotation is deferred to the
+  control API wiring item; this PR has library code and tests only, so the
+  separate acceptance record must not mark that production entry as passed.
 - **Path**: `/v1/probe-control/v1` is frozen for the client, mock, tests and
   documentation; no reverse-proxy rewrite is part of the contract.
 - **Firewall source limitation (E-3)**: the platform control API is an external
@@ -414,6 +421,6 @@ block below, so an endpoint can only be exempted by listing it here.
 - **Plan and criterion**: the platform API (enroll, approval, control, signed
   revocation, restart-safe sequence high-water) is delivered separately. The S1
   branch acceptance is `go test -race ./...` in `poc/probe-control`, including
-  AC-01..AC-24 and the R1..R18/N1..N15 matrices in
+  AC-01..AC-24 and the R1..R18/N1..N16 matrices in
   `poc/probe-control/S1-CONTROL-TRANSPORT.txt`; a live platform reachability
   test is required before the control plane is advertised as available.

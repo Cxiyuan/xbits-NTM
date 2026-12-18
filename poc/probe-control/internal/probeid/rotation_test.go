@@ -30,7 +30,7 @@ func TestRotationOverlapAtLeast30Days(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantOverlap := testNow.Add(MinRotationOverlap)
+	wantOverlap := testNow.Add(time.Minute).Add(MinRotationOverlap)
 	if !plan.OverlapEnd.Equal(wantOverlap) {
 		t.Fatalf("overlap = %s, want %s", plan.OverlapEnd, wantOverlap)
 	}
@@ -123,4 +123,41 @@ func TestSignedRevocationVerifyAndApply(t *testing.T) {
 	if _, err := VerifySignedRevocation(signed, platformKey.PublicKey(), testNow, 300*time.Second); CodeOf(err) != CodeSignatureInvalid {
 		t.Fatalf("tamper code = %q", CodeOf(err))
 	}
+}
+
+func TestRotationOldApproved31DaysGetsFresh30DayOverlap(t *testing.T) {
+	now := testNow
+	_, previous := approvedBinding(t, "probe-1", 1, now.Add(-31*24*time.Hour))
+	_, next := approvedBinding(t, "probe-1", 2, now)
+	plan, err := NewRotationPlan(previous, next, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := now.Add(MinRotationOverlap)
+	if !plan.OverlapEnd.Equal(want) {
+		t.Fatalf("overlap = %s, want %s", plan.OverlapEnd, want)
+	}
+	rotated, err := ApplyRotation(plan, time.Time{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rotated.RetireAfter != formatTimestamp(want) {
+		t.Fatalf("retire_after = %s, want %s", rotated.RetireAfter, formatTimestamp(want))
+	}
+	if previous.RetireAfter != "" {
+		t.Fatal("failed/apply path mutated the old binding in memory")
+	}
+}
+
+func TestRotationFailureDoesNotChangeOldBinding(t *testing.T) {
+	_, previous := approvedBinding(t, "probe-1", 1, testNow)
+	_, next := approvedBinding(t, "probe-1", 2, testNow.Add(time.Minute))
+	bad := RotationPlan{Previous: previous, Next: previous, OverlapEnd: testNow.Add(MinRotationOverlap)}
+	if _, err := ApplyRotation(bad, time.Time{}); CodeOf(err) != CodeRotationInvalid {
+		t.Fatalf("code = %q", CodeOf(err))
+	}
+	if previous.RetireAfter != "" {
+		t.Fatal("failed rotation changed the old binding")
+	}
+	_ = next
 }

@@ -13,20 +13,28 @@ type seqRecord struct {
 	Schema     string `json:"schema"`
 	ProbeID    string `json:"probe_id"`
 	RequestSeq uint64 `json:"request_seq"`
+	LastDigest string `json:"last_digest,omitempty"`
 }
 
-// SeqHighWater is the durable replay boundary. Current is read-only; the
-// write methods must persist before returning. A caller that cannot persist
-// must not send a signed request.
+// SeqHighWater is the durable replay boundary. Current* are read-only; every
+// write method must persist before returning. A caller that cannot persist must
+// not send a signed request.
 type SeqHighWater interface {
 	Current() (uint64, error)
+	CurrentState() (uint64, string, error)
 	CheckAndAdvance(seq uint64) error
+	// Commit atomically records seq/digest. It returns true when seq is the
+	// current high-water and digest matches the stored digest (an idempotent
+	// retry, no state change). A different digest for the current seq is
+	// SeqConflictError with the next sequence. A lower seq is CodeSeqReplay.
+	Commit(seq uint64, digest string) (bool, error)
 }
 
 // SeqStoreAPI is the client-side reserve plus verifier-side high-water.
 type SeqStoreAPI interface {
 	SeqHighWater
 	Reserve() (uint64, error)
+	EnsureAtLeast(seq uint64) error
 }
 
 // SeqStore is a file-backed durable request-sequence high-water. Writes use
@@ -51,7 +59,7 @@ func OpenSeqStore(path, probeID string) (*SeqStore, error) {
 	s := &SeqStore{path: path, lock: path + ".lock", probeID: probeID}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if _, err := s.currentLocked(); err != nil {
+	if _, _, err := s.readNoLock(); err != nil {
 		return nil, err
 	}
 	return s, nil
@@ -61,38 +69,46 @@ func OpenSeqStore(path, probeID string) (*SeqStore, error) {
 func (s *SeqStore) Current() (uint64, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.currentLocked()
+	seq, _, err := s.readNoLock()
+	return seq, err
 }
 
-func (s *SeqStore) currentLocked() (uint64, error) {
+// CurrentState returns the sequence and its last request digest.
+func (s *SeqStore) CurrentState() (uint64, string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.readNoLock()
+}
+
+func (s *SeqStore) readNoLock() (uint64, string, error) {
 	lock, err := acquireLock(s.lock)
 	if err != nil {
-		return 0, err
+		return 0, "", err
 	}
 	defer lock.release()
 	return s.readLocked()
 }
 
-func (s *SeqStore) readLocked() (uint64, error) {
-	raw, err := os.ReadFile(s.path)
+func (s *SeqStore) readLocked() (uint64, string, error) {
+	raw, err := readFileNoFollow(s.path)
 	if errors.Is(err, os.ErrNotExist) {
-		return 0, nil
+		return 0, "", nil
 	}
 	if err != nil {
-		return 0, failWrap(CodeSeqCorrupt, "seq.read", err)
+		return 0, "", failWrap(CodeSeqCorrupt, "seq.read", err)
 	}
 	var rec seqRecord
 	if err := decodeStrictJSON(raw, 4096, &rec); err != nil {
-		return 0, failWrap(CodeSeqCorrupt, "seq.parse", err)
+		return 0, "", failWrap(CodeSeqCorrupt, "seq.parse", err)
 	}
 	if rec.Schema != SchemaRequestSeq || rec.ProbeID != s.probeID {
-		return 0, failDetail(CodeSeqCorrupt, "seq.identity", "mismatch")
+		return 0, "", failDetail(CodeSeqCorrupt, "seq.identity", "mismatch")
 	}
-	return rec.RequestSeq, nil
+	return rec.RequestSeq, rec.LastDigest, nil
 }
 
-func (s *SeqStore) writeLocked(seq uint64) error {
-	rec := seqRecord{Schema: SchemaRequestSeq, ProbeID: s.probeID, RequestSeq: seq}
+func (s *SeqStore) writeLocked(seq uint64, digest string) error {
+	rec := seqRecord{Schema: SchemaRequestSeq, ProbeID: s.probeID, RequestSeq: seq, LastDigest: digest}
 	raw, err := marshalCanonical(rec)
 	if err != nil {
 		return failWrap(CodeSeqPersist, "seq.marshal", err)
@@ -115,7 +131,7 @@ func (s *SeqStore) Reserve() (uint64, error) {
 		return 0, err
 	}
 	defer lock.release()
-	current, err := s.readLocked()
+	current, _, err := s.readLocked()
 	if err != nil {
 		return 0, err
 	}
@@ -123,10 +139,34 @@ func (s *SeqStore) Reserve() (uint64, error) {
 		return 0, fail(CodeSeqPersist, "seq.overflow")
 	}
 	next := current + 1
-	if err := s.writeLocked(next); err != nil {
+	if err := s.writeLocked(next, ""); err != nil {
 		return 0, err
 	}
 	return next, nil
+}
+
+// EnsureAtLeast durably advances the local high-water to seq without ever
+// lowering it. It is used to resynchronise after a 409 next_request_seq and
+// fails closed if the write cannot be persisted.
+func (s *SeqStore) EnsureAtLeast(seq uint64) error {
+	if seq == 0 {
+		return fail(CodeSeqPersist, "seq.zero")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	lock, err := acquireLock(s.lock)
+	if err != nil {
+		return err
+	}
+	defer lock.release()
+	current, _, err := s.readLocked()
+	if err != nil {
+		return err
+	}
+	if seq <= current {
+		return nil
+	}
+	return s.writeLocked(seq, "")
 }
 
 // CheckAndAdvance is the verifier-side compare-and-swap. It rejects any
@@ -143,17 +183,49 @@ func (s *SeqStore) CheckAndAdvance(seq uint64) error {
 		return err
 	}
 	defer lock.release()
-	current, err := s.readLocked()
+	current, _, err := s.readLocked()
 	if err != nil {
 		return err
 	}
 	if seq <= current {
 		return failDetail(CodeSeqReplay, "request_seq", "not_above_high_water")
 	}
-	if err := s.writeLocked(seq); err != nil {
-		return err
+	return s.writeLocked(seq, "")
+}
+
+// Commit is the atomic N16 decision:
+//   - seq < high-water: replay (CodeSeqReplay)
+//   - seq == high-water and digest matches: idempotent (true, nil)
+//   - seq == high-water and digest differs: 409 SeqConflictError(next)
+//   - seq > high-water: durable advance (false, nil)
+func (s *SeqStore) Commit(seq uint64, digest string) (bool, error) {
+	if seq == 0 {
+		return false, fail(CodeSeqReplay, "request_seq")
 	}
-	return nil
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	lock, err := acquireLock(s.lock)
+	if err != nil {
+		return false, err
+	}
+	defer lock.release()
+	current, lastDigest, err := s.readLocked()
+	if err != nil {
+		return false, err
+	}
+	if seq < current {
+		return false, failDetail(CodeSeqReplay, "request_seq", "below_high_water")
+	}
+	if seq == current {
+		if digest != "" && digest == lastDigest {
+			return true, nil
+		}
+		return false, &SeqConflictError{NextRequestSeq: current + 1}
+	}
+	if err := s.writeLocked(seq, digest); err != nil {
+		return false, err
+	}
+	return false, nil
 }
 
 func dirOf(path string) string {

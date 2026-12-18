@@ -86,6 +86,7 @@ type EnrollmentClient struct {
 	BaseURL *url.URL
 	HTTP    *http.Client
 	MaxBody int64
+	Clock   func() time.Time
 }
 
 // NewEnrollmentClient builds an HTTPS-only client. tlsConfig must come from
@@ -114,6 +115,13 @@ func NewEnrollmentClient(rawURL string, tlsConfig *tls.Config) (*EnrollmentClien
 		},
 	}
 	return &EnrollmentClient{BaseURL: base, HTTP: client, MaxBody: maxEnrollmentResponse}, nil
+}
+
+func (c *EnrollmentClient) now() time.Time {
+	if c.Clock == nil {
+		return time.Now().UTC()
+	}
+	return c.Clock().UTC()
 }
 
 func (c *EnrollmentClient) post(ctx context.Context, endpoint string, body []byte) ([]byte, int, error) {
@@ -192,37 +200,69 @@ func (c *EnrollmentClient) Enroll(ctx context.Context, request EnrollmentRequest
 	}
 }
 
-// EnrollAndBind submits the request, transitions the local binding only on an
-// approved response, persists it, and removes the plaintext fallback token
-// after success. Pending/rejected responses leave the previous binding intact.
-func (c *EnrollmentClient) EnrollAndBind(ctx context.Context, request EnrollmentRequest, current Binding, bindingPath, fallbackTokenPath string, audit *AuditLog) (Binding, error) {
+// EnrollAndBind submits the request, consumes the local single-use token on an
+// approved platform response, and emits the required audit events. The 200
+// enrollment response is unsigned, so it never changes the local binding: only
+// a signed control object may do that. An approved binding is therefore never
+// downgraded by a pending/rejected response and last-valid is preserved.
+func (c *EnrollmentClient) EnrollAndBind(ctx context.Context, request EnrollmentRequest, current Binding, bindingPath, tokenPath, fallbackTokenPath string, audit *AuditLog) (Binding, error) {
 	if err := request.Validate(current); err != nil {
 		return Binding{}, err
+	}
+	if tokenPath == "" {
+		return Binding{}, fail(CodeConfig, "token_path")
+	}
+	if current.Status == BindingRevoked {
+		return Binding{}, fail(CodeCredentialRevoked, "binding")
 	}
 	resp, err := c.Enroll(ctx, request)
 	if err != nil {
 		if audit != nil {
-			audit.Record(AuditAuthFailed, current.ProbeID, current.KeyID, string(CodeOf(err)), "", time.Now())
+			if auditErr := audit.Record(AuditAuthFailed, current.ProbeID, current.KeyID, string(CodeOf(err)), "", c.now()); auditErr != nil {
+				return Binding{}, auditErr
+			}
 		}
 		return Binding{}, err
 	}
 	if resp.ProbeID != current.ProbeID || resp.KeyID != current.KeyID {
 		return Binding{}, fail(CodeProbeMismatch, "enrollment.response")
 	}
-	next, err := TransitionBinding(current, resp)
-	if err != nil {
-		return Binding{}, err
-	}
-	if err := SaveBinding(bindingPath, next); err != nil {
-		return Binding{}, err
-	}
-	if next.Approved() {
-		_ = RemoveDeliveredToken(fallbackTokenPath)
-		if audit != nil {
-			audit.Record(AuditEnrolled, next.ProbeID, next.KeyID, "approved", "", time.Now())
+	switch resp.Status {
+	case BindingApproved:
+		// Same successful-enrollment transaction: first verify the local token
+		// is unused and unexpired, then durably mark it used. A failure here
+		// leaves the last-valid binding and token untouched.
+		if _, err := ConsumeEnrollmentTokenAudited(tokenPath, request.Token, request.BindingEpoch, c.now(), current.ProbeID, current.KeyID, audit); err != nil {
+			if audit != nil {
+				if auditErr := audit.Record(AuditAuthFailed, current.ProbeID, current.KeyID, string(CodeOf(err)), "", c.now()); auditErr != nil {
+					return Binding{}, auditErr
+				}
+			}
+			return Binding{}, err
 		}
-	} else if audit != nil {
-		audit.Record(AuditRejected, next.ProbeID, next.KeyID, next.Status, "", time.Now())
+		if err := RemoveDeliveredToken(fallbackTokenPath); err != nil {
+			return Binding{}, err
+		}
+		if audit != nil {
+			if err := audit.Record(AuditEnrolled, current.ProbeID, current.KeyID, "approved", "", c.now()); err != nil {
+				return Binding{}, err
+			}
+		}
+		// bindingPath is intentionally not written for an unsigned 200; it is
+		// reserved for the signed control-wiring item.
+		_ = bindingPath
+		return current, nil
+	case BindingPending, BindingRejected:
+		if audit != nil {
+			if auditErr := audit.Record(AuditRejected, current.ProbeID, current.KeyID, resp.Status, "", c.now()); auditErr != nil {
+				return Binding{}, auditErr
+			}
+		}
+		// Unsigned pending/rejected responses do not touch the binding and are
+		// not an enrollment failure at the transport layer; the unchanged
+		// binding status is the answer.
+		return current, nil
+	default:
+		return Binding{}, fail(CodeEnrollRejected, "enrollment.status")
 	}
-	return next, nil
 }

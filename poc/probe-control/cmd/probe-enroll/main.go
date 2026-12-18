@@ -100,26 +100,36 @@ func runToken(args []string) error {
 	if tty != nil {
 		defer tty.Close()
 	}
-	where, err := probeid.DeliverEnrollmentToken(token, probeid.TokenSinks{Console: console, TTY1: tty, FallbackPath: paths.TokenFallback, Now: time.Now})
+	where, err := probeid.DeliverEnrollmentToken(token, probeid.TokenSinks{
+		Console: console, ConsoleTTY: probeid.IsTerminal(console),
+		TTY1: tty, TTY1TTY: probeid.IsTerminal(tty),
+		FallbackPath: paths.TokenFallback, Now: time.Now,
+	})
 	if err != nil {
 		return err
 	}
-	audit, auditErr := probeid.OpenAuditLog(paths.Audit)
-	if auditErr == nil {
-		audit.Record(probeid.AuditTokenIssued, "", "", "issued", "", time.Now())
+	audit, err := probeid.OpenAuditLog(paths.Audit)
+	if err != nil {
+		return err
+	}
+	if err := audit.Record(probeid.AuditTokenIssued, "", "", "issued", "", time.Now()); err != nil {
+		return err
 	}
 	fmt.Printf("delivered=%s expires_at=%s\n", where, rec.ExpiresAt)
 	return nil
 }
 
 func runEnroll(args []string) error {
+	if err := requireRoot(); err != nil {
+		return err
+	}
 	fs := flag.NewFlagSet("enroll", flag.ContinueOnError)
 	dir := fs.String("dir", probeid.DefaultControlDir, "root-only control directory")
 	rawURL := fs.String("url", "", "platform HTTPS base URL")
 	probeID := fs.String("probe-id", "", "operator-visible probe id")
 	version := fs.String("probe-version", "", "probe build version")
 	epoch := fs.Int64("binding-epoch", 1, "binding epoch for a new enrollment")
-	pin := fs.String("pin-sha256", "", "TLS SPKI SHA-256 pin")
+	pin := fs.String("pin-sha256", "", "TLS leaf DER SHA-256 pin")
 	caFile := fs.String("ca-file", "", "PEM CA that issued the platform certificate")
 	tokenFile := fs.String("token-file", "", "read enrollment token from this file instead of stdin")
 	if err := fs.Parse(args); err != nil {
@@ -164,12 +174,15 @@ func runEnroll(args []string) error {
 	if err != nil {
 		return err
 	}
-	audit, _ := probeid.OpenAuditLog(paths.Audit)
+	audit, err := probeid.OpenAuditLog(paths.Audit)
+	if err != nil {
+		return err
+	}
 	req := probeid.EnrollmentRequest{
 		Token: token, ProbeID: binding.ProbeID, KeyID: binding.KeyID,
 		PublicKey: binding.PublicKey, ProbeVersion: *version, BindingEpoch: binding.BindingEpoch,
 	}
-	next, err := client.EnrollAndBind(context.Background(), req, binding, pendingPath, paths.TokenFallback, audit)
+	next, err := client.EnrollAndBind(context.Background(), req, binding, pendingPath, paths.Enrollment, paths.TokenFallback, audit)
 	if err != nil {
 		return err
 	}
@@ -196,6 +209,9 @@ func readToken(path string) (string, error) {
 }
 
 func runStatus(args []string) error {
+	if err := requireRoot(); err != nil {
+		return err
+	}
 	fs := flag.NewFlagSet("status", flag.ContinueOnError)
 	dir := fs.String("dir", probeid.DefaultControlDir, "root-only control directory")
 	if err := fs.Parse(args); err != nil {

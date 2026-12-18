@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -19,7 +20,7 @@ func pinnedConfigForServer(t *testing.T, server *httptest.Server) *tls.Config {
 	cert := server.Certificate()
 	roots := x509.NewCertPool()
 	roots.AddCert(cert)
-	cfg, err := PinnedTLSConfig(SPKISHA256(cert), roots)
+	cfg, err := PinnedTLSConfig(leafDERPin(t, cert), roots)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -220,4 +221,74 @@ func removeAndMkdir(path string) error {
 		return err
 	}
 	return os.Mkdir(path, 0o700)
+}
+
+func TestClientResyncsOn409AndRetriesOnce(t *testing.T) {
+	var mu sync.Mutex
+	var seqs []uint64
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		headers, err := FromHeader(r.Header)
+		if err != nil {
+			http.Error(w, err.Error(), 401)
+			return
+		}
+		seq, _ := parseDecimal(headers.RequestSeq)
+		mu.Lock()
+		seqs = append(seqs, seq)
+		first := len(seqs) == 1
+		mu.Unlock()
+		if first {
+			w.WriteHeader(http.StatusConflict)
+			_ = json.NewEncoder(w).Encode(map[string]uint64{"next_request_seq": 2})
+			return
+		}
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	})
+	server := httptest.NewTLSServer(handler)
+	defer server.Close()
+	c, _ := newSignedTestClient(t, server, handler)
+	if _, err := c.Do(context.Background(), http.MethodGet, ControlEndpoint, "", nil); err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(seqs) != 2 || seqs[0] != 1 || seqs[1] != 2 {
+		t.Fatalf("retry seqs = %v, want [1 2]", seqs)
+	}
+}
+
+func TestClient409RetriesOnlyOnce(t *testing.T) {
+	var calls int32
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt32(&calls, 1)
+		w.WriteHeader(http.StatusConflict)
+		_ = json.NewEncoder(w).Encode(map[string]uint64{"next_request_seq": 2})
+	})
+	server := httptest.NewTLSServer(handler)
+	defer server.Close()
+	c, _ := newSignedTestClient(t, server, handler)
+	_, err := c.Do(context.Background(), http.MethodGet, ControlEndpoint, "", nil)
+	if CodeOf(err) != CodeSeqConflict {
+		t.Fatalf("code = %q", CodeOf(err))
+	}
+	if atomic.LoadInt32(&calls) != 2 {
+		t.Fatalf("calls = %d, want exactly 2", calls)
+	}
+}
+
+func TestClientFailsClosedWhenAuditBroken(t *testing.T) {
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write([]byte(`{"ok":true}`)) })
+	server := httptest.NewTLSServer(handler)
+	defer server.Close()
+	c, audit := newSignedTestClient(t, server, handler)
+	if err := audit.Append(AuditEvent{OccurredAt: formatTimestamp(testNow), Type: AuditAuthOK}); err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := os.ReadFile(audit.path)
+	if err := os.WriteFile(audit.path, append(raw, []byte("broken\n")...), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Do(context.Background(), http.MethodGet, ControlEndpoint, "", nil); CodeOf(err) != CodeAuditFailed {
+		t.Fatalf("code = %q", CodeOf(err))
+	}
 }

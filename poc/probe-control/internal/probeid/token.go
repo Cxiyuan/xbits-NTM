@@ -158,6 +158,23 @@ func LoadEnrollmentTokenRecord(path string) (EnrollmentTokenRecord, error) {
 // consume. It marks used only after all checks pass and persists before
 // returning success. On any failure the record is unchanged.
 func ConsumeEnrollmentToken(path, token string, bindingEpoch int64, now time.Time) (EnrollmentTokenRecord, error) {
+	return consumeEnrollmentToken(path, token, bindingEpoch, now, nil)
+}
+
+// ConsumeEnrollmentTokenAudited runs the same single-use/TTL checks and writes
+// the enrollment.token_consumed event before marking the record used. An audit
+// failure leaves the token unused, so enrollment cannot continue past a broken
+// ledger. Both operations are serialized by the token file lock.
+func ConsumeEnrollmentTokenAudited(path, token string, bindingEpoch int64, now time.Time, probeID, keyID string, audit *AuditLog) (EnrollmentTokenRecord, error) {
+	return consumeEnrollmentToken(path, token, bindingEpoch, now, func() error {
+		if audit == nil {
+			return nil
+		}
+		return audit.Record(AuditTokenConsumed, probeID, keyID, "approved", "", now)
+	})
+}
+
+func consumeEnrollmentToken(path, token string, bindingEpoch int64, now time.Time, before func() error) (EnrollmentTokenRecord, error) {
 	lock, err := acquireLock(path + ".lock")
 	if err != nil {
 		return EnrollmentTokenRecord{}, err
@@ -182,6 +199,11 @@ func ConsumeEnrollmentToken(path, token string, bindingEpoch int64, now time.Tim
 	if rec.expired(now) {
 		return EnrollmentTokenRecord{}, fail(CodeTokenExpired, "token")
 	}
+	if before != nil {
+		if err := before(); err != nil {
+			return EnrollmentTokenRecord{}, err
+		}
+	}
 	rec.Used = true
 	if err := SaveEnrollmentTokenRecord(path, rec); err != nil {
 		return EnrollmentTokenRecord{}, err
@@ -190,11 +212,14 @@ func ConsumeEnrollmentToken(path, token string, bindingEpoch int64, now time.Tim
 }
 
 // TokenSinks is the frozen delivery order: /dev/console, then /dev/tty1, then
-// the root-only fallback file. Nil writers are skipped (for example when no
-// active terminal exists).
+// the root-only fallback file. ConsoleTTY/TTY1TTY must be true only when the
+// writer is an active terminal; a redirected or non-tty device is skipped so
+// it can never look like a successful delivery. Nil writers are skipped too.
 type TokenSinks struct {
 	Console      io.Writer
+	ConsoleTTY   bool
 	TTY1         io.Writer
+	TTY1TTY      bool
 	FallbackPath string
 	Now          func() time.Time
 }
@@ -209,11 +234,12 @@ func DeliverEnrollmentToken(token string, sinks TokenSinks) (string, error) {
 	for _, candidate := range []struct {
 		name   string
 		writer io.Writer
+		tty    bool
 	}{
-		{"/dev/console", sinks.Console},
-		{"/dev/tty1", sinks.TTY1},
+		{"/dev/console", sinks.Console, sinks.ConsoleTTY},
+		{"/dev/tty1", sinks.TTY1, sinks.TTY1TTY},
 	} {
-		if candidate.writer == nil {
+		if candidate.writer == nil || !candidate.tty {
 			continue
 		}
 		if _, err := candidate.writer.Write(line); err == nil {

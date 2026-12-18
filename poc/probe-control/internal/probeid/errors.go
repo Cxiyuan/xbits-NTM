@@ -27,6 +27,7 @@ const (
 	CodeSeqPersist         Code = "probe_seq_persist"
 	CodeSeqReplay          Code = "probe_seq_replay"
 	CodeSeqCorrupt         Code = "probe_seq_corrupt"
+	CodeSeqConflict        Code = "probe_seq_conflict"
 	CodeClockSkew          Code = "probe_clock_skew"
 	CodeTimestampInvalid   Code = "probe_timestamp_invalid"
 	CodeTLSRequired        Code = "probe_tls_required"
@@ -109,4 +110,19 @@ func CodeOf(err error) Code {
 		return target.Code
 	}
 	return ""
+}
+
+// SeqConflictError is the N16 conflict: the same sequence was already used for
+// a different signed request. The server returns 409 and tells the client the
+// next durable sequence so it can resynchronise and retry once.
+type SeqConflictError struct {
+	NextRequestSeq uint64
+}
+
+func (e *SeqConflictError) Error() string {
+	return "probe_seq_conflict: request_seq: next_request_seq"
+}
+
+func (e *SeqConflictError) Unwrap() error {
+	return &Error{Code: CodeSeqConflict, Field: "request_seq"}
 }

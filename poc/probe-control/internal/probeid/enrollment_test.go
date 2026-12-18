@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 func newEnrollmentClientFor(t *testing.T, server *httptest.Server, handler http.Handler) *EnrollmentClient {
@@ -17,7 +18,7 @@ func newEnrollmentClientFor(t *testing.T, server *httptest.Server, handler http.
 	cert := server.Certificate()
 	roots := x509.NewCertPool()
 	roots.AddCert(cert)
-	tlsCfg, err := PinnedTLSConfig(SPKISHA256(cert), roots)
+	tlsCfg, err := PinnedTLSConfig(leafDERPin(t, cert), roots)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -40,14 +41,8 @@ func enrollmentRequestFor(t *testing.T, kp KeyPair, b Binding) EnrollmentRequest
 	}
 }
 
-func TestEnrollmentApprovedPersistsBinding(t *testing.T) {
+func TestEnrollmentApprovedConsumesTokenWithoutChangingBinding(t *testing.T) {
 	kp, b := testKeyAndBinding(t)
-	b.Status = BindingPending
-	b.ApprovedAt = ""
-	b.ExpiresAt = ""
-	if err := b.Validate(); err != nil {
-		t.Fatal(err)
-	}
 	req := enrollmentRequestFor(t, kp, b)
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != BaseControlPath+"/enroll" {
@@ -62,7 +57,7 @@ func TestEnrollmentApprovedPersistsBinding(t *testing.T) {
 		}
 		_ = json.NewEncoder(w).Encode(EnrollmentResponse{
 			ProbeID: b.ProbeID, KeyID: b.KeyID, Status: BindingApproved,
-			ApprovedAt: formatTimestamp(testNow), ExpiresAt: formatTimestamp(testNow.Add(24 * 365 * 60 * 60 * 1e9)),
+			ApprovedAt: formatTimestamp(testNow), ExpiresAt: formatTimestamp(testNow.Add(24 * 365 * time.Hour)),
 		})
 	})
 	server := httptest.NewTLSServer(handler)
@@ -70,27 +65,133 @@ func TestEnrollmentApprovedPersistsBinding(t *testing.T) {
 	c := newEnrollmentClientFor(t, server, handler)
 	dir := t.TempDir()
 	bindingPath := filepath.Join(dir, "probe-binding.json")
+	if err := SaveBinding(bindingPath, b); err != nil {
+		t.Fatal(err)
+	}
+	before, _ := os.ReadFile(bindingPath)
 	fallback := filepath.Join(dir, "enroll.txt")
 	if err := os.WriteFile(fallback, []byte("token\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	audit := testAuditLog(t)
-	next, err := c.EnrollAndBind(context.Background(), req, b, bindingPath, fallback, audit)
+	tokenPath := filepath.Join(dir, "enrollment-token.json")
+	tokenRec, _ := NewEnrollmentTokenRecord(req.Token, testNow, b.BindingEpoch)
+	if err := SaveEnrollmentTokenRecord(tokenPath, tokenRec); err != nil {
+		t.Fatal(err)
+	}
+	c.Clock = func() time.Time { return testNow }
+	next, err := c.EnrollAndBind(context.Background(), req, b, bindingPath, tokenPath, fallback, audit)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !next.Approved() {
+	if next.Status != BindingApproved {
 		t.Fatalf("binding = %+v", next)
+	}
+	after, _ := os.ReadFile(bindingPath)
+	if string(before) != string(after) {
+		t.Fatal("unsigned 200 enrollment changed the binding")
 	}
 	if _, err := os.Stat(fallback); !os.IsNotExist(err) {
 		t.Fatal("fallback token was not removed")
 	}
-	loaded, err := LoadBinding(bindingPath)
+	rec, err := LoadEnrollmentTokenRecord(tokenPath)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if loaded.KeyID != b.KeyID {
-		t.Fatal("saved binding mismatch")
+	if !rec.Used {
+		t.Fatal("successful enrollment did not consume the local token")
+	}
+	events, _, err := audit.ReadAll()
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := map[string]bool{}
+	for _, e := range events {
+		seen[e.Type] = true
+	}
+	if !seen[AuditTokenConsumed] || !seen[AuditEnrolled] {
+		t.Fatalf("missing audit events: %+v", events)
+	}
+}
+
+func TestEnrollmentApprovedCurrentPendingRejectedKeepsLastValid(t *testing.T) {
+	for _, status := range []string{BindingPending, BindingRejected} {
+		t.Run(status, func(t *testing.T) {
+			kp, b := testKeyAndBinding(t)
+			req := enrollmentRequestFor(t, kp, b)
+			handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_ = json.NewEncoder(w).Encode(EnrollmentResponse{ProbeID: b.ProbeID, KeyID: b.KeyID, Status: status})
+			})
+			server := httptest.NewTLSServer(handler)
+			defer server.Close()
+			c := newEnrollmentClientFor(t, server, handler)
+			dir := t.TempDir()
+			bindingPath := filepath.Join(dir, "probe-binding.json")
+			if err := SaveBinding(bindingPath, b); err != nil {
+				t.Fatal(err)
+			}
+			before, _ := os.ReadFile(bindingPath)
+			tokenPath := filepath.Join(dir, "enrollment-token.json")
+			tokenRec, _ := NewEnrollmentTokenRecord(req.Token, testNow, b.BindingEpoch)
+			if err := SaveEnrollmentTokenRecord(tokenPath, tokenRec); err != nil {
+				t.Fatal(err)
+			}
+			audit := testAuditLog(t)
+			c.Clock = func() time.Time { return testNow }
+			next, err := c.EnrollAndBind(context.Background(), req, b, bindingPath, tokenPath, "", audit)
+			if err != nil {
+				t.Fatalf("pending/rejected response should keep last valid without an error: %v", err)
+			}
+			if next.Status != BindingApproved {
+				t.Fatalf("returned binding downgraded: %+v", next)
+			}
+			after, _ := os.ReadFile(bindingPath)
+			if string(before) != string(after) {
+				t.Fatal("pending/rejected response downgraded the persisted binding")
+			}
+			rec, err := LoadEnrollmentTokenRecord(tokenPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if rec.Used {
+				t.Fatal("pending/rejected response consumed the token")
+			}
+		})
+	}
+}
+
+func TestEnrollmentExpiredLocalTokenFailsClosed(t *testing.T) {
+	kp, b := testKeyAndBinding(t)
+	req := enrollmentRequestFor(t, kp, b)
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(EnrollmentResponse{
+			ProbeID: b.ProbeID, KeyID: b.KeyID, Status: BindingApproved,
+			ApprovedAt: formatTimestamp(testNow), ExpiresAt: formatTimestamp(testNow.Add(time.Hour)),
+		})
+	})
+	server := httptest.NewTLSServer(handler)
+	defer server.Close()
+	c := newEnrollmentClientFor(t, server, handler)
+	dir := t.TempDir()
+	bindingPath := filepath.Join(dir, "probe-binding.json")
+	if err := SaveBinding(bindingPath, b); err != nil {
+		t.Fatal(err)
+	}
+	tokenPath := filepath.Join(dir, "enrollment-token.json")
+	tokenRec, _ := NewEnrollmentTokenRecord(req.Token, testNow, b.BindingEpoch)
+	if err := SaveEnrollmentTokenRecord(tokenPath, tokenRec); err != nil {
+		t.Fatal(err)
+	}
+	c.Clock = func() time.Time { return testNow.Add(901 * time.Second) }
+	if _, err := c.EnrollAndBind(context.Background(), req, b, bindingPath, tokenPath, "", testAuditLog(t)); CodeOf(err) != CodeTokenExpired {
+		t.Fatalf("code = %q, want %q", CodeOf(err), CodeTokenExpired)
+	}
+	rec, err := LoadEnrollmentTokenRecord(tokenPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rec.Used {
+		t.Fatal("expired token was marked used")
 	}
 }
 
@@ -149,5 +250,99 @@ func TestEnrollmentTokenErrorMapping(t *testing.T) {
 				t.Fatalf("code = %q, want %q", CodeOf(err), tc.code)
 			}
 		})
+	}
+}
+
+func TestEnrollmentAuditFailureDoesNotConsumeToken(t *testing.T) {
+	kp, b := testKeyAndBinding(t)
+	req := enrollmentRequestFor(t, kp, b)
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(EnrollmentResponse{
+			ProbeID: b.ProbeID, KeyID: b.KeyID, Status: BindingApproved,
+			ApprovedAt: formatTimestamp(testNow), ExpiresAt: formatTimestamp(testNow.Add(time.Hour)),
+		})
+	})
+	server := httptest.NewTLSServer(handler)
+	defer server.Close()
+	c := newEnrollmentClientFor(t, server, handler)
+	dir := t.TempDir()
+	bindingPath := filepath.Join(dir, "probe-binding.json")
+	if err := SaveBinding(bindingPath, b); err != nil {
+		t.Fatal(err)
+	}
+	tokenPath := filepath.Join(dir, "enrollment-token.json")
+	tokenRec, _ := NewEnrollmentTokenRecord(req.Token, testNow, b.BindingEpoch)
+	if err := SaveEnrollmentTokenRecord(tokenPath, tokenRec); err != nil {
+		t.Fatal(err)
+	}
+	audit := testAuditLog(t)
+	if err := audit.Append(AuditEvent{OccurredAt: formatTimestamp(testNow), Type: AuditAuthOK, ProbeID: b.ProbeID, KeyID: b.KeyID}); err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := os.ReadFile(audit.path)
+	if err := os.WriteFile(audit.path, append(raw, []byte("broken\n")...), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c.Clock = func() time.Time { return testNow }
+	if _, err := c.EnrollAndBind(context.Background(), req, b, bindingPath, tokenPath, "", audit); CodeOf(err) != CodeAuditFailed {
+		t.Fatalf("code = %q, want %q", CodeOf(err), CodeAuditFailed)
+	}
+	rec, err := LoadEnrollmentTokenRecord(tokenPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rec.Used {
+		t.Fatal("audit failure still consumed the token")
+	}
+}
+
+func TestTransitionBindingRejectsApprovedDowngrade(t *testing.T) {
+	_, b := testKeyAndBinding(t)
+	for _, status := range []string{BindingPending, BindingRejected} {
+		if _, err := TransitionBinding(b, EnrollmentResponse{ProbeID: b.ProbeID, KeyID: b.KeyID, Status: status}); CodeOf(err) != CodeEnrollRejected {
+			t.Fatalf("%s down-transition code = %q", status, CodeOf(err))
+		}
+	}
+}
+
+func TestEnrollmentApprovedUnsignedDoesNotSaveBinding(t *testing.T) {
+	kp, b := testKeyAndBinding(t)
+	b.Status = BindingPending
+	b.ApprovedAt = ""
+	b.ExpiresAt = ""
+	if err := b.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	req := enrollmentRequestFor(t, kp, b)
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(EnrollmentResponse{
+			ProbeID: b.ProbeID, KeyID: b.KeyID, Status: BindingApproved,
+			ApprovedAt: formatTimestamp(testNow), ExpiresAt: formatTimestamp(testNow.Add(time.Hour)),
+		})
+	})
+	server := httptest.NewTLSServer(handler)
+	defer server.Close()
+	c := newEnrollmentClientFor(t, server, handler)
+	dir := t.TempDir()
+	bindingPath := filepath.Join(dir, "probe-binding.json")
+	tokenPath := filepath.Join(dir, "enrollment-token.json")
+	tokenRec, _ := NewEnrollmentTokenRecord(req.Token, testNow, b.BindingEpoch)
+	if err := SaveEnrollmentTokenRecord(tokenPath, tokenRec); err != nil {
+		t.Fatal(err)
+	}
+	c.Clock = func() time.Time { return testNow }
+	next, err := c.EnrollAndBind(context.Background(), req, b, bindingPath, tokenPath, "", testAuditLog(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if next.Status != BindingPending {
+		t.Fatalf("unsigned approved response changed local status: %+v", next)
+	}
+	if _, err := os.Stat(bindingPath); !os.IsNotExist(err) {
+		t.Fatal("unsigned approved response wrote a binding")
+	}
+	rec, err := LoadEnrollmentTokenRecord(tokenPath)
+	if err != nil || !rec.Used {
+		t.Fatalf("token not consumed: %v %+v", err, rec)
 	}
 }

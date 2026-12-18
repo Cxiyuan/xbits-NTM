@@ -157,7 +157,7 @@ func (l *AuditLog) ReadAll() ([]AuditEvent, string, error) {
 }
 
 func (l *AuditLog) readAllLocked() ([]AuditEvent, string, error) {
-	raw, err := os.ReadFile(l.path)
+	raw, err := readFileNoFollow(l.path)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, zeroAuditHash, nil
 	}
@@ -193,12 +193,14 @@ func (l *AuditLog) readAllLocked() ([]AuditEvent, string, error) {
 	return events, prev, nil
 }
 
-// Record is the convenience path used by the client/verifier.
-func (l *AuditLog) Record(eventType, probeID, keyID, reason, remoteIP string, now time.Time) {
+// Record is the convenience path used by the client/verifier. It returns the
+// append error so callers fail closed: a required security event is never
+// silently dropped when the ledger is full or its chain is broken.
+func (l *AuditLog) Record(eventType, probeID, keyID, reason, remoteIP string, now time.Time) error {
 	if l == nil {
-		return
+		return nil
 	}
-	_ = l.Append(AuditEvent{
+	return l.Append(AuditEvent{
 		OccurredAt: formatTimestamp(now),
 		Type:       eventType,
 		ProbeID:    probeID,

@@ -120,3 +120,18 @@ func TestSeqCorruptFileFailsClosed(t *testing.T) {
 		t.Fatalf("code = %q, want %q", CodeOf(err), CodeSeqCorrupt)
 	}
 }
+
+func TestSeqReadRejectsSymlink(t *testing.T) {
+	dir := t.TempDir()
+	real := filepath.Join(dir, "real-seq.json")
+	if err := atomicWriteProtected(real, []byte(`{"schema":"xbits.probe-control.request-seq.v1","probe_id":"probe-1","request_seq":1}`)); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(dir, "request-seq.json")
+	if err := os.Symlink(real, link); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := OpenSeqStore(link, "probe-1"); CodeOf(err) != CodeSeqCorrupt {
+		t.Fatalf("symlink code = %q", CodeOf(err))
+	}
+}

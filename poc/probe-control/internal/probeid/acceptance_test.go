@@ -44,11 +44,21 @@ func TestAcceptanceAC01ToAC24(t *testing.T) {
 		if bytes.Contains([]byte(rec.SHA256), []byte(token)) {
 			t.Fatal("token stored in clear")
 		}
+		path := filepath.Join(t.TempDir(), "enrollment-token.json")
+		if err := SaveEnrollmentTokenRecord(path, rec); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := ConsumeEnrollmentToken(path, token, 1, testNow); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := ConsumeEnrollmentToken(path, token, 1, testNow); CodeOf(err) != CodeTokenUsed {
+			t.Fatalf("single-use code = %q", CodeOf(err))
+		}
 	})
 	t.Run("AC-03 console to tty1 to fallback", func(t *testing.T) {
 		token, _, _ := GenerateEnrollmentToken(testNow, 1)
 		var console, tty bytes.Buffer
-		where, err := DeliverEnrollmentToken(token, TokenSinks{Console: &console, TTY1: &tty, FallbackPath: filepath.Join(t.TempDir(), "f")})
+		where, err := DeliverEnrollmentToken(token, TokenSinks{Console: &console, ConsoleTTY: true, TTY1: &tty, TTY1TTY: true, FallbackPath: filepath.Join(t.TempDir(), "f")})
 		if err != nil || where != "/dev/console" {
 			t.Fatalf("where=%s err=%v", where, err)
 		}
@@ -101,12 +111,15 @@ func TestAcceptanceAC01ToAC24(t *testing.T) {
 			t.Fatalf("current = %d", current)
 		}
 	})
-	t.Run("AC-09 sequence write failure fails closed", func(t *testing.T) {
+	t.Run("AC-09 sequence positive reserve and write failure fails closed", func(t *testing.T) {
 		kp, b := testKeyAndBinding(t)
 		path := filepath.Join(t.TempDir(), "seq.json")
 		s, err := OpenSeqStore(path, b.ProbeID)
 		if err != nil {
 			t.Fatal(err)
+		}
+		if seq, err := s.Reserve(); err != nil || seq != 1 {
+			t.Fatalf("positive reserve = %d, %v", seq, err)
 		}
 		if err := removeAndMkdir(path); err != nil {
 			t.Fatal(err)
@@ -139,8 +152,9 @@ func TestAcceptanceAC01ToAC24(t *testing.T) {
 			t.Fatal(err)
 		}
 		v2 := testVerifier(f.binding, reopened, testNow)
-		if _, err := v2.Verify(req); CodeOf(err) != CodeSeqReplay {
-			t.Fatalf("restart replay code = %q", CodeOf(err))
+		verified, err := v2.Verify(req)
+		if err != nil || !verified.Idempotent {
+			t.Fatalf("restart retry must be idempotent: err=%v idempotent=%v", err, verified.Idempotent)
 		}
 	})
 	t.Run("AC-12 fixed verification order", func(t *testing.T) {

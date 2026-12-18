@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/tls"
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/url"
@@ -138,6 +139,9 @@ type HTTPError struct {
 	Detail     string
 	RetryAfter time.Duration
 	Body       string
+	// NextRequestSeq is set on a 409 seq conflict so the client can
+	// resynchronise the durable high-water and retry exactly once.
+	NextRequestSeq uint64
 }
 
 func (e *HTTPError) Error() string {
@@ -159,8 +163,21 @@ func (e *HTTPError) Unwrap() error {
 }
 
 // Do signs and sends one request. It reserves the durable sequence before
-// signing; if that fails nothing is sent.
+// signing; if that fails nothing is sent. A 409 with next_request_seq is
+// retried exactly once after the local high-water is durably advanced.
 func (c *Client) Do(ctx context.Context, method, endpoint, rawQuery string, body []byte) ([]byte, error) {
+	data, err := c.doOnce(ctx, method, endpoint, rawQuery, body, nil)
+	if he, ok := err.(*HTTPError); ok && he.Status == http.StatusConflict && he.NextRequestSeq > 0 {
+		if err := c.seq.EnsureAtLeast(he.NextRequestSeq); err != nil {
+			return nil, err
+		}
+		next := he.NextRequestSeq
+		return c.doOnce(ctx, method, endpoint, rawQuery, body, &next)
+	}
+	return data, err
+}
+
+func (c *Client) doOnce(ctx context.Context, method, endpoint, rawQuery string, body []byte, forcedSeq *uint64) ([]byte, error) {
 	if c == nil || c.http == nil || c.baseURL == nil {
 		return nil, fail(CodeConfig, "client")
 	}
@@ -176,13 +193,16 @@ func (c *Client) Do(ctx context.Context, method, endpoint, rawQuery string, body
 	c.mu.Unlock()
 	signer, err := NewSigner(c.key, binding, c.seq, c.clock)
 	if err != nil {
-		c.record(AuditAuthFailed, binding, string(CodeOf(err)))
-		return nil, err
+		return nil, c.recordError(err, binding, string(CodeOf(err)))
 	}
-	headers, err := signer.Sign(method, path, body)
+	var headers RequestHeaders
+	if forcedSeq != nil {
+		headers, err = signer.SignWithSeq(*forcedSeq, method, path, body)
+	} else {
+		headers, err = signer.Sign(method, path, body)
+	}
 	if err != nil {
-		c.record(AuditAuthFailed, binding, string(CodeOf(err)))
-		return nil, err
+		return nil, c.recordError(err, binding, string(CodeOf(err)))
 	}
 	full := c.baseURL.String()
 	u, err := url.Parse(full)
@@ -205,8 +225,7 @@ func (c *Client) Do(ctx context.Context, method, endpoint, rawQuery string, body
 	}
 	resp, err := c.http.Do(req)
 	if err != nil {
-		c.record(AuditAuthFailed, binding, "transport")
-		return nil, failWrap(CodePlatformError, "transport", err)
+		return nil, c.recordError(failWrap(CodePlatformError, "transport", err), binding, "transport")
 	}
 	defer resp.Body.Close()
 	data, readErr := io.ReadAll(io.LimitReader(resp.Body, c.maxBody+1))
@@ -217,7 +236,9 @@ func (c *Client) Do(ctx context.Context, method, endpoint, rawQuery string, body
 		return nil, fail(CodeBodyTooLarge, "response")
 	}
 	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
-		c.record(AuditAuthOK, binding, "control")
+		if err := c.record(AuditAuthOK, binding, "control"); err != nil {
+			return nil, err
+		}
 		return data, nil
 	}
 	httpErr := &HTTPError{Status: resp.StatusCode, Body: string(data)}
@@ -241,11 +262,22 @@ func (c *Client) Do(ctx context.Context, method, endpoint, rawQuery string, body
 	case http.StatusRequestEntityTooLarge:
 		httpErr.Code = CodeBodyTooLarge
 		httpErr.Detail = "http_413"
+	case http.StatusConflict:
+		httpErr.Code = CodeSeqConflict
+		httpErr.Detail = "http_409_seq_conflict"
+		var conflict struct {
+			NextRequestSeq uint64 `json:"next_request_seq"`
+		}
+		if json.Unmarshal(data, &conflict) == nil {
+			httpErr.NextRequestSeq = conflict.NextRequestSeq
+		}
 	default:
 		httpErr.Code = CodePlatformError
 		httpErr.Detail = "http_status"
 	}
-	c.record(AuditAuthFailed, binding, httpErr.Detail)
+	if err := c.record(AuditAuthFailed, binding, httpErr.Detail); err != nil {
+		return nil, err
+	}
 	return nil, httpErr
 }
 
@@ -261,9 +293,18 @@ func (c *Client) DoJSON(ctx context.Context, method, endpoint, rawQuery string, 
 	return decodeStrictJSON(data, int(c.maxBody), dst)
 }
 
-func (c *Client) record(eventType string, binding Binding, reason string) {
+func (c *Client) record(eventType string, binding Binding, reason string) error {
 	if c.audit == nil {
-		return
+		return nil
 	}
-	c.audit.Record(eventType, binding.ProbeID, binding.KeyID, reason, "", c.clock().UTC())
+	return c.audit.Record(eventType, binding.ProbeID, binding.KeyID, reason, "", c.clock().UTC())
+}
+
+// recordError records a failed attempt and returns the audit error when the
+// ledger cannot be written, so the original outcome is never silently accepted.
+func (c *Client) recordError(original error, binding Binding, reason string) error {
+	if err := c.record(AuditAuthFailed, binding, reason); err != nil {
+		return err
+	}
+	return original
 }

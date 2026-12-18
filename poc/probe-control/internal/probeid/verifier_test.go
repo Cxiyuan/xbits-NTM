@@ -1,7 +1,9 @@
 package probeid
 
 import (
+	"errors"
 	"net/http"
+	"os"
 	"testing"
 	"time"
 )
@@ -42,8 +44,16 @@ func TestVerifierAcceptsAndRejectsReplay(t *testing.T) {
 	if verified.Seq != 1 || verified.BodySHA256 != BodySHA256([]byte(`{"a":1}`)) {
 		t.Fatalf("verified = %+v", verified)
 	}
+	retry, err := v.Verify(req)
+	if err != nil || !retry.Idempotent {
+		t.Fatalf("same seq/digest retry must be idempotent: err=%v idempotent=%v", err, retry.Idempotent)
+	}
+	next := f.request(t, http.MethodPost, path, testNow, []byte(`{"a":2}`))
+	if _, err := v.Verify(next); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := v.Verify(req); CodeOf(err) != CodeSeqReplay {
-		t.Fatalf("replay code = %q", CodeOf(err))
+		t.Fatalf("old replay code = %q", CodeOf(err))
 	}
 }
 
@@ -171,14 +181,18 @@ func TestVerifierAuditRecordsAuthAndReplay(t *testing.T) {
 	if _, err := v.Verify(req); err != nil {
 		t.Fatal(err)
 	}
+	next := f.request(t, http.MethodPost, BaseControlPath+"/control", testNow, []byte(`{"a":2}`))
+	if _, err := v.Verify(next); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := v.Verify(req); CodeOf(err) != CodeSeqReplay {
-		t.Fatalf("replay code = %q", CodeOf(err))
+		t.Fatalf("old replay code = %q", CodeOf(err))
 	}
 	events, _, err := f.audit.ReadAll()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(events) != 2 || events[0].Type != AuditAuthOK || events[1].Type != AuditReplay {
+	if len(events) != 3 || events[0].Type != AuditAuthOK || events[1].Type != AuditAuthOK || events[2].Type != AuditReplay {
 		t.Fatalf("events = %+v", events)
 	}
 }
@@ -201,5 +215,64 @@ func TestHTTPStatusMapping(t *testing.T) {
 		if got := HTTPStatus(&Error{Code: tc.code}); got != tc.want {
 			t.Fatalf("%s: %d, want %d", tc.code, got, tc.want)
 		}
+	}
+}
+
+func TestSeqIdempotentRetryAndConflict(t *testing.T) {
+	f := newFixture(t)
+	v := testVerifier(f.binding, f.seq, testNow)
+	req := f.request(t, http.MethodPost, BaseControlPath+"/control", testNow, []byte(`{"a":1}`))
+	first, err := v.Verify(req)
+	if err != nil || first.Idempotent {
+		t.Fatalf("first: %+v %v", first, err)
+	}
+	retry, err := v.Verify(req)
+	if err != nil || !retry.Idempotent {
+		t.Fatalf("retry: %+v %v", retry, err)
+	}
+	if current, _ := f.seq.Current(); current != 1 {
+		t.Fatalf("idempotent retry advanced high-water: %d", current)
+	}
+	conflict := f.requestAt(t, http.MethodPost, BaseControlPath+"/control", testNow, 1, []byte(`{"a":2}`))
+	_, err = v.Verify(conflict)
+	if CodeOf(err) != CodeSeqConflict {
+		t.Fatalf("conflict code = %q", CodeOf(err))
+	}
+	var seqErr *SeqConflictError
+	if !errors.As(err, &seqErr) || seqErr.NextRequestSeq != 2 {
+		t.Fatalf("next_request_seq missing: %#v", err)
+	}
+	if HTTPStatus(err) != http.StatusConflict {
+		t.Fatalf("status = %d", HTTPStatus(err))
+	}
+	next := f.request(t, http.MethodPost, BaseControlPath+"/control", testNow, []byte(`{"a":3}`))
+	if _, err := v.Verify(next); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := v.Verify(req); CodeOf(err) != CodeSeqReplay {
+		t.Fatalf("old replay code = %q", CodeOf(err))
+	}
+}
+
+func TestVerifierFailsClosedWhenAuditBroken(t *testing.T) {
+	f := newFixture(t)
+	v := testVerifier(f.binding, f.seq, testNow)
+	v.Audit = f.audit
+	if err := f.audit.Append(AuditEvent{OccurredAt: formatTimestamp(testNow), Type: AuditAuthOK, ProbeID: f.binding.ProbeID, KeyID: f.binding.KeyID}); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(f.audit.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(f.audit.path, append(raw, []byte("broken\n")...), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	req := f.request(t, http.MethodPost, BaseControlPath+"/control", testNow, []byte(`{"a":1}`))
+	if _, err := v.Verify(req); CodeOf(err) != CodeAuditFailed {
+		t.Fatalf("verify accepted a broken ledger: %q %v", CodeOf(err), err)
+	}
+	if err := f.audit.Record(AuditAuthOK, f.binding.ProbeID, f.binding.KeyID, "x", "", testNow); CodeOf(err) != CodeAuditFailed {
+		t.Fatalf("Record error = %q", CodeOf(err))
 	}
 }

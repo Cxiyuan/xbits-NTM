@@ -829,7 +829,7 @@ First bind:
          --dir /var/lib/xbits-ntm/control --binding-epoch 1
      The token has a 900s TTL and is delivered to /dev/console, then /dev/tty1,
      then the 0600 fallback. Do not pre-generate it during image build.
-  3) Enroll with the platform HTTPS address, pinned SPKI SHA-256 and CA:
+  3) Enroll with the platform HTTPS address, pinned leaf DER SHA-256 and CA:
        printf '%s\n' "$TOKEN" | /opt/xbits-ntm/probe-control/bin/probe-enroll \
          enroll --dir /var/lib/xbits-ntm/control \
          --url https://<platform>/v1/probe-control/v1 \
@@ -853,15 +853,24 @@ Operational rules:
     request is not sent. Never edit or reset the sequence file by hand.
   - The timestamp window is +/-300s; the persisted sequence, not the clock, is
     the primary replay boundary. A platform restart must not replay an old seq.
-  - A missing/malformed TLS pin, SPKI mismatch or non-HTTPS URL fails closed.
-    There is no plaintext/insecure/HTTP fallback.
+  - A missing/malformed TLS pin, leaf DER mismatch or non-HTTPS URL fails closed.
+    There is no plaintext/insecure/HTTP fallback. The pin is `cert.Raw`
+    SHA-256; SPKI/SNI/hostname are never substituted. Until #116
+    (`poc/platform-trust`) merges, #117 carries the only local leaf-DER
+    implementation; after #116 merges it imports that package and deletes the
+    local function.
   - Rotation uses a new key and a higher binding_epoch. The old key stays valid
-    for at least 30 days or until the new key's first successful request,
-    whichever is earlier. Re-enroll from the console.
+    for a 30-day hard overlap measured from rotation time, or until the new
+    key's first successful request, whichever is earlier; a key approved more
+    than 30 days ago still gets the full post-rotation 30 days. Re-enroll from
+    the console.
   - Revocation is driven only by a platform-signed object with two distinct
     approvers and a valid time window. It stops the control plane only; packet
     capture and the local identity audit continue. 401/403 are unsigned signals:
     they fail only the current request and must not be treated as revocation.
+    The signed revocation/rotation production control-API entry is deferred to
+    the control API wiring item; this build has library code and tests only,
+    and the acceptance record must not mark that production entry as passed.
   - The platform API must be reachable only from the firewall source or the
     platform internal/loopback address until ACLs are in place. Direct access
     from a non-firewall source is a known external limitation, not a probe
@@ -874,5 +883,5 @@ Operational rules:
 Troubleshooting: a corrupt key/binding/sequence file fails closed; restore the
 last known-good root-only files from backup rather than loosening permissions.
 A local audit mismatch must be investigated and the ledger preserved. The full
-contract, AC-01..AC-24 and R1..R18/N1..N15 matrices are in
+contract, AC-01..AC-24 and R1..R18/N1..N16 matrices are in
 poc/probe-control/S1-CONTROL-TRANSPORT.txt.

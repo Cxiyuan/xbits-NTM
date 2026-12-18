@@ -75,6 +75,25 @@ func checkProtectedFile(path string, info os.FileInfo) error {
 	return nil
 }
 
+// readFileNoFollow reads regular file bytes without following a symlink.
+// Callers wrap the error with their own domain code.
+func readFileNoFollow(path string) ([]byte, error) {
+	fd, err := syscall.Open(path, syscall.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0)
+	if err != nil {
+		return nil, err
+	}
+	f := os.NewFile(uintptr(fd), path)
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, errors.New("not a regular file")
+	}
+	return io.ReadAll(f)
+}
+
 // readProtectedFile reads a protected file without following symlinks.
 func readProtectedFile(path string) ([]byte, error) {
 	info, err := os.Lstat(path)

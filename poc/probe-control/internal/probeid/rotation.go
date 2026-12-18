@@ -22,8 +22,10 @@ type RotationPlan struct {
 	FirstUseEnd time.Time
 }
 
-// NewRotationPlan validates that next is a new key and that previous remains
-// usable for at least MinRotationOverlap unless the new key succeeds first.
+// NewRotationPlan validates that next is a new key and starts a 30-day hard
+// overlap from the rotation time. The overlap ends at the new key's first
+// successful signed request or at that hard cap, whichever is earlier; it is
+// never shortened to now just because the old key was approved long ago.
 func NewRotationPlan(previous, next Binding, now time.Time) (RotationPlan, error) {
 	if !previous.Approved() || !next.Approved() {
 		return RotationPlan{}, fail(CodeRotationInvalid, "binding")
@@ -34,16 +36,7 @@ func NewRotationPlan(previous, next Binding, now time.Time) (RotationPlan, error
 	if next.BindingEpoch <= previous.BindingEpoch {
 		return RotationPlan{}, fail(CodeRotationInvalid, "binding_epoch")
 	}
-	prevApproved, err := parseTimestamp(previous.ApprovedAt)
-	if err != nil {
-		return RotationPlan{}, fail(CodeRotationInvalid, "approved_at")
-	}
-	overlapEnd := prevApproved.Add(MinRotationOverlap)
-	if overlapEnd.Before(now) {
-		// The previous key is already past its overlap; rotation may still
-		// complete, but it must not claim a live overlap.
-		overlapEnd = now
-	}
+	overlapEnd := now.Add(MinRotationOverlap)
 	return RotationPlan{Previous: previous, Next: next, OverlapEnd: overlapEnd}, nil
 }
 

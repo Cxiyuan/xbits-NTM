@@ -15,8 +15,15 @@ import (
 const BaseControlPath = "/v1/probe-control/v1"
 
 // PinnedTLSConfig returns a TLS client configuration that requires normal
-// certificate-chain verification and a SHA-256 SPKI pin. A missing or malformed
-// pin is fatal; there is no insecure or plaintext fallback.
+// certificate-chain verification and a SHA-256 pin over the leaf certificate's
+// DER bytes (cert.Raw). A missing or malformed pin is fatal; there is no
+// insecure or plaintext fallback, and SNI, hostname and SPKI are never
+// substituted for the pin.
+//
+// Transition for #117/#116: #116 (poc/platform-trust) owns LeafSHA256 as the
+// single authority. Until #116 merges, this package contains the only local
+// implementation; after #116 merges, PinnedTLSConfig must import that package
+// and delete LeafDERSHA256. There is deliberately no second SPKI path here.
 func PinnedTLSConfig(pinSHA256Hex string, roots *x509.CertPool) (*tls.Config, error) {
 	pin := strings.ToLower(strings.TrimSpace(pinSHA256Hex))
 	if len(pin) != 64 {
@@ -39,9 +46,12 @@ func PinnedTLSConfig(pinSHA256Hex string, roots *x509.CertPool) (*tls.Config, er
 			if len(state.PeerCertificates) == 0 {
 				return fail(CodeTLSPinMismatch, "certificate")
 			}
-			got := SPKISHA256(state.PeerCertificates[0])
+			got, err := LeafDERSHA256(state.PeerCertificates[0])
+			if err != nil {
+				return err
+			}
 			if !constantTimeHexEqual(got, pin) {
-				return fail(CodeTLSPinMismatch, "spki_sha256")
+				return failDetail(CodeTLSPinMismatch, "leaf_der_sha256", "leaf_der_sha256")
 			}
 			return nil
 		},
@@ -49,15 +59,15 @@ func PinnedTLSConfig(pinSHA256Hex string, roots *x509.CertPool) (*tls.Config, er
 	return cfg, nil
 }
 
-// SPKISHA256 returns lowercase SHA-256 hex of the certificate's
-// SubjectPublicKeyInfo. Pinning the SPKI survives certificate renewal with the
-// same key material.
-func SPKISHA256(cert *x509.Certificate) string {
-	if cert == nil {
-		return ""
+// LeafDERSHA256 returns lowercase SHA-256 hex of the complete leaf
+// certificate DER bytes (cert.Raw), matching #116 platformtrust.LeafSHA256.
+// It is the sole pin primitive in this package.
+func LeafDERSHA256(cert *x509.Certificate) (string, error) {
+	if cert == nil || len(cert.Raw) == 0 {
+		return "", failDetail(CodeTLSPinMismatch, "leaf_der_sha256", "no_der")
 	}
-	sum := sha256.Sum256(cert.RawSubjectPublicKeyInfo)
-	return hex.EncodeToString(sum[:])
+	sum := sha256.Sum256(cert.Raw)
+	return hex.EncodeToString(sum[:]), nil
 }
 
 func constantTimeHexEqual(a, b string) bool {

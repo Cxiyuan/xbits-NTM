@@ -50,6 +50,16 @@ func (s *Signer) Sign(method, pathAndQuery string, body []byte) (RequestHeaders,
 	return headers, nil
 }
 
+// SignWithSeq signs with an explicitly supplied, already durable sequence. The
+// client uses it only for the single 409 next_request_seq retry after
+// SeqStore.EnsureAtLeast persisted that sequence.
+func (s *Signer) SignWithSeq(seq uint64, method, pathAndQuery string, body []byte) (RequestHeaders, error) {
+	if seq == 0 {
+		return RequestHeaders{}, fail(CodeConfig, "request_seq")
+	}
+	return SignRequest(s.key.PrivateKey(), s.binding.ProbeID, s.binding.KeyID, method, pathAndQuery, s.clock().UTC(), seq, body)
+}
+
 // SignHTTP is Sign plus writing the five headers into h.
 func (s *Signer) SignHTTP(h http.Header, method, pathAndQuery string, body []byte) (RequestHeaders, error) {
 	headers, err := s.Sign(method, pathAndQuery, body)

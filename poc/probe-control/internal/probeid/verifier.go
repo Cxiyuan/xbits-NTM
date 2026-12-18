@@ -2,6 +2,8 @@ package probeid
 
 import (
 	"crypto/ed25519"
+	"crypto/sha256"
+	"encoding/hex"
 	"net/http"
 	"net/netip"
 	"sync"
@@ -61,6 +63,7 @@ type VerifiedRequest struct {
 	Seq        uint64
 	BodySHA256 string
 	RemoteIP   string
+	Idempotent bool
 }
 
 // DefaultEndpointAllowed allows the frozen control endpoint only.
@@ -138,13 +141,6 @@ func (v *Verifier) Verify(req Request) (VerifiedRequest, error) {
 	if v.HighWater == nil {
 		return v.reject(CodeSeqPersist, req, "high_water")
 	}
-	current, err := v.HighWater.Current()
-	if err != nil {
-		return v.reject(CodeSeqPersist, req, "high_water")
-	}
-	if seq <= current {
-		return v.reject(CodeSeqReplay, req, "request_seq")
-	}
 	// 5. body hash is computed from the exact bytes; the canonical string binds
 	// it before signature verification.
 	bodyHash := BodySHA256(req.Body)
@@ -185,14 +181,24 @@ func (v *Verifier) Verify(req Request) (VerifiedRequest, error) {
 		return v.reject(CodeEndpointForbidden, req, "endpoint")
 	}
 	// 9. durable replay commit is the last state change before strict parsing.
-	if err := v.HighWater.CheckAndAdvance(seq); err != nil {
-		if CodeOf(err) == CodeSeqReplay {
-			return v.reject(CodeSeqReplay, req, "request_seq")
+	//    Same seq + same request digest is an idempotent retry (N16); same seq
+	//    with a different digest is 409 with next_request_seq.
+	digest := requestDigest(canonical)
+	idempotent, err := v.HighWater.Commit(seq, digest)
+	if err != nil {
+		if auditErr := v.recordReject(err, req); auditErr != nil {
+			return VerifiedRequest{}, auditErr
 		}
-		return v.reject(CodeSeqPersist, req, "high_water")
+		return VerifiedRequest{}, err
+	}
+	reason := "control"
+	if idempotent {
+		reason = "idempotent"
 	}
 	if v.Audit != nil {
-		v.Audit.Record(AuditAuthOK, v.ProbeID, v.KeyID, "control", req.RemoteIP, now)
+		if auditErr := v.Audit.Record(AuditAuthOK, v.ProbeID, v.KeyID, reason, req.RemoteIP, now); auditErr != nil {
+			return VerifiedRequest{}, auditErr
+		}
 	}
 	return VerifiedRequest{
 		Headers:    headers,
@@ -200,6 +206,7 @@ func (v *Verifier) Verify(req Request) (VerifiedRequest, error) {
 		Seq:        seq,
 		BodySHA256: bodyHash,
 		RemoteIP:   req.RemoteIP,
+		Idempotent: idempotent,
 	}, nil
 }
 
@@ -224,9 +231,28 @@ func (v *Verifier) reject(code Code, req Request, detail string) (VerifiedReques
 		if code == CodeSeqReplay {
 			event = AuditReplay
 		}
-		v.Audit.Record(event, v.ProbeID, v.KeyID, string(code), req.RemoteIP, v.clock())
+		if auditErr := v.Audit.Record(event, v.ProbeID, v.KeyID, string(code), req.RemoteIP, v.clock()); auditErr != nil {
+			return VerifiedRequest{}, auditErr
+		}
 	}
 	return VerifiedRequest{}, err
+}
+
+func (v *Verifier) recordReject(reason error, req Request) error {
+	if v.Audit == nil {
+		return nil
+	}
+	event := AuditAuthFailed
+	code := CodeOf(reason)
+	if code == CodeSeqReplay {
+		event = AuditReplay
+	}
+	return v.Audit.Record(event, v.ProbeID, v.KeyID, string(code), req.RemoteIP, v.clock())
+}
+
+func requestDigest(canonical string) string {
+	sum := sha256.Sum256([]byte(canonical))
+	return hex.EncodeToString(sum[:])
 }
 
 // RateLimiter is a small fixed-window limiter keyed by key id.
@@ -288,7 +314,7 @@ func HTTPStatus(err error) int {
 		return http.StatusTooManyRequests
 	case CodeBodyTooLarge:
 		return http.StatusRequestEntityTooLarge
-	case CodeSeqReplay:
+	case CodeSeqReplay, CodeSeqConflict:
 		return http.StatusConflict
 	case CodeStrictParse:
 		return http.StatusBadRequest

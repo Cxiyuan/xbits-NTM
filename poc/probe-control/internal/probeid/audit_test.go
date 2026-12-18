@@ -63,3 +63,22 @@ func TestAuditDetectsTamper(t *testing.T) {
 		t.Fatalf("tamper code = %q", CodeOf(err))
 	}
 }
+
+func TestAuditReadRejectsSymlink(t *testing.T) {
+	dir := t.TempDir()
+	real := filepath.Join(dir, "real-audit.jsonl")
+	l, err := OpenAuditLog(real)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := l.Append(AuditEvent{OccurredAt: formatTimestamp(testNow), Type: AuditAuthOK}); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(dir, "audit.jsonl")
+	if err := os.Symlink(real, link); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := OpenAuditLog(link); CodeOf(err) != CodeAuditFailed {
+		t.Fatalf("symlink code = %q", CodeOf(err))
+	}
+}
