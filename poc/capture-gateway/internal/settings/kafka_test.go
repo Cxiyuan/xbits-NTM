@@ -10,7 +10,6 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/binary"
-	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
@@ -138,10 +137,6 @@ func testTrustPath(t *testing.T, ip string, cert *x509.Certificate) string {
 		t.Fatalf("write trust: %v", err)
 	}
 	return path
-}
-
-func pemForTest(cert *x509.Certificate) []byte {
-	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: cert.Raw})
 }
 
 // startKafkaTestServer accepts one TLS connection with the supplied certificate,
@@ -538,7 +533,7 @@ func TestKafkaConnectivityTesterRejectsPlaintextRegardlessOfTrust(t *testing.T) 
 
 func TestKafkaConnectivityTesterRejectsWrongPin(t *testing.T) {
 	ip := localTestIP(t)
-	trustedCertificate, trustedCert := testCertificate(t, ip, 0)
+	_, trustedCert := testCertificate(t, ip, 0)
 	trustPath := testTrustPath(t, ip, trustedCert)
 	serverCertificate, _ := testCertificate(t, ip, 1)
 	server := startTLSOnlyServer(t, ip, serverCertificate, func(conn net.Conn) error {
@@ -547,7 +542,6 @@ func TestKafkaConnectivityTesterRejectsWrongPin(t *testing.T) {
 		_, _ = conn.Read(buffer)
 		return nil
 	})
-	_ = trustedCertificate
 	tester := NewKafkaConnectivityTester(2*time.Second, trustPath)
 	results := tester.Test(context.Background(), []string{server.address})
 	select {
