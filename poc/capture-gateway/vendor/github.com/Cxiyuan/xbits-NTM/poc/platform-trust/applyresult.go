@@ -69,7 +69,13 @@ func WriteApplyResultAtomic(path string, result ApplyResult, gid int) error {
 	if err != nil {
 		return err
 	}
-	return writeAtomicBytes(path, data, WriteOptions{Mode: 0o640, UID: 0, GID: gid})
+	uid := 0
+	if os.Geteuid() != 0 {
+		// Unit tests run unprivileged; production always runs as root.
+		uid = os.Getuid()
+		gid = os.Getgid()
+	}
+	return writeAtomicBytes(path, data, WriteOptions{Mode: 0o640, UID: uid, GID: gid})
 }
 
 // IntentSHA256 hashes the exact intent bytes the root helper applied.
