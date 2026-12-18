@@ -32,8 +32,19 @@ and is the operator entry point on the installed probe.
      ("admin", default xbitprobe) are separate principals.  "probe" is the
      local service account: console one-time password, forced change, never an
      SSH account, and it never receives the web admin password.  The web admin
-     is the capture gateway web-console principal, also forced to change at
-     first login; only the web admin password derives the root password.
+     is the capture gateway web-console principal; it cannot change its
+     password or open root SSH until a first-boot bootstrap token is used,
+     and only the new web admin password derives the root password.
+   - On the first boot the console also shows a single-use Web admin bootstrap
+     token (CSPRNG, at least 128 bit, hex alphabet).  It is valid for 72 hours
+     or until the first admin password change, whichever is first.  Only its
+     versioned SHA-256 hash is stored in
+     /var/lib/xbits-ntm/console/bootstrap-token.json (root:root 0600, directory
+     0700); the token itself is shown only on the console.  If no console
+     accepts the banner it is written to
+     /var/lib/xbits-ntm/installer/web-admin-bootstrap-token.txt (root:root
+     0600, directory 0700), which is weaker and must be retrieved and deleted.
+     The token is never written to a log, the report or the artifact.
    - SSH password login is disabled by default and the media carries no
      authorized keys.  Root maintenance is enabled only from the web console
      under /v1/system/ssh-maintenance, for at most 24 hours, repeatable without
@@ -55,17 +66,28 @@ and is the operator entry point on the installed probe.
       sets it, forces a change and only then records the secret-free marker.
       This flow never creates or seeds the web-console admin; the web admin
       is a separate principal with its own forced-change policy;
-   2. installs the pinned Docker Engine + compose packages;
-   3. loads the three engine OCI archives and verifies every loaded image ID
+   2. issues the independent single-use Web admin bootstrap token (CSPRNG,
+      console first, then a separate root-only fallback file) and records only
+      its versioned SHA-256 hash plus the 72-hour expiry in the root-only
+      console state; it never writes the token to a log, report or artifact;
+   3. installs the pinned Docker Engine + compose packages;
+   4. loads the three engine OCI archives and verifies every loaded image ID
       against /opt/xbits-ntm/capture-gateway/engine-images.json;
-   4. writes /etc/netplan/90-xbits-probe.yaml (previous files are moved to
+   5. writes /etc/netplan/90-xbits-probe.yaml (previous files are moved to
       /etc/netplan/xbits-backup/), with DHCP on the management port and no
       address on the dedicated capture port;
-   5. renders capture and connector configuration from the shipped examples;
-   6. initialises the connector local state (registration sidecar) once;
-   7. runs /opt/xbits-ntm/bin/xbits-deploy-preflight.sh --all;
-   8. enables and starts capture-gateway, xbits-kafka-connector-gateway and
+   6. renders capture and connector configuration from the shipped examples;
+   7. initialises the connector local state (registration sidecar) once;
+   8. runs /opt/xbits-ntm/bin/xbits-deploy-preflight.sh --all;
+   9. enables and starts capture-gateway, xbits-kafka-connector-gateway and
       xbits-engines only when preflight passes.
+
+   Web console first login: read the bootstrap token from the local console
+   (or the documented root-only fallback file), open the capture gateway Web
+   console as "admin", enter the token on the first-login page and set a new
+   admin password.  The token is single use; before it is used, ssh-enable and
+   root-password rotation are rejected, and after the first password change
+   the token is invalid.  The OS probe account is never used here.
 
    On failure nothing is enabled.  The exact FAIL lines are printed on the
    console and in /var/log/xbits-probe-firstboot.log; a summary is written to
@@ -164,6 +186,12 @@ and is the operator entry point on the installed probe.
      through KVM or offline disk access), then delete it with `shred -u` or
      `rm -f`.  If neither is available, use local recovery mode (physical
      access) to reset the probe account; otherwise reinstall the media.
+   - Lost Web admin bootstrap token: read the console again or, if the console
+     path was unavailable, read
+     /var/lib/xbits-ntm/installer/web-admin-bootstrap-token.txt as root and
+     delete it after use.  It expires after 72 hours or after the first admin
+     password change; after that use recovery/reinstall.  The state file holds
+     only the hash, not the token.
    - The fallback file is removed by a later first-boot run and should never
      be left in place after the password is retrieved.
    - The one-time password is reissued only on a fresh install or when the
@@ -204,10 +232,13 @@ and is the operator entry point on the installed probe.
      the preferred delivery path; when no console accepts it, the root-only
      0600 fallback file is weaker and must be retrieved and deleted promptly.
      The OS probe is not an SSH principal and never receives the web admin
-     password.  The separate web admin (admin/xbitprobe) has its own forced
-     change; only its password derives root, and root SSH maintenance is
-     opt-in from the web console for at most 24 hours.  No authorized keys are
-     shipped and root remains locked while maintenance is off.
+     password.  The separate web admin (admin/xbitprobe) requires the
+     single-use console bootstrap token for its first password change; only
+     the new admin password derives root, and root SSH maintenance is opt-in
+     from the web console for at most 24 hours.  The token is valid for 72
+     hours or until the first password change, and its state stores only a
+     versioned SHA-256 hash.  No authorized keys are shipped and root remains
+     locked while maintenance is off.
    - The ISO build needs no repository secrets and pushes no registry image.
 
 12. Media layout

@@ -295,6 +295,180 @@ PY
     log "issued a one-time console credential for $GATEWAY_USER via $delivery (not logged)"
 }
 
+
+issue_web_admin_bootstrap_token() {
+    # PRINCIPAL SEPARATION: this is the Web console admin bootstrap credential,
+    # independent of the OS probe account above.  The default admin/xbitprobe
+    # cannot change the password or open root SSH directly; the first login
+    # must present this single-use token and set a new admin password.
+    #
+    # Token requirements: >=128-bit CSPRNG (24 random bytes shown as hex),
+    # alphabet [0-9a-f] (no ':', '/', quotes or whitespace), SHA-256 hash with
+    # a version prefix, 72 h validity or first password change (whichever is
+    # first), single use, console-only delivery with a root-only 0600 fallback.
+    # The token never enters logs, reports, argv, environment or the artifact.
+    local state_dir=/var/lib/xbits-ntm/console
+    local state_file="$state_dir/bootstrap-token.json"
+    local fallback="$PAYLOAD_STATE/web-admin-bootstrap-token.txt"
+    local console=""
+    local candidate
+    for candidate in /dev/console /dev/tty1; do
+        if [ -w "$candidate" ]; then
+            console="$candidate"
+            break
+        fi
+    done
+    if ! install -d -o root -g root -m 0700 "$state_dir"; then
+        fail "cannot prepare the console state directory"
+        return
+    fi
+
+    if [ -e "$state_file" ]; then
+        local status
+        status="$(python3 - "$state_file" <<'PY'
+import json
+import sys
+from datetime import datetime, timezone
+
+try:
+    document = json.load(open(sys.argv[1], encoding="utf-8"))
+except (OSError, ValueError):
+    print("invalid")
+else:
+    if document.get("used") is True:
+        print("used")
+    else:
+        try:
+            deadline = datetime.fromisoformat(str(document.get("expires_at")))
+            if deadline.tzinfo is None:
+                deadline = deadline.replace(tzinfo=timezone.utc)
+        except ValueError:
+            print("invalid")
+        else:
+            print("expired" if datetime.now(timezone.utc) >= deadline else "active")
+PY
+)" || status="invalid"
+        case "$status" in
+            used)
+                rm -f "$fallback" 2>/dev/null || true
+                log "Web admin bootstrap token was already used; not reissuing"
+                return
+                ;;
+            active)
+                if [ -n "$console" ]; then
+                    printf '\nWeb admin bootstrap token was already issued on a previous first boot.\nRetrieve it from the local console or the documented root-only fallback file; it is single use and expires after 72 hours.\n' >"$console" 2>/dev/null || true
+                fi
+                log "Web admin bootstrap token already issued; not reissuing"
+                return
+                ;;
+            expired|invalid)
+                rm -f "$fallback" 2>/dev/null || true
+                log "previous Web admin bootstrap token is no longer valid; issuing a new one"
+                ;;
+        esac
+    fi
+
+    local token hash
+    token="$(python3 - <<'PY'
+import secrets
+print(secrets.token_hex(24))
+PY
+)" || {
+        fail "CSPRNG Web admin bootstrap token generation failed"
+        return
+    }
+    if [ -z "$token" ]; then
+        fail "CSPRNG Web admin bootstrap token generation returned an empty value"
+        return
+    fi
+    hash="$(printf 'sha256-v1$%s' "$(printf '%s' "$token" | sha256sum | awk '{print $1}')")"
+
+    local temporary
+    temporary="$(mktemp "$state_dir/.bootstrap-token.XXXXXX")" || {
+        unset token hash
+        fail "cannot create the Web admin bootstrap state file"
+        return
+    }
+    if ! python3 - "$temporary" "$hash" <<'PY'
+import json
+import pathlib
+import sys
+from datetime import datetime, timedelta, timezone
+
+path, token_hash = sys.argv[1:3]
+now = datetime.now(timezone.utc).replace(microsecond=0)
+document = {
+    "schema_version": 1,
+    "token_hash": token_hash,
+    "hash_algorithm": "sha256-v1",
+    "created_at": now.isoformat().replace("+00:00", "Z"),
+    "expires_at": (now + timedelta(hours=72)).isoformat().replace("+00:00", "Z"),
+    "used": False,
+    "used_at": None,
+    "source": "firstboot",
+}
+pathlib.Path(path).write_text(
+    json.dumps(document, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+)
+PY
+    then
+        rm -f "$temporary"
+        unset token hash
+        fail "cannot write the Web admin bootstrap state file"
+        return
+    fi
+    if ! chown root:root "$temporary" || ! chmod 0600 "$temporary"; then
+        rm -f "$temporary"
+        unset token hash
+        fail "cannot secure the Web admin bootstrap state file"
+        return
+    fi
+
+    local banner
+    banner="$(printf '\n================================================================\n xbits Web console admin bootstrap token\n user: admin\n token: %s\n\n Shown only on the local console or the documented root-only fallback file.\n Single use; valid for 72 hours or until the first admin password change.\n Enter it on the Web first-login page and set a new admin password.\n The OS probe account is separate and is not used here.\n================================================================' "$token")"
+
+    local delivered=0
+    local delivery=""
+    if [ -n "$console" ]; then
+        if printf '%s\n' "$banner" >"$console" 2>/dev/null; then
+            delivered=1
+            delivery="console"
+        fi
+    fi
+    if [ "$delivered" -ne 1 ]; then
+        install -d -o root -g root -m 0700 "$PAYLOAD_STATE" || true
+        if ( umask 077; printf '%s\n' "$banner" >"$fallback" ) 2>/dev/null \
+            && [ -s "$fallback" ] \
+            && grep -q '^ token: ' "$fallback" \
+            && chown root:root "$fallback" \
+            && chmod 0600 "$fallback"; then
+            delivered=1
+            delivery="root-only fallback file"
+        else
+            rm -f "$fallback"
+        fi
+    fi
+    if [ "$delivered" -ne 1 ]; then
+        rm -f "$temporary"
+        unset token hash banner
+        fail "could not deliver the Web admin bootstrap token to the console or the root-only fallback file; not committing state"
+        return
+    fi
+    if ! mv "$temporary" "$state_file"; then
+        rm -f "$temporary"
+        unset token hash banner
+        fail "could not commit the Web admin bootstrap token state"
+        return
+    fi
+    if ! chown root:root "$state_file" || ! chmod 0600 "$state_file"; then
+        unset token hash banner
+        fail "cannot secure the committed Web admin bootstrap state file"
+        return
+    fi
+    unset token hash banner
+    log "issued a one-time Web admin bootstrap token via $delivery (not logged)"
+}
+
 configure_hostname() {
     if [ -n "$PROBE_HOSTNAME" ] && [ "$(hostname)" != "$PROBE_HOSTNAME" ]; then
         hostnamectl set-hostname "$PROBE_HOSTNAME" >>"$LOG" 2>&1 || fail "hostnamectl set-hostname failed"
@@ -661,6 +835,7 @@ main() {
     log "release version $VERSION commit $COMMIT"
     check_identity
     issue_console_credential
+    issue_web_admin_bootstrap_token
     configure_hostname
     detect_interfaces
     configure_network

@@ -3858,7 +3858,7 @@ def _probe_credential_violations(root: Path) -> list[str]:
                 )
             if (
                 ("log " in line or "fail " in line or "tee" in line)
-                and re.search(r"\$[\{A-Za-z_]*(?:password|banner)", line)
+                and re.search(r"\$[\{A-Za-z_]*(?:password|banner|token)", line)
             ):
                 violations.append(f"{where} passes a password to logging")
 
@@ -3875,6 +3875,10 @@ def _probe_credential_violations(root: Path) -> list[str]:
             "console-credential-issued",
             "console-credential.txt",
             "chmod 0600",
+            "bootstrap-token.json",
+            "token_hash",
+            "sha256-v1",
+            "web-admin-bootstrap-token.txt",
         ):
             if required not in firstboot_text:
                 violations.append(

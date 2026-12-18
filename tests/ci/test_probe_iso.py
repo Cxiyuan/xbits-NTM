@@ -707,13 +707,19 @@ class AutoinstallTests(unittest.TestCase):
             "console-credential-issued",
             "console-credential.txt",
             "chmod 0600",
+            "bootstrap-token.json",
+            "token_hash",
+            "sha256-v1",
+            "web-admin-bootstrap-token.txt",
         ):
             self.assertIn(required, firstboot)
         for line in firstboot.splitlines():
             if ("log " in line or "fail " in line or "tee" in line) and (
                 "$password" in line or "${password}" in line
+                or "$token" in line or "${token}" in line
+                or "$banner" in line or "${banner}" in line
             ):
-                self.fail(f"one-time password reaches logging: {line}")
+                self.fail(f"one-time credential reaches logging: {line}")
         for path in sorted((ROOT / "probe-iso").rglob("*")):
             if not path.is_file():
                 continue
@@ -764,7 +770,9 @@ class ProbeCredentialPolicyTests(unittest.TestCase):
             "secrets.choice\n/dev/console\n/dev/tty1\n"
             "printf '%s' \"$credential\" | chpasswd\n"
             "chage -d 0\nconsole-credential-issued\n"
-            "console-credential.txt\nchmod 0600\n",
+            "console-credential.txt\nchmod 0600\n"
+            "bootstrap-token.json\ntoken_hash\nsha256-v1\n"
+            "web-admin-bootstrap-token.txt\n",
             encoding="utf-8",
         )
 
