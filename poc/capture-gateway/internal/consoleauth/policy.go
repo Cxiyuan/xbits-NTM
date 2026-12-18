@@ -176,6 +176,19 @@ func ErrAuditIndeterminate(reconcile string) *Error {
 	return err
 }
 
+// ErrRootRotationIndeterminate is the post-action 503 for a password change that
+// failed while its rollback could not be proven: the new admin hash and/or the
+// new root password may already be in effect. It is deliberately distinct from
+// root_password_rotation_failed (which is only returned after a *verified*
+// rollback) and it carries state_may_have_changed=true plus the same read-only
+// reconcile procedure as audit_indeterminate.
+func ErrRootRotationIndeterminate() *Error {
+	err := newError(http.StatusServiceUnavailable, "root_rotation_indeterminate", "the password change failed and the rollback could not be verified; the admin password and/or the root password may already be the new one. Reconcile before retrying: "+PasswordChangeReconcile)
+	err.StateMayHaveChanged = true
+	err.Reconcile = PasswordChangeReconcile
+	return err
+}
+
 // ValidateUsername enforces the frozen account-name shape. Phase 1 only ever
 // accepts the single admin principal but the syntax is validated first so a
 // hostile name never reaches the helper.

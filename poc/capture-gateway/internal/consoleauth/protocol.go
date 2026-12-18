@@ -54,8 +54,13 @@ const (
 	CodeState                  = "E_STATE"
 	CodeSSH                    = "E_SSH"
 	// CodeRootRotation is the 503 root_password_rotation_failed mapping: the
-	// helper rolled root and the admin hash back, so the password is unchanged.
+	// helper rolled root and the admin hash back, and re-read both, so the
+	// password is provably unchanged.
 	CodeRootRotation = "E_ROOT_ROTATION"
+	// CodeRootRotationIndeterminate is the 503 root_rotation_indeterminate
+	// mapping: the change failed but the rollback could not be proven, so the
+	// new admin hash and/or root password may already be in effect.
+	CodeRootRotationIndeterminate = "E_ROOT_ROTATION_INDETERMINATE"
 	// CodeAccountState is the password-change state failure: nothing was
 	// committed (or a concurrent change won), so the password is unchanged and
 	// the retry re-executes.
@@ -227,7 +232,9 @@ func ErrorFromResponse(response Response) *Error {
 	case CodeSSH:
 		return ErrSSHControlUnavailable("ssh maintenance control is unavailable; a half-applied transition is recorded as pending and settled closed")
 	case CodeRootRotation:
-		return newError(http.StatusServiceUnavailable, "root_password_rotation_failed", "the root password could not be rotated; the password is unchanged and root was rolled back")
+		return newError(http.StatusServiceUnavailable, "root_password_rotation_failed", "the root password could not be rotated; the admin password is unchanged and any started root rotation was rolled back and verified")
+	case CodeRootRotationIndeterminate:
+		return ErrRootRotationIndeterminate()
 	case CodeAccountState:
 		return newError(http.StatusServiceUnavailable, "console_auth_unavailable", "the console account state could not be written; the password is unchanged")
 	case CodeInternal:

@@ -1347,6 +1347,17 @@ class ConsoleAuditAndSshContractRepoTests(unittest.TestCase):
             self.rh._check_console_audit_and_ssh_contract(openapi, self.gateway_root)
         self.assertIn("audit_indeterminate", str(raised.exception))
 
+    def test_missing_indeterminate_rollback_answer_is_rejected(self) -> None:
+        openapi = copy.deepcopy(self.openapi)
+        post = openapi["paths"]["/v1/ui/password"]["post"]
+        description = str(post["responses"]["503"]["description"])
+        post["responses"]["503"]["description"] = description.replace(
+            "root_rotation_indeterminate", "root_password_rotation_failed"
+        )
+        with self.assertRaises(AssertionError) as raised:
+            self.rh._check_console_audit_and_ssh_contract(openapi, self.gateway_root)
+        self.assertIn("root_rotation_indeterminate", str(raised.exception))
+
     def test_wrong_root_rotation_semantics_are_rejected(self) -> None:
         openapi = copy.deepcopy(self.openapi)
         post = openapi["paths"]["/v1/ui/password"]["post"]

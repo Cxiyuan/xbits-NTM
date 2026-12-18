@@ -13,19 +13,54 @@ import (
 
 type fakeHost struct {
 	rotations  []string
+	restores   []string
 	sshCalls   []bool
 	locks      int
 	timerOn    bool
 	failRotate error
 	failApply  error
 	failLock   error
+	// credential simulates root's /etc/shadow credential field. A rotation
+	// replaces it, a verified rollback restores the captured snapshot, and a
+	// simulated failed restore leaves the new value in place.
+	credential     string
+	failCredential error
+	failRestore    error
+	// failRotateApplied simulates chpasswd applying the new credential and only
+	// then reporting an error (for example `passwd -S` failing afterwards).
+	failRotateApplied bool
 }
 
 func (f *fakeHost) RotateRootPassword(_ context.Context, derived string) error {
 	if f.failRotate != nil {
+		if f.failRotateApplied {
+			f.rotations = append(f.rotations, derived)
+			f.credential = "rotated:" + derived
+		}
 		return f.failRotate
 	}
 	f.rotations = append(f.rotations, derived)
+	f.credential = "rotated:" + derived
+	return nil
+}
+
+func (f *fakeHost) RootPasswordCredential(context.Context) (string, error) {
+	if f.failCredential != nil {
+		return "", f.failCredential
+	}
+	if f.credential == "" {
+		f.credential = "shadow-root-initial"
+	}
+	return f.credential, nil
+}
+
+func (f *fakeHost) RestoreRootPasswordCredential(_ context.Context, credential string) error {
+	if f.failRestore != nil {
+		// The privileged write failed: the new credential stays in place.
+		return f.failRestore
+	}
+	f.restores = append(f.restores, credential)
+	f.credential = credential
 	return nil
 }
 

@@ -199,7 +199,12 @@ block below, so an endpoint can only be exempted by listing it here.
   a privileged call it answers `503 audit_indeterminate` with
   `details.state_may_have_changed=true` plus the read-only reconcile
   procedure (`POST /v1/ui/session` with the new password and
-  `GET /v1/system/ssh-maintenance`), never a false "state unchanged". The
+  `GET /v1/system/ssh-maintenance`), never a false "state unchanged". A failed
+  password change is `503 root_password_rotation_failed` only after the helper
+  re-read the restored admin hash and root shadow credential and proved both;
+  if the rollback cannot be proven the answer is the independent
+  `503 root_rotation_indeterminate` with the same `state_may_have_changed`
+  locator and it is never recorded as a success. The
   gateway always appends and fsyncs an `intent` record before the privileged
   call. `failed_attempts` and `locked_until` are
   helper-internal and are never serialised to the UID 1000 gateway.

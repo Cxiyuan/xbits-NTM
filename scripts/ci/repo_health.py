@@ -3148,7 +3148,16 @@ def _check_console_audit_and_ssh_contract(openapi: dict[str, Any], gateway_root:
     paths = openapi.get("paths", {})
     password = paths.get("/v1/ui/password", {}).get("post", {})
     password_503 = str(password.get("responses", {}).get("503", {}).get("description", ""))
-    for token in ("audit_unavailable", "audit_indeterminate", "state_may_have_changed"):
+    # root_password_rotation_failed is only legal after a *verified* rollback;
+    # an unproven rollback must be documented as the independent
+    # root_rotation_indeterminate answer instead.
+    for token in (
+        "audit_unavailable",
+        "audit_indeterminate",
+        "state_may_have_changed",
+        "root_password_rotation_failed",
+        "root_rotation_indeterminate",
+    ):
         if token not in password_503:
             raise AssertionError(
                 f"/v1/ui/password 503 must document {token!r} (got {password_503!r})"
@@ -3223,7 +3232,7 @@ def _check_console_audit_and_ssh_contract(openapi: dict[str, Any], gateway_root:
     policy_source = (
         gateway_root / "internal" / "consoleauth" / "policy.go"
     ).read_text(encoding="utf-8")
-    for token in ("audit_indeterminate", "audit_unavailable", "state_may_have_changed"):
+    for token in ("audit_indeterminate", "audit_unavailable", "state_may_have_changed", "root_rotation_indeterminate"):
         if token not in policy_source:
             raise AssertionError(f"{token} is missing from consoleauth/policy.go")
 

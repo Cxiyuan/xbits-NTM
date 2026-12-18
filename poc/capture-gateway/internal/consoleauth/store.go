@@ -3,6 +3,7 @@ package consoleauth
 import (
 	"bytes"
 	"context"
+	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -580,13 +581,21 @@ type ChangeResult struct {
 // uses SystemHost; tests inject a fake.
 type Host interface {
 	RotateRootPassword(ctx context.Context, derivedPassword string) error
+	// RootPasswordCredential and RestoreRootPasswordCredential prove a failed
+	// rotation was rolled back: the credential is captured before root is
+	// touched and re-read after the restore. Neither value is persisted.
+	RootPasswordCredential(ctx context.Context) (string, error)
+	RestoreRootPasswordCredential(ctx context.Context, credential string) error
 	LockRootPassword(ctx context.Context) error
 	ApplySSHD(ctx context.Context, enabled bool) error
 	SSHTimerActive(ctx context.Context) (bool, error)
 }
 
 // ChangePassword rotates root first and only then commits the new admin hash.
-// Any failure leaves the admin password unchanged and rolls root back.
+// Any failure rolls the admin hash and root back and re-reads both. Only a
+// verified rollback is answered as root_password_rotation_failed; a rollback
+// that cannot be proven is ErrRootRotationUnverified instead, because the new
+// password may already be in effect.
 func (v *Vault) ChangePassword(ctx context.Context, req ChangeRequest, host Host) (ChangeResult, error) {
 	var result ChangeResult
 	tokenConsumed := false
@@ -648,15 +657,37 @@ func (v *Vault) ChangePassword(ctx context.Context, req ChangeRequest, host Host
 		// closed/expired window keeps root locked with no root touch at all.
 		windowActive := state.SSH.Active(now)
 		derived := req.NewPassword + RootPasswordSuffix
-		oldDerived := req.CurrentPassword + RootPasswordSuffix
+		var rootBefore string
 		if windowActive {
+			// Capture root's credential before touching it: a rollback that cannot
+			// be proven byte-for-byte must never be reported as "root was rolled
+			// back". Failing to read it now refuses the change while root and the
+			// admin hash are still provably untouched.
+			snapshot, snapshotErr := host.RootPasswordCredential(ctx)
+			if snapshotErr != nil {
+				return fmt.Errorf("%w: the root credential state is unreadable: %v", ErrRootRotationFailed, snapshotErr)
+			}
+			rootBefore = snapshot
 			if err := host.RotateRootPassword(ctx, derived); err != nil {
+				// The rotation may have applied before it reported the error. Only
+				// a root credential that is re-read as the captured snapshot may
+				// be answered as a clean failure.
+				if rollbackErr := rollbackRoot(ctx, host, rootBefore, true); rollbackErr != nil {
+					return fmt.Errorf("%w: the rotation failed and the root credential was not restored (%s)",
+						ErrRootRotationUnverified, rollbackErr)
+				}
 				return fmt.Errorf("%w: %v", ErrRootRotationFailed, err)
 			}
 		}
 		if err := v.Store.SavePassword(next); err != nil {
-			if windowActive {
-				_ = host.RotateRootPassword(ctx, oldDerived)
+			// The new hash may already have reached disk. Restore the previous
+			// hash and root, then re-read both. Only a *verified* rollback may be
+			// answered as root_password_rotation_failed.
+			passwordErr := v.rollbackAdminPassword(record, req.CurrentPassword)
+			rootErr := rollbackRoot(ctx, host, rootBefore, windowActive)
+			if passwordErr != nil || rootErr != nil {
+				return fmt.Errorf("%w: the account write failed and the rollback could not be verified (admin hash: %s, root: %s)",
+					ErrRootRotationUnverified, rollbackDetail(passwordErr), rollbackDetail(rootErr))
 			}
 			return fmt.Errorf("%w: account write failed", ErrRootRotationFailed)
 		}
@@ -690,10 +721,14 @@ func (v *Vault) ChangePassword(ctx context.Context, req ChangeRequest, host Host
 		_ = wasMustChange
 		if err := v.Store.SaveState(state); err != nil {
 			// Restore the previous hash so the admin password is unchanged and
-			// roll root back to the password that is still current.
-			_ = v.Store.SavePassword(record)
-			if windowActive {
-				_ = host.RotateRootPassword(ctx, oldDerived)
+			// roll root back to the snapshot taken before the rotation. Both
+			// restores are re-read and verified: an unproven rollback is an
+			// explicit indeterminacy, never "the password is unchanged".
+			passwordErr := v.rollbackAdminPassword(record, req.CurrentPassword)
+			rootErr := rollbackRoot(ctx, host, rootBefore, windowActive)
+			if passwordErr != nil || rootErr != nil {
+				return fmt.Errorf("%w: the account write failed and the rollback could not be verified (admin hash: %s, root: %s)",
+					ErrRootRotationUnverified, rollbackDetail(passwordErr), rollbackDetail(rootErr))
 			}
 			return fmt.Errorf("%w: account write failed", ErrRootRotationFailed)
 		}
@@ -713,8 +748,78 @@ func (v *Vault) ChangePassword(ctx context.Context, req ChangeRequest, host Host
 }
 
 // ErrRootRotationFailed maps every password-change host failure to the frozen
-// 503 root_password_rotation_failed response.
+// 503 root_password_rotation_failed response. It is only ever returned when the
+// admin hash is provably the pre-change record again and, if root had been
+// re-derived, root was re-read as the credential captured before the rotation.
 var ErrRootRotationFailed = errors.New("root password rotation failed")
+
+// ErrRootRotationUnverified is the post-action failure for a change that failed
+// while its rollback could not be proven: the new admin hash and/or the new root
+// password may already be in effect. It is never root_password_rotation_failed,
+// it maps to the independent root_rotation_indeterminate 503, and the gateway
+// never records it as a success.
+var ErrRootRotationUnverified = errors.New("root password rotation could not be verified as rolled back")
+
+// rollbackAdminPassword restores the pre-change hash and proves it: the re-read
+// file must be the exact previous record and must still authenticate the
+// password the caller used.
+func (v *Vault) rollbackAdminPassword(previous PasswordRecord, previousPassword string) error {
+	if err := v.Store.SavePassword(previous); err != nil {
+		return fmt.Errorf("restore admin hash: %w", err)
+	}
+	stored, err := v.Store.LoadPassword()
+	if err != nil {
+		return fmt.Errorf("re-read admin hash: %w", err)
+	}
+	want, err := previous.Line()
+	if err != nil {
+		return err
+	}
+	got, err := stored.Line()
+	if err != nil {
+		return err
+	}
+	if subtle.ConstantTimeCompare([]byte(got), []byte(want)) != 1 {
+		return errors.New("the stored hash is not the pre-change record")
+	}
+	if !stored.Verify(previousPassword) {
+		return errors.New("the stored hash does not authenticate the pre-change password")
+	}
+	return nil
+}
+
+// rollbackRoot restores the credential snapshot captured before the rotation and
+// proves it by re-reading the host state. A closed window never touched root, so
+// there is nothing to roll back there.
+func rollbackRoot(ctx context.Context, host Host, snapshot string, windowActive bool) error {
+	if !windowActive {
+		return nil
+	}
+	if current, err := host.RootPasswordCredential(ctx); err == nil &&
+		subtle.ConstantTimeCompare([]byte(current), []byte(snapshot)) == 1 {
+		// Nothing was applied: the snapshot is already the live credential.
+		return nil
+	}
+	if err := host.RestoreRootPasswordCredential(ctx, snapshot); err != nil {
+		return fmt.Errorf("restore root credential: %w", err)
+	}
+	restored, err := host.RootPasswordCredential(ctx)
+	if err != nil {
+		return fmt.Errorf("re-read root credential: %w", err)
+	}
+	if subtle.ConstantTimeCompare([]byte(restored), []byte(snapshot)) != 1 {
+		return errors.New("the root credential is not the pre-change snapshot")
+	}
+	return nil
+}
+
+// rollbackDetail renders a rollback outcome without printing a nil error.
+func rollbackDetail(err error) string {
+	if err == nil {
+		return "verified"
+	}
+	return err.Error()
+}
 
 // constantTimeCredentialMatch always performs the PBKDF2 derivation, even when
 // the principal is wrong, so an unknown username cannot be detected by a fast

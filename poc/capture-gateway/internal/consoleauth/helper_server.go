@@ -256,6 +256,10 @@ func (s *HelperServer) mapChangePasswordError(err error, request *Request, peerU
 		return s.failure(CodeAuth, "username or password is incorrect", request, peerUID)
 	case errors.Is(err, ErrRevisionConflict), errors.Is(err, ErrAccountStateUnwritable):
 		code = CodeAccountState
+	case errors.Is(err, ErrRootRotationUnverified):
+		// The change failed and the rollback could not be proven, so the new
+		// password may already be in effect: never answer as a clean rollback.
+		code = CodeRootRotationIndeterminate
 	case errors.Is(err, ErrRootRotationFailed):
 		code = CodeRootRotation
 	case errors.Is(err, ErrBootstrapTokenRequired), errors.Is(err, errInvalidCurrentPassword):

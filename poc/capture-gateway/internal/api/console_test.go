@@ -581,6 +581,63 @@ func TestPasswordChangeFailureIsNotCached(t *testing.T) {
 	}
 }
 
+// TestPasswordChangeIndeterminateRootRollbackShape covers the final blocker at
+// the API boundary: an unverified rollback answers 503
+// root_rotation_indeterminate (never root_password_rotation_failed) with the
+// audit_indeterminate locator {state_may_have_changed:true, reconcile}, and the
+// 5xx is never recorded against the Idempotency-Key.
+func TestPasswordChangeIndeterminateRootRollbackShape(t *testing.T) {
+	console := &fakeConsole{
+		sessions:  map[string]consoleauth.Session{"session-token": consoleSession(false)},
+		changeErr: consoleauth.ErrRootRotationIndeterminate(),
+	}
+	server := consoleTestServer(t, console)
+	body := `{"current_password":"correct-horse-battery","new_password":"another-strong-password"}`
+
+	failed := serveConsole(server, authorisedPasswordChange(t, body, "change-indeterminate"))
+	if failed.Code != http.StatusServiceUnavailable {
+		t.Fatalf("indeterminate = %d %s", failed.Code, failed.Body.String())
+	}
+	var envelope struct {
+		Error struct {
+			Code    string `json:"code"`
+			Details struct {
+				StateMayHaveChanged bool   `json:"state_may_have_changed"`
+				Reconcile           string `json:"reconcile"`
+			} `json:"details"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal(failed.Body.Bytes(), &envelope); err != nil {
+		t.Fatalf("decode envelope: %v (%s)", err, failed.Body.String())
+	}
+	if envelope.Error.Code != "root_rotation_indeterminate" {
+		t.Fatalf("the indeterminate answer must use its own code: %q", envelope.Error.Code)
+	}
+	if envelope.Error.Code == "root_password_rotation_failed" {
+		t.Fatal("the indeterminate answer must not reuse root_password_rotation_failed")
+	}
+	if !envelope.Error.Details.StateMayHaveChanged {
+		t.Fatalf("details.state_may_have_changed must be true: %s", failed.Body.String())
+	}
+	if !strings.Contains(envelope.Error.Details.Reconcile, "/v1/ui/session") ||
+		!strings.Contains(envelope.Error.Details.Reconcile, "/v1/system/ssh-maintenance") {
+		t.Fatalf("details.reconcile must name the read-only checks: %q", envelope.Error.Details.Reconcile)
+	}
+	if console.changeCalls != 1 {
+		t.Fatalf("first attempt calls = %d", console.changeCalls)
+	}
+
+	// The same key+body must re-execute instead of replaying the 5xx.
+	console.changeErr = nil
+	retried := serveConsole(server, authorisedPasswordChange(t, body, "change-indeterminate"))
+	if retried.Code != http.StatusOK {
+		t.Fatalf("retry after the indeterminate answer = %d %s", retried.Code, retried.Body.String())
+	}
+	if console.changeCalls != 2 {
+		t.Fatalf("an indeterminate 5xx must never be cached: calls = %d", console.changeCalls)
+	}
+}
+
 // TestPasswordChange4xxIsNotCached keeps form errors out of the replay cache so
 // the operator can correct the password and resubmit with the same key.
 func TestPasswordChange4xxIsNotCached(t *testing.T) {

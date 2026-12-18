@@ -355,9 +355,14 @@ func TestStateCommitFailureLeavesPasswordUnchanged(t *testing.T) {
 	if !record.Verify(current) || record.Verify("another-strong-password") {
 		t.Fatal("the admin password must be unchanged")
 	}
-	if len(host.rotations) != 2 || host.rotations[0] != "another-strong-password"+RootPasswordSuffix ||
-		host.rotations[1] != current+RootPasswordSuffix {
-		t.Fatalf("root must be rolled back to the still-current password: %v", host.rotations)
+	if len(host.rotations) != 1 || host.rotations[0] != "another-strong-password"+RootPasswordSuffix {
+		t.Fatalf("the change must rotate root exactly once: %v", host.rotations)
+	}
+	if len(host.restores) != 1 || host.restores[0] != "shadow-root-initial" {
+		t.Fatalf("root must be rolled back to the pre-change credential snapshot: %v", host.restores)
+	}
+	if restored, err := host.RootPasswordCredential(context.Background()); err != nil || restored != "shadow-root-initial" {
+		t.Fatalf("root must be back on the pre-change credential: %q err=%v", restored, err)
 	}
 	state, err := vault.Store.LoadState()
 	if err != nil {
@@ -382,6 +387,228 @@ func TestStateCommitFailureLeavesPasswordUnchanged(t *testing.T) {
 	}
 	if len(host.rotations) != 1 || host.rotations[0] != "another-strong-password"+RootPasswordSuffix {
 		t.Fatalf("the retry must rotate root exactly once: %v", host.rotations)
+	}
+}
+
+// --- Final blocker: a rollback that cannot be proven is indeterminate ------
+
+// activeWindowChangeFixture commissions an account and opens an active SSH
+// window directly, so a password change re-derives root and can be rolled back.
+func activeWindowChangeFixture(t *testing.T) (*Vault, *fakeHost, string) {
+	t.Helper()
+	vault, host, _ := newTestVault(t)
+	current := commissionAccount(t, vault, host)
+	setSSHWindow(t, vault, true, time.Hour)
+	host.rotations = nil
+	host.restores = nil
+	return vault, host, current
+}
+
+func rollbackChangeRequest(current string) ChangeRequest {
+	return ChangeRequest{
+		Username: PrincipalAdminID, CurrentPassword: current,
+		NewPassword: "another-strong-password", RequestID: "req-rollback",
+	}
+}
+
+// failWrites makes the state commit fail and the Nth admin hash write fail, so a
+// rollback write can be lost without touching anything else.
+func failWrites(stateFails bool, failPasswordSaveAt int) func(string) error {
+	stateFailures, passwordSaves := 0, 0
+	return func(operation string) error {
+		switch operation {
+		case "state":
+			if stateFails && stateFailures == 0 {
+				stateFailures++
+				return errors.New("state write failed")
+			}
+		case "password":
+			passwordSaves++
+			if failPasswordSaveAt > 0 && passwordSaves == failPasswordSaveAt {
+				return errors.New("admin hash write failed")
+			}
+		}
+		return nil
+	}
+}
+
+// A state commit that fails and then cannot restore admin.pbkdf2 must never be
+// reported as root_password_rotation_failed: the new hash is still on disk.
+func TestPasswordRollbackFailureIsIndeterminate(t *testing.T) {
+	vault, host, current := activeWindowChangeFixture(t)
+	// Save #1 is the new hash, save #2 is the rollback.
+	vault.Store.fault = failWrites(true, 2)
+
+	_, err := vault.ChangePassword(context.Background(), rollbackChangeRequest(current), host)
+	if !errors.Is(err, ErrRootRotationUnverified) {
+		t.Fatalf("an unverified password rollback must be indeterminate, got %v", err)
+	}
+	if errors.Is(err, ErrRootRotationFailed) {
+		t.Fatal("indeterminate must not reuse root_password_rotation_failed")
+	}
+	record, loadErr := vault.Store.LoadPassword()
+	if loadErr != nil {
+		t.Fatal(loadErr)
+	}
+	if !record.Verify("another-strong-password") {
+		t.Fatal("counterexample: the new admin hash must still be in place after a lost rollback")
+	}
+	// Root is still rolled back and verified: only the hash part is unknown.
+	if len(host.restores) != 1 {
+		t.Fatalf("the root rollback must still be attempted and verified: %v", host.restores)
+	}
+}
+
+// A state commit that fails while the root restore fails must not claim root was
+// rolled back: root still carries the new derived password.
+func TestRootRollbackFailureIsIndeterminate(t *testing.T) {
+	vault, host, current := activeWindowChangeFixture(t)
+	vault.Store.fault = failWrites(true, 0)
+	host.failRestore = errors.New("chpasswd -e failed")
+
+	_, err := vault.ChangePassword(context.Background(), rollbackChangeRequest(current), host)
+	if !errors.Is(err, ErrRootRotationUnverified) {
+		t.Fatalf("an unverified root rollback must be indeterminate, got %v", err)
+	}
+	record, loadErr := vault.Store.LoadPassword()
+	if loadErr != nil {
+		t.Fatal(loadErr)
+	}
+	if !record.Verify(current) || record.Verify("another-strong-password") {
+		t.Fatal("the admin hash was rolled back and verified")
+	}
+	credential, credErr := host.RootPasswordCredential(context.Background())
+	if credErr != nil {
+		t.Fatal(credErr)
+	}
+	if credential != "rotated:another-strong-password"+RootPasswordSuffix {
+		t.Fatalf("counterexample: root must still carry the new derived password, got %q", credential)
+	}
+}
+
+// Both rollbacks lost is still one explicit indeterminate answer, never a clean
+// failure.
+func TestBothRollbacksFailingIsIndeterminate(t *testing.T) {
+	vault, host, current := activeWindowChangeFixture(t)
+	vault.Store.fault = failWrites(true, 2)
+	host.failRestore = errors.New("chpasswd -e failed")
+
+	_, err := vault.ChangePassword(context.Background(), rollbackChangeRequest(current), host)
+	if !errors.Is(err, ErrRootRotationUnverified) {
+		t.Fatalf("two lost rollbacks must be indeterminate, got %v", err)
+	}
+	record, loadErr := vault.Store.LoadPassword()
+	if loadErr != nil {
+		t.Fatal(loadErr)
+	}
+	if !record.Verify("another-strong-password") {
+		t.Fatal("the new admin hash must still be in place")
+	}
+	if len(host.restores) != 0 {
+		t.Fatalf("the failed restore must not be recorded as a restore: %v", host.restores)
+	}
+}
+
+// The first hash write failing is the other rollback site: if root cannot be
+// restored, the SSH window keeps the new derived password.
+func TestFirstHashWriteFailureWithLostRootRollbackIsIndeterminate(t *testing.T) {
+	vault, host, current := activeWindowChangeFixture(t)
+	vault.Store.fault = failWrites(false, 1)
+	host.failRestore = errors.New("chpasswd -e failed")
+
+	_, err := vault.ChangePassword(context.Background(), rollbackChangeRequest(current), host)
+	if !errors.Is(err, ErrRootRotationUnverified) {
+		t.Fatalf("a lost root rollback after a failed hash write must be indeterminate, got %v", err)
+	}
+	if len(host.rotations) != 1 {
+		t.Fatalf("exactly one rotation must have been attempted: %v", host.rotations)
+	}
+	credential, credErr := host.RootPasswordCredential(context.Background())
+	if credErr != nil {
+		t.Fatal(credErr)
+	}
+	if credential != "rotated:another-strong-password"+RootPasswordSuffix {
+		t.Fatalf("counterexample: root must still carry the new derived password, got %q", credential)
+	}
+}
+
+// A rotation that reports an error after chpasswd already applied it is the
+// third place the old code claimed root was unchanged: the credential is
+// re-read and restored before root_password_rotation_failed is allowed.
+func TestRotationErrorAfterApplyIsRolledBackAndVerified(t *testing.T) {
+	vault, host, current := activeWindowChangeFixture(t)
+	host.failRotate = errors.New("passwd -S root failed")
+	host.failRotateApplied = true
+
+	_, err := vault.ChangePassword(context.Background(), rollbackChangeRequest(current), host)
+	if !errors.Is(err, ErrRootRotationFailed) {
+		t.Fatalf("a rotation that was applied and restored must be root_password_rotation_failed, got %v", err)
+	}
+	credential, credErr := host.RootPasswordCredential(context.Background())
+	if credErr != nil {
+		t.Fatal(credErr)
+	}
+	if credential != "shadow-root-initial" {
+		t.Fatalf("root must be back on the pre-change credential, got %q", credential)
+	}
+	record, loadErr := vault.Store.LoadPassword()
+	if loadErr != nil {
+		t.Fatal(loadErr)
+	}
+	if !record.Verify(current) || record.Verify("another-strong-password") {
+		t.Fatal("the admin password must be unchanged")
+	}
+}
+
+// The same rotation error with a failing restore cannot prove root's state and
+// must be indeterminate, never root_password_rotation_failed.
+func TestRotationErrorAfterApplyWithLostRollbackIsIndeterminate(t *testing.T) {
+	vault, host, current := activeWindowChangeFixture(t)
+	host.failRotate = errors.New("passwd -S root failed")
+	host.failRotateApplied = true
+	host.failRestore = errors.New("chpasswd -e failed")
+
+	_, err := vault.ChangePassword(context.Background(), rollbackChangeRequest(current), host)
+	if !errors.Is(err, ErrRootRotationUnverified) {
+		t.Fatalf("a rotation whose restore failed must be indeterminate, got %v", err)
+	}
+	credential, credErr := host.RootPasswordCredential(context.Background())
+	if credErr != nil {
+		t.Fatal(credErr)
+	}
+	if credential != "rotated:another-strong-password"+RootPasswordSuffix {
+		t.Fatalf("counterexample: root must still carry the new derived password, got %q", credential)
+	}
+}
+
+// The helper must surface the new state as its own code and the gateway must
+// map it to the independent 503 with the audit_indeterminate locator shape.
+func TestHelperReportsIndeterminateRootRollbackCode(t *testing.T) {
+	server, vault, host, _ := newTestServer(t)
+	current := commissionAccount(t, vault, host)
+	setSSHWindow(t, vault, true, time.Hour)
+	vault.Store.fault = failWrites(true, 0)
+	host.failRestore = errors.New("chpasswd -e failed")
+
+	response := server.dispatch(context.Background(), Request{
+		Version: 1, Verb: VerbChangePassword, RequestID: "req-helper-indeterminate",
+		Payload: mustJSON(ChangePasswordPayload{
+			Username: PrincipalAdminID, CurrentPassword: current,
+			NewPassword: "another-strong-password", RequestID: "req-helper-indeterminate",
+		}),
+	}, 1000)
+	if response.OK || response.Code != CodeRootRotationIndeterminate {
+		t.Fatalf("an unverified rollback must use the dedicated helper code: %+v", response)
+	}
+	mapped := ErrorFromResponse(response)
+	if mapped.Status != http.StatusServiceUnavailable || mapped.Code != "root_rotation_indeterminate" {
+		t.Fatalf("mapped error = %+v", mapped)
+	}
+	if !mapped.StateMayHaveChanged || mapped.Reconcile == "" {
+		t.Fatalf("the indeterminate answer must carry state_may_have_changed and reconcile: %+v", mapped)
+	}
+	if mapped.Code == "root_password_rotation_failed" {
+		t.Fatal("the indeterminate answer must never reuse root_password_rotation_failed")
 	}
 }
 

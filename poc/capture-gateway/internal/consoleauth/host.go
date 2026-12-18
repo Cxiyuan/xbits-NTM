@@ -3,6 +3,7 @@ package consoleauth
 import (
 	"bytes"
 	"context"
+	"crypto/subtle"
 	"errors"
 	"fmt"
 	"os"
@@ -15,11 +16,20 @@ import (
 // without root. stdin is only ever used for the password on chpasswd.
 type CommandRunner func(ctx context.Context, stdin []byte, name string, args ...string) ([]byte, []byte, error)
 
+// DefaultShadowPath is the root-only shadow file used to snapshot and verify
+// root's credential without inventing a second password store.
+const DefaultShadowPath = "/etc/shadow"
+
 // SystemHost performs the root-only host mutations of the console helper. It
 // never uses a shell: every argv is fixed and the password only travels on
 // stdin, never argv or environment.
+//
+// The shadow file is only ever read to *prove* a rollback: the credential field
+// is compared in memory, never persisted, never logged and never sent over the
+// helper protocol.
 type SystemHost struct {
 	DropInPath  string
+	ShadowPath  string
 	Run         CommandRunner
 	Chpasswd    string
 	Passwd      string
@@ -33,6 +43,7 @@ type SystemHost struct {
 func NewSystemHost() *SystemHost {
 	return &SystemHost{
 		DropInPath:  DefaultSSHDDropInPath,
+		ShadowPath:  DefaultShadowPath,
 		Run:         execRunner,
 		Chpasswd:    "/usr/sbin/chpasswd",
 		Passwd:      "/usr/bin/passwd",
@@ -67,6 +78,67 @@ func (h *SystemHost) RotateRootPassword(ctx context.Context, derivedPassword str
 	if _, stderr, err := h.Run(ctx, input, h.Chpasswd); err != nil {
 		return fmt.Errorf("chpasswd failed: %s", sanitizeToolOutput(stderr))
 	}
+	return h.verifyRootActive(ctx)
+}
+
+// RootPasswordCredential returns the opaque credential field of root's shadow
+// entry. It exists only so a failed rotation can be rolled back *and proven*:
+// the caller captures the field before touching root and compares it with a
+// fresh read afterwards. The value never leaves the process.
+func (h *SystemHost) RootPasswordCredential(ctx context.Context) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	path := h.ShadowPath
+	if path == "" {
+		path = DefaultShadowPath
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return "", fmt.Errorf("read %s: %w", path, err)
+	}
+	defer zero(raw)
+	for _, line := range bytes.Split(raw, []byte("\n")) {
+		fields := bytes.Split(line, []byte(":"))
+		if len(fields) < 2 || string(fields[0]) != "root" {
+			continue
+		}
+		if len(fields[1]) == 0 {
+			return "", errors.New("root has no password credential")
+		}
+		return string(fields[1]), nil
+	}
+	return "", errors.New("root entry is missing from the shadow file")
+}
+
+// RestoreRootPasswordCredential writes the snapshot taken before a rotation back
+// verbatim (`chpasswd -e`) and then re-reads it. The exact previous hash is the
+// only proof that root carries the credential the caller still knows: a restore
+// that cannot be read back byte-for-byte is an error, never a silent success.
+func (h *SystemHost) RestoreRootPasswordCredential(ctx context.Context, credential string) error {
+	if len(credential) == 0 || len(credential) > 512 || strings.ContainsAny(credential, ":\r\n") {
+		return errors.New("root credential snapshot is invalid")
+	}
+	input := []byte("root:" + credential + "\n")
+	defer zero(input)
+	if _, stderr, err := h.Run(ctx, input, h.Chpasswd, "-e"); err != nil {
+		return fmt.Errorf("chpasswd -e failed: %s", sanitizeToolOutput(stderr))
+	}
+	restored, err := h.RootPasswordCredential(ctx)
+	if err != nil {
+		return fmt.Errorf("re-read root credential after rollback: %w", err)
+	}
+	if subtle.ConstantTimeCompare([]byte(restored), []byte(credential)) != 1 {
+		return errors.New("root credential does not match the pre-change snapshot after rollback")
+	}
+	if strings.HasPrefix(credential, "!") || strings.HasPrefix(credential, "*") {
+		return nil
+	}
+	return h.verifyRootActive(ctx)
+}
+
+// verifyRootActive asserts `passwd -S root` reports the account usable.
+func (h *SystemHost) verifyRootActive(ctx context.Context) error {
 	stdout, stderr, err := h.Run(ctx, nil, h.Passwd, "-S", "root")
 	if err != nil {
 		return fmt.Errorf("passwd -S root failed: %s", sanitizeToolOutput(stderr))

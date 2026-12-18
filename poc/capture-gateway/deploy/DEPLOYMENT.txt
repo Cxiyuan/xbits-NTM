@@ -624,6 +624,12 @@ Console error codes
   the same key re-executes the transaction (root is already rolled back and the
   admin hash unchanged, so a transient 503 root_password_rotation_failed is
   never replayed); same key + different body is 409 idempotency_key_conflict.
+  A failed change is answered 503 root_password_rotation_failed only after the
+  helper re-read the admin hash and (with an active window) root's shadow
+  credential and proved both were restored; when that rollback cannot be
+  proven the answer is the independent 503 root_rotation_indeterminate with
+  details.state_may_have_changed=true and details.reconcile, and it is never
+  recorded against the Idempotency-Key either.
   A wrong current password or bootstrap token is 401 invalid_current_password. PUT /v1/system/ssh-maintenance: a wrong admin
   re-authentication password is 401 invalid_admin_password. Only
   invalid_credentials ends the browser session; the two form codes keep it.

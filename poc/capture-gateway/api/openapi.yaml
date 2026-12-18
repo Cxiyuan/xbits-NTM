@@ -1471,11 +1471,18 @@ paths:
               schema: {$ref: "#/components/schemas/ErrorEnvelope"}
         "503":
           description: >-
-            One of three fail-closed answers. audit_unavailable: the gateway
+            One of four fail-closed answers. audit_unavailable: the gateway
             intent record could not be appended, so the privileged action was
             never started and the account is unchanged. root_password_rotation_failed:
-            the helper rolled root and the admin hash back, so the admin
-            password is unchanged. audit_indeterminate: the change committed in
+            the helper rolled the admin hash and (while the SSH window is active)
+            root back, then re-read both, so the admin password is provably
+            unchanged. root_rotation_indeterminate: the change failed and the
+            rollback could not be proven by re-reading the admin hash and the
+            root credential, so the new admin password and/or the new root
+            derived password may already be in effect; it is never reported as
+            root_password_rotation_failed and, like audit_indeterminate, it
+            carries error.details.state_may_have_changed=true plus
+            error.details.reconcile. audit_indeterminate: the change committed in
             the helper but the gateway result record could not be written, so
             error.details.state_may_have_changed=true and
             error.details.reconcile names the read-only checks (POST
@@ -2692,9 +2699,10 @@ components:
               description: >-
                 Optional structured error locator. Present only on filter or
                 settings semantic 422 responses that identify one field, on
-                password-policy 422 responses (field) and on 503
-                audit_indeterminate responses (state_may_have_changed plus the
-                reconcile procedure). Omitted for other errors and for
+                password-policy 422 responses (field) and on the 503
+                audit_indeterminate and root_rotation_indeterminate responses
+                (state_may_have_changed plus the reconcile procedure). Omitted
+                for other errors and for
                 spec-level failures. No discriminator is used: clients
                 distinguish the shapes by the presence of rule_index, category,
                 or state_may_have_changed. The message field remains the
@@ -2742,9 +2750,11 @@ components:
                       type: boolean
                       const: true
                       description: >-
-                        True only on 503 audit_indeterminate: the privileged
-                        action may already be committed even though its gateway
-                        record could not be written.
+                        True only on the 503 audit_indeterminate and
+                        root_rotation_indeterminate answers: the privileged
+                        action may already be applied even though its outcome
+                        could not be established (or its gateway record could not
+                        be written).
                     reconcile:
                       type: string
                       description: >-
