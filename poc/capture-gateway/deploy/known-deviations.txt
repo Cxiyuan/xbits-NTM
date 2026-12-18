@@ -154,7 +154,11 @@ block below, so an endpoint can only be exempted by listing it here.
   the plaintext token is never logged, audited, returned by an API or included
   in artifacts. Until the token-gated password change succeeds the account is
   UNCOMMISSIONED and `ssh-enable`/`rotate-root-password` are refused with
-  `E_MUST_CHANGE`.
+  `E_MUST_CHANGE`. Delivery happens inside the state flock and **before** the
+  seed/reset commits: a console that cannot be written as an active terminal
+  (TCGETS) leaves no account behind, so a retry is a clean first seed and no
+  plaintext token is ever stranded. `auth-reset` returns the account to
+  UNCOMMISSIONED and re-issues a fresh token the same way.
 - **Root credential lifecycle**: root is locked by default. `root` is created
   only inside the `ssh-enable` transaction (admin password re-authentication +
   `chpasswd` + `sshd -t`/`sshd -T` + reload) with
@@ -171,7 +175,28 @@ block below, so an endpoint can only be exempted by listing it here.
   `expires_at`, while re-enabling after a close or expiry computes a fresh
   window. The 1-minute `xbits-console-ssh-expiry.timer` and the
   `xbits-console-ssh-boot-guard.service` close the window independently of the
-  gateway process.
+  gateway process. `ssh-enable` persists `enable_pending=true` before the first
+  privileged step and `disable_pending=true` before a close, so an interrupted
+  transition is settled closed by the reconciler and the boot guard instead of
+  leaving `enabled=false` in state while sshd is open; a rollback error is never
+  dropped. `ssh.service` carries `Requires=/After=` on the boot guard
+  (`ssh.service.d/10-xbits-console-guard.conf`), so a guard that cannot enforce
+  the closed baseline keeps sshd from starting at all, and a window may only be
+  opened while the expiry timer is both `enabled` and `active`.
+- **State, locks and audit**: every state read-modify-write (verify, change,
+  ssh-enable/disable, reconcile, boot guard, seed/reset, offline expire) runs
+  under the same `state.lock` flock and re-reads the state inside it, so no
+  stale snapshot can overwrite a newer `session_epoch` or window. An unreadable
+  or corrupt state is treated as *closed* (the window is locked and the admin
+  verbs answer `E_STATE`). The root-owned `root-audit.jsonl` is fsynced per
+  record, appended under an exclusive file flock that re-reads and re-verifies
+  the whole chain (dense `ledger_seq`, `prev_sha256`, recomputed
+  `entry_sha256`), and a broken chain or a write failure **aborts** the action:
+  no privileged step runs and no success is reported without its record. The
+  gateway-side console ledger has no no-op fallback either: if it cannot be
+  opened the audited console actions answer `503 console_auth_unavailable`
+  instead of only logging to journald. `failed_attempts` and `locked_until` are
+  helper-internal and are never serialised to the UID 1000 gateway.
 - **Deliberate deviations**: (1) the managed drop-in is `00-` so cloud-init's
   `50-cloud-init.conf` cannot override the first-occurrence sshd keyword;
   (2) `PUT /v1/system/ssh-maintenance` keeps the frozen `{"enabled":bool}` body
@@ -180,7 +205,19 @@ block below, so an endpoint can only be exempted by listing it here.
   consultant B2 decision requires it, so the UI must prompt for the admin
   password before enabling); (3) a cookie session and the bearer token are
   mutually exclusive: sending both is `400 credential_conflict`; (4) while the
-  account is UNCOMMISSIONED the forced-change gate also blocks the bearer.
+  account is UNCOMMISSIONED the forced-change gate also blocks the bearer; (5)
+  error codes are form-addressable: an unknown user or wrong password is
+  `401 invalid_credentials` (the only code the UI treats as a dead session), a
+  wrong current password or bootstrap token is `401 invalid_current_password`,
+  and a wrong ssh-enable re-authentication password is
+  `401 invalid_admin_password`; the session stays valid in both form cases; (6)
+  `POST /v1/ui/password` requires `Idempotency-Key`: a missing key is
+  `400 idempotency_key_required`, the same key with the same normalised
+  credential body replays the recorded result without rotating root again, and
+  the same key with a different body is `409 idempotency_key_conflict` (only a
+  digest of the normalised credential fields is kept); (7) a bearer request is
+  refused with the helper's status instead of bypassing the account view, so an
+  unreadable state answers `503`, never `200`.
 - **Residual risks (accepted for Phase 1)**: anyone who can reach the login page
   before the first change can take over with the documented bootstrap password;
   the fixed root suffix means two probes with the same admin password derive the

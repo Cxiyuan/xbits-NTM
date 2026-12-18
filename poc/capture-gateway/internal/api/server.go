@@ -64,6 +64,11 @@ type Server struct {
 
 	consoleMu  sync.RWMutex
 	consoleSvc ConsoleService
+
+	// passwordReplays stores the rotated session token of a successful
+	// POST /v1/ui/password keyed by its Idempotency-Key, so a replay can re-issue
+	// the same cookie without rotating root a second time.
+	passwordReplays map[string]string
 }
 
 // downloadTicket is a single-use, short-lived authorization to read one
@@ -178,11 +183,12 @@ type itemsResponse[T any] struct {
 
 func New(backend Backend, authToken string) *Server {
 	server := &Server{
-		backend:     backend,
-		token:       []byte(authToken),
-		mux:         http.NewServeMux(),
-		idempotency: make(map[string]idempotentResponse),
-		tickets:     make(map[string]downloadTicket),
+		backend:         backend,
+		token:           []byte(authToken),
+		mux:             http.NewServeMux(),
+		idempotency:     make(map[string]idempotentResponse),
+		tickets:         make(map[string]downloadTicket),
+		passwordReplays: make(map[string]string),
 	}
 	server.routes()
 	return server

@@ -1248,3 +1248,48 @@ class ConsoleSystemRouteRepoTests(unittest.TestCase):
         with self.assertRaises(AssertionError) as raised:
             self.rh._check_system_route_set(source)
         self.assertIn("extra", str(raised.exception))
+
+
+class ConsoleAuthErrorCodeRepoTests(unittest.TestCase):
+    """The console auth codes must stay distinguishable and replayable."""
+
+    def setUp(self) -> None:
+        self.rh = load_repo_health()
+        self.gateway_root = self.rh.ROOT / "poc" / "capture-gateway"
+        openapi = yaml.safe_load(
+            (self.gateway_root / "api" / "openapi.yaml").read_text(encoding="utf-8")
+        )
+        self.openapi = openapi
+
+    def test_repository_contract_passes(self) -> None:
+        self.rh._check_console_auth_error_codes(self.openapi, self.gateway_root)
+
+    def test_missing_idempotency_header_is_rejected(self) -> None:
+        openapi = copy.deepcopy(self.openapi)
+        post = openapi["paths"]["/v1/ui/password"]["post"]
+        post["parameters"] = [
+            parameter
+            for parameter in post.get("parameters", [])
+            if parameter.get("name") != "Idempotency-Key"
+        ]
+        with self.assertRaises(AssertionError) as raised:
+            self.rh._check_console_auth_error_codes(openapi, self.gateway_root)
+        self.assertIn("Idempotency-Key", str(raised.exception))
+
+    def test_missing_conflict_code_is_rejected(self) -> None:
+        openapi = copy.deepcopy(self.openapi)
+        openapi["paths"]["/v1/ui/password"]["post"]["responses"]["409"][
+            "description"
+        ] = "conflict"
+        with self.assertRaises(AssertionError) as raised:
+            self.rh._check_console_auth_error_codes(openapi, self.gateway_root)
+        self.assertIn("idempotency_key_conflict", str(raised.exception))
+
+    def test_missing_admin_password_code_is_rejected(self) -> None:
+        openapi = copy.deepcopy(self.openapi)
+        openapi["paths"]["/v1/system/ssh-maintenance"]["put"]["responses"]["401"] = {
+            "description": "unauthorized"
+        }
+        with self.assertRaises(AssertionError) as raised:
+            self.rh._check_console_auth_error_codes(openapi, self.gateway_root)
+        self.assertIn("invalid_admin_password", str(raised.exception))

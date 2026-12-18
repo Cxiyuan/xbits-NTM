@@ -32,6 +32,7 @@ var (
 	ErrStorePermissions        = errors.New("console account store permissions are invalid")
 	ErrAccountLocked           = errors.New("console account is temporarily locked")
 	ErrRevisionConflict        = errors.New("console account revision conflict")
+	ErrAccountStateUnwritable  = errors.New("console account state could not be written")
 	ErrRootRotationFailedValue = ErrRootRotationFailed
 )
 
@@ -84,10 +85,13 @@ type AccountStatus struct {
 	PasswordChangedAt     *time.Time `json:"password_changed_at,omitempty"`
 	RootPasswordRotatedAt *time.Time `json:"root_password_rotated_at,omitempty"`
 	SessionEpoch          int64      `json:"session_epoch"`
-	FailedAttempts        int        `json:"failed_attempts"`
-	LockedUntil           *time.Time `json:"locked_until,omitempty"`
-	Commissioned          bool       `json:"commissioned"`
-	BootstrapRequired     bool       `json:"bootstrap_required"`
+	// FailedAttempts and LockedUntil are policy internals of the root helper.
+	// They are never serialised: the gateway (UID 1000) must not learn how many
+	// attempts are left or when the lockout ends.
+	FailedAttempts    int        `json:"-"`
+	LockedUntil       *time.Time `json:"-"`
+	Commissioned      bool       `json:"commissioned"`
+	BootstrapRequired bool       `json:"bootstrap_required"`
 }
 
 func (state ConsoleState) AccountStatus(initialized bool) AccountStatus {
@@ -292,10 +296,17 @@ type SeedResult struct {
 	BootstrapToken string
 }
 
+// SeedDelivery writes the one-time bootstrap token to the operator console. It
+// runs inside the state lock and strictly before the seed is committed: an
+// account must never exist before the only source of its first credential has
+// been confirmed, otherwise a failed delivery strands the appliance with an
+// unusable account and a plaintext token nobody ever received.
+type SeedDelivery func(token string) error
+
 // Seed creates the account with the bootstrap password and must_change=true. It
 // returns the one-time bootstrap token that must be delivered on /dev/console
 // and consumed by the first password change.
-func (v *Vault) Seed(principalID, password, source string) (SeedResult, error) {
+func (v *Vault) Seed(principalID, password, source string, deliver SeedDelivery) (SeedResult, error) {
 	var result SeedResult
 	err := v.Store.WithLock(func() error {
 		if _, err := v.Store.LoadPassword(); err == nil {
@@ -332,14 +343,22 @@ func (v *Vault) Seed(principalID, password, source string) (SeedResult, error) {
 			SeededAt:         now,
 			SeedSource:       source,
 		}
-		if err := v.Store.SavePassword(record); err != nil {
-			return err
+		// Delivery first, commit second (same flock/txn): a delivery failure
+		// leaves no account, so the operator can simply retry the seed.
+		if deliver != nil {
+			if err := deliver(bootstrapToken); err != nil {
+				return fmt.Errorf("bootstrap token delivery failed: %w", err)
+			}
 		}
 		if err := v.Store.SaveBootstrapToken(NewBootstrapTokenState(bootstrapToken, now)); err != nil {
-			_ = os.Remove(filepath.Join(v.Store.Dir, AdminHashFileName))
+			return err
+		}
+		if err := v.Store.SavePassword(record); err != nil {
+			_ = v.Store.RemoveBootstrapToken()
 			return err
 		}
 		if err := v.Store.SaveState(state); err != nil {
+			_ = v.Store.RemoveBootstrapToken()
 			_ = os.Remove(filepath.Join(v.Store.Dir, AdminHashFileName))
 			return err
 		}
@@ -350,32 +369,68 @@ func (v *Vault) Seed(principalID, password, source string) (SeedResult, error) {
 	return result, err
 }
 
-// ResetPassword replaces the password and forces a change on next login.
-func (v *Vault) ResetPassword(principalID, password string) (AccountStatus, error) {
+// ResetPassword replaces the password, returns the account to UNCOMMISSIONED
+// and re-issues a fresh single-use bootstrap token. The token is delivered
+// before the reset is committed; a delivery failure leaves the account exactly
+// as it was.
+func (v *Vault) ResetPassword(principalID, password string, deliver SeedDelivery) (AccountStatus, error) {
 	var status AccountStatus
 	err := v.Store.WithLock(func() error {
 		state, err := v.Store.LoadState()
 		if err != nil {
 			return err
 		}
+		previous, previousErr := v.Store.LoadPassword()
+		if previousErr != nil && !errors.Is(previousErr, ErrNotInitialized) {
+			return previousErr
+		}
+		if err := validateSeedPassword(password); err != nil {
+			return err
+		}
+		now := v.Store.now()
 		record, err := NewPasswordRecord(password, v.Store.iterationCount(), state.Account.PasswordRevision+1)
 		if err != nil {
 			return err
 		}
+		token, err := newBootstrapToken()
+		if err != nil {
+			return err
+		}
 		state.Account.MustChange = true
+		// A reset always returns to UNCOMMISSIONED: the new bootstrap token is
+		// required again for the next password change.
+		state.Account.Commissioned = false
 		state.Account.PasswordRevision = record.Revision
 		state.Account.SessionEpoch++
 		state.Account.FailedAttempts = 0
 		state.Account.LockedUntil = nil
 		state.Account.PasswordChangedAt = nil
 		state.Account.RootPasswordRotatedAt = nil
+		state.Account.LastChangeRequestID = ""
+		state.Account.LastChangeChangedAt = nil
+		state.Account.LastChangeRotatedAt = nil
 		if state.Account.Principal.ID == "" {
 			state.Account.Principal = AccountPrincipal{ID: principalID, DisplayName: PrincipalAdminDisplayName, Role: PrincipalAdminRole}
 		}
+		if deliver != nil {
+			if err := deliver(token); err != nil {
+				return fmt.Errorf("bootstrap token delivery failed: %w", err)
+			}
+		}
+		if err := v.Store.SaveBootstrapToken(NewBootstrapTokenState(token, now)); err != nil {
+			return err
+		}
 		if err := v.Store.SavePassword(record); err != nil {
+			_ = v.Store.RemoveBootstrapToken()
 			return err
 		}
 		if err := v.Store.SaveState(state); err != nil {
+			_ = v.Store.RemoveBootstrapToken()
+			if previousErr == nil {
+				_ = v.Store.SavePassword(previous)
+			} else {
+				_ = os.Remove(filepath.Join(v.Store.Dir, AdminHashFileName))
+			}
 			return err
 		}
 		status = state.AccountStatus(true)
@@ -439,17 +494,23 @@ func (v *Vault) Verify(username, password string) (VerifyResult, error) {
 		}
 		if username != state.Account.Principal.ID || !record.Verify(password) {
 			state.Account.FailedAttempts++
-			if state.Account.FailedAttempts >= v.maxFailed() {
+			locked := state.Account.FailedAttempts >= v.maxFailed()
+			if locked {
 				until := now.Add(v.lockout())
 				state.Account.LockedUntil = &until
-				_ = v.Store.SaveState(state)
+			}
+			// Fail closed: a failure counter that cannot be persisted must never
+			// produce a usable answer, otherwise the lockout can be bypassed by
+			// making the state write fail.
+			if err := v.Store.SaveState(state); err != nil {
+				return fmt.Errorf("%w: failed login counter could not be persisted: %v", ErrAccountStateUnwritable, err)
+			}
+			result.Status = state.AccountStatus(true)
+			if locked {
 				result.Locked = true
-				result.RetryAfterSeconds = retryAfterSeconds(now, until)
-				result.Status = state.AccountStatus(true)
+				result.RetryAfterSeconds = retryAfterSeconds(now, *state.Account.LockedUntil)
 				return ErrAccountLocked
 			}
-			_ = v.Store.SaveState(state)
-			result.Status = state.AccountStatus(true)
 			return errors.New("invalid credentials")
 		}
 		state.Account.FailedAttempts = 0
@@ -481,6 +542,9 @@ type ChangeResult struct {
 	RootPasswordRotated   bool       `json:"root_password_rotated"`
 	PasswordRevision      int64      `json:"password_revision"`
 	SessionEpoch          int64      `json:"session_epoch"`
+	// TokenConsumed reports whether this change consumed the one-time bootstrap
+	// token (the T6 receipt detail).
+	TokenConsumed bool `json:"token_consumed"`
 }
 
 // Host performs the privileged actions of the root console helper. Production
@@ -496,6 +560,7 @@ type Host interface {
 // Any failure leaves the admin password unchanged and rolls root back.
 func (v *Vault) ChangePassword(ctx context.Context, req ChangeRequest, host Host) (ChangeResult, error) {
 	var result ChangeResult
+	tokenConsumed := false
 	err := v.Store.WithLock(func() error {
 		state, err := v.Store.LoadState()
 		if err != nil {
@@ -601,8 +666,10 @@ func (v *Vault) ChangePassword(ctx context.Context, req ChangeRequest, host Host
 				return fmt.Errorf("%w: bootstrap token could not be marked used", ErrRootRotationFailed)
 			}
 			_ = os.Remove(InstallerBootstrapFallbackPath)
+			tokenConsumed = true
 		}
 		result = resultFromState(state)
+		result.TokenConsumed = tokenConsumed
 		return nil
 	})
 	return result, err

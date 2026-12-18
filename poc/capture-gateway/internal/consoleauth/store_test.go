@@ -18,6 +18,7 @@ type fakeHost struct {
 	timerOn    bool
 	failRotate error
 	failApply  error
+	failLock   error
 }
 
 func (f *fakeHost) RotateRootPassword(_ context.Context, derived string) error {
@@ -30,7 +31,7 @@ func (f *fakeHost) RotateRootPassword(_ context.Context, derived string) error {
 
 func (f *fakeHost) LockRootPassword(context.Context) error {
 	f.locks++
-	return nil
+	return f.failLock
 }
 
 func (f *fakeHost) ApplySSHD(_ context.Context, enabled bool) error {
@@ -70,14 +71,13 @@ func newTestServer(t *testing.T) (*HelperServer, *Vault, *fakeHost, string) {
 
 func seedAccount(t *testing.T, vault *Vault, server *HelperServer) string {
 	t.Helper()
-	result, err := vault.Seed(PrincipalAdminID, DefaultPassword, "iso-firstboot")
+	var deliver SeedDelivery
+	if server != nil {
+		deliver = server.deliverBootstrapToken
+	}
+	result, err := vault.Seed(PrincipalAdminID, DefaultPassword, "iso-firstboot", deliver)
 	if err != nil {
 		t.Fatalf("seed: %v", err)
-	}
-	if server != nil {
-		if err := server.deliverBootstrapToken(result.BootstrapToken); err != nil {
-			t.Fatalf("deliver bootstrap token: %v", err)
-		}
 	}
 	return result.BootstrapToken
 }
@@ -141,7 +141,7 @@ func TestSeedVerifyLockoutAndFileModes(t *testing.T) {
 	if strings.Contains(string(stateRaw), token) {
 		t.Fatal("state.json must never contain the plaintext bootstrap token")
 	}
-	if _, err := vault.Seed(PrincipalAdminID, DefaultPassword, "again"); !errors.Is(err, ErrAlreadySeeded) {
+	if _, err := vault.Seed(PrincipalAdminID, DefaultPassword, "again", nil); !errors.Is(err, ErrAlreadySeeded) {
 		t.Fatalf("second seed = %v, want ErrAlreadySeeded", err)
 	}
 

@@ -1385,6 +1385,17 @@ paths:
       security:
         - cookieAuth: []
           csrfHeader: []
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: true
+          description: >-
+            Mandatory. The call rotates root and the admin hash, so a retry must
+            be replayable: the same key with the same normalised credential body
+            returns the recorded result without rotating root again, while the
+            same key with a different body is rejected with 409
+            idempotency_key_conflict.
+          schema: {type: string, minLength: 1, maxLength: 128}
       requestBody:
         required: true
         content:
@@ -1402,14 +1413,32 @@ paths:
             application/json:
               schema: {$ref: "#/components/schemas/PasswordChangeResponse"}
         "400":
-          $ref: "#/components/responses/BadRequest"
+          description: >-
+            invalid_request, or idempotency_key_required when the mandatory
+            Idempotency-Key header is missing (idempotency_key_invalid when it
+            exceeds 128 characters).
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/ErrorEnvelope"}
         "401":
-          description: invalid_current_password or invalid bootstrap token
+          description: >-
+            invalid_current_password: the current password or the one-time
+            console token is wrong (the two are deliberately indistinguishable).
+            The browser session stays valid, so the UI shows a form error and
+            does not log the operator out.
           content:
             application/json:
               schema: {$ref: "#/components/schemas/ErrorEnvelope"}
         "403":
           description: CSRF_INVALID, password_change_required or console_session_required
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/ErrorEnvelope"}
+        "409":
+          description: >-
+            idempotency_key_conflict: the Idempotency-Key was already used with
+            a different credential body. The request is not retried and the
+            account is unchanged.
           content:
             application/json:
               schema: {$ref: "#/components/schemas/ErrorEnvelope"}
@@ -1566,7 +1595,14 @@ paths:
         "400":
           $ref: "#/components/responses/BadRequest"
         "401":
-          $ref: "#/components/responses/Unauthorized"
+          description: >-
+            unauthorized (no bearer/cookie credential). A failed admin password
+            re-authentication is invalid_admin_password with status 401: it does
+            not invalidate the browser session, so the UI keeps the SSH form
+            open instead of logging the operator out.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/ErrorEnvelope"}
         "403":
           $ref: "#/components/responses/Forbidden"
         "503":

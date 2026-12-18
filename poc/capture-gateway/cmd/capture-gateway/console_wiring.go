@@ -21,11 +21,13 @@ func buildConsoleService(ctx context.Context, logger *slog.Logger) *consoleauth.
 	if auditPath == "" {
 		auditPath = consoleauth.DefaultGatewayAudit
 	}
-	audit := consoleauth.NewNopLedger()
+	// No Nop fallback: a console whose audit ledger cannot be opened must
+	// refuse the audited actions (503) instead of only logging to journald.
+	var audit *consoleauth.Ledger
 	if ledger, err := consoleauth.NewLedger(auditPath); err == nil {
 		audit = ledger
 	} else {
-		logger.Warn("console audit ledger unavailable; console events will only reach journald", "path", auditPath, "error", err)
+		logger.Error("console audit ledger unavailable; console mutations will fail closed", "path", auditPath, "error", err)
 	}
 	service := consoleauth.NewService(consoleauth.Options{
 		Backend:  consoleauth.NewHelperClient(socketPath),

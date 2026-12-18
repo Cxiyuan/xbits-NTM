@@ -121,6 +121,14 @@ func ErrInvalidCurrentPassword() *Error {
 	return newError(http.StatusUnauthorized, "invalid_current_password", "current password is incorrect")
 }
 
+// ErrInvalidAdminPassword is the 401 for a failed ssh-enable re-authentication.
+// It is deliberately *not* invalid_credentials: the browser session is still
+// valid, so the UI keeps the operator on the form instead of logging them out
+// (B-1).
+func ErrInvalidAdminPassword() *Error {
+	return newError(http.StatusUnauthorized, "invalid_admin_password", "admin password re-authentication failed")
+}
+
 // ErrSSHControlUnavailable is the fail-closed SSH maintenance error.
 func ErrSSHControlUnavailable(message string) *Error {
 	if message == "" {

@@ -98,9 +98,17 @@ func (h *SystemHost) LockRootPassword(ctx context.Context) error {
 	return nil
 }
 
-// SSHTimerActive reports whether the host expiry timer is enabled and active.
-// The helper refuses to open a window it cannot guarantee to close.
+// SSHTimerActive reports whether the host expiry timer is both *enabled* and
+// active. A merely running timer disappears on the next boot, and the helper
+// refuses to open a window it cannot guarantee to close.
 func (h *SystemHost) SSHTimerActive(ctx context.Context) (bool, error) {
+	enabled, stderr, err := h.Run(ctx, nil, h.Systemctl, "is-enabled", h.ExpiryTimer)
+	if err != nil {
+		return false, fmt.Errorf("systemctl is-enabled %s failed: %s", h.ExpiryTimer, sanitizeToolOutput(stderr))
+	}
+	if strings.TrimSpace(string(enabled)) != "enabled" {
+		return false, nil
+	}
 	stdout, stderr, err := h.Run(ctx, nil, h.Systemctl, "is-active", h.ExpiryTimer)
 	if err != nil {
 		return false, fmt.Errorf("systemctl is-active %s failed: %s", h.ExpiryTimer, sanitizeToolOutput(stderr))

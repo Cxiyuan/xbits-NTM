@@ -1,8 +1,12 @@
 [Unit]
 Description=xbits probe console sshd boot guard
 Documentation=file:/opt/xbits-ntm/capture-gateway/DEPLOYMENT.txt
+# The guard runs before sshd and enforces the closed baseline (or re-applies a
+# still-valid window). ssh.service has Requires=/After= on this unit through the
+# installed ssh.service.d/10-xbits-console-guard.conf drop-in, so a guard that
+# exits non-zero (unreadable state, sshd drop-in rejected, rollback failure)
+# keeps sshd from starting at all. This unit never pulls ssh.service in.
 Before=ssh.service
-Wants=ssh.service
 
 [Service]
 Type=oneshot
@@ -16,7 +20,9 @@ PrivateTmp=yes
 PrivateDevices=yes
 ProtectHome=yes
 ProtectSystem=strict
-ReadWritePaths=/etc/ssh/sshd_config.d /etc/shadow /etc/passwd /etc/.pwd.lock /var/lib/xbits-ntm/console
+# /etc carries the sshd drop-in, shadow/passwd and the pwd lock; the console
+# state is the only other writable path.
+ReadWritePaths=/etc /var/lib/xbits-ntm/console
 RestrictAddressFamilies=AF_UNIX
 UMask=0077
 LimitCORE=0

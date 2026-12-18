@@ -24,6 +24,7 @@ type fakeConsole struct {
 	lastAdminPass  string
 	lastRequestID  string
 	accountStatus  consoleauth.AccountStatus
+	accountErr     *consoleauth.Error
 	changeCalls    int
 	lastBootstrap  string
 }
@@ -86,6 +87,9 @@ func (f *fakeConsole) ChangePassword(_ context.Context, current consoleauth.Sess
 }
 
 func (f *fakeConsole) AccountStatus(context.Context) (consoleauth.AccountStatus, *consoleauth.Error) {
+	if f.accountErr != nil {
+		return consoleauth.AccountStatus{}, f.accountErr
+	}
 	return f.accountStatus, nil
 }
 
@@ -264,6 +268,7 @@ func TestPasswordChangeContract(t *testing.T) {
 	weak := httptest.NewRequest(http.MethodPost, "/v1/ui/password", bytes.NewBufferString(`{"current_password":"a","new_password":"b"}`))
 	weak.Header.Set("Cookie", "ntm_session=session-token")
 	weak.Header.Set("X-CSRF-Token", "csrf-token")
+	weak.Header.Set("Idempotency-Key", "change-weak")
 	weakResponse := serveConsole(server, weak)
 	if weakResponse.Code != http.StatusUnprocessableEntity || !strings.Contains(weakResponse.Body.String(), `"field":"new_password"`) {
 		t.Fatalf("weak password = %d %s", weakResponse.Code, weakResponse.Body.String())
@@ -273,9 +278,65 @@ func TestPasswordChangeContract(t *testing.T) {
 	broken := httptest.NewRequest(http.MethodPost, "/v1/ui/password", bytes.NewBufferString(`{"current_password":"a","new_password":"b"}`))
 	broken.Header.Set("Cookie", "ntm_session=session-token")
 	broken.Header.Set("X-CSRF-Token", "csrf-token")
+	broken.Header.Set("Idempotency-Key", "change-broken")
 	if response := serveConsole(server, broken); response.Code != http.StatusServiceUnavailable ||
 		!strings.Contains(response.Body.String(), "root_password_rotation_failed") {
 		t.Fatalf("root rotation failure = %d %s", response.Code, response.Body.String())
+	}
+}
+
+// authorisedPasswordChange builds a fully authorised password-change request.
+func authorisedPasswordChange(t *testing.T, body, key string) *http.Request {
+	t.Helper()
+	request := httptest.NewRequest(http.MethodPost, "/v1/ui/password", bytes.NewBufferString(body))
+	request.Header.Set("Cookie", "ntm_session=session-token")
+	request.Header.Set("X-CSRF-Token", "csrf-token")
+	if key != "" {
+		request.Header.Set("Idempotency-Key", key)
+	}
+	return request
+}
+
+func TestPasswordChangeRequiresIdempotencyKey(t *testing.T) {
+	console := &fakeConsole{sessions: map[string]consoleauth.Session{"session-token": consoleSession(true)}}
+	server := consoleTestServer(t, console)
+	response := serveConsole(server, authorisedPasswordChange(t, `{"current_password":"a","new_password":"b"}`, ""))
+	if response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), "idempotency_key_required") {
+		t.Fatalf("missing Idempotency-Key = %d %s", response.Code, response.Body.String())
+	}
+	if console.changeCalls != 0 {
+		t.Fatalf("a request without a key must not reach the service: %d", console.changeCalls)
+	}
+}
+
+func TestPasswordChangeIdempotentReplayAndConflict(t *testing.T) {
+	console := &fakeConsole{sessions: map[string]consoleauth.Session{"session-token": consoleSession(true)}}
+	server := consoleTestServer(t, console)
+	body := `{"current_password":"xbitprobe","new_password":"correct-horse-battery","bootstrap_token":"tok"}`
+
+	first := serveConsole(server, authorisedPasswordChange(t, body, "change-replay"))
+	if first.Code != http.StatusOK {
+		t.Fatalf("first change = %d %s", first.Code, first.Body.String())
+	}
+	// Same key + same normalised body: the recorded result is replayed and root
+	// is not rotated a second time.
+	replay := serveConsole(server, authorisedPasswordChange(t, body, "change-replay"))
+	if replay.Code != http.StatusOK || replay.Body.String() != first.Body.String() {
+		t.Fatalf("replay = %d %s, want %s", replay.Code, replay.Body.String(), first.Body.String())
+	}
+	if console.changeCalls != 1 {
+		t.Fatalf("a replay must not reach the service again: %d calls", console.changeCalls)
+	}
+	if replay.Header().Get("Set-Cookie") == "" || !strings.Contains(replay.Header().Get("Set-Cookie"), "rotated-token") {
+		t.Fatalf("a replay must re-issue the rotated cookie: %q", replay.Header().Get("Set-Cookie"))
+	}
+	// Same key + different body: rejected, never silently reused.
+	conflict := serveConsole(server, authorisedPasswordChange(t, `{"current_password":"other","new_password":"another-strong-password"}`, "change-replay"))
+	if conflict.Code != http.StatusConflict || !strings.Contains(conflict.Body.String(), "idempotency_key_conflict") {
+		t.Fatalf("conflicting body = %d %s", conflict.Code, conflict.Body.String())
+	}
+	if console.changeCalls != 1 {
+		t.Fatalf("a conflicting body must not reach the service: %d calls", console.changeCalls)
 	}
 }
 
@@ -365,4 +426,100 @@ func TestSSHMaintenanceAccessMatrix(t *testing.T) {
 	if response := serveConsole(server, failing); response.Code != http.StatusServiceUnavailable {
 		t.Fatalf("helper failure = %d %s", response.Code, response.Body.String())
 	}
+}
+
+// TestBearerGateFailsClosedOnUnreadableState covers blocker 6: a helper that
+// answers 503 must make the bearer gate answer 503, never 200.
+func TestBearerGateFailsClosedOnUnreadableState(t *testing.T) {
+	console := &fakeConsole{accountErr: &consoleauth.Error{Status: http.StatusServiceUnavailable, Code: "console_auth_unavailable", Message: "helper down"}}
+	server := consoleTestServer(t, console)
+	request := httptest.NewRequest(http.MethodGet, "/v1/capture", nil)
+	request.Header.Set("Authorization", "Bearer test-token")
+	response := serveConsole(server, request)
+	if response.Code != http.StatusServiceUnavailable || !strings.Contains(response.Body.String(), "console_auth_unavailable") {
+		t.Fatalf("an unreadable account state must fail closed: %d %s", response.Code, response.Body.String())
+	}
+}
+
+// TestSSHMaintenanceRejectsWrongAdminPasswordWithoutLogout covers B-1: the
+// re-authentication failure is a 401 with its own code, never invalid_credentials.
+func TestSSHMaintenanceRejectsWrongAdminPasswordWithoutLogout(t *testing.T) {
+	console := &fakeConsole{
+		sessions: map[string]consoleauth.Session{"session-token": consoleSession(false)},
+		sshErr:   consoleauth.ErrInvalidAdminPassword(),
+	}
+	server := consoleTestServer(t, console)
+	request := httptest.NewRequest(http.MethodPut, "/v1/system/ssh-maintenance", bytes.NewBufferString(`{"enabled":true,"admin_password":"wrong"}`))
+	request.Header.Set("Cookie", "ntm_session=session-token")
+	request.Header.Set("X-CSRF-Token", "csrf-token")
+	request.Header.Set("Idempotency-Key", "ssh-wrong-password")
+	response := serveConsole(server, request)
+	if response.Code != http.StatusUnauthorized {
+		t.Fatalf("wrong admin password = %d %s", response.Code, response.Body.String())
+	}
+	failure := decodeEnvelopeError(t, response)
+	if failure.Code != "invalid_admin_password" {
+		t.Fatalf("wrong admin password must use its own code, got %q", failure.Code)
+	}
+	// The session must still be usable: no logout, no cookie deletion.
+	console.sshErr = nil
+	console.sshStatus = consoleauth.SSHStatus{ServerTime: time.Now().UTC()}
+	read := httptest.NewRequest(http.MethodGet, "/v1/system/ssh-maintenance", nil)
+	read.Header.Set("Cookie", "ntm_session=session-token")
+	if response := serveConsole(server, read); response.Code != http.StatusOK {
+		t.Fatalf("the session must survive a re-authentication failure: %d", response.Code)
+	}
+}
+
+// TestPasswordChangeInvalidCurrentPasswordCode keeps the change form usable.
+func TestPasswordChangeInvalidCurrentPasswordCode(t *testing.T) {
+	console := &fakeConsole{
+		sessions:  map[string]consoleauth.Session{"session-token": consoleSession(false)},
+		changeErr: consoleauth.ErrInvalidCurrentPassword(),
+	}
+	server := consoleTestServer(t, console)
+	response := serveConsole(server, authorisedPasswordChange(t, `{"current_password":"wrong","new_password":"another-strong-password"}`, "change-wrong"))
+	if response.Code != http.StatusUnauthorized {
+		t.Fatalf("wrong current password = %d %s", response.Code, response.Body.String())
+	}
+	if failure := decodeEnvelopeError(t, response); failure.Code != "invalid_current_password" {
+		t.Fatalf("wrong current password code = %q", failure.Code)
+	}
+}
+
+// TestLoginLockoutRetryAfterMatchesBody covers the 429 parity requirement: the
+// header and the body carry the same computed value.
+func TestLoginLockoutRetryAfterMatchesBody(t *testing.T) {
+	console := &fakeConsole{loginErr: &consoleauth.Error{
+		Status: http.StatusTooManyRequests, Code: "too_many_attempts",
+		Message: "too many failed attempts", RetryAfterSeconds: 137,
+	}}
+	server := consoleTestServer(t, console)
+	request := httptest.NewRequest(http.MethodPost, "/v1/ui/session", bytes.NewBufferString(`{"username":"admin","password":"x"}`))
+	response := serveConsole(server, request)
+	if response.Code != http.StatusTooManyRequests {
+		t.Fatalf("lockout = %d %s", response.Code, response.Body.String())
+	}
+	if got := response.Header().Get("Retry-After"); got != "137" {
+		t.Fatalf("Retry-After = %q", got)
+	}
+	if got := decodeEnvelopeError(t, response).RetryAfterSeconds; got != 137 {
+		t.Fatalf("body retry_after_seconds = %d", got)
+	}
+}
+
+type envelopeErrorBody struct {
+	Code              string `json:"code"`
+	RetryAfterSeconds int    `json:"retry_after_seconds"`
+}
+
+func decodeEnvelopeError(t *testing.T, response *httptest.ResponseRecorder) envelopeErrorBody {
+	t.Helper()
+	var envelope struct {
+		Error envelopeErrorBody `json:"error"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &envelope); err != nil {
+		t.Fatalf("decode error envelope: %v (%s)", err, response.Body.String())
+	}
+	return envelope.Error
 }

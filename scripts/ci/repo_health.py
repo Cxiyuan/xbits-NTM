@@ -3047,6 +3047,67 @@ def _check_system_route_set(api_source: str) -> None:
         )
 
 
+def _check_console_auth_error_codes(openapi: dict[str, Any], gateway_root: Path) -> None:
+    """Fail closed unless the console auth error codes stay distinguishable.
+
+    The Web UI only ends the session on 401 ``invalid_credentials``. A failed
+    password change (401 ``invalid_current_password``) and a failed SSH
+    re-authentication (401 ``invalid_admin_password``) must therefore be
+    contractually distinct, and the password change must stay replayable through
+    the mandatory Idempotency-Key (400 ``idempotency_key_required``,
+    409 ``idempotency_key_conflict``).
+    """
+    paths = openapi.get("paths", {})
+    password = paths.get("/v1/ui/password", {}).get("post", {})
+    header_names = {
+        parameter.get("name")
+        for parameter in password.get("parameters", [])
+        if parameter.get("in") == "header"
+    }
+    if "Idempotency-Key" not in header_names:
+        raise AssertionError(
+            "/v1/ui/password must require the Idempotency-Key header"
+        )
+    password_responses = password.get("responses", {})
+    required_codes = {
+        "400": "idempotency_key_required",
+        "401": "invalid_current_password",
+        "409": "idempotency_key_conflict",
+    }
+    for status, code in required_codes.items():
+        description = str(password_responses.get(status, {}).get("description", ""))
+        if code not in description:
+            raise AssertionError(
+                f"/v1/ui/password {status} must document {code} (got {description!r})"
+            )
+    ssh_responses = (
+        paths.get("/v1/system/ssh-maintenance", {}).get("put", {}).get("responses", {})
+    )
+    ssh_401 = str(ssh_responses.get("401", {}).get("description", ""))
+    if "invalid_admin_password" not in ssh_401:
+        raise AssertionError(
+            "PUT /v1/system/ssh-maintenance 401 must document invalid_admin_password"
+        )
+    if "401" not in ssh_401 or "session" not in ssh_401:
+        raise AssertionError(
+            "invalid_admin_password must be documented as a 401 that keeps the session"
+        )
+    policy = (gateway_root / "internal" / "consoleauth" / "policy.go").read_text(
+        encoding="utf-8"
+    )
+    for code in ("invalid_current_password", "invalid_admin_password"):
+        if code not in policy:
+            raise AssertionError(f"console auth error code {code} is missing from policy.go")
+    api_sources = "\n".join(
+        path.read_text(encoding="utf-8")
+        for path in sorted((gateway_root / "internal" / "api").glob("*.go"))
+        if not path.name.endswith("_test.go")
+    )
+    for code in ("idempotency_key_conflict", "idempotency_key_required"):
+        if code not in api_sources:
+            raise AssertionError(f"{code} is missing from the management API")
+
+
 def check_capture_contract() -> str:
     gateway_root = ROOT / "poc" / "capture-gateway"
     go_mod = (gateway_root / "go.mod").read_text(encoding="utf-8")
@@ -3070,6 +3131,7 @@ def check_capture_contract() -> str:
     _check_system_route_set(
         (gateway_root / "internal" / "api" / "server.go").read_text(encoding="utf-8")
     )
+    _check_console_auth_error_codes(openapi, gateway_root)
     paths = openapi.get("paths", {})
     for required_path in (
         "/v1/capture",

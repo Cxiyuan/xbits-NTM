@@ -51,6 +51,8 @@ func NewService(opts Options) *Service {
 	}
 	audit := opts.Audit
 	if audit == nil {
+		// Fail closed: without a durable console ledger the facade refuses every
+		// audited action instead of silently dropping the records.
 		audit = NewNopLedger()
 	}
 	return &Service{
@@ -172,6 +174,16 @@ func (s *Service) Login(ctx context.Context, username, password, sourceIP string
 		return LoginResult{}, mapped
 	}
 	status := outcome.Status
+	if auditErr := s.recordAudit(AuditEvent{
+		Actor:     AuditActor{Principal: status.Principal, Role: status.Role, SourceIP: sourceIP},
+		Action:    "console.login",
+		Target:    "console-session",
+		Outcome:   "succeeded",
+		RequestID: outcome.Receipt,
+	}); auditErr != nil {
+		// Fail closed: a login that cannot be recorded never yields a session.
+		return LoginResult{}, s.auditFailure()
+	}
 	s.mu.Lock()
 	s.status.Account = status
 	s.status.SSH.ServerTime = s.now().UTC()
@@ -190,13 +202,6 @@ func (s *Service) Login(ctx context.Context, username, password, sourceIP string
 		slog.Error("console session creation failed", "error", createErr)
 		return LoginResult{}, &Error{Status: 503, Code: "console_auth_unavailable", Message: "could not create a console session"}
 	}
-	s.recordAudit(AuditEvent{
-		Actor:     AuditActor{Principal: status.Principal, Role: status.Role, SessionFingerprint: SessionFingerprint(session.Token), SourceIP: sourceIP},
-		Action:    "console.login",
-		Target:    "console-session",
-		Outcome:   "succeeded",
-		RequestID: outcome.Receipt,
-	})
 	return LoginResult{Session: session, PasswordChangeRequired: status.MustChange, Status: status}, nil
 }
 
@@ -248,13 +253,14 @@ func (s *Service) Logout(token string) {
 	}
 	session, err := s.sessions.Authenticate(token)
 	if err == nil {
-		s.recordAudit(AuditEvent{
+		_ = s.recordAudit(AuditEvent{
 			Actor:   AuditActor{Principal: session.PrincipalID, Role: session.Role, SessionFingerprint: SessionFingerprint(token), SourceIP: session.SourceIP},
 			Action:  "console.logout",
 			Target:  "console-session",
 			Outcome: "succeeded",
 		})
 	}
+	// Revocation is the safe direction even when the record cannot be written.
 	s.sessions.Revoke(token)
 }
 
@@ -288,7 +294,7 @@ func (s *Service) ChangePassword(ctx context.Context, current Session, currentPa
 	})
 	if err != nil {
 		mapped := asConsoleError(err)
-		s.recordAudit(AuditEvent{
+		_ = s.recordAudit(AuditEvent{
 			Actor:      AuditActor{Principal: current.PrincipalID, Role: current.Role, SessionFingerprint: SessionFingerprint(current.Token), SourceIP: current.SourceIP},
 			Action:     "console.password_change_failed",
 			Target:     "console-account",
@@ -297,6 +303,24 @@ func (s *Service) ChangePassword(ctx context.Context, current Session, currentPa
 			RequestID:  requestID,
 		})
 		return PasswordChangeResult{}, mapped
+	}
+	// The account changed in the helper and its root-owned ledger already holds
+	// the authoritative record; a missing gateway-side record is still a
+	// failure for the caller, so the session is not renewed.
+	if auditErr := s.recordAudit(AuditEvent{
+		Actor:     AuditActor{Principal: current.PrincipalID, Role: current.Role, SessionFingerprint: SessionFingerprint(current.Token), SourceIP: current.SourceIP},
+		Action:    "console.password_change",
+		Target:    "console-account",
+		Outcome:   "succeeded",
+		RequestID: requestID,
+		Details: map[string]any{
+			"password_revision":     result.PasswordRevision,
+			"root_password_rotated": result.RootPasswordRotated,
+			"password_changed_at":   result.PasswordChangedAt.UTC().Format(time.RFC3339),
+			"token_consumed":        result.TokenConsumed,
+		},
+	}); auditErr != nil {
+		return PasswordChangeResult{}, s.auditFailure()
 	}
 	s.mu.Lock()
 	s.status.Account.PasswordRevision = result.PasswordRevision
@@ -315,18 +339,6 @@ func (s *Service) ChangePassword(ctx context.Context, current Session, currentPa
 	if createErr != nil {
 		return PasswordChangeResult{}, &Error{Status: 503, Code: "console_auth_unavailable", Message: "password changed but the session could not be renewed"}
 	}
-	s.recordAudit(AuditEvent{
-		Actor:     AuditActor{Principal: current.PrincipalID, Role: current.Role, SessionFingerprint: SessionFingerprint(session.Token), SourceIP: current.SourceIP},
-		Action:    "console.password_change",
-		Target:    "console-account",
-		Outcome:   "succeeded",
-		RequestID: requestID,
-		Details: map[string]any{
-			"password_revision":     result.PasswordRevision,
-			"root_password_rotated": false,
-			"password_changed_at":   result.PasswordChangedAt.UTC().Format(time.RFC3339),
-		},
-	})
 	return PasswordChangeResult{
 		PasswordChangedAt:     result.PasswordChangedAt,
 		RootPasswordRotatedAt: result.RootPasswordRotatedAt,
@@ -364,7 +376,7 @@ func (s *Service) SetSSH(ctx context.Context, actor, requestID string, enabled b
 		if enabled {
 			action = "console.ssh_enable_failed"
 		}
-		s.recordAudit(AuditEvent{
+		_ = s.recordAudit(AuditEvent{
 			Actor:      AuditActor{Principal: actor, Role: PrincipalAdminRole},
 			Action:     action,
 			Target:     "ssh-maintenance",
@@ -382,24 +394,35 @@ func (s *Service) SetSSH(ctx context.Context, actor, requestID string, enabled b
 	if status.ExpiresAt != nil {
 		details["expires_at"] = status.ExpiresAt.UTC().Format(time.RFC3339)
 	}
-	s.recordAudit(AuditEvent{
+	if auditErr := s.recordAudit(AuditEvent{
 		Actor:     AuditActor{Principal: actor, Role: PrincipalAdminRole},
 		Action:    action,
 		Target:    "ssh-maintenance",
 		Outcome:   "succeeded",
 		RequestID: requestID,
 		Details:   details,
-	})
+	}); auditErr != nil {
+		return SSHStatus{}, s.auditFailure()
+	}
 	return status, nil
 }
 
-func (s *Service) recordAudit(event AuditEvent) {
-	if s.audit == nil {
-		return
+func (s *Service) recordAudit(event AuditEvent) error {
+	if s.audit == nil || !s.audit.Ready() {
+		slog.Error("console audit ledger is unavailable", "action", event.Action)
+		return ErrAuditUnavailable
 	}
 	if _, err := s.audit.Append(event); err != nil {
 		slog.Error("console audit append failed", "action", event.Action, "error", err)
+		return ErrAuditUnavailable
 	}
+	return nil
+}
+
+// auditFailure is the fail-closed 503 for an action whose gateway-side record
+// could not be committed.
+func (s *Service) auditFailure() *Error {
+	return &Error{Status: 503, Code: "console_auth_unavailable", Message: "the console audit ledger is unavailable; the action was refused"}
 }
 
 // ApplyAuditActor normalises a principal for audit records.

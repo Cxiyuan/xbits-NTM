@@ -45,10 +45,15 @@ const (
 	CodeOperation  = "E_OPERATION"
 	CodeValidation = "E_VALIDATION"
 	CodeAuth       = "E_AUTH"
-	CodeMustChange = "E_MUST_CHANGE"
-	CodeState      = "E_STATE"
-	CodeSSH        = "E_SSH"
-	CodeInternal   = "E_INTERNAL"
+	// CodeInvalidCurrentPassword and CodeInvalidAdminPassword are dedicated
+	// codes so the Web UI can branch on a form error instead of treating every
+	// credential rejection as a dead session (B-1).
+	CodeInvalidCurrentPassword = "E_INVALID_CURRENT_PASSWORD"
+	CodeInvalidAdminPassword   = "E_INVALID_ADMIN_PASSWORD"
+	CodeMustChange             = "E_MUST_CHANGE"
+	CodeState                  = "E_STATE"
+	CodeSSH                    = "E_SSH"
+	CodeInternal               = "E_INTERNAL"
 )
 
 // Request is one helper call.
@@ -195,6 +200,10 @@ func ErrorFromResponse(response Response) *Error {
 		return ErrWeakPassword("rejected by the console policy")
 	case CodeAuth:
 		return newError(http.StatusUnauthorized, "invalid_credentials", "username or password is incorrect")
+	case CodeInvalidCurrentPassword:
+		return ErrInvalidCurrentPassword()
+	case CodeInvalidAdminPassword:
+		return ErrInvalidAdminPassword()
 	case CodeMustChange:
 		return newError(http.StatusForbidden, "password_change_required", "the bootstrap password must be changed before using this endpoint")
 	case CodeState:

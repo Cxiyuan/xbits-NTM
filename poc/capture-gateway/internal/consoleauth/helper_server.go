@@ -10,8 +10,13 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"syscall"
 	"time"
 )
+
+// defaultConsolePath is the primary delivery target for the one-time bootstrap
+// token.
+const defaultConsolePath = "/dev/console"
 
 func constantTimeHashEqual(left, right string) bool {
 	if left == "" || right == "" || len(left) != len(right) {
@@ -39,7 +44,7 @@ func NewHelperServer(vault *Vault, host Host, audit *Ledger) *HelperServer {
 		Audit:       audit,
 		Now:         time.Now,
 		GatewayUIDs: map[uint32]bool{1000: true},
-		ConsolePath: "/dev/console",
+		ConsolePath: defaultConsolePath,
 	}
 }
 
@@ -105,8 +110,17 @@ func (s *HelperServer) dispatch(ctx context.Context, request Request, peerUID ui
 	}
 	// B1: while the bootstrap password is still active only status, auth-verify
 	// and the token-gated password change are allowed.
-	if peerUID != 0 && mutatingVerb(request.Verb) && s.bootstrapPending() {
-		return s.failure(CodeMustChange, "the bootstrap password must be changed with the one-time console token first", &request, peerUID)
+	if peerUID != 0 && mutatingVerb(request.Verb) {
+		pending, err := s.bootstrapPending()
+		if err != nil {
+			// Fail closed: an unreadable account state cannot prove the account is
+			// commissioned, so mutating verbs are refused.
+			s.auditBestEffort("console.helper_reject", "failed", "", request.RequestID, peerUID, map[string]any{"reason_code": CodeState})
+			return s.failure(CodeState, "console state is unreadable", &request, peerUID)
+		}
+		if pending {
+			return s.failure(CodeMustChange, "the bootstrap password must be changed with the one-time console token first", &request, peerUID)
+		}
 	}
 	switch request.Verb {
 	case VerbStatus:
@@ -143,12 +157,12 @@ func mutatingVerb(verb string) bool {
 	}
 }
 
-func (s *HelperServer) bootstrapPending() bool {
+func (s *HelperServer) bootstrapPending() (bool, error) {
 	state, err := s.Vault.Store.LoadState()
 	if err != nil {
-		return false
+		return false, err
 	}
-	return !state.Account.Commissioned
+	return !state.Account.Commissioned, nil
 }
 
 func (s *HelperServer) status(request *Request, peerUID uint32) Response {
@@ -164,16 +178,32 @@ func (s *HelperServer) authVerify(_ context.Context, request Request, peerUID ui
 	if err := decodePayload(request.Payload, &payload); err != nil {
 		return s.failure(CodeProtocol, "verify payload is invalid", &request, peerUID)
 	}
+	// The intent record is durable before the credential is examined: a login
+	// that cannot be recorded must not be answered as a success.
+	if _, err := s.audit("console.login", "intent", payload.Username, request.RequestID, peerUID, map[string]any{"source_ip": payload.SourceIP}); err != nil {
+		return s.auditFailure(&request, peerUID)
+	}
 	result, err := s.Vault.Verify(payload.Username, payload.Password)
 	switch {
 	case err == nil:
-		s.audit("console.login", "succeeded", payload.Username, request.RequestID, peerUID, map[string]any{"source_ip": payload.SourceIP})
+		if _, auditErr := s.audit("console.login", "succeeded", payload.Username, request.RequestID, peerUID, map[string]any{"source_ip": payload.SourceIP}); auditErr != nil {
+			return s.auditFailure(&request, peerUID)
+		}
 		return s.success(&request, VerifyOutcome{Match: true, Status: result.Status})
 	case errors.Is(err, ErrAccountLocked):
-		s.audit("console.login_failed", "failed", payload.Username, request.RequestID, peerUID, map[string]any{"reason_code": CodeAuth, "source_ip": payload.SourceIP})
+		if _, auditErr := s.audit("console.login_failed", "failed", payload.Username, request.RequestID, peerUID, map[string]any{"reason_code": CodeAuth, "source_ip": payload.SourceIP}); auditErr != nil {
+			return s.auditFailure(&request, peerUID)
+		}
 		return s.failureWithRetry(CodeAuth, "username or password is incorrect", &request, peerUID, result.RetryAfterSeconds)
+	case errors.Is(err, ErrAccountStateUnwritable):
+		// The failure counter could not be persisted: refuse instead of
+		// answering an unrecorded credential attempt.
+		s.auditBestEffort("console.login_failed", "failed", payload.Username, request.RequestID, peerUID, map[string]any{"reason_code": CodeState})
+		return s.failure(CodeState, "console account state could not be written", &request, peerUID)
 	default:
-		s.audit("console.login_failed", "failed", payload.Username, request.RequestID, peerUID, map[string]any{"reason_code": CodeAuth, "source_ip": payload.SourceIP})
+		if _, auditErr := s.audit("console.login_failed", "failed", payload.Username, request.RequestID, peerUID, map[string]any{"reason_code": CodeAuth, "source_ip": payload.SourceIP}); auditErr != nil {
+			return s.auditFailure(&request, peerUID)
+		}
 		return s.failure(CodeAuth, "username or password is incorrect", &request, peerUID)
 	}
 }
@@ -189,22 +219,29 @@ func (s *HelperServer) changePassword(ctx context.Context, request Request, peer
 	if payload.Username == "" {
 		payload.Username = PrincipalAdminID
 	}
-	s.auditIntent("console.password_change", payload.Username, payload.RequestID, peerUID, nil)
+	if _, auditErr := s.audit("console.password_change", "intent", payload.Username, payload.RequestID, peerUID, nil); auditErr != nil {
+		return s.auditFailure(&request, peerUID)
+	}
 	result, err := s.Vault.ChangePassword(ctx, ChangeRequest(payload), s.Host)
 	if err != nil {
 		return s.mapChangePasswordError(err, &request, peerUID)
 	}
 	// The one-time token is single-use; delete the root-only fallback file.
 	_ = s.Vault.Store.RemoveBootstrapToken()
-	s.audit("console.password_change", "succeeded", payload.Username, payload.RequestID, peerUID, map[string]any{
+	receipt, auditErr := s.audit("console.password_change", "succeeded", payload.Username, payload.RequestID, peerUID, map[string]any{
 		"password_revision":     result.PasswordRevision,
 		"root_password_rotated": result.RootPasswordRotated,
+		"token_consumed":        result.TokenConsumed,
 	})
-	return s.success(&request, result)
+	if auditErr != nil {
+		return s.auditFailure(&request, peerUID)
+	}
+	return s.successWithReceipt(&request, result, receipt)
 }
 
 func (s *HelperServer) mapChangePasswordError(err error, request *Request, peerUID uint32) Response {
 	code := CodeAuth
+	message := "password change failed"
 	var typed *Error
 	switch {
 	case errors.As(err, &typed) && typed.Code == "weak_password":
@@ -213,12 +250,17 @@ func (s *HelperServer) mapChangePasswordError(err error, request *Request, peerU
 		return s.failure(CodeAuth, "username or password is incorrect", request, peerUID)
 	case errors.Is(err, ErrRevisionConflict):
 		code = CodeState
+	case errors.Is(err, ErrAccountStateUnwritable):
+		code = CodeState
 	case errors.Is(err, ErrRootRotationFailed):
 		code = CodeInternal
-	case errors.Is(err, ErrBootstrapTokenRequired):
-		code = CodeAuth
+	case errors.Is(err, ErrBootstrapTokenRequired), errors.Is(err, errInvalidCurrentPassword):
+		// A dedicated 401 code: the session is still valid, so the UI shows a
+		// form error instead of logging the operator out (B-1).
+		code = CodeInvalidCurrentPassword
+		message = "current password or one-time console token is incorrect"
 	}
-	return s.failure(code, "password change failed", request, peerUID)
+	return s.failure(code, message, request, peerUID)
 }
 
 // sshEnable opens the 24h window. It re-authenticates the admin password, is
@@ -254,7 +296,7 @@ func (s *HelperServer) sshEnable(ctx context.Context, request Request, peerUID u
 			return nil
 		}
 		if state.Account.LockedUntil != nil && now.Before(*state.Account.LockedUntil) {
-			response = s.failure(CodeAuth, "admin password re-authentication failed", &request, peerUID)
+			response = s.failure(CodeInvalidAdminPassword, "admin password re-authentication failed", &request, peerUID)
 			return nil
 		}
 		if !record.Verify(payload.AdminPassword) {
@@ -263,19 +305,28 @@ func (s *HelperServer) sshEnable(ctx context.Context, request Request, peerUID u
 				until := now.Add(s.Vault.lockout())
 				state.Account.LockedUntil = &until
 			}
-			_ = s.Vault.Store.SaveState(state)
-			response = s.failure(CodeAuth, "admin password re-authentication failed", &request, peerUID)
+			// Fail closed: an unrecorded failure must not be answered at all.
+			if saveErr := s.Vault.Store.SaveState(state); saveErr != nil {
+				response = s.failure(CodeState, "console account state could not be written", &request, peerUID)
+				return nil
+			}
+			response = s.failure(CodeInvalidAdminPassword, "admin password re-authentication failed", &request, peerUID)
 			return nil
 		}
 		state.Account.FailedAttempts = 0
 		state.Account.LockedUntil = nil
 		if state.SSH.Active(now) {
+			// Idempotent: never extend, but do persist the cleared counters.
+			if saveErr := s.Vault.Store.SaveState(state); saveErr != nil {
+				response = s.failure(CodeState, "console account state could not be written", &request, peerUID)
+				return nil
+			}
 			status = state.SSH.Status(now)
 			response = s.success(&request, status)
 			return nil
 		}
 		if timer, err := s.Host.SSHTimerActive(ctx); err != nil || !timer {
-			response = s.failure(CodeSSH, "the ssh expiry timer is not active; refusing to open a window it cannot close", &request, peerUID)
+			response = s.failure(CodeSSH, "the ssh expiry timer is not enabled and active; refusing to open a window it cannot close", &request, peerUID)
 			return nil
 		}
 		hours := max(payload.Hours, 0)
@@ -284,37 +335,77 @@ func (s *HelperServer) sshEnable(ctx context.Context, request Request, peerUID u
 		}
 		expires := now.Add(time.Duration(hours) * time.Hour)
 		derived := payload.AdminPassword + RootPasswordSuffix
-		s.auditIntent("console.ssh_enable", payload.Actor, request.RequestID, peerUID, map[string]any{"expires_at": expires.UTC().Format(time.RFC3339)})
+		if _, auditErr := s.audit("console.ssh_enable", "intent", payload.Actor, request.RequestID, peerUID, map[string]any{"expires_at": expires.UTC().Format(time.RFC3339)}); auditErr != nil {
+			response = s.auditFailure(&request, peerUID)
+			return nil
+		}
+		// Persist the ENABLING intent before the first privileged step, so a
+		// crash between chpasswd/sshd and the commit can never leave the state
+		// "disabled" while sshd is open: the boot guard and the 1 minute
+		// reconciler settle every pending transition closed.
+		previous := state.SSH
+		state.SSH.EnablePending = true
+		state.SSH.DisablePending = false
+		state.SSH.LastError = ""
+		if saveErr := s.Vault.Store.SaveState(state); saveErr != nil {
+			response = s.failure(CodeState, "ssh maintenance state could not be written", &request, peerUID)
+			return nil
+		}
+		// fail rolls back every applied privileged step. A rollback error is
+		// never dropped: an incomplete rollback leaves disable_pending set so the
+		// reconciler and the boot guard retry the close.
+		fail := func(causeCode, message string) {
+			rollbackErr := s.closeWindow(ctx)
+			revert := previous
+			revert.EnablePending = false
+			revert.DisablePending = rollbackErr != nil
+			revert.LastError = causeCode
+			state.SSH = revert
+			if saveErr := s.Vault.Store.SaveState(state); saveErr != nil {
+				// The persisted ENABLING intent stays on disk, so the reconciler
+				// still closes the window.
+				response = s.failure(CodeState, message, &request, peerUID)
+				s.auditBestEffort("console.ssh_enable", "failed", payload.Actor, request.RequestID, peerUID, map[string]any{"reason_code": causeCode, "rollback": "state_unwritable"})
+				return
+			}
+			s.auditBestEffort("console.ssh_enable", "failed", payload.Actor, request.RequestID, peerUID, map[string]any{
+				"reason_code": causeCode, "rollback": rollbackErrorLabel(rollbackErr),
+			})
+			response = s.failure(causeCode, message, &request, peerUID)
+		}
 		if err := s.Host.RotateRootPassword(ctx, derived); err != nil {
-			_ = s.Host.LockRootPassword(ctx)
-			response = s.failure(CodeSSH, "root password could not be derived", &request, peerUID)
+			fail(CodeSSH, "root password could not be derived")
 			return nil
 		}
 		if err := s.Host.ApplySSHD(ctx, true); err != nil {
-			_ = s.Host.LockRootPassword(ctx)
-			_ = s.Host.ApplySSHD(ctx, false)
-			response = s.failure(CodeSSH, "sshd maintenance configuration was rejected", &request, peerUID)
+			fail(CodeSSH, "sshd maintenance configuration was rejected")
 			return nil
 		}
 		opened := now
-		previous := state.SSH
-		state.SSH.Enabled = true
-		state.SSH.OpenedAt = &opened
-		state.SSH.ExpiresAt = &expires
-		state.SSH.OpenedBy = payload.Actor
-		state.SSH.LastTransitionAt = &opened
-		state.SSH.Revision++
-		state.SSH.DisablePending = false
-		state.SSH.LastError = ""
-		if err := s.Vault.Store.SaveState(state); err != nil {
-			state.SSH = previous
-			_ = s.Host.LockRootPassword(ctx)
-			_ = s.Host.ApplySSHD(ctx, false)
+		next := previous
+		next.Enabled = true
+		next.OpenedAt = &opened
+		next.ExpiresAt = &expires
+		next.OpenedBy = payload.Actor
+		next.LastTransitionAt = &opened
+		next.Revision = previous.Revision + 1
+		next.EnablePending = false
+		next.DisablePending = false
+		next.LastError = ""
+		state.SSH = next
+		if saveErr := s.Vault.Store.SaveState(state); saveErr != nil {
+			rollbackErr := s.closeWindow(ctx)
+			revert := previous
+			revert.EnablePending = false
+			revert.DisablePending = rollbackErr != nil
+			revert.LastError = CodeState
+			state.SSH = revert
+			_ = s.Vault.Store.SaveState(state)
 			response = s.failure(CodeState, "ssh maintenance state could not be written", &request, peerUID)
 			return nil
 		}
 		transition = true
-		status = state.SSH.Status(now)
+		status = next.Status(now)
 		response = s.success(&request, status)
 		return nil
 	})
@@ -322,14 +413,26 @@ func (s *HelperServer) sshEnable(ctx context.Context, request Request, peerUID u
 		return s.failure(CodeState, "console state lock failed", &request, peerUID)
 	}
 	if response.OK && transition {
-		receipt := s.audit("console.ssh_enable", "succeeded", payload.Actor, request.RequestID, peerUID, map[string]any{
+		receipt, auditErr := s.audit("console.ssh_enable", "succeeded", payload.Actor, request.RequestID, peerUID, map[string]any{
 			"expires_at":             status.ExpiresAt.UTC().Format(time.RFC3339),
 			"opened_by":              payload.Actor,
 			"root_password_retained": false,
 		})
+		if auditErr != nil {
+			return s.auditFailure(&request, peerUID)
+		}
 		return s.successWithReceipt(&request, status, receipt)
 	}
 	return response
+}
+
+// rollbackErrorLabel renders a rollback failure for the audit trail without
+// ever dropping it.
+func rollbackErrorLabel(err error) string {
+	if err == nil {
+		return "ok"
+	}
+	return "failed"
 }
 
 // disable closes the window immediately, locks root and keeps the drop-in with
@@ -353,16 +456,27 @@ func (s *HelperServer) disable(ctx context.Context, request Request, peerUID uin
 			response = s.failure(CodeState, "console state is unreadable", &request, peerUID)
 			return nil
 		}
-		if !state.SSH.Enabled {
+		if !state.SSH.Enabled && !state.SSH.Pending() {
 			status = state.SSH.Status(now)
 			response = s.success(&request, status)
 			return nil
 		}
-		s.auditIntent("console.ssh_disable", payload.Actor, request.RequestID, peerUID, nil)
+		if _, auditErr := s.audit("console.ssh_disable", "intent", payload.Actor, request.RequestID, peerUID, nil); auditErr != nil {
+			response = s.auditFailure(&request, peerUID)
+			return nil
+		}
+		// Persist DisablePending before closing: a crash inside the close is
+		// retried by the reconciler instead of leaving an open window behind.
+		state.SSH.DisablePending = true
+		state.SSH.LastError = ""
+		if saveErr := s.Vault.Store.SaveState(state); saveErr != nil {
+			response = s.failure(CodeState, "ssh maintenance state could not be written", &request, peerUID)
+			return nil
+		}
 		if err := s.closeWindow(ctx); err != nil {
-			state.SSH.DisablePending = true
 			state.SSH.LastError = CodeSSH
 			_ = s.Vault.Store.SaveState(state)
+			s.auditBestEffort("console.ssh_disable", "failed", payload.Actor, request.RequestID, peerUID, map[string]any{"reason_code": CodeSSH})
 			response = s.failure(CodeSSH, "could not close the sshd maintenance window", &request, peerUID)
 			return nil
 		}
@@ -373,8 +487,11 @@ func (s *HelperServer) disable(ctx context.Context, request Request, peerUID uin
 		state.SSH.LastTransitionAt = &now
 		state.SSH.Revision++
 		state.SSH.DisablePending = false
+		state.SSH.EnablePending = false
 		state.SSH.LastError = ""
-		if err := s.Vault.Store.SaveState(state); err != nil {
+		if saveErr := s.Vault.Store.SaveState(state); saveErr != nil {
+			// The window really is closed, but the disk still says pending, so the
+			// reconciler settles the record on its next run.
 			response = s.failure(CodeState, "ssh maintenance state could not be written", &request, peerUID)
 			return nil
 		}
@@ -387,10 +504,13 @@ func (s *HelperServer) disable(ctx context.Context, request Request, peerUID uin
 		return s.failure(CodeState, "console state lock failed", &request, peerUID)
 	}
 	if response.OK && changed {
-		receipt := s.audit("console.ssh_disable", "succeeded", payload.Actor, request.RequestID, peerUID, map[string]any{
+		receipt, auditErr := s.audit("console.ssh_disable", "succeeded", payload.Actor, request.RequestID, peerUID, map[string]any{
 			"root_password_retained": true,
 			"root_locked":            true,
 		})
+		if auditErr != nil {
+			return s.auditFailure(&request, peerUID)
+		}
 		return s.successWithReceipt(&request, status, receipt)
 	}
 	return response
@@ -409,71 +529,49 @@ func (s *HelperServer) closeWindow(ctx context.Context) error {
 	return nil
 }
 
-// reconcile is the 1-minute timer entry point. An inactive window is untouched.
+// reconcile is the 1-minute timer entry point. It runs under the same state
+// flock as every other read-modify-write, so a stale snapshot can never
+// overwrite a newer session_epoch or window, and it settles every interrupted
+// transition closed. An unreadable state is closed too: the only safe window
+// for unknown state is a closed one.
 func (s *HelperServer) reconcile(ctx context.Context, request Request, peerUID uint32) Response {
 	now := s.now()
-	state, err := s.Vault.Store.LoadState()
-	if err != nil {
-		return s.failure(CodeState, "console state is unreadable", &request, peerUID)
-	}
-	rollback := state.SSH.Enabled && state.SSH.OpenedAt != nil && now.Before(state.SSH.OpenedAt.Add(-5*time.Minute))
-	if !state.SSH.Enabled && !state.SSH.DisablePending {
-		return s.success(&request, state.SSH.Status(now))
-	}
-	if !rollback && !state.SSH.Expired(now) && !state.SSH.DisablePending {
-		return s.success(&request, state.SSH.Status(now))
-	}
-	if err := s.closeWindow(ctx); err != nil {
-		state.SSH.DisablePending = true
-		state.SSH.LastError = CodeSSH
-		_ = s.Vault.Store.SaveState(state)
-		s.audit("console.ssh_reconcile_failed", "failed", "system", "", peerUID, map[string]any{"reason_code": CodeSSH})
-		return s.failure(CodeSSH, "could not close the expired sshd window", &request, peerUID)
-	}
-	expiredAt := state.SSH.ExpiresAt
-	openedBy := state.SSH.OpenedBy
-	state.SSH.Enabled = false
-	state.SSH.OpenedAt = nil
-	state.SSH.ExpiresAt = nil
-	state.SSH.OpenedBy = ""
-	state.SSH.LastAutoDisabledAt = &now
-	state.SSH.LastTransitionAt = &now
-	state.SSH.Revision++
-	state.SSH.DisablePending = false
-	state.SSH.LastError = ""
-	if err := s.Vault.Store.SaveState(state); err != nil {
-		return s.failure(CodeState, "ssh maintenance state could not be written", &request, peerUID)
-	}
-	details := map[string]any{"opened_by": openedBy, "root_password_retained": true, "root_locked": true}
-	if expiredAt != nil {
-		details["expires_at"] = expiredAt.UTC().Format(time.RFC3339)
-	}
-	action := "console.ssh_expired"
-	if rollback {
-		action = "console.clock_rollback"
-	}
-	receipt := s.audit(action, "succeeded", "system", "", peerUID, details)
-	return s.successWithReceipt(&request, state.SSH.Status(now), receipt)
-}
-
-// bootGuard enforces the closed baseline before sshd starts. A missing, corrupt,
-// expired or clock-rolled-back state and any error all end closed.
-func (s *HelperServer) bootGuard(ctx context.Context, request Request, peerUID uint32) Response {
-	now := s.now()
-	state, stateErr := s.Vault.Store.LoadState()
-	rollback := stateErr == nil && state.SSH.Enabled && state.SSH.OpenedAt != nil &&
-		now.Before(state.SSH.OpenedAt.Add(-5*time.Minute))
-	if stateErr == nil && state.SSH.Active(now) && !rollback {
-		if err := s.Host.ApplySSHD(ctx, true); err != nil {
-			_ = s.closeWindow(ctx)
-			return s.failure(CodeSSH, "could not enforce the open window at boot", &request, peerUID)
+	var response Response
+	lockErr := s.Vault.Store.WithLock(func() error {
+		state, stateErr := s.Vault.Store.LoadState()
+		if stateErr != nil {
+			if closeErr := s.closeWindow(ctx); closeErr != nil {
+				s.auditBestEffort("console.ssh_reconcile_failed", "failed", "system", "", peerUID, map[string]any{"reason_code": CodeSSH, "state": "unreadable"})
+				response = s.failure(CodeSSH, "console state is unreadable and the sshd window could not be closed", &request, peerUID)
+				return nil
+			}
+			if _, auditErr := s.audit("console.ssh_expired", "succeeded", "system", "", peerUID, map[string]any{
+				"trigger": "state_unreadable", "root_password_retained": true, "root_locked": true,
+			}); auditErr != nil {
+				response = s.auditFailure(&request, peerUID)
+				return nil
+			}
+			response = s.failure(CodeState, "console state is unreadable; the sshd window was closed", &request, peerUID)
+			return nil
 		}
-		return s.success(&request, state.SSH.Status(now))
-	}
-	if err := s.closeWindow(ctx); err != nil {
-		return s.failure(CodeSSH, "could not enforce the closed baseline at boot", &request, peerUID)
-	}
-	if stateErr == nil && state.SSH.Enabled {
+		rollback := state.SSH.Enabled && state.SSH.OpenedAt != nil && now.Before(state.SSH.OpenedAt.Add(-5*time.Minute))
+		if !state.SSH.Enabled && !state.SSH.Pending() {
+			response = s.success(&request, state.SSH.Status(now))
+			return nil
+		}
+		if !rollback && !state.SSH.Expired(now) && !state.SSH.Pending() {
+			response = s.success(&request, state.SSH.Status(now))
+			return nil
+		}
+		pendingOpen := state.SSH.EnablePending
+		if closeErr := s.closeWindow(ctx); closeErr != nil {
+			state.SSH.DisablePending = true
+			state.SSH.LastError = CodeSSH
+			_ = s.Vault.Store.SaveState(state)
+			s.auditBestEffort("console.ssh_reconcile_failed", "failed", "system", "", peerUID, map[string]any{"reason_code": CodeSSH})
+			response = s.failure(CodeSSH, "could not close the expired sshd window", &request, peerUID)
+			return nil
+		}
 		expiredAt := state.SSH.ExpiresAt
 		openedBy := state.SSH.OpenedBy
 		state.SSH.Enabled = false
@@ -483,21 +581,119 @@ func (s *HelperServer) bootGuard(ctx context.Context, request Request, peerUID u
 		state.SSH.LastAutoDisabledAt = &now
 		state.SSH.LastTransitionAt = &now
 		state.SSH.Revision++
-		if err := s.Vault.Store.SaveState(state); err != nil {
-			return s.failure(CodeState, "ssh maintenance state could not be written at boot", &request, peerUID)
+		state.SSH.DisablePending = false
+		state.SSH.EnablePending = false
+		state.SSH.LastError = ""
+		if saveErr := s.Vault.Store.SaveState(state); saveErr != nil {
+			response = s.failure(CodeState, "ssh maintenance state could not be written", &request, peerUID)
+			return nil
 		}
-		details := map[string]any{"trigger": "boot", "opened_by": openedBy, "root_password_retained": true, "root_locked": true}
+		details := map[string]any{"opened_by": openedBy, "root_password_retained": true, "root_locked": true}
 		if expiredAt != nil {
 			details["expires_at"] = expiredAt.UTC().Format(time.RFC3339)
 		}
-		receipt := s.audit("console.ssh_expired", "succeeded", "system", "", peerUID, details)
-		return s.successWithReceipt(&request, state.SSH.Status(now), receipt)
+		action := "console.ssh_expired"
+		switch {
+		case rollback:
+			action = "console.clock_rollback"
+		case pendingOpen:
+			action = "console.ssh_enable_rolled_back"
+		}
+		receipt, auditErr := s.audit(action, "succeeded", "system", "", peerUID, details)
+		if auditErr != nil {
+			response = s.auditFailure(&request, peerUID)
+			return nil
+		}
+		response = s.successWithReceipt(&request, state.SSH.Status(now), receipt)
+		return nil
+	})
+	if lockErr != nil {
+		return s.failure(CodeState, "console state lock failed", &request, peerUID)
 	}
-	status := SSHStatus{ServerTime: now.UTC(), RootPasswordLogin: false}
-	if stateErr == nil {
-		status = state.SSH.Status(now)
+	return response
+}
+
+// bootGuard enforces the closed baseline before sshd starts. A missing, corrupt,
+// expired, clock-rolled-back or interrupted (pending) state and any error all
+// end closed; when the closed baseline cannot be enforced the unit exits
+// non-zero, and ssh.service has Requires=/After= on this unit so sshd does not
+// start at all.
+func (s *HelperServer) bootGuard(ctx context.Context, request Request, peerUID uint32) Response {
+	now := s.now()
+	var response Response
+	lockErr := s.Vault.Store.WithLock(func() error {
+		state, stateErr := s.Vault.Store.LoadState()
+		rollback := stateErr == nil && state.SSH.Enabled && state.SSH.OpenedAt != nil &&
+			now.Before(state.SSH.OpenedAt.Add(-5*time.Minute))
+		if stateErr == nil && !state.SSH.Pending() && state.SSH.Active(now) && !rollback {
+			if err := s.Host.ApplySSHD(ctx, true); err != nil {
+				// A failed open must be rolled back to closed; a rollback that
+				// itself fails keeps the unit failing so sshd never starts.
+				_ = s.closeWindow(ctx)
+				response = s.failure(CodeSSH, "could not enforce the open window at boot", &request, peerUID)
+				return nil
+			}
+			receipt, auditErr := s.audit("console.ssh_boot_guard", "succeeded", "system", "", peerUID, map[string]any{"trigger": "boot", "window": "open"})
+			if auditErr != nil {
+				response = s.auditFailure(&request, peerUID)
+				return nil
+			}
+			response = s.successWithReceipt(&request, state.SSH.Status(now), receipt)
+			return nil
+		}
+		if err := s.closeWindow(ctx); err != nil {
+			response = s.failure(CodeSSH, "could not enforce the closed baseline at boot", &request, peerUID)
+			return nil
+		}
+		if stateErr == nil && (state.SSH.Enabled || state.SSH.Pending()) {
+			expiredAt := state.SSH.ExpiresAt
+			openedBy := state.SSH.OpenedBy
+			pendingOpen := state.SSH.EnablePending
+			state.SSH.Enabled = false
+			state.SSH.OpenedAt = nil
+			state.SSH.ExpiresAt = nil
+			state.SSH.OpenedBy = ""
+			state.SSH.LastAutoDisabledAt = &now
+			state.SSH.LastTransitionAt = &now
+			state.SSH.Revision++
+			state.SSH.DisablePending = false
+			state.SSH.EnablePending = false
+			state.SSH.LastError = ""
+			if saveErr := s.Vault.Store.SaveState(state); saveErr != nil {
+				response = s.failure(CodeState, "ssh maintenance state could not be written at boot", &request, peerUID)
+				return nil
+			}
+			details := map[string]any{"trigger": "boot", "opened_by": openedBy, "root_password_retained": true, "root_locked": true}
+			if expiredAt != nil {
+				details["expires_at"] = expiredAt.UTC().Format(time.RFC3339)
+			}
+			action := "console.ssh_expired"
+			if pendingOpen {
+				action = "console.ssh_enable_rolled_back"
+			}
+			receipt, auditErr := s.audit(action, "succeeded", "system", "", peerUID, details)
+			if auditErr != nil {
+				response = s.auditFailure(&request, peerUID)
+				return nil
+			}
+			response = s.successWithReceipt(&request, state.SSH.Status(now), receipt)
+			return nil
+		}
+		status := SSHStatus{ServerTime: now.UTC(), RootPasswordLogin: false}
+		if stateErr == nil {
+			status = state.SSH.Status(now)
+		}
+		if _, auditErr := s.audit("console.ssh_boot_guard", "succeeded", "system", "", peerUID, map[string]any{"trigger": "boot", "window": "closed"}); auditErr != nil {
+			response = s.auditFailure(&request, peerUID)
+			return nil
+		}
+		response = s.success(&request, status)
+		return nil
+	})
+	if lockErr != nil {
+		return s.failure(CodeState, "console state lock failed", &request, peerUID)
 	}
-	return s.success(&request, status)
+	return response
 }
 
 func (s *HelperServer) authSeed(request Request, peerUID uint32) Response {
@@ -511,52 +707,73 @@ func (s *HelperServer) authSeed(request Request, peerUID uint32) Response {
 	if !ValidateManagedPrincipal(payload.Principal) {
 		return s.failure(CodeValidation, "seed principal is invalid", &request, peerUID)
 	}
-	result, err := s.Vault.Seed(payload.Principal, payload.Password, payload.Source)
+	if _, auditErr := s.audit("console.seed", "intent", payload.Principal, request.RequestID, peerUID, map[string]any{"source": payload.Source}); auditErr != nil {
+		return s.auditFailure(&request, peerUID)
+	}
+	// The one-time token is delivered inside the same lock and strictly before
+	// the seed commits, so a delivery failure leaves no stranded account.
+	result, err := s.Vault.Seed(payload.Principal, payload.Password, payload.Source, s.deliverBootstrapToken)
 	if err != nil {
 		if errors.Is(err, ErrAlreadySeeded) {
 			return s.failure(CodeState, "console account is already seeded", &request, peerUID)
 		}
+		s.auditBestEffort("console.seed", "failed", payload.Principal, request.RequestID, peerUID, map[string]any{"reason_code": CodeInternal})
 		return s.failure(CodeInternal, "console account could not be seeded", &request, peerUID)
 	}
-	// Deliver the one-time token on the console, with a root-only fallback file.
-	if err := s.deliverBootstrapToken(result.BootstrapToken); err != nil {
-		return s.failure(CodeInternal, "the one-time console token could not be delivered", &request, peerUID)
-	}
-	receipt := s.audit("console.seed", "succeeded", payload.Principal, request.RequestID, peerUID, map[string]any{
+	receipt, auditErr := s.audit("console.seed", "succeeded", payload.Principal, request.RequestID, peerUID, map[string]any{
 		"source": payload.Source, "password_revision": result.Status.PasswordRevision,
 	})
+	if auditErr != nil {
+		return s.auditFailure(&request, peerUID)
+	}
 	return s.successWithReceipt(&request, result.Status, receipt)
 }
 
 // deliverBootstrapToken writes the one-time token to /dev/console, then tty1,
 // then the root-only installer fallback. Delivery must be confirmed before the
-// seed reports success (T4).
+// seed is committed (T4), so every console target is validated as an *active
+// terminal*: a stale tty that accepts bytes nobody reads is not delivery.
 func (s *HelperServer) deliverBootstrapToken(token string) error {
 	if token == "" {
 		return errors.New("bootstrap token is empty")
 	}
 	line := fmt.Sprintf("\nxbits console bootstrap token (single use, 72h): %s\n", token)
+	var failures []error
 	for _, path := range []string{s.ConsolePath, "/dev/tty1"} {
 		if path == "" {
 			continue
 		}
-		console, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0)
+		console, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND|syscall.O_NOCTTY, 0)
 		if err != nil {
+			failures = append(failures, fmt.Errorf("%s: %w", path, err))
+			continue
+		}
+		if s.consoleTTYRequired(path) && !isActiveTTY(console) {
+			_ = console.Close()
+			failures = append(failures, fmt.Errorf("%s: not an active tty", path))
 			continue
 		}
 		_, writeErr := fmt.Fprint(console, line)
-		_ = console.Close()
-		if writeErr == nil {
+		closeErr := console.Close()
+		if writeErr == nil && closeErr == nil {
 			return nil
 		}
+		failures = append(failures, fmt.Errorf("%s: console write failed", path))
 	}
 	if err := os.MkdirAll(filepath.Dir(InstallerBootstrapFallbackPath), 0o700); err != nil {
-		return err
+		return errors.Join(append(failures, err)...)
 	}
-	if err := os.WriteFile(InstallerBootstrapFallbackPath, []byte(token+"\n"), 0o600); err != nil {
-		return err
+	if err := writeFileAtomic(filepath.Dir(InstallerBootstrapFallbackPath), filepath.Base(InstallerBootstrapFallbackPath), []byte(token+"\n"), 0o600); err != nil {
+		return errors.Join(append(failures, fmt.Errorf("installer fallback: %w", err))...)
 	}
 	return nil
+}
+
+// consoleTTYRequired reports whether path must be a real, active terminal. The
+// built-in device paths always must be; an injected ConsolePath is the
+// documented test/dev seam and is written as provided.
+func (s *HelperServer) consoleTTYRequired(path string) bool {
+	return path == defaultConsolePath || path == "/dev/tty1"
 }
 
 func (s *HelperServer) authReset(request Request, peerUID uint32) Response {
@@ -570,11 +787,22 @@ func (s *HelperServer) authReset(request Request, peerUID uint32) Response {
 	if !ValidateManagedPrincipal(payload.Principal) {
 		return s.failure(CodeValidation, "reset principal is invalid", &request, peerUID)
 	}
-	status, err := s.Vault.ResetPassword(payload.Principal, payload.Password)
+	if _, auditErr := s.audit("console.auth_reset", "intent", payload.Principal, request.RequestID, peerUID, map[string]any{"source": payload.Source}); auditErr != nil {
+		return s.auditFailure(&request, peerUID)
+	}
+	// A reset returns the account to UNCOMMISSIONED and re-issues a fresh
+	// single-use token, delivered before the reset commits.
+	status, err := s.Vault.ResetPassword(payload.Principal, payload.Password, s.deliverBootstrapToken)
 	if err != nil {
+		s.auditBestEffort("console.auth_reset", "failed", payload.Principal, request.RequestID, peerUID, map[string]any{"reason_code": CodeInternal})
 		return s.failure(CodeInternal, "console account could not be reset", &request, peerUID)
 	}
-	receipt := s.audit("console.auth_reset", "succeeded", payload.Principal, request.RequestID, peerUID, nil)
+	receipt, auditErr := s.audit("console.auth_reset", "succeeded", payload.Principal, request.RequestID, peerUID, map[string]any{
+		"uncommissioned": true, "token_reissued": true, "password_revision": status.PasswordRevision,
+	})
+	if auditErr != nil {
+		return s.auditFailure(&request, peerUID)
+	}
 	return s.successWithReceipt(&request, status, receipt)
 }
 
@@ -583,11 +811,18 @@ func (s *HelperServer) rotateRootPassword(ctx context.Context, request Request, 
 	if err := decodePayload(request.Payload, &payload); err != nil {
 		return s.failure(CodeProtocol, "rotate-root-password payload is invalid", &request, peerUID)
 	}
+	if _, auditErr := s.audit("console.root_password_rotated", "intent", "root", request.RequestID, peerUID, nil); auditErr != nil {
+		return s.auditFailure(&request, peerUID)
+	}
 	if err := s.Host.RotateRootPassword(ctx, payload.Password); err != nil {
 		_ = s.Host.LockRootPassword(ctx)
+		s.auditBestEffort("console.root_password_rotated", "failed", "root", request.RequestID, peerUID, map[string]any{"reason_code": CodeSSH})
 		return s.failure(CodeSSH, "root password rotation failed", &request, peerUID)
 	}
-	receipt := s.audit("console.root_password_rotated", "succeeded", "root", request.RequestID, peerUID, nil)
+	receipt, auditErr := s.audit("console.root_password_rotated", "succeeded", "root", request.RequestID, peerUID, nil)
+	if auditErr != nil {
+		return s.auditFailure(&request, peerUID)
+	}
 	return s.successWithReceipt(&request, map[string]any{"rotated": true}, receipt)
 }
 
@@ -638,18 +873,18 @@ func (s *HelperServer) failureWithRetry(code, message string, request *Request, 
 		response.RequestID = request.RequestID
 	}
 	if code == CodePeer || code == CodeProtocol || code == CodeOperation {
-		s.audit("console.helper_reject", "failed", "", "", peerUID, map[string]any{"reason_code": code})
+		s.auditBestEffort("console.helper_reject", "failed", "", "", peerUID, map[string]any{"reason_code": code})
 	}
 	return response
 }
 
-func (s *HelperServer) auditIntent(action, principal, requestID string, peerUID uint32, details map[string]any) {
-	s.audit(action, "intent", principal, requestID, peerUID, details)
-}
-
-func (s *HelperServer) audit(action, outcome, principal, requestID string, peerUID uint32, details map[string]any) string {
-	if s.Audit == nil {
-		return ""
+// audit appends one record and fsyncs it. A failure is fatal for the caller: a
+// privileged action must never be reported as successful when its root-owned
+// record could not be committed, and a nil/no-op ledger is refused outright.
+func (s *HelperServer) audit(action, outcome, principal, requestID string, peerUID uint32, details map[string]any) (string, error) {
+	if s.Audit == nil || !s.Audit.Ready() {
+		slog.Error("console helper audit ledger is unavailable", "tag", "xbits-console-control", "action", action)
+		return "", ErrAuditUnavailable
 	}
 	uid := int(peerUID)
 	receipt, err := s.Audit.Append(AuditEvent{
@@ -662,9 +897,27 @@ func (s *HelperServer) audit(action, outcome, principal, requestID string, peerU
 	})
 	if err != nil {
 		slog.Error("console helper audit append failed", "tag", "xbits-console-control", "action", action, "error", err)
-		return ""
+		return "", ErrAuditUnavailable
 	}
-	return receipt
+	return receipt, nil
+}
+
+// auditBestEffort records a decision that already denies the caller, where a
+// missing record cannot widen access.
+func (s *HelperServer) auditBestEffort(action, outcome, principal, requestID string, peerUID uint32, details map[string]any) {
+	if _, err := s.audit(action, outcome, principal, requestID, peerUID, details); err != nil {
+		slog.Error("console helper audit record was not written", "tag", "xbits-console-control", "action", action)
+	}
+}
+
+// auditFailure is the fail-closed answer when the record cannot be committed:
+// the caller is told the action was refused because it could not be audited.
+func (s *HelperServer) auditFailure(request *Request, _ uint32) Response {
+	response := Response{Version: HelperProtocolVersion, OK: false, Code: CodeState, Message: "console audit ledger is unavailable; the action was refused"}
+	if request != nil {
+		response.RequestID = request.RequestID
+	}
+	return response
 }
 
 // ServeSystemdConnection serves one Accept=yes socket-activated connection.

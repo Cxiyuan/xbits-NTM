@@ -585,7 +585,11 @@ Bootstrap token
   then /var/lib/xbits-ntm/installer/web-admin-bootstrap-token.txt, 0600 root).
   Only its versioned SHA-256 hash is stored in bootstrap-token.json (72h, used
   flag). The token is required for the first password change and is not logged,
-  audited or included in any artifact.
+  audited or included in any artifact. /dev/console and /dev/tty1 must be real
+  active terminals; the token is delivered inside the state lock and strictly
+  before the account is committed, so a failed delivery leaves no account and a
+  retry is a clean first seed. `console-helper --offline auth-reset` re-issues a
+  fresh token and returns the account to UNCOMMISSIONED the same way.
 
 SSH maintenance window
   GET/PUT /v1/system/ssh-maintenance expose a fixed <=24h root password login
@@ -597,9 +601,29 @@ SSH maintenance window
   guard and any failure both restore the four "no" gates and lock root with
   passwd -l root. The gateway process is not the timer:
   xbits-console-ssh-expiry.timer runs every minute and
-  xbits-console-ssh-boot-guard.service runs before ssh.service. Units and the
-  helper socket are installed from poc/capture-gateway/deploy/systemd; the
-  gateway needs the xbits-admin supplementary group to reach the 0660 socket.
+  xbits-console-ssh-boot-guard.service runs before ssh.service. The guard is
+  wired with Requires=/After= through
+  ssh.service.d/10-xbits-console-guard.conf, so a guard failure keeps sshd from
+  starting; a window is only opened while the timer is both enabled and active.
+  The open/close transaction persists enable_pending/disable_pending before the
+  first privileged step, so a crash is settled closed by the timer or the next
+  boot. Units and the helper socket are installed from
+  poc/capture-gateway/deploy/systemd; the gateway needs the xbits-admin
+  supplementary group to reach the 0660 socket (tmpfiles.d/xbits-console.conf
+  creates /run/xbits/console as 0750 root:xbits-admin). The root audit ledger
+  is appended under an exclusive file flock with chain verification and fails
+  closed: a privileged action without its fsynced record is refused.
+
+Console error codes
+  POST /v1/ui/session: 401 invalid_credentials (unknown user and wrong password
+  are indistinguishable) and 429 too_many_attempts with Retry-After equal to
+  error.retry_after_seconds. POST /v1/ui/password: mandatory Idempotency-Key
+  (400 idempotency_key_required; same key + same credential body replays the
+  recorded result without rotating root again; same key + different body is 409
+  idempotency_key_conflict), 401 invalid_current_password for a wrong current
+  password or bootstrap token. PUT /v1/system/ssh-maintenance: a wrong admin
+  re-authentication password is 401 invalid_admin_password. Only
+  invalid_credentials ends the browser session; the two form codes keep it.
 
 Recovery
   Console recovery (physical access): run

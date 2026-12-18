@@ -1,6 +1,7 @@
 package consoleauth
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -68,8 +69,19 @@ type auditRecord struct {
 	EntrySHA256 string `json:"entry_sha256"`
 }
 
+// ErrAuditUnavailable means the console audit ledger cannot accept a record.
+// Every caller treats it as fatal: a privileged action without an fsynced
+// root-owned record must never be reported as successful.
+var ErrAuditUnavailable = errors.New("console audit ledger is unavailable")
+
 // Ledger is an append-only hash-chained JSONL console audit ledger. It is a new
 // independent implementation (not the suppress engine ledger).
+//
+// The helper runs as a systemd Accept=yes oneshot, i.e. one process per
+// connection, so a process-local mutex is not enough: every append takes an
+// exclusive flock on the ledger file, re-reads and re-verifies the whole chain
+// inside the lock and only then writes its record. It is therefore impossible
+// for two processes to write the same ledger_seq or to fork the chain.
 type Ledger struct {
 	mu       sync.Mutex
 	path     string
@@ -77,9 +89,11 @@ type Ledger struct {
 	seq      int64
 	lastHash string
 	now      func() time.Time
+	nop      bool
 }
 
-// NewLedger opens (creating if needed) the console audit ledger at path.
+// NewLedger opens (creating if needed) the console audit ledger at path and
+// verifies the existing chain before the first append.
 func NewLedger(path string) (*Ledger, error) {
 	if path == "" {
 		return nil, errors.New("console audit path is empty")
@@ -98,19 +112,45 @@ func NewLedger(path string) (*Ledger, error) {
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return nil, err
 	}
-	seq, lastHash, err := scanLedger(path)
-	if err != nil {
-		return nil, err
-	}
 	file, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY|syscall.O_NOFOLLOW, 0o600)
 	if err != nil {
 		return nil, err
 	}
-	return &Ledger{path: path, file: file, seq: seq, lastHash: lastHash, now: time.Now}, nil
+	ledger := &Ledger{path: path, file: file, now: time.Now}
+	if err := ledger.withLock(func() error {
+		seq, lastHash, err := scanLedger(path)
+		if err != nil {
+			return err
+		}
+		ledger.seq = seq
+		ledger.lastHash = lastHash
+		return nil
+	}); err != nil {
+		_ = file.Close()
+		return nil, err
+	}
+	return ledger, nil
 }
 
-// NewNopLedger returns a ledger that discards records (tests only).
-func NewNopLedger() *Ledger { return &Ledger{} }
+// NewNopLedger returns a ledger that refuses every record. It exists so a
+// misconfigured process fails closed instead of silently dropping audit
+// records: production wiring must always open the real ledger.
+func NewNopLedger() *Ledger { return &Ledger{nop: true} }
+
+// Ready reports whether the ledger can durably accept a record.
+func (l *Ledger) Ready() bool { return l != nil && !l.nop && l.file != nil }
+
+// withLock runs fn under the exclusive cross-process ledger flock.
+func (l *Ledger) withLock(fn func() error) error {
+	if l == nil || l.file == nil {
+		return ErrAuditUnavailable
+	}
+	if err := syscall.Flock(int(l.file.Fd()), syscall.LOCK_EX); err != nil {
+		return fmt.Errorf("lock console audit ledger: %w", err)
+	}
+	defer func() { _ = syscall.Flock(int(l.file.Fd()), syscall.LOCK_UN) }()
+	return fn()
+}
 
 // Close releases the ledger file.
 func (l *Ledger) Close() error {
@@ -123,8 +163,8 @@ func (l *Ledger) Close() error {
 // Append writes and fsyncs one record, returning its receipt. A failure means
 // the privileged action must not be reported as successful.
 func (l *Ledger) Append(event AuditEvent) (string, error) {
-	if l == nil || l.file == nil {
-		return "", nil
+	if !l.Ready() {
+		return "", ErrAuditUnavailable
 	}
 	if event.Schema == "" {
 		event.Schema = AuditSchema
@@ -134,39 +174,63 @@ func (l *Ledger) Append(event AuditEvent) (string, error) {
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	now := time.Now
-	if l.now != nil {
-		now = l.now
+	var receipt string
+	err := l.withLock(func() error {
+		// Re-read the tail inside the lock: another helper process may have
+		// appended since this process started (Accept=yes runs one process per
+		// connection) or since the previous call.
+		seq, lastHash, err := scanLedger(l.path)
+		if err != nil {
+			return err
+		}
+		seq++
+		now := time.Now
+		if l.now != nil {
+			now = l.now
+		}
+		if event.At.IsZero() {
+			event.At = now().UTC()
+		}
+		event.EventID = fmt.Sprintf("console-%06d", seq)
+		entryHash, err := auditEntryHash(seq, lastHash, event)
+		if err != nil {
+			return err
+		}
+		record := auditRecord{AuditEvent: event, LedgerSeq: seq, PrevSHA256: lastHash, EntrySHA256: entryHash}
+		payload, err := json.Marshal(record)
+		if err != nil {
+			return err
+		}
+		payload = append(payload, '\n')
+		if _, err := l.file.Write(payload); err != nil {
+			return err
+		}
+		if err := l.file.Sync(); err != nil {
+			return err
+		}
+		l.seq = seq
+		l.lastHash = entryHash
+		receipt = fmt.Sprintf("console-audit:%06d:%s", seq, entryHash)
+		return nil
+	})
+	if err != nil {
+		return "", err
 	}
-	if event.At.IsZero() {
-		event.At = now().UTC()
-	}
-	l.seq++
-	event.EventID = fmt.Sprintf("console-%06d", l.seq)
+	return receipt, nil
+}
+
+// auditEntryHash recomputes the chained entry hash for one record.
+func auditEntryHash(seq int64, prev string, event AuditEvent) (string, error) {
 	hashPayload, err := json.Marshal(struct {
 		Seq   int64      `json:"ledger_seq"`
 		Prev  string     `json:"prev_sha256"`
 		Event AuditEvent `json:"event"`
-	}{Seq: l.seq, Prev: l.lastHash, Event: event})
+	}{Seq: seq, Prev: prev, Event: event})
 	if err != nil {
 		return "", err
 	}
 	sum := sha256.Sum256(hashPayload)
-	entryHash := hex.EncodeToString(sum[:])
-	record := auditRecord{AuditEvent: event, LedgerSeq: l.seq, PrevSHA256: l.lastHash, EntrySHA256: entryHash}
-	payload, err := json.Marshal(record)
-	if err != nil {
-		return "", err
-	}
-	payload = append(payload, '\n')
-	if _, err := l.file.Write(payload); err != nil {
-		return "", err
-	}
-	if err := l.file.Sync(); err != nil {
-		return "", err
-	}
-	l.lastHash = entryHash
-	return fmt.Sprintf("console-audit:%06d:%s", l.seq, entryHash), nil
+	return hex.EncodeToString(sum[:]), nil
 }
 
 func validateAuditEvent(event AuditEvent) error {
@@ -181,6 +245,10 @@ func validateAuditEvent(event AuditEvent) error {
 	return nil
 }
 
+// scanLedger re-reads the ledger and verifies the whole chain: dense
+// ledger_seq starting at 1, prev_sha256 equal to the previous entry_sha256 and
+// every entry_sha256 recomputed from its own content. A corrupt or tampered
+// ledger is a hard error so the caller fails closed.
 func scanLedger(path string) (int64, string, error) {
 	raw, err := os.ReadFile(path)
 	if err != nil {
@@ -196,8 +264,27 @@ func scanLedger(path string) (int64, string, error) {
 			continue
 		}
 		var record auditRecord
-		if err := json.Unmarshal(line, &record); err != nil {
+		decoder := json.NewDecoder(bytes.NewReader(line))
+		decoder.DisallowUnknownFields()
+		if err := decoder.Decode(&record); err != nil {
 			return 0, "", fmt.Errorf("console audit ledger is corrupt: %w", err)
+		}
+		if err := ensureNoTrailing(decoder); err != nil {
+			return 0, "", fmt.Errorf("console audit ledger is corrupt: %w", err)
+		}
+		wantSeq := seq + 1
+		if record.LedgerSeq != wantSeq {
+			return 0, "", fmt.Errorf("console audit ledger sequence break: record %d where %d was required", record.LedgerSeq, wantSeq)
+		}
+		if record.PrevSHA256 != last {
+			return 0, "", fmt.Errorf("console audit ledger chain break at %d: prev_sha256 does not match the previous entry", record.LedgerSeq)
+		}
+		recomputed, err := auditEntryHash(record.LedgerSeq, record.PrevSHA256, record.AuditEvent)
+		if err != nil {
+			return 0, "", err
+		}
+		if recomputed != record.EntrySHA256 {
+			return 0, "", fmt.Errorf("console audit ledger chain break at %d: entry_sha256 does not match the record", record.LedgerSeq)
 		}
 		seq = record.LedgerSeq
 		last = record.EntrySHA256

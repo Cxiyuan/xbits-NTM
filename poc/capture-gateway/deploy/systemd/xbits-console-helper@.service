@@ -19,9 +19,11 @@ PrivateTmp=yes
 PrivateDevices=yes
 ProtectHome=yes
 ProtectSystem=strict
-# chpasswd needs /etc/shadow + /etc/passwd + /etc/.pwd.lock; the sshd drop-in and
-# the console state are the only other writable paths.
-ReadWritePaths=/etc/ssh/sshd_config.d /etc/shadow /etc/passwd /etc/.pwd.lock /var/lib/xbits-ntm/console /run/xbits/console
+# chpasswd needs /etc/shadow + /etc/passwd + /etc/.pwd.lock and sshd reads the
+# rest of /etc, so the whole /etc tree is writable for this root-only oneshot
+# instead of a hand-maintained file list that silently rots. The sshd drop-in
+# and the console state are the only other writable paths.
+ReadWritePaths=/etc /var/lib/xbits-ntm/console /run/xbits/console
 RestrictAddressFamilies=AF_UNIX
 RestrictNamespaces=yes
 RestrictRealtime=yes

@@ -198,7 +198,9 @@ type passwordChangeRequest struct {
 
 // changeUiPassword implements POST /v1/ui/password. It requires a cookie
 // session plus CSRF (enforced by the transport gate) so a long-lived bearer
-// token can never change the account password.
+// token can never change the account password. An Idempotency-Key is mandatory:
+// the call rotates root and the admin hash, so a retry must replay the recorded
+// result instead of rotating a second time.
 func (s *Server) changeUiPassword(writer http.ResponseWriter, request *http.Request) {
 	service := s.consoleService()
 	identity := identityFromRequest(request)
@@ -210,10 +212,15 @@ func (s *Server) changeUiPassword(writer http.ResponseWriter, request *http.Requ
 		writeError(writer, request, request.Header.Get("X-Request-ID"), http.StatusForbidden, "console_session_required", "a browser session is required to change the password")
 		return
 	}
+	if !s.requireIdempotency(writer, request) {
+		return
+	}
 	body, ok := readConsoleBody(writer, request)
 	if !ok {
 		return
 	}
+	requestID := strings.TrimSpace(request.Header.Get("Idempotency-Key"))
+	cacheKey := request.Method + " " + request.URL.Path + " " + requestID
 	decoder := json.NewDecoder(strings.NewReader(string(body)))
 	decoder.DisallowUnknownFields()
 	var payload passwordChangeRequest
@@ -225,26 +232,78 @@ func (s *Server) changeUiPassword(writer http.ResponseWriter, request *http.Requ
 		writeError(writer, request, request.Header.Get("X-Request-ID"), http.StatusBadRequest, "invalid_request", "request body contains more than one JSON value")
 		return
 	}
-	requestID, _ := singleHeaderValue(request.Header, "Idempotency-Key")
-	if requestID == "" || !consoleauth.ValidRequestID(requestID) {
-		requestID = newRequestID()
+	// The fingerprint covers the normalised credential fields only and is
+	// stored as a digest, never as the passwords themselves.
+	bodyHash := hashBytes(passwordFingerprint(payload))
+	if cached, ok, conflict := s.cachedResponse(cacheKey, bodyHash); ok {
+		// Replay: the recorded body and the recorded (rotated) session are
+		// returned again. Root is not rotated twice.
+		if token, exists := s.rememberedPasswordSession(cacheKey); exists {
+			s.setSessionCookie(writer, request, token)
+		}
+		writeRawJSON(writer, cached.status, cached.body)
+		return
+	} else if conflict {
+		writeError(writer, request, request.Header.Get("X-Request-ID"), http.StatusConflict, "idempotency_key_conflict", "Idempotency-Key was already used with a different request body")
+		return
 	}
 	result, consoleErr := service.ChangePassword(request.Context(), identity.Session, payload.CurrentPassword, payload.NewPassword, payload.BootstrapToken, requestID)
 	if consoleErr != nil {
 		s.writeConsoleError(writer, request, consoleErr)
 		return
 	}
-	s.setSessionCookie(writer, request, result.Session.Token)
 	var rootRotatedAt any
 	if result.RootPasswordRotatedAt != nil {
 		rootRotatedAt = result.RootPasswordRotatedAt.UTC().Format(time.RFC3339)
 	}
-	writeJSON(writer, http.StatusOK, map[string]any{
+	encoded, err := json.Marshal(map[string]any{
 		"password_changed_at":      result.PasswordChangedAt.UTC().Format(time.RFC3339),
 		"root_password_rotated_at": rootRotatedAt,
 		"root_password_rotated":    result.RootPasswordRotated,
 		"session":                  sessionResponse(result.Session),
 	})
+	if err != nil {
+		writeError(writer, request, request.Header.Get("X-Request-ID"), http.StatusInternalServerError, "internal_error", "could not encode response")
+		return
+	}
+	s.setSessionCookie(writer, request, result.Session.Token)
+	s.rememberPasswordReplay(cacheKey, bodyHash, http.StatusOK, encoded, result.Session.Token)
+	writeRawJSON(writer, http.StatusOK, encoded)
+}
+
+// passwordFingerprint builds the canonical byte form of the credential fields
+// used as the Idempotency-Key body fingerprint. Only the digest is stored.
+func passwordFingerprint(payload passwordChangeRequest) []byte {
+	canonical, err := json.Marshal(struct {
+		CurrentPassword string `json:"current_password"`
+		NewPassword     string `json:"new_password"`
+		BootstrapToken  string `json:"bootstrap_token"`
+	}{CurrentPassword: payload.CurrentPassword, NewPassword: payload.NewPassword, BootstrapToken: payload.BootstrapToken})
+	if err != nil {
+		return nil
+	}
+	return canonical
+}
+
+// rememberedPasswordSession returns the rotated session token recorded for a
+// password-change Idempotency-Key.
+func (s *Server) rememberedPasswordSession(cacheKey string) (string, bool) {
+	s.idempotencyMu.Lock()
+	defer s.idempotencyMu.Unlock()
+	token, ok := s.passwordReplays[cacheKey]
+	return token, ok
+}
+
+// rememberPasswordReplay records the response and the rotated session token of
+// one successful password change.
+func (s *Server) rememberPasswordReplay(cacheKey, bodyHash string, status int, body []byte, token string) {
+	s.rememberResponse(cacheKey, bodyHash, status, body)
+	s.idempotencyMu.Lock()
+	defer s.idempotencyMu.Unlock()
+	if s.passwordReplays == nil {
+		s.passwordReplays = make(map[string]string)
+	}
+	s.passwordReplays[cacheKey] = token
 }
 
 // getSSHMaintenance implements GET /v1/system/ssh-maintenance. operator may
@@ -463,9 +522,15 @@ func (s *Server) authorizeV1Request(writer http.ResponseWriter, request *http.Re
 		}
 		identity.Bearer = true
 		if service := s.consoleService(); service != nil {
-			if status, consoleErr := service.AccountStatus(request.Context()); consoleErr == nil {
-				accountMustChange = status.MustChange
+			// Fail closed: a bearer request may only pass while the account state
+			// is readable. If the helper answers 503 the gate must answer 503 too
+			// instead of silently treating the account as commissioned.
+			status, consoleErr := service.AccountStatus(request.Context())
+			if consoleErr != nil {
+				s.writeConsoleError(writer, request, consoleErr)
+				return false
 			}
+			accountMustChange = status.MustChange
 		}
 	case hasCookie:
 		service := s.consoleService()

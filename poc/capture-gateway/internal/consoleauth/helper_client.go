@@ -79,6 +79,11 @@ func (c *HelperClient) Call(ctx context.Context, verb, requestID string, payload
 	if err := decoder.Decode(&response); err != nil {
 		return Response{}, fmt.Errorf("decode console helper reply: %w", err)
 	}
+	// B9: the reply is exactly one JSON value; trailing bytes are a protocol
+	// violation, never something to ignore.
+	if err := ensureNoTrailing(decoder); err != nil {
+		return Response{}, fmt.Errorf("decode console helper reply: %w", err)
+	}
 	if response.Version != HelperProtocolVersion {
 		return Response{}, errors.New("console helper reply protocol version is invalid")
 	}

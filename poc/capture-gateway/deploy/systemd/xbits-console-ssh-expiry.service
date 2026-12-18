@@ -14,7 +14,9 @@ PrivateTmp=yes
 PrivateDevices=yes
 ProtectHome=yes
 ProtectSystem=strict
-ReadWritePaths=/etc/ssh/sshd_config.d /etc/shadow /etc/passwd /etc/.pwd.lock /var/lib/xbits-ntm/console
+# /etc carries the sshd drop-in, shadow/passwd and the pwd lock; the console
+# state is the only other writable path.
+ReadWritePaths=/etc /var/lib/xbits-ntm/console
 RestrictAddressFamilies=AF_UNIX
 RestrictNamespaces=yes
 RestrictRealtime=yes

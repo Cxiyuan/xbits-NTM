@@ -17,6 +17,12 @@ type SSHMaintenanceState struct {
 	Revision           int64      `json:"revision"`
 	LastError          string     `json:"last_error,omitempty"`
 	DisablePending     bool       `json:"disable_pending,omitempty"`
+	// EnablePending is the persisted ENABLING intent: it is written before the
+	// first privileged step of ssh-enable and cleared only after the open
+	// transaction commits. A crash in between leaves the flag set, so the 1
+	// minute reconciler and the boot guard close the window instead of trusting
+	// a half-applied state.
+	EnablePending bool `json:"enable_pending,omitempty"`
 }
 
 // SSHStatus is the frozen GET /v1/system/ssh-maintenance response body.
@@ -37,9 +43,19 @@ func (state SSHMaintenanceState) Expired(now time.Time) bool {
 	return state.Enabled && state.ExpiresAt != nil && !now.Before(*state.ExpiresAt)
 }
 
-// Active reports whether root password SSH should currently be open.
+// Active reports whether root password SSH should currently be open. A pending
+// (half-applied) open or close never counts as an open window.
 func (state SSHMaintenanceState) Active(now time.Time) bool {
+	if state.EnablePending || state.DisablePending {
+		return false
+	}
 	return state.Enabled && state.ExpiresAt != nil && now.Before(*state.ExpiresAt)
+}
+
+// Pending reports whether a transition was interrupted and must be settled
+// closed by the reconciler or the boot guard.
+func (state SSHMaintenanceState) Pending() bool {
+	return state.EnablePending || state.DisablePending
 }
 
 // Status builds the frozen response body; server_time is authoritative for the
