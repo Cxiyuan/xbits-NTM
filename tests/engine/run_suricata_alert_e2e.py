@@ -24,6 +24,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import uuid
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -35,6 +36,7 @@ RUN_DIR = Path("/run/xbits")
 SOCK_DIR = RUN_DIR / "sockets"
 READY_DIR = RUN_DIR / "ready"
 REPORT = Path(os.environ.get("E2E_REPORT", "/tmp/suricata-alert-e2e-report.json"))
+RUN_ID = "suri-e2e-" + uuid.uuid4().hex
 PROBE_ID = "probe-suri-e2e-01"
 IFACE = "eth0"
 ALERT_UID = 1001
@@ -53,10 +55,17 @@ def run(cmd, **kwargs):
     return subprocess.run(cmd, capture_output=True, text=True, **kwargs)
 
 
+def git_command(*args: str) -> str:
+    result = run(["git", *args], cwd=ROOT)
+    if result.returncode != 0:
+        raise SystemExit(f"git {' '.join(args)} failed: {(result.stderr or result.stdout).strip()}")
+    return result.stdout
+
+
 def git_state() -> dict:
-    head = run(["git", "rev-parse", "HEAD"], cwd=ROOT).stdout.strip()
-    tree = run(["git", "rev-parse", "HEAD^{tree}"], cwd=ROOT).stdout.strip()
-    status = run(["git", "status", "--porcelain"], cwd=ROOT).stdout
+    head = git_command("rev-parse", "HEAD").strip()
+    tree = git_command("rev-parse", "HEAD^{tree}").strip()
+    status = git_command("status", "--porcelain")
     return {"head": head, "tree": tree, "clean": status.strip() == "", "status": status}
 
 
@@ -65,9 +74,10 @@ def build_gateway() -> dict:
         raise SystemExit("refusing prebuilt/reused GATEWAY_BIN; the E2E must build from the clean checked-out head")
     state = git_state()
     check("e2e_source_clean", state["clean"], state["status"][:1000])
-    ci_head = os.environ.get("GITHUB_SHA", "")
-    if ci_head:
-        check("e2e_head_is_ci_head", state["head"] == ci_head, f"git={state['head']} GITHUB_SHA={ci_head}")
+    expected_head = os.environ.get("GITHUB_SHA") or os.environ.get("EXPECTED_HEAD")
+    if not expected_head:
+        raise SystemExit("GITHUB_SHA or EXPECTED_HEAD is required; refusing to skip head binding")
+    check("e2e_head_is_ci_head", state["head"] == expected_head, f"git={state['head']} expected={expected_head}")
     if GATEWAY.exists():
         GATEWAY.unlink()
     command = ["go", "build", "-trimpath", "-buildvcs=true", "-o", str(GATEWAY), "./cmd/xbits-kafka-connector-gateway"]
@@ -106,6 +116,7 @@ def write_config(path: Path, brokers: list[str]) -> None:
                 "payload_schema_version": "suricata.eve.v8", "instance_id": "01",
                 "capture_point_id": "cp-suri-e2e", "framing": "newline",
                 "socket_path": str(SOCK_DIR / "suricata-01-alert.sock"),
+                "run_id": RUN_ID,
                 "peer_uid": ALERT_UID, "payload_encoding": "json",
                 "limits": {"max_payload_bytes": 8388608, "max_frame_bytes": 33554432},
             },
@@ -115,6 +126,7 @@ def write_config(path: Path, brokers: list[str]) -> None:
                 "payload_schema_version": "xbits.suppress_audit.v1", "instance_id": "rec-01",
                 "capture_point_id": "cp-suri-e2e", "framing": "length_prefix_u32be",
                 "socket_path": str(SOCK_DIR / "recorder-rec-01-suppress_audit.sock"),
+                "run_id": RUN_ID,
                 "peer_uid": RECORDER_UID, "payload_encoding": "json",
                 "limits": {"max_payload_bytes": 8388608, "max_frame_bytes": 33554432},
             },
@@ -128,16 +140,41 @@ def start_gateway(config: Path, log: Path) -> subprocess.Popen:
     return subprocess.Popen([str(GATEWAY), "--config", str(config)], stdout=handle, stderr=subprocess.STDOUT)
 
 
-def ensure_topic(topic: str) -> None:
+def reset_topic(topic: str) -> None:
     run(["docker", "exec", KAFKA_CONTAINER, "/opt/kafka/bin/kafka-topics.sh",
-         "--bootstrap-server", KAFKA_BOOTSTRAP, "--create", "--if-not-exists",
-         "--topic", topic, "--partitions", "1", "--replication-factor", "1"])
+         "--bootstrap-server", KAFKA_BOOTSTRAP, "--delete", "--if-exists", "--topic", topic])
+    deadline = time.time() + 20
+    while time.time() < deadline:
+        listed = run(["docker", "exec", KAFKA_CONTAINER, "/opt/kafka/bin/kafka-topics.sh",
+                      "--bootstrap-server", KAFKA_BOOTSTRAP, "--list"]).stdout.splitlines()
+        if topic not in listed:
+            break
+        time.sleep(0.5)
+    result = run(["docker", "exec", KAFKA_CONTAINER, "/opt/kafka/bin/kafka-topics.sh",
+                  "--bootstrap-server", KAFKA_BOOTSTRAP, "--create", "--if-not-exists",
+                  "--topic", topic, "--partitions", "1", "--replication-factor", "1"])
+    check(f"topic_recreated_{topic}", result.returncode == 0, (result.stderr or result.stdout)[-500:])
 
 
-def kafka_consume(topic: str, timeout_ms: int = 5000) -> list[dict]:
+def end_offset(topic: str) -> int:
+    result = run(["docker", "exec", KAFKA_CONTAINER, "/opt/kafka/bin/kafka-run-class.sh",
+                  "kafka.tools.GetOffsetShell", "--broker-list", KAFKA_BOOTSTRAP,
+                  "--topic", topic])
+    offsets = []
+    for token in result.stdout.split():
+        if ":" in token:
+            try:
+                offsets.append(int(token.rsplit(":", 1)[1]))
+            except ValueError:
+                pass
+    return max(offsets) if offsets else 0
+
+
+def kafka_consume(topic: str, start_offset: int = 0, timeout_ms: int = 5000) -> list[dict]:
     result = run(["docker", "exec", KAFKA_CONTAINER, "/opt/kafka/bin/kafka-console-consumer.sh",
                   "--bootstrap-server", KAFKA_BOOTSTRAP, "--topic", topic,
-                  "--from-beginning", "--timeout-ms", str(timeout_ms)], timeout=timeout_ms / 1000 + 20)
+                  "--partition", "0", "--offset", str(start_offset),
+                  "--timeout-ms", str(timeout_ms)], timeout=timeout_ms / 1000 + 20)
     rows = []
     for line in result.stdout.splitlines():
         try:
@@ -211,6 +248,10 @@ def read_ack(raw: bytes) -> dict:
     return json.loads(raw[4:4 + length].decode())
 
 
+def audit_id(suffix: str) -> str:
+    return str(uuid.uuid5(uuid.NAMESPACE_URL, RUN_ID + ":" + suffix))
+
+
 def audit_payload(audit_id: str) -> bytes:
     return json.dumps({
         "schema": "xbits.suppress_audit.v1", "audit_id": audit_id,
@@ -257,7 +298,9 @@ def main() -> int:
         os.chmod(directory, 0o777)
 
     for topic in ("xbits.suri.alert", "xbits.control"):
-        ensure_topic(topic)
+        reset_topic(topic)
+    alert_start_offset = end_offset("xbits.suri.alert")
+    control_start_offset = end_offset("xbits.control")
     config = tmp / "gateway.json"
     write_config(config, [KAFKA_BOOTSTRAP])
     init = run([str(GATEWAY), "--config", str(config), "--init-local-state"])
@@ -301,27 +344,36 @@ def main() -> int:
         check("suricata_alert_run", result.returncode == 0, (result.stdout + result.stderr)[-2000:])
         check("alert_socket_after_run", (SOCK_DIR / "suricata-01-alert.sock").exists())
         check("no_second_eve_socket_after_run", not (SOCK_DIR / "suricata-01-eve.sock").exists())
+        alert_end_offset = end_offset("xbits.suri.alert")
+        check("alert_topic_offset_advanced", alert_end_offset > alert_start_offset,
+              f"start={alert_start_offset} end={alert_end_offset}")
         deadline = time.time() + 10
         alerts = []
         while time.time() < deadline:
-            alerts = [e for e in kafka_consume("xbits.suri.alert", 1000)
-                      if e.get("probe_id") == PROBE_ID]
+            alerts = [e for e in kafka_consume("xbits.suri.alert", alert_start_offset, 1000)
+                      if e.get("probe_id") == PROBE_ID
+                      and e.get("keys", {}).get("run_id") == RUN_ID]
             if alerts:
                 break
             time.sleep(0.2)
-        check("suricata_alert_in_kafka", bool(alerts), f"count={len(alerts)}")
+        check("suricata_alert_in_kafka", bool(alerts), f"count={len(alerts)} run={RUN_ID}")
+        check("suricata_alert_run_marker", all(e.get("keys", {}).get("run_id") == RUN_ID for e in alerts),
+              f"run={RUN_ID}")
         payload = alerts[0]["payload"]
         check("suricata_alert_eve_shape", '"event_type":"alert"' in payload and '"signature_id":9000001' in payload, payload[:200])
         check("suricata_seq_started", alerts[0].get("seq") == 1 and alerts[0].get("epoch") == 7, json.dumps({k: alerts[0].get(k) for k in ("epoch", "seq")}))
 
-        audit = audit_payload("eeeeeeee-eeee-4eee-8eee-eeeeeeeeee11")
+        audit1 = audit_payload(audit_id("audit-1"))
+        audit = audit1
         raw = send_as(RECORDER_UID, SOCK_DIR / "recorder-rec-01-suppress_audit.sock",
                       lp(b'{"xbits_suppress_audit_ack_capability":"xbits.suppress_audit.ack.v1"}') + lp(audit))
         check("recorder_audit_ack_present", b'"schema":"xbits.suppress_audit_ack.v1"' in raw, raw[:300].hex())
         ack = read_ack(raw)
         check("recorder_audit_accepted", ack.get("accepted") is True and ack.get("audit_acked") is True, json.dumps(ack))
-        control = [e for e in kafka_consume("xbits.control", 3000)
-                   if e.get("probe_id") == PROBE_ID and "eeeeeeee-eeee-4eee-8eee-eeeeeeeeee11" in e.get("payload", "")]
+        control = [e for e in kafka_consume("xbits.control", control_start_offset, 3000)
+                   if e.get("probe_id") == PROBE_ID
+                   and e.get("keys", {}).get("run_id") == RUN_ID
+                   and audit1.decode() in e.get("payload", "")]
         check("recorder_audit_in_kafka", bool(control), f"count={len(control)}")
 
         # Negative producer ACK: restart with an unreachable broker and the same
@@ -338,7 +390,7 @@ def main() -> int:
             while time.time() < deadline and not (READY_DIR / "recorder-rec-01-suppress_audit.ready").exists():
                 time.sleep(0.1)
             os.chmod(SOCK_DIR / "recorder-rec-01-suppress_audit.sock", 0o777)
-            audit2 = audit_payload("eeeeeeee-eeee-4eee-8eee-eeeeeeeeee12")
+            audit2 = audit_payload(audit_id("audit-2"))
             raw2 = send_as(RECORDER_UID, SOCK_DIR / "recorder-rec-01-suppress_audit.sock",
                            lp(b'{"xbits_suppress_audit_ack_capability":"xbits.suppress_audit.ack.v1"}') + lp(audit2))
             ack2 = read_ack(raw2)
@@ -392,9 +444,11 @@ def main() -> int:
                         ("alert_pcap", pcap)):
         artifacts[label] = {"path": str(path), "sha256": hashlib.sha256(path.read_bytes()).hexdigest()}
     artifacts["suricata_yaml_container"] = {"path": "/etc/suricata/suricata.yaml", "sha256": container_yaml_sha}
-    report = {"checks": checks, "gateway": str(GATEWAY),
+    report = {"checks": checks, "run_id": RUN_ID, "gateway": str(GATEWAY),
               "gateway_sha256": hashlib.sha256(GATEWAY.read_bytes()).hexdigest(),
               "suricata_image": SURICATA_IMAGE, "source": source,
+              "topic_offsets": {"alert_start": alert_start_offset, "alert_end": alert_end_offset,
+                                "control_start": control_start_offset},
               "artifacts": artifacts}
     REPORT.parent.mkdir(parents=True, exist_ok=True)
     REPORT.write_text(json.dumps(report, indent=2) + "\n")

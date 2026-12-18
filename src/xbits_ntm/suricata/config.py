@@ -19,6 +19,17 @@ SURICATA_EVE_ALERT_TYPES = ("alert",)
 # r3 EVE output must be a Unix socket, never a local file.
 SURICATA_EVE_SOCKET_FILETYPES = ("unix_stream", "unix_dgram")
 
+# Complete inner-key allowlist for the alert EVE output. Payload/packet/
+# metadata keys are rejected fail-closed.
+SURICATA_EVE_ALLOWED_KEYS = (
+    "enabled",
+    "filetype",
+    "filename",
+    "community-id",
+    "community-id-seed",
+    "types",
+)
+
 # Top-level keys that can override/mask the verified outputs or inject hidden
 # configuration (legacy gate `mode` precedence, Suricata include/runmode, or
 # legacy direct top-level output blocks). Rejected fail-closed.
@@ -181,6 +192,12 @@ def verify_suricata_config(
             if isinstance(item, Mapping):
                 output_names.extend(str(name) for name in item)
     unknown_outputs = sorted(name for name in output_names if name not in {"eve-log", "pcap-log"})
+    unknown_eve_keys: list[str] = []
+    for block in _output_blocks(config, "eve-log"):
+        for key in block:
+            if str(key) not in SURICATA_EVE_ALLOWED_KEYS:
+                unknown_eve_keys.append(str(key))
+    unknown_eve_keys = sorted(set(unknown_eve_keys))
     pcap_blocks = _output_blocks(config, "pcap-log")
     eve_blocks = _output_blocks(config, "eve-log")
 
@@ -240,6 +257,12 @@ def verify_suricata_config(
             ["eve-log", "pcap-log"],
             sorted(set(output_names)),
             not unknown_outputs,
+        ),
+        ConfigCheck(
+            "eve-log.keys",
+            list(SURICATA_EVE_ALLOWED_KEYS),
+            unknown_eve_keys,
+            not unknown_eve_keys,
         ),
         ConfigCheck("pcap-log.count", 1, len(pcap_blocks), len(pcap_blocks) == 1),
         ConfigCheck(

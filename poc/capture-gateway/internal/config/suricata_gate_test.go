@@ -90,6 +90,9 @@ func TestSuricataStaticGateReverseMutationsFailClosed(t *testing.T) {
 		{"top-level include override", strings.Replace(text, "---\n", "---\ninclude: hidden.yaml\n", 1), "override keys"},
 		{"top-level direct eve-log override", strings.Replace(text, "---\n", "---\neve-log:\n  types: [alert]\n", 1), "override keys"},
 		{"eve output disabled", strings.Replace(text, "      enabled: yes\n", "      enabled: no\n", 1), "enabled"},
+		{"eve payload inner key", strings.Replace(text, "      types:\n", "      payload: yes\n      types:\n", 1), "allowlist"},
+		{"eve packet inner key", strings.Replace(text, "      types:\n", "      packet: yes\n      types:\n", 1), "allowlist"},
+		{"eve unknown inner key", strings.Replace(text, "      types:\n", "      metadata: yes\n      types:\n", 1), "allowlist"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

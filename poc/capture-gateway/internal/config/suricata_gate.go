@@ -328,6 +328,32 @@ func parseOutputBlocks(lines []string) ([]yamlBlock, error) {
 	return blocks, nil
 }
 
+// allowedEveLogKeys is the complete inner-key whitelist for the alert EVE
+// output. Unknown keys (payload/packet/metadata or future module options) are
+// rejected fail-closed instead of being silently ignored.
+var allowedEveLogKeys = map[string]bool{
+	"enabled":           true,
+	"filetype":          true,
+	"filename":          true,
+	"community-id":      true,
+	"community-id-seed": true,
+	"types":             true,
+}
+
+func validateEveLogKeys(block yamlBlock) error {
+	for key := range block.values {
+		if !allowedEveLogKeys[key] {
+			return fmt.Errorf("suricata eve-log key %q is not in the frozen allowlist (payload/payload-buffer-size/payload-printable/packet/metadata are rejected)", key)
+		}
+	}
+	for key := range block.lists {
+		if !allowedEveLogKeys[key] {
+			return fmt.Errorf("suricata eve-log list key %q is not in the frozen allowlist", key)
+		}
+	}
+	return nil
+}
+
 func parseBool(value string) (bool, bool) {
 	switch strings.ToLower(strings.TrimSpace(value)) {
 	case "yes", "true", "on", "1":
@@ -458,6 +484,11 @@ func VerifySuricataConfigText(text string) (SuricataConfigGate, error) {
 
 	if len(eveBlocks) != 1 {
 		return gate, fmt.Errorf("suricata config must contain exactly one alert eve-log output block (found %d); a second non-alert EVE output is rejected", len(eveBlocks))
+	}
+	for _, block := range eveBlocks {
+		if err := validateEveLogKeys(block); err != nil {
+			return gate, err
+		}
 	}
 	alertBlock := eveBlocks[0]
 	alertTypes := blockTypes(alertBlock)

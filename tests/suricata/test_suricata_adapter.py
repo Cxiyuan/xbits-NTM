@@ -519,6 +519,7 @@ class SuricataAdapterTests(unittest.TestCase):
             "config.override_keys",
             "config.outputs",
             "config.outputs.blocks",
+            "eve-log.keys",
             "pcap-log.count",
             "pcap-log.enabled",
             "eve-log.outputs",
@@ -579,6 +580,15 @@ class SuricataAdapterTests(unittest.TestCase):
         alert_mixed = verifier_for(deploy_text.replace("        - alert\n", "        - alert\n        - tls\n", 1))
         self.assertFalse(alert_mixed.ok)
         self.assertIn("eve-log.alert.types", [check.path for check in alert_mixed.failures])
+
+        for name, inner in (
+            ("payload", "      payload: yes\n"),
+            ("predicted invalid inner key", "      packet: yes\n"),
+            ("unknown inner key", "      metadata: yes\n"),
+        ):
+            result = verifier_for(deploy_text.replace("      types:\n", inner + "      types:\n", 1))
+            self.assertFalse(result.ok, name)
+            self.assertIn("eve-log.keys", [check.path for check in result.failures], name)
 
         for old, new, want_path in (
             ("      filetype: unix_stream\n", "      filetype: regular\n", "eve-log.alert.filetype"),

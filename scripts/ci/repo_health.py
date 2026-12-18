@@ -4410,12 +4410,22 @@ def check_suricata_static_gate() -> str:
         raise AssertionError(f"suricata outputs must be exactly eve-log+pcap-log, got {sorted(names)}")
     go_gate = (ROOT / "poc" / "capture-gateway" / "internal" / "config" / "suricata_gate.go").read_text(encoding="utf-8")
     py_gate = (ROOT / "src" / "xbits_ntm" / "suricata" / "config.py").read_text(encoding="utf-8")
-    for token in ("may only contain eve-log and pcap-log", '"unix-command"', '"payload"', '"packet"', '"logging"', '"stats"'):
+    for token in ("may only contain eve-log and pcap-log", '"unix-command"', '"payload"', '"packet"', '"logging"', '"stats"', "allowedEveLogKeys", "community-id-seed"):
         if token not in go_gate:
             raise AssertionError(f"Go Suricata gate is missing whitelist token {token!r}")
-    for token in ("unknown_outputs", '"unix-command"', '"payload"', '"packet"', '"logging"', '"stats"'):
+    for token in ("unknown_outputs", '"unix-command"', '"payload"', '"packet"', '"logging"', '"stats"', "SURICATA_EVE_ALLOWED_KEYS", "community-id-seed"):
         if token not in py_gate:
             raise AssertionError(f"Python Suricata gate is missing whitelist token {token!r}")
+    for item in outputs:
+        if not isinstance(item, dict):
+            continue
+        for name, block in item.items():
+            if name != "eve-log":
+                continue
+            if isinstance(block, dict):
+                unknown = set(block) - {"enabled", "filetype", "filename", "community-id", "community-id-seed", "types"}
+                if unknown:
+                    raise AssertionError(f"deploy/suricata.yaml alert eve-log has unknown inner keys {sorted(unknown)}")
     return "CI, compose, deploy YAML and both static gates enforce the eve-log+pcap-log output whitelist"
 
 
