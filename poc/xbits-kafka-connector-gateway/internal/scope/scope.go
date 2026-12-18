@@ -304,10 +304,8 @@ func SaveCheckpoint(path string, cp Checkpoint) error {
 			return err
 		}
 		_ = existing
-	} else if _, identityFound, identityErr := checkRegularFile(checkpointIdentityPath(path), true); identityErr != nil {
+	} else if _, _, identityErr := checkRegularFile(checkpointIdentityPath(path), true); identityErr != nil {
 		return identityErr
-	} else if !identityFound {
-		// No current file and no identity: first write for this scope.
 	}
 	data, err := json.MarshalIndent(cp, "", "  ")
 	if err != nil {
