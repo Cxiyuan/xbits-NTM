@@ -862,8 +862,9 @@ Operational rules:
   - Rotation uses a new key and a higher binding_epoch. The old key stays valid
     for a 30-day hard overlap measured from rotation time, or until the new
     key's first successful request, whichever is earlier; a key approved more
-    than 30 days ago still gets the full post-rotation 30 days. Re-enroll from
-    the console.
+    than 30 days ago still gets the full post-rotation 30 days. If the new key
+    never signs successfully within 30 days, the old key retires at the cap
+    (never at now) and the new key returns to pending for console re-enroll.
   - Revocation is driven only by a platform-signed object with two distinct
     approvers and a valid time window. It stops the control plane only; packet
     capture and the local identity audit continue. 401/403 are unsigned signals:

@@ -397,7 +397,9 @@ block below, so an endpoint can only be exempted by listing it here.
   implementation; after #116 merges it imports `platformtrust.LeafSHA256` and
   deletes the local function. Rotation keeps
   the old key usable for a 30-day hard overlap measured from rotation time, or
-  until the new key's first successful request, whichever comes first. Revocation only stops the control
+  until the new key's first successful request, whichever comes first. If the
+  new key never succeeds within 30 days, the old key retires at the cap (never
+  at now) and the new key returns to re-enroll. Revocation only stops the control
   plane; capture continues and the local identity audit stays intact. 401/403
   are unsigned signals: they fail the current request and drive backoff, never
   clear pending/approved state or imply revocation. Revocation is driven only

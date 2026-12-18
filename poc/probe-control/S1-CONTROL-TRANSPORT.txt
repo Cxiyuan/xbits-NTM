@@ -211,7 +211,9 @@ rotation time, or until the new key's first successful signed request,
 whichever comes first. A key approved more than 30 days before the rotation
 still gets the full 30-day post-rotation overlap; retire_after is never
 silently reduced to now. The old key's retire_after is set to that earlier
-boundary. Console re-enroll
+boundary. If the new key never signs successfully within 30 days, at the cap
+the old key retires at the cap (not at now) and the new key returns to pending
+so the console must re-enroll it. Console re-enroll
 is supported: a new token, a new key pair and a higher binding_epoch. A pending
 or failed rotation leaves the last valid binding intact and keeps the old key
 usable until its boundary.
@@ -318,7 +320,8 @@ AC-17  Body/response size limits enforced before parsing.
 AC-18  Strict JSON parse is the last verification step.
 AC-19  Rotation overlap is at least 30 days.
 AC-20  Console re-enroll uses a new key and higher binding_epoch; first new-key
-       success may end the old overlap early.
+       success may end the old overlap early; no success within 30 days retires
+       the old key at the cap and returns the new key to re-enroll.
 AC-21  Revocation stops control only; capture continues and local audit remains.
 AC-22  Revocation requires a signed object with two distinct approvers.
 AC-23  401/403 are unsigned signals: this request fails, state stays, no revoke.
