@@ -791,7 +791,7 @@ func (r *EvidenceRecorder) Audits() []EvidenceAudit {
 	return out
 }
 
-// Metrics returns the status/evidence metric payload for the mTLS status
+// Metrics returns the status/evidence metric payload for the control status
 // endpoint and management status, including per-row conservation and object
 // integrity reconciliation results.
 func (r *EvidenceRecorder) Metrics() map[string]any {

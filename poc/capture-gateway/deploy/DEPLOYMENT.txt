@@ -785,3 +785,12 @@ The verb never deletes the checkpoint, marker, high-water or state files. If the
 scope is fail-closed after a real sync/rename crash, use the confirmed
 `--reset-local-state --confirm-local-state-reset --reset-epoch <higher>` path
 documented in LOCAL-STATE.txt section 9; do not copy or delete files by hand.
+
+S1 suppression transport split (PR #113): this branch does not start an inbound
+mTLS suppression listener. Suppression enabled means the non-transport control
+runtime only (TTL expiry, local override polling, local audit ledger and the
+optional connector audit mirror). `deploy/config.example.json` has no
+listen/cert_file/key_file/client_ca_file and the key registry has no client
+certificate binding. The identity PR will add platform TLS plus per-probe HMAC
+enrollment/rotation/revoke and keep Ed25519 command signatures; until then no
+inbound S1 control endpoint is advertised.

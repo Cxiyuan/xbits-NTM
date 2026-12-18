@@ -847,13 +847,13 @@ type ProcessOptions struct {
 	PrincipalScope *Scope
 	ClockSkew      time.Duration
 	// r3 context fail-open controls (s1-review-scenarios context_fail_open_cases).
-	MalformedFrame      bool
-	Disconnect          bool
-	AuthValid           *bool
-	MTLSIdentityMatches *bool
-	RulesetReloadOK     *bool
-	LedgerValid         *bool
-	AuditAvailable      *bool
+	MalformedFrame           bool
+	Disconnect               bool
+	AuthValid                *bool
+	TransportIdentityMatches *bool
+	RulesetReloadOK          *bool
+	LedgerValid              *bool
+	AuditAvailable           *bool
 }
 
 func (t *Table) scopeMatchesLocked(cmdScope Scope) bool {
@@ -1031,10 +1031,10 @@ func (t *Table) ProcessCommand(raw []byte, opts ProcessOptions) Ack {
 		return fail("SUP_DISCONNECTED", "disconnect", "control connection disconnected")
 	}
 	if opts.AuthValid != nil && !*opts.AuthValid {
-		return fail("SUP_AUTH_INVALID", "auth_invalid", "mTLS authentication invalid")
+		return fail("SUP_AUTH_INVALID", "auth_invalid", "control authentication invalid")
 	}
-	if opts.MTLSIdentityMatches != nil && !*opts.MTLSIdentityMatches {
-		return fail("SUP_IDENTITY_MISMATCH", "identity_mismatch", "mTLS identity does not match scope")
+	if opts.TransportIdentityMatches != nil && !*opts.TransportIdentityMatches {
+		return fail("SUP_IDENTITY_MISMATCH", "identity_mismatch", "transport identity does not match scope")
 	}
 	if opts.RulesetReloadOK != nil && !*opts.RulesetReloadOK {
 		return fail("SUP_RULESET_RELOAD_FAILED", "ruleset_reload", "ruleset reload failed")

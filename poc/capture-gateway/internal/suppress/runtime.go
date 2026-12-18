@@ -2,7 +2,7 @@ package suppress
 
 import "time"
 
-// StatusSnapshot is the runtime control/status view exposed by the S1 mTLS
+// StatusSnapshot is the runtime control/status view exposed by the S1 control
 // status endpoint (current epoch, last applied seq, active entries/capacity,
 // override switch, audit/counter health, alerts and ledger health).
 type StatusSnapshot struct {
@@ -118,7 +118,7 @@ func (t *Table) RecordAuditUplinkFailure(detail string, now time.Time) {
 }
 
 // FailOpen records a control-plane security failure outside command parsing
-// (for example mTLS/auth identity or control disconnect): clear entries and
+// (for example transport/auth identity or control disconnect): clear entries and
 // applied_requests, preserve epoch/last_applied_seq, audit fail_open_cleared.
 func (t *Table) FailOpen(code, failureClass, detail string) Outcome {
 	outcome := makeSecurityOutcome(code, failureClass)

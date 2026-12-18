@@ -78,10 +78,6 @@
   },
   "suppression": {
     "enabled": false,
-    "listen": "127.0.0.1:8443",
-    "cert_file": "/etc/xbits-ntm/capture-gateway/suppress-server.pem",
-    "key_file": "/etc/xbits-ntm/capture-gateway/suppress-server-key.pem",
-    "client_ca_file": "/etc/xbits-ntm/capture-gateway/suppress-client-ca.pem",
     "probe_id": "probe-review-01",
     "iface": "eth0",
     "ruleset_snapshot_file": "/etc/xbits-ntm/capture-gateway/ruleset-snapshot.json",

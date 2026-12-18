@@ -354,7 +354,7 @@ func TestR3ScenariosContextsClearReissueAndRestartEpoch(t *testing.T) {
 		}
 		if value, ok := testCase.Context["mtls_identity_matches"].(bool); ok {
 			v := value
-			opts.MTLSIdentityMatches = &v
+			opts.TransportIdentityMatches = &v
 		}
 		if value, ok := testCase.Context["ruleset_reload_ok"].(bool); ok {
 			v := value

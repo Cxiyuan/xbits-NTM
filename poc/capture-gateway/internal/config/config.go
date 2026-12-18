@@ -167,15 +167,11 @@ type ManagementConfig struct {
 	AuthTokenEnv string `json:"auth_token_env"`
 }
 
-// SuppressionConfig configures the r3 S1 independent mTLS control server
-// (POST /v1/suppressions, GET /v1/suppressions/status) and its local safety
-// controls. It is disabled by default.
+// SuppressionConfig configures the non-transport S1 suppression safety
+// controls (signed command verification, table/TTL/override, audit/evidence).
+// Inbound mTLS is not part of this branch and moves to the identity PR.
 type SuppressionConfig struct {
 	Enabled                       bool                   `json:"enabled"`
-	Listen                        string                 `json:"listen"`
-	CertFile                      string                 `json:"cert_file"`
-	KeyFile                       string                 `json:"key_file"`
-	ClientCAFile                  string                 `json:"client_ca_file"`
 	ProbeID                       string                 `json:"probe_id"`
 	Iface                         string                 `json:"iface"`
 	RulesetSnapshotFile           string                 `json:"ruleset_snapshot_file"`
@@ -195,15 +191,11 @@ type SuppressionConfig struct {
 	Keys                          []SuppressionKeyConfig `json:"keys"`
 }
 
-// SuppressionKeyConfig binds a signing key_id and its status to a named mTLS
-// client certificate (SHA-256 fingerprint or exact CommonName). The command
-// key_id must be active and bound to the authenticated client certificate.
+// SuppressionKeyConfig registers one Ed25519 command-signing key.
 type SuppressionKeyConfig struct {
-	KeyID            string `json:"key_id"`
-	Status           string `json:"status"`
-	PublicKeyFile    string `json:"public_key_file"`
-	ClientCertSHA256 string `json:"client_cert_sha256,omitempty"`
-	ClientSubject    string `json:"client_subject,omitempty"`
+	KeyID         string `json:"key_id"`
+	Status        string `json:"status"`
+	PublicKeyFile string `json:"public_key_file"`
 }
 
 // Default is the P0 configuration table. The three engine entries are the
@@ -266,7 +258,6 @@ func Default() Config {
 		},
 		Suppression: SuppressionConfig{
 			Enabled:              false,
-			Listen:               "127.0.0.1:8443",
 			MaxEntries:           4096,
 			ClockSkewSeconds:     5,
 			InitialEpoch:         1,
@@ -768,8 +759,6 @@ func (c SuppressionConfig) validate() []error {
 	}
 	var problems []error
 	for name, value := range map[string]string{
-		"suppression.listen": c.Listen, "suppression.cert_file": c.CertFile,
-		"suppression.key_file": c.KeyFile, "suppression.client_ca_file": c.ClientCAFile,
 		"suppression.probe_id": c.ProbeID, "suppression.iface": c.Iface,
 		"suppression.ruleset_snapshot_file": c.RulesetSnapshotFile,
 	} {
@@ -814,7 +803,6 @@ func (c SuppressionConfig) validate() []error {
 		problems = append(problems, errors.New("suppression.keys must contain at least one key"))
 	}
 	seen := make(map[string]struct{}, len(c.Keys))
-	activeBound := 0
 	for index, key := range c.Keys {
 		prefix := fmt.Sprintf("suppression.keys[%d]", index)
 		if strings.TrimSpace(key.KeyID) == "" {
@@ -832,19 +820,6 @@ func (c SuppressionConfig) validate() []error {
 		if strings.TrimSpace(key.PublicKeyFile) == "" {
 			problems = append(problems, fmt.Errorf("%s.public_key_file is required", prefix))
 		}
-		if key.Status == "active" {
-			if strings.TrimSpace(key.ClientCertSHA256) == "" && strings.TrimSpace(key.ClientSubject) == "" {
-				problems = append(problems, fmt.Errorf("%s active key requires client_cert_sha256 or client_subject binding", prefix))
-			} else {
-				activeBound++
-			}
-		}
-		if key.ClientCertSHA256 != "" && len(key.ClientCertSHA256) != 64 {
-			problems = append(problems, fmt.Errorf("%s.client_cert_sha256 must be 64 hex chars", prefix))
-		}
-	}
-	if len(c.Keys) > 0 && activeBound == 0 {
-		problems = append(problems, errors.New("suppression.keys must include at least one active client-bound key"))
 	}
 	return problems
 }

@@ -7,25 +7,20 @@ import (
 
 func validSuppressionConfig() SuppressionConfig {
 	return SuppressionConfig{
-		Enabled:             true,
-		Listen:              "127.0.0.1:8443",
-		CertFile:            "/etc/xbits/suppress-server.pem",
-		KeyFile:             "/etc/xbits/suppress-server-key.pem",
-		ClientCAFile:        "/etc/xbits/suppress-client-ca.pem",
-		ProbeID:             "probe-review-01",
-		Iface:               "eth0",
-		RulesetSnapshotFile: "/etc/xbits/ruleset-snapshot.json",
-		MaxEntries:          4096,
-		ClockSkewSeconds:    5,
-		InitialEpoch:        1,
+		Enabled:              true,
+		ProbeID:              "probe-review-01",
+		Iface:                "eth0",
+		RulesetSnapshotFile:  "/etc/xbits/ruleset-snapshot.json",
+		MaxEntries:           4096,
+		ClockSkewSeconds:     5,
+		InitialEpoch:         1,
 		AuditQueueCapacity:   1024,
 		AuditLogFile:         "/var/lib/xbits-ntm/suppress-audit.jsonl",
 		CommandRatePerSecond: 20,
 		CommandRateBurst:     100,
 		Keys: []SuppressionKeyConfig{{
 			KeyID: "platform-suppress-review-2026-12", Status: "active",
-			PublicKeyFile:    "/etc/xbits/test-only-ed25519-public.pem",
-			ClientCertSHA256: strings.Repeat("a", 64),
+			PublicKeyFile: "/etc/xbits/test-only-ed25519-public.pem",
 		}},
 	}
 }
@@ -60,7 +55,6 @@ func TestSuppressionConfigValidation(t *testing.T) {
 		mutate func(*SuppressionConfig)
 		want   string
 	}{
-		{"listen empty", func(c *SuppressionConfig) { c.Listen = "" }, "suppression.listen is required"},
 		{"max entries zero", func(c *SuppressionConfig) { c.MaxEntries = 0 }, "max_entries"},
 		{"max entries high", func(c *SuppressionConfig) { c.MaxEntries = 4097 }, "max_entries"},
 		{"clock skew high", func(c *SuppressionConfig) { c.ClockSkewSeconds = 6 }, "clock_skew_seconds"},
@@ -75,16 +69,8 @@ func TestSuppressionConfigValidation(t *testing.T) {
 		{"keys empty", func(c *SuppressionConfig) { c.Keys = nil }, "must contain at least one key"},
 		{"duplicate key", func(c *SuppressionConfig) { c.Keys = append(c.Keys, c.Keys[0]) }, "duplicated"},
 		{"bad status", func(c *SuppressionConfig) { c.Keys[0].Status = "disabled" }, "status must be active or revoked"},
-		{"missing binding", func(c *SuppressionConfig) { c.Keys[0].ClientCertSHA256 = "" }, "client_cert_sha256 or client_subject"},
-		{"bad fingerprint", func(c *SuppressionConfig) { c.Keys[0].ClientCertSHA256 = "abc" }, "64 hex"},
-		{"revoked only", func(c *SuppressionConfig) { c.Keys[0].Status = "revoked" }, "at least one active"},
-		{"revoked no binding allowed", func(c *SuppressionConfig) {
+		{"revoked only is valid without an active command key", func(c *SuppressionConfig) {
 			c.Keys[0].Status = "revoked"
-			c.Keys[0].ClientCertSHA256 = ""
-			c.Keys = append(c.Keys, SuppressionKeyConfig{
-				KeyID: "secondary", Status: "active", PublicKeyFile: "/tmp/pub2.pem",
-				ClientSubject: "suppress-controller",
-			})
 		}, ""},
 	}
 	for _, tc := range cases {
@@ -119,7 +105,7 @@ func TestDeployConfigExampleLoadsWithSuppressionDisabled(t *testing.T) {
 	if cfg.Suppression.Enabled {
 		t.Fatal("deploy config example must keep S1 suppression disabled by default")
 	}
-	if cfg.Suppression.Listen == "" || cfg.Suppression.MaxEntries != 4096 || cfg.Suppression.ClockSkewSeconds != 5 {
+	if cfg.Suppression.MaxEntries != 4096 || cfg.Suppression.ClockSkewSeconds != 5 {
 		t.Fatalf("deploy config example suppression defaults = %+v", cfg.Suppression)
 	}
 }

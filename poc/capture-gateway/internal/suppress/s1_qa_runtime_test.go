@@ -48,10 +48,6 @@ func qaRuntimeConfig(t *testing.T, dir string) (config.SuppressionConfig, *testS
 	writeQAPublicKey(t, signer, pubPath)
 	return config.SuppressionConfig{
 		Enabled:              true,
-		Listen:               "127.0.0.1:0",
-		CertFile:             filepath.Join(dir, "server.pem"),
-		KeyFile:              filepath.Join(dir, "server-key.pem"),
-		ClientCAFile:         filepath.Join(dir, "ca.pem"),
 		ProbeID:              "probe-review-01",
 		Iface:                "eth0",
 		RulesetSnapshotFile:  rulesetPath,
@@ -64,7 +60,6 @@ func qaRuntimeConfig(t *testing.T, dir string) (config.SuppressionConfig, *testS
 		CommandRateBurst:     100,
 		Keys: []config.SuppressionKeyConfig{{
 			KeyID: "ephemeral-test-key", Status: "active", PublicKeyFile: pubPath,
-			ClientSubject: "suppress-controller",
 		}},
 	}, signer
 }
@@ -72,12 +67,12 @@ func qaRuntimeConfig(t *testing.T, dir string) (config.SuppressionConfig, *testS
 func TestB1RuntimeFromConfigWiresPersistentFileAuditLedger(t *testing.T) {
 	dir := t.TempDir()
 	cfg, signer := qaRuntimeConfig(t, dir)
-	table, bindings, err := RuntimeFromConfig(cfg)
+	table, err := RuntimeFromConfig(cfg)
 	if err != nil {
 		t.Fatalf("runtime from config: %v", err)
 	}
-	if len(bindings) != 1 || table == nil {
-		t.Fatalf("bindings=%+v table=%v", bindings, table)
+	if table == nil {
+		t.Fatal("runtime table is nil")
 	}
 	table.ReplayGuard().LoadAppliedState(7, 100, nil)
 	raw := syntheticSuppressTuple(t, signer, "aaaaaaaa-aaaa-4aaa-8aaa-000000000101", 7, 101,
@@ -108,7 +103,7 @@ func TestB4LedgerVerificationFailureClearsAndCountsLedgerUnavailable(t *testing.
 	if err := os.WriteFile(cfg.AuditLogFile, []byte("{corrupt ledger line\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	table, _, err := RuntimeFromConfig(cfg)
+	table, err := RuntimeFromConfig(cfg)
 	if err != nil {
 		t.Fatalf("corrupt ledger must not crash startup; fail-open instead: %v", err)
 	}
