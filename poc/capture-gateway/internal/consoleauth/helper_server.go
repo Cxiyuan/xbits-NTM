@@ -675,11 +675,33 @@ func (s *HelperServer) bootGuard(ctx context.Context, request Request, peerUID u
 			response = s.bootGuardFailClosed(ctx, &request, peerUID, CodeState, "state_unreadable", now)
 			return nil
 		}
+		proof := raw.hasWellFormedBinding()
 		uninitialized := raw.Account.Principal.ID == "" &&
 			raw.Account.PasswordRevision == 0 &&
 			!raw.Account.Commissioned &&
 			raw.Account.AdminHashSHA256 == nil
-		if !raw.hasWellFormedBinding() && !uninitialized {
+		if uninitialized {
+			// An empty account document is only the fresh-appliance baseline. A
+			// recorded window on it is inconsistent: there is no credential that
+			// could justify an open sshd, so it fails closed instead of opening.
+			if raw.SSH.Enabled || raw.SSH.Pending() || raw.SSH.OpenedAt != nil {
+				response = s.bootGuardFailClosed(ctx, &request, peerUID, CodeState, "state_inconsistent", now)
+				return nil
+			}
+			// No account and no window: force closed only, without evaluating the
+			// window and without writing state.
+			if err := s.closeWindow(ctx); err != nil {
+				response = s.failure(CodeSSH, "could not enforce the closed baseline at boot", &request, peerUID)
+				return nil
+			}
+			if _, auditErr := s.audit("console.ssh_boot_guard", "succeeded", "system", "", peerUID, map[string]any{"trigger": "boot", "window": "closed"}); auditErr != nil {
+				response = s.auditFailure(&request, peerUID)
+				return nil
+			}
+			response = s.success(&request, SSHStatus{ServerTime: now.UTC(), RootPasswordLogin: false})
+			return nil
+		}
+		if !proof {
 			// A legacy (schema 1) or unbound document is not proof: it must not
 			// be migrated into an open window here.
 			response = s.bootGuardFailClosed(ctx, &request, peerUID, CodeState, "binding_missing", now)

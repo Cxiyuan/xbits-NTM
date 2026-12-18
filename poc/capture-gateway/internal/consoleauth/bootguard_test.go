@@ -358,3 +358,74 @@ func TestBootGuardCloseFailureIsNonZeroAndLocksRoot(t *testing.T) {
 }
 
 func bootGuardStringPtr(value string) *string { return &value }
+
+// A fresh-appliance (uninitialized) document must not carry a recorded window:
+// that would open sshd for an account with no credential. It fails closed, never
+// opens, never writes state and audits state_inconsistent.
+func TestBootGuardUninitialisedDocumentWithWindowForcesClosed(t *testing.T) {
+	server, vault, host, dir := newTestServer(t)
+	now := time.Now().UTC()
+	opened := now
+	expires := now.Add(time.Hour)
+	state := ConsoleState{
+		SchemaVersion: AccountSchemaVersion,
+		SSH:           SSHMaintenanceState{Enabled: true, OpenedAt: &opened, ExpiresAt: &expires, OpenedBy: "admin"},
+	}
+	if err := vault.Store.SaveState(state); err != nil {
+		t.Fatal(err)
+	}
+	stateBefore := readDocBytes(t, dir, StateFileName)
+
+	response := dispatchBootGuard(server)
+	if response.OK || response.Code != CodeState {
+		t.Fatalf("an uninitialised document with a window must fail closed: %+v", response)
+	}
+	if len(host.sshCalls) != 1 || host.sshCalls[0] != false {
+		t.Fatalf("ApplySSHD calls = %v, want exactly one false (never true)", host.sshCalls)
+	}
+	if host.locks != 1 {
+		t.Fatalf("root must be locked exactly once: %d", host.locks)
+	}
+	if string(stateBefore) != string(readDocBytes(t, dir, StateFileName)) {
+		t.Fatal("the failure path must not write state")
+	}
+	if _, err := os.Stat(filepath.Join(dir, AdminHashFileName)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the uninitialised path must not create admin.pbkdf2: %v", err)
+	}
+	events := bootGuardEvents(t, dir)
+	if len(events) != 1 || events[0].Outcome != "failed" ||
+		events[0].Details["trigger"] != "state_inconsistent" ||
+		events[0].Details["reason_code"] != CodeState ||
+		events[0].Details["window"] != "closed" {
+		t.Fatalf("uninitialised-with-window audit = %+v", events)
+	}
+}
+
+// An uninitialised document without a window is the normal fresh baseline: the
+// guard enforces closed and exits 0 without evaluating or writing the window.
+func TestBootGuardUninitialisedDocumentWithoutWindowClosesOnly(t *testing.T) {
+	server, vault, host, dir := newTestServer(t)
+	if err := vault.Store.SaveState(ConsoleState{SchemaVersion: AccountSchemaVersion}); err != nil {
+		t.Fatal(err)
+	}
+	stateBefore := readDocBytes(t, dir, StateFileName)
+
+	response := dispatchBootGuard(server)
+	if !response.OK {
+		t.Fatalf("the empty fresh baseline must exit 0 with the closed baseline: %+v", response)
+	}
+	if len(host.sshCalls) != 1 || host.sshCalls[0] != false {
+		t.Fatalf("ApplySSHD calls = %v, want exactly one false", host.sshCalls)
+	}
+	if host.locks != 1 {
+		t.Fatalf("root must be locked exactly once: %d", host.locks)
+	}
+	if string(stateBefore) != string(readDocBytes(t, dir, StateFileName)) {
+		t.Fatal("the closed-only path must not write state")
+	}
+	events := bootGuardEvents(t, dir)
+	if len(events) != 1 || events[0].Outcome != "succeeded" ||
+		events[0].Details["window"] != "closed" {
+		t.Fatalf("uninitialised-without-window audit = %+v", events)
+	}
+}
