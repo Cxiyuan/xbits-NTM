@@ -17,6 +17,12 @@ var (
 	ErrLockHeld       = errors.New("store: lifecycle lock is already held")
 	ErrPathEscape     = errors.New("store: path escapes its parent directory")
 	ErrPartialWrite   = errors.New("store: short write")
+	// ErrOwnerUnconfigured rejects an enforcing Owner with the zero UID/GID:
+	// the zero value would silently accept root-owned protected files.
+	ErrOwnerUnconfigured = errors.New("store: owner enforcement requires a non-root service UID/GID")
+	// ErrBadInitSwapID rejects an init-swap id that is not a lowercase UUIDv4;
+	// name builders must never produce a path outside the parent directory.
+	ErrBadInitSwapID = errors.New("store: init-swap id must be a lowercase UUIDv4")
 )
 
 // OpError wraps a storage failure with the operation and path involved. It

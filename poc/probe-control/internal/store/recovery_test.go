@@ -31,12 +31,17 @@ func TestRecoverStartupFreshInstallIsUninitialized(t *testing.T) {
 	if result.IntegrityKeyAvailable {
 		t.Fatal("fresh install has no integrity key yet")
 	}
+	if result.Ready {
+		t.Fatal("a fresh install with deferred stages must not be Ready")
+	}
 	assertTrace(t, result.Trace, RecoveryStageOrder())
-	wantDeferred := RecoveryStageOrder()[2:]
-	assertTrace(t, result.Deferred, wantDeferred)
+	assertTrace(t, result.Deferred, RecoveryStageOrder()[2:])
 }
 
-func TestRecoverStartupKeyWithoutIdentityIsIncomplete(t *testing.T) {
+func TestRecoverStartupDiskKeyWithoutIdentityIsIncomplete(t *testing.T) {
+	// A key file on disk but no identity: this is residue without identity, so
+	// the frozen §6.2 table requires INCOMPLETE_INITIALIZATION (not A8
+	// INTEGRITY_KEY_UNAVAILABLE, which is reserved for "identity exists").
 	s := openTestStore(t, contracttest.PublicTestOnlyIntegrityKey())
 	result, err := s.RecoverStartup(context.Background())
 	if errorCodeOf(err) != contract.ERR_INCOMPLETE_INITIALIZATION {
@@ -46,21 +51,28 @@ func TestRecoverStartupKeyWithoutIdentityIsIncomplete(t *testing.T) {
 		t.Fatalf("FirstFailClosed = %v", result.FirstFailClosed)
 	}
 	if !result.IntegrityKeyAvailable {
-		t.Fatal("the injected 32-byte key must be validated")
+		t.Fatal("the disk key must be validated")
 	}
-	assertTrace(t, result.Trace, RecoveryStageOrder()[:3])
-	if result.RootReinitRequired {
-		t.Fatal("an incomplete init is not a lost key")
+	if result.FinalState != contract.StatusResetRequired {
+		t.Fatalf("final state = %q, want RESET_REQUIRED", result.FinalState)
+	}
+	if !result.RootReinitRequired {
+		t.Fatal("identity missing with key residue must require root reinit")
 	}
 	if result.FreshInstall {
 		t.Fatal("a probe with an integrity key is not a fresh install")
 	}
+	if result.Ready {
+		t.Fatal("fail-closed recovery must not be Ready")
+	}
+	assertTrace(t, result.Trace, RecoveryStageOrder()[:3])
 }
 
 func TestRecoverStartupLostKeyRequiresRootReinit(t *testing.T) {
 	s := openTestStore(t, nil)
-	// Identity exists but the key file does not: fail closed and require evidence
-	// plus root reinit instead of regenerating the key in place.
+	// Identity exists but the key file does not: frozen §6.2 requires
+	// RESET_REQUIRED + INTEGRITY_KEY_UNAVAILABLE + evidence/root reinit, never
+	// in-place key regeneration.
 	if err := os.WriteFile(s.path(FileNameIdentity), []byte("{}\n"), 0o600); err != nil {
 		t.Fatalf("write identity: %v", err)
 	}
@@ -78,48 +90,143 @@ func TestRecoverStartupLostKeyRequiresRootReinit(t *testing.T) {
 		t.Fatal("no key is available")
 	}
 	assertTrace(t, result.Trace, RecoveryStageOrder()[:3])
-	if result.FinalState != contract.StatusUninitialized {
-		t.Fatalf("fail-closed recovery must not claim a live state: %q", result.FinalState)
+	if result.FinalState != contract.StatusResetRequired {
+		t.Fatalf("fail-closed recovery must be RESET_REQUIRED, got %q", result.FinalState)
+	}
+	if result.Ready {
+		t.Fatal("fail-closed recovery must not be Ready")
 	}
 }
 
-func TestRecoverStartupLeftoverStateWithoutKeyRequiresRootReinit(t *testing.T) {
+func TestRecoverStartupLeftoverStateWithoutKeyIsIncomplete(t *testing.T) {
 	s := openTestStore(t, nil)
-	// No key and no identity, but a durable document exists: the probe was
-	// initialized before and lost its key, so this is not a fresh install.
+	// No key and no identity, but a durable document exists: identity missing
+	// with residue is INCOMPLETE_INITIALIZATION per the frozen §6.2 table.
 	if err := os.WriteFile(s.path(FileNameStateFile), []byte("{}\n"), 0o600); err != nil {
 		t.Fatalf("write state.json: %v", err)
 	}
 	result, err := s.RecoverStartup(context.Background())
-	if errorCodeOf(err) != contract.ERR_INTEGRITY_KEY_UNAVAILABLE {
-		t.Fatalf("RecoverStartup error = %v, want ERR_INTEGRITY_KEY_UNAVAILABLE", err)
+	if errorCodeOf(err) != contract.ERR_INCOMPLETE_INITIALIZATION {
+		t.Fatalf("RecoverStartup error = %v, want ERR_INCOMPLETE_INITIALIZATION", err)
 	}
 	if !result.RootReinitRequired {
-		t.Fatal("leftover state without a key must require root reinit")
+		t.Fatal("leftover state without identity must require root reinit")
+	}
+	if result.FinalState != contract.StatusResetRequired {
+		t.Fatalf("final state = %q, want RESET_REQUIRED", result.FinalState)
 	}
 	if result.FreshInstall {
 		t.Fatal("leftover state is not a fresh install")
 	}
 }
 
-func TestRecoverStartupLeftoverInitSwapRequiresRootReinit(t *testing.T) {
+func TestRecoverStartupUnexpectedStagingRequiresRootReinit(t *testing.T) {
 	s := openTestStore(t, nil)
-	// init-swap is a parent sibling; its presence means an init was in flight.
 	parent := filepath.Dir(s.root)
-	if err := os.WriteFile(filepath.Join(parent, FileNameInitSwap), []byte("{}\n"), 0o600); err != nil {
-		t.Fatalf("write parent init-swap: %v", err)
+	// Ordinary staging residue without a legitimate swap record (A6 L639/641).
+	if err := os.Mkdir(filepath.Join(parent, InitStagingPrefix+"11111111-1111-4111-8111-111111111111"), 0o700); err != nil {
+		t.Fatalf("mkdir staging: %v", err)
 	}
 	result, err := s.RecoverStartup(context.Background())
-	if errorCodeOf(err) != contract.ERR_INTEGRITY_KEY_UNAVAILABLE {
-		t.Fatalf("RecoverStartup error = %v, want ERR_INTEGRITY_KEY_UNAVAILABLE", err)
+	if errorCodeOf(err) != contract.ERR_INCOMPLETE_INITIALIZATION {
+		t.Fatalf("RecoverStartup error = %v, want ERR_INCOMPLETE_INITIALIZATION", err)
 	}
-	if !result.RootReinitRequired || result.FreshInstall {
-		t.Fatalf("leftover init-swap must require root reinit: %+v", result)
+	if result.FinalState != contract.StatusResetRequired || !result.RootReinitRequired {
+		t.Fatalf("staging residue result = %+v", result)
+	}
+	if result.FreshInstall || result.Ready {
+		t.Fatalf("staging residue must not be a fresh/ready install: %+v", result)
+	}
+	assertTrace(t, result.Trace, RecoveryStageOrder()[:2])
+	if len(result.SiblingLeftovers) != 1 {
+		t.Fatalf("SiblingLeftovers = %v", result.SiblingLeftovers)
 	}
 }
 
-func TestRecoverStartupCorruptKeyRequiresRootReinit(t *testing.T) {
+func TestRecoverStartupInitSwapWindowsFailClosed(t *testing.T) {
+	const swapID = "abababab-abab-4bab-8bab-abababababab"
+	stagingName, err := initStagingName(swapID)
+	if err != nil {
+		t.Fatalf("initStagingName: %v", err)
+	}
+	prevName, err := initPrevName(swapID)
+	if err != nil {
+		t.Fatalf("initPrevName: %v", err)
+	}
+	cases := []struct {
+		name   string
+		mkdirs []string
+		want   InitSwapWindow
+	}{
+		{"before_first_rename", []string{stagingName}, InitSwapBeforeFirstRename},
+		{"between_renames", []string{stagingName, prevName}, InitSwapBetweenRenames},
+		{"after_second_rename", []string{prevName}, InitSwapAfterSecondRename},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			s := openTestStore(t, nil)
+			parent := filepath.Dir(s.root)
+			if err := os.WriteFile(filepath.Join(parent, FileNameInitSwap), []byte("{}\n"), 0o600); err != nil {
+				t.Fatalf("write swap: %v", err)
+			}
+			for _, dir := range tc.mkdirs {
+				if err := os.Mkdir(filepath.Join(parent, dir), 0o700); err != nil {
+					t.Fatalf("mkdir %s: %v", dir, err)
+				}
+			}
+			result, err := s.RecoverStartup(context.Background())
+			if errorCodeOf(err) != contract.ERR_INCOMPLETE_INITIALIZATION {
+				t.Fatalf("RecoverStartup error = %v, want ERR_INCOMPLETE_INITIALIZATION", err)
+			}
+			if result.InitSwapWindow != tc.want {
+				t.Fatalf("InitSwapWindow = %q, want %q", result.InitSwapWindow, tc.want)
+			}
+			if result.FreshInstall || !result.RootReinitRequired {
+				t.Fatalf("init-swap probe must not be fresh and must require root reinit: %+v", result)
+			}
+			if result.FinalState != contract.StatusResetRequired {
+				t.Fatalf("final state = %q, want RESET_REQUIRED", result.FinalState)
+			}
+			// LAYOUT identifies the window and passes; the identity/key gate
+			// then refuses to treat an in-flight init as a live key.
+			assertTrace(t, result.Trace, RecoveryStageOrder()[:3])
+		})
+	}
+}
+
+func TestRecoverStartupBadInitSwapTreeFailsClosed(t *testing.T) {
 	s := openTestStore(t, nil)
+	parent := filepath.Dir(s.root)
+	if err := os.WriteFile(filepath.Join(parent, FileNameInitSwap), []byte("{}\n"), 0o600); err != nil {
+		t.Fatalf("write swap: %v", err)
+	}
+	for _, id := range []string{
+		"11111111-1111-4111-8111-111111111111",
+		"22222222-2222-4222-8222-222222222222",
+	} {
+		name, err := initStagingName(id)
+		if err != nil {
+			t.Fatalf("initStagingName: %v", err)
+		}
+		if err := os.Mkdir(filepath.Join(parent, name), 0o700); err != nil {
+			t.Fatalf("mkdir staging: %v", err)
+		}
+	}
+	result, err := s.RecoverStartup(context.Background())
+	if errorCodeOf(err) != contract.ERR_INCOMPLETE_INITIALIZATION {
+		t.Fatalf("RecoverStartup error = %v, want ERR_INCOMPLETE_INITIALIZATION", err)
+	}
+	if result.FinalState != contract.StatusResetRequired || !result.RootReinitRequired {
+		t.Fatalf("bad swap tree result = %+v", result)
+	}
+	assertTrace(t, result.Trace, RecoveryStageOrder()[:2])
+}
+
+func TestRecoverStartupCorruptKeyWithIdentityRequiresRootReinit(t *testing.T) {
+	s := openTestStore(t, nil)
+	if err := os.WriteFile(s.path(FileNameIdentity), []byte("{}\n"), 0o600); err != nil {
+		t.Fatalf("write identity: %v", err)
+	}
 	if err := os.WriteFile(s.path(FileNameIntegrityKey), make([]byte, IntegrityKeySize-1), 0o600); err != nil {
 		t.Fatalf("write short key: %v", err)
 	}
@@ -127,42 +234,64 @@ func TestRecoverStartupCorruptKeyRequiresRootReinit(t *testing.T) {
 	if errorCodeOf(err) != contract.ERR_INTEGRITY_KEY_UNAVAILABLE {
 		t.Fatalf("RecoverStartup error = %v, want ERR_INTEGRITY_KEY_UNAVAILABLE", err)
 	}
-	if !result.RootReinitRequired {
-		t.Fatal("a wrong-length key must require root reinit")
+	if !result.RootReinitRequired || result.FinalState != contract.StatusResetRequired {
+		t.Fatalf("short key result = %+v", result)
 	}
-	if result.FreshInstall {
-		t.Fatal("a present key file is never a fresh install")
+	if result.FreshInstall || result.IntegrityKeyAvailable {
+		t.Fatalf("short key must not be fresh/available: %+v", result)
 	}
 	assertTrace(t, result.Trace, RecoveryStageOrder()[:3])
 }
 
-func TestRecoverStartupInitializedIdentity(t *testing.T) {
+func TestRecoverStartupTamperedIdentityMACIsA8Failure(t *testing.T) {
+	s := openTestStore(t, contracttest.PublicTestOnlyIntegrityKey())
+	writeGoldenIdentity(t, s, true)
+	result, err := s.RecoverStartup(context.Background())
+	if errorCodeOf(err) != contract.ERR_INTEGRITY_KEY_UNAVAILABLE {
+		t.Fatalf("RecoverStartup error = %v, want ERR_INTEGRITY_KEY_UNAVAILABLE", err)
+	}
+	if result.FinalState != contract.StatusResetRequired || !result.RootReinitRequired {
+		t.Fatalf("tampered identity result = %+v", result)
+	}
+	if result.Ready || result.FreshInstall {
+		t.Fatalf("tampered identity must not be ready/fresh: %+v", result)
+	}
+	assertTrace(t, result.Trace, RecoveryStageOrder()[:3])
+}
+
+func TestRecoverStartupDeferredStagesFailClosed(t *testing.T) {
 	key := contracttest.PublicTestOnlyIntegrityKey()
 	s := openTestStore(t, key)
 	writeGoldenIdentity(t, s, false)
 
 	result, err := s.RecoverStartup(context.Background())
-	if err != nil {
-		t.Fatalf("RecoverStartup: %v", err)
+	if err == nil {
+		t.Fatal("an unimplemented recovery stage must not return nil")
 	}
-	if result.FinalState != contract.StatusInitialized {
-		t.Fatalf("final state = %q, want INITIALIZED", result.FinalState)
+	if errorCodeOf(err) != contract.ERR_INCOMPLETE_INITIALIZATION {
+		t.Fatalf("RecoverStartup error = %v, want ERR_INCOMPLETE_INITIALIZATION", err)
 	}
-	if result.FirstFailClosed != nil {
-		t.Fatalf("unexpected fail-closed: %v", result.FirstFailClosed)
+	verr, ok := err.(*contract.ValidationError)
+	if !ok {
+		t.Fatalf("error type = %T, want *contract.ValidationError", err)
 	}
-	if !result.IntegrityKeyAvailable {
-		t.Fatal("key must be validated")
+	if verr.DetailCode != "RECOVERY_STAGE_UNIMPLEMENTED" {
+		t.Fatalf("detail = %q, want RECOVERY_STAGE_UNIMPLEMENTED", verr.DetailCode)
+	}
+	if result.FinalState != contract.StatusResetRequired {
+		t.Fatalf("final state = %q, want RESET_REQUIRED (must not claim INITIALIZED)", result.FinalState)
+	}
+	if result.Ready {
+		t.Fatal("deferred recovery must not be Ready")
 	}
 	if result.RootReinitRequired {
-		t.Fatal("initialized probe must not require root reinit")
+		t.Fatal("an unimplemented stage is not an A8 root reinit condition")
 	}
-	if result.FreshInstall {
-		t.Fatal("initialized probe must not be reported as a fresh install")
+	if !result.IntegrityKeyAvailable {
+		t.Fatal("key must be validated before the deferred stage")
 	}
-	assertTrace(t, result.Trace, RecoveryStageOrder())
-	// Identity/key is implemented; stages after it remain explicitly deferred.
-	assertTrace(t, result.Deferred, RecoveryStageOrder()[3:])
+	assertTrace(t, result.Trace, RecoveryStageOrder()[:4])
+	assertTrace(t, result.Deferred, RecoveryStageOrder()[3:4])
 }
 
 func TestRecoverStartupRequiresHeldLock(t *testing.T) {
@@ -297,9 +426,12 @@ func TestRecoveryPlanOrdering(t *testing.T) {
 		FileNameStateTxn,
 	}, "LocalDocumentOrder")
 	assertLocalOrder(ResumeTxnOrder(), []string{
+		FileNameResetMarker,
 		FileNameAckTxn,
 		FileNameKeyringTxn,
-		FileNameResetMarker,
 		FileNameStateTxn,
 	}, "ResumeTxnOrder")
+	if ResumeTxnOrder()[0] != FileNameResetMarker {
+		t.Fatal("reset.marker must be resumed first (frozen L693)")
+	}
 }

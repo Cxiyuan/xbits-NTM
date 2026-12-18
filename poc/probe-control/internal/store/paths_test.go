@@ -1,6 +1,7 @@
 package store
 
 import (
+	"errors"
 	"path/filepath"
 	"testing"
 
@@ -167,15 +168,21 @@ func TestA4Permissions(t *testing.T) {
 	}
 }
 
-func TestInitSwapSiblingNames(t *testing.T) {
+func TestInitSwapSiblingNamesRejectTraversal(t *testing.T) {
 	const swapID = "abababab-abab-4bab-8bab-abababababab"
-	staging := InitStagingName(swapID)
-	prev := InitPrevName(swapID)
+	staging, err := initStagingName(swapID)
+	if err != nil {
+		t.Fatalf("initStagingName: %v", err)
+	}
+	prev, err := initPrevName(swapID)
+	if err != nil {
+		t.Fatalf("initPrevName: %v", err)
+	}
 	if staging != ".probe-control-init-"+swapID {
-		t.Fatalf("InitStagingName = %q", staging)
+		t.Fatalf("initStagingName = %q", staging)
 	}
 	if prev != ".probe-control-init-prev-"+swapID {
-		t.Fatalf("InitPrevName = %q", prev)
+		t.Fatalf("initPrevName = %q", prev)
 	}
 	if staging == prev {
 		t.Fatalf("staging and prev names collide")
@@ -184,5 +191,39 @@ func TestInitSwapSiblingNames(t *testing.T) {
 		if filepath.Base(name) != name {
 			t.Fatalf("%q must be a single path element", name)
 		}
+	}
+
+	// The builder must reject anything that could escape the parent directory
+	// instead of returning a traversable name.
+	bad := []string{
+		"../../escape",
+		"..",
+		"",
+		"abababab-abab-4bab-8bab-abababababab/../../x",
+		"ABABABAB-ABAB-4BAB-8BAB-ABABABABABAB", // uppercase rejected
+		"abababab-abab-3bab-8bab-abababababab", // wrong version
+		"abababab-abab-4bab-cbab-abababababab", // wrong variant
+		"abababababab4bab8bababababababababab", // no separators
+	}
+	for _, id := range bad {
+		if name, err := initStagingName(id); err == nil {
+			t.Fatalf("initStagingName(%q) = %q, want error", id, name)
+		} else if !errors.Is(err, ErrBadInitSwapID) {
+			t.Fatalf("initStagingName(%q) error = %v, want ErrBadInitSwapID", id, err)
+		}
+		if name, err := initPrevName(id); err == nil {
+			t.Fatalf("initPrevName(%q) = %q, want error", id, name)
+		} else if !errors.Is(err, ErrBadInitSwapID) {
+			t.Fatalf("initPrevName(%q) error = %v, want ErrBadInitSwapID", id, err)
+		}
+	}
+}
+
+func TestRecoveryTxnBasenameMatchesContract(t *testing.T) {
+	if filepath.Base(RecoveryTxnPath()) != recoveryTxnName {
+		t.Fatalf("recoveryTxnName = %q, want %q", recoveryTxnName, filepath.Base(RecoveryTxnPath()))
+	}
+	if filepath.Dir(RecoveryTxnPath()) != DefaultParentDir {
+		t.Fatalf("recovery txn must live in %q, got %q", DefaultParentDir, filepath.Dir(RecoveryTxnPath()))
 	}
 }

@@ -38,6 +38,15 @@ func bridgeError(code contract.ErrorCode, field string) *contract.ValidationErro
 	return &contract.ValidationError{Code: code, Field: field}
 }
 
+// bridgeErrorDetail adds a non-sensitive machine-readable detail code. It is
+// used where the frozen error code alone would hide which internal guard fired
+// (for example an unimplemented recovery stage).
+func bridgeErrorDetail(code contract.ErrorCode, field, detail string) *contract.ValidationError {
+	e := bridgeError(code, field)
+	e.DetailCode = detail
+	return e
+}
+
 // ErrorCodeOf mirrors contract.CodeOf for storage-layer call sites. It is a
 // single indirection point so P1B can swap in contract.ErrorCodeOf without
 // touching every caller.

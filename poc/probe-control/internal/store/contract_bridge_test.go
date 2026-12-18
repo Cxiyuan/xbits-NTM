@@ -57,16 +57,22 @@ func goldenString(t *testing.T, path ...string) string {
 	return s
 }
 
-// openTestStore opens a store in a fresh temporary root with the given integrity
-// key. A nil key models a not-yet-initialized probe.
+// openTestStore opens a store in a fresh temporary root and, when key is
+// non-nil, writes it to the protected integrity.key file. Tests use the same
+// disk path as production; there is no in-memory key injection constructor.
 func openTestStore(t *testing.T, key []byte) *Store {
 	t.Helper()
 	root := t.TempDir() + "/probe-control"
-	s, err := Open(Options{Root: root, IntegrityKey: key})
+	s, err := Open(Options{Root: root})
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
 	t.Cleanup(func() { _ = s.Close() })
+	if len(key) > 0 {
+		if err := os.WriteFile(s.path(FileNameIntegrityKey), key, 0o600); err != nil {
+			t.Fatalf("write test integrity key: %v", err)
+		}
+	}
 	return s
 }
 

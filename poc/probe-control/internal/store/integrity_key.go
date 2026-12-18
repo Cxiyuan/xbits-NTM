@@ -13,12 +13,23 @@ import (
 // key is a raw 32-byte CSPRNG value, not a hex string.
 const IntegrityKeySize = 32
 
-// ValidateIntegrityKey enforces the A8 length invariant at every entry point.
-// A key of any other length is unrecoverable local state and maps to exactly one
-// frozen code.
+// ValidateIntegrityKey enforces the A8 invariants at every entry point: exactly
+// 32 raw bytes and not the all-zero value (an all-zero key is treated as absent
+// low-entropy material, per the agreed hardening). Any failure maps to exactly
+// one frozen code.
 func ValidateIntegrityKey(key []byte) *contract.ValidationError {
 	if len(key) != IntegrityKeySize {
 		return bridgeError(contract.ERR_INTEGRITY_KEY_UNAVAILABLE, "integrity_key")
+	}
+	nonZero := false
+	for _, b := range key {
+		if b != 0 {
+			nonZero = true
+			break
+		}
+	}
+	if !nonZero {
+		return bridgeErrorDetail(contract.ERR_INTEGRITY_KEY_UNAVAILABLE, "integrity_key", "ALL_ZERO_KEY")
 	}
 	return nil
 }
@@ -32,7 +43,6 @@ func GenerateIntegrityKey() ([]byte, error) {
 		return nil, &OpError{Op: "integrity-key", Err: err}
 	}
 	if verr := ValidateIntegrityKey(key); verr != nil {
-		// Unreachable: crypto/rand always fills the buffer completely.
 		return nil, verr
 	}
 	return key, nil
@@ -40,12 +50,13 @@ func GenerateIntegrityKey() ([]byte, error) {
 
 // LoadIntegrityKey reads the protected single-epoch integrity key. The key is
 // read through the protected primitives (0600, no symlink) and must be exactly
-// 32 bytes.
+// 32 non-zero bytes.
 //
-// A8 semantics: reset/rekey keep the same key, so loading never rotates,
-// regenerates or rewrites it. A missing, unreadable or wrong-length key is only
-// ever evidence + root reinitialization - it is never replaced in place, and
-// this method never consults the environment or configuration.
+// The on-disk integrity.key is the single source of truth: there is no
+// in-memory injection, environment or configuration fallback. A8 semantics:
+// reset/rekey keep the same key, so loading never rotates, regenerates or
+// rewrites it. A missing, unreadable or invalid key is only ever evidence +
+// root reinitialization - it is never replaced in place.
 func (s *Store) LoadIntegrityKey() ([]byte, error) {
 	if s == nil {
 		return nil, bridgeError(contract.ERR_STORAGE_BACKPRESSURE, "integrity_key")
@@ -67,10 +78,22 @@ func (s *Store) LoadIntegrityKey() ([]byte, error) {
 // protection metadata. It is used before parsing documents whose parse needs the
 // integrity key (a present identity with a missing key is fail-closed, an
 // entirely fresh directory is not).
+func (s *Store) protectedFileExists(name string) (bool, *contract.ValidationError) {
+	_, err := s.fs.VerifyProtectedFile(s.path(name))
+	if err == nil {
+		return true, nil
+	}
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	return false, mapStoreError(err)
+}
+
 // anyProtectedItemPresent reports whether any protected document other than the
 // always-present lock exists. Protection metadata is not validated here on
 // purpose: an unsafe leftover still means the probe is not a fresh install.
-// Parent siblings (init-swap record, recovery transaction) count too.
+// Parent siblings (init-swap record, recovery transaction) count too. Paths
+// are derived from the store's own parent so custom test roots stay hermetic.
 func (s *Store) anyProtectedItemPresent() (bool, *contract.ValidationError) {
 	names := append(LocalFileNames(), SpecialFileNames()...)
 	for _, name := range names {
@@ -85,9 +108,10 @@ func (s *Store) anyProtectedItemPresent() (bool, *contract.ValidationError) {
 			return true, nil
 		}
 	}
+	parent := filepath.Dir(s.root)
 	for _, path := range []string{
-		filepath.Join(filepath.Dir(s.root), FileNameInitSwap),
-		RecoveryTxnPath(),
+		filepath.Join(parent, FileNameInitSwap),
+		filepath.Join(parent, recoveryTxnName),
 	} {
 		present, err := pathPresent(path)
 		if err != nil {
@@ -110,15 +134,4 @@ func pathPresent(path string) (bool, *contract.ValidationError) {
 		return false, nil
 	}
 	return false, mapStoreError(&OpError{Op: "lstat", Path: path, Err: err})
-}
-
-func (s *Store) protectedFileExists(name string) (bool, *contract.ValidationError) {
-	_, err := s.fs.VerifyProtectedFile(s.path(name))
-	if err == nil {
-		return true, nil
-	}
-	if errors.Is(err, os.ErrNotExist) {
-		return false, nil
-	}
-	return false, mapStoreError(err)
 }

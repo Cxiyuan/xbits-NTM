@@ -29,7 +29,11 @@ const (
 
 // Fixed absolute paths the P1 contract owns.
 const (
-	stateDir        = contract.FixedStateDir
+	stateDir = contract.FixedStateDir
+	// recoveryTxnName is the basename of the external recovery transaction. The
+	// absolute path is derived from the store's parent so tests stay hermetic;
+	// the production value stays pinned to contract.FixedRecoveryTxn by test.
+	recoveryTxnName = ".probe-control-recovery.txn.json"
 	recoveryTxnPath = contract.FixedRecoveryTxn
 	evidenceRoot    = contract.FixedEvidenceRoot
 )
@@ -138,12 +142,58 @@ const (
 	InitPrevPrefix    = ".probe-control-init-prev-"
 )
 
-// InitStagingName returns the staging sibling directory name for a swap id.
-func InitStagingName(swapID string) string { return InitStagingPrefix + swapID }
+// initStagingName returns the staging sibling directory name for a swap id.
+// The id is validated as a lowercase UUIDv4 so the builder can never produce a
+// path traversal or a name outside the parent directory.
+//
+// TODO(P1B): replace with the exported contract name builder once it lands;
+// this builder stays unexported until then.
+func initStagingName(swapID string) (string, error) {
+	if !isLowerUUIDv4(swapID) {
+		return "", ErrBadInitSwapID
+	}
+	return InitStagingPrefix + swapID, nil
+}
 
-// InitPrevName returns the previous-generation sibling directory name for a
-// swap id.
-func InitPrevName(swapID string) string { return InitPrevPrefix + swapID }
+// initPrevName returns the previous-generation sibling directory name for a
+// swap id. Input validation is identical to initStagingName.
+func initPrevName(swapID string) (string, error) {
+	if !isLowerUUIDv4(swapID) {
+		return "", ErrBadInitSwapID
+	}
+	return InitPrevPrefix + swapID, nil
+}
+
+// isLowerUUIDv4 reports whether s is exactly a lowercase RFC 4122 version-4
+// UUID. It mirrors the frozen init-swap name rule (lowercase UUIDv4, no path
+// separators) without pulling in any schema or file-name knowledge.
+func isLowerUUIDv4(s string) bool {
+	if len(s) != 36 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		switch i {
+		case 8, 13, 18, 23:
+			if c != '-' {
+				return false
+			}
+		case 14:
+			if c != '4' {
+				return false
+			}
+		case 19:
+			if c != '8' && c != '9' && c != 'a' && c != 'b' {
+				return false
+			}
+		default:
+			if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+				return false
+			}
+		}
+	}
+	return true
+}
 
 // LocalFileNames returns the 12 A4 DOMAIN_LOCAL_FILE_MAC names in declaration
 // order. The slice is a copy; callers cannot mutate the frozen set.

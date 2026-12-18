@@ -123,12 +123,18 @@ func LocalDocumentOrder() []string {
 	return out
 }
 
-// A6 resume order for interrupted sub-transactions: ack, keyring, reset, then
-// the state transaction.
+// A6 resume order for interrupted sub-transactions. A present reset marker is
+// always resumed first: frozen §6.3 (L693) requires "每次重启先续完已存在
+// marker，再决定其他恢复", and while a marker exists the probe stays
+// RESET_REQUIRED with only status/read-only evidence allowed. Resuming ACK or
+// keyring progress before the marker would advance durable state inside an
+// unfinished reset window (§5.6/§6.2), so the marker-first rule overrides the
+// L633 enumeration order. The remaining three keep the §6.2 relative order
+// ack -> keyring -> state txn.
 var resumeTxnOrder = [...]string{
+	FileNameResetMarker,
 	FileNameAckTxn,
 	FileNameKeyringTxn,
-	FileNameResetMarker,
 	FileNameStateTxn,
 }
 

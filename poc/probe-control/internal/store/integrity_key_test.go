@@ -22,8 +22,13 @@ func TestValidateIntegrityKeyLengths(t *testing.T) {
 			t.Fatalf("len %d code = %q, want %q", size, verr.Code, contract.ERR_INTEGRITY_KEY_UNAVAILABLE)
 		}
 	}
-	if verr := ValidateIntegrityKey(make([]byte, IntegrityKeySize)); verr != nil {
-		t.Fatalf("len 32 must be accepted, got %v", verr)
+	// The all-zero 32-byte value is low-entropy material and is rejected.
+	if verr := ValidateIntegrityKey(make([]byte, IntegrityKeySize)); verr == nil || verr.Code != contract.ERR_INTEGRITY_KEY_UNAVAILABLE {
+		t.Fatalf("all-zero key = %v, want ERR_INTEGRITY_KEY_UNAVAILABLE", verr)
+	}
+	// A real 32-byte value (the public test-only vector) is accepted.
+	if verr := ValidateIntegrityKey(contracttest.PublicTestOnlyIntegrityKey()); verr != nil {
+		t.Fatalf("32-byte key must be accepted, got %v", verr)
 	}
 	if IntegrityKeySize != 32 {
 		t.Fatalf("IntegrityKeySize = %d, want 32", IntegrityKeySize)
@@ -50,36 +55,65 @@ func TestGenerateIntegrityKeyIsCSPRNG32(t *testing.T) {
 	}
 }
 
-func TestOpenCopiesInjectedIntegrityKey(t *testing.T) {
-	root := t.TempDir() + "/probe-control"
+func TestDiskKeyIsTheOnlyKeySource(t *testing.T) {
+	s := openTestStore(t, nil)
+	// Static pointer to the on-disk key file must be the only source: without
+	// it even a readable, contract-valid document fails closed.
+	if _, _, err := s.ReadIdentity(); errorCodeOf(err) != contract.ERR_INTEGRITY_KEY_UNAVAILABLE {
+		t.Fatalf("read without integrity.key = %v, want ERR_INTEGRITY_KEY_UNAVAILABLE", err)
+	}
+	// Once the disk key exists, reads use exactly those bytes.
+	writeGoldenIdentity(t, s, false)
 	key := contracttest.PublicTestOnlyIntegrityKey()
-	s, err := Open(Options{Root: root, IntegrityKey: key})
-	if err != nil {
-		t.Fatalf("Open: %v", err)
+	if err := os.WriteFile(s.path(FileNameIntegrityKey), key, 0o600); err != nil {
+		t.Fatalf("write key: %v", err)
 	}
-	t.Cleanup(func() { _ = s.Close() })
-	for i := range key {
-		key[i] = 0xff
+	identity, present, err := s.ReadIdentity()
+	if err != nil || !present {
+		t.Fatalf("read with disk key: present=%v err=%v", present, err)
 	}
-	stored := s.IntegrityKey()
-	if bytes.Equal(stored, key) {
-		t.Fatal("Open must not alias the caller's integrity key slice")
-	}
-	if !bytes.Equal(stored, contracttest.PublicTestOnlyIntegrityKey()) {
-		t.Fatal("the injected key changed after Open")
-	}
-	// The accessor itself returns a copy.
-	stored[10] = 0xaa
-	if s.IntegrityKey()[10] == 0xaa {
-		t.Fatal("IntegrityKey must return a copy")
+	if !identity.Initialized {
+		t.Fatal("golden identity must parse as initialized")
 	}
 }
 
-func TestOpenRejectsWrongIntegrityKeyLength(t *testing.T) {
+func TestOpenRejectsZeroOwnerEnforcement(t *testing.T) {
 	root := t.TempDir() + "/probe-control"
-	_, err := Open(Options{Root: root, IntegrityKey: make([]byte, 31)})
-	if errorCodeOf(err) != contract.ERR_INTEGRITY_KEY_UNAVAILABLE {
-		t.Fatalf("Open with 31-byte key = %v, want ERR_INTEGRITY_KEY_UNAVAILABLE", err)
+	_, err := Open(Options{Root: root, Owner: Owner{Enforce: true}})
+	if !errors.Is(err, ErrOwnerUnconfigured) {
+		t.Fatalf("Open with zero enforcing owner = %v, want ErrOwnerUnconfigured", err)
+	}
+	if _, statErr := os.Lstat(root); !errors.Is(statErr, os.ErrNotExist) {
+		t.Fatalf("rejected owner must not create the protected directory: %v", statErr)
+	}
+}
+
+func TestVerifyParentProtection(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0o755); err != nil {
+		t.Fatalf("chmod: %v", err)
+	}
+	info, err := os.Lstat(dir)
+	if err != nil {
+		t.Fatalf("lstat: %v", err)
+	}
+	if verr := verifyParentProtection(info, os.Getuid(), os.Getgid(), true); verr != nil {
+		t.Fatalf("0755 parent owned by the current user: %v", verr)
+	}
+	// Wrong owner is rejected in production mode.
+	if verr := verifyParentProtection(info, os.Getuid()+4242, os.Getgid(), true); verr == nil {
+		t.Fatal("wrong parent owner must be rejected")
+	}
+	if err := os.Chmod(dir, 0o775); err != nil {
+		t.Fatalf("chmod: %v", err)
+	}
+	info, err = os.Lstat(dir)
+	if err != nil {
+		t.Fatalf("lstat: %v", err)
+	}
+	// Group/world writable is rejected even without ownership enforcement.
+	if verr := verifyParentProtection(info, os.Getuid(), os.Getgid(), false); verr == nil {
+		t.Fatal("group-writable parent must be rejected")
 	}
 }
 

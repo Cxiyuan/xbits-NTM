@@ -226,154 +226,25 @@ func writeLocal[T any](s *Store, c localCodec[T], key []byte, typed T) error {
 	return nil
 }
 
-// ReadIdentity reads the special identity item. The bool reports presence.
-func (s *Store) ReadIdentity() (contract.Identity, bool, error) {
-	return readLocal(s, identityCodec, s.epochKey())
+// readDoc loads the epoch key from disk and then reads one protected document.
+// The on-disk integrity.key is the only key source: there is no in-memory,
+// environment or configuration injection path in the production adapter.
+func (s *Store) readDoc[T any](c localCodec[T]) (T, bool, error) {
+	var zero T
+	key, err := s.LoadIntegrityKey()
+	if err != nil {
+		return zero, false, err
+	}
+	return readLocal(s, c, key)
 }
 
-// ReadProgress reads the special progress item. The bool reports presence.
-func (s *Store) ReadProgress() (contract.Progress, bool, error) {
-	return readLocal(s, progressCodec, s.epochKey())
-}
-
-// ReadStateFile reads state.json.
-func (s *Store) ReadStateFile() (contract.StateFile, bool, error) {
-	return readLocal(s, stateCodec, s.epochKey())
-}
-
-// ReadStatePrevFile reads state.prev.json.
-func (s *Store) ReadStatePrevFile() (contract.StateFile, bool, error) {
-	return readLocal(s, statePrevCodec, s.epochKey())
-}
-
-// ReadHistory reads history.json.
-func (s *Store) ReadHistory() (contract.History, bool, error) {
-	return readLocal(s, historyCodec, s.epochKey())
-}
-
-// ReadKeyring reads platform-signing-keys.json.
-func (s *Store) ReadKeyring() (contract.Keyring, bool, error) {
-	return readLocal(s, keyringCodec, s.epochKey())
-}
-
-// ReadAppliedFile reads applied.json.
-func (s *Store) ReadAppliedFile() (contract.AppliedFile, bool, error) {
-	return readLocal(s, appliedCodec, s.epochKey())
-}
-
-// ReadOutboxFile reads outbox.json.
-func (s *Store) ReadOutboxFile() (contract.OutboxFile, bool, error) {
-	return readLocal(s, outboxCodec, s.epochKey())
-}
-
-// ReadQuarantineFile reads quarantine.json.
-func (s *Store) ReadQuarantineFile() (contract.QuarantineFile, bool, error) {
-	return readLocal(s, quarantineCodec, s.epochKey())
-}
-
-// ReadAlertsFile reads alerts.json.
-func (s *Store) ReadAlertsFile() (contract.AlertsFile, bool, error) {
-	return readLocal(s, alertsCodec, s.epochKey())
-}
-
-// ReadStateTxn reads txn.json.
-func (s *Store) ReadStateTxn() (contract.StateTxn, bool, error) {
-	return readLocal(s, stateTxnCodec, s.epochKey())
-}
-
-// ReadAckTxn reads ack.txn.json.
-func (s *Store) ReadAckTxn() (contract.AckTxn, bool, error) {
-	return readLocal(s, ackTxnCodec, s.epochKey())
-}
-
-// ReadResetMarker reads reset.marker.
-func (s *Store) ReadResetMarker() (contract.ResetMarker, bool, error) {
-	return readLocal(s, resetMarkerCodec, s.epochKey())
-}
-
-// ReadKeyringTxn reads keyring.txn.json.
-func (s *Store) ReadKeyringTxn() (contract.KeyringTxn, bool, error) {
-	return readLocal(s, keyringTxnCodec, s.epochKey())
-}
-
-// ReadInitSwap reads init-swap.json.
-func (s *Store) ReadInitSwap() (contract.InitSwap, bool, error) {
-	return readLocal(s, initSwapCodec, s.epochKey())
-}
-
-// WriteStateFile writes state.json.
-func (s *Store) WriteStateFile(v contract.StateFile) error {
-	return writeLocal(s, stateCodec, s.epochKey(), v)
-}
-
-// WriteStatePrevFile writes state.prev.json.
-func (s *Store) WriteStatePrevFile(v contract.StateFile) error {
-	return writeLocal(s, statePrevCodec, s.epochKey(), v)
-}
-
-// WriteHistory writes history.json.
-func (s *Store) WriteHistory(v contract.History) error {
-	return writeLocal(s, historyCodec, s.epochKey(), v)
-}
-
-// WriteAppliedFile writes applied.json.
-func (s *Store) WriteAppliedFile(v contract.AppliedFile) error {
-	return writeLocal(s, appliedCodec, s.epochKey(), v)
-}
-
-// WriteOutboxFile writes outbox.json.
-func (s *Store) WriteOutboxFile(v contract.OutboxFile) error {
-	return writeLocal(s, outboxCodec, s.epochKey(), v)
-}
-
-// WriteQuarantineFile writes quarantine.json.
-func (s *Store) WriteQuarantineFile(v contract.QuarantineFile) error {
-	return writeLocal(s, quarantineCodec, s.epochKey(), v)
-}
-
-// WriteAlertsFile writes alerts.json.
-func (s *Store) WriteAlertsFile(v contract.AlertsFile) error {
-	return writeLocal(s, alertsCodec, s.epochKey(), v)
-}
-
-// WriteStateTxn writes txn.json.
-func (s *Store) WriteStateTxn(v contract.StateTxn) error {
-	return writeLocal(s, stateTxnCodec, s.epochKey(), v)
-}
-
-// WriteIdentity writes the special identity item.
-func (s *Store) WriteIdentity(v contract.Identity) error {
-	return writeLocal(s, identityCodec, s.epochKey(), v)
-}
-
-// WriteProgress writes the special progress item.
-func (s *Store) WriteProgress(v contract.Progress) error {
-	return writeLocal(s, progressCodec, s.epochKey(), v)
-}
-
-// WriteKeyring writes platform-signing-keys.json.
-func (s *Store) WriteKeyring(v contract.Keyring) error {
-	return writeLocal(s, keyringCodec, s.epochKey(), v)
-}
-
-// WriteAckTxn writes ack.txn.json.
-func (s *Store) WriteAckTxn(v contract.AckTxn) error {
-	return writeLocal(s, ackTxnCodec, s.epochKey(), v)
-}
-
-// WriteResetMarker writes reset.marker.
-func (s *Store) WriteResetMarker(v contract.ResetMarker) error {
-	return writeLocal(s, resetMarkerCodec, s.epochKey(), v)
-}
-
-// WriteKeyringTxn writes keyring.txn.json.
-func (s *Store) WriteKeyringTxn(v contract.KeyringTxn) error {
-	return writeLocal(s, keyringTxnCodec, s.epochKey(), v)
-}
-
-// WriteInitSwap writes init-swap.json.
-func (s *Store) WriteInitSwap(v contract.InitSwap) error {
-	return writeLocal(s, initSwapCodec, s.epochKey(), v)
+// writeDoc loads the epoch key from disk and then writes one protected document.
+func (s *Store) writeDoc[T any](c localCodec[T], typed T) error {
+	key, err := s.LoadIntegrityKey()
+	if err != nil {
+		return err
+	}
+	return writeLocal(s, c, key, typed)
 }
 
 // codecDir returns the directory that owns the codec's document.
@@ -384,11 +255,152 @@ func (s *Store) codecDir(c localLocation) string {
 	return s.root
 }
 
-// epochKey returns the store's single-epoch integrity key. It never reads the
-// environment or any configuration fallback.
-func (s *Store) epochKey() []byte {
-	if s == nil {
-		return nil
-	}
-	return s.integrityKey
+// ReadIdentity reads the special identity item. The bool reports presence.
+func (s *Store) ReadIdentity() (contract.Identity, bool, error) {
+	return s.readDoc(identityCodec)
+}
+
+// ReadProgress reads the special progress item. The bool reports presence.
+func (s *Store) ReadProgress() (contract.Progress, bool, error) {
+	return s.readDoc(progressCodec)
+}
+
+// ReadStateFile reads state.json.
+func (s *Store) ReadStateFile() (contract.StateFile, bool, error) {
+	return s.readDoc(stateCodec)
+}
+
+// ReadStatePrevFile reads state.prev.json.
+func (s *Store) ReadStatePrevFile() (contract.StateFile, bool, error) {
+	return s.readDoc(statePrevCodec)
+}
+
+// ReadHistory reads history.json.
+func (s *Store) ReadHistory() (contract.History, bool, error) {
+	return s.readDoc(historyCodec)
+}
+
+// ReadKeyring reads platform-signing-keys.json.
+func (s *Store) ReadKeyring() (contract.Keyring, bool, error) {
+	return s.readDoc(keyringCodec)
+}
+
+// ReadAppliedFile reads applied.json.
+func (s *Store) ReadAppliedFile() (contract.AppliedFile, bool, error) {
+	return s.readDoc(appliedCodec)
+}
+
+// ReadOutboxFile reads outbox.json.
+func (s *Store) ReadOutboxFile() (contract.OutboxFile, bool, error) {
+	return s.readDoc(outboxCodec)
+}
+
+// ReadQuarantineFile reads quarantine.json.
+func (s *Store) ReadQuarantineFile() (contract.QuarantineFile, bool, error) {
+	return s.readDoc(quarantineCodec)
+}
+
+// ReadAlertsFile reads alerts.json.
+func (s *Store) ReadAlertsFile() (contract.AlertsFile, bool, error) {
+	return s.readDoc(alertsCodec)
+}
+
+// ReadStateTxn reads txn.json.
+func (s *Store) ReadStateTxn() (contract.StateTxn, bool, error) {
+	return s.readDoc(stateTxnCodec)
+}
+
+// ReadAckTxn reads ack.txn.json.
+func (s *Store) ReadAckTxn() (contract.AckTxn, bool, error) {
+	return s.readDoc(ackTxnCodec)
+}
+
+// ReadResetMarker reads reset.marker.
+func (s *Store) ReadResetMarker() (contract.ResetMarker, bool, error) {
+	return s.readDoc(resetMarkerCodec)
+}
+
+// ReadKeyringTxn reads keyring.txn.json.
+func (s *Store) ReadKeyringTxn() (contract.KeyringTxn, bool, error) {
+	return s.readDoc(keyringTxnCodec)
+}
+
+// ReadInitSwap reads init-swap.json from the parent sibling directory.
+func (s *Store) ReadInitSwap() (contract.InitSwap, bool, error) {
+	return s.readDoc(initSwapCodec)
+}
+
+// WriteStateFile writes state.json.
+func (s *Store) WriteStateFile(v contract.StateFile) error {
+	return s.writeDoc(stateCodec, v)
+}
+
+// WriteStatePrevFile writes state.prev.json.
+func (s *Store) WriteStatePrevFile(v contract.StateFile) error {
+	return s.writeDoc(statePrevCodec, v)
+}
+
+// WriteHistory writes history.json.
+func (s *Store) WriteHistory(v contract.History) error {
+	return s.writeDoc(historyCodec, v)
+}
+
+// WriteAppliedFile writes applied.json.
+func (s *Store) WriteAppliedFile(v contract.AppliedFile) error {
+	return s.writeDoc(appliedCodec, v)
+}
+
+// WriteOutboxFile writes outbox.json.
+func (s *Store) WriteOutboxFile(v contract.OutboxFile) error {
+	return s.writeDoc(outboxCodec, v)
+}
+
+// WriteQuarantineFile writes quarantine.json.
+func (s *Store) WriteQuarantineFile(v contract.QuarantineFile) error {
+	return s.writeDoc(quarantineCodec, v)
+}
+
+// WriteAlertsFile writes alerts.json.
+func (s *Store) WriteAlertsFile(v contract.AlertsFile) error {
+	return s.writeDoc(alertsCodec, v)
+}
+
+// WriteStateTxn writes txn.json.
+func (s *Store) WriteStateTxn(v contract.StateTxn) error {
+	return s.writeDoc(stateTxnCodec, v)
+}
+
+// WriteIdentity writes the special identity item.
+func (s *Store) WriteIdentity(v contract.Identity) error {
+	return s.writeDoc(identityCodec, v)
+}
+
+// WriteProgress writes the special progress item.
+func (s *Store) WriteProgress(v contract.Progress) error {
+	return s.writeDoc(progressCodec, v)
+}
+
+// WriteKeyring writes platform-signing-keys.json.
+func (s *Store) WriteKeyring(v contract.Keyring) error {
+	return s.writeDoc(keyringCodec, v)
+}
+
+// WriteAckTxn writes ack.txn.json.
+func (s *Store) WriteAckTxn(v contract.AckTxn) error {
+	return s.writeDoc(ackTxnCodec, v)
+}
+
+// WriteResetMarker writes reset.marker.
+func (s *Store) WriteResetMarker(v contract.ResetMarker) error {
+	return s.writeDoc(resetMarkerCodec, v)
+}
+
+// WriteKeyringTxn writes keyring.txn.json.
+func (s *Store) WriteKeyringTxn(v contract.KeyringTxn) error {
+	return s.writeDoc(keyringTxnCodec, v)
+}
+
+// WriteInitSwap writes init-swap.json into the parent sibling directory.
+func (s *Store) WriteInitSwap(v contract.InitSwap) error {
+	return s.writeDoc(initSwapCodec, v)
 }
