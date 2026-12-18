@@ -780,79 +780,274 @@ class ProbeControlCiRepoTests(unittest.TestCase):
             fn(workflow["jobs"][self.rh.PROBE_CONTROL_JOB])
             return workflow
 
-        def drop_step(command: str):
+        def step_named(job, name: str):
+            return next(step for step in job["steps"] if step.get("name") == name)
+
+        def drop_step(name: str):
             def apply(job) -> None:
                 job["steps"] = [
-                    step
-                    for step in job["steps"]
-                    if command not in str(step.get("run", ""))
+                    step for step in job["steps"] if step.get("name") != name
                 ]
 
             return apply
 
-        def replace_run(old: str, new: str):
+        def append_run(name: str, suffix: str):
             def apply(job) -> None:
-                for step in job["steps"]:
-                    if old in str(step.get("run", "")):
-                        step["run"] = str(step["run"]).replace(old, new)
+                step = step_named(job, name)
+                step["run"] = str(step["run"]) + suffix
+
+            return apply
+
+        def replace_run(name: str, run_text: str):
+            def apply(job) -> None:
+                step_named(job, name)["run"] = run_text
+
+            return apply
+
+        def set_step_key(name: str, key: str, value) -> None:
+            def apply(job) -> None:
+                step_named(job, name)[key] = value
 
             return apply
 
         def wrong_go_version(job) -> None:
-            for step in job["steps"]:
-                if str(step.get("uses", "")).startswith("actions/setup-go@"):
-                    step["with"]["go-version"] = "1.22.0"
+            go_step = next(
+                step
+                for step in job["steps"]
+                if str(step.get("uses", "")).startswith("actions/setup-go@")
+            )
+            go_step["with"]["go-version"] = "1.22.0"
 
         def missing_pr_head_ref(job) -> None:
-            for step in job["steps"]:
-                if str(step.get("uses", "")).startswith("actions/checkout@"):
-                    step["with"].pop("ref", None)
+            checkout = next(
+                step
+                for step in job["steps"]
+                if str(step.get("uses", "")).startswith("actions/checkout@")
+            )
+            checkout["with"].pop("ref", None)
 
         def missing_defaults(job) -> None:
             job.pop("defaults", None)
 
-        def conditional_job(job) -> None:
-            job["if"] = "github.event_name == 'push'"
+        def job_if(job) -> None:
+            job["if"] = False
+
+        def job_if_empty(job) -> None:
+            job["if"] = ""
+
+        def job_env(job) -> None:
+            job["env"] = {"GOFLAGS": "-run=^$"}
+
+        def job_continue_on_error(job) -> None:
+            job["continue-on-error"] = False
+
+        test_step = "Run probe control contract tests"
+        race_step = "Run probe control contract race tests"
+        gofmt_step = "Verify gofmt reports no files"
 
         missing_job = copy.deepcopy(self.ci)
         del missing_job["jobs"][self.rh.PROBE_CONTROL_JOB]
 
         cases = (
             ("missing job", missing_job, "missing job"),
-            (
-                "wrong go version",
-                mutate_job(wrong_go_version),
-                "Go 1.27.5",
-            ),
+            ("wrong go version", mutate_job(wrong_go_version), "Go 1.27.5"),
             (
                 "missing gofmt",
-                mutate_job(drop_step("gofmt -l .")),
-                "gofmt step",
-            ),
-            (
-                "gofmt rewritten",
-                mutate_job(replace_run("gofmt -l .", "gofmt -w .")),
-                "gofmt step",
+                mutate_job(drop_step(gofmt_step)),
+                "exactly 7 fixed steps",
             ),
             (
                 "missing build",
-                mutate_job(drop_step("go build ./...")),
-                "build step",
+                mutate_job(drop_step("Build probe control contract package")),
+                "exactly 7 fixed steps",
             ),
             (
                 "missing vet",
-                mutate_job(drop_step("go vet ./...")),
-                "vet step",
+                mutate_job(drop_step("Vet probe control contract package")),
+                "exactly 7 fixed steps",
             ),
             (
                 "missing test",
-                mutate_job(drop_step("go test -count=1 ./...")),
-                "test step",
+                mutate_job(drop_step(test_step)),
+                "exactly 7 fixed steps",
             ),
             (
                 "missing race",
-                mutate_job(drop_step("go test -count=1 -race ./...")),
-                "race step",
+                mutate_job(drop_step(race_step)),
+                "exactly 7 fixed steps",
+            ),
+            (
+                "extra step",
+                mutate_job(
+                    lambda job: job["steps"].append({"name": "extra", "run": "true"})
+                ),
+                "exactly 7 fixed steps",
+            ),
+            (
+                "gofmt rewritten",
+                mutate_job(
+                    set_step_key(
+                        gofmt_step,
+                        "run",
+                        self.rh.PROBE_CONTROL_GOFMT_SCRIPT.replace(
+                            "gofmt -l .", "gofmt -w ."
+                        ),
+                    )
+                ),
+                "frozen gofmt whitelist",
+            ),
+            (
+                "gofmt exit 0",
+                mutate_job(
+                    set_step_key(
+                        gofmt_step,
+                        "run",
+                        self.rh.PROBE_CONTROL_GOFMT_SCRIPT.replace(
+                            "exit 1", "exit 0"
+                        ),
+                    )
+                ),
+                "frozen gofmt whitelist",
+            ),
+            (
+                "gofmt shell sh",
+                mutate_job(set_step_key(gofmt_step, "shell", "sh")),
+                "shell: bash",
+            ),
+            (
+                "test append or true",
+                mutate_job(append_run(test_step, " || true")),
+                r"must not contain '\|\|'",
+            ),
+            (
+                "test prepend or true",
+                mutate_job(replace_run(test_step, "true || go test -count=1 ./...")),
+                r"must not contain '\|\|'",
+            ),
+            (
+                "test append set +e",
+                mutate_job(append_run(test_step, "\nset +e")),
+                r"must not contain 'set \+e'",
+            ),
+            (
+                "test append set +o errexit",
+                mutate_job(append_run(test_step, "\nset +o errexit")),
+                r"must not contain 'set \+o errexit'",
+            ),
+            (
+                "test append exit 0",
+                mutate_job(append_run(test_step, "\nexit 0")),
+                r"must not contain 'exit 0'",
+            ),
+            (
+                "test redirect output",
+                mutate_job(append_run(test_step, " >/dev/null")),
+                r"must not contain '>'",
+            ),
+            (
+                "test GOFLAGS prefix",
+                mutate_job(
+                    replace_run(test_step, "GOFLAGS=-run=^$ go test -count=1 ./...")
+                ),
+                "GOFLAGS",
+            ),
+            (
+                "race GOFLAGS prefix",
+                mutate_job(
+                    replace_run(
+                        race_step,
+                        "GOFLAGS=-run=^$ go test -count=1 -race ./...",
+                    )
+                ),
+                "GOFLAGS",
+            ),
+            (
+                "test run selector",
+                mutate_job(replace_run(test_step, "go test -count=1 -run=^$ ./...")),
+                "-run=",
+            ),
+            (
+                "test wrapped in echo",
+                mutate_job(
+                    replace_run(test_step, 'echo "go test -count=1 ./..."')
+                ),
+                "run must exactly match",
+            ),
+            (
+                "test wrapped in bash -c",
+                mutate_job(
+                    replace_run(
+                        test_step, "bash -c 'go test -count=1 ./...'"
+                    )
+                ),
+                "bash -c",
+            ),
+            (
+                "test appended trailing command",
+                mutate_job(append_run(test_step, "\ntrue")),
+                "run must exactly match",
+            ),
+            (
+                "job if false",
+                mutate_job(job_if),
+                "must not define if",
+            ),
+            (
+                "job if empty",
+                mutate_job(job_if_empty),
+                "must not define if",
+            ),
+            (
+                "job continue-on-error",
+                mutate_job(job_continue_on_error),
+                "must not define continue-on-error",
+            ),
+            (
+                "job env",
+                mutate_job(job_env),
+                "must not define env",
+            ),
+            (
+                "test step if false",
+                mutate_job(set_step_key(test_step, "if", False)),
+                "must not define if",
+            ),
+            (
+                "race step if empty",
+                mutate_job(set_step_key(race_step, "if", "")),
+                "must not define if",
+            ),
+            (
+                "test step continue-on-error false",
+                mutate_job(set_step_key(test_step, "continue-on-error", False)),
+                "must not define continue-on-error",
+            ),
+            (
+                "race step continue-on-error true",
+                mutate_job(set_step_key(race_step, "continue-on-error", True)),
+                "must not define continue-on-error",
+            ),
+            (
+                "test step env GOFLAGS",
+                mutate_job(set_step_key(test_step, "env", {"GOFLAGS": "-run=^$"})),
+                "must not define env",
+            ),
+            (
+                "race step env test selector",
+                mutate_job(
+                    set_step_key(race_step, "env", {"GOFLAGS": "-run=TestNothing"})
+                ),
+                "must not define env",
+            ),
+            (
+                "test step working-directory",
+                mutate_job(set_step_key(test_step, "working-directory", ".")),
+                "exactly name/run",
+            ),
+            (
+                "test step shell",
+                mutate_job(set_step_key(test_step, "shell", "bash")),
+                "exactly name/run",
             ),
             (
                 "missing PR head ref",
@@ -863,11 +1058,6 @@ class ProbeControlCiRepoTests(unittest.TestCase):
                 "missing defaults",
                 mutate_job(missing_defaults),
                 "defaults.run.working-directory",
-            ),
-            (
-                "conditional job",
-                mutate_job(conditional_job),
-                "must not be conditional",
             ),
         )
         for name, mutated, pattern in cases:

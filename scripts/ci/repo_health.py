@@ -1285,11 +1285,184 @@ def check_gate(workflow: dict[str, Any]) -> str:
     )
 
 
+PROBE_CONTROL_WORKDIR = "poc/probe-control"
+PROBE_CONTROL_JOB_KEYS = frozenset(
+    {"name", "runs-on", "timeout-minutes", "permissions", "defaults", "steps"}
+)
+PROBE_CONTROL_GOFMT_STEP = "Verify gofmt reports no files"
+PROBE_CONTROL_GOFMT_SCRIPT = (
+    "set -euo pipefail\n"
+    'unformatted="$(gofmt -l .)"\n'
+    'if [[ -n "$unformatted" ]]; then\n'
+    '  echo "::error::gofmt found unformatted files:"\n'
+    '  echo "$unformatted"\n'
+    "  exit 1\n"
+    "fi\n"
+)
+PROBE_CONTROL_COMMANDS = (
+    ("Build probe control contract package", "go build ./..."),
+    ("Vet probe control contract package", "go vet ./..."),
+    ("Run probe control contract tests", "go test -count=1 ./..."),
+    ("Run probe control contract race tests", "go test -count=1 -race ./..."),
+)
+PROBE_CONTROL_STEP_NAMES = (
+    "Check out repository",
+    "Set up Go",
+    PROBE_CONTROL_GOFMT_STEP,
+) + tuple(name for name, _ in PROBE_CONTROL_COMMANDS)
+PROBE_CONTROL_FORBIDDEN_RUN_FRAGMENTS = (
+    "||",
+    "set +e",
+    "set +o errexit",
+    "exit 0",
+    "exec ",
+    ">",
+    "<",
+    "GOFLAGS",
+    "-run=",
+    "bash -c",
+    "sh -c",
+)
+
+
+def _probe_control_reject_keys(
+    value: dict[str, Any], forbidden: frozenset[str], context: str
+) -> None:
+    for key in sorted(forbidden):
+        if key in value:
+            raise AssertionError(
+                f"{context} must not define {key}; the probe-control job is a "
+                "fixed script whitelist"
+            )
+
+
+def _probe_control_check_step(
+    step: Any, index: int, expected_name: str, expected_kind: str
+) -> None:
+    if not isinstance(step, dict):
+        raise AssertionError(f"probe-control step {index} is not a mapping")
+    context = f"probe-control step {expected_name!r}"
+    _probe_control_reject_keys(
+        step, frozenset({"if", "continue-on-error"}), context
+    )
+    _probe_control_reject_keys(step, frozenset({"env"}), context)
+    if step.get("name") != expected_name:
+        raise AssertionError(
+            f"probe-control step {index} must be named {expected_name!r}"
+        )
+
+    if expected_kind == "checkout":
+        if set(step) != {"name", "uses", "with"}:
+            raise AssertionError(
+                f"{context} must define exactly name/uses/with"
+            )
+        if not str(step.get("uses", "")).startswith("actions/checkout@"):
+            raise AssertionError(f"{context} must use actions/checkout")
+        checkout_with = step.get("with")
+        if not isinstance(checkout_with, dict):
+            raise AssertionError(f"{context} must define a with mapping")
+        if "github.event.pull_request.head.sha || github.sha" not in str(
+            checkout_with.get("ref", "")
+        ):
+            raise AssertionError(f"{context} must use the PR head SHA")
+        if checkout_with.get("persist-credentials") != "false":
+            raise AssertionError(
+                f"{context} must disable persisted credentials"
+            )
+        if str(checkout_with.get("fetch-depth")) != "1":
+            raise AssertionError(f"{context} must use fetch-depth: 1")
+        if set(checkout_with) != {
+            "ref",
+            "persist-credentials",
+            "fetch-depth",
+        }:
+            raise AssertionError(
+                f"{context} must define exactly ref/persist-credentials/"
+                "fetch-depth"
+            )
+        return
+
+    if expected_kind == "setup-go":
+        if set(step) != {"name", "uses", "with"}:
+            raise AssertionError(
+                f"{context} must define exactly name/uses/with"
+            )
+        if step.get("uses") != PROBE_CONTROL_SETUP_GO:
+            raise AssertionError(f"{context} must use pinned setup-go v7.1.0")
+        go_with = step.get("with")
+        if not isinstance(go_with, dict) or set(go_with) != {
+            "go-version",
+            "check-latest",
+            "cache",
+        }:
+            raise AssertionError(
+                f"{context} must define exactly go-version/check-latest/cache"
+            )
+        if str(go_with.get("go-version")) != PROBE_CONTROL_GO_VERSION:
+            raise AssertionError(
+                f"{context} must pin Go {PROBE_CONTROL_GO_VERSION}"
+            )
+        if go_with.get("check-latest") != "false":
+            raise AssertionError(
+                f"{context} must set check-latest: false"
+            )
+        if go_with.get("cache") != "false":
+            raise AssertionError(f"{context} must set cache: false")
+        return
+
+    if expected_kind == "gofmt":
+        if set(step) != {"name", "shell", "run"}:
+            raise AssertionError(
+                f"{context} must define exactly name/shell/run"
+            )
+        if step.get("shell") != "bash":
+            raise AssertionError(f"{context} must run with shell: bash")
+        run_text = step.get("run")
+        if not isinstance(run_text, str):
+            raise AssertionError(f"{context} must define a literal run script")
+        if run_text != PROBE_CONTROL_GOFMT_SCRIPT:
+            raise AssertionError(
+                f"{context} run script must match the frozen gofmt whitelist"
+            )
+        return
+
+    if expected_kind == "command":
+        if set(step) != {"name", "run"}:
+            raise AssertionError(f"{context} must define exactly name/run")
+        run_text = step.get("run")
+        if not isinstance(run_text, str):
+            raise AssertionError(f"{context} must define a literal run script")
+        for fragment in PROBE_CONTROL_FORBIDDEN_RUN_FRAGMENTS:
+            if fragment in run_text:
+                raise AssertionError(
+                    f"{context} must not contain {fragment!r}"
+                )
+        expected_run = dict(PROBE_CONTROL_COMMANDS)[expected_name]
+        if run_text != expected_run:
+            raise AssertionError(
+                f"{context} run must exactly match {expected_run!r}"
+            )
+        return
+
+    raise AssertionError(f"{context} has unknown kind {expected_kind!r}")
+
+
 def check_probe_control_job(workflow: dict[str, Any]) -> str:
     jobs = workflow.get("jobs", {})
     job = jobs.get(PROBE_CONTROL_JOB)
     if not isinstance(job, dict):
         raise AssertionError(f"missing job: {PROBE_CONTROL_JOB}")
+    _probe_control_reject_keys(
+        job,
+        frozenset({"if", "continue-on-error", "env"}),
+        "probe-control job",
+    )
+    unknown_job_keys = set(job) - PROBE_CONTROL_JOB_KEYS
+    if unknown_job_keys:
+        raise AssertionError(
+            "probe-control job has unexpected keys: "
+            + ", ".join(sorted(unknown_job_keys))
+        )
     if job.get("name") != "Probe control contract":
         raise AssertionError(
             "probe-control must be named 'Probe control contract'"
@@ -1303,17 +1476,24 @@ def check_probe_control_job(workflow: dict[str, Any]) -> str:
             "probe-control permissions must be exactly contents: read"
         )
 
-    if job.get("if"):
-        raise AssertionError("probe-control must not be conditional; it must run on every PR")
     defaults = job.get("defaults")
-    if not isinstance(defaults, dict):
-        raise AssertionError("probe-control must set defaults.run.working-directory")
-    run_defaults = defaults.get("run")
-    if not isinstance(run_defaults, dict):
-        raise AssertionError("probe-control must set defaults.run.working-directory")
-    if str(run_defaults.get("working-directory", "")).strip("/") != "poc/probe-control":
+    if not isinstance(defaults, dict) or set(defaults) != {"run"}:
         raise AssertionError(
-            "probe-control defaults.run.working-directory must be poc/probe-control"
+            "probe-control must set only defaults.run.working-directory"
+        )
+    run_defaults = defaults.get("run")
+    if not isinstance(run_defaults, dict) or set(run_defaults) != {
+        "working-directory"
+    }:
+        raise AssertionError(
+            "probe-control must set only defaults.run.working-directory"
+        )
+    if str(run_defaults.get("working-directory", "")).strip("/") != (
+        PROBE_CONTROL_WORKDIR
+    ):
+        raise AssertionError(
+            "probe-control defaults.run.working-directory must be "
+            f"{PROBE_CONTROL_WORKDIR}"
         )
 
     triggers = workflow.get("on")
@@ -1335,88 +1515,28 @@ def check_probe_control_job(workflow: dict[str, Any]) -> str:
             )
 
     steps = job.get("steps")
-    if not isinstance(steps, list) or not steps:
-        raise AssertionError("probe-control must define build and test steps")
-    for step in steps:
-        if not isinstance(step, dict):
-            raise AssertionError("probe-control steps must be mappings")
-        if step.get("if") or step.get("continue-on-error"):
-            raise AssertionError(
-                "probe-control steps must run unconditionally, without "
-                "if/continue-on-error"
-            )
-
-    checkouts = [
-        step
-        for step in steps
-        if str(step.get("uses", "")).startswith("actions/checkout@")
-    ]
-    if len(checkouts) != 1:
-        raise AssertionError("probe-control must check out the repository once")
-    checkout_with = checkouts[0].get("with") or {}
-    if "github.event.pull_request.head.sha || github.sha" not in str(
-        checkout_with.get("ref", "")
+    if not isinstance(steps, list):
+        raise AssertionError("probe-control must define a step list")
+    if len(steps) != len(PROBE_CONTROL_STEP_NAMES):
+        raise AssertionError(
+            "probe-control must define exactly "
+            f"{len(PROBE_CONTROL_STEP_NAMES)} fixed steps"
+        )
+    expected_kinds = ("checkout", "setup-go", "gofmt") + (
+        "command",
+    ) * len(PROBE_CONTROL_COMMANDS)
+    for index, (name, kind) in enumerate(
+        zip(PROBE_CONTROL_STEP_NAMES, expected_kinds)
     ):
-        raise AssertionError("probe-control checkout must use the PR head SHA")
-    if checkout_with.get("persist-credentials") != "false":
-        raise AssertionError(
-            "probe-control checkout must disable persisted credentials"
-        )
-
-    go_steps = [
-        step
-        for step in steps
-        if str(step.get("uses", "")).startswith("actions/setup-go@")
-    ]
-    if len(go_steps) != 1:
-        raise AssertionError("probe-control must use actions/setup-go once")
-    if go_steps[0].get("uses") != PROBE_CONTROL_SETUP_GO:
-        raise AssertionError("probe-control setup-go must be pinned to v7.1.0")
-    go_with = go_steps[0].get("with") or {}
-    if str(go_with.get("go-version")) != PROBE_CONTROL_GO_VERSION:
-        raise AssertionError(
-            f"probe-control must pin Go {PROBE_CONTROL_GO_VERSION}"
-        )
-    if go_with.get("check-latest") != "false":
-        raise AssertionError("probe-control setup-go must set check-latest: false")
-    if go_with.get("cache") != "false":
-        raise AssertionError("probe-control setup-go must set cache: false")
-
-    probe_steps = steps
-
-    def find_step(label: str, *needles: str) -> dict[str, Any]:
-        matches = [
-            step
-            for step in probe_steps
-            if all(needle in str(step.get("run", "")) for needle in needles)
-        ]
-        if len(matches) != 1:
-            raise AssertionError(
-                f"probe-control must define exactly one {label} step"
-            )
-        return matches[0]
-
-    gofmt_step = find_step("gofmt", "gofmt -l .")
-    if "unformatted" not in str(gofmt_step.get("run", "")):
-        raise AssertionError(
-            "probe-control gofmt check must fail when gofmt lists files"
-        )
-    if "set -euo pipefail" not in str(gofmt_step.get("run", "")):
-        raise AssertionError(
-            "probe-control gofmt check must fail closed with set -euo pipefail"
-        )
-    find_step("build", "go build ./...")
-    find_step("vet", "go vet ./...")
-    find_step("test", "go test -count=1 ./...")
-    find_step("race", "go test -count=1 -race ./...")
+        _probe_control_check_step(steps[index], index, name, kind)
 
     serialized = json.dumps(job, sort_keys=True)
     if "secrets." in serialized or "secrets[" in serialized:
         raise AssertionError("probe-control must not reference repository secrets")
     return (
-        "probe-control runs Go "
-        f"{PROBE_CONTROL_GO_VERSION} gofmt/build/vet/test/race tests and is "
-        "wired into the CI gate"
+        "probe-control runs the frozen Go "
+        f"{PROBE_CONTROL_GO_VERSION} gofmt/build/vet/test/race scripts with "
+        "exact-match steps and is wired into the CI gate"
     )
 
 
