@@ -470,9 +470,13 @@ Recovery rules:
    `xbits-kafka-connector-gateway --config ... --reset-local-state --confirm-local-state-reset --reset-epoch <epoch-greater-than-observed>`.
    Do not delete the checkpoint, marker, high-water or identity files to force a
    fresh start.
-3. If the identity exists but points to a different inode than the checkpoint
-   (rename/replace/truncate crash), the scope is fail-closed on load. Use the same
-   confirmed reset with an epoch greater than the observed/high-water epoch.
+3. A valid checkpoint with a different identity inode is the PM-approved
+   completed state: startup auto-adopts the current inode, replaces the stale
+   link, and records `checkpoint_identity_adopted`. A truncated/invalid
+   checkpoint with a surviving identity, a missing checkpoint with a surviving
+   identity, or a symlink/non-regular checkpoint/identity still fails closed;
+   use the confirmed reset with an epoch greater than the observed/high-water
+   epoch.
 4. After reset, verify the new `epoch_opened`/`manual_reset` audit events and the
    new checkpoint identity pair before restarting the sources. Never reuse an old
    seq or epoch and never copy an old checkpoint over the new one.

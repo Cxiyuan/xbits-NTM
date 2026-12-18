@@ -1393,8 +1393,8 @@ if not isinstance(bindings, list) or not bindings:
     print("ERR connector bindings must be a non-empty list")
     sys.exit(1)
 sideband_uid = config.get("sideband_uid")
-if isinstance(sideband_uid, bool) or not isinstance(sideband_uid, int) or sideband_uid <= 0:
-    print("ERR sideband_uid must be a dedicated non-zero integer UID")
+if isinstance(sideband_uid, bool) or not isinstance(sideband_uid, int):
+    print("ERR sideband_uid must be an integer UID")
     sys.exit(1)
 def trimmed(value):
     return value.strip() if isinstance(value, str) else ""
@@ -1423,12 +1423,10 @@ configured = bool(
     or trusted_uid != 0
     or window_ms != 0
 )
-effective_sideband_uid = sideband_uid
-if configured:
-    effective_sideband_uid = trusted_uid if trusted_uid != 0 else uid
-    if effective_sideband_uid <= 0:
-        print("ERR capture_attestation.uid/trusted_uid must be a dedicated non-zero UID when configured")
-        sys.exit(1)
+effective_sideband_uid = trusted_uid if trusted_uid != 0 else uid if configured else sideband_uid
+if effective_sideband_uid <= 0:
+    print("ERR effective sideband/capture_attestation UID must be a dedicated non-zero UID (raw sideband_uid may be zero only when capture_attestation supplies one)")
+    sys.exit(1)
 
 groups = {}
 uids = {}

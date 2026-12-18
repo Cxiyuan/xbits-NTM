@@ -818,6 +818,36 @@ class PreflightTests(unittest.TestCase):
                 self.assertEqual(1, result.returncode, name)
                 self.assertIn(needle, result.stderr, name)
 
+    def test_connector_effective_uid_allows_raw_zero_with_attestation(self) -> None:
+        body = self.connector_config_body()
+        body["sideband_uid"] = 0
+        body["capture_attestation"] = {"enabled": True, "uid": 1000}
+        write_file(self.connector_config, json.dumps(body) + "\n", 0o640)
+        result = self.run_preflight("--connector")
+        self.assertEqual(0, result.returncode, result.stderr)
+
+        trusted = self.connector_config_body()
+        trusted["sideband_uid"] = 0
+        trusted["capture_attestation"] = {"enabled": True, "uid": 1000, "trusted_uid": 1000}
+        write_file(self.connector_config, json.dumps(trusted) + "\n", 0o640)
+        result = self.run_preflight("--connector")
+        self.assertEqual(0, result.returncode, result.stderr)
+
+        raw_zero = self.connector_config_body()
+        raw_zero["sideband_uid"] = 0
+        write_file(self.connector_config, json.dumps(raw_zero) + "\n", 0o640)
+        result = self.run_preflight("--connector")
+        self.assertEqual(1, result.returncode)
+        self.assertIn("effective sideband/capture_attestation UID", result.stderr)
+
+        trusted_conflict = self.connector_config_body()
+        trusted_conflict["sideband_uid"] = 0
+        trusted_conflict["capture_attestation"] = {"enabled": True, "uid": 1000, "trusted_uid": 1001}
+        write_file(self.connector_config, json.dumps(trusted_conflict) + "\n", 0o640)
+        result = self.run_preflight("--connector")
+        self.assertEqual(1, result.returncode)
+        self.assertIn("must differ from engine group", result.stderr)
+
     def test_connector_capture_attestation_uid_matches_runtime_rules(self) -> None:
         cases = [
             (
@@ -833,12 +863,12 @@ class PreflightTests(unittest.TestCase):
             (
                 "window-only does not borrow sideband UID",
                 {"enabled": True, "window_ms": 50},
-                "dedicated non-zero UID when configured",
+                "effective sideband/capture_attestation UID",
             ),
             (
                 "trimmed recorder instance is still configured",
                 {"enabled": True, "recorder_instance_id": "  rec-01  "},
-                "dedicated non-zero UID when configured",
+                "effective sideband/capture_attestation UID",
             ),
             (
                 "negative trusted_uid",

@@ -74,10 +74,16 @@ def build_gateway() -> dict:
         raise SystemExit("refusing prebuilt/reused GATEWAY_BIN; the E2E must build from the clean checked-out head")
     state = git_state()
     check("e2e_source_clean", state["clean"], state["status"][:1000])
-    expected_head = os.environ.get("GITHUB_SHA") or os.environ.get("EXPECTED_HEAD")
-    if not expected_head:
+    head_inputs = [
+        ("GITHUB_SHA", os.environ.get("GITHUB_SHA", "").strip()),
+        ("EXPECTED_HEAD", os.environ.get("EXPECTED_HEAD", "").strip()),
+    ]
+    provided = [(name, value) for name, value in head_inputs if value]
+    if not provided:
         raise SystemExit("GITHUB_SHA or EXPECTED_HEAD is required; refusing to skip head binding")
-    check("e2e_head_is_ci_head", state["head"] == expected_head, f"git={state['head']} expected={expected_head}")
+    for name, expected in provided:
+        check(f"e2e_head_matches_{name.lower()}", state["head"] == expected,
+              f"git={state['head']} {name}={expected}")
     if GATEWAY.exists():
         GATEWAY.unlink()
     command = ["go", "build", "-trimpath", "-buildvcs=true", "-o", str(GATEWAY), "./cmd/xbits-kafka-connector-gateway"]
