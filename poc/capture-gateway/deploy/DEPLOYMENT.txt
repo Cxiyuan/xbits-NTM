@@ -682,26 +682,43 @@ Recovery
   the same code (it runs through the same binding check and never force-rebinds).
   A reset or a hand-edited state.json is NOT a recovery for this condition.
 
-  Always stop the units and back up the whole directory before touching it:
-    systemctl stop capture-gateway
-    install -d -m 700 /var/backups/xbits-ntm
-    cp -a /var/lib/xbits-ntm/console /var/backups/xbits-ntm/console-$(date -u +%Y%m%dT%H%M%SZ)
+  0) Stop the writers and force the SSH baseline before copying anything:
+       systemctl stop capture-gateway xbits-console-helper.socket xbits-console-ssh-expiry.timer
+       /opt/xbits-ntm/capture-gateway/bin/capture-gateway console-helper --offline ssh-boot-guard
+     ssh-boot-guard reads state.json with LoadState, not the consistent loader, so
+     a binding mismatch cannot make it refuse: even on a mismatch it still forces
+     the SSH baseline instead of failing the recovery, and it never authenticates
+     or settles the account. An unreadable, closed, expired or pending document is
+     forced closed; a readable document that still records an active window is
+     enforced open, which is why path 1 runs it again after the restore so the
+     process matches the restored document.
+     Then back up the whole directory before touching it:
+       install -d -m 700 /var/backups/xbits-ntm
+       cp -a /var/lib/xbits-ntm/console /var/backups/xbits-ntm/console-$(date -u +%Y%m%dT%H%M%SZ)
 
   Recovery is exactly one of two procedures. Never restore or remove only one of
   state.json and admin.pbkdf2: each alone leaves the pair unbound.
 
-  1) Restore a backup pair taken at the same time. Copy state.json AND
-     admin.pbkdf2 from the same backup timestamp back together (both files,
-     while no helper is running), then start the units. This keeps the
-     backed-up admin password and the recorded session_epoch and is the only
-     way to preserve them.
+  1) Restore a backup pair taken at the same time.
+     Copy state.json AND admin.pbkdf2 from the same backup timestamp back
+     together, with the units still stopped. Restoring the files does not itself
+     reopen sshd, so run the boot guard again before starting anything: it
+     reconciles sshd/drop-in with the restored document (an active recorded
+     window is enforced open, a closed/expired one closed), so the state and the
+     process never disagree. Then start the units:
+       cp <backup-dir>/state.json <backup-dir>/admin.pbkdf2 /var/lib/xbits-ntm/console/
+       chmod 600 /var/lib/xbits-ntm/console/state.json /var/lib/xbits-ntm/console/admin.pbkdf2
+       /opt/xbits-ntm/capture-gateway/bin/capture-gateway console-helper --offline ssh-boot-guard
+       systemctl start xbits-console-helper.socket
+       systemctl start xbits-console-ssh-expiry.timer
+       systemctl start capture-gateway
+     This keeps the backed-up admin password and the recorded session_epoch and is
+     the only way to preserve them.
 
   2) If no consistent backup pair exists, re-initialize: move BOTH account
      documents (and the one-time token documents/hash files) aside, then seed.
-     Order matters: stop the units, force the closed SSH baseline, move the
-     files, seed, verify, start.
-       systemctl stop capture-gateway
-       /opt/xbits-ntm/capture-gateway/bin/capture-gateway console-helper --offline ssh-boot-guard
+     Order matters: the units are already stopped and the SSH baseline forced
+     closed by step 0; move the files, seed, verify, then start the units.
        ts=$(date -u +%Y%m%dT%H%M%SZ)
        mkdir -p /var/backups/xbits-ntm/console-$ts
        cd /var/lib/xbits-ntm/console && \
@@ -710,6 +727,8 @@ Recovery
        printf 'NewBootstrapPass-123\n' | \
          /opt/xbits-ntm/capture-gateway/bin/capture-gateway console-helper \
            --offline auth-seed --principal admin --source recovery --json
+       systemctl start xbits-console-helper.socket
+       systemctl start xbits-console-ssh-expiry.timer
        systemctl start capture-gateway
      Keep root-audit.jsonl in place so the root audit chain survives. auth-seed
      creates the factory bootstrap account (password from stdin),

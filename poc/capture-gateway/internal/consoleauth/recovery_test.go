@@ -186,7 +186,11 @@ func TestDeploymentDocumentsTheTwoStepRecovery(t *testing.T) {
 	text := string(deployment)
 	for _, required := range []string{
 		"Recovery is exactly one of two procedures",
+		"systemctl stop capture-gateway xbits-console-helper.socket xbits-console-ssh-expiry.timer",
+		"console-helper --offline ssh-boot-guard",
+		"ssh-boot-guard reads state.json with LoadState",
 		"Copy state.json AND",
+		"Restoring the files does not itself",
 		"mv state.json admin.pbkdf2 bootstrap-token.json",
 		"--offline auth-seed",
 		"cannot repair a binding",
@@ -196,6 +200,29 @@ func TestDeploymentDocumentsTheTwoStepRecovery(t *testing.T) {
 			t.Fatalf("DEPLOYMENT.txt is missing %q", required)
 		}
 	}
+	// Step 0 must stop every writer and force the SSH baseline before the
+	// backup copy; path 1 must restore the pair, re-run the boot guard, then
+	// start the units; path 2 must start the timer and helper socket before the
+	// gateway.
+	step0 := text[:strings.Index(text, "Recovery is exactly one of two procedures")]
+	requireOrder(t, "step 0", step0,
+		"systemctl stop capture-gateway xbits-console-helper.socket xbits-console-ssh-expiry.timer",
+		"--offline ssh-boot-guard",
+		"cp -a /var/lib/xbits-ntm/console")
+	path1 := text[strings.Index(text, "1) Restore a backup pair"):strings.Index(text, "2) If no consistent backup pair")]
+	requireOrder(t, "path 1", path1,
+		"Copy state.json AND",
+		"--offline ssh-boot-guard",
+		"systemctl start xbits-console-helper.socket",
+		"systemctl start xbits-console-ssh-expiry.timer",
+		"systemctl start capture-gateway")
+	path2 := text[strings.Index(text, "2) If no consistent backup pair"):]
+	requireOrder(t, "path 2", path2,
+		"mv state.json admin.pbkdf2 bootstrap-token.json",
+		"--offline auth-seed",
+		"systemctl start xbits-console-helper.socket",
+		"systemctl start xbits-console-ssh-expiry.timer",
+		"systemctl start capture-gateway")
 	for _, stale := range []string{
 		"Without such a pair, reset offline (supported path)",
 		"Manual repair, only when you have positively decided",
@@ -211,5 +238,19 @@ func TestDeploymentDocumentsTheTwoStepRecovery(t *testing.T) {
 	}
 	if !strings.Contains(string(known), "cannot repair a mismatch") {
 		t.Fatal("known-deviations.txt must state that auth-reset cannot repair a mismatch")
+	}
+}
+
+// requireOrder fails unless every token appears once in order inside the
+// documented section.
+func requireOrder(t *testing.T, section string, text string, tokens ...string) {
+	t.Helper()
+	position := 0
+	for _, token := range tokens {
+		index := strings.Index(text[position:], token)
+		if index < 0 {
+			t.Fatalf("%s: %q is missing or out of order", section, token)
+		}
+		position += index + len(token)
 	}
 }
