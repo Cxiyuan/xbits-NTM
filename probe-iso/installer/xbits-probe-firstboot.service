@@ -1,0 +1,24 @@
+[Unit]
+Description=xbits probe first boot (offline image load, network and preflight)
+Documentation=file:/opt/xbits-ntm/DEPLOYMENT.txt
+After=local-fs.target network-online.target
+Wants=network-online.target
+# Runs only while the installer marker exists.  A failed run keeps the marker
+# so the operator can fix /etc/xbits-ntm/probe-install.env and start this unit
+# again; a successful run removes it.
+ConditionPathExists=/var/lib/xbits-ntm/installer/firstboot.pending
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/xbits-probe-firstboot
+# Keep the diagnostics on the local console as well as in the journal: the
+# first boot is often watched over a KVM/serial console with no SSH yet.
+StandardOutput=journal+console
+StandardError=journal+console
+TimeoutStartSec=900
+# The script installs and starts Docker itself; ordering after docker.service
+# would deadlock on a fresh system where the unit is not installed yet.
+
+[Install]
+WantedBy=multi-user.target
