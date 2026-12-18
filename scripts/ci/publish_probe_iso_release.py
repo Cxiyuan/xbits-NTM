@@ -31,13 +31,14 @@ SCHEMA_VERSION = 1
 EXPECTED_REPOSITORY = "Cxiyuan/xbits-NTM"
 EXPECTED_SOURCE_WORKFLOW = ".github/workflows/probe-iso.yml"
 EXPECTED_SOURCE_EVENT = "workflow_dispatch"
+EXPECTED_DEFAULT_BRANCH = "main"
 TAG_PREFIX = "refs/tags/probe-iso-v"
 MAX_PART_BYTES = 1_610_612_736
 MAX_SOURCE_ARTIFACT_BYTES = 8 * 1024 * 1024 * 1024
 MAX_ISO_BYTES = 8 * 1024 * 1024 * 1024
 MAX_SUPPORT_FILE_BYTES = 16 * 1024 * 1024
 MAX_SOURCE_MEMBERS = 16
-MAX_PARTS = 999
+MAX_PARTS = (MAX_ISO_BYTES + MAX_PART_BYTES - 1) // MAX_PART_BYTES
 COPY_CHUNK = 1024 * 1024
 API_VERSION = "2022-11-28"
 USER_AGENT = "xbits-probe-release-publisher"
@@ -137,6 +138,41 @@ def validate_tool_identity(repository: str, head_sha: str) -> None:
         )
     if COMMIT_RE.fullmatch(head_sha) is None:
         raise ReleasePublisherError("head SHA must be a full lowercase 40-character SHA")
+
+
+def ensure_head_is_on_default_branch(client: GitHubClient, head_sha: str) -> str:
+    """Require the tag commit to be reachable from the protected default branch."""
+    comparison = client.get_json(
+        f"/repos/{EXPECTED_REPOSITORY}/compare/"
+        f"{head_sha}...{EXPECTED_DEFAULT_BRANCH}"
+    )
+    if comparison is None:
+        raise ReleasePublisherError("default-branch comparison returned no result")
+    status = comparison.get("status")
+    ahead_by = comparison.get("ahead_by")
+    behind_by = comparison.get("behind_by")
+    if (
+        not isinstance(ahead_by, int)
+        or isinstance(ahead_by, bool)
+        or not isinstance(behind_by, int)
+        or isinstance(behind_by, bool)
+    ):
+        raise ReleasePublisherError("default-branch comparison has invalid counts")
+    if status == "ahead" and ahead_by >= 1 and behind_by == 0:
+        pass
+    elif status == "identical" and ahead_by == 0 and behind_by == 0:
+        pass
+    else:
+        raise ReleasePublisherError(
+            f"tag commit must be an ancestor of {EXPECTED_DEFAULT_BRANCH}, "
+            f"got status={status!r} ahead_by={ahead_by} behind_by={behind_by}"
+        )
+    merge_base = comparison.get("merge_base_commit")
+    if not isinstance(merge_base, dict) or merge_base.get("sha") != head_sha:
+        raise ReleasePublisherError(
+            "default-branch comparison merge base differs from the tag commit"
+        )
+    return status
 
 
 class GitHubClient:
@@ -1064,6 +1100,7 @@ def publish_release(
 ) -> dict[str, Any]:
     validate_tool_identity(repository, head_sha)
     version, tag = parse_release_ref(ref)
+    ensure_head_is_on_default_branch(client, head_sha)
     if resolve_tag_target(client, tag) != head_sha:
         raise ReleasePublisherError("release tag target differs from the workflow head")
     parts_document, parts = validate_prepared_assets(
@@ -1104,6 +1141,7 @@ def publish_release(
     assets = _release_assets(client, release_id)
     if not draft:
         _verify_release_assets(assets, expected)
+        ensure_head_is_on_default_branch(client, head_sha)
         if resolve_tag_target(client, tag) != head_sha:
             raise ReleasePublisherError("release tag moved during publication")
         return release
@@ -1150,6 +1188,7 @@ def publish_release(
         if current is None or current.get("size") != size or current.get("digest") != "sha256:" + digest:
             raise ReleasePublisherError(f"release asset verification failed after upload: {name}")
     _verify_release_assets(_release_assets(client, release_id), expected)
+    ensure_head_is_on_default_branch(client, head_sha)
     if resolve_tag_target(client, tag) != head_sha:
         raise ReleasePublisherError("release tag moved before finalization")
     finalized = client.send_json(
@@ -1160,6 +1199,7 @@ def publish_release(
     if finalized.get("draft") is not False:
         raise ReleasePublisherError("GitHub did not finalize the release")
     _verify_release_assets(_release_assets(client, release_id), expected)
+    ensure_head_is_on_default_branch(client, head_sha)
     if resolve_tag_target(client, tag) != head_sha:
         raise ReleasePublisherError("release tag moved after finalization")
     return finalized

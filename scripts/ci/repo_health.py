@@ -358,6 +358,45 @@ def check_no_placeholder_artifacts() -> str:
     return "no tracked ISO, disk image, or binary archive placeholders"
 
 
+class UniqueKeyBaseLoader(yaml.BaseLoader):
+    """BaseLoader that rejects duplicate mapping keys instead of overwriting them."""
+
+    def construct_mapping(self, node: yaml.Node, deep: bool = False) -> dict[str, Any]:
+        if not isinstance(node, yaml.MappingNode):
+            raise yaml.constructor.ConstructorError(
+                None, None, "expected a mapping node", node.start_mark
+            )
+        mapping: dict[str, Any] = {}
+        for key_node, value_node in node.value:
+            key = self.construct_object(key_node, deep=deep)
+            if not isinstance(key, str):
+                raise yaml.constructor.ConstructorError(
+                    "while constructing a mapping",
+                    node.start_mark,
+                    "found a non-string key",
+                    key_node.start_mark,
+                )
+            if key in mapping:
+                raise yaml.constructor.ConstructorError(
+                    "while constructing a mapping",
+                    node.start_mark,
+                    f"found duplicate key {key!r}",
+                    key_node.start_mark,
+                )
+            mapping[key] = self.construct_object(value_node, deep=deep)
+        return mapping
+
+
+def parse_workflow_text(text: str, source: str) -> dict[str, Any]:
+    try:
+        data = yaml.load(text, Loader=UniqueKeyBaseLoader)
+    except yaml.YAMLError as exc:
+        raise AssertionError(f"{source} is not valid YAML: {exc}") from exc
+    if not isinstance(data, dict):
+        raise AssertionError(f"{source} is not a YAML mapping")
+    return data
+
+
 def load_workflows() -> dict[Path, dict[str, Any]]:
     workflow_files = sorted(WORKFLOW_DIR.glob("*.yml")) + sorted(
         WORKFLOW_DIR.glob("*.yaml")
@@ -370,10 +409,7 @@ def load_workflows() -> dict[Path, dict[str, Any]]:
         text = path.read_text(encoding="utf-8")
         if "\t" in text:
             raise AssertionError(f"{path.relative_to(ROOT)} contains tab characters")
-        data = yaml.load(text, Loader=yaml.BaseLoader)
-        if not isinstance(data, dict):
-            raise AssertionError(f"{path.relative_to(ROOT)} is not a YAML mapping")
-        parsed[path] = data
+        parsed[path] = parse_workflow_text(text, str(path.relative_to(ROOT)))
 
     return parsed
 

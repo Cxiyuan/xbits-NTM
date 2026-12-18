@@ -131,14 +131,33 @@ class FakePrepareClient:
 
 
 class FakePublishClient:
-    def __init__(self, tag_target: str = HEAD):
+    def __init__(
+        self,
+        tag_target: str = HEAD,
+        *,
+        compare_status: str = "ahead",
+        compare_ahead_by: int = 3,
+        compare_behind_by: int = 0,
+        compare_merge_base: str = HEAD,
+    ):
         self.tag_target = tag_target
+        self.compare_status = compare_status
+        self.compare_ahead_by = compare_ahead_by
+        self.compare_behind_by = compare_behind_by
+        self.compare_merge_base = compare_merge_base
         self.release: dict[str, Any] | None = None
         self.assets: dict[str, dict[str, Any]] = {}
         self.next_asset_id = 100
         self.mutations = 0
 
     def get_json(self, path: str, *, allow_not_found: bool = False):
+        if path == f"/repos/Cxiyuan/xbits-NTM/compare/{HEAD}...main":
+            return {
+                "status": self.compare_status,
+                "ahead_by": self.compare_ahead_by,
+                "behind_by": self.compare_behind_by,
+                "merge_base_commit": {"sha": self.compare_merge_base},
+            }
         if "/git/ref/tags/" in path:
             return {"ref": REF, "object": {"type": "commit", "sha": self.tag_target}}
         if "/releases/tags/" in path:
@@ -422,6 +441,11 @@ class PrepareReleaseTests(unittest.TestCase):
     def test_fixed_part_limit_is_exactly_one_point_five_gib(self) -> None:
         self.assertEqual(self.module.MAX_PART_BYTES, 1_610_612_736)
         self.assertLess(self.module.MAX_PART_BYTES, 2 * 1024 * 1024 * 1024)
+        self.assertEqual(self.module.MAX_PARTS, 6)
+        self.assertGreaterEqual(
+            self.module.MAX_PARTS * self.module.MAX_PART_BYTES,
+            self.module.MAX_ISO_BYTES,
+        )
 
 
 class PublishReleaseTests(unittest.TestCase):
@@ -530,6 +554,58 @@ class PublishReleaseTests(unittest.TestCase):
             )
         self.assertEqual(client.mutations, 0)
 
+    def test_publish_requires_the_tag_commit_to_be_on_main(self) -> None:
+        cases = {
+            "behind": {
+                "compare_status": "behind",
+                "compare_ahead_by": 0,
+                "compare_behind_by": 2,
+            },
+            "diverged": {
+                "compare_status": "diverged",
+                "compare_ahead_by": 1,
+                "compare_behind_by": 1,
+            },
+            "bad-ahead-count": {
+                "compare_status": "ahead",
+                "compare_ahead_by": 0,
+                "compare_behind_by": 0,
+            },
+            "bad-identical-count": {
+                "compare_status": "identical",
+                "compare_ahead_by": 1,
+                "compare_behind_by": 0,
+            },
+            "bad-merge-base": {"compare_merge_base": "b" * 40},
+        }
+        for label, options in cases.items():
+            with self.subTest(label=label):
+                client = FakePublishClient(**options)
+                with self.assertRaises(self.module.ReleasePublisherError):
+                    self.module.publish_release(
+                        repository=self.module.EXPECTED_REPOSITORY,
+                        ref=REF,
+                        head_sha=HEAD,
+                        assets_dir=self.assets,
+                        client=client,
+                    )
+                self.assertEqual(client.mutations, 0)
+                self.assertIsNone(client.release)
+
+        identical = FakePublishClient(
+            compare_status="identical",
+            compare_ahead_by=0,
+            compare_behind_by=0,
+        )
+        release = self.module.publish_release(
+            repository=self.module.EXPECTED_REPOSITORY,
+            ref=REF,
+            head_sha=HEAD,
+            assets_dir=self.assets,
+            client=identical,
+        )
+        self.assertFalse(release["draft"])
+
     def test_tag_move_and_unmanaged_draft_asset_fail_closed(self) -> None:
         moved = FakePublishClient(tag_target="b" * 40)
         with self.assertRaisesRegex(
@@ -605,6 +681,16 @@ class ProbeReleaseWorkflowPolicyTests(unittest.TestCase):
             "no fake ISO build/release jobs",
             self.rh.check_no_fake_build_release(self.workflows),
         )
+
+    def test_duplicate_workflow_keys_are_rejected(self) -> None:
+        source = self.rh.PROBE_ISO_RELEASE_WORKFLOW.read_text(encoding="utf-8")
+        source = source.replace(
+            "permissions:\n  contents: read\n",
+            "permissions:\n  contents: read\n  contents: write\n",
+            1,
+        )
+        with self.assertRaisesRegex(AssertionError, "duplicate key 'contents'"):
+            self.rh.parse_workflow_text(source, "probe-iso-release.yml")
 
     def test_trigger_permission_and_secret_mutations_are_rejected(self) -> None:
         mutations = []
