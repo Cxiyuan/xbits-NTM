@@ -8,7 +8,7 @@
     {
       "name": "e2e_head_is_ci_head",
       "pass": true,
-      "detail": "git=cab2b6ac93dd80ab1cedc26efae318dc7eaa3ea7 expected=cab2b6ac93dd80ab1cedc26efae318dc7eaa3ea7"
+      "detail": "git=4f25f7ed7dcb21a39b8336b8dbbac6f232b1ba53 expected=4f25f7ed7dcb21a39b8336b8dbbac6f232b1ba53"
     },
     {
       "name": "gateway_build_from_clean_head",
@@ -58,7 +58,7 @@
     {
       "name": "suricata_alert_run",
       "pass": true,
-      "detail": "Notice: suricata: This is Suricata version 8.0.8 RELEASE running in USER mode\nInfo: cpu: CPUs/cores online: 32\nInfo: suricata: Setting engine mode to IDS mode by default\nNotice: pgsql: Protocol detector and parser enabled by default for PGSQL.\nInfo: suricata: No 'host-mode': suricata is in IDS mode, using default setting 'sniffer-only'\nNotice: stream-tcp: stream.reassembly.depth set to unlimited by default\nInfo: logopenfile: eve-log output device (unix_stream) initialized: /run/xbits/sockets/suricata-01-alert.sock\nWarning: counters: stats are enabled but no loggers are active\nInfo: detect: 1 rule files processed. 1 rules successfully loaded, 0 rules failed, 0 rules skipped\nInfo: threshold-config: Threshold config parsed: 0 rule(s) found\nInfo: detect: 1 signatures processed. 1 are IP-only rules, 0 are inspecting packet payload, 0 inspect application layer, 0 are decoder event only\nInfo: pcap: Starting file run for /pcap/alert.pcap\nNotice: threads: Threads created -> RX: 1 W: 32 FM: 1 FR: 1   Engine started.\nInfo: pcap: pcap file /pcap/alert.pcap end of file reached (pcap err code 0)\nNotice: suricata: Signal Received.  Stopping engine.\nInfo: suricata: time elapsed 0.250s\nNotice: pcap: read 1 file, 1 packets, 91 bytes\n"
+      "detail": "Notice: suricata: This is Suricata version 8.0.8 RELEASE running in USER mode\nInfo: cpu: CPUs/cores online: 32\nInfo: suricata: Setting engine mode to IDS mode by default\nNotice: pgsql: Protocol detector and parser enabled by default for PGSQL.\nInfo: suricata: No 'host-mode': suricata is in IDS mode, using default setting 'sniffer-only'\nNotice: stream-tcp: stream.reassembly.depth set to unlimited by default\nInfo: logopenfile: eve-log output device (unix_stream) initialized: /run/xbits/sockets/suricata-01-alert.sock\nWarning: counters: stats are enabled but no loggers are active\nInfo: detect: 1 rule files processed. 1 rules successfully loaded, 0 rules failed, 0 rules skipped\nInfo: threshold-config: Threshold config parsed: 0 rule(s) found\nInfo: detect: 1 signatures processed. 1 are IP-only rules, 0 are inspecting packet payload, 0 inspect application layer, 0 are decoder event only\nNotice: threads: Threads created -> RX: 1 W: 32 FM: 1 FR: 1   Engine started.\nInfo: pcap: Starting file run for /pcap/alert.pcap\nInfo: pcap: pcap file /pcap/alert.pcap end of file reached (pcap err code 0)\nNotice: suricata: Signal Received.  Stopping engine.\nInfo: suricata: time elapsed 0.249s\nNotice: pcap: read 1 file, 1 packets, 91 bytes\n"
     },
     {
       "name": "alert_socket_after_run",
@@ -78,17 +78,17 @@
     {
       "name": "suricata_alert_in_kafka",
       "pass": true,
-      "detail": "count=1 run=suri-e2e-883885645c684d30ac36c20cf7bc3dd8"
+      "detail": "count=1 run=suri-e2e-46a894ad498740099921696dc4db717c"
     },
     {
       "name": "suricata_alert_run_marker",
       "pass": true,
-      "detail": "run=suri-e2e-883885645c684d30ac36c20cf7bc3dd8"
+      "detail": "run=suri-e2e-46a894ad498740099921696dc4db717c"
     },
     {
       "name": "suricata_alert_eve_shape",
       "pass": true,
-      "detail": "{\"timestamp\":\"2026-12-18T19:15:59.000000+0000\",\"flow_id\":1970327952831357,\"pcap_cnt\":1,\"event_type\":\"alert\",\"src_ip\":\"10.0.0.1\",\"src_port\":40000,\"dest_ip\":\"10.0.0.2\",\"dest_port\":80,\"proto\":\"TCP\",\"ip_v"
+      "detail": "{\"timestamp\":\"2026-12-18T19:34:40.000000+0000\",\"flow_id\":4182184581,\"pcap_cnt\":1,\"event_type\":\"alert\",\"src_ip\":\"10.0.0.1\",\"src_port\":40000,\"dest_ip\":\"10.0.0.2\",\"dest_port\":80,\"proto\":\"TCP\",\"ip_v\":4,\"p"
     },
     {
       "name": "suricata_seq_started",
@@ -98,12 +98,12 @@
     {
       "name": "recorder_audit_ack_present",
       "pass": true,
-      "detail": "000000807b22736368656d61223a2278626974732e73757070726573735f61756469745f61636b2e7631222c2261756469745f61636b6564223a747275652c226163636570746564223a747275652c2265706f6368223a372c22736571223a312c226174223a22323032362d31322d31385431393a31363a30382e3531383834355a227d"
+      "detail": "000000807b22736368656d61223a2278626974732e73757070726573735f61756469745f61636b2e7631222c2261756469745f61636b6564223a747275652c226163636570746564223a747275652c2265706f6368223a372c22736571223a312c226174223a22323032362d31322d31385431393a33343a34382e3633313032375a227d"
     },
     {
       "name": "recorder_audit_accepted",
       "pass": true,
-      "detail": "{\"schema\": \"xbits.suppress_audit_ack.v1\", \"audit_acked\": true, \"accepted\": true, \"epoch\": 7, \"seq\": 1, \"at\": \"2026-12-18T19:16:08.518845Z\"}"
+      "detail": "{\"schema\": \"xbits.suppress_audit_ack.v1\", \"audit_acked\": true, \"accepted\": true, \"epoch\": 7, \"seq\": 1, \"at\": \"2026-12-18T19:34:48.631027Z\"}"
     },
     {
       "name": "recorder_audit_in_kafka",
@@ -113,31 +113,31 @@
     {
       "name": "negative_ack_audit_accepted_locally",
       "pass": true,
-      "detail": "{\"schema\": \"xbits.suppress_audit_ack.v1\", \"audit_acked\": true, \"accepted\": true, \"epoch\": 7, \"seq\": 2, \"at\": \"2026-12-18T19:16:14.344117Z\"}"
+      "detail": "{\"schema\": \"xbits.suppress_audit_ack.v1\", \"audit_acked\": true, \"accepted\": true, \"epoch\": 7, \"seq\": 2, \"at\": \"2026-12-18T19:34:54.341455Z\"}"
     },
     {
       "name": "negative_ack_keeps_pending",
       "pass": true,
-      "detail": "{\"pending\": 1, \"progress\": {\"schema\": \"xbits.connector-gateway.audit-progress.v1\", \"cursor\": 1, \"published\": 1, \"failed\": 1, \"updated_at\": \"2026-12-18T19:16:14.336499Z\"}}"
+      "detail": "{\"pending\": 1, \"progress\": {\"schema\": \"xbits.connector-gateway.audit-progress.v1\", \"cursor\": 1, \"published\": 1, \"failed\": 1, \"updated_at\": \"2026-12-18T19:34:54.335843Z\"}}"
     },
     {
       "name": "negative_ack_retried_after_restart",
       "pass": true,
-      "detail": "{\"schema\": \"xbits.connector-gateway.audit-progress.v1\", \"cursor\": 2, \"published\": 2, \"failed\": 2, \"updated_at\": \"2026-12-18T19:16:17.402558Z\"}"
+      "detail": "{\"schema\": \"xbits.connector-gateway.audit-progress.v1\", \"cursor\": 2, \"published\": 2, \"failed\": 2, \"updated_at\": \"2026-12-18T19:34:57.408655Z\"}"
     },
     {
       "name": "highwater_preserved_after_restart",
       "pass": true,
-      "detail": "{\"schema_version\": 1, \"probe_id\": \"probe-suri-e2e-01\", \"iface\": \"eth0\", \"engine\": \"suricata\", \"instance_id\": \"01\", \"stream\": \"alert\", \"epoch\": 7, \"last_seq\": 1, \"updated_at\": \"2026-12-18T19:16:01.959937Z\"}"
+      "detail": "{\"schema_version\": 1, \"probe_id\": \"probe-suri-e2e-01\", \"iface\": \"eth0\", \"engine\": \"suricata\", \"instance_id\": \"01\", \"stream\": \"alert\", \"epoch\": 7, \"last_seq\": 1, \"updated_at\": \"2026-12-18T19:34:42.206517Z\"}"
     }
   ],
-  "run_id": "suri-e2e-883885645c684d30ac36c20cf7bc3dd8",
+  "run_id": "suri-e2e-46a894ad498740099921696dc4db717c",
   "gateway": "/tmp/xbits-connector-gateway-e2e-clean-head",
-  "gateway_sha256": "ea0d8413776a240b140ed44fbb6b4077f659a2a36934e24952aada36dddc7216",
+  "gateway_sha256": "847496269ae9090d672dd59292e425d46dd049817347cd06070d0dda3baf48cf",
   "suricata_image": "xbits-suricata:8.0.8",
   "source": {
-    "head": "cab2b6ac93dd80ab1cedc26efae318dc7eaa3ea7",
-    "tree": "1c4e6a420f24f2f935dd9033e5dfe8c6ffe3f5f3",
+    "head": "4f25f7ed7dcb21a39b8336b8dbbac6f232b1ba53",
+    "tree": "488cab90279df89f9a74780a9c0a847e7c7e5566",
     "clean": true,
     "status": "",
     "build_command": "go build -trimpath -buildvcs=true -o /tmp/xbits-connector-gateway-e2e-clean-head ./cmd/xbits-kafka-connector-gateway"
@@ -149,11 +149,11 @@
   },
   "artifacts": {
     "gateway_config": {
-      "path": "/tmp/xbits-suri-e2e-_lwd9gox/gateway.json",
-      "sha256": "74abe9dfb7bc7b92bec2f7f0864b683e1515e9ea4ed281b5926b99ddb5fa9839"
+      "path": "/tmp/xbits-suri-e2e-jtulk1f_/gateway.json",
+      "sha256": "af92a4993fe5375b832c561178a34d89a7c7f9afba7735ed25a1ef229b1d4da5"
     },
     "suricata_rules": {
-      "path": "/tmp/xbits-suri-e2e-_lwd9gox/e2e.rules",
+      "path": "/tmp/xbits-suri-e2e-jtulk1f_/e2e.rules",
       "sha256": "96f2a766be566886feb5a01823f7f70c2c0f4a9eb6d6b2331491e0126a14751f"
     },
     "suricata_yaml_host": {
@@ -161,8 +161,8 @@
       "sha256": "4a70c468b2327ee7230756424fb6b5653819c0e3dd3c1e7ae6f50cebb159ff2b"
     },
     "alert_pcap": {
-      "path": "/tmp/xbits-suri-e2e-_lwd9gox/alert.pcap",
-      "sha256": "3ff35cda6d76ed44ce72e6173a2d8568ec0952f859d96134a8ec25f3f30fe31c"
+      "path": "/tmp/xbits-suri-e2e-jtulk1f_/alert.pcap",
+      "sha256": "f86cbeed24e575ace31a4dad5e6264a5c08748d3ac6e43a5b8dbe6c2430fbe2b"
     },
     "suricata_yaml_container": {
       "path": "/etc/suricata/suricata.yaml",
