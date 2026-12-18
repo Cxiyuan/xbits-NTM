@@ -68,6 +68,11 @@ jobs:
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: python3 scripts/ci/repo_health.py
 
+      - name: Verify platform trust intent identity and preflight
+        run: |
+          set -euo pipefail
+          sudo ./poc/capture-gateway/deploy/verify-platform-trust-identity.sh
+
       - name: Verify Suricata deployment static gate
         env:
           PYTHONDONTWRITEBYTECODE: "1"

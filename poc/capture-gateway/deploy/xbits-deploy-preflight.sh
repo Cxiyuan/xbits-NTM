@@ -52,7 +52,7 @@ ENGINE_ENV_KEYS="SURICATA_IMAGE ZEEK_IMAGE NDPI_IMAGE DB_PLUGIN_IMAGE XBITS_XBIT
 fail=0
 
 usage() {
-    echo "usage: $0 [--capture|--connector|--engines|--db|--all]" >&2
+    echo "usage: $0 [--capture|--connector|--engines|--db|--all|--trust-only]" >&2
     echo "       test-only: --test-root DIR [--test-uid UID] [--test-gid GID] [--test-groups \"g1 g2\"] [--test-group-name NAME] [--test-docker PATH]" >&2
 }
 
@@ -70,7 +70,7 @@ fail_check() {
 # --------------------------------------------------------------------------
 while [ "$#" -gt 0 ]; do
     case "$1" in
-        --capture|--connector|--engines|--db|--all)
+        --capture|--connector|--engines|--db|--all|--trust-only)
             [ -z "$MODE" ] || { usage; exit 2; }
             MODE=$1
             shift
@@ -1372,7 +1372,7 @@ check_platform_trust() {
         pass "$label trust dir $PLATFORM_TRUST_DIR absent; platform egress is fail-closed until the first bind"
     fi
     if [ -e "$PLATFORM_INTENT_DIR" ]; then
-        need_dir_mode_owner "$label intent dir" "$PLATFORM_INTENT_DIR" 2770 "$ROOT_UID" "$CONFIG_GROUP"
+        need_dir_mode_owner "$label intent dir" "$PLATFORM_INTENT_DIR" 2770 "$ROOT_UID" "$PLATFORM_INTENT_GROUP"
         intent_record="$PLATFORM_INTENT_DIR/apply.json"
         if [ -e "$intent_record" ]; then
             actual_mode=$(/usr/bin/stat -c '%a' "$intent_record" 2>/dev/null || echo '?')
@@ -1677,6 +1677,7 @@ preflight_db() {
 }
 
 case "$MODE" in
+    --trust-only) check_platform_trust "trust-only" ;;
     --capture) preflight_capture ;;
     --connector) preflight_connector ;;
     --engines) preflight_engines ;;

@@ -867,3 +867,34 @@ omits them.
       Trust changes are watched by generation: a revoke or rebind closes live
       TLS connections, and the Kafka/HTTP/MinIO clients rebuild before their
       next use, so no old session keeps carrying data.
+
+16. Deployment upgrade/backfill soak (196.44, non-blocking for PR #116)
+
+   Run this on the real 196.44 upgrade after the packaged units are installed.
+   It proves the settings.platform_ip tri-state and one-time backfill; it is a
+   deployment verification step, not a PR gate.
+
+   1. Install the new build over a deployment whose trust is already bound and
+      whose settings have no platform_ip. Confirm the group
+      xbits-platform-trust exists with an empty /etc/group member list and that
+      only capture-gateway lists it in SupplementaryGroups.
+   2. Start capture-gateway. Verify one backfill:
+        journalctl -u capture-gateway | grep platform_trust_backfill
+        journalctl -u capture-gateway | grep platform_trust_ip_changed
+        cat /var/lib/xbits-ntm/platform-trust-settings/platform-ip
+      The saved settings.platform_ip must equal the existing trust IP, the audit
+      must name source=trust, and a restart must NOT repeat the backfill
+      (state=set).
+   3. Explicit clear: save an empty platform_ip in settings (admin password
+      confirmation), then verify:
+        cat /var/lib/xbits-ntm/platform-trust-settings/platform-ip   # absent
+        tail -1 /var/lib/xbits-ntm/platform-trust/last-apply.json   # revoked
+      Restart capture-gateway: the value must stay cleared and must not be
+      backfilled from the still-readable old trust record.
+   4. Save a new IP and bind a new certificate; verify the old IP is no longer
+      accepted by the probe and the old trust is revoked before the new record
+      is installed. Repeat once with the same values and the same Idempotency-Key
+      to confirm no second revoke intent or audit record is produced.
+   5. Record the three-state sequence (unset -> set -> cleared) with command
+      output, audit ids, last-apply outcome/intent sha256 and service restart
+      results in the upgrade evidence bundle.

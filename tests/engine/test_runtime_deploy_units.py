@@ -8,6 +8,7 @@ artifact/workflow packaging that ships them.
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import unittest
 from pathlib import Path
@@ -776,3 +777,23 @@ class PlatformTrustDeployUnitTests(unittest.TestCase):
                 continue
             for token in forbidden:
                 self.assertNotIn(token, text, f"{path} offers the bypass {token}")
+
+
+class PlatformTrustRealIdentityScriptTests(unittest.TestCase):
+    """The CI real-identity/preflight script exists, is executable, and covers
+    the connector/capture group split."""
+
+    def test_script_is_executable_and_checks_both_identities(self) -> None:
+        script = DEPLOY / "verify-platform-trust-identity.sh"
+        self.assertTrue(script.is_file())
+        self.assertTrue(os.access(script, os.X_OK))
+        text = script.read_text(encoding="utf-8")
+        for needle in (
+            "setpriv",
+            "xbits-platform-trust",
+            "Permission denied",
+            "--trust-only",
+            "capture-gateway unit is granted the intent group",
+            "connector unit is not granted the intent group",
+        ):
+            self.assertIn(needle, text)
