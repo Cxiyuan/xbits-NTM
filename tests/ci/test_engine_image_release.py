@@ -437,6 +437,69 @@ class EngineImageReleaseEvidenceTests(unittest.TestCase):
                 aggregate_engine_images_path=output / "engine-images.json",
             )
 
+    def test_preflight_manifest_can_include_pending_db_entry(self) -> None:
+        commit = "c" * 40
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            incoming = root / "incoming"
+            for engine, version in self.module.ENGINES.items():
+                make_release_record(incoming / engine, self.module, engine, version, commit)
+            output = root / "aggregate"
+            images_path = self.module.aggregate_release_dirs(incoming, output, commit)
+            aggregate = json.loads(images_path.read_text(encoding="utf-8"))
+            source_manifest_sha256 = self.module.sha256_file(images_path)
+            base_path = root / "base-images.json"
+            base_path.write_text(
+                json.dumps(
+                    {
+                        "local_only": True,
+                        "images": [
+                            {
+                                "engine": "db_plugin",
+                                "delivery_eligible": False,
+                                "image": None,
+                                "tags": {},
+                                "image_id": None,
+                                "pending_actions_build": True,
+                            }
+                        ],
+                    }
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            run = {
+                "id": int(aggregate["run_id"]),
+                "run_attempt": aggregate["run_attempt"],
+                "head_sha": commit,
+                "html_url": aggregate["run_url"],
+                "path": ".github/workflows/engine-images.yml",
+                "status": "completed",
+                "conclusion": "success",
+            }
+            artifact = {
+                "id": 456,
+                "name": f"engine-images-linux-amd64-{commit}",
+                "digest": "sha256:" + "d" * 64,
+                "expired": False,
+                "archive_download_url": "https://api.github.com/example/artifact.zip",
+                "workflow_run": {"id": int(aggregate["run_id"]), "head_sha": commit},
+            }
+
+            preflight = self.module.build_preflight_manifest(
+                aggregate,
+                source_manifest_sha256=source_manifest_sha256,
+                expected_commit=commit,
+                run_metadata=run,
+                artifact_metadata=artifact,
+                base_inventory_path=base_path,
+                aggregate_engine_images_path=output / "engine-images.json",
+            )
+
+        db_entries = [item for item in preflight["images"] if item["engine"] == "db_plugin"]
+        self.assertEqual(1, len(db_entries))
+        self.assertIs(True, db_entries[0]["pending_actions_build"])
+
 
 if __name__ == "__main__":
     unittest.main()

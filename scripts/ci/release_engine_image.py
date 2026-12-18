@@ -945,16 +945,20 @@ def build_preflight_manifest(
         if supplied_release_inputs:
             if len(db_entries) != 1:
                 raise ReleaseEvidenceError(
-                    "base inventory must contain exactly one final DB plugin entry"
+                    "base inventory must contain exactly one DB plugin entry"
                 )
-            db_entry = _validate_db_plugin_entry(db_entries[0])
-            zeek_entries = [item for item in converted if item.get("engine") == "zeek"]
-            if len(zeek_entries) != 1:
-                raise ReleaseEvidenceError("preflight manifest must contain exactly one Zeek entry")
-            if db_entry["image_id"] != zeek_entries[0]["image_id"]:
-                raise ReleaseEvidenceError(
-                    "DB plugin image id differs from the Zeek deployment image id"
-                )
+            db_entry = db_entries[0]
+            if db_entry.get("pending_actions_build") is not True:
+                db_entry = _validate_db_plugin_entry(db_entry)
+                zeek_entries = [item for item in converted if item.get("engine") == "zeek"]
+                if len(zeek_entries) != 1:
+                    raise ReleaseEvidenceError(
+                        "preflight manifest must contain exactly one Zeek entry"
+                    )
+                if db_entry["image_id"] != zeek_entries[0]["image_id"]:
+                    raise ReleaseEvidenceError(
+                        "DB plugin image id differs from the Zeek deployment image id"
+                    )
         for item in base_images:
             if not isinstance(item, dict) or item.get("engine") in ENGINES:
                 continue

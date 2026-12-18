@@ -1022,14 +1022,58 @@ if actions_intent:
                                     "aggregate engine-images.json has no images list"
                                 )
                             else:
+                                expected_engines = {"suricata", "zeek", "ndpi"}
+                                coordinate_fields = (
+                                    "version",
+                                    "image",
+                                    "image_id",
+                                    "manifest_digest",
+                                    "config_digest",
+                                    "oci_index_digest",
+                                )
+
+                                def valid_coordinates(entry):
+                                    if not isinstance(entry, dict):
+                                        return False
+                                    for field in coordinate_fields:
+                                        if field not in entry:
+                                            return False
+                                    if not isinstance(entry["version"], str) or not entry["version"]:
+                                        return False
+                                    if not isinstance(entry["image"], str) or not entry["image"]:
+                                        return False
+                                    for field in ("image_id", "manifest_digest", "config_digest", "oci_index_digest"):
+                                        if not isinstance(entry[field], str) or re.fullmatch(
+                                            r"sha256:[0-9a-f]{64}", entry[field]
+                                        ) is None:
+                                            return False
+                                    return True
+
                                 aggregate_by_engine = {}
                                 for entry in aggregate_entries:
-                                    if not isinstance(entry, dict):
+                                    engine = entry.get("engine") if isinstance(entry, dict) else None
+                                    if engine not in expected_engines:
                                         provenance_errors.append(
-                                            "aggregate engine-images.json entry is invalid"
+                                            "aggregate engine-images.json has an unexpected engine"
                                         )
                                         continue
-                                    aggregate_by_engine[entry.get("engine")] = entry
+                                    if engine in aggregate_by_engine:
+                                        provenance_errors.append(
+                                            f"aggregate engine-images.json duplicates {engine}"
+                                        )
+                                        continue
+                                    if not valid_coordinates(entry):
+                                        provenance_errors.append(
+                                            f"aggregate engine-images.json has invalid {engine} coordinates"
+                                        )
+                                        continue
+                                    aggregate_by_engine[engine] = entry
+                                missing_aggregate = sorted(expected_engines - set(aggregate_by_engine))
+                                if missing_aggregate:
+                                    provenance_errors.append(
+                                        "aggregate engine-images.json is missing: "
+                                        + ", ".join(missing_aggregate)
+                                    )
                                 installed_by_engine = {}
                                 for entry in manifest.get("images", []):
                                     if isinstance(entry, dict) and entry.get("engine") in {
@@ -1040,42 +1084,24 @@ if actions_intent:
                                         installed_by_engine.setdefault(
                                             entry["engine"], []
                                         ).append(entry)
-                                for engine in ("suricata", "zeek", "ndpi"):
+                                for engine in sorted(expected_engines):
                                     aggregate_entry = aggregate_by_engine.get(engine)
                                     installed_entries = installed_by_engine.get(engine, [])
-                                    aggregate_image = (
-                                        aggregate_entry.get("image")
-                                        if isinstance(aggregate_entry, dict)
-                                        else None
-                                    )
-                                    if not isinstance(aggregate_image, dict):
-                                        provenance_errors.append(
-                                            f"aggregate engine-images.json has no {engine} image coordinates"
-                                        )
+                                    if aggregate_entry is None:
                                         continue
                                     if len(installed_entries) != 1:
                                         provenance_errors.append(
                                             f"installed engine-images.json must contain exactly one {engine} entry"
                                         )
                                         continue
-                                    expected = {
-                                        "version": aggregate_entry.get("version"),
-                                        "image": aggregate_image.get("tag"),
-                                        "image_id": aggregate_image.get("image_id"),
-                                        "manifest_digest": aggregate_image.get(
-                                            "manifest_digest"
-                                        ),
-                                        "config_digest": aggregate_image.get(
-                                            "config_digest"
-                                        ),
-                                        "oci_index_digest": aggregate_image.get(
-                                            "oci_index_digest"
-                                        ),
-                                    }
-                                    actual = {
-                                        key: installed_entries[0].get(key)
-                                        for key in expected
-                                    }
+                                    installed_entry = installed_entries[0]
+                                    if not valid_coordinates(installed_entry):
+                                        provenance_errors.append(
+                                            f"installed engine-images.json has invalid {engine} coordinates"
+                                        )
+                                        continue
+                                    expected = {field: aggregate_entry[field] for field in coordinate_fields}
+                                    actual = {field: installed_entry[field] for field in coordinate_fields}
                                     if actual != expected:
                                         provenance_errors.append(
                                             f"installed {engine} entry differs from aggregate images.json"

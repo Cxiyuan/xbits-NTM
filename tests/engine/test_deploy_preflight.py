@@ -417,7 +417,11 @@ class PreflightTests(unittest.TestCase):
                 {
                     "engine": engine,
                     "version": source_image["version"],
-                    "image": copy.deepcopy(source_image["image"]),
+                    "image": source_image["image"]["tag"],
+                    "image_id": source_image["image"]["image_id"],
+                    "manifest_digest": source_image["image"]["manifest_digest"],
+                    "config_digest": source_image["image"]["config_digest"],
+                    "oci_index_digest": source_image["image"]["oci_index_digest"],
                 }
             )
             ids.append(f"{tag}={image_id}")
@@ -482,9 +486,27 @@ class PreflightTests(unittest.TestCase):
             "images": [
                 {
                     "engine": "db_plugin",
+                    "delivery_eligible": True,
                     "image": DB_TAG,
                     "tags": {DB_TAG: db_id},
                     "image_id": db_id,
+                    "source_commit": "a" * 40,
+                    "source_tree": "b" * 40,
+                    "build": {
+                        "source": "github_actions",
+                        "workflow": ".github/workflows/db-plugin-image.yml",
+                        "head_sha": "a" * 40,
+                        "run_id": "456",
+                        "artifact_id": "789",
+                        "run_url": "https://github.com/Cxiyuan/xbits-NTM/actions/runs/456",
+                        "artifact_name": "xbits-zeek-db-image-" + "a" * 40,
+                        "artifact_digest": "sha256:" + "c" * 64,
+                        "archive_name": "xbits-zeek-db-" + "a" * 40 + ".docker.tar.zst",
+                        "archive_sha256": "d" * 64,
+                        "image_release_sha256": "e" * 64,
+                        "runtime_manifest_sha256": "f" * 64,
+                        "packages_manifest_sha256": "1" * 64,
+                    },
                 }
             ],
         }
@@ -553,6 +575,76 @@ class PreflightTests(unittest.TestCase):
         }
         write_file(self.manifest, json.dumps(document, indent=2), 0o644)
         write_file(self.docker_ids, "\n".join(ids) + "\n", 0o644)
+
+    def write_release_generated_manifest(self) -> None:
+        """Drive the real release CLI from the flat aggregate schema."""
+        self.write_aggregate_manifest()
+        directory = self.manifest.parent
+        aggregate_images = directory / "aggregate-images.json"
+        aggregate_engine_images = directory / "aggregate-engine-images.json"
+        run_metadata = directory / "aggregate-run.json"
+        artifact_metadata = directory / "aggregate-artifact.json"
+        aggregate_archive = directory / "engine-images-artifact.zip"
+        with zipfile.ZipFile(aggregate_archive) as archive:
+            aggregate_images.write_bytes(archive.read("images.json"))
+            aggregate_engine_images.write_bytes(archive.read("engine-images.json"))
+        commit = "a" * 40
+        run_metadata.write_text(
+            json.dumps(
+                {
+                    "id": 123,
+                    "run_attempt": 1,
+                    "head_sha": commit,
+                    "html_url": f"https://github.com/Cxiyuan/xbits-NTM/actions/runs/123",
+                    "path": ".github/workflows/engine-images.yml",
+                    "status": "completed",
+                    "conclusion": "success",
+                }
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        artifact_metadata.write_text(
+            json.dumps(
+                {
+                    "id": 456,
+                    "name": f"engine-images-linux-amd64-{commit}",
+                    "digest": "sha256:" + hashlib.sha256(aggregate_archive.read_bytes()).hexdigest(),
+                    "expired": False,
+                    "archive_download_url": "https://api.github.com/example/artifact.zip",
+                    "workflow_run": {"id": 123, "head_sha": commit},
+                }
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        result = subprocess.run(
+            [
+                "python3",
+                str(ROOT / "scripts" / "ci" / "release_engine_image.py"),
+                "preflight",
+                "--aggregate-images",
+                str(aggregate_images),
+                "--output",
+                str(self.manifest),
+                "--expected-commit",
+                commit,
+                "--run-metadata",
+                str(run_metadata),
+                "--artifact-metadata",
+                str(artifact_metadata),
+                "--base-inventory",
+                str(directory / "engine-images-base.json"),
+                "--aggregate-engine-images",
+                str(aggregate_engine_images),
+            ],
+            cwd=ROOT,
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.manifest.chmod(0o644)
 
     def write_engines_env(self, **overrides: str) -> None:
         body = "\n".join(f"{key}={value}" for key, value in self.engines_values(**overrides).items())
@@ -861,7 +953,7 @@ class PreflightTests(unittest.TestCase):
         self.assertIn("db_plugin image", result.stdout)
         self.assertIn("zeek image", result.stdout)
 
-    def test_engines_accepts_aggregate_nested_image_coordinates(self) -> None:
+    def test_engines_accepts_flat_release_generated_coordinates(self) -> None:
         self.write_aggregate_manifest()
         result = self.run_preflight("--engines")
         self.assertEqual(0, result.returncode, result.stderr)
@@ -875,6 +967,116 @@ class PreflightTests(unittest.TestCase):
             self.assertIn(values[key], result.stdout)
         self.assertIn("zeek image", result.stdout)
         self.assertIn("db_plugin image", result.stdout)
+
+    def test_release_generated_flat_manifest_rejects_coordinate_mutations(self) -> None:
+        self.write_release_generated_manifest()
+        baseline = json.loads(self.manifest.read_text(encoding="utf-8"))
+        zeek = next(item for item in baseline["images"] if item["engine"] == "zeek")
+        self.assertIsInstance(zeek["image"], str)
+
+        clean = self.run_preflight("--engines")
+        self.assertEqual(0, clean.returncode, clean.stderr)
+
+        replacements = {
+            "version": "9.9.9",
+            "image": "xbits-zeek:attacker",
+            "image_id": "sha256:" + "9" * 64,
+            "manifest_digest": "sha256:" + "8" * 64,
+            "config_digest": "sha256:" + "7" * 64,
+            "oci_index_digest": "sha256:" + "6" * 64,
+        }
+        for field, replacement in replacements.items():
+            with self.subTest(field=field):
+                changed = copy.deepcopy(baseline)
+                changed_zeek = next(
+                    item for item in changed["images"] if item["engine"] == "zeek"
+                )
+                changed_zeek[field] = replacement
+                write_file(self.manifest, json.dumps(changed, indent=2), 0o644)
+                result = self.run_preflight("--engines")
+                self.assertEqual(1, result.returncode)
+                self.assertIn(
+                    "installed zeek entry differs from aggregate images.json",
+                    result.stderr,
+                )
+
+        for mutation in ("duplicate", "missing"):
+            with self.subTest(mutation=mutation):
+                changed = copy.deepcopy(baseline)
+                if mutation == "duplicate":
+                    changed["images"].append(copy.deepcopy(zeek))
+                    expected = (
+                        "installed engine-images.json must contain exactly one zeek entry"
+                    )
+                else:
+                    changed["images"] = [
+                        item
+                        for item in changed["images"]
+                        if item.get("engine") != "zeek"
+                    ]
+                    expected = (
+                        "installed engine-images.json must contain exactly one zeek entry"
+                    )
+                write_file(self.manifest, json.dumps(changed, indent=2), 0o644)
+                result = self.run_preflight("--engines")
+                self.assertEqual(1, result.returncode)
+                self.assertIn(expected, result.stderr)
+
+        directory = self.manifest.parent
+        aggregate_source = directory / "aggregate-images.json"
+        aggregate_engine_images = directory / "aggregate-engine-images.json"
+        aggregate_archive = directory / "engine-images-artifact.zip"
+        original_aggregate_engine_bytes = aggregate_engine_images.read_bytes()
+        original_aggregate_document = json.loads(original_aggregate_engine_bytes)
+        for mutation, expected in (
+            ("duplicate", "aggregate engine-images.json duplicates zeek"),
+            ("missing", "aggregate engine-images.json is missing: zeek"),
+        ):
+            with self.subTest(aggregate_mutation=mutation):
+                aggregate_document = copy.deepcopy(original_aggregate_document)
+                zeek_entry = next(
+                    item for item in aggregate_document["images"] if item["engine"] == "zeek"
+                )
+                if mutation == "duplicate":
+                    aggregate_document["images"].append(copy.deepcopy(zeek_entry))
+                else:
+                    aggregate_document["images"] = [
+                        item
+                        for item in aggregate_document["images"]
+                        if item.get("engine") != "zeek"
+                    ]
+                aggregate_engine_bytes = (
+                    json.dumps(aggregate_document, indent=2) + "\n"
+                ).encode("utf-8")
+                aggregate_engine_images.write_bytes(aggregate_engine_bytes)
+                source_bytes = aggregate_source.read_bytes()
+                checksum_bytes = (
+                    (
+                        hashlib.sha256(source_bytes).hexdigest()
+                        + "  images.json\n"
+                        + hashlib.sha256(source_bytes).hexdigest()
+                        + "  images-actions.json\n"
+                        + hashlib.sha256(aggregate_engine_bytes).hexdigest()
+                        + "  engine-images.json\n"
+                    ).encode("ascii")
+                )
+                with zipfile.ZipFile(aggregate_archive, "w") as archive:
+                    archive.writestr("images.json", source_bytes)
+                    archive.writestr("images-actions.json", source_bytes)
+                    archive.writestr("engine-images.json", aggregate_engine_bytes)
+                    archive.writestr("SHA256SUMS", checksum_bytes)
+                changed = copy.deepcopy(baseline)
+                changed["aggregate_artifact"]["digest"] = (
+                    "sha256:" + hashlib.sha256(aggregate_archive.read_bytes()).hexdigest()
+                )
+                changed["derived_from_aggregate"]["engine_images"]["sha256"] = (
+                    hashlib.sha256(aggregate_engine_bytes).hexdigest()
+                )
+                write_file(self.manifest, json.dumps(changed, indent=2), 0o644)
+                result = self.run_preflight("--engines")
+                self.assertEqual(1, result.returncode)
+                self.assertIn(expected, result.stderr)
+        aggregate_engine_images.write_bytes(original_aggregate_engine_bytes)
 
     def test_engines_accepts_db_image_from_an_earlier_ancestor_commit(self) -> None:
         self.write_aggregate_manifest()
@@ -904,12 +1106,12 @@ class PreflightTests(unittest.TestCase):
         self.assertEqual(0, result.returncode, result.stderr)
         self.assertIn("db_plugin image", result.stdout)
 
-    def test_engines_rejects_aggregate_nested_image_id_drift(self) -> None:
+    def test_engines_rejects_installed_flat_image_id_drift(self) -> None:
         self.write_aggregate_manifest()
         document = json.loads(self.manifest.read_text(encoding="utf-8"))
         changed = copy.deepcopy(document)
         zeek = next(item for item in changed["images"] if item["engine"] == "zeek")
-        zeek["image_id"] = "sha256:tampered"
+        zeek["image_id"] = "sha256:" + "4" * 64
         write_file(self.manifest, json.dumps(changed, indent=2), 0o644)
         result = self.run_preflight("--engines")
         self.assertEqual(1, result.returncode)
@@ -919,11 +1121,12 @@ class PreflightTests(unittest.TestCase):
         self.write_aggregate_manifest()
         document = json.loads(self.manifest.read_text(encoding="utf-8"))
         zeek = next(item for item in document["images"] if item["engine"] == "zeek")
-        zeek["image_id"] = "sha256:attacker-selected-image"
+        attacker_id = "sha256:" + "4" * 64
+        zeek["image_id"] = attacker_id
         write_file(self.manifest, json.dumps(document, indent=2), 0o644)
         lines = self.docker_ids.read_text(encoding="utf-8").splitlines()
         lines = [
-            f"{TAGS['zeek']}=sha256:attacker-selected-image"
+            f"{TAGS['zeek']}={attacker_id}"
             if line.startswith(f"{TAGS['zeek']}=")
             else line
             for line in lines
