@@ -113,9 +113,11 @@ done
 systemctl daemon-reload >/dev/null 2>&1 || true
 rm -rf "$INSTALL_ROOT"
 rm -f /usr/local/sbin/xbits-probe-firstboot \
+    /usr/local/sbin/xbits-probe-enroll \
     /usr/local/sbin/xbits-probe-verify \
     /usr/local/sbin/xbits-probe-uninstall \
     /usr/local/sbin/xbits-probe-render-config
+rm -f /etc/tmpfiles.d/xbits-enrollment.conf
 rm -rf "$STATE_PAYLOAD"
 
 if [ "$purge_config" -eq 1 ]; then

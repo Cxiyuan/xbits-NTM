@@ -223,6 +223,10 @@ main() {
   cp "$REPO_ROOT/probe-iso/installer/xbits-probe-install.sh" "$PAYLOAD/installer/"
   cp "$REPO_ROOT/probe-iso/installer/xbits-probe-firstboot.sh" "$PAYLOAD/installer/"
   cp "$REPO_ROOT/probe-iso/installer/xbits-probe-firstboot.service" "$PAYLOAD/installer/"
+  cp "$REPO_ROOT/probe-iso/installer/xbits-probe-enroll" "$PAYLOAD/installer/"
+  install -d "$PAYLOAD/installer/tmpfiles.d"
+  cp "$REPO_ROOT/probe-iso/installer/tmpfiles.d/xbits-enrollment.conf" \
+    "$PAYLOAD/installer/tmpfiles.d/"
   cp "$REPO_ROOT/probe-iso/installer/xbits-probe-render-config.py" "$PAYLOAD/installer/"
   cp "$REPO_ROOT/probe-iso/installer/xbits-probe-verify.sh" "$PAYLOAD/installer/"
   cp "$REPO_ROOT/probe-iso/installer/xbits-probe-uninstall.sh" "$PAYLOAD/installer/"
@@ -230,6 +234,7 @@ main() {
     "$PAYLOAD/installer/probe-install.env"
   chmod 0755 "$PAYLOAD/installer/xbits-probe-install.sh" \
     "$PAYLOAD/installer/xbits-probe-firstboot.sh" \
+    "$PAYLOAD/installer/xbits-probe-enroll" \
     "$PAYLOAD/installer/xbits-probe-render-config.py" \
     "$PAYLOAD/installer/xbits-probe-verify.sh" \
     "$PAYLOAD/installer/xbits-probe-uninstall.sh"
@@ -369,7 +374,7 @@ smoke_iso() {
     }
   done
   installer_listing="$(xorriso -indev "$ISO_PATH" -ls /xbits/installer 2>/dev/null | awk '{print $NF}' | tr -d "'")"
-  for name in xbits-probe-install.sh xbits-probe-firstboot.sh xbits-probe-verify.sh xbits-probe-uninstall.sh; do
+  for name in xbits-probe-install.sh xbits-probe-firstboot.sh xbits-probe-enroll xbits-probe-verify.sh xbits-probe-uninstall.sh; do
     grep -Fxq "$name" <<<"$installer_listing" || {
       echo "ISO installer directory is missing $name" >&2
       exit 1

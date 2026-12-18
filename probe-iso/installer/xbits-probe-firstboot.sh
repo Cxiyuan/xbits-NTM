@@ -328,6 +328,15 @@ seed_console_admin() {
     fi
 
     install -d -o root -g root -m 0700 /var/lib/xbits-ntm/console /var/lib/xbits-ntm/installer
+    # The console helper owns the S1 Ed25519 key and the single-use enrollment
+    # token.  First boot only guarantees the root-only state directory exists;
+    # it never generates or calls enrollment (that is on-demand when the
+    # operator/UI binds the probe to the platform).
+    install -d -o root -g root -m 0700 /var/lib/xbits-ntm/control
+    if [ -f /etc/tmpfiles.d/xbits-enrollment.conf ]; then
+        systemd-tmpfiles --create /etc/tmpfiles.d/xbits-enrollment.conf >>"$LOG" 2>&1 \
+            || fail "systemd-tmpfiles --create failed for the enrollment state directory"
+    fi
     install -d -o root -g xbits-admin -m 0750 /run/xbits /run/xbits/console
     install -d -o root -g root -m 0755 /run/sshd
     if [ -f /etc/tmpfiles.d/xbits-console.conf ]; then

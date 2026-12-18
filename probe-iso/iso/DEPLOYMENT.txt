@@ -72,8 +72,9 @@ and is the operator entry point on the installed probe.
       sets it, forces a change and only then records the secret-free marker.
       This flow never creates or seeds the web-console admin; the web admin
       is a separate principal with its own forced-change policy;
-   2. after the console state/installer directories and xbits-admin group are
-      ready, runs
+   2. the first boot does not generate or call S1 enrollment; the helper
+      owns that on-demand flow.  After the console state/installer directories
+      and xbits-admin group are ready, it runs
       capture-gateway console-helper --offline auth-seed --principal admin
       --source iso-firstboot --json (password on stdin).  The helper creates
       the separate Web admin account, delivers the single-use 32-byte token
@@ -99,6 +100,37 @@ and is the operator entry point on the installed probe.
    admin password.  The token is single use; before it is used, ssh-enable and
    root-password rotation are rejected, and after the first password change
    the token is invalid.  The OS probe account is never used here.
+
+   S1 platform enrollment is NOT run on first boot.  The ISO only creates the
+   root-only state directory /var/lib/xbits-ntm/control (0700) through
+   /etc/tmpfiles.d/xbits-enrollment.conf and installs the operator entry point
+   /usr/local/sbin/xbits-probe-enroll.  When the operator or Web UI first
+   binds the probe to the platform, run as root:
+
+       xbits-probe-enroll
+
+   The wrapper takes no arguments and execs
+   capture-gateway console-helper --offline enrollment-token (root only).  The
+   helper, not first boot, owns the Ed25519 private key and the enrollment
+   token:
+
+   - private key: /var/lib/xbits-ntm/control/probe-ed25519.key, root:root
+     0600, generated once and never regenerated;
+   - public key export for out-of-band approval (helper-defined path, for
+     example /etc/xbits-ntm/control/probe-ed25519.pub, 0644);
+   - enrollment token: 32 random bytes encoded as base64url (43 characters),
+     TTL 900 seconds (15 minutes), single use, delivered console -> tty1 ->
+     installer fallback; only sha256(token) is stored in
+     /var/lib/xbits-ntm/control/enrollment-token.json (root:root 0600).
+     The plaintext token never reaches the journal, the report, the ISO,
+     an artifact, argv or the environment.
+
+   Platform API (module side): POST /v1/probe/enroll with token, probe_id,
+   key_id, public_key/base64, probe_version and binding_epoch; the platform
+   stores only the public key.  Later GET/POST /v1/probe/control requests are
+   signed with the local Ed25519 key per request.  Rotation is at least every
+   30 days; revocation stops the control plane while packet capture continues.
+   No client certificate and no HMAC/shared secret are used or injected.
 
    On failure nothing is enabled.  The exact FAIL lines are printed on the
    console and in /var/log/xbits-probe-firstboot.log; a summary is written to
@@ -261,6 +293,11 @@ and is the operator entry point on the installed probe.
      versioned SHA-256 hash.  No authorized keys are shipped and root remains
      locked while maintenance is off.
    - The ISO build needs no repository secrets and pushes no registry image.
+   - The image and build carry no S1 Ed25519 private key, enrollment token,
+     client certificate or HMAC/shared secret.  Those are created on demand by
+     the root console helper when the probe is bound to the platform; the
+     private key is root-only 0600 and never enters the ISO, an artifact or a
+     log.
 
 12. Media layout
 

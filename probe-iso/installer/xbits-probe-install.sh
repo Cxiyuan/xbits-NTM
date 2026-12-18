@@ -51,6 +51,7 @@ install -d -o root -g xbits-sideband -m 0750 "$CONFIG_ROOT"
 install -d -o root -g xbits-sideband -m 0750 "$CONFIG_ROOT/capture-gateway"
 install -d -o root -g xbits-sideband -m 0750 "$CONFIG_ROOT/connector-gateway"
 install -d -o root -g root -m 0755 "$STATE_ROOT"
+install -d -o root -g root -m 0700 "$STATE_ROOT/control"
 install -d -o root -g root -m 0700 "$PAYLOAD_STATE"
 
 echo "xbits-probe-install: installing capture gateway"
@@ -108,10 +109,16 @@ if [ -f "$STAGE/payload/tmpfiles.d/xbits-console.conf" ]; then
     install -o root -g root -m 0644 "$STAGE/payload/tmpfiles.d/xbits-console.conf" \
         /etc/tmpfiles.d/xbits-console.conf
 fi
+if [ -f "$STAGE/installer/tmpfiles.d/xbits-enrollment.conf" ]; then
+    install -o root -g root -m 0644 "$STAGE/installer/tmpfiles.d/xbits-enrollment.conf" \
+        /etc/tmpfiles.d/xbits-enrollment.conf
+fi
 
 echo "xbits-probe-install: installing operator scripts and notes"
 install -o root -g root -m 0755 "$STAGE/installer/xbits-probe-firstboot.sh" \
     /usr/local/sbin/xbits-probe-firstboot
+install -o root -g root -m 0755 "$STAGE/installer/xbits-probe-enroll" \
+    /usr/local/sbin/xbits-probe-enroll
 install -o root -g root -m 0755 "$STAGE/installer/xbits-probe-verify.sh" \
     /usr/local/sbin/xbits-probe-verify
 install -o root -g root -m 0755 "$STAGE/installer/xbits-probe-uninstall.sh" \

@@ -4417,6 +4417,9 @@ PROBE_KEY_MATERIAL_RE = re.compile(
     r"sk-ssh-ed25519(?:@openssh\.com)?)\s+AAAA[0-9A-Za-z+/]+"
 )
 PROBE_FIRSTBOOT = Path("installer") / "xbits-probe-firstboot.sh"
+PROBE_ENROLL_WRAPPER = Path("installer") / "xbits-probe-enroll"
+PROBE_ENROLL_TMPFILES = Path("installer") / "tmpfiles.d" / "xbits-enrollment.conf"
+PROBE_INSTALL = Path("installer") / "xbits-probe-install.sh"
 
 
 def _probe_credential_violations(root: Path) -> list[str]:
@@ -4507,11 +4510,33 @@ def _probe_credential_violations(root: Path) -> list[str]:
         violations.append(f"{root / PROBE_FIRSTBOOT} is missing")
     else:
         firstboot_text = (root / PROBE_FIRSTBOOT).read_text(encoding="utf-8")
-        for forbidden in ("issue_web_admin_bootstrap_token", "token_hex(24)", "bootstrap-token.json"):
+        for forbidden in (
+            "issue_web_admin_bootstrap_token",
+            "token_hex(24)",
+            "bootstrap-token.json",
+        ):
             if forbidden in firstboot_text:
                 violations.append(
                     f"{PROBE_FIRSTBOOT} must not generate a second Web token "
                     f"({forbidden}); use console-helper auth-seed"
+                )
+        # S1 enrollment is on demand and owned by the root console helper.  A
+        # first boot must never create the key/token or duplicate the helper's
+        # paths; it only creates the 0700 state directory.
+        for forbidden in (
+            "openssl genpkey",
+            "probe-ed25519.key",
+            "enrollment-token.json",
+            "device-ed25519",
+            "client.crt",
+            "client.key",
+            "client_cert",
+            "HMAC",
+        ):
+            if forbidden in firstboot_text:
+                violations.append(
+                    f"{PROBE_FIRSTBOOT} must not generate S1 enrollment "
+                    f"material ({forbidden}); the console helper owns it"
                 )
         for required in (
             "secrets.choice",
@@ -4526,11 +4551,52 @@ def _probe_credential_violations(root: Path) -> list[str]:
             "auth-seed",
             "iso-firstboot",
             "xbits-admin",
+            "/var/lib/xbits-ntm/control",
+            "xbits-enrollment.conf",
         ):
             if required not in firstboot_text:
                 violations.append(
                     f"{PROBE_FIRSTBOOT} is missing the one-time console "
                     f"credential mechanism {required!r}"
+                )
+
+    wrapper = root / PROBE_ENROLL_WRAPPER
+    if not wrapper.is_file():
+        violations.append(f"{wrapper} is missing")
+    else:
+        wrapper_text = wrapper.read_text(encoding="utf-8")
+        for required in ("console-helper", "--offline", "enrollment-token", "id -u"):
+            if required not in wrapper_text:
+                violations.append(
+                    f"{PROBE_ENROLL_WRAPPER} is missing {required!r}"
+                )
+        for forbidden in ("openssl", "probe-ed25519", '"$@"', "$@"):
+            if forbidden in wrapper_text:
+                violations.append(
+                    f"{PROBE_ENROLL_WRAPPER} must not accept secret material "
+                    f"or generate keys ({forbidden})"
+                )
+    tmpfiles = root / PROBE_ENROLL_TMPFILES
+    if not tmpfiles.is_file():
+        violations.append(f"{tmpfiles} is missing")
+    else:
+        tmp_text = tmpfiles.read_text(encoding="utf-8")
+        if "d /var/lib/xbits-ntm/control 0700 root root -" not in tmp_text:
+            violations.append(
+                f"{PROBE_ENROLL_TMPFILES} must create "
+                "/var/lib/xbits-ntm/control 0700 root root"
+            )
+    install = root / PROBE_INSTALL
+    if install.is_file():
+        install_text = install.read_text(encoding="utf-8")
+        for required in (
+            "xbits-probe-enroll",
+            "xbits-enrollment.conf",
+            "$STATE_ROOT/control",
+        ):
+            if required not in install_text:
+                violations.append(
+                    f"{PROBE_INSTALL} is missing enrollment plumbing {required!r}"
                 )
     return violations
 

@@ -711,8 +711,42 @@ class AutoinstallTests(unittest.TestCase):
             "auth-seed",
             "iso-firstboot",
             "xbits-admin",
+            "/var/lib/xbits-ntm/control",
+            "xbits-enrollment.conf",
         ):
             self.assertIn(required, firstboot)
+        for forbidden in (
+            "openssl genpkey",
+            "probe-ed25519.key",
+            "enrollment-token.json",
+            "device-ed25519",
+            "client.crt",
+            "client.key",
+            "client_cert",
+            "HMAC",
+        ):
+            self.assertNotIn(forbidden, firstboot)
+        wrapper = (
+            ROOT / "probe-iso" / "installer" / "xbits-probe-enroll"
+        ).read_text()
+        for required in (
+            "console-helper",
+            "--offline",
+            "enrollment-token",
+            "id -u",
+            "no arguments",
+        ):
+            self.assertIn(required, wrapper)
+        self.assertNotIn("$@", wrapper)
+        tmpfiles = (
+            ROOT / "probe-iso" / "installer" / "tmpfiles.d" / "xbits-enrollment.conf"
+        ).read_text()
+        self.assertIn("d /var/lib/xbits-ntm/control 0700 root root -", tmpfiles)
+        installer = (
+            ROOT / "probe-iso" / "installer" / "xbits-probe-install.sh"
+        ).read_text()
+        for required in ("xbits-probe-enroll", "xbits-enrollment.conf", "$STATE_ROOT/control"):
+            self.assertIn(required, installer)
         for line in firstboot.splitlines():
             if ("log " in line or "fail " in line or "tee" in line) and (
                 "$password" in line or "${password}" in line
@@ -771,7 +805,22 @@ class ProbeCredentialPolicyTests(unittest.TestCase):
             "printf '%s' \"$credential\" | chpasswd\n"
             "chage -d 0\nconsole-credential-issued\n"
             "console-credential.txt\nchmod 0600\n"
-            "console-helper --offline auth-seed --source iso-firstboot\nxbits-admin\n",
+            "console-helper --offline auth-seed --source iso-firstboot\nxbits-admin\n"
+            "/var/lib/xbits-ntm/control\nxbits-enrollment.conf\n",
+            encoding="utf-8",
+        )
+        (self.root / "installer" / "tmpfiles.d").mkdir()
+        (self.root / "installer" / "xbits-probe-enroll").write_text(
+            "id -u\nconsole-helper --offline enrollment-token\n"
+            "no arguments\n",
+            encoding="utf-8",
+        )
+        (self.root / "installer" / "tmpfiles.d" / "xbits-enrollment.conf").write_text(
+            "d /var/lib/xbits-ntm/control 0700 root root -\n",
+            encoding="utf-8",
+        )
+        (self.root / "installer" / "xbits-probe-install.sh").write_text(
+            "xbits-probe-enroll\nxbits-enrollment.conf\n$STATE_ROOT/control\n",
             encoding="utf-8",
         )
 
@@ -795,6 +844,23 @@ class ProbeCredentialPolicyTests(unittest.TestCase):
                 path.write_text(line + "\n", encoding="utf-8")
                 self.assertTrue(self.violations())
                 path.unlink()
+
+    def test_firstboot_s1_secret_generation_is_detected(self) -> None:
+        firstboot = self.root / "installer" / "xbits-probe-firstboot.sh"
+        original = firstboot.read_text(encoding="utf-8")
+        for forbidden in (
+            "openssl genpkey -algorithm ED25519",
+            "probe-ed25519.key",
+            "enrollment-token.json",
+            "client.crt",
+            "HMAC",
+        ):
+            with self.subTest(forbidden=forbidden):
+                firstboot.write_text(
+                    original + "\n" + forbidden + "\n", encoding="utf-8"
+                )
+                self.assertTrue(self.violations())
+        firstboot.write_text(original, encoding="utf-8")
 
     def test_autoinstall_fixed_password_and_keys_are_detected(self) -> None:
         autoinstall = self.root / "autoinstall" / "autoinstall.yaml"

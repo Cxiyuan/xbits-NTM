@@ -11,6 +11,7 @@ ConditionPathExists=/var/lib/xbits-ntm/installer/firstboot.pending
 [Service]
 Type=oneshot
 RemainAfterExit=yes
+UMask=0077
 ExecStart=/usr/local/sbin/xbits-probe-firstboot
 # Keep the diagnostics on the local console as well as in the journal: the
 # first boot is often watched over a KVM/serial console with no SSH yet.
