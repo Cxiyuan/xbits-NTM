@@ -3858,7 +3858,7 @@ def _probe_credential_violations(root: Path) -> list[str]:
                 )
             if (
                 ("log " in line or "fail " in line or "tee" in line)
-                and re.search(r"\$[\{A-Za-z_]*password", line)
+                and re.search(r"\$[\{A-Za-z_]*(?:password|banner)", line)
             ):
                 violations.append(f"{where} passes a password to logging")
 
@@ -3873,6 +3873,8 @@ def _probe_credential_violations(root: Path) -> list[str]:
             "chpasswd",
             "chage -d 0",
             "console-credential-issued",
+            "console-credential.txt",
+            "chmod 0600",
         ):
             if required not in firstboot_text:
                 violations.append(
@@ -3892,8 +3894,8 @@ def check_no_fixed_probe_password() -> str:
     return (
         "no fixed probe credential across probe-iso/: locked account, "
         "ssh.allow-pw=false, no authorized keys/key material, no crypt hash, "
-        "no literal chpasswd/usermod -p, and a console-only CSPRNG one-time "
-        "password with forced change"
+        "no literal chpasswd/usermod -p, and a console-preferred CSPRNG "
+        "one-time password with a 0600 root-only fallback and forced change"
     )
 
 

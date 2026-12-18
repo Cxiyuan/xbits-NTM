@@ -14,13 +14,20 @@ and is the operator entry point on the installed probe.
    - The ISO boots the Ubuntu 24.04 live-server installer.  The autoinstall
      file at the ISO root selects a non-interactive install to the largest
      whole disk using the guided LVM layout.  ALL DATA ON THAT DISK IS ERASED.
-   - The installer creates the UID 1000 account "probe" locked.  The media
+   - Connect a KVM or serial console before powering the machine on.  The
+     installer creates the UID 1000 account "probe" locked and the media
      contains no password or hash.  On the first boot the probe generates a
-     one-time random password (kernel CSPRNG) and prints it only on the local
-     console (tty1 or the serial console).  Log in there with that password;
-     the account is expired so the first login must set a new one.  The
-     one-time password is never written to a file, the journal, or the
-     artifact.
+     24-character CSPRNG password and prints it on the local console
+     (tty1/serial).  Log in as "probe" with it; the account is expired and
+     forces a new password.  This one-time password is not a long-term
+     credential: change it at that first login.  It is never written to the
+     journal, the report, or the artifact.
+   - If no console device accepts the banner, the same one-time password is
+     written to /var/lib/xbits-ntm/installer/console-credential.txt
+     (root:root 0600; parent directory 0700 root, so "probe" cannot read it).
+     This fallback is weaker than the console path: retrieve it through KVM or
+     offline disk access, delete it immediately after use, and never leave it
+     on the machine.  A later first-boot run removes it as well.
    - SSH password login is disabled (`ssh.allow-pw: false`) and the media
      carries no authorized keys.  For remote access, inject a public key from
      the deployment environment (or explicitly enable PasswordAuthentication
@@ -36,8 +43,9 @@ and is the operator entry point on the installed probe.
 
    xbits-probe-firstboot.service runs once after the install reboot and:
 
-   1. issues the one-time console password for "probe" (CSPRNG, console only,
-      forced change at first login);
+   1. delivers the one-time password for "probe" (CSPRNG; console first, then
+      the documented root-only fallback file), sets it, forces a change and
+      only then records the secret-free marker;
    2. installs the pinned Docker Engine + compose packages;
    3. loads the three engine OCI archives and verifies every loaded image ID
       against /opt/xbits-ntm/capture-gateway/engine-images.json;
@@ -141,12 +149,17 @@ and is the operator entry point on the installed probe.
      systemctl restart xbits-probe-firstboot.service.
    - Full transcript: /var/log/xbits-probe-firstboot.log
    - Current state and FAIL lines: /etc/xbits-ntm/install-report.txt
-   - Lost one-time console password: it is intentionally not stored anywhere.
-     Use the local console recovery mode (physical access) to reset the probe
-     account; otherwise reinstall the media.  The first boot shows it only
-     once.
-   - The one-time password is reissued only on a fresh install; a first-boot
-     re-run (for example after fixing probe-install.env) does not reset it.
+   - Lost one-time password: check the console/KVM first.  If the console
+     path was unavailable, read
+     /var/lib/xbits-ntm/installer/console-credential.txt as root (for example
+     through KVM or offline disk access), then delete it with `shred -u` or
+     `rm -f`.  If neither is available, use local recovery mode (physical
+     access) to reset the probe account; otherwise reinstall the media.
+   - The fallback file is removed by a later first-boot run and should never
+     be left in place after the password is retrieved.
+   - The one-time password is reissued only on a fresh install or when the
+     first boot failed before the marker was written; a first-boot re-run
+     after a successful issuance does not reset it.
    - After a successful run the first-boot unit is disabled and
      /var/lib/xbits-ntm/installer/firstboot.pending is removed.  Re-enable
      deliberately only when re-running the install-time checks:
@@ -177,8 +190,10 @@ and is the operator entry point on the installed probe.
      this first version; document any platform requirement before rollout.
    - The platform layer and DB protocol development are outside this ISO.
    - The image contains no login credential: the probe account is locked, and
-     the first boot emits a one-time CSPRNG console password (shown only on
-     the local console, never stored) that must be changed at first login.
+     the first boot emits a one-time CSPRNG password that is not a long-term
+     credential and must be changed at first login.  The console is the
+     preferred delivery path; when no console accepts it, the root-only 0600
+     fallback file is weaker and must be retrieved and deleted promptly.
      SSH password login is disabled, no authorized keys are shipped, and root
      remains locked.
    - The ISO build needs no repository secrets and pushes no registry image.

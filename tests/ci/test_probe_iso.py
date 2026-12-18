@@ -705,6 +705,8 @@ class AutoinstallTests(unittest.TestCase):
             "chpasswd",
             "chage -d 0",
             "console-credential-issued",
+            "console-credential.txt",
+            "chmod 0600",
         ):
             self.assertIn(required, firstboot)
         for line in firstboot.splitlines():
@@ -761,7 +763,8 @@ class ProbeCredentialPolicyTests(unittest.TestCase):
         (self.root / "installer" / "xbits-probe-firstboot.sh").write_text(
             "secrets.choice\n/dev/console\n/dev/tty1\n"
             "printf '%s' \"$credential\" | chpasswd\n"
-            "chage -d 0\nconsole-credential-issued\n",
+            "chage -d 0\nconsole-credential-issued\n"
+            "console-credential.txt\nchmod 0600\n",
             encoding="utf-8",
         )
 

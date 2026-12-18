@@ -165,13 +165,16 @@ check_identity() {
 
 issue_console_credential() {
     # The media carries no login credential and SSH password login is
-    # disabled.  On the first boot only, generate a CSPRNG password, show it
-    # on the local console, set it for the UID 1000 probe account and force a
-    # change at first login.  The password is never written to $LOG, the
-    # report, any file, or the artifact; the marker holds no secret and only
-    # prevents a later first-boot re-run from invalidating a password the
-    # operator may already have changed.
+    # disabled.  On the first boot only, generate a CSPRNG password, deliver
+    # it to the local console (preferred; /dev/console then tty1), and only
+    # after a successful delivery set it for the UID 1000 account, force a
+    # change and write the secret-free marker.  If no console accepts the
+    # banner, a root-only 0600 fallback file under the 0700 installer state
+    # directory is used so a headless machine is not locked out; it is weaker
+    # than the console and is documented for immediate removal.  The password
+    # never reaches $LOG, the report or the artifact.
     local marker="$PAYLOAD_STATE/console-credential-issued"
+    local fallback="$PAYLOAD_STATE/console-credential.txt"
     local console=""
     local candidate
     for candidate in /dev/console /dev/tty1; do
@@ -182,17 +185,21 @@ issue_console_credential() {
     done
     if [ -e "$marker" ]; then
         if [ -n "$console" ]; then
-            printf '\nxbits probe: a one-time console credential was already issued on a previous first boot.\nUse the local console/recovery path if it was lost; it is not stored on the system.\n' >"$console" 2>/dev/null || true
+            {
+                printf '\nxbits probe: a one-time console credential was already issued on a previous first boot.\n'
+                printf 'If a root-only fallback file exists it is removed by this first-boot run; retrieve it at the console/KVM if it is still needed.\n'
+                printf 'Use the local console/recovery path if the password was lost.\n'
+            } >"$console" 2>/dev/null || true
+        fi
+        if [ -f "$fallback" ]; then
+            rm -f "$fallback"
+            log "removed the root-only one-time credential fallback during a first-boot re-run"
         fi
         log "one-time console credential was issued on a previous first boot"
         return
     fi
     if [ -z "$GATEWAY_USER" ]; then
         fail "cannot issue a console credential without the UID 1000 account"
-        return
-    fi
-    if [ -z "$console" ]; then
-        fail "no writable local console (/dev/console or /dev/tty1); not issuing a credential"
         return
     fi
 
@@ -213,39 +220,74 @@ PY
         return
     fi
 
-    {
-        printf '\n'
-        printf '================================================================\n'
-        printf ' xbits probe one-time console password\n'
-        printf ' user: %s\n' "$GATEWAY_USER"
-        printf ' password: %s\n' "$password"
-        printf '\n'
-        printf ' Shown only on this local console. It is not stored in any file\n'
-        printf ' or log and must be changed at the first login. SSH password\n'
-        printf ' login remains disabled; inject a public key for remote access.\n'
-        printf '================================================================\n'
-    } >"$console"
+    local banner
+    banner="$(printf '\n================================================================\n xbits probe one-time console password\n user: %s\n password: %s\n\n Shown only on the local console or the documented root-only fallback file.\n It is not stored in the journal or artifact and must be changed at first login.\n SSH password login remains disabled; inject a public key for remote access.\n================================================================' "$GATEWAY_USER" "$password")" || {
+        unset password
+        fail "could not build the one-time credential banner"
+        return
+    }
+    if [ -z "$banner" ]; then
+        unset password
+        fail "one-time credential banner is empty"
+        return
+    fi
+
+    local delivered=0
+    local delivery=""
+    for candidate in /dev/console /dev/tty1; do
+        [ -w "$candidate" ] || continue
+        if printf '%s\n' "$banner" >"$candidate" 2>/dev/null; then
+            delivered=1
+            delivery="console"
+            break
+        fi
+    done
+    if [ "$delivered" -ne 1 ]; then
+        if ! install -d -o root -g root -m 0700 "$PAYLOAD_STATE"; then
+            unset password banner
+            fail "cannot prepare the root-only credential fallback directory"
+            return
+        fi
+        if ( umask 077; printf '%s\n' "$banner" >"$fallback" ) 2>/dev/null \
+            && [ -s "$fallback" ] \
+            && grep -q '^ password: ' "$fallback" \
+            && chown root:root "$fallback" \
+            && chmod 0600 "$fallback"; then
+            delivered=1
+            delivery="root-only fallback file"
+        else
+            rm -f "$fallback"
+            unset password banner
+            fail "could not deliver the one-time password to a console or the root-only fallback file; not setting a password"
+            return
+        fi
+    fi
+    if [ "$delivered" -ne 1 ]; then
+        unset password banner
+        fail "no delivery path accepted the one-time password; not setting a password"
+        return
+    fi
 
     local credential
     printf -v credential '%s:%s\n' "$GATEWAY_USER" "$password"
     if ! printf '%s' "$credential" | chpasswd; then
-        unset credential password
-        fail "chpasswd failed for $GATEWAY_USER"
+        unset credential password banner
+        fail "chpasswd failed for $GATEWAY_USER; rerun will reissue"
         return
     fi
     unset credential
     if ! chage -d 0 "$GATEWAY_USER"; then
-        unset password
-        fail "chage -d 0 failed for $GATEWAY_USER"
+        unset password banner
+        fail "password was set but chage -d 0 failed; rerun will reissue and invalidate it"
         return
     fi
     if ! install -o root -g root -m 0600 /dev/null "$marker"; then
-        unset password
-        fail "could not record the console credential marker"
+        unset password banner
+        fail "password was set but the console-credential marker could not be written; rerun will reissue and invalidate it"
         return
     fi
-    unset password
-    log "issued a one-time console credential for $GATEWAY_USER (console only, not logged)"
+    unset password banner
+    log "issued a one-time console credential for $GATEWAY_USER via $delivery (not logged)"
 }
 
 configure_hostname() {
