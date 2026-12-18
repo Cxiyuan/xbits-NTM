@@ -25,7 +25,7 @@ from typing import Any
 import yaml
 
 GENERATOR_NAME = "capture-gateway-ui-fixtures-generator"
-DEFAULT_GENERATOR_VERSION = "1.0.0"
+DEFAULT_GENERATOR_VERSION = "1.1.0"
 
 # Frozen 0.4.0 defaults.  Every binding field is overridable by CLI argument or
 # CI workflow input so the same generator/scenario source can be re-run for a
@@ -179,6 +179,75 @@ def response(
     if status == 204:
         response_headers = headers or {}
     return {"status": status, "headers": response_headers, "body": body}
+
+
+def resolve_openapi_ref(document: dict[str, Any], value: Any) -> Any:
+    """Resolve a local OpenAPI reference and reject indirection failures."""
+    seen: set[str] = set()
+    current = value
+    while isinstance(current, dict) and "$ref" in current:
+        reference = current["$ref"]
+        if not isinstance(reference, str) or not reference.startswith("#/"):
+            raise SystemExit(f"unsupported OpenAPI reference: {reference!r}")
+        if reference in seen:
+            raise SystemExit(f"cyclic OpenAPI reference: {reference}")
+        seen.add(reference)
+        target: Any = document
+        for component in reference[2:].split("/"):
+            component = component.replace("~1", "/").replace("~0", "~")
+            if not isinstance(target, dict) or component not in target:
+                raise SystemExit(f"unresolvable OpenAPI reference: {reference}")
+            target = target[component]
+        current = target
+    return current
+
+
+def openapi_json_response_contract(
+    openapi: dict[str, Any],
+    method: str,
+    path: str,
+) -> tuple[int, set[str]]:
+    """Return the unique successful status and required JSON object fields."""
+    paths = openapi.get("paths")
+    if not isinstance(paths, dict) or path not in paths:
+        raise SystemExit(f"frozen OpenAPI does not declare path {path}")
+    operation = resolve_openapi_ref(openapi, paths[path])
+    if not isinstance(operation, dict):
+        raise SystemExit(f"frozen OpenAPI path {path} is not an object")
+    operation = operation.get(method.lower())
+    if not isinstance(operation, dict):
+        raise SystemExit(f"frozen OpenAPI does not declare {method.upper()} {path}")
+    responses = operation.get("responses")
+    if not isinstance(responses, dict):
+        raise SystemExit(f"frozen OpenAPI {method.upper()} {path} has no responses")
+    successful = [str(code) for code in responses if re.fullmatch(r"2[0-9][0-9]", str(code))]
+    if len(successful) != 1:
+        raise SystemExit(
+            f"frozen OpenAPI {method.upper()} {path} must declare exactly one 2xx response, "
+            f"got {successful}"
+        )
+    status_code = int(successful[0])
+    response_object = resolve_openapi_ref(openapi, responses[successful[0]])
+    if not isinstance(response_object, dict):
+        raise SystemExit(f"successful response for {method.upper()} {path} is not an object")
+    content = response_object.get("content")
+    json_content = content.get("application/json") if isinstance(content, dict) else None
+    schema = json_content.get("schema") if isinstance(json_content, dict) else None
+    schema = resolve_openapi_ref(openapi, schema)
+    if not isinstance(schema, dict):
+        raise SystemExit(
+            f"successful response for {method.upper()} {path} has no JSON object schema"
+        )
+    if schema.get("type") not in {None, "object"}:
+        raise SystemExit(
+            f"successful response for {method.upper()} {path} must be an object schema"
+        )
+    required = schema.get("required")
+    if not isinstance(required, list) or not all(isinstance(item, str) for item in required):
+        raise SystemExit(
+            f"successful response for {method.upper()} {path} must declare schema.required"
+        )
+    return status_code, set(required)
 
 
 def baseline_resources() -> list[dict[str, Any]]:
@@ -622,18 +691,31 @@ def baseline_overview() -> dict[str, Any]:
     }
 
 
-def baseline_ui_session() -> dict[str, Any]:
+UI_SESSION_FIELD_VALUES: dict[str, Any] = {
+    "csrf_token": CSRF_TOKEN,
+    "principal": {
+        "id": "operator-1",
+        "display_name": "Fixture Operator",
+        "role": "operator",
+        "permissions": ["settings:read"],
+    },
+    "idle_expires_at": "2026-12-15T00:30:00Z",
+    "absolute_expires_at": "2026-12-15T08:00:00Z",
+    "password_change_required": False,
+}
+
+
+def baseline_ui_session(required_fields: set[str]) -> dict[str, Any]:
+    unknown = sorted(required_fields - set(UI_SESSION_FIELD_VALUES))
+    if unknown:
+        raise SystemExit(
+            "frozen UiSession schema requires fields without deterministic fixture values: "
+            + ", ".join(unknown)
+        )
     return {
-        "csrf_token": CSRF_TOKEN,
-        "principal": {
-            "id": "operator-1",
-            "display_name": "Fixture Operator",
-            "role": "operator",
-            "permissions": ["settings:read"],
-        },
-        "idle_expires_at": "2026-12-15T00:30:00Z",
-        "absolute_expires_at": "2026-12-15T08:00:00Z",
-        "password_change_required": False,
+        field: copy.deepcopy(value)
+        for field, value in UI_SESSION_FIELD_VALUES.items()
+        if field in required_fields
     }
 
 
@@ -863,7 +945,14 @@ def scenario_declares_settings(scenario: dict[str, Any]) -> bool:
     )
 
 
-def baseline_responses(*, include_settings: bool) -> dict[str, dict[str, Any]]:
+def baseline_responses(
+    *,
+    include_settings: bool,
+    login_status: int,
+    login_required_fields: set[str],
+    renew_status: int,
+    renew_required_fields: set[str],
+) -> dict[str, dict[str, Any]]:
     capture_body = {
         "schema_version": 1,
         "service": baseline_service(),
@@ -891,13 +980,13 @@ def baseline_responses(*, include_settings: bool) -> dict[str, dict[str, Any]]:
         "GET /v1/logs": response(200, baseline_logs()),
         "GET /v1/ui/overview": response(200, baseline_overview()),
         "POST /v1/ui/session": response(
-            200,
-            baseline_ui_session(),
+            login_status,
+            baseline_ui_session(login_required_fields),
             headers={"Set-Cookie": "session=fixture; HttpOnly; SameSite=Strict; Path=/"},
         ),
         "POST /v1/ui/session/renew": response(
-            200,
-            baseline_ui_session(),
+            renew_status,
+            baseline_ui_session(renew_required_fields),
             headers={"Set-Cookie": "session=fixture; HttpOnly; SameSite=Strict; Path=/"},
         ),
         "DELETE /v1/ui/session": response(204, None),
@@ -946,7 +1035,13 @@ def build_case_fixture(
     context: dict[str, Any],
 ) -> dict[str, Any]:
     responses = copy.deepcopy(
-        baseline_responses(include_settings=bool(context["include_settings"]))
+        baseline_responses(
+            include_settings=bool(context["include_settings"]),
+            login_status=int(context["login_status"]),
+            login_required_fields=set(context["login_required_fields"]),
+            renew_status=int(context["renew_status"]),
+            renew_required_fields=set(context["renew_required_fields"]),
+        )
     )
 
     for endpoint in case.get("remove_responses", []) or []:
@@ -1264,7 +1359,7 @@ def generate(
     scenario_path: Path | None = None,
 ) -> dict[str, Any]:
     global SERVICE_COMMIT, SERVICE_VERSION
-    scenario, _openapi, meta = validate_inputs(
+    scenario, openapi, meta = validate_inputs(
         contract_version=contract_version,
         head_sha=head_sha,
         openapi_sha256=openapi_sha256,
@@ -1275,10 +1370,24 @@ def generate(
     )
     SERVICE_COMMIT = meta["head_sha"]
     SERVICE_VERSION = meta["contract_version"]
+    login_status, login_required_fields = openapi_json_response_contract(
+        openapi,
+        "post",
+        "/v1/ui/session",
+    )
+    renew_status, renew_required_fields = openapi_json_response_contract(
+        openapi,
+        "post",
+        "/v1/ui/session/renew",
+    )
     context = {
         **meta,
         "selection_config": scenario["selection"],
         "include_settings": scenario_declares_settings(scenario),
+        "login_status": login_status,
+        "login_required_fields": login_required_fields,
+        "renew_status": renew_status,
+        "renew_required_fields": renew_required_fields,
     }
     case_names = meta["fixture_cases"]
 

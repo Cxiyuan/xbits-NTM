@@ -15,6 +15,7 @@ import json
 import os
 import platform
 import re
+import stat
 import subprocess
 import sys
 from datetime import datetime, timezone
@@ -27,6 +28,7 @@ import yaml
 ROOT = Path(__file__).resolve().parents[2]
 CI_WORKFLOW = ROOT / ".github" / "workflows" / "ci.yml"
 WORKFLOW_DIR = CI_WORKFLOW.parent
+UI_FIXTURES_WORKFLOW = WORKFLOW_DIR / "ui-fixtures.yml"
 RULES_IMAGE_WORKFLOW = WORKFLOW_DIR / "rules-image.yml"
 ENGINE_IMAGE_WORKFLOW = WORKFLOW_DIR / "engine-images.yml"
 PROBE_ISO_RELEASE_WORKFLOW = WORKFLOW_DIR / "probe-iso-release.yml"
@@ -36,6 +38,7 @@ CONTRACT_FIXTURE = "tests/fixtures/item63-contracts-v0.6.1.tar.gz"
 REQUIRED_FILES = (
     ".gitignore",
     ".github/workflows/ci.yml",
+    ".github/workflows/ui-fixtures.yml",
     ".github/workflows/engine-images.yml",
     ".github/workflows/probe-iso-release.yml",
     "ci/requirements.txt",
@@ -3245,9 +3248,20 @@ def _check_console_audit_and_ssh_contract(openapi: dict[str, Any], gateway_root:
         raise AssertionError("the helper must not silently coerce hours to 24")
 
 
-def _assert_ui_contract_copy(server_bytes: bytes, frozen_bytes: bytes) -> None:
+def _assert_regular_file(path: Path, label: str) -> None:
+    try:
+        mode = path.lstat().st_mode
+    except OSError as exc:
+        raise AssertionError(f"{label} cannot be inspected: {path}: {exc}") from exc
+    if not stat.S_ISREG(mode):
+        raise AssertionError(f"{label} must be a regular file: {path}")
+
+
+def _assert_ui_contract_copy(server: Path, frozen: Path) -> None:
     """The frozen 0.4.1 UI contract must be the exact server contract bytes."""
-    if frozen_bytes != server_bytes:
+    _assert_regular_file(server, "server OpenAPI contract")
+    _assert_regular_file(frozen, "frozen UI contract copy")
+    if frozen.read_bytes() != server.read_bytes():
         raise AssertionError(
             "the frozen 0.4.1 UI contract must be byte-identical to "
             "poc/capture-gateway/api/openapi.yaml"
@@ -3258,8 +3272,114 @@ def check_ui_contract_copy() -> str:
     gateway_root = ROOT / "poc" / "capture-gateway"
     server = gateway_root / "api" / "openapi.yaml"
     frozen = gateway_root / "harness" / "ui" / "contracts" / "openapi-v0.4.1.yaml"
-    _assert_ui_contract_copy(server.read_bytes(), frozen.read_bytes())
+    _assert_ui_contract_copy(server, frozen)
     return "the frozen 0.4.1 UI contract is byte-identical to the server OpenAPI"
+
+
+def _ui_fixture_input_defaults(workflow: dict[str, Any]) -> dict[str, str]:
+    trigger = workflow.get("on")
+    dispatch = trigger.get("workflow_dispatch") if isinstance(trigger, dict) else None
+    inputs = dispatch.get("inputs") if isinstance(dispatch, dict) else None
+    if not isinstance(inputs, dict):
+        raise AssertionError("ui-fixtures.yml must declare workflow_dispatch inputs")
+    defaults: dict[str, str] = {}
+    for name in ("contract_version", "openapi_sha256", "openapi_path"):
+        item = inputs.get(name)
+        value = item.get("default") if isinstance(item, dict) else None
+        if not isinstance(value, str) or not value:
+            raise AssertionError(f"ui-fixtures.yml input {name} must declare a default")
+        defaults[name] = value
+    return defaults
+
+
+def _assert_ui_fixtures_workflow_defaults(
+    workflow: dict[str, Any],
+    *,
+    root: Path = ROOT,
+) -> str:
+    """Bind UI workflow defaults to the live contract without self-reference."""
+    defaults = _ui_fixture_input_defaults(workflow)
+    server = root / "poc" / "capture-gateway" / "api" / "openapi.yaml"
+    _assert_regular_file(server, "live OpenAPI contract")
+    server_bytes = server.read_bytes()
+    openapi = yaml.safe_load(server_bytes.decode("utf-8"))
+    if not isinstance(openapi, dict):
+        raise AssertionError("live OpenAPI contract must be a mapping")
+    info = openapi.get("info")
+    if not isinstance(info, dict):
+        raise AssertionError("live OpenAPI contract must declare info")
+    live_version = str(info.get("version", ""))
+    if not live_version:
+        raise AssertionError("live OpenAPI contract must declare info.version")
+    if defaults["contract_version"] != live_version:
+        raise AssertionError(
+            "ui-fixtures.yml default contract_version must match live OpenAPI: "
+            f"default={defaults['contract_version']!r}, live={live_version!r}"
+        )
+
+    expected_relative = (
+        Path("poc")
+        / "capture-gateway"
+        / "harness"
+        / "ui"
+        / "contracts"
+        / f"openapi-v{live_version}.yaml"
+    )
+    configured_relative = Path(defaults["openapi_path"])
+    if configured_relative != expected_relative:
+        raise AssertionError(
+            "ui-fixtures.yml default openapi_path must select the frozen copy for "
+            f"live contract {live_version}: expected {expected_relative}, "
+            f"got {configured_relative}"
+        )
+    frozen = root / configured_relative
+    _assert_regular_file(frozen, "UI workflow frozen OpenAPI contract")
+    frozen_bytes = frozen.read_bytes()
+    if frozen_bytes != server_bytes:
+        raise AssertionError(
+            "ui-fixtures.yml default openapi_path must be byte-identical to the live OpenAPI"
+        )
+    live_sha256 = hashlib.sha256(server_bytes).hexdigest()
+    if defaults["openapi_sha256"] != live_sha256:
+        raise AssertionError(
+            "ui-fixtures.yml default openapi_sha256 must equal the live OpenAPI hash: "
+            f"default={defaults['openapi_sha256']}, live={live_sha256}"
+        )
+
+    jobs = workflow.get("jobs")
+    job = jobs.get("ui-fixtures") if isinstance(jobs, dict) else None
+    environment = job.get("env") if isinstance(job, dict) else None
+    if not isinstance(environment, dict):
+        raise AssertionError("ui-fixtures.yml ui-fixtures job must declare env")
+    env_names = {
+        "contract_version": "CONTRACT_VERSION",
+        "openapi_sha256": "OPENAPI_SHA256",
+        "openapi_path": "OPENAPI_PATH",
+    }
+    for input_name, env_name in env_names.items():
+        expected_fallback = (
+            "${{ github.event.inputs."
+            + input_name
+            + " || '"
+            + defaults[input_name]
+            + "' }}"
+        )
+        if environment.get(env_name) != expected_fallback:
+            raise AssertionError(
+                f"ui-fixtures.yml {env_name} fallback must match input default: "
+                f"expected {expected_fallback!r}, got {environment.get(env_name)!r}"
+            )
+    return (
+        "ui-fixtures.yml defaults bind contract_version, openapi_path and "
+        "openapi_sha256 to the live OpenAPI"
+    )
+
+
+def check_ui_fixtures_workflow_defaults() -> str:
+    workflow = load_workflows().get(UI_FIXTURES_WORKFLOW)
+    if workflow is None:
+        raise AssertionError("ui-fixtures.yml is missing")
+    return _assert_ui_fixtures_workflow_defaults(workflow)
 
 
 def _assert_ui_artifact_contract_pin(
@@ -4473,6 +4593,7 @@ def main() -> int:
     record("db-v07-r4-gate", check_db_v07_r4_gate)
     record("ui-contract-copy", check_ui_contract_copy)
     record("ui-contract-fixture-wiring", check_ui_contract_fixture_wiring)
+    record("ui-fixtures-workflow-defaults", check_ui_fixtures_workflow_defaults)
     record("ui-artifact-contract-pin", check_ui_artifact_contract_pin)
     record("diff-whitespace", check_diff_whitespace)
 

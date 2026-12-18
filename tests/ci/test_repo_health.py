@@ -1465,11 +1465,64 @@ class UiContractFrozenCopyRepoTests(unittest.TestCase):
     def test_byte_mutation_is_rejected(self) -> None:
         mutated = bytearray(self.frozen.read_bytes())
         mutated[-1] ^= 1
+        with tempfile.TemporaryDirectory() as tmp:
+            mutated_path = Path(tmp) / "mutated-openapi.yaml"
+            mutated_path.write_bytes(bytes(mutated))
+            with self.assertRaises(AssertionError) as raised:
+                self.rh._assert_ui_contract_copy(self.server, mutated_path)
+            self.assertIn("byte-identical", str(raised.exception))
+
+    def test_frozen_symlink_is_rejected(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            symlink = Path(tmp) / "openapi.yaml"
+            symlink.symlink_to(self.server)
+            with self.assertRaises(AssertionError) as raised:
+                self.rh._assert_ui_contract_copy(self.server, symlink)
+            self.assertIn("regular file", str(raised.exception))
+
+
+class UiFixturesWorkflowDefaultsRepoTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.rh = load_repo_health()
+        self.workflow = load_workflow(self.rh.UI_FIXTURES_WORKFLOW)
+
+    def test_repository_defaults_bind_live_contract(self) -> None:
+        result = self.rh._assert_ui_fixtures_workflow_defaults(self.workflow)
+        self.assertIn("bind contract_version", result)
+
+    def test_contract_version_mutation_is_rejected(self) -> None:
+        workflow = copy.deepcopy(self.workflow)
+        workflow["on"]["workflow_dispatch"]["inputs"]["contract_version"][
+            "default"
+        ] = "0.4.0"
         with self.assertRaises(AssertionError) as raised:
-            self.rh._assert_ui_contract_copy(
-                self.server.read_bytes(), bytes(mutated)
-            )
-        self.assertIn("byte-identical", str(raised.exception))
+            self.rh._assert_ui_fixtures_workflow_defaults(workflow)
+        self.assertIn("contract_version", str(raised.exception))
+
+    def test_openapi_path_mutation_is_rejected(self) -> None:
+        workflow = copy.deepcopy(self.workflow)
+        workflow["on"]["workflow_dispatch"]["inputs"]["openapi_path"][
+            "default"
+        ] = "poc/capture-gateway/harness/ui/contracts/openapi-v0.4.0.yaml"
+        with self.assertRaises(AssertionError) as raised:
+            self.rh._assert_ui_fixtures_workflow_defaults(workflow)
+        self.assertIn("openapi_path", str(raised.exception))
+
+    def test_self_referential_sha_mutation_is_rejected(self) -> None:
+        workflow = copy.deepcopy(self.workflow)
+        workflow["on"]["workflow_dispatch"]["inputs"]["openapi_sha256"][
+            "default"
+        ] = "0" * 64
+        with self.assertRaises(AssertionError) as raised:
+            self.rh._assert_ui_fixtures_workflow_defaults(workflow)
+        self.assertIn("live OpenAPI hash", str(raised.exception))
+
+    def test_environment_fallback_mutation_is_rejected(self) -> None:
+        workflow = copy.deepcopy(self.workflow)
+        workflow["jobs"]["ui-fixtures"]["env"]["OPENAPI_PATH"] = "stale.yaml"
+        with self.assertRaises(AssertionError) as raised:
+            self.rh._assert_ui_fixtures_workflow_defaults(workflow)
+        self.assertIn("OPENAPI_PATH fallback", str(raised.exception))
 
 
 class FrontendUiFrozenContractPinRepoTests(unittest.TestCase):

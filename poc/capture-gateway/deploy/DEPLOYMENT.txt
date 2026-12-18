@@ -18,6 +18,25 @@ is shipped separately as engine-images-base.json so inherited non-engine entries
 remain hash-verifiable. Do not treat a pull-request CI artifact without this
 dispatch step as final B/196.44 engine evidence.
 
+UI contract fixture artifact handling
+
+The manual UI Fixtures workflow publishes only fixtures/, manifest.json and
+SHA256SUMS. It intentionally does not embed a copy of the OpenAPI document.
+For QA or a frontend pin, read manifest.head_sha, require that commit to be the
+reviewed commit, and retrieve the frozen contract from that exact commit, for
+example:
+
+  HEAD_SHA=$(jq -r .head_sha manifest.json)
+  CONTRACT_VERSION=$(jq -r .contract_version manifest.json)
+  git show "$HEAD_SHA:poc/capture-gateway/harness/ui/contracts/openapi-v$CONTRACT_VERSION.yaml" \
+    > "openapi-v$CONTRACT_VERSION.yaml"
+  printf '%s  %s\n' "$(jq -r .openapi_sha256 manifest.json)" \
+    "openapi-v$CONTRACT_VERSION.yaml" | sha256sum -c -
+
+Reject a missing commit or path, a head SHA other than the reviewed commit, or
+any digest mismatch. Do not substitute a later main-branch copy or a local
+working-tree contract for the copy bound by the artifact manifest.
+
 1. Host groups and the numeric UID 1000 gateway identity
    Engine images are local-only (poc/engine-images/images.json in the repository,
    packaged as engine-images.json; local_only=true; never pushed to GHCR).
