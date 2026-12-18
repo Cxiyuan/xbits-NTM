@@ -1443,6 +1443,35 @@ class UiArtifactContractPinRepoTests(unittest.TestCase):
         self.assertIn("no pinned hash", str(raised.exception))
 
 
+class UiContractFrozenCopyRepoTests(unittest.TestCase):
+    """The 0.4.1 UI contract copy must preserve the server bytes exactly."""
+
+    def setUp(self) -> None:
+        self.rh = load_repo_health()
+        self.server = self.rh.ROOT / "poc" / "capture-gateway" / "api" / "openapi.yaml"
+        self.frozen = (
+            self.rh.ROOT
+            / "poc"
+            / "capture-gateway"
+            / "harness"
+            / "ui"
+            / "contracts"
+            / "openapi-v0.4.1.yaml"
+        )
+
+    def test_repository_copy_is_byte_identical(self) -> None:
+        self.assertIn("byte-identical", self.rh.check_ui_contract_copy())
+
+    def test_byte_mutation_is_rejected(self) -> None:
+        mutated = bytearray(self.frozen.read_bytes())
+        mutated[-1] ^= 1
+        with self.assertRaises(AssertionError) as raised:
+            self.rh._assert_ui_contract_copy(
+                self.server.read_bytes(), bytes(mutated)
+            )
+        self.assertIn("byte-identical", str(raised.exception))
+
+
 class FrontendUiFrozenContractPinRepoTests(unittest.TestCase):
     """The frontend job generates from the frozen 0.4.0 copy, so it pins it."""
 

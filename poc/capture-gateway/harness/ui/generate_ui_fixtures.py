@@ -633,6 +633,7 @@ def baseline_ui_session() -> dict[str, Any]:
         },
         "idle_expires_at": "2026-12-15T00:30:00Z",
         "absolute_expires_at": "2026-12-15T08:00:00Z",
+        "password_change_required": False,
     }
 
 
@@ -890,7 +891,7 @@ def baseline_responses(*, include_settings: bool) -> dict[str, dict[str, Any]]:
         "GET /v1/logs": response(200, baseline_logs()),
         "GET /v1/ui/overview": response(200, baseline_overview()),
         "POST /v1/ui/session": response(
-            201,
+            200,
             baseline_ui_session(),
             headers={"Set-Cookie": "session=fixture; HttpOnly; SameSite=Strict; Path=/"},
         ),
