@@ -545,7 +545,12 @@ func TestKafkaConnectivityTesterRejectsWrongPin(t *testing.T) {
 	tester := NewKafkaConnectivityTester(2*time.Second, trustPath)
 	results := tester.Test(context.Background(), []string{server.address})
 	select {
-	case <-server.result:
+	case err := <-server.result:
+		// The client aborts the handshake after pin verification; the server
+		// observes a bad-certificate alert, which is the expected failure.
+		if err != nil && !strings.Contains(err.Error(), "TLS handshake") {
+			t.Fatalf("wrong-pin server: %v", err)
+		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("wrong-pin server did not finish")
 	}
