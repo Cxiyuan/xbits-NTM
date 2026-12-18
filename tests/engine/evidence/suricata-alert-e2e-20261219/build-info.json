@@ -1,0 +1,7 @@
+{
+  "head": "6e6815dda110d1127f8655f44e6a1dfc2e84f9a0",
+  "tree": "4ba9be4363e31ca95155d4dad185a50cb96965cf",
+  "clean": true,
+  "status": "",
+  "build_command": "go build -trimpath -buildvcs=true -o /tmp/xbits-connector-gateway-e2e-clean-head ./cmd/xbits-kafka-connector-gateway"
+}
