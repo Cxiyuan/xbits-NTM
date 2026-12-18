@@ -125,6 +125,14 @@ body:has(.ui-modal-scroll-lock) {
   color: var(--color-text-3, #86909c);
 }
 
+.app-shell__role::before {
+  content: "（";
+}
+
+.app-shell__role::after {
+  content: "）";
+}
+
 .app-shell__content {
   padding: 24px;
 }
@@ -844,5 +852,53 @@ body:has(.ui-modal-scroll-lock) {
   border: 1px solid var(--color-border-2, #e5e6eb);
   border-radius: 4px;
   background: var(--color-fill-1, #f7f8fa);
+  font-size: 12px;
+}
+
+/* ISO Phase 1: forced password change and SSH maintenance. */
+.app-shell--password-only {
+  display: block;
+  min-height: 100vh;
+  background: var(--color-fill-2, #f2f3f5);
+}
+
+.app-shell__account-link {
+  font-size: 13px;
+  color: var(--primary-6, #165dff);
+  text-decoration: none;
+}
+
+.app-shell__account-link:hover {
+  text-decoration: underline;
+}
+
+.password-change__error {
+  white-space: pre-wrap;
+}
+
+.password-change__return {
+  margin-top: 12px;
+}
+
+.password-change__hint {
+  margin: 12px 0 0;
+  color: var(--color-text-3, #86909c);
+  font-size: 12px;
+}
+
+.ssh-maintenance__controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 16px;
+}
+
+.ssh-maintenance__state {
+  font-weight: 600;
+}
+
+.ssh-maintenance__hint {
+  color: var(--color-text-3, #86909c);
   font-size: 12px;
 }

@@ -1,6 +1,7 @@
 export const UI_BASE_PATH = '/ui';
 export const ROUTER_BASENAME = '/ui';
 export const LOGIN_ROUTE = '/login';
+export const CHANGE_PASSWORD_ROUTE = '/change-password';
 
 const MAX_RETURN_TO_DECODE_DEPTH = 8;
 
@@ -57,6 +58,12 @@ export function sanitizeReturnTo(raw: string | null | undefined): string | null 
 export function loginRoutePath(returnTo: string): string {
   const safe = sanitizeReturnTo(returnTo) ?? `${UI_BASE_PATH}/`;
   return `${LOGIN_ROUTE}?return_to=${encodeURIComponent(safe)}`;
+}
+
+/** Build the in-router forced-password-change target with its return target. */
+export function changePasswordRoutePath(returnTo: string): string {
+  const safe = sanitizeReturnTo(returnTo) ?? `${UI_BASE_PATH}/`;
+  return `${CHANGE_PASSWORD_ROUTE}?return_to=${encodeURIComponent(safe)}`;
 }
 
 /** Build the browser-level login URL for hard redirects outside the router. */

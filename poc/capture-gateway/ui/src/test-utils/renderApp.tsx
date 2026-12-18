@@ -15,6 +15,7 @@ export const SESSION_TEST_DOUBLE: UiSessionPayload = {
   },
   idle_expires_at: '2026-12-13T18:30:00Z',
   absolute_expires_at: '2026-12-13T22:00:00Z',
+  password_change_required: false,
 };
 
 export function renderApp(initialEntry: string) {

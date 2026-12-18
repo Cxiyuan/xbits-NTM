@@ -3395,7 +3395,7 @@ def _assert_ui_artifact_contract_pin(
 
 
 def check_ui_artifact_contract_pin() -> str:
-    """Blockers 4: a 0.4.0 artifact must never carry the 0.4.1 contract hash."""
+    """The packaged 0.4.1 artifact must carry the frozen 0.4.1 contract hash."""
     workflow_text = CI_WORKFLOW.read_text(encoding="utf-8")
     version_match = re.search(r'^\s*contract_version="([^"]+)"', workflow_text, re.MULTILINE)
     digest_match = re.search(
@@ -3410,7 +3410,7 @@ def check_ui_artifact_contract_pin() -> str:
             "the UI artifact package step must pin contract_version/contract_sha256 "
             "and repeat them in the manifest"
         )
-    frozen = (
+    frozen_040 = (
         ROOT
         / "poc"
         / "capture-gateway"
@@ -3419,10 +3419,18 @@ def check_ui_artifact_contract_pin() -> str:
         / "contracts"
         / "openapi-v0.4.0.yaml"
     )
-    server = ROOT / "poc" / "capture-gateway" / "api" / "openapi.yaml"
+    frozen_041 = (
+        ROOT
+        / "poc"
+        / "capture-gateway"
+        / "harness"
+        / "ui"
+        / "contracts"
+        / "openapi-v0.4.1.yaml"
+    )
     known = {
-        "0.4.0": hashlib.sha256(frozen.read_bytes()).hexdigest(),
-        "0.4.1": hashlib.sha256(server.read_bytes()).hexdigest(),
+        "0.4.0": hashlib.sha256(frozen_040.read_bytes()).hexdigest(),
+        "0.4.1": hashlib.sha256(frozen_041.read_bytes()).hexdigest(),
     }
     version, digest = version_match.group(1), digest_match.group(1)
     manifest_version, manifest_digest = manifest_match.group(1), manifest_match.group(2)
@@ -3432,13 +3440,13 @@ def check_ui_artifact_contract_pin() -> str:
             "the UI artifact manifest contract block disagrees with the package step pins"
         )
     expected_check = (
-        'openapi_sha256="$(sha256sum ../harness/ui/contracts/openapi-v0.4.0.yaml'
+        'openapi_sha256="$(sha256sum ../harness/ui/contracts/openapi-v0.4.1.yaml'
     )
     if expected_check not in workflow_text:
         raise AssertionError(
-            "the UI artifact contract check must hash the frozen 0.4.0 file, not the 0.4.1 source"
+            "the UI artifact contract check must hash the frozen 0.4.1 file"
         )
-    return "UI artifact contract pin binds 0.4.0 to the frozen 0.4.0 OpenAPI hash (with negative test)"
+    return "UI artifact contract pin binds 0.4.1 to the frozen 0.4.1 OpenAPI hash"
 
 
 def check_capture_contract() -> str:
@@ -4128,11 +4136,10 @@ def check_frontend_ui_job(workflow: dict[str, Any]) -> str:
             "frontend-ui must regenerate the API types and fail on a git diff"
         )
 
-    # The UI types are generated from the FROZEN 0.4.0 UI contract copy
-    # (npm run gen:api:frozen), never from the additive 0.4.1 server contract, so
-    # the frontend job must carry the frozen file's hash. Pinning the live
-    # server hash here would make every additive server contract edit look like a
-    # frontend drift.
+    # The UI types are generated from the FROZEN 0.4.1 UI contract copy
+    # (npm run gen:api:frozen), which is byte-identical to the server contract,
+    # so the frontend job must carry that frozen file's hash in the packaged
+    # artifact pins.
     frozen_openapi_sha256 = hashlib.sha256(
         (
             ROOT
@@ -4141,12 +4148,12 @@ def check_frontend_ui_job(workflow: dict[str, Any]) -> str:
             / "harness"
             / "ui"
             / "contracts"
-            / "openapi-v0.4.0.yaml"
+            / "openapi-v0.4.1.yaml"
         ).read_bytes()
     ).hexdigest()
     if frozen_openapi_sha256 not in serialized:
         raise AssertionError(
-            "frontend-ui job must pin the frozen 0.4.0 OpenAPI sha256 "
+            "frontend-ui job must pin the frozen 0.4.1 OpenAPI sha256 "
             f"{frozen_openapi_sha256}"
         )
 
@@ -4414,12 +4421,12 @@ def check_ui_contract_fixture_wiring() -> str:
     manifest = json.loads(
         (fixture_root / "manifest.json").read_text(encoding="utf-8")
     )
-    # The checked-in 0.4.0 UI fixture chain stays bound to the frozen 0.4.0 UI
-    # contract copy, not to the additive 0.4.1 server contract. The backend PR
-    # must not regenerate those fixtures; ops re-runs the official generator for
-    # 0.4.1 after merge.
+    # The checked-in 0.4.1 UI fixture chain is bound to the frozen 0.4.1 UI
+    # contract copy, which is byte-identical to the server contract. The
+    # artifact was produced by the official generator; fixture bytes must never
+    # be authored locally.
     openapi_path = (
-        ROOT / "poc" / "capture-gateway" / "harness" / "ui" / "contracts" / "openapi-v0.4.0.yaml"
+        ROOT / "poc" / "capture-gateway" / "harness" / "ui" / "contracts" / "openapi-v0.4.1.yaml"
     )
     openapi_bytes = openapi_path.read_bytes()
     openapi_sha256 = hashlib.sha256(openapi_bytes).hexdigest()

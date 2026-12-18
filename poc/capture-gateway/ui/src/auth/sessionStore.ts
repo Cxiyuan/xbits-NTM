@@ -13,6 +13,12 @@ export interface UiSessionPayload {
   readonly principal: Principal;
   readonly idle_expires_at: string;
   readonly absolute_expires_at: string;
+  /**
+   * ISO Phase 1: true when the account still uses its bootstrap password.
+   * Contract 0.4.1 makes this required; a missing/non-boolean value is an
+   * incomplete session response, never a silent "false".
+   */
+  readonly password_change_required: boolean;
 }
 
 export type SessionStatus = 'anonymous' | 'authenticated';
@@ -23,6 +29,7 @@ export interface SessionSnapshot {
   readonly principal: Principal | null;
   readonly idleExpiresAt: string | null;
   readonly absoluteExpiresAt: string | null;
+  readonly passwordChangeRequired: boolean;
 }
 
 export const ANONYMOUS_SESSION: SessionSnapshot = Object.freeze({
@@ -31,6 +38,7 @@ export const ANONYMOUS_SESSION: SessionSnapshot = Object.freeze({
   principal: null,
   idleExpiresAt: null,
   absoluteExpiresAt: null,
+  passwordChangeRequired: false,
 });
 
 /**
@@ -58,13 +66,29 @@ export class SessionStore {
     if (typeof payload.principal?.id !== 'string' || payload.principal.id.length === 0) {
       throw new Error('session payload is missing principal.id');
     }
+    if (typeof payload.password_change_required !== 'boolean') {
+      throw new Error('session payload is missing password_change_required');
+    }
     this.snapshot = {
       status: 'authenticated',
       csrfToken: payload.csrf_token,
       principal: payload.principal,
       idleExpiresAt: payload.idle_expires_at,
       absoluteExpiresAt: payload.absolute_expires_at,
+      passwordChangeRequired: payload.password_change_required,
     };
+    this.emit();
+  }
+
+  /**
+   * Keep the authenticated session but mark that the gateway requires a
+   * password change before any other protected endpoint can be used.
+   */
+  markPasswordChangeRequired(): void {
+    if (this.snapshot.status !== 'authenticated' || this.snapshot.passwordChangeRequired) {
+      return;
+    }
+    this.snapshot = { ...this.snapshot, passwordChangeRequired: true };
     this.emit();
   }
 

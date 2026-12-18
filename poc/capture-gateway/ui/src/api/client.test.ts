@@ -30,13 +30,21 @@ function createHarness(initialToken: string | null = 'csrf-old') {
     return csrfToken;
   });
   const onUnauthorized = vi.fn();
+  const onPasswordChangeRequired = vi.fn();
   const client = new ApiClient({
     getCsrfToken: () => csrfToken,
     renewSession,
     onUnauthorized,
+    onPasswordChangeRequired,
     fetchImpl: fetchMock,
   });
-  return { client, fetchMock, renewSession, onUnauthorized };
+  return {
+    client,
+    fetchMock,
+    renewSession,
+    onUnauthorized,
+    onPasswordChangeRequired,
+  };
 }
 
 function firstCall(fetchMock: ReturnType<typeof vi.fn>): [string, RequestInit] {
@@ -67,6 +75,16 @@ describe('ApiClient read requests', () => {
     fetchMock.mockResolvedValueOnce(new Response(null, { status: 204 }));
 
     await expect(client.request('/v1/ui/session', { method: 'DELETE' })).resolves.toBeUndefined();
+  });
+
+  it('exposes the status for contracts that require an exact success code', async () => {
+    const { client, fetchMock } = createHarness();
+    fetchMock.mockResolvedValueOnce(jsonResponse(201, { ok: true }));
+
+    await expect(client.requestWithStatus('/v1/ui/password')).resolves.toEqual({
+      status: 201,
+      body: { ok: true },
+    });
   });
 });
 
@@ -150,6 +168,31 @@ describe('ApiClient write requests', () => {
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
+  it('routes 403 password_change_required globally without renewing CSRF', async () => {
+    const { client, fetchMock, renewSession, onPasswordChangeRequired } =
+      createHarness();
+    fetchMock.mockResolvedValueOnce(
+      jsonResponse(403, {
+        error: {
+          code: 'password_change_required',
+          message: 'change the bootstrap password first',
+          request_id: 'req-password-change',
+          timestamp: '2026-12-18T10:00:00Z',
+        },
+      }),
+    );
+
+    await expect(
+      client.request('/v1/capture', { method: 'POST' }),
+    ).rejects.toMatchObject({
+      status: 403,
+      code: 'password_change_required',
+      requestId: 'req-password-change',
+    });
+    expect(onPasswordChangeRequired).toHaveBeenCalledTimes(1);
+    expect(renewSession).not.toHaveBeenCalled();
+  });
+
   it('never renews for a 403 on a read request', async () => {
     const { client, fetchMock, renewSession } = createHarness();
     fetchMock.mockResolvedValueOnce(jsonResponse(403, CSRF_ERROR));
@@ -170,6 +213,27 @@ describe('ApiClient write requests', () => {
 });
 
 describe('ApiClient failure mapping', () => {
+  it('keeps the session on a 401 invalid_current_password form rejection', async () => {
+    const { client, fetchMock, onUnauthorized } = createHarness();
+    fetchMock.mockResolvedValueOnce(
+      jsonResponse(401, {
+        error: {
+          code: 'invalid_current_password',
+          message: 'current password is wrong',
+          request_id: 'req-401-password',
+          timestamp: '2026-12-18T10:00:00Z',
+        },
+      }),
+    );
+
+    const error = await client
+      .request('/v1/ui/password', { method: 'POST', body: {} })
+      .catch((cause: unknown) => cause);
+    expect((error as ApiError).status).toBe(401);
+    expect((error as ApiError).code).toBe('invalid_current_password');
+    expect(onUnauthorized).not.toHaveBeenCalled();
+  });
+
   it('clears the session on 401 before surfacing the error', async () => {
     const { client, fetchMock, onUnauthorized } = createHarness();
     fetchMock.mockResolvedValueOnce(
@@ -189,6 +253,31 @@ describe('ApiClient failure mapping', () => {
     expect((error as ApiError).code).toBe('UNAUTHORIZED');
     expect((error as ApiError).requestId).toBe('req-401');
     expect(onUnauthorized).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the session on a form-scoped 401 for any error code', async () => {
+    const { client, fetchMock, onUnauthorized } = createHarness();
+    fetchMock.mockResolvedValueOnce(
+      jsonResponse(401, {
+        error: {
+          code: 'invalid_credentials',
+          message: 'invalid credentials',
+          request_id: 'req-401-form',
+          timestamp: '2026-12-18T10:00:00Z',
+        },
+      }),
+    );
+
+    const error = await client
+      .request('/v1/ui/session', {
+        method: 'POST',
+        body: { username: 'operator', password: 'wrong' },
+        authFailure: 'form',
+      })
+      .catch((cause: unknown) => cause);
+    expect((error as ApiError).status).toBe(401);
+    expect((error as ApiError).code).toBe('invalid_credentials');
+    expect(onUnauthorized).not.toHaveBeenCalled();
   });
 
   it.each([

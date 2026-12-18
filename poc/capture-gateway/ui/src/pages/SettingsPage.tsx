@@ -22,6 +22,7 @@ import { useSession } from '../auth/useSession';
 import { PageLayout, PageSection } from '../components/PageLayout';
 import { QueryStatus } from '../components/QueryStatus';
 import { SettingsEditDrawer } from '../components/SettingsEditDrawer';
+import { SshMaintenanceSection } from '../components/SshMaintenanceSection';
 import {
   ApplyModeBadge,
   PlatformHealthBadge,
@@ -1030,6 +1031,8 @@ export function SettingsPage() {
           ) : null}
         </div>
       </PageSection>
+
+      <SshMaintenanceSection canWrite={canWrite} />
 
       <PageSection title="系统信息">
         <div className="settings-system-info" data-testid="settings-system-info">

@@ -28,6 +28,7 @@ import {
 import { usePollingQuery, type PollingQueryResult } from './usePollingQuery';
 import { apiClient } from '../auth/session';
 import { ApiError, isInvalidComponentError, isCapabilityUnavailable } from './errors';
+import { SSH_MAINTENANCE_PATH, type SshMaintenanceStatus } from './sshMaintenance';
 
 export function filterDetailQueryKey(filterId: string) {
   return ['filters', filterId] as const;
@@ -49,11 +50,12 @@ export function hasActiveRecordings(data: RecordingList | undefined): boolean {
   );
 }
 
-export function useCaptureStatus(): PollingQueryResult<CaptureSnapshot> {
+export function useCaptureStatus(enabled = true): PollingQueryResult<CaptureSnapshot> {
   return usePollingQuery<CaptureSnapshot>(
     ['capture', 'status'],
     API_PATHS.capture,
     POLL_INTERVAL_MS.overview,
+    enabled,
   );
 }
 
@@ -74,19 +76,21 @@ export function useOverview(): PollingQueryResult<UiOverview> {
   );
 }
 
-export function useAppliedConfig(): PollingQueryResult<AppliedConfig> {
+export function useAppliedConfig(enabled = true): PollingQueryResult<AppliedConfig> {
   return usePollingQuery<AppliedConfig>(
     ['config', 'applied'],
     API_PATHS.appliedConfig,
     POLL_INTERVAL_MS.config,
+    enabled,
   );
 }
 
-export function useDesiredConfig(): PollingQueryResult<DesiredConfig> {
+export function useDesiredConfig(enabled = true): PollingQueryResult<DesiredConfig> {
   return usePollingQuery<DesiredConfig>(
     ['config', 'desired'],
     API_PATHS.desiredConfig,
     POLL_INTERVAL_MS.config,
+    enabled,
   );
 }
 
@@ -301,6 +305,13 @@ export function useDiagnosticLogs(params: DiagnosticLogsParams): DiagnosticLogsR
       query.dataUpdatedAt > 0 ? new Date(query.dataUpdatedAt).toISOString() : null,
     refetch: () => query.refetch().then(() => undefined),
   };
+}
+
+/** ISO Phase 1 SSH maintenance snapshot; a 404/501 is surfaced as a capability gap. */
+export function fetchSshMaintenance(signal?: AbortSignal): Promise<SshMaintenanceStatus> {
+  return apiClient.request<SshMaintenanceStatus>(SSH_MAINTENANCE_PATH, {
+    ...(signal === undefined ? {} : { signal }),
+  });
 }
 
 /** Authoritative settings snapshot fetcher shared by polling and manual refresh. */

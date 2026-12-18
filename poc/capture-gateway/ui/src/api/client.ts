@@ -1,7 +1,19 @@
-import { apiErrorFromResponse, networkApiError, type ApiError } from './errors';
+import {
+  INVALID_CURRENT_PASSWORD_CODE,
+  PASSWORD_CHANGE_REQUIRED_CODE,
+  apiErrorFromResponse,
+  networkApiError,
+  type ApiError,
+} from './errors';
 
 export type HttpMethod = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
 export type FetchLike = (input: string, init?: RequestInit) => Promise<Response>;
+/**
+ * A 401 is normally a session expiry (`global`: clear state and redirect).
+ * Credential-checking endpoints opt into `form`: surface the rejection inline
+ * and keep the session, because the user can retry without logging in again.
+ */
+export type AuthFailureMode = 'global' | 'form';
 
 export interface ApiRequestOptions {
   readonly method?: HttpMethod;
@@ -14,6 +26,8 @@ export interface ApiRequestOptions {
    * never trigger a renewal loop.
    */
   readonly csrfRetry?: boolean;
+  /** Defaults to `global`; use `form` for login/password/re-authentication. */
+  readonly authFailure?: AuthFailureMode;
 }
 
 export interface ApiClientOptions {
@@ -23,6 +37,8 @@ export interface ApiClientOptions {
   readonly renewSession: () => Promise<string | null>;
   /** Called on 401 before the error is thrown: clears state and redirects. */
   readonly onUnauthorized: () => void;
+  /** Called on 403 `password_change_required`: marks the forced-change state. */
+  readonly onPasswordChangeRequired?: () => void;
   readonly fetchImpl?: FetchLike;
   readonly baseUrl?: string;
 }
@@ -55,14 +71,27 @@ export class ApiClient {
   }
 
   async request<T>(path: string, options: ApiRequestOptions = {}): Promise<T> {
-    return (await this.send(path, options, false)) as T;
+    const result = await this.send(path, options, false);
+    return result.body as T;
+  }
+
+  /**
+   * Like `request`, but also exposes the HTTP status so contracts that require
+   * a specific success code (for example the password 200) can enforce it.
+   */
+  async requestWithStatus<T>(
+    path: string,
+    options: ApiRequestOptions = {},
+  ): Promise<{ readonly status: number; readonly body: T }> {
+    const result = await this.send(path, options, false);
+    return { status: result.status, body: result.body as T };
   }
 
   private async send(
     path: string,
     options: ApiRequestOptions,
     alreadyRetriedCsrf: boolean,
-  ): Promise<unknown> {
+  ): Promise<{ readonly status: number; readonly body: unknown }> {
     const method = options.method ?? 'GET';
     const isWrite = method !== 'GET';
     const headers = new Headers(options.headers);
@@ -98,27 +127,42 @@ export class ApiClient {
     }
 
     if (response.status === 401) {
-      this.options.onUnauthorized();
-      throw await this.toApiError(response);
-    }
-
-    const csrfRetryAllowed = isWrite && !alreadyRetriedCsrf && options.csrfRetry !== false;
-    if (response.status === 403 && csrfRetryAllowed) {
-      const renewedToken = await this.options.renewSession();
-      if (renewedToken === null || renewedToken.length === 0) {
-        throw await this.toApiError(response);
+      const error = await this.toApiError(response);
+      // Form endpoints (login, password change, SSH re-authentication) show the
+      // rejection inline. Everywhere else a 401 means the session expired.
+      const formFailure = options.authFailure === 'form';
+      if (!formFailure && error.code !== INVALID_CURRENT_PASSWORD_CODE) {
+        this.options.onUnauthorized();
       }
-      return this.send(path, options, true);
+      throw error;
     }
 
     if (!response.ok) {
-      throw await this.toApiError(response);
+      const error = await this.toApiError(response);
+      // Forced password change is a session state, not an ordinary permission
+      // denial: let the global handler switch pages before any CSRF renewal.
+      if (
+        response.status === 403 &&
+        error.code === PASSWORD_CHANGE_REQUIRED_CODE
+      ) {
+        this.options.onPasswordChangeRequired?.();
+        throw error;
+      }
+      const csrfRetryAllowed = isWrite && !alreadyRetriedCsrf && options.csrfRetry !== false;
+      if (response.status === 403 && csrfRetryAllowed) {
+        const renewedToken = await this.options.renewSession();
+        if (renewedToken === null || renewedToken.length === 0) {
+          throw error;
+        }
+        return this.send(path, options, true);
+      }
+      throw error;
     }
 
     if (response.status === 204 || response.status === 205) {
-      return undefined;
+      return { status: response.status, body: undefined };
     }
-    return readBody(response);
+    return { status: response.status, body: await readBody(response) };
   }
 
   private async toApiError(response: Response): Promise<ApiError> {
@@ -132,6 +176,7 @@ export class ApiClient {
       response.status,
       payload,
       response.headers.get('x-request-id'),
+      response.headers.get('retry-after'),
     );
   }
 }

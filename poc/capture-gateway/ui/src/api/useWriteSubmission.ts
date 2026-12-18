@@ -5,6 +5,7 @@ import {
   IdempotencyKeyManager,
   isRetryableSameKeyError,
   mapWriteError,
+  redactWriteRequest,
   sendWrite,
   type WriteErrorInfo,
   type WriteRequest,
@@ -64,7 +65,10 @@ export function useWriteSubmission<T>(): WriteSubmission<T> {
         return undefined;
       }
       inFlightRef.current = true;
-      lastRequestRef.current = request;
+      // Keep only the redacted copy internally; `request` still carries the
+      // credential for the single send below and is dropped after it returns.
+      const retainedRequest = redactWriteRequest(request);
+      lastRequestRef.current = retainedRequest;
       callbacksRef.current = callbacks;
       const keyManager = keyManagerRef.current as IdempotencyKeyManager;
       const idempotencyKey = keyManager.keyFor(request);
@@ -73,7 +77,7 @@ export function useWriteSubmission<T>(): WriteSubmission<T> {
         error: null,
         errorInfo: null,
         data: undefined,
-        request,
+        request: retainedRequest,
         idempotencyKey,
       });
       let data: T;
@@ -83,16 +87,23 @@ export function useWriteSubmission<T>(): WriteSubmission<T> {
       } catch (cause) {
         const error = cause instanceof ApiError ? cause : networkApiError(cause);
         const info = mapWriteError(error);
+        const sensitive = (request.redactFields?.length ?? 0) > 0;
+        // A sensitive request is never replayed automatically, so its key must
+        // not survive the failure either: the next submission is a new intent.
+        if (sensitive || !isRetryableSameKeyError(error)) {
+          keyManager.discard();
+        }
         setState({
           status: 'error',
           error,
           errorInfo: info,
           data: undefined,
-          request,
-          idempotencyKey: isRetryableSameKeyError(error) ? idempotencyKey : null,
+          request: retainedRequest,
+          idempotencyKey:
+            isRetryableSameKeyError(error) && !sensitive ? idempotencyKey : null,
         });
         inFlightRef.current = false;
-        await callbacks?.onError?.(error, info, request);
+        await callbacks?.onError?.(error, info, retainedRequest);
         return undefined;
       }
       setState({
@@ -100,11 +111,11 @@ export function useWriteSubmission<T>(): WriteSubmission<T> {
         error: null,
         errorInfo: null,
         data,
-        request,
+        request: retainedRequest,
         idempotencyKey: null,
       });
       inFlightRef.current = false;
-      await callbacks?.onSuccess?.(data, request);
+      await callbacks?.onSuccess?.(data, retainedRequest);
       return data;
     },
     [],
@@ -118,6 +129,30 @@ export function useWriteSubmission<T>(): WriteSubmission<T> {
   const retry = useCallback((callbacks?: WriteSubmissionCallbacks<T>) => {
     const request = lastRequestRef.current;
     if (request === null) {
+      return Promise.resolve(undefined);
+    }
+    if ((request.redactFields?.length ?? 0) > 0) {
+      // A credential was deliberately dropped from the retained copy, so it
+      // cannot be replayed. Discard the key and require a fresh submission
+      // (the caller reopens its confirmation and asks for the password again).
+      const keyManager = keyManagerRef.current as IdempotencyKeyManager;
+      keyManager.discard();
+      lastRequestRef.current = null;
+      setState((previous) => ({
+        ...previous,
+        status: 'error',
+        data: undefined,
+        idempotencyKey: null,
+        errorInfo:
+          previous.errorInfo === null
+            ? null
+            : {
+                ...previous.errorInfo,
+                title: '请重新输入管理员密码后重试',
+                message: '请重新输入管理员密码后重试',
+                retryableSameKey: false,
+              },
+      }));
       return Promise.resolve(undefined);
     }
     return run(request, callbacks ?? callbacksRef.current);

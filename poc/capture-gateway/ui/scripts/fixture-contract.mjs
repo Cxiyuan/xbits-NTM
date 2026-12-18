@@ -13,17 +13,17 @@ import path from 'node:path';
 import process from 'node:process';
 
 const UI_ROOT = path.resolve(import.meta.dirname, '..');
-// The checked-in fixture artifact is the frozen 0.4.0 UI contract. The additive
-// 0.4.1 server contract (api/openapi.yaml) must not rewrite it; ops regenerate a
-// 0.4.1 fixture artifact with the official generator after the backend PR merges
-// and the UI adopts it. Until then this validator is pinned to the frozen copy.
+// The checked-in fixture artifact is the frozen 0.4.1 UI contract generated
+// from the merged server OpenAPI. The tracked copy is the single input the
+// validator binds against; the contract version, OpenAPI digest and head sha
+// all stay dynamic and are read from that document plus the artifact manifest.
 export const DEFAULT_OPENAPI_PATH = path.resolve(
   UI_ROOT,
   '..',
   'harness',
   'ui',
   'contracts',
-  'openapi-v0.4.0.yaml',
+  'openapi-v0.4.1.yaml',
 );
 export const DEFAULT_FIXTURE_DIR = path.resolve(
   UI_ROOT,
@@ -32,7 +32,7 @@ export const DEFAULT_FIXTURE_DIR = path.resolve(
   'contract',
 );
 export const TRACKED_OPENAPI_RELATIVE =
-  'poc/capture-gateway/harness/ui/contracts/openapi-v0.4.0.yaml';
+  'poc/capture-gateway/harness/ui/contracts/openapi-v0.4.1.yaml';
 
 const HEX64 = /^[0-9a-f]{64}$/;
 const PATH_TOKEN = /^([A-Za-z0-9_]+)(?:\[([0-9]+)\])?$/;

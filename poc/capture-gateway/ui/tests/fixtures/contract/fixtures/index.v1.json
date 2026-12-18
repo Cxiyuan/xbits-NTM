@@ -1,9 +1,9 @@
 {
   "schema_version": 1,
-  "contract_version": "0.4.0",
-  "openapi_sha256": "85abb08e437a137d76535c623550fe217a5ff11947aabd91f55273e0ce6a0096",
-  "head_sha": "aa574a6c70beac9d77fd21b459cebfcc67b7abf3",
-  "generator_version": "1.0.0",
+  "contract_version": "0.4.1",
+  "openapi_sha256": "370f60de6dc2c50f401392b916e0ebf30cfd1b978ddd4cca0725dd58596cd76a",
+  "head_sha": "4ea03caceef0313f490d2f22b69ff3018255e76a",
+  "generator_version": "1.1.0",
   "fixture_cases": [
     "HEALTHY",
     "ZERO",
@@ -21,51 +21,51 @@
   "fixtures": {
     "HEALTHY": {
       "fixture_file": "fixtures/HEALTHY/fixture.json",
-      "fixture_sha256": "4eaf20dd7c9397122416db8c4cde6e681241e406575e273a1d1854e03aaaef35"
+      "fixture_sha256": "414e519d0676765ac961ba010800829020cc975dba8ce85703f51c5b2cae7ffc"
     },
     "ZERO": {
       "fixture_file": "fixtures/ZERO/fixture.json",
-      "fixture_sha256": "221e68f571d3163b5d95b8c2ab8149b323eeec5c079a53a6f07405afbf1afccb"
+      "fixture_sha256": "961b60a26159a456211d1c1d2517017a335ce9be6306ca583acd662aea58d858"
     },
     "NULL_SELECTED": {
       "fixture_file": "fixtures/NULL_SELECTED/fixture.json",
-      "fixture_sha256": "7e0686edaa9b51e74540f92c836df87452efb8ede1f4a4bd57a04a665bf9330c"
+      "fixture_sha256": "b20b27cc122b1b67a78724a62f5b5df883772f38406c074ee4045ed852886643"
     },
     "STATE_SERVICE_DEGRADED": {
       "fixture_file": "fixtures/STATE_SERVICE_DEGRADED/fixture.json",
-      "fixture_sha256": "b04d19ef4418f00631132493a668f2e2fbfd745b10b81a6125f3da9206b26ceb"
+      "fixture_sha256": "829c3808b23db2b09e97bc36ea68f1fc63860e9717f1ea54f44aa3a303df6223"
     },
     "STATE_UPLOAD_RETRY": {
       "fixture_file": "fixtures/STATE_UPLOAD_RETRY/fixture.json",
-      "fixture_sha256": "3715a844f01befde67add86a253f673df31c50e01dd10952b35a4e770d940a68"
+      "fixture_sha256": "d62c0130b39ebcf6c1bbec83112d1f95788311632e26a59406ad9da6f804ff79"
     },
     "STATE_RESOURCE_WATERMARK": {
       "fixture_file": "fixtures/STATE_RESOURCE_WATERMARK/fixture.json",
-      "fixture_sha256": "106bfba85339b7706b813454f58827f11b7821b2cd6d64446e8a44b07249c590"
+      "fixture_sha256": "ad8ddedddab336774963e9ae9d4b4106c137b4bb2d6997ab3bb869c5e139cc75"
     },
     "STATE_STALE_OFFLINE": {
       "fixture_file": "fixtures/STATE_STALE_OFFLINE/fixture.json",
-      "fixture_sha256": "e978d603b6e70e166e86e76a2b2440b5677870bfddfa668d9cad3ecd1a2e8d50"
+      "fixture_sha256": "2164ecfa6924eb108dce40d7b336564d3b1fbd2115cebd75069dd41ca920e67c"
     },
     "GAPS": {
       "fixture_file": "fixtures/GAPS/fixture.json",
-      "fixture_sha256": "7d638287b36190ed1d6bb68da689380aad1bf2e0fda4bee2dabaa85339f8e356"
+      "fixture_sha256": "e873168d85d7e25bba228d2d11ac2267c9c779c5db172f0e6d0a55b94a156fd1"
     },
     "EMPTY": {
       "fixture_file": "fixtures/EMPTY/fixture.json",
-      "fixture_sha256": "f43c6ebca0903632ebf4494ccced7bc5489a117f3b3ef22834df06ad16e243ad"
+      "fixture_sha256": "b9e8429a6716a0c915f05733622e0e6d7cc544ccf593fe9adc2f5877e0331538"
     },
     "AUTH_401": {
       "fixture_file": "fixtures/AUTH_401/fixture.json",
-      "fixture_sha256": "6080ec98154671079edb5c34c97dbf397664156bd2ec88ecad8c7035f3541429"
+      "fixture_sha256": "5146b8c50250fe702d37ab1f7f85a75236fbe6233b0631eada53cfe5872326d0"
     },
     "SERVER_5XX": {
       "fixture_file": "fixtures/SERVER_5XX/fixture.json",
-      "fixture_sha256": "3e0baf589f12f640179bb1450c6885ad3b07abfcf6968a05e65a234a63d6e55b"
+      "fixture_sha256": "6340f1f4d6d8b06e743a1ca07248d30e0b8ff83136b50698e36f0406d65c05af"
     },
     "V03_MISSING": {
       "fixture_file": "fixtures/V03_MISSING/fixture.json",
-      "fixture_sha256": "8150827d114c887ee95aafd863ba83a36234572688906fbcb45a4d1516253bdb"
+      "fixture_sha256": "62c8b078a2ea94c56d5f0d5cac08f2ee53a798cf9700f82366dfb0669b25a416"
     }
   }
 }

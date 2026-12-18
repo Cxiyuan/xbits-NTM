@@ -2,6 +2,7 @@ import type { RouteObject } from 'react-router';
 import { LOGIN_ROUTE } from './auth/returnTo';
 import { AppShell } from './components/AppShell';
 import { RequireSession } from './components/RequireSession';
+import { ChangePasswordPage } from './pages/ChangePasswordPage';
 import { LoginPage } from './pages/LoginPage';
 import { LogsPage } from './pages/LogsPage';
 import { CapturePage } from './pages/CapturePage';
@@ -35,6 +36,7 @@ export const appRoutes: RouteObject[] = [
       { path: 'metrics', element: <MetricsPage /> },
       { path: 'logs', element: <LogsPage /> },
       { path: 'settings', element: <SettingsPage /> },
+      { path: 'change-password', element: <ChangePasswordPage /> },
     ],
   },
   { path: '*', element: <NotFoundPage /> },

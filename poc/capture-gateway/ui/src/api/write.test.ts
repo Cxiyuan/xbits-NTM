@@ -6,6 +6,7 @@ import {
   createIdempotencyKey,
   isRetryableSameKeyError,
   mapWriteError,
+  redactWriteRequest,
   sendWrite,
   writeRequestFingerprint,
   writeRequestHeaders,
@@ -57,6 +58,18 @@ const PUT_REQUEST: WriteRequest = {
   path: '/v1/filters/filter-a',
   body: { interface: 'eth0', rules: [] },
   ifMatch: '4',
+};
+
+const SENSITIVE_REQUEST: WriteRequest = {
+  method: 'PUT',
+  path: '/v1/system/ssh-maintenance',
+  body: { enabled: true, admin_password: 'pw-a' },
+  redactFields: ['admin_password'],
+};
+
+const SENSITIVE_REQUEST_B: WriteRequest = {
+  ...SENSITIVE_REQUEST,
+  body: { enabled: true, admin_password: 'pw-b' },
 };
 
 describe('Idempotency key manager and headers', () => {
@@ -249,6 +262,24 @@ describe('mapWriteError', () => {
     expect(isRetryableSameKeyError(apiError(0, 'NETWORK_ERROR', 'x'))).toBe(true);
     expect(isRetryableSameKeyError(apiError(422, 'invalid_filter', 'x'))).toBe(false);
     expect(isRetryableSameKeyError(apiError(409, 'conflict', 'x'))).toBe(false);
+  });
+});
+
+describe('sensitive write redaction', () => {
+  it('keeps the credential out of the fingerprint and treats a password edit as one intent', () => {
+    const first = writeRequestFingerprint(SENSITIVE_REQUEST);
+    const second = writeRequestFingerprint(SENSITIVE_REQUEST_B);
+    expect(first).toBe(second);
+    expect(first).not.toContain('pw-a');
+    expect(first).not.toContain('pw-b');
+    expect(first).toContain('<redacted>');
+  });
+
+  it('returns a retained copy with only the credential replaced', () => {
+    const retained = redactWriteRequest(SENSITIVE_REQUEST);
+    expect(JSON.stringify(retained)).not.toContain('pw-a');
+    expect(retained.body).toEqual({ enabled: true, admin_password: '<redacted>' });
+    expect(retained.path).toBe(SENSITIVE_REQUEST.path);
   });
 });
 
@@ -451,6 +482,72 @@ describe('useWriteSubmission', () => {
       (writeCalls()[1] as [string, RequestInit])[1].headers,
     ).get('Idempotency-Key');
     expect(secondKey).not.toBe(firstKey);
+  });
+
+  it('never retains the admin password and refuses to replay a sensitive write', async () => {
+    fetchMock.mockResolvedValue(
+      errorEnvelope(503, 'SERVICE_UNAVAILABLE', 'busy', 'req-503-sensitive'),
+    );
+    const { result } = submissionHarness();
+
+    await act(async () => {
+      await result.current.submit(SENSITIVE_REQUEST);
+    });
+    expect(result.current.state.status).toBe('error');
+    expect(JSON.stringify(result.current.state)).not.toContain('pw-a');
+    expect(result.current.state.request?.body).toEqual({
+      enabled: true,
+      admin_password: '<redacted>',
+    });
+    expect(result.current.state.idempotencyKey).toBeNull();
+    expect(writeCalls()).toHaveLength(1);
+    const firstKey = new Headers(
+      (writeCalls()[0] as [string, RequestInit])[1].headers,
+    ).get('Idempotency-Key');
+
+    await act(async () => {
+      await result.current.retry();
+    });
+    expect(writeCalls()).toHaveLength(1);
+    expect(result.current.state.status).toBe('error');
+    expect(result.current.state.errorInfo?.message).toBe(
+      '请重新输入管理员密码后重试',
+    );
+    expect(result.current.state.errorInfo?.retryableSameKey).toBe(false);
+
+    fetchMock.mockReset();
+    fetchMock.mockResolvedValue(jsonResponse(200, { ok: true }));
+    await act(async () => {
+      await result.current.submit(SENSITIVE_REQUEST_B);
+    });
+    expect(writeCalls()).toHaveLength(1);
+    const reentered = writeCalls()[0] as [string, RequestInit];
+    expect(String(reentered[1].body)).toContain('pw-b');
+    expect(new Headers(reentered[1].headers).get('Idempotency-Key')).not.toBe(firstKey);
+    expect(result.current.state.status).toBe('success');
+  });
+
+  it('uses a fresh key when the password is re-entered without an explicit retry', async () => {
+    fetchMock
+      .mockResolvedValueOnce(errorEnvelope(503, 'SERVICE_UNAVAILABLE', 'busy', 'req-503a'))
+      .mockResolvedValueOnce(jsonResponse(200, { ok: true }));
+    const { result } = submissionHarness();
+
+    await act(async () => {
+      await result.current.submit(SENSITIVE_REQUEST);
+    });
+    const firstKey = new Headers(
+      (writeCalls()[0] as [string, RequestInit])[1].headers,
+    ).get('Idempotency-Key');
+
+    await act(async () => {
+      await result.current.submit(SENSITIVE_REQUEST_B);
+    });
+    expect(writeCalls()).toHaveLength(2);
+    const reentered = writeCalls()[1] as [string, RequestInit];
+    expect(String(reentered[1].body)).toContain('pw-b');
+    expect(new Headers(reentered[1].headers).get('Idempotency-Key')).not.toBe(firstKey);
+    expect(result.current.state.status).toBe('success');
   });
 
   it('renews CSRF once on 403, retries in place preserving session and input, and never logs out on a second 403', async () => {

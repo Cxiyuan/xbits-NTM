@@ -14,7 +14,7 @@
     "test": "vitest run",
     "build": "vite build",
     "gen:api": "openapi-typescript ../api/openapi.yaml -o src/api/openapi.d.ts",
-    "gen:api:frozen": "openapi-typescript ../harness/ui/contracts/openapi-v0.4.0.yaml -o src/api/openapi.d.ts",
+    "gen:api:frozen": "openapi-typescript ../harness/ui/contracts/openapi-v0.4.1.yaml -o src/api/openapi.d.ts",
     "check:size": "node scripts/check-size.mjs",
     "check:scan": "node scripts/check-scan.mjs",
     "test:scan": "node --test tests/check-scan.test.mjs",

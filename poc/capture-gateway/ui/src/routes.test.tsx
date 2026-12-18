@@ -96,7 +96,8 @@ describe('App routing', () => {
   it('renders the login route', () => {
     renderApp('/login');
 
-    expect(screen.getByLabelText('访问令牌')).toBeInTheDocument();
+    expect(screen.getByLabelText('用户名')).toBeInTheDocument();
+    expect(screen.getByLabelText('密码')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /登\s*录/ })).toBeInTheDocument();
   });
 

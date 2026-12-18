@@ -129,6 +129,31 @@ describe('validator details and invalid_component', () => {
     }
   });
 
+  it('retains a field-only password locator without misusing the details union', () => {
+    const error = apiErrorFromResponse(422, {
+      error: {
+        code: 'invalid_password',
+        message: 'new password is not allowed',
+        request_id: 'req-password-field',
+        timestamp: '2026-12-18T10:00:00Z',
+        details: { field: 'new_password' },
+      },
+    });
+    expect(error.field).toBe('new_password');
+    expect(error).not.toHaveProperty('details');
+    expect(
+      apiErrorFromResponse(422, {
+        error: {
+          code: 'invalid_password',
+          message: 'unknown field',
+          request_id: 'req-password-unknown',
+          timestamp: '2026-12-18T10:00:00Z',
+          details: { field: 'other' },
+        },
+      }).field,
+    ).toBe('other');
+  });
+
   it('never infers a locator from the human-readable message', () => {
     const error = apiErrorFromResponse(422, {
       error: {

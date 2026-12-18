@@ -31,6 +31,10 @@ export interface ApiErrorInit {
   readonly message: string;
   readonly requestId: string | null;
   readonly details?: ValidationDetails;
+  /** Field-only semantic locator such as the password 422 `new_password`. */
+  readonly field?: string;
+  /** 429 hint from `Retry-After` or the envelope; null when absent/invalid. */
+  readonly retryAfterSeconds?: number;
 }
 
 export const UNEXPECTED_RESPONSE_CODE = 'UNEXPECTED_RESPONSE';
@@ -39,6 +43,8 @@ export const SERVICE_UNAVAILABLE_CODE = 'SERVICE_UNAVAILABLE';
 export const NOT_IMPLEMENTED_CODE = 'NOT_IMPLEMENTED';
 export const RECORDER_UNAVAILABLE_CODE = 'recorder_unavailable';
 export const LOGS_UNAVAILABLE_CODE = 'logs_unavailable';
+export const PASSWORD_CHANGE_REQUIRED_CODE = 'password_change_required';
+export const INVALID_CURRENT_PASSWORD_CODE = 'invalid_current_password';
 
 const SETTINGS_CATEGORY_VALUES = [
   'platform',
@@ -97,6 +103,9 @@ export class ApiError extends Error {
   readonly requestId: string | null;
   /** Present only when the envelope carried a valid structured locator. */
   declare readonly details?: ValidationDetails;
+  /** `details.field` for field-only validation errors; null otherwise. */
+  readonly field: string | null;
+  readonly retryAfterSeconds: number | null;
 
   constructor(init: ApiErrorInit) {
     super(init.message);
@@ -104,6 +113,8 @@ export class ApiError extends Error {
     this.status = init.status;
     this.code = init.code;
     this.requestId = init.requestId;
+    this.field = init.field ?? null;
+    this.retryAfterSeconds = init.retryAfterSeconds ?? null;
     const details = parseValidationDetails(init.details);
     if (details !== undefined) {
       this.details = details;
@@ -125,6 +136,7 @@ interface ErrorEnvelopeShape {
     message?: unknown;
     request_id?: unknown;
     details?: unknown;
+    retry_after_seconds?: unknown;
   };
 }
 
@@ -176,12 +188,56 @@ export function parseValidationDetails(value: unknown): ValidationDetails | unde
   return undefined;
 }
 
+/**
+ * Field-only semantic locators (`{field: "new_password"}`) are used by newer
+ * write endpoints. They are deliberately kept separate from the filter and
+ * settings `details` union so existing locator consumers stay unchanged.
+ */
+function parseValidationField(value: unknown): string | undefined {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    return undefined;
+  }
+  const candidate = value as {
+    readonly rule_index?: unknown;
+    readonly category?: unknown;
+    readonly field?: unknown;
+  };
+  if (
+    Object.prototype.hasOwnProperty.call(candidate, 'rule_index') ||
+    Object.prototype.hasOwnProperty.call(candidate, 'category')
+  ) {
+    return undefined;
+  }
+  return typeof candidate.field === 'string' && candidate.field.trim() !== ''
+    ? candidate.field
+    : undefined;
+}
+
+function parseRetryAfterSeconds(value: unknown): number | undefined {
+  if (typeof value === 'number' && Number.isFinite(value) && value >= 0) {
+    return Math.ceil(value);
+  }
+  if (typeof value === 'string' && value.trim() !== '') {
+    const trimmed = value.trim();
+    if (/^\d+$/.test(trimmed)) {
+      return Number(trimmed);
+    }
+    const at = Date.parse(trimmed);
+    if (!Number.isNaN(at)) {
+      return Math.max(0, Math.ceil((at - Date.now()) / 1000));
+    }
+  }
+  return undefined;
+}
+
 /** Parse the contract `ErrorEnvelope` (`{error: {code, message, request_id, ...}}`). */
 export function parseErrorEnvelope(payload: unknown): {
   code: string;
   message: string;
   requestId: string | null;
   details?: ValidationDetails;
+  field?: string;
+  retryAfterSeconds?: number;
 } | null {
   if (typeof payload !== 'object' || payload === null) {
     return null;
@@ -196,11 +252,22 @@ export function parseErrorEnvelope(payload: unknown): {
     return null;
   }
   const details = parseValidationDetails(envelope.details);
+  const field = parseValidationField(envelope.details);
+  const retryAfterSeconds =
+    parseRetryAfterSeconds(envelope.retry_after_seconds) ??
+    parseRetryAfterSeconds(
+      typeof envelope.details === 'object' && envelope.details !== null
+        ? (envelope.details as { readonly retry_after_seconds?: unknown })
+            .retry_after_seconds
+        : undefined,
+    );
   return {
     code,
     message,
     requestId: nonEmptyString(envelope.request_id),
     ...(details === undefined ? {} : { details }),
+    ...(field === undefined ? {} : { field }),
+    ...(retryAfterSeconds === undefined ? {} : { retryAfterSeconds }),
   };
 }
 
@@ -208,20 +275,25 @@ export function apiErrorFromResponse(
   status: number,
   payload: unknown,
   fallbackRequestId: string | null = null,
+  retryAfterHeader: string | null = null,
 ): ApiError {
   const envelope = parseErrorEnvelope(payload);
+  const headerSeconds = parseRetryAfterSeconds(retryAfterHeader);
   if (envelope !== null) {
-    const { details, ...rest } = envelope;
+    const { details, field, retryAfterSeconds, ...rest } = envelope;
     const locator =
       status === 422 &&
       ((envelope.code === 'invalid_filter' && isFilterValidationDetails(details)) ||
         (envelope.code === 'invalid_settings' && isSettingsValidationDetails(details)))
         ? details
         : undefined;
+    const hint = headerSeconds ?? retryAfterSeconds;
     return new ApiError({
       status,
       ...rest,
       ...(locator === undefined ? {} : { details: locator }),
+      ...(field === undefined ? {} : { field }),
+      ...(hint === undefined ? {} : { retryAfterSeconds: hint }),
     });
   }
   return new ApiError({
@@ -229,6 +301,7 @@ export function apiErrorFromResponse(
     code: UNEXPECTED_RESPONSE_CODE,
     message: `HTTP ${status}`,
     requestId: fallbackRequestId,
+    ...(headerSeconds === undefined ? {} : { retryAfterSeconds: headerSeconds }),
   });
 }
 
