@@ -28,11 +28,18 @@ and is the operator entry point on the installed probe.
      This fallback is weaker than the console path: retrieve it through KVM or
      offline disk access, delete it immediately after use, and never leave it
      on the machine.  A later first-boot run removes it as well.
-   - SSH password login is disabled (`ssh.allow-pw: false`) and the media
-     carries no authorized keys.  For remote access, inject a public key from
-     the deployment environment (or explicitly enable PasswordAuthentication
-     after setting a password locally).  Root stays locked.  Do not bake a
-     shared credential into the ISO or its artifacts.
+   - The OS probe account ("probe", UID 1000) and the web-console admin
+     ("admin", default xbitprobe) are separate principals.  "probe" is the
+     local service account: console one-time password, forced change, never an
+     SSH account, and it never receives the web admin password.  The web admin
+     is the capture gateway web-console principal, also forced to change at
+     first login; only the web admin password derives the root password.
+   - SSH password login is disabled by default and the media carries no
+     authorized keys.  Root maintenance is enabled only from the web console
+     under /v1/system/ssh-maintenance, for at most 24 hours, repeatable without
+     reboot and auto-disabled on expiry; the OS probe account is never used
+     for SSH.  For non-root remote access, inject a public key from the
+     deployment environment.  Root stays locked while maintenance is off.
    - The installer copies the ISO payload to the target, verifies SHA256SUMS,
      installs the components and enables ONLY xbits-probe-firstboot.service.
      The probe data-plane services are not enabled by the installer.
@@ -43,9 +50,11 @@ and is the operator entry point on the installed probe.
 
    xbits-probe-firstboot.service runs once after the install reboot and:
 
-   1. delivers the one-time password for "probe" (CSPRNG; console first, then
-      the documented root-only fallback file), sets it, forces a change and
-      only then records the secret-free marker;
+   1. delivers the one-time password for the OS probe account "probe" only
+      (CSPRNG; console first, then the documented root-only fallback file),
+      sets it, forces a change and only then records the secret-free marker.
+      This flow never creates or seeds the web-console admin; the web admin
+      is a separate principal with its own forced-change policy;
    2. installs the pinned Docker Engine + compose packages;
    3. loads the three engine OCI archives and verifies every loaded image ID
       against /opt/xbits-ntm/capture-gateway/engine-images.json;
@@ -189,13 +198,16 @@ and is the operator entry point on the installed probe.
    - Secure Boot, disk encryption and remote attestation are not configured in
      this first version; document any platform requirement before rollout.
    - The platform layer and DB protocol development are outside this ISO.
-   - The image contains no login credential: the probe account is locked, and
-     the first boot emits a one-time CSPRNG password that is not a long-term
-     credential and must be changed at first login.  The console is the
-     preferred delivery path; when no console accepts it, the root-only 0600
-     fallback file is weaker and must be retrieved and deleted promptly.
-     SSH password login is disabled, no authorized keys are shipped, and root
-     remains locked.
+   - The image contains no login credential: the OS probe account is locked,
+     and the first boot emits a one-time CSPRNG password for it that is not a
+     long-term credential and must be changed at first login.  The console is
+     the preferred delivery path; when no console accepts it, the root-only
+     0600 fallback file is weaker and must be retrieved and deleted promptly.
+     The OS probe is not an SSH principal and never receives the web admin
+     password.  The separate web admin (admin/xbitprobe) has its own forced
+     change; only its password derives root, and root SSH maintenance is
+     opt-in from the web console for at most 24 hours.  No authorized keys are
+     shipped and root remains locked while maintenance is off.
    - The ISO build needs no repository secrets and pushes no registry image.
 
 12. Media layout

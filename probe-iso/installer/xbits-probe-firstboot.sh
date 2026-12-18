@@ -164,6 +164,11 @@ check_identity() {
 }
 
 issue_console_credential() {
+    # PRINCIPAL SEPARATION: this function manages ONLY the OS probe account
+    # (UID 1000).  The capture gateway web-console admin (admin/xbitprobe) is
+    # a separate principal with its own forced-change policy, and only that
+    # admin password derives the root maintenance password.  Never seed the
+    # web admin password into the OS probe account or this firstboot flow.
     # The media carries no login credential and SSH password login is
     # disabled.  On the first boot only, generate a CSPRNG password, deliver
     # it to the local console (preferred; /dev/console then tty1), and only
