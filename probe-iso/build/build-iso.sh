@@ -236,6 +236,15 @@ main() {
   chmod 0644 "$PAYLOAD/installer/xbits-probe-firstboot.service" \
     "$PAYLOAD/installer/probe-install.env"
   cp "$REPO_ROOT/probe-iso/iso/DEPLOYMENT.txt" "$PAYLOAD/DEPLOYMENT.txt"
+  # Optional install-time integration hooks (hardware gate + network role/IP
+  # capture).  They are inert unless PROBE_INSTALL_UI=1 generates an
+  # integrated autoinstall; the files themselves are just scripts on /xbits.
+  mkdir -p "$PAYLOAD/spike"
+  chmod 0755 "$PAYLOAD/spike"
+  for name in hardware-check.sh installer-early-command.sh installer-late-capture.sh; do
+    cp "$REPO_ROOT/probe-iso/spike/$name" "$PAYLOAD/spike/$name"
+    chmod 0755 "$PAYLOAD/spike/$name"
+  done
   # stage-components places the connector notes under payload/ for the
   # installed tree; the media layout also exposes them at /xbits/LOCAL-STATE.txt.
   cp "$PAYLOAD/payload/LOCAL-STATE.txt" "$PAYLOAD/LOCAL-STATE.txt"
@@ -262,8 +271,18 @@ main() {
   done
 
   local autoinstall_sha256
-  autoinstall_sha256="$(sha256sum \
-    "$REPO_ROOT/probe-iso/autoinstall/autoinstall.yaml" | awk '{print $1}')"
+  mkdir -p "$STAGE/autoinstall"
+  if [ "${PROBE_INSTALL_UI:-0}" = "1" ]; then
+    python3 "$REPO_ROOT/probe-iso/spike/autoinstall-integrate.py" \
+      --input "$REPO_ROOT/probe-iso/autoinstall/autoinstall.yaml" \
+      --output "$STAGE/autoinstall.yaml"
+    log "using the integrated autoinstall (interactive network + hardware gate)"
+  else
+    cp "$REPO_ROOT/probe-iso/autoinstall/autoinstall.yaml" \
+      "$STAGE/autoinstall.yaml"
+  fi
+  cp "$STAGE/autoinstall.yaml" "$STAGE/autoinstall/autoinstall.yaml"
+  autoinstall_sha256="$(sha256sum "$STAGE/autoinstall.yaml" | awk '{print $1}')"
 
   log "writing payload manifest and checksums"
   python3 "$TOOL" write-manifest \
@@ -289,11 +308,6 @@ main() {
   python3 "$TOOL" verify-payload --payload-root "$PAYLOAD"
 
   log "assembling the ISO"
-  mkdir -p "$STAGE/autoinstall"
-  cp "$REPO_ROOT/probe-iso/autoinstall/autoinstall.yaml" \
-    "$STAGE/autoinstall.yaml"
-  cp "$REPO_ROOT/probe-iso/autoinstall/autoinstall.yaml" \
-    "$STAGE/autoinstall/autoinstall.yaml"
   rm -f "$ISO_PATH"
   xorriso -indev "$BASE_ISO" -outdev "$ISO_PATH" \
     -boot_image any replay \

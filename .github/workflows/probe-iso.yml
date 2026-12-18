@@ -35,6 +35,11 @@ on:
         required: false
         default: ""
         type: string
+      install_ui:
+        description: "1 = integrate the install-time hardware gate and network role/IP UI"
+        required: false
+        default: "0"
+        type: string
 
 permissions:
   contents: read
@@ -115,6 +120,7 @@ jobs:
       PROBE_BUILD_RUN_ID: ${{ github.run_id }}
       PROBE_BUILD_RUN_ATTEMPT: ${{ github.run_attempt }}
       PROBE_BUILD_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+      PROBE_INSTALL_UI: ${{ inputs.install_ui }}
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -138,7 +144,7 @@ jobs:
           set -euo pipefail
           sudo apt-get update
           sudo apt-get install --yes --no-install-recommends \
-            xorriso genisoimage zstd curl
+            xorriso genisoimage zstd curl python3-yaml
 
       - name: Build and smoke-check the ISO
         shell: bash

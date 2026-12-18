@@ -131,6 +131,21 @@ load_config() {
     CAPTURE_POINT_ID="${CAPTURE_POINT_ID:-cp-001}"
     MANAGEMENT_IFACE="${MANAGEMENT_IFACE:-}"
     CAPTURE_IFACE="${CAPTURE_IFACE:-}"
+    # Install-time network answers (P2).  MGMT_IFACE/LISTEN_IFACE are the
+    # authoritative roles; MANAGEMENT_IFACE/CAPTURE_IFACE are the older names.
+    MGMT_IFACE="${MGMT_IFACE:-}"
+    LISTEN_IFACE="${LISTEN_IFACE:-}"
+    MGMT_MODE="${MGMT_MODE:-}"
+    MGMT_ADDRESS="${MGMT_ADDRESS:-}"
+    MGMT_PREFIX="${MGMT_PREFIX:-}"
+    MGMT_GATEWAY="${MGMT_GATEWAY:-}"
+    MGMT_DNS="${MGMT_DNS:-}"
+    if [ -n "$MGMT_IFACE" ]; then
+        MANAGEMENT_IFACE="$MGMT_IFACE"
+    fi
+    if [ -n "$LISTEN_IFACE" ]; then
+        CAPTURE_IFACE="$LISTEN_IFACE"
+    fi
     KAFKA_BROKERS="${KAFKA_BROKERS:-127.0.0.1:9092}"
     PROBE_RECONFIGURE="${PROBE_RECONFIGURE:-0}"
     ALLOW_SHARED_CAPTURE_IFACE="${ALLOW_SHARED_CAPTURE_IFACE:-0}"
@@ -502,11 +517,127 @@ detect_interfaces() {
     if [ "$CAPTURE_IFACE" = "$MANAGEMENT_IFACE" ] && [ "$ALLOW_SHARED_CAPTURE_IFACE" != "1" ]; then
         fail "capture interface $CAPTURE_IFACE is also the management interface; use a dedicated capture port or set ALLOW_SHARED_CAPTURE_IFACE=1"
     fi
-    log "management interface: $MANAGEMENT_IFACE"
-    log "capture interface: $CAPTURE_IFACE"
+    if [ -n "$MGMT_IFACE" ] || [ -n "$LISTEN_IFACE" ]; then
+        log "using install-time network answers (management $MANAGEMENT_IFACE, listening $CAPTURE_IFACE, mode ${MGMT_MODE:-legacy})"
+    else
+        log "no install-time network answers; falling back to interface auto-detection"
+        log "management interface: $MANAGEMENT_IFACE"
+        log "capture interface: $CAPTURE_IFACE"
+    fi
+}
+
+
+configure_network_from_answers() {
+    [ -n "$MANAGEMENT_IFACE" ] && [ -n "$CAPTURE_IFACE" ] || return
+    case "$MGMT_MODE" in
+        dhcp|static) ;;
+        *) fail "install answer MGMT_MODE must be dhcp or static"; return ;;
+    esac
+    local netplan_dir=/etc/netplan
+    local -a other_files=()
+    local candidate
+    for candidate in "$netplan_dir"/*.yaml; do
+        [ -e "$candidate" ] || continue
+        case "$(basename "$candidate")" in
+            90-xbits-probe.yaml|91-xbits-listen.yaml) continue ;;
+        esac
+        if grep -Eq "(^|[[:space:]])[\"']?(${MANAGEMENT_IFACE}|${CAPTURE_IFACE})[\"']?[[:space:]]*:" "$candidate"; then
+            other_files+=("$candidate")
+        fi
+    done
+
+    if [ "${#other_files[@]}" -gt 0 ]; then
+        if grep -Eq "(^|[[:space:]])[\"']?${CAPTURE_IFACE}[\"']?[[:space:]]*:" "${other_files[@]}"; then
+            log "installer netplan already defines $CAPTURE_IFACE; leaving it untouched"
+        else
+            cat >"$netplan_dir/91-xbits-listen.yaml" <<EOF
+network:
+  version: 2
+  renderer: networkd
+  ethernets:
+    "$CAPTURE_IFACE":
+      dhcp4: false
+      dhcp6: false
+      optional: true
+      addresses: []
+EOF
+            chmod 0600 "$netplan_dir/91-xbits-listen.yaml"
+            log "wrote listening-only netplan for $CAPTURE_IFACE"
+        fi
+        if command -v netplan >/dev/null 2>&1; then
+            netplan generate >>"$LOG" 2>&1 || fail "netplan generate failed while preserving installer netplan"
+            netplan apply >>"$LOG" 2>&1 || fail "netplan apply failed while preserving installer netplan"
+        fi
+        log "kept installer management netplan: ${other_files[*]}"
+        return
+    fi
+
+    if ! python3 - "$netplan_dir/90-xbits-probe.yaml" "$MANAGEMENT_IFACE" "$CAPTURE_IFACE" \
+        "$MGMT_MODE" "$MGMT_ADDRESS" "$MGMT_PREFIX" "$MGMT_GATEWAY" "$MGMT_DNS" <<'PY'
+import ipaddress
+import pathlib
+import sys
+
+output, mgmt, listen, mode, address, prefix, gateway, dns = sys.argv[1:9]
+lines = ["network:", "  version: 2", "  renderer: networkd", "  ethernets:", f'    "{mgmt}":']
+if mode == "dhcp":
+    lines += ["      dhcp4: true", "      dhcp6: false", "      optional: true"]
+elif mode == "static":
+    if not address or not prefix or not gateway:
+        raise SystemExit("static mode requires MGMT_ADDRESS, MGMT_PREFIX and MGMT_GATEWAY")
+    interface = ipaddress.IPv4Interface(f"{address}/{prefix}")
+    gw = ipaddress.IPv4Address(gateway)
+    if gw not in interface.network:
+        raise SystemExit("gateway is outside the management subnet")
+    servers = [item.strip() for item in dns.split(",") if item.strip()]
+    for item in servers:
+        ipaddress.IPv4Address(item)
+    lines += [
+        "      dhcp4: false",
+        "      dhcp6: false",
+        "      optional: true",
+        f'      addresses: ["{interface.with_prefixlen}"]',
+        "      routes:",
+        "        - to: default",
+        f'          via: "{gw}"',
+    ]
+    if servers:
+        lines += [
+            "      nameservers:",
+            "        addresses: [" + ", ".join(f'"{item}"' for item in servers) + "]",
+        ]
+else:
+    raise SystemExit("MGMT_MODE must be dhcp or static")
+lines += [
+    f'    "{listen}":',
+    "      dhcp4: false",
+    "      dhcp6: false",
+    "      optional: true",
+    "      addresses: []",
+]
+pathlib.Path(output).write_text("\n".join(lines) + "\n", encoding="utf-8")
+PY
+    then
+        fail "rendering netplan from install answers failed"
+        return
+    fi
+    chmod 0600 "$netplan_dir/90-xbits-probe.yaml"
+    if command -v netplan >/dev/null 2>&1; then
+        netplan generate >>"$LOG" 2>&1 || fail "netplan generate failed for install answers"
+        netplan apply >>"$LOG" 2>&1 || fail "netplan apply failed for install answers"
+    fi
+    log "applied install-time netplan: management $MANAGEMENT_IFACE ($MGMT_MODE), listening $CAPTURE_IFACE"
 }
 
 configure_network() {
+    if [ -n "$MGMT_MODE" ]; then
+        configure_network_from_answers
+    else
+        configure_network_legacy
+    fi
+}
+
+configure_network_legacy() {
     [ -n "$MANAGEMENT_IFACE" ] && [ -n "$CAPTURE_IFACE" ] || return
     local backup=/etc/netplan/xbits-backup
     install -d -o root -g root -m 0700 "$backup"
