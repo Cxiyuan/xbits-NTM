@@ -16,10 +16,12 @@ const (
 	BootstrapTokenFileName = "bootstrap-token.json"
 	BootstrapSource        = "firstboot"
 	bootstrapHashV1        = "sha256-v1"
-	// InstallerBootstrapFallbackPath is the root-only fallback the installer
-	// reads when /dev/console and tty1 are both unwritable.
-	InstallerBootstrapFallbackPath = "/var/lib/xbits-ntm/installer/web-admin-bootstrap-token.txt"
 )
+
+// InstallerBootstrapFallbackPath is the root-only fallback the installer reads
+// when /dev/console and tty1 are both unwritable. It is a variable so a test can
+// point the fallback at a temporary directory; production never reassigns it.
+var InstallerBootstrapFallbackPath = "/var/lib/xbits-ntm/installer/web-admin-bootstrap-token.txt"
 
 // BootstrapTokenState mirrors bootstrap-token.json.
 type BootstrapTokenState struct {

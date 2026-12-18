@@ -16,7 +16,15 @@ import (
 // Account and policy constants are frozen by the PM decision and the ISO
 // Phase 1 design report.
 const (
-	AccountSchemaVersion = 1
+	// AccountSchemaVersion is the current console state document. It requires
+	// account.admin_hash_sha256: the SHA-256 of the exact admin.pbkdf2 bytes the
+	// document was committed with. A current-schema document without the field is
+	// refused instead of being treated as legacy forever.
+	AccountSchemaVersion = 2
+	// AccountSchemaVersionLegacy is the pre-binding document. It is accepted only
+	// so the single locked migration step can upgrade it; every new write uses
+	// AccountSchemaVersion.
+	AccountSchemaVersionLegacy = 1
 
 	PrincipalAdminID          = "admin"
 	PrincipalAdminDisplayName = "Probe Administrator"

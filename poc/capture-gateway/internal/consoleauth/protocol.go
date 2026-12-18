@@ -65,6 +65,13 @@ const (
 	// committed (or a concurrent change won), so the password is unchanged and
 	// the retry re-executes.
 	CodeAccountState = "E_ACCOUNT_STATE"
+	// CodeStateRevisionMismatch was the pre-binding audit name; the committed
+	// name is CodeAdminHashBindingMismatch below. It is the audit reason code for
+	// a state document whose admin hash binding is missing, malformed or not the
+	// digest of the stored credential. The same value is the dedicated helper wire
+	// code so the answer is 503 console_auth_unavailable with wording that never
+	// claims the password is unchanged.
+	CodeAdminHashBindingMismatch = "E_ADMIN_HASH_BINDING_MISMATCH"
 	// CodeInvalidHours rejects an out-of-range ssh window length instead of
 	// silently replacing it with a different window the caller never asked for.
 	CodeInvalidHours = "E_INVALID_HOURS"
@@ -237,6 +244,8 @@ func ErrorFromResponse(response Response) *Error {
 		return ErrRootRotationIndeterminate()
 	case CodeAccountState:
 		return newError(http.StatusServiceUnavailable, "console_auth_unavailable", "the console account state could not be written; the password is unchanged")
+	case CodeAdminHashBindingMismatch:
+		return newError(http.StatusServiceUnavailable, "console_auth_unavailable", "the console account state and the stored credential do not come from the same commit; sign-in, password changes and SSH re-authentication are refused until the console account is recovered")
 	case CodeInternal:
 		return newError(http.StatusInternalServerError, "internal_error", "console helper failed")
 	default:

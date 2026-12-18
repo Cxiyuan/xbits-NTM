@@ -174,6 +174,12 @@ func (s *HelperServer) status(request *Request, peerUID uint32) Response {
 	}
 	status, err := s.Vault.Store.Status()
 	if err != nil {
+		if errors.Is(err, ErrAccountStateInconsistent) {
+			// Same fail-closed answer as auth-verify: the dedicated hash-binding
+			// wire code maps to 503 console_auth_unavailable with wording that never
+			// claims the password is unchanged.
+			return s.failure(CodeAdminHashBindingMismatch, "console account state is inconsistent", request, peerUID)
+		}
 		return s.failure(CodeState, "console state is unreadable", request, peerUID)
 	}
 	return s.success(request, status)
@@ -206,6 +212,13 @@ func (s *HelperServer) authVerify(_ context.Context, request Request, peerUID ui
 		// answering an unrecorded credential attempt.
 		s.auditBestEffort("console.login_failed", "failed", payload.Username, request.RequestID, peerUID, map[string]any{"reason_code": CodeState})
 		return s.failure(CodeState, "console account state could not be written", &request, peerUID)
+	case errors.Is(err, ErrAccountStateInconsistent):
+		// The document and the hash do not come from the same commit (for example
+		// after a failed commit whose rollback was not proven). Never authenticate
+		// with the old hash while the state announces the new revision: fail closed
+		// with the dedicated hash-binding code (503 console_auth_unavailable).
+		s.auditBestEffort("console.login_failed", "failed", payload.Username, request.RequestID, peerUID, map[string]any{"reason_code": CodeAdminHashBindingMismatch})
+		return s.failure(CodeAdminHashBindingMismatch, "console account state is inconsistent", &request, peerUID)
 	default:
 		if _, auditErr := s.audit("console.login_failed", "failed", payload.Username, request.RequestID, peerUID, map[string]any{"reason_code": CodeAuth, "source_ip": payload.SourceIP}); auditErr != nil {
 			return s.auditFailure(&request, peerUID)
@@ -245,6 +258,17 @@ func (s *HelperServer) changePassword(ctx context.Context, request Request, peer
 	return s.successWithReceipt(&request, result, receipt)
 }
 
+// consoleStateFailureCode maps a consistent-loader failure to the helper wire
+// code: a missing/mismatched admin hash binding uses the dedicated hash-binding
+// code (503 console_auth_unavailable, never "password unchanged"), while an
+// unreadable or unsupported document keeps the generic state code.
+func consoleStateFailureCode(err error) string {
+	if errors.Is(err, ErrAccountStateInconsistent) {
+		return CodeAdminHashBindingMismatch
+	}
+	return CodeState
+}
+
 func (s *HelperServer) mapChangePasswordError(err error, request *Request, peerUID uint32) Response {
 	code := CodeAuth
 	message := "password change failed"
@@ -256,6 +280,8 @@ func (s *HelperServer) mapChangePasswordError(err error, request *Request, peerU
 		return s.failure(CodeAuth, "username or password is incorrect", request, peerUID)
 	case errors.Is(err, ErrRevisionConflict), errors.Is(err, ErrAccountStateUnwritable):
 		code = CodeAccountState
+	case errors.Is(err, ErrAccountStateInconsistent):
+		code = CodeAdminHashBindingMismatch
 	case errors.Is(err, ErrRootRotationUnverified):
 		// The change failed and the rollback could not be proven, so the new
 		// password may already be in effect: never answer as a clean rollback.
@@ -299,18 +325,20 @@ func (s *HelperServer) sshEnable(ctx context.Context, request Request, peerUID u
 		transition bool
 	)
 	lockErr := s.Vault.Store.WithLock(func() error {
-		state, err := s.Vault.Store.LoadState()
+		snapshot, err := s.Vault.Store.LoadConsistentAccount()
 		if err != nil {
-			response = s.failure(CodeState, "console state is unreadable", &request, peerUID)
+			// The SSH re-authentication consumes both the state and the hash, so a
+			// missing/unbound/mismatched pair is refused before any credential check.
+			response = s.failure(consoleStateFailureCode(err), "console account state is inconsistent", &request, peerUID)
 			return nil
 		}
+		if !snapshot.HasPassword {
+			response = s.failure(CodeState, "console account is unreadable", &request, peerUID)
+			return nil
+		}
+		state, record := snapshot.State, snapshot.Record
 		if !state.Account.Commissioned {
 			response = s.failure(CodeMustChange, "the bootstrap password must be changed before opening SSH", &request, peerUID)
-			return nil
-		}
-		record, err := s.Vault.Store.LoadPassword()
-		if err != nil {
-			response = s.failure(CodeState, "console account is unreadable", &request, peerUID)
 			return nil
 		}
 		if state.Account.LockedUntil != nil && now.Before(*state.Account.LockedUntil) {

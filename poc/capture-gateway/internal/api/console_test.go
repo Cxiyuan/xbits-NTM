@@ -827,3 +827,50 @@ func TestSSHMaintenanceHoursValidation(t *testing.T) {
 		t.Fatalf("explicit hours must be forwarded unchanged: %v", console.lastHours)
 	}
 }
+
+// TestPasswordChangeBindingMismatchIsNotCached covers the dedicated hash-binding
+// answer at the API boundary: 503 console_auth_unavailable, no claim that the
+// password is unchanged, no internal detail, and the 5xx is never recorded
+// against the Idempotency-Key.
+func TestPasswordChangeBindingMismatchIsNotCached(t *testing.T) {
+	console := &fakeConsole{
+		sessions:  map[string]consoleauth.Session{"session-token": consoleSession(false)},
+		changeErr: consoleauth.ErrorFromResponse(consoleauth.Response{Code: consoleauth.CodeAdminHashBindingMismatch}),
+	}
+	server := consoleTestServer(t, console)
+	body := `{"current_password":"correct-horse-battery","new_password":"another-strong-password"}`
+
+	failed := serveConsole(server, authorisedPasswordChange(t, body, "change-binding"))
+	if failed.Code != http.StatusServiceUnavailable {
+		t.Fatalf("binding mismatch = %d %s", failed.Code, failed.Body.String())
+	}
+	var envelope struct {
+		Error struct {
+			Code    string `json:"code"`
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal(failed.Body.Bytes(), &envelope); err != nil {
+		t.Fatalf("decode envelope: %v (%s)", err, failed.Body.String())
+	}
+	if envelope.Error.Code != "console_auth_unavailable" {
+		t.Fatalf("binding mismatch code = %q", envelope.Error.Code)
+	}
+	if strings.Contains(envelope.Error.Message, "password is unchanged") {
+		t.Fatalf("the binding answer must not claim the password is unchanged: %q", envelope.Error.Message)
+	}
+	for _, leaked := range []string{"admin.pbkdf2", "sha256", "binding ", "revision"} {
+		if strings.Contains(envelope.Error.Message, leaked) {
+			t.Fatalf("the binding answer leaks %q: %q", leaked, envelope.Error.Message)
+		}
+	}
+
+	console.changeErr = nil
+	retried := serveConsole(server, authorisedPasswordChange(t, body, "change-binding"))
+	if retried.Code != http.StatusOK {
+		t.Fatalf("retry after the binding answer = %d %s", retried.Code, retried.Body.String())
+	}
+	if console.changeCalls != 2 {
+		t.Fatalf("a 5xx must re-execute, calls = %d", console.changeCalls)
+	}
+}

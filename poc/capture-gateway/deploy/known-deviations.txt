@@ -147,6 +147,29 @@ block below, so an endpoint can only be exempted by listing it here.
   account is a separate identity and is never an SSH principal. The bootstrap
   value `admin/xbitprobe` is delivered only through ISO documentation/firstboot
   and is never hinted in the UI.
+- **Credential/state binding (state.json schema 2)**: `state.json` records
+  `account.admin_hash_sha256`, the SHA-256 of the exact `admin.pbkdf2` bytes
+  (including the line ending, re-read after the write) in the same state write
+  as every hash replacement (seed, auth-reset, committed password change and the
+  rollback restore). One locked loader reads the state document and the raw hash
+  bytes and refuses status, login, password-change replay/current-password
+  checks, SSH re-authentication, token settle and the seed/reset writers when the
+  recorded digest is missing, malformed or not the actual one: the answer is 503
+  `console_auth_unavailable` with helper/audit code
+  `E_ADMIN_HASH_BINDING_MISMATCH`, never "password unchanged". This proves that
+  the stored credential and the state come from the same commit; it is not
+  tamper detection and does not defend against root rewriting both files. A
+  schema-1 document with the field absent is the only legacy shape and is
+  migrated once under the state lock (write the actual digest, bump the schema,
+  re-read and prove nothing else changed); until that succeeds no password/hash
+  change, token settle or SSH re-authentication runs. A present but
+  empty/wrong-shape field, or a schema-2 document without it, is corrupt and
+  fails closed. **Downgrade is not supported**: older binaries reject the
+  unknown field (`DisallowUnknownFields`), so the upgrade is forward-only and a
+  binary rollback needs the matching state backup. Recovery procedures (restore a
+  consistent backup pair, otherwise `--offline auth-reset` keeping the audit
+  chain, otherwise re-seed) and the session_epoch/kept-password consequences are
+  in DEPLOYMENT section 14.
 - **Bootstrap token**: firstboot writes a one-time 32-byte CSPRNG token to
   `/dev/console` (then `/dev/tty1`, then the root-only fallback
   `/var/lib/xbits-ntm/installer/web-admin-bootstrap-token.txt`). Only
@@ -249,7 +272,12 @@ block below, so an endpoint can only be exempted by listing it here.
   the 24h default; (9) a password change while the SSH window is active
   re-derives root from the new password and keeps `expires_at` unchanged (the
   window is never extended), and with no active window root stays locked until
-  the next ssh-enable.
+  the next ssh-enable; (10) `root_password_rotation_failed` is only returned
+  after the complete pre-change state, the exact previous hash bytes with their
+  binding, the previous admin password and root's credential are all re-read and
+  proven; otherwise the answer is `root_rotation_indeterminate` with
+  `state_may_have_changed=true` and a failed request never writes state as a
+  repair.
 - **Residual risks (accepted for Phase 1)**: anyone who can reach the login page
   before the first change can take over with the documented bootstrap password;
   the fixed root suffix means two probes with the same admin password derive the
@@ -265,5 +293,7 @@ block below, so an endpoint can only be exempted by listing it here.
   physical console with
   `capture-gateway console-helper --offline auth-reset --principal admin`
   (password on stdin), which re-issues a bootstrap token and re-enters
-  UNCOMMISSIONED state. Never seed a default account silently during an
-  upgrade.
+  UNCOMMISSIONED state. An unproven credential/state binding (state and hash from
+  different commits) fails closed and is recovered the same way or by restoring
+  a consistent backup pair; see DEPLOYMENT section 14. Never seed a default
+  account silently during an upgrade.
