@@ -60,25 +60,36 @@ func localFileTooLarge(name string) *ValidationError {
 	return failDetail(ERR_LIMIT, "local_file."+name, "LOCAL_FILE_TOO_LARGE")
 }
 
-// ValidateLocalFileSize checks a known size against the budget. A non-positive
-// maxBytes selects the per-name default from LocalFileMaxBytes.
-func ValidateLocalFileSize(name string, size, maxBytes int64) *ValidationError {
-	if maxBytes <= 0 {
-		maxBytes = LocalFileMaxBytes(name)
+// effectiveLocalFileLimit applies the per-file budget. An explicit maxBytes can
+// only tighten that budget; it never raises it. This keeps integrity.key at
+// exactly 32 bytes and prevents a caller from lifting the audit log above the
+// control-directory quota.
+func effectiveLocalFileLimit(name string, maxBytes int64) int64 {
+	limit := LocalFileMaxBytes(name)
+	if maxBytes > 0 && maxBytes < limit {
+		limit = maxBytes
 	}
+	return limit
+}
+
+// ValidateLocalFileSize checks a known size against the budget. A non-positive
+// maxBytes selects the per-name default from LocalFileMaxBytes; a positive
+// maxBytes only lowers it (min(explicit, LocalFileMaxBytes(name))).
+func ValidateLocalFileSize(name string, size, maxBytes int64) *ValidationError {
 	if size < 0 {
 		return fail(ERR_SCHEMA, "local_file."+name)
 	}
-	if size > maxBytes {
+	if size > effectiveLocalFileLimit(name, maxBytes) {
 		return localFileTooLarge(name)
 	}
 	return nil
 }
 
 // ReadLocalFile reads one protected local control file body from r under a
-// hard size cap. It never reads more than maxBytes+1 bytes, so an oversized
-// file is rejected with the exact error from ValidateLocalFileSize instead of
-// exhausting memory. A non-positive maxBytes selects the per-name default.
+// hard size cap. It never reads more than the effective cap+1 bytes, so an
+// oversized file is rejected with the exact error from ValidateLocalFileSize
+// instead of exhausting memory. A non-positive maxBytes selects the per-name
+// default; a positive maxBytes only lowers it, never raises it.
 //
 // This function deliberately does no filesystem work: O_NOFOLLOW, ownership
 // and 0600 checks stay in the store layer, which must call ReadLocalFile (or
@@ -93,9 +104,7 @@ func ReadLocalFile(name string, r io.Reader, maxBytes int64) ([]byte, error) {
 	if r == nil {
 		return nil, fail(ERR_SCHEMA, "local_file."+name)
 	}
-	if maxBytes <= 0 {
-		maxBytes = LocalFileMaxBytes(name)
-	}
+	maxBytes = effectiveLocalFileLimit(name, maxBytes)
 	data, err := io.ReadAll(io.LimitReader(r, maxBytes+1))
 	if err != nil {
 		return nil, err

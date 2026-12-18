@@ -948,6 +948,38 @@ func TestReadLocalFileSizeCap(t *testing.T) {
 		assertErrorCode(t, "explicit over limit", err, contract.ERR_LIMIT)
 	})
 
+	t.Run("explicit limit can only tighten", func(t *testing.T) {
+		// 33-byte integrity.key with explicit maxBytes=33 must still fail: the
+		// key budget is always IntegrityKeySize.
+		keyOver := make([]byte, contract.IntegrityKeySize+1)
+		_, err := contract.ReadLocalFile(contract.LocalIntegrityKeyFile, bytes.NewReader(keyOver), int64(len(keyOver)))
+		assertErrorCode(t, "explicit 33-byte integrity key", err, contract.ERR_INTEGRITY_KEY_UNAVAILABLE)
+
+		keyExact := make([]byte, contract.IntegrityKeySize)
+		if _, err := contract.ReadLocalFile(contract.LocalIntegrityKeyFile, bytes.NewReader(keyExact), 1024); err != nil {
+			t.Fatalf("explicit wider integrity key limit must clamp to 32: %v", err)
+		}
+
+		// Explicit maxBytes cannot lift a small document above its own budget.
+		overSmall := bytes.Repeat([]byte("a"), int(contract.MaxLocalSmallFileBytes)+1)
+		_, err = contract.ReadLocalFile(contract.LocalIdentityFile, bytes.NewReader(overSmall), 2*contract.MaxLocalSmallFileBytes)
+		assertErrorCode(t, "explicit raise on identity", err, contract.ERR_LIMIT)
+		if err := contract.ValidateLocalFileSize(contract.LocalIdentityFile, contract.MaxLocalSmallFileBytes+1, 2*contract.MaxLocalSmallFileBytes); err == nil {
+			t.Fatal("ValidateLocalFileSize allowed an explicit raise on identity")
+		}
+
+		// Explicit maxBytes cannot lift audit above the control-dir quota.
+		if err := contract.ValidateLocalFileSize(contract.LocalAuditLogFile, contract.MaxControlDirBytes, 2*contract.MaxControlDirBytes); err != nil {
+			t.Fatalf("audit at the quota must pass: %v", err)
+		}
+		err = contract.ValidateLocalFileSize(contract.LocalAuditLogFile, contract.MaxControlDirBytes+1, 2*contract.MaxControlDirBytes)
+		assertErrorCode(t, "explicit raise on audit", err, contract.ERR_LIMIT)
+
+		// Explicit maxBytes can still lower audit.
+		err = contract.ValidateLocalFileSize(contract.LocalAuditLogFile, 101, 100)
+		assertErrorCode(t, "explicit lower on audit", err, contract.ERR_LIMIT)
+	})
+
 	t.Run("integrity key uses unavailable key error", func(t *testing.T) {
 		exact := make([]byte, contract.IntegrityKeySize)
 		if _, err := contract.ReadLocalFile(contract.LocalIntegrityKeyFile, bytes.NewReader(exact), 0); err != nil {
