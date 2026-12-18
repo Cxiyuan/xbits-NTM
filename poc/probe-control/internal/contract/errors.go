@@ -1,6 +1,9 @@
 package contract
 
-import "fmt"
+import (
+	"errors"
+	"fmt"
+)
 
 // ErrorCode is the frozen v1.5 control-interface error code.
 type ErrorCode string
@@ -167,6 +170,34 @@ func failDetail(code ErrorCode, field, detail string) *ValidationError {
 	e := fail(code, field)
 	e.DetailCode = detail
 	return e
+}
+
+// NewError builds a contract error carrying the frozen code and its canonical
+// message. It delegates to the internal fail helper so sibling packages (for
+// example internal/store) never need a private copy of the message table.
+// Unknown codes keep the frozen fallback: the message is the code itself.
+func NewError(code ErrorCode, field string) *ValidationError {
+	return fail(code, field)
+}
+
+// NewErrorDetail is NewError plus a machine-readable detail code.
+func NewErrorDetail(code ErrorCode, field, detail string) *ValidationError {
+	return failDetail(code, field, detail)
+}
+
+// ErrorCodeOf reports the frozen code carried by err, unwrapping wrapped
+// errors (fmt.Errorf %w, custom Unwrap). It returns "" when err is nil or
+// carries no contract code. CodeOf remains the strict direct-type check used by
+// the frozen wire path; ErrorCodeOf is the boundary helper for other packages.
+func ErrorCodeOf(err error) ErrorCode {
+	if err == nil {
+		return ""
+	}
+	var validation *ValidationError
+	if errors.As(err, &validation) && validation != nil {
+		return validation.Code
+	}
+	return ""
 }
 
 // CodeOf extracts a frozen code from an error.

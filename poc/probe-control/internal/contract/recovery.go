@@ -9,7 +9,9 @@ import (
 const (
 	FixedStateDir     = "/var/lib/xbits-ntm/probe-control"
 	FixedEvidenceRoot = "/var/lib/xbits-ntm/probe-control-evidence"
-	FixedRecoveryTxn  = "/var/lib/xbits-ntm/.probe-control-recovery.txn.json"
+	// FixedRecoveryTxn is the external root-reinit recovery transaction in the
+	// parent directory. It is root-exclusive 0640 (FixedRecoveryTxnMode).
+	FixedRecoveryTxn = FixedStateParentDir + "/" + RecoveryTxnFileName
 )
 
 type RecoveryReceipt struct {
