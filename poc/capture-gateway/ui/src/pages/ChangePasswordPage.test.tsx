@@ -424,11 +424,64 @@ describe('ChangePasswordPage', () => {
     );
   });
 
-  it('keeps the session and never claims rotation when root rotation fails with 503', async () => {
+  it('shows a 400 idempotency_key_invalid as a form error without retrying', async () => {
     sessionStore.setSession(FORCED_SESSION);
-    vi.stubGlobal(
-      'fetch',
-      vi.fn().mockResolvedValue(
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        jsonResponse(400, {
+          error: {
+            code: 'idempotency_key_invalid',
+            message: 'idempotency key rejected',
+            request_id: 'req-400-key',
+            timestamp: '2026-12-18T10:00:00Z',
+          },
+        }),
+      )
+      .mockResolvedValueOnce(
+        jsonResponse(200, {
+          password_changed_at: '2026-12-18T10:01:00Z',
+          root_password_rotated_at: '2026-12-18T10:01:01Z',
+          root_password_rotated: true,
+          session: { ...SESSION_TEST_DOUBLE, password_change_required: false },
+        }),
+      );
+    vi.stubGlobal('fetch', fetchMock);
+    renderApp('/change-password');
+
+    fill('当前密码', 'current-password');
+    fill('新密码', 'a-new-password-123');
+    fill('确认新密码', 'a-new-password-123');
+    submit();
+    expect(await screen.findByTestId('password-change-error')).toHaveTextContent(
+      'idempotency_key_invalid',
+    );
+
+    // A 400 is a definite rejection: the same values start a new intent.
+    submit();
+    expect(await screen.findByTestId('password-change-success')).toBeInTheDocument();
+
+    const passwordCalls = () =>
+      fetchMock.mock.calls.filter(
+        ([input, init]) =>
+          String(input) === '/v1/ui/password' && init?.method === 'POST',
+      ) as [string, RequestInit][];
+    const calls = passwordCalls();
+    expect(calls).toHaveLength(2);
+    const [firstCall, retryCall] = calls;
+    if (firstCall === undefined || retryCall === undefined) {
+      throw new Error('missing password calls');
+    }
+    expect(new Headers(retryCall[1].headers).get('Idempotency-Key')).not.toBe(
+      new Headers(firstCall[1].headers).get('Idempotency-Key'),
+    );
+  });
+
+  it('keeps the key after a 503 so the retry is the same intent', async () => {
+    sessionStore.setSession(FORCED_SESSION);
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
         jsonResponse(503, {
           error: {
             code: 'root_password_rotation_failed',
@@ -437,8 +490,16 @@ describe('ChangePasswordPage', () => {
             timestamp: '2026-12-18T10:00:00Z',
           },
         }),
-      ),
-    );
+      )
+      .mockResolvedValueOnce(
+        jsonResponse(200, {
+          password_changed_at: '2026-12-18T10:00:00Z',
+          root_password_rotated_at: '2026-12-18T10:00:01Z',
+          root_password_rotated: true,
+          session: { ...SESSION_TEST_DOUBLE, password_change_required: false },
+        }),
+      );
+    vi.stubGlobal('fetch', fetchMock);
     renderApp('/change-password');
 
     fill('当前密码', 'current-password');
@@ -452,6 +513,76 @@ describe('ChangePasswordPage', () => {
     expect(screen.queryByTestId('password-change-success')).not.toBeInTheDocument();
     expect(sessionStore.getSnapshot().passwordChangeRequired).toBe(true);
     expect(sessionStore.getSnapshot().csrfToken).toBe(FORCED_SESSION.csrf_token);
+
+    submit();
+    expect(await screen.findByTestId('password-change-success')).toBeInTheDocument();
+
+    const passwordCalls = () =>
+      fetchMock.mock.calls.filter(
+        ([input, init]) =>
+          String(input) === '/v1/ui/password' && init?.method === 'POST',
+      ) as [string, RequestInit][];
+    const calls = passwordCalls();
+    expect(calls).toHaveLength(2);
+    const [firstCall, retryCall] = calls;
+    if (firstCall === undefined || retryCall === undefined) {
+      throw new Error('missing password calls');
+    }
+    expect(new Headers(retryCall[1].headers).get('Idempotency-Key')).toBe(
+      new Headers(firstCall[1].headers).get('Idempotency-Key'),
+    );
+  });
+
+  it('starts a new key after a 401 rejection', async () => {
+    sessionStore.setSession(FORCED_SESSION);
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        jsonResponse(401, {
+          error: {
+            code: 'invalid_current_password',
+            message: 'current password rejected',
+            request_id: 'req-401-key',
+            timestamp: '2026-12-18T10:00:00Z',
+          },
+        }),
+      )
+      .mockResolvedValueOnce(
+        jsonResponse(200, {
+          password_changed_at: '2026-12-18T10:01:00Z',
+          root_password_rotated_at: '2026-12-18T10:01:01Z',
+          root_password_rotated: true,
+          session: { ...SESSION_TEST_DOUBLE, password_change_required: false },
+        }),
+      );
+    vi.stubGlobal('fetch', fetchMock);
+    renderApp('/change-password');
+
+    fill('当前密码', 'current-password');
+    fill('新密码', 'a-new-password-123');
+    fill('确认新密码', 'a-new-password-123');
+    submit();
+    expect(await screen.findByTestId('password-change-error')).toHaveTextContent(
+      '当前密码或 bootstrap 令牌不正确',
+    );
+
+    submit();
+    expect(await screen.findByTestId('password-change-success')).toBeInTheDocument();
+
+    const passwordCalls = () =>
+      fetchMock.mock.calls.filter(
+        ([input, init]) =>
+          String(input) === '/v1/ui/password' && init?.method === 'POST',
+      ) as [string, RequestInit][];
+    const calls = passwordCalls();
+    expect(calls).toHaveLength(2);
+    const [firstCall, retryCall] = calls;
+    if (firstCall === undefined || retryCall === undefined) {
+      throw new Error('missing password calls');
+    }
+    expect(new Headers(retryCall[1].headers).get('Idempotency-Key')).not.toBe(
+      new Headers(firstCall[1].headers).get('Idempotency-Key'),
+    );
   });
 
   it('rejects a 200 that omits the required rotated boolean', async () => {
