@@ -202,14 +202,21 @@ describe('SettingsPage SSH maintenance', () => {
     expect(document.body.textContent ?? '').not.toContain('admin-password');
   });
 
-  it.each(['invalid_admin_password', 'invalid_credentials'])(
-    'shows the admin-password 401 (%s) under the input without closing the popover',
-    async (code) => {
+  it.each([
+    [401, 'invalid_admin_password'],
+    [401, 'invalid_credentials'],
+    [403, 'invalid_admin_password'],
+  ])(
+    'maps admin-password rejection (%i %s) under the input without closing the popover',
+    async (status, code) => {
       stubApi({
         '/v1/settings': jsonResponse(200, settingsSnapshotFixture()),
         'GET /v1/system/ssh-maintenance': jsonResponse(200, sshStatus()),
+        // A 403 may trigger the client's CSRF retry; the retried PUT carries
+        // the same credential error and is the one surfaced inline.
+        'POST /v1/ui/session/renew': jsonResponse(200, ADMIN_SESSION),
         'PUT /v1/system/ssh-maintenance': errorResponse(
-          401,
+          status,
           code,
           'admin credential rejected',
         ),

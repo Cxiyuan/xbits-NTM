@@ -154,7 +154,7 @@ describe('ChangePasswordPage', () => {
     expect(new Headers(init.headers).get('X-CSRF-Token')).toBe(
       FORCED_SESSION.csrf_token,
     );
-    expect(new Headers(init.headers).get('Idempotency-Key')).toBeTruthy();
+    expect(new Headers(init.headers).get('Idempotency-Key')).toHaveLength(36);
 
     fireEvent.click(screen.getByTestId('password-change-return'));
     await waitFor(() => {
@@ -236,14 +236,192 @@ describe('ChangePasswordPage', () => {
     submit();
 
     expect(await screen.findByTestId('password-change-error')).toHaveTextContent(
-      '提交冲突，请重新提交',
+      '提交内容已变化，请重新提交',
     );
-    const calls = fetchMock.mock.calls.filter(
-      ([input, init]) =>
-        String(input) === '/v1/ui/password' && init?.method === 'POST',
-    );
-    expect(calls).toHaveLength(1);
+    const calls = () =>
+      fetchMock.mock.calls.filter(
+        ([input, init]) =>
+          String(input) === '/v1/ui/password' && init?.method === 'POST',
+      );
+    expect(calls()).toHaveLength(1);
+    const firstKey = new Headers(
+      (calls()[0] as [string, RequestInit])[1].headers,
+    ).get('Idempotency-Key');
     expect(sessionStore.getSnapshot().passwordChangeRequired).toBe(true);
+
+    fetchMock.mockResolvedValue(
+      jsonResponse(200, {
+        password_changed_at: '2026-12-18T10:05:00Z',
+        root_password_rotated_at: '2026-12-18T10:05:01Z',
+        root_password_rotated: true,
+        session: { ...SESSION_TEST_DOUBLE, password_change_required: false },
+      }),
+    );
+    submit();
+    expect(await screen.findByTestId('password-change-success')).toBeInTheDocument();
+    expect(calls()).toHaveLength(2);
+    const nextKey = new Headers(
+      (calls()[1] as [string, RequestInit])[1].headers,
+    ).get('Idempotency-Key');
+    expect(nextKey).not.toBe(firstKey);
+  });
+
+  it('reuses the same key across the internal CSRF retry', async () => {
+    sessionStore.setSession(FORCED_SESSION);
+    const passwordCalls: [string, RequestInit][] = [];
+    const fetchMock = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url === '/v1/ui/password') {
+        passwordCalls.push([url, init ?? {}]);
+        if (passwordCalls.length === 1) {
+          return Promise.resolve(
+            jsonResponse(403, {
+              error: {
+                code: 'CSRF_INVALID',
+                message: 'csrf rejected',
+                request_id: 'req-csrf',
+                timestamp: '2026-12-18T10:00:00Z',
+              },
+            }),
+          );
+        }
+        return Promise.resolve(
+          jsonResponse(200, {
+            password_changed_at: '2026-12-18T10:00:00Z',
+            root_password_rotated_at: '2026-12-18T10:00:01Z',
+            root_password_rotated: true,
+            session: { ...SESSION_TEST_DOUBLE, password_change_required: false },
+          }),
+        );
+      }
+      if (url === '/v1/ui/session/renew') {
+        return Promise.resolve(
+          jsonResponse(200, {
+            ...SESSION_TEST_DOUBLE,
+            csrf_token: 'csrf-renewed-token-0123456789',
+          }),
+        );
+      }
+      return Promise.resolve(jsonResponse(200, {}));
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    renderApp('/change-password');
+
+    fill('当前密码', 'current-password');
+    fill('新密码', 'a-new-password-123');
+    fill('确认新密码', 'a-new-password-123');
+    submit();
+
+    expect(await screen.findByTestId('password-change-success')).toBeInTheDocument();
+    expect(passwordCalls).toHaveLength(2);
+    const [first, second] = passwordCalls;
+    if (first === undefined || second === undefined) {
+      throw new Error('missing password calls');
+    }
+    const firstKey = new Headers(first[1].headers).get('Idempotency-Key');
+    const secondKey = new Headers(second[1].headers).get('Idempotency-Key');
+    expect(secondKey).toBe(firstKey);
+    expect(new Headers(first[1].headers).get('X-CSRF-Token')).toBe(
+      FORCED_SESSION.csrf_token,
+    );
+    expect(new Headers(second[1].headers).get('X-CSRF-Token')).toBe(
+      'csrf-renewed-token-0123456789',
+    );
+  });
+
+  it('keeps the key after a network failure so a retry cannot rotate twice', async () => {
+    sessionStore.setSession(FORCED_SESSION);
+    const fetchMock = vi
+      .fn()
+      .mockRejectedValueOnce(new TypeError('network down'))
+      .mockResolvedValueOnce(
+        jsonResponse(200, {
+          password_changed_at: '2026-12-18T10:00:00Z',
+          root_password_rotated_at: '2026-12-18T10:00:01Z',
+          root_password_rotated: true,
+          session: { ...SESSION_TEST_DOUBLE, password_change_required: false },
+        }),
+      );
+    vi.stubGlobal('fetch', fetchMock);
+    renderApp('/change-password');
+
+    fill('当前密码', 'current-password');
+    fill('新密码', 'a-new-password-123');
+    fill('确认新密码', 'a-new-password-123');
+    submit();
+    expect(await screen.findByTestId('password-change-error')).toBeInTheDocument();
+
+    submit();
+    expect(await screen.findByTestId('password-change-success')).toBeInTheDocument();
+
+    const passwordCalls = () =>
+      fetchMock.mock.calls.filter(
+        ([input, init]) =>
+          String(input) === '/v1/ui/password' && init?.method === 'POST',
+      ) as [string, RequestInit][];
+    const calls = passwordCalls();
+    expect(calls).toHaveLength(2);
+    const [firstCall, retryCall] = calls;
+    if (firstCall === undefined || retryCall === undefined) {
+      throw new Error('missing password calls');
+    }
+    expect(new Headers(retryCall[1].headers).get('Idempotency-Key')).toBe(
+      new Headers(firstCall[1].headers).get('Idempotency-Key'),
+    );
+  });
+
+  it('starts a new key after a 422 rejection', async () => {
+    sessionStore.setSession(FORCED_SESSION);
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        jsonResponse(422, {
+          error: {
+            code: 'weak_password',
+            message: 'new password rejected by policy',
+            request_id: 'req-422-key',
+            details: { field: 'new_password' },
+            timestamp: '2026-12-18T10:00:00Z',
+          },
+        }),
+      )
+      .mockResolvedValueOnce(
+        jsonResponse(200, {
+          password_changed_at: '2026-12-18T10:01:00Z',
+          root_password_rotated_at: '2026-12-18T10:01:01Z',
+          root_password_rotated: true,
+          session: { ...SESSION_TEST_DOUBLE, password_change_required: false },
+        }),
+      );
+    vi.stubGlobal('fetch', fetchMock);
+    renderApp('/change-password');
+
+    fill('当前密码', 'current-password');
+    fill('新密码', 'a-new-password-123');
+    fill('确认新密码', 'a-new-password-123');
+    submit();
+    await waitFor(() => {
+      const item = screen.getByTestId('password-new').closest('.arco-form-item');
+      expect(item).toHaveTextContent('new password rejected by policy');
+    });
+
+    submit();
+    expect(await screen.findByTestId('password-change-success')).toBeInTheDocument();
+
+    const passwordCalls = () =>
+      fetchMock.mock.calls.filter(
+        ([input, init]) =>
+          String(input) === '/v1/ui/password' && init?.method === 'POST',
+      ) as [string, RequestInit][];
+    const calls = passwordCalls();
+    expect(calls).toHaveLength(2);
+    const [firstCall, retryCall] = calls;
+    if (firstCall === undefined || retryCall === undefined) {
+      throw new Error('missing password calls');
+    }
+    expect(new Headers(retryCall[1].headers).get('Idempotency-Key')).not.toBe(
+      new Headers(firstCall[1].headers).get('Idempotency-Key'),
+    );
   });
 
   it('keeps the session and never claims rotation when root rotation fails with 503', async () => {

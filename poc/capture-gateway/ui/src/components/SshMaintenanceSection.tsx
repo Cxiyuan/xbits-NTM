@@ -162,9 +162,8 @@ export function SshMaintenanceSection({ canWrite }: SshMaintenanceSectionProps) 
         },
         onError: (error, info) => {
           if (
-            error.status === 401 &&
-            (error.code === 'invalid_admin_password' ||
-              error.code === 'invalid_credentials')
+            error.code === 'invalid_admin_password' ||
+            error.code === 'invalid_credentials'
           ) {
             // Re-authentication failed: keep the popover open, keep the
             // authoritative switch state, and show the error under the input.

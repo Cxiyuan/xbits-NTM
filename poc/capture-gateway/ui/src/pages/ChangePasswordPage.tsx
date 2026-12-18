@@ -5,6 +5,7 @@ import { ApiError } from '../api/errors';
 import {
   changePassword,
   describePasswordChangeError,
+  PasswordIdempotencyKey,
   passwordChangeSuccessMessage,
   validateNewPassword,
   type PasswordChangeError,
@@ -40,6 +41,10 @@ export function ChangePasswordPage() {
   const [success, setSuccess] = useState<PasswordChangeSuccess | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const inFlightRef = useRef(false);
+  const keyManagerRef = useRef<PasswordIdempotencyKey | null>(null);
+  if (keyManagerRef.current === null) {
+    keyManagerRef.current = new PasswordIdempotencyKey();
+  }
 
   const returnTo = sanitizeReturnTo(searchParams.get('return_to')) ?? `${UI_BASE_PATH}/`;
   const forced = session.passwordChangeRequired;
@@ -78,14 +83,29 @@ export function ChangePasswordPage() {
     }
     inFlightRef.current = true;
     setSubmitting(true);
+    const keyManager = keyManagerRef.current as PasswordIdempotencyKey;
     try {
-      const payload = await changePassword(
+      const idempotencyKey = await keyManager.keyFor(
         values.currentPassword,
         values.newPassword,
         values.bootstrapToken,
       );
+      const payload = await changePassword(
+        values.currentPassword,
+        values.newPassword,
+        values.bootstrapToken,
+        idempotencyKey,
+      );
+      keyManager.discard();
       setSuccess({ rootRotated: payload.root_password_rotated });
     } catch (cause) {
+      // Network/5xx outcomes are uncertain: keep the key so a retry cannot
+      // rotate root twice. Committed or definitely-rejected outcomes clear it.
+      const terminal =
+        cause instanceof ApiError && cause.status !== 0 && cause.status < 500;
+      if (terminal) {
+        keyManager.discard();
+      }
       if (cause instanceof ApiError) {
         const mapped = describePasswordChangeError(cause, forced);
         if (mapped.field === 'current_password') {

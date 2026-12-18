@@ -108,7 +108,7 @@ export function describePasswordChangeError(
   if (error.status === 409) {
     return {
       kind: 'error',
-      message: '提交冲突，请重新提交',
+      message: '提交内容已变化，请重新提交',
     };
   }
   if (error.status === 503 || error.code === 'SERVICE_UNAVAILABLE') {
@@ -142,15 +142,75 @@ export function validateNewPassword(
  * The response never carries the root password; the UI only surfaces the
  * "root 密码已同步重算" notice and never a secret value.
  */
+async function passwordRequestFingerprint(
+  currentPassword: string,
+  newPassword: string,
+  bootstrapToken: string,
+): Promise<string> {
+  // Canonical tuple; only its digest is retained, never the form values.
+  const canonical = JSON.stringify([currentPassword, newPassword, bootstrapToken]);
+  const bytes = new TextEncoder().encode(canonical);
+  const subtle = globalThis.crypto?.subtle;
+  if (subtle !== undefined) {
+    const digest = await subtle.digest('SHA-256', bytes);
+    return Array.from(new Uint8Array(digest))
+      .map((value) => value.toString(16).padStart(2, '0'))
+      .join('');
+  }
+  let first = 0x811c9dc5;
+  let second = 0x01000193;
+  for (const byte of bytes) {
+    first = Math.imul(first ^ byte, 0x01000193) >>> 0;
+    second = Math.imul(second ^ byte, 0x85ebca6b) >>> 0;
+  }
+  return `${first.toString(16).padStart(8, '0')}${second
+    .toString(16)
+    .padStart(8, '0')}`;
+}
+
+/**
+ * Page-local Idempotency-Key lifecycle for POST /v1/ui/password. The same form
+ * values reuse one key (including the client's CSRF retry); editing any value
+ * starts a new intent. The key never enters storage or error copy.
+ */
+export class PasswordIdempotencyKey {
+  private pending: { readonly fingerprint: string; readonly key: string } | null =
+    null;
+
+  async keyFor(
+    currentPassword: string,
+    newPassword: string,
+    bootstrapToken: string,
+  ): Promise<string> {
+    const fingerprint = await passwordRequestFingerprint(
+      currentPassword,
+      newPassword,
+      bootstrapToken,
+    );
+    if (this.pending !== null && this.pending.fingerprint === fingerprint) {
+      return this.pending.key;
+    }
+    const key = createIdempotencyKey();
+    this.pending = { fingerprint, key };
+    return key;
+  }
+
+  discard(): void {
+    this.pending = null;
+  }
+
+  peek(): string | null {
+    return this.pending?.key ?? null;
+  }
+}
+
 export async function changePassword(
   currentPassword: string,
   newPassword: string,
-  bootstrapToken?: string,
+  bootstrapToken: string | undefined,
+  idempotencyKey: string,
 ): Promise<PasswordChangeResponse> {
   const token = bootstrapToken?.trim() ?? '';
-  // The password itself must never enter a retained key/fingerprint. A fresh
-  // key per submission avoids replaying a stale key after the form is edited.
-  const idempotencyKey = createIdempotencyKey();
   const response = await apiClient.requestWithStatus<PasswordChangeResponse>(
     UI_PASSWORD_PATH,
     {
