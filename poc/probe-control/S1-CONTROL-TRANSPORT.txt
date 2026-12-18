@@ -177,6 +177,18 @@ replaying a previously accepted request after restart must fail.
 Auxiliary time window: |now - timestamp| <= 300 seconds. The persisted sequence
 is primary; the time window is secondary and does not replace it.
 
+Receipt/watermark states: the platform stores a global `reserved_high_water`
+and `applied_watermark` plus bounded result bytes (status + body) in one atomic
+record write (latest 256 receipts or 24h). Five responses are distinct:
+done+receipt returns the exact bytes without execution; an active in-progress
+owner returns 503 request_in_progress; a crashed/expired in-progress or a
+missing receipt at/below applied returns request_outcome_unknown (not 409, no
+automatic retry); applied<seq<=reserved without a receipt returns 409
+next_request_seq (safe because it was not executed); seq>reserved is normal.
+A same key+seq with a different digest is a clone/forgery conflict, never a
+resync signal. At most one unresolved seq per (probe_id,key_id) is allowed, and
+only the active key may sign new requests.
+
 Idempotency/N16: the global durable high-water is checked first across all
 keys. Only the same key_id + same request_seq + same canonical request digest
 is an idempotent retry and returns the prior receipt without executing again.
