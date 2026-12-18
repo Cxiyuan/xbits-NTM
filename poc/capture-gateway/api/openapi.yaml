@@ -1603,7 +1603,7 @@ paths:
               schema: {$ref: "#/components/schemas/ErrorEnvelope"}
     put:
       operationId: putSshMaintenance
-      summary: Open or close the 24h root SSH maintenance window
+      summary: Open or close the root SSH maintenance window (1..24h)
       description: >-
         Requires a browser admin session (bearer is rejected), CSRF and
         settings:write. Opening requires the admin password re-authentication
@@ -1613,11 +1613,12 @@ paths:
         Re-enabling while active is idempotent and never extends expires_at;
         after a manual close or an expiry a new window of at most 24h is
         computed. Failure semantics are split: 503 ssh_control_unavailable means
-        the helper refused and the persisted window is unchanged, 503
-        audit_unavailable means the gateway refused before calling the helper
-        (also unchanged), and 503 audit_indeterminate means the transition may
-        already be applied, so GET /v1/system/ssh-maintenance must be read
-        before retrying.
+        the helper refused or could not persist the transition (a half-applied
+        transition is recorded as pending and settled closed by the reconciler),
+        503 audit_unavailable means the gateway refused before calling the helper
+        (nothing applied), and 503 audit_indeterminate means the transition may
+        already be applied, so GET /v1/system/ssh-maintenance must be read before
+        retrying.
       security:
         - cookieAuth: []
           csrfHeader: []
