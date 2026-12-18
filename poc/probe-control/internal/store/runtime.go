@@ -176,6 +176,13 @@ func ApplyRuntimeDirACL(dir string, gatewayGID int) (bool, error) {
 		}
 		return false, &OpError{Op: "setxattr-runtime", Path: dir, Err: err}
 	}
+	ok, verr := VerifyRuntimeDirACL(dir, uint32(gatewayGID))
+	if verr != nil {
+		return false, verr
+	}
+	if !ok {
+		return false, &OpError{Op: "verify-runtime", Path: dir, Err: ErrPermission}
+	}
 	return true, nil
 }
 
@@ -189,23 +196,80 @@ func RemoveRuntimeDirACL(dir string) error {
 	return &OpError{Op: "removexattr-runtime", Path: dir, Err: err}
 }
 
-// VerifyRuntimeDirACL reports whether the directory carries the minimal
-// gateway execute-only entry together with the expected mask.
+// VerifyRuntimeDirACL verifies the complete minimal-privilege shape of the
+// runtime directory, not merely the presence of a named gateway entry:
+//
+//   - the path itself is a real 0750 directory (not a symlink);
+//   - the access ACL has exactly the five canonical entries
+//     user_obj=rwx, group_obj=r-x, group:<gateway>=x, mask=r-x, other=0,
+//     with no extra named user/group entry and no duplicate tag;
+//   - the effective gateway permission (perm & mask) keeps execute.
+//
+// Checking only the named group entry is a false proof: a caller could set the
+// mask to 0 (gateway cannot traverse), or make the group class writable
+// (group_obj/mask = 7 on a 0770 directory), and still pass.
 func VerifyRuntimeDirACL(dir string, gatewayGID uint32) (bool, error) {
+	info, err := os.Lstat(dir)
+	if err != nil {
+		return false, &OpError{Op: "lstat-runtime", Path: dir, Err: err}
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		return false, &OpError{Op: "verify-runtime", Path: dir, Err: ErrSymlink}
+	}
+	if !info.IsDir() {
+		return false, &OpError{Op: "verify-runtime", Path: dir, Err: ErrUnexpectedType}
+	}
+	if info.Mode().Perm() != 0o750 {
+		return false, nil
+	}
 	entries, err := readRuntimeACL(dir)
 	if err != nil {
 		return false, err
 	}
-	found := false
+	if len(entries) != 5 {
+		// Any extra named user/group entry, duplicate tag or missing entry is a
+		// different (wider or broken) ACL than the frozen minimal shape.
+		return false, nil
+	}
+	var (
+		userObj, groupObj, mask, other, gatewayPerm uint16
+		haveUserObj, haveGroupObj, haveMask         bool
+		haveOther, haveGateway                      bool
+	)
 	for _, entry := range entries {
-		if entry.Tag == posixACLGroup && entry.ID == gatewayGID {
-			if entry.Perm != 0o1 {
+		switch entry.Tag {
+		case posixACLUserObj:
+			userObj, haveUserObj = entry.Perm, true
+		case posixACLGroupObj:
+			groupObj, haveGroupObj = entry.Perm, true
+		case posixACLGroup:
+			if entry.ID != gatewayGID || haveGateway {
 				return false, nil
 			}
-			found = true
+			gatewayPerm, haveGateway = entry.Perm, true
+		case posixACLMask:
+			mask, haveMask = entry.Perm, true
+		case posixACLOther:
+			other, haveOther = entry.Perm, true
+		default:
+			return false, nil
 		}
 	}
-	return found, nil
+	if !haveUserObj || !haveGroupObj || !haveMask || !haveOther || !haveGateway {
+		return false, nil
+	}
+	if userObj != 0o7 || groupObj != 0o5 || mask != 0o5 || other != 0o0 {
+		return false, nil
+	}
+	if gatewayPerm != 0o1 {
+		return false, nil
+	}
+	// Effective permission is the entry intersected with the mask; it must keep
+	// the execute bit that the kernel uses for directory traversal.
+	if gatewayPerm&mask&0o1 == 0 {
+		return false, nil
+	}
+	return true, nil
 }
 
 // readRuntimeACL decodes the directory's access ACL.

@@ -1,6 +1,7 @@
 package store
 
 import (
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"net"
@@ -8,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strings"
 	"syscall"
 	"testing"
@@ -53,7 +55,7 @@ func TestRuntimeDirACLDataSetAndRead(t *testing.T) {
 	if err := os.Chmod(dir, 0o750); err != nil {
 		t.Fatalf("chmod: %v", err)
 	}
-	const gatewayGID = 424242
+	const gatewayGID = testRuntimeGatewayGID
 	applied, err := ApplyRuntimeDirACL(dir, gatewayGID)
 	if err != nil {
 		t.Fatalf("ApplyRuntimeDirACL: %v", err)
@@ -105,6 +107,159 @@ func TestRuntimeDirACLDataSetAndRead(t *testing.T) {
 	}
 	if len(entries) != 0 {
 		t.Fatalf("ACL still present after remove: %+v", entries)
+	}
+}
+
+const testRuntimeGatewayGID = 424242
+
+// setupRuntimeDirWithACL creates a 0750 directory with the minimal gateway ACL
+// and returns the canonical entries for tampering tests.
+func setupRuntimeDirWithACL(t *testing.T) (string, []RuntimeACLEntry) {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0o750); err != nil {
+		t.Fatalf("chmod: %v", err)
+	}
+	applied, err := ApplyRuntimeDirACL(dir, testRuntimeGatewayGID)
+	if err != nil {
+		t.Fatalf("ApplyRuntimeDirACL: %v", err)
+	}
+	if !applied {
+		t.Skip("filesystem does not support POSIX ACLs")
+	}
+	entries, err := readRuntimeACL(dir)
+	if err != nil {
+		t.Fatalf("readRuntimeACL: %v", err)
+	}
+	return dir, entries
+}
+
+func withACLPerm(entries []RuntimeACLEntry, tag, perm uint16) []RuntimeACLEntry {
+	out := append([]RuntimeACLEntry(nil), entries...)
+	for i := range out {
+		if out[i].Tag == tag {
+			out[i].Perm = perm
+		}
+	}
+	return out
+}
+
+func aclTagOrder(tag uint16) int {
+	switch tag {
+	case posixACLUserObj:
+		return 0
+	case 0x02: // named user
+		return 1
+	case posixACLGroupObj:
+		return 2
+	case posixACLGroup:
+		return 3
+	case posixACLMask:
+		return 4
+	case posixACLOther:
+		return 5
+	default:
+		return 6
+	}
+}
+
+// setRuntimeACL writes a raw POSIX ACL access xattr in canonical tag order.
+func setRuntimeACL(t *testing.T, dir string, entries []RuntimeACLEntry) {
+	t.Helper()
+	sorted := append([]RuntimeACLEntry(nil), entries...)
+	sort.SliceStable(sorted, func(i, j int) bool {
+		oi, oj := aclTagOrder(sorted[i].Tag), aclTagOrder(sorted[j].Tag)
+		if oi != oj {
+			return oi < oj
+		}
+		return sorted[i].ID < sorted[j].ID
+	})
+	buf := make([]byte, 4+8*len(sorted))
+	binary.LittleEndian.PutUint32(buf[0:], posixACLVersion)
+	for i, entry := range sorted {
+		off := 4 + i*8
+		binary.LittleEndian.PutUint16(buf[off:], entry.Tag)
+		binary.LittleEndian.PutUint16(buf[off+2:], entry.Perm)
+		binary.LittleEndian.PutUint32(buf[off+4:], entry.ID)
+	}
+	if err := syscall.Setxattr(dir, posixACLAccessXattr, buf, 0); err != nil {
+		t.Fatalf("setxattr: %v", err)
+	}
+}
+
+func TestVerifyRuntimeDirACLRejectsMaskTampering(t *testing.T) {
+	dir, entries := setupRuntimeDirWithACL(t)
+	if ok, err := VerifyRuntimeDirACL(dir, testRuntimeGatewayGID); err != nil || !ok {
+		t.Fatalf("baseline verify = %v,%v", ok, err)
+	}
+	// mask=0: the named group entry still says --x but no permission survives
+	// the mask, so the gateway cannot traverse.
+	setRuntimeACL(t, dir, withACLPerm(entries, posixACLMask, 0))
+	if ok, err := VerifyRuntimeDirACL(dir, testRuntimeGatewayGID); err != nil || ok {
+		t.Fatalf("mask=0 verify = %v,%v, want false", ok, err)
+	}
+}
+
+func TestVerifyRuntimeDirACLRejectsGroupWritable(t *testing.T) {
+	dir, entries := setupRuntimeDirWithACL(t)
+	tampered := withACLPerm(entries, posixACLGroupObj, 0o7)
+	tampered = withACLPerm(tampered, posixACLMask, 0o7)
+	if err := os.Chmod(dir, 0o770); err != nil {
+		t.Fatalf("chmod: %v", err)
+	}
+	setRuntimeACL(t, dir, tampered)
+	if ok, err := VerifyRuntimeDirACL(dir, testRuntimeGatewayGID); err != nil || ok {
+		t.Fatalf("0770 verify = %v,%v, want false", ok, err)
+	}
+}
+
+func TestVerifyRuntimeDirACLRejectsExtraEntries(t *testing.T) {
+	dir, entries := setupRuntimeDirWithACL(t)
+	extra := append(append([]RuntimeACLEntry(nil), entries...),
+		RuntimeACLEntry{Tag: 0x02, Perm: 0o7, ID: 12345}) // named user rwx
+	setRuntimeACL(t, dir, extra)
+	if ok, err := VerifyRuntimeDirACL(dir, testRuntimeGatewayGID); err != nil || ok {
+		t.Fatalf("extra entry verify = %v,%v, want false", ok, err)
+	}
+}
+
+func TestVerifyRuntimeDirACLRejectsMissingGatewayEntry(t *testing.T) {
+	dir, entries := setupRuntimeDirWithACL(t)
+	var without []RuntimeACLEntry
+	for _, entry := range entries {
+		if entry.Tag == posixACLGroup {
+			continue
+		}
+		without = append(without, entry)
+	}
+	setRuntimeACL(t, dir, without)
+	if ok, err := VerifyRuntimeDirACL(dir, testRuntimeGatewayGID); err != nil || ok {
+		t.Fatalf("missing gateway entry verify = %v,%v, want false", ok, err)
+	}
+}
+
+func TestVerifyRuntimeDirACLRejectsWrongGatewayID(t *testing.T) {
+	dir, _ := setupRuntimeDirWithACL(t)
+	if ok, err := VerifyRuntimeDirACL(dir, testRuntimeGatewayGID+1); err != nil || ok {
+		t.Fatalf("wrong gateway id verify = %v,%v, want false", ok, err)
+	}
+}
+
+func TestVerifyRuntimeDirACLRejectsNonDirectoryAndSymlink(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "not-a-dir")
+	if err := os.WriteFile(file, []byte("x"), 0o600); err != nil {
+		t.Fatalf("write file: %v", err)
+	}
+	if ok, err := VerifyRuntimeDirACL(file, testRuntimeGatewayGID); !errors.Is(err, ErrUnexpectedType) || ok {
+		t.Fatalf("non-dir verify = %v,%v, want ErrUnexpectedType", ok, err)
+	}
+	link := filepath.Join(dir, "linked")
+	if err := os.Symlink(dir, link); err != nil {
+		t.Fatalf("symlink: %v", err)
+	}
+	if ok, err := VerifyRuntimeDirACL(link, testRuntimeGatewayGID); !errors.Is(err, ErrSymlink) || ok {
+		t.Fatalf("symlink verify = %v,%v, want ErrSymlink", ok, err)
 	}
 }
 
