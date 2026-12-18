@@ -6,6 +6,8 @@
 # operator/UI entry point: it accepts no arguments and never accepts a token,
 # key or password on the command line.  The helper delivers the plaintext token
 # only to /dev/console, then /dev/tty1, then its root-only installer fallback.
+# This wrapper never prints the token and must not be exposed by an
+# unauthenticated Web/API path; Web display requires authenticated local admin.
 set -euo pipefail
 export LC_ALL=C
 

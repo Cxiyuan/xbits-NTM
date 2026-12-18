@@ -742,6 +742,20 @@ class AutoinstallTests(unittest.TestCase):
             ROOT / "probe-iso" / "installer" / "tmpfiles.d" / "xbits-enrollment.conf"
         ).read_text()
         self.assertIn("d /var/lib/xbits-ntm/control 0700 root root -", tmpfiles)
+        deployment = (
+            ROOT / "probe-iso" / "iso" / "DEPLOYMENT.txt"
+        ).read_text()
+        for required in (
+            "console/KVM",
+            "local administrator",
+            "unauthenticated Web",
+            "at most one",
+            "900-second",
+            "explicit reset",
+        ):
+            self.assertIn(required, deployment)
+        for required in ("never prints the token", "unauthenticated Web"):
+            self.assertIn(required, wrapper)
         installer = (
             ROOT / "probe-iso" / "installer" / "xbits-probe-install.sh"
         ).read_text()
@@ -812,7 +826,7 @@ class ProbeCredentialPolicyTests(unittest.TestCase):
         (self.root / "installer" / "tmpfiles.d").mkdir()
         (self.root / "installer" / "xbits-probe-enroll").write_text(
             "id -u\nconsole-helper --offline enrollment-token\n"
-            "no arguments\n",
+            "no arguments\nnever prints the token\nunauthenticated Web\n",
             encoding="utf-8",
         )
         (self.root / "installer" / "tmpfiles.d" / "xbits-enrollment.conf").write_text(

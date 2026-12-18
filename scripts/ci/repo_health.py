@@ -4598,6 +4598,30 @@ def _probe_credential_violations(root: Path) -> list[str]:
                 violations.append(
                     f"{PROBE_INSTALL} is missing enrollment plumbing {required!r}"
                 )
+    deployment = root / "iso" / "DEPLOYMENT.txt"
+    if deployment.is_file():
+        deployment_text = deployment.read_text(encoding="utf-8")
+        for required in (
+            "console/KVM",
+            "local administrator",
+            "unauthenticated Web",
+            "at most one",
+            "900-second",
+            "explicit reset",
+        ):
+            if required not in deployment_text:
+                violations.append(
+                    f"{deployment} is missing the enrollment display/one-shot "
+                    f"policy {required!r}"
+                )
+    if wrapper.is_file():
+        wrapper_text = wrapper.read_text(encoding="utf-8")
+        for required in ("never prints the token", "unauthenticated Web"):
+            if required not in wrapper_text:
+                violations.append(
+                    f"{PROBE_ENROLL_WRAPPER} is missing the token display "
+                    f"boundary {required!r}"
+                )
     return violations
 
 

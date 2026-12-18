@@ -124,6 +124,14 @@ and is the operator entry point on the installed probe.
      /var/lib/xbits-ntm/control/enrollment-token.json (root:root 0600).
      The plaintext token never reaches the journal, the report, the ISO,
      an artifact, argv or the environment.
+   - token display boundary: the plaintext token is shown only on the local
+     console/KVM (/dev/console or /dev/tty1) or after a local administrator
+     has authenticated.  It must never be rendered on an unauthenticated Web
+     page or returned by an unauthenticated API response; a same-L2 attacker
+     could otherwise win the TOFU enrollment.  The helper holds at most one
+     active token; regeneration requires an authenticated local administrator
+     and an explicit reset, never an unauthenticated request.  The 900-second
+     TTL and single-use rule are enforced by the helper and the platform.
 
    Platform API (module side): POST /v1/probe/enroll with token, probe_id,
    key_id, public_key/base64, probe_version and binding_epoch; the platform
