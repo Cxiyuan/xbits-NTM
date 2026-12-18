@@ -84,6 +84,10 @@ describe('SettingsPage writes: platform drawer and connectivity', () => {
     expect(within(drawer()).getByTestId('platform-default-port-hint')).toHaveTextContent(
       '9092',
     );
+    expect(within(drawer()).getByText('Kafka 服务地址')).toBeVisible();
+    const firstRow = within(drawer()).getByTestId('setting-platform-broker-row-0');
+    expect(firstRow).toHaveAttribute('data-settings-field', 'kafka_brokers[0]');
+    expect(within(firstRow).getByText('地址 1')).toBeVisible();
     expect(inputValue('setting-kafka_brokers-0')).toBe('kafka-1.example:9092');
     expect(screen.getByTestId('settings-remove-broker-0')).toBeDisabled();
 
@@ -146,6 +150,9 @@ describe('SettingsPage writes: platform drawer and connectivity', () => {
     expect(screen.queryByTestId('settings-drawer-content')).not.toBeInTheDocument();
     expect(screen.getByTestId('settings-operation-id')).toHaveTextContent(
       'op-platform-1',
+    );
+    expect(screen.getByTestId('settings-operation-outcome')).toHaveTextContent(
+      '已应用',
     );
     // Terminal operation refreshes the authoritative snapshot once and does
     // not enter the operation polling schedule.
@@ -341,6 +348,10 @@ describe('SettingsPage writes: platform drawer and connectivity', () => {
     expect(error).toHaveAttribute('data-error-kind', 'validation');
     const details = await screen.findByTestId('settings-validation-details');
     expect(details).toHaveTextContent('平台设置.platform.kafka_brokers[1]'.replace('平台设置.', ''));
+    const secondRow = screen.getByTestId('setting-platform-broker-row-1');
+    expect(secondRow).toHaveAttribute('data-settings-field', 'kafka_brokers[1]');
+    expect(within(secondRow).getByText('地址 2')).toBeVisible();
+    expect(within(secondRow).queryByText('kafka_brokers[1]')).not.toBeInTheDocument();
     expect(screen.getByTestId('setting-platform-broker-row-1')).toHaveAttribute(
       'data-validation-error',
       'true',
@@ -599,6 +610,11 @@ describe('SettingsPage writes: platform drawer and connectivity', () => {
     expect(screen.getByTestId('settings-operation-state')).toHaveTextContent('FAILED');
     expect(screen.getByTestId('settings-operation-last-error')).toHaveTextContent(
       'platform_connector_unavailable: platform Kafka connector is not available',
+    );
+    const outcome = screen.getByTestId('settings-operation-outcome');
+    expect(outcome).toHaveAttribute('data-outcome', 'failed');
+    expect(outcome).toHaveTextContent(
+      'desired 已保存，未应用：platform Kafka connector is not available',
     );
     expect(screen.getByTestId('settings-operation-changed-fields')).toHaveTextContent(
       'kafka_brokers',

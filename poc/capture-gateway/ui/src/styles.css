@@ -785,6 +785,10 @@ body:has(.ui-modal-scroll-lock) {
   font-weight: 600;
 }
 
+.settings-uninitialized-hint {
+  margin-bottom: 12px;
+}
+
 .settings-system-info {
   display: flex;
   flex-direction: column;
