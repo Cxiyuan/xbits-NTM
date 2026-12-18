@@ -606,3 +606,66 @@ func TestBootGuardClosedPathLockFailure(t *testing.T) {
 		t.Fatalf("closed-path lock-failure audit = %+v", events)
 	}
 }
+
+// blockBootGuardLock replaces the store directory with a symlink so WithLock
+// fails in EnsureDir (a symlink is not a valid 0700 state directory) after the
+// boot guard's entry pre-close.
+func blockBootGuardLock(t *testing.T, vault *Vault) {
+	t.Helper()
+	link := filepath.Join(vault.Store.Dir, "forced-lock-failure")
+	if err := os.Symlink(vault.Store.Dir, link); err != nil {
+		t.Fatal(err)
+	}
+	vault.Store.Dir = link
+}
+
+// Ops: a WithLock failure must still lock root, audit the actual outcome and
+// exit non-zero (the entry pre-close already closed sshd).
+func TestBootGuardStateLockFailureLocksRoot(t *testing.T) {
+	server, vault, host, dir := newTestServer(t)
+	_ = commissionAccount(t, vault, host)
+	setSSHWindow(t, vault, true, time.Hour)
+	blockBootGuardLock(t, vault)
+
+	response := dispatchBootGuard(server)
+	if response.OK || response.Code != CodeState {
+		t.Fatalf("a state lock failure must answer non-zero: %+v", response)
+	}
+	if len(host.sshCalls) != 1 || host.sshCalls[0] != false {
+		t.Fatalf("ApplySSHD calls = %v, want only the entry pre-close", host.sshCalls)
+	}
+	if host.locks != 1 {
+		t.Fatalf("root must be locked on a lock failure: %d", host.locks)
+	}
+	events := bootGuardEvents(t, dir)
+	if len(events) != 1 || events[0].Outcome != "failed" ||
+		events[0].Details["trigger"] != "state_lock_failed" ||
+		events[0].Details["root_locked"] != true ||
+		events[0].Details["window"] != "closed" {
+		t.Fatalf("state-lock-failure audit = %+v", events)
+	}
+}
+
+// Ops: when the lock attempt itself fails on a WithLock failure, the audit must
+// record root_locked=false and the guard still exits non-zero.
+func TestBootGuardStateLockFailureLockFails(t *testing.T) {
+	server, vault, host, dir := newTestServer(t)
+	_ = commissionAccount(t, vault, host)
+	setSSHWindow(t, vault, true, time.Hour)
+	blockBootGuardLock(t, vault)
+	host.failLock = errors.New("passwd -l failed")
+
+	response := dispatchBootGuard(server)
+	if response.OK {
+		t.Fatalf("a lock failure with a failed root lock must answer non-zero: %+v", response)
+	}
+	if host.locks != 1 {
+		t.Fatalf("the lock must be attempted once: %d", host.locks)
+	}
+	events := bootGuardEvents(t, dir)
+	if len(events) != 1 || events[0].Outcome != "failed" ||
+		events[0].Details["trigger"] != "state_lock_failed" ||
+		events[0].Details["root_locked"] != false {
+		t.Fatalf("state-lock failure/lock-failure audit = %+v", events)
+	}
+}
