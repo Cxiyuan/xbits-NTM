@@ -243,7 +243,6 @@ func parseOutputBlocks(lines []string) ([]yamlBlock, error) {
 		if isItem {
 			if itemIndent < 0 {
 				itemIndent = indent
-				propertyIndent = -1
 			} else if indent != itemIndent {
 				return nil, fmt.Errorf("suricata config outputs list has inconsistent indentation (item indent %d, expected %d)", indent, itemIndent)
 			}
@@ -338,22 +337,6 @@ func blockTypes(block yamlBlock) []string {
 	types := block.lists["types"]
 	out := make([]string, len(types))
 	copy(out, types)
-	return out
-}
-
-func containsString(values []string, wanted string) bool {
-	for _, value := range values {
-		if value == wanted {
-			return true
-		}
-	}
-	return false
-}
-
-func sortedCopy(values []string) []string {
-	out := make([]string, len(values))
-	copy(out, values)
-	sort.Strings(out)
 	return out
 }
 

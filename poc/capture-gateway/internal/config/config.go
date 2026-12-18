@@ -84,10 +84,6 @@ type CaptureAttestationConfig struct {
 	RecorderInstanceID string `json:"recorder_instance_id,omitempty"`
 }
 
-func (c CaptureAttestationConfig) configured() bool {
-	return strings.TrimSpace(c.SocketPath) != "" || strings.TrimSpace(c.RecorderInstanceID) != "" || c.TrustedUID != nil
-}
-
 // CaptureAttestationSocketPath returns the effective sideband socket path.
 func (c Config) CaptureAttestationSocketPath() string {
 	if value := strings.TrimSpace(c.CaptureAttestation.SocketPath); value != "" {
