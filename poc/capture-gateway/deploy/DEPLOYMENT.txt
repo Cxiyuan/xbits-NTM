@@ -791,6 +791,15 @@ mTLS suppression listener. Suppression enabled means the non-transport control
 runtime only (TTL expiry, local override polling, local audit ledger and the
 optional connector audit mirror). `deploy/config.example.json` has no
 listen/cert_file/key_file/client_ca_file and the key registry has no client
-certificate binding. The identity PR will add platform TLS plus per-probe HMAC
-enrollment/rotation/revoke and keep Ed25519 command signatures; until then no
-inbound S1 control endpoint is advertised.
+certificate binding. The identity PR will add platform TLS plus Ed25519
+per-request signatures, key enrollment/rotation/revoke with an overlap of at
+least 30 days, and TLS pinning. Until then no inbound S1 control endpoint is advertised.
+
+Upgrade note for legacy capture-gateway config: before starting this build,
+delete the six removed suppression keys `suppression.listen`,
+`suppression.cert_file`, `suppression.key_file`, `suppression.client_ca_file`,
+`suppression.keys[].client_cert_sha256`, and
+`suppression.keys[].client_subject`. The loader uses DisallowUnknownFields and
+fails closed with a message naming the first unknown field; it never silently
+ignores these transport credentials. `deploy/config.example.json` already
+omits them.

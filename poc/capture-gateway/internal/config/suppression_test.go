@@ -1,6 +1,9 @@
 package config
 
 import (
+	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -107,5 +110,78 @@ func TestDeployConfigExampleLoadsWithSuppressionDisabled(t *testing.T) {
 	}
 	if cfg.Suppression.MaxEntries != 4096 || cfg.Suppression.ClockSkewSeconds != 5 {
 		t.Fatalf("deploy config example suppression defaults = %+v", cfg.Suppression)
+	}
+}
+
+func TestLegacySuppressionMTLSKeysFailClosedWithNamedField(t *testing.T) {
+	base := Default()
+	payload, err := json.Marshal(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var raw map[string]any
+	if err := json.Unmarshal(payload, &raw); err != nil {
+		t.Fatal(err)
+	}
+	suppression := raw["suppression"].(map[string]any)
+	dir := t.TempDir()
+	cases := []struct {
+		name string
+		key  string
+		set  func(map[string]any)
+	}{
+		{"listen", "listen", func(value map[string]any) { value["listen"] = "127.0.0.1:8443" }},
+		{"cert_file", "cert_file", func(value map[string]any) { value["cert_file"] = "/tmp/server.pem" }},
+		{"key_file", "key_file", func(value map[string]any) { value["key_file"] = "/tmp/server-key.pem" }},
+		{"client_ca_file", "client_ca_file", func(value map[string]any) { value["client_ca_file"] = "/tmp/ca.pem" }},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			body := make(map[string]any, len(raw))
+			for key, value := range raw {
+				body[key] = value
+			}
+			copiedSuppression := make(map[string]any, len(suppression))
+			for key, value := range suppression {
+				copiedSuppression[key] = value
+			}
+			tc.set(copiedSuppression)
+			body["suppression"] = copiedSuppression
+			path := filepath.Join(dir, tc.name+".json")
+			data, _ := json.Marshal(body)
+			if err := os.WriteFile(path, data, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			_, err := Load(path)
+			if err == nil || !strings.Contains(err.Error(), tc.key) {
+				t.Fatalf("legacy suppression key %s must fail with its name, got %v", tc.key, err)
+			}
+		})
+	}
+	for _, key := range []string{"client_cert_sha256", "client_subject"} {
+		t.Run(key, func(t *testing.T) {
+			body := make(map[string]any, len(raw))
+			for k, value := range raw {
+				body[k] = value
+			}
+			copiedSuppression := make(map[string]any, len(suppression))
+			for k, value := range suppression {
+				copiedSuppression[k] = value
+			}
+			copiedSuppression["keys"] = []any{map[string]any{
+				"key_id": key, "status": "revoked", "public_key_file": "/tmp/pub.pem",
+				key: "legacy-value",
+			}}
+			body["suppression"] = copiedSuppression
+			path := filepath.Join(dir, key+".json")
+			data, _ := json.Marshal(body)
+			if err := os.WriteFile(path, data, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			_, err := Load(path)
+			if err == nil || !strings.Contains(err.Error(), key) {
+				t.Fatalf("legacy key field %s must fail with its name, got %v", key, err)
+			}
+		})
 	}
 }

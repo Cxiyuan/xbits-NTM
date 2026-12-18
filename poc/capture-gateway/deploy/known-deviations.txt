@@ -350,17 +350,23 @@ block below, so an endpoint can only be exempted by listing it here.
   configuration or client-certificate key bindings. The non-transport command
   parser/Ed25519 verifier, table/decision/TTL/override runtime, local audit
   ledger and evidence chain stay enabled.
-- **Transport decision**: the probe control plane will use the platform unified
-  TLS plus a per-probe 32-byte HMAC secret (timestamp/nonce/body sha256), 90-day
-  rotation with 10-minute overlap, revoke/enroll, root-only 0600 credentials,
-  audit for auth/replay/rotate/revoke, and TLS pinning. Ed25519 command
-  signatures remain.
+- **Transport decision**: the probe control plane will use platform unified TLS
+  plus Ed25519 per-request signatures. Key rotation must keep an overlap of at
+  least 30 days. The
+  identity PR still adds revoke/enroll, root-only 0600 credentials, audit for
+  auth/replay/rotate/revoke, and TLS pinning.
 - **Mitigation on this branch**: `suppression.enabled=true` starts only the
   non-transport control runtime (TTL/override/audit mirror); there is no bound
   port 8443 and no client-certificate registry. `deploy/config.example.json`
   omits listen/cert_file/key_file/client_ca_file and key certificate bindings.
 - **Plan and criterion**: the identity PR must add the outbound control pull,
-  HMAC enrollment/rotation/revoke, TLS pinning and the platform API dependency;
-  its acceptance includes replay/rotation/revoke negatives and a live control
+  Ed25519 per-request signature verification and key enrollment/rotation/revoke
+  with >=30-day overlap, TLS pinning and the platform API dependency; its
+  acceptance includes replay/rotation/revoke negatives and a live control
   reachability test. Until that PR lands, no inbound S1 control transport is
   considered available.
+- **Non-blocking follow-ups**: the new ControlRuntime Stop is bounded by the
+  existing expiry/override ticks and should get an explicit shutdown timeout;
+  ProcessCommand/FailOpen remain deliberately unexposed until the identity PR
+  wires an authenticated transport; the management API still requires an
+  explicit non-loopback TLS/auth deployment story.
