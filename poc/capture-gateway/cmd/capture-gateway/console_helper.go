@@ -52,6 +52,11 @@ func runConsoleHelper(args []string) error {
 	// state; the audit ledger is root-owned and fail-closed.
 	ledger, err := consoleauth.NewLedger(resolvedStateDir + "/" + consoleauth.RootAuditFileName)
 	if err != nil {
+		// The boot guard is the pre-sshd safety net: even when the ledger cannot
+		// be opened it must still force the closed baseline (best effort, both
+		// steps are attempted), never open sshd, never write state and exit
+		// non-zero so ssh.service does not start.
+		forceClosedBaselineWithoutLedger(*offline)
 		return fmt.Errorf("open root console audit ledger: %w", err)
 	}
 	defer func() { _ = ledger.Close() }()
@@ -93,6 +98,32 @@ func runConsoleHelper(args []string) error {
 		_ = privateSocket
 		return errors.New("console-helper requires --socket, --listen, --offline or --status")
 	}
+}
+
+// bootGuardHost builds the host used by the ledger-failure safety path; a test
+// can replace it with an injected runner.
+var bootGuardHost = func() *consoleauth.SystemHost {
+	host := consoleauth.NewSystemHost()
+	if path := strings.TrimSpace(os.Getenv("XBITS_SSHD_DROPIN")); path != "" {
+		host.DropInPath = path
+	}
+	return host
+}
+
+// forceClosedBaselineWithoutLedger is the ledger-failure fallback for
+// `--offline ssh-boot-guard`. The audit ledger is unavailable, so the guard
+// cannot run normally; it still forces the closed baseline (both steps are
+// attempted even when the first fails), never opens sshd, never writes state and
+// the caller exits non-zero so ssh.service does not start.
+func forceClosedBaselineWithoutLedger(offline string) {
+	verb, ok := consoleauth.ParseOfflineVerb(offline)
+	if !ok || verb != consoleauth.VerbSSHBootGuard {
+		return
+	}
+	host := bootGuardHost()
+	ctx := context.Background()
+	_ = host.ApplySSHD(ctx, false)
+	_ = host.LockRootPassword(ctx)
 }
 
 func printResult(result consoleauth.Response, asJSON bool) error {

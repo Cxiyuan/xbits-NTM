@@ -235,8 +235,11 @@ func TestBootGuardConsistentActiveWindowOpens(t *testing.T) {
 	if response := dispatchBootGuard(server); !response.OK {
 		t.Fatalf("active proven window: %+v", response)
 	}
-	if len(host.sshCalls) != 1 || host.sshCalls[0] != true {
-		t.Fatalf("ApplySSHD calls = %v, want one true", host.sshCalls)
+	if len(host.sshCalls) != 2 || host.sshCalls[0] != false || host.sshCalls[1] != true {
+		t.Fatalf("ApplySSHD calls = %v, want [false true] (pre-close then open)", host.sshCalls)
+	}
+	if host.locks != 0 {
+		t.Fatalf("a proven active window must keep root unlocked (not locked): locks=%d", host.locks)
 	}
 	state, err := vault.Store.LoadState()
 	if err != nil {
@@ -352,7 +355,10 @@ func TestBootGuardCloseFailureIsNonZeroAndLocksRoot(t *testing.T) {
 	}
 	events := bootGuardEvents(t, dir)
 	if len(events) != 1 || events[0].Outcome != "failed" ||
-		events[0].Details["window"] != "close_failed" || events[0].Details["reason_code"] != CodeSSH {
+		events[0].Details["close_failed"] != true ||
+		events[0].Details["window"] != "closed" ||
+		events[0].Details["root_locked"] != true ||
+		events[0].Details["reason_code"] != CodeSSH {
 		t.Fatalf("close-failure audit = %+v", events)
 	}
 }
@@ -427,5 +433,176 @@ func TestBootGuardUninitialisedDocumentWithoutWindowClosesOnly(t *testing.T) {
 	if len(events) != 1 || events[0].Outcome != "succeeded" ||
 		events[0].Details["window"] != "closed" {
 		t.Fatalf("uninitialised-without-window audit = %+v", events)
+	}
+}
+
+// bootGuardHookHost wraps the fake host so a test can observe/fail ApplySSHD and
+// run a callback at that point (for example close the audit ledger right after
+// the open).
+type bootGuardHookHost struct {
+	*fakeHost
+	onApply  func(enabled bool)
+	failOpen bool
+}
+
+func (h *bootGuardHookHost) ApplySSHD(ctx context.Context, enabled bool) error {
+	if h.onApply != nil {
+		h.onApply(enabled)
+	}
+	if enabled && h.failOpen {
+		return errors.New("simulated ApplySSHD(true) failure")
+	}
+	return h.fakeHost.ApplySSHD(ctx, enabled)
+}
+
+// Ops 1/7: when root cannot be locked on a failure path the answer stays
+// non-zero and the audit records root_locked=false (never true).
+func TestBootGuardLockFailureIsNotRecordedAsLocked(t *testing.T) {
+	vault, host, dir := newTestVault(t)
+	current := commissionAccount(t, vault, host)
+	mismatchPair(t, vault, current)
+	host.failLock = errors.New("passwd -l failed")
+	audit, err := NewLedger(filepath.Join(dir, RootAuditFileName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = audit.Close() })
+	server := NewHelperServer(vault, host, audit)
+
+	response := dispatchBootGuard(server)
+	if response.OK || response.Code != CodeAdminHashBindingMismatch {
+		t.Fatalf("lock failure must still fail closed: %+v", response)
+	}
+	if len(host.sshCalls) != 1 || host.sshCalls[0] != false {
+		t.Fatalf("ApplySSHD calls = %v", host.sshCalls)
+	}
+	events := bootGuardEvents(t, dir)
+	if len(events) != 1 || events[0].Details["root_locked"] != false {
+		t.Fatalf("lock-failure audit = %+v", events)
+	}
+}
+
+// Ops 2: when the outcome audit fails after a successful open, the guard
+// re-closes sshd, locks root and answers non-zero.
+func TestBootGuardOutcomeAuditFailureRecloses(t *testing.T) {
+	vault, fake, dir := newTestVault(t)
+	_ = commissionAccount(t, vault, fake)
+	setSSHWindow(t, vault, true, time.Hour)
+	audit, err := NewLedger(filepath.Join(dir, RootAuditFileName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	hook := &bootGuardHookHost{fakeHost: fake}
+	hook.onApply = func(enabled bool) {
+		if enabled {
+			_ = audit.Close()
+		}
+	}
+	t.Cleanup(func() { _ = audit.Close() })
+	server := NewHelperServer(vault, hook, audit)
+
+	response := dispatchBootGuard(server)
+	if response.OK {
+		t.Fatalf("an unrecorded open must not be reported as success: %+v", response)
+	}
+	if len(fake.sshCalls) != 3 || fake.sshCalls[0] != false || fake.sshCalls[1] != true || fake.sshCalls[2] != false {
+		t.Fatalf("ApplySSHD calls = %v, want pre-close, open, re-close", fake.sshCalls)
+	}
+	if fake.locks != 1 {
+		t.Fatalf("the re-close must lock root: %d", fake.locks)
+	}
+}
+
+// Ops 3: a ledger that cannot be opened must still fail closed (no open) and
+// answer non-zero.
+func TestBootGuardLedgerUnavailableFailsClosed(t *testing.T) {
+	vault, host, dir := newTestVault(t)
+	_ = commissionAccount(t, vault, host)
+	setSSHWindow(t, vault, true, time.Hour)
+	server := NewHelperServer(vault, host, nil)
+	_ = dir
+
+	response := dispatchBootGuard(server)
+	if response.OK {
+		t.Fatalf("a missing ledger must not open sshd: %+v", response)
+	}
+	if len(host.sshCalls) != 1 || host.sshCalls[0] != false {
+		t.Fatalf("ApplySSHD calls = %v, want only the pre-close", host.sshCalls)
+	}
+	if host.locks != 1 {
+		t.Fatalf("the refused open must lock root: %d", host.locks)
+	}
+}
+
+// Ops 5: an ApplySSHD(true) failure re-closes, locks root and answers non-zero.
+func TestBootGuardOpenFailureRecloses(t *testing.T) {
+	vault, fake, dir := newTestVault(t)
+	_ = commissionAccount(t, vault, fake)
+	setSSHWindow(t, vault, true, time.Hour)
+	audit, err := NewLedger(filepath.Join(dir, RootAuditFileName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = audit.Close() })
+	hook := &bootGuardHookHost{fakeHost: fake, failOpen: true}
+	server := NewHelperServer(vault, hook, audit)
+
+	response := dispatchBootGuard(server)
+	if response.OK || response.Code != CodeSSH {
+		t.Fatalf("an open failure must answer non-zero: %+v", response)
+	}
+	if len(fake.sshCalls) != 2 || fake.sshCalls[0] != false || fake.sshCalls[1] != false {
+		t.Fatalf("ApplySSHD calls = %v, want pre-close and re-close", fake.sshCalls)
+	}
+	if fake.locks != 1 {
+		t.Fatalf("the failed open must lock root: %d", fake.locks)
+	}
+	events := bootGuardEvents(t, dir)
+	last := events[len(events)-1]
+	if last.Details["window"] != "open_failed" || last.Details["reason_code"] != CodeSSH {
+		t.Fatalf("open-failure audit = %+v", last)
+	}
+}
+
+// Ops 6: a failed SaveState on the closed path answers non-zero, audits
+// state_write_failed and still locks root.
+func TestBootGuardSaveStateFailureFailsClosed(t *testing.T) {
+	server, vault, host, dir := newTestServer(t)
+	_ = commissionAccount(t, vault, host)
+	setSSHWindow(t, vault, false, -time.Minute)
+	vault.Store.fault = func(operation string) error {
+		if operation == "state" {
+			return errors.New("state write failed")
+		}
+		return nil
+	}
+	response := dispatchBootGuard(server)
+	if response.OK || response.Code != CodeState {
+		t.Fatalf("a failed state write must answer non-zero: %+v", response)
+	}
+	if len(host.sshCalls) != 1 || host.sshCalls[0] != false || host.locks != 1 {
+		t.Fatalf("closed baseline = calls %v locks %d", host.sshCalls, host.locks)
+	}
+	events := bootGuardEvents(t, dir)
+	last := events[len(events)-1]
+	if last.Outcome != "failed" || last.Details["state_write_failed"] != true || last.Details["root_locked"] != true {
+		t.Fatalf("state-write-failure audit = %+v", last)
+	}
+}
+
+// Ops 7: a lock failure on the closed/expired path is non-zero and audited with
+// root_locked=false.
+func TestBootGuardClosedPathLockFailure(t *testing.T) {
+	server, vault, host, dir := newTestServer(t)
+	_ = commissionAccount(t, vault, host)
+	setSSHWindow(t, vault, false, -time.Minute)
+	host.failLock = errors.New("passwd -l failed")
+	response := dispatchBootGuard(server)
+	if response.OK || response.Code != CodeSSH {
+		t.Fatalf("a closed-path lock failure must answer non-zero: %+v", response)
+	}
+	events := bootGuardEvents(t, dir)
+	if len(events) != 1 || events[0].Details["root_locked"] != false {
+		t.Fatalf("closed-path lock-failure audit = %+v", events)
 	}
 }

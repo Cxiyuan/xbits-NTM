@@ -655,19 +655,28 @@ func (s *HelperServer) reconcile(ctx context.Context, request Request, peerUID u
 	return response
 }
 
-// bootGuard enforces the SSH baseline before sshd starts. Before reading the
-// SSH document it proves the credential/state pair with the same locked loader
-// as every authorization path: any error (missing/malformed/mismatched binding,
-// unreadable document, unsupported schema) forces the closed baseline, is
-// audited and answers non-OK so the systemd unit exits non-zero and sshd does
-// not start at all. A legacy or unbound document is never migrated or repaired
-// here: only a proven pair may be evaluated for an open window, and only an
-// active, non-expired, non-rolled-back, non-pending window is enforced open.
-// The failure path never writes state, never rebinds, never bumps the revision,
-// never touches TokenSettlePending, never authenticates and never settles the
-// token.
+// bootGuard enforces the SSH baseline before sshd starts. It closes sshd first,
+// without the state lock (so a lock or read problem can never leave sshd open),
+// but it does not lock root unconditionally: a proven active window must keep
+// root usable because ApplySSHD(true) only writes the drop-in and does not unlock
+// a locked root. Root is locked on every failure/closed/expired/pending path.
+// After the pre-close it proves the credential/state pair with the locked loader;
+// only a proven, password-bearing document with an active, non-expired,
+// non-rolled-back, non-pending window is enforced open, and the open writes an
+// audit intent before it touches sshd and an outcome after it. Any failure ends
+// closed, non-zero (the unit failure keeps ssh.service from starting) and never
+// opens.
 func (s *HelperServer) bootGuard(ctx context.Context, request Request, peerUID uint32) Response {
 	now := s.now()
+	// A: close sshd immediately, without taking the state lock.
+	if err := s.Host.ApplySSHD(ctx, false); err != nil {
+		locked := s.Host.LockRootPassword(ctx) == nil
+		s.auditBestEffort("console.ssh_boot_guard", "failed", "system", "", peerUID, map[string]any{
+			"trigger": "boot", "window": "closed", "close_failed": true,
+			"root_locked": locked, "state_write_failed": false, "reason_code": CodeSSH,
+		})
+		return s.failure(CodeSSH, "could not enforce the closed baseline at boot", &request, peerUID)
+	}
 	var response Response
 	lockErr := s.Vault.Store.WithLock(func() error {
 		raw, rawErr := s.Vault.Store.LoadState()
@@ -688,17 +697,7 @@ func (s *HelperServer) bootGuard(ctx context.Context, request Request, peerUID u
 				response = s.bootGuardFailClosed(ctx, &request, peerUID, CodeState, "state_inconsistent", now)
 				return nil
 			}
-			// No account and no window: force closed only, without evaluating the
-			// window and without writing state.
-			if err := s.closeWindow(ctx); err != nil {
-				response = s.failure(CodeSSH, "could not enforce the closed baseline at boot", &request, peerUID)
-				return nil
-			}
-			if _, auditErr := s.audit("console.ssh_boot_guard", "succeeded", "system", "", peerUID, map[string]any{"trigger": "boot", "window": "closed"}); auditErr != nil {
-				response = s.auditFailure(&request, peerUID)
-				return nil
-			}
-			response = s.success(&request, SSHStatus{ServerTime: now.UTC(), RootPasswordLogin: false})
+			response = s.bootGuardClosedOnly(ctx, &request, peerUID, now)
 			return nil
 		}
 		if !proof {
@@ -719,67 +718,11 @@ func (s *HelperServer) bootGuard(ctx context.Context, request Request, peerUID u
 		state := snapshot.State
 		rollback := state.SSH.Enabled && state.SSH.OpenedAt != nil &&
 			now.Before(state.SSH.OpenedAt.Add(-5*time.Minute))
-		if !state.SSH.Pending() && state.SSH.Active(now) && !rollback {
-			if err := s.Host.ApplySSHD(ctx, true); err != nil {
-				// A failed open must be rolled back to closed; a rollback that
-				// itself fails keeps the unit failing so sshd never starts.
-				_ = s.closeWindow(ctx)
-				response = s.failure(CodeSSH, "could not enforce the open window at boot", &request, peerUID)
-				return nil
-			}
-			receipt, auditErr := s.audit("console.ssh_boot_guard", "succeeded", "system", "", peerUID, map[string]any{"trigger": "boot", "window": "open"})
-			if auditErr != nil {
-				response = s.auditFailure(&request, peerUID)
-				return nil
-			}
-			response = s.successWithReceipt(&request, state.SSH.Status(now), receipt)
+		if snapshot.HasPassword && !state.SSH.Pending() && state.SSH.Active(now) && !rollback {
+			response = s.bootGuardOpen(ctx, &request, peerUID, state, now)
 			return nil
 		}
-		if err := s.closeWindow(ctx); err != nil {
-			response = s.failure(CodeSSH, "could not enforce the closed baseline at boot", &request, peerUID)
-			return nil
-		}
-		if state.SSH.Enabled || state.SSH.Pending() {
-			// The document is consistent, so updating only the SSH section keeps
-			// the account binding intact in the same state write.
-			expiredAt := state.SSH.ExpiresAt
-			openedBy := state.SSH.OpenedBy
-			pendingOpen := state.SSH.EnablePending
-			state.SSH.Enabled = false
-			state.SSH.OpenedAt = nil
-			state.SSH.ExpiresAt = nil
-			state.SSH.OpenedBy = ""
-			state.SSH.LastAutoDisabledAt = &now
-			state.SSH.LastTransitionAt = &now
-			state.SSH.Revision++
-			state.SSH.DisablePending = false
-			state.SSH.EnablePending = false
-			state.SSH.LastError = ""
-			if saveErr := s.Vault.Store.SaveState(state); saveErr != nil {
-				response = s.failure(CodeState, "ssh maintenance state could not be written at boot", &request, peerUID)
-				return nil
-			}
-			details := map[string]any{"trigger": "boot", "opened_by": openedBy, "root_password_retained": true, "root_locked": true}
-			if expiredAt != nil {
-				details["expires_at"] = expiredAt.UTC().Format(time.RFC3339)
-			}
-			action := "console.ssh_expired"
-			if pendingOpen {
-				action = "console.ssh_enable_rolled_back"
-			}
-			receipt, auditErr := s.audit(action, "succeeded", "system", "", peerUID, details)
-			if auditErr != nil {
-				response = s.auditFailure(&request, peerUID)
-				return nil
-			}
-			response = s.successWithReceipt(&request, state.SSH.Status(now), receipt)
-			return nil
-		}
-		if _, auditErr := s.audit("console.ssh_boot_guard", "succeeded", "system", "", peerUID, map[string]any{"trigger": "boot", "window": "closed"}); auditErr != nil {
-			response = s.auditFailure(&request, peerUID)
-			return nil
-		}
-		response = s.success(&request, state.SSH.Status(now))
+		response = s.bootGuardKeepClosed(ctx, &request, peerUID, state, now)
 		return nil
 	})
 	if lockErr != nil {
@@ -788,21 +731,15 @@ func (s *HelperServer) bootGuard(ctx context.Context, request Request, peerUID u
 	return response
 }
 
-// bootGuardFailClosed forces the closed baseline for a pair that cannot be
-// proven, records the refusal and answers non-OK so the boot-guard unit exits
-// non-zero and ssh.service (Requires=/After=) never starts sshd. It closes
-// before it audits, never writes state, never repairs the pairing, never
-// authenticates and never settles the token.
+// bootGuardFailClosed locks root and records a refusal for a pair that cannot be
+// proven. sshd is already closed by the pre-close. It never opens sshd, never
+// writes state, never repairs the pairing, never authenticates and never settles
+// the token; the answer is non-OK so the unit exits non-zero.
 func (s *HelperServer) bootGuardFailClosed(ctx context.Context, request *Request, peerUID uint32, code, trigger string, now time.Time) Response {
-	if err := s.closeWindow(ctx); err != nil {
-		s.auditBestEffort("console.ssh_boot_guard", "failed", "system", "", peerUID, map[string]any{
-			"trigger": trigger, "window": "close_failed", "reason_code": CodeSSH, "root_locked": true,
-		})
-		return s.failure(CodeSSH, "could not enforce the closed baseline at boot", request, peerUID)
-	}
+	locked := s.Host.LockRootPassword(ctx) == nil
 	receipt, auditErr := s.audit("console.ssh_boot_guard", "failed", "system", "", peerUID, map[string]any{
 		"trigger": trigger, "window": "closed", "reason_code": code,
-		"root_locked": true, "root_password_retained": false,
+		"root_locked": locked, "close_failed": false, "state_write_failed": false,
 	})
 	if auditErr != nil {
 		return s.auditFailure(request, peerUID)
@@ -814,6 +751,140 @@ func (s *HelperServer) bootGuardFailClosed(ctx context.Context, request *Request
 	response := s.failure(code, message, request, peerUID)
 	response.Receipt = receipt
 	return response
+}
+
+// bootGuardClosedOnly is the fresh-appliance path (no account, no window): lock
+// root, audit the closed baseline and exit 0 without evaluating or writing the
+// window.
+func (s *HelperServer) bootGuardClosedOnly(ctx context.Context, request *Request, peerUID uint32, now time.Time) Response {
+	locked := s.Host.LockRootPassword(ctx) == nil
+	if !locked {
+		s.auditBestEffort("console.ssh_boot_guard", "failed", "system", "", peerUID, map[string]any{
+			"trigger": "boot", "window": "closed", "root_locked": false,
+			"close_failed": false, "state_write_failed": false, "reason_code": CodeSSH,
+		})
+		return s.failure(CodeSSH, "root could not be locked at boot", request, peerUID)
+	}
+	receipt, auditErr := s.audit("console.ssh_boot_guard", "succeeded", "system", "", peerUID, map[string]any{
+		"trigger": "boot", "window": "closed", "root_locked": true,
+		"close_failed": false, "state_write_failed": false,
+	})
+	if auditErr != nil {
+		return s.auditFailure(request, peerUID)
+	}
+	response := s.success(request, SSHStatus{ServerTime: now.UTC(), RootPasswordLogin: false})
+	response.Receipt = receipt
+	return response
+}
+
+// bootGuardKeepClosed is the proven-but-not-open path (closed, expired, clock
+// rollback or pending). It locks root, persists the closed SSH fields when the
+// document recorded a window, and audits the actual outcome. sshd is already
+// closed by the pre-close.
+func (s *HelperServer) bootGuardKeepClosed(ctx context.Context, request *Request, peerUID uint32, state ConsoleState, now time.Time) Response {
+	locked := s.Host.LockRootPassword(ctx) == nil
+	if !locked {
+		s.auditBestEffort("console.ssh_boot_guard", "failed", "system", "", peerUID, map[string]any{
+			"trigger": "boot", "window": "closed", "root_locked": false,
+			"close_failed": false, "state_write_failed": false, "reason_code": CodeSSH,
+		})
+		return s.failure(CodeSSH, "root could not be locked at boot", request, peerUID)
+	}
+	stateWriteFailed := false
+	var expiredAt *time.Time
+	var openedBy string
+	pendingOpen := state.SSH.EnablePending
+	if state.SSH.Enabled || state.SSH.Pending() {
+		// The document is consistent, so updating only the SSH section keeps the
+		// account binding intact in the same state write.
+		expiredAt = state.SSH.ExpiresAt
+		openedBy = state.SSH.OpenedBy
+		state.SSH.Enabled = false
+		state.SSH.OpenedAt = nil
+		state.SSH.ExpiresAt = nil
+		state.SSH.OpenedBy = ""
+		state.SSH.LastAutoDisabledAt = &now
+		state.SSH.LastTransitionAt = &now
+		state.SSH.Revision++
+		state.SSH.DisablePending = false
+		state.SSH.EnablePending = false
+		state.SSH.LastError = ""
+		stateWriteFailed = s.Vault.Store.SaveState(state) != nil
+	}
+	if stateWriteFailed {
+		s.auditBestEffort("console.ssh_boot_guard", "failed", "system", "", peerUID, map[string]any{
+			"trigger": "boot", "window": "closed", "root_locked": true,
+			"close_failed": false, "state_write_failed": true, "reason_code": CodeState,
+		})
+		return s.failure(CodeState, "ssh maintenance state could not be written at boot", request, peerUID)
+	}
+	if expiredAt != nil || openedBy != "" || pendingOpen {
+		details := map[string]any{
+			"trigger": "boot", "opened_by": openedBy, "root_password_retained": true,
+			"root_locked": true, "close_failed": false, "state_write_failed": false,
+		}
+		if expiredAt != nil {
+			details["expires_at"] = expiredAt.UTC().Format(time.RFC3339)
+		}
+		action := "console.ssh_expired"
+		if pendingOpen {
+			action = "console.ssh_enable_rolled_back"
+		}
+		receipt, auditErr := s.audit(action, "succeeded", "system", "", peerUID, details)
+		if auditErr != nil {
+			return s.auditFailure(request, peerUID)
+		}
+		return s.successWithReceipt(request, state.SSH.Status(now), receipt)
+	}
+	receipt, auditErr := s.audit("console.ssh_boot_guard", "succeeded", "system", "", peerUID, map[string]any{
+		"trigger": "boot", "window": "closed", "root_locked": true,
+		"close_failed": false, "state_write_failed": false,
+	})
+	if auditErr != nil {
+		return s.auditFailure(request, peerUID)
+	}
+	response := s.success(request, state.SSH.Status(now))
+	response.Receipt = receipt
+	return response
+}
+
+// bootGuardOpen enforces a proven active window: audit intent first, then open
+// sshd, then audit the outcome. An intent or outcome failure must never leave
+// sshd open: it re-closes, locks root and answers non-OK.
+func (s *HelperServer) bootGuardOpen(ctx context.Context, request *Request, peerUID uint32, state ConsoleState, now time.Time) Response {
+	if _, intentErr := s.audit("console.ssh_boot_guard", "intent", "system", "", peerUID, map[string]any{
+		"trigger": "boot", "window": "open", "root_locked": false, "close_failed": false,
+	}); intentErr != nil {
+		locked := s.Host.LockRootPassword(ctx) == nil
+		s.auditBestEffort("console.ssh_boot_guard", "failed", "system", "", peerUID, map[string]any{
+			"trigger": "boot", "window": "open_refused", "root_locked": locked,
+			"close_failed": false, "state_write_failed": false, "reason_code": CodeState,
+		})
+		return s.auditFailure(request, peerUID)
+	}
+	if err := s.Host.ApplySSHD(ctx, true); err != nil {
+		closeFailed := s.Host.ApplySSHD(ctx, false) != nil
+		locked := s.Host.LockRootPassword(ctx) == nil
+		s.auditBestEffort("console.ssh_boot_guard", "failed", "system", "", peerUID, map[string]any{
+			"trigger": "boot", "window": "open_failed", "root_locked": locked,
+			"close_failed": closeFailed, "state_write_failed": false, "reason_code": CodeSSH,
+		})
+		return s.failure(CodeSSH, "could not enforce the open window at boot", request, peerUID)
+	}
+	receipt, auditErr := s.audit("console.ssh_boot_guard", "succeeded", "system", "", peerUID, map[string]any{
+		"trigger": "boot", "window": "open", "root_locked": false, "close_failed": false,
+	})
+	if auditErr != nil {
+		// The outcome could not be recorded: never leave sshd open behind it.
+		closeFailed := s.Host.ApplySSHD(ctx, false) != nil
+		locked := s.Host.LockRootPassword(ctx) == nil
+		s.auditBestEffort("console.ssh_boot_guard", "failed", "system", "", peerUID, map[string]any{
+			"trigger": "boot", "window": "open_unrecorded", "root_locked": locked,
+			"close_failed": closeFailed, "state_write_failed": false, "reason_code": CodeState,
+		})
+		return s.auditFailure(request, peerUID)
+	}
+	return s.successWithReceipt(request, state.SSH.Status(now), receipt)
 }
 
 func (s *HelperServer) authSeed(request Request, peerUID uint32) Response {
