@@ -192,4 +192,15 @@ func TestRotationStateClockRollbackTolerance(t *testing.T) {
 	if !window.Expired() {
 		t.Fatal("monotonic 30-day cap was not enforced")
 	}
+	// A commit observed within the <=300s rollback tolerance is clamped to the
+	// persisted start rather than rejected or extending the window.
+	rec2, platform := testRotationRecord(t, start)
+	path := filepath.Join(t.TempDir(), "rotation-rollback.json")
+	if err := SaveRotationRecord(path, rec2); err != nil {
+		t.Fatal(err)
+	}
+	ack := signedAckFor(t, platform, rec2, RotationAckInstalled, start)
+	if _, err := CommitRotation(path, rec2, ack, platform.PublicKey(), start.Add(-100*time.Second), 300*time.Second, false); err != nil {
+		t.Fatalf("clamped rollback commit: %v", err)
+	}
 }

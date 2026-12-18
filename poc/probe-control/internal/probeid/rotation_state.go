@@ -314,7 +314,14 @@ func CommitRotation(path string, rec RotationRecord, signed SignedRotationAck, p
 	}
 	started, _ := parseTimestamp(rec.RotationStartedAt)
 	overlap, _ := parseTimestamp(rec.OverlapEndsAt)
-	if now.Before(started) || !now.Before(overlap) {
+	if now.Before(started) {
+		if started.Sub(now) <= RotationClockSkewTolerance {
+			now = started
+		} else {
+			return RotationRecord{}, fail(CodeRotationInvalid, "rotation.expired")
+		}
+	}
+	if !now.Before(overlap) {
 		return RotationRecord{}, fail(CodeRotationInvalid, "rotation.expired")
 	}
 	rec.Phase = RotationCommitted
