@@ -1,0 +1,10 @@
+[Unit]
+Description=Check the xbits root SSH maintenance window every minute
+
+[Timer]
+OnBootSec=1min
+OnUnitActiveSec=1min
+Unit=xbits-root-ssh-expiry.service
+
+[Install]
+WantedBy=timers.target
