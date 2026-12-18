@@ -356,8 +356,11 @@ block below, so an endpoint can only be exempted by listing it here.
   identity PR still adds revoke/enroll, root-only 0600 credentials, audit for
   auth/replay/rotate/revoke, and TLS pinning.
 - **Mitigation on this branch**: `suppression.enabled=true` starts only the
-  non-transport control runtime (TTL/override/audit mirror); there is no bound
-  port 8443 and no client-certificate registry. `deploy/config.example.json`
+  non-transport control runtime. During this transition the only live control
+  behavior is local capture-all override polling plus TTL expiry (with the local
+  audit ledger/optional audit mirror); there is no inbound control transport,
+  bound port 8443, or client-certificate registry. The authenticated control
+  channel waits for the identity PR. `deploy/config.example.json`
   omits listen/cert_file/key_file/client_ca_file and key certificate bindings.
 - **Plan and criterion**: the identity PR must add the outbound control pull,
   Ed25519 per-request signature verification and key enrollment/rotation/revoke
