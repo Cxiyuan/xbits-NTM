@@ -121,10 +121,13 @@ function resolveDistPath(distDir, urlPath) {
 }
 
 /**
- * ISO Phase 1 endpoints live outside the 0.4.1 scenario fixture set. The UI
- * probes them to decide whether to render the capability-unavailable branch, so
- * their deliberate 404 is recorded as a declared gap instead of an undeclared
- * unmatched request; drop an entry once the fixture carries it.
+ * ISO Phase 1 endpoints live outside the frozen 0.4.1 scenario fixture set: the
+ * artifact generated from contracts/openapi-v0.4.1.yaml still carries no
+ * response for GET /v1/system/ssh-maintenance. The UI probes this endpoint to
+ * decide whether to render the capability-unavailable branch, so its deliberate
+ * 404 is recorded as a declared gap instead of an undeclared unmatched request.
+ * Drop the entry only when a republished artifact covers the endpoint; never
+ * author the fixture locally.
  */
 const DECLARED_CAPABILITY_GAP_ENDPOINTS = new Set([
   'GET /v1/system/ssh-maintenance',
@@ -148,27 +151,6 @@ function headerValue(headers, name) {
 
 function jsonResponseBody(body) {
   return body === null || body === undefined ? null : JSON.stringify(body);
-}
-
-/**
- * Contract 0.4.1 makes UiSession.password_change_required required; the frozen
- * 0.4.0 fixture artifact predates the field. Complete only the session envelope
- * here so the pinned artifact stays byte-identical. Remove this shim together
- * with DECLARED_CAPABILITY_GAP_ENDPOINTS when the 0.4.1 artifact lands.
- */
-function completeSessionBody(key, body) {
-  if (
-    (key === 'POST /v1/ui/session' || key === 'POST /v1/ui/session/renew') &&
-    body !== null &&
-    typeof body === 'object' &&
-    !Array.isArray(body) &&
-    (Object.prototype.hasOwnProperty.call(body, 'csrf_token') ||
-      Object.prototype.hasOwnProperty.call(body, 'principal')) &&
-    typeof body.password_change_required !== 'boolean'
-  ) {
-    return { ...body, password_change_required: false };
-  }
-  return body;
 }
 
 function send(response, status, body, contentType, extraHeaders = {}) {
@@ -298,7 +280,7 @@ export function createFixtureRouter(contract, requestLog) {
       return;
     }
 
-    const body = jsonResponseBody(completeSessionBody(key, fixture.body));
+    const body = jsonResponseBody(fixture.body);
     entry.status = fixture.status;
     entry.matched = true;
     requestLog.push(entry);
@@ -5717,14 +5699,14 @@ async function runAuth401Case(browser, origin, contract, fixtureCase) {
       (entry) => entry.status === 401,
     );
     const expectedSessionStatus =
-      fixtureCase.responses['POST /v1/ui/session']?.status ?? 201;
+      fixtureCase.responses['POST /v1/ui/session']?.status ?? 200;
     const expectedSessionBody = fixtureCase.responses['POST /v1/ui/session']?.body ?? {};
     a.check(
-      'auth.session_post_created_201',
+      'auth.session_post_created_200',
       sessionResponse?.status === expectedSessionStatus &&
-        sessionResponse?.status === 201 &&
+        sessionResponse?.status === 200 &&
         expectedSessionBody.principal?.role !== undefined,
-      { status: 201, principal_present: true },
+      { status: 200, principal_present: true },
       {
         response: sessionResponse ?? null,
         expected_status: expectedSessionStatus,
@@ -5954,11 +5936,8 @@ async function runServer5xxCase(browser, origin, contract, fixtureCase) {
     a.check(
       'server_5xx.admin_session_response',
       sessionStatus === sessionFixture.status &&
-        sessionStatus === 201 &&
-        isDeepStrictEqual(
-          sessionBody,
-          completeSessionBody('POST /v1/ui/session', expectedSessionBody),
-        ) &&
+        sessionStatus === 200 &&
+        isDeepStrictEqual(sessionBody, expectedSessionBody) &&
         sessionBody.principal?.role === declaredAdminRole &&
         sessionBody.principal?.role === 'admin' &&
         declaredPermissions.includes('settings:read') &&
@@ -5966,7 +5945,7 @@ async function runServer5xxCase(browser, origin, contract, fixtureCase) {
         sessionPermissions.includes('settings:read') &&
         sessionPermissions.includes('settings:write'),
       {
-        status: 201,
+        status: 200,
         role: declaredAdminRole,
         permissions: declaredPermissions,
         body: expectedSessionBody,

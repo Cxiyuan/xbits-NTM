@@ -521,6 +521,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/ui/password": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Change the console password (cookie session + CSRF)
+         * @description Requires the browser session and X-CSRF-Token; a bearer token is rejected. The first change is gated by the one-time ISO bootstrap token and commissions the account. Root is never created by this call: while the SSH maintenance window is active the new root password is derived from the new admin password and expires_at is left unchanged (the window is never extended); with no active window root stays locked and a later ssh-enable derives root from the new password. Idempotent replay: this call revokes the session it was made with, so a retry carrying that same (now revoked) ntm_session cookie is accepted before session authentication when the Idempotency-Key and the normalised credential body match a recorded 2xx exactly; the recorded response and the recorded rotated session are returned and nothing is rotated again. A different body under the same key is 409 and an unknown key with a revoked cookie stays 401. The replay cache is in-memory per gateway process, so after a restart the operator logs in with the new password.
+         */
+        post: operations["changeUiPassword"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/ui/session": {
         parameters: {
             query?: never;
@@ -530,7 +550,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Exchange the configured bearer credential for a browser session */
+        /**
+         * Exchange the console username/password for a browser session
+         * @description ISO Phase 1 console login. The bootstrap admin/xbitprobe credential is only seeded by the ISO firstboot path and is never hinted on the login page. While password_change_required is true only the session, renew, logout and password endpoints are usable. The bearer token is reserved for scripts and API clients and is never exchanged here.
+         */
         post: operations["createUiSession"];
         /** Revoke the current browser session */
         delete: operations["deleteUiSession"];
@@ -550,6 +573,30 @@ export interface paths {
         put?: never;
         /** Renew a browser session without exceeding its absolute lifetime */
         post: operations["renewUiSession"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/system/ssh-maintenance": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read the root SSH maintenance window
+         * @description status is authoritative: server_time, expires_at and root_password_login come from the root helper, never from a local timer. operator may read; bearer or cookie session with settings:read.
+         */
+        get: operations["getSshMaintenance"];
+        /**
+         * Open or close the root SSH maintenance window (1..24h)
+         * @description Requires a browser admin session (bearer is rejected), CSRF and settings:write. Opening requires the admin password re-authentication and creates root's credential; closing locks root. hours is an integer in 1..24; an explicit value outside that range is rejected with 400 invalid_hours rather than silently replaced, and omitting it uses 24. Re-enabling while active is idempotent and never extends expires_at; after a manual close or an expiry a new window of at most 24h is computed. Failure semantics are split: 503 ssh_control_unavailable means the helper refused or could not persist the transition (a half-applied transition is recorded as pending and settled closed by the reconciler), 503 audit_unavailable means the gateway refused before calling the helper (nothing applied), and 503 audit_indeterminate means the transition may already be applied, so GET /v1/system/ssh-maintenance must be read before retrying.
+         */
+        put: operations["putSshMaintenance"];
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -1091,6 +1138,50 @@ export interface components {
             };
             idle_expires_at: components["schemas"]["Timestamp"];
             absolute_expires_at: components["schemas"]["Timestamp"];
+            /** @description True while the account still uses the ISO bootstrap password and the first token-gated password change is outstanding. */
+            password_change_required: boolean;
+        };
+        UiLoginRequest: {
+            username: string;
+            password: string;
+        };
+        PasswordChangeRequest: {
+            current_password: string;
+            new_password: string;
+            /** @description Required only for the first change while UNCOMMISSIONED. */
+            bootstrap_token?: string;
+        };
+        PasswordChangeResponse: {
+            password_changed_at: components["schemas"]["Timestamp"];
+            /**
+             * Format: date-time
+             * @description Timestamp of THIS password change's root re-derivation, or null when root was not re-derived. It is not the historical last-rotation time.
+             */
+            root_password_rotated_at: string | null;
+            /** @description True when this change re-derived root because the SSH maintenance window was active (expires_at unchanged); false when root stays locked and a later ssh-enable derives it from the new password. */
+            root_password_rotated: boolean;
+            session: components["schemas"]["UiSession"];
+        };
+        SshMaintenanceState: {
+            enabled: boolean;
+            root_password_login: boolean;
+            /** Format: date-time */
+            expires_at: string | null;
+            /** Format: date-time */
+            opened_at: string | null;
+            opened_by: string | null;
+            /** Format: date-time */
+            last_auto_disabled_at: string | null;
+            server_time: components["schemas"]["Timestamp"];
+            revision: number;
+            disable_pending: boolean;
+        };
+        SshMaintenanceInput: {
+            enabled: boolean;
+            /** @description Required when enabled=true to re-authenticate the admin. */
+            admin_password?: string;
+            /** @default 24 */
+            hours: number;
         };
         ArtifactDownloadTicket: {
             ticket: string;
@@ -1124,16 +1215,29 @@ export interface components {
                 message: string;
                 request_id: string;
                 timestamp: components["schemas"]["Timestamp"];
-                /** @description Optional structured semantic-validation locator. Present only on filter or settings semantic 422 responses that identify one field; omitted for other errors and for spec-level failures. No discriminator is used: clients distinguish the shapes by the presence of rule_index or category. The message field remains the complete human-readable error. When several settings fields are invalid, details identifies the first failure in canonical schema order; message describes all failures. */
+                /** @description Present only on 429 too_many_attempts responses. The Retry-After header carries the same value. */
+                retry_after_seconds?: number;
+                /** @description Optional structured error locator. Present only on filter or settings semantic 422 responses that identify one field, on password-policy 422 responses (field) and on the 503 audit_indeterminate and root_rotation_indeterminate responses (state_may_have_changed plus the reconcile procedure). Omitted for other errors and for spec-level failures. No discriminator is used: clients distinguish the shapes by the presence of rule_index, category, or state_may_have_changed. The message field remains the complete human-readable error. When several settings fields are invalid, details identifies the first failure in canonical schema order; message describes all failures. */
                 details?: {
                     /** @description Zero-based index into FilterSpec.rules. */
                     rule_index: number;
                     /** @description Rule field name, for example src_cidrs, dst_ports, or direction. */
                     field: string;
                 } | {
+                    /** @description Single field locator used by password-policy 422 responses (for example new_password). */
+                    field: string;
+                } | {
                     category: components["schemas"]["SettingsCategory"];
                     /** @description Exact JSON path: zero-based array segments such as kafka_brokers[0], flat field names such as ring_mib, and dot-separated nested paths such as ndpi.tls_max_blocks. */
                     field: string;
+                } | {
+                    /**
+                     * @description True only on the 503 audit_indeterminate and root_rotation_indeterminate answers: the privileged action may already be applied even though its outcome could not be established (or its gateway record could not be written).
+                     * @constant
+                     */
+                    state_may_have_changed: true;
+                    /** @description Read-only procedure that establishes the committed state before any retry, for example POST /v1/ui/session with the new password and GET /v1/system/ssh-maintenance. */
+                    reconcile: string;
                 };
             };
         };
@@ -2570,6 +2674,88 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
         };
     };
+    changeUiPassword: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description Mandatory, 1-128 characters. The call rotates root and the admin hash, so a retry must be replayable: the same key with the same normalised credential body replays the recorded 2xx result without rotating root again, while the same key with a different body is rejected with 409 idempotency_key_conflict. Only a committed 2xx is recorded; a 4xx or 5xx is never cached, so the same key re-executes the transaction after a transient helper failure. The key is a high-entropy secret generated by the client and is never logged. */
+                "Idempotency-Key": string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PasswordChangeRequest"];
+            };
+        };
+        responses: {
+            /** @description Password committed and recorded against the Idempotency-Key. session is the refreshed UiSession with a new CSRF token and password_change_required=false. Replaying the same key with the same credential body returns this recorded response and does not rotate root again, even when the cookie the retry carries is the one this response replaced. */
+            200: {
+                headers: {
+                    "Set-Cookie"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PasswordChangeResponse"];
+                };
+            };
+            /** @description invalid_request; 400 idempotency_key_required when the mandatory Idempotency-Key header is missing; 400 idempotency_key_invalid when it is longer than 128 characters. None of these are recorded against a key. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description invalid_current_password: the current password or the one-time console token is wrong (the two are deliberately indistinguishable). The browser session stays valid, so the UI shows a form error and does not log the operator out. 401 unauthorized: an idempotent retry whose key/body pair is not recorded arrives with the session cookie that a previous committed change already revoked, so there is nothing left to replay. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description CSRF_INVALID, password_change_required or console_session_required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description idempotency_key_conflict: the Idempotency-Key was already used with a different credential body. The request is not retried and the account is unchanged. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description weak_password with details.field=new_password */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description One of four fail-closed answers. audit_unavailable: the gateway intent record could not be appended, so the privileged action was never started and the account is unchanged. root_password_rotation_failed: the helper rolled the admin hash and (while the SSH window is active) root back, then re-read both, so the admin password is provably unchanged. root_rotation_indeterminate: the change failed and the rollback could not be proven by re-reading the admin hash and the root credential, so the new admin password and/or the new root derived password may already be in effect; it is never reported as root_password_rotation_failed and, like audit_indeterminate, it carries error.details.state_may_have_changed=true plus error.details.reconcile. audit_indeterminate: the change committed in the helper but the gateway result record could not be written, so error.details.state_may_have_changed=true and error.details.reconcile names the read-only checks (POST /v1/ui/session with the new password and GET /v1/system/ssh-maintenance) that establish the committed state before any retry. A 5xx is never recorded against the Idempotency-Key, so retrying the same key re-executes the transaction instead of replaying the failure; after a committed change the retry returns the recorded 2xx and the committed password is never turned back into a failure by the retried one-time token cleanup. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
     createUiSession: {
         parameters: {
             query?: never;
@@ -2577,10 +2763,14 @@ export interface operations {
             path?: never;
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UiLoginRequest"];
+            };
+        };
         responses: {
             /** @description Browser session created; the cookie is set with HttpOnly and SameSite=Strict */
-            201: {
+            200: {
                 headers: {
                     "Set-Cookie"?: string;
                     [name: string]: unknown;
@@ -2589,7 +2779,44 @@ export interface operations {
                     "application/json": components["schemas"]["UiSession"];
                 };
             };
-            401: components["responses"]["Unauthorized"];
+            400: components["responses"]["BadRequest"];
+            /** @description invalid_credentials (unknown user or wrong password are indistinguishable) */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description account_unavailable */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description too_many_attempts with retry_after_seconds */
+            429: {
+                headers: {
+                    "Retry-After"?: number;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description console_uninitialized or console_auth_unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
         };
     };
     deleteUiSession: {
@@ -2633,6 +2860,91 @@ export interface operations {
             };
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
+        };
+    };
+    getSshMaintenance: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Current SSH maintenance window */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SshMaintenanceState"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            /** @description ssh_control_unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    putSshMaintenance: {
+        parameters: {
+            query?: never;
+            header: {
+                "Idempotency-Key": string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SshMaintenanceInput"];
+            };
+        };
+        responses: {
+            /** @description Current SSH maintenance window after the transition */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SshMaintenanceState"];
+                };
+            };
+            /** @description invalid_request (malformed body or missing enabled/admin_password) or invalid_hours when hours is explicitly outside 1..24. A rejected request never reaches the helper and leaves the window unchanged. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description unauthorized (no bearer/cookie credential). A failed admin password re-authentication is invalid_admin_password with status 401: it does not invalidate the browser session, so the UI keeps the SSH form open instead of logging the operator out. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            403: components["responses"]["Forbidden"];
+            /** @description ssh_control_unavailable (the helper refused the transition or could not persist it; a half-applied transition is recorded as pending and settled closed by the reconciler and the boot guard, never left open), audit_unavailable (the gateway refused before calling the helper, so nothing was applied) or audit_indeterminate (the transition committed but its gateway record could not be written: error.details.state_may_have_changed=true and error.details.reconcile=GET /v1/system/ssh-maintenance). Reconcile with that read before retrying; the PUT itself is idempotent, so a retry never extends an already-open window. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
         };
     };
     getUiOverview: {

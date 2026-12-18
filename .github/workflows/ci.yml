@@ -1045,9 +1045,8 @@ jobs:
         working-directory: poc/capture-gateway/ui
         run: |
           set -euo pipefail
-          # The checked-in UI types stay bound to the frozen 0.4.0 UI contract
-          # until the UI adopt the additive 0.4.1 server contract; the backend
-          # PR must not hand-edit src/api/openapi.d.ts.
+          # The checked-in UI types are generated from the frozen 0.4.1 UI
+          # contract; never hand-edit src/api/openapi.d.ts.
           npm run gen:api:frozen
           git diff --exit-code
 
@@ -1213,17 +1212,15 @@ jobs:
           set -euo pipefail
           artifact_name="xbits-ntm-ui-linux-x64-${BUILD_SHA}"
           archive="xbits-ntm-ui-${VERSION}-linux-x64.tar.zst"
-          # The packaged UI artifact is bound to the FROZEN 0.4.0 UI contract copy,
-          # never to the additive 0.4.1 server contract at ../api/openapi.yaml.
-          # Pinning it to the 0.4.1 source hash while the artifact and manifest
-          # still declare contract.version 0.4.0 would mislabel the artifact, so
-          # both the check and the manifest use the frozen 0.4.0 file and hash
-          # (ops re-runs the official generator for 0.4.1 after merge).
-          contract_version="0.4.0"
-          contract_sha256="85abb08e437a137d76535c623550fe217a5ff11947aabd91f55273e0ce6a0096"
-          openapi_sha256="$(sha256sum ../harness/ui/contracts/openapi-v0.4.0.yaml | awk '{print $1}')"
+          # The packaged UI artifact is bound to the FROZEN 0.4.1 UI contract
+          # copy, which is byte-identical to the server contract at
+          # ../api/openapi.yaml. Both the check and the manifest pin that frozen
+          # 0.4.1 file and hash so the artifact can never be mislabelled.
+          contract_version="0.4.1"
+          contract_sha256="370f60de6dc2c50f401392b916e0ebf30cfd1b978ddd4cca0725dd58596cd76a"
+          openapi_sha256="$(sha256sum ../harness/ui/contracts/openapi-v0.4.1.yaml | awk '{print $1}')"
           if [[ "$openapi_sha256" != "$contract_sha256" ]]; then
-            echo "::error::harness/ui/contracts/openapi-v0.4.0.yaml drifted from the frozen v0.4.0 contract"
+            echo "::error::harness/ui/contracts/openapi-v0.4.1.yaml drifted from the frozen v0.4.1 contract"
             exit 1
           fi
           rm -rf dist/ui-artifact
@@ -1291,8 +1288,8 @@ jobs:
               },
               "contract": {
                   "name": "capture-gateway-interface",
-                  "version": "0.4.0",
-                  "openapi_sha256": "85abb08e437a137d76535c623550fe217a5ff11947aabd91f55273e0ce6a0096",
+                  "version": "0.4.1",
+                  "openapi_sha256": "370f60de6dc2c50f401392b916e0ebf30cfd1b978ddd4cca0725dd58596cd76a",
               },
           }
           pathlib.Path("dist/manifest.json").write_text(

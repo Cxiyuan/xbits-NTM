@@ -1,11 +1,11 @@
 {
   "schema_version": 1,
   "case": "SERVER_5XX",
-  "artifact_name": "capture-gateway-ui-fixtures-0.4.0-aa574a6c70beac9d77fd21b459cebfcc67b7abf3",
-  "contract_version": "0.4.0",
-  "openapi_sha256": "85abb08e437a137d76535c623550fe217a5ff11947aabd91f55273e0ce6a0096",
-  "head_sha": "aa574a6c70beac9d77fd21b459cebfcc67b7abf3",
-  "generator_version": "1.0.0",
+  "artifact_name": "capture-gateway-ui-fixtures-0.4.1-4ea03caceef0313f490d2f22b69ff3018255e76a",
+  "contract_version": "0.4.1",
+  "openapi_sha256": "370f60de6dc2c50f401392b916e0ebf30cfd1b978ddd4cca0725dd58596cd76a",
+  "head_sha": "4ea03caceef0313f490d2f22b69ff3018255e76a",
+  "generator_version": "1.1.0",
   "selection": {
     "header": "X-Fixture-Case",
     "query": "fixture",
@@ -380,7 +380,7 @@
       }
     },
     "POST /v1/ui/session": {
-      "status": 201,
+      "status": 200,
       "headers": {
         "Content-Type": "application/json",
         "Set-Cookie": "session=fixture; HttpOnly; SameSite=Strict; Path=/"
@@ -397,7 +397,8 @@
           ]
         },
         "idle_expires_at": "2026-12-15T00:30:00Z",
-        "absolute_expires_at": "2026-12-15T08:00:00Z"
+        "absolute_expires_at": "2026-12-15T08:00:00Z",
+        "password_change_required": false
       }
     },
     "POST /v1/ui/session/renew": {
@@ -418,7 +419,8 @@
           ]
         },
         "idle_expires_at": "2026-12-15T00:30:00Z",
-        "absolute_expires_at": "2026-12-15T08:00:00Z"
+        "absolute_expires_at": "2026-12-15T08:00:00Z",
+        "password_change_required": false
       }
     }
   }

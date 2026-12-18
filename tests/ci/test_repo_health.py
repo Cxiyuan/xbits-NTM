@@ -1403,42 +1403,44 @@ class ConsoleAuditAndSshContractRepoTests(unittest.TestCase):
 
 
 class UiArtifactContractPinRepoTests(unittest.TestCase):
-    """Blocker 4: a 0.4.0 artifact must never carry the 0.4.1 contract hash."""
+    """The packaged 0.4.1 artifact must carry the frozen 0.4.1 contract hash."""
 
     def setUp(self) -> None:
         self.rh = load_repo_health()
-        frozen = (
+        contracts = (
             self.rh.ROOT
             / "poc"
             / "capture-gateway"
             / "harness"
             / "ui"
             / "contracts"
-            / "openapi-v0.4.0.yaml"
         )
-        server = self.rh.ROOT / "poc" / "capture-gateway" / "api" / "openapi.yaml"
         self.known = {
-            "0.4.0": hashlib.sha256(frozen.read_bytes()).hexdigest(),
-            "0.4.1": hashlib.sha256(server.read_bytes()).hexdigest(),
+            "0.4.0": hashlib.sha256(
+                (contracts / "openapi-v0.4.0.yaml").read_bytes()
+            ).hexdigest(),
+            "0.4.1": hashlib.sha256(
+                (contracts / "openapi-v0.4.1.yaml").read_bytes()
+            ).hexdigest(),
         }
 
     def test_repository_pin_passes(self) -> None:
         self.rh.check_ui_artifact_contract_pin()
         self.rh._assert_ui_artifact_contract_pin(
-            "0.4.0", self.known["0.4.0"], self.known
+            "0.4.1", self.known["0.4.1"], self.known
         )
 
-    def test_040_with_041_hash_is_rejected(self) -> None:
+    def test_041_with_040_hash_is_rejected(self) -> None:
         with self.assertRaises(AssertionError) as raised:
             self.rh._assert_ui_artifact_contract_pin(
-                "0.4.0", self.known["0.4.1"], self.known
+                "0.4.1", self.known["0.4.0"], self.known
             )
-        self.assertIn("0.4.0", str(raised.exception))
+        self.assertIn("0.4.1", str(raised.exception))
 
     def test_unknown_version_is_rejected(self) -> None:
         with self.assertRaises(AssertionError) as raised:
             self.rh._assert_ui_artifact_contract_pin(
-                "0.9.9", self.known["0.4.0"], self.known
+                "0.9.9", self.known["0.4.1"], self.known
             )
         self.assertIn("no pinned hash", str(raised.exception))
 
@@ -1526,7 +1528,7 @@ class UiFixturesWorkflowDefaultsRepoTests(unittest.TestCase):
 
 
 class FrontendUiFrozenContractPinRepoTests(unittest.TestCase):
-    """The frontend job generates from the frozen 0.4.0 copy, so it pins it."""
+    """The frontend job generates from the frozen 0.4.1 copy, so it pins it."""
 
     def setUp(self) -> None:
         self.rh = load_repo_health()
@@ -1537,33 +1539,27 @@ class FrontendUiFrozenContractPinRepoTests(unittest.TestCase):
             "frontend UI job", self.rh.check_frontend_ui_job(self.ci)
         )
 
-    def test_live_server_hash_alone_is_rejected(self) -> None:
-        live = hashlib.sha256(
-            (
-                self.rh.ROOT
-                / "poc"
-                / "capture-gateway"
-                / "api"
-                / "openapi.yaml"
-            ).read_bytes()
+    def test_other_contract_hash_is_rejected(self) -> None:
+        contracts = (
+            self.rh.ROOT
+            / "poc"
+            / "capture-gateway"
+            / "harness"
+            / "ui"
+            / "contracts"
+        )
+        frozen_040 = hashlib.sha256(
+            (contracts / "openapi-v0.4.0.yaml").read_bytes()
         ).hexdigest()
-        frozen = hashlib.sha256(
-            (
-                self.rh.ROOT
-                / "poc"
-                / "capture-gateway"
-                / "harness"
-                / "ui"
-                / "contracts"
-                / "openapi-v0.4.0.yaml"
-            ).read_bytes()
+        frozen_041 = hashlib.sha256(
+            (contracts / "openapi-v0.4.1.yaml").read_bytes()
         ).hexdigest()
         workflow = copy.deepcopy(self.ci)
         job = workflow["jobs"][self.rh.FRONTEND_UI_JOB]
         for step in job.get("steps", []):
             for key, value in list(step.items()):
-                if isinstance(value, str) and frozen in value:
-                    step[key] = value.replace(frozen, live)
+                if isinstance(value, str) and frozen_041 in value:
+                    step[key] = value.replace(frozen_041, frozen_040)
         with self.assertRaises(AssertionError) as raised:
             self.rh.check_frontend_ui_job(workflow)
-        self.assertIn("frozen 0.4.0", str(raised.exception))
+        self.assertIn("frozen 0.4.1", str(raised.exception))
