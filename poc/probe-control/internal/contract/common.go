@@ -264,6 +264,15 @@ func formatUTC(t time.Time) string {
 	return t.UTC().Truncate(time.Second).Format(utcSecondLayout)
 }
 
+// validateReasonText enforces the frozen free-text baseline (1..256 runes, no
+// NUL/DEL/C0 controls).
+//
+// Registered limitation (P2): reason text is operator-supplied free text and is
+// deliberately not scanned for secret-looking patterns (tokens, private keys,
+// passwords) by the P1 contract layer. P2 must reject such material before it
+// is persisted or audited, so a reason can never leak a credential into durable
+// state; that write-path check is tracked as a P2 blocker and is not silently
+// assumed to exist here.
 func validateReasonText(s, field string) *ValidationError {
 	if n := utf8.RuneCountInString(s); n < 1 || n > 256 {
 		return fail(ERR_SCHEMA, field)

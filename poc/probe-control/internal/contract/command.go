@@ -28,8 +28,6 @@ type StopParams struct {
 	Unit          string
 	SID           int64
 	Rev           int64
-	RuleGroupID   *string
-	RuleGroupSHA  *string
 	Tuple         Tuple
 	raw           Value
 }
@@ -345,18 +343,9 @@ func parseStopParams(v Value) (*StopParams, *ValidationError) {
 	if err != nil {
 		return nil, err
 	}
-	var rgID, rgSHA *string
-	if x, ok := fields["rule_group_id"]; ok && !x.IsNull() {
-		s, _ := x.String()
-		rgID = &s
-	}
-	if x, ok := fields["rule_group_sha256"]; ok && !x.IsNull() {
-		s, _ := x.String()
-		rgSHA = &s
-	}
 	return &StopParams{
 		SuppressionID: suppressionID, Unit: unit, SID: sid, Rev: rev,
-		RuleGroupID: rgID, RuleGroupSHA: rgSHA, Tuple: tuple, raw: v.Clone(),
+		Tuple: tuple, raw: v.Clone(),
 	}, nil
 }
 

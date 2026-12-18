@@ -758,5 +758,162 @@ class DbOverlayV07R4GateRepoTests(unittest.TestCase):
                     self.rh.CI_WORKFLOW = original
 
 
+class ProbeControlCiRepoTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.rh = load_repo_health()
+        self.ci = self.rh.load_workflows()[self.rh.CI_WORKFLOW]
+
+    def test_actual_repository_runs_probe_control_contract(self) -> None:
+        self.assertIn(self.rh.PROBE_CONTROL_JOB, self.rh.BASELINE_JOBS)
+        self.assertIn(
+            "Go 1.27.5",
+            self.rh.check_probe_control_job(self.ci),
+        )
+        self.assertIn(
+            "probe-control jobs",
+            self.rh.check_gate(self.ci),
+        )
+
+    def test_probe_control_job_mutations_are_rejected(self) -> None:
+        def mutate_job(fn) -> dict:
+            workflow = copy.deepcopy(self.ci)
+            fn(workflow["jobs"][self.rh.PROBE_CONTROL_JOB])
+            return workflow
+
+        def drop_step(command: str):
+            def apply(job) -> None:
+                job["steps"] = [
+                    step
+                    for step in job["steps"]
+                    if command not in str(step.get("run", ""))
+                ]
+
+            return apply
+
+        def replace_run(old: str, new: str):
+            def apply(job) -> None:
+                for step in job["steps"]:
+                    if old in str(step.get("run", "")):
+                        step["run"] = str(step["run"]).replace(old, new)
+
+            return apply
+
+        def wrong_go_version(job) -> None:
+            for step in job["steps"]:
+                if str(step.get("uses", "")).startswith("actions/setup-go@"):
+                    step["with"]["go-version"] = "1.22.0"
+
+        def missing_pr_head_ref(job) -> None:
+            for step in job["steps"]:
+                if str(step.get("uses", "")).startswith("actions/checkout@"):
+                    step["with"].pop("ref", None)
+
+        def missing_defaults(job) -> None:
+            job.pop("defaults", None)
+
+        def conditional_job(job) -> None:
+            job["if"] = "github.event_name == 'push'"
+
+        missing_job = copy.deepcopy(self.ci)
+        del missing_job["jobs"][self.rh.PROBE_CONTROL_JOB]
+
+        cases = (
+            ("missing job", missing_job, "missing job"),
+            (
+                "wrong go version",
+                mutate_job(wrong_go_version),
+                "Go 1.27.5",
+            ),
+            (
+                "missing gofmt",
+                mutate_job(drop_step("gofmt -l .")),
+                "gofmt step",
+            ),
+            (
+                "gofmt rewritten",
+                mutate_job(replace_run("gofmt -l .", "gofmt -w .")),
+                "gofmt step",
+            ),
+            (
+                "missing build",
+                mutate_job(drop_step("go build ./...")),
+                "build step",
+            ),
+            (
+                "missing vet",
+                mutate_job(drop_step("go vet ./...")),
+                "vet step",
+            ),
+            (
+                "missing test",
+                mutate_job(drop_step("go test -count=1 ./...")),
+                "test step",
+            ),
+            (
+                "missing race",
+                mutate_job(drop_step("go test -count=1 -race ./...")),
+                "race step",
+            ),
+            (
+                "missing PR head ref",
+                mutate_job(missing_pr_head_ref),
+                "PR head SHA",
+            ),
+            (
+                "missing defaults",
+                mutate_job(missing_defaults),
+                "defaults.run.working-directory",
+            ),
+            (
+                "conditional job",
+                mutate_job(conditional_job),
+                "must not be conditional",
+            ),
+        )
+        for name, mutated, pattern in cases:
+            with self.subTest(name=name):
+                with self.assertRaisesRegex(AssertionError, pattern):
+                    self.rh.check_probe_control_job(mutated)
+
+    def test_probe_control_path_filters_must_include_package(self) -> None:
+        filtered = copy.deepcopy(self.ci)
+        filtered["on"]["pull_request"]["paths"] = ["poc/capture-gateway/**"]
+        with self.assertRaisesRegex(AssertionError, "paths filter"):
+            self.rh.check_probe_control_job(filtered)
+
+        ignored = copy.deepcopy(self.ci)
+        ignored["on"]["push"]["paths-ignore"] = ["poc/probe-control/**"]
+        with self.assertRaisesRegex(AssertionError, "paths-ignore"):
+            self.rh.check_probe_control_job(ignored)
+
+        included = copy.deepcopy(self.ci)
+        included["on"]["pull_request"]["paths"] = [
+            "poc/probe-control/**",
+            "poc/capture-gateway/**",
+        ]
+        self.assertIn(
+            "Go 1.27.5",
+            self.rh.check_probe_control_job(included),
+        )
+
+    def test_ci_gate_rejects_missing_probe_control_dependency(self) -> None:
+        missing_need = copy.deepcopy(self.ci)
+        gate = missing_need["jobs"][self.rh.GATE_JOB]
+        gate["needs"] = [
+            item for item in gate["needs"] if item != self.rh.PROBE_CONTROL_JOB
+        ]
+        with self.assertRaisesRegex(AssertionError, "probe-control jobs"):
+            self.rh.check_gate(missing_need)
+
+        missing_result_check = copy.deepcopy(self.ci)
+        gate = missing_result_check["jobs"][self.rh.GATE_JOB]
+        for step in gate["steps"]:
+            env = step.get("env")
+            if isinstance(env, dict):
+                env.pop("PROBE_CONTROL_RESULT", None)
+        with self.assertRaisesRegex(AssertionError, r"needs\.probe-control\.result"):
+            self.rh.check_gate(missing_result_check)
+
+
 if __name__ == "__main__":
     unittest.main()

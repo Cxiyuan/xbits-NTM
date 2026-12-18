@@ -1517,9 +1517,56 @@ jobs:
           ctest --test-dir "$RUNNER_TEMP/xbits-db-cpp-build" \
             --output-on-failure --no-tests=error
 
+  probe-control:
+    name: Probe control contract
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: poc/probe-control
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+          fetch-depth: 1
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: "1.27.5"
+          check-latest: false
+          cache: false
+
+      - name: Verify gofmt reports no files
+        shell: bash
+        run: |
+          set -euo pipefail
+          unformatted="$(gofmt -l .)"
+          if [[ -n "$unformatted" ]]; then
+            echo "::error::gofmt found unformatted files:"
+            echo "$unformatted"
+            exit 1
+          fi
+
+      - name: Build probe control contract package
+        run: go build ./...
+
+      - name: Vet probe control contract package
+        run: go vet ./...
+
+      - name: Run probe control contract tests
+        run: go test -count=1 ./...
+
+      - name: Run probe control contract race tests
+        run: go test -count=1 -race ./...
+
   ci-gate:
     name: CI gate
-    needs: [pr-author-policy, repository-health, capture-gateway-p0, capture-gateway-lint, frontend-ui, poc-tools, db-fixtures, db-runtime]
+    needs: [pr-author-policy, repository-health, capture-gateway-p0, capture-gateway-lint, frontend-ui, poc-tools, db-fixtures, db-runtime, probe-control]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 3
@@ -1538,6 +1585,7 @@ jobs:
           TOOLS_RESULT: ${{ needs.poc-tools.result }}
           DB_FIXTURES_RESULT: ${{ needs.db-fixtures.result }}
           DB_RUNTIME_RESULT: ${{ needs.db-runtime.result }}
+          PROBE_CONTROL_RESULT: ${{ needs.probe-control.result }}
         run: |
           set -euo pipefail
           echo "event=$EVENT_NAME"
@@ -1549,6 +1597,7 @@ jobs:
           echo "poc-tools=$TOOLS_RESULT"
           echo "db-fixtures=$DB_FIXTURES_RESULT"
           echo "db-runtime=$DB_RUNTIME_RESULT"
+          echo "probe-control=$PROBE_CONTROL_RESULT"
           if [[ "$HEALTH_RESULT" != "success" ]]; then
             echo "::error::repository-health must succeed."
             exit 1
@@ -1575,6 +1624,10 @@ jobs:
           fi
           if [[ "$DB_RUNTIME_RESULT" != "success" ]]; then
             echo "::error::db-runtime must succeed."
+            exit 1
+          fi
+          if [[ "$PROBE_CONTROL_RESULT" != "success" ]]; then
+            echo "::error::probe-control must succeed."
             exit 1
           fi
           if [[ "$EVENT_NAME" == "pull_request" ]]; then
@@ -1634,6 +1687,7 @@ jobs:
               "poc-tools-job",
               "db-fixtures-job",
               "db-runtime-job",
+              "probe-control-job",
           }
           passed_checks = {
               item.get("name")

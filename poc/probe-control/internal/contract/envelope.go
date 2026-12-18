@@ -308,6 +308,13 @@ func EvaluateDesiredState(raw []byte, ctx SnapshotContext) (DesiredState, Snapsh
 	return env, result, nil
 }
 
+// EvaluateDesiredStateValue replays an already-parsed envelope against the
+// local snapshot. DANGER: it does NOT verify the envelope signature and must
+// never be used as an acceptance gate on its own. Production callers must use
+// EvaluateDesiredState (raw bytes, which verifies DOMAIN_ENVELOPE_SIGN first)
+// or they must call DesiredState.VerifySignature before this function. The
+// value-level split exists only so already-verified envelopes can be replayed
+// in tests and in post-verification code paths.
 func EvaluateDesiredStateValue(env DesiredState, ctx SnapshotContext) (SnapshotResult, *ValidationError) {
 	if ctx.ProbeID != "" && env.ProbeID != ctx.ProbeID {
 		return SnapshotResult{}, fail(ERR_PROBE_MISMATCH, "envelope.probe_id")

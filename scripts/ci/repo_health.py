@@ -49,6 +49,7 @@ REQUIRED_FILES = (
     "scripts/ci/update_m1_evidence.py",
     "tools/tests/test_poc_tools.py",
     "poc/capture-gateway/go.mod",
+    "poc/probe-control/go.mod",
     "poc/capture-gateway/.golangci.yml",
     "poc/capture-gateway/api/openapi.yaml",
     "poc/capture-gateway/harness/manifests/imix.json",
@@ -108,6 +109,11 @@ HEALTH_JOB = "repository-health"
 TOOL_JOB = "poc-tools"
 DB_FIXTURES_JOB = "db-fixtures"
 DB_RUNTIME_JOB = "db-runtime"
+PROBE_CONTROL_JOB = "probe-control"
+PROBE_CONTROL_GO_VERSION = "1.27.5"
+PROBE_CONTROL_SETUP_GO = (
+    "actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5"
+)
 GATE_JOB = "ci-gate"
 CAPTURE_JOB = "capture-gateway-p0"
 CAPTURE_LINT_JOB = "capture-gateway-lint"
@@ -141,6 +147,7 @@ BASELINE_JOBS = frozenset(
         TOOL_JOB,
         DB_FIXTURES_JOB,
         DB_RUNTIME_JOB,
+        PROBE_CONTROL_JOB,
     }
 )
 DB_RUNTIME_CTEST_NAMES = (
@@ -1247,10 +1254,11 @@ def check_gate(workflow: dict[str, Any]) -> str:
         TOOL_JOB,
         DB_FIXTURES_JOB,
         DB_RUNTIME_JOB,
+        PROBE_CONTROL_JOB,
     }:
         raise AssertionError(
             "ci-gate must need policy, health, capture, capture-lint, frontend, "
-            "poc-tools, db-fixtures and db-runtime jobs"
+            "poc-tools, db-fixtures, db-runtime jobs and probe-control jobs"
         )
     if gate.get("if") != "always()":
         raise AssertionError("ci-gate must use if: always() to report failures")
@@ -1264,12 +1272,151 @@ def check_gate(workflow: dict[str, Any]) -> str:
         "needs.db-runtime.result",
         "db-runtime must succeed",
         "db-runtime-job",
+        "PROBE_CONTROL_RESULT",
+        "needs.probe-control.result",
+        "probe-control must succeed",
+        "probe-control-job",
     ):
         if required not in gate_serialized:
             raise AssertionError(f"ci-gate does not enforce {required}")
     return (
         "CI gate requires the policy, health, capture, capture-lint, frontend, "
-        "poc-tools, db-fixtures and db-runtime jobs"
+        "poc-tools, db-fixtures, db-runtime jobs and probe-control jobs"
+    )
+
+
+def check_probe_control_job(workflow: dict[str, Any]) -> str:
+    jobs = workflow.get("jobs", {})
+    job = jobs.get(PROBE_CONTROL_JOB)
+    if not isinstance(job, dict):
+        raise AssertionError(f"missing job: {PROBE_CONTROL_JOB}")
+    if job.get("name") != "Probe control contract":
+        raise AssertionError(
+            "probe-control must be named 'Probe control contract'"
+        )
+    if job.get("runs-on") != EXPECTED_RUNNER:
+        raise AssertionError(f"probe-control must use runs-on: {EXPECTED_RUNNER}")
+    if str(job.get("timeout-minutes")) != "15":
+        raise AssertionError("probe-control must have timeout-minutes: 15")
+    if job.get("permissions") != EXPECTED_PERMISSIONS:
+        raise AssertionError(
+            "probe-control permissions must be exactly contents: read"
+        )
+
+    if job.get("if"):
+        raise AssertionError("probe-control must not be conditional; it must run on every PR")
+    defaults = job.get("defaults")
+    if not isinstance(defaults, dict):
+        raise AssertionError("probe-control must set defaults.run.working-directory")
+    run_defaults = defaults.get("run")
+    if not isinstance(run_defaults, dict):
+        raise AssertionError("probe-control must set defaults.run.working-directory")
+    if str(run_defaults.get("working-directory", "")).strip("/") != "poc/probe-control":
+        raise AssertionError(
+            "probe-control defaults.run.working-directory must be poc/probe-control"
+        )
+
+    triggers = workflow.get("on")
+    if not isinstance(triggers, dict):
+        raise AssertionError("ci.yml must define pull_request and push triggers")
+    for trigger in ("pull_request", "push"):
+        section = triggers.get(trigger)
+        if not isinstance(section, dict):
+            raise AssertionError(f"ci.yml must define a {trigger} trigger")
+        if "paths-ignore" in section:
+            raise AssertionError(
+                f"ci.yml {trigger} paths-ignore cannot guarantee "
+                "poc/probe-control/** runs"
+            )
+        paths = section.get("paths")
+        if isinstance(paths, list) and "poc/probe-control/**" not in paths:
+            raise AssertionError(
+                f"ci.yml {trigger} paths filter must include poc/probe-control/**"
+            )
+
+    steps = job.get("steps")
+    if not isinstance(steps, list) or not steps:
+        raise AssertionError("probe-control must define build and test steps")
+    for step in steps:
+        if not isinstance(step, dict):
+            raise AssertionError("probe-control steps must be mappings")
+        if step.get("if") or step.get("continue-on-error"):
+            raise AssertionError(
+                "probe-control steps must run unconditionally, without "
+                "if/continue-on-error"
+            )
+
+    checkouts = [
+        step
+        for step in steps
+        if str(step.get("uses", "")).startswith("actions/checkout@")
+    ]
+    if len(checkouts) != 1:
+        raise AssertionError("probe-control must check out the repository once")
+    checkout_with = checkouts[0].get("with") or {}
+    if "github.event.pull_request.head.sha || github.sha" not in str(
+        checkout_with.get("ref", "")
+    ):
+        raise AssertionError("probe-control checkout must use the PR head SHA")
+    if checkout_with.get("persist-credentials") != "false":
+        raise AssertionError(
+            "probe-control checkout must disable persisted credentials"
+        )
+
+    go_steps = [
+        step
+        for step in steps
+        if str(step.get("uses", "")).startswith("actions/setup-go@")
+    ]
+    if len(go_steps) != 1:
+        raise AssertionError("probe-control must use actions/setup-go once")
+    if go_steps[0].get("uses") != PROBE_CONTROL_SETUP_GO:
+        raise AssertionError("probe-control setup-go must be pinned to v7.1.0")
+    go_with = go_steps[0].get("with") or {}
+    if str(go_with.get("go-version")) != PROBE_CONTROL_GO_VERSION:
+        raise AssertionError(
+            f"probe-control must pin Go {PROBE_CONTROL_GO_VERSION}"
+        )
+    if go_with.get("check-latest") != "false":
+        raise AssertionError("probe-control setup-go must set check-latest: false")
+    if go_with.get("cache") != "false":
+        raise AssertionError("probe-control setup-go must set cache: false")
+
+    probe_steps = steps
+
+    def find_step(label: str, *needles: str) -> dict[str, Any]:
+        matches = [
+            step
+            for step in probe_steps
+            if all(needle in str(step.get("run", "")) for needle in needles)
+        ]
+        if len(matches) != 1:
+            raise AssertionError(
+                f"probe-control must define exactly one {label} step"
+            )
+        return matches[0]
+
+    gofmt_step = find_step("gofmt", "gofmt -l .")
+    if "unformatted" not in str(gofmt_step.get("run", "")):
+        raise AssertionError(
+            "probe-control gofmt check must fail when gofmt lists files"
+        )
+    if "set -euo pipefail" not in str(gofmt_step.get("run", "")):
+        raise AssertionError(
+            "probe-control gofmt check must fail closed with set -euo pipefail"
+        )
+    find_step("build", "go build ./...")
+    find_step("vet", "go vet ./...")
+    find_step("test", "go test -count=1 ./...")
+    find_step("race", "go test -count=1 -race ./...")
+
+    serialized = json.dumps(job, sort_keys=True)
+    if "secrets." in serialized or "secrets[" in serialized:
+        raise AssertionError("probe-control must not reference repository secrets")
+    return (
+        "probe-control runs Go "
+        f"{PROBE_CONTROL_GO_VERSION} gofmt/build/vet/test/race tests and is "
+        "wired into the CI gate"
     )
 
 
@@ -3497,6 +3644,7 @@ def main() -> int:
         ("poc-tools-job", check_poc_tools_job),
         ("db-fixtures-job", check_db_fixtures_job),
         ("db-runtime-job", check_db_runtime_job),
+        ("probe-control-job", check_probe_control_job),
         ("no-secrets", check_no_secrets),
         ("artifact-reuse", check_artifact_flow),
         ("capture-artifact-coordinates", check_capture_artifact_coordinates),

@@ -21,6 +21,18 @@ func md5HexBytes(data []byte) string {
 	return hex.EncodeToString(sum[:])
 }
 
+// IntegrityKeySize is the frozen local integrity.key length (contract §6.1/A8):
+// exactly 32 CSPRNG bytes. Every MAC generation, MAC verification, and key
+// load entry point rejects any other length as an unavailable key.
+const IntegrityKeySize = 32
+
+func validateIntegrityKey(key []byte) *ValidationError {
+	if len(key) != IntegrityKeySize {
+		return fail(ERR_INTEGRITY_KEY_UNAVAILABLE, "integrity.key")
+	}
+	return nil
+}
+
 func hmacHexBytes(key, data []byte) string {
 	m := hmac.New(sha256.New, key)
 	_, _ = m.Write(data)
@@ -44,8 +56,8 @@ func DomainMD5Hex(domain string, v Value) (string, *ValidationError) {
 }
 
 func DomainHMACHex(key []byte, domain string, v Value) (string, *ValidationError) {
-	if len(key) == 0 {
-		return "", fail(ERR_INTEGRITY_KEY_UNAVAILABLE, "integrity.key")
+	if err := validateIntegrityKey(key); err != nil {
+		return "", err
 	}
 	canon, err := Canonicalize(v)
 	if err != nil {

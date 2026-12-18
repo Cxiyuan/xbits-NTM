@@ -33,8 +33,11 @@ func ParseRecoveryReceiptValue(v Value) (RecoveryReceipt, *ValidationError) {
 	if err != nil {
 		return RecoveryReceipt{}, err
 	}
-	if err := requireSchema(fields, SchemaRecoveryReceipt, "recovery_receipt"); err != nil {
-		return RecoveryReceipt{}, err
+	// A receipt that is not the frozen v1 schema is an incomplete
+	// initialization, not a generic schema failure: the only safe response is
+	// root reinitialization (frozen recovery.bad_receipt_mutations).
+	if schema, err := stringField(fields, "schema", "recovery_receipt"); err != nil || schema != SchemaRecoveryReceipt {
+		return RecoveryReceipt{}, fail(ERR_INCOMPLETE_INITIALIZATION, "recovery_receipt.schema")
 	}
 	txid, err := stringField(fields, "reinit_txid", "recovery_receipt")
 	if err != nil || !isUUIDv4(txid) {
