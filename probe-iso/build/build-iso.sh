@@ -386,6 +386,34 @@ PY
     echo "autoinstall hash differs from the build input: $iso_autoinstall != $autoinstall_sha256" >&2
     exit 1
   fi
+
+  if [ "${PROBE_INSTALL_UI:-0}" = "1" ]; then
+    python3 - "$smoke/autoinstall.yaml" <<'PY'
+import pathlib
+import sys
+import yaml
+
+document = yaml.safe_load(pathlib.Path(sys.argv[1]).read_text(encoding="utf-8"))
+autoinstall = document.get("autoinstall") or {}
+sections = autoinstall.get("interactive-sections") or []
+if "network" not in sections:
+    raise SystemExit("integrated autoinstall is missing the interactive network section")
+early = " ".join(autoinstall.get("early-commands") or [])
+late = " ".join(autoinstall.get("late-commands") or [])
+if "installer-early-command.sh" not in early:
+    raise SystemExit("integrated autoinstall is missing the hardware early-command")
+if "installer-late-capture.sh" not in late:
+    raise SystemExit("integrated autoinstall is missing the network capture late-command")
+PY
+    spike_listing="$(xorriso -indev "$ISO_PATH" -ls /xbits/spike 2>/dev/null | awk '{print $NF}' | tr -d "'")"
+    for name in hardware-check.sh installer-early-command.sh installer-late-capture.sh; do
+      grep -Fxq "$name" <<<"$spike_listing" || {
+        echo "integrated ISO is missing /xbits/spike/$name" >&2
+        exit 1
+      }
+    done
+    log "integrated install UI checks passed (hardware gate, network section, role capture hooks)"
+  fi
   local expected
   expected="$(awk '$2 == "installer/xbits-probe-firstboot.sh" {print $1}' \
     "$PAYLOAD/SHA256SUMS")"
@@ -430,6 +458,7 @@ show_summary() {
     echo "- ISO bytes: \`$iso_size\`"
     echo "- engine images run: \`$ENGINE_IMAGES_RUN_ID\`"
     echo "- payload files: \`$(find "$PAYLOAD" -type f | wc -l)\`"
+    echo "- install_ui: \`${PROBE_INSTALL_UI:-0}\`"
   } >> "${GITHUB_STEP_SUMMARY:-/dev/stdout}"
   log "built $ISO_NAME ($iso_size bytes, sha256 $iso_sha)"
 }

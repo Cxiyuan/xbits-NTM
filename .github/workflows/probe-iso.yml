@@ -88,7 +88,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          shellcheck -x probe-iso/build/build-iso.sh probe-iso/installer/*.sh
+          shellcheck -x probe-iso/build/build-iso.sh probe-iso/installer/*.sh probe-iso/spike/*.sh
 
       - name: Run probe ISO contract tests and repository health
         shell: bash
@@ -97,6 +97,7 @@ jobs:
           BASE_SHA: ${{ github.event.pull_request.base.sha || '' }}
         run: |
           set -euo pipefail
+          bash probe-iso/spike/selftest.sh
           python3 -B -m unittest -v tests.ci.test_probe_iso
           python3 -B scripts/ci/repo_health.py
 
