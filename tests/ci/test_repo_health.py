@@ -1,8 +1,11 @@
 from __future__ import annotations
 
+import contextlib
 import copy
 import importlib.util
+import io
 import os
+import shutil
 import tempfile
 import unittest
 from pathlib import Path
@@ -1064,6 +1067,113 @@ class ProbeControlCiRepoTests(unittest.TestCase):
             with self.subTest(name=name):
                 with self.assertRaisesRegex(AssertionError, pattern):
                     self.rh.check_probe_control_job(mutated)
+
+    def run_full_repo_health(self, mutate) -> tuple[int, str]:
+        temp_root = Path(tempfile.mkdtemp(dir=self.rh.ROOT))
+        workflow_dir = temp_root / "workflows"
+        workflow_dir.mkdir()
+        for source in self.rh.WORKFLOW_DIR.glob("*.yml"):
+            shutil.copy(source, workflow_dir / source.name)
+        workflow = copy.deepcopy(self.ci)
+        mutate(workflow)
+        ci_path = workflow_dir / "ci.yml"
+        ci_path.write_text(
+            yaml.safe_dump(workflow, sort_keys=False), encoding="utf-8"
+        )
+
+        saved = (
+            self.rh.WORKFLOW_DIR,
+            self.rh.CI_WORKFLOW,
+            self.rh.ENGINE_IMAGE_WORKFLOW,
+            self.rh.RULES_IMAGE_WORKFLOW,
+            self.rh.REPORT_PATH,
+        )
+        self.rh.WORKFLOW_DIR = workflow_dir
+        self.rh.CI_WORKFLOW = ci_path
+        self.rh.ENGINE_IMAGE_WORKFLOW = workflow_dir / "engine-images.yml"
+        self.rh.RULES_IMAGE_WORKFLOW = workflow_dir / "rules-image.yml"
+        self.rh.REPORT_PATH = temp_root / "repo-health.json"
+        output = io.StringIO()
+        try:
+            with contextlib.redirect_stdout(output):
+                return_code = self.rh.main()
+        finally:
+            (
+                self.rh.WORKFLOW_DIR,
+                self.rh.CI_WORKFLOW,
+                self.rh.ENGINE_IMAGE_WORKFLOW,
+                self.rh.RULES_IMAGE_WORKFLOW,
+                self.rh.REPORT_PATH,
+            ) = saved
+            shutil.rmtree(temp_root, ignore_errors=True)
+        return return_code, output.getvalue()
+
+    def test_workflow_root_env_and_defaults_are_rejected(self) -> None:
+        def mutated(mutate) -> dict:
+            workflow = copy.deepcopy(self.ci)
+            mutate(workflow)
+            return workflow
+
+        cases = (
+            (
+                "workflow env GOFLAGS",
+                lambda w: w.__setitem__("env", {"GOFLAGS": "-run=^$"}),
+            ),
+            (
+                "workflow env BASH_ENV",
+                lambda w: w.__setitem__("env", {"BASH_ENV": "/tmp/evil.sh"}),
+            ),
+            (
+                "workflow env empty",
+                lambda w: w.__setitem__("env", {}),
+            ),
+            (
+                "workflow defaults custom shell",
+                lambda w: w.__setitem__(
+                    "defaults", {"run": {"shell": 'bash -c "true {0}"'}}
+                ),
+            ),
+            (
+                "workflow defaults working-directory drift",
+                lambda w: w.__setitem__(
+                    "defaults", {"run": {"working-directory": "poc/probe-control/.."}}
+                ),
+            ),
+            (
+                "workflow defaults empty",
+                lambda w: w.__setitem__("defaults", {}),
+            ),
+        )
+        for name, mutate in cases:
+            with self.subTest(name=name):
+                with self.assertRaisesRegex(
+                    AssertionError, "ci.yml workflow must not define"
+                ):
+                    self.rh.check_probe_control_job(mutated(mutate))
+
+    def test_full_repo_health_fails_for_workflow_root_overrides(self) -> None:
+        cases = (
+            (
+                "workflow env GOFLAGS",
+                lambda w: w.__setitem__("env", {"GOFLAGS": "-run=^$"}),
+            ),
+            (
+                "workflow env BASH_ENV",
+                lambda w: w.__setitem__("env", {"BASH_ENV": "/tmp/evil.sh"}),
+            ),
+            (
+                "workflow defaults custom shell",
+                lambda w: w.__setitem__(
+                    "defaults", {"run": {"shell": 'bash -c "true {0}"'}}
+                ),
+            ),
+        )
+        for name, mutate in cases:
+            with self.subTest(name=name):
+                return_code, output = self.run_full_repo_health(mutate)
+                self.assertNotEqual(return_code, 0)
+                self.assertIn("[fail] probe-control-job", output)
+                self.assertIn("ci.yml workflow must not define", output)
 
     def test_probe_control_path_filters_must_include_package(self) -> None:
         filtered = copy.deepcopy(self.ci)

@@ -1448,6 +1448,17 @@ def _probe_control_check_step(
 
 
 def check_probe_control_job(workflow: dict[str, Any]) -> str:
+    if not isinstance(workflow, dict):
+        raise AssertionError("ci.yml must be a mapping")
+    # GitHub inherits workflow-level env/defaults into every job, so a fixed
+    # step script is only a guarantee when the workflow root defines neither.
+    # The repository has no workflow-level env/defaults; keep it that way
+    # unless a future allowlist proves probe-control is unaffected.
+    _probe_control_reject_keys(
+        workflow,
+        frozenset({"env", "defaults"}),
+        "ci.yml workflow",
+    )
     jobs = workflow.get("jobs", {})
     job = jobs.get(PROBE_CONTROL_JOB)
     if not isinstance(job, dict):
