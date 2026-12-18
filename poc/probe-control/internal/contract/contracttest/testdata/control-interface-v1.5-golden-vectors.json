@@ -1,0 +1,3273 @@
+{
+  "admin_challenge": {
+    "binding_input": {
+      "challenge_id": "dddddddd-dddd-4ddd-8ddd-dddddddddddd",
+      "expires_at": "2026-12-16T12:02:00Z",
+      "identity_epoch": "33333333-3333-4333-8333-333333333333",
+      "issued_at": "2026-12-16T12:01:00Z",
+      "keyring_revision": 1,
+      "nonce": "EEEEEEEEEEEEEEEEEEEEEE",
+      "operation": "reset",
+      "probe_id": "probe-19644-01",
+      "reason": "operator reset for contract test",
+      "request_id": "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
+      "requester_gid": 1001,
+      "requester_uid": 1000,
+      "reset_generation": 0,
+      "schema": "xbits.probe-control.admin-challenge-binding.v1",
+      "state_revision": 1,
+      "target_sha256": "1cc3c3e10bc86c1da231a522db27534a99fdbe8ed5255684fb7d19a1b1d5eaa0"
+    },
+    "binding_sha256": "a54e53f49a52f9b6d8b7d79e53b7aca58dea3ae7d2902536d29c4de0cf3216d8",
+    "target": {
+      "identity_epoch": "33333333-3333-4333-8333-333333333333",
+      "observation_sha256": "a25a62cb55e3dd126c516815663e8f264f95c57d89b7fc6a20255736225344fd",
+      "reset_generation": 0
+    },
+    "target_sha256": "1cc3c3e10bc86c1da231a522db27534a99fdbe8ed5255684fb7d19a1b1d5eaa0"
+  },
+  "audit_ack": {
+    "ack_fields_digest_sha256": "cbcc46914582cba2e1da0f685ce23b81650f20ed7e44c218c4f73b3f87572173",
+    "input_without_signature": {
+      "accepted": true,
+      "ack_seq": 1,
+      "batch_digest_sha256": "d7f9c3e2a92ebc4bfa2b71da639c4d7635ae2409a7d95c195a91d2351a91c07f",
+      "batch_id": "99999999-9999-4999-8999-999999999999",
+      "expires_at": "2026-12-16T12:05:02Z",
+      "generated_at": "2026-12-16T12:00:02Z",
+      "identity_epoch": "33333333-3333-4333-8333-333333333333",
+      "last_seq": 2,
+      "platform_records_digest_sha256": "b09ea5f80a6b9e602343067497614009c76254415550981c500d2a1074f206d4",
+      "platform_state_revision": 1,
+      "probe_id": "probe-19644-01",
+      "reason_code": null,
+      "retryable": false,
+      "schema": "xbits.probe-control.audit-ack.v1"
+    },
+    "signed_preimage_length": 581,
+    "signed_preimage_sha256": "bb3195ac926ef3ea6a4b6118a49f9d76e40dac15b6c8848335bbb7cd8d110620"
+  },
+  "audit_ack_policy": {
+    "base_ack_fields_digest_sha256": "cbcc46914582cba2e1da0f685ce23b81650f20ed7e44c218c4f73b3f87572173",
+    "base_ack_without_signature": {
+      "accepted": true,
+      "ack_seq": 1,
+      "batch_digest_sha256": "d7f9c3e2a92ebc4bfa2b71da639c4d7635ae2409a7d95c195a91d2351a91c07f",
+      "batch_id": "99999999-9999-4999-8999-999999999999",
+      "expires_at": "2026-12-16T12:05:02Z",
+      "generated_at": "2026-12-16T12:00:02Z",
+      "identity_epoch": "33333333-3333-4333-8333-333333333333",
+      "last_seq": 2,
+      "platform_records_digest_sha256": "b09ea5f80a6b9e602343067497614009c76254415550981c500d2a1074f206d4",
+      "platform_state_revision": 1,
+      "probe_id": "probe-19644-01",
+      "reason_code": null,
+      "retryable": false,
+      "schema": "xbits.probe-control.audit-ack.v1"
+    },
+    "covered_fields": [
+      "accepted",
+      "ack_seq",
+      "batch_digest_sha256",
+      "batch_id",
+      "expires_at",
+      "generated_at",
+      "identity_epoch",
+      "last_seq",
+      "platform_records_digest_sha256",
+      "platform_state_revision",
+      "probe_id",
+      "reason_code",
+      "retryable",
+      "schema"
+    ],
+    "exact_duplicate": {
+      "ack_fields_digest_sha256": "cbcc46914582cba2e1da0f685ce23b81650f20ed7e44c218c4f73b3f87572173",
+      "ack_without_signature": {
+        "accepted": true,
+        "ack_seq": 1,
+        "batch_digest_sha256": "d7f9c3e2a92ebc4bfa2b71da639c4d7635ae2409a7d95c195a91d2351a91c07f",
+        "batch_id": "99999999-9999-4999-8999-999999999999",
+        "expires_at": "2026-12-16T12:05:02Z",
+        "generated_at": "2026-12-16T12:00:02Z",
+        "identity_epoch": "33333333-3333-4333-8333-333333333333",
+        "last_seq": 2,
+        "platform_records_digest_sha256": "b09ea5f80a6b9e602343067497614009c76254415550981c500d2a1074f206d4",
+        "platform_state_revision": 1,
+        "probe_id": "probe-19644-01",
+        "reason_code": null,
+        "retryable": false,
+        "schema": "xbits.probe-control.audit-ack.v1"
+      },
+      "expected": {
+        "audit_append": false,
+        "cursor_change": false,
+        "outcome": "DUPLICATE_NOOP",
+        "reconcile_run": false
+      },
+      "kind": "same_ack_seq_exact_duplicate",
+      "non_signature_field_change_requires_higher_ack_seq": true,
+      "persisted_ack_fields_digest_sha256": "cbcc46914582cba2e1da0f685ce23b81650f20ed7e44c218c4f73b3f87572173",
+      "persisted_ack_seq": 1,
+      "platform_reissue_rule": "resend the same ack_without_signature exactly; re-signing with a current active/retiring key does not change ack_fields_digest_sha256"
+    },
+    "persisted_digest_null_same_seq": {
+      "ack_fields_digest_sha256": "cbcc46914582cba2e1da0f685ce23b81650f20ed7e44c218c4f73b3f87572173",
+      "ack_without_signature": {
+        "accepted": true,
+        "ack_seq": 1,
+        "batch_digest_sha256": "d7f9c3e2a92ebc4bfa2b71da639c4d7635ae2409a7d95c195a91d2351a91c07f",
+        "batch_id": "99999999-9999-4999-8999-999999999999",
+        "expires_at": "2026-12-16T12:05:02Z",
+        "generated_at": "2026-12-16T12:00:02Z",
+        "identity_epoch": "33333333-3333-4333-8333-333333333333",
+        "last_seq": 2,
+        "platform_records_digest_sha256": "b09ea5f80a6b9e602343067497614009c76254415550981c500d2a1074f206d4",
+        "platform_state_revision": 1,
+        "probe_id": "probe-19644-01",
+        "reason_code": null,
+        "retryable": false,
+        "schema": "xbits.probe-control.audit-ack.v1"
+      },
+      "expected": {
+        "cursor_change": false,
+        "outcome": "ERR_AUDIT_ACK_MISMATCH",
+        "reconcile_run": false
+      },
+      "kind": "same_ack_seq_unverifiable_prior",
+      "persisted_ack_fields_digest_sha256": null,
+      "persisted_ack_seq": 1
+    },
+    "same_seq_mutations": [
+      {
+        "ack_fields_digest_sha256": "f98041ce360dce870caa8550f0d7338bbb822e3cb6094114aa262943c1e4c453",
+        "ack_without_signature": {
+          "accepted": true,
+          "ack_seq": 1,
+          "batch_digest_sha256": "d7f9c3e2a92ebc4bfa2b71da639c4d7635ae2409a7d95c195a91d2351a91c07f",
+          "batch_id": "99999999-9999-4999-8999-999999999999",
+          "expires_at": "2026-12-16T12:05:02Z",
+          "generated_at": "2026-12-16T12:00:02Z",
+          "identity_epoch": "33333333-3333-4333-8333-333333333333",
+          "last_seq": 2,
+          "platform_records_digest_sha256": "b09ea5f80a6b9e602343067497614009c76254415550981c500d2a1074f206d4",
+          "platform_state_revision": 2,
+          "probe_id": "probe-19644-01",
+          "reason_code": null,
+          "retryable": false,
+          "schema": "xbits.probe-control.audit-ack.v1"
+        },
+        "expected": {
+          "cursor_change": false,
+          "outcome": "ERR_AUDIT_ACK_MISMATCH",
+          "reconcile_run": false
+        },
+        "id": "platform_state_revision_changed",
+        "kind": "same_ack_seq_field_mutation",
+        "persisted_ack_fields_digest_sha256": null,
+        "persisted_ack_seq": 1
+      },
+      {
+        "ack_fields_digest_sha256": "f2fab862f1fedc96944b10044e902bf8af2b5cc5718e17ea432d3a928270de5f",
+        "ack_without_signature": {
+          "accepted": true,
+          "ack_seq": 1,
+          "batch_digest_sha256": "d7f9c3e2a92ebc4bfa2b71da639c4d7635ae2409a7d95c195a91d2351a91c07f",
+          "batch_id": "99999999-9999-4999-8999-999999999999",
+          "expires_at": "2026-12-16T12:05:02Z",
+          "generated_at": "2026-12-16T12:00:02Z",
+          "identity_epoch": "33333333-3333-4333-8333-333333333333",
+          "last_seq": 2,
+          "platform_records_digest_sha256": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+          "platform_state_revision": 1,
+          "probe_id": "probe-19644-01",
+          "reason_code": null,
+          "retryable": false,
+          "schema": "xbits.probe-control.audit-ack.v1"
+        },
+        "expected": {
+          "cursor_change": false,
+          "outcome": "ERR_AUDIT_ACK_MISMATCH",
+          "reconcile_run": false
+        },
+        "id": "platform_records_digest_changed",
+        "kind": "same_ack_seq_field_mutation",
+        "persisted_ack_fields_digest_sha256": null,
+        "persisted_ack_seq": 1
+      },
+      {
+        "ack_fields_digest_sha256": "5113a6a45d7a887c4a4c52e67fe88163d97165377b0b3f7ef28535da832c9dca",
+        "ack_without_signature": {
+          "accepted": true,
+          "ack_seq": 1,
+          "batch_digest_sha256": "d7f9c3e2a92ebc4bfa2b71da639c4d7635ae2409a7d95c195a91d2351a91c07f",
+          "batch_id": "99999999-9999-4999-8999-999999999999",
+          "expires_at": "2026-12-16T12:05:02Z",
+          "generated_at": "2026-12-16T12:00:03Z",
+          "identity_epoch": "33333333-3333-4333-8333-333333333333",
+          "last_seq": 2,
+          "platform_records_digest_sha256": "b09ea5f80a6b9e602343067497614009c76254415550981c500d2a1074f206d4",
+          "platform_state_revision": 1,
+          "probe_id": "probe-19644-01",
+          "reason_code": null,
+          "retryable": false,
+          "schema": "xbits.probe-control.audit-ack.v1"
+        },
+        "expected": {
+          "cursor_change": false,
+          "outcome": "ERR_AUDIT_ACK_MISMATCH",
+          "reconcile_run": false
+        },
+        "id": "generated_at_changed",
+        "kind": "same_ack_seq_field_mutation",
+        "persisted_ack_fields_digest_sha256": null,
+        "persisted_ack_seq": 1
+      },
+      {
+        "ack_fields_digest_sha256": "988954264d847262398c9781d1b66359aaaad80fdcaa7e99a1450383b07bd192",
+        "ack_without_signature": {
+          "accepted": true,
+          "ack_seq": 1,
+          "batch_digest_sha256": "d7f9c3e2a92ebc4bfa2b71da639c4d7635ae2409a7d95c195a91d2351a91c07f",
+          "batch_id": "99999999-9999-4999-8999-999999999999",
+          "expires_at": "2026-12-16T12:05:01Z",
+          "generated_at": "2026-12-16T12:00:02Z",
+          "identity_epoch": "33333333-3333-4333-8333-333333333333",
+          "last_seq": 2,
+          "platform_records_digest_sha256": "b09ea5f80a6b9e602343067497614009c76254415550981c500d2a1074f206d4",
+          "platform_state_revision": 1,
+          "probe_id": "probe-19644-01",
+          "reason_code": null,
+          "retryable": false,
+          "schema": "xbits.probe-control.audit-ack.v1"
+        },
+        "expected": {
+          "cursor_change": false,
+          "outcome": "ERR_AUDIT_ACK_MISMATCH",
+          "reconcile_run": false
+        },
+        "id": "expires_at_changed",
+        "kind": "same_ack_seq_field_mutation",
+        "persisted_ack_fields_digest_sha256": null,
+        "persisted_ack_seq": 1
+      }
+    ]
+  },
+  "audit_batch": {
+    "batch_digest_sha256": "d7f9c3e2a92ebc4bfa2b71da639c4d7635ae2409a7d95c195a91d2351a91c07f",
+    "input_without_batch_digest": {
+      "applied_records_digest_sha256": "b09ea5f80a6b9e602343067497614009c76254415550981c500d2a1074f206d4",
+      "applied_state_revision": 1,
+      "batch_id": "99999999-9999-4999-8999-999999999999",
+      "events": [
+        {
+          "event_hash": "c2b718e0103ed6ef0834f0d0eabf215816d459b02057930f5d1f3d85eae4b429",
+          "event_id": "77777777-7777-4777-8777-777777777777",
+          "identity_epoch": "33333333-3333-4333-8333-333333333333",
+          "occurred_at": "2026-12-16T12:00:00Z",
+          "payload": {
+            "actor": {
+              "role": "admin",
+              "subject": "admin:alice"
+            },
+            "bootstrap_keyring_sha256": "d619bdb8b8f342b64a7d2fa9678a1ad4d81901f7131f5b2dae7141bb7a585b45",
+            "client_public_key_fingerprint_sha256": "39f713d0a644253f04529421b9f51b9b08979d08295959c4f3990ee617f5139f",
+            "identity_epoch": "33333333-3333-4333-8333-333333333333",
+            "keyring_revision": 1,
+            "keyring_sha256": "6f775c57b56e04111e780a809b1204067b34389c5589ad394028640287eff33c",
+            "previous_identity_epoch": null,
+            "reason": "initial install",
+            "recovery_evidence_sha256": null,
+            "reset_generation": 0
+          },
+          "prev_hash": "0000000000000000000000000000000000000000000000000000000000000000",
+          "probe_id": "probe-19644-01",
+          "schema": "xbits.probe-control.audit-event.v1",
+          "seq": 1,
+          "type": "ADMIN_INIT"
+        },
+        {
+          "event_hash": "7ecd99ebd1cf2cb95073f7974b4f774871484eb71fc352c929615c297693a675",
+          "event_id": "88888888-8888-4888-8888-888888888888",
+          "identity_epoch": "33333333-3333-4333-8333-333333333333",
+          "occurred_at": "2026-12-16T12:00:01Z",
+          "payload": {
+            "active_rule_count": 1,
+            "applied_at": "2026-12-16T12:00:01Z",
+            "apply_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+            "component": "capture-gateway",
+            "record_count": 1,
+            "records_digest_sha256": "b09ea5f80a6b9e602343067497614009c76254415550981c500d2a1074f206d4",
+            "state_revision": 1
+          },
+          "prev_hash": "c2b718e0103ed6ef0834f0d0eabf215816d459b02057930f5d1f3d85eae4b429",
+          "probe_id": "probe-19644-01",
+          "schema": "xbits.probe-control.audit-event.v1",
+          "seq": 2,
+          "type": "STATE_APPLIED"
+        }
+      ],
+      "first_seq": 1,
+      "identity_epoch": "33333333-3333-4333-8333-333333333333",
+      "last_seq": 2,
+      "probe_id": "probe-19644-01",
+      "schema": "xbits.probe-control.audit-batch.v1"
+    }
+  },
+  "audit_events": {
+    "genesis_admin_init": {
+      "canonical_event_sha256": "6a5d9e2cb38deb68a8cf829d04b30f3fb7d1dfd29e1488953d717c9870b0c214",
+      "event_hash": "c2b718e0103ed6ef0834f0d0eabf215816d459b02057930f5d1f3d85eae4b429",
+      "event_mac_test_only": "990677959fb919a47ed7dc373836eab8efda8ae6c51d019d61245fd9776c630c",
+      "input_without_hash_mac": {
+        "event_id": "77777777-7777-4777-8777-777777777777",
+        "identity_epoch": "33333333-3333-4333-8333-333333333333",
+        "occurred_at": "2026-12-16T12:00:00Z",
+        "payload": {
+          "actor": {
+            "role": "admin",
+            "subject": "admin:alice"
+          },
+          "bootstrap_keyring_sha256": "d619bdb8b8f342b64a7d2fa9678a1ad4d81901f7131f5b2dae7141bb7a585b45",
+          "client_public_key_fingerprint_sha256": "39f713d0a644253f04529421b9f51b9b08979d08295959c4f3990ee617f5139f",
+          "identity_epoch": "33333333-3333-4333-8333-333333333333",
+          "keyring_revision": 1,
+          "keyring_sha256": "6f775c57b56e04111e780a809b1204067b34389c5589ad394028640287eff33c",
+          "previous_identity_epoch": null,
+          "reason": "initial install",
+          "recovery_evidence_sha256": null,
+          "reset_generation": 0
+        },
+        "prev_hash": "0000000000000000000000000000000000000000000000000000000000000000",
+        "probe_id": "probe-19644-01",
+        "schema": "xbits.probe-control.audit-event.v1",
+        "seq": 1,
+        "type": "ADMIN_INIT"
+      }
+    },
+    "second_applied": {
+      "canonical_event_sha256": "e0e619a483b4597f97c14d172fe4869f02b787f59957d19be64e7eb95df5711a",
+      "event_hash": "7ecd99ebd1cf2cb95073f7974b4f774871484eb71fc352c929615c297693a675",
+      "event_mac_test_only": "4001a4bc756268a740b41184bf4677d59ffe2696e58c654bad4c520b61114ae4",
+      "input_without_hash_mac": {
+        "event_id": "88888888-8888-4888-8888-888888888888",
+        "identity_epoch": "33333333-3333-4333-8333-333333333333",
+        "occurred_at": "2026-12-16T12:00:01Z",
+        "payload": {
+          "active_rule_count": 1,
+          "applied_at": "2026-12-16T12:00:01Z",
+          "apply_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+          "component": "capture-gateway",
+          "record_count": 1,
+          "records_digest_sha256": "b09ea5f80a6b9e602343067497614009c76254415550981c500d2a1074f206d4",
+          "state_revision": 1
+        },
+        "prev_hash": "c2b718e0103ed6ef0834f0d0eabf215816d459b02057930f5d1f3d85eae4b429",
+        "probe_id": "probe-19644-01",
+        "schema": "xbits.probe-control.audit-event.v1",
+        "seq": 2,
+        "type": "STATE_APPLIED"
+      }
+    },
+    "third_ack": {
+      "canonical_event_sha256": "b7a2d25e43adeec012755be28366f06ccd39ba82c0c6fdfcfda79bb4f8a427a5",
+      "event_hash": "70937c06f9e886ce7c46f45445bbf04f26092621b0cf6a7f772ee369dda4c71c",
+      "event_mac_test_only": "743ee62cf4b9a49bb5c2077fb5ddaef86a5735af90bc6e81e0bd4dba7aad91af",
+      "input_without_hash_mac": {
+        "event_id": "99999999-9999-4999-8999-999999999998",
+        "identity_epoch": "33333333-3333-4333-8333-333333333333",
+        "occurred_at": "2026-12-16T12:00:03Z",
+        "payload": {
+          "ack_fields_digest_sha256": "cbcc46914582cba2e1da0f685ce23b81650f20ed7e44c218c4f73b3f87572173",
+          "ack_seq": 1,
+          "acked_last_seq": 2,
+          "batch_id": "99999999-9999-4999-8999-999999999999",
+          "first_seq": 1,
+          "platform_records_digest_sha256": "b09ea5f80a6b9e602343067497614009c76254415550981c500d2a1074f206d4",
+          "platform_state_revision": 1
+        },
+        "prev_hash": "7ecd99ebd1cf2cb95073f7974b4f774871484eb71fc352c929615c297693a675",
+        "probe_id": "probe-19644-01",
+        "schema": "xbits.probe-control.audit-event.v1",
+        "seq": 3,
+        "type": "AUDIT_BATCH_ACKED"
+      }
+    }
+  },
+  "commands": {
+    "release_unicode_null": {
+      "input": {
+        "actor": {
+          "role": "admin",
+          "subject": "admin:张伟"
+        },
+        "analysis_conclusion_ref": null,
+        "command_id": "44444444-4444-4444-8444-444444444444",
+        "content_sha256": "2f83bfee22479e29ecdaec24fb8ba92240ba6a18c310d73f46f49220ae33a005",
+        "expires_at": "2026-12-16T14:00:00Z",
+        "iface": "poc1",
+        "issued_at": "2026-12-16T12:30:00Z",
+        "md5": "2c4cdab897cc289c943a2c7707046d24",
+        "nonce": "BBBBBBBBBBBBBBBBBBBBBB",
+        "not_before": "2026-12-16T12:30:00Z",
+        "params": {
+          "suppression_id": "22222222-2222-4222-8222-222222222222",
+          "target_command_id": "11111111-1111-4111-8111-111111111111"
+        },
+        "probe_id": "probe-19644-01",
+        "reason_code": "R_S1_ADMIN_RELEASE",
+        "revision": 2,
+        "schema": "xbits.probe-control.command.v1",
+        "tombstone": false,
+        "type": "release_recording",
+        "version": 1
+      },
+      "signed_without_signature": {
+        "canonical_body_sha256": "bce46723f168b028d3d84a6a5b5c4541298b39fd4857f885aef5ce62a623c062",
+        "canonical_without_signature_sha256": "8a87c3f01344df3957e8888d38c8b4f81997f6459dcd870fe561da79d56bbb58",
+        "content_sha256": "2f83bfee22479e29ecdaec24fb8ba92240ba6a18c310d73f46f49220ae33a005",
+        "md5": "2c4cdab897cc289c943a2c7707046d24",
+        "signed_preimage_length": 738
+      }
+    },
+    "stop_ipv4": {
+      "input": {
+        "actor": {
+          "role": "admin",
+          "subject": "admin:alice"
+        },
+        "command_id": "11111111-1111-4111-8111-111111111111",
+        "content_sha256": "65b90af4b81973638e277a49b56e267e0ec267d01ddfa73cd3af8a16bba45a50",
+        "expires_at": "2026-12-16T13:00:00Z",
+        "iface": "poc1",
+        "issued_at": "2026-12-16T12:00:00Z",
+        "md5": "2e3a0a1592719239adba2fe4382c6694",
+        "nonce": "AAAAAAAAAAAAAAAAAAAAAA",
+        "not_before": "2026-12-16T12:00:00Z",
+        "params": {
+          "rev": 1,
+          "sid": 2100101,
+          "suppression_id": "22222222-2222-4222-8222-222222222222",
+          "tuple": {
+            "dst_ip": "10.0.0.20",
+            "dst_port": 443,
+            "protocol": "tcp",
+            "src_ip": "10.0.0.10",
+            "src_port": 54321
+          },
+          "unit": "rule_tuple"
+        },
+        "probe_id": "probe-19644-01",
+        "reason_code": "R_FALSE_POSITIVE_WEB_SCANNER",
+        "revision": 1,
+        "schema": "xbits.probe-control.command.v1",
+        "tombstone": false,
+        "type": "stop_recording",
+        "version": 1
+      },
+      "signed_without_signature": {
+        "canonical_body_sha256": "07691b7d695189fd793c9de7126d37df71a77eb9865df63f10ea7d33ff0ee133",
+        "canonical_without_signature_sha256": "45cb68cd926df52defdf49c5788a6efa566d26e9d6b51994371639dd2510e175",
+        "content_sha256": "65b90af4b81973638e277a49b56e267e0ec267d01ddfa73cd3af8a16bba45a50",
+        "md5": "2e3a0a1592719239adba2fe4382c6694",
+        "signed_preimage_length": 797
+      }
+    },
+    "stop_ipv6_icmp": {
+      "input": {
+        "actor": {
+          "role": "admin",
+          "subject": "admin:alice"
+        },
+        "command_id": "55555555-5555-4555-8555-555555555555",
+        "content_sha256": "b2b37256fbd3a73edfb4af53a8c7d199ec0cb25c1ed65768610fd07976bb0eef",
+        "expires_at": "2026-12-16T15:00:00Z",
+        "iface": "poc1",
+        "issued_at": "2026-12-16T13:00:00Z",
+        "md5": "77153ca5d02d8ca10500b33125a0e6ae",
+        "nonce": "CCCCCCCCCCCCCCCCCCCCCC",
+        "not_before": "2026-12-16T13:00:00Z",
+        "params": {
+          "rev": 3,
+          "sid": 2100102,
+          "suppression_id": "66666666-6666-4666-8666-666666666666",
+          "tuple": {
+            "dst_ip": "ff02::1",
+            "dst_port": null,
+            "protocol": "icmp",
+            "src_ip": "fe80::1",
+            "src_port": null
+          },
+          "unit": "rule_tuple"
+        },
+        "probe_id": "probe-19644-01",
+        "reason_code": "R_S1_ADMIN_STOP",
+        "revision": 3,
+        "schema": "xbits.probe-control.command.v1",
+        "tombstone": false,
+        "type": "stop_recording",
+        "version": 1
+      },
+      "signed_without_signature": {
+        "canonical_body_sha256": "27c70c5a018767642df1539889bfc38d9f92b016f626065a13e8d9d2b989e242",
+        "canonical_without_signature_sha256": "270d6899c8dcb5bfed581d507d5de1089da268924de49560ba9303acce8ab2ea",
+        "content_sha256": "b2b37256fbd3a73edfb4af53a8c7d199ec0cb25c1ed65768610fd07976bb0eef",
+        "md5": "77153ca5d02d8ca10500b33125a0e6ae",
+        "signed_preimage_length": 781
+      }
+    },
+    "tombstone_ipv6_icmp": {
+      "input": {
+        "actor": {
+          "role": "admin",
+          "subject": "admin:alice"
+        },
+        "command_id": "55555555-5555-4555-8555-555555555555",
+        "content_sha256": "a1692fa9dea57df42707a2f7e38fe700dcc50af174e7ceb117ac961b36252b6f",
+        "expires_at": "2026-12-16T15:00:00Z",
+        "iface": "poc1",
+        "issued_at": "2026-12-16T13:05:00Z",
+        "md5": "1502472ca4fc86f4b2d8616e4aed04ce",
+        "nonce": "DDDDDDDDDDDDDDDDDDDDDD",
+        "not_before": "2026-12-16T13:05:00Z",
+        "params": {
+          "rev": 3,
+          "sid": 2100102,
+          "suppression_id": "66666666-6666-4666-8666-666666666666",
+          "tuple": {
+            "dst_ip": "ff02::1",
+            "dst_port": null,
+            "protocol": "icmp",
+            "src_ip": "fe80::1",
+            "src_port": null
+          },
+          "unit": "rule_tuple"
+        },
+        "probe_id": "probe-19644-01",
+        "reason_code": "R_S1_ADMIN_TOMBSTONE",
+        "revision": 4,
+        "schema": "xbits.probe-control.command.v1",
+        "tombstone": true,
+        "type": "stop_recording",
+        "version": 1
+      },
+      "signed_without_signature": {
+        "canonical_body_sha256": "1aed8f1fdc29042da9f5a8a1780b5d58b172d9f65a663612562721ddb9919a62",
+        "canonical_without_signature_sha256": "1648845b19b73c80f41776129878823a059c47b76efde3fa6e40d0f0827443cc",
+        "content_sha256": "a1692fa9dea57df42707a2f7e38fe700dcc50af174e7ceb117ac961b36252b6f",
+        "md5": "1502472ca4fc86f4b2d8616e4aed04ce",
+        "signed_preimage_length": 785
+      }
+    }
+  },
+  "contract_version": "1.5",
+  "date": "2026-12-16",
+  "domains": {
+    "admin_challenge": "xbits.probe-control.admin-challenge.v1\n",
+    "audit_ack": "xbits.probe-control.audit-ack.v1\n",
+    "audit_batch": "xbits.probe-control.audit-batch.v1\n",
+    "audit_event": "xbits.probe-control.audit-event.v1\n",
+    "audit_event_mac": "xbits.probe-control.audit-event-mac.v1\n",
+    "command_sign": "xbits.probe-control.v1\n",
+    "content_md5": "xbits.probe-control.content-md5.v1\n",
+    "content_sha256": "xbits.probe-control.content-sha256.v1\n",
+    "envelope_sign": "xbits.probe-control.desired-state.v1\n",
+    "identity_mac": "xbits.probe-control.identity.v1\n",
+    "local_file_mac": "xbits.probe-control.local-file.v1\n",
+    "progress_mac": "xbits.probe-control.progress.v1\n",
+    "records_change_md5": "xbits.probe-control.records-change-md5.v1\n",
+    "records_digest": "xbits.probe-control.records-digest.v1\n",
+    "registration_status_sign": "xbits.probe-control.registration-status.v1\n",
+    "summary_sign": "xbits.probe-control.summary.v1\n"
+  },
+  "envelopes": {
+    "empty_clear": {
+      "input_without_signature": {
+        "actor": {
+          "role": "admin",
+          "subject": "admin:alice"
+        },
+        "change_reason_code": "R_S1_ADMIN_CLEAR",
+        "generated_at": "2026-12-16T13:07:00Z",
+        "probe_id": "probe-19644-01",
+        "record_count": 0,
+        "records": [],
+        "records_change_md5": "3584f239bfb6f1c55b274fe7c7f1291b",
+        "records_digest_sha256": "845a7cdce21548766ff91fac8c14f08bdea1061b215870d8211f1d341da58a0e",
+        "schema": "xbits.probe-control.desired-state.v1",
+        "state_revision": 5
+      },
+      "signed_preimage_sha256": "d47182565fd8a59cc17d88bd39e150bf0e66b38b573a7b2d73ec0b284cb99f8e"
+    },
+    "multi": {
+      "input_without_signature": {
+        "actor": {
+          "role": "admin",
+          "subject": "admin:alice"
+        },
+        "change_reason_code": "R_S1_CONTROL_SYNC",
+        "generated_at": "2026-12-16T13:06:00Z",
+        "probe_id": "probe-19644-01",
+        "record_count": 3,
+        "records": [
+          {
+            "actor": {
+              "role": "admin",
+              "subject": "admin:alice"
+            },
+            "command_id": "11111111-1111-4111-8111-111111111111",
+            "content_sha256": "65b90af4b81973638e277a49b56e267e0ec267d01ddfa73cd3af8a16bba45a50",
+            "expires_at": "2026-12-16T13:00:00Z",
+            "iface": "poc1",
+            "issued_at": "2026-12-16T12:00:00Z",
+            "md5": "2e3a0a1592719239adba2fe4382c6694",
+            "nonce": "AAAAAAAAAAAAAAAAAAAAAA",
+            "not_before": "2026-12-16T12:00:00Z",
+            "params": {
+              "rev": 1,
+              "sid": 2100101,
+              "suppression_id": "22222222-2222-4222-8222-222222222222",
+              "tuple": {
+                "dst_ip": "10.0.0.20",
+                "dst_port": 443,
+                "protocol": "tcp",
+                "src_ip": "10.0.0.10",
+                "src_port": 54321
+              },
+              "unit": "rule_tuple"
+            },
+            "probe_id": "probe-19644-01",
+            "reason_code": "R_FALSE_POSITIVE_WEB_SCANNER",
+            "revision": 1,
+            "schema": "xbits.probe-control.command.v1",
+            "tombstone": false,
+            "type": "stop_recording",
+            "version": 1
+          },
+          {
+            "actor": {
+              "role": "admin",
+              "subject": "admin:张伟"
+            },
+            "analysis_conclusion_ref": null,
+            "command_id": "44444444-4444-4444-8444-444444444444",
+            "content_sha256": "2f83bfee22479e29ecdaec24fb8ba92240ba6a18c310d73f46f49220ae33a005",
+            "expires_at": "2026-12-16T14:00:00Z",
+            "iface": "poc1",
+            "issued_at": "2026-12-16T12:30:00Z",
+            "md5": "2c4cdab897cc289c943a2c7707046d24",
+            "nonce": "BBBBBBBBBBBBBBBBBBBBBB",
+            "not_before": "2026-12-16T12:30:00Z",
+            "params": {
+              "suppression_id": "22222222-2222-4222-8222-222222222222",
+              "target_command_id": "11111111-1111-4111-8111-111111111111"
+            },
+            "probe_id": "probe-19644-01",
+            "reason_code": "R_S1_ADMIN_RELEASE",
+            "revision": 2,
+            "schema": "xbits.probe-control.command.v1",
+            "tombstone": false,
+            "type": "release_recording",
+            "version": 1
+          },
+          {
+            "actor": {
+              "role": "admin",
+              "subject": "admin:alice"
+            },
+            "command_id": "55555555-5555-4555-8555-555555555555",
+            "content_sha256": "a1692fa9dea57df42707a2f7e38fe700dcc50af174e7ceb117ac961b36252b6f",
+            "expires_at": "2026-12-16T15:00:00Z",
+            "iface": "poc1",
+            "issued_at": "2026-12-16T13:05:00Z",
+            "md5": "1502472ca4fc86f4b2d8616e4aed04ce",
+            "nonce": "DDDDDDDDDDDDDDDDDDDDDD",
+            "not_before": "2026-12-16T13:05:00Z",
+            "params": {
+              "rev": 3,
+              "sid": 2100102,
+              "suppression_id": "66666666-6666-4666-8666-666666666666",
+              "tuple": {
+                "dst_ip": "ff02::1",
+                "dst_port": null,
+                "protocol": "icmp",
+                "src_ip": "fe80::1",
+                "src_port": null
+              },
+              "unit": "rule_tuple"
+            },
+            "probe_id": "probe-19644-01",
+            "reason_code": "R_S1_ADMIN_TOMBSTONE",
+            "revision": 4,
+            "schema": "xbits.probe-control.command.v1",
+            "tombstone": true,
+            "type": "stop_recording",
+            "version": 1
+          }
+        ],
+        "records_change_md5": "8eab005a6a09ac00067aaf74bdf13e37",
+        "records_digest_sha256": "1e32b9a72fa66cf0fa3b942055b4e23316391193540681e577bc958ab928e681",
+        "schema": "xbits.probe-control.desired-state.v1",
+        "state_revision": 4
+      },
+      "signed_preimage_sha256": "66f0648a967044bcca3bcc6f21caf59643420b683f514362c62db8e103a31393"
+    }
+  },
+  "hmac_vectors": {
+    "ack_txn_mac": "ce11bbaf9033362b0e95d5b1c7c75aaa12273156c98804c1175a6805cd179713",
+    "audit_event_ack_mac": "743ee62cf4b9a49bb5c2077fb5ddaef86a5735af90bc6e81e0bd4dba7aad91af",
+    "audit_event_genesis_mac": "990677959fb919a47ed7dc373836eab8efda8ae6c51d019d61245fd9776c630c",
+    "audit_event_second_mac": "4001a4bc756268a740b41184bf4677d59ffe2696e58c654bad4c520b61114ae4",
+    "history_after_apply_mac": "d8f3ae5c01e594595f2268d514dc9a0e4638aa9756c40109557861c0c65fcb1b",
+    "history_mac": "1d0486df299c2a6bd1170edc8dc505996f4e25c06148e80838838f370f9eded6",
+    "identity_mac": "b825535d83ea13bb5e9491fd0b64d20735bbe7ca5626d9c54c5f13b6d5980bdc",
+    "init_swap_mac": "83c34da50a29eb026e88eda3b0a1b34f9faca1ddf6d82f8c35162e70121ba21e",
+    "key_hex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+    "key_properties": "public-test-only; not a production credential; 32 bytes 00..1f",
+    "keyring_mac": "26922f85b6960e0d89a0d082bdeddba233f916a205fd0a9bca80488cd52bef33",
+    "keyring_txn_mac": "b82ed9519257318d33f9c01248fd100ef27ddd56daef79559036225c088a5c29",
+    "progress_after_ack_mac": "e6b7daad0c29112f819b075985d92086e1f045072c8b7c124fbf077dc70f5672",
+    "progress_mac": "f72fd8d0cc1ff283ef425364c37413232765a552401b2bef3719621d2d44d8fa",
+    "reset_marker_mac": "5b0179fef2fe9876c4a4e7014f334b569a566e607ba5f2890263ff77539326bc"
+  },
+  "key_lifecycle": {
+    "cases": [
+      {
+        "expected": {
+          "error_code": null,
+          "outcome": "ACCEPT",
+          "record_mode": "historical_carry_forward"
+        },
+        "id": "retired_unchanged_carry_forward_accept",
+        "input_without_signature": {
+          "actor": {
+            "role": "admin",
+            "subject": "admin:alice"
+          },
+          "change_reason_code": "R_S1_CONTROL_SYNC",
+          "generated_at": "2026-12-16T14:00:00Z",
+          "probe_id": "probe-19644-01",
+          "record_count": 1,
+          "records": [
+            {
+              "actor": {
+                "role": "admin",
+                "subject": "admin:alice"
+              },
+              "command_id": "11111111-1111-4111-8111-111111111111",
+              "content_sha256": "65b90af4b81973638e277a49b56e267e0ec267d01ddfa73cd3af8a16bba45a50",
+              "expires_at": "2026-12-16T13:00:00Z",
+              "iface": "poc1",
+              "issued_at": "2026-12-16T12:00:00Z",
+              "md5": "2e3a0a1592719239adba2fe4382c6694",
+              "nonce": "AAAAAAAAAAAAAAAAAAAAAA",
+              "not_before": "2026-12-16T12:00:00Z",
+              "params": {
+                "rev": 1,
+                "sid": 2100101,
+                "suppression_id": "22222222-2222-4222-8222-222222222222",
+                "tuple": {
+                  "dst_ip": "10.0.0.20",
+                  "dst_port": 443,
+                  "protocol": "tcp",
+                  "src_ip": "10.0.0.10",
+                  "src_port": 54321
+                },
+                "unit": "rule_tuple"
+              },
+              "probe_id": "probe-19644-01",
+              "reason_code": "R_FALSE_POSITIVE_WEB_SCANNER",
+              "revision": 1,
+              "schema": "xbits.probe-control.command.v1",
+              "signature": {
+                "alg": "ed25519",
+                "key_id": "platform-s1-2026a",
+                "value": "/BcWuBDITlLuzkI4OhTpmsR6yNqyMvy0sAupeJ9BLGZ192N+1qUi2ZbPymz9tA2G5QJf3ZiLzwSSyYRDHOuGAg=="
+              },
+              "tombstone": false,
+              "type": "stop_recording",
+              "version": 1
+            }
+          ],
+          "records_change_md5": "772387a4668739d8145086b8f6555009",
+          "records_digest_sha256": "b09ea5f80a6b9e602343067497614009c76254415550981c500d2a1074f206d4",
+          "schema": "xbits.probe-control.desired-state.v1",
+          "state_revision": 5
+        },
+        "keyring_ref": "old_retired_new_active",
+        "kind": "key_policy",
+        "prior_history": {
+          "command_id": "11111111-1111-4111-8111-111111111111",
+          "highest_revision": 1,
+          "local_state_revision": 4,
+          "record": {
+            "actor": {
+              "role": "admin",
+              "subject": "admin:alice"
+            },
+            "command_id": "11111111-1111-4111-8111-111111111111",
+            "content_sha256": "65b90af4b81973638e277a49b56e267e0ec267d01ddfa73cd3af8a16bba45a50",
+            "expires_at": "2026-12-16T13:00:00Z",
+            "iface": "poc1",
+            "issued_at": "2026-12-16T12:00:00Z",
+            "md5": "2e3a0a1592719239adba2fe4382c6694",
+            "nonce": "AAAAAAAAAAAAAAAAAAAAAA",
+            "not_before": "2026-12-16T12:00:00Z",
+            "params": {
+              "rev": 1,
+              "sid": 2100101,
+              "suppression_id": "22222222-2222-4222-8222-222222222222",
+              "tuple": {
+                "dst_ip": "10.0.0.20",
+                "dst_port": 443,
+                "protocol": "tcp",
+                "src_ip": "10.0.0.10",
+                "src_port": 54321
+              },
+              "unit": "rule_tuple"
+            },
+            "probe_id": "probe-19644-01",
+            "reason_code": "R_FALSE_POSITIVE_WEB_SCANNER",
+            "revision": 1,
+            "schema": "xbits.probe-control.command.v1",
+            "signature": {
+              "alg": "ed25519",
+              "key_id": "platform-s1-2026a",
+              "value": "/BcWuBDITlLuzkI4OhTpmsR6yNqyMvy0sAupeJ9BLGZ192N+1qUi2ZbPymz9tA2G5QJf3ZiLzwSSyYRDHOuGAg=="
+            },
+            "tombstone": false,
+            "type": "stop_recording",
+            "version": 1
+          },
+          "record_sha256": "2664ba18b1c984714e0e8083823e7461d4eb0b5fdfe1311bfcf8d0b8935e3c7c",
+          "signature_sha256": "17b0311b6897be3f4140550f008d9348363696d0fc63d558bd68dfedf384e0f9"
+        },
+        "signature": {
+          "alg": "ed25519",
+          "key_id": "platform-s1-2026b",
+          "value": "orXLeDi3MFjQJINIDTZ5FvxHkTpLTrUYRUjESVe8ILYcOwxtyco/K/twMxFvNBj0ar/e2zeMB6dAEV0buOL5Aw=="
+        },
+        "signed_preimage_sha256": "2a57518091d78dfe11a89a3bfa04c1353b00a8e99cd633673fa52205cd08b2be"
+      },
+      {
+        "expected": {
+          "error_code": null,
+          "outcome": "ACCEPT",
+          "record_mode": "historical_carry_forward"
+        },
+        "id": "revoked_unchanged_carry_forward_accept",
+        "input_without_signature": {
+          "actor": {
+            "role": "admin",
+            "subject": "admin:alice"
+          },
+          "change_reason_code": "R_S1_CONTROL_SYNC",
+          "generated_at": "2026-12-16T14:00:00Z",
+          "probe_id": "probe-19644-01",
+          "record_count": 1,
+          "records": [
+            {
+              "actor": {
+                "role": "admin",
+                "subject": "admin:alice"
+              },
+              "command_id": "11111111-1111-4111-8111-111111111111",
+              "content_sha256": "65b90af4b81973638e277a49b56e267e0ec267d01ddfa73cd3af8a16bba45a50",
+              "expires_at": "2026-12-16T13:00:00Z",
+              "iface": "poc1",
+              "issued_at": "2026-12-16T12:00:00Z",
+              "md5": "2e3a0a1592719239adba2fe4382c6694",
+              "nonce": "AAAAAAAAAAAAAAAAAAAAAA",
+              "not_before": "2026-12-16T12:00:00Z",
+              "params": {
+                "rev": 1,
+                "sid": 2100101,
+                "suppression_id": "22222222-2222-4222-8222-222222222222",
+                "tuple": {
+                  "dst_ip": "10.0.0.20",
+                  "dst_port": 443,
+                  "protocol": "tcp",
+                  "src_ip": "10.0.0.10",
+                  "src_port": 54321
+                },
+                "unit": "rule_tuple"
+              },
+              "probe_id": "probe-19644-01",
+              "reason_code": "R_FALSE_POSITIVE_WEB_SCANNER",
+              "revision": 1,
+              "schema": "xbits.probe-control.command.v1",
+              "signature": {
+                "alg": "ed25519",
+                "key_id": "platform-s1-2026a",
+                "value": "/BcWuBDITlLuzkI4OhTpmsR6yNqyMvy0sAupeJ9BLGZ192N+1qUi2ZbPymz9tA2G5QJf3ZiLzwSSyYRDHOuGAg=="
+              },
+              "tombstone": false,
+              "type": "stop_recording",
+              "version": 1
+            }
+          ],
+          "records_change_md5": "772387a4668739d8145086b8f6555009",
+          "records_digest_sha256": "b09ea5f80a6b9e602343067497614009c76254415550981c500d2a1074f206d4",
+          "schema": "xbits.probe-control.desired-state.v1",
+          "state_revision": 5
+        },
+        "keyring_ref": "old_revoked_new_active",
+        "kind": "key_policy",
+        "prior_history": {
+          "command_id": "11111111-1111-4111-8111-111111111111",
+          "highest_revision": 1,
+          "local_state_revision": 4,
+          "record": {
+            "actor": {
+              "role": "admin",
+              "subject": "admin:alice"
+            },
+            "command_id": "11111111-1111-4111-8111-111111111111",
+            "content_sha256": "65b90af4b81973638e277a49b56e267e0ec267d01ddfa73cd3af8a16bba45a50",
+            "expires_at": "2026-12-16T13:00:00Z",
+            "iface": "poc1",
+            "issued_at": "2026-12-16T12:00:00Z",
+            "md5": "2e3a0a1592719239adba2fe4382c6694",
+            "nonce": "AAAAAAAAAAAAAAAAAAAAAA",
+            "not_before": "2026-12-16T12:00:00Z",
+            "params": {
+              "rev": 1,
+              "sid": 2100101,
+              "suppression_id": "22222222-2222-4222-8222-222222222222",
+              "tuple": {
+                "dst_ip": "10.0.0.20",
+                "dst_port": 443,
+                "protocol": "tcp",
+                "src_ip": "10.0.0.10",
+                "src_port": 54321
+              },
+              "unit": "rule_tuple"
+            },
+            "probe_id": "probe-19644-01",
+            "reason_code": "R_FALSE_POSITIVE_WEB_SCANNER",
+            "revision": 1,
+            "schema": "xbits.probe-control.command.v1",
+            "signature": {
+              "alg": "ed25519",
+              "key_id": "platform-s1-2026a",
+              "value": "/BcWuBDITlLuzkI4OhTpmsR6yNqyMvy0sAupeJ9BLGZ192N+1qUi2ZbPymz9tA2G5QJf3ZiLzwSSyYRDHOuGAg=="
+            },
+            "tombstone": false,
+            "type": "stop_recording",
+            "version": 1
+          },
+          "record_sha256": "2664ba18b1c984714e0e8083823e7461d4eb0b5fdfe1311bfcf8d0b8935e3c7c",
+          "signature_sha256": "17b0311b6897be3f4140550f008d9348363696d0fc63d558bd68dfedf384e0f9"
+        },
+        "signature": {
+          "alg": "ed25519",
+          "key_id": "platform-s1-2026b",
+          "value": "orXLeDi3MFjQJINIDTZ5FvxHkTpLTrUYRUjESVe8ILYcOwxtyco/K/twMxFvNBj0ar/e2zeMB6dAEV0buOL5Aw=="
+        },
+        "signed_preimage_sha256": "2a57518091d78dfe11a89a3bfa04c1353b00a8e99cd633673fa52205cd08b2be"
+      },
+      {
+        "expected": {
+          "error_code": "ERR_KEY_RETIRED",
+          "outcome": "REJECT",
+          "record_mode": "new_record"
+        },
+        "id": "retired_key_new_revision_reject",
+        "input_without_signature": {
+          "actor": {
+            "role": "admin",
+            "subject": "admin:alice"
+          },
+          "change_reason_code": "R_S1_CONTROL_SYNC",
+          "generated_at": "2026-12-16T14:00:00Z",
+          "probe_id": "probe-19644-01",
+          "record_count": 1,
+          "records": [
+            {
+              "actor": {
+                "role": "admin",
+                "subject": "admin:alice"
+              },
+              "command_id": "11111111-1111-4111-8111-111111111111",
+              "content_sha256": "a0f4406acffd87cce5824b8adf73c89790f0c6d528470cc1ad835646d3108e55",
+              "expires_at": "2026-12-16T13:00:00Z",
+              "iface": "poc1",
+              "issued_at": "2026-12-16T12:00:00Z",
+              "md5": "cb5e17991da7c43b6f67355eee1245bf",
+              "nonce": "EEEEEEEEEEEEEEEEEEEEEE",
+              "not_before": "2026-12-16T12:00:00Z",
+              "params": {
+                "rev": 1,
+                "sid": 2100101,
+                "suppression_id": "22222222-2222-4222-8222-222222222222",
+                "tuple": {
+                  "dst_ip": "10.0.0.20",
+                  "dst_port": 443,
+                  "protocol": "tcp",
+                  "src_ip": "10.0.0.10",
+                  "src_port": 54321
+                },
+                "unit": "rule_tuple"
+              },
+              "probe_id": "probe-19644-01",
+              "reason_code": "R_FALSE_POSITIVE_WEB_SCANNER",
+              "revision": 6,
+              "schema": "xbits.probe-control.command.v1",
+              "signature": {
+                "alg": "ed25519",
+                "key_id": "platform-s1-2026a",
+                "value": "G/YBgQ1tD564d7Z2wXOpCpopg9Y4UNKM6DPpJmn46mW6YgOzYINj1hRb7PyBzcFo7HPL7jrw/rWUDfMS8yA7Ag=="
+              },
+              "tombstone": false,
+              "type": "stop_recording",
+              "version": 1
+            }
+          ],
+          "records_change_md5": "d94c73a40d13ae690f637e50fd707eb2",
+          "records_digest_sha256": "133d045b4bef764b78fad8991b906cf50f72e792225548251d0c4b87fc0d3415",
+          "schema": "xbits.probe-control.desired-state.v1",
+          "state_revision": 6
+        },
+        "keyring_ref": "old_retired_new_active",
+        "kind": "key_policy",
+        "prior_history": {
+          "command_id": "11111111-1111-4111-8111-111111111111",
+          "highest_revision": 1,
+          "local_state_revision": 4,
+          "record": {
+            "actor": {
+              "role": "admin",
+              "subject": "admin:alice"
+            },
+            "command_id": "11111111-1111-4111-8111-111111111111",
+            "content_sha256": "65b90af4b81973638e277a49b56e267e0ec267d01ddfa73cd3af8a16bba45a50",
+            "expires_at": "2026-12-16T13:00:00Z",
+            "iface": "poc1",
+            "issued_at": "2026-12-16T12:00:00Z",
+            "md5": "2e3a0a1592719239adba2fe4382c6694",
+            "nonce": "AAAAAAAAAAAAAAAAAAAAAA",
+            "not_before": "2026-12-16T12:00:00Z",
+            "params": {
+              "rev": 1,
+              "sid": 2100101,
+              "suppression_id": "22222222-2222-4222-8222-222222222222",
+              "tuple": {
+                "dst_ip": "10.0.0.20",
+                "dst_port": 443,
+                "protocol": "tcp",
+                "src_ip": "10.0.0.10",
+                "src_port": 54321
+              },
+              "unit": "rule_tuple"
+            },
+            "probe_id": "probe-19644-01",
+            "reason_code": "R_FALSE_POSITIVE_WEB_SCANNER",
+            "revision": 1,
+            "schema": "xbits.probe-control.command.v1",
+            "signature": {
+              "alg": "ed25519",
+              "key_id": "platform-s1-2026a",
+              "value": "/BcWuBDITlLuzkI4OhTpmsR6yNqyMvy0sAupeJ9BLGZ192N+1qUi2ZbPymz9tA2G5QJf3ZiLzwSSyYRDHOuGAg=="
+            },
+            "tombstone": false,
+            "type": "stop_recording",
+            "version": 1
+          },
+          "record_sha256": "2664ba18b1c984714e0e8083823e7461d4eb0b5fdfe1311bfcf8d0b8935e3c7c",
+          "signature_sha256": "17b0311b6897be3f4140550f008d9348363696d0fc63d558bd68dfedf384e0f9"
+        },
+        "signature": {
+          "alg": "ed25519",
+          "key_id": "platform-s1-2026b",
+          "value": "Gak4Ic38QMIDaPDJRzU2yuJt+BZKURcIiCOrgQuHkjdoiL5Waf28847r1wSRS1I/OTcXM7oPkFtjPmdDTnyHBw=="
+        },
+        "signed_preimage_sha256": "68cfeb184552fc9e383dca2bf6ea9113110d09d89d22ae0ea9a82d3cf1524192"
+      },
+      {
+        "expected": {
+          "error_code": "ERR_KEY_REVOKED",
+          "outcome": "REJECT",
+          "record_mode": "new_record"
+        },
+        "id": "revoked_key_new_revision_reject",
+        "input_without_signature": {
+          "actor": {
+            "role": "admin",
+            "subject": "admin:alice"
+          },
+          "change_reason_code": "R_S1_CONTROL_SYNC",
+          "generated_at": "2026-12-16T14:00:00Z",
+          "probe_id": "probe-19644-01",
+          "record_count": 1,
+          "records": [
+            {
+              "actor": {
+                "role": "admin",
+                "subject": "admin:alice"
+              },
+              "command_id": "11111111-1111-4111-8111-111111111111",
+              "content_sha256": "a0f4406acffd87cce5824b8adf73c89790f0c6d528470cc1ad835646d3108e55",
+              "expires_at": "2026-12-16T13:00:00Z",
+              "iface": "poc1",
+              "issued_at": "2026-12-16T12:00:00Z",
+              "md5": "cb5e17991da7c43b6f67355eee1245bf",
+              "nonce": "EEEEEEEEEEEEEEEEEEEEEE",
+              "not_before": "2026-12-16T12:00:00Z",
+              "params": {
+                "rev": 1,
+                "sid": 2100101,
+                "suppression_id": "22222222-2222-4222-8222-222222222222",
+                "tuple": {
+                  "dst_ip": "10.0.0.20",
+                  "dst_port": 443,
+                  "protocol": "tcp",
+                  "src_ip": "10.0.0.10",
+                  "src_port": 54321
+                },
+                "unit": "rule_tuple"
+              },
+              "probe_id": "probe-19644-01",
+              "reason_code": "R_FALSE_POSITIVE_WEB_SCANNER",
+              "revision": 6,
+              "schema": "xbits.probe-control.command.v1",
+              "signature": {
+                "alg": "ed25519",
+                "key_id": "platform-s1-2026a",
+                "value": "G/YBgQ1tD564d7Z2wXOpCpopg9Y4UNKM6DPpJmn46mW6YgOzYINj1hRb7PyBzcFo7HPL7jrw/rWUDfMS8yA7Ag=="
+              },
+              "tombstone": false,
+              "type": "stop_recording",
+              "version": 1
+            }
+          ],
+          "records_change_md5": "d94c73a40d13ae690f637e50fd707eb2",
+          "records_digest_sha256": "133d045b4bef764b78fad8991b906cf50f72e792225548251d0c4b87fc0d3415",
+          "schema": "xbits.probe-control.desired-state.v1",
+          "state_revision": 6
+        },
+        "keyring_ref": "old_revoked_new_active",
+        "kind": "key_policy",
+        "prior_history": {
+          "command_id": "11111111-1111-4111-8111-111111111111",
+          "highest_revision": 1,
+          "local_state_revision": 4,
+          "record": {
+            "actor": {
+              "role": "admin",
+              "subject": "admin:alice"
+            },
+            "command_id": "11111111-1111-4111-8111-111111111111",
+            "content_sha256": "65b90af4b81973638e277a49b56e267e0ec267d01ddfa73cd3af8a16bba45a50",
+            "expires_at": "2026-12-16T13:00:00Z",
+            "iface": "poc1",
+            "issued_at": "2026-12-16T12:00:00Z",
+            "md5": "2e3a0a1592719239adba2fe4382c6694",
+            "nonce": "AAAAAAAAAAAAAAAAAAAAAA",
+            "not_before": "2026-12-16T12:00:00Z",
+            "params": {
+              "rev": 1,
+              "sid": 2100101,
+              "suppression_id": "22222222-2222-4222-8222-222222222222",
+              "tuple": {
+                "dst_ip": "10.0.0.20",
+                "dst_port": 443,
+                "protocol": "tcp",
+                "src_ip": "10.0.0.10",
+                "src_port": 54321
+              },
+              "unit": "rule_tuple"
+            },
+            "probe_id": "probe-19644-01",
+            "reason_code": "R_FALSE_POSITIVE_WEB_SCANNER",
+            "revision": 1,
+            "schema": "xbits.probe-control.command.v1",
+            "signature": {
+              "alg": "ed25519",
+              "key_id": "platform-s1-2026a",
+              "value": "/BcWuBDITlLuzkI4OhTpmsR6yNqyMvy0sAupeJ9BLGZ192N+1qUi2ZbPymz9tA2G5QJf3ZiLzwSSyYRDHOuGAg=="
+            },
+            "tombstone": false,
+            "type": "stop_recording",
+            "version": 1
+          },
+          "record_sha256": "2664ba18b1c984714e0e8083823e7461d4eb0b5fdfe1311bfcf8d0b8935e3c7c",
+          "signature_sha256": "17b0311b6897be3f4140550f008d9348363696d0fc63d558bd68dfedf384e0f9"
+        },
+        "signature": {
+          "alg": "ed25519",
+          "key_id": "platform-s1-2026b",
+          "value": "Gak4Ic38QMIDaPDJRzU2yuJt+BZKURcIiCOrgQuHkjdoiL5Waf28847r1wSRS1I/OTcXM7oPkFtjPmdDTnyHBw=="
+        },
+        "signed_preimage_sha256": "68cfeb184552fc9e383dca2bf6ea9113110d09d89d22ae0ea9a82d3cf1524192"
+      },
+      {
+        "expected": {
+          "error_code": "ERR_REVISION_SAME_DIFF_CONTENT",
+          "outcome": "REJECT",
+          "record_mode": "historical_carry_forward_compare"
+        },
+        "id": "carry_forward_changed_field_reject",
+        "input_without_signature": {
+          "actor": {
+            "role": "admin",
+            "subject": "admin:alice"
+          },
+          "change_reason_code": "R_S1_CONTROL_SYNC",
+          "generated_at": "2026-12-16T14:00:00Z",
+          "probe_id": "probe-19644-01",
+          "record_count": 1,
+          "records": [
+            {
+              "actor": {
+                "role": "admin",
+                "subject": "admin:alice"
+              },
+              "command_id": "11111111-1111-4111-8111-111111111111",
+              "content_sha256": "47bf8fd1b6df7aaf55fb40d9adaba80b2fce3b56161d039a8187f86437834329",
+              "expires_at": "2026-12-16T14:30:00Z",
+              "iface": "poc1",
+              "issued_at": "2026-12-16T12:00:00Z",
+              "md5": "d35e2a3b5a7f53e7b64b5924eda9a42c",
+              "nonce": "AAAAAAAAAAAAAAAAAAAAAA",
+              "not_before": "2026-12-16T12:00:00Z",
+              "params": {
+                "rev": 1,
+                "sid": 2100101,
+                "suppression_id": "22222222-2222-4222-8222-222222222222",
+                "tuple": {
+                  "dst_ip": "10.0.0.20",
+                  "dst_port": 443,
+                  "protocol": "tcp",
+                  "src_ip": "10.0.0.10",
+                  "src_port": 54321
+                },
+                "unit": "rule_tuple"
+              },
+              "probe_id": "probe-19644-01",
+              "reason_code": "R_FALSE_POSITIVE_WEB_SCANNER",
+              "revision": 1,
+              "schema": "xbits.probe-control.command.v1",
+              "signature": {
+                "alg": "ed25519",
+                "key_id": "platform-s1-2026a",
+                "value": "/BcWuBDITlLuzkI4OhTpmsR6yNqyMvy0sAupeJ9BLGZ192N+1qUi2ZbPymz9tA2G5QJf3ZiLzwSSyYRDHOuGAg=="
+              },
+              "tombstone": false,
+              "type": "stop_recording",
+              "version": 1
+            }
+          ],
+          "records_change_md5": "046f77d404b22120a09c904e0955f559",
+          "records_digest_sha256": "9d5db06f4424c3c9ea6fbbb4627756911bbc7c3a1a631982ff1814ebc75b6042",
+          "schema": "xbits.probe-control.desired-state.v1",
+          "state_revision": 5
+        },
+        "keyring_ref": "old_retired_new_active",
+        "kind": "key_policy",
+        "prior_history": {
+          "command_id": "11111111-1111-4111-8111-111111111111",
+          "highest_revision": 1,
+          "local_state_revision": 4,
+          "record": {
+            "actor": {
+              "role": "admin",
+              "subject": "admin:alice"
+            },
+            "command_id": "11111111-1111-4111-8111-111111111111",
+            "content_sha256": "65b90af4b81973638e277a49b56e267e0ec267d01ddfa73cd3af8a16bba45a50",
+            "expires_at": "2026-12-16T13:00:00Z",
+            "iface": "poc1",
+            "issued_at": "2026-12-16T12:00:00Z",
+            "md5": "2e3a0a1592719239adba2fe4382c6694",
+            "nonce": "AAAAAAAAAAAAAAAAAAAAAA",
+            "not_before": "2026-12-16T12:00:00Z",
+            "params": {
+              "rev": 1,
+              "sid": 2100101,
+              "suppression_id": "22222222-2222-4222-8222-222222222222",
+              "tuple": {
+                "dst_ip": "10.0.0.20",
+                "dst_port": 443,
+                "protocol": "tcp",
+                "src_ip": "10.0.0.10",
+                "src_port": 54321
+              },
+              "unit": "rule_tuple"
+            },
+            "probe_id": "probe-19644-01",
+            "reason_code": "R_FALSE_POSITIVE_WEB_SCANNER",
+            "revision": 1,
+            "schema": "xbits.probe-control.command.v1",
+            "signature": {
+              "alg": "ed25519",
+              "key_id": "platform-s1-2026a",
+              "value": "/BcWuBDITlLuzkI4OhTpmsR6yNqyMvy0sAupeJ9BLGZ192N+1qUi2ZbPymz9tA2G5QJf3ZiLzwSSyYRDHOuGAg=="
+            },
+            "tombstone": false,
+            "type": "stop_recording",
+            "version": 1
+          },
+          "record_sha256": "2664ba18b1c984714e0e8083823e7461d4eb0b5fdfe1311bfcf8d0b8935e3c7c",
+          "signature_sha256": "17b0311b6897be3f4140550f008d9348363696d0fc63d558bd68dfedf384e0f9"
+        },
+        "signature": {
+          "alg": "ed25519",
+          "key_id": "platform-s1-2026b",
+          "value": "pDkCKyPQl7DGKK9bxF7U0YCdB3VjXphayrZxFIm5gyS8+hZIFH5BT2ri7zyve4Kpb6MjTsK+lBHvMblfeQAWDA=="
+        },
+        "signed_preimage_sha256": "0ca06db0d9e64bd72adeeddea1527e4b48ac237bf58fe34a8a81ea22e6dbda3b"
+      },
+      {
+        "expected": {
+          "error_code": "ERR_REVISION_SAME_DIFF_CONTENT",
+          "outcome": "REJECT",
+          "record_mode": "historical_carry_forward_compare"
+        },
+        "id": "carry_forward_changed_signature_reject",
+        "input_without_signature": {
+          "actor": {
+            "role": "admin",
+            "subject": "admin:alice"
+          },
+          "change_reason_code": "R_S1_CONTROL_SYNC",
+          "generated_at": "2026-12-16T14:00:00Z",
+          "probe_id": "probe-19644-01",
+          "record_count": 1,
+          "records": [
+            {
+              "actor": {
+                "role": "admin",
+                "subject": "admin:alice"
+              },
+              "command_id": "11111111-1111-4111-8111-111111111111",
+              "content_sha256": "65b90af4b81973638e277a49b56e267e0ec267d01ddfa73cd3af8a16bba45a50",
+              "expires_at": "2026-12-16T13:00:00Z",
+              "iface": "poc1",
+              "issued_at": "2026-12-16T12:00:00Z",
+              "md5": "2e3a0a1592719239adba2fe4382c6694",
+              "nonce": "AAAAAAAAAAAAAAAAAAAAAA",
+              "not_before": "2026-12-16T12:00:00Z",
+              "params": {
+                "rev": 1,
+                "sid": 2100101,
+                "suppression_id": "22222222-2222-4222-8222-222222222222",
+                "tuple": {
+                  "dst_ip": "10.0.0.20",
+                  "dst_port": 443,
+                  "protocol": "tcp",
+                  "src_ip": "10.0.0.10",
+                  "src_port": 54321
+                },
+                "unit": "rule_tuple"
+              },
+              "probe_id": "probe-19644-01",
+              "reason_code": "R_FALSE_POSITIVE_WEB_SCANNER",
+              "revision": 1,
+              "schema": "xbits.probe-control.command.v1",
+              "signature": {
+                "alg": "ed25519",
+                "key_id": "platform-s1-2026a",
+                "value": "/BcWuBDITlLuzkI4OhTpmsR6yNqyMvy0sAupeJ9BLGZ192N+1qUi2ZbPymz9tA2G5QJf3ZiLzwSSyYRDHOuGAw=="
+              },
+              "tombstone": false,
+              "type": "stop_recording",
+              "version": 1
+            }
+          ],
+          "records_change_md5": "772387a4668739d8145086b8f6555009",
+          "records_digest_sha256": "b09ea5f80a6b9e602343067497614009c76254415550981c500d2a1074f206d4",
+          "schema": "xbits.probe-control.desired-state.v1",
+          "state_revision": 5
+        },
+        "keyring_ref": "old_retired_new_active",
+        "kind": "key_policy",
+        "prior_history": {
+          "command_id": "11111111-1111-4111-8111-111111111111",
+          "highest_revision": 1,
+          "local_state_revision": 4,
+          "record": {
+            "actor": {
+              "role": "admin",
+              "subject": "admin:alice"
+            },
+            "command_id": "11111111-1111-4111-8111-111111111111",
+            "content_sha256": "65b90af4b81973638e277a49b56e267e0ec267d01ddfa73cd3af8a16bba45a50",
+            "expires_at": "2026-12-16T13:00:00Z",
+            "iface": "poc1",
+            "issued_at": "2026-12-16T12:00:00Z",
+            "md5": "2e3a0a1592719239adba2fe4382c6694",
+            "nonce": "AAAAAAAAAAAAAAAAAAAAAA",
+            "not_before": "2026-12-16T12:00:00Z",
+            "params": {
+              "rev": 1,
+              "sid": 2100101,
+              "suppression_id": "22222222-2222-4222-8222-222222222222",
+              "tuple": {
+                "dst_ip": "10.0.0.20",
+                "dst_port": 443,
+                "protocol": "tcp",
+                "src_ip": "10.0.0.10",
+                "src_port": 54321
+              },
+              "unit": "rule_tuple"
+            },
+            "probe_id": "probe-19644-01",
+            "reason_code": "R_FALSE_POSITIVE_WEB_SCANNER",
+            "revision": 1,
+            "schema": "xbits.probe-control.command.v1",
+            "signature": {
+              "alg": "ed25519",
+              "key_id": "platform-s1-2026a",
+              "value": "/BcWuBDITlLuzkI4OhTpmsR6yNqyMvy0sAupeJ9BLGZ192N+1qUi2ZbPymz9tA2G5QJf3ZiLzwSSyYRDHOuGAg=="
+            },
+            "tombstone": false,
+            "type": "stop_recording",
+            "version": 1
+          },
+          "record_sha256": "2664ba18b1c984714e0e8083823e7461d4eb0b5fdfe1311bfcf8d0b8935e3c7c",
+          "signature_sha256": "17b0311b6897be3f4140550f008d9348363696d0fc63d558bd68dfedf384e0f9"
+        },
+        "signature": {
+          "alg": "ed25519",
+          "key_id": "platform-s1-2026b",
+          "value": "2EMfNrkB66ZHwR4E0Cg8GCd2ILx4z/sMizsS92oJ1XCwl65kx+KsmRaYuxXYxnuBpG7kN+dNVtiwTZrdOx1UBg=="
+        },
+        "signed_preimage_sha256": "91fb1dce06bf3ddf0fcf9daa3e05a8ffbfc4dfa55cb8a92308e8e24a15882d8f"
+      },
+      {
+        "expected": {
+          "error_code": "ERR_REVISION_SAME_DIFF_CONTENT",
+          "outcome": "REJECT",
+          "record_mode": "historical_carry_forward_compare"
+        },
+        "id": "carry_forward_resigned_same_revision_reject",
+        "input_without_signature": {
+          "actor": {
+            "role": "admin",
+            "subject": "admin:alice"
+          },
+          "change_reason_code": "R_S1_CONTROL_SYNC",
+          "generated_at": "2026-12-16T14:00:00Z",
+          "probe_id": "probe-19644-01",
+          "record_count": 1,
+          "records": [
+            {
+              "actor": {
+                "role": "admin",
+                "subject": "admin:alice"
+              },
+              "command_id": "11111111-1111-4111-8111-111111111111",
+              "content_sha256": "65b90af4b81973638e277a49b56e267e0ec267d01ddfa73cd3af8a16bba45a50",
+              "expires_at": "2026-12-16T13:00:00Z",
+              "iface": "poc1",
+              "issued_at": "2026-12-16T12:00:00Z",
+              "md5": "2e3a0a1592719239adba2fe4382c6694",
+              "nonce": "AAAAAAAAAAAAAAAAAAAAAA",
+              "not_before": "2026-12-16T12:00:00Z",
+              "params": {
+                "rev": 1,
+                "sid": 2100101,
+                "suppression_id": "22222222-2222-4222-8222-222222222222",
+                "tuple": {
+                  "dst_ip": "10.0.0.20",
+                  "dst_port": 443,
+                  "protocol": "tcp",
+                  "src_ip": "10.0.0.10",
+                  "src_port": 54321
+                },
+                "unit": "rule_tuple"
+              },
+              "probe_id": "probe-19644-01",
+              "reason_code": "R_FALSE_POSITIVE_WEB_SCANNER",
+              "revision": 1,
+              "schema": "xbits.probe-control.command.v1",
+              "signature": {
+                "alg": "ed25519",
+                "key_id": "platform-s1-2026b",
+                "value": "OozvTdkXmvAQEcPir0bB3OpH9mPfmttzibRshaiqmpUZ5hpb7qaPsorhfjjHa9zqTezQEnleWGxnZ9viyopjCA=="
+              },
+              "tombstone": false,
+              "type": "stop_recording",
+              "version": 1
+            }
+          ],
+          "records_change_md5": "772387a4668739d8145086b8f6555009",
+          "records_digest_sha256": "b09ea5f80a6b9e602343067497614009c76254415550981c500d2a1074f206d4",
+          "schema": "xbits.probe-control.desired-state.v1",
+          "state_revision": 5
+        },
+        "keyring_ref": "old_retired_new_active",
+        "kind": "key_policy",
+        "prior_history": {
+          "command_id": "11111111-1111-4111-8111-111111111111",
+          "highest_revision": 1,
+          "local_state_revision": 4,
+          "record": {
+            "actor": {
+              "role": "admin",
+              "subject": "admin:alice"
+            },
+            "command_id": "11111111-1111-4111-8111-111111111111",
+            "content_sha256": "65b90af4b81973638e277a49b56e267e0ec267d01ddfa73cd3af8a16bba45a50",
+            "expires_at": "2026-12-16T13:00:00Z",
+            "iface": "poc1",
+            "issued_at": "2026-12-16T12:00:00Z",
+            "md5": "2e3a0a1592719239adba2fe4382c6694",
+            "nonce": "AAAAAAAAAAAAAAAAAAAAAA",
+            "not_before": "2026-12-16T12:00:00Z",
+            "params": {
+              "rev": 1,
+              "sid": 2100101,
+              "suppression_id": "22222222-2222-4222-8222-222222222222",
+              "tuple": {
+                "dst_ip": "10.0.0.20",
+                "dst_port": 443,
+                "protocol": "tcp",
+                "src_ip": "10.0.0.10",
+                "src_port": 54321
+              },
+              "unit": "rule_tuple"
+            },
+            "probe_id": "probe-19644-01",
+            "reason_code": "R_FALSE_POSITIVE_WEB_SCANNER",
+            "revision": 1,
+            "schema": "xbits.probe-control.command.v1",
+            "signature": {
+              "alg": "ed25519",
+              "key_id": "platform-s1-2026a",
+              "value": "/BcWuBDITlLuzkI4OhTpmsR6yNqyMvy0sAupeJ9BLGZ192N+1qUi2ZbPymz9tA2G5QJf3ZiLzwSSyYRDHOuGAg=="
+            },
+            "tombstone": false,
+            "type": "stop_recording",
+            "version": 1
+          },
+          "record_sha256": "2664ba18b1c984714e0e8083823e7461d4eb0b5fdfe1311bfcf8d0b8935e3c7c",
+          "signature_sha256": "17b0311b6897be3f4140550f008d9348363696d0fc63d558bd68dfedf384e0f9"
+        },
+        "signature": {
+          "alg": "ed25519",
+          "key_id": "platform-s1-2026b",
+          "value": "D4lQxwx2uwypTS/IETz8qIc9qS6eY0IcASaF/XiqqmBsIty3h9E4gKaydJWaXvCizsht/hCtlM0WXZJBQEC3BA=="
+        },
+        "signed_preimage_sha256": "a4da0af35361ec291a4989a9cef9c27edf7121052f79faad26c59e5c4e4fcd34"
+      },
+      {
+        "expected": {
+          "error_code": "ERR_KEY_RETIRED",
+          "outcome": "REJECT",
+          "record_mode": "envelope"
+        },
+        "id": "retired_key_envelope_reject",
+        "input_without_signature": {
+          "actor": {
+            "role": "admin",
+            "subject": "admin:alice"
+          },
+          "change_reason_code": "R_S1_CONTROL_SYNC",
+          "generated_at": "2026-12-16T14:00:00Z",
+          "probe_id": "probe-19644-01",
+          "record_count": 1,
+          "records": [
+            {
+              "actor": {
+                "role": "admin",
+                "subject": "admin:alice"
+              },
+              "command_id": "11111111-1111-4111-8111-111111111111",
+              "content_sha256": "65b90af4b81973638e277a49b56e267e0ec267d01ddfa73cd3af8a16bba45a50",
+              "expires_at": "2026-12-16T13:00:00Z",
+              "iface": "poc1",
+              "issued_at": "2026-12-16T12:00:00Z",
+              "md5": "2e3a0a1592719239adba2fe4382c6694",
+              "nonce": "AAAAAAAAAAAAAAAAAAAAAA",
+              "not_before": "2026-12-16T12:00:00Z",
+              "params": {
+                "rev": 1,
+                "sid": 2100101,
+                "suppression_id": "22222222-2222-4222-8222-222222222222",
+                "tuple": {
+                  "dst_ip": "10.0.0.20",
+                  "dst_port": 443,
+                  "protocol": "tcp",
+                  "src_ip": "10.0.0.10",
+                  "src_port": 54321
+                },
+                "unit": "rule_tuple"
+              },
+              "probe_id": "probe-19644-01",
+              "reason_code": "R_FALSE_POSITIVE_WEB_SCANNER",
+              "revision": 1,
+              "schema": "xbits.probe-control.command.v1",
+              "signature": {
+                "alg": "ed25519",
+                "key_id": "platform-s1-2026a",
+                "value": "/BcWuBDITlLuzkI4OhTpmsR6yNqyMvy0sAupeJ9BLGZ192N+1qUi2ZbPymz9tA2G5QJf3ZiLzwSSyYRDHOuGAg=="
+              },
+              "tombstone": false,
+              "type": "stop_recording",
+              "version": 1
+            }
+          ],
+          "records_change_md5": "772387a4668739d8145086b8f6555009",
+          "records_digest_sha256": "b09ea5f80a6b9e602343067497614009c76254415550981c500d2a1074f206d4",
+          "schema": "xbits.probe-control.desired-state.v1",
+          "state_revision": 5
+        },
+        "keyring_ref": "old_retired_new_active",
+        "kind": "key_policy",
+        "prior_history": {
+          "command_id": "11111111-1111-4111-8111-111111111111",
+          "highest_revision": 1,
+          "local_state_revision": 4,
+          "record": {
+            "actor": {
+              "role": "admin",
+              "subject": "admin:alice"
+            },
+            "command_id": "11111111-1111-4111-8111-111111111111",
+            "content_sha256": "65b90af4b81973638e277a49b56e267e0ec267d01ddfa73cd3af8a16bba45a50",
+            "expires_at": "2026-12-16T13:00:00Z",
+            "iface": "poc1",
+            "issued_at": "2026-12-16T12:00:00Z",
+            "md5": "2e3a0a1592719239adba2fe4382c6694",
+            "nonce": "AAAAAAAAAAAAAAAAAAAAAA",
+            "not_before": "2026-12-16T12:00:00Z",
+            "params": {
+              "rev": 1,
+              "sid": 2100101,
+              "suppression_id": "22222222-2222-4222-8222-222222222222",
+              "tuple": {
+                "dst_ip": "10.0.0.20",
+                "dst_port": 443,
+                "protocol": "tcp",
+                "src_ip": "10.0.0.10",
+                "src_port": 54321
+              },
+              "unit": "rule_tuple"
+            },
+            "probe_id": "probe-19644-01",
+            "reason_code": "R_FALSE_POSITIVE_WEB_SCANNER",
+            "revision": 1,
+            "schema": "xbits.probe-control.command.v1",
+            "signature": {
+              "alg": "ed25519",
+              "key_id": "platform-s1-2026a",
+              "value": "/BcWuBDITlLuzkI4OhTpmsR6yNqyMvy0sAupeJ9BLGZ192N+1qUi2ZbPymz9tA2G5QJf3ZiLzwSSyYRDHOuGAg=="
+            },
+            "tombstone": false,
+            "type": "stop_recording",
+            "version": 1
+          },
+          "record_sha256": "2664ba18b1c984714e0e8083823e7461d4eb0b5fdfe1311bfcf8d0b8935e3c7c",
+          "signature_sha256": "17b0311b6897be3f4140550f008d9348363696d0fc63d558bd68dfedf384e0f9"
+        },
+        "signature": {
+          "alg": "ed25519",
+          "key_id": "platform-s1-2026a",
+          "value": "fWKgy/g7/tBaFU2WsibU0xN0wF5/K/T9VajxSXTZxPjMlrXmsjK0gldNAP7FOd/3F5xL6LB+CCaKfMn3J87OBQ=="
+        },
+        "signed_preimage_sha256": "2a57518091d78dfe11a89a3bfa04c1353b00a8e99cd633673fa52205cd08b2be"
+      },
+      {
+        "expected": {
+          "error_code": "ERR_KEY_REVOKED",
+          "outcome": "REJECT",
+          "record_mode": "envelope"
+        },
+        "id": "revoked_key_envelope_reject",
+        "input_without_signature": {
+          "actor": {
+            "role": "admin",
+            "subject": "admin:alice"
+          },
+          "change_reason_code": "R_S1_CONTROL_SYNC",
+          "generated_at": "2026-12-16T14:00:00Z",
+          "probe_id": "probe-19644-01",
+          "record_count": 1,
+          "records": [
+            {
+              "actor": {
+                "role": "admin",
+                "subject": "admin:alice"
+              },
+              "command_id": "11111111-1111-4111-8111-111111111111",
+              "content_sha256": "65b90af4b81973638e277a49b56e267e0ec267d01ddfa73cd3af8a16bba45a50",
+              "expires_at": "2026-12-16T13:00:00Z",
+              "iface": "poc1",
+              "issued_at": "2026-12-16T12:00:00Z",
+              "md5": "2e3a0a1592719239adba2fe4382c6694",
+              "nonce": "AAAAAAAAAAAAAAAAAAAAAA",
+              "not_before": "2026-12-16T12:00:00Z",
+              "params": {
+                "rev": 1,
+                "sid": 2100101,
+                "suppression_id": "22222222-2222-4222-8222-222222222222",
+                "tuple": {
+                  "dst_ip": "10.0.0.20",
+                  "dst_port": 443,
+                  "protocol": "tcp",
+                  "src_ip": "10.0.0.10",
+                  "src_port": 54321
+                },
+                "unit": "rule_tuple"
+              },
+              "probe_id": "probe-19644-01",
+              "reason_code": "R_FALSE_POSITIVE_WEB_SCANNER",
+              "revision": 1,
+              "schema": "xbits.probe-control.command.v1",
+              "signature": {
+                "alg": "ed25519",
+                "key_id": "platform-s1-2026a",
+                "value": "/BcWuBDITlLuzkI4OhTpmsR6yNqyMvy0sAupeJ9BLGZ192N+1qUi2ZbPymz9tA2G5QJf3ZiLzwSSyYRDHOuGAg=="
+              },
+              "tombstone": false,
+              "type": "stop_recording",
+              "version": 1
+            }
+          ],
+          "records_change_md5": "772387a4668739d8145086b8f6555009",
+          "records_digest_sha256": "b09ea5f80a6b9e602343067497614009c76254415550981c500d2a1074f206d4",
+          "schema": "xbits.probe-control.desired-state.v1",
+          "state_revision": 5
+        },
+        "keyring_ref": "old_revoked_new_active",
+        "kind": "key_policy",
+        "prior_history": {
+          "command_id": "11111111-1111-4111-8111-111111111111",
+          "highest_revision": 1,
+          "local_state_revision": 4,
+          "record": {
+            "actor": {
+              "role": "admin",
+              "subject": "admin:alice"
+            },
+            "command_id": "11111111-1111-4111-8111-111111111111",
+            "content_sha256": "65b90af4b81973638e277a49b56e267e0ec267d01ddfa73cd3af8a16bba45a50",
+            "expires_at": "2026-12-16T13:00:00Z",
+            "iface": "poc1",
+            "issued_at": "2026-12-16T12:00:00Z",
+            "md5": "2e3a0a1592719239adba2fe4382c6694",
+            "nonce": "AAAAAAAAAAAAAAAAAAAAAA",
+            "not_before": "2026-12-16T12:00:00Z",
+            "params": {
+              "rev": 1,
+              "sid": 2100101,
+              "suppression_id": "22222222-2222-4222-8222-222222222222",
+              "tuple": {
+                "dst_ip": "10.0.0.20",
+                "dst_port": 443,
+                "protocol": "tcp",
+                "src_ip": "10.0.0.10",
+                "src_port": 54321
+              },
+              "unit": "rule_tuple"
+            },
+            "probe_id": "probe-19644-01",
+            "reason_code": "R_FALSE_POSITIVE_WEB_SCANNER",
+            "revision": 1,
+            "schema": "xbits.probe-control.command.v1",
+            "signature": {
+              "alg": "ed25519",
+              "key_id": "platform-s1-2026a",
+              "value": "/BcWuBDITlLuzkI4OhTpmsR6yNqyMvy0sAupeJ9BLGZ192N+1qUi2ZbPymz9tA2G5QJf3ZiLzwSSyYRDHOuGAg=="
+            },
+            "tombstone": false,
+            "type": "stop_recording",
+            "version": 1
+          },
+          "record_sha256": "2664ba18b1c984714e0e8083823e7461d4eb0b5fdfe1311bfcf8d0b8935e3c7c",
+          "signature_sha256": "17b0311b6897be3f4140550f008d9348363696d0fc63d558bd68dfedf384e0f9"
+        },
+        "signature": {
+          "alg": "ed25519",
+          "key_id": "platform-s1-2026a",
+          "value": "fWKgy/g7/tBaFU2WsibU0xN0wF5/K/T9VajxSXTZxPjMlrXmsjK0gldNAP7FOd/3F5xL6LB+CCaKfMn3J87OBQ=="
+        },
+        "signed_preimage_sha256": "2a57518091d78dfe11a89a3bfa04c1353b00a8e99cd633673fa52205cd08b2be"
+      },
+      {
+        "expected": {
+          "error_code": null,
+          "outcome": "ACCEPT",
+          "record_mode": "new_record"
+        },
+        "id": "new_record_active_key_accept",
+        "input_without_signature": {
+          "actor": {
+            "role": "admin",
+            "subject": "admin:alice"
+          },
+          "change_reason_code": "R_S1_CONTROL_SYNC",
+          "generated_at": "2026-12-16T14:00:00Z",
+          "probe_id": "probe-19644-01",
+          "record_count": 1,
+          "records": [
+            {
+              "actor": {
+                "role": "admin",
+                "subject": "admin:alice"
+              },
+              "command_id": "12121212-1212-4212-8212-121212121212",
+              "content_sha256": "ebbe50d92cee00f33738533a9f91e592b62f2576f7247af3e586d850300e5cdf",
+              "expires_at": "2026-12-16T13:00:00Z",
+              "iface": "poc1",
+              "issued_at": "2026-12-16T12:00:00Z",
+              "md5": "5d55748d8104aba6c7fb98cc15d329fc",
+              "nonce": "FFFFFFFFFFFFFFFFFFFFFF",
+              "not_before": "2026-12-16T12:00:00Z",
+              "params": {
+                "rev": 1,
+                "sid": 2100101,
+                "suppression_id": "22222222-2222-4222-8222-222222222222",
+                "tuple": {
+                  "dst_ip": "10.0.0.20",
+                  "dst_port": 443,
+                  "protocol": "tcp",
+                  "src_ip": "10.0.0.10",
+                  "src_port": 54321
+                },
+                "unit": "rule_tuple"
+              },
+              "probe_id": "probe-19644-01",
+              "reason_code": "R_FALSE_POSITIVE_WEB_SCANNER",
+              "revision": 6,
+              "schema": "xbits.probe-control.command.v1",
+              "signature": {
+                "alg": "ed25519",
+                "key_id": "platform-s1-2026b",
+                "value": "DHPsOZFPDNELvHXuJu6Fs0HIyqtU5c5jTJ2goQsphDE5kcJ0bDLLwHuuKOdzgXZsQ61B7D2m3eGCSCGxAYbFBQ=="
+              },
+              "tombstone": false,
+              "type": "stop_recording",
+              "version": 1
+            }
+          ],
+          "records_change_md5": "ee76ace7321445a2bcd1e5ac75db3c24",
+          "records_digest_sha256": "b9b80c801c9d1b6223f2f5df65b82a92e7a80e38875a5a90c34324a561d1f8de",
+          "schema": "xbits.probe-control.desired-state.v1",
+          "state_revision": 6
+        },
+        "keyring_ref": "old_retired_new_active",
+        "kind": "key_policy",
+        "prior_history": {
+          "command_id": "11111111-1111-4111-8111-111111111111",
+          "highest_revision": 1,
+          "local_state_revision": 4,
+          "record": {
+            "actor": {
+              "role": "admin",
+              "subject": "admin:alice"
+            },
+            "command_id": "11111111-1111-4111-8111-111111111111",
+            "content_sha256": "65b90af4b81973638e277a49b56e267e0ec267d01ddfa73cd3af8a16bba45a50",
+            "expires_at": "2026-12-16T13:00:00Z",
+            "iface": "poc1",
+            "issued_at": "2026-12-16T12:00:00Z",
+            "md5": "2e3a0a1592719239adba2fe4382c6694",
+            "nonce": "AAAAAAAAAAAAAAAAAAAAAA",
+            "not_before": "2026-12-16T12:00:00Z",
+            "params": {
+              "rev": 1,
+              "sid": 2100101,
+              "suppression_id": "22222222-2222-4222-8222-222222222222",
+              "tuple": {
+                "dst_ip": "10.0.0.20",
+                "dst_port": 443,
+                "protocol": "tcp",
+                "src_ip": "10.0.0.10",
+                "src_port": 54321
+              },
+              "unit": "rule_tuple"
+            },
+            "probe_id": "probe-19644-01",
+            "reason_code": "R_FALSE_POSITIVE_WEB_SCANNER",
+            "revision": 1,
+            "schema": "xbits.probe-control.command.v1",
+            "signature": {
+              "alg": "ed25519",
+              "key_id": "platform-s1-2026a",
+              "value": "/BcWuBDITlLuzkI4OhTpmsR6yNqyMvy0sAupeJ9BLGZ192N+1qUi2ZbPymz9tA2G5QJf3ZiLzwSSyYRDHOuGAg=="
+            },
+            "tombstone": false,
+            "type": "stop_recording",
+            "version": 1
+          },
+          "record_sha256": "2664ba18b1c984714e0e8083823e7461d4eb0b5fdfe1311bfcf8d0b8935e3c7c",
+          "signature_sha256": "17b0311b6897be3f4140550f008d9348363696d0fc63d558bd68dfedf384e0f9"
+        },
+        "signature": {
+          "alg": "ed25519",
+          "key_id": "platform-s1-2026b",
+          "value": "2oAaE+Yw2t+F1T9auE6FajtXi/Xy+G0K3sEwG1fgRiLNJL6y3F/k7FQqT5jt2C61AjdtbdUsugN8dWWkfQ8dBA=="
+        },
+        "signed_preimage_sha256": "efec130b95a168d1b671cd13b2f6eabe6bca3ac53f57a8e1341285766ca0906c"
+      }
+    ],
+    "historical_record": {
+      "actor": {
+        "role": "admin",
+        "subject": "admin:alice"
+      },
+      "command_id": "11111111-1111-4111-8111-111111111111",
+      "content_sha256": "65b90af4b81973638e277a49b56e267e0ec267d01ddfa73cd3af8a16bba45a50",
+      "expires_at": "2026-12-16T13:00:00Z",
+      "iface": "poc1",
+      "issued_at": "2026-12-16T12:00:00Z",
+      "md5": "2e3a0a1592719239adba2fe4382c6694",
+      "nonce": "AAAAAAAAAAAAAAAAAAAAAA",
+      "not_before": "2026-12-16T12:00:00Z",
+      "params": {
+        "rev": 1,
+        "sid": 2100101,
+        "suppression_id": "22222222-2222-4222-8222-222222222222",
+        "tuple": {
+          "dst_ip": "10.0.0.20",
+          "dst_port": 443,
+          "protocol": "tcp",
+          "src_ip": "10.0.0.10",
+          "src_port": 54321
+        },
+        "unit": "rule_tuple"
+      },
+      "probe_id": "probe-19644-01",
+      "reason_code": "R_FALSE_POSITIVE_WEB_SCANNER",
+      "revision": 1,
+      "schema": "xbits.probe-control.command.v1",
+      "signature": {
+        "alg": "ed25519",
+        "key_id": "platform-s1-2026a",
+        "value": "/BcWuBDITlLuzkI4OhTpmsR6yNqyMvy0sAupeJ9BLGZ192N+1qUi2ZbPymz9tA2G5QJf3ZiLzwSSyYRDHOuGAg=="
+      },
+      "tombstone": false,
+      "type": "stop_recording",
+      "version": 1
+    },
+    "historical_record_sha256": "2664ba18b1c984714e0e8083823e7461d4eb0b5fdfe1311bfcf8d0b8935e3c7c",
+    "historical_signature_sha256": "17b0311b6897be3f4140550f008d9348363696d0fc63d558bd68dfedf384e0f9",
+    "keyrings": {
+      "old_retired_new_active": {
+        "anchor_mac_test_only": "986db0f4c317cc6ed2408ef8da0ce356b1d8840a9bca418588719b14b9f98412",
+        "protected_input_without_anchor_mac": {
+          "identity_epoch": "33333333-3333-4333-8333-333333333333",
+          "keyring_revision": 2,
+          "keys": [
+            {
+              "alg": "ed25519",
+              "fingerprint_sha256": "21fe31dfa154a261626bf854046fd2271b7bed4b6abe45aa58877ef47f9721b9",
+              "key_id": "platform-s1-2026a",
+              "not_before": "2026-12-16T00:00:00Z",
+              "public_key": "11qYAYKxCrfVS/7TyWQHOg7hcvPapiMlrwIaaPcHURo=",
+              "retire_after": "2026-12-20T00:00:00Z",
+              "status": "retired"
+            },
+            {
+              "alg": "ed25519",
+              "fingerprint_sha256": "dac073e0123bdea59dd9b3bda9cf6037f63aca82627d7abcd5c4ac29dd74003e",
+              "key_id": "platform-s1-2026b",
+              "not_before": "2026-12-16T00:00:00Z",
+              "public_key": "/FHNjmIYoaONpH7QAjDwWAgW7RO6MwOsXeuRFUiQgCU=",
+              "retire_after": null,
+              "status": "active"
+            }
+          ],
+          "probe_id": "probe-19644-01",
+          "schema": "xbits.probe-control.signing-keyring.v1"
+        }
+      },
+      "old_revoked_new_active": {
+        "anchor_mac_test_only": "a17e5e9685f30efb00a4c81024e34a66d4299b4c325e0866ce28d4d292f4b17d",
+        "protected_input_without_anchor_mac": {
+          "identity_epoch": "33333333-3333-4333-8333-333333333333",
+          "keyring_revision": 2,
+          "keys": [
+            {
+              "alg": "ed25519",
+              "fingerprint_sha256": "21fe31dfa154a261626bf854046fd2271b7bed4b6abe45aa58877ef47f9721b9",
+              "key_id": "platform-s1-2026a",
+              "not_before": "2026-12-16T00:00:00Z",
+              "public_key": "11qYAYKxCrfVS/7TyWQHOg7hcvPapiMlrwIaaPcHURo=",
+              "retire_after": "2026-12-20T00:00:00Z",
+              "status": "revoked"
+            },
+            {
+              "alg": "ed25519",
+              "fingerprint_sha256": "dac073e0123bdea59dd9b3bda9cf6037f63aca82627d7abcd5c4ac29dd74003e",
+              "key_id": "platform-s1-2026b",
+              "not_before": "2026-12-16T00:00:00Z",
+              "public_key": "/FHNjmIYoaONpH7QAjDwWAgW7RO6MwOsXeuRFUiQgCU=",
+              "retire_after": null,
+              "status": "active"
+            }
+          ],
+          "probe_id": "probe-19644-01",
+          "schema": "xbits.probe-control.signing-keyring.v1"
+        }
+      }
+    },
+    "notes": "Envelope signatures must always use active/retiring keys. Historical-key carry-forward acceptance requires exact byte-for-byte equality with the anchored prior record, including the signature object. record_sha256 is SHA-256(JCS(full record with signature)); signature_sha256 is SHA-256(raw 64-byte signature). Test signatures use public RFC 8032 fixture keys; no private seed is stored."
+  },
+  "keyring": {
+    "anchor_mac_test_only": "26922f85b6960e0d89a0d082bdeddba233f916a205fd0a9bca80488cd52bef33",
+    "bootstrap_input": {
+      "keyring_revision": 1,
+      "keys": [
+        {
+          "alg": "ed25519",
+          "fingerprint_sha256": "21fe31dfa154a261626bf854046fd2271b7bed4b6abe45aa58877ef47f9721b9",
+          "key_id": "platform-s1-2026a",
+          "not_before": "2026-12-16T00:00:00Z",
+          "public_key": "11qYAYKxCrfVS/7TyWQHOg7hcvPapiMlrwIaaPcHURo=",
+          "retire_after": "2026-12-17T00:00:00Z",
+          "status": "active"
+        }
+      ],
+      "schema": "xbits.probe-control.signing-keyring-input.v1"
+    },
+    "bootstrap_keyring_sha256": "d619bdb8b8f342b64a7d2fa9678a1ad4d81901f7131f5b2dae7141bb7a585b45",
+    "keyring_sha256": "6f775c57b56e04111e780a809b1204067b34389c5589ad394028640287eff33c",
+    "protected_input_without_anchor_mac": {
+      "identity_epoch": "33333333-3333-4333-8333-333333333333",
+      "keyring_revision": 1,
+      "keys": [
+        {
+          "alg": "ed25519",
+          "fingerprint_sha256": "21fe31dfa154a261626bf854046fd2271b7bed4b6abe45aa58877ef47f9721b9",
+          "key_id": "platform-s1-2026a",
+          "not_before": "2026-12-16T00:00:00Z",
+          "public_key": "11qYAYKxCrfVS/7TyWQHOg7hcvPapiMlrwIaaPcHURo=",
+          "retire_after": "2026-12-17T00:00:00Z",
+          "status": "active"
+        }
+      ],
+      "probe_id": "probe-19644-01",
+      "schema": "xbits.probe-control.signing-keyring.v1"
+    }
+  },
+  "local_files": {
+    "ack_txn_input_without_anchor_mac": {
+      "accepted": true,
+      "ack_fields_digest_sha256": "cbcc46914582cba2e1da0f685ce23b81650f20ed7e44c218c4f73b3f87572173",
+      "ack_seq": 1,
+      "acked_last_seq": 2,
+      "batch_digest_sha256": "d7f9c3e2a92ebc4bfa2b71da639c4d7635ae2409a7d95c195a91d2351a91c07f",
+      "batch_id": "99999999-9999-4999-8999-999999999999",
+      "event_type": "AUDIT_BATCH_ACKED",
+      "identity_epoch": "33333333-3333-4333-8333-333333333333",
+      "platform_records_digest_sha256": "b09ea5f80a6b9e602343067497614009c76254415550981c500d2a1074f206d4",
+      "platform_state_revision": 1,
+      "probe_id": "probe-19644-01",
+      "published_cursor_target": 2,
+      "reason_code": null,
+      "retryable": false,
+      "schema": "xbits.probe-control.ack-txn.v1",
+      "started_at": "2026-12-16T12:00:03Z"
+    },
+    "ack_txn_mac_test_only": "ce11bbaf9033362b0e95d5b1c7c75aaa12273156c98804c1175a6805cd179713",
+    "history_after_apply_input_without_anchor_mac": {
+      "entries": [
+        {
+          "command_id": "11111111-1111-4111-8111-111111111111",
+          "content_sha256": "65b90af4b81973638e277a49b56e267e0ec267d01ddfa73cd3af8a16bba45a50",
+          "highest_revision": 1,
+          "nonce_sha256": "8a5bdb4cc15164126c6ef2668de9dd240d299ce6397a42c95a9411b93d080ed8",
+          "record_sha256": "2664ba18b1c984714e0e8083823e7461d4eb0b5fdfe1311bfcf8d0b8935e3c7c",
+          "signature_sha256": "17b0311b6897be3f4140550f008d9348363696d0fc63d558bd68dfedf384e0f9",
+          "terminal_status": "active"
+        }
+      ],
+      "identity_epoch": "33333333-3333-4333-8333-333333333333",
+      "probe_id": "probe-19644-01",
+      "schema": "xbits.probe-control.history.v1",
+      "updated_at": "2026-12-16T12:00:01Z"
+    },
+    "history_after_apply_mac_test_only": "d8f3ae5c01e594595f2268d514dc9a0e4638aa9756c40109557861c0c65fcb1b",
+    "history_after_apply_sha256": "8f8be06d47797cd28150b48498acddae395372a6bfc8ef758ed99f350ee695bd",
+    "history_input_without_anchor_mac": {
+      "entries": [],
+      "identity_epoch": "33333333-3333-4333-8333-333333333333",
+      "probe_id": "probe-19644-01",
+      "schema": "xbits.probe-control.history.v1",
+      "updated_at": "2026-12-16T12:00:00Z"
+    },
+    "history_mac_test_only": "1d0486df299c2a6bd1170edc8dc505996f4e25c06148e80838838f370f9eded6",
+    "history_sha256": "266732b8779581a56f638ec9df2eeccf201cb1f600d889026d806e5a59173ab3",
+    "identity_input_without_anchor_mac": {
+      "cert_fingerprint_sha256": null,
+      "cert_not_after": null,
+      "client_public_key_fingerprint_sha256": "39f713d0a644253f04529421b9f51b9b08979d08295959c4f3990ee617f5139f",
+      "first_initialized_at": "2026-12-16T12:00:00Z",
+      "identity_epoch": "33333333-3333-4333-8333-333333333333",
+      "iface": "poc1",
+      "initialized": true,
+      "key_generation": 1,
+      "probe_id": "probe-19644-01",
+      "reset_cleanup_complete": true,
+      "reset_generation": 0,
+      "reset_id": null,
+      "schema": "xbits.probe-control.identity.v1"
+    },
+    "identity_mac_test_only": "b825535d83ea13bb5e9491fd0b64d20735bbe7ca5626d9c54c5f13b6d5980bdc",
+    "init_swap_input_without_anchor_mac": {
+      "new_identity_epoch": "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee",
+      "prev_name": ".probe-control-init-prev-22222222-2222-4222-8222-222222222222",
+      "receipt_sha256": "54814d354a2d9a9e1baad82b82837ff26dafc610f4bde576d298ea5083ab74d5",
+      "schema": "xbits.probe-control.init-swap.v1",
+      "staging_name": ".probe-control-init-11111111-1111-4111-8111-111111111111",
+      "swap_id": "abababab-abab-4bab-8bab-abababababab"
+    },
+    "init_swap_mac_test_only": "83c34da50a29eb026e88eda3b0a1b34f9faca1ddf6d82f8c35162e70121ba21e",
+    "keyring_txn_input_without_anchor_mac": {
+      "actor": {
+        "role": "admin",
+        "subject": "admin:alice"
+      },
+      "candidate_keyring": {
+        "anchor_mac": "3118497f6bf3077391f9bdc6886d6fb781ea00c44f54c9105eb2f6c0543386f3",
+        "identity_epoch": "33333333-3333-4333-8333-333333333333",
+        "keyring_revision": 2,
+        "keys": [
+          {
+            "alg": "ed25519",
+            "fingerprint_sha256": "21fe31dfa154a261626bf854046fd2271b7bed4b6abe45aa58877ef47f9721b9",
+            "key_id": "platform-s1-2026a",
+            "not_before": "2026-12-16T00:00:00Z",
+            "public_key": "11qYAYKxCrfVS/7TyWQHOg7hcvPapiMlrwIaaPcHURo=",
+            "retire_after": "2026-12-20T00:00:00Z",
+            "status": "retiring"
+          },
+          {
+            "alg": "ed25519",
+            "fingerprint_sha256": "dac073e0123bdea59dd9b3bda9cf6037f63aca82627d7abcd5c4ac29dd74003e",
+            "key_id": "platform-s1-2026b",
+            "not_before": "2026-12-16T00:00:00Z",
+            "public_key": "/FHNjmIYoaONpH7QAjDwWAgW7RO6MwOsXeuRFUiQgCU=",
+            "retire_after": null,
+            "status": "active"
+          }
+        ],
+        "probe_id": "probe-19644-01",
+        "schema": "xbits.probe-control.signing-keyring.v1"
+      },
+      "identity_epoch": "33333333-3333-4333-8333-333333333333",
+      "keyring_revision": 2,
+      "keyring_sha256": "8a0b0fa8b85062ec9641b45eafdaedd146b669c162079a6008209cc35df50b0a",
+      "mode": "update",
+      "next_step": "WRITE_KEYRING",
+      "previous_revision": 1,
+      "previous_sha256": "6f775c57b56e04111e780a809b1204067b34389c5589ad394028640287eff33c",
+      "probe_id": "probe-19644-01",
+      "reason": "rotate platform signing key",
+      "schema": "xbits.probe-control.keyring-txn.v1",
+      "started_at": "2026-12-16T12:10:00Z"
+    },
+    "keyring_txn_mac_test_only": "b82ed9519257318d33f9c01248fd100ef27ddd56daef79559036225c088a5c29",
+    "progress_after_ack_input_without_anchor_mac": {
+      "applied_at": "2026-12-16T12:00:01Z",
+      "applied_records_digest_sha256": "b09ea5f80a6b9e602343067497614009c76254415550981c500d2a1074f206d4",
+      "applied_state_revision": 1,
+      "audit_last_event_hash": "70937c06f9e886ce7c46f45445bbf04f26092621b0cf6a7f772ee369dda4c71c",
+      "audit_last_seq": 3,
+      "committed_records_digest_sha256": "b09ea5f80a6b9e602343067497614009c76254415550981c500d2a1074f206d4",
+      "committed_state_revision": 1,
+      "history_sha256": "8f8be06d47797cd28150b48498acddae395372a6bfc8ef758ed99f350ee695bd",
+      "identity_epoch": "33333333-3333-4333-8333-333333333333",
+      "key_generation": 1,
+      "keyring_revision": 1,
+      "keyring_sha256": "6f775c57b56e04111e780a809b1204067b34389c5589ad394028640287eff33c",
+      "last_ack_accepted": true,
+      "last_ack_at": "2026-12-16T12:00:03Z",
+      "last_ack_batch_digest_sha256": "d7f9c3e2a92ebc4bfa2b71da639c4d7635ae2409a7d95c195a91d2351a91c07f",
+      "last_ack_batch_id": "99999999-9999-4999-8999-999999999999",
+      "last_ack_fields_digest_sha256": "cbcc46914582cba2e1da0f685ce23b81650f20ed7e44c218c4f73b3f87572173",
+      "last_ack_last_seq": 2,
+      "last_ack_platform_records_digest_sha256": "b09ea5f80a6b9e602343067497614009c76254415550981c500d2a1074f206d4",
+      "last_ack_platform_state_revision": 1,
+      "last_ack_reason_code": null,
+      "last_ack_retryable": false,
+      "last_ack_seq": 1,
+      "last_wall_clock_at": "2026-12-16T12:00:03Z",
+      "probe_id": "probe-19644-01",
+      "published_batch_digest_sha256": "d7f9c3e2a92ebc4bfa2b71da639c4d7635ae2409a7d95c195a91d2351a91c07f",
+      "published_batch_id": "99999999-9999-4999-8999-999999999999",
+      "published_cursor": 2,
+      "published_last_seq": 2,
+      "reset_cleanup_complete": true,
+      "reset_generation": 0,
+      "reset_id": null,
+      "schema": "xbits.probe-control.progress.v1",
+      "state_revision_floor": 1
+    },
+    "progress_after_ack_mac_test_only": "e6b7daad0c29112f819b075985d92086e1f045072c8b7c124fbf077dc70f5672",
+    "progress_input_without_anchor_mac": {
+      "applied_at": null,
+      "applied_records_digest_sha256": null,
+      "applied_state_revision": null,
+      "audit_last_event_hash": "c2b718e0103ed6ef0834f0d0eabf215816d459b02057930f5d1f3d85eae4b429",
+      "audit_last_seq": 1,
+      "committed_records_digest_sha256": null,
+      "committed_state_revision": null,
+      "history_sha256": "266732b8779581a56f638ec9df2eeccf201cb1f600d889026d806e5a59173ab3",
+      "identity_epoch": "33333333-3333-4333-8333-333333333333",
+      "key_generation": 1,
+      "keyring_revision": 1,
+      "keyring_sha256": "6f775c57b56e04111e780a809b1204067b34389c5589ad394028640287eff33c",
+      "last_ack_accepted": null,
+      "last_ack_at": null,
+      "last_ack_batch_digest_sha256": null,
+      "last_ack_batch_id": null,
+      "last_ack_fields_digest_sha256": null,
+      "last_ack_last_seq": null,
+      "last_ack_platform_records_digest_sha256": null,
+      "last_ack_platform_state_revision": null,
+      "last_ack_reason_code": null,
+      "last_ack_retryable": null,
+      "last_ack_seq": 0,
+      "last_wall_clock_at": "2026-12-16T12:00:00Z",
+      "probe_id": "probe-19644-01",
+      "published_batch_digest_sha256": null,
+      "published_batch_id": null,
+      "published_cursor": 0,
+      "published_last_seq": null,
+      "reset_cleanup_complete": true,
+      "reset_generation": 0,
+      "reset_id": null,
+      "schema": "xbits.probe-control.progress.v1",
+      "state_revision_floor": -1
+    },
+    "progress_mac_test_only": "f72fd8d0cc1ff283ef425364c37413232765a552401b2bef3719621d2d44d8fa",
+    "reset_marker_input_without_anchor_mac": {
+      "actor": {
+        "role": "admin",
+        "subject": "admin:alice"
+      },
+      "identity_epoch": "33333333-3333-4333-8333-333333333333",
+      "previous_cert_fingerprint_sha256": "abababababababababababababababababababababababababababababababab",
+      "previous_records_digest_sha256": "b09ea5f80a6b9e602343067497614009c76254415550981c500d2a1074f206d4",
+      "previous_state_revision": 1,
+      "probe_id": "probe-19644-01",
+      "reason": "operator reset for contract test",
+      "reset_generation": 1,
+      "reset_id": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+      "schema": "xbits.probe-control.reset-marker.v1",
+      "started_at": "2026-12-16T12:01:00Z"
+    },
+    "reset_marker_mac_test_only": "5b0179fef2fe9876c4a4e7014f334b569a566e607ba5f2890263ff77539326bc"
+  },
+  "local_schema_fields": {
+    "ack_txn": [
+      "schema",
+      "probe_id",
+      "identity_epoch",
+      "ack_seq",
+      "ack_fields_digest_sha256",
+      "batch_id",
+      "batch_digest_sha256",
+      "acked_last_seq",
+      "accepted",
+      "retryable",
+      "reason_code",
+      "platform_state_revision",
+      "platform_records_digest_sha256",
+      "published_cursor_target",
+      "event_type",
+      "started_at",
+      "anchor_mac"
+    ],
+    "history": [
+      "schema",
+      "probe_id",
+      "identity_epoch",
+      "updated_at",
+      "entries",
+      "anchor_mac"
+    ],
+    "identity": [
+      "schema",
+      "probe_id",
+      "identity_epoch",
+      "iface",
+      "initialized",
+      "first_initialized_at",
+      "reset_generation",
+      "reset_id",
+      "reset_cleanup_complete",
+      "key_generation",
+      "client_public_key_fingerprint_sha256",
+      "cert_fingerprint_sha256",
+      "cert_not_after",
+      "anchor_mac"
+    ],
+    "init_swap": [
+      "schema",
+      "swap_id",
+      "staging_name",
+      "prev_name",
+      "receipt_sha256",
+      "new_identity_epoch",
+      "anchor_mac"
+    ],
+    "keyring_txn": [
+      "schema",
+      "probe_id",
+      "identity_epoch",
+      "mode",
+      "previous_revision",
+      "previous_sha256",
+      "keyring_revision",
+      "keyring_sha256",
+      "candidate_keyring",
+      "actor",
+      "reason",
+      "next_step",
+      "started_at",
+      "anchor_mac"
+    ],
+    "progress": [
+      "schema",
+      "probe_id",
+      "identity_epoch",
+      "reset_generation",
+      "reset_id",
+      "reset_cleanup_complete",
+      "key_generation",
+      "committed_state_revision",
+      "committed_records_digest_sha256",
+      "applied_state_revision",
+      "applied_records_digest_sha256",
+      "applied_at",
+      "state_revision_floor",
+      "audit_last_seq",
+      "audit_last_event_hash",
+      "published_cursor",
+      "published_batch_id",
+      "published_batch_digest_sha256",
+      "published_last_seq",
+      "last_ack_seq",
+      "last_ack_fields_digest_sha256",
+      "last_ack_batch_id",
+      "last_ack_batch_digest_sha256",
+      "last_ack_accepted",
+      "last_ack_retryable",
+      "last_ack_reason_code",
+      "last_ack_last_seq",
+      "last_ack_at",
+      "last_ack_platform_state_revision",
+      "last_ack_platform_records_digest_sha256",
+      "history_sha256",
+      "keyring_revision",
+      "keyring_sha256",
+      "last_wall_clock_at",
+      "anchor_mac"
+    ],
+    "recovery_manifest": [
+      "schema",
+      "reinit_txid",
+      "previous_identity_epoch",
+      "archived_at",
+      "integrity_verified",
+      "files"
+    ],
+    "recovery_receipt": [
+      "schema",
+      "reinit_txid",
+      "previous_identity_epoch",
+      "evidence_path",
+      "evidence_manifest_sha256",
+      "integrity_verified",
+      "created_at"
+    ],
+    "recovery_txn": [
+      "schema",
+      "reinit_txid",
+      "previous_identity_epoch",
+      "original_state_path",
+      "evidence_path",
+      "manifest_sha256",
+      "phase",
+      "started_at"
+    ],
+    "reset_marker": [
+      "schema",
+      "probe_id",
+      "identity_epoch",
+      "reset_id",
+      "reset_generation",
+      "previous_state_revision",
+      "previous_records_digest_sha256",
+      "previous_cert_fingerprint_sha256",
+      "actor",
+      "reason",
+      "started_at",
+      "anchor_mac"
+    ]
+  },
+  "negative_vectors": [
+    {
+      "base": "commands.stop_ipv4.input",
+      "expected_error": "ERR_CONTENT_SHA256_MISMATCH",
+      "id": "md5_same_sha_diff",
+      "kind": "input_mutation",
+      "mutation": {
+        "field": "content_sha256",
+        "replace_with": "0000000000000000000000000000000000000000000000000000000000000000"
+      }
+    },
+    {
+      "base": "commands.stop_ipv4.input.params.tuple.src_ip",
+      "expected_error": "ERR_SCHEMA",
+      "id": "ipv4_mapped_ipv6",
+      "kind": "input_mutation",
+      "mutation": {
+        "value": "::ffff:10.0.0.10"
+      }
+    },
+    {
+      "base": "commands.stop_ipv6_icmp.input.params.tuple",
+      "expected_error": "ERR_SCHEMA",
+      "id": "mixed_ipv4_ipv6",
+      "kind": "input_mutation",
+      "mutation": {
+        "dst_ip": "fe80::1",
+        "src_ip": "10.0.0.10"
+      }
+    },
+    {
+      "base": "commands.tombstone_ipv6_icmp.input",
+      "candidate_change": {
+        "revision": 5,
+        "tombstone": false
+      },
+      "expected_error": "ERR_TOMBSTONE_RESURRECTION",
+      "id": "tombstone_resurrection",
+      "kind": "scenario",
+      "operation": "evaluate_tombstone_reactivation_after_schema_hash_signature_history_prechecks",
+      "precondition": {
+        "command_id": "55555555-5555-4555-8555-555555555555",
+        "history_highest_revision": 4,
+        "history_terminal_status": "tombstoned",
+        "local_state_revision": 4,
+        "schema_content_sha256_md5_and_valid_signature": "PASS"
+      }
+    },
+    {
+      "base": "envelopes.empty_clear.input_without_signature",
+      "candidate_change": {
+        "actor.role": "user"
+      },
+      "expected_error": "ERR_ACTOR_NOT_ADMIN",
+      "id": "illegal_clear_non_admin",
+      "kind": "scenario",
+      "operation": "evaluate_explicit_clear_authorization_after_schema_hash_signature",
+      "precondition": {
+        "actor_role": "user",
+        "change_reason_code": "R_S1_ADMIN_CLEAR",
+        "clear_requires_admin": true,
+        "prior_history_nonempty": true,
+        "record_count": 0,
+        "records_empty": true,
+        "schema_content_sha256_md5_and_valid_signature": "PASS"
+      }
+    },
+    {
+      "expected_error": "ERR_SCHEMA",
+      "id": "duplicate_json_key",
+      "input_raw": "{\"schema\":\"x\",\"field\":1,\"field\":2}",
+      "kind": "input_mutation"
+    },
+    {
+      "expected_error": "ERR_SCHEMA",
+      "id": "unsafe_integer",
+      "input_raw": "{\"value\":9007199254740992}",
+      "kind": "input_mutation"
+    },
+    {
+      "expected_error": "ERR_LIMIT",
+      "id": "json_depth_9",
+      "input_raw": "{\"a\":{\"b\":{\"c\":{\"d\":{\"e\":{\"f\":{\"g\":{\"h\":{\"i\":1}}}}}}}}}",
+      "kind": "input_mutation"
+    },
+    {
+      "base": "commands.stop_ipv4.input",
+      "expected_error": "ERR_REVISION_ROLLBACK",
+      "id": "old_revision",
+      "kind": "scenario",
+      "mutation": {
+        "revision": 1
+      },
+      "operation": "validate_record_revision",
+      "precondition": {
+        "command_id": "11111111-1111-4111-8111-111111111111",
+        "history_highest_revision": 2,
+        "local_state_revision": 4
+      }
+    },
+    {
+      "anchor_mac_test_only": "26922f85b6960e0d89a0d082bdeddba233f916a205fd0a9bca80488cd52bef33",
+      "base": "keyring.protected_input_without_anchor_mac",
+      "expected_error": "ERR_KEYRING_ROLLBACK",
+      "id": "keyring_rollback",
+      "input_without_anchor_mac": {
+        "identity_epoch": "33333333-3333-4333-8333-333333333333",
+        "keyring_revision": 1,
+        "keys": [
+          {
+            "alg": "ed25519",
+            "fingerprint_sha256": "21fe31dfa154a261626bf854046fd2271b7bed4b6abe45aa58877ef47f9721b9",
+            "key_id": "platform-s1-2026a",
+            "not_before": "2026-12-16T00:00:00Z",
+            "public_key": "11qYAYKxCrfVS/7TyWQHOg7hcvPapiMlrwIaaPcHURo=",
+            "retire_after": "2026-12-17T00:00:00Z",
+            "status": "active"
+          }
+        ],
+        "probe_id": "probe-19644-01",
+        "schema": "xbits.probe-control.signing-keyring.v1"
+      },
+      "kind": "scenario",
+      "operation": "verify_keyring_revision_floor",
+      "precondition": {
+        "anchored_keyring_revision": 2,
+        "anchored_keyring_sha256": "8a0b0fa8b85062ec9641b45eafdaedd146b669c162079a6008209cc35df50b0a"
+      }
+    },
+    {
+      "condition": "applied.json revision=1 matches state.json, audit chain lacks STATE_APPLIED",
+      "expected_error": "ERR_APPLIED_AUDIT_MISSING",
+      "expected_state": "RESET_REQUIRED",
+      "id": "applied_without_state_applied_audit",
+      "kind": "scenario",
+      "operation": "evaluate_invariant",
+      "precondition": "applied.json revision=1 matches state.json, audit chain lacks STATE_APPLIED"
+    },
+    {
+      "condition": "identity exists, integrity.key missing, audit MAC cannot be verified",
+      "expected_error": "ERR_REINIT_REQUIRED",
+      "id": "reset_forbidden_when_integrity_key_lost",
+      "kind": "scenario",
+      "operation": "reset",
+      "precondition": "identity exists, integrity.key missing, audit MAC cannot be verified"
+    },
+    {
+      "base": "commands.stop_ipv4.input",
+      "expected_error": "ERR_SCHEMA",
+      "id": "revision_zero_schema",
+      "kind": "input_mutation",
+      "mutation": {
+        "revision": 0
+      }
+    },
+    {
+      "base": "keyring.protected_input_without_anchor_mac",
+      "expected_error": "ERR_SCHEMA",
+      "id": "keyring_revision_zero_schema",
+      "kind": "input_mutation",
+      "mutation": {
+        "keyring_revision": 0
+      }
+    }
+  ],
+  "notes": "Public test vectors for control-interface v1.5 only. No production private keys, passwords, tokens, or other credentials are present. The fixed 32-byte 00..1f HMAC key is an explicitly public test-only fixture for domain/MAC checks and must never be used in production. Ed25519 public keys and signatures are generated from public RFC 8032 test vectors; the corresponding private seed material is not included. All domain strings end with LF; JCS uses RFC 8785 UTF-16 code-unit key ordering. carry-forward vectors test the historical-key path and never authorize a new command or revision. The init-swap fixture uses the explicitly public test-only HMAC key as the staging integrity.key; production init-swap MACs must use the staging directory's freshly generated integrity.key. The ttl_policy vectors encode the owner-v11 decision that expires_at limits command acceptance only and never auto-releases an accepted stop_recording rule. All evaluated_at timestamps for cases claiming an accepted rule past expiry are strictly after the referenced stop expires_at; the expired-new-record case declares an explicit signed fixture override; audit_event_scope on the platform-loss case denotes rule-lifecycle events only and does not suppress ALERT_RAISED/ALERT_RESOLVED.",
+  "records_digest": {
+    "empty": {
+      "canonical_records_sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+      "records": [],
+      "records_change_md5": "3584f239bfb6f1c55b274fe7c7f1291b",
+      "records_digest_sha256": "845a7cdce21548766ff91fac8c14f08bdea1061b215870d8211f1d341da58a0e"
+    },
+    "multi": {
+      "canonical_records_sha256": "29d77f60a8d815cda3bf29209466dbd4e294a06497e9cb7b55931962be4e1853",
+      "records": [
+        {
+          "command_id": "11111111-1111-4111-8111-111111111111",
+          "content_sha256": "65b90af4b81973638e277a49b56e267e0ec267d01ddfa73cd3af8a16bba45a50",
+          "revision": 1,
+          "tombstone": false
+        },
+        {
+          "command_id": "44444444-4444-4444-8444-444444444444",
+          "content_sha256": "2f83bfee22479e29ecdaec24fb8ba92240ba6a18c310d73f46f49220ae33a005",
+          "revision": 2,
+          "tombstone": false
+        },
+        {
+          "command_id": "55555555-5555-4555-8555-555555555555",
+          "content_sha256": "a1692fa9dea57df42707a2f7e38fe700dcc50af174e7ceb117ac961b36252b6f",
+          "revision": 4,
+          "tombstone": true
+        }
+      ],
+      "records_change_md5": "8eab005a6a09ac00067aaf74bdf13e37",
+      "records_digest_sha256": "1e32b9a72fa66cf0fa3b942055b4e23316391193540681e577bc958ab928e681"
+    },
+    "single": {
+      "canonical_records_sha256": "ba11205776a9961bedd052b68be87e416a03711eb5e0d6f38f2bb7de4ef84a09",
+      "records": [
+        {
+          "command_id": "11111111-1111-4111-8111-111111111111",
+          "content_sha256": "65b90af4b81973638e277a49b56e267e0ec267d01ddfa73cd3af8a16bba45a50",
+          "revision": 1,
+          "tombstone": false
+        }
+      ],
+      "records_change_md5": "772387a4668739d8145086b8f6555009",
+      "records_digest_sha256": "b09ea5f80a6b9e602343067497614009c76254415550981c500d2a1074f206d4"
+    }
+  },
+  "recovery": {
+    "bad_receipt_mutations": [
+      {
+        "expected": {
+          "error_code": "ERR_INCOMPLETE_INITIALIZATION",
+          "init_allowed": false,
+          "state": "RESET_REQUIRED"
+        },
+        "id": "bad_schema",
+        "mutation": {
+          "schema": "xbits.probe-control.recovery-receipt.v0"
+        }
+      },
+      {
+        "expected": {
+          "error_code": "ERR_INCOMPLETE_INITIALIZATION",
+          "init_allowed": false,
+          "state": "RESET_REQUIRED"
+        },
+        "id": "evidence_path_null_manifest_nonnull",
+        "mutation": {
+          "evidence_path": null
+        }
+      },
+      {
+        "expected": {
+          "error_code": "ERR_INCOMPLETE_INITIALIZATION",
+          "init_allowed": false,
+          "state": "RESET_REQUIRED"
+        },
+        "id": "manifest_hash_mismatch",
+        "mutation": {
+          "evidence_manifest_sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+        }
+      }
+    ],
+    "init_binding": {
+      "admin_init_prev_hash": "0000000000000000000000000000000000000000000000000000000000000000",
+      "admin_init_seq": 1,
+      "admin_init_type": "ADMIN_INIT",
+      "new_identity_epoch": "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee",
+      "previous_identity_epoch": "33333333-3333-4333-8333-333333333333",
+      "receipt_consumed_into_admin_init": true,
+      "receipt_retained_as_inert_metadata": true,
+      "recovery_evidence_sha256": "9841ad3c942e8d7ec3a851af281becfceafe97f70052d38dab399805af5d185b"
+    },
+    "init_swap": {
+      "after_second_rename_key": "new live integrity.key (same bytes promoted from staging)",
+      "anchor_mac_test_only": "83c34da50a29eb026e88eda3b0a1b34f9faca1ddf6d82f8c35162e70121ba21e",
+      "before_first_rename_key": "staging integrity.key",
+      "between_renames_key": "staging integrity.key",
+      "input_without_anchor_mac": {
+        "new_identity_epoch": "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee",
+        "prev_name": ".probe-control-init-prev-22222222-2222-4222-8222-222222222222",
+        "receipt_sha256": "54814d354a2d9a9e1baad82b82837ff26dafc610f4bde576d298ea5083ab74d5",
+        "schema": "xbits.probe-control.init-swap.v1",
+        "staging_name": ".probe-control-init-11111111-1111-4111-8111-111111111111",
+        "swap_id": "abababab-abab-4bab-8bab-abababababab"
+      },
+      "mac_domain": "xbits.probe-control.local-file.v1\n",
+      "mac_key_source": "staging integrity.key; fixed public test-only HMAC key in this fixture",
+      "phase_recovery": [
+        {
+          "expected": {
+            "auto_init": false,
+            "outcome": "DELETE_STAGING_AND_SWAP",
+            "state": "UNINITIALIZED"
+          },
+          "observation": "valid swap, complete staging, and formal receipt-only directory all present",
+          "phase": "before_first_rename"
+        },
+        {
+          "expected": {
+            "auto_init": false,
+            "outcome": "RESTORE_PREV_AND_DELETE_STAGING_SWAP",
+            "state": "UNINITIALIZED"
+          },
+          "observation": "formal directory absent; valid swap and staging key; prev receipt bytes match swap receipt_sha256",
+          "phase": "between_renames"
+        },
+        {
+          "expected": {
+            "outcome": "KEEP_COMMITTED_INIT_AND_DELETE_PREV_SWAP",
+            "reinit_required": false,
+            "state": "INITIALIZED"
+          },
+          "observation": "formal new tree complete; live key bytes equal staging key; identity epoch matches swap",
+          "phase": "after_second_rename"
+        },
+        {
+          "expected": {
+            "auto_adopt": false,
+            "error_code": "ERR_INCOMPLETE_INITIALIZATION",
+            "outcome": "RESET_REQUIRED",
+            "root_reinit_required": true
+          },
+          "observation": "bad schema/MAC/name/receipt hash/key source or unexpected extra files",
+          "phase": "invalid_crosscheck"
+        }
+      ],
+      "schema": "xbits.probe-control.init-swap.v1"
+    },
+    "manifest": {
+      "archived_at": "2026-12-16T15:00:00Z",
+      "files": [
+        {
+          "path": "audit.jsonl",
+          "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "size": 1234
+        },
+        {
+          "path": "identity.json",
+          "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "size": 456
+        }
+      ],
+      "integrity_verified": false,
+      "previous_identity_epoch": "33333333-3333-4333-8333-333333333333",
+      "reinit_txid": "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
+      "schema": "xbits.probe-control.evidence-manifest.v1"
+    },
+    "manifest_raw_bytes_sha256": "9841ad3c942e8d7ec3a851af281becfceafe97f70052d38dab399805af5d185b",
+    "manifest_raw_jcs_lf": "{\"archived_at\":\"2026-12-16T15:00:00Z\",\"files\":[{\"path\":\"audit.jsonl\",\"sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"size\":1234},{\"path\":\"identity.json\",\"sha256\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"size\":456}],\"integrity_verified\":false,\"previous_identity_epoch\":\"33333333-3333-4333-8333-333333333333\",\"reinit_txid\":\"cccccccc-cccc-4ccc-8ccc-cccccccccccc\",\"schema\":\"xbits.probe-control.evidence-manifest.v1\"}\n",
+    "notes": "receipt is not an HMAC anchor: root creates it, fchowns it to the service UID/GID with mode 0600, and init cross-checks it against the root:group read-only manifest. A receipt with mixed null/non-null evidence_path/evidence_manifest_sha256, bad schema/permissions, or a manifest mismatch is fail-closed.",
+    "receipt": {
+      "created_at": "2026-12-16T15:00:00Z",
+      "evidence_manifest_sha256": "9841ad3c942e8d7ec3a851af281becfceafe97f70052d38dab399805af5d185b",
+      "evidence_path": "/var/lib/xbits-ntm/probe-control-evidence/33333333-3333-4333-8333-333333333333-reinit-20261216T150000Z-cccccccccccc",
+      "integrity_verified": false,
+      "previous_identity_epoch": "33333333-3333-4333-8333-333333333333",
+      "reinit_txid": "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
+      "schema": "xbits.probe-control.recovery-receipt.v1"
+    },
+    "receipt_raw_bytes_sha256": "54814d354a2d9a9e1baad82b82837ff26dafc610f4bde576d298ea5083ab74d5",
+    "receipt_raw_jcs_lf": "{\"created_at\":\"2026-12-16T15:00:00Z\",\"evidence_manifest_sha256\":\"9841ad3c942e8d7ec3a851af281becfceafe97f70052d38dab399805af5d185b\",\"evidence_path\":\"/var/lib/xbits-ntm/probe-control-evidence/33333333-3333-4333-8333-333333333333-reinit-20261216T150000Z-cccccccccccc\",\"integrity_verified\":false,\"previous_identity_epoch\":\"33333333-3333-4333-8333-333333333333\",\"reinit_txid\":\"cccccccc-cccc-4ccc-8ccc-cccccccccccc\",\"schema\":\"xbits.probe-control.recovery-receipt.v1\"}\n",
+    "recovery_txn": {
+      "evidence_path": "/var/lib/xbits-ntm/probe-control-evidence/33333333-3333-4333-8333-333333333333-reinit-20261216T150000Z-cccccccccccc",
+      "manifest_sha256": "9841ad3c942e8d7ec3a851af281becfceafe97f70052d38dab399805af5d185b",
+      "original_state_path": "/var/lib/xbits-ntm/probe-control",
+      "phase": "ARCHIVED",
+      "previous_identity_epoch": "33333333-3333-4333-8333-333333333333",
+      "reinit_txid": "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
+      "schema": "xbits.probe-control.recovery-txn.v1",
+      "started_at": "2026-12-16T14:59:55Z"
+    },
+    "txn_phase_recovery": [
+      {
+        "action": "set evidence fields null and jump to NEW_DIR_READY; never create fake manifest",
+        "observation": "original dir absent",
+        "phase": "ARCHIVING"
+      },
+      {
+        "action": "remove target residue and redo rename; never init",
+        "observation": "original dir still present",
+        "phase": "ARCHIVING"
+      },
+      {
+        "action": "write and fsync manifest; never init",
+        "observation": "original dir moved, manifest missing",
+        "phase": "ARCHIVING"
+      },
+      {
+        "action": "finish new dir and receipt; never overwrite a non-empty live dir",
+        "observation": "new dir missing or receipt absent",
+        "phase": "ARCHIVED"
+      },
+      {
+        "action": "atomically write receipt; never init",
+        "observation": "receipt absent",
+        "phase": "NEW_DIR_READY"
+      },
+      {
+        "action": "treat receipt as written; write COMMITTED before deleting txn; never overwrite or require root reinit",
+        "observation": "formal dir contains only receipt matching current txn txid/evidence fields/hash/schema/permissions",
+        "phase": "NEW_DIR_READY"
+      },
+      {
+        "action": "delete txn only; agent may observe UNINITIALIZED next",
+        "observation": "txn still present",
+        "phase": "COMMITTED"
+      }
+    ]
+  },
+  "recovery_vectors": [
+    {
+      "condition": "state missing/corrupt; identity+integrity.key+audit chain verifiable",
+      "expected": {
+        "rekey_required": true,
+        "reset_generation_increment": 1,
+        "state": "RESET_REQUIRED"
+      },
+      "expected_transition": "RESET_REQUIRED -> RESET_REQUIRED(cleaned, reset_generation+1, rekey required)",
+      "id": "reset_allowed_in_reset_required",
+      "kind": "recovery_scenario",
+      "operation": "reset",
+      "precondition": "state missing/corrupt; identity+integrity.key+audit chain verifiable"
+    },
+    {
+      "condition": "reset completed, rekey CSR approved, install-cert local validation succeeds",
+      "expected": {
+        "network_desired_sync": false,
+        "registration_status": "pending",
+        "state": "INITIALIZED"
+      },
+      "expected_transition": "RESET_REQUIRED -> INITIALIZED(reset_generation>0, registration_status=pending)",
+      "id": "pending_after_install_cert",
+      "kind": "recovery_scenario",
+      "operation": "install-cert then registration/status=pending",
+      "precondition": "reset completed, rekey CSR approved, install-cert local validation succeeds"
+    },
+    {
+      "condition": "signed registration-status matches probe_id+identity_epoch+cert fingerprint",
+      "expected": {
+        "state": "REGISTERED"
+      },
+      "expected_transition": "INITIALIZED -> REGISTERED",
+      "id": "registered_after_platform_confirm",
+      "kind": "recovery_scenario",
+      "operation": "registration/status=registered",
+      "precondition": "signed registration-status matches probe_id+identity_epoch+cert fingerprint"
+    },
+    {
+      "condition": "same probe_id presents new identity_epoch/CSR/unknown client cert",
+      "expected": {
+        "auto_bind": false,
+        "critical_alert": true,
+        "platform_outcome": "replacement_pending"
+      },
+      "id": "platform_unknown_epoch_or_cert",
+      "kind": "recovery_scenario",
+      "manual_recovery": "admin replace approval, revoke old cert/epoch, issue new cert",
+      "operation": "verify_scenario",
+      "platform_outcome": "replacement_pending + critical alert; no automatic bind",
+      "precondition": "same probe_id presents new identity_epoch/CSR/unknown client cert"
+    },
+    {
+      "condition": "root reinit archives old tree, writes valid receipt-only directory, agent starts, admin performs init",
+      "expected": {
+        "old_evidence_read_only": true,
+        "post_init_admin_init_seq": 1,
+        "post_init_identity_epoch": "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee",
+        "post_init_new_epoch": true,
+        "post_init_recovery_pending": false,
+        "post_init_state": "INITIALIZED",
+        "startup_identity_epoch": null,
+        "startup_recovery_pending": true,
+        "startup_state": "UNINITIALIZED"
+      },
+      "expected_outcome": "At startup, UNINITIALIZED with identity_epoch=null and recovery_pending=true; after init, INITIALIZED with a new identity_epoch, recovery_pending=false, and ADMIN_INIT seq=1.",
+      "id": "reinit_new_epoch",
+      "kind": "recovery_scenario",
+      "operation": "root reinit -> receipt-only startup -> init",
+      "precondition": "integrity.key lost/corrupt or audit chain unrecoverable"
+    },
+    {
+      "expected": {
+        "alert_recorded": true,
+        "audit_publish_allowed": false,
+        "full_allowed": false,
+        "local_certificate_revoked": false,
+        "registration_status": "pending",
+        "state": "INITIALIZED",
+        "summary_allowed": false
+      },
+      "id": "registration_403_keeps_initialized",
+      "kind": "recovery_scenario",
+      "operation": "poll registration/status and attempt summary/full/audit",
+      "precondition": "INITIALIZED with installed certificate pending platform approval; registration/status returns HTTP 403, ERR_PROBE_NOT_REGISTERED, or another response without a valid platform signature"
+    },
+    {
+      "expected": {
+        "alert_recorded": true,
+        "local_certificate_usable": false,
+        "recovery_path": "reset -> rekey -> platform approval -> install-cert -> registration",
+        "state": "RESET_REQUIRED",
+        "summary_allowed": false
+      },
+      "id": "signed_registration_revoked_enters_reset_required",
+      "kind": "recovery_scenario",
+      "operation": "verify signed registration status",
+      "precondition": "INITIALIZED pending with installed certificate; registration/status contains a valid platform signature and matching probe_id/identity_epoch/cert fingerprint with status=revoked or rejected"
+    },
+    {
+      "expected": {
+        "admin_init_previous_epoch": "33333333-3333-4333-8333-333333333333",
+        "admin_init_recovery_evidence_sha256": "9841ad3c942e8d7ec3a851af281becfceafe97f70052d38dab399805af5d185b",
+        "post_init_identity_epoch": "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee",
+        "post_init_recovery_pending": false,
+        "post_init_state": "INITIALIZED",
+        "receipt_consumed_into_admin_init": true,
+        "receipt_retained": true,
+        "startup_identity_epoch": null,
+        "startup_recovery_pending": true,
+        "startup_state": "UNINITIALIZED"
+      },
+      "expected_outcome": "At startup, UNINITIALIZED with identity_epoch=null and recovery_pending=true; after init, INITIALIZED with the new identity_epoch, recovery_pending=false, and the old epoch/evidence hash bound into ADMIN_INIT seq=1.",
+      "id": "receipt_only_init_success",
+      "kind": "recovery_scenario",
+      "operation": "startup status then init",
+      "precondition": "directory contains only recovery-receipt.json; manifest/txid/epoch/hash cross-check passes"
+    },
+    {
+      "expected": {
+        "error_code": "ERR_INCOMPLETE_INITIALIZATION",
+        "init_allowed": false,
+        "root_reinit_required": true,
+        "state": "RESET_REQUIRED"
+      },
+      "id": "bad_receipt_fail_closed",
+      "kind": "recovery_scenario",
+      "operation": "startup and init attempt",
+      "precondition": "receipt-only directory with malformed schema, bad permission, one of evidence_path/evidence_manifest_sha256 null, or manifest hash mismatch"
+    },
+    {
+      "expected": {
+        "new_private_key_promoted": false,
+        "state": "RESET_REQUIRED"
+      },
+      "expected_error": "ERR_RESET_INCOMPLETE",
+      "id": "rekey_before_reset_cleanup_complete",
+      "kind": "recovery_scenario",
+      "operation": "rekey",
+      "precondition": "RESET_REQUIRED with reset.marker present or reset_cleanup_complete=false"
+    },
+    {
+      "expected": {
+        "must_run_first": "keyring recover",
+        "outcome": "REJECT",
+        "state": "RESET_REQUIRED"
+      },
+      "id": "install_cert_without_keyring_ready",
+      "kind": "recovery_scenario",
+      "operation": "install-cert before keyring recover",
+      "precondition": "RESET_REQUIRED after cleanup, keyring state RESTORE_REQUIRED"
+    },
+    {
+      "expected": {
+        "certificate_installed": false,
+        "current_generation_rekey_verified": false,
+        "old_private_key_eligible": false,
+        "outcome": "REJECT",
+        "state": "RESET_REQUIRED"
+      },
+      "expected_error": "ERR_RESET_INCOMPLETE",
+      "id": "install_cert_before_rekey",
+      "kind": "recovery_scenario",
+      "operation": "install-cert before rekey",
+      "precondition": "RESET_REQUIRED with reset cleanup complete and keyring READY, but no verified ADMIN_REKEY for the current (identity_epoch, reset_generation)"
+    },
+    {
+      "expected": {
+        "certificate_installed": false,
+        "current_generation_rekey_verified": false,
+        "outcome": "REJECT",
+        "stale_or_mismatched_key_reused": false,
+        "state": "RESET_REQUIRED"
+      },
+      "expected_error": "ERR_RESET_INCOMPLETE",
+      "id": "install_cert_reusing_old_key_after_reset",
+      "kind": "recovery_scenario",
+      "operation": "install-cert with a certificate for the old or mismatched key",
+      "precondition": "RESET_REQUIRED after a later reset; audit has only an ADMIN_REKEY from a prior reset_generation or one whose new fingerprint/new_key_generation does not match current identity and live key/CSR"
+    },
+    {
+      "expected": {
+        "current_generation_rekey_verified": true,
+        "network_desired_sync": false,
+        "outcome": "ACCEPT",
+        "registration_status": "pending",
+        "state": "INITIALIZED"
+      },
+      "id": "install_cert_after_rekey_success",
+      "kind": "recovery_scenario",
+      "operation": "install-cert for the newly generated key/CSR",
+      "precondition": "RESET_REQUIRED with reset cleanup complete; verified audit contains ADMIN_REKEY for the current identity_epoch and reset_generation, and its new fingerprint/new_key_generation equal current identity/progress and the live private key/CSR; keyring READY"
+    },
+    {
+      "expected": {
+        "audit_event_latest_matches_identity_progress_and_live_key": true,
+        "install_allowed_after_complete_rekey": true,
+        "install_allowed_before_complete_rekey": false,
+        "new_key_generation_rule": "max(identity.key_generation, progress.key_generation) + 1",
+        "post_rekey_identity_progress_generations_equal": true,
+        "state": "RESET_REQUIRED"
+      },
+      "id": "rekey_partial_commit_then_retry_converges",
+      "kind": "recovery_scenario",
+      "operation": "retry rekey through durable progress/identity writes and ADMIN_REKEY fsync",
+      "precondition": "RESET_REQUIRED after cleanup; an interrupted rekey left identity.key_generation != progress.key_generation and no matching current-generation ADMIN_REKEY; install gate is closed"
+    },
+    {
+      "expected": {
+        "cursor_never_moves_back": true,
+        "floor": 4,
+        "snapshot_result": "ERR_REVISION_ROLLBACK",
+        "unverifiable_ack_digest_is_null": true
+      },
+      "id": "progress_corrupt_rebuild_with_floor",
+      "kind": "recovery_scenario",
+      "operation": "startup reset rebuild then offer snapshot state_revision=4",
+      "precondition": "identity/key/audit valid; progress corrupt; valid audit and applied prove state_revision 4"
+    }
+  ],
+  "registration_status": {
+    "input_without_signature": {
+      "cert_fingerprint_sha256": "abababababababababababababababababababababababababababababababab",
+      "expires_at": "2026-12-16T12:05:00Z",
+      "generated_at": "2026-12-16T12:00:00Z",
+      "identity_epoch": "33333333-3333-4333-8333-333333333333",
+      "probe_id": "probe-19644-01",
+      "registered_at": "2026-12-16T12:00:00Z",
+      "schema": "xbits.probe-control.registration-status.v1",
+      "signing_key_ids": [
+        "platform-s1-2026a"
+      ],
+      "status": "registered"
+    },
+    "signed_preimage_length": 450,
+    "signed_preimage_sha256": "418cbfff366f0a3ffc03c7d7ff258ef51f3ee3d91634ee4ae683c576fd9040c4"
+  },
+  "rekey_install_gate": {
+    "admin_rekey_payload_fields": [
+      "reset_generation",
+      "old_client_public_key_fingerprint_sha256",
+      "new_client_public_key_fingerprint_sha256",
+      "new_key_generation",
+      "actor",
+      "reason"
+    ],
+    "cases": [
+      {
+        "condition": "all required matches hold and audit chain verifies",
+        "expected": {
+          "error_code": null,
+          "outcome": "ACCEPT"
+        },
+        "id": "current_generation_match_accept"
+      },
+      {
+        "condition": "no ADMIN_REKEY for current identity_epoch/reset_generation",
+        "expected": {
+          "error_code": "ERR_RESET_INCOMPLETE",
+          "outcome": "REJECT"
+        },
+        "id": "missing_current_generation_admin_rekey_reject"
+      },
+      {
+        "condition": "only ADMIN_REKEY from an earlier reset_generation exists",
+        "expected": {
+          "error_code": "ERR_RESET_INCOMPLETE",
+          "outcome": "REJECT"
+        },
+        "id": "prior_reset_generation_reject"
+      },
+      {
+        "condition": "ADMIN_REKEY new fingerprint does not equal identity/live key fingerprint",
+        "expected": {
+          "error_code": "ERR_RESET_INCOMPLETE",
+          "outcome": "REJECT"
+        },
+        "id": "fingerprint_mismatch_reject"
+      },
+      {
+        "condition": "ADMIN_REKEY new_key_generation does not equal identity.key_generation or progress.key_generation",
+        "expected": {
+          "error_code": "ERR_RESET_INCOMPLETE",
+          "outcome": "REJECT"
+        },
+        "id": "key_generation_mismatch_reject"
+      },
+      {
+        "condition": "identity.key_generation != progress.key_generation",
+        "expected": {
+          "error_code": "ERR_RESET_INCOMPLETE",
+          "outcome": "REJECT"
+        },
+        "id": "identity_progress_key_generation_mismatch_reject"
+      }
+    ],
+    "error_code": "ERR_RESET_INCOMPLETE",
+    "required_matches": {
+      "audit_event.identity_epoch": "identity.identity_epoch",
+      "audit_event.payload.new_client_public_key_fingerprint_sha256": "identity.client_public_key_fingerprint_sha256",
+      "audit_event.payload.new_key_generation": "identity.key_generation",
+      "audit_event.payload.new_key_generation_matches_progress": "progress.key_generation",
+      "audit_event.payload.reset_generation": "identity.reset_generation",
+      "audit_event.type": "ADMIN_REKEY",
+      "live_private_key_or_csr_fingerprint_sha256": "identity.client_public_key_fingerprint_sha256",
+      "progress.key_generation": "identity.key_generation",
+      "progress.reset_generation": "identity.reset_generation",
+      "progress.reset_id": "identity.reset_id"
+    }
+  },
+  "schema": "xbits.probe-control.golden-vectors.v1",
+  "summary": {
+    "input": {
+      "generated_at": "2026-12-16T13:06:00Z",
+      "probe_id": "probe-19644-01",
+      "record_count": 3,
+      "records_change_md5": "8eab005a6a09ac00067aaf74bdf13e37",
+      "records_digest_sha256": "1e32b9a72fa66cf0fa3b942055b4e23316391193540681e577bc958ab928e681",
+      "schema": "xbits.probe-control.summary.v1",
+      "state_revision": 4
+    },
+    "signed_preimage_length": 323,
+    "signed_preimage_sha256": "bf91e77dc5e64a0a65ba9c8ec1bda43e8f050ad83eaee337b22e51e4e0c6b906"
+  },
+  "ttl_policy": {
+    "acceptance_deadline_rule": "expires_at is checked only when accepting a new or updated signed record; after acceptance it is not used to expire or release runtime rules.",
+    "accepted_record_runtime_rule": "A persisted accepted stop_recording activates when now+5s >= not_before and remains active after expires_at until a valid platform-signed release_recording, tombstone, or explicit clear removes it.",
+    "cases": [
+      {
+        "expected": {
+          "active_rule_count": 1,
+          "alert": "PLATFORM_UNREACHABLE",
+          "audit_event": null,
+          "audit_event_scope": "rule-lifecycle events only; ALERT_RAISED/ALERT_RESOLVED are tracked separately",
+          "auto_release": false,
+          "degraded_reason": "PLATFORM_UNREACHABLE",
+          "rule_suppression_continues": true,
+          "state": "DEGRADED"
+        },
+        "id": "accepted_stop_survives_original_expires_at_during_platform_loss",
+        "operation": "reconcile_without_new_command_and_evaluate_active_rules",
+        "precondition": {
+          "base_command_ref": "commands.stop_ipv4.input",
+          "evaluated_at": "2026-12-16T13:10:00Z",
+          "platform_reachable": false,
+          "stop": "accepted and applied"
+        }
+      },
+      {
+        "expected": {
+          "active_rule_count": 0,
+          "error_code": "ERR_TIME_WINDOW",
+          "record_persisted": false,
+          "state_change": "none"
+        },
+        "id": "unaccepted_new_record_after_expires_at_rejected",
+        "operation": "validate_new_record_acceptance",
+        "precondition": {
+          "base_command_ref": "commands.stop_ipv4.input",
+          "command_not_yet_accepted": true,
+          "evaluated_at": "2026-12-16T12:05:08Z",
+          "expires_at": "2026-12-16T12:05:02Z",
+          "fixture_override": {
+            "base_expires_at": "2026-12-16T13:00:00Z",
+            "field": "expires_at",
+            "signature_recomputed": true,
+            "value": "2026-12-16T12:05:02Z"
+          },
+          "signature_valid": true
+        }
+      },
+      {
+        "expected": {
+          "active_rule_count": 1,
+          "degraded_reason": "PLATFORM_UNREACHABLE",
+          "expires_at_checked_at_runtime": false,
+          "rule_dropped_as_expired": false,
+          "rule_suppression_continues": true,
+          "state": "DEGRADED"
+        },
+        "id": "accepted_persisted_stop_still_applies_after_restart_past_expiry",
+        "operation": "recover_persisted_state_and_apply_same_revision",
+        "precondition": {
+          "accepted_before_expires_at": true,
+          "applied": false,
+          "base_command_ref": "commands.stop_ipv4.input",
+          "evaluated_at": "2026-12-16T13:10:00Z",
+          "persisted": true,
+          "platform_reachable": false,
+          "restarted": true
+        }
+      },
+      {
+        "expected": {
+          "active_rule_count": 0,
+          "audit_event": "RULE_RELEASED",
+          "capture_resumes": true,
+          "stop_terminal_status": "released"
+        },
+        "id": "signed_release_after_original_expiry_removes_stop",
+        "operation": "accept_and_apply_release_recording",
+        "precondition": {
+          "actor_role": "admin",
+          "base_command_ref": "commands.stop_ipv4.input",
+          "evaluated_at": "2026-12-16T13:20:00Z",
+          "reason_code": "R_S1_ADMIN_RELEASE",
+          "release_acceptance_window_valid": true,
+          "release_command_ref": "commands.release_unicode_null.input",
+          "signed_by_current_platform_key": true,
+          "stop_active_past_original_expires_at": true,
+          "type": "release_recording"
+        }
+      },
+      {
+        "expected": {
+          "active_rule_count": 0,
+          "audit_event": "RULE_TOMBSTONED",
+          "capture_resumes": true,
+          "stop_terminal_status": "tombstoned"
+        },
+        "id": "signed_tombstone_after_original_expiry_removes_stop",
+        "operation": "accept_and_apply_tombstone",
+        "precondition": {
+          "actor_role": "admin",
+          "base_command_ref": "commands.stop_ipv4.input",
+          "evaluated_at": "2026-12-16T13:20:00Z",
+          "higher_revision": true,
+          "new_record_acceptance_window": {
+            "expires_at": "2026-12-16T14:00:00Z",
+            "issued_at": "2026-12-16T13:10:00Z",
+            "not_before": "2026-12-16T13:10:00Z",
+            "valid_at_evaluated_at": true
+          },
+          "reason_code": "R_S1_ADMIN_TOMBSTONE",
+          "signed_by_current_platform_key": true,
+          "stop_active_past_original_expires_at": true,
+          "tombstone": true
+        }
+      },
+      {
+        "expected": {
+          "active_rule_count": 0,
+          "all_stop_terminal_status": "cleared",
+          "audit_event": "EXPLICIT_CLEAR",
+          "capture_resumes": true
+        },
+        "id": "signed_explicit_clear_after_original_expiry_removes_all_stops",
+        "operation": "accept_and_apply_explicit_clear",
+        "precondition": {
+          "actor_role": "admin",
+          "base_command_ref": "commands.stop_ipv4.input",
+          "change_reason_code": "R_S1_ADMIN_CLEAR",
+          "evaluated_at": "2026-12-16T13:20:00Z",
+          "generated_at": "2026-12-16T13:20:00Z",
+          "records_empty": true,
+          "signed_by_current_platform_key": true,
+          "state_revision_greater_than_local": true,
+          "stop_active_past_original_expires_at": true
+        }
+      }
+    ],
+    "decided_by": "owner-v11",
+    "owner_decision": "expires_at limits command acceptance only; an accepted stop_recording is released only by platform-signed release_recording, tombstone, or explicit clear; platform loss keeps last valid rule and raises an alert.",
+    "platform_loss_behavior": "keep_last_valid_rule_and_alert",
+    "removed_audit_event_type": "RULE_EXPIRED",
+    "removed_terminal_status": "expired",
+    "schema": "xbits.probe-control.ttl-policy.v1",
+    "terminal_status_enum": [
+      "active",
+      "released",
+      "tombstoned",
+      "cleared"
+    ]
+  }
+}
