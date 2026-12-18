@@ -3888,6 +3888,32 @@ def _probe_credential_violations(root: Path) -> list[str]:
     return violations
 
 
+
+def check_no_test_kafka_address() -> str:
+    """Fail closed if the ISO sources bake a test/default Kafka address.
+
+    The test broker 196.77:9092 must never ship; production brokers are an
+    explicit deployment input until the Web console setting (item 296) lands.
+    The probe ISO files must not contain the test address or a fixed loopback
+    default.
+    """
+    root = ROOT / "probe-iso"
+    offenders = []
+    for path in sorted(root.rglob("*")):
+        if not path.is_file() or path.is_symlink():
+            continue
+        try:
+            text = path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        for needle in ("196.77", "172.16.196.77", "KAFKA_BROKERS=127.0.0.1:9092"):
+            if needle in text:
+                offenders.append(f"{path.relative_to(ROOT)} contains {needle!r}")
+    if offenders:
+        raise AssertionError("; ".join(offenders[:6]))
+    return "no test or fixed-default Kafka address in the probe ISO sources"
+
+
 def check_no_fixed_probe_password() -> str:
     """Fail closed on any fixed or usable bootstrap login credential."""
     violations = _probe_credential_violations(ROOT / "probe-iso")
@@ -4119,6 +4145,7 @@ def main() -> int:
         record("public-rules-exposure", partial(check_no_public_rules_exposure, workflows))
     record("no-tracked-rules-payload", check_no_tracked_rules_payload)
     record("no-fixed-probe-password", check_no_fixed_probe_password)
+    record("no-test-kafka-address", check_no_test_kafka_address)
 
     record("capture-contract", check_capture_contract)
     record("suricata-static-gate", check_suricata_static_gate)

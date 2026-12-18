@@ -146,7 +146,7 @@ load_config() {
     if [ -n "$LISTEN_IFACE" ]; then
         CAPTURE_IFACE="$LISTEN_IFACE"
     fi
-    KAFKA_BROKERS="${KAFKA_BROKERS:-127.0.0.1:9092}"
+    KAFKA_BROKERS="${KAFKA_BROKERS:-}"
     PROBE_RECONFIGURE="${PROBE_RECONFIGURE:-0}"
     ALLOW_SHARED_CAPTURE_IFACE="${ALLOW_SHARED_CAPTURE_IFACE:-0}"
 }
@@ -792,6 +792,10 @@ load_images() {
 render_configs() {
     local connector_config="$CONFIG_ROOT/connector-gateway/config.json"
     local capture_config="$CONFIG_ROOT/capture-gateway/config.json"
+    if [ -z "$KAFKA_BROKERS" ]; then
+        fail "KAFKA_BROKERS is not configured; set it in $CONFIG_FILE or via the Web console (item 296); services are not enabled"
+        return
+    fi
     if [ ! -f "$connector_config" ] || [ "$PROBE_RECONFIGURE" = "1" ]; then
         if ! python3 /usr/local/sbin/xbits-probe-render-config \
             --template "$INSTALL_ROOT/connector-gateway/config.example.json" \

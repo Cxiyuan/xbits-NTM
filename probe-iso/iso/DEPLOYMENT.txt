@@ -106,7 +106,11 @@ and is the operator entry point on the installed probe.
      CAPTURE_POINT_ID        capture point identity
      MANAGEMENT_IFACE        empty = interface carrying the default route
      CAPTURE_IFACE           empty = first other physical Ethernet interface
-     KAFKA_BROKERS           comma-separated host:port list
+     KAFKA_BROKERS           required comma-separated host:port list; no
+                             default or test address is shipped.  Set the
+                             production list here until the Web console Kafka
+                             setting (item 296) lands.  First boot keeps the
+                             services disabled while it is empty.
      PROBE_RECONFIGURE       1 = re-render existing capture/connector configs
      ALLOW_SHARED_CAPTURE_IFACE
                              1 = allow one interface for management and capture
@@ -178,6 +182,10 @@ and is the operator entry point on the installed probe.
 
    - Missing or failing values: edit /etc/xbits-ntm/probe-install.env, then
      systemctl restart xbits-probe-firstboot.service.
+   - KAFKA_BROKERS is empty: the first boot intentionally refuses to render
+     the connector config or enable services.  Set the production broker list
+     in probe-install.env (or the Web console item 296 when available); no
+     test/default address is baked into the ISO.
    - Full transcript: /var/log/xbits-probe-firstboot.log
    - Current state and FAIL lines: /etc/xbits-ntm/install-report.txt
    - Lost one-time password: check the console/KVM first.  If the console
