@@ -86,7 +86,7 @@ func TestClientSignsAndPersistsSequence(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(events) != 1 || events[0].Type != AuditAuthOK {
+	if len(events) != 2 || events[0].Type != AuditRequestIntent || events[1].Type != AuditRequestOutcome {
 		t.Fatalf("events = %+v", events)
 	}
 }
@@ -289,6 +289,27 @@ func TestClientFailsClosedWhenAuditBroken(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := c.Do(context.Background(), http.MethodGet, ControlEndpoint, "", nil); CodeOf(err) != CodeAuditFailed {
+		t.Fatalf("code = %q", CodeOf(err))
+	}
+}
+
+func TestClientOutcomeAuditFailureIsResultUnknown(t *testing.T) {
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Corrupt the ledger after intent was written and before the response
+		// outcome is recorded.
+		_ = os.WriteFile("", nil, 0o600)
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	})
+	server := httptest.NewTLSServer(handler)
+	defer server.Close()
+	c, audit := newSignedTestClient(t, server, handler)
+	handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := os.ReadFile(audit.path)
+		_ = os.WriteFile(audit.path, append(raw, []byte("broken\n")...), 0o600)
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	})
+	server.Config.Handler = handler
+	if _, err := c.Do(context.Background(), http.MethodGet, ControlEndpoint, "", nil); CodeOf(err) != CodeResultUnknown {
 		t.Fatalf("code = %q", CodeOf(err))
 	}
 }

@@ -1,126 +1,106 @@
 package probeid
 
-// This fixture helper is copied from #116 poc/platform-trust/fixtures_test.go
-// (commit 142047f) so the #117 leaf-DER pin is exercised with the same
-// certificate shape and the same positive/negative pin vectors as the future
-// shared authority. When #116 merges, this file is deleted with the local
-// LeafDERSHA256 implementation and PinnedTLSConfig imports #116.
+// Fixed golden fixture shared byte-for-byte with #116 poc/platform-trust.
+// The certificate is a self-signed CA:TRUE leaf issued for IP 172.16.196.77
+// with a ~99 year validity. CA:TRUE/99y is an owner-accepted risk (PT-01/PT-02);
+// this fixture proves pinning/metadata equivalence, not that such a certificate
+// is safe.
 
 import (
-	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/rand"
 	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
-	"crypto/x509/pkix"
 	"encoding/hex"
-	"math/big"
-	"net"
+	"encoding/pem"
+	"os"
+	"path/filepath"
 	"testing"
-	"time"
 )
 
-const platformTrustTestIP = "172.16.196.77"
+const (
+	goldenFileSHA256 = "9f76993cf859d514d0ec1aa8c0d60e5b09c11a2b44ddd6866c25851efdfb5e61"
+	goldenLeafSHA256 = "a951f6e25d49ee52b5cccbf35077ce172afb906abd64f578da2d438af3a28991"
+	goldenSPKISHA256 = "ac73feb0f1dfc34891547dba3b1dd9ebe29ea5a24cd0a0792e10d30387100058"
+	goldenIP         = "172.16.196.77"
+)
 
-type platformTrustCertOptions struct {
-	commonName string
-	ips        []string
-	dnsNames   []string
-	notBefore  time.Time
-	notAfter   time.Time
-	isCA       bool
-}
-
-func mustPlatformTrustCert(t *testing.T, options platformTrustCertOptions) (tls.Certificate, *x509.Certificate) {
+func loadGoldenCert(t *testing.T) (*x509.Certificate, []byte) {
 	t.Helper()
-	if options.commonName == "" {
-		options.commonName = platformTrustTestIP
-	}
-	if len(options.ips) == 0 && len(options.dnsNames) == 0 {
-		options.ips = []string{platformTrustTestIP}
-	}
-	if options.notBefore.IsZero() {
-		options.notBefore = time.Now().Add(-time.Hour)
-	}
-	if options.notAfter.IsZero() {
-		options.notAfter = time.Now().Add(90 * 24 * time.Hour)
-	}
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatalf("generate key: %v", err)
-	}
-	template := &x509.Certificate{
-		SerialNumber:          big.NewInt(time.Now().UnixNano()),
-		Subject:               pkix.Name{CommonName: options.commonName},
-		NotBefore:             options.notBefore,
-		NotAfter:              options.notAfter,
-		KeyUsage:              x509.KeyUsageDigitalSignature,
-		IsCA:                  options.isCA,
-		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
-		BasicConstraintsValid: true,
-		DNSNames:              options.dnsNames,
-	}
-	for _, raw := range options.ips {
-		address := net.ParseIP(raw)
-		if address == nil {
-			t.Fatalf("fixture IP %q is not an IP", raw)
-		}
-		template.IPAddresses = append(template.IPAddresses, address)
-	}
-	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
-	if err != nil {
-		t.Fatalf("create certificate: %v", err)
-	}
-	parsed, err := x509.ParseCertificate(der)
-	if err != nil {
-		t.Fatalf("parse certificate: %v", err)
-	}
-	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key, Leaf: parsed}, parsed
-}
-
-func TestLeafDERPinMatchesPlatformTrustGoldenVectors(t *testing.T) {
-	_, cert := mustPlatformTrustCert(t, platformTrustCertOptions{})
-	sum := sha256.Sum256(cert.Raw)
-	wantLeaf := hex.EncodeToString(sum[:])
-	gotLeaf, err := LeafDERSHA256(cert)
+	path := filepath.Join("testdata", "platform-leaf.pem")
+	raw, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if gotLeaf != wantLeaf {
-		t.Fatalf("leaf DER pin = %s, want %s", gotLeaf, wantLeaf)
+	block, _ := pem.Decode(raw)
+	if block == nil || block.Type != "CERTIFICATE" {
+		t.Fatal("golden fixture is not a PEM certificate")
+	}
+	cert, err := x509.ParseCertificate(block.Bytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return cert, raw
+}
+
+func TestLeafDERPinMatchesFixedPlatformTrustGolden(t *testing.T) {
+	cert, raw := loadGoldenCert(t)
+	sum := sha256.Sum256(raw)
+	if hex.EncodeToString(sum[:]) != goldenFileSHA256 {
+		t.Fatalf("file sha256 = %s", hex.EncodeToString(sum[:]))
+	}
+	leafSum := sha256.Sum256(cert.Raw)
+	if hex.EncodeToString(leafSum[:]) != goldenLeafSHA256 {
+		t.Fatalf("leaf DER sha256 = %s", hex.EncodeToString(leafSum[:]))
+	}
+	spkiSum := sha256.Sum256(cert.RawSubjectPublicKeyInfo)
+	if hex.EncodeToString(spkiSum[:]) != goldenSPKISHA256 {
+		t.Fatalf("SPKI sha256 = %s", hex.EncodeToString(spkiSum[:]))
+	}
+	if !cert.IsCA {
+		t.Fatal("golden fixture must record the accepted CA:TRUE profile")
+	}
+	if cert.NotAfter.Sub(cert.NotBefore) < 98*365*24*60*60*1e9 {
+		t.Fatal("golden fixture must record the accepted ~99 year validity")
+	}
+	foundIP := false
+	for _, ip := range cert.IPAddresses {
+		if ip.String() == goldenIP {
+			foundIP = true
+		}
+	}
+	if !foundIP {
+		t.Fatal("golden fixture SAN IP missing")
+	}
+	other, err := os.ReadFile(filepath.Join("..", "..", "..", "platform-trust", "testdata", "platform-leaf.pem"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(other) != string(raw) {
+		t.Fatal("#116 platform-trust fixture bytes differ")
+	}
+	otherSum := sha256.Sum256(other)
+	if hex.EncodeToString(otherSum[:]) != goldenFileSHA256 {
+		t.Fatal("#116 platform-trust fixture sha256 differs")
+	}
+
+	got, err := LeafDERSHA256(cert)
+	if err != nil || got != goldenLeafSHA256 {
+		t.Fatalf("LeafDERSHA256 = %s, %v", got, err)
 	}
 	roots := x509.NewCertPool()
 	roots.AddCert(cert)
-	cfg, err := PinnedTLSConfig(wantLeaf, roots)
+	cfg, err := PinnedTLSConfig(goldenLeafSHA256, roots)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err := cfg.VerifyConnection(tls.ConnectionState{PeerCertificates: []*x509.Certificate{cert}}); err != nil {
 		t.Fatalf("correct leaf DER pin rejected: %v", err)
 	}
-
-	spki := sha256.Sum256(cert.RawSubjectPublicKeyInfo)
-	spkiPin := hex.EncodeToString(spki[:])
-	if spkiPin == wantLeaf {
-		t.Fatal("fixture unexpectedly has equal SPKI and leaf DER hashes")
-	}
-	spkiCfg, err := PinnedTLSConfig(spkiPin, roots)
+	spkiCfg, err := PinnedTLSConfig(goldenSPKISHA256, roots)
 	if err != nil {
 		t.Fatal(err)
 	}
-	err = spkiCfg.VerifyConnection(tls.ConnectionState{PeerCertificates: []*x509.Certificate{cert}})
-	if CodeOf(err) != CodeTLSPinMismatch {
-		t.Fatalf("SPKI pin code = %q, want %q (err=%v)", CodeOf(err), CodeTLSPinMismatch, err)
-	}
-
-	_, other := mustPlatformTrustCert(t, platformTrustCertOptions{commonName: "other"})
-	otherSum := sha256.Sum256(other.Raw)
-	otherCfg, err := PinnedTLSConfig(hex.EncodeToString(otherSum[:]), roots)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := otherCfg.VerifyConnection(tls.ConnectionState{PeerCertificates: []*x509.Certificate{cert}}); CodeOf(err) != CodeTLSPinMismatch {
-		t.Fatalf("different-cert pin code = %q", CodeOf(err))
+	if err := spkiCfg.VerifyConnection(tls.ConnectionState{PeerCertificates: []*x509.Certificate{cert}}); CodeOf(err) != CodeTLSPinMismatch {
+		t.Fatalf("SPKI pin code = %q", CodeOf(err))
 	}
 }

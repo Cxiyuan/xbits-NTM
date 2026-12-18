@@ -870,6 +870,9 @@ Operational rules:
     is destroyed, the platform upload must be abandoned/cancelled and the state
     returns to stable with the old key still signing; a late approval must not
     change the state machine. Re-enroll only if the old key itself is unusable.
+    Console re-enroll (new key pair/higher binding_epoch) is NOT implemented in
+    this build; the CLI has only keygen/token/enroll/status and reuses the
+    existing key. It is delivered with the control API wiring item.
   - Revocation is driven only by a platform-signed object with two distinct
     approvers and a valid time window. It stops the control plane only; packet
     capture and the local identity audit continue. 401/403 are unsigned signals:

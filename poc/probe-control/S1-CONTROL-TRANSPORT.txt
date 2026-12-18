@@ -204,7 +204,10 @@ Transition note: PR #116 (`poc/platform-trust`) owns the single leaf-DER pin
 implementation (`platformtrust.LeafSHA256`). Until #116 merges, this branch
 contains the only local implementation (`LeafDERSHA256`); after #116 merges,
 this branch is rebased and imports that package, deleting the local function.
-There is no SPKI pin path in probeid.
+There is no SPKI pin path in probeid. The fixed golden fixture is a
+CA:TRUE/~99-year self-signed leaf; that profile is an owner-accepted risk
+(PT-01/PT-02). Pinning proves identity, not that the certificate profile is
+safe.
 
 8. ROTATION
 
@@ -224,10 +227,11 @@ platform. If the 30-day window expires without commit, the pending new key is
 destroyed, the platform upload is abandoned/cancelled and the local state
 returns to stable with the old key still signing; a late approval cannot change
 the state machine. Re-enroll is required only if the old key itself is unusable.
-Console re-enroll
-is supported: a new token, a new key pair and a higher binding_epoch. A pending
-or failed rotation leaves the last valid binding intact and keeps the old key
-usable until its boundary.
+Console re-enroll (new key pair plus higher binding_epoch from the CLI) is NOT
+implemented in this PR. The CLI exposes only keygen/token/enroll/status and
+enroll reuses the existing key/binding; console re-enroll is deferred to the
+control API wiring item. A pending or failed rotation leaves the last valid
+binding intact and keeps the old key usable until its boundary.
 
 9. REVOCATION AND 401/403 SEMANTICS
 
@@ -313,6 +317,11 @@ dependencies; this repository does not claim they are shipped here.
     outbound identity transport.
 
 14. ACCEPTANCE MATRIX (AC-01 .. AC-24)
+
+Status: AC-13/AC-14/AC-15 are deferred/partial for the signed
+revocation/rotation production control-API entry; only their contract/library
+coverage exists here. AC-20 console re-enroll is likewise deferred to the
+control API wiring item. Do not mark those production entries as passed.
 
 AC-01  Local Ed25519 key generation; private file 0600 root-only.
 AC-02  Token is 32 CSPRNG bytes -> 43 base64url chars, TTL 900s, single use,

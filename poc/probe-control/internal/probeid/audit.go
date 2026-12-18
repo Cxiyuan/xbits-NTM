@@ -12,6 +12,8 @@ import (
 )
 
 const (
+	MaxAuditBytes = 4 * 1024 * 1024
+
 	SchemaIdentityAudit = "xbits.probe-control.probe-identity-audit.v1"
 	auditDomain         = SchemaIdentityAudit + "\n"
 	zeroAuditHash       = "0000000000000000000000000000000000000000000000000000000000000000"
@@ -21,22 +23,26 @@ const (
 // can query the local ledger without exposing tokens, private keys or
 // signatures.
 const (
-	AuditTokenIssued     = "enrollment.token_issued"
-	AuditTokenConsumed   = "enrollment.token_consumed"
-	AuditEnrolled        = "probe.enrolled"
-	AuditAuthOK          = "probe.auth_ok"
-	AuditAuthFailed      = "probe.auth_failed"
-	AuditReplay          = "probe.replay"
-	AuditRejected        = "probe.rejected"
-	AuditKeyRotated      = "probe.key_rotated"
-	AuditKeyRevoked      = "probe.key_revoked"
-	AuditRotationExpired = "probe.rotation_expired"
+	AuditTokenIssued         = "enrollment.token_issued"
+	AuditTokenConsumed       = "enrollment.token_consumed"
+	AuditEnrolled            = "probe.enrolled"
+	AuditAuthOK              = "probe.auth_ok"
+	AuditAuthFailed          = "probe.auth_failed"
+	AuditReplay              = "probe.replay"
+	AuditRejected            = "probe.rejected"
+	AuditKeyRotated          = "probe.key_rotated"
+	AuditKeyRevoked          = "probe.key_revoked"
+	AuditRotationExpired     = "probe.rotation_expired"
+	AuditRotationRejected    = "probe.rotation_rejected"
+	AuditEnrollCleanupFailed = "probe.enroll_cleanup_failed"
+	AuditRequestIntent       = "probe.request_intent"
+	AuditRequestOutcome      = "probe.request_outcome"
 )
 
 var auditEventTypes = map[string]struct{}{
 	AuditTokenIssued: {}, AuditTokenConsumed: {}, AuditEnrolled: {},
 	AuditAuthOK: {}, AuditAuthFailed: {}, AuditReplay: {}, AuditRejected: {},
-	AuditKeyRotated: {}, AuditKeyRevoked: {}, AuditRotationExpired: {},
+	AuditKeyRotated: {}, AuditKeyRevoked: {}, AuditRotationExpired: {}, AuditRotationRejected: {}, AuditEnrollCleanupFailed: {}, AuditRequestIntent: {}, AuditRequestOutcome: {},
 }
 
 // AuditEvent is one local identity audit record. It contains no token,
@@ -97,6 +103,11 @@ func (l *AuditLog) Append(event AuditEvent) error {
 		return err
 	}
 	defer lock.release()
+	if info, statErr := os.Stat(l.path); statErr == nil && info.Size() > MaxAuditBytes {
+		if err := l.rotateLocked(); err != nil {
+			return err
+		}
+	}
 	events, lastHash, err := l.readAllLocked()
 	if err != nil {
 		return err
@@ -144,7 +155,28 @@ func (l *AuditLog) Append(event AuditEvent) error {
 	if err := f.Close(); err != nil {
 		return failWrap(CodeAuditFailed, "audit.close", err)
 	}
+	if err := syncDirPath(dirOf(l.path)); err != nil {
+		return failWrap(CodeAuditFailed, "audit.dir.fsync", err)
+	}
 	return nil
+}
+
+// AppendOnce is idempotent by EventID. It is used for pending rotation events
+// so a ledger recovery cannot duplicate the alert.
+func (l *AuditLog) AppendOnce(event AuditEvent) error {
+	if event.EventID == "" {
+		return l.Append(event)
+	}
+	events, _, err := l.ReadAll()
+	if err != nil {
+		return err
+	}
+	for _, existing := range events {
+		if existing.EventID == event.EventID {
+			return nil
+		}
+	}
+	return l.Append(event)
 }
 
 // ReadAll validates the entire chain and returns all events.
@@ -157,6 +189,18 @@ func (l *AuditLog) ReadAll() ([]AuditEvent, string, error) {
 	return l.readAllLocked()
 }
 
+func (l *AuditLog) rotateLocked() error {
+	rotated := l.path + ".1"
+	_ = os.Remove(rotated)
+	if err := os.Rename(l.path, rotated); err != nil {
+		return failWrap(CodeAuditFailed, "audit.rotate", err)
+	}
+	if err := syncDirPath(dirOf(l.path)); err != nil {
+		return failWrap(CodeAuditFailed, "audit.rotate.fsync", err)
+	}
+	return nil
+}
+
 func (l *AuditLog) readAllLocked() ([]AuditEvent, string, error) {
 	raw, err := readFileNoFollow(l.path)
 	if errors.Is(err, os.ErrNotExist) {
@@ -164,6 +208,9 @@ func (l *AuditLog) readAllLocked() ([]AuditEvent, string, error) {
 	}
 	if err != nil {
 		return nil, "", failWrap(CodeAuditFailed, "audit.read", err)
+	}
+	if len(raw) > MaxAuditBytes {
+		return nil, "", failDetail(CodeAuditFailed, "audit", "ledger_too_large")
 	}
 	if len(raw) == 0 {
 		return nil, zeroAuditHash, nil
@@ -199,7 +246,7 @@ func (l *AuditLog) readAllLocked() ([]AuditEvent, string, error) {
 // silently dropped when the ledger is full or its chain is broken.
 func (l *AuditLog) Record(eventType, probeID, keyID, reason, remoteIP string, now time.Time) error {
 	if l == nil {
-		return nil
+		return fail(CodeAuditFailed, "audit.nil")
 	}
 	return l.Append(AuditEvent{
 		OccurredAt: formatTimestamp(now),

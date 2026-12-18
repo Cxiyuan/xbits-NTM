@@ -82,3 +82,31 @@ func TestAuditReadRejectsSymlink(t *testing.T) {
 		t.Fatalf("symlink code = %q", CodeOf(err))
 	}
 }
+
+func TestAuditReadRejectsBadModeAndHardlink(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "audit.jsonl")
+	l, err := OpenAuditLog(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := l.Append(AuditEvent{OccurredAt: formatTimestamp(testNow), Type: AuditAuthOK}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(path, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := OpenAuditLog(path); CodeOf(err) != CodeAuditFailed {
+		t.Fatalf("0644 code = %q", CodeOf(err))
+	}
+	if err := os.Chmod(path, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(dir, "hardlink.jsonl")
+	if err := os.Link(path, link); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := OpenAuditLog(link); CodeOf(err) != CodeAuditFailed {
+		t.Fatalf("nlink2 code = %q", CodeOf(err))
+	}
+}

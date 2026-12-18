@@ -52,8 +52,9 @@ func TestVerifierAcceptsAndRejectsReplay(t *testing.T) {
 	if _, err := v.Verify(next); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := v.Verify(req); CodeOf(err) != CodeSeqReplay {
-		t.Fatalf("old replay code = %q", CodeOf(err))
+	old, err := v.Verify(req)
+	if err != nil || !old.Idempotent {
+		t.Fatalf("old applied receipt must be idempotent: %+v %v", old, err)
 	}
 }
 
@@ -185,14 +186,15 @@ func TestVerifierAuditRecordsAuthAndReplay(t *testing.T) {
 	if _, err := v.Verify(next); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := v.Verify(req); CodeOf(err) != CodeSeqReplay {
-		t.Fatalf("old replay code = %q", CodeOf(err))
+	old, err := v.Verify(req)
+	if err != nil || !old.Idempotent {
+		t.Fatalf("old applied receipt must be idempotent: %+v %v", old, err)
 	}
 	events, _, err := f.audit.ReadAll()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(events) != 3 || events[0].Type != AuditAuthOK || events[1].Type != AuditAuthOK || events[2].Type != AuditReplay {
+	if len(events) != 3 || events[0].Type != AuditAuthOK || events[1].Type != AuditAuthOK || events[2].Type != AuditAuthOK {
 		t.Fatalf("events = %+v", events)
 	}
 }
@@ -235,12 +237,12 @@ func TestSeqIdempotentRetryAndConflict(t *testing.T) {
 	}
 	conflict := f.requestAt(t, http.MethodPost, BaseControlPath+"/control", testNow, 1, []byte(`{"a":2}`))
 	_, err = v.Verify(conflict)
-	if CodeOf(err) != CodeSeqConflict {
+	if CodeOf(err) != CodeCloneConflict {
 		t.Fatalf("conflict code = %q", CodeOf(err))
 	}
-	var seqErr *SeqConflictError
-	if !errors.As(err, &seqErr) || seqErr.NextRequestSeq != 2 {
-		t.Fatalf("next_request_seq missing: %#v", err)
+	var cloneErr *CloneConflictError
+	if !errors.As(err, &cloneErr) || cloneErr.Seq != 1 {
+		t.Fatalf("clone conflict missing: %#v", err)
 	}
 	if HTTPStatus(err) != http.StatusConflict {
 		t.Fatalf("status = %d", HTTPStatus(err))
@@ -249,8 +251,9 @@ func TestSeqIdempotentRetryAndConflict(t *testing.T) {
 	if _, err := v.Verify(next); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := v.Verify(req); CodeOf(err) != CodeSeqReplay {
-		t.Fatalf("old replay code = %q", CodeOf(err))
+	old, err := v.Verify(req)
+	if err != nil || !old.Idempotent {
+		t.Fatalf("old applied receipt must be idempotent: %+v %v", old, err)
 	}
 }
 
@@ -274,5 +277,24 @@ func TestVerifierFailsClosedWhenAuditBroken(t *testing.T) {
 	}
 	if err := f.audit.Record(AuditAuthOK, f.binding.ProbeID, f.binding.KeyID, "x", "", testNow); CodeOf(err) != CodeAuditFailed {
 		t.Fatalf("Record error = %q", CodeOf(err))
+	}
+}
+
+func TestSeqReservedPendingAndReceiptEviction(t *testing.T) {
+	s := testSeqStore(t)
+	if _, err := s.Reserve(); err != nil {
+		t.Fatal(err)
+	}
+	_, err := s.Commit("key", 1, "digest", []byte("r"), testNow)
+	var seqErr *SeqConflictError
+	if !errors.As(err, &seqErr) || seqErr.NextRequestSeq != 1 {
+		t.Fatalf("reserved pending: %#v", err)
+	}
+	s2 := testSeqStore(t)
+	if _, err := s2.Commit("key", 1, "digest", []byte("r"), testNow); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s2.Commit("key", 1, "digest", nil, testNow.Add(25*time.Hour)); CodeOf(err) != CodeResultUnknown {
+		t.Fatalf("evicted receipt code = %q", CodeOf(err))
 	}
 }

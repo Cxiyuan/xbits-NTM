@@ -1,7 +1,13 @@
 package probeid
 
 import (
+	"bytes"
 	"crypto/ed25519"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"os"
 	"strings"
 	"time"
 )
@@ -10,19 +16,11 @@ const (
 	SchemaRotationRecord = "xbits.probe-control.rotation-state.v1"
 	SchemaRotationAck    = "xbits.probe-control.rotation-ack.v1"
 
-	// RotationAckInstalled means the platform confirms the new key is
-	// installed and usable for verification; RotationAckApproved only means
-	// approval, so a platform-accepted new-key request is still required.
 	RotationAckInstalled       = "installed"
 	RotationAckApproved        = "approved"
 	RotationClockSkewTolerance = 300 * time.Second
 )
 
-// RotationPhase is the one-way rotation state machine:
-//
-//	stable(old signs) -> rotating(new uploaded, old still signs) ->
-//	committed(new signs, old verifies until its stop time) ->
-//	needs_reenroll (new discarded, old signs again)
 type RotationPhase string
 
 const (
@@ -33,11 +31,12 @@ const (
 )
 
 // RotationRecord is the durable rotation state. rotation_started_at and
-// overlap_ends_at are absolute times on disk; a clock rollback or a restart
-// cannot extend the window.
+// overlap_ends_at are absolute on-disk anchors; in-process elapsed time uses
+// the monotonic clock.
 type RotationRecord struct {
 	Schema            string        `json:"schema"`
 	ProbeID           string        `json:"probe_id"`
+	RotationID        string        `json:"rotation_id"`
 	Phase             RotationPhase `json:"phase"`
 	PreviousKeyID     string        `json:"previous_key_id"`
 	NextKeyID         string        `json:"next_key_id,omitempty"`
@@ -45,19 +44,28 @@ type RotationRecord struct {
 	OverlapEndsAt     string        `json:"overlap_ends_at"`
 	CommittedAt       string        `json:"committed_at,omitempty"`
 	PreviousStopAt    string        `json:"previous_stop_at,omitempty"`
+	PendingAudit      []string      `json:"pending_audit,omitempty"`
 }
 
-// NewRotationRecord starts a rotating window at rotation_started_at.
+func newRotationID() (string, error) {
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(b[:]), nil
+}
+
 func NewRotationRecord(probeID, previousKeyID, nextKeyID string, startedAt time.Time) (RotationRecord, error) {
 	if probeID == "" || previousKeyID == "" || nextKeyID == "" || previousKeyID == nextKeyID {
 		return RotationRecord{}, fail(CodeRotationInvalid, "rotation.identity")
 	}
+	id, err := newRotationID()
+	if err != nil {
+		return RotationRecord{}, failWrap(CodeRotationInvalid, "rotation.id", err)
+	}
 	rec := RotationRecord{
-		Schema:            SchemaRotationRecord,
-		ProbeID:           probeID,
-		Phase:             RotationRotating,
-		PreviousKeyID:     previousKeyID,
-		NextKeyID:         nextKeyID,
+		Schema: SchemaRotationRecord, ProbeID: probeID, RotationID: id,
+		Phase: RotationRotating, PreviousKeyID: previousKeyID, NextKeyID: nextKeyID,
 		RotationStartedAt: formatTimestamp(startedAt),
 		OverlapEndsAt:     formatTimestamp(startedAt.Add(MinRotationOverlap)),
 	}
@@ -67,9 +75,16 @@ func NewRotationRecord(probeID, previousKeyID, nextKeyID string, startedAt time.
 	return rec, nil
 }
 
-// Validate enforces the one-way state and the no-dangling-next-key rule.
+func validRotationID(s string) bool {
+	if len(s) != 32 {
+		return false
+	}
+	_, err := hex.DecodeString(s)
+	return err == nil
+}
+
 func (r RotationRecord) Validate() error {
-	if r.Schema != SchemaRotationRecord || r.ProbeID == "" || r.PreviousKeyID == "" {
+	if r.Schema != SchemaRotationRecord || r.ProbeID == "" || r.PreviousKeyID == "" || !validRotationID(r.RotationID) {
 		return fail(CodeRotationInvalid, "rotation")
 	}
 	started, err := parseTimestamp(r.RotationStartedAt)
@@ -114,8 +129,6 @@ func (r RotationRecord) Validate() error {
 	return nil
 }
 
-// SaveRotationRecord persists the state atomically (temp->fsync->rename->dir
-// fsync). A failure leaves the previous record intact and is fail-closed.
 func SaveRotationRecord(path string, rec RotationRecord) error {
 	if err := rec.Validate(); err != nil {
 		return err
@@ -130,14 +143,13 @@ func SaveRotationRecord(path string, rec RotationRecord) error {
 	return nil
 }
 
-// LoadRotationRecord reads the durable rotation state.
 func LoadRotationRecord(path string) (RotationRecord, error) {
 	raw, err := readProtectedFile(path)
 	if err != nil {
 		return RotationRecord{}, err
 	}
 	var rec RotationRecord
-	if err := decodeStrictJSON(raw, 16*1024, &rec); err != nil {
+	if err := decodeStrictJSON(raw, 64*1024, &rec); err != nil {
 		return RotationRecord{}, err
 	}
 	if err := rec.Validate(); err != nil {
@@ -146,9 +158,6 @@ func LoadRotationRecord(path string) (RotationRecord, error) {
 	return rec, nil
 }
 
-// RotationClock supplies wall and monotonic time. Mono should be time.Now in
-// production (its monotonic component is used for in-process elapsed time);
-// tests inject both.
 type RotationClock struct {
 	Now  func() time.Time
 	Mono func() time.Time
@@ -168,9 +177,6 @@ func (c RotationClock) mono() time.Time {
 	return c.Mono()
 }
 
-// RotationWindow computes elapsed time from the persisted absolute start plus
-// the in-process monotonic clock. A wall clock before rotation_started_at is
-// treated as expired, never as extra time.
 type RotationWindow struct {
 	record      RotationRecord
 	startedAt   time.Time
@@ -180,8 +186,6 @@ type RotationWindow struct {
 	clock       RotationClock
 }
 
-// NewRotationWindow validates the record and captures the current monotonic
-// origin. On restart baseline is derived from the persisted rotation_started_at.
 func NewRotationWindow(rec RotationRecord, clock RotationClock) (RotationWindow, error) {
 	if err := rec.Validate(); err != nil {
 		return RotationWindow{}, err
@@ -189,15 +193,13 @@ func NewRotationWindow(rec RotationRecord, clock RotationClock) (RotationWindow,
 	started, _ := parseTimestamp(rec.RotationStartedAt)
 	overlap, _ := parseTimestamp(rec.OverlapEndsAt)
 	now := clock.now()
-	mono := clock.mono()
 	baseline := now.Sub(started)
 	if baseline < 0 {
 		baseline = 0
 	}
-	return RotationWindow{record: rec, startedAt: started, overlapEnds: overlap, baseline: baseline, processMono: mono, clock: clock}, nil
+	return RotationWindow{record: rec, startedAt: started, overlapEnds: overlap, baseline: baseline, processMono: clock.mono(), clock: clock}, nil
 }
 
-// Elapsed uses the in-process monotonic clock plus the persisted baseline.
 func (w RotationWindow) Elapsed() time.Duration {
 	elapsed := w.baseline + w.clock.mono().Sub(w.processMono)
 	if elapsed < 0 {
@@ -206,7 +208,6 @@ func (w RotationWindow) Elapsed() time.Duration {
 	return elapsed
 }
 
-// Expired is fail-closed on rollback and on the 30-day hard cap.
 func (w RotationWindow) Expired() bool {
 	now := w.clock.now()
 	delta := now.Sub(w.startedAt)
@@ -217,20 +218,18 @@ func (w RotationWindow) Expired() bool {
 	return elapsed < 0 || elapsed >= MinRotationOverlap
 }
 
-// RotationAck is the platform-signed confirmation. The new_key_id echo is
-// mandatory: an unconfirmed 200 or a local send is never enough to commit.
 type RotationAck struct {
-	Schema        string `json:"schema"`
-	ProbeID       string `json:"probe_id"`
-	PreviousKeyID string `json:"previous_key_id"`
-	NewKeyID      string `json:"new_key_id"`
-	IssuedAt      string `json:"issued_at"`
-	ExpiresAt     string `json:"expires_at"`
-	Nonce         string `json:"nonce"`
-	Status        string `json:"status"`
+	Schema         string `json:"schema"`
+	ProbeID        string `json:"probe_id"`
+	PreviousKeyID  string `json:"previous_key_id"`
+	NewKeyID       string `json:"new_key_id"`
+	IssuedAt       string `json:"issued_at"`
+	ExpiresAt      string `json:"expires_at"`
+	Nonce          string `json:"nonce"`
+	Status         string `json:"status"`
+	NewKeyAccepted bool   `json:"new_key_accepted"`
 }
 
-// SignedRotationAck is the strict wire object.
 type SignedRotationAck struct {
 	Payload   RotationAck `json:"payload"`
 	KeyID     string      `json:"key_id"`
@@ -241,10 +240,10 @@ func rotationAckCanonical(p RotationAck) string {
 	return strings.Join([]string{
 		"v1", "rotation-ack", p.ProbeID, p.PreviousKeyID, p.NewKeyID,
 		p.IssuedAt, p.ExpiresAt, p.Nonce, p.Status,
+		formatBool(p.NewKeyAccepted),
 	}, "\n")
 }
 
-// SignRotationAck builds a platform-signed ACK.
 func SignRotationAck(privateKey ed25519.PrivateKey, payload RotationAck, now time.Time) (SignedRotationAck, error) {
 	if payload.Schema != SchemaRotationAck || payload.NewKeyID == "" || payload.NewKeyID == payload.PreviousKeyID {
 		return SignedRotationAck{}, fail(CodeRotationInvalid, "ack")
@@ -259,14 +258,11 @@ func SignRotationAck(privateKey ed25519.PrivateKey, payload RotationAck, now tim
 		payload.ExpiresAt = formatTimestamp(now.Add(300 * time.Second))
 	}
 	return SignedRotationAck{
-		Payload:   payload,
-		KeyID:     KeyIDForPublicKey(privateKey.Public().(ed25519.PublicKey)),
+		Payload: payload, KeyID: KeyIDForPublicKey(privateKey.Public().(ed25519.PublicKey)),
 		Signature: SignCanonical(privateKey, rotationAckCanonical(payload)),
 	}, nil
 }
 
-// VerifySignedRotationAck verifies the platform Ed25519 signature, the time
-// window and the new-key echo. It returns the payload only after all checks.
 func VerifySignedRotationAck(signed SignedRotationAck, platformKey ed25519.PublicKey, now time.Time, skew time.Duration) (RotationAck, error) {
 	p := signed.Payload
 	if p.Schema != SchemaRotationAck || p.ProbeID == "" || p.PreviousKeyID == "" || p.NewKeyID == "" || p.NewKeyID == p.PreviousKeyID || (p.Status != RotationAckInstalled && p.Status != RotationAckApproved) {
@@ -295,78 +291,280 @@ func VerifySignedRotationAck(signed SignedRotationAck, platformKey ed25519.Publi
 	return p, nil
 }
 
-// CommitRotation verifies the signed ACK echo and only then atomically persists
-// committed. Persistence happens before the caller stops old-key signing. The
-// commit is a one-way door: the only return path is re-enroll, never un-commit.
-func CommitRotation(path string, rec RotationRecord, signed SignedRotationAck, platformKey ed25519.PublicKey, now time.Time, skew time.Duration, newKeyAccepted bool) (RotationRecord, error) {
-	if rec.Phase != RotationRotating {
-		return RotationRecord{}, fail(CodeRotationInvalid, "rotation.phase")
+func rotationMatches(current, expected RotationRecord) bool {
+	return rotationAnchorMatches(current, expected) &&
+		current.Phase == expected.Phase &&
+		current.NextKeyID == expected.NextKeyID
+}
+
+func rotationAnchorMatches(current, expected RotationRecord) bool {
+	return current.RotationID == expected.RotationID &&
+		current.ProbeID == expected.ProbeID &&
+		current.PreviousKeyID == expected.PreviousKeyID &&
+		current.RotationStartedAt == expected.RotationStartedAt
+}
+
+func validatePendingKey(path, keyID string) error {
+	if path == "" {
+		return fail(CodeRotationInvalid, "rotation.pending_key")
 	}
-	ack, err := VerifySignedRotationAck(signed, platformKey, now, skew)
+	kp, err := LoadPrivateKey(path)
+	if err != nil {
+		return failWrap(CodeRotationInvalid, "rotation.pending_key", err)
+	}
+	if kp.KeyID() != keyID {
+		return failDetail(CodeRotationInvalid, "rotation.pending_key", "key_id_mismatch")
+	}
+	return nil
+}
+
+// CommitRotation requires the on-disk record to be the same rotation and
+// phase==rotating. The whole tuple is compared inside the lock, so a stale
+// caller cannot rewrite a settled stable record back to committed.
+func CommitRotation(path string, expected RotationRecord, signed SignedRotationAck, platformKey ed25519.PublicKey, pendingKeyPath string, now time.Time, skew time.Duration, audit *AuditLog) (RotationRecord, error) {
+	lock, err := acquireLock(path + ".lock")
 	if err != nil {
 		return RotationRecord{}, err
 	}
-	if ack.ProbeID != rec.ProbeID || ack.PreviousKeyID != rec.PreviousKeyID || ack.NewKeyID != rec.NextKeyID {
-		return RotationRecord{}, fail(CodeRotationInvalid, "ack.echo")
+	defer lock.release()
+	current, err := LoadRotationRecord(path)
+	if err != nil {
+		return RotationRecord{}, err
 	}
-	if ack.Status == RotationAckApproved && !newKeyAccepted {
-		return RotationRecord{}, failDetail(CodeRotationInvalid, "ack.switch_evidence", "platform_accepted_new_key_required")
+	if !rotationMatches(current, expected) || current.Phase != RotationRotating {
+		return RotationRecord{}, rejectRotationCommit(audit, current, "stale_rotation_record")
 	}
-	started, _ := parseTimestamp(rec.RotationStartedAt)
-	overlap, _ := parseTimestamp(rec.OverlapEndsAt)
+	ack, err := VerifySignedRotationAck(signed, platformKey, now, skew)
+	if err != nil {
+		_ = rejectRotationCommit(audit, current, "ack_invalid")
+		return RotationRecord{}, err
+	}
+	if ack.ProbeID != current.ProbeID || ack.PreviousKeyID != current.PreviousKeyID || ack.NewKeyID != current.NextKeyID {
+		return RotationRecord{}, rejectRotationCommit(audit, current, "ack_echo")
+	}
+	if ack.Status == RotationAckApproved && !ack.NewKeyAccepted {
+		return RotationRecord{}, rejectRotationCommit(audit, current, "switch_evidence_required")
+	}
+	if err := validatePendingKey(pendingKeyPath, current.NextKeyID); err != nil {
+		return RotationRecord{}, rejectRotationCommit(audit, current, "pending_key_unavailable")
+	}
+	started, _ := parseTimestamp(current.RotationStartedAt)
+	overlap, _ := parseTimestamp(current.OverlapEndsAt)
 	if now.Before(started) {
 		if started.Sub(now) <= RotationClockSkewTolerance {
 			now = started
 		} else {
-			return RotationRecord{}, fail(CodeRotationInvalid, "rotation.expired")
+			return RotationRecord{}, rejectRotationCommit(audit, current, "clock_rollback")
 		}
 	}
 	if !now.Before(overlap) {
-		return RotationRecord{}, fail(CodeRotationInvalid, "rotation.expired")
+		return RotationRecord{}, rejectRotationCommit(audit, current, "rotation_expired")
 	}
-	rec.Phase = RotationCommitted
-	rec.CommittedAt = formatTimestamp(now)
-	rec.PreviousStopAt = formatTimestamp(now)
-	if err := rec.Validate(); err != nil {
+	current.Phase = RotationCommitted
+	current.CommittedAt = formatTimestamp(now)
+	current.PreviousStopAt = formatTimestamp(now)
+	if err := current.Validate(); err != nil {
 		return RotationRecord{}, err
 	}
-	if err := SaveRotationRecord(path, rec); err != nil {
+	if err := SaveRotationRecord(path, current); err != nil {
+		var dirErr *DirSyncError
+		if errors.As(err, &dirErr) {
+			// Irreversible transition: confirm the renamed bytes before claiming
+			// committed and stopping old-key signing.
+			want, _ := marshalCanonical(current)
+			got, readErr := readProtectedFile(path)
+			if readErr != nil || !bytes.Equal(got, want) {
+				return RotationRecord{}, err
+			}
+			return current, &RotationCommittedWarning{Err: err}
+		}
 		return RotationRecord{}, err
 	}
-	return rec, nil
+	return current, nil
 }
 
-// SettleRotation atomically applies the cap. Before commit, expiry discards the
-// new key and moves to needs_reenroll while the old key remains the signer.
-// A save failure returns an error and leaves the prior record intact.
-func SettleRotation(path string, rec RotationRecord, window RotationWindow, audit *AuditLog) (RotationRecord, error) {
-	if rec.Phase == RotationStable || rec.Phase == RotationCommitted {
-		return rec, nil
+type RotationCommittedWarning struct{ Err error }
+
+func (e *RotationCommittedWarning) Error() string {
+	return "rotation committed with warning: " + e.Err.Error()
+}
+func (e *RotationCommittedWarning) Unwrap() error { return e.Err }
+
+func rejectRotationCommit(audit *AuditLog, rec RotationRecord, reason string) error {
+	if audit != nil {
+		_ = audit.Record(AuditRotationRejected, rec.ProbeID, rec.PreviousKeyID, reason, "", time.Now())
 	}
-	if rec.Phase == RotationRotating && window.Expired() {
-		// D-a: expiry keeps the old key signing and returns to stable. Re-enroll
-		// is only required when the old key itself is unusable.
-		rec.Phase = RotationStable
-		rec.NextKeyID = ""
-		rec.CommittedAt = ""
-		rec.PreviousStopAt = ""
-		if err := rec.Validate(); err != nil {
-			return RotationRecord{}, err
+	return failDetail(CodeRotationInvalid, "rotation.commit", reason)
+}
+
+// RotationAbandoner is the explicit platform-side cancel/abandon point for a
+// pending upload. This repository does not ship a platform client.
+type RotationAbandoner interface {
+	Abandon(rec RotationRecord) error
+}
+
+var ErrRotationPlatformUnwired = errors.New("rotation platform abandon is not wired")
+
+type UnwiredRotationPlatform struct{}
+
+func (UnwiredRotationPlatform) Abandon(RotationRecord) error { return ErrRotationPlatformUnwired }
+
+type RotationSettlement struct {
+	Record               RotationRecord
+	PendingKeyDestroyed  bool
+	PlatformAbandonState string
+	PlatformAbandonError error
+	Warning              error
+}
+
+func rotationEventID(rotationID string) string {
+	sum := sha256.Sum256([]byte(rotationID + ":rotation_expired"))
+	return hex.EncodeToString(sum[:16])
+}
+
+// SettleRotation atomically settles expiry under the rotation lock. The stable
+// record and its pending audit event are written first; a failed audit append
+// leaves a durable pending event that the next Settle call flushes exactly once.
+func SettleRotation(path string, expected RotationRecord, window RotationWindow, pendingKeyPath string, abandoner RotationAbandoner, audit *AuditLog) (RotationSettlement, error) {
+	lock, err := acquireLock(path + ".lock")
+	if err != nil {
+		return RotationSettlement{}, err
+	}
+	defer lock.release()
+	current, err := LoadRotationRecord(path)
+	if err != nil {
+		return RotationSettlement{}, err
+	}
+	if !rotationAnchorMatches(current, expected) {
+		return RotationSettlement{}, failDetail(CodeRotationInvalid, "rotation.settle", "stale_record")
+	}
+	report := RotationSettlement{Record: current, PlatformAbandonState: "not_required"}
+	if current.Phase == RotationCommitted {
+		return report, nil
+	}
+	if current.Phase == RotationStable {
+		if err := flushRotationAudit(path, &current, audit); err != nil {
+			report.Record = current
+			return report, err
 		}
-		if err := SaveRotationRecord(path, rec); err != nil {
-			return RotationRecord{}, err
+		report.Record = current
+		return report, nil
+	}
+	if current.Phase == RotationRotating && window.Expired() {
+		destroyed, destroyErr := DestroyPendingKey(pendingKeyPath)
+		if destroyErr != nil {
+			return report, destroyErr
 		}
-		if audit != nil {
-			if auditErr := audit.Record(AuditRotationExpired, rec.ProbeID, rec.PreviousKeyID, "rotation_expired", "", window.clock.now()); auditErr != nil {
-				return RotationRecord{}, auditErr
+		report.PendingKeyDestroyed = destroyed
+		eventID := rotationEventID(current.RotationID)
+		current.Phase = RotationStable
+		current.NextKeyID = ""
+		current.CommittedAt = ""
+		current.PreviousStopAt = ""
+		current.PendingAudit = append(current.PendingAudit, eventID)
+		if err := current.Validate(); err != nil {
+			return report, err
+		}
+		if err := SaveRotationRecord(path, current); err != nil {
+			var dirErr *DirSyncError
+			if errors.As(err, &dirErr) {
+				report.Warning = &RotationCommittedWarning{Err: err}
+			} else {
+				return report, err
 			}
 		}
+		report.Record = current
+		if abandoner == nil {
+			report.PlatformAbandonState = "unwired"
+			report.PlatformAbandonError = ErrRotationPlatformUnwired
+		} else if err := abandoner.Abandon(current); err != nil {
+			report.PlatformAbandonState = "unwired"
+			report.PlatformAbandonError = err
+		} else {
+			report.PlatformAbandonState = "done"
+		}
+		if err := flushRotationAudit(path, &current, audit); err != nil {
+			report.Record = current
+			return report, err
+		}
+		report.Record = current
 	}
-	return rec, nil
+	return report, nil
 }
 
-// CanSign reports which key may sign in the current phase. The new key signs
-// only after committed; the old key signs in stable/rotating/needs_reenroll.
+func flushRotationAudit(path string, rec *RotationRecord, audit *AuditLog) error {
+	if len(rec.PendingAudit) == 0 {
+		return nil
+	}
+	if audit == nil {
+		return fail(CodeAuditFailed, "audit.nil")
+	}
+	remaining := rec.PendingAudit[:0]
+	for _, eventID := range rec.PendingAudit {
+		err := audit.AppendOnce(AuditEvent{
+			EventID: eventID, OccurredAt: formatTimestamp(time.Now()), Type: AuditRotationExpired,
+			ProbeID: rec.ProbeID, KeyID: rec.PreviousKeyID, Reason: "rotation_expired",
+		})
+		if err != nil {
+			remaining = append(remaining, eventID)
+		}
+	}
+	if len(remaining) == 0 {
+		rec.PendingAudit = nil
+		return SaveRotationRecord(path, *rec)
+	}
+	rec.PendingAudit = remaining
+	_ = SaveRotationRecord(path, *rec)
+	return fail(CodeAuditFailed, "rotation.audit")
+}
+
+// DestroyPendingKey overwrites the pending private key, fsyncs, removes it and
+// fsyncs the directory. A missing file is already destroyed.
+func DestroyPendingKey(path string) (bool, error) {
+	if path == "" {
+		return false, fail(CodeRotationInvalid, "rotation.pending_key")
+	}
+	if _, err := os.Lstat(path); errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err := readProtectedFileBytesAndWipe(path); err != nil {
+		return false, err
+	}
+	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return false, failWrap(CodeRotationInvalid, "rotation.pending_key.remove", err)
+	}
+	if err := syncDirPath(dirOf(path)); err != nil {
+		return false, failWrap(CodeRotationInvalid, "rotation.pending_key.dir", err)
+	}
+	return true, nil
+}
+
+func readProtectedFileBytesAndWipe(path string) error {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return err
+	}
+	if err := protectedMetadata(path, info); err != nil {
+		return failWrap(CodeRotationInvalid, "rotation.pending_key", err)
+	}
+	fd, err := openProtectedWritable(path)
+	if err != nil {
+		return err
+	}
+	f := os.NewFile(uintptr(fd), path)
+	size := int(info.Size())
+	zeros := make([]byte, size)
+	if _, err := f.WriteAt(zeros, 0); err != nil {
+		_ = f.Close()
+		return failWrap(CodeRotationInvalid, "rotation.pending_key.wipe", err)
+	}
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		return failWrap(CodeRotationInvalid, "rotation.pending_key.fsync", err)
+	}
+	return f.Close()
+}
+
 func (r RotationRecord) CanSign(keyID string, now time.Time) bool {
 	switch r.Phase {
 	case RotationStable, RotationRotating, RotationNeedsReEnroll:
@@ -378,9 +576,6 @@ func (r RotationRecord) CanSign(keyID string, now time.Time) bool {
 	}
 }
 
-// CanVerify reports whether a key may still verify platform-signed objects.
-// The old key is accepted until commit or the 30-day cap, whichever comes
-// first. The new key is accepted only after commit.
 func (r RotationRecord) CanVerify(keyID string, now time.Time) bool {
 	switch r.Phase {
 	case RotationStable, RotationNeedsReEnroll:

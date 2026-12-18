@@ -215,12 +215,21 @@ func (c *EnrollmentClient) EnrollAndBind(ctx context.Context, request Enrollment
 	if current.Status == BindingRevoked {
 		return Binding{}, fail(CodeCredentialRevoked, "binding")
 	}
+	// An already-approved binding is retry-safe: if its token was already
+	// consumed, the platform approval is done and this is not a token_used
+	// failure.
+	if current.Approved() {
+		if rec, tokenErr := LoadEnrollmentTokenRecord(tokenPath); tokenErr == nil && rec.Used {
+			return current, nil
+		}
+	}
 	resp, err := c.Enroll(ctx, request)
 	if err != nil {
+		if current.Approved() && CodeOf(err) == CodeEnrollRejected {
+			return current, nil
+		}
 		if audit != nil {
-			if auditErr := audit.Record(AuditAuthFailed, current.ProbeID, current.KeyID, string(CodeOf(err)), "", c.now()); auditErr != nil {
-				return Binding{}, auditErr
-			}
+			_ = audit.Record(AuditAuthFailed, current.ProbeID, current.KeyID, string(CodeOf(err)), "", c.now())
 		}
 		return Binding{}, err
 	}
@@ -233,19 +242,23 @@ func (c *EnrollmentClient) EnrollAndBind(ctx context.Context, request Enrollment
 		// is unused and unexpired, then durably mark it used. A failure here
 		// leaves the last-valid binding and token untouched.
 		if _, err := ConsumeEnrollmentTokenAudited(tokenPath, request.Token, request.BindingEpoch, c.now(), current.ProbeID, current.KeyID, audit); err != nil {
-			if audit != nil {
-				if auditErr := audit.Record(AuditAuthFailed, current.ProbeID, current.KeyID, string(CodeOf(err)), "", c.now()); auditErr != nil {
-					return Binding{}, auditErr
-				}
+			if CodeOf(err) != CodeAuditFailed {
+				return Binding{}, err
 			}
-			return Binding{}, err
+			// The platform already approved. A ledger append failure during the
+			// cleanup half must not strand a valid enrollment: consume without
+			// the audit event and degrade the missing event to a warning.
+			if _, fallbackErr := ConsumeEnrollmentToken(tokenPath, request.Token, request.BindingEpoch, c.now()); fallbackErr != nil {
+				return Binding{}, fallbackErr
+			}
+			recordEnrollmentWarning(audit, current, "token_consumed_audit_failed", c.now())
 		}
 		if err := RemoveDeliveredToken(fallbackTokenPath); err != nil {
-			return Binding{}, err
+			recordEnrollmentWarning(audit, current, "fallback_remove_failed", c.now())
 		}
 		if audit != nil {
 			if err := audit.Record(AuditEnrolled, current.ProbeID, current.KeyID, "approved", "", c.now()); err != nil {
-				return Binding{}, err
+				recordEnrollmentWarning(audit, current, "enrolled_audit_failed", c.now())
 			}
 		}
 		// bindingPath is intentionally not written for an unsigned 200; it is
@@ -265,4 +278,11 @@ func (c *EnrollmentClient) EnrollAndBind(ctx context.Context, request Enrollment
 	default:
 		return Binding{}, fail(CodeEnrollRejected, "enrollment.status")
 	}
+}
+
+func recordEnrollmentWarning(audit *AuditLog, current Binding, reason string, now time.Time) {
+	if audit == nil {
+		return
+	}
+	_ = audit.Record(AuditEnrollCleanupFailed, current.ProbeID, current.KeyID, reason, "", now)
 }

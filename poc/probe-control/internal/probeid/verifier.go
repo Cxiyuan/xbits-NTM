@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"net/http"
 	"net/netip"
+	"strconv"
 	"sync"
 	"time"
 )
@@ -63,6 +64,7 @@ type VerifiedRequest struct {
 	Seq        uint64
 	BodySHA256 string
 	RemoteIP   string
+	Receipt    []byte
 	Idempotent bool
 }
 
@@ -94,6 +96,12 @@ func (v *Verifier) maxBody() int64 {
 
 // Verify performs the fixed-order validation and returns the first failure.
 func (v *Verifier) Verify(req Request) (VerifiedRequest, error) {
+	return v.VerifyWithReceipt(req, http.StatusOK, nil)
+}
+
+// VerifyWithReceipt stores the exact platform response bytes (status + body)
+// with the applied watermark and request receipt in one atomic sequence write.
+func (v *Verifier) VerifyWithReceipt(req Request, status int, responseBody []byte) (VerifiedRequest, error) {
 	now := v.clock()
 	// 1. TLS
 	if !req.TLS {
@@ -184,13 +192,15 @@ func (v *Verifier) Verify(req Request) (VerifiedRequest, error) {
 	//    Same seq + same request digest is an idempotent retry (N16); same seq
 	//    with a different digest is 409 with next_request_seq.
 	digest := requestDigest(canonical)
-	idempotent, err := v.HighWater.Commit(headers.KeyID, seq, digest)
+	receipt := ControlReceipt(status, responseBody)
+	result, err := v.HighWater.Commit(headers.KeyID, seq, digest, receipt, now)
 	if err != nil {
 		if auditErr := v.recordReject(err, req); auditErr != nil {
 			return VerifiedRequest{}, auditErr
 		}
 		return VerifiedRequest{}, err
 	}
+	idempotent := result.Idempotent
 	reason := "control"
 	if idempotent {
 		reason = "idempotent"
@@ -206,6 +216,7 @@ func (v *Verifier) Verify(req Request) (VerifiedRequest, error) {
 		Seq:        seq,
 		BodySHA256: bodyHash,
 		RemoteIP:   req.RemoteIP,
+		Receipt:    result.Receipt,
 		Idempotent: idempotent,
 	}, nil
 }
@@ -228,7 +239,7 @@ func (v *Verifier) reject(code Code, req Request, detail string) (VerifiedReques
 	err := failDetail(code, detail, detail)
 	if v.Audit != nil {
 		event := AuditAuthFailed
-		if code == CodeSeqReplay {
+		if code == CodeSeqReplay || code == CodeSeqConflict {
 			event = AuditReplay
 		}
 		if auditErr := v.Audit.Record(event, v.ProbeID, v.KeyID, string(code), req.RemoteIP, v.clock()); auditErr != nil {
@@ -244,10 +255,15 @@ func (v *Verifier) recordReject(reason error, req Request) error {
 	}
 	event := AuditAuthFailed
 	code := CodeOf(reason)
-	if code == CodeSeqReplay {
+	if code == CodeSeqReplay || code == CodeSeqConflict {
 		event = AuditReplay
 	}
 	return v.Audit.Record(event, v.ProbeID, v.KeyID, string(code), req.RemoteIP, v.clock())
+}
+
+// ControlReceipt is the exact result bytes stored for idempotent replay.
+func ControlReceipt(status int, body []byte) []byte {
+	return append([]byte(strconv.Itoa(status)+"\n"), body...)
 }
 
 func requestDigest(canonical string) string {
@@ -312,9 +328,11 @@ func HTTPStatus(err error) int {
 		return http.StatusForbidden
 	case CodeRateLimited:
 		return http.StatusTooManyRequests
+	case CodeResultUnknown, CodeInProgress:
+		return http.StatusServiceUnavailable
 	case CodeBodyTooLarge:
 		return http.StatusRequestEntityTooLarge
-	case CodeSeqReplay, CodeSeqConflict:
+	case CodeSeqReplay, CodeSeqConflict, CodeCloneConflict:
 		return http.StatusConflict
 	case CodeStrictParse:
 		return http.StatusBadRequest

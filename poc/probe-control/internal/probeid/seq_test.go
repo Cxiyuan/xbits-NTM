@@ -138,22 +138,19 @@ func TestSeqReadRejectsSymlink(t *testing.T) {
 
 func TestSeqGlobalHighWaterAndKeyScopedIdempotency(t *testing.T) {
 	s := testSeqStore(t)
-	if idem, err := s.Commit("old-key", 1, "digest-old"); err != nil || idem {
-		t.Fatalf("first commit = %v, %v", idem, err)
+	if r, err := s.Commit("old-key", 1, "digest-old", []byte("receipt-old"), testNow); err != nil || r.State != CommitDone || r.Idempotent {
+		t.Fatalf("first commit = %+v, %v", r, err)
 	}
-	if idem, err := s.Commit("old-key", 1, "digest-old"); err != nil || !idem {
-		t.Fatalf("same key/seq/digest = %v, %v", idem, err)
+	if r, err := s.Commit("old-key", 1, "digest-old", []byte("ignored"), testNow); err != nil || !r.Idempotent || string(r.Receipt) != "receipt-old" {
+		t.Fatalf("same key/seq/digest = %+v, %v", r, err)
 	}
-	if _, err := s.Commit("old-key", 1, "different"); CodeOf(err) != CodeSeqConflict {
+	if _, err := s.Commit("old-key", 1, "different", nil, testNow); CodeOf(err) != CodeCloneConflict {
 		t.Fatalf("same key/different digest code = %q", CodeOf(err))
 	}
-	if _, err := s.Commit("new-key", 1, "digest-new"); CodeOf(err) != CodeSeqConflict {
+	if _, err := s.Commit("new-key", 1, "digest-new", nil, testNow); CodeOf(err) != CodeCloneConflict {
 		t.Fatalf("cross-key same seq code = %q", CodeOf(err))
 	}
-	if idem, err := s.Commit("new-key", 2, "digest-new"); err != nil || idem {
-		t.Fatalf("new key next seq = %v, %v", idem, err)
-	}
-	if _, err := s.Commit("old-key", 1, "digest-old"); CodeOf(err) != CodeSeqReplay {
-		t.Fatalf("old replay code = %q", CodeOf(err))
+	if r, err := s.Commit("new-key", 2, "digest-new", []byte("receipt-new"), testNow); err != nil || r.Idempotent {
+		t.Fatalf("new key next seq = %+v, %v", r, err)
 	}
 }

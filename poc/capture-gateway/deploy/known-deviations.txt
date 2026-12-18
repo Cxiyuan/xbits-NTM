@@ -404,7 +404,10 @@ block below, so an endpoint can only be exempted by listing it here.
   recovery is an operator re-approval of the old key on the platform. If the
   window expires without commit, the pending new key is destroyed, the platform
   upload must be abandoned/cancelled and the state returns to stable with the
-  old key still signing; a late approval cannot change the state machine. Revocation only stops the control
+  old key still signing; a late approval cannot change the state machine.
+  Console re-enroll (new key pair/higher binding_epoch) is deferred to the
+  control API wiring item; this build only has keygen/token/enroll/status and
+  enroll reuses the existing key. Revocation only stops the control
   plane; capture continues and the local identity audit stays intact. 401/403
   are unsigned signals: they fail the current request and drive backoff, never
   clear pending/approved state or imply revocation. Revocation is driven only

@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 )
 
@@ -14,6 +15,16 @@ const (
 	protectedDirMode  os.FileMode = 0o700
 	protectedFileMode os.FileMode = 0o600
 )
+
+// DirSyncError means rename completed but the parent directory fsync failed:
+// the new bytes are on disk and callers that need commit semantics must treat
+// the operation as committed with a warning.
+type DirSyncError struct{ Err error }
+
+func (e *DirSyncError) Error() string { return "directory fsync after rename failed: " + e.Err.Error() }
+func (e *DirSyncError) Unwrap() error { return e.Err }
+
+var fsyncDirFile = func(f *os.File) error { return f.Sync() }
 
 func randomSuffix() (string, error) {
 	var b [8]byte
@@ -88,10 +99,58 @@ func readFileNoFollow(path string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	if !info.Mode().IsRegular() {
-		return nil, errors.New("not a regular file")
+	if err := protectedMetadata(path, info); err != nil {
+		return nil, err
 	}
 	return io.ReadAll(f)
+}
+
+// protectedMetadata enforces regular, 0600, nlink=1 and the effective owner.
+// Production (euid 0) requires root ownership; an unprivileged test process
+// must own its temporary file. Anything else fails closed.
+func protectedMetadata(path string, info os.FileInfo) error {
+	if !info.Mode().IsRegular() {
+		return errors.New("not a regular file")
+	}
+	if info.Mode().Perm() != protectedFileMode {
+		return errors.New("mode is not 0600")
+	}
+	st, ok := info.Sys().(*syscall.Stat_t)
+	if !ok {
+		return errors.New("missing stat metadata")
+	}
+	if st.Nlink != 1 {
+		return errors.New("link count is not 1")
+	}
+	if strings.HasPrefix(path, "/var/lib/xbits-ntm/") {
+		if int(st.Uid) != 0 {
+			return errors.New("owner is not root")
+		}
+	} else if os.Geteuid() == 0 {
+		if int(st.Uid) != 0 {
+			return errors.New("owner is not root")
+		}
+	} else if int(st.Uid) != os.Geteuid() {
+		return errors.New("owner is not the process user")
+	}
+	return nil
+}
+
+func openProtectedWritable(path string) (int, error) {
+	return syscall.Open(path, syscall.O_WRONLY|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0)
+}
+
+func syncDirPath(dir string) error {
+	f, err := os.Open(dir)
+	if err != nil {
+		return err
+	}
+	syncErr := fsyncDirFile(f)
+	closeErr := f.Close()
+	if syncErr != nil {
+		return syncErr
+	}
+	return closeErr
 }
 
 // readProtectedFile reads a protected file without following symlinks.
@@ -174,10 +233,10 @@ func atomicWriteProtected(path string, data []byte) error {
 		return failWrap(CodeConfig, "dir.open", err)
 	}
 	df := os.NewFile(uintptr(dfd), dir)
-	syncErr := df.Sync()
+	syncErr := fsyncDirFile(df)
 	closeErr := df.Close()
 	if syncErr != nil {
-		return failWrap(CodeConfig, "dir.fsync", syncErr)
+		return &DirSyncError{Err: syncErr}
 	}
 	if closeErr != nil {
 		return failWrap(CodeConfig, "dir.close", closeErr)

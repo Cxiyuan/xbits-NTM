@@ -78,6 +78,12 @@ func runToken(args []string) error {
 	if err := requireRoot(); err != nil {
 		return err
 	}
+	return tokenCommand(args)
+}
+
+// tokenCommand opens and proves the audit ledger before a usable token record
+// is written or delivered. A broken ledger therefore leaves no valid token.
+func tokenCommand(args []string) error {
 	fs := flag.NewFlagSet("token", flag.ContinueOnError)
 	dir := fs.String("dir", probeid.DefaultControlDir, "root-only control directory")
 	epoch := fs.Int64("binding-epoch", 1, "binding epoch this token may enroll")
@@ -85,8 +91,15 @@ func runToken(args []string) error {
 		return err
 	}
 	paths := probeid.DefaultPaths(*dir)
+	audit, err := probeid.OpenAuditLog(paths.Audit)
+	if err != nil {
+		return err
+	}
 	token, rec, err := probeid.GenerateEnrollmentToken(time.Now(), *epoch)
 	if err != nil {
+		return err
+	}
+	if err := audit.Record(probeid.AuditTokenIssued, "", "", "issued", "", time.Now()); err != nil {
 		return err
 	}
 	if err := probeid.SaveEnrollmentTokenRecord(paths.Enrollment, rec); err != nil {
@@ -106,13 +119,6 @@ func runToken(args []string) error {
 		FallbackPath: paths.TokenFallback, Now: time.Now,
 	})
 	if err != nil {
-		return err
-	}
-	audit, err := probeid.OpenAuditLog(paths.Audit)
-	if err != nil {
-		return err
-	}
-	if err := audit.Record(probeid.AuditTokenIssued, "", "", "issued", "", time.Now()); err != nil {
 		return err
 	}
 	fmt.Printf("delivered=%s expires_at=%s\n", where, rec.ExpiresAt)

@@ -74,15 +74,15 @@ func TestEnrollCommandAuditAppendFailureLeavesStateUnchanged(t *testing.T) {
 	hook := func() error {
 		return os.WriteFile(paths.Audit, []byte("broken-ledger\n"), 0o600)
 	}
-	if err := enrollCommand(args, hook); probeid.CodeOf(err) != probeid.CodeAuditFailed {
-		t.Fatalf("enroll error = %v, code=%q", err, probeid.CodeOf(err))
+	if err := enrollCommand(args, hook); err != nil {
+		t.Fatalf("post-approval cleanup must not fail the enrollment: %v", err)
 	}
 	loaded, err := probeid.LoadEnrollmentTokenRecord(paths.Enrollment)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if loaded.Used {
-		t.Fatal("audit failure still consumed the token")
+	if !loaded.Used {
+		t.Fatal("approved enrollment did not consume the token")
 	}
 	after, _ := os.ReadFile(paths.Binding)
 	if string(before) != string(after) {

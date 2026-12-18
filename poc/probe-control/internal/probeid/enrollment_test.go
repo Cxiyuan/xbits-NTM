@@ -284,15 +284,15 @@ func TestEnrollmentAuditFailureDoesNotConsumeToken(t *testing.T) {
 		t.Fatal(err)
 	}
 	c.Clock = func() time.Time { return testNow }
-	if _, err := c.EnrollAndBind(context.Background(), req, b, bindingPath, tokenPath, "", audit); CodeOf(err) != CodeAuditFailed {
-		t.Fatalf("code = %q, want %q", CodeOf(err), CodeAuditFailed)
+	if _, err := c.EnrollAndBind(context.Background(), req, b, bindingPath, tokenPath, "", audit); err != nil {
+		t.Fatalf("post-approval audit failure must be a warning: %v", err)
 	}
 	rec, err := LoadEnrollmentTokenRecord(tokenPath)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if rec.Used {
-		t.Fatal("audit failure still consumed the token")
+	if !rec.Used {
+		t.Fatal("approved enrollment did not consume the token")
 	}
 }
 

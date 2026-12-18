@@ -204,6 +204,11 @@ func (c *Client) doOnce(ctx context.Context, method, endpoint, rawQuery string, 
 	if err != nil {
 		return nil, c.recordError(err, binding, string(CodeOf(err)))
 	}
+	seq, _ := parseDecimal(headers.RequestSeq)
+	digest := BodySHA256(body)
+	if err := c.record(AuditRequestIntent, binding, "seq="+headers.RequestSeq+" path="+path+" body="+digest); err != nil {
+		return nil, err
+	}
 	full := c.baseURL.String()
 	u, err := url.Parse(full)
 	if err != nil {
@@ -225,7 +230,10 @@ func (c *Client) doOnce(ctx context.Context, method, endpoint, rawQuery string, 
 	}
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return nil, c.recordError(failWrap(CodePlatformError, "transport", err), binding, "transport")
+		if auditErr := c.record(AuditRequestOutcome, binding, "transport_error seq="+headers.RequestSeq+" body="+digest); auditErr != nil {
+			return nil, &ResultUnknownError{KeyID: binding.KeyID, Seq: seq, Digest: digest}
+		}
+		return nil, failWrap(CodePlatformError, "transport", err)
 	}
 	defer resp.Body.Close()
 	data, readErr := io.ReadAll(io.LimitReader(resp.Body, c.maxBody+1))
@@ -236,8 +244,8 @@ func (c *Client) doOnce(ctx context.Context, method, endpoint, rawQuery string, 
 		return nil, fail(CodeBodyTooLarge, "response")
 	}
 	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
-		if err := c.record(AuditAuthOK, binding, "control"); err != nil {
-			return nil, err
+		if err := c.record(AuditRequestOutcome, binding, "status="+strconv.Itoa(resp.StatusCode)+" seq="+headers.RequestSeq+" body="+digest); err != nil {
+			return nil, &ResultUnknownError{KeyID: binding.KeyID, Seq: seq, Digest: digest}
 		}
 		return data, nil
 	}
@@ -275,8 +283,8 @@ func (c *Client) doOnce(ctx context.Context, method, endpoint, rawQuery string, 
 		httpErr.Code = CodePlatformError
 		httpErr.Detail = "http_status"
 	}
-	if err := c.record(AuditAuthFailed, binding, httpErr.Detail); err != nil {
-		return nil, err
+	if err := c.record(AuditRequestOutcome, binding, "status="+strconv.Itoa(resp.StatusCode)+" seq="+headers.RequestSeq+" body="+digest+" detail="+httpErr.Detail); err != nil {
+		return nil, &ResultUnknownError{KeyID: binding.KeyID, Seq: seq, Digest: digest}
 	}
 	return nil, httpErr
 }
