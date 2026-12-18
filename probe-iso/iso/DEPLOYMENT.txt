@@ -1,0 +1,277 @@
+xbits probe offline ISO deployment notes
+
+This media installs a minimal Ubuntu 24.04 server and the xbits probe on a
+clean x86_64 machine with no network access.  Everything needed at install
+time and at first boot is on the ISO: Docker Engine packages, the capture and
+kafka-connector gateway binaries, the three engine OCI archives, systemd units,
+configuration templates, and these notes.
+
+Repository sources stay outside this document; this file travels with the ISO
+and is the operator entry point on the installed probe.
+
+1. Installation media and automatic install
+
+   - The ISO boots the Ubuntu 24.04 live-server installer.  The autoinstall
+     file at the ISO root selects a non-interactive install to the largest
+     whole disk using the guided LVM layout.  ALL DATA ON THAT DISK IS ERASED.
+   - Connect a KVM or serial console before powering the machine on.  The
+     installer creates the UID 1000 account "probe" locked and the media
+     contains no password or hash.  On the first boot the probe generates a
+     24-character CSPRNG password and prints it on the local console
+     (tty1/serial).  Log in as "probe" with it; the account is expired and
+     forces a new password.  This one-time password is not a long-term
+     credential: change it at that first login.  It is never written to the
+     journal, the report, or the artifact.
+   - If no console device accepts the banner, the same one-time password is
+     written to /var/lib/xbits-ntm/installer/console-credential.txt
+     (root:root 0600; parent directory 0700 root, so "probe" cannot read it).
+     This fallback is weaker than the console path: retrieve it through KVM or
+     offline disk access, delete it immediately after use, and never leave it
+     on the machine.  A later first-boot run removes it as well.
+   - The OS probe account ("probe", UID 1000) and the web-console admin
+     ("admin", default xbitprobe) are separate principals.  "probe" is the
+     local service account: console one-time password, forced change, never an
+     SSH account, and it never receives the web admin password.  The web admin
+     is the capture gateway web-console principal; it cannot change its
+     password or open root SSH until a first-boot bootstrap token is used,
+     and only the new web admin password derives the root password.
+   - On the first boot the first-boot unit runs the capture-gateway
+     console-helper auth-seed path for the separate Web admin account.  The
+     helper creates admin/xbitprobe with must-change and delivers a
+     single-use 32-byte bootstrap token (72 hours or the first password
+     change) to the console, falling back to
+     /var/lib/xbits-ntm/installer/web-admin-bootstrap-token.txt (root:root
+     0600, directory 0700).  Only the versioned SHA-256 hash is stored in
+     /var/lib/xbits-ntm/console/bootstrap-token.json; the token value is never
+     written to a log, the report or the artifact.  The installer creates the
+     xbits-admin group and adds UID 1000 to it; the console helper socket is
+     /run/xbits/console/control.sock 0660 root:xbits-admin.
+   - The console units (helper socket/@, SSH expiry timer, boot guard) and
+     ssh.service.d guard are installed.  ssh.socket is disabled and ssh.service
+     is used so the guard applies to every sshd start; the helper writes the
+     sshd drop-in 00-xbits-maintenance.conf when a window opens (no static
+     drop-in is installed).
+   - SSH password login is disabled by default and the media carries no
+     authorized keys.  Root maintenance is enabled only from the web console
+     under /v1/system/ssh-maintenance, for at most 24 hours, repeatable without
+     reboot and auto-disabled on expiry; the OS probe account is never used
+     for SSH.  For non-root remote access, inject a public key from the
+     deployment environment.  Root stays locked while maintenance is off.
+   - The installer copies the ISO payload to the target, verifies SHA256SUMS,
+     installs the components and enables ONLY xbits-probe-firstboot.service.
+     The probe data-plane services are not enabled by the installer.
+   - No network is used during install or first boot.  Automatic package
+     updates and the snap daemon are disabled.
+
+2. First boot
+
+   xbits-probe-firstboot.service runs once after the install reboot and:
+
+   1. delivers the one-time password for the OS probe account "probe" only
+      (CSPRNG; console first, then the documented root-only fallback file),
+      sets it, forces a change and only then records the secret-free marker.
+      This flow never creates or seeds the web-console admin; the web admin
+      is a separate principal with its own forced-change policy;
+   2. after the console state/installer directories and xbits-admin group are
+      ready, runs
+      capture-gateway console-helper --offline auth-seed --principal admin
+      --source iso-firstboot --json (password on stdin).  The helper creates
+      the separate Web admin account, delivers the single-use 32-byte token
+      (console then root-only fallback), stores only its versioned SHA-256
+      hash and 72-hour expiry, and commits nothing if delivery fails.  It then
+      enables the console helper socket, SSH expiry timer and boot guard,
+      disables ssh.socket and uses ssh.service with the installed guard;
+   3. installs the pinned Docker Engine + compose packages;
+   4. loads the three engine OCI archives and verifies every loaded image ID
+      against /opt/xbits-ntm/capture-gateway/engine-images.json;
+   5. writes /etc/netplan/90-xbits-probe.yaml (previous files are moved to
+      /etc/netplan/xbits-backup/), with DHCP on the management port and no
+      address on the dedicated capture port;
+   6. renders capture and connector configuration from the shipped examples;
+   7. initialises the connector local state (registration sidecar) once;
+   8. runs /opt/xbits-ntm/bin/xbits-deploy-preflight.sh --all;
+   9. enables and starts capture-gateway, xbits-kafka-connector-gateway and
+      xbits-engines only when preflight passes.
+
+   Web console first login: read the bootstrap token from the local console
+   (or the documented root-only fallback file), open the capture gateway Web
+   console as "admin", enter the token on the first-login page and set a new
+   admin password.  The token is single use; before it is used, ssh-enable and
+   root-password rotation are rejected, and after the first password change
+   the token is invalid.  The OS probe account is never used here.
+
+   On failure nothing is enabled.  The exact FAIL lines are printed on the
+   console and in /var/log/xbits-probe-firstboot.log; a summary is written to
+   /etc/xbits-ntm/install-report.txt.  The first-boot marker is kept.
+
+3. Deployment configuration
+
+   Edit /etc/xbits-ntm/probe-install.env (root:root 0600) and re-run:
+
+     systemctl restart xbits-probe-firstboot.service
+
+   Settings:
+
+     PROBE_HOSTNAME          host name (default xbits-probe)
+     PROBE_ID                probe identity used by the gateway and connector
+     CAPTURE_POINT_ID        capture point identity
+     MANAGEMENT_IFACE        empty = interface carrying the default route
+     CAPTURE_IFACE           empty = first other physical Ethernet interface
+     KAFKA_BROKERS           required comma-separated host:port list; no
+                             default or test address is shipped.  Set the
+                             production list here until the Web console Kafka
+                             setting (item 296) lands.  First boot keeps the
+                             services disabled while it is empty.
+     PROBE_RECONFIGURE       1 = re-render existing capture/connector configs
+     ALLOW_SHARED_CAPTURE_IFACE
+                             1 = allow one interface for management and capture
+                             (lab only; the default refuses this)
+     XBITS_NDPI_*_SHA256     optional provenance overrides
+
+   The connector reads its configuration from
+   /etc/xbits-ntm/connector-gateway/config.json and secrets only by variable
+   name from /etc/xbits-ntm/connector-gateway/connector-gateway.env (0600).
+   Put Kafka SASL credentials there from the deployment secret store; never
+   write them into config.json, this document, or the ISO.
+
+   The capture management API token is generated locally on first boot in
+   /etc/xbits-ntm/capture-gateway/capture-gateway.env (0600).  Replace it with
+   the deployment secret if the management API is exposed beyond localhost.
+
+4. Interfaces
+
+   The management port receives DHCP and carries SSH and the localhost-only
+   management API.  The capture port must be a dedicated interface: the three
+   engines open independent AF_PACKET sockets on it and it is configured
+   without an IP address.  A probe with only one Ethernet port fails preflight
+   by design unless ALLOW_SHARED_CAPTURE_IFACE=1 is set explicitly.
+
+5. Engine images and provenance
+
+   The three OCI archives in /var/lib/xbits-ntm/installer/payload/engines are
+   built by the Engine Images GitHub Actions workflow for the same commit as
+   this ISO.  The ISO build verifies the aggregate artifact digest, each OCI
+   manifest/config/layer digest, and the image ID before packing; first boot
+   verifies the same IDs again after docker load.
+
+   The installed inventory is
+   /opt/xbits-ntm/capture-gateway/engine-images.json (local_only=true).  The
+   Zeek runtime image carries the xbits-db plugin and is used as DB_PLUGIN_IMAGE
+   as well: both tags must resolve to the same immutable image ID.  Raw
+   Actions evidence is under
+   /opt/xbits-ntm/capture-gateway/evidence/ and in
+   /var/lib/xbits-ntm/installer/probe-release-manifest.json.
+
+   nDPI provenance: the exporter binary and libndpi hashes are derived from the
+   loaded image at first boot.  XBITS_NDPI_CONFIG_SHA256,
+   XBITS_EXPORTER_CONFIG_SHA256 and XBITS_LICENSE_SHA256 use the documented
+   immutable bootstrap/COPYING values unless the operator supplies approved
+   overrides in probe-install.env.
+
+6. Verification
+
+     /usr/local/sbin/xbits-probe-verify --all
+
+   This re-checks the offline payload checksums, every loaded image ID, the
+   installed units/configuration and runs the same read-only preflight.  The
+   payload checksum file is
+   /var/lib/xbits-ntm/installer/SHA256SUMS.
+
+7. Health
+
+     systemctl status capture-gateway xbits-kafka-connector-gateway xbits-engines
+     docker ps --format '{{.Names}} {{.Status}}'
+     curl -fsS http://127.0.0.1:8081/readyz
+     journalctl -u capture-gateway -u xbits-kafka-connector-gateway -u xbits-engines
+
+   The three containers are nsm-suricata, nsm-zeek and nsm-ndpi.  The nDPI
+   exporter exits 0 on an idle SIGTERM; a bounded stop grace period is set in
+   docker-compose.engines.yml.  Logs stay ephemeral (/run/xbits and container
+   tmpfs) under the zero-log policy.
+
+8. Troubleshooting first boot
+
+   - Missing or failing values: edit /etc/xbits-ntm/probe-install.env, then
+     systemctl restart xbits-probe-firstboot.service.
+   - KAFKA_BROKERS is empty: the first boot intentionally refuses to render
+     the connector config or enable services.  Set the production broker list
+     in probe-install.env (or the Web console item 296 when available); no
+     test/default address is baked into the ISO.
+   - Full transcript: /var/log/xbits-probe-firstboot.log
+   - Current state and FAIL lines: /etc/xbits-ntm/install-report.txt
+   - Lost one-time password: check the console/KVM first.  If the console
+     path was unavailable, read
+     /var/lib/xbits-ntm/installer/console-credential.txt as root (for example
+     through KVM or offline disk access), then delete it with `shred -u` or
+     `rm -f`.  If neither is available, use local recovery mode (physical
+     access) to reset the probe account; otherwise reinstall the media.
+   - Lost Web admin bootstrap token: read the console again or, if the console
+     path was unavailable, read
+     /var/lib/xbits-ntm/installer/web-admin-bootstrap-token.txt as root and
+     delete it after use.  The auth-seed command fails closed if it cannot
+     deliver the token and commits no account; fix the console/directory and
+     rerun first boot.  It expires after 72 hours or after the first admin
+     password change; after that use recovery/reinstall.  The state file holds
+     only the hash, not the token.
+   - The fallback file is removed by a later first-boot run and should never
+     be left in place after the password is retrieved.
+   - The one-time password is reissued only on a fresh install or when the
+     first boot failed before the marker was written; a first-boot re-run
+     after a successful issuance does not reset it.
+   - After a successful run the first-boot unit is disabled and
+     /var/lib/xbits-ntm/installer/firstboot.pending is removed.  Re-enable
+     deliberately only when re-running the install-time checks:
+       touch /var/lib/xbits-ntm/installer/firstboot.pending
+       systemctl start xbits-probe-firstboot.service
+
+9. Uninstall
+
+     /usr/local/sbin/xbits-probe-uninstall --yes
+
+   This stops/removes the units and installed components but preserves
+   /var/lib/xbits-ntm, /etc/xbits-ntm, the engine images and Docker.  Optional
+   destructive flags: --purge-state --purge-config --remove-images
+   --purge-identity --purge-docker (or --purge-all).
+
+10. Upgrade and rollback
+
+   Not part of this first release.  The payload manifest records every
+   component and image digest, and the previous version directory is not
+   overwritten by design, so a future offline upgrade package can validate and
+   roll back without reinstalling the OS.  Until that package exists, upgrading
+   means installing this ISO on a new machine or reinstalling and restoring
+   state from backup.
+
+11. Security and scope
+
+   - Secure Boot, disk encryption and remote attestation are not configured in
+     this first version; document any platform requirement before rollout.
+   - The platform layer and DB protocol development are outside this ISO.
+   - The image contains no login credential: the OS probe account is locked,
+     and the first boot emits a one-time CSPRNG password for it that is not a
+     long-term credential and must be changed at first login.  The console is
+     the preferred delivery path; when no console accepts it, the root-only
+     0600 fallback file is weaker and must be retrieved and deleted promptly.
+     The OS probe is not an SSH principal and never receives the web admin
+     password.  The separate web admin (admin/xbitprobe) requires the
+     single-use console bootstrap token for its first password change; only
+     the new admin password derives root, and root SSH maintenance is opt-in
+     from the web console for at most 24 hours.  The token is valid for 72
+     hours or until the first password change, and its state stores only a
+     versioned SHA-256 hash.  No authorized keys are shipped and root remains
+     locked while maintenance is off.
+   - The ISO build needs no repository secrets and pushes no registry image.
+
+12. Media layout
+
+   /autoinstall.yaml                 subiquity autoinstall
+   /autoinstall/autoinstall.yaml     same file, nocloud-compatible path
+   /xbits/DEPLOYMENT.txt             this file
+   /xbits/LOCAL-STATE.txt            connector persistent-state notes
+   /xbits/SHA256SUMS                 checksums for everything below /xbits
+   /xbits/probe-release-manifest.json
+                                     component, image, package and file hashes
+   /xbits/installer/                 install, first-boot, verify, uninstall,
+                                     renderer and default deployment inputs
+   /xbits/payload/                   binaries, OCI archives, .deb packages,
+                                     systemd units and config examples

@@ -21,3 +21,6 @@ poc-evidence/
 
 # Engine release install trees (binaries, never tracked)
 /probe-engine/
+
+# Probe ISO build output (large, generated only in Actions)
+/release/

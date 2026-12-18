@@ -5,7 +5,8 @@ The tracked repository is intentionally limited to workflows, code, tests,
 dependencies, and CI scripts. Development documentation is kept local-only and
 must not be tracked. These checks cover repository invariants and the security
 properties of the CI baseline. They intentionally do not invent business builds,
-ISO packaging, or releases.
+ISO packaging, or releases: the Probe ISO workflow is the one approved offline
+media packager and it is held to the same no-secret/no-registry/no-push rules.
 """
 
 from __future__ import annotations
@@ -29,6 +30,7 @@ CI_WORKFLOW = ROOT / ".github" / "workflows" / "ci.yml"
 WORKFLOW_DIR = CI_WORKFLOW.parent
 RULES_IMAGE_WORKFLOW = WORKFLOW_DIR / "rules-image.yml"
 ENGINE_IMAGE_WORKFLOW = WORKFLOW_DIR / "engine-images.yml"
+PROBE_ISO_WORKFLOW = WORKFLOW_DIR / "probe-iso.yml"
 PROBE_ISO_RELEASE_WORKFLOW = WORKFLOW_DIR / "probe-iso-release.yml"
 REPORT_PATH = ROOT / "ci-artifacts" / "repo-health.json"
 CONTRACT_FIXTURE = "tests/fixtures/item63-contracts-v0.6.1.tar.gz"
@@ -60,6 +62,19 @@ REQUIRED_FILES = (
     "poc/capture-gateway/harness/manifests/upload.json",
     "poc/capture-gateway/harness/schemas/result.v1.schema.json",
     "poc/capture-gateway/harness/schemas/upload-result.v1.schema.json",
+    ".github/workflows/probe-iso.yml",
+    "probe-iso/build/build-iso.sh",
+    "probe-iso/build/probe_iso.py",
+    "probe-iso/autoinstall/autoinstall.yaml",
+    "probe-iso/installer/xbits-probe-install.sh",
+    "probe-iso/installer/xbits-probe-firstboot.sh",
+    "probe-iso/installer/xbits-probe-firstboot.service",
+    "probe-iso/installer/xbits-probe-render-config.py",
+    "probe-iso/installer/xbits-probe-verify.sh",
+    "probe-iso/installer/xbits-probe-uninstall.sh",
+    "probe-iso/installer/probe-install.env.example",
+    "probe-iso/iso/DEPLOYMENT.txt",
+    "tests/ci/test_probe_iso.py",
     "src/xbits_ntm/__init__.py",
     "src/xbits_ntm/contracts.py",
     "src/xbits_ntm/run_manifest.py",
@@ -213,6 +228,24 @@ PROBE_RELEASE_DOWNLOAD_ARTIFACT_ACTION = (
     "actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333"
 )
 ISO_MARKERS = ("xbits-ntm-platform-", "xbits-ntm-probe-", ".iso")
+# The Probe ISO workflow is the one approved ISO packager.  It may use the
+# offline media build tools, but it still may not build or push images and it
+# still may not publish a GitHub release.
+PROBE_ISO_ALLOWED_BUILD_TOKENS = frozenset(
+    {
+        "xorriso",
+        "mkisofs",
+        "genisoimage",
+        "live-build",
+        "lb build",
+        "debootstrap",
+    }
+)
+PROBE_ISO_FORBIDDEN_TOKENS = tuple(
+    token
+    for token in FORBIDDEN_WORKFLOW_TOKENS
+    if token not in PROBE_ISO_ALLOWED_BUILD_TOKENS
+)
 
 PUBLIC_RULES_EXPOSURE_TOKENS = (
     "fetch_source.py",
@@ -456,6 +489,7 @@ def check_no_fake_build_release(
     for path, workflow in workflows.items():
         relative = path.relative_to(ROOT)
         engine_release = path == ENGINE_IMAGE_WORKFLOW
+        probe_iso = path == PROBE_ISO_WORKFLOW
         probe_release = path == PROBE_ISO_RELEASE_WORKFLOW
         triggers = workflow.get("on")
         if isinstance(triggers, dict):
@@ -465,7 +499,7 @@ def check_no_fake_build_release(
                     "ISO tooling exists"
                 )
             push = triggers.get("push")
-            if isinstance(push, dict) and "tags" in push and not probe_release:
+            if isinstance(push, dict) and "tags" in push and not (probe_iso or probe_release):
                 raise AssertionError(
                     f"{relative} must not trigger on tag pushes before real ISO "
                     "tooling exists"
@@ -488,7 +522,12 @@ def check_no_fake_build_release(
                     f"{relative}:{job_name} must use runs-on: {EXPECTED_RUNNER}"
                 )
             serialized = json.dumps(job, sort_keys=True).lower()
-            forbidden_tokens = () if probe_release else FORBIDDEN_WORKFLOW_TOKENS
+            if probe_release:
+                forbidden_tokens = ()
+            elif probe_iso:
+                forbidden_tokens = PROBE_ISO_FORBIDDEN_TOKENS
+            else:
+                forbidden_tokens = FORBIDDEN_WORKFLOW_TOKENS
             for token in forbidden_tokens:
                 if token in serialized:
                     raise AssertionError(
@@ -508,12 +547,13 @@ def check_no_fake_build_release(
                         f"{relative}:{job_name} uses forbidden release action "
                         f"{action!r}"
                     )
-            for marker in ISO_MARKERS if not probe_release else ():
-                if marker in serialized:
-                    raise AssertionError(
-                        f"{relative}:{job_name} references ISO artifact marker "
-                        f"{marker!r}"
-                    )
+            if not (probe_iso or probe_release):
+                for marker in ISO_MARKERS:
+                    if marker in serialized:
+                        raise AssertionError(
+                            f"{relative}:{job_name} references ISO artifact marker "
+                            f"{marker!r}"
+                        )
             steps = job.get("steps", [])
             if not isinstance(steps, list):
                 raise AssertionError(f"{relative}:{job_name} steps must be a list")
@@ -4371,6 +4411,315 @@ def _fail_unparsed_workflow() -> str:
     raise AssertionError("ci.yml could not be parsed; policy checks did not run")
 
 
+PROBE_CRYPT_RE = re.compile(r"\$(?:1|2[abxy]?|5|6|y)\$[./A-Za-z0-9$]{8,}")
+PROBE_KEY_MATERIAL_RE = re.compile(
+    r"(?:ssh-(?:rsa|ed25519)|ecdsa-sha2-nistp(?:256|384|521)|"
+    r"sk-ssh-ed25519(?:@openssh\.com)?)\s+AAAA[0-9A-Za-z+/]+"
+)
+PROBE_FIRSTBOOT = Path("installer") / "xbits-probe-firstboot.sh"
+
+
+def _probe_credential_violations(root: Path) -> list[str]:
+    """Return every fixed-credential defect found under one probe tree.
+
+    The scan covers the whole tree so a new installer script, template or
+    documentation file cannot reintroduce a plaintext password, a fixed crypt
+    hash, shipped key material, or a literal form of chpasswd/usermod -p.  The
+    only permitted password assignment is the first-boot CSPRNG value that is
+    written exclusively to the local console.
+    """
+    violations: list[str] = []
+    autoinstall = root / "autoinstall" / "autoinstall.yaml"
+    if not autoinstall.is_file():
+        return [f"{autoinstall} is missing"]
+    try:
+        document = yaml.safe_load(autoinstall.read_text(encoding="utf-8"))
+    except yaml.YAMLError as exc:
+        return [f"{autoinstall} is not valid YAML: {exc}"]
+    if not isinstance(document, dict) or not isinstance(
+        document.get("autoinstall"), dict
+    ):
+        return [f"{autoinstall} has no autoinstall mapping"]
+    identity = document["autoinstall"].get("identity") or {}
+    password = identity.get("password")
+    if password not in (None, "!", "*", "!*"):
+        violations.append(
+            f"{autoinstall.relative_to(root)} identity.password must be a "
+            f"locked marker, got {password!r}"
+        )
+    ssh = document["autoinstall"].get("ssh") or {}
+    if ssh.get("allow-pw") is not False:
+        violations.append(
+            f"{autoinstall.relative_to(root)} ssh.allow-pw must be false"
+        )
+    if ssh.get("authorized-keys") != []:
+        violations.append(
+            f"{autoinstall.relative_to(root)} ssh.authorized-keys must be empty"
+        )
+
+    firstboot_found = False
+    for path in sorted(root.rglob("*")):
+        if not path.is_file() or path.is_symlink():
+            continue
+        try:
+            text = path.read_text(encoding="utf-8", errors="replace")
+        except OSError as exc:
+            violations.append(f"{path.relative_to(root)} is unreadable: {exc}")
+            continue
+        relative = path.relative_to(root)
+        if relative == PROBE_FIRSTBOOT:
+            firstboot_found = True
+        for number, line in enumerate(text.splitlines(), 1):
+            where = f"{relative}:{number}"
+            if PROBE_CRYPT_RE.search(line):
+                violations.append(f"{where} contains a crypt password hash")
+            if PROBE_KEY_MATERIAL_RE.search(line):
+                violations.append(f"{where} contains authorized key material")
+            if "chpasswd" in line:
+                if re.search(r"chpasswd\s+-e\b", line) or not re.search(
+                    r"\$[A-Za-z_{(]", line
+                ):
+                    violations.append(
+                        f"{where} uses chpasswd with a literal/encrypted password"
+                    )
+            usermod_match = re.search(r"usermod\b[^\n]*?\s-p\s+(\S+)", line)
+            if usermod_match is not None:
+                value = usermod_match.group(1).strip("\"'")
+                if not value.startswith("$"):
+                    violations.append(
+                        f"{where} uses usermod -p with a literal password"
+                    )
+            if "authorized_keys" in line and re.search(
+                r"(?:echo|cat|tee|>>)\s*[^\n]*authorized_keys|"
+                r"authorized_keys[^\n]*(?:>>|tee)",
+                line,
+            ):
+                violations.append(
+                    f"{where} writes an authorized_keys entry from the media"
+                )
+            if (
+                ("log " in line or "fail " in line or "tee" in line)
+                and re.search(r"\$[\{A-Za-z_]*(?:password|banner|token)", line)
+            ):
+                violations.append(f"{where} passes a password to logging")
+
+    if not firstboot_found:
+        violations.append(f"{root / PROBE_FIRSTBOOT} is missing")
+    else:
+        firstboot_text = (root / PROBE_FIRSTBOOT).read_text(encoding="utf-8")
+        for forbidden in ("issue_web_admin_bootstrap_token", "token_hex(24)", "bootstrap-token.json"):
+            if forbidden in firstboot_text:
+                violations.append(
+                    f"{PROBE_FIRSTBOOT} must not generate a second Web token "
+                    f"({forbidden}); use console-helper auth-seed"
+                )
+        for required in (
+            "secrets.choice",
+            "/dev/console",
+            "/dev/tty1",
+            "chpasswd",
+            "chage -d 0",
+            "console-credential-issued",
+            "console-credential.txt",
+            "chmod 0600",
+            "console-helper",
+            "auth-seed",
+            "iso-firstboot",
+            "xbits-admin",
+        ):
+            if required not in firstboot_text:
+                violations.append(
+                    f"{PROBE_FIRSTBOOT} is missing the one-time console "
+                    f"credential mechanism {required!r}"
+                )
+    return violations
+
+
+
+def check_no_test_kafka_address() -> str:
+    """Fail closed if the ISO sources bake a test/default Kafka address.
+
+    The test broker 196.77:9092 must never ship; production brokers are an
+    explicit deployment input until the Web console setting (item 296) lands.
+    The probe ISO files must not contain the test address or a fixed loopback
+    default.
+    """
+    root = ROOT / "probe-iso"
+    offenders = []
+    for path in sorted(root.rglob("*")):
+        if not path.is_file() or path.is_symlink():
+            continue
+        try:
+            text = path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        for needle in ("196.77", "172.16.196.77", "KAFKA_BROKERS=127.0.0.1:9092"):
+            if needle in text:
+                offenders.append(f"{path.relative_to(ROOT)} contains {needle!r}")
+    if offenders:
+        raise AssertionError("; ".join(offenders[:6]))
+    return "no test or fixed-default Kafka address in the probe ISO sources"
+
+
+def check_no_fixed_probe_password() -> str:
+    """Fail closed on any fixed or usable bootstrap login credential."""
+    violations = _probe_credential_violations(ROOT / "probe-iso")
+    if violations:
+        raise AssertionError(
+            "probe credential policy failed: " + "; ".join(violations[:6])
+        )
+    return (
+        "no fixed probe credential across probe-iso/: locked account, "
+        "ssh.allow-pw=false, no authorized keys/key material, no crypt hash, "
+        "no literal chpasswd/usermod -p, and a console-preferred CSPRNG "
+        "one-time password with a 0600 root-only fallback and forced change"
+    )
+
+
+
+def check_probe_iso_workflow(
+    workflows: dict[Path, dict[str, Any]],
+) -> str:
+    """Verify the one approved offline ISO packager stays offline and minimal."""
+    workflow = workflows.get(PROBE_ISO_WORKFLOW)
+    if workflow is None:
+        raise AssertionError(".github/workflows/probe-iso.yml is missing")
+    if workflow.get("permissions") != EXPECTED_PERMISSIONS:
+        raise AssertionError(
+            "probe-iso.yml top-level permissions must be exactly contents: read; "
+            f"got {workflow.get('permissions')!r}"
+        )
+
+    triggers = workflow.get("on")
+    if not isinstance(triggers, dict):
+        raise AssertionError("probe-iso.yml must declare an on mapping")
+    if "release" in triggers:
+        raise AssertionError("probe-iso.yml must not define a release trigger")
+    dispatch = triggers.get("workflow_dispatch")
+    if not isinstance(dispatch, dict):
+        raise AssertionError("probe-iso.yml must be workflow_dispatch triggered")
+    inputs = dispatch.get("inputs", {})
+    if not isinstance(inputs, dict):
+        raise AssertionError("probe-iso.yml workflow_dispatch inputs must be a mapping")
+    for required in ("release_version", "engine_images_run_id"):
+        item = inputs.get(required)
+        if not isinstance(item, dict) or str(item.get("required", "")).lower() != "true":
+            raise AssertionError(
+                f"probe-iso.yml dispatch input {required} must be required"
+            )
+    for trigger_name in ("pull_request", "push"):
+        trigger = triggers.get(trigger_name)
+        if not isinstance(trigger, dict):
+            raise AssertionError(f"probe-iso.yml is missing the {trigger_name} trigger")
+        paths = trigger.get("paths")
+        if not isinstance(paths, list) or "probe-iso/**" not in paths:
+            raise AssertionError(
+                f"probe-iso.yml {trigger_name} trigger must watch probe-iso/**"
+            )
+    push = triggers.get("push")
+    if isinstance(push, dict) and push.get("branches") != ["main"]:
+        raise AssertionError("probe-iso.yml push trigger must target main")
+
+    jobs = workflow.get("jobs")
+    if not isinstance(jobs, dict) or set(jobs) != {"validate", "build"}:
+        raise AssertionError("probe-iso.yml jobs must be exactly validate and build")
+    for job_name in ("validate", "build"):
+        job = jobs[job_name]
+        if not isinstance(job, dict) or job.get("runs-on") != EXPECTED_RUNNER:
+            raise AssertionError(
+                f"probe-iso.yml:{job_name} must use runs-on: {EXPECTED_RUNNER}"
+            )
+    if jobs["validate"].get("permissions") != EXPECTED_PERMISSIONS:
+        raise AssertionError(
+            "probe-iso.yml:validate permissions must be exactly contents: read"
+        )
+    if jobs["build"].get("permissions") != CAPTURE_RELEASE_PERMISSIONS:
+        raise AssertionError(
+            "probe-iso.yml:build permissions must be exactly contents: read and "
+            "actions: read"
+        )
+    if "github.event_name == 'workflow_dispatch'" not in str(
+        jobs["build"].get("if", "")
+    ).lower():
+        raise AssertionError("probe-iso.yml:build must run only on workflow_dispatch")
+    if jobs["build"].get("needs") != "validate":
+        raise AssertionError("probe-iso.yml:build must need validate")
+
+    build_env = jobs["build"].get("env") or {}
+    if not isinstance(build_env, dict):
+        raise AssertionError("probe-iso.yml:build env must be a mapping")
+    expected_builder_env = {
+        "PROBE_BUILD_RUN_ID": "${{ github.run_id }}",
+        "PROBE_BUILD_RUN_ATTEMPT": "${{ github.run_attempt }}",
+    }
+    for key, value in expected_builder_env.items():
+        if str(build_env.get(key, "")) != value:
+            raise AssertionError(
+                f"probe-iso.yml:build env {key} must be {value}; the manifest "
+                "builder coordinates must come from this Probe ISO run"
+            )
+    builder_url = str(build_env.get("PROBE_BUILD_RUN_URL", ""))
+    if "github.run_id" not in builder_url or "/actions/runs/" not in builder_url:
+        raise AssertionError(
+            "probe-iso.yml:build env PROBE_BUILD_RUN_URL must be this run's URL"
+        )
+
+    serialized = json.dumps(workflow, sort_keys=True).lower()
+    if re.search(r"\bsecrets\s*[.\[]", serialized):
+        raise AssertionError("probe-iso.yml must not reference repository secrets")
+    for token in PROBE_ISO_FORBIDDEN_TOKENS:
+        if token in serialized:
+            raise AssertionError(
+                f"probe-iso.yml must not contain the build/release token {token!r}"
+            )
+    if re.search(r'"push"\s*:\s*"?(true|yes)', serialized):
+        raise AssertionError("probe-iso.yml must not push any image")
+
+    for step in _iter_steps(workflow):
+        if not isinstance(step, dict) or "uses" not in step:
+            continue
+        reference = str(step["uses"])
+        if PINNED_ACTION.fullmatch(reference) is None:
+            raise AssertionError(
+                f"probe-iso.yml action is not pinned to a full commit SHA: {reference}"
+            )
+
+    all_run_text = " ".join(
+        str(step.get("run", ""))
+        for step in _iter_steps(workflow)
+        if isinstance(step, dict)
+    )
+    for required in (
+        "probe-iso/build/build-iso.sh",
+        "tests.ci.test_probe_iso",
+        "shellcheck",
+        "sha256sum -c SHA256SUMS",
+    ):
+        if required not in all_run_text:
+            raise AssertionError(f"probe-iso.yml is missing the step {required!r}")
+
+    upload_steps = [
+        step
+        for step in _iter_steps(workflow)
+        if str(step.get("uses", "")).startswith("actions/upload-artifact")
+    ]
+    if len(upload_steps) != 1:
+        raise AssertionError("probe-iso.yml must upload exactly one release artifact")
+    upload_with = upload_steps[0].get("with") or {}
+    if not isinstance(upload_with, dict):
+        raise AssertionError("probe-iso.yml upload inputs must be a mapping")
+    if upload_with.get("path") != "release/":
+        raise AssertionError("probe-iso.yml must upload the release/ directory")
+    if "xbits-probe-iso-" not in str(upload_with.get("name", "")):
+        raise AssertionError("probe-iso.yml upload must use the xbits-probe-iso name")
+    if str(upload_with.get("if-no-files-found")) != "error":
+        raise AssertionError("probe-iso.yml upload must fail when files are missing")
+    return (
+        "probe-iso.yml packages one offline ISO with contents:read, actions:read, "
+        "pinned actions, no secrets, no image build/push and one release artifact"
+    )
+
+
 def main() -> int:
     results: list[dict[str, str]] = []
 
@@ -4432,6 +4781,7 @@ def main() -> int:
         record("no-fake-build-release", _fail_unparsed_workflow)
         record("global-workflow-permissions", _fail_unparsed_workflow)
         record("engine-image-release-workflow", _fail_unparsed_workflow)
+        record("probe-iso-workflow", _fail_unparsed_workflow)
         record("probe-iso-release-workflow", _fail_unparsed_workflow)
         record("public-rules-exposure", _fail_unparsed_workflow)
     else:
@@ -4444,12 +4794,15 @@ def main() -> int:
             "engine-image-release-workflow",
             partial(check_engine_image_release_workflow, workflows),
         )
+        record("probe-iso-workflow", partial(check_probe_iso_workflow, workflows))
         record(
             "probe-iso-release-workflow",
             partial(check_probe_iso_release_workflow, workflows),
         )
         record("public-rules-exposure", partial(check_no_public_rules_exposure, workflows))
     record("no-tracked-rules-payload", check_no_tracked_rules_payload)
+    record("no-fixed-probe-password", check_no_fixed_probe_password)
+    record("no-test-kafka-address", check_no_test_kafka_address)
 
     record("capture-contract", check_capture_contract)
     record("suricata-static-gate", check_suricata_static_gate)
