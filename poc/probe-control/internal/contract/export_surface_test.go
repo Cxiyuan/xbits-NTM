@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"path"
 	"sort"
 	"strings"
 	"testing"
@@ -670,7 +671,6 @@ func TestLocalFileNamesMatchFrozenA4(t *testing.T) {
 		"audit.jsonl",
 		"lock",
 		"recovery-receipt.json",
-		"init-swap.json",
 	}
 	special := contract.SpecialLocalFileNames()
 	if len(special) != len(wantSpecial) {
@@ -707,6 +707,101 @@ func TestLocalFileNamesMatchFrozenA4(t *testing.T) {
 	if want := contract.FixedStateParentDir + "/.probe-control-recovery.txn.json"; contract.FixedRecoveryTxn != want {
 		t.Fatalf("FixedRecoveryTxn = %q, want %q", contract.FixedRecoveryTxn, want)
 	}
+	if contract.RecoveryTxnFileName != ".probe-control-recovery.txn.json" {
+		t.Fatalf("RecoveryTxnFileName = %q", contract.RecoveryTxnFileName)
+	}
+	if contract.FixedRecoveryTxnMode != 0o640 {
+		t.Fatalf("FixedRecoveryTxnMode = %#o, want 0640", contract.FixedRecoveryTxnMode)
+	}
+
+	// Init swap lives in the parent directory with a leading dot and is not a
+	// state-directory file.
+	if contract.InitSwapFileName != ".probe-control-init-swap.json" {
+		t.Fatalf("InitSwapFileName = %q", contract.InitSwapFileName)
+	}
+	if !strings.HasPrefix(contract.InitSwapFileName, ".probe-control-init-") {
+		t.Fatalf("init swap name lost its leading dot/prefix: %q", contract.InitSwapFileName)
+	}
+	if want := contract.FixedStateParentDir + "/" + contract.InitSwapFileName; contract.FixedInitSwapPath != want {
+		t.Fatalf("FixedInitSwapPath = %q, want %q", contract.FixedInitSwapPath, want)
+	}
+	if contract.LocalFilePath(contract.InitSwapFileName) != "" {
+		t.Fatal("LocalFilePath accepted the parent-directory init swap name")
+	}
+	if contract.InitStagingDirPrefix != ".probe-control-init-" {
+		t.Fatalf("InitStagingDirPrefix = %q", contract.InitStagingDirPrefix)
+	}
+	if contract.InitPrevDirPrefix != ".probe-control-init-prev-" {
+		t.Fatalf("InitPrevDirPrefix = %q", contract.InitPrevDirPrefix)
+	}
+
+	// Evidence: one directory inside the state dir and the separate root-reinit
+	// evidence root with manifest.json plus state/.
+	if contract.LocalEvidenceDir != "evidence" {
+		t.Fatalf("LocalEvidenceDir = %q", contract.LocalEvidenceDir)
+	}
+	if want := contract.FixedStateDir + "/evidence"; contract.LocalEvidenceDirPath != want {
+		t.Fatalf("LocalEvidenceDirPath = %q, want %q", contract.LocalEvidenceDirPath, want)
+	}
+	if contract.LocalFilePath(contract.LocalEvidenceDir) != "" {
+		t.Fatal("LocalFilePath accepted the evidence directory name")
+	}
+	if contract.EvidenceManifestFile != "manifest.json" || contract.EvidenceStateDirName != "state" {
+		t.Fatalf("evidence layout = %q/%q", contract.EvidenceManifestFile, contract.EvidenceStateDirName)
+	}
+	if contract.EvidenceNoEpochLabel != "no-epoch" {
+		t.Fatalf("EvidenceNoEpochLabel = %q", contract.EvidenceNoEpochLabel)
+	}
+
+	// Config surface is read-only and never the protected keyring.
+	if contract.FixedConfigDir != "/etc/xbits/probe-control" {
+		t.Fatalf("FixedConfigDir = %q", contract.FixedConfigDir)
+	}
+	if want := contract.FixedConfigDir + "/config.yaml"; contract.FixedConfigPath != want {
+		t.Fatalf("FixedConfigPath = %q, want %q", contract.FixedConfigPath, want)
+	}
+	if want := contract.FixedConfigDir + "/platform-signing-keys.bootstrap.json"; contract.FixedKeyringBootstrapPath != want {
+		t.Fatalf("FixedKeyringBootstrapPath = %q, want %q", contract.FixedKeyringBootstrapPath, want)
+	}
+	if contract.ConfigFileMode != 0o640 || contract.PlatformSigningKeysBootstrapFileMode != 0o644 {
+		t.Fatalf("config modes = %#o/%#o", contract.ConfigFileMode, contract.PlatformSigningKeysBootstrapFileMode)
+	}
+
+	// Runtime surface: 0750 group directory, 0660 sockets, 0640 state mirror.
+	if contract.FixedRuntimeDir != "/run/xbits-probe-control" {
+		t.Fatalf("FixedRuntimeDir = %q", contract.FixedRuntimeDir)
+	}
+	if contract.FixedRuntimeAdminSocketPath != contract.FixedRuntimeDir+"/admin.sock" ||
+		contract.FixedRuntimeGatewaySocketPath != contract.FixedRuntimeDir+"/gateway.sock" ||
+		contract.FixedRuntimeVerifiedStatePath != contract.FixedRuntimeDir+"/verified-state.json" {
+		t.Fatalf("runtime paths = %q %q %q",
+			contract.FixedRuntimeAdminSocketPath, contract.FixedRuntimeGatewaySocketPath, contract.FixedRuntimeVerifiedStatePath)
+	}
+	if contract.RuntimeDirMode != 0o750 || contract.RuntimeSocketMode != 0o660 || contract.RuntimeVerifiedStateMode != 0o640 {
+		t.Fatalf("runtime modes = %#o/%#o/%#o", contract.RuntimeDirMode, contract.RuntimeSocketMode, contract.RuntimeVerifiedStateMode)
+	}
+	if contract.RuntimeDirGroup != "xbits-probe-admin" ||
+		contract.RuntimeAdminSocketGroup != "xbits-probe-admin" ||
+		contract.RuntimeGatewaySocketGroup != "xbits-capture-gateway" ||
+		contract.RuntimeVerifiedStateGroup != "xbits-probe-admin" {
+		t.Fatalf("runtime groups = %q/%q/%q/%q",
+			contract.RuntimeDirGroup, contract.RuntimeAdminSocketGroup,
+			contract.RuntimeGatewaySocketGroup, contract.RuntimeVerifiedStateGroup)
+	}
+
+	// Permissions frozen together with the names.
+	if contract.FixedStateDirMode != 0o700 || contract.FixedLocalFileMode != 0o600 {
+		t.Fatalf("state modes = %#o/%#o", contract.FixedStateDirMode, contract.FixedLocalFileMode)
+	}
+	if contract.InitSwapFileMode != 0o600 || contract.InitStagingDirMode != 0o700 || contract.InitPrevDirMode != 0o700 {
+		t.Fatalf("init modes = %#o/%#o/%#o", contract.InitSwapFileMode, contract.InitStagingDirMode, contract.InitPrevDirMode)
+	}
+	if contract.LocalEvidenceDirMode != 0o700 || contract.LocalEvidenceRecordMode != 0o600 {
+		t.Fatalf("state evidence modes = %#o/%#o", contract.LocalEvidenceDirMode, contract.LocalEvidenceRecordMode)
+	}
+	if contract.LocalEvidenceResetPrefix != "reset-" {
+		t.Fatalf("LocalEvidenceResetPrefix = %q", contract.LocalEvidenceResetPrefix)
+	}
 	if !contract.IsFixedStateDir(contract.FixedStateDir) {
 		t.Fatal("IsFixedStateDir(FixedStateDir) = false")
 	}
@@ -718,6 +813,49 @@ func TestLocalFileNamesMatchFrozenA4(t *testing.T) {
 type failingReader struct{ err error }
 
 func (r failingReader) Read([]byte) (int, error) { return 0, r.err }
+
+func TestEvidenceArchiveNamingMatchesFrozenVector(t *testing.T) {
+	g := loadGolden(t)
+	receipt, err := contract.ParseRecoveryReceiptValue(valueAt(t, g, "recovery", "receipt"))
+	if err != nil {
+		t.Fatalf("parse frozen receipt: %v", err)
+	}
+	if receipt.EvidencePath == nil || receipt.PreviousIdentityEpoch == nil {
+		t.Fatal("frozen receipt has no evidence_path/previous_identity_epoch")
+	}
+	if !strings.HasPrefix(*receipt.EvidencePath, contract.FixedEvidenceRoot+"/") {
+		t.Fatalf("evidence_path = %q, want under %q", *receipt.EvidencePath, contract.FixedEvidenceRoot)
+	}
+	base := path.Base(*receipt.EvidencePath)
+	if want := *receipt.PreviousIdentityEpoch + contract.EvidenceArchiveInfix; !strings.HasPrefix(base, want) {
+		t.Fatalf("archive dir %q does not start with %q", base, want)
+	}
+	parts := strings.Split(base, "-")
+	if len(parts) != 8 || parts[5] != "reinit" {
+		t.Fatalf("archive dir %q does not follow <epoch|no-epoch>-reinit-<UTC>-<txid>", base)
+	}
+	stamp := parts[6]
+	if len(stamp) != 16 || !strings.HasSuffix(stamp, "Z") {
+		t.Fatalf("archive UTC stamp = %q", stamp)
+	}
+	txidSuffix := parts[7]
+	if len(txidSuffix) != 12 || strings.Trim(txidSuffix, "0123456789abcdef") != "" {
+		t.Fatalf("archive txid suffix = %q", txidSuffix)
+	}
+	if contract.EvidenceNoEpochLabel != "no-epoch" {
+		t.Fatalf("EvidenceNoEpochLabel = %q", contract.EvidenceNoEpochLabel)
+	}
+	if contract.EvidenceManifestFile != "manifest.json" || contract.EvidenceStateDirName != "state" {
+		t.Fatalf("evidence layout = %q/%q", contract.EvidenceManifestFile, contract.EvidenceStateDirName)
+	}
+	if contract.EvidenceRootMode != 0o750 || contract.EvidenceArchiveDirMode != 0o550 ||
+		contract.EvidenceArchivedFileMode != 0o400 || contract.EvidenceManifestFileMode != 0o440 ||
+		contract.EvidenceStateDirMode != 0o550 {
+		t.Fatalf("evidence modes = %#o/%#o/%#o/%#o/%#o",
+			contract.EvidenceRootMode, contract.EvidenceArchiveDirMode, contract.EvidenceArchivedFileMode,
+			contract.EvidenceManifestFileMode, contract.EvidenceStateDirMode)
+	}
+}
 
 func TestReadLocalFileSizeCap(t *testing.T) {
 	if contract.MaxLocalFileBytes != int64(contract.DefaultParseLimits.MaxBytes) {
@@ -735,6 +873,11 @@ func TestReadLocalFileSizeCap(t *testing.T) {
 	}
 	if contract.LocalFileMaxBytes(contract.LocalIntegrityKeyFile) != contract.IntegrityKeySize {
 		t.Fatalf("integrity key limit = %d", contract.LocalFileMaxBytes(contract.LocalIntegrityKeyFile))
+	}
+	if contract.LocalFileMaxBytes(contract.InitSwapFileName) != contract.MaxLocalSmallFileBytes ||
+		contract.LocalFileMaxBytes(contract.RecoveryTxnFileName) != contract.MaxLocalSmallFileBytes {
+		t.Fatalf("parent-dir small file limits = %d/%d",
+			contract.LocalFileMaxBytes(contract.InitSwapFileName), contract.LocalFileMaxBytes(contract.RecoveryTxnFileName))
 	}
 	if contract.LocalFileMaxBytes("future.json") != contract.MaxLocalFileBytes {
 		t.Fatalf("unknown name limit = %d", contract.LocalFileMaxBytes("future.json"))

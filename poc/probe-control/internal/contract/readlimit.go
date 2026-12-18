@@ -21,12 +21,14 @@ const (
 
 // LocalFileMaxBytes returns the read budget for a protected local file. Known
 // A4 names get their document-class budget; unknown names fall back to
-// MaxLocalFileBytes so a new file can never be unbounded by accident.
+// MaxLocalFileBytes so a new file can never be unbounded by accident. Parent
+// directory items are addressed by their base name (InitSwapFileName,
+// RecoveryTxnFileName).
 func LocalFileMaxBytes(name string) int64 {
 	switch name {
 	case LocalIdentityFile, LocalProgressFile, LocalKeyringFile, LocalAckTxnFile,
-		LocalResetMarkerFile, LocalKeyringTxnFile, LocalInitSwapFile,
-		LocalRecoveryReceiptFile:
+		LocalResetMarkerFile, LocalKeyringTxnFile, InitSwapFileName,
+		RecoveryTxnFileName, LocalRecoveryReceiptFile:
 		return MaxLocalSmallFileBytes
 	case LocalIntegrityKeyFile:
 		return IntegrityKeySize

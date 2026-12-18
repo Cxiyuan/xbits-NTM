@@ -860,17 +860,15 @@ func ParseInitSwapValue(v Value, integrityKey []byte) (InitSwap, *ValidationErro
 }
 
 func validInitStagingName(s string) bool {
-	const prefix = ".probe-control-init-"
-	if len(s) != len(prefix)+36 || s[:len(prefix)] != prefix {
+	if len(s) != len(InitStagingDirPrefix)+36 || s[:len(InitStagingDirPrefix)] != InitStagingDirPrefix {
 		return false
 	}
-	return isUUIDv4(s[len(prefix):])
+	return isUUIDv4(s[len(InitStagingDirPrefix):])
 }
 
 func validInitPrevName(s string) bool {
-	const prefix = ".probe-control-init-prev-"
-	if len(s) != len(prefix)+36 || s[:len(prefix)] != prefix {
+	if len(s) != len(InitPrevDirPrefix)+36 || s[:len(InitPrevDirPrefix)] != InitPrevDirPrefix {
 		return false
 	}
-	return isUUIDv4(s[len(prefix):])
+	return isUUIDv4(s[len(InitPrevDirPrefix):])
 }
