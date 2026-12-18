@@ -1392,9 +1392,14 @@ bindings = config.get("bindings")
 if not isinstance(bindings, list) or not bindings:
     print("ERR connector bindings must be a non-empty list")
     sys.exit(1)
-sideband_uid = config.get("sideband_uid")
+sideband_uid = config.get("sideband_uid", 0)
+if sideband_uid is None:
+    # Runtime JSON decoding leaves the zero value when the field is omitted;
+    # an omitted raw sideband_uid is treated exactly like 0 so a configured
+    # capture_attestation can supply the effective UID.
+    sideband_uid = 0
 if isinstance(sideband_uid, bool) or not isinstance(sideband_uid, int):
-    print("ERR sideband_uid must be an integer UID")
+    print("ERR sideband_uid must be an integer UID when present")
     sys.exit(1)
 def trimmed(value):
     return value.strip() if isinstance(value, str) else ""

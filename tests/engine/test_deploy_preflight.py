@@ -826,6 +826,20 @@ class PreflightTests(unittest.TestCase):
         result = self.run_preflight("--connector")
         self.assertEqual(0, result.returncode, result.stderr)
 
+        omitted = self.connector_config_body()
+        omitted.pop("sideband_uid", None)
+        omitted["capture_attestation"] = {"enabled": True, "uid": 1000}
+        write_file(self.connector_config, json.dumps(omitted) + "\n", 0o640)
+        result = self.run_preflight("--connector")
+        self.assertEqual(0, result.returncode, result.stderr)
+
+        omitted_no_attestation = self.connector_config_body()
+        omitted_no_attestation.pop("sideband_uid", None)
+        write_file(self.connector_config, json.dumps(omitted_no_attestation) + "\n", 0o640)
+        result = self.run_preflight("--connector")
+        self.assertEqual(1, result.returncode)
+        self.assertIn("effective sideband/capture_attestation UID", result.stderr)
+
         trusted = self.connector_config_body()
         trusted["sideband_uid"] = 0
         trusted["capture_attestation"] = {"enabled": True, "uid": 1000, "trusted_uid": 1000}
