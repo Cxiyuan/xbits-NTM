@@ -198,7 +198,7 @@ func (s *Service) Status() Status {
 func (s *Service) Probe(ctx context.Context, rawIP string, port int, actor, requestID string) (SanitizedProbe, error) {
 	ip, err := platform.NormalizePlatformIP(rawIP)
 	if err != nil {
-		s.audit(AuditEvent{Action: "platform_trust_probe", Outcome: "rejected", ReasonCode: "invalid_platform_ip", Actor: actor, RequestID: requestID})
+		_ = s.audit(AuditEvent{Action: "platform_trust_probe", Outcome: "rejected", ReasonCode: "invalid_platform_ip", Actor: actor, RequestID: requestID})
 		return SanitizedProbe{}, err
 	}
 	if port == 0 {
@@ -209,13 +209,13 @@ func (s *Service) Probe(ctx context.Context, rawIP string, port int, actor, requ
 	}
 	cert, err := s.probe(ctx, ip, port)
 	if err != nil {
-		s.audit(AuditEvent{Action: "platform_trust_probe", Outcome: "rejected", ReasonCode: "probe_failed", Actor: actor, RequestID: requestID, Details: map[string]any{"platform_ip": ip, "port": port}})
+		_ = s.audit(AuditEvent{Action: "platform_trust_probe", Outcome: "rejected", ReasonCode: "probe_failed", Actor: actor, RequestID: requestID, Details: map[string]any{"platform_ip": ip, "port": port}})
 		return SanitizedProbe{}, fmt.Errorf("platform certificate probe failed: %w", err)
 	}
 	now := s.now().UTC()
 	trust, err := platform.New(ip, cert, now, actor)
 	if err != nil {
-		s.audit(AuditEvent{Action: "platform_trust_probe", Outcome: "rejected", ReasonCode: "certificate_rejected", Actor: actor, RequestID: requestID, Details: map[string]any{"platform_ip": ip, "port": port}})
+		_ = s.audit(AuditEvent{Action: "platform_trust_probe", Outcome: "rejected", ReasonCode: "certificate_rejected", Actor: actor, RequestID: requestID, Details: map[string]any{"platform_ip": ip, "port": port}})
 		return SanitizedProbe{}, fmt.Errorf("captured certificate cannot be pinned: %w", err)
 	}
 	probeID, err := newProbeID()
@@ -275,7 +275,7 @@ func (s *Service) Probe(ctx context.Context, rawIP string, port int, actor, requ
 func (s *Service) Bind(ctx context.Context, probeID, platformIP, actor, requestID string) (Status, error) {
 	ip, err := platform.NormalizePlatformIP(platformIP)
 	if err != nil {
-		s.audit(AuditEvent{Action: "platform_trust_bound", Outcome: "rejected", ReasonCode: "invalid_platform_ip", Actor: actor, RequestID: requestID})
+		_ = s.audit(AuditEvent{Action: "platform_trust_bound", Outcome: "rejected", ReasonCode: "invalid_platform_ip", Actor: actor, RequestID: requestID})
 		return Status{}, err
 	}
 	s.mu.Lock()
@@ -286,11 +286,11 @@ func (s *Service) Bind(ctx context.Context, probeID, platformIP, actor, requestI
 	}
 	s.mu.Unlock()
 	if !ok {
-		s.audit(AuditEvent{Action: "platform_trust_bound", Outcome: "rejected", ReasonCode: "probe_expired", Actor: actor, RequestID: requestID})
+		_ = s.audit(AuditEvent{Action: "platform_trust_bound", Outcome: "rejected", ReasonCode: "probe_expired", Actor: actor, RequestID: requestID})
 		return Status{}, ErrProbeNotFound
 	}
 	if item.trust.PlatformIP != ip {
-		s.audit(AuditEvent{Action: "platform_trust_bound", Outcome: "rejected", ReasonCode: "probe_mismatch", Actor: actor, RequestID: requestID})
+		_ = s.audit(AuditEvent{Action: "platform_trust_bound", Outcome: "rejected", ReasonCode: "probe_mismatch", Actor: actor, RequestID: requestID})
 		return Status{}, ErrProbeMismatch
 	}
 	existing := s.Status()

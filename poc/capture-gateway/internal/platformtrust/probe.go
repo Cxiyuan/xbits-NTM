@@ -50,7 +50,7 @@ func ProbeCertificate(ctx context.Context, platformIP string, port int) (*x509.C
 	if err != nil {
 		return nil, err
 	}
-	defer connection.Close()
+	defer func() { _ = connection.Close() }()
 	tlsConnection, ok := connection.(*tls.Conn)
 	if !ok {
 		return nil, errors.New("platform probe did not produce a TLS connection")
