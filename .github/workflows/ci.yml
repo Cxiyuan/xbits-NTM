@@ -212,6 +212,22 @@ jobs:
             -o dist/capture-gateway ./cmd/capture-gateway
           ./dist/capture-gateway --version
 
+      - name: Test platform trust module
+        working-directory: poc/platform-trust
+        run: |
+          set -euo pipefail
+          go vet ./...
+          go test -count=1 ./...
+
+      - name: Build platform trust applier
+        working-directory: poc/platform-trust
+        run: |
+          set -euo pipefail
+          go build -trimpath -buildvcs=true \
+            -ldflags "-s -w" \
+            -o ../capture-gateway/dist/xbits-platform-trust-apply ./cmd/xbits-platform-trust-apply
+          test -x ../capture-gateway/dist/xbits-platform-trust-apply
+
       - name: Download and validate completed Engine Images run
         if: github.event_name == 'workflow_dispatch'
         working-directory: poc/capture-gateway
@@ -344,7 +360,9 @@ jobs:
           built_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
           mkdir -p dist/artifact
           cp dist/capture-gateway dist/artifact/capture-gateway
-          chmod 755 dist/capture-gateway dist/artifact/capture-gateway
+          cp dist/xbits-platform-trust-apply dist/artifact/xbits-platform-trust-apply
+          chmod 755 dist/capture-gateway dist/artifact/capture-gateway \
+            dist/artifact/xbits-platform-trust-apply
           # Operator assets travel with the binary so QA never needs a second
           # download to reproduce the P0 matrix.
           cp deploy/config.example.json dist/artifact/config.example.json
@@ -378,6 +396,9 @@ jobs:
           # systemd units and runtime health probes ship with the binary so the
           # operator never needs the source tree to enable boot/health checks.
           cp deploy/capture-gateway.service dist/artifact/capture-gateway.service
+          cp deploy/systemd/xbits-platform-trust-apply.path dist/artifact/xbits-platform-trust-apply.path
+          cp deploy/systemd/xbits-platform-trust-apply.service dist/artifact/xbits-platform-trust-apply.service
+          cp deploy/tmpfiles.d/xbits-platform-trust.conf dist/artifact/xbits-platform-trust.conf
           cp deploy/xbits-engines.service dist/artifact/xbits-engines.service
           cp deploy/xbits-preflight.service dist/artifact/xbits-preflight.service
           cp deploy/xbits-capture-gateway-ready.sh dist/artifact/xbits-capture-gateway-ready.sh

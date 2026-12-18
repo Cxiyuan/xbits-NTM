@@ -50,7 +50,7 @@ func testConfig(t *testing.T) Config {
 	cfg.RequireTmpfs = false
 	cfg.SidebandSocket = filepath.Join(root, "sideband", "capture-attest.sock")
 	cfg.SidebandUID = 2001
-	cfg.Kafka.Brokers = []string{"127.0.0.1:9092"}
+	cfg.Kafka.Brokers = []string{testPlatformIP + ":9092"}
 	cfg.InitialEpoch = 7
 	cfg.Bindings = []routing.SourceBinding{{
 		SourceID:             "suri-alert-src",
@@ -173,7 +173,7 @@ func TestDeploymentBaselineConfigValidates(t *testing.T) {
 		SidebandUID:             1000,
 		SidebandWindowMS:        50,
 		InitialEpoch:            1,
-		Kafka:                   producer.Config{Brokers: []string{"127.0.0.1:9092"}},
+		Kafka:                   producer.Config{Brokers: []string{testPlatformIP + ":9092"}},
 		ControlMetricIntervalMS: 5000,
 	}
 	groupUIDs := map[string]uint32{"suricata": 1001, "zeek": 1002, "ndpi": 1003, "recorder": 1004}
@@ -214,7 +214,7 @@ func TestDeploymentBaselineConfigValidates(t *testing.T) {
 	}
 	gw.stop()
 
-	unknownKafka := strings.Replace(string(data), `"brokers":["127.0.0.1:9092"]`, `"brokers":["127.0.0.1:9092"],"compression":"snappy"`, 1)
+	unknownKafka := strings.Replace(string(data), `"brokers":["172.16.196.77:9092"]`, `"brokers":["172.16.196.77:9092"],"compression":"snappy"`, 1)
 	if unknownKafka == string(data) {
 		t.Fatal("failed to inject unknown kafka field")
 	}

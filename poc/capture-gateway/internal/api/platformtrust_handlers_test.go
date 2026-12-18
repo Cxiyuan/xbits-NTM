@@ -1,0 +1,161 @@
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/Cxiyuan/xbits-NTM/poc/capture-gateway/internal/platformtrust"
+)
+
+type platformTrustStub struct {
+	probeFn  func(ctx context.Context, rawIP string, port int, actor, requestID string) (platformtrust.SanitizedProbe, error)
+	bindFn   func(ctx context.Context, probeID, platformIP, actor, requestID string) (platformtrust.Status, error)
+	revokeFn func(ctx context.Context, actor, requestID string) error
+}
+
+func (s *platformTrustStub) Probe(ctx context.Context, rawIP string, port int, actor, requestID string) (platformtrust.SanitizedProbe, error) {
+	return s.probeFn(ctx, rawIP, port, actor, requestID)
+}
+
+func (s *platformTrustStub) Bind(ctx context.Context, probeID, platformIP, actor, requestID string) (platformtrust.Status, error) {
+	return s.bindFn(ctx, probeID, platformIP, actor, requestID)
+}
+
+func (s *platformTrustStub) Revoke(ctx context.Context, actor, requestID string) error {
+	return s.revokeFn(ctx, actor, requestID)
+}
+
+func platformTrustServer(t *testing.T, stub *platformTrustStub) *Server {
+	t.Helper()
+	server := New(nil, "test-token")
+	server.ConfigureSettings(&settingsStubService{}, nil)
+	server.ConfigurePlatformTrust(stub)
+	return server
+}
+
+func platformTrustRequest(method, path, body string) *http.Request {
+	request := httptest.NewRequest(method, path, strings.NewReader(body))
+	request.Header.Set("Authorization", "Bearer test-token")
+	return request
+}
+
+func TestPlatformTrustProbeEndpoint(t *testing.T) {
+	now := time.Date(2026, 12, 19, 0, 0, 0, 0, time.UTC)
+	stub := &platformTrustStub{
+		probeFn: func(_ context.Context, rawIP string, port int, actor, requestID string) (platformtrust.SanitizedProbe, error) {
+			if rawIP != "172.16.196.77" || port != 9094 || actor == "" {
+				t.Fatalf("probe args = %q %d %q", rawIP, port, actor)
+			}
+			return platformtrust.SanitizedProbe{
+				ProbeID: "probe-1", PlatformIP: rawIP, Port: port,
+				LeafSHA256: "a", SPKISHA256: "b", NotBefore: now, NotAfter: now.Add(time.Hour),
+			}, nil
+		},
+	}
+	server := platformTrustServer(t, stub)
+	response := httptestRecorder(server, platformTrustRequest(http.MethodPost, "/v1/settings/platform/trust/probe", `{"platform_ip":"172.16.196.77","port":9094}`))
+	if response.Code != http.StatusOK {
+		t.Fatalf("probe status = %d body=%s", response.Code, response.Body.String())
+	}
+	var payload map[string]any
+	if err := json.Unmarshal(response.Body.Bytes(), &payload); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if payload["probe_id"] != "probe-1" || payload["leaf_der_sha256"] != "a" {
+		t.Fatalf("payload = %v", payload)
+	}
+}
+
+func TestPlatformTrustBindRejectsClientSuppliedPin(t *testing.T) {
+	bindCalled := false
+	stub := &platformTrustStub{
+		bindFn: func(context.Context, string, string, string, string) (platformtrust.Status, error) {
+			bindCalled = true
+			return platformtrust.Status{}, nil
+		},
+	}
+	server := platformTrustServer(t, stub)
+	for _, body := range []string{
+		`{"probe_id":"probe-1","platform_ip":"172.16.196.77","leaf_sha256":"attacker"}`,
+		`{"probe_id":"probe-1","platform_ip":"172.16.196.77","leaf_der_sha256":"attacker"}`,
+		`{"probe_id":"probe-1","platform_ip":"172.16.196.77","spki_sha256":"attacker"}`,
+		`{"probe_id":"probe-1","platform_ip":"172.16.196.77","skip_verification":true}`,
+	} {
+		response := httptestRecorder(server, platformTrustRequest(http.MethodPost, "/v1/settings/platform/trust/bind", body))
+		if response.Code != http.StatusBadRequest {
+			t.Fatalf("client-supplied pin body %s status = %d", body, response.Code)
+		}
+	}
+	if bindCalled {
+		t.Fatal("bind service was called for a client-supplied pin")
+	}
+}
+
+func TestPlatformTrustBindAndRevokeOutcomes(t *testing.T) {
+	stub := &platformTrustStub{
+		bindFn: func(context.Context, string, string, string, string) (platformtrust.Status, error) {
+			return platformtrust.Status{PlatformIP: "172.16.196.77"}, nil
+		},
+		revokeFn: func(context.Context, string, string) error { return nil },
+	}
+	server := platformTrustServer(t, stub)
+	bind := httptestRecorder(server, platformTrustRequest(http.MethodPost, "/v1/settings/platform/trust/bind", `{"probe_id":"probe-1","platform_ip":"172.16.196.77"}`))
+	if bind.Code != http.StatusAccepted {
+		t.Fatalf("bind status = %d body=%s", bind.Code, bind.Body.String())
+	}
+	var accepted platformTrustAccepted
+	if err := json.Unmarshal(bind.Body.Bytes(), &accepted); err != nil || accepted.State != platformTrustPendingApply {
+		t.Fatalf("bind payload = %s err=%v", bind.Body.String(), err)
+	}
+	revoke := httptestRecorder(server, platformTrustRequest(http.MethodDelete, "/v1/settings/platform/trust", ""))
+	if revoke.Code != http.StatusAccepted {
+		t.Fatalf("revoke status = %d", revoke.Code)
+	}
+
+	for _, testCase := range []struct {
+		err    error
+		status int
+		code   string
+	}{
+		{platformtrust.ErrProbeNotFound, http.StatusNotFound, "platform_trust_probe_not_found"},
+		{platformtrust.ErrProbeMismatch, http.StatusConflict, "platform_trust_probe_mismatch"},
+		{platformtrust.ErrIntentRejected, http.StatusServiceUnavailable, "platform_trust_intent_rejected"},
+		{errInvalidPlatformIP{}, http.StatusUnprocessableEntity, "invalid_platform_ip"},
+	} {
+		failing := &platformTrustStub{
+			bindFn: func(context.Context, string, string, string, string) (platformtrust.Status, error) {
+				return platformtrust.Status{}, testCase.err
+			},
+		}
+		response := httptestRecorder(platformTrustServer(t, failing), platformTrustRequest(http.MethodPost, "/v1/settings/platform/trust/bind", `{"probe_id":"probe-1","platform_ip":"172.16.196.77"}`))
+		if response.Code != testCase.status {
+			t.Fatalf("error %v status = %d body=%s", testCase.err, response.Code, response.Body.String())
+		}
+		var envelope errorEnvelope
+		if err := json.Unmarshal(response.Body.Bytes(), &envelope); err != nil || envelope.Error.Code != testCase.code {
+			t.Fatalf("error code = %q err=%v", envelope.Error.Code, err)
+		}
+	}
+}
+
+func TestPlatformTrustEndpointsRequireAuth(t *testing.T) {
+	server := platformTrustServer(t, &platformTrustStub{
+		probeFn: func(context.Context, string, int, string, string) (platformtrust.SanitizedProbe, error) {
+			return platformtrust.SanitizedProbe{}, nil
+		},
+	})
+	request := httptest.NewRequest(http.MethodPost, "/v1/settings/platform/trust/probe", strings.NewReader(`{"platform_ip":"172.16.196.77"}`))
+	response := httptestRecorder(server, request)
+	if response.Code != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated probe status = %d", response.Code)
+	}
+}
+
+type errInvalidPlatformIP struct{}
+
+func (errInvalidPlatformIP) Error() string { return "platform_ip must be a literal IP address" }

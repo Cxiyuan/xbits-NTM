@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Unified Capture Gateway Management API
-  version: 0.4.1
+  version: 0.4.2
   description: |
     Capture gateway contract v0.4.1. Raw BPF is not accepted. All timestamps are
     UTC RFC3339. Unknown counters are null and are not fabricated as zero;
@@ -55,6 +55,21 @@ info:
     /v1/ui/password), the unified browser-session transport gate and the root
     SSH maintenance window (/v1/system/ssh-maintenance). It is additive to the
     frozen v0.4.0 settings contract; the v0.4.0 UI fixture chain is unchanged.
+
+    v0.4.2 adds the platform egress trust lifecycle. The platform certificate is
+    pinned by leaf DER SHA-256 (the SPKI SHA-256, serial number and validity are
+    recorded for rotation review), every platform data connection requires TLS
+    >= 1.2 with the bound IP SAN and the literal platform IP, and there is no
+    skip-verification switch and no plaintext fallback. The operator captures the
+    certificate through an isolated probe that never carries data, confirms it,
+    and the gateway writes a binding intent; only the root
+    xbits-platform-trust-apply helper writes the active trust record. A client
+    cannot submit a pin: bind names the probe id and the gateway uses its own
+    captured certificate. Changing the platform IP invalidates the old trust
+    before the new binding. Per-service Kafka TLS (ca_file/cert_file/key_file)
+    is removed and rejected.remote-IP equality is a misconfiguration and drift
+    check, not proof against a man-in-the-middle; the leaf pin plus standard
+    hostname/SAN verification are the security controls.
 
     v0.4.0 adds a tracked MySQL-backed probe settings API under /v1/settings for
     the upper-level platform Kafka targets, capture/recording/filter/suppression/
@@ -469,6 +484,21 @@ x-settings-policy:
     connectivity_test_cookie_auth_requires_csrf: true
     connectivity_test_idempotency_key: not-required
     connectivity_test_if_match: not-required
+    trust:
+      primary_pin: leaf-der-sha256
+      rotation_metadata: spki-sha256-and-serial-number
+      bound_record: /etc/xbits-ntm/platform-trust/trust.json
+      intent_record: /var/lib/xbits-ntm/platform-trust/apply.json
+      client_supplied_pin: forbidden
+      skip_verification_switch: forbidden
+      plaintext_fallback: forbidden
+      min_tls_version: "1.2"
+      required_san: "IP:<platform_ip>"
+      remote_ip_rule: must-equal-platform-ip
+      remote_ip_scope: misconfiguration-and-drift-detection-not-mitm-proof
+      ip_change: revoke-old-trust-before-bind
+      probe_connection: certificate-capture-only-never-data
+      per_service_tls_ca_cert_key: removed-and-rejected
   categories:
     - platform
     - capture
@@ -890,6 +920,167 @@ paths:
               schema: {$ref: "#/components/schemas/ErrorEnvelope"}
         "503":
           description: Connectivity probe subsystem cannot run; error.code is connectivity_test_unavailable.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/ErrorEnvelope"}
+  /v1/settings/platform/trust/probe:
+    post:
+      operationId: probePlatformTrustCertificate
+      summary: Capture the platform certificate for operator confirmation
+      description: |
+        Opens a short-lived, isolated TLS connection to the literal platform IP
+        and captures the leaf certificate. The probe sends no payload and is
+        never used for data. The response shows the subject, SANs, leaf DER
+        SHA-256, SPKI SHA-256, serial number and validity so the operator can
+        compare them with the platform change record. The probe is independent
+        of the Kafka data endpoint and of the settings store. A captured leaf is
+        held for a short confirmation window; binding must reference its
+        probe_id. Requires settings:write and, for cookie auth, X-CSRF-Token.
+      security:
+        - bearerAuth: []
+        - cookieAuth: []
+          csrfHeader: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/PlatformTrustProbeRequest"}
+      responses:
+        "200":
+          description: Certificate captured and shown for confirmation
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/PlatformTrustProbe"}
+        "400":
+          description: Malformed JSON or body-shape mismatch.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/ErrorEnvelope"}
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: >-
+            CSRF failure (CSRF_INVALID) or missing settings:write
+            (settings_write_forbidden).
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/ErrorEnvelope"}
+        "422":
+          description: >-
+            platform_ip or port is invalid (invalid_platform_ip). platform_ip
+            must be the literal platform address; hostnames are rejected.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/ErrorEnvelope"}
+        "503":
+          description: >-
+            The probe could not capture a certificate or the audit ledger is
+            unavailable; no trust state changed.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/ErrorEnvelope"}
+  /v1/settings/platform/trust/bind:
+    post:
+      operationId: bindPlatformTrust
+      summary: Confirm a captured platform certificate and queue the root binding
+      description: |
+        Confirms an unexpired probe observation. The body carries only the
+        probe_id and the platform_ip the operator reviewed; leaf hashes, SPKI,
+        certificate bytes and any skip-verification flag are NOT accepted and
+        cause 400. The gateway writes a binding intent; the root
+        xbits-platform-trust-apply helper validates it and atomically installs
+        the trust record. A 202 means the intent was accepted and the settings
+        projection reports the pending state until the helper applies it. When
+        the platform IP changes, the old trust is revoked before the new
+        binding can become active. Requires settings:write and, for cookie
+        auth, X-CSRF-Token.
+      security:
+        - bearerAuth: []
+        - cookieAuth: []
+          csrfHeader: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/PlatformTrustBindRequest"}
+      responses:
+        "202":
+          description: Binding intent accepted; awaiting the root apply helper.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/PlatformTrustAccepted"}
+        "400":
+          description: >-
+            Malformed body, missing fields, or any client-supplied pin/unknown
+            property (invalid_request).
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/ErrorEnvelope"}
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: >-
+            CSRF failure (CSRF_INVALID) or missing settings:write
+            (settings_write_forbidden).
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/ErrorEnvelope"}
+        "404":
+          description: Unknown or expired probe (platform_trust_probe_not_found).
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/ErrorEnvelope"}
+        "409":
+          description: Probe/platform_ip mismatch (platform_trust_probe_mismatch).
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/ErrorEnvelope"}
+        "422":
+          description: platform_ip is not a literal address (invalid_platform_ip).
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/ErrorEnvelope"}
+        "503":
+          description: >-
+            The intent or audit ledger was unavailable
+            (platform_trust_intent_rejected/platform_trust_audit_unavailable);
+            no unrecorded trust change is queued.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/ErrorEnvelope"}
+  /v1/settings/platform/trust:
+    delete:
+      operationId: revokePlatformTrust
+      summary: Revoke the platform trust binding
+      description: |
+        Writes a revoke intent. The root helper removes the active trust record;
+        until a new certificate is bound, every platform egress (Kafka, MinIO,
+        platform API) fails closed. There is no plaintext fallback and no
+        skip-verification mode. Requires settings:write and, for cookie auth,
+        X-CSRF-Token.
+      security:
+        - bearerAuth: []
+        - cookieAuth: []
+          csrfHeader: []
+      responses:
+        "202":
+          description: Revoke intent accepted; awaiting the root apply helper.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/PlatformTrustAccepted"}
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: >-
+            CSRF failure (CSRF_INVALID) or missing settings:write
+            (settings_write_forbidden).
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/ErrorEnvelope"}
+        "503":
+          description: >-
+            The revoke intent or audit ledger was unavailable; the previously
+            bound trust is unchanged.
           content:
             application/json:
               schema: {$ref: "#/components/schemas/ErrorEnvelope"}
@@ -2952,6 +3143,88 @@ components:
         Normalized Kafka endpoint: lowercase hostname:port, IPv4:port, or
         bracketed lowercase compressed IPv6:port. The normalized list contains
         no duplicate endpoints.
+    PlatformTrustProbeRequest:
+      type: object
+      additionalProperties: false
+      required: [platform_ip]
+      properties:
+        platform_ip:
+          type: string
+          maxLength: 64
+          description: Literal platform IP address; the probe dials exactly this address and never a hostname.
+        port:
+          type: integer
+          minimum: 1
+          maximum: 65535
+          default: 9094
+          description: >-
+            Probe-only TLS port used to capture the certificate. It is not a
+            data endpoint and does not select the Kafka advertised address.
+    PlatformTrustProbe:
+      type: object
+      additionalProperties: false
+      required: [probe_id, platform_ip, port, subject, issuer, sans, leaf_der_sha256, spki_sha256, serial_number, not_before, not_after, probe_expires_at, is_ca, validity_days, chain_verified]
+      properties:
+        probe_id:
+          type: string
+          description: Opaque confirmation handle; the only pin-related input accepted by bind.
+        platform_ip: {type: string}
+        port: {type: integer, minimum: 1, maximum: 65535}
+        subject: {type: string}
+        issuer: {type: string}
+        sans:
+          type: array
+          items: {type: string}
+          description: "Normalized SANs in IP:/DNS: form; must contain IP:<platform_ip>."
+        leaf_der_sha256:
+          type: string
+          pattern: "^[0-9a-f]{64}$"
+          description: Primary pin (SHA-256 over the DER leaf).
+        spki_sha256:
+          type: string
+          pattern: "^[0-9a-f]{64}$"
+          description: Rotation metadata; not a substitute for the leaf pin.
+        serial_number: {type: string}
+        not_before: {$ref: "#/components/schemas/Timestamp"}
+        not_after: {$ref: "#/components/schemas/Timestamp"}
+        probe_expires_at: {$ref: "#/components/schemas/Timestamp"}
+        is_ca:
+          type: boolean
+          description: >-
+            Reported for disclosure. The owner accepted the current CA:TRUE
+            certificate; the leaf DER pin remains the trust anchor.
+        validity_days: {type: integer, minimum: 0}
+        accepted_risk: {type: string}
+        chain_verified:
+          type: boolean
+          const: false
+          description: The probe captures an unconfirmed leaf; it never claims a verified chain.
+    PlatformTrustBindRequest:
+      type: object
+      additionalProperties: false
+      required: [probe_id, platform_ip]
+      properties:
+        probe_id:
+          type: string
+          maxLength: 128
+          description: Probe handle returned by the probe endpoint.
+        platform_ip:
+          type: string
+          maxLength: 64
+          description: Must equal the probed platform IP.
+      description: >-
+        Client-supplied pins are forbidden: leaf hashes, SPKI, certificate bytes
+        and skip-verification flags are unknown properties and return 400.
+    PlatformTrustAccepted:
+      type: object
+      additionalProperties: false
+      required: [state]
+      properties:
+        state:
+          type: string
+          enum: [PENDING_APPLY]
+        platform_ip: {type: [string, "null"]}
+
     PlatformSettingsInput:
       type: object
       additionalProperties: false
@@ -3159,7 +3432,7 @@ components:
     PlatformSettingsState:
       type: object
       additionalProperties: false
-      required: [desired_revision, applied_revision, source, apply_state, desired, applied, field_states, updated_at, updated_by, applied_at, last_error, default_port, health]
+      required: [desired_revision, applied_revision, source, apply_state, desired, applied, field_states, updated_at, updated_by, applied_at, last_error, default_port, health, platform_tls_bound, platform_ip, platform_tls_leaf_sha256, platform_tls_spki_sha256, platform_tls_serial_number, platform_tls_sans, platform_tls_not_before, platform_tls_not_after, platform_tls_bound_at, platform_tls_actor, platform_tls_probe_port, platform_tls_last_error]
       properties:
         desired_revision: {type: [integer, "null"], minimum: 1}
         applied_revision: {type: [integer, "null"], minimum: 1}
@@ -3199,6 +3472,49 @@ components:
           const: 9092
           description: Default Kafka port applied to bare IPv4, IPv6, or hostname inputs.
         health: {$ref: "#/components/schemas/PlatformHealth"}
+        platform_tls_bound:
+          type: boolean
+          description: True only when the root-owned trust record is present and valid.
+        platform_ip:
+          type: [string, "null"]
+          description: Bound platform IP (read-only).
+        platform_tls_leaf_sha256:
+          type: [string, "null"]
+          pattern: "^[0-9a-f]{64}$"
+          description: Leaf DER SHA-256 pin (read-only).
+        platform_tls_spki_sha256:
+          type: [string, "null"]
+          pattern: "^[0-9a-f]{64}$"
+          description: SPKI SHA-256 recorded for rotation review (read-only).
+        platform_tls_serial_number:
+          type: [string, "null"]
+          description: Pinned leaf serial number, lowercase hex (read-only).
+        platform_tls_sans:
+          type: [array, "null"]
+          items: {type: string}
+          description: Pinned SAN list including IP:<platform_ip> (read-only).
+        platform_tls_not_before:
+          oneOf:
+            - $ref: "#/components/schemas/Timestamp"
+            - type: "null"
+        platform_tls_not_after:
+          oneOf:
+            - $ref: "#/components/schemas/Timestamp"
+            - type: "null"
+        platform_tls_bound_at:
+          oneOf:
+            - $ref: "#/components/schemas/Timestamp"
+            - type: "null"
+        platform_tls_actor:
+          type: [string, "null"]
+          description: Principal that confirmed the binding (read-only).
+        platform_tls_probe_port:
+          type: integer
+          minimum: 1
+          maximum: 65535
+        platform_tls_last_error:
+          type: [string, "null"]
+          description: Read-only trust error; never a secret or path.
     CaptureSettingsState:
       type: object
       additionalProperties: false

@@ -805,3 +805,57 @@ delete the six removed suppression keys `suppression.listen`,
 fails closed with a message naming the first unknown field; it never silently
 ignores these transport credentials. `deploy/config.example.json` already
 omits them.
+
+15. Platform egress TLS trust (leaf DER pin, bound platform IP)
+
+   The platform side is reached only through the pinned leaf certificate in
+   /etc/xbits-ntm/platform-trust/trust.json. Every data client (Kafka, the
+   platform API and the future MinIO upload) requires TLS >= 1.2, the SAN
+   IP:<platform_ip>, standard hostname/IP verification, remote IP ==
+   platform_ip, and the leaf DER SHA-256 pin. There is no plaintext fallback and
+   no skip-verification switch. The SPKI SHA-256, serial number and validity are
+   recorded for rotation review.
+
+   1. Install ownership and modes (tmpfiles.d/xbits-platform-trust.conf):
+        d /etc/xbits-ntm/platform-trust 0750 root xbits-sideband -
+        d /var/lib/xbits-ntm/platform-trust 2770 root xbits-sideband -
+      The setgid bit on the intent directory keeps the xbits-sideband group on
+      apply.json. The gateway may read the active trust and write only the
+      intent; root alone writes trust.json.
+   2. Install and enable the apply units:
+        install -m 0644 systemd/xbits-platform-trust-apply.path \
+          /etc/systemd/system/xbits-platform-trust-apply.path
+        install -m 0644 systemd/xbits-platform-trust-apply.service \
+          /etc/systemd/system/xbits-platform-trust-apply.service
+        install -m 0755 bin/xbits-platform-trust-apply \
+          /usr/local/lib/xbits-ntm/bin/xbits-platform-trust-apply
+        systemctl daemon-reload
+        systemctl enable --now xbits-platform-trust-apply.path
+      The .path unit starts the oneshot applier whenever apply.json changes.
+      The applier validates the intent, rejects a stale (> 24 h) or malformed
+      intent, and writes trust.json atomically (0640 root:xbits-sideband).
+   3. Bind from the Web UI (Settings -> platform -> 平台出站 TLS 信任):
+      enter the platform IP, click 获取证书, compare the SAN, leaf DER SHA-256,
+      SPKI SHA-256, serial number and validity with the platform change record,
+      then click 确认绑定. The probe connection captures the certificate only and
+      never carries data. The gateway derives the pin; the browser cannot submit
+      one. Until the root applier finishes, all platform egress fails closed.
+   4. Changing the platform IP: use 解绑 first (or bind the new IP; the gateway
+      writes a revoke intent before the new binding). The old trust is removed
+      before the new record is written, so there is no window in which both
+      endpoints are authorised.
+   5. Kafka brokers must be platform_ip:port. A broker hostname is accepted only
+      when every resolved address equals platform_ip. The Kafka connector does
+      not accept kafka.tls ca_file/cert_file/key_file any more; TLS is forced by
+      this trust record. SASL remains a separate second-wave authentication
+      control and does not replace the TLS pin.
+   6. Verification:
+        /opt/xbits-ntm/capture-gateway/bin/xbits-deploy-preflight.sh --capture
+        systemctl start xbits-platform-trust-apply.service
+        journalctl -u xbits-platform-trust-apply.service
+      The preflight checks directory/file modes when the trust paths exist. A
+      missing trust record is a valid fail-closed state, not a deployment error.
+   7. The probe uses XBITS_PLATFORM_TLS_PROBE_PORT (default 9094) only to
+      capture the certificate. Do not treat a plaintext endpoint as TLS
+      evidence: the owner has not yet finalised the Kafka TLS port/advertised
+      address, and that end-to-end test remains paused (known-deviations 16).

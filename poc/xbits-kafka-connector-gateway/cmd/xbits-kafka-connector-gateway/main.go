@@ -31,6 +31,7 @@ import (
 	"syscall"
 	"time"
 
+	platformtrust "github.com/Cxiyuan/xbits-NTM/poc/platform-trust"
 	"github.com/Cxiyuan/xbits-NTM/poc/xbits-kafka-connector-gateway/internal/audit"
 	"github.com/Cxiyuan/xbits-NTM/poc/xbits-kafka-connector-gateway/internal/envelope"
 	"github.com/Cxiyuan/xbits-NTM/poc/xbits-kafka-connector-gateway/internal/ingress"
@@ -496,10 +497,14 @@ type gateway struct {
 	stopped bool
 }
 
+// platformTrustFile is the fixed root-owned trust record. Only tests override
+// it; production always uses the packaged path.
+var platformTrustFile = platformtrust.TrustFile
+
 // newProducer is injectable in package tests; production always builds the
 // real franz-go KafkaProducer (NullProducer is test-injection only).
 var newProducer = func(cfg producer.Config) (producer.Producer, error) {
-	return producer.NewKafkaProducer(cfg)
+	return producer.NewKafkaProducerWithTrustFile(cfg, platformTrustFile)
 }
 
 func newGateway(cfg Config) (*gateway, error) {

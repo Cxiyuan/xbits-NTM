@@ -587,7 +587,7 @@ func TestB10CheckConfigPureValidationNoSideEffectsAndRejectsEmptyBroker(t *testi
 	if _, err := os.Stat(root); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("--check-config created side-effect directory %s: err=%v", root, err)
 	}
-	cfg.Kafka.Brokers = []string{"127.0.0.1:9092"}
+	cfg.Kafka.Brokers = []string{testPlatformIP + ":9092"}
 	validPath := filepath.Join(dir, "valid.json")
 	data, _ = json.Marshal(cfg)
 	if err := os.WriteFile(validPath, data, 0o644); err != nil {

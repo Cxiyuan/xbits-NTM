@@ -1,0 +1,24 @@
+[Unit]
+Description=Validate and atomically install the platform egress trust record
+Documentation=file:/usr/share/doc/xbits-ntm/DEPLOYMENT.txt
+After=local-fs.target
+ConditionPathExists=/var/lib/xbits-ntm/platform-trust/apply.json
+
+[Service]
+Type=oneshot
+User=root
+Group=root
+ExecStart=/usr/local/lib/xbits-ntm/bin/xbits-platform-trust-apply
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/etc/xbits-ntm/platform-trust /var/lib/xbits-ntm/platform-trust
+RestrictAddressFamilies=AF_UNIX
+RestrictNamespaces=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes

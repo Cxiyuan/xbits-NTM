@@ -21,6 +21,7 @@ import { hasSettingsPermission } from '../auth/permissions';
 import { useSession } from '../auth/useSession';
 import { PageLayout, PageSection } from '../components/PageLayout';
 import { QueryStatus } from '../components/QueryStatus';
+import { PlatformTrustPanel } from '../components/PlatformTrustPanel';
 import { SettingsEditDrawer } from '../components/SettingsEditDrawer';
 import { SshMaintenanceSection } from '../components/SshMaintenanceSection';
 import {
@@ -913,6 +914,12 @@ export function SettingsPage() {
             </MetaItem>
           </SettingsMetaGrid>
         </div>
+        <PlatformTrustPanel
+          platform={platform}
+          canWrite={canWrite}
+          disabled={writesDisabled}
+          onRefreshSettings={refreshSettingsOnce}
+        />
         <FieldStatesTable
           category="platform"
           fieldStates={platform.field_states}

@@ -231,6 +231,39 @@ type PlatformSettingsState struct {
 	CategoryState[PlatformSettings]
 	DefaultPort int            `json:"default_port"`
 	Health      PlatformHealth `json:"health"`
+	// The platform egress trust fields are read-only projections of the
+	// root-owned trust record. They are never accepted in a settings write and
+	// there is no skip-verification switch.
+	PlatformTrustBound      bool       `json:"platform_tls_bound"`
+	PlatformIP              *string    `json:"platform_ip"`
+	PlatformTLSLeafSHA256   *string    `json:"platform_tls_leaf_sha256"`
+	PlatformTLSSPKISHA256   *string    `json:"platform_tls_spki_sha256"`
+	PlatformTLSSerialNumber *string    `json:"platform_tls_serial_number"`
+	PlatformTLSSANs         *[]string  `json:"platform_tls_sans"`
+	PlatformTLSNotBefore    *time.Time `json:"platform_tls_not_before"`
+	PlatformTLSNotAfter     *time.Time `json:"platform_tls_not_after"`
+	PlatformTLSBoundAt      *time.Time `json:"platform_tls_bound_at"`
+	PlatformTLSActor        *string    `json:"platform_tls_actor"`
+	PlatformTLSProbePort    int        `json:"platform_tls_probe_port"`
+	PlatformTLSLastError    *string    `json:"platform_tls_last_error"`
+}
+
+// PlatformTrustStatus is the runtime's read-only view of the trust record.
+// Zero values mean "not bound" and are rendered as null in the settings
+// snapshot.
+type PlatformTrustStatus struct {
+	Bound        bool
+	PlatformIP   *string
+	LeafSHA256   *string
+	SPKISHA256   *string
+	SerialNumber *string
+	SANs         *[]string
+	NotBefore    *time.Time
+	NotAfter     *time.Time
+	BoundAt      *time.Time
+	Actor        *string
+	ProbePort    int
+	LastError    *string
 }
 
 type CaptureSettingsState struct {

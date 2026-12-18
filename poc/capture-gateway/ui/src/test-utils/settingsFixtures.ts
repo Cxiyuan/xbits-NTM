@@ -139,6 +139,18 @@ export function platformStateFixture(
       latency_ms: 12,
       last_error: null,
     },
+    platform_tls_bound: false,
+    platform_ip: null,
+    platform_tls_leaf_sha256: null,
+    platform_tls_spki_sha256: null,
+    platform_tls_serial_number: null,
+    platform_tls_sans: null,
+    platform_tls_not_before: null,
+    platform_tls_not_after: null,
+    platform_tls_bound_at: null,
+    platform_tls_actor: null,
+    platform_tls_probe_port: 9094,
+    platform_tls_last_error: null,
     ...overrides,
   };
 }

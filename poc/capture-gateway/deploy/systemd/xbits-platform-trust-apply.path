@@ -1,0 +1,9 @@
+[Unit]
+Description=Watch the platform egress trust binding intent
+
+[Path]
+PathChanged=/var/lib/xbits-ntm/platform-trust/apply.json
+Unit=xbits-platform-trust-apply.service
+
+[Install]
+WantedBy=multi-user.target

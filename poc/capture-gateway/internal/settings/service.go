@@ -1117,6 +1117,7 @@ func (s *Service) uninitializedSnapshot(ctx context.Context, now time.Time) Sett
 		DefaultPort:   DefaultKafkaPort,
 		Health:        unknownPlatformHealth(),
 	}
+	s.applyPlatformTrust(ctx, &snapshot.Platform)
 	snapshot.Capture = CaptureSettingsState{CategoryState: unknownCategoryState[CaptureSettings](CategoryCapture)}
 	snapshot.Recording = RecordingSettingsState{CategoryState: unknownCategoryState[RecordingSettings](CategoryRecording)}
 	snapshot.Filters = FilterSettingsState{CategoryState: unknownCategoryState[FilterSettings](CategoryFilters)}
@@ -1169,6 +1170,7 @@ func (s *Service) readySnapshot(ctx context.Context, state storeState, now time.
 	if platform.Applied != nil && len(platform.Applied.KafkaBrokers) > 0 {
 		platformState.Health = sanitizePlatformHealth(s.currentRuntime().PlatformHealth(ctx, append([]string(nil), platform.Applied.KafkaBrokers...)))
 	}
+	s.applyPlatformTrust(ctx, &platformState)
 	snapshot.Platform = platformState
 	if snapshot.Capture.CategoryState, err = buildCategoryState[CaptureSettings](state, CategoryCapture); err != nil {
 		return SettingsSnapshot{}, err
@@ -1559,6 +1561,43 @@ func sanitizeNormalizationDerived(value NormalizationDerived) NormalizationDeriv
 	derived.Ndpi.ConfigSHA256 = sanitizeDigest(value.Ndpi.ConfigSHA256)
 	derived.Ndpi.ExporterConfigSHA256 = sanitizeDigest(value.Ndpi.ExporterConfigSHA256)
 	return derived
+}
+
+func (s *Service) applyPlatformTrust(ctx context.Context, state *PlatformSettingsState) {
+	status := s.currentRuntime().PlatformTrust(ctx)
+	state.PlatformTrustBound = status.Bound
+	state.PlatformIP = sanitizeOptionalBoundedString(status.PlatformIP, 64)
+	state.PlatformTLSLeafSHA256 = sanitizeLowerHex(status.LeafSHA256, 64)
+	state.PlatformTLSSPKISHA256 = sanitizeLowerHex(status.SPKISHA256, 64)
+	state.PlatformTLSSerialNumber = sanitizeOptionalBoundedString(status.SerialNumber, 128)
+	state.PlatformTLSActor = sanitizeOptionalBoundedString(status.Actor, 200)
+	state.PlatformTLSLastError = sanitizeOptionalBoundedString(status.LastError, 512)
+	state.PlatformTLSProbePort = status.ProbePort
+	if state.PlatformTLSProbePort < 1 || state.PlatformTLSProbePort > 65535 {
+		state.PlatformTLSProbePort = 9094
+	}
+	if status.SANs != nil {
+		sans := make([]string, 0, len(*status.SANs))
+		for _, value := range *status.SANs {
+			sanitized := sanitizeOptionalBoundedString(&value, 256)
+			if sanitized != nil {
+				sans = append(sans, *sanitized)
+			}
+		}
+		state.PlatformTLSSANs = &sans
+	}
+	if status.NotBefore != nil && !status.NotBefore.IsZero() {
+		value := status.NotBefore.UTC()
+		state.PlatformTLSNotBefore = &value
+	}
+	if status.NotAfter != nil && !status.NotAfter.IsZero() {
+		value := status.NotAfter.UTC()
+		state.PlatformTLSNotAfter = &value
+	}
+	if status.BoundAt != nil && !status.BoundAt.IsZero() {
+		value := status.BoundAt.UTC()
+		state.PlatformTLSBoundAt = &value
+	}
 }
 
 func sanitizeRuntimeSystemInfo(value RuntimeSystemInfo) RuntimeSystemInfo {

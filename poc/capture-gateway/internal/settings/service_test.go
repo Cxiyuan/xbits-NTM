@@ -165,8 +165,8 @@ func TestSeededSnapshotAndBootstrapEnvironment(t *testing.T) {
 	if snapshot.SystemInfo.Bootstrap.EffectiveSettings.Platform == nil {
 		t.Fatal("bootstrap platform should be populated from environment")
 	}
-	if snapshot.SystemInfo.KafkaTransport.TLSConfigured == nil || !*snapshot.SystemInfo.KafkaTransport.TLSConfigured {
-		t.Fatalf("kafka TLS summary = %+v", snapshot.SystemInfo.KafkaTransport)
+	if snapshot.SystemInfo.KafkaTransport.TLSConfigured != nil {
+		t.Fatalf("legacy XBITS_KAFKA_TLS_* must be ignored; kafka TLS summary = %+v", snapshot.SystemInfo.KafkaTransport)
 	}
 	if snapshot.Normalization.Derived.Ndpi.Ja4r == nil || *snapshot.Normalization.Derived.Ndpi.Ja4r != string(Ja4rAvailable) {
 		t.Fatalf("normalization derived = %+v", snapshot.Normalization.Derived)

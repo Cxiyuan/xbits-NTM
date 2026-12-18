@@ -7,15 +7,15 @@ package producer
 
 import (
 	"context"
-	"crypto/tls"
-	"crypto/x509"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"strings"
 	"sync"
 	"time"
 
+	platformtrust "github.com/Cxiyuan/xbits-NTM/poc/platform-trust"
 	"github.com/Cxiyuan/xbits-NTM/poc/xbits-kafka-connector-gateway/internal/routing"
 	"github.com/twmb/franz-go/pkg/kgo"
 	"github.com/twmb/franz-go/pkg/sasl"
@@ -23,10 +23,12 @@ import (
 	"github.com/twmb/franz-go/pkg/sasl/scram"
 )
 
-// TLSConfig configures broker TLS without embedding credentials. Insecure
-// verification is intentionally unsupported.
-type TLSConfig struct {
-	Enabled  bool   `json:"enabled"`
+// LegacyTLSConfig exists only to refuse the removed per-service Kafka TLS
+// fields. Broker TLS is no longer configured per service: it is forced by the
+// platform trust verifier. A config that still carries `tls` is rejected
+// instead of silently downgraded to plaintext.
+type LegacyTLSConfig struct {
+	Enabled  bool   `json:"enabled,omitempty"`
 	CAFile   string `json:"ca_file,omitempty"`
 	CertFile string `json:"cert_file,omitempty"`
 	KeyFile  string `json:"key_file,omitempty"`
@@ -43,15 +45,17 @@ type SASLConfig struct {
 
 // Config is the protected gateway Kafka producer configuration.
 type Config struct {
-	Brokers            []string   `json:"brokers"`
-	ClientID           string     `json:"client_id,omitempty"`
-	TLS                TLSConfig  `json:"tls,omitempty"`
-	SASL               SASLConfig `json:"sasl,omitempty"`
-	MaxAttempts        int        `json:"max_attempts,omitempty"`
-	DeliveryTimeoutMS  int        `json:"delivery_timeout_ms,omitempty"`
-	MaxBufferedRecords int        `json:"max_buffered_records,omitempty"`
-	MaxBufferedBytes   int64      `json:"max_buffered_bytes,omitempty"`
-	ProduceTimeoutMS   int        `json:"produce_timeout_ms,omitempty"`
+	Brokers  []string `json:"brokers"`
+	ClientID string   `json:"client_id,omitempty"`
+	// LegacyTLS is rejected by Validate; it only exists to fail closed on a
+	// configuration written for the old per-service CA/cert model.
+	LegacyTLS          *LegacyTLSConfig `json:"tls,omitempty"`
+	SASL               SASLConfig       `json:"sasl,omitempty"`
+	MaxAttempts        int              `json:"max_attempts,omitempty"`
+	DeliveryTimeoutMS  int              `json:"delivery_timeout_ms,omitempty"`
+	MaxBufferedRecords int              `json:"max_buffered_records,omitempty"`
+	MaxBufferedBytes   int64            `json:"max_buffered_bytes,omitempty"`
+	ProduceTimeoutMS   int              `json:"produce_timeout_ms,omitempty"`
 }
 
 const (
@@ -113,10 +117,8 @@ func (c Config) Validate() error {
 	if normalized.ProduceTimeoutMS > 60000 {
 		return errors.New("kafka produce_timeout_ms must be <= 60000")
 	}
-	if c.TLS.Enabled {
-		if (c.TLS.CertFile == "") != (c.TLS.KeyFile == "") {
-			return errors.New("kafka tls cert_file and key_file must be configured together")
-		}
+	if c.LegacyTLS != nil {
+		return errors.New("kafka.tls is removed: broker TLS is forced by the platform trust verifier; per-service ca_file/cert_file/key_file are not accepted")
 	}
 	if c.SASL.Mechanism != "" {
 		switch strings.ToLower(c.SASL.Mechanism) {
@@ -185,9 +187,40 @@ func (h *producerHook) OnBrokerE2E(_ kgo.BrokerMetadata, key int16, e2e kgo.Brok
 	}
 }
 
-// NewKafkaProducer constructs the real producer. It requires at least one
-// broker and keeps idempotence enabled (franz-go default) with acks=all.
+// NewKafkaProducer constructs the real producer with the root-owned platform
+// trust record. A missing or invalid trust fails closed: there is no plaintext
+// and no per-service CA fallback.
 func NewKafkaProducer(cfg Config) (*KafkaProducer, error) {
+	return NewKafkaProducerWithTrustFile(cfg, platformtrust.TrustFile)
+}
+
+// PlatformVerifier is the only trust boundary a producer may dial through. A
+// *platformtrust.Verifier and a *platformtrust.ReloadingVerifier both satisfy
+// it; the reloading form follows a rebind without a process restart and fails
+// closed while the trust record is revoked.
+type PlatformVerifier interface {
+	CheckEndpoint(context.Context, string) error
+	DialContext(context.Context, string, string) (net.Conn, error)
+}
+
+// NewKafkaProducerWithTrustFile loads the trust record from an explicit path
+// (tests, and the packaged unit's fixed path) and re-reads it for every new
+// broker connection.
+func NewKafkaProducerWithTrustFile(cfg Config, trustPath string) (*KafkaProducer, error) {
+	verifier, err := platformtrust.NewReloadingVerifier(trustPath)
+	if err != nil {
+		return nil, err
+	}
+	return NewKafkaProducerWithVerifier(cfg, verifier)
+}
+
+// NewKafkaProducerWithVerifier constructs the real producer with a validated
+// platform verifier. It requires at least one broker that is the bound platform
+// endpoint and keeps idempotence enabled (franz-go default) with acks=all.
+func NewKafkaProducerWithVerifier(cfg Config, verifier PlatformVerifier) (*KafkaProducer, error) {
+	if verifier == nil {
+		return nil, platformtrust.ErrNoTrust
+	}
 	if err := cfg.Validate(); err != nil {
 		return nil, err
 	}
@@ -195,7 +228,12 @@ func NewKafkaProducer(cfg Config) (*KafkaProducer, error) {
 		return nil, errors.New("kafka broker list is required")
 	}
 	cfg = cfg.Normalize()
-	opts, err := buildClientOptions(cfg)
+	for _, broker := range cfg.Brokers {
+		if err := verifier.CheckEndpoint(context.Background(), broker); err != nil {
+			return nil, fmt.Errorf("kafka broker %q is not the bound platform endpoint: %w", broker, err)
+		}
+	}
+	opts, err := buildClientOptions(cfg, verifier)
 	if err != nil {
 		return nil, err
 	}
@@ -218,7 +256,7 @@ func NewKafkaProducer(cfg Config) (*KafkaProducer, error) {
 // buildClientOptions assembles the franz-go options for the protected producer.
 // Idempotent writes remain enabled, which requires acks=all and exactly one
 // in-flight produce request per broker.
-func buildClientOptions(cfg Config) ([]kgo.Opt, error) {
+func buildClientOptions(cfg Config, verifier PlatformVerifier) ([]kgo.Opt, error) {
 	cfg = cfg.Normalize()
 	opts := []kgo.Opt{
 		kgo.SeedBrokers(cfg.Brokers...),
@@ -233,13 +271,10 @@ func buildClientOptions(cfg Config) ([]kgo.Opt, error) {
 		kgo.MaxBufferedRecords(cfg.MaxBufferedRecords),
 		kgo.MaxBufferedBytes(int(cfg.MaxBufferedBytes)),
 	}
-	if cfg.TLS.Enabled {
-		tlsConfig, err := buildTLSConfig(cfg.TLS)
-		if err != nil {
-			return nil, err
-		}
-		opts = append(opts, kgo.DialTLSConfig(tlsConfig))
-	}
+	// Every broker connection is a verified TLS connection to the bound
+	// platform leaf. kgo receives the verifier's dialer, which completes the
+	// handshake itself; kgo never sees a plaintext socket.
+	opts = append(opts, kgo.Dialer(verifier.DialContext))
 	if cfg.SASL.Mechanism != "" {
 		mechanism, err := buildSASL(cfg.SASL)
 		if err != nil {
@@ -248,29 +283,6 @@ func buildClientOptions(cfg Config) ([]kgo.Opt, error) {
 		opts = append(opts, kgo.SASL(mechanism))
 	}
 	return opts, nil
-}
-
-func buildTLSConfig(cfg TLSConfig) (*tls.Config, error) {
-	tlsConfig := &tls.Config{MinVersion: tls.VersionTLS12}
-	if cfg.CAFile != "" {
-		pemBytes, err := os.ReadFile(cfg.CAFile)
-		if err != nil {
-			return nil, fmt.Errorf("read kafka tls ca_file: %w", err)
-		}
-		pool := x509.NewCertPool()
-		if !pool.AppendCertsFromPEM(pemBytes) {
-			return nil, errors.New("kafka tls ca_file contains no certificates")
-		}
-		tlsConfig.RootCAs = pool
-	}
-	if cfg.CertFile != "" && cfg.KeyFile != "" {
-		certificate, err := tls.LoadX509KeyPair(cfg.CertFile, cfg.KeyFile)
-		if err != nil {
-			return nil, fmt.Errorf("load kafka tls client certificate: %w", err)
-		}
-		tlsConfig.Certificates = []tls.Certificate{certificate}
-	}
-	return tlsConfig, nil
 }
 
 func buildSASL(cfg SASLConfig) (sasl.Mechanism, error) {

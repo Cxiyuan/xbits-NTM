@@ -58,9 +58,10 @@ type Server struct {
 	ticketMu sync.Mutex
 	tickets  map[string]downloadTicket
 
-	settingsMu   sync.RWMutex
-	settingsSvc  SettingsService
-	settingsAuth SettingsSessionAuthenticator
+	settingsMu    sync.RWMutex
+	settingsSvc   SettingsService
+	settingsAuth  SettingsSessionAuthenticator
+	platformTrust platformTrustService
 
 	consoleMu  sync.RWMutex
 	consoleSvc ConsoleService
@@ -274,6 +275,9 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /v1/settings/summary", s.settingsSummary)
 	s.mux.HandleFunc("PUT /v1/settings/platform", s.putPlatformSettings)
 	s.mux.HandleFunc("POST /v1/settings/platform/connectivity-test", s.settingsConnectivityTest)
+	s.mux.HandleFunc("POST /v1/settings/platform/trust/probe", s.platformTrustProbe)
+	s.mux.HandleFunc("POST /v1/settings/platform/trust/bind", s.platformTrustBind)
+	s.mux.HandleFunc("DELETE /v1/settings/platform/trust", s.platformTrustRevoke)
 	s.mux.HandleFunc("PUT /v1/settings/probe-config/{category}", s.putProbeConfig)
 	s.mux.HandleFunc("GET /v1/settings/operations/{operation_id}", s.settingsOperation)
 	s.mux.HandleFunc("POST /v1/ui/session", s.createUiSession)

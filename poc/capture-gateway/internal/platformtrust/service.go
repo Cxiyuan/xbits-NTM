@@ -1,0 +1,409 @@
+// Package platformtrust owns the gateway side of the platform egress trust
+// lifecycle: the isolated certificate probe, the binding intent written to the
+// root apply helper, and the read-only trust status shown in settings.
+//
+// The probe connection is deliberately isolated from the data path: it only
+// reads the leaf certificate and never carries payload. Every data client
+// (Kafka, object storage, platform API) uses platformtrust.Verifier from the
+// shared module instead.
+package platformtrust
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/x509"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"os"
+	"strings"
+	"sync"
+	"time"
+
+	platform "github.com/Cxiyuan/xbits-NTM/poc/platform-trust"
+)
+
+const (
+	// DefaultProbePort is the platform TLS endpoint used to capture the
+	// certificate. The owner has not finalised the advertised Kafka TLS port;
+	// the endpoint is a probe only and never used for data.
+	DefaultProbePort = 9094
+
+	// ProbeTTL bounds how long a captured certificate may be confirmed.
+	ProbeTTL = 10 * time.Minute
+)
+
+var (
+	// ErrProbeNotFound means the confirmation refers to an unknown or expired
+	// probe observation.
+	ErrProbeNotFound = errors.New("platform trust probe not found or expired")
+	// ErrProbeMismatch means the confirmed platform IP differs from the probe.
+	ErrProbeMismatch = errors.New("platform trust probe platform_ip mismatch")
+	// ErrIntentRejected means the binding intent could not be written.
+	ErrIntentRejected = errors.New("platform trust intent rejected")
+)
+
+// AuditEvent is one platform trust audit record. The gateway wiring appends it
+// to the root-owned console audit ledger; a failed append fails the action
+// closed.
+type AuditEvent struct {
+	Action     string
+	Outcome    string
+	ReasonCode string
+	Actor      string
+	RequestID  string
+	Details    map[string]any
+}
+
+// Auditor appends one audit record. It must fail closed when the ledger is
+// unavailable.
+type Auditor func(AuditEvent) error
+
+// SanitizedProbe is the certificate observation shown to the operator. It never
+// contains a private key and cannot be fed back as a pin: binding refers to the
+// probe id, and the gateway re-uses its own captured certificate.
+type SanitizedProbe struct {
+	ProbeID       string    `json:"probe_id"`
+	PlatformIP    string    `json:"platform_ip"`
+	Port          int       `json:"port"`
+	Subject       string    `json:"subject"`
+	Issuer        string    `json:"issuer"`
+	SANs          []string  `json:"sans"`
+	LeafSHA256    string    `json:"leaf_der_sha256"`
+	SPKISHA256    string    `json:"spki_sha256"`
+	SerialNumber  string    `json:"serial_number"`
+	NotBefore     time.Time `json:"not_before"`
+	NotAfter      time.Time `json:"not_after"`
+	ExpiresAt     time.Time `json:"probe_expires_at"`
+	IsCA          bool      `json:"is_ca"`
+	ValidityDays  int       `json:"validity_days"`
+	AcceptedRisk  string    `json:"accepted_risk,omitempty"`
+	ChainVerified bool      `json:"chain_verified"`
+}
+
+// Status is the read-only trust view for settings.
+type Status struct {
+	Bound        bool
+	PlatformIP   string
+	LeafSHA256   string
+	SPKISHA256   string
+	SerialNumber string
+	SANs         []string
+	NotBefore    time.Time
+	NotAfter     time.Time
+	BoundAt      time.Time
+	Actor        string
+	ProbePort    int
+	LastError    string
+}
+
+type observation struct {
+	trust   platform.Trust
+	probe   SanitizedProbe
+	expires time.Time
+}
+
+// Options configures the gateway trust service.
+type Options struct {
+	TrustPath  string
+	IntentPath string
+	ProbePort  int
+	Probe      func(context.Context, string, int) (*x509.Certificate, error)
+	Auditor    Auditor
+	Now        func() time.Time
+}
+
+// Service manages probe observations and binding intents. It never writes the
+// active trust record; only the root apply helper does that.
+type Service struct {
+	trustPath  string
+	intentPath string
+	probePort  int
+	probe      func(context.Context, string, int) (*x509.Certificate, error)
+	auditor    Auditor
+	now        func() time.Time
+
+	mu      sync.Mutex
+	pending map[string]observation
+	lastErr string
+}
+
+// NewService validates the fixed paths and returns the trust service.
+func NewService(options Options) (*Service, error) {
+	if strings.TrimSpace(options.TrustPath) == "" {
+		return nil, errors.New("platform trust path is required")
+	}
+	if strings.TrimSpace(options.IntentPath) == "" {
+		return nil, errors.New("platform trust intent path is required")
+	}
+	probePort := options.ProbePort
+	if probePort == 0 {
+		probePort = DefaultProbePort
+	}
+	if probePort < 1 || probePort > 65535 {
+		return nil, errors.New("platform trust probe port must be 1..65535")
+	}
+	probe := options.Probe
+	if probe == nil {
+		probe = ProbeCertificate
+	}
+	now := options.Now
+	if now == nil {
+		now = func() time.Time { return time.Now().UTC() }
+	}
+	return &Service{
+		trustPath:  options.TrustPath,
+		intentPath: options.IntentPath,
+		probePort:  probePort,
+		probe:      probe,
+		auditor:    options.Auditor,
+		now:        now,
+		pending:    make(map[string]observation),
+	}, nil
+}
+
+// Status reads the active trust record. A missing record is reported as
+// unbound rather than as an error so settings can render the fail-closed state.
+func (s *Service) Status() Status {
+	status := Status{ProbePort: s.probePort}
+	trust, err := platform.Load(s.trustPath)
+	if err != nil {
+		if !errors.Is(err, platform.ErrNoTrust) {
+			s.mu.Lock()
+			s.lastErr = err.Error()
+			s.mu.Unlock()
+		}
+		return status
+	}
+	status = Status{
+		Bound:        true,
+		PlatformIP:   trust.PlatformIP,
+		LeafSHA256:   trust.LeafSHA256,
+		SPKISHA256:   trust.SPKISHA256,
+		SerialNumber: trust.SerialNumber,
+		SANs:         append([]string(nil), trust.SANs...),
+		NotBefore:    trust.NotBefore,
+		NotAfter:     trust.NotAfter,
+		BoundAt:      trust.BoundAt,
+		Actor:        trust.Actor,
+		ProbePort:    s.probePort,
+	}
+	return status
+}
+
+// Probe captures the platform certificate on the isolated probe connection.
+// The client can choose the platform IP and port of the probe, but never a pin:
+// the returned pin is derived here and the bind step re-reads this observation
+// from memory.
+func (s *Service) Probe(ctx context.Context, rawIP string, port int, actor, requestID string) (SanitizedProbe, error) {
+	ip, err := platform.NormalizePlatformIP(rawIP)
+	if err != nil {
+		s.audit(AuditEvent{Action: "platform_trust_probe", Outcome: "rejected", ReasonCode: "invalid_platform_ip", Actor: actor, RequestID: requestID})
+		return SanitizedProbe{}, err
+	}
+	if port == 0 {
+		port = s.probePort
+	}
+	if port < 1 || port > 65535 {
+		return SanitizedProbe{}, errors.New("probe port must be 1..65535")
+	}
+	cert, err := s.probe(ctx, ip, port)
+	if err != nil {
+		s.audit(AuditEvent{Action: "platform_trust_probe", Outcome: "rejected", ReasonCode: "probe_failed", Actor: actor, RequestID: requestID, Details: map[string]any{"platform_ip": ip, "port": port}})
+		return SanitizedProbe{}, fmt.Errorf("platform certificate probe failed: %w", err)
+	}
+	now := s.now().UTC()
+	trust, err := platform.New(ip, cert, now, actor)
+	if err != nil {
+		s.audit(AuditEvent{Action: "platform_trust_probe", Outcome: "rejected", ReasonCode: "certificate_rejected", Actor: actor, RequestID: requestID, Details: map[string]any{"platform_ip": ip, "port": port}})
+		return SanitizedProbe{}, fmt.Errorf("captured certificate cannot be pinned: %w", err)
+	}
+	probeID, err := newProbeID()
+	if err != nil {
+		return SanitizedProbe{}, err
+	}
+	sans := append([]string(nil), trust.SANs...)
+	view := SanitizedProbe{
+		ProbeID:       probeID,
+		PlatformIP:    ip,
+		Port:          port,
+		Subject:       cert.Subject.String(),
+		Issuer:        cert.Issuer.String(),
+		SANs:          sans,
+		LeafSHA256:    trust.LeafSHA256,
+		SPKISHA256:    trust.SPKISHA256,
+		SerialNumber:  trust.SerialNumber,
+		NotBefore:     trust.NotBefore,
+		NotAfter:      trust.NotAfter,
+		ExpiresAt:     now.Add(ProbeTTL),
+		IsCA:          cert.IsCA,
+		ValidityDays:  int(cert.NotAfter.Sub(cert.NotBefore).Hours() / 24),
+		ChainVerified: false, // the probe captures the leaf; confirmation is explicit
+	}
+	if cert.IsCA {
+		view.AcceptedRisk = "owner accepted the CA:TRUE platform certificate; the leaf DER pin is the trust anchor"
+	}
+	if view.ValidityDays > 366 {
+		view.AcceptedRisk = strings.TrimSpace(view.AcceptedRisk + "; owner accepted the long-lived leaf certificate")
+	}
+	s.mu.Lock()
+	for id, item := range s.pending {
+		if !now.Before(item.expires) {
+			delete(s.pending, id)
+		}
+	}
+	s.pending[probeID] = observation{trust: trust, probe: view, expires: view.ExpiresAt}
+	s.mu.Unlock()
+	if err := s.audit(AuditEvent{
+		Action:  "platform_trust_probe",
+		Outcome: "succeeded",
+		Actor:   actor, RequestID: requestID,
+		Details: map[string]any{"platform_ip": ip, "port": port, "leaf_sha256": trust.LeafSHA256, "spki_sha256": trust.SPKISHA256, "sans": sans, "is_ca": cert.IsCA},
+	}); err != nil {
+		s.mu.Lock()
+		delete(s.pending, probeID)
+		s.mu.Unlock()
+		return SanitizedProbe{}, fmt.Errorf("platform trust audit unavailable: %w", err)
+	}
+	return view, nil
+}
+
+// Bind confirms an unexpired probe and writes the binding intent for the root
+// apply helper. The active trust is not modified here. When the platform IP
+// changes, a revoke intent is written first so the old trust is invalidated
+// before the new one can become active.
+func (s *Service) Bind(ctx context.Context, probeID, platformIP, actor, requestID string) (Status, error) {
+	ip, err := platform.NormalizePlatformIP(platformIP)
+	if err != nil {
+		s.audit(AuditEvent{Action: "platform_trust_bound", Outcome: "rejected", ReasonCode: "invalid_platform_ip", Actor: actor, RequestID: requestID})
+		return Status{}, err
+	}
+	s.mu.Lock()
+	item, ok := s.pending[probeID]
+	if ok && !s.now().UTC().Before(item.expires) {
+		delete(s.pending, probeID)
+		ok = false
+	}
+	s.mu.Unlock()
+	if !ok {
+		s.audit(AuditEvent{Action: "platform_trust_bound", Outcome: "rejected", ReasonCode: "probe_expired", Actor: actor, RequestID: requestID})
+		return Status{}, ErrProbeNotFound
+	}
+	if item.trust.PlatformIP != ip {
+		s.audit(AuditEvent{Action: "platform_trust_bound", Outcome: "rejected", ReasonCode: "probe_mismatch", Actor: actor, RequestID: requestID})
+		return Status{}, ErrProbeMismatch
+	}
+	existing := s.Status()
+	changed := existing.Bound && existing.PlatformIP != ip
+	trust := item.trust
+	trust.Actor = actor
+	action := "platform_trust_bound"
+	if changed {
+		action = "platform_trust_changed"
+	}
+	// The audit record is written before the intent, so a privileged trust
+	// change can never be queued without an fsynced record.
+	if err := s.audit(AuditEvent{
+		Action: action, Outcome: "succeeded", Actor: actor, RequestID: requestID,
+		Details: map[string]any{"platform_ip": ip, "previous_platform_ip": existing.PlatformIP, "leaf_sha256": trust.LeafSHA256, "spki_sha256": trust.SPKISHA256},
+	}); err != nil {
+		return Status{}, fmt.Errorf("platform trust audit unavailable: %w", err)
+	}
+	if changed {
+		if err := s.writeIntent(ctx, platform.Intent{
+			SchemaVersion: platform.IntentSchemaVersion,
+			Action:        platform.ActionRevoke,
+			RequestedAt:   s.now().UTC(),
+			Actor:         actor,
+		}); err != nil {
+			_ = s.audit(AuditEvent{Action: "platform_trust_changed", Outcome: "rejected", ReasonCode: "revoke_intent_failed", Actor: actor, RequestID: requestID})
+			return Status{}, err
+		}
+	}
+	if err := platform.WriteIntentAtomic(s.intentPath, platform.Intent{
+		SchemaVersion: platform.IntentSchemaVersion,
+		Action:        platform.ActionBind,
+		Trust:         &trust,
+		RequestedAt:   s.now().UTC(),
+		Actor:         actor,
+	}, platform.WriteOptions{Mode: 0o660, UID: os.Getuid(), GID: os.Getgid()}); err != nil {
+		_ = s.audit(AuditEvent{Action: action, Outcome: "rejected", ReasonCode: "intent_write_failed", Actor: actor, RequestID: requestID})
+		return Status{}, fmt.Errorf("%w: %v", ErrIntentRejected, err)
+	}
+	s.mu.Lock()
+	delete(s.pending, probeID)
+	s.mu.Unlock()
+	status := s.Status()
+	status.LastError = "binding intent accepted; waiting for the root apply helper"
+	return status, nil
+}
+
+// Revoke writes a revoke intent. Every platform egress fails closed as soon as
+// the root helper removes the trust record.
+func (s *Service) Revoke(ctx context.Context, actor, requestID string) error {
+	if err := s.audit(AuditEvent{Action: "platform_trust_bound", Outcome: "succeeded", ReasonCode: "revoked", Actor: actor, RequestID: requestID}); err != nil {
+		return fmt.Errorf("platform trust audit unavailable: %w", err)
+	}
+	if err := s.writeIntent(ctx, platform.Intent{
+		SchemaVersion: platform.IntentSchemaVersion,
+		Action:        platform.ActionRevoke,
+		RequestedAt:   s.now().UTC(),
+		Actor:         actor,
+	}); err != nil {
+		_ = s.audit(AuditEvent{Action: "platform_trust_bound", Outcome: "rejected", ReasonCode: "revoke_intent_failed", Actor: actor, RequestID: requestID})
+		return err
+	}
+	return nil
+}
+
+func (s *Service) writeIntent(_ context.Context, intent platform.Intent) error {
+	if err := platform.WriteIntentAtomic(s.intentPath, intent, platform.WriteOptions{Mode: 0o660, UID: os.Getuid(), GID: os.Getgid()}); err != nil {
+		return fmt.Errorf("%w: %v", ErrIntentRejected, err)
+	}
+	return nil
+}
+
+func (s *Service) audit(event AuditEvent) error {
+	if s.auditor == nil {
+		return nil
+	}
+	return s.auditor(event)
+}
+
+func newProbeID() (string, error) {
+	var buffer [16]byte
+	if _, err := rand.Read(buffer[:]); err != nil {
+		return "", fmt.Errorf("generate probe id: %w", err)
+	}
+	return "probe-" + hex.EncodeToString(buffer[:]), nil
+}
+
+// TrustPathDefault is the packaged location of the root-owned trust record.
+const TrustPathDefault = platform.TrustFile
+
+// IntentPathDefault is the packaged location of the gateway-written intent.
+const IntentPathDefault = platform.IntentFile
+
+// ProbePortFromEnv reads the packaged probe port override. The port only selects
+// where the certificate is captured; it never selects a data endpoint.
+func ProbePortFromEnv(lookup func(string) (string, bool)) int {
+	if lookup == nil {
+		return DefaultProbePort
+	}
+	value, ok := lookup("XBITS_PLATFORM_TLS_PROBE_PORT")
+	if !ok {
+		return DefaultProbePort
+	}
+	var port int
+	if _, err := fmt.Sscanf(strings.TrimSpace(value), "%d", &port); err != nil || port < 1 || port > 65535 {
+		return DefaultProbePort
+	}
+	return port
+}
+
+// Ensure the trust directory exists for the intent when running from a
+// packaged deployment. The root helper owns the active directory; the gateway
+// only needs the intent directory.
+func EnsureIntentDir(path string) error {
+	return os.MkdirAll(strings.TrimSpace(path), 0o750)
+}

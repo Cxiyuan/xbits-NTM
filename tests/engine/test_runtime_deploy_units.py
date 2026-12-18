@@ -701,3 +701,78 @@ class PackagingTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class PlatformTrustDeployUnitTests(unittest.TestCase):
+    """The platform egress trust apply helper is root-only and shipped."""
+
+    def setUp(self) -> None:
+        self.path_unit = DEPLOY / "systemd" / "xbits-platform-trust-apply.path"
+        self.service_unit = DEPLOY / "systemd" / "xbits-platform-trust-apply.service"
+        self.tmpfiles = DEPLOY / "tmpfiles.d" / "xbits-platform-trust.conf"
+        self.preflight = (DEPLOY / "xbits-deploy-preflight.sh").read_text(encoding="utf-8")
+        self.ci = CI_WORKFLOW.read_text(encoding="utf-8")
+
+    def test_path_unit_watches_the_intent(self) -> None:
+        text = self.path_unit.read_text(encoding="utf-8")
+        self.assertIn(
+            "PathChanged=/var/lib/xbits-ntm/platform-trust/apply.json", text
+        )
+        self.assertIn("Unit=xbits-platform-trust-apply.service", text)
+
+    def test_service_unit_runs_root_only_and_writes_only_trust_paths(self) -> None:
+        text = self.service_unit.read_text(encoding="utf-8")
+        self.assertIn("User=root", text)
+        self.assertIn(
+            "ExecStart=/usr/local/lib/xbits-ntm/bin/xbits-platform-trust-apply", text
+        )
+        self.assertIn(
+            "ReadWritePaths=/etc/xbits-ntm/platform-trust /var/lib/xbits-ntm/platform-trust",
+            text,
+        )
+        self.assertIn("NoNewPrivileges=yes", text)
+        self.assertNotIn("EnvironmentFile=", text)
+        self.assertNotIn("CAP_CHOWN=", text)
+
+    def test_tmpfiles_keeps_the_active_record_unwritable_by_the_gateway(self) -> None:
+        text = self.tmpfiles.read_text(encoding="utf-8")
+        self.assertIn(
+            "d /etc/xbits-ntm/platform-trust 0750 root xbits-sideband -", text
+        )
+        self.assertIn(
+            "d /var/lib/xbits-ntm/platform-trust 2770 root xbits-sideband -", text
+        )
+
+    def test_preflight_validates_trust_paths_when_present(self) -> None:
+        self.assertIn("check_platform_trust", self.preflight)
+        self.assertIn("PLATFORM_TRUST_DIR", self.preflight)
+        self.assertIn("PLATFORM_INTENT_DIR", self.preflight)
+
+    def test_ci_builds_and_packages_the_applier_and_units(self) -> None:
+        for needle in (
+            "poc/platform-trust",
+            "xbits-platform-trust-apply",
+            "deploy/systemd/xbits-platform-trust-apply.path",
+            "deploy/systemd/xbits-platform-trust-apply.service",
+            "deploy/tmpfiles.d/xbits-platform-trust.conf",
+        ):
+            self.assertIn(needle, self.ci)
+
+    def test_no_deploy_script_offers_a_tls_bypass(self) -> None:
+        forbidden = ("InsecureSkipVerify", "--insecure", "mc -k", "ssl_verify=false")
+        for path in sorted(DEPLOY.rglob("*")) + sorted(KAFKA_DEPLOY.rglob("*")):
+            if not path.is_file() or path.suffix not in {
+                ".sh",
+                ".service",
+                ".path",
+                ".timer",
+                ".conf",
+                ".socket",
+            }:
+                continue
+            try:
+                text = path.read_text(encoding="utf-8")
+            except UnicodeDecodeError:
+                continue
+            for token in forbidden:
+                self.assertNotIn(token, text, f"{path} offers the bypass {token}")

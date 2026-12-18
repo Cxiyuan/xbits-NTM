@@ -90,7 +90,53 @@ export type SettingsPermission = components['schemas']['SettingsPermission'];
 export type PrincipalRole = components['schemas']['PrincipalRole'];
 export type PlatformSettings = components['schemas']['PlatformSettings'];
 export type PlatformSettingsInput = components['schemas']['PlatformSettingsInput'];
-export type PlatformSettingsState = components['schemas']['PlatformSettingsState'];
+/**
+ * Read-only platform egress trust projection added in contract 0.4.2. It is
+ * intersected rather than regenerated because the checked-in UI types are
+ * generated from the frozen 0.4.0 contract (npm run gen:api:frozen).
+ */
+export interface PlatformTrustProjection {
+  readonly platform_tls_bound?: boolean;
+  readonly platform_ip?: string | null;
+  readonly platform_tls_leaf_sha256?: string | null;
+  readonly platform_tls_spki_sha256?: string | null;
+  readonly platform_tls_serial_number?: string | null;
+  readonly platform_tls_sans?: readonly string[] | null;
+  readonly platform_tls_not_before?: string | null;
+  readonly platform_tls_not_after?: string | null;
+  readonly platform_tls_bound_at?: string | null;
+  readonly platform_tls_actor?: string | null;
+  readonly platform_tls_probe_port?: number;
+  readonly platform_tls_last_error?: string | null;
+}
+
+export type PlatformSettingsState = components['schemas']['PlatformSettingsState'] &
+  PlatformTrustProjection;
+
+/** One isolated certificate capture (never used for data). */
+export interface PlatformTrustProbe {
+  readonly probe_id: string;
+  readonly platform_ip: string;
+  readonly port: number;
+  readonly subject: string;
+  readonly issuer: string;
+  readonly sans: readonly string[];
+  readonly leaf_der_sha256: string;
+  readonly spki_sha256: string;
+  readonly serial_number: string;
+  readonly not_before: string;
+  readonly not_after: string;
+  readonly probe_expires_at: string;
+  readonly is_ca: boolean;
+  readonly validity_days: number;
+  readonly accepted_risk?: string;
+  readonly chain_verified: false;
+}
+
+export interface PlatformTrustAccepted {
+  readonly state: 'PENDING_APPLY';
+  readonly platform_ip?: string | null;
+}
 export type PlatformHealth = components['schemas']['PlatformHealth'];
 export type PlatformConnectivityTestResult =
   components['schemas']['PlatformConnectivityTestResult'];
@@ -152,6 +198,9 @@ export const API_PATHS = Object.freeze({
   settingsSummary: '/v1/settings/summary',
   platformSettings: '/v1/settings/platform',
   platformConnectivityTest: '/v1/settings/platform/connectivity-test',
+  platformTrustProbe: '/v1/settings/platform/trust/probe',
+  platformTrustBind: '/v1/settings/platform/trust/bind',
+  platformTrust: '/v1/settings/platform/trust',
   probeConfigBase: '/v1/settings/probe-config',
 } as const);
 

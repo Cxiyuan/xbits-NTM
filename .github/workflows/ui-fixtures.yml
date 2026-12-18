@@ -6,15 +6,15 @@ on:
       contract_version:
         description: Frozen contract version for the manifest binding
         required: false
-        default: "0.4.1"
+        default: "0.4.2"
       openapi_sha256:
         description: Expected SHA-256 of the frozen OpenAPI file
         required: false
-        default: "370f60de6dc2c50f401392b916e0ebf30cfd1b978ddd4cca0725dd58596cd76a"
+        default: "0f98799681e10d6f98e6b904d0140417b11faf90aaafaa242d70c08475d4d389"
       openapi_path:
         description: Path to the frozen OpenAPI copy in the repository
         required: false
-        default: "poc/capture-gateway/harness/ui/contracts/openapi-v0.4.1.yaml"
+        default: "poc/capture-gateway/harness/ui/contracts/openapi-v0.4.2.yaml"
       scenario_path:
         description: Path to the frozen scenario manifest in the repository
         required: false
@@ -35,12 +35,12 @@ jobs:
     permissions:
       contents: read
     env:
-      CONTRACT_VERSION: ${{ github.event.inputs.contract_version || '0.4.1' }}
+      CONTRACT_VERSION: ${{ github.event.inputs.contract_version || '0.4.2' }}
       HEAD_SHA: ${{ github.sha }}
-      OPENAPI_SHA256: ${{ github.event.inputs.openapi_sha256 || '370f60de6dc2c50f401392b916e0ebf30cfd1b978ddd4cca0725dd58596cd76a' }}
-      OPENAPI_PATH: ${{ github.event.inputs.openapi_path || 'poc/capture-gateway/harness/ui/contracts/openapi-v0.4.1.yaml' }}
+      OPENAPI_SHA256: ${{ github.event.inputs.openapi_sha256 || '0f98799681e10d6f98e6b904d0140417b11faf90aaafaa242d70c08475d4d389' }}
+      OPENAPI_PATH: ${{ github.event.inputs.openapi_path || 'poc/capture-gateway/harness/ui/contracts/openapi-v0.4.2.yaml' }}
       SCENARIO_PATH: ${{ github.event.inputs.scenario_path || 'poc/capture-gateway/harness/ui/scenarios.v1.json' }}
-      ARTIFACT_NAME: capture-gateway-ui-fixtures-${{ github.event.inputs.contract_version || '0.4.1' }}-${{ github.sha }}
+      ARTIFACT_NAME: capture-gateway-ui-fixtures-${{ github.event.inputs.contract_version || '0.4.2' }}-${{ github.sha }}
       FIXTURE_OUTPUT: poc-artifacts/ui-fixtures
     steps:
       - name: Check out repository

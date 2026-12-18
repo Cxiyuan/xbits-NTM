@@ -373,3 +373,58 @@ block below, so an endpoint can only be exempted by listing it here.
   ProcessCommand/FailOpen remain deliberately unexposed until the identity PR
   wires an authenticated transport; the management API still requires an
   explicit non-loopback TLS/auth deployment story.
+
+## 16. Platform egress trust: accepted certificate and transport risks
+
+- **Status**: intentional scope boundary with owner-accepted residual risk. The
+  platform egress trust is implemented in `poc/platform-trust` and wired into
+  Kafka, the platform API and the MinIO client interface; per-service Kafka TLS
+  and plaintext fallback are removed.
+- **What is enforced**: the leaf DER SHA-256 is the primary pin, the SPKI
+  SHA-256/serial number/validity are recorded for rotation review, the trust
+  record requires `IP:<platform_ip>` in the SAN, standard chain and hostname/IP
+  verification run against the pinned leaf, remote IP must equal `platform_ip`,
+  TLS >= 1.2 is required, and every data client fails closed while no trust
+  record is bound. `InsecureSkipVerify`, `-k`, `--insecure`, plaintext `http`,
+  redirects and `SSL_CERT_FILE`/`SSL_CERT_DIR` overrides cannot weaken the pin.
+- **Accepted by owner**: the current platform certificate is `CA:TRUE` with a
+  99-year validity. It is pinned as the leaf and its risks are accepted rather
+  than rejected; the request for a `CA:FALSE`, <= 1 year leaf was withdrawn.
+  The private key is a single point of failure and there is no automated
+  rotation. A leaf replacement is a new pin: probe -> confirm -> root apply,
+  never a client-supplied pin.
+- **Remote IP is not MITM proof**: `remote IP == platform_ip` only detects
+  misconfiguration and address drift. The security controls are the leaf pin
+  plus standard hostname/SAN verification. Documentation must not describe the
+  IP check as a man-in-the-middle defence.
+- **Firewall/plaintext boundary**: the gateway refuses plaintext for its own
+  egress, but it cannot attest how the platform side terminates TLS. If the
+  platform firewall aggregates or forwards plaintext on 9000/9092/9094, that is
+  an operator-side risk recorded here, not something the probe can prove.
+- **Kafka authentication**: this round keeps the source ACL as the deployment
+  control and SASL as a second wave. There is no Kafka client certificate and no
+  claim that only legitimate probes can write; a lost probe credential is
+  revoked through the source ACL, not through TLS.
+- **Kafka TLS end-to-end is paused**: the platform endpoint `172.16.196.77:9094`
+  is still observed as plaintext (TLS handshake EOF, plaintext Kafka Metadata
+  succeeds). It must not be used as TLS evidence until the owner fixes the TLS
+  port/advertised address. Unit and contract tests use synthetic self-signed
+  fixtures; no real private key or certificate is committed.
+- **MinIO**: only the interface and tested constructor exist; upload is
+  deferred. The client accepts no credentials in argv/env/logs, uses path-style
+  addressing, requires the same IP SAN/pin and has no `--insecure`/`mc -k`
+  escape hatch.
+
+## 17. Per-service Kafka TLS configuration is removed
+
+- **Symptom (resolved)**: the connector used to accept
+  `kafka.tls.{enabled,ca_file,cert_file,key_file}` and the
+  `XBITS_KAFKA_TLS_CONFIGURED`/`XBITS_KAFKA_TLS_ENABLED` environment flags.
+- **Behaviour now**: a config that still carries `tls` is rejected with
+  `kafka.tls is removed`; the legacy environment flags are ignored (the
+  authoritative state is `platform.platform_tls_bound`) and never enable or
+  disable verification. TLS is forced through the platform trust verifier, and
+  every broker must be the bound `platform_ip:port` (or a hostname every address
+  of which resolves to that IP).
+- **Plan**: no compatibility shim is planned; deployments migrate by removing
+  the legacy fields and binding the platform certificate.

@@ -17,8 +17,10 @@ import (
 
 	"github.com/Cxiyuan/xbits-NTM/poc/capture-gateway/internal/api"
 	"github.com/Cxiyuan/xbits-NTM/poc/capture-gateway/internal/config"
+	"github.com/Cxiyuan/xbits-NTM/poc/capture-gateway/internal/consoleauth"
 	"github.com/Cxiyuan/xbits-NTM/poc/capture-gateway/internal/gateway"
 	"github.com/Cxiyuan/xbits-NTM/poc/capture-gateway/internal/ndpinormalization"
+	"github.com/Cxiyuan/xbits-NTM/poc/capture-gateway/internal/platformtrust"
 	"github.com/Cxiyuan/xbits-NTM/poc/capture-gateway/internal/settings"
 	"github.com/Cxiyuan/xbits-NTM/poc/capture-gateway/internal/suppress"
 )
@@ -237,6 +239,26 @@ func run() error {
 		logger.Info("recorder capture-attest sideband disabled by explicit capture_attestation.enabled=false")
 	}
 
+	consoleService := buildConsoleService(rootContext, logger)
+	trustService, trustErr := platformtrust.NewService(platformtrust.Options{
+		TrustPath:  platformtrust.TrustPathDefault,
+		IntentPath: platformtrust.IntentPathDefault,
+		ProbePort:  platformtrust.ProbePortFromEnv(os.LookupEnv),
+		Auditor: func(event platformtrust.AuditEvent) error {
+			return consoleService.RecordPlatformTrustAudit(consoleauth.AuditEvent{
+				Action:     event.Action,
+				Outcome:    event.Outcome,
+				ReasonCode: event.ReasonCode,
+				Actor:      consoleauth.AuditActor{Principal: event.Actor},
+				RequestID:  event.RequestID,
+				Target:     "platform-trust",
+				Details:    event.Details,
+			})
+		},
+	})
+	if trustErr != nil {
+		return fmt.Errorf("configure platform trust: %w", trustErr)
+	}
 	settingsService := settings.NewService(settingsRepo, bootstrapSeed, settings.Hooks{
 		ApplyCaptureHotFunc:      service.ApplyCaptureSettingsHot,
 		ApplyRecordingPolicyFunc: service.ApplyRecordingSettings,
@@ -245,6 +267,7 @@ func run() error {
 		ObserveRestartFunc:       service.ObserveRestartSettings,
 		NormalizationDerivedFunc: service.NormalizationDerivedInfo,
 		SystemInfoValue:          settings.RuntimeInfoFromConfig(cfg, os.LookupEnv),
+		PlatformTrustFunc:        func() settings.PlatformTrustStatus { return platformTrustStatus(trustService.Status()) },
 	}, settings.NewKafkaConnectivityTester(2*time.Second))
 	defer func() { _ = settingsService.Close() }()
 	if settingsStoreEnabled {
@@ -281,9 +304,9 @@ func run() error {
 		}
 	}()
 
-	consoleService := buildConsoleService(rootContext, logger)
 	handler := api.New(service, token)
 	handler.ConfigureSettings(settingsService, api.ConsoleSettingsAuthenticator(consoleService))
+	handler.ConfigurePlatformTrust(trustService)
 	handler.ConfigureConsole(consoleService)
 	httpServer := &http.Server{
 		Addr:              cfg.Management.Listen,
@@ -416,4 +439,51 @@ func isLoopbackListen(address string) bool {
 	}
 	ip := net.ParseIP(host)
 	return ip != nil && ip.IsLoopback()
+}
+
+// platformTrustStatus maps the shared trust view onto the read-only settings
+// projection. No pointer is shared with the trust record.
+func platformTrustStatus(status platformtrust.Status) settings.PlatformTrustStatus {
+	result := settings.PlatformTrustStatus{Bound: status.Bound, ProbePort: status.ProbePort}
+	if status.PlatformIP != "" {
+		value := status.PlatformIP
+		result.PlatformIP = &value
+	}
+	if status.LeafSHA256 != "" {
+		value := status.LeafSHA256
+		result.LeafSHA256 = &value
+	}
+	if status.SPKISHA256 != "" {
+		value := status.SPKISHA256
+		result.SPKISHA256 = &value
+	}
+	if status.SerialNumber != "" {
+		value := status.SerialNumber
+		result.SerialNumber = &value
+	}
+	if status.Actor != "" {
+		value := status.Actor
+		result.Actor = &value
+	}
+	if status.LastError != "" {
+		value := status.LastError
+		result.LastError = &value
+	}
+	if len(status.SANs) > 0 {
+		value := append([]string(nil), status.SANs...)
+		result.SANs = &value
+	}
+	if !status.NotBefore.IsZero() {
+		value := status.NotBefore
+		result.NotBefore = &value
+	}
+	if !status.NotAfter.IsZero() {
+		value := status.NotAfter
+		result.NotAfter = &value
+	}
+	if !status.BoundAt.IsZero() {
+		value := status.BoundAt
+		result.BoundAt = &value
+	}
+	return result
 }

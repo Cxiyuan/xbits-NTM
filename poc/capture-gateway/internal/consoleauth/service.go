@@ -432,6 +432,13 @@ func (s *Service) SetSSH(ctx context.Context, actor, requestID string, enabled b
 	return status, nil
 }
 
+// RecordPlatformTrustAudit appends one platform egress trust record to the
+// root-owned console audit ledger. The caller treats an error as fatal: a trust
+// change must never be applied without an fsynced record.
+func (s *Service) RecordPlatformTrustAudit(event AuditEvent) error {
+	return s.recordAudit(event)
+}
+
 func (s *Service) recordAudit(event AuditEvent) error {
 	if s.audit == nil || !s.audit.Ready() {
 		slog.Error("console audit ledger is unavailable", "action", event.Action)

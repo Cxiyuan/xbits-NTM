@@ -136,6 +136,8 @@ if [ -z "$TEST_ROOT" ]; then
     CAPTURE_CONFIG=/etc/xbits-ntm/capture-gateway/config.json
     CAPTURE_ENV=/etc/xbits-ntm/capture-gateway/capture-gateway.env
     CAPTURE_STATE=/var/lib/xbits-ntm/capture-gateway
+    PLATFORM_TRUST_DIR=/etc/xbits-ntm/platform-trust
+    PLATFORM_INTENT_DIR=/var/lib/xbits-ntm/platform-trust
     COMPOSE=/opt/xbits-ntm/capture-gateway/docker-compose.engines.yml
     RENDERER=/opt/xbits-ntm/capture-gateway/render-zeek-config.py
     IMAGE_MANIFEST=/opt/xbits-ntm/capture-gateway/engine-images.json
@@ -164,6 +166,8 @@ else
     CAPTURE_CONFIG=$TEST_ROOT/etc/xbits-ntm/capture-gateway/config.json
     CAPTURE_ENV=$TEST_ROOT/etc/xbits-ntm/capture-gateway/capture-gateway.env
     CAPTURE_STATE=$TEST_ROOT/var/lib/xbits-ntm/capture-gateway
+    PLATFORM_TRUST_DIR=$TEST_ROOT/etc/xbits-ntm/platform-trust
+    PLATFORM_INTENT_DIR=$TEST_ROOT/var/lib/xbits-ntm/platform-trust
     COMPOSE=$TEST_ROOT/opt/xbits-ntm/capture-gateway/docker-compose.engines.yml
     RENDERER=$TEST_ROOT/opt/xbits-ntm/capture-gateway/render-zeek-config.py
     IMAGE_MANIFEST=$TEST_ROOT/opt/xbits-ntm/capture-gateway/engine-images.json
@@ -1344,6 +1348,44 @@ check_db_plugin() {
 # --------------------------------------------------------------------------
 # Component checks
 # --------------------------------------------------------------------------
+# Platform egress trust is optional before the first bind, but when present every
+# path must be fail-closed: root-owned active record readable only by the gateway
+# group, and a gateway-group-writable intent directory with the setgid bit so
+# group ownership cannot drift.
+check_platform_trust() {
+    label=$1
+    if [ -e "$PLATFORM_TRUST_DIR" ]; then
+        need_dir_mode_owner "$label trust dir" "$PLATFORM_TRUST_DIR" 750 "$ROOT_UID" "$CONFIG_GROUP"
+        trust_record="$PLATFORM_TRUST_DIR/trust.json"
+        if [ -e "$trust_record" ]; then
+            need_file_mode_owner "$label trust record" "$trust_record" 640 "$ROOT_UID" "$CONFIG_GROUP"
+        else
+            pass "$label trust record $trust_record absent; platform egress is fail-closed until a certificate is bound"
+        fi
+    else
+        pass "$label trust dir $PLATFORM_TRUST_DIR absent; platform egress is fail-closed until the first bind"
+    fi
+    if [ -e "$PLATFORM_INTENT_DIR" ]; then
+        need_dir_mode_owner "$label intent dir" "$PLATFORM_INTENT_DIR" 2770 "$ROOT_UID" "$CONFIG_GROUP"
+        intent_record="$PLATFORM_INTENT_DIR/apply.json"
+        if [ -e "$intent_record" ]; then
+            actual_mode=$(/usr/bin/stat -c '%a' "$intent_record" 2>/dev/null || echo '?')
+            actual_owner=$(/usr/bin/stat -c '%u' "$intent_record" 2>/dev/null || echo '?')
+            if [ -L "$intent_record" ] || [ ! -f "$intent_record" ]; then
+                fail_check "$label intent record $intent_record must be a regular file"
+            elif [ "$actual_owner" != "$UID_EXPECTED" ] || [ "$actual_mode" != "660" ]; then
+                fail_check "$label intent record $intent_record is mode $actual_mode uid $actual_owner, expected mode 660 uid $UID_EXPECTED"
+            else
+                pass "$label intent record $intent_record mode $actual_mode uid $actual_owner"
+            fi
+        else
+            pass "$label intent record $intent_record absent"
+        fi
+    else
+        pass "$label intent dir $PLATFORM_INTENT_DIR absent"
+    fi
+}
+
 preflight_capture() {
     echo "# capture-gateway"
     need_exec "$CAPTURE_BIN"
@@ -1357,6 +1399,7 @@ preflight_capture() {
     else
         pass "optional $CAPTURE_ENV absent (unit Environment= defaults apply)"
     fi
+    check_platform_trust "capture"
     need_file "$SURICATA_CONFIG"
     need_file "$RENDERER"
     if [ -d "$CAPTURE_STATE" ]; then
@@ -1540,6 +1583,7 @@ PY
     else
         fail_check "connector --check-config failed for $CONNECTOR_CONFIG"
     fi
+    check_platform_trust "connector"
     check_parent_state_dir
     check_groups
 }

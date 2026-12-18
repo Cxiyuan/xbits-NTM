@@ -1,0 +1,295 @@
+package platformtrust
+
+import (
+	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"math/big"
+	"net"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	platform "github.com/Cxiyuan/xbits-NTM/poc/platform-trust"
+)
+
+const testPlatformIP = "172.16.196.77"
+
+func testCert(t *testing.T, ip string, isCA bool, notBefore, notAfter time.Time) (*x509.Certificate, *ecdsa.PrivateKey) {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatalf("generate key: %v", err)
+	}
+	template := &x509.Certificate{
+		SerialNumber:          big.NewInt(time.Now().UnixNano()),
+		Subject:               pkix.Name{CommonName: ip},
+		NotBefore:             notBefore,
+		NotAfter:              notAfter,
+		KeyUsage:              x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		BasicConstraintsValid: true,
+		IsCA:                  isCA,
+		IPAddresses:           []net.IP{net.ParseIP(ip)},
+	}
+	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
+	if err != nil {
+		t.Fatalf("create certificate: %v", err)
+	}
+	cert, err := x509.ParseCertificate(der)
+	if err != nil {
+		t.Fatalf("parse certificate: %v", err)
+	}
+	return cert, key
+}
+
+type auditCapture struct{ events []AuditEvent }
+
+func (a *auditCapture) record(event AuditEvent) error {
+	a.events = append(a.events, event)
+	return nil
+}
+
+func newTestService(t *testing.T, cert *x509.Certificate) (*Service, *auditCapture) {
+	t.Helper()
+	dir := t.TempDir()
+	auditor := &auditCapture{}
+	service, err := NewService(Options{
+		TrustPath:  filepath.Join(dir, "trust.json"),
+		IntentPath: filepath.Join(dir, "apply.json"),
+		Probe: func(context.Context, string, int) (*x509.Certificate, error) {
+			return cert, nil
+		},
+		Auditor: auditor.record,
+		Now:     func() time.Time { return time.Now().UTC() },
+	})
+	if err != nil {
+		t.Fatalf("service: %v", err)
+	}
+	return service, auditor
+}
+
+func readIntent(t *testing.T, service *Service) platform.Intent {
+	t.Helper()
+	data, err := os.ReadFile(service.intentPath)
+	if err != nil {
+		t.Fatalf("read intent: %v", err)
+	}
+	intent, err := platform.DecodeIntent(data)
+	if err != nil {
+		t.Fatalf("decode intent: %v", err)
+	}
+	return intent
+}
+
+func TestProbeAndBindWritesIntentNotTrust(t *testing.T) {
+	now := time.Now().UTC()
+	cert, _ := testCert(t, testPlatformIP, false, now.Add(-time.Hour), now.Add(90*24*time.Hour))
+	service, auditor := newTestService(t, cert)
+	if status := service.Status(); status.Bound {
+		t.Fatal("fresh service reports bound")
+	}
+	probe, err := service.Probe(context.Background(), " 172.16.196.77 ", 9094, "operator", "req-1")
+	if err != nil {
+		t.Fatalf("probe: %v", err)
+	}
+	if probe.PlatformIP != testPlatformIP || probe.Port != 9094 || !strings.HasPrefix(probe.ProbeID, "probe-") {
+		t.Fatalf("probe view = %+v", probe)
+	}
+	if probe.LeafSHA256 == "" || probe.SPKISHA256 == "" || probe.SerialNumber == "" {
+		t.Fatalf("probe is missing pins: %+v", probe)
+	}
+	if len(probe.SANs) != 1 || probe.SANs[0] != "IP:"+testPlatformIP {
+		t.Fatalf("probe sans = %v", probe.SANs)
+	}
+	if probe.ChainVerified {
+		t.Fatal("probe must not claim a verified chain")
+	}
+
+	status, err := service.Bind(context.Background(), probe.ProbeID, testPlatformIP, "operator", "req-2")
+	if err != nil {
+		t.Fatalf("bind: %v", err)
+	}
+	if status.Bound {
+		t.Fatal("bind must not claim the root apply already happened")
+	}
+	intent := readIntent(t, service)
+	if intent.Action != platform.ActionBind || intent.Trust == nil || intent.Trust.LeafSHA256 != probe.LeafSHA256 {
+		t.Fatalf("intent = %+v", intent)
+	}
+	if _, err := os.Stat(service.trustPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("gateway wrote the active trust record: %v", err)
+	}
+	if len(auditor.events) < 2 || auditor.events[0].Action != "platform_trust_probe" || auditor.events[len(auditor.events)-1].Action != "platform_trust_bound" {
+		t.Fatalf("audit events = %+v", auditor.events)
+	}
+}
+
+func TestBindRejectsUnknownAndMismatchedProbe(t *testing.T) {
+	now := time.Now().UTC()
+	cert, _ := testCert(t, testPlatformIP, false, now.Add(-time.Hour), now.Add(90*24*time.Hour))
+	service, auditor := newTestService(t, cert)
+	if _, err := service.Bind(context.Background(), "probe-unknown", testPlatformIP, "operator", "req-1"); !errors.Is(err, ErrProbeNotFound) {
+		t.Fatalf("unknown probe error = %v", err)
+	}
+	probe, err := service.Probe(context.Background(), testPlatformIP, 9094, "operator", "req-2")
+	if err != nil {
+		t.Fatalf("probe: %v", err)
+	}
+	if _, err := service.Bind(context.Background(), probe.ProbeID, "172.16.196.78", "operator", "req-3"); !errors.Is(err, ErrProbeMismatch) {
+		t.Fatalf("mismatch error = %v", err)
+	}
+	rejected := 0
+	for _, event := range auditor.events {
+		if event.Outcome == "rejected" {
+			rejected++
+		}
+	}
+	if rejected < 2 {
+		t.Fatalf("rejected audit events = %+v", auditor.events)
+	}
+}
+
+func TestBindRejectsExpiredProbe(t *testing.T) {
+	now := time.Now().UTC()
+	cert, _ := testCert(t, testPlatformIP, false, now.Add(-time.Hour), now.Add(90*24*time.Hour))
+	clock := now
+	dir := t.TempDir()
+	service, err := NewService(Options{
+		TrustPath:  filepath.Join(dir, "trust.json"),
+		IntentPath: filepath.Join(dir, "apply.json"),
+		Probe:      func(context.Context, string, int) (*x509.Certificate, error) { return cert, nil },
+		Now:        func() time.Time { return clock },
+	})
+	if err != nil {
+		t.Fatalf("service: %v", err)
+	}
+	probe, err := service.Probe(context.Background(), testPlatformIP, 9094, "operator", "req-1")
+	if err != nil {
+		t.Fatalf("probe: %v", err)
+	}
+	clock = now.Add(ProbeTTL + time.Minute)
+	if _, err := service.Bind(context.Background(), probe.ProbeID, testPlatformIP, "operator", "req-2"); !errors.Is(err, ErrProbeNotFound) {
+		t.Fatalf("expired probe error = %v", err)
+	}
+}
+
+func TestRevokeWritesRevokeIntent(t *testing.T) {
+	now := time.Now().UTC()
+	cert, _ := testCert(t, testPlatformIP, false, now.Add(-time.Hour), now.Add(90*24*time.Hour))
+	service, _ := newTestService(t, cert)
+	if err := service.Revoke(context.Background(), "operator", "req-1"); err != nil {
+		t.Fatalf("revoke: %v", err)
+	}
+	intent := readIntent(t, service)
+	if intent.Action != platform.ActionRevoke || intent.Trust != nil {
+		t.Fatalf("intent = %+v", intent)
+	}
+}
+
+func TestProbeAcceptsOwnerApprovedCALongLivedCertificate(t *testing.T) {
+	cert, _ := testCert(t, testPlatformIP, true,
+		time.Date(2026, 12, 18, 0, 0, 0, 0, time.UTC),
+		time.Date(2125, 11, 24, 0, 0, 0, 0, time.UTC))
+	service, _ := newTestService(t, cert)
+	probe, err := service.Probe(context.Background(), testPlatformIP, 9094, "operator", "req-1")
+	if err != nil {
+		t.Fatalf("probe with owner-approved CA:TRUE/99y certificate: %v", err)
+	}
+	if !probe.IsCA || !strings.Contains(probe.AcceptedRisk, "owner accepted") {
+		t.Fatalf("probe risk disclosure = %+v", probe)
+	}
+}
+
+func TestProbeRejectsInvalidPlatformIP(t *testing.T) {
+	cert, _ := testCert(t, testPlatformIP, false, time.Now().Add(-time.Hour), time.Now().Add(time.Hour))
+	service, _ := newTestService(t, cert)
+	if _, err := service.Probe(context.Background(), "platform.example", 9094, "operator", "req-1"); err == nil {
+		t.Fatal("hostname probe target was accepted")
+	}
+}
+
+func TestProbeCapturesCertificateOverTLS(t *testing.T) {
+	now := time.Now().UTC()
+	cert, key := testCert(t, "127.0.0.1", false, now.Add(-time.Hour), now.Add(time.Hour))
+	pair := tls.Certificate{Certificate: [][]byte{cert.Raw}, PrivateKey: key, Leaf: cert}
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	defer listener.Close()
+	go func() {
+		connection, err := listener.Accept()
+		if err != nil {
+			return
+		}
+		defer connection.Close()
+		server := tls.Server(connection, &tls.Config{MinVersion: tls.VersionTLS12, Certificates: []tls.Certificate{pair}})
+		_ = server.Handshake()
+		_ = server.Close()
+	}()
+	_, portText, _ := net.SplitHostPort(listener.Addr().String())
+	port := 0
+	if _, err := fmtSscanf(portText, &port); err != nil {
+		t.Fatalf("port: %v", err)
+	}
+	captured, err := ProbeCertificate(context.Background(), "127.0.0.1", port)
+	if err != nil {
+		t.Fatalf("probe: %v", err)
+	}
+	if string(captured.Raw) != string(cert.Raw) {
+		t.Fatal("probe captured a different certificate")
+	}
+}
+
+func TestInsecureSkipVerifyOnlyInProbe(t *testing.T) {
+	entries, err := os.ReadDir(".")
+	if err != nil {
+		t.Fatalf("read dir: %v", err)
+	}
+	for _, entry := range entries {
+		name := entry.Name()
+		if !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") || name == "probe.go" {
+			continue
+		}
+		data, err := os.ReadFile(name)
+		if err != nil {
+			t.Fatalf("read %s: %v", name, err)
+		}
+		if strings.Contains(string(data), "InsecureSkipVerify") {
+			t.Fatalf("%s must not disable certificate verification; only probe.go may", name)
+		}
+	}
+}
+
+func TestProbeViewIsSerializableWithoutSecrets(t *testing.T) {
+	now := time.Now().UTC()
+	cert, _ := testCert(t, testPlatformIP, false, now.Add(-time.Hour), now.Add(90*24*time.Hour))
+	service, _ := newTestService(t, cert)
+	probe, err := service.Probe(context.Background(), testPlatformIP, 9094, "operator", "req-1")
+	if err != nil {
+		t.Fatalf("probe: %v", err)
+	}
+	data, err := json.Marshal(probe)
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	for _, forbidden := range []string{"private", "key", "secret", "password"} {
+		if strings.Contains(strings.ToLower(string(data)), forbidden) {
+			t.Fatalf("probe response contains %q: %s", forbidden, data)
+		}
+	}
+}
+
+func fmtSscanf(value string, port *int) (int, error) {
+	return fmt.Sscanf(value, "%d", port)
+}

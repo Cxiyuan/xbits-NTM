@@ -58,6 +58,7 @@ type Runtime interface {
 	PlatformHealth(context.Context, []string) PlatformHealth
 	SystemInfo(context.Context) RuntimeSystemInfo
 	NormalizationDerived(context.Context) NormalizationDerived
+	PlatformTrust(context.Context) PlatformTrustStatus
 	ObserveRestart(context.Context) RestartObservation
 }
 
@@ -80,6 +81,7 @@ type Hooks struct {
 	ApplySuppressionHotFunc   func(context.Context, SuppressionSettings) error
 	ApplyNormalizationFunc    func(context.Context, NormalizationSettings) error
 	PlatformHealthFunc        func(context.Context, []string) PlatformHealth
+	PlatformTrustFunc         func() PlatformTrustStatus
 	ObserveRestartFunc        func(context.Context) RestartObservation
 	NormalizationDerivedFunc  func(context.Context) NormalizationDerived
 	SystemInfoValue           RuntimeSystemInfo
@@ -119,6 +121,15 @@ func (h Hooks) ApplyNormalization(ctx context.Context, value NormalizationSettin
 		return ErrRuntimeUnavailable
 	}
 	return h.ApplyNormalizationFunc(ctx, value)
+}
+
+// PlatformTrust reports the read-only binding projection. Missing wiring means
+// "not bound": the gateway never invents a trust record.
+func (h Hooks) PlatformTrust(context.Context) PlatformTrustStatus {
+	if h.PlatformTrustFunc == nil {
+		return PlatformTrustStatus{ProbePort: 9094}
+	}
+	return h.PlatformTrustFunc()
 }
 
 func (h Hooks) PlatformHealth(ctx context.Context, brokers []string) PlatformHealth {
@@ -224,7 +235,11 @@ func rulesImageSystemSummary(lookup LookupEnv) RulesImageSystemSummary {
 }
 
 func kafkaTransportSummary(lookup LookupEnv) KafkaTransportSystemSummary {
-	tlsConfigured := nullableEnvBoolFirst(lookup, "XBITS_KAFKA_TLS_CONFIGURED", "XBITS_KAFKA_TLS_ENABLED")
+	// The per-service Kafka TLS environment (XBITS_KAFKA_TLS_*) is removed. TLS
+	// is now forced by the platform egress trust binding, so this summary no
+	// longer guesses from an environment flag: the authoritative state is
+	// settings.platform.platform_tls_bound.
+	tlsConfigured := (*bool)(nil)
 	saslConfigured := nullableEnvBoolFirst(lookup, "XBITS_KAFKA_SASL_CONFIGURED")
 	if saslConfigured == nil {
 		if mechanism, ok := lookup("XBITS_KAFKA_SASL_MECHANISM"); ok {

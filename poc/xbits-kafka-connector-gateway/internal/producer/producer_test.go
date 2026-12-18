@@ -2,12 +2,63 @@ package producer
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"errors"
+	"math/big"
+	"net"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	platformtrust "github.com/Cxiyuan/xbits-NTM/poc/platform-trust"
 	"github.com/Cxiyuan/xbits-NTM/poc/xbits-kafka-connector-gateway/internal/routing"
 )
+
+const testPlatformIP = "172.16.196.77"
+
+// testTrustFile writes a synthetic, self-signed platform certificate to a
+// temporary trust record. No real platform key or certificate is committed.
+func testTrustFile(t *testing.T) string {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatalf("generate key: %v", err)
+	}
+	now := time.Now().UTC()
+	template := &x509.Certificate{
+		SerialNumber:          big.NewInt(now.UnixNano()),
+		Subject:               pkix.Name{CommonName: testPlatformIP},
+		NotBefore:             now.Add(-time.Hour),
+		NotAfter:              now.Add(90 * 24 * time.Hour),
+		KeyUsage:              x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		BasicConstraintsValid: true,
+		IPAddresses:           []net.IP{net.ParseIP(testPlatformIP)},
+	}
+	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
+	if err != nil {
+		t.Fatalf("create certificate: %v", err)
+	}
+	cert, err := x509.ParseCertificate(der)
+	if err != nil {
+		t.Fatalf("parse certificate: %v", err)
+	}
+	trust, err := platformtrust.New(testPlatformIP, cert, now, "test-operator")
+	if err != nil {
+		t.Fatalf("trust: %v", err)
+	}
+	path := filepath.Join(t.TempDir(), "trust.json")
+	if err := platformtrust.WriteAtomic(path, trust, platformtrust.WriteOptions{Mode: 0o600, UID: os.Getuid(), GID: os.Getgid()}); err != nil {
+		t.Fatalf("write trust: %v", err)
+	}
+	return path
+}
 
 func TestConfigValidationAndDefaults(t *testing.T) {
 	cfg := Config{Brokers: []string{"127.0.0.1:9092"}}.Normalize()
@@ -23,7 +74,7 @@ func TestConfigValidationAndDefaults(t *testing.T) {
 		{Brokers: []string{""}},
 		{Brokers: []string{"127.0.0.1:9092"}, MaxAttempts: 101},
 		{Brokers: []string{"127.0.0.1:9092"}, DeliveryTimeoutMS: 300001},
-		{Brokers: []string{"127.0.0.1:9092"}, TLS: TLSConfig{Enabled: true, CertFile: "/tmp/cert.pem"}},
+		{Brokers: []string{"127.0.0.1:9092"}, LegacyTLS: &LegacyTLSConfig{Enabled: true, CertFile: "/tmp/cert.pem"}},
 		{Brokers: []string{"127.0.0.1:9092"}, SASL: SASLConfig{Mechanism: "kerberos"}},
 	}
 	for _, bad := range cases {
@@ -41,7 +92,7 @@ func TestConfigValidationAndDefaults(t *testing.T) {
 	if err := uninitialised.Probe(context.Background()); err == nil {
 		t.Fatal("Probe without client must fail")
 	}
-	kp, err := NewKafkaProducer(Config{Brokers: []string{"127.0.0.1:1"}})
+	kp, err := NewKafkaProducerWithTrustFile(Config{Brokers: []string{testPlatformIP + ":1"}}, testTrustFile(t))
 	if err != nil {
 		t.Fatalf("construct producer: %v", err)
 	}
@@ -124,5 +175,30 @@ func TestNullProducerStatsState(t *testing.T) {
 	}
 	if stats := null.Stats(); stats.State != "unconfigured" || stats.Produced != 1 {
 		t.Fatalf("null producer stats=%+v", stats)
+	}
+}
+
+func TestPlatformTrustIsMandatoryForKafka(t *testing.T) {
+	cfg := Config{Brokers: []string{testPlatformIP + ":9092"}}
+	if _, err := NewKafkaProducerWithTrustFile(cfg, filepath.Join(t.TempDir(), "missing.json")); !errors.Is(err, platformtrust.ErrNoTrust) {
+		t.Fatalf("missing trust error = %v, want ErrNoTrust", err)
+	}
+	trustPath := testTrustFile(t)
+	if _, err := NewKafkaProducerWithTrustFile(cfg, trustPath); err != nil {
+		t.Fatalf("bound platform broker rejected: %v", err)
+	}
+	for _, broker := range []string{"10.0.0.1:9092", "127.0.0.1:9092", "172.16.196.78:9092"} {
+		if _, err := NewKafkaProducerWithTrustFile(Config{Brokers: []string{broker}}, trustPath); err == nil {
+			t.Fatalf("non-platform broker %q was accepted", broker)
+		}
+	}
+	// Per-service TLS is removed outright; a legacy block fails closed rather
+	// than downgrading to plaintext.
+	legacy := Config{Brokers: []string{testPlatformIP + ":9092"}, LegacyTLS: &LegacyTLSConfig{Enabled: false}}
+	if err := legacy.Validate(); err == nil || !strings.Contains(err.Error(), "kafka.tls is removed") {
+		t.Fatalf("legacy tls error = %v", err)
+	}
+	if _, err := NewKafkaProducerWithTrustFile(Config{Brokers: []string{""}}, trustPath); err == nil {
+		t.Fatal("empty broker was accepted")
 	}
 }
