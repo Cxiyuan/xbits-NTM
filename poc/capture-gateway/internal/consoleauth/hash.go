@@ -19,10 +19,7 @@ const (
 	defaultKeyBytes           = 32
 )
 
-var (
-	ErrPasswordRecordInvalid = errors.New("console password record is invalid")
-	errPasswordMismatch      = errors.New("console password mismatch")
-)
+var ErrPasswordRecordInvalid = errors.New("console password record is invalid")
 
 // PasswordRecord is the only password material stored on disk. It deliberately
 // carries no plaintext and no reversible material.

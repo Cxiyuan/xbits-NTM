@@ -591,7 +591,9 @@ SSH maintenance window
   GET/PUT /v1/system/ssh-maintenance expose a fixed <=24h root password login
   window. Opening re-authenticates the admin password, derives
   root = admin_password + ".xbit@probe" and writes
-  /etc/ssh/sshd_config.d/00-xbits-maintenance.conf. Closing, expiry, the boot
+  /etc/ssh/sshd_config.d/00-xbits-maintenance.conf. A password change while the
+  window is open re-derives root and keeps expires_at unchanged; with the window
+  closed or expired it leaves root locked and only updates the admin password. Closing, expiry, the boot
   guard and any failure both restore the four "no" gates and lock root with
   passwd -l root. The gateway process is not the timer:
   xbits-console-ssh-expiry.timer runs every minute and

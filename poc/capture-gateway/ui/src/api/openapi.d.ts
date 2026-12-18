@@ -1155,9 +1155,11 @@ export interface components {
             password_changed_at: components["schemas"]["Timestamp"];
             /**
              * Format: date-time
-             * @description Timestamp of the last root credential creation, or null when no SSH maintenance window has been opened (root is locked).
+             * @description Timestamp of THIS password change's root re-derivation, or null when root was not re-derived. It is not the historical last-rotation time.
              */
             root_password_rotated_at: string | null;
+            /** @description True when this change re-derived root because the SSH maintenance window was active (expires_at unchanged); false when root stays locked and a later ssh-enable derives it from the new password. */
+            root_password_rotated: boolean;
             session: components["schemas"]["UiSession"];
         };
         SshMaintenanceState: {

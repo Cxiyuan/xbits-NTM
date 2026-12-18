@@ -75,7 +75,9 @@ func seedAccount(t *testing.T, vault *Vault, server *HelperServer) string {
 		t.Fatalf("seed: %v", err)
 	}
 	if server != nil {
-		server.deliverBootstrapToken(result.BootstrapToken)
+		if err := server.deliverBootstrapToken(result.BootstrapToken); err != nil {
+			t.Fatalf("deliver bootstrap token: %v", err)
+		}
 	}
 	return result.BootstrapToken
 }
@@ -384,5 +386,130 @@ func TestAuditLedgerRejectsSecretsAndChains(t *testing.T) {
 	}
 	if first == second {
 		t.Fatal("each audit append must return a distinct receipt")
+	}
+}
+
+func setSSHWindow(t *testing.T, vault *Vault, active bool, offset time.Duration) time.Time {
+	t.Helper()
+	state, err := vault.Store.LoadState()
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	opened := now.Add(-time.Hour)
+	expires := now.Add(offset)
+	if !active {
+		expires = now.Add(-time.Minute)
+	}
+	state.SSH = SSHMaintenanceState{Enabled: true, OpenedAt: &opened, ExpiresAt: &expires, OpenedBy: "admin"}
+	if err := vault.Store.SaveState(state); err != nil {
+		t.Fatal(err)
+	}
+	return expires
+}
+
+func commissionAccount(t *testing.T, vault *Vault, host Host) string {
+	t.Helper()
+	token := seedAccount(t, vault, nil)
+	_, err := vault.ChangePassword(context.Background(), ChangeRequest{
+		Username: PrincipalAdminID, CurrentPassword: DefaultPassword, NewPassword: "correct-horse-battery",
+		BootstrapToken: token, RequestID: "req-commission",
+	}, host)
+	if err != nil {
+		t.Fatalf("commission: %v", err)
+	}
+	return "correct-horse-battery"
+}
+
+func TestChangePasswordWithActiveWindowRecomputesRootKeepsExpiry(t *testing.T) {
+	vault, host, _ := newTestVault(t)
+	current := commissionAccount(t, vault, host)
+	expires := setSSHWindow(t, vault, true, time.Hour)
+	host.rotations = nil
+
+	result, err := vault.ChangePassword(context.Background(), ChangeRequest{
+		Username: PrincipalAdminID, CurrentPassword: current, NewPassword: "another-strong-password",
+		RequestID: "req-window-open",
+	}, host)
+	if err != nil {
+		t.Fatalf("change password with active window: %v", err)
+	}
+	if len(host.rotations) != 1 || host.rotations[0] != "another-strong-password"+RootPasswordSuffix {
+		t.Fatalf("root must be recomputed from the new password: %v", host.rotations)
+	}
+	if !result.RootPasswordRotated || result.RootPasswordRotatedAt == nil {
+		t.Fatalf("result must report this rotation: %+v", result)
+	}
+	if host.locks != 0 {
+		t.Fatal("an active window must not be closed or root locked by a password change")
+	}
+	state, err := vault.Store.LoadState()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !state.SSH.Enabled || state.SSH.ExpiresAt == nil || !state.SSH.ExpiresAt.Equal(expires) {
+		t.Fatalf("the window and expires_at must stay unchanged: %+v", state.SSH)
+	}
+}
+
+func TestChangePasswordWithClosedWindowDoesNotTouchRoot(t *testing.T) {
+	vault, host, _ := newTestVault(t)
+	current := commissionAccount(t, vault, host)
+	host.rotations = nil
+	host.locks = 0
+
+	result, err := vault.ChangePassword(context.Background(), ChangeRequest{
+		Username: PrincipalAdminID, CurrentPassword: current, NewPassword: "another-strong-password",
+	}, host)
+	if err != nil {
+		t.Fatalf("change password with closed window: %v", err)
+	}
+	if len(host.rotations) != 0 || host.locks != 0 {
+		t.Fatalf("a closed window must not touch root: rotations=%v locks=%d", host.rotations, host.locks)
+	}
+	if result.RootPasswordRotated || result.RootPasswordRotatedAt != nil {
+		t.Fatalf("result must say root was not recomputed: %+v", result)
+	}
+}
+
+func TestChangePasswordWithExpiredWindowDoesNotTouchRoot(t *testing.T) {
+	vault, host, _ := newTestVault(t)
+	current := commissionAccount(t, vault, host)
+	setSSHWindow(t, vault, false, 0)
+	host.rotations = nil
+
+	result, err := vault.ChangePassword(context.Background(), ChangeRequest{
+		Username: PrincipalAdminID, CurrentPassword: current, NewPassword: "another-strong-password",
+	}, host)
+	if err != nil {
+		t.Fatalf("change password with expired window: %v", err)
+	}
+	if len(host.rotations) != 0 || result.RootPasswordRotated {
+		t.Fatalf("an expired window must not recompute root: %+v", result)
+	}
+}
+
+func TestChangePasswordRootFailureLeavesAdminUnchanged(t *testing.T) {
+	vault, host, _ := newTestVault(t)
+	current := commissionAccount(t, vault, host)
+	expires := setSSHWindow(t, vault, true, time.Hour)
+	host.failRotate = errors.New("chpasswd unavailable")
+
+	_, err := vault.ChangePassword(context.Background(), ChangeRequest{
+		Username: PrincipalAdminID, CurrentPassword: current, NewPassword: "another-strong-password",
+	}, host)
+	if !errors.Is(err, ErrRootRotationFailed) {
+		t.Fatalf("expected ErrRootRotationFailed, got %v", err)
+	}
+	verify, err := vault.Verify(PrincipalAdminID, current)
+	if err != nil || !verify.Match {
+		t.Fatalf("admin password must stay unchanged: %+v err=%v", verify, err)
+	}
+	state, err := vault.Store.LoadState()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !state.SSH.Enabled || state.SSH.ExpiresAt == nil || !state.SSH.ExpiresAt.Equal(expires) {
+		t.Fatalf("a failed rotation must leave the window unchanged: %+v", state.SSH)
 	}
 }

@@ -2485,15 +2485,21 @@ components:
     PasswordChangeResponse:
       type: object
       additionalProperties: false
-      required: [password_changed_at, root_password_rotated_at, session]
+      required: [password_changed_at, root_password_rotated_at, root_password_rotated, session]
       properties:
         password_changed_at: {$ref: "#/components/schemas/Timestamp"}
         root_password_rotated_at:
           type: [string, "null"]
           format: date-time
           description: >-
-            Timestamp of the last root credential creation, or null when no SSH
-            maintenance window has been opened (root is locked).
+            Timestamp of THIS password change's root re-derivation, or null when
+            root was not re-derived. It is not the historical last-rotation time.
+        root_password_rotated:
+          type: boolean
+          description: >-
+            True when this change re-derived root because the SSH maintenance
+            window was active (expires_at unchanged); false when root stays
+            locked and a later ssh-enable derives it from the new password.
         session: {$ref: "#/components/schemas/UiSession"}
     SshMaintenanceState:
       type: object

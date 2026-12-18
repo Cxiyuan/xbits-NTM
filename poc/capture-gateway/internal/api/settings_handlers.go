@@ -59,10 +59,6 @@ type settingsIdentity struct {
 	csrfToken   string
 }
 
-func isSettingsPath(path string) bool {
-	return path == "/v1/settings" || strings.HasPrefix(path, "/v1/settings/")
-}
-
 func (s *Server) settingsSnapshot(writer http.ResponseWriter, request *http.Request) {
 	service, authenticator := s.settingsRuntime()
 	if _, ok := s.authorizeSettingsRequest(writer, request, settingsPermissionRead, false, authenticator); !ok {

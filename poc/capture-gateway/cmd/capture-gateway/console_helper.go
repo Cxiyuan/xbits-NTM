@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"net"
 	"os"
-	"strconv"
 	"strings"
 	"time"
 
@@ -150,19 +149,6 @@ func systemdConnection() (net.Conn, error) {
 		return nil, fmt.Errorf("adopt systemd console helper connection: %w", err)
 	}
 	return conn, nil
-}
-
-// consoleEnvInt reads an optional bounded integer environment override.
-func consoleEnvInt(name string, fallback int) int {
-	raw := strings.TrimSpace(os.Getenv(name))
-	if raw == "" {
-		return fallback
-	}
-	value, err := strconv.Atoi(raw)
-	if err != nil || value <= 0 {
-		return fallback
-	}
-	return value
 }
 
 func signalContext() (context.Context, context.CancelFunc) {

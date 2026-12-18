@@ -190,14 +190,7 @@ func (s *HelperServer) changePassword(ctx context.Context, request Request, peer
 		payload.Username = PrincipalAdminID
 	}
 	s.auditIntent("console.password_change", payload.Username, payload.RequestID, peerUID, nil)
-	result, err := s.Vault.ChangePassword(ctx, ChangeRequest{
-		Username:         payload.Username,
-		CurrentPassword:  payload.CurrentPassword,
-		NewPassword:      payload.NewPassword,
-		BootstrapToken:   payload.BootstrapToken,
-		ExpectedRevision: payload.ExpectedRevision,
-		RequestID:        payload.RequestID,
-	}, s.Host)
+	result, err := s.Vault.ChangePassword(ctx, ChangeRequest(payload), s.Host)
 	if err != nil {
 		return s.mapChangePasswordError(err, &request, peerUID)
 	}
@@ -205,7 +198,7 @@ func (s *HelperServer) changePassword(ctx context.Context, request Request, peer
 	_ = s.Vault.Store.RemoveBootstrapToken()
 	s.audit("console.password_change", "succeeded", payload.Username, payload.RequestID, peerUID, map[string]any{
 		"password_revision":     result.PasswordRevision,
-		"root_password_rotated": false,
+		"root_password_rotated": result.RootPasswordRotated,
 	})
 	return s.success(&request, result)
 }
@@ -285,7 +278,7 @@ func (s *HelperServer) sshEnable(ctx context.Context, request Request, peerUID u
 			response = s.failure(CodeSSH, "the ssh expiry timer is not active; refusing to open a window it cannot close", &request, peerUID)
 			return nil
 		}
-		hours := payload.Hours
+		hours := max(payload.Hours, 0)
 		if hours < 1 || hours > 24 {
 			hours = 24
 		}
@@ -423,10 +416,7 @@ func (s *HelperServer) reconcile(ctx context.Context, request Request, peerUID u
 	if err != nil {
 		return s.failure(CodeState, "console state is unreadable", &request, peerUID)
 	}
-	rollback := false
-	if state.SSH.Enabled && state.SSH.OpenedAt != nil && now.Before(state.SSH.OpenedAt.Add(-5*time.Minute)) {
-		rollback = true
-	}
+	rollback := state.SSH.Enabled && state.SSH.OpenedAt != nil && now.Before(state.SSH.OpenedAt.Add(-5*time.Minute))
 	if !state.SSH.Enabled && !state.SSH.DisablePending {
 		return s.success(&request, state.SSH.Status(now))
 	}

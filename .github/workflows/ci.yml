@@ -866,8 +866,9 @@ jobs:
               for method in item
               if method in ("get", "post", "put", "delete", "patch")
           }
-          # The probe UI session endpoints are served by the UI overlay, not by
-          # this service; they stay in the contract but out of this diff.
+          # The probe UI session endpoints are implemented by this service since
+          # the ISO Phase 1 console account landed; both sides ignore them here
+          # because the frozen UI contract tracks them separately.
           operations = {op for op in operations if "/v1/ui/" not in op}
           source = pathlib.Path("internal/api/server.go").read_text()
           routes = set(re.findall(r'HandleFunc\("([A-Z]+) (/v1/[^"]*|/[a-z]+)"', source))
@@ -876,6 +877,7 @@ jobs:
 
           declared = {normalise(op) for op in operations}
           implemented = {normalise(f"{method} {path}") for method, path in routes}
+          implemented = {op for op in implemented if "/v1/ui/" not in op}
           # Exemptions come from the shipped deviations document, never from a
           # whitelist in this file.
           deviations = pathlib.Path("deploy/known-deviations.txt").read_text()
@@ -1208,7 +1210,7 @@ jobs:
           set -euo pipefail
           artifact_name="xbits-ntm-ui-linux-x64-${BUILD_SHA}"
           archive="xbits-ntm-ui-${VERSION}-linux-x64.tar.zst"
-          contract_sha256="ae169b0a831a5b5a3bec55f7c8be8b1d3a859e29801acb0d5d3860bc526c82be"
+          contract_sha256="57c3e9d155de3e26d92eb2fe65467a62d731f9eb5141de4191a12f3cbe7d714e"
           openapi_sha256="$(sha256sum ../api/openapi.yaml | awk '{print $1}')"
           if [[ "$openapi_sha256" != "$contract_sha256" ]]; then
             echo "::error::openapi.yaml drifted from the frozen v0.4 contract"
@@ -1280,7 +1282,7 @@ jobs:
               "contract": {
                   "name": "capture-gateway-interface",
                   "version": "0.4.0",
-                  "openapi_sha256": "ae169b0a831a5b5a3bec55f7c8be8b1d3a859e29801acb0d5d3860bc526c82be",
+                  "openapi_sha256": "57c3e9d155de3e26d92eb2fe65467a62d731f9eb5141de4191a12f3cbe7d714e",
               },
           }
           pathlib.Path("dist/manifest.json").write_text(

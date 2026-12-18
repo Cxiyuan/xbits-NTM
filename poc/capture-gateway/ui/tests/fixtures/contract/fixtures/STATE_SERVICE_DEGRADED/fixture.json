@@ -3,7 +3,7 @@
   "case": "STATE_SERVICE_DEGRADED",
   "artifact_name": "capture-gateway-ui-fixtures-0.4.0-032e2b465e72054bbfb9c9ca042805cd5a9bbc8a",
   "contract_version": "0.4.0",
-  "openapi_sha256": "ae169b0a831a5b5a3bec55f7c8be8b1d3a859e29801acb0d5d3860bc526c82be",
+  "openapi_sha256": "57c3e9d155de3e26d92eb2fe65467a62d731f9eb5141de4191a12f3cbe7d714e",
   "head_sha": "032e2b465e72054bbfb9c9ca042805cd5a9bbc8a",
   "generator_version": "1.0.0",
   "selection": {

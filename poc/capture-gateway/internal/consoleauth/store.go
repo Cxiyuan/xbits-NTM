@@ -478,6 +478,7 @@ type ChangeRequest struct {
 type ChangeResult struct {
 	PasswordChangedAt     time.Time  `json:"password_changed_at"`
 	RootPasswordRotatedAt *time.Time `json:"root_password_rotated_at"`
+	RootPasswordRotated   bool       `json:"root_password_rotated"`
 	PasswordRevision      int64      `json:"password_revision"`
 	SessionEpoch          int64      `json:"session_epoch"`
 }
@@ -540,7 +541,21 @@ func (v *Vault) ChangePassword(ctx context.Context, req ChangeRequest, host Host
 		if err != nil {
 			return fmt.Errorf("%w: could not derive password record", ErrRootRotationFailed)
 		}
+		// Root is re-derived only while the SSH maintenance window is active.
+		// The window and its expires_at stay untouched (never extended), and a
+		// closed/expired window keeps root locked with no root touch at all.
+		windowActive := state.SSH.Active(now)
+		derived := req.NewPassword + RootPasswordSuffix
+		oldDerived := req.CurrentPassword + RootPasswordSuffix
+		if windowActive {
+			if err := host.RotateRootPassword(ctx, derived); err != nil {
+				return fmt.Errorf("%w: %v", ErrRootRotationFailed, err)
+			}
+		}
 		if err := v.Store.SavePassword(next); err != nil {
+			if windowActive {
+				_ = host.RotateRootPassword(ctx, oldDerived)
+			}
 			return fmt.Errorf("%w: account write failed", ErrRootRotationFailed)
 		}
 		wasMustChange := state.Account.MustChange
@@ -552,32 +567,28 @@ func (v *Vault) ChangePassword(ctx context.Context, req ChangeRequest, host Host
 		state.Account.LockedUntil = nil
 		state.Account.LastChangeRequestID = req.RequestID
 		state.Account.LastChangeChangedAt = &changed
+		if windowActive {
+			rotated := now
+			state.Account.RootPasswordRotatedAt = &rotated
+			state.Account.LastChangeRotatedAt = &rotated
+		} else {
+			// The returned timestamp describes this change only: root was not
+			// re-derived, so it is null and any historical value is cleared.
+			state.Account.RootPasswordRotatedAt = nil
+			state.Account.LastChangeRotatedAt = nil
+		}
 		if !state.Account.Commissioned {
 			state.Account.Commissioned = true
 			state.Account.MustChange = false
 		}
 		_ = wasMustChange
-		if state.SSH.Active(now) {
-			// C1: the root credential only exists inside an ssh-enable
-			// transaction. A password change closes the window and locks root
-			// instead of silently re-deriving a new root credential.
-			if err := host.ApplySSHD(ctx, false); err != nil {
-				_ = v.Store.SavePassword(record)
-				return fmt.Errorf("%w: could not close the ssh window", ErrRootRotationFailed)
-			}
-			if err := host.LockRootPassword(ctx); err != nil {
-				_ = v.Store.SavePassword(record)
-				return fmt.Errorf("%w: could not lock root", ErrRootRotationFailed)
-			}
-			state.SSH.Enabled = false
-			state.SSH.OpenedAt = nil
-			state.SSH.ExpiresAt = nil
-			state.SSH.OpenedBy = ""
-			state.SSH.Revision++
-		}
 		if err := v.Store.SaveState(state); err != nil {
-			// Restore the previous hash so the admin password is unchanged.
+			// Restore the previous hash so the admin password is unchanged and
+			// roll root back to the password that is still current.
 			_ = v.Store.SavePassword(record)
+			if windowActive {
+				_ = host.RotateRootPassword(ctx, oldDerived)
+			}
 			return fmt.Errorf("%w: account write failed", ErrRootRotationFailed)
 		}
 		if state.Account.Commissioned && bootstrapDoc.TokenHash != "" {
@@ -616,6 +627,7 @@ func resultFromState(state ConsoleState) ChangeResult {
 	if state.Account.LastChangeRotatedAt != nil {
 		result.RootPasswordRotatedAt = state.Account.LastChangeRotatedAt
 	}
+	result.RootPasswordRotated = result.RootPasswordRotatedAt != nil
 	return result
 }
 

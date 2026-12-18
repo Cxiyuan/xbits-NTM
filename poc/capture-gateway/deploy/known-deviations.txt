@@ -158,7 +158,11 @@ block below, so an endpoint can only be exempted by listing it here.
 - **Root credential lifecycle**: root is locked by default. `root` is created
   only inside the `ssh-enable` transaction (admin password re-authentication +
   `chpasswd` + `sshd -t`/`sshd -T` + reload) with
-  `root = admin_password + ".xbit@probe"`. `disable`, expiry, the boot guard and
+  `root = admin_password + ".xbit@probe"`. A password change re-derives root in
+  the same flock/txn only while the window is active, keeps `expires_at`
+  unchanged and reports `root_password_rotated=true`; with a closed or expired
+  window it does not touch root and reports `root_password_rotated=false` with
+  `root_password_rotated_at=null`. `disable`, expiry, the boot guard and
   any failure path run `passwd -l root` and leave
   `/etc/ssh/sshd_config.d/00-xbits-maintenance.conf` with
   `PermitRootLogin no` / `PasswordAuthentication no` /

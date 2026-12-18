@@ -13,10 +13,6 @@ import (
 // facade. Credential checks and privileged host actions always go to the root
 // helper over its AF_UNIX socket; the gateway never reads the password hash.
 func buildConsoleService(ctx context.Context, logger *slog.Logger) *consoleauth.Service {
-	stateDir := strings.TrimSpace(os.Getenv("XBITS_CONSOLE_STATE_DIR"))
-	if stateDir == "" {
-		stateDir = consoleauth.DefaultStateDir
-	}
 	socketPath := strings.TrimSpace(os.Getenv("XBITS_CONSOLE_HELPER_SOCKET"))
 	if socketPath == "" {
 		socketPath = consoleauth.DefaultSocketPath

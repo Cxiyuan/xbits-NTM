@@ -262,6 +262,7 @@ func (s *Service) Logout(token string) {
 type PasswordChangeResult struct {
 	PasswordChangedAt     time.Time
 	RootPasswordRotatedAt *time.Time
+	RootPasswordRotated   bool
 	Session               Session
 	PasswordRevision      int64
 	SessionEpoch          int64
@@ -329,6 +330,7 @@ func (s *Service) ChangePassword(ctx context.Context, current Session, currentPa
 	return PasswordChangeResult{
 		PasswordChangedAt:     result.PasswordChangedAt,
 		RootPasswordRotatedAt: result.RootPasswordRotatedAt,
+		RootPasswordRotated:   result.RootPasswordRotated,
 		Session:               session,
 		PasswordRevision:      result.PasswordRevision,
 		SessionEpoch:          result.SessionEpoch,

@@ -70,8 +70,11 @@ func (f *fakeConsole) ChangePassword(_ context.Context, current consoleauth.Sess
 		return consoleauth.PasswordChangeResult{}, f.changeErr
 	}
 	changed := time.Now().UTC()
+	rotated := changed
 	return consoleauth.PasswordChangeResult{
-		PasswordChangedAt: changed,
+		PasswordChangedAt:     changed,
+		RootPasswordRotated:   true,
+		RootPasswordRotatedAt: &rotated,
 		Session: consoleauth.Session{
 			Token: "rotated-token", CSRF: "rotated-csrf", PrincipalID: current.PrincipalID, Role: current.Role,
 			Permissions:   []string{consoleauth.PermissionSettingsRead, consoleauth.PermissionSettingsWrite},
@@ -238,6 +241,9 @@ func TestPasswordChangeContract(t *testing.T) {
 	response := serveConsole(server, request)
 	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `"session"`) {
 		t.Fatalf("change password = %d %s", response.Code, response.Body.String())
+	}
+	if !strings.Contains(response.Body.String(), `"root_password_rotated":true`) {
+		t.Fatalf("change password must report this rotation explicitly: %s", response.Body.String())
 	}
 	if console.lastBootstrap != "tok" || console.lastRequestID != "change-1" {
 		t.Fatalf("bootstrap token/request id not forwarded: %q %q", console.lastBootstrap, console.lastRequestID)

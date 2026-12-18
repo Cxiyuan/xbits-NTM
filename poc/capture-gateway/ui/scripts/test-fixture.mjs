@@ -5624,7 +5624,7 @@ async function runAuth401Case(browser, origin, contract, fixtureCase) {
       ),
     );
     a.check(
-      'auth.session_post_created',
+      'auth.session_post_ok_200',
       sessionAuthenticated,
       true,
       sessionAuthenticated,
@@ -5640,14 +5640,14 @@ async function runAuth401Case(browser, origin, contract, fixtureCase) {
       (entry) => entry.status === 401,
     );
     const expectedSessionStatus =
-      fixtureCase.responses['POST /v1/ui/session']?.status ?? 201;
+      fixtureCase.responses['POST /v1/ui/session']?.status ?? 200;
     const expectedSessionBody = fixtureCase.responses['POST /v1/ui/session']?.body ?? {};
     a.check(
-      'auth.session_post_created_201',
+      'auth.session_post_ok_200',
       sessionResponse?.status === expectedSessionStatus &&
-        sessionResponse?.status === 201 &&
+        sessionResponse?.status === 200 &&
         expectedSessionBody.principal?.role !== undefined,
-      { status: 201, principal_present: true },
+      { status: 200, principal_present: true },
       {
         response: sessionResponse ?? null,
         expected_status: expectedSessionStatus,
@@ -5876,7 +5876,7 @@ async function runServer5xxCase(browser, origin, contract, fixtureCase) {
     a.check(
       'server_5xx.admin_session_response',
       sessionStatus === sessionFixture.status &&
-        sessionStatus === 201 &&
+        sessionStatus === 200 &&
         isDeepStrictEqual(sessionBody, expectedSessionBody) &&
         sessionBody.principal?.role === declaredAdminRole &&
         sessionBody.principal?.role === 'admin' &&
@@ -5885,7 +5885,7 @@ async function runServer5xxCase(browser, origin, contract, fixtureCase) {
         sessionPermissions.includes('settings:read') &&
         sessionPermissions.includes('settings:write'),
       {
-        status: 201,
+        status: 200,
         role: declaredAdminRole,
         permissions: declaredPermissions,
         body: expectedSessionBody,

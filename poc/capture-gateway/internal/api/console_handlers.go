@@ -242,6 +242,7 @@ func (s *Server) changeUiPassword(writer http.ResponseWriter, request *http.Requ
 	writeJSON(writer, http.StatusOK, map[string]any{
 		"password_changed_at":      result.PasswordChangedAt.UTC().Format(time.RFC3339),
 		"root_password_rotated_at": rootRotatedAt,
+		"root_password_rotated":    result.RootPasswordRotated,
 		"session":                  sessionResponse(result.Session),
 	})
 }
