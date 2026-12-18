@@ -741,6 +741,486 @@ except (OSError, ValueError) as exc:
     print(f"ERR cannot read {manifest_path}: {exc}")
     sys.exit(1)
 
+if not isinstance(manifest, dict) or not isinstance(manifest.get("images"), list):
+    print(f"ERR {manifest_path} must contain an images list")
+    sys.exit(1)
+
+# The historical inventory remains a local-only input. Any Actions marker makes
+# the complete evidence contract mandatory, so deleting evidence_source cannot
+# turn provenance verification into a silent no-op.
+import hashlib
+import re
+import zipfile
+from pathlib import Path
+
+actions_markers = {
+    "head_sha",
+    "run_id",
+    "run_attempt",
+    "run_url",
+    "workflow_run",
+    "source_manifest",
+    "aggregate_artifact",
+    "base_inventory",
+    "derived_from_aggregate",
+    "evidence_source",
+}
+actions_intent = manifest.get("local_only") is False or any(
+    field in manifest for field in actions_markers
+)
+local_inventory = manifest.get("local_only") is True and not any(
+    field in manifest for field in actions_markers
+)
+provenance_errors = []
+
+
+def sha256_bytes(value):
+    return hashlib.sha256(value).hexdigest()
+
+
+def sha256_path(path):
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def evidence_object(name):
+    value = manifest.get(name)
+    if not isinstance(value, dict):
+        provenance_errors.append(f"{name} metadata is missing")
+        return None
+    return value
+
+
+if not actions_intent and not local_inventory:
+    provenance_errors.append(
+        "manifest must declare local_only=true or complete GitHub Actions provenance"
+    )
+
+if actions_intent:
+    if manifest.get("evidence_source") != "github_actions":
+        provenance_errors.append("evidence_source must be github_actions")
+    if manifest.get("status") != "pass" or manifest.get("local_only") is not False:
+        provenance_errors.append("status must be pass and local_only must be false")
+
+    head_sha = manifest.get("head_sha")
+    if not isinstance(head_sha, str) or re.fullmatch(r"[0-9a-f]{40}", head_sha) is None:
+        provenance_errors.append("head_sha must be a full lowercase commit SHA")
+        head_sha = None
+    run_id = manifest.get("run_id")
+    if isinstance(run_id, bool) or not isinstance(run_id, (str, int)) or not str(
+        run_id
+    ).isdigit():
+        provenance_errors.append("run_id must be numeric")
+        run_id = None
+    run_attempt = manifest.get("run_attempt")
+    if isinstance(run_attempt, bool) or not isinstance(run_attempt, int) or run_attempt < 1:
+        provenance_errors.append("run_attempt must be a positive integer")
+        run_attempt = None
+    run_url = manifest.get("run_url")
+    run_url_match = (
+        re.fullmatch(
+            r"https://github\.com/Cxiyuan/xbits-NTM/actions/runs/[0-9]+", run_url
+        )
+        if isinstance(run_url, str)
+        else None
+    )
+    if run_url_match is None:
+        provenance_errors.append(
+            "run_url must identify a GitHub Actions run in Cxiyuan/xbits-NTM"
+        )
+        run_url = None
+    elif run_id is not None and run_url.rsplit("/", 1)[-1] != str(run_id):
+        provenance_errors.append("run_url id must match run_id")
+
+    workflow_run = evidence_object("workflow_run")
+    if workflow_run is not None:
+        if (
+            run_id is None
+            or str(workflow_run.get("id")) != str(run_id)
+            or workflow_run.get("attempt") != run_attempt
+            or workflow_run.get("head_sha") != head_sha
+            or workflow_run.get("url") != run_url
+            or workflow_run.get("path") != ".github/workflows/engine-images.yml"
+        ):
+            provenance_errors.append("workflow_run does not match the manifest coordinates")
+
+    source_manifest = evidence_object("source_manifest")
+    source_sha = None
+    if source_manifest is not None:
+        if source_manifest.get("name") != "images.json":
+            provenance_errors.append("source_manifest.name must be images.json")
+        if source_manifest.get("packaged_name") != "engine-images-source.json":
+            provenance_errors.append(
+                "source_manifest.packaged_name must be engine-images-source.json"
+            )
+        source_sha = source_manifest.get("sha256")
+        if not isinstance(source_sha, str) or re.fullmatch(
+            r"[0-9a-f]{64}", source_sha
+        ) is None:
+            provenance_errors.append("source_manifest.sha256 is invalid")
+            source_sha = None
+
+    base_inventory = evidence_object("base_inventory")
+    base_sha = None
+    if base_inventory is not None:
+        if base_inventory.get("name") != "engine-images-base.json":
+            provenance_errors.append("base_inventory.name must be engine-images-base.json")
+        if base_inventory.get("packaged_name") != "engine-images-base.json":
+            provenance_errors.append(
+                "base_inventory.packaged_name must be engine-images-base.json"
+            )
+        base_sha = base_inventory.get("sha256")
+        if not isinstance(base_sha, str) or re.fullmatch(r"[0-9a-f]{64}", base_sha) is None:
+            provenance_errors.append("base_inventory.sha256 is invalid")
+            base_sha = None
+
+    aggregate_artifact = evidence_object("aggregate_artifact")
+    aggregate_sha = None
+    if aggregate_artifact is not None:
+        if not str(aggregate_artifact.get("id", "")).isdigit():
+            provenance_errors.append("aggregate_artifact.id must be numeric")
+        expected_artifact_name = (
+            f"engine-images-linux-amd64-{head_sha}" if head_sha else None
+        )
+        if aggregate_artifact.get("name") != expected_artifact_name:
+            provenance_errors.append("aggregate_artifact.name does not match head_sha")
+        if aggregate_artifact.get("packaged_name") != "engine-images-artifact.zip":
+            provenance_errors.append(
+                "aggregate_artifact.packaged_name must be engine-images-artifact.zip"
+            )
+        aggregate_digest = aggregate_artifact.get("digest")
+        if not isinstance(aggregate_digest, str) or re.fullmatch(
+            r"sha256:[0-9a-f]{64}", aggregate_digest
+        ) is None:
+            provenance_errors.append("aggregate_artifact.digest is invalid")
+        else:
+            aggregate_sha = aggregate_digest.removeprefix("sha256:")
+
+    derived = evidence_object("derived_from_aggregate")
+    derived_sha = None
+    if derived is not None:
+        if derived.get("transformation") != "capture-preflight-enrichment-v2":
+            provenance_errors.append("derived_from_aggregate.transformation is invalid")
+        engine_images = derived.get("engine_images")
+        if not isinstance(engine_images, dict):
+            provenance_errors.append("derived_from_aggregate.engine_images is missing")
+        else:
+            if engine_images.get("name") != "engine-images.json":
+                provenance_errors.append(
+                    "derived_from_aggregate.engine_images.name must be engine-images.json"
+                )
+            derived_sha = engine_images.get("sha256")
+            if not isinstance(derived_sha, str) or re.fullmatch(
+                r"[0-9a-f]{64}", derived_sha
+            ) is None:
+                provenance_errors.append(
+                    "derived_from_aggregate.engine_images.sha256 is invalid"
+                )
+                derived_sha = None
+
+    manifest_dir = Path(manifest_path).resolve().parent
+    source_path = manifest_dir / "engine-images-source.json"
+    base_path = manifest_dir / "engine-images-base.json"
+    aggregate_path = manifest_dir / "engine-images-artifact.zip"
+    for path in (source_path, base_path, aggregate_path):
+        if not path.is_file() or path.is_symlink():
+            provenance_errors.append(f"required evidence file is missing: {path.name}")
+
+    if source_path.is_file() and not source_path.is_symlink() and source_sha is not None:
+        if sha256_path(source_path) != source_sha:
+            provenance_errors.append("engine-images-source.json sha256 mismatch")
+    if base_path.is_file() and not base_path.is_symlink() and base_sha is not None:
+        if sha256_path(base_path) != base_sha:
+            provenance_errors.append("engine-images-base.json sha256 mismatch")
+        else:
+            try:
+                base_document = json.loads(base_path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                provenance_errors.append("engine-images-base.json is not valid JSON")
+            else:
+                if not isinstance(base_document, dict) or base_document.get(
+                    "local_only"
+                ) is not True:
+                    provenance_errors.append(
+                        "engine-images-base.json must be a local-only inventory"
+                    )
+    if aggregate_path.is_file() and not aggregate_path.is_symlink() and aggregate_sha is not None:
+        if sha256_path(aggregate_path) != aggregate_sha:
+            provenance_errors.append("engine-images-artifact.zip sha256 mismatch")
+        elif source_sha is not None and derived_sha is not None:
+            try:
+                with zipfile.ZipFile(aggregate_path) as archive:
+                    members = [
+                        item.filename for item in archive.infolist() if not item.is_dir()
+                    ]
+                    required_members = {
+                        "images.json",
+                        "images-actions.json",
+                        "engine-images.json",
+                        "SHA256SUMS",
+                    }
+                    if len(members) != len(set(members)) or set(members) != required_members:
+                        provenance_errors.append(
+                            "aggregate artifact member set is not sealed"
+                        )
+                    else:
+                        aggregate_source = archive.read("images.json")
+                        aggregate_engine_images = archive.read("engine-images.json")
+                        aggregate_actions = archive.read("images-actions.json")
+                        aggregate_sums = archive.read("SHA256SUMS")
+                        if sha256_bytes(aggregate_source) != source_sha:
+                            provenance_errors.append(
+                                "aggregate images.json differs from packaged source"
+                            )
+                        if source_path.read_bytes() != aggregate_source:
+                            provenance_errors.append(
+                                "packaged source bytes differ from aggregate images.json"
+                            )
+                        if sha256_bytes(aggregate_engine_images) != derived_sha:
+                            provenance_errors.append(
+                                "aggregate engine-images.json derivation sha256 mismatch"
+                            )
+                        if aggregate_actions != aggregate_source:
+                            provenance_errors.append(
+                                "aggregate images-actions.json differs from images.json"
+                            )
+                        expected_sums = {
+                            "images.json": sha256_bytes(aggregate_source),
+                            "images-actions.json": sha256_bytes(aggregate_actions),
+                            "engine-images.json": sha256_bytes(aggregate_engine_images),
+                        }
+                        actual_sums = {}
+                        for line in aggregate_sums.decode("ascii").splitlines():
+                            parts = line.split()
+                            if len(parts) != 2:
+                                provenance_errors.append(
+                                    "aggregate SHA256SUMS has an invalid line"
+                                )
+                                continue
+                            actual_sums[parts[1]] = parts[0]
+                        if actual_sums != expected_sums:
+                            provenance_errors.append(
+                                "aggregate SHA256SUMS does not bind the sealed members"
+                            )
+                        try:
+                            aggregate_document = json.loads(aggregate_engine_images)
+                        except (UnicodeDecodeError, ValueError):
+                            provenance_errors.append(
+                                "aggregate engine-images.json is not valid JSON"
+                            )
+                        else:
+                            aggregate_entries = (
+                                aggregate_document.get("images")
+                                if isinstance(aggregate_document, dict)
+                                else None
+                            )
+                            if not isinstance(aggregate_entries, list):
+                                provenance_errors.append(
+                                    "aggregate engine-images.json has no images list"
+                                )
+                            else:
+                                expected_engines = {"suricata", "zeek", "ndpi"}
+                                coordinate_fields = (
+                                    "version",
+                                    "image",
+                                    "image_id",
+                                    "manifest_digest",
+                                    "config_digest",
+                                    "oci_index_digest",
+                                )
+
+                                def valid_coordinates(entry):
+                                    if not isinstance(entry, dict):
+                                        return False
+                                    for field in coordinate_fields:
+                                        if field not in entry:
+                                            return False
+                                    if not isinstance(entry["version"], str) or not entry["version"]:
+                                        return False
+                                    if not isinstance(entry["image"], str) or not entry["image"]:
+                                        return False
+                                    for field in ("image_id", "manifest_digest", "config_digest", "oci_index_digest"):
+                                        if not isinstance(entry[field], str) or re.fullmatch(
+                                            r"sha256:[0-9a-f]{64}", entry[field]
+                                        ) is None:
+                                            return False
+                                    return True
+
+                                aggregate_by_engine = {}
+                                for entry in aggregate_entries:
+                                    engine = entry.get("engine") if isinstance(entry, dict) else None
+                                    if engine not in expected_engines:
+                                        provenance_errors.append(
+                                            "aggregate engine-images.json has an unexpected engine"
+                                        )
+                                        continue
+                                    if engine in aggregate_by_engine:
+                                        provenance_errors.append(
+                                            f"aggregate engine-images.json duplicates {engine}"
+                                        )
+                                        continue
+                                    if not valid_coordinates(entry):
+                                        provenance_errors.append(
+                                            f"aggregate engine-images.json has invalid {engine} coordinates"
+                                        )
+                                        continue
+                                    aggregate_by_engine[engine] = entry
+                                missing_aggregate = sorted(expected_engines - set(aggregate_by_engine))
+                                if missing_aggregate:
+                                    provenance_errors.append(
+                                        "aggregate engine-images.json is missing: "
+                                        + ", ".join(missing_aggregate)
+                                    )
+                                installed_by_engine = {}
+                                for entry in manifest.get("images", []):
+                                    if isinstance(entry, dict) and entry.get("engine") in {
+                                        "suricata",
+                                        "zeek",
+                                        "ndpi",
+                                    }:
+                                        installed_by_engine.setdefault(
+                                            entry["engine"], []
+                                        ).append(entry)
+                                for engine in sorted(expected_engines):
+                                    aggregate_entry = aggregate_by_engine.get(engine)
+                                    installed_entries = installed_by_engine.get(engine, [])
+                                    if aggregate_entry is None:
+                                        continue
+                                    if len(installed_entries) != 1:
+                                        provenance_errors.append(
+                                            f"installed engine-images.json must contain exactly one {engine} entry"
+                                        )
+                                        continue
+                                    installed_entry = installed_entries[0]
+                                    if not valid_coordinates(installed_entry):
+                                        provenance_errors.append(
+                                            f"installed engine-images.json has invalid {engine} coordinates"
+                                        )
+                                        continue
+                                    expected = {field: aggregate_entry[field] for field in coordinate_fields}
+                                    actual = {field: installed_entry[field] for field in coordinate_fields}
+                                    if actual != expected:
+                                        provenance_errors.append(
+                                            f"installed {engine} entry differs from aggregate images.json"
+                                        )
+            except (OSError, zipfile.BadZipFile, RuntimeError):
+                provenance_errors.append("engine-images-artifact.zip is not a valid archive")
+
+if not actions_intent:
+    print("NOTE local inventory is not GitHub Actions deployment evidence")
+
+if actions_intent:
+    db_entries = [
+        item
+        for item in manifest.get("images", [])
+        if isinstance(item, dict) and item.get("engine") == "db_plugin"
+    ]
+    zeek_entries = [
+        item
+        for item in manifest.get("images", [])
+        if isinstance(item, dict) and item.get("engine") == "zeek"
+    ]
+    if len(db_entries) != 1:
+        provenance_errors.append(
+            "install manifest must contain exactly one final DB plugin entry"
+        )
+    elif len(zeek_entries) != 1:
+        provenance_errors.append(
+            "install manifest must contain exactly one Zeek deployment entry"
+        )
+    else:
+        db_entry = db_entries[0]
+        db_source_commit = db_entry.get("source_commit")
+        if not isinstance(db_source_commit, str) or re.fullmatch(
+            r"[0-9a-f]{40}", db_source_commit
+        ) is None:
+            provenance_errors.append("DB plugin source commit is invalid")
+            db_source_commit = None
+        expected_tag = f"xbits-zeek-db:{db_source_commit}"
+        db_id = db_entry.get("image_id")
+        if db_entry.get("pending_actions_build") is True:
+            provenance_errors.append("DB plugin image Actions build is still pending")
+        if db_entry.get("delivery_eligible") is not True:
+            provenance_errors.append("DB plugin image is not delivery eligible")
+        if db_entry.get("image") != expected_tag:
+            provenance_errors.append(
+                "DB plugin image tag is not bound to the release head"
+            )
+        if not isinstance(db_id, str) or re.fullmatch(
+            r"sha256:[0-9a-f]{64}", db_id
+        ) is None:
+            provenance_errors.append("DB plugin image id is invalid")
+        elif db_entry.get("tags") != {expected_tag: db_id}:
+            provenance_errors.append(
+                "DB plugin tags do not bind the immutable image id"
+            )
+        if db_id != zeek_entries[0].get("image_id"):
+            provenance_errors.append(
+                "DB plugin image id differs from the Zeek deployment image id"
+            )
+        db_source_tree = db_entry.get("source_tree")
+        if not isinstance(db_source_tree, str) or re.fullmatch(
+            r"[0-9a-f]{40}", db_source_tree
+        ) is None:
+            provenance_errors.append("DB plugin source tree is invalid")
+        db_build = db_entry.get("build")
+        if not isinstance(db_build, dict):
+            provenance_errors.append("DB plugin build evidence is missing")
+        else:
+            run_id = db_build.get("run_id")
+            artifact_id = db_build.get("artifact_id")
+            if (
+                db_build.get("source") != "github_actions"
+                or db_build.get("workflow")
+                != ".github/workflows/db-plugin-image.yml"
+                or db_build.get("head_sha") != db_source_commit
+            ):
+                provenance_errors.append(
+                    "DB plugin build is not bound to the final GitHub Actions workflow"
+                )
+            if isinstance(run_id, bool) or not str(run_id).isdigit():
+                provenance_errors.append("DB plugin run id is invalid")
+            elif db_build.get("run_url") != (
+                "https://github.com/Cxiyuan/xbits-NTM/actions/runs/" + str(run_id)
+            ):
+                provenance_errors.append(
+                    "DB plugin run URL is not the current repository run"
+                )
+            if isinstance(artifact_id, bool) or not str(artifact_id).isdigit():
+                provenance_errors.append("DB plugin artifact id is invalid")
+            if db_build.get("artifact_name") != (
+                "xbits-zeek-db-image-" + str(db_source_commit)
+            ):
+                provenance_errors.append("DB plugin artifact name is invalid")
+            if not isinstance(db_build.get("artifact_digest"), str) or re.fullmatch(
+                r"sha256:[0-9a-f]{64}", db_build.get("artifact_digest", "")
+            ) is None:
+                provenance_errors.append("DB plugin artifact digest is invalid")
+            if db_build.get("archive_name") != (
+                "xbits-zeek-db-" + str(db_source_commit) + ".docker.tar.zst"
+            ):
+                provenance_errors.append("DB plugin archive name is invalid")
+            for field in (
+                "archive_sha256",
+                "image_release_sha256",
+                "runtime_manifest_sha256",
+                "packages_manifest_sha256",
+            ):
+                if not isinstance(db_build.get(field), str) or re.fullmatch(
+                    r"[0-9a-f]{64}", db_build.get(field, "")
+                ) is None:
+                    provenance_errors.append(
+                        f"DB plugin {field} is invalid"
+                    )
+
+if provenance_errors:
+    for error in provenance_errors:
+        print(f"ERR {manifest_path} provenance: {error}")
+    sys.exit(1)
+
 by_engine = {}
 for item in manifest.get("images", []):
     if isinstance(item, dict):
@@ -766,7 +1246,15 @@ for engine, key in pairs:
         if tag in tags:
             expected = tags[tag]
             break
-        if tag in (item.get("image"), item.get("image_id")):
+        image_record = item.get("image")
+        if isinstance(image_record, dict):
+            if tag == image_record.get("tag"):
+                expected = image_record.get("image_id")
+                break
+        elif tag == image_record:
+            expected = item.get("image_id")
+            break
+        if tag == item.get("image_id"):
             expected = item.get("image_id")
             break
         if item.get("pending_actions_build"):
@@ -943,6 +1431,7 @@ preflight_engines() {
     need_file "$COMPOSE"
     need_file "$RENDERER"
     need_file "$IMAGE_MANIFEST"
+    need_file_mode_owner "engine image manifest" "$IMAGE_MANIFEST" 644 "$ROOT_UID" "$ROOT_GID"
     need_file "$ENGINES_ENV"
     if [ -f "$ENGINES_ENV" ]; then
         # Read by systemd as root through EnvironmentFile and overriding the
@@ -976,6 +1465,7 @@ preflight_engines() {
 preflight_db() {
     echo "# zeek xbits-db plugin image"
     need_file "$IMAGE_MANIFEST"
+    need_file_mode_owner "engine image manifest" "$IMAGE_MANIFEST" 644 "$ROOT_UID" "$ROOT_GID"
     need_file "$ENGINES_ENV"
     if [ -f "$ENGINES_ENV" ]; then
         need_file_mode_owner "engines env" "$ENGINES_ENV" 600 "$ROOT_UID" "$ROOT_GID"

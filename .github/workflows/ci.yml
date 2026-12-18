@@ -5,6 +5,12 @@ on:
     branches: [main]
   push:
     branches: [main]
+  workflow_dispatch:
+    inputs:
+      engine_images_run_id:
+        description: Completed successful Engine Images workflow run for this branch head
+        required: true
+        type: string
 
 permissions:
   contents: read
@@ -110,6 +116,7 @@ jobs:
     timeout-minutes: 15
     permissions:
       contents: read
+      actions: read
     services:
       mysql:
         image: mysql:8.4.13
@@ -205,10 +212,132 @@ jobs:
             -o dist/capture-gateway ./cmd/capture-gateway
           ./dist/capture-gateway --version
 
+      - name: Download and validate completed Engine Images run
+        if: github.event_name == 'workflow_dispatch'
+        working-directory: poc/capture-gateway
+        env:
+          ENGINE_IMAGES_RUN_ID: ${{ inputs.engine_images_run_id }}
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          case "$ENGINE_IMAGES_RUN_ID" in
+            ''|*[!0-9]*) echo "engine_images_run_id must be numeric" >&2; exit 1;;
+          esac
+          mkdir -p dist/engine-images-release
+          python3 - "$REPOSITORY" "$ENGINE_IMAGES_RUN_ID" "$BUILD_SHA" <<'PY'
+          import json
+          import os
+          import pathlib
+          import subprocess
+          import sys
+
+          repository, run_id, expected_commit = sys.argv[1:]
+          output = pathlib.Path("dist/engine-images-release")
+
+          def api(path: str) -> dict:
+              raw = subprocess.check_output(
+                  ["gh", "api", f"repos/{repository}/{path}"], text=True
+              )
+              value = json.loads(raw)
+              if not isinstance(value, dict):
+                  raise SystemExit(f"GitHub API {path} did not return an object")
+              return value
+
+          run = api(f"actions/runs/{run_id}")
+          failures = []
+          if str(run.get("id")) != run_id:
+              failures.append("run id mismatch")
+          if run.get("status") != "completed" or run.get("conclusion") != "success":
+              failures.append("run is not completed successfully")
+          if run.get("head_sha") != expected_commit:
+              failures.append("run head differs from the capture commit")
+          if run.get("path") != ".github/workflows/engine-images.yml":
+              failures.append("run is not the Engine Images workflow")
+          if failures:
+              raise SystemExit("invalid Engine Images run: " + "; ".join(failures))
+
+          artifact_name = f"engine-images-linux-amd64-{expected_commit}"
+          artifacts = api(f"actions/runs/{run_id}/artifacts?per_page=100").get("artifacts", [])
+          matches = [
+              item
+              for item in artifacts
+              if isinstance(item, dict) and item.get("name") == artifact_name
+          ]
+          if len(matches) != 1:
+              raise SystemExit(
+                  f"expected exactly one aggregate artifact named {artifact_name}; got {len(matches)}"
+              )
+          artifact = matches[0]
+          if artifact.get("expired") is not False:
+              raise SystemExit("aggregate artifact is expired")
+          digest = artifact.get("digest")
+          if not isinstance(digest, str) or not digest.startswith("sha256:") or len(digest) != 71:
+              raise SystemExit("aggregate artifact digest is invalid")
+          if str((artifact.get("workflow_run") or {}).get("id")) != run_id:
+              raise SystemExit("aggregate artifact workflow run mismatch")
+          output.joinpath("run.json").write_text(
+              json.dumps(run, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+          )
+          output.joinpath("artifact.json").write_text(
+              json.dumps(artifact, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+          )
+          output.joinpath("artifact-id.txt").write_text(
+              str(artifact["id"]) + "\n", encoding="ascii"
+          )
+          PY
+          artifact_id="$(cat dist/engine-images-release/artifact-id.txt)"
+          case "$artifact_id" in
+            ''|*[!0-9]*) echo "aggregate artifact id is not numeric" >&2; exit 1;;
+          esac
+          gh api "repos/$REPOSITORY/actions/artifacts/$artifact_id/zip" \
+            > dist/engine-images-release/engine-images-artifact.zip
+          python3 - dist/engine-images-release <<'PY'
+          import hashlib
+          import json
+          import pathlib
+          import sys
+          import zipfile
+
+          output = pathlib.Path(sys.argv[1])
+          artifact = json.loads((output / "artifact.json").read_text(encoding="utf-8"))
+          archive_path = output / "engine-images-artifact.zip"
+
+          def file_digest(path: pathlib.Path) -> str:
+              value = hashlib.sha256()
+              with path.open("rb") as handle:
+                  for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+                      value.update(chunk)
+              return "sha256:" + value.hexdigest()
+
+          actual = file_digest(archive_path)
+          if actual != artifact.get("digest"):
+              raise SystemExit(
+                  f"aggregate artifact digest mismatch: expected {artifact.get('digest')}, got {actual}"
+              )
+
+          required = {
+              "images.json",
+              "images-actions.json",
+              "engine-images.json",
+              "SHA256SUMS",
+          }
+          with zipfile.ZipFile(archive_path) as archive:
+              names = [item.filename for item in archive.infolist() if not item.is_dir()]
+              if len(names) != len(set(names)) or set(names) != required:
+                  raise SystemExit(
+                      "aggregate artifact members differ from the sealed manifest set"
+                  )
+              for name in sorted(required):
+                  output.joinpath(name).write_bytes(archive.read(name))
+          PY
+          (cd dist/engine-images-release && sha256sum -c SHA256SUMS)
+
       - name: Package capture gateway build artifact
         working-directory: poc/capture-gateway
         env:
           RUN_ID: ${{ github.run_id }}
+          ENGINE_IMAGES_RUN_ID: ${{ github.event_name == 'workflow_dispatch' && inputs.engine_images_run_id || '' }}
         run: |
           set -euo pipefail
           artifact_name="capture-gateway-linux-amd64-${BUILD_SHA}"
@@ -224,7 +353,26 @@ jobs:
           cp deploy/render-zeek-config.py dist/artifact/render-zeek-config.py
           cp deploy/suricata.yaml dist/artifact/suricata.yaml
           cp deploy/release-inventory.json dist/artifact/release-inventory.json
-          cp ../engine-images/images.json dist/artifact/engine-images.json
+          cp ../engine-images/images.json dist/artifact/engine-images-base.json
+          if [ -n "$ENGINE_IMAGES_RUN_ID" ]; then
+            python3 ../../scripts/ci/release_engine_image.py preflight \
+              --aggregate-images dist/engine-images-release/images.json \
+              --output dist/artifact/engine-images.json \
+              --expected-commit "$BUILD_SHA" \
+              --run-metadata dist/engine-images-release/run.json \
+              --artifact-metadata dist/engine-images-release/artifact.json \
+              --base-inventory dist/artifact/engine-images-base.json \
+              --aggregate-engine-images dist/engine-images-release/engine-images.json
+            cp dist/engine-images-release/images.json \
+              dist/artifact/engine-images-source.json
+            cp dist/engine-images-release/engine-images-artifact.zip \
+              dist/artifact/engine-images-artifact.zip
+          else
+            cp dist/artifact/engine-images-base.json \
+              dist/artifact/engine-images-source.json
+            cp dist/artifact/engine-images-base.json \
+              dist/artifact/engine-images.json
+          fi
           cp harness/scripts/p0-functional-check.sh dist/artifact/p0-functional-check.sh
           cp deploy/known-deviations.txt dist/artifact/known-deviations.txt
           # systemd units and runtime health probes ship with the binary so the
@@ -286,13 +434,21 @@ jobs:
 
       - name: Verify capture gateway archive coordinates
         working-directory: poc/capture-gateway
+        env:
+          BUILD_SHA: ${{ env.BUILD_SHA }}
+          ENGINE_IMAGES_RUN_ID: ${{ github.event_name == 'workflow_dispatch' && inputs.engine_images_run_id || '' }}
         run: |
           set -euo pipefail
           python3 - dist/capture-gateway-linux-amd64.tar.gz <<'PY'
+          import hashlib
           import json
+          import os
           import pathlib
+          import re
+          import subprocess
           import sys
           import tarfile
+          import zipfile
 
           required = {
               "capture-gateway",
@@ -300,6 +456,8 @@ jobs:
               "DEPLOYMENT.txt",
               "docker-compose.engines.yml",
               "engine-images.json",
+              "engine-images-source.json",
+              "engine-images-base.json",
               "known-deviations.txt",
               "p0-functional-check.sh",
               "render-zeek-config.py",
@@ -348,9 +506,242 @@ jobs:
                   )
               with archive.extractfile(files["engine-images.json"]) as handle:
                   inventory = json.load(handle)
+              with archive.extractfile(files["engine-images-source.json"]) as handle:
+                  source_bytes = handle.read()
+              source_inventory = json.loads(source_bytes)
+              with archive.extractfile(files["engine-images-base.json"]) as handle:
+                  base_bytes = handle.read()
+              base_inventory = json.loads(base_bytes)
+              release_archive_bytes = None
+              if os.environ.get("ENGINE_IMAGES_RUN_ID"):
+                  release_archive_bytes = archive.extractfile(
+                      files["engine-images-artifact.zip"]
+                  ).read()
 
-          if inventory.get("local_only") is not True:
-              raise SystemExit("engine-images.json must declare local_only=true")
+          if os.environ.get("ENGINE_IMAGES_RUN_ID"):
+              if inventory.get("local_only") is not False:
+                  raise SystemExit("release engine-images.json must declare local_only=false")
+              if inventory.get("evidence_source") != "github_actions":
+                  raise SystemExit("release engine-images.json must be bound to GitHub Actions")
+              if inventory.get("head_sha") != os.environ["BUILD_SHA"]:
+                  raise SystemExit("release engine-images.json head differs from the build commit")
+              aggregate = inventory.get("aggregate_artifact") or {}
+              if not str(aggregate.get("id", "")).isdigit():
+                  raise SystemExit("release manifest has no aggregate artifact id")
+              run = inventory.get("workflow_run") or {}
+              if str(run.get("id")) != os.environ["ENGINE_IMAGES_RUN_ID"]:
+                  raise SystemExit("release manifest is not bound to the requested run")
+              if source_inventory.get("evidence_source") != "github_actions":
+                  raise SystemExit("engine-images-source.json is not the aggregate evidence")
+              source_manifest = inventory.get("source_manifest") or {}
+              if source_manifest.get("packaged_name") != "engine-images-source.json":
+                  raise SystemExit("release manifest does not bind the packaged source manifest")
+              if source_manifest.get("sha256") != hashlib.sha256(source_bytes).hexdigest():
+                  raise SystemExit("engine-images-source.json digest mismatch")
+              base_manifest = inventory.get("base_inventory") or {}
+              if base_manifest.get("name") != "engine-images-base.json":
+                  raise SystemExit("release manifest does not bind the packaged base inventory")
+              if base_manifest.get("packaged_name") != "engine-images-base.json":
+                  raise SystemExit("release manifest does not bind the packaged base filename")
+              if base_manifest.get("sha256") != hashlib.sha256(base_bytes).hexdigest():
+                  raise SystemExit("engine-images-base.json digest mismatch")
+              if base_inventory.get("local_only") is not True:
+                  raise SystemExit("engine-images-base.json is not the tracked local inventory")
+              if aggregate.get("packaged_name") != "engine-images-artifact.zip":
+                  raise SystemExit("release manifest does not bind the raw aggregate archive")
+              actual_aggregate_digest = "sha256:" + hashlib.sha256(
+                  release_archive_bytes
+              ).hexdigest()
+              if aggregate.get("digest") != actual_aggregate_digest:
+                  raise SystemExit("raw aggregate artifact digest mismatch")
+              with zipfile.ZipFile(
+                  pathlib.Path("dist/artifact/engine-images-artifact.zip")
+              ) as aggregate_archive:
+                  aggregate_names = {
+                      item.filename for item in aggregate_archive.infolist()
+                      if not item.is_dir()
+                  }
+                  if aggregate_names != {
+                      "images.json",
+                      "images-actions.json",
+                      "engine-images.json",
+                      "SHA256SUMS",
+                  }:
+                      raise SystemExit("raw aggregate artifact member set is not sealed")
+                  aggregate_source_bytes = aggregate_archive.read(
+                      source_manifest["name"]
+                  )
+                  aggregate_engine_bytes = aggregate_archive.read("engine-images.json")
+              if aggregate_source_bytes != source_bytes:
+                  raise SystemExit("packaged source differs from raw aggregate source")
+              derived = inventory.get("derived_from_aggregate") or {}
+              derived_engine = derived.get("engine_images") or {}
+              if derived.get("transformation") != "capture-preflight-enrichment-v2":
+                  raise SystemExit("release manifest lacks the aggregate derivation contract")
+              if derived_engine.get("name") != "engine-images.json" or derived_engine.get(
+                  "sha256"
+              ) != hashlib.sha256(aggregate_engine_bytes).hexdigest():
+                  raise SystemExit("aggregate engine-images.json derivation digest mismatch")
+              aggregate_engine_inventory = json.loads(aggregate_engine_bytes)
+              coordinate_fields = (
+                  "version",
+                  "image",
+                  "image_id",
+                  "manifest_digest",
+                  "config_digest",
+                  "oci_index_digest",
+              )
+
+              def valid_coordinates(entry):
+                  if not isinstance(entry, dict) or any(
+                      field not in entry for field in coordinate_fields
+                  ):
+                      return False
+                  if not isinstance(entry["version"], str) or not entry["version"]:
+                      return False
+                  if not isinstance(entry["image"], str) or not entry["image"]:
+                      return False
+                  return all(
+                      isinstance(entry[field], str)
+                      and re.fullmatch(r"sha256:[0-9a-f]{64}", entry[field])
+                      for field in (
+                          "image_id",
+                          "manifest_digest",
+                          "config_digest",
+                          "oci_index_digest",
+                      )
+                  )
+
+              expected_engines = {"suricata", "zeek", "ndpi"}
+              aggregate_images_by_engine = {}
+              for item in aggregate_engine_inventory.get("images", []):
+                  engine = item.get("engine") if isinstance(item, dict) else None
+                  if engine not in expected_engines:
+                      raise SystemExit("aggregate engine-images.json has an unexpected engine")
+                  if engine in aggregate_images_by_engine:
+                      raise SystemExit(f"aggregate engine-images.json duplicates {engine}")
+                  if not valid_coordinates(item):
+                      raise SystemExit(
+                          f"aggregate engine-images.json has invalid {engine} coordinates"
+                      )
+                  aggregate_images_by_engine[engine] = item
+              if set(aggregate_images_by_engine) != expected_engines:
+                  raise SystemExit("aggregate engine-images.json does not contain all engines")
+              installed_images_by_engine = {}
+              for item in inventory.get("images", []):
+                  if isinstance(item, dict) and item.get("engine") in {
+                      "suricata",
+                      "zeek",
+                      "ndpi",
+                  }:
+                      installed_images_by_engine.setdefault(item["engine"], []).append(item)
+              for engine in ("suricata", "zeek", "ndpi"):
+                  aggregate_entry = aggregate_images_by_engine.get(engine)
+                  installed_entries = installed_images_by_engine.get(engine, [])
+                  if len(installed_entries) != 1:
+                      raise SystemExit(
+                          f"aggregate/installed {engine} image coordinate count is invalid"
+                      )
+                  if not valid_coordinates(installed_entries[0]):
+                      raise SystemExit(
+                          f"installed engine-images.json has invalid {engine} coordinates"
+                      )
+                  expected_coordinates = {
+                      field: aggregate_entry[field] for field in coordinate_fields
+                  }
+                  actual_coordinates = {
+                      field: installed_entries[0][field] for field in coordinate_fields
+                  }
+                  if actual_coordinates != expected_coordinates:
+                      raise SystemExit(
+                          f"installed {engine} entry differs from aggregate images.json"
+                      )
+              db_entries = [
+                  item
+                  for item in inventory.get("images", [])
+                  if isinstance(item, dict) and item.get("engine") == "db_plugin"
+              ]
+              if len(db_entries) != 1:
+                  raise SystemExit(
+                      "release manifest must contain exactly one DB plugin entry"
+                  )
+              db_entry = db_entries[0]
+              if db_entry.get("pending_actions_build") is not True:
+                  db_source_commit = db_entry.get("source_commit")
+                  if (
+                      not isinstance(db_source_commit, str)
+                      or len(db_source_commit) != 40
+                      or any(ch not in "0123456789abcdef" for ch in db_source_commit)
+                  ):
+                      raise SystemExit("DB plugin source commit is invalid")
+                  db_source_tree = db_entry.get("source_tree")
+                  if (
+                      not isinstance(db_source_tree, str)
+                      or len(db_source_tree) != 40
+                      or any(ch not in "0123456789abcdef" for ch in db_source_tree)
+                  ):
+                      raise SystemExit("DB plugin source tree is invalid")
+                  if subprocess.run(
+                      ["git", "merge-base", "--is-ancestor", db_source_commit, inventory["head_sha"]],
+                      check=False,
+                  ).returncode:
+                      raise SystemExit(
+                          "DB plugin source commit is not an ancestor of the release head"
+                      )
+                  expected_db_tag = f"xbits-zeek-db:{db_source_commit}"
+                  db_id = db_entry.get("image_id")
+                  if (
+                      db_entry.get("delivery_eligible") is not True
+                      or db_entry.get("image") != expected_db_tag
+                      or db_entry.get("tags") != {expected_db_tag: db_id}
+                      or db_id != installed_images_by_engine["zeek"][0].get("image_id")
+                  ):
+                      raise SystemExit(
+                          "DB plugin image is not the immutable Zeek deployment image"
+                      )
+                  db_build = db_entry.get("build") or {}
+                  db_run_id = db_build.get("run_id")
+                  db_artifact_id = db_build.get("artifact_id")
+                  expected_db_run_url = (
+                      f"https://github.com/{os.environ.get('GITHUB_REPOSITORY', 'Cxiyuan/xbits-NTM')}"
+                      f"/actions/runs/{db_run_id}"
+                  )
+                  if (
+                      db_build.get("source") != "github_actions"
+                      or db_build.get("workflow") != ".github/workflows/db-plugin-image.yml"
+                      or db_build.get("head_sha") != db_source_commit
+                      or not str(db_run_id).isdigit()
+                      or not str(db_artifact_id).isdigit()
+                      or db_build.get("run_url") != expected_db_run_url
+                      or db_build.get("artifact_name")
+                      != f"xbits-zeek-db-image-{db_source_commit}"
+                      or db_build.get("archive_name")
+                      != f"xbits-zeek-db-{db_source_commit}.docker.tar.zst"
+                  ):
+                      raise SystemExit(
+                          "DB plugin build provenance is incomplete or bound to another run"
+                      )
+                  for field in (
+                      "archive_sha256",
+                      "image_release_sha256",
+                      "runtime_manifest_sha256",
+                      "packages_manifest_sha256",
+                  ):
+                      value = db_build.get(field)
+                      if not isinstance(value, str) or len(value) != 64:
+                          raise SystemExit(f"DB plugin {field} is invalid")
+                  artifact_digest = db_build.get("artifact_digest")
+                  if (
+                      not isinstance(artifact_digest, str)
+                      or not artifact_digest.startswith("sha256:")
+                      or len(artifact_digest) != 71
+                  ):
+                      raise SystemExit("DB plugin artifact digest is invalid")
+          else:
+              if inventory.get("local_only") is not True:
+                  raise SystemExit("PR engine-images.json must declare local_only=true")
+              if source_inventory != inventory:
+                  raise SystemExit("local engine-images-source.json differs from the preflight inventory")
           engines = {
               item.get("engine")
               for item in inventory.get("images", [])
@@ -373,6 +764,9 @@ jobs:
             poc/capture-gateway/dist/capture-gateway-linux-amd64.tar.gz.sha256
             poc/capture-gateway/dist/build-manifest.json
             poc/capture-gateway/dist/artifact/engine-images.json
+            poc/capture-gateway/dist/artifact/engine-images-source.json
+            poc/capture-gateway/dist/artifact/engine-images-base.json
+            poc/capture-gateway/dist/artifact/engine-images-artifact.zip
             poc/capture-gateway/dist/artifact/DEPLOYMENT.txt
             poc/capture-gateway/dist/artifact/docker-compose.engines.yml
             poc/capture-gateway/dist/artifact/render-zeek-config.py

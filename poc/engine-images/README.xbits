@@ -1,0 +1,12 @@
+xbits engine runtime image
+==========================
+
+This is an ENGINE RUNTIME image, not a detection-policy image.
+
+Suricata loads exactly one rule by default: the test-only rule
+"XBITS TEST ICMP" (sid 9000001). It proves the rule transport works and is
+not a detection policy, rule set, or statement about detection coverage.
+Production rules belong to the deployment and must be supplied separately.
+
+Labels on release images record the upstream version, source revision, source
+URL, source SHA-256, image role, and whether the artifact is delivery eligible.

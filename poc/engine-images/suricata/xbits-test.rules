@@ -1,0 +1,3 @@
+# xbits test-only rule: proves the rule pipeline in the release image.
+# Test-only: this is not a detection policy and must not be used in production.
+alert icmp any any -> any any (msg:"XBITS TEST ICMP"; sid:9000001; rev:1;)

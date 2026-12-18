@@ -1,46 +1,98 @@
-# Layer the fixed xbits-ndpi-exporter onto the pinned xbits-ndpi:6.0.0-base image.
-FROM xbits-ndpi:6.0.0-base AS ndpi-base
-FROM ubuntu:24.04 AS exporter-build
+# syntax=docker/dockerfile:1.7
+# xbits-ndpi:6.0.0 release image. The nDPI source and first-party exporter are
+# compiled from pinned inputs without a pre-existing local base image.
+FROM ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391 AS ndpi-build
+
+ARG VERSION=6.0.0
+ARG REVISION=1a5293396337f9a72dfee1fa070b2c4b0a0a3aaf
+ARG SOURCE_SHA256=21fc40cab5505942c0b21d9bbaf73e9adf8162ddfe782e4cd072cab855a2eda9
+ARG SOURCE_URL=https://github.com/ntop/nDPI/archive/refs/tags/6.0.tar.gz
+
 ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update \
- && apt-get install -y --no-install-recommends gcc libc6-dev make libpcap-dev binutils \
+ && apt-get install -y --no-install-recommends \
+      ca-certificates curl gcc g++ make autoconf automake libtool pkg-config \
+      libpcap-dev libjson-c-dev libnuma-dev file binutils \
  && rm -rf /var/lib/apt/lists/*
-COPY --from=ndpi-base /opt/xbits/ndpi /opt/xbits/ndpi
-COPY poc/xbits-ndpi-exporter /src/exporter
-RUN --network=none set -eux; \
-    make -C /src/exporter NDPI_PREFIX=/opt/xbits/ndpi; \
-    test -x /src/exporter/xbits-ndpi-exporter; \
-    strip --strip-unneeded /src/exporter/xbits-ndpi-exporter; \
-    LD_LIBRARY_PATH=/opt/xbits/ndpi/lib /src/exporter/xbits-ndpi-exporter --version | tee /tmp/version.txt; \
-    grep -q 'nDPI 6\.0\.0' /tmp/version.txt
 
-FROM xbits-ndpi:6.0.0-base
+WORKDIR /src
+RUN set -eux; \
+    curl --fail --location --retry 5 --retry-all-errors \
+      --output ndpi.tar.gz "${SOURCE_URL}"; \
+    echo "${SOURCE_SHA256}  ndpi.tar.gz" | sha256sum -c -; \
+    tar -xzf ndpi.tar.gz; \
+    test -d /src/nDPI-6.0
+
+WORKDIR /src/nDPI-6.0
+RUN ./autogen.sh \
+ && CFLAGS="-O2 -g0" CXXFLAGS="-O2 -g0" \
+      LDFLAGS="-Wl,-rpath,/opt/xbits/ndpi/lib" \
+      ./configure --prefix=/opt/xbits/ndpi --enable-json-c \
+ && make -j"$(nproc)" \
+ && make install \
+ && install -m 0755 "$(find . -type f -name ndpiReader -perm -u+x | head -1)" \
+      /opt/xbits/ndpi/bin/ndpiReader \
+ && strip --strip-unneeded /opt/xbits/ndpi/bin/ndpiReader \
+ && v="$(LD_LIBRARY_PATH=/opt/xbits/ndpi/lib /opt/xbits/ndpi/bin/ndpiReader --version 2>&1 || true)"; \
+    echo "$v"; echo "$v" | grep -Fq "${VERSION}"
+
+FROM ndpi-build AS exporter-build
+
+COPY poc/xbits-ndpi-exporter /src/exporter
+RUN make -C /src/exporter NDPI_PREFIX=/opt/xbits/ndpi \
+ && test -x /src/exporter/xbits-ndpi-exporter \
+ && strip --strip-unneeded /src/exporter/xbits-ndpi-exporter \
+ && LD_LIBRARY_PATH=/opt/xbits/ndpi/lib \
+      /src/exporter/xbits-ndpi-exporter --version | tee /tmp/version.txt \
+ && grep -Fq "nDPI ${VERSION}" /tmp/version.txt
+
+FROM ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391 AS runtime
+
 ARG VERSION=6.0.0
+ARG REVISION=1a5293396337f9a72dfee1fa070b2c4b0a0a3aaf
+ARG SOURCE_SHA256=21fc40cab5505942c0b21d9bbaf73e9adf8162ddfe782e4cd072cab855a2eda9
+ARG SOURCE_URL=https://github.com/ntop/nDPI/archive/refs/tags/6.0.tar.gz
 ARG EXPORTER_VERSION=0.1.0
 ARG BUILT_AT=unknown
-LABEL org.xbits.ndpi.exporter="xbits-ndpi-exporter" \
-      org.xbits.ndpi.exporter.version="${EXPORTER_VERSION}" \
+
+LABEL org.opencontainers.image.title="xbits-ndpi" \
+      org.opencontainers.image.version="${VERSION}" \
+      org.opencontainers.image.revision="${REVISION}" \
+      org.opencontainers.image.created="${BUILT_AT}" \
+      org.opencontainers.image.source.url="${SOURCE_URL}" \
+      org.opencontainers.image.source.sha256="${SOURCE_SHA256}" \
       org.xbits.image.role="runtime-engine" \
       org.xbits.image.stage="final" \
+      org.xbits.image.delivery_eligible="true" \
+      org.xbits.ndpi.exporter="xbits-ndpi-exporter" \
+      org.xbits.ndpi.exporter.version="${EXPORTER_VERSION}" \
       org.xbits.rules.policy="test-only-default"
-RUN set -eux; \
-    getent group xbits-io-ndpi >/dev/null || groupadd --system xbits-io-ndpi; \
-    getent group xbits >/dev/null || groupadd --system xbits; \
-    getent group xbits-io-ndpi; getent group xbits
+
+ENV DEBIAN_FRONTEND=noninteractive
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends \
+      libpcap0.8t64 libjson-c5 libnuma1 ca-certificates util-linux \
+ && rm -rf /var/lib/apt/lists/* \
+ && getent group xbits-io-ndpi >/dev/null || groupadd --system xbits-io-ndpi; \
+    getent group xbits >/dev/null || groupadd --system xbits
+
+COPY --from=ndpi-build /opt/xbits/ndpi /opt/xbits/ndpi
 COPY --from=exporter-build /src/exporter/xbits-ndpi-exporter /opt/xbits/ndpi/bin/xbits-ndpi-exporter
-# Runtime healthcheck: PID 1 AF_PACKET handle + a live status listener owned by
-# PID 1 (a stale socket file after SIGKILL is rejected). Shared with Zeek from
-# the deploy directory so the image and the compose deployment cannot drift.
 COPY poc/capture-gateway/deploy/xbits-healthcheck-status-socket.sh /usr/local/bin/xbits-healthcheck-status-socket
-RUN --network=none set -eux; \
-    chmod 0755 /usr/local/bin/xbits-healthcheck-status-socket; \
-    /bin/sh -n /usr/local/bin/xbits-healthcheck-status-socket
+COPY poc/engine-images/README.xbits /README.xbits
+
+ENV LD_LIBRARY_PATH=/opt/xbits/ndpi/lib
+RUN set -eux; \
+    chmod 0755 /opt/xbits/ndpi/bin/xbits-ndpi-exporter \
+      /usr/local/bin/xbits-healthcheck-status-socket; \
+    ln -sfn /opt/xbits/ndpi/bin/xbits-ndpi-exporter /usr/local/bin/xbits-ndpi-exporter; \
+    ln -sfn /opt/xbits/ndpi/bin/ndpiReader /usr/local/bin/ndpiReader; \
+    v="$(xbits-ndpi-exporter --version)"; echo "$v"; echo "$v" | grep -Fq "nDPI ${VERSION}"; \
+    ldd /opt/xbits/ndpi/bin/xbits-ndpi-exporter | grep -Fq 'libndpi'; \
+    /bin/sh -n /usr/local/bin/xbits-healthcheck-status-socket; \
+    getent group xbits-io-ndpi >/dev/null; getent group xbits >/dev/null
+
 HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=3 \
     CMD ["/bin/sh", "/usr/local/bin/xbits-healthcheck-status-socket"]
-RUN --network=none set -eux; \
-    chmod 0755 /opt/xbits/ndpi/bin/xbits-ndpi-exporter; \
-    ln -sfn /opt/xbits/ndpi/bin/xbits-ndpi-exporter /usr/local/bin/xbits-ndpi-exporter; \
-    v=$(xbits-ndpi-exporter --version); echo "$v"; echo "$v" | grep -q "nDPI ${VERSION}"; \
-    test -x /opt/xbits/ndpi/bin/xbits-ndpi-exporter; \
-    ldd /opt/xbits/ndpi/bin/xbits-ndpi-exporter | grep -q 'libndpi'; \
-    getent group xbits-io-ndpi >/dev/null; getent group xbits >/dev/null
+
+ENTRYPOINT ["/usr/local/bin/xbits-ndpi-exporter"]
