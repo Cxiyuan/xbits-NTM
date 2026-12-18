@@ -38,6 +38,7 @@ FACT_FIELD_PATTERNS = (
     re.compile(r"^(?:ndpi|app)\.[a-z][a-z0-9_]*$"),
     re.compile(r"^ndpi\.(?:risk|tls|quic|flow|engine|exporter|license|config)\.[a-z][a-z0-9_.]*$"),
     re.compile(r"^(?:risk|ndpi_risk)\.[a-z][a-z0-9_]*$"),
+    re.compile(r"^tls\.(?:ja3|ja3s|ja4|client_alpns|negotiated_alpn)$"),
 )
 EMPTY_ARRAY_PRESENT_FIELDS = frozenset({"ndpi.risk.bits", "ndpi.risk.bit_ids"})
 EMPTY_OBJECT_PRESENT_FIELDS = frozenset({"ndpi.risk.details"})
@@ -496,6 +497,48 @@ def _fields(record: ExporterRecord, binding: EventProvenanceBinding) -> tuple[di
         else:
             fields["ndpi.tls.ja4"] = _unavailable("R_REASSEMBLY_INCOMPLETE")
 
+        # Canonical TLS fields (contract v0.6.3): nDPI is authoritative for
+        # ja3s/ja4/client_alpns. tls.ja3 has no nDPI 6.0 exporter source and is
+        # always a gap, never fabricated from ja3_server/ja4_client hints.
+        fields["tls.ja3"] = _unavailable("R_ANALYZER_UNAVAILABLE")
+        extra_reasons.append("R_ANALYZER_UNAVAILABLE")
+        ja3s = tls.ja3s if tls is not None else None
+        if ja3s is not None:
+            fields["tls.ja3s"] = _present(ja3s)
+        elif version is not None:
+            fields["tls.ja3s"] = _unavailable("R_ANALYZER_UNAVAILABLE")
+        else:
+            fields["tls.ja3s"] = _unavailable("R_REASSEMBLY_INCOMPLETE")
+        ja4 = tls.ja4 if tls is not None else None
+        if ja4 is not None:
+            fields["tls.ja4"] = _present(ja4)
+        elif is_quic and version is None:
+            fields["tls.ja4"] = _unavailable("R_ENCRYPTED_CONTENT")
+        elif version is not None:
+            fields["tls.ja4"] = _unavailable("R_ANALYZER_UNAVAILABLE")
+        else:
+            fields["tls.ja4"] = _unavailable("R_REASSEMBLY_INCOMPLETE")
+        alpns = tls.advertised_alpns if tls is not None else None
+        if alpns is not None and len(alpns) > 0:
+            fields["tls.client_alpns"] = _present(list(sorted(set(alpns))))
+        elif alpns is not None:
+            fields["tls.client_alpns"] = _unavailable("R_FIELD_STRUCTURALLY_ABSENT", "absent")
+        elif is_quic and version is None:
+            fields["tls.client_alpns"] = _unavailable("R_ENCRYPTED_CONTENT")
+        elif version is not None:
+            fields["tls.client_alpns"] = _unavailable("R_FIELD_STRUCTURALLY_ABSENT", "absent")
+        else:
+            fields["tls.client_alpns"] = _unavailable("R_REASSEMBLY_INCOMPLETE")
+        negotiated = tls.negotiated_alpn if tls is not None else None
+        if negotiated is not None:
+            fields["tls.negotiated_alpn"] = _present(negotiated)
+        elif encrypted_cert:
+            fields["tls.negotiated_alpn"] = _unavailable("R_ENCRYPTED_CONTENT")
+        elif version is not None:
+            fields["tls.negotiated_alpn"] = _unavailable("R_FIELD_STRUCTURALLY_ABSENT", "absent")
+        else:
+            fields["tls.negotiated_alpn"] = _unavailable("R_REASSEMBLY_INCOMPLETE")
+
         if encrypted_cert:
             fields["ndpi.risk.unevaluable_bits"] = _present(
                 list(UNEVALUABLE_CERT_RISK_BITS),
@@ -758,11 +801,12 @@ def validate_non_alerting(event: dict[str, Any]) -> None:
             "E_AUTHORITY_CONFLICT",
             "nDPI adapter output may only carry the NOT_APPLICABLE non-alert marker",
         )
-    tls_fields = sorted(name for name in event.get("fields", {}) if name.startswith("tls."))
+    allowed_tls = {"tls.ja3", "tls.ja3s", "tls.ja4", "tls.client_alpns", "tls.negotiated_alpn"}
+    tls_fields = sorted(name for name in event.get("fields", {}) if name.startswith("tls.") and name not in allowed_tls)
     if tls_fields:
         raise NdpiAdapterError(
             "E_AUTHORITY_CONFLICT",
-            "nDPI is not a TLS fingerprint/SAN authority; unexpected fields: " + ", ".join(tls_fields),
+            "nDPI is not a TLS certificate/SAN authority; unexpected fields: " + ", ".join(tls_fields),
         )
 
 

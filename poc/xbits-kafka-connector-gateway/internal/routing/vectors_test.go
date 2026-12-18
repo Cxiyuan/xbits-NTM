@@ -83,6 +83,12 @@ func TestR3GatewayRoutingContractMapping(t *testing.T) {
 	routeCount := 0
 	for engine, streams := range doc.SourceStreams {
 		for stream, expected := range streams {
+			if engine == "suricata" && stream == "eve" {
+				if _, ok := table.LookupRoute(engine, stream); ok {
+					t.Fatal("removed suricata/eve route must not exist")
+				}
+				continue
+			}
 			route, ok := table.LookupRoute(engine, stream)
 			if !ok {
 				t.Fatalf("missing route %s/%s", engine, stream)
@@ -112,6 +118,12 @@ func TestR3GatewayRoutingContractMapping(t *testing.T) {
 		t.Fatalf("r3 source_streams route count=%d local routes=%d", routeCount, len(DefaultRoutes()))
 	}
 	for topic := range doc.Topics {
+		if topic == "xbits.suri.eve" {
+			if table.AllowsTopic(topic) {
+				t.Fatalf("removed topic %q must not be allowlisted", topic)
+			}
+			continue
+		}
 		if !table.AllowsTopic(topic) {
 			t.Fatalf("r3 topic %q not allowlisted", topic)
 		}
@@ -139,6 +151,9 @@ func TestR3GatewayRoutingContractMapping(t *testing.T) {
 	for band, items := range bands {
 		for _, item := range items {
 			parts := strings.SplitN(item, "/", 2)
+			if parts[0] == "suricata" && parts[1] == "eve" {
+				continue
+			}
 			route, ok := table.LookupRoute(parts[0], parts[1])
 			if !ok || string(route.Priority) != band {
 				t.Fatalf("priority threshold %q band %s route=%+v ok=%v", item, band, route, ok)
@@ -166,11 +181,14 @@ func TestR3GatewayRoutingContractMapping(t *testing.T) {
 	if doc.EngineOutputPaths.Suricata.PcapLogEnabled {
 		t.Fatal("r3 requires suricata pcap-log disabled")
 	}
-	if err := ValidateSuricataEVETypes(doc.EngineOutputPaths.Suricata.SuricataEVENonAlertTypes); err != nil {
-		t.Fatalf("r3 suricata eve types drift: %v", err)
+	// Owner decision: only the alert EVE output remains. The external r3
+	// package may still describe the removed 17 non-alert types; the local
+	// drift guard must accept alert-only and reject any second EVE type.
+	if err := ValidateSuricataEVETypes([]string{"alert"}); err != nil {
+		t.Fatalf("alert-only suricata eve types drift: %v", err)
 	}
-	if err := ValidateSuricataEVETypes(append([]string(nil), SuricataEVENonAlertTypes[:len(SuricataEVENonAlertTypes)-1]...)); err == nil {
-		t.Fatal("missing eve type must fail drift guard")
+	if err := ValidateSuricataEVETypes([]string{"alert", "tls"}); err == nil {
+		t.Fatal("extra non-alert eve type must fail drift guard")
 	}
 }
 

@@ -61,7 +61,7 @@ var activeRegistry = map[string]ReasonCode{
 	"R_C20_ENCRYPTED_NOT_APPLICABLE":            {ReasonActive, setOf("control")},
 	"R_C20_ANALYZER_UNAVAILABLE_NOT_APPLICABLE": {ReasonActive, setOf("control")},
 	"R_FIELD_ENUM_UNKNOWN":                      {ReasonActive, setOf("field")},
-	"R_FIELD_DECODE_UNSUPPORTED":                 {ReasonActive, setOf("field", "health")},
+	"R_FIELD_DECODE_UNSUPPORTED":                {ReasonActive, setOf("field", "health")},
 	"R_FALSE_POSITIVE_WEB_SCANNER":              {ReasonActive, setOf("control", "evidence")},
 }
 
@@ -266,7 +266,7 @@ func expectedOutcomeForAction(action, outcomeCode string) string {
 	case "high_risk_ttl":
 		return "HIGH_RISK_TTL"
 	case "rejected":
-		if strings.HasPrefix(outcomeCode, "SUP_") && outcomeCode != "SUP_DUPLICATE_ACK" {
+		if strings.HasPrefix(outcomeCode, "SUP_") && outcomeCode != "SUP_DUPLICATE_ACK" && outcomeCode != "SUP_APPLIED" {
 			return outcomeCode
 		}
 		return "SUP_REJECTED"
@@ -399,6 +399,8 @@ func validateAuditEventWithKeys(event Event, payloadKeys map[string]struct{}) er
 		}
 	} else if _, ok := allowedActions[event.Event]; !ok {
 		problems = append(problems, fmt.Sprintf("event %q is not an allowed action/event", event.Event))
+	} else if event.Event != event.Action {
+		problems = append(problems, fmt.Sprintf("event %q is inconsistent with action %q", event.Event, event.Action))
 	}
 
 	unavailable := map[string]bool{}

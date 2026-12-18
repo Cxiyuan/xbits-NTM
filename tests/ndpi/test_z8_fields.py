@@ -211,6 +211,19 @@ class Z8FieldTests(unittest.TestCase):
         self.assertEqual("not_observed", event["fields"]["ndpi.risk.bitmap"]["state"])
         self.assertEqual("R_ANALYZER_UNAVAILABLE", event["fields"]["ndpi.risk.bitmap"]["reason_code"])
 
+
+    def test_canonical_tls_fields_follow_frozen_sources(self) -> None:
+        event = self.event()
+        fields = event["fields"]
+        self.assertEqual("0123456789abcdef0123456789abcdef", fields["tls.ja3s"]["value"])
+        self.assertEqual("t12d1309h2_0123456789ab_abcdef012345", fields["tls.ja4"]["value"])
+        self.assertEqual(["h2", "http/1.1"], fields["tls.client_alpns"]["value"])
+        self.assertEqual("h2", fields["tls.negotiated_alpn"]["value"])
+        self.assertEqual("not_observed", fields["tls.ja3"]["state"])
+        self.assertEqual("R_ANALYZER_UNAVAILABLE", fields["tls.ja3"]["reason_code"])
+        self.assertNotIn("tls.server_alpns", fields)
+        self.assertNotIn("tls.next_protocol", fields)
+
     def test_tls13_and_quic_unevaluable_certificate_bits_not_clean(self) -> None:
         self.assertEqual((6, 9, 10, 29, 32, 41), UNEVALUABLE_CERT_RISK_BITS)
         payload = fixture_payloads()[0]
@@ -274,6 +287,15 @@ class Z8FieldTests(unittest.TestCase):
         for name in ("ndpi.tls.ja3", "ndpi.tls.ja4s", "ndpi.tls.ja4_raw", "ndpi.tls.ech"):
             self.assertEqual("not_observed", raw.fields[name]["state"], name)
             self.assertEqual("R_ANALYZER_UNAVAILABLE", raw.fields[name]["reason_code"], name)
+
+    def test_empty_client_alpns_is_absent_not_present(self) -> None:
+        payload = copy.deepcopy(fixture_payloads()[0])
+        payload["ndpi"]["tls"]["advertised_alpns"] = []
+        event = self.event(payload)
+        state = event["fields"]["tls.client_alpns"]
+        self.assertEqual("absent", state["state"])
+        self.assertEqual("R_FIELD_STRUCTURALLY_ABSENT", state["reason_code"])
+        self.assertIsNone(state["value"])
 
     def test_tls_authority_cross_check_preserves_both_divergent_values(self) -> None:
         event = self.event()

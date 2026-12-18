@@ -115,6 +115,11 @@ func TestB5StrictValidatorRejectsAllNegativeCases(t *testing.T) {
 			e.RuleGroupSHA256 = ""
 		}},
 		{"malformed_schema", func(e *Event) { e.Schema = "xbits.suppress_audit.v2" }},
+		{"event_action_mismatch", func(e *Event) { e.Event = "released" }},
+		{"rejected_sup_applied", func(e *Event) {
+			e.Action, e.Event = "rejected", "rejected"
+			e.Outcome, e.OutcomeCode = "SUP_APPLIED", "SUP_APPLIED"
+		}},
 		{"action_outcome_cross_field_mismatch", func(e *Event) {
 			e.Action, e.Event = "released", "released"
 			e.Outcome, e.OutcomeCode = "rejected", "S1_APPLIED"

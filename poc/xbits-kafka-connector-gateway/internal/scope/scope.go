@@ -100,11 +100,162 @@ func ValidateCheckpoint(cp Checkpoint) error {
 	return nil
 }
 
-// LoadCheckpoint reads and validates a payload-free checkpoint file.
+const maxCheckpointBytes = 64 * 1024
+
+func checkpointIdentityPath(path string) string {
+	instanceDir := filepath.Dir(path)
+	engineDir := filepath.Dir(instanceDir)
+	root := filepath.Dir(engineDir)
+	stream := strings.TrimSuffix(filepath.Base(path), ".json")
+	if stream == "" || stream == "." || stream == ".." {
+		stream = "checkpoint"
+	}
+	return filepath.Join(root, ".checkpoint-identity", filepath.Base(engineDir), filepath.Base(instanceDir), stream+".identity")
+}
+
+// checkRegularFile rejects symlinks and non-regular files so a checkpoint or
+// its identity link can never be redirected outside the scope directory.
+func checkRegularFile(path string, missingOK bool) (os.FileInfo, bool, error) {
+	info, err := os.Lstat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		if missingOK {
+			return nil, false, nil
+		}
+		return nil, false, err
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		return nil, true, fmt.Errorf("%w: %s must not be a symlink", ErrInvalidCheckpoint, path)
+	}
+	if !info.Mode().IsRegular() {
+		return nil, true, fmt.Errorf("%w: %s is not a regular file", ErrInvalidCheckpoint, path)
+	}
+	return info, true, nil
+}
+
+// adoptCheckpointIdentity completes the identity pair for a legacy checkpoint
+// or for a crash where rename and identity publication raced. A different
+// existing inode is the PM-approved safe completed state: replace the stale
+// link with the current checkpoint inode and report adopted=true for the audit.
+// Missing checkpoints, symlinks and non-regular files still fail closed.
+func adoptCheckpointIdentity(path string) (bool, error) {
+	pathInfo, found, err := checkRegularFile(path, false)
+	if err != nil {
+		return false, err
+	}
+	if !found {
+		return false, os.ErrNotExist
+	}
+	identityInfo, identityFound, err := checkRegularFile(checkpointIdentityPath(path), true)
+	if err != nil {
+		return false, err
+	}
+	if identityFound && os.SameFile(pathInfo, identityInfo) {
+		return false, nil
+	}
+	if err := writeCheckpointIdentity(path); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// RecoverCheckpointIdentity is the offline recovery verb for the identity pair.
+// It adopts a legacy/missing identity or replaces a stale different-inode link
+// with the current checkpoint inode. It never deletes the checkpoint, marker,
+// high-water or state files; loss/corruption still requires ResetScope.
+func RecoverCheckpointIdentity(root string, key ScopeKey) (bool, error) {
+	if err := key.validate(); err != nil {
+		return false, err
+	}
+	path, err := CheckpointPath(root, key.Engine, key.InstanceID, key.Stream)
+	if err != nil {
+		return false, err
+	}
+	return adoptCheckpointIdentity(path)
+}
+
+func ensureCheckpointDirectory(directory string) error {
+	if err := os.MkdirAll(directory, 0o755); err != nil {
+		return err
+	}
+	info, err := os.Lstat(directory)
+	if err != nil {
+		return err
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("%w: checkpoint directory %s must not be a symlink", ErrInvalidCheckpoint, directory)
+	}
+	if !info.IsDir() {
+		return fmt.Errorf("%w: checkpoint directory %s is not a directory", ErrInvalidCheckpoint, directory)
+	}
+	return nil
+}
+
+var checkpointDirSync = syncHighWaterDir
+var checkpointIdentityPublish = writeCheckpointIdentity
+
+func removeCheckpointIdentity(path string) error {
+	identityPath := checkpointIdentityPath(path)
+	if err := os.Remove(identityPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return syncHighWaterDir(filepath.Dir(identityPath))
+}
+
+func writeCheckpointIdentity(path string) error {
+	directory := filepath.Dir(checkpointIdentityPath(path))
+	if err := ensureCheckpointDirectory(directory); err != nil {
+		return err
+	}
+	tempIdentity := filepath.Join(directory, fmt.Sprintf(".seq-checkpoint-identity-%d-%d.tmp", os.Getpid(), time.Now().UnixNano()))
+	_ = os.Remove(tempIdentity)
+	if err := os.Link(path, tempIdentity); err != nil {
+		return fmt.Errorf("create checkpoint identity link: %w", err)
+	}
+	if err := os.Rename(tempIdentity, checkpointIdentityPath(path)); err != nil {
+		_ = os.Remove(tempIdentity)
+		return fmt.Errorf("replace checkpoint identity link: %w", err)
+	}
+	if err := syncHighWaterDir(directory); err != nil {
+		return fmt.Errorf("sync checkpoint identity directory: %w", err)
+	}
+	return nil
+}
+
+// LoadCheckpoint reads and validates a payload-free checkpoint file. The
+// checkpoint must be a regular file (never a symlink) and, when the inode
+// identity link exists, must be the exact same inode. A deleted checkpoint with
+// a surviving identity link is loss, never a fresh file.
 func LoadCheckpoint(path string) (*Checkpoint, error) {
-	data, err := os.ReadFile(path)
+	pathInfo, found, err := checkRegularFile(path, true)
 	if err != nil {
 		return nil, err
+	}
+	if !found {
+		if _, identityFound, identityErr := checkRegularFile(checkpointIdentityPath(path), true); identityErr != nil {
+			return nil, identityErr
+		} else if identityFound {
+			return nil, fmt.Errorf("%w: checkpoint %s is missing while its inode identity link exists", ErrInvalidCheckpoint, path)
+		}
+		return nil, os.ErrNotExist
+	}
+	file, err := os.OpenFile(path, os.O_RDONLY|noFollowFlag, 0)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrInvalidCheckpoint, err)
+	}
+	defer func() { _ = file.Close() }()
+	data, err := io.ReadAll(io.LimitReader(file, maxCheckpointBytes+1))
+	if err != nil {
+		return nil, fmt.Errorf("%w: read: %v", ErrInvalidCheckpoint, err)
+	}
+	if len(data) > maxCheckpointBytes {
+		return nil, fmt.Errorf("%w: file too large", ErrInvalidCheckpoint)
+	}
+	afterInfo, statErr := file.Stat()
+	if statErr != nil || !os.SameFile(pathInfo, afterInfo) {
+		return nil, fmt.Errorf("%w: checkpoint changed while being read", ErrInvalidCheckpoint)
 	}
 	var cp Checkpoint
 	decoder := json.NewDecoder(strings.NewReader(string(data)))
@@ -126,25 +277,44 @@ func LoadCheckpoint(path string) (*Checkpoint, error) {
 }
 
 // SaveCheckpoint atomically writes the checkpoint in the same directory
-// (temp file + fsync + rename) and cleans temp files on failure.
+// (unique O_CREAT|O_EXCL temp file + fsync + rename) and keeps a hardlink
+// identity to the current inode. The identity link pins the old inode across
+// deletion so a rebuilt checkpoint gets a new inode instead of silently
+// reusing the removed one.
 func SaveCheckpoint(path string, cp Checkpoint) error {
 	if err := ValidateCheckpoint(cp); err != nil {
 		return err
 	}
 	directory := filepath.Dir(path)
-	if err := os.MkdirAll(directory, 0o755); err != nil {
+	if err := ensureCheckpointDirectory(directory); err != nil {
 		return err
+	}
+	if _, _, err := checkRegularFile(path, true); err != nil {
+		return err
+	}
+	if _, _, identityErr := checkRegularFile(checkpointIdentityPath(path), true); identityErr != nil {
+		return identityErr
 	}
 	data, err := json.MarshalIndent(cp, "", "  ")
 	if err != nil {
 		return err
 	}
 	data = append(data, '\n')
-	tempFile, err := os.CreateTemp(directory, ".seq-checkpoint-*.tmp")
-	if err != nil {
-		return err
+	var tempFile *os.File
+	var tempName string
+	for attempt := 0; attempt < 100; attempt++ {
+		tempName = filepath.Join(directory, fmt.Sprintf(".seq-checkpoint-%d-%d-%d.tmp", os.Getpid(), time.Now().UnixNano(), attempt))
+		tempFile, err = os.OpenFile(tempName, os.O_WRONLY|os.O_CREATE|os.O_EXCL|noFollowFlag, 0o600)
+		if err == nil {
+			break
+		}
+		if !errors.Is(err, os.ErrExist) {
+			return err
+		}
 	}
-	tempName := tempFile.Name()
+	if tempFile == nil {
+		return errors.New("could not allocate a unique checkpoint temp file")
+	}
 	cleanup := func() {
 		_ = tempFile.Close()
 		_ = os.Remove(tempName)
@@ -161,7 +331,7 @@ func SaveCheckpoint(path string, cp Checkpoint) error {
 		_ = os.Remove(tempName)
 		return err
 	}
-	if err := os.Chmod(tempName, 0o644); err != nil {
+	if err := os.Chmod(tempName, 0o600); err != nil {
 		_ = os.Remove(tempName)
 		return err
 	}
@@ -169,12 +339,15 @@ func SaveCheckpoint(path string, cp Checkpoint) error {
 		_ = os.Remove(tempName)
 		return err
 	}
-	if dirFile, err := os.Open(directory); err == nil {
-		syncErr := dirFile.Sync()
-		_ = dirFile.Close()
-		if syncErr != nil && !errors.Is(syncErr, os.ErrInvalid) {
-			return fmt.Errorf("sync checkpoint directory: %w", syncErr)
+	if err := checkpointDirSync(directory); err != nil {
+		_ = removeCheckpointIdentity(path)
+		return fmt.Errorf("sync checkpoint directory after rename: %w", err)
+	}
+	if err := checkpointIdentityPublish(path); err != nil {
+		if removeErr := removeCheckpointIdentity(path); removeErr != nil {
+			return fmt.Errorf("publish checkpoint identity: %v (also failed to remove stale identity: %w)", err, removeErr)
 		}
+		return fmt.Errorf("publish checkpoint identity: %w", err)
 	}
 	return nil
 }
@@ -640,6 +813,20 @@ func (m *Manager) OpenScope(key ScopeKey, newEpoch int64, now time.Time) (ScopeO
 	priorMarker, markerFound, markerCorrupt := m.readScopeMarkerLocked(key)
 	cp, loadErr := LoadCheckpoint(path)
 	cpValid := loadErr == nil && cp.Engine == key.Engine && cp.InstanceID == key.InstanceID && cp.Stream == key.Stream
+	if cpValid {
+		adopted, identityErr := adoptCheckpointIdentity(path)
+		if identityErr != nil {
+			cpValid = false
+			loadErr = identityErr
+		} else if adopted {
+			m.recordEventLocked(CheckpointEvent{
+				Event: "checkpoint_identity_adopted", Engine: key.Engine, InstanceID: key.InstanceID,
+				Stream: key.Stream, Epoch: cp.Epoch, LastSeq: cp.LastSeq,
+				Detail: "checkpoint and identity pair completed; stale/missing identity replaced",
+				At:     formatUpdatedAt(now),
+			})
+		}
+	}
 	hw, hwFound, hwErr := m.readHighWaterLocked(key)
 	if hwErr != nil {
 		m.highWaterFailTotal++

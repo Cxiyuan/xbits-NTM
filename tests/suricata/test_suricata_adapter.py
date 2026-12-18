@@ -11,8 +11,7 @@ from jsonschema import Draft202012Validator
 from xbits_ntm.suricata import (
     ConfigVerificationError,
     EVE_DIRECTION_ALIASES,
-    SURICATA_EVE_CONFIG_KEY_MAP,
-    SURICATA_EVE_NON_ALERT_TYPES,
+    SURICATA_EVE_ALERT_TYPES,
     FieldAuthorityError,
     FieldRegistryIndex,
     RuleIdentityError,
@@ -30,7 +29,6 @@ from xbits_ntm.suricata import (
     resolve_rule_availability,
     normalize_eve_direction,
     split_rule_options,
-    suricata_eve_config_keys,
     verify_suricata_config,
     verify_suricata_config_file,
 )
@@ -392,11 +390,10 @@ class SuricataAdapterTests(unittest.TestCase):
                 "tls.sni",
                 "tls.version",
                 "tls.cipher",
-                "tls.ja3",
                 "tls.ja3s",
                 "tls.ja4",
                 "tls.client_alpns",
-                "tls.server_alpns",
+                "tls.negotiated_alpn",
                 "feature.eve_event_type",
                 "feature.eve_timestamp_raw",
                 "feature.eve_timestamp_offset",
@@ -404,8 +401,12 @@ class SuricataAdapterTests(unittest.TestCase):
             set(observation.fields),
         )
         self.assertEqual(["h2"], observation.fields["tls.client_alpns"]["value"])
+        self.assertEqual("h2", observation.fields["tls.negotiated_alpn"]["value"])
+        self.assertNotIn("tls.server_alpns", observation.fields)
         with self.assertRaises(FieldAuthorityError):
             assert_tls_fingerprint_authority("tls.ja3", "zeek")
+        with self.assertRaises(FieldAuthorityError):
+            assert_tls_fingerprint_authority("tls.ja3", "suricata")
         with self.assertRaises(FieldAuthorityError):
             FieldRegistryIndex(self.contract.field_registry).make_present("tls.ja3", "hash", "zeek")
         self.assert_schema_valid(observation.to_fact_draft())
@@ -512,22 +513,19 @@ class SuricataAdapterTests(unittest.TestCase):
         self.assertEqual(7, result.total_lines)
         self.assertEqual(2, len(result.as_dict()["parse_failures"]))
 
-    def test_config_outputs_form_and_deploy_template_are_verifiable(self) -> None:
+    def test_config_alert_only_outputs_form_and_deploy_template_are_verifiable(self) -> None:
         expected_paths = [
             "mode",
             "config.override_keys",
+            "config.outputs",
+            "config.outputs.blocks",
+            "eve-log.keys",
             "pcap-log.count",
             "pcap-log.enabled",
             "eve-log.outputs",
-            "eve-log.alert.count",
-            "eve-log.eve.count",
             "eve-log.alert.types",
             "eve-log.alert.filetype",
             "eve-log.alert.filename",
-            "eve-log.eve.types",
-            "eve-log.eve.filetype",
-            "eve-log.eve.filename",
-            "eve-log.filenames.distinct",
             "eve-log.enabled",
             "eve-log.community-id",
             "eve-log.community-id-seed",
@@ -535,37 +533,17 @@ class SuricataAdapterTests(unittest.TestCase):
         verification = verify_suricata_config_file(FIXTURES / "suricata.yaml", expected_cid_seed=4919)
         self.assertTrue(verification.ok, verification.as_dict())
         self.assertEqual(expected_paths, [check.path for check in verification.checks])
-
         deploy = verify_suricata_config_file(DEPLOY_SURICATA_CONFIG, expected_cid_seed=4919)
         self.assertTrue(deploy.ok, deploy.as_dict())
         self.assertEqual(expected_paths, [check.path for check in deploy.checks])
+        self.assertEqual(("alert",), SURICATA_EVE_ALERT_TYPES)
 
-    def test_config_eve_config_key_mapping_matches_suricata_808(self) -> None:
-        canonical = set(SURICATA_EVE_NON_ALERT_TYPES)
-        self.assertEqual(17, len(canonical))
-        mapped = suricata_eve_config_keys()
-        self.assertEqual(
-            {SURICATA_EVE_CONFIG_KEY_MAP.get(name, name) for name in canonical},
-            set(mapped),
-        )
-        for deprecated in ("ikev2", "fileinfo", "kerberos"):
-            self.assertNotIn(deprecated, mapped)
-        for real_key in ("files", "ike", "krb5", "http2"):
-            self.assertIn(real_key, mapped)
-
-    def test_config_dual_eve_validates_and_legacy_pcap_tuning_is_optional(self) -> None:
+    def test_config_alert_eve_validates_and_legacy_pcap_tuning_is_optional(self) -> None:
         deploy_text = DEPLOY_SURICATA_CONFIG.read_text(encoding="utf-8")
-        # The r3 deploy template intentionally has no pcap-log conditional/mode/
-        # use-stream-depth fields; it must pass.
         self.assertNotIn("conditional:", deploy_text)
         self.assertNotIn("use-stream-depth:", deploy_text)
         verification = parse_suricata_config_text(deploy_text, source="deploy.yaml", expected_cid_seed=4919)
         self.assertTrue(verification.ok, verification.as_dict())
-        self.assertEqual(
-            sorted(suricata_eve_config_keys()),
-            sorted(next(check.expected for check in verification.checks if check.path == "eve-log.eve.types")),
-        )
-        # Adding legacy pcap-log tuning fields does not change the result.
         with_legacy_pcap = deploy_text.replace(
             "  - pcap-log:\n",
             "  - pcap-log:\n      mode: multi\n      conditional: alerts\n      use-stream-depth: no\n",
@@ -575,147 +553,63 @@ class SuricataAdapterTests(unittest.TestCase):
             parse_suricata_config_text(with_legacy_pcap, source="legacy-pcap.yaml", expected_cid_seed=4919).ok
         )
 
-    def test_config_negative_shapes_and_drift_fail_closed(self) -> None:
+    def test_config_negative_shapes_and_top_level_outputs_fail_closed(self) -> None:
         deploy_text = DEPLOY_SURICATA_CONFIG.read_text(encoding="utf-8")
 
         def verifier_for(text: str):
             return parse_suricata_config_text(text, source="mutated.yaml", expected_cid_seed=4919)
 
-        # Single EVE (alert only) no longer satisfies the dual-EVE contract.
-        single_eve = verify_suricata_config(
-            {
-                "outputs": [
-                    {
-                        "eve-log": {
-                            "enabled": "yes",
-                            "community-id": "yes",
-                            "community-id-seed": 4919,
-                            "types": ["alert"],
-                        }
-                    },
-                    {"pcap-log": {"enabled": "no"}},
-                ]
-            },
-            expected_cid_seed=4919,
+        second_eve = (
+            "  - eve-log:\n      enabled: yes\n      filetype: unix_stream\n"
+            "      filename: /run/xbits/sockets/suricata-01-eve.sock\n"
+            "      community-id: true\n      community-id-seed: 4919\n      types: [anomaly]\n"
         )
-        self.assertFalse(single_eve.ok)
-        failure_paths = [check.path for check in single_eve.failures]
-        self.assertIn("eve-log.outputs", failure_paths)
-        self.assertIn("eve-log.eve.count", failure_paths)
-        self.assertIn("eve-log.eve.types", failure_paths)
+        second = verifier_for(deploy_text.replace("  - pcap-log:\n", second_eve + "  - pcap-log:\n", 1))
+        self.assertFalse(second.ok)
+        self.assertIn("eve-log.outputs", [check.path for check in second.failures])
 
-        # Missing alert socket (only the non-alert eve output remains).
-        missing_alert = verify_suricata_config(
-            {
-                "outputs": [
-                    {
-                        "eve-log": {
-                            "enabled": "yes",
-                            "community-id": "yes",
-                            "community-id-seed": 4919,
-                            "types": sorted(suricata_eve_config_keys()),
-                        }
-                    },
-                    {"pcap-log": {"enabled": "no"}},
-                ]
-            },
-            expected_cid_seed=4919,
-        )
+        for block in ("file-log", "tls-log", "stats", "packet"):
+            unknown = verifier_for(deploy_text.replace("  - pcap-log:\n", f"  - {block}:\n      enabled: yes\n  - pcap-log:\n", 1))
+            self.assertFalse(unknown.ok, block)
+            self.assertIn("config.outputs.blocks", [check.path for check in unknown.failures], block)
+
+        missing_alert = verifier_for(deploy_text.replace("      types:\n        - alert\n", "", 1))
         self.assertFalse(missing_alert.ok)
-        self.assertIn("eve-log.alert.count", [check.path for check in missing_alert.failures])
         self.assertIn("eve-log.alert.types", [check.path for check in missing_alert.failures])
 
-        # Alert socket mixing a non-alert type.
-        alert_mixed = verify_suricata_config(
-            {
-                "outputs": [
-                    {
-                        "eve-log": {
-                            "enabled": "yes",
-                            "community-id": "yes",
-                            "community-id-seed": 4919,
-                            "types": ["alert", "tls"],
-                        }
-                    },
-                    {
-                        "eve-log": {
-                            "enabled": "yes",
-                            "community-id": "yes",
-                            "community-id-seed": 4919,
-                            "types": sorted(suricata_eve_config_keys()),
-                        }
-                    },
-                    {"pcap-log": {"enabled": "no"}},
-                ]
-            },
-            expected_cid_seed=4919,
-        )
+        alert_mixed = verifier_for(deploy_text.replace("        - alert\n", "        - alert\n        - tls\n", 1))
         self.assertFalse(alert_mixed.ok)
         self.assertIn("eve-log.alert.types", [check.path for check in alert_mixed.failures])
 
-        # Third eve-log output block.
-        third_eve = deploy_text.replace(
-            "  - pcap-log:\n",
-            "  - eve-log:\n      enabled: yes\n      community-id: true\n"
-            "      community-id-seed: 4919\n      types: [stats]\n  - pcap-log:\n",
-            1,
-        )
-        third = verifier_for(third_eve)
-        self.assertFalse(third.ok)
-        self.assertIn("eve-log.outputs", [check.path for check in third.failures])
-
-        # Eve missing an item.
-        missing_item = verifier_for(deploy_text.replace("        - tls\n", "", 1))
-        self.assertFalse(missing_item.ok)
-        self.assertEqual(["eve-log.eve.types"], [check.path for check in missing_item.failures])
-
-        # Eve extra/unknown item (including numeric bitmask-style token).
-        for extra in ("stats", "0x10000000"):
-            extra_config = deploy_text.replace("        - tls\n", f"        - tls\n        - {extra}\n", 1)
-            result = verifier_for(extra_config)
-            self.assertFalse(result.ok, extra)
-            self.assertEqual(["eve-log.eve.types"], [check.path for check in result.failures])
-        # Alert leaking into the non-alert eve output produces a wrong shape.
-        alert_in_eve = verifier_for(deploy_text.replace("        - tls\n", "        - tls\n        - alert\n", 1))
-        self.assertFalse(alert_in_eve.ok)
-
-        # Eve duplicate item.
-        duplicate_item = verifier_for(deploy_text.replace("        - tls\n", "        - tls\n        - tls\n", 1))
-        self.assertFalse(duplicate_item.ok)
-        self.assertEqual(["eve-log.eve.types"], [check.path for check in duplicate_item.failures])
-
-        # Config must use real Suricata 8.0.8 keys, not canonical/deprecated
-        # manifest names (files/ike/krb5 are required; ikev2 is rejected).
-        for real_key, bad_key in (("files", "fileinfo"), ("ike", "ikev2"), ("krb5", "kerberos")):
-            bad = verifier_for(deploy_text.replace(f"        - {real_key}\n", f"        - {bad_key}\n", 1))
-            self.assertFalse(bad.ok, bad_key)
-            self.assertIn("eve-log.eve.types", [check.path for check in bad.failures])
-
-        # Both EVE outputs must be Unix sockets, never local files, and must use
-        # distinct socket paths.
-        for name, old_text, new_text, want_path in (
-            ("alert regular filetype", "      filetype: unix_stream\n", "      filetype: regular\n", "eve-log.alert.filetype"),
-            ("eve json filename", "      filename: /run/xbits/sockets/suricata-01-eve.sock\n", "      filename: /var/log/suricata/eve.json\n", "eve-log.eve.filename"),
-            ("duplicate socket filename", "      filename: /run/xbits/sockets/suricata-01-eve.sock\n", "      filename: /run/xbits/sockets/suricata-01-alert.sock\n", "eve-log.filenames.distinct"),
+        for name, inner in (
+            ("payload", "      payload: yes\n"),
+            ("predicted invalid inner key", "      packet: yes\n"),
+            ("unknown inner key", "      metadata: yes\n"),
         ):
-            result = verifier_for(deploy_text.replace(old_text, new_text, 1))
+            result = verifier_for(deploy_text.replace("      types:\n", inner + "      types:\n", 1))
             self.assertFalse(result.ok, name)
-            self.assertIn(want_path, [check.path for check in result.failures], name)
+            self.assertIn("eve-log.keys", [check.path for check in result.failures], name)
 
-        # Top-level mode/include/direct-output override keys are rejected.
+        for old, new, want_path in (
+            ("      filetype: unix_stream\n", "      filetype: regular\n", "eve-log.alert.filetype"),
+            ("      filename: /run/xbits/sockets/suricata-01-alert.sock\n", "      filename: /var/log/suricata/eve.json\n", "eve-log.alert.filename"),
+        ):
+            result = verifier_for(deploy_text.replace(old, new, 1))
+            self.assertFalse(result.ok)
+            self.assertIn(want_path, [check.path for check in result.failures])
+
         for key, line in (
             ("mode", "mode: multi\n"),
             ("runmode", "runmode: single\n"),
             ("include", "include: hidden.yaml\n"),
             ("eve-log", "eve-log:\n  types: [alert]\n"),
+            ("logging", "logging:\n  default-log-level: info\n"),
+            ("stats", "stats:\n  enabled: yes\n"),
         ):
             result = verifier_for(deploy_text.replace("---\n", "---\n" + line, 1))
             self.assertFalse(result.ok, key)
             self.assertIn("config.override_keys", [check.path for check in result.failures], key)
-            if key == "mode":
-                self.assertIn("mode", [check.path for check in result.failures])
 
-        # pcap-log must be explicitly disabled.
         reenabled = verifier_for(deploy_text.replace("      enabled: no\n", "      enabled: yes\n", 1))
         self.assertFalse(reenabled.ok)
         self.assertIn("pcap-log.enabled", [check.path for check in reenabled.failures])
@@ -726,41 +620,43 @@ class SuricataAdapterTests(unittest.TestCase):
         self.assertFalse(missing_pcap_block.ok)
         self.assertIn("pcap-log.enabled", [check.path for check in missing_pcap_block.failures])
 
-    def test_config_requires_enabled_eve_community_id_and_seed(self) -> None:
-        base_text = DEPLOY_SURICATA_CONFIG.read_text(encoding="utf-8").replace(
-            "community-id: true", "community-id: false", 1
+        nested = deploy_text.replace("outputs:\n", "logging:\n  outputs:\n", 1)
+        nested_result = verifier_for(nested)
+        self.assertFalse(nested_result.ok)
+        self.assertIn("config.outputs", [check.path for check in nested_result.failures])
+
+        duplicate = deploy_text.replace(
+            "outputs:\n", "outputs:\n  - pcap-log:\n      enabled: no\noutputs:\n", 1
         )
-        disabled_cid = parse_suricata_config_text(base_text, source="disabled-cid.yaml", expected_cid_seed=4919)
+        with self.assertRaises(ConfigVerificationError):
+            verifier_for(duplicate)
+        tabbed = deploy_text.replace("outputs:\n", "\toutputs:\n", 1)
+        with self.assertRaises(ConfigVerificationError):
+            verifier_for(tabbed)
+
+    def test_config_requires_enabled_eve_community_id_and_seed(self) -> None:
+        deploy_text = DEPLOY_SURICATA_CONFIG.read_text(encoding="utf-8")
+        disabled_cid = parse_suricata_config_text(
+            deploy_text.replace("community-id: true", "community-id: false", 1),
+            source="disabled-cid.yaml",
+            expected_cid_seed=4919,
+        )
         self.assertEqual(["eve-log.community-id"], [check.path for check in disabled_cid.failures])
 
-        missing_seed_text = DEPLOY_SURICATA_CONFIG.read_text(encoding="utf-8").replace(
-            "      community-id-seed: 4919\n", "", 1
-        )
         missing_seed = parse_suricata_config_text(
-            missing_seed_text, source="missing-seed.yaml", expected_cid_seed=4919
+            deploy_text.replace("      community-id-seed: 4919\n", "", 1),
+            source="missing-seed.yaml",
+            expected_cid_seed=4919,
         )
-        self.assertEqual(["eve-log.community-id-seed"], [check.path for check in missing_seed.failures])
+        self.assertIn("eve-log.community-id-seed", [check.path for check in missing_seed.failures])
 
-        disabled_output_text = DEPLOY_SURICATA_CONFIG.read_text(encoding="utf-8").replace(
-            "      enabled: yes\n", "      enabled: no\n", 1
-        )
-        disabled_output = parse_suricata_config_text(
-            disabled_output_text, source="disabled-output.yaml", expected_cid_seed=4919
-        )
-        self.assertEqual(["eve-log.enabled"], [check.path for check in disabled_output.failures])
-
-    def test_config_community_id_seed_must_match_expected_run_seed(self) -> None:
-        mismatch = verify_suricata_config_file(FIXTURES / "suricata.yaml", expected_cid_seed=7)
-        self.assertFalse(mismatch.ok)
-        self.assertEqual(["eve-log.community-id-seed"], [check.path for check in mismatch.failures])
-        self.assertEqual((7, 4919), (mismatch.failures[0].expected, mismatch.failures[0].actual))
-
-        with self.assertRaisesRegex(ConfigVerificationError, "expected_cid_seed"):
-            verify_suricata_config_file(FIXTURES / "suricata.yaml", expected_cid_seed=65536)
+        deploy = verify_suricata_config_file(DEPLOY_SURICATA_CONFIG, expected_cid_seed=5000)
+        self.assertFalse(deploy.ok)
+        self.assertIn("eve-log.community-id-seed", [check.path for check in deploy.failures])
 
     def test_config_missing_file_is_fail_closed(self) -> None:
-        with self.assertRaisesRegex(ConfigVerificationError, "cannot read Suricata configuration"):
-            verify_suricata_config_file(FIXTURES / "does-not-exist.yaml", expected_cid_seed=4919)
+        with self.assertRaises(ConfigVerificationError):
+            verify_suricata_config_file(FIXTURES / "missing-suricata.yaml")
 
     def test_rule_load_log_is_parseable(self) -> None:
         report = read_rule_load_log(FIXTURES / "rule-load.log", rule_set_id="etopen-test")

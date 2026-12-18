@@ -4,12 +4,10 @@
 # Supply the capture interface at launch with -i or --af-packet, and keep
 # community-id enabled. Replace 4919 with the seed recorded in the run manifest.
 #
-# r3 dual EVE contract:
+# r3 single EVE contract:
 #   alert output -> /run/xbits/sockets/suricata-01-alert.sock, types: [alert]
-#   eve output   -> /run/xbits/sockets/suricata-01-eve.sock,
-#                   explicit 17 non-alert types using real Suricata 8.0.8
-#                   config keys (files/ike/krb5 for canonical
-#                   fileinfo/ikev2/kerberos; see mapping table in PR notes).
+#   only one EVE output is allowed; the second non-alert EVE output and
+#   xbits.suri.eve are intentionally removed.
 # pcap-log is closed: recorder/capture-gateway is the only pcap producer.
 vars:
   address-groups:
@@ -29,37 +27,8 @@ outputs:
       community-id-seed: 4919
       types:
         - alert
-  - eve-log:
-      enabled: yes
-      filetype: unix_stream
-      filename: /run/xbits/sockets/suricata-01-eve.sock
-      community-id: true
-      community-id-seed: 4919
-      types:
-        - anomaly
-        - dns
-        - files
-        - flow
-        - ftp
-        - http
-        - http2
-        - ike
-        - krb5
-        - mqtt
-        - pgsql
-        - quic
-        - rdp
-        - smb
-        - smtp
-        - ssh
-        - tls
   - pcap-log:
       # r3 pcap single source: evidence pcap and temporary recordings are
       # produced only by recorder/capture-gateway; Suricata pcap-log is closed.
       enabled: no
       filename: pcap.%n.%t.pcapng
-app-layer:
-  protocols:
-    pgsql:
-      enabled: yes
-      stream-depth: 0

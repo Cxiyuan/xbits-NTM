@@ -303,3 +303,73 @@ block below, so an endpoint can only be exempted by listing it here.
   `E_ADMIN_HASH_BINDING_MISMATCH`, and recovery is a same-time backup pair or a
   move-both-files-and-seed as described in DEPLOYMENT section 14. Never seed a
   default account silently during an upgrade.
+
+## 13. TLS JA3 canonical field is a recorded gap
+
+- **Status**: accepted permanent gap in contract package `v0.6.3` (field registry v1.2.1).
+- **Symptom**: `tls.ja3` has no authoritative nDPI 6.0 exporter source after the
+  second Suricata EVE output was removed. nDPI emits `ja3_server` as
+  `ndpi.tls.ja3s` and `ja4_client` as `ndpi.tls.ja4`; it does not serialize JA3.
+- **Behaviour**: nDPI maps `tls.ja3s`, `tls.ja4`, `tls.client_alpns`, and
+  `tls.negotiated_alpn` from their real nDPI fields. `tls.ja3` is always
+  `not_observed` with `R_ANALYZER_UNAVAILABLE`; the registry marks it
+  `permanent_gap=true` / `authority_gap=tls.ja3_has_no_authoritative_producer`
+  with `compatible_sources=["ndpi"]` only. It is never filled from another
+  hash, from the internal `ja4_ndpi_client`/raw hints, or by falling back to a
+  Suricata present value, and it is excluded from authority-coverage
+  denominators. `tls.server_alpns` is removed; negotiated ALPN is the single
+  `tls.negotiated_alpn` value (nDPI preferred, Zeek `next_protocol` as a
+  compatible supplement).
+- **Mitigation**: consumers must treat `tls.ja3` as unavailable rather than
+  infer it. Tests assert the gap, the no-fallback authority rule, and the
+  absence of `tls.server_alpns`.
+- **Plan and criterion**: a future nDPI exporter revision that serializes a real
+  JA3 client value may add the field with a new contract revision and
+  attestation; until then the gap remains explicit.
+
+## 14. nDPI LGPL/GPL distribution and linking obligations
+
+- **Status**: open legal/release risk, tracked separately from the TLS change.
+- **Symptom**: the nDPI-derived exporter and images are distributed under
+  LGPL/GPL-family terms; the exact linking, notice, source-offer and image
+  redistribution obligations depend on the final packaging/distribution model.
+- **Impact**: release approval must not assume the same license posture as the
+  first-party gateway code. The risk is recorded here so it is not hidden inside
+  the TLS authority change or the Suricata EVE removal.
+- **Mitigation**: preserve the upstream license text and notices in the image,
+  publish the corresponding source/offer required by the selected LGPL/GPL
+  option, and have release/legal review the final artifact before distribution.
+- **Plan and criterion**: a license review record names the exact nDPI version,
+  license text, linking mode, source offer location, and image redistribution
+  decision; the release gate refuses an artifact without that record.
+
+## 15. Inbound S1 suppression mTLS moved to the identity PR
+
+- **Status**: transport split, not a safety regression. PR #113 no longer opens
+  an inbound suppression listener and does not ship server cert/key/client-CA
+  configuration or client-certificate key bindings. The non-transport command
+  parser/Ed25519 verifier, table/decision/TTL/override runtime, local audit
+  ledger and evidence chain stay enabled.
+- **Transport decision**: the probe control plane will use platform unified TLS
+  plus Ed25519 per-request signatures. Key rotation must keep an overlap of at
+  least 30 days. The
+  identity PR still adds revoke/enroll, root-only 0600 credentials, audit for
+  auth/replay/rotate/revoke, and TLS pinning.
+- **Mitigation on this branch**: `suppression.enabled=true` starts only the
+  non-transport control runtime. During this transition the only live control
+  behavior is local capture-all override polling plus TTL expiry (with the local
+  audit ledger/optional audit mirror); there is no inbound control transport,
+  bound port 8443, or client-certificate registry. The authenticated control
+  channel waits for the identity PR. `deploy/config.example.json`
+  omits listen/cert_file/key_file/client_ca_file and key certificate bindings.
+- **Plan and criterion**: the identity PR must add the outbound control pull,
+  Ed25519 per-request signature verification and key enrollment/rotation/revoke
+  with >=30-day overlap, TLS pinning and the platform API dependency; its
+  acceptance includes replay/rotation/revoke negatives and a live control
+  reachability test. Until that PR lands, no inbound S1 control transport is
+  considered available.
+- **Non-blocking follow-ups**: the new ControlRuntime Stop is bounded by the
+  existing expiry/override ticks and should get an explicit shutdown timeout;
+  ProcessCommand/FailOpen remain deliberately unexposed until the identity PR
+  wires an authenticated transport; the management API still requires an
+  explicit non-loopback TLS/auth deployment story.

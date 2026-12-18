@@ -33,7 +33,7 @@ RULES_IMAGE_WORKFLOW = WORKFLOW_DIR / "rules-image.yml"
 ENGINE_IMAGE_WORKFLOW = WORKFLOW_DIR / "engine-images.yml"
 PROBE_ISO_RELEASE_WORKFLOW = WORKFLOW_DIR / "probe-iso-release.yml"
 REPORT_PATH = ROOT / "ci-artifacts" / "repo-health.json"
-CONTRACT_FIXTURE = "tests/fixtures/item63-contracts-v0.6.1.tar.gz"
+CONTRACT_FIXTURE = "tests/fixtures/item63-contracts-v0.6.3.tar.gz"
 
 REQUIRED_FILES = (
     ".gitignore",
@@ -4394,7 +4394,39 @@ def check_suricata_static_gate() -> str:
         raise AssertionError(
             "suricata service must mount the verified deploy/suricata.yaml read-only"
         )
-    return "CI and compose deployment wire the verified deploy/suricata.yaml static gate"
+    config = yaml.safe_load(
+        (ROOT / "poc" / "capture-gateway" / "deploy" / "suricata.yaml").read_text(encoding="utf-8")
+    )
+    if not isinstance(config, dict):
+        raise AssertionError("deploy/suricata.yaml must be a mapping")
+    for key in ("unix-command", "payload", "packet", "logging", "stats"):
+        if key in config:
+            raise AssertionError(f"deploy/suricata.yaml must not contain top-level {key}")
+    outputs = config.get("outputs")
+    if not isinstance(outputs, list):
+        raise AssertionError("deploy/suricata.yaml must have a top-level outputs list")
+    names = {name for item in outputs if isinstance(item, dict) for name in item}
+    if names != {"eve-log", "pcap-log"}:
+        raise AssertionError(f"suricata outputs must be exactly eve-log+pcap-log, got {sorted(names)}")
+    go_gate = (ROOT / "poc" / "capture-gateway" / "internal" / "config" / "suricata_gate.go").read_text(encoding="utf-8")
+    py_gate = (ROOT / "src" / "xbits_ntm" / "suricata" / "config.py").read_text(encoding="utf-8")
+    for token in ("may only contain eve-log and pcap-log", '"unix-command"', '"payload"', '"packet"', '"logging"', '"stats"', "allowedEveLogKeys", "community-id-seed"):
+        if token not in go_gate:
+            raise AssertionError(f"Go Suricata gate is missing whitelist token {token!r}")
+    for token in ("unknown_outputs", '"unix-command"', '"payload"', '"packet"', '"logging"', '"stats"', "SURICATA_EVE_ALLOWED_KEYS", "community-id-seed"):
+        if token not in py_gate:
+            raise AssertionError(f"Python Suricata gate is missing whitelist token {token!r}")
+    for item in outputs:
+        if not isinstance(item, dict):
+            continue
+        for name, block in item.items():
+            if name != "eve-log":
+                continue
+            if isinstance(block, dict):
+                unknown = set(block) - {"enabled", "filetype", "filename", "community-id", "community-id-seed", "types"}
+                if unknown:
+                    raise AssertionError(f"deploy/suricata.yaml alert eve-log has unknown inner keys {sorted(unknown)}")
+    return "CI, compose, deploy YAML and both static gates enforce the eve-log+pcap-log output whitelist"
 
 
 def check_db_v07_r4_gate() -> str:

@@ -425,6 +425,25 @@ class FrozenRegistry:
                     E_CONTRACT_INVALID, f"field registry entry is malformed: {exc}"
                 ) from exc
             rules.append(rule)
+        # v0.6.3 TLS authority overlay: the frozen v0.6.1 rule made Suricata the
+        # only TLS fingerprint source. nDPI now emits canonical ja3/ja3s/ja4 and
+        # client ALPNs; server ALPNs are replaced by the negotiated single ALPN.
+        tls_overlay = (
+            (r"^tls\.ja3$", "tls_fingerprint", "ndpi", ("ndpi",), ("scalar",)),
+            (r"^tls\.(ja3s|ja4|client_alpns)$", "tls_fingerprint", "ndpi", ("ndpi", "suricata"), ("scalar", "scalar_array")),
+            (r"^tls\.negotiated_alpn$", "tls_handshake", "ndpi", ("ndpi", "zeek", "suricata"), ("scalar",)),
+        )
+        replaced = []
+        for rule in rules:
+            if rule.name_pattern == r"^tls\.(ja3|ja3s|ja4|client_alpns|server_alpns)$":
+                continue
+            replaced.append(rule)
+        existing = {rule.name_pattern for rule in replaced}
+        for pattern_text, domain, authority, compatible, kinds in tls_overlay:
+            if pattern_text in existing:
+                continue
+            replaced.append(FieldRule(name_pattern=pattern_text, domain=domain, authoritative_source=authority, compatible_sources=compatible, value_kinds=kinds, pattern=re.compile(pattern_text)))
+        rules = replaced
         # Z8 v0.7 overlay: the frozen v0.6.1 registry does not know the nested
         # ndpi.* field families added by the v0.7 review draft.  Keep the
         # frozen bundle untouched and register only the Z8 ndpi patterns here.

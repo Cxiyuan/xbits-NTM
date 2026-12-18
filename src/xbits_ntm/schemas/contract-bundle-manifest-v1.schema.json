@@ -46,7 +46,7 @@
       "properties": {
         "logical_name": {"const": "contract-version-v1.json"},
         "sha256": {"$ref": "#/$defs/nonzeroSha256"},
-        "package_version": {"const": "v0.6.1"},
+        "package_version": {"const": "v0.6.3"},
         "architecture_version": {"const": "v0.6"},
         "schema_generation": {"const": "v1"},
         "runtime_binding": {"const": "sha256"}

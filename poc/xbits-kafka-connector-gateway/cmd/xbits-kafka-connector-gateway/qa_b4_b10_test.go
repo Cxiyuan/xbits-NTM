@@ -604,9 +604,9 @@ func TestB10CheckConfigPureValidationNoSideEffectsAndRejectsEmptyBroker(t *testi
 
 func TestB10SuricataDriftGuardFailClosed(t *testing.T) {
 	cfg := testConfig(t)
-	cfg.SuricataEVETypes = append([]string(nil), routing.SuricataEVENonAlertTypes[:len(routing.SuricataEVENonAlertTypes)-1]...)
+	cfg.SuricataEVETypes = []string{"alert", "anomaly"}
 	if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "drift guard") {
-		t.Fatalf("drift in Suricata EVE types must fail Validate, got %v", err)
+		t.Fatalf("second non-alert Suricata EVE type must fail Validate, got %v", err)
 	}
 	good := testConfig(t)
 	gw, err := newGateway(good)
@@ -614,7 +614,7 @@ func TestB10SuricataDriftGuardFailClosed(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer gw.stop()
-	gw.cfg.SuricataEVETypes = append([]string{"alert"}, routing.SuricataEVENonAlertTypes...)
+	gw.cfg.SuricataEVETypes = []string{"alert", "tls"}
 	if err := gw.validateStartupDriftGuard(); err == nil {
 		t.Fatal("startup drift guard must fail closed on extra type")
 	}
@@ -654,21 +654,14 @@ func TestNonBlockingConfigDefaultsPathsUIDsAndSocketFailClosed(t *testing.T) {
 	sharedUID := testConfig(t)
 	second := sharedUID.Bindings[0]
 	second.SourceID = "second"
-	second.Stream = "eve"
-	second.SocketPath = filepath.Join(sharedUID.SocketDir, "suricata-suri-01-eve.sock")
+	second.SocketPath = filepath.Join(sharedUID.SocketDir, "suricata-suri-01-alert-secondary.sock")
 	second.PeerUID = sharedUID.Bindings[0].PeerUID
-	sharedUID.Bindings = append(sharedUID.Bindings, second)
-	if err := sharedUID.Validate(); err != nil {
+	if err := routing.ValidatePeerUIDGroups([]routing.SourceBinding{sharedUID.Bindings[0], second}); err != nil {
 		t.Fatalf("same engine instance streams must share peer_uid: %v", err)
 	}
-	mismatchedUID := testConfig(t)
-	mismatch := mismatchedUID.Bindings[0]
-	mismatch.SourceID = "second"
-	mismatch.Stream = "eve"
-	mismatch.SocketPath = filepath.Join(mismatchedUID.SocketDir, "suricata-suri-01-eve.sock")
-	mismatch.PeerUID = mismatchedUID.Bindings[0].PeerUID + 1
-	mismatchedUID.Bindings = append(mismatchedUID.Bindings, mismatch)
-	if err := mismatchedUID.Validate(); err == nil {
+	mismatch := second
+	mismatch.PeerUID = second.PeerUID + 1
+	if err := routing.ValidatePeerUIDGroups([]routing.SourceBinding{sharedUID.Bindings[0], mismatch}); err == nil {
 		t.Fatal("same engine instance with different peer_uid must fail Validate")
 	}
 	overLimit := testConfig(t)

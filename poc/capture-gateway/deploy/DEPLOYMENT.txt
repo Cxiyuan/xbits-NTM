@@ -335,15 +335,16 @@ Kafka connector gateway persistent local state (state_root/registration.json, --
      (poc/engine-images/ndpi/Dockerfile.ndpi-exporter,
      poc/engine-images/zeek/Dockerfile.zeek-902) that requires PID 1 to still own
      an AF_PACKET socket and a live status listener owned by PID 1; a stale
-     status socket file left by SIGKILL is rejected. Suricata has no
+     status socket file left by SIGKILL is rejected. Suricata has a pinned
      repository-built image and no unix-command socket (deploy/suricata.yaml
-     stays unchanged), so its compose service mounts
-     xbits-healthcheck-suricata.sh. The EVE sockets are created and listened on
-     by the connector gateway ingress, and Suricata connects as a client, so the
-     probe requires: the PID 1 AF_PACKET capture handle, a live connector
-     ingress listener per EVE path whose xbits.socket_ready.v1 record matches the
-     current socket inode, and an accepted (St=03) writer socket on that path
-     (the connector is receiving EVE for the stream). Suricata's own connecting
+     stays the alert-only template), so its compose service mounts
+     xbits-healthcheck-suricata.sh. The single alert EVE unix socket is created
+     and listened on by the connector gateway ingress, and Suricata connects as
+     a client, so the probe requires: the PID 1 AF_PACKET capture handle, a live
+     connector ingress listener for the alert EVE path whose
+     xbits.socket_ready.v1 record matches the current socket inode, and an
+     accepted (St=03) writer socket on that path (the connector is receiving
+     the alert EVE stream). Suricata's own connecting
      socket is deliberately not looked up in /proc/net/unix: an unbound client
      socket has no path row there, so that check can never pass. "Up" no longer
      means healthy; use `docker compose ps` or docker inspect for the health
@@ -588,7 +589,8 @@ Kafka connector gateway persistent local state (state_root/registration.json, --
    and marker copies in place until the joint round is accepted; do not delete
    the new tree either, so the forward migration can be repeated.
 
-===============================================================================
+========================================================================
+
 14. Console account and SSH maintenance (ISO Phase 1)
 ===============================================================================
 
@@ -775,3 +777,31 @@ Recovery
   Decision order: consistent backup pair first, otherwise move-both-files and
   auth-seed. Never edit state.json by hand and never remove only one of the
   pair.
+
+Identity-pair recovery (connector gateway): a missing/stale
+`.checkpoint-identity` link is repaired automatically on start or offline with
+`xbits-kafka-connector-gateway --config ... --recover-checkpoint-identity`.
+The verb never deletes the checkpoint, marker, high-water or state files. If the
+scope is fail-closed after a real sync/rename crash, use the confirmed
+`--reset-local-state --confirm-local-state-reset --reset-epoch <higher>` path
+documented in LOCAL-STATE.txt section 9; do not copy or delete files by hand.
+
+S1 suppression transport split (PR #113): this branch does not start an inbound
+mTLS suppression listener. Suppression enabled means the non-transport control
+runtime only: during this transition the only live control behavior is local
+capture-all override polling and TTL expiry (with the local audit ledger and
+optional connector audit mirror). The authenticated control transport waits for
+the identity PR. `deploy/config.example.json` has no
+listen/cert_file/key_file/client_ca_file and the key registry has no client
+certificate binding. The identity PR will add platform TLS plus Ed25519
+per-request signatures, key enrollment/rotation/revoke with an overlap of at
+least 30 days, and TLS pinning. Until then no inbound S1 control endpoint is advertised.
+
+Upgrade note for legacy capture-gateway config: before starting this build,
+delete the six removed suppression keys `suppression.listen`,
+`suppression.cert_file`, `suppression.key_file`, `suppression.client_ca_file`,
+`suppression.keys[].client_cert_sha256`, and
+`suppression.keys[].client_subject`. The loader uses DisallowUnknownFields and
+fails closed with a message naming the first unknown field; it never silently
+ignores these transport credentials. `deploy/config.example.json` already
+omits them.

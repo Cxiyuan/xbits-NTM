@@ -36,7 +36,7 @@ def _sha(data: bytes) -> str:
 class SyntheticBundle:
     def __init__(self, workspace: Path):
         self.workspace = workspace
-        self.root = workspace / "item63-contracts-v0.6.1"
+        self.root = workspace / "item63-contracts-v0.6.3"
         self.root.mkdir(parents=True)
         self.architecture = workspace / "item63-engine-data-architecture-v0.6.md"
         self.plan = workspace / "item63-m1-implementation-plan-v0.1.md"
@@ -62,7 +62,7 @@ class SyntheticBundle:
         reasons = [f"R_SYNTHETIC_{index:02d}" for index in range(35)]
         metrics = [f"M_SYNTHETIC_{index:02d}" for index in range(13)]
         locators = [f"L_SYNTHETIC_{index:02d}" for index in range(6)]
-        fields = [{"name_pattern": f"^field_{index}$", "domain": "test"} for index in range(19)]
+        fields = [{"name_pattern": f"^field_{index}$", "domain": "test"} for index in range(21)]
         invariants = [
             {"id": f"CI-SYNTHETIC-{index:03d}", "scope": "test", "assertion": "test"}
             for index in range(40)
@@ -319,7 +319,7 @@ class ContractBindingTests(unittest.TestCase):
         self.assertEqual(35, manifest["counts"]["security_reason_codes"])
         self.assertEqual(13, manifest["counts"]["metric_reason_codes"])
         self.assertEqual(6, manifest["counts"]["locator_reason_codes"])
-        self.assertEqual(19, manifest["counts"]["field_name_patterns"])
+        self.assertEqual(21, manifest["counts"]["field_name_patterns"])
         self.assertEqual(["T1", "T2", "T3"], manifest["projection"]["threshold_tiers"])
 
     def test_repeated_generation_is_deterministic(self) -> None:
@@ -346,7 +346,7 @@ class ContractBindingTests(unittest.TestCase):
     def test_contract_package_version_drift_fails(self) -> None:
         path = self.bundle.root / SUPPORT_BINDINGS["version"]
         version = json.loads(path.read_text(encoding="utf-8"))
-        version["package_version"] = "v0.6.2"
+        version["package_version"] = "v0.6.4"
         path.write_text(json.dumps(version, indent=2) + "\n", encoding="utf-8")
         self.bundle.rewrite_sums()
         with self.assertRaisesRegex(ContractBundleError, "package version drifted"):

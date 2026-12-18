@@ -391,7 +391,8 @@ def clean_runtime():
         p.unlink(missing_ok=True)
     for p in READY_DIR.glob("*.ready"):
         p.unlink(missing_ok=True)
-    for p in [RUN_DIR / "zeek", RUN_DIR / "ndpi", RUN_DIR / "gateway"]:
+    for p in [RUN_DIR / "zeek", RUN_DIR / "ndpi", RUN_DIR / "gateway",
+              RUN_DIR / ".scope-state", RUN_DIR / ".checkpoint-identity"]:
         shutil.rmtree(p, ignore_errors=True)
 
 

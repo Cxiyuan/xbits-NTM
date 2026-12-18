@@ -1,0 +1,11 @@
+# Real Suricata 8.0.8 alert -> connector gateway -> Kafka/recorder E2E
+# E2E code head: 24a68b51027b38f95047edc3459968aaf9526fa8
+# Both GITHUB_SHA and EXPECTED_HEAD point at this checked-out head.
+export PATH=/usr/local/go/bin:$PATH
+export SURICATA_IMAGE=xbits-suricata:8.0.8
+export KAFKA_CONTAINER=xbits-kafka-e2e
+export KAFKA_BOOTSTRAP=127.0.0.1:19092
+export GITHUB_SHA=24a68b51027b38f95047edc3459968aaf9526fa8
+export EXPECTED_HEAD=24a68b51027b38f95047edc3459968aaf9526fa8
+E2E_REPORT=$PWD/tests/engine/evidence/suricata-alert-e2e-20261219/report.json \
+  PYTHONPATH=src python3 tests/engine/run_suricata_alert_e2e.py

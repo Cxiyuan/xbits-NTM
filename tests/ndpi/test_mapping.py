@@ -155,9 +155,12 @@ class MappingTests(unittest.TestCase):
         self.assertEqual("1:cdQHCCoocaxfo6RTRWimoSOAAFw=", events[0]["correlation"]["community_id"])
         self.assertRegex(events[0]["correlation"]["community_id"], r"^1:[A-Za-z0-9+/]{27}=$")
 
-    def test_no_tls_fingerprint_or_san_authority_is_claimed(self) -> None:
+    def test_canonical_tls_fields_are_ndpi_owned_but_cert_san_authority_is_not_claimed(self) -> None:
         event = build_event(make_record(), self.contract.binding, run_marker="offline-m1-20261214", cid_seed=4919)
-        self.assertFalse([name for name in event["fields"] if name.startswith("tls.")])
+        for name in ("tls.ja3", "tls.ja3s", "tls.ja4", "tls.client_alpns", "tls.negotiated_alpn"):
+            self.assertIn(name, event["fields"])
+        self.assertEqual("not_observed", event["fields"]["tls.ja3"]["state"])
+        self.assertFalse([name for name in event["fields"] if name.startswith(("tls.cert.", "tls.san."))])
         self.assertIn("ndpi.application", event["fields"])
         self.assertTrue(event["fields"]["risk.tls_cert_expired"]["value"])
         for legacy in ("ndpi.proto_app", "ndpi.proto_master", "ndpi.proto_app_by_port", "ndpi.model_version"):

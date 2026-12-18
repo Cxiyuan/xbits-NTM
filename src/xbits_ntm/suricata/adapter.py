@@ -545,11 +545,12 @@ class SuricataAdapter:
             self._add_field(fields, "tls.next_protocol", tls.get("next_protocol"))
             self._add_field(fields, "tls.established", tls.get("established"))
             self._add_field(fields, "tls.resumed", tls.get("resumed"))
-            self._add_field(fields, "tls.ja3", _fingerprint(tls.get("ja3")))
             self._add_field(fields, "tls.ja3s", _fingerprint(tls.get("ja3s")))
             self._add_field(fields, "tls.ja4", _fingerprint(tls.get("ja4")))
             self._add_field(fields, "tls.client_alpns", _string_list(tls.get("client_alpns")))
-            self._add_field(fields, "tls.server_alpns", _string_list(tls.get("server_alpns")))
+            server_alpns = tls.get("server_alpns")
+            if isinstance(server_alpns, list) and len(server_alpns) == 1:
+                self._add_field(fields, "tls.negotiated_alpn", server_alpns[0])
         http = eve.get("http")
         if isinstance(http, Mapping):
             for field_name, keys in self._HTTP_FIELD_MAP:

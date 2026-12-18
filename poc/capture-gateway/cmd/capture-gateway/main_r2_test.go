@@ -16,6 +16,9 @@ import (
 )
 
 func TestCaptureAttestationSidebandStartsWhenSuppressionDisabledRealEVE(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("peer-credential sideband test requires a non-root runner")
+	}
 	dir := t.TempDir()
 	cfg := config.Default()
 	cfg.Capture.Backend = config.SourceDisabled

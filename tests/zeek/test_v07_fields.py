@@ -171,7 +171,7 @@ class V07ZeekFieldTests(unittest.TestCase):
         self.assertEqual(tls13.fields["tls.sni"].value, "server.example")
         self.assertEqual(tls13.fields["tls.version"].value, "TLSv13")
         for name in (
-            "tls.next_protocol",
+            "tls.negotiated_alpn",
             "tls.cert.subject",
             "tls.cert.issuer",
             "tls.cert.not_before",

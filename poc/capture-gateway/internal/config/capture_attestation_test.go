@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -81,5 +82,36 @@ func TestCaptureAttestationConfigLoadDefaultAndExplicitFalse(t *testing.T) {
 	}
 	if disabled.CaptureAttestation.Enabled {
 		t.Fatal("explicit enabled=false must disable capture_attestation")
+	}
+}
+
+func TestCaptureAttestationUIDNeverFallsBackToSuppression(t *testing.T) {
+	cfg := Default()
+	cfg.Capture = Default().Capture
+	cfg.Capture.Backend = SourceDisabled
+	cfg.Suppression.SidebandUID = 2001
+	cfg.CaptureAttestation.UID = 0
+	cfg.CaptureAttestation.TrustedUID = nil
+	cfg.CaptureAttestation.Enabled = true
+	if got := cfg.CaptureAttestationUID(); got != 0 {
+		t.Fatalf("capture_attestation UID=%d must not fall back to suppression.sideband_uid", got)
+	}
+	if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "capture_attestation.uid or trusted_uid") {
+		t.Fatalf("missing capture_attestation UID must fail closed, got %v", err)
+	}
+
+	trusted := 3001
+	cfg.CaptureAttestation.TrustedUID = &trusted
+	if got := cfg.CaptureAttestationUID(); got != trusted {
+		t.Fatalf("trusted_uid=%d must win, got %d", trusted, got)
+	}
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("explicit trusted_uid must validate: %v", err)
+	}
+
+	zero := 0
+	cfg.CaptureAttestation.TrustedUID = &zero
+	if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "trusted_uid") {
+		t.Fatalf("trusted_uid=0 must fail closed, got %v", err)
 	}
 }

@@ -1,7 +1,6 @@
 package suppress
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -571,51 +570,4 @@ func TestB4HandshakeFailureCountsAndAuditObservable(t *testing.T) {
 func (t *Table) LastAuditEventOrZero() AuditEvent {
 	event, _ := t.LastAuditEvent()
 	return event
-}
-
-// ensure context import is used by the fake sink compile check below.
-var _ = context.Background
-
-func TestB1ServerAuditFailureReturns503FailOpenWithoutAppliedAck(t *testing.T) {
-	signer := newTestSigner(t)
-	ledger := &qaFailingLedger{}
-	table := qaTable(t, signer, ledger, 4096)
-	material := newTestTLSMaterial(t)
-	now := testNow()
-	server, err := NewServer(ServerOptions{
-		Table: table, Listen: "127.0.0.1:0",
-		CertFile: material.serverCert, KeyFile: material.serverKey, ClientCAFile: material.clientCAFile,
-		KeyBindings: []KeyBinding{{KeyID: "ephemeral-test-key", ClientCertSHA256: material.clientAPrint}},
-		AuditSink:   NewMemoryAuditQueue(32), Now: func() time.Time { return now }, MonoNow: func() int64 { return 0 },
-		ExpireInterval: time.Hour, OverridePollInterval: time.Hour,
-	})
-	if err != nil {
-		t.Fatalf("new server: %v", err)
-	}
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	addr, err := server.Start(ctx)
-	if err != nil {
-		t.Fatalf("start server: %v", err)
-	}
-	defer func() {
-		shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 2*time.Second)
-		defer shutdownCancel()
-		_ = server.Shutdown(shutdownCtx)
-	}()
-	ledger.mu.Lock()
-	ledger.fail = true
-	ledger.mu.Unlock()
-	client := mtlsHTTPClient(t, material, material.clientA)
-	raw := qaSuppressRaw(t, signer, "900000000101", 101, "900000000101", 2100101, 1, 54321)
-	status, ack, _ := postSuppress(t, client, "https://"+addr.String(), raw)
-	if status != 503 || ack.Disposition == "applied" || ack.OutcomeCode != "SUP_AUDIT_UNAVAILABLE" || !ack.FailOpenCleared {
-		t.Fatalf("audit failure HTTP=%d ack=%+v", status, ack)
-	}
-	if table.ActiveCount() != 0 || table.ReplayGuard().LastAppliedSeq() != 100 {
-		t.Fatalf("audit failure state active=%d last_seq=%d", table.ActiveCount(), table.ReplayGuard().LastAppliedSeq())
-	}
-	if table.Counter("fail_open_cleared") == 0 || table.Counter("audit_unavailable_fail_open") == 0 {
-		t.Fatalf("audit failure counters=%v", table.Counters())
-	}
 }

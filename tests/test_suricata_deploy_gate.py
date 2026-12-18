@@ -12,6 +12,7 @@ from xbits_ntm.suricata import ConfigVerificationError, verify_suricata_config_f
 
 ROOT = Path(__file__).resolve().parents[1]
 DEPLOY = ROOT / "poc" / "capture-gateway" / "deploy" / "suricata.yaml"
+FIXTURE = ROOT / "tests" / "suricata" / "fixtures" / "suricata.yaml"
 SCRIPT = ROOT / "scripts" / "ci" / "verify_suricata_deploy.py"
 
 
@@ -24,11 +25,13 @@ def load_gate_script():
 
 
 class SuricataDeployGateTest(unittest.TestCase):
-    def test_deploy_and_fixture_enable_pgsql_app_layer(self) -> None:
-        for path in (DEPLOY, ROOT / "tests" / "suricata" / "fixtures" / "suricata.yaml"):
+    def test_deploy_and_fixture_use_alert_only_eve(self) -> None:
+        for path in (DEPLOY, FIXTURE):
             config = yaml.safe_load(path.read_text(encoding="utf-8"))
-            node = config.get("app-layer", {}).get("protocols", {}).get("pgsql", {})
-            self.assertIs(node.get("enabled"), True, str(path))
+            eve_blocks = [item["eve-log"] for item in config["outputs"] if "eve-log" in item]
+            self.assertEqual(1, len(eve_blocks), str(path))
+            self.assertEqual(["alert"], eve_blocks[0]["types"], str(path))
+            self.assertNotIn("app-layer", config, str(path))
 
     def test_deploy_config_and_compose_mount_gate(self) -> None:
         module = load_gate_script()
@@ -37,7 +40,8 @@ class SuricataDeployGateTest(unittest.TestCase):
         self.assertTrue(verification.ok, verification.as_dict())
         paths = [check.path for check in verification.checks]
         self.assertIn("eve-log.alert.types", paths)
-        self.assertIn("eve-log.eve.types", paths)
+        self.assertIn("eve-log.outputs", paths)
+        self.assertNotIn("eve-log.eve.types", paths)
         self.assertNotIn("pcap-log.conditional", paths)
         self.assertNotIn("pcap-log.use-stream-depth", paths)
         self.assertEqual(module.main(), 0)
@@ -93,36 +97,7 @@ class SuricataDeployGateTest(unittest.TestCase):
         def eve_blocks(cfg):
             return [item["eve-log"] for item in cfg["outputs"] if "eve-log" in item]
 
-        # Single EVE / missing alert socket.
-        self.assertIn(
-            "eve-log.outputs",
-            self._verify_mutation(
-                lambda cfg: cfg.__setitem__(
-                    "outputs", [item for item in cfg["outputs"] if "pcap-log" in item] + [{"eve-log": eve_blocks(cfg)[1]}]
-                )
-            ),
-        )
-        self.assertIn(
-            "eve-log.alert.types",
-            self._verify_mutation(lambda cfg: eve_blocks(cfg)[0]["types"].append("tls")),
-        )
-        self.assertIn(
-            "eve-log.eve.types",
-            self._verify_mutation(lambda cfg: eve_blocks(cfg)[1]["types"].remove("tls")),
-        )
-        self.assertIn(
-            "eve-log.eve.types",
-            self._verify_mutation(lambda cfg: eve_blocks(cfg)[1]["types"].append("0x10000000")),
-        )
-        self.assertIn(
-            "eve-log.eve.types",
-            self._verify_mutation(
-                lambda cfg: eve_blocks(cfg)[1].__setitem__(
-                    "types",
-                    ["ikev2" if value == "ike" else value for value in eve_blocks(cfg)[1]["types"]],
-                )
-            ),
-        )
+        # A second EVE output (the removed non-alert block) must fail.
         self.assertIn(
             "eve-log.outputs",
             self._verify_mutation(
@@ -132,27 +107,27 @@ class SuricataDeployGateTest(unittest.TestCase):
                         "eve-log": {
                             "enabled": "yes",
                             "filetype": "unix_stream",
-                            "filename": "/run/xbits/sockets/suricata-01-other.sock",
+                            "filename": "/run/xbits/sockets/suricata-01-eve.sock",
                             "community-id": True,
                             "community-id-seed": 4919,
-                            "types": ["stats"],
+                            "types": ["anomaly"],
                         }
                     },
                 )
             ),
         )
         self.assertIn(
+            "eve-log.alert.types",
+            self._verify_mutation(lambda cfg: eve_blocks(cfg)[0]["types"].append("tls")),
+        )
+        self.assertIn(
             "eve-log.alert.filetype",
             self._verify_mutation(lambda cfg: eve_blocks(cfg)[0].__setitem__("filetype", "regular")),
         )
         self.assertIn(
-            "eve-log.eve.filename",
-            self._verify_mutation(lambda cfg: eve_blocks(cfg)[1].__setitem__("filename", "/var/log/suricata/eve.json")),
-        )
-        self.assertIn(
-            "eve-log.filenames.distinct",
+            "eve-log.alert.filename",
             self._verify_mutation(
-                lambda cfg: eve_blocks(cfg)[1].__setitem__("filename", eve_blocks(cfg)[0]["filename"])
+                lambda cfg: eve_blocks(cfg)[0].__setitem__("filename", "/var/log/suricata/eve.json")
             ),
         )
         self.assertIn(
@@ -163,6 +138,37 @@ class SuricataDeployGateTest(unittest.TestCase):
             "config.override_keys",
             self._verify_mutation(lambda cfg: cfg.__setitem__("include", "hidden.yaml")),
         )
+
+    def test_nested_duplicate_and_tab_outputs_fail_closed(self) -> None:
+        original = DEPLOY.read_text(encoding="utf-8")
+        cases = {
+            "nested logging.outputs": original.replace("outputs:\n", "logging:\n  outputs:\n", 1),
+            "tab indentation": original.replace("outputs:\n", "\toutputs:\n", 1),
+            "inline outputs": original.replace("outputs:\n", "outputs: []\n", 1),
+            "second document": original + "\n---\noutputs: []\n",
+        }
+        for name, text in cases.items():
+            with tempfile.TemporaryDirectory() as temp:
+                path = Path(temp) / "suricata.yaml"
+                path.write_text(text, encoding="utf-8")
+                try:
+                    result = verify_suricata_config_file(path, expected_cid_seed=4919)
+                except ConfigVerificationError:
+                    continue
+                self.assertFalse(result.ok, name)
+                failure_paths = [check.path for check in result.failures]
+                self.assertTrue(
+                    {"config.outputs", "pcap-log.count", "eve-log.outputs"} & set(failure_paths),
+                    (name, failure_paths),
+                )
+        duplicate = original.replace(
+            "outputs:\n", "outputs:\n  - pcap-log:\n      enabled: no\noutputs:\n", 1
+        )
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "suricata.yaml"
+            path.write_text(duplicate, encoding="utf-8")
+            with self.assertRaises(ConfigVerificationError):
+                verify_suricata_config_file(path, expected_cid_seed=4919)
 
     def test_compose_rejects_extra_masked_or_duplicate_suricata_mounts(self) -> None:
         module = load_gate_script()

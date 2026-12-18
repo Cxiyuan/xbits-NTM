@@ -188,7 +188,7 @@ func TestB5FlushAuditFailureDoesNotAdvanceCursorAndRetryDoesNotLoseEvidence(t *t
 	}
 
 	sink := &flakyAuditSink{failCall: 2} // first event succeeds, second fails
-	server := &Server{table: table, opts: ServerOptions{AuditSink: sink}, nowFn: func() time.Time { return testNow() }}
+	server := &ControlRuntime{table: table, opts: ControlRuntimeOptions{AuditSink: sink}, nowFn: func() time.Time { return testNow() }}
 	server.flushAudit()
 	if server.auditCursor != 1 {
 		t.Fatalf("cursor advanced over failed event: cursor=%d want 1", server.auditCursor)
@@ -239,7 +239,7 @@ func TestB5FlushAuditFirstEventFailureLeavesCursorAtZero(t *testing.T) {
 		t.Fatalf("apply ack=%+v", ack)
 	}
 	sink := &flakyAuditSink{failCall: 1}
-	server := &Server{table: table, opts: ServerOptions{AuditSink: sink}, nowFn: func() time.Time { return testNow() }}
+	server := &ControlRuntime{table: table, opts: ControlRuntimeOptions{AuditSink: sink}, nowFn: func() time.Time { return testNow() }}
 	server.flushAudit()
 	if server.auditCursor != 0 || server.auditFailed != 1 || server.auditPublished != 0 {
 		t.Fatalf("first-event failure cursor=%d failed=%d published=%d", server.auditCursor, server.auditFailed, server.auditPublished)

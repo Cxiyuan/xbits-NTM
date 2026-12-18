@@ -482,7 +482,8 @@ class HealthProbeTests(unittest.TestCase):
 
     def test_suricata_probe_uses_capture_and_connector_readiness(self) -> None:
         text = (DEPLOY / "xbits-healthcheck-suricata.sh").read_text(encoding="utf-8")
-        self.assertIn("suricata-*-eve.sock", text)
+        self.assertIn("suricata-*-alert.sock", text)
+        self.assertNotIn("suricata-*-eve.sock", text)
         self.assertIn("suricata-*-alert.sock", text)
         self.assertIn("/proc/net/packet", text)
         # The EVE write path is: connector ingress owns the listening socket,

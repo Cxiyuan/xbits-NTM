@@ -185,10 +185,10 @@ func run() error {
 	}
 	defer service.Stop()
 
-	var suppressionServer *suppress.Server
 	if cfg.Suppression.Enabled {
-		// Async mirror only: synchronous durability is the local FileAuditLedger
-		// wired by RuntimeFromConfig. Never pass nil or an in-memory queue here.
+		// Non-transport safety loop only: TTL expiry, local override polling and
+		// the optional durable audit mirror. Inbound mTLS is intentionally not
+		// started on this branch.
 		var auditSink suppress.AuditSink = suppress.NewDiscardAuditSink()
 		if cfg.Suppression.GatewaySocket != "" {
 			gatewaySink, err := suppress.NewGatewayAuditSink(cfg.Suppression.GatewaySocket, cfg.Suppression.AuditQueueCapacity)
@@ -199,25 +199,21 @@ func run() error {
 			auditSink = gatewaySink
 			logger.Info("suppress_audit uplink configured", "gateway_socket", cfg.Suppression.GatewaySocket)
 		}
-		server, err := suppress.ServerFromConfig(cfg.Suppression, suppressionTable, auditSink, service.EvidenceMetrics)
+		controlRuntime, err := suppress.NewControlRuntime(suppress.ControlRuntimeOptions{
+			Table:                  suppressionTable,
+			AuditSink:              auditSink,
+			LocalOverrideFile:      cfg.Suppression.LocalOverrideFile,
+			LocalOverrideHeartbeat: time.Duration(cfg.Suppression.LocalOverrideHeartbeatSeconds) * time.Second,
+		})
 		if err != nil {
-			return fmt.Errorf("initialize S1 suppression control server: %w", err)
+			return fmt.Errorf("initialize S1 suppression control runtime: %w", err)
 		}
-		address, err := server.Start(rootContext)
-		if err != nil {
-			return fmt.Errorf("start S1 suppression control server: %w", err)
+		if err := controlRuntime.Start(rootContext); err != nil {
+			return fmt.Errorf("start S1 suppression control runtime: %w", err)
 		}
-		suppressionServer = server
-		logger.Info("suppression control server started",
-			"listen", address.String(), "probe_id", cfg.Suppression.ProbeID, "iface", cfg.Suppression.Iface)
-		defer func() {
-			shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 5*time.Second)
-			defer shutdownCancel()
-			if err := suppressionServer.Shutdown(shutdownCtx); err != nil {
-				logger.Error("suppression control server shutdown failed", "error", err)
-			}
-		}()
-
+		defer controlRuntime.Stop()
+		logger.Info("suppression control runtime started without inbound mTLS",
+			"probe_id", cfg.Suppression.ProbeID, "iface", cfg.Suppression.Iface)
 	}
 
 	if cfg.CaptureAttestation.Enabled {
@@ -336,13 +332,15 @@ func run() error {
 	return nil
 }
 
-// buildSuppressionTable builds the shared recorder evidence decision table. S1
-// mTLS suppression is optional, but the capture-attestation sideband evidence
-// chain is independent and defaults to enabled, so suppression-disabled
-// deployments still need an empty active table for the evidence recorder.
+// buildSuppressionTable builds the shared recorder evidence decision table. The
+// inbound mTLS control transport is moved to the identity PR; this branch keeps
+// the signed command/table/TTL/audit business logic. The capture-attestation
+// sideband evidence chain is independent and defaults to enabled, so
+// suppression-disabled deployments still need an empty active table for the
+// evidence recorder.
 func buildSuppressionTable(cfg config.Config) (*suppress.Table, error) {
 	if cfg.Suppression.Enabled {
-		table, _, err := suppress.RuntimeFromConfig(cfg.Suppression)
+		table, err := suppress.RuntimeFromConfig(cfg.Suppression)
 		if err != nil {
 			return nil, fmt.Errorf("initialize S1 suppression runtime: %w", err)
 		}
@@ -398,7 +396,7 @@ func runSuricataStaticGate(explicitPath string) error {
 			"pcap_log_enabled", gate.PcapEnabled,
 			"cid_seed", gate.EveCIDSeed,
 			"alert_types", gate.AlertTypes,
-			"eve_types", gate.EveTypes)
+			"alert_filename", gate.AlertFilename)
 		return nil
 	}
 	if explicit {
