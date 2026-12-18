@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"os"
 	"syscall"
+
+	"github.com/Cxiyuan/xbits-NTM/poc/probe-control/internal/contract"
 )
 
 // This file implements the frozen /run/xbits-probe-control layout decision:
@@ -33,15 +35,15 @@ import (
 
 const (
 	// RuntimeDirGroup is the /run directory group (frozen L169).
-	RuntimeDirGroup = "xbits-probe-admin"
+	RuntimeDirGroup = contract.RuntimeDirGroup
 	// RuntimeGatewayGroup owns gateway.sock and verified-state.json (L807).
-	RuntimeGatewayGroup = "xbits-capture-gateway"
+	RuntimeGatewayGroup = contract.RuntimeGatewaySocketGroup
 	// RuntimeAdminGroup owns admin.sock and is the same group as the directory.
-	RuntimeAdminGroup = RuntimeDirGroup
+	RuntimeAdminGroup = contract.RuntimeAdminSocketGroup
 
 	// RuntimeGatewayDirACL is the minimal POSIX ACL entry for the runtime
 	// directory: traverse only, no read/write.
-	RuntimeGatewayDirACL = "g:" + RuntimeGatewayGroup + ":--x"
+	RuntimeGatewayDirACL = contract.RuntimeGatewayTraverseACL
 )
 
 const (

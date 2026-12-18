@@ -23,15 +23,15 @@ func TestValidateIntegrityKeyLengths(t *testing.T) {
 		}
 	}
 	// The all-zero 32-byte value is low-entropy material and is rejected.
-	if verr := ValidateIntegrityKey(make([]byte, IntegrityKeySize)); verr == nil || verr.Code != contract.ERR_INTEGRITY_KEY_UNAVAILABLE {
+	if verr := ValidateIntegrityKey(make([]byte, contract.IntegrityKeySize)); verr == nil || verr.Code != contract.ERR_INTEGRITY_KEY_UNAVAILABLE {
 		t.Fatalf("all-zero key = %v, want ERR_INTEGRITY_KEY_UNAVAILABLE", verr)
 	}
 	// A real 32-byte value (the public test-only vector) is accepted.
 	if verr := ValidateIntegrityKey(contracttest.PublicTestOnlyIntegrityKey()); verr != nil {
 		t.Fatalf("32-byte key must be accepted, got %v", verr)
 	}
-	if IntegrityKeySize != 32 {
-		t.Fatalf("IntegrityKeySize = %d, want 32", IntegrityKeySize)
+	if contract.IntegrityKeySize != 32 {
+		t.Fatalf("contract.IntegrityKeySize = %d, want 32", contract.IntegrityKeySize)
 	}
 }
 
@@ -44,8 +44,8 @@ func TestGenerateIntegrityKeyIsCSPRNG32(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GenerateIntegrityKey: %v", err)
 	}
-	if len(a) != IntegrityKeySize || len(b) != IntegrityKeySize {
-		t.Fatalf("generated lengths = %d/%d, want %d", len(a), len(b), IntegrityKeySize)
+	if len(a) != contract.IntegrityKeySize || len(b) != contract.IntegrityKeySize {
+		t.Fatalf("generated lengths = %d/%d, want %d", len(a), len(b), contract.IntegrityKeySize)
 	}
 	if bytes.Equal(a, b) {
 		t.Fatal("two CSPRNG generations must not repeat")
@@ -59,13 +59,13 @@ func TestDiskKeyIsTheOnlyKeySource(t *testing.T) {
 	s := openTestStore(t, nil)
 	// Static pointer to the on-disk key file must be the only source: without
 	// it even a readable, contract-valid document fails closed.
-	if _, _, err := s.ReadIdentity(); errorCodeOf(err) != contract.ERR_INTEGRITY_KEY_UNAVAILABLE {
+	if _, _, err := s.ReadIdentity(); contract.ErrorCodeOf(err) != contract.ERR_INTEGRITY_KEY_UNAVAILABLE {
 		t.Fatalf("read without integrity.key = %v, want ERR_INTEGRITY_KEY_UNAVAILABLE", err)
 	}
 	// Once the disk key exists, reads use exactly those bytes.
 	writeGoldenIdentity(t, s, false)
 	key := contracttest.PublicTestOnlyIntegrityKey()
-	if err := os.WriteFile(s.path(FileNameIntegrityKey), key, 0o600); err != nil {
+	if err := os.WriteFile(s.path(contract.LocalIntegrityKeyFile), key, 0o600); err != nil {
 		t.Fatalf("write key: %v", err)
 	}
 	identity, present, err := s.ReadIdentity()
@@ -133,7 +133,7 @@ func TestVerifyParentProtection(t *testing.T) {
 func TestLoadIntegrityKeyMissingIsUnavailable(t *testing.T) {
 	s := openTestStore(t, nil)
 	_, err := s.LoadIntegrityKey()
-	if errorCodeOf(err) != contract.ERR_INTEGRITY_KEY_UNAVAILABLE {
+	if contract.ErrorCodeOf(err) != contract.ERR_INTEGRITY_KEY_UNAVAILABLE {
 		t.Fatalf("missing key = %v, want ERR_INTEGRITY_KEY_UNAVAILABLE", err)
 	}
 }
@@ -157,7 +157,7 @@ func TestLoadIntegrityKeyAcceptedLengths(t *testing.T) {
 			if _, err := rand.Read(data); err != nil {
 				t.Fatalf("rand: %v", err)
 			}
-			if err := os.WriteFile(s.path(FileNameIntegrityKey), data, 0o600); err != nil {
+			if err := os.WriteFile(s.path(contract.LocalIntegrityKeyFile), data, 0o600); err != nil {
 				t.Fatalf("write key: %v", err)
 			}
 			key, err := s.LoadIntegrityKey()
@@ -170,7 +170,7 @@ func TestLoadIntegrityKeyAcceptedLengths(t *testing.T) {
 				}
 				return
 			}
-			if errorCodeOf(err) != contract.ERR_INTEGRITY_KEY_UNAVAILABLE {
+			if contract.ErrorCodeOf(err) != contract.ERR_INTEGRITY_KEY_UNAVAILABLE {
 				t.Fatalf("len %d = %v, want ERR_INTEGRITY_KEY_UNAVAILABLE", tc.size, err)
 			}
 		})
@@ -180,7 +180,7 @@ func TestLoadIntegrityKeyAcceptedLengths(t *testing.T) {
 func TestLoadIntegrityKeyIsSingleEpochAndNonDestructive(t *testing.T) {
 	s := openTestStore(t, nil)
 	key := contracttest.PublicTestOnlyIntegrityKey()
-	if err := os.WriteFile(s.path(FileNameIntegrityKey), key, 0o600); err != nil {
+	if err := os.WriteFile(s.path(contract.LocalIntegrityKeyFile), key, 0o600); err != nil {
 		t.Fatalf("write key: %v", err)
 	}
 	first, err := s.LoadIntegrityKey()
@@ -194,7 +194,7 @@ func TestLoadIntegrityKeyIsSingleEpochAndNonDestructive(t *testing.T) {
 	if !bytes.Equal(first, second) || !bytes.Equal(first, key) {
 		t.Fatal("loading must not rotate or rewrite the single-epoch key")
 	}
-	stored, readErr := os.ReadFile(s.path(FileNameIntegrityKey))
+	stored, readErr := os.ReadFile(s.path(contract.LocalIntegrityKeyFile))
 	if readErr != nil {
 		t.Fatalf("reread key file: %v", readErr)
 	}
@@ -210,7 +210,7 @@ func TestLoadIntegrityKeyHasNoEnvironmentFallback(t *testing.T) {
 	t.Setenv("XBITS_NTM_INTEGRITY_KEY", contracttest.PublicTestOnlyIntegrityKeyHex)
 	t.Setenv("XBITS_PROBE_CONTROL_INTEGRITY_KEY", contracttest.PublicTestOnlyIntegrityKeyHex)
 	t.Setenv("PROBE_CONTROL_INTEGRITY_KEY", contracttest.PublicTestOnlyIntegrityKeyHex)
-	if _, err := s.LoadIntegrityKey(); errorCodeOf(err) != contract.ERR_INTEGRITY_KEY_UNAVAILABLE {
+	if _, err := s.LoadIntegrityKey(); contract.ErrorCodeOf(err) != contract.ERR_INTEGRITY_KEY_UNAVAILABLE {
 		t.Fatalf("environment fallback was used: %v", err)
 	}
 }
@@ -222,40 +222,40 @@ func TestLoadIntegrityKeyRejectsSymlinkAndLooseMode(t *testing.T) {
 	if err := os.WriteFile(target, key, 0o600); err != nil {
 		t.Fatalf("write key target: %v", err)
 	}
-	if err := os.Symlink(target, s.path(FileNameIntegrityKey)); err != nil {
+	if err := os.Symlink(target, s.path(contract.LocalIntegrityKeyFile)); err != nil {
 		t.Fatalf("symlink key: %v", err)
 	}
-	if _, err := s.LoadIntegrityKey(); errorCodeOf(err) != contract.ERR_DISK_INTEGRITY {
+	if _, err := s.LoadIntegrityKey(); contract.ErrorCodeOf(err) != contract.ERR_DISK_INTEGRITY {
 		t.Fatalf("symlinked key = %v, want ERR_DISK_INTEGRITY", err)
 	}
-	if err := os.Remove(s.path(FileNameIntegrityKey)); err != nil {
+	if err := os.Remove(s.path(contract.LocalIntegrityKeyFile)); err != nil {
 		t.Fatalf("remove key symlink: %v", err)
 	}
-	if err := os.WriteFile(s.path(FileNameIntegrityKey), key, 0o644); err != nil {
+	if err := os.WriteFile(s.path(contract.LocalIntegrityKeyFile), key, 0o644); err != nil {
 		t.Fatalf("write loose key: %v", err)
 	}
-	if _, err := s.LoadIntegrityKey(); errorCodeOf(err) != contract.ERR_DISK_INTEGRITY {
+	if _, err := s.LoadIntegrityKey(); contract.ErrorCodeOf(err) != contract.ERR_DISK_INTEGRITY {
 		t.Fatalf("0644 key = %v, want ERR_DISK_INTEGRITY", err)
 	}
 }
 
 func TestProtectedFileExists(t *testing.T) {
 	s := openTestStore(t, nil)
-	present, verr := s.protectedFileExists(FileNameIdentity)
+	present, verr := s.protectedFileExists(contract.LocalIdentityFile)
 	if verr != nil || present {
 		t.Fatalf("absent identity: present=%v err=%v", present, verr)
 	}
-	if err := os.WriteFile(s.path(FileNameIdentity), []byte("{}\n"), 0o600); err != nil {
+	if err := os.WriteFile(s.path(contract.LocalIdentityFile), []byte("{}\n"), 0o600); err != nil {
 		t.Fatalf("write identity: %v", err)
 	}
-	present, verr = s.protectedFileExists(FileNameIdentity)
+	present, verr = s.protectedFileExists(contract.LocalIdentityFile)
 	if verr != nil || !present {
 		t.Fatalf("present identity: present=%v err=%v", present, verr)
 	}
-	if err := os.Chmod(s.path(FileNameIdentity), 0o644); err != nil {
+	if err := os.Chmod(s.path(contract.LocalIdentityFile), 0o644); err != nil {
 		t.Fatalf("chmod identity: %v", err)
 	}
-	present, verr = s.protectedFileExists(FileNameIdentity)
+	present, verr = s.protectedFileExists(contract.LocalIdentityFile)
 	if present || verr == nil {
 		t.Fatalf("loose identity must fail closed: present=%v err=%v", present, verr)
 	}

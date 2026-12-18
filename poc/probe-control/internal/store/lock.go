@@ -4,6 +4,8 @@ import (
 	"os"
 	"path/filepath"
 	"syscall"
+
+	"github.com/Cxiyuan/xbits-NTM/poc/probe-control/internal/contract"
 )
 
 // instanceLock is the OS flock single-writer lifecycle lock. It never depends
@@ -16,7 +18,7 @@ type instanceLock struct {
 }
 
 func acquireInstanceLock(root string, fs *rawFS) (*instanceLock, error) {
-	path := filepath.Join(root, FileNameLock)
+	path := filepath.Join(root, contract.LocalLockFile)
 	if err := fs.checkpoint(OpOpen, Before, path); err != nil {
 		return nil, err
 	}

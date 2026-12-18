@@ -8,17 +8,13 @@ import (
 	"github.com/Cxiyuan/xbits-NTM/poc/probe-control/internal/contract"
 )
 
-// IntegrityKeySize is the only accepted local integrity key length (A8). The
-// key is a raw 32-byte CSPRNG value, not a hex string.
-const IntegrityKeySize = 32
-
 // ValidateIntegrityKey enforces the A8 invariants at every entry point: exactly
-// 32 raw bytes and not the all-zero value (an all-zero key is treated as absent
-// low-entropy material, per the agreed hardening). Any failure maps to exactly
-// one frozen code.
+// contract.IntegrityKeySize raw bytes (32, no hex wrapper) and not the all-zero
+// value (an all-zero key is treated as absent low-entropy material, per the
+// agreed hardening). Any failure maps to exactly one frozen code.
 func ValidateIntegrityKey(key []byte) *contract.ValidationError {
-	if len(key) != IntegrityKeySize {
-		return bridgeError(contract.ERR_INTEGRITY_KEY_UNAVAILABLE, "integrity_key")
+	if len(key) != contract.IntegrityKeySize {
+		return contract.NewError(contract.ERR_INTEGRITY_KEY_UNAVAILABLE, "integrity_key")
 	}
 	nonZero := false
 	for _, b := range key {
@@ -28,7 +24,7 @@ func ValidateIntegrityKey(key []byte) *contract.ValidationError {
 		}
 	}
 	if !nonZero {
-		return bridgeErrorDetail(contract.ERR_INTEGRITY_KEY_UNAVAILABLE, "integrity_key", "ALL_ZERO_KEY")
+		return contract.NewErrorDetail(contract.ERR_INTEGRITY_KEY_UNAVAILABLE, "integrity_key", "ALL_ZERO_KEY")
 	}
 	return nil
 }
@@ -37,7 +33,7 @@ func ValidateIntegrityKey(key []byte) *contract.ValidationError {
 // only key generation path; there is no environment variable or configuration
 // fallback, and no deterministic derivation.
 func GenerateIntegrityKey() ([]byte, error) {
-	key := make([]byte, IntegrityKeySize)
+	key := make([]byte, contract.IntegrityKeySize)
 	if _, err := rand.Read(key); err != nil {
 		return nil, &OpError{Op: "integrity-key", Err: err}
 	}
@@ -58,12 +54,12 @@ func GenerateIntegrityKey() ([]byte, error) {
 // root reinitialization - it is never replaced in place.
 func (s *Store) LoadIntegrityKey() ([]byte, error) {
 	if s == nil {
-		return nil, bridgeError(contract.ERR_STORAGE_BACKPRESSURE, "integrity_key")
+		return nil, contract.NewError(contract.ERR_STORAGE_BACKPRESSURE, "integrity_key")
 	}
-	data, err := s.fs.ReadProtectedFile(s.path(FileNameIntegrityKey))
+	data, err := s.fs.ReadProtectedFile(s.path(contract.LocalIntegrityKeyFile), contract.LocalIntegrityKeyFile)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			return nil, bridgeError(contract.ERR_INTEGRITY_KEY_UNAVAILABLE, "integrity_key")
+			return nil, contract.NewError(contract.ERR_INTEGRITY_KEY_UNAVAILABLE, "integrity_key")
 		}
 		return nil, mapStoreError(err)
 	}

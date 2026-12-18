@@ -5,12 +5,13 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
 	"syscall"
+
+	"github.com/Cxiyuan/xbits-NTM/poc/probe-control/internal/contract"
 )
 
 // Owner identifies the service account that owns protected state. Chown is
@@ -187,9 +188,28 @@ func verifyProtectedFileInfo(path string, info os.FileInfo, owner Owner) error {
 	return checkProtectedOwner(path, info, owner)
 }
 
-// ReadProtectedFile reads a protected regular file without following symlinks
-// and re-verifies metadata on the opened descriptor to close TOCTOU gaps.
-func (fs *rawFS) ReadProtectedFile(path string) ([]byte, error) {
+// ReadProtectedFile reads a protected regular file without following symlinks,
+// re-verifies metadata on the opened descriptor to close TOCTOU gaps, and caps
+// the body with the frozen per-file read budget from the P1 contract package.
+// name selects that budget (A4 file name, or the parent-sibling base name); the
+// exact ERR_LIMIT / ERR_INTEGRITY_KEY_UNAVAILABLE errors come from
+// contract.ReadLocalFile. O_NOFOLLOW, owner and 0600 checks stay in the store.
+func (fs *rawFS) ReadProtectedFile(path, name string) ([]byte, error) {
+	file, err := fs.openProtectedFile(path)
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+	data, err := contract.ReadLocalFile(name, file, 0)
+	if err != nil {
+		return nil, err
+	}
+	return data, nil
+}
+
+// openProtectedFile opens a protected file read-only without following
+// symlinks and verifies its metadata on the opened descriptor.
+func (fs *rawFS) openProtectedFile(path string) (*os.File, error) {
 	if err := fs.checkpoint(OpOpen, Before, path); err != nil {
 		return nil, err
 	}
@@ -198,22 +218,20 @@ func (fs *rawFS) ReadProtectedFile(path string) ([]byte, error) {
 		return nil, &OpError{Op: "open", Path: path, Err: openPathError(err)}
 	}
 	file := os.NewFile(uintptr(fd), path)
-	defer file.Close()
 	if err := fs.checkpoint(OpOpen, After, path); err != nil {
+		file.Close()
 		return nil, err
 	}
 	info, err := file.Stat()
 	if err != nil {
+		file.Close()
 		return nil, &OpError{Op: "fstat", Path: path, Err: err}
 	}
 	if err := verifyProtectedFileInfo(path, info, fs.owner); err != nil {
+		file.Close()
 		return nil, err
 	}
-	data, err := io.ReadAll(file)
-	if err != nil {
-		return nil, &OpError{Op: "read", Path: path, Err: err}
-	}
-	return data, nil
+	return file, nil
 }
 
 // SyncDir fsyncs a directory so renames/removes/creates in it are durable.

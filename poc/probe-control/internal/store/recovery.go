@@ -36,7 +36,7 @@ func (s *Store) RecoverStartup(ctx context.Context) (RecoverResult, error) {
 	}
 	for _, stage := range recoveryStageOrder {
 		if err := ctx.Err(); err != nil {
-			verr := bridgeErrorDetail(contract.ERR_STORAGE_BACKPRESSURE, "recovery.context", "CONTEXT_CANCELED")
+			verr := contract.NewErrorDetail(contract.ERR_STORAGE_BACKPRESSURE, "recovery.context", "CONTEXT_CANCELED")
 			result.FirstFailClosed = verr
 			result.Ready = false
 			return result, verr
@@ -158,7 +158,8 @@ func (s *Store) runRecoveryStage(ctx context.Context, stage RecoveryStage, resul
 	case StageIdentityAndKey:
 		return s.recoveryStageIdentityAndKey(ctx, result)
 	case StageAuditChain:
-		// TODO(P1B/follow-up): read audit.jsonl with its own size budget and run
+		// TODO(follow-up): read audit.jsonl through
+		// contract.ReadLocalFile(contract.LocalAuditLogFile) and run
 		// contract.ParseAuditLines/ValidateAuditChain against the disk key and
 		// identity epoch. Deferred must stay fail-closed until then.
 		return nil, true
@@ -186,33 +187,33 @@ func (s *Store) runRecoveryStage(ctx context.Context, stage RecoveryStage, resul
 		// run before local recovery has completed.
 		return nil, true
 	default:
-		return bridgeError(contract.ERR_STORAGE_BACKPRESSURE, "recovery.stage"), false
+		return contract.NewError(contract.ERR_STORAGE_BACKPRESSURE, "recovery.stage"), false
 	}
 }
 
 // failClosedDeferredStage turns an unimplemented stage into a hard failure.
 func failClosedDeferredStage(stage RecoveryStage) *contract.ValidationError {
-	return bridgeErrorDetail(contract.ERR_INCOMPLETE_INITIALIZATION,
+	return contract.NewErrorDetail(contract.ERR_INCOMPLETE_INITIALIZATION,
 		"recovery."+strings.ToLower(string(stage)), "RECOVERY_STAGE_UNIMPLEMENTED")
 }
 
 // a8Failure is the frozen A8 classification for an unusable identity/key pair:
 // RESET_REQUIRED + ERR_INTEGRITY_KEY_UNAVAILABLE + evidence/root reinit.
 func a8Failure(detail string) *contract.ValidationError {
-	return bridgeErrorDetail(contract.ERR_INTEGRITY_KEY_UNAVAILABLE, "integrity_key", detail)
+	return contract.NewErrorDetail(contract.ERR_INTEGRITY_KEY_UNAVAILABLE, "integrity_key", detail)
 }
 
 // incompleteIdentityFailure is the frozen §6.2 classification for "identity
 // missing with residue" and ordinary staging residue.
 func incompleteIdentityFailure(field, detail string) *contract.ValidationError {
-	return bridgeErrorDetail(contract.ERR_INCOMPLETE_INITIALIZATION, field, detail)
+	return contract.NewErrorDetail(contract.ERR_INCOMPLETE_INITIALIZATION, field, detail)
 }
 
 // recoveryStageLock verifies that the single-instance lifecycle lock is held for
 // this process and that the lock file is still protected.
 func (s *Store) recoveryStageLock(_ context.Context, _ *RecoverResult) (*contract.ValidationError, bool) {
 	if s == nil || s.lock == nil || s.lock.file == nil {
-		return bridgeError(contract.ERR_STORAGE_BACKPRESSURE, "store.lock"), false
+		return contract.NewError(contract.ERR_STORAGE_BACKPRESSURE, "store.lock"), false
 	}
 	if _, err := s.fs.VerifyProtectedFile(s.lock.path); err != nil {
 		return mapStoreError(err), false
@@ -225,7 +226,7 @@ func (s *Store) recoveryStageLock(_ context.Context, _ *RecoverResult) (*contrac
 // trusted.
 func (s *Store) recoveryStageLayout(_ context.Context, result *RecoverResult) (*contract.ValidationError, bool) {
 	if s == nil {
-		return bridgeError(contract.ERR_STORAGE_BACKPRESSURE, "store"), false
+		return contract.NewError(contract.ERR_STORAGE_BACKPRESSURE, "store"), false
 	}
 	if err := s.fs.EnsureProtectedDir(s.root, false); err != nil {
 		return mapStoreError(err), false
@@ -236,7 +237,7 @@ func (s *Store) recoveryStageLayout(_ context.Context, result *RecoverResult) (*
 		return mapStoreError(&OpError{Op: "lstat-parent", Path: parent, Err: err}), false
 	}
 	if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
-		return bridgeErrorDetail(contract.ERR_DISK_INTEGRITY, "store.parent", "PARENT_NOT_A_DIRECTORY"), false
+		return contract.NewErrorDetail(contract.ERR_DISK_INTEGRITY, "store.parent", "PARENT_NOT_A_DIRECTORY"), false
 	}
 	// Production (Owner.Enforce) additionally requires the fixed parent to be
 	// root-owned. The parent group is not frozen (implementation note): the
@@ -257,7 +258,7 @@ func (s *Store) recoveryStageLayout(_ context.Context, result *RecoverResult) (*
 		return incompleteIdentityFailure("store.init_swap", "BAD_INIT_SWAP_TREE"), false
 	}
 
-	swapPresent, presentErr := pathPresent(filepath.Join(parent, FileNameInitSwap))
+	swapPresent, presentErr := pathPresent(filepath.Join(parent, contract.InitSwapFileName))
 	if presentErr != nil {
 		return presentErr, false
 	}
@@ -293,7 +294,7 @@ func (s *Store) recoveryStageLayout(_ context.Context, result *RecoverResult) (*
 //     (frozen §6.2), never INTEGRITY_KEY_UNAVAILABLE;
 //   - key present but identity missing or not initialized: INCOMPLETE.
 func (s *Store) recoveryStageIdentityAndKey(_ context.Context, result *RecoverResult) (*contract.ValidationError, bool) {
-	identityPresent, statErr := s.protectedFileExists(FileNameIdentity)
+	identityPresent, statErr := s.protectedFileExists(contract.LocalIdentityFile)
 	if statErr != nil {
 		return statErr, false
 	}
@@ -407,7 +408,7 @@ func (s *Store) inspectStateDir() (stateDirState, *contract.ValidationError) {
 	}
 	names := make([]string, 0, len(entries))
 	for _, entry := range entries {
-		if entry.Name() == FileNameLock {
+		if entry.Name() == contract.LocalLockFile {
 			continue
 		}
 		names = append(names, entry.Name())
@@ -415,7 +416,7 @@ func (s *Store) inspectStateDir() (stateDirState, *contract.ValidationError) {
 	switch {
 	case len(names) == 0:
 		return stateDirEmpty, nil
-	case len(names) == 1 && names[0] == FileNameRecoveryReceipt:
+	case len(names) == 1 && names[0] == contract.LocalRecoveryReceiptFile:
 		return stateDirReceiptOnly, nil
 	default:
 		return stateDirResidue, nil
@@ -426,13 +427,13 @@ func (s *Store) inspectStateDir() (stateDirState, *contract.ValidationError) {
 // directory: protected-file metadata first (0600, regular, no link, owner),
 // then strict JSON and the frozen receipt parser (which enforces schema, null
 // groupings and the fixed evidence root). Manifest/evidence byte cross-check is
-// an explicit P1B gate; a malformed path/schema is never accepted here.
+// a follow-up recovery step; a malformed path/schema is never accepted here.
 func (s *Store) validatePendingRecoveryReceipt() *contract.ValidationError {
-	path := s.path(FileNameRecoveryReceipt)
+	path := s.path(contract.LocalRecoveryReceiptFile)
 	if _, err := s.fs.VerifyProtectedFile(path); err != nil {
 		return incompleteIdentityFailure("recovery_receipt", "RECEIPT_PROTECTION")
 	}
-	data, err := s.fs.ReadProtectedFile(path)
+	data, err := s.fs.ReadProtectedFile(path, contract.LocalRecoveryReceiptFile)
 	if err != nil {
 		return incompleteIdentityFailure("recovery_receipt", "RECEIPT_UNREADABLE")
 	}
@@ -454,7 +455,7 @@ func (s *Store) validatePendingRecoveryReceipt() *contract.ValidationError {
 
 // verifyEvidencePathNoSymlink confirms that an existing evidence path below the
 // frozen evidence root has no symlink component. Missing components are left to
-// the P1B manifest/evidence cross-check.
+// the follow-up manifest/evidence cross-check.
 func verifyEvidencePathNoSymlink(path string) *contract.ValidationError {
 	root := contract.FixedEvidenceRoot
 	if path != root && !strings.HasPrefix(path, root+"/") {
@@ -485,17 +486,17 @@ func verifyEvidencePathNoSymlink(path string) *contract.ValidationError {
 // parent group is not frozen; group-writability is the security-relevant check.
 func verifyParentProtection(info os.FileInfo, wantUID int, checkOwner bool) *contract.ValidationError {
 	if info.Mode().Perm()&0o022 != 0 {
-		return bridgeErrorDetail(contract.ERR_DISK_INTEGRITY, "store.parent", "PARENT_GROUP_OR_WORLD_WRITABLE")
+		return contract.NewErrorDetail(contract.ERR_DISK_INTEGRITY, "store.parent", "PARENT_GROUP_OR_WORLD_WRITABLE")
 	}
 	if !checkOwner {
 		return nil
 	}
 	st, ok := info.Sys().(*syscall.Stat_t)
 	if !ok {
-		return bridgeErrorDetail(contract.ERR_DISK_INTEGRITY, "store.parent", "PARENT_METADATA")
+		return contract.NewErrorDetail(contract.ERR_DISK_INTEGRITY, "store.parent", "PARENT_METADATA")
 	}
 	if int(st.Uid) != wantUID {
-		return bridgeErrorDetail(contract.ERR_DISK_INTEGRITY, "store.parent", "PARENT_NOT_ROOT_OWNED")
+		return contract.NewErrorDetail(contract.ERR_DISK_INTEGRITY, "store.parent", "PARENT_NOT_ROOT_OWNED")
 	}
 	return nil
 }
@@ -511,24 +512,27 @@ func scanSwapSiblings(parent string) (staging, prev, unexpected []string, err er
 	}
 	for _, entry := range entries {
 		name := entry.Name()
-		if name == FileNameInitSwap {
+		if name == contract.InitSwapFileName {
 			continue
 		}
 		// Atomic-write leftovers next to the swap record (for example
 		// .probe-control-init-swap.json.tmp-<16hex>) are not staging siblings.
-		// Cleanup stays a P1B recovery step; the scan must not misclassify them.
+		// Cleanup stays a follow-up recovery step; the scan must not misclassify
+		// them.
 		if tempFilePattern.MatchString(name) {
 			continue
 		}
+		// The staging prefix is a prefix of the prev prefix, so prev must be
+		// matched first; the suffix is then an exact lowercase UUIDv4.
 		switch {
-		case strings.HasPrefix(name, InitPrevPrefix):
-			if entry.IsDir() && isLowerUUIDv4(strings.TrimPrefix(name, InitPrevPrefix)) {
+		case strings.HasPrefix(name, contract.InitPrevDirPrefix):
+			if entry.IsDir() && isLowerUUIDv4(strings.TrimPrefix(name, contract.InitPrevDirPrefix)) {
 				prev = append(prev, name)
 			} else {
 				unexpected = append(unexpected, name)
 			}
-		case strings.HasPrefix(name, InitStagingPrefix):
-			if entry.IsDir() && isLowerUUIDv4(strings.TrimPrefix(name, InitStagingPrefix)) {
+		case strings.HasPrefix(name, contract.InitStagingDirPrefix):
+			if entry.IsDir() && isLowerUUIDv4(strings.TrimPrefix(name, contract.InitStagingDirPrefix)) {
 				staging = append(staging, name)
 			} else {
 				unexpected = append(unexpected, name)

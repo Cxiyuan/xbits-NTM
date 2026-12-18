@@ -1,14 +1,15 @@
 package store
 
+import "github.com/Cxiyuan/xbits-NTM/poc/probe-control/internal/contract"
+
 // A6 recovery sub-transactions. This file freezes ordering only; the actions of
 // each phase/window land with the full recovery PR. Keeping the order in one
 // place means the crash matrix can later assert it instead of re-deriving it.
 
 // RootReinitPhase is one phase of a root reinitialization transaction. The four
-// literals match the frozen P1 recovery_txn phase values.
-//
-// TODO(P1B): bind to exported contract phase constants when they exist; the P1
-// parser currently validates these as inline literals.
+// literals are the frozen recovery_txn phase values that
+// contract.ParseRecoveryTxnValue accepts; P1 exports the document but no phase
+// constants, so the store keeps the ordering symbols here.
 type RootReinitPhase string
 
 const (
@@ -108,12 +109,12 @@ func SwapCleanupOrder() []SwapCleanupStep {
 // history, state, applied, txn. Recovery must process them in exactly this
 // order so the first fail-closed reason is stable.
 var localDocumentOrder = [...]string{
-	FileNameProgress,
-	FileNameKeyring,
-	FileNameHistory,
-	FileNameStateFile,
-	FileNameApplied,
-	FileNameStateTxn,
+	contract.LocalProgressFile,
+	contract.LocalKeyringFile,
+	contract.LocalHistoryFile,
+	contract.LocalStateFile,
+	contract.LocalAppliedFile,
+	contract.LocalStateTxnFile,
 }
 
 // LocalDocumentOrder returns the frozen local document recovery order.
@@ -132,10 +133,10 @@ func LocalDocumentOrder() []string {
 // L633 enumeration order. The remaining three keep the §6.2 relative order
 // ack -> keyring -> state txn.
 var resumeTxnOrder = [...]string{
-	FileNameResetMarker,
-	FileNameAckTxn,
-	FileNameKeyringTxn,
-	FileNameStateTxn,
+	contract.LocalResetMarkerFile,
+	contract.LocalAckTxnFile,
+	contract.LocalKeyringTxnFile,
+	contract.LocalStateTxnFile,
 }
 
 // ResumeTxnOrder returns the frozen resume order for interrupted transactions.

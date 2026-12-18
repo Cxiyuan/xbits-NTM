@@ -36,7 +36,7 @@ func TestMapStoreErrorCodes(t *testing.T) {
 			if mapped.Code != tc.code {
 				t.Fatalf("code = %q, want %q", mapped.Code, tc.code)
 			}
-			if code := errorCodeOf(mapped); code != tc.code {
+			if code := contract.ErrorCodeOf(mapped); code != tc.code {
 				t.Fatalf("contract code of mapped error = %q, want %q", code, tc.code)
 			}
 			if mapped.Field == "" {
@@ -78,10 +78,10 @@ func TestMapStoreErrorPreservesContractValidationError(t *testing.T) {
 	}
 }
 
-func TestBridgeErrorKeepsCodeAndField(t *testing.T) {
-	err := bridgeError(contract.ERR_INTEGRITY_KEY_UNAVAILABLE, "integrity_key")
+func TestNewErrorKeepsFrozenCodeMessageAndField(t *testing.T) {
+	err := contract.NewError(contract.ERR_INTEGRITY_KEY_UNAVAILABLE, "integrity_key")
 	if err == nil {
-		t.Fatal("bridgeError returned nil")
+		t.Fatal("contract.NewError returned nil")
 	}
 	if err.Code != contract.ERR_INTEGRITY_KEY_UNAVAILABLE {
 		t.Fatalf("code = %q", err.Code)
@@ -89,11 +89,33 @@ func TestBridgeErrorKeepsCodeAndField(t *testing.T) {
 	if err.Field != "integrity_key" {
 		t.Fatalf("field = %q", err.Field)
 	}
+	if err.Message == "" {
+		t.Fatal("the canonical frozen message must be populated")
+	}
 	if contract.CodeOf(err) != contract.ERR_INTEGRITY_KEY_UNAVAILABLE {
 		t.Fatalf("contract.CodeOf lost the code")
 	}
+	if contract.ErrorCodeOf(err) != contract.ERR_INTEGRITY_KEY_UNAVAILABLE {
+		t.Fatalf("contract.ErrorCodeOf lost the code")
+	}
 	if err.Error() == "" {
 		t.Fatal("error text must not be empty")
+	}
+
+	detailed := contract.NewErrorDetail(contract.ERR_LIMIT, "local_file.progress.json", "LOCAL_FILE_TOO_LARGE")
+	if detailed.DetailCode != "LOCAL_FILE_TOO_LARGE" {
+		t.Fatalf("detail = %q", detailed.DetailCode)
+	}
+	if detailed.Message == "" {
+		t.Fatal("the detailed error must carry the canonical frozen message")
+	}
+}
+
+func TestErrorCodeOfUnwrapsStoreError(t *testing.T) {
+	mapped := mapStoreError(&OpError{Op: "verify-file", Err: ErrSymlink})
+	wrapped := fmt.Errorf("bridge write: %w", mapped)
+	if code := contract.ErrorCodeOf(wrapped); code != contract.ERR_DISK_INTEGRITY {
+		t.Fatalf("ErrorCodeOf(wrapped) = %q, want %q", code, contract.ERR_DISK_INTEGRITY)
 	}
 }
 

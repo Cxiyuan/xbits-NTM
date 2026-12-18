@@ -39,7 +39,7 @@ func TestA4LocalFileNamesAreExact(t *testing.T) {
 	}
 	// The special items are not part of the 12 LOCAL_FILE_MAC files.
 	for _, name := range LocalFileNames() {
-		if name == FileNameIdentity || name == FileNameProgress || name == FileNameIntegrityKey {
+		if name == contract.LocalIdentityFile || name == contract.LocalProgressFile || name == contract.LocalIntegrityKeyFile {
 			t.Fatalf("special item %q must not be in the 12 local file names", name)
 		}
 	}
@@ -65,17 +65,17 @@ func TestA4SpecialItemFinalNames(t *testing.T) {
 	}
 	// reset.marker must not gain a .json suffix, and schema names never imply
 	// file names.
-	if FileNameResetMarker != "reset.marker" {
-		t.Fatalf("FileNameResetMarker = %q", FileNameResetMarker)
+	if contract.LocalResetMarkerFile != "reset.marker" {
+		t.Fatalf("contract.LocalResetMarkerFile = %q", contract.LocalResetMarkerFile)
 	}
-	if FileNameKeyring != "platform-signing-keys.json" {
-		t.Fatalf("FileNameKeyring = %q", FileNameKeyring)
+	if contract.LocalKeyringFile != "platform-signing-keys.json" {
+		t.Fatalf("contract.LocalKeyringFile = %q", contract.LocalKeyringFile)
 	}
 }
 
 func TestA4ParentSiblingsAndNonStateLocations(t *testing.T) {
-	if FileNameInitSwap != ".probe-control-init-swap.json" {
-		t.Fatalf("FileNameInitSwap = %q, want a leading-dot parent sibling", FileNameInitSwap)
+	if contract.InitSwapFileName != ".probe-control-init-swap.json" {
+		t.Fatalf("contract.InitSwapFileName = %q, want a leading-dot parent sibling", contract.InitSwapFileName)
 	}
 	if InitSwapPath() != DefaultParentDir+"/.probe-control-init-swap.json" {
 		t.Fatalf("InitSwapPath = %q", InitSwapPath())
@@ -83,8 +83,8 @@ func TestA4ParentSiblingsAndNonStateLocations(t *testing.T) {
 	if filepath.Dir(InitSwapPath()) != DefaultParentDir {
 		t.Fatalf("init-swap must live in the parent, not the state directory")
 	}
-	if RecoveryTxnMode != 0o640 {
-		t.Fatalf("RecoveryTxnMode = %#o, want 0640", RecoveryTxnMode)
+	if contract.FixedRecoveryTxnMode != 0o640 {
+		t.Fatalf("contract.FixedRecoveryTxnMode = %#o, want 0640", contract.FixedRecoveryTxnMode)
 	}
 	if EvidenceRoot() != "/var/lib/xbits-ntm/probe-control-evidence" {
 		t.Fatalf("EvidenceRoot = %q", EvidenceRoot())
@@ -220,10 +220,53 @@ func TestInitSwapSiblingNamesRejectTraversal(t *testing.T) {
 }
 
 func TestRecoveryTxnBasenameMatchesContract(t *testing.T) {
-	if filepath.Base(RecoveryTxnPath()) != recoveryTxnName {
-		t.Fatalf("recoveryTxnName = %q, want %q", recoveryTxnName, filepath.Base(RecoveryTxnPath()))
+	if filepath.Base(RecoveryTxnPath()) != contract.RecoveryTxnFileName {
+		t.Fatalf("contract.RecoveryTxnFileName = %q, want %q", contract.RecoveryTxnFileName, filepath.Base(RecoveryTxnPath()))
 	}
 	if filepath.Dir(RecoveryTxnPath()) != DefaultParentDir {
 		t.Fatalf("recovery txn must live in %q, got %q", DefaultParentDir, filepath.Dir(RecoveryTxnPath()))
+	}
+}
+
+// TestA4LayoutIsTheContractExport locks R7: the store owns no A4 literal. Every
+// name, path and mode must be the P1 export, so the provisional names cannot
+// drift from the frozen layout again.
+func TestA4LayoutIsTheContractExport(t *testing.T) {
+	if DefaultParentDir != contract.FixedStateParentDir {
+		t.Fatalf("DefaultParentDir = %q", DefaultParentDir)
+	}
+	if DirMode != contract.FixedStateDirMode || FileMode != contract.FixedLocalFileMode {
+		t.Fatalf("modes = %#o/%#o", DirMode, FileMode)
+	}
+	if StateDir() != contract.FixedStateDir {
+		t.Fatalf("StateDir = %q", StateDir())
+	}
+	if RecoveryTxnPath() != contract.FixedRecoveryTxn {
+		t.Fatalf("RecoveryTxnPath = %q", RecoveryTxnPath())
+	}
+	if InitSwapPath() != contract.FixedInitSwapPath {
+		t.Fatalf("InitSwapPath = %q", InitSwapPath())
+	}
+	if EvidenceRoot() != contract.FixedEvidenceRoot {
+		t.Fatalf("EvidenceRoot = %q", EvidenceRoot())
+	}
+	if EvidenceDir() != contract.LocalEvidenceDirPath {
+		t.Fatalf("EvidenceDir = %q", EvidenceDir())
+	}
+	if EtcDir != contract.FixedConfigDir || RuntimeDir != contract.FixedRuntimeDir {
+		t.Fatalf("config/runtime dirs = %q/%q", EtcDir, RuntimeDir)
+	}
+	if RuntimeAdminSocket != contract.RuntimeAdminSocketFileName ||
+		RuntimeGatewaySocket != contract.RuntimeGatewaySocketFileName ||
+		RuntimeVerifiedState != contract.RuntimeVerifiedStateFileName {
+		t.Fatalf("runtime names = %q/%q/%q", RuntimeAdminSocket, RuntimeGatewaySocket, RuntimeVerifiedState)
+	}
+	if RuntimeDirGroup != contract.RuntimeDirGroup ||
+		RuntimeGatewayGroup != contract.RuntimeGatewaySocketGroup ||
+		RuntimeAdminGroup != contract.RuntimeAdminSocketGroup {
+		t.Fatalf("runtime groups = %q/%q/%q", RuntimeDirGroup, RuntimeGatewayGroup, RuntimeAdminGroup)
+	}
+	if RuntimeGatewayDirACL != contract.RuntimeGatewayTraverseACL {
+		t.Fatalf("runtime ACL = %q", RuntimeGatewayDirACL)
 	}
 }

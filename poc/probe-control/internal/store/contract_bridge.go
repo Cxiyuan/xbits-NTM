@@ -12,12 +12,14 @@ import (
 // (rawFS) and the frozen P1 contract. It is the only place in the store that
 // touches contract documents:
 //
-//	read : ReadProtectedFile -> ParseStrictJSON(limits) -> Parse*Value(v, key)
+//	read : ReadProtectedFile(O_NOFOLLOW + contract read budget) ->
+//	       ParseStrictJSON(limits) -> Parse*Value(v, key)
 //	write: Build*Value(typed, key) -> Canonicalize -> WriteFileAtomic
 //
 // Business code must never call os.Open/os.Create on protected state and must
-// never assemble schema fields by hand; an unavailable Build entry point fails
-// closed with ErrP1BBuildPending instead of duplicating the P1 schema.
+// never assemble schema fields by hand: every write goes through the P1
+// export-surface Build* constructor that owns the frozen field set and
+// re-parses its output.
 
 // localLocation selects the directory a protected document lives in.
 type localLocation int
@@ -43,8 +45,9 @@ type localCodec[T any] struct {
 	limits contract.ParseLimits
 	// parse is the P1 Parse*Value entry point.
 	parse func(contract.Value, []byte) (T, *contract.ValidationError)
-	// build is the P1 Build*Value entry point. It stays nil until the matching
-	// P1B constructor merges; writeLocal then fails closed.
+	// build is the P1 export-surface Build* entry point. It re-parses its own
+	// output, so a
+	// writeLocal call can never persist a self-inconsistent document.
 	build func(T, []byte) (T, contract.Value, *contract.ValidationError)
 }
 
@@ -55,50 +58,50 @@ func renamedCodec[T any](c localCodec[T], name string) localCodec[T] {
 
 var (
 	stateCodec = localCodec[contract.StateFile]{
-		name:   FileNameStateFile,
+		name:   contract.LocalStateFile,
 		field:  "state_file",
 		limits: contract.DefaultParseLimits,
 		parse:  contract.ParseStateFileValue,
 		build:  contract.BuildStateFileValue,
 	}
-	statePrevCodec = renamedCodec(stateCodec, FileNameStatePrev)
+	statePrevCodec = renamedCodec(stateCodec, contract.LocalStatePrevFile)
 	appliedCodec   = localCodec[contract.AppliedFile]{
-		name:   FileNameApplied,
+		name:   contract.LocalAppliedFile,
 		field:  "applied",
 		limits: contract.DefaultParseLimits,
 		parse:  contract.ParseAppliedFileValue,
 		build:  contract.BuildAppliedFileValue,
 	}
 	outboxCodec = localCodec[contract.OutboxFile]{
-		name:   FileNameOutbox,
+		name:   contract.LocalOutboxFile,
 		field:  "outbox",
 		limits: contract.DefaultParseLimits,
 		parse:  contract.ParseOutboxFileValue,
 		build:  contract.BuildOutboxFileValue,
 	}
 	quarantineCodec = localCodec[contract.QuarantineFile]{
-		name:   FileNameQuarantine,
+		name:   contract.LocalQuarantineFile,
 		field:  "quarantine",
 		limits: contract.DefaultParseLimits,
 		parse:  contract.ParseQuarantineFileValue,
 		build:  contract.BuildQuarantineFileValue,
 	}
 	alertsCodec = localCodec[contract.AlertsFile]{
-		name:   FileNameAlerts,
+		name:   contract.LocalAlertsFile,
 		field:  "alerts",
 		limits: contract.DefaultParseLimits,
 		parse:  contract.ParseAlertsFileValue,
 		build:  contract.BuildAlertsFileValue,
 	}
 	stateTxnCodec = localCodec[contract.StateTxn]{
-		name:   FileNameStateTxn,
+		name:   contract.LocalStateTxnFile,
 		field:  "txn",
 		limits: contract.DefaultParseLimits,
 		parse:  contract.ParseStateTxnValue,
 		build:  contract.BuildStateTxnValue,
 	}
 	historyCodec = localCodec[contract.History]{
-		name:   FileNameHistory,
+		name:   contract.LocalHistoryFile,
 		field:  "history",
 		limits: contract.DefaultParseLimits,
 		parse:  contract.ParseHistoryValue,
@@ -109,84 +112,101 @@ var (
 		},
 	}
 	keyringCodec = localCodec[contract.Keyring]{
-		name:   FileNameKeyring,
+		name:   contract.LocalKeyringFile,
 		field:  "keyring",
 		limits: contract.SmallParseLimits,
 		parse:  contract.ParseKeyringValue,
-		// TODO(P1B): WrapKeyring only accepts KeyringInput; a typed Keyring
-		// writer needs the P1B BuildKeyringValue constructor.
-		build: nil,
+		// P1 exports keyring assembly as WrapKeyring(KeyringInput, probeID,
+		// identityEpoch, key); the parsed key entries are already frozen Values,
+		// so the adapter only supplies the identity the writer is bound to.
+		build: func(k contract.Keyring, key []byte) (contract.Keyring, contract.Value, *contract.ValidationError) {
+			input := contract.KeyringInput{KeyringRevision: k.KeyringRevision, Keys: k.Keys}
+			return contract.WrapKeyring(input, k.ProbeID, k.IdentityEpoch, key)
+		},
 	}
 
-	// Special items. Parse exists in P1; Build is pending P1B.
+	// Special items: their schemas carry their own MAC domain.
 	identityCodec = localCodec[contract.Identity]{
-		name:   FileNameIdentity,
+		name:   contract.LocalIdentityFile,
 		field:  "identity",
 		limits: contract.SmallParseLimits,
 		parse:  contract.ParseIdentityValue,
+		build:  contract.BuildIdentityValue,
 	}
 	progressCodec = localCodec[contract.Progress]{
-		name:   FileNameProgress,
+		name:   contract.LocalProgressFile,
 		field:  "progress",
 		limits: contract.SmallParseLimits,
 		parse:  contract.ParseProgressValue,
+		build:  contract.BuildProgressValue,
 	}
 	ackTxnCodec = localCodec[contract.AckTxn]{
-		name:   FileNameAckTxn,
+		name:   contract.LocalAckTxnFile,
 		field:  "ack_txn",
 		limits: contract.SmallParseLimits,
 		parse:  contract.ParseAckTxnValue,
+		build:  contract.BuildAckTxnValue,
 	}
 	resetMarkerCodec = localCodec[contract.ResetMarker]{
-		name:   FileNameResetMarker,
+		name:   contract.LocalResetMarkerFile,
 		field:  "reset_marker",
 		limits: contract.SmallParseLimits,
 		parse:  contract.ParseResetMarkerValue,
+		build:  contract.BuildResetMarkerValue,
 	}
 	keyringTxnCodec = localCodec[contract.KeyringTxn]{
-		name:   FileNameKeyringTxn,
+		name:   contract.LocalKeyringTxnFile,
 		field:  "keyring_txn",
 		limits: contract.SmallParseLimits,
 		parse:  contract.ParseKeyringTxnValue,
+		build:  contract.BuildKeyringTxnValue,
 	}
 	initSwapCodec = localCodec[contract.InitSwap]{
-		name:     FileNameInitSwap,
+		name:     contract.InitSwapFileName,
 		location: locationParent,
 		field:    "init_swap",
 		limits:   contract.SmallParseLimits,
 		parse:    contract.ParseInitSwapValue,
+		build:    contract.BuildInitSwapValue,
 	}
 )
 
+// readLocalValue reads and strictly parses one protected document body under
+// the contract's per-file read budget. The bool reports whether the file
+// exists; a missing file is not an error so callers can apply init/recovery
+// semantics explicitly.
+func (s *Store) readLocalValue(name string, location localLocation, limits contract.ParseLimits) (contract.Value, bool, error) {
+	if s == nil {
+		return contract.Value{}, false, contract.NewError(contract.ERR_STORAGE_BACKPRESSURE, "store")
+	}
+	data, err := s.fs.ReadProtectedFile(filepath.Join(s.codecDir(location), name), name)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return contract.Value{}, false, nil
+		}
+		return contract.Value{}, false, mapStoreError(err)
+	}
+	v, verr := contract.ParseStrictJSON(data, limits)
+	if verr != nil {
+		return contract.Value{}, false, verr
+	}
+	return v, true, nil
+}
+
 // readLocal reads, strictly parses and contract-validates one protected local
-// document. The bool reports whether the file exists; a missing file is not an
-// error so callers can apply init/recovery semantics explicitly.
-//
-// Every returned non-nil error is a *contract.ValidationError, so
+// document. Every returned non-nil error is a *contract.ValidationError, so
 // contract.CodeOf keeps working at the wire boundary.
 func readLocal[T any](s *Store, c localCodec[T], key []byte) (T, bool, error) {
 	var zero T
 	if s == nil {
-		return zero, false, bridgeError(contract.ERR_STORAGE_BACKPRESSURE, c.field)
+		return zero, false, contract.NewError(contract.ERR_STORAGE_BACKPRESSURE, c.field)
 	}
 	if verr := ValidateIntegrityKey(key); verr != nil {
 		return zero, false, verr
 	}
-	data, err := s.fs.ReadProtectedFile(filepath.Join(s.codecDir(c.location), c.name))
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return zero, false, nil
-		}
-		return zero, false, mapStoreError(err)
-	}
-	// TODO(P1B): ReadProtectedFile gains the size cap; until then the bridge
-	// enforces the frozen per-file budget before parsing.
-	if len(data) > c.limits.MaxBytes {
-		return zero, false, bridgeError(contract.ERR_LIMIT, c.field)
-	}
-	v, verr := contract.ParseStrictJSON(data, c.limits)
-	if verr != nil {
-		return zero, false, verr
+	v, present, err := s.readLocalValue(c.name, c.location, c.limits)
+	if err != nil || !present {
+		return zero, present, err
 	}
 	typed, verr := c.parse(v, key)
 	if verr != nil {
@@ -196,34 +216,65 @@ func readLocal[T any](s *Store, c localCodec[T], key []byte) (T, bool, error) {
 }
 
 // writeLocal builds, canonicalizes and atomically writes one protected local
-// document. It fails closed when the matching P1B Build constructor is still
-// pending.
+// document through its P1 export-surface Build* constructor.
 func writeLocal[T any](s *Store, c localCodec[T], key []byte, typed T) error {
 	if s == nil {
-		return bridgeError(contract.ERR_STORAGE_BACKPRESSURE, c.field)
+		return contract.NewError(contract.ERR_STORAGE_BACKPRESSURE, c.field)
 	}
 	if verr := ValidateIntegrityKey(key); verr != nil {
 		return verr
 	}
-	if c.build == nil {
-		return &pendingBuildError{op: "write", name: c.name}
+	return s.writeBuilt(c.field, s.codecDir(c.location), c.name, func() ([]byte, *contract.ValidationError) {
+		_, v, verr := c.build(typed, key)
+		if verr != nil {
+			return nil, verr
+		}
+		return canonicalDocument(v)
+	})
+}
+
+// writeBuilt runs one build closure and writes its canonical body atomically.
+// It keeps the nil-store/bad-directory guard in one place; the build closure
+// owns the frozen schema entirely.
+func (s *Store) writeBuilt(field, dir, name string, build func() ([]byte, *contract.ValidationError)) error {
+	if s == nil {
+		return contract.NewError(contract.ERR_STORAGE_BACKPRESSURE, field)
 	}
-	_, v, verr := c.build(typed, key)
+	data, verr := build()
 	if verr != nil {
 		return verr
 	}
-	data, verr := contract.Canonicalize(v)
-	if verr != nil {
-		return verr
-	}
-	// Protected JSON documents are stored as canonical JCS plus one LF. Strict
-	// parsing ignores trailing whitespace, and the LF keeps text tooling and
-	// evidence archiving line-oriented.
-	data = append(data, '\n')
-	if err := s.fs.WriteFileAtomic(s.codecDir(c.location), c.name, data); err != nil {
+	if err := s.fs.WriteFileAtomic(dir, name, data); err != nil {
 		return mapStoreError(err)
 	}
 	return nil
+}
+
+// canonicalDocument returns the canonical JCS body plus one LF. Protected JSON
+// documents are stored as canonical JCS plus one LF: strict parsing ignores
+// trailing whitespace, and the LF keeps text tooling and evidence archiving
+// line-oriented.
+func canonicalDocument(v contract.Value) ([]byte, *contract.ValidationError) {
+	data, verr := contract.Canonicalize(v)
+	if verr != nil {
+		return nil, verr
+	}
+	return append(data, '\n'), nil
+}
+
+// writeLocalUnkeyed builds and atomically writes a local document whose frozen
+// schema carries no MAC (the recovery receipt). It deliberately does not
+// require an integrity key: a receipt-only directory is a legal pre-init state.
+func (s *Store) writeLocalUnkeyed(name, field string, build func() ([]byte, *contract.ValidationError)) error {
+	return s.writeBuilt(field, s.codecDir(locationStateDir), name, build)
+}
+
+// readLocalUnkeyed reads and strictly parses a local document that has no MAC.
+func (s *Store) readLocalUnkeyed(name, field string, limits contract.ParseLimits) (contract.Value, bool, error) {
+	if s == nil {
+		return contract.Value{}, false, contract.NewError(contract.ERR_STORAGE_BACKPRESSURE, field)
+	}
+	return s.readLocalValue(name, locationStateDir, limits)
 }
 
 // readDoc loads the epoch key from disk and then reads one protected document.
@@ -325,9 +376,24 @@ func (s *Store) ReadKeyringTxn() (contract.KeyringTxn, bool, error) {
 	return s.readDoc(keyringTxnCodec)
 }
 
-// ReadInitSwap reads init-swap.json from the parent sibling directory.
+// ReadInitSwap reads the init-swap record from the parent sibling directory.
 func (s *Store) ReadInitSwap() (contract.InitSwap, bool, error) {
 	return s.readDoc(initSwapCodec)
+}
+
+// ReadRecoveryReceipt reads recovery-receipt.json. The receipt is unkeyed, so
+// it stays readable in a receipt-only pre-init directory (no integrity key).
+func (s *Store) ReadRecoveryReceipt() (contract.RecoveryReceipt, bool, error) {
+	var zero contract.RecoveryReceipt
+	v, present, err := s.readLocalUnkeyed(contract.LocalRecoveryReceiptFile, "recovery_receipt", contract.SmallParseLimits)
+	if err != nil || !present {
+		return zero, present, err
+	}
+	receipt, verr := contract.ParseRecoveryReceiptValue(v)
+	if verr != nil {
+		return zero, false, verr
+	}
+	return receipt, true, nil
 }
 
 // WriteStateFile writes state.json.
@@ -400,7 +466,66 @@ func (s *Store) WriteKeyringTxn(v contract.KeyringTxn) error {
 	return s.writeDoc(keyringTxnCodec, v)
 }
 
-// WriteInitSwap writes init-swap.json into the parent sibling directory.
+// WriteInitSwap writes the init-swap record into the parent sibling directory.
 func (s *Store) WriteInitSwap(v contract.InitSwap) error {
 	return s.writeDoc(initSwapCodec, v)
+}
+
+// WriteRecoveryReceipt writes recovery-receipt.json. It is unkeyed and only
+// needs the protected state directory, so writing never requires an integrity
+// key.
+func (s *Store) WriteRecoveryReceipt(v contract.RecoveryReceipt) error {
+	return s.writeLocalUnkeyed(contract.LocalRecoveryReceiptFile, "recovery_receipt", func() ([]byte, *contract.ValidationError) {
+		_, raw, verr := contract.BuildRecoveryReceiptValue(v)
+		if verr != nil {
+			return nil, verr
+		}
+		return canonicalDocument(raw)
+	})
+}
+
+// EncodeRecoveryReceipt returns the exact recovery-receipt.json body (canonical
+// JCS plus one LF). The file placement and root-only handling belong to the
+// init/recovery transaction; this function owns only the frozen bytes.
+func EncodeRecoveryReceipt(v contract.RecoveryReceipt) ([]byte, *contract.ValidationError) {
+	_, raw, verr := contract.BuildRecoveryReceiptValue(v)
+	if verr != nil {
+		return nil, verr
+	}
+	return canonicalDocument(raw)
+}
+
+// EncodeEvidenceManifest returns the exact manifest.json body (canonical JCS
+// plus one LF). The evidence archive path and the 0440 mode are owned by the
+// root-reinit transaction, so the store does not invent a location here.
+func EncodeEvidenceManifest(v contract.EvidenceManifest) ([]byte, *contract.ValidationError) {
+	_, raw, verr := contract.BuildEvidenceManifestValue(v)
+	if verr != nil {
+		return nil, verr
+	}
+	return canonicalDocument(raw)
+}
+
+// EncodeRecoveryTxn returns the exact external recovery transaction body
+// (canonical JCS plus one LF). The file is root-exclusive 0640 in the state
+// parent directory and is written by the root-reinit transaction, not by the
+// generic 0600 local writer.
+func EncodeRecoveryTxn(v contract.RecoveryTxn) ([]byte, *contract.ValidationError) {
+	_, raw, verr := contract.BuildRecoveryTxnValue(v)
+	if verr != nil {
+		return nil, verr
+	}
+	return canonicalDocument(raw)
+}
+
+// EncodeAuditBatch returns the audit-delivery body for one batch (canonical JCS
+// plus one LF). Audit batches are not A4 local files: the batch digest and the
+// frozen field set are assembled by the contract builder and delivered, never
+// written as a protected document by the store.
+func EncodeAuditBatch(v contract.AuditBatch) ([]byte, *contract.ValidationError) {
+	_, raw, verr := contract.BuildAuditBatchValue(v)
+	if verr != nil {
+		return nil, verr
+	}
+	return canonicalDocument(raw)
 }

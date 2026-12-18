@@ -139,7 +139,7 @@ func TestProtectedFileReadWriteAndSymlinkHardlinkRejection(t *testing.T) {
 		t.Fatalf("atomic write: %v", err)
 	}
 	path := filepath.Join(dir, "state.json")
-	data, err := fs.ReadProtectedFile(path)
+	data, err := fs.ReadProtectedFile(path, filepath.Base(path))
 	if err != nil {
 		t.Fatalf("read protected: %v", err)
 	}
@@ -156,7 +156,7 @@ func TestProtectedFileReadWriteAndSymlinkHardlinkRejection(t *testing.T) {
 	if err := os.Chmod(path, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := fs.ReadProtectedFile(path); !errors.Is(err, ErrPermission) {
+	if _, err := fs.ReadProtectedFile(path, filepath.Base(path)); !errors.Is(err, ErrPermission) {
 		t.Fatalf("loose file mode error = %v, want ErrPermission", err)
 	}
 	if err := os.Chmod(path, 0o600); err != nil {
@@ -166,18 +166,18 @@ func TestProtectedFileReadWriteAndSymlinkHardlinkRejection(t *testing.T) {
 	if err := os.Symlink(path, link); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := fs.ReadProtectedFile(link); err != nil && !errors.Is(err, ErrSymlink) {
+	if _, err := fs.ReadProtectedFile(link, filepath.Base(link)); err != nil && !errors.Is(err, ErrSymlink) {
 		// O_NOFOLLOW returns ELOOP; either way a symlink must not read.
 		t.Fatalf("symlink read error = %v, want fail-closed", err)
 	}
-	if data, err := fs.ReadProtectedFile(link); err == nil {
+	if data, err := fs.ReadProtectedFile(link, filepath.Base(link)); err == nil {
 		t.Fatalf("symlink read unexpectedly succeeded: %q", data)
 	}
 	hard := filepath.Join(dir, "hard.json")
 	if err := os.Link(path, hard); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := fs.ReadProtectedFile(path); !errors.Is(err, ErrHardlink) {
+	if _, err := fs.ReadProtectedFile(path, filepath.Base(path)); !errors.Is(err, ErrHardlink) {
 		t.Fatalf("hardlink error = %v, want ErrHardlink", err)
 	}
 }
@@ -431,7 +431,7 @@ func TestConcurrentAtomicWritesDifferentFilesRace(t *testing.T) {
 				errCh <- err
 				return
 			}
-			got, err := fs.ReadProtectedFile(filepath.Join(dir, name))
+			got, err := fs.ReadProtectedFile(filepath.Join(dir, name), name)
 			if err != nil {
 				errCh <- err
 				return

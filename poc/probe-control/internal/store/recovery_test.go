@@ -48,7 +48,7 @@ func TestRecoverStartupDiskKeyWithoutIdentityIsIncomplete(t *testing.T) {
 	// INTEGRITY_KEY_UNAVAILABLE, which is reserved for "identity exists").
 	s := openTestStore(t, contracttest.PublicTestOnlyIntegrityKey())
 	result, err := s.RecoverStartup(context.Background())
-	if errorCodeOf(err) != contract.ERR_INCOMPLETE_INITIALIZATION {
+	if contract.ErrorCodeOf(err) != contract.ERR_INCOMPLETE_INITIALIZATION {
 		t.Fatalf("RecoverStartup error = %v, want ERR_INCOMPLETE_INITIALIZATION", err)
 	}
 	if result.FirstFailClosed == nil || result.FirstFailClosed.Code != contract.ERR_INCOMPLETE_INITIALIZATION {
@@ -77,11 +77,11 @@ func TestRecoverStartupLostKeyRequiresRootReinit(t *testing.T) {
 	// Identity exists but the key file does not: frozen §6.2 requires
 	// RESET_REQUIRED + INTEGRITY_KEY_UNAVAILABLE + evidence/root reinit, never
 	// in-place key regeneration.
-	if err := os.WriteFile(s.path(FileNameIdentity), []byte("{}\n"), 0o600); err != nil {
+	if err := os.WriteFile(s.path(contract.LocalIdentityFile), []byte("{}\n"), 0o600); err != nil {
 		t.Fatalf("write identity: %v", err)
 	}
 	result, err := s.RecoverStartup(context.Background())
-	if errorCodeOf(err) != contract.ERR_INTEGRITY_KEY_UNAVAILABLE {
+	if contract.ErrorCodeOf(err) != contract.ERR_INTEGRITY_KEY_UNAVAILABLE {
 		t.Fatalf("RecoverStartup error = %v, want ERR_INTEGRITY_KEY_UNAVAILABLE", err)
 	}
 	if !result.RootReinitRequired {
@@ -106,11 +106,11 @@ func TestRecoverStartupLeftoverStateWithoutKeyIsIncomplete(t *testing.T) {
 	s := openTestStore(t, nil)
 	// No key and no identity, but a durable document exists: identity missing
 	// with residue is INCOMPLETE_INITIALIZATION per the frozen §6.2 table.
-	if err := os.WriteFile(s.path(FileNameStateFile), []byte("{}\n"), 0o600); err != nil {
+	if err := os.WriteFile(s.path(contract.LocalStateFile), []byte("{}\n"), 0o600); err != nil {
 		t.Fatalf("write state.json: %v", err)
 	}
 	result, err := s.RecoverStartup(context.Background())
-	if errorCodeOf(err) != contract.ERR_INCOMPLETE_INITIALIZATION {
+	if contract.ErrorCodeOf(err) != contract.ERR_INCOMPLETE_INITIALIZATION {
 		t.Fatalf("RecoverStartup error = %v, want ERR_INCOMPLETE_INITIALIZATION", err)
 	}
 	if !result.RootReinitRequired {
@@ -128,11 +128,11 @@ func TestRecoverStartupUnexpectedStagingRequiresRootReinit(t *testing.T) {
 	s := openTestStore(t, nil)
 	parent := filepath.Dir(s.root)
 	// Ordinary staging residue without a legitimate swap record (A6 L639/641).
-	if err := os.Mkdir(filepath.Join(parent, InitStagingPrefix+"11111111-1111-4111-8111-111111111111"), 0o700); err != nil {
+	if err := os.Mkdir(filepath.Join(parent, contract.InitStagingDirPrefix+"11111111-1111-4111-8111-111111111111"), 0o700); err != nil {
 		t.Fatalf("mkdir staging: %v", err)
 	}
 	result, err := s.RecoverStartup(context.Background())
-	if errorCodeOf(err) != contract.ERR_INCOMPLETE_INITIALIZATION {
+	if contract.ErrorCodeOf(err) != contract.ERR_INCOMPLETE_INITIALIZATION {
 		t.Fatalf("RecoverStartup error = %v, want ERR_INCOMPLETE_INITIALIZATION", err)
 	}
 	if result.FinalState != contract.StatusResetRequired || !result.RootReinitRequired {
@@ -170,7 +170,7 @@ func TestRecoverStartupInitSwapWindowsFailClosed(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			s := openTestStore(t, nil)
 			parent := filepath.Dir(s.root)
-			if err := os.WriteFile(filepath.Join(parent, FileNameInitSwap), []byte("{}\n"), 0o600); err != nil {
+			if err := os.WriteFile(filepath.Join(parent, contract.InitSwapFileName), []byte("{}\n"), 0o600); err != nil {
 				t.Fatalf("write swap: %v", err)
 			}
 			for _, dir := range tc.mkdirs {
@@ -179,7 +179,7 @@ func TestRecoverStartupInitSwapWindowsFailClosed(t *testing.T) {
 				}
 			}
 			result, err := s.RecoverStartup(context.Background())
-			if errorCodeOf(err) != contract.ERR_INCOMPLETE_INITIALIZATION {
+			if contract.ErrorCodeOf(err) != contract.ERR_INCOMPLETE_INITIALIZATION {
 				t.Fatalf("RecoverStartup error = %v, want ERR_INCOMPLETE_INITIALIZATION", err)
 			}
 			if result.InitSwapWindow != tc.want {
@@ -201,7 +201,7 @@ func TestRecoverStartupInitSwapWindowsFailClosed(t *testing.T) {
 func TestRecoverStartupBadInitSwapTreeFailsClosed(t *testing.T) {
 	s := openTestStore(t, nil)
 	parent := filepath.Dir(s.root)
-	if err := os.WriteFile(filepath.Join(parent, FileNameInitSwap), []byte("{}\n"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(parent, contract.InitSwapFileName), []byte("{}\n"), 0o600); err != nil {
 		t.Fatalf("write swap: %v", err)
 	}
 	for _, id := range []string{
@@ -217,7 +217,7 @@ func TestRecoverStartupBadInitSwapTreeFailsClosed(t *testing.T) {
 		}
 	}
 	result, err := s.RecoverStartup(context.Background())
-	if errorCodeOf(err) != contract.ERR_INCOMPLETE_INITIALIZATION {
+	if contract.ErrorCodeOf(err) != contract.ERR_INCOMPLETE_INITIALIZATION {
 		t.Fatalf("RecoverStartup error = %v, want ERR_INCOMPLETE_INITIALIZATION", err)
 	}
 	if result.FinalState != contract.StatusResetRequired || !result.RootReinitRequired {
@@ -228,14 +228,14 @@ func TestRecoverStartupBadInitSwapTreeFailsClosed(t *testing.T) {
 
 func TestRecoverStartupCorruptKeyWithIdentityRequiresRootReinit(t *testing.T) {
 	s := openTestStore(t, nil)
-	if err := os.WriteFile(s.path(FileNameIdentity), []byte("{}\n"), 0o600); err != nil {
+	if err := os.WriteFile(s.path(contract.LocalIdentityFile), []byte("{}\n"), 0o600); err != nil {
 		t.Fatalf("write identity: %v", err)
 	}
-	if err := os.WriteFile(s.path(FileNameIntegrityKey), make([]byte, IntegrityKeySize-1), 0o600); err != nil {
+	if err := os.WriteFile(s.path(contract.LocalIntegrityKeyFile), make([]byte, contract.IntegrityKeySize-1), 0o600); err != nil {
 		t.Fatalf("write short key: %v", err)
 	}
 	result, err := s.RecoverStartup(context.Background())
-	if errorCodeOf(err) != contract.ERR_INTEGRITY_KEY_UNAVAILABLE {
+	if contract.ErrorCodeOf(err) != contract.ERR_INTEGRITY_KEY_UNAVAILABLE {
 		t.Fatalf("RecoverStartup error = %v, want ERR_INTEGRITY_KEY_UNAVAILABLE", err)
 	}
 	if !result.RootReinitRequired || result.FinalState != contract.StatusResetRequired {
@@ -251,7 +251,7 @@ func TestRecoverStartupTamperedIdentityMACIsA8Failure(t *testing.T) {
 	s := openTestStore(t, contracttest.PublicTestOnlyIntegrityKey())
 	writeGoldenIdentity(t, s, true)
 	result, err := s.RecoverStartup(context.Background())
-	if errorCodeOf(err) != contract.ERR_INTEGRITY_KEY_UNAVAILABLE {
+	if contract.ErrorCodeOf(err) != contract.ERR_INTEGRITY_KEY_UNAVAILABLE {
 		t.Fatalf("RecoverStartup error = %v, want ERR_INTEGRITY_KEY_UNAVAILABLE", err)
 	}
 	if result.FinalState != contract.StatusResetRequired || !result.RootReinitRequired {
@@ -275,7 +275,7 @@ func writeGoldenRecoveryReceipt(t *testing.T, s *Store, mutate func(contract.Val
 	if verr != nil {
 		t.Fatalf("canonicalize receipt: %v", verr)
 	}
-	if err := os.WriteFile(s.path(FileNameRecoveryReceipt), append(raw, '\n'), 0o600); err != nil {
+	if err := os.WriteFile(s.path(contract.LocalRecoveryReceiptFile), append(raw, '\n'), 0o600); err != nil {
 		t.Fatalf("write receipt: %v", err)
 	}
 }
@@ -316,7 +316,7 @@ func TestRecoverStartupBadReceiptIsIncomplete(t *testing.T) {
 		return v.WithField("schema", contract.StringValue("xbits.probe-control.recovery-receipt.v0"))
 	})
 	result, err := s.RecoverStartup(context.Background())
-	if errorCodeOf(err) != contract.ERR_INCOMPLETE_INITIALIZATION {
+	if contract.ErrorCodeOf(err) != contract.ERR_INCOMPLETE_INITIALIZATION {
 		t.Fatalf("bad receipt error = %v, want ERR_INCOMPLETE_INITIALIZATION", err)
 	}
 	if result.FinalState != contract.StatusResetRequired || !result.RootReinitRequired {
@@ -331,11 +331,11 @@ func TestRecoverStartupBadReceiptIsIncomplete(t *testing.T) {
 func TestRecoverStartupReceiptWithResidueIsIncomplete(t *testing.T) {
 	s := openTestStore(t, nil)
 	writeGoldenRecoveryReceipt(t, s, nil)
-	if err := os.WriteFile(s.path(FileNameStateFile), []byte("{}\n"), 0o600); err != nil {
+	if err := os.WriteFile(s.path(contract.LocalStateFile), []byte("{}\n"), 0o600); err != nil {
 		t.Fatalf("write state.json: %v", err)
 	}
 	result, err := s.RecoverStartup(context.Background())
-	if errorCodeOf(err) != contract.ERR_INCOMPLETE_INITIALIZATION {
+	if contract.ErrorCodeOf(err) != contract.ERR_INCOMPLETE_INITIALIZATION {
 		t.Fatalf("receipt+residue error = %v, want ERR_INCOMPLETE_INITIALIZATION", err)
 	}
 	if result.FinalState != contract.StatusResetRequired || !result.RootReinitRequired {
@@ -348,11 +348,11 @@ func TestRecoverStartupReceiptWithResidueIsIncomplete(t *testing.T) {
 
 func TestRecoverStartupEvidenceOnlyIsIncomplete(t *testing.T) {
 	s := openTestStore(t, nil)
-	if err := os.Mkdir(s.path(EvidenceDirName), 0o700); err != nil {
+	if err := os.Mkdir(s.path(contract.LocalEvidenceDir), 0o700); err != nil {
 		t.Fatalf("mkdir evidence: %v", err)
 	}
 	result, err := s.RecoverStartup(context.Background())
-	if errorCodeOf(err) != contract.ERR_INCOMPLETE_INITIALIZATION {
+	if contract.ErrorCodeOf(err) != contract.ERR_INCOMPLETE_INITIALIZATION {
 		t.Fatalf("evidence-only error = %v, want ERR_INCOMPLETE_INITIALIZATION", err)
 	}
 	if result.FinalState != contract.StatusResetRequired || !result.RootReinitRequired {
@@ -369,7 +369,7 @@ func TestRecoverStartupUnknownFileIsIncomplete(t *testing.T) {
 		t.Fatalf("write unknown file: %v", err)
 	}
 	result, err := s.RecoverStartup(context.Background())
-	if errorCodeOf(err) != contract.ERR_INCOMPLETE_INITIALIZATION {
+	if contract.ErrorCodeOf(err) != contract.ERR_INCOMPLETE_INITIALIZATION {
 		t.Fatalf("unknown file error = %v, want ERR_INCOMPLETE_INITIALIZATION", err)
 	}
 	if result.FreshInstall || !result.RootReinitRequired {
@@ -380,11 +380,11 @@ func TestRecoverStartupUnknownFileIsIncomplete(t *testing.T) {
 func TestRecoverStartupReceiptLooseModeIsIncomplete(t *testing.T) {
 	s := openTestStore(t, nil)
 	writeGoldenRecoveryReceipt(t, s, nil)
-	if err := os.Chmod(s.path(FileNameRecoveryReceipt), 0o644); err != nil {
+	if err := os.Chmod(s.path(contract.LocalRecoveryReceiptFile), 0o644); err != nil {
 		t.Fatalf("chmod receipt: %v", err)
 	}
 	result, err := s.RecoverStartup(context.Background())
-	if errorCodeOf(err) != contract.ERR_INCOMPLETE_INITIALIZATION {
+	if contract.ErrorCodeOf(err) != contract.ERR_INCOMPLETE_INITIALIZATION {
 		t.Fatalf("loose receipt error = %v, want ERR_INCOMPLETE_INITIALIZATION", err)
 	}
 	if result.FinalState != contract.StatusResetRequired || !result.RootReinitRequired {
@@ -403,7 +403,7 @@ func TestRecoverStartupIgnoresParentSwapTempFile(t *testing.T) {
 	if err != nil {
 		t.Fatalf("initStagingName: %v", err)
 	}
-	if err := os.WriteFile(filepath.Join(parent, FileNameInitSwap), []byte("{}\n"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(parent, contract.InitSwapFileName), []byte("{}\n"), 0o600); err != nil {
 		t.Fatalf("write swap: %v", err)
 	}
 	if err := os.Mkdir(filepath.Join(parent, stagingName), 0o700); err != nil {
@@ -411,11 +411,11 @@ func TestRecoverStartupIgnoresParentSwapTempFile(t *testing.T) {
 	}
 	// Atomic-write leftover next to the swap record must not be mistaken for a
 	// staging sibling (would otherwise fail with BAD_INIT_SWAP_TREE).
-	if err := os.WriteFile(filepath.Join(parent, FileNameInitSwap+".tmp-0123456789abcdef"), []byte("x"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(parent, contract.InitSwapFileName+".tmp-0123456789abcdef"), []byte("x"), 0o600); err != nil {
 		t.Fatalf("write temp: %v", err)
 	}
 	result, err := s.RecoverStartup(context.Background())
-	if errorCodeOf(err) != contract.ERR_INCOMPLETE_INITIALIZATION {
+	if contract.ErrorCodeOf(err) != contract.ERR_INCOMPLETE_INITIALIZATION {
 		t.Fatalf("swap temp error = %v, want ERR_INCOMPLETE_INITIALIZATION", err)
 	}
 	if result.InitSwapWindow != InitSwapBeforeFirstRename {
@@ -433,7 +433,7 @@ func TestRecoverStartupDeferredStagesFailClosed(t *testing.T) {
 	if err == nil {
 		t.Fatal("an unimplemented recovery stage must not return nil")
 	}
-	if errorCodeOf(err) != contract.ERR_INCOMPLETE_INITIALIZATION {
+	if contract.ErrorCodeOf(err) != contract.ERR_INCOMPLETE_INITIALIZATION {
 		t.Fatalf("RecoverStartup error = %v, want ERR_INCOMPLETE_INITIALIZATION", err)
 	}
 	verr, ok := err.(*contract.ValidationError)
@@ -465,7 +465,7 @@ func TestRecoverStartupRequiresHeldLock(t *testing.T) {
 		t.Fatalf("Close: %v", err)
 	}
 	result, err := s.RecoverStartup(context.Background())
-	if errorCodeOf(err) != contract.ERR_STORAGE_BACKPRESSURE {
+	if contract.ErrorCodeOf(err) != contract.ERR_STORAGE_BACKPRESSURE {
 		t.Fatalf("RecoverStartup error = %v, want ERR_STORAGE_BACKPRESSURE", err)
 	}
 	assertTrace(t, result.Trace, RecoveryStageOrder()[:1])
@@ -477,7 +477,7 @@ func TestRecoverStartupRejectsLooseDirectory(t *testing.T) {
 		t.Fatalf("chmod root: %v", err)
 	}
 	result, err := s.RecoverStartup(context.Background())
-	if errorCodeOf(err) != contract.ERR_DISK_INTEGRITY {
+	if contract.ErrorCodeOf(err) != contract.ERR_DISK_INTEGRITY {
 		t.Fatalf("RecoverStartup error = %v, want ERR_DISK_INTEGRITY", err)
 	}
 	assertTrace(t, result.Trace, RecoveryStageOrder()[:2])
@@ -488,7 +488,7 @@ func TestRecoverStartupRejectsCanceledContext(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	result, err := s.RecoverStartup(ctx)
-	if errorCodeOf(err) != contract.ERR_STORAGE_BACKPRESSURE {
+	if contract.ErrorCodeOf(err) != contract.ERR_STORAGE_BACKPRESSURE {
 		t.Fatalf("canceled context error = %v, want ERR_STORAGE_BACKPRESSURE", err)
 	}
 	if len(result.Trace) != 0 {
@@ -583,20 +583,52 @@ func TestRecoveryPlanOrdering(t *testing.T) {
 		}
 	}
 	assertLocalOrder(LocalDocumentOrder(), []string{
-		FileNameProgress,
-		FileNameKeyring,
-		FileNameHistory,
-		FileNameStateFile,
-		FileNameApplied,
-		FileNameStateTxn,
+		contract.LocalProgressFile,
+		contract.LocalKeyringFile,
+		contract.LocalHistoryFile,
+		contract.LocalStateFile,
+		contract.LocalAppliedFile,
+		contract.LocalStateTxnFile,
 	}, "LocalDocumentOrder")
 	assertLocalOrder(ResumeTxnOrder(), []string{
-		FileNameResetMarker,
-		FileNameAckTxn,
-		FileNameKeyringTxn,
-		FileNameStateTxn,
+		contract.LocalResetMarkerFile,
+		contract.LocalAckTxnFile,
+		contract.LocalKeyringTxnFile,
+		contract.LocalStateTxnFile,
 	}, "ResumeTxnOrder")
-	if ResumeTxnOrder()[0] != FileNameResetMarker {
+	if ResumeTxnOrder()[0] != contract.LocalResetMarkerFile {
 		t.Fatal("reset.marker must be resumed first (frozen L693)")
+	}
+}
+
+func TestScanSwapSiblingsDistinguishesPrevFromStaging(t *testing.T) {
+	parent := t.TempDir()
+	staging := contract.InitStagingDirPrefix + "11111111-1111-4111-8111-111111111111"
+	prev := contract.InitPrevDirPrefix + "22222222-2222-4222-8222-222222222222"
+	badSuffix := contract.InitStagingDirPrefix + "not-a-uuid"
+	// The staging prefix is a prefix of the prev prefix: a prev directory must
+	// never be misread as a staging directory, and vice versa.
+	for _, name := range []string{staging, prev, badSuffix} {
+		if err := os.Mkdir(filepath.Join(parent, name), 0o700); err != nil {
+			t.Fatalf("mkdir %s: %v", name, err)
+		}
+	}
+	// An atomic-write leftover next to the swap record is not a sibling.
+	temp := "..probe-control-init-swap.json.tmp-0123456789abcdef"
+	if err := os.WriteFile(filepath.Join(parent, temp), []byte("{}"), 0o600); err != nil {
+		t.Fatalf("write temp leftover: %v", err)
+	}
+	gotStaging, gotPrev, unexpected, err := scanSwapSiblings(parent)
+	if err != nil {
+		t.Fatalf("scanSwapSiblings: %v", err)
+	}
+	if len(gotStaging) != 1 || gotStaging[0] != staging {
+		t.Fatalf("staging = %v, want [%s]", gotStaging, staging)
+	}
+	if len(gotPrev) != 1 || gotPrev[0] != prev {
+		t.Fatalf("prev = %v, want [%s]", gotPrev, prev)
+	}
+	if len(unexpected) != 1 || unexpected[0] != badSuffix {
+		t.Fatalf("unexpected = %v, want [%s]", unexpected, badSuffix)
 	}
 }
