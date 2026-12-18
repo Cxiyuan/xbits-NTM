@@ -157,9 +157,8 @@ def reset_topic(topic: str) -> None:
 
 
 def end_offset(topic: str) -> int:
-    result = run(["docker", "exec", KAFKA_CONTAINER, "/opt/kafka/bin/kafka-run-class.sh",
-                  "kafka.tools.GetOffsetShell", "--broker-list", KAFKA_BOOTSTRAP,
-                  "--topic", topic])
+    result = run(["docker", "exec", KAFKA_CONTAINER, "/opt/kafka/bin/kafka-get-offsets.sh",
+                  "--bootstrap-server", KAFKA_BOOTSTRAP, "--topic", topic])
     offsets = []
     for token in result.stdout.split():
         if ":" in token:
