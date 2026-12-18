@@ -1285,6 +1285,24 @@ class ConsoleAuthErrorCodeRepoTests(unittest.TestCase):
             self.rh._check_console_auth_error_codes(openapi, self.gateway_root)
         self.assertIn("idempotency_key_conflict", str(raised.exception))
 
+    def test_missing_invalid_key_code_is_rejected(self) -> None:
+        openapi = copy.deepcopy(self.openapi)
+        openapi["paths"]["/v1/ui/password"]["post"]["responses"]["400"][
+            "description"
+        ] = "invalid_request"
+        with self.assertRaises(AssertionError) as raised:
+            self.rh._check_console_auth_error_codes(openapi, self.gateway_root)
+        self.assertIn("idempotency_key_required", str(raised.exception))
+
+    def test_cached_failure_description_is_rejected(self) -> None:
+        openapi = copy.deepcopy(self.openapi)
+        openapi["paths"]["/v1/ui/password"]["post"]["responses"]["503"] = {
+            "description": "root_password_rotation_failed; state unchanged"
+        }
+        with self.assertRaises(AssertionError) as raised:
+            self.rh._check_console_auth_error_codes(openapi, self.gateway_root)
+        self.assertIn("record", str(raised.exception))
+
     def test_missing_admin_password_code_is_rejected(self) -> None:
         openapi = copy.deepcopy(self.openapi)
         openapi["paths"]["/v1/system/ssh-maintenance"]["put"]["responses"]["401"] = {

@@ -523,3 +523,78 @@ func decodeEnvelopeError(t *testing.T, response *httptest.ResponseRecorder) enve
 	}
 	return envelope.Error
 }
+
+// TestPasswordChangeFailureIsNotCached covers item 2: only a committed 2xx is
+// recorded against the Idempotency-Key. A 5xx (root rolled back, admin hash
+// unchanged) must re-execute on the next attempt with the same key instead of
+// replaying the failure forever.
+func TestPasswordChangeFailureIsNotCached(t *testing.T) {
+	console := &fakeConsole{
+		sessions:  map[string]consoleauth.Session{"session-token": consoleSession(false)},
+		changeErr: &consoleauth.Error{Status: http.StatusServiceUnavailable, Code: "root_password_rotation_failed", Message: "rotation failed"},
+	}
+	server := consoleTestServer(t, console)
+	body := `{"current_password":"correct-horse-battery","new_password":"another-strong-password"}`
+
+	failed := serveConsole(server, authorisedPasswordChange(t, body, "change-5xx"))
+	if failed.Code != http.StatusServiceUnavailable {
+		t.Fatalf("first attempt = %d %s", failed.Code, failed.Body.String())
+	}
+	if failure := decodeEnvelopeError(t, failed); failure.Code != "root_password_rotation_failed" {
+		t.Fatalf("first attempt code = %q", failure.Code)
+	}
+	if console.changeCalls != 1 {
+		t.Fatalf("first attempt calls = %d", console.changeCalls)
+	}
+
+	// The transient failure is gone; the same key+body must re-execute.
+	console.changeErr = nil
+	retried := serveConsole(server, authorisedPasswordChange(t, body, "change-5xx"))
+	if retried.Code != http.StatusOK {
+		t.Fatalf("retry after 5xx = %d %s", retried.Code, retried.Body.String())
+	}
+	if console.changeCalls != 2 {
+		t.Fatalf("a 5xx must not be replayed: calls = %d", console.changeCalls)
+	}
+	// And the committed 2xx is now the recorded result.
+	replay := serveConsole(server, authorisedPasswordChange(t, body, "change-5xx"))
+	if replay.Code != http.StatusOK || replay.Body.String() != retried.Body.String() {
+		t.Fatalf("2xx replay = %d %s", replay.Code, replay.Body.String())
+	}
+	if console.changeCalls != 2 {
+		t.Fatalf("a recorded 2xx must replay without a new call: calls = %d", console.changeCalls)
+	}
+}
+
+// TestPasswordChange4xxIsNotCached keeps form errors out of the replay cache so
+// the operator can correct the password and resubmit with the same key.
+func TestPasswordChange4xxIsNotCached(t *testing.T) {
+	for _, testCase := range []struct {
+		name  string
+		first *consoleauth.Error
+	}{
+		{"invalid current password", consoleauth.ErrInvalidCurrentPassword()},
+		{"weak password", consoleauth.ErrWeakPassword("too short")},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			console := &fakeConsole{
+				sessions:  map[string]consoleauth.Session{"session-token": consoleSession(false)},
+				changeErr: testCase.first,
+			}
+			server := consoleTestServer(t, console)
+			body := `{"current_password":"wrong","new_password":"another-strong-password"}`
+			failed := serveConsole(server, authorisedPasswordChange(t, body, "change-4xx"))
+			if failed.Code < 400 || failed.Code >= 500 {
+				t.Fatalf("first attempt = %d %s", failed.Code, failed.Body.String())
+			}
+			console.changeErr = nil
+			retried := serveConsole(server, authorisedPasswordChange(t, body, "change-4xx"))
+			if retried.Code != http.StatusOK {
+				t.Fatalf("retry after 4xx = %d %s", retried.Code, retried.Body.String())
+			}
+			if console.changeCalls != 2 {
+				t.Fatalf("a 4xx must not be replayed: calls = %d", console.changeCalls)
+			}
+		})
+	}
+}

@@ -3070,16 +3070,29 @@ def _check_console_auth_error_codes(openapi: dict[str, Any], gateway_root: Path)
         )
     password_responses = password.get("responses", {})
     required_codes = {
-        "400": "idempotency_key_required",
-        "401": "invalid_current_password",
-        "409": "idempotency_key_conflict",
+        "400": ("idempotency_key_required", "idempotency_key_invalid"),
+        "401": ("invalid_current_password",),
+        "409": ("idempotency_key_conflict",),
     }
-    for status, code in required_codes.items():
+    for status, codes in required_codes.items():
         description = str(password_responses.get(status, {}).get("description", ""))
-        if code not in description:
+        for code in codes:
+            if code not in description:
+                raise AssertionError(
+                    f"/v1/ui/password {status} must document {code} (got {description!r})"
+                )
+    # Only a committed 2xx may be replayed: a cached 5xx would pin a transient
+    # root_password_rotation_failed to the key and make every retry fail.
+    for status in ("200", "503"):
+        description = str(password_responses.get(status, {}).get("description", ""))
+        if "record" not in description.lower():
             raise AssertionError(
-                f"/v1/ui/password {status} must document {code} (got {description!r})"
+                f"/v1/ui/password {status} must state whether the response is recorded"
             )
+    if "never" not in str(password_responses.get("503", {}).get("description", "")).lower():
+        raise AssertionError(
+            "/v1/ui/password 503 must state that a 5xx is never recorded (retry re-executes)"
+        )
     ssh_responses = (
         paths.get("/v1/system/ssh-maintenance", {}).get("put", {}).get("responses", {})
     )
@@ -3106,6 +3119,11 @@ def _check_console_auth_error_codes(openapi: dict[str, Any], gateway_root: Path)
     for code in ("idempotency_key_conflict", "idempotency_key_required"):
         if code not in api_sources:
             raise AssertionError(f"{code} is missing from the management API")
+    # The handler must refuse to record a non-2xx against the key.
+    if "status < http.StatusOK || status > 299" not in api_sources:
+        raise AssertionError(
+            "the password handler must record only a 2xx idempotent result"
+        )
 
 
 def check_capture_contract() -> str:

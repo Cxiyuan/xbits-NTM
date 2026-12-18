@@ -591,3 +591,46 @@ func TestLedgerConcurrentWritersKeepOneChain(t *testing.T) {
 		t.Fatalf("seq = %d, want %d", seq, writers*perWriter)
 	}
 }
+
+// TestFailedPasswordChangeIsNotIdempotentSuccess covers item 2 on the root side:
+// a 503 root_password_rotation_failed must leave last_change_request_id unset so
+// the retried request re-executes the transaction (root is already rolled back
+// and the admin hash unchanged), instead of replaying the failure.
+func TestFailedPasswordChangeIsNotIdempotentSuccess(t *testing.T) {
+	vault, host, _ := newTestVault(t)
+	current := commissionAccount(t, vault, host)
+	setSSHWindow(t, vault, true, time.Hour)
+	host.rotations = nil
+	host.failRotate = errors.New("chpasswd unavailable")
+
+	request := ChangeRequest{
+		Username: PrincipalAdminID, CurrentPassword: current, NewPassword: "another-strong-password",
+		RequestID: "req-retry-after-5xx",
+	}
+	if _, err := vault.ChangePassword(context.Background(), request, host); !errors.Is(err, ErrRootRotationFailed) {
+		t.Fatalf("first attempt must fail with the rotation error, got %v", err)
+	}
+	state, err := vault.Store.LoadState()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if state.Account.LastChangeRequestID == "req-retry-after-5xx" {
+		t.Fatal("a failed change must not be recorded as an idempotent success")
+	}
+
+	// The transient failure is gone: the same request id must re-execute.
+	host.failRotate = nil
+	if _, err := vault.ChangePassword(context.Background(), request, host); err != nil {
+		t.Fatalf("retry after 5xx must succeed: %v", err)
+	}
+	if len(host.rotations) != 1 || host.rotations[0] != "another-strong-password"+RootPasswordSuffix {
+		t.Fatalf("the retry must perform exactly one rotation: %v", host.rotations)
+	}
+	state, err = vault.Store.LoadState()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if state.Account.LastChangeRequestID != "req-retry-after-5xx" {
+		t.Fatalf("the committed change must be recorded: %q", state.Account.LastChangeRequestID)
+	}
+}

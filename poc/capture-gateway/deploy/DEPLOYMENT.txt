@@ -618,10 +618,13 @@ Console error codes
   POST /v1/ui/session: 401 invalid_credentials (unknown user and wrong password
   are indistinguishable) and 429 too_many_attempts with Retry-After equal to
   error.retry_after_seconds. POST /v1/ui/password: mandatory Idempotency-Key
-  (400 idempotency_key_required; same key + same credential body replays the
-  recorded result without rotating root again; same key + different body is 409
-  idempotency_key_conflict), 401 invalid_current_password for a wrong current
-  password or bootstrap token. PUT /v1/system/ssh-maintenance: a wrong admin
+  (400 idempotency_key_required, 400 idempotency_key_invalid above 128
+  characters). Only a committed 2xx is recorded: same key + same credential body
+  replays the recorded result without rotating root again; after a 4xx or 5xx
+  the same key re-executes the transaction (root is already rolled back and the
+  admin hash unchanged, so a transient 503 root_password_rotation_failed is
+  never replayed); same key + different body is 409 idempotency_key_conflict.
+  A wrong current password or bootstrap token is 401 invalid_current_password. PUT /v1/system/ssh-maintenance: a wrong admin
   re-authentication password is 401 invalid_admin_password. Only
   invalid_credentials ends the browser session; the two form codes keep it.
 

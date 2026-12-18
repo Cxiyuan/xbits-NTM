@@ -201,6 +201,12 @@ type passwordChangeRequest struct {
 // token can never change the account password. An Idempotency-Key is mandatory:
 // the call rotates root and the admin hash, so a retry must replay the recorded
 // result instead of rotating a second time.
+//
+// Only a committed 2xx is recorded against the key. A 4xx (form error) and a
+// 5xx (the helper refused, root was rolled back and the admin hash was not
+// changed) are never cached: the same key then re-executes the transaction, so
+// a transient root_password_rotation_failed can never turn into a permanent
+// "always fails" answer.
 func (s *Server) changeUiPassword(writer http.ResponseWriter, request *http.Request) {
 	service := s.consoleService()
 	identity := identityFromRequest(request)
@@ -295,8 +301,13 @@ func (s *Server) rememberedPasswordSession(cacheKey string) (string, bool) {
 }
 
 // rememberPasswordReplay records the response and the rotated session token of
-// one successful password change.
+// one successful password change. Only a 2xx may be recorded: caching a 4xx or
+// 5xx would pin a transient failure to the key and make every retry return the
+// old error without touching the (already rolled back) account.
 func (s *Server) rememberPasswordReplay(cacheKey, bodyHash string, status int, body []byte, token string) {
+	if status < http.StatusOK || status > 299 {
+		return
+	}
 	s.rememberResponse(cacheKey, bodyHash, status, body)
 	s.idempotencyMu.Lock()
 	defer s.idempotencyMu.Unlock()

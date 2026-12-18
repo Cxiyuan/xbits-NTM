@@ -1390,11 +1390,13 @@ paths:
           in: header
           required: true
           description: >-
-            Mandatory. The call rotates root and the admin hash, so a retry must
-            be replayable: the same key with the same normalised credential body
-            returns the recorded result without rotating root again, while the
-            same key with a different body is rejected with 409
-            idempotency_key_conflict.
+            Mandatory, 1-128 characters. The call rotates root and the admin
+            hash, so a retry must be replayable: the same key with the same
+            normalised credential body replays the recorded 2xx result without
+            rotating root again, while the same key with a different body is
+            rejected with 409 idempotency_key_conflict. Only a committed 2xx is
+            recorded; a 4xx or 5xx is never cached, so the same key re-executes
+            the transaction after a transient helper failure.
           schema: {type: string, minLength: 1, maxLength: 128}
       requestBody:
         required: true
@@ -1404,8 +1406,11 @@ paths:
       responses:
         "200":
           description: >-
-            Password committed. session is the refreshed UiSession with a new
-            CSRF token and password_change_required=false.
+            Password committed and recorded against the Idempotency-Key. session
+            is the refreshed UiSession with a new CSRF token and
+            password_change_required=false. Replaying the same key with the same
+            credential body returns this recorded response and does not rotate
+            root again.
           headers:
             Set-Cookie:
               schema: {type: string}
@@ -1414,9 +1419,10 @@ paths:
               schema: {$ref: "#/components/schemas/PasswordChangeResponse"}
         "400":
           description: >-
-            invalid_request, or idempotency_key_required when the mandatory
-            Idempotency-Key header is missing (idempotency_key_invalid when it
-            exceeds 128 characters).
+            invalid_request; 400 idempotency_key_required when the mandatory
+            Idempotency-Key header is missing; 400 idempotency_key_invalid when
+            it is longer than 128 characters. None of these are recorded against
+            a key.
           content:
             application/json:
               schema: {$ref: "#/components/schemas/ErrorEnvelope"}
@@ -1448,7 +1454,11 @@ paths:
             application/json:
               schema: {$ref: "#/components/schemas/ErrorEnvelope"}
         "503":
-          description: root_password_rotation_failed or console_auth_unavailable; the admin password is unchanged
+          description: >-
+            root_password_rotation_failed or console_auth_unavailable; the admin
+            password is unchanged and root is rolled back. A 5xx is never
+            recorded against the Idempotency-Key, so retrying the same key
+            re-executes the transaction instead of replaying the failure.
           content:
             application/json:
               schema: {$ref: "#/components/schemas/ErrorEnvelope"}

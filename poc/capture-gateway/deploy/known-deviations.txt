@@ -212,10 +212,15 @@ block below, so an endpoint can only be exempted by listing it here.
   and a wrong ssh-enable re-authentication password is
   `401 invalid_admin_password`; the session stays valid in both form cases; (6)
   `POST /v1/ui/password` requires `Idempotency-Key`: a missing key is
-  `400 idempotency_key_required`, the same key with the same normalised
-  credential body replays the recorded result without rotating root again, and
-  the same key with a different body is `409 idempotency_key_conflict` (only a
-  digest of the normalised credential fields is kept); (7) a bearer request is
+  `400 idempotency_key_required` (`400 idempotency_key_invalid` above 128
+  characters). Only a committed 2xx is recorded: the same key with the same
+  normalised credential body replays that recorded result without rotating root
+  again, while the same body after a 4xx/5xx re-executes the transaction (root
+  has been rolled back and the admin hash is unchanged, so a transient
+  `503 root_password_rotation_failed` can never become a permanent failure). A
+  different body under an already-recorded key is `409
+  idempotency_key_conflict`; only a digest of the normalised credential fields
+  is kept; (7) a bearer request is
   refused with the helper's status instead of bypassing the account view, so an
   unreadable state answers `503`, never `200`.
 - **Residual risks (accepted for Phase 1)**: anyone who can reach the login page

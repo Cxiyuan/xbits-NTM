@@ -1213,7 +1213,7 @@ jobs:
           set -euo pipefail
           artifact_name="xbits-ntm-ui-linux-x64-${BUILD_SHA}"
           archive="xbits-ntm-ui-${VERSION}-linux-x64.tar.zst"
-          contract_sha256="91d4c13650319d98dbcc5d36503b1c63bef9e21f301e22e0d9ba858bb231e0ca"
+          contract_sha256="6d9a25fb9079dcffbe3a466fcc97dfa7a785f5a4c6ecbd8c05f077a0882bbbc4"
           openapi_sha256="$(sha256sum ../api/openapi.yaml | awk '{print $1}')"
           if [[ "$openapi_sha256" != "$contract_sha256" ]]; then
             echo "::error::openapi.yaml drifted from the frozen v0.4 contract"
@@ -1285,7 +1285,7 @@ jobs:
               "contract": {
                   "name": "capture-gateway-interface",
                   "version": "0.4.0",
-                  "openapi_sha256": "91d4c13650319d98dbcc5d36503b1c63bef9e21f301e22e0d9ba858bb231e0ca",
+                  "openapi_sha256": "6d9a25fb9079dcffbe3a466fcc97dfa7a785f5a4c6ecbd8c05f077a0882bbbc4",
               },
           }
           pathlib.Path("dist/manifest.json").write_text(
