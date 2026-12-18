@@ -3245,6 +3245,23 @@ def _check_console_audit_and_ssh_contract(openapi: dict[str, Any], gateway_root:
         raise AssertionError("the helper must not silently coerce hours to 24")
 
 
+def _assert_ui_contract_copy(server_bytes: bytes, frozen_bytes: bytes) -> None:
+    """The frozen 0.4.1 UI contract must be the exact server contract bytes."""
+    if frozen_bytes != server_bytes:
+        raise AssertionError(
+            "the frozen 0.4.1 UI contract must be byte-identical to "
+            "poc/capture-gateway/api/openapi.yaml"
+        )
+
+
+def check_ui_contract_copy() -> str:
+    gateway_root = ROOT / "poc" / "capture-gateway"
+    server = gateway_root / "api" / "openapi.yaml"
+    frozen = gateway_root / "harness" / "ui" / "contracts" / "openapi-v0.4.1.yaml"
+    _assert_ui_contract_copy(server.read_bytes(), frozen.read_bytes())
+    return "the frozen 0.4.1 UI contract is byte-identical to the server OpenAPI"
+
+
 def _assert_ui_artifact_contract_pin(
     version: str, openapi_sha256: str, known: dict[str, str]
 ) -> None:
@@ -4454,6 +4471,7 @@ def main() -> int:
     record("capture-contract", check_capture_contract)
     record("suricata-static-gate", check_suricata_static_gate)
     record("db-v07-r4-gate", check_db_v07_r4_gate)
+    record("ui-contract-copy", check_ui_contract_copy)
     record("ui-contract-fixture-wiring", check_ui_contract_fixture_wiring)
     record("ui-artifact-contract-pin", check_ui_artifact_contract_pin)
     record("diff-whitespace", check_diff_whitespace)
