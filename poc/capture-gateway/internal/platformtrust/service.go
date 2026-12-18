@@ -118,23 +118,27 @@ type observation struct {
 
 // Options configures the gateway trust service.
 type Options struct {
-	TrustPath  string
-	IntentPath string
-	ProbePort  int
-	Probe      func(context.Context, string, int) (*x509.Certificate, error)
-	Auditor    Auditor
-	Now        func() time.Time
+	TrustPath      string
+	IntentPath     string
+	SettingsIPPath string
+	StatePath      string
+	ProbePort      int
+	Probe          func(context.Context, string, int) (*x509.Certificate, error)
+	Auditor        Auditor
+	Now            func() time.Time
 }
 
 // Service manages probe observations and binding intents. It never writes the
 // active trust record; only the root apply helper does that.
 type Service struct {
-	trustPath  string
-	intentPath string
-	probePort  int
-	probe      func(context.Context, string, int) (*x509.Certificate, error)
-	auditor    Auditor
-	now        func() time.Time
+	trustPath      string
+	intentPath     string
+	settingsIPPath string
+	statePath      string
+	probePort      int
+	probe          func(context.Context, string, int) (*x509.Certificate, error)
+	auditor        Auditor
+	now            func() time.Time
 
 	mu          sync.Mutex
 	pending     map[string]observation
@@ -166,14 +170,24 @@ func NewService(options Options) (*Service, error) {
 	if now == nil {
 		now = func() time.Time { return time.Now().UTC() }
 	}
+	settingsIPPath := options.SettingsIPPath
+	if settingsIPPath == "" {
+		settingsIPPath = platform.SettingsIPFile
+	}
+	statePath := options.StatePath
+	if statePath == "" {
+		statePath = platform.SettingsIPFile + ".state"
+	}
 	return &Service{
-		trustPath:  options.TrustPath,
-		intentPath: options.IntentPath,
-		probePort:  probePort,
-		probe:      probe,
-		auditor:    options.Auditor,
-		now:        now,
-		pending:    make(map[string]observation),
+		trustPath:      options.TrustPath,
+		intentPath:     options.IntentPath,
+		settingsIPPath: settingsIPPath,
+		statePath:      statePath,
+		probePort:      probePort,
+		probe:          probe,
+		auditor:        options.Auditor,
+		now:            now,
+		pending:        make(map[string]observation),
 	}, nil
 }
 
@@ -240,6 +254,94 @@ func (s *Service) recordApplyResult(outcome, intentSHA string) {
 	_ = s.audit(AuditEvent{Action: "platform_trust_apply_result", Outcome: outcome, Actor: "root-apply", Details: map[string]any{"intent_sha256": intentSHA}})
 }
 
+// PlatformIPState is the tri-state of the saved target: unset, set or cleared.
+type PlatformIPState string
+
+const (
+	PlatformIPUnset   PlatformIPState = "unset"
+	PlatformIPSet     PlatformIPState = "set"
+	PlatformIPCleared PlatformIPState = "cleared"
+)
+
+func (s *Service) readState() PlatformIPState {
+	data, err := os.ReadFile(s.statePath)
+	if err != nil {
+		return PlatformIPUnset
+	}
+	switch strings.TrimSpace(string(data)) {
+	case string(PlatformIPCleared):
+		return PlatformIPCleared
+	case string(PlatformIPSet):
+		return PlatformIPSet
+	default:
+		return PlatformIPUnset
+	}
+}
+
+func (s *Service) writeState(state PlatformIPState) error {
+	return os.WriteFile(s.statePath, []byte(state+"\n"), 0o640)
+}
+
+// PublishSettingsIP writes the saved settings IP projection FIRST, so the
+// verifier fails closed as soon as the setting is saved, independent of the
+// revoke intent or root apply. A failed publish removes the file rather than
+// leaving the old IP authorised.
+func (s *Service) PublishSettingsIP(platformIP string) error {
+	if strings.TrimSpace(platformIP) == "" {
+		if err := platform.RemoveSettingsPlatformIP(s.settingsIPPath); err != nil {
+			return err
+		}
+		return s.writeState(PlatformIPCleared)
+	}
+	if err := platform.WriteSettingsPlatformIPAtomic(s.settingsIPPath, platformIP, platform.WriteOptions{
+		Mode: 0o640, UID: os.Getuid(), GID: os.Getgid(),
+	}); err != nil {
+		_ = platform.RemoveSettingsPlatformIP(s.settingsIPPath)
+		return err
+	}
+	return s.writeState(PlatformIPSet)
+}
+
+// SyncSettingsIP republishes an already-saved value at startup and disables
+// egress when it is empty. It never backfills by itself.
+func (s *Service) SyncSettingsIP(platformIP string) error {
+	if strings.TrimSpace(platformIP) == "" {
+		if s.readState() == PlatformIPCleared {
+			return platform.RemoveSettingsPlatformIP(s.settingsIPPath)
+		}
+		return platform.RemoveSettingsPlatformIP(s.settingsIPPath)
+	}
+	if _, err := platform.NormalizePlatformIP(platformIP); err != nil {
+		_ = platform.RemoveSettingsPlatformIP(s.settingsIPPath)
+		return err
+	}
+	return s.PublishSettingsIP(platformIP)
+}
+
+// DisableSettingsIP removes the projection so outbound fails closed.
+func (s *Service) DisableSettingsIP() {
+	_ = platform.RemoveSettingsPlatformIP(s.settingsIPPath)
+}
+
+// BackfillNeeded reports whether the one-time upgrade backfill is allowed: the
+// state is unset (never set and never explicitly cleared), a trust record is
+// bound, and settings has no saved IP.
+func (s *Service) BackfillNeeded(settingsIP string) (string, bool) {
+	if strings.TrimSpace(settingsIP) != "" || s.readState() != PlatformIPUnset {
+		return "", false
+	}
+	status := s.Status()
+	if !status.Bound {
+		return "", false
+	}
+	return status.PlatformIP, true
+}
+
+// RecordBackfill audits a one-time backfill from the trust record.
+func (s *Service) RecordBackfill(actor, platformIP string) error {
+	return s.audit(AuditEvent{Action: "platform_trust_backfill", Outcome: "succeeded", Actor: actor, Details: map[string]any{"platform_ip": platformIP, "source": "trust"}})
+}
+
 // PlatformIPChanged records a saved platform-target change and revokes the old
 // trust before the new target can be probed. The revoke intent makes the old
 // trust invalid as soon as the root helper applies it; until then the gateway
@@ -248,10 +350,15 @@ func (s *Service) PlatformIPChanged(ctx context.Context, actor, oldIP, newIP str
 	if strings.TrimSpace(actor) == "" {
 		actor = "unknown"
 	}
+	if err := s.PublishSettingsIP(newIP); err != nil {
+		s.DisableSettingsIP()
+		return fmt.Errorf("publish settings platform_ip: %w", err)
+	}
 	if err := s.audit(AuditEvent{
 		Action: "platform_trust_ip_changed", Outcome: "succeeded", Actor: actor,
 		Details: map[string]any{"old_platform_ip": oldIP, "new_platform_ip": newIP},
 	}); err != nil {
+		s.DisableSettingsIP()
 		return fmt.Errorf("platform trust audit unavailable: %w", err)
 	}
 	if oldIP == "" || oldIP == newIP {

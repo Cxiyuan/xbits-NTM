@@ -142,7 +142,8 @@ func (v *Verifier) VerifyPeer(state tls.ConnectionState, remote net.Addr) error 
 // that pool connections subscribe to the generation and rebuild their client on
 // change, so an old TLS session can never keep carrying data after a revoke.
 type ReloadingVerifier struct {
-	path string
+	path         string
+	settingsPath string
 
 	mu             sync.RWMutex
 	current        *Verifier
@@ -160,11 +161,27 @@ type ReloadingVerifier struct {
 // NewReloadingVerifier requires a valid record at startup; afterwards a watcher
 // re-reads the record and every change invalidates live connections.
 func NewReloadingVerifier(path string) (*ReloadingVerifier, error) {
+	return newReloadingVerifier(path, "")
+}
+
+// NewReloadingVerifierWithSettings additionally requires the published
+// settings.platform_ip to exist and equal trust.PlatformIP on every refresh.
+// Production data clients use this constructor; the trust-only form exists for
+// isolated unit tests.
+func NewReloadingVerifierWithSettings(path, settingsPath string) (*ReloadingVerifier, error) {
+	if strings.TrimSpace(settingsPath) == "" {
+		return nil, errors.New("settings platform_ip path is required")
+	}
+	return newReloadingVerifier(path, settingsPath)
+}
+
+func newReloadingVerifier(path, settingsPath string) (*ReloadingVerifier, error) {
 	reloading := &ReloadingVerifier{
-		path:        path,
-		subscribers: make(map[uint64]func(uint64)),
-		connections: make(map[net.Conn]struct{}),
-		stop:        make(chan struct{}),
+		path:         path,
+		settingsPath: settingsPath,
+		subscribers:  make(map[uint64]func(uint64)),
+		connections:  make(map[net.Conn]struct{}),
+		stop:         make(chan struct{}),
 	}
 	if err := reloading.refresh(); err != nil {
 		return nil, err
@@ -209,6 +226,15 @@ func (r *ReloadingVerifier) Close() {
 
 func (r *ReloadingVerifier) refresh() error {
 	trust, err := Load(r.path)
+	if err == nil && r.settingsPath != "" {
+		settingsIP, settingsErr := ReadSettingsPlatformIP(r.settingsPath)
+		if settingsErr != nil {
+			return r.applyTrust(nil, fmt.Errorf("%w: %v", ErrNoTrust, settingsErr))
+		}
+		if settingsIP != trust.PlatformIP {
+			return r.applyTrust(nil, fmt.Errorf("%w: settings platform_ip %s differs from trust %s", ErrNoTrust, settingsIP, trust.PlatformIP))
+		}
+	}
 	var next *Verifier
 	if err == nil {
 		next, err = NewVerifier(trust)
@@ -216,6 +242,12 @@ func (r *ReloadingVerifier) refresh() error {
 			next = nil
 		}
 	}
+	return r.applyTrust(next, err)
+}
+
+// applyTrust installs next (or unbound when nil), bumps generation, closes
+// tracked connections and notifies subscribers on a real change.
+func (r *ReloadingVerifier) applyTrust(next *Verifier, err error) error {
 	r.mu.Lock()
 	changed := false
 	switch {

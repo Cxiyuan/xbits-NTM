@@ -1662,6 +1662,16 @@ func (s *Service) applyPlatformTrust(ctx context.Context, state *PlatformSetting
 	state.PlatformTLSSerialNumber = sanitizeOptionalBoundedString(status.SerialNumber, 128)
 	state.PlatformTLSActor = sanitizeOptionalBoundedString(status.Actor, 200)
 	state.PlatformTLSLastError = sanitizeOptionalBoundedString(status.LastError, 512)
+	state.LastApplyOutcome = sanitizeOptionalBoundedString(strPtr(status.ApplyOutcome), 32)
+	state.LastApplyReason = sanitizeOptionalBoundedString(strPtr(status.ApplyReason), 512)
+	state.LastApplyIntentSHA256 = sanitizeLowerHex(strPtr(status.ApplyIntentSHA256), 64)
+	if !status.ApplyAt.IsZero() {
+		value := status.ApplyAt.UTC()
+		state.LastApplyAt = &value
+	}
+	// No result file (or a result-write failure) must be shown as unknown, not
+	// as a successful apply.
+	state.LastApplyResultUnknown = status.ApplyOutcome == ""
 	state.PlatformTLSProbePort = status.ProbePort
 	if state.PlatformTLSProbePort < 1 || state.PlatformTLSProbePort > 65535 {
 		state.PlatformTLSProbePort = 9094
@@ -1754,6 +1764,13 @@ func sanitizeRuntimeSystemInfo(value RuntimeSystemInfo) RuntimeSystemInfo {
 		}
 	}
 	return result
+}
+
+func strPtr(value string) *string {
+	if value == "" {
+		return nil
+	}
+	return &value
 }
 
 func sanitizeOptionalBoundedString(value *string, maxRunes int) *string {

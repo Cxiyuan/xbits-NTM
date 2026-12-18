@@ -213,6 +213,25 @@ func loginAction(err *Error) string {
 	}
 }
 
+// VerifyAdminPassword re-authenticates the admin account without creating a
+// session. It is used as the second confirmation for a saved platform_ip change.
+func (s *Service) VerifyAdminPassword(ctx context.Context, password, sourceIP string) *Error {
+	if s.backend == nil {
+		return &Error{Status: 503, Code: "console_auth_unavailable", Message: "console auth backend is unavailable"}
+	}
+	if password == "" {
+		return &Error{Status: 401, Code: "invalid_admin_password", Message: "administrator password is required"}
+	}
+	outcome, err := s.backend.Verify(ctx, VerifyPayload{Username: "admin", Password: password, SourceIP: sourceIP})
+	if err != nil {
+		return asConsoleError(err)
+	}
+	if outcome.Status.Principal == "" {
+		return &Error{Status: 401, Code: "invalid_admin_password", Message: "administrator password is invalid"}
+	}
+	return nil
+}
+
 // AuthenticateSession resolves the ntm_session cookie.
 func (s *Service) AuthenticateSession(ctx context.Context, token string) (Session, *Error) {
 	session, err := s.sessions.Authenticate(token)

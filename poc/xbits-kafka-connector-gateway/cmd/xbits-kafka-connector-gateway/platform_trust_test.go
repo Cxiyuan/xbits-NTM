@@ -57,7 +57,12 @@ func TestMain(m *testing.M) {
 	if err := platformtrust.WriteAtomic(trustPath, trust, platformtrust.WriteOptions{Mode: 0o600, UID: os.Getuid(), GID: os.Getgid()}); err != nil {
 		panic(err)
 	}
+	settingsPath := filepath.Join(directory, "platform-ip")
+	if err := platformtrust.WriteSettingsPlatformIPAtomic(settingsPath, testPlatformIP, platformtrust.WriteOptions{Mode: 0o600, UID: os.Getuid(), GID: os.Getgid()}); err != nil {
+		panic(err)
+	}
 	platformTrustFile = trustPath
+	platformSettingsIPFile = settingsPath
 	code := m.Run()
 	_ = os.RemoveAll(directory)
 	os.Exit(code)

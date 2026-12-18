@@ -38,6 +38,7 @@ type ConsoleService interface {
 	AccountStatus(ctx context.Context) (consoleauth.AccountStatus, *consoleauth.Error)
 	SSHStatus(ctx context.Context) (consoleauth.SSHStatus, *consoleauth.Error)
 	SetSSH(ctx context.Context, actor, requestID string, enabled bool, adminPassword string, hours int) (consoleauth.SSHStatus, *consoleauth.Error)
+	VerifyAdminPassword(ctx context.Context, password, sourceIP string) *consoleauth.Error
 }
 
 type identityContextKey struct{}

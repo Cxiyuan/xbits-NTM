@@ -270,6 +270,7 @@ func run() error {
 		PlatformTrustFunc:        func() settings.PlatformTrustStatus { return platformTrustStatus(trustService.Status()) },
 	}, settings.NewKafkaConnectivityTester(2*time.Second, platformtrust.TrustPathDefault))
 	defer func() { _ = settingsService.Close() }()
+	initializePlatformSettingsIP(rootContext, logger, settingsService, trustService)
 	if settingsStoreEnabled {
 		startSettingsRestartConfirmation(rootContext, settingsService)
 	}
@@ -441,6 +442,72 @@ func isLoopbackListen(address string) bool {
 	return ip != nil && ip.IsLoopback()
 }
 
+// initializePlatformSettingsIP publishes the saved settings.platform_ip for the
+// verifier, performs the one-time upgrade backfill from a bound trust record
+// (only when the state is unset), and fails closed when the store is unreadable
+// or the saved value is invalid.
+func initializePlatformSettingsIP(ctx context.Context, logger *slog.Logger, settingsService *settings.Service, trustService *platformtrust.Service) {
+	snapshot, err := settingsService.Snapshot(ctx)
+	if err != nil {
+		logger.Error("settings store is unreadable; platform egress and probe are disabled", "error", err)
+		trustService.DisableSettingsIP()
+		return
+	}
+	saved := ""
+	if snapshot.Platform.Desired != nil {
+		saved = snapshot.Platform.Desired.PlatformIP
+	} else if snapshot.Platform.Applied != nil {
+		saved = snapshot.Platform.Applied.PlatformIP
+	}
+	if saved != "" {
+		if err := trustService.SyncSettingsIP(saved); err != nil {
+			logger.Error("saved platform_ip is invalid; platform egress and probe are disabled", "error", err)
+			trustService.DisableSettingsIP()
+		}
+		return
+	}
+	if trustIP, backfill := trustService.BackfillNeeded(saved); backfill {
+		brokers := []string{}
+		if snapshot.Platform.Desired != nil {
+			brokers = append(brokers, snapshot.Platform.Desired.KafkaBrokers...)
+		} else if snapshot.Platform.Applied != nil {
+			brokers = append(brokers, snapshot.Platform.Applied.KafkaBrokers...)
+		}
+		if len(brokers) == 0 || snapshot.Platform.DesiredRevision == nil {
+			logger.Warn("platform trust is bound but settings has no broker target; one-time backfill is skipped and egress stays fail-closed")
+			trustService.DisableSettingsIP()
+			return
+		}
+		values := map[string]any{}
+		brokerValues := make([]any, len(brokers))
+		for index := range brokers {
+			brokerValues[index] = brokers[index]
+		}
+		values["kafka_brokers"] = brokerValues
+		values["platform_ip"] = trustIP
+		if _, updateErr := settingsService.Update(ctx, settings.UpdateRequest{
+			Category:       settings.CategoryPlatform,
+			Values:         values,
+			IdempotencyKey: "platform-trust-backfill-v1",
+			IfMatch:        *snapshot.Platform.DesiredRevision,
+			Principal:      settings.Principal{ID: "system-backfill", Role: "admin"},
+		}); updateErr != nil {
+			logger.Error("platform settings backfill failed; egress stays fail-closed", "error", updateErr)
+			trustService.DisableSettingsIP()
+			return
+		}
+		if auditErr := trustService.RecordBackfill("system-backfill", trustIP); auditErr != nil {
+			logger.Error("platform settings backfill audit failed", "error", auditErr)
+		}
+		if syncErr := trustService.SyncSettingsIP(trustIP); syncErr != nil {
+			logger.Error("platform settings backfill publish failed", "error", syncErr)
+			trustService.DisableSettingsIP()
+		}
+		return
+	}
+	trustService.DisableSettingsIP()
+}
+
 // platformTrustStatus maps the shared trust view onto the read-only settings
 // projection. No pointer is shared with the trust record.
 func platformTrustStatus(status platformtrust.Status) settings.PlatformTrustStatus {
@@ -485,5 +552,9 @@ func platformTrustStatus(status platformtrust.Status) settings.PlatformTrustStat
 		value := status.BoundAt
 		result.BoundAt = &value
 	}
+	result.ApplyOutcome = status.ApplyOutcome
+	result.ApplyReason = status.ApplyReason
+	result.ApplyAt = status.ApplyAt
+	result.ApplyIntentSHA256 = status.ApplyIntentSHA256
 	return result
 }

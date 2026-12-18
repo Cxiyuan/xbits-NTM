@@ -57,6 +57,9 @@ func testTrustFile(t *testing.T) string {
 	if err := platformtrust.WriteAtomic(path, trust, platformtrust.WriteOptions{Mode: 0o600, UID: os.Getuid(), GID: os.Getgid()}); err != nil {
 		t.Fatalf("write trust: %v", err)
 	}
+	if err := platformtrust.WriteSettingsPlatformIPAtomic(filepath.Join(filepath.Dir(path), "platform-ip"), testPlatformIP, platformtrust.WriteOptions{Mode: 0o600, UID: os.Getuid(), GID: os.Getgid()}); err != nil {
+		t.Fatalf("write settings platform_ip: %v", err)
+	}
 	return path
 }
 
@@ -92,7 +95,7 @@ func TestConfigValidationAndDefaults(t *testing.T) {
 	if err := uninitialised.Probe(context.Background()); err == nil {
 		t.Fatal("Probe without client must fail")
 	}
-	kp, err := NewKafkaProducerWithTrustFile(Config{Brokers: []string{testPlatformIP + ":1"}}, testTrustFile(t))
+	kp, err := NewKafkaProducerWithTrustAndSettings(Config{Brokers: []string{testPlatformIP + ":1"}}, testTrustFile(t), filepath.Join(filepath.Dir(testTrustFile(t)), "platform-ip"))
 	if err != nil {
 		t.Fatalf("construct producer: %v", err)
 	}
@@ -184,7 +187,7 @@ func TestPlatformTrustIsMandatoryForKafka(t *testing.T) {
 		t.Fatalf("missing trust error = %v, want ErrNoTrust", err)
 	}
 	trustPath := testTrustFile(t)
-	if _, err := NewKafkaProducerWithTrustFile(cfg, trustPath); err != nil {
+	if _, err := NewKafkaProducerWithTrustAndSettings(cfg, trustPath, filepath.Join(filepath.Dir(trustPath), "platform-ip")); err != nil {
 		t.Fatalf("bound platform broker rejected: %v", err)
 	}
 	for _, broker := range []string{"10.0.0.1:9092", "127.0.0.1:9092", "172.16.196.78:9092"} {

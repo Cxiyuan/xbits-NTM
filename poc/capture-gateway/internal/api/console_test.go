@@ -100,6 +100,10 @@ func (f *fakeConsole) ChangePassword(_ context.Context, current consoleauth.Sess
 	}, nil
 }
 
+func (f *fakeConsole) VerifyAdminPassword(context.Context, string, string) *consoleauth.Error {
+	return nil
+}
+
 func (f *fakeConsole) AccountStatus(context.Context) (consoleauth.AccountStatus, *consoleauth.Error) {
 	if f.accountErr != nil {
 		return consoleauth.AccountStatus{}, f.accountErr

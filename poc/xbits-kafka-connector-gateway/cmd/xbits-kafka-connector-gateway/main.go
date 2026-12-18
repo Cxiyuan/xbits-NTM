@@ -501,10 +501,14 @@ type gateway struct {
 // it; production always uses the packaged path.
 var platformTrustFile = platformtrust.TrustFile
 
+// platformSettingsIPFile is the gateway-published settings.platform_ip. Only
+// tests override it; production uses the fixed packaged path.
+var platformSettingsIPFile = platformtrust.SettingsIPFile
+
 // newProducer is injectable in package tests; production always builds the
 // real franz-go KafkaProducer (NullProducer is test-injection only).
 var newProducer = func(cfg producer.Config) (producer.Producer, error) {
-	return producer.NewKafkaProducerWithTrustFile(cfg, platformTrustFile)
+	return producer.NewKafkaProducerWithTrustAndSettings(cfg, platformTrustFile, platformSettingsIPFile)
 }
 
 func newGateway(cfg Config) (*gateway, error) {

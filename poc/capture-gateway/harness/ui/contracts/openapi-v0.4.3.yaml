@@ -825,6 +825,15 @@ paths:
       parameters:
         - $ref: "#/components/parameters/IdempotencyKey"
         - $ref: "#/components/parameters/IfMatch"
+        - name: X-Admin-Password
+          in: header
+          required: false
+          schema: {type: string}
+          description: >-
+            Required when the body contains platform_ip (including an explicit
+            clear): the current administrator password is re-verified through
+            the console backend before the change is accepted. The header is
+            never logged, echoed or stored.
       requestBody:
         required: true
         content:
@@ -3463,7 +3472,7 @@ components:
     PlatformSettingsState:
       type: object
       additionalProperties: false
-      required: [desired_revision, applied_revision, source, apply_state, desired, applied, field_states, updated_at, updated_by, applied_at, last_error, default_port, health, platform_tls_bound, bound_platform_ip, platform_tls_leaf_sha256, platform_tls_spki_sha256, platform_tls_serial_number, platform_tls_sans, platform_tls_not_before, platform_tls_not_after, platform_tls_bound_at, platform_tls_actor, platform_tls_probe_port, platform_tls_last_error]
+      required: [desired_revision, applied_revision, source, apply_state, desired, applied, field_states, updated_at, updated_by, applied_at, last_error, default_port, health, platform_tls_bound, bound_platform_ip, platform_tls_leaf_sha256, last_apply_outcome, last_apply_reason, last_apply_at, last_apply_intent_sha256, last_apply_result_unknown, platform_tls_spki_sha256, platform_tls_serial_number, platform_tls_sans, platform_tls_not_before, platform_tls_not_after, platform_tls_bound_at, platform_tls_actor, platform_tls_probe_port, platform_tls_last_error]
       properties:
         desired_revision: {type: [integer, "null"], minimum: 1}
         applied_revision: {type: [integer, "null"], minimum: 1}
@@ -3546,6 +3555,21 @@ components:
         platform_tls_last_error:
           type: [string, "null"]
           description: Read-only trust error; never a secret or path.
+        last_apply_outcome:
+          type: [string, "null"]
+          description: Root last-apply outcome (bound/revoked/unchanged/failed), read-only.
+        last_apply_reason:
+          type: [string, "null"]
+        last_apply_at:
+          oneOf:
+            - $ref: "#/components/schemas/Timestamp"
+            - type: "null"
+        last_apply_intent_sha256:
+          type: [string, "null"]
+          pattern: "^[0-9a-f]{64}$"
+        last_apply_result_unknown:
+          type: boolean
+          description: True when no last-apply result is readable; never report this as success.
     CaptureSettingsState:
       type: object
       additionalProperties: false

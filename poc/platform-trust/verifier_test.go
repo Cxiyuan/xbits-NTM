@@ -508,3 +508,43 @@ func TestReloadingVerifierClosesLiveConnectionsOnRevoke(t *testing.T) {
 	}
 	<-serverDone
 }
+
+func TestReloadingVerifierRequiresMatchingSettingsPlatformIP(t *testing.T) {
+	dir := t.TempDir()
+	trustPath := filepath.Join(dir, "trust.json")
+	settingsPath := filepath.Join(dir, "platform-ip")
+	_, cert := mustCert(t, certOptions{})
+	trust := mustTrust(t, cert)
+	if err := WriteAtomic(trustPath, trust, WriteOptions{Mode: 0o600, UID: os.Getuid(), GID: os.Getgid()}); err != nil {
+		t.Fatalf("write trust: %v", err)
+	}
+	writeSettings := func(ip string) {
+		t.Helper()
+		if err := WriteSettingsPlatformIPAtomic(settingsPath, ip, WriteOptions{Mode: 0o600, UID: os.Getuid(), GID: os.Getgid()}); err != nil {
+			t.Fatalf("write settings ip: %v", err)
+		}
+	}
+	writeSettings(testPlatformIP)
+	reloading, err := NewReloadingVerifierWithSettings(trustPath, settingsPath)
+	if err != nil {
+		t.Fatalf("verifier: %v", err)
+	}
+	defer reloading.Close()
+	if err := reloading.CheckEndpoint(context.Background(), testPlatformIP+":9092"); err != nil {
+		t.Fatalf("matching settings IP rejected: %v", err)
+	}
+	// The saved IP changes to B while trust is still A (revoke/apply delayed).
+	writeSettings("172.16.196.78")
+	if err := reloading.CheckEndpoint(context.Background(), testPlatformIP+":9092"); !errors.Is(err, ErrNoTrust) {
+		t.Fatalf("mismatched settings IP error = %v, want ErrNoTrust", err)
+	}
+	if _, err := reloading.DialContext(context.Background(), "tcp", testPlatformIP+":9092"); !errors.Is(err, ErrNoTrust) {
+		t.Fatalf("dial with mismatched settings IP error = %v, want ErrNoTrust", err)
+	}
+	if err := os.Remove(settingsPath); err != nil {
+		t.Fatalf("remove settings ip: %v", err)
+	}
+	if err := reloading.CheckEndpoint(context.Background(), testPlatformIP+":9092"); !errors.Is(err, ErrNoTrust) {
+		t.Fatalf("missing settings IP error = %v, want ErrNoTrust", err)
+	}
+}

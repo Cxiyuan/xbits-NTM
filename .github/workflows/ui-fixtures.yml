@@ -10,7 +10,7 @@ on:
       openapi_sha256:
         description: Expected SHA-256 of the frozen OpenAPI file
         required: false
-        default: "22f70b63538fc36ab66768ef77351bf8ef8d822939383661bb26576a96e60f71"
+        default: "817bc4d500acba5d65014dedec71a1e17e224651ebdf07ab4f5928db30573714"
       openapi_path:
         description: Path to the frozen OpenAPI copy in the repository
         required: false
@@ -37,7 +37,7 @@ jobs:
     env:
       CONTRACT_VERSION: ${{ github.event.inputs.contract_version || '0.4.3' }}
       HEAD_SHA: ${{ github.sha }}
-      OPENAPI_SHA256: ${{ github.event.inputs.openapi_sha256 || '22f70b63538fc36ab66768ef77351bf8ef8d822939383661bb26576a96e60f71' }}
+      OPENAPI_SHA256: ${{ github.event.inputs.openapi_sha256 || '817bc4d500acba5d65014dedec71a1e17e224651ebdf07ab4f5928db30573714' }}
       OPENAPI_PATH: ${{ github.event.inputs.openapi_path || 'poc/capture-gateway/harness/ui/contracts/openapi-v0.4.3.yaml' }}
       SCENARIO_PATH: ${{ github.event.inputs.scenario_path || 'poc/capture-gateway/harness/ui/scenarios.v1.json' }}
       ARTIFACT_NAME: capture-gateway-ui-fixtures-${{ github.event.inputs.contract_version || '0.4.3' }}-${{ github.sha }}

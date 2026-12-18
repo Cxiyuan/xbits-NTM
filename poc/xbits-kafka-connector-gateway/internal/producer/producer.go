@@ -222,7 +222,13 @@ type PlatformVerifier interface {
 // (tests, and the packaged unit's fixed path) and re-reads it for every new
 // broker connection.
 func NewKafkaProducerWithTrustFile(cfg Config, trustPath string) (*KafkaProducer, error) {
-	verifier, err := platformtrust.NewReloadingVerifier(trustPath)
+	return NewKafkaProducerWithTrustAndSettings(cfg, trustPath, platformtrust.SettingsIPFile)
+}
+
+// NewKafkaProducerWithTrustAndSettings requires both the trust record and the
+// gateway-published settings.platform_ip projection; a mismatch is ErrNoTrust.
+func NewKafkaProducerWithTrustAndSettings(cfg Config, trustPath, settingsPath string) (*KafkaProducer, error) {
+	verifier, err := platformtrust.NewReloadingVerifierWithSettings(trustPath, settingsPath)
 	if err != nil {
 		return nil, err
 	}

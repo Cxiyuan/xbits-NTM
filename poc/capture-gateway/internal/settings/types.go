@@ -250,24 +250,33 @@ type PlatformSettingsState struct {
 	PlatformTLSActor        *string    `json:"platform_tls_actor"`
 	PlatformTLSProbePort    int        `json:"platform_tls_probe_port"`
 	PlatformTLSLastError    *string    `json:"platform_tls_last_error"`
+	LastApplyOutcome        *string    `json:"last_apply_outcome"`
+	LastApplyReason         *string    `json:"last_apply_reason"`
+	LastApplyAt             *time.Time `json:"last_apply_at"`
+	LastApplyIntentSHA256   *string    `json:"last_apply_intent_sha256"`
+	LastApplyResultUnknown  bool       `json:"last_apply_result_unknown"`
 }
 
 // PlatformTrustStatus is the runtime's read-only view of the trust record.
 // Zero values mean "not bound" and are rendered as null in the settings
 // snapshot.
 type PlatformTrustStatus struct {
-	Bound        bool
-	PlatformIP   *string
-	LeafSHA256   *string
-	SPKISHA256   *string
-	SerialNumber *string
-	SANs         *[]string
-	NotBefore    *time.Time
-	NotAfter     *time.Time
-	BoundAt      *time.Time
-	Actor        *string
-	ProbePort    int
-	LastError    *string
+	Bound             bool
+	PlatformIP        *string
+	LeafSHA256        *string
+	SPKISHA256        *string
+	SerialNumber      *string
+	SANs              *[]string
+	NotBefore         *time.Time
+	NotAfter          *time.Time
+	BoundAt           *time.Time
+	Actor             *string
+	ProbePort         int
+	LastError         *string
+	ApplyOutcome      string
+	ApplyReason       string
+	ApplyAt           time.Time
+	ApplyIntentSHA256 string
 }
 
 type CaptureSettingsState struct {

@@ -3,9 +3,11 @@ package api
 import (
 	"context"
 	"crypto/subtle"
+	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"strconv"
 	"strings"
@@ -110,6 +112,15 @@ func (s *Server) settingsOperation(writer http.ResponseWriter, request *http.Req
 	writeJSON(writer, http.StatusOK, operation)
 }
 
+func platformIPFieldPresent(body []byte) bool {
+	var object map[string]json.RawMessage
+	if err := json.Unmarshal(body, &object); err != nil {
+		return false
+	}
+	_, present := object["platform_ip"]
+	return present
+}
+
 func (s *Server) putPlatformSettings(writer http.ResponseWriter, request *http.Request) {
 	service, authenticator := s.settingsRuntime()
 	identity, ok := s.authorizeSettingsWrite(writer, request, authenticator)
@@ -127,6 +138,23 @@ func (s *Server) putPlatformSettings(writer http.ResponseWriter, request *http.R
 	body, ok := readSettingsBody(writer, request)
 	if !ok {
 		return
+	}
+	if platformIPFieldPresent(body) {
+		console := s.consoleService()
+		if console == nil {
+			writeError(writer, request, request.Header.Get("X-Request-ID"), http.StatusServiceUnavailable, "console_auth_unavailable", "administrator re-authentication is unavailable")
+			return
+		}
+		password := request.Header.Get("X-Admin-Password")
+		if password == "" {
+			writeError(writer, request, request.Header.Get("X-Request-ID"), http.StatusBadRequest, "invalid_request", "X-Admin-Password is required to change settings.platform_ip")
+			return
+		}
+		sourceIP, _, _ := net.SplitHostPort(request.RemoteAddr)
+		if consoleErr := console.VerifyAdminPassword(request.Context(), password, sourceIP); consoleErr != nil {
+			writeError(writer, request, request.Header.Get("X-Request-ID"), consoleErr.Status, consoleErr.Code, consoleErr.Message)
+			return
+		}
 	}
 	parsed, inputErr := settings.ParsePlatformInput(body)
 	if inputErr != nil {
@@ -205,6 +233,23 @@ func (s *Server) settingsConnectivityTest(writer http.ResponseWriter, request *h
 	body, ok := readSettingsBody(writer, request)
 	if !ok {
 		return
+	}
+	if platformIPFieldPresent(body) {
+		console := s.consoleService()
+		if console == nil {
+			writeError(writer, request, request.Header.Get("X-Request-ID"), http.StatusServiceUnavailable, "console_auth_unavailable", "administrator re-authentication is unavailable")
+			return
+		}
+		password := request.Header.Get("X-Admin-Password")
+		if password == "" {
+			writeError(writer, request, request.Header.Get("X-Request-ID"), http.StatusBadRequest, "invalid_request", "X-Admin-Password is required to change settings.platform_ip")
+			return
+		}
+		sourceIP, _, _ := net.SplitHostPort(request.RemoteAddr)
+		if consoleErr := console.VerifyAdminPassword(request.Context(), password, sourceIP); consoleErr != nil {
+			writeError(writer, request, request.Header.Get("X-Request-ID"), consoleErr.Status, consoleErr.Code, consoleErr.Message)
+			return
+		}
 	}
 	parsed, inputErr := settings.ParsePlatformInput(body)
 	if inputErr != nil {
