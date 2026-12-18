@@ -194,6 +194,9 @@ describe('SettingsPage operation polling', () => {
       'data-state',
       'APPLIED',
     );
+    expect(screen.getByTestId('settings-operation-outcome')).toHaveTextContent(
+      '已应用',
+    );
     expect(operationGetCount('op-terminal')).toBe(0);
     expect(
       fetchCalls('/v1/settings/operations/op-terminal', 'GET'),

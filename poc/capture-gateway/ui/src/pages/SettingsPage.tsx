@@ -188,6 +188,18 @@ function OperationPanel({
     operation.changed_fields.length === 0
       ? '空'
       : operation.changed_fields.join('、');
+  const outcome =
+    operation.state === 'APPLIED'
+      ? { text: '已应用', failed: false }
+      : operation.state === 'FAILED'
+        ? {
+            text:
+              operation.last_error === null
+                ? 'desired 已保存，未应用'
+                : `desired 已保存，未应用：${operation.last_error.message}`,
+            failed: true,
+          }
+        : null;
   return (
     <PageSection title="应用操作">
       <div
@@ -224,6 +236,16 @@ function OperationPanel({
           </MetaItem>
         </SettingsMetaGrid>
         <div className="settings-operation__status">
+          {outcome === null ? null : (
+            <span
+              className={outcome.failed ? 'text-critical' : undefined}
+              role="status"
+              data-testid="settings-operation-outcome"
+              data-outcome={outcome.failed ? 'failed' : 'applied'}
+            >
+              {outcome.text}
+            </span>
+          )}
           {polling ? (
             <span data-testid="settings-operation-polling">轮询中</span>
           ) : null}
@@ -626,11 +648,11 @@ export function SettingsPage() {
   }, [operationId, polling, refreshSettingsOnce]);
 
   const openDrawer = useCallback((category: SettingsCategory): void => {
-    if (!canWrite) {
+    if (!canWrite || uninitialized) {
       return;
     }
     setDrawerCategory(category);
-  }, [canWrite]);
+  }, [canWrite, uninitialized]);
 
   const queryError = settings.error;
 
@@ -748,13 +770,21 @@ export function SettingsPage() {
 
       <PageSection title="设置存储">
         {uninitialized ? (
-          <div
-            className="attention-banner attention-banner--warning settings-uninitialized"
-            role="status"
-            data-testid="settings-uninitialized"
-          >
-            未配置 · 设置存储未初始化
-          </div>
+          <>
+            <div
+              className="attention-banner attention-banner--warning settings-uninitialized"
+              role="status"
+              data-testid="settings-uninitialized"
+            >
+              未配置 · 设置存储未初始化
+            </div>
+            <div
+              className="settings-hint settings-uninitialized-hint"
+              data-testid="settings-uninitialized-hint"
+            >
+              设置存储未初始化，暂时无法保存，请先完成存储初始化
+            </div>
+          </>
         ) : null}
         <SettingsMetaGrid>
           <MetaItem label="store.state" testId="settings-store-state">
@@ -807,6 +837,7 @@ export function SettingsPage() {
             <Button
               size="small"
               htmlType="button"
+              disabled={uninitialized}
               onClick={() => openDrawer('platform')}
               data-testid="edit-settings-platform"
             >

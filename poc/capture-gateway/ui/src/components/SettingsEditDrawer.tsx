@@ -486,6 +486,7 @@ export function SettingsEditDrawer({
             )}
             {isPlatform ? (
               <div className="settings-form" data-testid="settings-platform-form">
+                <div className="section-subtitle">Kafka 服务地址</div>
                 <div className="settings-hint" data-testid="platform-default-port-hint">
                   默认端口：{defaultPort}
                 </div>
@@ -517,7 +518,7 @@ export function SettingsEditDrawer({
                         data-testid={`setting-platform-broker-row-${index}`}
                       >
                         <label htmlFor={inputId} className="settings-field__label">
-                          {fieldName}
+                          地址 {index + 1}
                         </label>
                         <div className="settings-platform-broker-row__controls">
                           <Input

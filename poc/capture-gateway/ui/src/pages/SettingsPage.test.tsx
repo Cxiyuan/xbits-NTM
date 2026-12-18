@@ -456,25 +456,10 @@ describe('SettingsPage read-only, system info and uninitialized states', () => {
     expect(screen.getByTestId('system-capture-feeds')).toHaveTextContent('空');
   });
 
-  it('renders UNINITIALIZED honestly with 未配置, admin connectivity test, disabled probe edits, complete UNKNOWN states and read-only bootstrap fallback', async () => {
+  it('renders UNINITIALIZED honestly with 未配置, disabled edit entry points, a save hint, complete UNKNOWN states and read-only bootstrap fallback', async () => {
     const snapshot = uninitializedSettingsSnapshotFixture();
     stubApi({
       '/v1/settings': jsonResponse(200, snapshot),
-      'POST /v1/settings/platform/connectivity-test': jsonResponse(200, {
-        schema_version: 1,
-        state: 'REACHABLE',
-        checked_at: '2026-12-14T10:02:00Z',
-        latency_ms: 12,
-        last_error: null,
-        results: [
-          {
-            endpoint: '10.0.0.1:9092',
-            state: 'REACHABLE',
-            latency_ms: 12,
-            last_error: null,
-          },
-        ],
-      }),
     });
     renderApp('/settings');
     await waitForSettingsLoaded();
@@ -548,6 +533,10 @@ describe('SettingsPage read-only, system info and uninitialized states', () => {
       'default',
     );
 
+    expect(screen.getByTestId('settings-uninitialized-hint')).toHaveTextContent(
+      '设置存储未初始化，暂时无法保存，请先完成存储初始化',
+    );
+
     for (const category of [
       'capture',
       'recording',
@@ -560,45 +549,13 @@ describe('SettingsPage read-only, system info and uninitialized states', () => {
     }
 
     const platformEdit = screen.getByTestId('edit-settings-platform');
-    expect(platformEdit).not.toBeDisabled();
+    expect(platformEdit).toBeDisabled();
     fireEvent.click(platformEdit);
-    await waitFor(() => {
-      expect(screen.getByTestId('settings-drawer-content')).toBeVisible();
-    });
-    expect(screen.getByText('编辑上级对接平台')).toBeVisible();
-    expect(screen.queryByText(/接口：POST/)).not.toBeInTheDocument();
-    expect(screen.getByTestId('setting-kafka_brokers-0')).not.toBeDisabled();
-    expect(screen.getByTestId('settings-add-broker')).not.toBeDisabled();
-    expect(screen.getByTestId('settings-apply')).toBeDisabled();
-    expect(screen.getByTestId('settings-test-connectivity')).not.toBeDisabled();
-    changeInput('setting-kafka_brokers-0', '10.0.0.1');
-    fireEvent.click(screen.getByTestId('settings-test-connectivity'));
-    await waitFor(() => {
-      expect(
-        fetchCalls('/v1/settings/platform/connectivity-test', 'POST'),
-      ).toHaveLength(1);
-    });
-    const connectivityPost = fetchCalls(
-      '/v1/settings/platform/connectivity-test',
-      'POST',
-    )[0];
-    if (connectivityPost === undefined) {
-      throw new Error('missing connectivity POST');
-    }
-    expect(bodyOf(connectivityPost)).toEqual({
-      kafka_brokers: ['10.0.0.1:9092'],
-    });
-    expect(headerOf(connectivityPost, 'X-CSRF-Token')).toBe(
-      ADMIN_SESSION.csrf_token,
-    );
-    expect(headerOf(connectivityPost, 'Idempotency-Key')).toBeNull();
-    expect(headerOf(connectivityPost, 'If-Match')).toBeNull();
-    expect(
-      await screen.findByTestId('settings-connectivity-result'),
-    ).toHaveAttribute('data-state', 'REACHABLE');
-    fireEvent.click(screen.getByTestId('settings-apply'));
+    expect(screen.queryByTestId('settings-drawer-content')).not.toBeInTheDocument();
     expect(fetchCalls('/v1/settings/platform', 'PUT')).toHaveLength(0);
-    expect(screen.getByTestId('settings-drawer-content')).toBeVisible();
+    expect(
+      fetchCalls('/v1/settings/platform/connectivity-test', 'POST'),
+    ).toHaveLength(0);
   });
 
   it('hides all edit controls for a read-only operator while keeping values visible', async () => {
