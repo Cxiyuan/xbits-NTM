@@ -650,10 +650,7 @@ func (s *HelperServer) reconcile(ctx context.Context, request Request, peerUID u
 		return nil
 	})
 	if lockErr != nil {
-		// The entry pre-close already closed sshd, but the state lock failed before
-		// anything could be proven: lock root, audit the actual outcome and exit
-		// non-zero so sshd does not start.
-		return s.bootGuardFailClosed(ctx, &request, peerUID, CodeState, "state_lock_failed", now)
+		return s.failure(CodeState, "console state lock failed", &request, peerUID)
 	}
 	return response
 }
