@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Real Suricata 8.0.8 alert -> connector gateway -> Kafka E2E.
 
-Covers the owner-decided alert-only EVE path and the frozen v0.6.2 TLS
+Covers the owner-decided alert-only EVE path and the frozen v0.6.3 TLS
 authority fields where the real engines expose them:
   * only the alert EVE unix socket exists; no second EVE/xbits.suri.eve;
   * real Suricata alert reaches Kafka as a connector envelope;
@@ -30,7 +30,7 @@ ROOT = Path(__file__).resolve().parents[2]
 SURICATA_IMAGE = os.environ.get("SURICATA_IMAGE", "xbits-suricata:8.0.8")
 KAFKA_CONTAINER = os.environ.get("KAFKA_CONTAINER", "xbits-kafka-e2e")
 KAFKA_BOOTSTRAP = os.environ.get("KAFKA_BOOTSTRAP", "127.0.0.1:19092")
-GATEWAY = Path(os.environ.get("GATEWAY_BIN", "/tmp/xbits-connector-gateway-e2e"))
+GATEWAY = Path("/tmp/xbits-connector-gateway-e2e-clean-head")
 RUN_DIR = Path("/run/xbits")
 SOCK_DIR = RUN_DIR / "sockets"
 READY_DIR = RUN_DIR / "ready"
@@ -53,12 +53,28 @@ def run(cmd, **kwargs):
     return subprocess.run(cmd, capture_output=True, text=True, **kwargs)
 
 
-def build_gateway() -> None:
-    if GATEWAY.is_file():
-        return
-    result = run(["go", "build", "-o", str(GATEWAY), "./cmd/xbits-kafka-connector-gateway"],
-                 cwd=ROOT / "poc" / "xbits-kafka-connector-gateway")
-    check("gateway_build", result.returncode == 0, (result.stderr or result.stdout)[-1000:])
+def git_state() -> dict:
+    head = run(["git", "rev-parse", "HEAD"], cwd=ROOT).stdout.strip()
+    tree = run(["git", "rev-parse", "HEAD^{tree}"], cwd=ROOT).stdout.strip()
+    status = run(["git", "status", "--porcelain"], cwd=ROOT).stdout
+    return {"head": head, "tree": tree, "clean": status.strip() == "", "status": status}
+
+
+def build_gateway() -> dict:
+    if "GATEWAY_BIN" in os.environ:
+        raise SystemExit("refusing prebuilt/reused GATEWAY_BIN; the E2E must build from the clean checked-out head")
+    state = git_state()
+    check("e2e_source_clean", state["clean"], state["status"][:1000])
+    ci_head = os.environ.get("GITHUB_SHA", "")
+    if ci_head:
+        check("e2e_head_is_ci_head", state["head"] == ci_head, f"git={state['head']} GITHUB_SHA={ci_head}")
+    if GATEWAY.exists():
+        GATEWAY.unlink()
+    command = ["go", "build", "-trimpath", "-buildvcs=true", "-o", str(GATEWAY), "./cmd/xbits-kafka-connector-gateway"]
+    result = run(command, cwd=ROOT / "poc" / "xbits-kafka-connector-gateway")
+    check("gateway_build_from_clean_head", result.returncode == 0, (result.stderr or result.stdout)[-1000:])
+    state["build_command"] = " ".join(command)
+    return state
 
 
 def write_config(path: Path, brokers: list[str]) -> None:
@@ -221,7 +237,7 @@ def main() -> int:
     if not Path("/var/run/docker.sock").exists():
         print("docker socket missing", file=sys.stderr)
         return 2
-    build_gateway()
+    source = build_gateway()
     for tag in (SURICATA_IMAGE,):
         result = run(["docker", "image", "inspect", "--format", "{{.Id}}", tag])
         check("image_present_" + tag.replace(":", "_"), result.returncode == 0, tag)
@@ -257,7 +273,6 @@ def main() -> int:
             time.sleep(0.1)
         check("gateway_ready_alert", (READY_DIR / "suricata-01-alert.ready").exists())
         check("gateway_ready_recorder", (READY_DIR / "recorder-rec-01-suppress_audit.ready").exists())
-        check("no_second_eve_socket", not (SOCK_DIR / "suricata-01-eve.sock").exists())
         os.chmod(SOCK_DIR / "suricata-01-alert.sock", 0o777)
         os.chmod(SOCK_DIR / "recorder-rec-01-suppress_audit.sock", 0o777)
 
@@ -266,6 +281,14 @@ def main() -> int:
         rules = tmp / "e2e.rules"
         rules.write_text('alert tcp any any -> any any (msg:"XBIT E2E ALERT"; sid:9000001; rev:1;)\n')
         deploy = ROOT / "poc" / "capture-gateway" / "deploy" / "suricata.yaml"
+        container_yaml = run([
+            "docker", "run", "--rm", "--network", "none",
+            "-v", f"{deploy}:/etc/suricata/suricata.yaml:ro",
+            "--entrypoint", "sha256sum", SURICATA_IMAGE, "/etc/suricata/suricata.yaml",
+        ])
+        check("suricata_yaml_container_readable", container_yaml.returncode == 0, (container_yaml.stderr or container_yaml.stdout)[-500:])
+        container_yaml_sha = container_yaml.stdout.strip().split()[0]
+        check("suricata_yaml_matches_container", container_yaml_sha == hashlib.sha256(deploy.read_bytes()).hexdigest(), container_yaml_sha)
         result = run([
             "docker", "run", "--rm", "--name", "xbits-suri-alert-e2e", "--network", "none",
             "--user", f"{ALERT_UID}:0", "-v", f"{RUN_DIR}:{RUN_DIR}",
@@ -276,6 +299,8 @@ def main() -> int:
             "-S", "/rules/e2e.rules", "-l", "/tmp",
         ])
         check("suricata_alert_run", result.returncode == 0, (result.stdout + result.stderr)[-2000:])
+        check("alert_socket_after_run", (SOCK_DIR / "suricata-01-alert.sock").exists())
+        check("no_second_eve_socket_after_run", not (SOCK_DIR / "suricata-01-eve.sock").exists())
         deadline = time.time() + 10
         alerts = []
         while time.time() < deadline:
@@ -361,9 +386,20 @@ def main() -> int:
             (tmp / "gateway.log").read_text(errors="replace")
         except OSError:
             pass
-    REPORT.write_text(json.dumps({"checks": checks, "gateway": str(GATEWAY),
-                                  "gateway_sha256": hashlib.sha256(GATEWAY.read_bytes()).hexdigest(),
-                                  "suricata_image": SURICATA_IMAGE}, indent=2) + "\n")
+    artifacts = {}
+    for label, path in (("gateway_config", config), ("suricata_rules", rules),
+                        ("suricata_yaml_host", ROOT / "poc" / "capture-gateway" / "deploy" / "suricata.yaml"),
+                        ("alert_pcap", pcap)):
+        artifacts[label] = {"path": str(path), "sha256": hashlib.sha256(path.read_bytes()).hexdigest()}
+    artifacts["suricata_yaml_container"] = {"path": "/etc/suricata/suricata.yaml", "sha256": container_yaml_sha}
+    report = {"checks": checks, "gateway": str(GATEWAY),
+              "gateway_sha256": hashlib.sha256(GATEWAY.read_bytes()).hexdigest(),
+              "suricata_image": SURICATA_IMAGE, "source": source,
+              "artifacts": artifacts}
+    REPORT.parent.mkdir(parents=True, exist_ok=True)
+    REPORT.write_text(json.dumps(report, indent=2) + "\n")
+    (REPORT.parent / "head-sha.txt").write_text(source["head"] + "\n")
+    (REPORT.parent / "build-info.json").write_text(json.dumps(source, indent=2) + "\n")
     print(f"report {REPORT}")
     return 0
 

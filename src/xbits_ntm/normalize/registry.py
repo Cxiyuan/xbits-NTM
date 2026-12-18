@@ -425,11 +425,12 @@ class FrozenRegistry:
                     E_CONTRACT_INVALID, f"field registry entry is malformed: {exc}"
                 ) from exc
             rules.append(rule)
-        # v0.6.2 TLS authority overlay: the frozen v0.6.1 rule made Suricata the
+        # v0.6.3 TLS authority overlay: the frozen v0.6.1 rule made Suricata the
         # only TLS fingerprint source. nDPI now emits canonical ja3/ja3s/ja4 and
         # client ALPNs; server ALPNs are replaced by the negotiated single ALPN.
         tls_overlay = (
-            (r"^tls\.(ja3|ja3s|ja4|client_alpns)$", "tls_fingerprint", "ndpi", ("ndpi", "suricata"), ("scalar", "scalar_array")),
+            (r"^tls\.ja3$", "tls_fingerprint", "ndpi", ("ndpi",), ("scalar",)),
+            (r"^tls\.(ja3s|ja4|client_alpns)$", "tls_fingerprint", "ndpi", ("ndpi", "suricata"), ("scalar", "scalar_array")),
             (r"^tls\.negotiated_alpn$", "tls_handshake", "ndpi", ("ndpi", "zeek", "suricata"), ("scalar",)),
         )
         replaced = []

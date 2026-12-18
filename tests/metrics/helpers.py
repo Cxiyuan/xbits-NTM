@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any, Iterable
 
 ROOT = Path(__file__).resolve().parents[2]
-ARCHIVE = ROOT / "tests" / "fixtures" / "item63-contracts-v0.6.2.tar.gz"
+ARCHIVE = ROOT / "tests" / "fixtures" / "item63-contracts-v0.6.3.tar.gz"
 OFFLINE_MANIFEST = ROOT / "tests" / "fixtures" / "run-manifest-offline.json"
 
 _BUNDLE: Path | None = None
@@ -23,7 +23,7 @@ def contract_bundle() -> Path:
         temporary = Path(tempfile.mkdtemp(prefix="item63-metrics-contracts-"))
         with tarfile.open(ARCHIVE, mode="r:gz") as archive:
             archive.extractall(temporary)
-        _BUNDLE = temporary / "item63-contracts-v0.6.2"
+        _BUNDLE = temporary / "item63-contracts-v0.6.3"
     return _BUNDLE
 
 

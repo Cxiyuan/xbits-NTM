@@ -447,3 +447,32 @@ items and prints PASS/FAIL for each)
       (membership comes from the unit SupplementaryGroups=; use usermod -aG only
       for manual runs)
   [ ] rollback material from DEPLOYMENT.txt 6.1a is present and readable
+
+## 9. Checkpoint identity loss after rename or power loss
+
+The tmpfs checkpoint and the persistent `.checkpoint-identity/<engine>/<instance>/<stream>.identity`
+hardlink are a pair. `SaveCheckpoint` writes a unique temp, fsyncs it, renames the
+checkpoint, fsyncs the checkpoint directory, and only then publishes the identity
+link. If identity publication fails, the stale identity link is removed and the
+new checkpoint remains loadable as legacy (the next start adopts a fresh identity)
+while the caller's fail-closed marker prevents sends until an explicit reset.
+
+Recovery rules:
+
+1. If the checkpoint exists and `.checkpoint-identity` is missing or stale,
+   restart once: `OpenScope` adopts the current inode, replaces the stale link,
+   and records the `checkpoint_identity_adopted` audit event. Operators can run
+   the same repair offline:
+   `xbits-kafka-connector-gateway --config ... --recover-checkpoint-identity`.
+   Do not hand-create the link.
+2. If the checkpoint directory fsync failed or the fail-closed marker exists,
+   stop the unit, keep all state files, then run:
+   `xbits-kafka-connector-gateway --config ... --reset-local-state --confirm-local-state-reset --reset-epoch <epoch-greater-than-observed>`.
+   Do not delete the checkpoint, marker, high-water or identity files to force a
+   fresh start.
+3. If the identity exists but points to a different inode than the checkpoint
+   (rename/replace/truncate crash), the scope is fail-closed on load. Use the same
+   confirmed reset with an epoch greater than the observed/high-water epoch.
+4. After reset, verify the new `epoch_opened`/`manual_reset` audit events and the
+   new checkpoint identity pair before restarting the sources. Never reuse an old
+   seq or epoch and never copy an old checkpoint over the new one.

@@ -288,6 +288,15 @@ class Z8FieldTests(unittest.TestCase):
             self.assertEqual("not_observed", raw.fields[name]["state"], name)
             self.assertEqual("R_ANALYZER_UNAVAILABLE", raw.fields[name]["reason_code"], name)
 
+    def test_empty_client_alpns_is_absent_not_present(self) -> None:
+        payload = copy.deepcopy(fixture_payloads()[0])
+        payload["ndpi"]["tls"]["advertised_alpns"] = []
+        event = self.event(payload)
+        state = event["fields"]["tls.client_alpns"]
+        self.assertEqual("absent", state["state"])
+        self.assertEqual("R_FIELD_STRUCTURALLY_ABSENT", state["reason_code"])
+        self.assertIsNone(state["value"])
+
     def test_tls_authority_cross_check_preserves_both_divergent_values(self) -> None:
         event = self.event()
         self.assertFalse(emits_alert(event))

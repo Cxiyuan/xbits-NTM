@@ -1396,20 +1396,38 @@ sideband_uid = config.get("sideband_uid")
 if isinstance(sideband_uid, bool) or not isinstance(sideband_uid, int) or sideband_uid <= 0:
     print("ERR sideband_uid must be a dedicated non-zero integer UID")
     sys.exit(1)
+def trimmed(value):
+    return value.strip() if isinstance(value, str) else ""
+
 attestation = config.get("capture_attestation") or {}
+if not isinstance(attestation, dict):
+    print("ERR capture_attestation must be an object")
+    sys.exit(1)
+uid = attestation.get("uid", 0)
+trusted_uid = attestation.get("trusted_uid", 0)
+window_ms = attestation.get("window_ms", 0)
+for name, value in (("uid", uid), ("trusted_uid", trusted_uid), ("window_ms", window_ms)):
+    if not isinstance(value, int) or isinstance(value, bool):
+        print(f"ERR capture_attestation.{name} must be an integer")
+        sys.exit(1)
+if uid < 0 or trusted_uid < 0:
+    print("ERR capture_attestation uid/trusted_uid must be >= 0")
+    sys.exit(1)
+if window_ms < 0:
+    print("ERR capture_attestation.window_ms must be >= 0")
+    sys.exit(1)
+configured = bool(
+    trimmed(attestation.get("socket_path"))
+    or trimmed(attestation.get("recorder_instance_id"))
+    or uid != 0
+    or trusted_uid != 0
+    or window_ms != 0
+)
 effective_sideband_uid = sideband_uid
-if isinstance(attestation, dict) and (
-    attestation.get("socket_path")
-    or attestation.get("recorder_instance_id")
-    or attestation.get("trusted_uid") is not None
-):
-    trusted = attestation.get("trusted_uid")
-    if isinstance(trusted, int) and not isinstance(trusted, bool):
-        effective_sideband_uid = trusted
-    else:
-        effective_sideband_uid = attestation.get("uid", 0)
-    if not isinstance(effective_sideband_uid, int) or isinstance(effective_sideband_uid, bool) or effective_sideband_uid <= 0:
-        print("ERR capture_attestation.uid/trusted_uid must be a dedicated non-zero UID")
+if configured:
+    effective_sideband_uid = trusted_uid if trusted_uid != 0 else uid
+    if effective_sideband_uid <= 0:
+        print("ERR capture_attestation.uid/trusted_uid must be a dedicated non-zero UID when configured")
         sys.exit(1)
 
 groups = {}

@@ -135,61 +135,45 @@ func checkRegularFile(path string, missingOK bool) (os.FileInfo, bool, error) {
 	return info, true, nil
 }
 
-func checkpointIdentityMatches(path string) error {
+// adoptCheckpointIdentity completes the identity pair for a legacy checkpoint
+// or for a crash where rename and identity publication raced. A different
+// existing inode is the PM-approved safe completed state: replace the stale
+// link with the current checkpoint inode and report adopted=true for the audit.
+// Missing checkpoints, symlinks and non-regular files still fail closed.
+func adoptCheckpointIdentity(path string) (bool, error) {
 	pathInfo, found, err := checkRegularFile(path, false)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if !found {
-		return os.ErrNotExist
+		return false, os.ErrNotExist
 	}
 	identityInfo, identityFound, err := checkRegularFile(checkpointIdentityPath(path), true)
 	if err != nil {
-		return err
+		return false, err
 	}
-	if !identityFound {
-		return nil
+	if identityFound && os.SameFile(pathInfo, identityInfo) {
+		return false, nil
 	}
-	if !os.SameFile(pathInfo, identityInfo) {
-		return fmt.Errorf("%w: checkpoint inode identity link was replaced or reused", ErrInvalidCheckpoint)
+	if err := writeCheckpointIdentity(path); err != nil {
+		return false, err
 	}
-	return nil
+	return true, nil
 }
 
-// adoptCheckpointIdentity creates the hardlink identity for a legacy
-// checkpoint that predates the inode guard. Once adopted, deleting the
-// checkpoint leaves the old inode pinned, so a rebuilt checkpoint cannot reuse
-// it, and replacing/truncating the checkpoint through a different inode is
-// detectable fail-closed.
-func adoptCheckpointIdentity(path string) error {
-	pathInfo, found, err := checkRegularFile(path, false)
+// RecoverCheckpointIdentity is the offline recovery verb for the identity pair.
+// It adopts a legacy/missing identity or replaces a stale different-inode link
+// with the current checkpoint inode. It never deletes the checkpoint, marker,
+// high-water or state files; loss/corruption still requires ResetScope.
+func RecoverCheckpointIdentity(root string, key ScopeKey) (bool, error) {
+	if err := key.validate(); err != nil {
+		return false, err
+	}
+	path, err := CheckpointPath(root, key.Engine, key.InstanceID, key.Stream)
 	if err != nil {
-		return err
+		return false, err
 	}
-	if !found {
-		return os.ErrNotExist
-	}
-	identityPath := checkpointIdentityPath(path)
-	identityInfo, identityFound, err := checkRegularFile(identityPath, true)
-	if err != nil {
-		return err
-	}
-	if identityFound {
-		if !os.SameFile(pathInfo, identityInfo) {
-			return fmt.Errorf("%w: checkpoint inode identity link mismatch", ErrInvalidCheckpoint)
-		}
-		return nil
-	}
-	if err := ensureCheckpointDirectory(filepath.Dir(identityPath)); err != nil {
-		return err
-	}
-	if err := os.Link(path, identityPath); err != nil {
-		return fmt.Errorf("create checkpoint identity link: %w", err)
-	}
-	if err := syncHighWaterDir(filepath.Dir(path)); err != nil {
-		return fmt.Errorf("sync checkpoint identity directory: %w", err)
-	}
-	return nil
+	return adoptCheckpointIdentity(path)
 }
 
 func ensureCheckpointDirectory(directory string) error {
@@ -207,6 +191,17 @@ func ensureCheckpointDirectory(directory string) error {
 		return fmt.Errorf("%w: checkpoint directory %s is not a directory", ErrInvalidCheckpoint, directory)
 	}
 	return nil
+}
+
+var checkpointDirSync = syncHighWaterDir
+var checkpointIdentityPublish = writeCheckpointIdentity
+
+func removeCheckpointIdentity(path string) error {
+	identityPath := checkpointIdentityPath(path)
+	if err := os.Remove(identityPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return syncHighWaterDir(filepath.Dir(identityPath))
 }
 
 func writeCheckpointIdentity(path string) error {
@@ -245,9 +240,6 @@ func LoadCheckpoint(path string) (*Checkpoint, error) {
 			return nil, fmt.Errorf("%w: checkpoint %s is missing while its inode identity link exists", ErrInvalidCheckpoint, path)
 		}
 		return nil, os.ErrNotExist
-	}
-	if err := checkpointIdentityMatches(path); err != nil {
-		return nil, err
 	}
 	file, err := os.OpenFile(path, os.O_RDONLY|noFollowFlag, 0)
 	if err != nil {
@@ -297,14 +289,10 @@ func SaveCheckpoint(path string, cp Checkpoint) error {
 	if err := ensureCheckpointDirectory(directory); err != nil {
 		return err
 	}
-	if existing, found, err := checkRegularFile(path, true); err != nil {
+	if _, _, err := checkRegularFile(path, true); err != nil {
 		return err
-	} else if found {
-		if err := checkpointIdentityMatches(path); err != nil {
-			return err
-		}
-		_ = existing
-	} else if _, _, identityErr := checkRegularFile(checkpointIdentityPath(path), true); identityErr != nil {
+	}
+	if _, _, identityErr := checkRegularFile(checkpointIdentityPath(path), true); identityErr != nil {
 		return identityErr
 	}
 	data, err := json.MarshalIndent(cp, "", "  ")
@@ -351,8 +339,15 @@ func SaveCheckpoint(path string, cp Checkpoint) error {
 		_ = os.Remove(tempName)
 		return err
 	}
-	if err := writeCheckpointIdentity(path); err != nil {
-		return err
+	if err := checkpointDirSync(directory); err != nil {
+		_ = removeCheckpointIdentity(path)
+		return fmt.Errorf("sync checkpoint directory after rename: %w", err)
+	}
+	if err := checkpointIdentityPublish(path); err != nil {
+		if removeErr := removeCheckpointIdentity(path); removeErr != nil {
+			return fmt.Errorf("publish checkpoint identity: %v (also failed to remove stale identity: %w)", err, removeErr)
+		}
+		return fmt.Errorf("publish checkpoint identity: %w", err)
 	}
 	return nil
 }
@@ -819,9 +814,17 @@ func (m *Manager) OpenScope(key ScopeKey, newEpoch int64, now time.Time) (ScopeO
 	cp, loadErr := LoadCheckpoint(path)
 	cpValid := loadErr == nil && cp.Engine == key.Engine && cp.InstanceID == key.InstanceID && cp.Stream == key.Stream
 	if cpValid {
-		if identityErr := adoptCheckpointIdentity(path); identityErr != nil {
+		adopted, identityErr := adoptCheckpointIdentity(path)
+		if identityErr != nil {
 			cpValid = false
 			loadErr = identityErr
+		} else if adopted {
+			m.recordEventLocked(CheckpointEvent{
+				Event: "checkpoint_identity_adopted", Engine: key.Engine, InstanceID: key.InstanceID,
+				Stream: key.Stream, Epoch: cp.Epoch, LastSeq: cp.LastSeq,
+				Detail: "checkpoint and identity pair completed; stale/missing identity replaced",
+				At:     formatUpdatedAt(now),
+			})
 		}
 	}
 	hw, hwFound, hwErr := m.readHighWaterLocked(key)

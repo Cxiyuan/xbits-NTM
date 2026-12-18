@@ -545,7 +545,6 @@ class SuricataAdapter:
             self._add_field(fields, "tls.next_protocol", tls.get("next_protocol"))
             self._add_field(fields, "tls.established", tls.get("established"))
             self._add_field(fields, "tls.resumed", tls.get("resumed"))
-            self._add_field(fields, "tls.ja3", _fingerprint(tls.get("ja3")))
             self._add_field(fields, "tls.ja3s", _fingerprint(tls.get("ja3s")))
             self._add_field(fields, "tls.ja4", _fingerprint(tls.get("ja4")))
             self._add_field(fields, "tls.client_alpns", _string_list(tls.get("client_alpns")))

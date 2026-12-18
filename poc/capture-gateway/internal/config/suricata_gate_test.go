@@ -70,6 +70,15 @@ func TestSuricataStaticGateReverseMutationsFailClosed(t *testing.T) {
 		{"pcap-log enabled missing", strings.Replace(text, "      enabled: no\n", "", 1), "pcap-log"},
 		{"pcap-log block missing", text[:strings.Index(text, "  - pcap-log:")], "pcap-log"},
 		{"second eve output", strings.Replace(text, "  - pcap-log:\n", secondEve+"  - pcap-log:\n", 1), "exactly one alert eve-log"},
+		{"file-log output", strings.Replace(text, "  - pcap-log:\n", "  - file-log:\n      enabled: yes\n  - pcap-log:\n", 1), "may only contain eve-log and pcap-log"},
+		{"tls-log output", strings.Replace(text, "  - pcap-log:\n", "  - tls-log:\n      enabled: yes\n  - pcap-log:\n", 1), "may only contain eve-log and pcap-log"},
+		{"stats output", strings.Replace(text, "  - pcap-log:\n", "  - stats:\n      enabled: yes\n  - pcap-log:\n", 1), "may only contain eve-log and pcap-log"},
+		{"packet output", strings.Replace(text, "  - pcap-log:\n", "  - packet:\n      enabled: yes\n  - pcap-log:\n", 1), "may only contain eve-log and pcap-log"},
+		{"unix-command top-level", strings.Replace(text, "---\n", "---\nunix-command:\n  enabled: yes\n", 1), "override keys"},
+		{"payload top-level", strings.Replace(text, "---\n", "---\npayload: yes\n", 1), "override keys"},
+		{"packet top-level", strings.Replace(text, "---\n", "---\npacket: yes\n", 1), "override keys"},
+		{"logging top-level", strings.Replace(text, "---\n", "---\nlogging:\n  default-log-level: info\n", 1), "override keys"},
+		{"stats top-level", strings.Replace(text, "---\n", "---\nstats:\n  enabled: yes\n", 1), "override keys"},
 		{"alert socket has non-alert type", strings.Replace(text, "        - alert\n", "        - alert\n        - tls\n", 1), "alert"},
 		{"alert socket duplicate alert type", strings.Replace(text, "        - alert\n", "        - alert\n        - alert\n", 1), "alert"},
 		{"alert types missing", strings.Replace(text, "        - alert\n", "", 1), "alert"},
@@ -100,7 +109,7 @@ func TestSuricataStaticGateRejectsNestedDuplicateAndMalformedTopLevelOutputs(t *
 	}
 	text := string(data)
 	nested := strings.Replace(text, "outputs:\n", "logging:\n  outputs:\n", 1)
-	if _, err := VerifySuricataConfigText(nested); err == nil || !strings.Contains(err.Error(), "top-level outputs") {
+	if _, err := VerifySuricataConfigText(nested); err == nil || !strings.Contains(err.Error(), "override keys") {
 		t.Fatalf("nested logging.outputs must be rejected, got %v", err)
 	}
 	duplicate := strings.Replace(text, "outputs:\n", "outputs:\n  - pcap-log:\n      enabled: no\noutputs:\n", 1)

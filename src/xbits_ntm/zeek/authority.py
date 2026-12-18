@@ -171,11 +171,12 @@ class FieldRegistry:
                     required_scope=entry.get("required_scope"),
                 )
             )
-        # v0.6.2 TLS authority overlay: nDPI owns ja3/ja3s/ja4/client_alpns;
+        # v0.6.3 TLS authority overlay: nDPI owns ja3/ja3s/ja4/client_alpns;
         # Zeek contributes negotiated ALPN and may fill fingerprints only as a
         # compatible source. The removed server_alpns field is not registered.
         tls_overlay = (
-            (r"^tls\.(ja3|ja3s|ja4|client_alpns)$", "tls_fingerprint", "ndpi", ("ndpi", "suricata"), ("scalar", "scalar_array")),
+            (r"^tls\.ja3$", "tls_fingerprint", "ndpi", ("ndpi",), ("scalar",)),
+            (r"^tls\.(ja3s|ja4|client_alpns)$", "tls_fingerprint", "ndpi", ("ndpi", "suricata"), ("scalar", "scalar_array")),
             (r"^tls\.negotiated_alpn$", "tls_handshake", "ndpi", ("ndpi", "zeek", "suricata"), ("scalar",)),
         )
         fields = [entry for entry in fields if entry.pattern != r"^tls\.(ja3|ja3s|ja4|client_alpns|server_alpns)$"]

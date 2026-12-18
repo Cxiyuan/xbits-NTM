@@ -589,7 +589,8 @@ Kafka connector gateway persistent local state (state_root/registration.json, --
    and marker copies in place until the joint round is accepted; do not delete
    the new tree either, so the forward migration can be repeated.
 
-===============================================================================
+========================================================================
+
 14. Console account and SSH maintenance (ISO Phase 1)
 ===============================================================================
 
@@ -776,3 +777,12 @@ Recovery
   Decision order: consistent backup pair first, otherwise move-both-files and
   auth-seed. Never edit state.json by hand and never remove only one of the
   pair.
+=======
+
+Identity-pair recovery (connector gateway): a missing/stale
+`.checkpoint-identity` link is repaired automatically on start or offline with
+`xbits-kafka-connector-gateway --config ... --recover-checkpoint-identity`.
+The verb never deletes the checkpoint, marker, high-water or state files. If the
+scope is fail-closed after a real sync/rename crash, use the confirmed
+`--reset-local-state --confirm-local-state-reset --reset-epoch <higher>` path
+documented in LOCAL-STATE.txt section 9; do not copy or delete files by hand.

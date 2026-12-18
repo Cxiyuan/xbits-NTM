@@ -24,6 +24,11 @@ var suricataEVEConfigForbiddenTopLevel = map[string]bool{
 	"include":          true,
 	"eve-log":          true,
 	"pcap-log":         true,
+	"unix-command":     true,
+	"payload":          true,
+	"packet":           true,
+	"logging":          true,
+	"stats":            true,
 }
 
 // SuricataConfigGate is the static startup gate mirroring
@@ -432,6 +437,8 @@ func VerifySuricataConfigText(text string) (SuricataConfigGate, error) {
 			pcapBlocks = append(pcapBlocks, block)
 		case "eve-log":
 			eveBlocks = append(eveBlocks, block)
+		default:
+			return gate, fmt.Errorf("suricata outputs may only contain eve-log and pcap-log blocks (found %q; file-log/tls-log/stats/packet/unix-command are rejected)", block.name)
 		}
 	}
 	if len(pcapBlocks) != 1 {

@@ -31,6 +31,11 @@ SURICATA_CONFIG_FORBIDDEN_TOP_LEVEL_KEYS = (
     "include",
     "eve-log",
     "pcap-log",
+    "unix-command",
+    "payload",
+    "packet",
+    "logging",
+    "stats",
 )
 
 
@@ -169,6 +174,13 @@ def verify_suricata_config(
     override_keys = [key for key in SURICATA_CONFIG_FORBIDDEN_TOP_LEVEL_KEYS if key in config]
     nested_outputs = _find_nested_outputs(config)
 
+    outputs = config.get("outputs")
+    output_names: list[str] = []
+    if isinstance(outputs, list):
+        for item in outputs:
+            if isinstance(item, Mapping):
+                output_names.extend(str(name) for name in item)
+    unknown_outputs = sorted(name for name in output_names if name not in {"eve-log", "pcap-log"})
     pcap_blocks = _output_blocks(config, "pcap-log")
     eve_blocks = _output_blocks(config, "eve-log")
 
@@ -222,6 +234,12 @@ def verify_suricata_config(
             "top-level outputs block sequence",
             sorted(nested_outputs),
             not nested_outputs,
+        ),
+        ConfigCheck(
+            "config.outputs.blocks",
+            ["eve-log", "pcap-log"],
+            sorted(set(output_names)),
+            not unknown_outputs,
         ),
         ConfigCheck("pcap-log.count", 1, len(pcap_blocks), len(pcap_blocks) == 1),
         ConfigCheck(

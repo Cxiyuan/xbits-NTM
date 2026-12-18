@@ -88,7 +88,7 @@ jobs:
         env:
           PYTHONPATH: src
           PYTHONDONTWRITEBYTECODE: "1"
-        run: python3 -B scripts/ci/verify_contract_package.py tests/fixtures/item63-contracts-v0.6.2.tar.gz --attestation tests/fixtures/item63-contract-attestation.json
+        run: python3 -B scripts/ci/verify_contract_package.py tests/fixtures/item63-contracts-v0.6.3.tar.gz --attestation tests/fixtures/item63-contract-attestation.json
 
       - name: Run contract and run-manifest tests
         env:

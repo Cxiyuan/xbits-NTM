@@ -390,7 +390,6 @@ class SuricataAdapterTests(unittest.TestCase):
                 "tls.sni",
                 "tls.version",
                 "tls.cipher",
-                "tls.ja3",
                 "tls.ja3s",
                 "tls.ja4",
                 "tls.client_alpns",
@@ -406,6 +405,8 @@ class SuricataAdapterTests(unittest.TestCase):
         self.assertNotIn("tls.server_alpns", observation.fields)
         with self.assertRaises(FieldAuthorityError):
             assert_tls_fingerprint_authority("tls.ja3", "zeek")
+        with self.assertRaises(FieldAuthorityError):
+            assert_tls_fingerprint_authority("tls.ja3", "suricata")
         with self.assertRaises(FieldAuthorityError):
             FieldRegistryIndex(self.contract.field_registry).make_present("tls.ja3", "hash", "zeek")
         self.assert_schema_valid(observation.to_fact_draft())
@@ -517,6 +518,7 @@ class SuricataAdapterTests(unittest.TestCase):
             "mode",
             "config.override_keys",
             "config.outputs",
+            "config.outputs.blocks",
             "pcap-log.count",
             "pcap-log.enabled",
             "eve-log.outputs",
@@ -565,6 +567,11 @@ class SuricataAdapterTests(unittest.TestCase):
         self.assertFalse(second.ok)
         self.assertIn("eve-log.outputs", [check.path for check in second.failures])
 
+        for block in ("file-log", "tls-log", "stats", "packet"):
+            unknown = verifier_for(deploy_text.replace("  - pcap-log:\n", f"  - {block}:\n      enabled: yes\n  - pcap-log:\n", 1))
+            self.assertFalse(unknown.ok, block)
+            self.assertIn("config.outputs.blocks", [check.path for check in unknown.failures], block)
+
         missing_alert = verifier_for(deploy_text.replace("      types:\n        - alert\n", "", 1))
         self.assertFalse(missing_alert.ok)
         self.assertIn("eve-log.alert.types", [check.path for check in missing_alert.failures])
@@ -586,6 +593,8 @@ class SuricataAdapterTests(unittest.TestCase):
             ("runmode", "runmode: single\n"),
             ("include", "include: hidden.yaml\n"),
             ("eve-log", "eve-log:\n  types: [alert]\n"),
+            ("logging", "logging:\n  default-log-level: info\n"),
+            ("stats", "stats:\n  enabled: yes\n"),
         ):
             result = verifier_for(deploy_text.replace("---\n", "---\n" + line, 1))
             self.assertFalse(result.ok, key)

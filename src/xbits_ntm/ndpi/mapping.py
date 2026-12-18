@@ -497,10 +497,11 @@ def _fields(record: ExporterRecord, binding: EventProvenanceBinding) -> tuple[di
         else:
             fields["ndpi.tls.ja4"] = _unavailable("R_REASSEMBLY_INCOMPLETE")
 
-        # Canonical TLS fields (contract v0.6.2): nDPI is authoritative for
+        # Canonical TLS fields (contract v0.6.3): nDPI is authoritative for
         # ja3s/ja4/client_alpns. tls.ja3 has no nDPI 6.0 exporter source and is
         # always a gap, never fabricated from ja3_server/ja4_client hints.
         fields["tls.ja3"] = _unavailable("R_ANALYZER_UNAVAILABLE")
+        extra_reasons.append("R_ANALYZER_UNAVAILABLE")
         ja3s = tls.ja3s if tls is not None else None
         if ja3s is not None:
             fields["tls.ja3s"] = _present(ja3s)
@@ -518,8 +519,10 @@ def _fields(record: ExporterRecord, binding: EventProvenanceBinding) -> tuple[di
         else:
             fields["tls.ja4"] = _unavailable("R_REASSEMBLY_INCOMPLETE")
         alpns = tls.advertised_alpns if tls is not None else None
-        if alpns is not None:
+        if alpns is not None and len(alpns) > 0:
             fields["tls.client_alpns"] = _present(list(sorted(set(alpns))))
+        elif alpns is not None:
+            fields["tls.client_alpns"] = _unavailable("R_FIELD_STRUCTURALLY_ABSENT", "absent")
         elif is_quic and version is None:
             fields["tls.client_alpns"] = _unavailable("R_ENCRYPTED_CONTENT")
         elif version is not None:

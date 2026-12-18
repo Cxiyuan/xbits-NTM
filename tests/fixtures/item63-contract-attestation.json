@@ -1,13 +1,13 @@
 {
-  "archive_member_count": 38,
+  "archive_member_count": 39,
   "archive_members": {
-    "bundle_files": 37,
+    "bundle_files": 38,
     "sha256sums": 1
   },
-  "archive_sha256": "aa2309782d9a8447e51f70d49503cfbdd3530632962b66f77bf79a2102bd59d2",
-  "bundle_sha256": "48c3a3a2dacf11dbf5ee271e3e4335526cc22676f38a28bf7a6394e923327511",
-  "contract_archive_tar_sha256": "9b4c9047b9ed1dc686596ccea37409aa9f7e73f530eb291c6355f8330f93d37a",
-  "contract_archive_tar_size": 798720,
+  "archive_sha256": "6602c2b0fdd419ed326e2c2c59eadf15939c3a25aacc0f1f31e96e21bf06153e",
+  "bundle_sha256": "9f6c4672ad5c934048f6f164df8e8f531c87011235db6639f77c82687c91e706",
+  "contract_archive_tar_sha256": "95b12fec94764185b15355bc3baf4b242d37a5f17f48249f38dd7a0c93dbd9a4",
+  "contract_archive_tar_size": 808960,
   "frozen_artifacts": {
     "ground_truth": {
       "logical_name": "artifacts/gt-expected-133.json",
@@ -30,8 +30,8 @@
       "status": "unresolved"
     }
   ],
-  "pin_sha256": "3660b08eb8a4f543aaf7f445adb9fb90fa390e89731509e5b4f5620911e10852",
+  "pin_sha256": "fb98a279e6bb622abd0af52c787fe46bdf0881c12860dac7c1834d68e84eaa42",
   "schema": "xbits.item63.contract-attestation/v1",
-  "sha256sums_sha256": "035cd52466b4de0436d34cb2932e58030720769b704fcb4d907ffd0785967309",
+  "sha256sums_sha256": "f72ceaf6305e442c05eb6c11ecc30549cc4609955daa20db7ea777cd59577842",
   "status": "code_gates_pass"
 }

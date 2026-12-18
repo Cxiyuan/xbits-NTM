@@ -2546,6 +2546,7 @@ func run() error {
 		resetLocalState        = flags.Bool("reset-local-state", false, "manual confirmed reset after local state loss/corruption: open new epochs and repair state files")
 		confirmLocalStateReset = flags.Bool("confirm-local-state-reset", false, "explicit operator confirmation required together with --reset-local-state")
 		resetEpoch             = flags.Int64("reset-epoch", 0, "operator/platform confirmed new epoch for --reset-local-state after full local state/high-water loss (must be > prior/configured epoch)")
+		recoverIdentity        = flags.Bool("recover-checkpoint-identity", false, "offline repair: adopt/replace the checkpoint inode identity pair without deleting state")
 	)
 	args := os.Args[1:]
 	if err := flags.Parse(args); err != nil {
@@ -2574,6 +2575,41 @@ func run() error {
 			return err
 		}
 		slog.Info("configuration valid", "bindings", len(validated.Bindings))
+		return nil
+	}
+	if *recoverIdentity {
+		validated := cfg
+		if err := validated.Validate(); err != nil {
+			return err
+		}
+		keys := make([]scope.ScopeKey, 0, len(validated.Bindings)+1)
+		for _, binding := range validated.Bindings {
+			keys = append(keys, scope.ScopeKey{
+				ProbeID: binding.ProbeID, Iface: binding.Iface, Engine: binding.Engine,
+				InstanceID: binding.InstanceID, Stream: binding.Stream,
+			})
+		}
+		if validated.ControlMetricIntervalMS > 0 {
+			keys = append(keys, scope.ScopeKey{
+				ProbeID: validated.ProbeID, Iface: validated.Iface, Engine: "gateway",
+				InstanceID: validated.GatewayInstanceID, Stream: "control_metric",
+			})
+		}
+		adopted := 0
+		for _, key := range keys {
+			changed, err := scope.RecoverCheckpointIdentity(validated.CheckpointRoot, key)
+			if errors.Is(err, os.ErrNotExist) {
+				continue
+			}
+			if err != nil {
+				return fmt.Errorf("recover checkpoint identity %+v: %w", key, err)
+			}
+			if changed {
+				adopted++
+				_, _ = fmt.Printf("checkpoint identity adopted: engine=%s instance=%s stream=%s\n", key.Engine, key.InstanceID, key.Stream)
+			}
+		}
+		_, _ = fmt.Printf("checkpoint identity recovery complete: adopted=%d scopes=%d\n", adopted, len(keys))
 		return nil
 	}
 	if *initLocalState {

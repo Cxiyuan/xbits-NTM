@@ -11,8 +11,8 @@ from typing import Any
 from jsonschema import Draft202012Validator, FormatChecker
 
 ROOT = Path(__file__).resolve().parents[2]
-ARCHIVE = ROOT / "tests/fixtures/item63-contracts-v0.6.2.tar.gz"
-ARCHIVE_ROOT = "item63-contracts-v0.6.2"
+ARCHIVE = ROOT / "tests/fixtures/item63-contracts-v0.6.3.tar.gz"
+ARCHIVE_ROOT = "item63-contracts-v0.6.3"
 
 
 @lru_cache(maxsize=None)

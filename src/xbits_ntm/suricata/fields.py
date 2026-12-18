@@ -492,11 +492,12 @@ class FieldRegistryIndex:
                 continue
             seen_patterns.add(pattern)
             self._rules.append((re.compile(pattern), entry))
-        # v0.6.2 TLS authority overlay: nDPI owns canonical ja3/ja3s/ja4 and
+        # v0.6.3 TLS authority overlay: nDPI owns canonical ja3/ja3s/ja4 and
         # client_alpns; negotiated ALPN is a single value from nDPI/Zeek.
         # Suricata remains a compatible alert-evidence source, not authority.
         tls_overlay = (
-            (r"^tls\.(ja3|ja3s|ja4|client_alpns)$", "tls_fingerprint", "ndpi", ["ndpi", "suricata"], ["scalar", "scalar_array"]),
+            (r"^tls\.ja3$", "tls_fingerprint", "ndpi", ["ndpi"], ["scalar"]),
+            (r"^tls\.(ja3s|ja4|client_alpns)$", "tls_fingerprint", "ndpi", ["ndpi", "suricata"], ["scalar", "scalar_array"]),
             (r"^tls\.negotiated_alpn$", "tls_handshake", "ndpi", ["ndpi", "zeek", "suricata"], ["scalar"]),
         )
         self._rules = [
@@ -651,7 +652,7 @@ class FieldRegistryIndex:
 
 
 def assert_tls_fingerprint_authority(field_name: str, source: str) -> None:
-    """Enforce the v0.6.2 TLS authority boundary.
+    """Enforce the v0.6.3 TLS authority boundary.
 
     nDPI is authoritative for canonical ja3/ja3s/ja4/client_alpns; Suricata is
     only a compatible alert-evidence source. Negotiated ALPN is a single value
@@ -664,7 +665,9 @@ def assert_tls_fingerprint_authority(field_name: str, source: str) -> None:
         "tls.ja4",
         "tls.client_alpns",
     }
-    if field_name in fingerprints and source not in {"ndpi", "suricata"}:
+    if field_name == "tls.ja3" and source != "ndpi":
+        raise FieldAuthorityError(f"{field_name} is a permanent gap; only the nDPI not_observed state is allowed, not {source!r}")
+    if field_name in fingerprints and field_name != "tls.ja3" and source not in {"ndpi", "suricata"}:
         raise FieldAuthorityError(f"{field_name} is authoritative from nDPI (Suricata compatible only), not {source!r}")
     if field_name == "tls.negotiated_alpn" and source not in {"ndpi", "zeek", "suricata"}:
         raise FieldAuthorityError(f"{field_name} accepts nDPI/Zeek/Suricata evidence, not {source!r}")

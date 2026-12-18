@@ -818,6 +818,48 @@ class PreflightTests(unittest.TestCase):
                 self.assertEqual(1, result.returncode, name)
                 self.assertIn(needle, result.stderr, name)
 
+    def test_connector_capture_attestation_uid_matches_runtime_rules(self) -> None:
+        cases = [
+            (
+                "uid conflicts with engine UID",
+                {"enabled": True, "uid": 1001},
+                "must differ from engine group",
+            ),
+            (
+                "trusted_uid conflicts with engine UID",
+                {"enabled": True, "trusted_uid": 1001},
+                "must differ from engine group",
+            ),
+            (
+                "window-only does not borrow sideband UID",
+                {"enabled": True, "window_ms": 50},
+                "dedicated non-zero UID when configured",
+            ),
+            (
+                "trimmed recorder instance is still configured",
+                {"enabled": True, "recorder_instance_id": "  rec-01  "},
+                "dedicated non-zero UID when configured",
+            ),
+            (
+                "negative trusted_uid",
+                {"enabled": True, "uid": 1000, "trusted_uid": -1},
+                "must be >= 0",
+            ),
+            (
+                "negative window",
+                {"enabled": True, "uid": 1000, "window_ms": -1},
+                "window_ms must be >= 0",
+            ),
+        ]
+        for name, attestation, needle in cases:
+            with self.subTest(name=name):
+                body = self.connector_config_body()
+                body["capture_attestation"] = attestation
+                write_file(self.connector_config, json.dumps(body) + "\n", 0o640)
+                result = self.run_preflight("--connector")
+                self.assertEqual(1, result.returncode, name)
+                self.assertIn(needle, result.stderr, name)
+
     def test_connector_fails_on_empty_registration_object(self) -> None:
         write_file(
             self.connector_state / "registration.json", "{}\n", 0o600
