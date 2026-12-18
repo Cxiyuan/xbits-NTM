@@ -85,6 +85,13 @@ type Error struct {
 	Message           string
 	Field             string
 	RetryAfterSeconds int
+	// StateMayHaveChanged marks the audit_indeterminate 503: the privileged
+	// action already ran (or was started) but its gateway-side record could not
+	// be committed, so the caller must reconcile instead of retrying blindly.
+	StateMayHaveChanged bool
+	// Reconcile names the read-only lookups that reveal what was committed. It
+	// is only meaningful together with StateMayHaveChanged.
+	Reconcile string
 }
 
 func (e *Error) Error() string {
@@ -135,6 +142,38 @@ func ErrSSHControlUnavailable(message string) *Error {
 		message = "ssh maintenance control is unavailable"
 	}
 	return newError(http.StatusServiceUnavailable, "ssh_control_unavailable", message)
+}
+
+// ErrInvalidHours rejects an ssh window length outside the frozen 1..24 range
+// with a 400 instead of silently substituting the 24h default.
+func ErrInvalidHours() *Error {
+	return newError(http.StatusBadRequest, "invalid_hours", "hours must be an integer between 1 and 24")
+}
+
+// Reconcile entry points returned with audit_indeterminate. They are read-only:
+// the caller may retry the same Idempotency-Key (a committed password change
+// replays) but must never assume the first attempt failed.
+const (
+	PasswordChangeReconcile = "POST /v1/ui/session (a 200 with the new password proves the change committed) and GET /v1/system/ssh-maintenance"
+	SSHMaintenanceReconcile = "GET /v1/system/ssh-maintenance"
+)
+
+// ErrAuditRefused is the pre-action fail-closed 503: the gateway intent record
+// could not be appended and fsynced, so the privileged action was never started
+// and the persisted state is provably unchanged.
+func ErrAuditRefused() *Error {
+	return newError(http.StatusServiceUnavailable, "audit_unavailable", "the console audit ledger is unavailable; the action was refused before it started, so no state changed")
+}
+
+// ErrAuditIndeterminate is the post-action 503: the privileged action may
+// already be committed while its gateway-side result record could not be
+// written. It never claims "state unchanged"; the body carries
+// state_may_have_changed=true plus the read-only reconcile procedure.
+func ErrAuditIndeterminate(reconcile string) *Error {
+	err := newError(http.StatusServiceUnavailable, "audit_indeterminate", "the console audit ledger failed after the action; the action may already be applied. Reconcile before retrying: "+reconcile)
+	err.StateMayHaveChanged = true
+	err.Reconcile = reconcile
+	return err
 }
 
 // ValidateUsername enforces the frozen account-name shape. Phase 1 only ever

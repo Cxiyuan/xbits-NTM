@@ -133,11 +133,30 @@ func (h *SystemHost) ApplySSHD(ctx context.Context, enabled bool) error {
 		h.restoreSSHD(ctx, previous, hadPrevious)
 		return err
 	}
+	if !h.sshUnitActive(ctx) {
+		// Nothing is running to reload. The boot guard is ordered Before=
+		// ssh.service, so on a fresh boot sshd is still activating and a
+		// `systemctl reload` would fail (or block on the start job that is
+		// waiting for this very unit) and take the closed baseline with it.
+		// With socket activation sshd may legitimately be idle too: it reads
+		// the drop-in when the first connection starts it, so the policy is
+		// already enforced without a reload.
+		return nil
+	}
 	if _, stderr, err := h.Run(ctx, nil, h.Systemctl, "reload", h.SSHUnit); err != nil {
 		h.restoreSSHD(ctx, previous, hadPrevious)
 		return fmt.Errorf("reload %s failed: %s", h.SSHUnit, sanitizeToolOutput(stderr))
 	}
 	return nil
+}
+
+// sshUnitActive reports whether sshd is actually running. Only the exact
+// "active" state counts: "activating" (the boot guard's own dependency),
+// "inactive" (socket-activated and idle) and an unreadable state all mean
+// there is no sshd process to reload.
+func (h *SystemHost) sshUnitActive(ctx context.Context) bool {
+	stdout, _, err := h.Run(ctx, nil, h.Systemctl, "is-active", h.SSHUnit)
+	return err == nil && strings.TrimSpace(string(stdout)) == "active"
 }
 
 func (h *SystemHost) validateSSHD(ctx context.Context, enabled bool) error {
@@ -172,7 +191,9 @@ func (h *SystemHost) restoreSSHD(ctx context.Context, previous []byte, hadPrevio
 	} else {
 		_ = writeSSHDDropIn(h.DropInPath, SSHDropIn(false))
 	}
-	_, _, _ = h.Run(ctx, nil, h.Systemctl, "reload", h.SSHUnit)
+	if h.sshUnitActive(ctx) {
+		_, _, _ = h.Run(ctx, nil, h.Systemctl, "reload", h.SSHUnit)
+	}
 }
 
 func writeSSHDDropIn(path string, payload []byte) error {

@@ -49,12 +49,11 @@ func NewService(opts Options) *Service {
 	if sessions == nil {
 		sessions = NewSessionStore()
 	}
+	// Deliberately no Nop ledger fallback: a console whose audit ledger could not
+	// be opened keeps a nil ledger, Ready() reports false and every audited
+	// action is refused before it starts. Production wiring must always open the
+	// real root-owned ledger.
 	audit := opts.Audit
-	if audit == nil {
-		// Fail closed: without a durable console ledger the facade refuses every
-		// audited action instead of silently dropping the records.
-		audit = NewNopLedger()
-	}
 	return &Service{
 		backend:  opts.Backend,
 		sessions: sessions,
@@ -284,6 +283,18 @@ func (s *Service) ChangePassword(ctx context.Context, current Session, currentPa
 	if statusErr != nil {
 		return PasswordChangeResult{}, statusErr
 	}
+	// The gateway intent record is appended and fsynced BEFORE the helper is
+	// asked to touch anything: a change whose intent cannot be recorded is
+	// refused while the state is still provably unchanged.
+	if intentErr := s.recordAudit(AuditEvent{
+		Actor:     AuditActor{Principal: current.PrincipalID, Role: current.Role, SessionFingerprint: SessionFingerprint(current.Token), SourceIP: current.SourceIP},
+		Action:    "console.password_change",
+		Target:    "console-account",
+		Outcome:   "intent",
+		RequestID: requestID,
+	}); intentErr != nil {
+		return PasswordChangeResult{}, ErrAuditRefused()
+	}
 	result, err := s.backend.ChangePassword(ctx, ChangePasswordPayload{
 		Username:         current.PrincipalID,
 		CurrentPassword:  currentPassword,
@@ -294,6 +305,9 @@ func (s *Service) ChangePassword(ctx context.Context, current Session, currentPa
 	})
 	if err != nil {
 		mapped := asConsoleError(err)
+		// Best effort: the helper transaction rolled back, so the caller gets the
+		// authoritative helper error. The durable intent record above already
+		// accounts for the attempt.
 		_ = s.recordAudit(AuditEvent{
 			Actor:      AuditActor{Principal: current.PrincipalID, Role: current.Role, SessionFingerprint: SessionFingerprint(current.Token), SourceIP: current.SourceIP},
 			Action:     "console.password_change_failed",
@@ -305,8 +319,9 @@ func (s *Service) ChangePassword(ctx context.Context, current Session, currentPa
 		return PasswordChangeResult{}, mapped
 	}
 	// The account changed in the helper and its root-owned ledger already holds
-	// the authoritative record; a missing gateway-side record is still a
-	// failure for the caller, so the session is not renewed.
+	// the authoritative record. If the gateway result record cannot be written
+	// the action may already be committed, so the answer is an explicit
+	// indeterminacy, never "unchanged".
 	if auditErr := s.recordAudit(AuditEvent{
 		Actor:     AuditActor{Principal: current.PrincipalID, Role: current.Role, SessionFingerprint: SessionFingerprint(current.Token), SourceIP: current.SourceIP},
 		Action:    "console.password_change",
@@ -320,7 +335,7 @@ func (s *Service) ChangePassword(ctx context.Context, current Session, currentPa
 			"token_consumed":        result.TokenConsumed,
 		},
 	}); auditErr != nil {
-		return PasswordChangeResult{}, s.auditFailure()
+		return PasswordChangeResult{}, ErrAuditIndeterminate(PasswordChangeReconcile)
 	}
 	s.mu.Lock()
 	s.status.Account.PasswordRevision = result.PasswordRevision
@@ -360,35 +375,45 @@ func (s *Service) SSHStatus(ctx context.Context) (SSHStatus, *Error) {
 }
 
 // SetSSH implements PUT /v1/system/ssh-maintenance. The helper owns idempotency
-// and the 24h window; a failure leaves the persisted state unchanged.
+// and the 1..24h window; the helper's own transaction rolls a failed transition
+// back and records any half-applied close as pending for the reconciler.
 func (s *Service) SetSSH(ctx context.Context, actor, requestID string, enabled bool, adminPassword string, hours int) (SSHStatus, *Error) {
 	if s.backend == nil {
 		return SSHStatus{}, ErrSSHControlUnavailable("console helper is unavailable")
 	}
 	var payload any = SSHDisablePayload{Actor: actor, RequestID: requestID}
+	action := "console.ssh_disable"
 	if enabled {
 		payload = SSHEnablePayload{AdminPassword: adminPassword, Hours: hours, Actor: actor, RequestID: requestID}
+		action = "console.ssh_enable"
+	}
+	// Intent first: an ssh window that cannot be recorded in the gateway ledger
+	// is never opened or closed.
+	if intentErr := s.recordAudit(AuditEvent{
+		Actor:     AuditActor{Principal: actor, Role: PrincipalAdminRole},
+		Action:    action,
+		Target:    "ssh-maintenance",
+		Outcome:   "intent",
+		RequestID: requestID,
+	}); intentErr != nil {
+		return SSHStatus{}, ErrAuditRefused()
 	}
 	status, err := s.backend.SetSSH(ctx, enabled, payload)
 	if err != nil {
 		mapped := asConsoleError(err)
-		action := "console.ssh_disable_failed"
+		failedAction := "console.ssh_disable_failed"
 		if enabled {
-			action = "console.ssh_enable_failed"
+			failedAction = "console.ssh_enable_failed"
 		}
 		_ = s.recordAudit(AuditEvent{
 			Actor:      AuditActor{Principal: actor, Role: PrincipalAdminRole},
-			Action:     action,
+			Action:     failedAction,
 			Target:     "ssh-maintenance",
 			Outcome:    "failed",
 			ReasonCode: mapped.Code,
 			RequestID:  requestID,
 		})
 		return SSHStatus{}, mapped
-	}
-	action := "console.ssh_disable"
-	if enabled {
-		action = "console.ssh_enable"
 	}
 	details := map[string]any{"enabled": status.Enabled, "revision": status.Revision}
 	if status.ExpiresAt != nil {
@@ -402,7 +427,7 @@ func (s *Service) SetSSH(ctx context.Context, actor, requestID string, enabled b
 		RequestID: requestID,
 		Details:   details,
 	}); auditErr != nil {
-		return SSHStatus{}, s.auditFailure()
+		return SSHStatus{}, ErrAuditIndeterminate(SSHMaintenanceReconcile)
 	}
 	return status, nil
 }

@@ -193,9 +193,15 @@ block below, so an endpoint can only be exempted by listing it here.
   the whole chain (dense `ledger_seq`, `prev_sha256`, recomputed
   `entry_sha256`), and a broken chain or a write failure **aborts** the action:
   no privileged step runs and no success is reported without its record. The
-  gateway-side console ledger has no no-op fallback either: if it cannot be
-  opened the audited console actions answer `503 console_auth_unavailable`
-  instead of only logging to journald. `failed_attempts` and `locked_until` are
+  gateway-side console ledger has no no-op fallback either: a process without a
+  durable ledger answers `503 audit_unavailable` *before* the helper is called
+  (the state is provably unchanged), and if only the result record fails after
+  a privileged call it answers `503 audit_indeterminate` with
+  `details.state_may_have_changed=true` plus the read-only reconcile
+  procedure (`POST /v1/ui/session` with the new password and
+  `GET /v1/system/ssh-maintenance`), never a false "state unchanged". The
+  gateway always appends and fsyncs an `intent` record before the privileged
+  call. `failed_attempts` and `locked_until` are
   helper-internal and are never serialised to the UID 1000 gateway.
 - **Deliberate deviations**: (1) the managed drop-in is `00-` so cloud-init's
   `50-cloud-init.conf` cannot override the first-occurrence sshd keyword;
@@ -215,14 +221,30 @@ block below, so an endpoint can only be exempted by listing it here.
   `400 idempotency_key_required` (`400 idempotency_key_invalid` above 128
   characters). Only a committed 2xx is recorded: the same key with the same
   normalised credential body replays that recorded result without rotating root
-  again, while the same body after a 4xx/5xx re-executes the transaction (root
-  has been rolled back and the admin hash is unchanged, so a transient
-  `503 root_password_rotation_failed` can never become a permanent failure). A
-  different body under an already-recorded key is `409
-  idempotency_key_conflict`; only a digest of the normalised credential fields
-  is kept; (7) a bearer request is
+  again, while the same body after a 4xx/5xx re-executes the transaction (the
+  helper rolled root and the admin hash back, or the change already committed
+  and is replayed by the helper's request id, so a transient failure can never
+  become a permanent one). A different body under an already-recorded key is
+  `409 idempotency_key_conflict`; only a digest of the normalised credential
+  fields is kept. Because the committed change revokes the session it was made
+  with, `POST /v1/ui/password` alone also accepts a retry *before* session
+  authentication when that (revoked) cookie carries the exact recorded
+  key/body pair; only the byte-identical recorded 2xx is returned, no new
+  mutation can start, CSRF is not required for that replay-only path, and the
+  cache is in-memory per gateway process (after a restart the operator logs in
+  with the new password). A committed first change whose single-use token
+  cleanup fails is a success, not a 503: the pending settle is retried
+  idempotently by the same-key replay and the helper status verb and can never
+  undo the committed password; (7) a bearer request is
   refused with the helper's status instead of bypassing the account view, so an
-  unreadable state answers `503`, never `200`.
+  unreadable state answers `503`, never `200`; (8) `hours` on
+  `PUT /v1/system/ssh-maintenance` is a real 1..24 contract: an explicit value
+  outside the range is `400 invalid_hours` in the handler and `E_INVALID_HOURS`
+  in the helper (never silently replaced by 24), while an omitted value keeps
+  the 24h default; (9) a password change while the SSH window is active
+  re-derives root from the new password and keeps `expires_at` unchanged (the
+  window is never extended), and with no active window root stays locked until
+  the next ssh-enable.
 - **Residual risks (accepted for Phase 1)**: anyone who can reach the login page
   before the first change can take over with the documented bootstrap password;
   the fixed root suffix means two probes with the same admin password derive the

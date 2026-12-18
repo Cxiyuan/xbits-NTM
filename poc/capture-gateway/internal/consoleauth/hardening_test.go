@@ -502,6 +502,48 @@ func TestSystemHostTimerRequiresEnabledAndActive(t *testing.T) {
 	}
 }
 
+// --- Blocker N17: a boot guard that runs Before=ssh.service must not reload a
+// sshd that is not running yet ---------------------------------------------
+
+func TestApplySSHDSkipsReloadWhenSSHDNotRunning(t *testing.T) {
+	cases := []struct {
+		name       string
+		active     string
+		wantReload bool
+	}{
+		{"first boot: sshd still activating", "activating", false},
+		{"socket-activated sshd idle", "inactive", false},
+		{"running sshd", "active", true},
+	}
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			host := NewSystemHost()
+			host.DropInPath = filepath.Join(t.TempDir(), "00-xbits-maintenance.conf")
+			reloads := 0
+			host.Run = func(_ context.Context, _ []byte, name string, args ...string) ([]byte, []byte, error) {
+				switch {
+				case name == host.SSHD && len(args) == 1 && args[0] == "-t":
+					return nil, nil, nil
+				case name == host.SSHD && len(args) > 0 && args[0] == "-T":
+					return []byte("permitrootlogin no\npasswordauthentication no\nkbdinteractiveauthentication no\nchallengeresponseauthentication no\n"), nil, nil
+				case name == host.Systemctl && len(args) > 0 && args[0] == "is-active":
+					return []byte(testCase.active + "\n"), nil, nil
+				case name == host.Systemctl && len(args) > 0 && args[0] == "reload":
+					reloads++
+					return nil, nil, nil
+				}
+				return nil, nil, errors.New("unexpected command: " + name + " " + strings.Join(args, " "))
+			}
+			if err := host.ApplySSHD(context.Background(), false); err != nil {
+				t.Fatalf("ApplySSHD: %v", err)
+			}
+			if got := reloads > 0; got != testCase.wantReload {
+				t.Fatalf("reload issued = %v, want %v", got, testCase.wantReload)
+			}
+		})
+	}
+}
+
 func TestConsoleTTYProbeRejectsRegularFiles(t *testing.T) {
 	file, err := os.CreateTemp(t.TempDir(), "not-a-tty")
 	if err != nil {

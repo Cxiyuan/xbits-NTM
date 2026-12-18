@@ -166,6 +166,12 @@ func (s *HelperServer) bootstrapPending() (bool, error) {
 }
 
 func (s *HelperServer) status(request *Request, peerUID uint32) Response {
+	// Heal a committed password change whose token settle could not finish.
+	// Idempotent, and it never touches the committed password or root unless a
+	// settle is actually pending.
+	if err := s.Vault.SettleBootstrapToken(); err != nil {
+		slog.Warn("bootstrap token settle failed", "error", err)
+	}
 	status, err := s.Vault.Store.Status()
 	if err != nil {
 		return s.failure(CodeState, "console state is unreadable", request, peerUID)
@@ -248,12 +254,10 @@ func (s *HelperServer) mapChangePasswordError(err error, request *Request, peerU
 		code = CodeValidation
 	case errors.Is(err, ErrAccountLocked):
 		return s.failure(CodeAuth, "username or password is incorrect", request, peerUID)
-	case errors.Is(err, ErrRevisionConflict):
-		code = CodeState
-	case errors.Is(err, ErrAccountStateUnwritable):
-		code = CodeState
+	case errors.Is(err, ErrRevisionConflict), errors.Is(err, ErrAccountStateUnwritable):
+		code = CodeAccountState
 	case errors.Is(err, ErrRootRotationFailed):
-		code = CodeInternal
+		code = CodeRootRotation
 	case errors.Is(err, ErrBootstrapTokenRequired), errors.Is(err, errInvalidCurrentPassword):
 		// A dedicated 401 code: the session is still valid, so the UI shows a
 		// form error instead of logging the operator out (B-1).
@@ -273,6 +277,17 @@ func (s *HelperServer) sshEnable(ctx context.Context, request Request, peerUID u
 	}
 	if len(payload.AdminPassword) == 0 {
 		return s.failure(CodeValidation, "admin_password is required to open root SSH", &request, peerUID)
+	}
+	hours := payload.Hours
+	if hours == 0 {
+		// The protocol default: an omitted hours field means the full 24h window.
+		hours = 24
+	}
+	if hours < 1 || hours > 24 {
+		// Never silently replace an out-of-range request with a different window:
+		// the caller asked for something the contract forbids, so the answer is a
+		// refusal before any privileged step or intent record.
+		return s.failure(CodeInvalidHours, "hours must be between 1 and 24", &request, peerUID)
 	}
 	now := s.now()
 	var (
@@ -328,10 +343,6 @@ func (s *HelperServer) sshEnable(ctx context.Context, request Request, peerUID u
 		if timer, err := s.Host.SSHTimerActive(ctx); err != nil || !timer {
 			response = s.failure(CodeSSH, "the ssh expiry timer is not enabled and active; refusing to open a window it cannot close", &request, peerUID)
 			return nil
-		}
-		hours := max(payload.Hours, 0)
-		if hours < 1 || hours > 24 {
-			hours = 24
 		}
 		expires := now.Add(time.Duration(hours) * time.Hour)
 		derived := payload.AdminPassword + RootPasswordSuffix

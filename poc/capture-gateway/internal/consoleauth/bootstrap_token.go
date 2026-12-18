@@ -75,6 +75,9 @@ func (s *StateStore) LoadBootstrapToken() (BootstrapTokenState, error) {
 
 // SaveBootstrapToken persists the token document atomically as 0600.
 func (s *StateStore) SaveBootstrapToken(doc BootstrapTokenState) error {
+	if err := s.faultInjection("bootstrap_token"); err != nil {
+		return err
+	}
 	payload, err := json.MarshalIndent(doc, "", "  ")
 	if err != nil {
 		return err

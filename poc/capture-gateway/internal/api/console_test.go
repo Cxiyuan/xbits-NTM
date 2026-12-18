@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -22,11 +23,15 @@ type fakeConsole struct {
 	sshErr         *consoleauth.Error
 	lastSSHEnabled *bool
 	lastAdminPass  string
+	lastHours      *int
 	lastRequestID  string
 	accountStatus  consoleauth.AccountStatus
 	accountErr     *consoleauth.Error
 	changeCalls    int
 	lastBootstrap  string
+	// revokeOnChange mirrors production: a committed change revokes the session
+	// that carried it and registers the rotated one.
+	revokeOnChange bool
 }
 
 func (f *fakeConsole) Login(_ context.Context, _, _, sourceIP string) (consoleauth.LoginResult, *consoleauth.Error) {
@@ -72,6 +77,15 @@ func (f *fakeConsole) ChangePassword(_ context.Context, current consoleauth.Sess
 	}
 	changed := time.Now().UTC()
 	rotated := changed
+	rotatedSession := consoleauth.Session{
+		Token: "rotated-token", CSRF: "rotated-csrf", PrincipalID: current.PrincipalID, Role: current.Role,
+		Permissions:   []string{consoleauth.PermissionSettingsRead, consoleauth.PermissionSettingsWrite},
+		IdleExpiresAt: time.Now().Add(time.Hour), AbsoluteExpiresAt: time.Now().Add(8 * time.Hour),
+	}
+	if f.revokeOnChange && f.sessions != nil {
+		delete(f.sessions, current.Token)
+		f.sessions[rotatedSession.Token] = rotatedSession
+	}
 	return consoleauth.PasswordChangeResult{
 		PasswordChangedAt:     changed,
 		RootPasswordRotated:   true,
@@ -100,10 +114,11 @@ func (f *fakeConsole) SSHStatus(context.Context) (consoleauth.SSHStatus, *consol
 	return f.sshStatus, nil
 }
 
-func (f *fakeConsole) SetSSH(_ context.Context, _, requestID string, enabled bool, adminPassword string, _ int) (consoleauth.SSHStatus, *consoleauth.Error) {
+func (f *fakeConsole) SetSSH(_ context.Context, _, requestID string, enabled bool, adminPassword string, hours int) (consoleauth.SSHStatus, *consoleauth.Error) {
 	f.lastSSHEnabled = &enabled
 	f.lastRequestID = requestID
 	f.lastAdminPass = adminPassword
+	f.lastHours = &hours
 	if f.sshErr != nil {
 		return consoleauth.SSHStatus{}, f.sshErr
 	}
@@ -596,5 +611,162 @@ func TestPasswordChange4xxIsNotCached(t *testing.T) {
 				t.Fatalf("a 4xx must not be replayed: calls = %d", console.changeCalls)
 			}
 		})
+	}
+}
+
+// Blocker 2: the successful change revokes the session it was made with, so the
+// retry must be authorised by the exact (Idempotency-Key, credential body) pair
+// and replay the recorded response without rotating anything again.
+func TestPasswordChangeReplayAfterSessionRevocation(t *testing.T) {
+	console := &fakeConsole{
+		sessions:       map[string]consoleauth.Session{"session-token": consoleSession(true)},
+		revokeOnChange: true,
+	}
+	server := consoleTestServer(t, console)
+	body := `{"current_password":"xbitprobe","new_password":"correct-horse-battery","bootstrap_token":"tok"}`
+
+	first := serveConsole(server, authorisedPasswordChange(t, body, "change-revoked"))
+	if first.Code != http.StatusOK {
+		t.Fatalf("first change = %d %s", first.Code, first.Body.String())
+	}
+	if console.changeCalls != 1 {
+		t.Fatalf("first change calls = %d", console.changeCalls)
+	}
+
+	// The revoked cookie can no longer be used for ordinary reads.
+	read := httptest.NewRequest(http.MethodGet, "/v1/capture", nil)
+	read.Header.Set("Cookie", "ntm_session=session-token")
+	if response := serveConsole(server, read); response.Code != http.StatusUnauthorized {
+		t.Fatalf("the old cookie must be dead: %d %s", response.Code, response.Body.String())
+	}
+
+	// Blocker 2's real chain: old cookie + same key + same body replays the
+	// recorded 200 (and re-issues the rotated cookie) without a second change.
+	replayRequest := httptest.NewRequest(http.MethodPost, "/v1/ui/password", bytes.NewBufferString(body))
+	replayRequest.Header.Set("Cookie", "ntm_session=session-token")
+	replayRequest.Header.Set("Idempotency-Key", "change-revoked")
+	replay := serveConsole(server, replayRequest)
+	if replay.Code != http.StatusOK || replay.Body.String() != first.Body.String() {
+		t.Fatalf("replay with the revoked cookie = %d %s, want %s", replay.Code, replay.Body.String(), first.Body.String())
+	}
+	if cookie := replay.Header().Get("Set-Cookie"); !strings.Contains(cookie, "rotated-token") {
+		t.Fatalf("replay must re-issue the rotated cookie: %q", cookie)
+	}
+	if console.changeCalls != 1 {
+		t.Fatalf("a replay must not reach the service: %d calls", console.changeCalls)
+	}
+
+	// Same key, different body: still a conflict, still no new change.
+	conflictRequest := httptest.NewRequest(http.MethodPost, "/v1/ui/password", bytes.NewBufferString(
+		`{"current_password":"xbitprobe","new_password":"another-strong-password"}`))
+	conflictRequest.Header.Set("Cookie", "ntm_session=session-token")
+	conflictRequest.Header.Set("Idempotency-Key", "change-revoked")
+	conflict := serveConsole(server, conflictRequest)
+	if conflict.Code != http.StatusConflict || !strings.Contains(conflict.Body.String(), "idempotency_key_conflict") {
+		t.Fatalf("different body with the revoked cookie = %d %s", conflict.Code, conflict.Body.String())
+	}
+	if console.changeCalls != 1 {
+		t.Fatalf("a conflict must not reach the service: %d calls", console.changeCalls)
+	}
+
+	// A different body never replays, so only the exact pair is authorised.
+	unknownRequest := httptest.NewRequest(http.MethodPost, "/v1/ui/password", bytes.NewBufferString(
+		`{"current_password":"xbitprobe","new_password":"another-strong-password"}`))
+	unknownRequest.Header.Set("Cookie", "ntm_session=session-token")
+	unknownRequest.Header.Set("Idempotency-Key", "change-unknown")
+	unknown := serveConsole(server, unknownRequest)
+	if unknown.Code != http.StatusUnauthorized {
+		t.Fatalf("an unknown key with a revoked cookie must stay 401: %d %s", unknown.Code, unknown.Body.String())
+	}
+	if console.changeCalls != 1 {
+		t.Fatalf("a revoked session must never reach the service: %d calls", console.changeCalls)
+	}
+
+	// The rotated session keeps working normally.
+	rotatedRead := httptest.NewRequest(http.MethodGet, "/v1/capture", nil)
+	rotatedRead.Header.Set("Cookie", "ntm_session=rotated-token")
+	if response := serveConsole(server, rotatedRead); response.Code != http.StatusOK {
+		t.Fatalf("the rotated session must be usable: %d %s", response.Code, response.Body.String())
+	}
+}
+
+// Blocker 1: an audit-indeterminate 503 renders the machine-readable locator and
+// is never cached, so the same key re-executes (the helper replays its commit).
+func TestPasswordChangeAuditIndeterminate(t *testing.T) {
+	console := &fakeConsole{
+		sessions:  map[string]consoleauth.Session{"session-token": consoleSession(false)},
+		changeErr: consoleauth.ErrAuditIndeterminate(consoleauth.PasswordChangeReconcile),
+	}
+	server := consoleTestServer(t, console)
+	body := `{"current_password":"correct-horse-battery","new_password":"another-strong-password"}`
+
+	first := serveConsole(server, authorisedPasswordChange(t, body, "change-indeterminate"))
+	if first.Code != http.StatusServiceUnavailable {
+		t.Fatalf("indeterminate = %d %s", first.Code, first.Body.String())
+	}
+	if failure := decodeEnvelopeError(t, first); failure.Code != "audit_indeterminate" {
+		t.Fatalf("indeterminate code = %q", failure.Code)
+	}
+	if !strings.Contains(first.Body.String(), `"state_may_have_changed":true`) {
+		t.Fatalf("indeterminate body must flag the changed state: %s", first.Body.String())
+	}
+	if !strings.Contains(first.Body.String(), `"reconcile"`) || !strings.Contains(first.Body.String(), "/v1/ui/session") {
+		t.Fatalf("indeterminate body must name the reconcile entry point: %s", first.Body.String())
+	}
+
+	// Not cached: the retry reaches the service again and can commit.
+	console.changeErr = nil
+	retried := serveConsole(server, authorisedPasswordChange(t, body, "change-indeterminate"))
+	if retried.Code != http.StatusOK {
+		t.Fatalf("retry after indeterminate = %d %s", retried.Code, retried.Body.String())
+	}
+	if console.changeCalls != 2 {
+		t.Fatalf("a 503 must not be cached: %d calls", console.changeCalls)
+	}
+	replay := serveConsole(server, authorisedPasswordChange(t, body, "change-indeterminate"))
+	if replay.Code != http.StatusOK || replay.Body.String() != retried.Body.String() || console.changeCalls != 2 {
+		t.Fatalf("the committed 2xx must replay: %d %s calls=%d", replay.Code, replay.Body.String(), console.changeCalls)
+	}
+}
+
+// Blocker 5: hours is validated by the handler (1..24) and never silently
+// replaced, while an omitted hours field keeps the 24h default.
+func TestSSHMaintenanceHoursValidation(t *testing.T) {
+	console := &fakeConsole{
+		sessions:  map[string]consoleauth.Session{"session-token": consoleSession(false)},
+		sshStatus: consoleauth.SSHStatus{ServerTime: time.Now().UTC()},
+	}
+	server := consoleTestServer(t, console)
+
+	put := func(body string, key string) *httptest.ResponseRecorder {
+		request := httptest.NewRequest(http.MethodPut, "/v1/system/ssh-maintenance", bytes.NewBufferString(body))
+		request.Header.Set("Cookie", "ntm_session=session-token")
+		request.Header.Set("X-CSRF-Token", "csrf-token")
+		request.Header.Set("Idempotency-Key", key)
+		return serveConsole(server, request)
+	}
+
+	for _, hours := range []int{25, 0, -1} {
+		body := `{"enabled":true,"admin_password":"correct-horse-battery","hours":` + strconv.Itoa(hours) + `}`
+		response := put(body, "ssh-hours-"+strconv.Itoa(hours))
+		if response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), "invalid_hours") {
+			t.Fatalf("hours=%d = %d %s, want 400 invalid_hours", hours, response.Code, response.Body.String())
+		}
+		if console.lastSSHEnabled != nil {
+			t.Fatalf("hours=%d must not reach the helper", hours)
+		}
+	}
+
+	if response := put(`{"enabled":true,"admin_password":"correct-horse-battery"}`, "ssh-hours-default"); response.Code != http.StatusOK {
+		t.Fatalf("omitted hours = %d %s", response.Code, response.Body.String())
+	}
+	if console.lastHours == nil || *console.lastHours != 24 {
+		t.Fatalf("omitted hours must forward the 24h default: %v", console.lastHours)
+	}
+	if response := put(`{"enabled":true,"admin_password":"correct-horse-battery","hours":1}`, "ssh-hours-1"); response.Code != http.StatusOK {
+		t.Fatalf("hours=1 = %d %s", response.Code, response.Body.String())
+	}
+	if console.lastHours == nil || *console.lastHours != 1 {
+		t.Fatalf("explicit hours must be forwarded unchanged: %v", console.lastHours)
 	}
 }

@@ -91,9 +91,20 @@ type errorDetails struct {
 	Field     string            `json:"-"`
 	// FieldOnly renders the {field} shape used by password-policy 422 errors.
 	FieldOnly bool `json:"-"`
+	// Indeterminate renders the audit_indeterminate locator:
+	// {state_may_have_changed, reconcile}. It is only emitted for a 503 whose
+	// privileged action may already be committed.
+	Indeterminate bool   `json:"-"`
+	Reconcile     string `json:"-"`
 }
 
 func (d errorDetails) MarshalJSON() ([]byte, error) {
+	if d.Indeterminate {
+		return json.Marshal(struct {
+			StateMayHaveChanged bool   `json:"state_may_have_changed"`
+			Reconcile           string `json:"reconcile"`
+		}{StateMayHaveChanged: true, Reconcile: d.Reconcile})
+	}
 	if d.FieldOnly {
 		return json.Marshal(struct {
 			Field string `json:"field"`
@@ -122,6 +133,20 @@ func (d *errorDetails) UnmarshalJSON(data []byte) error {
 	rawField, hasField := object["field"]
 	rawRule, hasRule := object["rule_index"]
 	rawCategory, hasCategory := object["category"]
+	rawChanged, hasChanged := object["state_may_have_changed"]
+	rawReconcile, hasReconcile := object["reconcile"]
+	if len(object) == 2 && hasChanged && hasReconcile && !hasField && !hasRule && !hasCategory {
+		var changed bool
+		var reconcile string
+		if err := json.Unmarshal(rawChanged, &changed); err != nil || !changed {
+			return errors.New("error details state_may_have_changed must be true")
+		}
+		if err := json.Unmarshal(rawReconcile, &reconcile); err != nil || reconcile == "" {
+			return errors.New("error details reconcile must be a non-empty string")
+		}
+		*d = errorDetails{Indeterminate: true, Reconcile: reconcile}
+		return nil
+	}
 	if len(object) == 1 && hasField {
 		var field string
 		if err := json.Unmarshal(rawField, &field); err != nil || field == "" {

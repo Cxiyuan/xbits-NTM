@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"crypto/subtle"
 	"encoding/json"
@@ -47,6 +48,10 @@ type requestIdentity struct {
 	HasSession bool
 	Token      string
 	Session    consoleauth.Session
+	// PasswordReplay marks a POST /v1/ui/password that is authorised by the
+	// exact recorded (Idempotency-Key, credential body fingerprint) pair instead
+	// of a live session. Only a byte-identical recorded 2xx may be returned.
+	PasswordReplay bool
 }
 
 func identityFromRequest(request *http.Request) requestIdentity {
@@ -214,7 +219,9 @@ func (s *Server) changeUiPassword(writer http.ResponseWriter, request *http.Requ
 		writeError(writer, request, request.Header.Get("X-Request-ID"), http.StatusServiceUnavailable, "console_uninitialized", "the console account is not initialized")
 		return
 	}
-	if !identity.HasSession {
+	if identity.Bearer {
+		// The long-lived script credential never changes the console password,
+		// with or without an Idempotency-Key.
 		writeError(writer, request, request.Header.Get("X-Request-ID"), http.StatusForbidden, "console_session_required", "a browser session is required to change the password")
 		return
 	}
@@ -227,15 +234,9 @@ func (s *Server) changeUiPassword(writer http.ResponseWriter, request *http.Requ
 	}
 	requestID := strings.TrimSpace(request.Header.Get("Idempotency-Key"))
 	cacheKey := request.Method + " " + request.URL.Path + " " + requestID
-	decoder := json.NewDecoder(strings.NewReader(string(body)))
-	decoder.DisallowUnknownFields()
-	var payload passwordChangeRequest
-	if err := decoder.Decode(&payload); err != nil {
+	payload, ok := decodePasswordChange(body)
+	if !ok {
 		writeError(writer, request, request.Header.Get("X-Request-ID"), http.StatusBadRequest, "invalid_request", "current_password and new_password are required")
-		return
-	}
-	if err := ensureNoTrailingJSON(decoder); err != nil {
-		writeError(writer, request, request.Header.Get("X-Request-ID"), http.StatusBadRequest, "invalid_request", "request body contains more than one JSON value")
 		return
 	}
 	// The fingerprint covers the normalised credential fields only and is
@@ -243,7 +244,9 @@ func (s *Server) changeUiPassword(writer http.ResponseWriter, request *http.Requ
 	bodyHash := hashBytes(passwordFingerprint(payload))
 	if cached, ok, conflict := s.cachedResponse(cacheKey, bodyHash); ok {
 		// Replay: the recorded body and the recorded (rotated) session are
-		// returned again. Root is not rotated twice.
+		// returned again. Root is not rotated twice. This branch is reached
+		// before the session check because the first attempt already revoked the
+		// cookie that carried it (see authorizeV1Request's password-replay path).
 		if token, exists := s.rememberedPasswordSession(cacheKey); exists {
 			s.setSessionCookie(writer, request, token)
 		}
@@ -251,6 +254,17 @@ func (s *Server) changeUiPassword(writer http.ResponseWriter, request *http.Requ
 		return
 	} else if conflict {
 		writeError(writer, request, request.Header.Get("X-Request-ID"), http.StatusConflict, "idempotency_key_conflict", "Idempotency-Key was already used with a different request body")
+		return
+	}
+	if !identity.HasSession {
+		if identity.PasswordReplay {
+			// The recorded answer disappeared between the gate and the handler
+			// (for example the gateway restarted) and the old session is revoked:
+			// there is nothing left to replay safely.
+			writeError(writer, request, request.Header.Get("X-Request-ID"), http.StatusUnauthorized, "unauthorized", "the recorded password-change response is no longer available; log in again")
+			return
+		}
+		writeError(writer, request, request.Header.Get("X-Request-ID"), http.StatusForbidden, "console_session_required", "a browser session is required to change the password")
 		return
 	}
 	result, consoleErr := service.ChangePassword(request.Context(), identity.Session, payload.CurrentPassword, payload.NewPassword, payload.BootstrapToken, requestID)
@@ -289,6 +303,48 @@ func passwordFingerprint(payload passwordChangeRequest) []byte {
 		return nil
 	}
 	return canonical
+}
+
+// decodePasswordChange parses the frozen POST /v1/ui/password body.
+func decodePasswordChange(body []byte) (passwordChangeRequest, bool) {
+	decoder := json.NewDecoder(bytes.NewReader(body))
+	decoder.DisallowUnknownFields()
+	var payload passwordChangeRequest
+	if err := decoder.Decode(&payload); err != nil {
+		return passwordChangeRequest{}, false
+	}
+	if err := ensureNoTrailingJSON(decoder); err != nil {
+		return passwordChangeRequest{}, false
+	}
+	return payload, true
+}
+
+// passwordReplayRequest reports whether an unauthenticated POST /v1/ui/password
+// is a retry whose cookie session was revoked by the very commit it replays.
+// The authorisation is the exact recorded pair (Idempotency-Key, credential body
+// fingerprint); the body is consumed here and restored for the handler. A
+// different body or an unknown key falls through to normal session
+// authentication, which answers 401 for the revoked cookie.
+func (s *Server) passwordReplayRequest(request *http.Request) bool {
+	if request.Method != http.MethodPost || request.URL.Path != consolePasswordPath || request.Body == nil {
+		return false
+	}
+	key := strings.TrimSpace(request.Header.Get("Idempotency-Key"))
+	if key == "" || len(key) > 128 {
+		return false
+	}
+	raw, err := io.ReadAll(io.LimitReader(request.Body, maxConsoleBody+1))
+	request.Body = io.NopCloser(bytes.NewReader(raw))
+	if err != nil || len(raw) > maxConsoleBody {
+		return false
+	}
+	payload, ok := decodePasswordChange(raw)
+	if !ok {
+		return false
+	}
+	cacheKey := request.Method + " " + request.URL.Path + " " + key
+	_, hit, conflict := s.cachedResponse(cacheKey, hashBytes(passwordFingerprint(payload)))
+	return hit || conflict
 }
 
 // rememberedPasswordSession returns the rotated session token recorded for a
@@ -342,7 +398,11 @@ type sshMaintenanceRequest struct {
 	Enabled *bool `json:"enabled"`
 	// AdminPassword re-authenticates the admin for ssh-enable (B2).
 	AdminPassword string `json:"admin_password,omitempty"`
-	Hours         int    `json:"hours,omitempty"`
+	// Hours is the requested window length. It is a pointer so an explicitly
+	// sent 0 is distinguishable from an omitted field: the contract requires
+	// 1..24 and the handler refuses anything else with 400 invalid_hours instead
+	// of silently substituting the 24h default.
+	Hours *int `json:"hours,omitempty"`
 }
 
 // putSSHMaintenance implements PUT /v1/system/ssh-maintenance. It requires a
@@ -387,7 +447,19 @@ func (s *Server) putSSHMaintenance(writer http.ResponseWriter, request *http.Req
 		writeError(writer, request, request.Header.Get("X-Request-ID"), http.StatusBadRequest, "invalid_request", "admin_password is required to open ssh maintenance")
 		return
 	}
-	status, consoleErr := service.SetSSH(request.Context(), identity.Session.PrincipalID, idempotencyKey, *payload.Enabled, payload.AdminPassword, payload.Hours)
+	hours := 24
+	if payload.Hours != nil {
+		hours = *payload.Hours
+		if hours < 1 || hours > 24 {
+			// The contract range is 1..24; never invent a different window.
+			writeError(writer, request, request.Header.Get("X-Request-ID"), http.StatusBadRequest, "invalid_hours", "hours must be an integer between 1 and 24")
+			return
+		}
+	}
+	if !*payload.Enabled {
+		hours = 0
+	}
+	status, consoleErr := service.SetSSH(request.Context(), identity.Session.PrincipalID, idempotencyKey, *payload.Enabled, payload.AdminPassword, hours)
 	if consoleErr != nil {
 		s.writeConsoleError(writer, request, consoleErr)
 		return
@@ -469,7 +541,12 @@ func (s *Server) writeConsoleError(writer http.ResponseWriter, request *http.Req
 		writer.Header().Set("Retry-After", strconv.Itoa(consoleErr.RetryAfterSeconds))
 	}
 	var details *errorDetails
-	if consoleErr.Field != "" {
+	switch {
+	case consoleErr.StateMayHaveChanged:
+		// audit_indeterminate: the privileged action may already be committed, so
+		// the body carries the reconcile procedure instead of a field locator.
+		details = &errorDetails{Indeterminate: true, Reconcile: consoleErr.Reconcile}
+	case consoleErr.Field != "":
 		details = &errorDetails{Field: consoleErr.Field, FieldOnly: true}
 	}
 	writeConsoleErrorWithDetails(writer, request, consoleErr, details)
@@ -547,6 +624,18 @@ func (s *Server) authorizeV1Request(writer http.ResponseWriter, request *http.Re
 		service := s.consoleService()
 		switch {
 		case service != nil:
+			// A committed password change rotates the session epoch, so the
+			// cookie that carried the original request is already revoked. The
+			// retry is authorised by the recorded (Idempotency-Key, body
+			// fingerprint) pair instead: both are secrets only the original
+			// client holds, and the handler can only return the byte-identical
+			// recorded 2xx. CSRF is not required here because a replay performs
+			// no new mutation; a miss falls through to the 401 below.
+			if s.passwordReplayRequest(request) {
+				identity.PasswordReplay = true
+				*request = *request.WithContext(context.WithValue(request.Context(), identityContextKey{}, identity))
+				return true
+			}
 			session, consoleErr := service.AuthenticateSession(request.Context(), cookieToken)
 			if consoleErr != nil {
 				s.writeConsoleError(writer, request, consoleErr)

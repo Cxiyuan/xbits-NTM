@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import contextlib
 import copy
+import hashlib
 import importlib.util
 import io
 import os
@@ -1311,3 +1312,165 @@ class ConsoleAuthErrorCodeRepoTests(unittest.TestCase):
         with self.assertRaises(AssertionError) as raised:
             self.rh._check_console_auth_error_codes(openapi, self.gateway_root)
         self.assertIn("invalid_admin_password", str(raised.exception))
+
+
+class ConsoleAuditAndSshContractRepoTests(unittest.TestCase):
+    """Blocker 1/5: audit determinacy and the ssh hours contract match code."""
+
+    def setUp(self) -> None:
+        self.rh = load_repo_health()
+        self.gateway_root = self.rh.ROOT / "poc" / "capture-gateway"
+        self.openapi = yaml.safe_load(
+            (self.gateway_root / "api" / "openapi.yaml").read_text(encoding="utf-8")
+        )
+
+    def test_repository_contract_passes(self) -> None:
+        self.rh._check_console_audit_and_ssh_contract(
+            self.openapi, self.gateway_root
+        )
+
+    def test_unconditional_ssh_state_claim_is_rejected(self) -> None:
+        openapi = copy.deepcopy(self.openapi)
+        openapi["paths"]["/v1/system/ssh-maintenance"]["put"]["responses"]["503"] = {
+            "description": "ssh_control_unavailable; state unchanged"
+        }
+        with self.assertRaises(AssertionError) as raised:
+            self.rh._check_console_audit_and_ssh_contract(openapi, self.gateway_root)
+        self.assertIn("unconditional", str(raised.exception))
+
+    def test_missing_indeterminate_answer_is_rejected(self) -> None:
+        openapi = copy.deepcopy(self.openapi)
+        openapi["paths"]["/v1/ui/password"]["post"]["responses"]["503"] = {
+            "description": "audit_unavailable only; never recorded"
+        }
+        with self.assertRaises(AssertionError) as raised:
+            self.rh._check_console_audit_and_ssh_contract(openapi, self.gateway_root)
+        self.assertIn("audit_indeterminate", str(raised.exception))
+
+    def test_wrong_root_rotation_semantics_are_rejected(self) -> None:
+        openapi = copy.deepcopy(self.openapi)
+        post = openapi["paths"]["/v1/ui/password"]["post"]
+        post["description"] = (
+            "Requires the browser session. An open SSH maintenance window is "
+            "closed and root is locked."
+        )
+        with self.assertRaises(AssertionError) as raised:
+            self.rh._check_console_audit_and_ssh_contract(openapi, self.gateway_root)
+        self.assertIn("expires_at", str(raised.exception))
+
+    def test_hours_range_is_enforced(self) -> None:
+        openapi = copy.deepcopy(self.openapi)
+        openapi["components"]["schemas"]["SshMaintenanceInput"]["properties"]["hours"][
+            "maximum"
+        ] = 25
+        with self.assertRaises(AssertionError) as raised:
+            self.rh._check_console_audit_and_ssh_contract(openapi, self.gateway_root)
+        self.assertIn("1..24", str(raised.exception))
+
+    def test_missing_invalid_hours_code_is_rejected(self) -> None:
+        openapi = copy.deepcopy(self.openapi)
+        openapi["paths"]["/v1/system/ssh-maintenance"]["put"]["responses"]["400"][
+            "description"
+        ] = "invalid_request"
+        with self.assertRaises(AssertionError) as raised:
+            self.rh._check_console_audit_and_ssh_contract(openapi, self.gateway_root)
+        self.assertIn("invalid_hours", str(raised.exception))
+
+    def test_state_required_fields_are_enforced(self) -> None:
+        for field in ("revision", "disable_pending"):
+            with self.subTest(field=field):
+                openapi = copy.deepcopy(self.openapi)
+                state = openapi["components"]["schemas"]["SshMaintenanceState"]
+                state["required"] = [
+                    item for item in state["required"] if item != field
+                ]
+                with self.assertRaises(AssertionError) as raised:
+                    self.rh._check_console_audit_and_ssh_contract(
+                        openapi, self.gateway_root
+                    )
+                self.assertIn(field, str(raised.exception))
+
+
+class UiArtifactContractPinRepoTests(unittest.TestCase):
+    """Blocker 4: a 0.4.0 artifact must never carry the 0.4.1 contract hash."""
+
+    def setUp(self) -> None:
+        self.rh = load_repo_health()
+        frozen = (
+            self.rh.ROOT
+            / "poc"
+            / "capture-gateway"
+            / "harness"
+            / "ui"
+            / "contracts"
+            / "openapi-v0.4.0.yaml"
+        )
+        server = self.rh.ROOT / "poc" / "capture-gateway" / "api" / "openapi.yaml"
+        self.known = {
+            "0.4.0": hashlib.sha256(frozen.read_bytes()).hexdigest(),
+            "0.4.1": hashlib.sha256(server.read_bytes()).hexdigest(),
+        }
+
+    def test_repository_pin_passes(self) -> None:
+        self.rh.check_ui_artifact_contract_pin()
+        self.rh._assert_ui_artifact_contract_pin(
+            "0.4.0", self.known["0.4.0"], self.known
+        )
+
+    def test_040_with_041_hash_is_rejected(self) -> None:
+        with self.assertRaises(AssertionError) as raised:
+            self.rh._assert_ui_artifact_contract_pin(
+                "0.4.0", self.known["0.4.1"], self.known
+            )
+        self.assertIn("0.4.0", str(raised.exception))
+
+    def test_unknown_version_is_rejected(self) -> None:
+        with self.assertRaises(AssertionError) as raised:
+            self.rh._assert_ui_artifact_contract_pin(
+                "0.9.9", self.known["0.4.0"], self.known
+            )
+        self.assertIn("no pinned hash", str(raised.exception))
+
+
+class FrontendUiFrozenContractPinRepoTests(unittest.TestCase):
+    """The frontend job generates from the frozen 0.4.0 copy, so it pins it."""
+
+    def setUp(self) -> None:
+        self.rh = load_repo_health()
+        self.ci = self.rh.load_workflows()[self.rh.CI_WORKFLOW]
+
+    def test_actual_repository_pins_frozen_contract(self) -> None:
+        self.assertIn(
+            "frontend UI job", self.rh.check_frontend_ui_job(self.ci)
+        )
+
+    def test_live_server_hash_alone_is_rejected(self) -> None:
+        live = hashlib.sha256(
+            (
+                self.rh.ROOT
+                / "poc"
+                / "capture-gateway"
+                / "api"
+                / "openapi.yaml"
+            ).read_bytes()
+        ).hexdigest()
+        frozen = hashlib.sha256(
+            (
+                self.rh.ROOT
+                / "poc"
+                / "capture-gateway"
+                / "harness"
+                / "ui"
+                / "contracts"
+                / "openapi-v0.4.0.yaml"
+            ).read_bytes()
+        ).hexdigest()
+        workflow = copy.deepcopy(self.ci)
+        job = workflow["jobs"][self.rh.FRONTEND_UI_JOB]
+        for step in job.get("steps", []):
+            for key, value in list(step.items()):
+                if isinstance(value, str) and frozen in value:
+                    step[key] = value.replace(frozen, live)
+        with self.assertRaises(AssertionError) as raised:
+            self.rh.check_frontend_ui_job(workflow)
+        self.assertIn("frozen 0.4.0", str(raised.exception))

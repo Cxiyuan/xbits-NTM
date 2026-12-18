@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"syscall"
@@ -61,6 +62,11 @@ type AccountMetadata struct {
 	LastChangeRequestID   string           `json:"last_change_request_id,omitempty"`
 	LastChangeChangedAt   *time.Time       `json:"last_change_changed_at,omitempty"`
 	LastChangeRotatedAt   *time.Time       `json:"last_change_rotated_at,omitempty"`
+	// TokenSettlePending records that the committed first password change still
+	// owes the single-use bookkeeping of its bootstrap token (mark used, drop the
+	// installer fallback). The commit itself is authoritative; this flag only
+	// drives the idempotent settle retry and never undoes the password change.
+	TokenSettlePending bool `json:"token_settle_pending,omitempty"`
 	// Commissioned flips to true when the first token-gated password change
 	// succeeds; before that the account is UNCOMMISSIONED and every mutating
 	// verb except the token-gated password change is refused.
@@ -123,6 +129,17 @@ type StateStore struct {
 	Dir        string
 	Iterations int64
 	Now        func() time.Time
+	// fault is a test-only seam: when set it can fail one durable write so the
+	// crash-consistency paths are exercised. Production leaves it nil.
+	fault func(operation string) error
+}
+
+// faultInjection fires the test seam for one named durable step.
+func (s *StateStore) faultInjection(operation string) error {
+	if s.fault == nil {
+		return nil
+	}
+	return s.fault(operation)
 }
 
 // NewStateStore returns a store rooted at dir with the default PBKDF2 work factor.
@@ -221,6 +238,9 @@ func (s *StateStore) LoadState() (ConsoleState, error) {
 
 // SaveState persists state.json atomically as 0600.
 func (s *StateStore) SaveState(state ConsoleState) error {
+	if err := s.faultInjection("state"); err != nil {
+		return err
+	}
 	if state.SchemaVersion == 0 {
 		state.SchemaVersion = AccountSchemaVersion
 	}
@@ -253,6 +273,9 @@ func (s *StateStore) LoadPassword() (PasswordRecord, error) {
 
 // SavePassword writes admin.pbkdf2 as 0600 in the frozen line format.
 func (s *StateStore) SavePassword(record PasswordRecord) error {
+	if err := s.faultInjection("password"); err != nil {
+		return err
+	}
 	line, err := record.Line()
 	if err != nil {
 		return err
@@ -409,6 +432,9 @@ func (v *Vault) ResetPassword(principalID, password string, deliver SeedDelivery
 		state.Account.LastChangeRequestID = ""
 		state.Account.LastChangeChangedAt = nil
 		state.Account.LastChangeRotatedAt = nil
+		// A reset issues a fresh token, so any settle owed by an older committed
+		// change is obsolete.
+		state.Account.TokenSettlePending = false
 		if state.Account.Principal.ID == "" {
 			state.Account.Principal = AccountPrincipal{ID: principalID, DisplayName: PrincipalAdminDisplayName, Role: PrincipalAdminRole}
 		}
@@ -492,7 +518,10 @@ func (v *Vault) Verify(username, password string) (VerifyResult, error) {
 			result.RetryAfterSeconds = retryAfterSeconds(now, *state.Account.LockedUntil)
 			return ErrAccountLocked
 		}
-		if username != state.Account.Principal.ID || !record.Verify(password) {
+		// Derive first, compare second: `||` would otherwise short-circuit the
+		// PBKDF2 work for an unknown username and leak the difference in timing.
+		passwordMatched := constantTimeCredentialMatch(record, password)
+		if username != state.Account.Principal.ID || !passwordMatched {
 			state.Account.FailedAttempts++
 			locked := state.Account.FailedAttempts >= v.maxFailed()
 			if locked {
@@ -575,13 +604,21 @@ func (v *Vault) ChangePassword(ctx context.Context, req ChangeRequest, host Host
 			return ErrAccountLocked
 		}
 		if req.RequestID != "" && state.Account.LastChangeRequestID == req.RequestID && record.Verify(req.NewPassword) {
+			// Replay of a committed change. Finish the token bookkeeping if the
+			// first attempt could not, then return exactly the committed result.
+			// Nothing is rotated again and the admin password cannot change here.
+			if settleErr := v.settleBootstrapTokenLocked(&state, now); settleErr != nil {
+				slog.Warn("bootstrap token settle is still pending", "error", settleErr)
+			}
 			result = resultFromState(state)
+			result.TokenConsumed = !state.Account.TokenSettlePending
 			return nil
 		}
 		if req.ExpectedRevision > 0 && req.ExpectedRevision != state.Account.PasswordRevision {
 			return ErrRevisionConflict
 		}
-		if req.Username != state.Account.Principal.ID || !record.Verify(req.CurrentPassword) {
+		currentMatched := constantTimeCredentialMatch(record, req.CurrentPassword)
+		if req.Username != state.Account.Principal.ID || !currentMatched {
 			return errInvalidCurrentPassword
 		}
 		var bootstrapDoc BootstrapTokenState
@@ -646,6 +683,10 @@ func (v *Vault) ChangePassword(ctx context.Context, req ChangeRequest, host Host
 			state.Account.Commissioned = true
 			state.Account.MustChange = false
 		}
+		// The commit also records that the single-use token settle is still owed.
+		// The settle runs in the same flock right after the commit and is retried
+		// by the same-key replay, the status verb and the reconciler if it fails.
+		state.Account.TokenSettlePending = bootstrapDoc.TokenHash != ""
 		_ = wasMustChange
 		if err := v.Store.SaveState(state); err != nil {
 			// Restore the previous hash so the admin password is unchanged and
@@ -656,17 +697,13 @@ func (v *Vault) ChangePassword(ctx context.Context, req ChangeRequest, host Host
 			}
 			return fmt.Errorf("%w: account write failed", ErrRootRotationFailed)
 		}
-		if state.Account.Commissioned && bootstrapDoc.TokenHash != "" {
-			// Same flock/txn: mark the one-time token used and drop the fallback
-			// copy only after the new password and the commissioned state commit.
-			consumed := now
-			bootstrapDoc.Used = true
-			bootstrapDoc.UsedAt = &consumed
-			if err := v.Store.SaveBootstrapToken(bootstrapDoc); err != nil {
-				return fmt.Errorf("%w: bootstrap token could not be marked used", ErrRootRotationFailed)
+		// The password change is now committed. A failed token settle must never
+		// be reported as a failed change: the next retry/reconciler finishes it.
+		if state.Account.TokenSettlePending {
+			if settleErr := v.settleBootstrapTokenLocked(&state, now); settleErr != nil {
+				slog.Warn("bootstrap token settle is pending after a committed password change", "error", settleErr)
 			}
-			_ = os.Remove(InstallerBootstrapFallbackPath)
-			tokenConsumed = true
+			tokenConsumed = !state.Account.TokenSettlePending
 		}
 		result = resultFromState(state)
 		result.TokenConsumed = tokenConsumed
@@ -678,6 +715,57 @@ func (v *Vault) ChangePassword(ctx context.Context, req ChangeRequest, host Host
 // ErrRootRotationFailed maps every password-change host failure to the frozen
 // 503 root_password_rotation_failed response.
 var ErrRootRotationFailed = errors.New("root password rotation failed")
+
+// constantTimeCredentialMatch always performs the PBKDF2 derivation, even when
+// the principal is wrong, so an unknown username cannot be detected by a fast
+// rejection. Callers must not short-circuit on the username.
+func constantTimeCredentialMatch(record PasswordRecord, password string) bool {
+	matched := record.Verify(password)
+	return matched
+}
+
+// settleBootstrapTokenLocked finishes the post-commit bookkeeping of the
+// single-use bootstrap token. It runs under the state flock and is strictly
+// idempotent: the committed account state (commissioned=true) is authoritative,
+// so a failure here can never invalidate the already-committed password change.
+// Only the token document is marked used and the installer fallback removed.
+func (v *Vault) settleBootstrapTokenLocked(state *ConsoleState, now time.Time) error {
+	if state == nil || !state.Account.Commissioned || !state.Account.TokenSettlePending {
+		return nil
+	}
+	doc, err := v.Store.LoadBootstrapToken()
+	if err != nil && !errors.Is(err, ErrNotInitialized) {
+		return err
+	}
+	if err == nil && !doc.Used {
+		consumed := now.UTC()
+		doc.Used = true
+		doc.UsedAt = &consumed
+		if saveErr := v.Store.SaveBootstrapToken(doc); saveErr != nil {
+			return saveErr
+		}
+	}
+	_ = os.Remove(InstallerBootstrapFallbackPath)
+	state.Account.TokenSettlePending = false
+	if saveErr := v.Store.SaveState(*state); saveErr != nil {
+		// The token is already marked/removed; leaving the flag set only makes the
+		// next settle redo an idempotent step.
+		return saveErr
+	}
+	return nil
+}
+
+// SettleBootstrapToken retries a pending token settle (used by the helper's
+// status verb so the state heals without another password-change attempt).
+func (v *Vault) SettleBootstrapToken() error {
+	return v.Store.WithLock(func() error {
+		state, err := v.Store.LoadState()
+		if err != nil {
+			return err
+		}
+		return v.settleBootstrapTokenLocked(&state, v.Store.now())
+	})
+}
 
 func resultFromState(state ConsoleState) ChangeResult {
 	result := ChangeResult{

@@ -53,7 +53,17 @@ const (
 	CodeMustChange             = "E_MUST_CHANGE"
 	CodeState                  = "E_STATE"
 	CodeSSH                    = "E_SSH"
-	CodeInternal               = "E_INTERNAL"
+	// CodeRootRotation is the 503 root_password_rotation_failed mapping: the
+	// helper rolled root and the admin hash back, so the password is unchanged.
+	CodeRootRotation = "E_ROOT_ROTATION"
+	// CodeAccountState is the password-change state failure: nothing was
+	// committed (or a concurrent change won), so the password is unchanged and
+	// the retry re-executes.
+	CodeAccountState = "E_ACCOUNT_STATE"
+	// CodeInvalidHours rejects an out-of-range ssh window length instead of
+	// silently replacing it with a different window the caller never asked for.
+	CodeInvalidHours = "E_INVALID_HOURS"
+	CodeInternal     = "E_INTERNAL"
 )
 
 // Request is one helper call.
@@ -206,10 +216,16 @@ func ErrorFromResponse(response Response) *Error {
 		return ErrInvalidAdminPassword()
 	case CodeMustChange:
 		return newError(http.StatusForbidden, "password_change_required", "the bootstrap password must be changed before using this endpoint")
+	case CodeInvalidHours:
+		return ErrInvalidHours()
 	case CodeState:
-		return ErrSSHControlUnavailable("console state could not be written; state was not changed")
+		return ErrSSHControlUnavailable("console state could not be written; a half-applied transition stays recorded as pending and is settled closed by the reconciler")
 	case CodeSSH:
-		return ErrSSHControlUnavailable("ssh maintenance control is unavailable; state was not changed")
+		return ErrSSHControlUnavailable("ssh maintenance control is unavailable; a half-applied transition is recorded as pending and settled closed")
+	case CodeRootRotation:
+		return newError(http.StatusServiceUnavailable, "root_password_rotation_failed", "the root password could not be rotated; the password is unchanged and root was rolled back")
+	case CodeAccountState:
+		return newError(http.StatusServiceUnavailable, "console_auth_unavailable", "the console account state could not be written; the password is unchanged")
 	case CodeInternal:
 		return newError(http.StatusInternalServerError, "internal_error", "console helper failed")
 	default:
