@@ -1,9 +1,9 @@
 openapi: 3.1.0
 info:
   title: Unified Capture Gateway Management API
-  version: 0.4.0
+  version: 0.4.1
   description: |
-    Capture gateway contract v0.4.0. Raw BPF is not accepted. All timestamps are
+    Capture gateway contract v0.4.1. Raw BPF is not accepted. All timestamps are
     UTC RFC3339. Unknown counters are null and are not fabricated as zero;
     unknown states are UNKNOWN. v0.3 adds additive probe-UI, desired/applied,
     upload-status, resource, clock, bounded-log, and local-artifact retrieval
@@ -50,6 +50,11 @@ info:
     future contract material under x-pcap-upload-candidate. Profile write
     (TP-IFACE stage 3) is likewise deferred: the 0.3.5 configuration API is
     read-only and defines no profile or desired-config mutation endpoint.
+
+    v0.4.1 adds the ISO Phase 1 console account (/v1/ui/session,
+    /v1/ui/password), the unified browser-session transport gate and the root
+    SSH maintenance window (/v1/system/ssh-maintenance). It is additive to the
+    frozen v0.4.0 settings contract; the v0.4.0 UI fixture chain is unchanged.
 
     v0.4.0 adds a tracked MySQL-backed probe settings API under /v1/settings for
     the upper-level platform Kafka targets, capture/recording/filter/suppression/

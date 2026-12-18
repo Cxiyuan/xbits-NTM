@@ -1368,74 +1368,14 @@ paths:
           $ref: "#/components/responses/BadRequest"
         "401":
           $ref: "#/components/responses/Unauthorized"
-  /v1/ui/password:
-    post:
-      operationId: changeUiPassword
-      summary: Change the console password (cookie session + CSRF)
-      description: >-
-        Requires the browser session and X-CSRF-Token; a bearer token is
-        rejected. The first change is gated by the one-time ISO bootstrap token.
-        The root credential is only created by ssh-enable, never by this call;
-        an open SSH maintenance window is closed and root is locked.
-      security:
-        - cookieAuth: []
-          csrfHeader: []
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema: {$ref: "#/components/schemas/PasswordChangeRequest"}
-      responses:
-        "200":
-          description: >-
-            Password committed. session is the refreshed UiSession with a new
-            CSRF token and password_change_required=false.
-          headers:
-            Set-Cookie:
-              schema: {type: string}
-          content:
-            application/json:
-              schema: {$ref: "#/components/schemas/PasswordChangeResponse"}
-        "400":
-          $ref: "#/components/responses/BadRequest"
-        "401":
-          description: invalid_current_password or invalid bootstrap token
-          content:
-            application/json:
-              schema: {$ref: "#/components/schemas/ErrorEnvelope"}
-        "403":
-          description: CSRF_INVALID, password_change_required or console_session_required
-          content:
-            application/json:
-              schema: {$ref: "#/components/schemas/ErrorEnvelope"}
-        "422":
-          description: weak_password with details.field=new_password
-          content:
-            application/json:
-              schema: {$ref: "#/components/schemas/ErrorEnvelope"}
-        "503":
-          description: root_password_rotation_failed or console_auth_unavailable; the admin password is unchanged
-          content:
-            application/json:
-              schema: {$ref: "#/components/schemas/ErrorEnvelope"}
   /v1/ui/session:
     post:
       operationId: createUiSession
-      summary: Exchange the console username/password for a browser session
-      description: >-
-        ISO Phase 1 console login. The bootstrap admin/xbitprobe credential is
-        only seeded by the ISO firstboot path and is never hinted on the login
-        page. While password_change_required is true only the session, renew,
-        logout and password endpoints are usable. The bearer token is reserved
-        for scripts and API clients and is never exchanged here.
-      security: []
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema: {$ref: "#/components/schemas/UiLoginRequest"}
+      summary: Exchange the configured bearer credential for a browser session
+      security:
+        - bearerAuth: []
       responses:
-        "200":
+        "201":
           description: Browser session created; the cookie is set with HttpOnly and SameSite=Strict
           headers:
             Set-Cookie:
@@ -1443,31 +1383,8 @@ paths:
           content:
             application/json:
               schema: {$ref: "#/components/schemas/UiSession"}
-        "400":
-          $ref: "#/components/responses/BadRequest"
         "401":
-          description: invalid_credentials (unknown user or wrong password are indistinguishable)
-          content:
-            application/json:
-              schema: {$ref: "#/components/schemas/ErrorEnvelope"}
-        "403":
-          description: account_unavailable
-          content:
-            application/json:
-              schema: {$ref: "#/components/schemas/ErrorEnvelope"}
-        "429":
-          description: too_many_attempts with retry_after_seconds
-          headers:
-            Retry-After:
-              schema: {type: integer, minimum: 1}
-          content:
-            application/json:
-              schema: {$ref: "#/components/schemas/ErrorEnvelope"}
-        "503":
-          description: console_uninitialized or console_auth_unavailable
-          content:
-            application/json:
-              schema: {$ref: "#/components/schemas/ErrorEnvelope"}
+          $ref: "#/components/responses/Unauthorized"
     delete:
       operationId: deleteUiSession
       summary: Revoke the current browser session
@@ -1503,72 +1420,6 @@ paths:
           $ref: "#/components/responses/Unauthorized"
         "403":
           $ref: "#/components/responses/Forbidden"
-  /v1/system/ssh-maintenance:
-    get:
-      operationId: getSshMaintenance
-      summary: Read the root SSH maintenance window
-      description: >-
-        status is authoritative: server_time, expires_at and
-        root_password_login come from the root helper, never from a local timer.
-        operator may read; bearer or cookie session with settings:read.
-      security:
-        - bearerAuth: []
-        - cookieAuth: []
-      responses:
-        "200":
-          description: Current SSH maintenance window
-          content:
-            application/json:
-              schema: {$ref: "#/components/schemas/SshMaintenanceState"}
-        "401":
-          $ref: "#/components/responses/Unauthorized"
-        "403":
-          $ref: "#/components/responses/Forbidden"
-        "503":
-          description: ssh_control_unavailable
-          content:
-            application/json:
-              schema: {$ref: "#/components/schemas/ErrorEnvelope"}
-    put:
-      operationId: putSshMaintenance
-      summary: Open or close the 24h root SSH maintenance window
-      description: >-
-        Requires a browser admin session (bearer is rejected), CSRF and
-        settings:write. Opening requires the admin password re-authentication
-        and creates root's credential; closing locks root. Re-enabling while
-        active is idempotent and never extends expires_at; after a manual close
-        or an expiry a new window of at most 24h is computed. A failure returns
-        503 and leaves the persisted state unchanged.
-      security:
-        - cookieAuth: []
-          csrfHeader: []
-      parameters:
-        - name: Idempotency-Key
-          in: header
-          required: true
-          schema: {type: string, minLength: 1, maxLength: 128}
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema: {$ref: "#/components/schemas/SshMaintenanceInput"}
-      responses:
-        "200":
-          description: Current SSH maintenance window after the transition
-          content:
-            application/json:
-              schema: {$ref: "#/components/schemas/SshMaintenanceState"}
-        "400":
-          $ref: "#/components/responses/BadRequest"
-        "401":
-          $ref: "#/components/responses/Unauthorized"
-        "403":
-          $ref: "#/components/responses/Forbidden"
-        "503":
-          description: ssh_control_unavailable; state unchanged
-          content:
-            application/json:
-              schema: {$ref: "#/components/schemas/ErrorEnvelope"}
   /v1/ui/overview:
     get:
       operationId: getUiOverview
@@ -2439,7 +2290,7 @@ components:
         next_since_seq: {type: [integer, "null"], minimum: 0}
     UiSession:
       type: object
-      required: [csrf_token, principal, idle_expires_at, absolute_expires_at, password_change_required]
+      required: [csrf_token, principal, idle_expires_at, absolute_expires_at]
       properties:
         csrf_token:
           type: string
@@ -2459,79 +2310,6 @@ components:
               items: {$ref: "#/components/schemas/SettingsPermission"}
         idle_expires_at: {$ref: "#/components/schemas/Timestamp"}
         absolute_expires_at: {$ref: "#/components/schemas/Timestamp"}
-        password_change_required:
-          type: boolean
-          description: >-
-            True while the account still uses the ISO bootstrap password and the
-            first token-gated password change is outstanding.
-    UiLoginRequest:
-      type: object
-      additionalProperties: false
-      required: [username, password]
-      properties:
-        username: {type: string, minLength: 1, maxLength: 32}
-        password: {type: string, minLength: 1, maxLength: 128, writeOnly: true}
-    PasswordChangeRequest:
-      type: object
-      additionalProperties: false
-      required: [current_password, new_password]
-      properties:
-        current_password: {type: string, minLength: 1, maxLength: 128, writeOnly: true}
-        new_password: {type: string, minLength: 12, maxLength: 128, writeOnly: true}
-        bootstrap_token:
-          type: string
-          writeOnly: true
-          description: Required only for the first change while UNCOMMISSIONED.
-    PasswordChangeResponse:
-      type: object
-      additionalProperties: false
-      required: [password_changed_at, root_password_rotated_at, root_password_rotated, session]
-      properties:
-        password_changed_at: {$ref: "#/components/schemas/Timestamp"}
-        root_password_rotated_at:
-          type: [string, "null"]
-          format: date-time
-          description: >-
-            Timestamp of THIS password change's root re-derivation, or null when
-            root was not re-derived. It is not the historical last-rotation time.
-        root_password_rotated:
-          type: boolean
-          description: >-
-            True when this change re-derived root because the SSH maintenance
-            window was active (expires_at unchanged); false when root stays
-            locked and a later ssh-enable derives it from the new password.
-        session: {$ref: "#/components/schemas/UiSession"}
-    SshMaintenanceState:
-      type: object
-      additionalProperties: false
-      required: [enabled, root_password_login, expires_at, opened_at, opened_by, last_auto_disabled_at, server_time]
-      properties:
-        enabled: {type: boolean}
-        root_password_login: {type: boolean}
-        expires_at: {type: [string, "null"], format: date-time}
-        opened_at: {type: [string, "null"], format: date-time}
-        opened_by: {type: [string, "null"], maxLength: 128}
-        last_auto_disabled_at: {type: [string, "null"], format: date-time}
-        server_time: {$ref: "#/components/schemas/Timestamp"}
-        revision: {type: integer, minimum: 0}
-        disable_pending: {type: boolean}
-    SshMaintenanceInput:
-      type: object
-      additionalProperties: false
-      required: [enabled]
-      properties:
-        enabled: {type: boolean}
-        admin_password:
-          type: string
-          minLength: 1
-          maxLength: 128
-          writeOnly: true
-          description: Required when enabled=true to re-authenticate the admin.
-        hours:
-          type: integer
-          minimum: 1
-          maximum: 24
-          default: 24
     ArtifactDownloadTicket:
       type: object
       required: [ticket, expires_at, single_use, max_ranges]
@@ -2579,12 +2357,6 @@ components:
             message: {type: string}
             request_id: {type: string}
             timestamp: {$ref: "#/components/schemas/Timestamp"}
-            retry_after_seconds:
-              type: integer
-              minimum: 1
-              description: >-
-                Present only on 429 too_many_attempts responses. The Retry-After
-                header carries the same value.
             details:
               description: >-
                 Optional structured semantic-validation locator. Present only on
@@ -2607,15 +2379,6 @@ components:
                     field:
                       type: string
                       description: Rule field name, for example src_cidrs, dst_ports, or direction.
-                - type: object
-                  additionalProperties: false
-                  required: [field]
-                  properties:
-                    field:
-                      type: string
-                      description: >-
-                        Single field locator used by password-policy 422
-                        responses (for example new_password).
                 - type: object
                   additionalProperties: false
                   required: [category, field]

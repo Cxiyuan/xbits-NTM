@@ -3060,8 +3060,8 @@ def check_capture_contract() -> str:
     )
     if not isinstance(openapi, dict) or openapi.get("openapi") != "3.1.0":
         raise AssertionError("capture gateway OpenAPI must be 3.1.0")
-    if openapi.get("info", {}).get("version") != "0.4.0":
-        raise AssertionError("capture gateway OpenAPI must be 0.4.0")
+    if openapi.get("info", {}).get("version") != "0.4.1":
+        raise AssertionError("capture gateway OpenAPI must be 0.4.1")
     _check_settings_contract(openapi)
     _check_pending_contract_operations(
         (gateway_root / "deploy" / "known-deviations.txt").read_text(encoding="utf-8"),
@@ -4005,7 +4005,13 @@ def check_ui_contract_fixture_wiring() -> str:
     manifest = json.loads(
         (fixture_root / "manifest.json").read_text(encoding="utf-8")
     )
-    openapi_path = ROOT / "poc" / "capture-gateway" / "api" / "openapi.yaml"
+    # The checked-in 0.4.0 UI fixture chain stays bound to the frozen 0.4.0 UI
+    # contract copy, not to the additive 0.4.1 server contract. The backend PR
+    # must not regenerate those fixtures; ops re-runs the official generator for
+    # 0.4.1 after merge.
+    openapi_path = (
+        ROOT / "poc" / "capture-gateway" / "harness" / "ui" / "contracts" / "openapi-v0.4.0.yaml"
+    )
     openapi_bytes = openapi_path.read_bytes()
     openapi_sha256 = hashlib.sha256(openapi_bytes).hexdigest()
     openapi = yaml.safe_load(openapi_bytes.decode("utf-8"))

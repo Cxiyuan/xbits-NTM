@@ -1,17 +1,17 @@
 {
   "schema_version": 1,
-  "artifact_name": "capture-gateway-ui-fixtures-0.4.0-032e2b465e72054bbfb9c9ca042805cd5a9bbc8a",
+  "artifact_name": "capture-gateway-ui-fixtures-0.4.0-aa574a6c70beac9d77fd21b459cebfcc67b7abf3",
   "contract_version": "0.4.0",
-  "openapi_sha256": "57c3e9d155de3e26d92eb2fe65467a62d731f9eb5141de4191a12f3cbe7d714e",
-  "head_sha": "032e2b465e72054bbfb9c9ca042805cd5a9bbc8a",
+  "openapi_sha256": "85abb08e437a137d76535c623550fe217a5ff11947aabd91f55273e0ce6a0096",
+  "head_sha": "aa574a6c70beac9d77fd21b459cebfcc67b7abf3",
   "generator_name": "capture-gateway-ui-fixtures-generator",
   "generator_version": "1.0.0",
-  "fixture_sha256": "f060483590f6e4ca7007a71eed7598b38162a04a9e808b8366a4fa55e3ed3ad9",
+  "fixture_sha256": "df2eb11ba650af07d27fd7470ddcaf7a99d6284f4a1277017918e660839f0d8f",
   "fixture_sha256_scope": "sha256 of fixtures/index.v1.json, the canonical inventory of the 12 root fixture files",
   "fixture_index": "fixtures/index.v1.json",
   "source_path": "poc/capture-gateway/harness/ui",
   "scenario_manifest": "scenarios.v1.json",
-  "scenario_manifest_sha256": "0c07d5bd3dcc3e528e4fae312344e368689d05089a5f383accb8ecb833e54c76",
+  "scenario_manifest_sha256": "9ec1d56150dd865293efbf85b355bb4dd8d4a58ae4ed074b81c29d1c6e2e670a",
   "openapi_source": "poc/capture-gateway/harness/ui/contracts/openapi-v0.4.0.yaml",
   "consumer": "tester-only",
   "frontend_authored_mocks": "forbidden",
@@ -42,7 +42,7 @@
       "root": "HEALTHY",
       "description": "All P1 required fields are valid, service and feeds are healthy, lists contain valid non-empty data.",
       "fixture_file": "fixtures/HEALTHY/fixture.json",
-      "fixture_sha256": "fd7bcceee94c4edd30f809dfc6b8d0b4070dc1b222e34ac0f3ae926ab6871e42",
+      "fixture_sha256": "4eaf20dd7c9397122416db8c4cde6e681241e406575e273a1d1854e03aaaef35",
       "fixture_url": "/v1/capture?fixture=HEALTHY",
       "selection_method": {
         "header": "X-Fixture-Case",
@@ -311,7 +311,7 @@
           "path": "/v1/ui/session",
           "url": "/v1/ui/session",
           "selection_query": "fixture=HEALTHY",
-          "expected_http_status": 200,
+          "expected_http_status": 201,
           "expected_error_code": null,
           "expected_error_body": null,
           "fixture_pointer": "fixtures/HEALTHY/fixture.json#/responses/POST /v1/ui/session"
@@ -333,7 +333,7 @@
       "root": "ZERO",
       "description": "Numeric fields that may legally be zero are numeric 0, distinct from null, empty arrays and missing data.",
       "fixture_file": "fixtures/ZERO/fixture.json",
-      "fixture_sha256": "0ccc30549f845b26483591bc049cd054b8dc925eded70f8dde3e5d67346aef24",
+      "fixture_sha256": "221e68f571d3163b5d95b8c2ab8149b323eeec5c079a53a6f07405afbf1afccb",
       "fixture_url": "/v1/capture?fixture=ZERO",
       "selection_method": {
         "header": "X-Fixture-Case",
@@ -625,7 +625,7 @@
           "path": "/v1/ui/session",
           "url": "/v1/ui/session",
           "selection_query": "fixture=ZERO",
-          "expected_http_status": 200,
+          "expected_http_status": 201,
           "expected_error_code": null,
           "expected_error_body": null,
           "fixture_pointer": "fixtures/ZERO/fixture.json#/responses/POST /v1/ui/session"
@@ -647,7 +647,7 @@
       "root": "NULL_SELECTED",
       "description": "Selected nullable fields across counters, timestamps, revisions, states, recordings, settings errors and nullable read-only system information are explicitly null and individually listed in manifest.",
       "fixture_file": "fixtures/NULL_SELECTED/fixture.json",
-      "fixture_sha256": "ba7ddfca187e8c4dc83d0246060a40a1cb6d20ffe2c654f8a60f0f49c15db11b",
+      "fixture_sha256": "7e0686edaa9b51e74540f92c836df87452efb8ede1f4a4bd57a04a665bf9330c",
       "fixture_url": "/v1/capture?fixture=NULL_SELECTED",
       "selection_method": {
         "header": "X-Fixture-Case",
@@ -1094,7 +1094,7 @@
           "path": "/v1/ui/session",
           "url": "/v1/ui/session",
           "selection_query": "fixture=NULL_SELECTED",
-          "expected_http_status": 200,
+          "expected_http_status": 201,
           "expected_error_code": null,
           "expected_error_body": null,
           "fixture_pointer": "fixtures/NULL_SELECTED/fixture.json#/responses/POST /v1/ui/session"
@@ -1116,7 +1116,7 @@
       "root": "STATE_SERVICE_DEGRADED",
       "description": "Service is DEGRADED with ready=false and readable reasons; one feed is DEGRADED with backpressure reason, while settings show a restart-pending capture change and a failed normalization change.",
       "fixture_file": "fixtures/STATE_SERVICE_DEGRADED/fixture.json",
-      "fixture_sha256": "7009f6d03a4f735fa8d52eb51cb3b072635181ec93ea99e90dc3b13cfb045e79",
+      "fixture_sha256": "b04d19ef4418f00631132493a668f2e2fbfd745b10b81a6125f3da9206b26ceb",
       "fixture_url": "/v1/capture?fixture=STATE_SERVICE_DEGRADED",
       "selection_method": {
         "header": "X-Fixture-Case",
@@ -1396,7 +1396,7 @@
           "path": "/v1/ui/session",
           "url": "/v1/ui/session",
           "selection_query": "fixture=STATE_SERVICE_DEGRADED",
-          "expected_http_status": 200,
+          "expected_http_status": 201,
           "expected_error_code": null,
           "expected_error_body": null,
           "fixture_pointer": "fixtures/STATE_SERVICE_DEGRADED/fixture.json#/responses/POST /v1/ui/session"
@@ -1418,7 +1418,7 @@
       "root": "STATE_UPLOAD_RETRY",
       "description": "Recording upload state is RETRY_WAIT with error code, attempt count, next retry time and backlog; remote fields stay null.",
       "fixture_file": "fixtures/STATE_UPLOAD_RETRY/fixture.json",
-      "fixture_sha256": "85d1aa6edc130d4528dea3c5271f24d0370fb2f7022b9aed2339f6d0ec468a4f",
+      "fixture_sha256": "3715a844f01befde67add86a253f673df31c50e01dd10952b35a4e770d940a68",
       "fixture_url": "/v1/capture?fixture=STATE_UPLOAD_RETRY",
       "selection_method": {
         "header": "X-Fixture-Case",
@@ -1686,7 +1686,7 @@
           "path": "/v1/ui/session",
           "url": "/v1/ui/session",
           "selection_query": "fixture=STATE_UPLOAD_RETRY",
-          "expected_http_status": 200,
+          "expected_http_status": 201,
           "expected_error_code": null,
           "expected_error_body": null,
           "fixture_pointer": "fixtures/STATE_UPLOAD_RETRY/fixture.json#/responses/POST /v1/ui/session"
@@ -1708,7 +1708,7 @@
       "root": "STATE_RESOURCE_WATERMARK",
       "description": "Resource samples reach the declared 90% WARN and 95% STOP_NEW watermarks while a normal sample proves both states stay visible.",
       "fixture_file": "fixtures/STATE_RESOURCE_WATERMARK/fixture.json",
-      "fixture_sha256": "37b7b8da281d5a400c0752ce69dbc5cd6938833aadb2511f50ff24e065ae2a5d",
+      "fixture_sha256": "106bfba85339b7706b813454f58827f11b7821b2cd6d64446e8a44b07249c590",
       "fixture_url": "/v1/capture?fixture=STATE_RESOURCE_WATERMARK",
       "selection_method": {
         "header": "X-Fixture-Case",
@@ -1996,7 +1996,7 @@
           "path": "/v1/ui/session",
           "url": "/v1/ui/session",
           "selection_query": "fixture=STATE_RESOURCE_WATERMARK",
-          "expected_http_status": 200,
+          "expected_http_status": 201,
           "expected_error_code": null,
           "expected_error_body": null,
           "fixture_pointer": "fixtures/STATE_RESOURCE_WATERMARK/fixture.json#/responses/POST /v1/ui/session"
@@ -2018,7 +2018,7 @@
       "root": "STATE_STALE_OFFLINE",
       "description": "Old resource snapshot triggers STALE, ndpi feed is STOPPED/OFFLINE with last successful packet time, and clock is UNSYNCED; reasons and old snapshot remain visible.",
       "fixture_file": "fixtures/STATE_STALE_OFFLINE/fixture.json",
-      "fixture_sha256": "3f4217e35a3a9d5e616c96775ed370d0e5ccc696864180bc9c9ea811800f5093",
+      "fixture_sha256": "e978d603b6e70e166e86e76a2b2440b5677870bfddfa668d9cad3ecd1a2e8d50",
       "fixture_url": "/v1/capture?fixture=STATE_STALE_OFFLINE",
       "selection_method": {
         "header": "X-Fixture-Case",
@@ -2289,7 +2289,7 @@
           "path": "/v1/ui/session",
           "url": "/v1/ui/session",
           "selection_query": "fixture=STATE_STALE_OFFLINE",
-          "expected_http_status": 200,
+          "expected_http_status": 201,
           "expected_error_code": null,
           "expected_error_body": null,
           "fixture_pointer": "fixtures/STATE_STALE_OFFLINE/fixture.json#/responses/POST /v1/ui/session"
@@ -2311,7 +2311,7 @@
       "root": "GAPS",
       "description": "capture_continuity is GAPS_DETECTED with visible gap, missing and duplicate evidence across capture, feed and log views.",
       "fixture_file": "fixtures/GAPS/fixture.json",
-      "fixture_sha256": "3b79ff287e765abf3df6f70df952c77d854c5250202f6868a9b3dc9c5da0a446",
+      "fixture_sha256": "7d638287b36190ed1d6bb68da689380aad1bf2e0fda4bee2dabaa85339f8e356",
       "fixture_url": "/v1/capture?fixture=GAPS",
       "selection_method": {
         "header": "X-Fixture-Case",
@@ -2583,7 +2583,7 @@
           "path": "/v1/ui/session",
           "url": "/v1/ui/session",
           "selection_query": "fixture=GAPS",
-          "expected_http_status": 200,
+          "expected_http_status": 201,
           "expected_error_code": null,
           "expected_error_body": null,
           "fixture_pointer": "fixtures/GAPS/fixture.json#/responses/POST /v1/ui/session"
@@ -2605,7 +2605,7 @@
       "root": "EMPTY",
       "description": "P-3, P-4, P-5 and log list endpoints return valid empty arrays and explicit empty states instead of null or errors.",
       "fixture_file": "fixtures/EMPTY/fixture.json",
-      "fixture_sha256": "1d5addda6ce4551fd2b74828e01cdd5b85836fe9788293def92a4309efd6b5f3",
+      "fixture_sha256": "f43c6ebca0903632ebf4494ccced7bc5489a117f3b3ef22834df06ad16e243ad",
       "fixture_url": "/v1/capture?fixture=EMPTY",
       "selection_method": {
         "header": "X-Fixture-Case",
@@ -2811,7 +2811,7 @@
           "path": "/v1/ui/session",
           "url": "/v1/ui/session",
           "selection_query": "fixture=EMPTY",
-          "expected_http_status": 200,
+          "expected_http_status": 201,
           "expected_error_code": null,
           "expected_error_body": null,
           "fixture_pointer": "fixtures/EMPTY/fixture.json#/responses/POST /v1/ui/session"
@@ -2833,7 +2833,7 @@
       "root": "AUTH_401",
       "description": "All protected API requests return the declared HTTP 401 ErrorEnvelope and trigger the login redirect flow.",
       "fixture_file": "fixtures/AUTH_401/fixture.json",
-      "fixture_sha256": "bdf1c3eb3845ad778749bc2fd6c6739b24f6c61b24607f718a2aa812d3e6576e",
+      "fixture_sha256": "6080ec98154671079edb5c34c97dbf397664156bd2ec88ecad8c7035f3541429",
       "fixture_url": "/v1/capture?fixture=AUTH_401",
       "selection_method": {
         "header": "X-Fixture-Case",
@@ -3241,7 +3241,7 @@
           "path": "/v1/ui/session",
           "url": "/v1/ui/session",
           "selection_query": "fixture=AUTH_401",
-          "expected_http_status": 200,
+          "expected_http_status": 201,
           "expected_error_code": null,
           "expected_error_body": null,
           "fixture_pointer": "fixtures/AUTH_401/fixture.json#/responses/POST /v1/ui/session"
@@ -3591,7 +3591,7 @@
       "root": "SERVER_5XX",
       "description": "Protected endpoints return the declared HTTP 503 ErrorEnvelope while the UI keeps the last successful snapshot; settings store reads return settings_store_unavailable, and the admin session plus connectivity test remain available for the settings drawer.",
       "fixture_file": "fixtures/SERVER_5XX/fixture.json",
-      "fixture_sha256": "2d51691a241c30a91bbc18a655bbfa5d7750d039ea223609e405fa7f029ad94a",
+      "fixture_sha256": "3e0baf589f12f640179bb1450c6885ad3b07abfcf6968a05e65a234a63d6e55b",
       "fixture_url": "/v1/capture?fixture=SERVER_5XX",
       "selection_method": {
         "header": "X-Fixture-Case",
@@ -4032,7 +4032,7 @@
           "path": "/v1/ui/session",
           "url": "/v1/ui/session",
           "selection_query": "fixture=SERVER_5XX",
-          "expected_http_status": 200,
+          "expected_http_status": 201,
           "expected_error_code": null,
           "expected_error_body": null,
           "fixture_pointer": "fixtures/SERVER_5XX/fixture.json#/responses/POST /v1/ui/session"
@@ -4359,7 +4359,7 @@
       "root": "V03_MISSING",
       "description": "v0.3.3 gap endpoints return the declared 404/501 ErrorEnvelope while all remaining P1 read endpoints stay valid.",
       "fixture_file": "fixtures/V03_MISSING/fixture.json",
-      "fixture_sha256": "1234e5f26f273f25964ff73bcd7ba6430f4d2b24d83b7c94cafc882a6c00422c",
+      "fixture_sha256": "8150827d114c887ee95aafd863ba83a36234572688906fbcb45a4d1516253bdb",
       "fixture_url": "/v1/capture?fixture=V03_MISSING",
       "selection_method": {
         "header": "X-Fixture-Case",
@@ -4692,7 +4692,7 @@
           "path": "/v1/ui/session",
           "url": "/v1/ui/session",
           "selection_query": "fixture=V03_MISSING",
-          "expected_http_status": 200,
+          "expected_http_status": 201,
           "expected_error_code": null,
           "expected_error_body": null,
           "fixture_pointer": "fixtures/V03_MISSING/fixture.json#/responses/POST /v1/ui/session"

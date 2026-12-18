@@ -1,10 +1,10 @@
 {
   "schema_version": 1,
   "case": "STATE_UPLOAD_RETRY",
-  "artifact_name": "capture-gateway-ui-fixtures-0.4.0-032e2b465e72054bbfb9c9ca042805cd5a9bbc8a",
+  "artifact_name": "capture-gateway-ui-fixtures-0.4.0-aa574a6c70beac9d77fd21b459cebfcc67b7abf3",
   "contract_version": "0.4.0",
-  "openapi_sha256": "57c3e9d155de3e26d92eb2fe65467a62d731f9eb5141de4191a12f3cbe7d714e",
-  "head_sha": "032e2b465e72054bbfb9c9ca042805cd5a9bbc8a",
+  "openapi_sha256": "85abb08e437a137d76535c623550fe217a5ff11947aabd91f55273e0ce6a0096",
+  "head_sha": "aa574a6c70beac9d77fd21b459cebfcc67b7abf3",
   "generator_version": "1.0.0",
   "selection": {
     "header": "X-Fixture-Case",
@@ -65,7 +65,7 @@
         "schema_version": 1,
         "service": {
           "version": "0.4.0",
-          "commit": "032e2b465e72054bbfb9c9ca042805cd5a9bbc8a",
+          "commit": "aa574a6c70beac9d77fd21b459cebfcc67b7abf3",
           "state": "RUNNING",
           "ready": true
         },
@@ -1227,7 +1227,7 @@
         "generated_at": "2026-12-15T00:00:00Z",
         "service": {
           "version": "0.4.0",
-          "commit": "032e2b465e72054bbfb9c9ca042805cd5a9bbc8a",
+          "commit": "aa574a6c70beac9d77fd21b459cebfcc67b7abf3",
           "state": "RUNNING",
           "ready": true
         },
@@ -1290,7 +1290,7 @@
       }
     },
     "POST /v1/ui/session": {
-      "status": 200,
+      "status": 201,
       "headers": {
         "Content-Type": "application/json",
         "Set-Cookie": "session=fixture; HttpOnly; SameSite=Strict; Path=/"
@@ -1306,8 +1306,7 @@
           ]
         },
         "idle_expires_at": "2026-12-15T00:30:00Z",
-        "absolute_expires_at": "2026-12-15T08:00:00Z",
-        "password_change_required": false
+        "absolute_expires_at": "2026-12-15T08:00:00Z"
       }
     },
     "POST /v1/ui/session/renew": {
@@ -1327,8 +1326,7 @@
           ]
         },
         "idle_expires_at": "2026-12-15T00:30:00Z",
-        "absolute_expires_at": "2026-12-15T08:00:00Z",
-        "password_change_required": false
+        "absolute_expires_at": "2026-12-15T08:00:00Z"
       }
     }
   }

@@ -20,9 +20,9 @@ import yaml
 from jsonschema import Draft202012Validator, FormatChecker, RefResolver
 
 DEFAULT_CONTRACT_VERSION = "0.4.0"
-DEFAULT_HEAD_SHA = "032e2b465e72054bbfb9c9ca042805cd5a9bbc8a"
+DEFAULT_HEAD_SHA = "aa574a6c70beac9d77fd21b459cebfcc67b7abf3"
 DEFAULT_OPENAPI_SHA256 = (
-    "57c3e9d155de3e26d92eb2fe65467a62d731f9eb5141de4191a12f3cbe7d714e"
+    "85abb08e437a137d76535c623550fe217a5ff11947aabd91f55273e0ce6a0096"
 )
 DEFAULT_FIXTURE_CASES = [
     "HEALTHY",

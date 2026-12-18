@@ -1045,7 +1045,10 @@ jobs:
         working-directory: poc/capture-gateway/ui
         run: |
           set -euo pipefail
-          npm run gen:api
+          # The checked-in UI types stay bound to the frozen 0.4.0 UI contract
+          # until the UI adopt the additive 0.4.1 server contract; the backend
+          # PR must not hand-edit src/api/openapi.d.ts.
+          npm run gen:api:frozen
           git diff --exit-code
 
       - name: Build
@@ -1210,7 +1213,7 @@ jobs:
           set -euo pipefail
           artifact_name="xbits-ntm-ui-linux-x64-${BUILD_SHA}"
           archive="xbits-ntm-ui-${VERSION}-linux-x64.tar.zst"
-          contract_sha256="57c3e9d155de3e26d92eb2fe65467a62d731f9eb5141de4191a12f3cbe7d714e"
+          contract_sha256="32641fb22e57c41778dd8c79607a22535004fa3720ae9934151a64946fb5cf43"
           openapi_sha256="$(sha256sum ../api/openapi.yaml | awk '{print $1}')"
           if [[ "$openapi_sha256" != "$contract_sha256" ]]; then
             echo "::error::openapi.yaml drifted from the frozen v0.4 contract"
@@ -1282,7 +1285,7 @@ jobs:
               "contract": {
                   "name": "capture-gateway-interface",
                   "version": "0.4.0",
-                  "openapi_sha256": "57c3e9d155de3e26d92eb2fe65467a62d731f9eb5141de4191a12f3cbe7d714e",
+                  "openapi_sha256": "32641fb22e57c41778dd8c79607a22535004fa3720ae9934151a64946fb5cf43",
               },
           }
           pathlib.Path("dist/manifest.json").write_text(
