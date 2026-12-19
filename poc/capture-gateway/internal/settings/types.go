@@ -3,7 +3,10 @@
 // process startup snapshot and applies only the fields declared for each mode.
 package settings
 
-import "time"
+import (
+	"context"
+	"time"
+)
 
 const (
 	SettingsSchemaVersion = 1
@@ -231,7 +234,24 @@ type PlatformSettingsState struct {
 	CategoryState[PlatformSettings]
 	DefaultPort int            `json:"default_port"`
 	Health      PlatformHealth `json:"health"`
+	// PlatformIP is the saved platform egress IP literal. It is stored outside
+	// the revisioned apply state machine: saving it only records the new value,
+	// its timestamp and one audit event.
+	PlatformIP          *string    `json:"platform_ip"`
+	PlatformIPUpdatedAt *time.Time `json:"platform_ip_updated_at"`
 }
+
+// PlatformIPChange describes one saved platform-IP update for audit.
+type PlatformIPChange struct {
+	OldIP string
+	NewIP string
+	Actor string
+	At    time.Time
+}
+
+// PlatformIPAuditSink records one platform-IP change. A failure aborts the
+// save: a saved value always has its audit record.
+type PlatformIPAuditSink func(context.Context, PlatformIPChange) error
 
 type CaptureSettingsState struct {
 	CategoryState[CaptureSettings]

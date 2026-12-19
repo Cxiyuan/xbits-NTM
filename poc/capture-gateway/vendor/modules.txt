@@ -1,3 +1,8 @@
+# github.com/Cxiyuan/xbits-NTM/poc/platform-tls v0.0.0 => ../platform-tls
+## explicit; go 1.27.5
+github.com/Cxiyuan/xbits-NTM/poc/platform-tls
 # github.com/go-sql-driver/mysql v1.7.1
 ## explicit; go 1.13
 github.com/go-sql-driver/mysql
+
+# github.com/Cxiyuan/xbits-NTM/poc/platform-tls => ../platform-tls

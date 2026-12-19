@@ -3,6 +3,7 @@ package settings
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/netip"
@@ -186,6 +187,56 @@ func decodeStringArray(raw json.RawMessage, name string) ([]string, *InputError)
 		values = append(values, value)
 	}
 	return values, nil
+}
+
+// NormalizePlatformIP validates an operator-supplied platform IP literal and
+// returns its canonical netip form. Zones are rejected so the value is a pure
+// IPv4/IPv6 literal.
+func NormalizePlatformIP(value string) (string, error) {
+	trimmed := strings.TrimSpace(value)
+	if trimmed == "" {
+		return "", errors.New("platform_ip is required")
+	}
+	addr, err := netip.ParseAddr(trimmed)
+	if err != nil || addr.Zone() != "" {
+		return "", errors.New("platform_ip must be an IPv4 or IPv6 literal")
+	}
+	return addr.Unmap().String(), nil
+}
+
+// ParsePlatformIPInput recognizes the saved-platform-IP body:
+// {"platform_ip":"<literal>"}. It returns present=false when the body does not
+// contain platform_ip so the revisioned broker parser handles it unchanged.
+func ParsePlatformIPInput(body []byte) (string, bool, *InputError) {
+	object, shapeErr := parseStrictJSONObject(body)
+	if shapeErr != nil {
+		return "", false, nil
+	}
+	raw, present := object["platform_ip"]
+	if !present {
+		return "", false, nil
+	}
+	if len(object) != 1 {
+		return "", true, invalidRequest("platform_ip must be sent alone")
+	}
+	if bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
+		return "", true, invalidRequest("platform_ip must be a string")
+	}
+	var value string
+	if err := json.Unmarshal(raw, &value); err != nil {
+		return "", true, invalidRequest("platform_ip must be a string")
+	}
+	normalized, err := NormalizePlatformIP(value)
+	if err != nil {
+		return "", true, &InputError{
+			Status:   422,
+			Code:     "invalid_platform_ip",
+			Message:  err.Error(),
+			Category: CategoryPlatform,
+			Field:    "platform_ip",
+		}
+	}
+	return normalized, true, nil
 }
 
 func ParsePlatformInput(body []byte) (ParsedInput, *InputError) {

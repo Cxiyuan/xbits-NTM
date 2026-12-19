@@ -75,7 +75,8 @@ export type FeedState = components['schemas']['FeedState'];
 export type NullableCount = components['schemas']['NullableCount'];
 
 /** Probe settings contract 0.4.0 types (frozen OpenAPI bindings only). */
-export type SettingsSnapshot = components['schemas']['SettingsSnapshot'];
+type GeneratedSettingsSnapshot = components['schemas']['SettingsSnapshot'];
+type GeneratedPlatformSettingsState = components['schemas']['PlatformSettingsState'];
 export type SettingsSummary = components['schemas']['SettingsSummary'];
 export type SettingsStore = components['schemas']['SettingsStore'];
 export type SettingsCategory = components['schemas']['SettingsCategory'];
@@ -90,7 +91,19 @@ export type SettingsPermission = components['schemas']['SettingsPermission'];
 export type PrincipalRole = components['schemas']['PrincipalRole'];
 export type PlatformSettings = components['schemas']['PlatformSettings'];
 export type PlatformSettingsInput = components['schemas']['PlatformSettingsInput'];
-export type PlatformSettingsState = components['schemas']['PlatformSettingsState'];
+export type PlatformSettingsState = GeneratedPlatformSettingsState & {
+  /** Saved platform egress IP literal; null when never set. */
+  readonly platform_ip?: string | null;
+  /** Timestamp of the last successful platform-IP save. */
+  readonly platform_ip_updated_at?: string | null;
+};
+export interface PlatformIPState {
+  readonly platform_ip: string;
+  readonly platform_ip_updated_at: string;
+}
+export type SettingsSnapshot = Omit<GeneratedSettingsSnapshot, 'platform'> & {
+  readonly platform: PlatformSettingsState;
+};
 export type PlatformHealth = components['schemas']['PlatformHealth'];
 export type PlatformConnectivityTestResult =
   components['schemas']['PlatformConnectivityTestResult'];

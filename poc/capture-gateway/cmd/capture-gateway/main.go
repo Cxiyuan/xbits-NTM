@@ -237,6 +237,7 @@ func run() error {
 		logger.Info("recorder capture-attest sideband disabled by explicit capture_attestation.enabled=false")
 	}
 
+	kafkaConnectivity := settings.NewKafkaConnectivityTester(2 * time.Second)
 	settingsService := settings.NewService(settingsRepo, bootstrapSeed, settings.Hooks{
 		ApplyCaptureHotFunc:      service.ApplyCaptureSettingsHot,
 		ApplyRecordingPolicyFunc: service.ApplyRecordingSettings,
@@ -245,7 +246,8 @@ func run() error {
 		ObserveRestartFunc:       service.ObserveRestartSettings,
 		NormalizationDerivedFunc: service.NormalizationDerivedInfo,
 		SystemInfoValue:          settings.RuntimeInfoFromConfig(cfg, os.LookupEnv),
-	}, settings.NewKafkaConnectivityTester(2*time.Second))
+	}, kafkaConnectivity)
+	kafkaConnectivity.SetPlatformIPProvider(settingsService.SavedPlatformIP)
 	defer func() { _ = settingsService.Close() }()
 	if settingsStoreEnabled {
 		startSettingsRestartConfirmation(rootContext, settingsService)
@@ -282,6 +284,15 @@ func run() error {
 	}()
 
 	consoleService := buildConsoleService(rootContext, logger)
+	settingsService.SetPlatformIPAuditSink(func(ctx context.Context, change settings.PlatformIPChange) error {
+		if consoleService == nil {
+			return settings.ErrPlatformIPAuditUnavailable
+		}
+		if err := consoleService.RecordPlatformIPAudit(ctx, change.Actor, "", change.OldIP, change.NewIP, change.At); err != nil {
+			return err
+		}
+		return nil
+	})
 	handler := api.New(service, token)
 	handler.ConfigureSettings(settingsService, api.ConsoleSettingsAuthenticator(consoleService))
 	handler.ConfigureConsole(consoleService)

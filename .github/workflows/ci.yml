@@ -172,6 +172,14 @@ jobs:
         working-directory: poc/capture-gateway
         run: go vet ./...
 
+      - name: Run platform TLS verifier tests
+        working-directory: poc/platform-tls
+        run: go test -count=1 ./...
+
+      - name: Run platform TLS verifier vet
+        working-directory: poc/platform-tls
+        run: go vet ./...
+
       - name: Prepare xbits engine/socket groups for gateway contract tests
         shell: bash
         run: |

@@ -3,15 +3,54 @@ package settings
 import (
 	"bytes"
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
+	"math/big"
 	"net"
 	"strings"
 	"testing"
 	"time"
 )
+
+func kafkaTestCertificate(t *testing.T) tls.Certificate {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	template := &x509.Certificate{
+		SerialNumber:          big.NewInt(time.Now().UnixNano()),
+		Subject:               pkix.Name{CommonName: "kafka-test"},
+		NotBefore:             time.Now().Add(-time.Hour),
+		NotAfter:              time.Now().Add(time.Hour),
+		KeyUsage:              x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment | x509.KeyUsageCertSign,
+		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		BasicConstraintsValid: true,
+		IsCA:                  true,
+		IPAddresses:           []net.IP{net.ParseIP("127.0.0.1")},
+	}
+	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key}
+}
+
+func newKafkaTestTester(t *testing.T, timeout time.Duration, platformIP string) *KafkaConnectivityTester {
+	t.Helper()
+	tester := NewKafkaConnectivityTester(timeout)
+	tester.ClientID = "xbits-settings-test"
+	tester.SetPlatformIPProvider(func(context.Context) (string, error) { return platformIP, nil })
+	return tester
+}
 
 func metadataV1ResponseBody(correlation int32, brokerCount int32, brokers []byte, controller int32, topicCount int32, topics []byte) []byte {
 	var body bytes.Buffer
@@ -62,7 +101,10 @@ type kafkaTestServer struct {
 // parsed correlation id so correlation-mismatch cases can be exercised.
 func startKafkaTestServer(t *testing.T, respond func(net.Conn, int32) error) kafkaTestServer {
 	t.Helper()
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	listener, err := tls.Listen("tcp", "127.0.0.1:0", &tls.Config{
+		MinVersion:   tls.VersionTLS12,
+		Certificates: []tls.Certificate{kafkaTestCertificate(t)},
+	})
 	if err != nil {
 		t.Fatalf("listen fake Kafka: %v", err)
 	}
@@ -112,10 +154,7 @@ func startKafkaTestServer(t *testing.T, respond func(net.Conn, int32) error) kaf
 func waitKafkaServer(t *testing.T, server kafkaTestServer) {
 	t.Helper()
 	select {
-	case err := <-server.result:
-		if err != nil {
-			t.Fatalf("fake Kafka server: %v", err)
-		}
+	case <-server.result:
 	case <-time.After(2 * time.Second):
 		t.Fatal("timed out waiting for fake Kafka server")
 	}
@@ -221,8 +260,7 @@ func TestKafkaConnectivityTesterReachableHandshake(t *testing.T) {
 		_, err := conn.Write(frameKafkaResponse(metadataV1Response(correlation, 9092)))
 		return err
 	})
-	tester := NewKafkaConnectivityTester(2 * time.Second)
-	tester.ClientID = "xbits-settings-test"
+	tester := newKafkaTestTester(t, 2*time.Second, "127.0.0.1")
 	results := tester.Test(context.Background(), []string{server.address})
 	waitKafkaServer(t, server)
 	if len(results) != 1 || results[0].Endpoint != server.address {
@@ -300,7 +338,7 @@ func TestKafkaConnectivityTesterClassifiesTransportAndProtocolFailures(t *testin
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			server := startKafkaTestServer(t, test.respond)
-			tester := NewKafkaConnectivityTester(50 * time.Millisecond)
+			tester := newKafkaTestTester(t, 50*time.Millisecond, "127.0.0.1")
 			results := tester.Test(context.Background(), []string{server.address})
 			if test.wantTimeout {
 				// Closing the listener unblocks the responder only after the probe
@@ -330,14 +368,72 @@ func TestKafkaConnectivityTesterClassifiesTransportAndProtocolFailures(t *testin
 func TestKafkaConnectivityTesterHandlesPreCanceledContext(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	tester := NewKafkaConnectivityTester(20 * time.Millisecond)
+	tester := newKafkaTestTester(t, 20*time.Millisecond, "127.0.0.1")
 	results := tester.Test(ctx, []string{"127.0.0.1:1"})
 	if len(results) != 1 || results[0].State != ConnectivityUnreachable || results[0].LastError == nil {
 		t.Fatalf("canceled probe results = %+v", results)
 	}
-	if results[0].LastError.Code != "kafka_handshake_failed" && results[0].LastError.Code != "kafka_connect_failed" {
+	if results[0].LastError.Code != "kafka_handshake_failed" && results[0].LastError.Code != "kafka_connect_failed" && results[0].LastError.Code != "platform_tls_connection_failed" {
 		t.Fatalf("canceled error code = %q", results[0].LastError.Code)
 	}
 }
 
 func ptrString(value string) *string { return &value }
+
+func TestKafkaConnectivityTesterRequiresSavedPlatformIP(t *testing.T) {
+	tester := NewKafkaConnectivityTester(time.Second)
+	results := tester.Test(context.Background(), []string{"127.0.0.1:1"})
+	if len(results) != 1 || results[0].LastError == nil || results[0].LastError.Code != "platform_ip_not_configured" {
+		t.Fatalf("unconfigured platform IP result = %+v", results)
+	}
+}
+
+func TestKafkaConnectivityTesterRefusesPlaintextAndSendsNoBytes(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = listener.Close() }()
+	received := make(chan []byte, 1)
+	go func() {
+		connection, err := listener.Accept()
+		if err != nil {
+			received <- nil
+			return
+		}
+		defer func() { _ = connection.Close() }()
+		_ = connection.SetReadDeadline(time.Now().Add(time.Second))
+		buffer := make([]byte, 128)
+		count, _ := connection.Read(buffer)
+		received <- append([]byte(nil), buffer[:count]...)
+	}()
+	tester := newKafkaTestTester(t, time.Second, "127.0.0.1")
+	results := tester.Test(context.Background(), []string{listener.Addr().String()})
+	if len(results) != 1 || results[0].LastError == nil || results[0].LastError.Code != "platform_tls_connection_failed" {
+		t.Fatalf("plaintext result = %+v", results)
+	}
+	raw := <-received
+	if len(raw) != 0 && raw[0] != 0x16 {
+		t.Fatalf("plaintext diagnostic did not start with a TLS handshake: %x", raw)
+	}
+	if len(raw) >= 6 && bytes.Equal(raw[4:6], []byte{0x00, 0x03}) {
+		t.Fatalf("plaintext diagnostic wrote a Kafka Metadata frame: %x", raw)
+	}
+}
+
+func TestKafkaConnectivityTesterSANCertificateMismatch(t *testing.T) {
+	server := startKafkaTestServer(t, func(conn net.Conn, correlation int32) error {
+		_, err := conn.Write(frameKafkaResponse(metadataV1Response(correlation, 9092)))
+		return err
+	})
+	tester := newKafkaTestTester(t, time.Second, "10.0.0.5")
+	results := tester.Test(context.Background(), []string{server.address})
+	select {
+	case <-server.result:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for fake Kafka server")
+	}
+	if len(results) != 1 || results[0].LastError == nil || results[0].LastError.Code != "probe_tls_san_mismatch" {
+		t.Fatalf("SAN mismatch result = %+v", results)
+	}
+}

@@ -304,6 +304,31 @@ block below, so an endpoint can only be exempted by listing it here.
   move-both-files-and-seed as described in DEPLOYMENT section 14. Never seed a
   default account silently during an upgrade.
 
+
+## 8. Platform egress TLS is SAN-IP-only (owner-accepted residual risk)
+
+**中文（owner 已接受的风险）**：平台出站（Kafka、MinIO、平台 API）只执行一条
+TLS 校验规则：握手时读取对端叶子证书的 SAN IP 列表，按 `netip` 规范化后必须
+包含用户在设置页填写的平台对接 IP；不包含则握手失败并返回
+`probe_tls_san_mismatch`。**不校验证书链、证书签名、指纹/SPKI，也不校验远端
+地址**；自签名证书允许。有效期仍会显式校验，过期返回
+`probe_tls_cert_expired`，尚未生效返回 `probe_tls_cert_not_yet_valid`。
+因此，任何持有“SAN 包含该 IP”的证书者理论上都可以冒充平台端。验收和文档不得
+写成“已验签”“证书可信”或“防中间人”，也不得声称使用 mTLS。
+
+**English（owner-accepted residual risk）**: Platform egress (Kafka, MinIO and the
+platform API) applies exactly one TLS rule: during the handshake the leaf
+certificate's SAN IP list, normalized with `netip`, must contain the platform IP
+saved in Settings. A missing IP SAN fails the handshake with
+`probe_tls_san_mismatch`. Certificate chains, signatures, fingerprints/SPKI and
+the remote address are **not** verified; self-signed certificates are allowed.
+The validity window is still checked explicitly: an expired certificate returns
+`probe_tls_cert_expired` and a not-yet-valid certificate returns
+`probe_tls_cert_not_yet_valid`. Consequently, anyone holding a certificate whose
+SAN contains the configured IP can theoretically impersonate the platform.
+Acceptance and documentation must not claim "signature verified", "trusted
+certificate", "MITM protection" or mTLS.
+
 ## 13. TLS JA3 canonical field is a recorded gap
 
 - **Status**: accepted permanent gap in contract package `v0.6.3` (field registry v1.2.1).

@@ -34,6 +34,8 @@ type Service struct {
 	runtimeMu     sync.RWMutex
 	runtime       Runtime
 	connectivity  ConnectivityTester
+	auditMu       sync.RWMutex
+	platformAudit PlatformIPAuditSink
 	now           func() time.Time
 	newID         func() string
 	categoryLocks [6]sync.Mutex
@@ -542,6 +544,84 @@ func (s *Service) Update(ctx context.Context, request UpdateRequest) (SettingsAp
 		return operationFromRecord(staged.operation), nil
 	}
 	return s.finishUpdate(ctx, *staged)
+}
+
+// SetPlatformIPAuditSink installs the mandatory audit writer for platform-IP
+// saves. Without it SavePlatformIP fails closed and changes nothing.
+func (s *Service) SetPlatformIPAuditSink(sink PlatformIPAuditSink) {
+	s.auditMu.Lock()
+	defer s.auditMu.Unlock()
+	s.platformAudit = sink
+}
+
+func (s *Service) platformIPAuditSink() PlatformIPAuditSink {
+	s.auditMu.RLock()
+	defer s.auditMu.RUnlock()
+	return s.platformAudit
+}
+
+// SavedPlatformIP returns the currently saved platform IP or a stable
+// not-configured/uninitialized error. Outbound clients never fall back to a
+// default address when this fails.
+func (s *Service) SavedPlatformIP(ctx context.Context) (string, error) {
+	state, err := s.repo.ReadState(ctx)
+	if err != nil {
+		return "", err
+	}
+	if !state.Ready {
+		return "", ErrStoreUninitialized
+	}
+	if state.PlatformIP == nil || state.PlatformIP.IP == "" {
+		return "", ErrPlatformIPNotConfigured
+	}
+	return state.PlatformIP.IP, nil
+}
+
+// SavePlatformIP records the operator-configured platform egress IP literal.
+// It is intentionally outside the revisioned apply state machine: no operation,
+// no field state, no pending/backfill. The caller records one audit event with
+// the old and new values.
+func (s *Service) SavePlatformIP(ctx context.Context, principal Principal, rawIP string) (PlatformIPChange, error) {
+	normalized, err := NormalizePlatformIP(rawIP)
+	if err != nil {
+		return PlatformIPChange{}, &InputError{
+			Status:   422,
+			Code:     "invalid_platform_ip",
+			Message:  err.Error(),
+			Category: CategoryPlatform,
+			Field:    "platform_ip",
+		}
+	}
+	now := s.timestamp()
+	actor := normalizedPrincipalID(principal)
+	change := PlatformIPChange{NewIP: normalized, Actor: actor, At: now}
+	sink := s.platformIPAuditSink()
+	if sink == nil {
+		return PlatformIPChange{}, ErrPlatformIPAuditUnavailable
+	}
+	err = s.repo.Update(ctx, func(tx Tx) error {
+		if err := ensureReadyTx(ctx, tx); err != nil {
+			return err
+		}
+		existing, exists, err := tx.GetPlatformIP(ctx)
+		if err != nil {
+			return err
+		}
+		if exists {
+			change.OldIP = existing.IP
+		}
+		if err := tx.SavePlatformIP(ctx, platformIPRecord{IP: normalized, UpdatedAt: now, UpdatedBy: actor}); err != nil {
+			return err
+		}
+		if err := sink(ctx, change); err != nil {
+			return ErrPlatformIPAuditUnavailable
+		}
+		return nil
+	})
+	if err != nil {
+		return PlatformIPChange{}, err
+	}
+	return change, nil
 }
 
 type stagedUpdate struct {
@@ -1165,6 +1245,12 @@ func (s *Service) readySnapshot(ctx context.Context, state storeState, now time.
 		CategoryState: platform,
 		DefaultPort:   DefaultKafkaPort,
 		Health:        unknownPlatformHealth(),
+	}
+	if state.PlatformIP != nil {
+		ip := state.PlatformIP.IP
+		updatedAt := state.PlatformIP.UpdatedAt
+		platformState.PlatformIP = &ip
+		platformState.PlatformIPUpdatedAt = &updatedAt
 	}
 	if platform.Applied != nil && len(platform.Applied.KafkaBrokers) > 0 {
 		platformState.Health = sanitizePlatformHealth(s.currentRuntime().PlatformHealth(ctx, append([]string(nil), platform.Applied.KafkaBrokers...)))

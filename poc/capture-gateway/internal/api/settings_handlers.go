@@ -29,6 +29,7 @@ type SettingsService interface {
 	Update(context.Context, settings.UpdateRequest) (settings.SettingsApplyOperation, error)
 	GetOperation(context.Context, string) (settings.SettingsApplyOperation, error)
 	ConnectivityTest(context.Context, []string) (settings.PlatformConnectivityTestResult, error)
+	SavePlatformIP(context.Context, settings.Principal, string) (settings.PlatformIPChange, error)
 }
 
 // SettingsSession is the authenticated browser-session view consumed by the
@@ -120,11 +121,27 @@ func (s *Server) putPlatformSettings(writer http.ResponseWriter, request *http.R
 		s.writeSettingsError(writer, request, settings.ErrStoreUnavailable)
 		return
 	}
-	idempotencyKey, ifMatch, ok := s.requireSettingsWriteHeaders(writer, request)
+	body, ok := readSettingsBody(writer, request)
 	if !ok {
 		return
 	}
-	body, ok := readSettingsBody(writer, request)
+	if platformIP, present, inputErr := settings.ParsePlatformIPInput(body); present {
+		if inputErr != nil {
+			s.writeSettingsError(writer, request, inputErr)
+			return
+		}
+		change, err := service.SavePlatformIP(request.Context(), identity.principal, platformIP)
+		if err != nil {
+			s.writeSettingsError(writer, request, err)
+			return
+		}
+		writeJSON(writer, http.StatusOK, map[string]any{
+			"platform_ip":            change.NewIP,
+			"platform_ip_updated_at": change.At,
+		})
+		return
+	}
+	idempotencyKey, ifMatch, ok := s.requireSettingsWriteHeaders(writer, request)
 	if !ok {
 		return
 	}
@@ -492,6 +509,10 @@ func (s *Server) writeSettingsError(writer http.ResponseWriter, request *http.Re
 		writeError(writer, request, requestID, http.StatusNotFound, "settings_operation_not_found", "settings operation was not found")
 	case errors.Is(err, settings.ErrConnectivityUnavailable):
 		writeError(writer, request, requestID, http.StatusServiceUnavailable, "connectivity_test_unavailable", "connectivity test is unavailable")
+	case errors.Is(err, settings.ErrPlatformIPNotConfigured):
+		writeError(writer, request, requestID, http.StatusUnprocessableEntity, "platform_ip_not_configured", "platform_ip must be saved before platform egress is attempted")
+	case errors.Is(err, settings.ErrPlatformIPAuditUnavailable):
+		writeError(writer, request, requestID, http.StatusServiceUnavailable, "settings_audit_unavailable", "platform_ip was not saved because its audit record could not be written")
 	case errors.Is(err, settings.ErrInvalidRequest):
 		writeError(writer, request, requestID, http.StatusBadRequest, "invalid_request", "request is invalid")
 	default:
