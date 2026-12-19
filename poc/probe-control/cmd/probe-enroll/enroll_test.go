@@ -1,8 +1,15 @@
 package main
 
 import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/json"
-	"encoding/pem"
+	"math/big"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -14,7 +21,7 @@ import (
 )
 
 func TestEnrollCommandAuditAppendFailureLeavesStateUnchanged(t *testing.T) {
-	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := newEnrollTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var req probeid.EnrollmentRequest
 		_ = json.NewDecoder(r.Body).Decode(&req)
 		_ = json.NewEncoder(w).Encode(probeid.EnrollmentResponse{
@@ -52,22 +59,12 @@ func TestEnrollCommandAuditAppendFailureLeavesStateUnchanged(t *testing.T) {
 	if err := os.WriteFile(tokenFile, []byte(token+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	caFile := filepath.Join(dir, "platform-ca.pem")
-	pemBytes := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw})
-	if err := os.WriteFile(caFile, pemBytes, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	pin, err := probeid.LeafDERSHA256(server.Certificate())
-	if err != nil {
-		t.Fatal(err)
-	}
 	args := []string{
 		"--dir", dir,
 		"--url", server.URL,
 		"--probe-id", "probe-1",
 		"--probe-version", "test",
-		"--pin-sha256", pin,
-		"--ca-file", caFile,
+		"--platform-ip", "203.0.113.5",
 		"--token-file", tokenFile,
 		"--binding-epoch", "1",
 	}
@@ -88,6 +85,34 @@ func TestEnrollCommandAuditAppendFailureLeavesStateUnchanged(t *testing.T) {
 	if string(before) != string(after) {
 		t.Fatal("audit failure changed the binding")
 	}
+}
+
+func newEnrollTestServer(t *testing.T, handler http.Handler) *httptest.Server {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	template := &x509.Certificate{
+		SerialNumber:          big.NewInt(time.Now().UnixNano()),
+		Subject:               pkix.Name{CommonName: "platform-test"},
+		NotBefore:             time.Now().Add(-time.Hour),
+		NotAfter:              time.Now().Add(time.Hour),
+		KeyUsage:              x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment | x509.KeyUsageCertSign,
+		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		BasicConstraintsValid: true,
+		IsCA:                  true,
+		IPAddresses:           []net.IP{net.ParseIP("203.0.113.5")},
+	}
+	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewUnstartedServer(handler)
+	server.TLS = &tls.Config{MinVersion: tls.VersionTLS12, Certificates: []tls.Certificate{{Certificate: [][]byte{der}, PrivateKey: key}}}
+	server.StartTLS()
+	t.Cleanup(server.Close)
+	return server
 }
 
 func formatTestTime(t time.Time) string {

@@ -3,7 +3,7 @@
   "case": "STATE_STALE_OFFLINE",
   "artifact_name": "capture-gateway-ui-fixtures-0.4.1-4ea03caceef0313f490d2f22b69ff3018255e76a",
   "contract_version": "0.4.1",
-  "openapi_sha256": "370f60de6dc2c50f401392b916e0ebf30cfd1b978ddd4cca0725dd58596cd76a",
+  "openapi_sha256": "6e5efeef024e92901997a65d7a1b6178349661ae5707d7be703fa45b75b4cb61",
   "head_sha": "4ea03caceef0313f490d2f22b69ff3018255e76a",
   "generator_version": "1.1.0",
   "selection": {
@@ -980,7 +980,9 @@
             "checked_at": "2026-12-15T00:00:00Z",
             "latency_ms": 12,
             "last_error": null
-          }
+          },
+          "platform_ip": "172.16.196.77",
+          "platform_ip_updated_at": "2026-12-15T00:00:00Z"
         },
         "capture": {
           "desired_revision": 2,

@@ -2,12 +2,28 @@ package producer
 
 import (
 	"context"
+	"errors"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	platformtls "github.com/Cxiyuan/xbits-NTM/poc/platform-tls"
 	"github.com/Cxiyuan/xbits-NTM/poc/xbits-kafka-connector-gateway/internal/routing"
 )
+
+func fixedSource(ip string) platformtls.Source {
+	return platformtls.SourceFunc(func(context.Context) (string, error) { return ip, nil })
+}
+
+func newTestProducer(t *testing.T, cfg Config) *KafkaProducer {
+	t.Helper()
+	kp, err := NewKafkaProducerWithSource(cfg, fixedSource("203.0.113.5"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return kp
+}
 
 func TestConfigValidationAndDefaults(t *testing.T) {
 	cfg := Config{Brokers: []string{"127.0.0.1:9092"}}.Normalize()
@@ -23,7 +39,6 @@ func TestConfigValidationAndDefaults(t *testing.T) {
 		{Brokers: []string{""}},
 		{Brokers: []string{"127.0.0.1:9092"}, MaxAttempts: 101},
 		{Brokers: []string{"127.0.0.1:9092"}, DeliveryTimeoutMS: 300001},
-		{Brokers: []string{"127.0.0.1:9092"}, TLS: TLSConfig{Enabled: true, CertFile: "/tmp/cert.pem"}},
 		{Brokers: []string{"127.0.0.1:9092"}, SASL: SASLConfig{Mechanism: "kerberos"}},
 	}
 	for _, bad := range cases {
@@ -41,10 +56,7 @@ func TestConfigValidationAndDefaults(t *testing.T) {
 	if err := uninitialised.Probe(context.Background()); err == nil {
 		t.Fatal("Probe without client must fail")
 	}
-	kp, err := NewKafkaProducer(Config{Brokers: []string{"127.0.0.1:1"}})
-	if err != nil {
-		t.Fatalf("construct producer: %v", err)
-	}
+	kp := newTestProducer(t, Config{Brokers: []string{"127.0.0.1:1"}})
 	defer func() { _ = kp.Close() }()
 	if stats := kp.Stats(); stats.State == "ok" || stats.State != "unknown" {
 		t.Fatalf("KafkaProducer must not preset ok before probe: %+v", stats)
@@ -124,5 +136,76 @@ func TestNullProducerStatsState(t *testing.T) {
 	}
 	if stats := null.Stats(); stats.State != "unconfigured" || stats.Produced != 1 {
 		t.Fatalf("null producer stats=%+v", stats)
+	}
+}
+
+func TestPlatformIPSourceRebuildsWriterAndFailsClosed(t *testing.T) {
+	current := "203.0.113.5"
+	source := platformtls.SourceFunc(func(context.Context) (string, error) { return current, nil })
+	kp, err := NewKafkaProducerWithSource(Config{Brokers: []string{"127.0.0.1:1"}}, source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = kp.Close() }()
+	first := kp.client
+	if first == nil || kp.ip != "203.0.113.5" {
+		t.Fatalf("initial writer/ip = %v %q", first, kp.ip)
+	}
+	current = "10.0.0.5"
+	if _, err := kp.ensureClient(context.Background()); err != nil {
+		t.Fatalf("ensure new IP: %v", err)
+	}
+	if kp.client == first {
+		t.Fatal("writer was not rebuilt after IP change")
+	}
+	if kp.ip != "10.0.0.5" {
+		t.Fatalf("new platform IP = %q", kp.ip)
+	}
+	current = "not-an-ip"
+	if _, err := kp.ensureClient(context.Background()); err == nil {
+		t.Fatal("invalid source value accepted")
+	}
+	if kp.client != nil || kp.ip != "" {
+		t.Fatal("invalid source did not close/clear the writer")
+	}
+	if _, err := kp.ensureClient(context.Background()); !errors.Is(err, platformtls.ErrInvalidIP) {
+		t.Fatalf("invalid source error = %v", err)
+	}
+}
+
+func TestFileSourceChangeRebuildsKafkaWriterAndClosesOld(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "platform-tls", "platform-ip")
+	if _, err := platformtls.WriteAtomic(path, "203.0.113.5"); err != nil {
+		t.Fatal(err)
+	}
+	kp, err := NewKafkaProducerWithPath(Config{Brokers: []string{"127.0.0.1:1"}}, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = kp.Close() }()
+	first := kp.client
+	if first == nil || kp.ip != "203.0.113.5" {
+		t.Fatalf("initial writer/ip = %v %q", first, kp.ip)
+	}
+	if _, err := platformtls.WriteAtomic(path, "10.0.0.5"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := kp.ensureClient(context.Background()); err != nil {
+		t.Fatalf("ensure after file change: %v", err)
+	}
+	if kp.client == first {
+		t.Fatal("writer was not rebuilt after file inode change")
+	}
+	if kp.ip != "10.0.0.5" {
+		t.Fatalf("writer IP = %q", kp.ip)
+	}
+	if _, err := platformtls.WriteAtomic(path, ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := kp.ensureClient(context.Background()); !errors.Is(err, platformtls.ErrPlatformIPNotSet) {
+		t.Fatalf("cleared file error = %v", err)
+	}
+	if kp.client != nil {
+		t.Fatal("cleared file retained the old Kafka writer")
 	}
 }

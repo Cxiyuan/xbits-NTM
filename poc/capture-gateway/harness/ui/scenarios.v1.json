@@ -2,7 +2,7 @@
   "schema_version": 1,
   "contract_version": "0.4.0",
   "head_sha": "aa574a6c70beac9d77fd21b459cebfcc67b7abf3",
-  "openapi_sha256": "85abb08e437a137d76535c623550fe217a5ff11947aabd91f55273e0ce6a0096",
+  "openapi_sha256": "6e5efeef024e92901997a65d7a1b6178349661ae5707d7be703fa45b75b4cb61",
   "openapi_source": "contracts/openapi-v0.4.0.yaml",
   "artifact_name_template": "capture-gateway-ui-fixtures-${contract_version}-${head_sha}",
   "source_path": "poc/capture-gateway/harness/ui",

@@ -21,6 +21,7 @@ type settingsStubService struct {
 	updateFn         func(context.Context, settings.UpdateRequest) (settings.SettingsApplyOperation, error)
 	getOperationFn   func(context.Context, string) (settings.SettingsApplyOperation, error)
 	connectivityTest func(context.Context, []string) (settings.PlatformConnectivityTestResult, error)
+	savePlatformIPFn func(context.Context, settings.Principal, string) (settings.PlatformIPChange, error)
 }
 
 func (s *settingsStubService) Snapshot(ctx context.Context) (settings.SettingsSnapshot, error) {
@@ -58,6 +59,13 @@ func (s *settingsStubService) ConnectivityTest(ctx context.Context, brokers []st
 	return settings.PlatformConnectivityTestResult{}, nil
 }
 
+func (s *settingsStubService) SavePlatformIP(ctx context.Context, principal settings.Principal, platformIP string) (settings.PlatformIPChange, error) {
+	if s.savePlatformIPFn != nil {
+		return s.savePlatformIPFn(ctx, principal, platformIP)
+	}
+	return settings.PlatformIPChange{}, nil
+}
+
 type settingsTesterFunc func(context.Context, []string) []settings.EndpointConnectivityResult
 
 func (f settingsTesterFunc) Test(ctx context.Context, endpoints []string) []settings.EndpointConnectivityResult {
@@ -80,13 +88,17 @@ func newReadySettingsService(t *testing.T, hooks settings.Hooks, tester settings
 	if err := repo.MigrateAndSeed(context.Background(), seed); err != nil {
 		t.Fatalf("migrate settings memory store: %v", err)
 	}
-	return settings.NewService(repo, seed, hooks, tester)
+	svc := settings.NewService(repo, seed, hooks, tester)
+	svc.SetPlatformIPFile(t.TempDir() + "/platform-ip")
+	return svc
 }
 
 func newUninitializedSettingsService(t *testing.T) *settings.Service {
 	t.Helper()
 	seed := testSettingsSeed()
-	return settings.NewService(settings.NewMemoryRepository(), seed, nil, nil)
+	svc := settings.NewService(settings.NewMemoryRepository(), seed, nil, nil)
+	svc.SetPlatformIPFile(t.TempDir() + "/platform-ip")
+	return svc
 }
 
 func workingSettingsHooks() settings.Hooks {
@@ -202,7 +214,11 @@ func TestSettingsResponseCarriesEveryContractField(t *testing.T) {
 		}
 	}
 
-	connectivityRequest := settingsAPIRequest(http.MethodPost, "/v1/settings/platform/connectivity-test", `{"kafka_brokers":["10.0.0.8"]}`)
+	platformSave := serveSettingsRequest(server, settingsWriteRequest("/v1/settings/platform", `{"kafka_brokers":["10.0.0.8"]}`, "contract-platform", "1"))
+	if platformSave.Code != http.StatusAccepted {
+		t.Fatalf("platform save status = %d body=%s", platformSave.Code, platformSave.Body.String())
+	}
+	connectivityRequest := settingsAPIRequest(http.MethodPost, "/v1/settings/platform/connectivity-test", `{"kafka_brokers":["10.9.9.9"]}`)
 	connectivityResponse := serveSettingsRequest(server, connectivityRequest)
 	if connectivityResponse.Code != http.StatusOK {
 		t.Fatalf("connectivity status = %d body=%s", connectivityResponse.Code, connectivityResponse.Body.String())
@@ -223,7 +239,7 @@ func TestSettingsAuthorizationCookieCSRFAndPermissions(t *testing.T) {
 	connectivityCalls := 0
 	service := &settingsStubService{
 		snapshotFn: func(context.Context) (settings.SettingsSnapshot, error) {
-			return settings.SettingsSnapshot{SchemaVersion: 1}, nil
+			return settings.SettingsSnapshot{SchemaVersion: 1, Platform: settings.PlatformSettingsState{CategoryState: settings.CategoryState[settings.PlatformSettings]{Applied: &settings.PlatformSettings{KafkaBrokers: []string{"10.0.0.1:9092"}}}}}, nil
 		},
 		updateFn: func(_ context.Context, request settings.UpdateRequest) (settings.SettingsApplyOperation, error) {
 			updateCalls++
@@ -844,7 +860,7 @@ func TestSettingsEndToEndWritesPollingAndUninitialized(t *testing.T) {
 	if err := json.Unmarshal(connectivity.Body.Bytes(), &connectivityResult); err != nil {
 		t.Fatalf("decode connectivity result: %v", err)
 	}
-	if connectivityResult.State != settings.ConnectivityReachable || len(connectivityResult.Results) != 1 || connectivityResult.Results[0].Endpoint != "10.0.0.2:9092" {
+	if connectivityResult.State != settings.ConnectivityReachable || len(connectivityResult.Results) != 1 || connectivityResult.Results[0].Endpoint != "10.0.0.1:9092" {
 		t.Fatalf("connectivity result = %+v", connectivityResult)
 	}
 
@@ -893,4 +909,122 @@ func TestSettingsEndToEndWritesPollingAndUninitialized(t *testing.T) {
 		operationResponse := serveSettingsRequest(uninitializedServer, settingsAPIRequest(http.MethodGet, "/v1/settings/operations/op-missing", ""))
 		requireSettingsErrorCode(t, operationResponse, http.StatusNotFound, "settings_operation_not_found")
 	})
+}
+
+func TestPlatformIPOnlyPutSavesWithoutRevisionOrApplyState(t *testing.T) {
+	service := newReadySettingsService(t, workingSettingsHooks(), settingsTesterFunc(func(context.Context, []string) []settings.EndpointConnectivityResult { return nil }))
+	var audited []settings.PlatformIPAuditEvent
+	service.SetPlatformIPAuditSink(func(_ context.Context, event settings.PlatformIPAuditEvent) error {
+		audited = append(audited, event)
+		return nil
+	})
+	server, _ := testServer()
+	server.ConfigureSettings(service, nil)
+
+	request := settingsAPIRequest(http.MethodPut, "/v1/settings/platform", `{"platform_ip":"2001:DB8::1"}`)
+	response := serveSettingsRequest(server, request)
+	if response.Code != http.StatusOK {
+		t.Fatalf("platform IP PUT status = %d body=%s", response.Code, response.Body.String())
+	}
+	var payload map[string]any
+	if err := json.Unmarshal(response.Body.Bytes(), &payload); err != nil {
+		t.Fatal(err)
+	}
+	if payload["platform_ip"] != "2001:db8::1" {
+		t.Fatalf("platform IP response = %+v", payload)
+	}
+	if len(audited) != 2 || audited[0].Phase != settings.PlatformIPAuditIntent || audited[1].Phase != settings.PlatformIPAuditResult || audited[1].NewIP != "2001:db8::1" || audited[1].OldIP != "" {
+		t.Fatalf("audit changes = %+v", audited)
+	}
+
+	snapshot := serveSettingsRequest(server, settingsAPIRequest(http.MethodGet, "/v1/settings", ""))
+	if snapshot.Code != http.StatusOK {
+		t.Fatalf("settings snapshot status = %d", snapshot.Code)
+	}
+	var snapshotPayload struct {
+		Platform struct {
+			PlatformIP          *string `json:"platform_ip"`
+			PlatformIPUpdatedAt *string `json:"platform_ip_updated_at"`
+			DesiredRevision     *int64  `json:"desired_revision"`
+		} `json:"platform"`
+	}
+	if err := json.Unmarshal(snapshot.Body.Bytes(), &snapshotPayload); err != nil {
+		t.Fatal(err)
+	}
+	if snapshotPayload.Platform.PlatformIP == nil || *snapshotPayload.Platform.PlatformIP != "2001:db8::1" || snapshotPayload.Platform.PlatformIPUpdatedAt == nil {
+		t.Fatalf("saved platform IP = %+v", snapshotPayload.Platform)
+	}
+	if snapshotPayload.Platform.DesiredRevision == nil || *snapshotPayload.Platform.DesiredRevision != 1 {
+		t.Fatalf("platform IP-only save must not bump the revision: %+v", snapshotPayload.Platform)
+	}
+
+	invalid := serveSettingsRequest(server, settingsAPIRequest(http.MethodPut, "/v1/settings/platform", `{"platform_ip":"platform.example"}`))
+	if invalid.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("invalid platform IP status = %d body=%s", invalid.Code, invalid.Body.String())
+	}
+	envelope := decodeSettingsError(t, invalid)
+	if envelope.Error.Code != "invalid_platform_ip" {
+		t.Fatalf("invalid platform IP code = %q", envelope.Error.Code)
+	}
+
+	mixed := serveSettingsRequest(server, settingsAPIRequest(http.MethodPut, "/v1/settings/platform", `{"platform_ip":"10.0.0.5","kafka_brokers":["10.0.0.5:9092"]}`))
+	if mixed.Code != http.StatusBadRequest {
+		t.Fatalf("mixed platform IP body status = %d body=%s", mixed.Code, mixed.Body.String())
+	}
+}
+
+func TestPlatformIPAuditFailureReturns503AndLeavesValueUnchanged(t *testing.T) {
+	service := newReadySettingsService(t, workingSettingsHooks(), settingsTesterFunc(func(context.Context, []string) []settings.EndpointConnectivityResult { return nil }))
+	service.SetPlatformIPAuditSink(func(context.Context, settings.PlatformIPAuditEvent) error {
+		return settings.ErrPlatformIPAuditUnavailable
+	})
+	server, _ := testServer()
+	server.ConfigureSettings(service, nil)
+	response := serveSettingsRequest(server, settingsAPIRequest(http.MethodPut, "/v1/settings/platform", `{"platform_ip":"10.0.0.5"}`))
+	if response.Code != http.StatusServiceUnavailable {
+		t.Fatalf("audit failure status = %d body=%s", response.Code, response.Body.String())
+	}
+	envelope := decodeSettingsError(t, response)
+	if envelope.Error.Code != "settings_audit_unavailable" {
+		t.Fatalf("audit failure code = %q", envelope.Error.Code)
+	}
+	if _, err := service.SavedPlatformIP(context.Background()); !errors.Is(err, settings.ErrPlatformIPNotConfigured) {
+		t.Fatalf("audit failure saved a value: %v", err)
+	}
+}
+
+func TestPlatformIPBusyAndIndeterminateErrors(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		err     error
+		status  int
+		code    string
+		details bool
+	}{
+		{name: "busy", err: settings.ErrPlatformIPBusy, status: http.StatusConflict, code: "settings_platform_ip_busy"},
+		{name: "indeterminate", err: &settings.PlatformIPAuditIncompleteError{Reconcile: "inspect file"}, status: http.StatusServiceUnavailable, code: "settings_platform_ip_audit_incomplete", details: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			service := &settingsStubService{
+				savePlatformIPFn: func(context.Context, settings.Principal, string) (settings.PlatformIPChange, error) {
+					return settings.PlatformIPChange{}, tc.err
+				},
+			}
+			server, _ := testServer()
+			server.ConfigureSettings(service, nil)
+			response := serveSettingsRequest(server, settingsAPIRequest(http.MethodPut, "/v1/settings/platform", `{"platform_ip":"10.0.0.5"}`))
+			if response.Code != tc.status {
+				t.Fatalf("status = %d body=%s", response.Code, response.Body.String())
+			}
+			envelope := decodeSettingsError(t, response)
+			if envelope.Error.Code != tc.code {
+				t.Fatalf("code = %q", envelope.Error.Code)
+			}
+			if tc.details {
+				if envelope.Error.Details == nil || !envelope.Error.Details.Indeterminate || envelope.Error.Details.Reconcile == "" {
+					t.Fatalf("details = %+v", envelope.Error.Details)
+				}
+			}
+		})
+	}
 }

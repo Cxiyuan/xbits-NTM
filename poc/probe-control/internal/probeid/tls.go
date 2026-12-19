@@ -1,12 +1,11 @@
 package probeid
 
 import (
-	"crypto/sha256"
 	"crypto/tls"
-	"crypto/x509"
-	"encoding/hex"
 	"net/url"
 	"strings"
+
+	platformtls "github.com/Cxiyuan/xbits-NTM/poc/platform-tls"
 )
 
 // BaseControlPath is the frozen platform control prefix. Clients, mock
@@ -14,87 +13,33 @@ import (
 // rewrite is part of the contract.
 const BaseControlPath = "/v1/probe-control/v1"
 
-// PinnedTLSConfig returns a TLS client configuration that requires normal
-// certificate-chain verification and a SHA-256 pin over the leaf certificate's
-// DER bytes (cert.Raw). A missing or malformed pin is fatal; there is no
-// insecure or plaintext fallback, and SNI, hostname and SPKI are never
-// substituted for the pin.
-//
-// Transition for #117/#116: #116 (poc/platform-trust) owns LeafSHA256 as the
-// single authority. Until #116 merges, this package contains the only local
-// implementation; after #116 merges, PinnedTLSConfig must import that package
-// and delete LeafDERSHA256. There is deliberately no second SPKI path here.
-func PinnedTLSConfig(pinSHA256Hex string, roots *x509.CertPool) (*tls.Config, error) {
-	pin := strings.ToLower(strings.TrimSpace(pinSHA256Hex))
-	if len(pin) != 64 {
-		return nil, fail(CodeTLSPinInvalid, "pin")
+// PlatformTLSConfig returns the shared SAN-IP-only verifier configuration. The
+// old leaf-DER/SPKI pin is deleted: there is exactly one platform TLS decision
+// implementation in poc/platform-tls, used by Kafka, MinIO, the platform API and
+// this probe-control transport.
+func PlatformTLSConfig(platformIP string) (*tls.Config, error) {
+	verifier, err := platformtls.NewVerifier(platformIP)
+	if err != nil {
+		return nil, failWrap(CodeTLSRequired, "platform_ip", err)
 	}
-	if _, err := hex.DecodeString(pin); err != nil {
-		return nil, fail(CodeTLSPinInvalid, "pin")
-	}
-	if roots == nil {
-		system, err := x509.SystemCertPool()
-		if err != nil {
-			return nil, failWrap(CodeTLSPinInvalid, "roots", err)
-		}
-		roots = system
-	}
-	cfg := &tls.Config{
-		MinVersion: tls.VersionTLS12,
-		RootCAs:    roots,
-		VerifyConnection: func(state tls.ConnectionState) error {
-			if len(state.PeerCertificates) == 0 {
-				return fail(CodeTLSPinMismatch, "certificate")
-			}
-			got, err := LeafDERSHA256(state.PeerCertificates[0])
-			if err != nil {
-				return err
-			}
-			if !constantTimeHexEqual(got, pin) {
-				return failDetail(CodeTLSPinMismatch, "leaf_der_sha256", "leaf_der_sha256")
-			}
-			return nil
-		},
-	}
-	return cfg, nil
+	return verifier.TLSConfig(), nil
 }
 
-// requirePinnedTLSConfig rejects nil, insecure, or verifier-less TLS configs at
-// every client/enrollment constructor. Only PinnedTLSConfig (or an equivalent
-// connection verifier) may be used; there is no unpinned HTTPS path.
-func requirePinnedTLSConfig(cfg *tls.Config) error {
+// requirePlatformTLSConfig rejects nil or verifier-less TLS configurations at
+// every client/enrollment constructor. Shared verifier configs deliberately set
+// InsecureSkipVerify (chain/fingerprint are not checked); the presence of
+// VerifyConnection is the fail-closed marker.
+func requirePlatformTLSConfig(cfg *tls.Config) error {
 	if cfg == nil {
 		return fail(CodeTLSRequired, "tls")
 	}
-	if cfg.InsecureSkipVerify {
-		return failDetail(CodeTLSPinInvalid, "tls", "insecure_skip_verify")
+	if cfg.MinVersion < tls.VersionTLS12 {
+		return failDetail(CodeTLSRequired, "tls", "min_tls_1_2")
 	}
-	if cfg.VerifyConnection == nil && cfg.VerifyPeerCertificate == nil {
-		return failDetail(CodeTLSPinInvalid, "tls", "pin_verifier_required")
+	if cfg.VerifyConnection == nil {
+		return failDetail(CodeTLSVerifierInvalid, "tls", "platform_verifier_required")
 	}
 	return nil
-}
-
-// LeafDERSHA256 returns lowercase SHA-256 hex of the complete leaf
-// certificate DER bytes (cert.Raw), matching #116 platformtrust.LeafSHA256.
-// It is the sole pin primitive in this package.
-func LeafDERSHA256(cert *x509.Certificate) (string, error) {
-	if cert == nil || len(cert.Raw) == 0 {
-		return "", failDetail(CodeTLSPinMismatch, "leaf_der_sha256", "no_der")
-	}
-	sum := sha256.Sum256(cert.Raw)
-	return hex.EncodeToString(sum[:]), nil
-}
-
-func constantTimeHexEqual(a, b string) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	var diff byte
-	for i := 0; i < len(a); i++ {
-		diff |= a[i] ^ b[i]
-	}
-	return diff == 0
 }
 
 // ParseHTTPSBaseURL validates the platform base URL. Only https is accepted;

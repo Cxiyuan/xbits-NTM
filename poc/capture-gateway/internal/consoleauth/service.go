@@ -432,6 +432,37 @@ func (s *Service) SetSSH(ctx context.Context, actor, requestID string, enabled b
 	return status, nil
 }
 
+// RecordPlatformIPAudit appends one saved platform-IP record (who/when/old/new)
+// to the root-owned console audit ledger. Callers treat an error as fatal.
+func (s *Service) RecordPlatformIPAudit(_ context.Context, actor, requestID, phase, oldIP, newIP string, at time.Time) *Error {
+	action := "settings.platform_ip.saved"
+	switch phase {
+	case "intent":
+		action = "settings.platform_ip.intent"
+	case "abort":
+		action = "settings.platform_ip.aborted"
+	}
+	event := AuditEvent{
+		Actor:     AuditActor{Principal: ApplyAuditActor(actor)},
+		Action:    action,
+		Target:    "settings.platform_ip",
+		Outcome:   "succeeded",
+		RequestID: requestID,
+		Details: map[string]any{
+			"phase":  phase,
+			"old_ip": oldIP,
+			"new_ip": newIP,
+		},
+	}
+	if !at.IsZero() {
+		event.At = at.UTC()
+	}
+	if err := s.recordAudit(event); err != nil {
+		return &Error{Status: 503, Code: "console_auth_unavailable", Message: "the console audit ledger is unavailable; the platform IP audit was not recorded"}
+	}
+	return nil
+}
+
 func (s *Service) recordAudit(event AuditEvent) error {
 	if s.audit == nil || !s.audit.Ready() {
 		slog.Error("console audit ledger is unavailable", "action", event.Action)

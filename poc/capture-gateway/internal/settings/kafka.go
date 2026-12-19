@@ -12,6 +12,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	platformtls "github.com/Cxiyuan/xbits-NTM/poc/platform-tls"
 )
 
 const (
@@ -24,11 +26,13 @@ const (
 // never performs an HTTP request, follows no redirect, and never persists the
 // candidate target.
 type KafkaConnectivityTester struct {
-	Timeout     time.Duration
-	Dialer      func(context.Context, string, string) (net.Conn, error)
-	Now         func() time.Time
-	ClientID    string
-	correlation atomic.Uint32
+	Timeout      time.Duration
+	Now          func() time.Time
+	ClientID     string
+	platformIPMu sync.RWMutex
+	platformIP   func(context.Context) (string, error)
+	DialTLS      func(context.Context, string, string) (net.Conn, error)
+	correlation  atomic.Uint32
 }
 
 func NewKafkaConnectivityTester(timeout time.Duration) *KafkaConnectivityTester {
@@ -37,10 +41,35 @@ func NewKafkaConnectivityTester(timeout time.Duration) *KafkaConnectivityTester 
 	}
 	return &KafkaConnectivityTester{
 		Timeout:  timeout,
-		Dialer:   (&net.Dialer{Timeout: timeout}).DialContext,
 		Now:      func() time.Time { return time.Now().UTC() },
 		ClientID: "xbits-capture-gateway",
 	}
+}
+
+// SetPlatformIPProvider wires the saved settings.platform_ip into the
+// connectivity probe. The probe never falls back to a default address, a
+// hostname, the system trust store or plaintext.
+func (t *KafkaConnectivityTester) SetPlatformIPProvider(provider func(context.Context) (string, error)) {
+	t.platformIPMu.Lock()
+	defer t.platformIPMu.Unlock()
+	t.platformIP = provider
+}
+
+func (t *KafkaConnectivityTester) platformIPValue(ctx context.Context) (string, error) {
+	t.platformIPMu.RLock()
+	provider := t.platformIP
+	t.platformIPMu.RUnlock()
+	if provider == nil {
+		return "", ErrPlatformIPNotConfigured
+	}
+	value, err := provider(ctx)
+	if err != nil {
+		return "", err
+	}
+	if value == "" {
+		return "", ErrPlatformIPNotConfigured
+	}
+	return value, nil
 }
 
 func (t *KafkaConnectivityTester) Test(ctx context.Context, endpoints []string) []EndpointConnectivityResult {
@@ -85,13 +114,6 @@ func (t *KafkaConnectivityTester) timeout() time.Duration {
 	return defaultKafkaProbeTimeout
 }
 
-func (t *KafkaConnectivityTester) dial(ctx context.Context, endpoint string) (net.Conn, error) {
-	if t.Dialer != nil {
-		return t.Dialer(ctx, "tcp", endpoint)
-	}
-	return (&net.Dialer{Timeout: t.timeout()}).DialContext(ctx, "tcp", endpoint)
-}
-
 type kafkaProbeError struct {
 	code      string
 	message   string
@@ -104,8 +126,26 @@ func (t *KafkaConnectivityTester) probe(parent context.Context, endpoint string)
 	timeout := t.timeout()
 	ctx, cancel := context.WithTimeout(parent, timeout)
 	defer cancel()
-	conn, err := t.dial(ctx, endpoint)
+	platformIP, err := t.platformIPValue(ctx)
 	if err != nil {
+		var verifierErr *platformtls.Error
+		if errors.As(err, &verifierErr) {
+			return &kafkaProbeError{code: verifierErr.Code, message: verifierErr.Message, retryable: false}
+		}
+		return &kafkaProbeError{code: platformtls.CodePlatformIPNotConfigured, message: "platform IP is not configured; Kafka connectivity probe is refused", retryable: false}
+	}
+	verifier, err := platformtls.NewVerifier(platformIP)
+	if err != nil {
+		return &kafkaProbeError{code: platformtls.CodeOf(err), message: "platform IP is invalid; Kafka connectivity probe is refused", retryable: false}
+	}
+	if t.DialTLS != nil {
+		verifier.SetDialer(t.DialTLS)
+	}
+	conn, err := verifier.DialTLSContext(ctx, "tcp", endpoint)
+	if err != nil {
+		if code := platformtls.CodeOf(err); code != "" {
+			return &kafkaProbeError{code: code, message: "Kafka broker TLS verification failed: " + err.Error(), retryable: false}
+		}
 		return classifyKafkaTransportError(err, parent)
 	}
 	defer func() { _ = conn.Close() }()

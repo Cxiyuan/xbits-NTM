@@ -91,6 +91,7 @@ export type PrincipalRole = components['schemas']['PrincipalRole'];
 export type PlatformSettings = components['schemas']['PlatformSettings'];
 export type PlatformSettingsInput = components['schemas']['PlatformSettingsInput'];
 export type PlatformSettingsState = components['schemas']['PlatformSettingsState'];
+export type PlatformIPState = components['schemas']['PlatformIPState'];
 export type PlatformHealth = components['schemas']['PlatformHealth'];
 export type PlatformConnectivityTestResult =
   components['schemas']['PlatformConnectivityTestResult'];

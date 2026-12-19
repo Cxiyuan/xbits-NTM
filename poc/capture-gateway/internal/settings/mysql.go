@@ -67,6 +67,35 @@ func (r *MySQLRepository) Ping(ctx context.Context) error {
 	return nil
 }
 
+// LegacyPlatformIP reads the previous release's DB-stored platform_ip for the
+// one-time migration to the single file. A missing table is not an error.
+func (r *MySQLRepository) LegacyPlatformIP(ctx context.Context) (string, bool, error) {
+	if r == nil || r.db == nil {
+		return "", false, ErrStoreUnavailable
+	}
+	var value string
+	err := r.db.QueryRowContext(ctx, `SELECT platform_ip FROM settings_platform_ip WHERE id = 1 AND platform_ip IS NOT NULL AND platform_ip <> ''`).Scan(&value)
+	if errors.Is(err, sql.ErrNoRows) || isMissingSettingsTable(err) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, ErrStoreUnavailable
+	}
+	return value, true, nil
+}
+
+// DropLegacyPlatformIP removes the old DB copy after a successful one-time
+// migration so the file remains the only authority.
+func (r *MySQLRepository) DropLegacyPlatformIP(ctx context.Context) error {
+	if r == nil || r.db == nil {
+		return ErrStoreUnavailable
+	}
+	if _, err := r.db.ExecContext(ctx, `DROP TABLE IF EXISTS settings_platform_ip`); err != nil {
+		return ErrStoreUnavailable
+	}
+	return nil
+}
+
 func (r *MySQLRepository) ReadState(ctx context.Context) (storeState, error) {
 	if r == nil || r.db == nil {
 		return storeState{}, ErrStoreUnavailable

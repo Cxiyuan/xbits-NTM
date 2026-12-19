@@ -27,8 +27,8 @@ The path prefix /v1/probe-control/v1 is frozen end to end: probe client, mock
 platform, OpenAPI dependency, tests and documentation all use it. A reverse
 proxy rewrite is not part of the contract.
 
-Discovery is out of scope. The platform address, pinned TLS public key and CA
-are provisioned by the operator. A missing pin, a non-HTTPS URL, a userinfo
+Discovery is out of scope. The platform address and platform IP literal are
+provisioned by the operator. A missing/invalid platform IP, a non-HTTPS URL, a userinfo
 component or any path other than the frozen prefix is a hard configuration
 error, never a plaintext fallback.
 
@@ -258,25 +258,18 @@ Fixed verification order (first failure wins):
 
 7. TLS
 
-The client requires HTTPS with normal certificate-chain verification and a
-SHA-256 pin over the leaf certificate DER bytes (`cert.Raw`). The pin is
-mandatory; an empty/malformed pin or a nil TLS configuration is a hard error.
-`NewClient` and `NewEnrollmentClient` reject `InsecureSkipVerify` and any TLS
-configuration without a connection certificate verifier at construction; there
-is no unpinned HTTPS path. A certificate whose leaf DER differs from the pin is
-rejected; SPKI, SNI and
-hostname are never substituted for the pin. Insecure skip-verify, redirect
-following and plaintext fallback are never used. Redirects are not followed
-because the enrollment token must never be forwarded to another origin.
+The client requires HTTPS and the single shared `poc/platform-tls` verifier.
+It does not verify the certificate chain or a DER/SPKI fingerprint. There is no DER/SPKI
+pin or CA file in probe-control; the certificate's SAN IP list must contain the
+configured platform IP, chain/signature/fingerprint are not checked, expiry is
+still enforced, and a missing/invalid platform IP fails closed. There is exactly
+one certificate decision implementation in the repository.
 
-Transition note: PR #116 (`poc/platform-trust`) owns the single leaf-DER pin
-implementation (`platformtrust.LeafSHA256`). Until #116 merges, this branch
-contains the only local implementation (`LeafDERSHA256`); after #116 merges,
-this branch is rebased and imports that package, deleting the local function.
-There is no SPKI pin path in probeid. The fixed golden fixture is a
-CA:TRUE/~99-year self-signed leaf; that profile is an owner-accepted risk
-(PT-01/PT-02). Pinning proves identity, not that the certificate profile is
-safe.
+The fixed golden fixture is a CA:TRUE/~99-year self-signed leaf; that profile
+is an owner-accepted risk (PT-01/PT-02). SAN-only matching proves only that the
+configured IP appears in the leaf's IP SAN list; it does not prove the
+certificate is trustworthy or prevent an impersonator holding such a
+certificate.
 
 8. CANCELLED: ROTATION, CONSOLE RE-ENROLL AND RECOVERY
 
@@ -437,7 +430,7 @@ AC-09  Sequence read/write/validation failure returns no signature (fail closed)
 AC-10  Timestamp outside +/-300s is rejected.
 AC-11  Platform restart cannot replay a previously accepted sequence.
 AC-12  Fixed verification order; TLS failure wins over size/credential faults.
-TLS-AC-13  Missing/malformed TLS leaf-DER pin or leaf-DER mismatch fails closed.
+TLS-AC-13  Missing/invalid platform IP, SAN mismatch, expired certificate or non-TLS fails closed.
 TLS-AC-14  No HTTP/plaintext fallback and no redirect-following.
 TLS-AC-15  Wrong key_id, wrong probe_id, bad signature, wrong seq, clock skew.
 AC-16  Rate limit after request verification; 429 has Retry-After.
@@ -449,7 +442,7 @@ AC-24  Path prefix is exactly /v1/probe-control/v1; non-firewall source direct
 
 15. ADVISOR REQUIREMENTS R1..R18
 
-R1  TLS pin is mandatory and fail-closed.
+R1  Shared SAN-IP platform TLS verifier is mandatory and fail-closed.
 R2  Local key is root-only 0600 and never leaves the machine.
 R3  Public key enrollment uses a single-use token and human/API approval.
 R4  Canonical signature binds method, path?query, probe_id, key_id, time,
@@ -484,7 +477,7 @@ N9   Timestamp outside the 300s window.
 N10  Platform restart then replay.
 N11  CANCELLED: remote revocation (this version has no remote revoke).
 N12  Missing TLS.
-N13  Certificate/leaf-DER pin mismatch.
+N13  Certificate SAN IP mismatch (probe_tls_san_mismatch).
 N14  Plaintext or redirect downgrade attempt.
 N15  Concurrent requests with the same sequence; only one may commit.
 N16  Global high-water first: same key + same seq + same digest is an
@@ -505,8 +498,8 @@ Tests:      internal/probeid/*_test.go, including
             multi-generation ledger rotation and restart across 4 MiB,
             receipt byte-budget and directory-fsync EIO readback, duplicate-JSON
             rejection, TTY fallback and TLS/client 401/403 state retention.
-            TestLeafDERPinMatchesFixedPlatformTrustGolden
-            uses the same certificate fixture and positive/negative pin vectors
+            TestGoldenFixtureUsesSharedSANVerifier
+            uses the same certificate fixture and positive/negative SAN-IP vectors
             as #116. cmd/probe-enroll/enroll_test.go drives the real enroll CLI
             path with an injected audit append failure and asserts state is
             unchanged.

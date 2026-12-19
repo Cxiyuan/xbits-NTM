@@ -1,6 +1,7 @@
 package settings
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -8,12 +9,15 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"os"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 	"unicode"
 	"unicode/utf8"
+
+	platformtls "github.com/Cxiyuan/xbits-NTM/poc/platform-tls"
 )
 
 // StartupOverlay is the effective policy set used when the process starts. It
@@ -29,15 +33,19 @@ type StartupOverlay struct {
 }
 
 type Service struct {
-	repo          Repository
-	seed          BootstrapSeed
-	runtimeMu     sync.RWMutex
-	runtime       Runtime
-	connectivity  ConnectivityTester
-	now           func() time.Time
-	newID         func() string
-	categoryLocks [6]sync.Mutex
-	fallbackSeq   atomic.Uint64
+	repo           Repository
+	seed           BootstrapSeed
+	runtimeMu      sync.RWMutex
+	runtime        Runtime
+	connectivity   ConnectivityTester
+	auditMu        sync.RWMutex
+	platformAudit  PlatformIPAuditSink
+	platformIPMu   sync.Mutex
+	platformIPPath string
+	now            func() time.Time
+	newID          func() string
+	categoryLocks  [6]sync.Mutex
+	fallbackSeq    atomic.Uint64
 }
 
 func NewService(repo Repository, seed BootstrapSeed, runtime Runtime, connectivity ConnectivityTester) *Service {
@@ -542,6 +550,207 @@ func (s *Service) Update(ctx context.Context, request UpdateRequest) (SettingsAp
 		return operationFromRecord(staged.operation), nil
 	}
 	return s.finishUpdate(ctx, *staged)
+}
+
+// SetPlatformIPAuditSink installs the mandatory audit writer for platform-IP
+// saves. Without it SavePlatformIP fails closed and changes nothing.
+func (s *Service) SetPlatformIPAuditSink(sink PlatformIPAuditSink) {
+	s.auditMu.Lock()
+	defer s.auditMu.Unlock()
+	s.platformAudit = sink
+}
+
+func (s *Service) platformIPAuditSink() PlatformIPAuditSink {
+	s.auditMu.RLock()
+	defer s.auditMu.RUnlock()
+	return s.platformAudit
+}
+
+// SetPlatformIPFile overrides the single authority file (tests and packaged
+// non-default roots).
+func (s *Service) SetPlatformIPFile(path string) {
+	if strings.TrimSpace(path) == "" {
+		path = platformtls.DefaultPlatformIPFile
+	}
+	s.platformIPPath = path
+}
+
+func (s *Service) platformIPFile() string {
+	if s == nil || strings.TrimSpace(s.platformIPPath) == "" {
+		return platformtls.DefaultPlatformIPFile
+	}
+	return s.platformIPPath
+}
+
+// SavedPlatformIP reads the single authority file on every call. Missing/empty
+// means unconfigured; invalid content fails closed.
+func (s *Service) SavedPlatformIP(ctx context.Context) (string, error) {
+	if err := ctxErr(ctx); err != nil {
+		return "", err
+	}
+	value, _, err := platformtls.ReadFile(s.platformIPFile())
+	if err != nil {
+		if errors.Is(err, platformtls.ErrPlatformIPNotSet) {
+			return "", ErrPlatformIPNotConfigured
+		}
+		return "", err
+	}
+	return value, nil
+}
+
+func (s *Service) platformIPReadModel(ctx context.Context) (*string, *time.Time, error) {
+	if err := ctxErr(ctx); err != nil {
+		return nil, nil, err
+	}
+	value, updatedAt, err := platformtls.ReadFile(s.platformIPFile())
+	if err != nil {
+		if errors.Is(err, platformtls.ErrPlatformIPNotSet) {
+			return nil, nil, nil
+		}
+		return nil, nil, ErrStoreUnavailable
+	}
+	return &value, &updatedAt, nil
+}
+
+func ctxErr(ctx context.Context) error {
+	if ctx == nil {
+		return nil
+	}
+	return ctx.Err()
+}
+
+// SavePlatformIP writes the single authority file: validate -> intent audit ->
+// temp+rename+dir fsync -> result audit. Any failure before the file write means
+// "not saved"; a result-audit failure rolls the exact old bytes back and reads
+// them back. If that rollback cannot be proven, the caller gets an explicit
+// indeterminate error instead of a false "not saved".
+func (s *Service) SavePlatformIP(ctx context.Context, principal Principal, rawIP string) (PlatformIPChange, error) {
+	if !s.platformIPMu.TryLock() {
+		return PlatformIPChange{}, ErrPlatformIPBusy
+	}
+	defer s.platformIPMu.Unlock()
+	unlockFile, err := lockPlatformIPFile(s.platformIPFile())
+	if err != nil {
+		if errors.Is(err, ErrPlatformIPBusy) {
+			return PlatformIPChange{}, ErrPlatformIPBusy
+		}
+		return PlatformIPChange{}, err
+	}
+	defer unlockFile()
+	normalized, err := NormalizePlatformIP(rawIP)
+	if err != nil {
+		return PlatformIPChange{}, &InputError{
+			Status:   422,
+			Code:     "invalid_platform_ip",
+			Message:  err.Error(),
+			Category: CategoryPlatform,
+			Field:    "platform_ip",
+		}
+	}
+
+	path := s.platformIPFile()
+	oldRaw, readErr := os.ReadFile(path)
+	oldExists := readErr == nil
+	if readErr != nil && !errors.Is(readErr, os.ErrNotExist) {
+		return PlatformIPChange{}, ErrStoreUnavailable
+	}
+	oldIP := ""
+	if oldExists {
+		if normalizedOld, normErr := platformtls.NormalizePlatformIPValue(string(oldRaw)); normErr == nil {
+			oldIP = normalizedOld
+		}
+	}
+	now := s.timestamp()
+	actor := normalizedPrincipalID(principal)
+	sink := s.platformIPAuditSink()
+	if sink == nil {
+		return PlatformIPChange{}, ErrPlatformIPAuditUnavailable
+	}
+	intent := PlatformIPAuditEvent{Phase: PlatformIPAuditIntent, OldIP: oldIP, NewIP: normalized, Actor: actor, At: now}
+	if err := sink(ctx, intent); err != nil {
+		return PlatformIPChange{}, ErrPlatformIPAuditUnavailable
+	}
+	effectiveAt, err := platformtls.WriteAtomic(path, normalized)
+	if err != nil {
+		_ = sink(ctx, PlatformIPAuditEvent{Phase: PlatformIPAuditAbort, OldIP: oldIP, NewIP: normalized, Actor: actor, At: now})
+		return PlatformIPChange{}, ErrStoreUnavailable
+	}
+	change := PlatformIPChange{OldIP: oldIP, NewIP: normalized, Actor: actor, At: now, EffectiveAt: effectiveAt}
+	result := PlatformIPAuditEvent{Phase: PlatformIPAuditResult, OldIP: oldIP, NewIP: normalized, Actor: actor, At: effectiveAt}
+	if err := sink(ctx, result); err != nil {
+		rollbackErr := rollbackPlatformIP(path, oldExists, oldRaw)
+		if rollbackErr == nil {
+			return PlatformIPChange{}, ErrPlatformIPAuditUnavailable
+		}
+		return PlatformIPChange{}, &PlatformIPAuditIncompleteError{
+			Reconcile: "platform_ip file may already contain the new value; inspect " + path + " and the console audit ledger, then re-save the intended IP or run the documented audit repair",
+		}
+	}
+	return change, nil
+}
+
+func rollbackPlatformIP(path string, oldExists bool, oldRaw []byte) error {
+	var err error
+	if oldExists {
+		_, err = platformtls.WriteBytesAtomic(path, oldRaw)
+	} else {
+		err = platformtls.RemoveFile(path)
+	}
+	if err != nil {
+		return err
+	}
+	after, readErr := os.ReadFile(path)
+	if !oldExists {
+		if readErr == nil {
+			return errors.New("rollback remove left the file present")
+		}
+		if errors.Is(readErr, os.ErrNotExist) {
+			return nil
+		}
+		return readErr
+	}
+	if readErr != nil {
+		return readErr
+	}
+	if !bytes.Equal(after, oldRaw) {
+		return errors.New("rollback read-back bytes differ from the previous value")
+	}
+	return nil
+}
+
+// MigrateLegacyPlatformIP moves a previous release's settings DB value into the
+// single file exactly once. It is called at startup before the service is used.
+func MigrateLegacyPlatformIP(ctx context.Context, repo Repository, path string) error {
+	reader, ok := repo.(interface {
+		LegacyPlatformIP(context.Context) (string, bool, error)
+		DropLegacyPlatformIP(context.Context) error
+	})
+	if !ok {
+		return nil
+	}
+	value, exists, err := reader.LegacyPlatformIP(ctx)
+	if err != nil {
+		return err
+	}
+	if !exists || strings.TrimSpace(value) == "" {
+		return reader.DropLegacyPlatformIP(ctx)
+	}
+	normalized, err := NormalizePlatformIP(value)
+	if err != nil {
+		return err
+	}
+	if normalized == "" {
+		return reader.DropLegacyPlatformIP(ctx)
+	}
+	if _, _, readErr := platformtls.ReadFile(path); readErr == nil {
+		return reader.DropLegacyPlatformIP(ctx)
+	} else if !errors.Is(readErr, platformtls.ErrPlatformIPNotSet) {
+		return readErr
+	}
+	if _, err := platformtls.WriteAtomic(path, normalized); err != nil {
+		return err
+	}
+	return reader.DropLegacyPlatformIP(ctx)
 }
 
 type stagedUpdate struct {
@@ -1112,10 +1321,13 @@ func (s *Service) uninitializedSnapshot(ctx context.Context, now time.Time) Sett
 		Summary: emptySummary(StoreUninitialized, now),
 	}
 	snapshot.SystemInfo = s.systemInfo(ctx, nil)
+	platformIP, platformIPUpdatedAt, _ := s.platformIPReadModel(ctx)
 	snapshot.Platform = PlatformSettingsState{
-		CategoryState: unknownCategoryState[PlatformSettings](CategoryPlatform),
-		DefaultPort:   DefaultKafkaPort,
-		Health:        unknownPlatformHealth(),
+		CategoryState:       unknownCategoryState[PlatformSettings](CategoryPlatform),
+		DefaultPort:         DefaultKafkaPort,
+		Health:              unknownPlatformHealth(),
+		PlatformIP:          platformIP,
+		PlatformIPUpdatedAt: platformIPUpdatedAt,
 	}
 	snapshot.Capture = CaptureSettingsState{CategoryState: unknownCategoryState[CaptureSettings](CategoryCapture)}
 	snapshot.Recording = RecordingSettingsState{CategoryState: unknownCategoryState[RecordingSettings](CategoryRecording)}
@@ -1166,6 +1378,12 @@ func (s *Service) readySnapshot(ctx context.Context, state storeState, now time.
 		DefaultPort:   DefaultKafkaPort,
 		Health:        unknownPlatformHealth(),
 	}
+	platformIP, platformIPUpdatedAt, err := s.platformIPReadModel(ctx)
+	if err != nil {
+		return SettingsSnapshot{}, err
+	}
+	platformState.PlatformIP = platformIP
+	platformState.PlatformIPUpdatedAt = platformIPUpdatedAt
 	if platform.Applied != nil && len(platform.Applied.KafkaBrokers) > 0 {
 		platformState.Health = sanitizePlatformHealth(s.currentRuntime().PlatformHealth(ctx, append([]string(nil), platform.Applied.KafkaBrokers...)))
 	}

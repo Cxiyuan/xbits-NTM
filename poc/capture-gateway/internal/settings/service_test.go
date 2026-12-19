@@ -3,6 +3,7 @@ package settings
 import (
 	"context"
 	"errors"
+	"path/filepath"
 	"reflect"
 	"testing"
 	"time"
@@ -25,6 +26,7 @@ func newSeededSettingsService(t *testing.T, hooks Hooks, tester ConnectivityTest
 	}
 	svc := NewService(repo, seed, hooks, tester)
 	svc.now = func() time.Time { return settingsTestNow }
+	svc.SetPlatformIPFile(filepath.Join(t.TempDir(), "platform-ip"))
 	return svc, repo
 }
 

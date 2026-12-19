@@ -10,6 +10,7 @@ import {
 import type {
   ApplyMode,
   OperationError,
+  PlatformIPState,
   ProbeConfigCategory,
   SettingsApplyOperation,
   SettingsApplyState,
@@ -17,6 +18,8 @@ import type {
   SettingsFieldState,
   SettingsSnapshot,
 } from '../api/types';
+import { API_PATHS } from '../api/types';
+import { useWriteSubmission } from '../api/useWriteSubmission';
 import { hasSettingsPermission } from '../auth/permissions';
 import { useSession } from '../auth/useSession';
 import { PageLayout, PageSection } from '../components/PageLayout';
@@ -478,6 +481,8 @@ export function SettingsPage() {
   const [operationTimedOut, setOperationTimedOut] = useState(false);
   const [operationPollError, setOperationPollError] = useState<ApiError | null>(null);
   const [manualRefreshing, setManualRefreshing] = useState(false);
+  const [platformIPInput, setPlatformIPInput] = useState('');
+  const platformIPWrite = useWriteSubmission<PlatformIPState>();
 
   const refreshSettingsOnce = useCallback(async (): Promise<void> => {
     try {
@@ -871,6 +876,12 @@ export function SettingsPage() {
           <MetaItem label="last_error" testId="platform-last-error">
             <FieldStateLastError error={platform.last_error} />
           </MetaItem>
+          <MetaItem label="平台对接 IP" testId="platform-ip">
+            {platform.platform_ip ?? '未配置'}
+          </MetaItem>
+          <MetaItem label="平台对接 IP 更新时间" testId="platform-ip-updated-at">
+            {formatTimestamp(platform.platform_ip_updated_at)}
+          </MetaItem>
           <MetaItem label="desired.kafka_brokers" testId="platform-desired-brokers">
             {displayValue(platformDesired?.kafka_brokers, uninitialized)}
           </MetaItem>
@@ -889,6 +900,56 @@ export function SettingsPage() {
             </MetaItem>
           ) : null}
         </SettingsMetaGrid>
+        {canWrite && !uninitialized ? (
+          <div className="settings-form" data-testid="platform-ip-form">
+            <div className="section-subtitle">平台对接 IP</div>
+            <div className="settings-hint">
+              只校验对端证书 SAN IP 列表是否包含此 IP；不校验证书链或指纹。
+            </div>
+            <div className="settings-field">
+              <input
+                className="settings-input"
+                value={platformIPInput}
+                placeholder="例如 172.16.196.77 或 2001:db8::1"
+                onChange={(event) => setPlatformIPInput(event.target.value)}
+                disabled={writesDisabled || platformIPWrite.state.status === 'submitting'}
+                data-testid="platform-ip-input"
+              />
+              <Button
+                size="small"
+                htmlType="button"
+                disabled={
+                  writesDisabled ||
+                  platformIPWrite.state.status === 'submitting' ||
+                  platformIPInput.trim() === ''
+                }
+                onClick={() => {
+                  void platformIPWrite.submit(
+                    {
+                      method: 'PUT',
+                      path: API_PATHS.platformSettings,
+                      body: { platform_ip: platformIPInput.trim() },
+                    },
+                    {
+                      onSuccess: () => {
+                        setPlatformIPInput('');
+                        void refreshSettingsOnce();
+                      },
+                    },
+                  );
+                }}
+                data-testid="platform-ip-save"
+              >
+                保存 IP
+              </Button>
+            </div>
+            {platformIPWrite.state.errorInfo === null ? null : (
+              <div className="write-error" role="alert" data-testid="platform-ip-error">
+                {platformIPWrite.state.errorInfo.code}: {platformIPWrite.state.errorInfo.message}
+              </div>
+            )}
+          </div>
+        ) : null}
         <div
           className="settings-health"
           data-testid="platform-health"

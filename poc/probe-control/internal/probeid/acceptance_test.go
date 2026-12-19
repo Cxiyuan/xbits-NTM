@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"net/http"
-	"net/http/httptest"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -165,7 +164,7 @@ func TestAcceptanceAC01ToAC24(t *testing.T) {
 		}
 	})
 	t.Run("AC-13 TLS pin fail closed", func(t *testing.T) {
-		if _, err := PinnedTLSConfig("", nil); CodeOf(err) != CodeTLSPinInvalid {
+		if _, err := PlatformTLSConfig(""); CodeOf(err) != CodeTLSRequired {
 			t.Fatalf("code = %q", CodeOf(err))
 		}
 	})
@@ -210,7 +209,7 @@ func TestAcceptanceAC01ToAC24(t *testing.T) {
 	})
 	t.Run("AC-23 401/403 unsigned keeps state", func(t *testing.T) {
 		handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusUnauthorized) })
-		server := httptest.NewTLSServer(handler)
+		server := newPlatformTLSTestServer(t, handler)
 		defer server.Close()
 		c, _ := newSignedTestClient(t, server, handler)
 		before := c.Binding()
