@@ -822,7 +822,35 @@ func replaceGenerationFile(t *testing.T, path string) {
 
 func TestAuditTailCacheDetectsMiddleGenerationReplaced(t *testing.T) {
 	l, path := auditWithSealedGenerations(t)
-	replaceGenerationFile(t, path+".2")
+	middle := path + ".2"
+	dir := filepath.Dir(path)
+	fileInfo, err := os.Stat(middle)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dirInfo, err := os.Stat(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(middle)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmp := middle + ".replace-tmp"
+	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// Rename-overwrite creates a new inode, then restore both the generation
+	// and the directory mtime; ctime still changes and the digest must catch it.
+	if err := os.Rename(tmp, middle); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(middle, fileInfo.ModTime(), fileInfo.ModTime()); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(dir, dirInfo.ModTime(), dirInfo.ModTime()); err != nil {
+		t.Fatal(err)
+	}
 	assertGenerationSetChanged(t, l, path)
 }
 

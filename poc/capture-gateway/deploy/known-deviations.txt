@@ -426,9 +426,9 @@ block below, so an endpoint can only be exempted by listing it here.
   about 227 ms); in single-writer steady state Append does not grow with total
   history. Any external active-identity change (size/device/inode/mtime/ctime)
   triggers one bounded full-chain validation; directory mtime/ctime changes
-  trigger a full-generation digest comparison (name plus dev/inode/size/mtime
-  for every generation), so a middle generation replaced by a same-size new
-  inode is detected. A changed digest is a hard pre-write
+  trigger a full-generation digest comparison (name plus dev/inode/size/mtime/
+  ctime for every generation), so a middle generation replaced by a new inode,
+  or with changed mtime/ctime, is detected. A changed digest is a hard pre-write
   `audit: generation_set_changed` with no write and no tail advance.
   Steady-state Append stats only the active file and directory; cross-instance
   interleaving is a safety net and costs one full read per external change. This is a consistency check, not tamper-proofing. A crashed rotation

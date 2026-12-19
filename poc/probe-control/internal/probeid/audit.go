@@ -118,21 +118,6 @@ type auditDirIdentity struct {
 	ctime int64
 }
 
-func auditSealedFileIdentity(path string) (dev, ino uint64, size, mtime int64, err error) {
-	info, statErr := os.Lstat(path)
-	if errors.Is(statErr, os.ErrNotExist) {
-		return 0, 0, 0, 0, nil
-	}
-	if statErr != nil {
-		return 0, 0, 0, 0, failWrap(CodeAuditFailed, "audit.generation.stat", statErr)
-	}
-	size, mtime = info.Size(), info.ModTime().UnixNano()
-	if st, ok := info.Sys().(*syscall.Stat_t); ok {
-		dev, ino = uint64(st.Dev), uint64(st.Ino)
-	}
-	return dev, ino, size, mtime, nil
-}
-
 func (l *AuditLog) activeIdentityLocked() (auditActiveIdentity, error) {
 	info, err := os.Stat(l.path)
 	if errors.Is(err, os.ErrNotExist) {
@@ -163,9 +148,9 @@ func (l *AuditLog) dirIdentityLocked() (auditDirIdentity, error) {
 }
 
 // generationDigestLocked is the full sealed-generation identity: generation
-// name plus dev/inode/size/mtime for every generation. It is only computed when
-// the directory identity changes (or on Open/ReadAll/self-rotation), keeping
-// steady-state append to two stat calls.
+// name plus dev/inode/size/mtime/ctime for every generation. It is only computed
+// when the directory identity changes (or on Open/ReadAll/self-rotation),
+// keeping steady-state append to two stat calls.
 func (l *AuditLog) generationDigestLocked() (string, error) {
 	gens, err := l.generationsLocked()
 	if err != nil {
@@ -186,10 +171,12 @@ func (l *AuditLog) generationDigestLocked() (string, error) {
 			return "", failWrap(CodeAuditFailed, "audit.generation.stat", err)
 		}
 		var dev, ino uint64
+		var ctime int64
 		if st, ok := info.Sys().(*syscall.Stat_t); ok {
 			dev, ino = uint64(st.Dev), uint64(st.Ino)
+			ctime = st.Ctim.Sec*1e9 + st.Ctim.Nsec
 		}
-		fmt.Fprintf(h, "%d:%d:%d:%d:%d\n", n, dev, ino, info.Size(), info.ModTime().UnixNano())
+		fmt.Fprintf(h, "%d:%d:%d:%d:%d:%d\n", n, dev, ino, info.Size(), info.ModTime().UnixNano(), ctime)
 	}
 	return hex.EncodeToString(h.Sum(nil)), nil
 }

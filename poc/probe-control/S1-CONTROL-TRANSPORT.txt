@@ -348,8 +348,9 @@ cost does not grow with total history. Any external active-identity change
 (size/device/inode/mtime/ctime) triggers one bounded full-chain validation;
 chmod/chown/rsync touching ctime only causes a re-read, not a hard error. The
 directory identity also includes mtime and ctime; when it changes, a
-full-generation digest (each generation name plus dev/inode/size/mtime) is
-compared, so a middle generation replaced by a same-size new inode is detected.
+full-generation digest (each generation name plus dev/inode/size/mtime/ctime)
+is compared, so a middle generation replaced by a new inode, or with changed
+mtime/ctime, is detected.
 A changed generation digest is a hard pre-write error
 `audit: generation_set_changed` because the retained prefix is gone; no byte is
 written and the tail does not advance. Steady-state Append stats only the
