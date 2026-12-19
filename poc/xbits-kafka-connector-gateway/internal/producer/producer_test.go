@@ -324,7 +324,10 @@ func TestEnsureClientGenerationChangeDoesNotDeadlock(t *testing.T) {
 	done := make(chan error, 1)
 	go func() { _, err := producer.ensureClient(context.Background()); done <- err }()
 	select {
-	case <-done:
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("ensureClient error after generation change: %v", err)
+		}
 		if !racing.triggered {
 			t.Fatal("generation change was not triggered inside ensureClient")
 		}
