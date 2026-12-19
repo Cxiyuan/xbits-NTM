@@ -910,7 +910,14 @@ ledger, rotates the over-limit active generation and validates the preserved
 cross-generation chain. If it reports `audit: generation_too_large`, stop the
 service, preserve every `probe-identity-audit.jsonl*` generation, back up the
 whole set and restore the last known-good ledger; deletion of any generation
-file is unsupported, so never edit or delete one generation by hand. At the
+file is unsupported, so never edit or delete one generation by hand and never
+chmod, chown or utimensat a sealed `probe-identity-audit.jsonl.N` generation or
+rewrite one in place: the full-generation digest covers ctime, so any of those
+changes makes the stored digest stale and the next directory-identity change
+fails closed with `audit: generation_set_changed`. After that error every
+Append fails closed; recover by restarting the service, or by running
+`probe-enroll audit-repair --dir /var/lib/xbits-ntm/control` first to confirm
+the preserved generation set still validates and then restarting. At the
 deployment retention threshold, back up the whole set and restore the whole set
 or perform a formal reset/rebuild; `audit-repair` only rotates/validates, it
 does not archive or delete sealed generations. In single-writer steady state

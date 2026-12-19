@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -850,6 +851,86 @@ func TestAuditTailCacheDetectsMiddleGenerationReplaced(t *testing.T) {
 	}
 	if err := os.Chtimes(dir, dirInfo.ModTime(), dirInfo.ModTime()); err != nil {
 		t.Fatal(err)
+	}
+	assertGenerationSetChanged(t, l, path)
+}
+
+func fileCtimeNanos(t *testing.T, path string) int64 {
+	t.Helper()
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, ok := info.Sys().(*syscall.Stat_t)
+	if !ok {
+		t.Fatalf("%s has no syscall stat identity", path)
+	}
+	return st.Ctim.Sec*1e9 + st.Ctim.Nsec
+}
+
+// TestAuditTailCacheDetectsSealedGenerationCtimeOnlyRewrite covers the narrowest
+// sealed-generation mutation: an in-place rewrite that keeps the same inode,
+// size and mtime, and then restores the directory mtime so the directory
+// identity differs only by ctime. The full-generation digest is the only
+// detector here, and it must therefore include the generation ctime; with
+// ctime removed from the digest this case is silently accepted.
+func TestAuditTailCacheDetectsSealedGenerationCtimeOnlyRewrite(t *testing.T) {
+	l, path := auditWithSealedGenerations(t)
+	target := path + ".2"
+	dir := filepath.Dir(path)
+	fileInfo, err := os.Stat(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dirInfo, err := os.Stat(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	beforeCtime := fileCtimeNanos(t, target)
+	time.Sleep(2 * time.Millisecond)
+	// In-place rewrite: same path, same inode, byte-identical payload.
+	f, err := os.OpenFile(target, os.O_WRONLY|os.O_TRUNC, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.Write(raw); err != nil {
+		_ = f.Close()
+		t.Fatal(err)
+	}
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	// Restore the mtimes the tail cache saw, for the generation and for the
+	// directory, so ctime is the only identity component that still differs.
+	if err := os.Chtimes(target, fileInfo.ModTime(), fileInfo.ModTime()); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(dir, dirInfo.ModTime(), dirInfo.ModTime()); err != nil {
+		t.Fatal(err)
+	}
+	after, err := os.Stat(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !os.SameFile(fileInfo, after) {
+		t.Fatal("in-place rewrite replaced the inode")
+	}
+	if after.Size() != fileInfo.Size() {
+		t.Fatalf("in-place rewrite changed the size: %d -> %d", fileInfo.Size(), after.Size())
+	}
+	if !after.ModTime().Equal(fileInfo.ModTime()) {
+		t.Fatalf("mtime was not restored: %v -> %v", fileInfo.ModTime(), after.ModTime())
+	}
+	if got := fileCtimeNanos(t, target); got == beforeCtime {
+		t.Fatalf("ctime did not change (%d); the case would not exercise ctime", got)
 	}
 	assertGenerationSetChanged(t, l, path)
 }
