@@ -514,6 +514,10 @@ x-settings-policy:
         state_machine: outside-desired-applied-operation
         effect: none; verifier-dual-read-fails-closed-on-mismatch
         saved_projection: saved_platform_ip
+        saved_fields: [saved_platform_ip, saved_platform_ip_updated_at, saved_platform_ip_updated_by]
+        state_representation: separate-saved-field-no-revision
+        concurrent_writes: last-write-wins-audited-old-new
+        readback_response: 200-PlatformSettingsState
         bound_projection: bound_platform_ip
       audit_actions: [platform_trust_probe, bind_requested, bind_rejected, revoke_requested, revoke_rejected, platform_trust_ip_changed, platform_trust_apply_result, apply_failed]
   categories:
@@ -849,6 +853,14 @@ paths:
           application/json:
             schema: {$ref: "#/components/schemas/PlatformSettingsInput"}
       responses:
+        "200":
+          description: >-
+            Only platform_ip changed (or brokers already equal the saved
+            target): the value was saved and the read-back document is
+            returned. No operation is created and applied_revision is unchanged.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/PlatformSettingsState"}
         "202":
           description: >-
             Settings change accepted. If the returned state is already terminal
@@ -3477,7 +3489,7 @@ components:
     PlatformSettingsState:
       type: object
       additionalProperties: false
-      required: [desired_revision, applied_revision, source, apply_state, desired, applied, field_states, updated_at, updated_by, applied_at, last_error, default_port, health, platform_tls_bound, bound_platform_ip, saved_platform_ip, platform_tls_leaf_sha256, last_apply_outcome, last_apply_reason, last_apply_at, last_apply_intent_sha256, last_apply_result_unknown, platform_tls_spki_sha256, platform_tls_serial_number, platform_tls_sans, platform_tls_not_before, platform_tls_not_after, platform_tls_bound_at, platform_tls_actor, platform_tls_probe_port, platform_tls_last_error]
+      required: [desired_revision, applied_revision, source, apply_state, desired, applied, field_states, updated_at, updated_by, applied_at, last_error, default_port, health, platform_tls_bound, bound_platform_ip, saved_platform_ip, saved_platform_ip_state, saved_platform_ip_updated_at, saved_platform_ip_updated_by, platform_tls_leaf_sha256, last_apply_outcome, last_apply_reason, last_apply_at, last_apply_intent_sha256, last_apply_result_unknown, platform_tls_spki_sha256, platform_tls_serial_number, platform_tls_sans, platform_tls_not_before, platform_tls_not_after, platform_tls_bound_at, platform_tls_actor, platform_tls_probe_port, platform_tls_last_error]
       properties:
         desired_revision: {type: [integer, "null"], minimum: 1}
         applied_revision: {type: [integer, "null"], minimum: 1}
@@ -3525,7 +3537,17 @@ components:
           description: Trust record platform IP (read-only).
         saved_platform_ip:
           type: [string, "null"]
-          description: Saved settings platform_ip projection (read-only; outside desired/applied state).
+          description: Saved settings platform_ip (read-only; empty string means explicitly cleared).
+        saved_platform_ip_state:
+          type: [string, "null"]
+          enum: [unset, set, cleared, null]
+          description: Tri-state of the saved value; cleared is distinct from never set.
+        saved_platform_ip_updated_at:
+          oneOf:
+            - $ref: "#/components/schemas/Timestamp"
+            - type: "null"
+        saved_platform_ip_updated_by:
+          type: [string, "null"]
         platform_tls_leaf_sha256:
           type: [string, "null"]
           pattern: "^[0-9a-f]{64}$"

@@ -99,6 +99,8 @@ export interface PlatformTrustProjection {
   readonly platform_tls_bound?: boolean;
   readonly bound_platform_ip?: string | null;
   readonly saved_platform_ip?: string | null;
+  readonly saved_platform_ip_updated_at?: string | null;
+  readonly saved_platform_ip_updated_by?: string | null;
   readonly platform_ip?: string | null;
   readonly platform_tls_leaf_sha256?: string | null;
   readonly platform_tls_spki_sha256?: string | null;

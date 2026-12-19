@@ -1101,7 +1101,7 @@ jobs:
       - name: Pin the frozen UI contract before generation
         working-directory: poc/capture-gateway/ui
         env:
-          FROZEN_OPENAPI_SHA256: aebfb50f47235662510cdbd53b542ecbab0fb8f025c45e77f0c092cb477db47b
+          FROZEN_OPENAPI_SHA256: 8159efd626c356c89d489a1910dbf3a0b2610bbe79821d0fa3342fb581bce118
         run: |
           set -euo pipefail
           printf '%s  %s\n' "$FROZEN_OPENAPI_SHA256" \

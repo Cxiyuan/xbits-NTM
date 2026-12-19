@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"reflect"
 	"strconv"
 	"strings"
 
@@ -193,10 +194,35 @@ func (s *Server) putPlatformSettings(writer http.ResponseWriter, request *http.R
 			return
 		}
 	}
+	if strings.TrimSpace(string(rest)) == "{}" {
+		readback, snapErr := service.Snapshot(request.Context())
+		if snapErr != nil {
+			s.writeSettingsError(writer, request, snapErr)
+			return
+		}
+		writeJSON(writer, http.StatusOK, readback.Platform)
+		return
+	}
 	parsed, inputErr := settings.ParsePlatformInput(rest)
 	if inputErr != nil {
 		s.writeSettingsError(writer, request, inputErr)
 		return
+	}
+	if savedIP != nil {
+		readback, snapErr := service.Snapshot(request.Context())
+		if snapErr != nil {
+			s.writeSettingsError(writer, request, snapErr)
+			return
+		}
+		desiredBrokers := []string(nil)
+		if readback.Platform.Desired != nil {
+			desiredBrokers = readback.Platform.Desired.KafkaBrokers
+		}
+		requestedBrokers, _ := parsedPlatformBrokers(parsed)
+		if reflect.DeepEqual(desiredBrokers, requestedBrokers) {
+			writeJSON(writer, http.StatusOK, readback.Platform)
+			return
+		}
 	}
 	operation, err := service.Update(request.Context(), settings.UpdateRequest{
 		Category:       parsed.Category,

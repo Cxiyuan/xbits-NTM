@@ -638,7 +638,6 @@ func (s *Service) finishUpdate(ctx context.Context, staged stagedUpdate) (Settin
 	anyFailure := false
 	var firstFailure *OperationError
 	anyPendingRestart := false
-	allApplied := true
 	for _, field := range staged.fieldStates {
 		if _, changed := failures[field.Field]; changed {
 			field.ApplyState = ApplyFailed
@@ -655,9 +654,6 @@ func (s *Service) finishUpdate(ctx context.Context, staged stagedUpdate) (Settin
 		}
 		if field.ApplyState == ApplyPending && field.ApplyMode == ApplyRestart {
 			anyPendingRestart = true
-		}
-		if field.ApplyState != ApplyApplied {
-			allApplied = false
 		}
 		finalFields = append(finalFields, field)
 	}
@@ -680,7 +676,7 @@ func (s *Service) finishUpdate(ctx context.Context, staged stagedUpdate) (Settin
 		}
 	}
 	anyAccepted := false
-	allApplied = true
+	allApplied := true
 	for _, field := range finalFields {
 		if field.ApplyState == ApplyAccepted {
 			anyAccepted = true
@@ -1611,6 +1607,12 @@ func (s *Service) applyPlatformTrust(ctx context.Context, state *PlatformSetting
 	state.PlatformTrustBound = status.Bound
 	state.BoundPlatformIP = sanitizeOptionalBoundedString(status.PlatformIP, 64)
 	state.SavedPlatformIP = sanitizeOptionalBoundedString(status.SavedPlatformIP, 64)
+	state.SavedPlatformIPState = sanitizeOptionalBoundedString(status.SavedPlatformIPState, 16)
+	state.SavedPlatformIPUpdatedBy = sanitizeOptionalBoundedString(status.SavedPlatformIPUpdatedBy, 200)
+	if status.SavedPlatformIPUpdatedAt != nil && !status.SavedPlatformIPUpdatedAt.IsZero() {
+		value := status.SavedPlatformIPUpdatedAt.UTC()
+		state.SavedPlatformIPUpdatedAt = &value
+	}
 	state.PlatformTLSLeafSHA256 = sanitizeLowerHex(status.LeafSHA256, 64)
 	state.PlatformTLSSPKISHA256 = sanitizeLowerHex(status.SPKISHA256, 64)
 	state.PlatformTLSSerialNumber = sanitizeOptionalBoundedString(status.SerialNumber, 128)

@@ -8,7 +8,7 @@ import {
   type PlatformTrustAccepted,
   type PlatformTrustProbe,
 } from '../api/types';
-import { formatTimestamp } from '../format';
+import { UNKNOWN_LABEL, formatTimestamp } from '../format';
 import { UnknownValue } from './UnknownValue';
 
 export interface PlatformTrustPanelProps {
@@ -131,7 +131,20 @@ export function PlatformTrustPanel({
       <dl className="detail-grid settings-meta">
         <div>
           <dt>已保存 platform_ip（只读）</dt>
-          <dd data-testid="platform-trust-ip">{savedTarget === '' ? '未配置（需在设置中保存）' : savedTarget}</dd>
+          <dd data-testid="platform-trust-ip">
+            {platform.saved_platform_ip_state === 'cleared'
+              ? '已显式清空（出站 fail-closed）'
+              : savedTarget === ''
+                ? '未配置（需在设置中保存）'
+                : savedTarget}
+          </dd>
+        </div>
+        <div>
+          <dt>saved_platform_ip 更新时间/人</dt>
+          <dd data-testid="platform-trust-saved-meta">
+            {formatTimestamp(platform.saved_platform_ip_updated_at)} ·{' '}
+            {platform.saved_platform_ip_updated_by ?? UNKNOWN_LABEL}
+          </dd>
         </div>
         <div>
           <dt>叶子 DER SHA-256</dt>

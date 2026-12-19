@@ -252,7 +252,7 @@ func TestPlatformWriteReplayConflictNoOpAndStale(t *testing.T) {
 	}
 	// kafka_brokers stays ACCEPTED (never APPLIED), so a repeated write is a
 	// new ACCEPTED operation rather than an APPLIED no-op.
-	if noop.State != OperationAccepted || noop.DesiredRevision != 3 || !reflect.DeepEqual(noop.ChangedFields, []string{"kafka_brokers"}) || applyCalls != 2 {
+	if noop.State != OperationAccepted || noop.DesiredRevision != 2 || !reflect.DeepEqual(noop.ChangedFields, []string{"kafka_brokers"}) || applyCalls != 2 {
 		t.Fatalf("repeated accepted operation = %+v applyCalls=%d", noop, applyCalls)
 	}
 
@@ -263,7 +263,7 @@ func TestPlatformWriteReplayConflictNoOpAndStale(t *testing.T) {
 	if snapshot.Platform.Desired == nil || !reflect.DeepEqual(snapshot.Platform.Desired.KafkaBrokers, []string{"10.0.0.1:9092"}) {
 		t.Fatalf("platform state = %+v", snapshot.Platform)
 	}
-	if *snapshot.Platform.DesiredRevision != 3 || *snapshot.Platform.AppliedRevision != 1 || snapshot.Platform.ApplyState != ApplyAccepted {
+	if *snapshot.Platform.DesiredRevision != 2 || *snapshot.Platform.AppliedRevision != 1 || snapshot.Platform.ApplyState != ApplyAccepted {
 		t.Fatalf("platform revisions/states = %+v", snapshot.Platform)
 	}
 	if snapshot.Platform.UpdatedBy == nil || *snapshot.Platform.UpdatedBy != "tester" || snapshot.Platform.Source == nil || *snapshot.Platform.Source != SourceMySQL {

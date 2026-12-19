@@ -482,17 +482,6 @@ func validateStoredCategory(category Category, raw []byte) (map[string]any, erro
 	if err != nil || stored == nil {
 		return nil, ErrStoreUnavailable
 	}
-	if category == CategoryPlatform {
-		if value, exists := stored["platform_ip"]; exists && value == nil {
-			delete(stored, "platform_ip")
-		}
-		if _, exists := stored["platform_ip"]; !exists {
-			stored["platform_ip"] = ""
-		}
-		if _, exists := parsed.Values["platform_ip"]; !exists {
-			parsed.Values["platform_ip"] = ""
-		}
-	}
 	if !equalObjects(stored, parsed.Values) {
 		return nil, ErrStoreUnavailable
 	}

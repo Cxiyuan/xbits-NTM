@@ -344,9 +344,6 @@ func TestPublishSettingsIPCreatesAndWritesProjection(t *testing.T) {
 	if _, err := os.Stat(service.settingsIPPath); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("cleared settings projection still exists: %v", err)
 	}
-	if service.readState() != PlatformIPCleared {
-		t.Fatalf("state after clear = %q", service.readState())
-	}
 }
 
 func TestProductionDefaultSettingsIPDirIsCreated(t *testing.T) {
@@ -516,5 +513,89 @@ func TestStatusBoundReportsSettingsDirError(t *testing.T) {
 	}
 	if status.LastError == "" {
 		t.Fatal("bound status lost the settings directory error")
+	}
+}
+
+func TestSaveSettingsIPStoresSeparateStateAndProjection(t *testing.T) {
+	now := time.Now().UTC()
+	cert, _ := testCert(t, testPlatformIP, false, now.Add(-time.Hour), now.Add(90*24*time.Hour))
+	service, auditor := newTestService(t, cert)
+	if err := service.SaveSettingsIP(context.Background(), "operator", "2001:DB8::1"); err != nil {
+		t.Fatalf("save settings IP: %v", err)
+	}
+	document, err := service.readStateDocument()
+	if err != nil || document.State != PlatformIPSet || document.IP != "2001:db8::1" || document.UpdatedBy != "operator" || document.UpdatedAt.IsZero() {
+		t.Fatalf("state document = %+v err=%v", document, err)
+	}
+	projected, err := platform.ReadSettingsPlatformIP(service.settingsIPPath)
+	if err != nil || projected != "2001:db8::1" {
+		t.Fatalf("projection = %q err=%v", projected, err)
+	}
+	status := service.Status()
+	if status.SettingsPlatformIP != "2001:db8::1" || status.SettingsPlatformIPUpdatedBy != "operator" {
+		t.Fatalf("status saved fields = %+v", status)
+	}
+	found := false
+	for _, event := range auditor.events {
+		if event.Action == "platform_trust_ip_saved" && event.Outcome == "succeeded" && event.Actor == "operator" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("save audit missing: %+v", auditor.events)
+	}
+}
+
+func TestSyncSettingsIPRepairsStaleOrMissingProjection(t *testing.T) {
+	now := time.Now().UTC()
+	cert, _ := testCert(t, testPlatformIP, false, now.Add(-time.Hour), now.Add(90*24*time.Hour))
+	service, _ := newTestService(t, cert)
+	if err := service.SaveSettingsIP(context.Background(), "operator", testPlatformIP); err != nil {
+		t.Fatalf("save settings IP: %v", err)
+	}
+	// Stale projection (different IP) must be rewritten from storage.
+	if err := platform.WriteSettingsPlatformIPAtomic(service.settingsIPPath, "172.16.196.78", platform.WriteOptions{Mode: 0o600, UID: os.Getuid(), GID: os.Getgid()}); err != nil {
+		t.Fatalf("write stale projection: %v", err)
+	}
+	if err := service.SyncSettingsIP("ignored"); err != nil {
+		t.Fatalf("sync stale projection: %v", err)
+	}
+	projected, err := platform.ReadSettingsPlatformIP(service.settingsIPPath)
+	if err != nil || projected != testPlatformIP {
+		t.Fatalf("stale projection not repaired: %q err=%v", projected, err)
+	}
+	// Missing projection must be recreated.
+	if err := os.Remove(service.settingsIPPath); err != nil {
+		t.Fatalf("remove projection: %v", err)
+	}
+	if err := service.SyncSettingsIP("ignored"); err != nil {
+		t.Fatalf("sync missing projection: %v", err)
+	}
+	if projected, err := platform.ReadSettingsPlatformIP(service.settingsIPPath); err != nil || projected != testPlatformIP {
+		t.Fatalf("missing projection not recreated: %q err=%v", projected, err)
+	}
+	// Explicit clear stays cleared across restart sync.
+	if err := service.SaveSettingsIP(context.Background(), "operator", ""); err != nil {
+		t.Fatalf("clear settings IP: %v", err)
+	}
+	if err := service.SyncSettingsIP("ignored"); err != nil {
+		t.Fatalf("sync cleared: %v", err)
+	}
+	if _, err := os.Stat(service.settingsIPPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("cleared projection was revived by sync")
+	}
+}
+
+func TestSaveSettingsIPRejectsInvalidLiteral(t *testing.T) {
+	now := time.Now().UTC()
+	cert, _ := testCert(t, testPlatformIP, false, now.Add(-time.Hour), now.Add(90*24*time.Hour))
+	service, _ := newTestService(t, cert)
+	for _, invalid := range []string{"platform.example", "127.0.0.1", "169.254.1.1", "0.0.0.0"} {
+		if err := service.SaveSettingsIP(context.Background(), "operator", invalid); err == nil {
+			t.Fatalf("invalid platform_ip %q was saved", invalid)
+		}
+	}
+	if _, err := os.Stat(service.settingsIPPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("invalid save left a projection")
 	}
 }

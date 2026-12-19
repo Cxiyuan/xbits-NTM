@@ -54,6 +54,11 @@ func TestPlatformSnapshotProjectsReadOnlyTrust(t *testing.T) {
 	if platform.PlatformTLSProbePort != 9094 {
 		t.Fatalf("probe port = %d", platform.PlatformTLSProbePort)
 	}
+	for _, field := range platform.FieldStates {
+		if field.Field == "platform_ip" {
+			t.Fatal("platform_ip must be absent from field_states")
+		}
+	}
 }
 
 func TestPlatformSnapshotUnboundTrustStaysNull(t *testing.T) {

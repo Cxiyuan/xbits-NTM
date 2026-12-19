@@ -1609,8 +1609,15 @@ export interface components {
             platform_tls_bound: boolean;
             /** @description Trust record platform IP (read-only). */
             bound_platform_ip: string | null;
-            /** @description Saved settings platform_ip projection (read-only; outside desired/applied state). */
+            /** @description Saved settings platform_ip (read-only; empty string means explicitly cleared). */
             saved_platform_ip: string | null;
+            /**
+             * @description Tri-state of the saved value; cleared is distinct from never set.
+             * @enum {string|null}
+             */
+            saved_platform_ip_state: "unset" | "set" | "cleared" | null;
+            saved_platform_ip_updated_at: components["schemas"]["Timestamp"] | null;
+            saved_platform_ip_updated_by: string | null;
             /** @description Leaf DER SHA-256 pin (read-only). */
             platform_tls_leaf_sha256: string | null;
             /** @description SPKI SHA-256 recorded for rotation review (read-only). */
@@ -2173,6 +2180,15 @@ export interface operations {
             };
         };
         responses: {
+            /** @description Only platform_ip changed (or brokers already equal the saved target): the value was saved and the read-back document is returned. No operation is created and applied_revision is unchanged. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PlatformSettingsState"];
+                };
+            };
             /** @description Settings change accepted. If the returned state is already terminal (for example APPLIED for a no-op), stop polling immediately; otherwise poll Location until a terminal operation state. */
             202: {
                 headers: {

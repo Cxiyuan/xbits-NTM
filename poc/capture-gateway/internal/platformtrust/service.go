@@ -13,6 +13,7 @@ import (
 	"crypto/rand"
 	"crypto/x509"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -106,11 +107,14 @@ type Status struct {
 	ProbePort    int
 	LastError    string
 	// ApplyResult is the root-written last-apply result (read-only).
-	ApplyOutcome       string
-	ApplyReason        string
-	ApplyAt            time.Time
-	ApplyIntentSHA256  string
-	SettingsPlatformIP string
+	ApplyOutcome                string
+	ApplyReason                 string
+	ApplyAt                     time.Time
+	ApplyIntentSHA256           string
+	SettingsPlatformIP          string
+	SettingsPlatformIPState     string
+	SettingsPlatformIPUpdatedAt time.Time
+	SettingsPlatformIPUpdatedBy string
 }
 
 type observation struct {
@@ -244,8 +248,13 @@ func (s *Service) Status() Status {
 	if s.settingsDirErr != nil {
 		status.LastError = s.settingsDirErr.Error()
 	}
-	if saved, err := platform.ReadSettingsPlatformIP(s.settingsIPPath); err == nil {
-		status.SettingsPlatformIP = saved
+	if document, err := s.readStateDocument(); err == nil {
+		status.SettingsPlatformIPState = string(document.State)
+		if document.State == PlatformIPSet || document.State == PlatformIPCleared {
+			status.SettingsPlatformIP = document.IP
+			status.SettingsPlatformIPUpdatedAt = document.UpdatedAt
+			status.SettingsPlatformIPUpdatedBy = document.UpdatedBy
+		}
 	}
 	if result, ok := s.applyResult(); ok {
 		status.ApplyOutcome = result.Outcome
@@ -326,38 +335,56 @@ const (
 	PlatformIPCleared PlatformIPState = "cleared"
 )
 
-func (s *Service) readState() PlatformIPState {
+type platformIPStateDocument struct {
+	State     PlatformIPState `json:"state"`
+	IP        string          `json:"ip,omitempty"`
+	UpdatedAt time.Time       `json:"updated_at,omitempty"`
+	UpdatedBy string          `json:"updated_by,omitempty"`
+}
+
+func (s *Service) readStateDocument() (platformIPStateDocument, error) {
 	data, err := os.ReadFile(s.statePath)
 	if err != nil {
-		return PlatformIPUnset
+		if errors.Is(err, os.ErrNotExist) {
+			return platformIPStateDocument{State: PlatformIPUnset}, nil
+		}
+		return platformIPStateDocument{}, fmt.Errorf("read settings platform_ip state: %w", err)
 	}
-	switch strings.TrimSpace(string(data)) {
-	case string(PlatformIPCleared):
-		return PlatformIPCleared
-	case string(PlatformIPSet):
-		return PlatformIPSet
+	var document platformIPStateDocument
+	if err := json.Unmarshal(data, &document); err != nil {
+		return platformIPStateDocument{}, fmt.Errorf("decode settings platform_ip state: %w", err)
+	}
+	switch document.State {
+	case PlatformIPUnset, PlatformIPSet, PlatformIPCleared:
 	default:
-		return PlatformIPUnset
+		return platformIPStateDocument{}, errors.New("settings platform_ip state is invalid")
 	}
+	return document, nil
 }
 
-func (s *Service) writeState(state PlatformIPState) error {
-	return os.WriteFile(s.statePath, []byte(state+"\n"), 0o640)
+func (s *Service) writeStateDocument(document platformIPStateDocument) error {
+	data, err := json.Marshal(document)
+	if err != nil {
+		return err
+	}
+	temp := s.statePath + ".tmp"
+	if err := os.WriteFile(temp, data, 0o640); err != nil {
+		return fmt.Errorf("write settings platform_ip state: %w", err)
+	}
+	if err := os.Rename(temp, s.statePath); err != nil {
+		_ = os.Remove(temp)
+		return fmt.Errorf("replace settings platform_ip state: %w", err)
+	}
+	return nil
 }
 
-// PublishSettingsIP writes the saved settings IP projection FIRST, so the
-// verifier fails closed as soon as the setting is saved, independent of the
-// revoke intent or root apply. A failed publish removes the file rather than
-// leaving the old IP authorised.
-func (s *Service) PublishSettingsIP(platformIP string) error {
+// writeProjection writes/removes the verifier-visible projection.
+func (s *Service) writeProjection(platformIP string) error {
 	if s.settingsDirErr != nil {
 		return s.settingsDirErr
 	}
 	if strings.TrimSpace(platformIP) == "" {
-		if err := platform.RemoveSettingsPlatformIP(s.settingsIPPath); err != nil {
-			return err
-		}
-		return s.writeState(PlatformIPCleared)
+		return platform.RemoveSettingsPlatformIP(s.settingsIPPath)
 	}
 	if err := platform.WriteSettingsPlatformIPAtomic(s.settingsIPPath, platformIP, platform.WriteOptions{
 		Mode: 0o640, UID: os.Getuid(), GID: os.Getgid(),
@@ -365,26 +392,33 @@ func (s *Service) PublishSettingsIP(platformIP string) error {
 		_ = platform.RemoveSettingsPlatformIP(s.settingsIPPath)
 		return err
 	}
-	return s.writeState(PlatformIPSet)
+	return nil
 }
 
-// SyncSettingsIP republishes an already-saved value at startup and disables
-// egress when it is empty. It never backfills by itself.
-func (s *Service) SyncSettingsIP(platformIP string) error {
-	if s.settingsDirErr != nil {
-		return s.settingsDirErr
-	}
-	if strings.TrimSpace(platformIP) == "" {
-		if s.readState() == PlatformIPCleared {
-			return platform.RemoveSettingsPlatformIP(s.settingsIPPath)
-		}
-		return platform.RemoveSettingsPlatformIP(s.settingsIPPath)
-	}
-	if _, err := platform.NormalizePlatformIP(platformIP); err != nil {
-		_ = platform.RemoveSettingsPlatformIP(s.settingsIPPath)
+// PublishSettingsIP writes only the verifier projection; the authoritative
+// saved value lives in the state document.
+func (s *Service) PublishSettingsIP(platformIP string) error {
+	return s.writeProjection(platformIP)
+}
+
+// SyncSettingsIP reconciles the projection to the stored saved value at
+// startup. A stale/missing projection is rewritten from storage; storage is
+// authoritative.
+func (s *Service) SyncSettingsIP(_ string) error {
+	document, err := s.readStateDocument()
+	if err != nil {
+		s.DisableSettingsIP()
 		return err
 	}
-	return s.PublishSettingsIP(platformIP)
+	if document.State != PlatformIPSet || strings.TrimSpace(document.IP) == "" {
+		return s.writeProjection("")
+	}
+	normalized, err := platform.NormalizePlatformIP(document.IP)
+	if err != nil {
+		s.DisableSettingsIP()
+		return err
+	}
+	return s.writeProjection(normalized)
 }
 
 // DisableSettingsIP removes the projection so outbound fails closed.
@@ -393,10 +427,11 @@ func (s *Service) DisableSettingsIP() {
 }
 
 // BackfillNeeded reports whether the one-time upgrade backfill is allowed: the
-// state is unset (never set and never explicitly cleared), a trust record is
-// bound, and settings has no saved IP.
-func (s *Service) BackfillNeeded(settingsIP string) (string, bool) {
-	if strings.TrimSpace(settingsIP) != "" || s.readState() != PlatformIPUnset {
+// state is unset (never set and never explicitly cleared) and a trust record is
+// bound.
+func (s *Service) BackfillNeeded(string) (string, bool) {
+	document, err := s.readStateDocument()
+	if err != nil || document.State != PlatformIPUnset {
 		return "", false
 	}
 	status := s.Status()
@@ -411,22 +446,43 @@ func (s *Service) RecordBackfill(actor, platformIP string) error {
 	return s.audit(AuditEvent{Action: "platform_trust_backfill", Outcome: "succeeded", Actor: actor, Details: map[string]any{"platform_ip": platformIP, "source": "trust"}})
 }
 
-// SaveSettingsIP persists the pure settings.platform_ip value. It does not
-// enter the settings desired/applied/operation state machine and does not run a
-// trust effect: the verifier dual-read makes egress fail closed immediately
-// until the certificate is bound again. The old/new value is audited.
-func (s *Service) SaveSettingsIP(ctx context.Context, actor, platformIP string) error {
-	oldIP := ""
-	if saved, err := platform.ReadSettingsPlatformIP(s.settingsIPPath); err == nil {
-		oldIP = saved
+// SaveSettingsIP stores the pure settings.platform_ip value separately from the
+// revisioned desired/applied state: canonical netip value, updated_at/by,
+// audit old/new, then the verifier projection. The projection write is part of
+// success; on failure the projection is removed (fail-closed) and the state is
+// retried from storage at startup.
+func (s *Service) SaveSettingsIP(_ context.Context, actor, platformIP string) error {
+	normalized := ""
+	if strings.TrimSpace(platformIP) != "" {
+		var normalizeErr error
+		normalized, normalizeErr = platform.NormalizePlatformIP(platformIP)
+		if normalizeErr != nil {
+			_ = s.audit(AuditEvent{Action: "platform_trust_ip_saved", Outcome: "rejected", ReasonCode: "invalid_platform_ip", Actor: actor, Details: map[string]any{"new_platform_ip": platformIP}})
+			return normalizeErr
+		}
 	}
-	if err := s.PublishSettingsIP(platformIP); err != nil {
+	document, err := s.readStateDocument()
+	if err != nil {
+		return err
+	}
+	oldIP := document.IP
+	now := s.now().UTC()
+	next := platformIPStateDocument{State: PlatformIPSet, IP: normalized, UpdatedAt: now, UpdatedBy: actor}
+	if strings.TrimSpace(platformIP) == "" {
+		next = platformIPStateDocument{State: PlatformIPCleared, UpdatedAt: now, UpdatedBy: actor}
+		normalized = ""
+	}
+	if err := s.writeStateDocument(next); err != nil {
+		return err
+	}
+	if err := s.writeProjection(normalized); err != nil {
 		s.DisableSettingsIP()
+		_ = s.audit(AuditEvent{Action: "platform_trust_ip_saved", Outcome: "rejected", ReasonCode: "projection_write_failed", Actor: actor, Details: map[string]any{"old_platform_ip": oldIP, "new_platform_ip": normalized}})
 		return err
 	}
 	if err := s.audit(AuditEvent{
 		Action: "platform_trust_ip_saved", Outcome: "succeeded", Actor: actor,
-		Details: map[string]any{"old_platform_ip": oldIP, "new_platform_ip": platformIP},
+		Details: map[string]any{"old_platform_ip": oldIP, "new_platform_ip": normalized},
 	}); err != nil {
 		s.DisableSettingsIP()
 		return fmt.Errorf("platform trust audit unavailable: %w", err)

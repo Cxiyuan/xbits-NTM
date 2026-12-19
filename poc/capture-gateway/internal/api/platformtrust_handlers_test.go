@@ -180,3 +180,57 @@ func TestPlatformTrustEndpointsRequireAuth(t *testing.T) {
 type errInvalidPlatformIP struct{}
 
 func (errInvalidPlatformIP) Error() string { return "platform_ip must be a literal IP address" }
+
+func TestPlatformIPOnlyPutReturnsReadbackWithoutOperation(t *testing.T) {
+	updateCalled := false
+	saveCalled := false
+	server := New(nil, "test-token")
+	server.ConfigureConsole(&fakeConsole{})
+	server.ConfigureSettings(&settingsStubService{
+		snapshotFn: func(context.Context) (settings.SettingsSnapshot, error) {
+			saved := "172.16.196.77"
+			state := "set"
+			return settings.SettingsSnapshot{
+				Platform: settings.PlatformSettingsState{
+					SavedPlatformIP:      &saved,
+					SavedPlatformIPState: &state,
+					CategoryState: settings.CategoryState[settings.PlatformSettings]{
+						Desired: &settings.PlatformSettings{KafkaBrokers: []string{"172.16.196.77:9094"}},
+					},
+				},
+			}, nil
+		},
+		updateFn: func(context.Context, settings.UpdateRequest) (settings.SettingsApplyOperation, error) {
+			updateCalled = true
+			return settings.SettingsApplyOperation{}, nil
+		},
+	}, nil)
+	server.ConfigurePlatformTrust(&platformTrustStub{
+		saveIPFn: func(_ context.Context, actor, platformIP string) error {
+			saveCalled = true
+			if platformIP != "172.16.196.77" {
+				t.Fatalf("saved IP = %q", platformIP)
+			}
+			return nil
+		},
+	})
+	request := httptest.NewRequest(http.MethodPut, "/v1/settings/platform", strings.NewReader(`{"platform_ip":"172.16.196.77"}`))
+	request.Header.Set("Authorization", "Bearer test-token")
+	request.Header.Set("Idempotency-Key", "ip-only-1")
+	request.Header.Set("If-Match", "1")
+	request.Header.Set("X-Admin-Password", "policy-password")
+	response := httptestRecorder(server, request)
+	if response.Code != http.StatusOK {
+		t.Fatalf("IP-only PUT status = %d body=%s", response.Code, response.Body.String())
+	}
+	if !saveCalled || updateCalled {
+		t.Fatalf("saveCalled=%v updateCalled=%v", saveCalled, updateCalled)
+	}
+	var payload map[string]any
+	if err := json.Unmarshal(response.Body.Bytes(), &payload); err != nil {
+		t.Fatalf("decode readback: %v", err)
+	}
+	if payload["saved_platform_ip"] != "172.16.196.77" {
+		t.Fatalf("readback = %v", payload)
+	}
+}

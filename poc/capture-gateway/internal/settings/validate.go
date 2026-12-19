@@ -220,23 +220,6 @@ func ParsePlatformInput(body []byte) (ParsedInput, *InputError) {
 	return ParsedInput{Category: CategoryPlatform, Values: map[string]any{"kafka_brokers": brokerValues}}, nil
 }
 
-// validatePlatformIPv4 accepts only a bare, routable IPv4 or IPv6 literal: no
-// port, brackets, zone, hostname, loopback, link-local, multicast or
-// unspecified address.
-func validatePlatformIPv4(value string) string {
-	if strings.ContainsAny(value, "[]/%") {
-		return "must be a bare IP literal without a port, brackets or zone"
-	}
-	parsed, err := netip.ParseAddr(value)
-	if err != nil {
-		return "must be an IPv4 or IPv6 literal"
-	}
-	if parsed.IsUnspecified() || parsed.IsLoopback() || parsed.IsMulticast() || parsed.IsLinkLocalUnicast() {
-		return "must be a routable unicast platform address"
-	}
-	return ""
-}
-
 func ParseProbeConfigInput(category Category, body []byte) (ParsedInput, *InputError) {
 	if !IsProbeCategory(category) {
 		return ParsedInput{}, &InputError{Status: 400, Code: "invalid_category", Message: "category must be capture, recording, filters, suppression, or normalization"}
