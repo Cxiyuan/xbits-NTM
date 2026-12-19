@@ -344,14 +344,19 @@ when the normalized event bytes plus a bounded reserve would cross the cap, and
 Open rotates an already-over-limit active file. Read validation keeps a 16 KiB
 generation margin so a legacy over-limit append is still readable. In
 single-writer steady state Append uses the in-memory tail built at Open and its
-cost does not grow with total history. Any external identity change - active
-size/device/inode/mtime/ctime or the sealed-generation set - triggers one
-bounded full-chain validation; chmod/chown/rsync touching ctime only causes a
-re-read, not a hard error. Cross-instance interleaved writes are only a safety
-net, not a performance path: each external change costs one full read. A change to the sealed-generation set (generation count, oldest/newest
-sealed inode+size+mtime) is a hard pre-write error `audit: generation_set_changed`
-because the retained prefix is gone; no byte is written and the tail does not
-advance. This is a consistency check, not tamper-proofing: an in-place rewrite
+cost does not grow with total history. Any external active-identity change
+(size/device/inode/mtime/ctime) triggers one bounded full-chain validation;
+chmod/chown/rsync touching ctime only causes a re-read, not a hard error. The
+directory identity also includes mtime and ctime; when it changes, a
+full-generation digest (each generation name plus dev/inode/size/mtime) is
+compared, so a middle generation replaced by a same-size new inode is detected.
+A changed generation digest is a hard pre-write error
+`audit: generation_set_changed` because the retained prefix is gone; no byte is
+written and the tail does not advance. Steady-state Append stats only the
+active file and directory; full-generation enumeration happens only when the
+directory changes (about 256 generations at 1 GiB/4 MiB). Cross-instance
+interleaved writes are only a safety net, not a performance path: each external
+change costs one full read. This is a consistency check, not tamper-proofing: an in-place rewrite
 with the same inode/size/mtime can only be found by an explicit Open/ReadAll
 full-chain validation. The total preserved history may exceed 4 MiB after
 restart. There is no automatic pruning or archival and no upper bound on total

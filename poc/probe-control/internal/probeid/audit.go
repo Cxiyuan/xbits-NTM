@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"sort"
@@ -69,28 +70,21 @@ type AuditEvent struct {
 // root-only path. It is independent of the frozen control audit batch so the
 // identity PR does not change frozen contract bytes.
 type AuditLog struct {
-	path              string
-	lock              string
-	limit             int64
-	initialized       bool
-	nextSeq           int64
-	lastHash          string
-	activeSize        int64
-	activeDev         uint64
-	activeIno         uint64
-	activeMtime       int64
-	activeCtime       int64
-	sealedCount       int
-	sealedOldestDev   uint64
-	sealedOldestIno   uint64
-	sealedOldestSize  int64
-	sealedOldestMtime int64
-	sealedNewestDev   uint64
-	sealedNewestIno   uint64
-	sealedNewestSize  int64
-	sealedNewestMtime int64
-	dirMtime          int64
-	readAllCalls      int
+	path         string
+	lock         string
+	limit        int64
+	initialized  bool
+	nextSeq      int64
+	lastHash     string
+	activeSize   int64
+	activeDev    uint64
+	activeIno    uint64
+	activeMtime  int64
+	activeCtime  int64
+	sealedDigest string
+	dirMtime     int64
+	dirCtime     int64
+	readAllCalls int
 }
 
 func (l *AuditLog) sizeLimit() int64 {
@@ -119,16 +113,9 @@ type auditActiveIdentity struct {
 	ctime int64
 }
 
-type auditSealedIdentity struct {
-	count       int
-	oldestDev   uint64
-	oldestIno   uint64
-	oldestSize  int64
-	oldestMtime int64
-	newestDev   uint64
-	newestIno   uint64
-	newestSize  int64
-	newestMtime int64
+type auditDirIdentity struct {
+	mtime int64
+	ctime int64
 }
 
 func auditSealedFileIdentity(path string) (dev, ino uint64, size, mtime int64, err error) {
@@ -163,42 +150,48 @@ func (l *AuditLog) activeIdentityLocked() (auditActiveIdentity, error) {
 	return identity, nil
 }
 
-func (l *AuditLog) dirMtimeLocked() (int64, error) {
+func (l *AuditLog) dirIdentityLocked() (auditDirIdentity, error) {
 	info, err := os.Stat(filepath.Dir(l.path))
 	if err != nil {
-		return 0, failWrap(CodeAuditFailed, "audit.dir.stat", err)
+		return auditDirIdentity{}, failWrap(CodeAuditFailed, "audit.dir.stat", err)
 	}
-	return info.ModTime().UnixNano(), nil
-}
-
-func (l *AuditLog) sealedIdentityLocked() (auditSealedIdentity, error) {
-	gens, err := l.generationsLocked()
-	if err != nil {
-		return auditSealedIdentity{}, err
-	}
-	identity := auditSealedIdentity{count: len(gens)}
-	oldest, newest := 0, 0
-	for n := range gens {
-		if n > oldest {
-			oldest = n
-		}
-		if newest == 0 || n < newest {
-			newest = n
-		}
-	}
-	if oldest != 0 {
-		identity.oldestDev, identity.oldestIno, identity.oldestSize, identity.oldestMtime, err = auditSealedFileIdentity(l.generationPath(oldest))
-		if err != nil {
-			return auditSealedIdentity{}, err
-		}
-	}
-	if newest != 0 {
-		identity.newestDev, identity.newestIno, identity.newestSize, identity.newestMtime, err = auditSealedFileIdentity(l.generationPath(newest))
-		if err != nil {
-			return auditSealedIdentity{}, err
-		}
+	identity := auditDirIdentity{mtime: info.ModTime().UnixNano()}
+	if st, ok := info.Sys().(*syscall.Stat_t); ok {
+		identity.ctime = st.Ctim.Sec*1e9 + st.Ctim.Nsec
 	}
 	return identity, nil
+}
+
+// generationDigestLocked is the full sealed-generation identity: generation
+// name plus dev/inode/size/mtime for every generation. It is only computed when
+// the directory identity changes (or on Open/ReadAll/self-rotation), keeping
+// steady-state append to two stat calls.
+func (l *AuditLog) generationDigestLocked() (string, error) {
+	gens, err := l.generationsLocked()
+	if err != nil {
+		return "", err
+	}
+	nums := make([]int, 0, len(gens))
+	for n := range gens {
+		nums = append(nums, n)
+	}
+	sort.Ints(nums)
+	h := sha256.New()
+	for _, n := range nums {
+		info, err := os.Lstat(l.generationPath(n))
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return "", failWrap(CodeAuditFailed, "audit.generation.stat", err)
+		}
+		var dev, ino uint64
+		if st, ok := info.Sys().(*syscall.Stat_t); ok {
+			dev, ino = uint64(st.Dev), uint64(st.Ino)
+		}
+		fmt.Fprintf(h, "%d:%d:%d:%d:%d\n", n, dev, ino, info.Size(), info.ModTime().UnixNano())
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
 // ensureTailLocked builds or refreshes the in-memory append tail. Append uses
@@ -256,20 +249,21 @@ func (l *AuditLog) ensureTailLocked() error {
 			return err
 		}
 	}
-	dirMtime, err := l.dirMtimeLocked()
+	dir, err := l.dirIdentityLocked()
 	if err != nil {
 		return err
 	}
 	if l.initialized && active.size == l.activeSize && active.dev == l.activeDev && active.ino == l.activeIno && active.mtime == l.activeMtime && active.ctime == l.activeCtime {
-		if dirMtime == l.dirMtime {
+		if dir.mtime == l.dirMtime && dir.ctime == l.dirCtime {
 			return nil
 		}
-		sealed, sealedErr := l.sealedIdentityLocked()
-		if sealedErr != nil {
-			return sealedErr
+		digest, digestErr := l.generationDigestLocked()
+		if digestErr != nil {
+			return digestErr
 		}
-		if sealed.count == l.sealedCount && sealed.oldestDev == l.sealedOldestDev && sealed.oldestIno == l.sealedOldestIno && sealed.oldestSize == l.sealedOldestSize && sealed.oldestMtime == l.sealedOldestMtime && sealed.newestDev == l.sealedNewestDev && sealed.newestIno == l.sealedNewestIno && sealed.newestSize == l.sealedNewestSize && sealed.newestMtime == l.sealedNewestMtime {
-			l.dirMtime = dirMtime
+		if digest == l.sealedDigest {
+			l.dirMtime = dir.mtime
+			l.dirCtime = dir.ctime
 			return nil
 		}
 		return failDetail(CodeAuditFailed, "audit", "generation_set_changed")
@@ -282,11 +276,11 @@ func (l *AuditLog) ensureTailLocked() error {
 	if err != nil {
 		return err
 	}
-	sealed, err := l.sealedIdentityLocked()
+	dir, err = l.dirIdentityLocked()
 	if err != nil {
 		return err
 	}
-	dirMtime, err = l.dirMtimeLocked()
+	digest, err := l.generationDigestLocked()
 	if err != nil {
 		return err
 	}
@@ -297,16 +291,9 @@ func (l *AuditLog) ensureTailLocked() error {
 	l.activeIno = active.ino
 	l.activeMtime = active.mtime
 	l.activeCtime = active.ctime
-	l.sealedCount = sealed.count
-	l.sealedOldestDev = sealed.oldestDev
-	l.sealedOldestIno = sealed.oldestIno
-	l.sealedOldestSize = sealed.oldestSize
-	l.sealedOldestMtime = sealed.oldestMtime
-	l.sealedNewestDev = sealed.newestDev
-	l.sealedNewestIno = sealed.newestIno
-	l.sealedNewestSize = sealed.newestSize
-	l.sealedNewestMtime = sealed.newestMtime
-	l.dirMtime = dirMtime
+	l.sealedDigest = digest
+	l.dirMtime = dir.mtime
+	l.dirCtime = dir.ctime
 	l.initialized = true
 	return nil
 }
@@ -402,16 +389,9 @@ func (l *AuditLog) Append(event AuditEvent) error {
 		l.activeIno = 0
 		l.activeMtime = 0
 		l.activeCtime = 0
-		l.sealedCount = 0
-		l.sealedOldestDev = 0
-		l.sealedOldestIno = 0
-		l.sealedOldestSize = 0
-		l.sealedOldestMtime = 0
-		l.sealedNewestDev = 0
-		l.sealedNewestIno = 0
-		l.sealedNewestSize = 0
-		l.sealedNewestMtime = 0
+		l.sealedDigest = ""
 		l.dirMtime = 0
+		l.dirCtime = 0
 	}
 	fd, err := syscall.Open(l.path, syscall.O_WRONLY|syscall.O_APPEND|syscall.O_CREAT|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, uint32(protectedFileMode))
 	if err != nil {
@@ -441,23 +421,16 @@ func (l *AuditLog) Append(event AuditEvent) error {
 		l.activeSize += int64(len(line))
 	}
 	if rotated {
-		sealed, sealedErr := l.sealedIdentityLocked()
-		if sealedErr != nil {
+		digest, digestErr := l.generationDigestLocked()
+		if digestErr != nil {
 			l.initialized = false
 		} else {
-			l.sealedCount = sealed.count
-			l.sealedOldestDev = sealed.oldestDev
-			l.sealedOldestIno = sealed.oldestIno
-			l.sealedOldestSize = sealed.oldestSize
-			l.sealedOldestMtime = sealed.oldestMtime
-			l.sealedNewestDev = sealed.newestDev
-			l.sealedNewestIno = sealed.newestIno
-			l.sealedNewestSize = sealed.newestSize
-			l.sealedNewestMtime = sealed.newestMtime
+			l.sealedDigest = digest
 		}
 	}
-	if dirMtime, dirErr := l.dirMtimeLocked(); dirErr == nil {
-		l.dirMtime = dirMtime
+	if dir, dirErr := l.dirIdentityLocked(); dirErr == nil {
+		l.dirMtime = dir.mtime
+		l.dirCtime = dir.ctime
 	}
 	if err := syncDirPath(dirOf(l.path)); err != nil {
 		return failWrap(CodeAuditFailed, "audit.dir.fsync", err)
@@ -483,11 +456,11 @@ func (l *AuditLog) ReadAll() ([]AuditEvent, string, error) {
 	if identityErr != nil {
 		return nil, "", identityErr
 	}
-	sealed, sealedErr := l.sealedIdentityLocked()
-	if sealedErr != nil {
-		return nil, "", sealedErr
+	digest, digestErr := l.generationDigestLocked()
+	if digestErr != nil {
+		return nil, "", digestErr
 	}
-	dirMtime, dirErr := l.dirMtimeLocked()
+	dir, dirErr := l.dirIdentityLocked()
 	if dirErr != nil {
 		return nil, "", dirErr
 	}
@@ -498,16 +471,9 @@ func (l *AuditLog) ReadAll() ([]AuditEvent, string, error) {
 	l.activeIno = active.ino
 	l.activeMtime = active.mtime
 	l.activeCtime = active.ctime
-	l.sealedCount = sealed.count
-	l.sealedOldestDev = sealed.oldestDev
-	l.sealedOldestIno = sealed.oldestIno
-	l.sealedOldestSize = sealed.oldestSize
-	l.sealedOldestMtime = sealed.oldestMtime
-	l.sealedNewestDev = sealed.newestDev
-	l.sealedNewestIno = sealed.newestIno
-	l.sealedNewestSize = sealed.newestSize
-	l.sealedNewestMtime = sealed.newestMtime
-	l.dirMtime = dirMtime
+	l.sealedDigest = digest
+	l.dirMtime = dir.mtime
+	l.dirCtime = dir.ctime
 	l.initialized = true
 	return events, last, nil
 }

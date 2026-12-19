@@ -424,13 +424,14 @@ block below, so an endpoint can only be exempted by listing it here.
   cross-generation chain; it does not archive or delete sealed generations.
   Open/ReadAll cost grows linearly with total history (reference: 12,186 events
   about 227 ms); in single-writer steady state Append does not grow with total
-  history. Any external identity change (active size/device/inode/mtime/ctime
-  or the sealed-generation set) triggers one bounded full-chain validation;
-  cross-instance interleaving is a safety net and costs one full read per
-  external change. The tail binds active device+inode+size+mtime+ctime and the
-  sealed generation set; active changes only trigger a full re-read, while a
-  sealed-set change is a hard pre-write `audit: generation_set_changed` with no
-  write and no tail advance. This is a consistency check, not tamper-proofing. A crashed rotation
+  history. Any external active-identity change (size/device/inode/mtime/ctime)
+  triggers one bounded full-chain validation; directory mtime/ctime changes
+  trigger a full-generation digest comparison (name plus dev/inode/size/mtime
+  for every generation), so a middle generation replaced by a same-size new
+  inode is detected. A changed digest is a hard pre-write
+  `audit: generation_set_changed` with no write and no tail advance.
+  Steady-state Append stats only the active file and directory; cross-instance
+  interleaving is a safety net and costs one full read per external change. This is a consistency check, not tamper-proofing. A crashed rotation
   may leave `.rotate-tmp-*` (0600 root); it is never read as a ledger generation
   and Open/rotate removes it.
   401/403 are unsigned signals: they fail the current request and

@@ -714,14 +714,14 @@ func auditWithSealedGenerations(t *testing.T) (*AuditLog, string) {
 		if err := l.Append(AuditEvent{OccurredAt: formatTimestamp(testNow), Type: AuditAuthOK, ProbeID: "probe-1", KeyID: "key-1"}); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := os.Stat(path + ".2"); err == nil {
+		if _, err := os.Stat(path + ".3"); err == nil {
 			break
 		}
 	}
 	if _, err := os.Stat(path + ".1"); err != nil {
 		t.Fatalf("fixture has no newest sealed generation: %v", err)
 	}
-	if _, err := os.Stat(path + ".2"); err != nil {
+	if _, err := os.Stat(path + ".3"); err != nil {
 		t.Fatalf("fixture has no oldest sealed generation: %v", err)
 	}
 	return l, path
@@ -801,6 +801,41 @@ func TestAuditTailCacheDetectsReplacedOldestSealedGeneration(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(oldestPath, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	assertGenerationSetChanged(t, l, path)
+}
+
+func replaceGenerationFile(t *testing.T, path string) {
+	t.Helper()
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestAuditTailCacheDetectsMiddleGenerationReplaced(t *testing.T) {
+	l, path := auditWithSealedGenerations(t)
+	replaceGenerationFile(t, path+".2")
+	assertGenerationSetChanged(t, l, path)
+}
+
+func TestAuditTailCacheDetectsMiddleReplacementWithRestoredDirMtime(t *testing.T) {
+	l, path := auditWithSealedGenerations(t)
+	dir := filepath.Dir(path)
+	info, err := os.Stat(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	originalMtime := info.ModTime()
+	replaceGenerationFile(t, path+".2")
+	if err := os.Chtimes(dir, originalMtime, originalMtime); err != nil {
 		t.Fatal(err)
 	}
 	assertGenerationSetChanged(t, l, path)
