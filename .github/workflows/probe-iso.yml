@@ -1,0 +1,214 @@
+name: Probe ISO
+
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/probe-iso.yml"
+      - "probe-iso/**"
+      - "scripts/ci/repo_health.py"
+      - "tests/ci/test_probe_iso.py"
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/probe-iso.yml"
+      - "probe-iso/**"
+      - "scripts/ci/repo_health.py"
+      - "tests/ci/test_probe_iso.py"
+  workflow_dispatch:
+    inputs:
+      release_version:
+        description: Probe release version used in the ISO filename
+        required: true
+        default: "0.1.0"
+        type: string
+      engine_images_run_id:
+        description: Completed successful Engine Images run for this commit
+        required: true
+        type: string
+      capture_gateway_run_id:
+        description: Optional CI run id that produced the capture-gateway artifact
+        required: false
+        default: ""
+        type: string
+      connector_gateway_run_id:
+        description: Optional Gateway Artifact run id for the connector artifact
+        required: false
+        default: ""
+        type: string
+      install_ui:
+        description: "1 = integrate the install-time hardware gate and network role/IP UI"
+        required: false
+        default: "1"
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: probe-iso-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  BUILD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+
+jobs:
+  validate:
+    name: Probe ISO validation
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.BUILD_SHA }}
+          persist-credentials: false
+          # repository-health runs git diff --check against the PR base.
+          fetch-depth: 0
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12.8"
+          cache: pip
+          cache-dependency-path: ci/requirements.txt
+
+      - name: Install pinned validation tooling
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m pip install --disable-pip-version-check -r ci/requirements.txt
+          if ! command -v shellcheck >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install --yes --no-install-recommends shellcheck
+          fi
+
+      - name: Check installer and build scripts
+        shell: bash
+        run: |
+          set -euo pipefail
+          shellcheck -x probe-iso/build/build-iso.sh probe-iso/installer/*.sh probe-iso/installer/xbits-probe-enroll probe-iso/spike/*.sh
+
+      - name: Run probe ISO contract tests and repository health
+        shell: bash
+        env:
+          PYTHONDONTWRITEBYTECODE: "1"
+          BASE_SHA: ${{ github.event.pull_request.base.sha || '' }}
+        run: |
+          set -euo pipefail
+          bash probe-iso/spike/selftest.sh
+          python3 -B -m unittest -v tests.ci.test_probe_iso
+          python3 -B scripts/ci/repo_health.py
+
+  build:
+    name: Build probe ISO
+    if: github.event_name == 'workflow_dispatch'
+    needs: validate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    permissions:
+      contents: read
+      actions: read
+    env:
+      VERSION: ${{ inputs.release_version }}
+      ENGINE_IMAGES_RUN_ID: ${{ inputs.engine_images_run_id }}
+      CAPTURE_GATEWAY_RUN_ID: ${{ inputs.capture_gateway_run_id }}
+      CONNECTOR_GATEWAY_RUN_ID: ${{ inputs.connector_gateway_run_id }}
+      GH_TOKEN: ${{ github.token }}
+      # The manifest builder coordinates are this Probe ISO run, never the
+      # Engine Images run whose artifacts are embedded in the payload.
+      PROBE_BUILD_RUN_ID: ${{ github.run_id }}
+      PROBE_BUILD_RUN_ATTEMPT: ${{ github.run_attempt }}
+      PROBE_BUILD_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+      PROBE_INSTALL_UI: ${{ inputs.install_ui }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.BUILD_SHA }}
+          persist-credentials: false
+          fetch-depth: 1
+
+      - name: Free runner disk space for the ISO
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
+            /opt/hostedtoolcache/CodeQL /usr/local/share/boost
+          sudo docker image prune --all --force >/dev/null 2>&1 || true
+          df -h /
+
+      - name: Install ISO tooling
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends \
+            xorriso genisoimage zstd curl python3-yaml
+
+      - name: Build and smoke-check the ISO
+        shell: bash
+        env:
+          # runner.* is not an allowed context in job-level env; job steps can
+          # use the RUNNER_TEMP variable exported by the runner.
+          WORK_DIR: ${{ runner.temp }}/probe-iso-work
+          RELEASE_DIR: ${{ github.workspace }}/release
+        run: |
+          set -euo pipefail
+          mkdir -p "$RELEASE_DIR" "$WORK_DIR"
+          bash probe-iso/build/build-iso.sh
+
+      - name: Verify release files
+        shell: bash
+        run: |
+          set -euo pipefail
+          RELEASE_DIR="${GITHUB_WORKSPACE}/release"
+          cd "$RELEASE_DIR"
+          ls -l
+          sha256sum -c SHA256SUMS
+          test -s "xbits-probe-${VERSION}-amd64.iso"
+          test -s "xbits-probe-${VERSION}-amd64.iso.sha256"
+          test -s probe-release-manifest.json
+          python3 - <<'PY'
+          import json
+          import os
+          import pathlib
+
+          manifest = json.loads(
+              pathlib.Path("probe-release-manifest.json").read_text(encoding="utf-8")
+          )
+          assert manifest["product"] == "xbits-probe"
+          assert manifest["iso"]["sha256"]
+          assert manifest["components"]["engine_images"]["images"]
+          assert len(manifest["components"]["engine_images"]["images"]) == 3
+          assert manifest["packages"]["docker"]
+          builder = manifest["builder"]
+          engine = manifest["components"]["engine_images"]
+          assert builder["workflow"] == ".github/workflows/probe-iso.yml"
+          assert builder["run_id"] == os.environ["GITHUB_RUN_ID"]
+          assert builder["run_attempt"] == int(os.environ["GITHUB_RUN_ATTEMPT"])
+          assert builder["run_id"] != engine["run_id"], (
+              "manifest builder must be this Probe ISO run, not the Engine Images run"
+          )
+          assert builder["engine_images_run"]["run_id"] == engine["run_id"]
+          print(
+              "probe release manifest:",
+              manifest["release_version"],
+              manifest["iso"]["sha256"],
+              manifest["iso"]["size_bytes"],
+              "builder run",
+              builder["run_id"],
+              "engine run",
+              engine["run_id"],
+          )
+          PY
+
+      - name: Upload the probe ISO release
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: xbits-probe-iso-${{ inputs.release_version }}-amd64-${{ env.BUILD_SHA }}
+          path: release/
+          if-no-files-found: error
+          retention-days: 30
+          compression-level: 0

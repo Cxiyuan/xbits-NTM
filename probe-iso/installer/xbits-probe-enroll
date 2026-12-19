@@ -1,0 +1,29 @@
+#!/bin/bash
+# Trigger the on-demand S1 platform enrollment token.
+#
+# The capture-gateway console helper owns the Ed25519 private key, the
+# single-use enrollment token and its state.  This wrapper is only an
+# operator/UI entry point: it accepts no arguments and never accepts a token,
+# key or password on the command line.  The helper delivers the plaintext token
+# only to /dev/console, then /dev/tty1, then its root-only installer fallback.
+# This wrapper never prints the token and must not be exposed by an
+# unauthenticated Web/API path; Web display requires authenticated local admin.
+set -euo pipefail
+export LC_ALL=C
+
+if [ "$(id -u)" -ne 0 ]; then
+    echo "xbits-probe-enroll: must run as root" >&2
+    exit 1
+fi
+if [ "$#" -ne 0 ]; then
+    echo "xbits-probe-enroll: no arguments are accepted" >&2
+    exit 2
+fi
+
+BIN=/opt/xbits-ntm/capture-gateway/bin/capture-gateway
+if [ ! -x "$BIN" ]; then
+    echo "xbits-probe-enroll: capture-gateway binary is missing" >&2
+    exit 1
+fi
+
+exec "$BIN" console-helper --offline enrollment-token

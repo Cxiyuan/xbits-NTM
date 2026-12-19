@@ -1,0 +1,41 @@
+#cloud-config
+# Unattended Ubuntu 24.04 live-server autoinstall for the xbits probe.
+#
+# The ISO root carries this file (and a copy under /autoinstall/) so subiquity
+# starts in automatic mode without a kernel command line edit.  The payload is
+# under /xbits on the same media; late-commands copy it to the target and run
+# the installer, which only installs files and enables a one-shot first-boot
+# unit.  Probe services stay disabled until the first-boot preflight passes.
+autoinstall:
+  version: 1
+  refresh-installer:
+    update: false
+  locale: en_US.UTF-8
+  keyboard:
+    layout: us
+  timezone: Etc/UTC
+  identity:
+    hostname: xbits-probe
+    username: probe
+    # Subiquity requires the key, but "!" is the shadow locked marker, not a
+    # password or a hash of one: the UID 1000 account stays locked and the
+    # media carries no usable bootstrap credential.  The operator sets a
+    # password from the local console or injects an SSH public key from the
+    # deployment environment before remote access is needed.
+    password: "!"
+  ssh:
+    install-server: true
+    # No password login and no keys baked into the public media.  The first
+    # boot and every probe service run locally and do not need SSH.
+    allow-pw: false
+    authorized-keys: []
+  storage:
+    layout:
+      name: lvm
+  packages: []
+  late-commands:
+    - curtin in-target -- mkdir -p /opt/xbits-ntm-installer
+    - cp -a /cdrom/xbits/. /target/opt/xbits-ntm-installer/
+    - chmod 0700 /target/opt/xbits-ntm-installer
+    - curtin in-target -- /bin/bash /opt/xbits-ntm-installer/installer/xbits-probe-install.sh
+  shutdown: reboot
