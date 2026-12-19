@@ -49,9 +49,11 @@ type CommitResult struct {
 	Idempotent     bool
 }
 
-// ResultUnknownError means the sequence is at or below the applied watermark
-// but its receipt is gone. The operation may have executed; automatic retry is
-// forbidden and only reconciliation is allowed.
+// ResultUnknownError is the client-side outcome when an accepted send cannot
+// be confirmed locally (for example the post-send audit append failed). The
+// operation may have executed; automatic retry is forbidden and only
+// reconciliation is allowed. The server never returns this for an evicted
+// receipt; it returns 409 next_request_seq instead.
 type ResultUnknownError struct {
 	KeyID  string
 	Seq    uint64
@@ -278,8 +280,8 @@ func (s *SeqStore) CheckAndAdvance(seq uint64) error {
 
 // Commit updates applied_watermark and the receipt in one atomic file write.
 // Same key + seq + digest with a retained receipt returns the exact receipt.
-// A missing receipt at/below applied is result-unknown, never a retryable
-// "not executed" conflict.
+// A receipt evicted by the 256/24h bound is no longer replayable: the caller
+// gets 409 next_request_seq so it resynchronises instead of executing twice.
 func (s *SeqStore) Commit(keyID string, seq uint64, digest string, receipt []byte, now time.Time) (CommitResult, error) {
 	if keyID == "" || seq == 0 {
 		return CommitResult{}, fail(CodeSeqReplay, "request_seq")
@@ -319,10 +321,13 @@ func (s *SeqStore) Commit(keyID string, seq uint64, digest string, receipt []byt
 		if found >= 0 {
 			return CommitResult{State: CommitDone, Receipt: append([]byte(nil), rec.Receipts[found].Receipt...), Idempotent: true}, nil
 		}
-		return CommitResult{}, &ResultUnknownError{KeyID: keyID, Seq: seq, Digest: digest}
+		// The applied receipt was evicted by the 256/24h bound. The operation
+		// may have run, so never replay it; hand back the first untouched
+		// sequence so the client can resynchronise and retry a new request.
+		return CommitResult{}, &SeqConflictError{NextRequestSeq: nextRequestSeq(rec)}
 	}
 	if seq <= rec.ReservedHighWater && found < 0 {
-		return CommitResult{}, &SeqConflictError{NextRequestSeq: rec.AppliedWatermark + 1}
+		return CommitResult{}, &SeqConflictError{NextRequestSeq: nextRequestSeq(rec)}
 	}
 	rec.AppliedWatermark = seq
 	if seq > rec.ReservedHighWater {
@@ -335,6 +340,20 @@ func (s *SeqStore) Commit(keyID string, seq uint64, digest string, receipt []byt
 		return CommitResult{}, err
 	}
 	return CommitResult{State: CommitDone, Receipt: append([]byte(nil), receipt...)}, nil
+}
+
+// nextRequestSeq returns the first sequence that is above both the reserved
+// high-water and the applied watermark. A 409 that echoed applied+1 could
+// collide with an already-reserved but unfinished request.
+func nextRequestSeq(rec seqRecord) uint64 {
+	next := rec.ReservedHighWater
+	if rec.AppliedWatermark > next {
+		next = rec.AppliedWatermark
+	}
+	if next == math.MaxUint64 {
+		return 0
+	}
+	return next + 1
 }
 
 func dirOf(path string) string {

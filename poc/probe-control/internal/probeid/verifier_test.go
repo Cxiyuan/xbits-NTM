@@ -1,6 +1,7 @@
 package probeid
 
 import (
+	"bytes"
 	"errors"
 	"net/http"
 	"os"
@@ -287,14 +288,59 @@ func TestSeqReservedPendingAndReceiptEviction(t *testing.T) {
 	}
 	_, err := s.Commit("key", 1, "digest", []byte("r"), testNow)
 	var seqErr *SeqConflictError
-	if !errors.As(err, &seqErr) || seqErr.NextRequestSeq != 1 {
+	if !errors.As(err, &seqErr) || seqErr.NextRequestSeq != 2 {
 		t.Fatalf("reserved pending: %#v", err)
+	}
+	if HTTPStatus(err) != http.StatusConflict {
+		t.Fatalf("reserved pending status = %d", HTTPStatus(err))
 	}
 	s2 := testSeqStore(t)
 	if _, err := s2.Commit("key", 1, "digest", []byte("r"), testNow); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s2.Commit("key", 1, "digest", nil, testNow.Add(25*time.Hour)); CodeOf(err) != CodeResultUnknown {
-		t.Fatalf("evicted receipt code = %q", CodeOf(err))
+	_, err = s2.Commit("key", 1, "digest", nil, testNow.Add(25*time.Hour))
+	var evicted *SeqConflictError
+	if !errors.As(err, &evicted) || evicted.NextRequestSeq != 2 {
+		t.Fatalf("evicted receipt conflict = %#v", err)
+	}
+	if CodeOf(err) != CodeSeqConflict || HTTPStatus(err) != http.StatusConflict {
+		t.Fatalf("evicted receipt code/status = %q/%d", CodeOf(err), HTTPStatus(err))
+	}
+}
+
+func TestVerifierIdempotentRetryReturnsExactReceipt(t *testing.T) {
+	f := newFixture(t)
+	v := testVerifier(f.binding, f.seq, testNow)
+	req := f.request(t, http.MethodPost, BaseControlPath+"/control", testNow, []byte(`{"a":1}`))
+	want := ControlReceipt(http.StatusCreated, []byte(`{"ok":true}`))
+	first, err := v.VerifyWithReceipt(req, http.StatusCreated, []byte(`{"ok":true}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first.Idempotent || !bytes.Equal(first.Receipt, want) {
+		t.Fatalf("first receipt = %q, idempotent=%v", first.Receipt, first.Idempotent)
+	}
+	// The retry deliberately offers different response bytes; the platform
+	// must return the stored bytes, not recompute them.
+	retry, err := v.VerifyWithReceipt(req, http.StatusOK, []byte(`{"different":true}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !retry.Idempotent || !bytes.Equal(retry.Receipt, want) {
+		t.Fatalf("retry receipt = %q, idempotent=%v", retry.Receipt, retry.Idempotent)
+	}
+	// A caller that executes only non-idempotent verifications runs the side
+	// effect exactly once across the original and the byte-identical retry.
+	executions := 0
+	for _, result := range []VerifiedRequest{first, retry} {
+		if !result.Idempotent {
+			executions++
+		}
+	}
+	if executions != 1 {
+		t.Fatalf("side effects = %d, want 1", executions)
+	}
+	if current, _ := f.seq.Current(); current != 1 {
+		t.Fatalf("retry advanced high-water to %d", current)
 	}
 }

@@ -478,7 +478,11 @@ func SettleRotation(path string, expected RotationRecord, window RotationWindow,
 			report.PlatformAbandonState = "unwired"
 			report.PlatformAbandonError = ErrRotationPlatformUnwired
 		} else if err := abandoner.Abandon(current); err != nil {
-			report.PlatformAbandonState = "unwired"
+			if errors.Is(err, ErrRotationPlatformUnwired) {
+				report.PlatformAbandonState = "unwired"
+			} else {
+				report.PlatformAbandonState = "failed"
+			}
 			report.PlatformAbandonError = err
 		} else {
 			report.PlatformAbandonState = "done"

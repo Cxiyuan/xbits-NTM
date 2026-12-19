@@ -179,15 +179,14 @@ is primary; the time window is secondary and does not replace it.
 
 Receipt/watermark states: the platform stores a global `reserved_high_water`
 and `applied_watermark` plus bounded result bytes (status + body) in one atomic
-record write (latest 256 receipts or 24h). Five responses are distinct:
-done+receipt returns the exact bytes without execution; an active in-progress
-owner returns 503 request_in_progress; a crashed/expired in-progress or a
-missing receipt at/below applied returns request_outcome_unknown (not 409, no
-automatic retry); applied<seq<=reserved without a receipt returns 409
-next_request_seq (safe because it was not executed); seq>reserved is normal.
-A same key+seq with a different digest is a clone/forgery conflict, never a
-resync signal. At most one unresolved seq per (probe_id,key_id) is allowed, and
-only the active key may sign new requests.
+record write (latest 256 receipts or 24h). Four responses are distinct:
+done+receipt returns the exact bytes without execution; a receipt evicted by
+that bound, or applied<seq<=reserved without a receipt, returns 409
+next_request_seq so the client resynchronises instead of replaying the old
+sequence (the reserved case was not executed); seq>reserved is normal. A same
+key+seq with a different digest is a clone/forgery conflict, never a resync
+signal. The 409 value is above both watermarks so a retry cannot collide with
+an already-reserved request.
 
 Idempotency/N16: the global durable high-water is checked first across all
 keys. Only the same key_id + same request_seq + same canonical request digest
@@ -235,8 +234,11 @@ requires a platform-signed ACK that echoes the new key_id; an approval-only ACK
 also requires one platform-accepted new-key request as switch evidence. The
 commit is persisted before old-key signing stops, is a one-way door, and has no
 automatic fallback: recovery is an operator re-approval of the old key on the
-platform. If the 30-day window expires without commit, the pending new key is
-destroyed, the platform upload is abandoned/cancelled and the local state
+platform. If the 30-day window expires without commit, the pending new key at the fixed
+path /var/lib/xbits-ntm/control/probe-rotation-pending.key (0600) is overwritten,
+fsynced, removed and its directory fsynced; the platform upload is
+abandoned/cancelled through the explicit RotationAbandoner call point (an
+unimplemented platform reports `unwired`, never success) and the local state
 returns to stable with the old key still signing; a late approval cannot change
 the state machine. Re-enroll is required only if the old key itself is unusable.
 Console re-enroll (new key pair plus higher binding_epoch from the CLI) is NOT
@@ -421,7 +423,7 @@ Tests:      internal/probeid/*_test.go, including
             D-a expiry-to-stable/late-ACK rejection, D-b rollback tolerance and
             in-process monotonic window, D-d signed installed ACK/switch
             evidence, duplicate-JSON rejection, TTY fallback and TLS/client
-            401/403 state retention. TestLeafDERPinMatchesPlatformTrustGoldenVectors
+            401/403 state retention. TestLeafDERPinMatchesFixedPlatformTrustGolden
             uses the same certificate fixture and positive/negative pin vectors
             as #116. cmd/probe-enroll/enroll_test.go drives the real enroll CLI
             path with an injected audit append failure and asserts state is

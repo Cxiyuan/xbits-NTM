@@ -1,9 +1,11 @@
 package probeid
 
 import (
+	"bytes"
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -27,11 +29,34 @@ func testRotationRecord(t *testing.T, start time.Time) (RotationRecord, KeyPair,
 
 func savePending(t *testing.T, dir string, key KeyPair) string {
 	t.Helper()
-	path := filepath.Join(dir, "probe-rotation-pending.key")
+	path := DefaultPaths(dir).PendingKey
 	if err := SavePrivateKey(path, key); err != nil {
 		t.Fatal(err)
 	}
 	return path
+}
+
+type recordingAbandoner struct {
+	calls int
+	rec   RotationRecord
+	err   error
+}
+
+func (r *recordingAbandoner) Abandon(rec RotationRecord) error {
+	r.calls++
+	r.rec = rec
+	return r.err
+}
+
+func TestRotationPendingKeyPathIsFrozen(t *testing.T) {
+	paths := DefaultPaths(DefaultControlDir)
+	want := filepath.Join(DefaultControlDir, RotationPendingKeyFileName)
+	if paths.PendingKey != want {
+		t.Fatalf("pending key path = %q, want %q", paths.PendingKey, want)
+	}
+	if !strings.HasSuffix(paths.PendingKey, "probe-rotation-pending.key") {
+		t.Fatalf("pending key file name = %q", paths.PendingKey)
+	}
 }
 
 func signedAckFor(t *testing.T, platform KeyPair, rec RotationRecord, status string, accepted bool, now time.Time) SignedRotationAck {
@@ -131,6 +156,27 @@ func TestRotationStateStaleCommitAfterSettleRejected(t *testing.T) {
 	}
 }
 
+func TestRotationStateRotationIDMismatchRejected(t *testing.T) {
+	dir := t.TempDir()
+	rec, platform, next := testRotationRecord(t, testNow)
+	path := filepath.Join(dir, "rotation.json")
+	pending := savePending(t, dir, next)
+	if err := SaveRotationRecord(path, rec); err != nil {
+		t.Fatal(err)
+	}
+	stale := rec
+	stale.RotationID, _ = newRotationID()
+	ack := signedAckFor(t, platform, stale, RotationAckInstalled, false, testNow)
+	_, err := CommitRotation(path, stale, ack, platform.PublicKey(), pending, testNow, 300*time.Second, testAuditLog(t))
+	if CodeOf(err) != CodeRotationInvalid {
+		t.Fatalf("rotation id mismatch code = %q", CodeOf(err))
+	}
+	loaded, err := LoadRotationRecord(path)
+	if err != nil || loaded.RotationID != rec.RotationID || loaded.Phase != RotationRotating {
+		t.Fatalf("rotation id mismatch changed disk: %+v %v", loaded, err)
+	}
+}
+
 func TestRotationStateTimepoints(t *testing.T) {
 	start := testNow
 	dir := t.TempDir()
@@ -160,6 +206,39 @@ func TestRotationStateTimepoints(t *testing.T) {
 	}
 	if committed.PreviousKeyID == "" {
 		t.Fatal("old key material was discarded at commit")
+	}
+}
+
+func TestDestroyPendingKeyOverwritesBeforeUnlink(t *testing.T) {
+	dir := t.TempDir()
+	kp, err := GenerateKeyPair()
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := DefaultPaths(dir).PendingKey
+	if err := SavePrivateKey(path, kp); err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	destroyed, err := DestroyPendingKey(path)
+	if err != nil || !destroyed {
+		t.Fatalf("DestroyPendingKey = %t, %v", destroyed, err)
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatal("pending key path still exists after destroy")
+	}
+	// The held descriptor proves the inode bytes were zeroed before unlink,
+	// not merely removed from the directory.
+	got := make([]byte, 64)
+	if _, err := f.ReadAt(got, 0); err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got, make([]byte, len(got))) {
+		t.Fatalf("pending key bytes survive destroy: %x", got)
 	}
 }
 
@@ -213,6 +292,54 @@ func TestRotationStateExpiryDestroysPendingAndLateAckIgnored(t *testing.T) {
 	}
 	if loaded, err := LoadRotationRecord(path); err != nil || loaded.Phase != RotationStable || loaded.NextKeyID != "" {
 		t.Fatalf("late ACK changed persisted state: %+v %v", loaded, err)
+	}
+}
+
+func TestRotationExpiryCallsPlatformAbandon(t *testing.T) {
+	start := testNow
+	dir := t.TempDir()
+	rec, _, next := testRotationRecord(t, start)
+	path := filepath.Join(dir, "rotation.json")
+	pending := savePending(t, dir, next)
+	if err := SaveRotationRecord(path, rec); err != nil {
+		t.Fatal(err)
+	}
+	mono := time.Duration(0)
+	clock := RotationClock{Now: func() time.Time { return start }, Mono: func() time.Time { return time.Unix(0, 0).Add(mono) }}
+	window, _ := NewRotationWindow(rec, clock)
+	mono = MinRotationOverlap
+	abandoner := &recordingAbandoner{}
+	report, err := SettleRotation(path, rec, window, pending, abandoner, testAuditLog(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if abandoner.calls != 1 || abandoner.rec.Phase != RotationStable {
+		t.Fatalf("abandon calls=%d rec=%+v", abandoner.calls, abandoner.rec)
+	}
+	if report.PlatformAbandonState != "done" || report.PlatformAbandonError != nil {
+		t.Fatalf("abandon report = %+v", report)
+	}
+	if _, err := os.Stat(pending); !os.IsNotExist(err) {
+		t.Fatal("pending key still on disk after an abandoned expiry")
+	}
+
+	dir2 := t.TempDir()
+	rec2, _, next2 := testRotationRecord(t, start)
+	path2 := filepath.Join(dir2, "rotation.json")
+	pending2 := savePending(t, dir2, next2)
+	if err := SaveRotationRecord(path2, rec2); err != nil {
+		t.Fatal(err)
+	}
+	mono = 0
+	window2, _ := NewRotationWindow(rec2, clock)
+	mono = MinRotationOverlap
+	cancelErr := errors.New("platform cancel rejected")
+	report, err = SettleRotation(path2, rec2, window2, pending2, &recordingAbandoner{err: cancelErr}, testAuditLog(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if report.PlatformAbandonState != "failed" || !errors.Is(report.PlatformAbandonError, cancelErr) {
+		t.Fatalf("failed abandon report = %+v", report)
 	}
 }
 

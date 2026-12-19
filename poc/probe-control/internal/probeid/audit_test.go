@@ -37,6 +37,38 @@ func TestAuditChainAppendAndRead(t *testing.T) {
 	}
 }
 
+func TestAuditFirstCreateFsyncsParentDirectory(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "probe-identity-audit.jsonl")
+	var synced []string
+	old := fsyncDirFile
+	fsyncDirFile = func(f *os.File) error {
+		synced = append(synced, filepath.Clean(f.Name()))
+		return old(f)
+	}
+	defer func() { fsyncDirFile = old }()
+	l, err := OpenAuditLog(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(synced) != 0 {
+		t.Fatalf("opening an empty ledger fsynced %v", synced)
+	}
+	if err := l.Append(AuditEvent{OccurredAt: formatTimestamp(testNow), Type: AuditAuthOK, ProbeID: "probe-1", KeyID: "key-1"}); err != nil {
+		t.Fatal(err)
+	}
+	if len(synced) == 0 || synced[len(synced)-1] != filepath.Clean(dir) {
+		t.Fatalf("first append did not fsync the parent directory: %v", synced)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != protectedFileMode {
+		t.Fatalf("new ledger mode = %o", info.Mode().Perm())
+	}
+}
+
 func TestAuditDetectsTamper(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "probe-identity-audit.jsonl")
 	l, err := OpenAuditLog(path)
@@ -80,6 +112,27 @@ func TestAuditReadRejectsSymlink(t *testing.T) {
 	}
 	if _, err := OpenAuditLog(link); CodeOf(err) != CodeAuditFailed {
 		t.Fatalf("symlink code = %q", CodeOf(err))
+	}
+}
+
+func TestAuditReadRejectsNonRootOwner(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Skip("owner enforcement needs root to chown a test file")
+	}
+	dir := t.TempDir()
+	path := filepath.Join(dir, "audit.jsonl")
+	l, err := OpenAuditLog(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := l.Append(AuditEvent{OccurredAt: formatTimestamp(testNow), Type: AuditAuthOK}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chown(path, 12345, 12345); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := OpenAuditLog(path); CodeOf(err) != CodeAuditFailed {
+		t.Fatalf("non-root owner code = %q", CodeOf(err))
 	}
 }
 

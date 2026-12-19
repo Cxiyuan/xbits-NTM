@@ -1,6 +1,9 @@
 package probeid
 
 import (
+	"errors"
+	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"sync"
@@ -133,6 +136,70 @@ func TestSeqReadRejectsSymlink(t *testing.T) {
 	}
 	if _, err := OpenSeqStore(link, "probe-1"); CodeOf(err) != CodeSeqCorrupt {
 		t.Fatalf("symlink code = %q", CodeOf(err))
+	}
+}
+
+func TestSeqReceiptCountBoundResynchronisesOldest(t *testing.T) {
+	s := testSeqStore(t)
+	for i := 1; i <= MaxSeqReceipts+1; i++ {
+		if _, err := s.Commit("key", uint64(i), fmt.Sprintf("digest-%d", i), []byte(fmt.Sprintf("receipt-%d", i)), testNow); err != nil {
+			t.Fatalf("commit %d: %v", i, err)
+		}
+	}
+	// The first receipt fell out of the 256-entry bound, so it is no longer
+	// replayable; the caller must resynchronise past the whole reserved range.
+	_, err := s.Commit("key", 1, "digest-1", nil, testNow)
+	var conflict *SeqConflictError
+	if !errors.As(err, &conflict) || conflict.NextRequestSeq != MaxSeqReceipts+2 {
+		t.Fatalf("oldest evicted = %#v, %v", err, err)
+	}
+	if CodeOf(err) != CodeSeqConflict || HTTPStatus(err) != http.StatusConflict {
+		t.Fatalf("oldest evicted code/status = %q/%d", CodeOf(err), HTTPStatus(err))
+	}
+	// A receipt still inside the bound is byte-identical and idempotent.
+	latest := MaxSeqReceipts + 1
+	result, err := s.Commit("key", uint64(latest), fmt.Sprintf("digest-%d", latest), []byte("ignored"), testNow)
+	if err != nil || !result.Idempotent || string(result.Receipt) != fmt.Sprintf("receipt-%d", latest) {
+		t.Fatalf("retained receipt = %#v, %v", result, err)
+	}
+}
+
+func TestSeqReadEnforcesOwnerModeAndSingleLink(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "request-seq.json")
+	s, err := OpenSeqStore(path, "probe-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Reserve(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(path, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := OpenSeqStore(path, "probe-1"); CodeOf(err) != CodeSeqCorrupt {
+		t.Fatalf("0644 code = %q", CodeOf(err))
+	}
+	if err := os.Chmod(path, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(dir, "seq-hardlink.json")
+	if err := os.Link(path, link); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := OpenSeqStore(link, "probe-1"); CodeOf(err) != CodeSeqCorrupt {
+		t.Fatalf("nlink2 code = %q", CodeOf(err))
+	}
+	if err := os.Remove(link); err != nil {
+		t.Fatal(err)
+	}
+	if os.Geteuid() == 0 {
+		if err := os.Chown(path, 12345, 12345); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := OpenSeqStore(path, "probe-1"); CodeOf(err) != CodeSeqCorrupt {
+			t.Fatalf("non-root owner code = %q", CodeOf(err))
+		}
 	}
 }
 

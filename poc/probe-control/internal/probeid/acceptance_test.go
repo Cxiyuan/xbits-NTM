@@ -222,7 +222,7 @@ func TestAcceptanceAC01ToAC24(t *testing.T) {
 			t.Fatalf("overlap = %s", plan.OverlapEnd)
 		}
 	})
-	t.Run("AC-20 console re-enroll new epoch and first-success early end", func(t *testing.T) {
+	t.Run("AC-20 rotation plan new epoch and first-success early end", func(t *testing.T) {
 		_, p := approvedBinding(t, "probe-1", 1, testNow)
 		_, n := approvedBinding(t, "probe-1", 2, testNow.Add(time.Minute))
 		plan, err := NewRotationPlan(p, n, testNow)
