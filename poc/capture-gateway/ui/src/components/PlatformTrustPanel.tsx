@@ -31,9 +31,7 @@ function errorText(cause: unknown): string {
  * The UI never lets an operator type an arbitrary probe target.
  */
 function savedPlatformTarget(platform: PlatformSettingsState): string {
-  const desired = platform.desired as { platform_ip?: string } | null | undefined;
-  const applied = platform.applied as { platform_ip?: string } | null | undefined;
-  return desired?.platform_ip ?? applied?.platform_ip ?? '';
+  return platform.saved_platform_ip ?? '';
 }
 
 /**
@@ -132,8 +130,8 @@ export function PlatformTrustPanel({
       </div>
       <dl className="detail-grid settings-meta">
         <div>
-          <dt>platform_ip</dt>
-          <dd data-testid="platform-trust-ip">{platform.bound_platform_ip ?? '未绑定'}</dd>
+          <dt>已保存 platform_ip（只读）</dt>
+          <dd data-testid="platform-trust-ip">{savedTarget === '' ? '未配置（需在设置中保存）' : savedTarget}</dd>
         </div>
         <div>
           <dt>叶子 DER SHA-256</dt>
@@ -174,10 +172,6 @@ export function PlatformTrustPanel({
           <dd data-testid="platform-trust-bound-at">
             {formatTimestamp(platform.platform_tls_bound_at)}
           </dd>
-        </div>
-        <div>
-          <dt>已保存 platform_ip（可写）</dt>
-          <dd data-testid="platform-trust-saved-ip">{savedTarget === '' ? '未配置（需在设置中保存）' : savedTarget}</dd>
         </div>
         <div>
           <dt>bound_platform_ip（只读）</dt>

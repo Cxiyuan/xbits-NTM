@@ -2486,7 +2486,7 @@ def _check_settings_contract(openapi: dict[str, Any]) -> None:
         if platform_policy.get(key) != expected:
             raise AssertionError(f"platform.{key} must be {expected!r}")
     expected_modes = {
-        "platform": {"kafka_brokers": "HOT", "platform_ip": "HOT"},
+        "platform": {"kafka_brokers": "HOT"},
         "capture": {
             "ring_mib": "RESTART",
             "warn_percent": "HOT",
@@ -2521,6 +2521,15 @@ def _check_settings_contract(openapi: dict[str, Any]) -> None:
     if actual_modes != expected_modes:
         raise AssertionError("x-settings-policy parameter apply modes drifted")
     apply_semantics = policy.get("apply_semantics", {})
+    if apply_semantics.get("category_apply_state_precedence") != ["FAILED", "APPLYING", "PENDING", "ACCEPTED", "APPLIED", "UNKNOWN"]:
+        raise AssertionError("category apply-state precedence must include ACCEPTED before APPLIED")
+    if policy.get("operation", {}).get("terminal_states") != ["APPLIED", "ACCEPTED", "FAILED", "AWAITING_RESTART", "SUPERSEDED"]:
+        raise AssertionError("operation terminal states must include ACCEPTED")
+    platform_ip_policy = policy.get("platform", {}).get("trust", {}).get("settings_platform_ip", {})
+    if platform_ip_policy.get("state_machine") != "outside-desired-applied-operation":
+        raise AssertionError("settings.platform_ip must stay outside the settings state machine")
+    if platform_ip_policy.get("effect") != "none; verifier-dual-read-fails-closed-on-mismatch":
+        raise AssertionError("settings.platform_ip must not run a trust effect")
     if apply_semantics.get("apply_mode_representation") != (
         "per-parameter-in-category-field_states"
     ):
@@ -4148,11 +4157,9 @@ def check_frontend_ui_job(workflow: dict[str, Any]) -> str:
             "frontend-ui must regenerate the API types and fail on a git diff"
         )
 
-    # The UI types are generated from the FROZEN 0.4.1 UI contract copy
-    # (npm run gen:api:frozen), never from the additive 0.4.3 server contract, so
-    # the frontend job must carry the frozen 0.4.1 file's hash. Pinning the live
-    # server hash here would make every additive server contract edit look like a
-    # frontend drift.
+    # The UI types are generated from the FROZEN 0.4.3 UI contract copy
+    # (npm run gen:api:frozen), which is the current contract, so the frontend
+    # job must carry that frozen file's hash.
     frozen_openapi_sha256 = hashlib.sha256(
         (
             ROOT
@@ -4161,12 +4168,12 @@ def check_frontend_ui_job(workflow: dict[str, Any]) -> str:
             / "harness"
             / "ui"
             / "contracts"
-            / "openapi-v0.4.1.yaml"
+            / "openapi-v0.4.3.yaml"
         ).read_bytes()
     ).hexdigest()
     if frozen_openapi_sha256 not in serialized:
         raise AssertionError(
-            "frontend-ui job must pin the frozen 0.4.1 OpenAPI sha256 "
+            "frontend-ui job must pin the frozen 0.4.3 OpenAPI sha256 "
             f"{frozen_openapi_sha256}"
         )
 

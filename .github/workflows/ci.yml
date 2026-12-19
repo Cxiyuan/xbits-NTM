@@ -1098,11 +1098,20 @@ jobs:
         working-directory: poc/capture-gateway/ui
         run: npm run test
 
+      - name: Pin the frozen UI contract before generation
+        working-directory: poc/capture-gateway/ui
+        env:
+          FROZEN_OPENAPI_SHA256: aebfb50f47235662510cdbd53b542ecbab0fb8f025c45e77f0c092cb477db47b
+        run: |
+          set -euo pipefail
+          printf '%s  %s\n' "$FROZEN_OPENAPI_SHA256" \
+            ../harness/ui/contracts/openapi-v0.4.3.yaml | sha256sum -c -
+
       - name: Verify generated API types match the frozen contract
         working-directory: poc/capture-gateway/ui
         run: |
           set -euo pipefail
-          # The checked-in UI types are generated from the frozen 0.4.1 UI
+          # The checked-in UI types are generated from the frozen 0.4.3 UI
           # contract; never hand-edit src/api/openapi.d.ts.
           npm run gen:api:frozen
           git diff --exit-code

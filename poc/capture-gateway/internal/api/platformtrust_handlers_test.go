@@ -17,6 +17,7 @@ type platformTrustStub struct {
 	probeFn  func(ctx context.Context, rawIP string, port int, actor, requestID string) (platformtrust.SanitizedProbe, error)
 	bindFn   func(ctx context.Context, probeID, platformIP, savedPlatformIP, actor, requestID string) (platformtrust.Status, error)
 	revokeFn func(ctx context.Context, actor, requestID string) error
+	saveIPFn func(ctx context.Context, actor, platformIP string) error
 }
 
 func (s *platformTrustStub) Probe(ctx context.Context, rawIP string, port int, actor, requestID string) (platformtrust.SanitizedProbe, error) {
@@ -31,15 +32,24 @@ func (s *platformTrustStub) Revoke(ctx context.Context, actor, requestID string)
 	return s.revokeFn(ctx, actor, requestID)
 }
 
+func (s *platformTrustStub) SaveSettingsIP(ctx context.Context, actor, platformIP string) error {
+	if s.saveIPFn == nil {
+		return nil
+	}
+	return s.saveIPFn(ctx, actor, platformIP)
+}
+
 func platformTrustServer(t *testing.T, stub *platformTrustStub) *Server {
 	t.Helper()
 	server := New(nil, "test-token")
 	server.ConfigureSettings(&settingsStubService{
 		snapshotFn: func(context.Context) (settings.SettingsSnapshot, error) {
+			saved := "172.16.196.77"
 			return settings.SettingsSnapshot{
 				Platform: settings.PlatformSettingsState{
+					SavedPlatformIP: &saved,
 					CategoryState: settings.CategoryState[settings.PlatformSettings]{
-						Desired: &settings.PlatformSettings{KafkaBrokers: []string{"172.16.196.77:9094"}, PlatformIP: "172.16.196.77"},
+						Desired: &settings.PlatformSettings{KafkaBrokers: []string{"172.16.196.77:9094"}},
 					},
 				},
 			}, nil

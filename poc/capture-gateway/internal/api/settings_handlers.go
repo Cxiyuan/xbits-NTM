@@ -121,6 +121,27 @@ func platformIPFieldPresent(body []byte) bool {
 	return present
 }
 
+func splitPlatformIPBody(body []byte) ([]byte, *string, error) {
+	var object map[string]json.RawMessage
+	if err := json.Unmarshal(body, &object); err != nil {
+		return nil, nil, err
+	}
+	raw, present := object["platform_ip"]
+	if !present {
+		return body, nil, nil
+	}
+	var value string
+	if err := json.Unmarshal(raw, &value); err != nil {
+		return nil, nil, err
+	}
+	delete(object, "platform_ip")
+	rest, err := json.Marshal(object)
+	if err != nil {
+		return nil, nil, err
+	}
+	return rest, &value, nil
+}
+
 func (s *Server) putPlatformSettings(writer http.ResponseWriter, request *http.Request) {
 	service, authenticator := s.settingsRuntime()
 	identity, ok := s.authorizeSettingsWrite(writer, request, authenticator)
@@ -156,7 +177,23 @@ func (s *Server) putPlatformSettings(writer http.ResponseWriter, request *http.R
 			return
 		}
 	}
-	parsed, inputErr := settings.ParsePlatformInput(body)
+	rest, savedIP, splitErr := splitPlatformIPBody(body)
+	if splitErr != nil {
+		writeError(writer, request, request.Header.Get("X-Request-ID"), http.StatusBadRequest, "invalid_request", "platform settings body is invalid")
+		return
+	}
+	if savedIP != nil {
+		trust := s.platformTrustRuntime()
+		if trust == nil {
+			writeError(writer, request, request.Header.Get("X-Request-ID"), http.StatusServiceUnavailable, "platform_trust_unavailable", "platform trust service is unavailable")
+			return
+		}
+		if saveErr := trust.SaveSettingsIP(request.Context(), identity.principal.ID, *savedIP); saveErr != nil {
+			writePlatformTrustError(writer, request, saveErr)
+			return
+		}
+	}
+	parsed, inputErr := settings.ParsePlatformInput(rest)
 	if inputErr != nil {
 		s.writeSettingsError(writer, request, inputErr)
 		return

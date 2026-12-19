@@ -174,15 +174,22 @@ export interface paths {
         };
         get?: never;
         /**
-         * Save the upper-level platform Kafka broker target
+         * Save the upper-level platform Kafka broker target (accepted)
          * @description Full replacement of the platform target. Each item may be IPv4, IPv6,
          *     hostname, host:port, or bracketed IPv6:port. Bare addresses use the
          *     default port 9092 and the stored/returned form is normalized. Schemes,
          *     credentials/userinfo, paths, queries, fragments, IPv6 zone IDs, invalid
          *     ports, and duplicate normalized endpoints are rejected. The write is
-         *     hot-applied to the Kafka connector after validation. A failed connector
-         *     update leaves the previously applied target effective, records FAILED,
-         *     and retains desired for an explicit retry. Structural request errors
+         *     stored as the desired target and recorded ACCEPTED, not APPLIED: the
+         *     capture gateway has no Kafka client and the connector does not read
+         *     settings, so a connector configuration update is still required (item
+         *     296). A failed connector update leaves the previously applied target
+         *     effective, records FAILED, and retains desired for an explicit retry. kafka_brokers is stored as
+         *     ACCEPTED, not APPLIED: the capture gateway does not own a Kafka client
+         *     and the connector does not read settings, so a connector configuration
+         *     update is still required (item 296). platform_ip is a saved setting
+         *     outside desired/applied/operation: it only updates the verifier dual-read
+         *     projection and never advances applied_revision. Structural request errors
          *     (malformed JSON, missing or invalid headers, wrong JSON types, missing
          *     properties, or additional properties) return 400. Broker value errors
          *     (syntax, forbidden components, port range, count, or normalized
@@ -207,10 +214,14 @@ export interface paths {
         put?: never;
         /**
          * Test Kafka reachability for a candidate platform broker target
-         * @description Performs a bounded Kafka metadata handshake against the candidate broker
-         *     endpoints and never fetches arbitrary URLs. It does not persist desired
-         *     or applied state and does not require an initialized settings store. A
-         *     200 response means the test completed; inspect state and per-endpoint
+         * @description Tests the candidate broker endpoints over the unified platform TLS
+         *     trust and never fetches arbitrary URLs. When a trust record is bound it
+         *     dials with the pinned leaf (IP SAN + remote IP + TLS >= 1.2) and then
+         *     performs a bounded Kafka metadata handshake; while no trust is bound it
+         *     only completes a TLS handshake and captures the certificate, never
+         *     sending a plaintext Kafka frame. It does not persist desired or applied
+         *     state and does not require an initialized settings store. A 200
+         *     response means the test completed; inspect state and per-endpoint
          *     results for reachability. Requires settings:write and, for cookie auth,
          *     X-CSRF-Token. Idempotency-Key and If-Match are not required. Invalid
          *     broker values return 422 with error.details; malformed requests or shape
@@ -218,6 +229,86 @@ export interface paths {
          */
         post: operations["testPlatformConnectivity"];
         delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/settings/platform/trust/probe": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Capture the platform certificate for operator confirmation
+         * @description Opens a short-lived, isolated TLS connection to the literal platform IP
+         *     and captures the leaf certificate. The probe sends no payload and is
+         *     never used for data. The response shows the subject, SANs, leaf DER
+         *     SHA-256, SPKI SHA-256, serial number and validity so the operator can
+         *     compare them with the platform change record. The probe is independent
+         *     of the Kafka data endpoint and of the settings store. A captured leaf is
+         *     held for a short confirmation window; binding must reference its
+         *     probe_id. Requires settings:write and, for cookie auth, X-CSRF-Token.
+         */
+        post: operations["probePlatformTrustCertificate"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/settings/platform/trust/bind": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Confirm a captured platform certificate and queue the root binding
+         * @description Confirms an unexpired probe observation. The body carries only the
+         *     probe_id and the platform_ip the operator reviewed; leaf hashes, SPKI,
+         *     certificate bytes and any skip-verification flag are NOT accepted and
+         *     cause 400. The gateway writes a binding intent; the root
+         *     xbits-platform-trust-apply helper validates it and atomically installs
+         *     the trust record. A 202 means the intent was accepted and the settings
+         *     projection reports the pending state until the helper applies it. When
+         *     the platform IP changes, the old trust is revoked before the new
+         *     binding can become active. Requires settings:write and, for cookie
+         *     auth, X-CSRF-Token.
+         */
+        post: operations["bindPlatformTrust"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/settings/platform/trust": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Revoke the platform trust binding
+         * @description Writes a revoke intent. The root helper removes the active trust record;
+         *     until a new certificate is bound, every platform egress (Kafka, MinIO,
+         *     platform API) fails closed. There is no plaintext fallback and no
+         *     skip-verification mode. Requires settings:write and, for cookie auth,
+         *     X-CSRF-Token.
+         */
+        delete: operations["revokePlatformTrust"];
         options?: never;
         head?: never;
         patch?: never;
@@ -267,7 +358,7 @@ export interface paths {
         };
         /**
          * Read a settings apply operation for polling and idempotent replay
-         * @description Poll at 1, 2, then 5 second intervals only while state is PENDING or APPLYING, up to 30 seconds. Stop on APPLIED, FAILED, AWAITING_RESTART, or SUPERSEDED, then refresh GET /v1/settings. On SUPERSEDED, stop polling and refresh. At the 30 second timeout, refresh GET /v1/settings once, stop automatic polling, and keep a non-terminal indicator with manual refresh. If the initial 202 response is already terminal, do not start polling. AWAITING_RESTART does not later change this operation state; after the process restarts, confirm the effective result through GET /v1/settings field_states and applied_revision. Operations remain queryable for at least 24 hours.
+         * @description Poll at 1, 2, then 5 second intervals only while state is PENDING or APPLYING, up to 30 seconds. Stop on APPLIED, ACCEPTED, FAILED, AWAITING_RESTART, or SUPERSEDED, then refresh GET /v1/settings. On SUPERSEDED, stop polling and refresh. At the 30 second timeout, refresh GET /v1/settings once, stop automatic polling, and keep a non-terminal indicator with manual refresh. If the initial 202 response is already terminal, do not start polling. AWAITING_RESTART does not later change this operation state; after the process restarts, confirm the effective result through GET /v1/settings field_states and applied_revision. Operations remain queryable for at least 24 hours.
          */
         get: operations["getSettingsOperation"];
         put?: never;
@@ -1259,12 +1350,12 @@ export interface components {
          * @description Per-field apply state. UNKNOWN is used before store initialization or before any observation. PENDING means the desired value is not yet effective (for example, a RESTART field awaiting restart). NEXT_RECORDING fields become APPLIED when acceptance makes them available to future recordings, without changing current recordings.
          * @enum {string}
          */
-        SettingsApplyState: "UNKNOWN" | "PENDING" | "APPLYING" | "APPLIED" | "FAILED";
+        SettingsApplyState: "UNKNOWN" | "PENDING" | "APPLYING" | "APPLIED" | "ACCEPTED" | "FAILED";
         /**
          * @description PENDING and APPLYING are the only states that require polling. APPLIED is the terminal state for HOT-only, NEXT_RECORDING-only, and no-op operations. AWAITING_RESTART is terminal for the polling request and remains the historical operation outcome; selected restart fields stay PENDING until process restart, and restart confirmation is observed in GET /v1/settings rather than by a later operation-state transition. FAILED is terminal and retains desired for explicit retry. SUPERSEDED is terminal and is set only when a newer write to the same category is accepted while this operation is still PENDING or APPLYING.
          * @enum {string}
          */
-        SettingsOperationState: "PENDING" | "APPLYING" | "APPLIED" | "FAILED" | "AWAITING_RESTART" | "SUPERSEDED";
+        SettingsOperationState: "PENDING" | "APPLYING" | "APPLIED" | "ACCEPTED" | "FAILED" | "AWAITING_RESTART" | "SUPERSEDED";
         /**
          * @description READY means the settings schema and seed are complete. UNINITIALIZED means MySQL is reachable but settings initialization is incomplete; GET remains 200 while writes return 409.
          * @enum {string}
@@ -1331,7 +1422,57 @@ export interface components {
         KafkaBrokerInput: string;
         /** @description Normalized Kafka endpoint: lowercase hostname:port, IPv4:port, or bracketed lowercase compressed IPv6:port. The normalized list contains no duplicate endpoints. */
         KafkaBrokerEndpoint: string;
+        PlatformTrustProbeRequest: {
+            /** @description Literal platform IP address; the probe dials exactly this address and never a hostname. */
+            platform_ip: string;
+            /**
+             * @description Probe-only TLS port used to capture the certificate. It is not a data endpoint and does not select the Kafka advertised address.
+             * @default 9094
+             */
+            port: number;
+        };
+        PlatformTrustProbe: {
+            /** @description Opaque confirmation handle; the only pin-related input accepted by bind. */
+            probe_id: string;
+            platform_ip: string;
+            port: number;
+            subject: string;
+            issuer: string;
+            /** @description Normalized SANs in IP:/DNS: form; must contain IP:<platform_ip>. */
+            sans: string[];
+            /** @description Primary pin (SHA-256 over the DER leaf). */
+            leaf_der_sha256: string;
+            /** @description Rotation metadata; not a substitute for the leaf pin. */
+            spki_sha256: string;
+            serial_number: string;
+            not_before: components["schemas"]["Timestamp"];
+            not_after: components["schemas"]["Timestamp"];
+            probe_expires_at: components["schemas"]["Timestamp"];
+            /** @description Reported for disclosure. The owner accepted the current CA:TRUE certificate; the leaf DER pin remains the trust anchor. */
+            is_ca: boolean;
+            validity_days: number;
+            accepted_risk?: string;
+            /**
+             * @description The probe captures an unconfirmed leaf; it never claims a verified chain.
+             * @constant
+             */
+            chain_verified: false;
+        };
+        /** @description Client-supplied pins are forbidden: leaf hashes, SPKI, certificate bytes and skip-verification flags are unknown properties and return 400. */
+        PlatformTrustBindRequest: {
+            /** @description Probe handle returned by the probe endpoint. */
+            probe_id: string;
+            /** @description Must equal the probed platform IP. */
+            platform_ip: string;
+        };
+        PlatformTrustAccepted: {
+            /** @enum {string} */
+            state: "PENDING_APPLY";
+            platform_ip?: string | null;
+        };
         PlatformSettingsInput: {
+            /** @description Saved platform target: an IPv4 or IPv6 literal without a port, hostname or brackets. Changing it (including explicit clear) invalidates the old platform trust and requires a new probe/bind. Omitting the property preserves the saved value. */
+            platform_ip?: string;
             /** @description Candidate upper-level platform Kafka brokers. Equality for duplicate rejection is evaluated after default-port completion, hostname lowercasing, and IPv6 canonicalization. */
             kafka_brokers: components["schemas"]["KafkaBrokerInput"][];
         };
@@ -1464,6 +1605,35 @@ export interface components {
              */
             default_port: 9092;
             health: components["schemas"]["PlatformHealth"];
+            /** @description True only when the root-owned trust record is present and valid. */
+            platform_tls_bound: boolean;
+            /** @description Trust record platform IP (read-only). */
+            bound_platform_ip: string | null;
+            /** @description Saved settings platform_ip projection (read-only; outside desired/applied state). */
+            saved_platform_ip: string | null;
+            /** @description Leaf DER SHA-256 pin (read-only). */
+            platform_tls_leaf_sha256: string | null;
+            /** @description SPKI SHA-256 recorded for rotation review (read-only). */
+            platform_tls_spki_sha256: string | null;
+            /** @description Pinned leaf serial number, lowercase hex (read-only). */
+            platform_tls_serial_number: string | null;
+            /** @description Pinned SAN list including IP:<platform_ip> (read-only). */
+            platform_tls_sans: string[] | null;
+            platform_tls_not_before: components["schemas"]["Timestamp"] | null;
+            platform_tls_not_after: components["schemas"]["Timestamp"] | null;
+            platform_tls_bound_at: components["schemas"]["Timestamp"] | null;
+            /** @description Principal that confirmed the binding (read-only). */
+            platform_tls_actor: string | null;
+            platform_tls_probe_port: number;
+            /** @description Read-only trust error; never a secret or path. */
+            platform_tls_last_error: string | null;
+            /** @description Root last-apply outcome (bound/revoked/unchanged/failed), read-only. */
+            last_apply_outcome: string | null;
+            last_apply_reason: string | null;
+            last_apply_at: components["schemas"]["Timestamp"] | null;
+            last_apply_intent_sha256: string | null;
+            /** @description True when no last-apply result is readable; never report this as success. */
+            last_apply_result_unknown: boolean;
         };
         CaptureSettingsState: {
             desired_revision: number | null;
@@ -1991,6 +2161,8 @@ export interface operations {
                 "Idempotency-Key": components["parameters"]["IdempotencyKey"];
                 /** @description Expected desired revision as unquoted decimal digits, for example 42. */
                 "If-Match": components["parameters"]["IfMatch"];
+                /** @description Required when the body contains platform_ip (including an explicit clear): the current administrator password is re-verified through the console backend before the change is accepted. The header is never logged, echoed or stored. */
+                "X-Admin-Password"?: string;
             };
             path?: never;
             cookie?: never;
@@ -2111,6 +2283,185 @@ export interface operations {
                 };
             };
             /** @description Connectivity probe subsystem cannot run; error.code is connectivity_test_unavailable. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    probePlatformTrustCertificate: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PlatformTrustProbeRequest"];
+            };
+        };
+        responses: {
+            /** @description Certificate captured and shown for confirmation */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PlatformTrustProbe"];
+                };
+            };
+            /** @description Malformed JSON or body-shape mismatch. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            /** @description CSRF failure (CSRF_INVALID) or missing settings:write (settings_write_forbidden). */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description platform_ip or port is invalid (invalid_platform_ip). platform_ip must be the literal platform address; hostnames are rejected. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description The probe could not capture a certificate or the audit ledger is unavailable; no trust state changed. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    bindPlatformTrust: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PlatformTrustBindRequest"];
+            };
+        };
+        responses: {
+            /** @description Binding intent accepted; awaiting the root apply helper. */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PlatformTrustAccepted"];
+                };
+            };
+            /** @description Malformed body, missing fields, or any client-supplied pin/unknown property (invalid_request). */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            /** @description CSRF failure (CSRF_INVALID) or missing settings:write (settings_write_forbidden). */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Unknown or expired probe (platform_trust_probe_not_found). */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Probe/platform_ip mismatch (platform_trust_probe_mismatch). */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description platform_ip is not a literal address (invalid_platform_ip). */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description The intent or audit ledger was unavailable (platform_trust_intent_rejected/platform_trust_audit_unavailable); no unrecorded trust change is queued. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    revokePlatformTrust: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Revoke intent accepted; awaiting the root apply helper. */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PlatformTrustAccepted"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            /** @description CSRF failure (CSRF_INVALID) or missing settings:write (settings_write_forbidden). */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description The revoke intent or audit ledger was unavailable; the previously bound trust is unchanged. */
             503: {
                 headers: {
                     [name: string]: unknown;

@@ -511,6 +511,9 @@ x-settings-policy:
         empty_string: explicit-clear-and-revoke
         probe_target: must-equal-saved-platform_ip
         bind_target: saved-platform_ip-equals-probe-and-request
+        state_machine: outside-desired-applied-operation
+        effect: none; verifier-dual-read-fails-closed-on-mismatch
+        saved_projection: saved_platform_ip
         bound_projection: bound_platform_ip
       audit_actions: [platform_trust_probe, bind_requested, bind_rejected, revoke_requested, revoke_rejected, platform_trust_ip_changed, platform_trust_apply_result, apply_failed]
   categories:
@@ -523,7 +526,6 @@ x-settings-policy:
   parameters:
     platform:
       kafka_brokers: {apply_mode: HOT}
-      platform_ip: {apply_mode: HOT}
     capture:
       ring_mib: {apply_mode: RESTART}
       warn_percent: {apply_mode: HOT}
@@ -561,14 +563,14 @@ x-settings-policy:
     next_recording_field_state: APPLIED
     hot: applied-before-operation-terminates
     restart: desired-retained-and-field-PENDING-until-restart-confirmation
-    without_restart_operation_terminal: APPLIED
+    without_restart_operation_terminal: APPLIED-or-ACCEPTED
     with_restart_operation_terminal: AWAITING_RESTART
     requires_restart: true-only-when-changed-fields-contain-a-RESTART-parameter
     failed_field: effective-value-remains-last-applied-desired-retained-for-retry
     retry: new-Idempotency-Key-with-current-desired_revision
     restart_confirmation_observation: GET-/v1/settings-field_states-and-applied_revision
     awaiting_restart_operation_transition: terminal-no-later-transition
-    category_apply_state_precedence: [FAILED, APPLYING, PENDING, APPLIED, UNKNOWN]
+    category_apply_state_precedence: [FAILED, APPLYING, PENDING, ACCEPTED, APPLIED, UNKNOWN]
   concurrency:
     precondition: If-Match-equals-category-desired_revision
     idempotency: same-key-and-semantically-equivalent-request-replays-original-operation
@@ -582,7 +584,7 @@ x-settings-policy:
     poll_states: [PENDING, APPLYING]
     poll_schedule_seconds: [1, 2, 5]
     poll_timeout_seconds: 30
-    terminal_states: [APPLIED, FAILED, AWAITING_RESTART, SUPERSEDED]
+    terminal_states: [APPLIED, ACCEPTED, FAILED, AWAITING_RESTART, SUPERSEDED]
     initial_202_if_terminal: do-not-poll
     superseded_rule: newer-put-to-same-category-while-an-operation-is-PENDING-or-APPLYING
     retention_min_seconds: 86400
@@ -818,8 +820,9 @@ paths:
         effective, records FAILED, and retains desired for an explicit retry. kafka_brokers is stored as
         ACCEPTED, not APPLIED: the capture gateway does not own a Kafka client
         and the connector does not read settings, so a connector configuration
-        update is still required (item 296). platform_ip remains applied through
-        the trust projection and invalidation path. Structural request errors
+        update is still required (item 296). platform_ip is a saved setting
+        outside desired/applied/operation: it only updates the verifier dual-read
+        projection and never advances applied_revision. Structural request errors
         (malformed JSON, missing or invalid headers, wrong JSON types, missing
         properties, or additional properties) return 400. Broker value errors
         (syntax, forbidden components, port range, count, or normalized
@@ -1226,7 +1229,7 @@ paths:
       summary: Read a settings apply operation for polling and idempotent replay
       description: >-
         Poll at 1, 2, then 5 second intervals only while state is PENDING or
-        APPLYING, up to 30 seconds. Stop on APPLIED, FAILED, AWAITING_RESTART, or
+        APPLYING, up to 30 seconds. Stop on APPLIED, ACCEPTED, FAILED, AWAITING_RESTART, or
         SUPERSEDED, then refresh GET /v1/settings. On SUPERSEDED, stop polling
         and refresh. At the 30 second timeout, refresh GET /v1/settings once,
         stop automatic polling, and keep a non-terminal indicator with manual
@@ -3287,10 +3290,6 @@ components:
       additionalProperties: false
       required: [kafka_brokers]
       properties:
-        platform_ip:
-          type: string
-          maxLength: 64
-          description: Saved platform target literal; empty means cleared.
         kafka_brokers:
           type: array
           minItems: 1
@@ -3478,7 +3477,7 @@ components:
     PlatformSettingsState:
       type: object
       additionalProperties: false
-      required: [desired_revision, applied_revision, source, apply_state, desired, applied, field_states, updated_at, updated_by, applied_at, last_error, default_port, health, platform_tls_bound, bound_platform_ip, platform_tls_leaf_sha256, last_apply_outcome, last_apply_reason, last_apply_at, last_apply_intent_sha256, last_apply_result_unknown, platform_tls_spki_sha256, platform_tls_serial_number, platform_tls_sans, platform_tls_not_before, platform_tls_not_after, platform_tls_bound_at, platform_tls_actor, platform_tls_probe_port, platform_tls_last_error]
+      required: [desired_revision, applied_revision, source, apply_state, desired, applied, field_states, updated_at, updated_by, applied_at, last_error, default_port, health, platform_tls_bound, bound_platform_ip, saved_platform_ip, platform_tls_leaf_sha256, last_apply_outcome, last_apply_reason, last_apply_at, last_apply_intent_sha256, last_apply_result_unknown, platform_tls_spki_sha256, platform_tls_serial_number, platform_tls_sans, platform_tls_not_before, platform_tls_not_after, platform_tls_bound_at, platform_tls_actor, platform_tls_probe_port, platform_tls_last_error]
       properties:
         desired_revision: {type: [integer, "null"], minimum: 1}
         applied_revision: {type: [integer, "null"], minimum: 1}
@@ -3523,7 +3522,10 @@ components:
           description: True only when the root-owned trust record is present and valid.
         bound_platform_ip:
           type: [string, "null"]
-          description: Trust record platform IP (read-only; distinct from the writable settings.platform_ip).
+          description: Trust record platform IP (read-only).
+        saved_platform_ip:
+          type: [string, "null"]
+          description: Saved settings platform_ip projection (read-only; outside desired/applied state).
         platform_tls_leaf_sha256:
           type: [string, "null"]
           pattern: "^[0-9a-f]{64}$"

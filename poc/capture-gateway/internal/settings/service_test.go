@@ -78,7 +78,7 @@ func TestUninitializedSnapshotAndWrites(t *testing.T) {
 	if snapshot.Platform.Desired != nil || snapshot.Platform.Applied != nil || snapshot.Platform.DesiredRevision != nil || snapshot.Platform.AppliedRevision != nil || snapshot.Platform.Source != nil {
 		t.Fatalf("uninitialized platform fields must be null: %+v", snapshot.Platform)
 	}
-	if len(snapshot.Platform.FieldStates) != 2 || snapshot.Platform.FieldStates[0].ApplyState != ApplyUnknown || snapshot.Platform.FieldStates[1].ApplyState != ApplyUnknown {
+	if len(snapshot.Platform.FieldStates) != 1 || snapshot.Platform.FieldStates[0].ApplyState != ApplyUnknown {
 		t.Fatalf("platform field states = %+v", snapshot.Platform.FieldStates)
 	}
 	if snapshot.Normalization.Derived.Ndpi.Ja4r != nil || snapshot.Normalization.Derived.Ndpi.ConfigSHA256 != nil {
@@ -250,18 +250,20 @@ func TestPlatformWriteReplayConflictNoOpAndStale(t *testing.T) {
 	if err != nil {
 		t.Fatalf("no-op update: %v", err)
 	}
-	if noop.State != OperationApplied || noop.DesiredRevision != 2 || len(noop.ChangedFields) != 0 || applyCalls != 1 {
-		t.Fatalf("no-op operation = %+v applyCalls=%d", noop, applyCalls)
+	// kafka_brokers stays ACCEPTED (never APPLIED), so a repeated write is a
+	// new ACCEPTED operation rather than an APPLIED no-op.
+	if noop.State != OperationAccepted || noop.DesiredRevision != 3 || !reflect.DeepEqual(noop.ChangedFields, []string{"kafka_brokers"}) || applyCalls != 2 {
+		t.Fatalf("repeated accepted operation = %+v applyCalls=%d", noop, applyCalls)
 	}
 
 	snapshot, err := svc.Snapshot(ctx)
 	if err != nil {
 		t.Fatalf("snapshot: %v", err)
 	}
-	if snapshot.Platform.Desired == nil || snapshot.Platform.Applied == nil || !reflect.DeepEqual(snapshot.Platform.Desired.KafkaBrokers, []string{"10.0.0.1:9092"}) {
+	if snapshot.Platform.Desired == nil || !reflect.DeepEqual(snapshot.Platform.Desired.KafkaBrokers, []string{"10.0.0.1:9092"}) {
 		t.Fatalf("platform state = %+v", snapshot.Platform)
 	}
-	if *snapshot.Platform.DesiredRevision != 2 || *snapshot.Platform.AppliedRevision != 1 || snapshot.Platform.ApplyState != ApplyAccepted {
+	if *snapshot.Platform.DesiredRevision != 3 || *snapshot.Platform.AppliedRevision != 1 || snapshot.Platform.ApplyState != ApplyAccepted {
 		t.Fatalf("platform revisions/states = %+v", snapshot.Platform)
 	}
 	if snapshot.Platform.UpdatedBy == nil || *snapshot.Platform.UpdatedBy != "tester" || snapshot.Platform.Source == nil || *snapshot.Platform.Source != SourceMySQL {

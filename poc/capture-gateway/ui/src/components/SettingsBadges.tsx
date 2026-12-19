@@ -14,6 +14,7 @@ function severityFor(state: string): Severity {
       return 'normal';
     case 'PENDING':
     case 'APPLYING':
+    case 'ACCEPTED':
     case 'AWAITING_RESTART':
     case 'RESTART':
     case 'NEXT_RECORDING':

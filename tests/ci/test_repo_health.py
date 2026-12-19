@@ -1530,7 +1530,7 @@ class UiFixturesWorkflowDefaultsRepoTests(unittest.TestCase):
 
 
 class FrontendUiFrozenContractPinRepoTests(unittest.TestCase):
-    """The frontend job generates from the frozen 0.4.1 copy, so it pins it."""
+    """The frontend job generates from the frozen 0.4.3 copy, so it pins it."""
 
     def setUp(self) -> None:
         self.rh = load_repo_health()
@@ -1554,7 +1554,7 @@ class FrontendUiFrozenContractPinRepoTests(unittest.TestCase):
             (contracts / "openapi-v0.4.0.yaml").read_bytes()
         ).hexdigest()
         frozen_041 = hashlib.sha256(
-            (contracts / "openapi-v0.4.1.yaml").read_bytes()
+            (contracts / "openapi-v0.4.3.yaml").read_bytes()
         ).hexdigest()
         workflow = copy.deepcopy(self.ci)
         job = workflow["jobs"][self.rh.FRONTEND_UI_JOB]
@@ -1562,6 +1562,11 @@ class FrontendUiFrozenContractPinRepoTests(unittest.TestCase):
             for key, value in list(step.items()):
                 if isinstance(value, str) and frozen_041 in value:
                     step[key] = value.replace(frozen_041, frozen_040)
+            env = step.get("env")
+            if isinstance(env, dict):
+                for key, value in list(env.items()):
+                    if isinstance(value, str) and frozen_041 in value:
+                        env[key] = value.replace(frozen_041, frozen_040)
         with self.assertRaises(AssertionError) as raised:
             self.rh.check_frontend_ui_job(workflow)
-        self.assertIn("frozen 0.4.1", str(raised.exception))
+        self.assertIn("frozen 0.4.3", str(raised.exception))

@@ -333,7 +333,7 @@ export function completeKafkaBrokerInput(
   return `[${input}]:${defaultPort}`;
 }
 
-/** Category apply_state precedence: FAILED, APPLYING, PENDING, APPLIED, UNKNOWN. */
+/** Category apply_state precedence: FAILED, APPLYING, PENDING, ACCEPTED, APPLIED, UNKNOWN. */
 export function deriveCategoryApplyState(
   fieldStates: readonly Pick<SettingsFieldState, 'apply_state'>[] | null | undefined,
   fallback: SettingsApplyState | null | undefined,
@@ -348,6 +348,9 @@ export function deriveCategoryApplyState(
     }
     if (states.includes('PENDING')) {
       return 'PENDING';
+    }
+    if (states.includes('ACCEPTED')) {
+      return 'ACCEPTED';
     }
     if (states.includes('APPLIED')) {
       return 'APPLIED';
@@ -364,6 +367,7 @@ export function isPendingOperationState(state: string): boolean {
 export function isTerminalOperationState(state: string): boolean {
   return (
     state === 'APPLIED' ||
+    state === 'ACCEPTED' ||
     state === 'FAILED' ||
     state === 'AWAITING_RESTART' ||
     state === 'SUPERSEDED'

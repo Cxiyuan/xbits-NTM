@@ -21,6 +21,7 @@ type platformTrustService interface {
 	Probe(ctx context.Context, rawIP string, port int, actor, requestID string) (platformtrust.SanitizedProbe, error)
 	Bind(ctx context.Context, probeID, platformIP, savedPlatformIP, actor, requestID string) (platformtrust.Status, error)
 	Revoke(ctx context.Context, actor, requestID string) error
+	SaveSettingsIP(ctx context.Context, actor, platformIP string) error
 }
 
 type platformTrustProbeRequest struct {
@@ -189,11 +190,8 @@ func savedPlatformIP(ctx context.Context, service SettingsService) (string, erro
 		return "", fmt.Errorf("read saved platform target: %w", err)
 	}
 	saved := ""
-	if snapshot.Platform.Desired != nil {
-		saved = strings.TrimSpace(snapshot.Platform.Desired.PlatformIP)
-	}
-	if saved == "" && snapshot.Platform.Applied != nil {
-		saved = strings.TrimSpace(snapshot.Platform.Applied.PlatformIP)
+	if snapshot.Platform.SavedPlatformIP != nil {
+		saved = strings.TrimSpace(*snapshot.Platform.SavedPlatformIP)
 	}
 	if saved == "" {
 		return "", errors.New("no saved platform_ip: save the platform IP in settings before probing the certificate")

@@ -832,7 +832,7 @@ func TestSettingsEndToEndWritesPollingAndUninitialized(t *testing.T) {
 	if err := json.Unmarshal(afterPlatformResponse.Body.Bytes(), &afterPlatform); err != nil {
 		t.Fatalf("decode snapshot after platform write: %v", err)
 	}
-	if afterPlatform.Platform.Desired == nil || afterPlatform.Platform.Desired.KafkaBrokers[0] != "10.0.0.1:9092" || afterPlatform.Platform.Applied == nil || afterPlatform.Platform.Applied.KafkaBrokers[0] != "10.0.0.1:9092" {
+	if afterPlatform.Platform.Desired == nil || afterPlatform.Platform.Desired.KafkaBrokers[0] != "10.0.0.1:9092" || afterPlatform.Platform.ApplyState != settings.ApplyAccepted {
 		t.Fatalf("platform values after write = %+v", afterPlatform.Platform)
 	}
 

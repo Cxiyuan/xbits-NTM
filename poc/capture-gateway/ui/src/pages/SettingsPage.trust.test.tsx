@@ -14,6 +14,7 @@ function boundSnapshot() {
     platform: platformStateFixture({
       platform_tls_bound: true,
       bound_platform_ip: '172.16.196.77',
+      saved_platform_ip: '172.16.196.77',
       desired: { kafka_brokers: ['172.16.196.77:9094'], platform_ip: '172.16.196.77' } as never,
       platform_tls_leaf_sha256: LEAF,
       platform_tls_spki_sha256: LEAF,

@@ -26,7 +26,7 @@ type CategorySpec struct {
 var categorySpecs = map[Category]CategorySpec{
 	CategoryPlatform: {
 		Category: CategoryPlatform,
-		Fields:   []FieldSpec{{Field: "kafka_brokers", Mode: ApplyHot}, {Field: "platform_ip", Mode: ApplyHot}},
+		Fields:   []FieldSpec{{Field: "kafka_brokers", Mode: ApplyHot}},
 	},
 	CategoryCapture: {
 		Category: CategoryCapture,

@@ -51,7 +51,6 @@ type RuntimeSystemInfo struct {
 
 type Runtime interface {
 	ApplyPlatform(context.Context, []string) error
-	PlatformIPChanged(context.Context, Principal, string, string) error
 	ApplyCaptureHot(context.Context, CaptureSettings) error
 	ApplyRecordingPolicy(context.Context, RecordingSettings) error
 	ApplySuppressionHot(context.Context, SuppressionSettings) error
@@ -88,15 +87,6 @@ type Hooks struct {
 	NormalizationDerivedFunc  func(context.Context) NormalizationDerived
 	SystemInfoValue           RuntimeSystemInfo
 	NormalizationDerivedValue NormalizationDerived
-}
-
-// PlatformIPChanged records the saved platform target change and revokes the
-// previous trust before the new target can be probed.
-func (h Hooks) PlatformIPChanged(ctx context.Context, principal Principal, oldIP, newIP string) error {
-	if h.PlatformIPChangedFunc == nil {
-		return ErrRuntimeUnavailable
-	}
-	return h.PlatformIPChangedFunc(ctx, principal, oldIP, newIP)
 }
 
 func (h Hooks) ApplyPlatform(ctx context.Context, brokers []string) error {

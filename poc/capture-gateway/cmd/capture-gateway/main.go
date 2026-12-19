@@ -267,9 +267,6 @@ func run() error {
 			// settings validator normalised it.
 			return nil
 		},
-		PlatformIPChangedFunc: func(ctx context.Context, principal settings.Principal, oldIP, newIP string) error {
-			return trustService.PlatformIPChanged(ctx, principal.ID, oldIP, newIP)
-		},
 		ApplyCaptureHotFunc:      service.ApplyCaptureSettingsHot,
 		ApplyRecordingPolicyFunc: service.ApplyRecordingSettings,
 		ApplySuppressionHotFunc:  service.ApplySuppressionSettingsHot,
@@ -457,18 +454,14 @@ func isLoopbackListen(address string) bool {
 // (only when the state is unset), and fails closed when the store is unreadable
 // or the saved value is invalid.
 func initializePlatformSettingsIP(ctx context.Context, logger *slog.Logger, settingsService *settings.Service, trustService *platformtrust.Service) {
-	snapshot, err := settingsService.Snapshot(ctx)
-	if err != nil {
+	// Keep the settings store readable; platform_ip itself is a pure setting
+	// outside the desired/applied state machine.
+	if _, err := settingsService.Snapshot(ctx); err != nil {
 		logger.Error("settings store is unreadable; platform egress and probe are disabled", "error", err)
 		trustService.DisableSettingsIP()
 		return
 	}
-	saved := ""
-	if snapshot.Platform.Desired != nil {
-		saved = snapshot.Platform.Desired.PlatformIP
-	} else if snapshot.Platform.Applied != nil {
-		saved = snapshot.Platform.Applied.PlatformIP
-	}
+	saved := trustService.Status().SettingsPlatformIP
 	if saved != "" {
 		if err := trustService.SyncSettingsIP(saved); err != nil {
 			logger.Error("saved platform_ip is invalid; platform egress and probe are disabled", "error", err)
@@ -476,42 +469,14 @@ func initializePlatformSettingsIP(ctx context.Context, logger *slog.Logger, sett
 		}
 		return
 	}
-	if trustIP, backfill := trustService.BackfillNeeded(saved); backfill {
-		brokers := []string{}
-		if snapshot.Platform.Desired != nil {
-			brokers = append(brokers, snapshot.Platform.Desired.KafkaBrokers...)
-		} else if snapshot.Platform.Applied != nil {
-			brokers = append(brokers, snapshot.Platform.Applied.KafkaBrokers...)
-		}
-		if len(brokers) == 0 || snapshot.Platform.DesiredRevision == nil {
-			logger.Warn("platform trust is bound but settings has no broker target; one-time backfill is skipped and egress stays fail-closed")
-			trustService.DisableSettingsIP()
-			return
-		}
-		values := map[string]any{}
-		brokerValues := make([]any, len(brokers))
-		for index := range brokers {
-			brokerValues[index] = brokers[index]
-		}
-		values["kafka_brokers"] = brokerValues
-		values["platform_ip"] = trustIP
-		if _, updateErr := settingsService.Update(ctx, settings.UpdateRequest{
-			Category:       settings.CategoryPlatform,
-			Values:         values,
-			IdempotencyKey: "platform-trust-backfill-v1",
-			IfMatch:        *snapshot.Platform.DesiredRevision,
-			Principal:      settings.Principal{ID: "system-backfill", Role: "admin"},
-		}); updateErr != nil {
-			logger.Error("platform settings backfill failed; egress stays fail-closed", "error", updateErr)
+	if trustIP, backfill := trustService.BackfillNeeded(""); backfill {
+		if err := trustService.SaveSettingsIP(ctx, "system-backfill", trustIP); err != nil {
+			logger.Error("platform settings backfill failed; egress stays fail-closed", "error", err)
 			trustService.DisableSettingsIP()
 			return
 		}
 		if auditErr := trustService.RecordBackfill("system-backfill", trustIP); auditErr != nil {
 			logger.Error("platform settings backfill audit failed", "error", auditErr)
-		}
-		if syncErr := trustService.SyncSettingsIP(trustIP); syncErr != nil {
-			logger.Error("platform settings backfill publish failed", "error", syncErr)
-			trustService.DisableSettingsIP()
 		}
 		return
 	}
@@ -566,5 +531,14 @@ func platformTrustStatus(status platformtrust.Status) settings.PlatformTrustStat
 	result.ApplyReason = status.ApplyReason
 	result.ApplyAt = status.ApplyAt
 	result.ApplyIntentSHA256 = status.ApplyIntentSHA256
+	result.SavedPlatformIP = strPtrOrNil(status.SettingsPlatformIP)
 	return result
+}
+
+func strPtrOrNil(value string) *string {
+	if value == "" {
+		return nil
+	}
+	copied := value
+	return &copied
 }

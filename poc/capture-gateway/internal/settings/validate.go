@@ -217,21 +217,7 @@ func ParsePlatformInput(body []byte) (ParsedInput, *InputError) {
 	for index := range normalized {
 		brokerValues[index] = normalized[index]
 	}
-	values := map[string]any{"kafka_brokers": brokerValues}
-	if rawIP, hasIP := object["platform_ip"]; hasIP {
-		var platformIP string
-		if err := json.Unmarshal(rawIP, &platformIP); err != nil {
-			return ParsedInput{}, invalidRequest("platform_ip must be a string")
-		}
-		platformIP = strings.TrimSpace(platformIP)
-		if platformIP != "" {
-			if issue := validatePlatformIPv4(platformIP); issue != "" {
-				return ParsedInput{}, settingsValidationError(CategoryPlatform, []fieldIssue{{Field: "platform_ip", Message: issue}})
-			}
-		}
-		values["platform_ip"] = platformIP
-	}
-	return ParsedInput{Category: CategoryPlatform, Values: values}, nil
+	return ParsedInput{Category: CategoryPlatform, Values: map[string]any{"kafka_brokers": brokerValues}}, nil
 }
 
 // validatePlatformIPv4 accepts only a bare, routable IPv4 or IPv6 literal: no

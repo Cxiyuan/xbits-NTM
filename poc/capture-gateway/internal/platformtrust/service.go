@@ -106,10 +106,11 @@ type Status struct {
 	ProbePort    int
 	LastError    string
 	// ApplyResult is the root-written last-apply result (read-only).
-	ApplyOutcome      string
-	ApplyReason       string
-	ApplyAt           time.Time
-	ApplyIntentSHA256 string
+	ApplyOutcome       string
+	ApplyReason        string
+	ApplyAt            time.Time
+	ApplyIntentSHA256  string
+	SettingsPlatformIP string
 }
 
 type observation struct {
@@ -242,6 +243,9 @@ func (s *Service) Status() Status {
 	status := Status{ProbePort: s.probePort}
 	if s.settingsDirErr != nil {
 		status.LastError = s.settingsDirErr.Error()
+	}
+	if saved, err := platform.ReadSettingsPlatformIP(s.settingsIPPath); err == nil {
+		status.SettingsPlatformIP = saved
 	}
 	if result, ok := s.applyResult(); ok {
 		status.ApplyOutcome = result.Outcome
@@ -407,36 +411,25 @@ func (s *Service) RecordBackfill(actor, platformIP string) error {
 	return s.audit(AuditEvent{Action: "platform_trust_backfill", Outcome: "succeeded", Actor: actor, Details: map[string]any{"platform_ip": platformIP, "source": "trust"}})
 }
 
-// PlatformIPChanged records a saved platform-target change and revokes the old
-// trust before the new target can be probed. The revoke intent makes the old
-// trust invalid as soon as the root helper applies it; until then the gateway
-// refuses probes against the old target because the saved target already moved.
-func (s *Service) PlatformIPChanged(ctx context.Context, actor, oldIP, newIP string) error {
-	if strings.TrimSpace(actor) == "" {
-		actor = "unknown"
+// SaveSettingsIP persists the pure settings.platform_ip value. It does not
+// enter the settings desired/applied/operation state machine and does not run a
+// trust effect: the verifier dual-read makes egress fail closed immediately
+// until the certificate is bound again. The old/new value is audited.
+func (s *Service) SaveSettingsIP(ctx context.Context, actor, platformIP string) error {
+	oldIP := ""
+	if saved, err := platform.ReadSettingsPlatformIP(s.settingsIPPath); err == nil {
+		oldIP = saved
 	}
-	if err := s.PublishSettingsIP(newIP); err != nil {
+	if err := s.PublishSettingsIP(platformIP); err != nil {
 		s.DisableSettingsIP()
-		return fmt.Errorf("publish settings platform_ip: %w", err)
+		return err
 	}
 	if err := s.audit(AuditEvent{
-		Action: "platform_trust_ip_changed", Outcome: "succeeded", Actor: actor,
-		Details: map[string]any{"old_platform_ip": oldIP, "new_platform_ip": newIP},
+		Action: "platform_trust_ip_saved", Outcome: "succeeded", Actor: actor,
+		Details: map[string]any{"old_platform_ip": oldIP, "new_platform_ip": platformIP},
 	}); err != nil {
 		s.DisableSettingsIP()
 		return fmt.Errorf("platform trust audit unavailable: %w", err)
-	}
-	if oldIP == "" || oldIP == newIP {
-		return nil
-	}
-	if err := s.writeIntent(ctx, platform.Intent{
-		SchemaVersion: platform.IntentSchemaVersion,
-		Action:        platform.ActionRevoke,
-		RequestedAt:   s.now().UTC(),
-		Actor:         actor,
-	}); err != nil {
-		_ = s.audit(AuditEvent{Action: "platform_trust_ip_changed", Outcome: "rejected", ReasonCode: "revoke_intent_failed", Actor: actor, Details: map[string]any{"old_platform_ip": oldIP, "new_platform_ip": newIP}})
-		return err
 	}
 	return nil
 }
