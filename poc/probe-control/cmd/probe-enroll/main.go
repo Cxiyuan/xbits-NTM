@@ -37,6 +37,8 @@ func main() {
 		err = runStatus(os.Args[2:])
 	case "cleanup-token":
 		err = runCleanupToken(os.Args[2:])
+	case "audit-repair":
+		err = runAuditRepair(os.Args[2:])
 	default:
 		usage()
 		os.Exit(2)
@@ -48,7 +50,7 @@ func main() {
 }
 
 func usage() {
-	fmt.Fprintln(os.Stderr, "usage: probe-enroll <keygen|token|enroll|status|cleanup-token> [flags]")
+	fmt.Fprintln(os.Stderr, "usage: probe-enroll <keygen|token|enroll|status|cleanup-token|audit-repair> [flags]")
 }
 
 func requireRoot() error {
@@ -243,6 +245,30 @@ func runCleanupToken(args []string) error {
 		return err
 	}
 	fmt.Printf("cleaned=%s\n", paths.TokenFallback)
+	return nil
+}
+
+// runAuditRepair is the root-only normal repair path for an over-limit active
+// ledger: OpenAuditLog rotates it and validates the cross-generation chain.
+func runAuditRepair(args []string) error {
+	if err := requireRoot(); err != nil {
+		return err
+	}
+	fs := flag.NewFlagSet("audit-repair", flag.ContinueOnError)
+	dir := fs.String("dir", probeid.DefaultControlDir, "root-only control directory")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	paths := probeid.DefaultPaths(*dir)
+	audit, err := probeid.OpenAuditLog(paths.Audit)
+	if err != nil {
+		return err
+	}
+	events, last, err := audit.ReadAll()
+	if err != nil {
+		return err
+	}
+	fmt.Printf("audit_ok events=%d last_hash=%s\n", len(events), last)
 	return nil
 }
 

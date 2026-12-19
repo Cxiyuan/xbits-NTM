@@ -13,16 +13,17 @@ import (
 )
 
 const (
-	SchemaRequestSeq = "xbits.probe-control.request-seq.v1"
-	MaxSeqReceipts   = 256
-	SeqReceiptTTL    = 24 * time.Hour
+	SchemaRequestSeq    = "xbits.probe-control.request-seq.v1"
+	MaxSeqReceipts      = 256
+	SeqReceiptTTL       = 24 * time.Hour
+	MaxControlBodyBytes = 1024 * 1024
 	// MaxSeqReceiptBytes caps the base64-encoded receipt payload in the
-	// sequence record, leaving room for JSON metadata below the read limit.
+	// sequence record, leaving room for JSON metadata below MaxControlBodyBytes.
 	MaxSeqReceiptBytes = 200 * 1024
 	// MaxSeqRecordBytes is deliberately above MaxSeqReceiptBytes so a legacy
 	// record with an over-budget receipt can still be read, pruned and reported
 	// as unknown instead of infecting the whole store as corrupt.
-	MaxSeqRecordBytes = 1024 * 1024
+	MaxSeqRecordBytes = MaxControlBodyBytes
 
 	// SeqRequestTimeout is the frozen upper bound for handling one control
 	// request. The in-flight lease is that timeout plus a fixed safety margin;

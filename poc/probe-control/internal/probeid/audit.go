@@ -16,6 +16,11 @@ import (
 
 const (
 	MaxAuditBytes = 4 * 1024 * 1024
+	// MaxAuditGenerationBytes leaves one bounded append of read margin so a
+	// legacy generation that crossed the old check can still be read, rotated
+	// and repaired instead of making the whole ledger unreadable.
+	MaxAuditGenerationBytes = MaxAuditBytes + 16*1024
+	AuditAppendReserveMax   = 4096
 
 	SchemaIdentityAudit = "xbits.probe-control.probe-identity-audit.v1"
 	auditDomain         = SchemaIdentityAudit + "\n"
@@ -64,9 +69,13 @@ type AuditEvent struct {
 // root-only path. It is independent of the frozen control audit batch so the
 // identity PR does not change frozen contract bytes.
 type AuditLog struct {
-	path  string
-	lock  string
-	limit int64
+	path        string
+	lock        string
+	limit       int64
+	initialized bool
+	nextSeq     int64
+	lastHash    string
+	activeSize  int64
 }
 
 func (l *AuditLog) sizeLimit() int64 {
@@ -74,6 +83,57 @@ func (l *AuditLog) sizeLimit() int64 {
 		return MaxAuditBytes
 	}
 	return l.limit
+}
+
+func auditReserve(limit int64) int64 {
+	reserve := limit / 64
+	if reserve > AuditAppendReserveMax {
+		reserve = AuditAppendReserveMax
+	}
+	if reserve < 256 {
+		reserve = 256
+	}
+	return reserve
+}
+
+func (l *AuditLog) activeSizeLocked() (int64, error) {
+	info, err := os.Stat(l.path)
+	if errors.Is(err, os.ErrNotExist) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, failWrap(CodeAuditFailed, "audit.stat", err)
+	}
+	return info.Size(), nil
+}
+
+// ensureTailLocked builds or refreshes the in-memory append tail. Append uses
+// this tail instead of re-reading the whole multi-generation ledger each time;
+// a size mismatch (another process or a crash) triggers one bounded full
+// validation. On open an already-over-limit active file is rotated first.
+func (l *AuditLog) ensureTailLocked() error {
+	size, err := l.activeSizeLocked()
+	if err != nil {
+		return err
+	}
+	if size > l.sizeLimit() {
+		if err := l.rotateLocked(); err != nil {
+			return err
+		}
+		size = 0
+	}
+	if l.initialized && size == l.activeSize {
+		return nil
+	}
+	events, last, err := l.readAllLocked()
+	if err != nil {
+		return err
+	}
+	l.nextSeq = int64(len(events)) + 1
+	l.lastHash = last
+	l.activeSize = size
+	l.initialized = true
+	return nil
 }
 
 // OpenAuditLog validates or creates the local audit ledger.
@@ -85,7 +145,12 @@ func OpenAuditLog(path string) (*AuditLog, error) {
 		return nil, err
 	}
 	l := &AuditLog{path: path, lock: path + ".lock", limit: MaxAuditBytes}
-	if _, _, err := l.ReadAll(); err != nil {
+	lock, err := acquireLock(l.lock)
+	if err != nil {
+		return nil, err
+	}
+	defer lock.release()
+	if err := l.ensureTailLocked(); err != nil {
 		return nil, err
 	}
 	return l, nil
@@ -113,13 +178,7 @@ func (l *AuditLog) Append(event AuditEvent) error {
 		return err
 	}
 	defer lock.release()
-	if info, statErr := os.Stat(l.path); statErr == nil && info.Size() > l.sizeLimit() {
-		if err := l.rotateLocked(); err != nil {
-			return err
-		}
-	}
-	events, lastHash, err := l.readAllLocked()
-	if err != nil {
+	if err := l.ensureTailLocked(); err != nil {
 		return err
 	}
 	if event.OccurredAt == "" {
@@ -138,8 +197,8 @@ func (l *AuditLog) Append(event AuditEvent) error {
 		return fail(CodeAuditFailed, "audit.text")
 	}
 	event.Schema = SchemaIdentityAudit
-	event.Seq = int64(len(events)) + 1
-	event.PrevHash = lastHash
+	event.Seq = l.nextSeq
+	event.PrevHash = l.lastHash
 	event.EntryHash = auditHash(event)
 	raw, err := marshalCanonical(event)
 	if err != nil {
@@ -148,12 +207,23 @@ func (l *AuditLog) Append(event AuditEvent) error {
 	if len(raw) > 16*1024 {
 		return fail(CodeAuditFailed, "audit.size")
 	}
+	line := append(raw, '\n')
+	limit := l.sizeLimit()
+	reserve := auditReserve(limit)
+	if int64(len(line))+reserve > limit {
+		return failDetail(CodeAuditFailed, "audit", "event_exceeds_generation")
+	}
+	if l.activeSize > limit || l.activeSize+int64(len(line))+reserve > limit {
+		if err := l.rotateLocked(); err != nil {
+			return err
+		}
+		l.activeSize = 0
+	}
 	fd, err := syscall.Open(l.path, syscall.O_WRONLY|syscall.O_APPEND|syscall.O_CREAT|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, uint32(protectedFileMode))
 	if err != nil {
 		return failWrap(CodeAuditFailed, "audit.open", err)
 	}
 	f := os.NewFile(uintptr(fd), l.path)
-	line := append(raw, '\n')
 	if _, err := f.Write(line); err != nil {
 		_ = f.Close()
 		return failWrap(CodeAuditFailed, "audit.write", err)
@@ -165,6 +235,9 @@ func (l *AuditLog) Append(event AuditEvent) error {
 	if err := f.Close(); err != nil {
 		return failWrap(CodeAuditFailed, "audit.close", err)
 	}
+	l.nextSeq++
+	l.lastHash = event.EntryHash
+	l.activeSize += int64(len(line))
 	if err := syncDirPath(dirOf(l.path)); err != nil {
 		return failWrap(CodeAuditFailed, "audit.dir.fsync", err)
 	}
@@ -181,7 +254,19 @@ func (l *AuditLog) ReadAll() ([]AuditEvent, string, error) {
 		return nil, "", err
 	}
 	defer lock.release()
-	return l.readAllLocked()
+	events, last, err := l.readAllLocked()
+	if err != nil {
+		return nil, "", err
+	}
+	size, sizeErr := l.activeSizeLocked()
+	if sizeErr != nil {
+		return nil, "", sizeErr
+	}
+	l.nextSeq = int64(len(events)) + 1
+	l.lastHash = last
+	l.activeSize = size
+	l.initialized = true
+	return events, last, nil
 }
 
 func (l *AuditLog) generationPath(n int) string {
@@ -321,8 +406,8 @@ func (l *AuditLog) readAllLocked() ([]AuditEvent, string, error) {
 		if err != nil {
 			return nil, "", failWrap(CodeAuditFailed, "audit.read", err)
 		}
-		if int64(len(raw)) > MaxAuditBytes {
-			return nil, "", failDetail(CodeAuditFailed, "audit", "ledger_too_large")
+		if int64(len(raw)) > MaxAuditGenerationBytes {
+			return nil, "", failDetail(CodeAuditFailed, "audit", "generation_too_large")
 		}
 		if len(raw) == 0 {
 			continue

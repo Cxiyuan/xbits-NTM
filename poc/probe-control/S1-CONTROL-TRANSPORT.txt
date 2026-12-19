@@ -6,6 +6,13 @@ proposals for the S1 probe control plane. Ed25519 command signatures remain
 unchanged. This chapter does not modify PR #113; the S1 transport is
 implemented independently and can be rebased later.
 
+THREAT MODEL (owner decision): transport encryption is provided by the platform
+egress firewall/TLS path, and communication inside the platform is trusted.
+This layer exists only to identify which probe sent a request and to carry its
+one-time enrollment identity. It does NOT claim per-probe authentication,
+non-repudiation, or protection against a malicious platform/insider forging a
+request; the platform approval and trust store remain the authority.
+
 1. DIRECTION AND ENDPOINTS
 
 The probe is a client only. It opens no inbound S1 listener, ships no server
@@ -52,7 +59,7 @@ value. The root-only local binding record is
   expires_at         optional binding expiry
 
 Only public material is persisted. The private key is a separate 0600 file.
-The deferred rotation/revocation branch may extend this record; this version
+The archived rotation/revocation branch may contain an extension; this version
 does not write retire_after or revoked_at.
 
 An unsigned 200 enrollment response never mutates the local binding. Pending and
@@ -86,17 +93,18 @@ demand at first "bind platform"/first network use, not during an unattended
 image build. On an approved enrollment the local token is consumed in the same
 success path (single-use and 900s expiry checked under the token lock) and
 the enrollment.token_consumed event is persisted before the token is marked
-used; an audit failure leaves the token unused and fails closed.
+used; a nil audit is rejected and an audit failure leaves the token unused and
+fails enrollment. There is no unaudited consume fallback.
 
 4. ENROLLMENT API (PLATFORM DEPENDENCY)
 
 The platform control API is a separate external dependency and is not
 implemented in this repository. This version ships the minimal one-key identity
-only: enrollment and signed control requests. Planned rotation, console
-re-enroll, signed revocation and their production control-API entry are
-deferred to the rotation branch (s1-identity-rotation-deferred); the acceptance
-record must not mark them as passed. The probe calls the platform for
-enrollment and control; the platform owns approval, storage and its firewall/ACL.
+only: enrollment and signed control requests. Rotation, remote revocation,
+console re-enroll and offline recovery are CANCELLED by owner decision and are
+not a delivery commitment; their design history is archived on the backup
+branch. The probe calls the platform for enrollment and control; the platform
+owns approval, storage and its firewall/ACL.
 
 Request body (exact fields):
 
@@ -117,7 +125,11 @@ Errors:
 
 A pending or rejected response never becomes an approval and never signs a
 control request. 401/403 from enrollment are unsigned transport signals; they
-do not revoke an existing approved binding.
+do not revoke or change an existing approved binding. A 409, 403, transport
+failure or unexpected status is returned as an error even when the current
+binding is approved; only a 200 response whose body explicitly says
+`rejected` is the platform rejection semantics. No error path changes the
+binding.
 
 5. PER-REQUEST SIGNATURE
 
@@ -128,6 +140,10 @@ Every control request carries exactly these five headers:
   X-Xbits-Timestamp
   X-Xbits-Request-Seq
   X-Xbits-Signature      base64 standard Ed25519 signature
+
+The verifier's only identity decision is a key_id-to-registered-binding
+identification check. It has no scope/role model; unregistered or mismatched
+key_ids fail closed, and error codes are diagnostic rather than authorization.
 
 The signed canonical string is exactly (eight lines, LF separators, no trailing
 LF):
@@ -175,7 +191,7 @@ The platform keeps its own durable high-water per probe/key. A request at or
 below the high-water is never executed again; the receipt/watermark table below
 decides whether it is an idempotent replay, a clone conflict, outcome-unknown
 or a 409 resync signal. The high-water is advanced only after the signature and
-endpoint checks pass, so an unauthenticated request cannot consume a sequence.
+endpoint checks pass, so an unverified request cannot consume a sequence.
 A platform process restart loads the durable high-water: replaying a previously
 accepted request after restart must fail.
 
@@ -216,7 +232,11 @@ new sequence. The applied watermark is monotonic. The approved binding's key is
 the only signing key in this version; there is no rotation or second key. A 409
 carries a next_request_seq above both watermarks so the retry cannot collide;
 the client automatically retries only that 409 once and never retries 503 busy
-or 503 unknown.
+or 503 unknown. Any 5xx (including 500/502/504) after the request was sent is a
+terminal result-unknown too; only a platform contract code that explicitly says
+the request was not executed may be safely retried. The client default body
+limit, verifier default body limit and sequence-record read limit are the same
+1 MiB family; the 200 KiB receipt budget is asserted below it.
 
 Idempotency/N16: the global durable high-water is checked first across all
 keys. Only the same key_id + same request_seq + same canonical request digest
@@ -236,7 +256,10 @@ Fixed verification order (first failure wins):
 The client requires HTTPS with normal certificate-chain verification and a
 SHA-256 pin over the leaf certificate DER bytes (`cert.Raw`). The pin is
 mandatory; an empty/malformed pin or a nil TLS configuration is a hard error.
-A certificate whose leaf DER differs from the pin is rejected; SPKI, SNI and
+`NewClient` and `NewEnrollmentClient` reject `InsecureSkipVerify` and any TLS
+configuration without a connection certificate verifier at construction; there
+is no unpinned HTTPS path. A certificate whose leaf DER differs from the pin is
+rejected; SPKI, SNI and
 hostname are never substituted for the pin. Insecure skip-verify, redirect
 following and plaintext fallback are never used. Redirects are not followed
 because the enrollment token must never be forwarded to another origin.
@@ -250,23 +273,30 @@ CA:TRUE/~99-year self-signed leaf; that profile is an owner-accepted risk
 (PT-01/PT-02). Pinning proves identity, not that the certificate profile is
 safe.
 
-8. DEFERRED: ROTATION, CONSOLE RE-ENROLL AND RECOVERY
+8. CANCELLED: ROTATION, CONSOLE RE-ENROLL AND RECOVERY
 
-This version ships exactly one approved binding and one locally generated key.
-Planned rotation, the 30-day overlap, signed ACK commit, pending-key
-destruction, console re-enroll and any second signing key are NOT implemented
-here. Their state machine, tests and design history are preserved on the backup
-branch s1-identity-rotation-deferred. No local CLI verb or unsigned enrollment
-response can change the local binding; the only local bind path is a
-single-use token plus a platform-approved enrollment.
+Rotation (including its state machine, overlap and signed ACK commit), console
+re-enroll, remote revocation, offline recovery, cross-key concurrency,
+last-apply projection (#116) and UI (item310) are CANCELLED by owner decision.
+They are cancelled and must not be read as a commitment to add them. The design
+history is archived on the backup branch.
+The production path is unreachable and the write surface is closed: no local CLI
+verb or unsigned enrollment response can change the local binding, and
+SaveBinding rejects revoked or any status outside the minimal
+pending/approved/rejected set. The only local bind path is a single-use token
+plus a platform-approved enrollment.
 
-Residual risk accepted by the owner: because rotation is not planned in this
-version, the same probe private key remains valid for the life of the binding.
-The platform certificate profile is the fixed CA:TRUE/~99-year golden fixture
-(PT-01/PT-02), so the probe identity and pin are effectively permanent unless
-the platform removes trust. Recovery is only platform-side removal of the
-probe's trust plus an on-site root `keygen`/`token`/`enroll` cycle. This version
-cannot remotely revoke, rotate or recover a probe key.
+Residual risk accepted by the owner: rotation is cancelled and the fixed
+CA:TRUE/~99-year platform certificate profile (PT-01/PT-02) means the same probe
+private key remains valid for the life of the binding. There is no remote
+revocation. If a device is lost, its holder can keep signing with the old
+private key until the platform removes that probe's trust; this is trust
+removal, not revocation. The local audit and binding files are visible to the
+device holder. An offline device is recovered by an on-site physical
+replacement/re-registration, and the old key_id must not be revived. The verifier
+makes only a key_id-to-binding identification decision; unregistered or
+mismatched keys fail closed, and error codes are diagnostic, never an
+authorization/scope/role decision.
 
 9. 401/403 AND NO REMOTE REVOCATION
 
@@ -279,17 +309,18 @@ validated control object.
 This version has no signed revocation object, no dual-approver revocation and
 no remote revoke/rotate/recover path. A compromised or lost probe key is
 recovered only by removing the probe's trust on the platform and re-running
-root keygen/token/enroll on site. Revocation, when it lands on the deferred
-branch, stops the control plane only: packet capture continues and the local
-identity audit ledger is retained.
+root keygen/token/enroll on site. There is no revocation path in this scope;
+this cancellation is final for this version. If a future owner decision ever
+adds one, it must stop the control plane only: packet capture continues and the
+local identity audit ledger is retained.
 
 10. RATE, SIZE AND STRICT PARSE
 
-The control endpoint is rate limited after successful authentication (default
+The control endpoint is rate limited after successful request verification (default
 120 requests per key per minute; a 429 carries Retry-After). Body/response
 limits and the frozen control parse limits are enforced before the expensive
 path. The final step is strict JSON: unknown fields, trailing data and invalid
-bodies are rejected. A parse failure is never counted as an authenticated
+bodies are rejected. A parse failure is never counted as a verified
 mutation; the sequence has already been consumed, so the request cannot be
 replayed.
 
@@ -300,11 +331,16 @@ ledger at /var/lib/xbits-ntm/control/probe-identity-audit.jsonl (0600). Audit is
 fail-closed: audit is mandatory at every constructor/entry point (a nil ledger
 is rejected), authorization is recorded before a handler executes, and a
 required append failure (disk full, broken chain, symlink) makes the
-enrollment/authentication/command path fail instead of continuing. A ledger may
+enrollment/request-verification/command path fail instead of continuing. A ledger may
 rotate across generations: older generations are preserved, the new generation
 continues the previous generation's hash chain, and restart validates the whole
-chain. Each generation is capped at 4 MiB, while the total preserved history
-may exceed 4 MiB after restart. Event types emitted by this version:
+chain. Each generation is capped at 4 MiB at write time: Append pre-rotates
+when the normalized event bytes plus a bounded reserve would cross the cap, and
+Open rotates an already-over-limit active file. Read validation keeps a 16 KiB
+generation margin so a legacy over-limit append is still readable; normal
+appends use the in-memory tail built at Open instead of re-reading every
+generation. The total preserved history may exceed 4 MiB after restart. Event
+types emitted by this version:
 
   enrollment.token_issued
   enrollment.token_consumed
@@ -348,14 +384,15 @@ dependencies; this repository does not claim they are shipped here.
 
 14. ACCEPTANCE MATRIX (AC-01 .. AC-24)
 
-Status: this PR is the minimal one-key identity set. Planned rotation/overlap/
-commit, console re-enroll, signed revocation/dual approval, last-apply
-projection (#116) and UI (item310) are DEFERRED to the backup branch
-s1-identity-rotation-deferred and their follow-up items; they are not part of
-AC-01..AC-18/AC-23/24 and must not be marked passed. In the review tracker the
-deferred rotation/revocation/console controls are labelled AC-13/AC-14/AC-15;
-those tracker labels are distinct from this matrix's TLS AC-13/AC-14/AC-15,
-which remain shipped and tested.
+Status: this PR is the minimal one-key identity set. Rotation/overlap/commit,
+console re-enroll, remote revocation, offline recovery, cross-key concurrency,
+last-apply projection (#116) and UI (item310) are CANCELLED by owner decision
+and are cancelled. They are not part of AC-01..AC-18/AC-23/24 and must not be
+marked passed; the archived history is on the backup branch. In the review
+tracker the cancelled rotation/revocation/console controls are labelled
+AC-13/AC-14/AC-15 with the owner decision as the reason; those tracker labels
+are distinct from this matrix's TLS AC-13/AC-14/AC-15, which remain shipped and
+tested.
 
 AC-01  Local Ed25519 key generation; private file 0600 root-only.
 AC-02  Token is 32 CSPRNG bytes -> 43 base64url chars, TTL 900s, single use,
@@ -373,7 +410,7 @@ AC-12  Fixed verification order; TLS failure wins over size/credential faults.
 AC-13  Missing/malformed TLS leaf-DER pin or leaf-DER mismatch fails closed.
 AC-14  No HTTP/plaintext fallback and no redirect-following.
 AC-15  Wrong key_id, wrong probe_id, bad signature, wrong seq, clock skew.
-AC-16  Rate limit after authentication; 429 has Retry-After.
+AC-16  Rate limit after request verification; 429 has Retry-After.
 AC-17  Body/response size limits enforced before parsing.
 AC-18  Strict JSON parse is the last verification step.
 AC-23  401/403 are unsigned signals: this request fails, state stays, no revoke.
@@ -391,13 +428,13 @@ R5  request_seq high-water is persisted atomically with fsync before send.
 R6  Sequence write failure means no send (fail closed).
 R7  +/-300s time window is secondary to the persisted sequence.
 R8  Platform restart cannot replay an accepted request.
-R9  DEFERRED: rotation overlap/commit (backup branch).
-R10 DEFERRED: console re-enroll (backup branch).
-R11 DEFERRED: signed revocation (backup branch); 401/403 stay unsigned signals.
+R9  CANCELLED: rotation overlap/commit (owner decision).
+R10 CANCELLED: console re-enroll (owner decision).
+R11 CANCELLED: remote revocation (owner decision); 401/403 stay unsigned signals.
 R12 Failure keeps the last valid key; no cleartext or HMAC downgrade.
 R13 Verification order is TLS -> size -> credential -> time/seq -> body hash ->
     signature -> rate -> endpoint -> strict parse.
-R14 Rate limiting is after authentication and returns 429/Retry-After.
+R14 Rate limiting is after request verification and returns 429/Retry-After.
 R15 Body/response size limits are enforced.
 R16 Parsing is strict and last.
 R17 Audit records enrollment/auth/replay/cleanup without secrets.
@@ -415,7 +452,7 @@ N7   Wrong key_id or probe_id.
 N8   Replayed/old request_seq.
 N9   Timestamp outside the 300s window.
 N10  Platform restart then replay.
-N11  DEFERRED: signed revocation (this version has no remote revoke).
+N11  CANCELLED: remote revocation (this version has no remote revoke).
 N12  Missing TLS.
 N13  Certificate/leaf-DER pin mismatch.
 N14  Plaintext or redirect downgrade attempt.

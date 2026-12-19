@@ -92,8 +92,8 @@ type EnrollmentClient struct {
 // NewEnrollmentClient builds an HTTPS-only client. tlsConfig must come from
 // PinnedTLSConfig; a nil config is refused so there is no plaintext fallback.
 func NewEnrollmentClient(rawURL string, tlsConfig *tls.Config) (*EnrollmentClient, error) {
-	if tlsConfig == nil {
-		return nil, fail(CodeTLSRequired, "tls")
+	if err := requirePinnedTLSConfig(tlsConfig); err != nil {
+		return nil, err
 	}
 	base, err := ParseHTTPSBaseURL(rawURL)
 	if err != nil {
@@ -142,7 +142,7 @@ func (c *EnrollmentClient) post(ctx context.Context, endpoint string, body []byt
 	req.Header.Set("Accept", "application/json")
 	resp, err := c.HTTP.Do(req)
 	if err != nil {
-		return nil, 0, failWrap(CodeEnrollRejected, "enrollment.transport", err)
+		return nil, 0, failWrap(CodePlatformError, "enrollment.transport", err)
 	}
 	defer resp.Body.Close()
 	limit := c.MaxBody
@@ -151,7 +151,7 @@ func (c *EnrollmentClient) post(ctx context.Context, endpoint string, body []byt
 	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
 	if err != nil {
-		return nil, resp.StatusCode, failWrap(CodeEnrollRejected, "enrollment.read", err)
+		return nil, resp.StatusCode, failWrap(CodePlatformError, "enrollment.read", err)
 	}
 	if int64(len(data)) > limit {
 		return nil, resp.StatusCode, fail(CodeBodyTooLarge, "enrollment.response")
@@ -194,9 +194,9 @@ func (c *EnrollmentClient) Enroll(ctx context.Context, request EnrollmentRequest
 			return EnrollmentResponse{}, fail(CodeTokenInvalid, "token")
 		}
 	case http.StatusForbidden:
-		return EnrollmentResponse{}, fail(CodeEnrollRejected, "enrollment")
+		return EnrollmentResponse{}, failDetail(CodeAuthSignal, "enrollment", "http_403_unsigned")
 	default:
-		return EnrollmentResponse{}, failDetail(CodeEnrollRejected, "enrollment", "http_status")
+		return EnrollmentResponse{}, failDetail(CodePlatformError, "enrollment", "http_status")
 	}
 }
 
@@ -215,9 +215,6 @@ func (c *EnrollmentClient) EnrollAndBind(ctx context.Context, request Enrollment
 	if tokenPath == "" {
 		return Binding{}, fail(CodeConfig, "token_path")
 	}
-	if current.Status == BindingRevoked {
-		return Binding{}, fail(CodeCredentialRevoked, "binding")
-	}
 	// An already-approved binding is retry-safe: if its token was already
 	// consumed, the platform approval is done and this is not a token_used
 	// failure.
@@ -228,9 +225,6 @@ func (c *EnrollmentClient) EnrollAndBind(ctx context.Context, request Enrollment
 	}
 	resp, err := c.Enroll(ctx, request)
 	if err != nil {
-		if current.Approved() && CodeOf(err) == CodeEnrollRejected {
-			return current, nil
-		}
 		if audit != nil {
 			_ = audit.Record(AuditAuthFailed, current.ProbeID, current.KeyID, string(CodeOf(err)), "", c.now())
 		}
@@ -245,16 +239,9 @@ func (c *EnrollmentClient) EnrollAndBind(ctx context.Context, request Enrollment
 		// is unused and unexpired, then durably mark it used. A failure here
 		// leaves the last-valid binding and token untouched.
 		if _, err := ConsumeEnrollmentTokenAudited(tokenPath, request.Token, request.BindingEpoch, c.now(), current.ProbeID, current.KeyID, audit); err != nil {
-			if CodeOf(err) != CodeAuditFailed {
-				return Binding{}, err
-			}
-			// The platform already approved. A ledger append failure during the
-			// cleanup half must not strand a valid enrollment: consume without
-			// the audit event and degrade the missing event to a warning.
-			if _, fallbackErr := ConsumeEnrollmentToken(tokenPath, request.Token, request.BindingEpoch, c.now()); fallbackErr != nil {
-				return Binding{}, fallbackErr
-			}
-			recordEnrollmentWarning(audit, current, "token_consumed_audit_failed", c.now())
+			// Token-consumed audit is part of the same approved-enrollment
+			// transaction: a failure must leave the token unused and fail closed.
+			return Binding{}, err
 		}
 		if err := RemoveDeliveredToken(fallbackTokenPath); err != nil {
 			recordEnrollmentWarning(audit, current, "fallback_remove_failed", c.now())

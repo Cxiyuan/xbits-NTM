@@ -50,8 +50,8 @@ type Client struct {
 
 // NewClient validates the configuration and builds the pinned HTTPS client.
 func NewClient(cfg ClientConfig) (*Client, error) {
-	if cfg.TLSConfig == nil {
-		return nil, fail(CodeTLSRequired, "tls")
+	if err := requirePinnedTLSConfig(cfg.TLSConfig); err != nil {
+		return nil, err
 	}
 	base, err := ParseHTTPSBaseURL(cfg.BaseURL)
 	if err != nil {
@@ -75,7 +75,7 @@ func NewClient(cfg ClientConfig) (*Client, error) {
 	}
 	maxBody := cfg.MaxBody
 	if maxBody <= 0 {
-		maxBody = 1 << 20
+		maxBody = MaxControlBodyBytes
 	}
 	transport := &http.Transport{
 		Proxy:               nil,
@@ -296,8 +296,22 @@ func (c *Client) doOnce(ctx context.Context, method, endpoint, rawQuery string, 
 			httpErr.NextRequestSeq = conflict.NextRequestSeq
 		}
 	default:
-		httpErr.Code = CodePlatformError
-		httpErr.Detail = "http_status"
+		if resp.StatusCode >= 500 && resp.StatusCode <= 599 {
+			// A request already sent to the platform has an unknowable outcome
+			// on any 5xx: never auto-retry; reconcile instead.
+			httpErr.Code = CodeResultUnknown
+			httpErr.Detail = "http_5xx_outcome_unknown"
+		} else {
+			httpErr.Code = CodePlatformError
+			httpErr.Detail = "http_status"
+		}
+	}
+	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+		// A platform trust removal surfaces here as an unsigned 403. Record the
+		// failure without clearing the binding or rewinding the sequence.
+		if auditErr := c.record(AuditAuthFailed, binding, string(CodeAuthSignal)); auditErr != nil {
+			c.noteAuditWarning(auditErr)
+		}
 	}
 	c.recordOutcome(binding, "status="+strconv.Itoa(resp.StatusCode)+" seq="+headers.RequestSeq+" body="+digest+" detail="+httpErr.Detail)
 	return nil, httpErr

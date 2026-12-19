@@ -70,3 +70,18 @@ func TestLoadOrCreateNeverOverwrites(t *testing.T) {
 		t.Fatal("recreated key")
 	}
 }
+
+func TestSaveBindingRejectsRevoked(t *testing.T) {
+	_, b := testKeyAndBinding(t)
+	for _, status := range []string{"revoked", BindingRejected, "retired", "unknown"} {
+		b.Status = status
+		if status == "revoked" {
+			b.RevokedAt = formatTimestamp(testNow)
+		} else {
+			b.RevokedAt = ""
+		}
+		if err := SaveBinding(filepath.Join(t.TempDir(), "binding.json"), b); CodeOf(err) != CodeStateCorrupt {
+			t.Fatalf("%s binding save code = %q", status, CodeOf(err))
+		}
+	}
+}

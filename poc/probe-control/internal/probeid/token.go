@@ -166,10 +166,10 @@ func ConsumeEnrollmentToken(path, token string, bindingEpoch int64, now time.Tim
 // failure leaves the token unused, so enrollment cannot continue past a broken
 // ledger. Both operations are serialized by the token file lock.
 func ConsumeEnrollmentTokenAudited(path, token string, bindingEpoch int64, now time.Time, probeID, keyID string, audit *AuditLog) (EnrollmentTokenRecord, error) {
+	if audit == nil {
+		return EnrollmentTokenRecord{}, fail(CodeAuditFailed, "audit.nil")
+	}
 	return consumeEnrollmentToken(path, token, bindingEpoch, now, func() error {
-		if audit == nil {
-			return nil
-		}
 		return audit.Record(AuditTokenConsumed, probeID, keyID, "approved", "", now)
 	})
 }

@@ -795,8 +795,8 @@ the identity PR. `deploy/config.example.json` has no
 listen/cert_file/key_file/client_ca_file and the key registry has no client
 certificate binding. The identity PR adds platform TLS, Ed25519 per-request
 signatures, single-use token enrollment and TLS pinning for one approved key.
-Planned rotation and signed revocation are deferred to
-s1-identity-rotation-deferred. Until then no inbound S1 control endpoint is advertised.
+Rotation and remote revocation are cancelled by owner decision and are not a
+delivery commitment. Until then no inbound S1 control endpoint is advertised.
 
 Upgrade note for legacy capture-gateway config: before starting this build,
 delete the six removed suppression keys `suppression.listen`,
@@ -861,18 +861,27 @@ Operational rules:
     implementation; after #116 merges it imports that package and deletes the
     local function.
   - This version ships one approved binding and one locally generated key.
-    Planned rotation/overlap/commit, console re-enroll, signed revocation and
-    remote recovery are NOT implemented. Their state machine and tests live on
-    the backup branch s1-identity-rotation-deferred. No local CLI verb or
-    unsigned enrollment response can change the binding: the only local bind
-    path is a single-use token plus a platform-approved enrollment.
-  - Residual risk accepted by the owner: because rotation is not planned, the
-    same probe private key remains valid for the life of the binding. The
-    platform certificate is the fixed CA:TRUE/~99-year golden profile
-    (PT-01/PT-02), so the identity and pin are effectively permanent unless the
-    platform removes trust. This version cannot remotely revoke, rotate or
-    recover a probe key. Recovery is platform-side removal of the probe's trust
-    plus an on-site root keygen/token/enroll cycle.
+    Rotation/overlap/commit, console re-enroll, remote revocation and offline
+    recovery are CANCELLED by owner decision and are not a delivery commitment.
+    Their design lives only on the archived backup branch. The production
+    rotation/revocation path is unreachable and the binding write surface is closed:
+    no local CLI verb or unsigned enrollment response can change the binding,
+    SaveBinding rejects revoked and out-of-set statuses, and the only bind path
+    is a single-use token plus a platform-approved enrollment.
+  - Threat model (owner decision): transport encryption is provided by the
+    platform egress firewall/TLS path and communication inside the platform is
+    trusted. This layer only distinguishes which probe sent a request; it does
+    not claim per-probe authentication, non-repudiation or protection against a
+    malicious platform/insider forging a request. Platform approval and the
+    trust store remain the authority.
+  - Residual risk accepted by the owner: rotation is cancelled and the fixed
+    CA:TRUE/~99-year platform certificate profile (PT-01/PT-02) means the same
+    probe private key remains valid for the life of the binding. There is no
+    remote revocation: a lost device's holder can keep signing with the old key
+    until the platform removes that probe's trust (trust removal, not
+    revocation). The local audit and binding files are visible to the device
+    holder. Offline recovery is an on-site physical replacement/re-registration,
+    and the old key_id must not be revived.
   - 401/403 are unsigned signals: they fail only the current request and drive
     backoff/alerting. They must not clear pending/approved state, change an
     accepted binding, drop a pending command or be treated as revocation.
@@ -892,6 +901,13 @@ Operational rules:
 
 Troubleshooting: a corrupt key/binding/sequence file fails closed; restore the
 last known-good root-only files from backup rather than loosening permissions.
-A local audit mismatch must be investigated and the ledger preserved. The full
-contract, the minimal AC set and the R1..R18/N1..N16 matrices are in
-poc/probe-control/S1-CONTROL-TRANSPORT.txt.
+A local audit mismatch must be investigated and the ledger preserved. Audit
+generations are capped at 4 MiB at write time; `OpenAuditLog` rotates an active
+file that is already over the cap. The normal repair path is root-only
+`probe-enroll audit-repair --dir /var/lib/xbits-ntm/control`, which opens the
+ledger, rotates the over-limit active generation and validates the preserved
+cross-generation chain. If it reports `audit: generation_too_large`, stop the
+service, preserve every `probe-identity-audit.jsonl*` generation, back up the
+whole set and restore the last known-good ledger; never edit or delete one
+generation by hand. The full contract, the minimal AC set and the
+R1..R18/N1..N16 matrices are in poc/probe-control/S1-CONTROL-TRANSPORT.txt.

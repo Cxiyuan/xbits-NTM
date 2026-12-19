@@ -69,7 +69,6 @@ func TestVerifierFixedOrderAndNegatives(t *testing.T) {
 		{"TLS missing", func(t *testing.T, f fixture, req *Request, v *Verifier) { req.TLS = false }, CodeTLSRequired},
 		{"body too large", func(t *testing.T, f fixture, req *Request, v *Verifier) { v.MaxBody = 1 }, CodeBodyTooLarge},
 		{"pending", func(t *testing.T, f fixture, req *Request, v *Verifier) { v.State = CredentialPending }, CodeCredentialPending},
-		{"revoked", func(t *testing.T, f fixture, req *Request, v *Verifier) { v.State = CredentialRevoked }, CodeCredentialRevoked},
 		{"wrong probe", func(t *testing.T, f fixture, req *Request, v *Verifier) {
 			req.Header.Set(HeaderProbeID, "probe-2")
 			req.Header.Set(HeaderSignature, "AAAA")
@@ -109,7 +108,7 @@ func TestVerifierOrderStopsAtFirstFailure(t *testing.T) {
 	v := testVerifier(t, f.binding, f.seq, testNow)
 	req := f.request(t, http.MethodPost, BaseControlPath+"/control", testNow.Add(-time.Hour), []byte(`{}`))
 	req.TLS = false
-	v.State = CredentialRevoked
+	v.State = CredentialRejected
 	v.MaxBody = 1
 	if _, err := v.Verify(req); CodeOf(err) != CodeTLSRequired {
 		t.Fatalf("first code = %q, want TLS", CodeOf(err))
@@ -120,7 +119,7 @@ func TestVerifierOrderStopsAtFirstFailure(t *testing.T) {
 	}
 	req.Body = []byte(`{}`)
 	v.MaxBody = 1024
-	if _, err := v.Verify(req); CodeOf(err) != CodeCredentialRevoked {
+	if _, err := v.Verify(req); CodeOf(err) != CodeCredentialRejected {
 		t.Fatalf("third code = %q, want credential", CodeOf(err))
 	}
 }
@@ -208,7 +207,6 @@ func TestHTTPStatusMapping(t *testing.T) {
 		{CodeTLSRequired, http.StatusUnauthorized},
 		{CodeSignatureInvalid, http.StatusUnauthorized},
 		{CodeCredentialPending, http.StatusForbidden},
-		{CodeCredentialRevoked, http.StatusForbidden},
 		{CodeRateLimited, http.StatusTooManyRequests},
 		{CodeBodyTooLarge, http.StatusRequestEntityTooLarge},
 		{CodeSeqReplay, http.StatusConflict},

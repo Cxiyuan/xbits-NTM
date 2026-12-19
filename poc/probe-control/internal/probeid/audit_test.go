@@ -171,13 +171,20 @@ func TestAuditRotationPreservesGenerationsAndChain(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	l.limit = 512
+	l.limit = 2048
 	for i := 0; i < 12; i++ {
 		if err := l.Append(AuditEvent{
 			OccurredAt: formatTimestamp(testNow), Type: AuditAuthOK,
 			ProbeID: "probe-1", KeyID: "key-1", Reason: "event",
 		}); err != nil {
 			t.Fatalf("append %d: %v", i, err)
+		}
+		info, err := os.Stat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if info.Size() > l.limit {
+			t.Fatalf("active generation = %d, over write-time limit %d", info.Size(), l.limit)
 		}
 	}
 	if _, err := os.Stat(path + ".1"); err != nil {
@@ -299,5 +306,111 @@ func TestAuditNilFailsClosed(t *testing.T) {
 	}
 	if _, _, err := l.ReadAll(); CodeOf(err) != CodeAuditFailed {
 		t.Fatalf("nil ReadAll code = %q", CodeOf(err))
+	}
+}
+
+func buildAuditChainFile(t *testing.T, path string, targetBytes int64) int64 {
+	t.Helper()
+	var raw []byte
+	prev := zeroAuditHash
+	seq := int64(1)
+	for int64(len(raw)) < targetBytes {
+		e := AuditEvent{
+			Schema: SchemaIdentityAudit, Seq: seq, EventID: "event",
+			OccurredAt: formatTimestamp(testNow), Type: AuditAuthOK,
+			ProbeID: "probe-1", KeyID: "key-1", PrevHash: prev,
+		}
+		e.EntryHash = auditHash(e)
+		line, err := marshalCanonical(e)
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw = append(raw, line...)
+		raw = append(raw, '\n')
+		prev = e.EntryHash
+		seq++
+	}
+	if err := atomicWriteProtected(path, raw); err != nil {
+		t.Fatal(err)
+	}
+	return seq - 1
+}
+
+func TestAuditAppendPreRotatesAtProductionLimit(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "probe-identity-audit.jsonl")
+	count := buildAuditChainFile(t, path, MaxAuditBytes-1024)
+	before, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if before.Size() > MaxAuditBytes {
+		t.Fatalf("fixture already over limit: %d", before.Size())
+	}
+	l, err := OpenAuditLog(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := l.Append(AuditEvent{OccurredAt: formatTimestamp(testNow), Type: AuditAuthOK, ProbeID: "probe-1", KeyID: "key-1"}); err != nil {
+		t.Fatal(err)
+	}
+	sealed, err := os.Stat(path + ".1")
+	if err != nil {
+		t.Fatalf("production-limit append did not rotate: %v", err)
+	}
+	if sealed.Size() > MaxAuditBytes {
+		t.Fatalf("sealed generation = %d, over %d", sealed.Size(), MaxAuditBytes)
+	}
+	active, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if active.Size() > MaxAuditBytes {
+		t.Fatalf("active generation = %d, over %d", active.Size(), MaxAuditBytes)
+	}
+	events, _, err := l.ReadAll()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if int64(len(events)) != count+1 {
+		t.Fatalf("events after production crossing = %d, want %d", len(events), count+1)
+	}
+	reopened, err := OpenAuditLog(path)
+	if err != nil {
+		t.Fatalf("restart after production crossing: %v", err)
+	}
+	if events, _, err = reopened.ReadAll(); err != nil || int64(len(events)) != count+1 {
+		t.Fatalf("restart chain = %d, %v", len(events), err)
+	}
+}
+
+func TestAuditOpenRotatesAlreadyOverLimitLedger(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "probe-identity-audit.jsonl")
+	count := buildAuditChainFile(t, path, MaxAuditBytes+1024)
+	before, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if before.Size() <= MaxAuditBytes {
+		t.Fatalf("fixture did not exceed limit: %d", before.Size())
+	}
+	l, err := OpenAuditLog(path)
+	if err != nil {
+		t.Fatalf("open over-limit ledger: %v", err)
+	}
+	if _, err := os.Stat(path + ".1"); err != nil {
+		t.Fatalf("open did not rotate the over-limit file: %v", err)
+	}
+	events, _, err := l.ReadAll()
+	if err != nil || int64(len(events)) != count {
+		t.Fatalf("over-limit history = %d, %v", len(events), err)
+	}
+	reopened, err := OpenAuditLog(path)
+	if err != nil {
+		t.Fatalf("second restart: %v", err)
+	}
+	if events, _, err = reopened.ReadAll(); err != nil || int64(len(events)) != count {
+		t.Fatalf("second restart history = %d, %v", len(events), err)
 	}
 }

@@ -12,7 +12,6 @@ const (
 	BindingPending  = "pending"
 	BindingApproved = "approved"
 	BindingRejected = "rejected"
-	BindingRevoked  = "revoked"
 )
 
 // Binding is the root-only local record of the probe->platform key binding.
@@ -28,8 +27,10 @@ type Binding struct {
 	EnrolledAt      string `json:"enrolled_at"`
 	ApprovedAt      string `json:"approved_at,omitempty"`
 	ExpiresAt       string `json:"expires_at,omitempty"`
-	RetireAfter     string `json:"retire_after,omitempty"`
-	RevokedAt       string `json:"revoked_at,omitempty"`
+	// RetireAfter/RevokedAt remain in the schema for compatibility but carry no
+	// behaviour or trigger in this cancelled-rotation scope.
+	RetireAfter string `json:"retire_after,omitempty"`
+	RevokedAt   string `json:"revoked_at,omitempty"`
 }
 
 // NewBinding builds an unapproved binding for a locally generated key.
@@ -81,7 +82,7 @@ func (b Binding) Validate() error {
 		if b.ApprovedAt != "" {
 			return fail(CodeStateCorrupt, "binding.approved_at")
 		}
-	case BindingApproved, BindingRevoked:
+	case BindingApproved:
 		if b.ApprovedAt == "" {
 			return fail(CodeStateCorrupt, "binding.approved_at")
 		}
@@ -96,21 +97,15 @@ func (b Binding) Validate() error {
 			return fail(CodeStateCorrupt, "binding.expires_at")
 		}
 	}
-	if b.RevokedAt != "" {
-		if _, err := parseTimestamp(b.RevokedAt); err != nil {
-			return fail(CodeStateCorrupt, "binding.revoked_at")
-		}
-	}
 	if b.RetireAfter != "" {
 		if _, err := parseTimestamp(b.RetireAfter); err != nil {
 			return fail(CodeStateCorrupt, "binding.retire_after")
 		}
 	}
-	if b.Status == BindingRevoked && b.RevokedAt == "" {
-		return fail(CodeStateCorrupt, "binding.revoked_at")
-	}
-	if b.Status != BindingRevoked && b.RevokedAt != "" {
-		return fail(CodeStateCorrupt, "binding.revoked_at")
+	if b.RevokedAt != "" {
+		if _, err := parseTimestamp(b.RevokedAt); err != nil {
+			return fail(CodeStateCorrupt, "binding.revoked_at")
+		}
 	}
 	return nil
 }
@@ -127,8 +122,13 @@ func (b Binding) PublicKeyRaw() ([]byte, error) {
 // Approved reports whether control requests may be sent.
 func (b Binding) Approved() bool { return b.Status == BindingApproved }
 
-// SaveBinding writes the binding atomically with mode 0600.
+// SaveBinding writes the binding atomically with mode 0600. The write surface
+// accepts only pending and approved; revoked, rejected and any other status are
+// rejected. Fields retire_after/revoked_at may be present but have no trigger.
 func SaveBinding(path string, b Binding) error {
+	if b.Status != BindingPending && b.Status != BindingApproved {
+		return failDetail(CodeStateCorrupt, "binding.status", "not_writable")
+	}
 	if err := b.Validate(); err != nil {
 		return err
 	}

@@ -3,7 +3,6 @@ package probeid
 import (
 	"bytes"
 	"context"
-	"crypto/tls"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
@@ -161,7 +160,6 @@ func TestAcceptanceAC01ToAC24(t *testing.T) {
 		v := testVerifier(t, f.binding, f.seq, testNow)
 		req := f.request(t, http.MethodGet, BaseControlPath+"/control", testNow, nil)
 		req.TLS = false
-		v.State = CredentialRevoked
 		if _, err := v.Verify(req); CodeOf(err) != CodeTLSRequired {
 			t.Fatalf("code = %q", CodeOf(err))
 		}
@@ -173,7 +171,7 @@ func TestAcceptanceAC01ToAC24(t *testing.T) {
 	})
 	t.Run("AC-14 no plaintext fallback", func(t *testing.T) {
 		_, b := testKeyAndBinding(t)
-		if _, err := NewClient(ClientConfig{BaseURL: "http://example/v1/probe-control/v1", TLSConfig: &tls.Config{}, Key: KeyPair{}, Binding: b, Seq: testSeqStore(t), Audit: testAuditLog(t)}); CodeOf(err) != CodeTLSRequired {
+		if _, err := NewClient(ClientConfig{BaseURL: "http://example/v1/probe-control/v1", TLSConfig: nil, Key: KeyPair{}, Binding: b, Seq: testSeqStore(t), Audit: testAuditLog(t)}); CodeOf(err) != CodeTLSRequired {
 			t.Fatalf("code = %q", CodeOf(err))
 		}
 	})

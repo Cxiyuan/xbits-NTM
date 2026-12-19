@@ -18,7 +18,6 @@ const (
 	CredentialPending  CredentialState = "pending"
 	CredentialActive   CredentialState = "approved"
 	CredentialRejected CredentialState = "rejected"
-	CredentialRevoked  CredentialState = "revoked"
 )
 
 // Request is the exact received control request.
@@ -93,7 +92,7 @@ func (v *Verifier) skew() time.Duration {
 
 func (v *Verifier) maxBody() int64 {
 	if v.MaxBody <= 0 {
-		return 1 << 20
+		return MaxControlBodyBytes
 	}
 	return v.MaxBody
 }
@@ -136,9 +135,6 @@ func (v *Verifier) check(req Request) (verifiedCheck, error) {
 		return verifiedCheck{}, v.rejectErr(CodeBodyTooLarge, req, "body")
 	}
 	// 3. credential state and header presence
-	if v.State == CredentialRevoked {
-		return verifiedCheck{}, v.rejectErr(CodeCredentialRevoked, req, "credential")
-	}
 	if v.State == CredentialRejected {
 		return verifiedCheck{}, v.rejectErr(CodeCredentialRejected, req, "credential")
 	}
@@ -399,7 +395,7 @@ func HTTPStatus(err error) int {
 	switch CodeOf(err) {
 	case CodeTLSRequired, CodeTLSPinMismatch, CodeTLSPinInvalid, CodeSignatureInvalid, CodeUnknownKey, CodeProbeMismatch, CodeKeyIDMismatch, CodeClockSkew, CodeTimestampInvalid:
 		return http.StatusUnauthorized
-	case CodeCredentialPending, CodeCredentialRejected, CodeCredentialRevoked, CodeEndpointForbidden, CodeSourceForbidden:
+	case CodeCredentialPending, CodeCredentialRejected, CodeEndpointForbidden, CodeSourceForbidden:
 		return http.StatusForbidden
 	case CodeRateLimited:
 		return http.StatusTooManyRequests

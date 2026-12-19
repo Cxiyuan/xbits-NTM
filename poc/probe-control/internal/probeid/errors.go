@@ -41,7 +41,6 @@ const (
 	CodeUnknownKey         Code = "probe_unknown_key"
 	CodeCredentialPending  Code = "probe_credential_pending"
 	CodeCredentialRejected Code = "probe_credential_rejected"
-	CodeCredentialRevoked  Code = "probe_credential_revoked"
 	CodeProbeMismatch      Code = "probe_probe_mismatch"
 	CodeKeyIDMismatch      Code = "probe_key_id_mismatch"
 	CodeRateLimited        Code = "probe_rate_limited"

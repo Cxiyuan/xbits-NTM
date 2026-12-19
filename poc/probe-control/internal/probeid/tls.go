@@ -59,6 +59,22 @@ func PinnedTLSConfig(pinSHA256Hex string, roots *x509.CertPool) (*tls.Config, er
 	return cfg, nil
 }
 
+// requirePinnedTLSConfig rejects nil, insecure, or verifier-less TLS configs at
+// every client/enrollment constructor. Only PinnedTLSConfig (or an equivalent
+// connection verifier) may be used; there is no unpinned HTTPS path.
+func requirePinnedTLSConfig(cfg *tls.Config) error {
+	if cfg == nil {
+		return fail(CodeTLSRequired, "tls")
+	}
+	if cfg.InsecureSkipVerify {
+		return failDetail(CodeTLSPinInvalid, "tls", "insecure_skip_verify")
+	}
+	if cfg.VerifyConnection == nil && cfg.VerifyPeerCertificate == nil {
+		return failDetail(CodeTLSPinInvalid, "tls", "pin_verifier_required")
+	}
+	return nil
+}
+
 // LeafDERSHA256 returns lowercase SHA-256 hex of the complete leaf
 // certificate DER bytes (cert.Raw), matching #116 platformtrust.LeafSHA256.
 // It is the sole pin primitive in this package.

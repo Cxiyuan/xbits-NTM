@@ -33,9 +33,10 @@ func TestControlTransportContractDocument(t *testing.T) {
 		"N15",
 		"firewall source",
 		"minimal one-key identity set",
-		"s1-identity-rotation-deferred",
 		"AC-13/AC-14/AC-15",
-		"no remote revoke/rotate/recover",
+		"CANCELLED",
+		"THREAT MODEL",
+		"remote revocation",
 	} {
 		if !strings.Contains(text, required) {
 			t.Fatalf("contract chapter is missing %q", required)

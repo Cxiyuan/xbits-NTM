@@ -107,17 +107,24 @@ func TestClient401And403DoNotClearStateOrInferRevoke(t *testing.T) {
 				t.Fatalf("code = %q", CodeOf(err))
 			}
 			after := c.Binding()
-			if after.Status != before.Status || after.KeyID != before.KeyID || after.RevokedAt != "" {
+			if after.Status != before.Status || after.KeyID != before.KeyID {
 				t.Fatalf("401/403 changed binding: before=%+v after=%+v", before, after)
 			}
 			events, _, err := audit.ReadAll()
 			if err != nil {
 				t.Fatal(err)
 			}
+			seenAuthFailed := false
 			for _, e := range events {
+				if e.Type == AuditAuthFailed {
+					seenAuthFailed = true
+				}
 				if e.Type == "probe.key_revoked" {
 					t.Fatal("401/403 inferred revocation")
 				}
+			}
+			if !seenAuthFailed {
+				t.Fatal("401/403 did not record an auth failure event")
 			}
 		})
 	}
@@ -128,8 +135,12 @@ func TestClientNoPlaintextAndStrictTLS(t *testing.T) {
 	if _, err := NewClient(ClientConfig{BaseURL: "http://127.0.0.1:1/v1/probe-control/v1", Key: KeyPair{}, Binding: b, Seq: testSeqStore(t), Audit: testAuditLog(t)}); CodeOf(err) != CodeTLSRequired {
 		t.Fatalf("nil tls code = %q", CodeOf(err))
 	}
-	if _, err := NewClient(ClientConfig{BaseURL: "http://127.0.0.1:1/v1/probe-control/v1", TLSConfig: &tls.Config{}, Key: KeyPair{}, Binding: b, Seq: testSeqStore(t), Audit: testAuditLog(t)}); CodeOf(err) != CodeTLSRequired {
-		t.Fatalf("http code = %q", CodeOf(err))
+	if _, err := NewClient(ClientConfig{BaseURL: "http://127.0.0.1:1/v1/probe-control/v1", TLSConfig: &tls.Config{}, Key: KeyPair{}, Binding: b, Seq: testSeqStore(t), Audit: testAuditLog(t)}); CodeOf(err) != CodeTLSPinInvalid {
+		t.Fatalf("unpinned TLS code = %q", CodeOf(err))
+	}
+	insecure := &tls.Config{InsecureSkipVerify: true, VerifyConnection: func(tls.ConnectionState) error { return nil }}
+	if _, err := NewClient(ClientConfig{BaseURL: "https://example/v1/probe-control/v1", TLSConfig: insecure, Key: KeyPair{}, Binding: b, Seq: testSeqStore(t), Audit: testAuditLog(t)}); CodeOf(err) != CodeTLSPinInvalid {
+		t.Fatalf("insecure TLS code = %q", CodeOf(err))
 	}
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
 	defer server.Close()
@@ -365,6 +376,41 @@ func TestClientRequiresAudit(t *testing.T) {
 		Key: kp, Binding: b, Seq: testSeqStore(t),
 	}); CodeOf(err) != CodeAuditFailed {
 		t.Fatalf("nil audit code = %q", CodeOf(err))
+	}
+}
+
+func TestClient5xxAfterSendIsResultUnknown(t *testing.T) {
+	for _, status := range []int{http.StatusInternalServerError, http.StatusBadGateway, http.StatusGatewayTimeout} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			var calls int32
+			handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				atomic.AddInt32(&calls, 1)
+				w.WriteHeader(status)
+				_, _ = w.Write([]byte(`{"error":"platform_failure"}`))
+			})
+			server := httptest.NewTLSServer(handler)
+			defer server.Close()
+			c, _ := newSignedTestClient(t, server, handler)
+			_, err := c.Do(context.Background(), http.MethodGet, ControlEndpoint, "", nil)
+			if CodeOf(err) != CodeResultUnknown {
+				t.Fatalf("status %d code = %q", status, CodeOf(err))
+			}
+			if he, ok := err.(*HTTPError); !ok || he.Status != status || he.Code != CodeResultUnknown {
+				t.Fatalf("status %d error = %#v", status, err)
+			}
+			if got := atomic.LoadInt32(&calls); got != 1 {
+				t.Fatalf("status %d calls = %d, want no retry", status, got)
+			}
+		})
+	}
+}
+
+func TestReceiptBudgetConstantsAreConsistent(t *testing.T) {
+	if MaxControlBodyBytes != 1024*1024 || MaxSeqReceiptBytes != 200*1024 || MaxSeqRecordBytes != MaxControlBodyBytes {
+		t.Fatalf("constants = control %d receipt %d record %d", MaxControlBodyBytes, MaxSeqReceiptBytes, MaxSeqRecordBytes)
+	}
+	if MaxSeqReceiptBytes >= MaxSeqRecordBytes {
+		t.Fatalf("receipt budget %d not below record read limit %d", MaxSeqReceiptBytes, MaxSeqRecordBytes)
 	}
 }
 
