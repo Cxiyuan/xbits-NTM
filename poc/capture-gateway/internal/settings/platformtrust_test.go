@@ -2,9 +2,11 @@ package settings
 
 import (
 	"context"
+	"errors"
 	gatewaytrust "github.com/Cxiyuan/xbits-NTM/poc/capture-gateway/internal/platformtrust"
 	"os"
 	"path/filepath"
+	"reflect"
 	"testing"
 	"time"
 )
@@ -112,3 +114,49 @@ func TestSettingsStoreReadableAfterPlatformIPSave(t *testing.T) {
 		t.Fatalf("settings store unreadable after restart: %v", err)
 	}
 }
+
+func TestLegacyPlatformIPKeyIsStrippedBeforeParseAndAudited(t *testing.T) {
+	ctx := context.Background()
+	seed := settingsTestSeed(nil)
+	repo := NewMemoryRepository()
+	if err := repo.MigrateAndSeed(ctx, seed); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+	legacy := []byte(`{"kafka_brokers":["10.0.0.1:9092"],"platform_ip":"172.16.196.77"}`)
+	repo.state.fieldStates[CategoryPlatform] = []fieldStateRecord{{Field: "kafka_brokers", ApplyMode: ApplyHot, ApplyState: ApplyApplied}}
+	repo.state.categories[CategoryPlatform] = categoryRecord{
+		Category:        CategoryPlatform,
+		DesiredRevision: i64(1),
+		AppliedRevision: i64(1),
+		Source:          src(SourceMySQL),
+		DesiredJSON:     legacy,
+		AppliedJSON:     legacy,
+		UpdatedAt:       &settingsTestNow,
+		AppliedAt:       &settingsTestNow,
+	}
+	legacyAudits := 0
+	service := NewService(repo, seed, Hooks{
+		PlatformLegacyKeyIgnoredFunc: func(context.Context) { legacyAudits++ },
+	}, nil)
+	service.now = func() time.Time { return settingsTestNow }
+	snapshot, err := service.Snapshot(ctx)
+	if err != nil {
+		t.Fatalf("snapshot with legacy key must stay readable: %v", err)
+	}
+	if snapshot.Platform.Desired == nil || !reflect.DeepEqual(snapshot.Platform.Desired.KafkaBrokers, []string{"10.0.0.1:9092"}) {
+		t.Fatalf("legacy desired = %+v", snapshot.Platform.Desired)
+	}
+	if legacyAudits != 1 {
+		t.Fatalf("legacy key audit calls = %d, want 1", legacyAudits)
+	}
+	// Unknown keys still fail closed.
+	record := repo.state.categories[CategoryPlatform]
+	record.DesiredJSON = []byte(`{"kafka_brokers":["10.0.0.1:9092"],"unknown":"x"}`)
+	repo.state.categories[CategoryPlatform] = record
+	if _, err := service.Snapshot(ctx); !errors.Is(err, ErrStoreUnavailable) {
+		t.Fatalf("unknown key error = %v", err)
+	}
+}
+
+func i64(value int64) *int64                   { return &value }
+func src(value SettingsSource) *SettingsSource { return &value }

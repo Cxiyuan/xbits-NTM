@@ -58,6 +58,9 @@ var (
 	ErrSettingsIPProjection = errors.New("settings platform_ip projection could not be written")
 	// ErrSettingsIPAudit marks an audit-ledger failure for a saved value.
 	ErrSettingsIPAudit = errors.New("settings platform_ip audit is unavailable")
+	// ErrSettingsIPAuditPending means the value was saved but the result audit
+	// is queued in the same document for a retry.
+	ErrSettingsIPAuditPending = errors.New("settings platform_ip saved; result audit pending")
 	// ErrInvalidPlatformIP marks a user-supplied literal that failed validation.
 	ErrInvalidPlatformIP = errors.New("settings platform_ip is invalid")
 )
@@ -115,14 +118,15 @@ type Status struct {
 	ProbePort    int
 	LastError    string
 	// ApplyResult is the root-written last-apply result (read-only).
-	ApplyOutcome                string
-	ApplyReason                 string
-	ApplyAt                     time.Time
-	ApplyIntentSHA256           string
-	SettingsPlatformIP          string
-	SettingsPlatformIPState     string
-	SettingsPlatformIPUpdatedAt time.Time
-	SettingsPlatformIPUpdatedBy string
+	ApplyOutcome                   string
+	ApplyReason                    string
+	ApplyAt                        time.Time
+	ApplyIntentSHA256              string
+	SettingsPlatformIP             string
+	SettingsPlatformIPState        string
+	SettingsPlatformIPAuditPending bool
+	SettingsPlatformIPUpdatedAt    time.Time
+	SettingsPlatformIPUpdatedBy    string
 }
 
 type observation struct {
@@ -150,7 +154,6 @@ type Service struct {
 	trustPath      string
 	intentPath     string
 	settingsIPPath string
-	statePath      string
 	lastApplyPath  string
 	probePort      int
 	probe          func(context.Context, string, int) (*x509.Certificate, error)
@@ -195,10 +198,6 @@ func NewService(options Options) (*Service, error) {
 	if settingsIPPath == "" {
 		settingsIPPath = platform.SettingsIPFile
 	}
-	statePath := options.StatePath
-	if statePath == "" {
-		statePath = platform.SettingsIPFile + ".state"
-	}
 	lastApplyPath := options.LastApplyPath
 	if lastApplyPath == "" {
 		lastApplyPath = platform.LastApplyFile
@@ -235,11 +234,10 @@ func NewService(options Options) (*Service, error) {
 		}
 	}
 settingsDirReady:
-	return &Service{
+	service := &Service{
 		trustPath:      options.TrustPath,
 		intentPath:     options.IntentPath,
 		settingsIPPath: settingsIPPath,
-		statePath:      statePath,
 		lastApplyPath:  lastApplyPath,
 		settingsDirErr: settingsDirErr,
 		probePort:      probePort,
@@ -248,7 +246,9 @@ settingsDirReady:
 		now:            now,
 		pending:        make(map[string]observation),
 		lastProbeBy:    make(map[string]time.Time),
-	}, nil
+	}
+	go service.retryPendingResultAudit()
+	return service, nil
 }
 
 // Status reads the active trust record. A missing record is reported as
@@ -258,13 +258,14 @@ func (s *Service) Status() Status {
 	if s.settingsDirErr != nil {
 		status.LastError = s.settingsDirErr.Error()
 	}
-	if document, err := s.readStateDocument(); err == nil {
+	if document, err := s.readDocument(); err == nil {
 		status.SettingsPlatformIPState = string(document.State)
-		if document.State == PlatformIPSet || document.State == PlatformIPCleared {
+		if document.State == string(PlatformIPSet) || document.State == string(PlatformIPCleared) {
 			status.SettingsPlatformIP = document.IP
 			status.SettingsPlatformIPUpdatedAt = document.UpdatedAt
 			status.SettingsPlatformIPUpdatedBy = document.UpdatedBy
 		}
+		status.SettingsPlatformIPAuditPending = document.PendingResultAudit != nil
 	}
 	if result, ok := s.applyResult(); ok {
 		status.ApplyOutcome = result.Outcome
@@ -353,165 +354,89 @@ const (
 	PlatformIPCleared PlatformIPState = "cleared"
 )
 
-type platformIPStateDocument struct {
-	State     PlatformIPState `json:"state"`
-	IP        string          `json:"ip,omitempty"`
-	UpdatedAt time.Time       `json:"updated_at,omitempty"`
-	UpdatedBy string          `json:"updated_by,omitempty"`
-}
-
-func (s *Service) readStateDocument() (platformIPStateDocument, error) {
-	data, err := os.ReadFile(s.statePath)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return platformIPStateDocument{State: PlatformIPUnset}, nil
-		}
-		return platformIPStateDocument{}, fmt.Errorf("read settings platform_ip state: %w", err)
-	}
-	var document platformIPStateDocument
-	if err := json.Unmarshal(data, &document); err != nil {
-		return platformIPStateDocument{}, fmt.Errorf("decode settings platform_ip state: %w", err)
-	}
-	switch document.State {
-	case PlatformIPUnset, PlatformIPSet, PlatformIPCleared:
-	default:
-		return platformIPStateDocument{}, errors.New("settings platform_ip state is invalid")
-	}
-	return document, nil
-}
-
-func (s *Service) writeStateDocument(document platformIPStateDocument) error {
-	data, err := json.Marshal(document)
-	if err != nil {
-		return err
-	}
-	return writeFileSyncAtomic(s.statePath, data, 0o640)
-}
-
 func writeFileSyncAtomic(path string, data []byte, mode os.FileMode) error {
 	temp := path + ".tmp"
 	file, err := os.OpenFile(temp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, mode)
 	if err != nil {
-		return fmt.Errorf("open temp %s: %w", filepath.Base(path), err)
+		return err
 	}
 	if _, err := file.Write(data); err != nil {
 		_ = file.Close()
 		_ = os.Remove(temp)
-		return fmt.Errorf("write temp %s: %w", filepath.Base(path), err)
+		return err
+	}
+	if err := file.Chmod(mode); err != nil {
+		_ = file.Close()
+		_ = os.Remove(temp)
+		return err
 	}
 	if err := file.Sync(); err != nil {
 		_ = file.Close()
 		_ = os.Remove(temp)
-		return fmt.Errorf("fsync temp %s: %w", filepath.Base(path), err)
+		return err
 	}
 	if err := file.Close(); err != nil {
 		_ = os.Remove(temp)
-		return fmt.Errorf("close temp %s: %w", filepath.Base(path), err)
+		return err
 	}
 	if err := os.Rename(temp, path); err != nil {
 		_ = os.Remove(temp)
-		return fmt.Errorf("rename %s: %w", filepath.Base(path), err)
+		return err
 	}
 	directory, err := os.Open(filepath.Dir(path))
 	if err != nil {
-		return fmt.Errorf("open state directory: %w", err)
+		return err
 	}
 	defer func() { _ = directory.Close() }()
-	if err := directory.Sync(); err != nil {
-		return fmt.Errorf("fsync state directory: %w", err)
-	}
-	return nil
+	return directory.Sync()
 }
 
-type fileSnapshot struct {
-	exists bool
-	data   []byte
-	mode   os.FileMode
-}
-
-func readFileSnapshot(path string) (fileSnapshot, error) {
-	info, err := os.Stat(path)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return fileSnapshot{}, nil
-		}
-		return fileSnapshot{}, err
-	}
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return fileSnapshot{}, err
-	}
-	return fileSnapshot{exists: true, data: data, mode: info.Mode().Perm()}, nil
-}
-
-func restoreFileSnapshot(path string, snapshot fileSnapshot) error {
-	if !snapshot.exists {
-		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return err
-		}
-		if directory, err := os.Open(filepath.Dir(path)); err == nil {
-			_ = directory.Sync()
-			_ = directory.Close()
-		}
-		return nil
-	}
-	return writeFileSyncAtomic(path, snapshot.data, snapshot.mode)
-}
-
-// writeProjection writes/removes the verifier-visible projection.
-func (s *Service) writeProjection(platformIP string) error {
+func (s *Service) readDocument() (platform.SettingsIPDocument, error) {
 	if s.settingsDirErr != nil {
-		return s.settingsDirErr
+		return platform.SettingsIPDocument{}, s.settingsDirErr
 	}
-	if strings.TrimSpace(platformIP) == "" {
-		return platform.RemoveSettingsPlatformIP(s.settingsIPPath)
-	}
-	if err := platform.WriteSettingsPlatformIPAtomic(s.settingsIPPath, platformIP, platform.WriteOptions{
-		Mode: 0o640, UID: os.Getuid(), GID: os.Getgid(),
-	}); err != nil {
-		_ = platform.RemoveSettingsPlatformIP(s.settingsIPPath)
+	return platform.ReadSettingsIPDocument(s.settingsIPPath)
+}
+
+func (s *Service) writeDocument(document platform.SettingsIPDocument) error {
+	data, err := json.Marshal(document)
+	if err != nil {
 		return err
+	}
+	return writeFileSyncAtomic(s.settingsIPPath, data, 0o640)
+}
+
+// SyncSettingsIP validates the single authoritative document at startup. The
+// file itself is the only source: a missing file is unset and fail-closed;
+// cleared stays cleared; no trust value is copied into it.
+func (s *Service) SyncSettingsIP(_ string) error {
+	document, err := s.readDocument()
+	if err != nil {
+		return err
+	}
+	if document.State == string(PlatformIPSet) && strings.TrimSpace(document.IP) != "" {
+		normalized, normalizeErr := platform.NormalizePlatformIP(document.IP)
+		if normalizeErr != nil {
+			return normalizeErr
+		}
+		if normalized != document.IP {
+			document.IP = normalized
+			return s.writeDocument(document)
+		}
 	}
 	return nil
 }
 
-// PublishSettingsIP writes only the verifier projection; the authoritative
-// saved value lives in the state document.
-func (s *Service) PublishSettingsIP(platformIP string) error {
-	return s.writeProjection(platformIP)
-}
-
-// SyncSettingsIP reconciles the projection to the stored saved value at
-// startup. A stale/missing projection is rewritten from storage; storage is
-// authoritative.
-func (s *Service) SyncSettingsIP(_ string) error {
-	document, err := s.readStateDocument()
-	if err != nil {
-		s.DisableSettingsIP()
-		return err
-	}
-	if document.State != PlatformIPSet || strings.TrimSpace(document.IP) == "" {
-		return s.writeProjection("")
-	}
-	normalized, err := platform.NormalizePlatformIP(document.IP)
-	if err != nil {
-		s.DisableSettingsIP()
-		return err
-	}
-	return s.writeProjection(normalized)
-}
-
-// DisableSettingsIP removes the projection so outbound fails closed.
+// DisableSettingsIP removes the document (missing = unset, fail-closed).
 func (s *Service) DisableSettingsIP() {
-	_ = platform.RemoveSettingsPlatformIP(s.settingsIPPath)
+	_ = os.Remove(s.settingsIPPath)
 }
 
 // BackfillNeeded reports whether the one-time upgrade backfill is allowed: the
-// state is unset (never set and never explicitly cleared) and a trust record is
-// bound.
+// document is unset and a trust record is bound.
 func (s *Service) BackfillNeeded(string) (string, bool) {
-	document, err := s.readStateDocument()
-	if err != nil || document.State != PlatformIPUnset {
+	document, err := s.readDocument()
+	if err != nil || document.State != string(PlatformIPUnset) {
 		return "", false
 	}
 	status := s.Status()
@@ -521,30 +446,30 @@ func (s *Service) BackfillNeeded(string) (string, bool) {
 	return status.PlatformIP, true
 }
 
-// RecordLegacyKeyIgnored audits the one-time tolerance of a legacy stored
-// platform_ip key. The key is ignored; the saved value remains authoritative in
-// its separate state document.
-func (s *Service) RecordLegacyKeyIgnored(ctx context.Context) {
-	s.mu.Lock()
-	if s.legacyKeyAudited {
-		s.mu.Unlock()
-		return
-	}
-	s.legacyKeyAudited = true
-	s.mu.Unlock()
-	_ = s.audit(AuditEvent{Action: "platform_trust_ip_legacy_key_ignored", Outcome: "succeeded", Actor: "system", Details: map[string]any{"source": "stored-settings"}})
-}
-
 // RecordBackfill audits a one-time backfill from the trust record.
 func (s *Service) RecordBackfill(actor, platformIP string) error {
 	return s.audit(AuditEvent{Action: "platform_trust_backfill", Outcome: "succeeded", Actor: actor, Details: map[string]any{"platform_ip": platformIP, "source": "trust"}})
 }
 
-// SaveSettingsIP stores the pure settings.platform_ip value separately from the
-// revisioned desired/applied state: canonical netip value, updated_at/by,
-// audit old/new, then the verifier projection. The projection write is part of
-// success; on failure the projection is removed (fail-closed) and the state is
-// retried from storage at startup.
+func newAuditSeq() string { return fmt.Sprintf("ip-%d", time.Now().UnixNano()) }
+
+func (s *Service) retryPendingResultAudit() {
+	document, err := s.readDocument()
+	if err != nil || document.PendingResultAudit == nil {
+		return
+	}
+	pending := document.PendingResultAudit
+	if err := s.audit(AuditEvent{Action: "platform_trust_ip_saved", Outcome: "succeeded", Actor: pending.Actor, Details: map[string]any{"old_platform_ip": pending.OldIP, "new_platform_ip": pending.NewIP, "seq": pending.Seq, "retry": true}}); err != nil {
+		return
+	}
+	document.PendingResultAudit = nil
+	_ = s.writeDocument(document)
+}
+
+// SaveSettingsIP is the single writer. Intent audit first; then one atomic
+// document replace; then the result audit. The pending result is persisted in
+// the same file, so a failure is returned as audit_result_pending (saved) and
+// retried at startup/next save. No rollback or projection file exists.
 func (s *Service) SaveSettingsIP(_ context.Context, actor, platformIP string) error {
 	s.settingsMu.Lock()
 	defer s.settingsMu.Unlock()
@@ -557,51 +482,51 @@ func (s *Service) SaveSettingsIP(_ context.Context, actor, platformIP string) er
 			return fmt.Errorf("%w: %v", ErrInvalidPlatformIP, normalizeErr)
 		}
 	}
-	stateBefore, err := readFileSnapshot(s.statePath)
-	if err != nil {
-		_ = s.audit(AuditEvent{Action: "platform_trust_ip_saved", Outcome: "rejected", ReasonCode: "storage_read_failed", Actor: actor})
-		return fmt.Errorf("%w: %v", ErrSettingsIPStorage, err)
-	}
-	projectionBefore, err := readFileSnapshot(s.settingsIPPath)
-	if err != nil {
-		_ = s.audit(AuditEvent{Action: "platform_trust_ip_saved", Outcome: "rejected", ReasonCode: "storage_read_failed", Actor: actor})
-		return fmt.Errorf("%w: %v", ErrSettingsIPStorage, err)
-	}
-	document, err := s.readStateDocument()
+	s.retryPendingResultAudit()
+	document, err := s.readDocument()
 	if err != nil {
 		_ = s.audit(AuditEvent{Action: "platform_trust_ip_saved", Outcome: "rejected", ReasonCode: "storage_read_failed", Actor: actor})
 		return fmt.Errorf("%w: %v", ErrSettingsIPStorage, err)
 	}
 	oldIP := document.IP
 	now := s.now().UTC()
-	next := platformIPStateDocument{State: PlatformIPSet, IP: normalized, UpdatedAt: now, UpdatedBy: actor}
-	if normalized == "" {
-		next = platformIPStateDocument{State: PlatformIPCleared, UpdatedAt: now, UpdatedBy: actor}
-	}
-	rollback := func() {
-		_ = restoreFileSnapshot(s.settingsIPPath, projectionBefore)
-		_ = restoreFileSnapshot(s.statePath, stateBefore)
-	}
-	// Projection first, then state, then audit: any failure restores the exact
-	// pre-save bytes of both files, so a restart cannot publish a rejected value.
-	if err := s.writeProjection(normalized); err != nil {
-		rollback()
-		_ = s.audit(AuditEvent{Action: "platform_trust_ip_saved", Outcome: "rejected", ReasonCode: "projection_write_failed", Actor: actor, Details: map[string]any{"old_platform_ip": oldIP, "new_platform_ip": normalized}})
-		return fmt.Errorf("%w: %v", ErrSettingsIPProjection, err)
-	}
-	if err := s.writeStateDocument(next); err != nil {
-		rollback()
-		_ = s.audit(AuditEvent{Action: "platform_trust_ip_saved", Outcome: "rejected", ReasonCode: "storage_write_failed", Actor: actor})
-		return fmt.Errorf("%w: %v", ErrSettingsIPStorage, err)
-	}
-	if err := s.audit(AuditEvent{
-		Action: "platform_trust_ip_saved", Outcome: "succeeded", Actor: actor,
-		Details: map[string]any{"old_platform_ip": oldIP, "new_platform_ip": normalized},
-	}); err != nil {
-		rollback()
+	seq := newAuditSeq()
+	intent := AuditEvent{Action: "platform_trust_ip_saved", Outcome: "intent", Actor: actor, Details: map[string]any{"old_platform_ip": oldIP, "new_platform_ip": normalized, "seq": seq}}
+	if err := s.audit(intent); err != nil {
 		return fmt.Errorf("%w: %v", ErrSettingsIPAudit, err)
 	}
+	next := platform.SettingsIPDocument{
+		State: string(PlatformIPSet), IP: normalized, UpdatedAt: now, UpdatedBy: actor,
+		PendingResultAudit: &platform.PendingResultAudit{Seq: seq, OldIP: oldIP, NewIP: normalized, Actor: actor, Requested: now},
+	}
+	if normalized == "" {
+		next.State = string(PlatformIPCleared)
+		next.IP = ""
+	}
+	if err := s.writeDocument(next); err != nil {
+		_ = s.audit(AuditEvent{Action: "platform_trust_ip_saved", Outcome: "failed", ReasonCode: "document_write_failed", Actor: actor, Details: map[string]any{"old_platform_ip": oldIP, "new_platform_ip": normalized, "seq": seq}})
+		return fmt.Errorf("%w: %v", ErrSettingsIPStorage, err)
+	}
+	if err := s.audit(AuditEvent{Action: "platform_trust_ip_saved", Outcome: "succeeded", Actor: actor, Details: map[string]any{"old_platform_ip": oldIP, "new_platform_ip": normalized, "seq": seq}}); err != nil {
+		return fmt.Errorf("%w: result audit pending for %s", ErrSettingsIPAuditPending, seq)
+	}
+	next.PendingResultAudit = nil
+	if err := s.writeDocument(next); err != nil {
+		return fmt.Errorf("%w: result audit recorded but pending marker could not be cleared", ErrSettingsIPAuditPending)
+	}
 	return nil
+}
+
+// RecordLegacyKeyIgnored audits tolerance of a legacy stored platform_ip key.
+func (s *Service) RecordLegacyKeyIgnored(_ context.Context) {
+	s.mu.Lock()
+	if s.legacyKeyAudited {
+		s.mu.Unlock()
+		return
+	}
+	s.legacyKeyAudited = true
+	s.mu.Unlock()
+	_ = s.audit(AuditEvent{Action: "platform_trust_ip_legacy_key_ignored", Outcome: "succeeded", Actor: "system", Details: map[string]any{"source": "stored-settings"}})
 }
 
 // Probe captures the platform certificate on the isolated probe connection.

@@ -259,6 +259,11 @@ export function PlatformTrustPanel({
         </div>
       ) : null}
 
+      {platform.saved_platform_ip_audit_pending ? (
+        <p className="settings-hint" data-testid="platform-trust-audit-pending">
+          已保存，结果审计待重试（audit_result_pending）
+        </p>
+      ) : null}
       {error !== null ? (
         <p role="alert" className="text-critical" data-testid="platform-trust-action-error">
           {error}

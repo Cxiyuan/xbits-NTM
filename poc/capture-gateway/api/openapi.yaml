@@ -519,7 +519,7 @@ x-settings-policy:
         concurrent_writes: last-write-wins-audited-old-new
         readback_response: 200-PlatformSettingsState
         bound_projection: bound_platform_ip
-      audit_actions: [platform_trust_probe, bind_requested, bind_rejected, revoke_requested, revoke_rejected, platform_trust_ip_saved, platform_trust_apply_result, apply_failed]
+      audit_actions: [platform_trust_probe, bind_requested, bind_rejected, revoke_requested, revoke_rejected, platform_trust_ip_saved, platform_trust_ip_legacy_key_ignored, platform_trust_backfill, platform_trust_apply_result, apply_failed]
   categories:
     - platform
     - capture
@@ -903,7 +903,8 @@ paths:
               schema: {$ref: "#/components/schemas/ErrorEnvelope"}
         "422":
           description: >-
-            Broker value validation failed (invalid_settings). error.details
+            Broker or platform_ip input validation failed
+            (invalid_settings/invalid_platform_ip). error.details
             contains category=platform and a zero-based JSON-path field such as
             kafka_brokers or kafka_brokers[0]; error.message describes all
             failures and never echoes credentials.
@@ -911,7 +912,11 @@ paths:
             application/json:
               schema: {$ref: "#/components/schemas/ErrorEnvelope"}
         "503":
-          description: MySQL settings store is unavailable; error.code is settings_store_unavailable.
+          description: >-
+            settings store or platform_ip persistence failed. Codes:
+            settings_store_unavailable, platform_trust_audit_unavailable
+            (intent audit failed; no change), platform_trust_storage_unavailable
+            (document write failed; no change), platform_trust_unavailable.
           content:
             application/json:
               schema: {$ref: "#/components/schemas/ErrorEnvelope"}
@@ -3280,7 +3285,7 @@ components:
     PlatformSettingsInput:
       type: object
       additionalProperties: false
-      anyOf:
+      oneOf:
         - required: [kafka_brokers]
         - required: [platform_ip]
       properties:
@@ -3494,7 +3499,7 @@ components:
     PlatformSettingsState:
       type: object
       additionalProperties: false
-      required: [desired_revision, applied_revision, source, apply_state, desired, applied, field_states, updated_at, updated_by, applied_at, last_error, default_port, health, platform_tls_bound, bound_platform_ip, saved_platform_ip, saved_platform_ip_state, saved_platform_ip_updated_at, saved_platform_ip_updated_by, platform_tls_leaf_sha256, last_apply_outcome, last_apply_reason, last_apply_at, last_apply_intent_sha256, last_apply_result_unknown, platform_tls_spki_sha256, platform_tls_serial_number, platform_tls_sans, platform_tls_not_before, platform_tls_not_after, platform_tls_bound_at, platform_tls_actor, platform_tls_probe_port, platform_tls_last_error]
+      required: [desired_revision, applied_revision, source, apply_state, desired, applied, field_states, updated_at, updated_by, applied_at, last_error, default_port, health, platform_tls_bound, bound_platform_ip, saved_platform_ip, saved_platform_ip_state, saved_platform_ip_audit_pending, saved_platform_ip_updated_at, saved_platform_ip_updated_by, platform_tls_leaf_sha256, last_apply_outcome, last_apply_reason, last_apply_at, last_apply_intent_sha256, last_apply_result_unknown, platform_tls_spki_sha256, platform_tls_serial_number, platform_tls_sans, platform_tls_not_before, platform_tls_not_after, platform_tls_bound_at, platform_tls_actor, platform_tls_probe_port, platform_tls_last_error]
       properties:
         desired_revision: {type: [integer, "null"], minimum: 1}
         applied_revision: {type: [integer, "null"], minimum: 1}
@@ -3550,6 +3555,11 @@ components:
           type: [string, "null"]
           enum: [unset, set, cleared, null]
           description: Tri-state of the saved value; cleared is distinct from never set.
+        saved_platform_ip_audit_pending:
+          type: boolean
+          description: >-
+            True when the value is saved but its result audit is queued for
+            retry in the same document (warning code audit_result_pending).
         saved_platform_ip_updated_at:
           oneOf:
             - $ref: "#/components/schemas/Timestamp"

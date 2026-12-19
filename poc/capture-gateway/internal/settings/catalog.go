@@ -468,6 +468,19 @@ func validateStoredCategory(category Category, raw []byte) (map[string]any, erro
 	if _, err := decodeStrictJSONObject(trimmed); err != nil {
 		return nil, ErrStoreUnavailable
 	}
+	if category == CategoryPlatform {
+		object, err := decodeStrictJSONObject(trimmed)
+		if err != nil {
+			return nil, ErrStoreUnavailable
+		}
+		if _, legacy := object["platform_ip"]; legacy {
+			delete(object, "platform_ip")
+			trimmed, err = json.Marshal(object)
+			if err != nil {
+				return nil, ErrStoreUnavailable
+			}
+		}
+	}
 	var parsed ParsedInput
 	var inputErr *InputError
 	if category == CategoryPlatform {
@@ -481,12 +494,6 @@ func validateStoredCategory(category Category, raw []byte) (map[string]any, erro
 	stored, err := decodeStrictJSONObject(trimmed)
 	if err != nil || stored == nil {
 		return nil, ErrStoreUnavailable
-	}
-	if category == CategoryPlatform {
-		// Legacy development rows may still carry the removed platform_ip key.
-		// Ignore it (the saved value lives in its separate state document) but
-		// keep the store readable.
-		delete(stored, "platform_ip")
 	}
 	if !equalObjects(stored, parsed.Values) {
 		return nil, ErrStoreUnavailable

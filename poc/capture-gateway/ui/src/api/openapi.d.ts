@@ -1475,7 +1475,7 @@ export interface components {
             platform_ip?: string;
             /** @description Candidate upper-level platform Kafka brokers. Equality for duplicate rejection is evaluated after default-port completion, hostname lowercasing, and IPv6 canonicalization. */
             kafka_brokers?: components["schemas"]["KafkaBrokerInput"][];
-        } | unknown | unknown;
+        } & (unknown | unknown);
         PlatformSettings: {
             kafka_brokers: components["schemas"]["KafkaBrokerEndpoint"][];
         };
@@ -1616,6 +1616,8 @@ export interface components {
              * @enum {string|null}
              */
             saved_platform_ip_state: "unset" | "set" | "cleared" | null;
+            /** @description True when the value is saved but its result audit is queued for retry in the same document (warning code audit_result_pending). */
+            saved_platform_ip_audit_pending: boolean;
             saved_platform_ip_updated_at: components["schemas"]["Timestamp"] | null;
             saved_platform_ip_updated_by: string | null;
             /** @description Leaf DER SHA-256 pin (read-only). */
@@ -2228,7 +2230,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description Broker value validation failed (invalid_settings). error.details contains category=platform and a zero-based JSON-path field such as kafka_brokers or kafka_brokers[0]; error.message describes all failures and never echoes credentials. */
+            /** @description Broker or platform_ip input validation failed (invalid_settings/invalid_platform_ip). error.details contains category=platform and a zero-based JSON-path field such as kafka_brokers or kafka_brokers[0]; error.message describes all failures and never echoes credentials. */
             422: {
                 headers: {
                     [name: string]: unknown;
@@ -2237,7 +2239,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description MySQL settings store is unavailable; error.code is settings_store_unavailable. */
+            /** @description settings store or platform_ip persistence failed. Codes: settings_store_unavailable, platform_trust_audit_unavailable (intent audit failed; no change), platform_trust_storage_unavailable (document write failed; no change), platform_trust_unavailable. */
             503: {
                 headers: {
                     [name: string]: unknown;

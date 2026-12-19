@@ -320,82 +320,6 @@ func TestProbeRateLimit(t *testing.T) {
 	}
 }
 
-func TestPublishSettingsIPCreatesAndWritesProjection(t *testing.T) {
-	now := time.Now().UTC()
-	cert, _ := testCert(t, testPlatformIP, false, now.Add(-time.Hour), now.Add(90*24*time.Hour))
-	service, _ := newTestService(t, cert)
-	if err := service.PublishSettingsIP(testPlatformIP); err != nil {
-		t.Fatalf("publish settings IP: %v", err)
-	}
-	info, err := os.Stat(service.settingsIPPath)
-	if err != nil {
-		t.Fatalf("settings projection was not written: %v", err)
-	}
-	if info.Mode().Perm() != 0o640 {
-		t.Fatalf("settings projection mode = %o", info.Mode().Perm())
-	}
-	published, err := platform.ReadSettingsPlatformIP(service.settingsIPPath)
-	if err != nil || published != testPlatformIP {
-		t.Fatalf("published IP = %q err=%v", published, err)
-	}
-	if err := service.PublishSettingsIP(""); err != nil {
-		t.Fatalf("clear settings IP: %v", err)
-	}
-	if _, err := os.Stat(service.settingsIPPath); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("cleared settings projection still exists: %v", err)
-	}
-}
-
-func TestProductionDefaultSettingsIPDirIsCreated(t *testing.T) {
-	if os.Getenv("XBITS_TEST_PRODUCTION_SETTINGS_DIR") != "1" {
-		t.Skip("set XBITS_TEST_PRODUCTION_SETTINGS_DIR=1 (run as root in CI) to test the production default path")
-	}
-	parent := filepath.Dir(platform.SettingsIPDir)
-	if err := os.MkdirAll(parent, 0o755); err != nil {
-		t.Fatalf("create production parent: %v", err)
-	}
-	if err := os.Chmod(parent, 0o755); err != nil {
-		t.Fatalf("chmod production parent: %v", err)
-	}
-	_ = os.RemoveAll(platform.SettingsIPDir)
-	// RED: without the packaged tmpfiles entry the default constructor must
-	// fail closed instead of silently creating /var/lib from the gateway uid.
-	degraded, err := NewService(Options{
-		TrustPath:  filepath.Join(t.TempDir(), "trust.json"),
-		IntentPath: filepath.Join(t.TempDir(), "apply.json"),
-	})
-	if err != nil {
-		t.Fatalf("degraded service construction: %v", err)
-	}
-	if degraded.settingsDirErr == nil {
-		t.Fatal("missing production settings dir was not detected")
-	}
-	if err := degraded.PublishSettingsIP(testPlatformIP); err == nil {
-		t.Fatal("publish succeeded with a missing production settings dir")
-	}
-	if _, err := os.Stat(platform.SettingsIPDir); !errors.Is(err, os.ErrNotExist) {
-		t.Fatal("gateway created /var/lib/xbits-ntm itself")
-	}
-	// GREEN: simulate the packaged tmpfiles --create step.
-	if err := os.Mkdir(platform.SettingsIPDir, 0o750); err != nil {
-		t.Fatalf("tmpfiles simulation: %v", err)
-	}
-	service, err := NewService(Options{
-		TrustPath:  filepath.Join(t.TempDir(), "trust.json"),
-		IntentPath: filepath.Join(t.TempDir(), "apply.json"),
-	})
-	if err != nil {
-		t.Fatalf("default service after tmpfiles: %v", err)
-	}
-	if err := service.PublishSettingsIP(testPlatformIP); err != nil {
-		t.Fatalf("publish to production default path: %v", err)
-	}
-	if _, err := platform.ReadSettingsPlatformIP(platform.SettingsIPFile); err != nil {
-		t.Fatalf("read production projection: %v", err)
-	}
-	_ = os.RemoveAll(platform.SettingsIPDir)
-}
-
 func TestAuditFailureActionsPerOperation(t *testing.T) {
 	now := time.Now().UTC()
 	cert, _ := testCert(t, testPlatformIP, false, now.Add(-time.Hour), now.Add(90*24*time.Hour))
@@ -516,76 +440,6 @@ func TestStatusBoundReportsSettingsDirError(t *testing.T) {
 	}
 }
 
-func TestSaveSettingsIPStoresSeparateStateAndProjection(t *testing.T) {
-	now := time.Now().UTC()
-	cert, _ := testCert(t, testPlatformIP, false, now.Add(-time.Hour), now.Add(90*24*time.Hour))
-	service, auditor := newTestService(t, cert)
-	if err := service.SaveSettingsIP(context.Background(), "operator", "2001:DB8::1"); err != nil {
-		t.Fatalf("save settings IP: %v", err)
-	}
-	document, err := service.readStateDocument()
-	if err != nil || document.State != PlatformIPSet || document.IP != "2001:db8::1" || document.UpdatedBy != "operator" || document.UpdatedAt.IsZero() {
-		t.Fatalf("state document = %+v err=%v", document, err)
-	}
-	projected, err := platform.ReadSettingsPlatformIP(service.settingsIPPath)
-	if err != nil || projected != "2001:db8::1" {
-		t.Fatalf("projection = %q err=%v", projected, err)
-	}
-	status := service.Status()
-	if status.SettingsPlatformIP != "2001:db8::1" || status.SettingsPlatformIPUpdatedBy != "operator" {
-		t.Fatalf("status saved fields = %+v", status)
-	}
-	found := false
-	for _, event := range auditor.events {
-		if event.Action == "platform_trust_ip_saved" && event.Outcome == "succeeded" && event.Actor == "operator" {
-			found = true
-		}
-	}
-	if !found {
-		t.Fatalf("save audit missing: %+v", auditor.events)
-	}
-}
-
-func TestSyncSettingsIPRepairsStaleOrMissingProjection(t *testing.T) {
-	now := time.Now().UTC()
-	cert, _ := testCert(t, testPlatformIP, false, now.Add(-time.Hour), now.Add(90*24*time.Hour))
-	service, _ := newTestService(t, cert)
-	if err := service.SaveSettingsIP(context.Background(), "operator", testPlatformIP); err != nil {
-		t.Fatalf("save settings IP: %v", err)
-	}
-	// Stale projection (different IP) must be rewritten from storage.
-	if err := platform.WriteSettingsPlatformIPAtomic(service.settingsIPPath, "172.16.196.78", platform.WriteOptions{Mode: 0o600, UID: os.Getuid(), GID: os.Getgid()}); err != nil {
-		t.Fatalf("write stale projection: %v", err)
-	}
-	if err := service.SyncSettingsIP("ignored"); err != nil {
-		t.Fatalf("sync stale projection: %v", err)
-	}
-	projected, err := platform.ReadSettingsPlatformIP(service.settingsIPPath)
-	if err != nil || projected != testPlatformIP {
-		t.Fatalf("stale projection not repaired: %q err=%v", projected, err)
-	}
-	// Missing projection must be recreated.
-	if err := os.Remove(service.settingsIPPath); err != nil {
-		t.Fatalf("remove projection: %v", err)
-	}
-	if err := service.SyncSettingsIP("ignored"); err != nil {
-		t.Fatalf("sync missing projection: %v", err)
-	}
-	if projected, err := platform.ReadSettingsPlatformIP(service.settingsIPPath); err != nil || projected != testPlatformIP {
-		t.Fatalf("missing projection not recreated: %q err=%v", projected, err)
-	}
-	// Explicit clear stays cleared across restart sync.
-	if err := service.SaveSettingsIP(context.Background(), "operator", ""); err != nil {
-		t.Fatalf("clear settings IP: %v", err)
-	}
-	if err := service.SyncSettingsIP("ignored"); err != nil {
-		t.Fatalf("sync cleared: %v", err)
-	}
-	if _, err := os.Stat(service.settingsIPPath); !errors.Is(err, os.ErrNotExist) {
-		t.Fatal("cleared projection was revived by sync")
-	}
-}
-
 func TestSaveSettingsIPRejectsInvalidLiteral(t *testing.T) {
 	now := time.Now().UTC()
 	cert, _ := testCert(t, testPlatformIP, false, now.Add(-time.Hour), now.Add(90*24*time.Hour))
@@ -650,67 +504,6 @@ func TestStatusKeepsSavedTriStateWhenBound(t *testing.T) {
 	}
 }
 
-func TestSaveSettingsIPFailureSentinelsAndAudit(t *testing.T) {
-	now := time.Now().UTC()
-	cert, _ := testCert(t, testPlatformIP, false, now.Add(-time.Hour), now.Add(90*24*time.Hour))
-	service, auditor := newTestService(t, cert)
-	if err := service.SaveSettingsIP(context.Background(), "operator", "not-an-ip"); !errors.Is(err, ErrInvalidPlatformIP) {
-		t.Fatalf("invalid error = %v", err)
-	}
-	foundRejected := false
-	for _, event := range auditor.events {
-		if event.Action == "platform_trust_ip_saved" && event.Outcome == "rejected" && event.ReasonCode == "invalid_platform_ip" {
-			foundRejected = true
-		}
-	}
-	if !foundRejected {
-		t.Fatalf("invalid save audit missing: %+v", auditor.events)
-	}
-	// State read failure (state path is a directory).
-	service.statePath = t.TempDir()
-	if err := service.SaveSettingsIP(context.Background(), "operator", testPlatformIP); !errors.Is(err, ErrSettingsIPStorage) {
-		t.Fatalf("state read failure error = %v", err)
-	}
-	// Projection write failure (projection path is a directory).
-	service.statePath = filepath.Join(filepath.Dir(service.settingsIPPath), "state")
-	service.settingsIPPath = filepath.Join(t.TempDir(), "missing", "platform-ip")
-	if err := service.SaveSettingsIP(context.Background(), "operator", testPlatformIP); !errors.Is(err, ErrSettingsIPProjection) {
-		t.Fatalf("projection failure error = %v", err)
-	}
-	// Audit failure rolls back the state/projection to the previous value, and
-	// a fresh service/restart still sees the old value.
-	failAudit := false
-	rollbackService, _ := NewService(Options{
-		TrustPath:      filepath.Join(dirFor(t), "trust.json"),
-		IntentPath:     filepath.Join(dirFor(t), "apply.json"),
-		SettingsIPPath: filepath.Join(mkSettingsDir(t), "platform-ip"),
-		StatePath:      filepath.Join(mkSettingsDir(t), "state"),
-		LastApplyPath:  filepath.Join(dirFor(t), "last-apply.json"),
-		Auditor: func(AuditEvent) error {
-			if failAudit {
-				return errors.New("ledger down")
-			}
-			return nil
-		},
-	})
-	if err := rollbackService.SaveSettingsIP(context.Background(), "operator", testPlatformIP); err != nil {
-		t.Fatalf("initial save: %v", err)
-	}
-	failAudit = true
-	if err := rollbackService.SaveSettingsIP(context.Background(), "operator", "172.16.196.78"); !errors.Is(err, ErrSettingsIPAudit) {
-		t.Fatalf("audit failure error = %v", err)
-	}
-	failAudit = false
-	document, err := rollbackService.readStateDocument()
-	if err != nil || document.IP != testPlatformIP {
-		t.Fatalf("audit failure did not restore state: %+v err=%v", document, err)
-	}
-	projected, err := platform.ReadSettingsPlatformIP(rollbackService.settingsIPPath)
-	if err != nil || projected != testPlatformIP {
-		t.Fatalf("audit failure did not restore projection: %q err=%v", projected, err)
-	}
-}
-
 func mkSettingsDir(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
@@ -722,3 +515,110 @@ func mkSettingsDir(t *testing.T) string {
 }
 
 func dirFor(t *testing.T) string { return t.TempDir() }
+
+func TestSaveSettingsIPWritesSingleDocument(t *testing.T) {
+	now := time.Now().UTC()
+	cert, _ := testCert(t, testPlatformIP, false, now.Add(-time.Hour), now.Add(90*24*time.Hour))
+	service, _ := newTestService(t, cert)
+	if err := service.SaveSettingsIP(context.Background(), "operator", "2001:DB8::1"); err != nil {
+		t.Fatalf("save set: %v", err)
+	}
+	document, err := platform.ReadSettingsIPDocument(service.settingsIPPath)
+	if err != nil || document.State != "set" || document.IP != "2001:db8::1" || document.UpdatedBy != "operator" || document.PendingResultAudit != nil {
+		t.Fatalf("document = %+v err=%v", document, err)
+	}
+	if projected, err := platform.ReadSettingsPlatformIP(service.settingsIPPath); err != nil || projected != "2001:db8::1" {
+		t.Fatalf("verifier read = %q err=%v", projected, err)
+	}
+	if err := service.SaveSettingsIP(context.Background(), "operator", ""); err != nil {
+		t.Fatalf("clear: %v", err)
+	}
+	document, err = platform.ReadSettingsIPDocument(service.settingsIPPath)
+	if err != nil || document.State != "cleared" || document.IP != "" {
+		t.Fatalf("cleared document = %+v err=%v", document, err)
+	}
+	if err := service.SyncSettingsIP("ignored"); err != nil {
+		t.Fatalf("sync cleared: %v", err)
+	}
+	if document, err := platform.ReadSettingsIPDocument(service.settingsIPPath); err != nil || document.State != "cleared" {
+		t.Fatalf("sync revived cleared: %+v err=%v", document, err)
+	}
+}
+
+func TestSaveSettingsIPFailureLeavesDocumentUntouched(t *testing.T) {
+	now := time.Now().UTC()
+	cert, _ := testCert(t, testPlatformIP, false, now.Add(-time.Hour), now.Add(90*24*time.Hour))
+	service, _ := newTestService(t, cert)
+	if err := service.SaveSettingsIP(context.Background(), "operator", testPlatformIP); err != nil {
+		t.Fatalf("initial save: %v", err)
+	}
+	before, err := os.ReadFile(service.settingsIPPath)
+	if err != nil {
+		t.Fatalf("read before: %v", err)
+	}
+	// Intent audit failure: no document change.
+	service.auditor = func(event AuditEvent) error {
+		if event.Outcome == "intent" {
+			return errors.New("ledger down")
+		}
+		return nil
+	}
+	if err := service.SaveSettingsIP(context.Background(), "operator", "172.16.196.78"); !errors.Is(err, ErrSettingsIPAudit) {
+		t.Fatalf("intent audit error = %v", err)
+	}
+	after, _ := os.ReadFile(service.settingsIPPath)
+	if string(after) != string(before) {
+		t.Fatal("intent audit failure changed the document")
+	}
+	// Write failure: no document change.
+	service.auditor = nil
+	service.settingsIPPath = filepath.Join(t.TempDir(), "missing", "platform-ip")
+	if err := service.SaveSettingsIP(context.Background(), "operator", "172.16.196.78"); !errors.Is(err, ErrSettingsIPStorage) {
+		t.Fatalf("write failure error = %v", err)
+	}
+}
+
+func TestResultAuditPendingIsPersistedAndRetried(t *testing.T) {
+	now := time.Now().UTC()
+	cert, _ := testCert(t, testPlatformIP, false, now.Add(-time.Hour), now.Add(90*24*time.Hour))
+	failResult := true
+	var events []AuditEvent
+	service, _ := NewService(Options{
+		TrustPath:      filepath.Join(t.TempDir(), "trust.json"),
+		IntentPath:     filepath.Join(t.TempDir(), "apply.json"),
+		SettingsIPPath: filepath.Join(mkSettingsDir(t), "platform-ip"),
+		LastApplyPath:  filepath.Join(t.TempDir(), "last-apply.json"),
+		Probe:          func(context.Context, string, int) (*x509.Certificate, error) { return cert, nil },
+		Auditor: func(event AuditEvent) error {
+			if event.Outcome == "succeeded" && failResult {
+				return errors.New("ledger down")
+			}
+			events = append(events, event)
+			return nil
+		},
+	})
+	if err := service.SaveSettingsIP(context.Background(), "operator", testPlatformIP); !errors.Is(err, ErrSettingsIPAuditPending) {
+		t.Fatalf("result audit pending error = %v", err)
+	}
+	document, err := platform.ReadSettingsIPDocument(service.settingsIPPath)
+	if err != nil || document.PendingResultAudit == nil || document.PendingResultAudit.NewIP != testPlatformIP {
+		t.Fatalf("pending document = %+v err=%v", document, err)
+	}
+	failResult = false
+	if err := service.SaveSettingsIP(context.Background(), "operator", testPlatformIP); err != nil {
+		t.Fatalf("retry save: %v", err)
+	}
+	document, err = platform.ReadSettingsIPDocument(service.settingsIPPath)
+	if err != nil || document.PendingResultAudit != nil {
+		t.Fatalf("pending not cleared: %+v err=%v", document, err)
+	}
+	retried := false
+	for _, event := range events {
+		if event.Details["retry"] == true {
+			retried = true
+		}
+	}
+	if !retried {
+		t.Fatalf("pending audit was not retried: %+v", events)
+	}
+}

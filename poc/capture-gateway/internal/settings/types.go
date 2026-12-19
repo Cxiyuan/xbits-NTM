@@ -236,53 +236,55 @@ type PlatformSettingsState struct {
 	// The platform egress trust fields are read-only projections of the
 	// root-owned trust record. They are never accepted in a settings write and
 	// there is no skip-verification switch.
-	PlatformTrustBound       bool       `json:"platform_tls_bound"`
-	BoundPlatformIP          *string    `json:"bound_platform_ip"`
-	SavedPlatformIP          *string    `json:"saved_platform_ip"`
-	SavedPlatformIPState     *string    `json:"saved_platform_ip_state"`
-	SavedPlatformIPUpdatedAt *time.Time `json:"saved_platform_ip_updated_at"`
-	SavedPlatformIPUpdatedBy *string    `json:"saved_platform_ip_updated_by"`
-	PlatformTLSLeafSHA256    *string    `json:"platform_tls_leaf_sha256"`
-	PlatformTLSSPKISHA256    *string    `json:"platform_tls_spki_sha256"`
-	PlatformTLSSerialNumber  *string    `json:"platform_tls_serial_number"`
-	PlatformTLSSANs          *[]string  `json:"platform_tls_sans"`
-	PlatformTLSNotBefore     *time.Time `json:"platform_tls_not_before"`
-	PlatformTLSNotAfter      *time.Time `json:"platform_tls_not_after"`
-	PlatformTLSBoundAt       *time.Time `json:"platform_tls_bound_at"`
-	PlatformTLSActor         *string    `json:"platform_tls_actor"`
-	PlatformTLSProbePort     int        `json:"platform_tls_probe_port"`
-	PlatformTLSLastError     *string    `json:"platform_tls_last_error"`
-	LastApplyOutcome         *string    `json:"last_apply_outcome"`
-	LastApplyReason          *string    `json:"last_apply_reason"`
-	LastApplyAt              *time.Time `json:"last_apply_at"`
-	LastApplyIntentSHA256    *string    `json:"last_apply_intent_sha256"`
-	LastApplyResultUnknown   bool       `json:"last_apply_result_unknown"`
+	PlatformTrustBound          bool       `json:"platform_tls_bound"`
+	BoundPlatformIP             *string    `json:"bound_platform_ip"`
+	SavedPlatformIP             *string    `json:"saved_platform_ip"`
+	SavedPlatformIPState        *string    `json:"saved_platform_ip_state"`
+	SavedPlatformIPAuditPending bool       `json:"saved_platform_ip_audit_pending"`
+	SavedPlatformIPUpdatedAt    *time.Time `json:"saved_platform_ip_updated_at"`
+	SavedPlatformIPUpdatedBy    *string    `json:"saved_platform_ip_updated_by"`
+	PlatformTLSLeafSHA256       *string    `json:"platform_tls_leaf_sha256"`
+	PlatformTLSSPKISHA256       *string    `json:"platform_tls_spki_sha256"`
+	PlatformTLSSerialNumber     *string    `json:"platform_tls_serial_number"`
+	PlatformTLSSANs             *[]string  `json:"platform_tls_sans"`
+	PlatformTLSNotBefore        *time.Time `json:"platform_tls_not_before"`
+	PlatformTLSNotAfter         *time.Time `json:"platform_tls_not_after"`
+	PlatformTLSBoundAt          *time.Time `json:"platform_tls_bound_at"`
+	PlatformTLSActor            *string    `json:"platform_tls_actor"`
+	PlatformTLSProbePort        int        `json:"platform_tls_probe_port"`
+	PlatformTLSLastError        *string    `json:"platform_tls_last_error"`
+	LastApplyOutcome            *string    `json:"last_apply_outcome"`
+	LastApplyReason             *string    `json:"last_apply_reason"`
+	LastApplyAt                 *time.Time `json:"last_apply_at"`
+	LastApplyIntentSHA256       *string    `json:"last_apply_intent_sha256"`
+	LastApplyResultUnknown      bool       `json:"last_apply_result_unknown"`
 }
 
 // PlatformTrustStatus is the runtime's read-only view of the trust record.
 // Zero values mean "not bound" and are rendered as null in the settings
 // snapshot.
 type PlatformTrustStatus struct {
-	Bound                    bool
-	PlatformIP               *string
-	LeafSHA256               *string
-	SPKISHA256               *string
-	SerialNumber             *string
-	SANs                     *[]string
-	NotBefore                *time.Time
-	NotAfter                 *time.Time
-	BoundAt                  *time.Time
-	Actor                    *string
-	ProbePort                int
-	LastError                *string
-	ApplyOutcome             string
-	ApplyReason              string
-	ApplyAt                  time.Time
-	ApplyIntentSHA256        string
-	SavedPlatformIP          *string
-	SavedPlatformIPState     *string
-	SavedPlatformIPUpdatedAt *time.Time
-	SavedPlatformIPUpdatedBy *string
+	Bound                       bool
+	PlatformIP                  *string
+	LeafSHA256                  *string
+	SPKISHA256                  *string
+	SerialNumber                *string
+	SANs                        *[]string
+	NotBefore                   *time.Time
+	NotAfter                    *time.Time
+	BoundAt                     *time.Time
+	Actor                       *string
+	ProbePort                   int
+	LastError                   *string
+	ApplyOutcome                string
+	ApplyReason                 string
+	ApplyAt                     time.Time
+	ApplyIntentSHA256           string
+	SavedPlatformIP             *string
+	SavedPlatformIPState        *string
+	SavedPlatformIPAuditPending bool
+	SavedPlatformIPUpdatedAt    *time.Time
+	SavedPlatformIPUpdatedBy    *string
 }
 
 type CaptureSettingsState struct {

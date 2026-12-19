@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/Cxiyuan/xbits-NTM/poc/capture-gateway/internal/platformtrust"
 	"github.com/Cxiyuan/xbits-NTM/poc/capture-gateway/internal/settings"
 )
 
@@ -190,7 +191,7 @@ func (s *Server) savePlatformIP(writer http.ResponseWriter, request *http.Reques
 		writeError(writer, request, request.Header.Get("X-Request-ID"), http.StatusServiceUnavailable, "platform_trust_unavailable", "platform trust service is unavailable")
 		return false
 	}
-	if saveErr := trust.SaveSettingsIP(request.Context(), identity.principal.ID, platformIP); saveErr != nil {
+	if saveErr := trust.SaveSettingsIP(request.Context(), identity.principal.ID, platformIP); saveErr != nil && !errors.Is(saveErr, platformtrust.ErrSettingsIPAuditPending) {
 		writePlatformTrustError(writer, request, saveErr)
 		return false
 	}

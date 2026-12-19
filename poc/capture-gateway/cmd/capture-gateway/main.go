@@ -536,6 +536,7 @@ func platformTrustStatus(status platformtrust.Status) settings.PlatformTrustStat
 	result.ApplyIntentSHA256 = status.ApplyIntentSHA256
 	result.SavedPlatformIP = strPtrOrNil(status.SettingsPlatformIP)
 	result.SavedPlatformIPState = strPtrOrNil(status.SettingsPlatformIPState)
+	result.SavedPlatformIPAuditPending = status.SettingsPlatformIPAuditPending
 	result.SavedPlatformIPUpdatedBy = strPtrOrNil(status.SettingsPlatformIPUpdatedBy)
 	if !status.SettingsPlatformIPUpdatedAt.IsZero() {
 		value := status.SettingsPlatformIPUpdatedAt

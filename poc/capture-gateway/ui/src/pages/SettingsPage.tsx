@@ -193,7 +193,9 @@ function OperationPanel({
   const outcome =
     operation.state === 'APPLIED'
       ? { text: '已应用', failed: false }
-      : operation.state === 'FAILED'
+      : operation.state === 'ACCEPTED'
+        ? { text: '已保存，未生效（需 connector 配置/待接线）', failed: false }
+        : operation.state === 'FAILED'
         ? {
             text:
               operation.last_error === null

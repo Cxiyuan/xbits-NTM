@@ -1625,6 +1625,7 @@ func (s *Service) applyPlatformTrust(ctx context.Context, state *PlatformSetting
 	state.BoundPlatformIP = sanitizeOptionalBoundedString(status.PlatformIP, 64)
 	state.SavedPlatformIP = sanitizeOptionalBoundedString(status.SavedPlatformIP, 64)
 	state.SavedPlatformIPState = sanitizeOptionalBoundedString(status.SavedPlatformIPState, 16)
+	state.SavedPlatformIPAuditPending = status.SavedPlatformIPAuditPending
 	state.SavedPlatformIPUpdatedBy = sanitizeOptionalBoundedString(status.SavedPlatformIPUpdatedBy, 200)
 	if status.SavedPlatformIPUpdatedAt != nil && !status.SavedPlatformIPUpdatedAt.IsZero() {
 		value := status.SavedPlatformIPUpdatedAt.UTC()
