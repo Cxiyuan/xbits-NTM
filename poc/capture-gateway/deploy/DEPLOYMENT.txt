@@ -866,8 +866,9 @@ Operational rules:
     Their design lives only on the archived backup branch. The production
     rotation/revocation path is unreachable and the binding write surface is closed:
     no local CLI verb or unsigned enrollment response can change the binding,
-    SaveBinding rejects revoked and out-of-set statuses, and the only bind path
-    is a single-use token plus a platform-approved enrollment.
+    SaveBinding accepts only pending/approved (rejected is readable but not
+    writable), and the only bind path is a single-use token plus a
+    platform-approved enrollment.
   - Threat model (owner decision): transport encryption is provided by the
     platform egress firewall/TLS path and communication inside the platform is
     trusted. This layer only distinguishes which probe sent a request; it does

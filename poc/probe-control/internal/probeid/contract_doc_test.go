@@ -16,6 +16,10 @@ func TestControlTransportContractDocument(t *testing.T) {
 		t.Fatalf("read contract chapter: %v", err)
 	}
 	text := string(raw)
+	normalized := strings.Join(strings.Fields(text), " ")
+	if !strings.Contains(normalized, "SaveBinding rejects revoked or any status outside pending/approved (rejected is readable but not writable)") {
+		t.Fatal("SaveBinding writable-set wording is not machine-checkable")
+	}
 	for _, required := range []string{
 		"/v1/probe-control/v1",
 		"X-Xbits-Probe-Id",
@@ -33,7 +37,8 @@ func TestControlTransportContractDocument(t *testing.T) {
 		"N15",
 		"firewall source",
 		"minimal one-key identity set",
-		"AC-13/AC-14/AC-15",
+		"ID-AC-13",
+		"TLS-AC-13",
 		"CANCELLED",
 		"THREAT MODEL",
 		"remote revocation",

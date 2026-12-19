@@ -405,6 +405,132 @@ func TestClient5xxAfterSendIsResultUnknown(t *testing.T) {
 	}
 }
 
+func TestClient5xxBodyFailuresRemainResultUnknown(t *testing.T) {
+	t.Run("oversized body", func(t *testing.T) {
+		handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = w.Write([]byte("0123456789"))
+		})
+		server := httptest.NewTLSServer(handler)
+		defer server.Close()
+		c, _ := newSignedTestClient(t, server, handler)
+		c.maxBody = 4
+		if _, err := c.Do(context.Background(), http.MethodGet, ControlEndpoint, "", nil); CodeOf(err) != CodeResultUnknown {
+			t.Fatalf("5xx oversized body code = %q", CodeOf(err))
+		}
+	})
+	t.Run("body read error", func(t *testing.T) {
+		handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			hijacker, ok := w.(http.Hijacker)
+			if !ok {
+				t.Error("response writer is not a hijacker")
+				return
+			}
+			conn, buf, err := hijacker.Hijack()
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			_, _ = buf.WriteString("HTTP/1.1 502 Bad Gateway\r\nContent-Length: 32\r\n\r\nshort")
+			_ = buf.Flush()
+			_ = conn.Close()
+		})
+		server := httptest.NewTLSServer(handler)
+		defer server.Close()
+		c, _ := newSignedTestClient(t, server, handler)
+		if _, err := c.Do(context.Background(), http.MethodGet, ControlEndpoint, "", nil); CodeOf(err) != CodeResultUnknown {
+			t.Fatalf("5xx read error code = %q", CodeOf(err))
+		}
+	})
+}
+
+func TestClientStatusClassPrecedesBody(t *testing.T) {
+	t.Run("503 html", func(t *testing.T) {
+		handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = w.Write([]byte("<html>busy</html>"))
+		})
+		server := httptest.NewTLSServer(handler)
+		defer server.Close()
+		c, _ := newSignedTestClient(t, server, handler)
+		if _, err := c.Do(context.Background(), http.MethodGet, ControlEndpoint, "", nil); CodeOf(err) != CodeResultUnknown {
+			t.Fatalf("503 html code = %q", CodeOf(err))
+		}
+	})
+	t.Run("500 empty", func(t *testing.T) {
+		handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusInternalServerError) })
+		server := httptest.NewTLSServer(handler)
+		defer server.Close()
+		c, _ := newSignedTestClient(t, server, handler)
+		if _, err := c.Do(context.Background(), http.MethodGet, ControlEndpoint, "", nil); CodeOf(err) != CodeResultUnknown {
+			t.Fatalf("500 empty code = %q", CodeOf(err))
+		}
+	})
+	t.Run("401 truncated body", func(t *testing.T) {
+		handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			hijacker, ok := w.(http.Hijacker)
+			if !ok {
+				t.Error("response writer is not a hijacker")
+				return
+			}
+			conn, buf, err := hijacker.Hijack()
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			_, _ = buf.WriteString("HTTP/1.1 401 Unauthorized\r\nContent-Length: 32\r\n\r\nshort")
+			_ = buf.Flush()
+			_ = conn.Close()
+		})
+		server := httptest.NewTLSServer(handler)
+		defer server.Close()
+		c, _ := newSignedTestClient(t, server, handler)
+		if _, err := c.Do(context.Background(), http.MethodGet, ControlEndpoint, "", nil); CodeOf(err) != CodeAuthSignal {
+			t.Fatalf("401 bad body code = %q", CodeOf(err))
+		}
+	})
+	t.Run("403 oversized body", func(t *testing.T) {
+		handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte("0123456789"))
+		})
+		server := httptest.NewTLSServer(handler)
+		defer server.Close()
+		c, _ := newSignedTestClient(t, server, handler)
+		c.maxBody = 4
+		if _, err := c.Do(context.Background(), http.MethodGet, ControlEndpoint, "", nil); CodeOf(err) != CodeAuthSignal {
+			t.Fatalf("403 oversized code = %q", CodeOf(err))
+		}
+	})
+	t.Run("409 truncated body", func(t *testing.T) {
+		handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			hijacker, ok := w.(http.Hijacker)
+			if !ok {
+				t.Error("response writer is not a hijacker")
+				return
+			}
+			conn, buf, err := hijacker.Hijack()
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			_, _ = buf.WriteString("HTTP/1.1 409 Conflict\r\nContent-Length: 32\r\n\r\nshort")
+			_ = buf.Flush()
+			_ = conn.Close()
+		})
+		server := httptest.NewTLSServer(handler)
+		defer server.Close()
+		c, _ := newSignedTestClient(t, server, handler)
+		_, err := c.Do(context.Background(), http.MethodGet, ControlEndpoint, "", nil)
+		if CodeOf(err) != CodeSeqConflict {
+			t.Fatalf("409 bad body code = %q", CodeOf(err))
+		}
+		if he, ok := err.(*HTTPError); !ok || he.NextRequestSeq != 0 {
+			t.Fatalf("409 bad body error = %#v", err)
+		}
+	})
+}
+
 func TestReceiptBudgetConstantsAreConsistent(t *testing.T) {
 	if MaxControlBodyBytes != 1024*1024 || MaxSeqReceiptBytes != 200*1024 || MaxSeqRecordBytes != MaxControlBodyBytes {
 		t.Fatalf("constants = control %d receipt %d record %d", MaxControlBodyBytes, MaxSeqReceiptBytes, MaxSeqRecordBytes)

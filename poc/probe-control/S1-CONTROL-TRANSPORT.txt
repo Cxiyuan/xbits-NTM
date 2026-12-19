@@ -233,8 +233,13 @@ the only signing key in this version; there is no rotation or second key. A 409
 carries a next_request_seq above both watermarks so the retry cannot collide;
 the client automatically retries only that 409 once and never retries 503 busy
 or 503 unknown. Any 5xx (including 500/502/504) after the request was sent is a
-terminal result-unknown too; only a platform contract code that explicitly says
-the request was not executed may be safely retried. The client default body
+terminal result-unknown too; the status is evaluated before body size/read
+handling, so an oversized or unreadable 5xx body cannot become body_too_large
+or platform_error. 401/403 and 409 are likewise status-class decisions before
+body parsing: a bad 401/403 body stays CodeAuthSignal and a bad 409 body stays
+CodeSeqConflict (without next_request_seq), never PlatformError. Only a platform
+contract code that explicitly says the request was not executed may be safely
+retried. The client default body
 limit, verifier default body limit and sequence-record read limit are the same
 1 MiB family; the 200 KiB receipt budget is asserted below it.
 
@@ -282,9 +287,9 @@ They are cancelled and must not be read as a commitment to add them. The design
 history is archived on the backup branch.
 The production path is unreachable and the write surface is closed: no local CLI
 verb or unsigned enrollment response can change the local binding, and
-SaveBinding rejects revoked or any status outside the minimal
-pending/approved/rejected set. The only local bind path is a single-use token
-plus a platform-approved enrollment.
+SaveBinding rejects revoked or any status outside pending/approved (rejected is
+readable but not writable). The only local bind path is a single-use token plus
+a platform-approved enrollment.
 
 Residual risk accepted by the owner: rotation is cancelled and the fixed
 CA:TRUE/~99-year platform certificate profile (PT-01/PT-02) means the same probe
@@ -339,8 +344,22 @@ when the normalized event bytes plus a bounded reserve would cross the cap, and
 Open rotates an already-over-limit active file. Read validation keeps a 16 KiB
 generation margin so a legacy over-limit append is still readable; normal
 appends use the in-memory tail built at Open instead of re-reading every
-generation. The total preserved history may exceed 4 MiB after restart. Event
-types emitted by this version:
+generation; the tail cache is bound to the active file's device+inode, size and
+mtime, and any change triggers one bounded full-chain validation. An
+append-only change may be refreshed from the new bytes only when the retained
+prefix hash still equals the cached lastHash; a prefix hash mismatch or
+truncate/rewrite forces a full re-read instead of reusing a stale
+nextSeq/prev-hash. The total preserved history may exceed 4 MiB after restart.
+There is no automatic pruning or archival and no upper bound on total history:
+at the deployment retention threshold (recommended 1 GiB total footprint) stop
+the service, back up the whole generation set, and after review manually remove
+the oldest generation; `audit-repair` only rotates an over-limit active
+generation and validates the cross-generation chain, it does not archive or
+delete sealed generations. Open/ReadAll cost grows linearly with total history
+(12,186 events was about 227 ms in the reference run); Append is unaffected by
+history size because it uses the tail. A crashed rotation may leave `.rotate-tmp-*` (0600 root);
+it is never read as a ledger generation and Open/rotate removes it. Event types
+emitted by this version:
 
   enrollment.token_issued
   enrollment.token_consumed
@@ -382,17 +401,16 @@ dependencies; this repository does not claim they are shipped here.
     table/TTL/override runtime and local audit) while this branch owns the
     outbound identity transport.
 
-14. ACCEPTANCE MATRIX (AC-01 .. AC-24)
+14. ACCEPTANCE MATRIX (AC-01 .. AC-24; TLS-AC-13 .. TLS-AC-15)
 
 Status: this PR is the minimal one-key identity set. Rotation/overlap/commit,
 console re-enroll, remote revocation, offline recovery, cross-key concurrency,
-last-apply projection (#116) and UI (item310) are CANCELLED by owner decision
-and are cancelled. They are not part of AC-01..AC-18/AC-23/24 and must not be
-marked passed; the archived history is on the backup branch. In the review
-tracker the cancelled rotation/revocation/console controls are labelled
-AC-13/AC-14/AC-15 with the owner decision as the reason; those tracker labels
-are distinct from this matrix's TLS AC-13/AC-14/AC-15, which remain shipped and
-tested.
+last-apply projection (#116) and UI (item310) are CANCELLED by owner decision.
+They are not part of AC-01..AC-18/AC-23/24 and must not be marked passed; the
+archived history is on the backup branch. In the review tracker the cancelled
+identity controls use `ID-AC-13`/`ID-AC-14`/`ID-AC-15` with the owner decision
+as the reason; those labels are distinct from this matrix's TLS controls
+`TLS-AC-13`/`TLS-AC-14`/`TLS-AC-15`, which remain shipped and tested.
 
 AC-01  Local Ed25519 key generation; private file 0600 root-only.
 AC-02  Token is 32 CSPRNG bytes -> 43 base64url chars, TTL 900s, single use,
@@ -407,9 +425,9 @@ AC-09  Sequence read/write/validation failure returns no signature (fail closed)
 AC-10  Timestamp outside +/-300s is rejected.
 AC-11  Platform restart cannot replay a previously accepted sequence.
 AC-12  Fixed verification order; TLS failure wins over size/credential faults.
-AC-13  Missing/malformed TLS leaf-DER pin or leaf-DER mismatch fails closed.
-AC-14  No HTTP/plaintext fallback and no redirect-following.
-AC-15  Wrong key_id, wrong probe_id, bad signature, wrong seq, clock skew.
+TLS-AC-13  Missing/malformed TLS leaf-DER pin or leaf-DER mismatch fails closed.
+TLS-AC-14  No HTTP/plaintext fallback and no redirect-following.
+TLS-AC-15  Wrong key_id, wrong probe_id, bad signature, wrong seq, clock skew.
 AC-16  Rate limit after request verification; 429 has Retry-After.
 AC-17  Body/response size limits enforced before parsing.
 AC-18  Strict JSON parse is the last verification step.

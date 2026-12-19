@@ -240,7 +240,45 @@ func (c *Client) doOnce(ctx context.Context, method, endpoint, rawQuery string, 
 		return nil, &ResultUnknownError{KeyID: binding.KeyID, Seq: seq, Digest: digest}
 	}
 	defer resp.Body.Close()
-	okStatus := resp.StatusCode >= 200 && resp.StatusCode < 300
+	retryAfter := time.Duration(0)
+	if ra := resp.Header.Get("Retry-After"); ra != "" {
+		if secs, err := strconv.Atoi(ra); err == nil && secs >= 0 {
+			retryAfter = time.Duration(secs) * time.Second
+		}
+	}
+	status := resp.StatusCode
+	// Status classes that define the outcome decide before body parsing. A bad,
+	// oversized or absent body must not downgrade these contract codes.
+	if status >= 500 && status <= 599 {
+		c.recordOutcome(binding, "status="+strconv.Itoa(status)+" seq="+headers.RequestSeq+" body="+digest+" detail=http_5xx_outcome_unknown")
+		return nil, &HTTPError{Status: status, Code: CodeResultUnknown, Detail: "http_5xx_outcome_unknown", RetryAfter: retryAfter}
+	}
+	if status == http.StatusUnauthorized || status == http.StatusForbidden {
+		if auditErr := c.record(AuditAuthFailed, binding, string(CodeAuthSignal)); auditErr != nil {
+			c.noteAuditWarning(auditErr)
+		}
+		detail := "http_401_unsigned"
+		if status == http.StatusForbidden {
+			detail = "http_403_unsigned"
+		}
+		c.recordOutcome(binding, "status="+strconv.Itoa(status)+" seq="+headers.RequestSeq+" body="+digest+" detail="+detail)
+		return nil, &HTTPError{Status: status, Code: CodeAuthSignal, Detail: detail, RetryAfter: retryAfter}
+	}
+	if status == http.StatusConflict {
+		data, readErr := io.ReadAll(io.LimitReader(resp.Body, c.maxBody+1))
+		var next uint64
+		if readErr == nil && int64(len(data)) <= c.maxBody {
+			var conflict struct {
+				NextRequestSeq uint64 `json:"next_request_seq"`
+			}
+			if json.Unmarshal(data, &conflict) == nil {
+				next = conflict.NextRequestSeq
+			}
+		}
+		c.recordOutcome(binding, "status="+strconv.Itoa(status)+" seq="+headers.RequestSeq+" body="+digest+" detail=http_409_seq_conflict")
+		return nil, &HTTPError{Status: status, Code: CodeSeqConflict, Detail: "http_409_seq_conflict", RetryAfter: retryAfter, NextRequestSeq: next}
+	}
+	okStatus := status >= 200 && status < 300
 	data, readErr := io.ReadAll(io.LimitReader(resp.Body, c.maxBody+1))
 	if readErr != nil {
 		c.recordOutcome(binding, "read_error seq="+headers.RequestSeq+" body="+digest)
@@ -257,63 +295,22 @@ func (c *Client) doOnce(ctx context.Context, method, endpoint, rawQuery string, 
 		return nil, fail(CodeBodyTooLarge, "response")
 	}
 	if okStatus {
-		c.recordOutcome(binding, "status="+strconv.Itoa(resp.StatusCode)+" seq="+headers.RequestSeq+" body="+digest)
+		c.recordOutcome(binding, "status="+strconv.Itoa(status)+" seq="+headers.RequestSeq+" body="+digest)
 		return data, nil
 	}
-	httpErr := &HTTPError{Status: resp.StatusCode, Body: string(data)}
-	if ra := resp.Header.Get("Retry-After"); ra != "" {
-		if secs, err := strconv.Atoi(ra); err == nil && secs >= 0 {
-			httpErr.RetryAfter = time.Duration(secs) * time.Second
-		}
-	}
-	switch resp.StatusCode {
-	case http.StatusUnauthorized:
-		// E-1: unsigned signal. This request fails; pending/approved state and
-		// the local audit entries stay exactly as they were.
-		httpErr.Code = CodeAuthSignal
-		httpErr.Detail = "http_401_unsigned"
-	case http.StatusForbidden:
-		httpErr.Code = CodeAuthSignal
-		httpErr.Detail = "http_403_unsigned"
+	httpErr := &HTTPError{Status: status, Body: string(data), RetryAfter: retryAfter}
+	switch status {
 	case http.StatusTooManyRequests:
 		httpErr.Code = CodeRateLimited
 		httpErr.Detail = "http_429"
 	case http.StatusRequestEntityTooLarge:
 		httpErr.Code = CodeBodyTooLarge
 		httpErr.Detail = "http_413"
-	case http.StatusServiceUnavailable:
-		// Busy and receipt-eviction unknown share 503 and are both terminal
-		// for the client: never retry automatically.
-		httpErr.Code = CodeResultUnknown
-		httpErr.Detail = "http_503_outcome_unknown"
-	case http.StatusConflict:
-		httpErr.Code = CodeSeqConflict
-		httpErr.Detail = "http_409_seq_conflict"
-		var conflict struct {
-			NextRequestSeq uint64 `json:"next_request_seq"`
-		}
-		if json.Unmarshal(data, &conflict) == nil {
-			httpErr.NextRequestSeq = conflict.NextRequestSeq
-		}
 	default:
-		if resp.StatusCode >= 500 && resp.StatusCode <= 599 {
-			// A request already sent to the platform has an unknowable outcome
-			// on any 5xx: never auto-retry; reconcile instead.
-			httpErr.Code = CodeResultUnknown
-			httpErr.Detail = "http_5xx_outcome_unknown"
-		} else {
-			httpErr.Code = CodePlatformError
-			httpErr.Detail = "http_status"
-		}
+		httpErr.Code = CodePlatformError
+		httpErr.Detail = "http_status"
 	}
-	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
-		// A platform trust removal surfaces here as an unsigned 403. Record the
-		// failure without clearing the binding or rewinding the sequence.
-		if auditErr := c.record(AuditAuthFailed, binding, string(CodeAuthSignal)); auditErr != nil {
-			c.noteAuditWarning(auditErr)
-		}
-	}
-	c.recordOutcome(binding, "status="+strconv.Itoa(resp.StatusCode)+" seq="+headers.RequestSeq+" body="+digest+" detail="+httpErr.Detail)
+	c.recordOutcome(binding, "status="+strconv.Itoa(status)+" seq="+headers.RequestSeq+" body="+digest+" detail="+httpErr.Detail)
 	return nil, httpErr
 }
 

@@ -401,8 +401,9 @@ block below, so an endpoint can only be exempted by listing it here.
   delivery commitment; their design is preserved only on the archived backup
   branch. The production rotation/revocation path is unreachable and the
   binding write surface is closed: no local CLI verb or unsigned response can
-  change the binding, SaveBinding accepts only pending/approved, and only a
-  single-use token plus platform-approved enrollment binds the key. Threat
+  change the binding, SaveBinding accepts only pending/approved (rejected is
+  readable but not writable), and only a single-use token plus
+  platform-approved enrollment binds the key. Threat
   model: transport encryption is provided by the platform egress firewall/TLS
   path and platform-internal communication is trusted; this layer only
   distinguishes which probe sent a request and does not claim per-probe
@@ -414,7 +415,16 @@ block below, so an endpoint can only be exempted by listing it here.
   removes that probe's trust (trust removal, not revocation). Local audit and
   binding files are visible to the device holder. Offline recovery is an
   on-site physical replacement/re-registration and the old key_id must not be
-  revived. 401/403 are unsigned signals: they fail the current request and
+  revived. Total ledger history has no automatic pruning/archival and no upper
+  bound: at the deployment retention threshold (recommended 1 GiB total
+  footprint) stop the service, back up the whole `probe-identity-audit.jsonl*`
+  generation set, and after review manually remove the oldest generation.
+  `audit-repair` only rotates an over-limit active generation and validates the
+  cross-generation chain; it does not archive or delete sealed generations.
+  Open/ReadAll cost grows linearly with total history (reference: 12,186 events
+  about 227 ms); Append is unaffected because it uses the in-memory tail. A crashed rotation may leave `.rotate-tmp-*` (0600
+  root); it is never read as a ledger generation and Open/rotate removes it.
+  401/403 are unsigned signals: they fail the current request and
   drive backoff, never clear pending/approved state, never change an accepted
   binding, never drop a pending command and never imply revocation. This
   minimal-set acceptance must not mark the cancelled controls as passed.

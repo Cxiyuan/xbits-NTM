@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
+	"time"
 )
 
 func TestAuditChainAppendAndRead(t *testing.T) {
@@ -434,5 +436,229 @@ func TestAuditOpenRotatesAlreadyOverLimitLedger(t *testing.T) {
 	}
 	if events, _, err = reopened.ReadAll(); err != nil || int64(len(events)) != count {
 		t.Fatalf("second restart history = %d, %v", len(events), err)
+	}
+}
+
+func auditEqualEvent() AuditEvent {
+	return AuditEvent{OccurredAt: formatTimestamp(testNow), Type: AuditAuthOK, ProbeID: "probe-1", KeyID: "key-1", Reason: "same-length"}
+}
+
+func TestAuditTailCacheDetectsEqualSizeRotationAcrossInstances(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "probe-identity-audit.jsonl")
+	l1, err := OpenAuditLog(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := l1.Append(auditEqualEvent()); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	l1.limit = info.Size() + 400
+	l2, err := OpenAuditLog(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// l1 rotates on the next equal-length event; the new active file has the
+	// same size as l2's cached file but a different inode.
+	if err := l1.Append(auditEqualEvent()); err != nil {
+		t.Fatal(err)
+	}
+	if err := l2.Append(auditEqualEvent()); err != nil {
+		t.Fatal(err)
+	}
+	events, _, err := l2.ReadAll()
+	if err != nil {
+		t.Fatalf("cross-instance equal-size rotation corrupted chain: %v", err)
+	}
+	if len(events) != 3 {
+		t.Fatalf("events = %d, want 3", len(events))
+	}
+	for i, e := range events {
+		if e.Seq != int64(i+1) {
+			t.Fatalf("seq[%d] = %d", i, e.Seq)
+		}
+	}
+	reopened, err := OpenAuditLog(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if events, _, err = reopened.ReadAll(); err != nil || len(events) != 3 {
+		t.Fatalf("restart chain = %d, %v", len(events), err)
+	}
+}
+
+func TestAuditConcurrentInstancesKeepChain(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "probe-identity-audit.jsonl")
+	const writers = 4
+	const perWriter = 12
+	errs := make(chan error, writers)
+	var wg sync.WaitGroup
+	for i := 0; i < writers; i++ {
+		l, err := OpenAuditLog(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		l.limit = 1024
+		wg.Add(1)
+		go func(l *AuditLog) {
+			defer wg.Done()
+			for j := 0; j < perWriter; j++ {
+				if err := l.Append(auditEqualEvent()); err != nil {
+					errs <- err
+					return
+				}
+			}
+		}(l)
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatalf("concurrent append: %v", err)
+	}
+	final, err := OpenAuditLog(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	events, _, err := final.ReadAll()
+	if err != nil {
+		t.Fatalf("concurrent chain: %v", err)
+	}
+	if len(events) != writers*perWriter {
+		t.Fatalf("events = %d, want %d", len(events), writers*perWriter)
+	}
+	for i, e := range events {
+		if e.Seq != int64(i+1) {
+			t.Fatalf("concurrent seq[%d] = %d", i, e.Seq)
+		}
+	}
+}
+
+func TestAuditCleansStaleRotateTemps(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "probe-identity-audit.jsonl")
+	l, err := OpenAuditLog(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stale := path + ".rotate-tmp-stale"
+	if err := atomicWriteProtected(stale, []byte("stale")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := OpenAuditLog(path); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(stale); !os.IsNotExist(err) {
+		t.Fatal("Open did not clean a stale rotate temp")
+	}
+	if err := atomicWriteProtected(stale, []byte("stale")); err != nil {
+		t.Fatal(err)
+	}
+	l.limit = 1024
+	for i := 0; i < 8; i++ {
+		if err := l.Append(AuditEvent{OccurredAt: formatTimestamp(testNow), Type: AuditAuthOK, ProbeID: "probe-1", KeyID: "key-1"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := os.Stat(stale); !os.IsNotExist(err) {
+		t.Fatal("rotation did not clean a stale rotate temp")
+	}
+}
+
+func rewriteSingleEventReason(t *testing.T, path, oldReason, newReason string) []byte {
+	t.Helper()
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := bytes.Split(bytes.TrimSuffix(raw, []byte("\n")), []byte("\n"))
+	if len(lines) != 1 {
+		t.Fatalf("expected one event, got %d", len(lines))
+	}
+	var event AuditEvent
+	if err := decodeStrictJSON(lines[0], 16*1024, &event); err != nil {
+		t.Fatal(err)
+	}
+	if event.Reason != oldReason {
+		t.Fatalf("reason = %q, want %q", event.Reason, oldReason)
+	}
+	event.Reason = newReason
+	event.EntryHash = auditHash(event)
+	line, err := marshalCanonical(event)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return append(line, '\n')
+}
+
+func TestAuditTailCacheDetectsSameSizeRewrite(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "probe-identity-audit.jsonl")
+	l, err := OpenAuditLog(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	event := AuditEvent{OccurredAt: formatTimestamp(testNow), Type: AuditAuthOK, ProbeID: "probe-1", KeyID: "key-1", Reason: "AAAA"}
+	if err := l.Append(event); err != nil {
+		t.Fatal(err)
+	}
+	before, _ := os.ReadFile(path)
+	alternate := rewriteSingleEventReason(t, path, "AAAA", "BBBB")
+	if len(alternate) != len(before) {
+		t.Fatalf("alternate length = %d, want same-size %d", len(alternate), len(before))
+	}
+	if err := os.WriteFile(path, alternate, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(path, testNow, testNow.Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	event.Reason = "CCCC"
+	if err := l.Append(event); err != nil {
+		t.Fatal(err)
+	}
+	events, _, err := l.ReadAll()
+	if err != nil {
+		t.Fatalf("same-size rewrite corrupted chain: %v", err)
+	}
+	if len(events) != 2 || events[1].PrevHash != events[0].EntryHash {
+		t.Fatalf("same-size rewrite tail = %+v", events)
+	}
+}
+
+func TestAuditTailCacheDetectsTruncateRewriteSameSize(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "probe-identity-audit.jsonl")
+	l, err := OpenAuditLog(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	event := AuditEvent{OccurredAt: formatTimestamp(testNow), Type: AuditAuthOK, ProbeID: "probe-1", KeyID: "key-1", Reason: "AAAA"}
+	if err := l.Append(event); err != nil {
+		t.Fatal(err)
+	}
+	before, _ := os.ReadFile(path)
+	alternate := rewriteSingleEventReason(t, path, "AAAA", "BBBB")
+	if len(alternate) != len(before) {
+		t.Fatalf("alternate length = %d, want same-size %d", len(alternate), len(before))
+	}
+	if err := os.Truncate(path, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, alternate, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(path, testNow, testNow.Add(2*time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	event.Reason = "CCCC"
+	if err := l.Append(event); err != nil {
+		t.Fatal(err)
+	}
+	events, _, err := l.ReadAll()
+	if err != nil {
+		t.Fatalf("truncate/rewrite corrupted chain: %v", err)
+	}
+	if len(events) != 2 || events[1].PrevHash != events[0].EntryHash {
+		t.Fatalf("truncate/rewrite tail = %+v", events)
 	}
 }

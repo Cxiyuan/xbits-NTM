@@ -76,6 +76,9 @@ type AuditLog struct {
 	nextSeq      int64
 	lastHash     string
 	activeSize   int64
+	activeDev    uint64
+	activeIno    uint64
+	activeMtime  int64
 	readAllCalls int
 }
 
@@ -97,33 +100,86 @@ func auditReserve(limit int64) int64 {
 	return reserve
 }
 
-func (l *AuditLog) activeSizeLocked() (int64, error) {
+type auditActiveIdentity struct {
+	size  int64
+	dev   uint64
+	ino   uint64
+	mtime int64
+}
+
+func (l *AuditLog) activeIdentityLocked() (auditActiveIdentity, error) {
 	info, err := os.Stat(l.path)
 	if errors.Is(err, os.ErrNotExist) {
-		return 0, nil
+		return auditActiveIdentity{}, nil
 	}
 	if err != nil {
-		return 0, failWrap(CodeAuditFailed, "audit.stat", err)
+		return auditActiveIdentity{}, failWrap(CodeAuditFailed, "audit.stat", err)
 	}
-	return info.Size(), nil
+	identity := auditActiveIdentity{size: info.Size(), mtime: info.ModTime().UnixNano()}
+	if st, ok := info.Sys().(*syscall.Stat_t); ok {
+		identity.dev = uint64(st.Dev)
+		identity.ino = uint64(st.Ino)
+	}
+	return identity, nil
 }
 
 // ensureTailLocked builds or refreshes the in-memory append tail. Append uses
 // this tail instead of re-reading the whole multi-generation ledger each time;
 // a size mismatch (another process or a crash) triggers one bounded full
 // validation. On open an already-over-limit active file is rotated first.
+// cleanupRotateTempsLocked removes leftovers from a crash between writing the
+// new generation and its rename. They are 0600 root files and are never read as
+// a ledger generation.
+func (l *AuditLog) cleanupRotateTempsLocked() error {
+	dir := filepath.Dir(l.path)
+	prefix := filepath.Base(l.path) + ".rotate-tmp-"
+	entries, err := os.ReadDir(dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return failWrap(CodeAuditFailed, "audit.tmp.list", err)
+	}
+	for _, entry := range entries {
+		if !strings.HasPrefix(entry.Name(), prefix) {
+			continue
+		}
+		path := filepath.Join(dir, entry.Name())
+		info, err := os.Lstat(path)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return failWrap(CodeAuditFailed, "audit.tmp.stat", err)
+		}
+		if err := protectedMetadata(path, info); err != nil {
+			return failWrap(CodeAuditFailed, "audit.tmp", err)
+		}
+		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return failWrap(CodeAuditFailed, "audit.tmp.remove", err)
+		}
+	}
+	return nil
+}
+
 func (l *AuditLog) ensureTailLocked() error {
-	size, err := l.activeSizeLocked()
+	active, err := l.activeIdentityLocked()
 	if err != nil {
 		return err
 	}
-	if size > l.sizeLimit() {
+	if active.size > l.sizeLimit() {
 		if err := l.rotateLocked(); err != nil {
 			return err
 		}
-		size = 0
+		active, err = l.activeIdentityLocked()
+		if err != nil {
+			return err
+		}
 	}
-	if l.initialized && size == l.activeSize {
+	// Size alone is not identity: after an equal-length event rotates the live
+	// file, a second instance can see the same size but a different inode. Bind
+	// the cache to dev/inode as well so it cannot reuse a stale seq/prev-hash.
+	if l.initialized && active.size == l.activeSize && active.dev == l.activeDev && active.ino == l.activeIno && active.mtime == l.activeMtime {
 		return nil
 	}
 	events, last, err := l.readAllLocked()
@@ -132,7 +188,10 @@ func (l *AuditLog) ensureTailLocked() error {
 	}
 	l.nextSeq = int64(len(events)) + 1
 	l.lastHash = last
-	l.activeSize = size
+	l.activeSize = active.size
+	l.activeDev = active.dev
+	l.activeIno = active.ino
+	l.activeMtime = active.mtime
 	l.initialized = true
 	return nil
 }
@@ -151,6 +210,9 @@ func OpenAuditLog(path string) (*AuditLog, error) {
 		return nil, err
 	}
 	defer lock.release()
+	if err := l.cleanupRotateTempsLocked(); err != nil {
+		return nil, err
+	}
 	if err := l.ensureTailLocked(); err != nil {
 		return nil, err
 	}
@@ -219,6 +281,9 @@ func (l *AuditLog) Append(event AuditEvent) error {
 			return err
 		}
 		l.activeSize = 0
+		l.activeDev = 0
+		l.activeIno = 0
+		l.activeMtime = 0
 	}
 	fd, err := syscall.Open(l.path, syscall.O_WRONLY|syscall.O_APPEND|syscall.O_CREAT|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, uint32(protectedFileMode))
 	if err != nil {
@@ -238,7 +303,14 @@ func (l *AuditLog) Append(event AuditEvent) error {
 	}
 	l.nextSeq++
 	l.lastHash = event.EntryHash
-	l.activeSize += int64(len(line))
+	if active, statErr := l.activeIdentityLocked(); statErr == nil {
+		l.activeSize = active.size
+		l.activeDev = active.dev
+		l.activeIno = active.ino
+		l.activeMtime = active.mtime
+	} else {
+		l.activeSize += int64(len(line))
+	}
 	if err := syncDirPath(dirOf(l.path)); err != nil {
 		return failWrap(CodeAuditFailed, "audit.dir.fsync", err)
 	}
@@ -259,13 +331,16 @@ func (l *AuditLog) ReadAll() ([]AuditEvent, string, error) {
 	if err != nil {
 		return nil, "", err
 	}
-	size, sizeErr := l.activeSizeLocked()
-	if sizeErr != nil {
-		return nil, "", sizeErr
+	active, identityErr := l.activeIdentityLocked()
+	if identityErr != nil {
+		return nil, "", identityErr
 	}
 	l.nextSeq = int64(len(events)) + 1
 	l.lastHash = last
-	l.activeSize = size
+	l.activeSize = active.size
+	l.activeDev = active.dev
+	l.activeIno = active.ino
+	l.activeMtime = active.mtime
 	l.initialized = true
 	return events, last, nil
 }
@@ -329,6 +404,9 @@ func (l *AuditLog) ledgerPathsLocked() ([]string, error) {
 // leaves either the old or the new file readable; readAllLocked also accepts a
 // missing live file and reads the rotated generations.
 func (l *AuditLog) rotateLocked() error {
+	if err := l.cleanupRotateTempsLocked(); err != nil {
+		return err
+	}
 	gens, err := l.generationsLocked()
 	if err != nil {
 		return err
